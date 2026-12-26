@@ -9,7 +9,8 @@ import { DraftInput } from './DraftInput'
 import { fieldStepDelta, NumberField } from './fields'
 
 /** Mixed values are intentionally blank. A new value is an explicit batch edit. */
-export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6, step = 1, clampMinimum = false, clampRelative = false, bases, variables, onExpression, onList, resolveExpression, unit = propertyUnit(label), unitSuffix, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, displayText }: {
+export function MixedNumberField({ label, value, onChange, disabled = false, min = -1e6, max = 1e6, step = 1, clampMinimum = false, clampRelative = false, bases, variables, onExpression, onList, resolveExpression, unit = propertyUnit(label), unitSuffix, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, displayText }: {
+  disabled?: boolean
   unitDescription?: string
   unit?: NumericUnit
   unitSuffix?: string
@@ -97,7 +98,7 @@ export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6
     }
     if (firstResult === undefined) return undefined
     return { value: firstResult, unitChanged: true, commit: () => onExpression(text) }
-  } : undefined} unitDescription={unitDescription} historyLabel={historyLabel} unit={unit} unitSuffix={unitSuffix} diagnosticFamily={diagnosticFamily} label={label} caption={caption} formatValue={formatValue} displayText={displayText} value={value} min={min} max={max} step={step} clampMinimum={clampMinimum} clampRelative={clampRelative} onChange={onChange} />
+  } : undefined} disabled={disabled} unitDescription={unitDescription} historyLabel={historyLabel} unit={unit} unitSuffix={unitSuffix} diagnosticFamily={diagnosticFamily} label={label} caption={caption} formatValue={formatValue} displayText={displayText} value={value} min={min} max={max} step={step} clampMinimum={clampMinimum} clampRelative={clampRelative} onChange={onChange} />
   const parsed = (text: string, base = 0, index = 0) => {
     try { return resolveExpression?.(text, base, index) ?? propertyExpression(text, base, unit, varsAt(index)) }
     catch { return NaN }
@@ -150,7 +151,7 @@ export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6
   }
   const scrubProps = {
     onPointerDown: (event: React.PointerEvent<HTMLSpanElement>) => {
-      if (event.button !== 0 || event.isPrimary === false || scrub.current || editor?.interactionActive || editor?.state.busy) return
+      if (disabled || event.button !== 0 || event.isPrimary === false || scrub.current || editor?.interactionActive || editor?.state.busy || editor?.readOnly) return
       // Mixed values have no shared numeric origin without either relative
       // expression support or explicit per-target bases; fail closed instead
       // of inventing 0 and collapsing mixed values to 1 on drag.
@@ -183,11 +184,11 @@ export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6
     onPointerCancel: (event: React.PointerEvent<HTMLSpanElement>) => { if (scrub.current?.pointer === event.pointerId) finishScrub(true) },
     onLostPointerCapture: (event: React.PointerEvent<HTMLSpanElement>) => { if (scrub.current?.pointer === event.pointerId) finishScrub(true) },
   }
-  return <label className="number-field mixed-field"><span className="number-scrub" title={`${label}: ${tr('拖动调整数值')}`} aria-label={{ 'zh-CN': `拖动调整 ${label}`, en: `Drag to adjust ${label}` }[locale]} {...scrubProps}>{shownCaption}{unitDescription && <small title={unitDescription}>＊</small>}</span><DraftInput key="mixed" diagnosticFamily={InputFamily.mixed} resetRef={resetDraft} forwardHistoryKeys revertOnBlur
+  return <label className="number-field mixed-field"><span className="number-scrub" title={`${label}: ${tr('拖动调整数值')}`} aria-label={{ 'zh-CN': `拖动调整 ${label}`, en: `Drag to adjust ${label}` }[locale]} {...scrubProps}>{shownCaption}{unitDescription && <small title={unitDescription}>＊</small>}</span><DraftInput key="mixed" disabled={disabled} diagnosticFamily={InputFamily.mixed} resetRef={resetDraft} forwardHistoryKeys revertOnBlur
     aria-label={label} aria-description={[tr("所选图层的数值不同；输入数值可同时修改"), unitDescription].filter(Boolean).join("；")} title={unitDescription} value="" placeholder={tr("混合")}
     inputMode="decimal" normalize={(text) => text.trim()} validate={(text) => text === '' || valid(text)}
     onKeyDown={(event) => {
-      if (event.nativeEvent.isComposing || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return
+      if (disabled || event.nativeEvent.isComposing || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return
       event.preventDefault()
       const delta = stepDelta(event.shiftKey, event.altKey)
       const sign = event.key === 'ArrowUp' ? '+' : '-'

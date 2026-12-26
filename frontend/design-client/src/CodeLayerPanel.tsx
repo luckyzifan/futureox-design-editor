@@ -3,6 +3,7 @@ import type { Editor } from './engine'
 import { isEffectivelyLocked } from './layer-lock'
 import type { DesignNode } from './model'
 import { pendingEditsChanged, registerPendingEdit } from './pending-edits'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import {
   clampCodeLayerSize,
   CODE_LAYER_MAX_SOURCE_CHARS,
@@ -26,8 +27,13 @@ export function CodeLayerPanel({ editor, node }: { editor: Editor; node: DesignN
   const liveNode = useSyncExternalStore(editor.subscribe, () => editor.state.doc.nodes[node.id], () => editor.state.doc.nodes[node.id]) ?? node
   const layer = liveNode.codeLayer
   const committedSource = layer?.source ?? ''
+  const doc = editor.state.doc
+  const parents = editor.parentMap(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
   const locked = Boolean(
-    liveNode.locked || isEffectivelyLocked(editor.state.doc, liveNode.id, editor.parentMap()) ||
+    liveNode.locked || isEffectivelyLocked(doc, liveNode.id, parents) ||
+    isProtectedPage(doc, editor.state.page) ||
+    protectedNodeReason(doc, liveNode.id, protectedScope) !== null ||
     editor.readOnly || editor.state.busy || editor.interactionActive,
   )
   const [source, setSource] = useState(committedSource)
@@ -77,16 +83,24 @@ export function CodeLayerPanel({ editor, node }: { editor: Editor; node: DesignN
   }, [result])
   const commitDraft = useCallback((): 'unchanged' | 'committed' | 'invalid' => {
     const current = editor.state.doc.nodes[node.id]?.codeLayer
-    if (!current || lockedRef.current) return 'unchanged'
+    if (!current) return 'unchanged'
     const nextSource = sourceRef.current
     if (nextSource === current.source) return 'unchanged'
+    if (lockedRef.current) return 'invalid'
     const problem = codeLayerError({ ...current, source: nextSource, entry: 'render' })
     if (problem || nextSource.length > CODE_LAYER_MAX_SOURCE_CHARS) return 'invalid'
     try {
-      editor.updateProperties([node.id], draft => {
+      const outcome = editor.updateProperties([node.id], draft => {
         if (!draft.codeLayer) return
         draft.codeLayer = { ...draft.codeLayer, source: nextSource }
       }, '编辑代码图层')
+      if (outcome?.status !== 'committed') {
+        if (outcome?.status === 'rejected' && outcome.message) {
+          setResult({ ok: false, code: 'code_layer_invalid', message: outcome.message })
+        }
+        pendingEditsChanged(editor)
+        return 'invalid'
+      }
       committedRef.current = nextSource
       pendingEditsChanged(editor)
       return 'committed'
@@ -96,7 +110,7 @@ export function CodeLayerPanel({ editor, node }: { editor: Editor; node: DesignN
     }
   }, [editor, node.id, tr])
   useEffect(() => registerPendingEdit(editor, {
-    dirty: () => !lockedRef.current && sourceRef.current !== committedRef.current,
+    dirty: () => sourceRef.current !== committedRef.current,
     commit: () => commitDraft() !== 'invalid',
   }), [editor, commitDraft])
   if (!layer) return null
@@ -170,8 +184,13 @@ export function CodeLayerSection({ editor, node }: { editor: Editor; node: Desig
   const liveNode = useSyncExternalStore(editor.subscribe, () => editor.state.doc.nodes[node.id], () => editor.state.doc.nodes[node.id]) ?? node
   if (liveNode.codeLayer) return <CodeLayerPanel editor={editor} node={liveNode} />
   if (liveNode.kind !== 'frame') return null
+  const doc = editor.state.doc
+  const parents = editor.parentMap(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
   const locked = Boolean(
-    liveNode.locked || isEffectivelyLocked(editor.state.doc, liveNode.id, editor.parentMap()) ||
+    liveNode.locked || isEffectivelyLocked(doc, liveNode.id, parents) ||
+    isProtectedPage(doc, editor.state.page) ||
+    protectedNodeReason(doc, liveNode.id, protectedScope) !== null ||
     editor.readOnly || editor.state.busy || editor.interactionActive,
   )
   return (

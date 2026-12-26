@@ -1,8 +1,14 @@
-import { useState, type ReactNode } from 'react'
+import { useContext, useState, type ReactNode } from 'react'
 import { MixedNumberField } from './MixedNumberField'
 import { AppSelect, type AppSelectOption } from './AppSelect'
+import { useInterfacePreferences } from './interface-preference'
+import { isEffectivelyLocked } from './layer-lock'
 import { type DesignNode, type Stroke, supportsIndividualStrokes } from './model'
+import { clearNodeBindings } from './node-binding-cleanup'
+import { propertyExpression } from './numeric-expression'
+import { PendingEditContext } from './pending-edit-context'
 import { usePropertyText } from './property-interface-messages'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { commonValue } from './selection-properties'
 import { individualStrokeWeights } from './stroke-profile'
 import {
@@ -21,6 +27,15 @@ import './sketch-border-controls.css'
 const sides = [['all', '全部'], ['top', '上'], ['left', '左'], ['bottom', '下'], ['right', '右'], ['custom', '自定义']] as const
 const fieldSides = [0, 3, 2, 1]
 
+function clearBorderWidthBindings(n: DesignNode, index: number, side?: number) {
+  const paths = [`strokes.${index}.width`]
+  if (index === 0) {
+    if (side !== undefined) paths.push(`strokeWeights.${side}`)
+    else paths.push('strokeWeights.0', 'strokeWeights.1', 'strokeWeights.2', 'strokeWeights.3')
+  }
+  clearNodeBindings(n, paths)
+}
+
 function mode(n: DesignNode, index: number): IndividualStrokeSide {
   const s = n.strokes[index]
   // An explicit uniform row masks a layer-wide Figma setting. Leave the
@@ -29,20 +44,24 @@ function mode(n: DesignNode, index: number): IndividualStrokeSide {
   return individualStrokeSideOf(individualStrokeWeights(n, s), s.strokeSide)
 }
 
-function setPreset(n: DesignNode, s: Stroke, side: IndividualStrokeSide, width: number) {
+function setPreset(n: DesignNode, index: number, s: Stroke, side: IndividualStrokeSide, width: number) {
   const weights = individualStrokePresetWeights(side, width, individualStrokeWeights(n, s))
   if (weights) s.sideWeights = weights
   else if (n.strokeWeights) s.sideWeights = [width, width, width, width]
   else delete s.sideWeights
   syncExplicitStrokeSide(s, side)
   s.width = width
+  clearBorderWidthBindings(n, index)
 }
 
 export function setSketchBorderWidth(n: DesignNode, index: number, width: number) {
   const s = n.strokes[index]
   if (!s) return
-  if (supportsIndividualStrokes(n)) setPreset(n, s, mode(n, index), width)
-  else s.width = width
+  if (supportsIndividualStrokes(n)) setPreset(n, index, s, mode(n, index), width)
+  else {
+    s.width = width
+    clearBorderWidthBindings(n, index)
+  }
 }
 
 export function SketchBorderControls({ nodes, index, update, scale, widthField, positionField, description }: {
@@ -55,9 +74,27 @@ export function SketchBorderControls({ nodes, index, update, scale, widthField, 
   description?: string
 }) {
   const { tr, locale } = usePropertyText()
+  const { uiMode } = useInterfacePreferences()
+  const editor = useContext(PendingEditContext)
   const [expanded, setExpanded] = useState(false)
+  const doc = editor?.state.doc
+  const parents = editor && doc ? editor.parentMap(doc) : undefined
+  const protectedScope = doc && parents ? createProtectedNodeScope(doc, parents) : undefined
+  const hasDocumentNode = !!doc && nodes.some(n => !!doc.nodes[n.id])
+  const hasProtectedNode = !!editor && !!doc && !!protectedScope && hasDocumentNode && (
+    isProtectedPage(doc, editor.state.page) ||
+    nodes.some(n => !!doc.nodes[n.id] && protectedNodeReason(doc, n.id, protectedScope) !== null)
+  )
+  const hasLockedNode = uiMode === 'sketch' && nodes.some(n =>
+    doc && parents && doc.nodes[n.id] ? isEffectivelyLocked(doc, n.id, parents) : !!n.locked,
+  )
+  const editBlocked = Boolean(editor?.readOnly || editor?.state.busy || hasProtectedNode || hasLockedNode)
   if (!nodes.every(supportsIndividualStrokes)) {
-    return <div className="field-grid">{widthField}{positionField}</div>
+    return (
+      <fieldset className="sketch-locked-fieldset" disabled={editBlocked}>
+        <div className="field-grid">{widthField}{positionField}</div>
+      </fieldset>
+    )
   }
   const modes = nodes.map(n => mode(n, index))
   const custom = modes.includes('custom') ||
@@ -69,53 +106,78 @@ export function SketchBorderControls({ nodes, index, update, scale, widthField, 
     ...sides.map(([key, text]) => ({ value: key, label: tr(text) })),
   ]
   return (
-    <div className="sketch-border-controls">
-      <div className="sketch-border-main">
-        {!custom && widthField}
-        {positionField}
-        <label className="sketch-border-picker" title={label}>
-          <span data-side={active ?? 'mixed'} aria-hidden="true" />
-          <AppSelect<IndividualStrokeSide | ''>
-            ariaLabel={label}
-            value={active ?? ''}
-            options={sideOptions}
-            minMenuWidth={120}
-            onChange={next => {
-              if (!next) return
-              const side = next as IndividualStrokeSide
-              setExpanded(side === 'custom')
-              update(n => {
-                const stroke = n.strokes[index]
-                if (!stroke || !supportsIndividualStrokes(n)) return
-                const weights = individualStrokeWeights(n, stroke)
-                setPreset(n, stroke, side, weights ? Math.max(...weights) : stroke.width)
-              }, '修改四边描边')
-            }}
-          />
-        </label>
-      </div>
-      {custom && <div className="sketch-border-weights">
-        {fieldSides.map((side, order) => {
-          const key = INDIVIDUAL_STROKE_SIDE_LABELS[side]
-          const values = nodes.map(n => {
-            const stroke = n.strokes[index]
-            return (individualStrokeWeights(n, stroke)?.[side] ?? stroke.width) * scale(n)
-          })
-          return <MixedNumberField key={key} unit="length" diagnosticFamily={2}
-            unitDescription={description} historyLabel={key} label={tr(key)}
-            caption={(locale === 'en' ? ['T', 'L', 'B', 'R'] : ['上', '左', '下', '右'])[order]}
-            value={commonValue(values)} min={0} max={10000 * Math.min(...nodes.map(scale))}
-            onChange={value => update(n => {
+    <fieldset className="sketch-locked-fieldset" disabled={editBlocked}>
+      <div className="sketch-border-controls">
+        <div className="sketch-border-main">
+          {!custom && widthField}
+          {positionField}
+          <label className="sketch-border-picker" title={label}>
+            <span data-side={active ?? 'mixed'} aria-hidden="true" />
+            <AppSelect<IndividualStrokeSide | ''>
+              ariaLabel={label}
+              disabled={editBlocked}
+              value={active ?? ''}
+              options={sideOptions}
+              minMenuWidth={120}
+              onChange={next => {
+                if (editBlocked || !next) return
+                const side = next as IndividualStrokeSide
+                setExpanded(side === 'custom')
+                update(n => {
+                  const stroke = n.strokes[index]
+                  if (!stroke || !supportsIndividualStrokes(n)) return
+                  const weights = individualStrokeWeights(n, stroke)
+                  setPreset(n, index, stroke, side, weights ? Math.max(...weights) : stroke.width)
+                }, '修改四边描边')
+              }}
+            />
+          </label>
+        </div>
+        {custom && <div className="sketch-border-weights">
+          {fieldSides.map((side, order) => {
+            const key = INDIVIDUAL_STROKE_SIDE_LABELS[side]
+            const values = nodes.map(n => {
               const stroke = n.strokes[index]
-              if (!stroke || !supportsIndividualStrokes(n)) return
-              const next = individualStrokePresetWeights('custom', stroke.width, individualStrokeWeights(n, stroke))!
-              next[side] = value / scale(n)
-              stroke.sideWeights = next
-              syncExplicitStrokeSideFromWeights(stroke, next)
-              stroke.width = Math.max(...next)
-            }, key)} />
-        })}
-      </div>}
-    </div>
+              return (individualStrokeWeights(n, stroke)?.[side] ?? stroke.width) * scale(n)
+            })
+            return <MixedNumberField key={key} unit="length" diagnosticFamily={2}
+              disabled={editBlocked}
+              unitDescription={description} historyLabel={key} label={tr(key)}
+              caption={(locale === 'en' ? ['T', 'L', 'B', 'R'] : ['上', '左', '下', '右'])[order]}
+              value={commonValue(values)} bases={values} min={0} max={10000 * Math.min(...nodes.map(scale))}
+              onExpression={expr => {
+                if (editBlocked) return
+                update(n => {
+                  const stroke = n.strokes[index]
+                  if (!stroke || !supportsIndividualStrokes(n)) return
+                  const nodeScale = scale(n)
+                  const next = individualStrokePresetWeights('custom', stroke.width, individualStrokeWeights(n, stroke))
+                  if (!next) return
+                  const evaluated = Math.max(0, Math.min(10000 * nodeScale, propertyExpression(expr, next[side] * nodeScale, 'length')))
+                  next[side] = evaluated / nodeScale
+                  stroke.sideWeights = next
+                  syncExplicitStrokeSideFromWeights(stroke, next)
+                  stroke.width = Math.max(...next)
+                  clearBorderWidthBindings(n, index, side)
+                }, key)
+              }}
+              onChange={value => {
+                if (editBlocked) return
+                update(n => {
+                  const stroke = n.strokes[index]
+                  if (!stroke || !supportsIndividualStrokes(n)) return
+                  const next = individualStrokePresetWeights('custom', stroke.width, individualStrokeWeights(n, stroke))
+                  if (!next) return
+                  next[side] = value / scale(n)
+                  stroke.sideWeights = next
+                  syncExplicitStrokeSideFromWeights(stroke, next)
+                  stroke.width = Math.max(...next)
+                  clearBorderWidthBindings(n, index, side)
+                }, key)
+              }} />
+          })}
+        </div>}
+      </div>
+    </fieldset>
   )
 }
