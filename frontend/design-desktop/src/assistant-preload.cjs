@@ -28,8 +28,18 @@ function isEvent(value) {
 contextBridge.exposeInMainWorld('coreAssistant', Object.freeze({
   read: () => ipcRenderer.invoke('design-assistant:read'),
   event: value => {
-    if (!isEvent(value)) throw new TypeError('Invalid assistant window event')
-    return ipcRenderer.invoke('design-assistant:event', value)
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Invalid assistant window event')
+    const keys = Reflect.ownKeys(value)
+    if (keys.length > 2) throw new TypeError('Invalid assistant window event')
+    const snapshot = Object.create(null)
+    for (const key of keys) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, key)
+      if (typeof key !== 'string' || !descriptor?.enumerable || !Object.hasOwn(descriptor, 'value'))
+        throw new TypeError('Invalid assistant window event')
+      snapshot[key] = descriptor.value
+    }
+    if (!isEvent(snapshot)) throw new TypeError('Invalid assistant window event')
+    return ipcRenderer.invoke('design-assistant:event', snapshot)
   },
   subscribe: callback => {
     if (typeof callback !== 'function') throw new TypeError('Expected a callback')

@@ -27,7 +27,7 @@
     "frontend/design-client/src/kernel/gpu/webgpu.ts": 4942,
     "frontend/design-client/src/kernel/render-worker.ts": 5536,
     "frontend/design-client/src/plugins/rich-host/session.ts": 3068,
-    "frontend/design-desktop/src/main.mjs": 3266
+    "frontend/design-desktop/src/main.mjs": 3265
   },
   "counts": {
     "client-inline-locale-branch": 961,

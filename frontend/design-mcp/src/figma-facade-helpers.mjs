@@ -1,4 +1,5 @@
 import { isRecord } from './framing.mjs'
+import { base64ByteLength } from './base64.mjs'
 import { FIGMA_COMPATIBILITY_GAPS } from './figma-weave-tools.mjs'
 import { REMOTE_FIGMA_GAPS } from './figma-remote-tools.mjs'
 import { SIMPLE_NODE_ID, figmaGuidSchema, isMetadataNodeId, normalizeNodeId } from './figma-ids.mjs'
@@ -158,7 +159,7 @@ export function downloadNodeIds(value, nodeIdsArg) {
     if (!nodeIdsArg.length || nodeIdsArg.length > FIGMA_ASSET_LIMIT || nodeIdsArg.some(item => typeof item !== 'string' || !item.trim())) {
       return { error: `nodeIds lists 1 to ${FIGMA_ASSET_LIMIT} node ids` }
     }
-    rawParts = nodeIdsArg.map(part => part.trim())
+    rawParts = Array.from(nodeIdsArg, part => typeof part === 'string' ? part.trim() : '')
   } else {
     if (typeof value !== 'string') return { error: 'nodeId is required' }
     rawParts = value.split(',').map(part => part.trim()).filter(Boolean)
@@ -171,7 +172,7 @@ export function downloadNodeIds(value, nodeIdsArg) {
       if (!ids.includes(normalized)) ids.push(normalized)
       continue
     }
-    if (/^[A-Za-z0-9_.:-]{1,128}$/.test(part) && !/^I\d/.test(part) && !/^T\d+[:-]\d+;/.test(part)) {
+    if (/^[A-Za-z0-9_.:-]{1,128}$/.test(part) && /[A-Za-z0-9_]/.test(part) && !/^I\d/.test(part) && !/^T\d+[:-]\d+;/.test(part)) {
       if (!ids.includes(part)) ids.push(part)
       continue
     }
@@ -350,8 +351,11 @@ export function selectSvgAssetNodes(nodes) {
 
 export function bytesFromPreview(result, mime) {
   const prefix = `data:${mime};base64,`
-  if (typeof result?.dataUrl === 'string' && result.dataUrl.startsWith(prefix)) return Buffer.from(result.dataUrl.slice(prefix.length), 'base64')
-  if (mime === 'image/svg+xml' && typeof result?.content === 'string') return Buffer.from(result.content)
+  if (typeof result?.dataUrl === 'string' && result.dataUrl.startsWith(prefix)) {
+    const data = result.dataUrl.slice(prefix.length)
+    return base64ByteLength(data) > 0 ? Buffer.from(data, 'base64') : null
+  }
+  if (mime === 'image/svg+xml' && typeof result?.content === 'string' && result.content.trim()) return Buffer.from(result.content)
   return null
 }
 
@@ -370,7 +374,7 @@ export function libraryFor(entryOrId, libraries) {
       ? entry.libraryId
       : typeof entry.sourceLibraryId === 'string' && entry.sourceLibraryId ? entry.sourceLibraryId : null)
   if (explicitKey) {
-    const library = libraries?.[explicitKey]
+    const library = libraries && Object.hasOwn(libraries, explicitKey) ? libraries[explicitKey] : undefined
     if (isRecord(library)) return { key: explicitKey, name: typeof library.name === 'string' && library.name ? library.name : explicitKey }
     if (entry.isLibrary === true) return { key: explicitKey, name: typeof entry.libraryName === 'string' && entry.libraryName ? entry.libraryName : explicitKey }
   }
@@ -378,7 +382,7 @@ export function libraryFor(entryOrId, libraries) {
   const slash = id.indexOf('/')
   if (slash <= 0) return null
   const key = id.slice(0, slash)
-  const library = libraries?.[key]
+  const library = libraries && Object.hasOwn(libraries, key) ? libraries[key] : undefined
   if (!isRecord(library)) return null
   return { key, name: typeof library.name === 'string' && library.name ? library.name : key }
 }
@@ -468,6 +472,25 @@ function asId(value, label) {
 export function validateFigmaOperation(operation) {
   if (!isRecord(operation)) return 'Each operation must be an object'
   const op = operation.op
+  if (op === 'create' || op === 'update') {
+    for (const key of ['width', 'height', 'x', 'y', 'opacity', 'fontSize']) {
+      const value = operation[key]
+      if (value === undefined) continue
+      if (!Number.isFinite(value)) return key + ' must be a finite number'
+      if ((key === 'width' || key === 'height') && value < 0) return key + ' must be nonnegative'
+      if (key === 'opacity' && (value < 0 || value > 1)) return 'opacity must be between 0 and 1'
+      if (key === 'fontSize' && value <= 0) return 'fontSize must be positive'
+    }
+  }
+  if ((op === 'create' || op === 'move') && operation.index !== undefined &&
+      (!Number.isSafeInteger(operation.index) || operation.index < 0)) return 'index must be a nonnegative integer'
+  if (op === 'delete' || op === 'move' || op === 'select') {
+    if (operation.nodeId !== undefined && asId(operation.nodeId, 'nodeId')) return asId(operation.nodeId, 'nodeId')
+    if (operation.nodeIds !== undefined) {
+      if (!Array.isArray(operation.nodeIds) || (op !== 'select' && !operation.nodeIds.length)) return 'Expected a node id list'
+      for (const id of operation.nodeIds) if (asId(id, 'nodeIds')) return asId(id, 'nodeIds')
+    }
+  }
   if (op === 'create') {
     const extra = own(operation, ['op', 'kind', 'parentId', 'id', 'index', 'x', 'y', 'width', 'height', 'name', 'text', 'fontSize', 'opacity', 'visible', 'fill', 'fills'])
     if (extra.length) return `create does not accept ${extra.join(', ')}`
@@ -483,7 +506,8 @@ export function validateFigmaOperation(operation) {
     if (asId(operation.nodeId, 'nodeId')) return asId(operation.nodeId, 'nodeId')
     if (operation.fill !== undefined && operation.fills !== undefined) return 'Pass fill or fills, not both'
     if (operation.fill !== undefined && solidFill(operation.fill).error) return solidFill(operation.fill).error
-    if (operation.transform !== undefined && (!Array.isArray(operation.transform) || operation.transform.length !== 6)) return 'transform must be [a, b, c, d, tx, ty]'
+    if (operation.transform !== undefined && (!Array.isArray(operation.transform) || operation.transform.length !== 6 ||
+        !Array.from(operation.transform).every(Number.isFinite))) return 'transform must be [a, b, c, d, tx, ty]'
     if ((operation.x !== undefined || operation.y !== undefined) && operation.transform !== undefined) return 'Pass x/y or transform, not both'
     if (!['name', 'text', 'fontSize', 'opacity', 'visible', 'locked', 'width', 'height', 'x', 'y', 'fill', 'fills', 'transform'].some(key => operation[key] !== undefined)) return 'update requires at least one property'
     return null

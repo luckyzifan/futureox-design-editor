@@ -259,3 +259,11 @@ test('FPR1 16-MiB and adjacent larger payloads keep exact owned storage',()=>{
   assert.deepEqual(transfers,[reply.value.buffer])
  }
 })
+
+test('FPR1 requires object metadata and never discards untyped binary bytes', () => {
+  for (const value of [null, [], 42]) assert.throws(() => decode([encode(value)]), /Invalid native preparation metadata/)
+  for (const encoding of [undefined, null, '']) {
+    assert.throws(() => decode([encode({ id: 7, encoding }, Buffer.of(1))]), /encoding/)
+  }
+  assert.deepEqual(decode([encode({ id: 7, encoding: null, value: false })]), { reply: { id: 7, value: false }, transfers: [] })
+})

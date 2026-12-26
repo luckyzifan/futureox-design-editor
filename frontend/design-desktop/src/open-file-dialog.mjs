@@ -16,7 +16,7 @@ export function createOpenFileDialogHandler({
   openFileFilters,
   releaseGrant,
 }) {
-  async function readSelected(selected) {
+  async function readSelected(selected, recents) {
     if (typeof selected !== 'string' || selected.length > 32 * 1024 || selected.includes('\0') || !path.isAbsolute(selected)) {
       throw Object.assign(new Error('Invalid native document path'), { code: 'INVALID_PATH' })
     }
@@ -25,7 +25,7 @@ export function createOpenFileDialogHandler({
       ? { ...(await readPortableDesign(selected)), kind: 'fd' }
       : await readNativeImport(selected, { allowAncestorSymlinks: true })
     if (raw?.status === 'ok' && (raw.kind === 'import' || raw.kind === 'large')) {
-      noteRecent(raw.resolvedPath ?? selected)
+      recents.push(raw.resolvedPath ?? selected)
     }
     if (raw && typeof raw === 'object' && 'resolvedPath' in raw) {
       const { resolvedPath: _resolvedPath, ...publicResult } = raw
@@ -43,15 +43,22 @@ export function createOpenFileDialogHandler({
     })
     if (selection.canceled || !selection.filePaths.length) return cancelled()
     const results = []
-    for (const selected of selection.filePaths) {
-      const opened = await readSelected(selected)
-      if (!opened || opened.status !== 'ok') {
-        for (const result of results) {
-          if (typeof result.handle === 'string') await releaseGrant(result.handle)
-        }
-        return opened
+    const recents = []
+    const handles = new Set()
+    let committed = false
+    try {
+      for (const selected of selection.filePaths) {
+        const opened = await readSelected(selected, recents)
+        if (typeof opened?.handle === 'string') handles.add(opened.handle)
+        if (opened?.status !== 'ok') return opened
+        results.push(opened)
       }
-      results.push(opened)
+      for (const file of recents) noteRecent(file)
+      committed = true
+    } finally {
+      if (!committed) {
+        await Promise.all(Array.from(handles, async handle => releaseGrant(handle)))
+      }
     }
     if (results.length === 1) return results[0]
     return {

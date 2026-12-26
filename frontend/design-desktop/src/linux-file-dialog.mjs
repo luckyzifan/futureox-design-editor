@@ -1,6 +1,6 @@
 // Host-owned file dialog. Linux embeds a WebContentsView when a parent is available.
 // The standalone dialog stays in an isolated BrowserWindow. The editor receives no browsing IPCs.
-import { existsSync } from 'node:fs'
+import { existsSync, lstatSync } from 'node:fs'
 import { lstat, mkdir, readdir, realpath, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -913,7 +913,7 @@ function normalizeFilters(rawFilters, locale) {
 
 export function isSafeDialogEntryName(name) {
   if (typeof name !== 'string' || !name || name === '.' || name === '..') return false
-  return !name.includes('/') && !name.includes('\\') && !name.includes(':') && !name.includes('\0')
+  return !/[\/\\:\x00-\x1f\x7f]/.test(name) && !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]) *(?:\.|$)/i.test(name)
 }
 
 function pathForPlatform(platform) {
@@ -933,6 +933,7 @@ export function resolveInitialDialogLocation({
   defaultPath,
   homeDir = os.homedir(),
   exists = existsSync,
+  isDirectory = location => lstatSync(location).isDirectory(),
   platform,
 }) {
   const resolvedPlatform = inferDialogPlatform(platform, defaultPath, homeDir)
@@ -949,10 +950,12 @@ export function resolveInitialDialogLocation({
           defaultFilename: paths.basename(trimmed),
         }
       }
-      return {
-        initialDir: exists(trimmed) ? trimmed : (exists(paths.dirname(trimmed)) ? paths.dirname(trimmed) : safeHome),
-        defaultFilename: '',
+      const parent = paths.dirname(trimmed)
+      let directory = exists(trimmed)
+      if (directory) {
+        try { directory = isDirectory(trimmed) } catch { directory = false }
       }
+      return { initialDir: directory ? trimmed : (exists(parent) ? parent : safeHome), defaultFilename: '' }
     }
     if (mode === 'save') {
       return { initialDir: safeHome, defaultFilename: paths.basename(trimmed) }
@@ -1024,7 +1027,7 @@ export async function listDialogDirectory(targetPath) {
       const name = names[index]
       const full = path.join(dir, name)
       try {
-        const info = await stat(full)
+        const info = await lstat(full)
         const isDirectory = info.isDirectory()
         if (!isDirectory && !info.isFile()) continue
         found[index] = {
@@ -1050,7 +1053,8 @@ export async function listDialogDirectory(targetPath) {
 }
 
 export function resolveSaveTargetFilename(filename, extensions = []) {
-  const cleaned = typeof filename === 'string' ? filename.trim() : ''
+  if (typeof filename !== 'string' || /[\x00-\x1f\x7f]/.test(filename)) return null
+  const cleaned = filename.trim()
   if (!isSafeDialogEntryName(cleaned)) return null
   if (!Array.isArray(extensions)) return null
   if (extensions.length === 1 && extensions[0] === '*') return cleaned
@@ -1277,7 +1281,7 @@ export function createLinuxDialogFacade({
       const attempt = ++state.attempt
       try {
         for (const target of paths) {
-          const info = await stat(target)
+          const info = await lstat(target)
           if (active !== state || state.attempt !== attempt) return invalid
           if (directoryOnly ? !info.isDirectory() : !info.isFile()) return invalid
           if (!directoryOnly && filters.length && !filters.some(({ extensions }) =>
