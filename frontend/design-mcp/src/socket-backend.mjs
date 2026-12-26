@@ -36,6 +36,15 @@ export class SocketDesignBackend {
   constructor({ endpoint, sessionId, token, maxBytes = DEFAULT_MAX_BYTES, timeoutMs = 60000, connectTimeoutMs = 10000, transport = { validateEndpoint, createConnection: options => net.createConnection(options) } }) {
     if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 256) throw new TypeError('A bridge session ID is required')
     if (typeof token !== 'string' || token.length < 16 || token.length > 4096) throw new TypeError('An ephemeral bridge token is required')
+    if (typeof maxBytes !== 'number' || !Number.isFinite(maxBytes) || !Number.isSafeInteger(maxBytes) || maxBytes < 256) {
+      throw new RangeError('maxBytes must be a finite integer of at least 256')
+    }
+    if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+      throw new RangeError('timeoutMs must be a finite positive number')
+    }
+    if (typeof connectTimeoutMs !== 'number' || !Number.isFinite(connectTimeoutMs) || connectTimeoutMs <= 0) {
+      throw new RangeError('connectTimeoutMs must be a finite positive number')
+    }
     this.transport = transport
     this.endpoint = endpoint
     this.sessionId = sessionId
@@ -110,12 +119,23 @@ export class SocketDesignBackend {
     return (await this.connect()).callTool(name, args, context)
   }
 
-  request(method, params, { signal } = {}) {
+  request(method, params, options = {}) {
+    const signal = options?.signal
     if (this.closed || !this.socket || this.socket.destroyed) return Promise.reject(bridgeError('Desktop bridge is not connected'))
     if (signal?.aborted) return Promise.reject(signal.reason)
     if (this.pending.size >= 8) return Promise.reject(bridgeError('Too many outstanding bridge requests', 'bridge_busy'))
-    const id = `mcp-${++this.sequence}`
-    const line = Buffer.from(JSON.stringify({ id, method, params }) + '\n', 'utf8')
+    const id = `mcp-${this.sequence + 1}`
+    let serialized
+    try {
+      serialized = JSON.stringify({ id, method, params })
+    } catch {
+      return Promise.reject(bridgeError('Operation parameters could not be serialized', 'invalid_params'))
+    }
+    if (typeof serialized !== 'string') {
+      return Promise.reject(bridgeError('Operation parameters could not be serialized', 'invalid_params'))
+    }
+    this.sequence += 1
+    const line = Buffer.from(serialized + '\n', 'utf8')
     const lineBytes = line.length
     if (lineBytes > this.maxBytes) return Promise.reject(bridgeError('Operation exceeds bridge message limit', 'request_too_large'))
     if (this.socket.writableLength + lineBytes > 40 * 1024 * 1024) return Promise.reject(bridgeError('Desktop bridge output queue is full', 'bridge_busy'))

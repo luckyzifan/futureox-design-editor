@@ -143,7 +143,7 @@ test('MCP tools/list/call reaches root-bound workspace CAS and history in real t
     const stale = await call('settings.get')
     assert.equal(stale.structuredContent.error.code, 'STALE_SESSION')
     host.revoke(connection.owner)
-    const revoked = await call('settings.get', {}, { documentId: state.documentId, session: state.session })
+    const revoked = await call('settings.get')
     assert.equal(revoked.structuredContent.error.code, 'SESSION_CLOSED')
     await connection.close()
     connection = await connect()

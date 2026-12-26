@@ -27,9 +27,13 @@ test('read-only bridge never advertises or invokes writes', async () => {
   await assert.rejects(backend.callTool('design_nodes_create', {}), /Unknown design tool/)
   assert.equal(calls.length, 0)
 })
-test('writes require explicit current fences and forward exact arguments', async () => {
-  const { backend, calls } = fixture({ target: { documentId: 'initial', session: 0 } })
+test('writes require explicit current fences and enforce pinned host targets', async () => {
+  const { backend, calls } = fixture({ target: { documentId: 'doc', session: 2 } })
   assert.equal((await backend.callTool('design_nodes_create', { params: { nodes: [] } })).ok, false)
+  assert.equal(calls.length, 0)
+  const mismatched = await backend.callTool('design_nodes_create', { documentId: 'other', session: 9, expectedRevision: 3, params: { nodes: [] } })
+  assert.equal(mismatched.ok, false)
+  assert.equal(mismatched.error.code, 'target_mismatch')
   assert.equal(calls.length, 0)
   const controller = new AbortController()
   const args = { documentId: 'doc', session: 2, expectedRevision: 3, params: { nodes: [{ name: 'Text' }] } }
@@ -38,12 +42,18 @@ test('writes require explicit current fences and forward exact arguments', async
   assert.deepEqual(calls[0].request, { id: 7, method: 'nodes.create', ...args })
   assert.equal(calls[0].context.signal, controller.signal)
 })
-test('initial read uses handshake target fences; caller overrides are preserved', async () => {
+test('initial read uses handshake target fences; caller overrides fail closed on pinned targets', async () => {
   const { backend, calls } = fixture({ target: { documentId: 'initial', session: 2 } })
   await backend.callTool('design_document_inspect', {})
   assert.deepEqual(calls[0].request, { method: 'document.inspect', params: {}, documentId: 'initial', session: 2 })
-  await backend.callTool('design_document_inspect', { documentId: 'other', session: 8 })
-  assert.equal(calls[1].request.documentId, 'other')
+  const hijacked = await backend.callTool('design_document_inspect', { documentId: 'other', session: 8 })
+  assert.equal(hijacked.ok, false)
+  assert.equal(hijacked.error.code, 'target_mismatch')
+  assert.equal(calls.length, 1)
+  const unbound = fixture()
+  await unbound.backend.callTool('design_document_inspect', { documentId: 'other', session: 8 })
+  assert.equal(unbound.calls[0].request.documentId, 'other')
+  assert.equal(unbound.calls[0].request.session, 8)
 })
 test('invalid wrappers never reach backend', async () => {
   const { backend, calls } = fixture()

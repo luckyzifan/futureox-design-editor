@@ -44,9 +44,12 @@ export function remapPasteReplacePrototypeTarget(doc: DesignDocument, oldId: str
   if (!oldNode || !newNode) return
   const sameKind = oldNode.kind === newNode.kind
   const remapEvents = (events: Interaction[]) => {
-    for (const event of events) for (const list of actionLists(event)) for (const action of allActions(list))
+    for (const event of events) for (const list of actionLists(event)) for (const action of allActions(list)) {
       if (nodeActions.has(action.kind) && action.target === oldId && pasteReplaceActionCompatible(action, oldNode, newNode))
         action.target = newId
+      if (action.kind === 'set-variable' && action.targetNodeId === oldId)
+        action.targetNodeId = newId
+    }
   }
   const p = doc.prototype
   if (p) {
@@ -227,10 +230,17 @@ export function applyPasteReplaceSemantics(doc: DesignDocument, oldId: string, n
 export function normalizedClipboardOverrideInteractions(value: unknown): Interaction[] | undefined {
   const validActions = (actions: unknown, depth = 0): boolean =>
     depth <= 128 && Array.isArray(actions) && actions.every(action => {
-      if (!action || typeof action !== 'object') return false
-      const candidate = action as { kind?: unknown; thenActions?: unknown; elseActions?: unknown }
+      if (!action || typeof action !== 'object' || Array.isArray(action)) return false
+      const candidate = action as { kind?: unknown; thenActions?: unknown; elseIf?: unknown; elseActions?: unknown }
       return typeof candidate.kind === 'string'
         && (candidate.thenActions === undefined || validActions(candidate.thenActions, depth + 1))
+        && (candidate.elseIf === undefined || (Array.isArray(candidate.elseIf) && candidate.elseIf.every(branch => {
+          if (!branch || typeof branch !== 'object' || Array.isArray(branch)) return false
+          const item = branch as { condition?: unknown; actions?: unknown }
+          return !!item.condition && typeof item.condition === 'object' && !Array.isArray(item.condition)
+            && typeof (item.condition as { kind?: unknown }).kind === 'string'
+            && validActions(item.actions, depth + 1)
+        })))
         && (candidate.elseActions === undefined || validActions(candidate.elseActions, depth + 1))
     })
   if (!Array.isArray(value) || !value.every(event => {
@@ -262,6 +272,10 @@ function collectEventVariableDependencies(
       for (const key of [action.targetVariable, action.targetVariableData?.id, action.transitionDurationVar, action.transitionEasingVar])
         if (typeof key === 'string' && key) variables.add(key)
       for (const ref of expressionVariables(action.expression)) variables.add(ref.id)
+      for (const ref of expressionVariables(action.linkParam)) variables.add(ref.id)
+      for (const branch of action.elseIf ?? []) {
+        for (const ref of expressionVariables(branch.condition)) variables.add(ref.id)
+      }
     }
   }
 }
@@ -310,6 +324,7 @@ export function captureClipboardSemantics(
     if (!('get' in replaceRootTargets)) return replaceRootTargets.has(targetId)
     const replacement = replaceRootTargets.get(targetId), oldNode = source.nodes[targetId]
     if (!replacement || !oldNode) return false
+    if (action?.kind === 'set-variable') return true
     return action ? pasteReplaceActionCompatible(action, oldNode, replacement) : oldNode.kind === replacement.kind
   }
   if (cut) {
@@ -324,7 +339,9 @@ export function captureClipboardSemantics(
     }
   }
   const hasBlockedExternalTarget = (events: readonly Interaction[]) => events.some(event => actionLists(event).some(list =>
-    allActions(list).some(action => nodeActions.has(action.kind) && !!action.target && selected.has(action.target) && !canReplaceTarget(action.target, action))))
+    allActions(list).some(action =>
+      (nodeActions.has(action.kind) && !!action.target && selected.has(action.target) && !canReplaceTarget(action.target, action)) ||
+      (action.kind === 'set-variable' && !!action.targetNodeId && selected.has(action.targetNodeId) && !canReplaceTarget(action.targetNodeId, action)))))
   const interactions: NonNullable<DesignDocument['prototype']>['interactions'] = {}
   const overrideInteractions: ClipboardSemantics['overrideInteractions'] = []
   const captureEvents = (events: Interaction[]) => {
@@ -335,6 +352,10 @@ export function captureClipboardSemantics(
         if (nodeActions.has(action.kind) && target && !selected.has(target)) {
           if (rejectExternalTargets) throw new Error('所选图层的原型指向选区外目标，请一并选择目标后再复制；原图层已保留')
           retainedTargets.add(target)
+        }
+        if (action.kind === 'set-variable' && action.targetNodeId && !selected.has(action.targetNodeId)) {
+          if (rejectExternalTargets) throw new Error('所选图层的原型指向选区外目标，请一并选择目标后再复制；原图层已保留')
+          retainedTargets.add(action.targetNodeId)
         }
       }
   }
@@ -433,12 +454,24 @@ function pageNodeIds(doc: DesignDocument, pageId: string): Set<string> {
 function pruneClipboardTargets(semantics: ClipboardSemantics, droppedTargets: ReadonlySet<string>): ClipboardSemantics {
   if (!droppedTargets.size) return semantics
   const prune = (actions: PrototypeAction[]): PrototypeAction[] => actions.flatMap(action => {
-    if (nodeActions.has(action.kind) && action.target && droppedTargets.has(action.target)) return []
+    if (
+      (nodeActions.has(action.kind) && action.target && droppedTargets.has(action.target)) ||
+      (action.kind === 'set-variable' && action.targetNodeId && droppedTargets.has(action.targetNodeId))
+    ) return []
     const next: PrototypeAction = { ...action }
-    const hadBranches = !!action.thenActions?.length || !!action.elseActions?.length
+    const hadBranches = !!action.thenActions?.length
+      || !!action.elseIf?.some(branch => branch.actions?.length)
+      || !!action.elseActions?.length
     if (action.thenActions) next.thenActions = prune(action.thenActions)
+    if (action.elseIf) {
+      const prunedElseIf = action.elseIf
+        .map(branch => ({ ...branch, actions: prune(branch.actions ?? []) }))
+        .filter(branch => branch.actions.length > 0)
+      if (prunedElseIf.length) next.elseIf = prunedElseIf
+      else delete next.elseIf
+    }
     if (action.elseActions) next.elseActions = prune(action.elseActions)
-    if (next.kind === 'if' && hadBranches && !next.thenActions?.length && !next.elseActions?.length) return []
+    if (next.kind === 'if' && hadBranches && !next.thenActions?.length && !next.elseIf?.length && !next.elseActions?.length) return []
     return [next]
   })
   const pruneEvents = (events: Interaction[]) => events.flatMap(event => {
@@ -535,6 +568,8 @@ export function applyClipboardSemantics(
       if (nodeActions.has(action.kind) && action.target && !semantics.retainedTargets.has(action.target)) action.target = ids.get(action.target) || action.target
       else if (action.kind === 'set-variable') {
         if (action.target) action.target = design.variables.get(action.target) || action.target
+        if (action.targetNodeId && !semantics.retainedTargets.has(action.targetNodeId))
+          action.targetNodeId = ids.get(action.targetNodeId) || action.targetNodeId
         if (action.targetVariableSetId) action.targetVariableSetId = design.collections.get(action.targetVariableSetId) || action.targetVariableSetId
         if (action.targetVariableSetKey) action.targetVariableSetKey = design.collections.get(action.targetVariableSetKey) || action.targetVariableSetKey
       }
@@ -543,6 +578,10 @@ export function applyClipboardSemantics(
       if (action.transitionDurationVar) action.transitionDurationVar = design.variables.get(action.transitionDurationVar) || action.transitionDurationVar
       if (action.transitionEasingVar) action.transitionEasingVar = design.variables.get(action.transitionEasingVar) || action.transitionEasingVar
       for (const ref of expressionVariables(action.expression)) ref.id = design.variables.get(ref.id) || ref.id
+      for (const ref of expressionVariables(action.linkParam)) ref.id = design.variables.get(ref.id) || ref.id
+      for (const branch of action.elseIf ?? []) {
+        for (const ref of expressionVariables(branch.condition)) ref.id = design.variables.get(ref.id) || ref.id
+      }
     }
     return event
   }

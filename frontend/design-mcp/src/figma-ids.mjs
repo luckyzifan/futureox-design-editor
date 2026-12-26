@@ -36,9 +36,9 @@ export function fileKeyForDocument(documentId) {
   return createHash('sha256').update(`futureox-file-key\0${String(documentId ?? '')}`).digest('hex')
 }
 
-/** Rewrite URL hyphens (`1-23`, `I1-2;3-4`) to the colon form the rest of the API uses. */
+/** Rewrite URL hyphens (`1-23`, `I1-2;3-4`, `T1-2-3`) to the colon form the rest of the API uses. */
 export function normalizeNodeId(value) {
-  return typeof value === 'string' ? value.replace(/(\d)-(\d)/g, '$1:$2') : value
+  return typeof value === 'string' ? value.replace(/(?<=\d)-(?=\d)/g, ':') : value
 }
 
 export function isSimpleNodeId(value) {
@@ -120,9 +120,11 @@ export function spokenNodeId(localId, pages) {
   return syntheticNodeId(localId)
 }
 
+// Strip XML 1.0 illegal control chars, noncharacters (U+FFFE/U+FFFF), and lone surrogates.
+const XML_ILLEGAL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
 const XML_SPECIAL = /[&<>"]/
 function xmlEscape(value) {
-  const text = String(value ?? '')
+  const text = String(value ?? '').replace(XML_ILLEGAL, '')
   return XML_SPECIAL.test(text)
     ? text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
     : text
@@ -138,13 +140,20 @@ function tagFor(node) {
   return typeof kind === 'string' && TAGS.has(kind) ? kind : 'frame'
 }
 
+function finiteNumber(...candidates) {
+  for (const value of candidates) {
+    if (typeof value === 'number' && Number.isFinite(value)) return value
+  }
+  return undefined
+}
+
 function positionAttrs(node) {
   const transform = Array.isArray(node?.transform) && node.transform.length === 6 ? node.transform : null
   const bounds = node?.worldBounds && typeof node.worldBounds === 'object' ? node.worldBounds : null
-  const x = Number.isFinite(node?.x) ? node.x : transform ? transform[4] : Number.isFinite(bounds?.x) ? bounds.x : undefined
-  const y = Number.isFinite(node?.y) ? node.y : transform ? transform[5] : Number.isFinite(bounds?.y) ? bounds.y : undefined
-  const width = Number.isFinite(node?.width) ? node.width : Number.isFinite(bounds?.width) ? bounds.width : undefined
-  const height = Number.isFinite(node?.height) ? node.height : Number.isFinite(bounds?.height) ? bounds.height : undefined
+  const x = finiteNumber(node?.x, transform?.[4], bounds?.x)
+  const y = finiteNumber(node?.y, transform?.[5], bounds?.y)
+  const width = finiteNumber(node?.width, bounds?.width)
+  const height = finiteNumber(node?.height, bounds?.height)
   return `${x === undefined ? '' : ` x="${x}"`}${y === undefined ? '' : ` y="${y}"`}${width === undefined ? '' : ` width="${width}"`}${height === undefined ? '' : ` height="${height}"`}`
 }
 
