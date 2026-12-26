@@ -56,6 +56,14 @@ export class NavigationZoom {
   get active() { return this.sample.active }
   get zoom() { return this.target.zoom }
   get pointerHeld() { return this.held }
+  finishWheel(view: CanvasCamera, now: number) {
+    if (!this.active || this.held || this.panning || this.direction !== 'in' && this.direction !== 'out' ||
+        this.target.x !== view.x || this.target.y !== view.y || this.target.zoom !== view.zoom) return
+    this.direction = undefined
+    this.changedAt = -Infinity
+    this.stableFrames = 0
+    return this.publish(false, now)
+  }
   /** Includes incoming zoom steps before the preview sampling cadence. */
   isZoomingIn(view: CanvasCamera) {
     if (view.zoom !== this.target.zoom) return view.zoom > this.target.zoom

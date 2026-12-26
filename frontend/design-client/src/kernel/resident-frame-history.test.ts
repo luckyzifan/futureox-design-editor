@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { blank, node } from '../model'
+import { blank, effect, node } from '../model'
 import { pageShapeHistoryCandidate, resizingBoard } from './resident-frame-history'
 
 test('only a complex clipped page root changing dimensions asks for an early exact viewport', () => {
@@ -16,6 +16,9 @@ test('only a complex clipped page root changing dimensions asks for an early exa
   expect(resizingBoard(d, next, page.id, { ...board })).toBe(false)
   expect(resizingBoard(d, next, 'missing', board)).toBe(false)
   expect(resizingBoard(d, { ...next, pages: [...d.pages] }, page.id, board)).toBe(false)
+  next.nodes[board.id].effects = [{ ...effect('background-blur'), sketchBackdrop: true, visible: true }]
+  expect(resizingBoard(d, next, page.id, board)).toBe(false)
+  next.nodes[board.id].effects = []
   next.nodes[board.id].width = board.width
   next.nodes[board.id].transform = [0, 1, -1, 0, 0, 5]
   expect(resizingBoard(d, next, page.id, board)).toBe(false)

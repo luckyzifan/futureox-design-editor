@@ -7,6 +7,7 @@ import type { RasterTile } from './tile-cache'
 import type { ViewportPreviewCacheEntry } from './viewport-preview-cache'
 import type { PresentationOwnership } from './presentation-ownership'
 import { tileHasNativePhase } from './tile-preview'
+import { pageHasSketchBackdrop } from './canvas-effect-sampling'
 
 /** A filtered board resize invalidates the child layout and cannot use the
  * translation lease. Start the same exact viewport the settled path uses
@@ -19,7 +20,7 @@ export function resizingBoard(before: SurfaceProps['document'], after: SurfacePr
       !before.pages.find(page => page.id === pageId)?.children.includes(selected.id)) return false
   const next = projectedNode(after, selected.id)
   return next?.kind === 'frame' && next.clip && (old.width !== next.width || old.height !== next.height) &&
-    selectionSubtreeExceeds(after, [selected.id], 16)
+    selectionSubtreeExceeds(after, [selected.id], 16) && !pageHasSketchBackdrop(after, pageId)
 }
 
 /** A bounded root repair can cross below the slow-frame threshold. Keep

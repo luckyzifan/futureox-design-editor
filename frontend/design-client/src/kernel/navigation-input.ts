@@ -1,4 +1,5 @@
 import { wheelDeltaPixels, type CanvasCamera, type CanvasSize } from '../canvas-camera'
+import { transferWheelEnd } from '../wheel-camera-gesture'
 import type { NavigationJournal } from './navigation-journal'
 
 type Wheel = { deltaX: number; deltaY: number; deltaMode: number }
@@ -23,6 +24,7 @@ export function recordNavigationInput(owner: object, event: Wheel, size: CanvasS
 }
 /** Carry the latest input across an explicit copy of the accepted camera. */
 export function transferNavigationInput(owner: object, from: CanvasCamera, to: CanvasCamera) {
+  transferWheelEnd(from, to)
   const group = sinks.get(owner)
   if (!group) return
   for (const sink of group) {

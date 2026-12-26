@@ -1,8 +1,45 @@
 import {expect,test} from 'vitest'
-import {WheelCameraGesture, WheelModifierHistory} from './wheel-camera-gesture'
+import {WheelCameraGesture, WheelModifierHistory, releasedWheelZoom} from './wheel-camera-gesture'
+import {transferNavigationInput} from './kernel/navigation-input'
 import {MAX_CANVAS_ZOOM,MIN_CANVAS_ZOOM,isNativePinch,wheelCamera,screenToWorld} from './canvas-camera'
 const size={width:855,height:888},anchor={x:427.5,y:444}
 const initial={x:-1332.43125,y:3.6218749999999886,zoom:.4036458333333333}
+test.each(['ctrl', 'meta'])('physical %s release follows only the final accepted camera and its exact copies', key => {
+  const owner = {}, history = new WheelModifierHistory()
+  const down = { ctrlKey: key === 'ctrl', metaKey: key === 'meta', timeStamp: 100 }
+  const up = { ctrlKey: false, metaKey: false, timeStamp: 300 }
+  history.record(down)
+  const first = { ...initial }, last = { ...initial, zoom: 2 }
+  history.acceptZoom({ ...down, timeStamp: 150 }, first, true)
+  history.acceptZoom({ ...down, timeStamp: 250 }, last, true)
+  const normalized = { ...last }, accepted = { ...last }, other = { ...last, x: 0 }
+  transferNavigationInput(owner, last, normalized)
+  transferNavigationInput(owner, normalized, accepted)
+  transferNavigationInput(owner, last, other)
+  expect(releasedWheelZoom(accepted)).toBe(false)
+  history.record(up)
+  expect(releasedWheelZoom(first)).toBe(false)
+  expect(releasedWheelZoom(accepted)).toBe(true)
+  expect(releasedWheelZoom(other)).toBe(false)
+  expect(releasedWheelZoom({ ...accepted })).toBe(false)
+  const late = { ...last }
+  history.acceptZoom({ ...down, timeStamp: 290 }, late, true)
+  expect(releasedWheelZoom(late)).toBe(true)
+  history.acceptZoom({ ...down, timeStamp: 310 }, late, false)
+  expect(releasedWheelZoom(late)).toBe(false)
+})
+
+test('pinch, cancelled gestures and a new page cannot borrow key release', () => {
+  const camera = { ...initial }, history = new WheelModifierHistory()
+  const down = { ctrlKey: true, metaKey: false, timeStamp: 100 }
+  history.acceptZoom(down, camera, true)
+  expect(releasedWheelZoom(camera)).toBe(false)
+  history.record(down)
+  history.acceptZoom({ ...down, timeStamp: 110 }, camera, true)
+  history.reset()
+  history.record({ ctrlKey: false, metaKey: false, timeStamp: 120 })
+  expect(releasedWheelZoom(camera)).toBe(false)
+})
 test('wheel deltas queued before Ctrl release retain their mouse-wheel gain', () => {
   const history = new WheelModifierHistory()
   const event = { deltaX: 0, deltaY: 184.84, deltaMode: 0, ctrlKey: true }

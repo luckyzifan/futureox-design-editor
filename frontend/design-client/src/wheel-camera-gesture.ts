@@ -2,12 +2,36 @@ import {clampCanvasZoom,wheelCamera,wheelDeltaPixels,zoomAt,type CanvasCamera,ty
 import type {Point} from './model'
 
 type ModifierTiming = { down?: number; completed?: { down: number; up: number } }
+type WheelEnd = { released: boolean }
+const wheelEnds = new WeakMap<CanvasCamera, WheelEnd>()
+
+/** Only the last accepted camera of the physical key gesture can settle
+ * early. Explicit copies during wheel coalescing share its release signal. */
+export function transferWheelEnd(from: CanvasCamera, to: CanvasCamera) {
+  const end = wheelEnds.get(from)
+  if (end && from.zoom === to.zoom && from.x === to.x && from.y === to.y) wheelEnds.set(to, end)
+}
+export function releasedWheelZoom(view: CanvasCamera) {
+  return wheelEnds.get(view)?.released === true
+}
 
 /** Chromium can dispatch an older wheel event after the physical key release.
  * Use its input timestamp to distinguish the modifier from a new native pinch. */
 export class WheelModifierHistory {
   private ctrl: ModifierTiming = {}
   private meta: ModifierTiming = {}
+  private latest?: WheelEnd
+
+  acceptZoom(event: Pick<WheelEvent, 'ctrlKey' | 'metaKey' | 'timeStamp'>, camera: CanvasCamera, zoomed: boolean) {
+    this.latest = undefined
+    wheelEnds.delete(camera)
+    const physical = this.at(event.timeStamp)
+    if (!zoomed || !(event.ctrlKey && physical.ctrl || event.metaKey && physical.meta)) return
+    // A wheel packet may have been queued just before a physical key-up.
+    const end = { released: this.ctrl.down === undefined && this.meta.down === undefined }
+    wheelEnds.set(camera, end)
+    if (!end.released) this.latest = end
+  }
 
   record(event: Pick<KeyboardEvent, 'ctrlKey' | 'metaKey' | 'timeStamp'>) {
     const update = (timing: ModifierTiming, pressed: boolean) => {
@@ -19,6 +43,10 @@ export class WheelModifierHistory {
     }
     update(this.ctrl, event.ctrlKey)
     update(this.meta, event.metaKey)
+    if (!event.ctrlKey && !event.metaKey && this.latest) {
+      this.latest.released = true
+      this.latest = undefined
+    }
   }
 
   at(time: number) {
@@ -31,6 +59,7 @@ export class WheelModifierHistory {
   }
 
   reset() {
+    this.latest = undefined
     this.ctrl = {}
     this.meta = {}
   }
