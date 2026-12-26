@@ -2407,15 +2407,8 @@ export function AnimationPanel({
                 onCommit={(value) => {
                   const n = Number(value)
                   if (!Number.isFinite(n) || n < 1 || n > 600000) return
-                  update('修改动画时长', (c) => {
-                    const prevDuration = c.durationMs
-                    scaleClipDuration(c, n)
-                    for (const track of c.motion?.pathTrims ?? [])
-                      for (const key of [...(track.start ?? []), ...(track.end ?? [])]) key.timeMs = key.timeMs / prevDuration * n
-                    for (const track of c.motion?.audio ?? []) {
-                      track.startMs = Math.min(n - 1, track.startMs / prevDuration * n)
-                      track.durationMs = Math.min(track.durationMs, n - track.startMs)
-                    }
+                  update('修改动画时长', (c, doc) => {
+                    scaleClipDuration(c, n, doc)
                   })
                   setTime(current => Math.min(current, n))
                 }}

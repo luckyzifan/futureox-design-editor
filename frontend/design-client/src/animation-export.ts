@@ -1,3 +1,4 @@
+import { PNG_SIG, readAnimationPng } from './animation-png-frame'
 import { unzlibSync, zipSync, zlibSync } from 'fflate'
 import {
   ANIMATION_PROPERTY_CHANNELS,
@@ -294,6 +295,11 @@ function lottieColorRgba(
   return parsed.rgba
 }
 
+function namedControlPoints(name: NamedEasing) {
+  if (!Object.hasOwn(NAMED_CUBIC,name)) throw new Error('Invalid named animation easing')
+  return NAMED_CUBIC[name]
+}
+
 function cssEasingString(easing: Easing, durationMs: number, warnings: Set<string>): string {
   if (easing.kind === 'linear') return 'linear'
   if (easing.kind === 'hold') return 'steps(1, end)'
@@ -301,7 +307,7 @@ function cssEasingString(easing: Easing, durationMs: number, warnings: Set<strin
     return `cubic-bezier(${fmt(easing.x1)}, ${fmt(easing.y1)}, ${fmt(easing.x2)}, ${fmt(easing.y2)})`
   }
   if (easing.kind === 'named') {
-    const [x1, y1, x2, y2] = NAMED_CUBIC[easing.name]
+    const [x1, y1, x2, y2] = namedControlPoints(easing.name)
     return `cubic-bezier(${fmt(x1)}, ${fmt(y1)}, ${fmt(x2)}, ${fmt(y2)})`
   }
   warnings.add(
@@ -554,13 +560,15 @@ export function exportAnimationCss(doc: DesignDocument, clip: AnimationClip): An
       if (merged.keyframes.length) keys = merged.keyframes
     }
     if (!keys.length) return
+    if (keys.some(k => !Number.isFinite(k.timeMs) || k.timeMs < 0 || k.timeMs > clip.durationMs))
+      throw new Error('CSS keyframe is outside the clip')
     const stops: Array<{ timeMs: number; value: Pose; easing: Easing }> = keys.map((key) => ({
       timeMs: key.timeMs,
       value: key.value,
       easing: key.easing,
     }))
     if (clip.durationMs > 0 && stops[0].timeMs > 0) {
-      stops.unshift({ timeMs: 0, value: sampleTrackPose(track, 0), easing: stops[0].easing })
+      stops.unshift({ timeMs: 0, value: sampleTrackPose(track, 0), easing: {kind:'linear'} })
     }
     const frames: string[] = []
     for (let i = 0; i < stops.length; i++) {
@@ -575,7 +583,7 @@ export function exportAnimationCss(doc: DesignDocument, clip: AnimationClip): An
       keyframesCount += 1
     }
     blocks.push(`@keyframes ${animName} {\n${frames.join('\n')}\n}`)
-    const delayPart = clip.delayMs > 0 ? ` ${fmt(clip.delayMs, 0)}ms` : ''
+    const delayPart = clip.delayMs !== 0 ? ` ${fmt(clip.delayMs, 0)}ms` : ''
     const classDecls = [
       `  animation: ${animName} ${fmt(clip.durationMs, 0)}ms${delayPart} ${iter} ${dir} both;`,
     ]
@@ -627,7 +635,7 @@ function lottieBezierHandles(easing: Easing): {
     return { o: { x: [x1], y: [easing.y1] }, i: { x: [x2], y: [easing.y2] } }
   }
   if (easing.kind === 'named') {
-    const [x1, y1, x2, y2] = NAMED_CUBIC[easing.name]
+    const [x1, y1, x2, y2] = namedControlPoints(easing.name)
     return { o: { x: [x1], y: [y1] }, i: { x: [x2], y: [y2] } }
   }
   return { o: { x: [0.167], y: [0.167] }, i: { x: [0.833], y: [0.833] }, needsBake: true }
@@ -1204,7 +1212,7 @@ export function exportAnimationLottieJson(
       for (const ancTrack of animatedAncestors) {
         for (const key of semanticTrackKeyframes(ancTrack)) times.add(clampTime(key.timeMs))
         if (ancTrack.properties) {
-          for (const ch of ['position', 'size', 'rotation'] as const) {
+          for (const ch of ['position', 'size', 'rotation','opacity'] as const) {
             for (const key of ancTrack.properties[ch] ?? []) times.add(clampTime(key.timeMs))
           }
         }
@@ -1225,7 +1233,7 @@ export function exportAnimationLottieJson(
     const sameEasing = (a: Easing, b: Easing): boolean => JSON.stringify(a) === JSON.stringify(b)
     const mergeAncestorStops = (
       ownStops: Array<{ timeMs: number; value: number[]; easing: Easing }>,
-      channel: 'position' | 'size' | 'rotation',
+      channel: 'position' | 'size' | 'rotation' | 'opacity',
       sampleValue: (timeMs: number) => number[],
     ): Array<{ timeMs: number; value: number[]; easing: Easing }> => {
       if (!animatedAncestors.length) {
@@ -1259,7 +1267,8 @@ export function exportAnimationLottieJson(
           Math.abs(sampleTrackPose(track, t0).width - sampleTrackPose(track, t1).width) > 1e-4 ||
           Math.abs(sampleTrackPose(track, t0).height - sampleTrackPose(track, t1).height) > 1e-4
         if (selfMoved) activeEasings.push(selfEasing)
-        let needsDense = false
+        let needsDense = channel === 'opacity' && animatedAncestors.some(anc =>
+          sampleTrackPose(anc,t0).opacity !== sampleTrackPose(anc,t1).opacity)
         for (const anc of ancChannelStops) {
           const p0 = sampleTrackPose(anc.track, t0)
           const p1 = sampleTrackPose(anc.track, t1)
@@ -1355,12 +1364,10 @@ export function exportAnimationLottieJson(
       }
     }
 
-    const opacityStops = trackChannelStops(
-      track,
-      'opacity',
-      (p) => p.opacity,
-      (v) => [v * 100],
-    ).map((stop) => ({ ...stop, value: [sampledWorld(stop.timeMs).pose.opacity * 100] }))
+    const opacityAt = (time: number) => animatedAncestors.reduce(
+      (opacity, anc) => opacity * sampleTrackPose(anc,time).opacity, sampleTrackPose(track,time).opacity * 100)
+    const opacityStops = mergeAncestorStops(
+      trackChannelStops(track,'opacity',p => p.opacity,v => [v*100]), 'opacity', time => [opacityAt(time)])
 
     const autoOrient = validMotionPath?.orientToPath ? 1 : 0
     const ks = {
@@ -1404,7 +1411,7 @@ export function exportAnimationLottieJson(
         track,
         opacityStops,
         clampTime,
-        (timeMs) => sampledWorld(timeMs).pose.opacity * 100,
+        opacityAt,
         textFillAlphaAt,
       )
       const textFillRgbAt = (timeMs: number): string | undefined => {
@@ -1796,7 +1803,7 @@ function easingHasOvershoot(easing: Easing): boolean {
     return easing.y1 < 0 || easing.y1 > 1 || easing.y2 < 0 || easing.y2 > 1
   }
   if (easing.kind === 'named') {
-    const [, y1, , y2] = NAMED_CUBIC[easing.name]
+    const [, y1, , y2] = namedControlPoints(easing.name)
     return y1 < 0 || y1 > 1 || y2 < 0 || y2 > 1
   }
   return false
@@ -1812,7 +1819,7 @@ function smilSplineForEasing(easing: Easing, reverse = false, warnings?: Set<str
   if (easing.kind === 'cubic') {
     values = [easing.x1, easing.y1, easing.x2, easing.y2]
   } else if (easing.kind === 'named') {
-    values = NAMED_CUBIC[easing.name]
+    values = namedControlPoints(easing.name)
   }
   if (!values) return '0 0 1 1'
   if (reverse) values = [1 - values[2], 1 - values[3], 1 - values[0], 1 - values[1]]
@@ -2002,9 +2009,11 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
     if (hasOvershoot) {
       warnings.add(`Overshoot easing on "${name}" is sampled into dense linear SMIL keyframes because SMIL keySplines restrict control points to [0, 1].`)
     }
-    const denseSampling = hasSpring || hasOvershoot
+    const mixedHold = hasHold && easingStops.some(k => k.easing.kind !== 'hold')
+    if (mixedHold) warnings.add('Mixed hold segments are sampled with a short step at the transition in SMIL.')
     const stopFracs = stops.map((k) => (clip.durationMs > 0 ? Math.min(1, Math.max(0, k.timeMs / clip.durationMs)) : 0))
     const animatedAncestors = ancestorNodeIds(track.nodeId).filter((ancId) => trackByNode.has(ancId))
+    const denseSampling = hasSpring || hasOvershoot || mixedHold || animatedAncestors.length > 0
     const mergedStopFracs = animatedAncestors.length > 0 && clip.durationMs > 0
       ? [...new Set([
           ...stopFracs,
@@ -2014,6 +2023,10 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
           }),
         ])].sort((a, b) => a - b)
       : stopFracs
+    if (denseSampling) for (let i=0;i<easingStops.length;i++) {
+      if (easingStops[i].easing.kind === 'hold' && stopFracs[i+1] - stopFracs[i] > .0002)
+        mergedStopFracs.push(stopFracs[i+1] - .0002)
+    }
     const baseFracs = denseSampling
       ? [...new Set([...Array.from({ length: 25 }, (_, i) => i / 24), ...mergedStopFracs])].sort((a, b) => a - b)
       : mergedStopFracs
@@ -2045,6 +2058,8 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
       const ancTrack = trackByNode.get(ancId)
       return ancTrack ? [ancTrack] : []
     })
+    const opacities = sampledPoses.map((p,i) => ancTracks.reduce(
+      (alpha,anc) => alpha * sampleTrackPose(anc,sourceFracs[i] * clip.durationMs).opacity,p.opacity))
     const sumUnwrappedRot = (timeMs: number) =>
       unwrappedTrackRotationAt(track, timeMs) + ancTracks.reduce((acc, anc) => acc + unwrappedTrackRotationAt(anc, timeMs), 0)
     const rotBaseOffset = initialDecomp.rotationDeg - sumUnwrappedRot(0)
@@ -2090,6 +2105,9 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
       if (clip.delayMs > 0 && (Math.abs(startPt.x) > 1e-3 || Math.abs(startPt.y) > 1e-3)) {
         baseTransformParts.push(`translate(${fmt(startPt.x)} ${fmt(startPt.y)})`)
       }
+      if (Math.abs(initialDecomp.rotationDeg)>1e-3) baseTransformParts.push(`rotate(${fmt(initialDecomp.rotationDeg)} 0 0)`)
+      if (Math.abs(initialDecomp.sx-1)>1e-3 || Math.abs(initialDecomp.sy-1)>1e-3)
+        baseTransformParts.push(`scale(${fmt(initialDecomp.sx)} ${fmt(initialDecomp.sy)})`)
       const forward = svgPathFromMotionPath(emitPath)
       const d = alternate ? `${forward} ${svgPathFromMotionPathReversed(emitPath)}` : forward
       const rot = track.motionPath.orientToPath ? ' rotate="auto"' : ''
@@ -2131,8 +2149,8 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
           `    <animateTransform attributeName="transform" type="scale" additive="sum" dur="${dur}"${begin} repeatCount="${repeatCount}" fill="freeze" calcMode="${calcMode}" keyTimes="${keyTimesAttr}"${keySplinesAttr} values="${scaleValues}" />`,
         )
       }
-      const opValues = sampledPoses.map((p) => fmt(p.opacity)).join(';')
-      if (sampledPoses.some((p) => Math.abs(p.opacity - initial.opacity) > 1e-3)) {
+      const opValues = opacities.map(alpha => fmt(alpha)).join(';')
+      if (opacities.some(alpha => Math.abs(alpha - opacities[0]) > 1e-3)) {
         anims.push(
           `    <animate attributeName="opacity" dur="${dur}"${begin} repeatCount="${repeatCount}" fill="freeze" calcMode="${calcMode}" keyTimes="${keyTimesAttr}"${keySplinesAttr} values="${opValues}" />`,
         )
@@ -2204,7 +2222,7 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
       }
       return parts.join('')
     })()
-    const baseOpacity = fmt(initial.opacity)
+    const baseOpacity = fmt(opacities[0] ?? initial.opacity)
     const shapeAnims = anims.length ? `${anims.join('\n')}\n` : ''
     const idAttr = `id="${xmlEscape(safeIdent(name, `layer-${idx + 1}`))}"`
     const baseTransformAttr = baseTransformParts.length ? ` transform="${baseTransformParts.join(' ')}"` : ''
@@ -2316,7 +2334,6 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
 // PNG / APNG Binary Codec (Full 32-bit RGBA + CRC32 + fflate zlib)
 // ---------------------------------------------------------------------------
 
-const PNG_SIG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 
 function concatBytes(parts: readonly Uint8Array[]): Uint8Array {
   let total = 0
@@ -2407,40 +2424,7 @@ function paethPredictor(a: number, b: number, c: number): number {
 
 /** Decodes a standard 8-bit non-interlaced RGB or RGBA PNG into raw RGBA bytes. */
 export function decodePngRgba(png: Uint8Array): { width: number; height: number; rgba: Uint8Array } {
-  if (png.byteLength < 33 || PNG_SIG.some((b, i) => png[i] !== b)) {
-    throw new Error('Invalid PNG signature')
-  }
-  const view = new DataView(png.buffer, png.byteOffset, png.byteLength)
-  let offset = 8
-  let width = 0
-  let height = 0
-  let bitDepth = 0
-  let colorType = 0
-  const idatChunks: Uint8Array[] = []
-
-  while (offset + 12 <= png.byteLength) {
-    const len = view.getUint32(offset, false)
-    const type = String.fromCharCode(png[offset + 4], png[offset + 5], png[offset + 6], png[offset + 7])
-    const dataStart = offset + 8
-    const dataEnd = dataStart + len
-    if (dataEnd + 4 > png.byteLength) throw new Error('Truncated PNG chunk')
-    if (type === 'IHDR') {
-      width = view.getUint32(dataStart, false)
-      height = view.getUint32(dataStart + 4, false)
-      bitDepth = png[dataStart + 8]
-      colorType = png[dataStart + 9]
-      const interlace = png[dataStart + 12]
-      if (bitDepth !== 8 || (colorType !== 6 && colorType !== 2) || interlace !== 0) {
-        throw new Error('Only 8-bit non-interlaced RGB/RGBA PNG frames are supported')
-      }
-    } else if (type === 'IDAT') {
-      idatChunks.push(png.subarray(dataStart, dataEnd))
-    } else if (type === 'IEND') {
-      break
-    }
-    offset = dataEnd + 4
-  }
-  if (width < 1 || height < 1 || !idatChunks.length) throw new Error('Missing PNG image data')
+  const {width,height,colorType,idatChunks} = readAnimationPng(png)
   const bpp = colorType === 6 ? 4 : 3
   const stride = width * bpp
   const inflated = unzlibSync(idatChunks.length === 1 ? idatChunks[0] : concatBytes(idatChunks))
@@ -2499,6 +2483,7 @@ export function encodeAnimatedPng(input: {
     throw new Error('APNG frame count must be between 1 and 1800')
   }
   const expectedLen = width * height * 4
+  if (input.plays !== undefined && !Number.isFinite(input.plays)) throw new Error('Invalid APNG play count')
   const plays = Math.max(0, Math.min(0x7fffffff, Math.round(input.plays ?? 0)))
 
   const delayNums = new Int32Array(frames.length)
@@ -2865,6 +2850,7 @@ export function encodeAnimatedGif(input: {
     }
   }
 
+  if (input.repeat !== undefined && !Number.isFinite(input.repeat)) throw new Error('Invalid GIF repeat count')
   const { palette, hasTransparency } = quantizeRgbaPalette(frames)
   const transparentIndex = 255
   const opaqueCount = hasTransparency ? 255 : 256
@@ -2945,11 +2931,12 @@ export function exportPngSequenceZip(input: {
   if (!frames.length || frames.length > 1800) {
     throw new Error('PNG sequence frame count must be between 1 and 1800')
   }
+  if (!Number.isFinite(fps) || fps <= 0) throw new Error('Invalid sequence frame rate')
   const pad = frames.length >= 10000 ? 5 : 4
   const files: Record<string, Uint8Array> = {}
   for (let i = 0; i < frames.length; i++) {
     const frame = frames[i]
-    if (frame.byteLength < 8 || PNG_SIG.some((b, idx) => frame[idx] !== b)) {
+    try { readAnimationPng(frame, false) } catch {
       throw new Error(`Sequence frame ${i + 1} is not a valid PNG`)
     }
     files[`frame_${String(i + 1).padStart(pad, '0')}.png`] = frame

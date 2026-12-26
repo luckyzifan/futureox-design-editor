@@ -12,6 +12,8 @@ import {
   type SpatialPose,
 } from './model'
 import { allParents } from './geometry'
+import { owningPageId, isNodeOnProtectedPage } from './protected-page-guard'
+import { isProtectedPage } from './fig-document'
 import { isEffectivelyLocked } from './layer-lock'
 import { supportsPathTrim, type MotionTracks } from './motion-tracks'
 export type Easing =
@@ -1623,14 +1625,15 @@ export function promoteLayoutSpacingSchema(doc: DesignDocument) {
   if (doc.schemaVersion < LAYOUT_SPACING_SCHEMA && hasAnimatedLayoutSpacing(doc))
     doc.schemaVersion = LAYOUT_SPACING_SCHEMA
 }
-function subtree(doc: DesignDocument, roots: string[], descendants = true) {
+function subtree(doc: DesignDocument, pageId: string, roots: string[], descendants = true) {
+  if (isProtectedPage(doc, pageId)) throw new Error('受保护的页面不能编辑动画')
   const seen = new Set<string>(),
     pending = [...roots], parents = allParents(doc)
   while (pending.length) {
     const id = pending.pop()!
     if (seen.has(id)) continue
     const n = doc.nodes[id]
-    if (!n) throw new Error('动画图层不存在')
+    if (!n || owningPageId(doc, id, parents) !== pageId) throw new Error('动画图层不存在或不在当前页面')
     if (isEffectivelyLocked(doc, id, parents)) throw new Error('动画图层已锁定，请先解锁')
     seen.add(id)
     if (descendants) pending.push(...n.children)
@@ -1652,7 +1655,7 @@ export function createClip(
     durationMs: 1000,
     delayMs: 0,
     repeat: 'once',
-    tracks: subtree(doc, selection, descendants).map((nodeId) => ({
+    tracks: subtree(doc, pageId, selection, descendants).map((nodeId) => ({
       nodeId,
       rotationTurns: 0,
       keyframes: [0, 1000].map((timeMs) => ({
@@ -1673,7 +1676,7 @@ export function recordKeyframe(
 ) {
   if (!Number.isFinite(timeMs) || timeMs < 0 || timeMs > clip.durationMs)
     throw new Error('关键帧时间超出动画长度')
-  for (const nodeId of subtree(doc, selection, descendants)) {
+  for (const nodeId of subtree(doc, clip.pageId, selection, descendants)) {
     let track = clip.tracks.find((t) => t.nodeId === nodeId)
     if (!track) {
       track = {
@@ -1710,7 +1713,7 @@ export function recordPropertyKeyframe<C extends AnimationPropertyChannel>(
 ) {
   if (!Number.isFinite(timeMs) || timeMs < 0 || timeMs > clip.durationMs)
     throw new Error('关键帧时间超出动画长度')
-  for (const nodeId of subtree(doc, selection, descendants)) {
+  for (const nodeId of subtree(doc, clip.pageId, selection, descendants)) {
     let track = clip.tracks.find((t) => t.nodeId === nodeId)
     if (!track) {
       track = {
@@ -1734,7 +1737,10 @@ export function recordPropertyKeyframe<C extends AnimationPropertyChannel>(
 }
 
 function assertTrackUnlocked(doc: DesignDocument | undefined, nodeId: string) {
-  if (doc && isEffectivelyLocked(doc, nodeId)) throw new Error('动画图层已锁定，请先解锁')
+  if (!doc) return
+  const parents = allParents(doc)
+  if (isEffectivelyLocked(doc, nodeId, parents)) throw new Error('动画图层已锁定，请先解锁')
+  if (isNodeOnProtectedPage(doc,nodeId,parents)) throw new Error('受保护的页面不能编辑动画')
 }
 
 export function movePropertyKeyframeTime<C extends AnimationPropertyChannel>(
@@ -1745,6 +1751,8 @@ export function movePropertyKeyframeTime<C extends AnimationPropertyChannel>(
   durationMs: number,
   doc?: DesignDocument,
 ): boolean {
+  if (!Number.isSafeInteger(index) || !Number.isFinite(durationMs) || !Number.isFinite(timeMs) ||
+      timeMs < 0 || timeMs > durationMs) return false
   assertTrackUnlocked(doc, track.nodeId)
   const list = track.properties?.[channel] as PropertyKeyframe<C>[] | undefined
   if (!list || index < 0 || index >= list.length) return false
@@ -1786,6 +1794,8 @@ export function moveTrackKeyframeTime(
   durationMs: number,
   doc?: DesignDocument,
 ): boolean {
+  if (!Number.isSafeInteger(index) || !Number.isFinite(durationMs) || !Number.isFinite(timeMs) ||
+      timeMs < 0 || timeMs > durationMs) return false
   assertTrackUnlocked(doc, track.nodeId)
   const propertiesActive = hasActivePropertyChannels(track)
   const list = propertiesActive ? ensureAuthoredKeyframes(track) : track.keyframes
@@ -1814,6 +1824,16 @@ export function removeTrackKeyframeAt(
   const propertiesActive = hasActivePropertyChannels(track)
   const list = propertiesActive ? ensureAuthoredKeyframes(track) : track.keyframes
   if (index < 0 || index >= list.length) return false
+  if (list.length === 1) {
+    // An attached track is removed as a unit. Keep the detached value
+    // sampleable for readers of the preceding snapshot.
+    const owner = doc?.animations?.find(clip => clip.tracks.includes(track))
+    if (owner) {
+      owner.tracks = owner.tracks.filter(row => row !== track)
+      return true
+    }
+    if (!propertiesActive) return false
+  }
   const remaining = removeKeyframeAt(list, index)
   if (propertiesActive) {
     track.authoredKeyframes = remaining
@@ -1900,17 +1920,40 @@ export function setTrackEasing(
 }
 
 /** Scales every keyframe (including per-property channels) proportionally to a new clip duration. */
-export function scaleClipDuration(clip: AnimationClip, nextDurationMs: number) {
+function visitClipTargets(clip: AnimationClip, visit: (id: string) => void) {
+  for (const track of clip.tracks) visit(track.nodeId)
+  for (const trim of clip.motion?.pathTrims ?? []) visit(trim.nodeId)
+  for (const text of clip.motion?.textAnimations ?? []) visit(text.nodeId)
+}
+
+export function scaleClipDuration(clip: AnimationClip, nextDurationMs: number, doc?: DesignDocument) {
+  if (!Number.isFinite(clip.durationMs) || clip.durationMs < 1 || nextDurationMs === clip.durationMs) return
   if (!Number.isFinite(nextDurationMs) || nextDurationMs < 1 || nextDurationMs > 600000) return
+  if (doc) {
+    const parents = allParents(doc)
+    if (isProtectedPage(doc,clip.pageId)) throw new Error('受保护的页面不能编辑动画')
+    visitClipTargets(clip, id => {
+      if (owningPageId(doc,id,parents) !== clip.pageId || isEffectivelyLocked(doc,id,parents)) throw new Error('动画图层已锁定，请先解锁')
+    })
+  }
   const ratio = nextDurationMs / clip.durationMs
+  const scaleTime = (value: number) => value === clip.durationMs ? nextDurationMs : value * ratio
+  for (const trim of clip.motion?.pathTrims ?? []) {
+    for (const key of trim.start ?? []) key.timeMs = scaleTime(key.timeMs)
+    for (const key of trim.end ?? []) key.timeMs = scaleTime(key.timeMs)
+  }
+  for (const audio of clip.motion?.audio ?? []) {
+    audio.startMs = Math.min(nextDurationMs - 1, scaleTime(audio.startMs))
+    audio.durationMs = Math.min(audio.durationMs, nextDurationMs - audio.startMs)
+  }
   for (const track of clip.tracks) {
-    if (track.authoredKeyframes) for (const k of track.authoredKeyframes) k.timeMs = k.timeMs * ratio
-    for (const k of track.keyframes) k.timeMs = k.timeMs * ratio
+    if (track.authoredKeyframes) for (const k of track.authoredKeyframes) k.timeMs = scaleTime(k.timeMs)
+    for (const k of track.keyframes) k.timeMs = scaleTime(k.timeMs)
     if (track.properties) {
       for (const ch of ANIMATION_PROPERTY_CHANNELS) {
         const list = track.properties[ch]
         if (!list) continue
-        for (const pk of list) pk.timeMs = pk.timeMs * ratio
+        for (const pk of list) pk.timeMs = scaleTime(pk.timeMs)
       }
       syncTrackCompositeKeyframes(track, nextDurationMs)
     }
@@ -1941,7 +1984,7 @@ export function timelineTimeAt(
   if (!(laneWidthPx > 0) || !(durationMs > 0)) return 0
   const raw = (offsetPx / laneWidthPx) * durationMs
   const clamped = Math.min(Math.max(Number.isFinite(raw) ? raw : 0, 0), durationMs)
-  return Math.round(clamped / TIMELINE_SNAP_MS) * TIMELINE_SNAP_MS
+  return Math.min(durationMs, Math.round(clamped / TIMELINE_SNAP_MS) * TIMELINE_SNAP_MS)
 }
 /**
  * Moves one keyframe to a new time and keeps the array sorted. The kernel
@@ -1955,7 +1998,7 @@ export function moveKeyframeTime<K extends { timeMs: number }>(
   index: number,
   timeMs: number,
 ): K[] {
-  if (index < 0 || index >= keyframes.length) return keyframes
+  if (!Number.isSafeInteger(index) || index < 0 || index >= keyframes.length || !Number.isFinite(timeMs) || timeMs < 0) return keyframes
   if (keyframes.some((k, i) => i !== index && k.timeMs === timeMs)) return keyframes
   return keyframes
     .map((k, i) => (i === index ? { ...k, timeMs } : k))
@@ -2235,6 +2278,7 @@ export function assertUnlockedAnimationEdits(before: DesignDocument, after: Desi
   }
   for (const afterClip of afterList) {
     const beforeClip = beforeClips.get(afterClip.id)
+    beforeClips.delete(afterClip.id)
     if (!beforeClip) {
       for (const track of afterClip.tracks) checkNode(track.nodeId)
       for (const trim of afterClip.motion?.pathTrims ?? []) checkNode(trim.nodeId)
@@ -2242,10 +2286,14 @@ export function assertUnlockedAnimationEdits(before: DesignDocument, after: Desi
       continue
     }
     if (unwrap(afterClip) === beforeClip) continue
+    if (beforeClip.pageId !== afterClip.pageId || beforeClip.durationMs !== afterClip.durationMs ||
+        beforeClip.delayMs !== afterClip.delayMs || beforeClip.repeat !== afterClip.repeat ||
+        !equalValue(beforeClip.motionBlur, afterClip.motionBlur)) visitClipTargets(beforeClip,checkNode)
     checkList(beforeClip.tracks, afterClip.tracks)
     checkList(beforeClip.motion?.pathTrims ?? [], afterClip.motion?.pathTrims ?? [])
     checkList(beforeClip.motion?.textAnimations ?? [], afterClip.motion?.textAnimations ?? [])
   }
+  for (const removed of beforeClips.values()) visitClipTargets(removed, checkNode)
 }
 
 export function pruneAnimations(doc: DesignDocument) {
@@ -2265,6 +2313,7 @@ export function pruneAnimations(doc: DesignDocument) {
       (t) =>
         allowed.has(t.nodeId) &&
         doc.nodes[t.nodeId] &&
+        t.keyframes.length > 0 && semanticTrackKeyframes(t).length > 0 &&
         t.keyframes.every((k) => k.value.kind === doc.nodes[t.nodeId].kind),
     )
     if (clip.motion?.pathTrims) {
