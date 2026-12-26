@@ -1638,7 +1638,7 @@ pub(super) fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String
             continue;
         };
         let mut overrides = crate::components::Overrides::new();
-        if let Some(existing_raw) = node.bindings.get("sketchStaleOverrides")
+        if let Some(existing_raw) = node.bindings.get(crate::sketch_keys::STALE_OVERRIDES)
             && let Ok(existing_entries) = serde_json::from_str::<Vec<Value>>(existing_raw)
         {
             for entry in existing_entries {
@@ -2092,7 +2092,8 @@ pub(super) fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String
         if let Some(node) = document.nodes.get_mut(&id) {
             let encoded =
                 serde_json::to_string(&stale).map_err(|e| Error::MalformedJson(e.to_string()))?;
-            node.bindings.insert("sketchStaleOverrides".into(), encoded);
+            node.bindings
+                .insert(crate::sketch_keys::STALE_OVERRIDES.into(), encoded);
         }
     }
     validate_no_symbol_swap_cycles(document)?;

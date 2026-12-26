@@ -486,7 +486,7 @@ pub(super) fn finalize_layer_tail(
                 user_info.insert("materializedInstanceGeometry".into(), json!(true));
             }
             user_info.insert("instance".into(), instance_val);
-            if let Some(raw_stale) = n.bindings.get("sketchStaleOverrides")
+            if let Some(raw_stale) = n.bindings.get(crate::sketch_keys::STALE_OVERRIDES)
                 && let Ok(mut stale_val) = serde_json::from_str::<Value>(raw_stale)
             {
                 externalize_userinfo_data_images(&mut stale_val, images);

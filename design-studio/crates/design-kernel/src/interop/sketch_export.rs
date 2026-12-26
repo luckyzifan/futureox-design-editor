@@ -3881,7 +3881,7 @@ fn prepare_prepared_layer_head(
                             "value": text,
                         }));
                     }
-                    if let Some(raw_stale) = n.bindings.get("sketchStaleOverrides")
+                    if let Some(raw_stale) = n.bindings.get(crate::sketch_keys::STALE_OVERRIDES)
                         && let Ok(stale_entries) = serde_json::from_str::<Vec<Value>>(raw_stale)
                     {
                         let mut emitted_names: BTreeSet<String> = values
