@@ -4,7 +4,32 @@ import { bearerAuthorized as authorized, loopbackAddressAllowed, loopbackHostAll
 
 const TOKEN_BYTES = 32
 const ID_PATTERN = /^[A-Za-z0-9_-]{43}$/
+const MIME_TYPE_PATTERN = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}(?:\s*;\s*[a-z0-9!#$&^_.+-]+=[a-z0-9!#$&^_.+-]+)*$/i
 export const ASSET_TTL_MS = 60 * 60 * 1000
+
+export function validAssetMimeType(mimeType) {
+  if (typeof mimeType !== 'string') return false
+  const trimmed = mimeType.trim()
+  return trimmed.length > 0 && trimmed.length <= 256 && MIME_TYPE_PATTERN.test(trimmed)
+}
+
+export function sanitizeAssetFilename(filename) {
+  if (typeof filename !== 'string') return null
+  const trimmed = filename.trim()
+  if (!trimmed) return null
+  const segments = trimmed.split(/[\\/]+/).filter(Boolean)
+  const rawBase = segments.length ? segments[segments.length - 1] : ''
+  const cleaned = rawBase
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, '')
+    .replace(/[^\x20-\x7e]/g, '_')
+    .replace(/[;"'\\/]/g, '_')
+    .replace(/\.\.+/g, '.')
+    .replace(/^\.+/, '')
+    .trim()
+    .slice(0, 200)
+  if (!cleaned || cleaned === '.' || cleaned === '..') return null
+  return cleaned
+}
 
 /** Loopback export bytes behind an unguessable id. Fetching still requires the desktop bearer. */
 export class TemporaryAssetStore {
@@ -37,6 +62,10 @@ export class TemporaryAssetStore {
   publish({ bytes, mimeType, filename, protectedIds } = {}) {
     if (!Buffer.isBuffer(bytes) || !bytes.length) throw Object.assign(new Error('Asset bytes are empty'), { code: 'artifact_unavailable' })
     if (bytes.length > this.maxBytes) throw Object.assign(new Error('Asset exceeds the export byte budget'), { code: 'artifact_unavailable' })
+    if (!validAssetMimeType(mimeType)) throw Object.assign(new Error('Invalid asset MIME type'), { code: 'invalid_params' })
+    const safeFilename = sanitizeAssetFilename(filename)
+    if (!safeFilename) throw Object.assign(new Error('Asset filename must be a non-empty safe filename'), { code: 'invalid_params' })
+    const safeMimeType = mimeType.trim()
     this.prune()
     const isProtected = id => protectedIds instanceof Set && protectedIds.has(id)
     for (const id of [...this.entries.keys()]) {
@@ -49,7 +78,7 @@ export class TemporaryAssetStore {
     }
     const id = randomBytes(TOKEN_BYTES).toString('base64url')
     const expiresAt = Date.now() + this.ttlMs
-    this.entries.set(id, { bytes, mimeType, filename, expiresAt })
+    this.entries.set(id, { bytes, mimeType: safeMimeType, filename: safeFilename, expiresAt })
     this.bytes += bytes.length
     return { id, expiresAt }
   }
@@ -133,11 +162,13 @@ export function startTemporaryAssetServer({
       response.writeHead(404).end()
       return
     }
+    const safeFilename = sanitizeAssetFilename(entry.filename) ?? 'asset.bin'
+    const safeMimeType = validAssetMimeType(entry.mimeType) ? entry.mimeType.trim() : 'application/octet-stream'
     response.writeHead(200, {
-      'content-type': entry.mimeType,
+      'content-type': safeMimeType,
       'content-length': entry.bytes.length,
       'cache-control': 'private, no-store',
-      'content-disposition': `attachment; filename="${entry.filename.replace(/["\r\n]/g, '')}"`,
+      'content-disposition': `attachment; filename="${safeFilename}"`,
     })
     response.end(request.method === 'HEAD' ? undefined : entry.bytes)
   })

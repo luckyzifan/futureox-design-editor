@@ -55,13 +55,41 @@ function setNodeBindings(node: DesignNode, bindings: Record<string, string>) {
   else delete node.bindings
 }
 
-function writeOverrideBindings(doc: DesignDocument, ownerId: string, key: string, bindings: Record<string, string>) {
+function sameBindingRecord(
+  a: Record<string, string> | undefined,
+  b: Record<string, string> | undefined,
+): boolean {
+  const entriesA = a ? Object.entries(a) : []
+  const entriesB = b ? Object.entries(b) : []
+  if (entriesA.length !== entriesB.length) return false
+  for (const [key, value] of entriesA) {
+    if (!b || !Object.hasOwn(b, key) || b[key] !== value) return false
+  }
+  return true
+}
+
+function writeOverrideBindings(
+  doc: DesignDocument,
+  ownerId: string,
+  key: string,
+  bindings: Record<string, string>,
+  sourceBindings?: Record<string, string>,
+) {
   const owner = doc.nodes[ownerId]
   if (!owner?.instance) return
   const overrides = { ...(owner.instance.overrides || {}) }
   const fields = { ...(overrides[key] || {}) }
-  fields.bindings = bindings
-  overrides[key] = fields
+  if (sameBindingRecord(bindings, sourceBindings)) {
+    delete fields.bindings
+  } else if (Object.keys(bindings).length) {
+    fields.bindings = bindings
+  } else if (sourceBindings && Object.keys(sourceBindings).length) {
+    fields.bindings = {}
+  } else {
+    delete fields.bindings
+  }
+  if (Object.keys(fields).length) overrides[key] = fields
+  else delete overrides[key]
   doc.nodes[ownerId] = { ...owner, instance: { ...owner.instance, overrides } }
 }
 
@@ -86,12 +114,21 @@ export function writeVariantAxisBinding(doc: DesignDocument, instanceId: string,
   const node = doc.nodes[instanceId]
   if (!node?.instance) throw new Error('变体轴变量只能绑定到组件实例')
   const path = variantBindingPath(axis)
+  const variables = doc.designSystem?.variables
+  const variable = typeof variableId === 'string' && variables && Object.hasOwn(variables, variableId)
+    ? variables[variableId]
+    : undefined
+  if (!variable) throw new Error('变量不存在')
+  if (!['string', 'number', 'boolean'].includes(variable.kind)) {
+    throw new Error('变体轴变量必须为字符串、数字或布尔类型')
+  }
   if (node.instanceOrigin) {
     const owner = doc.nodes[node.instanceOrigin.owner]
     if (!owner?.instance) throw new Error('实例引用无效')
+    const sourceBindings = plainRecord(doc.nodes[node.instanceOrigin.source]?.bindings)
     const next = { ...effectiveVariantBindingMap(doc, node), [path]: variableId }
     node.bindings = next
-    writeOverrideBindings(doc, node.instanceOrigin.owner, node.instanceOrigin.key, next)
+    writeOverrideBindings(doc, node.instanceOrigin.owner, node.instanceOrigin.key, next, sourceBindings)
   } else {
     node.bindings = { ...(node.bindings || {}), [path]: variableId }
     removeRootOverrideBindingPath(doc, node, path)
@@ -108,6 +145,7 @@ export function eraseVariantAxisBinding(doc: DesignDocument, instanceId: string,
   if (node.instanceOrigin) {
     const owner = doc.nodes[node.instanceOrigin.owner]
     if (!owner?.instance) return false
+    const sourceBindings = plainRecord(doc.nodes[node.instanceOrigin.source]?.bindings)
     const bindings = effectiveVariantBindingMap(doc, node)
     const had = Object.hasOwn(bindings, path) ||
       Object.hasOwn(plainRecord(owner.instance.overrides?.[node.instanceOrigin.key]?.bindings) || {}, path)
@@ -115,7 +153,7 @@ export function eraseVariantAxisBinding(doc: DesignDocument, instanceId: string,
     delete bindings[path]
     changed = true
     setNodeBindings(node, bindings)
-    writeOverrideBindings(doc, node.instanceOrigin.owner, node.instanceOrigin.key, bindings)
+    writeOverrideBindings(doc, node.instanceOrigin.owner, node.instanceOrigin.key, bindings, sourceBindings)
   } else {
     if (node.bindings && Object.hasOwn(node.bindings, path)) {
       const next = { ...node.bindings }
@@ -250,7 +288,10 @@ function updateVariantSetBindingPaths(doc: DesignDocument, setId: string, update
       const next = update(current)
       if (!next) continue
       if (Object.keys(next).length) (fields as { bindings?: Record<string, string> }).bindings = next
-      else delete (fields as { bindings?: Record<string, string> }).bindings
+      else {
+        delete (fields as { bindings?: Record<string, string> }).bindings
+        if (!Object.keys(fields).length) delete overrides[path]
+      }
     }
   }
 }
@@ -350,7 +391,10 @@ export function migrateVariantAxisBindings(
       const next = reconcile(bindings, target)
       if (!next) continue
       if (Object.keys(next).length) (fields as { bindings?: Record<string, string> }).bindings = next
-      else delete (fields as { bindings?: Record<string, string> }).bindings
+      else {
+        delete (fields as { bindings?: Record<string, string> }).bindings
+        if (!Object.keys(fields).length) delete node.instance.overrides[path]
+      }
     }
   }
 }
@@ -403,11 +447,12 @@ export function pruneVariantAxisBindings(doc: DesignDocument, instanceId: string
   if (node.instanceOrigin) {
     const owner = doc.nodes[node.instanceOrigin.owner]
     if (!owner?.instance) return
+    const sourceBindings = plainRecord(doc.nodes[node.instanceOrigin.source]?.bindings)
     const current = effectiveVariantBindingMap(doc, node)
     const { next, changed } = prune(current)
     if (!changed) return
     setNodeBindings(node, next)
-    writeOverrideBindings(doc, node.instanceOrigin.owner, node.instanceOrigin.key, next)
+    writeOverrideBindings(doc, node.instanceOrigin.owner, node.instanceOrigin.key, next, sourceBindings)
     return
   }
   if (node.bindings) {

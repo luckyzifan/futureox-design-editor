@@ -1,6 +1,15 @@
 import type { DesignDocument } from '../model'
+import { isProtectedPage } from '../fig-document'
 import { AutomationError } from './types'
 import { utf8ByteLength } from '../shared/encoding'
+
+export function isProtectedExportPage(document: DesignDocument, pageId: string): boolean {
+  if (isProtectedPage(document, pageId)) return true
+  const directInternal = (document as { internalPages?: unknown }).internalPages
+  if (Array.isArray(directInternal) && directInternal.includes(pageId)) return true
+  const page = document.pages.find(p => p.id === pageId)
+  return (page as { internalOnly?: unknown } | undefined)?.internalOnly === true
+}
 
 export type AppValue = string | number | boolean | null
 export type AppFieldType = 'string' | 'number' | 'boolean'
@@ -70,7 +79,10 @@ export function validateAppDefinition(document: DesignDocument, pageId: string, 
   if (utf8ByteLength(JSON.stringify(input)) > APP_LIMITS.configBytes) bad('configuration exceeds 256 KiB')
   const raw = object(input, ['id', 'routes', 'initialRoute', 'state', 'actions', 'collections', 'forms', 'lists', 'textBindings'], 'app')
   const page = document.pages.find(p => p.id === pageId)
-  if (!page) bad('page does not exist')
+  if (!page) return bad('page does not exist')
+  if (isProtectedExportPage(document, page.id)) {
+    throw new AutomationError('protected_page', 'app.export: cannot export a protected, internal, or read-only library page')
+  }
   const app = { ...raw, initialRoute: raw.initialRoute ?? raw.routes?.[0]?.path, state: raw.state ?? {}, actions: raw.actions ?? [], collections: raw.collections ?? [], forms: raw.forms ?? [], lists: raw.lists ?? [], textBindings: raw.textBindings ?? [] } as AppDefinition
   key(app.id, 'app.id')
   const descendants = new Set<string>(), parent = new Map<string, string>()
@@ -79,6 +91,9 @@ export function validateAppDefinition(document: DesignDocument, pageId: string, 
     if (!/^\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]*$/.test(text(route.path, 'route.path', 128))) bad('routes must be local slash paths without query, fragment, or protocol')
     text(route.title, 'route.title'); text(route.nodeId, 'route.nodeId', 128)
     const routePage = route.pageId === undefined ? page : document.pages.find(p => p.id === route.pageId)
+    if (routePage && isProtectedExportPage(document, routePage.id)) {
+      throw new AutomationError('protected_page', 'app.export: route cannot target a protected, internal, or read-only library page')
+    }
     const n = document.nodes[route.nodeId]
     if (!routePage || !Object.hasOwn(document.nodes, route.nodeId) || !routePage.children.includes(route.nodeId) || !['frame', 'section', 'group'].includes(n.kind)) bad('route.nodeId must identify a real authored page-root container on its pageId')
     if (!n.visible) bad('route container must be visible')
