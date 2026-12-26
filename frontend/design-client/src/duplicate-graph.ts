@@ -1,8 +1,9 @@
+import { rebaseAnimationTracksForReparent } from './animation-rebase'
 import { cloneValue } from './draft'
 import { repeatAfterLocalTransform, transformRepeatPivot, translateRepeatPivot } from './repeat-transforms'
 import { adoptDuplicatedVariant, insertInstance, remapReferences, stripCopiedComponentKeys } from './components'
 import { clonePageDevMeasures } from './dev-measures'
-import { allParents, apply, clampConnectorPoint, inverse, multiply, worldMatrix, type ParentMap } from './geometry'
+import { allParents, apply, clampConnectorPoint, inverse, multiply, tryInverse, worldMatrix, type ParentMap } from './geometry'
 import { defaultNodeNames, identity, node, uid, type DesignDocument, type DesignNode, type Matrix } from './model'
 import { MOTION_TRACKS_SCHEMA } from './motion-tracks'
 import { allActions } from './prototype-logic'
@@ -270,6 +271,7 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
       ? worldMatrix(source, id, parents)
       : worldMatrix(target, id, targetParentMap())
   const roots: string[] = [], reference = new Map<string, Matrix>()
+  const animationRebase = new Map<string, Matrix>()
   const pendingLists = new Map<string[], { sourceId?: string; root: string }[]>()
   const listMembers = content.roots.length > 8 ? new Map<string[], Set<string>>() : undefined
   const containsRoot = (list: string[], id: string) => {
@@ -328,14 +330,16 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
     let root: string = copied
     const parentNode = target.nodes[parent]
     const copySet = original.component && !options.page ? owningComponentSet(target, parent, targetParentMap()) : undefined
+    const parentFlows = !!parentNode?.layout && parentNode.layout.mode !== 'none'
+    let wrappedAnimated = false
     if (animated.has(id) && (options.wrapAnimated || options.transforms?.has(id)) && !copySet) {
+      wrappedAnimated = true
       const wrapper = node('group', 0, 0, original.width, original.height)
       wrapper.name = `${original.name} · 运动位置`.slice(0, 200)
       wrapper.fills = []; wrapper.strokes = []; wrapper.effects = []; wrapper.blend = 'pass-through'
       wrapper.children = [copied]
       const copiedNode = target.nodes[copied]
       if (original.sizing) {
-        const parentFlows = !!parentNode?.layout && parentNode.layout.mode !== 'none'
         const inherited = cloneValue(original.sizing)
         if (inherited.width === 'hug') inherited.width = 'fixed'
         if (inherited.height === 'hug') inherited.height = 'fixed'
@@ -345,8 +349,32 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
       }
       const sourceParentWorld = worldMatrix(source, sourceParent, parents)
       wrapper.transform = unchanged && sameParentSpace ? identity() : multiply(inverse(targetWorld(parent)), multiply(transform, sourceParentWorld))
+      let wrapperRef = sourceParentWorld
+      // Plain flow groups are refitted by kernel layout (shifting the child to
+      // (0, 0) inside the group without rewriting keyframes). Normalize the
+      // flow-wrapped child and rebase its keyframes up front so t=0 matches
+      // the new Auto Layout / Grid slot without double-offsetting.
+      if (parentFlows && !original.sizing?.absolute && copiedNode) {
+        const [a, b, c, d, tx, ty] = copiedNode.transform
+        const x0 = tx + Math.min(a * copiedNode.width, 0) + Math.min(c * copiedNode.height, 0)
+        const x1 = tx + Math.max(a * copiedNode.width, 0) + Math.max(c * copiedNode.height, 0)
+        const y0 = ty + Math.min(b * copiedNode.width, 0) + Math.min(d * copiedNode.height, 0)
+        const y1 = ty + Math.max(b * copiedNode.width, 0) + Math.max(d * copiedNode.height, 0)
+        if ([x0, x1, y0, y1].every(Number.isFinite)) {
+          if (x1 - x0 > 0) wrapper.width = Math.max(0.01, x1 - x0)
+          if (y1 - y0 > 0) wrapper.height = Math.max(0.01, y1 - y0)
+          if (Math.abs(x0) > 1e-9 || Math.abs(y0) > 1e-9) {
+            copiedNode.transform = [a, b, c, d, tx - x0, ty - y0]
+            if (copiedNode.repeat) copiedNode.repeat = translateRepeatPivot(copiedNode.repeat, -x0, -y0)
+            const shiftIn: Matrix = [1, 0, 0, 1, x0, y0]
+            wrapper.transform = multiply(wrapper.transform, shiftIn)
+            wrapperRef = multiply(sourceParentWorld, shiftIn)
+            animationRebase.set(copied, [1, 0, 0, 1, -x0, -y0])
+          }
+        }
+      }
       target.nodes[wrapper.id] = wrapper; root = wrapper.id
-      reference.set(root, sourceParentWorld)
+      reference.set(root, wrapperRef)
     } else {
       const sourceWorld = worldMatrix(source, id, parents)
       const copiedNode = target.nodes[copied]
@@ -377,6 +405,16 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
           parentNode.width = right + 24
           unbindNodeBindings(parentNode, ['width'])
         }
+      }
+    }
+    if (!wrappedAnimated && animated.has(id)) {
+      const copiedNode = target.nodes[copied]
+      if (copiedNode && copiedNode.transform.some((value, index) => Math.abs(value - original.transform[index]) > 1e-9)) {
+        const invOriginal = tryInverse(original.transform)
+        const rebase: Matrix = invOriginal
+          ? multiply(copiedNode.transform, invOriginal)
+          : [1, 0, 0, 1, copiedNode.transform[4] - original.transform[4], copiedNode.transform[5] - original.transform[5]]
+        if (rebase.every(Number.isFinite)) animationRebase.set(copied, rebase)
       }
     }
   }
@@ -474,6 +512,9 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
     }
     if (hasMotion && target.schemaVersion < MOTION_TRACKS_SCHEMA) {
       target.schemaVersion = MOTION_TRACKS_SCHEMA
+    }
+    if (animationRebase.size) {
+      rebaseAnimationTracksForReparent(target, animationRebase)
     }
   }
   if (clipIdMap.size) {

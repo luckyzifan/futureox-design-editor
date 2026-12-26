@@ -1,3 +1,4 @@
+import { parentRebaseMatrix, rebaseAnimationTracksForReparent } from './animation-rebase'
 import { fitBounds } from './canvas-camera'
 import { selectionParentBounds } from './canvas-view'
 import type { Editor } from './engine'
@@ -5,9 +6,12 @@ import { realPages } from './fig-document'
 import { inverse, multiply, unionBounds, worldMatrix, type ParentMap } from './geometry'
 import { interfacePreference } from './interface-preference'
 import { pageMoveRoots } from './layer-drop'
-import { identity, uid, type DesignDocument, type Page } from './model'
+import { identity, uid, type DesignDocument, type Matrix, type Page } from './model'
 import { commitPendingEdits } from './pending-edits'
+import { migrateCrossPageReparent } from './reparent-page-migration'
+import { setNodeTransformWithRepeat, translateNodeWithRepeat } from './repeat-transforms'
 import { frameCropPatches } from './selection-properties'
+import { breakOpenPageMaskChain } from './shape-creation'
 import { readSketchNodeBinding } from './sketch-node-bindings'
 import { SKETCH_SECTION_PADDING } from './sketch-sections'
 import { componentsPage } from './sketch-symbol'
@@ -27,7 +31,7 @@ function libraryMembers(doc: DesignDocument) {
 
 function available(editor: Editor, owner: Owner) {
   const { doc, version, busy, page } = editor.state
-  return interfacePreference.getSnapshot().uiMode === 'sketch' && !busy &&
+  return interfacePreference.getSnapshot().uiMode === 'sketch' && !editor.readOnly && !busy &&
     !editor.interactionActive && !editor.propertyPreviewActive && editor.sessionGeneration === owner.session &&
     doc === owner.doc && version === owner.version && page === owner.page
 }
@@ -101,30 +105,39 @@ export function suggestedSendPage({ doc, roots }: SendSelection, en: boolean) {
 }
 
 function place(doc: DesignDocument, target: SendTarget, roots: string[], parents: ParentMap) {
-  const children = (id: string) => doc.nodes[id]?.children ?? doc.pages.find(p => p.id === id)!.children
+  const children = (id: string) => doc.nodes[id]?.children ?? doc.pages.find(p => p.id === id)?.children
   const occupied = (ids: string[]) => ids.length ? unionBounds(ids.map(id => selectionParentBounds(doc, id))) : undefined
   const siblings = children(target.id)
+  const deltas = new Map<string, { dx: number; dy: number }>()
+  if (!siblings) return deltas
   const box = occupied(siblings)
   const gap = target.depth ? SKETCH_SECTION_PADDING : 100, margin = target.depth ? gap : 0
   let x = box ? box.x + box.width + gap : margin
   const y = box?.y ?? margin
+  const first = roots.length ? doc.nodes[roots[0]] : undefined
+  if (first && !first.mask) breakOpenPageMaskChain(doc, siblings, first)
   for (const id of roots) {
     const n = doc.nodes[id], bounds = selectionParentBounds(doc, id)
-    n.transform[4] += x - bounds.x
-    n.transform[5] += y - bounds.y
+    const dx = x - bounds.x
+    const dy = y - bounds.y
+    translateNodeWithRepeat(n, dx, dy)
+    deltas.set(id, { dx, dy })
     x += bounds.width + gap
     siblings.push(id)
   }
   // Native Send To grows a section using its leading inset. Do not
   // resize positioned content or shrink a section with additional space.
-  for (let id = target.id; id !== target.page; id = parents.get(id)!) {
-    const n = doc.nodes[id], b = occupied(n.children)!
+  for (let id: string | undefined = target.id; id && id !== target.page; id = parents.get(id)) {
+    const n = doc.nodes[id]
+    const b = n ? occupied(n.children) : undefined
+    if (!n || !b) break
     const width = Math.max(n.width, b.x + b.width + Math.max(0, b.x))
     const height = Math.max(n.height, b.y + b.height + Math.max(0, b.y))
     if (width === n.width && height === n.height) break
     for (const [child, patch] of Object.entries(frameCropPatches(doc, id, { width, height })))
       Object.assign(doc.nodes[child], patch)
   }
+  return deltas
 }
 
 export function sendSketchLayers(editor: Editor, request: SendSelection, destination: Destination): SentLayers | undefined {
@@ -139,7 +152,9 @@ export function sendSketchLayers(editor: Editor, request: SendSelection, destina
   if (id === undefined) {
     const name = 'newPage' in destination ? destination.newPage.trim() : en ? 'Components' : '组件'
     if (!name) return
-    next = { name, id: uid(), children: [], background: doc.pages.find(p => p.id === page)!.background }
+    const sourcePage = doc.pages.find(p => p.id === page)
+    if (!sourcePage) return
+    next = { name, id: uid(), children: [], background: sourcePage.background }
   }
   const target = next ? { id: next.id, name: next.name, page: next.id, depth: 0, current: false }
     : sendTargets(editor, plan).find(t => t.id === id)
@@ -147,16 +162,39 @@ export function sendSketchLayers(editor: Editor, request: SendSelection, destina
   const roots = plan.roots.filter(root => parents.get(root) !== target.id)
   const result = editor.change('发送图层', draft => {
     if (next) draft.pages.splice(componentPage ? draft.pages.length : draft.pages.findIndex(p => p.id === page) + 1, 0, next)
-    const basis = target.depth ? inverse(worldMatrix(doc, target.id, parents)) : identity()
+    const newParentWorld = target.depth ? worldMatrix(doc, target.id, parents) : identity()
+    const basis = target.depth ? inverse(newParentWorld) : identity()
+    const reparentBases = new Map<string, Matrix>()
     for (const root of roots) {
-      const previous = parents.get(root)!
-      const list = draft.nodes[previous]?.children ?? draft.pages.find(p => p.id === page)!.children
-      list.splice(list.indexOf(root), 1)
+      const previous = parents.get(root)
+      const list = (previous ? draft.nodes[previous]?.children : undefined) ?? draft.pages.find(p => p.id === page)?.children
+      if (list) {
+        const idx = list.indexOf(root)
+        if (idx >= 0) list.splice(idx, 1)
+      }
       const n = draft.nodes[root]
-      n.transform = multiply(basis, worldMatrix(doc, root, parents))
+      const oldParentWorld = previous ? worldMatrix(doc, previous, parents) : identity()
+      const rebase = parentRebaseMatrix(oldParentWorld, newParentWorld)
+      if (rebase) reparentBases.set(root, rebase)
+      setNodeTransformWithRepeat(n, multiply(basis, worldMatrix(doc, root, parents)))
       if (n.constraints) n.constraints = { ...n.constraints, referenceWidth: null, referenceHeight: null }
     }
-    place(draft, target, roots, parents)
+    const deltas = place(draft, target, roots, parents)
+    if (draft.animations?.length) {
+      const animationRebase = new Map<string, Matrix>()
+      for (const root of roots) {
+        const base = reparentBases.get(root) ?? identity()
+        const delta = deltas.get(root)
+        const combined: Matrix = delta
+          ? multiply([1, 0, 0, 1, delta.dx, delta.dy], base)
+          : base
+        animationRebase.set(root, combined)
+      }
+      if (animationRebase.size) rebaseAnimationTracksForReparent(draft, animationRebase)
+    }
+    if (target.page !== page) {
+      migrateCrossPageReparent(doc, draft, parents, roots, target.id)
+    }
   }, [])
   const receipt = editor.committedEditReceipt(result)
   if (!receipt) return

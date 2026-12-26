@@ -488,25 +488,24 @@ function committed(editor: Editor, version: number) {
 }
 export function applyFigmaTextShortcut(editor: Editor, command: FigmaTextCommand) {
   if (editor.state.busy || editor.interactionActive) return false
+  const doc = editor.state.doc
+  const parents = editor.parentMap(doc)
   const ids = editor.state.selection.filter(id => {
-    const node = editor.state.doc.nodes[id]
-    return !!node && node.kind === 'text' && !node.locked
+    const node = doc.nodes[id]
+    return !!node && node.kind === 'text'
   })
   if (!ids.length) return false
+  if (editor.selectionSplitsLocked() || ids.some(id => isEffectivelyLocked(doc, id, parents))) return false
   const version = editor.state.version
   const mode = interfacePreference.getSnapshot().uiMode
-  if (mode === 'sketch') {
-    const parents = editor.parentMap()
-    if (ids.some(id => isEffectivelyLocked(editor.state.doc, id, parents))) return false
-  }
   editor.update(ids, (node, draft) => { adjustTextNode(node, command, 'all', mode, draft) }, labels[command])
   return committed(editor, version)
 }
 export function commitFigmaTextCommand(editor: Editor, id: string, command: FigmaTextCommand, range: readonly [number, number]) {
   const node = editor.state.doc.nodes[id]
   if (!node || node.kind !== 'text' || node.locked || editor.state.busy || editor.interactionActive) return false
+  if (isEffectivelyLocked(editor.state.doc, id, editor.parentMap())) return false
   const mode = interfacePreference.getSnapshot().uiMode
-  if (mode === 'sketch' && isEffectivelyLocked(editor.state.doc, id, editor.parentMap())) return false
   const version = editor.state.version
   editor.update([id], (currentNode, draft) => { adjustTextNode(currentNode, command, range, mode, draft) }, labels[command])
   return committed(editor, version)
@@ -514,8 +513,8 @@ export function commitFigmaTextCommand(editor: Editor, id: string, command: Figm
 export function commitListIndent(editor: Editor, id: string, range: readonly [number, number], direction: 1 | -1) {
   const node = editor.state.doc.nodes[id]
   if (!node || node.kind !== 'text' || node.locked || editor.state.busy || editor.interactionActive) return false
+  if (isEffectivelyLocked(editor.state.doc, id, editor.parentMap())) return false
   const mode = interfacePreference.getSnapshot().uiMode
-  if (mode === 'sketch' && isEffectivelyLocked(editor.state.doc, id, editor.parentMap())) return false
   const version = editor.state.version
   editor.update([id], (currentNode, draft) => {
     if (mode === 'figma' && currentNode.styleRefs?.textStyle) {
