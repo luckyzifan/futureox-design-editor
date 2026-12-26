@@ -1,5 +1,8 @@
 import type { Editor } from './engine'
+import { internalPageIds, isProtectedPage } from './fig-document'
 import { interfacePreference } from './interface-preference'
+import { isEffectivelyLocked } from './layer-lock'
+import { createProtectedNodeScope, protectedNodeReason } from './protected-node'
 import { interactivePath } from './selection-hierarchy'
 import { allParents, type ParentMap } from './geometry'
 import type { DesignDocument, DesignNode } from './model'
@@ -70,26 +73,58 @@ function insideComponentDefinition(doc: DesignDocument, id: string, parents: Par
   return false
 }
 
+function hiddenNonLibraryPageIds(doc: DesignDocument): Set<string> {
+  const hidden = new Set(internalPageIds(doc))
+  const libraryPages = new Set(
+    Object.values(doc.designSystem?.libraries ?? {}).flatMap(library => library.pageId ? [library.pageId] : []),
+  )
+  const auxiliary = doc.designSystem?.sketchContainers?.sketchAuxiliaryPages
+  if (auxiliary && typeof auxiliary === 'object' && !Array.isArray(auxiliary)) {
+    for (const id of Object.keys(auxiliary)) {
+      if (!libraryPages.has(id)) hidden.add(id)
+    }
+  }
+  return hidden
+}
+
+function pageOfNode(doc: DesignDocument, id: string, parents: ParentMap): string | undefined {
+  let current = id
+  const seen = new Set<string>()
+  while (parents.has(current) && !seen.has(current)) {
+    seen.add(current)
+    const next = parents.get(current)
+    if (!next) break
+    current = next
+  }
+  if (doc.pages.some(page => page.id === current)) return current
+  return doc.pages.find(page => page.children.includes(current))?.id
+}
+
 /** The toolbar, command bar, and ⌘Y use the same context-sensitive action. */
 export function sketchComponentAction(doc: DesignDocument, ids: readonly string[], parents: ParentMap) {
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  const blocked = (id: string) =>
+    isEffectivelyLocked(doc, id, parents) || protectedNodeReason(doc, id, protectedScope) !== null
   const [first] = ids
   const set = doc.nodes[first]
   if (ids.length === 1 && set?.componentSet) {
     const source = variantMembers(doc, set)[0]
-    return { kind: 'add', source, enabled: !!source && !doc.nodes[source].locked } as const
+    return { kind: 'add', source, enabled: !!source && !blocked(set.id) && !blocked(source) } as const
   }
   if (!ids.length || !ids.every(id => doc.nodes[id]?.component))
     return {
       kind: 'create',
       enabled: ids.length > 0 && !ids.some(id => {
         const n = doc.nodes[id]
-        return !n || n.kind === 'section' || n.kind === 'slice' || isSketchHotspot(doc, n) ||
+        return !n || blocked(id) || n.kind === 'section' || n.kind === 'slice' || isSketchHotspot(doc, n) ||
           !!n.instanceOrigin || insideComponentDefinition(doc, id, parents)
       }),
     } as const
   const parent = parents.get(first), owner = doc.nodes[parent!]
   const family = variantOwner(doc, first, parents)
-  const eligible = (!family || family.componentSet === true) && (!owner || owner.kind === 'section' || owner.componentSet === true)
+  const eligible = (!family || (family.componentSet === true && !blocked(family.id))) &&
+    (!owner || ((owner.kind === 'section' || owner.componentSet === true) && !blocked(owner.id))) &&
+    ids.every(id => !blocked(id))
   if (ids.length === 1) return { kind: 'add', source: first, enabled: eligible } as const
   return { kind: 'combine', enabled: eligible && !family && ids.every(id => parents.get(id) === parent) } as const
 }
@@ -144,9 +179,12 @@ function componentMember(doc: DesignDocument, id: string | undefined) {
  * A set whose first child is a label or other non-component still names a
  * real variant, otherwise the whole family disappears from the asset view. */
 export function sketchComponentEntries(doc: DesignDocument, current?: string, parents: ParentMap = allParents(doc)) {
+  const hiddenPages = hiddenNonLibraryPageIds(doc)
   const firsts = new Map<string, string>()
   return Object.values(doc.nodes).flatMap(node => {
     if (!node.component || node.instanceOrigin) return []
+    const pageId = pageOfNode(doc, node.id, parents)
+    if (pageId && hiddenPages.has(pageId)) return []
     const family = variantOwner(doc, node.id, parents)
     if (!family?.componentSet) return [{ id: node.id, name: node.name }]
     let source = firsts.get(family.id)
@@ -170,6 +208,8 @@ export function sketchAssetComponentId(doc: DesignDocument, id: string, parents:
     ? variantMembers(doc, node).find(member => componentMember(doc, member))
     : id
   if (!target) return undefined
+  const pageId = pageOfNode(doc, target, parents)
+  if (pageId && hiddenNonLibraryPageIds(doc).has(pageId)) return undefined
   const family = variantOwner(doc, target, parents)
   for (const entry of sketchComponentEntries(doc, undefined, parents)) {
     if (entry.id === target) return entry.id
@@ -185,17 +225,7 @@ export function sketchAssetComponentId(doc: DesignDocument, id: string, parents:
  * local even if a library map happens to mention its id. */
 export function sketchSymbolItems(doc: DesignDocument, parents: ParentMap = allParents(doc)) {
   const system = doc.designSystem
-  const libraryPages = new Set(Object.values(system?.libraries ?? {}).flatMap(library => library.pageId ? [library.pageId] : []))
   const libraryRoots = new Set(Object.values(system?.libraries ?? {}).flatMap(library => library.componentIds))
-  const pageOf = (id: string) => {
-    let current = id
-    const seen = new Set<string>()
-    while (parents.has(current) && !seen.has(current)) {
-      seen.add(current)
-      current = parents.get(current)!
-    }
-    return doc.pages.find(page => page.children.includes(current))?.id
-  }
   const foreign = (id: string) => {
     const node = doc.nodes[id]
     if (!node) return true
@@ -203,8 +233,8 @@ export function sketchSymbolItems(doc: DesignDocument, parents: ParentMap = allP
     const metadata = system?.sketchContainers?.nodeMetadata as Record<string, { bindings?: Record<string, unknown> }> | undefined
     const marker = node.bindings?.sketchForeignLibraryID ?? metadata?.[id]?.bindings?.sketchForeignLibraryID
     if (typeof marker === 'string' && marker) return true
-    const page = pageOf(id)
-    return !!page && libraryPages.has(page)
+    const page = pageOfNode(doc, id, parents)
+    return !!page && isProtectedPage(doc, page)
   }
   return sketchComponentEntries(doc, undefined, parents).flatMap(item => {
     const node = doc.nodes[item.id]
@@ -218,9 +248,18 @@ export function sketchSymbolItems(doc: DesignDocument, parents: ParentMap = allP
  * value changes atomically in one history entry. */
 export function renameSketchVariantValue(editor: Editor, setId: string, axis: string, from: string, to: string) {
   const { doc, page } = editor.state, parents = editor.parentMap(), set = doc.nodes[setId]
-  if (!set?.componentSet || !validVariantValue(to) || from === to ||
-      !interactivePath(doc, page, setId, false, parents).length) return from === to
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  if (editor.readOnly || isProtectedPage(doc, page) || !set?.componentSet ||
+      protectedNodeReason(doc, setId, protectedScope) !== null ||
+      isEffectivelyLocked(doc, setId, parents) ||
+      !interactivePath(doc, page, setId, false, parents).length) return false
+  if (!validVariantValue(to) || from === to) return from === to
   const members = variantMembers(doc, set)
+  if (members.some(id =>
+    protectedNodeReason(doc, id, protectedScope) !== null ||
+    isEffectivelyLocked(doc, id, parents) ||
+    !interactivePath(doc, page, id, false, parents).length,
+  )) return false
   const memberComponents = members.map(id => doc.nodes[id]?.component)
   if (memberComponents.some(component => !component || !Object.hasOwn(component.variants, axis)) ||
       memberComponents.some(component => {
@@ -262,7 +301,11 @@ export function renameSketchVariantValue(editor: Editor, setId: string, axis: st
 
 export function setSketchVariantValue(editor: Editor, id: string, axis: string, value: string) {
   const { doc, page } = editor.state, parents = editor.parentMap()
-  if (!validVariantValue(value) || !doc.nodes[id]?.component || !Object.hasOwn(doc.nodes[id].component!.variants, axis) ||
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  if (editor.readOnly || isProtectedPage(doc, page) ||
+      !validVariantValue(value) || !doc.nodes[id]?.component || !Object.hasOwn(doc.nodes[id].component!.variants, axis) ||
+      protectedNodeReason(doc, id, protectedScope) !== null ||
+      isEffectivelyLocked(doc, id, parents) ||
       !interactivePath(doc, page, id, false, parents).length) return false
   const result = editor.change('修改变体值', draft => {
     const node = draft.nodes[id]
@@ -278,10 +321,18 @@ export function setSketchVariantValue(editor: Editor, id: string, axis: string, 
 /** Rename one axis across all members, keeping order, values and instance IDs. */
 export function renameSketchVariantAxis(editor: Editor, setId: string, axis: string, next: string) {
   const { doc, page } = editor.state, parents = editor.parentMap(), owner = doc.nodes[setId]
+  const protectedScope = createProtectedNodeScope(doc, parents)
   const members = owner?.componentSet ? variantMembers(doc, owner) : []
-  if (!owner?.componentSet || !validVariantAxisName(next) ||
+  if (editor.readOnly || isProtectedPage(doc, page) ||
+      !owner?.componentSet || !validVariantAxisName(next) ||
+      protectedNodeReason(doc, setId, protectedScope) !== null ||
+      isEffectivelyLocked(doc, setId, parents) ||
       !interactivePath(doc, page, setId, false, parents).length || members.some(id =>
-        !interactivePath(doc, page, id, false, parents).length || Object.hasOwn(doc.nodes[id].component!.variants, next))) return
+        protectedNodeReason(doc, id, protectedScope) !== null ||
+        isEffectivelyLocked(doc, id, parents) ||
+        !interactivePath(doc, page, id, false, parents).length ||
+        !doc.nodes[id]?.component ||
+        Object.hasOwn(doc.nodes[id].component!.variants, next))) return
   editor.change('重命名变体属性', draft => {
     const raw = readSketchNodeBinding(draft, draft.nodes[setId], SKETCH_VARIANT_PROPERTIES)
     if (raw) {

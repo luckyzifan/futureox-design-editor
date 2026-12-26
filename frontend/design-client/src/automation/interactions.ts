@@ -1,6 +1,7 @@
 /** Authored interaction data only. Uses the editor's atomic commit/validation boundary. */
 import { current, isDraft, type Draft } from 'immer'
 import { createClip, promoteLayoutSpacingSchema, recordKeyframe, type AnimationClip, type Easing } from '../animation'
+import { allParents } from '../geometry'
 import { isProtectedPage, pageDivider } from '../fig-document'
 import { isEffectivelyLocked } from '../layer-lock'
 import { hasExtendedPrototypeTriggers, PROTOTYPE_FLOW_SCHEMA, PROTOTYPE_TRIGGER_SCHEMA, uid, validatePrototypeFlows, type DesignDocument, type LocalReview } from '../model'
@@ -8,7 +9,7 @@ import { isPrototypeTrigger, normalizePrototypeKey } from '../prototype-triggers
 import { type Interaction, type Prototype, isPrototypeEasing, isSafePrototypeUrl, hasSchemaExtras, PROTOTYPE_TRANSITION_STYLES } from '../prototype'
 import { hasLogic, validateLogicActions } from '../prototype-logic'
 import { prototypeInteractionNeedsSchema38, prototypeNeedsSchema38 } from '../schema-features'
-import type { AutomationExtension } from './types'
+import { AutomationError, type AutomationExtension } from './types'
 
 const str = (v: unknown, name: string, max = 200) => {
   if (typeof v !== 'string' || !v.trim() || v.length > max) throw new Error(`Invalid ${name}`)
@@ -72,6 +73,11 @@ function assertEditablePrototypeTargets(d: DesignDocument, events: readonly Inte
       if (!action) continue
       if (action.kind === 'if') {
         if (Array.isArray(action.thenActions)) pending.push(...action.thenActions)
+        if (Array.isArray(action.elseIf)) {
+          for (const branch of action.elseIf) {
+            if (branch && Array.isArray(branch.actions)) pending.push(...branch.actions)
+          }
+        }
         if (Array.isArray(action.elseActions)) pending.push(...action.elseActions)
         continue
       }
@@ -81,8 +87,36 @@ function assertEditablePrototypeTargets(d: DesignDocument, events: readonly Inte
           throw new Error('Prototype action target cannot reside on a protected or read-only page')
         }
       }
+      if (ANIMATION_ACTIONS.includes(action.kind) && typeof action.clipId === 'string') {
+        const targetClip = d.animations?.find(c => c.id === action.clipId)
+        if (!targetClip || isProtectedPage(d, targetClip.pageId)) {
+          throw new Error('Prototype animation clip cannot reside on a protected or read-only page')
+        }
+      }
     }
   }
+}
+function visiblePrototype(d: DesignDocument): Prototype {
+  const proto = d.prototype
+  if (!proto) return { interactions: {} }
+  const nodePages = nodePageMap(d)
+  const isVisibleNode = (nodeId: string) => {
+    const pageId = nodePages.get(nodeId)
+    return !!pageId && !isProtectedPage(d, pageId)
+  }
+  const interactions: Record<string, Interaction[]> = {}
+  for (const [ownerId, events] of Object.entries(proto.interactions)) {
+    if (isVisibleNode(ownerId)) interactions[ownerId] = copy(events)
+  }
+  const out: Prototype = { interactions }
+  if (proto.startNode !== undefined && isVisibleNode(proto.startNode)) {
+    out.startNode = proto.startNode
+  }
+  if (proto.flows !== undefined) {
+    const flows = proto.flows.filter(flow => isVisibleNode(flow.startNode))
+    if (flows.length || !proto.flows.length) out.flows = copy(flows)
+  }
+  return out
 }
 function assertEditablePageId(d: DesignDocument, pageId: string, context: string) {
   if (isProtectedPage(d, pageId)) throw new Error(`Cannot modify ${context} on a protected or read-only page`)
@@ -275,7 +309,7 @@ export function validatePrototype(d:DesignDocument, value:unknown): Prototype {
   return copy(p as unknown as Prototype)
 }
 export const interactionExtensions: AutomationExtension[] = [
-  tool('prototype.get','Read authored prototype actions; does not execute navigation.',false,{},[],d=>copy(d.prototype??{interactions:{}})),
+  tool('prototype.get','Read authored prototype actions; does not execute navigation.',false,{},[],d=>visiblePrototype(d)),
   tool('prototype.set','Replace authored prototype graph atomically; validates targets. Does not launch URLs or execute actions.',true,{prototype:{type:'object'}},['prototype'],(d,p)=>{
     const next=validatePrototype(d,p.prototype)
     const nodePages=nodePageMap(d)
@@ -340,8 +374,8 @@ export const interactionExtensions: AutomationExtension[] = [
     events.splice(index,1);if(!events.length)delete next.interactions[nodeId]
     d.prototype=validatePrototype(d,next);return {removed:true}
   }),
-  tool('animation.list','List authored animation clips and track counts.',false,{pageId:S},[],(d,p)=>({clips:(d.animations??[]).filter(c=>p.pageId===undefined||c.pageId===p.pageId).map(({tracks,...c})=>({...c,trackCount:tracks.length}))})),
-  tool('animation.get','Read one authored animation clip.',false,{id:S},['id'],(d,p)=>copy(clip(d,p.id))),
+  tool('animation.list','List authored animation clips and track counts.',false,{pageId:S},[],(d,p)=>({clips:(d.animations??[]).filter(c=>!isProtectedPage(d,c.pageId)&&(p.pageId===undefined||c.pageId===p.pageId)).map(({tracks,...c})=>({...c,trackCount:tracks.length}))})),
+  tool('animation.get','Read one authored animation clip.',false,{id:S},['id'],(d,p)=>{const c=clip(d,p.id);if(isProtectedPage(d,c.pageId))throw new Error('Animation not found');return copy(c)}),
   tool('animation.create','Create a clip from current authored node poses; no rendering or playback.',true,{pageId:S,nodeIds:nodes,descendants:{type:'boolean'},name:{type:'string',minLength:1,maxLength:200}},['pageId','nodeIds'],(d,p)=>{
     const pageId=editablePage(d,p.pageId).id
     if(p.descendants!==undefined&&typeof p.descendants!=='boolean')throw new Error('Invalid descendants')
@@ -361,7 +395,17 @@ export const interactionExtensions: AutomationExtension[] = [
     if(p.repeat!==undefined){if(!['once','loop','alternate'].includes(String(p.repeat)))throw new Error('Invalid repeat');c.repeat=p.repeat as AnimationClip['repeat']}
     return copy(c)
   }),
-  tool('animation.delete','Delete one authored animation clip.',true,{id:S},['id'],(d,p)=>{const c=clip(d,p.id);assertEditablePageId(d,c.pageId,'animations');d.animations=(d.animations??[]).filter(x=>x.id!==c.id);return {id:c.id}}),
+  tool('animation.delete','Delete one authored animation clip.',true,{id:S},['id'],(d,p)=>{
+    const c=clip(d,p.id)
+    assertEditablePageId(d,c.pageId,'animations')
+    const parents=allParents(d)
+    const hasLocked=c.tracks.some(t=>isEffectivelyLocked(d,t.nodeId,parents))||
+      (c.motion?.pathTrims?.some(t=>isEffectivelyLocked(d,t.nodeId,parents))??false)||
+      (c.motion?.textAnimations?.some(t=>isEffectivelyLocked(d,t.nodeId,parents))??false)
+    if(hasLocked)throw new AutomationError('locked_node','动画图层已锁定，请先解锁')
+    d.animations=(d.animations??[]).filter(x=>x.id!==c.id)
+    return {id:c.id}
+  }),
   tool('animation.keyframe.record','Record current authored node poses into a clip at a time; replaces same-time keys.',true,{id:S,nodeIds:nodes,timeMs:{type:'number',minimum:0,maximum:1e6},easing:{type:'object'},descendants:{type:'boolean'}},['id','nodeIds','timeMs'],(d,p)=>{
     const c=clip(d,p.id);assertEditablePageId(d,c.pageId,'animations');if(p.descendants!==undefined&&typeof p.descendants!=='boolean')throw new Error('Invalid descendants')
     const targetIds=ids(d,p.nodeIds,c.pageId)
@@ -375,7 +419,7 @@ export const interactionExtensions: AutomationExtension[] = [
   }),
   tool('review.list','Read local comments/annotations; no remote publishing.',false,{pageId:S,offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:100}},[],(d,p)=>{
     const offset=num(p.offset??0,'offset',0,1e6),limit=num(p.limit??50,'limit',1,100);if(!Number.isInteger(offset)||!Number.isInteger(limit))throw new Error('Invalid pagination')
-    const rows=(d.reviews??[]).filter(r=>p.pageId===undefined||r.pageId===p.pageId);return{items:copy(rows.slice(offset,offset+limit)),total:rows.length,nextOffset:offset+limit<rows.length?offset+limit:null}
+    const rows=(d.reviews??[]).filter(r=>!isProtectedPage(d,r.pageId)&&(p.pageId===undefined||r.pageId===p.pageId));return{items:copy(rows.slice(offset,offset+limit)),total:rows.length,nextOffset:offset+limit<rows.length?offset+limit:null}
   }),
   tool('review.create','Create a local automation-authored comment or annotation. Never impersonates a human author.',true,{pageId:S,nodeId:S,x:{type:'number'},y:{type:'number'},text,kind:{enum:['comment','annotation']}},['pageId','x','y','text'],(d,p)=>{
     const pageId=editablePage(d,p.pageId).id

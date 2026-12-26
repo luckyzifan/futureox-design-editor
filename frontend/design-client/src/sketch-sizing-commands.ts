@@ -1,11 +1,15 @@
 /** Sketch 2026.4.1 Size to Fill (both axes + Width/Height) & Width/Height Size to Fit. */
+import type { Keyframe } from './animation'
 import { rebaseNodeAnimations } from './animation-rebase'
 import { selectionLocalBounds, selectionParentBounds } from './canvas-view'
 import type { Editor } from './engine'
 import { allParents, multiply } from './geometry'
+import { kernelScaleGeometry } from './kernel/picking'
 import { container, defaultSizing, type Bounds, type DesignDocument, type DesignNode, type Matrix } from './model'
+import { createProtectedNodeScope, protectedNodeReason, type ProtectedNodeScope } from './protected-node'
 import { repeatAfterLocalTransform } from './repeat-transforms'
 import { resizedNode } from './selection-properties'
+import { variantOwner } from './sketch-variants'
 import { unbindNodeBindings } from './node-binding-unbind'
 import { applyWholeTextStyle } from './text'
 
@@ -25,6 +29,64 @@ export function isSketchSizingCommand(command: string): command is SketchSizingC
 
 function isActiveLayoutContainer(node: DesignNode | undefined): boolean {
   return !!node?.layout && node.layout.mode !== 'none'
+}
+
+function isOwnedSlotRoot(doc: DesignDocument, childId: string, parentId: string): boolean {
+  const origin = doc.nodes[parentId]?.instanceOrigin
+  if (!origin || doc.nodes[childId]?.instanceOrigin) return false
+  const spec = doc.nodes[origin.owner]?.instance
+  if (!spec?.slotContents) return false
+  const slots = doc.nodes[spec.componentId]?.component?.slots
+  if (!slots) return false
+  return Object.entries(spec.slotContents).some(([slotId, roots]) =>
+    slots[slotId]?.targetKey === origin.key && roots.includes(childId),
+  )
+}
+
+function hasBlockedSizingAncestry(
+  doc: DesignDocument,
+  id: string,
+  parents: ReadonlyMap<string, string>,
+): boolean {
+  const node = doc.nodes[id]
+  if (!node || node.locked || node.instanceOrigin) return true
+  const seen = new Set<string>([id])
+  let prev = id
+  let allowedSlotOwner: string | undefined
+  for (let at = parents.get(id); at && doc.nodes[at]; at = parents.get(at)) {
+    if (seen.has(at)) return true
+    seen.add(at)
+    const ancestor = doc.nodes[at]
+    if (ancestor.locked) return true
+    if (ancestor.instanceOrigin) {
+      if (isOwnedSlotRoot(doc, prev, at)) {
+        allowedSlotOwner = ancestor.instanceOrigin.owner
+      } else if (allowedSlotOwner !== ancestor.instanceOrigin.owner) {
+        return true
+      }
+    } else {
+      allowedSlotOwner = undefined
+    }
+    prev = at
+  }
+  return false
+}
+
+function hasLockedDescendant(doc: DesignDocument, rootId: string): boolean {
+  const root = doc.nodes[rootId]
+  if (!root?.children.length || root.instance) return false
+  const seen = new Set<string>([rootId])
+  const stack = [...root.children]
+  while (stack.length) {
+    const id = stack.pop()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    const child = doc.nodes[id]
+    if (!child) continue
+    if (child.locked) return true
+    if (child.children.length) stack.push(...child.children)
+  }
+  return false
 }
 
 function projectLocalScales(sourceLinear: Matrix, transform: Matrix): [number, number] {
@@ -68,11 +130,86 @@ function localTransformDelta(before: Matrix, after: Matrix): Matrix {
   return multiply(after, invBefore)
 }
 
-function rebaseMovedNode(draft: DesignDocument, node: DesignNode, beforeTransform: Matrix): void {
+function scaleAnimationKeyframesSize(
+  keyframes: Keyframe[] | undefined,
+  beforeWidth: number,
+  beforeHeight: number,
+  afterWidth: number,
+  afterHeight: number,
+): void {
+  if (!keyframes?.length) return
+  const sx = beforeWidth > 1e-6 ? afterWidth / beforeWidth : 1
+  const sy = beforeHeight > 1e-6 ? afterHeight / beforeHeight : 1
+  for (const kf of keyframes) {
+    const oldW = kf.value.width
+    const oldH = kf.value.height
+    const nextW = Math.abs(oldW - beforeWidth) <= 1e-6 ? afterWidth : Math.max(0.01, oldW * sx)
+    const nextH = Math.abs(oldH - beforeHeight) <= 1e-6 ? afterHeight : Math.max(0.01, oldH * sy)
+    if (!Number.isFinite(nextW) || !Number.isFinite(nextH)) continue
+    const kx = oldW > 1e-6 ? nextW / oldW : 1
+    const ky = oldH > 1e-6 ? nextH / oldH : 1
+    kf.value.width = nextW
+    kf.value.height = nextH
+    if (Math.abs(kx - 1) > 1e-9 || Math.abs(ky - 1) > 1e-9) {
+      if (kf.value.network) {
+        kf.value.network = {
+          ...kf.value.network,
+          vertices: kf.value.network.vertices.map(v => ({ ...v, x: v.x * kx, y: v.y * ky })),
+          edges: kf.value.network.edges.map(e => ({
+            ...e,
+            ...(e.c1 ? { c1: { x: e.c1.x * kx, y: e.c1.y * ky } } : {}),
+            ...(e.c2 ? { c2: { x: e.c2.x * kx, y: e.c2.y * ky } } : {}),
+          })),
+        }
+      }
+      if (kf.value.vectorGeometry) {
+        kf.value.vectorGeometry = kernelScaleGeometry(kf.value.vectorGeometry, kx, ky)
+      }
+    }
+  }
+}
+
+function rebaseNodeAnimationSizes(
+  draft: DesignDocument,
+  node: DesignNode,
+  beforeWidth: number,
+  beforeHeight: number,
+): void {
+  if (!draft.animations?.length) return
+  const widthChanged = Math.abs(node.width - beforeWidth) > 1e-9
+  const heightChanged = Math.abs(node.height - beforeHeight) > 1e-9
+  if (!widthChanged && !heightChanged) return
+  const sx = beforeWidth > 1e-6 ? node.width / beforeWidth : 1
+  const sy = beforeHeight > 1e-6 ? node.height / beforeHeight : 1
+  for (const clip of draft.animations) {
+    for (const track of clip.tracks) {
+      if (track.nodeId !== node.id) continue
+      scaleAnimationKeyframesSize(track.keyframes, beforeWidth, beforeHeight, node.width, node.height)
+      scaleAnimationKeyframesSize(track.authoredKeyframes, beforeWidth, beforeHeight, node.width, node.height)
+      if (track.properties?.size?.length) {
+        for (const skf of track.properties.size) {
+          skf.value = {
+            width: Math.abs(skf.value.width - beforeWidth) <= 1e-6 ? node.width : Math.max(0.01, skf.value.width * sx),
+            height: Math.abs(skf.value.height - beforeHeight) <= 1e-6 ? node.height : Math.max(0.01, skf.value.height * sy),
+          }
+        }
+      }
+    }
+  }
+}
+
+function rebaseMovedNode(
+  draft: DesignDocument,
+  node: DesignNode,
+  beforeTransform: Matrix,
+  beforeWidth = node.width,
+  beforeHeight = node.height,
+): void {
   if (node.repeat) {
     node.repeat = repeatAfterLocalTransform(beforeTransform, node.transform, node.repeat)
   }
   rebaseNodeAnimations(draft, [node.id], localTransformDelta(beforeTransform, node.transform))
+  rebaseNodeAnimationSizes(draft, node, beforeWidth, beforeHeight)
 }
 
 /** Resize a rotated/flipped Group without injecting scale or shear into its
@@ -90,6 +227,8 @@ function resizeGroupWithoutShear(
   targetH: number,
 ) {
   const groupBefore: Matrix = [...group.transform]
+  const groupBeforeW = group.width
+  const groupBeforeH = group.height
   const [scaleX, scaleY] = projectLocalScales(group.transform, candidateTransform)
   const localBox = selectionLocalBounds(draft, group.id)
   const localScale: Matrix = [scaleX, 0, 0, scaleY, localBox.x * (1 - scaleX), localBox.y * (1 - scaleY)]
@@ -104,6 +243,8 @@ function resizeGroupWithoutShear(
       const child = draft.nodes[childId]
       if (!child || child.instanceOrigin) continue
       const childBefore: Matrix = [...child.transform]
+      const childBeforeW = child.width
+      const childBeforeH = child.height
       const childCandidate = multiply(matrix, child.transform)
       if (child.kind === 'group' && !child.instance) {
         const [csx, csy] = projectLocalScales(child.transform, childCandidate)
@@ -122,7 +263,7 @@ function resizeGroupWithoutShear(
         Object.assign(child, resizedNode(child, childCandidate, scaledAxes(csx, csy)))
         if (Object.hasOwn(child, 'bindings') && child.bindings === undefined) delete child.bindings
       }
-      rebaseMovedNode(draft, child, childBefore)
+      rebaseMovedNode(draft, child, childBefore, childBeforeW, childBeforeH)
     }
   }
   if (!group.instance) scaleChildren(group, localScale)
@@ -140,46 +281,57 @@ function resizeGroupWithoutShear(
   if (fillHeight && Number.isFinite(afterBox.y) && Number.isFinite(afterBox.height)) {
     group.transform[5] += targetY + (targetH - afterBox.height) / 2 - afterBox.y
   }
-  rebaseMovedNode(draft, group, groupBefore)
+  rebaseMovedNode(draft, group, groupBefore, groupBeforeW, groupBeforeH)
+}
+
+function canSizeNodeToFill(
+  doc: DesignDocument,
+  id: string,
+  parents: ReadonlyMap<string, string>,
+  protectedScope: ProtectedNodeScope,
+): boolean {
+  const node = doc.nodes[id]
+  if (!node || node.instanceOrigin || node.kind === 'slice') return false
+  if (protectedNodeReason(doc, id, protectedScope) !== null) return false
+  if (hasBlockedSizingAncestry(doc, id, parents)) return false
+  if (hasLockedDescendant(doc, id)) return false
+  const parentId = parents.get(id)
+  if (!parentId) return false
+  const parent = doc.nodes[parentId]
+  // Top-level canvas nodes have a page as parent (not in doc.nodes); keep disabled.
+  // Variants inside a ComponentSet must not swallow the whole set (#7486).
+  if (!parent || !container(parent) || parent.booleanOperation || parent.componentSet) return false
+  if (node.component && variantOwner(doc, id, parents)?.componentSet) return false
+  return true
 }
 
 export function canSizeToFill(
   doc: DesignDocument,
   ids: readonly string[],
   parents: ReadonlyMap<string, string>,
+  readOnly = false,
 ): boolean {
-  if (!ids.length) return false
-  return ids.every(id => {
-    const node = doc.nodes[id]
-    if (!node || node.instanceOrigin || node.kind === 'slice') return false
-    for (let at: string | undefined = id; at && doc.nodes[at]; at = parents.get(at)) {
-      const ancestor = doc.nodes[at]
-      if (ancestor.locked || ancestor.instanceOrigin) return false
-    }
-    const parentId = parents.get(id)
-    if (!parentId) return false
-    const parent = doc.nodes[parentId]
-    // Top-level canvas nodes have a page as parent (not in doc.nodes); keep disabled.
-    if (!parent || !container(parent) || parent.booleanOperation) return false
-    return true
-  })
+  if (readOnly || !ids.length) return false
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  return ids.every(id => canSizeNodeToFill(doc, id, parents, protectedScope))
 }
 
 export function sizeSelectionToFill(
   editor: Editor,
   axes: readonly ('width' | 'height')[] = ['width', 'height'],
 ): boolean {
-  if (editor.state.busy || editor.interactionActive) return false
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return false
   const doc = editor.state.doc
   const ids = editor.topSelection()
   const parents = editor.parentMap(doc)
-  if (!canSizeToFill(doc, ids, parents)) return false
+  if (!canSizeToFill(doc, ids, parents, editor.readOnly)) return false
   const fillWidth = axes.includes('width')
   const fillHeight = axes.includes('height')
   const label = fillWidth && fillHeight ? '调整为填充' : fillWidth ? '宽度调整为填充' : '高度调整为填充'
 
   const res = editor.change(label, draft => {
     const currentParents = allParents(draft)
+    const protectedScope = createProtectedNodeScope(draft, currentParents)
     // Snapshot non-layout group content bounds before mutating selected siblings
     // so multi-selection inside one group fills the same original bounding box.
     const groupParentBounds = new Map<string, Bounds>()
@@ -195,12 +347,7 @@ export function sizeSelectionToFill(
       const parentId = currentParents.get(id)
       const parent = parentId ? draft.nodes[parentId] : undefined
       if (!target || !parent) continue
-      let locked = false
-      for (let at: string | undefined = id; at && draft.nodes[at]; at = currentParents.get(at)) {
-        const ancestor = draft.nodes[at]
-        if (ancestor.locked || ancestor.instanceOrigin) { locked = true; break }
-      }
-      if (locked) continue
+      if (!canSizeNodeToFill(draft, id, currentParents, protectedScope)) continue
 
       const inActiveLayout = isActiveLayoutContainer(parent) && !target.sizing?.absolute
       if (inActiveLayout) {
@@ -239,9 +386,11 @@ export function sizeSelectionToFill(
         resizeGroupWithoutShear(draft, target, nextTransform, axes, fillWidth, fillHeight, targetX, targetY, targetW, targetH)
       } else {
         const beforeTransform: Matrix = [...target.transform]
+        const beforeWidth = target.width
+        const beforeHeight = target.height
         Object.assign(target, resizedNode(target, nextTransform, axes))
         if (Object.hasOwn(target, 'bindings') && target.bindings === undefined) delete target.bindings
-        rebaseMovedNode(draft, target, beforeTransform)
+        rebaseMovedNode(draft, target, beforeTransform, beforeWidth, beforeHeight)
       }
 
       if (target.sizing) {
