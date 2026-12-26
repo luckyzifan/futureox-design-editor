@@ -51,3 +51,18 @@ test('reset drops the retained node mirror and the next install is small',()=>{
  assert.equal(codec.encode(request(small)).json,JSON.stringify(small))
  assert.ok(codec.retainedBytes()<1000)
 })
+
+test('#7678 accounting includes copied chunks and rejects bad budgets and reserved order keys',()=>{
+ for(const limit of [0,-1,NaN,Infinity,1.25,Number.MAX_SAFE_INTEGER])
+   assert.throws(()=>new ResidentDocumentCodec(limit),/limit/)
+ const doc={name:'small',nodes:{a:{x:1},b:{x:2}}}
+ const plain=new ResidentDocumentCodec(), compressed=new ResidentDocumentCodec()
+ plain.encode(request(doc))
+ compressed.encode(request(doc),{compressThresholdBytes:1})
+ assert.equal(compressed.retainedBytes()-plain.retainedBytes(),Buffer.byteLength(JSON.stringify(doc.nodes))-2)
+ for(const invalid of [{...doc,['__proto__']:42},{...doc,nodes:{['__proto__']:{x:0}}}])
+   assert.throws(()=>compressed.encode(request(invalid)),/key order/)
+ assert.deepEqual(JSON.parse(compressed.encode(request(doc,2,1,doc)).json),doc)
+ compressed.reset()
+ assert.equal(compressed.retainedBytes(),0)
+})
