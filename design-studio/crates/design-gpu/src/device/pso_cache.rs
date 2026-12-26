@@ -14,6 +14,55 @@ use std::path::Path;
 pub type PipelineCacheFactory =
     fn(&wgpu::Device, &wgpu::AdapterInfo, Option<&[u8]>) -> Option<wgpu::PipelineCache>;
 
+#[cfg(windows)]
+pub(super) struct Dx12Artifacts {
+    compiler: futureox_design_native_accel::windows_pipeline::Dx12Fragments,
+    disk: PipelineBinaryDiskCache,
+}
+
+#[cfg(windows)]
+impl Dx12Artifacts {
+    pub(super) fn open(
+        factory: Option<Factory>,
+        info: &wgpu::AdapterInfo,
+        compiler: Option<&str>,
+        features: wgpu::Features,
+    ) -> Option<Self> {
+        if !matches!(factory, Some(Factory::Sidecar))
+            || !features.contains(wgpu::Features::PASSTHROUGH_SHADERS)
+        {
+            return None;
+        }
+        let dir = std::env::var_os("FUTUREOX_PIPELINE_CACHE_DIR")?;
+        if !Path::new(&dir).is_absolute() {
+            return None;
+        }
+        let compiler =
+            futureox_design_native_accel::windows_pipeline::Dx12Fragments::new(info, compiler)?;
+        Some(Self {
+            compiler,
+            disk: PipelineBinaryDiskCache::new(dir),
+        })
+    }
+
+    pub(super) fn fragment(
+        &self,
+        device: &wgpu::Device,
+        source: &str,
+        mode: usize,
+    ) -> Option<wgpu::ShaderModule> {
+        self.compiler.fragment(
+            device,
+            source,
+            mode.try_into().ok()?,
+            |key| self.disk.load(key).ok().flatten(),
+            |key, data| {
+                let _ = self.disk.store(key, data);
+            },
+        )
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Factory {
     Host(PipelineCacheFactory),

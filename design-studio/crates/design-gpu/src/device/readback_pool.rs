@@ -411,6 +411,60 @@ mod tests {
         assert_eq!(select_pooled_slot(&[4096, 6144], 4096), Some(0));
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "physical Windows DX12 and Vulkan adapters required"]
+    async fn windows_readback_balances_large_frames_and_replaces_stale_slots() {
+        use crate::device::{Frame, NativeGpu};
+        use futureox_design_kernel::math::Rect;
+        let preference = std::env::var("CORE_GPU_PREFERENCE").unwrap();
+        for api in [wgpu::Backends::DX12, wgpu::Backends::VULKAN] {
+            let mut gpu = NativeGpu::new(api).await.unwrap();
+            assert_eq!(
+                gpu.description.device_type.to_lowercase(),
+                format!("{preference}gpu")
+            );
+            for pipelined in [false, true] {
+                gpu.pipelined_readback = pipelined;
+                let pool = &gpu.readback_pool;
+                pool.lock().unwrap().clear();
+                // One row over 32 MiB, with padding on every row.
+                let rect = Rect::new(0, 0, 4095, 2049);
+                let data: Vec<u8> = (0..rect.w * rect.h * 4).map(|i| (i % 251) as u8).collect();
+                let mut frame = Frame::new(&gpu, &[], None, false, false);
+                let image = frame.upload(rect, &data).unwrap();
+                let start = std::time::Instant::now();
+                assert!(frame.read_surface_rect(image, rect).unwrap() == data);
+                let pool_bytes = pool.lock().unwrap().total_bytes;
+                println!(
+                    "{api:?} {preference} pipelined={pipelined} read_check_ms={} retained={pool_bytes}",
+                    start.elapsed().as_millis()
+                );
+                assert!(pool_bytes <= 1025 * 16384);
+                for edge in [80, 180, 420, 420] {
+                    let crop = Rect::new(0, 0, edge, edge);
+                    let bytes = frame.read_surface_rect(image, crop).unwrap();
+                    for (index, row) in bytes.chunks_exact(edge as usize * 4).enumerate() {
+                        let first = index * rect.w as usize * 4;
+                        assert_eq!(row, &data[first..first + row.len()]);
+                    }
+                }
+                let mut held = pool.lock().unwrap();
+                let wanted = u64::from(readback_stride(420, 4)) * 420;
+                assert_eq!(
+                    held.buffers
+                        .iter()
+                        .filter(|(size, _)| *size == wanted)
+                        .count(),
+                    1
+                );
+                held.set_limit(0);
+                assert_eq!(held.total_bytes, 0);
+                held.set_limit(32 << 20);
+            }
+        }
+    }
+
     #[test]
     fn can_pool_buffer_enforces_count_and_byte_caps() {
         let cap = 32 * 1024 * 1024;

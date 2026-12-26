@@ -44,6 +44,7 @@ export class NavigationZoom {
   private sampledDirection?: 'in' | 'out'
   private panning = false
   private held = false
+  private isolatedWheel = false
   sample: NavigationZoomSample
   constructor(view: CanvasCamera, private readonly options: NavigationZoomOptions = {}) {
     this.target = { ...view }
@@ -110,6 +111,8 @@ export class NavigationZoom {
       return this.publish(false, now)
     }
     if (changed) {
+      // Reset on a second packet, including reversals that clear intervals.
+      this.isolatedWheel = !this.active && !held && now - this.changedAt >= NAVIGATION_ZOOM_QUIET_MS
       // A short resume proves that the previous adaptive settle was early.
       // Keep the original quiet window for this entire logical gesture, not
       // merely until a small rolling cadence window forgets the pause. This
@@ -135,7 +138,7 @@ export class NavigationZoom {
     return this.options.adaptiveQuiet === true && !this.held && !this.resumedBeforeQuiet &&
       this.intervals.length === CADENCE_REQUIRED_INTERVALS && this.intervals.every(dt => dt > 0 && dt <= 12)
   }
-  frame(now: number, displayHz?: number, settleHz?: number): NavigationZoomSample {
+  frame(now: number, displayHz?: number, settleHz?: number, windowsOnAc = false): NavigationZoomSample {
     if (!this.active) return this.sample
     // Observe stability during the quiet interval, rather than adding another
     // frame after it. A zoom update resets this counter, including reversals.
@@ -156,6 +159,15 @@ export class NavigationZoom {
     const adaptive = this.options.adaptiveQuiet === true || outwardPan ||
       filtered && (this.direction === 'in' || this.direction === 'out')
     let quiet = NAVIGATION_ZOOM_QUIET_MS
+    // A single wheel tick on an AC-powered high-refresh Windows host can
+    // begin the same exact repair after twelve refresh periods. Never
+    // shorten a filtered, held, resumed, reversed or multi-packet gesture.
+    if (windowsOnAc && this.isolatedWheel && this.options.adaptiveQuiet === true &&
+        !this.options.includeTranslation && !this.panning && !this.resumedBeforeQuiet &&
+        (this.direction === 'in' || this.direction === 'out') &&
+        displayHz !== undefined && displayHz >= 120 && displayHz <= 1000) {
+      quiet = Math.max(64, 12000 / displayHz)
+    }
     // Only the unfiltered fast path can re-arm after an independent burst.
     // A short resumption still suppresses speculative work until full quiet.
     const fastHz = this.options.adaptiveQuiet === true && settleHz !== undefined && settleHz > 60 && settleHz <= 1000 &&

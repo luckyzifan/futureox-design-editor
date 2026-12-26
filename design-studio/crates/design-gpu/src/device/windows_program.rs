@@ -366,6 +366,12 @@ fn dispatch(
             .ok_or(INVALID)?;
         let (block, tail) = take_block(rest)?;
         body = tail;
+        // DXC inlines the entire software byte resolve before it folds
+        // BYTE_SURFACE. The managed DX12 helper is emitted only for a
+        // verified constant-false byte flag. Keep the generic path intact.
+        if condition == "BYTE_SURFACE&&mode==24" && out.contains("fn resolvePlanes(") {
+            continue;
+        }
         if !matches_mode(condition, mode)
             || matches!(condition, "mode==8&&u(10).z>0.5" | "mode==11&&u(10).w>0.5")
         {
@@ -858,18 +864,33 @@ impl NativeGpu {
         mode: usize,
         slot: usize,
     ) -> Result<wgpu::ShaderModule, String> {
+        self.paint_stages(byte, mode, slot).map(|(module, _)| module)
+    }
+
+    pub(super) fn paint_stages(
+        &self,
+        byte: bool,
+        mode: usize,
+        slot: usize,
+    ) -> Result<(wgpu::ShaderModule, Option<wgpu::ShaderModule>), String> {
         if !cfg!(windows) {
-            return Ok(self.programs.full(&self.device, byte).clone());
+            return Ok((self.programs.full(&self.device, byte).clone(), None));
         }
         let sources = &self.programs.sources;
         let source = if byte { &sources.byte } else { &sources.float };
         let shader = specialize(source, mode, slot)?;
         let shader = reachable::paint_source(&shader).unwrap_or(shader);
-        Ok(self
+        #[cfg(windows)]
+        let pixel = self.dx12_artifacts.as_ref().filter(|_| !byte)
+            .and_then(|cache| cache.fragment(&self.device, &shader, mode));
+        #[cfg(not(windows))]
+        let pixel = None;
+        let module = self
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("Native compositor pass"),
                 source: wgpu::ShaderSource::Wgsl(shader.into()),
-            }))
+            });
+        Ok((module, pixel))
     }
 }

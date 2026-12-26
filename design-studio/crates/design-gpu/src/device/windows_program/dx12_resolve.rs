@@ -41,6 +41,8 @@ mod tests {
             let active = reachable::paint_source(&selected).unwrap();
             assert_eq!(active.matches("fn resolvePlanes(").count(), 1);
             assert!(!active.contains("resolveFour("));
+            assert!(!active.contains("figmaSpatialResolve("));
+            assert!(!active.contains("softwareSpatialTaps("));
             assert!(!programs.byte.contains("fn resolvePlanes("));
             let module = naga::front::wgsl::parse_str(&active).unwrap();
             naga::valid::Validator::new(

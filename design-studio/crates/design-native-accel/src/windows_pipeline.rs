@@ -9,6 +9,9 @@ use windows_sys::Win32::Security::Cryptography::{
 
 const LIMIT: usize = 8 << 20;
 
+mod dx_fragment;
+pub use dx_fragment::Dx12Fragments;
+
 // Use current-user DPAPI integrity protection with a different context
 // for each cache key. Missing, stale or damaged artifacts are cold misses.
 fn protect(bytes: &[u8], key: &str, encode: bool) -> Option<Vec<u8>> {

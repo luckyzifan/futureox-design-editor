@@ -1,6 +1,8 @@
 import { useLazyRef } from '../use-lazy-ref'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { currentTileSchedulePolicy } from './tile-schedule-source'
+import { desktopBridge } from '../desktop'
+import { currentPowerSnapshot } from './power-source'
 import type { CanvasCamera } from '../canvas-camera'
 import { NavigationZoom, type NavigationZoomOptions, type NavigationZoomSample } from './navigation-zoom'
 
@@ -69,7 +71,9 @@ export function useNavigationZoom(view: CanvasCamera, identity: string, enabled:
       const early = adaptiveQuiet === true && (viewportReplay && import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS === '1' ||
         paced && !includeTranslation && current.denseWheelReady())
       const hz = paced || early ? currentTileSchedulePolicy().displayFrequencyHz : undefined
-      publish(current.frame(performance.now(), paced ? hz : undefined, early ? hz : undefined))
+      const windowsOnAc = paced && adaptiveQuiet === true && !includeTranslation &&
+        hz !== undefined && hz >= 120 && desktopBridge()?.platform === 'win32' && currentPowerSnapshot().state === 'ac'
+      publish(current.frame(performance.now(), paced ? hz : undefined, early ? hz : undefined, windowsOnAc))
       if (current.active) handle = requestAnimationFrame(tick)
     }
     if (enabled && current.active) handle = requestAnimationFrame(tick)

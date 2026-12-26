@@ -443,7 +443,7 @@ fn run(a: Args) -> Result<(), String> {
         _ => return Err("Unknown backend".into()),
     };
     #[cfg(windows)]
-    let mut gpu = acquire_gpu(backends, a.backend == "auto" && !a.compare)?;
+    let pending = start_gpu(backends)?;
     #[cfg(not(windows))]
     let mut gpu = if backends.is_empty() {
         None
@@ -486,6 +486,10 @@ fn run(a: Args) -> Result<(), String> {
         let mut frame_report = serde_json::Value::Null;
         let mut rgba = Vec::new();
         let mut linear: Option<Vec<f32>> = None;
+        // Windows already acquires the adapter on its own thread. CPU
+        // admission, fonts and scene loading do not need a live device.
+        #[cfg(windows)]
+        let mut gpu = finish_gpu(pending, a.backend == "auto" && !compare)?;
         if image_mips {
             engine.set_image_mips(true);
             if let Some(gpu) = &mut gpu {
@@ -680,20 +684,38 @@ fn run(a: Args) -> Result<(), String> {
 const GPU_INIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 fn acquire_gpu(backends: Backends, fallback: bool) -> Result<Option<NativeGpu>, String> {
+    finish_gpu(start_gpu(backends)?, fallback)
+}
+
+struct PendingGpu {
+    result: std::sync::mpsc::Receiver<(std::time::Instant, Result<NativeGpu, String>)>,
+    deadline: std::time::Instant,
+}
+
+fn start_gpu(backends: Backends) -> Result<Option<PendingGpu>, String> {
     if backends.is_empty() {
         return Ok(None);
     }
     let (tx, rx) = std::sync::mpsc::channel();
+    let deadline = std::time::Instant::now() + GPU_INIT_TIMEOUT;
     // A blocked driver call cannot be cancelled; the thread is left to the
     // process exit rather than wedging startup.
     std::thread::Builder::new()
         .name("futureox-gpu-init".into())
         .spawn(move || {
             let result = poll::block_on(NativeGpu::new_for_render_process(backends));
-            let _ = tx.send(result);
+            let _ = tx.send((std::time::Instant::now(), result));
         })
         .map_err(|error| format!("Could not start GPU initialization: {error}"))?;
-    match rx.recv_timeout(GPU_INIT_TIMEOUT) {
+    Ok(Some(PendingGpu { result: rx, deadline }))
+}
+
+fn finish_gpu(pending: Option<PendingGpu>, fallback: bool) -> Result<Option<NativeGpu>, String> {
+    let Some(PendingGpu { result, deadline }) = pending else { return Ok(None); };
+    // CPU loading must neither restart nor extend the driver's timeout.
+    // A device completed in time is still accepted after a long CPU load.
+    match result.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+        .and_then(|(finished, gpu)| if finished <= deadline { Ok(gpu) } else { Err(std::sync::mpsc::RecvTimeoutError::Timeout) }) {
         Ok(Ok(gpu)) => Ok(Some(gpu)),
         Ok(Err(error)) if fallback => {
             eprintln!("Native GPU unavailable ({error}); using CPU tiled renderer");
