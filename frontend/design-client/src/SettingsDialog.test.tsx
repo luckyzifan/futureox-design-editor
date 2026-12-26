@@ -426,3 +426,22 @@ test('page memory tier menu persists, resets and never edits the document or und
   await act(async () => pageMemoryPreference.reset())
   expect(trigger().textContent).toContain('均衡：96 MiB，最多 8 个非活动页面')
 })
+
+test('#7722 fractional seconds and retention values do not overwrite persisted integers',async()=>{
+  await act(async()=>root.render(<Harness desktop />))
+  await tab('保存与范围')
+  const before=savingPreference.getSnapshot()
+  for(const [id,raw] of [['autosave-interval-seconds','1.4'],['recovery-retention-limit','3.7']]){
+    const el=dialog().querySelector<HTMLInputElement>('[data-testid="'+id+'"]')!
+    expect(el.type).toBe('text')
+    await act(async()=>{
+      el.focus()
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(el,raw)
+      el.dispatchEvent(new Event('input',{bubbles:true}))
+      el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))
+    })
+    expect(el.getAttribute('aria-invalid')).toBe('true')
+    expect(savingPreference.getSnapshot()).toEqual(before)
+    await act(async()=>{el.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))})
+  }
+})

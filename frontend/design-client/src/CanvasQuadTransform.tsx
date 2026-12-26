@@ -1,3 +1,4 @@
+import { useEditorReadOnly } from './editor-selectors'
 import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { isProtectedPage } from './fig-document'
 import { screenToWorld, worldToScreen, type CanvasCamera } from './canvas-camera'
@@ -21,6 +22,7 @@ export function CanvasQuadTransform({ editor, view, paused = false }: { editor: 
   const { uiMode } = useInterfacePreferences()
   const state = useSyncExternalStore(subscribeQuadTransform, quadTransformSnapshot, quadTransformSnapshot)
   const drag = useRef<{ pointerId: number; kind: 'corner' | 'edge'; index: number; hadButtons: boolean } | null>(null)
+  useEditorReadOnly(editor)
   const locked = useSyncExternalStore(editor.subscribe, () => editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page))
   const active = !locked && !paused && uiMode === 'sketch' && !!state && state.session === editor.sessionGeneration &&
     state.document === editor.state.doc.id && state.page === editor.state.page

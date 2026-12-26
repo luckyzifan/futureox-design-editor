@@ -163,6 +163,17 @@ test('Sketch scroll areas show viewport bounds and canvas handles resize only th
   const heightHandle = mount.querySelector<HTMLButtonElement>('[data-testid="sketch-scroll-viewport-handle-height"]')!
   expect(heightHandle).not.toBeNull()
   expect(heightHandle.getAttribute('aria-label')).toBe('Resize scroll viewport height')
+  await act(async()=>{pointer(heightHandle,'pointerdown',100,100);pointer(heightHandle,'pointermove',100,125)})
+  expect(mount.querySelector('[data-testid=sketch-scroll-viewport-hud]')).not.toBeNull()
+  await act(async()=>{
+    const lost=new window.Event('lostpointercapture',{bubbles:false})
+    Object.defineProperty(lost,'pointerId',{value:7})
+    heightHandle.dispatchEvent(lost)
+  })
+  expect(mount.querySelector('[data-testid=sketch-scroll-viewport-hud]')).toBeNull()
+  await act(async()=>{heightHandle.dispatchEvent(new window.KeyboardEvent('keydown',{key:'ArrowDown',shiftKey:true,bubbles:true}))})
+  expect(sketchViewport(editor.state.doc,editor.state.doc.nodes[frame.id])?.height).toBe(370)
+  await act(async()=>editor.undo())
   await act(async () => {
     pointer(heightHandle, 'pointerdown', 100, 100)
     pointer(heightHandle, 'pointermove', 100, 140)
@@ -184,6 +195,9 @@ test('Sketch scroll areas show viewport bounds and canvas handles resize only th
   await act(async () => editor.undo())
   expect(sketchViewport(editor.state.doc, editor.state.doc.nodes[frame.id])).toEqual({ name: 'Custom', width: 280, height: 400 })
   expect(editor.state.doc.nodes[frame.id]).toMatchObject({ width: 300, height: 500, prototypeOverflow: 'vertical' })
+  editor.setMutationRestriction('Viewer')
+  await render(<CanvasLayoutHandles editor={editor} view={{x:0,y:0,zoom:1}} size={{width:800,height:600}} visible uiMode="sketch" />)
+  expect(mount.querySelector('[data-testid=sketch-scroll-viewport-handles]')).toBeNull()
 })
 
 function overlayFixture() {

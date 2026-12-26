@@ -101,6 +101,7 @@ test('lazy loading exposes an owned cancellable modal, rejects stale completion,
   await act(async () => finish(NativeSketchDialogContent)); expect(document.querySelector('[role="dialog"]')).toBeNull(); expect(bridge.inspectSketch).not.toHaveBeenCalled()
   const retry = vi.fn().mockRejectedValueOnce(Error('chunk unavailable')).mockResolvedValueOnce(NativeSketchDialogContent)
   await act(async () => root.render(<NativeSketchDialog bridge={bridge} mode="inspect" onClose={() => {}} returnFocus={trigger} load={retry} />))
-  expect(document.querySelector('[role="alert"]')!.textContent).toContain('chunk unavailable')
+  expect(document.querySelector('[role="alert"]')!.textContent).not.toContain('chunk unavailable')
+  expect(document.querySelector('[role="alert"]')!.textContent).toContain('无法载入 Sketch 面板')
   await act(async () => button('重试').click()); expect(button('选择 Sketch 文件…')).toBeDefined(); expect(retry).toHaveBeenCalledTimes(2)
 })

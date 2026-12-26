@@ -109,7 +109,7 @@ import {
 import { SketchPointControls } from './SketchPointControls'
 import { FigmaVectorPointControls } from './FigmaVectorPointControls'
 import { frameEdgeDisplayLocal, sketchFrameDistance, sketchNestedFramePins } from './sketch-frame-distance'
-import { useEditorPanelSlice } from './editor-selectors'
+import { useEditorPanelSlice, useEditorReadOnly } from './editor-selectors'
 import {
   LiveBlurEffectPanel,
   LiveDimensionField,
@@ -221,6 +221,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
     error?: string
   } | null>(null)
   const [textDataOpen, setTextDataOpen] = useState(false)
+  const readOnly = useEditorReadOnly(editor)
   const s = useEditorPanelSlice(editor, panel => ({
     doc: panel.doc,
     selection: panel.selection,
@@ -2156,8 +2157,8 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
                   }, '交换起点终点箭头')}>⇄</button>
               </div>}
               {styleDescription && <small title={tr(styleDescription)}>{tr('虚线：最大缩放系数换算')}</small>}
-              <SketchDashGapControls dash={st.dash} unitScale={units.style} description={styleDescription}
-                onChange={value => update(n => { if (n.strokes[i]) n.strokes[i].dash = value }, '修改虚线')} />
+              <SketchDashGapControls disabled={readOnly || layerLocked} dash={st.dash} unitScale={units.style} description={styleDescription}
+                onChange={value => { if (!editor.readOnly && !layerLocked) update(n => { if (n.strokes[i]) n.strokes[i].dash = value }, '修改虚线') }} />
               <label className="check-row">
                 <input type="checkbox" aria-label={tr("在拐角居中")} checked={!!st.centerDashes}
                   onChange={event => update(n => { if (n.strokes[i]) n.strokes[i].centerDashes = event.target.checked }, '在拐角居中')} />

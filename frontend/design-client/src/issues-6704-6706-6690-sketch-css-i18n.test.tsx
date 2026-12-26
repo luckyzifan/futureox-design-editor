@@ -590,7 +590,7 @@ describe('#6706 Dark contrast, dead nested CSS, responsive topbar, bitmap edit, 
       expect(interfaceLayoutFromShortcut(event)).toBeNull()
       await act(async () => { window.dispatchEvent(event) })
       expect(interfacePreference.getSnapshot().uiMode).toBe('sketch')
-      expect(mount.querySelector('.render-profile-panel')).not.toBeNull()
+      expect(document.body.querySelector('.render-profile-panel')).not.toBeNull()
     } finally {
       window.removeEventListener('keydown', captureLayout, true)
     }

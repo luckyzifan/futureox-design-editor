@@ -715,7 +715,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         return{bitmap:result.bitmap,frame}},
     })
     try {
-      p.client.attachPresentation(bitmapContext?new OffscreenCanvas(1,1):el.transferControlToOffscreen(),!!bitmapContext)
+      p.client.attachPresentation(bitmapContext?new OffscreenCanvas(1,1):el.transferControlToOffscreen(),!!bitmapContext,el)
       attached.current = true
       p.client.onPresentation = (stats) => {
         const bitmap=stats.bitmap as ImageBitmap|undefined

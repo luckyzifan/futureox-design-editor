@@ -48,9 +48,9 @@ describe('#6016 RenderProfilePanel', () => {
       expect(keydown({ ...profile, isComposing: true })).toBe(true)
       expect(keydown({ ...profile, repeat: true })).toBe(true)
     })
-    expect(mount.querySelector('.render-profile-panel')).toBeNull()
+    expect(document.body.querySelector('.render-profile-panel')).toBeNull()
     await act(async () => { expect(keydown(profile)).toBe(false) })
-    expect(mount.querySelector('.render-profile-panel')?.textContent).toContain('Ctrl+Alt+Shift+B')
+    expect(document.body.querySelector('.render-profile-panel')?.textContent).toContain('Ctrl+Alt+Shift+B')
   })
 
   test('Linux Sketch uses a non-conflicting shortcut and keeps the Figma chord', async () => {
@@ -58,20 +58,20 @@ describe('#6016 RenderProfilePanel', () => {
     expect(renderProfileShortcut()).toEqual({ code: 'KeyB', key: 'b', alt: true, display: 'Ctrl+Alt+Shift+B' })
     await act(async () => root.render(<RenderProfilePanel />))
     await act(async () => keydown({ key: 'P', code: 'KeyP', ctrlKey: true, shiftKey: true }))
-    expect(mount.querySelector('.render-profile-panel')).toBeNull()
+    expect(document.body.querySelector('.render-profile-panel')).toBeNull()
     await act(async () => keydown({ key: 'B', code: 'KeyB', ctrlKey: true, altKey: true, shiftKey: true }))
-    const panel = mount.querySelector<HTMLElement>('.render-profile-panel')!
+    const panel = document.body.querySelector<HTMLElement>('.render-profile-panel')!
     expect(panel).not.toBeNull()
     expect(panel.textContent).toContain('Ctrl+Alt+Shift+B')
 
     // Close the open dialog before switching layouts.
     await act(async () => keydown({ key: 'Escape', code: 'Escape' }))
-    expect(mount.querySelector('.render-profile-panel')).toBeNull()
+    expect(document.body.querySelector('.render-profile-panel')).toBeNull()
     interfacePreference.set({ uiMode: 'figma', locale: 'en' })
     await act(async () => keydown({ key: 'P', code: 'KeyP', ctrlKey: true, altKey: true, shiftKey: true }))
-    expect(mount.querySelector('.render-profile-panel')).toBeNull()
+    expect(document.body.querySelector('.render-profile-panel')).toBeNull()
     await act(async () => keydown({ key: 'P', code: 'KeyP', ctrlKey: true, shiftKey: true }))
-    expect(mount.querySelector('.render-profile-panel')).not.toBeNull()
+    expect(document.body.querySelector('.render-profile-panel')).not.toBeNull()
   })
 
   test('pausing stops the 500ms snapshot polling loop', async () => {
@@ -83,7 +83,7 @@ describe('#6016 RenderProfilePanel', () => {
     const snapshot = vi.spyOn(renderProfile, 'snapshot')
     await act(async () => { vi.advanceTimersByTime(500) })
     expect(snapshot).toHaveBeenCalled()
-    const pause = [...mount.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'Pause')!
+    const pause = [...document.body.querySelectorAll<HTMLButtonElement>('.render-profile-panel button')].find(button => button.textContent === 'Pause')!
     await act(async () => { pause.click() })
     expect(pause.textContent).toBe('Record again')
     snapshot.mockClear()
@@ -98,7 +98,7 @@ describe('#6016 RenderProfilePanel', () => {
     await act(async () => keydown({ key: 'P', code: 'KeyP', ctrlKey: true, shiftKey: true }))
     recordRenderProfile('渲染请求', { total: 25, compileMs: 4, graphMs: 18, checkpointMs: 10, fieldMs: 3, finishMs: 3 })
     await act(async () => { vi.advanceTimersByTime(500) })
-    const panel = mount.querySelector<HTMLElement>('.render-profile-panel')!
+    const panel = document.body.querySelector<HTMLElement>('.render-profile-panel')!
     expect(panel.textContent).toContain('Render request')
     expect(panel.textContent).toContain('WASM compile')
     expect(panel.textContent).toContain('Graph & encode')
@@ -115,7 +115,7 @@ describe('#6016 RenderProfilePanel', () => {
     await act(async () => keydown({ key: 'P', code: 'KeyP', ctrlKey: true, shiftKey: true }))
     recordRenderProfile('渲染请求', { total: 10, graphMs: 4, compileMs: 2 })
     await act(async () => { vi.advanceTimersByTime(500) })
-    const exportButton = [...mount.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'Export JSON')!
+    const exportButton = [...document.body.querySelectorAll<HTMLButtonElement>('.render-profile-panel button')].find(button => button.textContent === 'Export JSON')!
     await act(async () => { exportButton.click(); await Promise.resolve() })
     expect(saveExportFile).toHaveBeenCalledOnce()
     const request = saveExportFile.mock.calls[0]![0]
@@ -138,4 +138,30 @@ describe('#6016 host-owned image launch policy', () => {
     expect(imageAtlasSetting({ hostRenderPolicy: { imageAtlas: false }, buildFlag: '1', storedFlag: '1' })).toBe(false)
     expect(imageAtlasSetting({ hostRenderPolicy: { imageAtlas: true }, buildFlag: undefined, storedFlag: null })).toBe(true)
   })
+})
+
+test('#7741 shortcuts respect text editing, composition and repeat. Failed exports expose no raw error',async()=>{
+  vi.useFakeTimers()
+  interfacePreference.set({uiMode:'figma',locale:'en'})
+  const click={key:'P',code:'KeyP',ctrlKey:true,shiftKey:true}
+  Object.assign(window,{coreDesktop:{version:1,saveExportFile:vi.fn(async()=>{throw Error('sensitive-host-path')})}})
+  await act(async()=>root.render(<><input/><RenderProfilePanel/></>))
+  await act(async()=>{
+    mount.querySelector('input')!.dispatchEvent(new KeyboardEvent('keydown',{...click,bubbles:true}))
+    keydown({...click,repeat:true})
+    keydown({...click,isComposing:true})
+  })
+  expect(document.querySelector('.render-profile-panel')).toBeNull()
+  await act(async()=>{keydown(click)})
+  const panel=document.querySelector('.render-profile-panel')!
+  expect(panel.parentElement).toBe(document.body)
+  const ime=new KeyboardEvent('keydown',{key:'Escape',bubbles:true})
+  Object.defineProperty(ime,'keyCode',{value:229})
+  await act(async()=>{window.dispatchEvent(ime)})
+  expect(panel.isConnected).toBe(true)
+  recordRenderProfile('渲染请求',{total:2,compileMs:1})
+  await act(async()=>{vi.advanceTimersByTime(500)})
+  await act(async()=>{[...panel.querySelectorAll('button')].find(b=>b.textContent==='Export JSON')!.click()})
+  expect(panel.querySelector('[role=alert]')?.textContent).toContain('Could not save')
+  expect(panel.textContent).not.toContain('sensitive-host-path')
 })

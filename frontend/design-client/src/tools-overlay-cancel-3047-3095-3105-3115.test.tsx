@@ -943,9 +943,9 @@ describe('#3047 ExportFramesPdfDialog & PrintDialog cancellable while busy', () 
         )
       })
 
-      const printBtn = mount.querySelector<HTMLButtonElement>('.dialog-footer button.primary')!
-      const closeBtn = mount.querySelector<HTMLButtonElement>('.dialog-close-btn')!
-      const cancelBtn = [...mount.querySelectorAll<HTMLButtonElement>('.dialog-footer button')].find(
+      const printBtn = document.body.querySelector<HTMLButtonElement>('.dialog-footer button.primary')!
+      const closeBtn = document.body.querySelector<HTMLButtonElement>('.dialog-close-btn')!
+      const cancelBtn = [...document.body.querySelectorAll<HTMLButtonElement>('.dialog-footer button')].find(
         (b) => b.textContent === '取消',
       )!
 
@@ -961,10 +961,10 @@ describe('#3047 ExportFramesPdfDialog & PrintDialog cancellable while busy', () 
         if (trigger === 'cancel-btn') cancelBtn.click()
         else if (trigger === 'close-btn') closeBtn.click()
         else if (trigger === 'escape') {
-          const dlg = mount.querySelector<HTMLElement>('[role="dialog"]')!
+          const dlg = document.body.querySelector<HTMLElement>('[role="dialog"]')!
           dlg.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
         } else {
-          const backdrop = mount.querySelector<HTMLElement>('.modal-backdrop')!
+          const backdrop = document.body.querySelector<HTMLElement>('.modal-backdrop')!
           pointer(backdrop, 'pointerdown', 1, 1)
         }
         await Promise.resolve()

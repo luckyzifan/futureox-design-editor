@@ -66,7 +66,7 @@ function setup(bounds = { width: 80, height: 80 }) {
       />,
     )
   })
-  const canvas = host.querySelector<HTMLCanvasElement>('[data-testid="bitmap-edit-interaction"]')
+  const canvas = document.body.querySelector<HTMLCanvasElement>('[data-testid="bitmap-edit-interaction"]')
   if (!canvas) throw new Error('missing bitmap edit canvas')
   vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({
     left: 0, top: 0, right: 80, bottom: 80, width: 80, height: 80, x: 0, y: 0, toJSON() {},
@@ -123,18 +123,18 @@ test('BitmapEditOverlay marquee adds with Shift, subtracts with Option, and auto
   interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
   const { canvas, layer, editor: active } = setup()
   drag(canvas, { x: 10, y: 10 }, { x: 29, y: 29 })
-  expect(host?.textContent ?? '').toContain('2 × 2 px')
+  expect(document.body.textContent ?? '').toContain('2 × 2 px')
   drag(canvas, { x: 40, y: 40 }, { x: 59, y: 59 }, { shiftKey: true })
-  expect(host?.textContent ?? '').toContain('8 像素')
+  expect(document.body.textContent ?? '').toContain('8 像素')
   drag(canvas, { x: 10, y: 10 }, { x: 29, y: 29 }, { altKey: true })
-  expect(host?.textContent ?? '').toContain('4 像素')
-  expect(host?.textContent ?? '').not.toContain('2 × 2 px（8 像素）')
-  const fill = [...(host?.querySelectorAll('button') ?? [])].find(button => button.textContent?.trim() === '填充选区')
+  expect(document.body.textContent ?? '').toContain('4 像素')
+  expect(document.body.textContent ?? '').not.toContain('2 × 2 px（8 像素）')
+  const fill = [...(document.body.querySelectorAll('button') ?? [])].find(button => button.textContent?.trim() === '填充选区')
   if (!fill) throw new Error('missing fill button')
   act(() => { fill.click() })
 
   await act(async () => {
-    host?.querySelector<HTMLElement>('[data-testid="bitmap-edit-overlay"]')?.dispatchEvent(
+    document.body.querySelector<HTMLElement>('[data-testid="bitmap-edit-overlay"]')?.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
     )
   })
@@ -148,19 +148,60 @@ test('BitmapEditOverlay marquee adds with Shift, subtracts with Option, and auto
   expect(image).toMatch(/^data:image\/png;base64,/)
 })
 
-test('BitmapEditOverlay Escape confirms dirty edits instead of discarding them', async () => {
+test('#7745 Escape keeps dirty edits until the user explicitly confirms saving them', async () => {
   interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
   const { canvas, layer, editor: active } = setup()
   drag(canvas, { x: 10, y: 10 }, { x: 29, y: 29 })
   const beforeUri = active.state.doc.nodes[layer.id].fills[0].image
-  const fill = [...(host?.querySelectorAll('button') ?? [])].find(button => button.textContent?.trim() === '填充选区')
+  const fill = [...(document.body.querySelectorAll('button') ?? [])].find(button => button.textContent?.trim() === '填充选区')
   if (!fill) throw new Error('missing fill button')
   act(() => { fill.click() })
   await act(async () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
   })
+  expect(bitmapEditSnapshot()?.nodeId).toBe(layer.id)
+  expect(active.state.doc.nodes[layer.id].fills[0].image).toBe(beforeUri)
+  expect(active.canUndo).toBe(false)
+  await act(async()=>{document.querySelector<HTMLButtonElement>('[data-testid=bitmap-save]')!.click()})
   expect(bitmapEditSnapshot()).toBeNull()
   const updated = active.state.doc.nodes[layer.id]
   expect(updated.fills[0].image).not.toBe(beforeUri)
   expect(active.canUndo).toBe(true)
+})
+
+test('#7745 local undo, IME and discard leave the authored image untouched',async()=>{
+  interfacePreference.set({uiMode:'sketch',locale:'zh-CN'})
+  const {canvas,editor:active,layer}=setup()
+  const button=(text:string)=>[...document.querySelectorAll('button')].find(b=>b.textContent?.trim()===text)!
+  const before=active.authoredDocument
+  drag(canvas,{x:10,y:10},{x:29,y:29})
+  act(()=>button('填充选区').click())
+  expect(button('撤销一步').disabled).toBe(false)
+  act(()=>button('撤销一步').click())
+  expect(button('撤销一步').disabled).toBe(true)
+  act(()=>button('填充选区').click())
+  const ime=new KeyboardEvent('keydown',{key:'Escape',bubbles:true})
+  Object.defineProperty(ime,'keyCode',{value:229})
+  act(()=>{window.dispatchEvent(ime)})
+  expect(document.querySelector('[role=alertdialog]')).toBeNull()
+  expect(bitmapEditSnapshot()?.nodeId).toBe(layer.id)
+  act(()=>{window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))})
+  act(()=>document.querySelector<HTMLButtonElement>('[data-testid=bitmap-discard]')!.click())
+  expect(active.authoredDocument).toBe(before)
+  expect(active.canUndo).toBe(false)
+  expect(bitmapEditSnapshot()).toBeNull()
+})
+
+test.each(['pointercancel','lostpointercapture','blur'])('#7745 %s cancels a drag before later movement',type=>{
+  const {canvas}=setup()
+  const send=(name:string,x:number)=>{
+    const event=new MouseEvent(name,{clientX:x,clientY:x,button:0,bubbles:true})
+    Object.defineProperty(event,'pointerId',{value:1})
+    canvas.dispatchEvent(event)
+  }
+  act(()=>{send('pointerdown',10);send('pointermove',30)})
+  act(()=>{if(type==='blur')window.dispatchEvent(new Event('blur'));else send(type,30)})
+  act(()=>{send('pointermove',60);send('pointerup',60)})
+  expect(document.querySelector('.bitmap-edit-statusbar')!.textContent).not.toContain('6 × 6')
+  expect(document.querySelector('.bitmap-edit-statusbar')!.textContent).not.toContain('36 像素')
 })

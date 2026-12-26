@@ -8,7 +8,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { installTestGlobals } from './test-dom'
 import { Editor } from './engine'
-import { blank, defaultTextStyle, identity, node, paint, type DesignDocument } from './model'
+import { emptySystem } from './design-system'
+import { blank, defaultTextStyle, identity, node, paint, stroke, uid, type DesignDocument } from './model'
 import { scene } from './geometry'
 import { createClip } from './animation'
 import { interfacePreference } from './interface-preference'
@@ -613,4 +614,44 @@ describe('#5820 Figma in-app menu catalog, View/Edit/Text commands, Spell Check 
     unsub()
     expect(reclaimed).toBe(1)
   })
+})
+
+test('#7721 embedded payloads are counted once across strokes, assets, styles and instance overrides', () => {
+  const doc=blank()
+  const item=node('rectangle')
+  const ref='fd-raster:'+uid()
+  const image=(data:string)=>({...paint('#000000'),kind:'image' as const,image:data})
+  const uri=(data:string)=>'data:image/png;base64,'+data
+  doc.designSystem=emptySystem()
+  doc.designSystem.rasterAssets={[ref]:uri('AQID')}
+  item.fills=[image(ref),image(ref)]
+  item.strokes=[{...stroke('#ffffff'),paint:image(uri('BAU='))}]
+  doc.designSystem.styles.shared={kind:'paint',name:'Shared',value:[image(uri('Bg==')),image(ref)]}
+  item.instance={componentId:uid(),propertyValues:{},overrides:{child:{fills:[image(uri('BwgJ')),image(uri('AQID'))]}}}
+  doc.nodes[item.id]=item
+  expect(computeDocumentMemorySummary(doc,'balanced')).toMatchObject({imageAssetCount:4,estimatedImageBytes:9})
+})
+
+test('#7721 modal owns keyboard focus and concurrent reclaim clicks share one request',async()=>{
+  const close=vi.fn()
+  let settle!:()=>void
+  const reclaimMemory=vi.fn(()=>new Promise<void>(resolve=>{settle=resolve}))
+  const previous=window.coreDesktop
+  Object.assign(window,{coreDesktop:{version:1,reclaimMemory}})
+  try {
+    const {render,host}=mount(<MemoryUsageDialog editor={makeEditor()} onClose={close}/>)
+    await render()
+    const button=document.querySelector<HTMLButtonElement>('[data-testid="memory-usage-reclaim"]')!
+    expect(host.hasAttribute('inert') || host.inert).toBe(true)
+    await act(async()=>{
+      button.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,isComposing:true}))
+      button.click();button.click()
+    })
+    expect(close).not.toHaveBeenCalled()
+    expect(button.disabled).toBe(true)
+    expect(reclaimMemory).toHaveBeenCalledOnce()
+    await render(null)
+    await act(async()=>{settle()})
+    expect(document.querySelector('[data-testid="memory-usage-dialog"]')).toBeNull()
+  } finally {Object.assign(window,{coreDesktop:previous})}
 })

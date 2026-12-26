@@ -147,6 +147,9 @@ test('#6042 custom frame presets persist, filter, create and delete through Sett
   const name = document.querySelector<HTMLInputElement>('[data-testid="frame-preset-name"]')!
   const width = document.querySelector<HTMLInputElement>('[data-testid="frame-preset-width"]')!
   const height = document.querySelector<HTMLInputElement>('[data-testid="frame-preset-height"]')!
+  expect(width.type).toBe('text')
+  expect(height.type).toBe('text')
+  expect(document.querySelector<HTMLButtonElement>('[data-testid="create-frame-preset"]')!.disabled).toBe(true)
   await act(async () => { setInputValue(name, 'Card'); setInputValue(width, '320'); setInputValue(height, '180') })
   await act(async () => { document.querySelector<HTMLButtonElement>('[data-testid="create-frame-preset"]')!.click() })
   expect(customFramePresets().map(item => item.name)).toEqual(['Watch UI', 'Card'])
@@ -155,6 +158,8 @@ test('#6042 custom frame presets persist, filter, create and delete through Sett
   expect(customFramePresets().map(item => item.name)).toEqual(['Card'])
   expect(deleteCustomFramePreset('missing')).toBe(false)
   await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="reset-frame-presets"]')!.click())
+  expect(customFramePresets().map(p=>p.name)).toEqual(['Card'])
+  await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="confirm-reset-frame-presets"]')!.click())
   expect(customFramePresets()).toEqual([])
 })
 

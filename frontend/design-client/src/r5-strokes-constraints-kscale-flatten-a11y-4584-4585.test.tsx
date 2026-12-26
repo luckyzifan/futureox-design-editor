@@ -241,6 +241,7 @@ describe('PR 5 regressions (#4584, #4585)', () => {
       expect(bgSibling.hasAttribute('inert')).toBe(true)
 
       const imgLayer = node('rectangle', 0, 0, 10, 10)
+      editor.change('Bitmap fixture',draft=>{draft.nodes[imgLayer.id]=imgLayer;draft.pages[0].children.push(imgLayer.id)})
       act(() => {
         modalRoot.render(
           <BitmapEditOverlay
