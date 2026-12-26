@@ -60,6 +60,7 @@ export function planLegacyUserDataMigration({
     .map((dir) => ({ dir, mtime: durableMtime(dir) }))
     .filter((candidate) => candidate.mtime > -Infinity)
     .sort((a, b) => b.mtime - a.mtime)
+  let unsafeSource
   for (const { dir } of candidates) {
     const entries = []
     for (const stem of DB_STEMS) {
@@ -82,9 +83,19 @@ export function planLegacyUserDataMigration({
     const windowState = path.join(dir, 'window-state-v1.json')
     if (existsSync(windowState) && !existsSync(path.join(userData, 'window-state-v1.json')))
       entries.push({ kind: 'file', from: windowState, to: path.join(userData, 'window-state-v1.json') })
-    if (entries.length)
-      return { source: dir, userData, entries, marker: path.join(userData, LEGACY_MIGRATION_MARKER) }
+    if (!entries.length) continue
+    // Select one complete profile. Never mix databases or recovery files
+    // across profiles, and still recheck each source immediately before copy.
+    try {
+      for (const entry of entries) assertLegacySource(entry.from, entry.kind)
+    } catch (error) {
+      if (error?.code !== 'ELOOP' && error?.code !== 'EINVAL') throw error
+      unsafeSource ??= error
+      continue
+    }
+    return { source: dir, userData, entries, marker: path.join(userData, LEGACY_MIGRATION_MARKER) }
   }
+  if (unsafeSource) throw unsafeSource
   return null
 }
 

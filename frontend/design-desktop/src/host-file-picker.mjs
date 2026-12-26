@@ -67,7 +67,7 @@ async function readPickedGenericFile(admitPickedFilePath, rawPath, remainingByte
   if (typeof rawPath !== 'string' || !rawPath || rawPath.length > 32768 || rawPath.includes('\0') || !path.isAbsolute(rawPath)) {
     throw Object.assign(new Error('Invalid selected file'), { code: 'INVALID_PATH' })
   }
-  const extension = path.extname(rawPath).toLowerCase() || '.'
+  const extension = path.extname(rawPath).toLowerCase()
   const verified = await admitPickedFilePath(rawPath, new Set([extension]), { allowAncestorSymlinks: true })
   const info = await lstat(verified, { bigint: true })
   if (info.isSymbolicLink() || !info.isFile()) {

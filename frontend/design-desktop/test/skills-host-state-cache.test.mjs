@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -102,4 +102,22 @@ test('frontmatter is sanitized after scalar decoding, preserving the Markdown bo
   assert.equal(parsed.title, 'A B')
   assert.equal(parsed.description, 'C D')
   assert.equal(parsed.body, 'A\u202eB')
+})
+
+test('removing an absent skill preserves disabled entries and oversized state fails closed', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'fx-skill-state-'))
+  t.after(() => rm(dir, {recursive:true, force:true}))
+  const host = createDesignSkillsHost({ skillsDir: dir })
+  const state = path.join(dir, '.skills-state.json')
+  const before = JSON.stringify({ disabled: ['missing'] })
+  await writeFile(state, before)
+  assert.equal((await host.remove({ name: 'missing' })).code, 'SKILL_NOT_FOUND')
+  assert.equal(await readFile(state, 'utf8'), before)
+  await host.save({ name: 'keep', body: 'local' })
+  const large = JSON.stringify({ disabled: Array(40000).fill('disabled') })
+  await writeFile(state, large)
+  assert.equal((await host.list()).code, 'SKILL_STATE_CORRUPT')
+  assert.equal((await host.remove({ name: 'keep' })).code, 'SKILL_STATE_CORRUPT')
+  assert.equal(await readFile(state, 'utf8'), large)
+  assert.match(await readFile(path.join(dir, 'keep', 'SKILL.md'), 'utf8'), /local/)
 })

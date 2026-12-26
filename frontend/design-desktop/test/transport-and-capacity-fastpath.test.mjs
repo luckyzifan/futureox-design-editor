@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { deflateSync } from 'node:zlib'
+import { Worker } from 'node:worker_threads'
 import { jsonStringBytes, assertDocumentSerialization } from '../src/document-capacity.mjs'
 import {
   DOCUMENT_CHUNK_BYTES,
@@ -200,7 +201,8 @@ test('DocumentFrameAssembler rejects non-canonical trailing bits and over-chunk 
   assert.equal(validAsm.accept(dupDataLine).length, 192)
 })
 
-test('workspace sqlite codec transfers unpooled documentDeflate zero-copy and preserves pooled Buffer slabs', async () => {
+test('workspace sqlite codec transfers only a private documentDeflate copy and preserves pooled Buffer slabs', async t => {
+  const post = t.mock.method(Worker.prototype, 'postMessage')
   const codec = createWorkspaceSqliteCodec()
   try {
     const doc = {
@@ -212,7 +214,7 @@ test('workspace sqlite codec transfers unpooled documentDeflate zero-copy and pr
     }
     const compressed = deflateSync(JSON.stringify(doc), { level: 1 })
 
-    // 1. Exact unpooled Uint8Array moves its ArrayBuffer via Transferable (zero structured-clone copy).
+    // 1. The worker receives a transferable copy, leaving the caller free to retry.
     const exact = new Uint8Array(compressed.byteLength)
     exact.set(compressed)
     assert.equal(exact.byteOffset, 0)
@@ -222,7 +224,12 @@ test('workspace sqlite codec transfers unpooled documentDeflate zero-copy and pr
       expectedRevision: null,
       mutationId: 'm-exact',
     })
-    assert.equal(exact.byteLength, 0, 'unpooled Uint8Array buffer must be detached by Transferable')
+    const [posted, transferred] = post.mock.calls.find(call => call.arguments[0].requestId === 'deflate-exact').arguments
+    assert.equal(transferred.length, 1)
+    assert.equal(transferred[0], posted.params.documentDeflate.buffer)
+    assert.notEqual(transferred[0], exact.buffer)
+    assert.equal(transferred[0].byteLength, 0, 'only private storage is detached by transfer')
+    assert.deepEqual(exact, new Uint8Array(compressed))
     assert.deepEqual(JSON.parse(res1.frame.toString('utf8')).params.document, doc)
 
     // 2. Pooled subview copies only the slice and never detaches the shared backing slab.

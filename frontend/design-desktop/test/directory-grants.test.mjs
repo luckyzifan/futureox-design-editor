@@ -59,3 +59,23 @@ test('bounded eviction protects the active root and fails explicitly without an 
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('concurrent replacement cannot overbook the last directory grant or leak missing paths', async t => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'fx-grant-race-')))
+  const grants = new DirectoryGrants({ limit: 1 })
+  const resume = Promise.withResolvers(), closing = Promise.withResolvers()
+  t.after(async () => { resume.resolve(); await grants.clear(); await rm(root, { recursive: true, force: true }) })
+  const first = await grants.create(root)
+  const close = first.fd.close.bind(first.fd)
+  first.fd.close = async () => { closing.resolve(); await resume.promise; return close() }
+  const replacement = grants.create(root)
+  await closing.promise
+  const another = grants.create(root)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  resume.resolve()
+  await Promise.all([replacement, another])
+  assert.equal(grants.entries.size, 1)
+  const [entry] = grants.entries.values()
+  entry.files.set('absent', 'missing.fd')
+  await assert.rejects(grants.file(entry.handle, 'absent'), { code: 'DIRECTORY_RESELECT', message: 'Select the directory again' })
+})
