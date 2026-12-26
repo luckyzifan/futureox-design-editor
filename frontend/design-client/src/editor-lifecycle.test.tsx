@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import React from 'react'
+import { installTestGlobals } from './test-dom'
+import { observeFocusModality } from './modal-keyboard'
+import { DocumentNameField } from './DocumentNameField'
+import { PaintEditor } from './PaintEditor'
+import { HostFileInput } from './HostFileInput'
+import * as imageImport from './image-import'
 import { Editor } from './engine'
 import App from './App'
 import * as localStore from './local-store'
@@ -24,6 +30,7 @@ function harness(context: unknown = null) {
   const layouts: { fn: () => any; index: number; cleanup?: () => void }[] = []
   let cursor = 0
   const hooks = {
+    useId() { return 'lifecycle-' + cursor++ },
     useContext() { cursor++; return context },
     useCallback(fn: (...args: any[]) => any) { const i = cursor++; return slots[i] ??= fn },
     useState(init: any) { const i = cursor++; if (!(i in slots)) slots[i] = typeof init === 'function' ? init() : init; return [slots[i], (v: any) => { slots[i] = typeof v === 'function' ? v(slots[i]) : v }] },
@@ -63,6 +70,10 @@ function find(tree: any, predicate: (value: any) => boolean): any {
   if (predicate(tree)) return tree
   for (const child of [tree.props?.children, tree.props?.heading, tree.props?.rail].flat(Infinity)) { const value = find(child, predicate); if (value) return value }
 }
+function titleField(tree: any) {
+  const field = find(tree, el => el.type === DocumentNameField)
+  return DocumentNameField(field.props)
+}
 function fixture() {
   const document = blank(), text = node('text'); text.text = 'Saved text'
   document.nodes[text.id] = text; document.pages[0].children = [text.id]
@@ -83,6 +94,7 @@ function fixture() {
   return { editor, text, bridge, confirm, session }
 }
 function canvasInput(f: ReturnType<typeof fixture>, h: ReturnType<typeof harness>, close = vi.fn()) {
+  if (typeof window === 'undefined') installTestGlobals({ window: new EventTarget() })
   return h.render(() => CanvasTextEditor({ document: f.editor.state.doc, node: f.editor.state.doc.nodes[f.text.id], editor: f.editor, matrix: [1, 0, 0, 1, 0, 0], onClose: close, onPreview: vi.fn() }))
 }
 const cleanups: (() => void)[] = []
@@ -205,13 +217,18 @@ describe('modal keyboard and asynchronous insertion ownership', () => {
     vi.stubGlobal('window', windowTarget)
     vi.stubGlobal('document', documentTarget)
     vi.stubGlobal('navigator', { platform: 'Linux' })
+    // Modality tracking is attached once per document, outside the canvas
+    // lifetime. Track the canvas-owned listeners above this persistent set.
+    observeFocusModality()
+    const persistent = new Set(Object.values(documentTarget.listeners).flatMap(set => [...set]))
+    documentTarget.addEventListener.mockClear()
     let mounted = true
     const unmount = () => { if (mounted) { mounted = false; h.unmount(); modal.unmount() } }
     cleanups.push(unmount, () => f.session.dispose(), () => f.editor.dispose())
     f.editor.select([f.text.id]); h.render(() => Canvas({ editor: f.editor }))
     h.effects((fn) => String(fn).includes('addEventListener("keydown", down)') || String(fn).includes("addEventListener('keydown', down)"))
     for (const name of ['keydown', 'keyup', 'blur']) expect(listeners[name]?.size).toBe(1)
-    for (const name of ['visibilitychange', 'focusin']) expect(documentTarget.listeners[name]?.size).toBe(1)
+    for (const name of ['visibilitychange', 'focusin']) expect([...documentTarget.listeners[name]].filter(fn => !persistent.has(fn))).toHaveLength(1)
     const close = vi.fn(), tree = modal.render(() => DesignTools({ editor: f.editor, onClose: close }))
     const dialog = find(tree, (el) => el.props?.role === 'dialog')
     expect(dialog.props['aria-modal']).toBe('true')
@@ -240,7 +257,7 @@ describe('modal keyboard and asynchronous insertion ownership', () => {
     for (const target of [windowTarget, documentTarget]) {
       for (const args of target.addEventListener.mock.calls)
         expect(target.removeEventListener).toHaveBeenCalledWith(...args)
-      expect(Object.values(target.listeners).every(registered => registered.size === 0)).toBe(true)
+      expect(Object.values(target.listeners).flatMap(set => [...set]).filter(fn => !persistent.has(fn))).toEqual([])
     }
   })
   for (const boundary of ['load', 'same-id', 'page', 'page-return', 'close', 'dispose', 'unmount', 'none'] as const) {
@@ -292,7 +309,7 @@ describe('deferred document field ownership', () => {
         ? NumberField({ label: '宽度', value: 100, min: 1, onChange: (width) => f.editor.update([f.text.id], { width }) })
         : DraftInput({ value: 'Saved text', validate: (value) => value !== 'invalid', onCommit: (text) => f.editor.update([f.text.id], { text }) }))
       h.effects()
-      const input = find(tree, (el) => el.type === 'input'), target = { value: kind === 'number' ? '220' : 'New text', setCustomValidity: vi.fn(), reportValidity: vi.fn() }
+      const input = kind === 'text' ? tree : find(tree, (el) => el.type === 'input'), target = { value: kind === 'number' ? '220' : 'New text', setCustomValidity: vi.fn(), reportValidity: vi.fn() }
       input.props.ref.current = target
       input.props.onChange({ currentTarget: target })
       expect(f.session.dirty).toBe(true)
@@ -350,10 +367,10 @@ describe('browser startup and switching fences', () => {
       target: { closest: (selector: string) => selector === '.local-home,.settings-backdrop' }, preventDefault, stopPropagation })
     expect(preventDefault).not.toHaveBeenCalled(); expect(stopPropagation).not.toHaveBeenCalled()
     h.effects((fn) => String(fn).includes('Promise.all'))
-    find(tree, (el) => el.props?.['aria-label'] === '文档名称').props.onCommit('Early edit')
+    titleField(tree).props.onCommit('Early edit')
     resolve({ document: blank('Recovered late'), revision: 1, updatedAt: Date.now() })
     await settle(); tree = h.render(() => App())
-    expect(find(tree, (el) => el.props?.['aria-label'] === '文档名称').props.value).toBe('Early edit')
+    expect(titleField(tree).props.value).toBe('Early edit')
     h.unmount()
   })
   test('synchronous switching gate rejects repeated clicks and delayed open cannot overwrite newer edits', async () => {
@@ -370,9 +387,9 @@ describe('browser startup and switching fences', () => {
     const create = find(tree, (el) => el.type === 'button' && [el.props.children].flat().includes('新建设计'))
     create.props.onClick(); create.props.onClick(); await settle()
     expect(open).toHaveBeenCalledTimes(2) // one startup read, one accepted switch
-    find(tree, (el) => el.props?.['aria-label'] === '文档名称').props.onCommit('Edit while opening')
+    titleField(tree).props.onCommit('Edit while opening')
     resolve(null); await settle(); tree = h.render(() => App())
-    expect(find(tree, (el) => el.props?.['aria-label'] === '文档名称').props.value).toBe('Edit while opening')
+    expect(titleField(tree).props.value).toBe('Edit while opening')
     h.unmount()
   })
 })
@@ -404,18 +421,27 @@ test('inspector image decode does not apply to a reloaded same-ID document', asy
   // production keeps the memo wrapper and ordinary React rendering semantics.
   const InspectorView = (Inspector as unknown as { type: (props: { editor: Editor }) => React.ReactNode }).type
   expect(typeof InspectorView).toBe('function')
-  const tree = inspector.render(() => InspectorView({ editor: f.editor }))
-  const element = find(tree, (el) => el.type?.name === 'PaintEditor')
+  const host = inspector.render(() => InspectorView({ editor: f.editor }))
+  const content = React.Children.only(host.props.children)
+  const tree = inspector.render(() => content.type.type(content.props))
+  const element = find(tree, el => el.type === PaintEditor)
   expect(element).toBeDefined()
-  const paintTree = paint.render(() => element.type(element.props)); paint.effects()
+  const applyImage = vi.fn(element.props.onChange)
+  const paintTree = paint.render(() => element.type({ ...element.props, onChange: applyImage })); paint.effects()
   let finish!: () => void; const decoded = new Promise<void>((resolve) => { finish = resolve })
-  vi.stubGlobal('FileReader', class { result = 'data:image/png;base64,AA=='; onload!: () => void; readAsDataURL() { this.onload() } })
-  vi.stubGlobal('Image', class { naturalWidth = 100; naturalHeight = 100; width = 1; height = 1; decode() { return decoded } })
-  const imageInput = find(paintTree, (el) => el.type === 'input' && el.props.type === 'file' && el.props.accept?.includes('image/png'))
+  const decode = vi.spyOn(imageImport, 'imageData').mockImplementation(async () => {
+    await decoded
+    return { data: 'data:image/png;base64,AA==', width: 100, height: 100 }
+  })
+  const imageInput = find(paintTree, (el) => el.type === HostFileInput && el.props.accept?.includes('image/png'))
   expect(imageInput).toBeDefined()
-  const importing = imageInput.props.onChange({ target: { files: [{ name: 'image.png', type: 'image/png', size: 1 }] } })
+  const importing = imageInput.props.onFiles([{ name: 'image.png', type: 'image/png', size: 1 }])
+  expect(decode).toHaveBeenCalledOnce()
+  const generation = f.editor.sessionGeneration
   f.editor.load(structuredClone(f.editor.state.doc)); const before = f.editor.state.doc
+  expect(f.editor.sessionGeneration).not.toBe(generation)
   finish(); await importing
+  expect(applyImage).not.toHaveBeenCalled()
   expect(f.editor.state.doc).toBe(before)
 })
 
@@ -445,7 +471,7 @@ test('document title IME participates in the same pending commit veto', () => {
   const h = harness(), tree = h.render(() => App()), titleHarness = harness()
   cleanups.push(h.unmount, titleHarness.unmount)
   h.effects((fn) => String(fn).includes('registerPendingEdit'))
-  const titleElement = find(tree, (el) => el.props?.['aria-label'] === '文档名称')
+  const titleElement = titleField(tree)
   const title = titleHarness.render(() => DraftInput(titleElement.props))
   titleHarness.effects()
   const editor = find(tree, (el) => el.type === Canvas || el.type?.type === Canvas).props.editor

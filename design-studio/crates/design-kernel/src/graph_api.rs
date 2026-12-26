@@ -5,6 +5,7 @@
 //! operations against a persistent store. Undo and redo restore snapshots
 //! from the same journal that records whole-document replacements.
 mod transform_delta;
+mod subtree;
 use crate::facet::{self, Facet, FacetKind};
 use crate::handles::{Arena, Handle, INVALID};
 use crate::ops::{EditScope, EditSource, Op, OpError};

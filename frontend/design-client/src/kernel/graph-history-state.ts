@@ -1,6 +1,9 @@
 import { CpuStage, measureCpuStage } from '../cpu-stage-diagnostics'
 import { currentPreparedDocumentJson } from '../prepared-document'
 import { commitPageLeaf } from './page-leaf-commit'
+import { commitRemovedSubtree } from './subtree-commit'
+import { confirmFlatEdit } from '../component-edit-scope'
+import { Graph } from './graph'
 import { augmentedDocumentJson, compileEditOps } from './op-sync'
 import { documentPatch, shareDocument, type DocumentPatch, type EditResult } from '../document-patch'
 import { historyProjection, materializeHistory, type HistoryProjection } from './history-projection'
@@ -20,6 +23,7 @@ export interface EditingGraph {
   replaceDocument(json: string, scope?: EditScope): number
   appendPageLeaf?(pageId: string, index: number, nodeJson: string, scope: EditScope): void
   removePageLeaf?(pageId: string, index: number, id: string, scope: EditScope): void
+  removeSubtree?(parent: string, index: number, idsJson: string, scope: EditScope): void
   historyTransforms?(ids: readonly string[], redo: boolean): Float64Array
   undo(): boolean
   redo(): boolean
@@ -77,7 +81,8 @@ export function createGraphHistoryState(
    * failures atomically and replaceDocument shares the same undo timeline.
    * The edit scope declares the batch's provenance (default: user). */
   const commitOps = (after: DesignDocument, scope: EditScope, patch: DocumentPatch): void => {
-    if (!syncFrames && commitPageLeaf(graph, current, after, patch, scope)) {
+    if (!syncFrames && (commitPageLeaf(graph, current, after, patch, scope) ||
+        commitRemovedSubtree(graph, current, after, patch, scope))) {
       mode = 'document'
       frameBytes = 0
       return
@@ -187,6 +192,7 @@ export function createGraphHistoryState(
         ? prior && { full: materializeHistory(prior, current, graph) }
         : historyProjection(current, after, changed, !!graph.historyTransforms)
       commitOps(after, scope, changed)
+      if (graph instanceof Graph) confirmFlatEdit(current, after)
       const undoDepth = graph.undoDepth()
       if (scope.ignoreUndoRedo) {
         if (inverse) undoSnaps[undoSnaps.length - 1] = inverse

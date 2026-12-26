@@ -1,4 +1,5 @@
 import type { DesignDocument, DesignNode } from '../model'
+import { projectedNode } from '../immutable-document'
 
 const filteredEffects = new Set(['blur', 'background-blur', 'shadow', 'inner-shadow', 'glass'])
 
@@ -20,7 +21,7 @@ export function pageHasFilteredContent(
     const id = pending.pop()!
     if (visited.has(id)) continue
     visited.add(id)
-    const node = document.nodes[id]
+    const node = projectedNode(document as DesignDocument, id)
     if (!node?.visible) continue
     // Authored instances/styles can acquire effects only during kernel
     // resolution. Without a resolved paint proof keep their exact policy,
@@ -46,7 +47,7 @@ export function pageHasSketchBackdrop(
     const id = pending.pop()!
     if (visited.has(id)) continue
     visited.add(id)
-    const node = document.nodes[id]
+    const node = projectedNode(document as DesignDocument, id)
     if (!node?.visible) continue
     if (node.effects.some(effect => effect.visible && effect.kind === 'background-blur' && effect.sketchBackdrop === true))
       return true

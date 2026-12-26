@@ -1,3 +1,5 @@
+import { produceDocumentDraft } from '../document-patch'
+import { freezeOwnedDocument, indexPreparedRows } from '../immutable-document'
 import { expect, test } from 'vitest'
 import { blank, effect, node } from '../model'
 import { pageShapeHistoryCandidate, resizingBoard } from './resident-frame-history'
@@ -53,4 +55,22 @@ test('moving a different kind of root into a page does not request shape history
   to.nodes[added.id] = added
   to.pages[0].children.push(added.id)
   expect(pageShapeHistoryCandidate(from, to, from.pages[0].id)).toBe(false)
+})
+
+test('a clipped root resize can retain a frame without forcing pose-only moves into history', () => {
+  const d = blank(), root = node('frame'), page = d.pages[0]
+  page.children.push(root.id)
+  d.nodes[root.id] = root
+  for (let i = 0; i < 520; i++) {
+    const child = node('rectangle', i)
+    d.nodes[child.id] = child
+    root.children.push(child.id)
+  }
+  expect(freezeOwnedDocument(d)).toBe(true)
+  indexPreparedRows(d)
+  const moved = produceDocumentDraft(d, draft => { draft.nodes[root.id].transform = [0, 1, -1, 0, 12, 5] })
+  expect(pageShapeHistoryCandidate(d, moved, page.id)).toBe(false)
+  const changed = produceDocumentDraft(d, draft => { draft.nodes[root.id].height += 32 })
+  expect(pageShapeHistoryCandidate(d, changed, page.id)).toBe(true)
+  expect(pageShapeHistoryCandidate(d, changed, 'unrelated')).toBe(false)
 })

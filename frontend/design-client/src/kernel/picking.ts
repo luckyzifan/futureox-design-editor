@@ -1,4 +1,6 @@
 import { userPages } from '../fig-document'
+import { scheduleComponentWarmup } from './component-warmup'
+import { committedFlatEdit } from '../component-edit-scope'
 import { CpuStage, measureCpuStage } from '../cpu-stage-diagnostics'
 import { isKernelErrorCode, KERNEL_ERROR_CODES } from './error-codes'
 import { documentPatch, inspectPoseEdit, documentTransition, documentTransitionNodeIds, equalValue, peekChangedNodes, rememberDocumentBulkTransition, rememberDocumentTransition } from '../document-patch'
@@ -236,6 +238,13 @@ export function kernelSpatialDocument(doc: DesignDocument): DesignDocument {
     }
   }
   if (plainJson && immutableDocument(doc)) {
+    const certificate = committedFlatEdit(doc)
+    const flatBase = certificate && spatialViews.get(certificate.before)
+    if (certificate && flatBase && flatBase.view === certificate.before && !flatBase.hasRepeats &&
+        flatBase.flatPoseBytes !== undefined && flatBase.flatPoseBytes >= certificate.charge) {
+      spatialViews.set(doc, {view: doc, flatPoseBytes: flatBase.flatPoseBytes - certificate.charge, hasRepeats: false})
+      return doc
+    }
     const transition = documentTransition(doc)
     if (transition && immutableDocument(transition.before) && !spatialViews.has(transition.before)) {
       let cur: DesignDocument | undefined = transition.before
@@ -1009,6 +1018,7 @@ function prepareAdmittedDocument(original: DesignDocument, captureValidatedJson?
     schemaVersion: Math.max(2, original.schemaVersion) as DesignDocument['schemaVersion'],
     rasterProfile: original.rasterProfile || (original.colorManagement ? 'figma' : 'analytic'),
   }))
+  let unchanged = false
   if (designSystem === original.designSystem &&
       Math.max(2, original.schemaVersion) === original.schemaVersion &&
       (original.rasterProfile || (original.colorManagement ? 'figma' : 'analytic')) === original.rasterProfile) {
@@ -1017,13 +1027,17 @@ function prepareAdmittedDocument(original: DesignDocument, captureValidatedJson?
     if (admitted !== undefined && keys.length === Object.keys(original).length &&
         keys.every(key => Object.hasOwn(original, key) && Object.is(original[key], prepared[key]))) {
       layoutWire.set(prepared, admitted)
+      unchanged = true
     }
   }
   // Reject an invalid derived offset before adopting a persisted/imported scene.
   // Otherwise the first synchronous bounds/selection query can tear down React.
   documentStage(DocumentStage.derivedValidation, () => {
     for(const n of documentNodeValues(prepared))if(n.pathOffset||n.vectorBrush)kernelBounds(n)
-    validateDocument(prepared)
+    // Only the original private snapshot has already passed TS admission.
+    // The immutable-by-construction layout producer replaces every edited
+    // row table; any new root identity still needs full derived admission.
+    if (!unchanged) validateDocument(prepared)
     const layoutJson = layoutWire.get(prepared)
     const json = layoutJson ?? serializeDocumentJson(prepared)
     // `layout::changes` already capacity-checks, parses and validates this exact
@@ -1055,7 +1069,7 @@ function documentHasComponents(document: DesignDocument): boolean {
   }
   return false
 }
-export function warmPreparedComponents(input: DesignDocument, currentJson: () => string | undefined) {
+export function warmPreparedComponents(input: DesignDocument, currentJson: () => string | undefined, imported = false) {
   if (immutableDocument(input)) certifiedPreparedJson.set(input, currentJson)
   if (!ready || !layoutEngine || loadedFonts !== input.fonts) return
   if (componentBase && componentBase.engine === layoutEngine &&
@@ -1065,6 +1079,22 @@ export function warmPreparedComponents(input: DesignDocument, currentJson: () =>
   if (!documentHasComponents(input)) return
   const targetEngine = layoutEngine
   const targetFonts = loadedFonts
+  if (imported && immutableDocument(input) && projectedIds(input).length >= 1024) {
+    const current = () => ready && layoutEngine === targetEngine && loadedFonts === targetFonts &&
+      pendingComponentWarmup?.document === input && componentBase?.document.id !== input.id
+    const cancel = scheduleComponentWarmup(targetEngine, currentJson, current, reply => {
+      if (pendingComponentWarmup?.document !== input) return
+      const valid = current()
+      pendingComponentWarmup = undefined
+      if (!reply || !valid) return
+      const changes = parseDocumentJson(reply) as { nodes: Record<string, unknown>; removed: string[]; receipt: number }
+      if (Number.isSafeInteger(changes.receipt) && changes.receipt > 0 &&
+          !Object.keys(changes.nodes).length && !changes.removed.length)
+        componentBase = { document: input, head: input, engine: targetEngine, receipt: changes.receipt, pageScope: undefined }
+    })
+    pendingComponentWarmup = { document: input, cancel }
+    return
+  }
   let cancelled = false
   const run = () => {
     if (cancelled) return

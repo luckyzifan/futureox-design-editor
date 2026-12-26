@@ -102,7 +102,8 @@ test('mixed style opacity draft retains units, original history and one undo in 
   expect(field).not.toBeNull(); await type(field, '25%'); await locale('en')
   expect(input('Fill 1 opacity %')).toBe(field); expect(document.activeElement).toBe(field); expect(field.value).toBe('25%'); expect(editor.state.doc).toBe(before)
   await key(field, 'Enter'); for (const id of ids) expect(editor.state.doc.nodes[id].fills[0].opacity).toBe(.25)
-  expect(editor.state.message).toBe('批量修改填充 1')
+  expect(editor.state.message).toBe('批量修改填充 1不透明度')
+  expect(editor.undoLabel).toBe('批量修改填充 1不透明度')
   await act(async () => editor.undo()); expect(editor.state.doc).toEqual(before)
 })
 

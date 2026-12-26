@@ -4,7 +4,7 @@ import { import_sketch_json } from './generated/design-kernel/design_kernel'
 import { sketchColors, colorId } from '../scripts/sketch-color-fixture'
 import { validateDocument } from './model'
 import { Editor } from './engine'
-import { copySelectionAsset } from './clipboard-export'
+import { copySelectionAsset, renderSketchClipboardRepresentations } from './clipboard-export'
 import { installTestGlobals } from './test-dom'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -22,5 +22,7 @@ test('#6060 Copy SVG Code uses the bounded sRGB ramp for default Sketch Oklab/Ok
     expect(svg).toContain('0.5/255')
     expect(svg).toContain('<linearGradient')
     expect(svg).not.toContain('<image')
+    const crossApp = await renderSketchClipboardRepresentations(editor.state.doc, editor.state.page, editor.state.selection)
+    expect(crossApp.svg).toEqual(svg)
   } finally { editor.dispose() }
 })

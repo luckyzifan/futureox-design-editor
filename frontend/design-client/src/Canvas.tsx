@@ -84,7 +84,7 @@ import { canDeferRetainedMoveReparent, supportsEditPreview } from './edit-previe
 import { editableFrameCrop, frameCropPatches } from './selection-properties'
 import { resolveConstrainedMoveSnap } from './canvas-drag-constrain'
 import { resolveCanvasZoomRelease, updateCanvasZoomDrag } from './sketch-scrubby-zoom'
-import { scaleSelectedVectorVerticesPatches, selectedVectorScaleFrame } from './vector-vertex-scale'
+import { hasVertexScaleSelection, scaleSelectedVectorVerticesPatches, selectedVectorScaleFrame } from './vector-vertex-scale'
 import { handleCanvasHandleDoubleClick, preservesHandleTapOnStart, recordCanvasHandleTap } from './canvas-handle-double-click'
 import { selectionGesturePatches } from './selection-transform'
 import { cancelToolActivation } from './tool-activation'
@@ -3967,7 +3967,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }
     }
     const sourceDocument = editor.state.doc, sourceParents = editor.parentMap(sourceDocument)
-    if (['move', 'resize', 'scale', 'rotate'].includes(dragKind) && (!ids.length || editor.selectionSplitsLocked() || (ids.some(id => isEffectivelyLocked(sourceDocument, id, sourceParents)) && (uiMode !== 'sketch' || !ids.every(id => isEffectivelyLocked(sourceDocument, id, sourceParents)))) || dragKind === 'move' && lockedFlowMove(sourceDocument, ids, sourceParents))) {
+    const activeVertexScale = dragKind === 'scale' && !!s.vectorEditLatched ? selectedVectorScaleFrame(sourceDocument, s.selection, s.editingVertices, s.editingVertex, uiMode === 'sketch', sourceParents) : null
+    if (['move', 'resize', 'scale', 'rotate'].includes(dragKind) && (!ids.length || (dragKind === 'scale' && hasVertexScaleSelection(s) && !activeVertexScale) || editor.selectionSplitsLocked() || (ids.some(id => isEffectivelyLocked(sourceDocument, id, sourceParents)) && (uiMode !== 'sketch' || !ids.every(id => isEffectivelyLocked(sourceDocument, id, sourceParents)))) || dragKind === 'move' && lockedFlowMove(sourceDocument, ids, sourceParents))) {
       if (host.current?.hasPointerCapture(e.pointerId)) host.current.releasePointerCapture(e.pointerId)
       return
     }
@@ -3993,7 +3994,6 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const commandCrop = singleResizeKind === 'frame' || singleResizeKind === 'section'
     const croppable = explicitCrop || commandCrop ? editableFrameCrop(editor) : undefined
     const multiCropFrames = dragKind === 'resize' && ids.length > 1 ? commandCropFrameIds(sourceDocument, ids, sourceParents) : undefined
-    const activeVertexScale = dragKind === 'scale' && !!s.vectorEditLatched ? selectedVectorScaleFrame(sourceDocument, s.selection, s.editingVertices, s.editingVertex, uiMode === 'sketch', sourceParents) : null
     const orientDrag = ['resize', 'scale', 'rotate'].includes(dragKind), dragIds = orientDrag && ids.length === selected.length ? new Set(ids) : undefined
     const sameSelection = dragIds && selected.every(entry => dragIds.has(entry.id))
     const dragBasis = activeVertexScale ? activeVertexScale.basis : sameSelection && ids.length === 1 && canOrient ? matrices[ids[0]] : sameSelection && ids.length > 1 && sharedOutline ? sharedOutline.basis : undefined
