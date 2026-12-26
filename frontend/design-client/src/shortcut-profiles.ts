@@ -323,12 +323,13 @@ function figmaLayoutSymbols(layout: FigmaKeyboardLayout, platform: ShortcutPlatf
   }
   const mapped = LAYOUT_SYMBOLS[layout]
   if (mapped) {
-    // US QWERTY/Chinese use Alt+, on Windows/Linux where Alt+/ collides with the browser/menu convention.
-    if (platform !== 'mac' && (layout === 'us-qwerty' || layout === 'zh-pinyin'))
+    if (platform === 'windows' && (layout === 'us-qwerty' || layout === 'zh-pinyin'))
+      return { ...mapped, removeFill: US_LAYOUT_SYMBOLS.removeFill }
+    if (platform === 'linux' && (layout === 'us-qwerty' || layout === 'zh-pinyin'))
       return { ...mapped, removeFill: layoutCombo('Alt+,', 'Comma') }
     return mapped
   }
-  return platform === 'mac' ? US_LAYOUT_SYMBOLS : { ...US_LAYOUT_SYMBOLS, removeFill: layoutCombo('Alt+,', 'Comma') }
+  return platform !== 'linux' ? US_LAYOUT_SYMBOLS : { ...US_LAYOUT_SYMBOLS, removeFill: layoutCombo('Alt+,', 'Comma') }
 }
 function layoutBinding(binding: ShortcutBinding, symbols: LayoutSymbols): ShortcutBinding | null {
   const { command, combo } = binding
@@ -448,6 +449,7 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
   const figmaDraw = layout.figmaDraw === true
   const figmaDev = layout.figmaDev === true
   const figmaMode = profile === 'figma-like' && (layout.profileExplicit || uiMode !== 'sketch')
+  const windowsFigma = figmaMode && platform === 'windows' && uiMode !== 'sketch'
   const keyboardLayout = uiMode === 'sketch' ? 'us-qwerty' : context.keyboardLayout ?? (uiMode === 'figma' ? interfacePreference.getSnapshot().figmaKeyboardLayout : 'us-qwerty')
   const layoutSymbols = figmaLayoutSymbols(keyboardLayout, platform)
   // Sketch's hold-to-preview owns Backquote. Keep Toggle UI available
@@ -497,6 +499,11 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
       ? [...figmaBindings.filter(b => !(b.command === 'toggle-outlines' && b.combo === 'Shift+O')),
         { command: 'toggle-outlines' as const, combo: 'Ctrl+Shift+3', physicalCode: 'Digit3' }]
       : figmaBindings
+    // Keep non-conflicting legacy shortcuts after the primary Windows labels.
+    if (windowsFigma) {
+      if (!oldOutlines) bindings.push({ command: 'toggle-outlines', combo: 'Mod+Shift+O', physicalCode: 'KeyO' })
+      bindings.push({ command: 'toggle-pixel-preview', combo: pixelPreviewShortcut(platform, 'figma'), physicalCode: 'KeyP' })
+    }
     bindings.push(...filteredFigmaBindings, pixelPreviewBinding(platform), {
       command: 'go-to-main-component',
       combo: platform === 'mac' ? 'Mod+Ctrl+Alt+K' : 'Mod+Alt+Shift+K',
@@ -518,10 +525,10 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
   // Inside vector edit B is the Paint bucket, matching Figma's vector toolbelt.
   if (figmaMode) {
     // Standard Figma Design has no bare Q (Draw lasso), E (desktop Figma has
-    // no eraser chord), or Y (Dev Mode annotation) tools.
+    // no eraser chord). Windows also exposes the local annotation tool in Design.
     tools.delete('set-tool-vector-lasso')
     tools.delete('set-tool-eraser')
-    tools.delete('set-tool-annotate')
+    if (!windowsFigma || figmaDraw || layout.vectorEdit || layout.figjam) tools.delete('set-tool-annotate')
   }
   if (figmaMode && layout.vectorEdit) {
     tools.delete('set-tool-brush')
@@ -760,6 +767,12 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
         { command: 'suggest-auto-layout', combo: platform === 'mac' ? 'Ctrl+Shift+A' : 'Mod+Alt+Shift+A', physicalCode: 'KeyA' },
       )
     }
+    if (windowsFigma) bindings.push(
+      { command: 'distribute-horizontal', combo: 'Alt+Shift+H', physicalCode: 'KeyH' },
+      { command: 'distribute-vertical', combo: 'Alt+Shift+V', physicalCode: 'KeyV' },
+      { command: 'flatten', combo: 'Alt+Shift+F', physicalCode: 'KeyF' },
+      { command: 'text-create-link', combo: 'Mod+Shift+U', physicalCode: 'KeyU' },
+    )
     bindings.push(
       { command: 'open-agent-entry', combo: 'Mod+Enter' },
       { command: 'auto-layout', combo: 'Shift+A' }, { command: 'remove-auto-layout', combo: 'Alt+Shift+A' },
@@ -772,7 +785,7 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
       { command: 'distribute-horizontal', combo: 'Ctrl+Alt+H', physicalCode: 'KeyH' },
       // Ctrl+Alt+V is already Mod+Alt+V (paste properties) on Win/Linux.
       { command: 'distribute-vertical', combo: platform === 'mac' ? 'Ctrl+Alt+V' : 'Ctrl+Alt+Shift+V', physicalCode: 'KeyV' },
-      { command: 'tidy-selection', combo: 'Ctrl+Alt+T', physicalCode: 'KeyT' },
+      { command: 'tidy-selection', combo: windowsFigma ? 'Mod+Shift+Alt+T' : 'Ctrl+Alt+T', physicalCode: 'KeyT' },
       { command: 'boolean-union', combo: 'Alt+Shift+U', physicalCode: 'KeyU' },
       { command: 'boolean-subtract', combo: 'Alt+Shift+S', physicalCode: 'KeyS' },
       { command: 'boolean-intersect', combo: 'Alt+Shift+I', physicalCode: 'KeyI' },
@@ -786,7 +799,7 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
       // conversion of strokes have separate shortcuts.
       { command: 'eraser-or-prototype', combo: 'Shift+E' },
       { command: 'delete-and-heal', combo: platform === 'mac' ? 'Shift+Backspace' : 'Shift+Delete' },
-      { command: 'outline-stroke', combo: 'Mod+Shift+O' },
+      { command: 'outline-stroke', combo: windowsFigma ? 'Mod+Alt+O' : 'Mod+Shift+O' },
       { command: 'join-paths', combo: 'Mod+J', physicalCode: 'KeyJ' },
       // Mac desktop Figma "Remove stroke" is Shift+/. On a US keyboard that
       // chord reports key "?" and code Slash. Control is not part of it:
@@ -798,9 +811,8 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
       { command: 'toggle-layout-guides', combo: 'Shift+G' },
       { command: 'toggle-rulers', combo: 'Shift+R', physicalCode: 'KeyR' },
       { command: 'text-align-left', combo: 'Mod+Alt+L', physicalCode: 'KeyL' },
-      // ⌥⌘T (align center) and ⌃⌥T (tidy up) are both Ctrl+Alt+T on Windows and
-      // Linux. As with letter spacing, the text chord adds Shift there.
-      { command: 'text-align-center', combo: platform === 'mac' ? 'Mod+Alt+T' : 'Mod+Shift+Alt+T', physicalCode: 'KeyT' },
+      // Windows adds Shift to Tidy up. Linux adds Shift to text centering.
+      { command: 'text-align-center', combo: windowsFigma || platform === 'mac' ? 'Mod+Alt+T' : 'Mod+Shift+Alt+T', physicalCode: 'KeyT' },
       { command: 'text-align-right', combo: 'Mod+Alt+R', physicalCode: 'KeyR' },
       { command: 'text-align-justify', combo: 'Mod+Alt+J', physicalCode: 'KeyJ' },
     )
@@ -823,12 +835,8 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
       { command: 'interface-scale-out', combo: `${interfaceScale}+-`, physicalCode: 'Minus' },
       { command: 'interface-scale-reset', combo: `${interfaceScale}+0`, physicalCode: 'Digit0' },
     )
-    // Official US QWERTY table: Mac Remove fill is Option+/. Windows is
-    // Alt+,. Linux uses the Windows chord. US Option+/ reports "÷".
-    // Shift+/ stays Remove stroke on every platform.
-    bindings.push(platform === 'mac'
-      ? { command: 'remove-fill', combo: 'Alt+/' }
-      : { command: 'remove-fill', combo: 'Alt+,', physicalCode: 'Comma' })
+    // layoutBinding applies the platform and keyboard layout to this chord.
+    bindings.push({ command: 'remove-fill', combo: 'Alt+/' })
     // Figma documents Shift, rather than Alt, for the Windows front/back chord.
     if (platform !== 'mac') for (const binding of bindings) {
       if (binding.command === 'bring-to-front') binding.combo = 'Mod+Shift+]'
@@ -875,8 +883,7 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
     { command: 'paste', combo: 'Shift+Insert' },
   )
   bindings.push({ command: 'mask-selection', combo: platform === 'mac' ? 'Mod+Ctrl+M' : 'Mod+Alt+M' })
-  // Command+E is the chord menus and the shortcut panel advertise.
-  // Option+Shift+F remains a Mac alias and must not outrank that label.
+  // Keep Ctrl+E as a secondary Windows shortcut and Command+E first on Mac.
   if (layout.profileExplicit ? profile === 'figma-like' : uiMode !== 'sketch') bindings.push({ command: 'flatten', combo: 'Mod+E' })
   else bindings.push({ command: 'export-selected', combo: 'Mod+E' })
   if (profile === 'figma-like' && platform === 'mac')
@@ -922,11 +929,9 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
     const { key: stepLess, physicalCode: stepLessCode } = symbols.stepLess ?? symbols.fontLess
     const { key: stepMore, physicalCode: stepMoreCode } = symbols.stepMore ?? symbols.fontMore
     const size = german && platform !== 'mac' ? 'Mod' : 'Mod+Shift'
-    // Figma 126.13.5 macOS US QWERTY uses Option+,/. (Alt+,/.) so it never
-    // collides with Cmd+, Settings. Windows/Linux keeps Alt+, for Remove fill
-    // and Ctrl+, for Settings, so letter spacing uses Ctrl+Shift+Alt+,/..
-    // German and U.K. document Option without the primary modifier.
-    const tracking = german || keyboardLayout === 'uk-qwerty' || platform === 'mac' ? 'Alt' : 'Mod+Shift+Alt'
+    // Generic Windows keyboards use Alt+,/. for tracking and Alt+/ for fill.
+    const windowsTracking = windowsFigma && (keyboardLayout === 'us-qwerty' || keyboardLayout === 'zh-pinyin')
+    const tracking = windowsTracking || german || keyboardLayout === 'uk-qwerty' || platform === 'mac' ? 'Alt' : 'Mod+Shift+Alt'
     const step = (command: ShortcutAction, combo: string, physicalCode: string): ShortcutBinding => ({ command, combo, physicalCode, repeat: true })
     bindings.push(
       step('decrease-font-size', `${size}+${less}`, lessCode), step('increase-font-size', `${size}+${more}`, moreCode),
@@ -936,6 +941,10 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
       ...(platform === 'mac' ? [{ command: 'toggle-text-underline' as const, combo: 'Alt+U', physicalCode: 'KeyU' }] : []),
       { command: 'text-bullet-list', combo: 'Mod+Shift+8', physicalCode: 'Digit8' },
       { command: 'text-numbered-list', combo: 'Mod+Shift+7', physicalCode: 'Digit7' },
+    )
+    if (windowsTracking) bindings.push(
+      step('decrease-letter-spacing', 'Mod+Shift+Alt+,', 'Comma'),
+      step('increase-letter-spacing', 'Mod+Shift+Alt+.', 'Period'),
     )
   }
   // Sketch 2026 text menu chords: Option+Command+=/- step the font size and

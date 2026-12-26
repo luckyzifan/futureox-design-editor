@@ -20,14 +20,14 @@ function commandsUnder(chord: string, context: ShortcutContext) {
 test('#2911: Tidy up selection and text-align center show different chords on Linux and Windows', () => {
   for (const platform of ['linux', 'windows'] as const) {
     const context: ShortcutContext = { profile: 'figma-like', platform, desktop: true, uiMode: 'figma' }
-    // Tidy up keeps Figma's documented chord; the text chord adds Shift, as
-    // the non-Mac letter-spacing chords already do.
-    expect(shortcutLabel('tidy-selection', context)).toBe('Ctrl+Alt+T')
-    expect(shortcutLabel('text-align-center', context)).toBe('Ctrl+Shift+Alt+T')
-    expect(commandsUnder('Ctrl+Alt+T', context)).toEqual(['tidy-selection'])
-    expect(commandsUnder('Ctrl+Shift+Alt+T', context)).toEqual(['text-align-center'])
-    expect(resolveShortcut(key('t', { ctrlKey: true, altKey: true }), context)?.command).toBe('tidy-selection')
-    expect(resolveShortcut(key('t', { ctrlKey: true, altKey: true, shiftKey: true }), context)?.command).toBe('text-align-center')
+    const plain = platform === 'windows' ? 'text-align-center' : 'tidy-selection'
+    const shifted = platform === 'windows' ? 'tidy-selection' : 'text-align-center'
+    expect(shortcutLabel(plain, context)).toBe('Ctrl+Alt+T')
+    expect(shortcutLabel(shifted, context)).toBe('Ctrl+Shift+Alt+T')
+    expect(commandsUnder('Ctrl+Alt+T', context)).toEqual([plain])
+    expect(commandsUnder('Ctrl+Shift+Alt+T', context)).toEqual([shifted])
+    expect(resolveShortcut(key('t', { ctrlKey: true, altKey: true }), context)?.command).toBe(plain)
+    expect(resolveShortcut(key('t', { ctrlKey: true, altKey: true, shiftKey: true }), context)?.command).toBe(shifted)
     // The rest of the alignment family keeps the chords the report lists.
     expect(shortcutLabel('text-align-left', context)).toBe('Ctrl+Alt+L')
     expect(shortcutLabel('text-align-right', context)).toBe('Ctrl+Alt+R')

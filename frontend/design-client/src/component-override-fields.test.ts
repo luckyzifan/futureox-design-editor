@@ -56,7 +56,7 @@ test('captured component fields exactly match the Rust FIELDS authority', async 
   // then parse the entire array so unknown tokens still fail closed.
   let literal = declarations[0][1]
   for (const name of ['SKETCH_FADE_OVERRIDE_KEY', 'SKETCH_LAYER_STYLE_OVERRIDDEN_OVERRIDE_KEY']) {
-    const match = [...source.matchAll(new RegExp(`\\bpub\\(crate\\)\\s+const\\s+${name}\\s*:\\s*&str\\s*=\\s*("(?:[^"\\\\]|\\\\.)*")\\s*;`, 'g'))]
+    const match = [...source.matchAll(new RegExp(`\\bpub(?:\\(crate\\))?\\s+const\\s+${name}\\s*:\\s*&str\\s*=\\s*("(?:[^"\\\\]|\\\\.)*")\\s*;`, 'g'))]
     expect(match, name).toHaveLength(1)
     literal = literal.replace(new RegExp(`\\b${name}\\b`, 'g'), match[0][1])
   }
@@ -119,6 +119,37 @@ test.each(['root', 'descendant'] as const)(
     expectCanonical(e.state.doc)
   },
 )
+
+test('individual Boolean operands keep their instance override through history, regeneration and reset', () => {
+  const { e, ids } = overrideFixture()
+  const key = e.state.doc.nodes[ids.boolean].children[1]
+  const operand = originNode(e.state.doc, ids.a, key)
+  const check = (editor: Editor, expected?: 'subtract') => {
+    const doc = editor.state.doc
+    expect(originNode(doc, ids.a, key).booleanOperandOperation).toBe(expected)
+    expect(doc.nodes[ids.a].instance!.overrides[key]?.booleanOperandOperation).toBe(expected)
+    expect(doc.nodes[key].booleanOperandOperation).toBeUndefined()
+    expect(originNode(doc, ids.b, key).booleanOperandOperation).toBeUndefined()
+    expect(doc.nodes[ids.b].instance!.overrides).toEqual({})
+  }
+  check(e)
+  e.update([operand.id], { booleanOperandOperation: 'subtract' })
+  check(e, 'subtract')
+  e.undo()
+  check(e)
+  e.redo()
+  check(e, 'subtract')
+  e.update([ids.boolean], { booleanOperation: 'intersect' })
+  check(e, 'subtract')
+  const reopened = new Editor(admitDocumentSync(decodeDocumentBinary(encodeDocumentBinary(e.authoredDocument))))
+  check(reopened, 'subtract')
+  expectCanonical(reopened.state.doc)
+  reopened.resetInstance(operand.id)
+  check(reopened)
+  expectCanonical(reopened.state.doc)
+  reopened.dispose()
+  e.dispose()
+})
 
 test('booleanOperation descendant overrides survive history, regeneration and reset locally', () => {
   const { e, ids } = overrideFixture(),

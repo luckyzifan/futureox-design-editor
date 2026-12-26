@@ -302,7 +302,7 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
         {
           label: 'Outlines',
           submenu: [
-            { id: 'figma-view-outlines', label: 'Show Outlines', type: 'checkbox', checked: !!figmaState.outlines, accelerator: platform === 'darwin' ? 'Command+Y' : 'Shift+O', registerAccelerator: false, click: item => { if (item) item.checked = !!figmaState.outlines; sendCommand('toggle-outlines') } },
+            { id: 'figma-view-outlines', label: 'Show Outlines', type: 'checkbox', checked: !!figmaState.outlines, accelerator: platform === 'darwin' ? 'Command+Y' : platform === 'win32' ? (figmaState.oldOutlinesShortcut ? 'Control+Shift+3' : 'CmdOrCtrl+Shift+O') : 'Shift+O', registerAccelerator: false, click: item => { if (item) item.checked = !!figmaState.outlines; sendCommand('toggle-outlines') } },
             { type: 'separator' },
             { id: 'figma-view-outline-hidden', label: 'Include Hidden Layers', type: 'checkbox', checked: figmaState.outlineHiddenLayers !== false, click: item => { if (item) item.checked = figmaState.outlineHiddenLayers !== false; sendCommand('toggle-outline-hidden-layers') } },
             { id: 'figma-view-outline-bounds', label: 'Include Object Bounds', type: 'checkbox', checked: !!figmaState.outlineObjectBounds, click: item => { if (item) item.checked = !!figmaState.outlineObjectBounds; sendCommand('toggle-outline-object-bounds') } },
@@ -331,7 +331,7 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
         { label: 'Show/Hide Inspector', click: () => sendCommand('toggle-right-inspector') },
         { label: 'Show Minimap', click: () => sendCommand('toggle-overview') },
         { id: 'figma-view-pixel-preview', label: 'Show Pixels on Zoom', type: 'checkbox', checked: showPixels,
-          ...nativeMenuShortcut('toggle-pixel-preview', nativeAcceleratorFromShortcut(pixelPreviewShortcut(platform), platform), { platform, shortcutOverrides, registerAccelerator: false }),
+          ...nativeMenuShortcut('toggle-pixel-preview', nativeAcceleratorFromShortcut(pixelPreviewShortcut(platform, 'figma'), platform), { platform, shortcutOverrides, registerAccelerator: false }),
           click: item => { if (item) item.checked = showPixels; sendCommand('toggle-pixel-preview') } },
         { label: 'Show/Hide UI', accelerator: 'CmdOrCtrl+\\', registerAccelerator: false, click: () => sendCommand('toggle-ui') },
         { label: 'Minimize UI', accelerator: 'Shift+\\', registerAccelerator: false, click: () => sendCommand('minimize-ui') },

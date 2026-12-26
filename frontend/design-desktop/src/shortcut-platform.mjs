@@ -2,11 +2,9 @@
 // Accept both Node process.platform ids and renderer ShortcutPlatform ids so
 // the two shortcut tables cannot drift into conflicting Win/Linux chords.
 
-/** Canonical renderer combo for View > Show Pixels on Zoom. macOS keeps
- * Control+P (distinct from Command+P); Windows/Linux cannot use Ctrl+P because
- * it is Print in Figma and Preview Prototype in Sketch, and Alt+Shift+P also
- * avoids the Pen/Pencil keys on both layouts. */
-export function pixelPreviewShortcut(platform) {
+/** Ctrl+P stays reserved for Print or Preview Prototype on Windows. */
+export function pixelPreviewShortcut(platform, uiMode) {
+  if ((platform === 'win32' || platform === 'windows') && uiMode === 'figma') return 'Mod+Shift+P'
   return platform === 'darwin' || platform === 'mac' ? 'Ctrl+P' : 'Alt+Shift+P'
 }
 
