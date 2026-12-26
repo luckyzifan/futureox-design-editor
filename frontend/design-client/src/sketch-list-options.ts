@@ -44,8 +44,19 @@ export function applySketchListOptions(
 ): boolean {
   const error = sketchListOptionsError(value)
   if (error) throw new Error(error)
-  const ids = targetIds.filter(id => editor.state.doc.nodes[id]?.kind === 'text' && !editor.state.doc.nodes[id].locked)
+  const doc = editor.state.doc
+  const ids = targetIds.filter(id => doc.nodes[id]?.kind === 'text')
   if (!ids.length) throw new Error('请先选择需要设置列表选项的文字图层')
+  const parents = editor.parentMap(doc)
+  const isLockedInHierarchy = (id: string): boolean => {
+    for (let current: string | undefined = id; current && doc.nodes[current]; current = parents.get(current)) {
+      if (doc.nodes[current].locked) return true
+    }
+    return false
+  }
+  if (targetIds.some(id => doc.nodes[id] && isLockedInHierarchy(id))) {
+    throw new Error('所选图层包含已锁定图层，无法修改列表选项')
+  }
   const version = editor.state.version
   editor.updateProperties(ids, node => {
     if (value.kind === 'none') {

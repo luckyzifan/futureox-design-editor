@@ -439,7 +439,10 @@ impl PlanTree {
                         ) {
                             styled_old.network = b.network.clone();
                         }
-                        if a.vector_geometry != b.vector_geometry {
+                        if !crate::animation::vector_geometries_compatible(
+                            a.vector_geometry.as_deref(),
+                            b.vector_geometry.as_deref(),
+                        ) {
                             styled_old.vector_geometry = b.vector_geometry.clone();
                         }
                         crate::animation::interpolate(
@@ -557,7 +560,10 @@ impl PlanTree {
             ) {
                 styled_old.network = new_pose.network.clone();
             }
-            if old_pose.vector_geometry != new_pose.vector_geometry {
+            if !crate::animation::vector_geometries_compatible(
+                old_pose.vector_geometry.as_deref(),
+                new_pose.vector_geometry.as_deref(),
+            ) {
                 styled_old.vector_geometry = new_pose.vector_geometry.clone();
             }
             crate::animation::interpolate(
@@ -1335,5 +1341,133 @@ mod tests {
             nidx("old_inner_bg") < nidx("inner_icon_b"),
             "nested retiring background stays below matched Icon: {nested_order:?}"
         );
+    }
+
+    #[test]
+    fn smart_animate_morphs_line_to_curve_and_vector_geometry_and_falls_back_on_mismatch() {
+        use crate::math::Point;
+        use crate::scene::{Edge, Network, Vertex};
+        use crate::vector_geometry::{Curve, VectorGeometry};
+
+        let mut doc = Document {
+            reviews: Vec::new(),
+            design_system: None,
+            prototype: None,
+            fd_compatibility: None,
+            schema_version: 38,
+            color_management: None,
+            raster_profile: None,
+            id: "d".into(),
+            name: "d".into(),
+            pages: Vec::new(),
+            nodes: Default::default(),
+            fonts: BTreeMap::new(),
+            animations: Vec::new(),
+        };
+        let mut frame_a = sample_node("frame_a", "frame");
+        frame_a.children = vec!["net_a".into(), "vg_a".into(), "mismatch_a".into()];
+        let mut frame_b = sample_node("frame_b", "frame");
+        frame_b.children = vec!["net_b".into(), "vg_b".into(), "mismatch_b".into()];
+
+        let straight = Network {
+            filled_faces: None,
+            curve_modes: None,
+            fill_rule: "nonzero".into(),
+            vertices: vec![
+                Vertex { id: "v0".into(), x: 0.0, y: 0.0 },
+                Vertex { id: "v1".into(), x: 60.0, y: 0.0 },
+                Vertex { id: "v2".into(), x: 60.0, y: 60.0 },
+            ],
+            edges: vec![
+                Edge { id: "e0".into(), from: "v0".into(), to: "v1".into(), c1: None, c2: None },
+                Edge { id: "e1".into(), from: "v1".into(), to: "v2".into(), c1: None, c2: None },
+                Edge { id: "e2".into(), from: "v2".into(), to: "v0".into(), c1: None, c2: None },
+            ],
+        };
+        let mut curved = straight.clone();
+        curved.edges[0].c1 = Some(Point::new(20.0, 40.0));
+        curved.edges[0].c2 = Some(Point::new(40.0, 40.0));
+
+        let mut net_a = named("net_a", "vector", "NetShape", 0., 0.);
+        net_a.network = Some(std::sync::Arc::new(straight));
+        let mut net_b = named("net_b", "vector", "NetShape", 0., 0.);
+        net_b.network = Some(std::sync::Arc::new(curved));
+
+        let mut vg_a = named("vg_a", "vector", "GeomShape", 0., 0.);
+        vg_a.vector_geometry = Some(std::sync::Arc::new(VectorGeometry {
+            fill_rule: "nonzero".into(),
+            fill: vec![
+                Curve::Move([0.0, 0.0]),
+                Curve::Line([60.0, 0.0]),
+                Curve::Line([60.0, 60.0]),
+                Curve::Close,
+            ],
+            stroke: None,
+            corner_source: None,
+        }));
+        let mut vg_b = named("vg_b", "vector", "GeomShape", 0., 0.);
+        vg_b.vector_geometry = Some(std::sync::Arc::new(VectorGeometry {
+            fill_rule: "nonzero".into(),
+            fill: vec![
+                Curve::Move([0.0, 0.0]),
+                Curve::Cubic([20.0, 40.0, 40.0, 40.0, 60.0, 0.0]),
+                Curve::Line([60.0, 60.0]),
+                Curve::Close,
+            ],
+            stroke: None,
+            corner_source: None,
+        }));
+
+        let mut mismatch_a = named("mismatch_a", "vector", "Different", 10., 0.);
+        mismatch_a.vector_geometry = vg_a.vector_geometry.clone();
+        let mut mismatch_b = named("mismatch_b", "vector", "Different", 50., 0.);
+        let mismatch_target = VectorGeometry {
+            fill_rule: "nonzero".into(),
+            fill: vec![
+                Curve::Move([0.0, 0.0]),
+                Curve::Line([60.0, 0.0]),
+                Curve::Line([60.0, 60.0]),
+                Curve::Line([0.0, 60.0]),
+                Curve::Close,
+            ],
+            stroke: None,
+            corner_source: None,
+        };
+        mismatch_b.vector_geometry = Some(std::sync::Arc::new(mismatch_target.clone()));
+
+        for n in [frame_a, frame_b, net_a, net_b, vg_a, vg_b, mismatch_a, mismatch_b] {
+            doc.nodes.insert(n.id.clone(), n);
+        }
+        doc.pages.push(crate::scene::Page {
+            guides: vec![],
+            id: "p".into(),
+            name: "P".into(),
+            children: vec!["frame_a".into(), "frame_b".into()],
+            background: "#ffffff".into(),
+            variable_modes: Default::default(),
+        });
+
+        let mid = PlanTree::sample_document(&doc, "frame_a", "frame_b", 0.5).unwrap();
+        let edge0 = &mid.nodes["net_b"].network.as_ref().unwrap().edges[0];
+        assert!((edge0.c1.unwrap().x - 20.0).abs() < 1e-6);
+        assert!((edge0.c1.unwrap().y - 20.0).abs() < 1e-6);
+        assert!((edge0.c2.unwrap().x - 40.0).abs() < 1e-6);
+        assert!((edge0.c2.unwrap().y - 20.0).abs() < 1e-6);
+        match mid.nodes["vg_b"].vector_geometry.as_ref().unwrap().fill[1] {
+            Curve::Cubic([x1, y1, x2, y2, ex, ey]) => {
+                assert!((x1 - 20.0).abs() < 1e-6 && (y1 - 20.0).abs() < 1e-6);
+                assert!((x2 - 40.0).abs() < 1e-6 && (y2 - 20.0).abs() < 1e-6);
+                assert!((ex - 60.0).abs() < 1e-6 && ey.abs() < 1e-6);
+            }
+            ref other => panic!("expected interpolated Cubic on vectorGeometry, got {other:?}"),
+        }
+
+        // Topology mismatch falls back cleanly to target geometry while still interpolating transform.
+        let fallen_back = &mid.nodes["mismatch_b"];
+        assert_eq!(
+            fallen_back.vector_geometry.as_deref(),
+            Some(&mismatch_target)
+        );
+        assert!((fallen_back.transform.0[4] - 30.0).abs() < 1e-6);
     }
 }

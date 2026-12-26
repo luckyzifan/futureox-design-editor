@@ -3,17 +3,27 @@
 use crate::math::Point;
 use crate::path::Path;
 
-const LIST_BULLETS: [&str; 3] = ["\u{2022}", "\u{25E6}", "\u{25AA}"];
+const LIST_BULLETS: [&str; 5] = [
+    "\u{2022}", // • level 0
+    "\u{25E6}", // ◦ level 1
+    "\u{25AA}", // ▪ level 2
+    "\u{25B8}", // ▸ level 3
+    "\u{2013}", // – level 4
+];
 const LIST_CHECKLIST: [&str; 2] = ["\u{2610}", "\u{2611}"];
 
-pub(super) fn format_ordered_marker_style(level: usize, ordinal: usize, style: &str) -> String {
+fn format_ordered_core(level: usize, ordinal: usize, style: &str) -> String {
     match style {
-        "decimal" => format!("{ordinal}."),
-        "alpha-lower" => format!("{}.", to_alpha_lower(ordinal)),
-        "alpha-upper" => format!("{}.", to_alpha_lower(ordinal).to_ascii_uppercase()),
-        "roman-lower" => format!("{}.", to_roman_lower(ordinal)),
-        "roman-upper" => format!("{}.", to_roman_lower(ordinal).to_ascii_uppercase()),
-        _ => format_ordered_marker(level, ordinal),
+        "decimal" => ordinal.to_string(),
+        "alpha-lower" => to_alpha_lower(ordinal),
+        "alpha-upper" => to_alpha_lower(ordinal).to_ascii_uppercase(),
+        "roman-lower" => to_roman_lower(ordinal),
+        "roman-upper" => to_roman_lower(ordinal).to_ascii_uppercase(),
+        _ => match level % 3 {
+            1 => to_alpha_lower(ordinal),
+            2 => to_roman_lower(ordinal),
+            _ => ordinal.to_string(),
+        },
     }
 }
 
@@ -52,7 +62,7 @@ pub(super) fn list_marker(
         *ordinals = [0; 5];
         *list_started = false;
         let core = if style.list_bullet.is_empty() {
-            LIST_BULLETS[level % LIST_BULLETS.len()].to_string()
+            LIST_BULLETS[level.min(LIST_BULLETS.len() - 1)].to_string()
         } else {
             style.list_bullet.clone()
         };
@@ -81,19 +91,15 @@ pub(super) fn list_marker(
     }
     *list_started = true;
     ordinals[level] += 1;
-    let marker = format_ordered_marker_style(level, ordinals[level], &style.list_number_style);
-    Some(format!(
-        "{}{}{}",
-        style.list_prefix, marker, style.list_suffix
-    ))
-}
-
-pub(super) fn format_ordered_marker(level: usize, ordinal: usize) -> String {
-    match level % 3 {
-        1 => format!("{}.", to_alpha_lower(ordinal)),
-        2 => format!("{}.", to_roman_lower(ordinal)),
-        _ => format!("{ordinal}."),
-    }
+    let core = format_ordered_core(level, ordinals[level], &style.list_number_style);
+    // `.` is the default ordered separator; a custom `list_suffix` replaces it
+    // instead of generating double punctuation like `1.)` or `(1.)` (#7297).
+    let suffix = if style.list_suffix.is_empty() {
+        "."
+    } else {
+        style.list_suffix.as_str()
+    };
+    Some(format!("{}{}{}", style.list_prefix, core, suffix))
 }
 
 fn to_alpha_lower(mut n: usize) -> String {

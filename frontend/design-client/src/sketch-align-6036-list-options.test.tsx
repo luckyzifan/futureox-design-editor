@@ -87,7 +87,7 @@ test('List Options dialog is a real panel that applies start, affixes, styles an
   })
   await chooseAppSelect(style, 'alpha-upper')
   const preview = dialog.querySelector('[data-testid="sketch-list-options-preview"]')
-  expect(preview?.textContent).toContain('[C.]')
+  expect(preview?.textContent).toContain('[C]')
   await act(async () => {
     dialog.querySelector<HTMLButtonElement>('[data-testid="sketch-list-options-apply"]')?.click()
   })
@@ -101,7 +101,7 @@ test('List Options dialog is a real panel that applies start, affixes, styles an
     listSuffix: ']',
   })
   expect(validateDocument(active.authoredDocument)).toBeTruthy()
-  expect(kernelTextLayout(styled).listMarkers?.map(marker => marker.text)).toEqual(['[C.]', '[D.]'])
+  expect(kernelTextLayout(styled).listMarkers?.map(marker => marker.text)).toEqual(['[C]', '[D]'])
 
   await act(async () => { expect(requestSketchListOptionsDialog(active)).toBe(true) })
   const again = document.body.querySelector<HTMLElement>('[data-testid="sketch-list-options-dialog"]')

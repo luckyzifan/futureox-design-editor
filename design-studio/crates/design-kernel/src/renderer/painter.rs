@@ -471,8 +471,8 @@ impl Painter<'_> {
         omit_optics: bool,
     ) -> Result<(), String> {
         let original = &self.doc.nodes[id];
-        let geometric =
-            inherited_outline || original.mask && original.mask_type.as_deref() == Some("outline");
+        let geometric = inherited_outline
+            || (original.mask && matches!(original.mask_type.as_deref(), Some("outline" | "shape")));
         let outline = original.outline_mask_node(inherited_outline);
         let n = outline.as_ref().unwrap_or(original);
         if !n.visible || n.opacity <= 0. {
@@ -3352,7 +3352,7 @@ impl Painter<'_> {
         inherited_outline: bool,
     ) -> Result<(), String> {
         let n = &self.doc.nodes[id];
-        let geometric = inherited_outline || n.mask && n.mask_type.as_deref() == Some("outline");
+        let geometric = inherited_outline || (n.mask && matches!(n.mask_type.as_deref(), Some("outline" | "shape")));
         let outline = n.outline_mask_node(inherited_outline);
         let n = outline.as_ref().unwrap_or(n);
         if !n.visible || n.opacity <= 0. {
@@ -3501,8 +3501,8 @@ impl Painter<'_> {
         String,
     > {
         let original = &self.doc.nodes[id];
-        let geometric =
-            inherited_outline || original.mask && original.mask_type.as_deref() == Some("outline");
+        let geometric = inherited_outline
+            || (original.mask && matches!(original.mask_type.as_deref(), Some("outline" | "shape")));
         let outline = original.outline_mask_node(inherited_outline);
         let n = outline.as_ref().unwrap_or(original);
         if !n.visible {

@@ -63,24 +63,34 @@ export function toRomanLower(value: number): string {
   return out
 }
 
-export function formatOrderedListMarker(
+export function formatOrderedListCore(
   level: number,
   ordinal: number,
   style?: TextListNumberStyle,
 ): string {
   switch (style) {
-    case 'decimal': return `${ordinal}.`
-    case 'alpha-lower': return `${toAlphaLower(ordinal)}.`
-    case 'alpha-upper': return `${toAlphaLower(ordinal).toUpperCase()}.`
-    case 'roman-lower': return `${toRomanLower(ordinal)}.`
-    case 'roman-upper': return `${toRomanLower(ordinal).toUpperCase()}.`
+    case 'decimal': return `${ordinal}`
+    case 'alpha-lower': return toAlphaLower(ordinal)
+    case 'alpha-upper': return toAlphaLower(ordinal).toUpperCase()
+    case 'roman-lower': return toRomanLower(ordinal)
+    case 'roman-upper': return toRomanLower(ordinal).toUpperCase()
     default: {
       const next = ((Math.floor(level) % 3) + 3) % 3
-      if (next === 1) return `${toAlphaLower(ordinal)}.`
-      if (next === 2) return `${toRomanLower(ordinal)}.`
-      return `${ordinal}.`
+      if (next === 1) return toAlphaLower(ordinal)
+      if (next === 2) return toRomanLower(ordinal)
+      return `${ordinal}`
     }
   }
+}
+
+export function formatOrderedListMarker(
+  level: number,
+  ordinal: number,
+  style?: TextListNumberStyle,
+  suffix?: string,
+): string {
+  const core = formatOrderedListCore(level, ordinal, style)
+  return `${core}${suffix || '.'}`
 }
 
 const BULLET_MARKERS = ['\u2022', '\u25e6', '\u25aa', '\u25b8', '\u2013'] as const
@@ -91,8 +101,11 @@ export function formatListMarker(kind: 'bullet' | 'ordered', level: number, ordi
   prefix?: string
   suffix?: string
 } = {}): string {
-  const core = kind === 'bullet'
-    ? (options.bullet || BULLET_MARKERS[Math.max(0, Math.min(BULLET_MARKERS.length - 1, level))])
-    : formatOrderedListMarker(level, ordinal, options.numberStyle)
-  return `${options.prefix ?? ''}${core}${options.suffix ?? ''}`
+  if (kind === 'bullet') {
+    const index = Math.max(0, Math.min(BULLET_MARKERS.length - 1, Math.floor(level)))
+    const core = options.bullet || BULLET_MARKERS[index]
+    return `${options.prefix ?? ''}${core}${options.suffix ?? ''}`
+  }
+  const marker = formatOrderedListMarker(level, ordinal, options.numberStyle, options.suffix)
+  return `${options.prefix ?? ''}${marker}`
 }

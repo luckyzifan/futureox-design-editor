@@ -4045,17 +4045,13 @@ impl<'a> Importer<'a> {
                 crate::layout::Flow::Horizontal | crate::layout::Flow::Vertical
             )
         });
-        let child_frame = (node.kind == "frame"
+        let regular_group = node.kind == "group" && class == "group" && behavior.unwrap_or(0) == 0 && node.boolean_operation.is_none();
+        let child_frame = ((node.kind == "frame" || regular_group)
             && !node.graphic
-            && node
-                .layout
-                .as_ref()
-                .is_none_or(|layout| layout.mode == crate::layout::Flow::None))
+            && node.layout.as_ref().is_none_or(|l| l.mode == crate::layout::Flow::None))
         .then_some(SketchParentFrame {
             size: [node.width, node.height],
-            native: self.native_archive
-                && class == "group"
-                && layer.get("groupBehavior").and_then(Value::as_u64) == Some(1),
+            native: self.native_archive && class == "group" && behavior == Some(1),
             symbol: self.ghent_symbols && class == "symbolMaster",
             symbol_master: class == "symbolMaster",
         });
