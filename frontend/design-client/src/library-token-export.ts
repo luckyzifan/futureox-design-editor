@@ -221,11 +221,26 @@ function insertToken(root: Record<string, unknown>, parts: string[], token: Reco
 type EncodedColor = { colorSpace: string; components: [number, number, number]; alpha: number }
 
 function encodeColor(value: unknown, managed: boolean, code: LibraryTokenExportErrorCode, label: string): EncodedColor {
-  if (typeof value !== 'string' || !validColor(value, managed)) fail(code, label)
-  if (/^#[0-9a-f]{6}$/i.test(value)) {
-    const channel = (offset: number) => rounded(parseInt(value.slice(offset, offset + 2), 16) / 255)
-    return { colorSpace: 'srgb', components: [channel(1), channel(3), channel(5)], alpha: 1 }
+  if (typeof value !== 'string') fail(code, label)
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(value)
+  if (hex) {
+    const digits = hex[1]
+    if (digits.length === 3 || digits.length === 4) {
+      const expand = (index: number) => rounded(parseInt(digits[index] + digits[index], 16) / 255)
+      return {
+        colorSpace: 'srgb',
+        components: [expand(0), expand(1), expand(2)],
+        alpha: digits.length === 4 ? expand(3) : 1,
+      }
+    }
+    const channel = (offset: number) => rounded(parseInt(digits.slice(offset, offset + 2), 16) / 255)
+    return {
+      colorSpace: 'srgb',
+      components: [channel(0), channel(2), channel(4)],
+      alpha: digits.length === 8 ? channel(6) : 1,
+    }
   }
+  if (!validColor(value, managed)) fail(code, label)
   const parts = value.slice(6, -1).replaceAll('/', ' / ').trim().split(/\s+/)
   const alpha = parts.length === 6 ? rounded(Number(parts[5])) : 1
   return {
@@ -288,6 +303,8 @@ function resolveTarget(doc: DesignDocument, collectionId: string): ResolvedTarge
     seenModes.add(valid)
   }
   if (typeof collection.defaultMode !== 'string' || !seenModes.has(collection.defaultMode)) fail('collection-invalid', 'defaultMode')
+  if (collection.hiddenFromPublishing !== undefined && typeof collection.hiddenFromPublishing !== 'boolean')
+    fail('collection-invalid', 'hiddenFromPublishing')
   if (collection.extendsCollectionId !== undefined &&
       (typeof collection.extendsCollectionId !== 'string' || !collection.extendsCollectionId))
     fail('collection-invalid', 'extendsCollectionId')
@@ -338,6 +355,7 @@ function resolveTarget(doc: DesignDocument, collectionId: string): ResolvedTarge
 type StyleOwnership = {
   owners: Map<string, string>
   foreign: Set<string>
+  foreignLower: Set<string>
   fidelity: Record<string, unknown>
 }
 
@@ -360,6 +378,7 @@ function readStyleOwnership(system: DesignSystem): StyleOwnership {
     }
   }
   const foreign = new Set<string>()
+  const foreignLower = new Set<string>()
   for (const table of ['foreignLayerStyles', 'foreignTextStyles'] as const) {
     const raw = containersRecord[table]
     if (raw === undefined) continue
@@ -374,9 +393,23 @@ function readStyleOwnership(system: DesignSystem): StyleOwnership {
       foreign.add(id)
     }
   }
+  const rawForeignSwatches = containersRecord.foreignSwatches
+  if (rawForeignSwatches !== undefined) {
+    if (!Array.isArray(rawForeignSwatches)) fail('style-owner-invalid')
+    for (const row of rawForeignSwatches) {
+      if (!isRecord(row)) fail('style-owner-invalid')
+      const local = row.localSwatch
+      if (local === undefined) continue
+      if (!isRecord(local)) fail('style-owner-invalid')
+      const id = local.do_objectID
+      if (typeof id !== 'string' || !id) fail('style-owner-invalid')
+      foreign.add(id)
+      foreignLower.add(id.toLowerCase())
+    }
+  }
   const rawFidelity = containersRecord.sharedStyleFidelity
   if (rawFidelity !== undefined && !isRecord(rawFidelity)) fail('style-invalid')
-  return { owners, foreign, fidelity: isRecord(rawFidelity) ? rawFidelity : {} }
+  return { owners, foreign, foreignLower, fidelity: isRecord(rawFidelity) ? rawFidelity : {} }
 }
 
 function libraryNamespaceFor(styleId: string, libraryIds: readonly string[]): string | undefined {
@@ -403,13 +436,14 @@ function includedStyleIds(
   system: DesignSystem,
   target: ResolvedTarget,
   ownership: StyleOwnership,
+  includeHidden = false,
 ): Array<[string, DesignSystem['styles'][string]]> {
   if (system.styles !== undefined && !isRecord(system.styles)) fail('style-invalid')
   const entries = isRecord(system.styles) ? Object.entries(system.styles) : []
   const included: Array<[string, DesignSystem['styles'][string]]> = []
   for (const [styleId, style] of entries) {
-    if (ownership.foreign.has(styleId)) continue
-    if (style?.hiddenFromPublishing === true) continue
+    if (ownership.foreign.has(styleId) || ownership.foreignLower.has(styleId.toLowerCase())) continue
+    if (!includeHidden && style?.hiddenFromPublishing === true) continue
     const owner = styleOwnedBy(styleId, ownership, target.libraryIds)
     if (target.source === 'library') {
       const libraryId = target.library?.id ?? ''
@@ -424,7 +458,12 @@ function includedStyleIds(
 
 type ExportedVariable = { id: string; variable: DesignSystem['variables'][string] }
 
-function listExportVariables(system: DesignSystem, collectionId: string, target: ResolvedTarget): ExportedVariable[] {
+function listExportVariables(
+  system: DesignSystem,
+  collectionId: string,
+  target: ResolvedTarget,
+  includeHidden = false,
+): ExportedVariable[] {
   if (system.variables !== undefined && !isRecord(system.variables)) fail('variable-value-invalid')
   let entries: ExportedVariable[]
   if (target.collection.extendsCollectionId) {
@@ -438,7 +477,7 @@ function listExportVariables(system: DesignSystem, collectionId: string, target:
       .filter(([, variable]) => variable && variable.collection === collectionId)
       .map(([id, variable]) => ({ id, variable }))
   }
-  entries = entries.filter(entry => entry.variable?.hiddenFromPublishing !== true)
+  if (!includeHidden) entries = entries.filter(entry => entry.variable?.hiddenFromPublishing !== true)
   if (entries.length > MAX_LIBRARY_TOKEN_VARIABLES) fail('variable-limit')
   entries.sort((a, b) => stableCompare(a.variable.name, b.variable.name) || stableCompare(a.id, b.id))
   return entries
@@ -471,14 +510,10 @@ function encodeVariables(
   system: DesignSystem,
   target: ResolvedTarget,
   entries: ExportedVariable[],
+  includeHidden = false,
 ) {
   const managed = !!doc.colorManagement
   const modes = target.collection.modes
-  const chainSet = new Set(
-    target.collection.extendsCollectionId
-      ? collectionInheritanceChain(system, target.collectionId)
-      : [target.collectionId],
-  )
   const exported = new Map<string, string[]>()
   const seenPaths = new Map<string, string>()
   for (const entry of entries) {
@@ -510,11 +545,16 @@ function encodeVariables(
         if (!targetVar) fail('variable-alias-missing', alias)
         if (targetVar.kind !== variable.kind) fail('variable-alias-kind-mismatch', alias)
         const targetParts = tokenParts(targetVar.name, 'variable-name-invalid')
+        const targetCollection = system.collections?.[targetVar.collection]
+        const targetHidden = !includeHidden && (
+          targetVar.hiddenFromPublishing === true ||
+          targetCollection?.hiddenFromPublishing === true
+        )
         if (exported.has(alias)) {
-          type = dtcgTypeForVariable(variable.kind, raw)
+          type = dtcgTypeForVariable(variable.kind, raw, system, target, mode)
           value = `{variables.${mode}.${targetParts.join('.')}}`
           extensions['com.futureox.alias'] = { variableId: alias, collectionId: targetVar.collection }
-        } else if (chainSet.has(targetVar.collection) && targetVar.hiddenFromPublishing === true) {
+        } else if (targetHidden) {
           let resolved: unknown
           try {
             const activeModes = { ...system.activeModes, [target.collectionId]: mode }
@@ -526,11 +566,10 @@ function encodeVariables(
           type = encoded.type
           value = encoded.value
         } else {
-          const targetCollection = system.collections?.[targetVar.collection]
           if (!targetCollection || typeof targetCollection.name !== 'string' || !targetCollection.name ||
               /[.{}$]/.test(targetCollection.name))
             fail('variable-alias-invalid', alias)
-          type = dtcgTypeForVariable(variable.kind, raw)
+          type = dtcgTypeForVariable(variable.kind, raw, system, target, mode)
           value = `{${targetCollection.name}.${targetParts.join('.')}}`
           extensions['com.futureox.alias'] = {
             variableId: alias,
@@ -592,11 +631,31 @@ function encodeVariables(
   return { root, exported }
 }
 
-function dtcgTypeForVariable(kind: string, raw: unknown) {
+function dtcgTypeForVariable(
+  kind: string,
+  raw: unknown,
+  system?: DesignSystem,
+  target?: ResolvedTarget,
+  mode?: string,
+) {
   if (kind === 'timing') return 'duration'
-  if (kind === 'easing') return isRecord(raw) && typeof raw.alias === 'string'
-    ? 'cubicBezier'
-    : typeof raw === 'string' && parseBezierEasing(raw) ? 'cubicBezier' : 'com.futureox.easing'
+  if (kind === 'easing') {
+    if (isRecord(raw) && typeof raw.alias === 'string') {
+      if (!system || !target || mode === undefined) fail('variable-alias-invalid', raw.alias)
+      let resolved: unknown
+      try {
+        const activeModes = { ...system.activeModes, [target.collectionId]: mode }
+        resolved = resolveVariableValue(system, raw.alias, activeModes, new Set<string>(), target.collectionId)
+      } catch {
+        fail('variable-alias-invalid', raw.alias)
+      }
+      if (typeof resolved !== 'string' || !isPrototypeEasing(resolved)) {
+        fail('variable-value-invalid', raw.alias)
+      }
+      return parseBezierEasing(resolved) ? 'cubicBezier' : 'com.futureox.easing'
+    }
+    return typeof raw === 'string' && parseBezierEasing(raw) ? 'cubicBezier' : 'com.futureox.easing'
+  }
   if (kind === 'color' || kind === 'number' || kind === 'boolean' || kind === 'string') return kind
   fail('variable-value-invalid', kind)
 }
@@ -1547,7 +1606,7 @@ export function downloadLibraryTokens(file: LibraryTokenExportFile) {
   URL.revokeObjectURL(url)
 }
 
-export type DocumentTokenExportOptions = { libraryId?: string }
+export type DocumentTokenExportOptions = { libraryId?: string; includeHidden?: boolean }
 export type LibraryTokenCssFile = { fileName: string; css: string }
 
 type DocumentTokenScope = {
@@ -1556,6 +1615,7 @@ type DocumentTokenScope = {
   library: LibraryIdentity | null
   libraryIds: string[]
   styleTarget: ResolvedTarget
+  includeHidden: boolean
 }
 
 function documentIdentity(doc: DesignDocument): DocumentIdentity {
@@ -1569,6 +1629,7 @@ function documentIdentity(doc: DesignDocument): DocumentIdentity {
 function resolveDocumentScope(doc: DesignDocument, options: DocumentTokenExportOptions): DocumentTokenScope {
   const system = doc.designSystem
   if (!system) fail('collection-missing')
+  const includeHidden = options.includeHidden === true
   const libraries = system.libraries
   if (libraries !== undefined && !isRecord(libraries)) fail('library-invalid')
   const libraryKeys = Object.keys(libraries ?? {})
@@ -1588,6 +1649,7 @@ function resolveDocumentScope(doc: DesignDocument, options: DocumentTokenExportO
       if (!collectionId.startsWith(prefix)) continue
       const target = resolveTarget(doc, collectionId)
       if (target.source !== 'library' || target.library?.id !== library.id) fail('library-missing')
+      if (!includeHidden && target.collection.hiddenFromPublishing === true) continue
       targets.push(target)
     }
   } else {
@@ -1601,7 +1663,9 @@ function resolveDocumentScope(doc: DesignDocument, options: DocumentTokenExportO
           error.code === 'library-invalid' || error.code === 'library-version-invalid')) continue
         throw error
       }
-      if (target.source === 'document') targets.push(target)
+      if (target.source === 'document' && (includeHidden || target.collection.hiddenFromPublishing !== true)) {
+        targets.push(target)
+      }
     }
   }
   const source = options.libraryId !== undefined ? 'library' : 'document'
@@ -1614,7 +1678,7 @@ function resolveDocumentScope(doc: DesignDocument, options: DocumentTokenExportO
     chain: [],
     libraryIds,
   }
-  return { system, targets, library, libraryIds, styleTarget }
+  return { system, targets, library, libraryIds, styleTarget, includeHidden }
 }
 
 function documentFileName(doc: DesignDocument, scope: DocumentTokenScope, extension: string) {
@@ -1630,9 +1694,9 @@ function documentFileName(doc: DesignDocument, scope: DocumentTokenScope, extens
  */
 export function exportDocumentTokens(doc: DesignDocument, options: DocumentTokenExportOptions = {}): LibraryTokenExportFile {
   const scope = resolveDocumentScope(doc, options)
-  const { system, targets, library, styleTarget } = scope
+  const { system, targets, library, styleTarget, includeHidden } = scope
   const ownership = readStyleOwnership(system)
-  const styleEntries = includedStyleIds(system, styleTarget, ownership)
+  const styleEntries = includedStyleIds(system, styleTarget, ownership, includeHidden)
   if (!targets.length && !styleEntries.length) fail('collection-missing')
   const mergedExported = new Map<string, string[]>()
   const variableTargets = new Map<string, ResolvedTarget>()
@@ -1640,8 +1704,8 @@ export function exportDocumentTokens(doc: DesignDocument, options: DocumentToken
   const manifestCollections: Array<Record<string, unknown>> = []
   let totalVariables = 0
   for (const target of targets) {
-    const entries = listExportVariables(system, target.collectionId, target)
-    const variables = encodeVariables(doc, system, target, entries)
+    const entries = listExportVariables(system, target.collectionId, target, includeHidden)
+    const variables = encodeVariables(doc, system, target, entries, includeHidden)
     for (const [id, parts] of variables.exported) {
       const isOwner = system.variables[id]?.collection === target.collectionId
       if (isOwner || !variableTargets.has(id)) {
@@ -1924,11 +1988,11 @@ function cssTokenValue(
 }
 
 function buildDocumentCss(doc: DesignDocument, scope: DocumentTokenScope, header: string): LibraryTokenCssFile {
-  const { system, targets } = scope
+  const { system, targets, includeHidden } = scope
   const multi = targets.length > 1
   const entriesByTarget = new Map<string, ExportedVariable[]>()
   for (const target of targets) {
-    entriesByTarget.set(target.collectionId, listExportVariables(system, target.collectionId, target))
+    entriesByTarget.set(target.collectionId, listExportVariables(system, target.collectionId, target, includeHidden))
   }
   const cssNames = buildCssVariableNameMap(targets, entriesByTarget, multi)
   const blocks: string[] = []
@@ -1990,6 +2054,7 @@ export function exportLibraryTokensCss(doc: DesignDocument, collectionId: string
     library: target.library,
     libraryIds: target.libraryIds,
     styleTarget: target,
+    includeHidden: false,
   }
   const owner = target.library ? `${cssCommentText(target.library.name)} v${target.library.version}` : 'document'
   const collection = cssCommentText(target.collection.name)
