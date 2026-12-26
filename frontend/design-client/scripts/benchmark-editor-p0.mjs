@@ -8,8 +8,8 @@ import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 
 // node benchmark-editor-p0.mjs <checkout> <absolute fixture> <new result.json> [open|zoom|edit|kernel|cold|instance|group]
-// Use independent processes in ABBA order. Only the input and output hashes
-// and aggregate measurements leave the isolated scratch profile.
+// Use independent processes in ABBA order. Keep measurements (including
+// camera state and fingerprints) private. Share only the comparator output.
 const [repo, file, output, mode = 'edit'] = process.argv.slice(2)
 assert(
   repo &&
@@ -126,7 +126,8 @@ try {
     assertNativeZoomFrame(current, options)
     return describeAcceptedZoomFrame(current)
   }
-  // Inspect the document exclusively after timing. All edits use real input.
+  // Read state outside the action-to-ready interval. Subtree selection and
+  // property editing use the live editor. History is driven by the keyboard.
   const read = () =>
     canvas.evaluate((el) => {
       let f = el[Object.keys(el).find((x) => x.startsWith('__reactFiber$'))]

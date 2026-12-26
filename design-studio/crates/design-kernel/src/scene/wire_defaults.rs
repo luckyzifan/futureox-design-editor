@@ -65,7 +65,7 @@ pub(super) fn empty_text(text: &str) -> bool {
     text.is_empty() && compact()
 }
 
-pub(super) fn compact() -> bool {
+pub(crate) fn compact() -> bool {
     !EXPLICIT.get()
 }
 

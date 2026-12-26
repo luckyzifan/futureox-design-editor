@@ -263,9 +263,18 @@ test('worker source pins policy before guarded display prewarm and raster candid
   assert.doesNotMatch(source, /import\s+\{[^}]*createGpu[^}]*\}\s+from/)
   assert.ok(source.indexOf('pinRenderPolicy(executionPolicy, request.executionPolicy)') <
     source.indexOf("request.command === 'lose-device'"))
-  const prewarm = source.slice(source.indexOf("if(request.command==='prepare-source-display')"),
-    source.indexOf("request.command === 'park-gpu'"))
-  assert.match(prewarm, /backend==='webgpu'&&!executionPolicy.cpuOnly&&!executionPolicy.hdrCompositing/)
+  const pin = source.indexOf('pinRenderPolicy(executionPolicy, request.executionPolicy)')
+  const stage = source.indexOf("if (request.command === 'stage-canvas-document')")
+  const warm = source.indexOf("if (request.command === 'warm-canvas-preparation' || request.command === 'prepare-source-display')")
+  const park = source.indexOf("request.command === 'park-gpu'", warm)
+  assert.ok(pin >= 0 && stage > pin && warm > stage && park > warm)
+  assert.match(source.slice(stage, warm),
+    /lane\.loadedRevision < 0 && backend === 'webgpu' &&\s+allowsResidentSdr\(executionPolicy\) && executionPolicy\.desktopFullMath && executionPolicy\.desktopDisplay\)\s+await stageCanvasSource/)
+  // allowsResidentSdr has independent CPU, HDR and backend negative controls above.
+  const prewarm = source.slice(warm, park)
+  assert.match(prewarm,
+    /if \(!gpu && preparation && backend === 'webgpu' && allowsResidentSdr\(executionPolicy\)\) \{\s+const \{createGpu\}=await import\('\.\/gpu\/factory'\)/)
+  assert.ok(prewarm.indexOf("createGpu('webgpu'") > prewarm.indexOf("await import('./gpu/factory')"))
   const candidates = source.indexOf('for (const backend of candidates)')
   assert.ok(source.indexOf("await import('./gpu/factory')", candidates) > candidates)
   assert.match(source, /rasterCandidates\(executionPolicy, preference, request.png\)/)

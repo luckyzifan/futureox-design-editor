@@ -17,6 +17,7 @@ use std::fmt;
 use std::ops::{Deref, DerefMut};
 
 mod variant_bindings;
+pub(crate) mod wire_budget;
 use variant_bindings::{
     build_variant_key_map, remap_outer_override_keys, remap_override_keys,
     resolve_variant_target_component, validate_variant_bindings,
@@ -84,7 +85,7 @@ pub(crate) fn encoded_len(value: &impl Serialize, limit: usize) -> Result<usize,
 }
 pub fn check_budget(doc: &Document) -> Result<(), String> {
     if !crate::capacity::native_source_storage() && has_components(doc) {
-        encoded_len(doc, crate::capacity::document_byte_limit())?;
+        wire_budget::check(doc, crate::capacity::document_byte_limit())?;
     }
     Ok(())
 }
@@ -2792,7 +2793,7 @@ pub(crate) fn resolve_roots_budgeted(
             crate::capacity::check_document_bytes(bytes)?;
             bytes
         } else {
-            encoded_len(source.as_ref(), limit)?
+            wire_budget::check(source.as_ref(), limit)?
         }
     } else {
         0
@@ -2919,13 +2920,8 @@ pub(crate) fn resolve_roots_budgeted(
                 .ok_or("component byte budget")?;
             crate::capacity::check_document_bytes(exact)?;
         } else {
-            encoded_len(
-                &ResolvedDocument {
-                    document: &source,
-                    nodes: &result,
-                },
-                limit,
-            )?;
+            let expanded = ResolvedDocument { document: &source, nodes: &result };
+            wire_budget::resolved(&expanded, limit)?;
         }
     }
     let removed: Vec<_> = source

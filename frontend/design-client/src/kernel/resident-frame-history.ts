@@ -45,8 +45,10 @@ export function pageShapeHistoryCandidate(
       const old = projectedNode(previous, id), row = projectedNode(next, id)
       if (old && row) {
         if (old.opacity !== row.opacity && (old.instance || row.instance)) return true
+        // A pure rotation or translation already has an exact pose lease.
+        // Retaining another viewport here can evict that reusable work.
         if (old.kind === 'frame' && old.clip && row.kind === 'frame' && row.clip &&
-            (old.width !== row.width || old.height !== row.height || old.transform !== row.transform) &&
+            (old.width !== row.width || old.height !== row.height) &&
             previous.pages.some(page => page.id === pageId && page.children.includes(id)) &&
             selectionSubtreeExceeds(previous, [id], 16)) return true
       } else if ((old ?? row)?.children.length && ((old ?? row).instance || changed.size > 16)) return true
