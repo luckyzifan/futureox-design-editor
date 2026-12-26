@@ -95,3 +95,33 @@ counter windows contribute to rates. The input latency field is the median of
 nonempty window p95 histogram bounds for input to worker submission. Missing
 correlations report null. The collector holds at most 180 records. Never mix
 these observations with normal timing pairs.
+
+## Metal motion verification on macOS
+
+Keep experimental presentation off for a control build. For an opt-in
+desktop-dev build set `VITE_DESIGN_SHARED_MOTION=1` in the trusted build
+environment. Build the macOS addon from the very same source tree with
+`cargo build --locked --profile desktop-dev --manifest-path design-studio/Cargo.toml -p futureox-design-desktop-napi`
+and stage the resulting dylib as a regular local `.node` file. For the
+isolated measurement process set `FUTUREOX_METER_DEV=1` and pass the absolute
+path in `FUTUREOX_METER_NATIVE_ADDON`. The meter enables the native host and
+shared-texture transport only in that child. Keep the normal sample grid,
+gesture counts, pixel checks and comparison thresholds.
+
+The auxiliary surface becomes eligible after the exact display is ready
+and the producer has finished an idle capture. When comparing steady motion,
+use the same pre-gesture quiet interval in both builds and report it. Measure
+cold start separately. Failures to prepare a surface should remain visible
+in the report. A cached surface alone does not prove that it was displayed.
+
+- `nativeMotion` records pending, cached and rejected transitions.
+- `camera.motion.visibleSamples` counts UI samples with an attached visible
+  preview and matching chrome ownership. `changingSamples` requires different
+  transforms on consecutive visible samples. These counts measure path use.
+  Continue to use ScreenCaptureKit changes to report window motion.
+- Each gesture checks the visibility of mounted titles on the first visible
+  preview sample. Selections, guides, measurements and unsupported overlays
+  retain the regular presenter. Release must restore the exact canvas.
+- An opt-in trial fails on a rejected preview, a hidden title, a preview
+  surviving release or missing visible motion. Preserve the JSON written
+  for a failed trial for diagnosis and exclude it from accepted results.
