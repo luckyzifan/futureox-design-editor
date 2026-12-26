@@ -129,6 +129,7 @@ describe('#7514 MeshGradientEditor lock/readOnly preview guards and 4x4 preset d
     const lockedPad = viewLocked.host.querySelector<HTMLElement>('[data-testid="mesh-gradient-pad"]')!
     mockPadRect(lockedPad)
     const lockedHandle = viewLocked.host.querySelector<HTMLButtonElement>('[data-mesh-point="0"]')!
+    expect(lockedHandle.disabled).toBe(true)
     const beforePt = { ...editor.state.doc.nodes[lockedRect.id].fills[0].mesh!.points[0] }
 
     act(() => {
@@ -159,6 +160,7 @@ describe('#7514 MeshGradientEditor lock/readOnly preview guards and 4x4 preset d
     const roPad = viewRo.host.querySelector<HTMLElement>('[data-testid="mesh-gradient-pad"]')!
     mockPadRect(roPad)
     const roHandle = viewRo.host.querySelector<HTMLButtonElement>('[data-mesh-point="0"]')!
+    expect(roHandle.disabled).toBe(true)
     const beforeRoPt = { ...editor.state.doc.nodes[unlockedRect.id].fills[0].mesh!.points[0] }
 
     act(() => {
@@ -210,4 +212,26 @@ describe('#7514 MeshGradientEditor lock/readOnly preview guards and 4x4 preset d
     })
     expect(host.querySelector('[data-mesh-preset="sunset"]')?.getAttribute('aria-pressed')).toBe('false')
   })
+})
+
+test('#7761 focusable mesh handles support fine/coarse keyboard changes and reject a busy editor',()=>{
+  const doc=blank()
+  const rect=node('rectangle')
+  doc.nodes[rect.id]=rect
+  doc.pages[0].children=[rect.id]
+  const editor=new Editor(doc)
+  editors.push(editor)
+  const mesh=createMeshPreset('aurora')
+  const change=vi.fn()
+  const view=mount(<MeshGradientEditor editor={editor} nodeId={rect.id} mesh={mesh} onChange={change}/>)
+  const point=view.host.querySelector<HTMLButtonElement>('[data-mesh-point="0"]')!
+  act(()=>{point.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}))})
+  expect(change.mock.calls.at(-1)?.[0].points[0].x).toBeCloseTo(mesh.points[0].x+.01)
+  act(()=>{point.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,shiftKey:true}))})
+  expect(change.mock.calls.at(-1)?.[0].points[0].y).toBeCloseTo(mesh.points[0].y+.1)
+  act(()=>{editor.begin('Other gesture')})
+  act(()=>{view.host.querySelector<HTMLButtonElement>('[data-mesh-preset="ocean"]')!.click()})
+  expect(change).toHaveBeenCalledTimes(2)
+  act(()=>{editor.cancel();editor.set({busy:true})})
+  expect(point.disabled).toBe(true)
 })

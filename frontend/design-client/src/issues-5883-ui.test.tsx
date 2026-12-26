@@ -151,3 +151,24 @@ test('#7669 template replacement hides document-disabled library templates and d
   expect(dialog.querySelector<HTMLButtonElement>('[data-replace-preset-list] button')!.disabled).toBe(true)
   expect(onClose).not.toHaveBeenCalled()
 })
+
+test('#7720 pending Sketch template choice owns dismissal and cannot run twice',async()=>{
+  interfacePreference.set({uiMode:'sketch',locale:'en'})
+  let finish!:(value:boolean)=>void
+  const onChoose=vi.fn(()=>new Promise<boolean>(resolve=>{finish=resolve}))
+  const onClose=vi.fn()
+  await act(async()=>root!.render(<NewFromTemplateDialog onClose={onClose} onChoose={onChoose}/>))
+  expect(document.querySelector('[data-new-template-group=library]')).toBeNull()
+  const dialog=document.querySelector<HTMLElement>('.new-from-template-panel')!
+  const card=dialog.querySelector<HTMLButtonElement>('[data-new-from-template]')!
+  await act(async()=>{card.click();card.click()})
+  expect(onChoose).toHaveBeenCalledOnce()
+  await act(async()=>{
+    dialog.querySelector<HTMLButtonElement>('.dialog-close-btn')!.click()
+    dialog.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))
+    dialog.parentElement!.dispatchEvent(new MouseEvent('pointerdown',{bubbles:true}))
+  })
+  expect(onClose).not.toHaveBeenCalled()
+  await act(async()=>finish(true))
+  expect(onClose).toHaveBeenCalledOnce()
+})

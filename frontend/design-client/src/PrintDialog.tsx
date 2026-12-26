@@ -1,3 +1,5 @@
+import { NumericDraftControl } from './NumericDraftControl'
+import { createPortal } from 'react-dom'
 import { recordLocalError } from './local-diagnostics'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { desktopBridge } from './desktop'
@@ -463,11 +465,12 @@ export function PrintDialog({
     { value: 'selection', label: tx('当前选区', 'Current selection'), disabled: !s.selection.length },
   ]
 
-  return (
+  return createPortal(
     <div
       ref={backdrop}
       className="modal-backdrop"
       onPointerDown={event => {
+        event.stopPropagation()
         if (event.target === event.currentTarget) closeDialog()
       }}
     >
@@ -485,7 +488,7 @@ export function PrintDialog({
               !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
             event.preventDefault()
             event.stopPropagation()
-            switchMode('print')
+            if (!busy && !event.repeat) switchMode('print')
             return
           }
           modalKeyDown(event, closeDialog)
@@ -543,20 +546,12 @@ export function PrintDialog({
               <div className="dialog-grid-2" style={{ marginTop: 8 }}>
                 <label className="dialog-field">
                   <span>{tx('宽度 (mm)', 'Width (mm)')}</span>
-                  <input
+                  <NumericDraftControl
                     aria-label={tx('自定义纸张宽度', 'Custom paper width')}
-                    type="number"
                     min={50}
                     max={1000}
                     value={numericDrafts.customWidthMm ?? String(setup.customWidthMm)}
-                    onChange={event => {
-                      const value = event.target.value
-                      setNumericDrafts(prev => ({ ...prev, customWidthMm: value }))
-                    }}
-                    onInput={event => {
-                      const value = event.currentTarget.value
-                      setNumericDrafts(prev => ({ ...prev, customWidthMm: value }))
-                    }}
+                    onValue={value => setNumericDrafts(prev => ({ ...prev, customWidthMm: value }))}
                     onBlur={event => commitNumericDraft('customWidthMm', event.currentTarget.value,
                       (value) => ({ customWidthMm: value }), next => next.customWidthMm)}
                     onKeyDown={numericKeyDown(raw => commitNumericDraft('customWidthMm', raw,
@@ -565,20 +560,12 @@ export function PrintDialog({
                 </label>
                 <label className="dialog-field">
                   <span>{tx('高度 (mm)', 'Height (mm)')}</span>
-                  <input
+                  <NumericDraftControl
                     aria-label={tx('自定义纸张高度', 'Custom paper height')}
-                    type="number"
                     min={50}
                     max={1000}
                     value={numericDrafts.customHeightMm ?? String(setup.customHeightMm)}
-                    onChange={event => {
-                      const value = event.target.value
-                      setNumericDrafts(prev => ({ ...prev, customHeightMm: value }))
-                    }}
-                    onInput={event => {
-                      const value = event.currentTarget.value
-                      setNumericDrafts(prev => ({ ...prev, customHeightMm: value }))
-                    }}
+                    onValue={value => setNumericDrafts(prev => ({ ...prev, customHeightMm: value }))}
                     onBlur={event => commitNumericDraft('customHeightMm', event.currentTarget.value,
                       (value) => ({ customHeightMm: value }), next => next.customHeightMm)}
                     onKeyDown={numericKeyDown(raw => commitNumericDraft('customHeightMm', raw,
@@ -617,20 +604,12 @@ export function PrintDialog({
             {setup.scaleMode === 'custom' && (
               <label className="dialog-field" style={{ marginTop: 8 }}>
                 <span>{tx('缩放比例 (%)', 'Scale (%)')}</span>
-                <input
+                <NumericDraftControl
                   aria-label={tx('自定义打印缩放比例', 'Custom print scale percent')}
-                  type="number"
                   min={10}
                   max={400}
                   value={numericDrafts.scalePercent ?? String(setup.scalePercent)}
-                  onChange={event => {
-                    const value = event.target.value
-                    setNumericDrafts(prev => ({ ...prev, scalePercent: value }))
-                  }}
-                  onInput={event => {
-                    const value = event.currentTarget.value
-                    setNumericDrafts(prev => ({ ...prev, scalePercent: value }))
-                  }}
+                  onValue={value => setNumericDrafts(prev => ({ ...prev, scalePercent: value }))}
                   onBlur={event => commitNumericDraft('scalePercent', event.currentTarget.value,
                     (value) => ({ scalePercent: value }), next => next.scalePercent)}
                   onKeyDown={numericKeyDown(raw => commitNumericDraft('scalePercent', raw,
@@ -644,20 +623,12 @@ export function PrintDialog({
                 {(['top', 'right', 'bottom', 'left'] as const).map(edge => (
                   <label key={edge} className="dialog-field">
                     <span>{tx({ top: '上', right: '右', bottom: '下', left: '左' }[edge], edge[0].toUpperCase() + edge.slice(1))}</span>
-                    <input
-                      aria-label={tx(`边距 ${edge}`, `Margin ${edge}`)}
-                      type="number"
+                    <NumericDraftControl
+                      aria-label={tx({ top: '上边距', bottom: '下边距', right: '右边距', left: '左边距' }[edge], `Margin ${edge}`)}
                       min={0}
                       max={100}
                       value={numericDrafts[`margin-${edge}`] ?? String(setup.marginsMm[edge])}
-                      onChange={event => {
-                        const value = event.target.value
-                        setNumericDrafts(prev => ({ ...prev, [`margin-${edge}`]: value }))
-                      }}
-                      onInput={event => {
-                        const value = event.currentTarget.value
-                        setNumericDrafts(prev => ({ ...prev, [`margin-${edge}`]: value }))
-                      }}
+                      onValue={value => setNumericDrafts(prev => ({ ...prev, [`margin-${edge}`]: value }))}
                       onBlur={event => commitNumericDraft(`margin-${edge}`, event.currentTarget.value,
                         (value, current) => ({ marginsMm: { ...current.marginsMm, [edge]: value } }),
                         next => next.marginsMm[edge])}
@@ -864,6 +835,6 @@ export function PrintDialog({
           </div>
         </footer>
       </section>
-    </div>
+    </div>, document.body,
   )
 }

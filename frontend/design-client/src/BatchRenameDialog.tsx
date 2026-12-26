@@ -1,8 +1,10 @@
+import { NumericDraftControl } from './NumericDraftControl'
+import { useEditorReadOnly } from './editor-selectors'
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
 import { AppSelect } from './AppSelect'
-import { applyBatchRename, planBatchRename, type BatchRenameCase, type BatchRenameOptions } from './batch-rename'
+import { renameUsesNumbers, applyBatchRename, planBatchRename, type BatchRenameCase, type BatchRenameOptions } from './batch-rename'
 import { batchRenameIsCurrent, batchRenameSnapshot, closeBatchRename, recordBatchRenameFormat, subscribeBatchRename, type BatchRenameSession } from './batch-rename-session'
 import { modalKeyDown, modalPopoverOwnsNode } from './modal-keyboard'
 import { useInterfacePreferences } from './interface-preference'
@@ -50,13 +52,14 @@ function RenamePreview({ editor, session }: { editor: Editor; session: BatchRena
   const [order, setOrder] = useState<string[] | null>(null)
   const closing = useRef(false)
   const close = () => { if (!closing.current) { closing.current = true; closeBatchRename(editor) } }
-  const figmaNumberToken = uiMode === 'figma' && [renameTo, prefix, suffix, replace].some(value => /\$(?:n+|N+)/.test(value.replace(/\$\$/g, '')))
+  const readOnly = useEditorReadOnly(editor)
+  const hasNumberToken = renameUsesNumbers(uiMode, [renameTo, prefix, suffix], find ? replace : '', useRegex)
   const pageScope = session.scope === 'page'
   const options = useMemo((): BatchRenameOptions => {
     const value: BatchRenameOptions = { renameTo, prefix, suffix, find, replace, matchCase, useRegex, tokenSyntax: uiMode }
     if (pageScope && filter) value.filter = filter
     if (caseTransform !== 'original') value.caseTransform = caseTransform
-    if (numbered || figmaNumberToken) value.numbering = {
+    if (numbered || hasNumberToken) value.numbering = {
       start: start.trim() ? Number(start) : NaN,
       step: numbered ? (step.trim() ? Number(step) : NaN) : 1,
       padding: numbered ? (padding.trim() ? Number(padding) : NaN) : 0,
@@ -65,7 +68,7 @@ function RenamePreview({ editor, session }: { editor: Editor; session: BatchRena
     }
     if (letterSequence) value.alphabetical = { direction: letterDirection, uppercase: true, position, separator }
     return value
-  }, [renameTo, prefix, suffix, find, replace, matchCase, useRegex, uiMode, numbered, figmaNumberToken, start, step, padding, position, separator, pageScope, filter, caseTransform, letterSequence, letterDirection])
+  }, [renameTo, prefix, suffix, find, replace, matchCase, useRegex, uiMode, numbered, hasNumberToken, start, step, padding, position, separator, pageScope, filter, caseTransform, letterSequence, letterDirection])
   const basePreview = useMemo(() => {
     try {
       const plan = planBatchRename(session.document, session.pageId, session.selection, options)
@@ -108,7 +111,7 @@ function RenamePreview({ editor, session }: { editor: Editor; session: BatchRena
       target?.focus({ preventScroll: true })
     }
   }, [])
-  const stale = session.stale || !batchRenameIsCurrent(editor, session)
+  const stale = readOnly || session.stale || !batchRenameIsCurrent(editor, session)
   const error = stale ? '设计、页面或选区已变化。请关闭后重新打开批量重命名。' : preview.error || failure
   const shownError = error ? tr(error) : ''
   const rememberCaret = (field: RenameField) => (event: { currentTarget: HTMLInputElement }) => {
@@ -166,7 +169,7 @@ function RenamePreview({ editor, session }: { editor: Editor; session: BatchRena
       <form onSubmit={event => {
         event.preventDefault()
         const plan = preview.plan
-        if (closing.current || !plan || !preview.changed) return
+        if (editor.readOnly || closing.current || !plan || !preview.changed) return
         if (!batchRenameIsCurrent(editor, session)) { setFailure('重命名预览已过期，请重新打开'); return }
         const changedIds = plan.entries.filter(entry => entry.from !== entry.to).map(entry => entry.id)
         const result = editor.change('批量重命名', draft => applyBatchRename(draft, plan), undefined, changedIds)
@@ -196,11 +199,9 @@ function RenamePreview({ editor, session }: { editor: Editor; session: BatchRena
               disabled={activeField === 'find'}
               onClick={() => insertToken(token)}>{label}</button>)}
           </div>
-          {figmaNumberToken && <div className="batch-rename-inline-start" data-testid="batch-rename-inline-start">
-            <label>{tr('起始编号')}<input type="number" min={0} step={1} value={start}
-              onChange={event => { setStart(event.target.value); setFailure('') }}
-              onInput={event => { setStart(event.currentTarget.value); setFailure('') }} /></label>
-            <p>{tr('应用于模板中的 $n / $N。')}</p>
+          {hasNumberToken && <div className="batch-rename-inline-start" data-testid="batch-rename-inline-start">
+            <label>{tr('起始编号')}<NumericDraftControl min={0} max={Number.MAX_SAFE_INTEGER} value={start} onValue={value=>{setStart(value);setFailure('')}} /></label>
+            <p>{tr('应用于模板中的 $n / $N。').replaceAll('$', uiMode === 'sketch' ? '%' : '$')}</p>
           </div>}
           <p data-batch-rename-syntax-help>{tr(uiMode === 'sketch'
             ? '重命名模板、前缀、后缀与替换栏支持 Sketch 占位符（%* 当前名称、%*u% 大写、%*l% 小写、%n 升序、%N 降序、%A/%Z 字母序列、%w/%h 尺寸、%p 父级）。查找和替换可区分大小写或使用正则表达式（$1 引用捕获组）。'
@@ -221,9 +222,9 @@ function RenamePreview({ editor, session }: { editor: Editor; session: BatchRena
             <label className="batch-rename-toggle"><input type="checkbox" aria-label={tr('添加字母序列')} checked={letterSequence} onChange={event => { setLetterSequence(event.target.checked); setFailure('') }} />{tr('字母序列')}</label>
           </div>
           {numbered && <div className="batch-rename-fields">
-            {!figmaNumberToken && <label>{tr('起始编号')}<input type="number" min={0} step={1} value={start} onChange={event => { setStart(event.target.value); setFailure('') }} /></label>}
-            <label>{tr('编号步长')}<input type="number" step={1} value={step} onChange={event => { setStep(event.target.value); setFailure('') }} /></label>
-            <label>{tr('最少位数')}<input type="number" min={0} max={12} step={1} value={padding} onChange={event => { setPadding(event.target.value); setFailure('') }} /></label>
+            {!hasNumberToken && <label>{tr('起始编号')}<NumericDraftControl min={0} max={Number.MAX_SAFE_INTEGER} value={start} onValue={value=>{setStart(value);setFailure('')}} /></label>}
+            <label>{tr('编号步长')}<NumericDraftControl min={Number.MIN_SAFE_INTEGER} max={Number.MAX_SAFE_INTEGER} value={step} onValue={value=>{setStep(value);setFailure('')}} /></label>
+            <label>{tr('最少位数')}<NumericDraftControl min={0} max={12} value={padding} onValue={value=>{setPadding(value);setFailure('')}} /></label>
           </div>}
           {letterSequence && <div className="batch-rename-fields">
             <label>{tr('字母方向')}<AppSelect<'asc' | 'desc'> ariaLabel={tr('字母方向')} disabled={stale} value={letterDirection}

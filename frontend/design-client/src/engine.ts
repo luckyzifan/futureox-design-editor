@@ -1,3 +1,4 @@
+import { publishReadOnly, restrictionMessage } from './read-only-observers'
 import { GeometryCancelled, applyGeometry, flattenSelection } from './editor-geometry-actions'
 import { materializeGroupContent, applyInferredFrame, applyInferredHierarchyToFrame, autoLayoutWrapperName, type InferredHierarchyNode } from './inferred-frame-layout'
 import { utf8ByteLength } from './shared/encoding'; import { hasControlCharacters } from './shared/text'
@@ -172,14 +173,11 @@ export class Editor {
    * its small UI document owns every cold source node. Reasons stack: a
    * file lock is not cleared by leaving Dev Mode. */
   setMutationRestriction(message?:string,reason='session'){
-    if(message)this.mutationReasons.set(reason,message)
+    const wasReadOnly = this.readOnly
+    if (message) this.mutationReasons.set(reason,message)
     else this.mutationReasons.delete(reason)
-    this.mutationRestriction=undefined
-    for(const key of ['file-readonly','workspace-observer','session','large-document','figma-dev']){
-      const value=this.mutationReasons.get(key)
-      if(value){this.mutationRestriction=value;return}
-    }
-    this.mutationRestriction=this.mutationReasons.values().next().value
+    this.mutationRestriction = restrictionMessage(this.mutationReasons)
+    if (wasReadOnly !== this.readOnly) publishReadOnly(this)
   }
   /** Single-object source editing keeps page-root paste inside the edited container. */
   setPasteRootContainer(id?:string){this.pasteRootContainer=id}

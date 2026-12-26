@@ -1,4 +1,5 @@
-import { useRef, useSyncExternalStore } from 'react'
+import { observeReadOnly } from './read-only-observers'
+import { useCallback, useRef, useSyncExternalStore } from 'react'
 import type { Editor, EditorState } from './engine'
 
 export type PanelSnapshot = Omit<EditorState, 'view'>
@@ -97,4 +98,10 @@ export function useEditorPanelSlice<T>(
   }
 
   return useSyncExternalStore(editor.subscribe, box.getSnapshot, box.getSnapshot)
+}
+
+export function useEditorReadOnly(editor: Editor | null | undefined) {
+  const subscribe = useCallback((listener: () => void) =>
+    editor ? observeReadOnly(editor, listener) : () => {}, [editor])
+  return useSyncExternalStore(subscribe, () => !!editor?.readOnly)
 }

@@ -1,3 +1,4 @@
+import { useEditorReadOnly } from './editor-selectors'
 import { isProtectedPage } from './fig-document'
 import { editableOwnsKeyboard, modalOwnsKeyboard } from './modal-keyboard'
 import { useSyncExternalStore, useCallback, useEffect, useRef, useState } from 'react'
@@ -52,6 +53,7 @@ interface ShapeBuilderCanvasProps {
 
 export function ShapeBuilderCanvasOverlay(props: ShapeBuilderCanvasProps) {
   const { editor } = props
+  useEditorReadOnly(editor)
   const blocked = useSyncExternalStore(editor.subscribe, () => editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page))
   return blocked ? null : <EditableShapeBuilder {...props} />
 }

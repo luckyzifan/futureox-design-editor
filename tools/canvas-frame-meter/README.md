@@ -133,10 +133,26 @@ samples** ratio from the same gesture profile. Count the first sample for
 each trial as well as its recorded intervals. Report the moving transform
 count separately. Motion coverage is not an FPS metric.
 
-The idle producer reserves one overscanned texture. When the existing
-8,388,608-pixel staging budget has space it can render up to 4/3 as many
-samples per axis. A 1.25× magnification ceiling still applies to the actual
-texture. Verify the larger texture against an RGBA render of the same
-physical camera before running timings. For both versions wait for a quiet
-Mac before launching each window, record any overlapping compiler or
-swap activity, and keep long-gesture and worker diagnostics separate.
+The idle producer reserves a wide image with a pan margin. It may sample
+up to 11/8 of the anchor density on each axis. If there is sufficient
+headroom, a second centered crop supplies higher zooms. Its dimensions
+are 1.5 times the device viewport and its density is 2.4 times the
+anchor. The crop first becomes eligible at 1.6 times the anchor zoom.
+The magnification limit for either image is 1.25 times the source density.
+An off-center gesture must still fit entirely inside the chosen image.
+Both surfaces stay within 8,388,608 pixels each and their total RGBA
+storage, including 256-byte row padding, must fit the 64 MiB pool.
+This is a surface budget, not an estimate of process or driver memory.
+
+Compare each staged image to the full RGBA render for the same physical
+camera before timing. Check that the projected image is never visible
+alongside another native image. The subset of visible UI samples using
+the sharper level is recorded in `camera.motion.detailSamples`.
+During preparation there can be two distinct scene compilations for the
+two cameras. Reprojection itself must not submit a new native frame.
+A missing or unverified crop cannot displace the verified wide image.
+
+Record concurrent compiler and swap activity. Pair runs in opposite orders
+and keep long gestures, release probes and worker diagnostics separate.
+A busy Mac can still provide useful timing data. Report that load with
+the result and keep any repeats separate from the original samples.

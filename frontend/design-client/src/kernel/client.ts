@@ -717,7 +717,15 @@ export class KernelClient {
   private readonly frameSender = new ResidentFrameSender()
   private workerCamera?: ReturnType<typeof newWorkerCamera>
   private presentationAttached = false
-  attachPresentation(canvas: OffscreenCanvas, atomic=false) {
+  private presentationElement?: WeakRef<HTMLCanvasElement>
+  // Only the on-demand diagnostics poll may consult layout. Do not wake
+  // a parked thumbnail worker to inspect the foreground canvas.
+  get displaysActiveCanvas() {
+    const element = this.presentationElement?.deref()
+    return this.presentationAttached && !this.disposed && !!element?.isConnected &&
+      !element.closest('[hidden],[aria-hidden="true"] .canvas') && (element.checkVisibility?.() ?? true)
+  }
+  attachPresentation(canvas: OffscreenCanvas, atomic=false, element?: HTMLCanvasElement) {
     if (this.disposed) return
     const blocked = this.ensureWorker()
     if (blocked || !this.worker) {
@@ -725,6 +733,7 @@ export class KernelClient {
       return
     }
     this.presentationAttached = true
+    this.presentationElement = element && new WeakRef(element)
     this.frameSender.clear()
     this.workerCamera = newWorkerCamera(atomic, currentTileSchedulePolicy().displayFrequencyHz)
     this.worker.postMessage({ command: 'display-attach', canvas, atomic,

@@ -242,7 +242,7 @@ test('BitmapEditOverlay selects pixels, fills/crops destructively, and commits a
     )
   })
 
-  const canvas = host.querySelector<HTMLCanvasElement>('[data-testid="bitmap-edit-interaction"]')!
+  const canvas = document.body.querySelector<HTMLCanvasElement>('[data-testid="bitmap-edit-interaction"]')!
   vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({
     left: 0, top: 0, right: 80, bottom: 80, width: 80, height: 80, x: 0, y: 0, toJSON() {},
   })
@@ -259,12 +259,12 @@ test('BitmapEditOverlay selects pixels, fills/crops destructively, and commits a
     canvas.dispatchEvent(move)
     canvas.dispatchEvent(up)
   })
-  expect(host.textContent).toContain('4 × 4 px')
+  expect(document.body.textContent).toContain('4 × 4 px')
 
   // Fill selection then Crop to selection, then click Done
-  const fillBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '填充选区')!
-  const cropBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '裁剪到选区')!
-  const doneBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '完成')!
+  const fillBtn = [...document.body.querySelectorAll('button')].find(b => b.textContent?.trim() === '填充选区')!
+  const cropBtn = [...document.body.querySelectorAll('button')].find(b => b.textContent?.trim() === '裁剪到选区')!
+  const doneBtn = [...document.body.querySelectorAll('button')].find(b => b.textContent?.trim() === '完成')!
   await act(async () => { fillBtn.click() })
   await act(async () => { cropBtn.click() })
   await act(async () => { doneBtn.click() })

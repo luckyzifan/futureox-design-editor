@@ -1,12 +1,13 @@
+import { NumericDraftControl } from './NumericDraftControl'
 import { AppSelect } from './AppSelect'
 import { SketchLegacyResizeEditor } from './SketchLegacyResizeEditor'
 import { SketchFrameEditor } from './SketchFrameEditor'
 import { SketchTextOverrideEditor } from './SketchTextOverrideEditor'
 import { SketchSessionPreview } from './SketchSessionPreview'
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { SketchSessionBridge } from './desktop'
 import { SketchEditSession } from './sketch-edit-session'
-import { modalKeyDown, useModalEscape } from './modal-keyboard'
+import { modalKeyDown, useModalEscape, dismissModalBackdrop } from './modal-keyboard'
 import { sketchLayerOption, sketchPageOption, sketchSessionLine, useProfessionalDialogText } from './professional-dialog-messages'
 export function SketchEditDialog({ bridge, onClose }: { bridge: SketchSessionBridge; onClose: () => void }) {
   const { locale, tr } = useProfessionalDialogText()
@@ -19,6 +20,11 @@ export function SketchEditDialog({ bridge, onClose }: { bridge: SketchSessionBri
   const s = state.session, blocked = state.pending || state.uncertain
   const offset = s?.layerOffset ?? 0
   const total = s?.layerCount ?? 0
+  const [layerDraft, setLayerDraft] = useState<string>()
+  const dismissed = useRef(false)
+  useEffect(() => setLayerDraft(undefined), [offset, total])
+  const layer = layerDraft ?? String(offset + 1)
+  const validNumber = /^\d+$/.test(layer.trim()) && Number.isSafeInteger(Number(layer)) && Number(layer) > 0 && Number(layer) <= total
   const jump = (start: number) => {
     setSelected('')
     setName('')
@@ -26,7 +32,7 @@ export function SketchEditDialog({ bridge, onClose }: { bridge: SketchSessionBri
     void controller.refresh(start)
   }
   const en = locale === 'en'
-  return <div className="modal-backdrop" data-desktop-dialog="true" onPointerDown={e => { if (e.target === e.currentTarget && !state.pending) void close() }}>
+  return <div className="modal-backdrop" data-desktop-dialog="true" onPointerDown={event => dismissModalBackdrop(event, () => void close(), dismissed, state.pending)}>
     <section className="remote-modal dialog-structured sketch-preview-dialog sketch-edit-workspace" role="dialog" aria-modal="true" aria-labelledby="sketch-edit-title" tabIndex={-1}
       onKeyDown={event => modalKeyDown(event, () => { if (!state.pending) void close() })}>
       <header className="dialog-header">
@@ -79,15 +85,15 @@ export function SketchEditDialog({ bridge, onClose }: { bridge: SketchSessionBri
                       onClick={() => jump(offset + s.layers.length)}>{en ? 'Next' : '下一组'}</button>
                     <form className="dialog-row" onSubmit={event => {
                       event.preventDefault()
-                      const number = Number(new FormData(event.currentTarget).get('layer'))
-                      if (!blocked && Number.isSafeInteger(number) && number > 0 && number <= total) jump(number - 1)
+                      if (!blocked && validNumber) jump(Number(layer) - 1)
                     }}>
                       <label className="dialog-field">
                         <span>{en ? 'Layer number' : '图层序号'}</span>
-                        <input key={offset} type="number" name="layer" min={1} max={total} step={1} required
-                          disabled={blocked} defaultValue={offset + 1} />
+                        <NumericDraftControl name="layer" min={1} max={total} disabled={blocked}
+                          aria-invalid={!validNumber} value={layer} onValue={setLayerDraft} />
+                        {!validNumber && <small role="alert">{tr('请输入范围内的图层序号。')}</small>}
                       </label>
-                      <button type="submit" disabled={blocked} className="dialog-btn">{en ? 'Go' : '跳转'}</button>
+                      <button type="submit" disabled={blocked || !validNumber} className="dialog-btn">{en ? 'Go' : '跳转'}</button>
                     </form>
                   </div>
                 )}
@@ -97,7 +103,7 @@ export function SketchEditDialog({ bridge, onClose }: { bridge: SketchSessionBri
                     <input value={name} disabled={blocked || !selected} maxLength={200} placeholder={tr('输入新名称，不会自动截断原名')} onChange={e => setName(e.target.value)} />
                     <small className="dialog-status-note">{en ? 'Up to 200 UTF-16 code units; no control characters.' : '最多 200 个 UTF-16 单元；不支持控制字符。'}</small>
                   </label>
-                  <button type="button" className="dialog-btn" style={{ alignSelf: 'flex-end' }} disabled={blocked || !selected || !name || name.length > 200 || /[\u0000-\u001f\u007f-\u009f]/u.test(name)} onClick={() => void controller.rename(selected, name)}>{tr('重命名')}</button>
+                  <button type="button" className="dialog-btn" style={{ alignSelf: 'flex-end' }} disabled={blocked || !selected || !name.trim() || name.length > 200 || /[\u0000-\u001f\u007f-\u009f]/u.test(name)} onClick={() => void controller.rename(selected, name)}>{tr('重命名')}</button>
                 </div>
               </div>
               {!s.sourceBacked && <>

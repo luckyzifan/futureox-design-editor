@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEditorReadOnly } from './editor-selectors'
+import { createPortal } from 'react-dom'
+import { isProtectedPage } from './fig-document'
+import { isNodeOnProtectedPage } from './protected-page-guard'
+import { isEffectivelyLocked } from './layer-lock'
+import { DraftSlider } from './NumericDraftControl'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   clearSelectionRgba,
   closeBitmapEdit,
@@ -27,21 +33,38 @@ import { useBodyOverlayPresence } from './workspace-body-state'
 
 export type BitmapEditTool = 'marquee' | 'magic-wand'
 
-export function BitmapEditOverlay({
-  editor,
-  node,
-  paintId,
-  imageUri,
-  initialBuffer,
-  onClose,
-}: {
+type BitmapProps = {
   editor: Editor
   node: DesignNode
   paintId: string
   imageUri: string
   initialBuffer?: PixelBuffer
   onClose?: () => void
-}) {
+}
+
+function blockedTarget(editor: Editor, nodeId: string) {
+  const {doc, page} = editor.state
+  if (editor.readOnly || !doc.nodes[nodeId] || isProtectedPage(doc, page)) return true
+  const parents = editor.parentMap(doc)
+  return isEffectivelyLocked(doc, nodeId, parents) || isNodeOnProtectedPage(doc, nodeId, parents)
+}
+
+export function BitmapEditOverlay(props: BitmapProps) {
+  const {editor, node} = props
+  useEditorReadOnly(editor)
+  const blocked = useSyncExternalStore(editor.subscribe, () => blockedTarget(editor, node.id))
+  return blocked ? null : <BitmapEditor key={JSON.stringify([editor.sessionGeneration,editor.state.page,node.id,props.paintId])} {...props} />
+}
+
+type BitmapStep = {
+  buffer: PixelBuffer
+  crop: PixelRect | null
+  mask: Uint8Array | null
+  dirty: boolean
+  bytes: number
+}
+
+function BitmapEditor({ editor, node, paintId, imageUri, initialBuffer, onClose }: BitmapProps) {
   const { locale } = useInterfacePreferences()
   useBodyOverlayPresence('bitmapEditOpen')
   const tx = (zh: string, en: string) => (locale === 'en' ? en : zh)
@@ -66,7 +89,12 @@ export function BitmapEditOverlay({
   const dragStart = useRef<{ x: number; y: number } | null>(null)
   const dragMode = useRef<SelectionCombineMode>('replace')
   const dragBaseMask = useRef<Uint8Array | null>(null)
-  const confirmRef = useRef<() => void>(() => {})
+  const [discardPrompt, setDiscardPrompt] = useState(false)
+  const [saveFailed, setSaveFailed] = useState(false)
+  const undo = useRef<BitmapStep[]>([])
+  const [canUndo, setCanUndo] = useState(false)
+  const pointer = useRef<{id:number; tolerance:number} | null>(null)
+  const escapeRef = useRef<() => void>(() => {})
   const stageCanvas = useRef<HTMLCanvasElement>(null)
   const overlayCanvas = useRef<HTMLCanvasElement>(null)
   const overlayRef = useRef<HTMLDivElement>(null)
@@ -83,6 +111,10 @@ export function BitmapEditOverlay({
   }
 
   useEffect(() => {
+    undo.current = []
+    setCanUndo(false)
+    setSaveFailed(false)
+    setDiscardPrompt(false)
     if (initialBuffer) {
       setBuffer({ width: initialBuffer.width, height: initialBuffer.height, data: new Uint8ClampedArray(initialBuffer.data) })
       setOriginalSize({ width: initialBuffer.width, height: initialBuffer.height })
@@ -158,28 +190,77 @@ export function BitmapEditOverlay({
     }
   }, [buffer, mask, dragRect])
 
+  const releaseDrag = (cancel: boolean, id?: number) => {
+    const owner = pointer.current
+    if (!owner || (id !== undefined && owner.id !== id)) return
+    pointer.current = null
+    dragStart.current = null
+    if (cancel) {
+      setSelectionMask(dragBaseMask.current)
+      setTolerance(owner.tolerance)
+    }
+    dragBaseMask.current = null
+    dragRectRef.current = null
+    setDragRect(null)
+    const canvas = overlayCanvas.current
+    if (canvas?.hasPointerCapture?.(owner.id)) canvas.releasePointerCapture(owner.id)
+  }
+  const cancelEdit = () => {
+    if (pointer.current) { releaseDrag(true); return }
+    if (dirty) setDiscardPrompt(true)
+    else dismiss()
+  }
+  escapeRef.current = () => {
+    if (fillPickerOpenRef.current || document.querySelector('.property-color-popover')) {
+      fillPickerOpenRef.current = false
+      setFillPickerCloseSignal(value => value + 1)
+    } else if (discardPrompt) setDiscardPrompt(false)
+    else cancelEdit()
+  }
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.repeat) return
-      const target = event.target as Element | null
-      const colorPopoverOpen = fillPickerOpenRef.current || !!document.querySelector('.property-color-popover')
-      if (colorPopoverOpen) {
-        if (target?.closest?.('.property-color-popover')) return
-        event.preventDefault()
-        event.stopPropagation()
-        fillPickerOpenRef.current = false
-        setFillPickerCloseSignal(value => value + 1)
-        return
-      }
-      const field = target?.closest?.('input,select,textarea')
-      if (field) return
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing ||
+          event.keyCode === 229 || event.repeat || overlayRef.current?.closest('[inert]')) return
+      if ((event.target as Element | null)?.closest?.('.property-color-popover,input,select,textarea')) return
       event.preventDefault()
       event.stopPropagation()
-      confirmRef.current()
+      escapeRef.current()
     }
+    const blur = () => releaseDrag(true)
     window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
+    window.addEventListener('blur', blur)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('blur', blur)
+    }
   }, [])
+
+  // Pixel operations return fresh arrays. Retain only references to earlier
+  // immutable buffers and bound total retained pixel and mask storage.
+  const remember = (pixels: PixelBuffer) => {
+    const bytes = pixels.data.byteLength + (mask?.byteLength ?? 0)
+    const steps = undo.current
+    const limit = 32 * 1024 * 1024
+    let held = steps.reduce((sum, item) => sum + item.bytes, 0)
+    while (steps.length && (steps.length >= 12 || held + bytes > limit)) {
+      held -= steps[0].bytes
+      steps.shift()
+    }
+    if (bytes <= limit) steps.push({buffer:pixels, mask, crop:cropAccum, dirty, bytes})
+    setCanUndo(steps.length > 0)
+    setSaveFailed(false)
+  }
+  const undoStep = () => {
+    if (pointer.current) { releaseDrag(true); return }
+    const previous = undo.current.pop()
+    if (!previous) return
+    setBuffer(previous.buffer)
+    setSelectionMask(previous.mask)
+    setCropAccum(previous.crop)
+    setDirty(previous.dirty)
+    setCanUndo(undo.current.length > 0)
+    setSaveFailed(false)
+  }
 
   const canvasPixelPoint = (event: React.PointerEvent<HTMLCanvasElement>): { x: number; y: number } | null => {
     if (!buffer) return null
@@ -194,12 +275,13 @@ export function BitmapEditOverlay({
     event.altKey ? 'subtract' : event.shiftKey ? 'add' : 'replace'
 
   const handlePointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    if (event.button !== 0 || !buffer) return
+    if (pointer.current || event.button !== 0 || !buffer || blockedTarget(editor,node.id)) return
     event.preventDefault()
     event.stopPropagation()
     const pt = canvasPixelPoint(event)
     if (!pt) return
     event.currentTarget.setPointerCapture?.(event.pointerId)
+    pointer.current = {id:event.pointerId, tolerance}
     dragStart.current = pt
     const mode = selectionModeFor(event)
     dragMode.current = mode
@@ -217,7 +299,7 @@ export function BitmapEditOverlay({
   }
 
   const handlePointerMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!dragStart.current || !buffer) return
+    if (!dragStart.current || !buffer || pointer.current?.id !== event.pointerId) return
     event.stopPropagation()
     const pt = canvasPixelPoint(event)
     if (!pt) return
@@ -247,7 +329,7 @@ export function BitmapEditOverlay({
   }
 
   const handlePointerUp = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!dragStart.current || !buffer) return
+    if (!dragStart.current || !buffer || pointer.current?.id !== event.pointerId) return
     event.stopPropagation()
     if (tool === 'marquee') {
       const pt = canvasPixelPoint(event)
@@ -266,8 +348,7 @@ export function BitmapEditOverlay({
       dragRectRef.current = null
       setDragRect(null)
     }
-    dragStart.current = null
-    dragBaseMask.current = null
+    releaseDrag(false,event.pointerId)
   }
 
   const handleInvert = () => {
@@ -279,6 +360,7 @@ export function BitmapEditOverlay({
   const handleFill = () => {
     if (!buffer || !mask || !selectionBox) return
     const nextData = fillSelectionRgba(buffer.data, mask, parseHexRgba(fillColor))
+    remember(buffer)
     setBuffer({ ...buffer, data: nextData })
     setDirty(true)
   }
@@ -286,6 +368,7 @@ export function BitmapEditOverlay({
   const handleClear = () => {
     if (!buffer || !mask || !selectionBox) return
     const nextData = clearSelectionRgba(buffer.data, mask)
+    remember(buffer)
     setBuffer({ ...buffer, data: nextData })
     setDirty(true)
   }
@@ -294,6 +377,7 @@ export function BitmapEditOverlay({
     if (!buffer || !mask) return
     const cropped = cropRgbaToSelection(buffer.data, buffer.width, buffer.height, mask)
     if (!cropped) return
+    remember(buffer)
     const prevOffsetX = cropAccum?.x ?? 0
     const prevOffsetY = cropAccum?.y ?? 0
     setCropAccum({
@@ -308,6 +392,7 @@ export function BitmapEditOverlay({
   }
 
   const handleDone = () => {
+    if (blockedTarget(editor,node.id) || pointer.current) return
     if (buffer && dirty) {
       let finalBuffer: PixelBuffer = buffer
       let cropPayload =
@@ -331,14 +416,21 @@ export function BitmapEditOverlay({
           },
         }
       }
-      const pngUrl = encodeRgbaToPngDataUrl(finalBuffer.data, finalBuffer.width, finalBuffer.height)
-      commitEditedBitmapToLayer(editor, { nodeId: node.id, paintId }, pngUrl, cropPayload)
+      try {
+        const pngUrl = encodeRgbaToPngDataUrl(finalBuffer.data, finalBuffer.width, finalBuffer.height)
+        if (!commitEditedBitmapToLayer(editor, { nodeId: node.id, paintId }, pngUrl, cropPayload)) {
+          setSaveFailed(true)
+          return
+        }
+      } catch {
+        setSaveFailed(true)
+        return
+      }
     }
     dismiss()
   }
-  confirmRef.current = handleDone
 
-  return (
+  return createPortal(
     <div
       ref={overlayRef}
       className="bitmap-edit-overlay"
@@ -349,25 +441,21 @@ export function BitmapEditOverlay({
       tabIndex={-1}
       onKeyDown={event => {
         const target = event.target as Element | null
-        const field = target?.closest?.('input,select,textarea')
-        if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
-          if (!target?.closest?.('button,input,select,textarea,a,[role="button"]')) {
-            event.preventDefault()
-            event.stopPropagation()
-            confirmRef.current()
-            return
-          }
+        if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+        if (target?.closest?.('.property-color-popover,input,select,textarea')) return
+        if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {
+          event.preventDefault()
+          event.stopPropagation()
+          if (!event.shiftKey && !discardPrompt) undoStep()
+          return
         }
-        modalKeyDown(event, () => {
-          if (fillPickerOpenRef.current || document.querySelector('.property-color-popover')) {
-            if (!target?.closest?.('.property-color-popover')) {
-              fillPickerOpenRef.current = false
-              setFillPickerCloseSignal(value => value + 1)
-            }
-            return
-          }
-          if (!field) confirmRef.current()
-        })
+        if (event.key === 'Enter' && !target?.closest?.('button,a,[role="button"],[role="slider"]')) {
+          event.preventDefault()
+          event.stopPropagation()
+          if (!event.repeat && !discardPrompt) handleDone()
+          return
+        }
+        if (event.key !== 'Escape') modalKeyDown(event, cancelEdit)
       }}
       onPointerDown={e => e.stopPropagation()}
       onDoubleClick={e => e.stopPropagation()}
@@ -395,13 +483,13 @@ export function BitmapEditOverlay({
           <div className="bitmap-edit-group">
             <label className="bitmap-edit-tolerance">
               <span>{tx('容差', 'Tolerance')}: {tolerance}</span>
-              <input
-                aria-label={tx('魔棒容差', 'Magic wand tolerance')}
-                type="range"
+              <DraftSlider
+                label={tx('魔棒容差', 'Magic wand tolerance')}
+                step={1}
                 min={0}
                 max={255}
                 value={tolerance}
-                onChange={e => setTolerance(Number(e.target.value))}
+                onValue={value => setTolerance(Number(value))}
               />
             </label>
             <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11 }}>
@@ -438,7 +526,8 @@ export function BitmapEditOverlay({
         </div>
 
         <div className="bitmap-edit-group bitmap-edit-actions">
-          <button type="button" onClick={dismiss}>
+          <button type="button" disabled={!canUndo} onClick={undoStep}>{tx('撤销一步','Undo edit')}</button>
+          <button type="button" onClick={cancelEdit}>
             {tx('取消', 'Cancel')}
           </button>
           <button ref={doneRef} type="button" className="primary" onClick={handleDone}>
@@ -447,6 +536,9 @@ export function BitmapEditOverlay({
         </div>
       </div>
 
+      {saveFailed && <p role="alert">{tx('无法保存位图，已保留编辑。','Could not save the bitmap. Your edits are still open.')}</p>}
+      {discardPrompt && <DiscardPixels tx={tx} onKeep={()=>setDiscardPrompt(false)}
+        onDiscard={dismiss} onSave={()=>{setDiscardPrompt(false);handleDone()}} />}
       <div className="bitmap-edit-stage">
         {error ? (
           <p role="alert" className="bitmap-edit-error">{error}</p>
@@ -462,6 +554,8 @@ export function BitmapEditOverlay({
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
+              onPointerCancel={event=>releaseDrag(true,event.pointerId)}
+              onLostPointerCapture={event=>releaseDrag(true,event.pointerId)}
             />
           </div>
         )}
@@ -489,6 +583,24 @@ export function BitmapEditOverlay({
               )}
         </span>
       </div>
-    </div>
+    </div>, document.body,
   )
+}
+
+function DiscardPixels({tx,onKeep,onDiscard,onSave}: {
+  tx:(zh:string,en:string)=>string; onKeep:()=>void; onDiscard:()=>void; onSave:()=>void
+}) {
+  const root=useRef<HTMLDivElement>(null)
+  const keep=useRef<HTMLButtonElement>(null)
+  useModalOwnership(root,keep)
+  const label=tx('保存位图修改？','Save bitmap edits?')
+  return <div ref={root} className="bitmap-confirm-backdrop" role="alertdialog" aria-modal="true"
+    aria-label={label} onKeyDown={event=>modalKeyDown(event,onKeep)}>
+    <div className="bitmap-edit-toolbar">
+      <strong>{label}</strong>
+      <button ref={keep} type="button" onClick={onKeep}>{tx('继续编辑','Keep editing')}</button>
+      <button type="button" data-testid="bitmap-discard" onClick={onDiscard}>{tx('放弃修改','Discard edits')}</button>
+      <button type="button" data-testid="bitmap-save" onClick={onSave}>{tx('保存修改','Save edits')}</button>
+    </div>
+  </div>
 }

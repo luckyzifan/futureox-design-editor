@@ -257,6 +257,16 @@ test('Offset vector uses AppSelect with miter/bevel joins and WASM produces dist
   await render(<FigmaVectorOperationToolbar editor={editor} view={{ x: 0, y: 0, zoom: 1 } as never}
     locale="zh-CN" focusCanvas={() => {}} />)
   expect(host.querySelector('select')).toBeNull()
+  expect(host.querySelector('input[type=number],input[type=range]')).toBeNull()
+  const slider = host.querySelector<HTMLElement>('[role=slider]')!
+  const amount = host.querySelector<HTMLInputElement>('[role=spinbutton]')!
+  const old = Number(amount.value)
+  await act(async () => {
+    slider.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}))
+    amount.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,isComposing:true}))
+  })
+  expect(amount.isConnected).toBe(true)
+  expect(Number(amount.value)).toBe(old + 0.5)
   const trigger = host.querySelector<HTMLButtonElement>('[data-testid="figma-vector-operation-join"]')!
   expect(trigger).toBeTruthy()
   await act(async () => click(trigger))
