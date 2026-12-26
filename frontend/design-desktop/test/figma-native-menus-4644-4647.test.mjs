@@ -117,7 +117,7 @@ test('#4644/#4647: macOS Figma native menu exposes File version history, Edit, O
     ['Object > Rotate 90° Right', 'rotate-90-right'],
     ['Object > Flatten', 'flatten'],
     ['Object > Create Component Set', 'combine-variants'],
-    ['Object > Go to Main Component', 'go-to-main-component'],
+    ['Object > Main Component > Go to Main Component', 'go-to-main-component'],
     ['Object > Reset All Changes', 'reset-instance'],
     ['Object > Rasterize Selection', 'flatten-to-bitmap'],
     ['Object > Remove Fill', 'remove-fill'],

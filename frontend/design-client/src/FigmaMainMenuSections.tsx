@@ -18,6 +18,20 @@ import { FIGMA_PREFERENCE_ITEMS, figmaPreferenceMeta } from './figma-preferences
 import { FIGMA_MAIN_MENU_SECTIONS, type FigmaMainMenuCommand } from './figma-main-menu-catalog'
 import { guidesLockedPreference } from './guides-preferences'
 import { realPages } from './fig-document'
+import { componentSourceId } from './component-navigation'
+import {
+  canConvertSlotToFrame,
+  canConvertToSlot,
+  canResetSlot,
+  canWrapInNewSlot,
+} from './component-slot-commands'
+import {
+  canDeleteContents,
+  canPushChangesToMainComponent,
+  canRemoveAllAutoLayout,
+  canRestoreMainComponent,
+  canSuggestAutoLayout,
+} from './figma-object-commands'
 
 const PREFS_COPY = {
   en: { file: 'File', preferences: 'Preferences', openSettings: 'Preferences…', help: 'Help & shortcuts', keyboardShortcuts: 'Keyboard shortcuts…' },
@@ -147,6 +161,16 @@ export function FigmaMainMenuSections({
       const item = menu.get('auto-layout')
       return item ? !!item.disabled : (autoLayoutActive ? true : !mutable)
     }
+    if (command === 'convert-to-slot') return blocked || readOnly || !canConvertToSlot(doc, editor.topSelection(), editor.parentMap()).ok
+    if (command === 'convert-slot-to-frame') return blocked || readOnly || !canConvertSlotToFrame(doc, editor.topSelection(), editor.parentMap()).ok
+    if (command === 'wrap-in-new-slot') return blocked || readOnly || !canWrapInNewSlot(doc, editor.topSelection(), editor.parentMap()).ok
+    if (command === 'reset-slot') return blocked || readOnly || !canResetSlot(doc, selection, editor.parentMap()).ok
+    if (command === 'go-to-main-component') return blocked || selection.length !== 1 || !componentSourceId(doc, selection[0], editor.parentMap())
+    if (command === 'push-instance-changes') return blocked || readOnly || !canPushChangesToMainComponent(doc, selection, editor.parentMap()).ok
+    if (command === 'restore-main-component') return blocked || readOnly || !canRestoreMainComponent(doc, selection, editor.parentMap()).ok
+    if (command === 'suggest-auto-layout') return blocked || readOnly || !canSuggestAutoLayout(doc, editor.topSelection(), editor.parentMap()).ok
+    if (command === 'remove-all-auto-layout') return blocked || readOnly || !canRemoveAllAutoLayout(doc, editor.topSelection(), editor.parentMap()).ok
+    if (command === 'delete-contents') return blocked || readOnly || !canDeleteContents(doc, editor.topSelection(), editor.parentMap()).ok
     if (command === 'remove-auto-layout' || command === 'group' || command === 'frame-selection') {
       const item = menu.get(command)
       return item ? !!item.disabled : !mutable

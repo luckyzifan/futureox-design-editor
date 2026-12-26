@@ -30,6 +30,7 @@ import { cancelToolActivation } from './tool-activation'
 import { selectionHasOpenVectorPath } from './vector-multi-edit'
 import { cancelComponentPlacement } from './component-placement'
 import { unbindNodeBindings } from './node-binding-unbind'
+import { canConvertSelectionToSlot } from './component-slot-commands'
 export function resolveEditorShortcut(editor: Editor, event: ShortcutKey, context: ShortcutContext): ShortcutBinding | null {
   const state = editor.state
   const contextual: ShortcutContext = {
@@ -50,6 +51,7 @@ export function resolveEditorShortcut(editor: Editor, event: ShortcutKey, contex
     // is selected it outlines that selection like the menu command (#4802).
     if (primary) return { command: 'outline-stroke', combo: 'Mod+Shift+O', physicalCode: 'KeyO' }
   }
+  if (binding?.command === 'convert-to-slot' && !canConvertSelectionToSlot(editor)) return null
   if (binding?.command === 'join-paths' && editor.state.tool !== 'vector') return null
   if (binding?.command === 'set-tool-marquee' && editor.state.tool === 'vector') {
     if (context.uiMode === 'sketch' && selectionHasOpenVectorPath(editor.state.doc, editor.state.selection, true)) return null

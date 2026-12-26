@@ -730,6 +730,8 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
       bindings.push(
         { command: 'toggle-dev-mode', combo: 'Shift+D', physicalCode: 'KeyD' },
         { command: 'toggle-figma-draw', combo: 'Alt+Shift+D', physicalCode: 'KeyD' },
+        { command: 'convert-to-slot', combo: 'Mod+Shift+S', physicalCode: 'KeyS' },
+        { command: 'suggest-auto-layout', combo: platform === 'mac' ? 'Ctrl+Shift+A' : 'Mod+Alt+Shift+A', physicalCode: 'KeyA' },
       )
     }
     bindings.push(
