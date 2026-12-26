@@ -1,7 +1,7 @@
-import type { DesignDocument, DesignNode } from './model'
+import type { DesignDocument, DesignNode, Matrix, Paint } from './model'
 import { cloneValue } from './draft'
 import { parseColorInput, parseHex, parsePickerColor } from './color-field'
-import { effectiveVariableModesForNode, variableValue } from './design-system'
+import { effectiveVariableModesForNode, variableValue, type DesignSystem } from './design-system'
 import { detachSharedStyleFieldInDraft, type SharedStyleField } from './shared-style-apply'
 
 const DETACHABLE_STYLE_FIELDS: ReadonlySet<string> = new Set(['fills', 'strokes', 'effects', 'textStyle'])
@@ -17,6 +17,7 @@ function resolvedSelectionStyleRef(
   node: DesignNode,
   field: string,
   path?: string,
+  options: { includeOverriddenTextStyle?: boolean } = {},
 ): { styleField: SharedStyleField; styleId: string } | undefined {
   const styleField = selectionColorStyleField(field)
   if (!styleField) return undefined
@@ -25,14 +26,20 @@ function resolvedSelectionStyleRef(
   // Sketch shared text styles may supply a base solid fill, never authored
   // local rich-text run colors. A variable or explicit style override remains local.
   if (styleField === 'fills' && node.kind === 'text' && path === 'fills.0.color' &&
-      !node.sketchTextStyleOverridden && !node.bindings?.[path] &&
-      node.fills.length === 1 && node.fills[0].kind === 'solid') {
+      !node.bindings?.[path] &&
+      node.fills[0]?.kind === 'solid' &&
+      (options.includeOverriddenTextStyle || node.fills.length === 1)) {
     const textStyleId = node.styleRefs?.textStyle
     const textStyle = textStyleId ? document?.designSystem?.styles[textStyleId] : undefined
     const value = textStyle?.kind === 'text' ? (textStyle.value as { color?: string; includeColor?: boolean } | undefined) : undefined
-    if (textStyleId && value?.includeColor !== false && typeof value?.color === 'string' &&
-        canonicalSelectionColor(value.color) === canonicalSelectionColor(node.fills[0].color)) {
-      return { styleField: 'textStyle', styleId: textStyleId }
+    if (textStyleId && value?.includeColor !== false && typeof value?.color === 'string') {
+      if (options.includeOverriddenTextStyle && node.sketchTextStyleOverridden) {
+        return { styleField: 'textStyle', styleId: textStyleId }
+      }
+      if (!node.sketchTextStyleOverridden &&
+          canonicalSelectionColor(value.color) === canonicalSelectionColor(node.fills[0].color)) {
+        return { styleField: 'textStyle', styleId: textStyleId }
+      }
     }
   }
   if (styleField === 'strokes' || styleField === 'effects') {
@@ -112,6 +119,8 @@ export type SelectionColorsOptions = {
   splitVariableOpacity?: boolean
   /** Exclude hidden layers and their descendants (Figma Selection Colors only counts visible layers). */
   visibleOnly?: boolean
+  /** Exclude gradient stop colors (owned by `selectionGradients` rows instead of solid swatches). */
+  excludeGradientStops?: boolean
 }
 
 /** Layers that contribute to one existing color entry, first reference first.
@@ -155,6 +164,7 @@ export function selectionColors(
   const splitOpacity = !!opts.splitOpacity
   const splitVariableOpacity = !!opts.splitVariableOpacity
   const visibleOnly = !!opts.visibleOnly
+  const excludeGradientStops = !!opts.excludeGradientStops
   const seen = new Set<string>(), colors = new Map<string, SelectionColor>()
   // Parsing authored colors is the dominant cost when a selection repeats a
   // palette across many layers; cache the canonical form once per call.
@@ -210,7 +220,7 @@ export function selectionColors(
     const paint = (p: DesignNode['fills'][number], path: string, field: string) => {
       if (p.visible === false) return
       if (p.kind === 'solid') add(p.color, `${path}.color`, field, p.opacity)
-      if (['linear', 'radial', 'angular', 'diamond'].includes(p.kind)) p.stops.forEach((stop, i) => add(stop.color, `${path}.stops.${i}.color`, field, p.opacity))
+      if (!excludeGradientStops && ['linear', 'radial', 'angular', 'diamond'].includes(p.kind)) p.stops.forEach((stop, i) => add(stop.color, `${path}.stops.${i}.color`, field, p.opacity))
       if (p.kind === 'mesh' && p.mesh) p.mesh.points.forEach((pt, i) => add(pt.color, `${path}.mesh.points.${i}.color`, field, pt.opacity))
     }
     // A text layer's fill is only the fallback paint for characters without an
@@ -268,9 +278,10 @@ export function replaceSelectionColor(node: DesignNode, uses: ColorUse[], color:
         detachedFields.add(use.field)
       }
       const styleField = selectionColorStyleField(use.field)
-      const resolvedStyle = resolvedSelectionStyleRef(doc, node, use.field, use.path) ??
+      const resolvedStyle =
+        resolvedSelectionStyleRef(doc, node, use.field, use.path, { includeOverriddenTextStyle: true }) ??
         (!doc && use.textColorStyleId && use.path === 'fills.0.color' &&
-          node.styleRefs?.textStyle === use.textColorStyleId && !node.sketchTextStyleOverridden && !node.bindings?.[use.path]
+          node.styleRefs?.textStyle === use.textColorStyleId && !node.bindings?.[use.path]
           ? { styleField: 'textStyle' as const, styleId: use.textColorStyleId } : undefined) ??
         (!doc && (styleField === 'strokes' || styleField === 'effects') && node.styleRefs?.fills
           ? { styleField: 'fills' as const, styleId: node.styleRefs.fills }
@@ -337,6 +348,10 @@ export function replaceSelectionColor(node: DesignNode, uses: ColorUse[], color:
         else if (field === 'strokes') nextFields.strokes = cloneValue(node.strokes)
         else if (field === 'effects') nextFields.effects = cloneValue(node.effects)
         else if (field === 'textRuns' && node.textRuns) nextFields.textRuns = cloneValue(node.textRuns)
+        else if (field === 'textStyle') {
+          if (node.textStyle) nextFields.textStyle = cloneValue(node.textStyle)
+          if (typeof node.fontSize === 'number') nextFields.fontSize = node.fontSize
+        }
       }
       if (detachedStyleRefs) {
         nextFields.styleRefs = node.styleRefs && Object.keys(node.styleRefs).length ? { ...node.styleRefs } : {}
@@ -471,14 +486,18 @@ export function shiftSelectionColorOpacity(
 }
 
 
-/** Gradient paint rows for Selection Colors: Sketch shows one row with the
- * gradient kind and a stop preview instead of splitting each stop into a solid
- * color swatch. */
+/** Gradient paint rows for Selection Colors: Sketch and Figma show one row
+ * with the gradient kind and a stop preview instead of splitting each stop
+ * into a solid color swatch. */
 export type SelectionGradient = {
   key: string
   kind: 'linear' | 'radial' | 'angular' | 'diamond'
   angle: number
   stops: { offset: number; color: string }[]
+  opacity?: number
+  transform?: Matrix
+  colorInterpolation?: Paint['colorInterpolation']
+  spreadMethod?: Paint['spreadMethod']
   uses: ColorUse[]
   color: string
 }
@@ -501,19 +520,51 @@ export function selectionGradients(
       const kind = paint.kind as SelectionGradient['kind']
       const angle = Number.isFinite(paint.angle) ? paint.angle : 0
       const stops = paint.stops.map(stop => ({ offset: stop.offset, color: stop.color }))
-      const signature = `${kind}|${angle}|${stops.map(stop => `${stop.offset}:${canonicalSelectionColor(stop.color)}`).join(',')}|${paint.opacity ?? 1}`
+      const transformKey = paint.transform ? paint.transform.map(canonicalChannel).join(',') : ''
+      const interpKey = paint.colorInterpolation ?? ''
+      const spreadKey = paint.spreadMethod ?? ''
+      const paintBinding = n.bindings?.[`${path}.color`] ?? n.bindings?.[path] ?? ''
+      const opacityBinding = n.bindings?.[`${path}.opacity`] ?? ''
+      const stopBindings = paint.stops
+        .map((_, stopIndex) => {
+          const bound = n.bindings?.[`${path}.stops.${stopIndex}.color`]
+          return bound ? `${stopIndex}=${bound}` : ''
+        })
+        .filter(Boolean)
+        .join(',')
+      const resolvedStyle = resolvedSelectionStyleRef(document, n, field, path)
+      const styleKey = resolvedStyle ? `${resolvedStyle.styleField}:${resolvedStyle.styleId}` : ''
+      const signature = [
+        kind,
+        angle,
+        stops.map(stop => `${stop.offset}:${canonicalSelectionColor(stop.color)}`).join(','),
+        paint.opacity ?? 1,
+        transformKey,
+        interpKey,
+        spreadKey,
+        paintBinding,
+        opacityBinding,
+        stopBindings,
+        styleKey,
+      ].join('|')
       let row = rows.get(signature)
       if (!row) {
         row = {
           key: `gradient:${kind}:${rows.size}:${signature.slice(0, 64)}`,
-          kind, angle, stops, color: stops[0]?.color ?? paint.color,
+          kind,
+          angle,
+          stops,
+          opacity: paint.opacity,
+          ...(paint.transform ? { transform: [...paint.transform] as Matrix } : {}),
+          ...(paint.colorInterpolation ? { colorInterpolation: paint.colorInterpolation } : {}),
+          ...(paint.spreadMethod ? { spreadMethod: paint.spreadMethod } : {}),
+          color: stops[0]?.color ?? paint.color,
           uses: [],
         }
         rows.set(signature, row)
       }
-      const stopBound = paint.stops.some((_, stopIndex) => !!n.bindings?.[`${path}.stops.${stopIndex}.color`])
-      const resolvedStyle = resolvedSelectionStyleRef(document, n, field, path)
-      row.uses.push({ id, path, field, linked: !!n.bindings?.[`${path}.color`] || stopBound || !!resolvedStyle })
+      const linked = Boolean(paintBinding || stopBindings || resolvedStyle)
+      row.uses.push({ id, path, field, linked })
     }
     let runsCoverTextWithColors = false
     if (n.kind === 'text' && n.text.length > 0 && n.textRuns?.length) {
@@ -535,6 +586,220 @@ export function selectionGradients(
   return [...rows.values()]
 }
 
+export function replaceSelectionGradient(
+  node: DesignNode,
+  uses: ColorUse[],
+  nextPaint: Pick<Paint, 'kind' | 'color' | 'angle' | 'stops' | 'opacity' | 'transform' | 'colorInterpolation' | 'spreadMethod'>,
+  detach = false,
+  doc?: DesignDocument,
+) {
+  const detachedFields = new Set<string>()
+  let detachedBinding = false
+  let detachedStyleRefs = false
+  for (const use of uses.filter(entry => entry.id === node.id)) {
+    if (use.linked && !detach) throw new Error('请先将引用颜色转为本地颜色')
+    if (detach) {
+      const bindings = node.bindings
+      if (bindings) {
+        const prefix = `${use.path}.`
+        for (const key of Object.keys(bindings)) {
+          if (key === use.path || key.startsWith(prefix)) {
+            delete bindings[key]
+            detachedBinding = true
+            detachedFields.add(use.field)
+          }
+        }
+        if (!Object.keys(bindings).length) delete node.bindings
+      }
+      const styleField = selectionColorStyleField(use.field)
+      const resolvedStyle = resolvedSelectionStyleRef(doc, node, use.field, use.path) ??
+        (!doc && (styleField === 'strokes' || styleField === 'effects') && node.styleRefs?.fills
+          ? { styleField: 'fills' as const, styleId: node.styleRefs.fills }
+          : undefined)
+      if (resolvedStyle && node.styleRefs?.[resolvedStyle.styleField]) {
+        const layerStyle = doc?.designSystem?.styles[resolvedStyle.styleId]
+        if (resolvedStyle.styleField === 'fills' && node.sketchLayerStyleOverridden) {
+          delete node.styleRefs.fills
+          delete node.sketchLayerStyleOverridden
+          if (!Object.keys(node.styleRefs).length) delete node.styleRefs
+          detachedStyleRefs = true
+          detachedFields.add('fills')
+          if (styleField) detachedFields.add(styleField)
+          if (layerStyle?.strokes?.length) detachedFields.add('strokes')
+          if (layerStyle?.effects?.length) detachedFields.add('effects')
+        } else {
+          if (detachSharedStyleFieldInDraft(node, resolvedStyle.styleField, doc)) {
+            detachedStyleRefs = true
+          }
+          detachedFields.add(resolvedStyle.styleField)
+          detachedFields.add(use.field)
+          if (styleField) detachedFields.add(styleField)
+          if (resolvedStyle.styleField === 'fills') {
+            if (layerStyle?.strokes?.length) detachedFields.add('strokes')
+            if (layerStyle?.effects?.length) detachedFields.add('effects')
+          }
+        }
+      }
+      if (use.field === 'fills') delete node.sketchLayerStyleOverridden
+    }
+    const parts = use.path.split('.')
+    let target: Paint | undefined
+    if (parts[0] === 'fills') target = node.fills[Number(parts[1])]
+    else if (parts[0] === 'strokes' && parts[2] === 'paint') target = node.strokes[Number(parts[1])]?.paint
+    if (!target) throw new Error('选区颜色位置已变化')
+    target.kind = nextPaint.kind
+    target.stops = cloneValue(nextPaint.stops)
+    target.color = nextPaint.kind === 'solid'
+      ? nextPaint.color
+      : (nextPaint.stops[0]?.color ?? nextPaint.color ?? target.color)
+    if (Number.isFinite(nextPaint.angle)) target.angle = nextPaint.angle
+    if (Number.isFinite(nextPaint.opacity)) target.opacity = nextPaint.opacity
+    if (nextPaint.transform) {
+      target.transform = [...nextPaint.transform] as Matrix
+      if (doc && doc.schemaVersion < 4) doc.schemaVersion = 4
+    } else {
+      delete target.transform
+    }
+    if (nextPaint.colorInterpolation) {
+      target.colorInterpolation = nextPaint.colorInterpolation
+      if (doc && doc.schemaVersion < 38) doc.schemaVersion = 38 as typeof doc.schemaVersion
+    } else {
+      delete target.colorInterpolation
+    }
+    if (nextPaint.spreadMethod) {
+      target.spreadMethod = nextPaint.spreadMethod
+      if (doc && doc.schemaVersion < 38) doc.schemaVersion = 38 as typeof doc.schemaVersion
+    } else {
+      delete target.spreadMethod
+    }
+    detachedFields.add(use.field)
+  }
+  if (detach && doc && detachedFields.size) {
+    const ownerId = node.instanceOrigin?.owner ?? (node.instance && !node.instanceOrigin ? node.id : undefined)
+    const key = node.instanceOrigin?.key ?? '$root'
+    const owner = ownerId ? doc.nodes[ownerId] : undefined
+    if (ownerId && owner?.instance) {
+      const overrides = { ...owner.instance.overrides }
+      const nextFields: Record<string, unknown> = overrides[key] ? { ...overrides[key] } : {}
+      for (const field of detachedFields) {
+        if (field === 'fills') nextFields.fills = cloneValue(node.fills)
+        else if (field === 'strokes') nextFields.strokes = cloneValue(node.strokes)
+      }
+      if (detachedStyleRefs) {
+        nextFields.styleRefs = node.styleRefs && Object.keys(node.styleRefs).length ? { ...node.styleRefs } : {}
+        if (detachedFields.has('fills')) delete nextFields.sketchLayerStyleOverridden
+      }
+      if (detachedBinding) {
+        nextFields.bindings = node.bindings && Object.keys(node.bindings).length ? { ...node.bindings } : {}
+      }
+      overrides[key] = nextFields as (typeof overrides)[string]
+      owner.instance = { ...owner.instance, overrides }
+    }
+  }
+}
+
+function collectionChain(system: DesignSystem, startId: string): string[] | undefined {
+  const chain: string[] = []
+  const seen = new Set<string>()
+  let cur: string | undefined = startId
+  while (cur) {
+    if (seen.has(cur) || seen.size >= 32) return undefined
+    const col: DesignSystem['collections'][string] | undefined = system.collections[cur]
+    if (!col) return undefined
+    seen.add(cur)
+    chain.push(cur)
+    cur = col.extendsCollectionId
+  }
+  return chain
+}
+
+function uniqueExtendingInScope(
+  system: DesignSystem,
+  baseCollectionId: string,
+  selections: Record<string, string>,
+): string | undefined {
+  const baseSelected = Object.hasOwn(selections, baseCollectionId)
+  const candidates: Array<{ id: string; chain: string[] }> = []
+  for (const cid of Object.keys(selections)) {
+    if (cid === baseCollectionId || !Object.hasOwn(system.collections, cid)) continue
+    const col = system.collections[cid]
+    if (!col.extendsCollectionId) continue
+    if (baseSelected && selections[cid] === col.defaultMode) continue
+    const chain = collectionChain(system, cid)
+    if (chain?.includes(baseCollectionId)) candidates.push({ id: cid, chain })
+  }
+  if (!candidates.length) return undefined
+  if (candidates.length === 1) return candidates[0].id
+  candidates.sort((a, b) => b.chain.length - a.chain.length)
+  const deepest = candidates[0]
+  const deepestSet = new Set(deepest.chain)
+  return candidates.slice(1).every(other => deepestSet.has(other.id)) ? deepest.id : undefined
+}
+
+/** Mirror Rust `Modes::extending_collection_for`: walk mode scopes from
+ * innermost node outward to page and document `activeModes`, returning the
+ * active extending collection (or `undefined` when a closer scope explicitly
+ * selects the base collection). */
+function activeExtendingCollectionForNode(
+  document: DesignDocument,
+  nodeId: string,
+  baseCollectionId: string,
+): string | undefined {
+  const system = document.designSystem
+  if (!system) return undefined
+  const parents = new Map<string, string>()
+  for (const item of Object.values(document.nodes)) {
+    for (const childId of item.children) parents.set(childId, item.id)
+  }
+  const scopes: Record<string, string>[] = []
+  const seen = new Set<string>()
+  let current: string | undefined = nodeId
+  let rootId: string | undefined
+  while (current && !seen.has(current)) {
+    seen.add(current)
+    const item = document.nodes[current]
+    if (!item) break
+    rootId = item.id
+    const replaces = item.instance && !item.instanceOrigin &&
+      Object.hasOwn(item.instance.overrides.$root || {}, 'variableModes')
+    if (replaces && item.instance) {
+      const overridden = item.instance.overrides.$root.variableModes as Record<string, string> | undefined
+      if (overridden) scopes.push(overridden)
+    } else {
+      if (item.variableModes) scopes.push(item.variableModes)
+      if (item.instance && !item.instanceOrigin) {
+        const template = document.nodes[item.instance.componentId]
+        if (template?.variableModes) scopes.push(template.variableModes)
+        if (template) {
+          let at = parents.get(template.id)
+          const setSeen = new Set<string>()
+          while (at && document.nodes[at] && !setSeen.has(at)) {
+            setSeen.add(at)
+            if (document.nodes[at].componentSet) {
+              const setModes = document.nodes[at].variableModes
+              if (setModes) scopes.push(setModes)
+              break
+            }
+            at = parents.get(at)
+          }
+        }
+      }
+    }
+    current = parents.get(current)
+  }
+  if (rootId) {
+    const page = document.pages.find(candidate => candidate.id === rootId || candidate.children.includes(rootId))
+    if (page?.variableModes) scopes.push(page.variableModes)
+  }
+  if (system.activeModes) scopes.push(system.activeModes)
+  for (const selections of scopes) {
+    const extending = uniqueExtendingInScope(system, baseCollectionId, selections)
+    if (extending) return extending
+    if (Object.hasOwn(selections, baseCollectionId)) return undefined
+  }
+  return undefined
+}
+
 function stylePaintColorAt(paint: any, parts: readonly string[], offset: number): string | undefined {
   if (!paint || typeof paint !== 'object') return undefined
   if (parts[offset] === 'stops') return paint.stops?.[Number(parts[offset + 1])]?.color
@@ -549,7 +814,15 @@ function stylePaintColorAt(paint: any, parts: readonly string[], offset: number)
  * one linked use, then restore it as the local value while keeping the link. */
 export function resetSelectionColorOverrides(document: DesignDocument, node: DesignNode, uses: ColorUse[]) {
   for (const use of uses) {
-    if (use.id !== node.id || !use.linked) continue
+    if (use.id !== node.id) continue
+    const overriddenTextStyleUse = Boolean(
+      node.sketchTextStyleOverridden &&
+      node.kind === 'text' &&
+      use.path === 'fills.0.color' &&
+      node.styleRefs?.textStyle &&
+      !node.bindings?.[use.path],
+    )
+    if (!use.linked && !overriddenTextStyleUse) continue
     const path = use.path
     const at = (() => {
       const parts = path.split('.')
@@ -566,22 +839,27 @@ export function resetSelectionColorOverrides(document: DesignDocument, node: Des
     const system = document.designSystem
     if (binding && system && variable?.kind === 'color') {
       try {
-        const resolved = variableValue(system, binding,
-          effectiveVariableModesForNode(document, node.id), new Set(), variable.collection)
+        const modes = effectiveVariableModesForNode(document, node.id)
+        const extending = activeExtendingCollectionForNode(document, node.id, variable.collection)
+        const resolved = variableValue(system, binding, modes, new Set(), extending)
         if (typeof resolved === 'string' && resolved) color = resolved
       } catch (error) { void error; color = undefined }
     }
     if (!color) {
-      const resolvedStyle = resolvedSelectionStyleRef(document, node, use.field, use.path) ??
-        (use.textColorStyleId && use.path === 'fills.0.color' &&
-          node.styleRefs?.textStyle === use.textColorStyleId && !node.bindings?.[use.path] &&
-          !node.sketchTextStyleOverridden
-          ? { styleField: 'textStyle' as const, styleId: use.textColorStyleId } : undefined)
+      const resolvedStyle =
+        resolvedSelectionStyleRef(document, node, use.field, use.path, { includeOverriddenTextStyle: true }) ??
+        (use.path === 'fills.0.color' && node.kind === 'text' && !node.bindings?.[use.path] &&
+          node.styleRefs?.textStyle &&
+          (!use.textColorStyleId || node.styleRefs.textStyle === use.textColorStyleId)
+          ? { styleField: 'textStyle' as const, styleId: node.styleRefs.textStyle } : undefined)
       const style = resolvedStyle ? document.designSystem?.styles[resolvedStyle.styleId] : undefined
       if (style) {
         const parts = path.split('.')
         if (resolvedStyle?.styleField === 'textStyle' && style.kind === 'text') {
-          color = (style.value as { color?: string } | undefined)?.color
+          const textValue = style.value as { color?: string; includeColor?: boolean } | undefined
+          if (textValue?.includeColor !== false && typeof textValue?.color === 'string') {
+            color = textValue.color
+          }
         } else if (use.field === 'fills') {
           const index = Number(parts[1])
           const value = Array.isArray(style.value) ? (style.value as any[])[index] : style.value as any

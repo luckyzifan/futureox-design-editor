@@ -5,6 +5,7 @@ import { uid, type DesignDocument } from './model'
 import { clearTextPathSource, linkedTextPathSourceId } from './text-path-link'
 import type { AnimationClip } from './animation'
 import { normalizedOverrideInteractions, type Interaction, type PrototypeAction } from './prototype'
+import { allActions } from './prototype-logic'
 
 function nodePages(doc: DesignDocument): Map<string, string> {
   const map = new Map<string, string>()
@@ -20,17 +21,13 @@ function nodePages(doc: DesignDocument): Map<string, string> {
 }
 
 function remapClipActions(actions: PrototypeAction[], clipRemap: ReadonlyMap<string, string>) {
-  for (const action of actions) {
+  for (const action of allActions(actions)) {
     if (
       (action.kind === 'play-animation' || action.kind === 'pause-animation' || action.kind === 'stop-animation') &&
       action.clipId
     ) {
       const mapped = clipRemap.get(action.clipId)
       if (mapped) action.clipId = mapped
-    }
-    if (action.kind === 'if') {
-      if (action.thenActions) remapClipActions(action.thenActions, clipRemap)
-      if (action.elseActions) remapClipActions(action.elseActions, clipRemap)
     }
   }
 }

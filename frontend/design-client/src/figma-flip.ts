@@ -1,4 +1,6 @@
 import { multiply } from './commands/affine'
+import type { ParentMap } from './geometry'
+import { isEffectivelyLocked } from './layer-lock'
 import { defaultSizing, type DesignDocument, type DesignNode, type Matrix, type Paint } from './model'
 
 export type FlipAxis = 'horizontal' | 'vertical'
@@ -226,6 +228,24 @@ export function mirrorUprightFrameAppearance(node: DesignNode, axis: FlipAxis, d
   return changed
 }
 
+/** True when any flipped auto-layout or grid container is locked or holds a
+ * locked child whose layout placement or order would be rewritten on flip. */
+export function hasLockedFlippedLayoutChild(
+  doc: DesignDocument,
+  flips: ReadonlyMap<string, FlipAxis>,
+  parents?: ParentMap,
+): boolean {
+  for (const id of flips.keys()) {
+    const node = doc.nodes[id]
+    if (!node?.layout || node.layout.mode === 'none') continue
+    if (node.locked || isEffectivelyLocked(doc, id, parents)) return true
+    for (const childId of node.children) {
+      if (doc.nodes[childId] && isEffectivelyLocked(doc, childId, parents)) return true
+    }
+  }
+  return false
+}
+
 /** True if any upright-kept frame flip mutates auto layout or frame appearance. */
 export function hasFlippedFrameChanges(doc: DesignDocument, flips: ReadonlyMap<string, FlipAxis>): boolean {
   for (const [id, axis] of flips) {
@@ -371,7 +391,11 @@ function gridPlacements(node: DesignNode, doc: DesignDocument): { slots: GridSlo
 }
 
 function mirrorGridLayout(node: DesignNode, axis: FlipAxis, doc?: DesignDocument): boolean {
-  const layout = node.layout!
+  const layout = node.layout
+  if (!layout) return false
+  if (node.locked || (doc && (isEffectivelyLocked(doc, node.id) || node.children.some(childId => Boolean(doc.nodes[childId]?.locked))))) {
+    return false
+  }
   const columns = Math.max(1, Math.min(64, layout.columns))
   const placements = doc ? gridPlacements(node, doc) : undefined
   const rows = placements?.rows ?? Math.max(1, layout.gridRows?.length ?? 0)
@@ -459,6 +483,9 @@ function mirrorGridLayout(node: DesignNode, axis: FlipAxis, doc?: DesignDocument
 export function mirrorAutoLayoutNode(node: DesignNode, axis: FlipAxis, doc?: DesignDocument): boolean {
   const layout = node.layout
   if (!layout) return false
+  if (node.locked || (doc && (isEffectivelyLocked(doc, node.id) || node.children.some(childId => Boolean(doc.nodes[childId]?.locked))))) {
+    return false
+  }
   if (layout.mode === 'grid') return mirrorGridLayout(node, axis, doc)
   if (layout.mode !== 'horizontal' && layout.mode !== 'vertical') return false
   const affectsMain = (layout.mode === 'horizontal') === (axis === 'horizontal')
