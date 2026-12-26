@@ -4543,7 +4543,7 @@ export function ProgressiveSurfaceImpl(
             .map(tile=>({tile,active:true,layer:0}))} clippedTranslationItems={clippedTranslationItems}
           allowPageTranslation={!props.grid&&!props.checkerboard&&!props.pixelPreview}
           interaction={navigationZoom.active ? undefined : props.interaction?{...props.interaction,navigating:cameraMoving}:undefined} pageId={pageId} rasterProfile={rasterProfile} backend={backend}
-          settledDocument={fullPlanReady ? doc : undefined}
+          settledDocument={fullPlanReady ? doc : undefined} onReveal={complete && fullPlanReady ? props.onPresentation : undefined}
           onPresented={(frame,source,device?: ViewportPreviewDevice,projectedOnly=false)=>{
             if (projectedOnly && source?.preview && frame.preview && !frame.interaction && source.document === doc &&
                 source.pageId === pageId && source.epoch === (props.presentationEpoch ?? 0) && !props.commandCamera &&

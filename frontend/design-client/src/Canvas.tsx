@@ -5899,7 +5899,6 @@ export function Canvas({ editor, checkVisual, pencilDocked = false, vectorToolba
   const cameraLeaf = cameraFreeFlag
     ? (children: (camera: View, display: CanvasCamera) => React.ReactNode, renderer = false) =>
         <CanvasCameraLeaf editor={editor} display={overlayCamera} readView={renderer ? panRead : undefined}
-          wheelStage={renderer && nativeCamera && cameraFreeActive && !panRead ? stage : undefined}
           presented={renderer && nativeCamera ? undefined : presentedSignal}>{children}</CanvasCameraLeaf>
     : (children: (camera: View, display: CanvasCamera) => React.ReactNode) => children(view, displayView)
   return (

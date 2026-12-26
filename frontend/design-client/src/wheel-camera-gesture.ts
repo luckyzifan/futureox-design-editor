@@ -11,10 +11,6 @@ export function transferWheelEnd(from: CanvasCamera, to: CanvasCamera) {
   const end = wheelEnds.get(from)
   if (end && from.zoom === to.zoom && from.x === to.x && from.y === to.y) wheelEnds.set(to, end)
 }
-/** Only a live physical modifier can identify a coalescible wheel gesture. */
-export function heldWheelZoom(view: CanvasCamera) {
-  return wheelEnds.get(view)?.released === false
-}
 export function releasedWheelZoom(view: CanvasCamera) {
   return wheelEnds.get(view)?.released === true
 }

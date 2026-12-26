@@ -1,3 +1,4 @@
+import { canRevealAcceptedBitmap } from './native-resident-return'
 import { motionChromeSupported, nativeZoomSupplies, previewDetailCovers } from './native-motion-projection'
 import { packResidentItems } from './gpu/resident-frame-transport'
 import { residentTileChanges } from './resident-tile-ownership'
@@ -94,6 +95,7 @@ export function ResidentCompositeSurface(props: {
   overviewPresentation?: RefObject<ProjectedPageOverview | undefined>
   panBacking?:PanPreviewBacking
   overlay?: SurfaceProps['overlay']
+  onReveal?: (source: PresentedFrame) => void
   onPresented?: (frame: ResidentAcknowledgement, source?: PresentedFrame, device?: ViewportPreviewDevice, projectedOnly?: boolean) => void
   /** Actual queued page/movement composition, retaining the source objects.
    * This is not a GPU completion or a rendered-pixel quality certificate. */
@@ -128,6 +130,7 @@ export function ResidentCompositeSurface(props: {
   const zoomCadence = useMemo(() => import.meta.env.VITE_DESIGN_GPU_ZOOM !== '0' ? new ZoomInputCadence() : undefined, [])
   const lastFrameSignature = useRef('')
   const lastSentFrame = useRef<{ frame: ResidentFrame; reuseSequence?: number } | null>(null)
+  const appliedBitmap = useRef<{ actual: ResidentAcknowledgement; sent: NonNullable<typeof lastSentFrame.current>; projected: boolean } | undefined>(undefined)
   const deferredZoomSubmission = useRef(false)
   const deferredPanBacking = useRef(false)
   const lastPublishedProjection = useRef<{ backing: ResidentAcknowledgement; x: number; y: number; zoom: number } | undefined>(undefined)
@@ -392,6 +395,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         !p.commandCamera && !p.terminalQuality && !p.presentation?.animation &&
         camera.source.document === p.sourceDocument && p.presentation?.document === p.sourceDocument &&
         lastSentFrame.current && lastSentFrame.current.reuseSequence === p.reuseSequence) {
+      if (appliedBitmap.current?.actual === camera.actual) appliedBitmap.current.projected = true
       if (p.panGestureActive) deferredPanBacking.current = true
       else deferredZoomSubmission.current = true
       cadence?.cancel()
@@ -631,6 +635,21 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       const activeSample = import.meta.env.VITE_DESIGN_GPU_ZOOM !== '0' && p.zoomInputActive &&
         p.presentation?.preview && !frame.interaction && !frame.terminalQuality && !p.panGestureActive
       const candidateFrame: ResidentFrame = activeSample && !frame.zoomSample ? { ...frame, zoomSample: true as const } : frame
+      const installed = appliedBitmap.current
+      if (installed?.projected && camera && installed.actual === camera.actual &&
+          actualPresentation.current === installed.actual && stagedSource && p.onReveal &&
+          !p.panGestureActive && !p.zoomInputActive && !p.interaction?.active && !moved &&
+          !p.progressiveBlurDragActive && !p.commandCamera && !projected?.active &&
+          !cameraProjection.current?.nativeProjected && sameBackingContract(p, camera) &&
+          p.settledDocument === p.sourceDocument && camera.source.document === p.sourceDocument &&
+          installed.sent.reuseSequence === p.reuseSequence && canvas.current?.isConnected &&
+          canvas.current.width === Math.ceil(p.width*p.dpr) && canvas.current.height === Math.ceil(p.height*p.dpr) &&
+          !canvas.current.style.transform && canRevealAcceptedBitmap(installed.actual, camera.source,
+            installed.sent.frame, candidateFrame, stagedSource)) {
+        installed.projected = false
+        cancelPanDelivery()
+        p.onReveal(camera.source)
+      }
       let duplicate = false
       if (lastSentFrame.current) {
         duplicate = lastSentFrame.current.reuseSequence === p.reuseSequence &&
@@ -865,6 +884,10 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
           // actually applied (or carried without a pending bitmap). A frame
           // rejected above leaves older history and ACK state untouched.
           if(claimed&&(!bitmap||bitmapApplied))presentation.current.commit(claimed)
+          const sent = lastSentFrame.current
+          appliedBitmap.current = import.meta.env.VITE_DESIGN_SHARED_MOTION === '1' && bitmapApplied &&
+            source && !source.preview && !actual.preview && sent && actual.presentationId &&
+            sent.frame.presentationId === actual.presentationId ? { actual, sent, projected: false } : undefined
           actualPresentation.current=actual
           acceptedChrome.current=source?.gpuOverlay&&actual.gpuOverlay?{source,actual,client:p.client}:undefined
           // Use the exact displayed input and its owner, not the latest pointer
@@ -969,6 +992,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       cancelPanDelivery()
       interactionStarted.current = false
       presentation.current = new ResidentPresentation()
+      appliedBitmap.current=undefined
       actualPresentation.current=undefined
       acceptedChrome.current=undefined
       acceptedCamera.current=undefined
