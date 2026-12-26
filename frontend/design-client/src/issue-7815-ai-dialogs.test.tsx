@@ -47,7 +47,10 @@ afterEach(() => {
 test('draft listings tolerate legacy libraries without a node map, and protected pages reject insertion', () => {
   const draft = structuredClone(e.state.doc)
   if (!draft.designSystem) throw Error('Missing system')
-  draft.designSystem.libraries = { old: { componentIds: [draft.pages[0].children[0]], name: 'Legacy' } } as typeof draft.designSystem.libraries
+  const legacy = { componentIds: [draft.pages[0].children[0]], name: 'Legacy', version: 1, digest: 'legacy', nodeMap: {} }
+  draft.designSystem.libraries = { old: legacy }
+  // Simulate the stored legacy field omission without casting the entire registry.
+  expect(Reflect.deleteProperty(legacy, 'nodeMap')).toBe(true)
   expect(firstDraftLibraries({ state: { doc: draft } } as Editor, 'en').at(-1)?.componentCount).toBe(1)
   e.set({ page })
   const before = e.state.doc
