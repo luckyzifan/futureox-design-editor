@@ -227,7 +227,7 @@ test('design system and native sketch dialogs switch with the interface language
   await locale('en')
   expect(text()).toContain('Design system and interactions')
   expect(text()).toContain('Variables and themes')
-  expect(text()).toContain('Local variables')
+  await vi.waitFor(() => expect(text()).toContain('Local variables'))
   expect(text()).not.toContain('设计系统与交互')
   expect(text()).not.toContain('本地变量')
   await act(async () => button('Shared styles')!.click())

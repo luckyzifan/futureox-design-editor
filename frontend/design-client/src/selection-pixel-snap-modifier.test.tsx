@@ -94,29 +94,29 @@ async function flushFrames() {
   })
 }
 
-test('Control keeps pixel-grid snap while resizing a layer', async () => {
+test.each([false, true])('resize applies pixel snapping unless Control is held (ctrlKey=%s)', async ctrlKey => {
   const shape = node('rectangle', 0, 0, 100, 80)
   await render([shape], { snapPixels: true })
   await act(async () => editor.select([shape.id]))
   const edge = mount.querySelector('[data-testid="resize-edge-1"]')!
   expect(edge).not.toBeNull()
-  await act(async () => pointer('pointerdown', 100, 40, { ctrlKey: true }, edge))
-  await act(async () => pointer('pointerup', 130.4, 40, { ctrlKey: true }))
-  expect(editor.state.doc.nodes[shape.id].width).toBeCloseTo(kernelSnapPoint({ x: 130.4, y: 80 }).x, 6)
+  await act(async () => pointer('pointerdown', 100, 40, { ctrlKey }, edge))
+  await act(async () => pointer('pointerup', 130.4, 40, { ctrlKey }))
+  expect(editor.state.doc.nodes[shape.id].width).toBeCloseTo(ctrlKey ? 130.4 : kernelSnapPoint({ x: 130.4, y: 80 }).x, 6)
   expect(editor.state.doc.nodes[shape.id].height).toBeCloseTo(80, 6)
   await act(async () => editor.undo())
   expect(editor.state.doc.nodes[shape.id].width).toBeCloseTo(100, 6)
 })
 
-test('Control keeps pixel-grid snap while moving a layer', async () => {
+test.each([false, true])('move applies pixel snapping unless Control is held (ctrlKey=%s)', async ctrlKey => {
   const moved = node('rectangle', 8.125, 8.125, 80, 60)
   await render([moved], { snapPixels: true })
   await act(async () => editor.select([moved.id]))
-  await act(async () => pointer('pointerdown', 48.125, 38.125, { ctrlKey: true }))
-  await act(async () => pointer('pointermove', 53.125, 38.125, { ctrlKey: true }))
-  await act(async () => pointer('pointerup', 53.125, 38.125, { ctrlKey: true }))
-  expect(editor.state.doc.nodes[moved.id].transform[4]).toBeCloseTo(13, 6)
-  expect(editor.state.doc.nodes[moved.id].transform[5]).toBeCloseTo(8, 6)
+  await act(async () => pointer('pointerdown', 48.125, 38.125, { ctrlKey }))
+  await act(async () => pointer('pointermove', 53.125, 38.125, { ctrlKey }))
+  await act(async () => pointer('pointerup', 53.125, 38.125, { ctrlKey }))
+  expect(editor.state.doc.nodes[moved.id].transform[4]).toBeCloseTo(ctrlKey ? 13.125 : 13, 6)
+  expect(editor.state.doc.nodes[moved.id].transform[5]).toBeCloseTo(ctrlKey ? 8.125 : 8, 6)
 })
 
 test('a frame follows the pixel-grid preference while moving', async () => {
@@ -278,7 +278,11 @@ test('rotated resize snaps the moving extent without shifting the opposite edge'
 
   await act(async () => pointer('pointerdown', start.x, start.y, { ctrlKey: true }, edge()))
   await act(async () => pointer('pointerup', end.x, end.y, { ctrlKey: true }))
-  expect(editor.state.doc.nodes[moving.id].width).toBeCloseTo(Math.round(unsnappedWidth), 6)
+  const free = editor.state.doc.nodes[moving.id]
+  expect(free.width).toBeCloseTo(unsnappedWidth, 6)
+  const freeAnchor = apply(free.transform, { x: 0, y: 20 })
+  expect(freeAnchor.x).toBeCloseTo(anchor.x, 6)
+  expect(freeAnchor.y).toBeCloseTo(anchor.y, 6)
 })
 
 test('Control still suspends object snap while pixel snap is off', async () => {

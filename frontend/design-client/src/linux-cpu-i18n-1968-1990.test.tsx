@@ -115,11 +115,13 @@ test('#1969 English stroke join renders Round instead of Corner radius in Inspec
       </PendingEditContext.Provider>,
     )
   })
-  const multiJoin = [...document.querySelectorAll<HTMLSelectElement>('select')].find(select =>
-    [...select.options].some(option => option.value === 'miter'),
-  )
-  expect(multiJoin).not.toBeNull()
-  expect([...multiJoin!.options].find(option => option.value === 'round')?.textContent).toBe('Round')
+  const multiJoin = [...document.querySelectorAll<HTMLButtonElement>('button[role="combobox"]')]
+    .find(button => button.getAttribute('aria-label') === 'Stroke 1 join' && button.dataset.value === 'round')
+  if (!multiJoin) throw new Error('Missing multi-selection stroke join')
+  await act(async () => multiJoin.click())
+  const menu = document.getElementById(multiJoin.getAttribute('aria-controls') ?? '')
+  expect(menu?.querySelector('[role="option"][data-value="round"]')?.textContent).toBe('Round')
+  expect(menu?.querySelector('[role="option"][data-value="miter"]')).toBeTruthy()
 })
 
 test('#1970 App and desktop main sync window title with locale', () => {

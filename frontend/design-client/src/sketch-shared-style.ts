@@ -77,7 +77,10 @@ function hasLayerLevelTextStyleOverride(doc: DesignDocument, node: DesignNode): 
   if (shared.letterSpacing !== undefined && Math.abs(current.letterSpacing - shared.letterSpacing) > 1e-6) return true
   if (shared.lineHeightPixels !== undefined) {
     if (current.lineHeightPixels === undefined || Math.abs(current.lineHeightPixels - shared.lineHeightPixels) > 1e-6) return true
-  } else if (shared.lineHeight !== undefined && Math.abs(current.lineHeight - shared.lineHeight) > 1e-6) {
+  } else if (shared.lineHeight !== undefined && !node.bindings?.['textStyle.lineHeight'] &&
+      Math.abs(current.lineHeight - shared.lineHeight) > 1e-6) {
+    // A variable on line height owns just that field. It must not freeze
+    // the size, fills and run colors when their shared values change.
     return true
   }
   if (shared.paragraphSpacing !== undefined && (current.paragraphSpacing ?? 0) !== shared.paragraphSpacing) return true

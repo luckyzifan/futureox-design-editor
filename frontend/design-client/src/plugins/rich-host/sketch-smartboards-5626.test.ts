@@ -704,30 +704,17 @@ describe('#5626 Sketch Smartboards CocoaScript selector compatibility', () => {
   it('handles custom rename empty input, cancel without mutation, and fails closed headless without a prompt handler', async () => {
     const { zipBundle } = makeAllBundles()
 
-    // Empty custom name: prefixed names keep their prefix, non-prefixed names become empty.
+    // Generic automation rejects empty names. No prefix-only change may
+    // escape from a batch that attempts to rename a layer to an empty value.
     const emptyScene = makeScene('mixed')
     const emptyEditor = makeEditor(emptyScene.doc)
     const beforeEmptyBytes = encodeDocumentBinary(emptyEditor.authoredDocument)
-    const emptyRun = await openPlugin(emptyEditor, zipBundle, {
+    await expect(openPlugin(emptyEditor, zipBundle, {
       command: 'customRename',
       onPromptInput: async () => ({ cancelled: false, value: '', values: { field_0: '' } }),
-    })
-    try {
-      expect(emptyRun.closed).toBe(true)
-      expect(emptyRun.logs).toContain('empty string')
-      const after = emptyEditor.authoredDocument
-      expect(after.nodes[emptyScene.artboards.home!.id].name).toBe('A00')
-      expect(after.nodes[emptyScene.artboards.detail!.id].name).toBe('A01')
-      expect(after.nodes[emptyScene.artboards.settings!.id].name).toBe('B00')
-      expect(after.nodes[emptyScene.artboards.wild!.id].name).toBe('')
-      const reopened = validateDocument(decodeDocumentBinary(encodeDocumentBinary(after)))
-      expect(reopened.nodes[emptyScene.artboards.home!.id].name).toBe('A00')
-      expect(reopened.nodes[emptyScene.artboards.wild!.id].name).toBe('')
-      emptyEditor.undo()
-      expect(encodeDocumentBinary(emptyEditor.authoredDocument)).toEqual(beforeEmptyBytes)
-    } finally {
-      emptyRun.close()
-    }
+    })).rejects.toThrow(/Layer names must be nonempty/)
+    expect(encodeDocumentBinary(emptyEditor.authoredDocument)).toEqual(beforeEmptyBytes)
+    expect(emptyEditor.canUndo).toBe(false)
 
     // Cancel leaves FD bytes and undo history untouched.
     const cancelScene = makeScene('mixed')

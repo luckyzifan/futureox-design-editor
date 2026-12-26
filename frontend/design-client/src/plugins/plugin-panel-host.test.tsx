@@ -170,7 +170,7 @@ test('command schema overrides defaults, sends entered values only to the chosen
     name: 'Command parameters', id: 'qa.panel.command-params', api: '1.0.0', main: 'code.js', editorType: ['figma'],
     parameters: [{name:'Defaults',key:'defaults'}],
     menu: [{name:'Nested',menu:[
-      {name:'Resize',command:'resize',parameters:[{name:'Width',key:'width'},{name:'Locked',key:'locked',type:'boolean'}]},
+      {name:'Resize',command:'resize',parameters:[{name:'Width',key:'width',allowFreeform:true},{name:'Locked',key:'locked',type:'boolean'}]},
       {name:'Default command',command:'default'},
       {name:'No prompt',command:'skip',parameters:[]},
     ]}],

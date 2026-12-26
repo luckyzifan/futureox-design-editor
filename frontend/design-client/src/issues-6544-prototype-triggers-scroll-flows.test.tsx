@@ -354,7 +354,7 @@ describe('#6544 prototype triggers, scroll, fixed/sticky links, flows, and Sketc
     expect(steppable.map(item => item.id)).toEqual([a.id, b.id, c.id])
   })
 
-  test('Sketch Remove All Interactions skips locked layers and locked descendants while clearing unlocked siblings', () => {
+  test('Sketch Remove All Interactions rejects locked subtrees and clears individually selected editable siblings', () => {
     const doc = blank('Sketch locked clear #6544')
     doc.schemaVersion = 39
     const frame = node('frame', 0, 0, 320, 640)
@@ -408,8 +408,14 @@ describe('#6544 prototype triggers, scroll, fixed/sticky links, flows, and Sketc
     expect(removePrototypeLinks(editor)).toBe(false)
     expect(editor.state.doc.prototype?.interactions[lockedOnlyChild.id]).toHaveLength(1)
 
-    // 4. Selecting an unlocked frame with mixed locked & unlocked children removes ONLY unlocked interactions.
+    // #7455 makes removal atomic for any mixed locked subtree.
     editor.select([frame.id])
+    const before = editor.authoredDocument
+    expect(linkedSelection(editor)).toEqual([])
+    expect(canRemovePrototypeLinks(editor)).toBe(false)
+    expect(removePrototypeLinks(editor)).toBe(false)
+    expect(editor.authoredDocument).toBe(before)
+    editor.select([unlockedLeaf.id])
     expect(linkedSelection(editor)).toEqual([unlockedLeaf.id])
     expect(canRemovePrototypeLinks(editor)).toBe(true)
     expect(removePrototypeLinks(editor)).toBe(true)

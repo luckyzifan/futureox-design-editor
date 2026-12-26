@@ -373,7 +373,23 @@ export function deleteSharedStyleInDraft(doc: DesignDocument, styleId: string): 
   for (const candidate of Object.values(doc.nodes)) {
     if (candidate.instanceOrigin || candidate.instance || !candidate.styleRefs) continue
     for (const field of fields) {
-      if (candidate.styleRefs?.[field] === styleId) detachSharedStyleFieldInDraft(candidate, field, doc)
+      if (candidate.styleRefs?.[field] !== styleId) continue
+      // Deleting the definition is the last chance to retain its variable
+      // links. Keep literal overrides and existing node-level links intact.
+      const local = (field === 'fills' && candidate.sketchLayerStyleOverridden) ||
+        (field === 'textStyle' && candidate.sketchTextStyleOverridden)
+      if (local) {
+        for (const [path, variable] of Object.entries(sharedStyleBindingsForField(field, style))) {
+          if (candidate.bindings?.[path] || !system.variables[variable]) continue
+          let value: unknown = candidate
+          for (const key of path.split('.')) {
+            if (!value || typeof value !== 'object' || !Object.hasOwn(value, key)) { value = undefined; break }
+            value = (value as Record<string, unknown>)[key]
+          }
+          if (value !== undefined) (candidate.bindings ??= {})[path] = variable
+        }
+      }
+      detachSharedStyleFieldInDraft(candidate, field, doc)
     }
   }
   for (const candidate of Object.values(doc.nodes)) {

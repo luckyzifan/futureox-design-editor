@@ -124,7 +124,8 @@ it('compares real PNG/SVG generic, preset and isolated explicit-output behavior'
         precedence: await run(a,{output:false,formats:'svg',scales:2,exportFormats:[w]}),
         defaultPreset: await run(a,{output:false,exportFormats:[{}]}),
         invalidSize: await run(a,{output:false,exportFormats:[{size:'0w'}]}),
-        capRefused: await run(a,{output:false,exportFormats:[{size:'241w'}]}),
+        aboveLegacyCap: await run(a,{output:false,exportFormats:[{size:'241w'}]}),
+        capRefused: await run(a,{output:false,exportFormats:[{size:'7681w'}]}),
         unknownFormat: await run(a,{output:false,formats:'gif'}),
         noOutputOption: await run(a,{formats:'svg'}),
         vectorOnly: await run(a,{output:false,exportFormats:[v]}),
@@ -152,6 +153,7 @@ it('compares real PNG/SVG generic, preset and isolated explicit-output behavior'
   expect(images.defaultPreset).toEqual(images.png)
   for(const key of ['conflict','conflictScalar','outputSingle','outputDual','unknownFormat','noOutputOption']) expect(images[key]).toMatchObject({error:expect.stringContaining('unsupported_api')})
   expect(images.invalidSize).toMatchObject({error:expect.stringContaining('invalid_value')})
+  expect(images.aboveLegacyCap).toMatchObject({kind:'png',width:241})
   expect(images.capRefused).toMatchObject({error:expect.stringContaining('scale')})
   expect(files).toEqual([])
 })

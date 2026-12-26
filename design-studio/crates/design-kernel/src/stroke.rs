@@ -87,16 +87,14 @@ pub(crate) struct DashDot {
     pub tangent: Point,
 }
 
-/// Ghent (Sketch 2026.4) paints a dashed stroke solid when its thickness is
-/// larger than the gap between dashes.
+/// Only collapse a whole period when every gap is narrower than the
+/// stroke. A short gap cannot make a different long gap disappear, even
+/// when one of the painted segments is a zero-length cap dot.
 pub(crate) fn dash_gap_swallows_dashes(width: f64, pattern: &[f64]) -> bool {
     if !width.is_finite() || width <= 0. || pattern.len() < 2 {
         return false;
     }
-    let Some(gap) = (1..pattern.len()).step_by(2).map(|i| pattern[i]).reduce(f64::min) else {
-        return false;
-    };
-    gap < width
+    pattern.iter().skip(1).step_by(2).all(|&gap| gap < width)
 }
 
 pub(crate) fn dash_for_stroke(
@@ -107,7 +105,7 @@ pub(crate) fn dash_for_stroke(
     if pat.is_empty() {
         return Ok((cs.to_vec(), Vec::new()));
     }
-    if dash_gap_swallows_dashes(s.width, &pat) {
+    if s.cap != "butt" && dash_gap_swallows_dashes(s.width, &pat) {
         return Ok((cs.to_vec(), Vec::new()));
     }
     let mut count = 0usize;

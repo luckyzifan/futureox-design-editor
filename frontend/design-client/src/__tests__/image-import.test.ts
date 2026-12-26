@@ -14,7 +14,7 @@ function decoder(data: string) {
 function editorRecorder() {
   const doc = blank('image construction contract'), changes: string[] = []
   const recorder = {
-    sessionGeneration: 1, state: { doc, page: doc.pages[0].id, version: 0, busy: false }, interactionActive: false,
+    sessionGeneration: 1, state: { doc, page: doc.pages[0].id, version: 0, selection: [], busy: false }, interactionActive: false,
     flushPendingView: () => ({ x: -300, y: 120, zoom: 2 }),
     change(label: string, callback: (draft: typeof doc) => void) { changes.push(label); callback(doc); return { status: 'committed' } },
     notify: vi.fn(),

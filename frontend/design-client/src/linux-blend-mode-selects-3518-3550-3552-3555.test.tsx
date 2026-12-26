@@ -135,7 +135,8 @@ test('#3518 Figma single-selection appearance blend is an AppSelect listbox with
   expect(zhOptions[0]).toMatchObject({ value: 'pass-through', label: '穿透', selected: 'false', disabled: false })
   expect(zhOptions[1]).toMatchObject({ value: 'normal', label: '正常', selected: 'true' })
   expect(zhOptions[2]).toMatchObject({ value: 'multiply', label: '正片叠底' })
-  expect(zhOptions.at(-1)).toMatchObject({ value: 'linear-dodge', label: '线性减淡' })
+  expect(zhOptions.find(row => row.value === 'linear-dodge')?.label).toBe('线性减淡')
+  expect(zhOptions.at(-1)).toMatchObject({ value: 'plus-lighter', label: '线性减淡（添加）' })
 
   await act(async () => {
     menu.querySelector<HTMLButtonElement>('[role="option"][data-value="multiply"]')!.click()
@@ -157,7 +158,8 @@ test('#3518 Figma single-selection appearance blend is an AppSelect listbox with
   expect(enOptions.map(option => option.value)).toEqual(['pass-through', ...PAINT_BLENDS])
   expect(enOptions[1]).toMatchObject({ value: 'normal', label: 'Normal', selected: 'false' })
   expect(enOptions[2]).toMatchObject({ value: 'multiply', label: 'Multiply', selected: 'true' })
-  expect(enOptions.at(-1)).toMatchObject({ value: 'linear-dodge', label: 'Linear dodge' })
+  expect(enOptions.find(row => row.value === 'linear-dodge')?.label).toBe('Linear dodge')
+  expect(enOptions.at(-1)).toMatchObject({ value: 'plus-lighter', label: 'Plus lighter' })
 })
 
 test('#3518 Sketch single-selection appearance blend stays app-owned (no native select) with matching options and state updates', async () => {

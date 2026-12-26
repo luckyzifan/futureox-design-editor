@@ -206,11 +206,11 @@ test('#3029 long values end in an ellipsis instead of a half glyph, and the stri
   expect(rule(sheets.agent, '.agent-settings input, .agent-settings select'))
     .toMatchObject({ 'min-width': '0', 'text-overflow': 'ellipsis' })
 
-  // The collapsed rail stays a real navigation: eight sections, the current
+  // The collapsed rail stays a real navigation: ten sections, the current
   // one marked and still painted with the selected background.
   const nav = content.querySelector<HTMLElement>('.nomi-settings-nav')!
   expect(nav.getAttribute('aria-label')).toBe('AI 助手设置导航')
-  expect(nav.querySelectorAll('.nomi-nav-item')).toHaveLength(8)
+  expect(nav.querySelectorAll('.nomi-nav-item')).toHaveLength(10)
   expect(nav.querySelector('.nomi-nav-item[aria-current="page"]')?.textContent).toContain('模型与套餐')
   expect(rule(sheets.agent, '.settings-content .nomi-nav-item.is-active').background)
     .toBe('var(--workspace-selected, #e7edfb)')

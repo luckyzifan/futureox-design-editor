@@ -417,9 +417,12 @@ test('text, frames, locked shapes, and in-progress drags keep their existing Ent
 
   await act(async () => { editor.select([left.id, right.id]); key('Enter') })
   expect(new Set(editor.state.selection)).toEqual(new Set([left.id, right.id]))
-  expect(editor.state.tool).toBe('select')
-  expect(anchors()).toEqual([])
-  await act(async () => { editor.select([group.id]); key('Enter') })
+  // Multi-edit (#6545) now enters both compatible outlines, with distinct
+  // anchor owners. Leaving point editing keeps the original document.
+  expect(editor.state.tool).toBe('vector')
+  expect(new Set(anchors().map(anchor => anchor.id))).toEqual(new Set([left.id,right.id]))
+  expect(editor.authoredDocument).toEqual(before)
+  await act(async () => { editor.set({ tool: 'select' }); editor.select([group.id]); key('Enter') })
   expect(new Set(editor.state.selection)).toEqual(new Set([left.id, right.id]))
   expect(anchors()).toEqual([])
   await act(async () => { editor.select([lockedChild.id]); key('Enter') })

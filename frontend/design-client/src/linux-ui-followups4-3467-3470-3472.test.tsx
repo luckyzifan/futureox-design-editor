@@ -123,8 +123,8 @@ test('#3467 AllAssetsExport format, scale and encoding filters are in-app AppSel
 
 test('#3467 ExportPanel quick-apply export preset is an in-app listbox inside the dialog', async () => {
   const current = assetsEditor()
-  await render(<ExportPanel editor={current} onClose={() => {}} initialTarget="assets" />)
-  await vi.waitFor(() => expect(document.querySelector('[aria-label="全部资产"]')).toBeTruthy())
+  await render(<ExportPanel editor={current} onClose={() => {}} initialTarget="page" />)
+  await vi.waitFor(() => expect(document.querySelector('[aria-label="快速应用导出预设"]')).toBeTruthy())
   const dialog = host!.querySelector<HTMLElement>('[role="dialog"]')!
   expect(dialog.querySelector('select[aria-label="快速应用导出预设"]')).toBeNull()
   const trigger = dialog.querySelector<HTMLButtonElement>('button[aria-label="快速应用导出预设"]')!

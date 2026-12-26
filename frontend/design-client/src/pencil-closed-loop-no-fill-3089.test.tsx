@@ -162,6 +162,10 @@ test('closed Marker, Washi Tape and Brush strokes keep their existing paint', ()
   for (const { tool, color, width, uiMode } of cases) {
     const node = freehandNode(uid(), samples, { width, color, smoothing: 0.8, pressure: false }, 1, tool, uiMode)
     expect(closingEdge(node), tool).toBeDefined()
-    expect(node.fills.filter(fill => fill.visible).map(fill => fill.color), tool).toEqual([color])
+    if (tool === 'brush') {
+      expect(node.fills).toEqual([])
+      expect(node.strokes.map(stroke => stroke.paint.color)).toEqual([color])
+      expect(node.strokes[0].width).toBe(width)
+    } else expect(node.fills.filter(fill => fill.visible).map(fill => fill.color), tool).toEqual([color])
   }
 })

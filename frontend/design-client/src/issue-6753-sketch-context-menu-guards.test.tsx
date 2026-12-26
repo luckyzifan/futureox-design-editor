@@ -321,9 +321,10 @@ test('6753 defect 3: lock/ancestor-lock, busy gating, Data submenu truthfulness,
   expect(ancestorLockedItems.get('unlock-selection')?.label).toBe('Unlock layers and ancestors')
 
   // English Sketch Data errors never leak Chinese.
-  expect(() => populateSketchData(editor, { datasetId: 'builtin-names', locale: 'en' })).toThrow(/Select an editable/)
-  expect(() => detachSketchData(editor, 'en')).toThrow(/Select an editable/)
-  expect(() => refreshSketchData(editor, [unlockedChild.id], 1, 'en')).toThrow(/No layers bound/)
+  const locked = 'Selection contains a locked layer and cannot be updated with data'
+  expect(() => populateSketchData(editor, { datasetId: 'builtin-names', locale: 'en' })).toThrow(locked)
+  expect(() => detachSketchData(editor, 'en')).toThrow(locked)
+  expect(() => refreshSketchData(editor, [unlockedChild.id], 1, 'en')).toThrow(locked)
 
   // 4. imageAiReason rejects locked image layers.
   await act(async () => { editor.select([img.id]) })

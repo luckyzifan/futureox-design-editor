@@ -112,7 +112,7 @@ export function fontTargets(doc: DesignDocument, scope: FontScope, options: Font
       : undefined
     const stack: [string, boolean][] = doc.pages
       .filter(page => !protectedPages.has(page.id))
-      .flatMap(page => page.children.map(id => [id, false] as [string, boolean]))
+      .flatMap(page => page.children.map(id => [id, false] as [string, boolean])).reverse()
     const seen = new Set<string>()
     while (stack.length) {
       const [id, parentLocked] = stack.pop()!, n = doc.nodes[id]
@@ -121,7 +121,7 @@ export function fontTargets(doc: DesignDocument, scope: FontScope, options: Font
       editableIds.push(id)
       const locked = parentLocked || n.locked
       if (locked) blocked.add(id)
-      for (const child of n.children) stack.push([child, locked])
+      for (let i = n.children.length - 1; i >= 0; --i) stack.push([n.children[i], locked])
     }
   }
   const selectionParents = scope.kind === 'selection' ? allParents(doc) : undefined
