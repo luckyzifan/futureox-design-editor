@@ -226,7 +226,7 @@ import { CanvasVectorAndPenSvg } from './CanvasVectorAndPenSvg'
 import { CanvasQuadTransform } from './CanvasQuadTransform'
 import { isQuadTransformActive, quadTransformSnapshot, subscribeQuadTransform } from './quad-transform-session'
 import {
-  LATEST_ONLY_DRAGS, TRANSFORM_DRAGS, CAPTURED_TRANSFORMS, NON_POSE_DRAGS, ROTATE_RESIZE_SCALE,
+  dispatchCapturedPan, LATEST_ONLY_DRAGS, TRANSFORM_DRAGS, CAPTURED_TRANSFORMS, NON_POSE_DRAGS, ROTATE_RESIZE_SCALE,
   SELECTION_TOOLS, HOVER_TOOLS, SMART_HANDLE_KINDS, SELECTION_CHROME_EXCLUDED, CANVAS_POINTER_EXCLUDED,
 } from './canvas-interaction-kinds'
 export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, fitInitialSession, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, onInteractSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onEditSpecification, onToggleUi, interfaceVisible, inspectorVisible = true, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false, animation }: CanvasProps) {
@@ -1004,11 +1004,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const active = drag.current
     if (active?.pointerId === event.pointerId) { if (active.ownerButtonReleased) return; if (((event.buttons ?? 0) & 2) !== 0 && dragButtonOwner(active) !== 2) active.secondaryRight = true; if (dragOwnerButtonReleased(active, event.buttons ?? 0)) { cancelQueuedMove(); moveCallback.current(event); return } }
     const hover = !active && !pencil.current && !utility.active()
-    // These previews are functions of the captured gesture baseline and latest
-    // pointer. Pen construction (vertex without a node), freehand and utility
-    // tools accumulate samples and must continue receiving every input event.
-    // Rotate is applied in this event. A frame queue left the right-hand angle
-    // on an older sample, then pointer-up snapped it to the pointer.
+    // A captured Mac pan already parks one latest view in the editor.
+    if (active?.kind === 'pan' && import.meta.env.VITE_DESIGN_SHARED_MOTION === '1' &&
+        dispatchCapturedPan(active, event, editor, desktopBridge()?.platform)) {
+      cancelQueuedMove(); moveCallback.current(event); return
+    }
     const latestOnly = active && (LATEST_ONLY_DRAGS.has(active.kind) ||
       active.kind === 'vertex' && !!active.node)
     if (!hover && !latestOnly) { moveCallback.current(event); return }
