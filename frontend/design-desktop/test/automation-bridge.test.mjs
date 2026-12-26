@@ -442,3 +442,49 @@ test('the 40 MiB buffered-bytes guard keeps its old boundary on the reply size',
     assert.equal(f.socket.destroyed, written === 0)
   }
 })
+
+test('failures after socket creation revoke only the newly enabled session before showing the error', async t => {
+  const handlers = new Map(), frame = { url: APP_URL }, dialogs = []
+  const window = { isDestroyed: () => false, webContents: { mainFrame: frame, send() {} } }
+  const event = { sender: window.webContents, senderFrame: frame }
+  const call = (method, value) => handlers.get('design-desktop:automation-' + method)(event, value)
+  let enabledAtError
+  const api = registerAutomationBridge({
+    ipcMain: { handle: (name, callback) => handlers.set(name, callback) }, getWindow: () => window, assertSender,
+    messageBox: async (_, options) => {
+      dialogs.push(options.type)
+      if (options.type === 'info') throw new Error('display failed')
+      if (options.type === 'error') enabledAtError = call('status').enabled
+      return { response: 1 }
+    },
+  })
+  t.after(() => api.close())
+  call('register', editor)
+  const result = await call('enable', { scope: 'write' })
+  assert.deepEqual(dialogs, ['question', 'info', 'error'])
+  assert.equal(enabledAtError, false)
+  assert.equal(result.enabled, false)
+  assert.equal((await call('copy-connection')).copied, false)
+})
+
+test('a full audit queue does not consume the rejected edit revision', async t => {
+  const handlers = new Map(), frame = { url: APP_URL }
+  const window = { isDestroyed: () => false, webContents: { mainFrame: frame, send() {} } }
+  const gate = Promise.withResolvers()
+  const api = registerAutomationBridge({
+    ipcMain: { handle: (name, callback) => handlers.set(name, callback) }, getWindow: () => window,
+    assertSender, dialog: {}, audit: () => gate.promise,
+  })
+  t.after(() => { gate.resolve(); return api.close() })
+  const event = { sender: window.webContents, senderFrame: frame }
+  handlers.get('design-desktop:automation-register')(event, editor)
+  const record = revision => handlers.get('design-desktop:automation-record-edit')(event, {
+    documentId: editor.documentId, session: editor.session, revision, source: 'user', kind: 'edit', summary: '',
+  }).accepted
+  for (let i = 1; i <= 65; i++) assert.equal(record(i), true)
+  assert.equal(record(66), false)
+  gate.resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(record(66), true)
+  assert.equal(record(66), false)
+})

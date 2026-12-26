@@ -379,6 +379,43 @@ test('importCopy serializes its params once per call and persisted fingerprints 
   assert.equal(f.grant.receipts.get('fp-settings').fingerprint, fingerprintReference('settings.update', settings.params, settings))
   // Request members omitted by JSON.stringify stay omitted in the envelope bytes.
   const bare = { method: 'workspace.save', params: { rootHandle: f.grant.rootHandle, expectedStorageRevision: 2, mutationId: 'fp-omit' }, expectedRevision: f.state.revision }
-  await f.host.execute({ kind: 'execute', sessionId: 'owner-one', scope: 'read', deadline: Date.now() + 10000, request: bare }, new AbortController().signal)
+  // This deliberately incomplete envelope cannot authenticate the returned
+  // document ID. Its already-dispatched receipt must still keep the same bytes.
+  await rejects(f.host.execute({ kind: 'execute', sessionId: 'owner-one', scope: 'read', deadline: Date.now() + 10000, request: bare }, new AbortController().signal), 'INVALID_RESPONSE')
   assert.equal(f.grant.receipts.get('fp-omit').fingerprint, fingerprintReference('workspace.save', bare.params, bare))
+})
+
+test('bad workspace replies fail closed, inspection conflicts do not burn receipt slots', async () => {
+  const f = await fixture()
+  const base = { rootHandle: f.grant.rootHandle }
+  await rejects(f.run('workspace.root.status', null), 'INVALID_PARAMS')
+  const save = { ...base, mutationId: 'retry', expectedStorageRevision: 2 }
+  for (let i = 0; i < 130; i++) {
+    await rejects(f.run('workspace.save', { ...save, mutationId: 'retry' + i }, { expectedRevision: 0 }), 'REVISION_CONFLICT')
+  }
+  assert.equal(f.grant.receipts.size, 0)
+  const dispatch = f.host.dispatch
+  f.host.dispatch = payload => {
+    if (payload.hostOperation.method === 'workspace.save') return null
+    if (payload.hostOperation.method === 'workspace.open') return { sessionContext: { ...f.state } }
+    return dispatch(payload)
+  }
+  await rejects(f.run('workspace.save', save), 'INVALID_RESPONSE')
+  assert.ok(f.grant.receipts.has('retry'))
+  const documentHandle = f.host.issue(f.grant, 'document', 'doc-two')
+  await rejects(f.run('workspace.open', { ...base, documentHandle, mutationId: 'open' }), 'INVALID_RESPONSE')
+})
+
+test('a confirmed workspace selection is single-use even with a malformed reply or a revoked grant', async () => {
+  const f = await fixture()
+  const activate = mutationId => f.run('workspace.root.activate', {
+    rootHandle: f.grant.rootHandle, selectionHandle, mutationId,
+  })
+  let selectionHandle = f.host.issue(f.grant, 'selection', 'original')
+  f.host.activate = async () => null
+  await rejects(activate('bad-result'), 'WORKSPACE_ROOT_INVALID')
+  await rejects(activate('reuse'), 'UNKNOWN_HANDLE')
+  selectionHandle = f.host.issue(f.grant, 'selection', 'other')
+  f.host.activate = async () => { f.host.revoke('owner-one'); return { restarting: true } }
+  await rejects(activate('stale-result'), 'SESSION_CLOSED')
 })
