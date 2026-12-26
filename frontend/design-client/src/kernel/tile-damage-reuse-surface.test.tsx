@@ -155,6 +155,11 @@ function createSurfaceHarness(initialDoc: DesignDocument, seededTiles: (RasterTi
       }
       return refs[index]
     },
+    useCallback(callback: unknown, deps: any[]) {
+      const index = memoIndex++
+      if (!memos[index] || !same(memos[index].deps, deps)) memos[index] = { deps, value: callback }
+      return memos[index].value
+    },
     useMemo(read: () => any, deps: any[]) {
       const index = memoIndex++
       if (!memos[index] || !same(memos[index].deps, deps)) memos[index] = { deps, value: read() }

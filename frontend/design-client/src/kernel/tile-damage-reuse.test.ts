@@ -484,3 +484,42 @@ describe('tileOutsideDamage', () => {
     expect(tileOutsideDamage(fractionalTile, { x: NaN, y: 0, width: 10, height: 10 }, 2)).toBe(false)
   })
 })
+
+describe('#7617 cross-tile paint dependencies', () => {
+  test.each(['fill','stroke'] as const)('remote %s pattern invalidates its source in both directions', kind => {
+    const {doc, pageId, ids} = makeSceneWithGrid()
+    const paint = {...makePaint('#224466'), kind:'pattern' as const, sourceNodeId:ids[0]}
+    const source = updateNode(doc,ids[15],kind === 'fill' ? {fills:[paint]} : {strokes:[{...makeStroke(),paint}]})
+    const next = updateNode(source,ids[0],{fills:[makePaint('#ff0000')]})
+    expect(computeLocalizedDocumentDamage(source,next,pageId)).toBeNull()
+    expect(computeLocalizedDocumentDamage(next,source,pageId)).toBeNull()
+    const other = updateNode(source,ids[1],{opacity:.7})
+    expect(computeLocalizedDocumentDamage(source,other,pageId)).not.toBeNull()
+  })
+
+  test('a simultaneous node move does not hide a page variable mode change', () => {
+    const {doc, pageId, ids} = makeSceneWithGrid()
+    const moved = updateNode(doc,ids[0],{transform:[1,0,0,1,81,80]})
+    expect(computeLocalizedDocumentDamage(doc,moved,pageId)).not.toBeNull()
+    const next = {...moved,pages:[{...doc.pages[0],variableModes:{theme:'Dark'}}]}
+    expect(computeLocalizedDocumentDamage(doc,next,pageId)).toBeNull()
+    expect(computeLocalizedDocumentDamage(next,doc,pageId)).toBeNull()
+  })
+
+  test.each(['shadow','strokes','background-blur','glass'] as const)('shared %s cannot be clipped to local paint bounds', async kind => {
+    const {emptySystem} = await import('../design-system')
+    const {doc, pageId, ids} = makeSceneWithGrid()
+    const designSystem = emptySystem()
+    const stroke = kind === 'strokes'
+    designSystem.styles.shared = stroke
+      ? {name:'Stroke',kind:'paint',value:[makePaint('#123456')]}
+      : {name:'Effect',kind:'effect',value:[{...makeEffect(kind),visible:true,radius:60,x:40,y:40}]}
+    const source = updateNode({...doc, designSystem},ids[0],{styleRefs:{[stroke ? 'strokes':'effects']:'shared'}})
+    const changed = updateNode(source,ids[0],{opacity:.3})
+    expect(computeLocalizedDocumentDamage(source,changed,pageId)).toBeNull()
+    const sibling = updateNode(source,ids[3],{opacity:.4})
+    const result = computeLocalizedDocumentDamage(source,sibling,pageId)
+    if (kind === 'glass' || kind === 'background-blur') expect(result).toBeNull()
+    else expect(result).not.toBeNull()
+  })
+})
