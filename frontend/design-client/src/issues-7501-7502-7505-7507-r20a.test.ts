@@ -52,7 +52,7 @@ afterEach(() => {
   recentColorsStore.clear()
 })
 
-function protectedPagesFixture() {
+function protectedPagesFixture(withAnimation = false) {
   const doc = blank('Protected Pages')
   doc.schemaVersion = 43
   const sys = (doc.designSystem = emptySystem())
@@ -136,6 +136,15 @@ function protectedPagesFixture() {
     pageId: libPage.id,
     componentIds: [libComp.id],
     nodeMap: { [libComp.id]: libComp.id },
+  }
+  // Model an existing clip imported with a hidden master. Authoring a new
+  // clip after the page becomes protected is intentionally forbidden.
+  if (withAnimation) {
+    const clip = createClip(doc, internalPage.id, [hiddenMaster.id])
+    doc.animations = [clip]
+    hiddenMaster.transform = [1, 0, 0, 1, 50, 0]
+    recordKeyframe(doc, clip, [hiddenMaster.id], 1000, { kind: 'linear' })
+    hiddenMaster.transform = [1, 0, 0, 1, 0, 0]
   }
   sys.sketchContainers = {
     figDocument: { source: 'figma', internalPages: [internalPage.id] },
@@ -222,12 +231,8 @@ describe('#7501 Figma Object menu commands (protected pages, animation migration
   })
 
   test('restoreMainComponentInDoc (move-hidden) migrates animations and rebases keyframes onto the visible page', () => {
-    const f = protectedPagesFixture()
-    const clip = createClip(f.doc, f.internalPageId, [f.hiddenMaster.id])
-    f.doc.animations = [clip]
-    f.doc.nodes[f.hiddenMaster.id].transform = [1, 0, 0, 1, 50, 0]
-    recordKeyframe(f.doc, clip, [f.hiddenMaster.id], 1000, { kind: 'linear' })
-    f.doc.nodes[f.hiddenMaster.id].transform = [1, 0, 0, 1, 0, 0]
+    const f = protectedPagesFixture(true)
+    expect(() => createClip(f.doc, f.internalPageId, [f.hiddenMaster.id])).toThrow(/受保护/)
 
     const editor = trackEditor(f.doc)
     const before = editor.authoredDocument

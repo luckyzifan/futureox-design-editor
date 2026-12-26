@@ -53,9 +53,10 @@ export function clampAnchoredMenu(
 }
 
 export function AnchoredMenu({
-  anchor, className, prefer = 'below', wholeRows = false, avoidTrigger = false, children, role, label, onKeyDown, onMouseOver, onMouseOut, id, ariaOrientation,
+  anchor, menuRef, className, prefer = 'below', wholeRows = false, avoidTrigger = false, children, role, label, onKeyDown, onMouseOver, onMouseOut, id, ariaOrientation,
 }: {
   anchor: HTMLElement | null
+  menuRef?: React.RefObject<HTMLDivElement | null>
   className?: string
   prefer?: 'above' | 'below'
   /** Clip a scrolled below-menu to the last whole row instead of a partial one. */
@@ -71,7 +72,8 @@ export function AnchoredMenu({
   id?: string
   ariaOrientation?: 'vertical' | 'horizontal'
 }) {
-  const menu = useRef<HTMLDivElement>(null)
+  const localMenu = useRef<HTMLDivElement>(null)
+  const menu = menuRef ?? localMenu
   /** Visual viewport pixels from the anchor clamp; `scale`/`zoom` record how the
    * styles.css interface scale reaches this menu so the render converts each
    * applied length into the menu's own layout pixels (#4725). */

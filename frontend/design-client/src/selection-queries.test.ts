@@ -150,3 +150,40 @@ test('hidden groups and inherited locks stay out of matching queries', () => {
  expect(querySelection(d,d.pages[0].id,[inVisible.id],'fill')).toEqual([inVisible.id])
  expect(querySelection(d,d.pages[0].id,[inVisible.id],'inverse')).toEqual([])
 })
+
+test('#7877 stale gradient settings do not distinguish solid paints but still distinguish gradients', () => {
+  const d=blank(), a=node('rectangle'), b=node('rectangle',120), c=node('rectangle',240)
+  a.fills=[paint('#2563eb')]
+  b.fills=[{...paint('#ff0000'),color:'#2563EB',angle:45,spreadMethod:'reflect'}]
+  c.fills=[{...paint('#2563eb'),opacity:0.8}]
+  d.nodes={[a.id]:a,[b.id]:b,[c.id]:c};d.pages[0].children=[a.id,b.id,c.id]
+  for(const query of ['fill','properties'] as const)
+    expect(querySelection(d,d.pages[0].id,[a.id],query)).toEqual([a.id,b.id])
+  a.fills[0].kind=b.fills[0].kind='linear'
+  expect(querySelection(d,d.pages[0].id,[a.id],'fill')).toEqual([a.id])
+})
+
+test('#7877 text run color compares hex case insensitively', () => {
+  const d=blank(), a=node('text'), b=node('text',120), c=node('text',240)
+  for(const [i,t] of [a,b,c].entries()){
+    t.text='Hi'
+    t.textRuns=[{start:0,end:2,color:['#FF0000','#ff0000','#ff0011'][i]}]
+    d.nodes[t.id]=t
+  }
+  d.pages[0].children=[a.id,b.id,c.id]
+  expect(querySelection(d,d.pages[0].id,[a.id],'text')).toEqual([a.id,b.id])
+})
+
+test('#7877 properties compare visible binding slots independent of hidden rows and geometry', () => {
+  const d=blank(), a=node('rectangle'), b=node('rectangle',120), c=node('rectangle',240)
+  for(const t of [a,b,c]) {
+    t.strokes=[stroke()]
+    t.bindings={'strokes.0.width':'thin'}
+    d.nodes[t.id]=t
+  }
+  b.strokes.unshift({...stroke(),visible:false})
+  b.bindings={'strokes.0.width':'hidden','strokes.1.width':'thin',width:'w',height:'h'}
+  c.bindings={'strokes.0.width':'thick'}
+  d.pages[0].children=[a.id,b.id,c.id]
+  expect(querySelection(d,d.pages[0].id,[a.id],'properties')).toEqual([a.id,b.id])
+})

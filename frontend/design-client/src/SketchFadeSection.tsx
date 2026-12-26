@@ -11,7 +11,7 @@ import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from '
 import { deleteSketchNodeBinding, readSketchNodeBinding } from './sketch-node-bindings'
 import { usePropertyText } from './property-interface-messages'
 import { useInterfacePreferences } from './interface-preference'
-import { menuOverlayOwnsEscape } from './modal-keyboard'
+import { isCompositionKey, isPlainKey, menuOverlayOwnsEscape } from './modal-keyboard'
 import { canUseSketchFade, defaultSketchFade } from './sketch-shared-fade'
 import { bodyPortalScale } from './menu-placement-scale'
 import { useFloatingPanelOffset } from './floating-panel-position'
@@ -65,17 +65,22 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
     editor.set({ sketchFadeEdit: undefined })
     trigger.current?.focus({ preventScroll: true })
   }
+  const lastAnchor = useRef<{ left: number; top: number } | null>(null)
   useLayoutEffect(() => {
-    if (!open || !trigger.current || !popup.current) return
+    if (!open || !popup.current) return
     const element = popup.current, button = trigger.current
-    const anchor = button.closest('.properties-workspace') ?? button
+    const anchor = button?.closest('.properties-workspace') ?? button
     const place = () => {
       // The body portal scales the popup visually around its top-left corner;
       // offset sizes are layout pixels and convert to visual once (#4725).
       const scale = bodyPortalScale()
       const width = element.offsetWidth * scale, height = element.offsetHeight * scale
-      const left = anchor.getBoundingClientRect().left - width - 10 + panelDrag.offset.x
-      const top = button.getBoundingClientRect().top - 12 + panelDrag.offset.y
+      if (button && anchor) lastAnchor.current = {
+        left: anchor.getBoundingClientRect().left, top: button.getBoundingClientRect().top,
+      }
+      const base = lastAnchor.current ?? { left: window.innerWidth, top: 20 }
+      const left = base.left - width - 10 + panelDrag.offset.x
+      const top = base.top - 12 + panelDrag.offset.y
       element.style.left = Math.max(8, Math.min(left, window.innerWidth - width - 8)) + 'px'
       element.style.top = Math.max(8, Math.min(top, window.innerHeight - height - 8)) + 'px'
     }
@@ -90,17 +95,17 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
       // user selects or inspects another layer, until Close/Escape.
       const target = event.target
       if (uiMode === 'sketch') return
-      if (target instanceof Element && !element.contains(target) && !button.contains(target) &&
+      if (target instanceof Element && !element.contains(target) && !button?.contains(target) &&
           !target.closest('[data-sketch-fade-handles]') && commitPendingEdits(editor)) editor.set({ sketchFadeEdit: undefined })
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.repeat || event.isComposing) return
+      if (event.key !== 'Escape' || event.defaultPrevented || event.repeat || isCompositionKey(event)) return
       if (document.querySelector('[aria-modal="true"]') || menuOverlayOwnsEscape()) return
       event.preventDefault()
       event.stopPropagation()
       if (commitPendingEdits(editor)) {
         editor.set({ sketchFadeEdit: undefined })
-        button.focus({ preventScroll: true })
+        button?.focus({ preventScroll: true })
       }
     }
     document.addEventListener('pointerdown', outside, true)
@@ -112,7 +117,7 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
       document.removeEventListener('pointerdown', outside, true)
       window.removeEventListener('keydown', onKeyDown, true)
     }
-  }, [open, active?.id, editor, panelDrag.offset.x, panelDrag.offset.y])
+  }, [open, active?.id, node.id, uiMode, sectionOpen, !!fade, editor, panelDrag.offset.x, panelDrag.offset.y])
   const title = text('渐隐', 'Fade')
   const addFade = () => {
     if (nodeEditBlocked) return
@@ -181,9 +186,9 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
   const portal = panelFade && createPortal(<div ref={popup} className="sketch-fade-popup" data-ui-mode={uiMode} role="dialog" tabIndex={-1} aria-label={title}
     data-panel-owner={panelTargetId}
     onKeyDown={event => {
-      if (event.defaultPrevented || event.repeat || event.nativeEvent.isComposing) return
+      if (event.defaultPrevented || event.repeat || isCompositionKey(event.nativeEvent)) return
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close() }
-      else if (!panelEditBlocked && (event.key === 'Backspace' || event.key === 'Delete') && event.target instanceof HTMLButtonElement && event.target.classList.contains('gradient-stop-thumb')) {
+      else if (!panelEditBlocked && isPlainKey(event) && (event.key === 'Backspace' || event.key === 'Delete') && event.target instanceof HTMLButtonElement && event.target.classList.contains('gradient-stop-thumb')) {
         event.preventDefault(); event.stopPropagation(); removePanel()
       }
     }}>
@@ -216,7 +221,7 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
             style={{ left: stop.position * 100 + '%', background: color(stop.alpha) }}
             onClick={() => selectPanel(index)}
             onPointerDown={event => {
-              if (panelEditBlocked || event.button !== 0 || !commitPendingEdits(editor)) return
+              if (panelEditBlocked || event.isPrimary === false || event.button !== 0 || !commitPendingEdits(editor)) return
               selectPanel(index)
               event.currentTarget.setPointerCapture(event.pointerId)
             }}

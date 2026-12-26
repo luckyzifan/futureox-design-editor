@@ -1,3 +1,5 @@
+import { useEditorReadOnly } from './editor-selectors'
+import { isProtectedPage } from './fig-document'
 import { useState, type ReactNode } from 'react'
 import { MixedNumberField } from './MixedNumberField'
 import { propertyExpression } from './numeric-expression'
@@ -19,7 +21,8 @@ export function uniformRadii(value: number): [number, number, number, number] {
 
 /** Figma Mac shows one corner-radius field until corners differ or the
  * independent-corners control is on. Smoothing stays with the rectangle. */
-export function CornerRadiusFields({ editor, nodeId, radii, tr, update, unitDescription, unitScale, leadingField, uniformOnly = false, autoCorners = false }: {
+export function CornerRadiusFields({ editor, nodeId, radii, tr, update, unitDescription, unitScale, leadingField, uniformOnly = false, autoCorners = false, disabled = false }: {
+  disabled?: boolean
   editor?: Editor
   nodeId: string
   radii: [number, number, number, number]
@@ -35,30 +38,32 @@ export function CornerRadiusFields({ editor, nodeId, radii, tr, update, unitDesc
   autoCorners?: boolean
 }) {
   const [toggleState, setToggleState] = useState<{ nodeId: string; open: boolean } | null>(null)
+  const readOnly = useEditorReadOnly(editor)
+  const blocked = disabled || readOnly || !!(editor && isProtectedPage(editor.state.doc, editor.state.page))
   const uniform = radiiAreUniform(radii)
   const independent = toggleState?.nodeId === nodeId ? toggleState.open : !uniform
   const preferences = useInterfacePreferences()
   const showPropertyLabels = preferences.uiMode === 'figma' && preferences.figmaPropertyLabels
   const formatCornerValue = (value: number) => value >= MAX_SKETCH_RADIUS * unitScale
     ? tr('最大') : String(+value.toFixed(2))
-  const editRadii = (mutate: (node: DesignNode) => void) => update(node => {
+  const editRadii = (mutate: (node: DesignNode) => void) => !blocked && update(node => {
     delete node.autoCorners
     mutate(node)
   }, '圆角')
   const toggleBtn = (
-    <button type="button" className="corner-independence" aria-pressed={independent} aria-label={tr('独立圆角')} title={tr('独立圆角')}
+    <button type="button" disabled={blocked} className="corner-independence" aria-pressed={independent} aria-label={tr('独立圆角')} title={tr('独立圆角')}
       onClick={() => setToggleState({ nodeId, open: !independent })}>
       <span /><span /><span /><span />
       {showPropertyLabels && <small className="property-control-caption" aria-hidden="true">{tr('独立圆角')}</small>}
     </button>
   )
   const rawUniformInput = uniform ? (
-    <UnitNumberField unitDescription={unitDescription} historyLabel="圆角" unit="length" diagnosticFamily={2} unitScale={unitScale}
+    <UnitNumberField disabled={blocked} unitDescription={unitDescription} historyLabel="圆角" unit="length" diagnosticFamily={2} unitScale={unitScale}
       label={tr('圆角')} caption={leadingField ? '⌜' : undefined} value={radii[0]} min={0} max={MAX_SKETCH_RADIUS}
       formatValue={formatCornerValue}
       onChange={value => editRadii(node => { node.radii = uniformRadii(value) })} />
   ) : (
-    <MixedNumberField unitDescription={unitDescription} historyLabel="圆角" unit="length" diagnosticFamily={2}
+    <MixedNumberField disabled={blocked} unitDescription={unitDescription} historyLabel="圆角" unit="length" diagnosticFamily={2}
       label={tr('圆角')} caption={leadingField ? '⌜' : undefined} value={undefined} min={0} max={MAX_SKETCH_RADIUS * unitScale}
       formatValue={formatCornerValue}
       bases={radii.map(r => r * unitScale)}
@@ -76,7 +81,7 @@ export function CornerRadiusFields({ editor, nodeId, radii, tr, update, unitDesc
   ) : rawUniformInput
   const renderCorner = (radius: number, index: number) => {
     const field = (
-      <UnitNumberField unitDescription={unitDescription} historyLabel={cornerLabels[index]} unit="length" diagnosticFamily={2} unitScale={unitScale}
+      <UnitNumberField disabled={blocked} unitDescription={unitDescription} historyLabel={cornerLabels[index]} unit="length" diagnosticFamily={2} unitScale={unitScale}
         key={cornerLabels[index]} label={tr(cornerLabels[index])} caption={leadingField ? cornerShortCaptions[index] : undefined} value={radius} min={0} max={MAX_SKETCH_RADIUS}
         formatValue={formatCornerValue}
         onChange={value => editRadii(node => { node.radii[index] = value })} />
@@ -92,7 +97,7 @@ export function CornerRadiusFields({ editor, nodeId, radii, tr, update, unitDesc
   }
   const autoCornersNote = autoCorners && <div className="figma-auto-corners-note" data-testid="figma-auto-corners-note">
     <span>{tr('同心自动圆角 · 修改圆角将断开')}</span>
-    <button type="button" onClick={() => update(node => { delete node.autoCorners }, '断开同心圆角')}>
+    <button type="button" disabled={blocked} onClick={() => !blocked && update(node => { delete node.autoCorners }, '断开同心圆角')}>
       {tr('断开')}
     </button>
   </div>
@@ -119,7 +124,7 @@ export function CornerRadiusFields({ editor, nodeId, radii, tr, update, unitDesc
     </div>
     {autoCornersNote}
     {!uniformOnly && independent ? <div className="field-grid">
-      {radii.map((radius, index) => renderCorner(radius, index))}
+      {[0, 1, 3, 2].map(index => renderCorner(radii[index], index))}
     </div> : uniformInput}
   </>
 }

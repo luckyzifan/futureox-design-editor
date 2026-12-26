@@ -8,13 +8,18 @@ import { PAGES_ROOT_ID } from './op-sync'
 
 const pageAppends = new WeakMap<DesignDocument, { source: WeakRef<DesignDocument>; growth: number }>()
 
+/** Only an exact committed addition may be undone by a fresh remove command. */
+export function committedPageSource(document: DesignDocument) {
+  return pageAppends.get(document)?.source.deref()
+}
+
 export function committedPageGrowth(before: DesignDocument, after: DesignDocument) {
   const receipt = pageAppends.get(after)
   return receipt?.source.deref() === before ? receipt.growth : undefined
 }
 
-// A root stroke changes both the node map and page metadata. Only the complete
-// publication diff may prove an append. All other edits keep the normal compiler.
+// A root leaf changes both the node map and page metadata. Only the complete
+// publication diff may prove an append or its inverse.
 function pageLeafAppend(before: DesignDocument, after: DesignDocument, patch: DocumentPatch) {
   if (patch.fields.pages !== after.pages || Object.keys(patch.fields).length !== 1 ||
       before.pages.length !== after.pages.length) return
@@ -38,6 +43,19 @@ function pageLeafAppend(before: DesignDocument, after: DesignDocument, patch: Do
 
 export function commitPageLeaf(graph: EditingGraph, before: DesignDocument, after: DesignDocument,
   patch: DocumentPatch, scope: EditScope): boolean {
+  const remove = graph.removePageLeaf
+  if (remove && patch.fields.pages === after.pages && Object.keys(patch.fields).length === 1) {
+    const ids = Object.keys(patch.nodes)
+    const id = ids[0]
+    if (ids.length === 1 && patch.nodes[id] === null) {
+      const node = projectedNode(before, id)
+      if (!node) return false
+      const inverse = pageLeafAppend(after, before, { fields: { pages: before.pages }, nodes: { [id]: node } })
+      if (!inverse) return false
+      measureCpuStage(CpuStage.historyApply, () => remove.call(graph, inverse.pageId, inverse.index, id, scope))
+      return true
+    }
+  }
   const append = graph.appendPageLeaf
   if (!append) return false
   const leaf = pageLeafAppend(before, after, patch)

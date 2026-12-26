@@ -37,11 +37,11 @@ export function VariablePicker({ variables, selectedId, searchLabel, filterLabel
     if (item) onSelect(item.id)
   }
   return <div className="variable-picker" onKeyDown={event => {
-    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+    if ((event.target as Element).closest('select, [role="combobox"], .app-select-menu')) return
     if (event.key === 'Escape') {
       event.preventDefault(); event.stopPropagation(); onCancel(); return
     }
-    if ((event.target as Element).closest('select')) return
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault(); event.stopPropagation()
       if (!matches.length) return

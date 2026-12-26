@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { isCompositionKey, isPlainKey } from './modal-keyboard'
 import { AnchoredMenu } from './anchored-menu'
 
 export type EffectsAddItem = {
@@ -11,11 +12,13 @@ export type EffectsAddItem = {
  * cannot end its scroll on a whole row, so the last effect was cut in half at
  * the window edge on Linux (#2984). This menu owns its rows and reuses the
  * shared whole-row bound from the context-menu fix (#2969). */
-export function EffectsAddMenu({ items, onChoose, label }: {
+export function EffectsAddMenu({ items, onChoose, label, disabled = false }: {
+  disabled?: boolean
   items: readonly EffectsAddItem[]
   onChoose: (value: string) => void
   label: string
 }) {
+  const menuRef = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const menuId = useId()
   const focusEdge = useRef<'first' | 'last'>('first')
@@ -24,37 +27,43 @@ export function EffectsAddMenu({ items, onChoose, label }: {
 
   useEffect(() => {
     if (!open) return
+    if (disabled) { setOpen(false); return }
+    const dismiss = () => setOpen(false)
     const outside = (event: PointerEvent) => {
       const target = event.target
       if (!(target instanceof Element)) return
-      if (target.closest('.figma-effects-menu') || trigger.current?.contains(target)) return
+      if (menuRef.current?.contains(target) || trigger.current?.contains(target)) return
       setOpen(false)
     }
     const escape = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || isCompositionKey(event)) return
+      if (event.key === 'Tab') { dismiss(); return }
       if (event.key !== 'Escape') return
       event.preventDefault()
       event.stopPropagation()
       setOpen(false)
       trigger.current?.focus({ preventScroll: true })
     }
+    window.addEventListener('blur', dismiss)
     document.addEventListener('pointerdown', outside, true)
     document.addEventListener('keydown', escape, true)
     return () => {
+      window.removeEventListener('blur', dismiss)
       document.removeEventListener('pointerdown', outside, true)
       document.removeEventListener('keydown', escape, true)
     }
-  }, [open])
+  }, [open, disabled])
 
   useEffect(() => {
-    if (!open) return
-    const menu = document.querySelector<HTMLElement>('.figma-effects-menu')
+    if (!open || disabled) return
+    const menu = menuRef.current
     const options = menu ? [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')] : []
     const target = focusEdge.current === 'last' ? options.at(-1) : options[0]
     target?.focus({ preventScroll: true })
-  }, [open, items])
+  }, [open, items, disabled])
 
   const menuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+    if (!isPlainKey(event) || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
     event.preventDefault()
     event.stopPropagation()
     const options = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')]
@@ -73,7 +82,7 @@ export function EffectsAddMenu({ items, onChoose, label }: {
   }
 
   const choose = (value: string) => {
-    if (!items.some(item => item.value === value && !item.disabled)) return
+    if (disabled || !items.some(item => item.value === value && !item.disabled)) return
     onChoose(value)
     setOpen(false)
     trigger.current?.focus({ preventScroll: true })
@@ -82,6 +91,7 @@ export function EffectsAddMenu({ items, onChoose, label }: {
   return <>
     <button
       ref={trigger}
+      disabled={disabled}
       type="button"
       className="figma-effects-add-trigger"
       aria-label={label}
@@ -95,12 +105,12 @@ export function EffectsAddMenu({ items, onChoose, label }: {
         setOpen(value => !value)
       }}
       onKeyDown={event => {
-        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+        if (disabled || !isPlainKey(event) || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return
         event.preventDefault()
         openFromTrigger(event.key === 'ArrowUp' ? 'last' : 'first')
       }}
     >＋</button>
-    {open && anchor && <AnchoredMenu anchor={anchor} className="figma-effects-menu" prefer="below"
+    {open && !disabled && anchor && <AnchoredMenu menuRef={menuRef} anchor={anchor} className="figma-effects-menu" prefer="below"
       wholeRows role="menu" label={label} id={menuId} ariaOrientation="vertical" onKeyDown={menuKeyDown}>
       {items.map(item => <button
         key={item.value}

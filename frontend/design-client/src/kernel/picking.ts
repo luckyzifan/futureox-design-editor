@@ -38,6 +38,7 @@ import { connectorIntoSubtree, hasAutoCorners, hasSketchSmartLayout, independent
 import { translationOnlyChanges } from './translation-preview'
 import { documentNodeValues, hasSharedRoster, immutableDocument, pagedDocument, projectedChanges, projectedIds, projectedNode, tableIdentity, patchProjectedRows, createProjectedSubsetDocument } from '../immutable-document'
 import { committedPageGrowth } from './page-leaf-commit'
+import { flatPreviewProbe } from '../canvas-preview-document'
 import { hydrateNodePatches, parseDocumentJson, serializeDocumentJson } from '../document-compact-json'
 import { serializeLayoutDocument } from '../../../design-desktop/src/document-compact-json.mjs'
 import { poseOrigin } from './interaction-document-source'
@@ -251,6 +252,11 @@ export function kernelSpatialDocument(doc: DesignDocument): DesignDocument {
       : undefined
     const baseBytes = baseView?.flatPoseBytes
     if (transition && baseBytes !== undefined && !baseView?.hasRepeats && transition.structural) {
+      const preview = flatPreviewProbe(transition.before, doc, baseBytes)
+      if (preview && spatial_projections_json(preview.wire, false) === '{}') {
+        spatialViews.set(doc, { view: doc, flatPoseBytes: preview.remaining, hasRepeats: false })
+        return doc
+      }
       // Reuse an empty projection only for a standalone flat shape. An
       // insertion additionally needs the native history commit and byte
       // headroom. Deletions conservatively return no credit.

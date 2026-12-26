@@ -14,6 +14,7 @@ const desktop = electronAppDirectory(import.meta.url)
 const electron = createRequire(path.join(desktop, 'package.json'))('electron')
 const { _electron } = createRequire(path.resolve(desktop, '../design-client/package.json'))('@playwright/test')
 const preference = process.env.FUTUREOX_TEST_GPU_PREFERENCE
+const keepModifier = process.env.FUTUREOX_TEST_HOLD_CTRL === '1'
 assert.equal(process.platform, 'win32')
 assert.ok(['discrete', 'integrated'].includes(preference))
 await assertCurrentDesktopBuild(desktop)
@@ -69,7 +70,8 @@ try {
       hz: bridge.displayFrequencyHz, power: (await bridge.powerState()).state }
   })
   assert.equal(host.preference, preference)
-  await page.getByRole('button', { name: /^(新建设计|New design)$/i }).first().click()
+  await page.bringToFront()
+  await page.getByRole('button', { name: /^(新建设计|New design)$/i }).first().click({ timeout: 60000 })
   const canvas = page.getByTestId('canvas').first()
   await canvas.locator('.kernel-presentation[data-presentation-ready="true"]').first().waitFor({ state: 'attached', timeout: 60000 })
   const box = await canvas.boundingBox()
@@ -89,8 +91,10 @@ try {
   await page.mouse.move(x, y)
   async function wheel(delta) {
     const start = performance.now()
-    await page.keyboard.down('Control')
-    try { await page.mouse.wheel(0, delta) } finally { await page.keyboard.up('Control') }
+    if (!keepModifier) await page.keyboard.down('Control')
+    try { await page.mouse.wheel(0, delta) } finally {
+      if (!keepModifier) await page.keyboard.up('Control')
+    }
     const changed = await page.waitForFunction(pr => Array.from(document.querySelectorAll('.kernel-presentation'))
       .map(el => Number(el.dataset.requestedCameraZoom))
       .find(z => z > 0 && Math.abs(z - pr) > 1e-7), previous, { timeout: 8000 })
@@ -103,6 +107,7 @@ try {
     assert.ok(detail.presentationBackend === 'gpu' && detail.fallbackPhase === 'none' && !detail.fallbackReason)
     return Math.round(performance.now() - start)
   }
+  if (keepModifier) await page.keyboard.down('Control')
   await wheel(-65)
   const adapters = await page.evaluate(() => [...new Set([...document.querySelectorAll('[data-gpu-adapter]')]
     .map(el => el.dataset.gpuAdapter).filter(Boolean))])
@@ -113,8 +118,9 @@ try {
   const elapsed = []
   for (let i = 0; i < 24; i++) elapsed.push(await wheel(Math.floor(i / 4) % 2 ? 34 : -34))
   const presented = await measurePresentation(app, scratch.root)
+  if (keepModifier) await page.keyboard.up('Control')
   assert.equal(errors, 0)
-  console.log(JSON.stringify({ preference, adapters, display, host, exact: timings(elapsed), presented }))
+  console.log(JSON.stringify({ preference, keepModifier, adapters, display, host, exact: timings(elapsed), presented }))
 } catch (error) {
   priorError = error
   throw error
