@@ -1,10 +1,11 @@
 import { displayColorHex, validColor } from './color'
 import { convertEncoded, formatHex, parsePickerColor } from './color-field'
 import { createSketchSwatch } from './sketch-swatch'
-import { variableValue } from './design-system'
+import { resolveCollectionVariableValue, variableValue, type DesignSystem } from './design-system'
 import type { Editor } from './engine'
+import { allParents, type ParentMap } from './geometry'
 import type { DesignDocument, DesignNode, Paint } from './model'
-import { internalPageIds } from './fig-document'
+import { protectedPageIds } from './fig-document'
 import { interfacePreference } from './interface-preference'
 import { commitPendingEdits } from './pending-edits'
 import { immutableDocument } from './immutable-document'
@@ -54,11 +55,12 @@ export function documentColorChoices(doc: DesignDocument): DocumentColorChoice[]
     nextSuffix.set(next, 2)
     return next
   }
+  const normalizeColor = (color: string) => (/^#[0-9a-f]{6}$/i.test(color) ? color.toLowerCase() : color)
   if (system) {
     for (const [id, variable] of Object.entries(system.variables)) {
       if (variable.kind !== 'color') continue
       let color = ''
-      try { color = String(variableValue(system, id)) } catch { continue }
+      try { color = String(variableValue(system, id)) } catch (error) { void error; continue }
       if (!color) continue
       const collection = system.collections[variable.collection]?.name
       const label = collection ? `${collection} / ${variable.name}` : variable.name
@@ -67,19 +69,61 @@ export function documentColorChoices(doc: DesignDocument): DocumentColorChoice[]
       seen.add(key)
       choices.push({ key, color, variable: id, label: uniqueLabel(label) })
     }
+    for (const [colId, col] of Object.entries(system.collections)) {
+      if (!col.extendsCollectionId || !col.overrides) continue
+      const activeMode = Object.hasOwn(system.activeModes, colId) ? system.activeModes[colId] : col.defaultMode
+      for (const [varId, modeMap] of Object.entries(col.overrides)) {
+        const variable = system.variables[varId]
+        if (!variable || variable.kind !== 'color' || !modeMap) continue
+        const modesToInspect = [
+          ...(Object.hasOwn(modeMap, activeMode) ? [activeMode] : []),
+          ...col.modes.filter(mode => mode !== activeMode && Object.hasOwn(modeMap, mode)),
+        ]
+        for (const mode of modesToInspect) {
+          let resolved = ''
+          try {
+            const modes = mode === activeMode ? system.activeModes : { ...system.activeModes, [colId]: mode }
+            resolved = String(resolveCollectionVariableValue(system, colId, varId, modes))
+          } catch (error) {
+            void error
+            continue
+          }
+          if (!resolved) continue
+          const normalized = normalizeColor(resolved)
+          const key = `color:${normalized}`
+          if (seen.has(key)) continue
+          seen.add(key)
+          const label = mode === activeMode
+            ? `${col.name} / ${variable.name}`
+            : `${col.name} (${mode}) / ${variable.name}`
+          choices.push({ key, color: normalized, label: uniqueLabel(label) })
+        }
+      }
+    }
   }
   const hiddenPages = excludedPageIds(doc)
   const add = (color: string | undefined) => {
     if (!color) return
-    const normalized = /^#[0-9a-f]{6}$/i.test(color) ? color.toLowerCase() : color
+    const normalized = normalizeColor(color)
     const key = `color:${normalized}`
     if (seen.has(key)) return
     seen.add(key)
     choices.push({ key, color: normalized, label: uniqueLabel(documentColorLabel(normalized)) })
   }
+  const visited = new Set<string>()
   const visit = (id: string) => {
+    if (visited.has(id)) return
+    visited.add(id)
     const node = doc.nodes[id]
-    if (!node || node.instance || node.instanceOrigin) return
+    if (!node) return
+    if (node.instance || node.instanceOrigin) {
+      if (node.instance && !node.instanceOrigin && node.instance.slotContents) {
+        for (const roots of Object.values(node.instance.slotContents)) {
+          for (const rootId of roots) visit(rootId)
+        }
+      }
+      return
+    }
     slots(node, (_path, slot) => add(slot.color))
     node.children.forEach(visit)
   }
@@ -90,20 +134,43 @@ export type FindColorOptions = {
   create?: string
   find: ColorChoice; replace: ColorChoice; allOpacities:boolean; preserveOpacity:boolean
 }
-type Slot = { color?: string; opacity?: number; writeColor?: (color: string) => void }
+type Slot = {
+  color?: string
+  opacity?: number
+  writeColor?: (color: string) => void
+  writeOpacity?: (opacity: number) => void
+}
 type Change = { id:string; path:string; next:ColorChoice }
 
 function excludedPageIds(doc: DesignDocument): Set<string> {
-  const hidden = new Set<string>(internalPageIds(doc))
-  const system = doc.designSystem
-  for (const library of Object.values(system?.libraries ?? {})) {
-    if (library.pageId) hidden.add(library.pageId)
+  return protectedPageIds(doc)
+}
+
+function variableAcceptsColor(system: DesignSystem, variableId: string, color: string): boolean {
+  const variable = system.variables[variableId]
+  if (!variable || variable.kind !== 'color') return false
+  const normalize = (value: string) => (/^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : value)
+  const expected = normalize(color)
+  try {
+    if (normalize(String(variableValue(system, variableId))) === expected) return true
+  } catch (error) {
+    void error
   }
-  const auxiliary = system?.sketchContainers?.sketchAuxiliaryPages
-  if (auxiliary && typeof auxiliary === 'object' && !Array.isArray(auxiliary)) {
-    for (const id of Object.keys(auxiliary)) hidden.add(id)
+  for (const [colId, col] of Object.entries(system.collections)) {
+    if (!col.extendsCollectionId || !col.overrides) continue
+    const modeMap = col.overrides[variableId]
+    if (!modeMap) continue
+    for (const mode of col.modes) {
+      if (!Object.hasOwn(modeMap, mode)) continue
+      try {
+        const resolved = String(resolveCollectionVariableValue(system, colId, variableId, { ...system.activeModes, [colId]: mode }))
+        if (normalize(resolved) === expected) return true
+      } catch (error) {
+        void error
+      }
+    }
   }
-  return hidden
+  return false
 }
 
 const handlers = new WeakMap<Editor,()=>void>()
@@ -144,13 +211,22 @@ function slots(n:DesignNode, visit:(path:string, slot:Slot, bindable:boolean)=>v
   const paint = (p:Paint, path:string) => {
     if (p.kind==='solid') visit(path+'.color',p,true)
     if (['linear','radial','angular','diamond'].includes(p.kind))
-      p.stops.forEach((stop,i)=>visit(
-        path+'.stops.'+i+'.color',
-        i === 0
-          ? { color: stop.color, writeColor: color => { stop.color = color; p.color = color } }
-          : stop,
-        true,
-      ))
+      p.stops.forEach((stop,i)=>{
+        const stopSlot = stop as Slot
+        visit(
+          path+'.stops.'+i+'.color',
+          i === 0
+            ? {
+              color: stop.color,
+              ...(stopSlot.opacity !== undefined
+                ? { opacity: stopSlot.opacity, writeOpacity: opacity => { stopSlot.opacity = opacity } }
+                : {}),
+              writeColor: color => { stop.color = color; p.color = color },
+            }
+            : stopSlot,
+          true,
+        )
+      })
     if (p.kind==='mesh' && p.mesh)
       p.mesh.points.forEach((pt,i)=>visit(path+'.mesh.points.'+i+'.color',pt,false))
   }
@@ -236,7 +312,7 @@ function projectSlot(doc: DesignDocument, node: DesignNode, path: string, slot: 
     now,
     before: now.alpha * (slot.opacity ?? 1),
     slotOpacity: slot.opacity,
-    hasOpacityChannel: slot.opacity !== undefined && !slot.writeColor,
+    hasOpacityChannel: slot.opacity !== undefined && (!slot.writeColor || !!slot.writeOpacity),
     locked,
     shared,
     bindingValue: node.bindings?.[path],
@@ -246,11 +322,24 @@ function projectSlot(doc: DesignDocument, node: DesignNode, path: string, slot: 
   }
 }
 
+function slotHostChainLocked(doc: DesignDocument, rootId: string, ownerId: string, parents: ParentMap): boolean {
+  const seen = new Set<string>()
+  let at = parents.get(rootId)
+  while (at && at !== ownerId && doc.nodes[at] && !seen.has(at)) {
+    seen.add(at)
+    if (doc.nodes[at].locked) return true
+    at = parents.get(at)
+  }
+  return false
+}
+
 function buildColorPlanProjection(doc: DesignDocument, space: string): ColorPlanProjection {
   const events: PlanEvent[] = []
   const hiddenPages = excludedPageIds(doc)
+  const parents = allParents(doc)
   const instanceSlots = (root: DesignNode): InstanceSlot[] => {
     const result: InstanceSlot[] = []
+    const ownedSlotRoots = new Set(Object.values(root.instance?.slotContents ?? {}).flat())
     const stack = [root], seen = new Set<string>()
     while (stack.length) {
       const node = stack.pop()
@@ -266,17 +355,29 @@ function buildColorPlanProjection(doc: DesignDocument, space: string): ColorPlan
         })
       })
       for (const child of node.children) {
+        if (ownedSlotRoots.has(child)) continue
         const next = doc.nodes[child]
         if (next) stack.push(next)
       }
     }
     return result
   }
+  const visited = new Set<string>()
   const visit = (id: string, protectedParent: boolean) => {
+    if (visited.has(id)) return
+    visited.add(id)
     const n = doc.nodes[id]
     if (!n) return
     if (n.instance || n.instanceOrigin) {
       events.push({ kind: 'instance', slots: instanceSlots(n) })
+      if (n.instance && !n.instanceOrigin && n.instance.slotContents) {
+        const ownerLocked = protectedParent || n.locked
+        for (const roots of Object.values(n.instance.slotContents)) {
+          for (const rootId of roots) {
+            visit(rootId, ownerLocked || slotHostChainLocked(doc, rootId, n.id, parents))
+          }
+        }
+      }
       return
     }
     const locked = protectedParent || n.locked
@@ -299,8 +400,7 @@ export function colorPlan(doc:DesignDocument, options:FindColorOptions) {
   for(const item of [find,options.replace]) {
     if(!Number.isFinite(item.opacity) || item.opacity<0 || item.opacity>1 || !validColorChoice(item.color,!!doc.colorManagement))
       return {changes,skipped}
-    if(item.variable && (!system || system.variables[item.variable]?.kind!=='color' ||
-        variableValue(system,item.variable)!==item.color)) return {changes,skipped}
+    if(item.variable && (!system || !variableAcceptsColor(system, item.variable, item.color))) return {changes,skipped}
   }
   const replace={...options.replace,color:canonicalReplaceColor(options.replace.color,space)}
   if(options.create!==undefined && (!options.create.trim()||options.create.length>120||replace.variable)) return {changes,skipped}
@@ -366,7 +466,8 @@ export function replaceDocumentColors(editor:Editor, snapshot:DesignDocument, op
         if(!next) return
         if(slot.writeColor) slot.writeColor(next.color)
         else slot.color=next.color
-        if(slot.opacity!==undefined && !slot.writeColor) slot.opacity=next.opacity
+        if(slot.writeOpacity) slot.writeOpacity(next.opacity)
+        else if(slot.opacity!==undefined && !slot.writeColor) slot.opacity=next.opacity
         const bound=created || next.variable
         if(bound && bindable) (n.bindings??={})[path]=bound
         else if(n.bindings) delete n.bindings[path]

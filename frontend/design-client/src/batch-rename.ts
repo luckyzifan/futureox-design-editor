@@ -1,9 +1,10 @@
 import { allParents } from './geometry'
 import { selectionLocalBounds } from './canvas-view'
+import { isProtectedPage } from './fig-document'
 import { layerTreeRows } from './layer-tree'
 import type { DesignDocument } from './model'
 import { sketchLayerRenameBlocked } from './sketch-variants'
-import { isInstanceSublayer, syncVariantPropertiesFromName } from './variant-names'
+import { isInstanceSublayer, syncVariantPropertiesFromName, validateVariantRenameBatch } from './variant-names'
 import { safeRegex } from './safe-regex'
 
 export { safeRegex }
@@ -63,6 +64,7 @@ function targets(
   selected: readonly string[],
   excludeSketchVariants = false,
 ) {
+  if (isProtectedPage(document, pageId)) throw new Error('只读外部库页、内部隐藏页或辅助页上的图层不能批量重命名')
   if (!selected.length || new Set(selected).size !== selected.length) throw new Error('请选择不重复的图层')
   const requested = new Set(selected)
   const ordered = layerTreeRows(document, pageId, new Set(), '').map(row => row.id).filter(id => requested.has(id))
@@ -85,6 +87,7 @@ export function pageRenameLayerIds(
   pageId: string,
   options?: { excludeSketchVariants?: boolean },
 ) {
+  if (isProtectedPage(document, pageId)) return []
   const parents = allParents(document)
   const excludeSketchVariants = options?.excludeSketchVariants === true
   return layerTreeRows(document, pageId, new Set(), '').map(row => row.id).filter(id => {
@@ -347,6 +350,7 @@ export function planBatchRename(document: DesignDocument, pageId: string, select
     if (caseMode) to = caseText(to, caseMode)
     return Object.freeze({ id, from, to: name(to) })
   })
+  validateVariantRenameBatch(document, new Map(entries.map(entry => [entry.id, entry.to])), parents)
   return Object.freeze({
     pageId,
     entries: Object.freeze(entries),
@@ -361,6 +365,7 @@ export function applyBatchRename(
   plan: BatchRenamePlan,
   options?: { excludeSketchVariants?: boolean; tokenSyntax?: BatchRenameSyntax },
 ) {
+  if (isProtectedPage(document, plan.pageId)) throw new Error('只读外部库页、内部隐藏页或辅助页上的图层不能批量重命名')
   if (!plan.entries.length) {
     if (!document.pages.some(page => page.id === plan.pageId)) throw new Error('所选图层不属于当前页面或已不存在')
     return
@@ -378,6 +383,7 @@ export function applyBatchRename(
     name(entry.to)
   }
   const parents = allParents(document)
+  validateVariantRenameBatch(document, new Map(plan.entries.map(entry => [entry.id, entry.to])), parents)
   for (const entry of plan.entries) {
     document.nodes[entry.id].name = entry.to
     syncVariantPropertiesFromName(document, entry.id, parents)

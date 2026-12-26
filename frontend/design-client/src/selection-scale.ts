@@ -3,10 +3,12 @@ import type { Pose } from './animation'
 import { allParents, apply, around, inverse, multiply, scene, unionBounds, worldMatrix, type ParentMap } from './geometry'
 import { selectionLocalBounds } from './canvas-view'
 import { equalValue } from './document-patch'
+import { isProtectedPage } from './fig-document'
 import { interfacePreference } from './interface-preference'
 import { numericExpression } from './numeric-expression'
 import { clamp } from './shared/format-helpers'
 import { TEXT_BASELINE_OFFSET_LIMIT } from './schema-features'
+import { isInheritedInstanceSublayer, owningPageIdForNode } from './slot-content-ancestry'
 
 export function scaleInputFactor(value: string, dimension?: number): number {
   const factor = dimension === undefined ? numericExpression(value.trim().replace(/x$/i, ''), 1, 'number', true)
@@ -54,6 +56,9 @@ export function scaleSelectionTransforms(doc: DesignDocument, ids: string[], fac
       if (doc.nodes[ancestor].locked) throw Error('请先解锁图层及父级')
       if (ancestor !== id && selected.has(ancestor)) nested = true
       ancestor = parents.get(ancestor)
+    }
+    if (ancestor && isProtectedPage(doc, ancestor)) {
+      throw Error('Read-only library, internal, or auxiliary page layers cannot be scaled')
     }
     if (nested) continue
     const parent = worldMatrix(doc, parents.get(id)!, parents)
@@ -813,9 +818,6 @@ function scaledInstanceSubtree(
     overrides: { ...source.overrides, ...overrides, $root: root },
   }
 }
-function instanceScaleBlocked(node: DesignNode, nested: boolean): boolean {
-  return !!node.instanceOrigin || (nested && !!node.instance)
-}
 /** Bake a uniform factor into geometry for the selected roots and their
  * subtrees. Selected roots anchor about `anchorWorld`; child translations scale
  * by the factor because they live in the scaled local space. */
@@ -871,10 +873,12 @@ export function scaleSubtreePatches(doc: DesignDocument, ids: readonly string[],
   }
   for (const id of ids) {
     if (!doc.nodes[id] || patches[id]) continue
-    for (let at: string | undefined = id; at; at = parents.get(at)) {
-      const ancestor = doc.nodes[at]
-      if (!ancestor) break
-      if (instanceScaleBlocked(ancestor, at !== id)) throw Error('Layers nested inside component instances cannot be scaled')
+    const ownerPage = owningPageIdForNode(doc, id, parents)
+    if (ownerPage && isProtectedPage(doc, ownerPage)) {
+      throw Error('Read-only library, internal, or auxiliary page layers cannot be scaled')
+    }
+    if (isInheritedInstanceSublayer(doc, id, parents)) {
+      throw Error('Layers nested inside component instances cannot be scaled')
     }
     const parentId = parents.get(id)
     const parentLayout = parentId ? doc.nodes[parentId]?.layout : undefined
@@ -1021,6 +1025,8 @@ export function prepareSelectionScaleBake(doc: DesignDocument, pageId: string, s
   if (!selected.length || selected.length !== new Set(selected).size) rejectScale('invalid_params', 'Select distinct node identifiers')
   if (!Number.isFinite(factor) || factor < .01 || factor > 1e4 || !Number.isInteger(anchor) || anchor < 0 || anchor > 8)
     rejectScale('invalid_params', 'Scale factor must be 0.01–10000 and anchor must be an integer 0–8')
+  if (isProtectedPage(doc, pageId))
+    rejectScale('read_only_page', 'Read-only library, internal, or auxiliary page layers cannot be scaled')
   const parents = allParents(doc), chosen = new Set(selected), ids: string[] = []
   for (const id of selected) {
     if (!Object.hasOwn(doc.nodes, id)) rejectScale('not_found', 'A selected node no longer exists')
@@ -1029,12 +1035,13 @@ export function prepareSelectionScaleBake(doc: DesignDocument, pageId: string, s
       const n = doc.nodes[at]
       if (!n.visible) rejectScale('invalid_selection', 'Hidden scale targets or hidden ancestors are not supported; show the full selection first')
       if (n.locked) rejectScale('locked_node', 'Selection or an ancestor is locked')
-      if (instanceScaleBlocked(n, at !== id)) rejectScale('instance_structure', 'Layers nested inside component instances cannot be scaled')
       if (!state.fresh && at !== id && (n.booleanOperation || n.instance || n.component || n.kind === 'text' || n.textPath || n.layout))
         rejectScale('unsupported_derived_batch_geometry', 'Commit preceding edits before scaling derived geometry')
       if (at !== id && chosen.has(at)) nested = true
       at = parents.get(at)
     }
+    if (isInheritedInstanceSublayer(doc, id, parents))
+      rejectScale('instance_structure', 'Layers nested inside component instances cannot be scaled')
     if (at !== pageId) rejectScale('different_pages', 'Scale targets must belong to the active page')
     if (!nested) ids.push(id)
   }
