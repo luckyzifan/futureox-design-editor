@@ -559,3 +559,27 @@ it('#6008 a failed home duplicate of a conflicted dirty document surfaces the co
   expect(f.editor.state.doc.name).toBe('pending')
   expect(f.rows.get(currentId)!.name).toBe('mine')
 })
+
+it.each([true,false])('#7755 closing a busy document never replays its write when saving a different tab (transferred=%s)',async transferred=>{
+  const f=fixture()
+  await f.session.start()
+  f.rename('Original')
+  await f.session.save()
+  const first=f.editor.state.doc.id
+  const next=blank('Next tab')
+  f.rows.set(next.id,{id:next.id,name:next.name,revision:1,hash:'next',updatedAt:1,deleted:false,documentJson:JSON.stringify(next)})
+  expect(await f.session.openWorkspace(next.id)).toBe(true)
+  expect(await f.session.openWorkspace(first)).toBe(true)
+  f.rename('Discarded')
+  const commit=vi.mocked(f.store.commit)
+  commit.mockResolvedValueOnce({status:'error',code:'BUSY',message:'busy'})
+  expect(await f.session.save()).toBe(false)
+  expect(await f.session.closeWorkspaceTab(first,{transferred})).toBe(true)
+  expect(f.editor.state.doc.id).toBe(next.id)
+  commit.mockClear()
+  f.rename('Edited next')
+  expect(await f.session.save()).toBe(true)
+  expect(commit.mock.calls.map(([v])=>JSON.parse(v.documentJson).id)).toEqual([next.id])
+  // Normal navigation saves the working copy. A transferred tab must not flush it.
+  expect(f.rows.get(first)!.name).toBe(transferred?'Original':'Discarded')
+})
