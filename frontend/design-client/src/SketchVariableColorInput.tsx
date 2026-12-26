@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { MacColorDialog, GamutBadge } from './ColorPickerPopover'
 import { usePropertyText } from './property-interface-messages'
 import { displayColorHex, validColor } from './color'
@@ -20,15 +20,18 @@ type SketchVariableColorInputProps = {
 }
 
 const opacityDraft = (value: number) => String(Number((Math.max(0, Math.min(1, value)) * 100).toFixed(4)))
+const subscribeWithoutEditor = () => () => {}
 
 /** A Sketch inspector color well that can bind, edit, rename, create and unbind
  * local Color Variables for non-fill targets (shadows, tints, glass tint). */
 export function SketchVariableColorInput({ editor: editorProp, nodeId, variablePath, value, opacity, label, onChange, editableHex }: SketchVariableColorInputProps) {
   const binding = useColorVariableBinding({ editor: editorProp, nodeId, path: variablePath })
   const editor = binding.editor
+  const editable = useSyncExternalStore(editor?.subscribe ?? subscribeWithoutEditor, binding.canEditTarget)
   const { tr } = usePropertyText()
   const trigger = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
+  const dialogOpen = open && editable
   const [initialTab, setInitialTab] = useState<'custom' | 'libraries'>('custom')
   const [error, setError] = useState('')
   const managed = !!editor?.state.doc.colorManagement
@@ -46,6 +49,9 @@ export function SketchVariableColorInput({ editor: editorProp, nodeId, variableP
   }
   const documentSpaceKey = documentSpace ?? ''
   useEffect(() => {
+    if (!editable) setOpen(false)
+  }, [editable])
+  useEffect(() => {
     if (!open) {
       const next = { color: value, opacity: hasOpacitySupport ? opacityDraft(opacity) : pickerOpacityPercent(value, documentSpaceKey) }
       setDraft(next)
@@ -62,6 +68,7 @@ export function SketchVariableColorInput({ editor: editorProp, nodeId, variableP
   const opacityOk = (text: string) => /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(text.trim()) && Number(text) >= 0 && Number(text) <= 100
   const valid = validColor(draft.color, managed) && opacityOk(draft.opacity)
   const openDialog = () => {
+    if (!binding.canEditTarget()) return
     setError('')
     const next = { color: value, opacity: hasOpacitySupport ? opacityDraft(opacity) : pickerOpacityPercent(value, documentSpace) }
     baselineRef.current = next
@@ -70,7 +77,7 @@ export function SketchVariableColorInput({ editor: editorProp, nodeId, variableP
   }
   const swatch = swatchPaint(value, documentSpace) ?? displayColorHex(value) ?? value
   return <span className="color-input sketch-variable-color-input" data-property-preview-trigger data-variable-path={binding.bindingPath} data-bound-variable={binding.boundVariableId}>
-    <button ref={trigger} type="button" className="color-swatch-trigger" aria-label={label} aria-haspopup="dialog" aria-expanded={open}
+    <button ref={trigger} type="button" className="color-swatch-trigger" aria-label={label} aria-haspopup="dialog" aria-expanded={dialogOpen} disabled={!editable}
       data-color={displayColorHex(value)?.toLowerCase() ?? value}
       style={{ background: swatch }} onClick={event => { setInitialTab(event.altKey ? 'libraries' : 'custom'); openDialog() }}>
       <span className="sr-only">{label}</span>
@@ -79,7 +86,7 @@ export function SketchVariableColorInput({ editor: editorProp, nodeId, variableP
     {binding.boundVariable
       ? <span className="color-readout color-readout-variable" data-bound-variable={binding.boundVariableId} title={`${binding.boundVariable.name} · ${value}`}>{binding.boundVariable.name}</span>
       : editableHex && <span className="color-readout" title={value}>{displayColorHex(value) ?? value}</span>}
-    {open && <MacColorDialog trigger={trigger} focusOpacity={false} preview={false} initialTab={initialTab}
+    {dialogOpen && <MacColorDialog trigger={trigger} focusOpacity={false} preview={false} initialTab={initialTab}
       color={draft.color} opacity={draft.opacity} valid={valid} error={error}
       targetNodeId={nodeId} bindingPath={binding.bindingPath} bindingKind={binding.node?.kind}
       boundVariableId={binding.boundVariableId} variableReadOnly={binding.variableReadOnly}
@@ -111,6 +118,7 @@ export function SketchVariableColorInput({ editor: editorProp, nodeId, variableP
       onUpdate={patch => { setError(''); setDraft(cur => ({ ...cur, ...patch })) }}
       onComposition={() => {}}
       onCommit={patch => {
+        if (!binding.canEditTarget()) return false
         const current = { ...draftRef.current, ...patch }
         if (!validColor(current.color, managed) || !opacityOk(current.opacity)) {
           setError(tr('请输入有效颜色和 0–100 的不透明度'))

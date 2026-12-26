@@ -21,7 +21,7 @@ let root: Root | undefined
 let host: HTMLDivElement | undefined
 let editor: Editor | undefined
 
-function fixtureWithSharedStyles() {
+function fixtureWithSharedStyles(restriction?: 'locked parent' | 'protected page') {
   interfacePreference.set({ locale: 'zh-CN', uiMode: 'sketch' })
   const doc = blank('117')
   doc.schemaVersion = 12
@@ -70,6 +70,16 @@ function fixtureWithSharedStyles() {
     value: [{ axis: 'column', count: 12, gutter: 16, margin: 0, color: '#ff0000', visible: true, opacity: 0.1, alignment: 'stretch' }],
   }
   doc.designSystem = system
+  if (restriction === 'locked parent') {
+    const parent = node('frame', 0, 0, 600, 700)
+    parent.locked = true
+    parent.children = [rect.id]
+    doc.nodes[parent.id] = parent
+    doc.pages[0].children = [parent.id]
+  }
+  if (restriction === 'protected page') {
+    system.sketchContainers = { figDocument: { source: 'figma', internalPages: [doc.pages[0].id] } }
+  }
 
   editor = new Editor(doc)
   editor.select([rect.id])
@@ -80,6 +90,19 @@ beforeEach(() => {
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
+})
+
+test.each(['read-only', 'locked parent', 'protected page'] as const)('#7667 blocks the Sketch color well on a %s target', async restriction => {
+  const { editor: ed, rect } = fixtureWithSharedStyles(restriction === 'read-only' ? undefined : restriction)
+  if (restriction === 'read-only') ed.setMutationRestriction('Read only')
+  await act(async () => {
+    root!.render(<SketchVariableColorInput editor={ed} nodeId={rect.id} variablePath="effects.0.color"
+      label="Shadow color" value="#111827" opacity={0.45} onChange={() => { throw new Error('Protected color changed') }} />)
+  })
+  const trigger = host!.querySelector<HTMLButtonElement>('.color-swatch-trigger')!
+  expect(trigger.disabled).toBe(true)
+  await act(async () => { trigger.click() })
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
 })
 
 afterEach(async () => {

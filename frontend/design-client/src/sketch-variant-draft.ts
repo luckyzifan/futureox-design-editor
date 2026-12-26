@@ -2,6 +2,8 @@ import type { Editor } from './engine'
 import { uid, type DesignDocument, type DesignNode } from './model'
 import { interactivePath } from './selection-hierarchy'
 import { allParents } from './geometry'
+import { isEffectivelyLocked } from './layer-lock'
+import { isNodeOnProtectedPage } from './protected-page-guard'
 import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 import { SKETCH_INACTIVE_SPECS, SKETCH_VARIANT_PROPERTIES, setVariantAxisOrder, toggleVariantValues, variantAxisOrder, variantMembers } from './sketch-variants'
 import { removeVariantAxisBindingPaths, renameVariantAxisBindingPaths } from './variant-binding-paths'
@@ -148,13 +150,20 @@ export function removeVariantProperty(draft: VariantDraft, index: number): Varia
   if (!variantIssues(next).some(Boolean)) return next
 }
 
+export function canEditVariantSet(editor: Editor, setId: string) {
+  const doc = editor.authoredDocument
+  if (editor.readOnly || !doc.nodes[setId]) return false
+  const parents = editor.parentMap(doc)
+  return !isEffectivelyLocked(doc, setId, parents) && !isNodeOnProtectedPage(doc, setId, parents)
+}
+
 /** The editor re-validates this single transaction in Rust. A partially
  * resolved combination never becomes an executable component set. */
 export function commitVariantDraft(editor: Editor, setId: string, base: DesignDocument, changes: VariantDraft) {
   if (!changes.properties.length || changes.properties.some(p=>!axis(p.name)) ||
       new Set(changes.properties.map(p=>p.name)).size!==changes.properties.length ||
       editor.authoredDocument !== base || editor.state.busy || editor.interactionActive ||
-      !base.nodes[setId] || variantIssues(changes).some(Boolean)) return false
+        !canEditVariantSet(editor, setId) || variantIssues(changes).some(Boolean)) return false
   const members = variantMembers(base, base.nodes[setId])
   const parents = editor.parentMap(base)
   if (members.length !== changes.rows.length || members.some((id,i) =>
