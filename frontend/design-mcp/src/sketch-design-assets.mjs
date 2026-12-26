@@ -97,7 +97,7 @@ function collectOwnershipExclusions(snapshot, invalid) {
   return { ok: true, protectedPages, foreignNodes }
 }
 
-function collectEditablePageNodes(snapshot, documentId, protectedPages, overLimit, invalid) {
+function collectEditablePageNodes(snapshot, documentId, { protectedPages, foreignNodes }, overLimit, invalid) {
   if (!isRecord(snapshot) || snapshot.id !== documentId || !counter(snapshot.nodeCount) ||
       !isRecord(snapshot.nodes) || !Array.isArray(snapshot.pages)) {
     return { ok: false, error: invalid() }
@@ -108,19 +108,36 @@ function collectEditablePageNodes(snapshot, documentId, protectedPages, overLimi
   if (entries.length !== snapshot.nodeCount || entries.some(([key, node]) => !isRecord(node) || key !== node.id)) {
     return { ok: false, error: invalid() }
   }
-  const visited = new Set()
-  const localNodes = []
+  // Exclude entire protected subtrees before visiting editable pages. A
+  // duplicate reference on a user page must not reclassify a library variant.
+  const excluded = new Set()
+  const editable = []
   for (const page of snapshot.pages) {
     if (!isRecord(page) || !id(page.id) || !Array.isArray(page.children)) {
       return { ok: false, error: invalid() }
     }
-    if (protectedPages.has(page.id)) continue
+    if (page.internalOnly === true || protectedPages.has(page.id)) {
+      for (const key of page.children) excluded.add(key)
+    } else editable.push(page)
+  }
+  for (const key of foreignNodes) if (Object.hasOwn(snapshot.nodes, key)) excluded.add(key)
+  for (const key of excluded) {
+    if (!id(key) || !Object.hasOwn(snapshot.nodes, key)) return { ok: false, error: invalid() }
+    const { children } = snapshot.nodes[key]
+    if (children === undefined) continue
+    if (!Array.isArray(children)) return { ok: false, error: invalid() }
+    for (const child of children) excluded.add(child)
+  }
+
+  const visited = new Set()
+  const localNodes = []
+  for (const page of editable) {
     const stack = [...page.children].reverse()
     while (stack.length) {
       const nodeId = stack.pop()
-      if (typeof nodeId !== 'string' || visited.has(nodeId)) continue
+      if (!id(nodeId) || !Object.hasOwn(snapshot.nodes, nodeId)) return { ok: false, error: invalid() }
+      if (visited.has(nodeId) || excluded.has(nodeId)) continue
       const node = snapshot.nodes[nodeId]
-      if (!node) continue
       visited.add(nodeId)
       localNodes.push(node)
       if (node.children !== undefined) {
@@ -136,16 +153,17 @@ function collectLocalStyles(snapshot, documentId, allowedKinds, overLimit, inval
   if (!isRecord(snapshot) || snapshot.id !== documentId) return { ok: false, error: invalid() }
   const system = snapshot.designSystem
   if (system == null) return { ok: true, rows: [] }
-  if (!isRecord(system) || !isRecord(system.styles) ||
+  if (!isRecord(system) || (system.styles !== undefined && !isRecord(system.styles)) ||
       (system.sketchContainers !== undefined && !isRecord(system.sketchContainers)) ||
       (system.libraries !== undefined && !isRecord(system.libraries))) {
     return { ok: false, error: invalid() }
   }
-  const entries = Object.entries(system.styles)
+  const entries = Object.entries(system.styles ?? {})
   if (entries.length > limits.nodes) return { ok: false, error: overLimit() }
   const bag = system.sketchContainers ?? {}
   const idMap = bag.sharedStyleIds
   if (idMap !== undefined && !isRecord(idMap)) return { ok: false, error: invalid() }
+  const styleKey = key => wireUuid(key) ? key.toUpperCase() : key
   const foreign = new Set()
   // Match the native export ownership exclusion, without exposing archive
   // data or opening a linked library.
@@ -157,11 +175,7 @@ function collectLocalStyles(snapshot, documentId, allowedKinds, overLimit, inval
     for (const entry of group) {
       const wire = entry?.localSharedStyle?.do_objectID
       if (!id(wire)) return { ok: false, error: invalid() }
-      foreign.add(wire)
-      if (idMap && Object.hasOwn(idMap, wire)) {
-        if (!id(idMap[wire])) return { ok: false, error: invalid() }
-        foreign.add(idMap[wire])
-      }
+      foreign.add(styleKey(wire))
     }
   }
   const installedStyles = bag.sketchInstalledStyles
@@ -169,16 +183,25 @@ function collectLocalStyles(snapshot, documentId, allowedKinds, overLimit, inval
     if (!isRecord(installedStyles)) return { ok: false, error: invalid() }
     const installedEntries = Object.entries(installedStyles)
     if (installedEntries.length > limits.nodes) return { ok: false, error: overLimit() }
-    for (const [styleKey, libraryId] of installedEntries) {
-      if (!id(styleKey) || !id(libraryId)) return { ok: false, error: invalid() }
-      foreign.add(styleKey)
+    for (const [key, libraryId] of installedEntries) {
+      if (!id(key) || !id(libraryId)) return { ok: false, error: invalid() }
+      foreign.add(styleKey(key))
+    }
+  }
+  if (idMap) {
+    const mapped = Object.entries(idMap)
+    if (mapped.length > limits.nodes) return { ok: false, error: overLimit() }
+    for (const [wire, key] of mapped) {
+      if (!foreign.has(styleKey(wire))) continue
+      if (!id(key)) return { ok: false, error: invalid() }
+      foreign.add(styleKey(key))
     }
   }
   if (entries.some(([, style]) => !isRecord(style) || !['paint', 'text', 'effect', 'grid'].includes(style.kind))) {
     return { ok: false, error: invalid() }
   }
   const rows = entries
-    .filter(([key, style]) => allowedKinds.includes(style.kind) && !foreign.has(key) && !key.includes('/'))
+    .filter(([key, style]) => allowedKinds.includes(style.kind) && !foreign.has(styleKey(key)) && !key.includes('/'))
     .map(([styleId, style]) => ({ id: styleId, name: style.name, kind: style.kind }))
   return { ok: true, rows }
 }
@@ -225,19 +248,17 @@ export async function discoverSketchAssets(operation, kinds, args, context, term
     if (!isRecord(snapshot)) return invalid()
     const ownership = collectOwnershipExclusions(snapshot, invalid)
     if (!ownership.ok) return ownership.error
-    const walked = collectEditablePageNodes(snapshot, documentId, ownership.protectedPages, overLimit, invalid)
+    const walked = collectEditablePageNodes(snapshot, documentId, ownership, overLimit, invalid)
     if (!walked.ok) return walked.error
     if (isTemplate) {
       // Match the native Sketch Components view's typed template predicate;
       // traverse only editable user pages and exclude component definitions.
       rows = walked.nodes.filter(node =>
         node.kind === 'frame' && node.sketchTemplate === true && (node.graphic === true) === isGraphic &&
-        node.instanceOrigin == null && node.instance == null && !node.component && !node.componentSet &&
-        !ownership.foreignNodes.has(node.id))
+        node.instanceOrigin == null && node.instance == null && !node.component && !node.componentSet)
     } else {
       rows = walked.nodes
-        .filter(node => isRecord(node.component) && !node.componentSet && node.instanceOrigin == null &&
-          !ownership.foreignNodes.has(node.id))
+        .filter(node => isRecord(node.component) && !node.componentSet && node.instanceOrigin == null)
         .map(node => ({ id: node.id, name: node.name, componentSet: false }))
     }
   }
@@ -251,6 +272,19 @@ export async function discoverSketchAssets(operation, kinds, args, context, term
         (system.sketchContainers !== undefined && !isRecord(system.sketchContainers)))) {
       return failure('invalid_assets_snapshot', 'The native swatch metadata is invalid.')
     }
+    const foreignSwatchWires = new Set()
+    const foreignSwatches = system?.sketchContainers?.foreignSwatches
+    if (foreignSwatches !== undefined) {
+      if (!Array.isArray(foreignSwatches)) {
+        return failure('invalid_assets_snapshot', 'The native swatch metadata is invalid.')
+      }
+      if (foreignSwatches.length > limits.nodes) return overLimit()
+      for (const entry of foreignSwatches) {
+        const localWire = entry?.localSwatch?.do_objectID
+        if (!wireUuid(localWire)) return failure('invalid_assets_snapshot', 'The native foreign swatch has no valid identifier.')
+        foreignSwatchWires.add(localWire.toUpperCase())
+      }
+    }
     const receipt = system?.sketchContainers?.sketchSwatchVariables
     if (receipt === undefined) rows = []
     else {
@@ -259,18 +293,6 @@ export async function discoverSketchAssets(operation, kinds, args, context, term
       }
       const entries = Object.entries(receipt)
       if (entries.length > limits.swatchReceipts) return overLimit()
-      const foreignSwatchWires = new Set()
-      const foreignSwatches = system.sketchContainers?.foreignSwatches
-      if (foreignSwatches !== undefined) {
-        if (!Array.isArray(foreignSwatches)) {
-          return failure('invalid_assets_snapshot', 'The native swatch metadata is invalid.')
-        }
-        if (foreignSwatches.length > limits.nodes) return overLimit()
-        for (const entry of foreignSwatches) {
-          const localWire = entry?.localSwatch?.do_objectID
-          if (typeof localWire === 'string' && localWire) foreignSwatchWires.add(localWire.toUpperCase())
-        }
-      }
       rows = []
       // Local admitted swatches match the client's local ownership predicate:
       // non-namespaced local color variables mapped to a valid Sketch wire UUID

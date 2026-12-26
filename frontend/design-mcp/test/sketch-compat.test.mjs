@@ -1626,3 +1626,46 @@ test('library inventory covers both native catalogues and rejects incomplete or 
     assert.equal((await read(patch)).error?.code, 'invalid_document_snapshot')
   }
 })
+
+async function readLocalAssets(kind, snapshot) {
+  const reads = ['component.list', 'style.list'].map(name => ({ ...method, name }))
+  const { backend } = native({ ...success, result: { id: doc.id, ...snapshot } }, [method, ...reads])
+  return new SketchCompatibilityBackend({ connect: async () => backend }).callTool('get_design_assets', { kind })
+}
+
+test('local assets exclude internal pages, external component descendants and inherited node keys', async () => {
+  const symbol = id => ({ id, name: id, kind: 'frame', component: {} })
+  const template = id => ({ id, name: id, kind: 'frame', sketchTemplate: true })
+  const nodes = { local: symbol('local'), hidden: symbol('hidden'), template: template('template'),
+    set: { id: 'set', componentSet: true, children: ['variant'] }, variant: symbol('variant') }
+  const snapshot = {
+    nodes, nodeCount: Object.keys(nodes).length,
+    designSystem: { libraries: { kit: { componentIds: ['set'] } } },
+    pages: [{ id: 'page', children: ['set', 'local', 'variant'] },
+      { id: 'internal', internalOnly: true, children: ['hidden', 'template'] }],
+  }
+  assert.deepEqual((await readLocalAssets('symbol', snapshot)).result.items, [{ id: 'local', name: 'local' }])
+  assert.deepEqual((await readLocalAssets('frame-template', snapshot)).result.items, [])
+  assert.deepEqual((await readLocalAssets('frame-template', { ...snapshot, designSystem: undefined })).result.items, [])
+  const bad = await readLocalAssets('symbol', { ...snapshot, pages: [{ id: 'p', children: ['toString'] }] })
+  assert.equal(bad.error?.code, 'invalid_assets_snapshot')
+})
+
+test('missing style collections are empty, foreign UUIDs ignore case and corrupt swatch receipts fail closed', async () => {
+  const absent = await readLocalAssets('layer-style', { designSystem: { collections: {}, variables: {} } })
+  assert.deepEqual(absent.result?.items, [])
+  const a = 'aabbccdd-1111-2222-3333-444455556666'
+  const b = '11223344-aaaa-bbbb-cccc-ddddeeeeffff'
+  const styles = Object.fromEntries([a, b, 'alias', 'local'].map(name => [name, { name, kind: 'paint' }]))
+  const sketchContainers = {
+    foreignLayerStyles: [{ localSharedStyle: { do_objectID: a.toUpperCase() } }],
+    sharedStyleIds: { [a]: 'alias' }, sketchInstalledStyles: { [b.toUpperCase()]: 'library' },
+  }
+  const result = await readLocalAssets('layer-style', { designSystem: { styles, sketchContainers } })
+  assert.deepEqual(result.result.items, [{ id: 'local', name: 'local' }])
+  for (const entry of [null, 'broken', { localSwatch: { do_objectID: 123 } }]) {
+    const reply = await readLocalAssets('color-swatch', { designSystem: { variables: {},
+      sketchContainers: { sketchSwatchVariables: {}, foreignSwatches: [entry] } } })
+    assert.equal(reply.error?.code, 'invalid_assets_snapshot')
+  }
+})
