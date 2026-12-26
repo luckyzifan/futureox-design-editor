@@ -81,11 +81,12 @@ async function setInput(input: HTMLInputElement, value: string) {
   })
 }
 
-async function setSelect(select: HTMLSelectElement, value: string) {
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(select, value)
-    select.dispatchEvent(new Event('change', { bubbles: true }))
-  })
+async function setSelect(select: HTMLButtonElement, value: string) {
+  await act(async () => select.click())
+  const menu = document.getElementById(select.getAttribute('aria-controls') ?? '')
+  const option = menu?.querySelector<HTMLButtonElement>(`[role="option"][data-value="${value}"]`)
+  if (!option) throw new Error('Missing template library option')
+  await act(async () => option.click())
 }
 
 test('#5153.1 modernized Sketch presets exclude Figma plugin category, fix iPhone SE, and update tablet/desktop/watch/Android', () => {
@@ -120,7 +121,7 @@ test('#5153.1 SketchTemplateBrowser applies query filter and swap orientation to
   editor = new Editor(doc)
   await act(async () => root!.render(<SketchFrameTemplates editor={editor!} />))
 
-  const librarySelect = host!.querySelector<HTMLSelectElement>('select.sketch-template-library')!
+  const librarySelect = host!.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Template Library"]')!
   expect(librarySelect).not.toBeNull()
   await setSelect(librarySelect, 'local')
   expect(host!.querySelectorAll('[data-template-source]')).toHaveLength(2)

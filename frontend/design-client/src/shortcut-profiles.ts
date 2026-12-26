@@ -585,8 +585,11 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
   )
   if (uiMode === 'sketch' && platform === 'mac' && desktop) bindings.unshift(
     { command: 'zoom-top-level-frame', combo: 'Mod+4' },
-    { command: 'zoom-previous-frame', combo: 'Home' },
-    { command: 'zoom-next-frame', combo: 'End' },
+    // The explicit Figma shortcut profile already registers Home and End.
+    ...(profile === 'figma-like' ? [] : [
+      { command: 'zoom-previous-frame' as const, combo: 'Home' },
+      { command: 'zoom-next-frame' as const, combo: 'End' },
+    ]),
     { command: 'align-left', combo: 'Ctrl+Mod+ArrowLeft' },
     { command: 'align-right', combo: 'Ctrl+Mod+ArrowRight' },
     { command: 'align-top', combo: 'Ctrl+Mod+ArrowUp' },
@@ -904,7 +907,9 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
     bindings.push({ command: 'open-layer-find', combo: 'Mod+F' })
     bindings.push({ command: 'open-layer-find-replace', combo: 'Alt+Mod+F', physicalCode: 'KeyF' })
     bindings.push({ command: 'find-next', combo: 'Mod+Shift+F', physicalCode: 'KeyF' })
-    bindings.push({ command: 'find-previous', combo: 'Mod+Shift+D', physicalCode: 'KeyD' })
+    // Desktop Sketch already uses this chord for Duplicate Behind.
+    if (uiMode !== 'sketch' || platform !== 'mac')
+      bindings.push({ command: 'find-previous', combo: 'Mod+Shift+D', physicalCode: 'KeyD' })
   }
   if (profile === 'figma-like' && platform === 'mac' && !figmaDev) bindings.push({ command: 'set-tool-eyedropper', combo: 'Ctrl+C' })
   if (profile === 'figma-like' && !figmaDev) bindings.push({ command: 'set-tool-pencil', combo: 'Alt+P' })

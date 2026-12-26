@@ -2718,8 +2718,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     return importDesignFile(file, 'open', { openInNewTab })
   }
   function openDroppedDesignBatch(files: readonly File[], skipped: readonly File[] = []) {
-    return openDroppedBatch(files, skipped, {
-      locale,
+    return openDroppedBatch(files, skipped, { locale,
       openOne: file => openDroppedDesign(file, true),
       shouldStop: () => Boolean(largeDocumentRef.current),
       isHome: () => showHomeRef.current,
@@ -3547,6 +3546,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         onDropFiles={async files => {
           const decision = classifyEditorDrop(files, true)
           if (decision.kind !== 'open-designs') return false
+          if (files.length === 1) { await openDroppedDesign(files[0]); return 'pending' }
           return openDroppedDesignBatch(
             decision.indexes.map(index => files[index]),
             decision.skippedIndexes?.map(index => files[index]) ?? [],

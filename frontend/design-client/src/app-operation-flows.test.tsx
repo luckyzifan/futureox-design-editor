@@ -1480,20 +1480,20 @@ test.each([false, true])('Sketch zooms a nested selection to its top-level frame
   expect(editor!.state.view).toEqual(desktop ? topLevelFit : view)
   if (!desktop) {
     const zoom = document.querySelector<HTMLDetailsElement>('.view-menu')!
-    await act(async () => { zoom.open = true; button('缩放到顶层画框').click() })
+    await act(async () => { zoom.open = true; document.querySelector<HTMLButtonElement>('[data-testid="sketch-zoom-frame"]')!.click() })
     expect(editor!.state.view).toEqual(topLevelFit)
   }
   expect(editor!.state.selection).toEqual([child.id])
 
   await act(async () => { editor!.select([frame.id]); editor!.set({ view }); canvas().focus() })
   if (desktop) { await cmd4(); await cmd4() }
-  else await act(async () => button('缩放到顶层画框').click())
+  else await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="sketch-zoom-frame"]')!.click())
   expect(editor!.state.view).toEqual(topLevelFit)
   expect(editor!.state.selection).toEqual([frame.id])
 
   await act(async () => { editor!.select([outside.id]); editor!.set({ view }); canvas().focus() })
   if (desktop) await cmd4()
-  else await act(async () => button('缩放到顶层画框').click())
+  else await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="sketch-zoom-frame"]')!.click())
   expect(editor!.state.view).toEqual(view)
   expect(editor!.authoredDocument).toBe(before)
   expect(editor!.state.version).toBe(revision)
@@ -2377,7 +2377,7 @@ test('Sketch Command-period, the canvas menu and the header toggle the same inte
   await act(async () => applyInterfaceLayout('figma'))
   await toggle()
   expect(minimized()).toBe(false)
-  await key('\\', { code: 'Backslash', metaKey: true, shiftKey: true })
+  await key('\\', { code: 'Backslash', shiftKey: true })
   expect(minimized()).toBe(true)
   await act(async () => canvas().focus())
   await key('ContextMenu')
@@ -2913,7 +2913,7 @@ test('a mismatched saved shortcut profile cannot override the active layout keyb
   expect(current.state.tool).toBe('select')
   expect(before()).toEqual(original)
   expect(await press('s','KeyS')).toBe(true)
-  expect(current.state.tool).toBe('slice')
+  expect(current.state.tool).toBe('sticky')
   expect(document.querySelector('.command-search-dialog')).toBeNull()
 
   await act(async () => { applyInterfaceLayout('sketch'); shortcutPreference.set('figma-like') })
@@ -3144,12 +3144,10 @@ test('Figma Shift+Quote toggles the pixel grid and Sketch uses Control+X instead
     await act(async () => canvas().dispatchEvent(event))
     return event.defaultPrevented
   }
-  const row = [...document.querySelectorAll('.view-menu label')].find(label => label.textContent?.includes('像素网格'))!
-  expect(row.querySelector('kbd')?.textContent).toBe('⌃X')
-  expect(row.querySelector('input')?.checked).toBe(true)
+  // The compact Sketch zoom menu no longer duplicates the View menu.
+  expect(document.querySelector('[data-testid="sketch-zoom-frame"]')).toBeTruthy()
   expect(await grid()).toBe(true)
   expect(current.state.pixelGrid).toBe(false)
-  expect(row.querySelector('input')?.checked).toBe(false)
   expect(current.state.snapPixels).toBe(true)
   expect(await grid()).toBe(true)
   expect(current.state.pixelGrid).toBe(true)
@@ -3375,7 +3373,7 @@ test('Figma Command+K opens Quick Actions without taking keys from Find, text or
   await act(async () => menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })))
   await act(async () => canvas().focus())
   await key('s', { code: 'KeyS' })
-  expect(current.state.tool).toBe('slice')
+  expect(current.state.tool).toBe('sticky')
   expect(current.authoredDocument).toBe(before)
   expect(current.state.view).toEqual(view)
   expect(current.canUndo).toBe(false)

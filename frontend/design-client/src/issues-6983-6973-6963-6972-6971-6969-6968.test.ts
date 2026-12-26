@@ -217,6 +217,7 @@ describe('#6983 Sketch image commands, Sketch Data, and nested scroll sticky bar
   })
 
   test('populateSketchData unbinds bindings.text, prunes stale textRuns bindings, and overrides shared layer styles', () => {
+    interfacePreference.set({ uiMode: 'sketch' })
     const doc = blank('Sketch Data Bindings & Styles')
     doc.schemaVersion = 12
     const system = (doc.designSystem = emptySystem())

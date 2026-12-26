@@ -234,7 +234,9 @@ test('floating underline toggles off and a collapsed caret formats without throw
   await act(async () => underline.click())
   expect(preview.mock.calls.at(-1)![0].textRuns).toEqual(expect.arrayContaining([expect.objectContaining({ start: 1, end: 5, underline: true })]))
   await act(async () => underline.click())
-  expect(preview.mock.calls.at(-1)![0].textRuns).toEqual(expect.arrayContaining([expect.objectContaining({ start: 1, end: 5, underline: undefined })]))
+  const off = preview.mock.calls.at(-1)?.[0].textRuns
+  expect(off).toEqual([{ start: 1, end: 5 }])
+  expect(off?.[0].underline).toBeUndefined()
   await act(async () => {
     area.setSelectionRange(2, 2)
     document.dispatchEvent(new Event('selectionchange', { bubbles: true }))

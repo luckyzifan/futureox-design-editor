@@ -534,11 +534,15 @@ describe('#7099 selection-colors instance detach styleRefs, resetSelectionColorO
     doc.nodes = { [g1.id]: g1, [g2.id]: g2, [noiseRect.id]: noiseRect }
     doc.pages[0].children = [g1.id, g2.id, noiseRect.id]
 
+    // #7507 keeps variable-bound and literal stops in separate edit groups.
     const grads = selectionGradients(doc, [g1.id, g2.id])
-    expect(grads).toHaveLength(1)
-    expect(grads[0].uses).toHaveLength(2)
-    expect(grads[0].uses.find(u => u.id === g1.id)?.linked).toBe(true)
-    expect(grads[0].uses.find(u => u.id === g2.id)?.linked).toBe(false)
+    expect(grads.map(row => row.uses.map(u => [u.id, u.linked]))).toEqual([
+      [[g1.id, true]], [[g2.id, false]],
+    ])
+    delete g1.bindings
+    const literal = selectionGradients(doc, [g1.id, g2.id])
+    expect(literal).toHaveLength(1)
+    expect(literal[0].uses.map(u => u.id)).toEqual([g1.id, g2.id])
 
     const noiseGroups = selectionColors(doc, [noiseRect.id])
     const secondary = noiseGroups.find(g => g.color === '#aabbcc')!

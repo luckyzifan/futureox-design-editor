@@ -29,7 +29,7 @@ import { bundledImportFonts, loadBundledCjkTypeface, loadBundledTypeface } from 
 import { bundledCjkFaceById, documentFontBudgetAllows } from './bundled-cjk-fonts'
 import { suggestDocumentFont, substituteMissingFonts, suggestionNote, type FontDecision } from './font-substitution'
 import { commitPendingEdits } from './pending-edits'
-import type { FontResource } from './font-matching'
+import { sourceFonts, type FontResource } from './font-matching'
 import type { LocalFontItem } from './font-family-groups'
 import { fontAccessStatus } from './SystemFontPicker'
 
@@ -147,7 +147,18 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
     }
     return rows
   }, [doc, faces, localFonts])
-  const visibleMissing = missing.slice(0, MAX_MISSING_ROWS)
+  // Keep the active layer's missing family accessible even when a reverse
+  // tree walk encounters hundreds of unrelated text nodes first.
+  const visibleMissing = useMemo(() => {
+    const top = missing.slice(0, MAX_MISSING_ROWS)
+    const primary = selected.length === 1 ? doc.nodes[selected[0]] : undefined
+    if (missing.length > top.length && primary?.kind === 'text') {
+      const family = sourceFonts(doc, primary).style
+      const row = family && missing.find(item => item.name === family)
+      if (row && !top.includes(row)) return [row, ...top.slice(0, -1)]
+    }
+    return top
+  }, [missing, selected, doc])
   const hiddenMissing = missing.length - visibleMissing.length
   const fontTotals = useMemo(() => {
     let bytes = 0

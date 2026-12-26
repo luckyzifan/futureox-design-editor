@@ -88,7 +88,7 @@ test('Figma zoom accepts absolute percentages and keeps decimal percentages', as
     [50, '125', 125],
   ] as const) {
     if (!menu.open) await act(async () => summary.click())
-    await act(async () => button(`缩放到 ${start}%`).click())
+    await act(async () => button(`缩放至 ${start}%`).click())
     expect(summary.textContent).toBe(`${start}%`)
     await act(async () => summary.click())
     await act(async () => {
@@ -303,7 +303,7 @@ test.each(['figma', 'sketch'] as const)('%s file menu owns keyboard navigation a
     const key = async (key: string) => act(async () => {
       document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, code: key, cancelable: true, bubbles: true }))
     })
-    await key('ArrowRight')
+    await key('ArrowDown')
     expect(document.activeElement).not.toBe(first)
     await key('Tab')
     expect(menu.contains(document.activeElement)).toBe(true)

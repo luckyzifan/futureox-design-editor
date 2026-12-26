@@ -56,8 +56,8 @@ it('preserves original indexes when omitting local-only formats and keeps legacy
  const e=new Editor(validateDocument(decodeDocumentBinary(encodeDocumentBinary(d))))
  try {
   expect(await read(e)).toEqual([[
-   {format:'PNG',suffix:'-old',constraint:{type:'SCALE',value:0.75},contentsOnly:true,useAbsoluteBounds:true},
-   {format:'JPG',suffix:'-new',constraint:{type:'SCALE',value:1.5},contentsOnly:false,useAbsoluteBounds:false},
+   {format:'PNG',suffix:'-old',colorProfile:'DOCUMENT',constraint:{type:'SCALE',value:0.75},contentsOnly:true,useAbsoluteBounds:true},
+   {format:'JPG',suffix:'-new',colorProfile:'DOCUMENT',constraint:{type:'SCALE',value:1.5},contentsOnly:false,useAbsoluteBounds:false},
   ]])
   expect(e.canUndo).toBe(false)
  }finally{e.dispose()}

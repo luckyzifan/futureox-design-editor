@@ -15,7 +15,7 @@ function editorWithSelection() {
     doc.pages[0].children.push(item.id)
   }
   const editor = new Editor(doc)
-  editor.select([nonText.id, second.id, locked.id, first.id])
+  editor.select([nonText.id, second.id, first.id])
   return { editor, first, second, sentinel, nonText, locked }
 }
 
@@ -55,5 +55,17 @@ test('changing the selection invalidates the request before any writes', () => {
     editor.select([sentinel.id])
     expect(()=>request.apply(['one','two'])).toThrow('selection changed')
     expect(editor.authoredDocument).toEqual(before)
+  } finally { editor.dispose() }
+})
+
+
+test('mixed locked supplier requests are rejected before opening a transaction', () => {
+  const { editor, first, locked } = editorWithSelection()
+  try {
+    editor.select([first.id, locked.id])
+    const before = editor.authoredDocument
+    expect(() => prepareSketchTextSupplier(editor)).toThrow(/锁定|locked/i)
+    expect(editor.authoredDocument).toBe(before)
+    expect(editor.canUndo).toBe(false)
   } finally { editor.dispose() }
 })

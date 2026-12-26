@@ -1,3 +1,4 @@
+import { projectedNode } from './immutable-document'
 import { componentLibraryOwners } from './design-system'
 import { isProtectedPage, protectedPageIds } from './fig-document'
 import { allParents, type ParentMap } from './geometry'
@@ -31,7 +32,7 @@ export function protectedNodeReason(
 ): 'library' | 'page' | 'cycle' | null {
   let current: string | undefined = nodeId
   const seen = new Set<string>()
-  while (current && doc.nodes[current]) {
+  while (current && projectedNode(doc, current)) {
     if (seen.has(current)) return 'cycle'
     seen.add(current)
     if (scope.libraryOwned?.has(current)) return 'library'

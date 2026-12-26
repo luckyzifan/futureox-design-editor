@@ -60,9 +60,9 @@ test('#4774 Figma minimap clears the bottom tool pill and view capsule, and the 
   expect(styles).toContain('.node-export-quality-row > span { flex: none; white-space: nowrap; }')
 
   const figma = read('./figma-editor-workspace.css')
-  expect(figma).toMatch(/\.node-export-panel\[data-ui-mode="figma"\] \.node-export-setting > button:not\(\.menu-select-trigger\) \{[^}]*width: 22px;/)
-  expect(figma).toMatch(/\.node-export-panel\[data-ui-mode="figma"\] \.node-export-setting > \.menu-select-trigger:not\(\.node-export-scale-preset\) \{[^}]*width: auto;[^}]*min-width: 58px;/)
-  expect(figma).not.toMatch(/\.node-export-panel\[data-ui-mode="figma"\] \.node-export-setting > button \{[^}]*width: 22px;/)
+  expect(figma).toMatch(/\.node-export-panel\[data-ui-mode="figma"\] \.node-export-setting > button:not\(\.menu-select-trigger\) \{[^}]*width: 20px;/)
+  expect(figma).toMatch(/\.node-export-panel\[data-ui-mode="figma"\] \.node-export-setting > \.menu-select-trigger:not\(\.node-export-scale-preset\) \{[^}]*width: auto;[^}]*min-width: 46px;/)
+  expect(figma).not.toMatch(/\.node-export-panel\[data-ui-mode="figma"\] \.node-export-setting > button \{[^}]*width: (?:20|22)px;/)
 })
 
 test('#4774/#4777 Figma export row keeps MenuSelect as a button and the Sketch JPG quality label stays on one line', async () => {

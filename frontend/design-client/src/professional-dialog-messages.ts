@@ -206,7 +206,7 @@ const english: Readonly<Record<string, string>> = Object.freeze({
   "当前首个填充不支持扩展颜色编辑。": "The first fill does not support extended color editing.",
   "解除绑定": "Unbind",
   "无效的外部原型链接或目标": "Invalid external prototype URL or target",
-  "开发模式只能查看，不能修改文档": "Dev Mode is view-only and cannot modify the document.",
+  "开发模式只能查看，不能修改文档": "Dev Mode is view-only; documents cannot be modified.",
   "当前文档为只读，无法修改文档设置。": "This document is read-only. Document settings cannot be modified.",
   "无法启用广色域 / HDR": "Could not enable wide color / HDR.",
   "当前文档为只读，无法修改字体设置。": "This document is read-only. Font settings cannot be modified.",

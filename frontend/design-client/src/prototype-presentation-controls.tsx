@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { ChevronLeft, ChevronRight, Play, RotateCcw } from 'lucide-react'
 import { AppSelect } from './AppSelect'
+import { ColorSwatchPicker } from './ColorInput'
 import { desktopBridge } from './desktop'
 import type { InterfaceLocale } from './interface-preference'
 import { normalizeSafePrototypeUrl, type PrototypePendingLink } from './prototype'
@@ -86,13 +87,12 @@ export function PrototypeStageBackgroundControl({
       <label className="prototype-option-field prototype-custom-bg-picker">
         <span>{playerText.customBackgroundColor[locale]}</span>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-          <input
-            type="color"
-            data-testid="prototype-stage-custom-color"
-            aria-label={playerText.customBackgroundColor[locale]}
+          <ColorSwatchPicker
+            testId="prototype-stage-custom-color"
+            label={playerText.customBackgroundColor[locale]}
             value={pickerValue}
-            onChange={event => {
-              const normalized = normalizeHexBackdropColor(event.currentTarget.value)
+            onChange={color => {
+              const normalized = normalizeHexBackdropColor(color)
               if (normalized) {
                 setHexDraft(normalized)
                 onChangeCustomColor(normalized)

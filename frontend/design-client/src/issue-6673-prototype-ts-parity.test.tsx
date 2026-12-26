@@ -625,7 +625,10 @@ describe('#6673 Section I.4, II.1, II.3 & #7271 — Presentation UX, Shortcuts T
     // Custom background color picker alongside the 5 presets.
     const options = host.querySelector<HTMLDetailsElement>('[data-testid="prototype-options"]')
     if (options) options.open = true
-    const colorInput = host.querySelector<HTMLInputElement>('[data-testid="prototype-stage-custom-color"]')
+    const colorButton = host.querySelector<HTMLButtonElement>('[data-testid="prototype-stage-custom-color"]')
+    expect(colorButton?.getAttribute('aria-haspopup')).toBe('dialog')
+    expect(host.querySelector('input[type="color"]')).toBeNull()
+    const colorInput = host.querySelector<HTMLInputElement>('[data-testid="prototype-stage-custom-color-hex"]')
     expect(colorInput).not.toBeNull()
     await act(async () => { if (colorInput) setInputValue(colorInput, '#f0f4ff') })
     expect(player()?.dataset.stageTone).toBe('light')
