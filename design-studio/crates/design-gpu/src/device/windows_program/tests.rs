@@ -127,6 +127,78 @@ fn dispatch_is_bounded_and_keeps_the_selected_body() {
 
 #[cfg(windows)]
 #[test]
+fn byte_glass_keeps_distinct_rounding_and_only_specializes_hardware_keys() {
+    let mut u = [0.; 256];
+    u[46] = 3.;
+    u[47] = 8.;
+    let source = futureox_design_kernel::gpu::BYTE_VECTOR_SHADER;
+    for (capture, key) in [(0., LOCAL_BYTE_GLASS), (1., CAPTURED_BYTE_GLASS)] {
+        u[48] = capture;
+        assert_eq!(slot(34, &u), key);
+        assert!(key < SLOTS);
+        for (i, x) in [(48, 2.), (253, 1.), (46, 4.), (47, 7.), (240, 0.25)] {
+            let mut other = u;
+            other[i] = x;
+            assert_eq!(slot(34, &other), 34);
+        }
+        let full = specialize(source, 34, key).unwrap();
+        let used = reachable::paint_source(&full).unwrap();
+        assert_eq!(used.contains("t=fmaRN(f32(tap)"), capture == 1.);
+        assert_eq!(used.contains("divideRN(result.x,weights)"), capture == 0.);
+        assert_eq!(used.contains("fn bytePairClamped("), capture == 1.);
+        assert_eq!(used.contains("fn bytePairAt("), capture == 0.);
+        assert!(used.contains("return figmaSampleQ8Pair("));
+        assert!(used.contains("result=applyGlassTint(result);"));
+        validate(&used);
+        assert!(specialize(&source.replace("if(capturedSpectrum)", "if(true)"), 34, key).is_err());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn byte_gradient_prunes_only_unreachable_paths() {
+    let mut u = [0.; 256];
+    for (mode, key) in [(2, BYTE_GRADIENT), (16, BYTE_GRADIENT_MASKED)] {
+        for kind in [1., 2., 4., 5.] {
+            u[28] = kind;
+            assert_eq!(slot(mode, &u), key);
+            assert!(key < SLOTS);
+            for (index, value) in [(199, -1.), (34, -1.), (240, 0.5), (28, 3.)] {
+                let mut other = u;
+                other[index] = value;
+                assert_eq!(slot(mode, &other), mode);
+            }
+        }
+        let shader = futureox_design_kernel::gpu::BYTE_VECTOR_SHADER;
+        let full = specialize(shader, mode, key).unwrap();
+        let used = reachable::paint_source(&full).unwrap();
+        for retained in [
+            "let t=gradientT(p,q,kind)",
+            "gradientStopAlpha(hit-1u)",
+            "colourMix(left.r,right.r,k)",
+            "paint=round(rgba*opacity)/255.",
+            "var result=paint*at(sourceA,p,u(1)).a",
+        ] {
+            assert!(used.contains(retained), "{retained}");
+        }
+        for absent in [
+            "fn sketchGradientPaint(",
+            "fn sketchPerceptual(",
+            "fn linearImage(",
+        ] {
+            assert!(!used.contains(absent), "{absent}");
+        }
+        validate(&used);
+        let drift = shader.replace(
+            "if(sketch){paint=sketchGradientPaint(q);}",
+            "if(sketch){paint=vec4<f32>(0);}",
+        );
+        assert!(specialize(&drift, mode, key).is_err());
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn normal_backdrop_uses_a_distinct_key_without_changing_sampling_or_rounding() {
     let mut u = [0.; 256];
     for managed in [0., 1.] {
@@ -327,6 +399,14 @@ fn windows_shaders_validate_for_both_compilers_and_byte_and_float_surfaces() {
             (2, 2),
             (16, SOLID_MASKED),
             (24, DEVICE_RESOLVE),
+            #[cfg(windows)]
+            (2, BYTE_GRADIENT),
+            #[cfg(windows)]
+            (16, BYTE_GRADIENT_MASKED),
+            #[cfg(windows)]
+            (34, LOCAL_BYTE_GLASS),
+            #[cfg(windows)]
+            (34, CAPTURED_BYTE_GLASS),
             #[cfg(windows)]
             (25, NORMAL_REPLACE),
             (3, NORMAL),
