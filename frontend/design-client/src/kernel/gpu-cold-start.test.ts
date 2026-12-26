@@ -69,7 +69,16 @@ test('the worker announces GPU program construction before every preview device 
   expect(creations).toHaveLength(3)
   for (const { index } of creations) expect(preview.slice(index - 40, index)).toMatch(/announceGpuBuild\(\)\s+$/)
   // Optional warm-up and source-display commands are not previews: no launch budget applies to them.
-  const commands = source.slice(source.indexOf("if (request.command === 'warm-canvas-preparation')"), source.indexOf("if (request.command === 'park-gpu')"))
+  const warm = source.indexOf("if (request.command === 'warm-canvas-preparation' || request.command === 'prepare-source-display')")
+  const park = source.indexOf("if (request.command === 'park-gpu')", warm)
+  expect(warm).toBeGreaterThan(0)
+  expect(park).toBeGreaterThan(warm)
+  const commands = source.slice(warm, park)
+  expect(commands).toContain("const canvas = request.command === 'warm-canvas-preparation'")
+  const cold = commands.slice(commands.indexOf('if (canvas && coldStartProgramsEnabled())'), commands.indexOf('if (!gpu && preparation'))
+  expect(cold).toContain("allowsResidentSdr(executionPolicy)) await engine(lanes.get('canvas'))")
+  expect(cold).toContain('self.postMessage({ id: request.id }); return')
+  expect(cold).not.toContain('createGpu(')
   expect(commands).toContain('createGpu(')
   expect(commands).not.toContain('announceGpuBuild')
   // Only the request id and a counter leave the worker.
