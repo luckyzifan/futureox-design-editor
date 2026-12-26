@@ -17,24 +17,34 @@ export function parseRendererMaxOldSpaceMb(value) {
   return mb
 }
 
+function hostCeilingMb({ total, available, constrained }) {
+  const samples = [total, available, constrained].filter(value => Number.isSafeInteger(value) && value > 0)
+  if (!samples.length) return undefined
+  const limit = Math.floor(Math.min(...samples) / MIB)
+  if (limit < 1) throw new TypeError('Invalid renderer memory constraint')
+  return limit
+}
+
 /**
  * Windows has no host-owned V8 ceiling by default, so a large document can
  * balloon the renderer to Chromium's own heuristic limit. Keep two thirds of
  * sampled physical memory for the GPU/compositor processes, sidecars and the OS,
- * clamped to a usable 1024–4096 MiB range.
+ * normally clamped to 1024–4096 MiB without exceeding sampled headroom.
  */
 export function defaultRendererMaxOldSpaceMb({ platform, total, available, constrained } = {}) {
   if (platform !== 'win32') return undefined
-  const usable = [total, available, constrained].filter(value => Number.isSafeInteger(value) && value > 0)
-  if (!usable.length) return undefined
-  const budget = Math.floor(Math.min(...usable) / 3 / MIB)
-  return Math.max(WINDOWS_DEFAULT_FLOOR_MB, Math.min(WINDOWS_DEFAULT_CEILING_MB, budget))
+  const limit = hostCeilingMb({ total, available, constrained })
+  if (limit === undefined) return undefined
+  return Math.min(limit, WINDOWS_DEFAULT_CEILING_MB, Math.max(WINDOWS_DEFAULT_FLOOR_MB, Math.floor(limit / 3)))
 }
 
-/** An explicit value wins on every platform; the derived default is Windows-only. */
+/** An explicit value must fit on every platform; the derived default is Windows-only. */
 export function selectRendererMaxOldSpaceMb(value, options = {}) {
   const configured = parseRendererMaxOldSpaceMb(value)
-  return configured === undefined ? defaultRendererMaxOldSpaceMb(options) : configured
+  if (configured === undefined) return defaultRendererMaxOldSpaceMb(options)
+  const limit = hostCeilingMb(options)
+  if (limit !== undefined && configured > limit) throw new TypeError('CORE_RENDERER_MAX_OLD_SPACE_MB exceeds host memory')
+  return configured
 }
 
 export function rendererJsFlags(maxOldSpaceMb) {

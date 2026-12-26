@@ -38,7 +38,7 @@ test('Windows derives a bounded default from the trusted startup sample', () => 
   assert.equal(defaultRendererMaxOldSpaceMb({ platform: 'darwin', total: 32 * GiB, available: 16 * GiB }), undefined)
   assert.equal(defaultRendererMaxOldSpaceMb({ platform: 'win32', total: 32 * GiB, available: 16 * GiB }), 4096)
   assert.equal(defaultRendererMaxOldSpaceMb({ platform: 'win32', total: 8 * GiB, available: 6 * GiB }), 2048)
-  assert.equal(defaultRendererMaxOldSpaceMb({ platform: 'win32', total: 2 * GiB, available: 512 * MIB }), 1024)
+  assert.equal(defaultRendererMaxOldSpaceMb({ platform: 'win32', total: 2 * GiB, available: 512 * MIB }), 512)
   assert.equal(defaultRendererMaxOldSpaceMb({ platform: 'win32' }), undefined)
   assert.equal(selectRendererMaxOldSpaceMb('auto', { platform: 'win32', total: 32 * GiB, available: 16 * GiB }), 4096)
   assert.ok(MIN_RENDERER_MAX_OLD_SPACE_MB <= 1024)

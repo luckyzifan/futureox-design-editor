@@ -1,11 +1,15 @@
 import { extname, isAbsolute, basename } from 'node:path'
-import { sanitizeHostSourceTransfer, sanitizeRendererSourceReference } from './local-peer-lifecycle.mjs'
+import { mergePeerWindows, sanitizeHostSourceTransfer, sanitizeRendererSourceReference } from './local-peer-lifecycle.mjs'
+
+export const MAX_SOURCE_GRANTS = 256
 
 export function resolveRendererSourceTransfer(source, lookup) {
   const reference = sanitizeRendererSourceReference(source)
   if (!reference) return null
   const target = lookup(reference.handle)
-  if (!target || !target.accepted || target.readOnly || typeof target.path !== 'string' ||
+  // readOnly denies transferring the grant itself. The separate readonly
+  // flag on a portable file must survive the handoff, including on re-merge.
+  if (!target || target.accepted !== true || target.readOnly || typeof target.path !== 'string' ||
       !isAbsolute(target.path) || extname(target.path).toLowerCase() !== '.fd') return null
   return sanitizeHostSourceTransfer({
     path: target.path, hash: target.hash ?? null,
@@ -43,6 +47,38 @@ export function attachTransferredSourceDocuments(documents, install) {
   return documents.map(document => {
     if (!document.source) return { id: document.id, name: document.name }
     const source = install(document.source)
-    return source ? { id: document.id, name: document.name, source } : { id: document.id, name: document.name }
+    if (!source?.handle || (document.source.readonly && !source.readonly) ||
+        (document.source.externalLock && !source.externalLock))
+      throw Object.assign(new Error('Source file binding unavailable'), { code: 'SOURCE_UNAVAILABLE' })
+    return { id: document.id, name: document.name, source }
   })
+}
+
+// Reserve capacity before staging, so a failed handoff cannot evict existing
+// open documents. The parent rolls back on either install or commit failure.
+export async function mergePeerSourceDocuments(children, { grants, grant, releaseGrant, portableSourceKey }) {
+  const staged = []
+  let committed = false
+  try {
+    const result = await mergePeerWindows(children, {
+      timeoutMs: 30_000,
+      prepareDocuments(documents) {
+        if (grants.size + documents.filter(doc => doc.source).length > MAX_SOURCE_GRANTS)
+          throw new Error('Insufficient source grants')
+        return attachTransferredSourceDocuments(documents, source => {
+          const { path, hash, readonly, immutable, externalLock } = source
+          const handle = grant(path, hash, undefined, undefined, path, { readonly, immutable, externalLock })
+          const binding = grants.get(handle)
+          if (!binding) return null
+          staged.push(handle)
+          binding.accepted = true
+          return rendererSourceTransfer(handle, source, portableSourceKey(path))
+        })
+      },
+    })
+    committed = result.ok
+    return result
+  } finally {
+    if (!committed) await Promise.all(staged.map(handle => releaseGrant(handle)))
+  }
 }

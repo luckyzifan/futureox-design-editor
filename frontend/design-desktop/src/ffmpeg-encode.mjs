@@ -36,7 +36,6 @@ const TRUSTED_STANDARD_FFMPEG_PATHS = {
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 const run = promisify(execFile)
 const audioDemuxers = new Map([['aac', 'aac'], ['mpa', 'mp3'], ['mp3', 'mp3'], ['wav', 'wav']])
-const maxAudioSourceBytes = hostLimits.maxMotionAudioBytes
 
 function isAdtsSync(bytes, offset) {
   return offset + 1 < bytes.length && bytes[offset] === 0xff && (bytes[offset + 1] & 0xf6) === 0xf0
@@ -84,7 +83,7 @@ function isMpegAudioWithOptionalId3(bytes) {
 function motionAudioSource(value) {
   if (!value || typeof value !== 'object' || Object.keys(value).some(key => !['format', 'bytes'].includes(key)) ||
       !audioDemuxers.has(value.format) || !(value.bytes instanceof Uint8Array) ||
-      value.bytes.byteLength < 12 || value.bytes.byteLength > maxAudioSourceBytes)
+      value.bytes.byteLength < 12 || value.bytes.byteLength > hostResourceLimits().maxMotionAudioBytes)
     throw fail('INVALID_REQUEST', 'Unsupported motion audio input')
   const bytes = Buffer.from(value.bytes)
   const head = bytes.subarray(0, 12)

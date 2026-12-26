@@ -49,7 +49,7 @@ import { isSupportedLaunchFilePath, launchFilesFromArgv, resolveAcceptanceProfil
 import { cleanupLocalWindowProfile, createLocalWindowProfile, resolvePrimaryUserDataProfile, seedLocalWindowProfile, sweepOrphanedLocalWindowProfiles } from './local-window-profile.mjs'
 import { createGpuCrashTracker } from './gpu-crash-policy.mjs'
 import { DEEP_LINK_SCHEME, createDeepLinkQueue, deepLinksFromArgv } from './deep-link.mjs'
-import { localWindowLaunchArguments, mergePeerWindows, parsePeerLifecycleMessage, requestPeerChildrenQuit, sanitizeInitialSourceBinding, sanitizePeerMergeDocuments, sendPeerLifecycleMessage } from './local-peer-lifecycle.mjs'; import { attachTransferredSourceDocuments, encodeInitialSourceBinding, rendererSourceTransfer, resolveRendererMergeDocuments, resolveRendererSourceTransfer } from './local-peer-merge.mjs'
+import { localWindowLaunchArguments, parsePeerLifecycleMessage, requestPeerChildrenQuit, sanitizeInitialSourceBinding, sanitizePeerMergeDocuments, sendPeerLifecycleMessage } from './local-peer-lifecycle.mjs'; import { MAX_SOURCE_GRANTS, mergePeerSourceDocuments, encodeInitialSourceBinding, rendererSourceTransfer, resolveRendererMergeDocuments, resolveRendererSourceTransfer } from './local-peer-merge.mjs'
 import { readDesignClipboard, writeDesignClipboard } from './clipboard.mjs'
 import { createScreenColorPicker } from './screen-color-picker.mjs'
 import { createLinuxDialogFacade } from './linux-file-dialog.mjs'
@@ -684,7 +684,7 @@ function grant(filePath, hash, directoryHandle, pendingPath, sourcePath = filePa
   // tabs keep their save capability for the whole session. The entries hold
   // only a path/hash, so a wide bound is cheap; the active handle is never
   // evicted.
-  if (grants.size >= 256) {
+  if (grants.size >= MAX_SOURCE_GRANTS) {
     const unused =
       [...grants.keys()].find((key) => key !== activeHandle && !grants.get(key)?.accepted) ??
       [...grants.keys()].find((key) => key !== activeHandle)
@@ -1771,14 +1771,13 @@ register('merge-all-windows', async value => {
     const children = [...localChildren].filter(child =>
       child.exitCode === null && child.signalCode === null && child.connected && typeof child.send === 'function')
     if (!children.length) return { status: 'ok', documents: [] }
-    const merged = await mergePeerWindows(children, { timeoutMs: 30_000 })
+    const merged = await mergePeerSourceDocuments(children, { grants, grant, releaseGrant, portableSourceKey })
     if (!merged.ok) {
       if (merged.cancelled) return { status: 'cancelled' }
       return { status: 'error', code: merged.timedOut ? 'MERGE_TIMEOUT' : 'MERGE_FAILED',
         message: merged.timedOut ? text.mergeTimeout : text.mergeFailed }
     }
-    const documents = attachTransferredSourceDocuments(merged.documents, source => { const handle = grant(source.path, source.hash, undefined, undefined, source.path, { readonly: source.readonly, immutable: source.immutable, externalLock: source.externalLock }); grants.get(handle).accepted = true; return rendererSourceTransfer(handle, source, portableSourceKey(source.path)) })
-    return { status: 'ok', documents }
+    return { status: 'ok', documents: merged.documents }
   } finally { mergeAllPending = false }
 }, false)
 register('workspace-reveal-library', async (value) => {

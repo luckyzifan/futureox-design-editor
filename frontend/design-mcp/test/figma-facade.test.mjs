@@ -2037,3 +2037,29 @@ test('context reports caps and resolves bindings beyond the first 256 catalog en
   assert.ok(result.variables.length === 256 && result.variables.some(entry => entry.id === 'v259'))
   assert.ok(result.styles.length === 256 && result.styles.some(entry => entry.id === 'v258'))
 })
+
+test('facade guards library ownership, node ids, preview bytes and finite operation fields', async () => {
+  const { libraryFor, bytesFromPreview, downloadNodeIds } = await import('../src/figma-facade-helpers.mjs')
+  assert.equal(libraryFor('__proto__/btn', {}), null)
+  assert.equal(libraryFor({ libraryKey: '__proto__' }, {}), null)
+  assert.equal(libraryFor('kit/btn', { kit: { name: 'Kit' } }).name, 'Kit')
+  for (const id of ['.', '..', '---']) assert.ok(downloadNodeIds(undefined, [id]).error)
+  assert.deepEqual(downloadNodeIds('1-2,logo.v2').ids, ['1:2', 'logo.v2'])
+  const preview = data => bytesFromPreview({ dataUrl: 'data:image/png;base64,' + data }, 'image/png')
+  for (const data of ['', 'AB==', 'a??=']) assert.equal(preview(data), null)
+  assert.deepEqual(preview('AQ=='), Buffer.of(1))
+  for (const patch of [{ width: -2 }, { height: NaN }, { opacity: 2 }, { opacity: -1 }, { x: '2' }]) {
+    assert.ok(validateFigmaOperation({ op: 'create', kind: 'rectangle', ...patch }))
+    assert.ok(validateFigmaOperation({ op: 'update', nodeId: 'a', ...patch }))
+  }
+  for (const bad of [NaN, null, '1', Infinity]) {
+    assert.ok(validateFigmaOperation({ op: 'update', nodeId: 'a', transform: [1, 0, 0, 1, bad, 0] }))
+  }
+  for (const op of ['delete', 'move', 'select']) {
+    const args = op === 'move' ? { op, parentId: 'frame' } : { op }
+    for (const nodeIds of [[123, null], [' '], Array(1)]) assert.ok(validateFigmaOperation({ ...args, nodeIds }))
+    assert.equal(validateFigmaOperation({ ...args, nodeIds: ['a'] }), null)
+    if (op !== 'select') assert.ok(validateFigmaOperation({ ...args, nodeIds: [] }))
+  }
+  assert.equal(validateFigmaOperation({ op: 'update', nodeId: 'a', transform: [1, 0, 0, 1, -1, 0], opacity: 0 }), null)
+})

@@ -1669,3 +1669,34 @@ test('missing style collections are empty, foreign UUIDs ignore case and corrupt
     assert.equal(reply.error?.code, 'invalid_assets_snapshot')
   }
 })
+
+test('overview reconciles unmounted trees without disclosing archived layers or accepting incomplete snapshots', async () => {
+  const read = async nodes => {
+    const result = { ...doc, nodeCount: 1 + Object.keys(nodes).length, nodes: { ...doc.nodes, ...nodes } }
+    const { backend } = native({ ...success, result })
+    return new SketchCompatibilityBackend({ connect: async () => backend }).callTool('get_document_info', {})
+  }
+  const hidden = { ...doc.nodes.frame, id: 'hidden', name: 'Archived', component: {}, children: ['c'] }
+  const child = { ...doc.nodes.frame, id: 'c' }
+  const answer = await read({ hidden, c: child })
+  assert.equal(answer.ok, true)
+  assert.equal(answer.result.pages[0].layerCount, 1)
+  assert.doesNotMatch(JSON.stringify(answer), /Archived/)
+  for (const nodes of [{ hidden }, { hidden, c: { ...child, children: ['hidden'] } }, { wrong: child }]) {
+    assert.equal((await read(nodes)).error?.code, 'invalid_document_snapshot')
+  }
+})
+
+test('run_code checks an optional revision before dispatch and pins the verified revision on execution', async () => {
+  const { backend, requests } = native(success, [method], { documentId: doc.id, session: 5 }, 'write')
+  const facade = new SketchCompatibilityBackend({ connect: async () => backend })
+  assert.ok((await facade.listTools()).find(t => t.name === 'run_code').inputSchema.properties.expectedRevision)
+  const run = expectedRevision => facade.callTool('run_code', { code: 'return 1', expectedRevision })
+  for (const invalid of [-1, null, 0.5]) assert.equal((await run(invalid)).error.code, 'invalid_params')
+  assert.equal(requests.length, 0)
+  assert.equal((await run(8)).error.code, 'revision_mismatch')
+  assert.equal(requests.some(r => r.method === 'sketch.run'), false)
+  assert.equal((await run(9)).ok, true)
+  assert.equal(requests.at(-1).method, 'sketch.run')
+  assert.equal(requests.at(-1).expectedRevision, 9)
+})
