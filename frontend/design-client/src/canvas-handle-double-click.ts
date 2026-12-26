@@ -10,10 +10,19 @@ import { fillFlowAxes } from './layout-sizing'
 import type { Point } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { toggleAnchorSmoothing } from './pen-geometry'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { resizeGestureAxes } from './selection-properties'
 import { pointNetworkPatch } from './vector-point-corners'
 
 export function toggleFigmaAnchorSmoothing(editor: Editor, nodeId: string, vertexId: string) {
+  if (editor.readOnly) return
+  const doc = editor.state.doc
+  const target = doc.nodes[nodeId]
+  if (!target || target.instanceOrigin || target.instance) return
+  const parents = editor.parentMap(doc)
+  if (isEffectivelyLocked(doc, nodeId, parents)) return
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  if (protectedNodeReason(doc, nodeId, protectedScope) !== null) return
   editor.update(
     [nodeId],
     (node) => {
@@ -30,7 +39,20 @@ export function toggleSketchCornerMaxRadius(
   targets: string[],
   cornerIndex?: CornerIndex,
 ) {
-  if (!targets.length) return
+  if (!targets.length || editor.readOnly) return
+  const doc = editor.state.doc
+  const parents = editor.parentMap(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  if (
+    targets.some(
+      (id) =>
+        !doc.nodes[id] ||
+        isEffectivelyLocked(doc, id, parents) ||
+        protectedNodeReason(doc, id, protectedScope) !== null,
+    )
+  ) {
+    return
+  }
   editor.updateProperties(
     targets,
     (target) => toggleSketchMaxRadius(target, cornerIndex),
@@ -188,8 +210,23 @@ export function handleCanvasHandleDoubleClick({
     return true
   }
 
+  const live = editor.state
+  if (editor.readOnly || isProtectedPage(live.doc, live.page)) return false
+  const parents = editor.parentMap(live.doc)
+  const protectedScope = createProtectedNodeScope(live.doc, parents)
+
   if (tap.kind === 'vertex') {
     if (pencilActive || typeof tap.handle !== 'string' || !editor.topSelection().includes(tap.id)) return false
+    const node = live.doc.nodes[tap.id]
+    if (
+      !node ||
+      node.instanceOrigin ||
+      node.instance ||
+      isEffectivelyLocked(live.doc, tap.id, parents) ||
+      protectedNodeReason(live.doc, tap.id, protectedScope) !== null
+    ) {
+      return false
+    }
     if (uiMode === 'sketch') {
       if (editor.state.selection.length !== 1 || editor.topSelection()[0] !== tap.id) return false
       e.preventDefault()
@@ -203,13 +240,21 @@ export function handleCanvasHandleDoubleClick({
 
   if (tap.kind === 'rectangleCorner') {
     if (uiMode !== 'sketch' || typeof tap.handle !== 'number') return false
-    const live = editor.state
-    const topIds = editor.topSelection()
+    const topIds = editor.topSelection(true)
     if (!topIds.includes(tap.id)) return false
-    const parents = editor.parentMap(live.doc)
+    if (
+      editor.selectionSplitsLocked() ||
+      topIds.some(
+        (id) =>
+          isEffectivelyLocked(live.doc, id, parents) ||
+          protectedNodeReason(live.doc, id, protectedScope) !== null,
+      )
+    ) {
+      return false
+    }
     const eligible = (id: string) => {
       const node = live.doc.nodes[id]
-      return !!node && !isEffectivelyLocked(live.doc, id, parents) && rectangleCornerTarget(node) && !node.autoCorners
+      return !!node && rectangleCornerTarget(node) && !node.autoCorners
     }
     if (!eligible(tap.id)) return false
     const targets = topIds.length > 1 ? topIds.filter(eligible) : [tap.id]
@@ -222,9 +267,14 @@ export function handleCanvasHandleDoubleClick({
   const matchesResize = () =>
     baseMatch() && editor.state.selection.length === 1 && editor.topSelection()[0] === tap.id
   if (!matchesResize()) return false
-  const live = editor.state
   const child = live.doc.nodes[tap.id]
-  if (!child) return false
+  if (
+    !child ||
+    isEffectivelyLocked(live.doc, tap.id, parents) ||
+    protectedNodeReason(live.doc, tap.id, protectedScope) !== null
+  ) {
+    return false
+  }
   const stack = child.layout?.mode === 'horizontal' || child.layout?.mode === 'vertical'
   if (!(e.altKey || child.kind === 'frame' || child.kind === 'text' || child.kind === 'section')) return false
   e.preventDefault()

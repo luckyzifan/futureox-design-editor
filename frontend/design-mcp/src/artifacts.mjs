@@ -78,10 +78,6 @@ export class ArtifactResources {
     if (response?.ok === true && response.method === 'clipboard.export' && !isRecord(response.result)) throw unavailable('The clipboard exporter returned invalid result data')
     if (response.ok !== true || !isRecord(response.result)) return { value: response, links: [] }
     const result = response.result, metadata = { ...result }, candidates = []
-    if (isRecord(result.screenshot) && typeof result.screenshot.dataUrl === 'string') {
-      metadata.screenshot = { ...result.screenshot }
-      delete metadata.screenshot.dataUrl
-    }
     if (response.method === 'clipboard.export' && result.format !== 'futureox.design-clipboard.v1') throw unavailable('The clipboard exporter returned an unsupported format')
     const text = (field, name, mimeType, encoding = 'text') => {
       if (typeof result[field] !== 'string') return
@@ -153,6 +149,29 @@ export class ArtifactResources {
       candidates.push({ field: 'dataUrl', name: `preview.${previewMedia[result.mimeType]}`, mimeType: result.mimeType, encoding: 'data-url', blob: data })
       delete metadata.dataUrl
     }
+    if (isRecord(result.screenshot) && (result.screenshot.format === 'futureox.design-preview.v1' || typeof result.screenshot.dataUrl === 'string')) {
+      const screenshot = result.screenshot
+      const screenshotMime = typeof screenshot.mimeType === 'string'
+        ? screenshot.mimeType
+        : (typeof screenshot.dataUrl === 'string' ? /^data:([^;,]+);base64,/.exec(screenshot.dataUrl)?.[1] : undefined)
+      if (!screenshotMime || !Object.hasOwn(previewMedia, screenshotMime) || typeof screenshot.dataUrl !== 'string') {
+        throw unavailable('The backend returned invalid preview media')
+      }
+      const prefix = `data:${screenshotMime};base64,`
+      const data = screenshot.dataUrl.slice(prefix.length)
+      if (!screenshot.dataUrl.startsWith(prefix) || !data || !validBase64(data)) {
+        throw unavailable('The backend returned invalid preview data')
+      }
+      candidates.push({
+        field: 'screenshot.dataUrl',
+        name: `screenshot.${previewMedia[screenshotMime]}`,
+        mimeType: screenshotMime,
+        encoding: 'data-url',
+        blob: data,
+      })
+      metadata.screenshot = { ...screenshot }
+      delete metadata.screenshot.dataUrl
+    }
     // Read-only document metadata can exceed the MCP model-context budget
     // even when nodes and embedded fonts were not requested. Preserve a small
     // identity/summary inline and the exact original snapshot as a bounded
@@ -185,7 +204,8 @@ export class ArtifactResources {
         ? jsonBytes({ contents: [content] })
         : jsonBytes({ contents: [{ uri, mimeType: candidate.mimeType, blob: '' }] }) + blob.length
       if (responseBytes > this.maxResponseBytes - 2048) throw unavailable('An export artifact exceeds the resource response limit')
-      const resource = { uri, name: candidate.name, mimeType: candidate.mimeType, size, description: `Actual ${response.method ?? 'design'} export, revision ${response.revision ?? 'unknown'}. Immutable export snapshot; never represents a later revision. MCP-session-local and bound to the associated backend authorization lifetime; expires on eviction, MCP disconnect or backend terminal disconnect/revocation. Previously delivered bytes cannot be recalled. ${result.format === 'futureox.design-preview.v1' ? 'Display through client image rendering or save with resources/read; do not paste base64 as model text.' : 'Save through resources/read; inspect the design with context.get instead of reading binary into model context.'}` }
+      const isPreviewResource = result.format === 'futureox.design-preview.v1' || candidate.field === 'screenshot.dataUrl'
+      const resource = { uri, name: candidate.name, mimeType: candidate.mimeType, size, description: `Actual ${response.method ?? 'design'} export, revision ${response.revision ?? 'unknown'}. Immutable export snapshot; never represents a later revision. MCP-session-local and bound to the associated backend authorization lifetime; expires on eviction, MCP disconnect or backend terminal disconnect/revocation. Previously delivered bytes cannot be recalled. ${isPreviewResource ? 'Display through client image rendering or save with resources/read; do not paste base64 as model text.' : 'Save through resources/read; inspect the design with context.get instead of reading binary into model context.'}` }
       return { resource, content, storageBytes, field: candidate.field, encoding: candidate.encoding }
     })
     const bytes = prepared.reduce((sum, item) => sum + item.storageBytes, 0)
