@@ -15,7 +15,7 @@ import { Canvas } from './Canvas'
 import { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import { blank, node, type DesignNode } from './model'
-import { isDefaultOnFlagEnabled } from './kernel/render-flag-policy'
+import { isOptInFlagEnabled } from './kernel/render-flag-policy'
 
 vi.mock('./kernel/Surface', async () => {
   const { useLayoutEffect } = await import('react')
@@ -115,7 +115,7 @@ describe('camera-free shell, flag on', () => {
   test('a same-zoom pan moves the stage and reaches the surface without rendering the shell', async () => {
     const nodes = [node('rectangle', 0, 0, 100, 80), node('ellipse', 200, 40, 60, 40)]
     await mountCanvas(nodes, [nodes[0].id])
-    expect(isDefaultOnFlagEnabled(import.meta.env, 'VITE_DESIGN_CANVAS_CAMERA_FREE')).toBe(true)
+    expect(isOptInFlagEnabled(import.meta.env, 'VITE_DESIGN_CANVAS_CAMERA_FREE')).toBe(true)
     const before = shellX(), beforeWorld = worldTransform()
     expect(panGroups('world').length).toBeGreaterThanOrEqual(5)
 
@@ -210,7 +210,7 @@ describe('camera-free shell, flag off (negative control)', () => {
     vi.stubEnv('VITE_DESIGN_CANVAS_CAMERA_FREE', '0')
     const nodes = [node('rectangle', 0, 0, 100, 80)]
     await mountCanvas(nodes, [nodes[0].id])
-    expect(isDefaultOnFlagEnabled(import.meta.env, 'VITE_DESIGN_CANVAS_CAMERA_FREE')).toBe(false)
+    expect(isOptInFlagEnabled(import.meta.env, 'VITE_DESIGN_CANVAS_CAMERA_FREE')).toBe(false)
     expect(mount.querySelector('[data-canvas-camera-pan]')).toBeNull()
     await pan(40, 30)
     expect(shellX()).toBe('40px')

@@ -131,6 +131,10 @@ export class NavigationZoom {
     if (!this.options.sampleOnFrame && this.active && this.shouldSample(now)) return this.publish(true, now)
     return this.sample
   }
+  denseWheelReady() {
+    return this.options.adaptiveQuiet === true && !this.held && !this.resumedBeforeQuiet &&
+      this.intervals.length === CADENCE_REQUIRED_INTERVALS && this.intervals.every(dt => dt > 0 && dt <= 12)
+  }
   frame(now: number, displayHz?: number, settleHz?: number): NavigationZoomSample {
     if (!this.active) return this.sample
     // Observe stability during the quiet interval, rather than adding another

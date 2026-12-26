@@ -1,8 +1,8 @@
 /** Opt-in, content-free frame-cadence store for the small on-screen HUD.
  * `FrameMeasurements` emits `frame-window` sink records every second while the
  * host render-diagnostics switch is on; this module narrows each record to
- * three bounded software observations (UI rAF Hz, rAF interval P95 and
- * input-to-submit P95) and drops every other key. Nothing here is a physical
+ * bounded software observations (UI rAF Hz, rAF interval P95 and
+ * input-to-submit and input-to-canvas P95) and drops every other key. Nothing here is a physical
  * display or photon measurement, and no document/node identifier, coordinate,
  * path or raw error text can cross this boundary. Default off: the store is
  * inert until the same host switch enables the frame measurements. */
@@ -12,6 +12,7 @@ export type FrameHudSample = Readonly<{
   uiIntervalP95Ms?: number
   /** Absent until at least one correlated input-to-submit sample exists. */
   inputToSubmitP95Ms?: number
+  inputToCanvasP95Ms?: number
 }>
 
 /** Histogram buckets cap at 120 s and UI rAF cannot meaningfully exceed four
@@ -35,7 +36,9 @@ export function publishFrameHudWindow(fields: Record<string, number>): void {
   const uiRafHz = fields.uiFrames > 0 ? bounded(fields.uiRafHz, MAX_FRAME_HUD_RATE) : undefined
   const uiIntervalP95Ms = fields.uiIntervalCount > 0 ? bounded(fields.uiIntervalP95Ms, MAX_FRAME_HUD_INTERVAL_MS) : undefined
   const inputToSubmitP95Ms = fields.inputToSubmitCount > 0 ? bounded(fields.inputToSubmitP95Ms, MAX_FRAME_HUD_INTERVAL_MS) : undefined
+  const inputToCanvasP95Ms = fields.inputToCanvasCount > 0 ? bounded(fields.inputToCanvasP95Ms, MAX_FRAME_HUD_INTERVAL_MS) : undefined
   latest = Object.freeze({
+    ...(inputToCanvasP95Ms === undefined ? {} : { inputToCanvasP95Ms }),
     ...(uiRafHz === undefined ? {} : { uiRafHz }),
     ...(uiIntervalP95Ms === undefined ? {} : { uiIntervalP95Ms }),
     ...(inputToSubmitP95Ms === undefined ? {} : { inputToSubmitP95Ms }),

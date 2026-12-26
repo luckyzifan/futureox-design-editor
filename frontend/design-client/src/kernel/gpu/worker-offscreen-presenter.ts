@@ -1,7 +1,7 @@
 /** Optional direct worker presentation for the resident SDR canvas.
  * Never transform a live swapchain via main-thread bitmap reprojection.
  * The shared camera is a coalescing hint, never an authority for pixels. */
-import { evaluateRenderGeneration, isDefaultOnFlagEnabled } from '../render-flag-policy'
+import { evaluateRenderGeneration, isOptInFlagEnabled } from '../render-flag-policy'
 
 export type CameraSnapshot = Readonly<{
   sequence: number
@@ -38,7 +38,7 @@ const MAX_SEQLOCK_SPINS = 64
 export function workerOffscreenPresentEnabled(
   env: Readonly<Record<string, unknown>>,
 ): boolean {
-  return isDefaultOnFlagEnabled(env, 'VITE_DESIGN_WORKER_OFFSCREEN_PRESENT')
+  return isOptInFlagEnabled(env, 'VITE_DESIGN_WORKER_OFFSCREEN_PRESENT')
 }
 
 function assertValidCameraInput(input: {
@@ -240,10 +240,18 @@ export function directWorkerCanvas(canvas: HTMLCanvasElement) {
     typeof OffscreenCanvas !== 'undefined' && typeof canvas.transferControlToOffscreen === 'function'
 }
 
+export function useAtomicCameraHint(hz?: number) {
+  return !!hz && hz > 60 && import.meta.env?.VITE_DESIGN_CANVAS_CAMERA_FREE === '1' &&
+    import.meta.env.VITE_DESIGN_CAMERA_CADENCE !== '0'
+}
+
 /** One shared clock per canvas attachment. On non-isolated hosts normal
  * ordered frame messages still carry the complete camera and tile list. */
-export function newWorkerCamera(atomic: boolean) {
-  if (!atomic && workerOffscreenPresentEnabled(import.meta.env ?? {}) &&
+export function newWorkerCamera(atomic: boolean, hz?: number) {
+  // The atomic path can reuse the coalescing hint without giving up its
+  // immutable basis. This never transfers a canvas or selects a camera.
+  if ((atomic ? useAtomicCameraHint(hz)
+      : workerOffscreenPresentEnabled(import.meta.env ?? {})) &&
       globalThis.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined')
     return new CameraSeqlockMailbox()
 }

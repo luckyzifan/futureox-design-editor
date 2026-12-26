@@ -885,3 +885,21 @@ test('reversal sampling does not defeat display-frequency pacing at 120 and 144 
     expect(owner.frame(reversalAt, hz)).toBe(reversed)
   }
 })
+
+test('a full high-rate wheel window can settle without replay, but not slow, filtered or reversed samples',()=>{
+ const nav = new NavigationZoom(camera(1), {adaptiveQuiet:true})
+ const filtered = new NavigationZoom(camera(1), {adaptiveQuiet:'filtered'})
+ for(let i=0;i<9;i++){
+   expect(nav.denseWheelReady()).toBe(false)
+   nav.update(camera(1.01+i/100),10*i)
+   filtered.update(camera(1.01+i/100),10*i)
+ }
+ expect(filtered.denseWheelReady()).toBe(false)
+ expect(nav.denseWheelReady()).toBe(true)
+ nav.update(camera(1.12),100)
+ expect(nav.denseWheelReady()).toBe(false)
+ for(let i=1;i<=8;i++) nav.update(camera(1.12+i/100),100+10*i)
+ expect(nav.denseWheelReady()).toBe(true)
+ nav.update(camera(1.15),190)
+ expect(nav.denseWheelReady()).toBe(false)
+})

@@ -119,3 +119,22 @@ test('every 120-second saturation has an explicit capped flag, rates use uncappe
  expect(f.rows[0].softwareSubmitHz).toBeCloseTo(1000/130001)
  f.m.raf(130001);f.at(131001);f.m.tick();expect(f.rows[1]).toMatchObject({uiIntervalMaxMs:120000,uiIntervalCapped:1,windowCapped:0,submitSpanCapped:0})
 })
+
+test('GPU completion, accepted bitmap replacement and input-to-canvas use distinct epochs',()=>{
+ const f=fixture()
+ f.at(6); f.m.request(1,view,{inputSequence:3,inputAt:4,inputTimeOrigin:10000})
+ f.at(16); f.m.submit(1,view,2,10009,10012,8)
+ f.m.canvas(12,true);f.m.canvas(8,true);f.m.canvas(8,true)
+ f.at(18);f.m.request(2,view);f.m.submit(2,view,2,10019,10022,10)
+ f.at(26);f.m.canvas(10,false);f.at(1000);f.m.tick()
+ expect(f.rows[0]).toMatchObject({inputToRequestMaxMs:2,requestToSubmitMaxMs:3,submitToQueueDoneMaxMs:3,
+   submitToQueueDoneCount:2,queueDoneToCanvasCount:1,queueDoneToCanvasMaxMs:4,inputToCanvasCount:1,inputToCanvasMaxMs:12})
+})
+test('hidden windows, direct submissions and camera mismatches cannot invent bitmap handoff latency',()=>{
+ const f=fixture()
+ f.m.request(1,view);f.m.submit(1,view,2,10001)
+ f.m.submit(1,{...view,x:20},2,10002,10004,2);f.m.canvas(2,true)
+ f.m.submit(1,view,2,10003,10005,3)
+ f.at(500);f.m.visibility(false);f.m.visibility(true);f.m.canvas(3,true);f.at(1500);f.m.tick()
+ for(const row of f.rows) expect(row).not.toHaveProperty('queueDoneToCanvasCount')
+})

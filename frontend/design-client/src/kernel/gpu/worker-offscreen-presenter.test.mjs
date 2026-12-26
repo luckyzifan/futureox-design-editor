@@ -7,11 +7,11 @@ import {
   workerOffscreenPresentEnabled,
 } from './worker-offscreen-presenter.ts'
 
-test('VITE_DESIGN_WORKER_OFFSCREEN_PRESENT defaults ON with explicit "0" kill switch', () => {
+test('VITE_DESIGN_WORKER_OFFSCREEN_PRESENT requires an explicit trusted opt-in', () => {
   for (const on of [undefined, '', '1', 'true', 'yes', 1, true]) {
     assert.equal(
       workerOffscreenPresentEnabled({ VITE_DESIGN_WORKER_OFFSCREEN_PRESENT: on }),
-      true,
+      on === '1',
     )
   }
   assert.equal(

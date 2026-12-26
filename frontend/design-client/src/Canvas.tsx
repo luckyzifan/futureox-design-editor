@@ -138,8 +138,8 @@ import React, { lazy, memo, Suspense, useCallback, useEffect, useImperativeHandl
 import type { Editor, EditorState, Tool, View } from './engine'
 import { offerLocalPngDrop } from './plugins/local-png-drop'
 import { KernelSurface, type PresentedFrame } from './kernel/Surface'
-import { PAN_RERENDER_MARGIN_PX, PanStableFrames, cameraGroupTransform, cameraSample } from './canvas-camera-free'
-import { isDefaultOnFlagEnabled, isOptInFlagEnabled } from './kernel/render-flag-policy'
+import { PAN_RERENDER_MARGIN_PX, PanStableFrames, cameraStageWriter, cameraSample } from './canvas-camera-free'
+import { isOptInFlagEnabled } from './kernel/render-flag-policy'
 import { NativeSourceSurface } from './kernel/NativeSourceSurface'
 import type { GpuMoveControl, InteractionProps } from './kernel/interaction-layers'
 import { needsDocumentRotation } from './kernel/interaction-limit'
@@ -231,8 +231,8 @@ import {
 } from './canvas-interaction-kinds'
 export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, fitInitialSession, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, onInteractSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onEditSpecification, onToggleUi, interfaceVisible, inspectorVisible = true, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false, animation }: CanvasProps) {
   const canvasChromeSelector = 'button,input,select,textarea,[contenteditable="true"],.canvas-controls,.canvas-scrollbars,.canvas-overview,.pencil-controls,.rich-text-editor'
-  // Promoted default-on: pans & bounded wheel-zoom ticks move the stage imperatively.
-  const cameraFreeFlag = isDefaultOnFlagEnabled(import.meta.env, 'VITE_DESIGN_CANVAS_CAMERA_FREE')
+  // The desktop host opts into imperative pan and bounded wheel-zoom transforms.
+  const cameraFreeFlag = isOptInFlagEnabled(import.meta.env, 'VITE_DESIGN_CANVAS_CAMERA_FREE')
   // Decided at the end of each render; the subscription selectors read it.
   const cameraFreeActiveRef = useRef(false)
   // Stage groups opt in to the imperative pan only while the flag is on, so the
@@ -520,12 +520,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const panSettlePending = useRef(false)
   const panPublications = useRef(0)
   const panSettleArmedAt = useRef(0)
+  const stageWriter = useMemo(cameraStageWriter, [])
+  useLayoutEffect(() => stageWriter.dispose, [stageWriter])
   const applyStagePan = (shown: View, dx: number, dy: number, ratio: number) => {
     appliedPan.current = { dx, dy, ratio }
-    for (const group of stage.current?.querySelectorAll<SVGGElement>('[data-canvas-camera-pan]') ?? []) {
-      const ox = Number(group.dataset.canvasPanOx || 0), oy = Number(group.dataset.canvasPanOy || 0)
-      group.setAttribute('transform', cameraGroupTransform(group.dataset.canvasCameraPan === 'screen' ? 'screen' : 'world', renderedDisplay.current, shown, ox, oy))
-    }
+    stageWriter.apply(stage.current, renderedDisplay.current, shown)
   }
   const syncCamera = () => {
     panPublications.current++

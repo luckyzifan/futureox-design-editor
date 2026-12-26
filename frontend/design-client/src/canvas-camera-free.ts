@@ -1,5 +1,5 @@
-/** Camera-free canvas shell (promoted default-on VITE_DESIGN_CANVAS_CAMERA_FREE
- * with explicit `'0'` kill switch). Pure stores and predicates, no DOM or
+/** Camera-free canvas shell (VITE_DESIGN_CANVAS_CAMERA_FREE=1
+ * in trusted builds). Pure stores and predicates, no DOM or
  * React, so the contracts run in node. The shell stops re-rendering for
  * same-zoom pans and continuous wheel-zoom ticks inside the ratio budget; the
  * exact frame handoff in referenceOverlayCamera is untouched and every other
@@ -175,4 +175,42 @@ export function cameraSample(
   const dx = shown.x - rendered.x * ratio, dy = shown.y - rendered.y * ratio
   if (!Number.isFinite(dx) || !Number.isFinite(dy)) return { kind: 'render' }
   return { kind: 'apply', dx, dy, ratio }
+}
+
+/** One group lookup per mounted stage generation, even for a 120 Hz input
+ * burst. The observer ignores our own transform writes. Drain queued records
+ * as well as callback invalidations before using a group's cached origin. */
+export function cameraStageWriter() {
+  let owner: SVGSVGElement | null = null
+  let observer: MutationObserver | undefined
+  let groups: { el: SVGGElement; space: 'screen' | 'world'; x: number; y: number }[] | undefined
+  const invalidate = () => { groups = undefined }
+  function dispose() {
+    observer?.disconnect()
+    observer = undefined
+    owner = null
+    invalidate()
+  }
+  function apply(stage: SVGSVGElement | null, rendered: Parameters<typeof cameraGroupTransform>[1],
+    shown: Parameters<typeof cameraGroupTransform>[2]) {
+    if (stage !== owner) {
+      dispose()
+      owner = stage
+      const Observer = stage?.ownerDocument.defaultView?.MutationObserver
+      if (stage && Observer) {
+        observer = new Observer(invalidate)
+        observer.observe(stage, { childList: true, subtree: true, attributes: true,
+          attributeFilter: ['data-canvas-camera-pan','data-canvas-pan-ox','data-canvas-pan-oy'] })
+      }
+    }
+    if (!stage) return
+    if (!observer || observer.takeRecords().length) invalidate()
+    groups ??= Array.from(stage.querySelectorAll<SVGGElement>('[data-canvas-camera-pan]'), el => ({
+      el, space: el.dataset.canvasCameraPan === 'screen' ? 'screen' as const : 'world' as const,
+      x: Number(el.dataset.canvasPanOx || 0), y: Number(el.dataset.canvasPanOy || 0),
+    }))
+    for (const {el,space,x,y} of groups)
+      el.setAttribute('transform', cameraGroupTransform(space, rendered, shown, x, y))
+  }
+  return { apply, dispose }
 }
