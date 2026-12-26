@@ -3291,7 +3291,11 @@ fn prepare_prepared_layer_head(
             .get(SKETCH_FADE)
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
         {
-            restore_fade(style.get_mut("contextSettings").unwrap(), &fade);
+            let context = style.get_mut("contextSettings").unwrap();
+            restore_fade(context, &fade);
+            if let Some(slider) = super::sketch_styles::inactive_fade_slider(n, &fade) {
+                context["opacity"] = json!(slider);
+            }
         }
         if let Some(fade) = &n.sketch_fade {
             fade.write(style.get_mut("contextSettings").unwrap());

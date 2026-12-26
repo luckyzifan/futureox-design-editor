@@ -35,6 +35,43 @@ pub(super) fn sketch_fade(style: &Value) -> Option<Value> {
     )
 }
 
+// Sketch's progressive outline mask reads the ramp in place of the flat
+// opacity slider. Keep the inactive slider for native saves. Authored uniform
+// opacity on a Futureox document is still applied after the ramp.
+pub(super) fn import_mask_fade_slider(node: &mut Node, own: bool, info: &Value) {
+    if !crate::sketch_fade::active(node) || !(0.0..1.0).contains(&node.opacity) {
+        return;
+    }
+    if own && info.get("inactiveFadeSlider").and_then(Value::as_f64) != Some(node.opacity) {
+        return;
+    }
+    let Some(raw) = node.bindings.get_mut(SKETCH_FADE) else {
+        return;
+    };
+    let Ok(mut fade) = serde_json::from_str::<Value>(raw) else {
+        return;
+    };
+    if let Some(source) = fade.as_object_mut() {
+        source.insert("inactiveOpacity".into(), json!(node.opacity));
+        *raw = fade.to_string();
+        node.opacity = 1.0;
+    }
+}
+
+pub(super) fn inactive_fade_slider(node: &Node, source: &Value) -> Option<f64> {
+    if !node.mask
+        || node.mask_type.as_deref() != Some("shape")
+        || node.opacity != 1.0
+        || !crate::sketch_fade::active(node)
+    {
+        return None;
+    }
+    source
+        .get("inactiveOpacity")?
+        .as_f64()
+        .filter(|v| (0.0..1.0).contains(v))
+}
+
 pub(super) fn restore_fade(context: &mut Value, fade: &Value) {
     if let Some(gradient) = fade.get("gradient").filter(|v| v.is_object()) {
         context["gradient"] = gradient.clone();
@@ -1871,6 +1908,16 @@ fn normal_carrier(style: &Value, node: &Node) -> bool {
 }
 
 pub(super) fn save_appearance_receipts(node: &Node, style: &Value, info: &mut Map<String, Value>) {
+    if node.mask
+        && node.opacity == 1.0
+        && let Some(slider) = style
+            .pointer("/contextSettings/opacity")
+            .and_then(Value::as_f64)
+        && (0.0..1.0).contains(&slider)
+        && crate::sketch_fade::active(node)
+    {
+        info.insert("inactiveFadeSlider".into(), json!(slider));
+    }
     if node.blend == "pass-through" && normal_carrier(style, node) {
         info.insert("passThrough".into(), Value::Bool(true));
     }

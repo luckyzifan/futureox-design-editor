@@ -3514,6 +3514,9 @@ impl<'a> Importer<'a> {
             } else {
                 node.mask_type = Some(if alpha { "alpha" } else { "shape" }.into());
             }
+            if !alpha && node.mask_type.as_deref() == Some("shape") {
+                import_mask_fade_slider(&mut node, self.futureox_archive, &user_ns);
+            }
             if alpha && node.mask_chain.is_none() {
                 node.mask_chain = Some(crate::scene::MaskChain::Start);
             }
