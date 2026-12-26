@@ -106,7 +106,10 @@ hardware devices and compares all RGBA32F words for integer and fractional
 coordinates, including taps outside the image. An integer sample must agree
 with the input texture. A fourth probe covers 20 blend modes and the
 transparent source and destination boundaries. The two orders check 68 cases
-(17,408 float words). Probe build times include driver cache effects.
+(17,408 float words). A separate Windows backdrop comparison checks the
+normal and dynamic blend entries in both orders over 64 cases (16,384 float
+words), varying fractional origins, clipping, opacity, backdrop base and squared
+coverage. Probe build times include driver cache effects.
 
 For the optional Windows interaction benchmark, obtain the full LFS fixture
 `117.sketch`, build the desktop and run the following command from this directory
