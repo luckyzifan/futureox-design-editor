@@ -1043,7 +1043,7 @@ export function Canvas({ editor, checkVisual, pencilDocked = false, vectorToolba
     // Begin a first capture at the drag threshold. Later samples coalesce.
     if (active?.kind === 'move' && !active.moved && !event.altKey && active.ids.length === 1 &&
         residentWebgpuEditSync && !presented.preview && state.doc.rasterProfile === 'analytic') {
-      const selected = editor.state.doc.nodes[active.ids[0]]
+      const selected = projectedNode(editor.state.doc, active.ids[0])
       const overviewVector = active.view.zoom < 1 && selected?.kind === 'vector' &&
         !selected.mask && !selected.children.length && !selected.effects.some(effect => effect.visible)
       const board = pageRootFollow && selected?.kind === 'frame' && selected.clip && selected.children.length > 0

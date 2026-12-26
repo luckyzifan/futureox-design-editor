@@ -8,6 +8,7 @@ import { retainImmutableDocument } from './prepared-document'
 import { buildWorkspacePageEntry, immutableDocumentMemoryBytes } from './desktop-workspace-cache'
 import type { WorkspaceDocument } from './desktop'
 import { utf8Bytes } from './document-capacity'
+import { peekChangedNodes } from './document-patch'
 
 afterEach(() => { vi.useRealTimers() })
 
@@ -65,4 +66,19 @@ test('workspace model charge equals the exact UTF-8 minimum on both sides of the
     const expected = immutableDocumentMemoryBytes(doc, utf8Bytes(json))
     expect(entry?.bytes).toBe(expected + (json.length * 2 > 4 * 1024 * 1024 ? 0 : json.length * 2))
   }
+})
+
+test('a mutable pose is rescanned when an equal-size roster is replaced or reordered', () => {
+  const d = fixture()
+  const ids = Object.keys(d.nodes)
+  const next = { ...d, nodes: { ...d.nodes } }
+  const replacement = { ...next.nodes[ids[0]], opacity: 0.33 }
+  next.nodes[ids[0]] = replacement
+  expect(peekChangedNodes(d, next)).toEqual({ [ids[0]]: replacement })
+  delete next.nodes[ids[1]]
+  const added = node('ellipse')
+  next.nodes[added.id] = added
+  expect(peekChangedNodes(d, next)).toEqual({ [ids[0]]: replacement, [ids[1]]: null, [added.id]: added })
+  next.nodes = Object.fromEntries(Object.entries(d.nodes).reverse())
+  expect(peekChangedNodes(d, next)).toEqual({})
 })

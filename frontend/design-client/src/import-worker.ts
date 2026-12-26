@@ -67,6 +67,15 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
   // The host offers its committed module before the job. An unproven module is
   // ignored and every kernel entry point below keeps the byte path.
   if (event.data?.command === KERNEL_MODULE_SHARE_COMMAND) { offerKernelModuleShare(event.data); return }
+  if (event.data?.command === 'warm-fig-runtime') {
+    // Only prepare bundled resources. The actual request checks the runtime
+    // and reads the file after its owner has installed the same font.
+    if (event.data.memoryBytes === undefined) return
+    pinDocumentCapacity(event.data.memoryBytes, 'trusted-worker-bootstrap')
+    void import('./kernel/picking').then(m => m.ensureKernelLayoutEngine()).catch(() => undefined)
+    void import('./import-fig').catch(() => undefined)
+    return
+  }
   let importStage = 238 // initialize
   try {
     if (event.data.memoryBytes !== undefined) pinDocumentCapacity(event.data.memoryBytes, 'trusted-worker-bootstrap')

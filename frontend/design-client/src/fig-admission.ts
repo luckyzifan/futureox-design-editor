@@ -8,7 +8,9 @@ export function checkFigWire(json: string) {
   if (typeof document !== 'undefined' || typeof Worker !== 'function' ||
       typeof navigator === 'undefined' || !(navigator.hardwareConcurrency >= 4)) return
   const capacity = documentCapacity()
-  if (json.length < 1024 * 1024 || json.length > Math.min(48 * 1024 * 1024, capacity.memoryBytes / 32)) return
+  // Smaller sources spend more time booting the second module than
+  // parsing. Keep these in the already warmed import worker.
+  if (json.length < 24 * 1024 * 1024 || json.length > Math.min(48 * 1024 * 1024, capacity.memoryBytes / 32)) return
   const share = admissibleSharedKernelModule(kernelModuleShareDescriptor())
   if (!share) return
   let worker: Worker
