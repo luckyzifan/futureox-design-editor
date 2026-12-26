@@ -10,7 +10,7 @@ import { initialPrototype, prototypeEvent } from './prototype'
 import { insertInstance, stampKeys } from './components'
 import { encodeDocumentBinary, decodeDocumentBinary } from './kernel/binfmt'
 import {
-  addVariableMode, collectionReferences, createVariable, createVariableCollection,
+  bindingKindsForProperty, bindingAccepts, forceDeleteVariable, addVariableMode, collectionReferences, createVariable, createVariableCollection,
   deleteVariable, deleteVariableCollection, deleteVariableMode, duplicateVariables, materializeVariableCell,
   modeReferences, parseVariableLiteral, renameVariable, renameVariableCollection,
   renameVariableMode, setVariableCell, setVariableDefaultMode, validVariableName,
@@ -365,4 +365,45 @@ test('style-level variable bindings participate in variable reference checks', (
   expect(() => deleteVariable(doc, 'brand')).toThrow(/引用/)
   delete doc.designSystem.styles.card.bindings
   deleteVariable(doc, 'brand')
+})
+
+test('#7658 rejecting a cross-cell alias cycle leaves the pre-edit values intact', () => {
+  const {doc}=fixture(), system=doc.designSystem!
+  const before=structuredClone(system)
+  expect(()=>setVariableCell(doc,'size','Dark',{alias:'alias'})).toThrow(/循环/)
+  expect(()=>setVariableCell(doc,'size','Light',null as never)).toThrow(/别名/)
+  expect(system).toEqual(before)
+  for (const key of ['layout.mode','sizing.widthMode','fills.9999.bogus','textStyle.bogus','radii.99']) {
+    expect(bindingAccepts(key,'number')).toBe(false)
+    expect(()=>bindingKindsForProperty(key)).toThrow()
+  }
+})
+test('#7658 prototype expressions, links and inherited modes survive selective pruning',()=>{
+  const {doc,child}=fixture(),sys=doc.designSystem!
+  sys.variables.cond={name:'Condition',collection:'theme',kind:'boolean',values:{Light:true,Dark:false}}
+  sys.variables.url={name:'URL',collection:'theme',kind:'string',values:{Light:'https://example.com',Dark:'https://example.com'}}
+  sys.collections.brand={name:'Brand',modes:['Light','Dark'],defaultMode:'Light',extendsCollectionId:'theme'}
+  doc.prototype={interactions:{[child.id]:[{trigger:'click',actions:[{
+    kind:'if',expression:{kind:'literal',value:false},thenActions:[],elseActions:[],
+    elseIf:[
+      {condition:{kind:'variable',id:'cond'},actions:[{kind:'open-link',url:'https://example.com',linkParam:{kind:'variable',id:'url'}}]},
+      {condition:{kind:'literal',value:true},actions:[{kind:'set-variable',target:'size',targetVariableModeId:'Dark',value:1}]},
+    ],
+  }]}]}}
+  for (const id of ['cond','url']) expect(variableReferences(doc,id).length).toBeGreaterThan(0)
+  expect(modeReferences(doc,'brand','Dark').length).toBeGreaterThan(0)
+  for (const id of ['cond','url']) {
+    const next=structuredClone(doc)
+    forceDeleteVariable(next,id)
+    const branches=next.prototype?.interactions[child.id]?.[0].actions[0].elseIf
+    expect(branches).toHaveLength(1)
+    expect(branches?.[0].actions[0].target).toBe('size')
+  }
+})
+test('#7658 shared text style color stays visible after deleting its variable',()=>{
+  const {doc}=fixture(), system=doc.designSystem!
+  system.styles.title={kind:'text',name:'Title',value:{color:'#999999'},bindings:{'fills.0.color':'color'}}
+  forceDeleteVariable(doc,'color')
+  expect(system.styles.title.value).toMatchObject({color:'#123456'})
+  expect(system.styles.title.bindings).toBeUndefined()
 })
