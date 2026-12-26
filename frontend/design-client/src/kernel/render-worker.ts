@@ -1321,7 +1321,7 @@ const fullNativeViewport = session.native === true && coversDisplay && ownsSelec
         const clippedTranslation = fullNativeViewport && session.clippedBoard === true && !session.affine
         const terminalTransport = session.native && (!session.affine || fullNativeAffine) && ownsSelection && !session.scene.interactionLocalFootprint
           ? 'confirmed-curves' : 'inline-lz4'
-        const terminalOptions = clippedTranslation ? session.terminalOptions : undefined
+        const terminalOptions = fullNativeViewport && !session.affine ? session.terminalOptions : undefined
         const boundedTextPatch = session.boundedLeaf && !session.affine && ids.length === 1 &&
           session.baseDocument.nodes[ids[0]]?.kind === 'text'
         const boundedVectorQueue = import.meta.env.VITE_DESIGN_CANONICAL_VECTOR_POSE_QUEUE !== '0' &&
@@ -1661,7 +1661,7 @@ pose.input=ending.input;pose.terminal=true;pose.committed=ending.committed;pendi
         // presentation fence still apply. No intermediate live bitmap is owed.
         next.queuedClippedMotion = (queuedLeaf && (!pose.terminal ||
           import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0') ||
-          clippedTranslation && (!pose.terminal || !!releaseFrame)) &&
+          (clippedTranslation || !!terminalOptions) && (!pose.terminal || !!releaseFrame)) &&
           !next.gestureSoftEffects && !!gpu.driver.waitForSubmittedWork
         const visible=innerShadowContentWindow(session,next,window,ids)
         // Canvas repair rounds damage outwards and samples integer neighbours.
@@ -2452,8 +2452,11 @@ self.onmessage = (e) => {
       }
       if (request.command === 'warm-canvas-preparation' || request.command === 'prepare-source-display') {
         const canvas = request.command === 'warm-canvas-preparation'
-        // Reserve only the ordinary SDR pipeline family under the same host
-        // permit. The first scene still verifies color key, math and format.
+        // A Windows import must not queue document staging and the CPU picture behind shader creation.
+        if (canvas && coldStartProgramsEnabled()) {
+          if (preparation && backend === 'webgpu' && allowsResidentSdr(executionPolicy)) await engine(lanes.get('canvas'))
+          self.postMessage({ id: request.id }); return
+        }
         if (!gpu && preparation && backend === 'webgpu' && allowsResidentSdr(executionPolicy)) {
           const {createGpu}=await import('./gpu/factory')
           const color = canvas ? undefined : {documentSpace:'srgb' as const,referenceWhiteNits:203,peakLuminanceNits:1000}
@@ -2692,9 +2695,11 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
       if (request.png || exportFormat || renderOptions.exportRegion) renderOptions.checkerboard = false
       const pixelContract = pixelSourceContract(renderOptions), disableExactCache = request.debug?.disableExactTileCache === true
       const poseTransportSetting = import.meta.env.VITE_DESIGN_CLIPPED_POSE_CURVE_RESOURCES
+      // Reuse confirmed curves for a Windows backdrop clip without granting it a board release.
+      const warmBackdrop = interactionClippedIdleCapture && !interactionClippedBoard && coldStartProgramsEnabled()
       const reuseCurvePrograms = (poseTransportSetting === undefined || poseTransportSetting === '1') &&
         channel === 'interaction' && retainInteraction && interactionNative === true &&
-        interactionClippedBoard === true && !interactionAffine && !interactionLocalFootprint &&
+        (interactionClippedBoard === true || warmBackdrop && interactionSelection?.length === 1) && !interactionAffine && !interactionLocalFootprint &&
         interactionWindowFixed === true && !!renderOptions.captureViewport &&
         backend === 'webgpu' && renderOptions.rasterProfile === 'analytic' &&
         usesDesktopDisplay(executionPolicy, {...renderOptions, renderIntent, png:request.png, readback:request.readback, exportFormat})
@@ -2705,9 +2710,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
       const boundedAnalyticLeaf = import.meta.env.VITE_DESIGN_BOUNDED_ANALYTIC_LEAF !== '0' &&
         channel === 'interaction' && retainInteraction && interactionNative === true && interactionBoundedLeaf === true &&
         backend === 'webgpu' && !!renderOptions.captureViewport && renderOptions.rasterProfile === 'analytic'
-      // Motion and release share the receiver's confirmed curve resources.
-      // Changed coverage still travels with the packet. A cold or evicted
-      // resource is absent from the acknowledgement and must be sent in full.
+      // Motion and release share only acknowledged curves. Always send changed coverage.
       const terminalOptions = reuseCurvePrograms && !interactionRetainedBoardStandby
         ? options : undefined
       const synchronizeDeferred = async () => {
@@ -4588,7 +4591,6 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
           if (interactionColdBootstrap) throw Error('LOCAL_BOOTSTRAP_UNAVAILABLE')
           if (interactionRetainedBoardStandby) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
           // First input and Windows backdrop warmup must not block release on speculative cache fills.
-          const warmBackdrop = interactionClippedIdleCapture && !interactionClippedBoard && coldStartProgramsEnabled()
           if (firstMovedCapture || warmBackdrop && scene?.nativeInteraction && executionPolicy.desktopDisplay) scene!.skipInteractionCacheFill = true
           await hydrateImages(scene!)
           const previewReadback = !!(request.png || request.readback || (!!color && !gpu.driver.hdr && !((retainInteraction || displayCanvas) && backend === 'webgpu')))

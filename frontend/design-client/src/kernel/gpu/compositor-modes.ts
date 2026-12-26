@@ -1,6 +1,7 @@
 import type { GpuScene } from './types'
 import { evaluatedGlass } from '../render-dependency'
 import { isImmutablePacketNodeTable } from './scene-packet'
+import { WINDOWS_FILL, WINDOWS_IMAGE } from './windows-paint'
 import { WINDOWS_NORMAL_BACKDROP } from './windows-normal-backdrop'
 
 /** Shader specialization removes unreachable dispatch branches; it never changes the numeric program. */
@@ -15,6 +16,8 @@ export const windowsWarmModes = baseCompositorModes.filter(mode => !windowsCondi
  * A different blend must still require the original mode, even on a stale plan. */
 export function compositorPipelineMode(u: Float32Array, ready: ReadonlyMap<number, unknown>) {
   const mode = u[16]
+  if (mode === 2 && ready.has(WINDOWS_FILL) && ready.has(WINDOWS_IMAGE))
+    return Math.trunc(u[28]) === 3 ? WINDOWS_IMAGE : WINDOWS_FILL
   return mode === 25 && u[17] === 0 && !ready.has(25) && ready.has(WINDOWS_NORMAL_BACKDROP)
     ? WINDOWS_NORMAL_BACKDROP : mode
 }

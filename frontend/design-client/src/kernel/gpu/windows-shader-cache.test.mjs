@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { constantCompositorModes } from './compositor-modes.ts'
+import { WINDOWS_FILL, WINDOWS_IMAGE, windowsPaintModes } from './windows-paint.ts'
+import { constantCompositorModes, compositorPipelineMode } from './compositor-modes.ts'
 import { scalarCoverageSource } from './scalar-coverage.ts'
 import { compositorSpecialization, translatorSamplingSource } from './wgsl-specialization.ts'
 import { checkedShader, windowsCompositor } from './windows-shader-cache.ts'
@@ -15,6 +16,40 @@ const source = translatorSamplingSource(scalarCoverageSource([
   'fn rationalBlur(point:vec2<f32>,axis:vec2<f32>)->vec4<f32>{return vec4<f32>(0);}',
   read('vector.wgsl'),
 ].join('\n')), true)
+
+test('Windows pairs image and fill builds and switches only after both descriptors publish', () => {
+  const stages = [request(2)]
+  const entries = windowsCompositor(source, stages, true)
+  assert.equal(entries.splitPaint, true)
+  const modes = new Set([1, 2, 19])
+  assert.deepEqual([...windowsPaintModes(modes, true)], [1, WINDOWS_FILL, WINDOWS_IMAGE, 19])
+  assert.deepEqual([...modes], [1, 2, 19])
+  assert.equal(windowsPaintModes(modes, false), modes)
+  for (const [mode, include, exclude] of [[WINDOWS_FILL, 'linearGradient', 'linearImage'], [WINDOWS_IMAGE, 'linearImage', 'linearGradient']]) {
+    const { entryPoint, constants } = entries.entry('fragment', request(mode).constants)
+    assert.equal(constants, undefined)
+    assert.notEqual(entryPoint, 'fragment')
+    const start = entries.code.indexOf('let mode=' + mode + ';')
+    assert.ok(start >= 0)
+    const body = entries.code.slice(start, entries.code.indexOf('return result;', start))
+    assert.ok(body.includes(include))
+    assert.ok(!body.includes(exclude))
+  }
+  const u = new Float32Array(256)
+  u[16] = 2
+  const ready = new Map([[WINDOWS_IMAGE, {}]])
+  assert.equal(compositorPipelineMode(u, ready), 2)
+  ready.set(WINDOWS_FILL, {})
+  for (const kind of [0, 1, 2, 3, 4, 5]) {
+    u[28] = kind
+    assert.equal(compositorPipelineMode(u, ready), kind === 3 ? WINDOWS_IMAGE : WINDOWS_FILL)
+  }
+  u[16] = 16
+  assert.equal(compositorPipelineMode(u, ready), 16)
+  assert.equal(windowsCompositor(source, stages).splitPaint, false)
+  assert.equal(windowsCompositor(source.replace('if(mode==2||mode==16)', 'if(mode==2)'), stages, true).splitPaint, false)
+  assert.equal(windowsCompositor(source + '\n// mode==100', stages, true).splitPaint, false)
+})
 
 test('normal replacement keeps the complete source and removes only the unreachable blend dispatch', () => {
   const stages = [request(25)]

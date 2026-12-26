@@ -114,6 +114,22 @@ test('warmup defers while a frame scope is open and yields to the real frame', a
   expect(f.descriptors.length).toBeGreaterThan(0)
 })
 
+test('Windows paint builds leave speculative blur out of a busy display upgrade window', async () => {
+  vi.useFakeTimers()
+  vi.stubEnv('VITE_DESIGN_PIPELINE_IDLE_WARMUP', '1')
+  const f = warmFixture({ modePipelines: [...baseCompositorModes, 100, 101] })
+  f.raw.compositorEntries = { splitPaint: true, entry: () => undefined }
+  let finish!: () => void
+  f.raw.displayUpgrades = new Promise<void>(resolve => { finish = resolve })
+  await presentAndIdle(f, 400)
+  expect(f.driver.pipelineWarmups).toBe(1)
+  expect(f.descriptors).toHaveLength(0)
+  finish()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(f.descriptors).toHaveLength(0)
+  expect(f.driver.pipelineWarmupFailures).toBe(0)
+})
+
 test('time budget cap skips the remaining warmup stages', async () => {
   vi.stubEnv('VITE_DESIGN_PIPELINE_IDLE_WARMUP', '1')
   vi.useFakeTimers()

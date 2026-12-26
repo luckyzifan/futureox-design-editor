@@ -7,10 +7,10 @@ use std::borrow::Cow;
 
 #[cfg(windows)]
 mod byte_glass;
+mod dx12_resolve;
 #[cfg(any(windows, test))]
 mod fxc_byte;
 mod reachable;
-mod dx12_resolve;
 
 const FIRST_EXTRA: usize = MAX_FLOAT_PAINT_MODE + 1;
 const SOLID: usize = FIRST_EXTRA;
@@ -45,6 +45,91 @@ pub(super) const SLOTS: usize = if cfg!(windows) {
 pub(super) struct Sources {
     pub float: Cow<'static, str>,
     pub byte: Cow<'static, str>,
+}
+
+// The optical pass and the following normal texture use independent
+// pipelines. Only overlap the first two misses; the normal lazy path still
+// owns budgeted frames, a single miss and every other compiler. Include
+// the keyed fragment lookup and FXC translation in each task. Join both
+// before checking device errors and publishing either pipeline.
+impl super::Frame<'_> {
+    pub(crate) fn prepare_glass_texture(
+        &self,
+        node: &futureox_design_kernel::gpu::GpuNode,
+    ) -> Result<(), String> {
+        use super::{
+            FLOAT_PAINT_OPTIONS, FloatPaintPipelines, VectorPipelineOptions, vector_pipeline_stages,
+        };
+        let gpu = self.gpu;
+        if !cfg!(windows)
+            || !self.floating
+            || gpu.compile_budget.is_some()
+            || gpu.description.shader_compiler.as_deref() != Some("fxc")
+        {
+            return Ok(());
+        }
+        let FloatPaintPipelines::PerMode { layout, by_mode } = &gpu.float_paint else {
+            return Ok(());
+        };
+        let glass = &by_mode[EXACT_ANALYTIC_GLASS];
+        let texture = &by_mode[EXACT_TEXTURE_NORMAL];
+        if glass.get().is_some()
+            || texture.get().is_some()
+            || !node.effects.iter().any(|fx| {
+                fx.visible
+                    && fx.kind == "texture"
+                    && fx.texture.is_some()
+                    && fx.texture_amount() != 0.
+                    && fx.effective_blend() == "normal"
+            })
+            || !std::thread::available_parallelism().is_ok_and(|n| n.get() > 1)
+        {
+            return Ok(());
+        }
+        let device = &gpu.device;
+        let cache = gpu.pso_handle();
+        let sources = &gpu.programs.sources;
+        #[cfg(windows)]
+        let artifacts = gpu.dx12_artifacts.as_ref();
+        let compile = |mode: usize, slot| -> Result<_, String> {
+            let (module, pixel) = sources.specialized_stages(
+                device,
+                #[cfg(windows)]
+                artifacts,
+                PaintTarget::Float,
+                mode,
+                slot,
+            )?;
+            Ok(vector_pipeline_stages(
+                device,
+                &module,
+                pixel.as_ref(),
+                layout,
+                VectorPipelineOptions {
+                    exact_mode: Some(mode as f64),
+                    cache,
+                    ..FLOAT_PAINT_OPTIONS
+                },
+            ))
+        };
+        let start = gpu.begin_lazy_compile()?;
+        let (a, b) = std::thread::scope(|scope| -> Result<_, String> {
+            let task = std::thread::Builder::new()
+                .name("fxc-texture".into())
+                .spawn_scoped(scope, || compile(8, EXACT_TEXTURE_NORMAL));
+            let a = compile(34, EXACT_ANALYTIC_GLASS);
+            let b = match task {
+                Ok(task) => task.join().map_err(|_| "FXC texture compiler stopped")?,
+                Err(_) => compile(8, EXACT_TEXTURE_NORMAL),
+            };
+            Ok((a?, b?))
+        })?;
+        gpu.finish_lazy_compile("float_glass_texture", start);
+        gpu.check_errors()?;
+        glass.get_or_init(|| a);
+        texture.get_or_init(|| b);
+        Ok(())
+    }
 }
 
 #[cfg(windows)]
@@ -587,10 +672,10 @@ fn specialize(source: &str, mode: usize, slot: usize) -> Result<String, &'static
     Ok(out)
 }
 
-#[cfg(test)]
-mod tests;
 #[cfg(all(windows, test))]
 mod exact_round_tests;
+#[cfg(test)]
+mod tests;
 
 // The host always uploads termCount=9 (u(63).z). Keep the channel bound
 // dynamic to prevent compilers from cloning the exact scalar accumulators
@@ -702,17 +787,19 @@ fn fxc_samples(source: &mut String) -> Result<(), &'static str> {
         "for(var bit=i32(u(63).w)+3;",
     );
     let first = source.find("fn materialRoot5(").ok_or(INVALID)?;
-    let begin = first
-        + source[first..]
-            .find("var certified:bool=false;")
-            .ok_or(INVALID)?;
-    let end = begin
-        + source[begin..]
-            .find("lo=0u;var hi:u32=0x3f800000u;")
-            .ok_or(INVALID)?;
-    source.replace_range(begin..end, "{");
-    let at = begin + source[begin..].find("i<31u;").ok_or(INVALID)?;
-    source.replace_range(at..at + "i<31u;".len(), "i<u32(u(63).w)+12u;");
+    let start = first + source[first..].find('{').ok_or(INVALID)? + 1;
+    let (body, _) = take_block(&source[start..])?;
+    let begin = body.find("var lo:u32=0u;").ok_or(INVALID)?;
+    if !body.contains("if(matPowerCompareBits(mid,a)<=0)")
+        || !body.contains("matPowerCompare(2u*m+1u,e-151,a)")
+        || !body.contains("cmp<0||(cmp==0&&(lo&1u)!=0u)")
+    {
+        return Err(INVALID);
+    }
+    source.replace_range(
+        start + begin..start + body.len(),
+        include_str!("../dx12/fxc-root5.wgsl"),
+    );
     compact_backdrop(source)
 }
 
@@ -720,8 +807,8 @@ fn fxc_samples(source: &mut String) -> Result<(), &'static str> {
 // and legacy branches retain their own sampling and rounding contracts.
 fn compact_backdrop(source: &mut String) -> Result<(), &'static str> {
     let shade = source.find("fn shade(").ok_or(INVALID)?;
-    let exact = shade + source[shade..].find("if(u(60).x>0.5){").ok_or(INVALID)?
-        + "if(u(60).x>0.5){".len();
+    let exact =
+        shade + source[shade..].find("if(u(60).x>0.5){").ok_or(INVALID)? + "if(u(60).x>0.5){".len();
     let (cases, _) = take_block(&source[exact..])?;
     let mode = "if(mode==26){";
     let start = exact + cases.find(mode).ok_or(INVALID)? + mode.len();
@@ -767,22 +854,24 @@ fn compact_rounded_vectors(source: &mut String) -> Result<(), &'static str> {
     Ok(())
 }
 
-// The exact three-channel, eight-tap program has a fixed spectrum. Round
-// each operation separately as in analyticGlass. The shortest round-trip
-// binary32 literals keep five software arithmetic calls out of the ray loop.
-fn glass_spectrum() -> String {
-    let mut code = String::from("var spectrum=vec4<f32>(0);switch tap {\n");
+// Only the exact FXC float glass program consumes rows 16..24. Round each
+// product and sum independently, including the eight weights in tap order.
+// The uniform block belongs to one draw, even on a pipeline cache hit.
+fn prepare_glass_spectrum(u: &mut [f32; 256]) {
+    let dispersion = u[40];
+    let mut weights = 0.0_f32;
     for tap in 0..8 {
         let t = (tap as f32 * 0.14285715_f32) - 0.5;
         let weight = 1. - (t * 2.).abs();
-        let phase = [0., 1., 2.].map(|channel| t + (0.5 - channel * 0.5));
-        code.push_str(&format!(
-            "case {tap}u:{{spectrum=vec4<f32>({:?},{:?},{:?},{weight:?});}}\n",
-            phase[0], phase[1], phase[2]
-        ));
+        let row = 64 + tap * 4;
+        for channel in 0..3 {
+            let phase = t + (0.5 - channel as f32 * 0.5);
+            u[row + channel] = 1. + phase * dispersion;
+        }
+        u[row + 3] = weight;
+        weights += weight;
     }
-    code.push_str("default:{} }");
-    code
+    u[96] = weights;
 }
 
 // These substitutions only apply to FXC float programs. Retain the original
@@ -821,12 +910,9 @@ fn fxc_materials(source: &mut String) -> Result<(), &'static str> {
     {
         return Err(INVALID);
     }
-    let (before, after) = include_str!("../dx12/fxc-glass.wgsl")
-        .split_once("// FIXED_SPECTRUM")
-        .ok_or(INVALID)?;
     let specialized = format!(
-        "fn fxcExactGlass(p:vec2<f32>)->vec4<f32>{{{field}\n{before}{}{after}\n}}\n",
-        glass_spectrum()
+        "fn fxcExactGlass(p:vec2<f32>)->vec4<f32>{{{field}\n{}\n}}\n",
+        include_str!("../dx12/fxc-glass.wgsl")
     );
     source.insert_str(glass, &specialized);
     Ok(())
@@ -882,6 +968,18 @@ impl NativeGpu {
         if cfg!(windows) { slot(mode, u) } else { mode }
     }
 
+    pub(super) fn float_paint_slot(&self, mode: usize, u: &mut [f32; 256]) -> usize {
+        let key = self.paint_slot(mode, u);
+        if key == EXACT_ANALYTIC_GLASS && self.description.shader_compiler.as_deref() == Some("fxc")
+        {
+            if !(0.0..=1.0).contains(&u[40]) {
+                return mode;
+            }
+            prepare_glass_spectrum(u);
+        }
+        key
+    }
+
     pub(super) fn paint_stages(
         &self,
         target: PaintTarget,
@@ -892,22 +990,44 @@ impl NativeGpu {
         if !cfg!(windows) {
             return Ok((self.programs.full(&self.device, byte).clone(), None));
         }
-        let sources = &self.programs.sources;
-        let source = if byte { &sources.byte } else { &sources.float };
+        self.programs.sources.specialized_stages(
+            &self.device,
+            #[cfg(windows)]
+            self.dx12_artifacts.as_ref(),
+            target,
+            mode,
+            slot,
+        )
+    }
+}
+
+impl Sources {
+    fn specialized_stages(
+        &self,
+        device: &wgpu::Device,
+        #[cfg(windows)] artifacts: Option<&super::pso_cache::Dx12Artifacts>,
+        target: PaintTarget,
+        mode: usize,
+        slot: usize,
+    ) -> Result<(wgpu::ShaderModule, Option<wgpu::ShaderModule>), String> {
+        let source = if matches!(target, PaintTarget::Float) {
+            &self.float
+        } else {
+            &self.byte
+        };
         let shader = specialize(source, mode, slot)?;
         let shader = reachable::paint_source(&shader).unwrap_or(shader);
         #[cfg(windows)]
         // The four-target fragmentPlanes entry must stay on the wgpu path.
-        let pixel = self.dx12_artifacts.as_ref().filter(|_| !matches!(target, PaintTarget::Planes))
-            .and_then(|cache| cache.fragment(&self.device, &shader, mode));
+        let pixel = artifacts
+            .filter(|_| !matches!(target, PaintTarget::Planes))
+            .and_then(|cache| cache.fragment(device, &shader, mode));
         #[cfg(not(windows))]
         let pixel = None;
-        let module = self
-            .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("Native compositor pass"),
-                source: wgpu::ShaderSource::Wgsl(shader.into()),
-            });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Native compositor pass"),
+            source: wgpu::ShaderSource::Wgsl(shader.into()),
+        });
         Ok((module, pixel))
     }
 }
