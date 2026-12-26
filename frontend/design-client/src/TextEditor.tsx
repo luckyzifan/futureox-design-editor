@@ -2318,7 +2318,8 @@ export function CanvasTextEditor({
             applyTypography(shortcut, e.currentTarget)
             return
           }
-          if (sketch && shortcut && (isTextAlignment(shortcut) || isSketchTypographyCommand(shortcut))) {
+          if (shortcut && ((isTextAlignment(shortcut) && (sketch || (!ignoreFigmaTextShortcuts && shortcutPlatform() === 'windows'))) ||
+              (sketch && isSketchTypographyCommand(shortcut)))) {
             if (applyTypography(shortcut, e.currentTarget)) e.preventDefault()
             return
           }

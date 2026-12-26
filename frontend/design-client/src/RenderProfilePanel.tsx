@@ -11,13 +11,13 @@ import { desktopBridge } from './desktop'
 const isSketchMode = () => interfacePreference.getSnapshot().uiMode === 'sketch'
 
 type ProfileShortcut = { code: string; key: string; alt: boolean; display: string }
-/** Figma keeps Mod+Shift+P; Sketch macOS keeps Option+Shift+Command+P.
+/** Windows reserves Ctrl+Shift+P for Figma pixel preview. Both Windows layouts use Ctrl+Alt+Shift+B.
  * Sketch on Windows/Linux uses a chord outside its layout shortcuts (Mod+Shift+P
  * rounds to pixel; Mod+Alt+Shift+P opens layout settings; Mod+Alt+Shift+F
  * switches to the Figma layout). */
 export function renderProfileShortcut(): ProfileShortcut {
   const platform = shortcutPlatform()
-  if (isSketchMode()) {
+  if (platform === 'windows' || isSketchMode()) {
     return platform === 'mac'
       ? { code: 'KeyP', key: 'p', alt: true, display: '⌥⇧⌘P' }
       : { code: 'KeyB', key: 'b', alt: true, display: 'Ctrl+Alt+Shift+B' }
@@ -53,7 +53,7 @@ export function RenderProfilePanel() {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat || e.getModifierState?.('AltGraph')) return
-      if (open && e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && !document.querySelector('[aria-modal="true"]')) {
+      if (open && e.key === 'Escape' && !document.querySelector('[aria-modal="true"]')) {
         e.preventDefault()
         e.stopPropagation()
         setOpen(false)

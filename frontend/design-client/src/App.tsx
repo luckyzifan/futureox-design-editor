@@ -3486,7 +3486,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         }
       }}
     >
-      {appMenuBarVisible && <DesktopTitleBar uiMode={uiMode} locale={locale} desktop={desktop} onCommand={handleAppMenuCommand}
+      {appMenuBarVisible && <DesktopTitleBar uiMode={uiMode} locale={locale} desktop={desktop} shortcutContext={shortcutContext} onCommand={handleAppMenuCommand}
         home={showHome} chooser={documentChooserActive} name={activeDocumentTitle} disabled={!ready || switching || desktopStatus.transitioning}
         onHome={() => { if (!showHome) enterHome(); else if (documentChooserActive) setNewDocumentTab('parked') }}>
         {showHome && (documentChooserActive || enteredCanvas.current) && figmaTabs}

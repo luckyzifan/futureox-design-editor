@@ -55,3 +55,31 @@
     backdrop-filter: none;
   }
 }
+
+/* The Windows Design key reference spans the workspace above the tools.
+   Scroll the tab strip independently at narrow widths and high UI scale. */
+.shortcut-reference[data-windows-design] {
+  width: min(1120px, calc(100% - 24px));
+  max-height: min(46vh, 320px);
+}
+.shortcut-reference[data-windows-design] [role="tablist"] {
+  overflow-x: auto;
+  scrollbar-width: thin;
+  gap: 2px;
+}
+.shortcut-reference[data-windows-design] [role="tab"] {
+  flex: 1 0 auto;
+  white-space: nowrap;
+  min-height: 28px;
+}
+.shortcut-reference[data-windows-design] dl {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 3px 28px;
+}
+.shortcut-reference[data-windows-design] dl > div { min-height: 27px; }
+.shortcut-reference[data-windows-design] kbd {
+  border: 1px solid var(--workspace-border);
+  background: transparent;
+  padding: 3px 5px;
+}
+.shortcut-reference[data-windows-design] kbd[data-used="true"] { background: var(--workspace-selected); }

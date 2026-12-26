@@ -75,6 +75,7 @@ export const overrideFields = [
   'variableModes',
   'prototypeInteractions',
   'booleanOperation',
+  'booleanOperandOperation',
   'maskType',
   'name',
   'text',

@@ -12,7 +12,16 @@ import { useFigmaDrawMode } from './figma-toolbelt'
 import { useFigmaDevMode } from './figma-dev-mode'
 
 const allTabs = ['tools', 'edit', 'view', 'file', 'layout'] as const
-type Tab = typeof allTabs[number]
+type StandardTab = typeof allTabs[number]
+const designTabs = ['essential', 'tools', 'view', 'zoom', 'text', 'shape', 'selection', 'cursor', 'edit',
+  'transform', 'arrange', 'components', 'file', 'layout'] as const
+type Tab = typeof designTabs[number]
+const designTabNames: Record<Tab, readonly [string, string]> = {
+  essential: ['常用', 'Essential'], tools: ['工具', 'Tools'], view: ['视图', 'View'], zoom: ['缩放', 'Zoom'],
+  text: ['文本', 'Text'], shape: ['形状', 'Shape'], selection: ['选择', 'Selection'], cursor: ['指针', 'Cursor'],
+  edit: ['编辑', 'Edit'], transform: ['变换', 'Transform'], arrange: ['排列', 'Arrange'],
+  components: ['组件', 'Components'], file: ['文件', 'File'], layout: ['布局', 'Layout'],
+}
 const copy = {
   'zh-CN': { title: '键盘快捷键', close: '关闭快捷键一览', tools: '工具', edit: '编辑与选区', view: '视图', file: '文件与窗口', layout: '布局', keyboard: '键盘布局', profile: '快捷键方案', follow: '跟随布局', figmaProfile: 'Figma 风格', sketchProfile: 'Sketch 风格', used: '已使用', unsupported: '暂不支持', search: '搜索快捷键', searchPlaceholder: '搜索名称或按键…', empty: '没有匹配的快捷键', layoutNote: '选择与系统键盘一致的布局后，快捷键映射会立即更新；所有 15 种 Figma 文档布局均已映射。' },
   en: { title: 'Keyboard shortcuts', close: 'Close keyboard shortcuts', tools: 'Tools', edit: 'Edit and selection', view: 'View', file: 'File and window', layout: 'Layout', keyboard: 'Keyboard layout', profile: 'Shortcut profile', follow: 'Follow Layout', figmaProfile: 'Figma-like', sketchProfile: 'Sketch-like', used: 'Used', unsupported: 'not supported', search: 'Search shortcuts', searchPlaceholder: 'Search names or keys…', empty: 'No matching shortcuts', layoutNote: 'Choose the layout matching your system keyboard to update shortcut mappings immediately. All 15 documented Figma layouts are mapped.' },
@@ -36,6 +45,47 @@ const figmaExtraRows: ExtraRows = {
     { command: 'collapse-layers', zh: '折叠所有图层', en: 'Collapse layers', combos: ['Alt+L'] },
   ],
 }
+// Only gestures and commands outside shortcutBindings belong here. Keep the
+// actual key bindings live so custom keys and keyboard layouts stay in sync.
+const windowsDesignRows: ExtraRows = {
+  ...figmaExtraRows,
+  file: [
+    ...(figmaExtraRows.file ?? []),
+    { command: 'new-tab', zh: '新建标签页', en: 'New tab', combos: ['Mod+T'] },
+    { command: 'next-tab', zh: '下一个标签页', en: 'Next tab', combos: ['Ctrl+Tab'] },
+    { command: 'previous-tab', zh: '上一个标签页', en: 'Previous tab', combos: ['Ctrl+Shift+Tab'] },
+    { command: 'export-all-assets', zh: '导出资源', en: 'Export assets', combos: ['Mod+Shift+E'] },
+  ],
+  selection: [
+    { command: 'deselect', zh: '取消选择', en: 'Select none', combos: ['Esc'] },
+    { command: 'enter-selection', zh: '选择子图层或编辑', en: 'Select children or edit', combos: ['Enter'] },
+    { command: 'next-sibling', zh: '选择下一个同级图层', en: 'Select next sibling', combos: ['Tab'] },
+    { command: 'previous-sibling', zh: '选择上一个同级图层', en: 'Select previous sibling', combos: ['Shift+Tab'] },
+  ],
+  cursor: [
+    { command: 'measure-distance', zh: '悬停查看间距', en: 'Measure while hovering', combos: ['Alt'] },
+    { command: 'deep-select', zh: '单击选择嵌套图层', en: 'Deep select on click', combos: ['Ctrl'] },
+    { command: 'deep-marquee', zh: '框选嵌套图层', en: 'Deep select within rectangle', combos: ['Ctrl'] },
+    { command: 'drag-copy', zh: '拖动复制', en: 'Duplicate while dragging', combos: ['Alt'] },
+    { command: 'resize-center', zh: '从中心调整大小', en: 'Resize from center', combos: ['Alt'] },
+    { command: 'resize-proportional', zh: '等比调整大小', en: 'Resize proportionally', combos: ['Shift'] },
+    { command: 'pan-canvas', zh: '拖动平移画布', en: 'Pan while dragging', combos: ['Space'] },
+  ],
+}
+
+function designGroup(command: ShortcutAction): Exclude<Tab, 'layout'> {
+  if (command.startsWith('zoom-') || command === 'previous-page' || command === 'next-page') return 'zoom'
+  if (/^(text-|toggle-text-|increase-|decrease-)/.test(command)) return 'text'
+  if (/^(align-|distribute-|bring-|send-)/.test(command) || command.endsWith('auto-layout') || command === 'tidy-selection') return 'arrange'
+  if (/^(flip-|resize-|mask-selection|place-image|opacity-digit)/.test(command)) return 'transform'
+  if (/^(select-|toggle-lock$|toggle-visibility$|group$|ungroup$|frame-selection|keyboard-box-select)/.test(command)) return 'selection'
+  if (/^(boolean-|remove-fill|remove-stroke|outline-stroke|swap-fills|flatten|join-paths|smooth-join)/.test(command)) return 'shape'
+  if (/component|instance|slot|variants/.test(command)) return 'components'
+  if (command === 'open-layer-find' || command === 'open-layer-find-replace') return 'edit'
+  return shortcutReferenceGroup(command)
+}
+const essentials = new Set<ShortcutAction>(['toggle-ui', 'set-tool-eyedropper', 'open-command-search'])
+
 /** Sketch 2026.4.2 differs from Figma: Preview owns ⌘P, Open is ⇧⌘O, and
  * collapse/panel chords are macOS Control combos or the Control+1/2 workspace. */
 const sketchExtraRows = (platform: ShortcutPlatform): ExtraRows => ({
@@ -119,6 +169,7 @@ const titles: Partial<Record<ShortcutAction, readonly [string, string]>> = {
   'toggle-text-underline': ['下划线文本', 'Toggle underline'],
   'toggle-text-strikethrough': ['删除线文本', 'Toggle strikethrough'],
   'opacity-digit': ['用数字键设置不透明度', 'Set opacity with number keys'],
+  'text-create-link': ['创建链接', 'Create link'],
   'select-parent': ['选择父图层', 'Select parent'],
   'edit-parent-component': ['编辑父组件', 'Edit parent component'],
   'select-all-force': ['强制全选', 'Select all (including locked)'],
@@ -309,8 +360,9 @@ function ShortcutDock() {
   const figmaDraw = useFigmaDrawMode()
   const figmaDev = useFigmaDevMode()
   const used = useSyncExternalStore(subscribeUsedShortcuts, usedShortcutSnapshot)
-  const visibleTabs: readonly Tab[] = uiMode === 'sketch' ? ['tools', 'edit', 'view', 'file'] : allTabs
-  const [tab, setTab] = useState<Tab>('tools')
+  const windowsDesign = uiMode === 'figma' && profile === 'figma-like' && desktopBridge()?.platform === 'win32' && !figmaDraw && !figmaDev
+  const visibleTabs: readonly Tab[] = windowsDesign ? designTabs : uiMode === 'sketch' ? ['tools', 'edit', 'view', 'file'] : allTabs
+  const [tab, setTab] = useState<Tab>(visibleTabs[0])
   const [query, setQuery] = useState('')
   const activeTab: Tab = visibleTabs.includes(tab) ? tab : 'tools'
   const dock = useRef<HTMLElement | null>(null)
@@ -348,7 +400,7 @@ function ShortcutDock() {
     ...(uiMode === 'figma' ? { keyboardLayout: figmaKeyboardLayout } : {}),
     figmaDraw: uiMode === 'figma' && figmaDraw,
     figmaDev: uiMode === 'figma' && figmaDev, profileExplicit: profileMode !== 'follow-layout' })
-  const extraRows = useMemo(() => extraRowsFor(uiMode, platform), [uiMode, platform])
+  const extraRows = useMemo(() => windowsDesign ? windowsDesignRows : extraRowsFor(uiMode, platform), [windowsDesign, uiMode, platform])
   const extraTitle = new Map(visibleTabs.flatMap(value =>
     value === 'layout' ? [] : (extraRows[value] ?? []).map(row => [row.command, en ? row.en : row.zh] as const)))
   const needle = query.trim().toLocaleLowerCase(locale)
@@ -356,7 +408,8 @@ function ShortcutDock() {
     const tabs = needle ? visibleTabs.filter(value => value !== 'layout') : [activeTab]
     const result = new Map<string, { label: string; bindings: ShortcutBinding[] }[]>()
     for (const binding of bindings) {
-      if (!tabs.includes(shortcutReferenceGroup(binding.command))) continue
+      const group = windowsDesign ? designGroup(binding.command) : shortcutReferenceGroup(binding.command)
+      if (!tabs.includes(group) && !(tabs.includes('essential') && essentials.has(binding.command))) continue
       const keys = result.get(binding.command) ?? []
       const formatted = formatShortcutCombo(binding.combo, platform)
       const existing = keys.find(item => item.label === formatted)
@@ -377,10 +430,10 @@ function ShortcutDock() {
       return title.toLocaleLowerCase(locale).includes(needle) ||
         keys.some(item => item.label.toLocaleLowerCase(locale).includes(needle))
     })
-  }, [bindings, activeTab, platform, extraRows, extraTitle, needle, locale, tools, uiMode, visibleTabs])
+  }, [bindings, activeTab, platform, extraRows, extraTitle, needle, locale, tools, uiMode, visibleTabs, windowsDesign])
   const layoutName = uiMode === 'sketch' ? 'Sketch' : 'Figma'
 
-  return <section ref={dock} role="dialog" className="shortcut-reference" data-ui-mode={uiMode} data-shortcut-profile={profile} aria-label={text.title} onKeyDown={event => {
+  return <section ref={dock} role="dialog" className="shortcut-reference" data-windows-design={windowsDesign || undefined} data-ui-mode={uiMode} data-shortcut-profile={profile} aria-label={text.title} onKeyDown={event => {
     event.stopPropagation()
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
     if (event.ctrlKey && event.shiftKey && !event.metaKey && !event.altKey &&
@@ -428,7 +481,9 @@ function ShortcutDock() {
       document.getElementById(`${id}-${next}`)?.focus()
     }}>
       {visibleTabs.map(value => <button key={value} type="button" role="tab" id={`${id}-${value}`} tabIndex={activeTab === value ? 0 : -1}
-        aria-controls={`${id}-panel`} aria-selected={activeTab === value} onClick={() => setTab(value)}>{text[value]}</button>)}
+        aria-controls={`${id}-panel`} aria-selected={activeTab === value} onClick={() => setTab(value)}>
+          {windowsDesign ? designTabNames[value][en ? 1 : 0] : text[value as StandardTab]}
+        </button>)}
     </div>
     {/* Keyed per tab: the list is one scroll container, so without a remount a
         tab opened after scrolling another tab starts half a row down (#2910). */}
