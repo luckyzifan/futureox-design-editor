@@ -227,8 +227,10 @@ export function SharedTooltipHost() {
       if (!(event.target instanceof Node)) return
       hide()
     }
-    const key = (event: KeyboardEvent) => { if (event.key === 'Escape') hide() }
-    const gone = () => { if (!hintRef.current) return; hide() }
+    const key = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && event.keyCode !== 229) hide()
+    }
+    const gone = () => hide()
     const dismiss = () => hide()
     document.addEventListener('pointerover', over, true)
     document.addEventListener('pointerout', out, true)
@@ -236,7 +238,7 @@ export function SharedTooltipHost() {
     document.addEventListener('pointerdown', down, true)
     document.addEventListener('input', typed, true)
     document.addEventListener('keydown', key, true)
-    document.addEventListener('scroll', gone, true)
+    window.addEventListener('scroll', gone, true)
     document.addEventListener('shared-tooltip-dismiss', dismiss)
     window.addEventListener('blur', gone)
     window.addEventListener('resize', gone)
@@ -250,7 +252,7 @@ export function SharedTooltipHost() {
       document.removeEventListener('pointerdown', down, true)
       document.removeEventListener('input', typed, true)
       document.removeEventListener('keydown', key, true)
-      document.removeEventListener('scroll', gone, true)
+      window.removeEventListener('scroll', gone, true)
       document.removeEventListener('shared-tooltip-dismiss', dismiss)
       window.removeEventListener('blur', gone)
       window.removeEventListener('resize', gone)
@@ -308,16 +310,20 @@ export function SharedTooltipHost() {
       })
     }
     place()
-    window.addEventListener('resize', place)
-    window.addEventListener('scroll', place, true)
-    const mutationObserver = typeof MutationObserver === 'function'
-      ? new MutationObserver(() => place())
-      : null
-    mutationObserver?.observe(document.body, { childList: true, subtree: true })
+    // One placement per frame even while a panel rebuilds many rows.
+    let frame: number | undefined
+    const schedule = () => {
+      if (frame !== undefined || !window.requestAnimationFrame) return
+      frame = window.requestAnimationFrame(() => {
+        frame = undefined
+        if (hintRef.current?.anchor === anchor) place()
+      })
+    }
+    const observer = typeof MutationObserver === 'function' ? new MutationObserver(schedule) : null
+    observer?.observe(document.body, { childList: true, subtree: true })
     return () => {
-      mutationObserver?.disconnect()
-      window.removeEventListener('resize', place)
-      window.removeEventListener('scroll', place, true)
+      observer?.disconnect()
+      if (frame !== undefined) window.cancelAnimationFrame(frame)
       const remaining = (anchor.getAttribute('aria-describedby') || '').split(/\s+/).filter(value => value && value !== id)
       if (remaining.length) anchor.setAttribute('aria-describedby', remaining.join(' '))
       else anchor.removeAttribute('aria-describedby')

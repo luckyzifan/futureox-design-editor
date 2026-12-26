@@ -306,6 +306,7 @@ export function AppSelect<T extends string>({
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       if (!open && released.current && !modalOwnsKeyboard(event.currentTarget)) return
       event.preventDefault()
+      event.stopPropagation()
       if (!open) show()
       else {
         const next = moveActive(active, event.key === 'ArrowDown' ? 1 : -1)
@@ -315,12 +316,14 @@ export function AppSelect<T extends string>({
       }
     } else if (event.key === 'Home' && open) {
       event.preventDefault()
+      event.stopPropagation()
       const next = firstEnabled()
       setActive(next)
       const opt = options[next]
       emitHover(opt && !opt.disabled ? opt.value : null)
     } else if (event.key === 'End' && open) {
       event.preventDefault()
+      event.stopPropagation()
       const next = lastEnabled()
       setActive(next)
       const opt = options[next]

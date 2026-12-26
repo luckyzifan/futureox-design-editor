@@ -238,3 +238,21 @@ test('#2736 the Sketch blur slider displays 0–100 while the authored value kee
   expect(sliderEditedValue(50, 0.1)).toBe(500)
   expect(sliderDisplayValue(250, 1)).toBe(250)
 })
+
+test.each(['blur','scroll','resize'])('#7817 %s cancels pending hover and IME Escape preserves a visible hint', async type => {
+  await act(async () => root.render(<><SharedTooltipHost/><button title="Test">target</button></>))
+  const button = host.querySelector('button')!
+  const enter = () => button.dispatchEvent(new MouseEvent('pointerover', { bubbles:true }))
+  await act(async () => {
+    enter()
+    const target = type === 'scroll' ? document : window
+    target.dispatchEvent(new Event(type))
+    await settle()
+  })
+  expect(document.querySelector('[role=tooltip]')).toBeNull()
+  await act(async () => { enter(); await settle() })
+  act(() => { button.dispatchEvent(new KeyboardEvent('keydown', { bubbles:true, key:'Escape', keyCode:229 })) })
+  expect(document.querySelector('[role=tooltip]')).toBeTruthy()
+  act(() => { button.dispatchEvent(new KeyboardEvent('keydown', { bubbles:true, key:'Escape' })) })
+  expect(document.querySelector('[role=tooltip]')).toBeNull()
+})

@@ -16,10 +16,21 @@ type MultiUpdate = (label: string, change: (node: DesignNode, units: PropertyUni
 function setSmoothing(node: DesignNode, value: number, sketch: boolean) {
   if (sketch) {
     delete node.autoCorners
-    delete node.cornerStyle
-    delete node.cornerStyles
+    if (!node.cornerStyles) delete node.cornerStyle
   }
   node.smoothing = Math.max(0, Math.min(1, value / 100))
+}
+
+function SmoothingDisclosure({ active, testId, children }: { active: boolean; testId: string; children: ReactNode }) {
+  const { locale } = usePropertyText()
+  const [manual, setManual] = useState<boolean>()
+  return <details className="layout-options figma-appearance-more" data-testid={testId}
+    open={manual ?? active} onToggle={event => {
+      if (event.currentTarget.open !== (manual ?? active)) setManual(event.currentTarget.open)
+    }}>
+    <summary>{{ en: 'Corner smoothing', 'zh-CN': '圆角平滑' }[locale]}</summary>
+    <div className="geometry-primitive-smoothing">{children}</div>
+  </details>
 }
 
 export function MultiSelectionCornerControls({
@@ -43,7 +54,8 @@ export function MultiSelectionCornerControls({
   const cornerRadii = nodes.map(node => node.radii.map(radius => radius * readUnits(node.id).style))
   const uniformCornerRadius = commonValue(cornerRadii.map(values => commonValue(values)))
   const anyNonUniform = nodes.some(node => node.radii.some(radius => radius !== node.radii[0]))
-  const independent = toggleState?.key === selectionKey ? toggleState.open : anyNonUniform
+  const automatic = nodes.some(node => !!node.autoCorners)
+  const independent = !automatic && (toggleState?.key === selectionKey ? toggleState.open : anyNonUniform)
   const smoothings = nodes.map(node => (node.smoothing ?? 0) * 100)
   const sharedSmoothing = commonValue(smoothings)
   const cornerOrder = [0, 1, 3, 2] as const
@@ -101,6 +113,7 @@ export function MultiSelectionCornerControls({
           type="button"
           className="corner-independence"
           data-testid="multi-independent-corners-toggle"
+          disabled={automatic}
           aria-pressed={independent}
           aria-label={tr('独立圆角')}
           title={tr('独立圆角')}
@@ -170,11 +183,8 @@ export function MultiSelectionCornerControls({
       )}
       {sketch ? <div className="geometry-primitive-smoothing" data-testid="multi-corner-smoothing">
         {smoothingField}
-      </div> : <details className="layout-options figma-appearance-more" data-testid="multi-corner-smoothing"
-        open={smoothings.some(value => value > 0) || undefined}>
-        <summary>{{ en: 'Corner smoothing', 'zh-CN': '圆角平滑' }[locale]}</summary>
-        <div className="geometry-primitive-smoothing">{smoothingField}</div>
-      </details>}
+      </div> : <SmoothingDisclosure key={selectionKey} testId="multi-corner-smoothing"
+        active={smoothings.some(value => value > 0)}>{smoothingField}</SmoothingDisclosure>}
     </>
   )
 }
@@ -192,13 +202,12 @@ export function MultiSelectionPrimitiveFields({
   update: MultiUpdate
   sketch?: boolean
 }) {
-  const { locale } = usePropertyText()
+  if (nodes.some(node => node.network || node.vectorGeometry)) return null
   const pointCounts = nodes.map(node => node.points)
   const allStars = nodes.every(node => node.kind === 'star')
-  const noNetwork = nodes.every(node => !node.network)
   const ratios = allStars ? nodes.map(node => node.innerRadius * 100) : []
-  const cornerRadii = noNetwork ? nodes.map(node => (node.cornerRadius ?? 0) * readUnits(node.id).style) : []
-  const smoothings = noNetwork ? nodes.map(node => (node.smoothing ?? 0) * 100) : []
+  const cornerRadii = nodes.map(node => (node.cornerRadius ?? 0) * readUnits(node.id).style)
+  const smoothings = nodes.map(node => (node.smoothing ?? 0) * 100)
 
   return (
     <div className="geometry-primitive-fields" role="group" aria-label={tr('形状')} data-testid="multi-primitive-shape-fields">
@@ -237,30 +246,28 @@ export function MultiSelectionPrimitiveFields({
           })}
         />
       )}
-      {noNetwork && (
-        <div className="geometry-primitive-corner">
-          <MixedNumberField
-            historyLabel="顶点圆角"
-            diagnosticFamily={2}
-            unit="length"
-            label={tr('顶点圆角')}
-            value={commonValue(cornerRadii)}
-            bases={cornerRadii}
-            min={0}
-            onExpression={expr => update('修改所选图层顶点圆角', (node, units) => {
-              clearNodeBindings(node, ['cornerRadius'])
-              const scale = units(node.id).style
-              const current = (node.cornerRadius ?? 0) * scale
-              node.cornerRadius = Math.max(0, propertyExpression(expr, current, 'length') / scale)
-            })}
-            onChange={value => update('修改所选图层顶点圆角', (node, units) => {
-              clearNodeBindings(node, ['cornerRadius'])
-              node.cornerRadius = Math.max(0, value / units(node.id).style)
-            })}
-          />
-        </div>
-      )}
-      {noNetwork && (() => {
+      <div className="geometry-primitive-corner">
+        <MixedNumberField
+          historyLabel="顶点圆角"
+          diagnosticFamily={2}
+          unit="length"
+          label={tr('顶点圆角')}
+          value={commonValue(cornerRadii)}
+          bases={cornerRadii}
+          min={0}
+          onExpression={expr => update('修改所选图层顶点圆角', (node, units) => {
+            clearNodeBindings(node, ['cornerRadius'])
+            const scale = units(node.id).style
+            const current = (node.cornerRadius ?? 0) * scale
+            node.cornerRadius = Math.max(0, propertyExpression(expr, current, 'length') / scale)
+          })}
+          onChange={value => update('修改所选图层顶点圆角', (node, units) => {
+            clearNodeBindings(node, ['cornerRadius'])
+            node.cornerRadius = Math.max(0, value / units(node.id).style)
+          })}
+        />
+      </div>
+      {(() => {
         const field = <MixedNumberField
           historyLabel="圆角平滑 %"
           diagnosticFamily={2}
@@ -280,11 +287,8 @@ export function MultiSelectionPrimitiveFields({
           })}
         />
         return sketch ? <div className="geometry-primitive-smoothing">{field}</div>
-          : <details className="layout-options figma-appearance-more" data-testid="multi-primitive-smoothing"
-              open={smoothings.some(value => value > 0) || undefined}>
-              <summary>{{ en: 'Corner smoothing', 'zh-CN': '圆角平滑' }[locale]}</summary>
-              <div className="geometry-primitive-smoothing">{field}</div>
-            </details>
+          : <SmoothingDisclosure key={nodes.map(node => node.id).join(',')} testId="multi-primitive-smoothing"
+              active={smoothings.some(value => value > 0)}>{field}</SmoothingDisclosure>
       })()}
     </div>
   )
