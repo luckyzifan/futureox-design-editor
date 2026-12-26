@@ -126,9 +126,14 @@ function multiply(a: SvgMatrix, b: SvgMatrix): SvgMatrix {
   ]
 }
 
-function invert(m: SvgMatrix): SvgMatrix | undefined {
+function isSingularMatrix(m: SvgMatrix): boolean {
   const det = m[0] * m[3] - m[1] * m[2]
-  if (!Number.isFinite(det) || Math.abs(det) < 1e-12) return undefined
+  return !Number.isFinite(det) || Math.abs(det) <= 1e-12 || !m.every(Number.isFinite)
+}
+
+function invert(m: SvgMatrix): SvgMatrix | undefined {
+  if (isSingularMatrix(m)) return undefined
+  const det = m[0] * m[3] - m[1] * m[2]
   return [
     m[3] / det,
     -m[1] / det,
@@ -269,6 +274,53 @@ function clampChannel(value: number): number {
 function parseAlphaChannel(part: string): number {
   const value = part.endsWith('%') ? Number(part.slice(0, -1)) / 100 : Number(part)
   return clampChannel(value)
+}
+
+function parseOptionalAlpha(raw: string | null | undefined): number | undefined {
+  if (raw === null || raw === undefined) return undefined
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.toLowerCase() === 'inherit') return undefined
+  const isPercent = trimmed.endsWith('%')
+  const numeric = isPercent ? trimmed.slice(0, -1).trim() : trimmed
+  if (!numeric || !Number.isFinite(Number(numeric))) return undefined
+  return parseAlphaChannel(isPercent ? `${numeric}%` : numeric)
+}
+
+/** Parse CSS/SVG length into PostScript points (1 design unit / px = 1 pt;
+ * physical print units convert via 72 pt/in). Percentages resolve against
+ * `referenceSize` when present, or return undefined so root `<svg>` falls back
+ * to its `viewBox`. */
+function parseEpsLength(raw: string | null | undefined, referenceSize?: number): number | undefined {
+  if (!raw) return undefined
+  const trimmed = raw.trim()
+  if (!trimmed) return undefined
+  const match = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)\s*(%|px|pt|pc|in|cm|mm|q)?$/i.exec(trimmed)
+  if (!match) return undefined
+  const value = Number(match[1])
+  if (!Number.isFinite(value)) return undefined
+  const unit = (match[2] ?? '').toLowerCase()
+  switch (unit) {
+    case '':
+    case 'px':
+    case 'pt':
+      return value
+    case 'pc':
+      return value * 12
+    case 'in':
+      return value * 72
+    case 'cm':
+      return value * (72 / 2.54)
+    case 'mm':
+      return value * (72 / 25.4)
+    case 'q':
+      return value * (72 / 101.6)
+    case '%':
+      return referenceSize !== undefined && Number.isFinite(referenceSize) && referenceSize > 0
+        ? (value / 100) * referenceSize
+        : undefined
+    default:
+      return undefined
+  }
 }
 
 function hslToRgb(h: number, s: number, l: number): Rgb {
@@ -430,10 +482,7 @@ function resolveGradient(
       const child = children[i]
       if (tagOf(child) !== 'stop') continue
       const colorRaw = prop(child, 'stop-color') ?? '#000000'
-      const stopOpacityRaw = prop(child, 'stop-opacity')
-      const stopOpacity = stopOpacityRaw !== null && Number.isFinite(Number(stopOpacityRaw))
-        ? clampChannel(Number(stopOpacityRaw))
-        : 1
+      const stopOpacity = parseOptionalAlpha(prop(child, 'stop-opacity')) ?? 1
       const parsed = parseCssColor(colorRaw, currentColor)
       if (!parsed) continue
       const offset = Math.max(prevOffset, parseStopOffset(attr(child, 'offset')))
@@ -699,21 +748,24 @@ function inheritStyle(node: XmlNode, parent: InheritedStyle): InheritedStyle {
   const textDecoration = prop(node, 'text-decoration')
   const textAnchor = prop(node, 'text-anchor')
   const nextColor = color !== null && !['inherit', 'currentcolor'].includes(color.trim().toLowerCase()) ? color : parent.color
+  const parsedFillOpacity = parseOptionalAlpha(fillOpacity)
+  const parsedStrokeOpacity = parseOptionalAlpha(strokeOpacity)
+  const parsedOpacity = parseOptionalAlpha(opacity)
   return {
     fill: inheritProp(fill, parent.fill),
     stroke: inheritProp(stroke, parent.stroke),
     color: nextColor,
     visibility: inheritProp(visibility, parent.visibility).trim().toLowerCase(),
     fillRule: inheritProp(fillRule, parent.fillRule),
-    fillOpacity: fillOpacity !== null && Number.isFinite(Number(fillOpacity)) ? clampChannel(Number(fillOpacity)) : parent.fillOpacity,
-    strokeOpacity: strokeOpacity !== null && Number.isFinite(Number(strokeOpacity)) ? clampChannel(Number(strokeOpacity)) : parent.strokeOpacity,
+    fillOpacity: parsedFillOpacity ?? parent.fillOpacity,
+    strokeOpacity: parsedStrokeOpacity ?? parent.strokeOpacity,
     strokeWidth: strokeWidth !== null && Number.isFinite(parseFloat(strokeWidth)) ? parseFloat(strokeWidth) : parent.strokeWidth,
     strokeLinecap: inheritProp(strokeLinecap, parent.strokeLinecap),
     strokeLinejoin: inheritProp(strokeLinejoin, parent.strokeLinejoin),
     strokeMiterlimit: strokeMiterlimit !== null && Number.isFinite(Number(strokeMiterlimit)) ? Number(strokeMiterlimit) : parent.strokeMiterlimit,
     strokeDasharray: inheritProp(strokeDasharray, parent.strokeDasharray),
     strokeDashoffset: strokeDashoffset !== null && Number.isFinite(Number(strokeDashoffset)) ? Number(strokeDashoffset) : parent.strokeDashoffset,
-    opacity: opacity !== null && Number.isFinite(Number(opacity)) ? clampChannel(parent.opacity * Number(opacity)) : parent.opacity,
+    opacity: parsedOpacity !== undefined ? clampChannel(parent.opacity * parsedOpacity) : parent.opacity,
     fontSize: fontSize !== null && Number.isFinite(parseFloat(fontSize)) && parseFloat(fontSize) > 0 ? parseFloat(fontSize) : parent.fontSize,
     fontFamily: inheritProp(fontFamily, parent.fontFamily),
     fontWeight: parseFontWeight(fontWeight, parent.fontWeight),
@@ -1550,6 +1602,8 @@ class EpsBuilder {
   private renderImage(node: XmlNode, inherited: InheritedStyle, out: string[]) {
     const style = this.resolvedStyle(node, inherited)
     if (isHiddenVisibility(style.visibility) || style.opacity <= 0) return
+    const transform = parseTransform(attr(node, 'transform'))
+    if (isSingularMatrix(transform)) return
     const x = parseFloat(attr(node, 'x') ?? '0') || 0
     const y = parseFloat(attr(node, 'y') ?? '0') || 0
     const width = parseFloat(attr(node, 'width') ?? '0') || 0
@@ -1569,7 +1623,6 @@ class EpsBuilder {
     } catch {
       throw new Error('EPS 无法解码 <image> Base64 数据')
     }
-    const transform = parseTransform(attr(node, 'transform'))
     const clipRef = attr(node, 'clip-path') ?? styleAttr(node, 'clip-path') ?? null
     const aspect = attr(node, 'preserveAspectRatio')
     if (format === 'png') {
@@ -1624,14 +1677,16 @@ class EpsBuilder {
     if (tag === 'svg') {
       const style = this.resolvedStyle(node, inherited)
       if (style.opacity <= 0) return
-      const x = parseFloat(attr(node, 'x') ?? '0') || 0
-      const y = parseFloat(attr(node, 'y') ?? '0') || 0
+      const transform = parseTransform(attr(node, 'transform'))
+      if (isSingularMatrix(transform)) return
+      const x = parseEpsLength(attr(node, 'x'), this.viewBoxWidth) ?? 0
+      const y = parseEpsLength(attr(node, 'y'), this.viewBoxHeight) ?? 0
       const vb = numbers(attr(node, 'viewBox'))
       const hasVb = vb.length >= 4 && vb[2] > 0 && vb[3] > 0
-      const widthAttr = parseFloat(attr(node, 'width') ?? '')
-      const heightAttr = parseFloat(attr(node, 'height') ?? '')
-      const width = Number.isFinite(widthAttr) && widthAttr > 0 ? widthAttr : (hasVb ? vb[2] : this.viewBoxWidth)
-      const height = Number.isFinite(heightAttr) && heightAttr > 0 ? heightAttr : (hasVb ? vb[3] : this.viewBoxHeight)
+      const widthAttr = parseEpsLength(attr(node, 'width'), this.viewBoxWidth)
+      const heightAttr = parseEpsLength(attr(node, 'height'), this.viewBoxHeight)
+      const width = widthAttr !== undefined && widthAttr > 0 ? widthAttr : (hasVb ? vb[2] : this.viewBoxWidth)
+      const height = heightAttr !== undefined && heightAttr > 0 ? heightAttr : (hasVb ? vb[3] : this.viewBoxHeight)
       if (!(width > 0) || !(height > 0)) return
       const prevW = this.viewBoxWidth
       const prevH = this.viewBoxHeight
@@ -1652,7 +1707,6 @@ class EpsBuilder {
       }
       if (!childOut.length) return
       assertSupportedCompositing(node)
-      const transform = parseTransform(attr(node, 'transform'))
       const clipRef = attr(node, 'clip-path') ?? styleAttr(node, 'clip-path') ?? null
       const overflowVisible = (prop(node, 'overflow') ?? '').trim().toLowerCase() === 'visible'
       out.push('gsave\n')
@@ -1675,6 +1729,8 @@ class EpsBuilder {
     if (tag === 'g' || tag === 'a') {
       const style = this.resolvedStyle(node, inherited)
       if (style.opacity <= 0) return
+      const transform = parseTransform(attr(node, 'transform'))
+      if (isSingularMatrix(transform)) return
       const childOut: string[] = []
       const children = node.childNodes ?? []
       for (let index = 0; index < children.length; index++) {
@@ -1683,7 +1739,6 @@ class EpsBuilder {
       }
       if (!childOut.length) return
       assertSupportedCompositing(node)
-      const transform = parseTransform(attr(node, 'transform'))
       const clipRef = attr(node, 'clip-path') ?? styleAttr(node, 'clip-path') ?? null
       out.push('gsave\n')
       out.push(psiConcat(transform))
@@ -1699,6 +1754,8 @@ class EpsBuilder {
       if (!target || isDisplayNone(target)) return
       const style = this.resolvedStyle(node, inherited)
       if (style.opacity <= 0) return
+      const baseTransform = parseTransform(attr(node, 'transform'))
+      if (isSingularMatrix(baseTransform)) return
       const childOut: string[] = []
       const targetTag = tagOf(target)
       this.depth++
@@ -1706,10 +1763,11 @@ class EpsBuilder {
         if (targetTag === 'symbol') {
           const vb = numbers(attr(target, 'viewBox'))
           const hasVb = vb.length >= 4 && vb[2] > 0 && vb[3] > 0
-          const wAttr = parseFloat(attr(node, 'width') ?? '')
-          const hAttr = parseFloat(attr(node, 'height') ?? '')
-          const w = Number.isFinite(wAttr) && wAttr > 0 ? wAttr : (hasVb ? vb[2] : this.viewBoxWidth)
-          const h = Number.isFinite(hAttr) && hAttr > 0 ? hAttr : (hasVb ? vb[3] : this.viewBoxHeight)
+          const wAttr = parseEpsLength(attr(node, 'width'), this.viewBoxWidth)
+          const hAttr = parseEpsLength(attr(node, 'height'), this.viewBoxHeight)
+          const w = wAttr !== undefined && wAttr > 0 ? wAttr : (hasVb ? vb[2] : this.viewBoxWidth)
+          const h = hAttr !== undefined && hAttr > 0 ? hAttr : (hasVb ? vb[3] : this.viewBoxHeight)
+          if (!(w > 0) || !(h > 0)) return
           const prevW = this.viewBoxWidth
           const prevH = this.viewBoxHeight
           try {
@@ -1747,9 +1805,8 @@ class EpsBuilder {
       }
       if (!childOut.length) return
       assertSupportedCompositing(node)
-      const baseTransform = parseTransform(attr(node, 'transform'))
-      const ux = parseFloat(attr(node, 'x') ?? '0') || 0
-      const uy = parseFloat(attr(node, 'y') ?? '0') || 0
+      const ux = parseEpsLength(attr(node, 'x'), this.viewBoxWidth) ?? 0
+      const uy = parseEpsLength(attr(node, 'y'), this.viewBoxHeight) ?? 0
       const clipRef = attr(node, 'clip-path') ?? styleAttr(node, 'clip-path') ?? null
       out.push('gsave\n')
       out.push(psiConcat(baseTransform))
@@ -1771,8 +1828,9 @@ class EpsBuilder {
     if (!path) return
     const style = this.resolvedStyle(node, inherited)
     if (isHiddenVisibility(style.visibility) || style.opacity <= 0) return
-    assertSupportedCompositing(node)
     const transform = parseTransform(attr(node, 'transform'))
+    if (isSingularMatrix(transform)) return
+    assertSupportedCompositing(node)
     const clipRef = attr(node, 'clip-path') ?? styleAttr(node, 'clip-path') ?? null
     const fill = resolvePaint(style.fill, this.ids, style.color, this.viewBoxWidth, this.viewBoxHeight)
     const stroke = resolvePaint(style.stroke, this.ids, style.color, this.viewBoxWidth, this.viewBoxHeight)
@@ -1938,6 +1996,8 @@ class EpsBuilder {
     if (isDisplayNone(node)) return
     const style = this.resolvedStyle(node, inherited)
     if (style.opacity <= 0) return
+    const transform = parseTransform(attr(node, 'transform'))
+    if (isSingularMatrix(transform)) return
     const rootX = parseFloat(attr(node, 'x') ?? '0') || 0
     const rootY = parseFloat(attr(node, 'y') ?? '0') || 0
     const rootDx = parseFloat(attr(node, 'dx') ?? '0') || 0
@@ -1971,7 +2031,6 @@ class EpsBuilder {
       }
     }
 
-    const transform = parseTransform(attr(node, 'transform'))
     const clipRef = attr(node, 'clip-path') ?? styleAttr(node, 'clip-path') ?? null
     const commands: string[] = []
     let currentFontKey = ''
@@ -2235,12 +2294,12 @@ export function epsFromSvg(source: string, title = ''): Uint8Array {
   const root = parsed.documentElement as unknown as XmlNode
   if (!root || tagOf(root) !== 'svg') throw new Error('无法生成 EPS：SVG 源无效')
   const viewBox = numbers(attr(root, 'viewBox'))
-  const widthAttr = parseFloat(attr(root, 'width') ?? '')
-  const heightAttr = parseFloat(attr(root, 'height') ?? '')
-  const vbWidth = viewBox.length >= 4 && viewBox[2] > 0 ? viewBox[2] : widthAttr
-  const vbHeight = viewBox.length >= 4 && viewBox[3] > 0 ? viewBox[3] : heightAttr
-  const width = Number.isFinite(widthAttr) && widthAttr > 0 ? widthAttr : vbWidth
-  const height = Number.isFinite(heightAttr) && heightAttr > 0 ? heightAttr : vbHeight
+  const widthAttr = parseEpsLength(attr(root, 'width'))
+  const heightAttr = parseEpsLength(attr(root, 'height'))
+  const vbWidth = viewBox.length >= 4 && viewBox[2] > 0 ? viewBox[2] : (widthAttr ?? Number.NaN)
+  const vbHeight = viewBox.length >= 4 && viewBox[3] > 0 ? viewBox[3] : (heightAttr ?? Number.NaN)
+  const width = widthAttr !== undefined && widthAttr > 0 ? widthAttr : vbWidth
+  const height = heightAttr !== undefined && heightAttr > 0 ? heightAttr : vbHeight
   if (!(width > 0) || !(height > 0) || !Number.isFinite(width) || !Number.isFinite(height))
     throw new Error('EPS 尺寸无效')
   const vx = viewBox.length >= 4 ? viewBox[0] : 0
