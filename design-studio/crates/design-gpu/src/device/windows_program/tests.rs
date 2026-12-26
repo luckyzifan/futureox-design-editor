@@ -125,6 +125,48 @@ fn dispatch_is_bounded_and_keeps_the_selected_body() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn normal_backdrop_uses_a_distinct_key_without_changing_sampling_or_rounding() {
+    let mut u = [0.; 256];
+    for managed in [0., 1.] {
+        u[240] = managed;
+        for origin in [0., 0.375, -0.25, 1_048_577.] {
+            u[4] = origin;
+            u[17] = 0.;
+            let expected = if managed == 1. && origin == 0. {
+                POINT_REPLACE
+            } else {
+                NORMAL_REPLACE
+            };
+            assert_eq!(slot(25, &u), expected);
+            for blend in [1., 12., 18., f32::NAN] {
+                u[17] = blend;
+                assert_eq!(slot(25, &u), 25);
+            }
+        }
+    }
+    for shader in [
+        futureox_design_kernel::gpu::VECTOR_SHADER,
+        futureox_design_kernel::gpu::BYTE_VECTOR_SHADER,
+    ] {
+        let normal = specialize(shader, 25, NORMAL_REPLACE).unwrap();
+        let dynamic = specialize(shader, 25, 25).unwrap();
+        let without_over = |text: &str| {
+            let (before, body) = text.split_once("fn over(").unwrap();
+            let (_, after) = take_block(body.split_once('{').unwrap().1).unwrap();
+            format!("{before}{after}")
+        };
+        assert_eq!(without_over(&normal), without_over(&dynamic));
+        let used = reachable::paint_source(&normal).unwrap();
+        assert!(!used.contains("fn blendRN("));
+        assert!(used.contains("return bsBilinear4(at(tex,base,r)"));
+        assert!(dynamic.contains("return blendRN(b,s,mode);"));
+        assert!(!normal.contains("return blendRN(b,s,mode);"));
+        assert!(normal.contains("return bsBilinear4(at(tex,base,r)"));
+    }
+}
+
 #[test]
 fn float_material_slots_preserve_the_original_exact_taps_and_reject_drift() {
     let shader = futureox_design_kernel::gpu::VECTOR_SHADER;
@@ -272,6 +314,8 @@ fn windows_shaders_validate_for_both_compilers_and_byte_and_float_surfaces() {
             (11, GLASS),
             (12, 12),
             (25, POINT_REPLACE),
+            #[cfg(windows)]
+            (25, NORMAL_REPLACE),
             (31, 31),
             (34, 34),
         ] {
@@ -283,6 +327,8 @@ fn windows_shaders_validate_for_both_compilers_and_byte_and_float_surfaces() {
             (2, 2),
             (16, SOLID_MASKED),
             (24, DEVICE_RESOLVE),
+            #[cfg(windows)]
+            (25, NORMAL_REPLACE),
             (3, NORMAL),
             (8, 8),
             (11, 11),

@@ -20,7 +20,10 @@ const TEXTURE: usize = POINT_NORMAL + 1;
 const TEXTURE_NORMAL: usize = TEXTURE + 1;
 const GLASS: usize = TEXTURE_NORMAL + 1;
 const POINT_REPLACE: usize = GLASS + 1;
-const GRADIENT: usize = POINT_REPLACE + 1;
+// Only Windows allocates the second replacement pipeline. On other
+// platforms the following indices and the size of each table stay fixed.
+const NORMAL_REPLACE: usize = POINT_REPLACE + cfg!(windows) as usize;
+const GRADIENT: usize = NORMAL_REPLACE + 1;
 const GRADIENT_MASKED: usize = GRADIENT + 1;
 const EXACT_TEXTURE_NORMAL: usize = GRADIENT_MASKED + 1;
 const EXACT_TEXTURE: usize = EXACT_TEXTURE_NORMAL + 1;
@@ -202,6 +205,10 @@ fn slot(mode: usize, u: &[f32; 256]) -> usize {
         14 if point => POINT_COPY_14,
         15 if point => POINT_MASK,
         25 if point && u[17] == 0. => POINT_REPLACE,
+        // Normal blending does not imply point sampling. Keep all four taps
+        // for fractional origins and for the separate byte compositor.
+        #[cfg(windows)]
+        25 if u[17] == 0. => NORMAL_REPLACE,
         3 if point && u[17] == 0. => POINT_NORMAL,
         3 if point => POINT_OVER,
         3 if u[17] == 0. => NORMAL,
@@ -413,7 +420,7 @@ fn specialize(source: &str, mode: usize, slot: usize) -> Result<String, &'static
         }
         out.replace_range(start..out.len() - device.len(), "");
     }
-    if mode == 12 || matches!(slot, NORMAL | POINT_NORMAL | POINT_REPLACE) {
+    if mode == 12 || matches!(slot, NORMAL | POINT_NORMAL | POINT_REPLACE..=NORMAL_REPLACE) {
         // Background grid and normal source-over never call a blend mode.
         // Retain the exact alpha exits, addRN and mulRN operation order.
         let start = out.find("fn over(").ok_or(INVALID)?;
