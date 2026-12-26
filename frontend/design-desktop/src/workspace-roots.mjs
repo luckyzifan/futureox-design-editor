@@ -1,6 +1,6 @@
 import path from 'node:path'
 import { constants } from 'node:fs'
-import { lstat, mkdir, open, realpath, unlink } from 'node:fs/promises'
+import { lstat, mkdir, open, readdir, realpath, unlink } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { renameWithRetry } from './atomic-replace.mjs'
 import { desktopText } from './native-locale.mjs'
@@ -12,12 +12,20 @@ const MARKER = 'workspace-root-v1.json'
 const MAX_SELECTION_BYTES = 16 * 1024
 const failure = (code = 'WORKSPACE_ROOT_INVALID') => Object.assign(new Error(code), { code })
 const identity = stat => ({ dev: String(stat.dev), ino: String(stat.ino), birth: String(stat.birthtimeNs) })
+const validIdentity = value => value && typeof value === 'object' && !Array.isArray(value) &&
+  ['dev','ino','birth'].every(key => Object.hasOwn(value,key) && typeof value[key] === 'string' && /^-?[0-9]{1,32}$/.test(value[key]))
 const sameIdentity = (left, right) => ['dev', 'ino', 'birth'].every(key => left?.[key] === right?.[key])
 const textFor = locale => desktopText[locale] ?? desktopText['zh-CN']
 const publicRoot = (root, locale = 'zh-CN') => ({ displayName: root.kind === 'default' ? textFor(locale).workspaceDefaultName : path.basename(root.rootPath), isDefault: root.kind === 'default' })
 // Opaque, stable workspace scope for renderer-side local metadata. It is a
 // hash of the canonical storage directory, never a renderer-visible path.
 const workspaceScopeId = root => createHash('sha256').update(root.storagePath).digest('hex')
+
+async function verifyMarker(storagePath) {
+  const marker = await smallJson(path.join(storagePath, MARKER),true)
+  if (marker?.version !== 1 || marker.application !== 'futureox-workspace' ||
+      typeof marker.id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(marker.id)) throw failure()
+}
 
 async function directory(filename) {
   const stat = await lstat(filename, { bigint: true })
@@ -87,8 +95,9 @@ export function workspaceRootError(error, locale = 'zh-CN') {
 
 /** Only the main process constructs roots. Renderer input is an opaque, expiring selection ID. */
 export class WorkspaceRoots {
-  constructor({ profileRoot, dialog, messageBox, getWindow = () => undefined, probe = async () => {}, canSwitch = () => true, getLocale, locale }) {
+  constructor({ profileRoot, primaryProfileRoot = profileRoot, dialog, messageBox, getWindow = () => undefined, probe = async () => {}, canSwitch = () => true, getLocale, locale }) {
     this.profileRoot = profileRoot
+    this.primaryProfileRoot = primaryProfileRoot
     this.dialog = dialog
     this.messageBox = typeof messageBox === 'function' ? messageBox : createHostMessageBox({ dialog })
     this.getWindow = getWindow
@@ -119,18 +128,24 @@ export class WorkspaceRoots {
     if (expected && (expected.rootPath !== rootPath || !sameIdentity(expected.rootIdentity, rootIdentity))) throw failure('WORKSPACE_ROOT_STALE')
     const storagePath = actualKind === 'default' ? rootPath : path.join(rootPath, WORKSPACE_DIRECTORY)
     if (actualKind !== 'default') {
-      let created = false
-      try { await mkdir(storagePath, { mode: 0o700 }); created = true }
-      catch (error) { if (error.code !== 'EEXIST') throw error }
-      await directory(storagePath)
-      const markerPath = path.join(storagePath, MARKER)
-      if (created) {
-        const fd = await open(markerPath, 'wx', 0o600)
-        try { await fd.writeFile(JSON.stringify({ version: 1, application: 'futureox-workspace', id: randomUUID() })); await fd.sync() }
-        finally { await fd.close() }
+      if (!expected) {
+        try { await mkdir(storagePath, { mode: 0o700 }) }
+        catch (error) { if (error.code !== 'EEXIST') throw error }
       }
-      const marker = await smallJson(markerPath)
-      if (marker?.version !== 1 || marker.application !== 'futureox-workspace' || typeof marker.id !== 'string' || !/^[0-9a-f-]{36}$/.test(marker.id)) throw failure()
+      await directory(storagePath)
+      // The picker may retry an interrupted first creation, but a missing
+      // marker never authorizes adopting an existing data directory.
+      if (!expected && !(await readdir(storagePath)).length) {
+        const markerPath = path.join(storagePath, MARKER)
+        const fd = await open(markerPath, 'wx', 0o600).catch(error => {
+          if (error.code !== 'EEXIST') throw error
+        })
+        if (fd) {
+          try { await fd.writeFile(JSON.stringify({ version: 1, application: 'futureox-workspace', id: randomUUID() })); await fd.sync() }
+          finally { await fd.close() }
+        }
+      }
+      await verifyMarker(storagePath)
     }
     const storageIdentity = await directory(storagePath)
     if (expected?.storageIdentity && !sameIdentity(expected.storageIdentity, storageIdentity)) throw failure('WORKSPACE_ROOT_STALE')
@@ -156,6 +171,10 @@ export class WorkspaceRoots {
     if (typeof storagePath !== 'string' || !path.isAbsolute(storagePath) || storagePath.includes('\0')) throw failure()
     const resolvedStorage = await realpath(storagePath)
     const storageIdentity = await directory(resolvedStorage)
+    // Only the host's original profile predates markers. Never accept a
+    // markerless arbitrary folder as another local window's storage.
+    if (path.basename(resolvedStorage) === WORKSPACE_DIRECTORY) await verifyMarker(resolvedStorage)
+    else if (resolvedStorage !== await realpath(this.primaryProfileRoot)) throw failure()
     const rootPath = path.basename(resolvedStorage) === WORKSPACE_DIRECTORY ? path.dirname(resolvedStorage) : resolvedStorage
     const rootIdentity = await directory(rootPath)
     const root = { kind: 'peer', rootPath, storagePath: resolvedStorage, rootIdentity, storageIdentity }
@@ -193,7 +212,8 @@ export class WorkspaceRoots {
     const saved = await smallJson(this.selectionFile, true)
     if (!saved) return undefined
     if (saved.version !== 1 || !['default', 'directory'].includes(saved.kind)) throw failure()
-    if (saved.kind === 'directory' && (typeof saved.rootPath !== 'string' || !path.isAbsolute(saved.rootPath) || !saved.rootIdentity || !saved.storageIdentity)) throw failure()
+    if (saved.kind === 'directory' && (typeof saved.rootPath !== 'string' || !path.isAbsolute(saved.rootPath) || saved.rootPath.includes('\0') ||
+        !validIdentity(saved.rootIdentity) || !validIdentity(saved.storageIdentity))) throw failure()
     return saved
   }
   async persist(root) {
@@ -313,8 +333,12 @@ export class WorkspaceRoots {
       }
     }
   }
-  status() { return { status: 'ok', ...publicRoot(this.current, this.#locale()), canSwitch: this.canSwitch(), workspaceId: workspaceScopeId(this.current) } }
+  status() {
+    if (!this.current) throw failure('WORKSPACE_ROOT_UNAVAILABLE')
+    return { status: 'ok', ...publicRoot(this.current, this.#locale()), canSwitch: this.canSwitch(), workspaceId: workspaceScopeId(this.current) }
+  }
   async stage(useDefault = false) {
+    if (!this.current) throw failure('WORKSPACE_ROOT_UNAVAILABLE')
     this.pending = undefined
     if (!this.canSwitch()) throw failure('WORKSPACE_ROOT_PEERS')
     const selected = useDefault ? undefined : await this.chooseDirectory()
