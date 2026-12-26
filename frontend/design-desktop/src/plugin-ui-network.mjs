@@ -144,6 +144,21 @@ export function allowedPatterns(domains) {
   })
 }
 
+// Validate declarations before storing them. The compatibility '*' marker is
+// not itself a network grant. Fetch and navigation still apply separate rules.
+export function validManifestDomain(value) {
+  if (typeof value !== 'string' || !value || value.length > 200 || /[\s\p{Cc}\p{Bidi_Control}\\?#]/u.test(value)) return false
+  if (value === 'none' || value === '*') return true
+  if (/^https?:\/\/(?:localhost|127\.0\.0\.1)(?::[0-9]{1,5})?(?:\/.*)?$/i.test(value)) {
+    const rule = parseNavigationRule(value)
+    const path = value.slice(value.indexOf('://') + 3).replace(/^[^/]*/, '')
+    return Boolean(rule?.loopback && rule.port !== '0' && normalizePathPrefix(path) !== undefined)
+  }
+  const rule = parseAllowedPattern(value)
+  if (!rule || rule.host.length > 253 || rule.host.split('.').some(part => part.length > 63 || part.startsWith('-') || part.endsWith('-'))) return false
+  try { return new URL('https://' + rule.host).hostname === rule.host } catch { return false }
+}
+
 function parseNavigationRule(domain) {
   const trimmed = domain.trim()
   if (!trimmed || trimmed === 'none' || trimmed === '*') return null
