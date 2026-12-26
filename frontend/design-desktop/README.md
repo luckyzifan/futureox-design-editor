@@ -104,8 +104,49 @@ The Windows Electron pass also runs `--check-windows-samplers`. It builds
 the managed material, point and index samplers in both orders on separate
 hardware devices and compares all RGBA32F words for integer and fractional
 coordinates, including taps outside the image. An integer sample must agree
-with the input texture. The reported build times cover three probe pipelines
-and include driver cache effects. Measure application startup separately.
+with the input texture. A fourth probe covers 20 blend modes and the
+transparent source and destination boundaries. The two orders check 68 cases
+(17,408 float words). Probe build times include driver cache effects.
+
+For the optional Windows interaction benchmark, obtain the full LFS fixture
+`117.sketch`, build the desktop and run the following command from this directory
+at least three times with other workloads idle.
+
+```sh
+node scripts/check-render-backends.mjs --windows-interaction
+```
+
+Each run uses a fresh profile. Report median time from file selection to
+the first visible exact CPU or GPU picture, then to a validated native-density
+GPU frame. The 30-step Space-drag reports input and post-release catch-up
+separately. Measurements use DOM state. They exclude application launch and
+do not measure monitor refresh or physical frame presentation. Driver caches
+can survive between runs. Keep the separate CPU and GPU acceptance checks.
+
+Test nested child moves separately from panning. From this directory run
+
+```sh
+node test/check-windows-child-drag.mjs
+node test/check-windows-child-drag.mjs --figma
+```
+
+Both commands select the nested ellipse in `117.sketch` through the layer tree
+in an isolated Windows profile. They compare content at two held positions,
+verify that the same layer translated without resizing, undo and check the
+restored GPU pixels. A GPU-first launch skips the CPU interval. The durations
+include test input and readback, so they are unsuitable for FPS estimates.
+
+When a CPU reference is on screen during WebGPU startup, it owns the drag.
+It coalesces pending positions, rendering up to 480,000 pixels per temporary
+move preview. These frames cannot establish exact readiness. The GPU keeps
+preparing the last complete page. Release, cancellation or a changed camera
+invalidates the move samples and the ordinary full-resolution request resumes.
+Once WebGPU takes over, Windows can prepare one capture for a selected nested
+group or blur layer on a settled viewport of at most 4,194,304 device pixels.
+
+The Windows shell uses a single opaque background for the Sketch sidebars
+at desktop widths and the Figma floating toolbar. Dialogs keep a dimming
+layer without blurring the entire window. Forced colors retain system styling.
 
 Run the same FIG fixture in two isolated Electron profiles from this directory.
 The first launch uses `--core-cpu-only` and requires a nonempty CPU bitmap.
@@ -290,7 +331,10 @@ the general and exact texture and analytic glass cases. The WebGPU compositor
 uses the managed flag pinned by `PaintBindings` to fold the same branch and the
 point and index variants, including scalar coverage. Each variant retains the
 four taps, coordinate computation and exact reduction. Byte draws keep their
-original selection. This limits expansion of unused code during translation
+original selection. Managed shading and compositing also omit branches
+excluded by the same pinned flag. Channel blends and four-lane arithmetic
+loop over the same scalar operations. The four non-separable blend modes
+select their inputs before one shared luminosity adjustment. This limits expansion of unused code during translation
 to HLSL. See Microsoft's [HLSL optimization guidance](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx-graphics-hlsl-optimize)
 and [pipeline state overview](https://learn.microsoft.com/en-us/windows/win32/direct3d12/managing-graphics-pipeline-state-in-direct3d-12).
 
@@ -302,6 +346,11 @@ and in-flight validation are shared only within one device, with up to four
 sources of at most 524,288 characters each. Validation errors, rejection and
 device loss invalidate the corresponding entries. Pipelines and layouts stay
 with their driver. This cache is in memory and expires with the worker.
+
+When the host selects an exact CPU picture during GPU preparation, this
+reference surface has first use of the matching import worker. Otherwise
+the progressive GPU surface keeps its usual claim on the worker. Ownership
+is transferred only once for the matching navigation and document.
 
 The desktop kernel loader reads each response once. For known lengths it
 fills one contiguous buffer while passing admitted views to

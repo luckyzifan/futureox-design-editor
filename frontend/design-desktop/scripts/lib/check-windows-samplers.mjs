@@ -13,6 +13,11 @@ export async function checkWindowsSamplers(page) {
     'fn rationalBlur(point:vec2<f32>,axis:vec2<f32>)->vec4<f32>{return vec4<f32>(0);}',
     await read('vector.wgsl'),
   ].join('\n')) + `
+@fragment fn blendProbe(@builtin(position) p:vec4<f32>)->@location(0) vec4<f32>{
+ let a=textureLoad(sourceA,vec2<i32>(p.xy),0);
+ let b=textureLoad(sourceA,vec2<i32>(15-i32(p.x),i32(p.y)),0);
+ return over(vec4<f32>(a.xyz,u(10).y),vec4<f32>(b.xyz,u(10).z),i32(u(10).x));
+}
 @fragment fn materialProbe(@builtin(position) p:vec4<f32>)->@location(0) vec4<f32>{
  return materialSample(p.xy,u(10).xy);
 }
@@ -59,7 +64,7 @@ export async function checkWindowsSamplers(page) {
         for (const [variant, code] of sources.entries()) {
           const start = performance.now()
           const module = device.createShaderModule({ code })
-          const builds = await Promise.allSettled(['materialProbe', 'pointProbe', 'indexProbe'].map(entryPoint =>
+          const builds = await Promise.allSettled(['materialProbe', 'pointProbe', 'indexProbe', 'blendProbe'].map(entryPoint =>
             device.createRenderPipelineAsync({ layout, vertex: { module, entryPoint: 'quad' },
               fragment: { module, entryPoint, targets: [{ format }] } })))
           const pipelines = builds.map(build => {
@@ -68,9 +73,13 @@ export async function checkWindowsSamplers(page) {
           })
           buildMs.push(Math.round(performance.now() - start))
           let index = 0
-          for (const pipeline of pipelines) {
-            for (const [x, y] of [[0, 0], [0.25, -0.75], [-1.125, 0.5], [0.03, 1.99]]) {
-              params.set([x, y], 40)
+          for (const [stage, pipeline] of pipelines.entries()) {
+            const blend = stage === 3
+            const cases = blend
+              ? [...Array.from({ length: 20 }, (_, mode) => [mode, .625, .75]), [0, 0, .5], [0, 1, 0]]
+              : [[0, 0], [0.25, -0.75], [-1.125, 0.5], [0.03, 1.99]]
+            for (const [x, y, z = 0] of cases) {
+              params.set([x, y, z], 40)
               device.queue.writeBuffer(uniform, 0, params)
               const encoder = device.createCommandEncoder()
               const pass = encoder.beginRenderPass({ colorAttachments: [
@@ -85,7 +94,7 @@ export async function checkWindowsSamplers(page) {
               await result.mapAsync(GPUMapMode.READ)
               const words = new Uint32Array(result.getMappedRange().slice(0))
               result.unmap()
-              if (!x && !y && !words.every((word, i) => word === integers[i]))
+              if (!blend && !x && !y && !words.every((word, i) => word === integers[i]))
                 throw Error('Integer sample differs from source')
               if (!variant) reference.push(words)
               else if (!words.every((word, i) => word === reference[index][i])) throw Error('Windows sampling mismatch')

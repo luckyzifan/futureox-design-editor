@@ -13,6 +13,10 @@ import './chrome-polish.css'
 import './figma-editor-workspace.css'
 import './sketch-workspace.css'
 import './modal-system.css'
+import './windows-chrome.css'
+
+const desktop = desktopBridge()
+if (desktop?.platform === 'win32') document.documentElement.dataset.desktopPlatform = 'win32'
 startLocalDiagnostics()
 async function recoverRootRenderError(error: Error | null) {
   if (!kernelLayoutReady() || (error instanceof Error && /内核尚未就绪/.test(error.message))) {
@@ -23,7 +27,7 @@ createRoot(document.getElementById('root')!, {
   onUncaughtError: error => { recordLocalError('react', error, 'REACT_ERROR') },
   onCaughtError: (error, info) => { if (!info?.errorBoundary) recordLocalError('react', error, 'REACT_ERROR') },
   onRecoverableError: error => { recordLocalError('react', error, 'REACT_ERROR') },
-}).render(desktopBridge() ? (
+}).render(desktop ? (
   <>
     <ErrorBoundary variant="root" onRecover={recoverRootRenderError}>
       <App />

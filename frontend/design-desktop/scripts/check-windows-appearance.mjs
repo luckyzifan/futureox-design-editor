@@ -54,6 +54,9 @@ try {
   }, width)
   await resize(1280)
   await page.locator('.app-shell[data-editor-ready="true"]').waitFor({ timeout: 45000 })
+  const windows = process.platform === 'win32'
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.desktopPlatform === 'win32'), windows)
+  const checkWindows = windows && await page.evaluate(() => matchMedia('(forced-colors: none)').matches)
   for (const dark of [false, true]) {
     await app.evaluate(({ nativeTheme }, dark) => { nativeTheme.themeSource = dark ? 'dark' : 'light' }, dark)
     for (const mode of ['Sketch', 'Figma']) {
@@ -64,6 +67,11 @@ try {
       }, { mode: mode.toLowerCase(), dark })
       await checkSurface(page.locator('.local-home'), 'h1', dark)
       await checkSurface(page.locator('.local-home'), 'header p', dark)
+      if (checkWindows) {
+        const inactive = page.locator('.local-home-sort button[aria-pressed="false"]').first()
+        await expect(inactive).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+        await expect(inactive).toHaveCSS('box-shadow', 'none')
+      }
     }
   }
   await page.getByTestId('home-new-design').click()
@@ -79,6 +87,26 @@ try {
   }
   for (const mode of ['Figma', 'Sketch']) {
     if (mode === 'Sketch') await page.locator('.ui-mode-switch:visible').getByText(mode, { exact: true }).click()
+    if (checkWindows && mode === 'Sketch') {
+      for (const dark of [false, true]) {
+        await app.evaluate(({ nativeTheme }, value) => { nativeTheme.themeSource = value ? 'dark' : 'light' }, dark)
+        await page.waitForFunction(dark => (document.documentElement.dataset.sketchAppearance === 'dark') === dark, dark)
+        for (const width of [960, 1280]) {
+          await resize(width)
+          await page.waitForFunction(width => innerWidth === width, width)
+          for (const [selector, edge] of [['.adaptive-layers-shell > .layers-panel', 'left'], ['.properties-workspace > .properties-content', 'right']]) {
+            const surface = page.locator(selector).first()
+            await expect.poll(() => surface.evaluate((node, side) => {
+              const rect = node.getBoundingClientRect()
+              const style = getComputedStyle(node)
+              return Math.abs((side === 'left' ? rect.left : innerWidth - rect.right)) <= 1 &&
+                Math.abs(innerHeight - rect.bottom) <= 1 && style.backdropFilter === 'none' &&
+                style.backgroundColor.startsWith('rgb(') && style.borderRadius === '0px'
+            }, edge)).toBe(true)
+          }
+        }
+      }
+    }
     for (const [trigger, panel, text] of [
       ['.brand', '.file-menu', 'button:not(:disabled)'],
       ['.app-settings-button', '.settings-dialog', 'h2'],
@@ -87,6 +115,13 @@ try {
     ]) {
       await page.locator(trigger + ':visible').first().click()
       await checkSurface(page.locator(panel), text, true)
+      if (checkWindows && (panel === '.settings-dialog' || panel === '.export-panel')) {
+        const filters = await page.locator(panel).evaluate(node => {
+          const scrim = node.closest('.settings-backdrop, .modal-backdrop, .feature-backdrop')
+          return scrim && getComputedStyle(scrim).backdropFilter
+        })
+        assert.equal(filters, 'none', 'Windows dialogs should not blur the entire canvas')
+      }
       await page.keyboard.press('Escape')
       await page.locator(panel).waitFor({ state: 'hidden' })
     }
