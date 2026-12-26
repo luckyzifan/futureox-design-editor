@@ -34,7 +34,7 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react'
-import { nestedPrototypeClip, nestedPrototypeView, nestedPrototypeScroll } from './prototype-nested-scroll'
+import { nestedPrototypeView, nestedPrototypeScroll } from './prototype-nested-scroll'
 import { effectiveSketchOverlay, formatSketchBackdropCss, layoutSketchOverlay, overlayAlignment, sketchBackdrop, sketchFlowOverlay, sketchOverlay } from './sketch-overlay'
 import { previewDisplayMode, previewHideHints, writePreviewPreference } from './prototype-preview-preferences'
 import { Overlay } from './PrototypeOverlay'
@@ -75,7 +75,7 @@ import {
 import { applyConcurrentAnimations, usePrototypeAnimations } from './prototype-player-animations'
 import { animatePrototypeScroll } from './prototype-scroll'
 import { computeStickyScreenTop, offsetStickyDocument, prototypeStickySplit } from './prototype-sticky'
-import { canStepPrototype, collectActiveKeyScope, collectTextLinkHotspots, hasGamepadKeyInteraction, isAxisAlignedHotspotMatrix, isPrototypeShortcutBlockedTarget, layoutFigmaOverlayOffset, nestedHotspotClip, nestedPrototypeLocalClip, planNestedScrollTo, prototypeHotspotStyle, resolvePrototypeForwardHistory, resolvePrototypeStep, sampleAnimationClipTimeMs, stickyAnchorOffset } from './prototype-player-helpers'
+import { canStepPrototype, collectActiveKeyScope, collectTextLinkHotspots, hasGamepadKeyInteraction, isPrototypeShortcutBlockedTarget, layoutFigmaOverlayOffset, nestedHotspotClip, planNestedScrollTo, prototypeHotspotStyle, resolvePrototypeForwardHistory, resolvePrototypeStep, sampleAnimationClipTimeMs, stickyAnchorOffset } from './prototype-player-helpers'
 import {
   DEVICE_FRAME_PRESETS,
   DEVICE_SHELL_COLORS,
@@ -704,7 +704,6 @@ export function PrototypePlayer({
   const layerWidth = scrollViewport.width > 0 ? Math.min(frameViewportWidth, scrollViewport.width) : frameViewportWidth
   const layerHeight = scrollViewport.height > 0 ? Math.min(frameViewportHeight, scrollViewport.height) : frameViewportHeight
   const entryTable = useMemo(() => new Map(entries.map(item => [item.id, item])), [entries])
-  const nestedEntries = nested.ranges.size ? entryTable : undefined
   const touchPoint = useRef<{ id: number; x: number; y: number } | null>(null)
   const activeHoveredRef = useRef<Map<string, HoveredElementRecord>>(new Map())
   const activePressedRef = useRef<Map<string, PressedElementRecord>>(new Map())
@@ -1546,7 +1545,7 @@ export function PrototypePlayer({
   }), [current, animatedRenderedDoc, page.id, contentRenderWidth, contentRenderHeight, frame.x, frame.y, zoom,
     scrollPosition.left, scrollPosition.top, primaryAnimationSample, deviceFrameCrop, deviceFrameLeft, deviceFrameTop,
     slideOffset, contentWidth, contentHeight, screenTransitionOpacity, frameRadiiCss])
-  const { retainedVisualLayer, onActiveLayerPresented } = usePrototypeFrameLayers(activeVisualLayer)
+  const { activeSurfaceId, retainedSurfaceId, retainedVisualLayer, onActiveLayerPresented } = usePrototypeFrameLayers(activeVisualLayer)
   useEffect(() => () => {
     if (videoAsset) URL.revokeObjectURL(videoAsset.url)
   }, [videoAsset])
@@ -2289,13 +2288,13 @@ export function PrototypePlayer({
             <StillFrame document={previous.document} pageId={previous.pageId} width={previousFrameWidth} height={previousFrameHeight} x={-previous.entry.bounds.x * zoom - previousScrollRef.current.left} y={-previous.entry.bounds.y * zoom - previousScrollRef.current.top} zoom={zoom} />
           </div>}
           {retainedVisualLayer && <PrototypeFrameLayer
-            key={`visual:${retainedVisualLayer.key}`}
+            key={`visual:${retainedSurfaceId}`}
             layer={retainedVisualLayer}
             retained
             hidden={transitionLayerVisible}
           />}
           <PrototypeFrameLayer
-            key={`visual:${activeVisualLayer.key}`}
+            key={`visual:${activeSurfaceId}`}
             layer={activeVisualLayer}
             hidden={!!retainedVisualLayer && !transitionLayerVisible}
             onPresentation={onActiveLayerPresented}
@@ -2350,7 +2349,7 @@ export function PrototypePlayer({
                       className="prototype-hotspot"
                       data-prototype-owner={e.id} data-visible={viewState.layerVisibility?.[e.id]}
                       style={prototypeHotspotStyle(doc.nodes[e.id], e, frame, zoom, {
-                        clipPath: nestedHotspotClip(nested, nestedEntries, doc, e, zoom),
+                        clipPath: nestedHotspotClip(nested, entryTable, doc, e, zoom),
                       })}
                       disabled={blockedOwner(e.id) || (!!viewState.transitionFrom && progress < 1)}
                       {...hotspotEvents(e.id)}
@@ -2360,7 +2359,7 @@ export function PrototypePlayer({
               <PrototypeTextLinkHotspots hotspotEvents={hotspotEvents} doc={doc} entries={entries} entryTable={entryTable} descendants={descendants}
                 excludeFixedIds={fixedIds} excludeStickyIds={stickyIds} frame={frame} zoom={zoom}
                 disabled={blocked || (!!viewState.transitionFrom && progress < 1)} fallbackLabel={tr('文字链接')} keyPrefix="text-link"
-                clipForEntry={nestedEntries ? (e, localSize) => (isAxisAlignedHotspotMatrix(e.matrix) ? nestedPrototypeClip(nested, nestedEntries, e, zoom) : nestedPrototypeLocalClip(nested.ranges, doc, nestedEntries, e, localSize)) : undefined}
+                clipForEntry={(e, localSize) => nestedHotspotClip(nested, entryTable, doc, e, zoom, localSize)}
                 onOpenLink={url => setState(currentState => ({ ...currentState, pendingLink: { url, openInNewTab: true, serial: (currentState.pendingLink?.serial ?? 0) + 1 } }))} />
             </div>
           </div>

@@ -106,7 +106,7 @@ export function SavingPreferencesSettings({ onRegisterGuard, onEdit }: { onRegis
     event.currentTarget.value = reset[key]
     draftRef.current = reset
     setDraft(reset)
-    setErrorFields({ interval: false, retention: false })
+    setErrorFields(evaluate(reset).nextErrors)
   }
 
   const inputHandlers = (key: keyof SavingDraft) => ({

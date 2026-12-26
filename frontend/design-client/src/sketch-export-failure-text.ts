@@ -610,6 +610,16 @@ export function sketchExportFailureText(
   return undefined
 }
 
+/** Once a compatibility operation has run, show its actual blocker. The
+ * original advice to click the same action again no longer applies. */
+export function sketchCompatibilityFailure(error: unknown, locale: InterfaceLocale, doc: DesignDocument): string {
+  const localized = sketchExportFailureText(error, locale, id => doc.nodes[id]?.name)
+  const reason = localized?.replace(/；也可以选择「[^」]+」[^。]*。$/, '。')
+    .replace(/; you can also choose “[^”]+”[^.]*\.?(?:sketch\.)?$/i, '.')
+    ?? sketchExportFailureNotice(error, locale)
+  return bilingual(locale, '兼容副本导出失败，源文档未修改。', 'The compatibility copy failed. Your document is unchanged. ') + reason
+}
+
 /** A Sketch compatibility export failure must always explain itself, including
  * worker/validation failures that do not match a kernel refusal token. Unknown
  * kernel/Rust refusals collapse to a generic localized explanation so raw

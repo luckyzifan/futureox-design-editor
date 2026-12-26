@@ -232,7 +232,9 @@ test('long localized numeric labels retain their full tooltip and accessible inp
   await locale('en')
   const mixed = input('Font size')
   expect(mixed).not.toBeNull()
-  expect(mixed.closest('label')!.querySelector('span')!.title).toBe('Font size')
+  const scrub = mixed.closest('label')!.querySelector('span')!
+  expect(scrub.title).toBe('Font size: Drag to adjust value')
+  expect(scrub.getAttribute('aria-label')).toBe('Drag to adjust Font size')
   await act(async () => root.render(<Panel kind="inspector" />))
   const rotation = input('Rotation °')
   expect(rotation).not.toBeNull()

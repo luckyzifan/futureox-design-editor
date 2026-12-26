@@ -5,7 +5,7 @@ import { CanvasAction, ActionSource, ActionOutcome, ActionReason } from './canva
 import { desktopPet } from './desktop-pet'
 import { useFigExportReview } from './FigExportReview'
 import { figPresetOmissionMessage } from './file-menu-messages'
-import { sketchExportBlockedLayers, sketchExportFailureNotice, sketchExportFailureText, sketchExportFallbackKind, sketchExportNoticeText, sketchFontConflict } from './sketch-export-failure-text'
+import { sketchCompatibilityFailure, sketchExportBlockedLayers, sketchExportFailureNotice, sketchExportFailureText, sketchExportFallbackKind, sketchExportNoticeText, sketchFontConflict } from './sketch-export-failure-text'
 import { sketchBakedReadyText, sketchDedupedFontsReadyText, sketchExportPathsReadyText, sketchExportReadyBaseText, sketchImageAppearanceReadyText, sketchNoPageRasterizeError, sketchRasterizedPngText } from './sketch-compat-messages'
 import { DEFAULT_SKETCH_MESH_RASTER_SIZE, sketchExportMeshPresent, useSketchExportReview } from './SketchExportReview'
 import { figExportDiscardableRefusal, figExportFailureNotice, figExportFailureText } from './fig-export-failure-text'
@@ -400,8 +400,15 @@ export function createExportActions({
     } catch (error) {
       trace.result(ActionOutcome.rejected, ActionReason.validation)
       if (!request || request.isCurrent()) {
+        setExportRefusalChoice(null)
         if (prompt.kind === 'fig') notifyFigExportFailure(error)
-        else await notifySketchExportFailure(error)
+        else if (prompt.fallback === 'rasterize-png') await notifySketchExportFailure(error)
+        else {
+          desktopPet.event('error')
+          editor.notify(sketchCompatibilityFailure(error, 'zh-CN', prompt.document), {
+            key: 'sketchExportFailed', error: sketchCompatibilityFailure(error, 'en', prompt.document),
+          })
+        }
       } else notifyDiscardedExport(request.signal.aborted)
     } finally {
       if (request) exports.finish(request)

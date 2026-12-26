@@ -299,3 +299,14 @@ test('#6605 active composition vetoes canvas boundary until the IME ends',async(
   expect(hasPendingEdits(editor)).toBe(false)
   expect(editor.state.doc).toEqual(before)
 })
+
+test('#7880 stepping a typed addition keeps the explicit relative operation for expression consumers', async () => {
+  const onExpression = vi.fn()
+  await act(async () => root.render(<MixedNumberField label="X" value={undefined} bases={[100,220]}
+    onExpression={onExpression} onChange={vi.fn()} />))
+  const input = mount.querySelector<HTMLInputElement>('input')!
+  await typeMixed(input,'+=10')
+  await act(async () => { input.dispatchEvent(key(input, { key:'ArrowUp' })) })
+  expect(onExpression).toHaveBeenCalledWith('+=(10)+1')
+  expect([100,220].map(x => propertyExpression(onExpression.mock.calls[0][0], x))).toEqual([111,231])
+})

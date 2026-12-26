@@ -64,8 +64,12 @@ function pinFixedChild(layer: DesignNode, rect: { x: number; y: number; width: n
   const resizedX = Math.abs(viewWidth - frameWidth) > 1e-9
   let dy = 0
   let targetHeight: number | undefined
-  if (vertical === 'end' && (resizedY || area.bottom > view.bottom)) dy = view.bottom - bottomMargin - area.bottom
-  else if (vertical === 'start' && area.top < view.top) dy = view.top + topMargin - area.top
+  if (vertical === 'scale' && frameHeight > 0) {
+    const ratio = viewHeight / frameHeight
+    dy = area.top * (ratio - 1)
+    targetHeight = rect.height * ratio
+  } else if (vertical === 'end' && (resizedY || area.bottom > view.bottom)) dy = view.bottom - bottomMargin - area.bottom
+  else if (vertical === 'start' && viewHeight < frameHeight && area.top < view.top) dy = view.top + topMargin - area.top
   else if (vertical === 'center' && (resizedY || area.top < view.top || area.bottom > view.bottom))
     dy = view.top + (view.bottom - view.top) / 2 - (area.top + area.bottom) / 2
   else if (vertical === 'stretch' && resizedY) {
@@ -76,8 +80,12 @@ function pinFixedChild(layer: DesignNode, rect: { x: number; y: number; width: n
   else if (area.top >= view.bottom) dy = view.bottom - bottomMargin - area.bottom
   let dx = 0
   let targetWidth: number | undefined
-  if (horizontal === 'end' && (resizedX || area.right > view.right)) dx = view.right - rightMargin - area.right
-  else if (horizontal === 'start' && area.left < view.left) dx = view.left + leftMargin - area.left
+  if (horizontal === 'scale' && frameWidth > 0) {
+    const ratio = viewWidth / frameWidth
+    dx = area.left * (ratio - 1)
+    targetWidth = rect.width * ratio
+  } else if (horizontal === 'end' && (resizedX || area.right > view.right)) dx = view.right - rightMargin - area.right
+  else if (horizontal === 'start' && viewWidth < frameWidth && area.left < view.left) dx = view.left + leftMargin - area.left
   else if (horizontal === 'center' && (resizedX || area.left < view.left || area.right > view.right))
     dx = view.left + (view.right - view.left) / 2 - (area.left + area.right) / 2
   else if (horizontal === 'stretch' && resizedX) {
@@ -87,6 +95,13 @@ function pinFixedChild(layer: DesignNode, rect: { x: number; y: number; width: n
   else if (area.right <= view.left) dx = view.left - area.left
   else if (area.left >= view.right) dx = view.right - rightMargin - area.right
   return { dx, dy, targetWidth, targetHeight }
+}
+
+// Groups derive their bounds from their children. A group containing only
+// pinned descendants must not contribute its authored box to the scroll range.
+function hasScrollingContent(doc: DesignDocument, layer: DesignNode): boolean {
+  if (!layer.visible || layer.fixedToViewport) return false
+  return layer.kind !== 'group' || layer.children.some(id => hasScrollingContent(doc, doc.nodes[id]))
 }
 
 function projectedNodeBounds(doc: DesignDocument, node: DesignNode, matrix: Matrix) {
@@ -210,10 +225,11 @@ export function nestedPrototypeView(
       const padding = frame.layout && frame.layout.mode !== 'none' ? frame.layout.padding : undefined
       for (const child of frame.children) {
         const layer = doc.nodes[child]
-        if (!layer.visible || layer.fixedToViewport) continue
+        if (!hasScrollingContent(doc, layer)) continue
+        const inset = layer.sizing?.absolute ? undefined : padding
         const rect = selectionParentBounds(doc, child)
-        if (mode !== 'vertical') max.x = Math.max(max.x, rect.x + rect.width + (padding?.[1] ?? 0) - viewWidth)
-        if (mode !== 'horizontal') max.y = Math.max(max.y, rect.y + rect.height + (padding?.[2] ?? 0) - viewHeight)
+        if (mode !== 'vertical') max.x = Math.max(max.x, rect.x + rect.width + (inset?.[1] ?? 0) - viewWidth)
+        if (mode !== 'horizontal') max.y = Math.max(max.y, rect.y + rect.height + (inset?.[2] ?? 0) - viewHeight)
       }
       const offset = { x: clamp(offsets[id]?.x || 0, 0, max.x), y: clamp(offsets[id]?.y || 0, 0, max.y) }
       const horizontal = mode !== 'vertical'
@@ -382,7 +398,9 @@ export function nestedPrototypeScroll(view: View, entries: readonly SceneEntry[]
   for (let index = entries.length - 1; index >= 0; index--) {
     const entry = entries[index], range = view.ranges.get(entry.id)
     if (!range || parentChain && !parentChain.includes(entry.id) || !inside(entry)) continue
-    const ancestors = entry.id === view.root ? [] : entry.ancestors.slice(entry.ancestors.indexOf(view.root) + 1)
+    const rootIndex = entry.ancestors.indexOf(view.root)
+    const start = rootIndex >= 0 && view.ranges.has(view.root) ? rootIndex : rootIndex + 1
+    const ancestors = entry.id === view.root ? [] : entry.ancestors.slice(start)
     if (ancestors.some(id => view.doc.nodes[id]?.clip && !inside(table.get(id)))) continue
     const inv = safeInverse(entry.matrix)
     if (!inv) continue
@@ -410,15 +428,27 @@ export function nestedPrototypeScroll(view: View, entries: readonly SceneEntry[]
   }
 }
 
+/** World and transformed hotspots must use the same ancestor clip boxes. */
+export function prototypeClipBox(
+  doc: DesignDocument, id: string,
+  range?: { width?: number; height?: number; viewport?: NestedPrototypeViewport },
+) {
+  const layer = doc.nodes[id]
+  if (!range && !layer?.clip) return
+  const size = range?.viewport ?? layer
+  if (!size) return
+  return { width: range?.width ?? size.width, height: range?.height ?? size.height }
+}
+
 /** Intersect the hit rectangle with every nested viewport in world space,
  * including rotated and reflected frames, then project into button space. */
 export function nestedPrototypeClip(view: View, table: ReadonlyMap<string, SceneEntry>, entry: SceneEntry, zoom: number) {
   let polygon: Point[] | undefined
   for (const id of entry.ancestors) {
-    const range = view.ranges.get(id)
+    const range = prototypeClipBox(view.doc, id, view.ranges.get(id))
     if (!range) continue
     const ancestor = table.get(id)
-    if (!ancestor) continue
+    if (!ancestor) return 'inset(100%)'
     const matrix = safeInverse(ancestor.matrix)
     if (!matrix) return 'inset(100%)'
     polygon ??= boxPoints(entry.bounds)

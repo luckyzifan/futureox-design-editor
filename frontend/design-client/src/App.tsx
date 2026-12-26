@@ -4086,7 +4086,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       <Suspense fallback={null}>{sketchImageAppearance && <SketchImageAppearanceDialog prompt={sketchImageAppearance}
         busy={sketchImageAppearanceBusy} onCancel={() => setSketchImageAppearance(null)}
         onConfirm={() => void generateSketchImageAppearanceExport(sketchImageAppearance)} />}
-      {exportRefusalChoice && <ExportRefusalChoiceDialog prompt={exportRefusalChoice}
+      {exportRefusalChoice && <ExportRefusalChoiceDialog prompt={exportRefusalChoice} returnFocus={fileMenuTrigger.current}
         busy={exportRefusalChoiceBusy} onCancel={() => setExportRefusalChoice(null)}
         onConfirm={() => void generateRefusalChoiceExport(exportRefusalChoice)} />}
       {uiMode === 'sketch' && !showHome && !sourceBrowsing && !sketchComponentsVisible &&

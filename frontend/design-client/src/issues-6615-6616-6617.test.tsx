@@ -310,6 +310,11 @@ test('#6616 CanvasQuadTransform adapts modifier hint to Ctrl on Windows and ⌘ 
 
   setPlatform('Win32')
   await act(async () => { root?.render(<CanvasQuadTransform editor={editor} view={{ x: 0, y: 0, zoom: 1 }} />) })
+  for (const modifiers of [{metaKey:true}, {ctrlKey:true}, {altKey:true}]) {
+    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles:true, ...modifiers })) })
+    expect(document.querySelector('[data-testid="quad-transform-overlay"]')).toBeTruthy()
+  }
+  expect(document.querySelector('[data-testid="quad-transform-outline"]')?.getAttribute('stroke')).toBe('#595bff')
   const winHint = document.querySelector('[data-testid="quad-transform-overlay"] text')?.textContent ?? ''
   expect(winHint).toContain('Ctrl')
   expect(winHint).not.toContain('⌘')

@@ -105,7 +105,7 @@ export function AnchoredMenu({
       // The effects menu scrolls below its trigger in whole rows. Only slide
       // it over the trigger if there is too little space for that scroll box.
       const margin = 8
-      const height = wholeRows && prefer === 'below'
+      const height = wholeRows && !avoidTrigger && prefer === 'below'
         ? Math.min(naturalHeight, Math.max(MIN_ROW_MENU_HEIGHT * scale, window.innerHeight - box.bottom - 2 * margin))
         : naturalHeight
       const next = clampAnchoredMenu(box, { width: size.width, height }, { prefer, margin, avoidTrigger })
@@ -127,7 +127,7 @@ export function AnchoredMenu({
         setRowBound(old => old === null ? old : null)
         return
       }
-      const room = Math.max(0, (window.innerHeight - position.top - 8) / position.scale)
+      const room = Math.max(0, Math.min(position.maxHeight, window.innerHeight - position.top - 8) / position.scale)
       if (element.scrollHeight <= room) {
         setRowBound(old => old === null ? old : null)
         return

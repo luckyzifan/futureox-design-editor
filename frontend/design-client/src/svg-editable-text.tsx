@@ -8,6 +8,12 @@ export const EDITABLE_TEXT_WARNING = 'Editable SVG references font families with
 const EDITABLE_RUN_COLOR_RE = /^(?:#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})|color\(\s*(?:srgb|display-p3)\s+-?(?:\d+\.?\d*|\.\d+)\s+-?(?:\d+\.?\d*|\.\d+)\s+-?(?:\d+\.?\d*|\.\d+)(?:\s*\/\s*(?:\d+\.?\d*|\.\d+)%?)?\s*\))$/i
 const EDITABLE_TEXT_STYLE_RE = /^(?:white-space\s*:\s*pre|mix-blend-mode\s*:\s*(?:normal|multiply|screen|overlay|darken|lighten|color-dodge|color-burn|hard-light|soft-light|difference|exclusion|hue|saturation|color|luminosity))$/i
 const EDITABLE_BASELINE_SHIFT_RE = /^-?(?:\d+\.?\d*|\.\d+)px$/
+// Line placement is represented by tspans. Keep the original model and run
+// offsets intact even if a style boundary falls between CR and LF.
+function lineContent(text: string) {
+  return xmlSafeText(text.replace(/[\r\n]/g, ''))
+}
+
 function supported(n: DesignNode) {
   const s = n.textStyle
   if (n.textRuns?.some(r => r.color && !EDITABLE_RUN_COLOR_RE.test(r.color.trim()))) throw new Error('Editable SVG run colors require hexadecimal or CSS Color 4 sRGB/Display P3 colors')
@@ -33,8 +39,8 @@ export function EditableSvgText({ n, fonts, paintProps }: { n: DesignNode; fonts
   // MyriadPro-It/HelveticaNeue-Obl and files without a postscript still match.
   const faceItalic = (id: string) => /italic|oblique/i.test(fonts?.[id]?.style || '')
   const italicFor = (id: string, runItalic?: boolean) => runItalic ?? n.textStyle?.italic ?? faceItalic(id)
-  const visibleLineText = layout.lines.map(line => xmlSafeText(n.text.slice(line.start, line.end).replace(/\n/g, ''))).join('')
-  const fullSafeText = xmlSafeText(n.text.replace(/\n/g, ''))
+  const visibleLineText = layout.lines.map(line => lineContent(n.text.slice(line.start, line.end))).join('')
+  const fullSafeText = lineContent(n.text)
   const isTruncated = n.textStyle?.truncation === 'ending' && layout.lines.length > 0 && visibleLineText.length < fullSafeText.length
   return <text {...paintProps as unknown as React.SVGProps<SVGTextElement>} data-editable-text="1" data-text-model={metadata} fontFamily={cssFamily()} fontSize={n.fontSize} fontStyle={italicFor(nodeFontId) ? 'italic' : cssFontStyle(family(nodeFontId), fonts?.[nodeFontId]?.postscript)} fontWeight={n.textStyle?.weight || 400} letterSpacing={n.textStyle?.letterSpacing || 0} xmlSpace="preserve" style={{...paintProps.style, whiteSpace:'pre'}} direction={n.textStyle?.direction === 'rtl' ? 'rtl' : 'ltr'}>
     {(layout.listMarkers ?? []).map((marker, idx) => (
@@ -66,7 +72,7 @@ export function EditableSvgText({ n, fonts, paintProps }: { n: DesignNode; fonts
         const baselineShift = run?.baselineOffset !== undefined && Number.isFinite(run.baselineOffset) && run.baselineOffset !== 0
           ? `${Math.round(run.baselineOffset * 1000) / 1000}px`
           : undefined
-        return <tspan key={j} fontFamily={cssFamily(run?.fontId)} fontSize={run?.fontSize || n.fontSize} fontStyle={italicFor(runFont, run?.italic) ? 'italic' : cssFontStyle(family(runFont), fonts?.[runFont]?.postscript)} fontWeight={run?.weight || n.textStyle?.weight || 400} letterSpacing={run?.letterSpacing} baselineShift={baselineShift} fill={run?.color || paintProps.fill} textDecoration={[hasUnderline ? 'underline' : '', hasStrike ? 'line-through' : ''].filter(Boolean).join(' ') || undefined}>{xmlSafeText(n.text.slice(start,cuts[j+1]).replace(/\n/g,''))}</tspan>
+        return <tspan key={j} fontFamily={cssFamily(run?.fontId)} fontSize={run?.fontSize || n.fontSize} fontStyle={italicFor(runFont, run?.italic) ? 'italic' : cssFontStyle(family(runFont), fonts?.[runFont]?.postscript)} fontWeight={run?.weight || n.textStyle?.weight || 400} letterSpacing={run?.letterSpacing} baselineShift={baselineShift} fill={run?.color || paintProps.fill} textDecoration={[hasUnderline ? 'underline' : '', hasStrike ? 'line-through' : ''].filter(Boolean).join(' ') || undefined}>{lineContent(n.text.slice(start,cuts[j+1]))}</tspan>
       })}{isTruncatedLastLine ? <tspan key="ellipsis" data-truncation-ellipsis="1" fontFamily={cssFamily(ellipsisRun?.fontId)} fontSize={ellipsisRun?.fontSize || n.fontSize} fontStyle={italicFor(ellipsisFont, ellipsisRun?.italic) ? 'italic' : cssFontStyle(family(ellipsisFont), fonts?.[ellipsisFont]?.postscript)} fontWeight={ellipsisRun?.weight || n.textStyle?.weight || 400} letterSpacing={0} fill={ellipsisRun?.color || paintProps.fill}>…</tspan> : null}</tspan>
     })}
   </text>
@@ -135,6 +141,11 @@ export function readEditableSvgText(el: Element, target: DesignNode, fonts: Desi
   const value = JSON.parse(raw)
   const allowed = ['text','fontSize','textStyle','textRuns','width','height']
   if (!value || typeof value !== 'object' || Object.keys(value).some(k => !allowed.includes(k) && k !== 'fontFamilies')) throw new Error('Invalid editable SVG text metadata')
+  if (value.textRuns !== undefined && (!Array.isArray(value.textRuns) ||
+      value.textRuns.some((run: unknown) => !run || typeof run !== 'object' || Array.isArray(run) ||
+        ('color' in run && typeof run.color !== 'string')))) {
+    throw new Error('Invalid editable SVG text metadata')
+  }
   const probe = node('text'); for (const key of allowed) if (Object.hasOwn(value,key)) (probe as unknown as Record<string,unknown>)[key] = value[key]
   const resolve = (id: string) => {
     if (typeof id !== 'string') throw new Error('Invalid editable SVG font reference')
@@ -143,7 +154,7 @@ export function readEditableSvgText(el: Element, target: DesignNode, fonts: Desi
   const embeddedDefault = !!fonts?.__svg_bundled_default && fonts.__svg_bundled_default.family === value.fontFamilies?.default
   if (!probe.textStyle && embeddedDefault) probe.textStyle = defaultTextStyle()
   if (probe.textStyle) { probe.textStyle = {...probe.textStyle, fontId: resolve(probe.textStyle.fontId ?? 'default'), fallbacks: Array.isArray(probe.textStyle.fallbacks) ? probe.textStyle.fallbacks.map(resolve) : probe.textStyle.fallbacks} }
-  if (embeddedDefault && probe.textStyle && probe.textStyle.fontId !== '__svg_bundled_default' && !probe.textStyle.fallbacks.includes('__svg_bundled_default')) probe.textStyle.fallbacks = [...probe.textStyle.fallbacks, '__svg_bundled_default']
+  if (embeddedDefault && probe.textStyle && probe.textStyle.fontId !== '__svg_bundled_default' && Array.isArray(probe.textStyle.fallbacks) && !probe.textStyle.fallbacks.includes('__svg_bundled_default')) probe.textStyle.fallbacks = [...probe.textStyle.fallbacks, '__svg_bundled_default']
   if (Array.isArray(probe.textRuns)) probe.textRuns = probe.textRuns.map(r=>({...r,...(r.fontId ? {fontId:resolve(r.fontId)} : {})}))
   // The reader must validate its own exported italic (27), list (33),
   // ending-truncation (37), and baselineOffset (43) text. Use the newest
@@ -157,11 +168,11 @@ export function readEditableSvgText(el: Element, target: DesignNode, fonts: Desi
   const hasListStyle =
     Boolean(probe.textStyle?.list) ||
     Boolean(probe.textRuns?.some(r => r.paragraph?.list && r.paragraph.list !== 'none'))
-  const paragraphCount = probe.text.split(/[\r\n\u2028\u2029]/).length
+  const paragraphCount = probe.text.split(/\r\n|[\r\n\u2028\u2029]/).length
   if (markerCount > 0 && (!hasListStyle || markerCount > paragraphCount)) {
     throw new Error('Editable SVG text content does not match its model')
   }
-  const modelText = xmlSafeText(probe.text).replace(/\n/g,'')
+  const modelText = lineContent(probe.text)
   if (sawEllipsis) {
     if (probe.textStyle?.truncation !== 'ending' || visibleContent.length >= modelText.length || !modelText.startsWith(visibleContent)) {
       throw new Error('Editable SVG text content does not match its model')

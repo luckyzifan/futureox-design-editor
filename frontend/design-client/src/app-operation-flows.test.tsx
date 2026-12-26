@@ -3175,6 +3175,9 @@ test('Figma shortcut reference stays interactive, reflects used keys and remaps 
   expect(dock()!.getAttribute('aria-modal')).toBeNull()
   const arrow = () => dock()!.querySelector('[data-shortcut-command="set-tool-arrow"] kbd')
   expect(arrow()?.getAttribute('data-used')).toBe('false')
+  // The reference autofocuses its search. Move focus before issuing canvas keys.
+  expect(document.activeElement).toBe(dock()!.querySelector('.shortcut-reference-search'))
+  await act(async () => canvas().focus())
   await key('L', { code: 'KeyL', shiftKey: true })
   expect(current.state.tool).toBe('arrow')
   expect(arrow()?.getAttribute('data-used')).toBe('true')

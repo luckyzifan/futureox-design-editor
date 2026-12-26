@@ -5,6 +5,7 @@ import { utf8ByteLength } from './shared/encoding'
 import type { AnimationClip, Easing } from './animation'
 import { emptySystem } from './design-system'
 import type { Editor } from './engine'
+import { useEditorReadOnly } from './editor-selectors'
 import { useInterfacePreferences } from './interface-preference'
 import { isEffectivelyLocked } from './layer-lock'
 import { uid } from './model'
@@ -91,6 +92,7 @@ export function MotionTextControls({ editor, clip, nodeId, easing }: {
     property: 'opacity', unit: 'character', amount: 0, durationMs: Math.min(280, clip.durationMs),
     staggerMs: 45, reverse: false, exit: false, easing,
   })
+  useEditorReadOnly(editor)
   const { doc } = editor.state
   const effects = clip.motion?.textAnimations?.find(track => track.nodeId === nodeId)?.effects ?? EMPTY_EFFECTS
   const effectsRef = useRef(effects)
@@ -172,7 +174,7 @@ export function MotionTextControls({ editor, clip, nodeId, easing }: {
     }} />{en ? 'Exit' : '退场'}</label>
     <button type="button" disabled={locked || (editingIndex === undefined && effects.length >= 8)} data-testid="motion-text-add-effect"
       onClick={() => {
-        const next = [...effects], value = { ...effect, easing: cloneValue(easing) }
+        const next = [...effects], value = { ...effect, easing: cloneValue(editingIndex === undefined ? easing : effect.easing) }
         if (editingIndex === undefined) next.push(value)
         else next[editingIndex] = value
         edit(next)

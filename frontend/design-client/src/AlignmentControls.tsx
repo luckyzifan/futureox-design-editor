@@ -1,3 +1,4 @@
+import { useEditorReadOnly } from './editor-selectors'
 import { usePropertyText } from './property-interface-messages'
 import { useEffect, useRef, useState } from 'react'
 import { AlignLeft, AlignCenterHorizontal, AlignRight, AlignStartVertical, AlignCenterVertical, AlignEndVertical, FlipHorizontal2, FlipVertical2, AlignHorizontalDistributeCenter, AlignVerticalDistributeCenter, MoreHorizontal, Grid2X2, RotateCcw, RotateCw } from 'lucide-react'
@@ -12,6 +13,7 @@ import { decomposeLayerMatrix, preferredNodeFlipAxis } from './rotation-field'
 
 export function FlipControls({ editor }: { editor: Editor }) {
   const { tr } = usePropertyText()
+  const readOnly = useEditorReadOnly(editor)
   const { uiMode, figmaPropertyLabels } = useInterfacePreferences()
   const showLabels = uiMode === 'figma' && figmaPropertyLabels
   const [optionHeld, setOptionHeld] = useState(false)
@@ -33,7 +35,7 @@ export function FlipControls({ editor }: { editor: Editor }) {
   const doc = editor.state.doc
   const parents = editor.parentMap(doc)
   const protectedScope = createProtectedNodeScope(doc, parents)
-  const editBlocked = editor.readOnly || isProtectedPage(doc, editor.state.page) ||
+  const editBlocked = readOnly || isProtectedPage(doc, editor.state.page) ||
     editor.state.selection.some(id => protectedNodeReason(doc, id, protectedScope) !== null)
   const ids = editor.topSelection()
   const multiFrame = isMultiFrameSelection(doc, editor.topSelection(true))
@@ -76,6 +78,7 @@ export function FlipControls({ editor }: { editor: Editor }) {
 
 export function AlignmentControls({ editor, compact = false }: { editor: Editor; compact?: boolean }) {
   const { tr } = usePropertyText()
+  const readOnly = useEditorReadOnly(editor)
   const { uiMode, locale, figmaPropertyLabels } = useInterfacePreferences()
   const availability = alignmentAvailability(editor)
   const sketch = uiMode === 'sketch'
@@ -97,6 +100,18 @@ export function AlignmentControls({ editor, compact = false }: { editor: Editor;
     editor.setLiveArrangement(null)
   }
   const clearPreview = sketch ? clear : undefined
+  const tidyPreview = useRef<Editor['liveArrangement']>(null)
+  const clearTidy = () => {
+    if (tidyPreview.current && editor.liveArrangement === tidyPreview.current) editor.setLiveArrangement(null)
+    tidyPreview.current = null
+  }
+  useEffect(() => {
+    window.addEventListener('blur', clearTidy)
+    return () => {
+      window.removeEventListener('blur', clearTidy)
+      clearTidy()
+    }
+  }, [editor, sketch, readOnly, compact])
   useEffect(() => {
     if (!sketch) { setOptionHeld(false); return }
     const modifiers = (event: KeyboardEvent) => {
@@ -124,7 +139,7 @@ export function AlignmentControls({ editor, compact = false }: { editor: Editor;
   const doc = editor.state.doc
   const parents = editor.parentMap(doc)
   const protectedScope = createProtectedNodeScope(doc, parents)
-  const editBlocked = editor.readOnly || isProtectedPage(doc, editor.state.page) ||
+  const editBlocked = readOnly || isProtectedPage(doc, editor.state.page) ||
     editor.state.selection.some(id => protectedNodeReason(doc, id, protectedScope) !== null)
   const hasLockedSelection = editor.state.selection.some(id => isEffectivelyLocked(doc, id, parents))
   const canAttemptFrame = sketch && optionHeld && !!editor.state.selection.length &&
@@ -166,8 +181,12 @@ export function AlignmentControls({ editor, compact = false }: { editor: Editor;
     </details>}
     {!compact && <FlipControls editor={editor}/>}
     {compact && <button type="button" title={tidyLabel} aria-label={tidyLabel}
-      disabled={!canTidy} onPointerEnter={() => { if (canTidy) previewTidy(editor) }}
-      onPointerLeave={clearPreview} onBlur={clearPreview}
+      disabled={!canTidy} onPointerEnter={() => {
+        if (!canTidy) return
+        previewTidy(editor)
+        tidyPreview.current = editor.liveArrangement
+      }}
+      onPointerLeave={clearTidy} onBlur={clearTidy}
       onClick={() => { if (canTidy) tidySelection(editor) }}><Grid2X2 size={16} /></button>}
   </div>
 }

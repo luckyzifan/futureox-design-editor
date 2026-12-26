@@ -1,3 +1,4 @@
+import { useEditorReadOnly } from './editor-selectors'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
@@ -26,7 +27,8 @@ export function VariantPropertyButton({editor,owner,axis,value}:{
   editor:Editor; owner:DesignNode; axis?:string; value?:string
 }) {
   const [opened,setOpened] = useState<Session>()
-  const editable = useSyncExternalStore(editor.subscribe, () => canEditVariantSet(editor, owner.id))
+  const readOnly = useEditorReadOnly(editor)
+  const editable = useSyncExternalStore(editor.subscribe, () => canEditVariantSet(editor, owner.id)) && !readOnly
   useEffect(() => {
     if (!editable) setOpened(undefined)
   }, [editable])
@@ -87,10 +89,14 @@ function PropertyDialog({editor,base,draft,index,setId,value,close}:Session & {
     values.splice(to, 0, moved)
     setProperty({...property, values})
   }
-  const used = (valueName:string) => draft.rows.some(row => row.values[index] === valueName)
+  const usedIds = new Set<string>()
+  const originalNames = new Set(draft.rows.map(row => row.values[index]))
+  for (const value of draft.properties[index]?.values ?? []) {
+    if (originalNames.has(value.name)) usedIds.add(value.do_objectID)
+  }
   const remove = (i:number) => {
     const current = property.values[i]
-    if (!current || property.values.length <= 1 || used(current.name)) return
+    if (!current || property.values.length <= 1 || usedIds.has(current.do_objectID)) return
     setProperty({...property, values: property.values.filter((_,k) => k !== i)})
   }
   const apply = (change:VariantDraft|undefined) => {
@@ -129,10 +135,10 @@ function PropertyDialog({editor,base,draft,index,setId,value,close}:Session & {
               disabled={i===0} onClick={()=>move(i,-1)}>↑</button>
             <button type="button" aria-label={`${label('下移值','Move value down')} ${i+1}`} title={label('下移值','Move value down')}
               disabled={i===property.values.length-1} onClick={()=>move(i,1)}>↓</button>
-            <button type="button" aria-label={`${label('删除值','Delete value')} ${i+1}`} title={used(v.name)
+            <button type="button" aria-label={`${label('删除值','Delete value')} ${i+1}`} title={usedIds.has(v.do_objectID)
               ? label('该值正被变体使用，无法删除。','This value is used by a variant and cannot be deleted.')
               : label('删除值','Delete value')}
-              disabled={property.values.length<=1 || used(v.name)} onClick={()=>remove(i)}>×</button>
+              disabled={property.values.length<=1 || usedIds.has(v.do_objectID)} onClick={()=>remove(i)}>×</button>
           </div>
         )}
       </div>

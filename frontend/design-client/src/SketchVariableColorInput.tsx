@@ -1,3 +1,5 @@
+import { isCompositionKey } from './modal-keyboard'
+import { useEditorReadOnly } from './editor-selectors'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { MacColorDialog, GamutBadge } from './ColorPickerPopover'
 import { usePropertyText } from './property-interface-messages'
@@ -27,7 +29,8 @@ const subscribeWithoutEditor = () => () => {}
 export function SketchVariableColorInput({ editor: editorProp, nodeId, variablePath, value, opacity, label, onChange, editableHex }: SketchVariableColorInputProps) {
   const binding = useColorVariableBinding({ editor: editorProp, nodeId, path: variablePath })
   const editor = binding.editor
-  const editable = useSyncExternalStore(editor?.subscribe ?? subscribeWithoutEditor, binding.canEditTarget)
+  const readOnly = useEditorReadOnly(editor)
+  const editable = useSyncExternalStore(editor?.subscribe ?? subscribeWithoutEditor, binding.canEditTarget) && !readOnly
   const { tr } = usePropertyText()
   const trigger = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
@@ -60,7 +63,9 @@ export function SketchVariableColorInput({ editor: editorProp, nodeId, variableP
   }, [value, opacity, hasOpacitySupport, documentSpaceKey, open])
   useEffect(() => {
     if (!open) return
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpen(false) }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented && !isCompositionKey(event)) setOpen(false)
+    }
     // MacColorDialog handles its own Escape; this only closes after it did not.
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)

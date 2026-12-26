@@ -1,3 +1,4 @@
+import { useEditorReadOnly } from './editor-selectors'
 import { availableSketchColor } from './sketch-find-color'
 import { SketchSelect } from './SketchSelect'
 import { ArrowLeftRight, ArrowUpDown, Blend, CircleHelp, Droplet, Plus } from 'lucide-react'
@@ -41,7 +42,7 @@ function Origin({ align, english, set, disabled }: {
       return <button type="button" role="radio" key={j + '-' + i} disabled={disabled}
         aria-checked={same(overlay, align.overlay) && (!align.layer || same(source, align.source))}
         title={name} aria-label={name} onClick={() => set({
-          source: align.layer ? source : align.source, overlay, offset: { x: 0, y: 0 },
+          ...(align.layer ? { source } : {}), overlay, offset: { x: 0, y: 0 },
         })} />
     }))}
   </div>
@@ -50,6 +51,7 @@ function Origin({ align, english, set, disabled }: {
 export function SketchOverlayOptions({ editor, frame: frameProp, frames, source, english }: {
   editor: Editor; frame?: DesignNode; frames?: readonly DesignNode[]; source?: DesignNode; english: boolean
 }) {
+  const readOnly = useEditorReadOnly(editor)
   const targets = frames ?? (frameProp ? [frameProp] : [])
   const frame = targets[0]
   if (!frame) return null
@@ -57,8 +59,8 @@ export function SketchOverlayOptions({ editor, frame: frameProp, frames, source,
   const options = sketchOverlay(doc, frame)
   if (!options) return null
   const effective = effectiveSketchOverlay(doc, frame, source) ?? options
-  const alignment = (document: DesignDocument) => overlayAlignment(
-    effectiveSketchOverlay(document, document.nodes[frame.id], source ? document.nodes[source.id] : undefined)?.settings)
+  const alignment = (document: DesignDocument, target = frame) => overlayAlignment(
+    effectiveSketchOverlay(document, document.nodes[target.id], source ? document.nodes[source.id] : undefined)?.settings)
   const align = alignment(doc), backdrop = sketchBackdrop(effective.backdrop, doc, frame.id)
   const session = editor.sessionGeneration
   const parents = editor.parentMap()
@@ -70,7 +72,7 @@ export function SketchOverlayOptions({ editor, frame: frameProp, frames, source,
     const editable = sketchWireSources(editor)
     return source ? editable.includes(source.id) : targets.every(target => editable.includes(target.id))
   }
-  const disabled = !canWrite()
+  const disabled = readOnly || !canWrite()
   const update = (write: (doc: DesignDocument, target: DesignNode) => void) =>
     canWrite() && editor.change('修改覆盖层选项', draft => {
       const writable = source ? [draft.nodes[frame.id]] : targets.map(target => draft.nodes[target.id])
@@ -79,14 +81,19 @@ export function SketchOverlayOptions({ editor, frame: frameProp, frames, source,
         write(draft, target)
       }
     })
-  const place = (change: Partial<SketchOverlayAlignment>) =>
-    update((doc, target) => writeSketchAlignment(doc, target, source ? doc.nodes[source.id] : undefined, { ...alignment(doc), ...change }))
+  const place = (change: Partial<SketchOverlayAlignment> | ((current: SketchOverlayAlignment) => Partial<SketchOverlayAlignment>)) =>
+    update((doc, target) => {
+      const current = alignment(doc, target)
+      const patch = typeof change === 'function' ? change(current) : change
+      if (!Object.keys(patch).length) return
+      writeSketchAlignment(doc, target, source ? doc.nodes[source.id] : undefined, { ...current, ...patch })
+    })
   const tint = (change: SketchBackdropPatch) =>
     update((doc, target) => writeSketchBackdrop(doc, target, change, source ? doc.nodes[source.id] : undefined))
   const field = (label: string, value: number, min: number, max: number,
-    set: (value: number) => void, percent = false, autofocus = false) => {
+    set: (value: number) => void, percent = false) => {
     const parse = (s: string) => Number(percent ? s.replace(/%$/, '') : s)
-    return <DraftInput editor={editor} autoFocus={autofocus} onFocus={e => e.target.select()}
+    return <DraftInput editor={editor} onFocus={e => e.target.select()}
       value={String(+value.toFixed(5)) + (percent ? '%' : '')}
       aria-label={label} title={label} inputMode="decimal" disabled={disabled}
       validate={s => !!s.trim() && parse(s) >= min && parse(s) <= max}
@@ -112,7 +119,7 @@ export function SketchOverlayOptions({ editor, frame: frameProp, frames, source,
     <div className="sketch-overlay-row"><span>{english ? 'Align to' : '对齐于'}</span>
       <div className="sketch-scroll-directions" role="radiogroup" aria-label={english ? 'Align to' : '对齐于'}>
         {[false, true].map(layer => <button type="button" disabled={disabled} key={String(layer)}
-          role="radio" aria-checked={align.layer === layer} onClick={() => { if (align.layer !== layer) place({ layer, offset: { x: 0, y: 0 } }) }}>
+          role="radio" aria-checked={align.layer === layer} onClick={() => { place(current => current.layer === layer ? {} : { layer, offset: { x: 0, y: 0 } }) }}>
           {layer ? english ? 'Layer' : '图层' : english ? 'View' : '视图'}</button>)}
       </div>
     </div>
@@ -125,7 +132,7 @@ export function SketchOverlayOptions({ editor, frame: frameProp, frames, source,
           {axis === 'x' ? <ArrowLeftRight size={12} /> : <ArrowUpDown size={12} />}
           {field(axis === 'x' ? english ? 'Horizontal' : '水平' : english ? 'Vertical' : '垂直',
             align.offset[axis], -1e6, 1e6, value =>
-              place({ offset: { ...alignment(editor.state.doc).offset, [axis]: value } }), false, axis === 'x')}
+              place(current => ({ offset: { ...current.offset, [axis]: value } })))}
         </div>)}
       </div>
     </div>

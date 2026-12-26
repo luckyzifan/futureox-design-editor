@@ -17,6 +17,18 @@ export function primaryBackdropPress(event: React.PointerEvent, close: () => voi
   if (event.button === 0 && event.isPrimary !== false) close()
 }
 
+// React delegates portal events to BODY. Stop direct backdrop presses in
+// capture so native BODY bubble listeners cannot act on the same gesture.
+// Inner controls must still receive pointer events before the modal owns them.
+export function modalBackdropProps(close: () => void) {
+  return {
+    onPointerDownCapture(event: React.PointerEvent) {
+      if (event.target === event.currentTarget) primaryBackdropPress(event, close)
+    },
+    onPointerDown(event: React.PointerEvent) { event.stopPropagation() },
+  }
+}
+
 const NON_TEXT_INPUT_TYPES = new Set([
   'button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit',
 ])

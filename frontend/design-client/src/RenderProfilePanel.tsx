@@ -53,7 +53,7 @@ export function RenderProfilePanel() {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat || e.getModifierState?.('AltGraph')) return
-      if (open && e.key === 'Escape' && !document.querySelector('[aria-modal="true"]')) {
+      if (open && e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && !document.querySelector('[aria-modal="true"]')) {
         e.preventDefault()
         e.stopPropagation()
         setOpen(false)

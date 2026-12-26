@@ -340,6 +340,20 @@ test('Sketch overlay options reset offset when switching alignment and batch-bin
   editor.change('Add swatch', draft => { swatchId = createSketchSwatch(draft, 'Brand', '#ff0000') })
   editor.select([first.id, second.id])
   await render(<PendingEditContext.Provider value={editor}><SketchOverlayOptions editor={editor} frames={[editor.state.doc.nodes[first.id], editor.state.doc.nodes[second.id]]} english /></PendingEditContext.Provider>)
+  expect(document.activeElement?.getAttribute('aria-label')).not.toBe('Horizontal')
+  await act(async () => {
+    editor.change('Place second overlay', draft => {
+      writeSketchAlignment(draft, draft.nodes[second.id], undefined, { layer: false, source: { x: 1, y: 0 }, overlay: { x: 0, y: 1 }, offset: { x: 4, y: 25 } })
+    })
+  })
+  const layer = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent === 'Layer')!
+  await act(async () => { layer.click() })
+  expect(overlayAlignment(sketchOverlay(editor.state.doc, editor.state.doc.nodes[second.id])?.settings)).toMatchObject({
+    layer: true, source: { x: 1, y: 0 }, overlay: { x: 0, y: 1 },
+  })
+  await act(async () => editor.setMutationRestriction('Read only'))
+  expect(layer.disabled).toBe(true)
+  await act(async () => editor.setMutationRestriction())
   const variable = document.querySelector<HTMLButtonElement>('[data-testid="sketch-overlay-color-variable"]')!
   expect(variable).not.toBeNull()
   await setSelect(variable, swatchId)

@@ -7,7 +7,7 @@ import { SketchSessionPreview } from './SketchSessionPreview'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { SketchSessionBridge } from './desktop'
 import { SketchEditSession } from './sketch-edit-session'
-import { modalKeyDown, useModalEscape, dismissModalBackdrop } from './modal-keyboard'
+import { modalKeyDown, useModalEscape, primaryBackdropPress, useModalOwnership } from './modal-keyboard'
 import { sketchLayerOption, sketchPageOption, sketchSessionLine, useProfessionalDialogText } from './professional-dialog-messages'
 export function SketchEditDialog({ bridge, onClose }: { bridge: SketchSessionBridge; onClose: () => void }) {
   const { locale, tr } = useProfessionalDialogText()
@@ -21,7 +21,9 @@ export function SketchEditDialog({ bridge, onClose }: { bridge: SketchSessionBri
   const offset = s?.layerOffset ?? 0
   const total = s?.layerCount ?? 0
   const [layerDraft, setLayerDraft] = useState<string>()
-  const dismissed = useRef(false)
+  const dialog = useRef<HTMLElement>(null)
+  const openButton = useRef<HTMLButtonElement>(null)
+  useModalOwnership(dialog, openButton)
   useEffect(() => setLayerDraft(undefined), [offset, total])
   const layer = layerDraft ?? String(offset + 1)
   const validNumber = /^\d+$/.test(layer.trim()) && Number.isSafeInteger(Number(layer)) && Number(layer) > 0 && Number(layer) <= total
@@ -32,8 +34,8 @@ export function SketchEditDialog({ bridge, onClose }: { bridge: SketchSessionBri
     void controller.refresh(start)
   }
   const en = locale === 'en'
-  return <div className="modal-backdrop" data-desktop-dialog="true" onPointerDown={event => dismissModalBackdrop(event, () => void close(), dismissed, state.pending)}>
-    <section className="remote-modal dialog-structured sketch-preview-dialog sketch-edit-workspace" role="dialog" aria-modal="true" aria-labelledby="sketch-edit-title" tabIndex={-1}
+  return <div className="modal-backdrop" data-desktop-dialog="true" onPointerDown={event => primaryBackdropPress(event, () => { if (!state.pending) void close() })}>
+    <section ref={dialog} className="remote-modal dialog-structured sketch-preview-dialog sketch-edit-workspace" role="dialog" aria-modal="true" aria-labelledby="sketch-edit-title" tabIndex={-1}
       onKeyDown={event => modalKeyDown(event, () => { if (!state.pending) void close() })}>
       <header className="dialog-header">
         <div className="dialog-header-title">
@@ -54,7 +56,7 @@ export function SketchEditDialog({ bridge, onClose }: { bridge: SketchSessionBri
           <div className="library-empty">
             <strong>{tr('独立 Sketch 编辑会话（有限支持）')}</strong>
             <p>{tr('原生页/图层名称、受支持叶层位置/尺寸及实例文本覆盖编辑；不转换为 Figma 文档。修改先保存在内存；可另存到全新 .sketch 文件，绝不覆盖已有文件。退出进程会丢失未保存修改。')}</p>
-            <button type="button" className="dialog-btn primary" autoFocus disabled={state.pending} onClick={() => void controller.open()}>{tr('选择或恢复 Sketch 原生会话…')}</button>
+            <button type="button" className="dialog-btn primary" ref={openButton} disabled={state.pending} onClick={() => void controller.open()}>{tr('选择或恢复 Sketch 原生会话…')}</button>
           </div>
         ) : (
           <div className="sketch-edit-split">
