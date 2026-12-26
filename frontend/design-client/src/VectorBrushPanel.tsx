@@ -10,6 +10,7 @@ import {
 } from './vector-brush'
 import { kernelSvgPaths } from './kernel/picking'
 import { pathNetwork } from './path-network'
+import { createProtectedNodeScope, protectedNodeReason } from './protected-node'
 import { NumberField } from './fields'
 import { AppSelect } from './AppSelect'
 
@@ -161,7 +162,32 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
   const doc = editor.state.doc
   const candidates =
     open || brush
-      ? Object.values(doc.nodes).filter(n => isCompoundBrushCandidate(doc, n, node.id))
+      ? (() => {
+          const parents = editor.parentMap(doc)
+          const protectedScope = createProtectedNodeScope(doc, parents)
+          const pageIds = new Set(doc.pages.map(page => page.id))
+          const currentPageId = editor.state.page
+          const onCurrentPage: DesignNode[] = []
+          const onOtherEditablePages: DesignNode[] = []
+          for (const candidate of Object.values(doc.nodes)) {
+            if (protectedNodeReason(doc, candidate.id, protectedScope) !== null) continue
+            let cur: string | undefined = candidate.id
+            const seen = new Set<string>()
+            while (cur && doc.nodes[cur]) {
+              if (seen.has(cur)) {
+                cur = undefined
+                break
+              }
+              seen.add(cur)
+              cur = parents.get(cur)
+            }
+            if (!cur || !pageIds.has(cur) || protectedScope.protectedPages.has(cur)) continue
+            if (!isCompoundBrushCandidate(doc, candidate, node.id, kernelSvgPaths)) continue
+            if (cur === currentPageId) onCurrentPage.push(candidate)
+            else onOtherEditablePages.push(candidate)
+          }
+          return [...onCurrentPage, ...onOtherEditablePages]
+        })()
       : []
 
   return (
@@ -192,7 +218,10 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
         disabled={!source}
         onClick={() =>
           attempt(() => {
-            const payload = extractBrushSourcePayload(editor.state.doc, source, kernelSvgPaths)
+            const currentDoc = editor.state.doc
+            const scope = createProtectedNodeScope(currentDoc, editor.parentMap(currentDoc))
+            if (protectedNodeReason(currentDoc, source, scope) !== null) throw new Error('源图形已不存在')
+            const payload = extractBrushSourcePayload(currentDoc, source, kernelSvgPaths)
             return editor.updateProperties(
               [node.id],
               n => {

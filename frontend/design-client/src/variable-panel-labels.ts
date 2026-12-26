@@ -28,6 +28,10 @@ const en = {
   duplicate: 'Duplicate',
   copyVariableName: 'Copy Variable Name',
   delete: 'Delete',
+  displayP3Import: 'Display P3 import option',
+  displayP3Reject: 'Display P3: Reject (default)',
+  displayP3EnableDocument: 'Display P3: Enable document gamut',
+  displayP3ConvertSrgb: 'Display P3: Convert to sRGB',
 }
 
 const zh: typeof en = {
@@ -58,6 +62,10 @@ const zh: typeof en = {
   duplicate: '复制变量',
   copyVariableName: '复制变量名',
   delete: '删除',
+  displayP3Import: 'Display P3 导入选项',
+  displayP3Reject: 'Display P3：拒绝（默认）',
+  displayP3EnableDocument: 'Display P3：启用文档广色域',
+  displayP3ConvertSrgb: 'Display P3：转换为 sRGB',
 }
 
 export const variablePanelLabels: Record<InterfaceLocale, typeof en> = { en, 'zh-CN': zh }

@@ -11,7 +11,7 @@ import {
 } from './design-system'
 import { defaultTextStyle, effect, paint, stroke, uid, type DesignDocument, type Effect, type Stroke } from './model'
 import { cloneValue } from './draft'
-import { validVariableCode, validVariableDescription } from './variable-editing'
+import { scopesForKind, validVariableCode, validVariableDescription } from './variable-editing'
 import { isPrototypeEasing } from './prototype'
 import { utf8ByteLength } from './shared/encoding'
 
@@ -23,7 +23,7 @@ type ModeToken = {
   value: unknown
   description?: string
   codeSyntax?: VariableCodeSyntax
-  scopes?: string[]
+  scopes?: string[] | 'all'
   variableId?: string
   metadata?: { type: string; value: unknown }
 }
@@ -132,7 +132,8 @@ export function writeDtcgTokenMetadata(
   collectionId?: string,
 ) {
   const assign = (target: Record<string, unknown>, key: string, value: unknown) => {
-    Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true })
+    if (unsafe.has(key)) throw new Error('令牌元数据无效')
+    target[key] = value
   }
   const variable = Object.hasOwn(system.variables, variableId) ? system.variables[variableId] : undefined
   if (collectionId !== undefined && variable && variable.collection !== collectionId) {
@@ -524,9 +525,11 @@ export function importVariableModeTokens(
           variable.codeSyntax = item.token.codeSyntax
         else delete variable.codeSyntax
       }
-      const scopes = (item.token as { scopes?: unknown }).scopes
-      if (Array.isArray(scopes) && scopes.every(scope => typeof scope === 'string'))
-        variable.scopes = scopes.slice(0, 16) as typeof variable.scopes
+      if (item.token.scopes === 'all') {
+        delete variable.scopes
+      } else if (item.token.scopes !== undefined) {
+        variable.scopes = [...item.token.scopes]
+      }
     }
     validateCollectionInheritance(system)
     applyImportedStyles(doc, system, plannedStyles)
@@ -823,9 +826,9 @@ function walkTokens(
       const variableId = safeId(extra['com.figma.variableId'])
       if (variableId) token.variableId = variableId
       if ('com.figma.codeSyntax' in extra) token.codeSyntax = readCodeSyntax(extra['com.figma.codeSyntax'])
-      const scopes = extra['com.figma.scopes']
-      if (Array.isArray(scopes) && scopes.every(scope => typeof scope === 'string'))
-        token.scopes = scopes.slice(0, 16) as string[]
+      if ('com.figma.scopes' in extra && extra['com.figma.scopes'] !== undefined) {
+        token.scopes = readTokenScopes(extra['com.figma.scopes'], kind)
+      }
     }
     out.push(token)
     if (effective.mapped.style && isStyleType(effective.rawType)) {
@@ -851,7 +854,11 @@ function walkTokens(
     const token: ModeToken = { name, kind: mapped.kind, value }
     if ((mapped.metadata || rawType === 'duration' || rawType === 'cubicBezier') && !aliasBody(value))
       token.metadata = { type: rawType, value: cloneJson(record.value) }
-    if (typeof record.description === 'string') token.description = record.description.replace(/\r\n/g, '\n')
+    if ('description' in record && record.description !== undefined) {
+      if (typeof record.description !== 'string' || !validVariableDescription(record.description.replace(/\r\n/g, '\n')))
+        throw new Error('变量描述无效')
+      token.description = record.description.replace(/\r\n/g, '\n')
+    }
     out.push(token)
     if (mapped.style && isStyleType(rawType)) {
       const styleToken: StyleToken = {
@@ -877,6 +884,18 @@ function walkTokens(
 
 function isStyleType(type: string): type is StyleToken['type'] {
   return type === 'typography' || type === 'shadow' || type === 'border'
+}
+
+function readTokenScopes(value: unknown, kind: TokenKind): string[] | 'all' {
+  if (!Array.isArray(value) || value.length > 64 || !value.every(item => typeof item === 'string'))
+    throw new Error('变量范围无效')
+  const allowed = scopesForKind(kind)
+  if (value.some(scope => scope !== 'ALL_SCOPES' && !allowed.includes(scope)))
+    throw new Error('变量范围无效')
+  if (value.includes('ALL_SCOPES')) return 'all'
+  if (!allowed.length && value.length > 0) throw new Error('变量范围无效')
+  const picked = new Set(value)
+  return allowed.filter(scope => picked.has(scope))
 }
 
 function readCodeSyntax(value: unknown): VariableCodeSyntax {

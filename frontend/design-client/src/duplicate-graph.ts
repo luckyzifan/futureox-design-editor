@@ -162,7 +162,7 @@ export function numberFigmaSiblingCopies(doc: DesignDocument, sources: readonly 
 /** Copy inside one native document. Existing resource/variable references stay
  * local, copied component/interaction targets are remapped together. */
 export function duplicateGraph(target: DesignDocument, content: GraphCopy,
-  options: { page?: string; sourcePageId?: string; wrapAnimated?: boolean; transforms?: Map<string, Matrix>; behindSource?: boolean; numberFigmaCopies?: boolean; omitInteractions?: boolean; preserveComponents?: boolean; ownedNodes?: boolean } = {}): Duplication {
+  options: { page?: string; sourcePageId?: string; wrapAnimated?: boolean; transforms?: Map<string, Matrix>; behindSource?: boolean; batchSiblingCopies?: boolean; numberFigmaCopies?: boolean; omitInteractions?: boolean; preserveComponents?: boolean; ownedNodes?: boolean } = {}): Duplication {
   const source = content.document, parents = content.parents ?? allParents(source)
   const siblingOffset = options.behindSource ? 0 : 1
   const master = content.roots.length === 1 ? source.nodes[content.roots[0]] : undefined
@@ -305,6 +305,31 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
       }
     }
     if (!after.size) {
+      appendAll(list, missing)
+      return
+    }
+    if (options.batchSiblingCopies) {
+      const batch: string[] = []
+      let firstIndex = -1
+      let lastIndex = -1
+      for (let i = 0; i < list.length; i++) {
+        const copies = after.get(list[i])
+        if (!copies) continue
+        if (firstIndex === -1) firstIndex = i
+        lastIndex = i
+        appendAll(batch, copies)
+      }
+      if (batch.length) {
+        const insertAt = siblingOffset === 0 ? firstIndex : lastIndex + 1
+        const next: string[] = []
+        for (let i = 0; i < insertAt; i++) next.push(list[i])
+        appendAll(next, batch)
+        for (let i = insertAt; i < list.length; i++) next.push(list[i])
+        appendAll(next, missing)
+        list.length = 0
+        appendAll(list, next)
+        return
+      }
       appendAll(list, missing)
       return
     }
