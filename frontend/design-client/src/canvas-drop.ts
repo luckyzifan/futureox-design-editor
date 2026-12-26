@@ -1,11 +1,12 @@
-import { allParents, apply, boxPoints, inverse, multiply, worldMatrix, type ParentMap } from './geometry'
+import { allParents, apply, boxPoints, tryInverse, multiply, worldMatrix, type ParentMap } from './geometry'
 import { selectionLocalBounds } from './canvas-view'
 import { kernelFillWorld } from './kernel/picking'
 import { interfacePreference, type UiMode } from './interface-preference'
 import { deepSelectChord, ignoreAutoLayoutDragChord } from './figma-basic-ops'
 import { shortcutPlatform } from './shortcut-profiles'
 import { canNestSketchRoots } from './sketch-sections'
-import { isActiveSiblingMask } from './mask-crop'
+import { owningSiblingMask } from './mask-chain'
+import { isProtectedPage } from './fig-document'
 import { interactivePath } from './selection-hierarchy'
 import type { DesignDocument, DesignNode, Matrix, Point } from './model'
 import { immutableDocument, projectedNode } from './immutable-document'
@@ -65,7 +66,8 @@ function dropFrameGeometry(doc: DesignDocument, page: string, node: DesignNode, 
   const path = interactivePath(doc, page, node.id, false, parents)
   if (!path.length || path.some(id => doc.nodes[id].instance || doc.nodes[id].instanceOrigin)) return
   const world = worldMatrix(doc, node.id, parents)
-  const inv = inverse(world)
+  const inv = tryInverse(world)
+  if (!inv) return
   // The same frozen records and parent links prove visibility, eligibility and
   // the exact ordered affine operations. A page ID must terminate both walks.
   if (entry && immutableDocument(node) && !doc.nodes[page]) {
@@ -73,6 +75,15 @@ function dropFrameGeometry(doc: DesignDocument, page: string, node: DesignNode, 
     if (records.every(immutableDocument)) dropFrameProofs.set(entry, { path: records, world, inv })
   }
   return { world, inv }
+}
+
+// A gesture can change mask transforms and chain breaks without replacing
+// the frame index. Check the live mask only after a geometric hit.
+function insideSiblingMask(doc: DesignDocument, parents: ParentMap, id: string, point: Point): boolean {
+  const owner = owningSiblingMask(doc, parents.get(id), id)
+  if (!owner || owner.self) return true
+  const world = worldMatrix(doc, owner.mask.id, parents)
+  return !!tryInverse(world) && kernelFillWorld(owner.mask, point, world, 1)
 }
 
 /** Frame-local geometry handles rotation. The optional gesture index avoids a
@@ -143,6 +154,8 @@ export function canvasDropFrame(doc: DesignDocument, page: string, roots: readon
     const local = apply(inv, point)
     if(local.x<0||local.y<0||local.x>n.width||local.y>n.height)continue
     if(!kernelFillWorld(n,point,world,1))continue
+    if (!insideSiblingMask(doc, parents, n.id, point) ||
+        entry.ancestors.some(id => !insideSiblingMask(doc, parents, id, point))) continue
     if(entry.ancestors.some(id=>doc.nodes[id].clip&&!kernelFillWorld(doc.nodes[id],point,worldMatrix(doc,id,parents),1)))continue
     if(!force&&roots.some(id=>(!allowOversize || rootNode(id)?.children.length !== 0) && memberExceedsFrame(n,inv,id)))continue
     if (checkStructure && !canReparentRoots(doc, n.id, roots, parents)) continue
@@ -181,6 +194,8 @@ export function canvasDropFrame(doc: DesignDocument, page: string, roots: readon
       const target = eligibleFrame(entry)
       if (!target) continue
       if (checkStructure && !canReparentRoots(doc, n.id, roots, parents)) continue
+      if (!insideSiblingMask(doc, parents, n.id, point) ||
+          entry.ancestors.some(id => !insideSiblingMask(doc, parents, id, point))) continue
       const { inv } = target
       let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity
       let valid = true
@@ -236,9 +251,9 @@ export function canvasMoveKeepsContainer(doc:DesignDocument,id:string,force:bool
   // Sketch deep-select (⌘-drag) edits a member in place. Boolean operands and
   // mask-group members cannot be extracted without destroying their container.
   if (interfacePreference.getSnapshot().uiMode !== 'sketch') return false
-  return !!parent.booleanOperation || parent.children.some(childId => isActiveSiblingMask(doc.nodes[childId]))
+  return !!parent.booleanOperation || !!owningSiblingMask(doc, parent.id, id)
 }
-/** In Figma mode, dragging in-flow children of a linear auto-layout track
+/** In Figma mode, dragging in-flow children of a stack or grid
  * without the explicit reparent modifier (`force`) keeps ownership in that
  * track while the pointer remains inside the track itself or a contiguous
  * enclosing auto-layout ancestor (including adjacent nested tracks, #7372).
@@ -263,7 +278,7 @@ export function retainedFigmaAutoLayoutTrack(
   if (!trackId) return undefined
   const track = doc.nodes[trackId]
   if (!track || track.kind !== 'frame' || track.componentSet ||
-      !track.layout || (track.layout.mode !== 'horizontal' && track.layout.mode !== 'vertical')) return undefined
+      !track.layout || track.layout.mode === 'none') return undefined
   if (roots.some(id => {
     if (parents.get(id) !== trackId) return true
     const n = doc.nodes[id]
@@ -272,13 +287,16 @@ export function retainedFigmaAutoLayoutTrack(
   })) return undefined
   const trackPath = interactivePath(doc, page, trackId, false, parents)
   if (!trackPath.length || trackPath.some(id => doc.nodes[id]?.instance || doc.nodes[id]?.instanceOrigin)) return undefined
+  if (trackPath.some(id => !insideSiblingMask(doc, parents, id, point))) return undefined
   for (let i = trackPath.length - 1; i >= 0; i--) {
     const containerId = trackPath[i]
     const container = doc.nodes[containerId]
     if (!container || container.kind !== 'frame' || container.componentSet) break
     if (containerId !== trackId && (!container.layout || container.layout.mode === 'none')) break
     const world = worldMatrix(doc, containerId, parents)
-    const local = apply(inverse(world), point)
+    const inv = tryInverse(world)
+    if (!inv) return undefined
+    const local = apply(inv, point)
     if (local.x < 0 || local.y < 0 || local.x > container.width || local.y > container.height) continue
     if (!kernelFillWorld(container, point, world, 1)) continue
     let clippedOut = false
@@ -344,10 +362,11 @@ export function autoLayoutInsertionParent(
   point: Point,
   selection?: readonly string[],
 ): string | undefined {
+  if (isProtectedPage(doc, page)) return undefined
   const parents = allParents(doc)
   const eligible = (id: string | undefined): string | undefined => {
     const n = id ? doc.nodes[id] : undefined
-    if (!id || !n || !['frame', 'section', 'group'].includes(n.kind) || n.component || n.componentSet || n.instance || n.instanceOrigin) return
+    if (!id || !n || !['frame', 'section', 'group'].includes(n.kind) || n.componentSet || n.instance || n.instanceOrigin) return
     if (!n.layout || n.layout.mode === 'none') return
     const path = interactivePath(doc, page, id, false, parents)
     if (!path.length || path.some(at => doc.nodes[at]?.instance || doc.nodes[at]?.instanceOrigin)) return
