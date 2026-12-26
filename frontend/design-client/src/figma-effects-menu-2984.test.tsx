@@ -193,3 +193,27 @@ test('#3286 a short viewport still ends the effects menu on the last whole row',
   expect(rows.at(5)!.top).toBe(contentBottom)
   expect(menu.scrollHeight).toBeGreaterThan(maxHeight)
 })
+
+test('#7801 add effects respects IME, Tab, window blur and changes to host permissions', async () => {
+  const live = await mount()
+  const trigger = document.querySelector<HTMLButtonElement>('button.figma-effects-add-trigger')!
+  const menu = () => document.querySelector('.figma-effects-menu')
+  const key = (key: string, keyCode = 0) => act(() => {
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', {key, keyCode, bubbles:true, cancelable:true}))
+  })
+  act(() => trigger.click())
+  key('Escape',229)
+  expect(menu()).toBeTruthy()
+  key('Tab')
+  expect(menu()).toBeNull()
+  act(() => trigger.click())
+  act(() => { window.dispatchEvent(new Event('blur')) })
+  expect(menu()).toBeNull()
+  act(() => trigger.click())
+  act(() => live.setMutationRestriction('locked'))
+  expect(trigger.disabled).toBe(true)
+  expect(menu()).toBeNull()
+  expect(document.querySelector<HTMLButtonElement>('.corner-independence')!.disabled).toBe(true)
+  act(() => live.setMutationRestriction())
+  expect(trigger.disabled).toBe(false)
+})

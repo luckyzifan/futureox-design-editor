@@ -13,6 +13,7 @@ import {
   type Ref,
 } from 'react'
 import { createPortal } from 'react-dom'
+import { useInterfaceText } from './interface-preference'
 import { menuPlacementScale } from './menu-placement-scale'
 import './app-select.css'
 
@@ -64,6 +65,7 @@ export function AppSuggestionMenu({
   onHoverLeave?: () => void
   onDismiss: () => void
 }) {
+  const text = useInterfaceText()
   const menu = useRef<HTMLDivElement>(null)
   const portal = typeof document !== 'undefined'
     ? (anchor?.closest<HTMLElement>('[role="dialog"]') ?? document.body)
@@ -133,7 +135,11 @@ export function AppSuggestionMenu({
       onDismiss()
     }
     document.addEventListener('pointerdown', outside, true)
-    return () => document.removeEventListener('pointerdown', outside, true)
+    window.addEventListener('blur', onDismiss)
+    return () => {
+      document.removeEventListener('pointerdown', outside, true)
+      window.removeEventListener('blur', onDismiss)
+    }
   }, [anchor, onDismiss])
 
   if (!portal) return null
@@ -142,7 +148,7 @@ export function AppSuggestionMenu({
       ref={menu}
       id={id}
       role="listbox"
-      aria-label={ariaLabel}
+      aria-label={ariaLabel ?? (ariaLabelledBy ? undefined : text.inputSuggestions)}
       aria-labelledby={ariaLabelledBy}
       className="app-select-menu app-suggest-menu"
       style={{ left: placement.left, top: placement.top, width: placement.width, maxHeight: placement.maxHeight }}
@@ -223,6 +229,9 @@ export const AppSuggestionInput = forwardRef<HTMLInputElement, AppSuggestionInpu
     setActive(-1)
     setNavigated(false)
   }, [])
+  useEffect(() => {
+    if (open && (props.disabled || props.readOnly || !suggestions.length)) close()
+  }, [open, props.disabled, props.readOnly, suggestions.length, close])
   const openMenu = useCallback((withNavigation = false) => {
     if (props.readOnly || props.disabled || !suggestions.length) return
     setQuery(input.current?.value ?? '')
@@ -334,7 +343,7 @@ export const AppSuggestionInput = forwardRef<HTMLInputElement, AppSuggestionInpu
           options={shown}
           active={active}
           selectedValue={query}
-          ariaLabel={props['aria-label'] ?? (props['aria-labelledby'] ? undefined : 'Suggestions')}
+          ariaLabel={props['aria-label']}
           ariaLabelledBy={props['aria-labelledby']}
           onChoose={applyValue}
           onActiveChange={index => { setActive(index); setNavigated(true) }}
