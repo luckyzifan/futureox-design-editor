@@ -14,7 +14,7 @@ import { interfacePreference, isSketchCommandBarCombo } from './interface-prefer
 import { KeyboardProfileSettings } from './KeyboardProfileSettings'
 import { blank, node } from './model'
 import { ShortcutReference } from './ShortcutReference'
-import { closeShortcutReference, requestShortcutReference } from './shortcut-reference-session'
+import { closeShortcutReference, recordShortcutUse, requestShortcutReference } from './shortcut-reference-session'
 import { applyShortcutOverride, shortcutConflictCommand } from './shortcut-customization'
 import { shortcutPreference } from './shortcut-preference'
 import { recordSketchCommandBar, resolveShortcut, type ShortcutContext, type ShortcutKey } from './shortcut-profiles'
@@ -189,4 +189,48 @@ test('#5155.5 Windows/Linux Sketch resolves collision-free native chords', () =>
     expect(chord('ArrowUp', 'ArrowUp', { altKey: true, shiftKey: true }), platform).toBe('sketch-move-up')
     expect(resolveShortcut(key('u', 'KeyU'), context)?.command).toBe('set-tool-rounded-rectangle')
   }
+})
+
+test('#7737 keyboard reference follows an explicit profile, preserves usage and focuses search once', async () => {
+  interfacePreference.set({ uiMode: 'figma', locale: 'en' })
+  shortcutPreference.setMode('sketch-like')
+  await mount(<ShortcutReference />)
+  await act(async () => { requestShortcutReference(document.body) })
+  const panel = document.querySelector<HTMLElement>('.shortcut-reference')!
+  const tab = (title: string) => [...panel.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(b => b.textContent === title)
+  const row = (id: string) => panel.querySelector<HTMLElement>(`[data-shortcut-command="${id}"]`)!
+  expect(document.activeElement).toBe(panel.querySelector('input[type="search"]'))
+  expect(tab('Layout')).toBeUndefined()
+  await act(async () => tab('File and window')!.click())
+  expect(row('open').querySelector('kbd')?.textContent).toBe('⇧⌘O')
+  expect(row('print-document').querySelector('dd')?.textContent).toBe('not supported')
+  expect(row('preview-prototype').querySelector('kbd')?.textContent).toBe('⌘P')
+  const view = tab('View')!
+  await act(async () => { view.focus(); view.click() })
+  await act(async () => recordShortcutUse({ command: 'toggle-ui', combo: 'Mod+.' }))
+  expect(row('toggle-ui').querySelector('kbd')?.dataset.used).toBe('true')
+  expect(document.activeElement).toBe(view)
+  await act(async () => shortcutPreference.reset())
+  expect(tab('Layout')).toBeTruthy()
+})
+
+test('#7737 Figma shortcuts in Sketch chrome use the selected keyboard layout in dispatch and the reference', async () => {
+  interfacePreference.set({ uiMode: 'sketch', locale: 'en', figmaKeyboardLayout: 'de-qwertz' })
+  shortcutPreference.setMode('figma-like')
+  await mount(<ShortcutReference />)
+  await act(async () => { requestShortcutReference(document.body) })
+  const panel = document.querySelector<HTMLElement>('.shortcut-reference')!
+  const tab = (title: string) => [...panel.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(b => b.textContent === title)!
+  const chord = (id: string) => panel.querySelector(`[data-shortcut-command="${id}"] kbd`)?.textContent
+  expect(tab('Layout')).toBeTruthy()
+  await act(async () => tab('Layout').click())
+  expect(panel.querySelector('[data-testid="shortcut-reference-keyboard-layout"]')).toBeTruthy()
+  await act(async () => tab('File and window').click())
+  expect(chord('open')).toBe('⌘O')
+  expect(chord('print-document')).toBe('⌘P')
+  await act(async () => tab('View').click())
+  expect(chord('toggle-ui')).toBe('⌘.')
+  expect(resolveShortcut(key('.', 'Period', { metaKey: true }), {
+    profile: 'figma-like', profileExplicit: true, uiMode: 'sketch', platform: 'mac',
+  })?.command).toBe('toggle-ui')
 })
