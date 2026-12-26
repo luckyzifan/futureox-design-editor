@@ -5,6 +5,7 @@ import { reconcilePaintRowBindings } from './paint-row-clipboard'
 import type { Editor } from './engine'
 import { isEffectivelyLocked } from './layer-lock'
 import type { DesignDocument, DesignNode, Paint } from './model'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { detachSharedStyleFieldInDraft } from './shared-style-apply'
 
 /** Canvas gradient handles follow an explicit fill-edit session.
@@ -18,7 +19,33 @@ export type GradientCanvasEdit = {
   selectedMeshPoint?: number
 }
 
-type EditorSlice = { sessionGeneration: number; state: { page: string } }
+type EditorSlice = {
+  sessionGeneration: number
+  parentMap?: (doc?: DesignDocument) => ReturnType<Editor['parentMap']>
+  state: { page: string; doc?: { pages?: unknown; nodes: Record<string, unknown> } }
+}
+
+const STOP_GRADIENT_KINDS = new Set(['linear', 'radial', 'angular', 'diamond'])
+
+function isStopGradientPaint(paint: { kind?: string; stops?: unknown[] } | undefined): paint is { kind?: string; stops: unknown[] } {
+  return !!paint && Array.isArray(paint.stops) && paint.stops.length > 0 &&
+    (paint.kind === undefined || STOP_GRADIENT_KINDS.has(paint.kind))
+}
+
+function isProtectedGradientTarget(
+  editor: {
+    parentMap?: (doc?: DesignDocument) => ReturnType<Editor['parentMap']>
+    state: { page: string; doc?: { pages?: unknown } }
+  },
+  nodeId: string,
+): boolean {
+  const doc = editor.state.doc
+  if (!doc || !Array.isArray(doc.pages)) return false
+  const full = doc as DesignDocument
+  if (isProtectedPage(full, editor.state.page)) return true
+  const parents = editor.parentMap?.(full)
+  return protectedNodeReason(full, nodeId, createProtectedNodeScope(full, parents)) !== null
+}
 
 let current: GradientCanvasEdit | null = null
 const listeners = new Set<() => void>()
@@ -38,6 +65,7 @@ function emit() {
 
 export function beginGradientCanvasEdit(editor: EditorSlice, nodeId: string, paintId: string, selectedStop?: number) {
   if (!nodeId || !paintId) return
+  if (isProtectedGradientTarget(editor, nodeId)) return
   const same = current && current.nodeId === nodeId && current.paintId === paintId &&
     current.session === editor.sessionGeneration && current.page === editor.state.page
   const nextStop = selectedStop ?? (same ? current?.selectedStop : undefined)
@@ -137,7 +165,7 @@ export function tryDeleteActiveGradientStop(editor: {
   sessionGeneration: number
   readOnly?: boolean
   parentMap?: (doc?: DesignDocument) => ReturnType<Editor['parentMap']>
-  state: { page: string; version?: number; doc: { pages?: unknown; nodes: Record<string, { locked?: boolean; fills: { id: string; stops?: unknown[] }[]; strokes: { paint: { id: string; stops?: unknown[] } }[] }> } }
+  state: { page: string; version?: number; doc: { pages?: unknown; nodes: Record<string, { locked?: boolean; fills: { id: string; kind?: string; stops?: unknown[] }[]; strokes: { paint: { id: string; kind?: string; stops?: unknown[] } }[] }> } }
   update?: (ids: string[], mutate: (n: any, document: any) => void, label?: string) => void
   updateProperties: (ids: string[], mutate: (n: any, document: any) => void, label?: string) => void
 }): boolean {
@@ -145,7 +173,14 @@ export function tryDeleteActiveGradientStop(editor: {
   if (!gEdit || gEdit.session !== editor.sessionGeneration || gEdit.page !== editor.state.page || gEdit.selectedStop === undefined) return false
   if (editor.readOnly) return false
   const target = editor.state.doc.nodes[gEdit.nodeId]
-  if (!target) return false
+  if (!target) {
+    endGradientCanvasEdit()
+    return false
+  }
+  if (isProtectedGradientTarget(editor, gEdit.nodeId)) {
+    endGradientCanvasEdit()
+    return false
+  }
   const locked = editor.state.doc.pages
     ? isEffectivelyLocked(editor.state.doc as DesignDocument, gEdit.nodeId, editor.parentMap?.(editor.state.doc as DesignDocument))
     : !!target.locked
@@ -155,7 +190,11 @@ export function tryDeleteActiveGradientStop(editor: {
   const paint = isStroke
     ? target.strokes.find(s => s.paint.id === gEdit.paintId)?.paint
     : target.fills.find(f => f.id === gEdit.paintId)
-  if (!paint || !paint.stops || paint.stops.length <= 2 || gEdit.selectedStop >= paint.stops.length) return true
+  if (!isStopGradientPaint(paint)) {
+    endGradientCanvasEdit()
+    return false
+  }
+  if (paint.stops.length <= 2 || gEdit.selectedStop >= paint.stops.length) return true
   const dropIndex = gEdit.selectedStop
   const versionBefore = editor.state.version
   const apply = editor.update ?? editor.updateProperties
@@ -187,14 +226,27 @@ export function handleGradientCanvasKey(editor: Editor, event: { key: string; sh
   if (!edit || edit.session !== editor.sessionGeneration || edit.page !== editor.state.page) return false
   if (editor.state.selection.length !== 1 || editor.state.selection[0] !== edit.nodeId) return false
   const node = editor.state.doc.nodes[edit.nodeId]
-  if (!node || isEffectivelyLocked(editor.state.doc, edit.nodeId, editor.parentMap(editor.state.doc))) return false
-  const isStroke = node.strokes.some(stroke => stroke.paint.id === edit.paintId)
+  if (!node) {
+    endGradientCanvasEdit()
+    return false
+  }
+  if (isProtectedGradientTarget(editor, edit.nodeId)) {
+    endGradientCanvasEdit()
+    return false
+  }
+  if (isEffectivelyLocked(editor.state.doc, edit.nodeId, editor.parentMap(editor.state.doc))) return false
+  const isStroke = !node.fills.some(fill => fill.id === edit.paintId) && node.strokes.some(stroke => stroke.paint.id === edit.paintId)
   const field: GradientStyleField = isStroke ? 'strokes' : 'fills'
   const paintIndex = isStroke
     ? node.strokes.findIndex(stroke => stroke.paint.id === edit.paintId)
     : node.fills.findIndex(fill => fill.id === edit.paintId)
   const target = isStroke ? node.strokes[paintIndex]?.paint : node.fills[paintIndex]
-  if (paintIndex < 0 || !target?.stops?.length) return false
+  if (paintIndex < 0 || !isStopGradientPaint(target)) {
+    if (paintIndex < 0 || (target?.kind !== 'mesh' && target?.kind !== 'image' && target?.kind !== 'pattern')) {
+      endGradientCanvasEdit()
+    }
+    return false
+  }
   const count = target.stops.length
   const selected = Math.max(0, Math.min(count - 1, edit.selectedStop ?? 0))
   if (event.key === 'Tab') {

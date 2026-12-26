@@ -7,6 +7,7 @@ import { bundledImportFonts, loadBundledTypeface, peekVerifiedBundledFont } from
 import { sourceFonts, storeRemappedSourceFonts, type FontResource } from './font-matching'
 import { withFontResource } from './font-management'
 import { isEffectivelyLocked } from './layer-lock'
+import { createProtectedNodeScope, protectedNodeReason } from './protected-node'
 import { disabledOverrideFields } from './disabled-override-fields'
 import { interfacePreference } from './interface-preference'
 import { detachSharedStyleFieldInDraft } from './shared-style-apply'
@@ -151,16 +152,20 @@ export function applyCanvasBoldItalicToggle(
   kind: 'bold' | 'italic',
   label: string,
 ): boolean {
-  if (!ids.length) return false
+  if (!ids.length || editor.readOnly) return false
   const { doc, version } = editor.state
   const parents = editor.parentMap(doc)
   const textIds = [...new Set(ids)].filter(id => doc.nodes[id]?.kind === 'text')
   if (!textIds.length) return false
-  // Fail closed atomically when any selected text layer (or its ancestor) is locked (#7298).
-  if (textIds.some(id => isEffectivelyLocked(doc, id, parents))) return false
-  // Respect Sketch symbol disabled override locks (`textStyle` / `allowsOverrides: false`).
-  const editableIds = textIds.filter(id => !isTextStyleOverrideDisabled(doc, id, parents))
-  if (!editableIds.length) return false
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  // Fail closed atomically when any selected text layer is on a protected page,
+  // effectively locked, or has Sketch symbol textStyle overrides disabled (#7298, #7488).
+  if (textIds.some(id =>
+    protectedNodeReason(doc, id, protectedScope) !== null ||
+    isEffectivelyLocked(doc, id, parents) ||
+    isTextStyleOverrideDisabled(doc, id, parents),
+  )) return false
+  const editableIds = textIds
 
   const allActive = kind === 'bold'
     ? editableIds.every(id => isNodeBold(doc, doc.nodes[id]))
@@ -261,10 +266,17 @@ export function applyCanvasBoldItalicToggle(
     const stillMatchesPendingTarget = (
       currentDoc: DesignDocument,
       currentParents: ReadonlyMap<string, string>,
+      currentProtectedScope: ReturnType<typeof createProtectedNodeScope>,
       target: { nodeId: string; fontId: string; expectedFontId: string; weight: number; italic: boolean },
     ): boolean => {
       const node = currentDoc.nodes[target.nodeId]
-      if (!node || node.kind !== 'text' || isEffectivelyLocked(currentDoc, target.nodeId, currentParents) || isTextStyleOverrideDisabled(currentDoc, target.nodeId, currentParents)) return false
+      if (
+        !node ||
+        node.kind !== 'text' ||
+        protectedNodeReason(currentDoc, target.nodeId, currentProtectedScope) !== null ||
+        isEffectivelyLocked(currentDoc, target.nodeId, currentParents) ||
+        isTextStyleOverrideDisabled(currentDoc, target.nodeId, currentParents)
+      ) return false
       if ((node.textStyle?.fontId ?? 'default') !== target.expectedFontId) return false
       if (kind === 'bold') {
         const currentWeight = node.textStyle?.weight ?? resolveFaceInfo(currentDoc, node.textStyle?.fontId)?.weight ?? 400
@@ -287,18 +299,20 @@ export function applyCanvasBoldItalicToggle(
       if (!loaded.length) return
       const currentDoc = editor.state.doc
       const currentParents = editor.parentMap(currentDoc)
+      const currentProtectedScope = createProtectedNodeScope(currentDoc, currentParents)
       const eligible = loaded
         .map(item => ({
           ...item,
-          targets: item.targets.filter(target => stillMatchesPendingTarget(currentDoc, currentParents, target)),
+          targets: item.targets.filter(target => stillMatchesPendingTarget(currentDoc, currentParents, currentProtectedScope, target)),
         }))
         .filter(item => item.targets.length > 0)
       if (!eligible.length) return
       const currentUiMode = interfacePreference.getSnapshot().uiMode
       editor.change(label, draft => {
         const draftParents = editor.parentMap(draft)
+        const draftProtectedScope = createProtectedNodeScope(draft, draftParents)
         for (const { fontId, resource, targets } of eligible) {
-          const applicable = targets.filter(target => stillMatchesPendingTarget(draft, draftParents, target))
+          const applicable = targets.filter(target => stillMatchesPendingTarget(draft, draftParents, draftProtectedScope, target))
           if (!applicable.length) continue
           draft.fonts = withFontResource(draft.fonts, fontId, resource)
           for (const target of applicable) {

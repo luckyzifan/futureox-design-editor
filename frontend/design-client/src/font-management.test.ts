@@ -60,16 +60,17 @@ test('replacement is one history entry and preserves mixed runs, fallbacks, prec
   } finally { rmSync(directory, { recursive: true, force: true }) }
 })
 
-test('whole-layer apply clears only run fonts and explicit selected locked text stays editable', () => {
+test('whole-layer apply clears only run fonts and skips locked text in selection (#7488)', () => {
   const { doc, ids } = fixture(); doc.nodes[ids[0]].locked = true
   const e = editor(doc), before = e.state.doc
   const result = applySelectionFont(e, ids.slice(0, 2), 'cjk')
   expect(result.status).toBe('committed')
-  for (const id of ids.slice(0, 2)) {
-    const n = e.state.doc.nodes[id]
-    expect(n.textStyle).toEqual({ ...before.nodes[id].textStyle, fontId: 'cjk' })
-    expect(n.textRuns).toEqual(before.nodes[id].textRuns!.map(({ fontId: _fontId, ...run }) => run))
-  }
+  expect(result.skippedLocked).toBe(1)
+  expect(result.changedNodes).toBe(1)
+  expect(e.state.doc.nodes[ids[0]]).toEqual(before.nodes[ids[0]])
+  const unlocked = e.state.doc.nodes[ids[1]]
+  expect(unlocked.textStyle).toEqual({ ...before.nodes[ids[1]].textStyle, fontId: 'cjk' })
+  expect(unlocked.textRuns).toEqual(before.nodes[ids[1]].textRuns!.map(({ fontId: _fontId, ...run }) => run))
   e.undo(); expect(e.state.doc).toEqual(before)
 })
 

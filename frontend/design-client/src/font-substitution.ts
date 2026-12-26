@@ -1,7 +1,7 @@
 import type { Editor } from './engine'
 import { BUNDLED_NOTO_SANS_SC, suggestFontFace, type FontFaceInfo, type FontScript, type SuggestionKind } from './font-catalog'
 import { bundledCjkFaceById, bundledCjkFontId } from './bundled-cjk-fonts'
-import { applySharedTextStyleFont, detachTextStyle, fontTargets, pruneNonEmbeddedFontReferences, sharedTextStyleFontSource, withFontResource, type FontEditOptions, type FontEditResult } from './font-management'
+import { applySharedTextStyleFont, detachTextStyle, fontTargets, isForeignSharedStyle, pruneNonEmbeddedFontReferences, sharedTextStyleFontSource, withFontResource, type FontEditOptions, type FontEditResult } from './font-management'
 import { preserveUnmatchedSourceRuns, resolveSourceFonts, sourceFonts, sourceNameResolved, type FontResource } from './font-matching'
 import { defaultTextStyle, type DesignDocument } from './model'
 import { commitPendingEdits } from './pending-edits'
@@ -100,7 +100,7 @@ export function applyFontSubstitutions(document: DesignDocument, decisions: read
           ...(styleDecision.italic ? { italic: true } : {}),
         }
       }
-      if (linkedStyleId && !options.detachSharedStyle) linkedDecisions.set(linkedStyleId, styleDecision)
+      if (linkedStyleId && !options.detachSharedStyle && !isForeignSharedStyle(document, linkedStyleId)) linkedDecisions.set(linkedStyleId, styleDecision)
       resolved.push(styleName)
       changed++
     }
@@ -115,6 +115,7 @@ export function applyFontSubstitutions(document: DesignDocument, decisions: read
   // unresolved shared style definitions and their import metadata intact.
   const preservedSharedNames = new Set<string>()
   for (const [styleId, style] of Object.entries(document.designSystem?.styles ?? {})) {
+    if (isForeignSharedStyle(document, styleId)) continue
     if (style.kind !== 'text' || !style.value || typeof style.value !== 'object' || Array.isArray(style.value)) continue
     const value = style.value as { fontId?: unknown; weight?: number; italic?: boolean; variations?: unknown }
     const previousFont = typeof value.fontId === 'string' ? value.fontId : 'default'

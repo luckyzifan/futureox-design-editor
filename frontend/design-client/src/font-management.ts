@@ -10,6 +10,10 @@ import { explicitWeightSlots, hasExplicitRunWeight, lookupMatchedFont, namedInst
 import { documentTransition, documentTransitionNodeIds } from './document-patch'
 import { immutableDocument } from './immutable-document'
 import { DEFAULT_FONT_FAMILY } from './font-family-resolution'
+import { allParents } from './geometry'
+import { protectedPageIds } from './fig-document'
+import { isEffectivelyLocked } from './layer-lock'
+import { createProtectedNodeScope, protectedNodeReason } from './protected-node'
 import { unbindNodeProperties } from './node-bindings'
 
 export const FONT_PAGE_SIZE = 40
@@ -62,30 +66,80 @@ export type FontEditOptions = {
 type Target = { id: string; style: boolean; runs: boolean }
 export type FontTargets = { targets: Target[]; skippedLocked: number; skippedLinked: number; inherited: number; visitedNodes: number }
 
-/** One tree traversal for document locks. Explicit property selections may edit locked layers. */
+/** True when `styleId` belongs to an installed or foreign external library and
+ * must not be reported as a local missing font or mutated by local font edits. */
+export function isForeignSharedStyle(doc: DesignDocument, styleId: string): boolean {
+  const system = doc.designSystem
+  if (!system) return false
+  const slash = styleId.indexOf('/')
+  if (slash > 0) {
+    const prefix = styleId.slice(0, slash)
+    if (Object.hasOwn(system.libraries ?? {}, prefix) || /^[0-9a-f-]{36}$/i.test(prefix)) return true
+  }
+  const containers = system.sketchContainers
+  if (!containers || typeof containers !== 'object') return false
+  const installed = containers.sketchInstalledStyles
+  if (installed && typeof installed === 'object' && !Array.isArray(installed) && Object.hasOwn(installed, styleId)) {
+    return true
+  }
+  for (const key of ['foreignTextStyles', 'foreignLayerStyles'] as const) {
+    const rows = containers[key]
+    if (
+      Array.isArray(rows) &&
+      rows.some(
+        row =>
+          row &&
+          typeof row === 'object' &&
+          (row as { localSharedStyle?: { do_objectID?: unknown } }).localSharedStyle?.do_objectID === styleId,
+      )
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+/** One tree traversal for document locks and protected pages; selection scope
+ * also enforces direct/ancestor locks and protected-page isolation (#7488). */
 export function fontTargets(doc: DesignDocument, scope: FontScope, options: FontEditOptions = {}): FontTargets {
   const result: FontTargets = { targets: [], skippedLocked: 0, skippedLinked: 0, inherited: 0, visitedNodes: 0 }
   const blocked = new Set<string>()
+  const protectedPages = protectedPageIds(doc)
+  const editableIds: string[] = []
   if (scope.kind === 'document') {
-    const stack: [string, boolean][] = doc.pages.flatMap(page => page.children.map(id => [id, false] as [string, boolean]))
+    const libraryOwned = doc.designSystem && Object.keys(doc.designSystem.libraries ?? {}).length
+      ? createProtectedNodeScope(doc).libraryOwned
+      : undefined
+    const stack: [string, boolean][] = doc.pages
+      .filter(page => !protectedPages.has(page.id))
+      .flatMap(page => page.children.map(id => [id, false] as [string, boolean]))
     const seen = new Set<string>()
     while (stack.length) {
       const [id, parentLocked] = stack.pop()!, n = doc.nodes[id]
-      if (!n || seen.has(id)) continue
+      if (!n || seen.has(id) || libraryOwned?.has(id)) continue
       seen.add(id)
+      editableIds.push(id)
       const locked = parentLocked || n.locked
       if (locked) blocked.add(id)
       for (const child of n.children) stack.push([child, locked])
     }
   }
-  const ids = scope.kind === 'document' ? Object.keys(doc.nodes) : [...new Set(scope.ids)]
+  const selectionParents = scope.kind === 'selection' ? allParents(doc) : undefined
+  const selectionProtected = scope.kind === 'selection' ? createProtectedNodeScope(doc, selectionParents) : undefined
+  const ids = scope.kind === 'document' ? editableIds : [...new Set(scope.ids)]
   const allowSharedOverride = options.allowSharedOverride ??
     (interfacePreference.getSnapshot().uiMode === 'sketch' && !options.detachSharedStyle)
   for (const id of ids) {
     result.visitedNodes++
     const n = doc.nodes[id]
     if (n?.kind !== 'text') continue
-    if (blocked.has(id)) { result.skippedLocked++; continue }
+    if (scope.kind === 'selection') {
+      if (protectedNodeReason(doc, id, selectionProtected) !== null) continue
+      if (isEffectivelyLocked(doc, id, selectionParents)) { result.skippedLocked++; continue }
+    } else if (blocked.has(id)) {
+      result.skippedLocked++
+      continue
+    }
     if (n.styleRefs?.textStyle && !options.detachSharedStyle && !(allowSharedOverride && scope.kind === 'selection')) { result.skippedLinked++; continue }
     // Document replacement changes authored master fields and existing overrides.
     // Never turn an inherited instance copy into an accidental local override.
@@ -116,6 +170,7 @@ function scanUnmatchedEditableSourceFonts(doc: DesignDocument, visit: (name: str
     }
   }
   for (const [id, style] of Object.entries(doc.designSystem?.styles ?? {})) {
+    if (isForeignSharedStyle(doc, id)) continue
     if (style.kind !== 'text' || !style.value || typeof style.value !== 'object' || Array.isArray(style.value)) continue
     const value = style.value as { fontId?: unknown }
     if ((typeof value.fontId === 'string' ? value.fontId : 'default') !== 'default') continue
@@ -503,7 +558,7 @@ export function replaceFontReferences(editor: Editor, scope: FontScope, from: st
     }
     if (scope.kind === 'document') {
       for (const [styleId, style] of Object.entries(doc.designSystem?.styles ?? {})) {
-        if (detachedStyles.has(styleId) || style.kind !== 'text' || !style.value || typeof style.value !== 'object' || Array.isArray(style.value)) continue
+        if (detachedStyles.has(styleId) || isForeignSharedStyle(doc, styleId) || style.kind !== 'text' || !style.value || typeof style.value !== 'object' || Array.isArray(style.value)) continue
         const value = style.value as { fontId?: string; fallbacks?: string[]; variations?: unknown }
         let changed = false
         if (value.fontId === from) {
@@ -579,11 +634,11 @@ export function matchSourceFontsInDocument(doc: DesignDocument, matches: Map<str
         n.textStyle.fontId = match.id
         if (weight !== undefined) n.textStyle.weight = weight
       } else n.textStyle = { ...defaultTextStyle(), fontId: match.id, ...(weight !== undefined ? { weight } : {}) }
-      if (n.styleRefs?.textStyle) applySharedTextStyleFont(doc, n.styleRefs.textStyle, match.id)
+      if (n.styleRefs?.textStyle && !isForeignSharedStyle(doc, n.styleRefs.textStyle)) applySharedTextStyleFont(doc, n.styleRefs.textStyle, match.id)
     }
   }
   for (const [styleId, style] of Object.entries(doc.designSystem?.styles ?? {})) {
-    if (style.kind !== 'text' || !style.value || typeof style.value !== 'object' || Array.isArray(style.value)) continue
+    if (isForeignSharedStyle(doc, styleId) || style.kind !== 'text' || !style.value || typeof style.value !== 'object' || Array.isArray(style.value)) continue
     const value = style.value as { fontId?: unknown; weight?: number; variations?: unknown }
     if ((typeof value.fontId === 'string' ? value.fontId : 'default') !== 'default') continue
     const { name, source } = sharedTextStyleFontSource(doc, styleId)
@@ -764,6 +819,8 @@ export function auditDocumentFonts(doc: DesignDocument, localFonts: readonly Fon
     })
   }
 
+  const editableTargetIds = new Set(fontTargets(doc, { kind: 'document' }, { detachSharedStyle: true }).targets.map(target => target.id))
+
   // Installed local faces referenced by source names but not embedded yet.
   // They remain local references until the user explicitly embeds bytes.
   const installedRows = localFonts.length
@@ -786,7 +843,7 @@ export function auditDocumentFonts(doc: DesignDocument, localFonts: readonly Fon
       }
     }
     for (const layer of Object.values(doc.nodes)) {
-      if (layer.kind !== 'text') continue
+      if (layer.kind !== 'text' || !editableTargetIds.has(layer.id)) continue
       const src = sourceFonts(doc, layer)
       const baseId = layer.textStyle?.fontId ?? 'default'
       const baseWeight = layer.textStyle?.weight ?? 400
@@ -801,6 +858,7 @@ export function auditDocumentFonts(doc: DesignDocument, localFonts: readonly Fon
       }
     }
     for (const styleId of Object.keys(doc.designSystem?.styles ?? {})) {
+      if (isForeignSharedStyle(doc, styleId)) continue
       const style = doc.designSystem?.styles?.[styleId]
       if (!style || style.kind !== 'text' || !style.value || typeof style.value !== 'object' || Array.isArray(style.value)) continue
       const { name } = sharedTextStyleFontSource(doc, styleId)
@@ -838,7 +896,7 @@ export function auditDocumentFonts(doc: DesignDocument, localFonts: readonly Fon
   const sourceStyleCounts = new Map<string, number>()
   const sourceWeights = new Map<string, Set<number>>()
   for (const layer of Object.values(doc.nodes)) {
-    if (layer.kind !== 'text') continue
+    if (layer.kind !== 'text' || !editableTargetIds.has(layer.id)) continue
     const src = sourceFonts(doc, layer)
     const baseId = layer.textStyle?.fontId ?? 'default'
     const baseWeight = layer.textStyle?.weight ?? 400
@@ -860,6 +918,7 @@ export function auditDocumentFonts(doc: DesignDocument, localFonts: readonly Fon
     }
   }
   for (const [styleId, style] of Object.entries(doc.designSystem?.styles ?? {})) {
+    if (isForeignSharedStyle(doc, styleId)) continue
     if (!style || style.kind !== 'text' || !style.value || typeof style.value !== 'object' || Array.isArray(style.value)) continue
     const value = style.value as { fontId?: unknown; weight?: unknown }
     if ((typeof value.fontId === 'string' ? value.fontId : 'default') !== 'default') continue

@@ -1,11 +1,15 @@
-import type { Editor } from './engine'
-import { apply, inverse, worldMatrix } from './geometry'
+import { rebaseNodeAnimations, rebaseNodeLocalGeometryAnimations } from './animation-rebase'
+import { cloneValue } from './draft'
+import type { CommittedEditReceipt, Editor } from './engine'
+import { apply, inverse, multiply, tryInverse, worldMatrix } from './geometry'
 import { isEffectivelyLocked } from './layer-lock'
-import type { DesignNode, Matrix, Point } from './model'
+import type { DesignDocument, DesignNode, Matrix, Point } from './model'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import {
   movedQuad, movedQuadCorner, movedQuadEdge, projectUnit, quadAffine, quadTransformPatch,
   unitQuadHomography, type Quad,
 } from './quad-transform'
+import { repeatAfterLocalTransform } from './repeat-transforms'
 
 export type QuadTransformEntry = {
   id: string
@@ -27,6 +31,7 @@ export type QuadTransformState = {
   initialCorners: Quad
   entries: QuadTransformEntry[]
   initialNode: DesignNode
+  initialAnimations?: DesignDocument['animations']
   error?: string
 }
 
@@ -41,6 +46,8 @@ let dragging = false
 // A Transform session owns one history transaction until Enter/Esc, so a
 // pointer release alone never commits a transaction Esc can no longer roll back.
 let started = false
+let committedReceipt: CommittedEditReceipt | null = null
+let applyingSessionChange = false
 let editorUnsub: (() => void) | null = null
 
 function detachEditor() {
@@ -66,6 +73,7 @@ function live(editor: Editor) {
     state = null
     dragging = false
     started = false
+    committedReceipt = null
     detachEditor()
     return null
   }
@@ -111,18 +119,78 @@ function unionQuad(entries: readonly QuadTransformEntry[]): Quad {
   ] as unknown as Quad
 }
 
+function hasLockedDescendant(doc: DesignDocument, rootId: string): boolean {
+  const root = doc.nodes[rootId]
+  if (!root?.children.length || root.instance) return false
+  const seen = new Set<string>([rootId])
+  const stack = [...root.children]
+  while (stack.length) {
+    const id = stack.pop()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    const child = doc.nodes[id]
+    if (!child) continue
+    if (child.locked) return true
+    if (child.children.length) stack.push(...child.children)
+  }
+  return false
+}
+
+function applyNodePatch(node: DesignNode, patch: Partial<DesignNode>): void {
+  const record = node as unknown as Record<string, unknown>
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) delete record[key]
+    else record[key] = cloneValue(value)
+  }
+}
+
+function hasTrackedAnimation(doc: DesignDocument, nodeId: string): boolean {
+  return !!doc.animations?.some(clip => clip.tracks.some(track => track.nodeId === nodeId))
+}
+
+function normalizePerspectiveAnimationOrientation(
+  draft: DesignDocument,
+  previous: DesignNode,
+  next: DesignNode,
+): void {
+  if (!draft.animations?.length) return
+  const [a, b, c, d] = previous.transform
+  const hasLinearTransform =
+    Math.abs(a - 1) > 1e-9 || Math.abs(b) > 1e-9 || Math.abs(c) > 1e-9 || Math.abs(d - 1) > 1e-9
+  const invLinear = hasLinearTransform ? tryInverse([a, b, c, d, 0, 0]) : null
+  for (const clip of draft.animations) {
+    for (const track of clip.tracks) {
+      if (track.nodeId !== next.id) continue
+      const adjust = (keyframes: typeof track.keyframes | undefined) => {
+        if (!keyframes?.length || !invLinear) return
+        for (const kf of keyframes) {
+          const normalized = multiply(kf.value.transform, invLinear)
+          if (normalized.every(v => Number.isFinite(v) && Math.abs(v) <= 1e7)) {
+            kf.value.transform = normalized
+          }
+        }
+      }
+      adjust(track.keyframes)
+      adjust(track.authoredKeyframes)
+    }
+  }
+}
+
 /** Sketch `Layer > Transform` (⌃⌘T). The handles start at the selected
  * layer(s) authored corners; the first drag begins one isolated history transaction. */
 export function requestQuadTransform(editor: Editor): boolean {
   const rawSelected = [...new Set(editor.state.selection)]
-  if (!rawSelected.length || editor.state.busy || editor.interactionActive) return false
+  if (!rawSelected.length || editor.readOnly || editor.state.busy || editor.interactionActive) return false
   const doc = editor.state.doc
+  if (isProtectedPage(doc, editor.state.page)) return false
   const parents = editor.parentMap(doc)
-  // Reject missing or locked explicit targets atomically before deduplicating
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  // Reject missing, protected, or locked explicit targets atomically before deduplicating
   // so mixed locked+unlocked selections never silently drop the locked layer.
   for (const id of rawSelected) {
     const node = doc.nodes[id]
-    if (!node || node.locked || isEffectivelyLocked(doc, id, parents)) return false
+    if (!node || node.locked || isEffectivelyLocked(doc, id, parents) ||
+        protectedNodeReason(doc, id, protectedScope) !== null) return false
   }
   // Deduplicate descendants covered by a selected ancestor so parent+child dual
   // selection transforms only the top ancestor instead of compounding M^2 (#7300).
@@ -132,12 +200,16 @@ export function requestQuadTransform(editor: Editor): boolean {
     const node = doc.nodes[id]
     if (!node || !node.visible || node.kind === 'slice' || node.kind === 'section' ||
         node.instanceOrigin || node.locked) return false
-    if (isEffectivelyLocked(doc, id, parents)) return false
+    if (isEffectivelyLocked(doc, id, parents) || protectedNodeReason(doc, id, protectedScope) !== null) return false
+    if (hasLockedDescendant(doc, id)) return false
     const parentId = parents.get(id)
     const parent = parentId ? doc.nodes[parentId] : undefined
     // Auto-layout / Stack flow children are positioned by layout, not arbitrary skew matrices.
     if (parent?.layout && parent.layout.mode !== 'none' && !node.sizing?.absolute) return false
   }
+  const initialAnimations = selected.some(id => hasTrackedAnimation(doc, id))
+    ? cloneValue(doc.animations)
+    : undefined
   try {
     if (selected.length === 1) {
       const id = selected[0]
@@ -151,6 +223,7 @@ export function requestQuadTransform(editor: Editor): boolean {
         parentMatrix, toParent, corners, initialCorners: corners,
         entries: [{ id, initialNode, corners, fromSession: IDENTITY }],
         initialNode,
+        ...(initialAnimations ? { initialAnimations } : {}),
       }
     } else {
       const parentKeys = selected.map(id => {
@@ -175,6 +248,7 @@ export function requestQuadTransform(editor: Editor): boolean {
         id: selected[0], session: editor.sessionGeneration, document: doc.id, page: editor.state.page,
         parentMatrix, toParent, corners: initialCorners, initialCorners, entries,
         initialNode: entries[0].initialNode,
+        ...(initialAnimations ? { initialAnimations } : {}),
       }
     }
   } catch (error) {
@@ -183,14 +257,16 @@ export function requestQuadTransform(editor: Editor): boolean {
   }
   dragging = false
   started = false
+  committedReceipt = null
   detachEditor()
   editorUnsub = editor.subscribe(() => {
-    if (!state) { detachEditor(); return }
+    if (!state || applyingSessionChange) { if (!state) detachEditor(); return }
     const stale = state.session !== editor.sessionGeneration ||
       state.document !== editor.state.doc.id ||
       state.page !== editor.state.page ||
-      !state.entries.every(entry => !!editor.state.doc.nodes[entry.id])
-    if (stale || (started && !editor.interactionActive)) {
+      !state.entries.every(entry => !!editor.state.doc.nodes[entry.id]) ||
+      (committedReceipt !== null && editor.state.version !== committedReceipt.revision)
+    if (stale || (started && !committedReceipt && !editor.interactionActive)) {
       cancelQuadTransform(editor)
     }
   })
@@ -228,6 +304,37 @@ function quadTransformPatches(current: QuadTransformState, corners: Quad): Recor
   return patches
 }
 
+function applyQuadDraft(
+  draft: DesignDocument,
+  current: QuadTransformState,
+  patches: Record<string, Partial<DesignNode>>,
+  resetFromInitial: boolean,
+): void {
+  if (resetFromInitial && current.initialAnimations) {
+    draft.animations = cloneValue(current.initialAnimations)
+  }
+  for (const entry of current.entries) {
+    const patch = patches[entry.id]
+    if (!draft.nodes[entry.id] || !patch) continue
+    if (resetFromInitial) draft.nodes[entry.id] = cloneValue(entry.initialNode)
+    const node = draft.nodes[entry.id]
+    applyNodePatch(node, patch)
+    if (patch.kind === 'vector') {
+      rebaseNodeLocalGeometryAnimations(draft, entry.initialNode, node)
+      normalizePerspectiveAnimationOrientation(draft, entry.initialNode, node)
+    } else {
+      if (node.repeat) {
+        node.repeat = repeatAfterLocalTransform(entry.initialNode.transform, node.transform, node.repeat)
+      }
+      const invBefore = tryInverse(entry.initialNode.transform)
+      const rebase: Matrix = invBefore
+        ? multiply(node.transform, invBefore)
+        : [1, 0, 0, 1, node.transform[4] - entry.initialNode.transform[4], node.transform[5] - entry.initialNode.transform[5]]
+      rebaseNodeAnimations(draft, [entry.id], rebase)
+    }
+  }
+}
+
 function applyQuadCorners(editor: Editor, current: QuadTransformState, corners: Quad) {
   if (!current.entries.every(entry => !!editor.state.doc.nodes[entry.id])) return
   // Always recompute homography from the session's initial undistorted geometry
@@ -238,6 +345,53 @@ function applyQuadCorners(editor: Editor, current: QuadTransformState, corners: 
   } catch (error) {
     state = { ...current, error: error instanceof Error ? error.message : String(error) }
     emit()
+    return
+  }
+  // When perspective changes a tracked animated primitive's `kind` to `'vector'`,
+  // `editor.preview` cannot update `doc.animations` simultaneously. Use an
+  // amendable single history receipt so live preview and Enter commit stay 100%
+  // consistent while Esc rolls back atomically via `rollbackCommittedEdit` (#7490).
+  const needsAnimatedDocumentEdit =
+    committedReceipt !== null ||
+    current.entries.some(entry => {
+      const nextKind = patches[entry.id]?.kind
+      return nextKind !== undefined &&
+        nextKind !== entry.initialNode.kind &&
+        hasTrackedAnimation(editor.state.doc, entry.id)
+    })
+  if (needsAnimatedDocumentEdit) {
+    if (editor.state.busy) return
+    applyingSessionChange = true
+    try {
+      if (started && !committedReceipt && editor.interactionActive) {
+        editor.cancel()
+        started = false
+      }
+      if (editor.interactionActive) return
+      const res = editor.change(
+        '四角变换',
+        draft => applyQuadDraft(draft, current, patches, true),
+        undefined,
+        undefined,
+        'user',
+        'other',
+        undefined,
+        committedReceipt ?? false,
+      )
+      if (res.status === 'rejected') {
+        state = { ...current, error: res.message || editor.state.message || '当前无法预览变换' }
+        emit()
+        return
+      }
+      const nextReceipt = editor.committedEditReceipt(res)
+      if (nextReceipt) committedReceipt = nextReceipt
+      started = true
+      dragging = true
+      state = { ...current, corners, error: undefined }
+      emit()
+    } finally {
+      applyingSessionChange = false
+    }
     return
   }
   if (!dragging) {
@@ -252,6 +406,7 @@ function applyQuadCorners(editor: Editor, current: QuadTransformState, corners: 
       // preview a ghost transform against an unowned draft.
       state = null
       started = false
+      committedReceipt = null
       detachEditor()
       emit()
       return
@@ -259,7 +414,7 @@ function applyQuadCorners(editor: Editor, current: QuadTransformState, corners: 
     dragging = true
   }
   if (!editor.preview(patches)) {
-    state = { ...current, error: editor.state.busy ? '当前无法预览变换' : undefined }
+    state = { ...current, error: editor.state.busy ? '当前无法预览变换' : (editor.state.message || '当前无法预览变换') }
     emit()
     return
   }
@@ -301,22 +456,49 @@ export function finishQuadDrag(editor: Editor) {
 
 export function cancelQuadTransform(editor: Editor) {
   dragging = false
-  const owns = started && editor.interactionActive
+  const receipt = committedReceipt
+  const ownsPreview = started && !receipt && editor.interactionActive
   started = false
+  committedReceipt = null
   state = null
   detachEditor()
-  if (owns) editor.cancel()
+  if (receipt) editor.rollbackCommittedEdit(receipt)
+  else if (ownsPreview) editor.cancel()
   emit()
 }
 
 /** Finish the visible session on Enter: commit the owned transaction once. */
 export function endQuadTransform(editor: Editor) {
   dragging = false
-  const owns = started && editor.interactionActive
+  const current = state
+  const receipt = committedReceipt
+  const ownsPreview = started && !receipt && editor.interactionActive
   started = false
+  committedReceipt = null
   state = null
   detachEditor()
-  if (owns) editor.commit()
+  if (ownsPreview) {
+    const needsPostRebase = !!current && current.entries.some(entry =>
+      hasTrackedAnimation(editor.state.doc, entry.id) || !!entry.initialNode.repeat,
+    )
+    if (needsPostRebase && current) {
+      let patches: Record<string, Partial<DesignNode>> | undefined
+      try {
+        patches = quadTransformPatches(current, current.corners)
+      } catch {
+        patches = undefined
+      }
+      if (patches) {
+        const finalPatches = patches
+        editor.cancel()
+        editor.change('四角变换', draft => applyQuadDraft(draft, current, finalPatches, false))
+      } else {
+        editor.commit()
+      }
+    } else {
+      editor.commit()
+    }
+  }
   emit()
 }
 
