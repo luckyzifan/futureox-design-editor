@@ -1,3 +1,4 @@
+import { NumericDraftControl } from './NumericDraftControl'
 import { useInterfaceText } from './interface-preference'
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { nudgePreference, validNudgeSettings } from './nudge-preference'
@@ -64,10 +65,9 @@ export function NudgeSettings({ onRegisterGuard }: { onRegisterGuard?: (guard: (
     <h3>{text.nudge}</h3>
     <p className="settings-help" id={`${id}-help`}>{text.nudgeHelp}</p>
     {(['small', 'big'] as const).map(key => <label key={key}>{key === 'small' ? text.smallStep : text.bigStep}
-      <input ref={node => { inputs.current[key] = node }} type="number" min="0.01" max="1000000" step="any" value={draft[key]}
+      <NumericDraftControl ref={node => { inputs.current[key] = node }} min={0.01} max={1000000} step={0.01} value={draft[key]}
         aria-invalid={errorFields[key]} aria-describedby={`${id}-help${hasError ? ` ${id}-error` : ''}`}
-        onInput={event => {
-          const nextValue = event.currentTarget.value
+        onValue={nextValue => {
           const nextDraft = { ...draftRef.current, [key]: nextValue }
           draftRef.current = nextDraft
           setDraft(nextDraft)
@@ -83,12 +83,12 @@ export function NudgeSettings({ onRegisterGuard }: { onRegisterGuard?: (guard: (
           if (event.key === 'Enter') { event.preventDefault(); if (!event.repeat) commit(false) }
           if (event.key === 'Escape') {
             const current = draftRef.current
-            if (current.small === String(preference.small) && current.big === String(preference.big)) return
+            if (current[key] === String(preference[key])) return
             event.preventDefault(); event.stopPropagation()
-            const reset = { small: String(preference.small), big: String(preference.big) }
+            const reset = { ...current, [key]: String(preference[key]) }
             draftRef.current = reset
             setDraft(reset)
-            setErrorFields({ small: false, big: false })
+            setErrorFields(evaluate(reset).nextErrors)
           }
         }} />
     </label>)}

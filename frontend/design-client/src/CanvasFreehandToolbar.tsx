@@ -1,3 +1,5 @@
+import { useSyncExternalStore } from 'react'
+import { isProtectedPage } from './fig-document'
 import { AppSelect } from './AppSelect'
 import { ColorSwatchPicker } from './ColorInput'
 import { freehandToolIds } from './app-tool-catalog'
@@ -21,7 +23,9 @@ export function CanvasFreehandToolbar({
   /** `dock` keeps the same panel above the Figma Draw bottom toolbelt. */
   variant?: 'overlay' | 'dock'
 }) {
-  if (!freehandToolIds.has(state.tool)) return null
+  const blocked = () => editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page)
+  const readOnly = useSyncExternalStore(editor.subscribe, blocked)
+  if (readOnly || !freehandToolIds.has(state.tool)) return null
   const activeTool = state.tool as FreehandTool
   return (
     <div
@@ -52,7 +56,7 @@ export function CanvasFreehandToolbar({
               const brush = { ...state.brush }
               if (isDrawBrushStyle(value)) brush.style = value
               else delete brush.style
-              editor.set({ brush })
+              !blocked() && editor.set({ brush })
             }}
           />
           {state.brush.style && (
@@ -68,7 +72,7 @@ export function CanvasFreehandToolbar({
                 const brush = { ...state.brush }
                 if (value === 'backward') brush.direction = 'backward'
                 else delete brush.direction
-                editor.set({ brush })
+                !blocked() && editor.set({ brush })
               }}
             />
           )}
@@ -83,7 +87,7 @@ export function CanvasFreehandToolbar({
         max={200}
         step={0.5}
         onChange={(width) => {
-          editor.set({ [activeTool]: { ...state[activeTool], width } })
+          !blocked() && editor.set({ [activeTool]: { ...state[activeTool], width } })
         }}
       />
       <NumberField
@@ -94,14 +98,14 @@ export function CanvasFreehandToolbar({
         max={5}
         step={0.1}
         onChange={(smoothing) => {
-          editor.set({ [activeTool]: { ...state[activeTool], smoothing } })
+          !blocked() && editor.set({ [activeTool]: { ...state[activeTool], smoothing } })
         }}
       />
       <ColorSwatchPicker
         label={chromeCopy.brushColor}
         value={state[activeTool].color}
         onChange={(color) => {
-          editor.set({ [activeTool]: { ...state[activeTool], color } })
+          !blocked() && editor.set({ [activeTool]: { ...state[activeTool], color } })
         }}
       />
       <label className="brush-pressure-label">
@@ -110,7 +114,7 @@ export function CanvasFreehandToolbar({
           aria-label={chromeCopy.brushPressure}
           checked={state[activeTool].pressure}
           disabled={state.tool !== 'brush'}
-          onChange={(e) => editor.set({ brush: { ...state.brush, pressure: e.target.checked } })}
+          onChange={(e) => !blocked() && editor.set({ brush: { ...state.brush, pressure: e.target.checked } })}
         />
         {chromeCopy.brushPressure}
       </label>

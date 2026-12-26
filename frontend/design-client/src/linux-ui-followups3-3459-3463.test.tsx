@@ -260,7 +260,7 @@ test('#3463 print preview captions show full artboard names and wrap instead of 
   }))
   try {
     await render(<PrintDialog editor={editor} initialMode="print" onClose={() => {}} renderSheet={renderSheet} />)
-    const cards = [...mount!.querySelectorAll<HTMLElement>('[data-testid="print-sheet-card"]')]
+    const cards = [...document.body.querySelectorAll<HTMLElement>('[data-testid="print-sheet-card"]')]
     expect(cards).toHaveLength(4)
     const captions = cards.map(card => card.lastElementChild as HTMLElement)
     expect(captions.map(caption => caption.textContent)).toEqual([

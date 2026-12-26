@@ -1,10 +1,10 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { designTemplateSummaries } from './design-templates'
 import { figmaTemplateSectionLabels, figmaTemplateSummaries } from './figma-templates'
 import { homeTemplates } from './home-templates'
 import { useInterfacePreferences } from './interface-preference'
-import { modalKeyDown } from './modal-keyboard'
+import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import './frame-presets.css'
 import './sketch-variants.css'
 
@@ -20,7 +20,7 @@ export function NewFromTemplateDialog({
   onClose: () => void
   onChoose: (id: string) => Promise<boolean> | boolean
 }) {
-  const { locale } = useInterfacePreferences()
+  const { locale, uiMode } = useInterfacePreferences()
   const en = locale === 'en'
   const [query, setQuery] = useState('')
   const [error, setError] = useState('')
@@ -37,43 +37,42 @@ export function NewFromTemplateDialog({
   )
   const starters = homeTemplates.filter(template => matches(starterNames[locale][template.id] ?? template.name))
   const library = useMemo(
-    () => figmaTemplateSummaries(locale).filter(item => matches(item.name, item.description)),
-    [locale, needle],
+    () => uiMode === 'sketch' ? [] : figmaTemplateSummaries(locale).filter(item => matches(item.name, item.description)),
+    [locale, needle, uiMode],
   )
   const labels = figmaTemplateSectionLabels(locale)
   const title = en ? 'New from Template' : '从模板新建'
-  useLayoutEffect(() => {
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    const background = [...document.body.children]
-      .filter(element => element !== backdrop.current)
-      .map(element => ({ element, inert: element.getAttribute('inert') }))
-    background.forEach(({ element }) => element.setAttribute('inert', ''))
-    search.current?.focus()
-    return () => {
-      background.forEach(({ element, inert }) => inert === null ? element.removeAttribute('inert') : element.setAttribute('inert', inert))
-      if (previous?.isConnected && !previous.closest('[role="menu"]')) previous.focus()
-    }
-  }, [])
+  const active = useRef<symbol | null>(null)
+  useModalOwnership(backdrop, search)
+  useEffect(() => () => { active.current = null }, [])
+  const dismiss = () => { if (!active.current) onClose() }
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return
+      if (event.target !== window && event.target !== document.body) return
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+          event.repeat || active.current || backdrop.current?.closest('[inert]')) return
       event.preventDefault()
-      event.stopPropagation()
       onClose()
     }
-    window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
   const choose = async (id: string) => {
-    if (busy || error) setError('')
+    if (active.current) return
+    const token = Symbol()
+    active.current = token
+    setError('')
     setBusy(true)
     try {
       const opened = await onChoose(id)
-      if (opened !== false) onClose()
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason))
+      if (active.current === token && opened !== false) onClose()
+    } catch {
+      if (active.current === token) setError(en ? 'Could not open this template.' : '无法打开该模板。')
     } finally {
-      setBusy(false)
+      if (active.current === token) {
+        active.current = null
+        setBusy(false)
+      }
     }
   }
   const card = (item: { id: string; name: string; description: string }, category: string) => (
@@ -85,13 +84,13 @@ export function NewFromTemplateDialog({
   return createPortal(
     <div className="frame-preset-backdrop" ref={backdrop} onPointerDown={event => {
       event.stopPropagation()
-      if (event.target === event.currentTarget) onClose()
+      if (event.target === event.currentTarget) dismiss()
     }} onWheel={event => event.stopPropagation()}>
       <section role="dialog" aria-modal="true" aria-label={title} className="frame-preset-panel new-from-template-panel" ref={dialog}
-        onKeyDown={event => modalKeyDown(event, onClose)}>
+        onKeyDown={event => modalKeyDown(event, dismiss)}>
         <header>
           <strong>{title}</strong>
-          <button type="button" className="dialog-close-btn" onClick={onClose}>{en ? 'Close' : '关闭'}</button>
+          <button type="button" className="dialog-close-btn" disabled={busy} onClick={dismiss}>{en ? 'Close' : '关闭'}</button>
         </header>
         <div className="frame-preset-body">
           <div className="frame-preset-toolbar">

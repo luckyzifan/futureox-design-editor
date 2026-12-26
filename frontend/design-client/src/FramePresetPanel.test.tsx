@@ -50,3 +50,36 @@ test('Escape cancels without history; Tab wraps focus',async()=>{
   await act(async()=>last.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',bubbles:true,cancelable:true})));expect(document.activeElement).toBe(first)
   await act(async()=>first.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true})));expect(closed).toHaveBeenCalledOnce();expect(editor.canUndo).toBe(false)
 })
+
+test.each(['viewer','library'])('#7707 preset actions disabled for %s documents',async mode=>{
+  if(mode==='viewer') editor.setMutationRestriction('Viewer')
+  else {
+    const {emptySystem}=await import('./design-system')
+    const doc=blank()
+    doc.schemaVersion=42
+    doc.designSystem=emptySystem()
+    doc.designSystem.sketchContainers={figDocument:{source:'figma',internalPages:[doc.pages[0].id]}}
+    await act(async()=>root.render(null))
+    editor.dispose()
+    editor=new Editor(doc)
+  }
+  const before=editor.state.doc
+  await act(async()=>root.render(<FramePresetPanel editor={editor} onClose={closed}/>))
+  expect(presets().length).toBeGreaterThan(0)
+  expect(presets().every(button=>button.disabled)).toBe(true)
+  expect(document.querySelector('input[type=number]')).toBeNull()
+  expect(document.querySelector<HTMLButtonElement>('button[type=submit]')!.disabled).toBe(true)
+  await act(async()=>presets()[0].click())
+  expect(editor.state.doc).toBe(before)
+})
+test('#7708 freehand controls disappear when the host makes an editor read-only',async()=>{
+  const {CanvasFreehandToolbar}=await import('./CanvasFreehandToolbar')
+  const {canvasText}=await import('./canvas-interface-messages')
+  editor.set({tool:'pencil'})
+  const show=()=>root.render(<CanvasFreehandToolbar editor={editor} state={editor.state} uiMode="figma" chromeCopy={canvasText.en}/>)
+  await act(async()=>show())
+  expect(mount.querySelector('.pencil-controls')).not.toBeNull()
+  editor.setMutationRestriction('Viewer')
+  await act(async()=>show())
+  expect(mount.querySelector('.pencil-controls')).toBeNull()
+})
