@@ -72,7 +72,7 @@ import { ImageXTablePipeline, ImageXTableStorage } from './image-x-table-gpu'
 import { CAPACITY_SHRINK_FRAMES, IMAGE_RETIREMENT_BATCHES, IMAGE_RETIREMENT_BYTES, PARKED_REAP_MS, type ImageTableRetirement } from './driver-lifetime'
 import { scalarCoverageSource } from './scalar-coverage'
 import { ResidentPresenter, type ResidentFrame } from './resident-presenter'
-import { RasterQueuePacer, RASTER_SLICE_COMMANDS, MIN_ADAPTIVE_SLICE_COMMANDS } from './raster-queue-pacer'
+import { RasterQueuePacer, RASTER_SLICE_COMMANDS } from './raster-queue-pacer'
 import { gradientWindowSource } from './gradient-window-source'
 import { gradientPhaseFieldLayout, gradientPhaseSource } from './gradient-phase-field'
 import { isDisplayBudgetError } from './display-budget'
@@ -443,12 +443,12 @@ export class WebGpuDriver implements Driver {
     return this.drawCalls - this.submittedDrawCalls + this.variableFilterPasses - this.submittedVariableFilterPasses
   }
   rasterCommandLimit(frameMs: number) {
-    // Bound prefix work sharing a device with an outstanding interactive composite.
-    if (!this.presentationDevice && this.presenter?.navigationAwaitingPixels) return MIN_ADAPTIVE_SLICE_COMMANDS
     const pacing = this.rasterPacer
     if (!pacing || pacing.device !== this.device || this.submissionSequence <= this.completedSubmissionSequence)
       return RASTER_SLICE_COMMANDS
-    return pacing.pacer.recommendedSliceCommands(frameMs)
+    // Reserve headroom only on a shared, backlogged queue. Normal overlap is not a stall.
+    const busy = !this.presentationDevice && this.presenter?.navigationAwaitingPixels
+    return pacing.pacer.recommendedSliceCommands(busy ? frameMs * .75 : frameMs)
   }
   get rasterUniformSliceReady() {
     // Yield a full uniform arena even if draw calls are below the slice limit.

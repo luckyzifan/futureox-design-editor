@@ -400,11 +400,12 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       Boolean(camera.actual.gpuOverlay) === Boolean(overlay) &&
       camera.source.gpuSelectionIdentity === (overlay?.selection ? scopedOverlay?.selectionIdentity : undefined) &&
       activePlainItems
-    let deferZoomComposite = false
+    let deferZoomComposite = false, fullyProjected = false
     if (canReuseZoomBacking && camera) {
       const target = { view: p.view, width: p.width, height: p.height, dpr: p.dpr }
       const tiles = activeCompositeItems.map(item => ({ gpuTile: item.tile.gpuTile!, zoom: item.tile.zoom }))
-      deferZoomComposite = redundantActiveZoomComposite(camera.actual, target, tiles) ||
+      fullyProjected = redundantActiveZoomComposite(camera.actual, target, tiles)
+      deferZoomComposite = fullyProjected ||
         canDeferActiveZoomComposite(camera.actual, target, tiles, () =>
           !!p.overview && !!cameraProjection.current?.history.canProject(camera.actual, target, p.overview),
           p.viewportReplay ? () => !!p.overview && !!cameraProjection.current?.history.coversPage(camera.actual,target,p.overview) : undefined)
@@ -481,7 +482,13 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     // History covering a margin does not prove the worker can draw it.
     const denseZoom = zoomCadence?.update(currentHistoryScope.current,!!p.zoomInputActive && !p.panGestureActive,
       p.view.zoom,performance.now(),currentTileSchedulePolicy().displayFrequencyHz)
-    const gpuZoom = denseZoom && atomicCanvas.current &&
+    // A new camera is already visible when the immutable backing fully covers
+    // it. Do not re-blit an identical, no-sharper tile stack just because
+    // input is dense. Commands, content, overlay changes and release bypass it.
+    const onlyProjection = fullyProjected && lastSentFrame.current?.reuseSequence === p.reuseSequence && !camera?.actual.preview &&
+      !camera?.actual.gpuOverlay && !overlay && camera?.source.document === p.presentation?.document &&
+      p.presentation?.preview && !p.presentation.animation && !p.terminalQuality && !p.commandCamera
+    const gpuZoom = denseZoom && !onlyProjection && atomicCanvas.current &&
       deferZoomComposite && !deferNarrowFrame && !deferDiscardedPreviewComposite && !p.panGestureActive &&
       !p.commandCamera && !p.interaction?.active && !p.terminalQuality && p.presentation?.preview && !p.presentation.animation &&
       camera && camera.actual.dpr === p.dpr && camera.actual.view.zoom!==p.view.zoom &&
