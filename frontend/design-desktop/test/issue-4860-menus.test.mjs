@@ -10,7 +10,7 @@ const sketchView = {
   commandBar: 'Mod+K', renameFormat: false,
 }
 
-function build(platform) {
+function build(platform, figmaKeyboardLayout = 'us-qwerty') {
   const sent = []
   const sendCommand = command => sent.push(command)
   const viewMenu = buildViewMenu({
@@ -21,7 +21,7 @@ function build(platform) {
     platform,
     interfaceMode: 'figma',
     interfaceLocale: 'en',
-    figmaKeyboardLayout: 'us-qwerty',
+    figmaKeyboardLayout,
     sketchMenu: false,
     figmaMenu: true,
     sketchView,
@@ -69,7 +69,9 @@ test('#4860 Pick Color, Remove Fill and Select Parent accelerators follow platfo
   assert.equal(find(win, 'Edit > Pick Color').accelerator, 'I')
   assert.equal(find(linux, 'Edit > Pick Color').accelerator, 'I')
   assert.equal(find(mac, 'Object > Remove Fill').accelerator, 'Alt+/')
-  assert.equal(find(win, 'Object > Remove Fill').accelerator, 'Alt+,')
+  assert.equal(find(win, 'Object > Remove Fill').accelerator, 'Alt+/')
+  assert.equal(find(build('win32', 'zh-pinyin'), 'Object > Remove Fill').accelerator, 'Alt+/')
+  assert.equal(find(build('win32', 'da-danish'), 'Object > Remove Fill').accelerator, 'Alt+,')
   assert.equal(find(linux, 'Object > Remove Fill').accelerator, 'Alt+,')
   for (const menu of [mac, win, linux]) {
     assert.equal(find(menu, 'Edit > Select Parent').accelerator, '\\')
