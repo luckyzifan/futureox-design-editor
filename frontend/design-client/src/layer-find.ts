@@ -271,9 +271,20 @@ function owningPageId(doc: DesignDocument, id: string, parents: ReadonlyMap<stri
   return at && doc.pages.some(page => page.id === at) ? at : undefined
 }
 
-function ownerTextPropertyId(doc: DesignDocument, owner: DesignNode, key: string): string | undefined {
-  if (!owner.instance) return undefined
-  const compId = owner.instance.componentId
+function overrideRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined
+}
+
+function hasTextOverrideOrBinding(fields: Record<string, unknown> | undefined): boolean {
+  if (!fields) return false
+  if (Object.hasOwn(fields, 'text')) return true
+  const bindings = overrideRecord(fields.bindings)
+  return !!bindings && typeof bindings.text === 'string' && bindings.text.length > 0
+}
+
+function componentTextPropertyId(doc: DesignDocument, compId: string, key: string): string | undefined {
   const ownerProps = doc.nodes[compId]?.component?.properties || {}
   for (const [propId, prop] of Object.entries(ownerProps)) {
     if (prop.kind === 'text' && (prop.targetKey === key || prop.alsoTargets?.includes(key))) return propId
@@ -287,13 +298,60 @@ function ownerTextPropertyId(doc: DesignDocument, owner: DesignNode, key: string
   return undefined
 }
 
+function ownerTextPropertyId(doc: DesignDocument, owner: DesignNode, key: string): string | undefined {
+  if (!owner.instance) return undefined
+  return componentTextPropertyId(doc, owner.instance.componentId, key)
+}
+
+function fieldsOverrideTextProperty(
+  fields: Record<string, unknown> | undefined,
+  rootFields: Record<string, unknown> | undefined,
+  propId: string,
+): boolean {
+  const propValues = overrideRecord(fields?.propertyValues)
+  if (propValues && Object.hasOwn(propValues, propId)) return true
+  const bindingPath = componentPropertyBindingPath(propId)
+  const bindings = overrideRecord(fields?.bindings)
+  if (bindings && typeof bindings[bindingPath] === 'string' && bindings[bindingPath].length > 0) return true
+  const rootBindings = overrideRecord(rootFields?.bindings)
+  return !!rootBindings && typeof rootBindings[bindingPath] === 'string' && rootBindings[bindingPath].length > 0
+}
+
+function instanceOverridesNestedText(
+  doc: DesignDocument,
+  compId: string,
+  overrides: Record<string, Record<string, unknown>>,
+  rest: string,
+): boolean {
+  if (hasTextOverrideOrBinding(overrides[rest])) return true
+  const segments = rest.split('/')
+  let currentComp = compId
+  for (let i = 0; i < segments.length - 1; i++) {
+    const mapped = templateMap(doc, currentComp).get(segments[i])
+    if (!mapped) return false
+    const prefix = segments.slice(0, i + 1).join('/')
+    const tail = segments.slice(i + 1).join('/')
+    const prefixFields = overrideRecord(overrides[prefix])
+    const swapped = typeof prefixFields?.swapComponent === 'string' ? prefixFields.swapComponent : undefined
+    const nestedComp = swapped ?? doc.nodes[mapped]?.instance?.componentId
+    if (!nestedComp) return false
+    const nestedPropId = componentTextPropertyId(doc, nestedComp, tail)
+    if (nestedPropId && fieldsOverrideTextProperty(prefixFields, overrideRecord(overrides[`${prefix}/$root`]), nestedPropId)) {
+      return true
+    }
+    currentComp = nestedComp
+  }
+  return false
+}
+
 function inheritedTextSource(doc: DesignDocument, node: DesignNode): string | undefined {
   const origin = node.instanceOrigin
   if (!origin) return undefined
   const owner = doc.nodes[origin.owner]
   if (!owner?.instance) return undefined
   const key = origin.key
-  if (Object.hasOwn(owner.instance.overrides[key] ?? {}, 'text')) return undefined
+  const directOverride = overrideRecord(owner.instance.overrides[key])
+  if (hasTextOverrideOrBinding(directOverride)) return undefined
   const propId = ownerTextPropertyId(doc, owner, key)
   if (propId && (Object.hasOwn(owner.instance.propertyValues, propId) || componentPropertyBindingVariable(doc, owner.id, propId))) return undefined
   const segments = key.split('/')
@@ -302,21 +360,34 @@ function inheritedTextSource(doc: DesignDocument, node: DesignNode): string | un
     const seg = segments[i]
     const mapped = templateMap(doc, compId).get(seg)
     if (!mapped) return undefined
-    if (i === segments.length - 1) return mapped
+    if (i === segments.length - 1) {
+      if (doc.nodes[mapped]?.bindings?.text && directOverride && Object.hasOwn(directOverride, 'bindings')) {
+        const directBindings = overrideRecord(directOverride.bindings)
+        if (!directBindings?.text) return undefined
+      }
+      return mapped
+    }
     const prefix = segments.slice(0, i + 1).join('/')
     const rest = segments.slice(i + 1).join('/')
-    const swapped = owner.instance.overrides[prefix]?.swapComponent
+    const prefixFields = overrideRecord(owner.instance.overrides[prefix])
+    const prefixRootFields = overrideRecord(owner.instance.overrides[`${prefix}/$root`])
+    const swapped = typeof prefixFields?.swapComponent === 'string' ? prefixFields.swapComponent : undefined
+    const mid = doc.nodes[mapped]
+    const nestedCompId = swapped ?? mid?.instance?.componentId
+    if (!nestedCompId) return undefined
+    const nestedPropId = componentTextPropertyId(doc, nestedCompId, rest)
+    if (nestedPropId && fieldsOverrideTextProperty(prefixFields, prefixRootFields, nestedPropId)) return undefined
     if (typeof swapped === 'string') {
       compId = swapped
       continue
     }
-    const mid = doc.nodes[mapped]
     if (!mid?.instance) return undefined
-    const midProps = doc.nodes[mid.instance.componentId]?.component?.properties || {}
-    const midOverridesText = Object.hasOwn(mid.instance.overrides[rest] ?? {}, 'text') ||
-      Object.entries(midProps).some(([midPropId, prop]) =>
-        prop.kind === 'text' && (prop.targetKey === rest || prop.alsoTargets?.includes(rest)) &&
-        (Object.hasOwn(mid.instance?.propertyValues ?? {}, midPropId) || !!componentPropertyBindingVariable(doc, mid.id, midPropId)))
+    const midOverridesText =
+      instanceOverridesNestedText(doc, mid.instance.componentId, mid.instance.overrides, rest) ||
+      (!!nestedPropId && (
+        Object.hasOwn(mid.instance.propertyValues ?? {}, nestedPropId) ||
+        !!componentPropertyBindingVariable(doc, mid.id, nestedPropId)
+      ))
     if (midOverridesText) {
       return Object.values(doc.nodes).find(
         candidate => candidate.instanceOrigin?.owner === mid.id && candidate.instanceOrigin.key === rest,
@@ -732,6 +803,45 @@ export function replaceLayerFindTextDetailed(
             }
             if (hasBinding || Object.hasOwn(owner.instance.propertyValues, propId)) {
               owner.instance.propertyValues = { ...owner.instance.propertyValues, [propId]: node.text }
+            }
+          }
+          // Sync nested component text properties & detach their variable bindings
+          // hosted in outer instance overrides so component resolution never snaps back.
+          const segments = node.instanceOrigin.key.split('/')
+          if (segments.length > 1) {
+            let compId = owner.instance.componentId
+            for (let i = 0; i < segments.length - 1; i++) {
+              const mapped = templateMap(draft, compId).get(segments[i])
+              if (!mapped) break
+              const prefix = segments.slice(0, i + 1).join('/')
+              const rest = segments.slice(i + 1).join('/')
+              const prefixFields = overrideRecord(owner.instance.overrides[prefix])
+              const prefixRootFields = overrideRecord(owner.instance.overrides[`${prefix}/$root`])
+              const swapped = typeof prefixFields?.swapComponent === 'string' ? prefixFields.swapComponent : undefined
+              const nextCompId = swapped ?? draft.nodes[mapped]?.instance?.componentId
+              if (!nextCompId) break
+              const nestedPropId = componentTextPropertyId(draft, nextCompId, rest)
+              if (nestedPropId && fieldsOverrideTextProperty(prefixFields, prefixRootFields, nestedPropId)) {
+                const bindingPath = componentPropertyBindingPath(nestedPropId)
+                const detachBinding = (record: Record<string, unknown> | undefined) => {
+                  const raw = overrideRecord(record?.bindings)
+                  if (!record || !raw || !Object.hasOwn(raw, bindingPath)) return
+                  const nextBindings = { ...raw }
+                  delete nextBindings[bindingPath]
+                  if (Object.keys(nextBindings).length) record.bindings = nextBindings
+                  else delete record.bindings
+                }
+                detachBinding(prefixFields)
+                detachBinding(prefixRootFields)
+                if (prefixFields) {
+                  const prevProps = overrideRecord(prefixFields.propertyValues) ?? {}
+                  prefixFields.propertyValues = { ...prevProps, [nestedPropId]: node.text }
+                } else if (prefixRootFields) {
+                  const prevProps = overrideRecord(prefixRootFields.propertyValues) ?? {}
+                  prefixRootFields.propertyValues = { ...prevProps, [nestedPropId]: node.text }
+                }
+              }
+              compId = nextCompId
             }
           }
         }

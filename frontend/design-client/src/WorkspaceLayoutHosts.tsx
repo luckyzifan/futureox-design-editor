@@ -108,6 +108,25 @@ export function PropertiesWorkspace({ panelRef, label, resize, children, agent, 
 }
 
 type FileMenuProps = { anchor: HTMLElement | null; close: () => void; children: ReactNode }
+function fileMenuSummaryDetails(element: Element | null, menu: HTMLElement): { summary: HTMLElement; details: HTMLDetailsElement } | null {
+  const summary = element?.closest<HTMLElement>('summary') ?? null
+  if (!summary || !menu.contains(summary)) return null
+  const parent = summary.parentElement
+  if (!parent || parent.tagName !== 'DETAILS' || !menu.contains(parent)) return null
+  return { summary, details: parent as HTMLDetailsElement }
+}
+function fileMenuOpenGroup(element: Element | null, menu: HTMLElement): HTMLDetailsElement | null {
+  const details = element?.closest<HTMLDetailsElement>('details[open]') ?? null
+  return details && menu.contains(details) ? details : null
+}
+function fileMenuGroupItems(details: HTMLDetailsElement): HTMLElement[] {
+  return modalTabStops(details).filter(el => !(el.tagName === 'SUMMARY' && el.parentElement === details))
+}
+function focusFileMenuItem(item: HTMLElement | undefined | null) {
+  if (!item) return
+  item.focus({ preventScroll: true })
+  item.scrollIntoView?.({ block: 'nearest' })
+}
 function FileMenuPortal({ anchor, close, children, className }: FileMenuProps & { className: string }) {
   const layer = useRef<HTMLDivElement>(null), first = useRef<HTMLElement>(null), latestClose = useRef(close)
   latestClose.current = close
@@ -121,13 +140,20 @@ function FileMenuPortal({ anchor, close, children, className }: FileMenuProps & 
       raw.stopImmediatePropagation()
       if (raw.type !== 'keydown') { raw.preventDefault(); return }
       const event = raw as KeyboardEvent, menu = layer.current?.querySelector<HTMLElement>('.file-menu')
+      const active = document.activeElement as HTMLElement | null
       if (event.key === 'Escape') {
         event.preventDefault()
-        if (!event.repeat) latestClose.current()
+        if (event.repeat) return
+        const openGroup = menu && active && menu.contains(active) ? fileMenuOpenGroup(active, menu) : null
+        if (openGroup) {
+          openGroup.open = false
+          focusFileMenuItem(openGroup.querySelector<HTMLElement>(':scope > summary'))
+          return
+        }
+        latestClose.current()
         return
       }
       const items = menu ? modalTabStops(menu) : []
-      const active = document.activeElement as HTMLElement | null
       const inside = !!menu && event.target instanceof Node && menu.contains(event.target)
       if (event.key === 'Tab') {
         event.preventDefault()
@@ -136,19 +162,64 @@ function FileMenuPortal({ anchor, close, children, className }: FileMenuProps & 
         items[next]?.focus({ preventScroll: true })
         return
       }
-      if (!inside || event.isComposing || event.keyCode === 229) { event.preventDefault(); return }
+      if (!inside || !menu || event.isComposing || event.keyCode === 229) { event.preventDefault(); return }
       if (event.repeat && ['Enter', ' ', 'Escape'].includes(event.key)) { event.preventDefault(); return }
-      if (['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
+      const targetElement = (event.target instanceof Element ? event.target : active) as Element | null
+      const summaryGroup = fileMenuSummaryDetails(targetElement, menu) ?? fileMenuSummaryDetails(active, menu)
+      if (event.key === 'ArrowRight') {
+        event.preventDefault()
+        if (summaryGroup && items.includes(summaryGroup.summary)) {
+          summaryGroup.details.open = true
+          const firstChild = fileMenuGroupItems(summaryGroup.details)[0]
+          focusFileMenuItem(firstChild ?? summaryGroup.summary)
+          return
+        }
+        const horizontalGroup = targetElement?.closest<HTMLElement>('[role="group"]')
+        if (horizontalGroup && menu.contains(horizontalGroup)) {
+          const groupStops = modalTabStops(horizontalGroup)
+          const at = active ? groupStops.indexOf(active) : -1
+          if (groupStops.length) focusFileMenuItem(groupStops[(at + 1 + groupStops.length) % groupStops.length])
+        }
+        return
+      }
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault()
+        const openGroup = fileMenuOpenGroup(active ?? targetElement, menu)
+        if (openGroup) {
+          openGroup.open = false
+          focusFileMenuItem(openGroup.querySelector<HTMLElement>(':scope > summary'))
+          return
+        }
+        const horizontalGroup = targetElement?.closest<HTMLElement>('[role="group"]')
+        if (horizontalGroup && menu.contains(horizontalGroup)) {
+          const groupStops = modalTabStops(horizontalGroup)
+          const at = active ? groupStops.indexOf(active) : -1
+          if (groupStops.length) focusFileMenuItem(groupStops[(at - 1 + groupStops.length) % groupStops.length])
+        }
+        return
+      }
+      if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
         event.preventDefault()
         const at = active ? items.indexOf(active) : -1
-        const forward = event.key === 'ArrowDown' || event.key === 'ArrowRight'
+        const forward = event.key === 'ArrowDown'
         const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 :
           at < 0 ? forward ? 0 : items.length - 1 :
             (at + (forward ? 1 : -1) + items.length) % items.length
-        items[next]?.focus({ preventScroll: true }); items[next]?.scrollIntoView?.({ block: 'nearest' })
+        focusFileMenuItem(items[next])
       } else if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault()
-        const button = (event.target as Element).closest<HTMLButtonElement>('button')
+        if (summaryGroup && items.includes(summaryGroup.summary)) {
+          if (!summaryGroup.details.open) {
+            summaryGroup.details.open = true
+            const firstChild = fileMenuGroupItems(summaryGroup.details)[0]
+            focusFileMenuItem(firstChild ?? summaryGroup.summary)
+          } else {
+            summaryGroup.details.open = false
+            focusFileMenuItem(summaryGroup.summary)
+          }
+          return
+        }
+        const button = targetElement?.closest<HTMLButtonElement>('button')
         if (button && items.includes(button)) button.click()
       } else event.preventDefault()
     }

@@ -1035,29 +1035,187 @@ async function sendCodeConnectMappings(facade, args, context) {
   return response
 }
 
-function cssForTrack(clip, track) {
+const STANDARD_CSS_EASINGS = new Set(['linear', 'ease', 'ease-in', 'ease-out', 'ease-in-out'])
+const NAMED_CUBIC_EASINGS = Object.freeze({
+  'ease-in-sine': [0.12, 0, 0.39, 0],
+  'ease-out-sine': [0.61, 1, 0.88, 1],
+  'ease-in-out-sine': [0.37, 0, 0.63, 1],
+  'ease-in-quad': [0.11, 0, 0.5, 0],
+  'ease-out-quad': [0.5, 1, 0.89, 1],
+  'ease-in-out-quad': [0.45, 0, 0.55, 1],
+  'ease-in-cubic': [0.32, 0, 0.67, 0],
+  'ease-out-cubic': [0.33, 1, 0.68, 1],
+  'ease-in-out-cubic': [0.65, 0, 0.35, 1],
+  'ease-in-quart': [0.5, 0, 0.75, 0],
+  'ease-out-quart': [0.25, 1, 0.5, 1],
+  'ease-in-out-quart': [0.76, 0, 0.24, 1],
+  'ease-in-quint': [0.64, 0, 0.78, 0],
+  'ease-out-quint': [0.22, 1, 0.36, 1],
+  'ease-in-out-quint': [0.83, 0, 0.17, 1],
+  'ease-in-expo': [0.7, 0, 0.84, 0],
+  'ease-out-expo': [0.16, 1, 0.3, 1],
+  'ease-in-out-expo': [0.87, 0, 0.13, 1],
+  'ease-in-circ': [0.55, 0, 1, 0.45],
+  'ease-out-circ': [0, 0.55, 0.45, 1],
+  'ease-in-out-circ': [0.85, 0, 0.15, 1],
+})
+
+function fmtCssNumber(value, digits = 4) {
+  const rounded = Number(value.toFixed(digits))
+  return Object.is(rounded, -0) ? '0' : String(rounded)
+}
+
+function cssTimingFunction(easing, diagnostics, clipId, nodeId, channel) {
+  if (!isRecord(easing)) return ''
+  if (easing.kind === 'linear') return 'linear'
+  if (easing.kind === 'hold') return 'steps(1, end)'
+  if (easing.kind === 'cubic') {
+    const nums = [easing.x1, easing.y1, easing.x2, easing.y2]
+    if (nums.every(Number.isFinite)) {
+      return `cubic-bezier(${nums.map(n => fmtCssNumber(n, 4)).join(', ')})`
+    }
+    diagnostics.push({
+      clipId, nodeId, kind: 'unsupported_easing', ...(channel ? { property: channel } : {}),
+      message: `Invalid cubic easing parameters on ${nodeId}; omitted from CSS.`,
+    })
+    return ''
+  }
+  if (easing.kind === 'named' && typeof easing.name === 'string') {
+    if (STANDARD_CSS_EASINGS.has(easing.name)) return easing.name
+    if (Object.hasOwn(NAMED_CUBIC_EASINGS, easing.name)) {
+      const [x1, y1, x2, y2] = NAMED_CUBIC_EASINGS[easing.name]
+      return `cubic-bezier(${x1}, ${y1}, ${x2}, ${y2})`
+    }
+    diagnostics.push({
+      clipId, nodeId, kind: 'unsupported_easing', ...(channel ? { property: channel } : {}),
+      message: `Unsupported named easing "${easing.name}" on ${nodeId} has no standard CSS mapping; omitted from CSS.`,
+    })
+    return ''
+  }
+  if (easing.kind === 'spring') {
+    diagnostics.push({
+      clipId, nodeId, kind: 'unsupported_easing', ...(channel ? { property: channel } : {}),
+      message: `Spring easing on ${nodeId} has no exact CSS cubic-bezier equivalent; preserved in structured JSON.`,
+    })
+    return ''
+  }
+  return ''
+}
+
+function cssDeclarationForProperty(propName, value) {
+  if (propName === 'cornerRadius' && Number.isFinite(value)) {
+    return [`border-radius: ${fmtCssNumber(value)}px`]
+  }
+  if (propName === 'radii' && Array.isArray(value) && value.length === 4 && value.every(Number.isFinite)) {
+    const formatted = value.map(v => `${fmtCssNumber(v)}px`)
+    const unique = new Set(formatted)
+    return [`border-radius: ${unique.size === 1 ? formatted[0] : formatted.join(' ')}`]
+  }
+  if (propName === 'opacity' && Number.isFinite(value)) {
+    return [`opacity: ${fmtCssNumber(value, 4)}`]
+  }
+  if (propName === 'width' && Number.isFinite(value)) {
+    return [`width: ${fmtCssNumber(value)}px`]
+  }
+  if (propName === 'height' && Number.isFinite(value)) {
+    return [`height: ${fmtCssNumber(value)}px`]
+  }
+  if (propName === 'size' && isRecord(value) && Number.isFinite(value.width) && Number.isFinite(value.height)) {
+    return [`width: ${fmtCssNumber(value.width)}px`, `height: ${fmtCssNumber(value.height)}px`]
+  }
+  if (propName === 'position' && isRecord(value) && Number.isFinite(value.x) && Number.isFinite(value.y)) {
+    return [`transform: translate(${fmtCssNumber(value.x)}px, ${fmtCssNumber(value.y)}px)`]
+  }
+  if (propName === 'rotation' && Number.isFinite(value)) {
+    return [`transform: rotate(${fmtCssNumber(value)}deg)`]
+  }
+  if (propName === 'fills' && Array.isArray(value)) {
+    const visible = value.filter(paint => isRecord(paint) && paint.visible !== false)
+    if (visible.length === 1 && visible[0].kind === 'solid' && typeof visible[0].color === 'string' &&
+      visible[0].color.trim() && (visible[0].opacity === undefined || visible[0].opacity === 1)) {
+      return [`background-color: ${visible[0].color.trim()}`]
+    }
+    return null
+  }
+  return null
+}
+
+function cssForTrack(clip, track, diagnostics) {
   const stem = `futureox-${String(clip.id ?? 'clip').replace(/[^A-Za-z0-9_-]/g, '-')}-${String(track.nodeId).replace(/[^A-Za-z0-9_-]/g, '-')}`
-  const frames = track.keyframes.map(keyframe => {
-    const percent = clip.durationMs > 0 ? Math.min(100, Math.max(0, keyframe.timeMs / clip.durationMs * 100)) : 0
-    const value = keyframe.value ?? keyframe
-    const transform = Array.isArray(value?.transform) && value.transform.length === 6 ? value.transform : [1, 0, 0, 1, 0, 0]
-    const matrix = transform.map(number => Number.isFinite(number) ? Number(number.toFixed(6)) : 0).join(', ')
-    const declarations = [`transform: matrix(${matrix})`]
-    if (Number.isFinite(value?.opacity)) declarations.push(`opacity: ${Number(value.opacity.toFixed(4))}`)
-    const easing = keyframe.easing?.kind === 'cubic'
-      ? `animation-timing-function: cubic-bezier(${keyframe.easing.x1}, ${keyframe.easing.y1}, ${keyframe.easing.x2}, ${keyframe.easing.y2}); `
-      : keyframe.easing?.kind === 'named'
-        ? `animation-timing-function: ${keyframe.easing.name}; `
-        : ''
-    return `  ${Number(percent.toFixed(4))}% { ${easing}${declarations.join('; ')}; }`
-  })
   const repeat = clip.repeat === 'loop' ? 'infinite' : clip.repeat === 'alternate' ? 'infinite alternate' : '1'
-  return `@keyframes ${stem} {\n${frames.join('\n')}\n}\n.${stem} { animation: ${stem} ${clip.durationMs}ms ${clip.delayMs}ms ${repeat} both; }`
+  const blocks = []
+  const animationSpecs = []
+
+  if (Array.isArray(track.keyframes) && track.keyframes.length > 0) {
+    const values = track.keyframes.map(keyframe => keyframe.value ?? keyframe)
+    const distinctCount = list => new Set(list.filter(Number.isFinite).map(v => fmtCssNumber(v, 4))).size
+    const includeWidth = distinctCount(values.map(v => v?.width)) > 1
+    const includeHeight = distinctCount(values.map(v => v?.height)) > 1
+    const frames = track.keyframes.map(keyframe => {
+      const percent = clip.durationMs > 0 ? Math.min(100, Math.max(0, keyframe.timeMs / clip.durationMs * 100)) : 0
+      const value = keyframe.value ?? keyframe
+      const transform = Array.isArray(value?.transform) && value.transform.length === 6 ? value.transform : [1, 0, 0, 1, 0, 0]
+      const matrix = transform.map(number => Number.isFinite(number) ? Number(number.toFixed(6)) : 0).join(', ')
+      const declarations = [`transform: matrix(${matrix})`]
+      if (Number.isFinite(value?.opacity)) declarations.push(`opacity: ${Number(value.opacity.toFixed(4))}`)
+      if (includeWidth && Number.isFinite(value?.width)) declarations.push(`width: ${fmtCssNumber(value.width)}px`)
+      if (includeHeight && Number.isFinite(value?.height)) declarations.push(`height: ${fmtCssNumber(value.height)}px`)
+      const timing = cssTimingFunction(keyframe.easing, diagnostics, clip.id, track.nodeId)
+      const easing = timing ? `animation-timing-function: ${timing}; ` : ''
+      return `  ${Number(percent.toFixed(4))}% { ${easing}${declarations.join('; ')}; }`
+    })
+    blocks.push(`@keyframes ${stem} {\n${frames.join('\n')}\n}`)
+    animationSpecs.push(`${stem} ${clip.durationMs}ms ${clip.delayMs}ms ${repeat} both`)
+  }
+
+  if (isRecord(track.properties)) {
+    for (const [propName, propFrames] of Object.entries(track.properties)) {
+      if (!Array.isArray(propFrames) || !propFrames.length) continue
+      const mappedFrames = []
+      let supported = true
+      for (const kf of propFrames) {
+        const declarations = cssDeclarationForProperty(propName, kf.value)
+        if (!declarations) {
+          supported = false
+          break
+        }
+        const percent = clip.durationMs > 0 ? Math.min(100, Math.max(0, kf.timeMs / clip.durationMs * 100)) : 0
+        const timing = cssTimingFunction(kf.easing, diagnostics, clip.id, track.nodeId, propName)
+        const easing = timing ? `animation-timing-function: ${timing}; ` : ''
+        mappedFrames.push(`  ${Number(percent.toFixed(4))}% { ${easing}${declarations.join('; ')}; }`)
+      }
+      if (supported && mappedFrames.length) {
+        const propStem = `${stem}-${propName.replace(/[^A-Za-z0-9_-]/g, '-')}`
+        blocks.push(`@keyframes ${propStem} {\n${mappedFrames.join('\n')}\n}`)
+        animationSpecs.push(`${propStem} ${clip.durationMs}ms ${clip.delayMs}ms ${repeat} both`)
+      } else {
+        diagnostics.push({
+          clipId: clip.id,
+          nodeId: track.nodeId,
+          property: propName,
+          kind: 'unmappable_property',
+          message: `Property track "${propName}" on node "${track.nodeId}" has no faithful CSS @keyframes mapping and is preserved in structured JSON.`,
+        })
+        blocks.push(`/* Property track "${propName}" on ${track.nodeId} omitted from CSS; see structured track.properties and diagnostics. */`)
+      }
+    }
+  }
+
+  if (animationSpecs.length > 0) {
+    blocks.push(`.${stem} { animation: ${animationSpecs.join(', ')}; }`)
+  }
+  return blocks.join('\n')
+}
+
+function hasTrackProperties(track) {
+  if (!isRecord(track?.properties)) return false
+  return Object.values(track.properties).some(list => Array.isArray(list) && list.length > 0)
 }
 
 function motionTrack(clip, track, keyframeBudget) {
+  let remaining = Math.max(0, keyframeBudget)
   const source = Array.isArray(track.keyframes) ? track.keyframes : []
-  const keyframes = source.slice(0, Math.max(0, Math.min(MOTION_KEYFRAME_LIMIT, keyframeBudget))).map(keyframe => ({
+  const keyframes = source.slice(0, Math.max(0, Math.min(MOTION_KEYFRAME_LIMIT, remaining))).map(keyframe => ({
     timeMs: keyframe.timeMs,
     easing: keyframe.easing,
     transform: keyframe.value?.transform,
@@ -1065,10 +1223,76 @@ function motionTrack(clip, track, keyframeBudget) {
     width: keyframe.value?.width,
     height: keyframe.value?.height,
   }))
-  return {
-    clipId: clip.id, clipName: clip.name, durationMs: clip.durationMs, delayMs: clip.delayMs, repeat: clip.repeat,
-    nodeId: track.nodeId, keyframes, truncated: source.length > keyframes.length,
+  remaining = Math.max(0, remaining - keyframes.length)
+  let truncated = source.length > keyframes.length
+  let totalKeyframes = keyframes.length
+  let properties
+  if (isRecord(track.properties)) {
+    const mappedProps = {}
+    for (const [propName, list] of Object.entries(track.properties)) {
+      if (!Array.isArray(list) || !list.length) continue
+      const keep = list.slice(0, Math.max(0, Math.min(MOTION_KEYFRAME_LIMIT, remaining))).map(kf => ({
+        timeMs: kf.timeMs,
+        easing: kf.easing,
+        value: kf.value,
+      }))
+      if (keep.length < list.length) truncated = true
+      if (keep.length) {
+        mappedProps[propName] = keep
+        remaining = Math.max(0, remaining - keep.length)
+        totalKeyframes += keep.length
+      }
+    }
+    if (Object.keys(mappedProps).length > 0) properties = mappedProps
   }
+  return {
+    mapped: {
+      clipId: clip.id, clipName: clip.name, durationMs: clip.durationMs, delayMs: clip.delayMs, repeat: clip.repeat,
+      nodeId: track.nodeId, keyframes, ...(properties ? { properties } : {}), truncated,
+    },
+    keyframeCount: totalKeyframes,
+  }
+}
+
+function collectClipMotion(clip, ids, remainingTracks, keyframeBudget) {
+  const result = { pathTrims: [], textAnimations: [], tracksUsed: 0, keyframesUsed: 0, truncated: false }
+  if (!isRecord(clip.motion)) return result
+  let trackRoom = Math.max(0, remainingTracks)
+  let kfRoom = Math.max(0, keyframeBudget)
+  if (Array.isArray(clip.motion.pathTrims)) {
+    for (const trim of clip.motion.pathTrims) {
+      if (!isRecord(trim) || typeof trim.nodeId !== 'string' || !ids.has(trim.nodeId)) continue
+      if (trackRoom <= 0) { result.truncated = true; break }
+      const entry = { nodeId: trim.nodeId }
+      for (const bound of ['start', 'end']) {
+        if (!Array.isArray(trim[bound]) || !trim[bound].length) continue
+        const keep = trim[bound].slice(0, Math.max(0, Math.min(MOTION_KEYFRAME_LIMIT, kfRoom))).map(kf => ({
+          timeMs: kf.timeMs,
+          value: kf.value,
+          easing: kf.easing,
+        }))
+        if (keep.length < trim[bound].length) result.truncated = true
+        entry[bound] = keep
+        kfRoom = Math.max(0, kfRoom - keep.length)
+        result.keyframesUsed += keep.length
+      }
+      result.pathTrims.push(entry)
+      result.tracksUsed += 1
+      trackRoom -= 1
+    }
+  }
+  if (Array.isArray(clip.motion.textAnimations)) {
+    for (const textAnim of clip.motion.textAnimations) {
+      if (!isRecord(textAnim) || typeof textAnim.nodeId !== 'string' || !ids.has(textAnim.nodeId)) continue
+      if (trackRoom <= 0) { result.truncated = true; break }
+      const effects = Array.isArray(textAnim.effects) ? textAnim.effects.slice(0, MOTION_KEYFRAME_LIMIT) : []
+      if (Array.isArray(textAnim.effects) && effects.length < textAnim.effects.length) result.truncated = true
+      result.textAnimations.push({ nodeId: textAnim.nodeId, effects })
+      result.tracksUsed += 1
+      trackRoom -= 1
+    }
+  }
+  return result
 }
 
 async function motionContext(facade, args, context) {
@@ -1120,7 +1344,9 @@ async function motionContext(facade, args, context) {
 
   const clips = []
   const css = []
+  const diagnostics = []
   let trackCount = 0
+  let motionTrackCount = 0
   let keyframeCount = 0
   let animationTruncated = false
   if (canAnimate) {
@@ -1137,23 +1363,61 @@ async function motionContext(facade, args, context) {
       if (!isRecord(clip) || !Array.isArray(clip.tracks)) return failure('get_motion_context', 'invalid_backend', 'The native response did not contain animation tracks.', fences)
       const tracks = []
       for (const track of clip.tracks) {
-        if (!ids.has(track.nodeId) || !track.keyframes?.length) continue
-        if (clips.length >= MOTION_CLIP_LIMIT || trackCount >= MOTION_TRACK_LIMIT || keyframeCount >= MOTION_KEYFRAME_TOTAL) {
+        if (!ids.has(track.nodeId) || (!track.keyframes?.length && !hasTrackProperties(track))) continue
+        if (clips.length >= MOTION_CLIP_LIMIT || trackCount + motionTrackCount >= MOTION_TRACK_LIMIT || keyframeCount >= MOTION_KEYFRAME_TOTAL) {
           animationTruncated = true
           break
         }
-        const mapped = motionTrack(clip, track, MOTION_KEYFRAME_TOTAL - keyframeCount)
+        const { mapped, keyframeCount: used } = motionTrack(clip, track, MOTION_KEYFRAME_TOTAL - keyframeCount)
         if (mapped.truncated) animationTruncated = true
         tracks.push(mapped)
         trackCount += 1
-        keyframeCount += mapped.keyframes.length
+        keyframeCount += used
       }
-      if (!tracks.length) continue
+      const clipMotion = collectClipMotion(
+        clip,
+        ids,
+        MOTION_TRACK_LIMIT - (trackCount + motionTrackCount),
+        MOTION_KEYFRAME_TOTAL - keyframeCount,
+      )
+      if (clipMotion.truncated) animationTruncated = true
+      const hasMotion = clipMotion.pathTrims.length > 0 || clipMotion.textAnimations.length > 0
+      if (!tracks.length && !hasMotion) continue
+      if (clips.length >= MOTION_CLIP_LIMIT) {
+        animationTruncated = true
+        break
+      }
+      motionTrackCount += clipMotion.tracksUsed
+      keyframeCount += clipMotion.keyframesUsed
+      const motionPayload = hasMotion ? {
+        ...(clipMotion.pathTrims.length ? { pathTrims: clipMotion.pathTrims } : {}),
+        ...(clipMotion.textAnimations.length ? { textAnimations: clipMotion.textAnimations } : {}),
+      } : undefined
       clips.push({
         id: clip.id, name: clip.name, pageId: clip.pageId, durationMs: clip.durationMs, delayMs: clip.delayMs, repeat: clip.repeat,
         tracks,
+        ...(motionPayload ? { motion: motionPayload } : {}),
       })
-      for (const track of tracks) css.push(cssForTrack(clip, track))
+      for (const track of tracks) {
+        const snippet = cssForTrack(clip, track, diagnostics)
+        if (snippet) css.push(snippet)
+      }
+      for (const trim of clipMotion.pathTrims) {
+        diagnostics.push({
+          clipId: clip.id,
+          nodeId: trim.nodeId,
+          kind: 'path_trim',
+          message: `Path trim motion on node "${trim.nodeId}" requires SVG stroke-dashoffset or runtime path trimming; see clip.motion.pathTrims.`,
+        })
+      }
+      for (const textAnim of clipMotion.textAnimations) {
+        diagnostics.push({
+          clipId: clip.id,
+          nodeId: textAnim.nodeId,
+          kind: 'text_animation',
+          message: `Text animation on node "${textAnim.nodeId}" requires per-unit text splitting; see clip.motion.textAnimations.`,
+        })
+      }
     }
   }
   let cssText = css.join('\n')
@@ -1192,14 +1456,16 @@ async function motionContext(facade, args, context) {
   const result = {
     format: 'futureox.figma-motion.v1', nodeId: args.nodeId, recursive: args.recursive === true,
     clips, css: cssText, prototype, truncated,
-    note: 'Authored local animation tracks, derived CSS, and authored prototype interactions. This is not Figma timeline playback, Motion (motion.dev) code generation, or a rendered animation. Easing is copied from the authored keyframe; spring easing has no CSS equivalent here.',
+    ...(diagnostics.length ? { diagnostics } : {}),
+    note: 'Authored local animation tracks, clip motion effects (pathTrims / textAnimations), derived CSS, and authored prototype interactions. Named Penner easings map to CSS cubic-bezier(...) and hold maps to steps(1, end); spring easing, pathTrims, textAnimations, and non-CSS property tracks are preserved in structured JSON with diagnostics.',
   }
   const scope = args.recursive ? ' or its readable descendants' : ''
   const noTracks = !canAnimate ? 'Animation tracks are unavailable in this session.'
     : animationIncomplete ? `No matching animation tracks were found in the inspected data for ${args.nodeId}${scope}. Results are incomplete.`
       : `No authored animation tracks reference ${args.nodeId}${scope}.`
+  const motionSuffix = motionTrackCount > 0 ? `, ${motionTrackCount} motion effect track(s)` : ''
   result.modelText = clips.length
-    ? `Motion for ${args.nodeId}: ${clips.length} clip(s), ${trackCount} track(s).${truncated ? ' Results are incomplete.' : ''}\n${result.css}`
+    ? `Motion for ${args.nodeId}: ${clips.length} clip(s), ${trackCount} track(s)${motionSuffix}.${truncated ? ' Results are incomplete.' : ''}${result.css ? `\n${result.css}` : ''}`
     : `${noTracks}${prototype ? ` ${Object.keys(prototype.interactions).length} prototype interaction owner(s) read.` : ''}`
   return done('get_motion_context', fences, result)
 }

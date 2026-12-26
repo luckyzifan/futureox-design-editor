@@ -1,5 +1,6 @@
 /** Sketch 2026.4.1 Layer > Image suite & File > Reduce File Size… */
 import type { Editor } from './engine'
+import { rebaseNodeAnimations } from './animation-rebase'
 import { cloneValue } from './draft'
 import { isEmbeddedRasterUri } from './embedded-raster'
 import { embeddedRasterUri } from './raster-assets'
@@ -9,6 +10,7 @@ import { interfacePreference } from './interface-preference'
 import { desktopBridge, type DesktopResult } from './desktop'
 import { uid, type DesignDocument, type DesignNode, type Matrix, type Paint, type Sizing, type Stroke } from './model'
 import { isEffectivelyLocked } from './layer-lock'
+import { setNodeTransformWithRepeat } from './repeat-transforms'
 import {
   dataUriByteLength,
   decodeEmbeddedRasterRgba,
@@ -39,7 +41,11 @@ export function isSketchImageCommand(command: string): command is SketchImageCom
 
 function primaryImageFillIndex(node: DesignNode | undefined): number {
   if (!node || node.kind === 'slice') return -1
-  return node.fills.findIndex(f => f.kind === 'image' && f.visible !== false && !!f.image && !f.video)
+  for (let i = node.fills.length - 1; i >= 0; i--) {
+    const f = node.fills[i]
+    if (f.kind === 'image' && f.visible !== false && !!f.image && !f.video) return i
+  }
+  return -1
 }
 
 export function primaryImageFill(node: DesignNode | undefined): Paint | undefined {
@@ -354,7 +360,7 @@ export async function trimImageTransparency(editor: Editor): Promise<TrimTranspa
       }
       layer.fills[plan.fillIndex] = nextFill
       detachOrOverrideFillStyle(draft, layer)
-      layer.transform = multiply(layer.transform, [1, 0, 0, 1, plan.rect.x, plan.rect.y])
+      setNodeTransformWithRepeat(layer, multiply(layer.transform, [1, 0, 0, 1, plan.rect.x, plan.rect.y]))
       layer.width = plan.rect.width
       layer.height = plan.rect.height
       if (layer.sizing) {
@@ -373,21 +379,16 @@ export async function trimImageTransparency(editor: Editor): Promise<TrimTranspa
         }
       }
       if ((plan.rect.x !== 0 || plan.rect.y !== 0) && layer.children.length > 0) {
+        const childShift: Matrix = [1, 0, 0, 1, -plan.rect.x, -plan.rect.y]
         for (const childId of layer.children) {
           const child = draft.nodes[childId]
           if (!child) continue
-          child.transform = [
-            child.transform[0],
-            child.transform[1],
-            child.transform[2],
-            child.transform[3],
-            child.transform[4] - plan.rect.x,
-            child.transform[5] - plan.rect.y,
-          ]
+          setNodeTransformWithRepeat(child, multiply(childShift, child.transform))
           if (child.constraints) {
             child.constraints = { ...child.constraints, referenceWidth: layer.width, referenceHeight: layer.height }
           }
         }
+        rebaseNodeAnimations(draft, layer.children, childShift)
         if (layer.guides) {
           layer.guides = layer.guides.map(guide => ({
             ...guide,
@@ -541,23 +542,50 @@ function encodeReducedImageUri(sourceUri: string, width: number, height: number,
 
 function animationRasterRefs(doc: DesignDocument): Set<string> {
   const refs = new Set<string>()
+  const scanPaints = (paints: unknown) => {
+    if (!Array.isArray(paints)) return
+    for (const paint of paints) {
+      const image = (paint as Paint | null)?.image
+      if (typeof image === 'string' && image.startsWith('fd-raster:')) refs.add(image)
+    }
+  }
+  const scanStrokes = (strokes: unknown) => {
+    if (!Array.isArray(strokes)) return
+    scanPaints(strokes.map(item => (item as { paint?: Paint } | null)?.paint))
+  }
+  const scanPoseKeyframes = (keyframes: ReadonlyArray<{ value?: unknown }> | undefined) => {
+    for (const key of keyframes ?? []) {
+      const value = key.value as { fills?: unknown; strokes?: unknown } | undefined
+      scanPaints(value?.fills)
+      scanStrokes(value?.strokes)
+    }
+  }
+  const seen = new WeakSet<object>()
+  const scanNested = (value: unknown, depth: number) => {
+    if (depth > 16 || value == null) return
+    if (typeof value === 'string') {
+      if (value.startsWith('fd-raster:')) refs.add(value)
+      return
+    }
+    if (typeof value !== 'object') return
+    if (seen.has(value)) return
+    seen.add(value)
+    if (Array.isArray(value)) {
+      for (const item of value) scanNested(item, depth + 1)
+      return
+    }
+    for (const entry of Object.values(value as Record<string, unknown>)) scanNested(entry, depth + 1)
+  }
   for (const clip of doc.animations ?? []) {
     for (const track of clip.tracks ?? []) {
-      for (const key of track.keyframes ?? []) {
-        const value = key.value as { fills?: unknown; strokes?: unknown } | undefined
-        const scan = (paints: unknown) => {
-          if (!Array.isArray(paints)) return
-          for (const paint of paints) {
-            const image = (paint as Paint | null)?.image
-            if (typeof image === 'string' && image.startsWith('fd-raster:')) refs.add(image)
-          }
-        }
-        scan(value?.fills)
-        if (Array.isArray(value?.strokes)) {
-          scan(value.strokes.map(item => (item as { paint?: Paint } | null)?.paint))
-        }
+      scanPoseKeyframes(track.keyframes)
+      scanPoseKeyframes(track.authoredKeyframes)
+      if (track.properties) {
+        for (const key of track.properties.fills ?? []) scanPaints(key.value)
+        for (const key of track.properties.strokes ?? []) scanStrokes(key.value)
       }
     }
+    if (clip.motion) scanNested(clip.motion, 0)
   }
   return refs
 }
