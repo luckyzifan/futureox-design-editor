@@ -94,7 +94,7 @@ import { affineContentRoot, affineContentRoots, MotionAffineQuietWindow, motionA
 import { tilePrepareViewport, localDisplayPrepareScope, tileLocalPrepareViewport } from './tile-prepare-viewport'
 import { compiledFilterColumnSupport, FilterTileOrder, validTileFillPriorities } from './filter-tile-order'
 import { GPU_PRIORITY_BURST, RenderWorkQueue } from './render-work-queue'
-import { analyticDisplayDamage, disjointNativeRepair, paintDamageIntersects, viewportDamage, type AnalyticBackdropRead, type PaintDamage, type PaintRect } from './paint-damage'
+import { analyticDisplayDamage, disjointNativeRepair, paintDamageIntersects, strokeDisplayDamage, tileRepairRects, viewportDamage, type NativeDisplayProof, type PaintDamage, type PaintRect } from './paint-damage'
 import { rigidSiblingRepair } from './rigid-sibling-repair'
 import { effectRepairBounds, pageHasFilteredContent, pageHasSketchBackdrop } from './canvas-effect-sampling'
 import {residentFrameSignature, sameResidentFrame} from './gpu/resident-frame'
@@ -2946,7 +2946,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
             canGuard ? request.patchBaseReceipt : undefined, bitmapRotation ? patch : undefined,
             requestAnalyticDamage ? renderOptions.view.zoom : undefined)
         }
-        const damage: PoseDamage & { analyticDisplayDamage?: { direct: PaintRect[]; reads: AnalyticBackdropRead[]; repairBlockers?: PaintRect[] } } =
+        const damage: PoseDamage & { analyticDisplayDamage?: NativeDisplayProof } =
           nativePose ? settledPoseDamage(localPose) : defer ? { full: true, bounds: null, reason: 'transient-translation' } :
             JSON.parse(await applyPatch().catch(error => {
               if (canGuard) laneState.interactionDocument = priorAuthoredDocument
@@ -2976,19 +2976,20 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
             edited[0].effects.every(effect => !effect.visible))
             canonicalOpticalDamage = true
           const offset=actualBefore&&laneState.interactionDocument&&pageTranslationCommit(actualBefore,laneState.interactionDocument,renderOptions.pageId,patch,paintDamage)
-          // Wire projection can withhold the public derivation receipt even
-          // when synchronized pixels and a native pose proof permit display
-          // reuse. An affine edit also needs both expanded stroke outlines.
-          // A deferred or unsynchronized source cannot qualify.
+          // Display reuse requires synchronized pixels and the native pose proof.
+          // An affine edit also needs both expanded stroke outlines.
           const synchronizedPixels=!wasDeferred&&!!actualBefore&&actualBefore===priorAuthoredDocument
           const nativeDamage = damage.analyticDisplayDamage
           if (canonicalOpticalDamage && requestAnalyticDamage && synchronizedPixels &&
               Array.isArray(nativeDamage?.direct) && Array.isArray(nativeDamage.reads)) {
             paintDamage.nativeDisplay = analyticDisplayDamage(nativeDamage.direct, nativeDamage.reads, renderOptions.view)
             const scoped = paintDamage.nativeDisplay
-            canonicalTileRepair = import.meta.env.VITE_DESIGN_CANONICAL_TILE_SCISSOR !== '0' && scoped &&
-              disjointNativeRepair(scoped, nativeDamage.repairBlockers)
-              ? { before:priorPixelOwner, after:kernel.contentIdentity, pageId:renderOptions.pageId, node:edited[0]!.id, damage:scoped } : undefined
+            canonicalTileRepair = undefined
+            if (import.meta.env.VITE_DESIGN_CANONICAL_TILE_SCISSOR !== '0' && scoped && disjointNativeRepair(scoped, nativeDamage.repairBlockers)) {
+              const damage = coldStartProgramsEnabled() ? strokeDisplayDamage(scoped, nativeDamage.strokeParts) : scoped
+              paintDamage.nativeDisplay = damage
+              canonicalTileRepair = { before:priorPixelOwner, after:kernel.contentIdentity, pageId:renderOptions.pageId, node:edited[0]!.id, damage }
+            }
             if (damage.translationOnly && import.meta.env.VITE_DESIGN_CANONICAL_TILE_HISTORY !== '0' && canonicalTileRepair &&
                 actualBefore && tileOwner?.documentId === actualBefore.id &&
                 Number.isSafeInteger(tileOwner.sessionEpoch) && gpu?.driver.restoreExactRasterOwner) {
@@ -3644,9 +3645,10 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 const crop = { x: tile.x + Math.floor(renderOptions.view.x), y: tile.y + Math.floor(renderOptions.view.y), width: tile.width, height: tile.height }
                 const origin = { x: crop.x, y: crop.y }
                 const repairCamera = { ...tileOptions.view, x: tileOptions.view.x - crop.x, y: tileOptions.view.y - crop.y }
-                const repairRegion = viewportDamage({ full: false, rects: repairPlan.damage.rects }, repairCamera, crop.width, crop.height)
+                const rects = tileRepairRects(repairPlan.damage,repairCamera,crop.width,crop.height)
+                const repairRegion = viewportDamage({ full:false,rects },repairCamera,crop.width,crop.height)
                 if (!repairRegion) continue
-                const repairParts = repairPlan.damage.rects.flatMap(rect => {
+                const repairParts = rects.flatMap(rect => {
                   const part = viewportDamage({ full: false, rects: [rect] }, repairCamera, crop.width, crop.height)
                   return part ? [part] : []
                 })
@@ -3911,9 +3913,9 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 pendingRepair.damage.zoom === tileOptions.view.zoom && pendingRepair.damage.x === tileOptions.view.x &&
                 pendingRepair.damage.y === tileOptions.view.y ? pendingRepair : undefined
               const repairCamera = {...tileOptions.view,x:tileOptions.view.x-crop.x,y:tileOptions.view.y-crop.y}
-              const repairRegion = repairPlan && viewportDamage({full:false,rects:repairPlan.damage.rects},repairCamera,crop.width,crop.height)
-              const repairParts = repairRegion && repairPlan &&
-                copyParts(repairPlan.damage.rects,repairCamera,crop.width,crop.height)
+              const rects = repairPlan && tileRepairRects(repairPlan.damage,repairCamera,crop.width,crop.height)
+              const repairRegion = rects && viewportDamage({full:false,rects},repairCamera,crop.width,crop.height)
+              const repairParts = repairRegion && rects && copyParts(rects,repairCamera,crop.width,crop.height)
               const repairDemand = repairRegion && {...repairRegion,x:repairRegion.x+crop.x,y:repairRegion.y+crop.y}
               const beginRepair = () => {
                 if (!repairRegion || !repairParts?.length || !repairPlan || gpu?.driver !== repairDriver) return
@@ -3948,10 +3950,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 }
                 return compileTile(tile)
               }
-              // Speculation for one order position into the first free slot.
-              // Every input is decode-independent, so the flag-gated early call
-              // can run before the previous packet is decoded. Filter-column
-              // reordering mutates order indices from the decoded scene, so
+              // Filter-column reordering depends on the decoded scene, so
               // early and two-ahead calls are skipped when it is allowed.
               const speculate = (position: number) => {
                 const index = order.indexAt(position)
@@ -3968,10 +3967,11 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                     import.meta.env.VITE_DESIGN_CANONICAL_TILE_COMPILE_AHEAD !== '0') {
                   const x = target.x+Math.floor(renderOptions.view.x), y = target.y+Math.floor(renderOptions.view.y)
                   const camera = {x:renderOptions.view.x-x,y:renderOptions.view.y-y,zoom:target.zoom}
-                  const part = viewportDamage({full:false,rects:repairPlan.damage.rects},camera,target.width,target.height)
+                  const rects = tileRepairRects(repairPlan.damage,camera,target.width,target.height)
+                  const part = viewportDamage({full:false,rects},camera,target.width,target.height)
                   if (!part) return
                   const demand = guardedPixelWindow({...part,x:part.x+x,y:part.y+y})
-                  const parts = compileParts(copyParts(repairPlan.damage.rects,camera,target.width,target.height),{x,y})
+                  const parts = compileParts(copyParts(rects,camera,target.width,target.height),{x,y})
                   work = () => compileTile(target,demand,parts).catch(error => {
                     if (!String(error).includes('CANONICAL_TILE_DEMAND_UNAVAILABLE') &&
                         !isDisplayBudgetError(error) && !isCompilerSpatialBudget(error) && !isSamplingFieldBudget(error) &&
