@@ -1,5 +1,5 @@
 import { expect, test, vi } from 'vitest'
-import { blank, node, effect } from '../model'
+import { blank, node, effect, stroke } from '../model'
 import { PageTranslation, isolatedOpaqueBoard } from './page-translation'
 import type { InteractionProps } from './interaction-layers'
 import { compositeDrawPlan } from './gpu/composite-draw-plan'
@@ -794,4 +794,30 @@ test('updateHandoffPose keeps clipped board blit and overlay tracking imperative
   movement.acceptPresentedInput(movement.presentedInput.sequence, performance.now(), true, [7])
   expect(feedback).toHaveBeenCalledOnce()
   expect(feedback.mock.calls[0][0]).toMatchObject({ offset: { x: 58, y: 6 }, document: doc, epoch: 1 })
+})
+
+test('an opaque page crop cannot represent rounded, spatial or individual-stroke boards', () => {
+  const doc = blank()
+  const layer = node('frame', 0, 0, 40, 20)
+  layer.clip = true
+  layer.blend = 'normal'
+  layer.fills[0].color = '#112233'
+  doc.pages[0].children = [layer.id]
+  doc.nodes[layer.id] = layer
+  const proof = () => isolatedOpaqueBoard(doc, doc.pages[0].children, layer.id)
+  expect(proof()).toBeDefined()
+  layer.cornerRadius = 4
+  expect(proof()).toBeUndefined()
+  layer.cornerRadius = 0
+  layer.smoothing = .25
+  expect(proof()).toBeUndefined()
+  layer.smoothing = 0
+  layer.spatial = { preserve3d: true }
+  expect(proof()).toBeUndefined()
+  delete layer.spatial
+  layer.strokes = [{ ...stroke('#000000', 0), sideWeights: [0, 4, 0, 0] }]
+  expect(proof()).toBeUndefined()
+  delete layer.strokes[0].sideWeights
+  layer.strokeWeights = [2, 0, 0, 0]
+  expect(proof()).toBeUndefined()
 })

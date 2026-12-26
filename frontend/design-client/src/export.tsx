@@ -2,7 +2,7 @@ import { isSketchHotspot } from './sketch-hotspot'
 import { pruneAnimations } from './animation'
 import { resourceLimits } from './resource-budget'
 import { cloneValue } from './draft'
-import { immutableDocument } from './immutable-document'
+import { immutableDocument, projectedIds, projectedNode } from './immutable-document'
 import { svgEmbeddedFonts } from './svg-font-embedding'
 import { applySvgLayerIds } from './svg-layer-ids'
 import { bytesToDataUrl, readBlobBytes } from './shared/encoding'
@@ -84,8 +84,10 @@ export function visualExportDocument(doc: DesignDocument): DesignDocument {
   const cached = immutable ? visualExports.get(doc) : undefined
   if (cached) return cached
   let nodes: DesignDocument['nodes'] | undefined
-  for (const id of Object.keys(doc.nodes)) {
-    const node = doc.nodes[id]
+  // The normal case has no hotspots. Do not materialize a paged snapshot's
+  // entire plain object table just to discover that fact.
+  for (const id of projectedIds(doc)) {
+    const node = projectedNode(doc, id)
     if (!node.visible || node.kind !== 'rectangle' || !isSketchHotspot(doc, node)) continue
     nodes ??= { ...doc.nodes }
     nodes[id] = { ...node, visible: false }
@@ -972,10 +974,10 @@ export function rasterExportBounds(doc: DesignDocument, pageId: string, target: 
   const bounds = targetBoundsWithCache(doc, pageId, target, sessionScenes)
   if (target.kind === 'selection' && target.bounds) return bounds
   if (format === 'svg' || format === 'eps' || format === 'pdf-vector') {
-    const { bounds: clipped, clipped: hasClip } = sketchClippedSelectionBounds(doc, pageId, target, bounds)
+    const { bounds: clipped, clipped: hasClip } = sketchClippedSelectionBounds(doc, pageId, target, bounds, undefined, entryStrokeExpandedBounds)
     return format === 'svg' ? sketchSvgSelectionBounds(doc, target, clipped, hasClip) : clipped
   }
-  return sketchScaledRasterBounds(doc, pageId, target, bounds, scale)
+  return sketchScaledRasterBounds(doc, pageId, target, bounds, scale, undefined, entryStrokeExpandedBounds)
 }
 
 /** Keep the selection isolated unless the layer preset opts into a page crop. */
@@ -1285,7 +1287,7 @@ function svgSourceFromAuthored(
     let hasClipAncestors = false
     let rootIds: string[]
     if (clipAncestors) {
-      const clipped = sketchClippedSelectionBounds(doc, pageId, target, b)
+      const clipped = sketchClippedSelectionBounds(doc, pageId, target, b, undefined, entryStrokeExpandedBounds)
       if (clipped.clipped) {
         b = clipped.bounds
         hasClipAncestors = true
@@ -1801,7 +1803,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
         throw new Error('导出倍率必须在 0.001–128 之间')
       const scaleBox = pageRegion || explicitSelectionBounds
         ? rawBounds
-        : sketchScaledRasterBounds(exportDoc, pageId, resolvedTarget, rawBounds, scale)
+        : sketchScaledRasterBounds(exportDoc, pageId, resolvedTarget, rawBounds, scale, undefined, entryStrokeExpandedBounds)
       return { box: scaleBox, plan: kernelExportPlan(scaleBox, scale) }
     })
     if (scaleBoxes.reduce((pixels, entry) => pixels + entry.plan.width * entry.plan.height, 0) > MAX_RASTER_BATCH_PIXELS)

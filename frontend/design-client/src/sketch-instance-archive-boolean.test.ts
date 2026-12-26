@@ -2,7 +2,7 @@ import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { expect, test } from 'vitest'
 import { blank, node, paint, type DesignDocument } from './model'
 import { parseDocumentJson, serializeDocumentJson } from './document-compact-json'
-import { export_sketch_json, import_sketch_json } from './generated/design-kernel/design_kernel'
+import { export_sketch_json, import_sketch_json, import_sketch_document } from './generated/design-kernel/design_kernel'
 import { prepareDocumentForEditing } from './kernel/picking'
 import { encodeDocumentBinary, decodeDocumentBinary } from './kernel/binfmt'
 
@@ -56,4 +56,15 @@ test('Sketch numeric flags in a typed instance override survive two archives and
 test('out-of-domain override flags remain invalid', () => {
   const invalid = resave(archive(), 2)
   expect(() => prepareDocumentForEditing(parseDocumentJson(import_sketch_json(invalid)).document)).toThrow()
+})
+
+test('the baked-copy preflight rejects invalid bytes and never includes archive contents in a notice', async () => {
+  const { verifyBakedSketch } = await import('./sketch-bake-readback')
+  const { sketchCompatibilityFailure } = await import('./sketch-export-failure-text')
+  const malformed = new TextEncoder().encode('private-example-payload')
+  expect(() => verifyBakedSketch(malformed, import_sketch_document)).toThrow('Sketch baked copy failed readback validation')
+  expect(() => verifyBakedSketch(archive(), import_sketch_document)).not.toThrow()
+  const msg = new Error('Sketch baked copy has conflicting vector representations')
+  expect(sketchCompatibilityFailure(msg, 'zh-CN', blank())).toContain('矢量数据存在冲突')
+  expect(sketchCompatibilityFailure(msg, 'en', blank())).toContain('No file was written')
 })

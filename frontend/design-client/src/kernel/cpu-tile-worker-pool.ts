@@ -85,6 +85,7 @@ export function assembleCpuTilePixels(
   originY = 0,
 ): Uint8Array {
   if (
+    !Number.isSafeInteger(originX) || !Number.isSafeInteger(originY) ||
     !Number.isSafeInteger(viewportWidth) ||
     !Number.isSafeInteger(viewportHeight) ||
     viewportWidth < 0 ||
@@ -94,6 +95,9 @@ export function assembleCpuTilePixels(
   }
   const output = new Uint8Array(viewportWidth * viewportHeight * 4)
   for (const tile of tiles) {
+    if (!Number.isSafeInteger(tile.x) || !Number.isSafeInteger(tile.y) ||
+        !Number.isSafeInteger(tile.width) || !Number.isSafeInteger(tile.height) ||
+        tile.width <= 0 || tile.height <= 0) throw new Error('Invalid CPU tile dimensions')
     if (tile.bytes.byteLength !== tile.width * tile.height * 4) {
       throw new Error('CPU tile byte length mismatch during assembly')
     }
@@ -209,7 +213,8 @@ export class CpuTileWorkerPool {
     createWorker,
     timeoutMs = DEFAULT_TILE_TIMEOUT_MS,
   }: CpuTilePoolOptions) {
-    this.maxWorkers = Math.max(1, Math.min(HARD_MAX_CPU_TILE_WORKERS, Math.floor(maxWorkers)))
+    if (!Number.isSafeInteger(maxWorkers) || maxWorkers < 1) throw new RangeError('Invalid CPU tile worker count')
+    this.maxWorkers = Math.min(HARD_MAX_CPU_TILE_WORKERS, maxWorkers)
     // Pin every pool worker strictly to CPU-only so it never acquires a GPU device.
     this.policy = createRenderPolicy(
       true,

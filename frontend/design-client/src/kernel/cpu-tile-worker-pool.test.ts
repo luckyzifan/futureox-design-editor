@@ -721,3 +721,15 @@ test('KernelClient opts into the bounded CPU pool, keeps GPU/single-tile/PNG pat
   warmClient.dispose()
   expect(fakeWorkers.slice(primaryWarmStart).every(w => w.terminated)).toBe(true)
 })
+
+test('invalid tile dimensions, origins and pool counts do not produce empty success', () => {
+  const tile = { x: 0, y: 0, width: 1, height: 1, bytes: new Uint8Array(4) }
+  expect(() => assembleCpuTilePixels([{ ...tile, width: -1, height: -1 }], 1, 1)).toThrow()
+  expect(() => assembleCpuTilePixels([tile], 1, 1, NaN, 0)).toThrow()
+  for (const maxWorkers of [0, NaN, 2.5, Infinity]) {
+    expect(() => new CpuTileWorkerPool({
+      maxWorkers, executionPolicy: createRenderPolicy(true), documentMemoryBytes: 1024,
+      createWorker: () => new SyntheticTileWorker(0),
+    })).toThrow(RangeError)
+  }
+})

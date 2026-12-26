@@ -1847,7 +1847,92 @@ pub(super) fn export_sketch_node_userinfo_fields(
     }
 }
 
-pub(super) fn restore_sketch_node_userinfo_fields(node: &mut Node, user_ns: &Value) {
+// Sketch's native angular gradient stores two points, not a full UV basis.
+// A proof is restricted to the exact slot, frame size and gradient exported.
+// Preserve external edits by ignoring stale (or malformed) receipts.
+fn native_angular(layer: &Value, index: usize) -> Option<Value> {
+    let border = layer.get("style")?.get("borders")?.get(index)?;
+    let gradient = border.get("gradient")?;
+    if gradient.get("gradientType")?.as_u64()? != 2 {
+        return None;
+    }
+    let from = gradient.get("from")?.as_str()?;
+    let to = gradient.get("to")?.as_str()?;
+    // Stops remain entirely native. Do not copy a potentially large ramp.
+    (from.len() <= 160 && to.len() <= 160).then(|| json!([from, to, gradient.get("elipseLength")]))
+}
+
+fn normal_carrier(layer: &Value, node: &Node) -> bool {
+    matches!(node.kind.as_str(), "frame" | "group" | "section")
+        && layer
+            .pointer("/style/contextSettings/blendMode")
+            .and_then(Value::as_u64)
+            == Some(0)
+}
+
+pub(super) fn save_appearance_receipts(node: &Node, layer: &Value, info: &mut Map<String, Value>) {
+    if node.blend == "pass-through" && normal_carrier(layer, node) {
+        info.insert("passThrough".into(), Value::Bool(true));
+    }
+    let mut angular = Map::new();
+    for (i, stroke) in node.strokes.iter().enumerate() {
+        if stroke.paint.kind == "angular"
+            && let Some(matrix) = stroke.paint.transform
+            && let Some(native) = native_angular(layer, i)
+        {
+            angular.insert(
+                i.to_string(),
+                json!({
+                    "native": native, "size": [node.width, node.height],
+                    "matrix": matrix, "angle": stroke.paint.angle
+                }),
+            );
+        }
+    }
+    if !angular.is_empty() {
+        info.insert("angularBorders".into(), Value::Object(angular));
+    }
+}
+
+fn restore_appearance_receipts(node: &mut Node, layer: &Value, info: &Value) {
+    if node.blend == "normal"
+        && normal_carrier(layer, node)
+        && sketch_bool(info.get("passThrough")) == Some(true)
+    {
+        node.blend = "pass-through".into();
+    }
+    let Some(saved) = info.get("angularBorders").and_then(Value::as_object) else {
+        return;
+    };
+    for (i, stroke) in node.strokes.iter_mut().enumerate() {
+        if stroke.paint.kind != "angular" {
+            continue;
+        }
+        let Some(entry) = saved.get(&i.to_string()) else {
+            continue;
+        };
+        if let Some(native) = native_angular(layer, i)
+            && entry.get("native") == Some(&native)
+            && entry.pointer("/size/0").and_then(Value::as_f64) == Some(node.width)
+            && entry.pointer("/size/1").and_then(Value::as_f64) == Some(node.height)
+            && let Some(matrix) = entry
+                .get("matrix")
+                .and_then(|m| <crate::math::Transform as serde::Deserialize>::deserialize(m).ok())
+            && matrix.0.iter().all(|v| v.is_finite() && v.abs() <= 1e7)
+            && matrix.inverse().is_ok()
+            && let Some(angle) = entry
+                .get("angle")
+                .and_then(Value::as_f64)
+                .filter(|a| a.is_finite())
+        {
+            stroke.paint.transform = Some(matrix);
+            stroke.paint.angle = angle;
+        }
+    }
+}
+
+pub(super) fn restore_sketch_node_userinfo_fields(node: &mut Node, user_ns: &Value, layer: &Value) {
+    restore_appearance_receipts(node, layer, user_ns);
     if let Some(offset) = user_ns
         .get("pathOffset")
         .and_then(Value::as_f64)
@@ -1860,7 +1945,7 @@ pub(super) fn restore_sketch_node_userinfo_fields(node: &mut Node, user_ns: &Val
     {
         node.path_offset = offset;
     }
-    if let Some(sticky_scroll) = user_ns.get("stickyScroll").and_then(Value::as_bool)
+    if let Some(sticky_scroll) = sketch_bool(user_ns.get("stickyScroll"))
         && node.fixed_to_viewport != Some(true)
     {
         node.sticky_scroll = Some(sticky_scroll);
@@ -2324,8 +2409,7 @@ pub(super) fn export_sketch_shared_text_style(
             && !images
                 .font_weight_axes
                 .get(&s.font_id)
-                .copied()
-                .unwrap_or(false);
+                .is_some_and(|axis| axis.variable);
         if !embedded_static && s.weight != 400. {
             descriptor["attributes"]["variation"]["2003265652"] =
                 json!(s.weight.to_string().parse::<f64>().unwrap_or(f64::from(s.weight)));
