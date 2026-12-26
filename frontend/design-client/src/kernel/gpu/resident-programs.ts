@@ -60,7 +60,8 @@ export class ResidentPrograms {
    * Always recheck both the complete layout and every referenced IEEE word.
    * Returned maps are independent so a consumer cannot corrupt a later hit. */
   private replay(values: Float32Array, paths: Program[], limit: number): ProgramPlan | undefined {
-    if (!this.scenes.length || this.words.length > limit) return
+    if (!this.scenes.length || this.words.length > limit ||
+        values.length > 0xffff_ffff || this.length > 0xffff_ffff) return
     const source = new Uint32Array(values.buffer, values.byteOffset, values.length)
     scene: for (let j = this.scenes.length - 1; j >= 0; j--) {
       const saved = this.scenes[j], layout = saved.paths
@@ -75,9 +76,13 @@ export class ResidentPrograms {
       for (let at = 0; at < layout.length; at += STRIDE) {
         const first = layout[at], count = layout[at + 1], offset = layout[at + 4]
         if (offsets.has(first)) continue
-        const start = first * 4, base = offset * 4
-        for (let i = 0; i < count * 4; i++) {
-          if (this.words[base + i] !== source[start + i]) continue scene
+        // Each curve consists of four u32 words. The source bounds above and
+        // the admitted arena spans keep these integer indices lossless.
+        const start = (first * 4) >>> 0, base = (offset * 4) >>> 0, length = (count * 4) >>> 0
+        const words = this.words
+        for (let i = 0; i < length; i += 4) {
+          if (words[base + i] !== source[start + i] || words[base + i + 1] !== source[start + i + 1] ||
+              words[base + i + 2] !== source[start + i + 2] || words[base + i + 3] !== source[start + i + 3]) continue scene
         }
         offsets.set(first, offset)
       }

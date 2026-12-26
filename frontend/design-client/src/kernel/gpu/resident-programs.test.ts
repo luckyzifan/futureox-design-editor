@@ -69,7 +69,23 @@ test('resident scene replays revalidate words, own their offsets and discard rec
   expect(arena.exactPlan(mixed, paths)).toBeUndefined()
 })
 
-test('exact hit inspection is read-only and preserves word-exact packed offsets',()=>{
+test('replays check all four words of the last curve, including subarray boundaries', () => {
+  const arena = new ResidentPrograms(16, 4)
+  const words = new Uint32Array(14)
+  const view = new Float32Array(words.buffer, 4, 12)
+  const paths = [area(0, 1, 7), area(1, 2, 8)]
+  arena.plan(view, paths)
+  words[0] = words[13] = 0x7fc00001
+  for (let i = 9; i <= 12; i++) {
+    expect(arena.exactPlan(view, paths)?.hits).toBe(2)
+    words[i] = i & 1 ? 0x80000000 : 0x7fc00002
+    expect(arena.exactPlan(view, paths)).toBeUndefined()
+    words[i] = 0
+  }
+  expect(arena.exactPlan(view.subarray(0, 11), paths)).toBeUndefined()
+})
+
+test('exact hit inspection is read-only and preserves word-exact packed offsets',()=>
   const arena=new ResidentPrograms(16,3), a=[0x80000000,0x7fc00001,3,4], b=[5,6,7,8]
   const source=new Uint32Array([...a,...b]), initial=arena.plan(new Float32Array(source.buffer),[area(0,1,7),area(1,1,7)])!
   const words=initial.words.slice(), buffer=initial.words.buffer, bytes=arena.bytes
