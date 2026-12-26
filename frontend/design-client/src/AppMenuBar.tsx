@@ -4,6 +4,7 @@ import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, typ
 import { appMenuLabel, buildAppMenuBarModel, type AppMenu, type AppMenuLocale } from './app-menu-bar'
 import type { DesktopBridge, DesktopCommand } from './desktop'
 import type { UiMode } from './interface-preference'
+import { formatShortcutCombo, shortcutBindings, type ShortcutContext } from './shortcut-profiles'
 import { wholeRowsHeight } from './menu-rows'
 
 /** Keep an open dropdown this far inside the viewport's right edge. */
@@ -12,13 +13,14 @@ const MENU_VIEWPORT_MARGIN = 8
 /** App-owned top menu bar for the Linux desktop shell (#3399).
  * The native Electron/GTK menu bar stays hidden and Alt no longer reveals it;
  * this menu dispatches the same renderer commands as the native menu. */
-export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, onCommand, disabled = false, compact = false }: {
+export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, onCommand, shortcutContext, disabled = false, compact = false }: {
   uiMode: UiMode
   locale: AppMenuLocale
   desktop?: DesktopBridge | null
   onCommand: (command: DesktopCommand) => void
   disabled?: boolean
   compact?: boolean
+  shortcutContext?: ShortcutContext
 }) {
   const launcher = useRef<HTMLButtonElement>(null)
   const [expanded, setExpanded] = useState(false)
@@ -217,6 +219,15 @@ export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, on
   }
 
   const label = locale === 'en' ? 'Application menu' : '应用菜单'
+  // The compact menu also contains renderer-only commands with no native
+  // accelerator. Use the active layout and overrides when opening a group.
+  const labels = new Map<string, string>()
+  if (openId && uiMode === 'figma' && shortcutContext?.platform === 'windows' && shortcutContext.profile === 'figma-like') {
+    for (const binding of shortcutBindings(shortcutContext)) {
+      const command = binding.command === 'tidy-selection' ? 'tidy-up' : binding.command
+      if (!labels.has(command)) labels.set(command, formatShortcutCombo(binding.combo, 'windows'))
+    }
+  }
   const groups = menus.map(menu => {
       const open = openId === menu.id
       const label = appMenuLabel(menu.label, locale)
@@ -272,7 +283,7 @@ export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, on
                 onCommand(item.command as DesktopCommand)
               }}>
               <span>{item.checked && '✓ '}{item.group && <small>{appMenuLabel(item.group, locale)} › </small>}{appMenuLabel(item.label, locale)}</span>
-              {item.shortcut && <kbd>{item.shortcut}</kbd>}
+              {(labels.has(item.command) || item.shortcut) && <kbd>{labels.get(item.command) ?? item.shortcut}</kbd>}
             </button>)}
         </div>}
       </div>

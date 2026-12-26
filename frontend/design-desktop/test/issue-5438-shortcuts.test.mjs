@@ -94,7 +94,17 @@ test('#5438 Win/Linux Ctrl+P belongs to Print / Preview Prototype, not pixel pre
     const figma = build(platform, 'figma')
     assert.equal(itemAt(figma.template, 'File > Print…').accelerator, 'CmdOrCtrl+P')
     const figmaPixels = itemAt(figma.template, 'View > Show Pixels on Zoom')
-    assert.equal(figmaPixels.accelerator, 'Alt+Shift+P')
+    assert.equal(figmaPixels.accelerator, platform === 'win32' ? 'CmdOrCtrl+Shift+P' : 'Alt+Shift+P')
+    if (platform === 'win32') {
+      for (const [path, combo] of [
+        ['View > Outlines > Show Outlines', 'CmdOrCtrl+Shift+O'], ['Object > Outline Stroke', 'CmdOrCtrl+Alt+O'],
+        ['Object > Flatten', 'Alt+Shift+F'], ['Object > Remove Fill', 'Alt+/'],
+      ]) {
+        const row = itemAt(figma.template, path)
+        assert.equal(row.accelerator, combo, path)
+        assert.equal(row.registerAccelerator, false, path)
+      }
+    }
     assert.equal(figmaPixels.registerAccelerator, false)
   }
   const { template: mac } = build('darwin', 'sketch')

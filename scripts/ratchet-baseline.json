@@ -37,7 +37,7 @@
     "client-non-null-assertion": 1986,
     "client-empty-catch": 246,
     "client-quoted-kernel-error-code": 0,
-    "test-vi-stub-global": 2047,
+    "test-vi-stub-global": 2045,
     "test-jsdom-construction": 262,
     "test-jsdom-type-suppression": 343,
     "kernel-use-super-glob": 27,

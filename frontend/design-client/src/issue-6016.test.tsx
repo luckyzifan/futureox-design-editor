@@ -37,7 +37,23 @@ afterEach(async () => {
 const keydown = (init: KeyboardEventInit) => window.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }))
 
 describe('#6016 RenderProfilePanel', () => {
-  test('Windows/Linux Sketch uses a non-conflicting shortcut and keeps the Figma chord', async () => {
+  test('Windows Design leaves pixel preview to the canvas and keeps profiling explicitly opt-in', async () => {
+    Object.defineProperty(window.navigator, 'platform', { configurable: true, value: 'Win32' })
+    interfacePreference.set({ uiMode: 'figma', locale: 'en' })
+    await act(async () => root.render(<RenderProfilePanel />))
+    const pixel = { key: 'P', code: 'KeyP', ctrlKey: true, shiftKey: true }
+    const profile = { ...pixel, key: 'B', code: 'KeyB', altKey: true }
+    await act(async () => {
+      expect(keydown(pixel)).toBe(true)
+      expect(keydown({ ...profile, isComposing: true })).toBe(true)
+      expect(keydown({ ...profile, repeat: true })).toBe(true)
+    })
+    expect(mount.querySelector('.render-profile-panel')).toBeNull()
+    await act(async () => { expect(keydown(profile)).toBe(false) })
+    expect(mount.querySelector('.render-profile-panel')?.textContent).toContain('Ctrl+Alt+Shift+B')
+  })
+
+  test('Linux Sketch uses a non-conflicting shortcut and keeps the Figma chord', async () => {
     interfacePreference.set({ uiMode: 'sketch', locale: 'en' })
     expect(renderProfileShortcut()).toEqual({ code: 'KeyB', key: 'b', alt: true, display: 'Ctrl+Alt+Shift+B' })
     await act(async () => root.render(<RenderProfilePanel />))

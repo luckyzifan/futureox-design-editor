@@ -50,7 +50,9 @@ it('copy-as-svg writes actual selected SVG to native svg/text without editing so
     await dispatchEditorCommand(editor, 'copy-as-svg')
     expect(write).toHaveBeenCalledTimes(1)
     const payload = write.mock.calls[0][0]
-    expect(payload.svg).toBe(svgSource(before, editor.state.page, { kind: 'selection', nodeIds: [selected.id] }).source)
+    // Copy as SVG includes the selected layer's sanitized root id.
+    const expected = svgSource(before, editor.state.page, { kind: 'selection', nodeIds: [selected.id] }).source
+    expect(payload.svg).toBe(expected.replace('<svg ', '<svg id="Authored_red" '))
     expect(payload.text).toBe(payload.svg); expect(payload.svg).toContain('<svg')
     expect(payload.svg).not.toContain(unrelated.id); expect(payload.svg).not.toContain('Private blue')
     expect(payload.image).toBeUndefined(); expect(transport.requests).toHaveLength(0)

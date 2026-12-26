@@ -3,12 +3,13 @@
 // row cut in half and its last row under the floating toolbar. The list is one
 // scroll container for every tab, so a tab opened after scrolling another tab
 // starts half a row down; and the panel sat only 8px above a tall toolbar.
-import { afterEach, beforeEach, expect, test } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { URL as FileURL } from 'node:url'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import postcss from 'postcss'
+import { installTestGlobals } from './test-dom'
 import { ShortcutReference } from './ShortcutReference'
 import { closeShortcutReference, requestShortcutReference } from './shortcut-reference-session'
 import { interfacePreference } from './interface-preference'
@@ -26,6 +27,8 @@ afterEach(() => {
   host?.remove()
   host = undefined
   interfacePreference.reset()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 async function open() {
@@ -42,6 +45,31 @@ async function open() {
 
 const content = () => document.querySelector<HTMLElement>('.shortcut-reference-content')!
 const tab = (title: string) => [...document.querySelectorAll<HTMLButtonElement>('.shortcut-reference [role="tab"]')].find(button => button.textContent === title)!
+
+test('Windows Design groups commands, supports keyboard navigation and keeps search across categories', async () => {
+  vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Win32')
+  installTestGlobals({ coreDesktop: { version: 1, platform: 'win32' } })
+  interfacePreference.set({ locale: 'en' })
+  const panel = await open()
+  expect(panel.querySelectorAll('[role="tab"]')).toHaveLength(14)
+  expect(tab('Essential').getAttribute('aria-selected')).toBe('true')
+  expect(content().querySelector('[data-shortcut-command="open-command-search"]')).toBeTruthy()
+  for (const name of ['Tools', 'View', 'Zoom', 'Text', 'Shape', 'Selection', 'Cursor', 'Edit', 'Transform', 'Arrange', 'Components', 'File']) {
+    await act(async () => tab(name).click())
+    expect(content().querySelectorAll('[data-shortcut-command]').length, name).toBeGreaterThan(0)
+  }
+  await act(async () => { tab('File').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })) })
+  expect(document.activeElement).toBe(tab('Layout'))
+  await act(async () => tab('Text').click())
+  const center = content().querySelector('[data-shortcut-command="text-align-center"] kbd')
+  expect(center?.textContent).toBe('Ctrl+Alt+T')
+  const input = panel.querySelector<HTMLInputElement>('input[type="search"]')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Ctrl+Shift+O')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(content().querySelector('[data-shortcut-command="toggle-outlines"]')).toBeTruthy()
+})
 
 test('#2910 the panel opens with its first row at the top of the list', async () => {
   await open()
