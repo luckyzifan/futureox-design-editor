@@ -5,7 +5,9 @@ import { emptySystem } from './design-system'
 import { interfacePreference } from './interface-preference'
 import { SKETCH_DATA_CATALOG_BYTES } from './sketch-data-contract'
 import { cloneValue } from './draft'
-import { node, paint, uid, type DesignDocument, type DesignNode, type Paint, type Point } from './model'
+import { node, paint, uid, type ComponentInstance, type DesignDocument, type DesignNode, type Paint, type Point } from './model'
+import { effectiveComponentProperties } from './components'
+import { componentPropertyBindingPath } from './component-property-variables'
 import { graphemeBoundarySnapDown } from './intl-text'
 import { bytesToBase64, utf8ByteLength } from './shared/encoding'
 import { adler32, crc32 } from './shared/checksums'
@@ -992,9 +994,41 @@ function applyTextDataToNode(node: DesignNode, value: string) {
   clampTextRuns(node)
 }
 
+function findTopmostImageFillIndex(fills: readonly Paint[]): number {
+  for (let i = fills.length - 1; i >= 0; i--) {
+    if (fills[i].kind === 'image' && fills[i].visible !== false) return i
+  }
+  for (let i = fills.length - 1; i >= 0; i--) {
+    if (fills[i].kind === 'image') return i
+  }
+  return -1
+}
+
+function nextSequentialCursor(startCursor: number, count: number, poolSize: number): number {
+  if (poolSize <= 1) return 0
+  const step = count % poolSize || 1
+  return (startCursor + step) % poolSize
+}
+
+function asPlainRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined
+}
+
+function removeOverrideBinding(fields: Record<string, unknown> | undefined, bindingPath: string): void {
+  const raw = fields?.bindings
+  if (!fields || !raw || typeof raw !== 'object' || Array.isArray(raw)) return
+  const existing = raw as Record<string, string>
+  if (!Object.hasOwn(existing, bindingPath)) return
+  const next = { ...existing }
+  delete next[bindingPath]
+  if (Object.keys(next).length) fields.bindings = next
+  else delete fields.bindings
+}
+
 function applyImageFillToNode(doc: DesignDocument, node: DesignNode, dataUrl: string) {
-  const visibleIdx = node.fills.findIndex(f => f.kind === 'image' && f.visible !== false)
-  const existingIdx = visibleIdx >= 0 ? visibleIdx : node.fills.findIndex(f => f.kind === 'image')
+  const existingIdx = findTopmostImageFillIndex(node.fills)
   if (existingIdx >= 0) {
     // A dataset image must not keep a previous video fill or the old image
     // crop matrix; both make the kernel reject the paint.
@@ -1016,6 +1050,7 @@ type TemplateTextTarget = {
   key: string
   name: string
   propId?: string
+  propOwnerKey?: string
   sourceRoots: DesignNode[]
   sourceNode: DesignNode
 }
@@ -1052,7 +1087,11 @@ function fieldExcludedBy(field: string, excludeField?: string): boolean {
   return fieldNameCandidates(field).includes(excluded)
 }
 
-function collectTemplateTargets(doc: DesignDocument, componentId: string): {
+function collectTemplateTargets(
+  doc: DesignDocument,
+  componentId: string,
+  instance?: ComponentInstance,
+): {
   textLayers: TemplateTextTarget[]
   imageLayers: TemplateImageTarget[]
 } {
@@ -1061,17 +1100,32 @@ function collectTemplateTargets(doc: DesignDocument, componentId: string): {
   const imageLayers: TemplateImageTarget[] = []
   if (!root?.component) return { textLayers, imageLayers }
   const propertiesFor = (componentRoot: DesignNode) => {
-    const propsByTarget = new Map<string, string>()
-    for (const [propId, prop] of Object.entries(componentRoot.component?.properties ?? {})) {
-      if (prop.kind !== 'text' || prop.unbound) continue
-      for (const key of [prop.targetKey, ...(prop.alsoTargets ?? [])]) {
-        if (key) propsByTarget.set(key, propId)
+    const textPropsByTarget = new Map<string, string>()
+    const swapPropsByTarget = new Map<string, { propId: string; defaultValue: string }>()
+    for (const [propId, prop] of Object.entries(effectiveComponentProperties(doc, componentRoot.id))) {
+      if (prop.unbound) continue
+      const targets = [prop.targetKey, ...(prop.alsoTargets ?? []), ...(prop.variantTargets?.[componentRoot.id] ?? [])]
+      if (prop.kind === 'text') {
+        for (const targetKey of targets) {
+          if (targetKey) textPropsByTarget.set(targetKey, propId)
+        }
+      } else if (prop.kind === 'instance-swap' && typeof prop.defaultValue === 'string') {
+        for (const targetKey of targets) {
+          if (targetKey) swapPropsByTarget.set(targetKey, { propId, defaultValue: prop.defaultValue })
+        }
       }
     }
-    return propsByTarget
+    return { textPropsByTarget, swapPropsByTarget }
   }
-  const visitComponent = (componentRoot: DesignNode, prefix: string, stack: Set<string>, roots: DesignNode[]) => {
-    const propsByTarget = propertiesFor(componentRoot)
+  const visitComponent = (
+    componentRoot: DesignNode,
+    prefix: string,
+    stack: Set<string>,
+    roots: DesignNode[],
+    currentPropValues: Record<string, unknown>,
+    inheritedOverrides: Record<string, Record<string, unknown>>,
+  ) => {
+    const { textPropsByTarget, swapPropsByTarget } = propertiesFor(componentRoot)
     const walk = (parentId: string) => {
       const parent = doc.nodes[parentId]
       if (!parent) return
@@ -1083,7 +1137,8 @@ function collectTemplateTargets(doc: DesignDocument, componentId: string): {
         if (child.kind === 'text') {
           textLayers.push({
             key, name: child.name,
-            propId: propsByTarget.get(localKey) ?? propsByTarget.get(child.id) ?? propsByTarget.get(key),
+            propId: textPropsByTarget.get(localKey) ?? textPropsByTarget.get(child.id) ?? (!prefix ? textPropsByTarget.get(key) : undefined),
+            ...(prefix ? { propOwnerKey: prefix } : {}),
             sourceRoots: roots, sourceNode: child,
           })
         } else if (['rectangle', 'ellipse', 'polygon', 'star', 'frame', 'group', 'vector'].includes(child.kind)) {
@@ -1092,11 +1147,45 @@ function collectTemplateTargets(doc: DesignDocument, componentId: string): {
           }
         }
         if (child.instance) {
-          const nested = doc.nodes[child.instance.componentId]
+          let nestedCompId = child.instance.componentId
+          const swapProp = swapPropsByTarget.get(localKey) ?? swapPropsByTarget.get(child.id)
+          if (swapProp) {
+            const rawVal = currentPropValues[swapProp.propId]
+            const candidate = typeof rawVal === 'string' ? rawVal : swapProp.defaultValue
+            if (typeof candidate === 'string' && doc.nodes[candidate]?.component) nestedCompId = candidate
+          }
+          const inheritedSwap = inheritedOverrides[localKey]?.swapComponent
+          if (typeof inheritedSwap === 'string' && doc.nodes[inheritedSwap]?.component) {
+            nestedCompId = inheritedSwap
+          }
+          const instanceSwap = instance?.overrides[key]?.swapComponent
+          if (typeof instanceSwap === 'string' && doc.nodes[instanceSwap]?.component) {
+            nestedCompId = instanceSwap
+          }
+          const nested = doc.nodes[nestedCompId]
           if (nested?.component && !stack.has(nested.id) && stack.size < 32) {
             const next = new Set(stack)
             next.add(nested.id)
-            visitComponent(nested, key, next, [...roots, nested])
+            const sameMaster = nestedCompId === child.instance.componentId
+            const nextPropValues: Record<string, unknown> = {
+              ...(sameMaster ? child.instance.propertyValues : {}),
+              ...(sameMaster ? (asPlainRecord(child.instance.overrides.$root?.propertyValues) ?? {}) : {}),
+              ...(asPlainRecord(inheritedOverrides[localKey]?.propertyValues) ?? {}),
+              ...(asPlainRecord(instance?.overrides[key]?.propertyValues) ?? {}),
+            }
+            const nextInherited: Record<string, Record<string, unknown>> = {}
+            if (sameMaster) {
+              for (const [k, v] of Object.entries(child.instance.overrides)) {
+                nextInherited[k] = { ...v }
+              }
+            }
+            const subHead = `${localKey}/`
+            for (const [k, v] of Object.entries(inheritedOverrides)) {
+              if (!k.startsWith(subHead)) continue
+              const rel = k.slice(subHead.length)
+              nextInherited[rel] = { ...nextInherited[rel], ...v }
+            }
+            visitComponent(nested, key, next, [...roots, nested], nextPropValues, nextInherited)
           }
         } else {
           walk(child.id)
@@ -1105,7 +1194,11 @@ function collectTemplateTargets(doc: DesignDocument, componentId: string): {
     }
     walk(componentRoot.id)
   }
-  visitComponent(root, '', new Set([root.id]), [root])
+  const rootPropValues: Record<string, unknown> = {
+    ...(instance?.propertyValues ?? {}),
+    ...(asPlainRecord(instance?.overrides.$root?.propertyValues) ?? {}),
+  }
+  visitComponent(root, '', new Set([root.id]), [root], rootPropValues, {})
   return { textLayers, imageLayers }
 }
 
@@ -1125,8 +1218,7 @@ function matchRecordFieldForLayer(record: Record<string, string>, layerName: str
 
 function imageFillStack(base: readonly Paint[] | undefined, dataUrl: string): Paint[] {
   const fills = cloneValue((base ?? []) as Paint[])
-  const visibleIdx = fills.findIndex(fill => fill.kind === 'image' && fill.visible !== false)
-  const existingIdx = visibleIdx >= 0 ? visibleIdx : fills.findIndex(fill => fill.kind === 'image')
+  const existingIdx = findTopmostImageFillIndex(fills)
   if (existingIdx >= 0) {
     const { video: _video, videoSettings: _videoSettings, transform: _transform, tile: _tile, adjust: _adjust, mesh: _mesh, ...clean } = fills[existingIdx]
     fills[existingIdx] = { ...clean, kind: 'image', image: dataUrl, fit: 'cover', visible: true }
@@ -1157,12 +1249,32 @@ function applyDatasetItemToNode(
 
   if (target.instance && !target.instanceOrigin) {
     const instance = target.instance
-    const { textLayers, imageLayers } = collectTemplateTargets(doc, instance.componentId)
+    const { textLayers, imageLayers } = collectTemplateTargets(doc, instance.componentId, instance)
     const overrides = instance.overrides
     const setText = (layer: TemplateTextTarget, value: string | undefined) => {
       if (value === undefined || isImageDataUri(value) || targetFieldDisabled(doc, layer, 'stringValue')) return false
-      overrides[layer.key] = { ...overrides[layer.key], text: value }
-      if (layer.propId) instance.propertyValues[layer.propId] = value
+      const nextOverride: Record<string, unknown> = { ...overrides[layer.key], text: value }
+      removeOverrideBinding(nextOverride, 'text')
+      overrides[layer.key] = nextOverride
+      if (layer.propId) {
+        const propBindingPath = componentPropertyBindingPath(layer.propId)
+        if (layer.propOwnerKey) {
+          const ownerOverride: Record<string, unknown> = { ...(overrides[layer.propOwnerKey] ?? {}) }
+          const existingPropValues = asPlainRecord(ownerOverride.propertyValues)
+          ownerOverride.propertyValues = { ...(existingPropValues ?? {}), [layer.propId]: value }
+          removeOverrideBinding(ownerOverride, propBindingPath)
+          overrides[layer.propOwnerKey] = ownerOverride
+        } else {
+          instance.propertyValues[layer.propId] = value
+          unbindNodeProperties(target, [propBindingPath])
+          if (overrides.$root) {
+            const rootOverride: Record<string, unknown> = { ...overrides.$root }
+            removeOverrideBinding(rootOverride, propBindingPath)
+            if (Object.keys(rootOverride).length) overrides.$root = rootOverride
+            else delete overrides.$root
+          }
+        }
+      }
       return true
     }
     const setImage = (layer: TemplateImageTarget, dataUrl: string | undefined) => {
@@ -1412,7 +1524,7 @@ export function populateSketchData(
           datasetId: dataset.id,
           order,
           ...(options.field ? { field: options.field } : {}),
-          cursor: order === 'sequential' ? targets.length % poolSize : pick + 1,
+          cursor: order === 'sequential' ? nextSequentialCursor(0, targets.length, poolSize) : pick + 1,
         }
         populated++
       }
@@ -1602,13 +1714,12 @@ export function populateSketchDataOverride(
     }
     return { populated: 1, dataset }
   }
-  const visibleFillIndex = child.fills.findIndex(fill => fill.kind === 'image' && fill.visible !== false)
-  const fillIndex = visibleFillIndex >= 0 ? visibleFillIndex : child.fills.findIndex(fill => fill.kind === 'image')
   const image = options.field && record && isImageDataUri(record[options.field])
     ? record[options.field]
     : record ? matchRecordFieldForLayer(record, child.name) : rawItem
   if (!isImageDataUri(image)) throw new Error(sketchDataMessage('noImageItems', options.locale))
   const result = editor.updateProperties([childId], (node, draft) => {
+    const fillIndex = findTopmostImageFillIndex(node.fills)
     const existing = fillIndex >= 0 ? node.fills[fillIndex] : undefined
     if (existing) {
       const { video: _video, videoSettings: _videoSettings, transform: _transform, tile: _tile, adjust: _adjust, mesh: _mesh, ...clean } = existing
@@ -1696,7 +1807,9 @@ export function refreshSketchData(
       // Advance past the whole batch, not one item. The next refresh of three
       // cards must begin at record 3, not record 1.
       if (ids.length && poolSize > 0) {
-        const next = ((indices[0] ?? 0) + ids.length) % poolSize
+        const next = firstBinding.order === 'sequential'
+          ? nextSequentialCursor(indices[0] ?? 0, ids.length, poolSize)
+          : ((indices[0] ?? 0) + ids.length) % poolSize
         for (const id of ids) {
           const binding = draft.nodes[id]?.sketchData
           if (binding) binding.cursor = next

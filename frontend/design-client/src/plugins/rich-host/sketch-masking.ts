@@ -1,6 +1,7 @@
 import type { AutomationExtension } from '../../automation'
 import { allParents } from '../../geometry'
-import { applySelectionWrap, configureSelectionWrapper, prepareSelectionWrap } from '../../commands/selection-command'
+import { applySelectionWrap, configureSelectionWrapper, prepareSelectionWrap, SelectionCommandError } from '../../commands/selection-command'
+import { owningSiblingMask } from '../../mask-chain'
 import { setMaskMode } from '../../mask-mode'
 import { node as createNode, type DesignDocument } from '../../model'
 import { PluginApiError } from './errors'
@@ -21,10 +22,14 @@ function assertEditableMaskTarget(doc: DesignDocument, id: string, allowContaine
   if (layer.kind === 'slice' || layer.kind === 'section') {
     throw new PluginApiError('invalid_kind', `Sketch masking is not supported on ${layer.kind} layers`)
   }
+  if (layer.component || layer.componentSet) {
+    throw new PluginApiError('instance_structure', 'Sketch masking is not supported on Symbol masters or component sets')
+  }
   if (!allowContainerMask && layer.kind === 'group') {
     throw new PluginApiError('invalid_kind', 'Sketch mask target is not supported')
   }
   const parents = allParents(doc)
+  let inComponent = false
   for (let cursor: string | undefined = id; cursor; cursor = parents.get(cursor)) {
     const ancestor = doc.nodes[cursor]
     if (!ancestor) break
@@ -32,6 +37,13 @@ function assertEditableMaskTarget(doc: DesignDocument, id: string, allowContaine
     if (ancestor.instanceOrigin || (cursor !== id && ancestor.instance)) {
       throw new PluginApiError('instance_structure', 'Sketch masking cannot mutate layers inside a Symbol instance')
     }
+    if (cursor !== id && ancestor.booleanOperation) {
+      throw new PluginApiError('invalid_kind', 'Sketch masking cannot mutate layers inside a boolean operation')
+    }
+    if (cursor !== id && ancestor.componentSet && !inComponent) {
+      throw new PluginApiError('instance_structure', 'Sketch masking cannot mutate layers directly inside a component set')
+    }
+    if (cursor !== id && ancestor.component) inComponent = true
   }
   return layer
 }
@@ -157,21 +169,55 @@ export const sketchMaskWithShapeActionExtension: AutomationExtension = {
     additionalProperties: false,
   },
   execute(doc: DesignDocument, params: Record<string, unknown>) {
-    const ids = params.ids as string[]
+    const ids = [...new Set(params.ids as string[])]
     const groupId = String(params.groupId)
     for (const id of ids) assertEditableMaskTarget(doc, id)
     if (ids.length === 1) {
       const layer = doc.nodes[ids[0]]
       if (!layer) throw new PluginApiError('not_found', 'Layer does not exist')
+      if (layer.mask) {
+        layer.mask = false
+        delete layer.maskType
+        if (layer.maskChain === 'start') delete layer.maskChain
+        return { maskId: null, groupId: null }
+      }
       layer.mask = true
       layer.maskType ??= 'shape'
       if (layer.maskChain === 'break') delete layer.maskChain
       if (doc.schemaVersion < 4) doc.schemaVersion = 4
       return { maskId: layer.id, groupId: null }
     }
-    const plan = prepareSelectionWrap(doc, ids, { fresh: true })
+    let plan: ReturnType<typeof prepareSelectionWrap>
+    try {
+      plan = prepareSelectionWrap(doc, ids, { fresh: true })
+    } catch (error) {
+      if (error instanceof SelectionCommandError) throw new PluginApiError(error.code, error.message)
+      throw error
+    }
+    if (plan.ids.length < 2) {
+      throw new PluginApiError('invalid_value', 'Mask grouping requires at least two independent layers')
+    }
+    const selectedRoots = new Set(plan.ids)
+    const moving = plan.sources ?? plan.ids.map(id => ({ id, parent: plan.parent }))
+    for (const entry of moving) {
+      if (!doc.nodes[entry.id]?.mask) continue
+      const siblings = doc.nodes[entry.parent]?.children ?? doc.pages.find(page => page.id === entry.parent)?.children ?? []
+      const hasUnselectedMaskedSibling = siblings.some(
+        sibId => !selectedRoots.has(sibId) && owningSiblingMask(doc, entry.parent, sibId)?.mask.id === entry.id,
+      )
+      if (hasUnselectedMaskedSibling) {
+        throw new PluginApiError('invalid_value', 'Sketch mask grouping cannot pull an active mask away from unselected masked siblings')
+      }
+    }
     const maskNode = doc.nodes[plan.ids[0]]
     if (!maskNode) throw new PluginApiError('not_found', 'Mask layer does not exist')
+    const parentSiblings = doc.nodes[plan.parent]?.children ?? doc.pages.find(page => page.id === plan.parent)?.children
+    const firstWrapped = parentSiblings ? doc.nodes[parentSiblings[plan.index]] : undefined
+    const brokeOuterChain = maskNode.maskChain === 'break' ||
+      (!!firstWrapped && selectedRoots.has(firstWrapped.id) && !firstWrapped.mask && firstWrapped.maskChain === 'break')
+    if (brokeOuterChain && firstWrapped && firstWrapped !== maskNode && firstWrapped.maskChain === 'break') {
+      delete firstWrapped.maskChain
+    }
     maskNode.mask = true
     maskNode.maskType ??= 'shape'
     if (maskNode.maskChain === 'break') delete maskNode.maskChain
@@ -179,6 +225,7 @@ export const sketchMaskWithShapeActionExtension: AutomationExtension = {
     const group = createNode('group', 0, 0, plan.width, plan.height)
     group.id = groupId
     group.name = 'Mask group'
+    if (brokeOuterChain) group.maskChain = 'break'
     configureSelectionWrapper(group, plan)
     applySelectionWrap(doc, plan, group)
     return { maskId: maskNode.id, groupId: group.id }

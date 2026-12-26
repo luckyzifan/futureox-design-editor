@@ -326,8 +326,9 @@ export function inheritSketchTypography(n: DesignNode, from:unknown, to:unknown,
     if (before[field] === after[field]) continue
     const next = after[field] === true
     if (!preserveBindings) clearedRunFields.add(field)
-    if (next && n.text.length > 0 && !(n.textRuns?.length)) {
-      n.textRuns = [{ start: 0, end: n.text.length, [field]: true }]
+    const textLength = typeof n.text === 'string' ? n.text.length : 0
+    if (next && textLength > 0 && !(n.textRuns?.length)) {
+      n.textRuns = [{ start: 0, end: textLength, [field]: true }]
     } else for (const run of n.textRuns ?? []) {
       if (next) run[field] = true
       else delete run[field]
@@ -383,6 +384,7 @@ export function syncInstanceOverrideTextStyle(
   if (base && base.kind !== 'text') return
   const scratch = {
     kind: 'text' as const,
+    text: typeof ov.text === 'string' ? ov.text : typeof base?.text === 'string' ? base.text : '',
     fontSize: typeof ov.fontSize === 'number' ? ov.fontSize : base?.fontSize ?? 16,
     fills: cloneValue((Array.isArray(ov.fills) ? ov.fills : base?.fills) ?? []),
     textStyle: ov.textStyle && typeof ov.textStyle === 'object' ? cloneValue(ov.textStyle) : base?.textStyle ? cloneValue(base.textStyle) : undefined,
