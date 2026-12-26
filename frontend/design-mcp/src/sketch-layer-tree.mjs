@@ -1,3 +1,4 @@
+import { protectedPageIds, validArchivedComponents } from './protected-pages.mjs'
 import { isRecord } from './framing.mjs'
 
 const layerTreeName = 'get_layer_tree_summary'
@@ -6,7 +7,8 @@ const overviewOperation = 'design_document_get'
 const layerTreeFormat = 'futureox.sketch-local.layer-tree.v1'
 const librariesFormat = 'futureox.sketch-local.libraries.v1'
 const limits = { pages: 64, nodes: 10000, depth: 64, defaultDepth: 24, libraries: 256, outputBytes: 96 * 1024 }
-const validId = value => typeof value === 'string' && value.length > 0 && value.length <= 512
+const validId = value => typeof value === 'string' && value.length > 0 && value.length <= 512 &&
+  !/[\u0000-\u001f\u007f\u2028\u2029]/.test(value)
 const validName = value => typeof value === 'string'
 const counter = value => Number.isSafeInteger(value) && value >= 0
 const failure = (method, code, message) => ({ ok: false, method, error: { code, message } })
@@ -106,7 +108,7 @@ function formatGridTrack(track) {
   const hasMax = Number.isFinite(track.max)
   if (hasMin || hasMax) {
     if (track.mode === 'flex' && Number.isFinite(track.value)) {
-      return `minmax(${hasMin ? `${track.min}px` : '0px'},${track.value}fr)`
+      return `minmax(${hasMin ? `${track.min}px` : '0px'},${track.value}fr)${hasMax ? ` max=${track.max}px` : ''}`
     }
     if (track.mode === 'hug') {
       return `minmax(${hasMin ? `${track.min}px` : 'hug'},${hasMax ? `${track.max}px` : 'hug'})`
@@ -161,60 +163,7 @@ function layerLine(node, depth) {
   if (node.visible === false) parts.push('hidden')
   if (node.locked) parts.push('locked')
   if (Array.isArray(node.children) && node.children.length) parts.push(`children=${node.children.length}`)
-  return indent + parts.join(' ')
-}
-
-function hiddenPageIds(doc) {
-  const hidden = new Set()
-  const system = doc.designSystem
-  if (system === undefined || system === null) return { hidden }
-  if (!isRecord(system)) {
-    return { error: failure(layerTreeName, 'invalid_document_snapshot', 'The native document design-system metadata is invalid.') }
-  }
-  const libraries = system.libraries
-  if (libraries !== undefined && libraries !== null) {
-    if (!isRecord(libraries)) {
-      return { error: failure(layerTreeName, 'invalid_document_snapshot', 'The native document library metadata is invalid.') }
-    }
-    for (const library of Object.values(libraries)) {
-      if (!isRecord(library)) {
-        return { error: failure(layerTreeName, 'invalid_document_snapshot', 'A linked library record is incomplete or malformed.') }
-      }
-      if (library.pageId !== undefined && library.pageId !== null) {
-        if (!validId(library.pageId)) {
-          return { error: failure(layerTreeName, 'invalid_document_snapshot', 'A linked library page identifier is invalid.') }
-        }
-        hidden.add(library.pageId)
-      }
-    }
-  }
-  const containers = system.sketchContainers
-  if (containers !== undefined && containers !== null) {
-    if (!isRecord(containers)) {
-      return { error: failure(layerTreeName, 'invalid_document_snapshot', 'The native document container metadata is invalid.') }
-    }
-    const figDocument = containers.figDocument
-    if (figDocument !== undefined && figDocument !== null) {
-      if (!isRecord(figDocument)) {
-        return { error: failure(layerTreeName, 'invalid_document_snapshot', 'The native Figma document metadata is invalid.') }
-      }
-      const internalPages = figDocument.internalPages
-      if (internalPages !== undefined && internalPages !== null) {
-        if (!Array.isArray(internalPages) || internalPages.some(id => !validId(id))) {
-          return { error: failure(layerTreeName, 'invalid_document_snapshot', 'The native internal page list is invalid.') }
-        }
-        for (const id of internalPages) hidden.add(id)
-      }
-    }
-    const auxiliary = containers.sketchAuxiliaryPages
-    if (auxiliary !== undefined && auxiliary !== null) {
-      if (!isRecord(auxiliary)) {
-        return { error: failure(layerTreeName, 'invalid_document_snapshot', 'The native auxiliary page metadata is invalid.') }
-      }
-      for (const id of Object.keys(auxiliary)) hidden.add(id)
-    }
-  }
-  return { hidden }
+  return indent + parts.join(' ').replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, ' ')
 }
 
 export async function readSketchLayerTree(operation, args, context, terminalSignal, available = true) {
@@ -241,8 +190,8 @@ export async function readSketchLayerTree(operation, args, context, terminalSign
   if (!validName(doc.name) || !Array.isArray(doc.pages) || !isRecord(doc.nodes) || !counter(doc.nodeCount)) {
     return failure(layerTreeName, 'invalid_document_snapshot', 'The native overview did not contain a complete layer tree.')
   }
-  const hiddenResult = hiddenPageIds(doc)
-  if (hiddenResult.error) return hiddenResult.error
+  const hiddenResult = protectedPageIds(doc, { strict:true })
+  if (hiddenResult.error) return failure(layerTreeName,'invalid_document_snapshot',hiddenResult.error)
   const hiddenPages = hiddenResult.hidden
   const all = new Set()
   const visibleNodes = new Set()
@@ -262,7 +211,7 @@ export async function readSketchLayerTree(operation, args, context, terminalSign
     while (todo.length) {
       const { id, depth } = todo.pop()
       if (!validId(id) || all.has(id) || !Object.hasOwn(doc.nodes, id) ||
-          !isRecord(doc.nodes[id]) || doc.nodes[id].id !== id || !Array.isArray(doc.nodes[id].children)) {
+          !isRecord(doc.nodes[id]) || doc.nodes[id].id !== id || !validId(doc.nodes[id].kind) || !Array.isArray(doc.nodes[id].children)) {
         return failure(layerTreeName, 'invalid_document_snapshot', 'The native snapshot has an incomplete or inconsistent layer tree.')
       }
       all.add(id)
@@ -286,49 +235,7 @@ export async function readSketchLayerTree(operation, args, context, terminalSign
   if (doc.nodeCount - hiddenNodes.size > limits.nodes) {
     return failure(layerTreeName, 'document_limit', 'The local document exceeds the layer-tree page or node limit; no partial summary was returned.')
   }
-  // Validate legitimate unattached archived main components (and their subtrees)
-  // that live in `doc.nodes` without being mounted under `pages[].children`.
-  const unmounted = []
-  for (const key of Object.keys(doc.nodes)) {
-    if (all.has(key)) continue
-    const node = doc.nodes[key]
-    if (!validId(key) || !isRecord(node) || node.id !== key || !Array.isArray(node.children)) {
-      return failure(layerTreeName, 'invalid_document_snapshot', 'The native snapshot has an incomplete or inconsistent layer tree.')
-    }
-    unmounted.push(key)
-  }
-  const archivedNodes = new Set()
-  if (unmounted.length) {
-    const unmountedChildIds = new Set()
-    for (const id of unmounted) {
-      for (const childId of doc.nodes[id].children) {
-        if (!validId(childId) || all.has(childId) || !Object.hasOwn(doc.nodes, childId)) {
-          return failure(layerTreeName, 'invalid_document_snapshot', 'The native snapshot has an incomplete or inconsistent layer tree.')
-        }
-        unmountedChildIds.add(childId)
-      }
-    }
-    const archivedRoots = unmounted.filter(id => !unmountedChildIds.has(id))
-    for (const rootId of archivedRoots) {
-      const rootNode = doc.nodes[rootId]
-      if (!rootNode.component && !rootNode.componentSet) {
-        return failure(layerTreeName, 'invalid_document_snapshot', 'The native snapshot does not contain the complete page layer trees.')
-      }
-      const stack = [rootId]
-      while (stack.length) {
-        const id = stack.pop()
-        if (archivedNodes.has(id) || all.has(id) || !Object.hasOwn(doc.nodes, id)) {
-          return failure(layerTreeName, 'invalid_document_snapshot', 'The native snapshot has an incomplete or inconsistent layer tree.')
-        }
-        archivedNodes.add(id)
-        for (const childId of doc.nodes[id].children) stack.push(childId)
-      }
-    }
-    if (archivedNodes.size !== unmounted.length) {
-      return failure(layerTreeName, 'invalid_document_snapshot', 'The native snapshot does not contain the complete page layer trees.')
-    }
-  }
-  if (all.size + archivedNodes.size !== doc.nodeCount) {
+  if (!validArchivedComponents(doc, all)) {
     return failure(layerTreeName, 'invalid_document_snapshot', 'The native snapshot does not contain the complete page layer trees.')
   }
   if (args.pageID !== undefined) {
@@ -402,7 +309,7 @@ export async function readSketchLibraries(operation, args, context, terminalSign
     if (entries.length > limits.libraries) return failure(librariesName, 'library_limit', 'The local library list exceeds the bounded result limit.')
     for (const [id, library] of entries) {
       if (!isRecord(library) || !validId(id) || !validName(library.name) ||
-          (library.version !== undefined && (!Number.isSafeInteger(library.version) || library.version < 0)) ||
+          (library.version !== undefined && !counter(library.version) && !(validId(library.version) && library.version.trim())) ||
           (library.componentIds !== undefined && (!Array.isArray(library.componentIds) || library.componentIds.some(componentId => !validId(componentId))))) {
         return failure(librariesName, 'invalid_document_snapshot', 'A linked library record is incomplete or malformed.')
       }

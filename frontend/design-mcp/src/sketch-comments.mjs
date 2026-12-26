@@ -1,5 +1,5 @@
 import { isRecord } from './framing.mjs'
-import { protectedPageIds } from './protected-pages.mjs'
+import { protectedPageIds, validArchivedComponents } from './protected-pages.mjs'
 
 const readName = 'get_comments'
 const saveName = 'save_comment'
@@ -230,7 +230,9 @@ export async function callSketchCommentTool(name, operation, args, context, term
       if (reply?.ok !== true) return { error: nativeFailure(name, reply) }
       if (reply.documentId !== operation.target.documentId || reply.session !== operation.target.session || !counter(reply.revision) ||
           !isRecord(reply.result) || !Array.isArray(reply.result.items) || !counter(reply.result.total) ||
-          !(reply.result.nextOffset === null || counter(reply.result.nextOffset))) {
+          !(reply.result.nextOffset === null || (counter(reply.result.nextOffset) &&
+            reply.result.nextOffset > offset && reply.result.nextOffset === offset + reply.result.items.length &&
+            reply.result.nextOffset < reply.result.total))) {
         return { error: failure(name, 'invalid_comments_snapshot', 'The native review list is incomplete or not bound to the authorized snapshot.') }
       }
       if (args.expectedRevision !== undefined && reply.revision !== args.expectedRevision) {
@@ -300,7 +302,7 @@ export async function callSketchCommentTool(name, operation, args, context, term
           parent.set(childId, parentId)
           for (let i = child.children.length - 1; i >= 0; i--) pending.push([child.children[i], childId, isHiddenPage])
         }
-        if (seen.size !== doc.nodeCount || Object.keys(doc.nodes).length !== doc.nodeCount) {
+        if (Object.keys(doc.nodes).length !== doc.nodeCount || (seen.size !== doc.nodeCount && !validArchivedComponents(doc, seen))) {
           return failure(name, 'invalid_comments_snapshot', 'The local document snapshot node count did not match its hierarchy.')
         }
         hierarchy = { parent, nodes: doc.nodes, visibleNodes }
@@ -401,7 +403,7 @@ export async function callSketchCommentTool(name, operation, args, context, term
     if (guard.error) return guard.error
     const chosen = threadId(args)
     if (chosen.error) return { ...chosen.error, method: name }
-    if (typeof args.text !== 'string' || args.text.length === 0 || args.text.length > limits.text) return failure(name, 'invalid_params', 'text must be a nonempty string of at most 10000 characters.')
+    if (typeof args.text !== 'string' || !args.text.trim() || args.text.length > limits.text) return failure(name, 'invalid_params', 'text must be a nonempty string of at most 10000 characters.')
     if (chosen.id !== undefined) {
       if (!names.has('design_review_reply')) return failure(name, 'unsupported_method', 'This bridge grant does not expose local review replies.')
       if (args.pageID !== undefined || args.pageId !== undefined || args.nodeID !== undefined || args.kind !== undefined || args.x !== undefined || args.y !== undefined) {
@@ -418,6 +420,19 @@ export async function callSketchCommentTool(name, operation, args, context, term
     if (!validId(pageId) || !finite(args.x) || !finite(args.y)) return failure(name, 'invalid_params', 'Supply annotationID to reply, or pageID with finite x/y to create a thread.')
     if (args.nodeID !== undefined && !validId(args.nodeID)) return failure(name, 'invalid_params', 'nodeID must be a bounded identifier.')
     if (args.kind !== undefined && args.kind !== 'comment' && args.kind !== 'annotation') return failure(name, 'invalid_params', 'kind must be comment or annotation.')
+    if (!names.has('design_document_get')) return failure(name, 'unsupported_method', 'The local page metadata is required to create a comment.')
+    const snapshot = await nativeCall(operation,name,'design_document_get',{},guard.request,context,terminalSignal)
+    if (snapshot.error) return snapshot.error
+    const doc = snapshot.reply.result
+    if (snapshot.reply.revision !== guard.request.expectedRevision || !isRecord(doc) ||
+        doc.id !== operation.target.documentId || !Array.isArray(doc.pages)) {
+      return failure(name, 'invalid_comments_snapshot', 'The local page snapshot is incomplete or stale.')
+    }
+    const pages = protectedPageIds(doc,{strict:true})
+    if (pages.error) return failure(name,'invalid_comments_snapshot',pages.error)
+    if (pages.hidden.has(pageId) || !doc.pages.some(page => page?.id === pageId)) {
+      return failure(name,'not_found','The requested page is unavailable.')
+    }
     const params = { pageId, x: args.x, y: args.y, text: args.text,
       ...(args.nodeID === undefined ? {} : { nodeId: args.nodeID }), ...(args.kind === undefined ? {} : { kind: args.kind }) }
     const reply = await nativeCall(operation, name, 'design_review_create', params, guard.request, context, terminalSignal)
@@ -431,7 +446,7 @@ export async function callSketchCommentTool(name, operation, args, context, term
     if (guard.error) return guard.error
     const chosen = threadId(args)
     if (chosen.error) return { ...chosen.error, method: name }
-    if (chosen.id === undefined || !validId(args.messageID) || typeof args.text !== 'string' || args.text.length === 0 || args.text.length > limits.messageText) {
+    if (chosen.id === undefined || !validId(args.messageID) || typeof args.text !== 'string' || !args.text.trim() || args.text.length > limits.messageText) {
       return failure(name, 'invalid_params', 'Supply annotationID, messageID and bounded text.')
     }
     const reply = await nativeCall(operation, name, 'design_review_edit', { id: chosen.id, messageId: args.messageID, text: args.text }, guard.request, context, terminalSignal)
