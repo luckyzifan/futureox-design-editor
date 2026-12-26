@@ -400,3 +400,66 @@ test('shared sampling.wgsl stays unrolled for Metal/Vulkan while translatorSampl
   assert.match(body(compacted, 'bsBilinear4'), /for\(var channel:u32=0u;channel<4u;channel=channel\+1u\)\{result\[channel\]=bsBilinearWithWeights\(vec4<f32>\(a\[channel\],b\[channel\],c\[channel\],d\[channel\]\),k\.x,k\.y,x,y,w0,w1,w2,w3,hasWeights,wordLimit,termCount\);\}/)
   assert.match(compacted, /for\(var corner:u32=0u;corner<4u;corner=corner\+1u\)\{corners\[corner\]=exactShadowValue/)
 })
+
+test('#7581 overrideLocal rejects compound initializers and keeps exact pure/typed assignments', () => {
+  const mk = stmt => `
+override MODE:i32=-1;
+fn u(i:u32)->vec4<f32>{return params.values[i];}
+fn helper()->i32{${stmt}return m;}
+@fragment fn main()->@location(0) vec4<f32>{return vec4<f32>(f32(helper()));}
+`
+  for (const bad of [
+    'let m = MODE + 1;',
+    'let m = u32(MODE);',
+    'let m = select(0, 1, MODE == 2);',
+  ]) {
+    assert.throws(() => specializeWgslEntry(mk(bad), 'main', [mode(2)]), /cannot bind MODE/)
+  }
+  assert.throws(
+    () => specializeWgslEntry(mk('let m = select(0, MODE, MODE >= 0);'), 'main', [mode(-1)]),
+    /cannot bind MODE/,
+  )
+  const pureAssign = specializeWgslEntry(mk('let m = MODE;'), 'main', [mode(2)])
+  assert.equal(compact(body(pureAssign.code, 'helper_MODE2')), 'letm=2;returnm;')
+  const typedAssign = specializeWgslEntry(mk('let m: i32 = MODE;'), 'main', [mode(-1)])
+  assert.equal(typedAssign.entryPoint, 'main_MODEn1')
+  assert.equal(compact(body(typedAssign.code, 'helper_MODEn1')), 'letm:i32=-1;returnm;')
+})
+
+test('#7581 single-arg specialization preserves closing paren, handles parenthesis-free if, negative suffixes, and multi-constants', () => {
+  const singleArg = `
+fn onlyMode(mode:i32)->i32{if mode == 0 {return 7;}return 9;}
+@fragment fn main()->@location(0) vec4<f32>{let v = onlyMode(0);return vec4<f32>(f32(v));}
+`
+  const singleRes = specializeWgslEntry(singleArg, 'main', [{ kind: 'argument', fn: 'onlyMode', variable: 'mode', value: 0 }])
+  assert.match(body(singleRes.code, 'main_mode0'), /let v = onlyMode_mode0\(\);/)
+  assert.equal(compact(body(singleRes.code, 'onlyMode_mode0')), 'letmode=0;{return7;}')
+
+  const bareIf = `
+override MODE:i32=-1;
+fn over(b:vec4<f32>,s:vec4<f32>,mode:i32)->vec4<f32>{return s+b;}
+fn foo(x:f32)->vec4<f32>{return vec4<f32>(x);}
+fn shade(x:f32)->vec4<f32>{
+ let mode = MODE;
+ if mode == 1 { return foo(x); } else if mode == -1 { return over(vec4<f32>(2.),vec4<f32>(1.),0); } else { return vec4<f32>(3.); }
+}
+@fragment fn main()->@location(0) vec4<f32>{return shade(1.);}
+`
+  const pos = specializeWgslEntry(bareIf, 'main', [mode(1)])
+  assert.equal(compact(body(pos.code, 'shade_MODE1')), 'letmode=1;{returnfoo(x);}')
+  const neg = compositorSpecialization(bareIf, [{ entryPoint: 'main', constants: { MODE: -1 } }])
+  assert.deepEqual(neg.entry('main', { MODE: -1 }), { entryPoint: 'main_MODEn1_mode0' })
+  assert.equal(compact(body(neg.code, 'shade_MODEn1_mode0')), 'letmode=-1;{returnover_MODEn1_mode0(vec4<f32>(2.),vec4<f32>(1.));}')
+
+  const multi = `
+override MODE:i32=-1;
+override EXTRA:i32=0;
+fn over(b:vec4<f32>,s:vec4<f32>,mode:i32)->vec4<f32>{if(mode==1){return b;}return s;}
+fn shade()->vec4<f32>{let m=MODE;let e=EXTRA;if m==1 {if e==2 {return over(vec4<f32>(1.),vec4<f32>(2.),0);}}return vec4<f32>(0.);}
+@fragment fn main()->@location(0) vec4<f32>{return shade();}
+`
+  const spec = compositorSpecialization(multi, [{ entryPoint: 'main', constants: { MODE: 1, EXTRA: 2 } }])
+  assert.equal(spec.entries, 1)
+  assert.equal(spec.entry('main', { EXTRA: 2, MODE: 1 }).constants, undefined)
+  assert.match(body(spec.code, 'shade_EXTRA2_MODE1_mode0'), /over_EXTRA2_MODE1_mode0\(vec4<f32>\(1\.\),vec4<f32>\(2\.\)\)/)
+})
