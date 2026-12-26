@@ -6,7 +6,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 
-// node benchmark-editor-p0.mjs <checkout> <absolute fixture> <new result.json> [open|zoom|edit]
+// node benchmark-editor-p0.mjs <checkout> <absolute fixture> <new result.json> [open|zoom|edit|kernel]
 // Use independent processes in ABBA order. Only the input and output hashes
 // and aggregate measurements leave the isolated scratch profile.
 const [repo, file, output, mode = 'edit'] = process.argv.slice(2)
@@ -18,7 +18,7 @@ assert(
     output &&
     path.isAbsolute(output) &&
     /\.json$/i.test(output) &&
-    ['open', 'zoom', 'edit'].includes(mode),
+    ['open', 'zoom', 'edit', 'kernel'].includes(mode),
   'Supply a checkout, an absolute design file, a new absolute .json output and the measurement mode',
 )
 const desktop = path.resolve(repo, 'frontend/design-desktop')
@@ -174,7 +174,15 @@ try {
   await ready({ zoom: state.view.zoom, zoomTolerance: 1e-6 })
   const initial = await pixels()
   await mark({ name: 'open', shell, open, ...first, ...trace, ...state, hash: initial })
-  if (mode !== 'open') {
+  if (mode === 'kernel') {
+    const { measureResidentKernel } = await import('./measure-resident-kernel.mjs')
+    const serialized = await canvas.evaluate(el => {
+      let f = el[Object.keys(el).find(key => key.startsWith('__reactFiber$'))]
+      while (f && !f.memoizedProps?.editor) f = f.return
+      return JSON.stringify(f.memoizedProps.editor.state.doc)
+    })
+    result.kernel = await measureResidentKernel(repo, serialized, result.wasm)
+  } else if (mode !== 'open') {
     const box = await canvas.boundingBox()
     const x = box.x + box.width / 2,
       y = box.y + box.height / 2
