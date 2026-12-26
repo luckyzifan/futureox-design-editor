@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { JsonLineReader } from '../src/framing.mjs'
+import { JsonLineReader, isRecord, isRequestId } from '../src/framing.mjs'
 
 function fixture(maxBytes = 256) {
   const lines = [], errors = []
@@ -64,4 +64,11 @@ test('large split lines release the oversized growth buffer after completion or 
   oversized.push(Buffer.from('\n'))
   assert(oversized.buffer.length <= 64 * 1024)
   assert.equal(errors.at(-1).kind, 'size')
+})
+
+test('only plain JSON records and bounded control-free request identifiers pass the wire guards', () => {
+  for (const value of [new Map(), new Date(), Buffer.of(1), [], Object.create({ x: 1 })]) assert.equal(isRecord(value), false)
+  for (const value of [{}, Object.create(null)]) assert.equal(isRecord(value), true)
+  for (const id of ['bad\nid', 'bad\0id', '\u202eabc', 'a\u2028b']) assert.equal(isRequestId(id), false)
+  for (const id of [0, 'abc-123', '设计']) assert.equal(isRequestId(id), true)
 })

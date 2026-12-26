@@ -231,7 +231,12 @@ test('local comments read, reply, create, edit and delete only through present r
       assert.equal((await facade.callTool('edit_comment', { ...fence, text: 'Edited', annotationID: 'thread-1', messageID: 'm2' })).result.message.text, 'Edited')
       assert.equal((await facade.callTool('delete_comment', { ...fence, annotationID: 'thread-1', messageID: 'm2' })).result.messageId, 'm2')
       assert.equal((await facade.callTool('delete_comment', { ...fence, annotationID: 'thread-1' })).result.id, 'thread-1')
-      assert.deepEqual(requests.slice(-6).map(request => request.method), ['review.reply', 'document.get', 'review.create', 'review.edit', 'review.deleteMessage', 'review.delete'])
+      assert.deepEqual(requests.slice(-14).map(request => request.method), [
+        'document.get', 'review.list', 'review.reply', 'document.get', 'review.create',
+        'document.get', 'review.list', 'review.edit', 'document.get', 'review.list', 'review.deleteMessage',
+        'document.get', 'review.list', 'review.delete',
+      ])
+      assert.ok(requests.slice(-14).every(request => request.expectedRevision === fence.expectedRevision))
       assert.equal((await facade.callTool('save_comment', { ...fence, expectedRevision: 8, text: 'Stale', annotationID: 'thread-1' })).error.code, 'revision_mismatch')
       assert.equal((await facade.callTool('save_comment', { text: 'Missing guard', annotationID: 'thread-1' })).error.code, 'invalid_params')
       assert.equal((await facade.callTool('save_comment', { ...fence, targetDocumentID: 'other', text: 'Wrong doc', annotationID: 'thread-1' })).error.code, 'document_mismatch')
@@ -1534,6 +1539,17 @@ test('#7474 get_symbol_overrides blocks protected pages, honors nested group & c
   }
 
   // Visible-page instance instantiating a master stored on a library page still works.
+  for (const depth of [1, 65]) {
+    const extraNodes = new Map()
+    for (let i = 1; i <= depth; i++) {
+      extraNodes.set('n' + i, { parentId: i === 1 ? 'missing' : 'n' + (i - 1), node: { id: 'n' + i, kind: 'group', children: [] } })
+    }
+    const deep = makeFixture({ extraNodes, instanceMeta: { inst_main: { pageId: undefined, parentId: 'n' + depth } } })
+    const blocked = await deep.callTool('get_symbol_overrides', {
+      targetDocumentID: doc.id, instanceID: 'inst_main', expectedSession: 9, expectedRevision: 15,
+    })
+    assert.equal(blocked.error?.code, 'not_found')
+  }
   const visibleOfLib = await facade.callTool('get_symbol_overrides', {
     targetDocumentID: doc.id, instanceID: 'inst_using_lib_comp', expectedSession: 9, expectedRevision: 15,
   })
@@ -1595,5 +1611,18 @@ test('#7645 internal pages, bounded string versions and grid maximums',async()=>
   for (const kind of [undefined,'frame\nInjected']) {
     fixture.nodes.frame.kind=kind
     assert.equal((await load().callTool('get_layer_tree_summary',{})).ok,false)
+  }
+})
+
+test('library inventory covers both native catalogues and rejects incomplete or conflicting snapshots', async () => {
+  const read = patch => new SketchCompatibilityBackend({
+    connect: async () => native({ ...success, result: { ...doc, ...patch } }).backend,
+  }).callTool('get_libraries', {})
+  const libraries = { first: { name: 'First', pageId: 'lib' } }
+  const result = await read({ libraries, designSystem: { libraries: { ...libraries, second: { name: 'Second' } } } })
+  assert.deepEqual(result.result.libraries.map(row => row.id), ['first', 'second'])
+  for (const patch of [{ libraries, name: undefined }, { libraries: [] },
+    { libraries, designSystem: { libraries: { first: { name: 'Conflicting' } } } }]) {
+    assert.equal((await read(patch)).error?.code, 'invalid_document_snapshot')
   }
 })

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
+import vm from 'node:vm'
 import { createAppMessageDialog } from '../src/app-message-dialog.mjs'
 import { createHostMessageBox } from '../src/dialog-box.mjs'
 
@@ -163,4 +164,44 @@ test('#5436 production Electron always routes host messages to the app dialog, w
     if (hadElectron) Object.defineProperty(process.versions, 'electron', { value: previousElectron, configurable: true, writable: true })
     else delete process.versions.electron
   }
+})
+
+test('#7901 app dialog preload answers each request exactly once across clicks, keys and replacement', async () => {
+  const source = await readFile(new URL('../src/app-dialog-preload.cjs', import.meta.url), 'utf8')
+  const sent = [], ipcRenderer = Object.assign(new EventEmitter(), { send: (channel, data) => sent.push([channel, data.id, data.response]) })
+  const events = new EventEmitter()
+  const window = { addEventListener: events.on.bind(events), removeEventListener: events.off.bind(events) }
+  let buttons = []
+  function createElement(tagName) {
+    const element = {
+      dataset: {}, children: [], setAttribute() {}, focus() {},
+      addEventListener(type, callback) { this[type] = callback },
+      append(...items) { this.children.push(...items) },
+      remove() { document.body.children = document.body.children.filter(item => item !== this) },
+    }
+    if (tagName === 'button') buttons.push(element)
+    return element
+  }
+  const document = { createElement, documentElement: createElement('html'), body: createElement('body') }
+  vm.runInNewContext(source, { require: () => ({ ipcRenderer }), window, document })
+  const init = id => {
+    buttons = []
+    ipcRenderer.emit('design-app-dialog:init', {}, { id, defaultId: 0, cancelId: 1, buttons: ['OK', 'Cancel'] })
+    return buttons
+  }
+  const key = (key, options = {}) => events.emit('keydown', { key, preventDefault() {}, stopPropagation() {}, ...options })
+  const stale = init('old')
+  const current = init('choose')
+  stale[2].click()
+  current[1].click()
+  current[2].click()
+  init('close')[0].click()
+  init('escape')
+  key('Escape', { isComposing: true })
+  key('Enter', { metaKey: true })
+  key('Escape')
+  init('confirm')
+  key('Enter')
+  assert.deepEqual(sent, [['choose', 0], ['close', 1], ['escape', 1], ['confirm', 0]].map(pair => ['design-app-dialog:respond', ...pair]))
+  assert.equal(events.listenerCount('keydown'), 0)
 })

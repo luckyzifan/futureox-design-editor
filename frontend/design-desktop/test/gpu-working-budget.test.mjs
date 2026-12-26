@@ -126,7 +126,8 @@ test('Linux auto derives launch MiB from physical pixels, cgroup limits, host me
     assert.equal(selectGpuWorkingBudgetMiB('auto', { ...current, available: GiB }), 256)
     assert.equal(selectGpuWorkingBudgetMiB('auto', { ...current, scaleFactor: 4,
       powerSnapshot: { state: 'battery', adaptive: true } }), 1024)
-    assert.equal(selectGpuWorkingBudgetMiB('1536', { ...current, constrained: GiB }), 1536)
+    assert.equal(selectGpuWorkingBudgetMiB('1536', current), 1536)
+    assert.throws(() => selectGpuWorkingBudgetMiB('1536', { ...current, constrained: GiB }), /CORE_GPU_WORKING_BUDGET_MIB/)
     assert.equal(selectGpuWorkingBudgetMiB('auto', { ...current, viewport: undefined }), undefined)
     assert.equal(selectGpuWorkingBudgetMiB('auto', { ...current, scaleFactor: NaN }), 512)
   }
@@ -157,4 +158,13 @@ test('large Linux workstation memory widens the explicit and automatic GPU budge
     viewport: { width: 1920, height: 1080 }, scaleFactor: 4 }
   assert.equal(selectGpuWorkingBudgetMiB('8192', big), 8192)
   assert.equal(selectGpuWorkingBudgetMiB('auto', big), 3072)
+})
+
+test('configured working sets cannot exceed the host cgroup ceiling', () => {
+  const gib = 1024 ** 3
+  const memory = { platform: 'linux', total: 64 * gib, available: 32 * gib, constrained: gib }
+  assert.throws(() => selectGpuWorkingBudgetMiB('4096', memory), /CORE_GPU_WORKING_BUDGET_MIB/)
+  assert.equal(maxGpuWorkingBudgetMiB(memory), 256)
+  assert.equal(selectGpuWorkingBudgetMiB('256', memory), 256)
+  assert.equal(selectGpuWorkingBudgetMiB('4096', { ...memory, constrained: 0 }), 4096)
 })

@@ -8,7 +8,7 @@ const MIME_TYPE_PATTERN = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&
 export const ASSET_TTL_MS = 60 * 60 * 1000
 
 export function validAssetMimeType(mimeType) {
-  if (typeof mimeType !== 'string') return false
+  if (typeof mimeType !== 'string' || /\p{Cc}/u.test(mimeType)) return false
   const trimmed = mimeType.trim()
   return trimmed.length > 0 && trimmed.length <= 256 && MIME_TYPE_PATTERN.test(trimmed)
 }
@@ -34,6 +34,9 @@ export function sanitizeAssetFilename(filename) {
 /** Loopback export bytes behind an unguessable id. Fetching still requires the desktop bearer. */
 export class TemporaryAssetStore {
   constructor({ ttlMs = ASSET_TTL_MS, maxEntries = 64, maxBytes = 32 * 1024 * 1024 } = {}) {
+    if (![ttlMs, maxEntries, maxBytes].every(value => Number.isSafeInteger(value) && value > 0) ||
+        ttlMs > ASSET_TTL_MS || maxEntries > 64 || maxBytes > 32 * 1024 * 1024)
+      throw new TypeError('Invalid temporary asset limits')
     this.ttlMs = ttlMs
     this.maxEntries = maxEntries
     this.maxBytes = maxBytes
@@ -68,17 +71,22 @@ export class TemporaryAssetStore {
     const safeMimeType = mimeType.trim()
     this.prune()
     const isProtected = id => protectedIds instanceof Set && protectedIds.has(id)
-    for (const id of [...this.entries.keys()]) {
-      if (this.entries.size < this.maxEntries && this.bytes + bytes.length <= this.maxBytes) break
+    const evictions = []
+    let remaining = this.bytes
+    for (const [id, entry] of this.entries) {
+      if (this.entries.size - evictions.length < this.maxEntries && remaining + bytes.length <= this.maxBytes) break
       if (isProtected(id)) continue
-      this.delete(id)
+      evictions.push(id)
+      remaining -= entry.bytes.length
     }
-    if (this.entries.size >= this.maxEntries || this.bytes + bytes.length > this.maxBytes) {
+    if (this.entries.size - evictions.length >= this.maxEntries || remaining + bytes.length > this.maxBytes) {
       throw Object.assign(new Error('Asset store is full'), { code: 'artifact_unavailable' })
     }
     const id = randomBytes(TOKEN_BYTES).toString('base64url')
     const expiresAt = Date.now() + this.ttlMs
-    this.entries.set(id, { bytes, mimeType: safeMimeType, filename: safeFilename, expiresAt })
+    const snapshot = Buffer.from(bytes)
+    for (const oldId of evictions) this.delete(oldId)
+    this.entries.set(id, { bytes: snapshot, mimeType: safeMimeType, filename: safeFilename, expiresAt })
     this.bytes += bytes.length
     return { id, expiresAt }
   }
@@ -102,6 +110,9 @@ export function assetIdFromPath(url) {
 }
 
 export function curlForAsset(url, { requiresBearer = true } = {}) {
+  // Only emit the exact loopback URL shape created by the two asset listeners.
+  if (typeof url !== 'string' || !/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):[1-9]\d{0,4}\/(?:mcp\/)?assets\/[A-Za-z0-9_-]{43}$/.test(url) ||
+      !loopbackHostAllowed(url.slice('http://'.length).split('/')[0])) throw new TypeError('Invalid temporary asset URL')
   return requiresBearer
     ? `curl -fsSL -H "Authorization: Bearer $FUTUREOX_DESIGN_BRIDGE_TOKEN" -o asset.bin ${JSON.stringify(url)}`
     : `curl -fsSL -o asset.bin ${JSON.stringify(url)}`
@@ -166,6 +177,7 @@ export function startTemporaryAssetServer({
     const safeMimeType = validAssetMimeType(entry.mimeType) ? entry.mimeType.trim() : 'application/octet-stream'
     response.writeHead(200, {
       'content-type': safeMimeType,
+      'x-content-type-options': 'nosniff',
       'content-length': entry.bytes.length,
       'cache-control': 'private, no-store',
       'content-disposition': `attachment; filename="${safeFilename}"`,
