@@ -5,7 +5,8 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { assertCurrentDesktopBuild } from '../scripts/build-inputs.mjs'
-import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
+import { closeScratchDesign } from './close-scratch-design.mjs'
+import { createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 import { certifiedPixels } from './desktop-review/window.mjs'
 
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -142,10 +143,11 @@ try {
   await page.keyboard.press('Enter')
   await expect(page.getByTestId('vector-edit-toolbar')).toBeVisible()
   await expect(page.getByTestId('vector-anchor')).toHaveCount(4)
-  await expect(page.getByTestId('sketch-point-controls')).toBeVisible()
-  await expect(page.getByTestId('vector-network-summary')).toContainText('顶点')
+  await expect(shell).toHaveAttribute('data-ui-mode', 'figma')
   await page.getByTestId('vector-anchor').first().click()
-  await page.getByRole('button', { name: '镜像角度和长度' }).click()
+  const points = page.getByTestId('vector-point-controls')
+  await expect(points).toBeVisible()
+  await points.getByTestId('vector-point-mode-mirrored').click()
   await expect.poll(async () => (await state()).nodes.find(node => node.id === shapeId)?.curveModes).toEqual(expect.anything())
   current = await state()
   const modes = current.nodes.find(node => node.id === shapeId)?.curveModes
@@ -168,7 +170,7 @@ try {
   console.log('[PASS] branch adds a fifth edge and both edits undo')
 
   await canvas.focus()
-  await page.keyboard.press('Enter')
+  if (!await page.getByTestId('vector-edit-toolbar').isVisible()) await page.keyboard.press('Enter')
   await expect(page.getByTestId('vector-anchor')).toHaveCount(4)
   const centers = await page.getByTestId('vector-anchor').evaluateAll(nodes => nodes.map(node => {
     const rect = node.getBoundingClientRect()
@@ -191,7 +193,7 @@ try {
   console.log('[PASS] scissors hover-cut splits one edge and undoes')
 
   await canvas.focus()
-  await page.keyboard.press('Enter')
+  if (!await page.getByTestId('vector-edit-toolbar').isVisible()) await page.keyboard.press('Enter')
   await expect(page.getByTestId('vector-anchor')).toHaveCount(4)
   const body = await page.getByTestId('vector-anchor').evaluateAll(nodes => {
     const points = nodes.map(node => {
@@ -252,7 +254,8 @@ try {
   const beforeIds = (await state()).pageChildren
   await canvas.focus()
   await page.keyboard.press(`${primaryKey}+k`)
-  const rotateCommand = page.locator('[data-command="rotate-copies"]')
+  await page.locator('.command-search-dialog input').first().fill('旋转副本')
+  const rotateCommand = page.locator('.command-search-dialog [data-command="rotate-copies"]')
   await expect(rotateCommand).toBeVisible()
   await rotateCommand.click()
   const dialog = page.getByRole('dialog', { name: '旋转副本' })
@@ -283,6 +286,8 @@ try {
   const anchors = page.getByTestId('vector-anchor')
   await expect(anchors).toHaveCount(4)
   await anchors.first().click()
+  await expect(page.getByTestId('sketch-point-controls')).toBeVisible()
+  await expect(page.getByTestId('vector-network-summary')).toContainText('顶点')
   const radius = page.getByLabel('顶点圆角', { exact: true })
   await expect(radius).toHaveValue('0')
   const originalPixels = webgpu ? (await certifiedPixels(canvas, page)).hash : undefined
@@ -341,9 +346,14 @@ try {
     return { x: (points[0].x + points[1].x) / 2, y: (points[0].y + points[1].y) / 2 }
   })
   await canvas.focus()
+  // The first Escape clears the selected anchor. The next exits point editing.
+  await page.keyboard.press('Escape')
+  await expect.poll(async () => (await state()).tool).toBe('vector')
   await page.keyboard.press('Escape')
   await expect.poll(async () => (await state()).tool).toBe('select')
   await page.keyboard.press('x')
+  await expect.poll(async () => (await state()).tool).toBe('marquee')
+  await page.keyboard.press('Escape')
   await expect.poll(async () => (await state()).tool).toBe('select')
   await clickMenu(['图层', '路径', '剪刀'])
   await expect(canvas).toHaveClass(/canvas-cut/)
@@ -351,7 +361,10 @@ try {
   await expect(page.getByTestId('scissors-hover-edge')).toBeVisible()
   await page.mouse.click(rightEdge.x - 1, rightEdge.y)
   await expect.poll(async () => (await currentShape()).vectorGeometry).toBe(null)
-  assert.ok((await currentShape()).edgeCount > 4)
+  // Sketch removes the hit segment. Figma splits the edge (checked above).
+  const openPath = await currentShape()
+  assert.equal(openPath.vertexCount, 4)
+  assert.equal(openPath.edgeCount, 3)
   await undo()
   await expect.poll(async () => (await currentShape()).vectorGeometry).toEqual(beforeMove)
   console.log('[PASS] Sketch Path menu activates scissors from selection and the cut can be undone')
@@ -365,5 +378,5 @@ try {
   } catch { /* The window may already be gone. */ }
   throw error
 } finally {
-  await closeTestElectron(scratch, app, app?.process(), { priorError: failed })
+  await closeScratchDesign(scratch, app, failed)
 }

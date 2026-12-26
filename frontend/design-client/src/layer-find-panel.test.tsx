@@ -468,3 +468,23 @@ test.each(['figma', 'sketch'] as const)('%s page name dialog selects the origina
   await act(async () => { editor.redo() })
   expect(editor.state.doc.pages[1].name).toBe('New name')
 })
+
+test('Windows Design search toggles advanced options without losing the query and closes back to layers', async () => {
+  Object.defineProperty(dom.window, 'coreDesktop', { value: { version: 1, platform: 'win32' } })
+  await renderLayers()
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="搜索图层"]')!.click())
+  const input = document.querySelector<HTMLInputElement>('.windows-find-bar input')!
+  expect(document.activeElement).toBe(input)
+  await typeQuery('Top Performance')
+  const [options, close] = document.querySelectorAll<HTMLButtonElement>('.windows-find-bar button')
+  expect(document.querySelector('.layer-find-toolbar')).toBeNull()
+  await act(async () => options.click())
+  expect(options.getAttribute('aria-expanded')).toBe('true')
+  expect(document.querySelector('[data-find-mode="replace"]')).not.toBeNull()
+  await act(async () => options.click())
+  expect(input.value).toBe('Top Performance')
+  expect(hits()).toHaveLength(2)
+  await act(async () => close.click())
+  expect(document.querySelector('.layer-find')).toBeNull()
+  expect(document.querySelector('[role="tree"]')).not.toBeNull()
+})

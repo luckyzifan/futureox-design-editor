@@ -501,6 +501,7 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
       : figmaBindings
     // Keep non-conflicting legacy shortcuts after the primary Windows labels.
     if (windowsFigma) {
+      if (layout.desktop) bindings.push({ command: 'copy-link', combo: 'Mod+L', physicalCode: 'KeyL' })
       if (!oldOutlines) bindings.push({ command: 'toggle-outlines', combo: 'Mod+Shift+O', physicalCode: 'KeyO' })
       bindings.push({ command: 'toggle-pixel-preview', combo: pixelPreviewShortcut(platform, 'figma'), physicalCode: 'KeyP' })
     }

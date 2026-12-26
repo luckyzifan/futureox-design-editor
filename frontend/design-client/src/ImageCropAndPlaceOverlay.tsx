@@ -432,7 +432,8 @@ export function PlaceImageStage({
         </div>
       )}
       <div className="interactive-crop-bar" data-testid="place-image-bar" onPointerDown={e => e.stopPropagation()}>
-        <span>
+        {/* Announce placement only once the lazy overlay can accept the first click. */}
+        <span role="status">
           {en
             ? `Place image (${placedIndex}/${placeState.total}) · Click or drag · Click shape to fill · Esc to cancel`
             : `置入图片 (${placedIndex}/${placeState.total}) · 单击或拖拽落图 · 点击图形直接填充 · Esc 取消`}

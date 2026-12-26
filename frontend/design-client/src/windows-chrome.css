@@ -83,3 +83,64 @@
   padding: 3px 5px;
 }
 .shortcut-reference[data-windows-design] kbd[data-used="true"] { background: var(--workspace-selected); }
+
+/* Windows Design menus use a compact primary list and keep extended
+   commands in flyouts. Heights are in CSS pixels before interface scaling. */
+.canvas-context-menu[data-windows-canvas] {
+  width: min(214px, calc(100vw - 16px));
+  padding: 7px;
+  border-radius: 12px;
+  scrollbar-width: thin;
+}
+.canvas-context-menu[data-windows-canvas] button {
+  min-height: 24px;
+  gap: 10px;
+  padding: 3px 8px;
+  font-size: 12px;
+  line-height: 18px;
+  border-radius: 5px;
+}
+.canvas-context-menu[data-windows-canvas] button > span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.canvas-context-menu[data-windows-canvas] kbd {
+  font-size: 11px;
+  color: #c7c7c7;
+}
+.canvas-context-menu[data-windows-canvas] button:disabled kbd { color: inherit; }
+.canvas-context-menu[data-windows-canvas] [role=separator] { margin: 8px 0; }
+.canvas-context-menu[data-windows-canvas] button[aria-expanded="true"] kbd { color: #fff; }
+
+.canvas-context-submenu[data-windows-canvas] { width: min(260px, calc(100vw - 16px)); }
+.layers-panel:has(.layers-tabpanel:not([hidden]) [data-windows-find]) > :is(.layers-pages, .layer-heading),
+.layers-tabpanel:has([data-windows-find="compact"]) .figma-layer-type-filters:not(:has([aria-pressed="true"])),
+.layer-find[data-find-empty] .layer-find-nav {
+  display: none;
+}
+.windows-find-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px;
+}
+.layer-find .windows-find-bar .layer-search {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  height: 28px;
+  gap: 5px;
+}
+.windows-find-bar .layer-search input { font-size: 12px; }
+.windows-find-bar button {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 5px;
+  color: var(--workspace-text);
+  background: transparent;
+}
+.windows-find-bar button:is(:hover, [aria-expanded="true"]) { background: var(--workspace-selected); }
