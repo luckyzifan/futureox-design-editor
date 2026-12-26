@@ -3,6 +3,7 @@ import { canvasGridSettings, resetCanvasGridSettings } from './canvas-grid-prefe
 import { opaqueHexColor } from './color-field'
 import { emptySystem } from './design-system'
 import type { Editor } from './engine'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { interactivePath } from './selection-hierarchy'
 import type { DesignDocument, DesignNode } from './model'
 
@@ -116,9 +117,7 @@ export function sketchGridFor(map: SketchGridMap | undefined, id: string): Parti
   }
 }
 
-/** Resolve the page, one frame, or every selected frame as one target.
- * Mixed page layers and frames, locked/hidden/stale selections resolve to none. */
-export function sketchGridTarget(editor: Editor): SketchGridTarget | undefined {
+function resolveGridTarget(editor: Editor): SketchGridTarget | undefined {
   const { doc, page, selection } = editor.state
   if (!doc.pages.some(item => item.id === page)) return
   if (!selection.length) return { id: page, pageId: page }
@@ -138,10 +137,26 @@ export function sketchGridTarget(editor: Editor): SketchGridTarget | undefined {
   return { id: frames[0].id, pageId: page, frame: frames[0], frameIds: frames.map(frame => frame.id) }
 }
 
+/** Resolve the page, one frame, or every selected frame as one editable target.
+ * Mixed page layers and frames, locked/hidden/stale selections, read-only documents,
+ * protected pages, and external library frames resolve to none. */
+export function sketchGridTarget(editor: Editor): SketchGridTarget | undefined {
+  const { doc, page } = editor.state
+  if (editor.readOnly || isProtectedPage(doc, page)) return
+  const target = resolveGridTarget(editor)
+  if (!target) return
+  const frameIds = target.frameIds ?? (target.frame ? [target.frame.id] : [])
+  if (frameIds.length) {
+    const protectedScope = createProtectedNodeScope(doc, editor.parentMap(doc))
+    if (frameIds.some(id => protectedNodeReason(doc, id, protectedScope) !== null)) return
+  }
+  return target
+}
+
 export function sketchLayoutShown(editor: Editor) {
   const { doc, showAuthoredLayout, page, selection } = editor.state
   if (showAuthoredLayout !== undefined) return showAuthoredLayout
-  const target = selection.length ? sketchGridTarget(editor) : undefined
+  const target = selection.length ? resolveGridTarget(editor) : undefined
   const ids = target?.frameIds ?? [target?.id ?? page]
   const map = sketchGridMap(doc)
   return ids.some(id => {

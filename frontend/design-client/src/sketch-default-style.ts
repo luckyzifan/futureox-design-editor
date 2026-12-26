@@ -1,6 +1,8 @@
 import { cloneValue } from './draft'
-import type { DesignNode, Effect, Paint, Stroke, TextStyle } from './model'
+import { uid, type DesignNode, type Effect, type Paint, type Stroke, type TextStyle } from './model'
 import { resourceLimits } from './resource-budget'
+import { isSketchInstanceTintPaint } from './sketch-tint-fills'
+import { supportsStrokeAlignment } from './stroke-profile'
 
 /** Host-owned Sketch "Set as Default Style" preference. It never comes from
  * document content or an imported layer, and it is bounded before it can be
@@ -78,8 +80,9 @@ function validTextStyle(value: unknown): value is TextStyle {
 function bounded(value: unknown): SketchDefaultStyle | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const record = value as Record<string, unknown>
-  const fills = Array.isArray(record.fills) && record.fills.length <= MAX_DEFAULT_STYLE_PAINTS && record.fills.every(validPaint)
+  const rawFills = Array.isArray(record.fills) && record.fills.length <= MAX_DEFAULT_STYLE_PAINTS && record.fills.every(validPaint)
     ? record.fills as Paint[] : null
+  const fills = rawFills ? rawFills.filter(paint => !isSketchInstanceTintPaint(paint)) : null
   const strokes = Array.isArray(record.strokes) && record.strokes.length <= MAX_DEFAULT_STYLE_PAINTS && record.strokes.every(validStroke)
     ? record.strokes as Stroke[] : null
   const effects = Array.isArray(record.effects) && record.effects.length <= MAX_DEFAULT_STYLE_EFFECTS && record.effects.every(validEffect)
@@ -121,11 +124,12 @@ function load() {
 function changed() { listeners.forEach(listener => listener()) }
 
 function captureRecipe(node: DesignNode): SketchDefaultStyle | null {
-  if (node.fills.length > MAX_DEFAULT_STYLE_PAINTS || node.strokes.length > MAX_DEFAULT_STYLE_PAINTS ||
+  const fills = node.fills.filter(paint => !isSketchInstanceTintPaint(paint))
+  if (fills.length > MAX_DEFAULT_STYLE_PAINTS || node.strokes.length > MAX_DEFAULT_STYLE_PAINTS ||
       node.effects.length > MAX_DEFAULT_STYLE_EFFECTS) return null
   const isText = node.kind === 'text'
   return bounded({
-    fills: cloneValue(node.fills), strokes: cloneValue(node.strokes), effects: cloneValue(node.effects),
+    fills: cloneValue(fills), strokes: cloneValue(node.strokes), effects: cloneValue(node.effects),
     radii: [...node.radii], cornerStyle: node.cornerStyle, cornerStyles: node.cornerStyles ? cloneValue(node.cornerStyles) : undefined,
     smoothing: node.smoothing,
     ...(isText ? {
@@ -135,26 +139,57 @@ function captureRecipe(node: DesignNode): SketchDefaultStyle | null {
   })
 }
 
+function cloneRecipeFills(fills: readonly Paint[]): Paint[] {
+  return fills
+    .filter(fill => !isSketchInstanceTintPaint(fill))
+    .map(fill => {
+      const next = cloneValue(fill) as Paint
+      next.id = uid()
+      return next
+    })
+}
+
+function cloneRecipeStrokes(
+  strokes: readonly Stroke[],
+  normalizeAlign: boolean,
+  markers?: readonly Stroke[],
+): Stroke[] {
+  return strokes.map((source, index) => {
+    const next = cloneValue(source) as Stroke
+    next.id = uid()
+    if (next.paint) next.paint.id = uid()
+    if (normalizeAlign) next.align = 'center'
+    if (markers) {
+      const prior = markers[index] ?? markers[0]
+      if (prior?.startMarker && prior.startMarker !== 'none') next.startMarker = prior.startMarker
+      if (prior?.endMarker && prior.endMarker !== 'none') next.endMarker = prior.endMarker
+    }
+    return next
+  })
+}
+
+function cloneRecipeEffects(effects: readonly Effect[]): Effect[] {
+  return effects.map(fx => {
+    const next = cloneValue(fx) as Effect
+    next.id = uid()
+    return next
+  })
+}
+
 function applyRecipe(node: DesignNode, style: SketchDefaultStyle): boolean {
+  const normalizeStrokeAlign = !supportsStrokeAlignment(node)
   if (node.kind === 'line') {
     // Lines and arrows need a stroke (and arrows keep their markers) even when
     // the captured default came from an unstroked rectangle. They also never
     // become filled shapes merely because the donor shape had a fill.
     if (style.strokes.length) {
-      const markers = node.strokes
-      node.strokes = style.strokes.map((source, index) => {
-        const next = cloneValue(source) as Stroke
-        const prior = markers[index] ?? markers[0]
-        if (prior?.startMarker && prior.startMarker !== 'none') next.startMarker = prior.startMarker
-        if (prior?.endMarker && prior.endMarker !== 'none') next.endMarker = prior.endMarker
-        return next
-      })
+      node.strokes = cloneRecipeStrokes(style.strokes, true, node.strokes)
     }
   } else {
-    node.fills = cloneValue(style.fills) as Paint[]
-    node.strokes = cloneValue(style.strokes) as Stroke[]
+    node.fills = cloneRecipeFills(style.fills)
+    node.strokes = cloneRecipeStrokes(style.strokes, normalizeStrokeAlign)
   }
-  node.effects = cloneValue(style.effects) as Effect[]
+  node.effects = cloneRecipeEffects(style.effects)
   if (node.kind === 'rectangle') {
     node.radii = [...style.radii] as [number, number, number, number]
     if (style.cornerStyle) node.cornerStyle = style.cornerStyle

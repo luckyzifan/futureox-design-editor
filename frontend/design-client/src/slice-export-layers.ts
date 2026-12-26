@@ -1,4 +1,5 @@
-import { emptySystem } from './design-system'
+import { componentLibraryOwners, emptySystem } from './design-system'
+import { protectedPageIds } from './fig-document'
 import type { DesignDocument, DesignNode } from './model'
 
 /** Sketch `exportOptions.layerOptions` modes for slice layers:
@@ -81,22 +82,45 @@ export function readSliceIncludedLayerIds(doc: DesignDocument, node: DesignNode)
   }
 }
 
+function collectSubtreeNodeIds(doc: DesignDocument, roots: readonly string[], out: Set<string>): void {
+  const stack = [...roots]
+  while (stack.length > 0) {
+    const current = stack.pop()
+    if (!current || out.has(current)) continue
+    out.add(current)
+    const node = doc.nodes[current]
+    if (!node) continue
+    for (const child of node.children) stack.push(child)
+    if (node.instance?.slotContents) {
+      for (const slotRoots of Object.values(node.instance.slotContents)) {
+        for (const rootId of slotRoots) stack.push(rootId)
+      }
+    }
+  }
+}
+
 function pageNodeIdSet(doc: DesignDocument, pageId: string | undefined): Set<string> | undefined {
   if (!pageId) return undefined
   const page = doc.pages.find(candidate => candidate.id === pageId)
   if (!page) return new Set()
   const ids = new Set<string>()
-  const stack = [...page.children]
-  while (stack.length > 0) {
-    const current = stack.pop()
-    if (!current || ids.has(current)) continue
-    ids.add(current)
-    const node = doc.nodes[current]
-    if (node) {
-      for (const child of node.children) stack.push(child)
+  collectSubtreeNodeIds(doc, page.children, ids)
+  return ids
+}
+
+function protectedDocumentNodeIds(doc: DesignDocument): Set<string> {
+  const excluded = new Set<string>()
+  const hiddenPages = protectedPageIds(doc)
+  if (hiddenPages.size > 0) {
+    for (const page of doc.pages) {
+      if (hiddenPages.has(page.id)) collectSubtreeNodeIds(doc, page.children, excluded)
     }
   }
-  return ids
+  if (doc.designSystem) {
+    const libraryOwned = [...componentLibraryOwners(doc.designSystem).keys()]
+    if (libraryOwned.length > 0) collectSubtreeNodeIds(doc, libraryOwned, excluded)
+  }
+  return excluded
 }
 
 /** Resolve stored Sketch `includedLayerIds` (native Futureox node IDs or imported
@@ -108,9 +132,10 @@ export function resolveSliceIncludedNodeIds(
 ): string[] {
   if (!rawIds.length) return []
   const allowedOnPage = pageNodeIdSet(doc, pageId)
+  const excluded = allowedOnPage ? undefined : protectedDocumentNodeIds(doc)
   const candidatePool = allowedOnPage
     ? [...allowedOnPage]
-    : Object.keys(doc.nodes)
+    : Object.keys(doc.nodes).filter(id => !excluded?.has(id))
   const byUpper = new Map<string, string>()
   const bySketchBinding = new Map<string, string>()
   for (const id of candidatePool) {
@@ -129,7 +154,7 @@ export function resolveSliceIncludedNodeIds(
     if (!trimmed) continue
     let match: string | undefined
     const direct = doc.nodes[trimmed]
-    if (direct && direct.kind !== 'slice' && (!allowedOnPage || allowedOnPage.has(trimmed))) {
+    if (direct && direct.kind !== 'slice' && !excluded?.has(trimmed) && (!allowedOnPage || allowedOnPage.has(trimmed))) {
       match = trimmed
     } else {
       const upper = trimmed.toUpperCase()
@@ -243,7 +268,14 @@ export function pageCandidateSliceLayers(
     if (visited.has(id)) return
     visited.add(id)
     const node = doc.nodes[id]
-    if (!node || node.instanceOrigin) return
+    if (!node) return
+    if (node.instanceOrigin) {
+      // Materialized slot hosts carry instanceOrigin, while user-authored layers
+      // assigned into those slots do not; traverse through to surface slot content
+      // without exposing inherited template layers.
+      for (const childId of node.children) walk(childId, depth)
+      return
+    }
     if (id !== sliceId && node.kind !== 'slice') {
       out.push({
         id: node.id,
@@ -254,6 +286,11 @@ export function pageCandidateSliceLayers(
       })
     }
     for (const childId of node.children) walk(childId, depth + 1)
+    if (node.instance?.slotContents) {
+      for (const slotRoots of Object.values(node.instance.slotContents)) {
+        for (const rootId of slotRoots) walk(rootId, depth + 1)
+      }
+    }
   }
   for (const childId of page.children) walk(childId, 0)
   return out
