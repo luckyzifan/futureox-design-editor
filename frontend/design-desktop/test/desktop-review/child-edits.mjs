@@ -52,20 +52,30 @@ async function observe(canvas, target, id) {
         editor.parentMap(doc).get(id) !== parent) throw Error('CHILD_TARGET_CHANGED')
       if (JSON.stringify(node.effects) !== effects) throw Error('CHILD_EFFECT_CHANGED')
       if (save) poses.push(pose(node))
-      return { version, active: editor.interactionActive, matrix: node.transform,
+      return { version, active: editor.interactionActive, matrix: node.transform, width: node.width, height: node.height,
         restored: poses.lastIndexOf(pose(node)), zoom: editor.state.view.zoom }
     }
   }, { id, effect: target.effect, image: target.image })
 }
 
-async function gesturePoints(canvas, rotation) {
-  return canvas.evaluate((element, rotation) => {
+async function gesturePoints(canvas, action) {
+  return canvas.evaluate((element, action) => {
     const outline = element.querySelector('[data-testid=canvas-selection-outline]')?.getBoundingClientRect()
     if (!outline?.width || !outline.height) throw Error('CHILD_OUTLINE_UNAVAILABLE')
     const x = outline.x + outline.width / 2, y = outline.y + outline.height / 2
     const rect = element.getBoundingClientRect()
     const inside = ([u, v]) => u > rect.left && v > rect.top && u < rect.right && v < rect.bottom
-    if (!rotation) {
+    if (action === 'resize') {
+      for (const handle of element.querySelectorAll('[data-testid^="resize-"]')) {
+        const r = handle.getBoundingClientRect()
+        const from = [r.x + r.width / 2, r.y + r.height / 2]
+        if (!inside(from) || document.elementFromPoint(...from) !== handle) continue
+        const to = [from[0] + (x - from[0]) * .15, from[1] + (y - from[1]) * .15]
+        if (inside(to) && Math.hypot(to[0] - from[0], to[1] - from[1]) > 10) return { from, to }
+      }
+      throw Error('CHILD_RESIZE_HANDLE_UNAVAILABLE')
+    }
+    if (action === 'move') {
       const from = [x, y], to = [x + 36, y + 22]
       if (!inside(from) || !inside(to)) throw Error('CHILD_DRAG_OFFSCREEN')
       return { from, to }
@@ -83,7 +93,7 @@ async function gesturePoints(canvas, rotation) {
       }
     }
     throw Error('CHILD_ROTATION_HANDLE_UNAVAILABLE')
-  }, rotation)
+  }, action)
 }
 
 async function exercise({ page, expect, note }, canvas, target) {
@@ -120,11 +130,12 @@ async function exercise({ page, expect, note }, canvas, target) {
   const phases = process.platform === 'win32' && process.argv.includes('--full') ? [] : undefined
   const completed = [before]
   try {
-    for (const action of ['move', 'rotate', 'move']) {
+    const actions = ['move', 'rotate', 'move']
+    if (target.withResize) actions.push('resize')
+    for (const action of actions) {
       note(action)
-      const rotation = action === 'rotate'
       const prior = await read()
-      const { from, to } = await gesturePoints(canvas, rotation)
+      const { from, to } = await gesturePoints(canvas, action)
       await page.mouse.move(...from)
       await page.mouse.down()
       try {
@@ -152,20 +163,28 @@ async function exercise({ page, expect, note }, canvas, target) {
       }
       assert.ok(after.matrix.every(Number.isFinite), 'CHILD_INVALID_TRANSFORM')
       const changed = offset => Math.abs(after.matrix[offset] - prior.matrix[offset]) > 1e-5
-      if (rotation) assert.ok([0, 1, 2, 3].some(changed), 'CHILD_ROTATION_MISSING')
+      if (action === 'resize') {
+        assert.ok(after.width > 0 && after.height > 0 && (after.width !== prior.width || after.height !== prior.height),
+          'CHILD_RESIZE_MISSING')
+      } else if (action === 'rotate') assert.ok([0, 1, 2, 3].some(changed), 'CHILD_ROTATION_MISSING')
       else assert.ok((changed(4) || changed(5)) && ![0, 1, 2, 3].some(changed), 'CHILD_TRANSLATION_MISSING')
     }
     const moved = await certifiedPixels(canvas, page, original.zoom)
     assert.notEqual(moved.hash, before.hash, 'CHILD_CONTENT_UNCHANGED')
-    for (const index of [2, 1, 0]) {
-      note('undo')
+    const history = async (index, redo = false) => {
+      note(redo ? 'redo' : 'undo')
       await canvas.focus()
-      await page.keyboard.press(undo)
+      await page.keyboard.press(redo ? (process.platform === 'darwin' ? 'Meta+Shift+z' : 'Control+Shift+z') : undo)
       await expect.poll(async () => (await read()).restored).toBe(index)
       await nextFrame()
       if (target.verifySteps || target.verifyPixels) {
         assert.deepEqual(await certifiedPixels(canvas, page, original.zoom), completed[index], 'CHILD_UNDO_INTERMEDIATE_PIXELS_DIFFER')
       }
+    }
+    for (let i = actions.length - 1; i >= 0; i--) await history(i)
+    if (target.withResize) {
+      for (let i = 1; i <= actions.length; i++) await history(i, true)
+      for (let i = actions.length - 1; i >= 0; i--) await history(i)
     }
     const restored = await certifiedPixels(canvas, page, original.zoom)
     assert.deepEqual(restored, before, 'CHILD_UNDO_PIXELS_DIFFER')
@@ -235,7 +254,7 @@ async function verifyClipboardEdit(page, expect, canvas, zoom, before, nextFrame
   }
 }
 
-export async function childEdits(window, fixture, kind, mode) {
+export async function childEdits(window, fixture, kind, mode, { resizeIndex } = {}) {
   const { page } = window
   const { canvas } = await importLocal(window, fixture, kind === 'sketch117' || kind === 'turnover' ? '117.sketch' : 'review.fig', mode)
   await page.locator('.layer-list [data-layer-id]').first().waitFor({ timeout: 60_000 })
@@ -244,6 +263,10 @@ export async function childEdits(window, fixture, kind, mode) {
   await page.keyboard.press('Shift+1')
   await exactFrame(page, { timeoutMs: 60_000 })
   const observations = []
+  if (resizeIndex !== undefined) {
+    const target = targets[kind][resizeIndex]
+    return { observations: [await exercise(window, canvas, { ...target, withResize: true, verifyPixels: true })] }
+  }
   for (const target of targets[kind]) {
     // Retain every intermediate pose on Mac, not just the terminal undo.
     const checks = process.platform === 'darwin' ? { ...target, verifyPixels: true } : target
