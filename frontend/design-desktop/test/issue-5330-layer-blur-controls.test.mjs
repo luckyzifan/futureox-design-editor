@@ -293,6 +293,6 @@ test('#5330 source contracts keep current layer disclosure and BlurEffectPanel e
   assert.match(blurPanel, /setProgressiveMode/)
   assert.match(inspector, /blur: '图层模糊'/)
   assert.match(inspector, /<LiveBlurEffectPanel/)
-  assert.match(inspector, /<EffectsAddMenu items=\{effectAddItems\}/)
+  assert.match(inspector, /<EffectsAddMenu disabled=\{propertyEditBlocked\} items=\{effectAddItems\} onChoose=\{addEffectChoice\}/)
   assert.match(effectsMenu, /role="menuitem"/)
 })
