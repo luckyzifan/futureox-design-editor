@@ -114,6 +114,16 @@ const sketchBranches = {
   data: [],
 } satisfies Record<string, EditorCommand[]>
 type SketchBranch = keyof typeof sketchBranches
+const windowsClipboard: EditorCommand[] = ['copy', 'paste-here', 'paste-to-replace']
+const windowsStack: EditorCommand[] = ['bring-to-front', 'send-to-back']
+const windowsStructure: EditorCommand[] = ['convert-section', 'section-selection', 'group', 'frame-selection', 'ungroup', 'flatten', 'outline-stroke', 'mask-selection']
+const windowsLayout: EditorCommand[] = ['auto-layout', 'remove-auto-layout', 'suggest-auto-layout', 'create-component', 'detach-instance', 'go-to-main-component', 'reset-instance']
+const windowsVisibility: EditorCommand[] = ['show-selection', 'hide-selection', 'lock-selection', 'unlock-selection']
+const windowsFlip: EditorCommand[] = ['flip-horizontal', 'flip-vertical']
+const windowsPrimary = new Set<EditorCommand>([...windowsClipboard, ...windowsStack, ...windowsStructure, ...windowsLayout,
+  ...windowsVisibility, ...windowsFlip, 'figma-show-comments'])
+const propertyKeys = new Set<EditorCommand>(['copy-properties', 'paste-properties', 'copy-fills', 'copy-strokes', 'copy-effects'])
+
 type MenuBranch = SketchBranch | 'more' | 'pages' | 'plugins' | 'widgets' | 'copy-as' | 'selection' | 'order' | 'transform' | 'geometry' | 'view'
 const sketchDirect: EditorCommand[] = [
   'cut', 'copy', 'paste', 'duplicate', 'delete',
@@ -180,7 +190,7 @@ function useRowBoundMaxHeight(menu: RefObject<HTMLElement | null>, top: number |
 export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.state.selection.length ? 'canvas' : 'empty-canvas',
   candidates = [], layerPickerOnly = false, vectorTarget, onLayerPreview, onClose, onEditText, onToggleUi, interfaceVisible = true,
   onCollapseLayers, onExpandAllLayers, onCollapseOtherLayers }: CanvasContextMenuProps) {
-  const { locale, uiMode } = useInterfacePreferences(), text = canvasText[locale]
+  const { locale, uiMode, figmaKeyboardLayout } = useInterfacePreferences(), text = canvasText[locale]
   useBodyOverlayPresence('canvasContextMenuOpen')
   const previousUiMode = useRef(uiMode)
   useEffect(() => {
@@ -219,7 +229,11 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   const figma = uiMode === 'figma', empty = origin === 'empty-canvas', figmaDevReadOnly = figma && figmaDevMode()
   const enLocale = locale === 'en'
   const busyOrActive = state.busy || editor.interactionActive
-  const toggleUiShortcut = shortcutLabel('toggle-ui', { profile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, profileExplicit: profileMode !== 'follow-layout' }) ?? formatShortcutCombo(figma ? 'Mod+\\' : 'Mod+.', shortcutPlatform())
+  const winCanvas = figma && profile === 'figma-like' && desktopBridge()?.platform === 'win32' &&
+    (empty || origin === 'canvas') && !layerPickerOnly && !vectorTarget && !figmaDevReadOnly
+  const shortcutContext = { profile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode,
+    profileExplicit: profileMode !== 'follow-layout', ...(winCanvas ? { keyboardLayout: figmaKeyboardLayout } : {}) }
+  const toggleUiShortcut = shortcutLabel('toggle-ui', shortcutContext) ?? formatShortcutCombo(figma ? 'Mod+\\' : 'Mod+.', shortcutPlatform())
   const primaryBranch = layerPickerOnly ? 'layers' : null
   const flyout = !layerPickerOnly ? branch : null
   const plugins = branch?.name === 'plugins'
@@ -239,9 +253,9 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     geometry: locale === 'en' ? 'Geometry' : '几何',
     view: text.viewMenu,
     widgets: text.widgets,
-    layers: figma || layerPickerOnly ? text.selectLayer : locale === 'en' ? 'Select' : '选择', pages: send ? (locale === 'en' ? 'Send To' : '发送至') : text.moveToPage, plugins: text.plugins, 'copy-as': text.copyAs, selection: text.selectSame,
+    layers: figma || layerPickerOnly ? text.selectLayer : locale === 'en' ? 'Select' : '选择', pages: send ? (locale === 'en' ? 'Send To' : '发送至') : text.moveToPage, plugins: text.plugins, 'copy-as': winCanvas ? (enLocale ? 'Copy/Paste as' : '复制/粘贴为') : text.copyAs, selection: text.selectSame,
   }
-  const items = layerPickerOnly ? [] : canvasContextItems(editor, { profile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, profileExplicit: profileMode !== 'follow-layout' }, uiMode, origin)
+  const items = layerPickerOnly ? [] : canvasContextItems(editor, shortcutContext, uiMode, origin)
   const parents = editor.parentMap(state.doc), locked = !layerPickerOnly && !!lockedSelectionIds(editor).length
   const visible = useMemo(() => candidates.filter((candidate) => {
     let id: string | undefined = candidate.id
@@ -260,10 +274,13 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     // scaled; convert so the clamp reserves the menu's visual size (#4725).
     const scale = bodyPortalScale()
     const rect = menu.getBoundingClientRect()
-    const size = { width: Math.max(rect.width, menu.scrollWidth * scale), height: Math.max(rect.height, menu.scrollHeight * scale) }
+    // Include borders and round up fractional Windows row heights to avoid
+    // showing a scrollbar when the entire menu fits.
+    const height = menu.scrollHeight + (winCanvas ? menu.offsetHeight - menu.clientHeight + 1 : 0)
+    const size = { width: Math.max(rect.width, menu.scrollWidth * scale), height: Math.max(rect.height, height * scale) }
     const next = clampContextMenu({ x, y }, size, { width: window.innerWidth, height: window.innerHeight })
     setPosition((old) => old.x === next.x && old.y === next.y ? old : next)
-  }, [x, y, primaryBranch, plugins ? pluginRows.length : 0, locale])
+  }, [x, y, primaryBranch, winCanvas, plugins ? pluginRows.length : 0, locale])
   useLayoutEffect(() => {
     const menu = root.current
     if (menu) (menuButtons(menu)[0] ?? menu).focus({ preventScroll: true })
@@ -458,6 +475,20 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     return item ? [menuCommand(item)] : []
   })
   function renderBranch(name: MenuBranch) {
+    if (winCanvas && name === 'more') return <>
+      {winExtras.map(menuCommand)}
+      {winExtras.length > 0 && aiSection && <div role="separator" />}
+      {aiSection}
+    </>
+    if (winCanvas && name === 'copy-as') {
+      const link = byCommand.get('copy-link')
+      const properties = items.filter(row => row.group === 'copy-as' && propertyKeys.has(row.command))
+      return <>
+        {link && menuCommand({ ...link, label: enLocale ? 'Copy link to selection' : '复制选区链接' })}
+        {items.filter(row => row.group === 'copy-as' && row !== link && !propertyKeys.has(row.command)).map(menuCommand)}
+        {properties.length > 0 && <><div role="separator" />{properties.map(menuCommand)}</>}
+      </>
+    }
     if (name === 'view') return <>
       {commandRows(['toggle-rulers', 'toggle-grid', 'toggle-layout-grids'])}
       {onToggleUi && <button type="button" role="menuitemcheckbox" aria-label={text.showInterface}
@@ -621,6 +652,50 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     {aiSection}
     <div role="separator" />
   </>
+  // Keep the measured Windows canvas order, retaining local-only commands
+  // under More. Use the model's rows for disabled states and custom bindings.
+  const winExtras = winCanvas ? items.filter(item =>
+    item.command !== 'move-to-page' && item.group !== 'copy-as' && (item.group !== 'boolean' || !byCommand.has('boolean-union')) && !windowsPrimary.has(item.command)) : []
+  const winMenu = () => <>
+    {empty ? <>
+      {commandRows(['paste-here'])}
+      <div role="separator" />
+      {onToggleUi && <button type="button" role="menuitem" data-menu-command="toggle-ui" disabled={busyOrActive}
+        onClick={() => { close.current(); onToggleUi() }}>
+        <span className="context-label">{text.toggleUi}</span><kbd>{toggleUiShortcut}</kbd>
+      </button>}
+      {commandRows(['figma-show-comments'])}
+      <div role="separator" />
+      <button type="button" role="menuitem" data-menu-command="open-command-search" disabled={busyOrActive}
+        onClick={() => { close.current(); requestCommandSearch(previousFocus.current) }}>
+        <span className="context-label">{enLocale ? 'Actions…' : '快速操作…'}</span>
+        <kbd>{shortcutLabel('open-command-search', shortcutContext)}</kbd>
+      </button>
+    </> : <>
+      {commandRows(windowsClipboard)}
+      {items.some(item => item.group === 'copy-as') && branchButton('copy-as', busyOrActive)}
+      <div role="separator" />
+      {visible.length > 0 && branchButton('layers', busyOrActive)}
+      {commandRows(windowsStack)}
+      <div role="separator" />
+      {onEditText && selected?.kind === 'text' && !locked && <button type="button" role="menuitem"
+        disabled={busyOrActive} onClick={() => { close.current(); onEditText(selected.id) }}>{text.editText}</button>}
+      {commandRows(windowsStructure)}
+      {byCommand.has('boolean-union') && branchButton('boolean', busyOrActive)}
+      <div role="separator" />
+      {commandRows(windowsLayout)}
+    </>}
+    {pluginPicker}
+    {branchButton('widgets', !desktopBridge()?.plugins?.list || busyOrActive)}
+    {!empty && pagePicker(busyOrActive || locked || realPages(state.doc).length < 2)}
+    {(winExtras.length > 0 || aiSection) && branchButton('more', busyOrActive)}
+    {!empty && <>
+      <div role="separator" />
+      {commandRows(windowsVisibility)}
+      <div role="separator" />
+      {commandRows(windowsFlip)}
+    </>}
+  </>
   const vectorNodeTarget = vectorTarget ? state.doc.nodes[vectorTarget.nodeId] : undefined
   const renderVectorMenu = () => {
     if (!vectorTarget || !vectorNodeTarget) return null
@@ -740,13 +815,13 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   const menuLayoutHeight = Math.min(maxHeight ?? Infinity, root.current?.clientHeight || maxHeight || 0)
   return createPortal(<>
     <div ref={root} role="menu" aria-label={primaryBranch ? labels[primaryBranch] : menuLabel} className="canvas-context-menu"
-      data-ui-mode={uiMode} data-menu-origin={origin} data-vector-context-menu={vectorTarget && vectorNodeTarget ? 'true' : undefined}
+      data-ui-mode={uiMode} data-windows-canvas={winCanvas || undefined} data-menu-origin={origin} data-vector-context-menu={vectorTarget && vectorNodeTarget ? 'true' : undefined}
       style={{ left: position.x, top: position.y, maxHeight: maxHeight }} tabIndex={-1}
       onPointerDown={event => event.stopPropagation()} onPointerMove={syncPointerFocus} onPointerUp={event => event.stopPropagation()}
       onPointerLeave={() => onLayerPreview?.(null)} onScroll={() => { updateScrollHints(); if (flyout) closeBranch(false) }}
       onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()} onWheel={event => event.stopPropagation()}
       onContextMenu={event => { event.preventDefault(); event.stopPropagation() }} onKeyDown={event => onMenuKeyDown(event)}>
-      {vectorTarget && vectorNodeTarget ? renderVectorMenu() : primaryBranch ? renderBranch(primaryBranch) : <>
+      {vectorTarget && vectorNodeTarget ? renderVectorMenu() : primaryBranch ? renderBranch(primaryBranch) : winCanvas ? winMenu() : <>
         {!empty && onEditText && selected?.kind === 'text' && !locked && !figmaDevReadOnly && <>
           <button type="button" role="menuitem" disabled={busyOrActive} onClick={() => { close.current(); onEditText(selected.id) }}>{text.editText}</button>
           <div role="separator" />
@@ -825,7 +900,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
       data-visible={scrollHints.bottom || undefined} aria-hidden="true"
       style={{ left: position.x, top: position.y + Math.max(0, menuLayoutHeight - 14) * portalScale, width: scrollHintWidth }} />
     {flyout && <div ref={submenu} id={submenuId} role="menu" tabIndex={-1} aria-label={labels[flyout.name]}
-      className="canvas-context-menu canvas-context-submenu" data-ui-mode={uiMode}
+      className="canvas-context-menu canvas-context-submenu" data-ui-mode={uiMode} data-windows-canvas={winCanvas || undefined}
       style={{ left: childPosition?.x ?? -1000, top: childPosition?.y ?? -1000, maxHeight: childMaxHeight }}
       onPointerEnter={() => window.clearTimeout(hoverClose.current)} onPointerLeave={() => onLayerPreview?.(null)}
       onPointerDown={event => event.stopPropagation()} onPointerMove={syncPointerFocus} onPointerUp={event => event.stopPropagation()}

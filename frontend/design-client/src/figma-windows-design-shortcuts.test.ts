@@ -52,7 +52,7 @@ const shortcuts: Record<string, ShortcutAction> = {
   'Ctrl+Shift+H': 'toggle-visibility', 'Ctrl+Shift+L': 'toggle-lock',
   'Ctrl+C': 'copy', 'Ctrl+X': 'cut', 'Ctrl+V': 'paste', 'Ctrl+Shift+R': 'paste-to-replace',
   'Ctrl+Shift+V': 'paste-over-selection', 'Ctrl+D': 'duplicate', 'Ctrl+R': 'rename', 'Ctrl+F': 'open-layer-find',
-  'Ctrl+Shift+C': 'copy-as-png', 'Ctrl+Alt+C': 'copy-properties', 'Ctrl+Alt+V': 'paste-properties',
+  'Ctrl+L': 'copy-link', 'Ctrl+Shift+C': 'copy-as-png', 'Ctrl+Alt+C': 'copy-properties', 'Ctrl+Alt+V': 'paste-properties',
   'Shift+H': 'flip-horizontal', 'Shift+V': 'flip-vertical', 'Ctrl+Alt+M': 'mask-selection', 'Ctrl+Shift+K': 'place-image',
   'Ctrl+]': 'bring-forward', 'Ctrl+[': 'send-backward', ']': 'bring-to-front', '[': 'send-to-back',
   'Alt+A': 'align-left', 'Alt+D': 'align-right', 'Alt+W': 'align-top', 'Alt+S': 'align-bottom',

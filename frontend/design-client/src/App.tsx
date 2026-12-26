@@ -942,7 +942,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (!decoded.length) return
       if (enqueuePlaceImages(editor, decoded)) {
         editor.set({ tool: 'select' })
-        editor.notify(decoded.length > 1
+        if (uiMode !== 'figma' || desktop?.platform !== 'win32') editor.notify(decoded.length > 1
           ? `已加载 ${decoded.length} 张图片，单击或拖拽画布依次置入`
           : '已加载图片，单击或拖拽画布落图，或点击图层直接填充')
       } else editor.notify('图片队列未能加载')
