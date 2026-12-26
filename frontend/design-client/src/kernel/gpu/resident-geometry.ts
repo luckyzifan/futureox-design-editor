@@ -56,8 +56,8 @@ export function diffWordPages(
   return spans
 }
 
-/** Split around large clean gaps. Stop planning when data is dense or fragmented.
- * No mirror words are changed until the whole plan has been chosen. */
+/** Keep the largest clean gaps under the queue write cap. A ninth dirty
+ * island should not force an upload of the entire span between two edits. */
 function sparseRanges(previous: Uint32Array, next: Uint32Array) {
   const ranges: [number, number][] = []
   let first = -1, last = -1, dirty = 0
@@ -67,7 +67,23 @@ function sparseRanges(previous: Uint32Array, next: Uint32Array) {
     if (first < 0) first = i
     else if (i - last > MIN_GAP_WORDS) {
       ranges.push([first, last + 1])
-      if (ranges.length >= MAX_WRITES) return
+      if (ranges.length === MAX_WRITES) {
+        let smallest = i - last, merge = -1
+        for (let j = 1; j < ranges.length; j++) {
+          const gap = ranges[j][0] - ranges[j - 1][1] + 1
+          if (gap < smallest) {
+            smallest = gap
+            merge = j
+          }
+        }
+        if (merge < 0) {
+          ranges.pop()
+          last = i
+          continue
+        }
+        ranges[merge - 1][1] = ranges[merge][1]
+        ranges.splice(merge, 1)
+      }
       first = i
     }
     last = i

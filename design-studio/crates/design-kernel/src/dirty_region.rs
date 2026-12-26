@@ -1157,10 +1157,8 @@ fn isolated_stroke_leaf(stroke: &Node) -> bool {
         && stroke.effects.is_empty()
 }
 
-// Freehand commits append a new root and undo removes that same final root.
-// Only its own paint can change when the existing stack is identical. Leave
-// masks, reparenting, and mixed edits on the structural invalidation path.
-fn isolated_page_stroke(
+// A final freehand or independent shape cannot feed an earlier backdrop.
+pub(crate) fn isolated_page_stroke(
     before: &Document,
     after: &Document,
     patch: &crate::editing::DocumentPatch,
@@ -1179,7 +1177,8 @@ fn isolated_page_stroke(
     let Some(stroke) = long.nodes.get(id) else {
         return false;
     };
-    if short.nodes.contains_key(id) || !isolated_stroke_leaf(stroke) {
+    if short.nodes.contains_key(id)
+        || !(isolated_stroke_leaf(stroke) || crate::editing::independent_shape(stroke)) {
         return false;
     }
     let mut found = false;

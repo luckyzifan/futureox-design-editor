@@ -9,6 +9,8 @@ pub fn snap_pixel(p: Point) -> Result<Point, String> {
 use crate::scene::{Document, Node};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+mod page_shape;
+pub(crate) use page_shape::independent_shape;
 
 /// A versioned, serializable atomic edit. Graph edits include all affected
 /// parent lists; validation rejects partial reparent/delete operations.
@@ -441,6 +443,9 @@ impl DocumentPatch {
         before: &Document,
         baseline_bytes: usize,
     ) -> Result<Option<AppliedDocument>, EditError> {
+        if let Some(applied) = self.apply_page_shape(before, baseline_bytes)? {
+            return Ok(Some(applied));
+        }
         if let Some(reordered) = self.apply_local_reorder_with_size(before, baseline_bytes)? {
             return Ok(Some(reordered));
         }
@@ -1505,12 +1510,16 @@ mod receipt_failure_boundary_tests {
     #[test]
     #[ignore = "isolated process only: pins exact document capacity"]
     fn full_apply_receipt_preserves_exact_budget_boundary() {
-        let before = source();
+        let mut before = source();
+        // Leave room for the independent 4 KiB node allowance when pinning
+        // the JSON limit. Page metadata is identical on both sides of the edit.
+        before.pages[0].name = "页".repeat(180);
         let mut at_limit = before.clone();
         at_limit.name = "x".repeat(100);
         let exact = serde_json::to_vec(&at_limit).unwrap().len();
         crate::capacity::configure(exact as u64 * crate::capacity::REPRESENTATION_RESERVE).unwrap();
         assert_eq!(crate::capacity::document_byte_limit(), exact);
+        crate::capacity::check_document_counts(before.nodes.len(), before.pages.len()).unwrap();
         let patch = DocumentPatch::between(&before, &at_limit).unwrap();
         let (actual, bytes) = patch.apply_with_size(&before).unwrap().into_parts();
         assert_eq!(bytes, exact);

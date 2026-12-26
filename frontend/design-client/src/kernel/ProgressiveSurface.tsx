@@ -99,7 +99,7 @@ import { captureViewportPreview, reusableViewportPreview, viewportPreviewDeviceK
 let nextTerminalQualitySequence = 0
 const NATIVE_HISTORY_MIN_SETTLE_MS = 1000
 
-import { historyViewportMatches, nativeHistoryFrame, selectionSubtreeExceeds, tileWorldRect, type DisplayFrame, type PaintedTile } from './resident-frame-history'
+import { historyViewportMatches, nativeHistoryFrame, pageShapeHistoryCandidate, selectionSubtreeExceeds, tileWorldRect, type DisplayFrame, type PaintedTile } from './resident-frame-history'
 export { tileWorldRect }
 
 
@@ -161,9 +161,6 @@ export function ProgressiveSurfaceImpl(
     rasterProfile === 'analytic' && !doc.colorManagement && !props.grid && !props.checkerboard && !props.animation &&
     usesDesktopDisplay(renderExecutionPolicy, { renderIntent: 'canvas', rasterProfile, pixelPreview: props.pixelPreview })
   const historyLeaf = props.interaction?.selection.length === 1 ? projectedNode(doc,props.interaction.selection[0]) : undefined
-  const nativeLeafHistory = import.meta.env.VITE_DESIGN_NATIVE_LEAF_HISTORY !== '0' && !!historyLeaf &&
-    (historyLeaf.kind === 'vector' || historyLeaf.kind === 'text') && !historyLeaf.children.length &&
-    historyLeaf.effects.every(effect => !effect.visible || effect.kind === 'inner-shadow')
   const [mailbox] = useState(() => new RenderMailbox())
   const [navigationRefinement] = useState(() => new NavigationRefinementScheduler(mailbox))
   const [translationRefinement] = useState(() => new NavigationRefinementScheduler(mailbox))
@@ -204,6 +201,10 @@ export function ProgressiveSurfaceImpl(
   // The last committed display can outlive same-key replacements in tileRef.
   // Keep its payload owners until React commits the successor display.
   const heldDisplay = useRef<DisplayFrame | null>(null)
+  const nativeLeafHistory = import.meta.env.VITE_DESIGN_NATIVE_LEAF_HISTORY !== '0' && (
+    (!!historyLeaf && (historyLeaf.kind === 'vector' || historyLeaf.kind === 'text') && !historyLeaf.children.length &&
+      historyLeaf.effects.every(effect => !effect.visible || effect.kind === 'inner-shadow')) ||
+    (residentEditHistory && pageShapeHistoryCandidate(heldDisplay.current?.document, doc, pageId)))
   const editHistoryFrame = useRef<{ frame: DisplayFrame; witness: SurfaceProps['document'] } | null>(null)
   const memoryTier = useRenderMemoryTier()
   const memoryPolicy = PAGE_MEMORY_POLICIES[memoryTier]
@@ -658,8 +659,7 @@ export function ProgressiveSurfaceImpl(
         nativeHistoryFrame(previous, c, device.key, presentationOwnership.current)) {
       const priorTiles = [...previous.residents.values()]
       const inactive = [...priorTiles, ...pageResidency.values(), ...documentResidency.values()]
-      // Reserve history for costly refreshes. Quick native repairs keep their
-      // existing worker-owned backing. Active pixels take priority under pressure.
+      // Reserve history for costly refreshes and eligible native leaf edits within the existing budget.
       if (estimatedTileResidencyBytes(priorTiles) <= displayBudget / 4 &&
           estimatedTileResidencyBytes(inactive) <= memoryPolicy.inactiveBytes &&
           estimatedTileResidencyBytes([...tileRef.current.values(), ...inactive]) <= residencyBudget) {
