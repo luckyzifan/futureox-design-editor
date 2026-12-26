@@ -5,6 +5,8 @@
 use super::{MAX_FLOAT_PAINT_MODE, NativeGpu};
 use std::borrow::Cow;
 
+#[cfg(windows)]
+mod byte_glass;
 mod reachable;
 
 const FIRST_EXTRA: usize = MAX_FLOAT_PAINT_MODE + 1;
@@ -26,10 +28,44 @@ const EXACT_TEXTURE_NORMAL: usize = GRADIENT_MASKED + 1;
 const EXACT_TEXTURE: usize = EXACT_TEXTURE_NORMAL + 1;
 const EXACT_ANALYTIC_GLASS: usize = EXACT_TEXTURE + 1;
 const DEVICE_RESOLVE: usize = EXACT_ANALYTIC_GLASS + 1;
-pub(super) const SLOTS: usize = DEVICE_RESOLVE + 1;
+// Append the private Windows keys without renumbering existing pipelines.
+const NORMAL_REPLACE: usize = DEVICE_RESOLVE + 1;
+const BYTE_GRADIENT: usize = NORMAL_REPLACE + 1;
+const BYTE_GRADIENT_MASKED: usize = BYTE_GRADIENT + 1;
+const LOCAL_BYTE_GLASS: usize = BYTE_GRADIENT_MASKED + 1;
+const CAPTURED_BYTE_GLASS: usize = LOCAL_BYTE_GLASS + 1;
+pub(super) const SLOTS: usize = if cfg!(windows) {
+    CAPTURED_BYTE_GLASS + 1
+} else {
+    DEVICE_RESOLVE + 1
+};
 pub(super) struct Sources {
     pub float: Cow<'static, str>,
     pub byte: Cow<'static, str>,
+}
+
+#[cfg(windows)]
+impl Sources {
+    pub(super) fn for_adapter(mut self, info: &wgpu::AdapterInfo) -> Result<Self, &'static str> {
+        if matches!(info.backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12)
+            && info.vendor == 0x8086
+            && info.device_type == wgpu::DeviceType::IntegratedGpu
+        {
+            // On Iris Xe, delta - floor(delta) can differ from the CPU by
+            // a float step at a displaced texel boundary. Force one RN
+            // subtraction per axis before computing bilinear weights.
+            // Do this before cache keying, only for the float material pass.
+            let phase = "let k:vec2<f32>=delta-floor(delta);";
+            let start = self.float.find("fn materialSample(").ok_or(INVALID)?;
+            let block = self.float[start..].split_once('}').ok_or(INVALID)?.0;
+            let at = start + block.find(phase).ok_or(INVALID)?;
+            self.float.to_mut().replace_range(
+                at..at + phase.len(),
+                "let k:vec2<f32>=vec2<f32>(addRN(delta.x,-floor(delta.x)),addRN(delta.y,-floor(delta.y)));",
+            );
+        }
+        Ok(self)
+    }
 }
 
 // Windows specializes float and byte passes directly from the source.
@@ -184,15 +220,24 @@ fn slot(mode: usize, u: &[f32; 256]) -> usize {
         && u[..12]
             .iter()
             .all(|v| v.abs() <= 1_048_576. && v.fract() == 0.);
-    let gradient =
-        matches!(u[28], 1. | 2. | 4. | 5.) && u[199] != -1. && u[240] == 1. && u[34] >= 0.;
+    let ordinary_gradient = matches!(u[28], 1. | 2. | 4. | 5.) && u[199] != -1. && u[34] >= 0.;
+    let gradient = ordinary_gradient && u[240] == 1.;
+    let byte_gradient = cfg!(windows) && ordinary_gradient && u[240] == 0.;
     match mode {
         24 if u[240] == 0. && u[253] == 0. => DEVICE_RESOLVE,
         2 if gradient => GRADIENT,
         16 if gradient => GRADIENT_MASKED,
+        2 if byte_gradient => BYTE_GRADIENT,
+        16 if byte_gradient => BYTE_GRADIENT_MASKED,
         2 if u[28] == 0. => SOLID,
         16 if u[28] == 0. => SOLID_MASKED,
         34 if u[240] == 1. && u[46] == 3. && u[47] == 8. => EXACT_ANALYTIC_GLASS,
+        #[cfg(windows)]
+        34 if u[240] == 0. && u[253] == 0. && u[46] == 3. && u[47] == 8. => match u[48] {
+            0. => LOCAL_BYTE_GLASS,
+            1. => CAPTURED_BYTE_GLASS,
+            _ => mode,
+        },
         8 if u[240] == 1. && u[42] > 0.5 && u[46] == 0. => EXACT_TEXTURE_NORMAL,
         8 if u[240] == 1. && u[42] > 0.5 => EXACT_TEXTURE,
         8 if u[42] > 0.5 && u[46] == 0. => TEXTURE_NORMAL,
@@ -202,6 +247,10 @@ fn slot(mode: usize, u: &[f32; 256]) -> usize {
         14 if point => POINT_COPY_14,
         15 if point => POINT_MASK,
         25 if point && u[17] == 0. => POINT_REPLACE,
+        // Normal blending does not imply point sampling. Keep all four taps
+        // for fractional origins and for the separate byte compositor.
+        #[cfg(windows)]
+        25 if u[17] == 0. => NORMAL_REPLACE,
         3 if point && u[17] == 0. => POINT_NORMAL,
         3 if point => POINT_OVER,
         3 if u[17] == 0. => NORMAL,
@@ -252,6 +301,44 @@ fn take_block(source: &str) -> Result<(&str, &str), &'static str> {
     Err(INVALID)
 }
 
+// A byte gradient has its own stop lookup, premultiplication and rounding.
+// Keep these operations verbatim. In particular it cannot reuse the managed
+// gradient path. Reject unknown source shapes instead of dropping new logic.
+fn byte_gradient_body(block: &str, out: &mut String) -> Result<(), &'static str> {
+    let (prefix, rest) = block
+        .split_once("if(sketch){paint=sketchGradientPaint(q);}")
+        .ok_or(INVALID)?;
+    let guard = "if(!sketch&&(kind==1||kind==2||kind==4||kind==5)&&u(60).x<0.5){";
+    let (body, rest) = take_block(rest.trim_start().strip_prefix(guard).ok_or(INVALID)?)?;
+    let (before, perceptual) = body.split_once("if(u(8).z<0.){").ok_or(INVALID)?;
+    let (_, after) = take_block(perceptual)?;
+    let after = after.strip_prefix("else ").ok_or(INVALID)?;
+    let (_, rest) = take_block(
+        rest.trim_start()
+            .strip_prefix("if(u(60).x>0.5){")
+            .ok_or(INVALID)?,
+    )?;
+    let (_, tail) = take_block(
+        rest.trim_start()
+            .strip_prefix("if(kind==3){")
+            .ok_or(INVALID)?,
+    )?;
+    if !prefix
+        .trim_end()
+        .ends_with("let sketch=kind==1&&u(49).w==-1.;")
+        || !after.starts_with("if(bytePaint){")
+        || !tail
+            .trim_start()
+            .starts_with("if(u(46).w>0.5){paint=round(paint")
+    {
+        return Err(INVALID);
+    }
+    for part in [prefix, guard, before, after, "}", tail] {
+        out.push_str(part);
+    }
+    Ok(())
+}
+
 fn dispatch(
     mut body: &str,
     mode: usize,
@@ -284,6 +371,10 @@ fn dispatch(
         out.push_str("){");
         if condition == "u(60).x>0.5" {
             dispatch(block, mode, slot, out)?;
+        } else if matches!(slot, BYTE_GRADIENT | BYTE_GRADIENT_MASKED)
+            && condition == "mode==2||mode==16"
+        {
+            byte_gradient_body(block, out)?;
         } else if matches!(slot, GRADIENT | GRADIENT_MASKED) && condition == "mode==2||mode==16" {
             // The managed address field has already evaluated the gradient.
             // No byte rasterizer or projective image path is reachable here.
@@ -396,6 +487,13 @@ fn specialize(source: &str, mode: usize, slot: usize) -> Result<String, &'static
     }
     out.push('}');
     out.push_str(after);
+    #[cfg(windows)]
+    if matches!(slot, LOCAL_BYTE_GLASS | CAPTURED_BYTE_GLASS) {
+        if mode != 34 {
+            return Err(INVALID);
+        }
+        byte_glass::specialize(&mut out, slot == CAPTURED_BYTE_GLASS)?;
+    }
     if slot == DEVICE_RESOLVE {
         let (head, rest) = out.split_once("fn figmaSpatialResolve(").ok_or(INVALID)?;
         let (signature, body) = rest.split_once('{').ok_or(INVALID)?;
@@ -413,7 +511,7 @@ fn specialize(source: &str, mode: usize, slot: usize) -> Result<String, &'static
         }
         out.replace_range(start..out.len() - device.len(), "");
     }
-    if mode == 12 || matches!(slot, NORMAL | POINT_NORMAL | POINT_REPLACE) {
+    if mode == 12 || matches!(slot, NORMAL | POINT_NORMAL | POINT_REPLACE | NORMAL_REPLACE) {
         // Background grid and normal source-over never call a blend mode.
         // Retain the exact alpha exits, addRN and mulRN operation order.
         let start = out.find("fn over(").ok_or(INVALID)?;
@@ -463,6 +561,8 @@ fn specialize(source: &str, mode: usize, slot: usize) -> Result<String, &'static
 
 #[cfg(test)]
 mod tests;
+#[cfg(all(windows, test))]
+mod exact_round_tests;
 
 // The host always uploads termCount=9 (u(63).z). Keep the channel bound
 // dynamic to prevent compilers from cloning the exact scalar accumulators
@@ -518,6 +618,18 @@ fn compact_ray_pair(source: &mut String) -> Result<(), &'static str> {
 
 fn fxc_samples(source: &mut String) -> Result<(), &'static str> {
     compact_ray_pair(source)?;
+    // Keep this substitution in the FXC float source fingerprint. Other
+    // callers of packRN (including FMA) retain the shared implementation.
+    let begin = source.find("fn addRN(a:f32,b:f32)->f32{").ok_or(INVALID)?;
+    let end = source.find("fn addRN4(").ok_or(INVALID)?;
+    let helpers = source.get(begin..end).ok_or(INVALID)?;
+    if helpers.matches("fn ").count() != 2
+        || !helpers.contains("fn mulRN(a:f32,b:f32)->f32{")
+        || helpers.matches("return packRN(").count() != 2
+    {
+        return Err(INVALID);
+    }
+    source.replace_range(begin..end, include_str!("../dx12/fxc-round.wgsl"));
     // A dynamic vector store inside a second sampling loop forces FXC to
     // unroll the entire outer loop (X3511). Keep it a masked register write.
     let start = source
@@ -573,6 +685,28 @@ fn fxc_samples(source: &mut String) -> Result<(), &'static str> {
     source.replace_range(begin..end, "{");
     let at = begin + source[begin..].find("i<31u;").ok_or(INVALID)?;
     source.replace_range(at..at + "i<31u;".len(), "i<u32(u(63).w)+12u;");
+    compact_backdrop(source)
+}
+
+// The first mode-26 branch is inside the exact float dispatch. The byte
+// and legacy branches retain their own sampling and rounding contracts.
+fn compact_backdrop(source: &mut String) -> Result<(), &'static str> {
+    let shade = source.find("fn shade(").ok_or(INVALID)?;
+    let exact = shade + source[shade..].find("if(u(60).x>0.5){").ok_or(INVALID)?
+        + "if(u(60).x>0.5){".len();
+    let (cases, _) = take_block(&source[exact..])?;
+    let mode = "if(mode==26){";
+    let start = exact + cases.find(mode).ok_or(INVALID)? + mode.len();
+    let (body, _) = take_block(&source[start..])?;
+    if !source.contains("const SMP_POINT_INSTRUMENT:i32=0;")
+        || !body.starts_with("let q=rotatedBackdropPoint(p);if(u(13).y>0.5){let s=smp(sourceA,q,u(1));")
+        || !body.contains("if(u(13).w>0.5){let c=at(sourceB,p,u(2)).a;return mulRN4(s,vec4<f32>(mulRN(c,c)));}")
+        || !body.ends_with("return meanFourRN(smp(sourceA,q,u(1)),smp(sourceB,q,u(2)),smp(sourceC,q,u(3)),smp(sourceD,q,u(1)));")
+    {
+        return Err(INVALID);
+    }
+    source.replace_range(start..start + body.len(), "return fxcBackdrop(p);");
+    source.insert_str(shade, include_str!("../dx12/fxc-backdrop.wgsl"));
     Ok(())
 }
 

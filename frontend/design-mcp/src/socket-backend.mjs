@@ -49,7 +49,6 @@ export class SocketDesignBackend {
     this.endpoint = endpoint
     this.sessionId = sessionId
     this.token = token
-    this.redact = message => message.replaceAll(token, '[redacted]')
     this.maxBytes = maxBytes
     this.timeoutMs = timeoutMs
     this.connectTimeoutMs = connectTimeoutMs
@@ -176,6 +175,10 @@ export class SocketDesignBackend {
       pending.reject(bridgeError(isRecord(error) && typeof error.message === 'string' ? this.redact(error.message) : 'Desktop bridge operation failed', isRecord(error) && typeof error.code === 'string' ? this.redact(error.code) : 'bridge_error'))
     } else pending.resolve(response.result)
   }
+
+  // The one-time token is needed only until the handshake completes.
+  // Never retain the constructor argument in a connection-long closure.
+  redact(message) { return this.token ? message.replaceAll(this.token, '[redacted]') : message }
 
   fail(error) {
     if (this.closed) return

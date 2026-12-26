@@ -1,6 +1,6 @@
 use super::*;
 
-fn validate(shader: &str) {
+pub(super) fn validate(shader: &str) {
     let parsed = naga::front::wgsl::parse_str(shader).unwrap();
     naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
@@ -123,6 +123,120 @@ fn dispatch_is_bounded_and_keeps_the_selected_body() {
             .unwrap()
             .contains("return bsBilinear4(at(tex,base,r)")
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn byte_glass_keeps_distinct_rounding_and_only_specializes_hardware_keys() {
+    let mut u = [0.; 256];
+    u[46] = 3.;
+    u[47] = 8.;
+    let source = futureox_design_kernel::gpu::BYTE_VECTOR_SHADER;
+    for (capture, key) in [(0., LOCAL_BYTE_GLASS), (1., CAPTURED_BYTE_GLASS)] {
+        u[48] = capture;
+        assert_eq!(slot(34, &u), key);
+        assert!(key < SLOTS);
+        for (i, x) in [(48, 2.), (253, 1.), (46, 4.), (47, 7.), (240, 0.25)] {
+            let mut other = u;
+            other[i] = x;
+            assert_eq!(slot(34, &other), 34);
+        }
+        let full = specialize(source, 34, key).unwrap();
+        let used = reachable::paint_source(&full).unwrap();
+        assert_eq!(used.contains("t=fmaRN(f32(tap)"), capture == 1.);
+        assert_eq!(used.contains("divideRN(result.x,weights)"), capture == 0.);
+        assert_eq!(used.contains("fn bytePairClamped("), capture == 1.);
+        assert_eq!(used.contains("fn bytePairAt("), capture == 0.);
+        assert!(used.contains("return figmaSampleQ8Pair("));
+        assert!(used.contains("result=applyGlassTint(result);"));
+        validate(&used);
+        assert!(specialize(&source.replace("if(capturedSpectrum)", "if(true)"), 34, key).is_err());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn byte_gradient_prunes_only_unreachable_paths() {
+    let mut u = [0.; 256];
+    for (mode, key) in [(2, BYTE_GRADIENT), (16, BYTE_GRADIENT_MASKED)] {
+        for kind in [1., 2., 4., 5.] {
+            u[28] = kind;
+            assert_eq!(slot(mode, &u), key);
+            assert!(key < SLOTS);
+            for (index, value) in [(199, -1.), (34, -1.), (240, 0.5), (28, 3.)] {
+                let mut other = u;
+                other[index] = value;
+                assert_eq!(slot(mode, &other), mode);
+            }
+        }
+        let shader = futureox_design_kernel::gpu::BYTE_VECTOR_SHADER;
+        let full = specialize(shader, mode, key).unwrap();
+        let used = reachable::paint_source(&full).unwrap();
+        for retained in [
+            "let t=gradientT(p,q,kind)",
+            "gradientStopAlpha(hit-1u)",
+            "colourMix(left.r,right.r,k)",
+            "paint=round(rgba*opacity)/255.",
+            "var result=paint*at(sourceA,p,u(1)).a",
+        ] {
+            assert!(used.contains(retained), "{retained}");
+        }
+        for absent in [
+            "fn sketchGradientPaint(",
+            "fn sketchPerceptual(",
+            "fn linearImage(",
+        ] {
+            assert!(!used.contains(absent), "{absent}");
+        }
+        validate(&used);
+        let drift = shader.replace(
+            "if(sketch){paint=sketchGradientPaint(q);}",
+            "if(sketch){paint=vec4<f32>(0);}",
+        );
+        assert!(specialize(&drift, mode, key).is_err());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn normal_backdrop_uses_a_distinct_key_without_changing_sampling_or_rounding() {
+    let mut u = [0.; 256];
+    for managed in [0., 1.] {
+        u[240] = managed;
+        for origin in [0., 0.375, -0.25, 1_048_577.] {
+            u[4] = origin;
+            u[17] = 0.;
+            let expected = if managed == 1. && origin == 0. {
+                POINT_REPLACE
+            } else {
+                NORMAL_REPLACE
+            };
+            assert_eq!(slot(25, &u), expected);
+            for blend in [1., 12., 18., f32::NAN] {
+                u[17] = blend;
+                assert_eq!(slot(25, &u), 25);
+            }
+        }
+    }
+    for shader in [
+        futureox_design_kernel::gpu::VECTOR_SHADER,
+        futureox_design_kernel::gpu::BYTE_VECTOR_SHADER,
+    ] {
+        let normal = specialize(shader, 25, NORMAL_REPLACE).unwrap();
+        let dynamic = specialize(shader, 25, 25).unwrap();
+        let without_over = |text: &str| {
+            let (before, body) = text.split_once("fn over(").unwrap();
+            let (_, after) = take_block(body.split_once('{').unwrap().1).unwrap();
+            format!("{before}{after}")
+        };
+        assert_eq!(without_over(&normal), without_over(&dynamic));
+        let used = reachable::paint_source(&normal).unwrap();
+        assert!(!used.contains("fn blendRN("));
+        assert!(used.contains("return bsBilinear4(at(tex,base,r)"));
+        assert!(dynamic.contains("return blendRN(b,s,mode);"));
+        assert!(!normal.contains("return blendRN(b,s,mode);"));
+        assert!(normal.contains("return bsBilinear4(at(tex,base,r)"));
+    }
 }
 
 #[test]
@@ -272,6 +386,8 @@ fn windows_shaders_validate_for_both_compilers_and_byte_and_float_surfaces() {
             (11, GLASS),
             (12, 12),
             (25, POINT_REPLACE),
+            #[cfg(windows)]
+            (25, NORMAL_REPLACE),
             (31, 31),
             (34, 34),
         ] {
@@ -283,6 +399,16 @@ fn windows_shaders_validate_for_both_compilers_and_byte_and_float_surfaces() {
             (2, 2),
             (16, SOLID_MASKED),
             (24, DEVICE_RESOLVE),
+            #[cfg(windows)]
+            (2, BYTE_GRADIENT),
+            #[cfg(windows)]
+            (16, BYTE_GRADIENT_MASKED),
+            #[cfg(windows)]
+            (34, LOCAL_BYTE_GLASS),
+            #[cfg(windows)]
+            (34, CAPTURED_BYTE_GLASS),
+            #[cfg(windows)]
+            (25, NORMAL_REPLACE),
             (3, NORMAL),
             (8, 8),
             (11, 11),

@@ -4,7 +4,8 @@ import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { copyFile, mkdir } from 'node:fs/promises'
 import path from 'node:path'
-import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
+import { closeScratchDesign } from './close-scratch-design.mjs'
+import { createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 import { electronAppDirectory } from '../scripts/lib/electron-app-path.mjs'
 import { assertCurrentDesktopBuild } from '../scripts/build-inputs.mjs'
 
@@ -138,15 +139,15 @@ try {
   const arc = await page.getByTestId('shape-arcSweep-handle').boundingBox()
   assert.ok(arc)
   const arcPoint = { x: arc.x + arc.width / 2, y: arc.y + arc.height / 2 }
-  // The arc handle sits on the edge-resize line. Dispatch the pointer on the
-  // handle itself so the sweep gesture is the one that starts.
-  await page.evaluate(({ x, y }) => {
-    const el = document.elementFromPoint(x, y)
-    if (el?.getAttribute('data-testid') !== 'shape-arcSweep-handle') throw new Error('arc handle is not the hit target')
-    el.dispatchEvent(new PointerEvent('pointerdown', {
-      bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 1, button: 0, buttons: 1, isPrimary: true, view: window,
-    }))
-  }, arcPoint)
+  // The visible marker has pointer-events:none. Drag through its larger hit
+  // circle so an overlapping resize handle cannot silently intercept the gesture.
+  async function startHandleDrag(point, field) {
+    await page.mouse.move(point.x, point.y)
+    assert.equal(await page.evaluate(({ x, y }) =>
+      document.elementFromPoint(x, y)?.getAttribute('data-shape-handle-hit'), point), field)
+    await page.mouse.down()
+  }
+  await startHandleDrag(arcPoint, 'arcSweep')
   await page.mouse.move(arcPoint.x - 70, arcPoint.y - 80, { steps: 12 })
   await expect(page.getByTestId('shape-parameter-readout')).toContainText(/扫过|Sweep/)
   await expect(handles('shape-arc')).toHaveCount(3)
@@ -161,9 +162,6 @@ try {
     assert.ok(gap >= 10, `arc handles overlap (${gap.toFixed(1)}px)`)
   }
   await page.mouse.up()
-  await page.evaluate(() => document.dispatchEvent(new PointerEvent('pointerup', {
-    bubbles: true, cancelable: true, pointerId: 1, button: 0, buttons: 0, isPrimary: true, view: window,
-  })))
   await page.screenshot({ path: path.join(shots, 'figma-open-arc.png') })
 
   await page.getByRole('button', { name: '形状工具', exact: true }).click()
@@ -176,19 +174,10 @@ try {
   const count = await page.getByTestId('shape-points-handle').boundingBox()
   assert.ok(count)
   const countPoint = { x: count.x + count.width / 2, y: count.y + count.height / 2 }
-  await page.evaluate(({ x, y }) => {
-    const el = document.elementFromPoint(x, y)
-    if (el?.getAttribute('data-testid') !== 'shape-points-handle') throw new Error('point-count handle is not the hit target')
-    el.dispatchEvent(new PointerEvent('pointerdown', {
-      bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 1, button: 0, buttons: 1, isPrimary: true, view: window,
-    }))
-  }, countPoint)
+  await startHandleDrag(countPoint, 'points')
   await page.mouse.move(countPoint.x, countPoint.y - 36, { steps: 8 })
   await expect(page.getByTestId('shape-parameter-readout')).toContainText(/数量|Count/)
   await page.mouse.up()
-  await page.evaluate(() => document.dispatchEvent(new PointerEvent('pointerup', {
-    bubbles: true, cancelable: true, pointerId: 1, button: 0, buttons: 0, isPrimary: true, view: window,
-  })))
 
   await page.locator('.ui-mode-switch').getByRole('button', { name: 'Sketch', exact: true }).click()
   await expect.poll(async () => page.locator('.editor-shell').getAttribute('data-ui-mode')).toBe('sketch')
@@ -218,5 +207,5 @@ try {
 } catch (error) {
   failure = error
 } finally {
-  await closeTestElectron(scratch, app, undefined, { priorError: failure })
+  await closeScratchDesign(scratch, app, failure)
 }

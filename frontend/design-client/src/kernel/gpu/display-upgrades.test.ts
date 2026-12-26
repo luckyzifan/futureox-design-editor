@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { PipelineRegistry } from './pipeline-registry'
 import { WebGpuDriver } from './webgpu'
-import { baseCompositorModes, compositorModes } from './compositor-modes'
+import { baseCompositorModes, compositorModes, compositorPipelineMode } from './compositor-modes'
 import type { GpuScene } from './types'
 
 // CPU-only admission and command contracts for the two programs a displayed
@@ -240,12 +240,55 @@ describe('Windows cold-start coverage program demand', () => {
   const conditionalStarts = (starts: Descriptor[]) => starts.map(modeOf)
     .filter(mode => conditional.includes(mode)).sort((a, b) => a - b)
 
+  test('only a prepared normal backdrop can service a normal draw', () => {
+    const u = new Float32Array(256)
+    const ready = new Map<number, boolean>()
+    u[16] = 25
+    expect(compositorPipelineMode(u, ready)).toBe(25)
+    ready.set(99, true)
+    expect(compositorPipelineMode(u, ready)).toBe(99)
+    for (const blend of [1, 12, 18, 19, NaN]) {
+      u[17] = blend
+      expect(compositorPipelineMode(u, ready)).toBe(25)
+    }
+    u[17] = 0
+    ready.set(25, true)
+    expect(compositorPipelineMode(u, ready)).toBe(25)
+    const scene = nonemptyScene([{ kind: 'background-blur', visible: true, radius: 3 }])
+    const reference = compositorModes({ ...scene, softwareRaster: true }, true, true)
+    expect(reference.has(25)).toBe(true)
+    expect(reference.has(99)).toBe(false)
+  })
+
+  test('normal-only Windows replacement is isolated from dynamic blends, exact output and the disabled host', async () => {
+    const lens = nonemptyScene([{ kind: 'background-blur', visible: true, radius: 3 }])
+    const { driver, starts } = await startDriver()
+    const modes = () => starts.map(modeOf).filter(m => m === 25 || m === 99)
+    await driver.prepareScene(lens, true)
+    expect(modes()).toEqual([99])
+    await driver.prepareScene(lens, false)
+    expect(modes()).toEqual([99, 25])
+    const dynamic = nonemptyScene([{ kind: 'glass', visible: true }])
+    dynamic.nodes.node!.blend = 'multiply'
+    dynamic.nodes.second = { ...lens.nodes.node!, id: 'second' }
+    const other = await startDriver()
+    await other.driver.prepareScene(dynamic, true)
+    expect(other.starts.map(modeOf).filter(m => m === 25 || m === 99)).toEqual([25])
+    await other.driver.prepareScene(lens, true)
+    expect(other.starts.map(modeOf).filter(m => m === 25 || m === 99)).toEqual([25])
+    vi.stubEnv('VITE_DESIGN_SHADER_SPECIALIZATION', '0')
+    const off = await startDriver()
+    await off.driver.prepareScene(lens, true)
+    expect(off.starts.map(modeOf).filter(m => m === 25 || m === 99)).toEqual([25])
+  })
+
   test('Windows first display waits only for used programs and later exact work fills the same registry', async () => {
     const { driver, starts } = await startDriver()
     await driver.prepareSourceDisplay()
     await driver.prepareScene(nonemptyScene(), true)
     expect(conditionalStarts(starts)).toEqual([])
     const lens = nonemptyScene([{ kind: 'background-blur', visible: true, radius: 2 }])
+    lens.nodes.node!.blend = 'multiply'
     await driver.prepareScene(lens, true)
     expect(conditionalStarts(starts)).toEqual([25, 26, 27])
     await driver.prepareScene(lens, true)
@@ -261,6 +304,7 @@ describe('Windows cold-start coverage program demand', () => {
       { kind: 'background-blur', visible: true, radius: 2 },
       { kind: 'shadow', visible: true, radius: 3 },
     ])
+    lens.nodes.node!.blend = 'screen'
     const pending = observe(driver.prepareScene(lens, true))
     await nextTurn()
     expect(starts.map(entryOf)).toContain('solidFragment')
@@ -279,7 +323,7 @@ describe('Windows cold-start coverage program demand', () => {
     const coverage = deferred()
     const { driver } = await startDriver(d => {
       if (entryOf(d) === 'solidFragment') return coverage.promise
-      if (modeOf(d) === 25) throw Error('backdrop failed first')
+      if (modeOf(d) === 99) throw Error('backdrop failed first')
     })
     const pending = observe(driver.prepareScene(nonemptyScene([{ kind: 'background-blur', visible: true }]), true))
     await nextTurn()
@@ -311,13 +355,14 @@ describe('Windows cold-start coverage program demand', () => {
     expect(conditionalStarts(starts)).toEqual(conditional)
   })
 
-  test('a required Windows backdrop pipeline failure is reported and never recompiled on that device', async () => {
-    const { driver, starts } = await startDriver(d => { if (modeOf(d) === 25) throw Error('backdrop build failed') })
+  test.each([25, 99])('Windows backdrop pipeline %i reports failure without recompiling on that device', async mode => {
+    const { driver, starts } = await startDriver(d => { if (modeOf(d) === mode) throw Error('backdrop build failed') })
     await driver.prepareScene(nonemptyScene(), true)
     const lens = nonemptyScene([{ kind: 'background-blur', visible: true, radius: 2 }])
+    if (mode === 25) lens.nodes.node!.blend = 'multiply'
     await expect(driver.prepareScene(lens, true)).rejects.toThrow('backdrop build failed')
     await expect(driver.prepareScene(lens, true)).rejects.toThrow('backdrop build failed')
-    expect(starts.filter(d => modeOf(d) === 25)).toHaveLength(1)
+    expect(starts.filter(d => modeOf(d) === mode)).toHaveLength(1)
   })
 
   test('a plain scene prepares neither coverage group; only the binary paint program follows the first presented frame', async () => {

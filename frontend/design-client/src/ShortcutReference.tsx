@@ -110,8 +110,6 @@ const sketchExtraRows = (platform: ShortcutPlatform): ExtraRows => ({
     { command: 'sketch-show-assets', zh: '资源视图', en: 'Assets view', combos: ['Ctrl+2'] },
   ],
 })
-const extraRowsFor = (mode: UiMode, platform: ShortcutPlatform): ExtraRows =>
-  mode === 'sketch' ? sketchExtraRows(platform) : figmaExtraRows
 const extraCommandTitles: Readonly<Record<string, readonly [string, string]>> = {
   'open': ['打开…', 'Open…'],
   'print-document': ['打印…', 'Print…'],
@@ -361,7 +359,7 @@ function ShortcutDock() {
   const figmaDev = useFigmaDevMode()
   const used = useSyncExternalStore(subscribeUsedShortcuts, usedShortcutSnapshot)
   const windowsDesign = uiMode === 'figma' && profile === 'figma-like' && desktopBridge()?.platform === 'win32' && !figmaDraw && !figmaDev
-  const visibleTabs: readonly Tab[] = windowsDesign ? designTabs : uiMode === 'sketch' ? ['tools', 'edit', 'view', 'file'] : allTabs
+  const visibleTabs: readonly Tab[] = windowsDesign ? designTabs : profile === 'sketch-like' ? ['tools', 'edit', 'view', 'file'] : allTabs
   const [tab, setTab] = useState<Tab>(visibleTabs[0])
   const [query, setQuery] = useState('')
   const activeTab: Tab = visibleTabs.includes(tab) ? tab : 'tools'
@@ -400,7 +398,8 @@ function ShortcutDock() {
     ...(uiMode === 'figma' ? { keyboardLayout: figmaKeyboardLayout } : {}),
     figmaDraw: uiMode === 'figma' && figmaDraw,
     figmaDev: uiMode === 'figma' && figmaDev, profileExplicit: profileMode !== 'follow-layout' })
-  const extraRows = useMemo(() => windowsDesign ? windowsDesignRows : extraRowsFor(uiMode, platform), [windowsDesign, uiMode, platform])
+  const extraRows = useMemo(() => windowsDesign ? windowsDesignRows :
+    profile === 'sketch-like' ? sketchExtraRows(platform) : figmaExtraRows, [windowsDesign, profile, platform])
   const extraTitle = new Map(visibleTabs.flatMap(value =>
     value === 'layout' ? [] : (extraRows[value] ?? []).map(row => [row.command, en ? row.en : row.zh] as const)))
   const needle = query.trim().toLocaleLowerCase(locale)
@@ -420,6 +419,8 @@ function ShortcutDock() {
     for (const tab of tabs) {
       if (tab === 'layout') continue
       for (const row of extraRows[tab] ?? []) {
+        // Metadata must not overwrite resolved shortcuts, custom chords or their usage keys.
+        if (result.has(row.command)) continue
         const keys = row.combos.map(combo => ({ label: formatShortcutCombo(combo, platform), bindings: [] as ShortcutBinding[] }))
         result.set(row.command, keys)
       }
@@ -451,7 +452,7 @@ function ShortcutDock() {
   }}>
     <header>
       <strong>{text.title}</strong>
-      <input type="search" className="shortcut-reference-search" aria-label={text.search}
+      <input autoFocus type="search" className="shortcut-reference-search" aria-label={text.search}
         placeholder={text.searchPlaceholder} value={query} onChange={event => setQuery(event.currentTarget.value)} />
       <label className="shortcut-reference-profile">
         <span className="sr-only">{text.profile}</span>
@@ -504,7 +505,7 @@ function ShortcutDock() {
       </> : rows.length ? <dl>
         {rows.map(([command, keys]) => <div key={command} data-shortcut-command={command}>
           <dt>{extraTitle.get(command) ?? shortcutReferenceTitle(command as ShortcutAction, locale, tools, uiMode)}</dt>
-          <dd>{keys.map(({ label, bindings: groupBindings }) => {
+          <dd>{keys.length === 0 ? text.unsupported : keys.map(({ label, bindings: groupBindings }) => {
             const seen = groupBindings.some(binding => used.has(shortcutUseKey(binding)))
             return <kbd key={label} data-used={seen} aria-label={seen ? `${label}, ${text.used}` : label}>{label}</kbd>
           })}</dd>

@@ -4,7 +4,8 @@ import assert from 'node:assert/strict'
 import { copyFile, mkdir } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
-import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
+import { closeScratchDesign } from './close-scratch-design.mjs'
+import { createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 import { assertCurrentDesktopBuild } from '../scripts/build-inputs.mjs'
 import { electronAppDirectory, electronLaunchArgs } from '../scripts/lib/electron-app-path.mjs'
 
@@ -72,12 +73,19 @@ try {
   assert.equal(before.rulers, false)
   await rightClickCanvas()
   assert.equal(await page.locator('.canvas-context-menu').getAttribute('data-menu-origin'), 'empty-canvas')
-  assert.deepEqual(await menuCommands(), [
-    'paste-here', 'select-all', 'toggle-rulers', 'toggle-layout-grids', 'toggle-pixel-grid', 'toggle-outlines', 'toggle-pixel-snapping', 'zoom-fit', 'zoom-100',
-  ])
+  const windows = process.platform === 'win32'
+  const viewCommands = ['toggle-rulers', 'toggle-layout-grids', 'toggle-pixel-grid', 'toggle-outlines', 'toggle-pixel-snapping']
+  assert.deepEqual(await menuCommands(), windows
+    ? ['paste-here', 'toggle-ui', 'figma-show-comments', 'open-command-search']
+    : ['paste-here', 'select-all', 'check-designs', ...viewCommands, 'figma-show-comments', 'zoom-fit', 'zoom-100'])
   await expect(page.locator('.canvas-context-menu')).toContainText('快速操作')
   await expect(page.locator('.canvas-context-menu')).toContainText('插件')
   await page.screenshot({ path: path.join(shots, 'figma-empty-canvas-menu.png') })
+  if (windows) {
+    await page.locator('.canvas-context-menu [data-menu-group="more"]').click()
+    const commands = await page.locator('.canvas-context-submenu [data-menu-command]').evaluateAll(rows => rows.map(row => row.dataset.menuCommand))
+    assert.deepEqual(commands, ['select-all', 'check-designs', ...viewCommands, 'zoom-fit', 'zoom-100'])
+  }
   await page.locator('.canvas-context-menu [data-menu-command="toggle-rulers"]').click()
   await expect.poll(async () => (await editorState()).rulers).toBe(true)
   const ruled = await editorState()
@@ -90,9 +98,9 @@ try {
   await pages.locator('.page-row').first().click({ button: 'right' })
   const pageMenu = page.locator('.page-menu')
   await expect(pageMenu).toBeVisible()
-  await expect(pageMenu.getByRole('menuitem')).toHaveText(['复制页面链接', '重命名页面', '复制页面', '删除页面'])
+  await expect(pageMenu.getByRole('menuitem')).toHaveText(['复制页面链接', '重命名页面', '复制页面', '添加分隔线', '导出页面…', '删除页面'])
   await page.screenshot({ path: path.join(shots, 'figma-page-menu.png') })
-  await pageMenu.getByRole('menuitem', { name: '复制页面' }).click()
+  await pageMenu.getByRole('menuitem', { name: '复制页面', exact: true }).click()
   await expect.poll(async () => (await editorState()).pages).toBe(2)
   const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
   await canvas.focus()
@@ -120,7 +128,7 @@ try {
     : process.platform === 'win32'
       ? '在文件资源管理器中显示工作区目录'
       : '在文件管理器中显示工作区目录'
-  await expect(tabMenu.getByRole('menuitem')).toHaveText(['关闭', '关闭其他标签', '重命名', '复制文档', expectedRevealLabel])
+  await expect(tabMenu.getByRole('menuitem')).toHaveText(['关闭', '关闭其他标签', '关闭右侧标签', '关闭全部标签', '重命名', '复制文档', expectedRevealLabel])
   await expect(tabMenu.locator('[data-menu-command="reveal-workspace"]')).toBeEnabled()
   await page.screenshot({ path: path.join(shots, 'figma-tab-menu.png') })
   await tabMenu.locator('[data-menu-command="reveal-workspace"]').click()
@@ -157,8 +165,13 @@ try {
   await rightClickCanvas()
   assert.equal(await page.locator('.canvas-context-menu').getAttribute('data-menu-origin'), 'empty-canvas')
   assert.deepEqual(await menuCommands(), [
-    'paste-here', 'select-all', 'zoom-100', 'zoom-fit', 'toggle-rulers', 'toggle-grid', 'toggle-layout-grids', 'set-tool-frame', 'set-tool-rectangle', 'set-tool-ellipse', 'set-tool-text',
+    'paste-here', 'select-all', 'zoom-100', 'zoom-fit', 'set-tool-frame', 'set-tool-rectangle', 'set-tool-ellipse', 'set-tool-text',
   ])
+  await page.locator('.canvas-context-menu [data-menu-group="view"]').click()
+  const view = page.locator('.canvas-context-submenu [data-menu-command]')
+  assert.deepEqual(await view.evaluateAll(rows => rows.map(row => row.dataset.menuCommand)),
+    ['toggle-rulers', 'toggle-grid', 'toggle-layout-grids'])
+  await page.keyboard.press('Escape')
   await page.screenshot({ path: path.join(shots, 'sketch-empty-canvas-menu.png') })
   const sketchBefore = await editorState()
   await page.locator('.canvas-context-menu [data-menu-command="set-tool-frame"]').click()
@@ -183,8 +196,7 @@ try {
   console.log('PASS context menus #1896', { shots, artifacts: artifacts || 'scratch-only' })
 } catch (error) {
   failure = error
-  console.error('TEST_FAILED', error)
+  throw error
 } finally {
-  try { await closeTestElectron(scratch, app, undefined, { closeTimeoutMs: 8000 }) } catch (error) { console.error('CLOSE_FAILED', error) }
-  if (failure) throw failure
+  await closeScratchDesign(scratch, app, failure)
 }

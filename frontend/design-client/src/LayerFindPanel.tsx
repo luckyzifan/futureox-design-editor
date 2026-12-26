@@ -1,6 +1,7 @@
 import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
-import { Search } from 'lucide-react'
+import { Search, SlidersHorizontal, X } from 'lucide-react'
+import { desktopBridge } from './desktop'
 import type { Editor } from './engine'
 import { useInterfacePreferences, useInterfaceText } from './interface-preference'
 import {
@@ -53,6 +54,11 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
   const [wholeWords, setWholeWords] = useState(false)
   const [useRegex, setUseRegex] = useState(false)
   const [types, setTypes] = useState<ReadonlySet<LayerFindType>>(() => new Set())
+  const compact = uiMode === 'figma' && desktopBridge()?.platform === 'win32'
+  const [optionsOpen, setOptionsOpen] = useState(activeMode === 'replace')
+  useEffect(() => {
+    if (activeMode === 'replace') setOptionsOpen(true)
+  }, [activeMode])
   const [filterOpen, setFilterOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [scroll, setScroll] = useState(0)
@@ -299,7 +305,13 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
   }
   const start = Math.max(0, Math.floor(scroll / rowHeight) - 4)
   const end = Math.min(rows.length, start + Math.ceil(height / rowHeight) + 8)
-  return <div className="layer-find" data-layer-find="open" onKeyDown={event => {
+  const searchField = <label className="layer-search">
+      <Search size={13} />
+      <input ref={input} aria-label={text.searchLayers} placeholder={text.searchLayersPlaceholder} value={query}
+        onChange={event => { setQuery(event.target.value); setScroll(0); if (list.current) list.current.scrollTop = 0 }} />
+    </label>
+  return <div className="layer-find" data-layer-find="open" data-windows-find={compact ? (optionsOpen ? 'expanded' : 'compact') : undefined}
+    data-find-empty={compact && !query && activeMode === 'find' || undefined} onKeyDown={event => {
     if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.nativeEvent.getModifierState?.('AltGraph')) return
     if (event.key === 'Escape') {
       event.preventDefault()
@@ -352,16 +364,19 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
       input.current?.select()
     }
   }}>
-    <label className="layer-search">
-      <Search size={13} />
-      <input ref={input} aria-label={text.searchLayers} placeholder={text.searchLayersPlaceholder} value={query}
-        onChange={event => { setQuery(event.target.value); setScroll(0); if (list.current) list.current.scrollTop = 0 }} />
-    </label>
+    {compact ? <div className="windows-find-bar">
+      {searchField}
+      <button type="button" aria-label={text.findFilterGroup} title={text.findFilterGroup} aria-expanded={optionsOpen}
+        onClick={() => { setOptionsOpen(open => !open); setFilterOpen(false); setSettingsOpen(false) }}>
+        <SlidersHorizontal size={15} />
+      </button>
+      <button type="button" aria-label={text.close} title={text.close} onClick={() => closeLayerFind()}><X size={16} /></button>
+    </div> : searchField}
     {activeMode === 'replace' && <label className="layer-search layer-find-replace">
       <input ref={replaceInput} aria-label={text.findReplaceWith} placeholder={text.findReplaceWith} value={replacement}
         onChange={event => setReplacement(event.target.value)} />
     </label>}
-    <div className="layer-find-toolbar">
+    {(!compact || optionsOpen) && <div className="layer-find-toolbar">
       <div role="group" aria-label={text.findModeGroup} className="layer-find-group layer-find-mode-group">
         <button type="button" data-find-mode="find" aria-pressed={activeMode === 'find'} onClick={() => setMode('find')}>{text.findMode}</button>
         <button type="button" data-find-mode="replace" disabled={readOnly} aria-pressed={activeMode === 'replace'} onClick={() => { if (readOnly) return; pendingReplaceFocus.current = true; setMode('replace'); setFilterOpen(false); setTypes(clearNonTextFindTypes); if (activeMode === 'replace') replaceInput.current?.focus() }}>{text.findReplace}</button>
@@ -374,7 +389,7 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
         <button type="button" aria-expanded={filterOpen} aria-controls="layer-find-types" onClick={() => { setFilterOpen(open => !open); setSettingsOpen(false) }}>{text.findFilterTypes}</button>
         <button type="button" aria-expanded={settingsOpen} aria-controls="layer-find-settings" onClick={() => { setSettingsOpen(open => !open); setFilterOpen(false) }}>{text.findSettings}</button>
       </div>
-    </div>
+    </div>}
     {filterOpen && <div id="layer-find-types" className="layer-find-options">
       {layerFindTypes.map(type => <label key={type}>
         <input type="checkbox" checked={types.has(type)} onChange={() => toggleType(type)} />

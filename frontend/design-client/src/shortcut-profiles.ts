@@ -450,7 +450,8 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
   const figmaDev = layout.figmaDev === true
   const figmaMode = profile === 'figma-like' && (layout.profileExplicit || uiMode !== 'sketch')
   const windowsFigma = figmaMode && platform === 'windows' && uiMode !== 'sketch'
-  const keyboardLayout = uiMode === 'sketch' ? 'us-qwerty' : context.keyboardLayout ?? (uiMode === 'figma' ? interfacePreference.getSnapshot().figmaKeyboardLayout : 'us-qwerty')
+  const keyboardLayout = uiMode === 'sketch' && !figmaMode ? 'us-qwerty'
+    : context.keyboardLayout ?? (uiMode ? interfacePreference.getSnapshot().figmaKeyboardLayout : 'us-qwerty')
   const layoutSymbols = figmaLayoutSymbols(keyboardLayout, platform)
   // Sketch's hold-to-preview owns Backquote. Keep Toggle UI available
   // through the common chord when the UK Figma layout uses the same key.
@@ -501,6 +502,7 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
       : figmaBindings
     // Keep non-conflicting legacy shortcuts after the primary Windows labels.
     if (windowsFigma) {
+      if (layout.desktop) bindings.push({ command: 'copy-link', combo: 'Mod+L', physicalCode: 'KeyL' })
       if (!oldOutlines) bindings.push({ command: 'toggle-outlines', combo: 'Mod+Shift+O', physicalCode: 'KeyO' })
       bindings.push({ command: 'toggle-pixel-preview', combo: pixelPreviewShortcut(platform, 'figma'), physicalCode: 'KeyP' })
     }
