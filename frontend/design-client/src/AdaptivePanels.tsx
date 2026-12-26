@@ -326,7 +326,7 @@ export function InterfaceSettings() {
     <label className="settings-toggle"><input type="checkbox" checked={preferences.reducedMotion} onChange={event => interfacePreference.set({ reducedMotion: event.target.checked })} /><span>{text.motion}</span></label>
     <p className="settings-help">{text.motionHelp}</p>
     <label className="settings-toggle"><input type="checkbox" checked={preferences.rememberViewport} onChange={event => interfacePreference.set({ rememberViewport: event.target.checked })} /><span>{text.rememberViewport}</span></label>
-    <p className="settings-help">{text.rememberViewportHelp}</p>
+    <p className="settings-help">{preferences.uiMode === 'sketch' ? text.rememberViewportHelpSketch : text.rememberViewportHelp}</p>
     <div className="settings-btn-row"><button type="button" onClick={() => interfacePreference.set({ leftWidths: DEFAULT_LAYERS_WIDTHS, inspectorWidths: OFFICIAL_INSPECTOR_WIDTHS, leftOpen: true, rightOpen: true })}>{text.reset}</button></div>
     {!persisted && <p role="status">{text.temporary}</p>}
   </div>

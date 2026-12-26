@@ -45,6 +45,7 @@ import {
 import type { DesktopBridge, DesktopDelegatedOpenResult, DesktopFile, DesktopOpenDialogFileResult, DesktopOpenDialogResult, DesktopResult, WindowSourceBinding, WindowSourceReference, WorkspaceBridge, WorkspaceDocument, WorkspaceOpened } from './desktop'
 import { MAX_WINDOW_MERGE_DOCUMENTS, normalizeWindowSourceBinding, type WorkspaceMergeDocument } from './window-transfer'
 import { notifySaveChanged, runWindowClose, type WindowCloseHost } from './desktop-session-close'
+import { attachPageHideListener, buildPersistedWorkspaceSession, prunePersistedWorkspaceTab, readPersistedWorkspaceSession, resolveRestorableWorkspaceTabs, WorkspaceSessionScopeResolver, writePersistedWorkspaceSession } from './workspace-session-restore'
 const localizedSessionText = (zh: string, en: string) => interfacePreference.getSnapshot().locale === 'en' ? en : zh
 export type LeaveDecision = 'save' | 'discard' | 'cancel'
 export type LeaveReason = 'open' | 'new' | 'recover' | 'revert' | 'history' | 'close' | 'tab'
@@ -76,7 +77,7 @@ export type DesktopStatus = {
   /** The canvas has edits that were not written back to `sourceName`. */
   sourceDirty?: boolean
 }
-type SessionEditor = Pick<Editor, 'state' | 'subscribe' | 'load' | 'notify'> & Partial<Pick<Editor, 'readOnly' | 'interactionActive' | 'sessionGeneration' | 'preservedViewSession' | 'requestInitialFit' | 'authoredDocument' | 'propertyPreviewActive' | 'settleOwnedPropertyPreview' | 'forgetSketchSmartLayoutPause' | 'forgetDocumentHistory' | 'forgetWorkspaceTabView' | 'setMutationRestriction' | 'reclaimInactiveTabHistories' | 'subscribeEdits'>>
+type SessionEditor = Pick<Editor, 'state' | 'subscribe' | 'load' | 'notify'> & Partial<Pick<Editor, 'readOnly' | 'interactionActive' | 'sessionGeneration' | 'preservedViewSession' | 'requestInitialFit' | 'authoredDocument' | 'propertyPreviewActive' | 'settleOwnedPropertyPreview' | 'forgetSketchSmartLayoutPause' | 'forgetDocumentHistory' | 'forgetWorkspaceTabView' | 'flushCameraState' | 'seedRestoredTabSelection' | 'workspaceTabSnapshot' | 'setMutationRestriction' | 'reclaimInactiveTabHistories' | 'subscribeEdits'>>
 // These backend responses prove this request was rejected, rather than leaving
 // an uncertain write. INVALID_REQUEST validation precedes commit/transaction
 // completion. A reported full disk, read-only/write failure, or failed upgrade
@@ -158,9 +159,10 @@ export class DesktopSession {
   }
   releaseWorkspaceMerge() { if (!this.workspaceMergeHold) return; this.workspaceMergeHold = undefined; this.editor.setMutationRestriction?.(undefined, 'workspace-merge'); this.publish() }
   finalizeWorkspaceMerge() { if (!this.workspaceMergeHold) return false; const held = this.workspaceMergeHold.documents, ok = !this.disposed && this.closeSnapshot === undefined && !this.editor.interactionActive && !this.editor.state.busy && !hasPendingEdits(this.editor) && !this.dirty && held.every(doc => { const tab = this.tabsValue.find(item => item.id === doc.id); return !!tab && tab.name === doc.name && tab.persisted }); if (!ok) this.releaseWorkspaceMerge(); return ok }
-  // A tab that leaves the workspace reopens at the default fit unless the user
-  // asked to remember each document's view. Switching between open tabs is unaffected.
-  private forgetTabView(id: string) { if (!interfacePreference.getSnapshot().rememberViewport) this.editor.forgetWorkspaceTabView?.(id) }
+  // A tab that leaves the workspace is no longer an open tab; its reopened
+  // view comes from persisted cameraState only when rememberViewport is on.
+  // Switching between open tabs is unaffected.
+  private forgetTabView(id: string) { this.editor.forgetWorkspaceTabView?.(id) }
   async closeWorkspaceTab(id: string, options?: { transferred?: boolean }) {
     if (this.workspaceMergeHold) return false
     let discardDraft = false
@@ -227,6 +229,7 @@ export class DesktopSession {
     if (id !== this.currentDocument.id) this.editor.forgetSketchSmartLayoutPause?.(id)
     this.editor.forgetDocumentHistory?.(id)
     this.forgetTabView(id)
+    if (this.supportsWorkspace && this.canOpenWindow) prunePersistedWorkspaceTab(id, this.sessionScope.current)
     if (releaseBinding) this.releaseSourceBinding(id)
     else this.sourceBindings.delete(id)
     this.sourceSavedGeneration.delete(id)
@@ -1183,6 +1186,16 @@ export class DesktopSession {
   private managedOpening = false
   private wakePostAdoptDeferral?: () => void
   private pristineBlankGeneration: number | null
+  private readonly sessionScope: WorkspaceSessionScopeResolver
+  private releaseSessionLifecycle?: () => void
+  private persistOpenTabSession() {
+    if (!this.supportsWorkspace || !this.canOpenWindow) return
+    const scope = this.sessionScope.current
+    if (!interfacePreference.getSnapshot().rememberViewport) { writePersistedWorkspaceSession(null, scope); return }
+    const excluded = new Set<string>([...this.localDrafts, ...this.sourceBindings.keys()])
+    const manifest = buildPersistedWorkspaceSession({ activeId: this.currentDocument.id, tabs: this.tabsValue, excludeIds: excluded, tabState: id => this.editor.workspaceTabSnapshot?.(id) })
+    writePersistedWorkspaceSession(manifest ?? null, scope)
+  }
   constructor(
     private readonly bridge: DesktopBridge,
     private readonly editor: SessionEditor,
@@ -1190,6 +1203,8 @@ export class DesktopSession {
     private readonly onStatus: (status: DesktopStatus) => void = () => {},
     private readonly beginOpening?: () => OpeningProgress,
   ) {
+    this.sessionScope = new WorkspaceSessionScopeResolver(bridge)
+    this.releaseSessionLifecycle = attachPageHideListener(() => { if (!this.disposed) this.persistOpenTabSession() })
     this.currentDocument = editor.authoredDocument ?? editor.state.doc
     this.currentVersion = editor.state.version
     this.pristineBlankGeneration = this.isDefaultBlank(this.currentDocument) ? 0 : null
@@ -1468,6 +1483,25 @@ export class DesktopSession {
       }
       const recovery = await this.bridge.readRecovery()
       if (recovery.status === 'cancelled') {
+        if (this.bridge.workspace && this.canOpenWindow && this.generation === 0 && this.isDefaultBlank(this.currentDocument)) {
+          if (interfacePreference.getSnapshot().rememberViewport) {
+            const scope = await this.sessionScope.resolve()
+            const persisted = this.generation === 0 && !this.disposed ? readPersistedWorkspaceSession(scope) : undefined
+            const restored = persisted ? await resolveRestorableWorkspaceTabs(this.bridge.workspace, persisted, json => this.parse(json)) : undefined
+            if (this.generation !== 0 || this.disposed) return true
+            if (restored) {
+              for (const tab of restored.tabs) this.editor.seedRestoredTabSelection?.(tab.id, tab.pageId, tab.selection)
+              if (this.adoptWorkspace(restored.active.document, restored.active.opened)) {
+                for (const tab of restored.tabs) if (tab.id !== restored.active.id) this.workspaceHeads.set(tab.id, tab.revision)
+                this.tabsValue = restored.tabs.map(tab => ({ id: tab.id, name: tab.id === this.currentDocument.id ? this.currentDocument.name : tab.name, persisted: true, dirty: false }))
+                this.tabListeners.forEach(listener => listener())
+                if (restored.pruned) this.persistOpenTabSession()
+                openedInitialDocument = true; return true
+              }
+              for (const tab of restored.tabs) this.editor.forgetWorkspaceTabView?.(tab.id)
+            } else if (persisted) { writePersistedWorkspaceSession(null, scope) }
+          } else if (!this.sessionScope.isResolved) { void this.sessionScope.resolve() }
+        }
         if (!deferLatest && this.bridge.workspace && this.generation === 0 && this.isDefaultBlank(this.currentDocument)) {
           const listed = await this.bridge.workspace.list({ limit: 1 })
           if (listed.status !== 'ok') return listed.status === 'cancelled' ? true : this.failed(listed)
@@ -1961,11 +1995,20 @@ export class DesktopSession {
       this.wakePostAdoptDeferral?.()
       return this.active.then(() => this.requestClose())
     }
-    return this.run('close', () => runWindowClose(this as unknown as WindowCloseHost))
+    return this.run('close', async () => {
+      const approved = await runWindowClose(this as unknown as WindowCloseHost)
+      if (approved) {
+        await this.sessionScope.resolve()
+        this.editor.flushCameraState?.()
+        this.persistOpenTabSession()
+      }
+      return approved
+    })
   }
 
   dispose() {
     this.disposed = true; this.workspaceMergeHold = undefined
+    this.releaseSessionLifecycle?.(); this.releaseSessionLifecycle = undefined
     this.resetResidentCodec()
     this.wakePostAdoptDeferral?.()
     this.workspaceCopyPending = undefined
