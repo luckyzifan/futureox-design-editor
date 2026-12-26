@@ -241,7 +241,8 @@ export function directWorkerCanvas(canvas: HTMLCanvasElement) {
 }
 
 export function useAtomicCameraHint(hz?: number) {
-  return !!hz && hz > 60 && import.meta.env?.VITE_DESIGN_CAMERA_CADENCE !== '0'
+  return !!hz && hz > 60 && import.meta.env?.VITE_DESIGN_CANVAS_CAMERA_FREE === '1' &&
+    import.meta.env.VITE_DESIGN_CAMERA_CADENCE !== '0'
 }
 
 /** One shared clock per canvas attachment. On non-isolated hosts normal
