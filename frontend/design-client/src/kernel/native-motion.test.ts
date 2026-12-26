@@ -119,6 +119,8 @@ test('idle native preparation serves 120 moving cameras with one dispatch and re
  for(let i=0;i<120;i++) expect(h.owner.project({x:i/4,y:0,zoom:.5})).toBe(true)
  expect(h.frame).toHaveBeenCalledOnce()
  expect(h.encode).toHaveBeenCalledOnce()
+ const reveal=vi.fn(()=>expect(h.tileHost.removeAttribute).not.toHaveBeenCalled())
+ h.owner.project({x:119/4,y:0,zoom:.5},reveal)
  expect(h.owner.covers({x:119/4,y:0,zoom:.5})).toBe(true)
  expect(h.owner.covers({x:0,y:0,zoom:.5})).toBe(false)
  expect(root.setAttribute).toHaveBeenCalledTimes(1)
@@ -127,6 +129,7 @@ test('idle native preparation serves 120 moving cameras with one dispatch and re
  expect(h.canvas.hidden).toBe(true)
  expect(h.owner.covers({x:119/4,y:0,zoom:.5})).toBe(false)
  expect(root.removeAttribute).toHaveBeenCalledOnce()
+ expect(reveal).toHaveBeenCalledOnce()
  expect(h.tileHost.removeAttribute).toHaveBeenCalledExactlyOnceWith('data-native-motion-covered')
  h.owner.prepare(app,2)
  expect(h.frame).toHaveBeenCalledOnce()
@@ -145,18 +148,25 @@ test('frame and section titles have live SVG owners, other labels remain exclusi
 })
 
 test('only the current tile owner may defer work at its actual projected camera',async()=>{
- const { bindNativeProjection, nativeProjectionCovers, followNativeProjection } = await import('./native-motion-projection')
+ const { bindNativeProjection, nativeProjectionCovers, followNativeProjection, nativeZoomReady } = await import('./native-motion-projection')
  const element = {} as HTMLElement
  const canvas = {closest:()=>element} as unknown as HTMLCanvasElement
  const first = vi.fn(()=>false), second = vi.fn((pose:unknown)=>!!pose)
  const original = bindNativeProjection(element, first, () => false)
- const remove = bindNativeProjection(element, second, pose=>pose.x===0 && pose.zoom===1)
+ expect(nativeZoomReady(canvas)).toBe(false)
+ let live = true
+ const remove = bindNativeProjection(element, second, pose=>pose.x===0 && pose.zoom===1, () => live)
+ expect(nativeZoomReady(canvas)).toBe(true)
+ live = false
+ expect(nativeZoomReady(canvas)).toBe(false)
+ live = true
  original()
  expect(followNativeProjection(canvas,camera.view)).toBe(true)
  expect(nativeProjectionCovers(element,camera.view)).toBe(true)
  expect(nativeProjectionCovers(element,{...camera.view,x:1})).toBe(false)
  expect(nativeProjectionCovers(null,camera.view)).toBe(false)
  remove()
+ expect(nativeZoomReady(canvas)).toBe(false)
  expect(nativeProjectionCovers(element,camera.view)).toBe(false)
  expect(followNativeProjection(canvas,camera.view)).toBe(false)
 })
@@ -169,21 +179,48 @@ test('a returning zoom keeps resident detail through release without churning th
  const {width,height}=h.frame.mock.calls[0][0]
  h.canvas.width=width;h.canvas.height=height
  h.deliver(1,width,height);h.replies[0](1);await tick()
- const pose=(zoom:number)=>({x:0,y:0,zoom})
+ const pose=(zoom:number)=>({x:0,y:0,zoom:zoom*h.frame.mock.calls[0][0].view.zoom})
  expect(h.owner.project(pose(.625))).toBe(true)
  expect(h.owner.project(pose(.626))).toBe(false)
  expect(h.owner.project(pose(1.2))).toBe(false)
  expect(h.owner.project()).toBe(false) // projection gap, gesture still held
- for (const z of [.7,.6,.59,.59,.5]) {
+ for (const z of [.7,.6,.59,.59,.52]) {
    expect(h.owner.project(pose(z))).toBe(false)
    expect(h.owner.covers(pose(z))).toBe(false)
  }
  expect(h.tileHost.setAttribute).toHaveBeenCalledTimes(1)
  expect(h.canvas.hidden).toBe(true)
- expect(h.owner.project(pose(.51))).toBe(true) // direction changed
+ expect(h.owner.project(pose(.53))).toBe(true) // direction changed
+ expect(h.owner.project(pose(.8))).toBe(false)
+ expect(h.owner.project(pose(.5))).toBe(true) // original scale of the sharper backing
  expect(h.owner.project(pose(.8))).toBe(false)
  h.owner.endProjection()
  expect(h.owner.project(pose(.5))).toBe(true) // new hand pan
  expect(h.frame).toHaveBeenCalledOnce()
  h.owner.dispose()
 })
+
+
+test.each([[1598,1564,4/3],[2000,1900,9/8],[2800,2400,1]])(
+ 'idle capture at %i by %i keeps pan margins, measured zoom headroom and the pixel cap',
+ async (width,height,density)=>{
+  const h=harness()
+  Object.assign(h.canvas,{closest:()=>({setAttribute:vi.fn(),removeAttribute:vi.fn()})})
+  const anchor={...camera,width,height,view:{x:-30,y:12,zoom:2}}
+  h.owner.prepare(anchor,2)
+  await tick()
+  const req=h.frame.mock.calls[0][0]
+  expect(req.width*req.height).toBeLessThanOrEqual(8_388_608)
+  expect(req.view.zoom).toBe(2*density)
+  h.canvas.width=req.width;h.canvas.height=req.height
+  h.deliver(1,req.width,req.height);h.replies[0](1);await tick()
+  const move=(zoom:number)=>h.owner.project({x:-15*zoom,y:6*zoom,zoom})
+  expect(move(.874)).toBe(false)
+  expect(move(1)).toBe(true)
+  expect(move(1.25*density)).toBe(true)
+  expect(move(1.251*density)).toBe(false)
+  h.owner.endProjection()
+  h.owner.prepare(anchor,2)
+  expect(h.frame).toHaveBeenCalledOnce()
+  h.owner.dispose()
+ })

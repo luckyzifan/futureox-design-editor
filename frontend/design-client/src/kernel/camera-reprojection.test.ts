@@ -535,3 +535,34 @@ test('custom gapBackground matches the active page background while preserving #
   }
   f.projection.dispose()
 })
+
+test('native occlusion defers hidden pan strips and reveals only the latest pose before release', async()=>{
+ const {bindNativeProjection}=await import('./native-motion-projection')
+ const {host,projection,backing}=fixture()
+ host.className='kernel-tiles'
+ vi.stubEnv('VITE_DESIGN_SHARED_MOTION','1')
+ let reveal:(()=>void)|undefined
+ const remove=bindNativeProjection(host,(view,restore)=>{reveal=restore;return !!view},()=>false)
+ const show=vi.spyOn(projection.history,'show')
+ try {
+   const live={x:12,y:24,zoom:1}
+   for(let i=0;i<120;i++) {
+     live.x=12+i/4
+     projection.update(backing,live,100,80,true)
+   }
+   live.x=1000
+   expect(projection.nativeProjected).toBe(true)
+   expect(show).not.toHaveBeenCalled()
+   expect(host.querySelectorAll('div')).toHaveLength(0)
+   reveal!()
+   expect(show).toHaveBeenCalledExactlyOnceWith(backing,{view:{x:41.75,y:24,zoom:1},width:100,height:80})
+   expect(projection.nativeProjected).toBe(false)
+   expect(host.querySelector('div')?.style.width).toBe('31.75px')
+   projection.update(backing,{x:14,y:25,zoom:1},100,80,true)
+   const lateReveal = reveal!
+   projection.dispose()
+   expect(reveal).toBeUndefined()
+   lateReveal()
+   expect(show).toHaveBeenCalledTimes(1)
+ } finally {remove();vi.unstubAllEnvs()}
+})

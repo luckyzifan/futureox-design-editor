@@ -32,10 +32,10 @@ export function NativeMotionPreview({
     const owner = new NativeMotion(api, () => currentPreparedDocumentJson(doc) ?? serializeDocumentJson(doc), canvas,
       state => { canvas.dataset.motionState = state }, anchor)
     session.current = owner
-    const release = bindNativeProjection(anchor, pose => {
+    const release = bindNativeProjection(anchor, (pose, reveal) => {
       projected.current = pose
-      return owner.project(following.current ? pose : undefined)
-    }, pose => following.current && owner.covers(pose))
+      return owner.project(following.current ? pose : undefined, reveal)
+    }, pose => following.current && owner.covers(pose), () => following.current && owner.prepared)
     return () => { release(); session.current = undefined; owner.dispose() }
   }, [doc,pageId,host,revision,epoch,width,height,dpr,rasterProfile])
   useLayoutEffect(() => {

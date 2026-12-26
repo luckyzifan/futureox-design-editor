@@ -1,4 +1,4 @@
-import { motionChromeSupported } from './native-motion-projection'
+import { motionChromeSupported, nativeZoomReady } from './native-motion-projection'
 import { packResidentItems } from './gpu/resident-frame-transport'
 import { residentTileChanges } from './resident-tile-ownership'
 import { useLazyRef } from '../use-lazy-ref'
@@ -360,7 +360,8 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         !p.commandCamera && !p.terminalQuality && !p.presentation?.animation &&
         camera.source.document === p.sourceDocument && p.presentation?.document === p.sourceDocument &&
         lastSentFrame.current && lastSentFrame.current.reuseSequence === p.reuseSequence) {
-      deferredPanBacking.current = true
+      if (p.panGestureActive) deferredPanBacking.current = true
+      else deferredZoomSubmission.current = true
       cadence?.cancel()
       return
     }
@@ -512,11 +513,15 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       previewCameraScaleWithinLimit(camera.actual.view.zoom,p.view.zoom) &&
       tilesCoverBounds(activeCompositeItems.map(t=>t.tile), {
         x:-p.view.x/p.view.zoom, y:-p.view.y/p.view.zoom, width:p.width/p.view.zoom, height:p.height/p.view.zoom })
+    const sharedZoom = import.meta.env.VITE_DESIGN_SHARED_MOTION === '1' && !!paced && !!denseZoom &&
+      !ownership && !p.progressiveBlurDragActive && !p.panGestureActive && p.presentation?.preview === true &&
+      !!lastSentFrame.current && lastSentFrame.current.reuseSequence === p.reuseSequence &&
+      motionChromeSupported(overlay) && nativeZoomReady(canvas.current)
     if (deferNarrowFrame || deferZoomComposite && !gpuZoom || deferDiscardedPreviewComposite) deferredZoomSubmission.current = true
     else if (nativePan) deferredPanBacking.current = true
     else if (!holdRepairBacking && !holdCommitTransition) {
       if (paced && cadence?.defer(currentHistoryScope.current, currentTileSchedulePolicy().displayFrequencyHz,
-          performance.now(), () => repaint.current())) return
+          performance.now(), () => repaint.current(), sharedZoom && fullyProjected)) return
       if (deferredZoomSubmission.current || deferredPanBacking.current) {
         const clearSignature = deferredPanBacking.current || !cameraMatchesTarget
         deferredZoomSubmission.current = false
@@ -612,7 +617,10 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         lastSentFrame.current = { frame: candidateFrame, reuseSequence: p.reuseSequence }
         lastFrameSignature.current = ''
         if (paced) cadence?.sent(currentHistoryScope.current, presentationId, p.view, performance.now())
-        p.client.present(frame)
+        // Keep the preview marker on the wire as well as the comparison
+        // key. Only interruptible camera samples can enter the worker's
+        // coalescing path. Release, edits and quality requests stay ordered.
+        p.client.present(sharedZoom && activeSample ? candidateFrame : frame)
         p.onCompositeItems?.(items)
       }
     }

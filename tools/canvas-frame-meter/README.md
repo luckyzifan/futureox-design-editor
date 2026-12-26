@@ -127,3 +127,16 @@ in the report. A cached surface alone does not prove that it was displayed.
 - An opt-in trial fails on a rejected preview, a hidden title, a preview
   surviving release or missing visible motion. Preserve the JSON written
   for a failed trial for diagnosis and exclude it from accepted results.
+
+When investigating zoom handoff, compare the **visible UI samples / total UI
+samples** ratio from the same gesture profile. Count the first sample for
+each trial as well as its recorded intervals. Report the moving transform
+count separately. Motion coverage is not an FPS metric.
+
+The idle producer reserves one overscanned texture. When the existing
+8,388,608-pixel staging budget has space it can render up to 4/3 as many
+samples per axis. A 1.25× magnification ceiling still applies to the actual
+texture. Verify the larger texture against an RGBA render of the same
+physical camera before running timings. For both versions wait for a quiet
+Mac before launching each window, record any overlapping compiler or
+swap activity, and keep long-gesture and worker diagnostics separate.

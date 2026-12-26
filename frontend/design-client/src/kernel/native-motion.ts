@@ -9,14 +9,21 @@ type Basis = { request: Goal; source: Camera }
 
 // Add a bounded margin in device pixels, never at the cost of sampling
 // density. A small canvas can afford a larger relative pan reserve.
-function reserve(request: Goal): Camera {
+function reserve(request: Goal, atRest: boolean): Camera {
   const camera = request.camera
   if (!request.dpr) return camera
   const {width,height,view} = camera
   let margin = Math.min(256,Math.floor(Math.min(width,height)/6))
   while (margin && (width+2*margin)*(height+2*margin)>8_388_608) margin >>>= 1
-  return {...camera,width:width+margin*2,height:height+margin*2,
-    view:{...view,x:view.x+margin,y:view.y+margin}}
+  // Spend remaining headroom on actual samples, not additional CSS
+  // magnification. Keep the entire pan reserve and one bounded texture.
+  // Only the idle producer can pay the extra raster cost.
+  const w = width + 2*margin, h = height + 2*margin
+  const density = atRest
+    ? [4/3, 5/4, 9/8].find(scale => Math.ceil(w*scale)*Math.ceil(h*scale) <= 8_388_608) ?? 1
+    : 1
+  return {...camera,width:Math.ceil(w*density),height:Math.ceil(h*density),
+    view:{x:(view.x+margin)*density,y:(view.y+margin)*density,zoom:view.zoom*density}}
 }
 
 function placement({request,source}: Basis, goal: Goal | undefined, live?: Camera['view']) {
@@ -26,10 +33,11 @@ function placement({request,source}: Basis, goal: Goal | undefined, live?: Camer
   if (prev.pageId !== t.pageId || prev.width !== t.width || prev.height !== t.height ||
       prev.rasterProfile !== t.rasterProfile || prev.transparent !== t.transparent) return
   const dpr=goal.dpr ?? 1
-  const ratio=(live ? live.zoom*dpr : t.view.zoom)/source.view.zoom
+  const zoom = live ? live.zoom*dpr : t.view.zoom
+  const ratio = zoom/source.view.zoom
   const x=(live ? live.x*dpr : t.view.x)-source.view.x*ratio
   const y=(live ? live.y*dpr : t.view.y)-source.view.y*ratio
-  if (!Number.isFinite(ratio) || !Number.isFinite(x) || !Number.isFinite(y) || ratio < .875 || ratio > MAX_MAGNIFICATION || x>0 || y>0 ||
+  if (!Number.isFinite(ratio) || !Number.isFinite(x) || !Number.isFinite(y) || zoom < .875*prev.view.zoom || ratio > MAX_MAGNIFICATION || x>0 || y>0 ||
       x+source.width*ratio<t.width || y+source.height*ratio<t.height) return
   return {x:x/dpr,y:y/dpr,ratio}
 }
@@ -61,15 +69,22 @@ export class NativeMotion {
   private lastX = 0
   private lastY = 0
   private lastZoom = 0
+  get prepared() {
+    return this.live && this.idleOnly && !this.busy && !!this.basis
+  }
   covers(view: Camera['view']) {
-    return this.visible && this.idleOnly && this.live && !this.busy &&
+    return this.visible && this.prepared &&
       this.lastX === view.x && this.lastY === view.y && this.lastZoom === view.zoom
   }
   private canvasRoot?: HTMLElement
   private transform?: {x:number; y:number; ratio:number}
+  private reveal?: () => void
   private hide() {
     if (!this.stage.hidden) this.stage.hidden = true
     if (this.visible) {
+      const reveal = this.reveal
+      this.reveal = undefined
+      reveal?.()
       this.tileHost?.removeAttribute('data-native-motion-covered')
       this.canvasRoot?.removeAttribute('data-native-motion-active')
       this.visible = false
@@ -105,32 +120,35 @@ export class NativeMotion {
     if (!this.live || this.busy || this.visible || !Number.isFinite(dpr) || dpr <= 0) return
     this.idleOnly = true
     const goal = {camera,revision:this.revision,dpr,gesture:this.gesture}
-    if (this.basis && this.basis.source.view.zoom === camera.view.zoom && placement(this.basis,goal)) return
+    if (this.basis && this.basis.request.camera.view.zoom === camera.view.zoom && placement(this.basis,goal)) return
     this.canvasRoot = this.stage.closest<HTMLElement>('[data-testid="canvas"]') ?? undefined
     if (!this.canvasRoot) return
     this.update(camera,dpr)
   }
   // Once a zoom leaves the native density range the resident stack owns
   // the sharper image. Don't promote the older image again on the way
-  // back, only to demote it at release. A reversal or a new gesture may
-  // immediately reuse the same (still valid) overscan.
+  // back while it would still require upscaling. A supersampled backing
+  // can rejoin once it supplies at least one texel per display pixel.
   private returningFrom?: number
   endProjection() {
     this.returningFrom = undefined
     this.hide()
   }
-  project(view?: Camera['view']) {
+  project(view?: Camera['view'], reveal?: () => void) {
     const basis = this.basis
     const dpr = basis?.request.dpr
     if (this.live && this.idleOnly && basis && dpr && view && !this.busy) {
-      if (view.zoom * dpr > basis.source.view.zoom * MAX_MAGNIFICATION ||
-          (this.returningFrom !== undefined && view.zoom <= this.returningFrom)) {
+      const density = basis.source.view.zoom
+      const nativeDetail = density > basis.request.camera.view.zoom && view.zoom*dpr <= density
+      if (view.zoom*dpr > density * MAX_MAGNIFICATION ||
+          (!nativeDetail && this.returningFrom !== undefined && view.zoom <= this.returningFrom)) {
         this.returningFrom = view.zoom
         this.hide()
         return false
       }
       this.returningFrom = undefined
       if (this.show(basis, basis.request, view)) {
+        if (reveal) this.reveal = reveal
         this.lastX = view.x
         this.lastY = view.y
         this.lastZoom = view.zoom
@@ -168,7 +186,7 @@ export class NativeMotion {
         this.loaded = true
       }
       while (this.live && this.next) {
-        const basis = {request:this.next,source:reserve(this.next)}
+        const basis = {request:this.next,source:reserve(this.next, this.idleOnly)}
         const camera = basis.source
         this.next = undefined
         this.report('pending')

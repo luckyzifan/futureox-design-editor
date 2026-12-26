@@ -47,3 +47,21 @@ test('GPU zoom cadence counts changing cameras, ignores ACKs and expires on owne
   expect(gate.update({},true,4,275,120)).toBe(false)
   for(const hz of [60,undefined,NaN,Infinity]) expect(gate.update(owner,true,4,283,hz)).toBe(false)
 })
+
+test('covered dense zoom keeps a single wake and never throttles a newly visible cohort', () => {
+  vi.useFakeTimers()
+  try {
+    const gate = new CameraCadence(), owner = {}, wake = vi.fn()
+    expect(gate.defer(owner,120,0,wake,true)).toBe(false)
+    gate.sent(owner,'zoom',camera,0)
+    gate.accept(owner,'zoom',camera,4)
+    for (let i=0;i<10;i++) expect(gate.defer(owner,120,9,wake,true)).toBe(true)
+    expect(vi.getTimerCount()).toBe(1)
+    expect(gate.defer(owner,120,9,wake,false)).toBe(false)
+    expect(gate.defer(owner,120,16,wake,true)).toBe(false)
+    gate.cancel()
+    vi.advanceTimersByTime(34)
+    expect(wake).not.toHaveBeenCalled()
+    expect(gate.defer(owner,120,16,wake,true)).toBe(false)
+  } finally { vi.useRealTimers() }
+})

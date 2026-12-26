@@ -3,8 +3,8 @@ import type { CanvasCamera } from '../canvas-camera'
 
 // The same projection that moves the editor SVG owns the optional native
 // layer. The native producer must never invent a second animation clock.
-type Sink = (camera: CanvasCamera | undefined) => boolean
-type Owner = { sink: Sink; covers: (view: CanvasCamera) => boolean }
+type Sink = (camera: CanvasCamera | undefined, reveal?: () => void) => boolean
+type Owner = { sink: Sink; ready?: () => boolean; covers: (view: CanvasCamera) => boolean }
 const owners = new WeakMap<HTMLElement, Owner>()
 
 /** A compositor hint only. Never read DOM attributes as a coverage proof. */
@@ -12,8 +12,15 @@ export function nativeProjectionCovers(host: HTMLElement | null, view: CanvasCam
   return !!host && owners.get(host)?.covers(view) === true
 }
 
-export function bindNativeProjection(host: HTMLElement, sink: Sink, covers: Owner['covers']) {
-  const owner = {sink, covers}
+// A live owner may pace *redundant* previews even beyond the overscan.
+// This is never coverage proof and must not be used for an exact ACK.
+export function nativeZoomReady(canvas: HTMLCanvasElement | null) {
+  const host = canvas?.closest<HTMLElement>('.kernel-tiles')
+  return !!host && owners.get(host)?.ready?.() === true
+}
+
+export function bindNativeProjection(host: HTMLElement, sink: Sink, covers: Owner['covers'], ready?: Owner['ready']) {
+  const owner = {sink, covers, ready}
   owners.set(host, owner)
   return () => {
     if (owners.get(host) === owner) owners.delete(host)
@@ -21,9 +28,9 @@ export function bindNativeProjection(host: HTMLElement, sink: Sink, covers: Owne
   }
 }
 
-export function followNativeProjection(el: HTMLCanvasElement, view?: CanvasCamera) {
+export function followNativeProjection(el: HTMLCanvasElement, view?: CanvasCamera, reveal?: () => void) {
   const host = el.closest<HTMLElement>('.kernel-tiles')
-  return host ? owners.get(host)?.sink(view) === true : false
+  return host ? owners.get(host)?.sink(view, reveal) === true : false
 }
 
 /** Only chrome with a matching, mounted SVG representation can be handed
