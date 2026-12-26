@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { windowsPlugin } from './fixtures/windows-plugin.mjs'
 import { crc32 } from 'node:zlib'
 import {
   NATIVE_PLUGIN_SCHEMA, isNativePluginManifestObject, nativePlatformKey, parseNativePluginManifest, parseNativePluginManifestValue,
@@ -12,7 +13,6 @@ import { createPluginDirectoryHost, scanDeclaredPlugins } from '../src/plugin-pa
 import { createDesktopPluginHost } from '../src/ipc-plugin-handlers.mjs'
 
 const platformKey = nativePlatformKey()
-const posix = { skip: process.platform === 'win32' ? 'native executable tests use POSIX shebang fixtures' : false }
 
 function buildZip(entries) {
   const locals = []
@@ -59,6 +59,7 @@ function sha256(bytes) {
 }
 
 function executableScript() {
+  if (process.platform === 'win32') return windowsPlugin()
   return `#!/usr/bin/env node
 let input = ''
 process.stdin.setEncoding('utf8')
@@ -112,7 +113,7 @@ function makePlugin(root, { manifest = nativeManifest(), script = executableScri
   mkdirSync(path.dirname(path.join(directory, executable)), { recursive: true })
   writeFileSync(path.join(directory, 'manifest.json'), JSON.stringify(manifest))
   const executablePath = path.join(directory, executable)
-  writeFileSync(executablePath, process.platform === 'win32' ? Buffer.from('MZ') : script, { mode: 0o700 })
+  writeFileSync(executablePath, script, { mode: 0o700 })
   if (process.platform !== 'win32') chmodSync(executablePath, 0o755)
   return { directory, executablePath, manifest, bytes: readFileSync(executablePath) }
 }
@@ -166,7 +167,7 @@ test('native CLI plugin manifests validate schema, portable executables and perm
   assert.throws(() => parseNativePluginManifest(JSON.stringify(nativeManifest()), { manifestPath: 'Contents/Sketch/other.json' }))
 })
 
-test('native CLI plugins are scanned and run only with host-policy digest, signature and permissions', posix, async () => {
+test('native CLI plugins are scanned and run only with host-policy digest, signature and permissions', async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'futureox-native-plugin-'))
   try {
     const pluginsRoot = path.join(root, 'plugins')
@@ -241,7 +242,7 @@ test('native CLI plugins are scanned and run only with host-policy digest, signa
   }
 })
 
-test('native CLI plugins load from .nativeplugin archives and reject missing executables', posix, async () => {
+test('native CLI plugins load from .nativeplugin archives and reject missing executables', async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'futureox-native-archive-'))
   try {
     const manifest = nativeManifest()
@@ -269,7 +270,7 @@ test('native CLI plugins load from .nativeplugin archives and reject missing exe
   }
 })
 
-test('desktop IPC exposes native plugin catalog metadata and requires a narrowly shaped run request', posix, async () => {
+test('desktop IPC exposes native plugin catalog metadata and requires a narrowly shaped run request', async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'futureox-native-ipc-'))
   try {
     const pluginsRoot = path.join(root, 'plugins')
@@ -318,6 +319,7 @@ test('desktop IPC exposes native plugin catalog metadata and requires a narrowly
 })
 
 function v2Script() {
+  if (process.platform === 'win32') return windowsPlugin()
   return `#!/usr/bin/env node
 const readline = require('node:readline')
 const rl = readline.createInterface({ input: process.stdin })
@@ -366,7 +368,7 @@ rl.on('line', line => {
 `
 }
 
-test('native protocol 2 host RPC supports storage, network, document and UI services with permission narrowing', posix, async () => {
+test('native protocol 2 host RPC supports storage, network, document and UI services with permission narrowing', async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'futureox-native-v2-'))
   try {
     const manifest = nativeManifest({
@@ -477,7 +479,7 @@ test('native host policy can require a host-owned platform sandbox wrapper', { s
   }
 })
 
-test('#5424 desktop IPC cancels native plugin subprocesses on stop and window close and allows removal', posix, async () => {
+test('#5424 desktop IPC cancels native plugin subprocesses on stop and window close and allows removal', async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'futureox-native-cancel-'))
   try {
     const pluginsRoot = path.join(root, 'plugins')
@@ -567,7 +569,7 @@ test('#5424 desktop IPC cancels native plugin subprocesses on stop and window cl
   }
 })
 
-test('desktop IPC forwards protocol 2 host requests to the renderer and awaits the response', posix, async () => {
+test('desktop IPC forwards protocol 2 host requests to the renderer and awaits the response', async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'futureox-native-ipc-rpc-'))
   try {
     const pluginsRoot = path.join(root, 'plugins')

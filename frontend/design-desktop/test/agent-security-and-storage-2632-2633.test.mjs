@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
+import { spawnScript } from './fixtures/agent-process.mjs'
 import { builtAgent } from './agent-binary.mjs'
 import { chmod, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -13,7 +14,7 @@ import { createDesignKnowledgeHost } from '../src/knowledge-host.mjs'
 let portCursor = 34000 + (process.pid % 10000)
 const nextPort = () => portCursor++
 
-test('issue #2632: design-agent-host injects per-launch bearer token via stdin (never CLI args or env) and authenticates requests', { skip: process.platform === 'win32' }, async () => {
+test('issue #2632: design-agent-host injects per-launch bearer token via stdin (never CLI args or env) and authenticates requests', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'agent-stdin-auth-'))
   const markerPath = path.join(dir, 'inspect.json')
   const stubBin = path.join(dir, 'auth-inspect-agent.mjs')
@@ -61,9 +62,8 @@ http.createServer((req, res) => {
   }
 }).listen(port, '127.0.0.1')
 `)
-  await chmod(stubBin, 0o755)
 
-  const host = createDesignAgentHost({ bin: stubBin, port: nextPort(), storePath: path.join(dir, 'providers.json'), pollMs: 20 })
+  const host = createDesignAgentHost({ spawnProcess: spawnScript, bin: stubBin, port: nextPort(), storePath: path.join(dir, 'providers.json'), pollMs: 20 })
   try {
     const status = await host.status()
     assert.equal(status.status, 'ok', JSON.stringify(status))
@@ -283,7 +283,7 @@ test('issue #2633: skills-host blocks builtin override, checks full serialized 6
   }
 })
 
-test('issue #2633: memory-host preserves pinned items past 305 adds and keeps memory/knowledge caches atomic on persist failure', { skip: process.platform === 'win32' }, async () => {
+test('issue #2633: memory-host preserves pinned items past 305 adds and keeps memory/knowledge caches atomic on persist failure', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'mem-kb-2633-'))
   try {
     const memFile = path.join(dir, 'design-memory.json')
@@ -310,7 +310,9 @@ test('issue #2633: memory-host preserves pinned items past 305 adds and keeps me
     const doc = await kb.add({ title: '原始规范', content: '# 按钮\n高度 44px' })
     assert.equal(doc.status, 'ok')
 
-    await chmod(dir, 0o555)
+    const windows = process.platform === 'win32'
+    const protectedPaths = windows ? [memFile, kbFile] : [dir]
+    for (const file of protectedPaths) await chmod(file, windows ? 0o400 : 0o555)
     try {
       // memory-host failed mutations must NOT mutate in-memory cache
       const failAdd = await mem.add({ content: '写入失败不应留在缓存', category: 'layout' })
@@ -345,7 +347,7 @@ test('issue #2633: memory-host preserves pinned items past 305 adds and keeps me
       assert.equal(kbAfterFail.docs[0].title, '原始规范')
       assert.equal(kbAfterFail.docs[0].enabled, true)
     } finally {
-      await chmod(dir, 0o755)
+      for (const file of protectedPaths) await chmod(file, windows ? 0o600 : 0o755)
     }
   } finally {
     await rm(dir, { recursive: true, force: true })

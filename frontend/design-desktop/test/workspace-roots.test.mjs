@@ -246,13 +246,22 @@ test('read-only selected directory fails staging without granting a root or chan
   if (process.getuid?.() === 0) { t.skip('Filesystem permission negative control needs an unprivileged process'); return }
   const f = await fixture(t); const current = await f.roots.startup({ isolated: true }); await f.roots.persist(current)
   const before = await readFile(f.roots.selectionFile, 'utf8')
-  await chmod(f.second, 0o500)
+  // Directory mode bits do not enforce write protection on NTFS. Attempt a
+  // real write to a read-only store during the candidate's startup probe.
+  const windows = process.platform === 'win32'
+  const target = windows ? f.roots.config(await f.roots.prepare(f.second)).workspaceDb : f.second
+  if (windows) {
+    await writeFile(target, 'SQLite format 3\0')
+    f.roots.probe = ({ workspaceDb }) => writeFile(workspaceDb, 'unexpected write')
+  }
+  await chmod(target, windows ? 0o400 : 0o500)
   try {
     f.selected.push(f.second)
-    await assert.rejects(f.roots.stage(), { code: 'EACCES' })
+    await assert.rejects(f.roots.stage(), error => error.code === 'EACCES' || (windows && error.code === 'EPERM'))
+    if (windows) assert.equal(await readFile(target, 'utf8'), 'SQLite format 3\0')
     assert.equal(f.roots.pending, undefined)
     assert.equal(await readFile(f.roots.selectionFile, 'utf8'), before)
-  } finally { await chmod(f.second, 0o700) }
+  } finally { await chmod(target, windows ? 0o600 : 0o700) }
 })
 
 test('a timed-out default workspace retries the same verified root and retains the saved selection', async t => {

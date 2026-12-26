@@ -1,3 +1,4 @@
+import { existsSync, realpathSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import path from 'node:path'
 import { windowsDocumentChildEnvironment } from './document-capacity.mjs'
@@ -56,7 +57,10 @@ export function desktopMcpClientConfig(connection, {
   const sketch = format === 'sketch-stdio'
   const name = figma ? 'futureox_design_figma' : sketch ? 'futureox_design_sketch' : 'futureox_design'
   const baseEntry = {
-    command: executable,
+    // Electron locates ICU and its DLLs beside the launched .exe. A file
+    // symlink outside the install directory has no such siblings.
+    command: platform === 'win32' && path.win32.isAbsolute(executable) && existsSync(executable)
+      ? realpathSync.native(executable) : executable,
     args: figma ? [paths.figmaCli] : sketch ? [paths.cli, '--catalog', 'sketch'] : [paths.cli],
     env: {
       ...packagedElectronLaunchEnv(env, platform),

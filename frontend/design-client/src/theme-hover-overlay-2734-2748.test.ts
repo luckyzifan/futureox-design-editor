@@ -99,7 +99,8 @@ test('#2737 canvas HUD inset, toolbar tiers, floating agent and capped panel per
   expect(css.sketch).toContain('.canvas-ruler.vertical { top: 0; clip-path: inset(var(--sketch-ruler-inset) 0 0 0); }')
   expect(css.sketch).not.toContain('@container sketch-tools (max-width: 770px)')
   expect(css.sketch).toContain('.tool-popover:has(> button.sketch-tier-3)')
-  expect(css.sketch).toContain('.editor-header .header-right { grid-column: 4; gap: 2px; min-width: 0; }')
+  expect(css.sketch).toContain('.editor-header .sketch-toolbar-notices { grid-column: 4;')
+  expect(css.sketch).toContain('.editor-header .header-right { grid-column: 5; gap: 2px; min-width: 0; }')
   expect(css.sketch).toContain('.page-list-body { max-height: none; }')
   expect(css.sketch).toContain('.layers-pages { max-height: none; }')
   expect(source.app).toContain('const agentDockDocked = agentDock.open && !agentDock.floating')
@@ -125,7 +126,9 @@ test('#2740 native popovers, widget catalog backdrop and modal z-index ordering'
   expect(css.checkDesigns).toContain('z-index: 1200;')
   expect(css.grid).toContain('z-index: 1200;')
   expect(css.variables).toContain('z-index: 60;')
-  expect(source.variablesWorkspace).toContain('const minTop = Math.max(8, headerBottom)')
+  expect(source.variablesWorkspace).toContain('const margin = 8 / scale')
+  expect(source.variablesWorkspace).toContain('rawHeaderBottom / scale')
+  expect(source.variablesWorkspace).toContain('const minTop = Math.max(margin, Math.ceil(headerBottom))')
 })
 
 test('#2741 inspector micro-layout and control hit targets', () => {

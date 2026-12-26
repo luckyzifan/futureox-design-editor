@@ -85,7 +85,7 @@ async function readBoundedText(response, maxBytes) {
   return ''
 }
 
-export function createDesignAgentHost({ bin, port = 3927, storePath, configPath, usagePath, fetchImpl = globalThis.fetch, env = windowsDocumentChildEnvironment(process.env), readyTimeoutMs = 8000, pollMs = 40, platform = process.platform, killTree = killProcessTree } = {}) {
+export function createDesignAgentHost({ bin, port = 3927, storePath, configPath, usagePath, fetchImpl = globalThis.fetch, env = windowsDocumentChildEnvironment(process.env), readyTimeoutMs = 8000, pollMs = 40, platform = process.platform, killTree = killProcessTree, spawnProcess = spawn } = {}) {
   let child = null
   let base = ''
   let authToken = ''
@@ -283,7 +283,7 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
     const launchToken = randomBytes(32).toString('hex')
     const childEnv = { ...sanitizeChildEnvironment(env), DESIGN_AGENT_WATCH_STDIN: '1', DESIGN_AGENT_AUTH_STDIN: '1' }
     delete childEnv.DESIGN_AGENT_AUTH_TOKEN
-    const proc = spawn(bin, ['serve', '--bind', `127.0.0.1:${port}`], { env: childEnv, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+    const proc = spawnProcess(bin, ['serve', '--bind', `127.0.0.1:${port}`], { env: childEnv, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
     child = proc
     let stderr = ''
     let spawnError = null

@@ -1,3 +1,4 @@
+import { windowsPlugin } from './fixtures/windows-plugin.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, rm, readFile, writeFile } from 'node:fs/promises'
@@ -145,11 +146,11 @@ test('detached hosts sharing a profile observe atomic changes and retain indepen
   } finally { a.close(); b.close(); await pause(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 }) }
 })
 
-test('remote disable invalidates storage and stops an already running native child in the other local host', { skip: process.platform === 'win32' || !nativePlatformKey() }, async () => {
+test('remote disable invalidates storage and stops an already running native child in the other local host', { skip: !nativePlatformKey() }, async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'qa-plugin-peer-run-5391-'))
   await install(root, 'Figma', figma, { 'code.js': 'figma.closePlugin()' })
-  const binary = "#!/usr/bin/env node\nprocess.stdin.resume(); process.stdin.on('end',()=>setTimeout(()=>process.stdout.write(JSON.stringify({protocol:1,ok:true})),5000));\n"
-  await install(root, 'Native.nativeplugin', native, { 'bin/native': binary })
+  const binary = process.platform === 'win32' ? windowsPlugin() : "#!/usr/bin/env node\nprocess.stdin.resume(); process.stdin.on('end',()=>setTimeout(()=>process.stdout.write(JSON.stringify({protocol:1,ok:true})),5000));\n"
+  await install(root, 'Native.nativeplugin', native, { [nativePath]: binary })
   await writeFile(path.join(root, 'native-plugin-policy.json'), JSON.stringify({
     version: 1, plugins: { [native.id]: { enabled: true, platforms: { [nativePlatformKey()]: {
       sha256: createHash('sha256').update(binary).digest('hex'), permissions: ['notify'], timeoutMs: 10000,
@@ -165,7 +166,7 @@ test('remote disable invalidates storage and stops an already running native chi
     await b.call('plugins-set-enabled', { grant: fB.grant, enabled: false })
     await assert.rejects(a.call('plugins-storage-call', { token, operation: { kind: 'keys' } }), error => ['PLUGIN_DISABLED','PLUGIN_STORAGE_SESSION'].includes(error.code))
     const start = Date.now()
-    const run = a.call('plugins-native-run', { grant: nA.grant, input: {} })
+    const run = a.call('plugins-native-run', { grant: nA.grant, input: { mode: 'slow' } })
     const denied = assert.rejects(run, { code: 'NATIVE_PLUGIN_FAILED', message: 'Native plugin stopped' })
     // Local disable is rejected while the process owns the native run.
     await assert.rejects(a.call('plugins-set-enabled', { grant: nA.grant, enabled: false }), { code: 'PLUGIN_ENABLE_BUSY' })

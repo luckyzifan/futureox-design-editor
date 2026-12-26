@@ -154,7 +154,7 @@ test('NativeAddonRenderBridge enforces coalesce and reject admission identically
   await Promise.all(inflight)
 })
 
-test('NativeAddonRenderBridge sharedTexture transfers handle and releases slot only on allReferencesReleased', async () => {
+for (const platform of ['win32', 'darwin']) test(`${platform} sharedTexture transfers handle and releases slot only on allReferencesReleased`, async () => {
   const addon = createFakeAddon()
   let allReleasedCb
   let mainReleased = false
@@ -162,7 +162,9 @@ test('NativeAddonRenderBridge sharedTexture transfers handle and releases slot o
   const sharedTextureApi = {
     importSharedTexture({ textureInfo, allReferencesReleased }) {
       assert.equal(textureInfo.pixelFormat, 'bgra')
-      assert.equal(textureInfo.handle.ioSurface.length, 8)
+      const key = platform === 'win32' ? 'ntHandle' : 'ioSurface'
+      assert.deepEqual(Object.keys(textureInfo.handle), [key])
+      assert.equal(textureInfo.handle[key].readBigUInt64LE(), 0x100an)
       allReleasedCb = allReferencesReleased
       return {
         release() {
@@ -174,7 +176,7 @@ test('NativeAddonRenderBridge sharedTexture transfers handle and releases slot o
       sent.push({ frame, importedSharedTexture, meta })
     },
   }
-  const bridge = new NativeAddonRenderBridge(addon, { admission: 'coalesce', sharedTextureApi })
+  const bridge = new NativeAddonRenderBridge(addon, { platform, admission: 'coalesce', sharedTextureApi })
   await bridge.load('{"schemaVersion":1}')
   const reply = await bridge.frameSharedTexture({ pageId: 'p', width: 4, height: 4 }, 0, 'exact', { id: 'mainFrame' })
   assert.equal(reply.transport, 'shared-texture')

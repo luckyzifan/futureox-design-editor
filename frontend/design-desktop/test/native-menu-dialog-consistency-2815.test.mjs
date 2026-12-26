@@ -404,16 +404,16 @@ test('#2815.1: Windows & Linux update disabled state for all indexed selection m
       assert.equal(findItem('group').enabled, false)
       assert.equal(findItem('copy').enabled, true)
 
-      // #3280: Linux native menu navigation must not disable items or rebuild
-      // the open menu. Other platforms keep their existing blur policy.
+      // Windows and Linux hand focus to the native menu during navigation.
+      const menuTakesFocus = platform === 'linux' || platform === 'win32'
       const focusedMenu = state.menu
       const availabilityBeforeBlur = new Map(expectedFigmaCommands.map(cmd => [cmd, findItem(cmd).enabled]))
       state.window.focused = false
       state.window.emit('blur')
       for (const cmd of expectedFigmaCommands) {
-        assert.equal(findItem(cmd).enabled, platform === 'linux' ? availabilityBeforeBlur.get(cmd) : false, `${platform} ${cmd} blur availability`)
+        assert.equal(findItem(cmd).enabled, menuTakesFocus ? availabilityBeforeBlur.get(cmd) : false, `${platform} ${cmd} blur availability`)
       }
-      if (platform === 'linux') assert.equal(state.menu, focusedMenu)
+      if (menuTakesFocus) assert.equal(state.menu, focusedMenu)
       state.window.focused = true
       state.window.emit('focus')
       assert.equal(findItem('copy').enabled, true)

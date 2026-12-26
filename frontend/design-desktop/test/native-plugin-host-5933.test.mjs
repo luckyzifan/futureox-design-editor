@@ -4,12 +4,15 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { windowsPlugin } from './fixtures/windows-plugin.mjs'
+import { EventEmitter } from 'node:events'
+import { killProcessTree } from '../src/process-tree.mjs'
 import { NATIVE_PLUGIN_SCHEMA, nativePlatformKey } from '../src/native-plugin-host.mjs'
 import { nativeChildSpawnOptions, terminateNativeProcessTree } from '../src/native-plugin-process.mjs'
 import { createPluginDirectoryHost } from '../src/plugin-package.mjs'
 
 const platformKey = nativePlatformKey()
-const posix = { skip: process.platform === 'win32' || !platformKey ? 'POSIX process-group test' : false }
+const windows = process.platform === 'win32'
 
 function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex')
@@ -23,7 +26,7 @@ function writeTreeFixture(root, { timeoutMs = 30_000 } = {}) {
     id: 'com.example.native.tree5933',
     name: 'Native Tree',
     version: '1.0.0',
-    executables: { [platformKey]: 'bin/native' },
+    executables: { [platformKey]: windows ? 'bin/native.exe' : 'bin/native' },
     permissions: ['notify'],
   }
   const script = `#!/usr/bin/env node
@@ -39,9 +42,9 @@ process.stdin.on('end', () => {
 })
 `
   writeFileSync(path.join(directory, 'manifest.json'), JSON.stringify(manifest))
-  const executable = path.join(directory, 'bin', 'native')
-  writeFileSync(executable, script)
-  chmodSync(executable, 0o755)
+  const executable = path.join(directory, manifest.executables[platformKey])
+  writeFileSync(executable, windows ? windowsPlugin() : script)
+  if (!windows) chmodSync(executable, 0o755)
   const bytes = readFileSync(executable)
   const policyPath = path.join(root, 'native-plugin-policy.json')
   writeFileSync(policyPath, JSON.stringify({
@@ -91,10 +94,11 @@ function killTreeForCleanup(pids) {
   for (const pid of [pids.parent, pids.child]) {
     try { process.kill(pid, 'SIGKILL') } catch {}
   }
+  if (windows) return
   try { process.kill(-pids.parent, 'SIGKILL') } catch {}
 }
 
-test('#5933 native plugin process tree is killed on timeout on POSIX', posix, async () => {
+test('#5933 native plugin process tree is killed on timeout', { skip: !platformKey }, async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'futureox-native-tree-timeout-'))
   let host = null
   const pidFile = path.join(root, 'pids.json')
@@ -103,18 +107,19 @@ test('#5933 native plugin process tree is killed on timeout on POSIX', posix, as
     const fixture = writeTreeFixture(root, { timeoutMs: 3500 })
     host = createPluginDirectoryHost({ nativePolicyPath: fixture.policyPath })
     const opened = await host.take(fixture.directory)
-    const pending = host.runNative(opened.grant, { pidFile })
+    const pending = host.runNative(opened.grant, { mode: 'tree', pidFile })
     pids = await waitForPids(pidFile)
     await assert.rejects(() => pending, error => error.code === 'NATIVE_TIMEOUT')
     assert.equal(await waitForProcessExit(pids.parent), true, 'plugin parent process stayed alive')
     assert.equal(await waitForProcessExit(pids.child), true, 'plugin child process stayed alive')
+    pids = null
   } finally {
     killTreeForCleanup(pids)
     rmSync(root, { recursive: true, force: true })
   }
 })
 
-test('#5933 native plugin process tree is killed on cancellation on POSIX', posix, async () => {
+test('#5933 native plugin process tree is killed on cancellation', { skip: !platformKey }, async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'futureox-native-tree-cancel-'))
   const pidFile = path.join(root, 'pids.json')
   let pids = null
@@ -123,42 +128,58 @@ test('#5933 native plugin process tree is killed on cancellation on POSIX', posi
     const host = createPluginDirectoryHost({ nativePolicyPath: fixture.policyPath })
     const opened = await host.take(fixture.directory)
     const controller = new AbortController()
-    const pending = host.runNative(opened.grant, { pidFile }, { signal: controller.signal })
+    const pending = host.runNative(opened.grant, { mode: 'tree', pidFile }, { signal: controller.signal })
     pids = await waitForPids(pidFile)
     controller.abort()
     await assert.rejects(() => pending, error => error.code === 'NATIVE_CANCELLED')
     assert.equal(await waitForProcessExit(pids.parent), true, 'plugin parent process stayed alive')
     assert.equal(await waitForProcessExit(pids.child), true, 'plugin child process stayed alive')
+    pids = null
   } finally {
     killTreeForCleanup(pids)
     rmSync(root, { recursive: true, force: true })
   }
 })
 
-test('#5933 process termination uses detached POSIX process groups and Windows taskkill tree kill', () => {
+test('#5933 process termination uses detached POSIX process groups and Windows taskkill tree kill', async () => {
   assert.equal(nativeChildSpawnOptions('linux').detached, true)
   assert.equal(nativeChildSpawnOptions('darwin').detached, true)
   assert.equal(nativeChildSpawnOptions('win32').detached, false)
 
   const commands = []
   const killed = []
-  let errorHandler = null
-  const fakeSpawnKill = (command, args, options) => {
+  const child = Object.assign(new EventEmitter(), {
+    pid: 4321,
+    kill(signal) { killed.push(signal); this.emit('close') },
+  })
+  const execFileImpl = (command, args, options, callback) => {
     commands.push({ command, args, options })
-    return {
-      on(event, handler) { if (event === 'error') errorHandler = handler },
-      unref() {},
-    }
+    callback(new Error('taskkill unavailable'))
   }
-  terminateNativeProcessTree({ pid: 4321, kill: signal => { killed.push(signal); return true } }, {
+  await terminateNativeProcessTree(child, {
     platform: 'win32',
-    spawnKill: fakeSpawnKill,
+    killTree: pid => killProcessTree(pid, { platform: 'win32', env: { SystemRoot: 'C:\\Windows' }, execFileImpl }),
   })
   assert.equal(commands.length, 1)
-  assert.equal(commands[0].command, 'taskkill')
+  assert.equal(commands[0].command, 'C:\\Windows\\System32\\taskkill.exe')
   assert.deepEqual(commands[0].args, ['/PID', '4321', '/T', '/F'])
   assert.equal(commands[0].options.windowsHide, true)
-  assert.equal(typeof errorHandler, 'function')
-  errorHandler(new Error('taskkill unavailable'))
+  assert.equal(commands[0].options.timeout, 3000)
   assert.deepEqual(killed, ['SIGKILL'])
+})
+
+test('Windows native plugin cleanup waits for close and never terminates a recycled PID', async () => {
+  const child = Object.assign(new EventEmitter(), { pid: 5432 })
+  const calls = []
+  const options = { platform: 'win32', killTree: async pid => { calls.push(pid); return true } }
+  let settled = false
+  const stopping = terminateNativeProcessTree(child, options).then(() => { settled = true })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(settled, false)
+  child.exitCode = 0
+  child.emit('close')
+  await stopping
+  await terminateNativeProcessTree(child, options)
+  assert.deepEqual(calls, [5432])
+  assert.equal(child.listenerCount('close'), 0)
 })
