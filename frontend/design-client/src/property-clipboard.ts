@@ -33,7 +33,7 @@ import { tryInverse } from './commands/affine'
 import { transformRepeatPivot, translateRepeatPivot } from './repeat-transforms'
 import { isEmbeddedRasterUri } from './embedded-raster'
 import { isRasterReference } from './raster-assets'
-import { hasExtendedPrototypeTriggers, isKernelPrototypeKey, isPrototypeTrigger, normalizePrototypeKey, PROTOTYPE_TRIGGER_SCHEMA, splitPrototypeKey } from './prototype-triggers'
+import { hasExtendedPrototypeTriggers, isPrototypeTrigger, normalizePrototypeKey, PROTOTYPE_TRIGGER_SCHEMA } from './prototype-triggers'
 import { clearAllPrototypeExtendedKeys, hydratePrototypeExtendedKeys, writePrototypeInteractionKey } from './prototype-key-bindings'
 import { rebaseNodeAnimations } from './animation-rebase'
 import { profileTopology, syncProfileSeamAt } from './stroke-profile'
@@ -1519,18 +1519,17 @@ export function pasteSelectiveProperties(
         const owner = target.nodes[n.instanceOrigin.owner]
         if (!owner?.instance) throw Error('组件实例上下文无效，无法粘贴原型交互')
         clearAllPrototypeExtendedKeys(target, id)
-        for (const event of copied) {
-          if (event.trigger === 'key' && event.key && !isKernelPrototypeKey(event.key)) {
-            const split = splitPrototypeKey(event.key)
-            event.key = split && isKernelPrototypeKey(split.baseKey) ? split.baseKey : 'Enter'
-          }
-        }
         const overrides = { ...owner.instance.overrides }
         const key = n.instanceOrigin.key
         const nextFields = overrides[key] ? { ...overrides[key] } : {}
         nextFields.prototypeInteractions = copied
         overrides[key] = nextFields
         owner.instance = { ...owner.instance, overrides }
+        copied.forEach((event, index) => {
+          if (event.trigger === 'key' && event.key) {
+            writePrototypeInteractionKey(target, id, index, event.key, event)
+          }
+        })
       } else {
         target.prototype ??= { interactions: {} }
         clearAllPrototypeExtendedKeys(target, id)

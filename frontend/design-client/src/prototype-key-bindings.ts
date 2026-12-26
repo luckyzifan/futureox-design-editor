@@ -205,6 +205,27 @@ export function remapPrototypeExtendedKeys(
   writeExtendedKeyMap(doc, nodeId, next)
 }
 
+/** Reindex `prototypeExtendedKeys` after pruning an instance override interaction list
+ * (`$root` lives on `ownerId`; child keys live on materialized `instanceOrigin` nodes). */
+export function remapInstanceOverrideExtendedKeys(
+  doc: DesignDocument,
+  ownerId: string,
+  overrideKey: string,
+  keptOriginalIndices: readonly number[],
+) {
+  if (overrideKey === '$root') {
+    remapPrototypeExtendedKeys(doc, ownerId, keptOriginalIndices)
+    return
+  }
+  for (const candidate of Object.values(doc.nodes)) {
+    const origin = candidate.instanceOrigin
+    if (!origin || origin.owner !== ownerId) continue
+    if (origin.key === overrideKey || origin.source === overrideKey) {
+      remapPrototypeExtendedKeys(doc, candidate.id, keptOriginalIndices)
+    }
+  }
+}
+
 export function shiftPrototypeExtendedKeysAfterRemove(doc: DesignDocument, nodeId: string, removedIndex: number) {
   const node = doc.nodes[nodeId]
   if (!node || removedIndex < 0) return

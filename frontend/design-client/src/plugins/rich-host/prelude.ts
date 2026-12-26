@@ -2291,12 +2291,15 @@ const rawFigma = {
     setBoundVariableForEffect: function (effect, field, variable) {
       if (!effect || typeof effect !== 'object' || Array.isArray(effect) || typeof effect.type !== 'string')
         throw new Error('unsupported_api: setBoundVariableForEffect requires an Effect')
-      if (field !== 'color' && field !== 'radius' && field !== 'spread' && field !== 'x' && field !== 'y')
-        throw new Error('unsupported_api: setBoundVariableForEffect field must be color, radius, spread, x, or y')
+      if (field !== 'color' && field !== 'radius' && field !== 'spread' && field !== 'offsetX' && field !== 'offsetY' && field !== 'x' && field !== 'y')
+        throw new Error('unsupported_api: setBoundVariableForEffect field must be color, radius, spread, offsetX, offsetY, x, or y')
+      const boundKey = field === 'x' ? 'offsetX' : field === 'y' ? 'offsetY' : field
       const next = Object.assign({}, effect)
       const bound = Object.assign({}, effect.boundVariables || {})
       if (variable == null) {
-        delete bound[field]
+        delete bound[boundKey]
+        if (boundKey === 'offsetX') delete bound.x
+        if (boundKey === 'offsetY') delete bound.y
         if (Object.keys(bound).length) next.boundVariables = bound
         else delete next.boundVariables
         return next
@@ -2305,16 +2308,23 @@ const rawFigma = {
       const resolvedBinding = resolveBoundVariable(id)
       const info = resolvedBinding.info
       const resolved = resolvedBinding.resolved
-      if (field === 'color') {
+      if (boundKey === 'color') {
         if (info.resolvedType !== 'COLOR' || !resolved || typeof resolved !== 'object' || [resolved.r, resolved.g, resolved.b].some(function (c) { return typeof c !== 'number' }))
           throw new Error('invalid_value: setBoundVariableForEffect color requires a color variable')
         next.color = { r: resolved.r, g: resolved.g, b: resolved.b, ...(typeof resolved.a === 'number' ? { a: resolved.a } : {}) }
       } else {
         if (info.resolvedType !== 'FLOAT' || typeof resolved !== 'number')
           throw new Error('invalid_value: setBoundVariableForEffect ' + field + ' requires a number variable')
-        next[field] = resolved
+        if (boundKey === 'offsetX' || boundKey === 'offsetY') {
+          const prevOffset = next.offset && typeof next.offset === 'object' ? next.offset : { x: 0, y: 0 }
+          next.offset = Object.assign({}, prevOffset, boundKey === 'offsetX' ? { x: resolved } : { y: resolved })
+        } else {
+          next[boundKey] = resolved
+        }
       }
-      bound[field] = { type: 'VARIABLE_ALIAS', id: info.id }
+      bound[boundKey] = { type: 'VARIABLE_ALIAS', id: info.id }
+      if (boundKey === 'offsetX') delete bound.x
+      if (boundKey === 'offsetY') delete bound.y
       next.boundVariables = bound
       return next
     },
