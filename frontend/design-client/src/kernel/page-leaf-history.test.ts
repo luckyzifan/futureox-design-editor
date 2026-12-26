@@ -127,13 +127,16 @@ test('a rejected page append cannot advance the editor journal', () => {
   } finally { history.free() }
 })
 
-test('freehand placement retains the page mask break and local frame coordinates', () => {
-  for (const inFrame of [false, true]) {
+test('freehand placement respects a clipped target and retains local coordinates after a mask break', () => {
+  for (const target of ['page', 'masked', 'frame']) {
     const d = fixture()
     const mask = d.nodes[d.pages[0].children[0]]
     mask.mask = true
     const frame = node('frame', 15, 20, 200, 100)
-    if (inFrame) {
+    if (target !== 'page') {
+      // The brush centre lies outside the 25 x 25 page mask. Only the
+      // explicit chain break makes this part of the frame a drop target.
+      if (target === 'frame') frame.maskChain = 'break'
       d.nodes[frame.id] = frame
       d.pages[0].children.push(frame.id)
     }
@@ -142,10 +145,14 @@ test('freehand placement retains the page mask break and local frame coordinates
       const ink = stroke()
       editor.addFreehand(ink)
       const result = editor.state.doc.nodes[ink.id]
-      if (inFrame) {
+      if (target === 'frame') {
         expect(editor.state.doc.nodes[frame.id].children).toEqual([ink.id])
         expect(result.transform.slice(4)).toEqual([ink.transform[4] - 15, ink.transform[5] - 20])
-      } else expect(result.maskChain).toBe('break')
+      } else {
+        expect(result.maskChain).toBe('break')
+        expect(editor.state.doc.pages[0].children.at(-1)).toBe(ink.id)
+        if (target === 'masked') expect(editor.state.doc.nodes[frame.id].children).toEqual([])
+      }
       editor.undo()
       expect(editor.state.doc.nodes[ink.id]).toBeUndefined()
       editor.redo()

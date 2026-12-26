@@ -442,7 +442,8 @@ try {
           const immediateHash = await shot(`${heldName}-immediate`)
           const receipt = await waitForHeld(canvas, before)
           result.held ??= {}
-          result.held[heldName] = { ...receipt, immediateHash, lag: Math.max(0, immediate.moves - immediate.shown) }
+          result.held[heldName] = { ...receipt, immediateHash,
+            ...(receipt.route === 'presented' && { lag: Math.max(0, immediate.moves - immediate.shown) }) }
         }
         heldHash = await shot(`${heldName}-held`)
       }
