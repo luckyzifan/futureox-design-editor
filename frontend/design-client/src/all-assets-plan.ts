@@ -1,6 +1,8 @@
+import { componentLibraryOwners } from './design-system'
 import { layerExportTarget, rasterExportBounds, type ExportSceneCache } from './export'
 import { filename, safeAssetRelativePath } from './export-names'
 import { internalPageIds, pageDivider } from './fig-document'
+import { allParents, type ParentMap } from './geometry'
 import { kernelExportPlan } from './kernel/picking'
 import { formatLayerExportPath, layerPresetTarget, readLayerExportOptions, readSketchExportAffixMode, readSketchExportSize, sketchExportScale, type ExportAffixMode, type SketchExportSize } from './export-metadata'
 import { layerExportEncoder } from './layer-export-choices'
@@ -109,7 +111,7 @@ function classify(doc: DesignDocument, pageId: string, node: DesignNode, setting
   }
 }
 
-function exportableDocumentPages(doc: DesignDocument) {
+function excludedDocumentPageIds(doc: DesignDocument): Set<string> {
   const excluded = new Set(internalPageIds(doc))
   for (const library of Object.values(doc.designSystem?.libraries ?? {})) {
     if (library.pageId) excluded.add(library.pageId)
@@ -118,31 +120,68 @@ function exportableDocumentPages(doc: DesignDocument) {
   if (auxiliary && typeof auxiliary === 'object' && !Array.isArray(auxiliary)) {
     for (const id of Object.keys(auxiliary)) excluded.add(id)
   }
-  return doc.pages.filter(page =>
-    !excluded.has(page.id) &&
-    (page as { internalOnly?: unknown }).internalOnly !== true &&
-    !pageDivider(page),
-  )
+  for (const page of doc.pages) {
+    if ((page as { internalOnly?: unknown }).internalOnly === true || pageDivider(page)) {
+      excluded.add(page.id)
+    }
+  }
+  return excluded
 }
 
-function hasUserAuthoredExportSettings(doc: DesignDocument, node: DesignNode): boolean {
+function owningPageId(doc: DesignDocument, nodeId: string, parents: ParentMap): string | undefined {
+  let at: string | undefined = nodeId
+  const seen = new Set<string>()
+  while (at) {
+    if (seen.has(at)) return undefined
+    seen.add(at)
+    const parent = parents.get(at)
+    if (!parent) break
+    at = parent
+  }
+  return at && doc.pages.some(page => page.id === at) ? at : undefined
+}
+
+function exportableDocumentPages(doc: DesignDocument, excluded = excludedDocumentPageIds(doc)) {
+  return doc.pages.filter(page => !excluded.has(page.id))
+}
+
+type ExportEligibilityContext = {
+  excludedPages: ReadonlySet<string>
+  libraryOwners: ReadonlyMap<string, string>
+  parents: ParentMap
+}
+
+function hasUserAuthoredExportSettings(
+  doc: DesignDocument,
+  node: DesignNode,
+  context: ExportEligibilityContext,
+): boolean {
   if (!node.exportSettings?.length) return false
-  if (node.instanceOrigin) return false
+  if (node.instanceOrigin) {
+    const owner = doc.nodes[node.instanceOrigin.owner]
+    const override = owner?.instance?.overrides?.[node.instanceOrigin.key]
+    return !!override && Object.hasOwn(override, 'exportSettings')
+  }
   if (!node.instance) return true
   const rootOverrides = node.instance.overrides?.$root
   if (rootOverrides && Object.hasOwn(rootOverrides, 'exportSettings')) return true
-  const master = doc.nodes[node.instance.componentId]
-  return !master?.exportSettings?.length
+  const masterId = node.instance.componentId
+  const master = doc.nodes[masterId]
+  if (!master?.exportSettings?.length) return true
+  if (context.libraryOwners.has(masterId)) return false
+  const masterPageId = owningPageId(doc, masterId, context.parents)
+  if (masterPageId && context.excludedPages.has(masterPageId)) return false
+  return true
 }
 
-function walkPage(doc: DesignDocument, pageId: string, pageName: string, revision: number, into: AllAssetTask[], figmaMode: boolean, sessionScenes: ExportSceneCache, selected?: ReadonlySet<string>) {
+function walkPage(doc: DesignDocument, pageId: string, pageName: string, revision: number, into: AllAssetTask[], figmaMode: boolean, sessionScenes: ExportSceneCache, eligibility: ExportEligibilityContext, selected?: ReadonlySet<string>) {
   const page = doc.pages.find(item => item.id === pageId)
   if (!page) return
   const visit = (id: string, hidden: boolean) => {
     const node = doc.nodes[id]
     if (!node) return
     const nextHidden = hidden || node.visible === false
-    const includeNode = selected ? selected.has(id) : hasUserAuthoredExportSettings(doc, node)
+    const includeNode = selected ? selected.has(id) : hasUserAuthoredExportSettings(doc, node, eligibility)
     if (includeNode) node.exportSettings?.forEach((setting, index) => {
       const size = readSketchExportSize(doc, node, index)
       const absoluteSize = size.unit === 'x' ? undefined : size
@@ -197,21 +236,30 @@ function disambiguateDocumentPaths(tasks: AllAssetTask[]) {
   const used = new Set<string>()
   for (const group of groups.values()) if (new Set(group.map(task => task.pageId)).size <= 1) used.add(key(group[0].path))
   for (const group of groups.values()) {
-    if (new Set(group.map(task => task.pageId)).size <= 1) continue
+    const byPage = new Map<string, AllAssetTask[]>()
     for (const task of group) {
-      const base = task.path.includes('/')
-        ? `${filename(task.pageName)}/${task.path}`
-        : `${filename(task.pageName)}-${task.path}`
+      const pageTasks = byPage.get(task.pageId)
+      if (pageTasks) pageTasks.push(task)
+      else byPage.set(task.pageId, [task])
+    }
+    if (byPage.size <= 1) continue
+    for (const pageTasks of byPage.values()) {
+      const sample = pageTasks[0]
+      const base = sample.path.includes('/')
+        ? `${filename(sample.pageName)}/${sample.path}`
+        : `${filename(sample.pageName)}-${sample.path}`
       let candidate = base
       const extension = /\.[^./]+$/.exec(base)?.[0] ?? ''
       const stem = extension ? base.slice(0, -extension.length) : base
       for (let number = 2; used.has(key(candidate)); number++) candidate = `${stem} (${number})${extension}`
       used.add(key(candidate))
-      task.path = candidate
-      if (!task.hidden && !safeAssetRelativePath(candidate)) {
-        task.executable = false
-        task.blockReason = ALL_ASSETS_PATH_REASON
-        task.pixelCount = 0
+      for (const task of pageTasks) {
+        task.path = candidate
+        if (!task.hidden && !safeAssetRelativePath(candidate)) {
+          task.executable = false
+          task.blockReason = ALL_ASSETS_PATH_REASON
+          task.pixelCount = 0
+        }
       }
     }
   }
@@ -221,13 +269,19 @@ export function planAllAssets(doc: DesignDocument, input: {
   scope: AllAssetScope; pageId: string; revision: number; nodeIds?: readonly string[]; figmaMode?: boolean
 }): AllAssetPlan {
   const tasks: AllAssetTask[] = []
+  const excludedPages = excludedDocumentPageIds(doc)
   const pages = input.scope === 'document'
-    ? exportableDocumentPages(doc)
+    ? exportableDocumentPages(doc, excludedPages)
     : doc.pages.filter(page => page.id === input.pageId)
   const selected = input.scope === 'selection' ? new Set(input.nodeIds) : undefined
   const figmaMode = input.figmaMode === true
   const sessionScenes: ExportSceneCache = new WeakMap()
-  for (const page of pages) walkPage(doc, page.id, page.name, input.revision, tasks, figmaMode, sessionScenes, selected)
+  const eligibility: ExportEligibilityContext = {
+    excludedPages,
+    libraryOwners: doc.designSystem ? componentLibraryOwners(doc.designSystem) : new Map(),
+    parents: allParents(doc),
+  }
+  for (const page of pages) walkPage(doc, page.id, page.name, input.revision, tasks, figmaMode, sessionScenes, eligibility, selected)
   if (input.scope === 'document') disambiguateDocumentPaths(tasks)
   return { documentId: doc.id, revision: input.revision, scope: input.scope, pageId: input.pageId, tasks }
 }

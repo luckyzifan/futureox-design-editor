@@ -3,6 +3,7 @@
  * document. `shader.list`/`shader.get` mirror the Figma desktop shader names
  * through the local automation bridge. */
 import { shaderError, shaderUniforms, type ShaderDefinition } from '../shader-model'
+import { protectedPageIds } from '../fig-document'
 import type { DesignDocument } from '../model'
 import { AutomationError, type AutomationExtension } from './types'
 
@@ -56,30 +57,75 @@ function scanEffects(entries: Map<string, ShaderEntry>, effects: unknown) {
   }
 }
 
-export function collectDocumentShaders(doc: DesignDocument): ShaderEntry[] {
-  const entries = new Map<string, ShaderEntry>()
-  for (const node of Object.values(doc.nodes)) {
-    scanPaints(entries, node.fills, 'fill')
-    scanStrokes(entries, node.strokes)
-    scanEffects(entries, node.effects)
-    if (node.instance?.overrides) {
-      for (const override of Object.values(node.instance.overrides)) {
-        if (!override || typeof override !== 'object') continue
-        const fields = override as { fills?: unknown; strokes?: unknown; effects?: unknown }
-        scanPaints(entries, fields.fills, 'fill')
-        scanStrokes(entries, fields.strokes)
-        scanEffects(entries, fields.effects)
+function foreignStyleIds(doc: DesignDocument): Set<string> {
+  const excluded = new Set<string>()
+  const containers = doc.designSystem?.sketchContainers
+  if (!containers || typeof containers !== 'object' || Array.isArray(containers)) return excluded
+  const record = containers as Record<string, unknown>
+  const installed = record.sketchInstalledStyles
+  if (installed && typeof installed === 'object' && !Array.isArray(installed)) {
+    for (const styleId of Object.keys(installed)) excluded.add(styleId)
+  }
+  for (const table of ['foreignLayerStyles', 'foreignTextStyles'] as const) {
+    const rows = record[table]
+    if (!Array.isArray(rows)) continue
+    for (const row of rows) {
+      if (!row || typeof row !== 'object') continue
+      const local = (row as { localSharedStyle?: unknown }).localSharedStyle
+      if (local && typeof local === 'object') {
+        const id = (local as { do_objectID?: unknown }).do_objectID
+        if (typeof id === 'string' && id) excluded.add(id)
       }
     }
   }
-  for (const style of Object.values(doc.designSystem?.styles ?? {})) {
+  return excluded
+}
+
+export function collectDocumentShaders(doc: DesignDocument): ShaderEntry[] {
+  const entries = new Map<string, ShaderEntry>()
+  const protectedPages = protectedPageIds(doc)
+  const visibleNodes = new Set<string>()
+  const stack: string[] = []
+  for (const page of doc.pages) {
+    if (protectedPages.has(page.id) || (page as { internalOnly?: unknown }).internalOnly === true) continue
+    for (let i = page.children.length - 1; i >= 0; i -= 1) stack.push(page.children[i])
+  }
+  while (stack.length > 0) {
+    const id = stack.pop()
+    if (!id || visibleNodes.has(id)) continue
+    const node = doc.nodes[id]
+    if (!node) continue
+    visibleNodes.add(id)
+    for (let i = node.children.length - 1; i >= 0; i -= 1) stack.push(node.children[i])
+    if (node.instanceOrigin) continue
+    if (node.instance) {
+      if (node.instance.overrides) {
+        for (const override of Object.values(node.instance.overrides)) {
+          if (!override || typeof override !== 'object') continue
+          const fields = override as { fills?: unknown; strokes?: unknown; effects?: unknown }
+          scanPaints(entries, fields.fills, 'fill')
+          scanStrokes(entries, fields.strokes)
+          scanEffects(entries, fields.effects)
+        }
+      }
+      continue
+    }
+    scanPaints(entries, node.fills, 'fill')
+    scanStrokes(entries, node.strokes)
+    scanEffects(entries, node.effects)
+  }
+  const excludedStyles = foreignStyleIds(doc)
+  for (const [styleId, style] of Object.entries(doc.designSystem?.styles ?? {})) {
+    if (styleId.includes('/') || excludedStyles.has(styleId)) continue
     if (style.kind === 'paint') scanPaints(entries, Array.isArray(style.value) ? style.value : [style.value], 'fill')
     else if (style.kind === 'effect') scanEffects(entries, Array.isArray(style.value) ? style.value : [style.value])
     scanStrokes(entries, style.strokes)
     scanEffects(entries, style.effects)
   }
   for (const clip of doc.animations ?? []) {
+    if (protectedPages.has(clip.pageId)) continue
     for (const track of clip.tracks) {
+      if (!visibleNodes.has(track.nodeId)) continue
       for (const keyframe of track.keyframes) {
         scanPaints(entries, keyframe.value.fills, 'fill')
         scanStrokes(entries, keyframe.value.strokes)

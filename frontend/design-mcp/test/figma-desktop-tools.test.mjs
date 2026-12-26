@@ -908,3 +908,188 @@ test('#7376 get_motion_context avoids CSS @keyframes property cascade collisions
   assert.ok(r4.diagnostics?.some(d => d.kind === 'css_property_conflict' && d.property === 'height' && d.nodeId === 'n4'))
   assert.ok(r4.diagnostics?.some(d => d.kind === 'css_property_conflict' && d.property === 'radii' && d.nodeId === 'n4'))
 })
+
+test('#7449 Code Connect rejects instanceOrigin & protected-page nodes, trims label/source/componentName, and validates live nodes in fallback mode', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'futureox-mcp-7449-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const storePath = path.join(dir, 'code-connect-7449.json')
+
+  const makeFixture = (useHost) => {
+    const host = useHost ? createCodeConnectHost({ storePath: `${storePath}-${useHost}` }) : null
+    const doc = {
+      id: 'doc-1',
+      name: 'Code Connect 7449',
+      pages: [
+        { id: 'page_main', name: 'Main', children: ['comp_main', 'comp_other', 'inst_outer', 'inst_of_lib'] },
+        { id: 'page_ext_lib', name: 'ExtLib', children: ['comp_lib'] },
+        { id: 'page_hidden', name: 'Internal', children: ['comp_hidden'] },
+        { id: 'page_aux', name: 'Symbols', children: ['comp_aux'] },
+      ],
+      designSystem: {
+        libraries: { lib1: { name: 'ExtLib', pageId: 'page_ext_lib', componentIds: ['comp_lib'] } },
+        sketchContainers: {
+          figDocument: { source: 'figma', internalPages: ['page_hidden'] },
+          sketchAuxiliaryPages: { page_aux: 'Symbols' },
+        },
+      },
+    }
+    const nodes = {
+      comp_main: { node: component('comp_main', 'CardBtn'), pageId: 'page_main' },
+      comp_other: { node: component('comp_other', 'OtherBtn'), pageId: 'page_main' },
+      inst_outer: { node: instance('inst_outer', 'comp_main'), pageId: 'page_main' },
+      inst_nested_origin: {
+        node: {
+          ...instance('inst_nested_origin', 'comp_main'),
+          instanceOrigin: { owner: 'inst_outer', key: 'nested_btn', source: 'comp_main' },
+        },
+        pageId: 'page_main',
+      },
+      inst_of_lib: { node: instance('inst_of_lib', 'comp_lib'), pageId: 'page_main' },
+      comp_lib: { node: component('comp_lib', 'LibBtn'), pageId: 'page_ext_lib' },
+      comp_hidden: { node: component('comp_hidden', 'HiddenBtn'), pageId: 'page_hidden' },
+      comp_aux: { node: component('comp_aux', 'AuxBtn'), pageId: 'page_aux' },
+    }
+    const methods = [
+      ...METHODS, 'page.list', 'context.get', 'variable.list', 'style.list',
+      ...(useHost ? ['codeConnect.list', 'codeConnect.save', 'codeConnect.remove'] : []),
+    ]
+    const execute = async request => {
+      const identity = { documentId: 'doc-1', session: 3, revision: 1 }
+      if (request.method === 'document.get') return { ok: true, method: request.method, ...identity, result: doc }
+      if (request.method === 'node.get') {
+        const entry = nodes[request.params.id]
+        return { ok: true, method: request.method, ...identity, result: entry ? { node: entry.node, pageId: entry.pageId } : { node: null } }
+      }
+      if (request.method === 'page.list') return { ok: true, method: request.method, ...identity, result: { pages: doc.pages } }
+      if (request.method === 'node.find') {
+        return { ok: true, method: request.method, ...identity, result: { nodes: Object.values(nodes).map(e => ({ ...e.node, pageId: e.pageId })), nextCursor: null } }
+      }
+      if (request.method === 'context.get') {
+        const id = request.params.nodeIds?.[0] ?? 'inst_outer'
+        return { ok: true, method: request.method, ...identity, result: { nodes: [{ id, name: nodes[id]?.node?.name ?? 'Node', kind: 'frame' }], rootIds: [id] } }
+      }
+      if (request.method === 'variable.list' || request.method === 'style.list') return { ok: true, method: request.method, ...identity, result: [] }
+      if (useHost && request.method === 'codeConnect.list') return { ok: true, method: request.method, ...identity, result: await host.list('doc-1') }
+      if (useHost && request.method === 'codeConnect.save') return { ok: true, method: request.method, ...identity, result: await host.save('doc-1', request.params) }
+      if (useHost && request.method === 'codeConnect.remove') return { ok: true, method: request.method, ...identity, result: await host.remove('doc-1', request.params) }
+      return { ok: false, method: request.method, ...identity, error: { code: 'missing', message: request.method } }
+    }
+    const api = new FigmaFacade({
+      execute,
+      scope: 'write',
+      target: { documentId: 'doc-1', session: 3 },
+      methods: methods.map(name => ({
+        name, description: name, inputSchema: { type: 'object' },
+        mutates: ['batch.apply', 'workspace.open', 'codeConnect.save', 'codeConnect.remove', 'plugin.run'].includes(name),
+      })),
+    })
+    return { api, nodes }
+  }
+
+  for (const useHost of [false, true]) {
+    const mode = useHost ? 'host' : 'fallback'
+    const { api, nodes } = makeFixture(useHost)
+
+    // 1. Volatile nested instance with instanceOrigin is rejected by add_code_connect_map and ignored by suggestions.
+    const addOrigin = await api.callTool('add_code_connect_map', {
+      nodeId: 'inst_nested_origin', fileKey: 'figma-file', source: 'src/Nested.tsx', componentName: 'Nested', label: 'React',
+    }, {})
+    assert.equal(addOrigin.ok, false, mode)
+    assert.equal(addOrigin.error.code, 'not_a_component', mode)
+
+    const suggOrigin = await api.callTool('get_code_connect_suggestions', { nodeId: 'inst_nested_origin' }, {})
+    assert.equal(suggOrigin.ok, false, mode)
+    assert.equal(suggOrigin.error.code, 'unsupported_remote_capability', mode)
+    assert.deepEqual(suggOrigin.error.details.ignoredNodeIds, ['inst_nested_origin'])
+
+    // 2. External library, Figma internal hidden, and Sketch auxiliary page masters are rejected.
+    for (const protectedId of ['comp_lib', 'comp_hidden', 'comp_aux']) {
+      const addProtected = await api.callTool('add_code_connect_map', {
+        nodeId: protectedId, fileKey: 'figma-file', source: 'src/Protected.tsx', componentName: 'Protected', label: 'React',
+      }, {})
+      assert.equal(addProtected.ok, false, `${mode}:${protectedId}`)
+      assert.equal(addProtected.error.code, 'not_found', `${mode}:${protectedId}`)
+
+      const suggProtected = await api.callTool('get_code_connect_suggestions', { nodeId: protectedId }, {})
+      assert.equal(suggProtected.ok, false, `${mode}:${protectedId}`)
+      assert.equal(suggProtected.error.code, 'unsupported_remote_capability', `${mode}:${protectedId}`)
+      assert.deepEqual(suggProtected.error.details.ignoredNodeIds, [protectedId])
+    }
+
+    // An instance on a user page pointing to an external library master remains mappable on the instance itself.
+    const addInstOfLib = ok(await api.callTool('add_code_connect_map', {
+      nodeId: 'inst_of_lib', fileKey: 'figma-file', source: 'src/LibBtn.tsx', componentName: 'LibBtn', label: 'React',
+    }, {}))
+    assert.equal(addInstOfLib.result.stored, true, mode)
+
+    // 3. label / source / componentName are trimmed; 'React' vs 'React ' triggers mapping_conflict instead of duplicates.
+    const trim1 = ok(await api.callTool('add_code_connect_map', {
+      nodeId: 'comp_main', fileKey: 'figma-file', source: ' src/CardBtn.tsx ', componentName: ' CardBtn ', label: 'React',
+    }, {}))
+    assert.equal(trim1.result.mapping.label, 'React', mode)
+    assert.equal(trim1.result.mapping.source, 'src/CardBtn.tsx', mode)
+    assert.equal(trim1.result.mapping.componentName, 'CardBtn', mode)
+
+    const trimConflict = await api.callTool('add_code_connect_map', {
+      nodeId: 'comp_main', fileKey: 'figma-file', source: 'src/Different.tsx', componentName: 'Different', label: 'React ',
+    }, {})
+    assert.equal(trimConflict.ok, false, mode)
+    assert.equal(trimConflict.error.code, 'mapping_conflict', mode)
+
+    const trimSame = ok(await api.callTool('add_code_connect_map', {
+      nodeId: 'comp_main', fileKey: 'figma-file', source: 'src/CardBtn.tsx', componentName: 'CardBtn', label: ' React ',
+    }, {}))
+    assert.equal(trimSame.result.unchanged, true, mode)
+
+    const trimConfirm = ok(await api.callTool('send_code_connect_mappings', {
+      fileKey: 'figma-file',
+      mappings: [{ nodeId: 'comp_main', source: ' src/CardBtn.tsx ', componentName: 'CardBtn ', label: 'React ' }],
+    }, {}))
+    assert.equal(trimConfirm.result.confirmed, 1, mode)
+
+    // 4. Live validation in BOTH fallback and host modes: detached frame & swapped instance report stale/invalid and cannot be confirmed.
+    ok(await api.callTool('add_code_connect_map', {
+      nodeId: 'inst_outer', fileKey: 'figma-file', source: 'src/OuterBtn.tsx', componentName: 'OuterBtn', label: 'React', snippet: '<OuterBtn />',
+    }, {}))
+
+    // Detach inst_outer into a plain frame.
+    nodes.inst_outer = { node: { id: 'inst_outer', name: 'DetachedFrame', kind: 'frame' }, pageId: 'page_main' }
+    const detachedMap = ok(await api.callTool('get_code_connect_map', { nodeId: 'inst_outer' }, {})).result
+    assert.equal(detachedMap.mappings[0].stale, true, mode)
+    assert.equal(detachedMap.mappings[0].invalid, true, mode)
+    assert.equal(detachedMap.mappings[0].invalidReason, 'not_a_component', mode)
+
+    const confirmDetached = await api.callTool('send_code_connect_mappings', {
+      fileKey: 'figma-file',
+      mappings: [{ nodeId: 'inst_outer', source: 'src/OuterBtn.tsx', componentName: 'OuterBtn', label: 'React' }],
+    }, {})
+    assert.equal(confirmDetached.ok, false, mode)
+    assert.equal(confirmDetached.error.code, 'not_found', mode)
+    assert.equal(confirmDetached.error.details.reason, 'not_a_component', mode)
+
+    // Swap inst_outer to comp_other.
+    nodes.inst_outer = { node: instance('inst_outer', 'comp_other'), pageId: 'page_main' }
+    const swappedMap = ok(await api.callTool('get_code_connect_map', { nodeId: 'inst_outer' }, {})).result
+    assert.equal(swappedMap.mappings[0].stale, true, mode)
+    assert.equal(swappedMap.mappings[0].invalid, true, mode)
+    assert.equal(swappedMap.mappings[0].invalidReason, 'component_mismatch', mode)
+
+    const swappedSugg = ok(await api.callTool('get_code_connect_suggestions', { nodeId: 'inst_outer' }, {})).result
+    assert.equal(swappedSugg.suggestions[0].status, 'unmapped', mode)
+    assert.equal(swappedSugg.suggestions[0].source, null, mode)
+
+    const confirmSwapped = await api.callTool('send_code_connect_mappings', {
+      fileKey: 'figma-file',
+      mappings: [{ nodeId: 'inst_outer', source: 'src/OuterBtn.tsx', componentName: 'OuterBtn', label: 'React' }],
+    }, {})
+    assert.equal(confirmSwapped.ok, false, mode)
+    assert.equal(confirmSwapped.error.code, 'not_found', mode)
+    assert.equal(confirmSwapped.error.details.reason, 'component_mismatch', mode)
+
+    // get_design_context must not inject stale fallback/host Code Connect snippet on swapped instance.
+    const ctx = ok(await api.callTool('get_design_context', {
+      fileKey: fileKeyForDocument('doc-1'), nodeId: spokenNodeId('inst_outer', [{ id: 'page_main' }]), excludeScreenshot: true,
+    }, {})).result
+    assert.equal(ctx.code.includes('OuterBtn'), false, mode)
+  }
+})

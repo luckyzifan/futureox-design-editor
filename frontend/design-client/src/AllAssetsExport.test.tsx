@@ -395,3 +395,38 @@ test('Sketch 50w and 50h fit the visible artwork when trim is enabled', async ()
     expect(await render('w')).toMatchObject({ width:38, height:29 })
   } finally { dom.window.close() }
 })
+
+test('#7482 AllAssetsExport lists local component instances inheriting master presets on Screens page', async () => {
+  const dom = mountDom()
+  const { uid } = await import('./model')
+  const doc = blank('Icons')
+  doc.schemaVersion = 38
+  doc.pages[0].name = 'Components'
+  const screensPageId = uid()
+  const icon = node('frame', 0, 0, 24, 24)
+  icon.name = 'Icon/Home'
+  icon.fills = [paint('#0f172a')]
+  icon.exportSettings = [{ id: 'home-2x', format: 'png', scale: 2, suffix: '@2x' }]
+  doc.nodes = { [icon.id]: icon }
+  doc.pages[0].children = [icon.id]
+  doc.pages.push({ id: screensPageId, name: 'Screens', children: [], background: '#ffffff' })
+  const editor = new Editor(doc)
+  const root = createRoot(document.getElementById('root')!)
+  try {
+    editor.select([icon.id])
+    const masterId = editor.createComponent()!
+    expect(editor.switchPage(screensPageId)).toBe(true)
+    expect(editor.insertComponent(masterId, { x: 40, y: 40 })).toBeTruthy()
+    await presetsModuleReady()
+    interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
+    await act(async () => { root.render(<ExportPanel editor={editor} onClose={() => {}} initialTarget="assets" />) })
+    await vi.waitFor(() => expect(document.querySelector('[aria-label="全部资产"]')).toBeTruthy())
+    expect(document.body.textContent).toContain('已选 1 / 1 项预设')
+    expect(document.body.textContent).toContain('Icon/Home@2x.png')
+    expect(document.body.textContent).not.toContain('这个范围里还没有图层预设')
+  } finally {
+    await act(async () => root.unmount())
+    editor.dispose()
+    dom.window.close()
+  }
+})
