@@ -268,3 +268,34 @@ test('#6065 Sketch canvas titles use purple components, section chips, localized
   await act(async () => editor.select([second.id]))
   expect(shadows().getAttribute('aria-expanded')).toBe('false')
 })
+
+
+test('#7927 align preview, held Option activation and compact menu Escape respect key ownership', async () => {
+  interfacePreference.set({uiMode:'sketch',locale:'en'})
+  const doc = blank('Alignment')
+  const frame = node('frame',0,0,400,300)
+  const a = node('rectangle',50,20,40,20), b = node('rectangle',200,60,40,20)
+  frame.children = [a.id,b.id]
+  doc.nodes = {[frame.id]:frame,[a.id]:a,[b.id]:b}
+  doc.pages[0].children = [frame.id]
+  const editor = makeEditor(doc)
+  editor.select(frame.children)
+  await act(async () => root.render(<AlignmentControls editor={editor} compact />))
+  const start = mount.querySelector<HTMLButtonElement>('.alignment-controls button')!
+  await act(async () => { start.dispatchEvent(new dom.window.MouseEvent('pointerover',{bubbles:true})) })
+  expect(editor.liveArrangement).not.toBeNull()
+  await act(async () => { window.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape'})) })
+  expect(editor.liveArrangement).toBeNull()
+  await act(async () => { window.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Alt',altKey:true})) })
+  await act(async () => start.click())
+  expect([a,b].map(item=>editor.state.doc.nodes[item.id].transform[4])).toEqual([0,0])
+  await act(async () => interfacePreference.set({uiMode:'figma'}))
+  const menu = mount.querySelector<HTMLDetailsElement>('details.alignment-more')!
+  menu.open = true
+  for (const options of [{metaKey:true},{keyCode:229},{isComposing:true},{}]) {
+    const esc = new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true,...options})
+    await act(async () => { menu.dispatchEvent(esc) })
+    expect(menu.open).toBe(!!Object.keys(options).length)
+    expect(esc.defaultPrevented).toBe(!menu.open)
+  }
+})

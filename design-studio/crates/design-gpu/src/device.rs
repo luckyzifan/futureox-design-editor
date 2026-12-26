@@ -1125,7 +1125,7 @@ impl NativeGpu {
     fn pso_handle(&self) -> Option<&wgpu::PipelineCache> {
         self.pso_cache.as_ref().map(pso_cache::NativePipelineCache::handle)
     }
-    fn float_paint_pipeline(&self, u: &[f32; 256]) -> Result<&wgpu::RenderPipeline, String> {
+    fn float_paint_pipeline(&self, u: &mut [f32; 256]) -> Result<&wgpu::RenderPipeline, String> {
         match &self.float_paint {
             FloatPaintPipelines::Generic(pipeline) => Ok(pipeline),
             FloatPaintPipelines::PerMode {
@@ -1133,7 +1133,7 @@ impl NativeGpu {
                 by_mode,
             } => {
                 let mode = float_paint_mode(u[16])?;
-                let key = self.paint_slot(mode, u);
+                let key = self.float_paint_slot(mode, u);
                 let slot = &by_mode[key];
                 if let Some(pipeline) = slot.get() {
                     return Ok(pipeline);
@@ -2715,7 +2715,7 @@ impl<'a> Frame<'a> {
         } else if self.floating && u[16] == 22. {
             self.gpu.float_filter_pipeline()?
         } else if self.floating {
-            self.gpu.float_paint_pipeline(&u)?
+            self.gpu.float_paint_pipeline(&mut u)?
         } else if u[16] == 61. {
             self.gpu.byte_exact_pipeline(61)?
         } else if u[16] == 62. {

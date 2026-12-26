@@ -92,11 +92,17 @@ export function SketchOverlayOptions({ editor, frame: frameProp, frames, source,
     update((doc, target) => writeSketchBackdrop(doc, target, change, source ? doc.nodes[source.id] : undefined))
   const field = (label: string, value: number, min: number, max: number,
     set: (value: number) => void, percent = false) => {
-    const parse = (s: string) => Number(percent ? s.replace(/%$/, '') : s)
+    const parse = (s: string) => {
+      const body = percent ? s.trim().replace(/%$/, '').trim() : s.trim()
+      return body ? Number(body) : NaN
+    }
     return <DraftInput editor={editor} onFocus={e => e.target.select()}
       value={String(+value.toFixed(5)) + (percent ? '%' : '')}
       aria-label={label} title={label} inputMode="decimal" disabled={disabled}
-      validate={s => !!s.trim() && parse(s) >= min && parse(s) <= max}
+      validate={s => {
+        const value = parse(s)
+        return Number.isFinite(value) && value >= min && value <= max
+      }}
       onCommit={s => set(parse(s))} />
   }
   let page = frame.id

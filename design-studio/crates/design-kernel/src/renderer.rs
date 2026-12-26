@@ -19,6 +19,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+mod camera_delta;
 mod exact_rgba;
 mod linear_shadow;
 mod painter;
@@ -4017,16 +4018,12 @@ impl Engine {
         let Some(after) = self.doc.as_ref() else {
             return;
         };
-        // Reparenting, generated-node insertion/removal and order changes need
-        // the old full rebuild. Never infer unchanged topology from a patch hint.
-        if before.nodes.len() != after.nodes.len()
-            || before.nodes.iter().any(|(id, n)| {
-                after
-                    .nodes
-                    .get(id)
-                    .is_none_or(|next| n.children != next.children)
-            })
-        {
+        if before.nodes.len() != after.nodes.len() {
+            self.camera_prepare = camera_cache.and_then(|cache|
+                camera_delta::after_cut(cache, &before, after, self.geo_revision));
+            return;
+        }
+        if before.nodes.iter().any(|(id, n)| after.nodes.get(id).is_none_or(|next| n.children != next.children)) {
             return;
         }
         let mut own_only = Vec::new();

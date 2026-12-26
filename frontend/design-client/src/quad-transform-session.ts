@@ -274,10 +274,20 @@ export function requestQuadTransform(editor: Editor): boolean {
   return true
 }
 
+// Both preview and commit start from the session's original pivot, even
+// when the perspective path re-anchors a newly converted vector.
+function entryPatch(node: DesignNode, corners: Quad) {
+  const patch = quadTransformPatch(node, corners)
+  if (node.repeat && patch.transform) {
+    patch.repeat = repeatAfterLocalTransform(node.transform, patch.transform, node.repeat)
+  }
+  return patch
+}
+
 function quadTransformPatches(current: QuadTransformState, corners: Quad): Record<string, Partial<DesignNode>> {
   if (current.entries.length === 1) {
     const entry = current.entries[0]
-    return { [entry.id]: quadTransformPatch(entry.initialNode, corners) }
+    return { [entry.id]: entryPatch(entry.initialNode, corners) }
   }
   const origin = current.initialCorners[0]
   const width = current.initialCorners[1].x - origin.x
@@ -299,7 +309,7 @@ function quadTransformPatches(current: QuadTransformState, corners: Quad): Recor
   const patches: Record<string, Partial<DesignNode>> = {}
   for (const entry of current.entries) {
     const mapped = entry.corners.map(point => apply(entry.fromSession, mapPoint(point))) as unknown as Quad
-    patches[entry.id] = quadTransformPatch(entry.initialNode, mapped)
+    patches[entry.id] = entryPatch(entry.initialNode, mapped)
   }
   return patches
 }
@@ -323,9 +333,6 @@ function applyQuadDraft(
       rebaseNodeLocalGeometryAnimations(draft, entry.initialNode, node)
       normalizePerspectiveAnimationOrientation(draft, entry.initialNode, node)
     } else {
-      if (node.repeat) {
-        node.repeat = repeatAfterLocalTransform(entry.initialNode.transform, node.transform, node.repeat)
-      }
       const invBefore = tryInverse(entry.initialNode.transform)
       const rebase: Matrix = invBefore
         ? multiply(node.transform, invBefore)
@@ -333,6 +340,15 @@ function applyQuadDraft(
       rebaseNodeAnimations(draft, [entry.id], rebase)
     }
   }
+}
+
+function editableSession(editor: Editor) {
+  const current = live(editor)
+  if (current && (editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page))) {
+    cancelQuadTransform(editor)
+    return null
+  }
+  return current
 }
 
 function applyQuadCorners(editor: Editor, current: QuadTransformState, corners: Quad) {
@@ -428,7 +444,7 @@ export function moveQuadCorner(
   parentPoint: Point,
   options?: QuadTransformCornerOptions,
 ) {
-  const current = live(editor)
+  const current = editableSession(editor)
   if (!current || index < 0 || index > 3 || !Number.isFinite(parentPoint.x) || !Number.isFinite(parentPoint.y)) return
   const singleCorner = typeof options === 'boolean'
     ? options
@@ -440,7 +456,7 @@ export function moveQuadCorner(
 }
 
 export function moveQuadEdge(editor: Editor, index: number, parentPoint: Point) {
-  const current = live(editor)
+  const current = editableSession(editor)
   if (!current || index < 0 || index > 3 || !Number.isFinite(parentPoint.x) || !Number.isFinite(parentPoint.y)) return
   const corners = movedQuadEdge(current.corners, index, parentPoint)
   applyQuadCorners(editor, current, corners)
@@ -469,8 +485,9 @@ export function cancelQuadTransform(editor: Editor) {
 
 /** Finish the visible session on Enter: commit the owned transaction once. */
 export function endQuadTransform(editor: Editor) {
+  const current = editableSession(editor)
+  if (!current) return
   dragging = false
-  const current = state
   const receipt = committedReceipt
   const ownsPreview = started && !receipt && editor.interactionActive
   started = false
@@ -478,10 +495,8 @@ export function endQuadTransform(editor: Editor) {
   state = null
   detachEditor()
   if (ownsPreview) {
-    const needsPostRebase = !!current && current.entries.some(entry =>
-      hasTrackedAnimation(editor.state.doc, entry.id) || !!entry.initialNode.repeat,
-    )
-    if (needsPostRebase && current) {
+    const needsPostRebase = current.entries.some(entry => hasTrackedAnimation(editor.state.doc, entry.id))
+    if (needsPostRebase) {
       let patches: Record<string, Partial<DesignNode>> | undefined
       try {
         patches = quadTransformPatches(current, current.corners)

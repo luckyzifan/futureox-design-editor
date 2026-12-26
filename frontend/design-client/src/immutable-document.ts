@@ -772,7 +772,10 @@ export async function freezeOwnedDocumentInTasks(value: object, current: () => b
  * preparation/import worker, avoiding millions of descriptor allocations. */
 export async function freezeTrustedJsonDocumentInTasks(value: object, current: () => boolean) {
   try {
-    return await runFreezeTasks(prepareTrustedJsonFreeze(value, SLICE_BUDGET_MS), current)
+    // An imported block is one of many messages sharing the UI queue with
+    // file progress, the first camera and input. Leave room for those tasks
+    // even on displays with an 8 ms frame interval.
+    return await runFreezeTasks(prepareTrustedJsonFreeze(value, 3), current)
   } catch (error) { if (error === unsupported) return false; throw error }
 }
 

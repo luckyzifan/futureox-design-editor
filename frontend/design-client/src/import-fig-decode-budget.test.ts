@@ -122,6 +122,11 @@ test('byte arrays stay inside the byte ceiling and non-byte arrays keep the 2000
   expect(decoded.blob.length).toBe(count)
   expect(decoded.blob[0]).toBe(7)
   expect(decoded.blob[count - 1]).toBe(7)
+  const input = new Uint8Array([255, 1, 2, 7, 8, 0, 255])
+  const row = decodeKiwi(blob, input.subarray(1, 6))
+  input[3] = 99
+  expect([...row.blob]).toEqual([7, 8])
+  expect(() => decodeKiwi(blob, new Uint8Array([1, 9, 1]))).toThrow('FIG 字节数组截断')
   const values = schema([definition('Message', 'MESSAGE', [field('values', 'uint', 1, true)])])
   const tooMany = writer(16)
   tooMany.uvar(1)

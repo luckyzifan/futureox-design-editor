@@ -116,10 +116,18 @@ export function viewportDamage(damage: PaintDamage, view: { x:number; y:number; 
   let left = width, top = height, right = 0, bottom = 0
   for (const [x,y,w,h] of rects) {
     if (![x,y,w,h].every(Number.isFinite) || w < 0 || h < 0) return
-    left = Math.min(left, Math.max(0, Math.floor(x * view.zoom + view.x) - 2))
-    top = Math.min(top, Math.max(0, Math.floor(y * view.zoom + view.y) - 2))
-    right = Math.max(right, Math.min(width, Math.ceil((x+w) * view.zoom + view.x) + 2))
-    bottom = Math.max(bottom, Math.min(height, Math.ceil((y+h) * view.zoom + view.y) + 2))
+    // Intersect each certified footprint separately, *after* expanding
+    // sampling support. An entirely offscreen old pose must not bridge two
+    // visible islands into an unnecessarily full viewport repair.
+    const l = Math.max(0, Math.floor(x * view.zoom + view.x) - 2)
+    const t = Math.max(0, Math.floor(y * view.zoom + view.y) - 2)
+    const r = Math.min(width, Math.ceil((x+w) * view.zoom + view.x) + 2)
+    const b = Math.min(height, Math.ceil((y+h) * view.zoom + view.y) + 2)
+    if (l >= r || t >= b) continue
+    left = Math.min(left, l)
+    top = Math.min(top, t)
+    right = Math.max(right, r)
+    bottom = Math.max(bottom, b)
   }
   const w = right - left, h = bottom - top
   if (w <= 0 || h <= 0 || w*h > width*height*.75) return

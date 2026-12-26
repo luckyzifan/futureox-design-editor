@@ -12,7 +12,7 @@ export function scheduleComponentWarmup(engine: ComponentWarmupEngine, json: () 
   let serial: number | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let frame: number | undefined, idle: number | undefined
-  let stopped = false
+  let stopped = false, thinSlices = 0
   const stop = () => {
     if (stopped) return
     stopped = true
@@ -26,11 +26,26 @@ export function scheduleComponentWarmup(engine: ComponentWarmupEngine, json: () 
     if (typeof requestIdleCallback === 'function') idle = requestIdleCallback(run, {timeout: 120})
     else timer = setTimeout(run, 24)
   }
-  const run = () => {
+  const afterFrame = () => {
+    if (typeof requestAnimationFrame === 'function')
+      frame = requestAnimationFrame(() => { frame = undefined; queue() })
+    else queue()
+  }
+  const run = (deadline?: IdleDeadline) => {
     idle = undefined
     timer = undefined
     if (stopped) return
     try {
+      // An idle callback can run at the tail of the very frame that must
+      // publish the first sharp pixels. Do not start a synchronous WASM pass
+      // in that sliver. Bound deferral even on a continuously busy host.
+      if (deadline && !deadline.didTimeout && deadline.timeRemaining() < 3 &&
+          thinSlices < 3 && current()) {
+        thinSlices++
+        afterFrame()
+        return
+      }
+      thinSlices = 0
       const wire = current() && json()
       if (!wire) { stop(); complete(); return }
       if (serial === undefined) {
@@ -44,9 +59,7 @@ export function scheduleComponentWarmup(engine: ComponentWarmupEngine, json: () 
           return
         }
       }
-      if (typeof requestAnimationFrame === 'function')
-        frame = requestAnimationFrame(() => { frame = undefined; queue() })
-      else queue()
+      afterFrame()
     } catch {
       // A new edit or font source can supersede the staged receipt. Never
       // publish a partial result. The next edit runs normal full resolution.

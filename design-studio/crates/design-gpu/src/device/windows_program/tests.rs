@@ -400,9 +400,9 @@ fn only_fxc_float_materials_share_the_expensive_exact_calls() {
         |mode, slot| reachable::paint_source(&specialize(&fxc.float, mode, slot).unwrap()).unwrap();
     let glass = compact(34, EXACT_ANALYTIC_GLASS);
     assert!(glass.contains("fn fxcExactGlass("));
-    assert_eq!(glass.matches("spectrum=vec4<f32>(").count(), 9);
-    assert!(glass.contains("mulRN(spectrum[channel],dispersion)"));
-    assert!(!glass.contains("FIXED_SPECTRUM"));
+    assert!(glass.contains("let spectrum=u(16u+tap);"));
+    assert!(glass.contains("let weights = u(24).x;"));
+    assert!(!glass.contains("mulRN(spectrum[channel],dispersion)"));
     let backdrop = compact(25, 25);
     assert!(backdrop.contains("lane<min(u32(u(63).z),4u)"));
     assert!(!backdrop.contains("addRN(a.x,b.x),addRN(a.y,b.y)"));
@@ -414,6 +414,8 @@ fn only_fxc_float_materials_share_the_expensive_exact_calls() {
     assert_eq!(texture.matches("materialSample(").count(), 2);
     assert_eq!(texture.matches("materialRoot5(").count(), 2);
     assert!(texture.contains("fn bsBilinearWide("));
+    assert_eq!(texture.matches("matPowerCompare(").count(), 2);
+    assert!(!texture.contains("matPowerCompareBits("));
     assert!(!fxc.byte.contains("fn fxcExactGlass("));
     let (dxc, _, filter) = sources(true, Some("dynamic-dxc"), false).unwrap();
     assert!(!dxc.float.contains("fn fxcExactGlass("));
@@ -436,12 +438,26 @@ fn fxc_spectrum_matches_separately_rounded_binary32_taps() {
         [0x3f5b6db8, 0x3eb6db70, 0xbe124920, 0x3e924920],
         [0x3f800000, 0x3f000000, 0, 0],
     ];
-    let code = glass_spectrum();
-    for (tap, bits) in rows.into_iter().enumerate() {
-        let [r, g, b, weight] = bits.map(f32::from_bits);
-        assert!(code.contains(&format!(
-            "case {tap}u:{{spectrum=vec4<f32>({r:?},{g:?},{b:?},{weight:?});}}"
-        )));
+    let mut u = [-42.; 256];
+    for dispersion in [0., 0.001, 0.3, 1.] {
+        u[40] = dispersion;
+        let before = u;
+        prepare_glass_spectrum(&mut u);
+        assert_eq!(u[..64], before[..64]);
+        assert_eq!(u[97..], before[97..]);
+        let mut weights = 0.0_f32;
+        for (tap, bits) in rows.into_iter().enumerate() {
+            let [r, g, b, weight] = bits.map(f32::from_bits);
+            let factors = [r, g, b].map(|x| (1. + x * dispersion).to_bits());
+            let start = 64 + tap * 4;
+            assert_eq!(
+                [u[start], u[start + 1], u[start + 2]].map(f32::to_bits),
+                factors
+            );
+            assert_eq!(u[start + 3].to_bits(), bits[3]);
+            weights += weight;
+        }
+        assert_eq!(u[96].to_bits(), weights.to_bits());
     }
     let (dxc, _, _) = sources(true, Some("dynamic-dxc"), false).unwrap();
     for token in ["0.14285715", "mulRN(t,2.)", "mulRN(f32(channel),0.5)"] {

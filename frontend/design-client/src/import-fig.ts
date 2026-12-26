@@ -180,8 +180,11 @@ export function decodeKiwi(schema: Schema, bytes: Uint8Array): Record<string, an
     const count = bb.readVarUint()
     if (count > BYTE_ARRAY_LIMIT || (f.type !== 'byte' && count > 200000)) throw new Error('FIG 数组过大')
     if (f.type === 'byte') {
-      const out = new Uint8Array(count)
-      for (let i = 0; i < count; i++) out[i] = bb.readByte()
+      // Copy the exact range once. Keep blob lifetimes independent of the archive.
+      const offset = cursor._index
+      if (offset < 0 || count > bytes.length - offset) throw new Error('FIG 字节数组截断')
+      const out = new Uint8Array(bytes.subarray(offset, offset + count))
+      cursor._index = offset + count
       return out
     }
     const message = defs.get(f.type)?.kind === 'MESSAGE'
@@ -237,11 +240,8 @@ export function decodeKiwi(schema: Schema, bytes: Uint8Array): Record<string, an
       return names.get(value) ?? value
     }
     const result: Record<string, any> = Object.create(null)
-    const assign = (f: Definition['fields'][number]) => {
-      result[f.name] = valueAt(f, depth)
-    }
     if (d.kind === 'STRUCT') {
-      for (const f of d.fields) assign(f)
+      for (const f of d.fields) result[f.name] = valueAt(f, depth)
       return result
     }
     let byId = messageFields.get(d)
@@ -257,13 +257,13 @@ export function decodeKiwi(schema: Schema, bytes: Uint8Array): Record<string, an
       const f = byId.get(tag)
       if (!f) throw new Error(`FIG schema 缺少字段 ${tag}`)
       try {
-        assign(f)
+        result[f.name] = valueAt(f, depth)
       } catch (error) {
         if (!workBudget(error) || spent === 0) throw error
         cursor._index = at
         work = 0
         if (bb.readVarUint() !== tag) throw new Error(`FIG schema 缺少字段 ${tag}`)
-        assign(f)
+        result[f.name] = valueAt(f, depth)
       }
     }
     return result
@@ -360,22 +360,41 @@ type ReadGeometry = (key: string, decode: () => string) => string
 // import and parse them per layer to keep edits to one copy independent.
 function figGeometryReader(): ReadGeometry {
   const recent = new Map<string, string>()
+  let used = 0
   return (key, decode) => {
     const cached = recent.get(key)
     if (cached !== undefined) return cached
     const value = decode()
-    if (key.length + value.length <= 8192) {
-      if (recent.size === 512) recent.delete(recent.keys().next().value!)
+    const charge = key.length + value.length
+    if (charge <= 64 * 1024) {
+      // No more total code units than the old 512 x 8192 directory.
+      while (recent.size >= 2048 || used + charge > 4 * 1024 * 1024) {
+        const oldest = recent.entries().next().value
+        if (!oldest) return value
+        used -= oldest[0].length + oldest[1].length
+        recent.delete(oldest[0])
+      }
+      used += charge
       recent.set(key, value)
     }
     return value
   }
 }
 
+function roundedFigNetwork(bytes: Uint8Array, sx: number, sy: number, record: any, read: ReadGeometry) {
+  const radius = record.cornerRadius ?? 0, smooth = record.cornerSmoothing ?? 0
+  const blob = record.vectorData.vectorNetworkBlob
+  const styles = JSON.stringify(record.vectorData?.styleOverrideTable ?? null)
+  const decode = () => decode_fig_rounded_network_json(bytes, sx, sy, radius, smooth, styles)
+  if (!Number.isSafeInteger(blob) || !Number.isFinite(radius) || !Number.isFinite(smooth) ||
+      Object.is(radius, -0) || Object.is(smooth, -0) || styles.length > 8192) return decode()
+  return read(`rounded/${blob}/${sx}/${sy}/${radius}/${smooth}/${styles}`, decode)
+}
+
 function vectorBlob(bytes: Uint8Array, sx: number, sy: number, warnings: {add(message:string):unknown},record:any, readGeometry: ReadGeometry): Pick<DesignNode,'network'|'vectorGeometry'> & { strokeCap?: string; startStrokeCap?: string; endStrokeCap?: string; strokeJoin?: string; cornersApplied?: boolean } {
   const rounded=record.cornerRadius>0||record.vectorData?.styleOverrideTable!==undefined
   const encoded = rounded
-    ? decode_fig_rounded_network_json(bytes, sx, sy, record.cornerRadius ?? 0, record.cornerSmoothing ?? 0, JSON.stringify(record.vectorData?.styleOverrideTable ?? null))
+    ? roundedFigNetwork(bytes, sx, sy, record, readGeometry)
     : readGeometry(`network/${record.vectorData.vectorNetworkBlob}/${sx}/${sy}`, () => decode_fig_network_json(bytes, sx, sy))
   const decoded=JSON.parse(encoded) as Pick<DesignNode,'network'|'vectorGeometry'>&{vertexStyles:number[];regionStyles:number[];cornersApplied?:boolean;strokeCap?:string;startStrokeCap?:string;endStrokeCap?:string;strokeJoin?:string;curveModes?:Record<string,'straight'|'mirrored'|'asymmetric'|'independent'>}
   if(rounded&&!decoded.cornersApplied)warnings.add('FIG 矢量圆角包含尚不支持的轮廓、平滑或样式覆盖；源样式需要核对')

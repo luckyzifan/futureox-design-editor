@@ -7,7 +7,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 
-// node benchmark-editor-p0.mjs <checkout> <absolute fixture> <new result.json> [open|zoom|edit|kernel|cold|instance|group]
+// node benchmark-editor-p0.mjs <checkout> <absolute fixture> <new result.json> [open|zoom|edit|kernel|cold|instance|mapped|group]
 // Use independent processes in ABBA order. Keep measurements (including
 // camera state and fingerprints) private. Share only the comparator output.
 const [repo, file, output, mode = 'edit'] = process.argv.slice(2)
@@ -19,7 +19,7 @@ assert(
     output &&
     path.isAbsolute(output) &&
     /\.json$/i.test(output) &&
-    ['open', 'zoom', 'edit', 'kernel', 'cold', 'instance', 'group'].includes(mode),
+    ['open', 'zoom', 'edit', 'kernel', 'cold', 'instance', 'mapped', 'group'].includes(mode),
   'Supply a checkout, an absolute design file, a new absolute .json output and the measurement mode',
 )
 const desktop = path.resolve(repo, 'frontend/design-desktop')
@@ -155,7 +155,7 @@ try {
         return Array.from(new Uint8Array(hash), (n) => n.toString(16).padStart(2, '0')).join('')
       })
   const field = page.locator('input[type=file][accept*=".fd"]').first()
-  const finishOpen = ['cold','instance','group','edit'].includes(mode) ? await observeOpen(page) : undefined
+  const finishOpen = ['cold','instance','mapped','group','edit'].includes(mode) ? await observeOpen(page) : undefined
   await startTrace()
   const begin = performance.now()
   await field.setInputFiles(file)
@@ -178,8 +178,8 @@ try {
   await ready({ zoom: state.view.zoom, zoomTolerance: 1e-6 })
   const initial = await pixels()
   await mark({ name: 'open', shell, open, ...first, ...trace, ...state, hash: initial })
-  if (mode === 'instance' || mode === 'group') {
-    await exerciseSubtree({canvas, page, mark, read, ready, pixels, group: mode === 'group'})
+  if (mode === 'instance' || mode === 'mapped' || mode === 'group') {
+    await exerciseSubtree({canvas, page, mark, read, ready, pixels, group: mode === 'group', mapped: mode === 'mapped'})
   } else if (mode === 'kernel') {
     const { measureResidentKernel } = await import('./measure-resident-kernel.mjs')
     const serialized = await canvas.evaluate(el => {

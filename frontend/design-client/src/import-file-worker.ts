@@ -10,6 +10,7 @@ import { sameDocumentPreparationRuntime, type DocumentPreparationRuntime } from 
 import type { StructuredImportFormat } from './import-design-bytes'
 import { kernelModuleShareDescriptor } from './kernel/module'
 import { postKernelModuleShare } from './kernel/module-sharing'
+import { consumeFigImporter } from './fig-import-prime'
 
 export type WorkerImportFormat = 'fig' | 'sketch' | 'sketch-library' | 'pdf' | 'fd'
 export type PreparedImportFormat = Exclude<WorkerImportFormat, 'sketch-library'> | StructuredImportFormat
@@ -322,7 +323,8 @@ function runFileWorker<T>(
   diagnostic?.stage(ImportStage.worker)
   signal?.throwIfAborted()
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL('./import-worker.ts', import.meta.url), { type: 'module' })
+    const warmed = consumeFigImporter(signal, payload)
+    const worker = warmed ?? new Worker(new URL('./import-worker.ts', import.meta.url), { type: 'module' })
     const rawCancellation = payload && typeof payload === 'object' && 'cancellation' in payload
       ? (payload as { cancellation?: unknown }).cancellation : undefined
     const cancellation = typeof SharedArrayBuffer !== 'undefined' && rawCancellation instanceof SharedArrayBuffer &&
@@ -402,7 +404,7 @@ function runFileWorker<T>(
     if (signal?.aborted) { abort(); return }
     // The owned worker may adopt this realm's committed module; delivery is
     // attempted before the job so the worker never compiles its own copy.
-    postKernelModuleShare(worker, kernelModuleShareDescriptor())
+    if (!warmed) postKernelModuleShare(worker, kernelModuleShareDescriptor())
     try { worker.postMessage({ ...(payload as object), memoryBytes: documentCapacity().memoryBytes }, transfer) }
     catch (error) { finish(error) }
   })

@@ -70,6 +70,7 @@ const LargeDocumentWorkspace = lazy(() => import('./LargeDocumentWorkspace').the
 import { sketchOpenBlock } from './sketch-library-locate'
 import { missingEditableSourceFontUsage, unmatchedEditableSourceFontUsage } from './font-management'
 import { useHostLocalFonts } from './host-local-fonts'
+import { primeFigImporter } from './fig-import-prime'
 import { exportFdInWorker, importSketchWithLibraries, preparedImportFormat } from './import-file-worker'
 import { SourcePageInspector } from './SourcePageInspector'
 import { nativeSketchCapabilities } from './native-sketch-capabilities'
@@ -727,14 +728,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         return opened
       }
       const format = mode === 'open' && desktopSession ? preparedImportFormat(f.name) : undefined
+      const retire = format === 'fig' && !kernelLayoutReady() ? primeFigImporter(f, request.signal) : undefined
       if (format) {
-        // The layout font is loaded on first document need instead of desktop
-        // Home startup; wait for it before generating the worker preparation
-        // runtime and parsing this file.
-        await ensureKernelLayoutEngine()
-        request.assertCurrent()
+        try { await ensureKernelLayoutEngine(); request.assertCurrent() }
+        catch (error) { retire?.(); throw error }
       }
       const runtime = format ? importPreparationRuntime() : undefined
+      if (!runtime) retire?.()
       if (format && runtime) {
         const warm = (format === 'fig' || format === 'sketch') && showHome && !enteredCanvas.current
           ? warmImportCanvas(editor, request) : undefined
@@ -745,7 +745,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           warm?.bind(prepared.id)
           opened = await open(prepared, warnings, droppedOccurrences)
           if (opened && request.isLatest()) saveConversion?.()
-        } finally { warm?.finish(opened) }
+        } finally { retire?.(); warm?.finish(opened) }
         return opened
       }
       const imported = await importStep(request, () => readDesignFile(f, request.signal, diagnostic))

@@ -3,6 +3,7 @@
 import { readFile } from 'node:fs/promises'
 import { scalarCoverageSource } from '../../../design-client/src/kernel/gpu/scalar-coverage.ts'
 import { compositorSpecialization, translatorSamplingSource } from '../../../design-client/src/kernel/gpu/wgsl-specialization.ts'
+import { WINDOWS_FILL, WINDOWS_IMAGE, withWindowsPaint } from '../../../design-client/src/kernel/gpu/windows-paint.ts'
 import { WINDOWS_NORMAL_BACKDROP, withNormalBackdrop } from '../../../design-client/src/kernel/gpu/windows-normal-backdrop.ts'
 
 export async function checkWindowsSamplers(page) {
@@ -33,8 +34,8 @@ export async function checkWindowsSamplers(page) {
   if (control === optimized) throw Error('Managed sampling was not specialized')
   // Reverse the order on a fresh device. The driver may retain programs
   // between devices, so timing is informational and never a correctness gate.
-  async function compare(programs, backdropEntries) {
-    return page.evaluate(async ({ sources, backdropEntries }) => {
+  async function compare(programs, backdropEntries, paint = false) {
+    return page.evaluate(async ({ sources, backdropEntries, paint }) => {
       const adapter = await navigator.gpu?.requestAdapter()
       if (adapter?.info.isFallbackAdapter !== false) throw Error('Hardware WebGPU required')
       const device = await adapter.requestDevice()
@@ -67,6 +68,11 @@ export async function checkWindowsSamplers(page) {
           const values = [0, .125, .375, .5, .75, 1, 1]
           for (const binding of [1, 2, 3, 5]) {
             const samples = pixels.map((v, i) => i % 4 === 3 ? values[((i >> 2) + binding) % values.length] : v / binding)
+            if (paint && binding === 5) {
+              // sourceD carries either an exact bilinear coordinate or two
+              // gradient stop indices and a mix weight on this lattice.
+              for (let i = 0; i < samples.length; i += 4) samples.set([0, 1, i / samples.length, .375], i)
+            }
             const texture = binding === 1 ? input : device.createTexture({ size, format, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
             device.queue.writeTexture({ texture }, samples, { bytesPerRow: 256 }, size)
             if (binding !== 1) entries.push({ binding, resource: texture.createView() })
@@ -77,7 +83,7 @@ export async function checkWindowsSamplers(page) {
         for (const [variant, code] of sources.entries()) {
           const start = performance.now()
           const module = device.createShaderModule({ code })
-          const stages = backdropEntries ? [backdropEntries[variant]] : ['materialProbe', 'pointProbe', 'indexProbe', 'blendProbe']
+          const stages = paint ? backdropEntries[variant] : backdropEntries ? [backdropEntries[variant]] : ['materialProbe', 'pointProbe', 'indexProbe', 'blendProbe']
           const builds = await Promise.allSettled(stages.map(entryPoint =>
             device.createRenderPipelineAsync({ layout, vertex: { module, entryPoint: 'quad' },
               fragment: { module, entryPoint, targets: [{ format }] } })))
@@ -88,6 +94,11 @@ export async function checkWindowsSamplers(page) {
           buildMs.push(Math.round(performance.now() - start))
           let index = 0
           function* samples(stage) {
+            if (paint) {
+              for (const kind of stage === 0 ? [0, 1, 2, 4, 5] : [3])
+                for (const opacity of [.5, 1]) yield [kind, opacity, 0]
+              return
+            }
             if (backdropEntries) {
               for (let flags = 0; flags < 32; flags++) yield [flags, 0, 0]
               return
@@ -102,7 +113,14 @@ export async function checkWindowsSamplers(page) {
           }
           for (const [stage, pipeline] of pipelines.entries()) {
             for (const [x, y, z] of samples(stage)) {
-              if (backdropEntries) {
+              if (paint) {
+                params.set([0, 0, 16, 4], 0)
+                params.set([2, 0, 1, 0, 1, 0, 0, 1, 0, 0, 16, 4], 16)
+                params.set([x, .25, .75, .625, y, 0, 0, 2], 28)
+                params.set([0, .75, .5, .25, 1, .25, .5, .875], 52)
+                params.set([.625, .875], 208)
+                params[241] = 1
+              } else if (backdropEntries) {
                 params[4] = x & 1 ? -.375 : 0
                 params[9] = x & 1 ? .25 : 0
                 params.set([25, 0, x & 2 ? .625 : 1, (x >> 2) & 1], 16)
@@ -136,7 +154,7 @@ export async function checkWindowsSamplers(page) {
       } finally {
         device.destroy()
       }
-    }, { sources: programs, backdropEntries })
+    }, { sources: programs, backdropEntries, paint })
   }
   const forward = await compare([control, optimized])
   const reverse = await compare([optimized, control])
@@ -149,7 +167,16 @@ export async function checkWindowsSamplers(page) {
   const pair = [module.code, module.code]
   const backdrop = await compare(pair, entries)
   const reversed = await compare(pair, [...entries].reverse())
+  const split = withWindowsPaint(optimized)
+  if (!split) throw Error('Missing Windows paint specialization')
+  const paints = [2, WINDOWS_FILL, WINDOWS_IMAGE].map(COMPOSITOR_MODE => ({ entryPoint: 'fragment', constants: { COMPOSITOR_MODE } }))
+  const built = compositorSpecialization(split, paints)
+  const [original, fill, image] = paints.map(({ constants }) => built.entry('fragment', constants).entryPoint)
+  if ([original, fill, image].includes('fragment') || new Set([original, fill, image]).size !== 3) throw Error('Incomplete Windows paint specialization')
+  const painted = await compare([built.code, built.code], [[original, original], [fill, image]], true)
   return {
+    paintCases: painted.cases,
+    paintWords: painted.floatWords,
     backdropCases: backdrop.cases + reversed.cases,
     backdropWords: backdrop.floatWords + reversed.floatWords,
     backdropControlFirstMs: backdrop.buildMs,

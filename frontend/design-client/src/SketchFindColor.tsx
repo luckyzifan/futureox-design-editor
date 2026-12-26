@@ -7,7 +7,7 @@ import { ColorSwatchPicker } from './ColorInput'
 import { variableValue } from './design-system'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
-import { modalKeyDown, primaryBackdropPress, useModalOwnership } from './modal-keyboard'
+import { isPlainKey, modalKeyDown, primaryBackdropPress, useModalOwnership } from './modal-keyboard'
 import type { DesignDocument } from './model'
 import { availableSketchColor, colorPlan, documentColorChoices, replaceDocumentColors, type ColorChoice } from './sketch-find-color'
 import { selectionColors, type SelectionColor } from './selection-colors'
@@ -132,8 +132,7 @@ export function SketchFindColor({editor,doc,close}: {editor:Editor;doc:DesignDoc
     <section role="dialog" aria-label={title} aria-modal="true" tabIndex={-1} ref={dialog}
       className="remote-modal sketch-library-preview sketch-find-color" onKeyDown={event=>{
         modalKeyDown(event,close)
-        if(event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode===229 ||
-          event.key!=='Enter' || event.repeat) return
+        if (!isPlainKey(event) || event.key !== 'Enter' || event.repeat) return
         const target=event.target as HTMLElement | null
         if(target?.closest?.('button,textarea,[role="listbox"]')) return
         event.preventDefault()

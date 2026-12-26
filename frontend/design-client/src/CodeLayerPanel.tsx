@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor } from './engine'
 import { useEditorReadOnly } from './editor-selectors'
-import { isCompositionKey } from './modal-keyboard'
+import { isPlainKey } from './modal-keyboard'
 import { isEffectivelyLocked } from './layer-lock'
 import type { DesignNode } from './model'
 import { pendingEditsChanged, registerPendingEdit } from './pending-edits'
@@ -21,6 +21,10 @@ export const DEFAULT_CODE_LAYER_SOURCE = `function render(ctx) {
   ctx.fillRect(16, 16, 64, 32, '#5b8cff');
 }`
 
+// Keep a paused draft only for the same editor and immutable node. An
+// unrelated document reusing an ID must never inherit authored code.
+const pausedSources = new WeakMap<Editor, WeakMap<DesignNode, string>>()
+
 /** Local Code Layer editor and zero-network sandbox canvas preview. The
  * source is stored on the frame node; every preview run uses a fresh bounded
  * QuickJS runtime and only validated inert draw commands reach canvas 2D. */
@@ -39,7 +43,16 @@ export function CodeLayerPanel({ editor, node }: { editor: Editor; node: DesignN
     protectedNodeReason(doc, liveNode.id, protectedScope) !== null ||
     readOnly || editor.state.busy || editor.interactionActive,
   )
-  const [source, setSource] = useState(committedSource)
+  const [draft, setDraft] = useState<{ owner: Editor; session: number; target: DesignNode; value: string }>()
+  const session = editor.sessionGeneration
+  const sameSource = draft?.owner === editor && draft.session === session &&
+    draft.target.id === liveNode.id && draft.target.codeLayer?.source === committedSource
+  const resumed = readOnly ? undefined : pausedSources.get(editor)?.get(liveNode)
+  const source = sameSource ? draft.value : resumed ?? committedSource
+  const setSource = (value: string) => {
+    sourceRef.current = value
+    setDraft({ owner: editor, session, target: liveNode, value })
+  }
   const sourceRef = useRef(source)
   sourceRef.current = source
   const committedRef = useRef(committedSource)
@@ -50,8 +63,16 @@ export function CodeLayerPanel({ editor, node }: { editor: Editor; node: DesignN
   const [running, setRunning] = useState(false)
   const [runToken, setRunToken] = useState(0)
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  useEffect(() => { setSource(committedSource) }, [node.id, committedSource])
-  const preview = clampCodeLayerSize(Math.min(Math.max(node.width, 1), 640), Math.min(Math.max(node.height, 1), 480))
+  useEffect(() => {
+    // Never carry a draft across a node switch or restore it on undo.
+    if (draft && !sameSource) setDraft(undefined)
+    if (resumed !== undefined) {
+      setDraft({ owner: editor, session, target: liveNode, value: source })
+      pausedSources.get(editor)?.delete(liveNode)
+      pendingEditsChanged(editor)
+    }
+  }, [editor, liveNode, source, resumed, draft, sameSource, session])
+  const preview = clampCodeLayerSize(Math.min(Math.max(liveNode.width, 1), 640), Math.min(Math.max(liveNode.height, 1), 480))
   useEffect(() => {
     if (!committedSource) return
     const controller = new AbortController()
@@ -86,7 +107,7 @@ export function CodeLayerPanel({ editor, node }: { editor: Editor; node: DesignN
   }, [result])
   const commitDraft = useCallback((): 'unchanged' | 'committed' | 'invalid' => {
     const current = editor.state.doc.nodes[node.id]?.codeLayer
-    if (!current) return 'unchanged'
+    if (!current || editor.readOnly || editor.sessionGeneration !== session) return 'unchanged'
     const nextSource = sourceRef.current
     if (nextSource === current.source) return 'unchanged'
     if (lockedRef.current) return 'invalid'
@@ -111,11 +132,26 @@ export function CodeLayerPanel({ editor, node }: { editor: Editor; node: DesignN
       setResult({ ok: false, code: 'code_layer_invalid', message: error instanceof Error ? error.message : tr('代码图层执行失败') })
       return 'invalid'
     }
-  }, [editor, node.id, tr])
+  }, [editor, node.id, tr, session])
   useEffect(() => registerPendingEdit(editor, {
     dirty: () => sourceRef.current !== committedRef.current,
-    commit: () => commitDraft() !== 'invalid',
-  }), [editor, commitDraft])
+    commit: () => {
+      if (!editor.readOnly) return commitDraft() !== 'invalid'
+      // Blur alone leaves the draft visible. An explicit navigation/save
+      // boundary can suspend it without authoring a read-only document.
+      if (editor.sessionGeneration !== session || editor.state.doc.nodes[node.id] !== liveNode) return false
+      let paused = pausedSources.get(editor)
+      if (!paused) {
+        paused = new WeakMap()
+        pausedSources.set(editor, paused)
+      }
+      paused.set(liveNode, sourceRef.current)
+      sourceRef.current = committedRef.current
+      setDraft(undefined)
+      pendingEditsChanged(editor)
+      return true
+    },
+  }), [editor, commitDraft, liveNode, node.id, session])
   if (!layer) return null
   const sourceProblem = codeLayerError({ ...layer, source, entry: 'render' })
   return (
@@ -143,7 +179,7 @@ export function CodeLayerPanel({ editor, node }: { editor: Editor; node: DesignN
           }}
           onBlur={() => { commitDraft() }}
           onKeyDown={event => {
-            if (isCompositionKey(event.nativeEvent)) return
+            if (!isPlainKey(event) || locked) return
             if (event.key === 'Escape' && source !== committedSource) {
               event.preventDefault()
               event.stopPropagation()
@@ -155,7 +191,7 @@ export function CodeLayerPanel({ editor, node }: { editor: Editor; node: DesignN
       </label>
       {sourceProblem && <p role="alert" data-testid="code-layer-source-error">{sourceProblem}</p>}
       <div className="code-layer-actions">
-        <button type="button" aria-label={tr('运行代码图层')} disabled={running || !!sourceProblem}
+        <button type="button" aria-label={tr('运行代码图层')} disabled={locked || running || !!sourceProblem}
           onClick={() => {
             const outcome = commitDraft()
             if (outcome === 'unchanged') setRunToken(token => token + 1)

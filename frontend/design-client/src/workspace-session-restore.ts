@@ -337,15 +337,15 @@ export async function resolveRestorableWorkspaceTabs(
   let pruned = false
 
   const tryOpenAndParse = async (id: string, preloaded?: WorkspaceOpened) => {
-    let opened = preloaded
-    if (!opened) {
-      const res = await store.open({ id })
-      if (res.status !== 'ok' || res.deleted || res.id !== id || !Number.isSafeInteger(res.revision) || res.revision < 1) {
-        return undefined
-      }
-      opened = res
-    }
     try {
+      let opened = preloaded
+      if (!opened) {
+        const res = await store.open({ id })
+        if (res.status !== 'ok' || res.deleted || res.id !== id || !Number.isSafeInteger(res.revision) || res.revision < 1) {
+          return undefined
+        }
+        opened = res
+      }
       const document = await parse(opened.documentJson)
       if (document.id !== id) return undefined
       return { id, document, opened }
@@ -460,10 +460,8 @@ export function resolveTabLoadTarget(input: {
   const visiblePage = (id: unknown) =>
     typeof id === 'string' && !isProtectedPage(doc, id) && visiblePages.some(page => page.id === id) ? id : undefined
   const tabView = restoreTabView && !preserveView ? input.tabViews.get(doc.id) : undefined
-  const rawRestoredHint = input.restoredHints.get(doc.id)
-  input.restoredHints.delete(doc.id)
   const remember = !preserveView && input.rememberViewport
-  const restoredHint = restoreTabView && !tabView && remember ? rawRestoredHint : undefined
+  const restoredHint = restoreTabView && !tabView && remember ? input.restoredHints.get(doc.id) : undefined
   const tabPage = visiblePage(tabView?.page)
   const restoredPage = visiblePage(restoredHint?.pageId)
   const pageIds = doc.pages.map(page => page.id)
@@ -486,29 +484,36 @@ export function resolveTabLoadTarget(input: {
         ? resolveRestoredActiveSelection(doc, page, restoredHint.selection)
         : []
   const view = (tabPage && tabView?.view) || saved?.view || (preserveView ? input.previousView : { x: 40, y: 40, zoom: 1 })
+  if (restoredHint && restoredPage && page === restoredPage) input.restoredHints.delete(doc.id)
   return { tabView, saved, page, selection, view }
 }
 
 export class WorkspaceSessionScopeResolver {
   private scope: string | null | undefined
   private resolved: boolean
+  private pending?: Promise<string | null | undefined>
   constructor(private readonly bridge: Pick<DesktopBridge, 'workspaceRoot'>) {
     this.scope = bridge.workspaceRoot ? null : undefined
     this.resolved = !bridge.workspaceRoot
   }
   get current() { return this.scope }
   get isResolved() { return this.resolved }
-  async resolve(): Promise<string | null | undefined> {
-    if (this.resolved) return this.scope
-    this.resolved = true
-    const status = this.bridge.workspaceRoot?.status
-    if (typeof status !== 'function') { this.scope = undefined; return undefined }
+  resolve(): Promise<string | null | undefined> {
+    if (this.resolved) return Promise.resolve(this.scope)
+    return this.pending ??= this.readScope()
+  }
+  private async readScope() {
     try {
-      const res = await status()
-      this.scope = res?.status === 'ok' && isValidHomeStorageScope(res.workspaceId) ? res.workspaceId : null
+      const root = this.bridge.workspaceRoot
+      if (typeof root?.status !== 'function') this.scope = undefined
+      else {
+        const res = await root.status()
+        this.scope = res?.status === 'ok' && isValidHomeStorageScope(res.workspaceId) ? res.workspaceId : null
+      }
     } catch {
       this.scope = null
     }
+    this.resolved = true
     return this.scope
   }
 }

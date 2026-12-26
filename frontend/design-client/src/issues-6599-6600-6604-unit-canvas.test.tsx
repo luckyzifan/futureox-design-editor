@@ -674,6 +674,10 @@ test('#7739 quad corner follows live modifiers and exits on read-only transition
   })
   expect(quadTransformSnapshot()).not.toBeNull()
   expect(quadTransformSnapshot()?.corners[2]).not.toEqual(opposite)
+  for (const key of ['altKey', 'shiftKey', 'ctrlKey', 'metaKey']) {
+    await act(async () => { window.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape', [key]:true})) })
+    expect(quadTransformSnapshot()).not.toBeNull()
+  }
   editor.setMutationRestriction('Viewer')
   await act(async()=>show())
   expect(quadTransformSnapshot()).toBeNull()

@@ -1,3 +1,4 @@
+import { isPlainKey } from './modal-keyboard'
 import { NumericDraftControl, DraftSlider } from './NumericDraftControl'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { AppSelect } from './AppSelect'
@@ -100,7 +101,10 @@ function Operation({ editor, target, view, locale, onClose }: {
       onWheel={event => event.stopPropagation()}
       onKeyDown={event => {
         event.stopPropagation()
-        if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+        if (!isPlainKey(event) || event.repeat) {
+          if (event.key === 'Enter') event.preventDefault()
+          return
+        }
         if (event.key === 'Escape') { event.preventDefault(); onClose() }
       }}
       onSubmit={event => {

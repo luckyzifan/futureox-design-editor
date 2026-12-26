@@ -272,27 +272,43 @@ function __installSketchNativeTask(host) {
     array: function () { return [] },
     arrayWithObject: function (value) { return [value] },
   }
+  function dictionaryKey(key) {
+    const name = String(key)
+    if (!name || name === '__proto__' || name === 'prototype' || name === 'constructor')
+      throw new Error('invalid_value: Invalid dictionary key')
+    return name
+  }
+  function putDictionaryValue(target, name, value) {
+    Object.defineProperty(target, name, { value: value, writable: true, configurable: true, enumerable: true })
+  }
   function makeDictionary() {
     return {
       setValue_forKeyPath: function (value, keyPath) {
-        const parts = String(keyPath).split('.')
+        const parts = String(keyPath).split('.').map(dictionaryKey)
         let target = this
         for (let i = 0; i < parts.length - 1; i++) {
           const key = parts[i]
-          if (!target[key] || typeof target[key] !== 'object') target[key] = {}
+          if (!Object.prototype.hasOwnProperty.call(target, key) || !target[key] || typeof target[key] !== 'object')
+            putDictionaryValue(target, key, Object.create(null))
           target = target[key]
         }
-        target[parts[parts.length - 1]] = value
+        putDictionaryValue(target, parts[parts.length - 1], value)
         return this
       },
-      setObject_forKey: function (value, key) { this[String(key)] = value; return this },
-      objectForKey: function (key) { const value = this[String(key)]; return value === undefined ? null : value },
-      valueForKey: function (key) { const value = this[String(key)]; return value === undefined ? null : value },
+      setObject_forKey: function (value, key) { putDictionaryValue(this, dictionaryKey(key), value); return this },
+      objectForKey: function (key) { const name = String(key); return Object.prototype.hasOwnProperty.call(this, name) ? this[name] : null },
+      valueForKey: function (key) { const name = String(key); return Object.prototype.hasOwnProperty.call(this, name) ? this[name] : null },
       allKeys: function () { return Object.keys(this) },
     }
   }
   globalThis.NSDictionary = {
-    dictionaryWithDictionary: function (value) { return value && typeof value === 'object' ? Object.assign(makeDictionary(), value) : makeDictionary() },
+    dictionaryWithDictionary: function (value) {
+      const result = makeDictionary()
+      if (value && typeof value === 'object') {
+        Object.keys(value).forEach(function (key) { putDictionaryValue(result, dictionaryKey(key), value[key]) })
+      }
+      return result
+    },
     dictionary: makeDictionary,
   }
   globalThis.NSMutableDictionary = { dictionary: makeDictionary, alloc: function () { return { init: makeDictionary } } }
@@ -435,9 +451,9 @@ function __createSketchFs(host) {
       const enc = String(encoding).toLowerCase()
       if (enc === 'base64') return base64
       if (enc === 'utf8' || enc === 'utf-8') {
-        return typeof Buffer !== 'undefined' && typeof Buffer.from === 'function'
-          ? Buffer.from(bytes).toString('utf8')
-          : Array.prototype.map.call(bytes, function (b) { return String.fromCharCode(b) }).join('')
+        if (typeof Buffer !== 'undefined' && typeof Buffer.from === 'function') return Buffer.from(bytes).toString('utf8')
+        if (typeof TextDecoder !== 'undefined') return new TextDecoder('utf-8').decode(bytes)
+        return utf8DecodeBytes(bytes)
       }
       let out = ''
       for (let i = 0; i < bytes.length; i++) out += String.fromCharCode(bytes[i])

@@ -151,6 +151,7 @@ function snappedVectorGeometry(geometry: VectorGeometry): { geometry: VectorGeom
 function snapVectorLayer(layer: DesignNode): Partial<DesignNode> | undefined {
   const geometry = layer.vectorGeometry ? snappedVectorGeometry(layer.vectorGeometry) : undefined
   const network = layer.network ? snapNetwork(layer.network) : undefined
+  if (network?.changed && !networkHasSpan(network.network)) return undefined
   if (!geometry?.changed && !network?.changed) return undefined
   return {
     ...(geometry?.changed ? { vectorGeometry: geometry.geometry } : {}),

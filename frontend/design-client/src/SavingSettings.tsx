@@ -1,3 +1,4 @@
+import { isPlainKey } from './modal-keyboard'
 import { NumericDraftControl } from './NumericDraftControl'
 import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useInterfaceText } from './interface-preference'
@@ -89,7 +90,7 @@ export function SavingPreferencesSettings({ onRegisterGuard, onEdit }: { onRegis
     }
   }
   const keyDown = (key: keyof SavingDraft) => (event: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || composing.current) return
+    if (!isPlainKey(event) || composing.current) return
     if (event.key === 'Enter') {
       event.preventDefault()
       if (!event.repeat) commit(false)

@@ -1,3 +1,4 @@
+import { heldState, waitForHeld } from './lib/held-canvas-preview.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
@@ -14,16 +15,18 @@ import { measureWorkspaceRevisits, readWorkspaceRow } from './lib/workspace-tab-
 const desktop = electronAppDirectory(import.meta.url)
 const args = process.argv.slice(2)
 if (args.includes('--help')) {
-  console.log('node scripts/check-real-canvas-regression.mjs --fixture=/absolute/design.fig [--application=/absolute/desktop] [--output=/new/directory] [--layer=exact-root-name] [--material=exact-source-material-name] [--measure-board-release] [--verify-compositor-pixels] [--open-only] [--workspace-cycle-fixture=/absolute/second.fig] [--measure-workspace-revisit] [--wfp-export] [--accept-cpu-fallback] [--accept-strict-cpu]')
+  console.log('node scripts/check-real-canvas-regression.mjs --fixture=/absolute/design.fig [--application=/absolute/desktop] [--output=/new/directory] [--layer=exact-root-name] [--material=exact-source-material-name] [--measure-board-release] [--verify-compositor-pixels] [--verify-held-preview] [--open-only] [--workspace-cycle-fixture=/absolute/second.fig] [--measure-workspace-revisit] [--wfp-export] [--accept-cpu-fallback] [--accept-strict-cpu]')
   process.exit(0)
 }
-for (const arg of args) assert.match(arg, /^(?:--open-only|--measure-board-release|--measure-workspace-revisit|--verify-compositor-pixels|--wfp-export|--accept-cpu-fallback|--accept-strict-cpu|--(?:fixture|application|output|layer|material|workspace-cycle-fixture)=.+)$/)
+for (const arg of args) assert.match(arg, /^(?:--open-only|--measure-board-release|--measure-workspace-revisit|--verify-compositor-pixels|--verify-held-preview|--wfp-export|--accept-cpu-fallback|--accept-strict-cpu|--(?:fixture|application|output|layer|material|workspace-cycle-fixture)=.+)$/)
 const option = name => args.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3)
 const fixture = option('fixture'), application = normalizeElectronAppPath(option('application') ?? desktop)
 const requestedOutput = option('output')
 const openOnly = args.includes('--open-only')
 const measureBoardRelease = args.includes('--measure-board-release')
 const verifyCompositor = args.includes('--verify-compositor-pixels')
+const heldPreview = args.includes('--verify-held-preview')
+assert(!heldPreview || measureBoardRelease && verifyCompositor, 'Held checks require board measurements and pixel verification')
 const acceptCpuFallback = acceptExactCpuFallback(args)
 const acceptStrictCpu = acceptStrictHostCpu(args)
 const acceptCpu = acceptCpuFallback || acceptStrictCpu
@@ -94,7 +97,14 @@ try {
   // use content-specific thresholds on these exact, known opening fixtures.
   const dashboard = 'd494693eadf269e7fa29e4cc56e893f5890c02f4d96f4561065c851818a85d70'
   const corners = '2d1aa94b4fffa882bb229dfebd7c5e30ed6fc9ae3390071cb40c953ff2d942b6'
+  const dismissTimedNotice = async () => {
+    if (heldPreview) await page.evaluate(() => {
+      const footer = document.querySelector('footer:has([data-testid="footer-notice-countdown"])')
+      footer?.querySelector('button.footer-notice-dismiss')?.click()
+    })
+  }
   const shot = async name => {
+    if (heldPreview && !name.endsWith('-held') && !name.endsWith('-immediate')) await dismissTimedNotice()
     const checkCpuSurfaceOnly = !verifyCompositor && acceptCpu &&
       await canvas.locator('canvas.kernel-surface[data-frame-visible="true"]').count() > 0
     if (verifyCompositor || checkCpuSurfaceOnly) {
@@ -421,10 +431,20 @@ try {
     }
     const drag = async (from, to, heldName) => {
       assert.ok(withinCanvas(from) && withinCanvas(to), `Gesture leaves canvas: ${JSON.stringify({ from, to })}`)
+      if (heldPreview) await dismissTimedNotice()
+      const before = heldPreview ? await heldState(canvas) : undefined
       await page.mouse.move(from.x, from.y); await page.mouse.down()
       let heldHash
       if (heldName) {
         await page.mouse.move((from.x + to.x) / 2, (from.y + to.y) / 2, { steps: 6 })
+        if (before) {
+          const immediate = await heldState(canvas)
+          const immediateHash = await shot(`${heldName}-immediate`)
+          const receipt = await waitForHeld(canvas, before)
+          result.held ??= {}
+          result.held[heldName] = { ...receipt, immediateHash,
+            ...(receipt.route === 'presented' && { lag: Math.max(0, immediate.moves - immediate.shown) }) }
+        }
         heldHash = await shot(`${heldName}-held`)
       }
       await page.mouse.move(to.x, to.y, { steps: 12 })

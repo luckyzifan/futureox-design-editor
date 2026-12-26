@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest'
+import { emptySystem } from './design-system'
 import { blank, node, paint } from './model'
 import { diffDocuments } from './document-diff'
 
@@ -48,4 +49,16 @@ test('reordered node keys still report changed fields, parent moves and added pa
   ]))
   // A single sibling swap reports the one moved layer, not every shifted sibling.
   expect(diffDocuments(a, b).filter(change => change.field === '所属容器 / 顺序')).toHaveLength(1)
+})
+
+test.each(['data','image','bytes','fonts','Theme.data.red'])('resource-like token name %s preserves actual values', name => {
+  const a = blank()
+  a.designSystem = emptySystem()
+  a.designSystem.variables.data = {name,kind:'color',collection:'theme',values:{Default:'#111111'}}
+  const b = structuredClone(a)
+  b.designSystem!.variables.data.values.Default = '#222222'
+  const changes = diffDocuments(a,b)
+  expect(changes).toHaveLength(1)
+  expect(changes[0]).toMatchObject({before:'#111111',after:'#222222'})
+  expect(changes[0].field).toContain(name)
 })

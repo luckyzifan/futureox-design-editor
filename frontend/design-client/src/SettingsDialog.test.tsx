@@ -216,6 +216,11 @@ test('saving interval and recovery retention draft edits commit on blur/Enter wi
   expect(panel.textContent).toContain('3000 毫秒')
   await setInput(autosave, '15')
   expect(autosave.value).toBe('15'); expect(savingPreference.getSnapshot().autosaveIdleMs).toBe(3000)
+  for (const key of ['Enter','Escape']) {
+    await act(async () => { autosave.dispatchEvent(new KeyboardEvent('keydown', { key, metaKey:true, bubbles:true, cancelable:true })) })
+    expect(autosave.value).toBe('15')
+    expect(savingPreference.getSnapshot().autosaveIdleMs).toBe(3000)
+  }
   await keyOn(autosave, 'Enter')
   expect(savingPreference.getSnapshot().autosaveIdleMs).toBe(15000)
   expect(panel.textContent).toContain('15000 毫秒')

@@ -5,17 +5,17 @@ let single = dispersion < 0.001;
 let oneRay = single || sameRay;
 let lanes = min(u32(u(63).z),4u);
 var result = vec4<f32>(0);
-var weights = 0.;
+let weights = u(24).x;
 var value = vec4<f32>(0);
 for(var tap=0u;tap<select(u32(u(11).w),1u,single);tap++){
- // FIXED_SPECTRUM
+ let spectrum=u(16u+tap);
  let weight=spectrum.w;
  if(!oneRay||tap==0u){
   value=vec4<f32>(0);
   for(var channel=0u;channel<u32(u(11).z);channel++){
    var factor=1.;
    if(!oneRay){
-    factor=addRN(1.,mulRN(spectrum[channel],dispersion));
+    factor=spectrum[channel];
    }
    let ray=opticalRayChannelAlpha(p,field.xy,factor,channel);
    value=select(value,vec4<f32>(ray.x),vec4<bool>(channel==0u,channel==1u,channel==2u,false));
@@ -26,7 +26,6 @@ for(var tap=0u;tap<select(u32(u(11).w),1u,single);tap++){
  for(var i=0u;i<lanes;i++){
   result=select(result,vec4<f32>(addRN(result[i],mulRN(value[i],weight))),vec4<bool>(i==0u,i==1u,i==2u,i==3u));
  }
- weights=addRN(weights,weight);
 }
 if(!single){
  for(var i=0u;i<lanes;i++){result=select(result,vec4<f32>(divideRN(result[i],weights)),vec4<bool>(i==0u,i==1u,i==2u,i==3u));}

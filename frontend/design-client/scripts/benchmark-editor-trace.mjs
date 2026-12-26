@@ -56,10 +56,10 @@ export async function observeOpen(page) {
   return () => page.evaluate(() => window.finishOpenTrace())
 }
 
-export async function exerciseSubtree({ canvas, page, mark, read, ready, pixels, group }) {
+export async function exerciseSubtree({ canvas, page, mark, read, ready, pixels, group, mapped = false }) {
   // Select through the running editor and use its real zoom, history and
   // keyboard handlers. Selection is deterministic in page order, not by ID.
-  const target = await canvas.evaluate((el, group) => {
+  const target = await canvas.evaluate((el, { group, mapped }) => {
     let f = el[Object.keys(el).find(k => k.startsWith('__reactFiber$'))]
     while (f && !f.memoizedProps?.editor) f = f.return
     const e = f.memoizedProps.editor, doc = e.state.doc
@@ -75,11 +75,17 @@ export async function exerciseSubtree({ canvas, page, mark, read, ready, pixels,
       return count
     }
     for (const id of doc.pages.find(p => p.id === e.state.page).children) visit(id, 0, true, false)
-    const choice = candidates.sort((a,b) => b.count - a.count)[0]
+    // A small subtree change can still replace large imported metadata
+    // dictionaries. Require actual membership rather than guessing by ID.
+    const tables = doc.designSystem?.sketchContainers
+    const containsImportedRow = id => !!tables?.nodeMetadata?.[id] ||
+      !!tables?.textSourceLayouts?.[id] || doc.nodes[id].children.some(containsImportedRow)
+    const choice = candidates.sort((a,b) => b.count - a.count)
+      .find(item => !mapped || item.count < 512 && containsImportedRow(item.id))
     if (!choice) throw Error('No eligible nested selection on the current page')
     e.set({ selection: [choice.id] })
     return { count: choice.count, depth: choice.depth }
-  }, group)
+  }, { group, mapped })
   await pause(150)
   await canvas.focus()
   await page.keyboard.press('Shift+2')

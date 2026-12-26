@@ -125,7 +125,7 @@ describe('programs a displayed frame may run ahead of', () => {
     driver.begin(new Float32Array(0))
     expect(driver.exactShadowOver).toBe(true); expect(driver.analyticSolidsReady).toBe(true)
   })
-  test('the first presented frame asks for both, once; nothing asks before it', async () => {
+  test('the first Windows presentation serializes upgrades and shares them with later exact requests', async () => {
     const shadow = deferred(), analytic = deferred()
     const { driver, starts } = await startDriver(descriptor =>
       entryOf(descriptor) === SHADOW ? shadow.promise : entryOf(descriptor) === ANALYTIC ? analytic.promise : undefined)
@@ -136,12 +136,18 @@ describe('programs a displayed frame may run ahead of', () => {
     expect(count()).toBe(0)
     driver.presentFrame({} as never)
     await nextTurn()
-    expect(count()).toBe(2)
+    expect(count()).toBe(1)
+    expect(names()).toContain(SHADOW)
     // A frame encoding while they build runs without them.
     driver.begin(new Float32Array(0))
     expect(driver.exactShadowOver).toBe(false); expect(driver.analyticSolidsReady).toBe(false)
-    shadow.resolve(); analytic.resolve()
+    const exact = observe(driver.prepareScene(nonemptyScene(), false))
+    shadow.resolve()
     await nextTurn()
+    expect(count()).toBe(2)
+    expect(exact.done()).toBe(false)
+    analytic.resolve()
+    expect(await exact.result).toMatchObject({ ok: true })
     expect(driver.exactShadowOver).toBe(false); expect(driver.analyticSolidsReady).toBe(false)
     driver.begin(new Float32Array(0))
     expect(driver.exactShadowOver).toBe(true); expect(driver.analyticSolidsReady).toBe(true)
@@ -172,7 +178,8 @@ describe('programs a displayed frame may run ahead of', () => {
     expect(starts.map(entryOf)).not.toContain(SHADOW)
     expect(starts.map(entryOf).filter(name => name === ANALYTIC)).toHaveLength(1)
   })
-  test('a failed program fails every later frame of the device with its error and is not requested again', async () => {
+  test.each(['1', '0'])('a failed program rejects later frames without retry (specialization %s)', async flag => {
+    vi.stubEnv('VITE_DESIGN_SHADER_SPECIALIZATION', flag)
     const failure = new Error('device rejected the shadow program')
     const { driver, starts } = await startDriver(descriptor => { if (entryOf(descriptor) === SHADOW) throw failure })
     // The first frame is not affected: nothing had been requested yet.
@@ -181,7 +188,9 @@ describe('programs a displayed frame may run ahead of', () => {
     await nextTurn(); await nextTurn()
     await expect(driver.prepareScene(nonemptyScene(), true)).rejects.toBe(failure)
     await expect(driver.prepareScene(nonemptyScene(), false)).rejects.toBe(failure)
-    expect(starts.map(entryOf).filter(name => name === SHADOW || name === ANALYTIC)).toHaveLength(2)
+    // A failed serial upgrade must not launch the next stage. The generic path started both in parallel.
+    expect(starts.map(entryOf).filter(name => name === SHADOW)).toHaveLength(1)
+    expect(starts.map(entryOf).filter(name => name === ANALYTIC)).toHaveLength(flag === '1' ? 0 : 1)
   })
   test('an export before any presented frame fails with the build error of either program', async () => {
     const failure = new Error('device rejected the analytic program')
@@ -280,6 +289,20 @@ describe('Windows cold-start coverage program demand', () => {
     const off = await startDriver()
     await off.driver.prepareScene(lens, true)
     expect(off.starts.map(modeOf).filter(m => m === 25 || m === 99)).toEqual([25])
+  })
+
+  test('a managed Windows first display starts both paint variants before coverage settles and reuses them', async () => {
+    const coverage = deferred()
+    const { driver, starts } = await startDriver(d =>
+      entryOf(d) === 'solidFragment' ? coverage.promise : undefined)
+    const painting = () => starts.map(modeOf).filter(mode => [2, 100, 101].includes(mode))
+    const first = driver.prepareScene(nonemptyScene(), true)
+    try {
+      await vi.waitFor(() => expect(painting()).toEqual([100, 101]))
+    } finally { coverage.resolve() }
+    await first
+    await driver.prepareScene(nonemptyScene(), true)
+    expect(painting()).toEqual([100, 101])
   })
 
   test('Windows first display waits only for used programs and later exact work fills the same registry', async () => {

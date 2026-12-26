@@ -23,10 +23,10 @@ export const SKETCH_2026_SOURCE = String.raw`
     const state = (__sketch2026VariantRead(node).variantProperties || []).map(function (item) {
       return { name: item.name, values: (item.values || []).slice() }
     })
-    function persist() {
+    function persist(candidate) {
       __sketch2026Call('setVariantProperties', {
         id: node.id,
-        properties: state.map(function (item) {
+        properties: (candidate || state).map(function (item) {
           return { name: item.name, values: item.values.slice() }
         }),
       })
@@ -105,19 +105,23 @@ export const SKETCH_2026_SOURCE = String.raw`
         if (prop === 'splice') {
           return function (start) {
             const args = Array.prototype.slice.call(arguments)
-            const count = args.length > 1 ? args[1] : state.length - start
+            if (!args.length) return []
+            // Coerce once and let native splice clamp negative or long ranges.
+            const range = args.slice(0, 2).map(function (arg) { return +arg })
             const inserted = args.slice(2).map(function (item) {
-              if (!item || typeof item !== 'object' || typeof item.name !== 'string' || !Array.isArray(item.values)) {
+              if (!item || typeof item !== 'object' || typeof item.name !== 'string' || !item.name.trim() || !Array.isArray(item.values)) {
                 throw new Error('invalid_value: Sketch variant property requires name and values')
               }
               const entry = { name: item.name.trim(), values: item.values.map(String).slice() }
               return entry
             })
-            if (state.length - count + inserted.length <= 0) throw new Error('invalid_value: Sketch VariantSet requires at least one property')
-            const removedEntries = state.splice.apply(state, [start, count].concat(inserted))
-            const removedProxies = target.splice.apply(target, [start, count].concat(inserted.map(wrapProperty)))
-            persist()
-            return removedProxies.length ? removedProxies : removedEntries
+            const next = state.slice()
+            const edits = range.concat(inserted)
+            next.splice.apply(next, edits)
+            if (!next.length) throw new Error('invalid_value: Sketch VariantSet requires at least one property')
+            persist(next)
+            state.splice.apply(state, edits)
+            return target.splice.apply(target, range.concat(inserted.map(wrapProperty)))
           }
         }
         return Reflect.get(target, prop)

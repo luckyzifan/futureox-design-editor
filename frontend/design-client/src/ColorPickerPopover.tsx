@@ -44,7 +44,7 @@ import { bodyPortalScale, menuPlacementScale } from './menu-placement-scale'
 import { createSketchSwatch, syncSketchSwatchTables } from './sketch-swatch'
 import { bitmapEditSnapshot, subscribeBitmapEdit } from './bitmap-pixel-edit'
 import { useFloatingPanelOffset } from './floating-panel-position'
-import { releaseFocusToCanvas } from './modal-keyboard'
+import { isPlainKey, releaseFocusToCanvas } from './modal-keyboard'
 import { requestOpenAssetInView } from './sketch-text-style'
 import { ActionContextMenu } from './ActionContextMenu'
 import { assetLink, editLibrary } from './sketch-library-links'
@@ -1490,6 +1490,7 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
     data-picker-space={editable ? parsed?.space : undefined} data-channel-depth={editable ? String(depth) : undefined} style={{ left: position.left + panelDrag.offset.x, top: position.top + panelDrag.offset.y, ...(position.maxHeight !== undefined ? { maxHeight: position.maxHeight } : {}), outline: 'none' }}
     onKeyDown={event => {
       if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+      if (event.key === 'Escape' && !isPlainKey(event)) return
       if (event.key === 'Escape' && (activeGesture.current !== null || drag.current)) {
         event.preventDefault()
         event.stopPropagation()

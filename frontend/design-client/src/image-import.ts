@@ -374,7 +374,11 @@ const MAX_MULTIPAGE_TIFF_FILE_BYTES = 24 * 1024 * 1024
 const MAX_MULTIPAGE_TIFF_DATA_CHARS = 32 * 1024 * 1024
 
 async function tiffFileToDataUrl(fileOrData: File | string): Promise<string> {
-  if (typeof fileOrData === 'string') return fileOrData
+  if (typeof fileOrData === 'string') {
+    if (fileOrData.length > MAX_MULTIPAGE_TIFF_DATA_CHARS) throw new Error('多页 TIFF 数据超过 32 MB 上限')
+    if (!fileOrData.startsWith('data:image/tiff;base64,')) throw new Error('请选择 TIFF 图片文件')
+    return fileOrData
+  }
   if (declaredMime(fileOrData) !== 'image/tiff') {
     throw new Error('请选择 TIFF 图片文件')
   }

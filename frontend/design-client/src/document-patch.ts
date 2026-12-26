@@ -850,11 +850,18 @@ export function peekChangedNodes(before: DesignDocument, after: DesignDocument):
     }
     return nodes
   }
-  for (const id of Object.keys(after.nodes)) {
-    const next = after.nodes[id]
-    if (next !== before.nodes[id]) nodes[id] = next
+  // A mutable gesture copy cannot carry an immutable diff witness. Prove
+  // the exact roster while comparing rows and skip a second table walk
+  // only when every key (including order) survived. Never cache this proof.
+  const left = projectedIds(before), right = projectedIds(after)
+  let aligned = left.length === right.length
+  const a = before.nodes, b = after.nodes
+  for (let i = 0; i < right.length; i++) {
+    const id = right[i], next = b[id]
+    if (left[i] !== id || !next) aligned = false
+    if (next !== a[id]) nodes[id] = next
   }
-  for (const id of Object.keys(before.nodes)) if (!after.nodes[id]) nodes[id] = null
+  if (!aligned) for (const id of left) if (!Object.hasOwn(b, id) || !b[id]) nodes[id] = null
   return nodes
 }
 /** Compute and certify a complete transform-only patch in a single diff.

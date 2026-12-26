@@ -1,6 +1,7 @@
 // Only immutable, built-in WGSL enters these caches. No scene, uniforms,
 // bindings, labels derived from documents or persistent driver blobs.
 import { compositorSpecialization, type WgslStageEntry } from './wgsl-specialization'
+import { WINDOWS_FILL, WINDOWS_IMAGE, withWindowsPaint } from './windows-paint'
 import { WINDOWS_NORMAL_BACKDROP, withNormalBackdrop } from './windows-normal-backdrop'
 
 const maxPrograms = 4
@@ -9,7 +10,7 @@ const maxChars = 2 * 1024 * 1024
 type Recipe = {
   source: string
   signature: string
-  program: ReturnType<typeof compositorSpecialization> & { readonly normalBackdrop: boolean }
+  program: ReturnType<typeof compositorSpecialization> & { readonly normalBackdrop: boolean; readonly splitPaint: boolean }
   chars: number
 }
 
@@ -32,10 +33,16 @@ export function windowsCompositor(source: string, requests: readonly WgslStageEn
   }
   const variant = allowNormalBackdrop ? withNormalBackdrop(source) : undefined
   const constants = { COMPOSITOR_MODE: WINDOWS_NORMAL_BACKDROP }
-  const compiled = compositorSpecialization(variant ?? source,
-    variant ? [...requests, { entryPoint: 'fragment', constants }] : requests)
+  const paint = allowNormalBackdrop && requests.some(r => r.constants?.COMPOSITOR_MODE === 2)
+    ? withWindowsPaint(variant ?? source) : undefined
+  const stages = [...requests]
+  if (variant) stages.push({ entryPoint: 'fragment', constants })
+  const paintModes = [WINDOWS_FILL, WINDOWS_IMAGE].map(COMPOSITOR_MODE => ({ COMPOSITOR_MODE }))
+  if (paint) for (const mode of paintModes) stages.push({ entryPoint: 'fragment', constants: mode })
+  const compiled = compositorSpecialization(paint ?? variant ?? source, stages)
+  const splitPaint = !!paint && paintModes.every(mode => !compiled.entry('fragment', mode).constants)
   const normalBackdrop = !!variant && !compiled.entry('fragment', constants).constants
-  const program = Object.freeze({ ...compiled, normalBackdrop })
+  const program = Object.freeze({ ...compiled, normalBackdrop, splitPaint })
   const chars = source.length + signature.length + program.code.length
   if (chars <= maxChars) {
     let used = recipes.reduce((n, entry) => n + entry.chars, 0)
