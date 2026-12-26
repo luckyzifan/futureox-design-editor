@@ -43,6 +43,7 @@ import { exactFilterPacketLayout, exactFilterPacketTexels } from './exact-filter
 import { managedBackgroundEntryPoint, managedBackgroundWgsl } from './managed-background'
 import { translatorSamplingSource, type WgslStageEntry } from './wgsl-specialization'
 import { checkedShader, windowsCompositor } from './windows-shader-cache'
+import { WINDOWS_NORMAL_BACKDROP } from './windows-normal-backdrop'
 import { RenderBundleCache, decodeFloat16ToFloat32, formatBytesPerPixel, type ManagedLayerFormat, selectManagedLayerFormat } from './render-bundle-cache'
 import { baseCompositorModes, compositorModes, constantCompositorModes, SOLID_BIN_DRAW_MODE, windowsConditionalModes, windowsWarmModes } from './compositor-modes'
 import { coldStartProgramsEnabled, trackProgramBuilds } from './program-builds'
@@ -1518,7 +1519,7 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
     if (!this.coldStartPrograms) return undefined
     if (import.meta.env.VITE_DESIGN_SHADER_SPECIALIZATION === '0') return undefined
     try {
-      const specialization = windowsCompositor(code, this.compositorRequests(paintEntryPoint))
+      const specialization = windowsCompositor(code, this.compositorRequests(paintEntryPoint), this.managed && !this.hdr && !this.displayMath)
       this.noteSpecialization({ ready: 1, entries: specialization.entries })
       return specialization
     } catch (error) {
@@ -1716,7 +1717,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       if (path.count && !path.area && !path.analytic) required.add(`mask:${path.rule}`)
     if (displayOnly && deferDisplayUpgrades && scene.roots?.length) this.displayUpgradesWanted = true
     const windowsDisplay = deferDisplayUpgrades && displayOnly && !this.hdr
-    const modes = this.managed ? compositorModes(scene, windowsDisplay)
+    const modes = this.managed ? compositorModes(scene, windowsDisplay, this.compositorEntries?.normalBackdrop && !this.modePipelines.has(25))
       : new Set([...compositorModes(scene)].filter(mode => mode === 61 || mode === 62))
     // Filter preparation runs concurrently. Its prefix may become ready only
     // after this method finishes, so pipeline demand must use requested policy
@@ -4196,7 +4197,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       u[16] === IMAGE_RESOLVE_STEP_MODE ? (displayImage ? this.displayImagePipeline! : this.imageResolveStepPipeline!) : u[16] === 50 ? this.shadowOverPipeline! : u[16] === 48 ? this.resolveStepPipeline! : u[16] === 47 ? this.solidPaintOverPipeline! : u[16] === 31 ? (sampleOnly?(this.managed===true?this.sampleOnlyColorPipeline!:this.sampleOnlyBytePipeline!):this.areaPipeline!) : this.managed && u[16] === 3 && u[17] === 0
         ? (integerCentres ? this.normalCornerPipeline! : this.normalPipeline!) :
       this.managed && u[16] === 0 ? (integerCentres ? this.copyCornerPipeline! : this.copyPipeline!) :
-      (this.managed || u[16] === 61 || u[16] === 62 || u[16] === 64) ? this.modePipelines.get(u[16])! : this.bytePaintPipeline(u[16])]
+      (this.managed || u[16] === 61 || u[16] === 62 || u[16] === 64) ? this.modePipelines.get(
+        u[16] === 25 && u[17] === 0 && !this.modePipelines.has(25) ? WINDOWS_NORMAL_BACKDROP : u[16])! : this.bytePaintPipeline(u[16])]
     if (!pipelines.length || pipelines.some((pipeline) => !pipeline)) throw new Error(`Exact compositor pipeline ${u[16]} not prepared`)
     // Channel pipelines read only source textures, never this attachment,
     // and write disjoint channels without blending. Keep the selected four

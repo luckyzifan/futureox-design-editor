@@ -1,6 +1,7 @@
 // Only immutable, built-in WGSL enters these caches. No scene, uniforms,
 // bindings, labels derived from documents or persistent driver blobs.
 import { compositorSpecialization, type WgslStageEntry } from './wgsl-specialization'
+import { WINDOWS_NORMAL_BACKDROP, withNormalBackdrop } from './windows-normal-backdrop'
 
 const maxPrograms = 4
 const maxChars = 2 * 1024 * 1024
@@ -8,7 +9,7 @@ const maxChars = 2 * 1024 * 1024
 type Recipe = {
   source: string
   signature: string
-  program: ReturnType<typeof compositorSpecialization>
+  program: ReturnType<typeof compositorSpecialization> & { readonly normalBackdrop: boolean }
   chars: number
 }
 
@@ -18,9 +19,9 @@ const recipes: Recipe[] = []
  * Compare the entire assembled source and ordered entry/constant list.
  * The driver may bind different formats to the same entry, but those
  * pipelines and layouts remain with its device-owned pipeline registry. */
-export function windowsCompositor(source: string, requests: readonly WgslStageEntry[]) {
-  const signature = JSON.stringify(requests.map(({ entryPoint, constants }) =>
-    [entryPoint, Object.entries(constants ?? {})]))
+export function windowsCompositor(source: string, requests: readonly WgslStageEntry[], allowNormalBackdrop = false) {
+  const signature = JSON.stringify([allowNormalBackdrop, requests.map(({ entryPoint, constants }) =>
+    [entryPoint, Object.entries(constants ?? {})])])
   const index = recipes.findIndex(value => value.source === source && value.signature === signature)
   if (index >= 0) {
     const hit = recipes.splice(index, 1)[0]
@@ -29,7 +30,12 @@ export function windowsCompositor(source: string, requests: readonly WgslStageEn
       return hit.program
     }
   }
-  const program = Object.freeze(compositorSpecialization(source, requests))
+  const variant = allowNormalBackdrop ? withNormalBackdrop(source) : undefined
+  const constants = { COMPOSITOR_MODE: WINDOWS_NORMAL_BACKDROP }
+  const compiled = compositorSpecialization(variant ?? source,
+    variant ? [...requests, { entryPoint: 'fragment', constants }] : requests)
+  const normalBackdrop = !!variant && !compiled.entry('fragment', constants).constants
+  const program = Object.freeze({ ...compiled, normalBackdrop })
   const chars = source.length + signature.length + program.code.length
   if (chars <= maxChars) {
     let used = recipes.reduce((n, entry) => n + entry.chars, 0)

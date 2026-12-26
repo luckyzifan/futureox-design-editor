@@ -1,13 +1,14 @@
 import type { GpuScene } from './types'
 import { evaluatedGlass } from '../render-dependency'
 import { isImmutablePacketNodeTable } from './scene-packet'
+import { WINDOWS_NORMAL_BACKDROP } from './windows-normal-backdrop'
 
 /** Shader specialization removes unreachable dispatch branches; it never changes the numeric program. */
 export const baseCompositorModes=[1,2,12,15,19,21,23,24,25,26,27,28,29,30]
 // These five programs have explicit gates at every renderer call site. Avoid
 // expanding the dynamic backdrop blend tree in DXC for plain Windows frames.
 // Source and idle warmup use the same subset until a scene actually needs them.
-export const windowsConditionalModes = [25, 26, 27, 28, 30]
+export const windowsConditionalModes = [25, 26, 27, 28, 30, WINDOWS_NORMAL_BACKDROP]
 export const windowsWarmModes = baseCompositorModes.filter(mode => !windowsConditionalModes.includes(mode))
 export const SOLID_BIN_DRAW_MODE = 79
 export const SKETCH_LAYER_GAUSSIAN_MODE = 98
@@ -19,10 +20,10 @@ export const constantCompositorModes = [...new Set([
   ...baseCompositorModes, 0, 3, 5, 6, 7, 8, 9, 10, 11, 17, 18, 20, 33, 34, 46, 60, 61, 62, 63, 64, 65, 66, 67, SKETCH_LAYER_GAUSSIAN_MODE,
 ])].sort((a, b) => a - b)
 const immutableModeCache = new WeakMap<GpuScene['nodes'], Map<string, Set<number>>>()
-export function compositorModes(scene: GpuScene, windowsDisplay = false) {
-  if (!isImmutablePacketNodeTable(scene.nodes)) return modesForNodes(scene, Object.values(scene.nodes), false, windowsDisplay)
+export function compositorModes(scene: GpuScene, windowsDisplay = false, normalBackdrop = false) {
+  if (!isImmutablePacketNodeTable(scene.nodes)) return modesForNodes(scene, Object.values(scene.nodes), false, windowsDisplay, normalBackdrop)
   const key = [
-    windowsDisplay ? 1 : 0,
+    windowsDisplay ? normalBackdrop ? 2 : 1 : 0,
     scene.coherentSamples ? 1 : 0, scene.resolve ? 1 : 0, scene.presentation ? 1 : 0,
     scene.shadowSpreadPaths && Object.keys(scene.shadowSpreadPaths).length > 0 ? 1 : 0,
     scene.floatCompositing ? 1 : 0,
@@ -33,7 +34,7 @@ export function compositorModes(scene: GpuScene, windowsDisplay = false) {
   if (!modesByKey) immutableModeCache.set(scene.nodes, modesByKey = new Map())
   let modes = modesByKey.get(key)
   if (!modes) {
-    modes = modesForNodes(scene, Object.values(scene.nodes), false, windowsDisplay)
+    modes = modesForNodes(scene, Object.values(scene.nodes), false, windowsDisplay, normalBackdrop)
     modesByKey.set(key, modes)
     if (modesByKey.size > 64) modesByKey.delete(modesByKey.keys().next().value!)
   }
@@ -49,7 +50,7 @@ export function webglCompositorModes(scene: GpuScene, managed: boolean) {
   return modes
 }
 
-function modesForNodes(scene: GpuScene, nodes: GpuScene['nodes'][string][], filtersOnly = false, windowsDisplay = false) {
+function modesForNodes(scene: GpuScene, nodes: GpuScene['nodes'][string][], filtersOnly = false, windowsDisplay = false, normalBackdrop = false) {
   const base = windowsDisplay ? windowsWarmModes : baseCompositorModes
   const modes = filtersOnly ? new Set<number>() : new Set(nodes.length ? base : [12])
   if (!filtersOnly) {
@@ -61,7 +62,7 @@ function modesForNodes(scene: GpuScene, nodes: GpuScene['nodes'][string][], filt
   for (const n of nodes) {
     if (windowsDisplay) {
       // Rotated capture can replace a backdrop without an active effect.
-      if (n.rotatedBackdropBounds) modes.add(25).add(26).add(27)
+      if (n.rotatedBackdropBounds) modes.add(normalBackdrop && n.blend === 'normal' ? WINDOWS_NORMAL_BACKDROP : 25).add(26).add(27)
       if (n.passthrough) modes.add(28)
       if (n.maskType === 'luminance') modes.add(30)
     }
@@ -75,7 +76,7 @@ function modesForNodes(scene: GpuScene, nodes: GpuScene['nodes'][string][], filt
       // Conservatively cover both analytic and coherent backdrop renderers,
       // including zero-radius color adjustments and the legacy glass path.
       if (windowsDisplay && (effect.kind === 'background-blur' || effect.kind === 'glass'))
-        modes.add(25).add(26).add(27)
+        modes.add(normalBackdrop && n.blend === 'normal' ? WINDOWS_NORMAL_BACKDROP : 25).add(26).add(27)
       if (effect.kind === 'motion-blur') modes.add(61)
       if (effect.kind === 'zoom-blur') modes.add(62)
       const gradient = (effect.kind === 'background-blur' || effect.kind === 'blur') && effect.gradientBlur
@@ -105,5 +106,7 @@ function modesForNodes(scene: GpuScene, nodes: GpuScene['nodes'][string][], filt
       }
     }
   }
+  // A single dynamic replacement covers the entire mixed scene.
+  if (windowsDisplay && modes.has(25)) modes.delete(WINDOWS_NORMAL_BACKDROP)
   return modes
 }
