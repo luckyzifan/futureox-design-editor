@@ -2,6 +2,7 @@
 import type { DesignDocument } from './model'
 import type { PrototypeAction } from './prototype'
 import { validColor } from './color'
+import { protectedPageIds } from './fig-document'
 import { normalizeSafePrototypeUrl } from './safe-url'
 import { utf8ByteLength } from './shared/encoding'
 export type Scalar = string | number | boolean
@@ -80,10 +81,15 @@ export function expressionType(expr:Expr,doc:DesignDocument,budget={nodes:0},dep
     }
   }else{
     const left=child(expr.left),right=child(expr.right)
-    const wanted=['and','or'].includes(expr.op)?'boolean':expr.op==='concat'?'string':['add','subtract','multiply','divide','mod','lt','lte','gt','gte'].includes(expr.op)?'number':undefined
-    const colorStringEq=(expr.op==='eq'||expr.op==='ne')&&((left==='color'&&right==='string')||(left==='string'&&right==='color'))
-    if((left!==right&&!colorStringEq)||(wanted&&left!==wanted)||(!wanted&&!['eq','ne'].includes(expr.op)))throw new Error('Prototype binary type mismatch')
-    result=['eq','ne','lt','lte','gt','gte','and','or'].includes(expr.op)?'boolean':left
+    if(expr.op==='add'){
+      if((left!=='number'&&left!=='string')||left!==right)throw new Error('Prototype binary type mismatch')
+      result=left
+    }else{
+      const wanted=['and','or'].includes(expr.op)?'boolean':expr.op==='concat'?'string':['subtract','multiply','divide','mod','lt','lte','gt','gte'].includes(expr.op)?'number':undefined
+      const colorStringEq=(expr.op==='eq'||expr.op==='ne')&&((left==='color'&&right==='string')||(left==='string'&&right==='color'))
+      if((left!==right&&!colorStringEq)||(wanted&&left!==wanted)||(!wanted&&!['eq','ne'].includes(expr.op)))throw new Error('Prototype binary type mismatch')
+      result=['eq','ne','lt','lte','gt','gte','and','or'].includes(expr.op)?'boolean':left
+    }
   }
   seen.delete(expr);return result
 }
@@ -210,6 +216,12 @@ export function evaluate(expr:Expr,read:(id:string)=>Scalar,budget:LogicBudget):
     throw new Error('Unknown prototype function')
   }
   const left=evaluate(expr.left,read,budget)
+  if(expr.op==='add'){
+    if(typeof left!=='number'&&typeof left!=='string')throw new Error('Prototype binary runtime type mismatch')
+    const right=evaluate(expr.right,read,budget)
+    if(typeof right!==typeof left)throw new Error('Prototype binary runtime type mismatch')
+    return typeof left==='string'?scalar(left+(right as string)):scalar(left+(right as number))
+  }
   const expected=['and','or'].includes(expr.op)?'boolean':expr.op==='concat'?'string':['eq','ne'].includes(expr.op)?typeof left:'number'
   if(typeof left!==expected)throw new Error('Prototype binary runtime type mismatch')
   if(expr.op==='and'&&left===false)return false
@@ -221,7 +233,7 @@ export function evaluate(expr:Expr,read:(id:string)=>Scalar,budget:LogicBudget):
     case 'lt':return left<right;case 'lte':return left<=right;case 'gt':return left>right;case 'gte':return left>=right
     case 'and':return left===true&&right===true;case 'or':return left===true||right===true
     case 'concat':return scalar((left as string)+(right as string))
-    case 'add':return scalar((left as number)+(right as number));case 'subtract':return scalar((left as number)-(right as number));case 'multiply':return scalar((left as number)*(right as number))
+    case 'subtract':return scalar((left as number)-(right as number));case 'multiply':return scalar((left as number)*(right as number))
     case 'divide':if(right===0||!Number.isFinite(right as number))throw new Error('Prototype division by zero');return scalar((left as number)/(right as number))
     case 'mod':if(right===0||!Number.isFinite(right as number))throw new Error('Prototype modulo by zero');return scalar((left as number)%(right as number))
   }
@@ -329,6 +341,7 @@ type ExprTok =
   | { k: 'str'; v: string }
   | { k: 'bool'; v: boolean }
   | { k: 'id'; v: string }
+  | { k: 'var'; v: string }
   | { k: 'op'; v: string }
 
 function tokenizePrototypeExpr(input: string): ExprTok[] {
@@ -344,6 +357,17 @@ function tokenizePrototypeExpr(input: string): ExprTok[] {
       out.push({ k: 'op', v: two }); i += 2; continue
     }
     if ('(),?:+-*/%!<>'.includes(ch)) { out.push({ k: 'op', v: ch }); i += 1; continue }
+    if (ch === '`') {
+      i += 1
+      const start = i
+      while (i < input.length && input[i] !== '`') i += 1
+      if (i >= input.length) throw new Error('Unterminated variable reference')
+      const id = input.slice(start, i)
+      i += 1
+      if (!id || /[\r\n\0]/.test(id)) throw new Error('Invalid prototype variable reference')
+      out.push({ k: 'var', v: id })
+      continue
+    }
     if (ch === '"' || ch === "'") {
       const quote = ch; i += 1
       let s = '', closed = false
@@ -369,7 +393,7 @@ function tokenizePrototypeExpr(input: string): ExprTok[] {
     }
     if (/[A-Za-z_]/.test(ch)) {
       const start = i
-      while (i < input.length && /[A-Za-z0-9_:-]/.test(input[i])) i += 1
+      while (i < input.length && /[A-Za-z0-9_]/.test(input[i])) i += 1
       const id = input.slice(start, i)
       if (id === 'true' || id === 'false') out.push({ k: 'bool', v: id === 'true' })
       else out.push({ k: 'id', v: id })
@@ -382,12 +406,20 @@ function tokenizePrototypeExpr(input: string): ExprTok[] {
 
 /** Parse a bounded prototype expression string (supporting `%`, `round`/`floor`/
  * `ceil`/`abs`/`min`/`max`/`length`, ternary, arithmetic, comparisons, and boolean logic). */
-export function parsePrototypeExpr(input: string): Expr {
+export function parsePrototypeExpr(input: string, doc?: DesignDocument): Expr {
   const tokens = tokenizePrototypeExpr(input)
   if (!tokens.length) throw new Error('Empty prototype expression')
   let pos = 0, nodes = 0
   const count = (depth: number) => {
     if (depth > LOGIC_LIMITS.depth || ++nodes > LOGIC_LIMITS.nodes) throw new Error('Prototype expression cycle/depth/node budget')
+  }
+  const isStringExpr = (expr: Expr): boolean => {
+    if (expr.kind === 'literal') return typeof expr.value === 'string'
+    if (expr.kind === 'unary') return expr.op === 'stringify'
+    if (expr.kind === 'binary') return expr.op === 'concat'
+    if (expr.kind === 'ternary') return isStringExpr(expr.thenExpr) && isStringExpr(expr.elseExpr)
+    if (expr.kind === 'variable' && doc) return doc.designSystem?.variables[expr.id]?.kind === 'string'
+    return false
   }
   const peekOp = (v: string) => tokens[pos]?.k === 'op' && tokens[pos].v === v
   const parseTernary = (d: number): Expr => {
@@ -433,13 +465,7 @@ export function parsePrototypeExpr(input: string): Expr {
     while (peekOp('+') || peekOp('-')) {
       const isPlus = tokens[pos].v === '+'; pos += 1; count(d)
       const right = parseMul(d)
-      const isStr = isPlus && (
-        (left.kind === 'literal' && typeof left.value === 'string') ||
-        (right.kind === 'literal' && typeof right.value === 'string') ||
-        (left.kind === 'unary' && left.op === 'stringify') ||
-        (right.kind === 'unary' && right.op === 'stringify') ||
-        (left.kind === 'binary' && left.op === 'concat')
-      )
+      const isStr = isPlus && (isStringExpr(left) || isStringExpr(right))
       left = { kind: 'binary', op: isPlus ? (isStr ? 'concat' : 'add') : 'subtract', left, right }
     }
     return left
@@ -466,6 +492,7 @@ export function parsePrototypeExpr(input: string): Expr {
     if (tok.k === 'num') return { kind: 'literal', value: tok.v }
     if (tok.k === 'str') return { kind: 'literal', value: tok.v }
     if (tok.k === 'bool') return { kind: 'literal', value: tok.v }
+    if (tok.k === 'var') return { kind: 'variable', id: tok.v }
     if (tok.k === 'id') {
       if (peekOp('(')) {
         pos += 1
@@ -551,17 +578,25 @@ export function resolvesVariableCollection(
   return matched
 }
 
-function nodeOnAnyPage(doc: DesignDocument, nodeId: string): boolean {
+function nodeOnAnyEditablePage(doc: DesignDocument, nodeId: string): boolean {
   if (!nodeId || !doc.nodes[nodeId]) return false
+  const protectedPages = protectedPageIds(doc)
+  const libraryOwned = new Set<string>()
+  for (const library of Object.values(doc.designSystem?.libraries || {})) {
+    for (const id of library.componentIds) libraryOwned.add(id)
+    for (const id of Object.values(library.nodeMap)) libraryOwned.add(id)
+  }
   const visited = new Set<string>()
   const stack: string[] = []
-  for (const page of doc.pages) stack.push(...page.children)
+  for (const page of doc.pages) {
+    if (protectedPages.has(page.id)) continue
+    stack.push(...page.children)
+  }
   while (stack.length) {
     const id = stack.pop()
-    if (!id) continue
-    if (id === nodeId) return true
-    if (visited.has(id)) continue
+    if (!id || visited.has(id) || libraryOwned.has(id)) continue
     visited.add(id)
+    if (id === nodeId) return true
     const node = doc.nodes[id]
     if (node) stack.push(...node.children)
   }
@@ -594,7 +629,7 @@ function validateSetVariableAction(doc:DesignDocument,a:PrototypeAction,budget:{
       if(!collection)throw new Error('Missing prototype variable collection')
       if(!collection.modes.includes(modeId))throw new Error('Unknown prototype variable mode')
       if(a.targetNodeId!==undefined){
-        if(typeof a.targetNodeId!=='string'||!nodeOnAnyPage(doc,a.targetNodeId))throw new Error('Missing prototype target node')
+        if(typeof a.targetNodeId!=='string'||!nodeOnAnyEditablePage(doc,a.targetNodeId))throw new Error('Missing prototype target node')
       }
       return
     }

@@ -15,6 +15,10 @@ import type { Bounds, Matrix, Paint, Point } from './model'
  * are the overflow preview.
  */
 
+function isFiniteMatrix(matrix: readonly number[] | undefined): matrix is Matrix {
+  return !!matrix && matrix.length === 6 && matrix.every(Number.isFinite)
+}
+
 /** Image-UV → normalized node-space (0..1) transform of an image fill. */
 export function imageUvTransform(
   fill: Pick<Paint, 'transform' | 'fit'>,
@@ -22,13 +26,18 @@ export function imageUvTransform(
   height: number,
   natural?: { width: number; height: number },
 ): Matrix {
-  if (fill.transform) return fill.transform
+  if (fill.transform) {
+    if (!isFiniteMatrix(fill.transform)) throw new Error('图片变换矩阵无效')
+    return fill.transform
+  }
   if (fill.fit === 'stretch') return [1, 0, 0, 1, 0, 0]
-  if (!natural || !(natural.width > 0) || !(natural.height > 0))
+  if (!Number.isFinite(width) || !Number.isFinite(height) || !(width > 0) || !(height > 0))
+    throw new Error('裁切区域必须位于图层内部')
+  if (!natural || !Number.isFinite(natural.width) || !Number.isFinite(natural.height) || !(natural.width > 0) || !(natural.height > 0))
     throw new Error('需要图片原始尺寸来计算裁切映射')
   const iw = natural.width, ih = natural.height
   const ratio = fill.fit === 'contain' ? Math.min(width / iw, height / ih) : Math.max(width / iw, height / ih)
-  return [
+  const matrix: Matrix = [
     (ratio * iw) / width,
     0,
     0,
@@ -36,6 +45,8 @@ export function imageUvTransform(
     (width - iw * ratio) / (2 * width),
     (height - ih * ratio) / (2 * height),
   ]
+  if (!isFiniteMatrix(matrix)) throw new Error('图片变换矩阵无效')
+  return matrix
 }
 
 export type CropResult = {
@@ -55,11 +66,15 @@ export function cropImageNode(
   natural?: { width: number; height: number },
 ): CropResult {
   const inside =
+    Number.isFinite(node.width) && Number.isFinite(node.height) &&
+    node.width > 0 && node.height > 0 &&
     Number.isFinite(rect.x) && Number.isFinite(rect.y) &&
     Number.isFinite(rect.width) && Number.isFinite(rect.height) &&
     rect.x >= 0 && rect.y >= 0 && rect.width > 0 && rect.height > 0 &&
     rect.x + rect.width <= node.width + 1e-9 && rect.y + rect.height <= node.height + 1e-9
   if (!inside) throw new Error('裁切区域必须位于图层内部')
+  if (!isFiniteMatrix(node.transform)) throw new Error('图层变换矩阵无效')
+  if (fill.transform !== undefined && !isFiniteMatrix(fill.transform)) throw new Error('图片变换矩阵无效')
   const uv = imageUvTransform(fill, node.width, node.height, natural)
   // Translate and rescale the mapping in node pixels instead of composing
   // inverse normalized windows: normalizing both sides first introduces a
@@ -67,11 +82,20 @@ export function cropImageNode(
   const pixels = imagePixelMatrix(uv, node.width, node.height)
   pixels[4] -= rect.x
   pixels[5] -= rect.y
+  const nextTransform = multiply(node.transform, translate(rect.x, rect.y))
+  const nextFillTransform = transformFromImagePixels(pixels, rect.width, rect.height)
+  const invalidSentinel: Matrix = [Number.NaN, 0, 0, 0, 0, 0]
+  if (
+    finiteMatrix(nextTransform, invalidSentinel) === invalidSentinel ||
+    finiteMatrix(nextFillTransform, invalidSentinel) === invalidSentinel
+  ) {
+    throw new Error('裁切变换超出有效数值范围')
+  }
   return {
-    transform: multiply(node.transform, translate(rect.x, rect.y)),
+    transform: nextTransform,
     width: rect.width,
     height: rect.height,
-    fillTransform: transformFromImagePixels(pixels, rect.width, rect.height),
+    fillTransform: nextFillTransform,
   }
 }
 
@@ -101,7 +125,7 @@ function transformFromImagePixels(pixels: Matrix, width: number, height: number)
 }
 
 function finiteMatrix(candidate: Matrix, fallback: Matrix): Matrix {
-  return candidate.every(value => Number.isFinite(value)) ? candidate : fallback
+  return isFiniteMatrix(candidate) ? candidate : fallback
 }
 
 /** Explicit transform for the current fill, including implicit Fill/Fit/Stretch. */
@@ -111,8 +135,12 @@ export function materializedImageTransform(
   height: number,
   natural?: { width: number; height: number },
 ): Matrix {
-  if (!(width > 0) || !(height > 0)) throw new Error('裁切区域必须位于图层内部')
-  if (fill.transform) return fill.transform
+  if (!Number.isFinite(width) || !Number.isFinite(height) || !(width > 0) || !(height > 0))
+    throw new Error('裁切区域必须位于图层内部')
+  if (fill.transform) {
+    if (!isFiniteMatrix(fill.transform)) throw new Error('图片变换矩阵无效')
+    return fill.transform
+  }
   if (fill.fit === 'stretch') return [1, 0, 0, 1, 0, 0]
   return imageUvTransform({ fit: fill.fit === 'contain' ? 'contain' : 'cover' }, width, height, natural)
 }
@@ -163,7 +191,16 @@ export function rotateImageTransform(
   clockwise = true,
   fit: Paint['fit'] = 'cover',
 ): Matrix {
-  if (!(width > 0) || !(height > 0)) return transform
+  if (!Number.isFinite(width) || !Number.isFinite(height) || !(width > 0) || !(height > 0) || !isFiniteMatrix(transform)) {
+    return transform
+  }
+  if (fit === 'stretch') {
+    // Stretch fills the frame in normalized UV space (0..1 × 0..1), so a quarter
+    // turn rotates the UV square directly without cover's aspect-ratio blowup.
+    const turnUv: Matrix = clockwise ? [0, 1, -1, 0, 1, 0] : [0, -1, 1, 0, 0, 1]
+    const rotated = multiply(turnUv, transform).map(value => (Object.is(value, -0) ? 0 : value)) as Matrix
+    return finiteMatrix(rotated, transform)
+  }
   const pixels = imagePixelMatrix(transform, width, height)
   const cx = width / 2, cy = height / 2
   const beforeCorners = [0, 1].flatMap(u => [0, 1].map(v => mapPixel(pixels, u, v)))
