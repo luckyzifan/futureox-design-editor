@@ -1,9 +1,11 @@
 import { useRef, useState, useSyncExternalStore } from 'react'
+import { useFigmaDevMode } from '../figma-dev-mode'
 import { createPortal } from 'react-dom'
 import { AppSelect } from '../AppSelect'
 import type { Editor } from '../engine'
 import { useInterfacePreferences, type InterfaceLocale } from '../interface-preference'
-import { modalKeyDown, useModalOwnership } from '../modal-keyboard'
+import { useEditorReadOnly } from '../editor-selectors'
+import { modalBackdropProps, modalKeyDown, useModalEscape, useModalOwnership } from '../modal-keyboard'
 import {
   REWRITE_LENGTHS,
   REWRITE_TONES,
@@ -77,7 +79,12 @@ export function SelectionAiOptionsDialog({ editor, action, locale, onClose }: {
   const [language, setLanguage] = useState<TranslateLanguage>(() => defaultTargetLanguage(editor))
   const [tone, setTone] = useState<RewriteTone>('natural')
   const [length, setLength] = useState<RewriteLength>('same')
+  useModalEscape(true, onClose)
+  useEditorReadOnly(editor)
   useModalOwnership(modal, closeButton)
+  useFigmaDevMode()
+  useInterfacePreferences()
+  useSyncExternalStore(editor.subscribe, () => editor.state, () => editor.state)
   const reason = selectionAiReason(editor, action, locale)
   const label = selectionAiLabel(action, locale)
   const apply = () => {
@@ -87,12 +94,11 @@ export function SelectionAiOptionsDialog({ editor, action, locale, onClose }: {
       : action === 'rewrite-text'
         ? { rewriteTone: tone, rewriteLength: length }
         : {}
-    requestSelectionAi(editor, action, options)
-    onClose()
+    if (requestSelectionAi(editor, action, options)) onClose()
   }
   return createPortal(
     <div className="selection-ai-options-backdrop" role="presentation"
-      onPointerDown={event => { if (event.target === event.currentTarget) onClose() }}>
+      {...modalBackdropProps(onClose)}>
       <section ref={modal} className="selection-ai-options-dialog" role="dialog" aria-modal="true"
         aria-label={text.title(label)} data-selection-ai-options={action} tabIndex={-1}
         onKeyDown={event => modalKeyDown(event, onClose)}>
@@ -156,7 +162,7 @@ export function SelectionAiOptionsDialog({ editor, action, locale, onClose }: {
         </div>
         <footer>
           <button type="button" onClick={onClose}>{text.cancel}</button>
-          <button type="button" className="primary" disabled={!!reason} onClick={apply}>{text.apply}</button>
+          <button type="button" className="primary" disabled={!!reason || editor.state.busy || editor.interactionActive} onClick={apply}>{text.apply}</button>
         </footer>
       </section>
     </div>,

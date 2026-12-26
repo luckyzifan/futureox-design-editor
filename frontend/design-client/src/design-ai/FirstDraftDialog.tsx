@@ -4,7 +4,9 @@ import { AppSelect } from '../AppSelect'
 import type { Editor } from '../engine'
 import { useFigmaDevMode } from '../figma-dev-mode'
 import { useInterfacePreferences } from '../interface-preference'
-import { modalKeyDown, useModalOwnership } from '../modal-keyboard'
+import { aiWriteBlocked } from './write-access'
+import { useEditorReadOnly } from '../editor-selectors'
+import { modalBackdropProps, modalKeyDown, useModalEscape, useModalOwnership } from '../modal-keyboard'
 import {
   createFirstDraft,
   firstDraftCopy,
@@ -30,23 +32,17 @@ export function FirstDraftDialog({ editor, onClose }: { editor: Editor; onClose(
   const [theme, setTheme] = useState<FirstDraftTheme>('clean')
   const [libraryId, setLibraryId] = useState('local-basic')
   const [error, setError] = useState('')
+  useModalEscape(true, onClose)
+  useEditorReadOnly(editor)
   useModalOwnership(modal, subjectInput)
-  const libraries = useMemo(
-    () => firstDraftLibraries(editor, locale),
-    [editor, locale],
-  )
+  const currentDoc = useSyncExternalStore(editor.subscribe, () => editor.state, () => editor.state).doc
+  const libraries = useMemo(() => firstDraftLibraries(editor, locale), [editor, locale, currentDoc])
   const selectedLibrary = libraries.some(option => option.id === libraryId)
     ? libraryId
     : (libraries[0]?.id ?? 'local-basic')
-  const editorStatus = useSyncExternalStore(
-    editor.subscribe,
-    () => `${editor.readOnly ? 1 : 0}|${editor.state.busy ? 1 : 0}|${editor.interactionActive ? 1 : 0}`,
-    () => '0|0|0',
-  )
-  void editorStatus
   const readOnlyReason = uiMode === 'figma' && figmaDev
     ? copy.devModeReadOnly
-    : editor.readOnly
+    : aiWriteBlocked(editor)
       ? copy.readOnly
       : ''
   const busy = editor.state.busy || editor.interactionActive
@@ -60,7 +56,7 @@ export function FirstDraftDialog({ editor, onClose }: { editor: Editor; onClose(
   }
   return createPortal(
     <div className="first-draft-backdrop" role="presentation"
-      onPointerDown={event => { if (event.target === event.currentTarget) onClose() }}>
+      {...modalBackdropProps(onClose)}>
       <section ref={modal} className="first-draft-dialog" role="dialog" aria-modal="true"
         aria-label={copy.title} data-testid="first-draft-dialog" tabIndex={-1}
         onKeyDown={event => modalKeyDown(event, onClose)}>
