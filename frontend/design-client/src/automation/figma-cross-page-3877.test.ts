@@ -134,7 +134,7 @@ async function connect(x:ReturnType<typeof makeDoc>,catalog:'figma'|'native'='fi
   const fileKey=fileKeyForDocument(x.doc.id)
   const id=(id:string)=>spokenNodeId(id,x.doc.pages)
   const context=(nodeId:string,opts:Json={})=>call('get_design_context',{fileKey,nodeId,excludeScreenshot:true,...opts})
-  return {editor,operations,call,fileKey,id,context,url:http.url,token,request}
+  return {editor,api,operations,call,fileKey,id,context,url:http.url,token,request}
 }
 
 function announce(name:string,details:Json){console.log('FIGMA_CROSS_PAGE '+JSON.stringify({name,...details}))}
@@ -333,9 +333,17 @@ it('native image scope stays document/session/operation fenced, with page omissi
     [x.beta.id,{session:session+1},'session_mismatch'],
     [x.beta.id,{expectedRevision:revision+1},'stale_revision'],
   ] as const){
+    const count=f.operations.length
     const denied=await f.call(tool,args(page,overrides))
     expect(denied.isError).toBe(true)
-    expect(denied.structuredContent.error.code).toBe(code)
+    if (code==='document_mismatch'||code==='session_mismatch') {
+      // #7560 checks a pinned MCP target before calling the editor.
+      // The editor itself still identifies which part of the target failed.
+      expect(denied.structuredContent.error.code).toBe('target_mismatch')
+      expect(f.operations).toHaveLength(count)
+      const direct=await f.api.execute({method:'raster.sourceAssets',...args(page,overrides)})
+      expect(direct).toMatchObject({ok:false,error:{code}})
+    } else expect(denied.structuredContent.error.code).toBe(code)
     expect(denied.structuredContent.result).toBeUndefined()
   }
   const narrow=createEditorDesignAutomation(f.editor,{grants:[{
