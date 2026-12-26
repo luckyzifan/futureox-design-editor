@@ -278,10 +278,12 @@ function compatibilityArgumentsProblem(name, args) {
 async function createSession(args, sessionId, call, facade, localWeave) {
   const problem = compatibilityArgumentsProblem('create_session', args)
   if (problem) return failure('create_session', 'invalid_params', problem)
+  if (facade?.terminalSignal?.aborted) return failure('create_session','backend_session_ended','Backend session ended.')
   let activeSessionId = sessionId
+  let issue = false
   if ((typeof activeSessionId !== 'string' || !activeSessionId.length || activeSessionId.length > 256) && (localWeave || facade?.allowIssuedSessions)) {
     activeSessionId = facade?.issuedSessionId ?? randomUUID()
-    if (facade && typeof facade === 'object') facade.issuedSessionId = activeSessionId
+    issue = !!facade && typeof facade === 'object'
   }
   if (typeof activeSessionId !== 'string' || !activeSessionId.length || activeSessionId.length > 256) {
     return failure('create_session', 'session_unavailable', 'This transport does not bind a local session assertion, so there is no sessionId to issue. Omit sessionId on facade calls, or connect through the desktop automation grant or HTTP listener, which supply one.', { docs: FIGMA_COMPATIBILITY_DOC })
@@ -295,6 +297,12 @@ async function createSession(args, sessionId, call, facade, localWeave) {
       ok: false, method: 'create_session', documentId: read.documentId, session: read.session, revision: read.revision,
       error: { code: 'file_key_mismatch', message: 'fileKey does not select the open document.', details: { fileKey } },
     }
+  }
+  if (facade?.terminalSignal?.aborted) return failure('create_session','backend_session_ended','Backend session ended.')
+  if (issue) {
+    // Concurrent validated opens share the first completed session.
+    activeSessionId = facade.issuedSessionId ?? activeSessionId
+    facade.issuedSessionId = activeSessionId
   }
   return {
     ok: true, method: 'create_session', documentId: read.documentId, session: read.session, revision: read.revision,
@@ -523,6 +531,52 @@ function createBranch(args) {
  * strictly by host-owned `localWeave === true` (and `facade.scope === 'write'`
  * for state-mutating/execution tools) — never by caller-supplied `local:*` IDs.
  * Otherwise unsupported remote names answer with a typed error before any Design API read. */
+const localFields = new Map([
+  ['weave_get_tool_inputs', ['toolId','version']],
+  ['weave_upload_asset', ['toolId','recipeId','fileName','mimeType','dataUrl','assetData']],
+  ['weave_run_tool', ['toolId','recipeId','inputs','version','numberOfRuns','async','deferMs']],
+  ['weave_get_tool_run_output', ['toolId','recipeId','runId','runIds']],
+  ['weave_cancel_tool_run', ['toolId','recipeId','runId','runIds']],
+  ['weave_run_model', ['modelId','input','acknowledgedCost','parameters']],
+  ['weave_get_model_run_output', ['runId']],
+  ['weave_request_report', ['action','reportType','startDate','endDate','reportId','reason','message']],
+])
+
+function localAliasProblem(name,args) {
+  const allowed = localFields.get(name)
+  if (!allowed) return null
+  const alias = ['toolId','modelId','runId','async','deferMs'].some(key=>Object.hasOwn(args,key)) ||
+    (name === 'weave_run_tool' && isRecord(args.inputs)) ||
+    name === 'weave_request_report' || name === 'weave_upload_asset'
+  if (!alias) return null
+  if (Object.keys(args).some(key=>key !== 'sessionId' && !allowed.includes(key))) return 'Unknown local tool argument'
+  const id = value => typeof value === 'string' && value.trim().length > 0 && value.length <= 256
+  for (const key of ['recipeId','toolId','modelId','runId','reportId']) {
+    if (Object.hasOwn(args,key) && !id(args[key])) return key + ' must be a non-empty local identifier'
+  }
+  if ((args.toolId !== undefined && args.recipeId !== undefined) || (args.runId !== undefined && args.runIds !== undefined)) return 'Conflicting local identifiers'
+  if (args.runIds !== undefined && (!Array.isArray(args.runIds) || !args.runIds.length ||
+      args.runIds.length > 256 || !Array.from(args.runIds).every(id))) return 'Invalid local run identifiers'
+  if (args.version !== undefined && !Number.isSafeInteger(args.version)) return 'Expected an integer version'
+  if (args.async !== undefined && typeof args.async !== 'boolean') return 'Expected a boolean async flag'
+  if (args.deferMs !== undefined && (!Number.isSafeInteger(args.deferMs) || args.deferMs < 0 || args.deferMs > 5000)) return 'Invalid local delay'
+  if (args.numberOfRuns !== undefined && (!Number.isSafeInteger(args.numberOfRuns) || args.numberOfRuns < 1 || args.numberOfRuns > 10)) return 'Invalid run count'
+  if (name === 'weave_run_tool') {
+    if (!id(args.toolId ?? args.recipeId)) return 'A local tool identifier is required'
+    if (args.inputs !== undefined && !isRecord(args.inputs)) {
+      const schema = COMPATIBILITY.get(name).inputSchema.properties.inputs
+      const problem = valueProblem(args.inputs,schema,'inputs')
+      if (problem) return problem
+    }
+  }
+  if (name === 'weave_run_model' && !isRecord(args.input)) return 'Model input must be an object'
+  if (args.assetData !== undefined && args.dataUrl !== undefined) return 'Conflicting asset sources'
+  for (const key of ['fileName','mimeType','assetData','dataUrl','reason','message','action','reportType','startDate','endDate']) {
+    if (args[key] !== undefined && typeof args[key] !== 'string') return key + ' must be a string'
+  }
+  return null
+}
+
 export async function callCompatibilityTool({
   name, args = {}, sessionId, call, facade, context, weaveRuntime, localWeave = false,
   publishAsset, resolveNodeId,
@@ -538,6 +592,14 @@ export async function callCompatibilityTool({
   }
   if (localWeaveEnabled && isMutating && facade?.scope !== 'write') {
     return failure(name, 'read_only', 'This connection is read-only. Enable read and edit access to write.')
+  }
+
+  if (localWeaveEnabled) {
+    const problem = sessionAssertionProblem(args) || localAliasProblem(name,args)
+    if (problem) return failure(name, 'invalid_params', problem)
+    const boundSession = sessionId ?? facade?.issuedSessionId
+    if (args.sessionId !== undefined && args.sessionId !== boundSession)
+      return failure(name, 'session_mismatch', 'The requested session is not the active session.')
   }
 
   const runtimeCtx = {

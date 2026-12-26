@@ -32,11 +32,12 @@ export function bearerAuthorized(header, token) {
 function parseSvgLengthAttr(raw) {
   if (raw === undefined) return { kind: 'absent' }
   const trimmed = raw.trim()
-  if (!trimmed || trimmed.endsWith('%')) return { kind: 'absent' }
-  const match = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)(?:px)?$/i.exec(trimmed)
+  if (!trimmed) return { kind: 'absent' }
+  const match = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)(px|pt|pc|in|cm|mm|%)?$/i.exec(trimmed)
   if (!match) return { kind: 'invalid' }
-  const value = Number(match[1])
-  return Number.isFinite(value) && value > 0 ? { kind: 'valid', value } : { kind: 'invalid' }
+  const unit = match[2]?.toLowerCase() ?? 'px'
+  const value = Number(match[1]) * ({px:1,pt:96/72,pc:16,in:96,cm:96/2.54,mm:96/25.4,'%':0.01})[unit]
+  return Number.isFinite(value) && value > 0 ? { kind: unit === '%' ? 'percent' : 'valid', value } : { kind: 'invalid' }
 }
 
 function parseSvgViewBox(raw) {
@@ -110,7 +111,7 @@ function extractRootSvgAttributes(text) {
 }
 
 function inspectSvgDimensions(bytes) {
-  const text = bytes.toString('utf8', 0, Math.min(bytes.length, 4096))
+  const text = bytes.toString('utf8', 0, Math.min(bytes.length, 64 * 1024))
   const attrText = extractRootSvgAttributes(text)
   if (attrText === null) return { width: null, height: null }
   const attrs = new Map()
@@ -126,9 +127,11 @@ function inspectSvgDimensions(bytes) {
     return { width: null, height: null }
   }
   const vb = parseSvgViewBox(attrs.get('viewbox'))
-  const width = wAttr.kind === 'valid' ? wAttr.value : vb.width
-  const height = hAttr.kind === 'valid' ? hAttr.value : vb.height
-  return width !== null && width > 0 && height !== null && height > 0
+  const resolve = (size, extent) => size.kind === 'valid' ? size.value
+    : size.kind === 'percent' && extent !== null ? extent * size.value : extent
+  const width = resolve(wAttr, vb.width)
+  const height = resolve(hAttr, vb.height)
+  return Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0
     ? { width, height }
     : { width: null, height: null }
 }
@@ -160,14 +163,14 @@ export function inspectMediaDimensions(bytes, mimeType, { strictSignatures = tru
     }
     return { width: null, height: null }
   }
-  if (mimeType === 'image/webp' && bytes.length >= 30 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP') {
+  if (mimeType === 'image/webp' && bytes.length >= 25 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP') {
     const chunk = bytes.toString('ascii', 12, 16)
-    if (chunk === 'VP8X') {
+    if (chunk === 'VP8X' && bytes.length >= 30) {
       const width = 1 + bytes.readUIntLE(24, 3)
       const height = 1 + bytes.readUIntLE(27, 3)
       return width > 0 && height > 0 ? { width, height } : { width: null, height: null }
     }
-    if (chunk === 'VP8 ') {
+    if (chunk === 'VP8 ' && bytes.length >= 30) {
       if (strictSignatures && (bytes[23] !== 0x9d || bytes[24] !== 0x01 || bytes[25] !== 0x2a)) return { width: null, height: null }
       const width = bytes.readUInt16LE(26) & 0x3fff
       const height = bytes.readUInt16LE(28) & 0x3fff

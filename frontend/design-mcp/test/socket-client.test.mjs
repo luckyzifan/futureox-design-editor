@@ -87,3 +87,13 @@ test('client rejects nonlocal endpoints and invalid configuration before connect
   assert.throws(() => new SocketDesignBackend({ endpoint: '/socket', sessionId: '', token }), /session/)
   assert.throws(() => new SocketDesignBackend({ endpoint: '/socket', sessionId: 'id', token: 'short' }), /token/)
 })
+
+test('#7705 the handshake redactor holds no separate credential after the token is retired',async t=>{
+  const {backend}=fixture(t)
+  assert.equal(backend.redact(token),'[redacted]')
+  await backend.listTools()
+  assert.equal(backend.token,undefined)
+  assert.equal(Object.hasOwn(backend,'redact'),false)
+  backend.close()
+  assert.equal(backend.token,undefined)
+})
