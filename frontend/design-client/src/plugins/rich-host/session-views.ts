@@ -1,5 +1,6 @@
 import { textAutoResizeOf, axisSizing } from './session-compiler'
 import { rotationOf } from './figma-geometry'
+import { validColor } from '../../color'
 import { variableValue as resolveVariableValue } from '../../design-system'
 import { materializePaintStyleStrokes } from '../../shared-style-apply'
 import { apply, bounds, worldMatrix } from '../../geometry'
@@ -102,6 +103,18 @@ export function createSessionViews(context: SessionViewContext) {
     }
     return count
   }
+  function safeResolveVariableValue(
+    system: NonNullable<DesignDocument['designSystem']>,
+    id: string,
+    modes: Record<string, string>,
+    collectionId?: string,
+  ): string | number | boolean | undefined {
+    try {
+      return resolveVariableValue(system, id, modes, new Set(), collectionId)
+    } catch {
+      return undefined
+    }
+  }
   /** Project the current binding values onto the guest snapshot, not the authored
    * fallback. The renderer uses the same color alpha plus independent opacity. */
   function boundPaintView(
@@ -116,7 +129,7 @@ export function createSessionViews(context: SessionViewContext) {
     const colorId = node.bindings?.[field + '.color']
     if (!system || paint.kind !== 'solid' || !colorId) return paint
     const collectionId = resolveConsumerVariableCollection(doc, colorId, node.id, parents)
-    const color = resolveVariableValue(system, colorId, modes(), new Set(), collectionId)
+    const color = safeResolveVariableValue(system, colorId, modes(), collectionId)
     if (typeof color !== 'string') return paint
     return { ...paint, color }
   }
@@ -175,7 +188,7 @@ export function createSessionViews(context: SessionViewContext) {
           for (const [path, variable] of styleBindings) {
             const target = projected.strokes[Number(path.split('.')[1])]?.paint
             if (!target) continue
-            const value = resolveVariableValue(doc.designSystem, variable, modes)
+            const value = safeResolveVariableValue(doc.designSystem, variable, modes)
             if (typeof value === 'string') target.color = value
           }
         }
@@ -188,8 +201,8 @@ export function createSessionViews(context: SessionViewContext) {
     const storedPluginData = context.pluginStoreDirty ? context.pluginStore : readPluginData(doc)
     const counterAxisIsLinked = workingPreview.get(id)?.counterAxisLinked ?? counterAxisSpacingLinked(storedPluginData, id)
     const boundVariables: Record<string, unknown> = {}
-    const fillAliases: Array<{ index: number; id: string }> = []
-    const strokeAliases: Array<{ index: number; id: string }> = []
+    const fillAliases = new Map<number, { id: string; priority: number }>()
+    const strokeAliases = new Map<number, { id: string; priority: number }>()
     for (const [path, varId] of Object.entries(node.bindings ?? {})) {
       if (path.startsWith(COMPONENT_PROPERTY_BINDING_PREFIX)) continue
       const mapped =
@@ -205,23 +218,31 @@ export function createSessionViews(context: SessionViewContext) {
                           : path === 'radii.2' ? 'bottomRightRadius'
                             : path === 'radii.3' ? 'bottomLeftRadius'
                               : path
-      const fillMatch = /^fills\.(\d+)\.(?:color|opacity)$/.exec(path)
+      const fillMatch = /^fills\.(\d+)\.(color|opacity)$/.exec(path)
       if (fillMatch) {
-        fillAliases.push({ index: Number(fillMatch[1]), id: varId })
+        const index = Number(fillMatch[1])
+        const priority = fillMatch[2] === 'color' ? 2 : 1
+        const prev = fillAliases.get(index)
+        if (!prev || priority > prev.priority) fillAliases.set(index, { id: varId, priority })
       }
-      const strokeMatch = /^strokes\.(\d+)\.(?:paint\.color|paint\.opacity|width)$/.exec(path)
+      const strokeMatch = /^strokes\.(\d+)\.(paint\.color|paint\.opacity|width)$/.exec(path)
       if (strokeMatch) {
-        strokeAliases.push({ index: Number(strokeMatch[1]), id: varId })
+        const index = Number(strokeMatch[1])
+        const priority = strokeMatch[2] === 'paint.color' ? 3 : strokeMatch[2] === 'paint.opacity' ? 2 : 1
+        const prev = strokeAliases.get(index)
+        if (!prev || priority > prev.priority) strokeAliases.set(index, { id: varId, priority })
       }
       boundVariables[mapped] = { type: 'VARIABLE_ALIAS', id: varId }
     }
-    if (fillAliases.length) {
-      fillAliases.sort((a, b) => a.index - b.index)
-      boundVariables.fills = fillAliases.map(item => ({ type: 'VARIABLE_ALIAS', id: item.id }))
+    if (fillAliases.size) {
+      boundVariables.fills = [...fillAliases.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([, item]) => ({ type: 'VARIABLE_ALIAS', id: item.id }))
     }
-    if (strokeAliases.length) {
-      strokeAliases.sort((a, b) => a.index - b.index)
-      boundVariables.strokes = strokeAliases.map(item => ({ type: 'VARIABLE_ALIAS', id: item.id }))
+    if (strokeAliases.size) {
+      boundVariables.strokes = [...strokeAliases.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([, item]) => ({ type: 'VARIABLE_ALIAS', id: item.id }))
     }
     if (type === 'INSTANCE' && node.instance) {
       const component = doc.nodes[node.instance.componentId]
@@ -263,7 +284,7 @@ export function createSessionViews(context: SessionViewContext) {
       : undefined
     let paintModes: Record<string, string> | undefined
     const modes = () => paintModes ??= consumerModes(doc, id, parents)
-    const projectedFills = fillAliases.length ? node.fills.map((paint, index) => boundPaintView(doc, node, paint, `fills.${index}`, modes, parents)) : node.fills
+    const projectedFills = fillAliases.size ? node.fills.map((paint, index) => boundPaintView(doc, node, paint, `fills.${index}`, modes, parents)) : node.fills
     const fills = attachFillBindings(toFigmaFills(projectedFills, images, imageUrls, id, figmaDocumentColorSpace(doc)), node.bindings)
     return {
       id: node.id, type, name: node.name, x: node.transform[4], y: node.transform[5],
@@ -297,7 +318,11 @@ export function createSessionViews(context: SessionViewContext) {
       strokeAlign: (firstStroke?.align ?? prefs?.align ?? 'center').toUpperCase(),
       strokeCap: toFigmaStrokeCap(firstStroke, prefs),
       strokeJoin: (firstStroke?.join ?? prefs?.join ?? 'miter').toUpperCase(),
-      dashPattern: (firstStroke?.dash ?? prefs?.dash ?? '').split(/[\s,]+/).filter(Boolean).map(Number),
+      dashPattern: (firstStroke?.dash ?? prefs?.dash ?? '')
+        .split(/[\s,]+/)
+        .filter(Boolean)
+        .map(Number)
+        .filter(value => Number.isFinite(value) && value >= 0),
       cornerRadius: same ? node.radii[0] : null,
       cornerSmoothing: node.smoothing ?? 0,
       cornerStyle: readNodeCornerStyle(node),
@@ -415,9 +440,10 @@ export function createSessionViews(context: SessionViewContext) {
     const palette = style.kind === 'paint' && Array.isArray(style.value) ? style.value as Paint[] : []
     const plain = style.kind === 'paint' && !style.strokes?.length && palette.every(p => p.kind === 'solid')
       && Object.keys(style.bindings ?? {}).every(path => /^fills\.\d+\.(?:color|opacity)$/.test(path))
-    const projected = plain && doc.designSystem ? palette.map((p, index) => {
+    const designSystem = doc.designSystem
+    const projected = plain && designSystem ? palette.map((p, index) => {
       const variable = style.bindings?.[`fills.${index}.color`]
-      const resolved = variable ? resolveVariableValue(doc.designSystem!, variable, {}) : undefined
+      const resolved = variable ? safeResolveVariableValue(designSystem, variable, {}) : undefined
       return typeof resolved === 'string' ? { ...p, color: resolved } : p
     }) : palette
     const paintList = style.kind !== 'paint' ? [] : projected.length
@@ -471,7 +497,7 @@ export function createSessionViews(context: SessionViewContext) {
   function patchStyle(id: string, body: Record<string, unknown>) {
     const current = styleRecord(id)
     if (!current) throw new PluginApiError('not_found', 'Style does not exist')
-    if (typeof body.name === 'string') writeStyle(id, { name: shortText(body.name, 'name', 200) })
+    if (body.name !== undefined) writeStyle(id, { name: shortText(body.name, 'name', 200) })
     if (body.hiddenFromPublishing !== undefined) {
       if (typeof body.hiddenFromPublishing !== 'boolean') throw new PluginApiError('invalid_value', 'hiddenFromPublishing must be a boolean')
       writeStyle(id, { hiddenFromPublishing: body.hiddenFromPublishing })
@@ -583,10 +609,25 @@ export function createSessionViews(context: SessionViewContext) {
       }
       if (body.textAlignHorizontal !== undefined) {
         const modes: Record<string, TextStyle['align']> = { LEFT: 'start', CENTER: 'center', RIGHT: 'end', JUSTIFIED: 'justify' }
-        const raw = String(body.textAlignHorizontal)
+        const raw = typeof body.textAlignHorizontal === 'string' ? body.textAlignHorizontal : ''
         const align = Object.hasOwn(modes, raw) ? modes[raw] : undefined
-        if (!align) throw new PluginApiError('unsupported_api', `textAlignHorizontal ${raw} is not available`)
+        if (!align) throw new PluginApiError('unsupported_api', `textAlignHorizontal ${String(body.textAlignHorizontal)} is not available`)
         text.align = align
+        changed = true
+      }
+      if (body.textAlignVertical !== undefined) {
+        const modes: Record<string, NonNullable<TextStyle['verticalAlign']>> = { TOP: 'top', CENTER: 'center', BOTTOM: 'bottom' }
+        const raw = typeof body.textAlignVertical === 'string' ? body.textAlignVertical : ''
+        const verticalAlign = Object.hasOwn(modes, raw) ? modes[raw] : undefined
+        if (!verticalAlign) throw new PluginApiError('unsupported_api', `textAlignVertical ${String(body.textAlignVertical)} is not available`)
+        text.verticalAlign = verticalAlign
+        changed = true
+      }
+      if (body.textAutoResize !== undefined) {
+        const raw = typeof body.textAutoResize === 'string' ? body.textAutoResize : ''
+        if (raw === 'WIDTH_AND_HEIGHT' || raw === 'TRUNCATE') text.wrap = false
+        else if (raw === 'HEIGHT' || raw === 'NONE') text.wrap = true
+        else throw new PluginApiError('unsupported_api', `textAutoResize ${String(body.textAutoResize)} is not available`)
         changed = true
       }
       if (changed) writeStyle(id, { value: text })
@@ -612,7 +653,17 @@ export function createSessionViews(context: SessionViewContext) {
     if (value && typeof value === 'object' && 'type' in value && value.type === 'VARIABLE_ALIAS') {
       return { alias: shortText('id' in value ? value.id : null, 'alias id', 128) }
     }
-    if (kind === 'color') return typeof value === 'string' ? shortText(value, 'color', 256) : figmaColorToDocumentColor(value, figmaDocumentColorSpace(currentDoc()))
+    if (kind === 'color') {
+      const doc = currentDoc()
+      if (typeof value === 'string') {
+        const color = shortText(value, 'color', 256)
+        if (!validColor(color, !!doc.colorManagement)) {
+          throw new PluginApiError('invalid_value', 'color must be a valid #RRGGBB or document-supported color() value')
+        }
+        return color
+      }
+      return figmaColorToDocumentColor(value, figmaDocumentColorSpace(doc))
+    }
     if (kind === 'number') return finite(value, 'value', -1e7, 1e7)
     if (kind === 'boolean') return boolean(value, 'value')
     return shortText(value, 'value', 100_000)
@@ -722,7 +773,12 @@ export function createSessionViews(context: SessionViewContext) {
     const parents = findParentInDoc(doc, nodeId).parents
     const modes = consumerModes(doc, nodeId, parents)
     const collectionId = resolveConsumerVariableCollection(doc, id, nodeId, parents)
-    const resolved = resolveVariableValue(system, id, modes, new Set(), collectionId)
+    let resolved: string | number | boolean
+    try {
+      resolved = resolveVariableValue(system, id, modes, new Set(), collectionId)
+    } catch {
+      throw new PluginApiError('invalid_value', 'Variable value could not be resolved')
+    }
     return {
       resolvedType: pluginVariableType[variable.kind],
       value: variable.kind === 'color' && typeof resolved === 'string' ? hexToFigmaColor(resolved, figmaDocumentColorSpace(doc)) : resolved,

@@ -526,8 +526,14 @@ export class SceneImageHydration {
         }
         this.attempted.add(key); this.keyBytes += bytes
         if (!persistentKey) {
-          try { persistentKey = await this.persistence.key(uri, variant, settings) } catch { /* Cache miss. */ }
+          let keyFailed = false
+          try {
+            persistentKey = await this.persistence.key(uri, variant, settings)
+          } catch {
+            keyFailed = true
+          }
           check()
+          if (keyFailed) break
           if (!persistentKey) { this.unavailable = true; return }
         }
         let record: DecodedImage | undefined

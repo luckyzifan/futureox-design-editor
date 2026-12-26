@@ -82,6 +82,14 @@ function finishPreparedSweep(
   right: number,
   bottom: number,
 ) {
+  if (
+    !(bounds.width > 0 && bounds.height > 0) ||
+    !(right > bounds.x && bottom > bounds.y) ||
+    !Number.isFinite(bounds.x) || !Number.isFinite(bounds.y) ||
+    !Number.isFinite(right) || !Number.isFinite(bottom)
+  ) {
+    return false
+  }
   const ordered = finiteY
   if (ordered) {
     if (count <= PREPARED_SWEEP_SMALL) {
@@ -211,7 +219,8 @@ export class PreparedCoverage {
       const yEnd = this.bottoms[index]
       if (x <= bounds.x && xEnd >= right && y <= bounds.y && yEnd >= bottom &&
           right > bounds.x && bottom > bounds.y &&
-          Number.isFinite(right * 2) && Number.isFinite(bounds.x * 2)) return true
+          Number.isFinite(right * 2) && Number.isFinite(bounds.x * 2) &&
+          Number.isFinite(bottom) && Number.isFinite(bounds.y)) return true
       if (count === preparedSweepCapacity) reservePreparedSweep(count + 1, count)
       preparedSweepX[count] = x
       preparedSweepY[count] = y
@@ -239,7 +248,8 @@ export class PreparedCoverage {
       const yEnd = this.bottoms[index]
       if (x <= bounds.x && xEnd >= right && y <= bounds.y && yEnd >= bottom &&
           right > bounds.x && bottom > bounds.y &&
-          Number.isFinite(right * 2) && Number.isFinite(bounds.x * 2)) return true
+          Number.isFinite(right * 2) && Number.isFinite(bounds.x * 2) &&
+          Number.isFinite(bottom) && Number.isFinite(bounds.y)) return true
       if (count === preparedSweepCapacity) reservePreparedSweep(count + 1, count)
       preparedSweepX[count] = x
       preparedSweepY[count] = y
@@ -268,7 +278,8 @@ export class PreparedCoverage {
       const yEnd = this.bottoms[index]
       if (x <= bounds.x && xEnd >= right && y <= bounds.y && yEnd >= bottom &&
           right > bounds.x && bottom > bounds.y &&
-          Number.isFinite(right * 2) && Number.isFinite(bounds.x * 2)) return true
+          Number.isFinite(right * 2) && Number.isFinite(bounds.x * 2) &&
+          Number.isFinite(bottom) && Number.isFinite(bounds.y)) return true
       if (count === preparedSweepCapacity) reservePreparedSweep(count + 1, count)
       preparedSweepX[count] = x
       preparedSweepY[count] = y
@@ -396,7 +407,8 @@ export function selectCoverageUnderlay<T extends RasterTile>(candidates: readonl
  *  image instead of publishing a holed frame. */
 export function selectCoverageStack<T extends RasterTile>(candidates: readonly T[], view: CanvasCamera,
   size: { width: number; height: number }, limit = 48, coarseHoles = false): T[] | undefined {
-  if (![view.x, view.y, view.zoom, size.width, size.height].every(Number.isFinite) || view.zoom <= 0) return
+  if (![view.x, view.y, view.zoom, size.width, size.height].every(Number.isFinite) ||
+      view.zoom <= 0 || size.width <= 0 || size.height <= 0) return
   const underlay = coverageUnderlay(candidates, view, size, [], limit, coarseHoles)
   const under = underlay.chosen
   const underSet = new Set(under)
@@ -461,7 +473,8 @@ export function coverageBeyondBacking<T extends RasterTile>(candidates: readonly
 export function selectSharperCoverage<T extends RasterTile>(candidates: readonly T[], view: CanvasCamera,
   size: { width: number; height: number; dpr?: number }, shown: readonly RasterTile[], limit = 24): T[] {
   if (!shown.length || !Number.isSafeInteger(limit) || limit < 1) return []
-  if (![view.x, view.y, view.zoom, size.width, size.height].every(Number.isFinite) || view.zoom <= 0) return []
+  if (![view.x, view.y, view.zoom, size.width, size.height].every(Number.isFinite) ||
+      view.zoom <= 0 || size.width <= 0 || size.height <= 0) return []
   const dpr = size.dpr ?? 0
   const screenDensity = Number.isFinite(dpr) && dpr > 0 ? view.zoom * dpr : Infinity
   const shownSet = new Set(shown)
@@ -512,7 +525,8 @@ export function zoomInFramePastPlan<T extends RasterTile>(cached: Iterable<T>, b
  *  image up; a partial set is not published as a hole. */
 export function sharperCoverageFrame<T extends RasterTile>(cached: Iterable<T>, backing: readonly RasterTile[],
   view: CanvasCamera, size: { width: number; height: number }): T[] | undefined {
-  if (![view.x, view.y, view.zoom, size.width, size.height].every(Number.isFinite) || view.zoom <= 0) return
+  if (![view.x, view.y, view.zoom, size.width, size.height].every(Number.isFinite) ||
+      view.zoom <= 0 || size.width <= 0 || size.height <= 0) return
   const byKey = new Map<string, T>()
   for (const tile of cached) byKey.set(tile.key, tile)
   const base: T[] = []
