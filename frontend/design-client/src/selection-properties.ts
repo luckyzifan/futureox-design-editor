@@ -1,5 +1,5 @@
 import { defaultSizing, defaultTextStyle, type Constraints, type DesignDocument, type DesignNode, type Matrix } from './model'
-import { rebaseNodeAnimations } from './animation-rebase'
+import { rebaseNodeAnimations, rebaseNodeLocalGeometryAnimations } from './animation-rebase'
 import { repeatAfterLocalTransform, transformRepeatPivot, translateRepeatPivot } from './repeat-transforms'
 import { localBounds, parentBounds, selectionLocalBounds, selectionParentBounds } from './canvas-view'
 import { figmaRotationDegrees } from './rotation-field'
@@ -7,6 +7,7 @@ import { propertyUnits, type PropertyUnits } from './property-units'
 import { apply, bounds, boxPoints, inverse, multiply } from './geometry'
 import { kernelScaleGeometry } from './kernel/picking'
 import type { Editor } from './engine'
+import { createProtectedNodeScope, protectedNodeReason } from './protected-node'
 import { interactivePath } from './selection-hierarchy'
 import type { SketchAnchor } from './sketch-numeric-anchor'
 import { readSketchNodeBinding } from './sketch-node-bindings'
@@ -184,6 +185,7 @@ export function instanceHasLayout(doc: DesignDocument, frame: DesignNode): boole
 
 export function canFitFrameContents(doc: DesignDocument, frame: DesignNode, sketch = false): boolean {
   if (frame.locked || frame.instanceOrigin || frame.layout?.mode === 'grid') return false
+  if (protectedNodeReason(doc, frame.id, createProtectedNodeScope(doc)) !== null) return false
   if (frame.instance) {
     if (!instanceHasLayout(doc, frame)) return false
     const autoLayout = instanceUsesAutoLayout(doc, frame)
@@ -289,17 +291,20 @@ export function frameCropPatches(doc: DesignDocument, id: string, patch: Partial
   return patches
 }
 
-/** Rebase direct-child animation tracks when a frame or section crop moves
- * its local origin from `before.nodes[id].transform` to `nextTransform`. */
+/** Rebase the frame's own animation tracks and direct-child animation tracks
+ * when a frame or section crop moves its local origin or changes its dimensions. */
 export function rebaseFrameCropAnimations(
   draft: DesignDocument,
   before: DesignDocument,
   id: string,
   nextTransform: Matrix | undefined,
 ): void {
-  if (!draft.animations?.length || !nextTransform) return
+  if (!draft.animations?.length) return
   const frame = before.nodes[id]
-  if (!frame?.children.length) return
+  const nextFrame = draft.nodes[id]
+  if (!frame || !nextFrame) return
+  rebaseNodeLocalGeometryAnimations(draft, frame, nextFrame, { syncNetwork: false })
+  if (!nextTransform || !frame.children.length) return
   if (nextTransform.every((value, index) => value === frame.transform[index])) return
   const offset = multiply(inverse(nextTransform), frame.transform)
   rebaseNodeAnimations(draft, frame.children, offset)

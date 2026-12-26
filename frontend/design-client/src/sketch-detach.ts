@@ -3,38 +3,82 @@ import { definitionOwner, detach, effectiveComponentProperties, instanceReferenc
 import { cloneValue } from './draft'
 import { detachMissing } from './components'
 import type { Editor } from './engine'
-import { allParents, inverse, multiply, worldMatrix } from './geometry'
+import { allParents, apply, inverse, multiply, worldMatrix } from './geometry'
 import { interfacePreference } from './interface-preference'
 import { clearGridPlacement, clearNonLayoutSizing } from './layout-sizing'
 import type { ComponentInstance, DesignDocument, DesignNode, Matrix } from './model'
 import { isEffectivelyLocked } from './layer-lock'
+import { createProtectedNodeScope, protectedNodeReason, type ProtectedNodeScope } from './protected-node'
 import { repeatAfterLocalTransform } from './repeat-transforms'
 import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 import { variantMembers } from './sketch-variants'
+import { readSliceIncludedLayerIds, setSliceIncludedLayerIds } from './slice-export-layers'
 
 export type SketchDetachMode = 'instance' | 'contents'
 
-function selectedRoots(editor: Editor, ids: readonly string[]) {
+function hasBlockedDependentInstances(
+  doc: DesignDocument,
+  sources: ReadonlySet<string>,
+  all: boolean,
+  parents: ReadonlyMap<string, string>,
+  protectedScope: ProtectedNodeScope,
+): boolean {
+  if (!sources.size) return false
+  for (const candidate of Object.values(doc.nodes)) {
+    if (!candidate.instance) continue
+    const dependsOnSource = sources.has(candidate.instance.componentId) ||
+      instanceReferences(doc, candidate).some(refId => sources.has(refId))
+    if (!dependsOnSource) continue
+    if (isEffectivelyLocked(doc, candidate.id, parents) ||
+        protectedNodeReason(doc, candidate.id, protectedScope) !== null) {
+      return true
+    }
+  }
+  if (all) {
+    const visited = new Set<string>()
+    const checkNested = (id: string): boolean => {
+      if (visited.has(id)) return false
+      visited.add(id)
+      const n = doc.nodes[id]
+      if (!n) return false
+      if (n.instance && !n.instanceOrigin) {
+        return isEffectivelyLocked(doc, n.id, parents) ||
+          protectedNodeReason(doc, n.id, protectedScope) !== null
+      }
+      return n.children.some(checkNested)
+    }
+    for (const sourceId of sources) {
+      if (checkNested(sourceId)) return true
+    }
+  }
+  return false
+}
+
+function selectedRoots(editor: Editor, ids: readonly string[], mode: SketchDetachMode = 'instance') {
   const {doc,busy} = editor.state
   if (busy || editor.interactionActive || editor.readOnly || !ids.length) return
   const parents = editor.parentMap()
+  const protectedScope = createProtectedNodeScope(doc, parents)
   const roots = new Set<string>()
   for (const id of ids) {
     const selected = doc.nodes[id]
     if (!selected?.instance && !selected?.component) return
+    if (protectedNodeReason(doc, id, protectedScope) !== null) return
     const root = doc.nodes[selected.instanceOrigin?.owner ?? id]
+    if (!root || protectedNodeReason(doc, root.id, protectedScope) !== null) return
     if (root.component && (
         readSketchNodeBinding(doc,root,'sketchForeignLibraryID') ||
-        Object.values(doc.designSystem?.libraries ?? {}).some(lib => lib.componentIds.includes(id)))) return
-    for (let at: string | undefined = id; at && doc.nodes[at]; at = parents.get(at))
-      if (doc.nodes[at].locked) return
+        Object.values(doc.designSystem?.libraries ?? {}).some(lib => lib.componentIds.includes(root.id)))) return
+    if (isEffectivelyLocked(doc, id, parents) || isEffectivelyLocked(doc, root.id, parents)) return
     roots.add(root.id)
   }
+  const sources = new Set([...roots].filter(id => !!doc.nodes[id]?.component))
+  if (hasBlockedDependentInstances(doc, sources, mode === 'contents', parents, protectedScope)) return
   return [...roots]
 }
 
-export function canDetachSketchSymbols(editor: Editor, ids = editor.state.selection) {
-  return !!selectedRoots(editor,ids)
+export function canDetachSketchSymbols(editor: Editor, ids = editor.state.selection, mode: SketchDetachMode = 'instance') {
+  return !!selectedRoots(editor, ids, mode)
 }
 
 function clearSymbol(doc: DesignDocument, layer: DesignNode) {
@@ -121,10 +165,81 @@ function removeSketchNodeMetadata(doc: DesignDocument, id: string) {
   if (meta && Object.hasOwn(meta, id)) delete meta[id]
 }
 
+function pruneDeletedSliceIncludedLayerIds(
+  doc: DesignDocument,
+  before: DesignDocument,
+  deletedIds: ReadonlySet<string>,
+) {
+  if (!deletedIds.size) return
+  const deletedUpper = new Set<string>()
+  for (const id of deletedIds) {
+    deletedUpper.add(id.toUpperCase())
+    const previous = before.nodes[id]
+    if (!previous) continue
+    for (const key of ['sketchObjectId', 'sketchLayerFromLibraryObjectID', 'sketchInstalledWireID'] as const) {
+      const bound = readSketchNodeBinding(before, previous, key)
+      if (bound) deletedUpper.add(bound.toUpperCase())
+    }
+  }
+  for (const candidate of Object.values(doc.nodes)) {
+    if (candidate.kind !== 'slice') continue
+    const included = readSliceIncludedLayerIds(doc, candidate)
+    if (!included.length) continue
+    const next = included.filter(layerId => !deletedIds.has(layerId) && !deletedUpper.has(layerId.toUpperCase()))
+    if (next.length !== included.length) {
+      setSliceIncludedLayerIds(doc, candidate, next)
+    }
+  }
+}
+
+function migrateDissolvedComponentSetReviews(
+  doc: DesignDocument,
+  before: DesignDocument,
+  deletedIds: ReadonlySet<string>,
+  anchorId: string | undefined,
+) {
+  if (!deletedIds.size || !doc.reviews?.length) return
+  const beforeParents = allParents(before)
+  const afterParents = allParents(doc)
+  let invAnchorWorld: Matrix | undefined
+  if (anchorId && doc.nodes[anchorId]) {
+    try {
+      const candidate = inverse(worldMatrix(doc, anchorId, afterParents))
+      if (candidate.every(Number.isFinite)) invAnchorWorld = candidate
+    } catch {
+      invAnchorWorld = undefined
+    }
+  }
+  for (const review of doc.reviews) {
+    if (!review.nodeId || !deletedIds.has(review.nodeId)) continue
+    const oldWorld = before.nodes[review.nodeId]
+      ? worldMatrix(before, review.nodeId, beforeParents)
+      : ([1, 0, 0, 1, 0, 0] as Matrix)
+    const worldPos = apply(oldWorld, review.position)
+    if (anchorId && invAnchorWorld) {
+      review.nodeId = anchorId
+      const localPos = apply(invAnchorWorld, worldPos)
+      if (Number.isFinite(localPos.x) && Number.isFinite(localPos.y)) {
+        review.position = localPos
+      }
+    } else if (review.kind !== 'annotation') {
+      if (Number.isFinite(worldPos.x) && Number.isFinite(worldPos.y)) {
+        review.position = worldPos
+      }
+      delete review.nodeId
+    }
+  }
+}
+
 /** Prune empty nested sections inside a component set and dissolve the set if
  * no component variants remain so detaching the last variant never leaves a
  * zero-child zombie componentSet container (#7088). */
-function dissolveEmptyComponentSet(doc: DesignDocument, setId: string) {
+function dissolveEmptyComponentSet(
+  doc: DesignDocument,
+  before: DesignDocument,
+  setId: string,
+  replacementAnchorId?: string,
+) {
   const set = doc.nodes[setId]
   if (!set?.componentSet) return
   const hasVariant = variantMembers(doc, set).some(memberId => {
@@ -132,6 +247,7 @@ function dissolveEmptyComponentSet(doc: DesignDocument, setId: string) {
     return !!member?.component && !member.instanceOrigin
   })
   if (hasVariant) return
+  const deletedIds = new Set<string>()
   const pruneSections = (container: DesignNode) => {
     const kept: string[] = []
     for (const childId of container.children) {
@@ -140,6 +256,7 @@ function dissolveEmptyComponentSet(doc: DesignDocument, setId: string) {
       if (child.kind === 'section' && !child.component && !child.componentSet && !child.instance) {
         pruneSections(child)
         if (!child.children.length) {
+          deletedIds.add(childId)
           delete doc.nodes[childId]
           removeSketchNodeMetadata(doc, childId)
           continue
@@ -176,8 +293,11 @@ function dissolveEmptyComponentSet(doc: DesignDocument, setId: string) {
   if (animRebase.size) rebaseAnimationTracksForReparent(doc, animRebase)
   if (at >= 0) list.splice(at, 1, ...lifted)
   else list.push(...lifted)
+  deletedIds.add(set.id)
   delete doc.nodes[set.id]
   removeSketchNodeMetadata(doc, set.id)
+  pruneDeletedSliceIncludedLayerIds(doc, before, deletedIds)
+  migrateDissolvedComponentSetReviews(doc, before, deletedIds, lifted[0] ?? replacementAnchorId)
 }
 
 /** A resolved nested instance already knows its effective symbol and
@@ -256,8 +376,32 @@ export function bindSketchDetachPrompt(editor:Editor, show:(prompt:SketchDetachP
  * of a selected local source. Detaching a source keeps the frame in place. */
 export function detachSketchSymbols(editor: Editor, mode: SketchDetachMode, ids = editor.state.selection) {
   if (interfacePreference.getSnapshot().uiMode !== 'sketch') return
-  const roots = selectedRoots(editor,ids)
-  if (!roots) return
+  const en = interfacePreference.getSnapshot().locale === 'en'
+  const roots = selectedRoots(editor, ids, mode)
+  if (!roots) {
+    const { doc, busy } = editor.state
+    if (!busy && !editor.interactionActive && !editor.readOnly && ids.length) {
+      const parents = editor.parentMap()
+      const protectedScope = createProtectedNodeScope(doc, parents)
+      const directSources = new Set<string>()
+      for (const id of ids) {
+        const selected = doc.nodes[id]
+        if (!selected?.component) continue
+        if (protectedNodeReason(doc, id, protectedScope) !== null) continue
+        if (isEffectivelyLocked(doc, id, parents)) continue
+        directSources.add(id)
+      }
+      if (hasBlockedDependentInstances(doc, directSources, mode === 'contents', parents, protectedScope)) {
+        editor.notify(
+          en
+            ? 'Unlock or unprotect dependent instances before detaching this component source.'
+            : '存在已锁定或受保护的依赖实例，请先解锁后再分离组件来源。',
+          { key: 'lockedLayerEditBlocked' },
+        )
+      }
+    }
+    return
+  }
   const before = editor.state.doc
   const all = mode === 'contents'
   const sources = new Set(roots.filter(id => before.nodes[id].component))
@@ -273,28 +417,29 @@ export function detachSketchSymbols(editor: Editor, mode: SketchDetachMode, ids 
     if (all) for (const id of sources) addNested(id)
   }
   const label = all ? '分离全部内容' : sources.size ? '分离组件' : '分离实例'
-  const apply = () => editor.change(label,doc => {
-    for (const id of placements) detachPlacement(doc,before,id,all,sources)
+  const applyDetach = () => editor.change(label, doc => {
+    for (const id of placements) detachPlacement(doc, before, id, all, sources)
     // A selected source can also occur inside another master. Its
     // generated copies remain owned by that other instance; they must
     // drop the obsolete reference before the kernel rebuilds the tree.
     if (sources.size) {
       for (const n of Object.values(doc.nodes))
         if (n.instanceOrigin && n.instance && sources.has(n.instance.componentId)) delete n.instance
-      const touchedSets = new Set<string>()
+      const touchedSets = new Map<string, string>()
       for (const id of sources) {
-        clearSymbol(doc,doc.nodes[id])
-        const setId = detachVariantSource(doc,id)
-        if (setId) touchedSets.add(setId)
+        clearSymbol(doc, doc.nodes[id])
+        const setId = detachVariantSource(doc, id)
+        if (setId && !touchedSets.has(setId)) touchedSets.set(setId, id)
       }
-      for (const setId of touchedSets) dissolveEmptyComponentSet(doc, setId)
+      for (const [setId, replacementAnchorId] of touchedSets) {
+        dissolveEmptyComponentSet(doc, before, setId, replacementAnchorId)
+      }
       detachMissing(before, doc)
     }
-  },roots)
-  if (!sources.size) return apply()
-  const {version,page,selection} = editor.state
+  }, roots)
+  if (!sources.size) return applyDetach()
+  const { version, page, selection } = editor.state
   const session = editor.sessionGeneration
-  const en = interfacePreference.getSnapshot().locale === 'en'
   const single = sources.size === 1
   prompts.get(editor)?.({
     title: single
@@ -309,12 +454,12 @@ export function detachSketchSymbols(editor: Editor, mode: SketchDetachMode, ids 
       const now = editor.state
       if (editor.readOnly || editor.sessionGeneration !== session || now.version !== version || now.doc !== before ||
           now.page !== page || now.selection.length !== selection.length ||
-          now.selection.some((id,i)=>id!==selection[i]) || !selectedRoots(editor,roots) ||
+          now.selection.some((id, i) => id !== selection[i]) || !selectedRoots(editor, roots, mode) ||
           interfacePreference.getSnapshot().uiMode !== 'sketch') {
         editor.notify(en ? 'The selection changed. Select the source again.' : '选区已变化，请重新选择组件来源。')
         return
       }
-      apply()
+      applyDetach()
     },
   })
 }

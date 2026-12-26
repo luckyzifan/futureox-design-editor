@@ -201,6 +201,7 @@ describe('#6567 Color variable eyedropper defects', () => {
   })
 
   test('stroke channel fallback updates existing fill without duplicating, clears textRuns, and detaches styleRefs.fills', () => {
+    interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
     const doc = blank('Stroke fallback #6567')
     doc.schemaVersion = 8
     const ds = doc.designSystem = emptySystem()

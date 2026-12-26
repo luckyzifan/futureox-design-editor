@@ -5,6 +5,7 @@ import { lockedSelectionIds } from './canvas-menu-model'
 import type { Editor } from './engine'
 import { safeAlignment, setAbsolutePositioning, setLayoutProperties } from './layout-properties'
 import { defaultSizing, type AutoLayout, type DesignDocument, type DesignNode, type Sizing, type StackingOrder } from './model'
+import { createProtectedNodeScope, protectedNodeReason } from './protected-node'
 
 const stackEdits = {
   'sketch-stack-horizontal': { mode: 'horizontal' },
@@ -76,34 +77,50 @@ export type SketchStackMenuState = {
   layering?: StackingOrder
 }
 
+function commonValue<T>(values: readonly T[]): T | undefined {
+  return values.length > 0 && values.every(value => Object.is(value, values[0])) ? values[0] : undefined
+}
+
 /** Snapshot of active Stack selection for syncing native Arrange > Stack menu checkboxes with SketchStackControls. */
 export function sketchStackMenuState(editor: Editor): SketchStackMenuState {
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return { active: false }
   const { doc } = editor.state
   const ids = editor.topSelection()
-  if (!ids.length || lockedSelectionIds(editor).length || !ids.every(id => isStack(doc.nodes[id]) && !doc.nodes[id].instance)) {
+  const parents = editor.parentMap(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  if (
+    !ids.length ||
+    lockedSelectionIds(editor).length ||
+    ids.some(id => protectedNodeReason(doc, id, protectedScope) !== null) ||
+    !ids.every(id => isStack(doc.nodes[id]) && !doc.nodes[id].instance)
+  ) {
     return { active: false }
   }
-  const first = doc.nodes[ids[0]].layout!
-  const direction = first.mode === 'vertical' ? 'vertical' : 'horizontal'
-  const wrapAlignment = first.alignContent ?? first.sketchWrapAlignment ?? 'start'
+  const layouts = ids.map(id => doc.nodes[id].layout!)
   return {
     active: true,
-    direction,
-    justify: safeAlignment(first.justify),
-    align: safeAlignment(first.align),
-    wrap: !!first.wrap,
-    wrapAlignment,
-    includeBorders: !!first.bordersAffectLayout,
-    layering: stackOrder(first),
+    direction: commonValue(layouts.map(layout => (layout.mode === 'vertical' ? 'vertical' : 'horizontal'))),
+    justify: commonValue(layouts.map(layout => safeAlignment(layout.justify))),
+    align: commonValue(layouts.map(layout => safeAlignment(layout.align))),
+    wrap: commonValue(layouts.map(layout => !!layout.wrap)),
+    wrapAlignment: commonValue(layouts.map(layout => layout.alignContent ?? layout.sketchWrapAlignment ?? 'start')),
+    includeBorders: commonValue(layouts.map(layout => !!layout.bordersAffectLayout)),
+    layering: commonValue(layouts.map(layout => stackOrder(layout))),
   }
 }
 
 export function editSketchStack(editor: Editor, command: SketchStackCommand) {
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return
   const { doc } = editor.state
   const ids = editor.topSelection()
-  if (!ids.length || lockedSelectionIds(editor).length || ids.some(id => doc.nodes[id].instanceOrigin)) return
+  const parents = editor.parentMap(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  if (
+    !ids.length ||
+    lockedSelectionIds(editor).length ||
+    ids.some(id => doc.nodes[id]?.instanceOrigin || protectedNodeReason(doc, id, protectedScope) !== null)
+  ) return
   if (command === 'sketch-ignore-stack') {
-    const parents = editor.parentMap()
     if (!ids.every(id => {
       const parentId = parents.get(id)
       return parentId !== undefined && isArrowLayout(doc.nodes[parentId])
@@ -397,45 +414,6 @@ function gridArrowMove(
   const dy = key === 'ArrowDown' ? 1 : key === 'ArrowUp' ? -1 : 0
   if (!dx && !dy) return null
 
-  const hasExplicitOrSpanned = order.some(child => {
-    const s = doc.nodes[child]?.sizing
-    return s?.columnStart !== undefined || s?.rowStart !== undefined ||
-      (s?.columnSpan ?? 1) > 1 || (s?.rowSpan ?? 1) > 1
-  })
-  const hasExtraGridRows = (layout.gridRows?.length ?? 0) > Math.ceil(order.length / cols)
-  const hasTrailingEmptyCells = order.length % cols !== 0
-
-  if (!hasExplicitOrSpanned && !hasExtraGridRows && !hasTrailingEmptyCells) {
-    const towardEnd = key === 'ArrowRight' || key === 'ArrowDown'
-    if (edge) {
-      const moving = order.filter(child => selected.has(child))
-      const rest = order.filter(child => !selected.has(child))
-      order.splice(0, order.length, ...(towardEnd ? [...rest, ...moving] : [...moving, ...rest]))
-    } else {
-      const step = dx + dy * cols
-      const indices = order.flatMap((child, index) => selected.has(child) ? [index] : [])
-      const valid = (from: number, to: number) => to >= 0 && to < order.length &&
-        (!dx || Math.floor(from / cols) === Math.floor(to / cols))
-      if (indices.some(index => !valid(index, index + step))) return null
-      const visit = indices.map(index => index + step)
-      if (step > 0) {
-        for (let at = indices.length - 1; at >= 0; at--) {
-          const [from, to] = [indices[at], visit[at]]
-          ;[order[from], order[to]] = [order[to], order[from]]
-        }
-      } else {
-        for (let at = 0; at < indices.length; at++) {
-          const [from, to] = [indices[at], visit[at]]
-          ;[order[from], order[to]] = [order[to], order[from]]
-        }
-      }
-    }
-    const storage = reverses ? [...order].reverse() : order
-    const slots = new Set(items)
-    let cursor = 0
-    return { children: parent.children.map(child => slots.has(child) ? storage[cursor++] : child) }
-  }
-
   const initial = solveGridCells(doc, cols, order)
   if (!initial.length) return null
   const maxOccupiedRow = Math.max(...initial.map(cell => cell.row + cell.rowSpan))
@@ -640,7 +618,14 @@ export function sketchStackArrowPlan(editor: Editor, key: string, edge: boolean)
     stacks.add(parent)
   }
   const plans: SketchStackArrowPlan = new Map<string, string[]>()
-  if (lockedSelectionIds(editor).length || [...selected].some(id => doc.nodes[id].instanceOrigin)) return plans
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  if (
+    editor.readOnly ||
+    editor.state.busy ||
+    editor.interactionActive ||
+    lockedSelectionIds(editor).length ||
+    [...selected].some(id => doc.nodes[id].instanceOrigin || protectedNodeReason(doc, id, protectedScope) !== null)
+  ) return plans
   const horizontal = key === 'ArrowLeft' || key === 'ArrowRight'
   const towardEnd = key === 'ArrowRight' || key === 'ArrowDown'
   for (const id of stacks) {

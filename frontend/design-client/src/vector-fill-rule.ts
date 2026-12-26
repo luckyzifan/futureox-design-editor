@@ -1,7 +1,9 @@
 import type { Editor } from './engine'
+import { allParents } from './geometry'
 import { isEffectivelyLocked } from './layer-lock'
 import type { DesignDocument, DesignNode, Network } from './model'
 import { commitPendingEdits } from './pending-edits'
+import { createProtectedNodeScope, protectedNodeReason } from './protected-node'
 
 export type VectorFillRule = 'evenodd' | 'nonzero'
 
@@ -57,29 +59,36 @@ export function selectionFillRuleState(
   selection: readonly string[],
   parents?: ReadonlyMap<string, string>,
 ): SelectionFillRuleState {
+  const map = parents ?? allParents(doc)
+  const protectedScope = createProtectedNodeScope(doc, map)
   const eligibleIds: string[] = []
-  const unlockedIds: string[] = []
+  let unlockedIds: string[] = []
   let value: VectorFillRule | 'mixed' | null = null
+  let blocked = false
   for (const id of selection) {
     const n = doc.nodes[id]
-    if (!n || n.instanceOrigin || !hasClosedVectorPath(n)) continue
+    if (!n) continue
+    const lockedOrProtected = isEffectivelyLocked(doc, id, map) || protectedNodeReason(doc, id, protectedScope) !== null
+    if (lockedOrProtected) blocked = true
+    if (n.instanceOrigin || !hasClosedVectorPath(n)) continue
     eligibleIds.push(id)
-    if (!isEffectivelyLocked(doc, id, parents)) unlockedIds.push(id)
+    if (!lockedOrProtected) unlockedIds.push(id)
     const rule = readVectorFillRule(n)!
     if (value === null) value = rule
     else if (value !== rule) value = 'mixed'
   }
+  if (blocked) unlockedIds = []
   return { eligibleIds, unlockedIds, value }
 }
 
 export function canSetSelectionFillRule(editor: Editor): boolean {
-  if (editor.state.busy || editor.interactionActive) return false
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return false
   const state = selectionFillRuleState(editor.state.doc, editor.state.selection, editor.parentMap())
   return state.unlockedIds.length > 0
 }
 
 export function setSelectionFillRule(editor: Editor, rule: VectorFillRule): boolean {
-  if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return false
+  if (editor.readOnly || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return false
   const { unlockedIds } = selectionFillRuleState(editor.state.doc, editor.state.selection, editor.parentMap())
   if (!unlockedIds.length) return false
   const label = rule === 'evenodd' ? '填充规则：奇偶' : '填充规则：非零'

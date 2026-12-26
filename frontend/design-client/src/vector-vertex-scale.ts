@@ -1,3 +1,4 @@
+import { rebaseNodeLocalGeometryAnimations } from './animation-rebase'
 import { editablePointNetwork } from './editable-network'
 import type { Editor } from './engine'
 import { allParents, apply, bounds, multiply, translate, worldMatrix, type ParentMap } from './geometry'
@@ -6,6 +7,10 @@ import { interfacePreference } from './interface-preference'
 import { kernelBounds } from './kernel/picking'
 import { isEffectivelyLocked } from './layer-lock'
 import { node as createNode, type Bounds, type DesignDocument, type DesignNode, type Matrix, type Network, type Point } from './model'
+import { unbindBindingsPatch } from './node-binding-unbind'
+import { unbindNodeProperties } from './node-bindings'
+import { createProtectedNodeScope, protectedNodeReason } from './protected-node'
+import { repeatAfterLocalTransform } from './repeat-transforms'
 import { clamp } from './shared/format-helpers'
 import { safeInverseMatrix } from './canvas-sketch-pen-resume'
 import { isVectorEditableNode } from './vector-editing-depth'
@@ -68,9 +73,13 @@ export function selectedVectorScaleFrame(
   const entries = selectedVectorVertexEntries(editingVertices, editingVertex)
   if (!entries.length || !selection.length) return null
   const parentMap = parents ?? allParents(doc)
-  // Atomic lock rejection: never silently skip locked layers and partially scale
-  // unlocked siblings in a mixed selection (#7393).
-  if (selection.some(id => doc.nodes[id] && isEffectivelyLocked(doc, id, parentMap))) return null
+  const protectedScope = createProtectedNodeScope(doc, parentMap)
+  // Atomic lock & protected-page rejection: never silently skip locked or
+  // protected layers and partially scale unlocked siblings in a mixed selection (#7393).
+  if (selection.some(id => doc.nodes[id] && (
+    isEffectivelyLocked(doc, id, parentMap) ||
+    protectedNodeReason(doc, id, protectedScope) !== null
+  ))) return null
   let minX = Infinity
   let minY = Infinity
   let maxX = -Infinity
@@ -293,11 +302,17 @@ export function scaleSelectedVectorVerticesPatches(
     const geometryPatch = node.network
       ? { network: normalized.network }
       : pointNetworkPatch(withScaledCornerRadii(node, vertexSet, factor), normalized.network)
+    const changedAxes: ('width' | 'height')[] = []
+    if (Math.abs(normalized.width - node.width) > 1e-9) changedAxes.push('width')
+    if (Math.abs(normalized.height - node.height) > 1e-9) changedAxes.push('height')
+    const unbound = changedAxes.length ? unbindBindingsPatch(node, changedAxes) : undefined
     patches[nodeId] = {
       ...geometryPatch,
       transform: normalized.transform,
       width: normalized.width,
       height: normalized.height,
+      ...(node.repeat ? { repeat: repeatAfterLocalTransform(node.transform, normalized.transform, node.repeat) } : {}),
+      ...(unbound ?? {}),
     }
   }
   return patches
@@ -310,11 +325,15 @@ export function scaleSelectedVectorVertices(
   anchorOrPivot: number | Point = 4,
   sketch = interfacePreference.getSnapshot().uiMode === 'sketch',
 ): boolean {
-  if (editor.state.busy || editor.interactionActive) return false
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return false
   if (editor.selectionSplitsLocked()) return false
   const { doc, selection, editingVertices, editingVertex } = editor.state
   const parents = editor.parentMap(doc)
-  if (selection.some(id => doc.nodes[id] && isEffectivelyLocked(doc, id, parents))) return false
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  if (selection.some(id => doc.nodes[id] && (
+    isEffectivelyLocked(doc, id, parents) ||
+    protectedNodeReason(doc, id, protectedScope) !== null
+  ))) return false
   const frame = selectedVectorScaleFrame(doc, selection, editingVertices, editingVertex, sketch, parents)
   if (!frame) return false
   const pivot = typeof anchorOrPivot === 'number' ? vectorScaleAnchorPoint(frame, anchorOrPivot) : anchorOrPivot
@@ -334,9 +353,17 @@ export function scaleSelectedVectorVertices(
     if (!ids.length) return false
     const result = editor.change('等比缩放矢量顶点', draft => {
       for (const id of ids) {
+        const previous = doc.nodes[id]
         const target = draft.nodes[id]
         const patch = patches[id]
-        if (target && patch) Object.assign(target, patch)
+        if (!previous || !target || !patch) continue
+        Object.assign(target, patch)
+        if (Object.hasOwn(target, 'bindings') && target.bindings === undefined) delete target.bindings
+        const changedAxes: ('width' | 'height')[] = []
+        if (Math.abs(target.width - previous.width) > 1e-9) changedAxes.push('width')
+        if (Math.abs(target.height - previous.height) > 1e-9) changedAxes.push('height')
+        if (changedAxes.length) unbindNodeProperties(target, changedAxes)
+        rebaseNodeLocalGeometryAnimations(draft, previous, target)
       }
     })
     return result.status === 'committed'

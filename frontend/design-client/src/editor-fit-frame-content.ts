@@ -1,9 +1,11 @@
+import { rebaseNodeLocalGeometryAnimations } from './animation-rebase'
 import type { Editor } from './engine'
 import { selectionParentBounds } from './canvas-view'
 import { canFitFrameContents, frameCropPatches, instanceUsesAutoLayout, rebaseFrameCropAnimations } from './selection-properties'
 import { apply, unionBounds } from './geometry'
 import { interfacePreference } from './interface-preference'
 import { defaultSizing, type DesignDocument, type DesignNode, type Matrix } from './model'
+import { createProtectedNodeScope, protectedNodeReason } from './protected-node'
 import { repeatAfterLocalTransform } from './repeat-transforms'
 import { readSketchNodeBinding } from './sketch-node-bindings'
 import { SKETCH_SECTION_PADDING } from './sketch-sections'
@@ -16,10 +18,19 @@ export function executeFitFrameContent(
   lockedSelectionIds: (editor: Editor) => string[],
   fitAxes?: readonly ('width' | 'height')[],
 ): void {
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return
   const ids = editor.topSelection()
   const frame = ids.length === 1 ? before.nodes[ids[0]] : undefined
   const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
-  if (!frame || !canFitFrameContents(before, frame, sketch) || lockedSelectionIds(editor).length) return
+  const parents = editor.parentMap(before)
+  const protectedScope = createProtectedNodeScope(before, parents)
+  if (
+    !frame ||
+    protectedScope.protectedPages.has(editor.state.page) ||
+    protectedNodeReason(before, frame.id, protectedScope) !== null ||
+    !canFitFrameContents(before, frame, sketch) ||
+    lockedSelectionIds(editor).length
+  ) return
   const axes = fitAxes ?? ['width', 'height']
   if (frame.instance) {
     const source = before.nodes[frame.instance.componentId]
@@ -82,6 +93,7 @@ export function executeFitFrameContent(
           target.repeat = repeatAfterLocalTransform(beforeTransform, target.transform, target.repeat)
         }
       }
+      rebaseNodeLocalGeometryAnimations(draft, frame, target, { syncNetwork: false })
       const instance = target.instance
       if (instance) {
         for (const axis of fitInstanceAxes) {

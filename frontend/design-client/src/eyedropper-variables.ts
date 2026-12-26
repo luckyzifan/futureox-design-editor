@@ -1,10 +1,13 @@
 import type { Editor } from './engine'
 import type { DesignDocument, DesignNode, Paint } from './model'
 import { paint, stroke } from './model'
-import { apply, inverse, worldMatrix } from './geometry'
+import { allParents, apply, inverse, worldMatrix } from './geometry'
 import { gradientOffsetAtLocal } from './canvas-material-handles'
 import { effectiveVariableModesForNode, variableValue } from './design-system'
 import { clearBindingOverride } from './components'
+import { interfacePreference } from './interface-preference'
+import { isEffectivelyLocked } from './layer-lock'
+import { createProtectedNodeScope, protectedNodeReason } from './protected-node'
 import { clearWholeTextRunColor } from './text'
 import { screenToWorld } from './canvas-camera'
 import { isSketchInstanceTintPaint, SKETCH_INSTANCE_TINT_ID } from './sketch-tint-fills'
@@ -24,7 +27,7 @@ const GRADIENT_KINDS = new Set<Paint['kind']>(['linear', 'radial', 'angular', 'd
 function resolvedVariable(system: NonNullable<DesignDocument['designSystem']> | undefined, doc: DesignDocument, nodeId: string, id: string): string | undefined {
   if (!system?.variables[id] || system.variables[id].kind !== 'color') return undefined
   try {
-    const value = variableValue(system, id, effectiveVariableModesForNode(doc, nodeId), new Set(), system.variables[id].collection)
+    const value = variableValue(system, id, effectiveVariableModesForNode(doc, nodeId))
     return typeof value === 'string' ? value : undefined
   } catch { return undefined }
 }
@@ -137,7 +140,15 @@ export function applySampledVariableToNode(
   stopContext: GradientStopContext | null,
   doc: DesignDocument,
 ) {
-  if (node.kind === 'slice' || node.locked) return false
+  const parents = allParents(doc)
+  if (
+    node.kind === 'slice' ||
+    node.locked ||
+    isEffectivelyLocked(doc, node.id, parents) ||
+    protectedNodeReason(doc, node.id, createProtectedNodeScope(doc, parents)) !== null
+  ) {
+    return false
+  }
   const target = targetPaintPath(node, channel)
   let resolvedChannel: PaintChannel = target?.channel ?? (node.kind === 'line' ? 'stroke' : 'fill')
   let index = target?.index ?? -1
@@ -205,10 +216,17 @@ export function applySampledVariableToNode(
     path = `${prefix}.color`
   }
   const stack = resolvedChannel === 'stroke' ? 'strokes' : 'fills'
-  if (node.styleRefs) {
+  if (node.styleRefs && Object.hasOwn(node.styleRefs, stack)) {
     delete node.styleRefs[stack]
     if (!Object.keys(node.styleRefs).length) delete node.styleRefs
-    if (resolvedChannel === 'fill') node.sketchLayerStyleOverridden = true
+    if (stack === 'fills') {
+      if (interfacePreference.getSnapshot().uiMode === 'sketch') {
+        node.sketchLayerStyleOverridden = true
+        if (doc.schemaVersion < 26) doc.schemaVersion = 26
+      } else {
+        delete node.sketchLayerStyleOverridden
+      }
+    }
   }
   node.bindings = { ...(node.bindings ?? {}), [path]: variableId }
   clearBindingOverride(doc, node.id, path)
