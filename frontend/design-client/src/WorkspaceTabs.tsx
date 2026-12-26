@@ -117,10 +117,12 @@ function revealSourceError(platform: ReturnType<typeof shortcutPlatform>, en: bo
   return en ? 'Could not show the source file in File Manager' : '无法在文件管理器中显示源文件'
 }
 
-export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOpenNewTab, newDocumentTab, onActivateDocument }: {
+export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOpenNewTab, newDocumentTab, onActivateDocument, homeSelected = false, titleBar = false }: {
   session: DesktopSession; activeId: string; sidebar?: boolean; editor?: Editor; onOpenNewTab?: () => void
   newDocumentTab?: { selected: boolean; select: () => void; close: () => void }
   onActivateDocument?: () => void
+  homeSelected?: boolean
+  titleBar?: boolean
 }) {
   const tabs = useSyncExternalStore(session.subscribeTabs, session.tabsSnapshot)
   const { locale } = useInterfacePreferences()
@@ -411,11 +413,17 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
           (!editableOwnsKeyboard(event.target) || modalOwnsKeyboard(event.target) || paintRowOwnsKeyboard(event.target))) return
       const available = shown.filter(tab => tab.id === activeId || tab.persisted)
       if (event.key === 'Tab' && event.ctrlKey && !event.altKey && !event.metaKey) {
-        const index = available.findIndex(tab => tab.id === activeId)
-        if (index < 0 || available.length < 2) return
+        // Include the visible new-design chooser, even with only one document.
+        // Home itself is outside the cycle and enters it from the nearer end.
+        const chooser = titleBar && !sidebar ? newDocumentTab : undefined
+        const count = available.length + Number(!!chooser)
+        const index = chooser?.selected ? available.length : available.findIndex(tab => tab.id === activeId)
+        if (!count || (!homeSelected && (index < 0 || count < 2))) return
         event.preventDefault()
-        const step = event.shiftKey ? -1 : 1
-        void activateDocument(available[(index + step + available.length) % available.length].id)
+        const next = homeSelected ? (event.shiftKey ? count - 1 : 0)
+          : (index + (event.shiftKey ? -1 : 1) + count) % count
+        if (next === available.length) chooser?.select()
+        else void activateDocument(available[next].id)
         return
       }
       const mac = shortcutPlatform() === 'mac'
@@ -449,7 +457,7 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
     }
     window.addEventListener('keydown', switchDocument)
     return () => window.removeEventListener('keydown', switchDocument)
-  }, [activeId, busy, editor, session, shown, sidebar])
+  }, [activeId, busy, editor, session, shown, sidebar, homeSelected, newDocumentTab, titleBar, onActivateDocument])
   const newLabel = en ? (sidebar ? 'New document' : 'New document tab') : (sidebar ? '新建文档' : '新建文档标签')
   const tabLabel = onOpenNewTab ? (en ? 'Open new tab' : '打开新标签页') : newLabel
   const chooserLabel = en ? 'New design' : '新建设计'
@@ -669,7 +677,7 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
       }}
       hidden={sidebar && !expanded}>
       {shown.map(tab => {
-        const selected = tab.id === activeId && !newDocumentTab?.selected
+        const selected = tab.id === activeId && !newDocumentTab?.selected && !homeSelected
         const canRename = selected && !!editor && !editor.state.busy && !editor.interactionActive && !busy
         const meta = tabMetadata(tab)
         const TabKindIcon = tabKindIcon(meta.kind)
@@ -740,15 +748,15 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
             tabIndex={sidebar && tab.id !== activeId ? -1 : undefined}
             data-document-kind={sidebar ? meta.kind : undefined}
             data-tab-folder={sidebar ? meta.folder : undefined}
-            title={sidebar ? tabTooltip(tab, !!tab.dirty) : tab.dirty ? `${tab.name} (${en ? 'unsaved changes' : '有未保存更改'})` : tab.name}
+            title={sidebar || titleBar ? tabTooltip(tab, !!tab.dirty) : tab.dirty ? `${tab.name} (${en ? 'unsaved changes' : '有未保存更改'})` : tab.name}
             onClick={() => void activateDocument(tab.id)}
             onDoubleClick={canRename ? () => beginRename(tab.id) : undefined}>
-            {sidebar && <TabKindIcon size={13} aria-hidden="true" data-document-kind={meta.kind} />}
+            {(sidebar || titleBar) && <TabKindIcon size={13} aria-hidden="true" data-document-kind={meta.kind} />}
             {tab.dirty && <Pencil className="workspace-tab-dirty" size={11} data-tab-dirty="true" aria-hidden="true" />}
             <span>{tab.name}</span>
           </button>}
           <button type="button" className="workspace-tab-close" aria-label={en ? `Close ${tab.name}` : `关闭文档 ${tab.name}`}
-            disabled={busy} onClick={() => void open(() => closeTabWithHistory(tab))}>{sidebar ? <X size={13} /> : '×'}</button>
+            disabled={busy} onClick={() => void open(() => closeTabWithHistory(tab))}>{sidebar || titleBar ? <X size={13} /> : '×'}</button>
         </div>
       })}
       {newDocumentTab && <div className={newDocumentTab.selected ? 'workspace-tab active' : 'workspace-tab'}>

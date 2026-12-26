@@ -94,7 +94,7 @@ import {
   applyMacDockIcon,
   applyWindowProgress,
   cancelHostPrint,
-  macWindowOptions,
+  desktopTitleBarOptions, macWindowOptions,
   runHostPrint,
   syncRepresentedFilename,
 } from './window-integration.mjs'
@@ -1359,6 +1359,8 @@ const broadcastAppearance = () => {
   for (const target of targets) {
     if (target && !target.isDestroyed()) {
       target.setBackgroundColor?.(windowBackgroundColor(nativeTheme))
+      const overlay = desktopTitleBarOptions(process.platform, nativeTheme).titleBarOverlay
+      if (target === window && overlay) target.setTitleBarOverlay?.(overlay)
       target.webContents?.send?.('design-desktop:appearance-updated', payload)
     }
   }
@@ -2685,23 +2687,10 @@ async function buildWindow() {
     title: applicationName,
     show: false,
     backgroundColor: windowBackgroundColor(nativeTheme),
-    // The editor draws its own top bar; hide the OS native menu bar on Windows
-    // and Linux (#2962, #5450) instead of rendering a permanent second menu row
-    // above the app-owned Figma/Sketch chrome. Both platforms disable auto-hide
-    // so Alt cannot reveal the native menu; the renderer draws its own app-owned
-    // top menu bar instead (#3399).
+    // Keep menu accelerators, with a single renderer-owned title strip.
+    // Native caption controls overlay its end on Windows and Linux.
     autoHideMenuBar: false,
-    // macOS only. hiddenInset draws the traffic lights in the web content, so
-    // they sit in the single editor bar (Figma 38px, Sketch 53px) instead of a
-    // system title bar plus a second 48–64px header. Linux and Windows skip
-    // this branch and keep the default frame; the page origin stays the top of
-    // the web content, and this does not insert a 31pt title bar on Linux.
-    // trafficLightPosition is placed for the shorter Figma bar (about 12px
-    // lights, top at 12px). Those lights still fall inside the taller Sketch
-    // bar. The renderer adds left padding only for data-window-controls="inset"
-    // (Electron whose user agent reports Mac OS X). Dragging the empty part of
-    // the bar moves the window; controls opt out with -webkit-app-region.
-    // tabbingIdentifier enables native macOS window tab grouping.
+    ...desktopTitleBarOptions(process.platform, nativeTheme),
     ...macWindowOptions(process.platform),
     webPreferences: {
       preload: path.join(here, 'preload.cjs'),
