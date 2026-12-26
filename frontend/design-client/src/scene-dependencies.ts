@@ -144,10 +144,17 @@ export function componentEffectIndex(doc: DesignDocument) {
   return index
 }
 
+function hasPatternInput(node: DesignNode) {
+  return node.fills.some(fill => !!fill.sourceNodeId) || node.strokes.some(stroke => !!stroke.paint?.sourceNodeId)
+}
+
 export function visualTopologyMatches(before: DesignDocument, after: DesignDocument, ids: ReadonlySet<string>) {
+  if (before.designSystem?.styles !== after.designSystem?.styles) return false
   for (const id of ids) {
     const a = projectedNode(before, id), b = projectedNode(after, id)
-    if (!a || !b || flags(a) !== flags(b)) return false
+    if (!a || !b || flags(a) !== flags(b) || a.styleRefs !== b.styleRefs) return false
+    // A pattern may keep its kind but switch to a different source.
+    if ((a.fills !== b.fills || a.strokes !== b.strokes) && (hasPatternInput(a) || hasPatternInput(b))) return false
   }
   return true
 }
