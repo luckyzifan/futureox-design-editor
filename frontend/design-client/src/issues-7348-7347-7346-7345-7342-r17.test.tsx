@@ -20,11 +20,11 @@ import {
 } from './variable-tokens'
 import { resourceLimits } from './resource-budget'
 import { defaultColorSettings } from './color'
-import { exportFramesToPdfBook, exportFramesToPdfFiles } from './export-frames-pdf'
+import { collectExportablePdfFrames, exportFramesToPdfBook, exportFramesToPdfFiles } from './export-frames-pdf'
 import { exportImage, sliceExportTarget, svgSource } from './export'
 import { setSliceIncludedLayerIds, setSliceLayerMode } from './export-metadata'
 import { initializePicking } from './kernel/picking'
-import { blank, effect, node, paint, stroke, uid, validateDocument, type DesignDocument } from './model'
+import { blank, defaultLayout, defaultSizing, effect, node, paint, stroke, uid, validateDocument, type DesignDocument } from './model'
 import { initialPrototype, normalizedOverrideInteractions, prototypeEvent } from './prototype'
 import { insertInstance, stampKeys } from './components'
 import { installDom, installTestGlobals } from './test-dom'
@@ -564,6 +564,171 @@ describe('#7346 exportFramesToPdfBook & exportFramesToPdfFiles color-convert spe
     const noBgStreams = extractPdfContentStreams(new Uint8Array(await noBgBook.blob.arrayBuffer()))
     const noBgRg = [...noBgStreams.matchAll(/(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s+rg\b/g)]
     expect(noBgRg).toHaveLength(1)
+  })
+})
+
+describe('#7356 collectExportablePdfFrames Hug auto-layout sizing & frameCommentAnnotations resolved/hidden filtering', () => {
+  test('collectExportablePdfFrames resolves Hug auto-layout frame dimensions via kernelLayout to match emitted PDF MediaBox and preflight bounds', async () => {
+    const doc = blank('Issue 7356 Hug Frame')
+    doc.schemaVersion = 10
+    const hugFrame = node('frame', 0, 0, 50, 50)
+    hugFrame.name = 'HugFrame'
+    hugFrame.fills = [paint('#ffffff')]
+    hugFrame.layout = {
+      ...defaultLayout(),
+      mode: 'horizontal',
+      padding: [20, 20, 20, 20],
+    }
+    hugFrame.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
+
+    const child = node('rectangle', 0, 0, 300, 120)
+    child.name = 'Wide Child'
+    child.fills = [paint('#2563eb')]
+    hugFrame.children = [child.id]
+
+    // Second frame whose authored size is tiny (50x50) but hugs a child taller than 14,400 pt -> must be blocked in preflight!
+    const hugeHugFrame = node('frame', 500, 0, 50, 50)
+    hugeHugFrame.name = 'HugeHugFrame'
+    hugeHugFrame.fills = [paint('#ffffff')]
+    hugeHugFrame.layout = {
+      ...defaultLayout(),
+      mode: 'vertical',
+      padding: [20, 20, 20, 20],
+    }
+    hugeHugFrame.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
+    const hugeChild = node('rectangle', 0, 0, 200, 14400)
+    hugeHugFrame.children = [hugeChild.id]
+
+    doc.nodes = {
+      [hugFrame.id]: hugFrame,
+      [child.id]: child,
+      [hugeHugFrame.id]: hugeHugFrame,
+      [hugeChild.id]: hugeChild,
+    }
+    doc.pages[0].children = [hugFrame.id, hugeHugFrame.id]
+    validateDocument(doc)
+
+    const preview = collectExportablePdfFrames(doc, { pageId: doc.pages[0].id })
+    const hugPreview = preview.find(item => item.id === hugFrame.id)
+    const hugePreview = preview.find(item => item.id === hugeHugFrame.id)
+    expect(hugPreview).toBeDefined()
+    expect(hugPreview?.width).toBeCloseTo(340, 3)
+    expect(hugPreview?.height).toBeCloseTo(160, 3)
+    expect(hugPreview?.blocked).toBeUndefined()
+    // 14400 + 20 + 20 = 14440 > 14400 -> blocked by PDF bounds preflight on laid-out size!
+    expect(hugePreview?.height).toBeCloseTo(14440, 3)
+    expect(hugePreview?.blocked).toBe('bounds')
+
+    const book = await exportFramesToPdfBook(doc, {
+      frameIds: [hugFrame.id],
+      pageId: doc.pages[0].id,
+    })
+    const pdfRaw = new TextDecoder('latin1').decode(new Uint8Array(await book.blob.arrayBuffer()))
+    expect(pdfRaw).toContain('/MediaBox [0 0 340 160]')
+  })
+
+  test('frameCommentAnnotations excludes resolved:true comments and comments on hidden or effectively hidden layers while keeping active visible comments', async () => {
+    const doc = blank('Issue 7356 Comment Filters')
+    doc.schemaVersion = 10
+    const frame = node('frame', 0, 0, 300, 200)
+    frame.name = 'Comment Frame'
+    frame.fills = [paint('#ffffff')]
+
+    const visibleRect = node('rectangle', 20, 20, 80, 60)
+    visibleRect.name = 'Visible Rect'
+    visibleRect.fills = [paint('#3b82f6')]
+
+    const hiddenRect = node('rectangle', 120, 20, 80, 60)
+    hiddenRect.name = 'Hidden Rect'
+    hiddenRect.visible = false
+    hiddenRect.fills = [paint('#ef4444')]
+
+    const hiddenGroup = node('group', 20, 100, 120, 60)
+    hiddenGroup.name = 'Hidden Group'
+    hiddenGroup.visible = false
+    const grandchildInHiddenGroup = node('rectangle', 0, 0, 60, 40)
+    grandchildInHiddenGroup.name = 'Grandchild In Hidden Group'
+    grandchildInHiddenGroup.visible = true
+    grandchildInHiddenGroup.fills = [paint('#10b981')]
+    hiddenGroup.children = [grandchildInHiddenGroup.id]
+
+    frame.children = [visibleRect.id, hiddenRect.id, hiddenGroup.id]
+    doc.nodes = {
+      [frame.id]: frame,
+      [visibleRect.id]: visibleRect,
+      [hiddenRect.id]: hiddenRect,
+      [hiddenGroup.id]: hiddenGroup,
+      [grandchildInHiddenGroup.id]: grandchildInHiddenGroup,
+    }
+    doc.pages[0].children = [frame.id]
+    doc.reviews = [
+      {
+        id: 'c-active-node',
+        kind: 'comment',
+        pageId: doc.pages[0].id,
+        nodeId: visibleRect.id,
+        position: { x: 40, y: 40 },
+        resolved: false,
+        messages: [{ id: 'm1', author: 'Alice', text: 'ACTIVE_VISIBLE_NODE_COMMENT', createdAt: 1700000000000 }],
+      },
+      {
+        id: 'c-active-pos',
+        kind: 'comment',
+        pageId: doc.pages[0].id,
+        position: { x: 250, y: 150 },
+        resolved: false,
+        messages: [{ id: 'm2', author: 'Bob', text: 'ACTIVE_POSITIONAL_COMMENT', createdAt: 1700000000001 }],
+      },
+      {
+        id: 'c-resolved-node',
+        kind: 'comment',
+        pageId: doc.pages[0].id,
+        nodeId: visibleRect.id,
+        position: { x: 45, y: 45 },
+        resolved: true,
+        messages: [{ id: 'm3', author: 'Carol', text: 'RESOLVED_COMMENT_SHOULD_NOT_EXPORT', createdAt: 1700000000002 }],
+      },
+      {
+        id: 'c-resolved-pos',
+        kind: 'comment',
+        pageId: doc.pages[0].id,
+        position: { x: 260, y: 160 },
+        resolved: true,
+        messages: [{ id: 'm4', author: 'Dan', text: 'RESOLVED_POSITIONAL_SHOULD_NOT_EXPORT', createdAt: 1700000000003 }],
+      },
+      {
+        id: 'c-hidden-node',
+        kind: 'comment',
+        pageId: doc.pages[0].id,
+        nodeId: hiddenRect.id,
+        position: { x: 140, y: 40 },
+        resolved: false,
+        messages: [{ id: 'm5', author: 'Eve', text: 'HIDDEN_NODE_COMMENT', createdAt: 1700000000004 }],
+      },
+      {
+        id: 'c-hidden-ancestor',
+        kind: 'comment',
+        pageId: doc.pages[0].id,
+        nodeId: grandchildInHiddenGroup.id,
+        position: { x: 40, y: 120 },
+        resolved: false,
+        messages: [{ id: 'm6', author: 'Frank', text: 'HIDDEN_ANCESTOR_COMMENT', createdAt: 1700000000005 }],
+      },
+    ]
+    validateDocument(doc)
+
+    const book = await exportFramesToPdfBook(doc, {
+      frameIds: [frame.id],
+      pageId: doc.pages[0].id,
+      includeComments: true,
+    })
+    const pdfRaw = new TextDecoder('latin1').decode(new Uint8Array(await book.blob.arrayBuffer()))
+    expect(pdfRaw).toContain('ACTIVE_VISIBLE_NODE_COMMENT')
+    expect(pdfRaw).toContain('ACTIVE_POSITIONAL_COMMENT')
+    expect(pdfRaw).not.toContain('RESOLVED_COMMENT_SHOULD_NOT_EXPORT')
+    expect(pdfRaw).not.toContain('RESOLVED_POSITIONAL_SHOULD_NOT_EXPORT')
+    expect(pdfRaw).not.toContain('HIDDEN_NODE_COMMENT')
+    expect(pdfRaw).not.toContain('HIDDEN_ANCESTOR_COMMENT')
   })
 })
 

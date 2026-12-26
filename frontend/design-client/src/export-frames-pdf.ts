@@ -8,8 +8,10 @@ import { realPages } from './fig-document'
 import { apply, inverse, scene } from './geometry'
 import { immutableDocument } from './immutable-document'
 import {
+  kernelExportLayout,
   kernelExportPlan,
   kernelLayout,
+  kernelLayoutReady,
   kernelPdfVectorPages,
   kernelPdfVectorPageSets,
   kernelSpatialDocument,
@@ -189,16 +191,20 @@ export function sortExportablePdfFrames(
 }
 
 export function collectExportablePdfFrames(
-  doc: DesignDocument,
+  inputDoc: DesignDocument,
   options: {
     pageId?: string
     order?: FramePdfOrder
     rasterScale?: number
     renderAsBitmaps?: boolean
     includeFrameTitles?: boolean
+    laidOut?: boolean
   } = {},
 ): ExportablePdfFrame[] {
-  doc = visualExportDocument(doc)
+  const visualDoc = visualExportDocument(inputDoc)
+  const doc = options.laidOut || !kernelLayoutReady()
+    ? visualDoc
+    : kernelExportLayout(visualDoc, options.pageId)
   const rasterScale = options.rasterScale ?? FRAME_PDF_SCALES.high
   const includeFrameTitles = options.includeFrameTitles === true
   const pages = options.pageId
@@ -289,13 +295,14 @@ function frameCommentAnnotations(doc: DesignDocument, frame: ExportablePdfFrame)
   while (stack.length) {
     const id = stack.pop()
     if (!id || subtree.has(id)) continue
-    subtree.add(id)
     const node = doc.nodes[id]
-    if (node) stack.push(...node.children)
+    if (!node || !node.visible) continue
+    subtree.add(id)
+    stack.push(...node.children)
   }
   const comments: { text: string; author?: string }[] = []
   for (const review of doc.reviews ?? []) {
-    if (review.kind !== 'comment' || review.pageId !== frame.pageId) continue
+    if (review.kind !== 'comment' || review.resolved || review.pageId !== frame.pageId) continue
     const onNode = review.nodeId !== undefined && subtree.has(review.nodeId)
     let onFrame = false
     if (review.nodeId === undefined) {
@@ -343,6 +350,7 @@ async function preparePdfPages(inputDoc: DesignDocument, options: FramePdfOption
     rasterScale,
     renderAsBitmaps: options.renderAsBitmaps,
     includeFrameTitles: options.includeFrameTitles,
+    laidOut: true,
   })
   const byId = new Map(available.map(frame => [frame.id, frame]))
   const selectedFrames: ExportablePdfFrame[] = []
@@ -427,7 +435,7 @@ async function preparePdfPages(inputDoc: DesignDocument, options: FramePdfOption
       vectorCount += 1
     }
 
-    const comments = options.includeComments ? frameCommentAnnotations(inputDoc, frame) : []
+    const comments = options.includeComments ? frameCommentAnnotations(laidOut, frame) : []
     specs.push({
       pageId: frame.pageId,
       nodeIds: [frame.id],
