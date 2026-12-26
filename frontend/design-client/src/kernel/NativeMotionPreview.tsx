@@ -33,8 +33,10 @@ export function NativeMotionPreview({ doc, pageId, view, width, height, dpr, act
     const w = Math.ceil(width*dpr), h = Math.ceil(height*dpr)
     session.current?.update(active && w>0 && h>0 && w*h<=8_388_608 ? {
       width:w, height:h, view:{x:view.x*dpr,y:view.y*dpr,zoom:view.zoom*dpr},pageId,rasterProfile,transparent:false,
-    } : undefined)
+    } : undefined, dpr)
   },[doc,pageId,view.x,view.y,view.zoom,width,height,dpr,active,rasterProfile])
-  return <canvas ref={target} data-native-motion-staging="1" hidden aria-hidden="true"
-    style={{position:'absolute',inset:0,width,height,pointerEvents:'none'}}/>
+  return <div aria-hidden="true" style={{position:'absolute',inset:0,width,height,pointerEvents:'none',overflow:'hidden'}}>
+    <canvas ref={target} data-native-motion-staging="1" hidden aria-hidden="true"
+    style={{position:'absolute',left:0,top:0,transformOrigin:'0 0',pointerEvents:'none'}}/>
+  </div>
 }

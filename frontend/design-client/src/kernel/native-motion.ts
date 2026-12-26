@@ -3,7 +3,33 @@ import type { NativeRenderBridgeApi, NativeRenderFrameOptions, NativeSharedTextu
 let activeMotion: NativeMotion | undefined
 
 type Camera = NativeRenderFrameOptions
-type Goal = { camera: Camera; revision: number }
+type Goal = { camera: Camera; revision: number; dpr?: number; gesture: number }
+type Basis = { request: Goal; source: Camera }
+
+// Add a bounded margin in device pixels, never at the cost of sampling
+// density. A small canvas can afford a larger relative pan reserve.
+function reserve(request: Goal): Camera {
+  const camera = request.camera
+  if (!request.dpr) return camera
+  const {width,height,view} = camera
+  let margin = Math.min(192,Math.floor(Math.min(width,height)/6))
+  while (margin && (width+2*margin)*(height+2*margin)>8_388_608) margin >>>= 1
+  return {...camera,width:width+margin*2,height:height+margin*2,
+    view:{...view,x:view.x+margin,y:view.y+margin}}
+}
+
+function placement({request,source}: Basis, goal: Goal | undefined) {
+  if (!goal || request.gesture !== goal.gesture || goal.dpr !== request.dpr) return
+  if (!goal.dpr && request.revision !== goal.revision) return
+  const t=goal.camera, prev=request.camera
+  if (prev.pageId !== t.pageId || prev.width !== t.width || prev.height !== t.height ||
+      prev.rasterProfile !== t.rasterProfile || prev.transparent !== t.transparent) return
+  const ratio=t.view.zoom/source.view.zoom, x=t.view.x-source.view.x*ratio, y=t.view.y-source.view.y*ratio
+  if (![ratio,x,y].every(Number.isFinite) || ratio < .875 || ratio > 1.125 || x>0 || y>0 ||
+      x+source.width*ratio<t.width || y+source.height*ratio<t.height) return
+  const dpr=goal.dpr ?? 1
+  return {x:x/dpr,y:y/dpr,ratio}
+}
 
 /** One dedicated preview owner. Never publish a newly arrived surface until
  * the matching IPC reply, viewer generation and display extent all agree.
@@ -14,6 +40,9 @@ export class NativeMotion {
   private loaded = false
   private next?: Goal
   private revision = 0
+  private gesture = 0
+  private basis?: Basis
+  private current?: Goal
   private last = 0
   private receiver?: () => void
   private accept?: (frame: NativeSharedTextureFrame) => void
@@ -21,11 +50,26 @@ export class NativeMotion {
   constructor(private api: NativeRenderBridgeApi, private documentJson: () => string,
     private stage: HTMLCanvasElement, private report: (state:'invalid'|'ready'|'pending') => void) {}
 
-  update(camera?: Camera) {
+  private show(basis: Basis) {
+    const position = placement(basis,this.current)
+    if (!position) return false
+    const dpr = this.current?.dpr
+    if (dpr) {
+      this.stage.style.width = basis.source.width/dpr + 'px'
+      this.stage.style.height = basis.source.height/dpr + 'px'
+      this.stage.style.transform = 'translate('+position.x+'px,'+position.y+'px) scale('+position.ratio+')'
+    }
+    this.stage.hidden = false
+    return true
+  }
+  update(camera?: Camera, dpr?: number) {
     if (!this.live) return
+    if (!camera) this.gesture++
+    this.current = camera ? {camera,revision:++this.revision,dpr,gesture:this.gesture} : undefined
+    if (this.basis && this.show(this.basis)) return
+    this.basis = undefined
     this.stage.hidden = true
-    this.revision++
-    this.next = camera ? {camera,revision:this.revision} : undefined
+    this.next = this.current
     if (this.next && !this.busy) void this.drain()
   }
   private async drain() {
@@ -46,20 +90,22 @@ export class NativeMotion {
         this.loaded = true
       }
       while (this.live && this.next) {
-        const {camera,revision} = this.next
+        const basis = {request:this.next,source:reserve(this.next)}
+        const camera = basis.source
         this.next = undefined
         this.report('pending')
-        let drawn = 0, invalid = false, notify: () => void = () => {}
+        let drawn = 0, invalid = false, arrivedStale = false, notify: () => void = () => {}
         const arrived = new Promise<void>(resolve => { notify = resolve })
         this.accept = frame => {
-          if (drawn || !this.live || revision !== this.revision || frame.width !== camera.width ||
+          if (!this.live || !placement(basis,this.current)) { arrivedStale = true; notify(); return }
+          if (drawn || frame.width !== camera.width ||
               frame.height !== camera.height || !Number.isSafeInteger(frame.frameId) || frame.frameId <= this.last) return
           try {
             if (frame.paintMotion?.() === true) drawn = frame.frameId
           } catch { invalid = true } finally { notify() }
         }
         const result = await this.api.frame(camera,0,'preview','shared-texture')
-        if (!this.live || revision !== this.revision) continue
+        if (!this.live || arrivedStale || !placement(basis,this.current)) continue
         if (!result.ok || result.transport !== 'shared-texture') throw new Error()
         if (!drawn) {
           let timer: ReturnType<typeof setTimeout> | undefined
@@ -68,12 +114,14 @@ export class NativeMotion {
           } finally { clearTimeout(timer) }
         }
         this.accept = undefined
-        if (!this.live || revision !== this.revision) continue
+        if (!this.live || arrivedStale || !placement(basis,this.current)) continue
         if (invalid || !drawn || result.frameId !== drawn || this.stage.width !== camera.width ||
             this.stage.height !== camera.height || result.width !== camera.width || result.height !== camera.height)
           throw new Error()
         this.last = drawn
-        this.stage.hidden = false
+        if (!this.show(basis)) continue
+        this.next = undefined
+        this.basis = basis
         this.report('ready')
       }
     } catch {
@@ -87,7 +135,7 @@ export class NativeMotion {
     if (!this.live) return
     this.stage.hidden = true
     this.live = false
-    this.next = undefined
+    this.next = this.current = this.basis = undefined
     this.accept = undefined
     if (activeMotion === this) {
       activeMotion = undefined
