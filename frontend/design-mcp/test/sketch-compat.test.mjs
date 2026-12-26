@@ -1147,3 +1147,257 @@ test('#7371 get_symbol_overrides honors propertyValues, instance-only styleRefs/
   assert.equal(nestedRes.result.rows.find(r => r.templateKey === 'title_key')?.editableInSource, true)
   assert.equal(nestedRes.result.rows.find(r => r.templateKey === 'icon_slot_key/icon_b_label')?.editableInSource, false)
 })
+
+test('#7474 get_symbol_overrides blocks protected pages, honors nested group & color disable rules, filters non-color bindings, and fails closed on corrupt sketchOverrideProperties', async () => {
+  const makeFixture = ({ nodeMetadata = {}, extraNodes = new Map(), instanceMeta = {} } = {}) => {
+    const nodes = new Map([
+      ['inst_main', {
+        parentId: 'page_main',
+        pageId: 'page_main',
+        node: {
+          id: 'inst_main', kind: 'frame', name: 'Main Instance', instanceOrigin: null,
+          instance: { componentId: 'comp_card', overrides: {}, propertyValues: {} },
+        },
+      }],
+      ['inst_corrupt', {
+        parentId: 'page_main',
+        pageId: 'page_main',
+        node: {
+          id: 'inst_corrupt', kind: 'frame', name: 'Corrupt Instance', instanceOrigin: null,
+          instance: { componentId: 'comp_corrupt', overrides: {}, propertyValues: {} },
+        },
+      }],
+      ['inst_lib', {
+        parentId: 'page_lib',
+        pageId: 'page_lib',
+        node: {
+          id: 'inst_lib', kind: 'frame', name: 'Lib Instance', instanceOrigin: null,
+          instance: { componentId: 'comp_card', overrides: { txt_title: { text: 'Secret Lib Override' } }, propertyValues: {} },
+        },
+      }],
+      ['inst_lib_nested_frame', {
+        parentId: 'page_lib',
+        node: { id: 'inst_lib_nested_frame', kind: 'frame', name: 'Lib Frame', children: ['inst_lib_deep'] },
+      }],
+      ['inst_lib_deep', {
+        parentId: 'inst_lib_nested_frame',
+        node: {
+          id: 'inst_lib_deep', kind: 'frame', name: 'Deep Lib Instance', instanceOrigin: null,
+          instance: { componentId: 'comp_card', overrides: { txt_title: { text: 'Secret Deep Override' } }, propertyValues: {} },
+        },
+      }],
+      ['inst_hidden', {
+        parentId: 'page_internal',
+        pageId: 'page_internal',
+        node: {
+          id: 'inst_hidden', kind: 'frame', name: 'Hidden Instance', instanceOrigin: null,
+          instance: { componentId: 'comp_card', overrides: { txt_title: { text: 'Secret Internal' } }, propertyValues: {} },
+        },
+      }],
+      ['inst_aux', {
+        parentId: 'page_aux',
+        pageId: 'page_aux',
+        node: {
+          id: 'inst_aux', kind: 'frame', name: 'Aux Instance', instanceOrigin: null,
+          instance: { componentId: 'comp_card', overrides: { txt_title: { text: 'Secret Aux' } }, propertyValues: {} },
+        },
+      }],
+      ['inst_using_lib_comp', {
+        parentId: 'page_main',
+        pageId: 'page_main',
+        node: {
+          id: 'inst_using_lib_comp', kind: 'frame', name: 'Visible Instance Of Lib Master', instanceOrigin: null,
+          instance: { componentId: 'comp_lib_master', overrides: { lib_txt: { text: 'Allowed Visible Override' } }, propertyValues: {} },
+        },
+      }],
+      ['grp1', {
+        parentId: 'comp_card',
+        node: { id: 'grp1', kind: 'group', name: 'Group 1', componentKey: 'grp1', children: ['txt_title', 'txt_open', 'rect_tint'] },
+      }],
+      ['txt_title', {
+        parentId: 'grp1',
+        node: { id: 'txt_title', kind: 'text', name: 'Title', text: 'Default Title', componentKey: 'txt_title', children: [] },
+      }],
+      ['txt_open', {
+        parentId: 'grp1',
+        node: { id: 'txt_open', kind: 'text', name: 'Open', text: 'Default Open', componentKey: 'txt_open', children: [] },
+      }],
+      ['rect_tint', {
+        parentId: 'grp1',
+        node: {
+          id: 'rect_tint', kind: 'rectangle', name: 'Tint', componentKey: 'rect_tint', children: [],
+          bindings: { 'fills.0.color': 'var_tint' },
+        },
+      }],
+      ['rect_bg', {
+        parentId: 'comp_card',
+        node: {
+          id: 'rect_bg', kind: 'rectangle', name: 'Bg', componentKey: 'rect_bg', children: [],
+          bindings: {
+            'fills.0.color': 'var_fill_color',
+            'fills.0.opacity': 'var_float_opacity',
+            'strokes.0.width': 'var_float_stroke_w',
+            'strokes.0.paint.opacity': 'var_float_stroke_op',
+            'strokes.0.paint.color': 'var_stroke_color',
+            'effects.0.color': 'var_shadow_color',
+            'effects.0.radius': 'var_float_blur',
+            'effects.0.glass.tintColor': 'var_glass_tint',
+            'visible': 'var_bool_vis',
+          },
+        },
+      }],
+      ['txt_corrupt', {
+        parentId: 'comp_corrupt',
+        node: { id: 'txt_corrupt', kind: 'text', name: 'Corrupt', text: 'Corrupt Default', componentKey: 'txt_corrupt', children: [] },
+      }],
+      ['lib_txt', {
+        parentId: 'comp_lib_master',
+        node: { id: 'lib_txt', kind: 'text', name: 'Lib Text', text: 'Lib Default', componentKey: 'lib_txt', children: [] },
+      }],
+      ...extraNodes,
+    ])
+    for (const [id, meta] of Object.entries(instanceMeta)) {
+      if (nodes.has(id)) nodes.set(id, { ...nodes.get(id), ...meta })
+    }
+    const components = new Map([
+      ['comp_card', {
+        id: 'comp_card',
+        component: { disabledOverrides: [] },
+        children: ['grp1', 'rect_bg'],
+        template: {
+          grp1: 'grp1',
+          txt_title: 'txt_title',
+          txt_open: 'txt_open',
+          rect_tint: 'rect_tint',
+          rect_bg: 'rect_bg',
+        },
+      }],
+      ['comp_corrupt', {
+        id: 'comp_corrupt',
+        component: { disabledOverrides: [] },
+        children: ['txt_corrupt'],
+        template: { txt_corrupt: 'txt_corrupt' },
+      }],
+      ['comp_lib_master', {
+        id: 'comp_lib_master',
+        component: { disabledOverrides: [] },
+        children: ['lib_txt'],
+        template: { lib_txt: 'lib_txt' },
+      }],
+    ])
+    const operation = {
+      target: { documentId: doc.id, session: 9 },
+      listTools: () => ['design_document_get', 'design_node_get', 'design_component_get'].map(name => ({ name })),
+      callTool: async (name, args) => {
+        const base = { ok: true, documentId: doc.id, session: 9, revision: 15 }
+        if (name === 'design_document_get') {
+          return {
+            ...base,
+            result: {
+              id: doc.id,
+              pages: [
+                { id: 'page_main', name: 'Main', children: ['inst_main', 'inst_corrupt', 'inst_using_lib_comp'] },
+                { id: 'page_lib', name: 'External Library', children: ['inst_lib', 'inst_lib_nested_frame', 'comp_lib_master'] },
+                { id: 'page_internal', name: 'Internal', children: ['inst_hidden'] },
+                { id: 'page_aux', name: 'Auxiliary', children: ['inst_aux'] },
+              ],
+              designSystem: {
+                libraries: {
+                  kit: { name: 'External Kit', pageId: 'page_lib', componentIds: ['comp_lib_master'] },
+                },
+                sketchContainers: {
+                  figDocument: { source: 'figma', internalPages: ['page_internal'] },
+                  sketchAuxiliaryPages: { page_aux: 'Auxiliary' },
+                  nodeMetadata,
+                },
+              },
+            },
+          }
+        }
+        if (name === 'design_node_get') {
+          const found = nodes.get(args.params.id)
+          return found ? { ...base, result: found } : { ok: false, error: { code: 'not_found' } }
+        }
+        if (name === 'design_component_get') {
+          const comp = components.get(args.params.componentId)
+          return comp ? { ...base, result: comp } : { ok: false, error: { code: 'not_found' } }
+        }
+        return { ok: false, error: { code: 'unsupported_method' } }
+      },
+    }
+    return new SketchCompatibilityBackend({ connect: async () => operation })
+  }
+
+  const facade = makeFixture({
+    nodeMetadata: {
+      comp_card: {
+        bindings: {
+          sketchOverrideProperties: JSON.stringify([
+            { overrideName: 'grp1/txt_title_stringValue', canOverride: false },
+            { overrideName: 'grp1/rect_tint_tintColor', canOverride: false },
+            { overrideName: 'rect_bg_fillColor', canOverride: false },
+          ]),
+        },
+      },
+      comp_corrupt: {
+        bindings: {
+          sketchOverrideProperties: '{corrupt-json',
+        },
+      },
+    },
+  })
+
+  // 1. Protected pages (external library, nested inside library frame without pageId, Figma internal, Sketch aux) are rejected.
+  for (const protectedInstance of ['inst_lib', 'inst_lib_deep', 'inst_hidden', 'inst_aux']) {
+    const blocked = await facade.callTool('get_symbol_overrides', {
+      targetDocumentID: doc.id, instanceID: protectedInstance, expectedSession: 9, expectedRevision: 15,
+    })
+    assert.equal(blocked.ok, false, `${protectedInstance} must be rejected`)
+    assert.equal(blocked.error.code, 'not_found')
+  }
+
+  // Visible-page instance instantiating a master stored on a library page still works.
+  const visibleOfLib = await facade.callTool('get_symbol_overrides', {
+    targetDocumentID: doc.id, instanceID: 'inst_using_lib_comp', expectedSession: 9, expectedRevision: 15,
+  })
+  assert.equal(visibleOfLib.ok, true)
+  assert.equal(visibleOfLib.result.rows.find(r => r.sourceLayerID === 'lib_txt')?.storedText, 'Allowed Visible Override')
+
+  // 2. Nested group container path disable rules, fillColor/tintColor disable rules, and strict color binding classification.
+  const mainRes = await facade.callTool('get_symbol_overrides', {
+    targetDocumentID: doc.id, instanceID: 'inst_main', expectedSession: 9, expectedRevision: 15,
+  })
+  assert.equal(mainRes.ok, true)
+  const mainRows = mainRes.result.rows
+  assert.equal(mainRows.find(r => r.sourceLayerID === 'txt_title' && r.property === 'stringValue')?.editableInSource, false)
+  assert.equal(mainRows.find(r => r.sourceLayerID === 'txt_open' && r.property === 'stringValue')?.editableInSource, true)
+  assert.equal(mainRows.find(r => r.sourceLayerID === 'rect_tint' && r.property === 'colorVariable')?.editableInSource, false)
+
+  const bgColorRows = mainRows.filter(r => r.sourceLayerID === 'rect_bg' && r.property === 'colorVariable')
+  assert.deepEqual(
+    bgColorRows.map(r => r.bindingPath).sort(),
+    ['effects.0.color', 'effects.0.glass.tintColor', 'fills.0.color', 'strokes.0.paint.color'],
+  )
+  assert.equal(bgColorRows.find(r => r.bindingPath === 'fills.0.color')?.editableInSource, false)
+
+  // 3. Corrupt sketchOverrideProperties JSON fails closed (editableInSource: false).
+  const corruptRes = await facade.callTool('get_symbol_overrides', {
+    targetDocumentID: doc.id, instanceID: 'inst_corrupt', expectedSession: 9, expectedRevision: 15,
+  })
+  assert.equal(corruptRes.ok, true)
+  assert.equal(corruptRes.result.rows.length, 1)
+  assert.equal(corruptRes.result.rows[0].sourceLayerID, 'txt_corrupt')
+  assert.equal(corruptRes.result.rows[0].editableInSource, false)
+
+  // Also test malformed non-array / malformed entry shape in sketchOverrideProperties.
+  for (const badPayload of ['{}', JSON.stringify([{ overrideName: 123, canOverride: false }])]) {
+    const badFacade = makeFixture({
+      nodeMetadata: { comp_corrupt: { bindings: { sketchOverrideProperties: badPayload } } },
+    })
+    const badRes = await badFacade.callTool('get_symbol_overrides', {
+      targetDocumentID: doc.id, instanceID: 'inst_corrupt', expectedSession: 9, expectedRevision: 15,
+    })
+    assert.equal(badRes.ok, true)
+    assert.equal(badRes.result.rows[0].editableInSource, false)
+  }
+})

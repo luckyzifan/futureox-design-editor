@@ -36,10 +36,10 @@ export function gridDragPreview(
   const target = { columnStart: snap.columnStart, rowStart: snap.rowStart }
   const current = node.sizing?.columnStart !== undefined && node.sizing.rowStart !== undefined
     ? { columnStart: node.sizing.columnStart, rowStart: node.sizing.rowStart }
-    : gridCellAt(base, frameId, {
-      x: node.transform[4] + node.width / 2,
-      y: node.transform[5] + node.height / 2,
-    })
+    : gridCellAt(base, frameId, apply(node.transform, {
+      x: node.width / 2,
+      y: node.height / 2,
+    }))
   if (current && current.columnStart === target.columnStart && current.rowStart === target.rowStart) {
     return { doc: null }
   }
