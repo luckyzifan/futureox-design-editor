@@ -186,6 +186,40 @@ function polygonArea(points: Array<{ x: number; y: number }>) {
   return area / 2
 }
 
+function farthestVertexIndex(points: readonly { x: number; y: number }[], fromIndex: number): number {
+  const origin = points[fromIndex]
+  let bestIndex = fromIndex
+  let bestDistSq = -1
+  for (let i = 0; i < points.length; i += 1) {
+    const dx = points[i].x - origin.x
+    const dy = points[i].y - origin.y
+    const distSq = dx * dx + dy * dy
+    if (distSq > bestDistSq) {
+      bestDistSq = distSq
+      bestIndex = i
+    }
+  }
+  return bestIndex
+}
+
+function farthestFromSegment(
+  chain: readonly { x: number; y: number }[],
+): { point: { x: number; y: number }; distance: number } | null {
+  if (chain.length <= 2) return null
+  const first = chain[0]
+  const last = chain[chain.length - 1]
+  let bestPoint: { x: number; y: number } | null = null
+  let bestDist = -1
+  for (let i = 1; i < chain.length - 1; i += 1) {
+    const dist = pointSegmentDistance(chain[i], first, last)
+    if (dist > bestDist) {
+      bestDist = dist
+      bestPoint = chain[i]
+    }
+  }
+  return bestPoint ? { point: bestPoint, distance: bestDist } : null
+}
+
 function simplifyClosed(points: Array<{ x: number; y: number }>, tolerance: number): Array<{ x: number; y: number }> {
   const unique: Array<{ x: number; y: number }> = []
   for (const point of points) {
@@ -201,8 +235,35 @@ function simplifyClosed(points: Array<{ x: number; y: number }>, tolerance: numb
     if (previous && next && (previous.x === current.x && current.x === next.x || previous.y === current.y && current.y === next.y)) continue
     collapsed.push(current)
   }
-  if (collapsed.length <= 4) return collapsed
-  return simplifyOpen(collapsed, tolerance)
+  if (collapsed.length <= 4 || tolerance <= 0) return collapsed
+
+  // Split closed ring at an antipodal vertex pair so RDP never collapses the
+  // entire closed shape against a single adjacent edge segment.
+  const idxA = farthestVertexIndex(collapsed, 0)
+  const idxB = farthestVertexIndex(collapsed, idxA)
+  if (idxA === idxB) return collapsed
+  const ring = [...collapsed.slice(idxA), ...collapsed.slice(0, idxA)]
+  const split = (idxB - idxA + collapsed.length) % collapsed.length
+  const chain1 = ring.slice(0, split + 1)
+  const chain2 = [...ring.slice(split), ring[0]]
+  const s1 = simplifyOpen(chain1, tolerance)
+  const s2 = simplifyOpen(chain2, tolerance)
+  const simplified = [...s1.slice(0, -1), ...s2.slice(0, -1)]
+  if (simplified.length >= 3 && Math.abs(polygonArea(simplified)) >= MIN_CONTOUR_AREA) {
+    return simplified
+  }
+  // Large tolerances must never drop a valid closed polygon below 3 vertices:
+  // retain the antipodal anchors plus the farthest off-chord vertex on each side.
+  const c1 = farthestFromSegment(chain1)
+  const c2 = farthestFromSegment(chain2)
+  const preserved: Array<{ x: number; y: number }> = [ring[0]]
+  if (c1 && c1.distance > 0) preserved.push(c1.point)
+  preserved.push(ring[split])
+  if (c2 && c2.distance > 0) preserved.push(c2.point)
+  if (preserved.length >= 3 && Math.abs(polygonArea(preserved)) >= MIN_CONTOUR_AREA) {
+    return preserved
+  }
+  return collapsed
 }
 
 function simplifyOpen(points: Array<{ x: number; y: number }>, tolerance: number): Array<{ x: number; y: number }> {
@@ -228,18 +289,35 @@ function pointSegmentDistance(point: { x: number; y: number }, a: { x: number; y
 }
 
 export function vectorizeBitmap(image: VectorizeImage, options: VectorizeOptions = {}): VectorizeResult {
+  if (
+    !image ||
+    typeof image.width !== 'number' ||
+    typeof image.height !== 'number' ||
+    !Number.isSafeInteger(image.width) ||
+    !Number.isSafeInteger(image.height) ||
+    image.width < 1 ||
+    image.height < 1 ||
+    !image.data ||
+    typeof image.data.length !== 'number' ||
+    image.data.length < image.width * image.height * 4
+  ) {
+    throw new Error('位图数据不完整，无法矢量化。')
+  }
   const mode = options.mode ?? 'color'
-  const tolerance = Math.max(0, Math.min(8, options.tolerance ?? 0.75))
-  const width = Math.max(1, Math.floor(image.width))
-  const height = Math.max(1, Math.floor(image.height))
-  if (image.data.length < width * height * 4) throw new Error('位图数据不完整，无法矢量化。')
+  const rawTolerance = options.tolerance ?? 0.75
+  const tolerance = Number.isFinite(rawTolerance) ? Math.max(0, Math.min(8, rawTolerance)) : 0.75
+  const width = image.width
+  const height = image.height
   const allBuckets = quantizedBuckets(image, mode)
   // Photos keep more bands (up to the renderer's 8-colour budget); flat art
   // keeps the historical 3-colour result instead of shredding into noise.
   const defaultColors = mode === 'mono' ? 2 : mode === 'color'
     ? (allBuckets.length > 16 ? 6 : allBuckets.length > 6 ? 4 : 3)
     : 3
-  const maxColors = Math.max(2, Math.min(MAX_COLORS, options.maxColors ?? defaultColors))
+  const rawMaxColors = options.maxColors ?? defaultColors
+  const maxColors = Number.isFinite(rawMaxColors)
+    ? Math.max(2, Math.min(MAX_COLORS, Math.floor(rawMaxColors)))
+    : defaultColors
   const palette = refinePalette(image, allBuckets.slice(0, maxColors), mode)
   if (!palette.length) return { width, height, mode, palette: [], groups: [], pathCount: 0, svg: '' }
 

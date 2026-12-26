@@ -88,7 +88,7 @@ export type AtMentionToken = {
 }
 
 export function escapeLayerLabel(name: string): string {
-  return name.replace(/[\\[\]]/g, '\\$&').replace(/\r?\n/g, ' ').trim()
+  return name.replace(/[\\[\]]/g, '\\$&').replace(/\r\n|[\r\n\u2028\u2029]/g, ' ').trim()
 }
 
 export function unescapeLayerLabel(raw: string): string {
@@ -302,10 +302,11 @@ export function buildLayerContextBlock(
       const n = doc.nodes[id]
       if (!n) continue
       const kind = layerKindBadge(n, uiMode)
-      const safeName = (n.name || kind).replace(/[\r\n]+/g, ' ').slice(0, 80)
+      const rawName = (n.name || kind).replace(/[\r\n\u2028\u2029]+/g, ' ').slice(0, 80)
+      const ref = formatLayerRef(rawName, id)
       const sel = selectedSet.has(id) ? ' selection=true' : ''
       const dims = `${Math.round(n.width)}x${Math.round(n.height)}`
-      lines.push(`- [${safeName}](layer:${id}) kind=${kind} size=${dims}${sel}`)
+      lines.push(`- ${ref} kind=${kind} size=${dims}${sel}`)
     }
   }
   return lines.join('\n')

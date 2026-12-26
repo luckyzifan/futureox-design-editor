@@ -13,13 +13,40 @@ export function agentFence(editor: Editor): AgentFence {
   return { documentId: editor.state.doc.id, session: editor.sessionGeneration, revision: editor.state.version }
 }
 
-export function explainApplyFailure(error?: { code?: string; message?: string }): string {
+const APPLY_FAILURE_COPY: Readonly<Record<InterfaceLocale, {
+  stale_revision: string
+  session_mismatch: string
+  document_mismatch: string
+  value_conflict: string
+  fallback: string
+}>> = {
+  'zh-CN': {
+    stale_revision: '请求开始后文档又被修改了，这次助手结果没有写入。',
+    session_mismatch: '编辑会话已经换过，这次助手结果没有写入。',
+    document_mismatch: '当前文档已经换过，这次助手结果没有写入。',
+    value_conflict: '要修改的内容和请求时不一致，这次助手结果没有写入。',
+    fallback: '操作没有写入画布',
+  },
+  en: {
+    stale_revision: 'The document changed after the request started; this assistant result was not written.',
+    session_mismatch: 'The editing session changed; this assistant result was not written.',
+    document_mismatch: 'The active document changed; this assistant result was not written.',
+    value_conflict: 'The target content changed after the request started; this assistant result was not written.',
+    fallback: 'The operation was not written to the canvas.',
+  },
+}
+
+export function explainApplyFailure(
+  error?: { code?: string; message?: string },
+  locale: InterfaceLocale = 'zh-CN',
+): string {
+  const copy = APPLY_FAILURE_COPY[locale] ?? APPLY_FAILURE_COPY['zh-CN']
   switch (error?.code) {
-    case 'stale_revision': return '请求开始后文档又被修改了，这次助手结果没有写入。'
-    case 'session_mismatch': return '编辑会话已经换过，这次助手结果没有写入。'
-    case 'document_mismatch': return '当前文档已经换过，这次助手结果没有写入。'
-    case 'value_conflict': return '要修改的内容和请求时不一致，这次助手结果没有写入。'
-    default: return error?.message || '操作没有写入画布'
+    case 'stale_revision': return copy.stale_revision
+    case 'session_mismatch': return copy.session_mismatch
+    case 'document_mismatch': return copy.document_mismatch
+    case 'value_conflict': return copy.value_conflict
+    default: return error?.message || copy.fallback
   }
 }
 
@@ -114,8 +141,21 @@ export function summarizeAgentOperations(editor: Editor, operations: AgentOperat
       case 'node.patch': {
         const patch = params.patch && typeof params.patch === 'object' ? params.patch as Record<string, unknown> : {}
         if (patch.radii !== undefined) {
-          const radii = patch.radii && typeof patch.radii === 'object' ? patch.radii as Record<string, unknown> : {}
-          const values = ['topLeft', 'topRight', 'bottomRight', 'bottomLeft'].map(key => typeof radii[key] === 'number' ? String(radii[key]) : '0')
+          let values: string[]
+          if (Array.isArray(patch.radii)) {
+            values = [0, 1, 2, 3].map(index => {
+              const v = patch.radii instanceof Array ? patch.radii[index] : undefined
+              return typeof v === 'number' && Number.isFinite(v) ? String(v) : '0'
+            })
+          } else if (typeof patch.radii === 'number' && Number.isFinite(patch.radii)) {
+            const s = String(patch.radii)
+            values = [s, s, s, s]
+          } else {
+            const radii = patch.radii && typeof patch.radii === 'object' ? patch.radii as Record<string, unknown> : {}
+            values = ['topLeft', 'topRight', 'bottomRight', 'bottomLeft'].map(key =>
+              typeof radii[key] === 'number' && Number.isFinite(radii[key]) ? String(radii[key]) : '0',
+            )
+          }
           const label = values.every(value => value === values[0]) ? values[0] : values.join('/')
           lines.push(copy.radius(subject || copy.targetLayer, label))
         } else if (patch.fontSize !== undefined) lines.push(copy.fontSize(subject || copy.targetLayer, String(patch.fontSize)))

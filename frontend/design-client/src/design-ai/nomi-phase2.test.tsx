@@ -252,6 +252,7 @@ test('design_parallel_audit, design_memory_save, design_changes diff, and contex
   const doc = blank('Audit Canvas')
   const card = node('frame', 0, 0, 200, 100)
   card.name = 'Card'
+  card.clip = false
   card.fills = [{ ...card.fills[0], kind: 'solid', color: '#ffffff', opacity: 1, visible: true }]
   const badText = node('text', 10, 10, 160, 24)
   badText.name = 'LowContrast'
