@@ -100,6 +100,10 @@ it('creates and mutates VariantSets, Sections and conversions through the real p
     if (set.variantProperties[0].values.join(',') !== 'Light,Night') throw Error('renameValue failed')
     props[0].name = 'Theme'
     if (set.variantProperties[0].name !== 'Theme') throw Error('property rename failed')
+    props.push({ name: 'State', values: ['Idle'] })
+    if (props.splice(-1)[0].name !== 'State' || set.variantProperties.length !== 1) throw Error('negative splice failed')
+    props.push({ name: 'State', values: ['Idle'] })
+    if (props.splice(1, 999)[0].name !== 'State' || set.variantProperties.length !== 1) throw Error('clamped splice failed')
     const found = doc.getVariantSetWithID(set.id)
     const best = found.getBestVariantMasterForConfiguration({ Theme: 'Night' })
     if (!best || best.id !== b.id) throw Error('best variant after rename failed')

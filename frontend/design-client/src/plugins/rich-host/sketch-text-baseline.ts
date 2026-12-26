@@ -228,7 +228,8 @@ export function handleSketchTextBaselineHostOp(
   if (op === 'sketchTextBehaviour' || op === 'sketchSetTextBehaviour') {
     if (!ctx.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
     const id = shortText(body.id, 'id', 80)
-    const node = ctx.stagedDocument().nodes[id]
+    const doc = ctx.stagedDocument()
+    const node = doc.nodes[id]
     if (!node || node.kind !== 'text') throw new PluginApiError('invalid_value', 'textBehaviour requires a text layer')
     if (node.textPath || node.textStyle?.writingMode === 'vertical' ||
       node.sizing?.width === 'fill' || node.sizing?.width === 'relative' ||
@@ -237,6 +238,7 @@ export function handleSketchTextBaselineHostOp(
     const behaviour = node.sizing?.width === 'hug' ? 0 : node.sizing?.height === 'hug' ? 1 : 2
     if (op === 'sketchTextBehaviour') return { handled: true, value: behaviour }
     ctx.requireDesignWrite()
+    assertEditableText(doc, id)
     const value = body.value
     if (value !== 0 && value !== 1 && value !== 2) throw new PluginApiError('invalid_value', 'textBehaviour must be 0, 1 or 2')
     if (behaviour !== value && ctx.applyTextBehaviour && ctx.updateNode) {
@@ -247,12 +249,14 @@ export function handleSketchTextBaselineHostOp(
   if (op === 'sketchVerticalGlyphForm' || op === 'sketchSetVerticalGlyphForm') {
     if (!ctx.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
     const id = shortText(body.id, 'id', 80)
-    const node = ctx.stagedDocument().nodes[id]
+    const doc = ctx.stagedDocument()
+    const node = doc.nodes[id]
     if (!node || node.kind !== 'text') throw new PluginApiError('invalid_value', 'Vertical glyph form requires a text layer')
     if (node.textPath) throw new PluginApiError('unsupported_api', 'Vertical glyph form is unavailable for path text')
     const current = node.textStyle?.writingMode === 'vertical' ? 1 : 0
     if (op === 'sketchVerticalGlyphForm') return { handled: true, value: current }
     ctx.requireDesignWrite()
+    assertEditableText(doc, id)
     const value = body.value
     if (value !== 0 && value !== 1) throw new PluginApiError('invalid_value', 'Vertical glyph form must be 0 or 1')
     if (current !== value && ctx.updateNode) {
