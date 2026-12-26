@@ -1,4 +1,5 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react'
+import { isProtectedPage } from './fig-document'
 import { screenToWorld, worldToScreen, type CanvasCamera } from './canvas-camera'
 import type { Editor } from './engine'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
@@ -19,17 +20,19 @@ import {
 export function CanvasQuadTransform({ editor, view, paused = false }: { editor: Editor; view: CanvasCamera; paused?: boolean }) {
   const { uiMode } = useInterfacePreferences()
   const state = useSyncExternalStore(subscribeQuadTransform, quadTransformSnapshot, quadTransformSnapshot)
-  const drag = useRef<{ pointerId: number; kind: 'corner' | 'edge'; index: number; singleCorner: boolean; hadButtons: boolean } | null>(null)
-  const active = !paused && uiMode === 'sketch' && !!state && state.session === editor.sessionGeneration &&
+  const drag = useRef<{ pointerId: number; kind: 'corner' | 'edge'; index: number; hadButtons: boolean } | null>(null)
+  const locked = useSyncExternalStore(editor.subscribe, () => editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page))
+  const active = !locked && !paused && uiMode === 'sketch' && !!state && state.session === editor.sessionGeneration &&
     state.document === editor.state.doc.id && state.page === editor.state.page
 
   useEffect(() => {
-    if ((uiMode !== 'sketch' || paused) && quadTransformSnapshot()) cancelQuadTransform(editor)
-  }, [editor, paused, uiMode])
+    if ((uiMode !== 'sketch' || paused || locked) && quadTransformSnapshot()?.document === editor.state.doc.id) cancelQuadTransform(editor)
+  }, [editor, paused, uiMode, locked, state])
 
   useEffect(() => {
     if (!active) { drag.current = null; return }
     const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
       if (typeof document !== 'undefined' && document.querySelector('.local-home')) return
       if (event.target instanceof Element && event.target.closest('input,textarea,select,[contenteditable="true"],[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]')) return
       if (event.key === 'Escape') {
@@ -74,14 +77,15 @@ export function CanvasQuadTransform({ editor, view, paused = false }: { editor: 
     finishQuadDrag(editor)
   }
   const begin = (event: React.PointerEvent<SVGElement>, kind: 'corner' | 'edge', index: number) => {
-    if (event.button !== 0) return
+    if (event.button !== 0 || editor.readOnly) return
     event.preventDefault(); event.stopPropagation()
-    drag.current = { pointerId: event.pointerId, kind, index, singleCorner: event.metaKey || event.ctrlKey, hadButtons: (event.buttons & 1) !== 0 }
+    drag.current = { pointerId: event.pointerId, kind, index, hadButtons: (event.buttons & 1) !== 0 }
     event.currentTarget.setPointerCapture?.(event.pointerId)
   }
   const move = (event: React.PointerEvent<SVGElement>) => {
     const current = drag.current
     if (!current || current.pointerId !== event.pointerId) return
+    if (editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page)) { drag.current = null; cancelQuadTransform(editor); return }
     if (current.hadButtons && (event.buttons & 1) === 0) {
       stopDrag()
       return
@@ -89,7 +93,7 @@ export function CanvasQuadTransform({ editor, view, paused = false }: { editor: 
     event.preventDefault(); event.stopPropagation()
     if (current.kind === 'edge') moveQuadEdge(editor, current.index, localPoint(event))
     else moveQuadCorner(editor, current.index, localPoint(event), {
-      singleCorner: event.metaKey || event.ctrlKey || current.singleCorner,
+      singleCorner: event.metaKey || event.ctrlKey,
     })
   }
   const finish = (event: React.PointerEvent<SVGElement>) => {

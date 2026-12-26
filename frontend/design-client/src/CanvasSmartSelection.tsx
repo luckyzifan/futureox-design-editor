@@ -67,7 +67,7 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
     setMarked([]);setHover(false);setHoverAxis(null)
   }),[editor])
   useEffect(()=>{
-    const key=(e:KeyboardEvent)=>{if(e.key==='Escape'&&active.current){e.preventDefault();e.stopImmediatePropagation();cancel()}}
+    const key=(e:KeyboardEvent)=>{if(e.defaultPrevented||e.isComposing||e.keyCode===229)return;if(e.key==='Escape'&&active.current){e.preventDefault();e.stopImmediatePropagation();cancel()}}
     const blur=()=>{cancel();setHover(false);setHoverAxis(null)}
     window.addEventListener('keydown',key,true);window.addEventListener('blur',blur)
     return()=>{window.removeEventListener('keydown',key,true);window.removeEventListener('blur',blur)}
@@ -247,7 +247,7 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
           fontSize={10} fontWeight={600} textAnchor="middle">{Number(gap.toFixed(2))}</text>}
     </g>]
   })
-  return <div ref={host} className="canvas-smart-selection" data-ui-mode={uiMode} onPointerMove={move} onPointerUp={end} onPointerCancel={cancel} onLostPointerCapture={()=>{if(active.current)cancel()}}>
+  return <div ref={host} className="canvas-smart-selection" data-ui-mode={uiMode} onPointerMove={move} onPointerUp={end} onPointerCancel={cancel} onLostPointerCaptureCapture={e=>{if(active.current?.pointer===e.pointerId)cancel()}}>
     {tidyCorner && <button type="button" className="canvas-tidy-up" data-testid="canvas-tidy-up"
       aria-label={locale === 'en' ? 'Tidy Up' : '整理对齐'} title={locale === 'en' ? 'Tidy Up' : '整理对齐'}
       style={{ left: 0, top: 0, transform: `translate3d(${tidyLeft}px, ${tidyTop}px, 0)` }}
