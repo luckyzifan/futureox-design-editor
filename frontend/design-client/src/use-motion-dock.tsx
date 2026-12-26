@@ -41,6 +41,6 @@ export function useMotionDock(locale: 'zh-CN' | 'en') {
     onClick={() => setCollapsed(!collapsed)}>{collapsed ? <ChevronUp size={16} /> : <ChevronDown size={16} />}</button>
   const exportOptions = <button type="button" data-testid="motion-export-options" aria-expanded={exportsOpen}
     onClick={() => setExportsOpen(!exportsOpen)}>{label.export}</button>
-  return { autoKey: label.autoKey, autoKeyHint: label.autoKeyHint, height, collapsed, exportsOpen, separator, toggle, exportOptions,
+  return { expand: () => setCollapsed(false), autoKey: label.autoKey, autoKeyHint: label.autoKeyHint, height, collapsed, exportsOpen, separator, toggle, exportOptions,
     exit: <X aria-hidden="true" size={15} />, close: label.close }
 }

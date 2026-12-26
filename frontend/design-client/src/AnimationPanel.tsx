@@ -1799,11 +1799,12 @@ export function AnimationPreview({
 }
 
 export function AnimationPanel({
-  editor,
+  editor, request,
   onClose,
   onPreviewSample,
 }: {
   editor: Editor
+  request?: { id: string }
   onClose: () => void
   onPreviewSample?: (sample: AnimationSample | null) => void
 }) {
@@ -1870,6 +1871,15 @@ export function AnimationPanel({
   const videoStatus = useVideoEncodeStatus()
   const videoReady = videoStatus === 'available'
   const clip = clips.find((c) => c.id === selected) || clips[0]
+  useLayoutEffect(() => {
+    if (!request) return
+    stopPreview()
+    setSelected(request.id)
+    setSelectedKey(null)
+    setTime(0)
+    setRecording(false)
+    dock.expand()
+  }, [request])
   const [recording, setRecording] = useState(false)
   const session = editor.sessionGeneration
   useLayoutEffect(() => { setRecording(false) }, [editor, session, clip?.id, design, pageLocked, dock.collapsed])

@@ -78,6 +78,10 @@ export function seedCargoTarget({
   if (realpathSync(resolvedSource) === (existsSync(resolvedDest) ? realpathSync(resolvedDest) : resolvedDest)) {
     return { seeded: false, reason: 'source_equals_dest', dest: resolvedDest }
   }
+  // Without a native CoW clone strategy leave Cargo to build an independent target.
+  if (platform === 'win32' && cloneImpl === cloneTreeCoW) {
+    return { seeded: false, reason: 'cow_unavailable', source: resolvedSource, dest: resolvedDest }
+  }
   const pairs = []
   for (const prefix of ['', 'wasm32-unknown-unknown']) {
     const srcBase = prefix ? path.join(resolvedSource, prefix, profile) : path.join(resolvedSource, profile)

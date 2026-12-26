@@ -229,7 +229,7 @@ import {
   LATEST_ONLY_DRAGS, TRANSFORM_DRAGS, CAPTURED_TRANSFORMS, NON_POSE_DRAGS, ROTATE_RESIZE_SCALE,
   SELECTION_TOOLS, HOVER_TOOLS, SMART_HANDLE_KINDS, SELECTION_CHROME_EXCLUDED, CANVAS_POINTER_EXCLUDED,
 } from './canvas-interaction-kinds'
-export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, fitInitialSession, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, onInteractSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onEditSpecification, onToggleUi, interfaceVisible, inspectorVisible = true, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false, animation }: CanvasProps) {
+export function Canvas({ editor, checkVisual, pencilDocked = false, vectorToolbarDocked = false, zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, fitInitialSession, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, onInteractSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onEditSpecification, onToggleUi, interfaceVisible, inspectorVisible = true, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false, animation }: CanvasProps) {
   const canvasChromeSelector = 'button,input,select,textarea,[contenteditable="true"],.canvas-controls,.canvas-scrollbars,.canvas-overview,.pencil-controls,.rich-text-editor'
   // The desktop host opts into imperative pan and bounded wheel-zoom transforms.
   const cameraFreeFlag = isOptInFlagEnabled(import.meta.env, 'VITE_DESIGN_CANVAS_CAMERA_FREE')
@@ -271,7 +271,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (state.frameCrop && uiMode !== 'sketch') editor.set({ frameCrop: null })
   }, [editor, state.frameCrop, uiMode])
   const pencilDark = isDarkCanvasBackground(paperDocument(state.doc, state.page, paper).pages.find(page => page.id === state.page)?.background ?? paper)
-  useEffect(() => { editor.applyPencilLayout(uiMode, pencilDark) }, [editor, uiMode, pencilDark])
+  useEffect(() => { editor.applyPencilLayout(uiMode, pencilDark, desktopBridge()?.platform === 'win32' ? 2 : 3) }, [editor, uiMode, pencilDark])
   useEffect(() => {
     if (state.tool !== 'rectangle') clearSketchRoundedRectangleMode(editor)
     if (state.tool !== 'polygon') clearSketchTriangleMode(editor)
@@ -6489,7 +6489,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         cameraLeaf((_, display) =>
           <ShapeBuilderCanvasOverlay editor={editor} view={display} size={size} spaceHeld={spaceHeld || state.tool === 'hand' || panning} />)
       )}
-      {!figmaDrawDocksFreehandOptions(uiMode, figmaDrawMode(), state.tool) &&
+      {!(pencilDocked && state.tool === 'pencil') && !figmaDrawDocksFreehandOptions(uiMode, figmaDrawMode(), state.tool) &&
         <CanvasFreehandToolbar editor={editor} state={state} uiMode={uiMode} chromeCopy={chromeCopy} />}
       <svg
         ref={stage}

@@ -2,15 +2,16 @@ import { assertDocumentStructure } from './document-capacity'
 import { cloneValue, produceDraft } from './draft'
 import { isProtectedPage } from './fig-document'
 import { container, defaultSizing, node, uid, validateDocument, validateStructure, type DesignDocument, type DesignNode } from './model'
-import { allParents, apply, bounds, boxPoints, inverse, multiply, unionBounds, worldMatrix } from './geometry'
+import { allParents, apply, bounds, boxPoints, tryInverse, multiply, unionBounds, worldMatrix } from './geometry'
 import { selectionLocalBounds } from './canvas-view'
 import { canReparentRoots } from './layer-drop'
 import { interactivePath } from './selection-hierarchy'
 import { activateDocumentFonts, prepareDocumentForEditing } from './kernel/picking'
-import { applyClipboardSemantics, captureClipboardSemantics, clipboardDependencyNodes, hasClipboardSemantics, type ClipboardSemantics } from './clipboard-semantics'
+import { applyClipboardSemantics, captureClipboardSemantics, clipboardDependencyNodes, dropCrossPageClipboardTargets, pruneClipboardTargets } from './clipboard-semantics'
 import { importClipboardDependencies, importDefinitions, insertInstance, remapReferences, stripCopiedComponentKeys } from './components'
 import { absoluteSizing, clearGridPlacement, clearNonLayoutSizing, relativeSizingForParent } from './layout-sizing'
-import type { Interaction, PrototypeAction } from './prototype'
+import type { Editor } from './engine'
+import { interfacePreference } from './interface-preference'
 import { setNodeTransformWithRepeat, translateNodeWithRepeat } from './repeat-transforms'
 import { remapDesignDependencies } from './design-system'
 import { copyReferencedRasterAssets } from './raster-assets'
@@ -23,72 +24,54 @@ import { utf8ByteLength } from './shared/encoding'
 import { resourceLimits } from './resource-budget'
 
 const MAX_BYTES = resourceLimits().maxClipboardPacketBytes, MAX_TARGETS = resourceLimits().maxBatchPasteRoots
-const NODE_TARGET_ACTIONS = new Set(['navigate', 'swap-with', 'overlay', 'swap-overlay', 'change-to', 'scroll-to', 'set-visibility', 'media'])
 
-function scopeSemanticsToComponentInstance(
-  semantics: ClipboardSemantics,
-  rootId: string,
-  includedIds: ReadonlySet<string>,
-  targetIndex: number,
-): ClipboardSemantics {
-  const pruneActions = (actions: PrototypeAction[]): PrototypeAction[] => actions.flatMap(action => {
-    if (NODE_TARGET_ACTIONS.has(action.kind) && action.target && includedIds.has(action.target) && action.target !== rootId) {
-      return []
-    }
-    const next: PrototypeAction = { ...action }
-    if (action.thenActions) next.thenActions = pruneActions(action.thenActions)
-    if (action.elseActions) next.elseActions = pruneActions(action.elseActions)
-    return [next]
-  })
-  const pruneEvents = (events: Interaction[]): Interaction[] => events.flatMap(event => {
-    const actions = pruneActions(event.actions)
-    const endActions = event.endActions ? pruneActions(event.endActions) : undefined
-    if (!actions.length && !endActions?.length) return []
-    const next: Interaction = { ...event, actions }
-    if (endActions?.length) next.endActions = endActions
-    else delete next.endActions
-    return [next]
-  })
-  const startNode = targetIndex === 0 && semantics.prototype?.startNode === rootId ? rootId : undefined
-  const flows = semantics.prototype?.flows?.filter(flow => flow.startNode === rootId)
-  const rawRootInteractions = semantics.prototype?.interactions[rootId]
-  const rootInteractions = rawRootInteractions ? pruneEvents(cloneValue(rawRootInteractions)) : []
-  const prototype = startNode || flows?.length || rootInteractions.length
-    ? {
-      ...(startNode ? { startNode } : {}),
-      ...(flows?.length ? { flows: cloneValue(flows) } : {}),
-      interactions: rootInteractions.length ? { [rootId]: rootInteractions } : {},
-    }
-    : undefined
-  const animations = semantics.animations.flatMap(clip => {
-    const tracks = clip.tracks.filter(track => track.nodeId === rootId)
-    const pathTrims = clip.motion?.pathTrims?.filter(track => track.nodeId === rootId) ?? []
-    const textAnimations = clip.motion?.textAnimations?.filter(track => track.nodeId === rootId) ?? []
-    if (!tracks.length && !pathTrims.length && !textAnimations.length) return []
-    const copied = cloneValue(clip)
-    copied.tracks = cloneValue(tracks)
-    if (copied.motion) {
-      if (pathTrims.length) copied.motion.pathTrims = cloneValue(pathTrims)
-      else delete copied.motion.pathTrims
-      if (textAnimations.length) copied.motion.textAnimations = cloneValue(textAnimations)
-      else delete copied.motion.textAnimations
-      const hasAudio = (copied.motion.audio?.length ?? 0) > 0
-      if (!hasAudio) {
-        delete copied.motion.audio
-        delete copied.motion.audioAssets
-      }
-      if (!pathTrims.length && !textAnimations.length && !hasAudio) delete copied.motion
-    }
-    return [copied]
-  })
-  return {
-    prototype,
-    overrideInteractions: [],
-    animations,
-    variables: new Set(semantics.variables),
-    collectionModes: new Map(semantics.collectionModes),
-    retainedTargets: new Set(semantics.retainedTargets),
-  }
+const messagesByLocale = {
+  'zh-CN': {
+    readonlyPage: '不能向只读外部库页、内部隐藏页或辅助页覆盖粘贴',
+    emptySelection: '请选择覆盖粘贴的目标图层',
+    tooMany: `一次覆盖粘贴最多支持 ${MAX_TARGETS} 个目标`,
+    invalidSelection: '粘贴目标包含隐藏、锁定或无效图层',
+    instance: '不能向组件实例内部粘贴新结构',
+    tooLarge: `覆盖粘贴展开内容超过 ${Math.round(MAX_BYTES / 1024 / 1024)} MiB，请减少目标或剪贴板内容`,
+    invalidPacket: '不支持的图层剪贴板',
+    invalidRoot: '剪贴板根图层无效',
+    mask: '覆盖粘贴独立蒙版会改变目标容器的蒙版范围；请先将蒙版与内容编组后复制',
+    externalTarget: '所选图层的原型指向选区外目标，请一并选择目标后再复制；原图层已保留',
+    pageMissing: '粘贴页面不存在',
+    singular: '目标容器的变换不可逆，无法覆盖粘贴',
+    command: '覆盖粘贴',
+    wrapper: '动画变换',
+    properties: '覆盖粘贴需要图层、图片或文字内容，不支持属性剪贴板',
+    emptyClipboard: '剪贴板中没有可覆盖粘贴的图层；请先复制内容',
+    stale: '读取剪贴板期间设计已变化，请重新粘贴',
+  },
+  en: {
+    readonlyPage: 'Cannot paste over layers on a read-only library, hidden internal or auxiliary page.',
+    emptySelection: 'Select the layers to paste over.',
+    tooMany: `Select at most ${MAX_TARGETS} layers to paste over.`,
+    invalidSelection: 'The selection contains hidden, locked or invalid layers.',
+    instance: 'Cannot paste a new structure inside a component instance.',
+    tooLarge: `Pasted content exceeds ${Math.round(MAX_BYTES / 1024 / 1024)} MiB. Copy or select fewer layers.`,
+    invalidPacket: 'Unsupported layer clipboard data.',
+    invalidRoot: 'Invalid clipboard root layer.',
+    mask: 'Group the mask with its contents before copying to preserve the destination mask range.',
+    externalTarget: 'Select and copy the prototype destinations together with their source layers.',
+    pageMissing: 'The destination page no longer exists.',
+    singular: 'Cannot invert the destination transform to paste over this selection.',
+    command: 'Paste Over Selection',
+    wrapper: 'Animation Transform',
+    properties: 'Copy layers, an image or text to paste over a selection. Layer properties alone cannot be pasted here.',
+    emptyClipboard: 'Copy layers before pasting over a selection.',
+    stale: 'The design changed while reading the clipboard. Paste again.',
+  },
+}
+
+export function pasteOverMessages() {
+  return messagesByLocale[interfacePreference.getSnapshot().locale]
+}
+
+function pasteError(message: string, code = 'invalid_input') {
+  return Object.assign(new Error(message), { code })
 }
 
 function isInsideComponentSlot(
@@ -143,136 +126,108 @@ function canPasteIntoSlotDestination(
   return true
 }
 
-export function planPasteOverSelection(before: DesignDocument, pageId: string, selection: readonly string[], serialized: string, profile: ShortcutProfile) {
-  try { return buildPlan(before, pageId, selection, serialized, profile) }
+export function planPasteOverSelection(before: DesignDocument, pageId: string, selection: readonly string[], serialized: string, profile: ShortcutProfile, editor?: Editor) {
+  try { return buildPlan(before, pageId, selection, serialized, profile, editor) }
   finally { activateDocumentFonts(before) }
 }
-function buildPlan(before: DesignDocument, pageId: string, selection: readonly string[], serialized: string, _profile: ShortcutProfile) {
-  if (isProtectedPage(before, pageId)) throw Error('不能向只读外部库页、内部隐藏页或辅助页覆盖粘贴')
+function buildPlan(before: DesignDocument, pageId: string, selection: readonly string[], serialized: string, _profile: ShortcutProfile, editor?: Editor) {
+  const messages = pasteOverMessages()
+  if (isProtectedPage(before, pageId)) throw pasteError(messages.readonlyPage)
   const parents = allParents(before), unique = [...new Set(selection)]
-  if (!unique.length) throw Error('请选择覆盖粘贴的目标图层')
-  if (unique.length > MAX_TARGETS) throw Error(`一次覆盖粘贴最多支持 ${MAX_TARGETS} 个目标`)
+  if (!unique.length) throw pasteError(messages.emptySelection)
+  if (unique.length > MAX_TARGETS) throw pasteError(messages.tooMany)
   const paths = new Map<string, string[]>()
   for (const id of unique) {
     const path = interactivePath(before, pageId, id, false, parents)
-    if (!path.length) throw Error('粘贴目标包含隐藏、锁定或无效图层')
-    if (isInheritedInstanceSublayer(before, id, parents)) throw Error('不能向组件实例内部粘贴新结构')
+    if (!path.length) throw pasteError(messages.invalidSelection)
+    if (isInheritedInstanceSublayer(before, id, parents)) throw pasteError(messages.instance)
     paths.set(id, path)
   }
   const uniqueSet = new Set(unique)
   const targets = unique.filter(id => !paths.get(id)!.slice(0, -1).some(parent => uniqueSet.has(parent)))
   // Figma paste-over expands to every outer selected target, as Sketch does.
-  if (targets.length > MAX_TARGETS) throw Error(`一次覆盖粘贴最多支持 ${MAX_TARGETS} 个目标`)
   const bytes = utf8ByteLength(serialized)
-  if (bytes * targets.length > MAX_BYTES) throw Error(`覆盖粘贴展开内容超过 ${Math.round(MAX_BYTES / 1024 / 1024)} MiB，请减少目标或剪贴板内容`)
-  const value = JSON.parse(serialized)
-  if (value?.format !== 'forma-nodes' || value.version !== 1 || !Array.isArray(value.roots) || !value.roots.length || value.roots.some((id: unknown) => typeof id !== 'string')) throw Error('不支持的图层剪贴板')
-  const source = prepareDocumentForEditing(value.document), roots = [...new Set(value.roots as string[])]
-  if (roots.some(id => !source.pages.some(page => page.children.includes(id)))) throw Error('剪贴板根图层无效')
-  if (roots.some(id => source.nodes[id].mask)) throw Error('覆盖粘贴独立蒙版会改变目标容器的蒙版范围；请先将蒙版与内容编组后复制')
-  const copied: DesignNode[] = []
-  const visit = (id: string) => { copied.push(source.nodes[id]); source.nodes[id].children.forEach(visit) }
-  roots.forEach(visit)
-  const includedIds = new Set(copied.map(n => n.id))
-  // A lower bound before any target expansion, followed by exact validation below.
-  assertDocumentStructure(Object.keys(before.nodes).length + copied.length * targets.length, before.pages.length)
-  const sameDocument = source.id === before.id
-  const semantics = captureClipboardSemantics(source, copied, roots, { external: !sameDocument, rejectExternalTargets: true })
-  const animated = new Set(semantics.animations.flatMap(clip => clip.tracks.map(track => track.nodeId)))
+  if (bytes * targets.length > MAX_BYTES) throw pasteError(messages.tooLarge)
+  // The OS packet intentionally omits links to uncopied layers. Only the
+  // editor that exported this exact packet can recover the original graph.
+  const session = editor?.state.doc === before ? editor.matchingSessionGraph(serialized) : undefined
+  const internal = !!session
+  const invalidPacket = () => pasteError(messages.invalidPacket)
+  let source: DesignDocument, roots: string[]
+  if (session) {
+    source = session.document
+    roots = session.roots
+  } else {
+    let value
+    try { value = JSON.parse(serialized) } catch { throw invalidPacket() }
+    if (value?.format !== 'forma-nodes' || value.version !== 1 || !Array.isArray(value.roots) || !value.roots.length || value.roots.some((id: unknown) => typeof id !== 'string')) throw invalidPacket()
+    source = prepareDocumentForEditing(value.document)
+    roots = [...new Set(value.roots as string[])]
+    if (roots.some(id => !source.pages.some(page => page.children.includes(id)))) throw pasteError(messages.invalidRoot)
+  }
+  const nodes = session?.nodes ?? source.nodes
+  if (roots.some(id => nodes[id].mask)) throw pasteError(messages.mask)
+  const copied: DesignNode[] = [], masters: DesignNode[] = []
+  const definitionChildren = new Set<string>()
+  const visit = (id: string, definition: boolean) => {
+    const n = nodes[id]
+    if (definition) definitionChildren.add(id)
+    else copied.push(n)
+    for (const child of n.children) visit(child, definition)
+  }
+  for (const root of roots) {
+    const n = nodes[root]
+    if (n.component) {
+      masters.push(n)
+      for (const child of n.children) visit(child, true)
+    } else visit(root, false)
+  }
+  const includedIds = new Set([...copied, ...masters].map(n => n.id))
+  assertDocumentStructure(Object.keys(before.nodes).length + (includedIds.size + definitionChildren.size) * targets.length, before.pages.length)
+  // Definition children are regenerated by the kernel. Exclude their tracks,
+  // events and references, including nested else-if and override actions.
+  const semantics = captureClipboardSemantics(source, [...copied, ...masters], roots,
+    { external: source.id !== before.id, rejectExternalTargets: false })
+  pruneClipboardTargets(semantics, definitionChildren)
+  if (internal) dropCrossPageClipboardTargets(semantics, before, pageId)
+  else if (semantics.retainedTargets.size) throw pasteError(messages.externalTarget)
   const inserted: string[] = []
   const planned = produceDraft(before, draft => {
     const d = draft as DesignDocument, page = d.pages.find(page => page.id === pageId)
-    if (!page) throw Error('粘贴页面不存在')
+    if (!page) throw pasteError(messages.pageMissing)
     d.schemaVersion = Math.max(d.schemaVersion, source.schemaVersion) as DesignDocument['schemaVersion']
+    const definitions = new Map(masters.map(n => [n.id, importDefinitions(d, source, n.id)]))
     for (const [targetIndex, target] of targets.entries()) {
-      let output: string[]
-      let connectorIds: Map<string, string> | undefined
-      if (roots.length === 1 && source.nodes[roots[0]].component) {
-        const rootId = roots[0]
-        const component = importDefinitions(d, source, rootId)
-        const id = insertInstance(d, component, pageId, { x: 0, y: 0 })
-        d.nodes[id].transform = cloneValue(source.nodes[rootId].transform)
-        if (hasClipboardSemantics(semantics)) {
-          const instanceSemantics = scopeSemanticsToComponentInstance(semantics, rootId, includedIds, targetIndex)
-          if (hasClipboardSemantics(instanceSemantics)) {
-            const rootIds = new Map([[rootId, id]])
-            const dependencies = importClipboardDependencies(
-              d,
-              source,
-              clipboardDependencyNodes([], instanceSemantics),
-              rootIds,
-            )
-            copyReferencedRasterAssets(d, source, [], [], instanceSemantics.animations)
-            const semanticRoots = applyClipboardSemantics(
-              d,
-              source,
-              [rootId],
-              dependencies.nodeIds,
-              dependencies.designSystem,
-              instanceSemantics,
-              pageId,
-              0,
-            )
-            const resolvedId = semanticRoots.get(rootId) ?? id
-            const instanceAnimated = instanceSemantics.animations.some(clip =>
-              clip.tracks.some(track => track.nodeId === rootId),
-            )
-            if (instanceAnimated && resolvedId === id) {
-              const n = d.nodes[id], wrapper = node('group', 0, 0, n.width, n.height)
-              wrapper.name = `${n.name} · 动画变换`.slice(0, 200); wrapper.children = [id]
-              wrapper.fills = []; wrapper.strokes = []; wrapper.effects = []; wrapper.blend = 'pass-through'
-              d.nodes[wrapper.id] = wrapper
-              const at = page.children.indexOf(id)
-              if (at >= 0) page.children[at] = wrapper.id
-              output = [wrapper.id]
-            } else {
-              output = [resolvedId]
-            }
-          } else {
-            output = [id]
-          }
-        } else {
-          output = [id]
-        }
-      } else {
-        const ids = new Map(copied.map(n => [n.id, uid()]))
-        connectorIds = ids
-        const dependencies = importClipboardDependencies(d, source, clipboardDependencyNodes(copied, semantics), ids)
-        copyReferencedRasterAssets(d, source, copied, [], semantics.animations)
-        for (const original of copied) {
-          const n = cloneValue(original)
-          remapReferences(n, dependencies.nodeIds, source); remapDesignDependencies(n, dependencies.designSystem)
-          if (n.instanceOrigin && original.instanceOrigin) n.instanceOrigin.owner = ids.get(original.instanceOrigin.owner) || n.instanceOrigin.owner
-          n.id = ids.get(original.id)!; n.children = n.children.map(id => ids.get(id)!)
-          copySketchNodeMetadata(source, original, d, n)
-          copySketchOrdinaryGroupBinding(source, original, d, n)
-          d.nodes[n.id] = n
-        }
-        page.children.push(...roots.map(id => ids.get(id)!))
-        const targetSemantics = targetIndex === 0 || !semantics.prototype?.startNode
-          ? semantics
-          : {
-            ...semantics,
-            prototype: semantics.prototype.flows?.length || Object.keys(semantics.prototype.interactions).length
-              ? {
-                ...(semantics.prototype.flows?.length ? { flows: semantics.prototype.flows } : {}),
-                interactions: semantics.prototype.interactions,
-              }
-              : undefined,
-          }
-        const semanticRoots = applyClipboardSemantics(d, source, roots, dependencies.nodeIds, dependencies.designSystem, targetSemantics, pageId, 0)
-        output = roots.map(root => {
-          const id = semanticRoots.get(root)!
-          // Even identity source placement needs a static wrapper before moving
-          // an animated root. Authored keyframes are never rewritten.
-          if (!animated.has(root) || id !== ids.get(root)) return id
-          const n = d.nodes[id], wrapper = node('group', 0, 0, n.width, n.height)
-          wrapper.name = `${n.name} · 动画变换`.slice(0, 200); wrapper.children = [id]
-          wrapper.fills = []; wrapper.strokes = []; wrapper.effects = []; wrapper.blend = 'pass-through'
-          d.nodes[wrapper.id] = wrapper; page.children[page.children.indexOf(id)] = wrapper.id
-          return wrapper.id
-        })
+      const ids = new Map<string, string>(copied.map(n => [n.id, uid()]))
+      const dependencies = importClipboardDependencies(d, source, clipboardDependencyNodes(copied, semantics), ids)
+      copyReferencedRasterAssets(d, source, copied, [], semantics.animations)
+      for (const original of copied) {
+        const n = cloneValue(original)
+        remapReferences(n, dependencies.nodeIds, source); remapDesignDependencies(n, dependencies.designSystem)
+        if (n.instanceOrigin && original.instanceOrigin) n.instanceOrigin.owner = ids.get(original.instanceOrigin.owner) || n.instanceOrigin.owner
+        n.id = ids.get(original.id)!; n.children = n.children.map(id => ids.get(id)!)
+        copySketchNodeMetadata(source, original, d, n)
+        copySketchOrdinaryGroupBinding(source, original, d, n)
+        d.nodes[n.id] = n
       }
+      // Existing instances still point to their definitions. Only after those
+      // references are mapped do prototype and motion targets use the new ids.
+      for (const [root, definition] of definitions) {
+        const id = insertInstance(d, definition, pageId, { x: 0, y: 0 })
+        d.nodes[id].transform = cloneValue(nodes[root].transform)
+        ids.set(root, id)
+        dependencies.nodeIds.set(root, id)
+      }
+      page.children.push(...roots.filter(root => !definitions.has(root)).map(id => ids.get(id)!))
+      const targetSemantics = targetIndex === 0 || !semantics.prototype?.startNode
+        ? semantics
+        : { ...semantics, prototype: { ...(semantics.prototype.flows?.length ? { flows: semantics.prototype.flows } : {}), interactions: semantics.prototype.interactions } }
+      const semanticRoots = applyClipboardSemantics(d, source, roots, dependencies.nodeIds, dependencies.designSystem,
+        targetSemantics, pageId, 0, {
+          internal, wrapAnimatedRoots: true, wrapMotionRoots: true,
+          wrapperLabel: messages.wrapper,
+        })
+      const output = roots.map(root => semanticRoots.get(root)!)
       const targetNode = before.nodes[target]
       const draftParents = allParents(d)
       let pasteIntoFrame = _profile === 'figma-like' &&
@@ -292,7 +247,8 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
         }
       }
       const parent = before.nodes[destination]
-      const basis = parent ? inverse(worldMatrix(before, destination, parents)) : [1, 0, 0, 1, 0, 0] as const
+      const basis = parent ? tryInverse(worldMatrix(before, destination, parents)) : [1, 0, 0, 1, 0, 0] as const
+      if (!basis) throw pasteError(messages.singular, 'non_invertible_transform')
       let enclosingComponent = false
       for (let at: string | undefined = destination; at && before.nodes[at]; at = parents.get(at))
         if (before.nodes[at].component) { enclosingComponent = true; break }
@@ -341,7 +297,7 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
           }
         }
       }
-      if (connectorIds) {
+      if (copied.length) {
         // The destination parent may be rotated or scaled: the local placement
         // translation `dx/dy` is a pure world translation through that parent.
         const parentWorld = parent ? worldMatrix(before, destination, parents) : [1, 0, 0, 1, 0, 0] as const
@@ -350,8 +306,8 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
           y: parentWorld[1] * dx + parentWorld[3] * dy,
         }
         for (const original of copied) {
-          const n = d.nodes[connectorIds.get(original.id)!]
-          if (n) remapCopiedConnector(n, source, includedIds, connectorIds, worldDelta)
+          const n = d.nodes[ids.get(original.id)!]
+          if (n) remapCopiedConnector(n, source, includedIds, ids, worldDelta)
         }
       }
       const removedAt = page.children.length - output.length

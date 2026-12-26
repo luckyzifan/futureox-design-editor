@@ -1,4 +1,5 @@
 import { allParents, apply, bounds, boxPoints, multiply } from './geometry'
+import { unionBounds } from './commands/affine'
 import type { Bounds, DesignDocument, Matrix } from './model'
 import type { PrototypeScrollOffset } from './prototype-history-scroll'
 import { kernelLayout } from './kernel/picking'
@@ -12,9 +13,16 @@ function collectRootLocalBoxes(doc: DesignDocument, rootId: string): Map<string,
     const node = doc.nodes[id]
     if (!node) return
     const matrix: Matrix = id === rootId ? [1, 0, 0, 1, 0, 0] : multiply(parentMatrix, node.transform)
-    const box = bounds(boxPoints({ x: 0, y: 0, width: node.width, height: node.height }).map(point => apply(matrix, point)))
-    map.set(id, box)
     for (const childId of node.children) walk(childId, matrix)
+    if (node.kind === 'group') {
+      const visible = node.children.flatMap(childId => {
+        const box = map.get(childId)
+        return box && doc.nodes[childId]?.visible ? [box] : []
+      })
+      if (visible.length) map.set(id, unionBounds(visible))
+      return
+    }
+    map.set(id, bounds(boxPoints({ x: 0, y: 0, width: node.width, height: node.height }).map(point => apply(matrix, point))))
   }
   walk(rootId, [1, 0, 0, 1, 0, 0])
   return map
@@ -100,19 +108,25 @@ export function resolveSmartAnimateDragDelta(
   const parents = allParents(sourceDoc)
 
   let sourceNodeId: string | undefined
+  let instanceBasis: Matrix | undefined
   if (fromBoxes.has(hotspotId)) {
     sourceNodeId = hotspotId
   } else {
     let at: string | undefined = hotspotId
-    while (at && sourceDoc.nodes[at]) {
+    const stop = targetState.changeToTransition?.root ?? targetState.current
+    const seen = new Set<string>()
+    while (at && at !== stop && sourceDoc.nodes[at] && !seen.has(at)) {
+      seen.add(at)
       const candidate = sourceDoc.nodes[at]
-      if (candidate.instanceOrigin?.source && fromBoxes.has(candidate.instanceOrigin.source)) {
-        sourceNodeId = candidate.instanceOrigin.source
-        break
-      }
-      if (candidate.instance?.componentId === fromRoot) {
-        sourceNodeId = fromRoot
-        break
+      const origin = candidate.instanceOrigin?.source
+      if (origin && fromBoxes.has(origin)) sourceNodeId ??= origin
+      // The match map is in variant coordinates. Map the displacement through
+      // the live instance and its ancestors up to the displayed screen.
+      if (instanceBasis) instanceBasis = multiply(candidate.transform, instanceBasis)
+      else if (candidate.instance && (candidate.instance.componentId === fromRoot ||
+          targetState.changeToTransition?.fromStates?.[at] === fromRoot)) {
+        instanceBasis = candidate.transform
+        sourceNodeId ??= fromRoot
       }
       at = parents.get(at)
     }
@@ -126,12 +140,11 @@ export function resolveSmartAnimateDragDelta(
     const a = fromBoxes.get(oldId)
     const b = toBoxes.get(newId)
     if (!a || !b) return undefined
-    const dx = b.x - a.x
-    const dy = b.y - a.y
-    if (Math.abs(dx) > 1 || Math.abs(dy) > 1) return [dx, dy]
-    const cdx = (b.x + b.width / 2) - (a.x + a.width / 2)
-    const cdy = (b.y + b.height / 2) - (a.y + a.height / 2)
-    if (Math.abs(cdx) > 1 || Math.abs(cdy) > 1) return [cdx, cdy]
+    const dx = (b.x + b.width / 2) - (a.x + a.width / 2)
+    const dy = (b.y + b.height / 2) - (a.y + a.height / 2)
+    const x = instanceBasis ? instanceBasis[0] * dx + instanceBasis[2] * dy : dx
+    const y = instanceBasis ? instanceBasis[1] * dx + instanceBasis[3] * dy : dy
+    if (Math.abs(x) > 1 || Math.abs(y) > 1) return [x, y]
     return undefined
   }
 
@@ -222,7 +235,8 @@ export function selectDragBranchCandidate(
     const proj = candidate.axis === 'x' ? dx * candidate.sign : dy * candidate.sign
     if (proj <= 0) continue
     const score = proj / dist
-    if (score > bestScore) {
+    // Competing directional branches need a heading within 60 degrees.
+    if (score >= 0.5 && score > bestScore) {
       bestScore = score
       best = candidate
     }
@@ -337,6 +351,7 @@ export function releasePrototypeDragScrub(options: PrototypeDragReleaseOptions) 
         transitionFrom: targetBase.transitionFrom,
         transitionSerial: targetBase.transitionSerial,
         changeToTransition: targetBase.changeToTransition,
+        visibilityTransition: targetBase.visibilityTransition,
         transitionFallback: targetBase.transitionFallback,
       } : ended
     } catch (error) {
@@ -358,13 +373,15 @@ export function releasePrototypeDragScrub(options: PrototypeDragReleaseOptions) 
     options.setDragPreview(null)
     options.commitState(committed, scroll)
     const startP = scrub.progress
-    if (startP >= 0.99 || !options.canAnimate) {
+    const duration = committed.transitionMs ?? scrub.targetState.transitionMs ?? 280
+    const style = committed.transitionStyle ?? scrub.targetState.transitionStyle
+    if (startP >= 0.99 || !options.canAnimate || duration <= 0 || style === 'none') {
       options.setCancel(null)
       options.setClockActive(false)
       options.setProgress(1)
       return
     }
-    const remainingMs = Math.max(80, Math.round((committed.transitionMs || scrub.targetState.transitionMs || 280) * (1 - startP)))
+    const remainingMs = Math.max(80, Math.round(duration * (1 - startP)))
     const easing = committed.transitionEasing ?? scrub.targetState.transitionEasing ?? 'ease-out'
     const springParams = committed.transitionSpringParams ?? scrub.targetState.transitionSpringParams
     let cancelCommit: () => void = () => {}
@@ -390,7 +407,8 @@ export function releasePrototypeDragScrub(options: PrototypeDragReleaseOptions) 
   restored = withoutInFlightTransition(restored)
   if (restored !== base) options.restoreState(restored)
   const startP = scrub.progress
-  if (startP <= 0.01 || !options.canAnimate) {
+  const duration = scrub.targetState.transitionMs ?? 280
+  if (startP <= 0.01 || !options.canAnimate || duration <= 0 || scrub.targetState.transitionStyle === 'none') {
     options.setCancel(null)
     options.setClockActive(false)
     restoreScroll(options, scrub.departingScroll)
@@ -398,7 +416,7 @@ export function releasePrototypeDragScrub(options: PrototypeDragReleaseOptions) 
     options.setProgress(1)
     return
   }
-  const revertMs = Math.max(120, Math.round((scrub.targetState.transitionMs || 280) * Math.max(0.4, startP)))
+  const revertMs = Math.max(120, Math.round(duration * Math.max(0.4, startP)))
   let cancel: () => void = () => {}
   cancel = startTransitionClock(revertMs, (t) => {
     // A newer navigation cancels the rebound so this stale clock can never
