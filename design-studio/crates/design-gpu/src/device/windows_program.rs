@@ -54,7 +54,7 @@ impl super::Frame<'_> {
     pub(crate) fn prepare_glass_texture(
         &self,
         node: &futureox_design_kernel::gpu::GpuNode,
-        needs_filter: bool,
+        scalar_filter: Option<(super::Surface, super::Surface)>,
     ) -> Result<(), String> {
         use super::{
             FLOAT_PAINT_OPTIONS, FloatPaintPipelines, VectorPipelineOptions, vector_pipeline_stages,
@@ -111,11 +111,11 @@ impl super::Frame<'_> {
                 },
             ))
         };
-        let filter = needs_filter
+        let filter = scalar_filter.is_some()
             && gpu.float_filter.get().is_none()
             && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 3);
         let start = gpu.begin_lazy_compile()?;
-        let (a, b, c) = std::thread::scope(|scope| -> Result<_, String> {
+        let (a, b, c, pending) = std::thread::scope(|scope| -> Result<_, String> {
             let task = std::thread::Builder::new()
                 .name("fxc-texture".into())
                 .spawn_scoped(scope, || compile(8, EXACT_TEXTURE_NORMAL));
@@ -125,6 +125,30 @@ impl super::Frame<'_> {
                     .spawn_scoped(scope, || compile(34, EXACT_ANALYTIC_GLASS))
             });
             let c = filter.then(|| gpu.build_float_filter());
+            // The filter generally finishes before the optical compiler.
+            // Use the same thread for the next two known scalar passes. Never
+            // speculate on a different blend, displaced surface or cache hit.
+            let mut pending = Vec::new();
+            if matches!(&c, Some((_, false)))
+                && let Some(Ok(optical)) = &optical
+                && !optical.is_finished()
+                && let Some((layer, backdrop)) = scalar_filter
+                && node.children.is_empty()
+                && !node.passthrough
+                && node
+                    .effects
+                    .iter()
+                    .all(|fx| !fx.visible || matches!(fx.kind.as_str(), "glass" | "texture"))
+            {
+                let normal_fill = node.fills.iter().any(|p| p.visible && p.blend == "normal");
+                for (mode, key) in
+                    scalar_glass_passes(layer, backdrop, normal_fill, node.blend == "normal")
+                {
+                    if by_mode[key].get().is_none() {
+                        pending.push((key, compile(mode, key)?));
+                    }
+                }
+            }
             let a = match optical {
                 Some(Ok(task)) => task.join().map_err(|_| "FXC glass compiler stopped")?,
                 _ => compile(34, EXACT_ANALYTIC_GLASS),
@@ -133,10 +157,12 @@ impl super::Frame<'_> {
                 Ok(task) => task.join().map_err(|_| "FXC texture compiler stopped")?,
                 Err(_) => compile(8, EXACT_TEXTURE_NORMAL),
             };
-            Ok((a?, b?, c))
+            Ok((a?, b?, c, pending))
         })?;
         gpu.finish_lazy_compile(
-            if filter {
+            if !pending.is_empty() {
+                "float_glass_texture_composite"
+            } else if filter {
                 "float_glass_texture_filter"
             } else {
                 "float_glass_texture"
@@ -144,13 +170,37 @@ impl super::Frame<'_> {
             start,
         );
         gpu.check_errors()?;
-        if let Some(pipeline) = c {
+        if let Some((pipeline, _)) = c {
             gpu.float_filter.get_or_init(|| pipeline);
+        }
+        for (key, pipeline) in pending {
+            by_mode[key].get_or_init(|| pipeline);
         }
         glass.get_or_init(|| a);
         texture.get_or_init(|| b);
         Ok(())
     }
+}
+
+// Use the same output and first two input rectangles as compose and
+// replace_backdrop. Only these twelve coordinates enter the point proof.
+fn scalar_glass_passes(
+    layer: super::Surface,
+    backdrop: super::Surface,
+    normal_fill: bool,
+    normal_backdrop: bool,
+) -> impl Iterator<Item = (usize, usize)> {
+    [(3, layer, normal_fill), (25, backdrop, normal_backdrop)]
+        .into_iter()
+        .filter_map(move |(mode, target, required)| {
+            if !required {
+                return None;
+            }
+            let mut u = super::parameters(target.rect, &[layer, target]);
+            u[240] = 1.;
+            let key = slot(mode, &u);
+            matches!(key, POINT_NORMAL | POINT_REPLACE).then_some((mode, key))
+        })
 }
 
 #[cfg(windows)]

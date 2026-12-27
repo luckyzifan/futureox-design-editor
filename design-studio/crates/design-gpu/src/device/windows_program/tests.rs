@@ -47,6 +47,33 @@ fn fxc_area_keeps_exact_operations_and_other_backends_keep_their_source() {
 }
 
 #[test]
+fn scalar_glass_only_prepares_demanded_point_passes() {
+    use super::super::{Rect, Surface};
+    let layer = Surface {
+        id: 1,
+        rect: Rect::new(-7, 8, 64, 64),
+    };
+    let backdrop = Surface {
+        id: 2,
+        rect: Rect::new(0, 0, 1920, 1080),
+    };
+    let plans = |a, b, fill, normal| scalar_glass_passes(a, b, fill, normal).collect::<Vec<_>>();
+    assert_eq!(
+        plans(layer, backdrop, true, true),
+        [(3, POINT_NORMAL), (25, POINT_REPLACE)]
+    );
+    assert_eq!(plans(layer, backdrop, false, true), [(25, POINT_REPLACE)]);
+    assert_eq!(plans(layer, backdrop, true, false), [(3, POINT_NORMAL)]);
+    assert!(plans(layer, backdrop, false, false).is_empty());
+    let wide = Surface {
+        rect: Rect::new(1_048_577, 0, 64, 64),
+        ..layer
+    };
+    assert!(plans(wide, backdrop, true, true).is_empty());
+    assert_eq!(plans(layer, wide, true, true), [(3, POINT_NORMAL)]);
+}
+
+#[test]
 fn cache_separates_command_variants_and_rejects_unsafe_point_sampling() {
     let mut u = [0.; 256];
     assert_eq!(slot(0, &u), 0);

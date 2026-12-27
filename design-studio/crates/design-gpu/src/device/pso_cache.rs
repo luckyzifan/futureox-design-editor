@@ -108,7 +108,7 @@ impl Dx12Artifacts {
         } else {
             Fragment::Paint(mode)
         };
-        self.get(device, source, stage)
+        self.get(device, source, stage).0
     }
 
     fn get(
@@ -116,16 +116,24 @@ impl Dx12Artifacts {
         device: &wgpu::Device,
         source: &str,
         stage: Fragment,
-    ) -> Option<wgpu::ShaderModule> {
-        self.compiler.fragment(
+    ) -> (Option<wgpu::ShaderModule>, bool) {
+        // Disk presence is a scheduling hint only. The compiler still validates
+        // every blob and can rebuild it. Never probe or read the cache twice.
+        let mut disk_entry = false;
+        let module = self.compiler.fragment(
             device,
             source,
             stage,
-            |key| self.disk.load(key).ok().flatten(),
+            |key| {
+                let bytes = self.disk.load(key).ok().flatten();
+                disk_entry = bytes.is_some();
+                bytes
+            },
             |key, data| {
                 let _ = self.disk.store(key, data);
             },
-        )
+        );
+        (module, disk_entry)
     }
 }
 
@@ -138,19 +146,19 @@ impl super::NativeGpu {
             } else {
                 Fragment::Area
             };
-            return cache.get(&self.device, &cache.area, stage);
+            return cache.get(&self.device, &cache.area, stage).0;
         }
         None
     }
 
-    pub(super) fn filter_fragment(&self) -> Option<wgpu::ShaderModule> {
+    pub(super) fn filter_fragment(&self) -> (Option<wgpu::ShaderModule>, bool) {
         #[cfg(windows)]
         if let (Some(cache), super::filter_programs::Filter::Source(source)) =
             (&self.dx12_artifacts, &self.float_filter_module)
         {
             return cache.get(&self.device, source, Fragment::Filter);
         }
-        None
+        (None, false)
     }
 }
 
