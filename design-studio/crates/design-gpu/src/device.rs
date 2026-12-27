@@ -1141,7 +1141,7 @@ impl NativeGpu {
 
     fn byte_paint_pipeline(
         &self,
-        u: &[f32; 256],
+        u: &mut [f32; 256],
         over: bool,
     ) -> Result<&wgpu::RenderPipeline, String> {
         match &self.compose {
@@ -1157,7 +1157,7 @@ impl NativeGpu {
                 ..
             } => {
                 let mode = float_paint_mode(u[16])?;
-                let key = self.paint_slot(mode, u);
+                let key = self.byte_paint_slot(mode, u);
                 let slots = if over { over_table } else { paint };
                 let slot = &slots[key];
                 if let Some(pipeline) = slot.get() {
@@ -1178,7 +1178,7 @@ impl NativeGpu {
             }
         }
     }
-    fn byte_planes_pipeline(&self, u: &[f32; 256]) -> Result<&wgpu::RenderPipeline, String> {
+    fn byte_planes_pipeline(&self, u: &mut [f32; 256]) -> Result<&wgpu::RenderPipeline, String> {
         match &self.compose {
             ComposePipelines::Generic { planes, .. } => Ok(planes),
             ComposePipelines::PerMode {
@@ -1187,7 +1187,7 @@ impl NativeGpu {
                 ..
             } => {
                 let mode = float_paint_mode(u[16])?;
-                let key = self.paint_slot(mode, u);
+                let key = self.byte_paint_slot(mode, u);
                 let slot = &planes[key];
                 if let Some(pipeline) = slot.get() {
                     return Ok(pipeline);
@@ -2752,7 +2752,7 @@ impl<'a> Frame<'a> {
         } else if instances.is_some() {
             self.gpu.solid_pipeline(solid_batch::Kind::Paint)?
         } else {
-            self.gpu.byte_paint_pipeline(&u, over)?
+            self.gpu.byte_paint_pipeline(&mut u, over)?
         };
         if self.uniforms.len() + 1024 > UNIFORM_BYTES as usize
             || self.uniforms.len() / 1024 >= self.gpu.commands_per_submission
@@ -2830,7 +2830,7 @@ impl<'a> Frame<'a> {
         u[16] = mode;
         configure(&mut u);
         let gpu = self.gpu;
-        let pipeline = gpu.byte_planes_pipeline(&u)?;
+        let pipeline = gpu.byte_planes_pipeline(&mut u)?;
         self.draw_planes(targets, u, &[], None, pipeline, true)?;
         Ok(targets.to_vec())
     }

@@ -10,10 +10,8 @@
 //! On Windows, `WinD3D12SharedTexture` (`futureox_design_kernel::native_accel`)
 //! allocates a `D3D12_HEAP_FLAG_SHARED` RGBA8 texture with a real NT handle;
 //! on Linux, `vulkan_loader_available()` probes `libvulkan.so.1` for DMA-BUF
-//! capability. Until direct wgpu→DXGI/Vulkan cross-device blit synchronization
-//! is active on the current driver, `SharedTexturePool::present` fails closed
-//! with `SHARED_TEXTURE_UNSUPPORTED` rather than degrading pixels or leaking
-//! non-kernel memfd handles.
+//! capability. The Windows producer in dxgi_pool uses the live wgpu DX12
+//! device. Platforms without a producer fail closed.
 
 /// Trusted host env opt-in for cross-platform direct shared-texture presentation.
 pub fn direct_surface_env_enabled() -> bool {
@@ -59,17 +57,17 @@ pub fn platform_shared_surface_probe() -> (&'static str, bool) {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(windows, target_os = "macos")))]
 use futureox_design_gpu::SurfaceRenderInfo;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub const SHARED_TEXTURE_UNSUPPORTED_CODE: &str = "SHARED_TEXTURE_UNSUPPORTED";
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(windows, target_os = "macos")))]
 #[derive(Debug, Default)]
 pub struct SharedTexturePool;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(windows, target_os = "macos")))]
 #[derive(Debug)]
 pub struct PresentedSharedTexture {
     pub width: u32,
@@ -79,7 +77,7 @@ pub struct PresentedSharedTexture {
     pub handle_id: u64,
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl SharedTexturePool {
     pub fn new() -> Self {
         Self

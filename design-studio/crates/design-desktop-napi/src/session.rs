@@ -21,10 +21,12 @@ use std::sync::{Mutex, OnceLock, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+use crate::dxgi_pool::{SharedPixelFormat, SharedSlotReleaser, SharedTexturePool};
 #[cfg(target_os = "macos")]
 use crate::iosurface_metal::{SharedPixelFormat, SharedSlotReleaser, SharedTexturePool};
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(windows, target_os = "macos")))]
 use crate::dxgi_stub::SharedTexturePool;
 
 const GPU_INIT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -118,7 +120,7 @@ enum Command {
 
 struct SessionHandle {
     tx: mpsc::Sender<Command>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     releaser: SharedSlotReleaser,
     thread: Option<JoinHandle<()>>,
 }
@@ -126,7 +128,7 @@ struct SessionHandle {
 struct SessionRegistry {
     next_id: AtomicU64,
     sessions: Mutex<HashMap<u64, SessionHandle>>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     retired_releasers: Mutex<HashMap<u64, SharedSlotReleaser>>,
 }
 
@@ -135,12 +137,12 @@ fn registry() -> &'static SessionRegistry {
     REGISTRY.get_or_init(|| SessionRegistry {
         next_id: AtomicU64::new(1),
         sessions: Mutex::new(HashMap::new()),
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         retired_releasers: Mutex::new(HashMap::new()),
     })
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 fn prune_retired_releaser_if_empty(session_id: u64) {
     if let Ok(mut retired) = registry().retired_releasers.lock()
         && retired
@@ -513,7 +515,7 @@ impl WorkerState {
         })
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     fn handle_render_shared_texture(
         &mut self,
         options_json: &str,
@@ -522,7 +524,7 @@ impl WorkerState {
         let gpu = self.gpu.as_mut().ok_or_else(|| {
             NapiError::with_code(
                 "SHARED_TEXTURE_UNSUPPORTED",
-                "Shared texture presentation requires an active Metal GPU session",
+                "Shared texture presentation requires an active compatible GPU session",
             )
         })?;
         let engine = self.engine.as_mut().ok_or_else(|| {
@@ -544,6 +546,15 @@ impl WorkerState {
         };
         let unpremultiply = env_truthy("FUTUREOX_SHARED_TEXTURE_UNPREMUL");
 
+        #[cfg(windows)]
+        if u64::from(options.width).saturating_mul(u64::from(options.height)).saturating_mul(8)
+            > gpu.surface_budget_bytes()
+        {
+            return Err(NapiError::with_code(
+                "SHARED_TEXTURE_UNSUPPORTED",
+                "DX12 preview slots exceed the host surface budget",
+            ));
+        }
         let pool = &mut self.shared_pool;
         let mut present_error: Option<(String, String)> = None;
         let render_result = gpu.render_to_surface(&scene, |device, queue, texture, info| {
@@ -565,6 +576,10 @@ impl WorkerState {
             }
         };
 
+        #[cfg(windows)]
+        let presented = pool.publish(presented).ok_or_else(|| {
+            NapiError::with_code("SESSION_CLOSED", "Native render session closed")
+        })?;
         self.frames += 1;
         self.full_frames += 1;
         self.total_render_ms += s_stats.render_ms;
@@ -601,7 +616,7 @@ impl WorkerState {
         })
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     fn handle_render_shared_texture(
         &mut self,
         _options_json: &str,
@@ -610,7 +625,7 @@ impl WorkerState {
         let _ = &self.shared_pool;
         Err(NapiError::with_code(
             crate::dxgi_stub::SHARED_TEXTURE_UNSUPPORTED_CODE,
-            "Zero-readback sharedTexture presentation is currently implemented on macOS Metal only",
+            "Zero-readback sharedTexture presentation is unavailable on this platform",
         ))
     }
 
@@ -699,9 +714,9 @@ pub fn create_session(options_json: Option<String>) -> Result<CreatedSessionInfo
     let (cmd_tx, cmd_rx) = mpsc::channel::<Command>();
     let (init_tx, init_rx) =
         mpsc::sync_channel::<Result<(String, Option<AdapterDescription>), NapiError>>(1);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     let (shared_pool, releaser) = SharedTexturePool::new();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let shared_pool = SharedTexturePool::new();
 
     let thread = std::thread::Builder::new()
@@ -836,7 +851,7 @@ pub fn create_session(options_json: Option<String>) -> Result<CreatedSessionInfo
             session_id,
             SessionHandle {
                 tx: cmd_tx,
-                #[cfg(target_os = "macos")]
+                #[cfg(any(windows, target_os = "macos"))]
                 releaser,
                 thread: Some(thread),
             },
@@ -980,7 +995,7 @@ pub fn render_shared_texture(
 }
 
 pub fn release_shared_texture(session_id: u64, handle_id: u64) -> bool {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         let releaser = {
             let active = registry()
@@ -1007,7 +1022,7 @@ pub fn release_shared_texture(session_id: u64, handle_id: u64) -> bool {
         }
         released
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (session_id, handle_id);
         false
@@ -1036,7 +1051,7 @@ pub fn destroy_session(session_id: u64) -> Result<(), NapiError> {
         // Register the releaser in `retired_releasers` BEFORE releasing the
         // `sessions` lock so concurrent `release_shared_texture` calls never
         // observe a gap where `session_id` is absent from both maps.
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         if let Ok(mut retired) = registry().retired_releasers.lock() {
             retired.insert(session_id, handle.releaser.clone());
         }
@@ -1046,7 +1061,7 @@ pub fn destroy_session(session_id: u64) -> Result<(), NapiError> {
     // `Command::Shutdown` clears `idle` surfaces and detaches Metal texture
     // views while keeping any still-`in_flight` `OwnedIoSurfaceRef` retained
     // until `release_shared_texture` (`allReferencesReleased`) or teardown.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     handle.releaser.mark_closing();
     let (reply_tx, reply_rx) = mpsc::sync_channel(1);
     if handle.tx.send(Command::Shutdown { reply: reply_tx }).is_ok() {
@@ -1055,7 +1070,7 @@ pub fn destroy_session(session_id: u64) -> Result<(), NapiError> {
     if let Some(thread) = handle.thread.take() {
         let _ = thread.join();
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         handle.releaser.mark_shutdown_complete();
         prune_retired_releaser_if_empty(session_id);
@@ -1072,7 +1087,7 @@ pub fn destroy_all_sessions() {
     for id in ids {
         let _ = destroy_session(id);
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         let retired: Vec<SharedSlotReleaser> = registry()
             .retired_releasers

@@ -493,7 +493,7 @@ fn fxc_spectrum_matches_separately_rounded_binary32_taps() {
     for dispersion in [0., 0.001, 0.3, 1.] {
         u[40] = dispersion;
         let before = u;
-        prepare_glass_spectrum(&mut u);
+        prepare_glass_spectrum(&mut u, false);
         assert_eq!(u[..64], before[..64]);
         assert_eq!(u[97..], before[97..]);
         let mut weights = 0.0_f32;
@@ -545,7 +545,7 @@ fn windows_shaders_validate_for_both_compilers_and_byte_and_float_surfaces() {
         let compact = reachable::paint_source(&specialized).unwrap();
         assert_eq!(compact.matches("materialSample(").count(), 2);
         assert_eq!(compact.matches("materialRoot5(").count(), 2);
-        assert_eq!(programs.float.contains("fn fxcExactGlass("), compiler == "fxc");
+        assert!(programs.float.contains("fn fxcExactGlass("));
         validate(&area);
         validate(&filter);
         let float = programs.float.replace("\r\n", "\n").replace('\n', "\r\n");

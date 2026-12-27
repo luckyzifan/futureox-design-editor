@@ -4,8 +4,12 @@ use std::num::NonZeroU64;
 use windows::Win32::Graphics::Dxgi::*;
 
 mod budget;
+mod shared;
 mod startup;
+mod vulkan;
+pub use vulkan::render_instance;
 pub use budget::{BudgetMonitor, Headroom};
+pub use shared::SharedRgba;
 pub use startup::with_vulkan_startup;
 
 /// Pin the OS loader only for a host-requested startup measurement. The

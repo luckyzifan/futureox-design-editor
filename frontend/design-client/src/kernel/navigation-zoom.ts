@@ -37,6 +37,7 @@ export class NavigationZoom {
   private sampledAt = -Infinity
   private stableFrames = 0
   private intervals: number[] = []
+  private windowsCadence?: number[]
   private resumedBeforeQuiet = false
   private resumeGap = Infinity
   private direction?: 'in' | 'out' | 'pan-after-out'
@@ -131,6 +132,7 @@ export class NavigationZoom {
         this.resumedBeforeQuiet = true
         this.resumeGap = now - this.changedAt
       }
+      this.windowsCadence = undefined
       if (!this.active || reversedZoomDirection) this.intervals = []
       else if (now > this.changedAt) {
         this.intervals.push(now - this.changedAt)
@@ -182,7 +184,13 @@ export class NavigationZoom {
       (this.direction === 'in' || this.direction === 'out') ? settleHz : 0
     const rearmed = fastHz > 0 && this.resumeGap >= Math.max(48, 6000 / fastHz)
     if (adaptive && (!this.resumedBeforeQuiet || rearmed) && this.intervals.length >= CADENCE_REQUIRED_INTERVALS) {
-      const slowest = Math.max(...this.intervals)
+      // A 240 Hz host may deliver several callbacks per input packet.
+      // Reuse one ordered window until the next changed view. Keep the
+      // original arrival order for the final two samples below.
+      const orderedWindow = windowsOnAc && displayHz !== undefined && displayHz >= 200 && displayHz <= 1000
+        ? this.windowsCadence ??= [...this.intervals].sort((a, b) => a - b)
+        : undefined
+      const slowest = orderedWindow ? orderedWindow[CADENCE_INTERVALS - 1] : Math.max(...this.intervals)
       const zoom = this.direction === 'in' || this.direction === 'out'
       // For sustained, unfiltered high-rate zoom, wait four missing input
       // intervals. One slower sample immediately restores the usual floor.
@@ -197,9 +205,10 @@ export class NavigationZoom {
       // wheels, high-magnification filters, pans and short resumes guarded.
       if (zoom && !this.panning && !this.resumedBeforeQuiet && displayHz !== undefined &&
           displayHz >= 60 && displayHz <= 1000 && slowest <= 72) {
-        const ordered = [...this.intervals].sort((a, b) => a - b)
+        const ordered = orderedWindow ?? [...this.intervals].sort((a, b) => a - b)
         const cadence = ordered[CADENCE_INTERVALS - 2]
-        if (cadence <= 40 && this.intervals.slice(-2).every(dt => dt <= cadence * 1.25)) {
+        if (cadence <= 40 && this.intervals[CADENCE_INTERVALS - 2] <= cadence * 1.25 &&
+            this.intervals[CADENCE_INTERVALS - 1] <= cadence * 1.25) {
           const displayFrame = 1000 / displayHz
           const missed = 2 * cadence + displayFrame
           quiet = Math.min(quiet, Math.max(floor, missed, slowest + displayFrame))
@@ -215,7 +224,7 @@ export class NavigationZoom {
       // Starting a speculative native capture between two slower events
       // would force the rest of this burst back to the 160 ms resume guard.
       if (fastHz) {
-        const typical = [...this.intervals].sort((a,b)=>a-b)[CADENCE_INTERVALS/2]
+        const typical = (orderedWindow ?? [...this.intervals].sort((a,b)=>a-b))[CADENCE_INTERVALS/2]
         quiet = Math.min(quiet, Math.max(24, 3000/fastHz, Math.min(80,2*typical)))
       }
     }

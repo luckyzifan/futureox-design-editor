@@ -50,23 +50,27 @@ impl WindowsWorkspace {
         if bytes.is_empty() || bytes.len() > 16777216 || !bytes.len().is_multiple_of(4) {
             return Err("Invalid CUDA preview size");
         }
-        // An already admitted stream has no work to do for an entirely
-        // opaque plane. Never bypass the initial device and allocation check.
-        if self.0.is_some() && opaque(&bytes) {
-            return Ok(bytes);
-        }
-        let count = (bytes.len() / 4) as u32;
-        if self.0.as_ref().is_none_or(|a| a.1 < bytes.len()) {
+        // A Q12 pixel with alpha 255 is already resolved. Keep both
+        // opaque margins on the host. Still validate the requested CUDA
+        // device once, even for a fully opaque first frame.
+        let span = transfer_span(&bytes);
+        let capacity = span.len().max(4);
+        if self.0.as_ref().is_none_or(|a| a.1 < capacity) {
             self.clear();
             // SAFETY: the count is in [1, 4194304]. Null means no ownership.
-            let handle = NonNull::new(unsafe { futureox_preview_open(count) })
+            let handle = NonNull::new(unsafe { futureox_preview_open((capacity / 4) as u32) })
                 .ok_or("CUDA preview allocation failed")?;
-            self.0 = Some(Allocation(handle, bytes.len()));
+            self.0 = Some(Allocation(handle, capacity));
+        }
+        if span.is_empty() {
+            return Ok(bytes);
         }
         let ptr = self.0.as_ref().unwrap().0.as_ptr();
+        let active = &mut bytes[span];
+        let count = (active.len() / 4) as u32;
         // SAFETY: the exclusive vector covers count pixels. Synchronization
         // precedes every return and failures discard both allocations.
-        if unsafe { futureox_preview_run(ptr, bytes.as_mut_ptr(), count) } != 0 {
+        if unsafe { futureox_preview_run(ptr, active.as_mut_ptr(), count) } != 0 {
             self.clear();
             return Err("CUDA preview conversion failed");
         }
@@ -74,14 +78,48 @@ impl WindowsWorkspace {
     }
 }
 
-fn opaque(bytes: &[u8]) -> bool {
-    // Windows x64 is little-endian. Include the unaligned final pixel.
-    const ALPHA: u64 = 0xff00_0000_ff00_0000;
-    let (pairs, tail) = bytes.as_chunks::<8>();
-    pairs
-        .iter()
-        .all(|p| u64::from_le_bytes(*p) & ALPHA == ALPHA)
-        && (tail.is_empty() || tail[3] == 255)
+fn transfer_span(bytes: &[u8]) -> std::ops::Range<usize> {
+    if crate::CpuFeatures::detect().has(crate::cpu_features::X86_AVX2) {
+        // SAFETY: the host feature detector checks CPUID and XGETBV.
+        return unsafe { vector_span(bytes) };
+    }
+    scalar_span(bytes)
+}
+
+fn scalar_span(bytes: &[u8]) -> std::ops::Range<usize> {
+    let pixels = bytes.chunks_exact(4);
+    let Some(first) = pixels.clone().position(|pixel| pixel[3] != 255) else {
+        return 0..0;
+    };
+    let last = pixels.rev().position(|pixel| pixel[3] != 255).unwrap();
+    4 * first..bytes.len() - 4 * last
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn vector_span(bytes: &[u8]) -> std::ops::Range<usize> {
+    use std::arch::x86_64::*;
+    let high = _mm256_set1_epi32(0xff00_0000u32 as i32);
+    let opaque = |block: &[u8; 32]| {
+        // SAFETY: one complete unaligned block of eight pixels.
+        let pixels = unsafe { _mm256_loadu_si256(block.as_ptr().cast()) };
+        _mm256_testc_si256(pixels, high) != 0
+    };
+    let (blocks, _) = bytes.as_chunks::<32>();
+    let first = blocks.iter().take_while(|block| opaque(block)).count() * 32;
+    let (_, blocks) = bytes[first..].as_rchunks::<32>();
+    let last = bytes.len()
+        - blocks
+            .iter()
+            .rev()
+            .take_while(|block| opaque(block))
+            .count()
+            * 32;
+    let span = scalar_span(&bytes[first..last]);
+    if span.is_empty() {
+        0..0
+    } else {
+        first + span.start..first + span.end
+    }
 }
 
 #[test]
@@ -91,9 +129,12 @@ fn opaque_includes_every_alpha_and_tail() {
         let bytes = &mut pixels[1..];
         for i in 0..count {
             bytes[i * 4] = 0;
-            assert!(opaque(bytes));
+            assert!(transfer_span(bytes).is_empty());
             bytes[i * 4 + 3] = 254;
-            assert!(!opaque(bytes));
+            assert_eq!(transfer_span(bytes), 4 * i..4 * (i + 1));
+            bytes[3] = 0;
+            assert_eq!(transfer_span(bytes), 0..4 * (i + 1));
+            bytes[3] = 255;
             bytes[i * 4 + 3] = 255;
         }
     }
@@ -172,7 +213,7 @@ fn reusable_preview_is_exact_and_bounded() {
         assert!(src == expected);
         assert_eq!(src.as_ptr(), ptr);
     }
-    assert_eq!(pool.resident_bytes(), 4194304);
+    assert_eq!(pool.resident_bytes(), 4194304 - 256 * 4);
     assert!(pool.convert(vec![1; 7]).is_err());
     assert!(pool.convert(vec![1; 16777220]).is_err());
     pool.clear();
