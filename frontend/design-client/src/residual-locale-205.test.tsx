@@ -400,11 +400,18 @@ test('English fill, mask, blur, component assets and sketch library chrome follo
     expect(search!.value).toBe('Frame')
     const fillKindTrigger = () => document.querySelector<HTMLButtonElement>('button[aria-label="Fill type"], button[aria-label="填充类型"]')
     const fillKindOptionText = async (value: string) => {
+      const optionsToggle = document.querySelector<HTMLButtonElement>('[data-property-section="fill"] [data-testid="paint-options-toggle"]')
+      let openedPopover = false
+      if (!fillKindTrigger() && optionsToggle) {
+        await act(async () => { optionsToggle.click() })
+        openedPopover = true
+      }
       const trigger = fillKindTrigger()
       if (!trigger) return null
       if (!document.querySelector('.menu-select-menu')) await act(async () => { trigger.click() })
       const text = document.querySelector(`.menu-select-menu [role="option"][data-value="${value}"]`)?.textContent ?? null
       if (document.querySelector('.menu-select-menu')) await act(async () => { trigger.click() })
+      if (openedPopover && optionsToggle) await act(async () => { optionsToggle.click() })
       return text
     }
     expect(await fillKindOptionText('noise-image')).toBe('Noise image preset')

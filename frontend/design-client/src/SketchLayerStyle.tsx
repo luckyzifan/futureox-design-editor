@@ -1,12 +1,13 @@
 import { SketchLibraryActions } from './SketchLibraryActions'
 import { assetLink, editLibrary, unlinkAsset } from './sketch-library-links'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ExternalLink, Layers, Link2Off, Paintbrush, Plus, RotateCcw, Type, Upload } from 'lucide-react'
 import { emptySystem } from './design-system'
+import { useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
 import { allParents } from './geometry'
 import { isEffectivelyLocked } from './layer-lock'
-import { menuOverlayOwnsEscape, modalPopoverOwnsNode } from './modal-keyboard'
+import { isCompositionKey, menuOverlayOwnsEscape, modalPopoverOwnsNode } from './modal-keyboard'
 import { type DesignDocument, type DesignNode, uid } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
@@ -31,17 +32,24 @@ import {
   updateSketchTextStyle,
 } from './sketch-text-style'
 
-export function SketchLayerStyle({ editor, node }: { editor: Editor; node: DesignNode }) {
+export function SketchLayerStyle({ editor, node, heading }: { editor: Editor; node: DesignNode; heading?: string }) {
   const { tr, locale } = usePropertyText()
-  const en = locale === 'en'
-  const { doc } = editor.state, session = editor.sessionGeneration
-  const isText = node.kind === 'text'
+  const en = typeof locale === 'string' && locale.toLowerCase().startsWith('en')
+  const doc = useSyncExternalStore(editor.subscribe, () => editor.state.doc, () => editor.state.doc)
+  const page = useSyncExternalStore(editor.subscribe, () => editor.state.page, () => editor.state.page)
+  const busy = useSyncExternalStore(editor.subscribe, () => editor.state.busy, () => editor.state.busy)
+  const interactionActive = useSyncExternalStore(editor.subscribe, () => editor.interactionActive, () => editor.interactionActive)
+  const selection = useSyncExternalStore(editor.subscribe, () => editor.state.selection, () => editor.state.selection)
+  const readOnly = useEditorReadOnly(editor)
+  const session = editor.sessionGeneration
+  const liveNode = doc.nodes[node.id] ?? node
+  const isText = liveNode.kind === 'text'
   const styles = Object.entries(doc.designSystem?.styles || {}).filter(([, style]) => style.kind === (isText ? 'text' : 'paint'))
-  const currentRef = isText ? node.styleRefs?.textStyle : node.styleRefs?.fills
+  const currentRef = isText ? liveNode.styleRefs?.textStyle : liveNode.styleRefs?.fills
   const current = styles.find(([id]) => id === currentRef)
   const category = isText ? 'text' : 'layer'
   const linked = current && assetLink(doc, category, current[0])
-  const overridden = !!current && (isText ? isSketchTextStyleOverridden(doc, node) : !!node.sketchLayerStyleOverridden)
+  const overridden = !!current && (isText ? isSketchTextStyleOverridden(doc, liveNode) : !!liveNode.sketchLayerStyleOverridden)
   const groupedStyles = styles
     .map(([id, style]) => ({
       id,
@@ -52,19 +60,20 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
       a.group.localeCompare(b.group) || a.style.name.localeCompare(b.style.name) || a.id.localeCompare(b.id))
   const editableStyles = groupedStyles.filter(({ id }) => !!editableAsset(doc, category, id))
   const rootRef = useRef<HTMLDivElement>(null)
+  const headingRef = useRef<HTMLHeadingElement>(null)
   const [creating, setCreating] = useState(false), [name, setName] = useState('')
   const [choosingUpdateTarget, setChoosingUpdateTarget] = useState(false)
   useEffect(() => {
     if (!creating && !choosingUpdateTarget) return
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null
-      if (target && !rootRef.current?.contains(target) && !modalPopoverOwnsNode(target)) {
+      if (target && !rootRef.current?.contains(target) && !headingRef.current?.contains(target) && !modalPopoverOwnsNode(target)) {
         setCreating(false)
         setChoosingUpdateTarget(false)
       }
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+      if (event.key !== 'Escape' || event.defaultPrevented || isCompositionKey(event)) return
       if (menuOverlayOwnsEscape() || document.querySelector('[aria-modal="true"]')) return
       event.preventDefault()
       event.stopPropagation()
@@ -80,16 +89,27 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
   }, [creating, choosingUpdateTarget])
   const parents = editor.parentMap(doc)
   const protectedScope = createProtectedNodeScope(doc, parents)
-  const disabledFields = node.instanceOrigin ? disabledOverrideFields(doc, node.id) : null
+  const disabledFields = liveNode.instanceOrigin ? disabledOverrideFields(doc, liveNode.id) : null
   const styleOverrideDisabled = !!disabledFields && (isText
     ? disabledFields.has('textStyle')
     : disabledFields.has('layerStyle') || disabledFields.has('fillColor'))
-  const canEdit = () => !editor.readOnly && editor.state.doc.id === doc.id && editor.sessionGeneration === session &&
-    editor.state.selection.length === 1 && editor.state.selection[0] === node.id &&
+  const editableNow = !readOnly && !busy && !interactionActive &&
+    selection.length === 1 && selection[0] === liveNode.id &&
+    !isProtectedPage(doc, page) &&
+    protectedNodeReason(doc, liveNode.id, protectedScope) === null &&
+    !isEffectivelyLocked(doc, liveNode.id, parents) && !liveNode.instance && !styleOverrideDisabled
+  useEffect(() => {
+    if (!editableNow) {
+      setCreating(false)
+      setChoosingUpdateTarget(false)
+    }
+  }, [editableNow])
+  const canEdit = () => editableNow && !editor.readOnly && editor.state.doc.id === doc.id && editor.sessionGeneration === session &&
+    editor.state.selection.length === 1 && editor.state.selection[0] === liveNode.id &&
     !editor.state.busy && !editor.interactionActive &&
     !isProtectedPage(doc, editor.state.page) &&
-    protectedNodeReason(doc, node.id, protectedScope) === null &&
-    !isEffectivelyLocked(doc, node.id, parents) && !node.instance && !styleOverrideDisabled
+    protectedNodeReason(doc, liveNode.id, protectedScope) === null &&
+    !isEffectivelyLocked(doc, liveNode.id, parents) && !liveNode.instance && !styleOverrideDisabled
   const change = (label: string, edit: (document: DesignDocument, selected: DesignNode) => void) => {
     if (!canEdit() || !commitPendingEdits(editor) || !canEdit()) return false
     return editor.change(label, draft => {
@@ -142,8 +162,37 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
     : (en ? 'Open in Assets View' : '在资源视图中打开')
 
   const textStyleValue = isText && current ? current[1].value as Typography : undefined
+  const actionsBar = (
+    <div className="sketch-layer-style-actions">
+      <button type="button" aria-label={createLabel} title={createLabel} disabled={!canEdit()}
+        aria-expanded={creating} onClick={() => { setChoosingUpdateTarget(false); setCreating(open => !open); setName('') }}>
+        <Plus size={13} />{en ? 'Create' : '创建'}
+      </button>
+      <button type="button" aria-label={updateLabel} title={updateLabel} disabled={!!linked || (current ? !editableAsset(doc, category, current[0]) : !editableStyles.length) || !canEdit()}
+        aria-expanded={choosingUpdateTarget} data-overridden={overridden || undefined}
+        onClick={() => {
+          setCreating(false)
+          if (current) update(current[0])
+          else setChoosingUpdateTarget(value => !value)
+        }}>
+        <Upload size={13} />{en ? 'Update' : '更新'}
+      </button>
+      <button type="button" aria-label={detachLabel} title={detachLabel} disabled={!current || !canEdit()} onClick={detach}>
+        <Link2Off size={13} />{en ? 'Detach' : '解绑'}
+      </button>
+      {current && (
+        <button type="button" aria-label={resetLabel} title={resetLabel}
+          disabled={!overridden || !canEdit()} data-overridden={overridden || undefined}
+          onClick={reset}>
+          <RotateCcw size={13} />{en ? 'Reset' : '重设'}
+        </button>
+      )}
+    </div>
+  )
 
-  return <div ref={rootRef} className="sketch-layer-style" data-testid={isText ? 'sketch-text-style' : 'sketch-layer-style'} data-style-mode={category}>
+  return <>
+    {heading && <h3 ref={headingRef} className="sketch-style-heading"><span>{heading}</span>{actionsBar}</h3>}
+    <div ref={rootRef} className="sketch-layer-style" data-testid={isText ? 'sketch-text-style' : 'sketch-layer-style'} data-style-mode={category}>
     <label>
       {labelText}
       {isText ? <Type size={14} className="style-icon" aria-hidden /> : <Paintbrush size={14} className="style-icon" aria-hidden />}
@@ -184,31 +233,7 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
         }}
       />
     </label>
-    <div className="sketch-layer-style-actions">
-      <button type="button" aria-label={createLabel} title={createLabel} disabled={!canEdit()}
-        aria-expanded={creating} onClick={() => { setChoosingUpdateTarget(false); setCreating(open => !open); setName('') }}>
-        <Plus size={13} />{en ? 'Create' : '创建'}
-      </button>
-      <button type="button" aria-label={updateLabel} title={updateLabel} disabled={!!linked || (current ? !editableAsset(doc, category, current[0]) : !editableStyles.length) || !canEdit()}
-        aria-expanded={choosingUpdateTarget} data-overridden={overridden || undefined}
-        onClick={() => {
-          setCreating(false)
-          if (current) update(current[0])
-          else setChoosingUpdateTarget(value => !value)
-        }}>
-        <Upload size={13} />{en ? 'Update' : '更新'}
-      </button>
-      <button type="button" aria-label={detachLabel} title={detachLabel} disabled={!current || !canEdit()} onClick={detach}>
-        <Link2Off size={13} />{en ? 'Detach' : '解绑'}
-      </button>
-      {current && (
-        <button type="button" aria-label={resetLabel} title={resetLabel}
-          disabled={!overridden || !canEdit()} data-overridden={overridden || undefined}
-          onClick={reset}>
-          <RotateCcw size={13} />{en ? 'Reset' : '重设'}
-        </button>
-      )}
-    </div>
+    {!heading && actionsBar}
     {current && !linked && (
       <div className="sketch-style-include-flags">
         {isText && textStyleValue ? (
@@ -323,9 +348,10 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
       <input autoFocus aria-label={isText ? (en ? 'Text style name' : '字符样式名称') : (en ? 'Layer style name' : '图层样式名称')} value={name} maxLength={200}
         onChange={event => setName(event.target.value)}
         onKeyDown={event => {
-          if (event.key === 'Escape') { event.stopPropagation(); setCreating(false) }
+          if (event.key === 'Escape' && !isCompositionKey(event.nativeEvent)) { event.stopPropagation(); setCreating(false) }
         }} />
       <button type="submit" disabled={!name.trim() || !canEdit()}>{en ? 'Save' : '保存'}</button>
     </form>}
   </div>
+  </>
 }

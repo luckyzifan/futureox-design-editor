@@ -28,7 +28,7 @@ import { SketchFrameTemplates } from './SketchTemplateBrowser'
 import { GraphicTemplatePanel } from './GraphicTemplatePanel'
 import { CanvasContextMenu } from './CanvasContextMenu'
 import { ActionContextMenu } from './ActionContextMenu'
-import { pageShowsBackgroundInExports, removeSketchExportFormatIndex, setPageShowsBackgroundInExports } from './export-metadata'
+import { removeSketchExportFormatIndex } from './export-metadata'
 import { propertyUnits, styleUnitDescription } from './property-units'
 import { UnitNumberField } from './UnitNumberField'
 import { ScaleInspector } from './ScaleInspector'
@@ -50,15 +50,16 @@ import { SketchStartPoints } from './SketchStartPoints'
 import { FloatingColorPanelHost, SolidFillColorInput } from './ColorPickerPopover'
 import { PaintEditor, PAINT_BLENDS as blends, PencilCapSection } from './PaintEditor'
 import { colorSpaceName, defaultColorSettings, withDocumentSpace } from './color'
-import { documentFitsUnmanagedSrgb, rewriteDocumentColorsForSpace, type PickerSpace } from './color-field'
+import { rewriteDocumentColorsForSpace, type PickerSpace } from './color-field'
 import { FigmaSharedStylePicker } from './FigmaSharedStylePicker'
 import { beginSharedStyleEdit, detachEditedSharedStyles } from './inspector-style-edit'
 import { editableFillRows, isPlainSketchGroupTintHost, isSketchInstanceTintPaint } from './sketch-tint-fills'
 import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderControls'
 import { SketchDashGapControls } from './SketchDashGapControls'
 import { StrokeProfilePanel, syncIndividualStrokeWidth } from './StrokeProfilePanel'
-import { TextInput } from './TextEditor'
 import { detachTextPath } from './text-path-link'
+import { FigmaGroupCornerAppearance, FigmaGroupFillsBody, FigmaGroupStrokesBody, FigmaVectorCornerAppearance, figmaGroupAddOrReplaceFill, figmaGroupAddOrReplaceStroke, figmaGroupCornerTargets, figmaGroupEditableDescendants, isPlainFigmaGroup } from './FigmaGroupStyleInspector'
+import { FigmaPageBackgroundSection, FigmaStrokeBlock } from './FigmaInspectorCompactControls'
 import { SketchDataDialog } from './SketchDataDialog'
 import { TextStylePanel } from './TextStylePanel'
 import { TextSizingControls } from './TextSizingControls'
@@ -168,13 +169,6 @@ const stackNames = { fills: '填充', strokes: '描边', effects: '效果' } as 
 function formatArcDegrees(value: number) {
   return String(Number((Math.round(value * 100) / 100).toFixed(2)))
 }
-
-type UnmanagedColorProfileOrigin = {
-  session: number
-  documentId: string
-  rasterProfile: import('./model').DesignDocument['rasterProfile']
-}
-const unmanagedColorProfileOrigin = new WeakMap<Editor, UnmanagedColorProfileOrigin>()
 
 // Camera presentation updates re-render the parent shell. The controls consume
 // the editor's independent panel snapshot and must not rebuild for those frames.
@@ -399,6 +393,9 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
               }}>⇄</button>
           </div>
         </section>}
+        {uiMode === 'figma' ? (
+          <FigmaPageBackgroundSection editor={editor} pageId={s.page} background={page.background} />
+        ) : (
         <section data-property-section="page">
           <h3>{tr("页面")}</h3>
           <PageColorRow className={sketchColor ? 'sketch-document-field' : 'paint-row'}>
@@ -413,7 +410,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
             <ColorInput
               label={tr(sketchColor ? "画布颜色" : "页面背景")}
               value={canvasColor?.color ?? (page.background === 'transparent' ? '#f5f5f5' : page.background)}
-              editableHex={uiMode === 'figma' || !!canvasColor}
+              editableHex={!!canvasColor}
               onChange={(color) =>
                 editor.change('页面背景', (d) => {
                   if (canvasColor) setSketchPageColor(d, s.page, { enabled: true, color })
@@ -424,111 +421,13 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
                 })
               }
             />
-            {uiMode === 'figma' && (() => {
-              const hiddenBg = page.background === 'transparent' || page.background === '#00000000'
-              const hexMatch = /^#([0-9a-f]{6})([0-9a-f]{2})?$/i.exec(page.background)
-              const bgAlpha = hiddenBg ? 0 : hexMatch?.[2] ? Math.round((parseInt(hexMatch[2], 16) / 255) * 100) : 100
-              const bgBase = hexMatch ? `#${hexMatch[1]}` : '#f5f5f5'
-              const pageBgLabels = { en: { opacity: 'Background opacity %', toggle: hiddenBg ? 'Show page background' : 'Hide page background' }, 'zh-CN': { opacity: '页面背景不透明度 %', toggle: hiddenBg ? '显示画布背景' : '隐藏画布背景' } }[locale]
-              return <div className="figma-page-bg-controls">
-                <NumberField historyLabel="页面背景不透明度" diagnosticFamily={10} unit="percent" label={pageBgLabels.opacity} value={bgAlpha} min={0} max={100}
-                  onChange={v => editor.change('页面背景', d => {
-                    const targetPage = d.pages.find(p => p.id === s.page)
-                    if (!targetPage) return
-                    const clamped = Math.max(0, Math.min(100, Math.round(v)))
-                    targetPage.background = clamped >= 100 ? bgBase : `${bgBase}${Math.round((clamped / 100) * 255).toString(16).padStart(2, '0')}`
-                  })} />
-                <button type="button" className="icon-btn" aria-label={pageBgLabels.toggle} title={pageBgLabels.toggle} aria-pressed={hiddenBg}
-                  onClick={() => editor.change('页面背景', d => {
-                    const targetPage = d.pages.find(p => p.id === s.page)
-                    if (targetPage) targetPage.background = hiddenBg ? '#f5f5f5' : '#00000000'
-                  })}>
-                  {hiddenBg ? <EyeOff size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
-                </button>
-              </div>
-            })()}
-            {!sketchColor && uiMode !== 'figma' && <span className="page-background-label">{tr("画布背景")}</span>}
+            {!sketchColor && <span className="page-background-label">{tr("画布背景")}</span>}
           </PageColorRow>
-          {uiMode === 'figma' && (() => {
-            const label = { en: 'Show in exports', 'zh-CN': '在导出中显示' }[locale]
-            return <label className="check-row" data-testid="page-show-in-exports">
-              <input
-                type="checkbox"
-                checked={pageShowsBackgroundInExports(s.doc, s.page)}
-                aria-label={label}
-                onChange={event => {
-                  const checked = event.currentTarget.checked
-                  editor.change('导出中显示页面背景', d => {
-                    setPageShowsBackgroundInExports(d, s.page, checked)
-                  })
-                }}
-              />
-              <span>{label}</span>
-            </label>
-          })()}
-          {uiMode === 'figma' && page.children.length > 0 && <div className="selection-actions">
-            <button type="button" data-testid="page-check-designs" disabled={s.busy || editor.interactionActive}
-              onClick={() => requestCheckDesigns(editor, [])}>
-              {{ en: 'Check designs', 'zh-CN': '检查设计' }[locale]}
-            </button>
-          </div>}
           {sketchStyles && onOpenDocumentColors ? <details className="sketch-document-view-options">
             <summary>{tr('视图选项')}</summary>{viewOptions}
-          </details> : uiMode !== 'figma' ? viewOptions : null}
+          </details> : viewOptions}
         </section>
-        {!sketchStyles && onOpenDocumentColors && <section data-property-section="color-profile" className="page-inspector-action">
-          <h3>{tr('色彩配置文件')}
-            <button type="button" aria-label={tr('色彩配置文件')} aria-haspopup="dialog" onClick={onOpenDocumentColors}>
-              {profile}
-            </button>
-            <button type="button" className="sketch-color-profile-switch"
-              data-testid="document-color-profile-switch"
-              aria-label={tr('切换色彩配置文件')}
-              title={tr('在 sRGB 与 Display P3 之间切换')}
-              disabled={s.busy || editor.interactionActive}
-              onClick={() => {
-                const wasUnmanaged = !s.doc.colorManagement
-                const priorRasterProfile = s.doc.rasterProfile
-                const current = (s.doc.colorManagement || defaultColorSettings()).documentSpace
-                const next = current === 'display-p3' ? 'srgb' : 'display-p3'
-                const savedOrigin = unmanagedColorProfileOrigin.get(editor)
-                const canRestoreUnmanaged =
-                  next === 'srgb' &&
-                  !!savedOrigin &&
-                  savedOrigin.session === editor.sessionGeneration &&
-                  savedOrigin.documentId === s.doc.id &&
-                  !!s.doc.colorManagement &&
-                  s.doc.colorManagement.referenceWhiteNits === defaultColorSettings().referenceWhiteNits &&
-                  s.doc.colorManagement.peakLuminanceNits === defaultColorSettings().peakLuminanceNits
-                let restoredUnmanaged = false
-                const outcome = editor.change('切换文档色彩配置文件', doc => {
-                  if ((current === 'srgb' || current === 'display-p3') && (next === 'srgb' || next === 'display-p3'))
-                    rewriteDocumentColorsForSpace(doc, current as PickerSpace, next, 'convert')
-                  if (canRestoreUnmanaged && documentFitsUnmanagedSrgb(doc)) {
-                    delete doc.colorManagement
-                    if (savedOrigin.rasterProfile === undefined) delete doc.rasterProfile
-                    else doc.rasterProfile = savedOrigin.rasterProfile
-                    restoredUnmanaged = true
-                    return
-                  }
-                  if (!doc.colorManagement && doc.rasterProfile === 'analytic') doc.rasterProfile = 'figma'
-                  doc.colorManagement = withDocumentSpace(doc.colorManagement, next)
-                  doc.schemaVersion = Math.max(doc.schemaVersion, 3) as 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
-                })
-                if (outcome.status === 'committed') {
-                  if (wasUnmanaged && next === 'display-p3') {
-                    unmanagedColorProfileOrigin.set(editor, {
-                      session: editor.sessionGeneration,
-                      documentId: s.doc.id,
-                      rasterProfile: priorRasterProfile,
-                    })
-                  } else if (restoredUnmanaged || next === 'srgb') {
-                    unmanagedColorProfileOrigin.delete(editor)
-                  }
-                }
-              }}>⇄</button>
-          </h3>
-        </section>}
+        )}
         {(sketchStyles || !onOpenPageVariables) && collections.length > 0 && (
           <section data-property-section="page-variable-modes" className="page-variable-modes">
             <h3>{locale === 'en' ? 'Variable modes' : '页面变量模式'}</h3>
@@ -546,9 +445,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
                 <Variable size={16} aria-hidden="true" />
               </button>
             </h3>
-            {collections.length > 0
-              ? <div className="page-variable-fields">{variableModeFields}</div>
-              : <p className="page-variables-empty">{locale === 'en' ? 'No variables yet' : '暂无本地变量'}</p>}
+            {collections.length > 0 && <div className="page-variable-fields">{variableModeFields}</div>}
           </section>
         )}
         {sketchStyles && onPreviewSketchStart && <SketchStartPoints editor={editor} english={locale === 'en'} play={onPreviewSketchStart} />}
@@ -556,7 +453,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
         {onOpenPageStyles && <section data-property-section="styles" className="page-inspector-action">
           <h3>{locale === 'en' ? 'Styles' : '样式'}
             <button type="button" aria-label={locale === 'en' ? 'Manage local styles' : '管理本地样式'} onClick={onOpenPageStyles}>
-              <Palette size={16} aria-hidden="true" />
+              {uiMode === 'figma' ? <Plus size={16} aria-hidden="true" /> : <Palette size={16} aria-hidden="true" />}
             </button>
           </h3>
           {uiMode === 'figma' && (() => {
@@ -670,12 +567,20 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
   const sketchLocked = sketchPropertyLock
   const presetGate = frameSizePresetGate(s.doc, s.page, ids, parents)
   const showFramePreset = presetGate === 'ready' || presetGate === 'locked' || presetGate === 'instance'
+  const framePresetLabel = tr(uiMode === 'sketch' ? '选择模板' : '画框尺寸预设')
   const framePresetButton = showFramePreset ? <button type="button" className="frame-size-preset"
-    title={uiMode === 'sketch' ? tr('选择模板') : undefined}
+    title={framePresetLabel}
+    aria-label={framePresetLabel}
     disabled={presetGate !== 'ready' || s.busy || editor.interactionActive}
     onClick={() => { if (commitPendingEdits(editor) && frameSizePresetGate(editor.state.doc, editor.state.page, editor.state.selection, editor.parentMap()) === 'ready') setPresetFrameId(n.id) }}>
-    <FrameGlyph size={16} aria-hidden/>{uiMode === 'sketch' ? <span className="sr-only">{tr('选择模板')}</span> : tr('画框尺寸预设')}
+    <FrameGlyph size={16} aria-hidden/><span className="sr-only">{framePresetLabel}</span>
   </button> : null
+  const figmaGroupDescendants = uiMode === 'figma' && isPlainFigmaGroup(n)
+    ? figmaGroupEditableDescendants(s.doc, n)
+    : []
+  const figmaGroupCorners = uiMode === 'figma' && figmaGroupDescendants.length > 0
+    ? figmaGroupCornerTargets(figmaGroupDescendants)
+    : []
   const units = propertyUnits(s.doc, n.id, parents)
   const authoredFills = projectedNode(editor.authoredDocument, n.id)?.fills ?? n.fills
   const visibleFills = authoredFills.filter(paint => paint.visible && paint.opacity > 0)
@@ -1537,7 +1442,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
           <h3 className="layout-section-heading">
             {tr(uiMode === 'figma' && hasAutoLayout ? '自动布局' : '布局')}
             <span className="layout-heading-actions">
-              {sketchStyles && framePresetButton}
+              {framePresetButton}
               {(n.kind === 'frame' || (sketchStyles && (n.kind === 'text' || n.kind === 'section'))) &&
                 <button type="button" aria-label={tr('调整尺寸以适应内容')}
                 title={tr('调整尺寸以适应内容') + (sketchStyles || desktopBridge()?.platform === 'win32' ? ' ' + shortcutLabel('fit-frame-content', { profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, profileExplicit: shortcutProfileMode !== 'follow-layout' }) : '')}
@@ -1557,7 +1462,6 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
           </h3>
           {sketchStyles && dimensions}
           {sketchStyles && n.kind === 'text' && !constraintParent?.graphic && <TextSizingControls editor={editor} nodes={[n]} sketch disabled={layerLocked || s.busy || editor.interactionActive} />}
-          {uiMode === 'figma' && framePresetButton}
           {n.kind==='slice' && uiMode === 'figma' && dimensions}
           {n.kind==='slice' && constraintFlow && (
             <label className="check-row" data-testid="slice-auto-layout-exempt">
@@ -1580,28 +1484,29 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
             </div>
           )}
           {n.kind!=='slice' && <LayoutPanel editor={editor} node={n} ids={ids} uiMode={uiMode} embedded
+            geometryLeading={uiMode === 'figma' && n.kind === 'text' && !constraintParent?.graphic ? <TextSizingControls editor={editor} nodes={[n]} disabled={layerLocked || s.busy || editor.interactionActive} /> : undefined}
             geometry={uiMode === 'figma' ? dimensionsRow : undefined}
-            geometryExtras={uiMode === 'figma' ? <>
-              {dimensionsExtras}
-              {n.kind === 'text' && !constraintParent?.graphic && <TextSizingControls editor={editor} nodes={[n]} disabled={layerLocked || s.busy || editor.interactionActive} />}
-            </> : undefined} />}
+            geometryExtras={uiMode === 'figma' ? dimensionsExtras : undefined} />}
         </section>
         </>}
         {n.kind!=='slice' && <section data-property-section="appearance">
-          <h3>
-            {sketchStyles ? (locale === 'en' ? 'Style' : '样式') : tr("外观")}
-            {uiMode === 'figma' && <span className="inspector-heading-actions">
-              <button type="button" className="icon-btn" data-testid="appearance-visibility-toggle"
-                aria-label={tr(n.visible ? '隐藏图层' : '显示图层')}
-                title={tr(n.visible ? '隐藏图层' : '显示图层')}
-                aria-pressed={!n.visible}
-                onClick={() => update(target => { target.visible = !target.visible }, '切换可见性')}>
-                {n.visible ? <Eye size={14} aria-hidden="true" /> : <EyeOff size={14} aria-hidden="true" />}
-              </button>
-            </span>}
-          </h3>
+          {sketchStyles && ids.length === 1 ? (
+            <SketchLayerStyle key={n.id} editor={editor} node={n} heading={en ? 'Style' : '样式'} />
+          ) : (
+            <h3>
+              {sketchStyles ? (en ? 'Style' : '样式') : tr("外观")}
+              {uiMode === 'figma' && <span className="inspector-heading-actions">
+                <button type="button" className="icon-btn" data-testid="appearance-visibility-toggle"
+                  aria-label={tr(n.visible ? '隐藏图层' : '显示图层')}
+                  title={tr(n.visible ? '隐藏图层' : '显示图层')}
+                  aria-pressed={!n.visible}
+                  onClick={() => update(target => { target.visible = !target.visible }, '切换可见性')}>
+                  {n.visible ? <Eye size={14} aria-hidden="true" /> : <EyeOff size={14} aria-hidden="true" />}
+                </button>
+              </span>}
+            </h3>
+          )}
           {uiMode === 'figma' && <LayerVariableModes editor={editor} ids={ids} />}
-          {uiMode === 'sketch' && ids.length === 1 && <SketchLayerStyle key={n.id} editor={editor} node={n} />}
           {(() => {
             const rawOpacityControl = (
               <NumberField historyLabel="透明度 %" diagnosticFamily={10} unit="percent"
@@ -1660,63 +1565,82 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
             const booleanCorners = !!n.booleanOperation
             const roundedCorners = ['rectangle', 'frame', 'section'].includes(n.kind)
             const hasCorners = roundedCorners || booleanCorners
+            const figmaBlendSelect = (
+              <AppSelect<NodeBlend>
+                ariaLabel={tr("混合模式")}
+                value={n.blend}
+                options={[
+                  { value: 'pass-through', label: blendModeLabel('pass-through', locale) },
+                  ...blends.map((b) => ({ value: b, label: blendModeLabel(b, locale) })),
+                ]}
+                onOptionHover={previewLayerBlend}
+                onChange={(value) => update((node) => { node.blend = value })}
+              />
+            )
             if (uiMode === 'figma' && hasCorners) {
-              const showMore = roundedCorners && n.smoothing > 0
+              const smoothingControl = roundedCorners ? (
+                <NumberField historyLabel="圆角平滑 %" diagnosticFamily={2} unit="percent"
+                  label={tr("圆角平滑 %")}
+                  caption={en ? 'Smooth' : '平滑'}
+                  value={n.smoothing * 100}
+                  min={0}
+                  max={100}
+                  onChange={(v) =>
+                    update((node) => {
+                      node.smoothing = v / 100
+                    })
+                  }
+                />
+              ) : undefined
               return <>
                 <CornerRadiusFields disabled={propertyEditBlocked} editor={editor} nodeId={n.id} radii={n.radii} tr={tr} update={update}
                   leadingField={opacityControl} unitDescription={styleDescription} unitScale={units.style}
-                  uniformOnly={booleanCorners} autoCorners={!!n.autoCorners} />
+                  uniformOnly={booleanCorners} autoCorners={!!n.autoCorners}
+                  smoothingControl={smoothingControl} smoothingActive={roundedCorners && n.smoothing > 0} />
                 <div className="field-grid figma-appearance-pair">
-                  <AppSelect<NodeBlend>
-                    ariaLabel={tr("混合模式")}
-                    value={n.blend}
-                    options={[
-                      { value: 'pass-through', label: blendModeLabel('pass-through', locale) },
-                      ...blends.map((b) => ({ value: b, label: blendModeLabel(b, locale) })),
-                    ]}
-                    onOptionHover={previewLayerBlend}
-                    onChange={(value) => update((node) => { node.blend = value })}
-                  />
+                  {figmaBlendSelect}
                 </div>
-                {roundedCorners && <details className="layout-options figma-appearance-more" open={showMore || undefined}>
-                  <summary>{{ en: 'Corner smoothing', 'zh-CN': '圆角平滑' }[locale]}</summary>
-                  <NumberField historyLabel="圆角平滑 %" diagnosticFamily={2} unit="percent"
-                    label={tr("圆角平滑 %")}
-                    caption={locale === 'en' ? 'Smooth' : '平滑'}
-                    value={n.smoothing * 100}
-                    min={0}
-                    max={100}
-                    onChange={(v) =>
-                      update((n) => {
-                        n.smoothing = v / 100
-                      })
-                    }
-                  />
-                </details>}
+              </>
+            }
+            if (uiMode === 'figma' && figmaGroupCorners.length > 0) {
+              return <>
+                <FigmaGroupCornerAppearance
+                  groupId={n.id}
+                  doc={s.doc}
+                  pageId={s.page}
+                  targets={figmaGroupCorners}
+                  leadingField={opacityControl}
+                  unitScale={units.style}
+                  unitDescription={styleDescription}
+                  disabled={propertyEditBlocked || layerLocked}
+                  editTargets={editTargets}
+                />
+                <div className="field-grid figma-appearance-pair">
+                  {figmaBlendSelect}
+                </div>
+              </>
+            }
+            if (uiMode === 'figma' && n.kind === 'vector') {
+              return <>
+                <FigmaVectorCornerAppearance
+                  node={n}
+                  leadingField={opacityControl}
+                  unitScale={units.style}
+                  styleDescription={styleDescription}
+                  disabled={propertyEditBlocked || sketchPropertyLock}
+                  update={update}
+                />
+                <div className="field-grid figma-appearance-pair">
+                  {figmaBlendSelect}
+                </div>
               </>
             }
             if (uiMode === 'figma') {
               return <>
                 <div className="field-grid figma-appearance-pair">
                   {opacityControl}
-                  <AppSelect<NodeBlend>
-                    ariaLabel={tr("混合模式")}
-                    value={n.blend}
-                    options={[
-                      { value: 'pass-through', label: blendModeLabel('pass-through', locale) },
-                      ...blends.map((b) => ({ value: b, label: blendModeLabel(b, locale) })),
-                    ]}
-                    onOptionHover={previewLayerBlend}
-                    onChange={(value) =>
-                      update((n) => {
-                        n.blend = value
-                      })
-                    }
-                  />
+                  {figmaBlendSelect}
                 </div>
-                {n.kind === 'vector' && n.vectorGeometry?.cornerSource &&
-                  <VectorCornerFields disabled={propertyEditBlocked || sketchPropertyLock} key={n.id} geometry={n.vectorGeometry} styleScale={units.style}
-                    styleDescription={styleDescription} update={update}/>}
               </>
             }
             return <>
@@ -1764,13 +1688,24 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
         )}
         {n.kind === 'text' && (
             <section data-property-section="typography">
-              <h3>{tr(uiMode === 'sketch' ? '字符' : '排版')}{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="textStyle" />}</h3>
-              {uiMode === 'figma' ? <>
-
+              <h3>
+                {tr(uiMode === 'sketch' ? '字符' : '排版')}
+                {uiMode === 'figma' ? (
+                  <FigmaSharedStylePicker editor={editor} node={n} field="textStyle" />
+                ) : (
+                  <span className="inspector-heading-actions">
+                    <button type="button" className="sketch-text-data-button" data-testid="sketch-text-data-button"
+                      aria-label={tr('数据')} title={tr('数据填充…')} onClick={() => setTextDataOpen(true)}>
+                      <Database size={14} aria-hidden="true" />
+                    </button>
+                  </span>
+                )}
+              </h3>
+              {uiMode === 'figma' && (
                 <PropertyVariableSlot editor={editor} nodeId={n.id} path="text" kinds={['string', 'number']} preserveField
                   applyLabel="应用文字变量" boundPrefix={{ zh: '文字变量', en: 'Text variable' }} unbindLabel="解除文字变量"
                   searchLabel="搜索文字变量" filterLabel="文字变量集合" listLabel="文字变量" emptyLabel="没有匹配的文字变量" />
-              </> : <div className="sketch-text-input-row"><TextInput key={`${editor.sessionGeneration}:${n.id}`} node={n} editor={editor} /><button type="button" className="sketch-text-data-button" data-testid="sketch-text-data-button" aria-label={tr('数据')} title={tr('数据填充…')} onClick={() => setTextDataOpen(true)}><Database size={14} aria-hidden="true" /></button></div>}
+              )}
               {n.textPath && (
                 <div className="text-path-controls" data-testid="text-path-controls">
                   <NumberField
@@ -1942,25 +1877,43 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
           </section>
           })()}
         {n.kind!=='slice' && <>
-        {!n.spatial?.preserve3d && !(sketchStyles && isPlainSketchGroupTintHost(n)) && <section data-property-section="fill">
+        {!n.spatial?.preserve3d && !(sketchStyles && isPlainSketchGroupTintHost(n)) && (() => {
+          const useFigmaGroupFills = uiMode === 'figma' && isPlainFigmaGroup(n) && fillRows.length === 0 && tintRows.length === 0 && figmaGroupDescendants.length > 0
+          return <section data-property-section="fill">
           <h3 className={sketchStyles ? 'sketch-style-section-heading' : undefined}>{sketchStyles ? (
             <button type="button" className="sketch-style-disclosure" aria-expanded={sketchFillOpen} onClick={toggleSketchFillOpen}>
               {sketchFillOpen ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}
               <span>{tr("填充")}</span>
             </button>
-          ) : tr("填充")}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="fills" />}{stackButton('fills', () => update(node => {
-            if (node.fills.length < resourceLimits().maxFillsPerLayer) {
-              node.fills.push(paint(sketchStyles && !node.fills.length &&
-                (node.kind === 'frame' || node.kind === 'section') ? '#ffffff' : undefined))
-              clearWholeTextRunColor(node)
+          ) : tr("填充")}<span className="inspector-heading-actions">{uiMode === 'figma' && !useFigmaGroupFills && <FigmaSharedStylePicker editor={editor} node={n} field="fills" />}{stackButton('fills', () => {
+            if (useFigmaGroupFills) {
+              figmaGroupAddOrReplaceFill(editor, s.doc, s.page, figmaGroupDescendants, editTargets)
+              return
             }
-          }, '添加填充'))}{cleanupDisabledButton('fills')}</span></h3>
+            update(node => {
+              if (node.fills.length < resourceLimits().maxFillsPerLayer) {
+                node.fills.push(paint(sketchStyles && !node.fills.length &&
+                  (node.kind === 'frame' || node.kind === 'section') ? '#ffffff' : undefined))
+                clearWholeTextRunColor(node)
+              }
+            }, '添加填充')
+          })}{cleanupDisabledButton('fills')}</span></h3>
           {(!sketchStyles || sketchFillOpen) && <>
+          {useFigmaGroupFills && (
+            <FigmaGroupFillsBody
+              editor={editor}
+              doc={s.doc}
+              pageId={s.page}
+              descendants={figmaGroupDescendants}
+              disabled={propertyEditBlocked || layerLocked}
+              editTargets={editTargets}
+            />
+          )}
           {fillRows.map(({ paint: p, index: i }) => (
             <PaintRowShell key={p.id} {...paintRowProps('fills', i, p.id)}>
-            <StylePropertyRow sketch={sketchStyles} figmaFlat={uiMode === 'figma'} label={`${tr('填充')}${i + 1}`}
+            <StylePropertyRow sketch={sketchStyles} sketchCompact={sketchStyles && p.kind === 'solid'} figmaFlat={uiMode === 'figma'} label={`${tr('填充')}${i + 1}`}
               drag={sketchStyles && !sketchPropertyLock ? reorderSketchStyle(n, 'fills', p.id) : undefined}
-              dragLabel={locale === 'en' ? 'Drag to reorder fill' : '拖动排列填充'}
+              dragLabel={en ? 'Drag to reorder fill' : '拖动排列填充'}
               blendTooltip={p.blend !== 'normal' ? blendModeLabel(p.blend, locale) : undefined}
               check={sketchStyles && visibilityCheckbox('fills', i)} actions={listControls('fills', i, true)}>
               <PaintEditor
@@ -2014,34 +1967,55 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
             </StylePropertyRow>
           ))}
           {!fillRows.length && !tintRows.length && uiMode !== 'figma' && <p className="muted">{tr("无填充")}</p>}
-          {hasClosedVectorPath(n) && (
+          {hasClosedVectorPath(n) && (fillRows.length > 0 || tintRows.length > 0) && (
             <label className="labeled-select" data-testid="vector-fill-rule">
-              {locale === 'en' ? 'Fill Rule' : '填充规则'}
+              {en ? 'Fill Rule' : '填充规则'}
               <AppSelect<VectorFillRule>
-                ariaLabel={locale === 'en' ? 'Fill Rule' : '填充规则'}
+                ariaLabel={en ? 'Fill Rule' : '填充规则'}
                 value={readVectorFillRule(n) ?? 'nonzero'}
                 disabled={layerLocked || s.busy || editor.interactionActive}
                 triggerTestId="vector-fill-rule-select"
                 menuTestId="vector-fill-rule-menu"
                 options={[
-                  { value: 'nonzero', label: locale === 'en' ? 'Non-Zero' : '非零' },
-                  { value: 'evenodd', label: locale === 'en' ? 'Even-Odd' : '奇偶' },
+                  { value: 'nonzero', label: en ? 'Non-Zero' : '非零' },
+                  { value: 'evenodd', label: en ? 'Even-Odd' : '奇偶' },
                 ]}
                 onChange={rule => setSelectionFillRule(editor, rule)}
               />
             </label>
           )}
           </>}
-        </section>}
-        <section data-property-section="stroke">
+        </section>
+        })()}
+        {(() => {
+          const useFigmaGroupStrokes = uiMode === 'figma' && isPlainFigmaGroup(n) && n.strokes.length === 0 && figmaGroupDescendants.length > 0
+          return <section data-property-section="stroke">
           <h3 className={sketchStyles ? 'sketch-style-section-heading' : undefined}>{sketchStyles ? (
             <button type="button" className="sketch-style-disclosure" aria-expanded={sketchStrokeOpen} onClick={toggleSketchStrokeOpen}>
               {sketchStrokeOpen ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}
               <span>{tr('边框')}</span>
             </button>
-          ) : tr('描边')}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="strokes" />}{stackButton('strokes', () => update(node => {
-            if (node.strokes.length < resourceLimits().maxStrokesPerLayer) node.strokes.push(uiMode === 'figma' ? figmaDefaultStroke() : sketchDefaultStroke())
-          }, '添加描边'))}{cleanupDisabledButton('strokes')}</span></h3>
+          ) : tr('描边')}<span className="inspector-heading-actions">{uiMode === 'figma' && !useFigmaGroupStrokes && <FigmaSharedStylePicker editor={editor} node={n} field="strokes" />}{stackButton('strokes', () => {
+            if (useFigmaGroupStrokes) {
+              figmaGroupAddOrReplaceStroke(editor, s.doc, s.page, figmaGroupDescendants, editTargets)
+              return
+            }
+            update(node => {
+              if (node.strokes.length < resourceLimits().maxStrokesPerLayer) node.strokes.push(uiMode === 'figma' ? figmaDefaultStroke() : sketchDefaultStroke())
+            }, '添加描边')
+          })}{cleanupDisabledButton('strokes')}</span></h3>
+          {useFigmaGroupStrokes && (
+            <FigmaGroupStrokesBody
+              editor={editor}
+              doc={s.doc}
+              pageId={s.page}
+              descendants={figmaGroupDescendants}
+              disabled={propertyEditBlocked || layerLocked}
+              unitScale={units.style}
+              styleDescription={styleDescription}
+              editTargets={editTargets}
+            />
+          )}
 
           {(!sketchStyles || sketchStrokeOpen) && n.strokes.map((st, i) => {
             const rawWeightField = (
@@ -2193,66 +2167,73 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
                 || !!(st.widthProfile && st.widthProfile.length)
                 || !!n.strokeWeights
                 || !!st.sideWeights
-              const sidesLabel = { en: 'Individual stroke weights', 'zh-CN': '独立四边描边' }[locale]
+              const sidesLabel = en ? 'Individual stroke weights' : '独立四边描边'
               return (
                 <PaintRowShell key={st.id} {...paintRowProps('strokes', i, st.id)}>
-                <div className="property-card figma-stroke-block">
-                  <div className="figma-paint-item">
-                    <PaintEditor
-                      editor={editor}
-                      nodeId={n.id}
-                      channel="stroke"
-                      maxImagePixels={s.doc.colorManagement ? 8_388_608 : 16_777_216}
-                      value={st.paint}
-                      target={st.paint.kind === 'solid' ? { kind: 'solid-stroke', nodeId: n.id, strokeId: st.id, strokeIndex: i } : undefined}
-                      onChange={(nextPaint) => {
-                        const strokeId = st.id
-                        update((target, document) => {
-                          const slot = strokeId ? target.strokes.findIndex(item => item.id === strokeId) : i
-                          const idx = slot >= 0 ? slot : i
-                          if (target.strokes[idx]) {
-                            const previousStops = target.strokes[idx].paint.stops
-                            target.strokes[idx].paint = nextPaint
-                            reconcilePaintRowBindings(target, 'strokes', idx, previousStops, document)
-                          }
-                        })
-                      }}
-                    />
-                    <div className="figma-paint-row-actions">{listControls('strokes', i, true)}</div>
-                  </div>
-                  <div className="field-grid figma-stroke-primary-grid">
-                    {alignSelect}
-                    {weightField}
-                    {i === 0 && supportsIndividualStrokes(n) && (
-                      <button type="button" className="figma-stroke-sides-toggle" data-testid="figma-individual-strokes-toggle"
-                        aria-label={sidesLabel} title={sidesLabel} aria-pressed={!!n.strokeWeights || !!st.sideWeights}
-                        onClick={() => update(target => {
-                          if (target.strokeWeights || target.strokes[0]?.sideWeights) {
-                            delete target.strokeWeights
-                            delete target.strokes[0]?.sideWeights
-                            delete target.strokes[0]?.strokeSide
-                          } else {
-                            const w = target.strokes[0]?.width ?? 1
-                            target.strokeWeights = [w, w, w, w]
-                          }
-                        }, '独立四边描边')}>⊞</button>
-                    )}
-                  </div>
-                  <details className="layout-options figma-stroke-advanced" open={hasAdvancedStroke || undefined}>
-                    <summary>{locale === 'en' ? 'Advanced stroke' : '高级描边选项'}</summary>
-                    <div className="figma-stroke-advanced-body">{advancedStrokeBody}</div>
-                  </details>
-                </div>
+                <FigmaStrokeBlock
+                  paintRow={
+                    <div className="figma-paint-item">
+                      <PaintEditor
+                        editor={editor}
+                        nodeId={n.id}
+                        channel="stroke"
+                        maxImagePixels={s.doc.colorManagement ? 8_388_608 : 16_777_216}
+                        value={st.paint}
+                        target={st.paint.kind === 'solid' ? { kind: 'solid-stroke', nodeId: n.id, strokeId: st.id, strokeIndex: i } : undefined}
+                        onChange={(nextPaint) => {
+                          const strokeId = st.id
+                          update((target, document) => {
+                            const slot = strokeId ? target.strokes.findIndex(item => item.id === strokeId) : i
+                            const idx = slot >= 0 ? slot : i
+                            if (target.strokes[idx]) {
+                              const previousStops = target.strokes[idx].paint.stops
+                              target.strokes[idx].paint = nextPaint
+                              reconcilePaintRowBindings(target, 'strokes', idx, previousStops, document)
+                            }
+                          })
+                        }}
+                      />
+                      <div className="figma-paint-row-actions">{listControls('strokes', i, true)}</div>
+                    </div>
+                  }
+                  alignSelect={alignSelect}
+                  weightField={weightField}
+                  individualToggle={i === 0 && supportsIndividualStrokes(n) ? (
+                    <button type="button" className="figma-stroke-sides-toggle" data-testid="figma-individual-strokes-toggle"
+                      aria-label={sidesLabel} title={sidesLabel} aria-pressed={!!n.strokeWeights || !!st.sideWeights}
+                      onClick={() => update(target => {
+                        if (target.strokeWeights || target.strokes[0]?.sideWeights) {
+                          delete target.strokeWeights
+                          delete target.strokes[0]?.sideWeights
+                          delete target.strokes[0]?.strokeSide
+                        } else {
+                          const w = target.strokes[0]?.width ?? 1
+                          target.strokeWeights = [w, w, w, w]
+                        }
+                      }, '独立四边描边')}>⊞</button>
+                  ) : undefined}
+                  hasAdvancedStroke={hasAdvancedStroke}
+                  advancedStrokeBody={advancedStrokeBody}
+                />
                 </PaintRowShell>
               )
             }
+            const sketchSolidStroke = sketchStyles && st.paint.kind === 'solid'
+            const strokeExtras = (
+              <>
+                <SketchBorderControls key={n.id} nodes={[n]} index={i} update={update} scale={() => units.style}
+                  widthField={weightField} positionField={alignSelect} description={styleDescription} />
+                {advancedStrokeBody}
+              </>
+            )
             return (
               <PaintRowShell key={st.id} {...paintRowProps('strokes', i, st.id)}>
-              <StylePropertyRow sketch={sketchStyles} label={`${tr(uiMode === 'sketch' ? '边框' : '描边')}${i + 1}`}
+              <StylePropertyRow sketch={sketchStyles} sketchCompact={sketchSolidStroke} label={`${tr(uiMode === 'sketch' ? '边框' : '描边')}${i + 1}`}
                 drag={sketchStyles && !sketchPropertyLock ? reorderSketchStyle(n, 'strokes', st.id) : undefined}
-                dragLabel={locale === 'en' ? 'Drag to reorder border' : '拖动排列边框'}
+                dragLabel={en ? 'Drag to reorder border' : '拖动排列边框'}
                 blendTooltip={st.paint.blend !== 'normal' ? blendModeLabel(st.paint.blend, locale) : undefined}
-                check={sketchStyles && visibilityCheckbox('strokes', i)} actions={listControls('strokes', i, true)}>
+                check={sketchStyles && visibilityCheckbox('strokes', i)} actions={listControls('strokes', i, true)}
+                extra={sketchSolidStroke ? strokeExtras : undefined}>
                 <PaintEditor
                   editor={editor}
                   nodeId={n.id}
@@ -2273,14 +2254,13 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
                     })
                   }}
                 />
-                <SketchBorderControls key={n.id} nodes={[n]} index={i} update={update} scale={() => units.style}
-                  widthField={weightField} positionField={alignSelect} description={styleDescription} />
-                {advancedStrokeBody}
+                {!sketchSolidStroke && strokeExtras}
               </StylePropertyRow>
               </PaintRowShell>
             )
           })}
         </section>
+        })()}
         {uiMode === 'figma' && n.sketchFade && <SketchFadeSection editor={editor} key={n.id} doc={s.doc} node={n} update={update} />}
         {(sketchStyles as boolean) ? <SketchStyleSections editor={editor} node={n} doc={s.doc} pageId={s.page} update={update}
           removeStacks={removeStacks} units={units} styleDescription={styleDescription}

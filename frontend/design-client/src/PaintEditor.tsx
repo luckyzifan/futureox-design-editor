@@ -1,6 +1,9 @@
 import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent as ReactDragEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { HostFileInput } from './HostFileInput'
-import { ImagePlus, Trash2 } from 'lucide-react'
+import { ImagePlus, SlidersHorizontal, Trash2 } from 'lucide-react'
+import { AnchoredMenu } from './anchored-menu'
+import { isCompositionKey, menuOverlayOwnsEscape, modalPopoverOwnsNode } from './modal-keyboard'
 import { usePropertyText, blendModeLabel } from './property-interface-messages'
 import { PendingEditContext } from './pending-edit-context'
 import { pendingOperationEpoch } from './pending-edits'
@@ -252,8 +255,37 @@ export function PaintEditor({
   useEffect(() => { setStopAtState(index => Math.min(index, Math.max(0, stopsLength - 1))) }, [stopsLength])
   const hex = paintReadout(p.color)
   const [gradientPicker, setGradientPicker] = useState<null | { focusOpacity: boolean }>(null)
+  const [optionsPopoverOpen, setOptionsPopoverOpen] = useState(false)
+  const optionsTriggerRef = useRef<HTMLButtonElement>(null)
+  const optionsPopoverRef = useRef<HTMLDivElement>(null)
   const [meshPopoverSignal, setMeshPopoverSignal] = useState(0)
-  useEffect(() => { setMeshPopoverSignal(0) }, [p.id, nodeId])
+  useEffect(() => { setMeshPopoverSignal(0); setOptionsPopoverOpen(false) }, [p.id, nodeId])
+  useEffect(() => {
+    if (p.kind !== 'solid') setOptionsPopoverOpen(false)
+  }, [p.kind])
+  useEffect(() => {
+    if (!optionsPopoverOpen) return
+    const onPointerDown = (event: PointerEvent) => {
+      const el = event.target as Node | null
+      if (!el) return
+      if (optionsTriggerRef.current?.contains(el) || optionsPopoverRef.current?.contains(el) || modalPopoverOwnsNode(el)) return
+      setOptionsPopoverOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || isCompositionKey(event)) return
+      if (menuOverlayOwnsEscape()) return
+      event.preventDefault()
+      event.stopPropagation()
+      setOptionsPopoverOpen(false)
+      optionsTriggerRef.current?.focus({ preventScroll: true })
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [optionsPopoverOpen])
   const gradientTrigger = useRef<HTMLButtonElement>(null)
   const gradientOpacityTrigger = useRef<HTMLButtonElement>(null)
   const { kind, angle, stops, transform, colorInterpolation } = p
@@ -514,6 +546,22 @@ export function PaintEditor({
                 onCommit={value => updateInline({ opacity: Number(value) / 100 })} />
               <span aria-hidden="true">%</span>
             </span>
+            {p.kind === 'solid' && (
+              <button
+                ref={optionsTriggerRef}
+                type="button"
+                className="paint-options-icon-trigger"
+                data-testid="paint-options-toggle"
+                aria-label={paintOptionsLabel}
+                title={paintOptionsLabel}
+                aria-haspopup="dialog"
+                aria-expanded={optionsPopoverOpen}
+                disabled={disabled || readOnly}
+                onClick={() => setOptionsPopoverOpen(open => !open)}
+              >
+                <SlidersHorizontal size={11} aria-hidden="true" />
+              </button>
+            )}
           </> : <>
             <span className="paint-hex" title={p.kind === 'solid' ? p.color : paintSummaryLabel(p.kind, !!p.video, hex, tr)}>{paintSummaryLabel(p.kind, !!p.video, hex, tr)}</span>
             {inlineOpacity ? <span className="paint-inline-alpha">
@@ -677,9 +725,25 @@ export function PaintEditor({
           </div>
         </details>
       )}
-      {figma || inline ? <details className="paint-options">
-        <summary>{paintOptionsLabel}</summary>{paintOptions}
-      </details> : <div className="paint-options">{paintOptions}</div>}
+      {p.kind === 'solid' && inline ? (
+        optionsPopoverOpen && typeof document !== 'undefined' && createPortal(
+          <AnchoredMenu
+            anchor={optionsTriggerRef.current}
+            menuRef={optionsPopoverRef}
+            className="paint-options paint-options-popover"
+            prefer="below"
+            role="dialog"
+            label={paintOptionsLabel}
+          >
+            {paintOptions}
+          </AnchoredMenu>,
+          document.body,
+        )
+      ) : (
+        figma || inline ? <details className="paint-options">
+          <summary>{paintOptionsLabel}</summary>{paintOptions}
+        </details> : <div className="paint-options">{paintOptions}</div>
+      )}
       {['linear', 'radial', 'angular', 'diamond'].includes(p.kind) && !(figma && gradientPicker) && (
         <>
           {!figma && <label className="labeled-select">{locale === 'en' ? 'Interpolation' : '插值方法'}

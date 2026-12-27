@@ -21,7 +21,7 @@ export function uniformRadii(value: number): [number, number, number, number] {
 
 /** Figma Mac shows one corner-radius field until corners differ or the
  * independent-corners control is on. Smoothing stays with the rectangle. */
-export function CornerRadiusFields({ editor, nodeId, radii, tr, update, unitDescription, unitScale, leadingField, uniformOnly = false, autoCorners = false, disabled = false }: {
+export function CornerRadiusFields({ editor, nodeId, radii, tr, update, unitDescription, unitScale, leadingField, uniformOnly = false, autoCorners = false, disabled = false, smoothingControl, smoothingActive = false }: {
   disabled?: boolean
   editor?: Editor
   nodeId: string
@@ -36,6 +36,8 @@ export function CornerRadiusFields({ editor, nodeId, radii, tr, update, unitDesc
   /** Sketch concentric (Auto) corners resolve from the parent during layout;
    * a Figma radius edit must detach them or the kernel snaps the authored value back. */
   autoCorners?: boolean
+  smoothingControl?: ReactNode
+  smoothingActive?: boolean
 }) {
   const [toggleState, setToggleState] = useState<{ nodeId: string; open: boolean } | null>(null)
   const readOnly = useEditorReadOnly(editor)
@@ -115,6 +117,11 @@ export function CornerRadiusFields({ editor, nodeId, radii, tr, update, unitDesc
             swaps indices onto their canvas quadrants. */}
         {[0, 1, 3, 2].map(index => renderCorner(radii[index], index))}
       </div>}
+      {smoothingControl && (independent || smoothingActive) && (
+        <div className="figma-corner-smoothing-row" data-testid="figma-corner-smoothing-row">
+          {smoothingControl}
+        </div>
+      )}
     </>
   }
   return <>

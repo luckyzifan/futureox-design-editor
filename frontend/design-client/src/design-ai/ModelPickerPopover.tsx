@@ -21,6 +21,9 @@ export interface PickerProvider {
   models?: string[]
 }
 
+const finiteOr = (value: number | undefined, fallback: number) =>
+  typeof value === 'number' && Number.isFinite(value) ? value : fallback
+
 export function placeFixedPopoverAboveAnchor(
   anchor: { left: number; right: number; top: number; bottom: number },
   panel: { width: number; height: number },
@@ -29,18 +32,28 @@ export function placeFixedPopoverAboveAnchor(
   gap = 6,
   margin = 8,
 ): { left: number; top: number } {
-  const maxLeft = Math.max(margin, viewport.width - panel.width - margin)
-  const preferredLeft = align === 'right' ? anchor.right - panel.width : anchor.left
-  const left = Math.round(Math.min(maxLeft, Math.max(margin, preferredLeft)))
-  const aboveTop = anchor.top - panel.height - gap
-  const belowTop = anchor.bottom + gap
-  const maxTop = Math.max(margin, viewport.height - panel.height - margin)
-  const rawTop = aboveTop >= margin
+  const safeMargin = Math.max(0, finiteOr(margin, 8))
+  const safeGap = Math.max(0, finiteOr(gap, 6))
+  const viewportWidth = Math.max(0, finiteOr(viewport?.width, 0))
+  const viewportHeight = Math.max(0, finiteOr(viewport?.height, 0))
+  const panelWidth = Math.max(0, finiteOr(panel?.width, 0))
+  const panelHeight = Math.max(0, finiteOr(panel?.height, 0))
+  const anchorLeft = finiteOr(anchor?.left, safeMargin)
+  const anchorRight = finiteOr(anchor?.right, anchorLeft)
+  const anchorTop = finiteOr(anchor?.top, safeMargin)
+  const anchorBottom = finiteOr(anchor?.bottom, anchorTop)
+  const maxLeft = Math.max(safeMargin, viewportWidth - panelWidth - safeMargin)
+  const preferredLeft = align === 'right' ? anchorRight - panelWidth : anchorLeft
+  const left = Math.round(Math.min(maxLeft, Math.max(safeMargin, preferredLeft)))
+  const aboveTop = anchorTop - panelHeight - safeGap
+  const belowTop = anchorBottom + safeGap
+  const maxTop = Math.max(safeMargin, viewportHeight - panelHeight - safeMargin)
+  const rawTop = aboveTop >= safeMargin
     ? aboveTop
-    : belowTop + panel.height <= viewport.height - margin
+    : belowTop + panelHeight <= viewportHeight - safeMargin
       ? belowTop
-      : Math.max(margin, Math.min(maxTop, aboveTop))
-  const top = Math.round(Math.min(maxTop, Math.max(margin, rawTop)))
+      : Math.max(safeMargin, Math.min(maxTop, aboveTop))
+  const top = Math.round(Math.min(maxTop, Math.max(safeMargin, rawTop)))
   return { left, top }
 }
 
@@ -62,7 +75,7 @@ export function ModelPickerPopover({
   active?: boolean
 }) {
   const { locale, tr } = useAgentText()
-  const en = locale === 'en'
+  const en = typeof locale === 'string' && locale.toLowerCase().startsWith('en')
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
@@ -169,7 +182,7 @@ export function ModelPickerPopover({
         }
       })
       .filter(g => g.models.length > 0)
-  }, [providers, query])
+  }, [providers, query, en, tr])
 
   const flatOptions = useMemo(() => {
     const items: Array<{ providerId: string; model: string; isCurrent: boolean }> = []

@@ -1137,8 +1137,11 @@ const propertyEnglishLookup = new Map(Object.entries(propertyEnglish))
 const figmaPropertyLookup = new Map(Object.entries(figmaPropertyEnglish))
 const sketchPropertyLookup = new Map(Object.entries(sketchPropertyEnglish))
 
+const isEnglishPropertyLocale = (locale: string | undefined): boolean =>
+  typeof locale === 'string' && locale.toLowerCase().startsWith('en')
+
 export function translateShaderError(problem: string, locale: InterfaceLocale = 'zh-CN'): string {
-  if (locale !== 'en' || !problem) return problem
+  if (!isEnglishPropertyLocale(locale) || !problem) return problem
   const direct = propertyEnglishLookup.get(problem)
   if (direct !== undefined) return direct
   const patterns: readonly [RegExp, (...groups: string[]) => string][] = [
@@ -1172,14 +1175,15 @@ export function translateShaderError(problem: string, locale: InterfaceLocale = 
 }
 
 export function translateProperty(source: string, locale: InterfaceLocale = 'zh-CN', uiMode: UiMode = interfacePreference.getSnapshot().uiMode): string {
-  if (locale === 'en') {
+  const en = isEnglishPropertyLocale(locale)
+  if (en) {
     const overlay = uiMode === 'sketch' ? sketchPropertyLookup : figmaPropertyLookup
     const overlaid = overlay.get(source)
     if (overlaid !== undefined) return overlaid
     const translated = propertyEnglishLookup.get(source)
     if (translated !== undefined) return translated
   }
-  return presentChrome(source, locale)
+  return presentChrome(source, en ? 'en' : 'zh-CN')
 }
 const propertyTranslators = new Map<string, (source: string) => string>()
 export function usePropertyText() {
@@ -1245,30 +1249,30 @@ const sketchBooleanOperandLabels: Readonly<Record<string, readonly [zh: string, 
 
 export function blendModeLabel(mode: string, locale: InterfaceLocale) {
   const pair = blendModeLabels[mode]
-  return pair ? pair[locale === 'en' ? 1 : 0] : mode
+  return pair ? pair[isEnglishPropertyLocale(locale) ? 1 : 0] : mode
 }
 
 export function booleanOperationLabel(op: string, locale: InterfaceLocale, uiMode?: UiMode) {
   const pair = (uiMode === 'sketch' ? sketchBooleanOperationLabels[op] : undefined) ?? booleanOperationLabels[op]
-  return pair ? pair[locale === 'en' ? 1 : 0] : op
+  return pair ? pair[isEnglishPropertyLocale(locale) ? 1 : 0] : op
 }
 
 export function booleanOperandOperationLabel(op: string, locale: InterfaceLocale, uiMode?: UiMode) {
   const pair = (uiMode === 'sketch' ? sketchBooleanOperandLabels[op] : undefined) ?? booleanOperationLabels[op]
-  return pair ? pair[locale === 'en' ? 1 : 0] : op
+  return pair ? pair[isEnglishPropertyLocale(locale) ? 1 : 0] : op
 }
 
 export function booleanParentOperandHeading(parentName: string, locale: InterfaceLocale) {
-  return locale === 'en' ? `Operand of ${parentName}` : `布尔组合「${parentName}」的子层`
+  return isEnglishPropertyLocale(locale) ? `Operand of ${parentName}` : `布尔组合「${parentName}」的子层`
 }
-export function propertyOwnerLabel(name: string, locale: InterfaceLocale) { return locale === 'en' ? `Properties for ${name}` : `${name} 属性` }
-export function propertyLayerCount(count: number, locale: InterfaceLocale) { return locale === 'en' ? `${count} ${count === 1 ? 'layer' : 'layers'}` : `${count} 个图层` }
+export function propertyOwnerLabel(name: string, locale: InterfaceLocale) { return isEnglishPropertyLocale(locale) ? `Properties for ${name}` : `${name} 属性` }
+export function propertyLayerCount(count: number, locale: InterfaceLocale) { return isEnglishPropertyLocale(locale) ? `${count} ${count === 1 ? 'layer' : 'layers'}` : `${count} 个图层` }
 
 /** Source labels here are generated UI metadata, never authored node/font text. */
 export function stylePropertyLabel(field: 'fills' | 'strokes' | 'effects', index: number, suffix: string, locale: InterfaceLocale, uiMode: UiMode = 'figma') {
   const titles = { fills: '填充', strokes: uiMode === 'sketch' ? '边框' : '描边', effects: '效果' }
   const detailSuffix = suffix.trim()
-  if (locale !== 'en') return detailSuffix ? `${titles[field]} ${index + 1} ${detailSuffix}` : `${titles[field]} ${index + 1}`
+  if (!isEnglishPropertyLocale(locale)) return detailSuffix ? `${titles[field]} ${index + 1} ${detailSuffix}` : `${titles[field]} ${index + 1}`
   const details: Record<string, string> = {
     '颜色': 'color', '不透明度 %': 'opacity %', '混合模式': 'blend mode', '渐变角度': 'gradient angle', '渐变插值': 'gradient interpolation', '插值方法': 'interpolation',
     '图片适配': 'image fit', '粗细': 'width', '四边': 'sides', '上边粗细': 'top width', '右边粗细': 'right width', '下边粗细': 'bottom width', '左边粗细': 'left width', '位置': 'position', '端点': 'cap', '连接': 'join', '起点箭头': 'start marker', '终点箭头': 'end marker',
@@ -1287,11 +1291,12 @@ export function stylePropertyLabel(field: 'fills' | 'strokes' | 'effects', index
 
 export type PropertyStatus = string | { zh: string; en: string }
 export function propertyStatusText(status: PropertyStatus, locale: InterfaceLocale): string {
-  if (typeof status !== 'string') return locale === 'en' ? status.en : status.zh
+  const en = isEnglishPropertyLocale(locale)
+  if (typeof status !== 'string') return en ? status.en : status.zh
   // Errors are display text only. Unknown backend diagnostics remain verbatim.
   if (status.startsWith('Error: ')) return `Error: ${propertyStatusText(status.slice(7), locale)}`
   const facePrefix = '字体文件没有唯一匹配的字形：'
-  if (locale === 'en' && status.startsWith(facePrefix)) return `The font file has no unique matching face: ${status.slice(facePrefix.length)}`
+  if (en && status.startsWith(facePrefix)) return `The font file has no unique matching face: ${status.slice(facePrefix.length)}`
   return translateProperty(status, locale)
 }
 export function fontEditStatus(result: import('./font-management').FontEditResult, operation: 'apply' | 'replace'): PropertyStatus {

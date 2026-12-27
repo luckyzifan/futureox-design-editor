@@ -33,17 +33,19 @@ export function WorkflowTemplatesMenu({
 }: {
   editor: Editor
   desktop?: DesktopBridge | null
-  locale: 'zh-CN' | 'en'
+  locale: 'zh-CN' | 'en' | (string & {})
   prompt: string
   activeSkillName?: string
   onApplied: (template: WorkflowTemplate) => void
 }) {
-  const en = locale === 'en'
+  const en = typeof locale === 'string' && locale.toLowerCase().startsWith('en')
   const readOnly = useEditorReadOnly(editor)
   const devMode = useFigmaDevMode()
   const { uiMode } = useInterfacePreferences()
   const editorPage = useSyncExternalStore(editor.subscribe, () => editor.state.page, () => editor.state.page)
   const editorDoc = useSyncExternalStore(editor.subscribe, () => editor.state.doc, () => editor.state.doc)
+  const editorBusy = useSyncExternalStore(editor.subscribe, () => editor.state.busy, () => editor.state.busy)
+  const interactionActive = useSyncExternalStore(editor.subscribe, () => editor.interactionActive, () => editor.interactionActive)
   const [open, setOpen] = useState(false)
   const [templates, setTemplates] = useState<WorkflowTemplate[]>(() => listWorkflowTemplates())
   const [name, setName] = useState('')
@@ -73,9 +75,12 @@ export function WorkflowTemplatesMenu({
     void uiMode
     void editorPage
     void editorDoc
+    void editorBusy
+    void interactionActive
     return workflowTemplateApplyBlockCode(editor)
-  }, [editor, readOnly, devMode, uiMode, editorPage, editorDoc])
+  }, [editor, readOnly, devMode, uiMode, editorPage, editorDoc, editorBusy, interactionActive])
   const applyBlocked = applyBlockedCode !== null
+  const saveBlocked = editorBusy || interactionActive
 
   useEffect(() => {
     setTemplates(listWorkflowTemplates())
@@ -292,7 +297,8 @@ export function WorkflowTemplatesMenu({
                     type="button"
                     className="primary nomi-btn-primary"
                     data-testid="save-workflow-template-btn"
-                    disabled={!name.trim() || !promptBlueprint.trim()}
+                    disabled={saveBlocked || !name.trim() || !promptBlueprint.trim()}
+                    title={saveBlocked ? workflowTemplateErrorMessage('BUSY', locale) : undefined}
                     onClick={saveCurrent}
                   >
                     {en ? 'Save as template' : '保存为工作流模板'}

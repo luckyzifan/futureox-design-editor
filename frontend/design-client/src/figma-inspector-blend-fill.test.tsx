@@ -113,16 +113,23 @@ test('#1462: Fill options expose visible gradient/image type selector and locali
   editor.select([ellipse.id])
   const container = mountInspector(editor)
 
-  const details = container.querySelector('details.paint-options') as HTMLDetailsElement
-  expect(details).toBeTruthy()
+  // #8101: Solid fills collapse Fill type / Blend mode behind an inline options trigger instead of a second <details> row.
+  expect(container.querySelector('details.paint-options')).toBeNull()
+  const optionsToggle = container.querySelector<HTMLButtonElement>('[data-testid="paint-options-toggle"]')!
+  expect(optionsToggle).toBeTruthy()
+  act(() => { optionsToggle.click() })
+  const optionsHost = () => (document.querySelector('.paint-options-popover') ?? container.querySelector('details.paint-options')) as HTMLElement
+  expect(optionsHost()).toBeTruthy()
   // #3411: the fill type control is an in-app rounded listbox, not a native <select>.
-  expect(details.querySelector('select[aria-label="填充类型"]')).toBeNull()
-  const kindTrigger = details.querySelector('button[aria-label="填充类型"]') as HTMLButtonElement
+  expect(optionsHost().querySelector('select[aria-label="填充类型"]')).toBeNull()
+  const getKindTrigger = () => optionsHost().querySelector('button[aria-label="填充类型"]') as HTMLButtonElement
+  const kindTrigger = getKindTrigger()
   expect(kindTrigger).toBeTruthy()
   expect(kindTrigger.getAttribute('aria-haspopup')).toBe('listbox')
   expect(kindTrigger.textContent).toContain('纯色')
   const openKinds = () => {
-    if (!document.querySelector('[role="listbox"][aria-label="填充类型"]')) act(() => { kindTrigger.click() })
+    const trigger = getKindTrigger()
+    if (!document.querySelector('[role="listbox"][aria-label="填充类型"]')) act(() => { trigger.click() })
     const menu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="填充类型"]')!
     expect(menu).toBeTruthy()
     return menu
@@ -140,12 +147,12 @@ test('#1462: Fill options expose visible gradient/image type selector and locali
   expect(kindOptions).toContainEqual(['angular', '角度渐变'])
   expect(kindOptions).toContainEqual(['diamond', '菱形渐变'])
   expect(kindOptions).toContainEqual(['image', '图片'])
-  act(() => { kindTrigger.click() })
+  act(() => { getKindTrigger().click() })
   expect(document.querySelector('[role="listbox"][aria-label="填充类型"]')).toBeNull()
 
   // #3621: the fill blend mode is an in-app listbox, not a native <select>.
-  expect(details.querySelector('select[aria-label="填充混合模式"]')).toBeNull()
-  const fillBlend = details.querySelector<HTMLButtonElement>('button[aria-label="填充混合模式"]')!
+  expect(optionsHost().querySelector('select[aria-label="填充混合模式"]')).toBeNull()
+  const fillBlend = optionsHost().querySelector<HTMLButtonElement>('button[aria-label="填充混合模式"]')!
   expect(fillBlend).toBeTruthy()
   expect(fillBlend.getAttribute('aria-haspopup')).toBe('listbox')
   expect(fillBlend.textContent).toContain('正常')

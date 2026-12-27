@@ -7,7 +7,7 @@ import type { Editor } from './engine'
 import type { DesktopBridge } from './desktop'
 import { documentCapacity } from './document-capacity'
 import { useInterfacePreferences } from './interface-preference'
-import { automationScopeLabel, automationText } from './automation-interface-messages'
+import { automationScopeLabel, resolveAutomationText } from './automation-interface-messages'
 import {
   AUTOMATION_RETENTION_MAX,
   AUTOMATION_RETENTION_MIN,
@@ -20,7 +20,7 @@ import { createEditorDesignAutomation } from './automation'
 import { captureDesignPreview, exportDesignCode, exportNativeDocument, exportDesignSvg } from './automation/export'
 import type { AutomationBridgeStatus, AutomationConfig, AutomationAuditRecord } from './automation/bridge'
 import { base64ToBytes, bytesToBase64 } from './shared/encoding'
-import { dismissModalBackdrop, modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { dismissModalBackdrop, modalKeyDown, useModalEscape, useModalOwnership } from './modal-keyboard'
 import { codeExportZip, codeExportZipAsync, sandboxedCodePreview } from './html-handoff-utils'
 import { InteractiveCodePreview } from './InteractiveCodePreview'
 import { codePreviewSourceFromDesignCode, type CodePreviewSource } from './code-preview-source'
@@ -37,8 +37,9 @@ function download(name: string, bytes: BlobPart, type: string) {
 export { AutomationPanel } from './AutomationPanelLauncher'
 export function AutomationDialog({editor,desktop,onClose,onHistory,returnFocus}:{editor:Editor;desktop:DesktopBridge|null|undefined;onClose:()=>void;onHistory?:()=>void;returnFocus?:HTMLElement|null}) {
   const { locale } = useInterfacePreferences()
-  const text = automationText[locale]
-  const sep = locale === 'en' ? ': ' : ''
+  const isEnglish = typeof locale === 'string' && locale.toLowerCase().startsWith('en')
+  const text = resolveAutomationText(locale)
+  const sep = isEnglish ? ': ' : ''
   const scopeLabel = (scope?: 'read' | 'write') => automationScopeLabel(text, scope)
   const api=useMemo(()=>createEditorDesignAutomation(editor),[editor])
   const [status,setStatus]=useState<AutomationBridgeStatus|null>(null)
@@ -51,7 +52,9 @@ export function AutomationDialog({editor,desktop,onClose,onHistory,returnFocus}:
   const [preview,setPreview]=useState<string|null>(null),[html,setHtml]=useState<string|null>(null),[htmlSize,setHtmlSize]=useState<{width:number;height:number}|null>(null),[interactive,setInteractive]=useState<CodePreviewSource|null>(null)
   const [htmlScope,setHtmlScope]=useState<'selection'|'page'>(editor.state.selection.length?'selection':'page')
   const active=useRef<AbortController|null>(null), mounted=useRef(true), dialogRef=useRef<HTMLElement>(null), closeRef=useRef<HTMLButtonElement>(null), backdropPointerDismissed=useRef(false)
+  const requestClose=()=>{if(!busy)onClose()}
   useModalOwnership(dialogRef, closeRef, returnFocus)
+  useModalEscape(true, requestClose)
   const bridge=desktop?.automation
   const methods=api.methods().filter(m=>m.name.includes(filter)||m.description.toLowerCase().includes(filter.toLowerCase()))
   useEffect(()=>{
@@ -131,7 +134,6 @@ export function AutomationDialog({editor,desktop,onClose,onHistory,returnFocus}:
     const value={auditEnabled:config.auditEnabled,retentionDays:config.retentionDays}, channel=bridge
     void task(async signal=>{const next=await channel.configure(value);if(!signal.aborted&&mounted.current)setConfig(next)})
   }
-  const requestClose=()=>{if(!busy)onClose()}
   const handleBackdropPointerDownCapture=(e:React.PointerEvent<HTMLDivElement>)=>{
     if(e.target!==e.currentTarget)return
     if(busy){

@@ -919,110 +919,6 @@ export function TextStylePanel({
         })()}
         {letterSpacingField}
       </div>
-      <div ref={variationAxesRef} data-variation-axes-group="" className="fvar-axis-controls" data-testid="fvar-axis-controls">{tr("变体轴")}
-            {fvarTable.axes.length > 0 && (
-              <div className="fvar-axis-sliders" data-testid="fvar-axis-sliders">
-                {fvarTable.instances.length > 0 && (
-                  <label className="labeled-select">
-                    <span>{locale === 'en' ? 'Named instance' : '命名实例'}</span>
-                    <MenuSelect
-                      testId="fvar-instance-select"
-                      label={locale === 'en' ? 'Variable font instance' : '可变字体实例'}
-                      disabled={editBlocked}
-                      value=""
-                      options={[
-                        { value: '', label: locale === 'en' ? 'Select instance…' : '选择命名实例…' },
-                        ...fvarTable.instances.map((inst, idx) => ({ value: String(idx), label: inst.name })),
-                      ]}
-                      onChange={value => {
-                        const inst = fvarTable.instances[Number(value)]
-                        if (!inst) return
-                        const patch: Partial<TextStyle> = {}
-                        const nextVars: { tag: string; value: number }[] = []
-                        for (const [tag, val] of Object.entries(inst.coordinates)) {
-                          if (tag === 'wght') patch.weight = Math.max(1, Math.min(1000, val))
-                          else if (variationTagValid(tag)) nextVars.push({ tag, value: val })
-                        }
-                        patch.variations = nextVars.length ? nextVars : undefined
-                        update(patch)
-                      }}
-                    />
-                  </label>
-                )}
-                {fvarTable.axes.filter((axis) => !axis.hidden).map((axis) => {
-                  const currentValue = axis.tag === 'wght'
-                    ? style.weight
-                    : (style.variations?.find((v) => v.tag === axis.tag)?.value ?? axis.default)
-                  return (
-                    <label key={axis.tag} className="fvar-axis-row">
-                      <span>{axis.name} ({axis.tag}): {Math.round(currentValue * 100) / 100}</span>
-                      <input
-                        type="range"
-                        data-testid={`fvar-axis-slider-${axis.tag}`}
-                        aria-label={`${axis.name} (${axis.tag})`}
-                        disabled={editBlocked}
-                        min={axis.min}
-                        max={axis.max}
-                        step={axis.max - axis.min <= 10 ? 0.1 : 1}
-                        value={Math.max(axis.min, Math.min(axis.max, currentValue))}
-                        onPointerDown={(event) => {
-                          if (editBlocked || !canMutateText() || event.button !== 0 || !event.isPrimary || editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) {
-                            event.preventDefault()
-                            return
-                          }
-                          event.stopPropagation()
-                          variationAxisGesture.current = { pointer: event.pointerId, session: editor.sessionGeneration }
-                          editor.begin(axis.tag === 'wght' ? '调整字重' : '调整变体轴')
-                          event.currentTarget.setPointerCapture?.(event.pointerId)
-                        }}
-                        onChange={(e) => {
-                          const val = Number(e.currentTarget.value)
-                          if (!Number.isFinite(val)) return
-                          const gesture = variationAxisGesture.current
-                          if (gesture && editor.sessionGeneration !== gesture.session) return
-                          updateVariationAxis(axis.tag, val)
-                        }}
-                        onPointerUp={(event) => {
-                          if (variationAxisGesture.current?.pointer === event.pointerId) endVariationAxisGesture(false)
-                        }}
-                        onPointerCancel={(event) => {
-                          if (variationAxisGesture.current?.pointer === event.pointerId) endVariationAxisGesture(true)
-                        }}
-                        onLostPointerCapture={(event) => {
-                          if (variationAxisGesture.current?.pointer === event.pointerId) endVariationAxisGesture(true)
-                        }}
-                        onKeyDown={(event) => {
-                          if (event.key === 'Escape' && variationAxisGesture.current) {
-                            event.preventDefault()
-                            event.stopPropagation()
-                            endVariationAxisGesture(true)
-                          }
-                        }}
-                      />
-                    </label>
-                  )
-                })}
-              </div>
-            )}
-      </div>
-      <div className="field-grid figma-type-metrics" data-testid="text-baseline-row">
-        {baselineOffsetField}
-        <div className="text-baseline-controls" data-testid="text-baseline-controls" role="group"
-          aria-label={tr('基线')} style={{ display: 'inline-flex', gap: 2 }}>
-          <button type="button" disabled={editBlocked} title={tr('上标')} aria-label={tr('上标')}
-            aria-pressed={!baselineOffsetMixed && uniformBaselineOffset > 0}
-            onClick={() => applyBaselineCommand('text-baseline-superscript')}>x²</button>
-          <button type="button" disabled={editBlocked} title={tr('下标')} aria-label={tr('下标')}
-            aria-pressed={!baselineOffsetMixed && uniformBaselineOffset < 0}
-            onClick={() => applyBaselineCommand('text-baseline-subscript')}>x₂</button>
-          <button type="button" disabled={editBlocked} title={tr('提高基线')} aria-label={tr('提高基线')}
-            onClick={() => applyBaselineCommand('text-baseline-raise')}>↑</button>
-          <button type="button" disabled={editBlocked} title={tr('降低基线')} aria-label={tr('降低基线')}
-            onClick={() => applyBaselineCommand('text-baseline-lower')}>↓</button>
-          <button type="button" disabled={editBlocked} title={tr('使用默认基线')} aria-label={tr('使用默认基线')}
-            onClick={() => applyBaselineCommand('text-baseline-default')}>↺</button>
-        </div>
-      </div>
       <div className="figma-type-align-row">
         <div className="sketch-text-alignment figma-text-alignment" role="group" aria-label={locale === 'en' ? 'Horizontal align' : '水平对齐'}>
           {(() => {
@@ -1095,7 +991,113 @@ export function TextStylePanel({
         )
       })()}
       {(() => {
+        const isEn = typeof locale === 'string' && locale.toLowerCase().startsWith('en')
         const secondaryTypeControls = <>
+          {fvarTable.axes.length > 0 && (
+            <div ref={variationAxesRef} data-variation-axes-group="" className="fvar-axis-controls" data-testid="fvar-axis-controls">
+              {tr('变体轴')}
+              <div className="fvar-axis-sliders" data-testid="fvar-axis-sliders">
+                {fvarTable.instances.length > 0 && (
+                  <label className="labeled-select">
+                    <span>{isEn ? 'Named instance' : '命名实例'}</span>
+                    <MenuSelect
+                      testId="fvar-instance-select"
+                      label={isEn ? 'Variable font instance' : '可变字体实例'}
+                      disabled={editBlocked}
+                      value=""
+                      options={[
+                        { value: '', label: isEn ? 'Select instance…' : '选择命名实例…' },
+                        ...fvarTable.instances.map((inst, idx) => ({ value: String(idx), label: inst.name })),
+                      ]}
+                      onChange={value => {
+                        const inst = fvarTable.instances[Number(value)]
+                        if (!inst) return
+                        const patch: Partial<TextStyle> = {}
+                        const nextVars: { tag: string; value: number }[] = []
+                        for (const [tag, val] of Object.entries(inst.coordinates)) {
+                          if (tag === 'wght') patch.weight = Math.max(1, Math.min(1000, val))
+                          else if (variationTagValid(tag)) nextVars.push({ tag, value: val })
+                        }
+                        patch.variations = nextVars.length ? nextVars : undefined
+                        update(patch)
+                      }}
+                    />
+                  </label>
+                )}
+                {fvarTable.axes.filter((axis) => !axis.hidden).map((axis) => {
+                  const currentValue = axis.tag === 'wght'
+                    ? style.weight
+                    : (style.variations?.find((v) => v.tag === axis.tag)?.value ?? axis.default)
+                  return (
+                    <label key={axis.tag} className="fvar-axis-row">
+                      <span>{axis.name} ({axis.tag}): {Math.round(currentValue * 100) / 100}</span>
+                      <input
+                        type="range"
+                        data-testid={`fvar-axis-slider-${axis.tag}`}
+                        aria-label={`${axis.name} (${axis.tag})`}
+                        disabled={editBlocked}
+                        min={axis.min}
+                        max={axis.max}
+                        step={axis.max - axis.min <= 10 ? 0.1 : 1}
+                        value={Math.max(axis.min, Math.min(axis.max, currentValue))}
+                        onPointerDown={(event) => {
+                          if (editBlocked || !canMutateText() || event.button !== 0 || !event.isPrimary || editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) {
+                            event.preventDefault()
+                            return
+                          }
+                          event.stopPropagation()
+                          variationAxisGesture.current = { pointer: event.pointerId, session: editor.sessionGeneration }
+                          editor.begin(axis.tag === 'wght' ? '调整字重' : '调整变体轴')
+                          event.currentTarget.setPointerCapture?.(event.pointerId)
+                        }}
+                        onChange={(e) => {
+                          const val = Number(e.currentTarget.value)
+                          if (!Number.isFinite(val)) return
+                          const gesture = variationAxisGesture.current
+                          if (gesture && editor.sessionGeneration !== gesture.session) return
+                          updateVariationAxis(axis.tag, val)
+                        }}
+                        onPointerUp={(event) => {
+                          if (variationAxisGesture.current?.pointer === event.pointerId) endVariationAxisGesture(false)
+                        }}
+                        onPointerCancel={(event) => {
+                          if (variationAxisGesture.current?.pointer === event.pointerId) endVariationAxisGesture(true)
+                        }}
+                        onLostPointerCapture={(event) => {
+                          if (variationAxisGesture.current?.pointer === event.pointerId) endVariationAxisGesture(true)
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Escape' && variationAxisGesture.current) {
+                            event.preventDefault()
+                            event.stopPropagation()
+                            endVariationAxisGesture(true)
+                          }
+                        }}
+                      />
+                    </label>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+          <div className="field-grid figma-type-baseline-row" data-testid="text-baseline-row">
+            {baselineOffsetField}
+            <div className="text-baseline-controls" data-testid="text-baseline-controls" role="group"
+              aria-label={tr('基线')} style={{ display: 'inline-flex', gap: 2 }}>
+              <button type="button" disabled={editBlocked} title={tr('上标')} aria-label={tr('上标')}
+                aria-pressed={!baselineOffsetMixed && uniformBaselineOffset > 0}
+                onClick={() => applyBaselineCommand('text-baseline-superscript')}>x²</button>
+              <button type="button" disabled={editBlocked} title={tr('下标')} aria-label={tr('下标')}
+                aria-pressed={!baselineOffsetMixed && uniformBaselineOffset < 0}
+                onClick={() => applyBaselineCommand('text-baseline-subscript')}>x₂</button>
+              <button type="button" disabled={editBlocked} title={tr('提高基线')} aria-label={tr('提高基线')}
+                onClick={() => applyBaselineCommand('text-baseline-raise')}>↑</button>
+              <button type="button" disabled={editBlocked} title={tr('降低基线')} aria-label={tr('降低基线')}
+                onClick={() => applyBaselineCommand('text-baseline-lower')}>↓</button>
+              <button type="button" disabled={editBlocked} title={tr('使用默认基线')} aria-label={tr('使用默认基线')}
+                onClick={() => applyBaselineCommand('text-baseline-default')}>↺</button>
+            </div>
+          </div>
           {fontSizeField && weightField}
           {fontToolsControls}
           <label className="check-row">

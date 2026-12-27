@@ -80,31 +80,32 @@ export function PropertiesWorkspace({ panelRef, label, resize, children, agent, 
 }) {
   const { uiMode } = useInterfacePreferences()
   const sketch = uiMode === 'sketch'
-  const layered = sketch && !documentView && !!onTab
   const sketchPrototype = sketch && !documentView && !!prototype && tab === 'prototype'
   return <div ref={panelRef} className="properties-workspace" data-workspace-host={sketch ? 'sketch-inspector' : 'figma-inspector'} inert={sketch ? undefined : inactive}>
     {resize}
     {!sketch && actions && <div className="figma-properties-actions">{actions}</div>}
-    {(sketch ? layered : true) && <div className="properties-tabs">
-      {!sketch && inspect
+    {!sketch && <div className="properties-tabs">
+      {inspect
         ? <h2 className="dev-inspector-title">{inspect}</h2>
-        : (!sketch || layered) && titles && onTab && <PropertyTabs label={label} tab={tab} onTab={onTab} titles={titles} />}
-      {!sketch && zoom}
+        : titles && onTab && <PropertyTabs label={label} tab={tab} onTab={onTab} titles={titles} />}
+      {zoom}
     </div>}
     {pencil}
-    {sketch && layered && tab === 'prototype' ? <>
-      <PropertyTabContent tab="prototype">{prototype}</PropertyTabContent>
+    {sketchPrototype ? <>
+      <div className="properties-content" id="prototype-properties" role="region" aria-label={titles?.prototype ?? label}>
+        {prototype}
+      </div>
       <div className="sketch-floating-design-inspector" data-testid="sketch-floating-design-inspector">
         <div className="sketch-design-content" id="sketch-design-properties" role="region" aria-label={titles?.design}>
           {children}
         </div>
       </div>
     </> : <div className="properties-content"
-      id={sketch ? (layered ? 'design-properties' : (documentView ? undefined : 'design-properties')) : (inspect ? undefined : `${tab}-properties`)}
-      role={sketch ? (layered ? 'tabpanel' : (documentView ? undefined : 'region')) : (inspect ? undefined : 'tabpanel')}
-      aria-label={sketch ? (layered ? undefined : (documentView ? label : titles?.design)) : inspect}
-      aria-labelledby={sketch ? (layered ? 'design-properties-tab' : undefined) : (inspect ? undefined : `${tab}-properties-tab`)}>
-      {sketchPrototype ? prototype : children}
+      id={sketch ? (documentView ? undefined : 'design-properties') : (inspect ? undefined : `${tab}-properties`)}
+      role={sketch ? (documentView ? undefined : 'region') : (inspect ? undefined : 'tabpanel')}
+      aria-label={sketch ? (documentView ? label : titles?.design) : inspect}
+      aria-labelledby={sketch ? undefined : (inspect ? undefined : `${tab}-properties-tab`)}>
+      {children}
     </div>}
     {agent}
   </div>

@@ -121,6 +121,7 @@ export function LayoutPanel({
   ids,
   uiMode = 'figma',
   embedded = false,
+  geometryLeading,
   geometry,
   geometryExtras,
 }: {
@@ -129,6 +130,7 @@ export function LayoutPanel({
   ids: string[]
   uiMode?: UiMode
   embedded?: boolean
+  geometryLeading?: ReactNode
   geometry?: ReactNode
   geometryExtras?: ReactNode
 }) {
@@ -307,7 +309,7 @@ export function LayoutPanel({
     notifySizingFixed(editor, notices[0])
   }
   const figmaSection = uiMode === 'figma' && n.kind === 'section'
-  const compact = uiMode === 'figma' && embedded && n.kind === 'frame' && !n.graphic && !active && !flow
+  const compact = uiMode === 'figma' && embedded && (n.kind === 'frame' || n.kind === 'group') && !n.graphic && !active && !flow
   const sizingDisclosure = compact || (uiMode === 'figma' && embedded && !active && !flow && !container(n))
   const suggestions = container(n) && !figmaSection && ids.length === 1 && <div className="layout-suggestions">
         <button type="button" disabled={blocked} onClick={() => {
@@ -349,7 +351,8 @@ export function LayoutPanel({
     .map((key, i) => [key, i] as const)
     .filter(([, i]) => !sketchMode || (i === 0 ? sizing.width !== 'fixed' : sizing.height !== 'fixed'))
   const hasExistingRelative = sizing.width === 'relative' || sizing.height === 'relative'
-  const showSizingModeFields = !parent?.graphic &&
+  const sketchHasSizingContext = !sketchMode || !embedded || active || flow || frameRelativeItem || constrainAvailable || hasCustomMinMax
+  const showSizingModeFields = !parent?.graphic && sketchHasSizingContext &&
     (n.kind !== 'text' || (!!geometry && (flow || (sketchMode && frameRelativeItem) || (unstackedFrameParent && hasExistingRelative))))
   const sizingModeFields = showSizingModeFields && <>
       {sketchMode && !embedded && <h4>{tr("响应式尺寸")}</h4>}
@@ -366,9 +369,9 @@ export function LayoutPanel({
         const relativeDisabled = !axisRelativeEditable || (frameRelativeItem && !existingRelative
           && !(frameRatio > 0 && frameRatio <= 100))
         const modeOptions: MenuSelectOption<Sizing['width']>[] = [
-          { value: 'fixed', label: sketchMode && locale !== "en" ? "已固定" : tr("固定") },
-          { value: 'hug', label: sketchMode ? (locale === 'en' ? 'Fit' : '适应') : tr("内容自适应"), disabled: !active && n.kind !== 'text' },
-          { value: 'fill', label: sketchMode ? (locale === 'en' ? 'Fill' : '填充') : tr("填满容器"), disabled: !flow || sizing.absolute },
+          { value: 'fixed', label: tr('固定') },
+          { value: 'hug', label: sketchMode ? tr('适应') : tr('内容自适应'), disabled: !active && n.kind !== 'text' },
+          { value: 'fill', label: sketchMode ? tr('填充') : tr('填满容器'), disabled: !flow || sizing.absolute },
         ]
         if (uiMode === 'sketch' && relativeItem || existingRelative) {
           modeOptions.push({ value: 'relative', label: tr('相对尺寸 (%)'), disabled: relativeDisabled })
@@ -393,7 +396,7 @@ export function LayoutPanel({
   // modes on their own 2-column row directly below (#6491).
   const topFigmaSizingModes = uiMode === 'figma' && embedded && geometry != null && showSizingModeFields &&
     (active || flow || hasExistingRelative)
-  const sizingControls = !parent?.graphic && <>
+  const sizingControls = !parent?.graphic && (!sketchMode || sketchHasSizingContext) && <>
       {!topFigmaSizingModes && sizingModeFields}
       {sketchMode ? <>
         <button type="button" className="sketch-constrain-size-toggle" data-testid="sketch-constrain-size-toggle"
@@ -579,6 +582,7 @@ export function LayoutPanel({
             disabled={blocked} aria-pressed={layout.wrap} onClick={() => toggleWrap(!layout.wrap)}><WrapText size={16} /></button>}
       </div>}
       {compact && <div className="layout-field-label">{tr('尺寸')}</div>}
+      {geometryLeading}
       {geometry}
       {topFigmaSizingModes && sizingModeFields}
       {geometryExtras}

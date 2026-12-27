@@ -271,8 +271,9 @@ export function useSketchStyleReorder(editor: Editor) {
   }
 }
 
-export function StylePropertyRow({ sketch, figmaFlat, label, effect, check, actions, extra, children, drag, dragLabel, blendTooltip }: {
+export function StylePropertyRow({ sketch, sketchCompact, figmaFlat, label, effect, check, actions, extra, children, drag, dragLabel, blendTooltip }: {
   sketch: boolean
+  sketchCompact?: boolean
   figmaFlat?: boolean
   label: string
   effect?: boolean
@@ -301,8 +302,11 @@ export function StylePropertyRow({ sketch, figmaFlat, label, effect, check, acti
     </div>
     {children}
   </div>
-  return <div className="sketch-style-row" onDragOver={drag?.over} onDrop={drag?.drop}>
-    <div className="sketch-style-header">
+  return <div className={sketchCompact ? 'sketch-style-row sketch-style-row-compact' : 'sketch-style-row'}
+    data-sketch-compact={sketchCompact ? 'true' : undefined}
+    data-style-label={sketchCompact ? label : undefined}
+    onDragOver={drag?.over} onDrop={drag?.drop}>
+    {!sketchCompact && <div className="sketch-style-header">
       {drag && <span draggable tabIndex={0} className="sketch-style-grip" title={dragLabel} aria-label={dragLabel}
         role="button" onDragStart={drag.start} onDrag={drag.drag} onDragEnd={drag.end} onKeyDown={drag.keyDown}><GripVertical size={14} aria-hidden /></span>}
       {check}
@@ -315,7 +319,18 @@ export function StylePropertyRow({ sketch, figmaFlat, label, effect, check, acti
         <Layers2 size={12} aria-hidden />
       </span>}
       {extra}{actions}
+    </div>}
+    <div className={sketchCompact ? 'sketch-style-compact-line' : 'sketch-style-details'}
+      id={sketchCompact ? undefined : details} hidden={!sketchCompact && !extra && !open}>
+      {sketchCompact && drag && <span draggable tabIndex={0} className="sketch-style-grip" title={dragLabel} aria-label={dragLabel}
+        role="button" onDragStart={drag.start} onDrag={drag.drag} onDragEnd={drag.end} onKeyDown={drag.keyDown}><GripVertical size={12} aria-hidden /></span>}
+      {sketchCompact && check}
+      <div className={sketchCompact ? 'sketch-style-compact-content' : 'sketch-style-details-content'}>{children}</div>
+      {sketchCompact && blendTooltip && <span className="sketch-style-blend-badge" role="img" title={blendTooltip} aria-label={blendTooltip}>
+        <Layers2 size={12} aria-hidden />
+      </span>}
+      {sketchCompact && actions}
     </div>
-    {extra ? children : <div className="sketch-style-details" id={details} hidden={!open}>{children}</div>}
+    {sketchCompact && extra}
   </div>
 }
