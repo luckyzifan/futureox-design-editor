@@ -161,11 +161,11 @@ function exportBytes(message: Record<string, unknown>, maxBytes: number, label: 
 function figCompatibilityReport(message: Record<string, unknown>) {
   const omittedPresetFormats = message.omittedPresetFormats
   if (!Array.isArray(omittedPresetFormats) || omittedPresetFormats.length > 16 ||
-      omittedPresetFormats.some(format => typeof format !== 'string' || !/^[A-Z-]{2,12}$/.test(format)))
+      omittedPresetFormats.some(format => typeof format !== 'string' || !/^[A-Z0-9][A-Z0-9_-]{1,15}$/.test(format)))
     throw new Error('FIG 导出兼容报告无效')
   const notes = message.fidelityNotes
   if (notes !== undefined && (!Array.isArray(notes) || notes.length > 256 ||
-      !notes.every(note => typeof note === 'string' && /^[a-z-]{1,96}$/.test(note))))
+      !notes.every(note => typeof note === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9-]{0,95}$/.test(note))))
     throw new Error('FIG 导出兼容报告无效')
   const affected = message.affectedLayers === undefined ? undefined : parseFigExportAffectedLayers(message.affectedLayers)
   return {
@@ -282,7 +282,7 @@ export function exportFigRelaxedInWorker(document: DesignDocument, signal?: Abor
     const report = figCompatibilityReport(message)
     const discarded = message.discardedFeatures
     if (!Array.isArray(discarded) || discarded.length > 256 ||
-        discarded.some(note => typeof note !== 'string' || !/^[a-z-]{1,96}$/.test(note)))
+        discarded.some(note => typeof note !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9-]{0,95}$/.test(note)))
       throw new Error('FIG 导出丢弃报告无效')
     return { bytes, ...report, discardedFeatures: discarded as string[] }
   }, signal, undefined, exportWorkerBudgetMs(document))

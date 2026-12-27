@@ -324,7 +324,9 @@ impl FigExporter<'_> {
                 insert_affected(&mut affected, AffectedNote::document("document-animation-tracks-not-expressible-in-fig", "animations"));
             }
         }
-        self.fidelity_notes.extend(notes);
+        for note in notes {
+            super::insert_fidelity_note(&mut self.fidelity_notes, &note);
+        }
         for entry in affected {
             insert_affected(&mut self.fidelity_affected, entry);
         }

@@ -22,3 +22,6 @@ mod fig_missing_override_export;
 
 #[path = "issue_6040_sketch_fill.rs"]
 mod issue_6040_sketch_fill;
+
+#[path = "issues_7938_8005_7671_7665_7734_interop.rs"]
+mod issues_7938_8005_7671_7665_7734_interop;

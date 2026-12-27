@@ -2171,22 +2171,34 @@ fn import_component_set_properties_indexed(
                     }
                     continue;
                 }
-                if existing.contains(&key) || variant_created.contains(&key) {
-                    continue;
-                }
+                if variant_created.contains(&key) { continue; }
+                let existing_variant_prop = existing.contains(&key).then(|| {
+                    doc.nodes.get(variant).and_then(|n| n.component.as_ref()).and_then(|c| c.properties.get(&key)).cloned()
+                }).flatten();
                 let kind = match str_of(def, "type") {
                     Some("BOOL") => PropertyKind::Boolean,
                     Some("TEXT") => PropertyKind::Text,
                     Some("INSTANCE_SWAP") => PropertyKind::InstanceSwap,
                     Some("VARIANT") => continue,
                     other => {
-                        notes.push(format!(
-                            "FIG 组件集属性 {} 暂不能执行，组件已保留",
-                            other.unwrap_or("undefined")
-                        ));
+                        notes.push(format!("FIG 组件集属性 {} 暂不能执行，组件已保留", other.unwrap_or("undefined")));
                         continue;
                     }
                 };
+                if let Some(vp) = existing_variant_prop {
+                    let Some(set_default) = property_value(&kind, &def["initialValue"]) else { continue; };
+                    let vtargets: Vec<String> = std::iter::once(vp.target_key.clone()).chain(vp.also_targets.iter().cloned()).filter(|k| !k.is_empty() && k != "$root").collect();
+                    if let Some(set_node) = doc.nodes.get_mut(&set_id) && (set_node.component_set_properties.contains_key(&key) || set_node.component_set_properties.len() < 128) {
+                        let entry = set_node.component_set_properties.entry_or_insert_with(key.clone(), || Property {
+                            name: vp.name.clone(), kind, target_key: vp.target_key.clone(), also_targets: Vec::new(), unbound: vp.unbound,
+                            preferred_values: Vec::new(), variant_targets: BTreeMap::new(), variant_values: BTreeMap::new(), default_value: set_default,
+                        });
+                        if !vtargets.is_empty() { entry.unbound = false; entry.variant_targets.insert(variant.clone(), vtargets); }
+                        if vp.default_value != entry.default_value { entry.variant_values.insert(variant.clone(), vp.default_value); }
+                    }
+                    created.insert(key);
+                    continue;
+                }
                 let field = match kind {
                     PropertyKind::Boolean => "VISIBLE",
                     PropertyKind::Text => "TEXT_DATA",
@@ -2195,55 +2207,22 @@ fn import_component_set_properties_indexed(
                 let mut targets: Vec<String> = Vec::new();
                 if let Some(entries) = prop_refs.get(&key) {
                     for &(target, referenced) in entries {
-                        if referenced == Some(field)
-                            || (field == "TEXT_DATA" && referenced == Some("CHARACTERS"))
-                        {
-                            if targets.last().map(String::as_str) != Some(target) {
-                                targets.push(target.to_owned());
-                            }
+                        if referenced == Some(field) || (field == "TEXT_DATA" && referenced == Some("CHARACTERS")) {
+                            if targets.last().map(String::as_str) != Some(target) { targets.push(target.to_owned()); }
                         }
                     }
                 }
-                if targets.is_empty() {
-                    continue;
-                }
-                let Some(default_value) = property_value(&kind, &def["initialValue"]) else {
-                    continue;
-                };
+                if targets.is_empty() { continue; }
+                let Some(default_value) = property_value(&kind, &def["initialValue"]) else { continue; };
                 let depth = |id: &str| {
-                    let mut at = id;
-                    let mut depth = 0usize;
-                    while let Some(parent) = parent_of.get(at) {
-                        at = parent.as_str();
-                        depth += 1;
-                        if depth > 64 {
-                            break;
-                        }
-                    }
+                    let (mut at, mut depth) = (id, 0usize);
+                    while let Some(parent) = parent_of.get(at) { at = parent.as_str(); depth += 1; if depth > 64 { break; } }
                     depth
                 };
                 targets.sort_by_key(|id| depth(id.as_str()));
-                let target_key = {
-                    let primary = &doc.nodes[&targets[0]];
-                    primary
-                        .component_key
-                        .clone()
-                        .unwrap_or_else(|| primary.id.clone())
-                };
-                let also_targets: Vec<String> = targets[1..]
-                    .iter()
-                    .take(32)
-                    .map(|id| {
-                        let node = &doc.nodes[id];
-                        node.component_key
-                            .clone()
-                            .unwrap_or_else(|| node.id.clone())
-                    })
-                    .collect();
-                let all_targets_for_variant: Vec<String> = std::iter::once(target_key.clone())
-                    .chain(also_targets.iter().cloned())
-                    .filter(|k| !k.is_empty() && k != "$root")
-                    .collect();
+                let target_key = { let p = &doc.nodes[&targets[0]]; p.component_key.clone().unwrap_or_else(|| p.id.clone()) };
+                let also_targets: Vec<String> = targets[1..].iter().take(32).map(|id| { let n = &doc.nodes[id]; n.component_key.clone().unwrap_or_else(|| n.id.clone()) }).collect();
+                let all_targets_for_variant: Vec<String> = std::iter::once(target_key.clone()).chain(also_targets.iter().cloned()).filter(|k| !k.is_empty() && k != "$root").collect();
                 let prop_name: String = str_of(def, "name")
                     .map(str::trim)
                     .filter(|s| !s.is_empty())

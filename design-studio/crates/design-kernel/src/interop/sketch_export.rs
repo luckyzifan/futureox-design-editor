@@ -5742,7 +5742,7 @@ pub(super) fn encode_sketch(
     let mut page_entries: Vec<(String, Vec<u8>)> = Vec::new();
 
     let (native_pages, current_index) = foreign_sets::export_pages(doc);
-    for page in native_pages {
+    for page in &native_pages {
         let page_json = {
             let mut page_layer =
                 export_layer_with_parent(doc, &page.id, Transform::default(), &mut images, true)?;
@@ -6092,7 +6092,7 @@ pub(super) fn encode_sketch(
             .expect("kernel userInfo object")
             .insert("prototypeVariables".into(), payload);
     }
-    start_points::write_names(doc, &mut document);
+    start_points::write_names(doc, &mut document); foreign_sets::write_kernel_roundtrip_metadata(doc, &native_pages, &mut document);
     let linear_composite_marker =
         doc.color_management
             .and_then(|settings| match settings.document_space {

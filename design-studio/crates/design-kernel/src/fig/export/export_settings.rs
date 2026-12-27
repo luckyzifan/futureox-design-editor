@@ -55,8 +55,29 @@ impl FigExporter<'_> {
                     "svg" => "SVG",
                     "pdf" | "pdf-vector" => "PDF",
                     _ => {
-                        self.omitted_preset_formats
-                            .insert(es.format.to_ascii_uppercase());
+                        if self.omitted_preset_formats.len() < 16 {
+                            let sanitized: String = es
+                                .format
+                                .to_ascii_uppercase()
+                                .chars()
+                                .filter(|c| {
+                                    c.is_ascii_uppercase()
+                                        || c.is_ascii_digit()
+                                        || matches!(c, '-' | '_')
+                                })
+                                .take(16)
+                                .collect();
+                            let valid = sanitized.len() >= 2
+                                && sanitized
+                                    .bytes()
+                                    .next()
+                                    .is_some_and(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+                            self.omitted_preset_formats.insert(if valid {
+                                sanitized
+                            } else {
+                                "UNKNOWN".into()
+                            });
+                        }
                         return None;
                     }
                 };

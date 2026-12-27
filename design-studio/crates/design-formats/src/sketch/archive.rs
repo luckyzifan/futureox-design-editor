@@ -69,11 +69,24 @@ fn has_drive_prefix(path: &str) -> bool {
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
+fn is_disallowed_path_char(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch,
+            '\u{061C}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+        )
+}
+
 pub fn safe_path(path: &str) -> bool {
     !path.is_empty()
         && path.len() <= 1024
         && !path.starts_with('/')
         && !path.contains(['\\', '\0'])
+        && !path.chars().any(is_disallowed_path_char)
         && !has_drive_prefix(path)
         && path
             .split('/')
@@ -84,9 +97,9 @@ pub fn safe_path(path: &str) -> bool {
 /// from tools like `zip -r out.sketch .`) into canonical POSIX archive paths.
 /// Returns `Ok(None)` only for benign root directory entries (`.` / `./`) when
 /// `is_dir` is true; returns `Err(())` for unsafe paths (drive letters, leading
-/// `/`, `..`, NUL, over-long paths, or empty segments).
+/// `/`, `..`, NUL, control/bidi chars, over-long paths, or empty segments).
 pub fn normalize_archive_path(raw: &str, is_dir: bool) -> std::result::Result<Option<String>, ()> {
-    if raw.len() > 1024 || raw.contains('\0') {
+    if raw.len() > 1024 || raw.chars().any(is_disallowed_path_char) {
         return Err(());
     }
     let replaced = raw.contains('\\').then(|| raw.replace('\\', "/"));
@@ -111,12 +124,14 @@ pub fn normalize_archive_path(raw: &str, is_dir: bool) -> std::result::Result<Op
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArchiveMemberError {
     Symlink,
+    SpecialFile,
     UnsafeOrDuplicatePath,
 }
 
 /// Shared ZIP member admission for both the native Sketch adapter and the
-/// kernel interop reader: reject symlinks, normalize benign `./` and Windows
-/// separators, reject unsafe paths, and reject colliding normalized identities.
+/// kernel interop reader: reject symlinks and special Unix file types (FIFO,
+/// device nodes, sockets), normalize benign `./` and Windows separators,
+/// reject unsafe paths, and reject colliding normalized identities.
 /// Returns the admitted normalized name for regular files, `Ok(None)` for
 /// ignored directories or root entries.
 pub fn admit_archive_member(
@@ -125,8 +140,13 @@ pub fn admit_archive_member(
     unix_mode: Option<u32>,
     names: &mut HashSet<String>,
 ) -> std::result::Result<Option<String>, ArchiveMemberError> {
-    if unix_mode.is_some_and(|mode| mode & 0o170000 == 0o120000) {
-        return Err(ArchiveMemberError::Symlink);
+    if let Some(mode) = unix_mode {
+        match mode & 0o170000 {
+            0o120000 => return Err(ArchiveMemberError::Symlink),
+            0 | 0o100000 => {}
+            0o040000 if is_dir => {}
+            _ => return Err(ArchiveMemberError::SpecialFile),
+        }
     }
     let Some(name) = normalize_archive_path(raw_name, is_dir)
         .map_err(|()| ArchiveMemberError::UnsafeOrDuplicatePath)?
@@ -168,6 +188,35 @@ pub fn has_zip64_pre_eocd(bytes: &[u8], eocd: Option<usize>) -> bool {
         || memchr::memmem::find(window, b"PK\x06\x07").is_some()
 }
 
+/// Structurally inspect a ZIP32 EOCD at `eocd` for ZIP64 sentinel values or an
+/// immediately preceding 20-byte ZIP64 EOCD locator (`PK\x06\x07` at `eocd - 20`).
+/// Unlike `has_zip64_pre_eocd`, never raw-scans arbitrary archive preambles.
+pub fn has_zip64_eocd_markers(bytes: &[u8], eocd: usize) -> bool {
+    let Some(rec) = bytes.get(eocd..eocd.saturating_add(22)) else {
+        return false;
+    };
+    if &rec[0..4] != b"PK\x05\x06" {
+        return false;
+    }
+    let disk = u16::from_le_bytes([rec[4], rec[5]]);
+    let cd_disk = u16::from_le_bytes([rec[6], rec[7]]);
+    let disk_entries = u16::from_le_bytes([rec[8], rec[9]]);
+    let total_entries = u16::from_le_bytes([rec[10], rec[11]]);
+    let cd_size = u32::from_le_bytes([rec[12], rec[13], rec[14], rec[15]]);
+    let cd_offset = u32::from_le_bytes([rec[16], rec[17], rec[18], rec[19]]);
+    let has_sentinel = disk == u16::MAX
+        || cd_disk == u16::MAX
+        || disk_entries == u16::MAX
+        || total_entries == u16::MAX
+        || cd_size == u32::MAX
+        || cd_offset == u32::MAX;
+    let has_locator = eocd
+        .checked_sub(20)
+        .and_then(|loc| bytes.get(loc..loc + 4))
+        == Some(b"PK\x06\x07");
+    has_sentinel || has_locator
+}
+
 fn malformed_zip64() -> Error {
     Error::Unsupported(
         "ZIP64 Sketch archives with malformed or unsupported trailers are not supported".into(),
@@ -198,6 +247,9 @@ pub fn count_central_directory_records(
     max_entries: usize,
 ) -> std::result::Result<CentralDirectory, CentralDirectoryError> {
     let mut at = usize::try_from(start).map_err(|_| CentralDirectoryError::OffsetOverflow)?;
+    if at > bytes.len() {
+        return Err(CentralDirectoryError::TruncatedDirectory);
+    }
     let mut count = 0;
     while bytes.get(at..at.saturating_add(4)) == Some(b"PK\x01\x02") {
         let header_end = at
@@ -257,8 +309,32 @@ pub fn verify_zip64_trailer(
     {
         return Err(());
     }
+    let disk_number = u32::from_le_bytes(bytes[at + 16..at + 20].try_into().unwrap());
+    let cd_start_disk = u32::from_le_bytes(bytes[at + 20..at + 24].try_into().unwrap());
+    let entries_on_disk = u64::from_le_bytes(bytes[at + 24..at + 32].try_into().unwrap());
     let total_entries = u64::from_le_bytes(bytes[at + 32..at + 40].try_into().unwrap());
-    if total_entries != records as u64 {
+    let cd_size = u64::from_le_bytes(bytes[at + 40..at + 48].try_into().unwrap());
+    let cd_offset = u64::from_le_bytes(bytes[at + 48..at + 56].try_into().unwrap());
+    if disk_number != 0
+        || cd_start_disk != 0
+        || entries_on_disk != records as u64
+        || total_entries != records as u64
+        || cd_offset.checked_add(cd_size) != Some(at as u64)
+        || (records == 0 && cd_size != 0)
+        || (records > 0 && cd_size < (records as u64).saturating_mul(46))
+    {
+        return Err(());
+    }
+    let disk_with_eocd64 =
+        u32::from_le_bytes(bytes[expected_locator + 4..expected_locator + 8].try_into().unwrap());
+    let eocd64_offset =
+        u64::from_le_bytes(bytes[expected_locator + 8..expected_locator + 16].try_into().unwrap());
+    let total_disks = u32::from_le_bytes(
+        bytes[expected_locator + 16..expected_locator + 20]
+            .try_into()
+            .unwrap(),
+    );
+    if disk_with_eocd64 != 0 || eocd64_offset != at as u64 || total_disks != 1 {
         return Err(());
     }
     Ok(true)
@@ -281,7 +357,7 @@ fn central_record_count(bytes: &[u8], start: u64, eocd: usize) -> Result<usize> 
             CentralDirectoryError::TooMany => Error::Limit("archive entries"),
         })?;
     if at == eocd && bytes.get(at..at.saturating_add(4)) == Some(b"PK\x05\x06") {
-        if count == 0 && eocd > 0 && has_zip64_pre_eocd(bytes, Some(eocd)) {
+        if has_zip64_eocd_markers(bytes, eocd) {
             return Err(malformed_zip64());
         }
         return Ok(count);
@@ -347,11 +423,15 @@ pub fn read(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
             .into_owned();
         let is_dir = file.is_dir() || raw_name.ends_with('/') || raw_name.ends_with('\\');
         let Some(name) = admit_archive_member(&raw_name, is_dir, file.unix_mode(), &mut names)
-            .map_err(|error| match error {
-                ArchiveMemberError::Symlink => Error::Invalid("archive symlink".into()),
-                ArchiveMemberError::UnsafeOrDuplicatePath => {
-                    Error::Invalid(format!("unsafe/duplicate archive path: {raw_name}"))
-                }
+            .map_err(|error| {
+                let reason = match error {
+                    ArchiveMemberError::Symlink => "archive symlink".into(),
+                    ArchiveMemberError::SpecialFile => "archive special file".into(),
+                    ArchiveMemberError::UnsafeOrDuplicatePath => {
+                        format!("unsafe/duplicate archive path: {raw_name}")
+                    }
+                };
+                Error::Invalid(reason)
             })?
         else {
             continue;
@@ -532,5 +612,117 @@ mod input_policy_tests {
         assert!(23_620_394 <= 64 * 1024 * 1024);
         assert!(50_351_225 <= 64 * 1024 * 1024);
         assert!(total_bytes_for(64 * 1024 * 1024) < 79_508_274);
+    }
+
+    #[test]
+    fn issue_8211_zip64_validation_special_files_control_bidi_and_zip32_preamble() {
+        // 1. Control & bidi chars rejected by safe_path / normalize_archive_path.
+        for bad in [
+            "pages/a\nb.json",
+            "pages/a\x01b.json",
+            "pages/\u{202e}gnp.json",
+            "pages/\u{2066}doc.json",
+            "pages/\x7f.json",
+        ] {
+            assert!(!safe_path(bad), "safe_path must reject {bad:?}");
+            assert!(
+                normalize_archive_path(bad, false).is_err(),
+                "normalize_archive_path must reject {bad:?}"
+            );
+        }
+        assert!(safe_path("pages/normal-1_2:3.json"));
+
+        // 2. Special Unix modes rejected by admit_archive_member; regular files & dirs admitted.
+        let mut names = HashSet::new();
+        for special_mode in [0o010644, 0o020600, 0o060600, 0o140755] {
+            assert_eq!(
+                admit_archive_member("document.json", false, Some(special_mode), &mut names),
+                Err(ArchiveMemberError::SpecialFile),
+                "mode {special_mode:#o} must be rejected"
+            );
+        }
+        assert_eq!(
+            admit_archive_member("link", false, Some(0o120777), &mut names),
+            Err(ArchiveMemberError::Symlink)
+        );
+        assert_eq!(
+            admit_archive_member("dir_as_file", false, Some(0o040755), &mut names),
+            Err(ArchiveMemberError::SpecialFile)
+        );
+        assert_eq!(
+            admit_archive_member("pages/", true, Some(0o040755), &mut names),
+            Ok(None)
+        );
+        assert_eq!(
+            admit_archive_member("document.json", false, Some(0o100644), &mut names),
+            Ok(Some("document.json".into()))
+        );
+
+        // 3. count_central_directory_records fails closed when start > bytes.len().
+        assert_eq!(
+            count_central_directory_records(b"short", 100, MAX_ENTRIES).err(),
+            Some(CentralDirectoryError::TruncatedDirectory)
+        );
+
+        // 4. verify_zip64_trailer validates all single-disk EOCD64 + locator fields.
+        let build_zip64 = |disk: u32,
+                           cd_disk: u32,
+                           disk_entries: u64,
+                           total_entries: u64,
+                           cd_size: u64,
+                           cd_offset: u64,
+                           loc_disk: u32,
+                           loc_eocd64_off: u64,
+                           loc_total_disks: u32| {
+            let at = 16usize;
+            let eocd = at + 56 + 20;
+            let mut buf = vec![0u8; eocd + 22];
+            buf[at..at + 4].copy_from_slice(b"PK\x06\x06");
+            buf[at + 4..at + 12].copy_from_slice(&44u64.to_le_bytes());
+            buf[at + 16..at + 20].copy_from_slice(&disk.to_le_bytes());
+            buf[at + 20..at + 24].copy_from_slice(&cd_disk.to_le_bytes());
+            buf[at + 24..at + 32].copy_from_slice(&disk_entries.to_le_bytes());
+            buf[at + 32..at + 40].copy_from_slice(&total_entries.to_le_bytes());
+            buf[at + 40..at + 48].copy_from_slice(&cd_size.to_le_bytes());
+            buf[at + 48..at + 56].copy_from_slice(&cd_offset.to_le_bytes());
+            let loc = at + 56;
+            buf[loc..loc + 4].copy_from_slice(b"PK\x06\x07");
+            buf[loc + 4..loc + 8].copy_from_slice(&loc_disk.to_le_bytes());
+            buf[loc + 8..loc + 16].copy_from_slice(&loc_eocd64_off.to_le_bytes());
+            buf[loc + 16..loc + 20].copy_from_slice(&loc_total_disks.to_le_bytes());
+            buf[eocd..eocd + 4].copy_from_slice(b"PK\x05\x06");
+            (buf, at, eocd)
+        };
+        let (good, at, eocd) = build_zip64(0, 0, 0, 0, 0, 16, 0, 16, 1);
+        assert_eq!(verify_zip64_trailer(&good, at, eocd, 0), Ok(true));
+        // Multi-disk EOCD64, mismatched entries_on_disk, bad cd_offset, garbage locator fields all fail.
+        for bad in [
+            build_zip64(1, 0, 0, 0, 0, 16, 0, 16, 1),
+            build_zip64(0, 1, 0, 0, 0, 16, 0, 16, 1),
+            build_zip64(0, 0, 1, 0, 0, 16, 0, 16, 1),
+            build_zip64(0, 0, 0, 0, 8, 8, 0, 16, 1),
+            build_zip64(0, 0, 0, 0, 0, 0, 0, 16, 1),
+            build_zip64(0, 0, 0, 0, 0, 16, 1, 16, 1),
+            build_zip64(0, 0, 0, 0, 0, 16, 0, 0, 1),
+            build_zip64(0, 0, 0, 0, 0, 16, 0, 16, 2),
+        ] {
+            assert_eq!(verify_zip64_trailer(&bad.0, bad.1, bad.2, 0), Err(()));
+        }
+
+        // 5. Valid empty ZIP32 archive with benign `PK\x06\x06` preamble is accepted.
+        let mut with_preamble = b"preamble PK\x06\x06 header".to_vec();
+        let empty_zip = zip::ZipWriter::new(Cursor::new(Vec::new()))
+            .finish()
+            .unwrap()
+            .into_inner();
+        with_preamble.extend_from_slice(&empty_zip);
+        let files = read(&with_preamble).expect("valid ZIP32 with PK\\x06\\x06 preamble must load");
+        assert!(files.is_empty());
+
+        // Negative control: empty EOCD immediately preceded by a malformed ZIP64 locator fails.
+        let mut bad_loc = vec![0u8; 20];
+        bad_loc[0..4].copy_from_slice(b"PK\x06\x07");
+        bad_loc.extend_from_slice(&empty_zip);
+        assert!(matches!(read(&bad_loc), Err(Error::Unsupported(_))));
     }
 }

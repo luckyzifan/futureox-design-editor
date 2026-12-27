@@ -27,3 +27,4 @@ pub(crate) const GHENT_INSTANCE_FILL: &str = concat!("sketch", "GhentInstanceFil
 pub(crate) const STALE_OVERRIDES: &str = concat!("sketch", "StaleOverrides");
 pub(crate) const TEXT_PATH_SOURCE: &str = concat!("sketch", "TextPathSource");
 pub(crate) const INSTALLED_WIRE_ID: &str = concat!("sketch", "InstalledWireID");
+pub(crate) const LEGACY_CONSTRAINTS: &str = concat!("sketch", "LegacyConstraints");

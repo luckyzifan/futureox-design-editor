@@ -183,3 +183,249 @@ pub(super) fn export(
     }
     Ok((entries, covered))
 }
+
+const MAX_FIG_INTERNAL_PAGES: usize = 64;
+const MAX_KERNEL_FONT_SOURCES: usize = 8192;
+
+fn valid_font_digest(digest: &str) -> bool {
+    digest.len() == 40 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn valid_font_name(name: &str) -> bool {
+    !name.trim().is_empty() && name.len() <= 512 && !name.chars().any(char::is_control)
+}
+
+fn sanitize_font_source(source: &crate::design_system::FontSource) -> Option<crate::design_system::FontSource> {
+    let style = source
+        .style
+        .as_deref()
+        .filter(|name| valid_font_name(name))
+        .map(str::to_owned);
+    let digest = style.as_ref().and_then(|_| {
+        source
+            .digest
+            .as_deref()
+            .filter(|d| valid_font_digest(d))
+            .map(str::to_owned)
+    });
+    let mut runs = BTreeMap::new();
+    for (index, name) in source.runs.iter().take(4096) {
+        if index.parse::<usize>().is_ok() && valid_font_name(name) {
+            runs.insert(index.clone(), name.clone());
+        }
+    }
+    let mut run_digests = BTreeMap::new();
+    for (index, d) in &source.run_digests {
+        if runs.contains_key(index) && valid_font_digest(d) {
+            run_digests.insert(index.clone(), d.clone());
+        }
+    }
+    let mut resolved = BTreeSet::new();
+    for name in source.resolved.iter().take(4097) {
+        if valid_font_name(name)
+            && (style.as_ref() == Some(name) || runs.values().any(|value| value == name))
+        {
+            resolved.insert(name.clone());
+        }
+    }
+    if digest.is_none() && run_digests.is_empty() && resolved.is_empty() {
+        return None;
+    }
+    Some(crate::design_system::FontSource {
+        style,
+        runs,
+        resolved,
+        digest,
+        run_digests,
+    })
+}
+
+/// Write kernel round-trip provenance that has no native Sketch equivalent
+/// (Figma hidden internal page markers #7671 and text source font file digests
+/// #7665) into `document.userInfo["com.futureox.design-kernel"]`.
+pub(super) fn write_kernel_roundtrip_metadata(
+    doc: &Document,
+    native_pages: &[&Page],
+    document: &mut Value,
+) {
+    let exported_page_ids: BTreeSet<&str> = native_pages.iter().map(|p| p.id.as_str()).collect();
+    let mut internal_pages: Vec<Value> = Vec::new();
+    let mut seen_internal = BTreeSet::new();
+    if let Some(raw_internal) = doc
+        .design_system
+        .as_ref()
+        .and_then(|s| s.sketch_containers.get("figDocument"))
+        .and_then(|fig| fig.get("internalPages"))
+        .and_then(Value::as_array)
+    {
+        for entry in raw_internal {
+            let Some(id) = entry
+                .as_str()
+                .filter(|id| !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control))
+            else {
+                continue;
+            };
+            if exported_page_ids.contains(id) && seen_internal.insert(id) {
+                internal_pages.push(Value::String(id.to_owned()));
+                if internal_pages.len() >= MAX_FIG_INTERNAL_PAGES {
+                    break;
+                }
+            }
+        }
+    }
+    // Never mark every exported page internal; at least one user page must stay visible.
+    if internal_pages.len() >= native_pages.len() {
+        internal_pages.clear();
+    }
+
+    let mut font_sources = Map::new();
+    if let Some(system) = doc.design_system.as_ref() {
+        for (id, source) in &system.font_sources {
+            if font_sources.len() >= MAX_KERNEL_FONT_SOURCES {
+                break;
+            }
+            if id.is_empty()
+                || id.len() > 256
+                || id.chars().any(char::is_control)
+                || doc.nodes.get(id).is_none_or(|n| n.kind != "text")
+            {
+                continue;
+            }
+            if let Some(clean) = sanitize_font_source(source)
+                && let Ok(val) = serde_json::to_value(clean)
+            {
+                font_sources.insert(id.clone(), val);
+            }
+        }
+    }
+    for node in doc.nodes.values() {
+        if font_sources.len() >= MAX_KERNEL_FONT_SOURCES {
+            break;
+        }
+        if node.kind != "text"
+            || font_sources.contains_key(&node.id)
+            || node.id.is_empty()
+            || node.id.len() > 256
+            || node.id.chars().any(char::is_control)
+        {
+            continue;
+        }
+        let Some(raw) = sketch_binding(doc, node, crate::sketch_keys::SOURCE_FONTS) else {
+            continue;
+        };
+        let Ok(source) = serde_json::from_str::<crate::design_system::FontSource>(raw) else {
+            continue;
+        };
+        if let Some(clean) = sanitize_font_source(&source)
+            && let Ok(val) = serde_json::to_value(clean)
+        {
+            font_sources.insert(node.id.clone(), val);
+        }
+    }
+
+    if internal_pages.is_empty() && font_sources.is_empty() {
+        return;
+    }
+    let user = document
+        .as_object_mut()
+        .expect("document object")
+        .entry("userInfo")
+        .or_insert_with(|| json!({}));
+    if !user.is_object() {
+        *user = json!({});
+    }
+    let ns = user
+        .as_object_mut()
+        .expect("userInfo object")
+        .entry("com.futureox.design-kernel")
+        .or_insert_with(|| json!({}));
+    if !ns.is_object() {
+        *ns = json!({});
+    }
+    let ns_obj = ns.as_object_mut().expect("kernel userInfo object");
+    if !internal_pages.is_empty() {
+        ns_obj.insert("figInternalPages".into(), Value::Array(internal_pages));
+    }
+    if !font_sources.is_empty() {
+        ns_obj.insert("fontSources".into(), Value::Object(font_sources));
+    }
+}
+
+/// Restore bounded Figma hidden internal page markers (#7671) and text source
+/// font file digests (#7665) written by `write_kernel_roundtrip_metadata`.
+pub(super) fn restore_kernel_roundtrip_metadata(
+    document: &Value,
+    pages: &[Page],
+    nodes: &BTreeMap<String, Node>,
+    uuids: &BTreeMap<String, String>,
+    sketch_containers: &mut BTreeMap<String, Value>,
+    font_sources: &mut BTreeMap<String, crate::design_system::FontSource>,
+) {
+    if let Some(raw_internal) = document
+        .pointer("/userInfo/com.futureox.design-kernel/figInternalPages")
+        .and_then(Value::as_array)
+    {
+        let mut resolved = Vec::new();
+        let mut seen = BTreeSet::new();
+        for entry in raw_internal {
+            let Some(id) = entry
+                .as_str()
+                .filter(|id| !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control))
+            else {
+                continue;
+            };
+            let matched = pages
+                .iter()
+                .find(|p| p.id == id || p.id.eq_ignore_ascii_case(id))
+                .map(|p| p.id.clone());
+            if let Some(page_id) = matched
+                && seen.insert(page_id.clone())
+            {
+                resolved.push(Value::String(page_id));
+                if resolved.len() >= MAX_FIG_INTERNAL_PAGES {
+                    break;
+                }
+            }
+        }
+        if !resolved.is_empty() && resolved.len() < pages.len() {
+            sketch_containers.insert(
+                "figDocument".into(),
+                json!({ "source": "figma", "internalPages": resolved }),
+            );
+        }
+    }
+
+    if let Some(raw_sources) = document
+        .pointer("/userInfo/com.futureox.design-kernel/fontSources")
+        .and_then(Value::as_object)
+    {
+        for (raw_id, val) in raw_sources {
+            if font_sources.len() >= MAX_KERNEL_FONT_SOURCES {
+                break;
+            }
+            if raw_id.is_empty() || raw_id.len() > 256 || raw_id.chars().any(char::is_control) {
+                continue;
+            }
+            let target_id = if nodes.contains_key(raw_id) {
+                raw_id.clone()
+            } else if let Some(mapped) = uuids
+                .get(raw_id)
+                .or_else(|| uuids.get(&raw_id.to_ascii_uppercase()))
+            {
+                mapped.clone()
+            } else {
+                continue;
+            };
+            if nodes.get(&target_id).is_none_or(|n| n.kind != "text") {
+                continue;
+            }
+            let Ok(parsed) = serde_json::from_value::<crate::design_system::FontSource>(val.clone())
+            else {
+                continue;
+            };
+            if let Some(clean) = sanitize_font_source(&parsed) {
+                font_sources.insert(target_id, clean);
+            }
+        }
+    }
+}

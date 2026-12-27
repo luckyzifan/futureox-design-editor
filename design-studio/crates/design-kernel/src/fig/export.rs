@@ -3026,59 +3026,11 @@ impl<'a> FigExporter<'a> {
             }
         }
         if let Some(comp) = &n.component
-            && (!comp.properties.is_empty() || !comp.slots.is_empty())
+            && (!comp.properties.is_empty()
+                || !comp.slots.is_empty()
+                || parent_node.is_some_and(|p| p.component_set && !p.component_set_properties.is_empty()))
         {
-            let set_owned: BTreeSet<&str> = parent_node
-                .filter(|p| p.component_set)
-                .map(|p| {
-                    p.component_set_properties
-                        .keys()
-                        .map(String::as_str)
-                        .collect()
-                })
-                .unwrap_or_default();
-            let mut defs = Vec::new();
-            for (prop_id, prop) in &comp.properties {
-                if set_owned.contains(prop_id.as_str()) {
-                    continue;
-                }
-                let p_gid = self.prop_guids[&(node_id.to_string(), prop_id.clone())];
-                let (ptype, init) = match prop.kind {
-                    PropertyKind::Boolean => (
-                        "BOOL",
-                        json!({ "boolValue": prop.default_value.as_bool().unwrap_or(true) }),
-                    ),
-                    PropertyKind::Text => (
-                        "TEXT",
-                        json!({ "textValue": { "characters": prop.default_value.as_str().unwrap_or("") } }),
-                    ),
-                    PropertyKind::InstanceSwap => {
-                        let target_gid = prop
-                            .default_value
-                            .as_str()
-                            .and_then(|tid| self.node_guids.get(tid).copied())
-                            .unwrap_or((u32::MAX, u32::MAX));
-                        (
-                            "INSTANCE_SWAP",
-                            json!({ "guidValue": guid_json(target_gid) }),
-                        )
-                    }
-                };
-                defs.push(json!({
-                    "id": guid_json(p_gid),
-                    "name": prop.name,
-                    "type": ptype,
-                    "initialValue": init,
-                }));
-            }
-            for (slot_id, slot) in &comp.slots {
-                let s_gid = self.slot_guids[&(node_id.to_string(), slot_id.clone())];
-                defs.push(json!({
-                    "id": guid_json(s_gid),
-                    "name": slot.name,
-                    "type": "SLOT",
-                }));
-            }
+            let defs = self.encode_component_prop_defs(node_id, comp, parent_node);
             if !defs.is_empty() {
                 m.insert("componentPropDefs".into(), Value::Array(defs));
             }
@@ -3234,8 +3186,13 @@ impl<'a> FigExporter<'a> {
                 }
             }
             self.merge_property_text_overrides(inst, &component_aliases, &mut export_overrides);
-            let overrides =
-                self.encode_instance_overrides(&inst.component_id, &export_overrides, parent_node, &n.id)?;
+            let overrides = self.encode_instance_overrides(
+                &inst.component_id,
+                &inst.property_values,
+                &export_overrides,
+                parent_node,
+                &n.id,
+            )?;
             m.insert(
                 "symbolData".into(),
                 json!({
@@ -3243,12 +3200,17 @@ impl<'a> FigExporter<'a> {
                     "symbolOverrides": overrides,
                 }),
             );
+            let effective_comp_id = export_overrides
+                .get("$root")
+                .and_then(|f| f.get("swapComponent"))
+                .and_then(Value::as_str)
+                .unwrap_or(inst.component_id.as_str());
             if (!inst.property_values.is_empty() || !component_aliases.is_empty() || !inst.slot_contents.is_empty())
-                && let Some(comp_node) = self.doc.nodes.get(&inst.component_id)
+                && let Some(comp_node) = self.doc.nodes.get(effective_comp_id)
                 && let Some(comp) = &comp_node.component
             {
                 let fallback;
-                let effective = match self.component_properties.get(inst.component_id.as_str()) {
+                let effective = match self.component_properties.get(effective_comp_id) {
                     Some(Some(properties)) => properties,
                     _ => {
                         fallback = comp.properties.to_map();
@@ -3265,7 +3227,7 @@ impl<'a> FigExporter<'a> {
                     if let (Some(prop), Some(&p_gid)) = (
                         effective.get(prop_id),
                         self.prop_guids
-                            .get(&(inst.component_id.clone(), prop_id.clone())),
+                            .get(&(effective_comp_id.to_string(), prop_id.clone())),
                     ) {
                         let val = inst
                             .property_values

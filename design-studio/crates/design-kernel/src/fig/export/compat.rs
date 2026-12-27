@@ -1,6 +1,6 @@
 use super::super::blank_paint;
 use super::easing;
-use super::override_path::{instance_override_swaps, resolve_override_template_lazy};
+use super::override_path::{resolve_instance_swaps, resolve_override_template_lazy};
 use super::{
     Document, fig_hidden_sketch_outline, is_fig_source_repeat, is_fig_source_text_path,
     is_fig_source_vector_brush,
@@ -71,6 +71,7 @@ fn discard_unresolved_instance_overrides(
 
         let mut to_remove: Vec<(String, Vec<String>)> = Vec::new();
         {
+            let sets = crate::components::component_set_index(doc);
             let mut templates = HashMap::new();
             for (id, node) in doc.nodes.iter() {
                 let Some(instance) = node.instance.as_ref() else {
@@ -79,7 +80,14 @@ fn discard_unresolved_instance_overrides(
                 if instance.overrides.is_empty() || !doc.nodes.contains_key(&instance.component_id) {
                     continue;
                 }
-                let swaps = instance_override_swaps(&instance.overrides);
+                let swaps = resolve_instance_swaps(
+                    doc,
+                    &templates,
+                    &instance.component_id,
+                    &instance.property_values,
+                    &instance.overrides,
+                    |cid| crate::components::effective_properties_indexed(doc, &sets, cid).ok(),
+                );
                 let unresolved: Vec<String> = instance
                     .overrides
                     .keys()

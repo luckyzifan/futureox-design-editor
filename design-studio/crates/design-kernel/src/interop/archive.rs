@@ -86,7 +86,7 @@ fn checked_archive(
             archive::CentralDirectoryError::TooMany => archive_limit("entry count"),
         })?;
     if at == end && bytes.get(at..at.saturating_add(4)) == Some(b"PK\x05\x06") {
-        if records == 0 && end > 0 && archive::has_zip64_pre_eocd(bytes, Some(end)) {
+        if archive::has_zip64_eocd_markers(bytes, end) {
             return Err(malformed_zip64());
         }
     } else {
@@ -155,6 +155,9 @@ fn admitted_member(
         Ok(None) => Ok(None),
         Err(crate::sketch::archive::ArchiveMemberError::Symlink) => {
             Err(Error::NotAZip("archive symlink".into()))
+        }
+        Err(crate::sketch::archive::ArchiveMemberError::SpecialFile) => {
+            Err(Error::NotAZip("archive special file".into()))
         }
         Err(crate::sketch::archive::ArchiveMemberError::UnsafeOrDuplicatePath) => Err(
             Error::NotAZip(format!("unsafe/duplicate archive path: {raw_name}")),

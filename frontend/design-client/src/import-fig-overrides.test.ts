@@ -501,3 +501,113 @@ test('explicit FIG root fill overrides preserve clear and replace without revivi
   expect(overrides['missing-child']?.fills).toBeUndefined()
   expect([...warnings]).toEqual(['FIG 实例覆盖目标已不存在，已跳过其填充覆盖'])
 })
+
+test('#7938 importFigComponents preserves per-variant variantValues and keeps nested child text overrides matching outer prop keys', () => {
+  const doc = blank('Issue 7938 variantValues and nested text')
+  const setNode = node('frame', 0, 0, 200, 100)
+  setNode.componentSet = true
+  const v1 = node('frame', 0, 0, 100, 40)
+  const v2 = node('frame', 0, 50, 100, 40)
+  const t1 = node('text', 0, 0, 80, 20)
+  t1.componentKey = 'label'
+  t1.text = 'Short A'
+  const t2 = node('text', 0, 0, 80, 20)
+  t2.componentKey = 'label'
+  t2.text = 'Short B'
+  v1.children = [t1.id]
+  v2.children = [t2.id]
+  setNode.children = [v1.id, v2.id]
+
+  // Nested component whose text child shares componentKey 'label' with an outer component property
+  const innerComp = node('frame', 220, 0, 100, 40)
+  const innerText = node('text', 0, 0, 80, 20)
+  innerText.componentKey = 'label'
+  innerText.text = 'Inner Default'
+  innerComp.children = [innerText.id]
+
+  const outerComp = node('frame', 220, 60, 120, 80)
+  const outerText = node('text', 0, 0, 80, 20)
+  outerText.componentKey = 'label'
+  outerText.text = 'Outer Default'
+  const nestedInst = node('frame', 0, 30, 100, 40)
+  nestedInst.componentKey = 'nested'
+  outerComp.children = [outerText.id, nestedInst.id]
+
+  const outerInst = node('frame', 360, 60, 120, 80)
+  doc.nodes = {
+    [setNode.id]: setNode,
+    [v1.id]: v1,
+    [v2.id]: v2,
+    [t1.id]: t1,
+    [t2.id]: t2,
+    [innerComp.id]: innerComp,
+    [innerText.id]: innerText,
+    [outerComp.id]: outerComp,
+    [outerText.id]: outerText,
+    [nestedInst.id]: nestedInst,
+    [outerInst.id]: outerInst,
+  }
+  doc.pages[0].children.push(setNode.id, innerComp.id, outerComp.id, outerInst.id)
+
+  const records = new Map<string, any>([
+    ['set', {
+      type: 'COMPONENT_SET',
+      componentPropDefs: [{ id: 'p-set', name: 'Label', type: 'TEXT', initialValue: { textValue: { characters: 'Longer Set Default' } } }],
+    }],
+    ['v1', {
+      type: 'SYMBOL',
+      parentIndex: { guid: 'set' },
+      componentPropDefs: [{ id: 'p-set', name: 'Label', type: 'TEXT', initialValue: { textValue: { characters: 'Short A' } } }],
+    }],
+    ['v2', {
+      type: 'SYMBOL',
+      parentIndex: { guid: 'set' },
+      componentPropDefs: [{ id: 'p-set', name: 'Label', type: 'TEXT', initialValue: { textValue: { characters: 'Short B' } } }],
+    }],
+    ['t1', { type: 'TEXT', parentIndex: { guid: 'v1' }, textData: { characters: 'Short A' }, componentPropRefs: [{ defID: 'p-set', componentPropNodeField: 'TEXT_DATA' }] }],
+    ['t2', { type: 'TEXT', parentIndex: { guid: 'v2' }, textData: { characters: 'Short B' }, componentPropRefs: [{ defID: 'p-set', componentPropNodeField: 'TEXT_DATA' }] }],
+    ['innerComp', { type: 'SYMBOL' }],
+    ['innerText', { type: 'TEXT', parentIndex: { guid: 'innerComp' }, textData: { characters: 'Inner Default' } }],
+    ['outerComp', {
+      type: 'SYMBOL',
+      componentPropDefs: [{ id: 'p-outer', name: 'Title', type: 'TEXT', initialValue: { textValue: { characters: 'Outer Default' } } }],
+    }],
+    ['outerText', { type: 'TEXT', parentIndex: { guid: 'outerComp' }, textData: { characters: 'Outer Default' }, componentPropRefs: [{ defID: 'p-outer', componentPropNodeField: 'TEXT_DATA' }] }],
+    ['nestedInst', { type: 'INSTANCE', parentIndex: { guid: 'outerComp' }, symbolData: { symbolID: 'innerComp', symbolOverrides: [] } }],
+    ['outerInst', {
+      type: 'INSTANCE',
+      componentPropAssignments: [{ defID: 'p-outer', value: { textValue: { characters: 'Shared Text' } } }],
+      symbolData: {
+        symbolID: 'outerComp',
+        symbolOverrides: [
+          { guidPath: { guids: ['outerText'] }, textData: { characters: 'Shared Text' } },
+          { guidPath: { guids: ['nestedInst', 'innerText'] }, textData: { characters: 'Shared Text' } },
+        ],
+      },
+    }],
+  ])
+  const ids = new Map([
+    ['set', setNode.id],
+    ['v1', v1.id],
+    ['v2', v2.id],
+    ['t1', t1.id],
+    ['t2', t2.id],
+    ['innerComp', innerComp.id],
+    ['innerText', innerText.id],
+    ['outerComp', outerComp.id],
+    ['outerText', outerText.id],
+    ['nestedInst', nestedInst.id],
+    ['outerInst', outerInst.id],
+  ])
+
+  importFigComponents(doc, records, ids, () => paint('#000000'), () => [])
+
+  const setProp = doc.nodes[setNode.id].componentSetProperties?.['p-set']
+  expect(setProp?.defaultValue).toBe('Longer Set Default')
+  expect(setProp?.variantValues).toEqual({ [v1.id]: 'Short A', [v2.id]: 'Short B' })
+
+  // Outer direct property text override was deduplicated, while nested child text override sharing key 'label' is preserved!
+  const outerOverrides = doc.nodes[outerInst.id].instance!.overrides
+  expect(outerOverrides[outerText.id]?.text).toBeUndefined()
+  expect(outerOverrides[`${nestedInst.id}/${innerText.id}`]?.text).toBe('Shared Text')
+})

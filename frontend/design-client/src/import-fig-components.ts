@@ -393,11 +393,21 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
         : undefined
       const parentSetNode = parentNodeId ? doc.nodes[parentNodeId] : undefined
       const fromParentSet = !!parentSetNode?.componentSet && parentDefById.has(key)
+      let setDefaultValue = defaultValue
+      if (fromParentSet) {
+        try { setDefaultValue = literal(kind, parentDefById.get(key)?.initialValue, ids) }
+        catch { setDefaultValue = defaultValue }
+      }
       if (!validTargets.length) {
         n.component.properties[key] = { name: propName, kind, targetKey: '', unbound: true, defaultValue }
         if (fromParentSet) {
           const setProps = (parentSetNode!.componentSetProperties ??= {})
-          setProps[key] ??= { name: propName, kind, targetKey: '', unbound: true, defaultValue }
+          const existing = setProps[key] ?? { name: propName, kind, targetKey: '', unbound: true, defaultValue: setDefaultValue }
+          if (defaultValue !== existing.defaultValue) {
+            existing.variantValues ??= {}
+            existing.variantValues[n.id] = defaultValue
+          }
+          setProps[key] = existing
         }
         continue
       }
@@ -428,11 +438,15 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
           kind,
           targetKey: primaryKey,
           variantTargets: {},
-          defaultValue,
+          defaultValue: setDefaultValue,
         }
         delete existing.unbound
         existing.variantTargets ??= {}
         existing.variantTargets[n.id] = [primaryKey, ...(property.alsoTargets ?? [])]
+        if (defaultValue !== existing.defaultValue) {
+          existing.variantValues ??= {}
+          existing.variantValues[n.id] = defaultValue
+        }
         setProps[key] = existing
       }
     }
@@ -521,9 +535,10 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
     // Pre-collect nested swapped components via fixed-point traversal so overrides
     // targeting children inside swapped nested instances resolve accurately.
     const swappedByPath = new Map<string, string>()
-    for (const [propKey, val] of Object.entries(n.instance.propertyValues)) {
-      const prop = component.properties[propKey]
-      if (prop?.kind === 'instance-swap' && typeof val === 'string' && doc.nodes[val]?.component) {
+    for (const [propKey, prop] of Object.entries(component.properties)) {
+      if (prop?.kind !== 'instance-swap' || prop.unbound) continue
+      const val = n.instance.propertyValues[propKey] ?? prop.defaultValue
+      if (typeof val === 'string' && doc.nodes[val]?.component) {
         if (prop.targetKey) swappedByPath.set(prop.targetKey, val)
         for (const extra of prop.alsoTargets || []) swappedByPath.set(extra, val)
       }
@@ -735,7 +750,7 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
       applyExport(fields, override, warnings)
       applyText(fields, override, target, warnings, colorSpace)
       let derivedPropertyText = false
-      if (typeof fields.text === 'string' && target?.kind === 'text') {
+      if (!path.includes('/') && typeof fields.text === 'string' && target?.kind === 'text') {
         const bound = new Set<string>()
         const values = {
           ...n.instance.propertyValues,

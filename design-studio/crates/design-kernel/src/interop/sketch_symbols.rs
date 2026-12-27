@@ -2621,6 +2621,33 @@ pub(super) fn finish_sketch_report(mut document: Document) -> Result<SketchImpor
         if !runs.is_empty() {
             source_fonts.insert("runs".into(), Value::Object(runs));
         }
+        if !source_fonts.is_empty()
+            && let Some(retained) = document
+                .design_system
+                .as_ref()
+                .and_then(|system| system.font_sources.get(&node.id))
+        {
+            if let Some(digest) = retained.digest.as_ref()
+                && source_fonts.get("style").and_then(Value::as_str) == retained.style.as_deref()
+            {
+                source_fonts.insert("digest".into(), Value::String(digest.clone()));
+            }
+            if !retained.run_digests.is_empty()
+                && let Some(runs_map) = source_fonts.get("runs").and_then(Value::as_object)
+            {
+                let mut run_digests = Map::new();
+                for (index, digest) in &retained.run_digests {
+                    if runs_map.get(index).and_then(Value::as_str)
+                        == retained.runs.get(index).map(String::as_str)
+                    {
+                        run_digests.insert(index.clone(), Value::String(digest.clone()));
+                    }
+                }
+                if !run_digests.is_empty() {
+                    source_fonts.insert("runDigests".into(), Value::Object(run_digests));
+                }
+            }
+        }
         if !source_fonts.is_empty() {
             // Native custom line boxes can reflow fallback CJK across the
             // archived width, even when the source text resizes to fit.
