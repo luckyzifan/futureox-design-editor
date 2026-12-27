@@ -275,7 +275,7 @@ export class TileAdmissionTracker<T extends AdmissionTile> {
   private initialize(live: ReadonlyMap<string, T>): boolean {
     this.reset()
     for (const [key, tile] of live) {
-      if (key !== tile.key) { this.reset(); return false }
+      if (key !== tile.key || !hasValidTileDimensions(tile)) { this.reset(); return false }
       const ticket = this.addTicket(tile, ++this.maxOrder, false)
       this.entries.set(key, { tile, ticket })
     }
@@ -292,9 +292,10 @@ export class TileAdmissionTracker<T extends AdmissionTile> {
     }
     const ticket = this.ticketByTile.get(tile)
     if (!ticket) return
+    const nextAllocations = tileAllocations(tile)
     for (const node of ticket.nodes) this.removeNode(node)
     ticket.nodes = []
-    for (const [resource, size] of tileAllocations(tile)) {
+    for (const [resource, size] of nextAllocations) {
       const node: TrackerNode<T> = { resource, size, ticket }
       ticket.nodes.push(node)
       this.insertNodeOrdered(node)
@@ -308,7 +309,9 @@ export class TileAdmissionTracker<T extends AdmissionTile> {
       const { map, held } = this.untracked
       return estimatedTileResidencyBytes(residentTiles<Payload>(map.values(), held, ...groups))
     }
-    if (this.mapRef === undefined) throw Error('Tile admission tracker is not initialized')
+    if (this.mapRef === undefined) {
+      return estimatedTileResidencyBytes(residentTiles<Payload>(...groups))
+    }
     let bytes = this.residenceBytes
     const objects = new Set<Payload>(), resources = new Set<object | number>()
     for (const group of groups) for (const tile of group) {
@@ -394,11 +397,29 @@ export class TileAdmissionTracker<T extends AdmissionTile> {
         map.set(incoming.key, incoming)
       }
       const seenHeld = new Set<T>(), held: T[] = []
+      let invalidHeld = false
       for (const tile of options.held) {
         if (seenHeld.has(tile)) continue
         seenHeld.add(tile)
         if (map.get(tile.key) === tile) continue
         held.push(tile)
+        if (!hasValidTileDimensions(tile)) invalidHeld = true
+      }
+      if (invalidHeld) {
+        let pinnedCount = 0
+        for (const [key, tile] of map) if (options.pinned(key, tile)) pinnedCount++
+        const diagnostic = Object.freeze({
+          proposedBytes: Number.POSITIVE_INFINITY,
+          budgetBytes: options.budget,
+          heldCount: held.length,
+          usedCount: options.used.size,
+          pinnedCount,
+          incomingBytes: tileResidencyBytes(incoming),
+          reserveBytes: options.reserveBytes || 0,
+        })
+        throw new TileAdmissionBudgetError(diagnostic)
+      }
+      for (const tile of held) {
         this.heldTickets.push(this.addTicket(tile, ++this.maxOrder, false))
       }
       const bytes = this.residenceBytes
@@ -411,7 +432,7 @@ export class TileAdmissionTracker<T extends AdmissionTile> {
       if (pinned) {
         for (const [key, tile] of map) {
           if (Number.isFinite(this.residenceBytes) && this.residenceBytes >= 0 && this.residenceBytes <= options.budget) break
-          if (pinned.has(key) || options.used.has(tile)) continue
+          if (key === incoming.key || tile === incoming || pinned.has(key) || options.used.has(tile)) continue
           map.delete(key); retired.add(tile)
           const entry = this.entries.get(key)
           if (entry) { this.removeTicket(entry.ticket); this.entries.delete(key) }
@@ -480,7 +501,7 @@ function planTileAdmissionUntracked<T extends AdmissionTile>(live: ReadonlyMap<s
     const ledger = new TileResidencyLedger(residentTiles(map.values(), held))
     for (const [key, tile] of map) {
       if (Number.isFinite(ledger.bytes) && ledger.bytes >= 0 && ledger.bytes <= options.budget) break
-      if (pinned.has(key) || options.used.has(tile)) continue
+      if (key === incoming.key || tile === incoming || pinned.has(key) || options.used.has(tile)) continue
       map.delete(key); retired.add(tile); ledger.remove(tile)
     }
     bytes = allValid() ? ledger.bytes : Number.POSITIVE_INFINITY

@@ -423,6 +423,7 @@ const CAPABILITY_BY_PATH = Object.freeze({
   'View > Zoom Out': 'canvas',
 })
 
+const VALID_SKETCH_MENU_CAPABILITIES = new Set(SKETCH_MENU_CAPABILITIES)
 const CAP_ID_PREFIX = 'sketch-cap:'
 
 function capabilityForTemplateItem(item, path) {
@@ -441,7 +442,9 @@ export function sketchCapabilityForId(id) {
   if (typeof id !== 'string') return undefined
   if (id.startsWith(CAP_ID_PREFIX)) {
     const end = id.indexOf(':', CAP_ID_PREFIX.length)
-    return end > CAP_ID_PREFIX.length ? id.slice(CAP_ID_PREFIX.length, end) : undefined
+    if (end <= CAP_ID_PREFIX.length) return undefined
+    const capability = id.slice(CAP_ID_PREFIX.length, end)
+    return VALID_SKETCH_MENU_CAPABILITIES.has(capability) ? capability : undefined
   }
   if (Object.hasOwn(CAPABILITY_BY_ID, id)) return CAPABILITY_BY_ID[id]
   if (id.startsWith('sketch-insert-data:')) return 'canInsert'
@@ -456,7 +459,11 @@ const customIdCapabilities = new Map()
 
 function rememberCustomCapability(item, capability) {
   customItemCapabilities.set(item, capability)
-  if (typeof item.id === 'string' && capability) {
+  if (typeof item.id === 'string') {
+    if (!capability) {
+      customIdCapabilities.delete(item.id)
+      return
+    }
     if (customIdCapabilities.has(item.id)) customIdCapabilities.delete(item.id)
     customIdCapabilities.set(item.id, capability)
     if (customIdCapabilities.size > MAX_CUSTOM_ID_CAPABILITIES) {
@@ -544,10 +551,11 @@ function indexSketchCapabilityItems(menu) {
  * is null/undefined, existing enabled states are preserved for legacy callers. */
 export function applySketchMenuCapabilities(menu, capabilities, { active = true, sketchLibraryEdit = 'none', sketchRenameFormat = false } = {}) {
   if (!menu || !capabilities) return 0
+  const isActive = Boolean(active)
   const entries = indexSketchCapabilityItems(menu)
   let updated = 0
   for (const entry of entries) {
-    let next = active && capabilities[entry.capability] === true
+    let next = isActive && Object.hasOwn(capabilities, entry.capability) && capabilities[entry.capability] === true
     if (entry.respectLibraryEdit) next = next && sketchLibraryEdit !== 'unavailable'
     else if (entry.requireCurrentEnabled) next = next && Boolean(sketchRenameFormat)
     if (entry.item.enabled !== next) {

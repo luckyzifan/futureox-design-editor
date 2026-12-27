@@ -95,6 +95,10 @@ export function managedSceneImageLoader(cache: DecodedImageCache, context: () =>
     if (!current) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
   }
   const load = (uri: string, byte = false, level = 0, dimensionsOnly = false) => {
+    if (!Number.isSafeInteger(level) || level < 0) {
+      throw new RangeError('Invalid image mip level')
+    }
+    const mipLevel = level === 0 ? 0 : level
     const next = context()
     checkRequest(next)
     if (next.ownerCurrent && !next.ownerCurrent()) {
@@ -104,7 +108,7 @@ export function managedSceneImageLoader(cache: DecodedImageCache, context: () =>
     uri=sourceBitmapPayload(uri)
     const { kernel, scope, settings } = next
     cache.begin(scope)
-    const key = planeKey(uri, byte, level)
+    const key = planeKey(uri, byte, mipLevel)
     const hit = cache.get(scope, key)
     if (hit) return byte
       ? { width: hit.width, height: hit.height, pixels: new Float32Array(0), bytes: hit.data as Uint8Array }
@@ -118,7 +122,7 @@ export function managedSceneImageLoader(cache: DecodedImageCache, context: () =>
       }),linearRowReason:reason}
     }
     let rowFallbackDeclined = false
-    if (!byte && level === 0 && largePngRowCandidate(uri)) {
+    if (!byte && mipLevel === 0 && largePngRowCandidate(uri)) {
       try {
         return rows()
       } catch (error) {
@@ -128,16 +132,16 @@ export function managedSceneImageLoader(cache: DecodedImageCache, context: () =>
     }
     let width:number,height:number,data:Uint8Array|Float32Array
     try {
-      [width,height] = JSON.parse(level > 0 ? kernel.image_info_at_level(uri, level) : kernel.image_info(uri)) as [number,number]
+      [width,height] = JSON.parse(mipLevel > 0 ? kernel.image_info_at_level(uri, mipLevel) : kernel.image_info(uri)) as [number,number]
       if (dimensionsOnly) return {width, height, pixels: new Float32Array(0)}
       data = byte
-        ? level > 0 ? kernel.image_rgba8_at_level(uri, level) : kernel.image_rgba8(uri)
-        : level > 0 ? kernel.image_linear_at_level(uri, level) : kernel.image_linear(uri)
+        ? mipLevel > 0 ? kernel.image_rgba8_at_level(uri, mipLevel) : kernel.image_rgba8(uri)
+        : mipLevel > 0 ? kernel.image_linear_at_level(uri, mipLevel) : kernel.image_linear(uri)
     } catch(error) {
       // A source can fit individually while other decoded assets already fill
       // the native cache. Do not evict borrowed pixels or enlarge its quota:
       // use the same bounded row decoder only for the exact capacity rejection.
-      if(!byte&&level===0&&!rowFallbackDeclined&&uri.startsWith('data:image/png;base64,')&&
+      if(!byte&&mipLevel===0&&!rowFallbackDeclined&&uri.startsWith('data:image/png;base64,')&&
         isDecodedImageBudgetFailure(error)){
         try { return rows(2) }
         catch (rowError) {
@@ -150,11 +154,11 @@ export function managedSceneImageLoader(cache: DecodedImageCache, context: () =>
     const image = { width, height, data }
     const admitted = cache.set(scope, key, image)
     if (admitted && source === uri && persistentCandidate(uri) &&
-        (level === 0 || largeBase(uri, byte, cache.limit))) {
+        (mipLevel === 0 || largeBase(uri, byte, cache.limit))) {
       // The captured settings and immutable pixels still certify a persistent
       // write after a lane change; it must never mutate the new lane's residency.
       void persistence.key(uri, byte ? 'byte' : 'linear', settings).then(key => {
-        if (key) persistence.write(persistentLevelKey(key, level), image)
+        if (key) persistence.write(persistentLevelKey(key, mipLevel), image)
       }).catch(() => { /* Optional persistence never fails a render. */ })
     }
     return byte ? { width, height, pixels: new Float32Array(0), bytes: data as Uint8Array }
@@ -505,6 +509,7 @@ export class SceneImageHydration {
       }
       let persistentKey: string | undefined
       for (const level of levels) {
+        if (!Number.isSafeInteger(level) || level < 0) continue
         const key = level ? planeKey(uri, byte, level) : baseKey
         if (level && (this.cache.get(scope, key) || this.attempted.has(key))) continue
         if (uploaded?.(uri, level)) continue
@@ -549,7 +554,7 @@ export class SceneImageHydration {
           this.readBytes += readBytes
         }
         if (!validDecodedImage(record) || !(variant === 'byte' ? record.data instanceof Uint8Array : record.data instanceof Float32Array)) continue
-        if (level && size && (record.width !== Math.ceil(size[0] / 2 ** level) ||
+        if (size && (record.width !== Math.ceil(size[0] / 2 ** level) ||
             record.height !== Math.ceil(size[1] / 2 ** level))) continue
         this.cache.set(scope, key, record)
       }

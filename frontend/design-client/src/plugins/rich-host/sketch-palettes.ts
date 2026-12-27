@@ -123,8 +123,20 @@ function normalizePalette(document) {
   }
   var compatible = document.compatibleVersion;
   if (compatible !== undefined && compatible !== null && compatible !== '') {
-    var version = Number(compatible);
-    if (!Number.isFinite(version)) throw new Error('invalid_value: Sketch palette compatibleVersion is invalid');
+    var version;
+    if (typeof compatible === 'number') {
+      version = compatible;
+    } else if (typeof compatible === 'string') {
+      if (!/^\\d+(?:\\.\\d+)?$/.test(compatible)) {
+        throw new Error('invalid_value: Sketch palette compatibleVersion is invalid');
+      }
+      version = Number(compatible);
+    } else {
+      throw new Error('invalid_value: Sketch palette compatibleVersion is invalid');
+    }
+    if (!Number.isFinite(version) || version <= 0) {
+      throw new Error('invalid_value: Sketch palette compatibleVersion is invalid');
+    }
     if (version > 2.22 + 1e-9) {
       throw new Error('unsupported_api: Sketch palette requires a newer Sketch Palettes version than 2.22');
     }
@@ -241,18 +253,22 @@ export function isOriginalSketchPalettesUtil(source: string): boolean {
     source.includes('function createCheckbox(frame, name, value, onstate, enabled)')
 }
 
+const ORIGINAL_SKETCH_PALETTES_COMMANDS = new Set(['loadPalette', 'savePalette', 'clearPalette'])
+
 export function isOriginalSketchPalettesManifest(raw: unknown): boolean {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
   const obj = raw as Record<string, unknown>
   if (obj.identifier !== SKETCH_PALETTES_MANIFEST_ID) return false
-  if (!Array.isArray(obj.commands)) return false
+  if (!Array.isArray(obj.commands) || obj.commands.length !== ORIGINAL_SKETCH_PALETTES_COMMANDS.size) return false
   const ids = new Set<string>()
   for (const item of obj.commands) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) return false
     const entry = item as Record<string, unknown>
-    if (typeof entry.identifier === 'string') ids.add(entry.identifier)
+    if (typeof entry.identifier !== 'string' || !ORIGINAL_SKETCH_PALETTES_COMMANDS.has(entry.identifier)) return false
+    if (ids.has(entry.identifier)) return false
+    ids.add(entry.identifier)
   }
-  return ids.has('loadPalette') && ids.has('savePalette') && ids.has('clearPalette')
+  return ids.size === ORIGINAL_SKETCH_PALETTES_COMMANDS.size
 }
 
 /** Replace only the exact pinned upstream scripts; all other packages stay unchanged. */
@@ -411,6 +427,12 @@ export function readSketchPaletteColors(document: DesignDocument): SketchPalette
 export function loadSketchPaletteColors(document: DesignDocument, rawColors: unknown): number {
   const colors = normalizeSketchPaletteColors(rawColors)
   if (!colors.length) return 0
+  const existingCount = Object.values(document.designSystem?.variables ?? {})
+    .filter(variable => variable.kind === 'color' && variable.collection === SKETCH_COLORS_COLLECTION)
+    .length
+  if (existingCount + colors.length > SKETCH_PALETTE_MAX_COLORS) {
+    throw new PluginApiError('plugin_limit', 'Sketch palette exceeds maximum local color swatch limit')
+  }
   const prepared = colors.map((color, index) => {
     const name = color.name ?? `Color ${index + 1}`
     const value = formatPaletteColor(color)
@@ -493,11 +515,16 @@ export function clearSketchPaletteColors(document: DesignDocument): number {
       throw new PluginApiError('unsupported_api', 'Clear Palette cannot remove local color swatches that are referenced by layers, styles, or prototypes')
     }
   }
-  for (const id of ids) {
-    try { deleteVariable(document, id) }
-    catch {
-      throw new PluginApiError('unsupported_api', 'Clear Palette cannot remove local color swatches that are referenced by layers, styles, or prototypes')
+  const prevSystem = JSON.parse(JSON.stringify(system)) as DesignDocument['designSystem']
+  const prevSchemaVersion = document.schemaVersion
+  try {
+    for (const id of ids) {
+      deleteVariable(document, id)
     }
+  } catch {
+    document.designSystem = prevSystem
+    document.schemaVersion = prevSchemaVersion
+    throw new PluginApiError('unsupported_api', 'Clear Palette cannot remove local color swatches that are referenced by layers, styles, or prototypes')
   }
   return ids.length
 }

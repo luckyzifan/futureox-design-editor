@@ -13,10 +13,11 @@ import {
   protectedNodeReason,
   type ProtectedNodeScope,
 } from '../../protected-node'
+import { prunePrototypeReferences } from '../../prototype'
 import { PluginApiError } from './errors'
 
 const id = (value: unknown, label: string) => {
-  if (typeof value !== 'string' || !value || value.length > 128) throw new PluginApiError('invalid_value', `${label} must be a node id`)
+  if (typeof value !== 'string' || !value.trim() || value.length > 128) throw new PluginApiError('invalid_value', `${label} must be a node id`)
   return value
 }
 
@@ -143,8 +144,11 @@ export const figmaComponentPropertyExtension: AutomationExtension = {
         throw new PluginApiError('invalid_value', 'A component property with that name already exists')
       const kind = propertyKind(params.propertyType)
       const rawDefault = params.defaultValue
+      if (kind === 'boolean' && rawDefault !== undefined && typeof rawDefault !== 'boolean') {
+        throw new PluginApiError('invalid_value', 'Boolean component property defaultValue must be a boolean')
+      }
       const defaultValue: string | boolean = kind === 'boolean'
-        ? Boolean(rawDefault)
+        ? (typeof rawDefault === 'boolean' ? rawDefault : false)
         : rawDefault == null ? '' : String(rawDefault)
       if (kind === 'instance-swap' && typeof defaultValue === 'string' && defaultValue && !document.nodes[defaultValue]?.component)
         throw new PluginApiError('invalid_value', 'Instance swap property default must be a component id')
@@ -159,8 +163,14 @@ export const figmaComponentPropertyExtension: AutomationExtension = {
       const value = params.value && typeof params.value === 'object' && !Array.isArray(params.value)
         ? params.value as Record<string, unknown> : { name: params.value }
       let nextName: string | undefined
-      if (typeof value.name === 'string' && value.name.trim()) {
-        const candidateName = value.name.trim().slice(0, 128)
+      if (Object.hasOwn(value, 'name') && value.name !== undefined) {
+        if (typeof value.name !== 'string') {
+          throw new PluginApiError('invalid_value', 'Component property name must be 1–128 characters')
+        }
+        const candidateName = value.name.trim()
+        if (!candidateName || candidateName.length > 128) {
+          throw new PluginApiError('invalid_value', 'Component property name must be 1–128 characters')
+        }
         if (Object.entries(found.props).some(([key, property]) => key !== found.propertyId && property.name === candidateName))
           throw new PluginApiError('invalid_value', 'A component property with that name already exists')
         nextName = candidateName
@@ -169,7 +179,14 @@ export const figmaComponentPropertyExtension: AutomationExtension = {
       let nextDefault: string | boolean = ''
       if (Object.hasOwn(value, 'defaultValue')) {
         hasDefault = true
-        nextDefault = found.property.kind === 'boolean' ? Boolean(value.defaultValue) : String(value.defaultValue ?? '')
+        if (found.property.kind === 'boolean') {
+          if (typeof value.defaultValue !== 'boolean') {
+            throw new PluginApiError('invalid_value', 'Boolean component property defaultValue must be a boolean')
+          }
+          nextDefault = value.defaultValue
+        } else {
+          nextDefault = String(value.defaultValue ?? '')
+        }
         if (found.property.kind === 'instance-swap' && typeof nextDefault === 'string' && nextDefault && !document.nodes[nextDefault]?.component)
           throw new PluginApiError('invalid_value', 'Instance swap property default must be a component id')
       }
@@ -360,6 +377,18 @@ export const figmaFlattenExtension: AutomationExtension = {
     const page = document.pages.find(candidate => candidate.id === parentId)
     const siblings = parentNode?.children ?? page?.children
     if (!siblings) throw new PluginApiError('not_found', 'Flatten parent does not exist')
+    let explicitIndex: number | undefined
+    if (params.index !== undefined) {
+      if (
+        typeof params.index !== 'number' ||
+        !Number.isInteger(params.index) ||
+        params.index < 0 ||
+        params.index > siblings.length
+      ) {
+        throw new PluginApiError('invalid_value', `flatten index must be an integer from 0 to ${siblings.length}`)
+      }
+      explicitIndex = params.index
+    }
     if (page) assertEditablePage(document, page.id)
     if (parentNode) {
       assertEditableTarget(document, parentId, scope)
@@ -398,13 +427,20 @@ export const figmaFlattenExtension: AutomationExtension = {
     const flattened = flattenEditableNetworks(document, ordered, parentId, parents, named, front)
     if ('message' in flattened) throw new PluginApiError('invalid_value', flattened.message || 'Flatten produced no contours')
     const vector = flattened.vector
+    const beforeNodes = { ...document.nodes }
+    if (parentNode) beforeNodes[parentId] = { ...parentNode, children: [...parentNode.children] }
+    const beforeSnapshot: DesignDocument = {
+      ...document,
+      nodes: beforeNodes,
+      pages: document.pages.map(candidate => ({ ...candidate, children: [...candidate.children] })),
+    }
     const removeTree = (targetId: string) => {
       for (const child of [...(document.nodes[targetId]?.children ?? [])]) removeTree(child)
       delete document.nodes[targetId]
     }
-    const position = params.index === undefined
+    const position = explicitIndex === undefined
       ? Math.max(0, siblings.indexOf(ordered[0]))
-      : Math.min(siblings.length, Number(params.index))
+      : explicitIndex
     document.nodes[vector.id] = vector
     siblings.splice(position, 0, vector.id)
     for (const nodeId of ordered) {
@@ -412,6 +448,7 @@ export const figmaFlattenExtension: AutomationExtension = {
       if (at >= 0) siblings.splice(at, 1)
       removeTree(nodeId)
     }
+    prunePrototypeReferences(beforeSnapshot, document)
     context.createdIds.push(vector.id)
     return { id: vector.id }
   },

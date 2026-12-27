@@ -422,12 +422,17 @@ function resolveCustomOverride(command, shortcutOverrides, platform) {
   return accelerator !== undefined ? { clear: false, accelerator } : null
 }
 
-/** Applies decoupled profile chords to existing accelerator-bearing rows, while
+function isBareKeyAccelerator(accelerator) {
+  return typeof accelerator === 'string' && accelerator.length > 0 && !accelerator.includes('+')
+}
+
+/** Applies decoupled profile chords to supported menu rows, while
  * explicit user overrides take precedence — including clearing an existing
  * accelerator ('' / null) or binding a supported row that had no initial chord. */
 export function applyProfileMenuAccelerators(items, { interfaceMode, shortcutProfile, platform = process.platform, shortcutOverrides = null }) {
   const layout = layoutProfile(interfaceMode)
-  const decoupled = Boolean(shortcutProfile && shortcutProfile !== layout)
+  const effectiveProfile = !shortcutProfile || shortcutProfile === 'follow-layout' ? layout : shortcutProfile
+  const decoupled = effectiveProfile !== layout
   const hasOverrides = Boolean(shortcutOverrides && typeof shortcutOverrides === 'object' && Object.keys(shortcutOverrides).length > 0)
   if (!decoupled && !hasOverrides) return items
   const tableKey = `${platform === 'darwin' ? 'mac' : 'other'}:${interfaceMode}`
@@ -449,15 +454,24 @@ export function applyProfileMenuAccelerators(items, { interfaceMode, shortcutPro
         } else {
           const hadAccelerator = typeof item.accelerator === 'string'
           item.accelerator = custom.accelerator
-          if (!hadAccelerator && item.registerAccelerator === undefined) item.registerAccelerator = false
+          if (isBareKeyAccelerator(custom.accelerator) || (!hadAccelerator && item.registerAccelerator === undefined)) {
+            item.registerAccelerator = false
+          }
         }
         continue
       }
-      if (typeof item.accelerator !== 'string') continue
       if (!table || !Object.hasOwn(table, command)) continue
       const combo = table[command]
-      if (combo === null) delete item.accelerator
-      else item.accelerator = formatAccelerator(combo)
+      if (combo === null) {
+        delete item.accelerator
+      } else {
+        const hadAccelerator = typeof item.accelerator === 'string'
+        const accelerator = formatAccelerator(combo)
+        item.accelerator = accelerator
+        if (isBareKeyAccelerator(accelerator) || (!hadAccelerator && item.registerAccelerator === undefined)) {
+          item.registerAccelerator = false
+        }
+      }
     }
   }
   visit(items, '')

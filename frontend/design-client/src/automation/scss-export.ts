@@ -1,4 +1,4 @@
-import { activeVariableCollection, collectionInheritanceChain, variableValue, type DesignSystem, type VariableValue } from '../design-system'
+import { activeVariableCollection, collectionInheritanceChain, type DesignSystem, type VariableValue } from '../design-system'
 import type { DesignDocument, DesignNode } from '../model'
 import { AutomationError } from './types'
 import type { DesignAutomationWarning } from './context'
@@ -16,7 +16,77 @@ type TokenUse = {
 type PaintUse = { styleId: string; literal: string }
 type MixinKind = 'text' | 'effect'
 
-const MARKER = '\u0000'
+function createSessionMarker(): string {
+  const token = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID().replaceAll('-', '')
+    : `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`
+  return `\u0000FXSCSS_${token}\u0000`
+}
+
+function resolveScssVariableValue(
+  system: DesignSystem,
+  id: string,
+  modes: Record<string, string>,
+  collectionHint?: string,
+): string | number | boolean | undefined {
+  const seen = new Set<string>()
+  let currentId = id
+  let activeCollectionHint = collectionHint
+  for (;;) {
+    if (seen.has(currentId) || seen.size >= 64) return undefined
+    seen.add(currentId)
+    const variable = system.variables[currentId]
+    if (!variable || !Object.hasOwn(system.collections, variable.collection)) return undefined
+    let resolveCol = variable.collection
+    let chain: string[]
+    try {
+      if (activeCollectionHint !== undefined && Object.hasOwn(system.collections, activeCollectionHint)) {
+        const hintChain = collectionInheritanceChain(system, activeCollectionHint)
+        if (hintChain.includes(variable.collection)) resolveCol = activeCollectionHint
+        else resolveCol = activeVariableCollection(system, currentId, modes)
+      } else {
+        resolveCol = activeVariableCollection(system, currentId, modes)
+      }
+      chain = collectionInheritanceChain(system, resolveCol)
+    } catch (error) {
+      void error
+      return undefined
+    }
+    const startCol = system.collections[resolveCol]
+    if (!startCol) return undefined
+    const requestedMode = Object.hasOwn(modes, resolveCol) && startCol.modes.includes(modes[resolveCol])
+      ? modes[resolveCol]
+      : startCol.defaultMode
+    let raw: VariableValue | undefined
+    for (let step = 0; step < chain.length; step++) {
+      const cid = chain[step]
+      const col = system.collections[cid]
+      const lookupMode = step === 0
+        ? requestedMode
+        : col.modes.includes(requestedMode)
+          ? requestedMode
+          : Object.hasOwn(modes, cid) && col.modes.includes(modes[cid])
+            ? modes[cid]
+            : col.defaultMode
+      const overrideVal = col.overrides?.[currentId]?.[lookupMode]
+      if (overrideVal !== undefined) {
+        raw = overrideVal
+        break
+      }
+      if (variable.collection === cid) {
+        raw = variable.values[lookupMode]
+        break
+      }
+    }
+    if (raw === undefined) return undefined
+    if (typeof raw !== 'object') return raw
+    if (raw === null || typeof (raw as { alias?: unknown }).alias !== 'string') return undefined
+    const aliasTarget = system.variables[(raw as { alias: string }).alias]
+    if (!aliasTarget || aliasTarget.kind !== variable.kind) return undefined
+    activeCollectionHint = resolveCol
+    currentId = (raw as { alias: string }).alias
+  }
+}
 
 /** Selection-scoped Sass layered on the flat CSS export.
  * Variables stay unitless, mixins expand in place, and nested rules use
@@ -27,6 +97,7 @@ export function createScssColorSession(
   report: { colorMismatch(): void; numberMismatch(): void },
   formatNumber: (value: number) => string,
 ) {
+  const marker = createSessionMarker()
   const system = document.designSystem
   const parent = new Map<string, string>()
   for (const node of Object.values(document.nodes)) for (const child of node.children) parent.set(child, node.id)
@@ -213,28 +284,36 @@ export function createScssColorSession(
     const mode = requestedMode !== undefined && startCol.modes.includes(requestedMode)
       ? requestedMode
       : startCol.defaultMode
-    const key = resolveCol === variable.collection
-      ? `${encodeURIComponent(id)}/${encodeURIComponent(mode)}`
-      : `${encodeURIComponent(id)}/${encodeURIComponent(resolveCol)}/${encodeURIComponent(mode)}`
-    if (uses.has(key)) return key
-    seen.add(id)
     let raw: VariableValue | undefined
+    let resolvedLookupMode = mode
     for (let step = 0; step < chain.length; step++) {
       const cid = chain[step]
       const col = system.collections[cid]
       const lookupMode = step === 0
         ? mode
-        : col.modes.includes(mode) ? mode : col.defaultMode
+        : col.modes.includes(mode)
+          ? mode
+          : Object.hasOwn(modes, cid) && col.modes.includes(modes[cid])
+            ? modes[cid]
+            : col.defaultMode
       const overrideVal = col.overrides?.[id]?.[lookupMode]
       if (overrideVal !== undefined) {
         raw = overrideVal
+        resolvedLookupMode = lookupMode
         break
       }
       if (variable.collection === cid) {
         raw = variable.values[lookupMode]
+        resolvedLookupMode = lookupMode
         break
       }
     }
+    const baseKey = resolveCol === variable.collection
+      ? `${encodeURIComponent(id)}/${encodeURIComponent(mode)}`
+      : `${encodeURIComponent(id)}/${encodeURIComponent(resolveCol)}/${encodeURIComponent(mode)}`
+    const key = resolvedLookupMode === mode ? baseKey : `${baseKey}/${encodeURIComponent(resolvedLookupMode)}`
+    if (uses.has(key)) return key
+    seen.add(id)
     const stored = { ...modes }
     if (raw && typeof raw === 'object' && typeof (raw as { alias?: unknown }).alias === 'string') {
       const target = ensure((raw as { alias: string }).alias, modes, kind, seen, resolveCol)
@@ -281,8 +360,8 @@ export function createScssColorSession(
       if (!system || !node || !id || !variable || variable.kind !== 'color') return literal
       const modes = modesFor(node.id)
       const collectionHint = resolveCollectionForNode(node.id, variable.collection)
-      let resolved: string | undefined
-      try { resolved = normalizeColor(String(variableValue(system, id, modes, new Set(), collectionHint))) } catch (error) { void error; resolved = undefined }
+      const rawResolved = resolveScssVariableValue(system, id, modes, collectionHint)
+      const resolved = typeof rawResolved === 'string' ? normalizeColor(rawResolved) : undefined
       if (resolved !== literal) {
         report.colorMismatch()
         return literal
@@ -293,7 +372,7 @@ export function createScssColorSession(
         return literal
       }
       markReferenced(key)
-      return `${MARKER}c:${key}${MARKER}`
+      return `${marker}c:${key}${marker}`
     },
     number(node: DesignNode, path: string, value: number, unit: NumberUnit, cssLiteral: string): string {
       const id = node.bindings?.[path]
@@ -301,8 +380,7 @@ export function createScssColorSession(
       if (!system || !id || !variable || variable.kind !== 'number') return cssLiteral
       const modes = modesFor(node.id)
       const collectionHint = resolveCollectionForNode(node.id, variable.collection)
-      let resolved: unknown
-      try { resolved = variableValue(system, id, modes, new Set(), collectionHint) } catch (error) { void error; resolved = undefined }
+      const resolved = resolveScssVariableValue(system, id, modes, collectionHint)
       // Generic document opacity is canonical 0–1; FIG percent values are
       // normalized during import. Never reinterpret the active token based on
       // the magnitude of another mode or an alias target.
@@ -321,7 +399,7 @@ export function createScssColorSession(
       }
       markReferenced(key)
       const prefix = { px: 'p', none: 'u', percent: 'r', 'inverse-percent': 'i' }[unit]
-      return `${MARKER}${prefix}:${key}${MARKER}`
+      return `${marker}${prefix}:${key}${marker}`
     },
     boolean(node: DesignNode, path: string) {
       const id = node.bindings?.[path]
@@ -329,8 +407,7 @@ export function createScssColorSession(
       if (!system || !id || !variable || variable.kind !== 'boolean') return
       const modes = modesFor(node.id)
       const collectionHint = resolveCollectionForNode(node.id, variable.collection)
-      let resolved: unknown
-      try { resolved = variableValue(system, id, modes, new Set(), collectionHint) } catch (error) { void error; resolved = undefined }
+      const resolved = resolveScssVariableValue(system, id, modes, collectionHint)
       if (typeof resolved !== 'boolean' || resolved !== node.visible) {
         booleanMismatch = true
         return
@@ -353,7 +430,7 @@ export function createScssColorSession(
       if (!color || color !== literal) return
       const key = `${encodeURIComponent(styleId)}/${index}`
       paintUses.set(key, { styleId, literal: color })
-      return `${MARKER}s:${key}${MARKER}`
+      return `${marker}s:${key}${marker}`
     },
     applyText(styleId: string, styleName: string, styleCss: string[], parts: { css: string; scss: string }[]): string[] {
       const styleByProp = new Map(styleCss.map(decl => [decl.slice(0, decl.indexOf(':')), decl]))
@@ -418,10 +495,10 @@ export function createScssColorSession(
         }
       }
       for (const [key, ident] of paintIdents) replacements.set(`s:${key}`, `$${ident}`)
-      const replaced = rules.map(rule => ({ ...rule, scss: replaceMarkers(rule.scss, replacements) }))
+      const replaced = rules.map(rule => ({ ...rule, scss: replaceMarkers(rule.scss, replacements, marker) }))
       const nested = nestRules(replaced, entries)
       const scss = `${[...lines, ...nested.rules].join('\n')}\n`
-      if (scss.includes(MARKER)) throw new AutomationError('invalid_params', 'SCSS substitution failed')
+      if (scss.includes(marker)) throw new AutomationError('invalid_params', 'SCSS substitution failed')
       return { scss, warnings: omissionWarnings(entries, { paintUses, textMixed, effectOmitted, booleanMismatch, inactiveSkipped, nested: nested.nested }) }
     },
   }
@@ -485,17 +562,17 @@ function addInactiveModes(
   }
 }
 
-function replaceMarkers(rule: string, replacements: Map<string, string>): string {
+function replaceMarkers(rule: string, replacements: Map<string, string>, marker: string): string {
   let result = '', cursor = 0
   while (cursor < rule.length) {
-    const start = rule.indexOf(MARKER, cursor)
+    const start = rule.indexOf(marker, cursor)
     if (start < 0) return result + rule.slice(cursor)
-    const end = rule.indexOf(MARKER, start + MARKER.length)
+    const end = rule.indexOf(marker, start + marker.length)
     if (end < 0) throw new AutomationError('invalid_params', 'SCSS substitution failed')
-    const replacement = replacements.get(rule.slice(start + MARKER.length, end))
+    const replacement = replacements.get(rule.slice(start + marker.length, end))
     if (replacement === undefined) throw new AutomationError('invalid_params', 'SCSS substitution failed')
     result += `${rule.slice(cursor, start)}${replacement}`
-    cursor = end + MARKER.length
+    cursor = end + marker.length
   }
   return result
 }

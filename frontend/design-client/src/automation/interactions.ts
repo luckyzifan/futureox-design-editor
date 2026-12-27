@@ -6,7 +6,7 @@ import { isProtectedPage, pageDivider } from '../fig-document'
 import { isEffectivelyLocked } from '../layer-lock'
 import { hasExtendedPrototypeTriggers, PROTOTYPE_FLOW_SCHEMA, PROTOTYPE_TRIGGER_SCHEMA, uid, validatePrototypeFlows, type DesignDocument, type LocalReview } from '../model'
 import { isPrototypeTrigger, normalizePrototypeKey } from '../prototype-triggers'
-import { type Interaction, type Prototype, isPrototypeEasing, isSafePrototypeUrl, hasSchemaExtras, PROTOTYPE_TRANSITION_STYLES } from '../prototype'
+import { type Interaction, type Prototype, isPrototypeEasing, isSafePrototypeUrl, hasSchemaExtras, PROTOTYPE_TRANSITION_STYLES, prunePrototypeReferences } from '../prototype'
 import { hasLogic, validateLogicActions } from '../prototype-logic'
 import { prototypeInteractionNeedsSchema38, prototypeNeedsSchema38 } from '../schema-features'
 import { hasControlCharacters, isWellFormedText } from '../shared/text'
@@ -59,7 +59,7 @@ function assertNonVolatileNode(d: DesignDocument, nodeId: string, context: strin
   }
 }
 function assertEditablePrototypeHost(d: DesignDocument, nodeId: string, nodePages: Map<string, string>) {
-  const target = d.nodes[nodeId]
+  const target = Object.hasOwn(d.nodes, nodeId) ? d.nodes[nodeId] : undefined
   if (!target) throw new Error('Invalid interaction owner')
   if (isEffectivelyLocked(d, nodeId)) throw new Error('Cannot modify prototype interactions on a locked layer')
   if (target.instanceOrigin) throw new Error('Cannot attach prototype interactions to generated instance internals')
@@ -254,11 +254,11 @@ export function validatePrototype(d:DesignDocument, value:unknown): Prototype {
   const p=obj(value)
   if(Object.keys(p).some(k=>!['startNode','interactions','flows'].includes(k)))throw new Error('Unknown prototype field')
   validatePrototypeFlows(d, p.flows)
-  if(p.startNode!==undefined && !d.nodes[str(p.startNode,'start node',128)])throw new Error('Start node not found')
+  if(p.startNode!==undefined && !Object.hasOwn(d.nodes, str(p.startNode,'start node',128)))throw new Error('Start node not found')
   const interactions=obj(p.interactions)
   if(Object.keys(interactions).length>10000)throw new Error('Too many interaction owners')
   for(const [id,raw] of Object.entries(interactions)){
-    if(!d.nodes[id]||!Array.isArray(raw)||raw.length>32)throw new Error('Invalid interaction owner/list')
+    if(!Object.hasOwn(d.nodes, id)||!Array.isArray(raw)||raw.length>32)throw new Error('Invalid interaction owner/list')
     for(const value of raw){
       const event=obj(value)
       if(Object.keys(event).some(k=>!PROTOTYPE_INTERACTION_FIELDS.includes(k)))throw new Error('Unknown interaction field')
@@ -275,19 +275,19 @@ export function validatePrototype(d:DesignDocument, value:unknown): Prototype {
         if(!Number.isInteger(hitMs))throw new Error('Invalid mediaHitTimeMs')
       }
       if(event.trigger==='on-media-end'&&event.delayMs!==undefined&&event.delayMs!==0)throw new Error('Prototype on-media-end trigger cannot carry a hit time')
-      if(event.condition!==undefined){const c=obj(event.condition);if(Object.keys(c).some(k=>!['variable','equals'].includes(k)))throw new Error('Unknown condition field');if(!d.designSystem?.variables?.[String(c.variable)])throw new Error('Condition variable not found')}
+      if(event.condition!==undefined){const c=obj(event.condition);if(Object.keys(c).some(k=>!['variable','equals'].includes(k)))throw new Error('Unknown condition field');if(!d.designSystem?.variables||!Object.hasOwn(d.designSystem.variables,String(c.variable)))throw new Error('Condition variable not found')}
       validateLogicActions(d,event.actions as import('../prototype').PrototypeAction[])
       if(event.endActions)validateLogicActions(d,event.endActions as import('../prototype').PrototypeAction[])
       const pending=[...event.actions,...(Array.isArray(event.endActions)?event.endActions:[])]
       while(pending.length){
-        const rawAction=pending.pop()!
+        const rawAction=pending.pop()
         const a=obj(rawAction)
         if(Object.keys(a).some(k=>!PROTOTYPE_ACTION_FIELDS.includes(k)))throw new Error('Unknown prototype action field')
         const kind=String(a.kind)
         if(!SUPPORTED_PROTOTYPE_ACTIONS.has(kind))throw new Error('Unsupported prototype action')
         if(NODE_TARGET_ACTIONS.includes(kind)){
           if(kind==='navigate'&&a.target===undefined){}
-          else if(!d.nodes[String(a.target)])throw new Error('Action target not found')
+          else if(typeof a.target!=='string'||!Object.hasOwn(d.nodes,a.target))throw new Error('Action target not found')
         }
         if(a.scrollOffset!==undefined){
           if(kind!=='scroll-to')throw new Error('scrollOffset requires a scroll-to action')
@@ -302,10 +302,14 @@ export function validatePrototype(d:DesignDocument, value:unknown): Prototype {
         }
         if(a.springParams!==undefined){
           const sp=obj(a.springParams)
+          if(Object.keys(sp).some(k=>!['mass','stiffness','damping','initialVelocity'].includes(k)))throw new Error('Unknown springParams field')
+          num(sp.mass,'springParams.mass',0.0001,1e6)
+          num(sp.stiffness,'springParams.stiffness',0.0001,1e6)
+          num(sp.damping,'springParams.damping',0,1e6)
           if(sp.initialVelocity!==undefined)num(sp.initialVelocity,'springParams.initialVelocity',-1e6,1e6)
         }
         if(a.transitionResetVideoPosition!==undefined&&typeof a.transitionResetVideoPosition!=='boolean')throw new Error('Invalid video reset flag')
-        if(kind==='change-to'&&!d.nodes[String(a.target)]?.component)throw new Error('Prototype change-to destination must be a component')
+        if(kind==='change-to'&&(typeof a.target!=='string'||!Object.hasOwn(d.nodes,a.target)||!d.nodes[a.target]?.component))throw new Error('Prototype change-to destination must be a component')
         if(kind==='open-link'&&a.target!==undefined)throw new Error('Prototype open-link action cannot target a node')
         if(kind==='open-link'){
           if(a.url===undefined&&a.linkParam===undefined)throw new Error('Invalid external prototype URL or target')
@@ -313,7 +317,7 @@ export function validatePrototype(d:DesignDocument, value:unknown): Prototype {
           if(a.openInNewTab!==undefined&&typeof a.openInNewTab!=='boolean')throw new Error('Invalid external prototype URL or target')
         }
         if(kind!=='open-link' && (a.url!==undefined || a.linkParam!==undefined || a.openInNewTab!==undefined))throw new Error('URL fields require an open-link action')
-        if(kind==='media'&&a.target!==undefined&&!d.nodes[String(a.target)])throw new Error('Action target not found')
+        if(kind==='media'&&a.target!==undefined&&(typeof a.target!=='string'||!Object.hasOwn(d.nodes,a.target)))throw new Error('Action target not found')
         if(ANIMATION_ACTIONS.includes(kind)){
           if(a.target!==undefined)throw new Error('Prototype animation action cannot target a node')
           const clipId=a.clipId
@@ -332,9 +336,10 @@ export function validatePrototype(d:DesignDocument, value:unknown): Prototype {
           const setId = a.targetVariableSetId || a.targetVariableSetKey
           const isModeSwitch = !varId && a.value === undefined && !!modeId && !!setId
           if (isModeSwitch) {
-            const col = d.designSystem?.collections?.[String(setId)]
+            const cols = d.designSystem?.collections
+            const col = cols && Object.hasOwn(cols, String(setId)) ? cols[String(setId)] : undefined
             if (!col || !col.modes.includes(String(modeId))) throw new Error('Action variable mode not found')
-          } else if (!d.designSystem?.variables?.[String(varId)]) {
+          } else if (!d.designSystem?.variables || !Object.hasOwn(d.designSystem.variables, String(varId))) {
             throw new Error('Action variable not found')
           }
         }
@@ -396,7 +401,7 @@ export const interactionExtensions: AutomationExtension[] = [
   }),
   tool('prototype.interaction.set','Add or replace one interaction using the shared prototype validator. Undoable and batch-compatible.',true,{nodeId:S,index:{type:'integer',minimum:0,maximum:31},interaction:{type:'object'}},['nodeId','index','interaction'],(d,p)=>{
     const nodeId=str(p.nodeId,'node ID',128),index=num(p.index,'index',0,31)
-    if(!Number.isInteger(index)||!d.nodes[nodeId])throw new Error('Invalid interaction index/owner')
+    if(!Number.isInteger(index)||!Object.hasOwn(d.nodes, nodeId))throw new Error('Invalid interaction index/owner')
     const nodePages=nodePageMap(d)
     assertEditablePrototypeHost(d,nodeId,nodePages)
     const next=copy(d.prototype??{interactions:{}}),events=next.interactions[nodeId]??=[]
@@ -459,7 +464,9 @@ export const interactionExtensions: AutomationExtension[] = [
     const c=clip(d,p.id)
     assertEditablePageId(d,c.pageId,'animations')
     assertClipTracksUnlocked(d,c)
+    const beforeSnapshot: DesignDocument = { ...d, animations: [...(d.animations ?? [])] }
     d.animations=(d.animations??[]).filter(x=>x.id!==c.id)
+    prunePrototypeReferences(beforeSnapshot, d)
     return {id:c.id}
   }),
   tool('animation.keyframe.record','Record current authored node poses into a clip at a time; replaces same-time keys.',true,{id:S,nodeIds:nodes,timeMs:{type:'number',minimum:0,maximum:1e6},easing:{type:'object'},descendants:{type:'boolean'}},['id','nodeIds','timeMs'],(d,p)=>{

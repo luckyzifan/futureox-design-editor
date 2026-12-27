@@ -180,9 +180,9 @@ export function canDeferActiveZoomComposite(
     const hasNewSharperTile = activeGpuTiles.some(tile =>
       !(accepted?.has(tile.gpuTile) ?? backing.ids.includes(tile.gpuTile)) && tile.zoom > backingDensity * (1 + 1e-6))
     if (hasNewSharperTile) return false
-    // Past 2× the current projection still owns the best available pixels.
-    return !previewCameraScaleWithinLimit(backing.view.zoom, target.view.zoom) ||
-      coversViewport(backing, target)
+    // Only defer when the current backing covers the live viewport (whether
+    // within or past 2×) and no sharper focal tile is ready to promote.
+    return coversViewport(backing, target)
   }
   // Reverse / zoom-out during active wheel input:
   // Only defer when either `backing` itself covers `target` without gaps, OR
@@ -553,6 +553,10 @@ export class NavigationBacking {
 
   show(backing: ResidentAcknowledgement, target: CameraWindow) {
     if (!this.frame || !this.clip || !this.surface) return
+    if (this.surface.width <= 0 || this.surface.height <= 0) {
+      this.hide()
+      return
+    }
     // Most native pan samples stay inside an oversized backing. Do not allocate
     // margin strips or visit the history atlas until the camera leaves it.
     if ((!backing.preview || backing.previewGaps?.length === 0) && coversViewport(backing, target)) {
@@ -586,12 +590,18 @@ export class NavigationBacking {
     }
     if (!repairs.length) { this.hide(); return }
     const path = repairs.map(({x,y,width,height}) => `M${x} ${y}h${width}v${height}h${-width}Z`).join(' ')
+    const sx = rect.width / this.surface.width
+    const sy = rect.height / this.surface.height
+    if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(rect.x) || !Number.isFinite(rect.y)) {
+      this.hide()
+      return
+    }
     const key = [rect.x,rect.y,rect.width,rect.height,this.surface.width,this.surface.height,path].join('/')
     if (key === this.lastClip) return
     this.lastClip = key
     this.surface.style.width = `${this.surface.width}px`
     this.surface.style.height = `${this.surface.height}px`
-    this.surface.style.transform = `matrix(${rect.width/this.surface.width},0,0,${rect.height/this.surface.height},${rect.x},${rect.y})`
+    this.surface.style.transform = `matrix(${sx},0,0,${sy},${rect.x},${rect.y})`
     this.clip.style.clipPath = `path("${path}")`
     this.clip.style.display = 'block'
   }

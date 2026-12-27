@@ -110,15 +110,17 @@ function paintBindingWritesFor(
     ? `fills.${index}.stops.${stopIndex}.color`
     : `strokes.${index}.paint.stops.${stopIndex}.color`
   const maxStops = resourceLimits().maxGradientStops
-  const bounded = paints.length > 16 ? paints.slice(0, 16) : paints
-  bounded.forEach((paint, index) => {
+  if (paints.length > 16) {
+    throw new PluginApiError('invalid_value', `${kind} must be an array of at most 16 paints`)
+  }
+  paints.forEach((paint, index) => {
     if (!paint || typeof paint !== 'object' || Array.isArray(paint)) return
     const paintObj = paint as { type?: unknown; boundVariables?: unknown; gradientStops?: unknown }
     const bound = paintObj.boundVariables
     if (bound && typeof bound === 'object' && !Array.isArray(bound)) {
       const entries = bound as Record<string, unknown>
       for (const field of ['color', 'opacity'] as const) {
-        if (entries[field] === undefined) continue
+        if (entries[field] == null) continue
         const id = parsePaintVariableAliasId(entries[field], `${kind}[${index}].boundVariables.${field}`)
         const path = pathFor(index, field)
         kept.add(path)
@@ -126,16 +128,16 @@ function paintBindingWritesFor(
       }
     }
     if (typeof paintObj.type === 'string' && GRADIENT_PAINT_TYPES.has(paintObj.type) && Array.isArray(paintObj.gradientStops)) {
-      const boundedStops = paintObj.gradientStops.length > maxStops
-        ? paintObj.gradientStops.slice(0, maxStops)
-        : paintObj.gradientStops
-      boundedStops.forEach((stop, stopIndex) => {
+      if (paintObj.gradientStops.length > maxStops) {
+        throw new PluginApiError('invalid_value', `${kind}[${index}].gradientStops exceeds the maximum stop count (${maxStops})`)
+      }
+      paintObj.gradientStops.forEach((stop, stopIndex) => {
         const stopBound = stop && typeof stop === 'object' && !Array.isArray(stop)
           ? (stop as { boundVariables?: unknown }).boundVariables
           : undefined
         if (!stopBound || typeof stopBound !== 'object' || Array.isArray(stopBound)) return
         const entries = stopBound as Record<string, unknown>
-        if (entries.color === undefined) return
+        if (entries.color == null) return
         const id = parsePaintVariableAliasId(
           entries.color,
           `${kind}[${index}].gradientStops[${stopIndex}].boundVariables.color`,
@@ -182,15 +184,17 @@ const EFFECT_READ_FIELDS: ReadonlyArray<readonly [kernelField: string, figmaFiel
 export function effectBindingWrites(effects: unknown[], currentBindings: Record<string, string> | undefined): FillBindingWrite[] {
   const writes: FillBindingWrite[] = []
   const kept = new Set<string>()
-  const bounded = effects.length > 16 ? effects.slice(0, 16) : effects
-  bounded.forEach((effect, index) => {
+  if (effects.length > 16) {
+    throw new PluginApiError('invalid_value', 'effects must be an array of at most 16 effects')
+  }
+  effects.forEach((effect, index) => {
     const bound = effect && typeof effect === 'object' && !Array.isArray(effect)
       ? (effect as { boundVariables?: unknown }).boundVariables
       : undefined
     if (!bound || typeof bound !== 'object' || Array.isArray(bound)) return
     const entries = bound as Record<string, unknown>
     for (const [field, kernelField] of EFFECT_WRITE_FIELDS) {
-      if (entries[field] === undefined) continue
+      if (entries[field] == null) continue
       const id = parsePaintVariableAliasId(entries[field], `effects[${index}].boundVariables.${field}`)
       const path = `effects.${index}.${kernelField}`
       if (kept.has(path)) {
@@ -228,15 +232,17 @@ export function layoutGridBindingWrites(grids: unknown[], currentBindings: Recor
   const writes: FillBindingWrite[] = []
   const kept = new Set<string>()
   const fields = ['color', 'count', 'sectionSize', 'gutterSize', 'offset'] as const
-  const bounded = grids.length > 32 ? grids.slice(0, 32) : grids
-  bounded.forEach((grid, index) => {
+  if (grids.length > 32) {
+    throw new PluginApiError('invalid_value', 'layoutGrids must be an array of at most 32 layout grids')
+  }
+  grids.forEach((grid, index) => {
     const bound = grid && typeof grid === 'object' && !Array.isArray(grid)
       ? (grid as { boundVariables?: unknown }).boundVariables
       : undefined
     if (!bound || typeof bound !== 'object' || Array.isArray(bound)) return
     const entries = bound as Record<string, unknown>
     for (const field of fields) {
-      if (entries[field] === undefined) continue
+      if (entries[field] == null) continue
       const alias = entries[field]
       const id = alias && typeof alias === 'object' && !Array.isArray(alias)
         && (alias as { type?: unknown }).type === 'VARIABLE_ALIAS' && typeof (alias as { id?: unknown }).id === 'string'
@@ -472,10 +478,11 @@ function nodeModeScopes(
       Object.hasOwn(node.instance.overrides.$root || {}, 'variableModes')
     if (replaces && node.instance) {
       const rootModes = node.instance.overrides.$root.variableModes as Record<string, string> | undefined
-      if (rootModes && Object.keys(rootModes).length) scopes.push(rootModes)
-      continue
+      if (!rootModes || !Object.keys(rootModes).length) continue
+      scopes.push(rootModes)
+    } else if (node.variableModes && Object.keys(node.variableModes).length) {
+      scopes.push(node.variableModes)
     }
-    if (node.variableModes && Object.keys(node.variableModes).length) scopes.push(node.variableModes)
     if (node.instance && !node.instanceOrigin) {
       const template = document.nodes[node.instance.componentId]
       if (template?.variableModes && Object.keys(template.variableModes).length) scopes.push(template.variableModes)
@@ -502,8 +509,14 @@ function colorAlpha(value: unknown, colorSpace: FigmaColorSpace): number | undef
     return Math.min(1, Math.max(0, alpha))
   }
   const raw = record(value)
-  if (raw && typeof raw.r === 'number' && typeof raw.g === 'number' && typeof raw.b === 'number') {
-    const alpha = typeof raw.a === 'number' && Number.isFinite(raw.a) ? raw.a : 1
+  if (
+    raw &&
+    typeof raw.r === 'number' && Number.isFinite(raw.r) &&
+    typeof raw.g === 'number' && Number.isFinite(raw.g) &&
+    typeof raw.b === 'number' && Number.isFinite(raw.b)
+  ) {
+    if (raw.a !== undefined && (typeof raw.a !== 'number' || !Number.isFinite(raw.a))) return undefined
+    const alpha = raw.a === undefined ? 1 : raw.a
     return Math.min(1, Math.max(0, alpha))
   }
   return undefined

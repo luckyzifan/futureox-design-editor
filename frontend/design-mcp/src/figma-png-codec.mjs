@@ -32,19 +32,30 @@ const PNG_DEPTHS = new Map([
 const PNG_CHUNK_TYPE_RE = /^[A-Za-z]{4}$/
 const KNOWN_CRITICAL_CHUNKS = new Set(['IHDR', 'PLTE', 'IDAT', 'IEND'])
 
+function asPngBuffer(input) {
+  if (Buffer.isBuffer(input)) return input
+  if (input instanceof Uint8Array) return Buffer.from(input.buffer, input.byteOffset, input.byteLength)
+  return null
+}
+
 /** Check complete PNG chunk boundaries and IHDR without imposing the local pixel decoder's format limits. */
-export function validPngHeader(bytes) {
-  if (!Buffer.isBuffer(bytes) || bytes.length < 57 || !bytes.subarray(0, 8).equals(PNG_MAGIC) ||
+export function validPngHeader(input) {
+  const bytes = asPngBuffer(input)
+  if (!bytes || bytes.length < 57 || !bytes.subarray(0, 8).equals(PNG_MAGIC) ||
       bytes.readUInt32BE(8) !== 13 || !bytes.subarray(12, 16).equals(IHDR_TAG)) return false
   const width = bytes.readUInt32BE(16)
   const height = bytes.readUInt32BE(20)
+  const bitDepth = bytes[24]
+  const colorType = bytes[25]
   if (!(width > 0 && width <= 0x7fffffff && height > 0 && height <= 0x7fffffff &&
-      PNG_DEPTHS.get(bytes[25])?.includes(bytes[24]) === true && bytes[26] === 0 && bytes[27] === 0 &&
+      PNG_DEPTHS.get(colorType)?.includes(bitDepth) === true && bytes[26] === 0 && bytes[27] === 0 &&
       bytes[28] <= 1 && (crc32(bytes.subarray(12, 29)) >>> 0) === bytes.readUInt32BE(29))) {
     return false
   }
   let offset = 33
+  let hasPlte = false
   let hasIdat = false
+  let idatBytes = 0
   let idatEnded = false
   let ended = false
   while (offset + 12 <= bytes.length) {
@@ -58,9 +69,15 @@ export function validPngHeader(bytes) {
     const isCritical = (bytes[offset + 4] & 0x20) === 0
     if (isCritical && !KNOWN_CRITICAL_CHUNKS.has(type)) return false
     if (hasIdat && type !== 'IDAT') idatEnded = true
-    if (type === 'IDAT') {
+    if (type === 'PLTE') {
+      if (hasPlte || hasIdat || colorType === 0 || colorType === 4) return false
+      if (length < 3 || length > 768 || length % 3 !== 0) return false
+      if (colorType === 3 && length / 3 > (1 << bitDepth)) return false
+      hasPlte = true
+    } else if (type === 'IDAT') {
       if (idatEnded) return false
       hasIdat = true
+      idatBytes += length
     } else if (type === 'IEND') {
       if (length !== 0 || offset + 12 !== bytes.length) return false
       ended = true
@@ -68,7 +85,7 @@ export function validPngHeader(bytes) {
     }
     offset += 12 + length
   }
-  return ended && hasIdat
+  return ended && hasIdat && idatBytes > 0 && (colorType !== 3 || hasPlte)
 }
 
 /** Write one PNG chunk in place and return the offset just past it. */
@@ -120,8 +137,9 @@ function paethPredictor(a, b, c) {
   return pb <= pc ? b : c
 }
 
-export function decodeRgbaPng(bytes) {
-  if (!Buffer.isBuffer(bytes) || bytes.length < 33 || !bytes.subarray(0, 8).equals(PNG_MAGIC)) {
+export function decodeRgbaPng(input) {
+  const bytes = asPngBuffer(input)
+  if (!bytes || bytes.length < 33 || !bytes.subarray(0, 8).equals(PNG_MAGIC)) {
     throw new Error('Input is not a valid PNG buffer')
   }
   let offset = 8
@@ -130,6 +148,8 @@ export function decodeRgbaPng(bytes) {
   let bitDepth = 0
   let colorType = 0
   let interlace = 0
+  let hasPlte = false
+  let idatBytes = 0
   let ended = false
   let idatEnded = false
   const idat = []
@@ -159,9 +179,17 @@ export function decodeRgbaPng(bytes) {
       colorType = data[9]
       if (data[10] !== 0 || data[11] !== 0) throw new Error('Unsupported PNG compression or filter method')
       interlace = data[12]
+    } else if (type === 'PLTE') {
+      if (hasPlte) throw new Error('Duplicate PNG PLTE chunk')
+      if (idat.length > 0) throw new Error('PNG PLTE chunk must precede IDAT')
+      if (colorType === 0 || colorType === 4) throw new Error('PNG PLTE chunk is invalid for grayscale images')
+      if (length < 3 || length > 768 || length % 3 !== 0) throw new Error('Invalid PNG PLTE chunk length')
+      if (colorType === 3 && length / 3 > (1 << bitDepth)) throw new Error('PNG PLTE chunk exceeds bit depth')
+      hasPlte = true
     } else if (type === 'IDAT') {
       if (idatEnded) throw new Error('PNG IDAT chunks must be consecutive')
       idat.push(data)
+      idatBytes += length
     } else if (type === 'IEND') {
       if (length !== 0 || offset + 12 !== bytes.length) throw new Error('Invalid PNG end chunk')
       ended = true
@@ -169,7 +197,7 @@ export function decodeRgbaPng(bytes) {
     }
     offset += 12 + length
   }
-  if (!ended || !idat.length) throw new Error('Incomplete PNG image data')
+  if (!ended || !idat.length || idatBytes === 0) throw new Error('Incomplete PNG image data')
   if (!width || !height || width > MAX_DIMENSION || height > MAX_DIMENSION) {
     throw new Error('PNG dimensions are missing or exceed local 4096 px limit')
   }

@@ -35,6 +35,22 @@ function normalizeNodeTextFill(fill: Paint): Paint {
   }
 }
 
+function mergeTextRuns(runs: readonly TextRun[], start: number, end: number): TextRun {
+  if (runs.length === 1) {
+    const only = runs[0]
+    return only.start === start && only.end === end ? only : { ...only, start, end }
+  }
+  const merged: Record<string, unknown> = {}
+  for (const run of runs) {
+    for (const [key, value] of Object.entries(run)) {
+      if (value !== undefined) merged[key] = value
+    }
+  }
+  merged.start = start
+  merged.end = end
+  return merged as TextRun
+}
+
 function normalizeRunsInRange(runs: readonly TextRun[] | undefined, start: number, end: number): TextRun[] {
   if (!runs?.length || start >= end) return []
   const valid = runs.filter(
@@ -45,15 +61,31 @@ function normalizeRunsInRange(runs: readonly TextRun[] | undefined, start: numbe
       run.end > start &&
       run.start < end,
   )
-  if (valid.length <= 1) return valid
-  let sorted = true
+  if (!valid.length) return []
+  if (valid.length === 1) return valid
+  let sortedDisjoint = true
   for (let i = 1; i < valid.length; i++) {
-    if (valid[i].start < valid[i - 1].start) {
-      sorted = false
+    if (valid[i].start < valid[i - 1].end) {
+      sortedDisjoint = false
       break
     }
   }
-  return sorted ? valid : valid.slice().sort((a, b) => a.start - b.start)
+  if (sortedDisjoint) return valid
+  const boundaries = new Set<number>([start, end])
+  for (const run of valid) {
+    boundaries.add(Math.max(start, run.start))
+    boundaries.add(Math.min(end, run.end))
+  }
+  const points = [...boundaries].sort((a, b) => a - b)
+  const normalized: TextRun[] = []
+  for (let i = 0; i < points.length - 1; i++) {
+    const segStart = points[i]
+    const segEnd = points[i + 1]
+    if (segEnd <= segStart) continue
+    const covering = valid.filter(run => run.start <= segStart && run.end >= segEnd)
+    if (covering.length) normalized.push(mergeTextRuns(covering, segStart, segEnd))
+  }
+  return normalized
 }
 
 function makeReaders(node: DesignNode, helpers?: TextSegmentHelpers) {
@@ -99,15 +131,15 @@ function makeReaders(node: DesignNode, helpers?: TextSegmentHelpers) {
     fills: (run?: TextRun) => (run?.color ? [solidTextPaint(run.color, 1, colorSpace)] : baseFills()),
     hyperlink: (run?: TextRun) => (run?.link ? { type: 'URL', value: run.link } : null),
     textDecoration: (run?: TextRun) => {
-      const strike = run?.strikethrough ?? styleDecoration?.strikethrough
+      const inherited = typeof styleDecoration?.textDecoration === 'string'
+        ? styleDecoration.textDecoration.toUpperCase()
+        : undefined
+      const inheritedStrike = styleDecoration?.strikethrough === true || inherited === 'STRIKETHROUGH'
+      const inheritedUnderline = styleDecoration?.underline === true || inherited === 'UNDERLINE'
+      const strike = run?.strikethrough !== undefined ? run.strikethrough : inheritedStrike
       if (strike) return 'STRIKETHROUGH'
-      const underline = run?.underline ?? styleDecoration?.underline
+      const underline = run?.underline !== undefined ? run.underline : inheritedUnderline
       if (underline) return 'UNDERLINE'
-      if (run?.strikethrough === false || run?.underline === false) return 'NONE'
-      if (typeof styleDecoration?.textDecoration === 'string') {
-        const normalized = styleDecoration.textDecoration.toUpperCase()
-        if (normalized === 'STRIKETHROUGH' || normalized === 'UNDERLINE') return normalized
-      }
       return 'NONE'
     },
     textCase: (run?: TextRun) => {
@@ -167,22 +199,12 @@ export function styledTextSegments(
 ) {
   if (node.kind !== 'text') throw new PluginApiError('invalid_kind', 'Styled segments require a text node')
   if (!Array.isArray(requested)) throw new PluginApiError('invalid_value', 'Styled segment fields must be an array')
-  if (rawStart !== undefined && rawEnd === undefined) {
-    throw new PluginApiError('invalid_value', 'A styled segment start requires an end')
+  if ((rawStart !== undefined) !== (rawEnd !== undefined)) {
+    throw new PluginApiError('invalid_value', 'Styled segment offsets require both start and end when specified')
   }
-  const start = rawStart === undefined ? 0 : rawStart
-  const end = rawEnd === undefined ? node.text.length : rawEnd
-  if (
-    typeof start !== 'number' ||
-    typeof end !== 'number' ||
-    !Number.isInteger(start) ||
-    !Number.isInteger(end) ||
-    start < 0 ||
-    end < start ||
-    end > node.text.length
-  ) {
-    throw new PluginApiError('invalid_value', 'Styled segment offsets must be inside the text')
-  }
+  const [start, end] = rawStart === undefined
+    ? [0, node.text.length]
+    : validateRangeOffsets(node.text.length, rawStart, rawEnd)
 
   const readers = makeReaders(node, helpers)
   const fields: (keyof typeof readers)[] = []
@@ -286,9 +308,15 @@ export function readTextRangeProperty(
   }
   const key = field as keyof typeof readers
   if (rawStart === rawEnd) {
-    const run = (node.textRuns ?? []).find(r =>
-      rawStart === node.text.length && rawStart > 0 ? r.end === rawStart : r.start <= rawStart && rawStart < r.end,
+    const matching = (node.textRuns ?? []).filter(r =>
+      Number.isFinite(r.start) &&
+      Number.isFinite(r.end) &&
+      r.end > r.start &&
+      (rawStart === node.text.length && rawStart > 0
+        ? r.start < rawStart && r.end >= rawStart
+        : r.start <= rawStart && rawStart < r.end),
     )
+    const run = matching.length ? mergeTextRuns(matching, rawStart, rawEnd) : undefined
     return { mixed: false, value: readers[key](run) }
   }
   const segs = styledTextSegments(node, [key], rawStart, rawEnd, helpers)
@@ -322,6 +350,18 @@ export function applyPluginTextRangeStyle(
 ) {
   if (node.kind !== 'text') throw new PluginApiError('invalid_kind', 'Text range methods require a text node')
   const [start, end] = validateRangeOffsets(node.text.length, rawStart, rawEnd)
+  if (patch.fontSize !== undefined && (typeof patch.fontSize !== 'number' || !Number.isFinite(patch.fontSize) || patch.fontSize <= 0)) {
+    throw new PluginApiError('invalid_value', 'Text range fontSize must be a positive finite number')
+  }
+  if (patch.weight !== undefined && (typeof patch.weight !== 'number' || !Number.isFinite(patch.weight) || patch.weight <= 0)) {
+    throw new PluginApiError('invalid_value', 'Text range fontWeight must be a positive finite number')
+  }
+  if (patch.letterSpacing !== undefined && (typeof patch.letterSpacing !== 'number' || !Number.isFinite(patch.letterSpacing))) {
+    throw new PluginApiError('invalid_value', 'Text range letterSpacing must be a finite number')
+  }
+  if (patch.lineHeight !== undefined && (typeof patch.lineHeight !== 'number' || !Number.isFinite(patch.lineHeight) || patch.lineHeight <= 0)) {
+    throw new PluginApiError('invalid_value', 'Text range lineHeight must be a positive finite number')
+  }
   if (start === end) return
   try {
     styleTextRange(node, start, end, patch)

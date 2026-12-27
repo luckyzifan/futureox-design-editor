@@ -11,6 +11,7 @@ const limits = { pages: 64, nodes: 10000, depth: 64, defaultDepth: 24, libraries
 const validId = value => typeof value === 'string' && value.length > 0 && value.length <= 512 &&
   !/[\u0000-\u001f\u007f\u2028\u2029]/.test(value)
 const validName = value => typeof value === 'string'
+const LIBRARY_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/
 const counter = value => Number.isSafeInteger(value) && value >= 0
 const failure = (method, code, message) => ({ ok: false, method, error: { code, message } })
 const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
@@ -85,6 +86,9 @@ async function readDocument(operation, method, args, params, context, terminalSi
     if (reply?.error?.code === 'session_mismatch' || reply?.error?.code === 'stale_session') {
       return { error: failure(method, 'session_mismatch', 'The authorized editor session changed.') }
     }
+    if (reply?.error?.code === 'document_mismatch') {
+      return { error: failure(method, 'document_mismatch', 'The requested document is not the granted document.') }
+    }
     return { error: failure(method, 'document_unavailable', 'The granted document could not be read.') }
   }
   const target = operation.target
@@ -111,23 +115,27 @@ function escapeText(value, max = 120) {
 
 function formatGridTrack(track) {
   if (!isRecord(track) || typeof track.mode !== 'string') return ''
-  const hasMin = Number.isFinite(track.min)
-  const hasMax = Number.isFinite(track.max)
+  const hasMin = track.min !== undefined
+  const hasMax = track.max !== undefined
+  if (hasMin && (typeof track.min !== 'number' || !Number.isFinite(track.min) || track.min < 0)) return ''
+  if (hasMax && (typeof track.max !== 'number' || !Number.isFinite(track.max) || track.max < 0)) return ''
+  if (hasMin && hasMax && track.max < track.min) return ''
+  const validPosValue = typeof track.value === 'number' && Number.isFinite(track.value) && track.value > 0
   if (hasMin || hasMax) {
-    if (track.mode === 'flex' && Number.isFinite(track.value)) {
+    if (track.mode === 'flex' && validPosValue) {
       return `minmax(${hasMin ? `${track.min}px` : '0px'},${track.value}fr)${hasMax ? ` max=${track.max}px` : ''}`
     }
     if (track.mode === 'hug') {
       return `minmax(${hasMin ? `${track.min}px` : 'hug'},${hasMax ? `${track.max}px` : 'hug'})`
     }
-    if (track.mode === 'fixed' && Number.isFinite(track.value)) {
+    if (track.mode === 'fixed' && validPosValue) {
       return `minmax(${hasMin ? track.min : track.value}px,${hasMax ? track.max : track.value}px)`
     }
     return ''
   }
   if (track.mode === 'hug') return 'hug'
-  if (track.mode === 'flex' && Number.isFinite(track.value)) return `${track.value}fr`
-  if (track.mode === 'fixed' && Number.isFinite(track.value)) return `${track.value}px`
+  if (track.mode === 'flex' && validPosValue) return `${track.value}fr`
+  if (track.mode === 'fixed' && validPosValue) return `${track.value}px`
   return ''
 }
 
@@ -147,14 +155,17 @@ function layerLine(node, depth) {
   if (node.kind === 'text' && typeof node.text === 'string') parts.push(`text=${escapeText(node.text)}`)
   if (node.component) parts.push('main-component')
   if (node.componentSet) parts.push('component-set')
-  if (node.instance) {
+  if (isRecord(node.instance)) {
     const overrides = isRecord(node.instance.overrides) ? Object.keys(node.instance.overrides).length : 0
-    parts.push(`instance-of=${node.instance.componentId} overrides=${overrides}`)
-  } else if (node.instanceOrigin) {
+    if (validId(node.instance.componentId)) {
+      parts.push(`instance-of=${node.instance.componentId} overrides=${overrides}`)
+    }
+  } else if (isRecord(node.instanceOrigin) && validId(node.instanceOrigin.owner)) {
     parts.push(`inherited-instance=${node.instanceOrigin.owner}`)
   }
   if (isRecord(node.layout) && typeof node.layout.mode === 'string' && node.layout.mode && node.layout.mode !== 'none') {
-    const padding = Array.isArray(node.layout.padding) ? node.layout.padding.join(',') : ''
+    const validPadding = Array.isArray(node.layout.padding) && node.layout.padding.length > 0 &&
+      node.layout.padding.every(v => typeof v === 'number' && Number.isFinite(v))
     const layoutParts = [`stack=${node.layout.mode}`]
     if (Number.isFinite(node.layout.gap)) layoutParts.push(`gap=${node.layout.gap}`)
     if (node.layout.mode === 'grid') {
@@ -165,7 +176,7 @@ function layerLine(node, depth) {
       const rows = formatGridTracks(node.layout.gridRows)
       if (rows) layoutParts.push(`gridRows=${rows}`)
     }
-    layoutParts.push(`padding=${padding}`)
+    if (validPadding) layoutParts.push(`padding=${node.layout.padding.join(',')}`)
     parts.push(layoutParts.join(' '))
   }
   if (node.visible === false) parts.push('hidden')
@@ -204,11 +215,13 @@ export async function readSketchLayerTree(operation, args, context, terminalSign
   const all = new Set()
   const visibleNodes = new Set()
   const hiddenNodes = new Set()
+  const seenPages = new Set()
   const pageRows = []
   for (const page of doc.pages) {
-    if (!isRecord(page) || !validId(page.id) || !validName(page.name) || !Array.isArray(page.children)) {
-      return failure(layerTreeName, 'invalid_document_snapshot', 'The native snapshot has an invalid page.')
+    if (!isRecord(page) || !validId(page.id) || !validName(page.name) || !Array.isArray(page.children) || seenPages.has(page.id)) {
+      return failure(layerTreeName, 'invalid_document_snapshot', 'The native snapshot has an invalid or duplicate page.')
     }
+    seenPages.add(page.id)
     const isHiddenPage = hiddenPages.has(page.id)
     if (!isHiddenPage) {
       if (pageRows.length + 1 > limits.pages || page.children.length > limits.nodes) {
@@ -317,7 +330,7 @@ export async function readSketchLibraries(operation, args, context, terminalSign
     const entries = Object.entries(libraries)
     if (entries.length > limits.libraries) return failure(librariesName, 'library_limit', 'The local library list exceeds the bounded result limit.')
     for (const [id, library] of entries) {
-      if (!isRecord(library) || !validId(id) || !validName(library.name) ||
+      if (!isRecord(library) || !validId(id) || !validName(library.name) || LIBRARY_CONTROL_CHAR_RE.test(library.name) ||
           (library.version !== undefined && !counter(library.version) && !(validId(library.version) && library.version.trim())) ||
           (library.componentIds !== undefined && (!Array.isArray(library.componentIds) || library.componentIds.some(componentId => !validId(componentId))))) {
         return failure(librariesName, 'invalid_document_snapshot', 'A linked library record is incomplete or malformed.')
@@ -328,7 +341,7 @@ export async function readSketchLibraries(operation, args, context, terminalSign
       }
       if (rows.length >= limits.libraries) return failure(librariesName, 'library_limit', 'The local library list exceeds the bounded result limit.')
       byId.set(id, library)
-      rows.push({ id, name: library.name, ...(library.version === undefined ? {} : { version: library.version }), componentCount: Array.isArray(library.componentIds) ? library.componentIds.length : 0 })
+      rows.push({ id, name: library.name, ...(library.version === undefined ? {} : { version: library.version }), componentCount: Array.isArray(library.componentIds) ? new Set(library.componentIds).size : 0 })
     }
   }
   rows.sort((a, b) => a.id.localeCompare(b.id))

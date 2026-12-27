@@ -282,12 +282,15 @@ export class TexturePrefix {
   }
   async readCounters() {
     if (!this.readback) throw Error('Prefix scratch not reserved')
-    const started=gpuDiagnosticsEnabled()?performance.now():0
+    const started = gpuDiagnosticsEnabled() ? performance.now() : 0
     await this.readback.mapAsync(GPUMapMode.READ)
-    recordGpuDiagnostic('prefix',{mapMs:performance.now()-started})
-    const values = Array.from(new Uint32Array(this.readback.getMappedRange(), 0, 4))
-    this.readback.unmap()
-    return { acceptedLines: values[0], declinedLines: values[1], acceptedPixels: values[2], narrowLines: values[3] }
+    try {
+      recordGpuDiagnostic('prefix', { mapMs: performance.now() - started })
+      const values = Array.from(new Uint32Array(this.readback.getMappedRange(), 0, 4))
+      return { acceptedLines: values[0], declinedLines: values[1], acceptedPixels: values[2], narrowLines: values[3] }
+    } finally {
+      this.readback.unmap()
+    }
   }
   canEncode(
     target: GPUTexture,
@@ -320,7 +323,9 @@ export class TexturePrefix {
       !geometry ||
       base[242] !== 0 ||
       inputs.length < 3 ||
-      !(channels & 15)
+      !Number.isInteger(channels) ||
+      channels < 1 ||
+      channels > 15
     )
       return false
     if (
@@ -346,6 +351,8 @@ export class TexturePrefix {
     if (
       target.format !== 'rgba32float' ||
       inputs[0]?.format !== 'rgba32float' ||
+      inputs[1]?.format !== 'rgba32float' ||
+      inputs[2]?.format !== 'rgba32float' ||
       target.width !== rect.w ||
       target.height !== rect.h ||
       !window && (inputs[0].width !== base[6] || inputs[0].height !== base[7]) ||

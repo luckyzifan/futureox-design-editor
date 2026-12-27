@@ -288,8 +288,10 @@ describe('Issue #8075: rich plugin host boundary fixes', () => {
     expect(segments[0].fills[0].blendMode).toBe('MULTIPLY')
     // Run without explicit decoration inherits node-level underline.
     expect(segments[0].textDecoration).toBe('UNDERLINE')
-    // Explicit run strikethrough takes precedence.
-    expect(segments.find(s => s.start === 6)?.textDecoration).toBe('STRIKETHROUGH')
+    // Overlapping [3,5] run is preserved via splitting instead of dropped.
+    expect(segments.find(s => s.start === 3 && s.end === 5)?.fontSize).toBe(12)
+    // Explicit run strikethrough takes precedence across [5,8].
+    expect(segments.find(s => s.start === 5 && s.end === 8)?.textDecoration).toBe('STRIKETHROUGH')
 
     // Unsorted runs also produce exact non-duplicated partitions and font names.
     t.textRuns = [
