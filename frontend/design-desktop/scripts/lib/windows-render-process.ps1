@@ -37,7 +37,10 @@ try {
         if (!$loaded -and $env:FUTUREOX_DX12_COMPILER -like 'dxc:*') {
             $loaded = $child.Modules.FileName -contains $env:FUTUREOX_DX12_COMPILER.Substring(4)
         }
-    } while (!$child.WaitForExit(25))
+        # A tiny CPU reference can finish within 25 ms. Keep checking
+        # until the first positive sample, then resume the usual cadence.
+        $interval = if ($peak -gt 0) { 25 } else { 1 }
+    } while (!$child.WaitForExit($interval))
     if ($status -ne 'ok' -and !$child.HasExited) { $child.Kill() }
     $child.WaitForExit()
     $timer.Stop()
@@ -50,6 +53,9 @@ try {
     if ($status -ne 'ok') {
         $stats.exitCode = $child.ExitCode
         $stats.stage = 'unknown'
+        # STATUS_INTEGER_DIVIDE_BY_ZERO can terminate the process before
+        # Rust can report a stage. The code alone cannot identify a DLL.
+        if ($child.ExitCode -eq -1073741676) { $stats.stage = 'integer-divide' }
         if ($stderr -cmatch '(?m)^FUTUREOX_GPU_FAILURE (device|startup|compile|completion|callback|mapping|budget|other)\r?$') {
             $stats.stage = $Matches[1]
         }

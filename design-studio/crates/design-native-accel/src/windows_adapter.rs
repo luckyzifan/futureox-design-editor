@@ -4,7 +4,9 @@ use std::num::NonZeroU64;
 use windows::Win32::Graphics::Dxgi::*;
 
 mod budget;
+mod startup;
 pub use budget::{BudgetMonitor, Headroom};
+pub use startup::with_vulkan_startup;
 
 /// Pin the OS loader only for a host-requested startup measurement. The
 /// returned guard outlives instance creation. Driver discovery is still done

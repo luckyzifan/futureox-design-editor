@@ -538,6 +538,8 @@ fn windows_shaders_validate_for_both_compilers_and_byte_and_float_surfaces() {
         }
         programs.specialize_dxc(Dx12, 0x10de, DiscreteGpu, Some(compiler)).unwrap();
         assert_eq!(programs.float == baseline, compiler == "fxc");
+        assert!(programs.float.contains("return fxcBackdrop(p);"));
+        assert!(programs.float.contains("let value=mulRN(a[lane],b[lane]);"));
         assert!(programs.float.contains("let lane=select(channel,3u,i==1u);"));
         let specialized = specialize(&programs.float, 8, EXACT_TEXTURE_NORMAL).unwrap();
         let compact = reachable::paint_source(&specialized).unwrap();

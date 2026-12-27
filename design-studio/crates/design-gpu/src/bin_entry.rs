@@ -431,7 +431,7 @@ pub fn launch(argv: impl Iterator<Item = String>) -> Result<(), LaunchError> {
     result.map_err(LaunchError::Failed)
 }
 
-#[cfg(any(windows,test))]
+#[cfg(any(windows, test))]
 fn failure_stage(error: &str) -> &'static str {
     for (prefix, stage) in [
         ("GPU_DEVICE_LOST:", "device"),
@@ -444,7 +444,9 @@ fn failure_stage(error: &str) -> &'static str {
         ("GPU readback:", "mapping"),
         ("GPU surface budget", "budget"),
     ] {
-        if error.starts_with(prefix) { return stage; }
+        if error.starts_with(prefix) {
+            return stage;
+        }
     }
     "other"
 }
@@ -773,7 +775,15 @@ fn start_gpu(backends: Backends) -> Result<Option<PendingGpu>, String> {
     std::thread::Builder::new()
         .name("futureox-gpu-init".into())
         .spawn(move || {
-            let result = poll::block_on(NativeGpu::new_for_render_process(backends));
+            let open = || poll::block_on(NativeGpu::new_for_render_process(backends));
+            #[cfg(windows)]
+            let result = if backends.contains(Backends::VULKAN) {
+                futureox_design_native_accel::windows_adapter::with_vulkan_startup(deadline, open)
+            } else {
+                open()
+            };
+            #[cfg(not(windows))]
+            let result = open();
             let _ = tx.send((std::time::Instant::now(), result));
         })
         .map_err(|error| format!("Could not start GPU initialization: {error}"))?;

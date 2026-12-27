@@ -246,6 +246,10 @@ impl Sources {
         {
             compact_ray_pair(self.float.to_mut())?;
             compact_texture(self.float.to_mut())?;
+            // Preserve each scalar rounding operation while sharing the
+            // wide accumulator and per-lane helpers across the four planes.
+            compact_rounded_vectors(self.float.to_mut())?;
+            compact_backdrop(self.float.to_mut())?;
         }
         Ok(())
     }

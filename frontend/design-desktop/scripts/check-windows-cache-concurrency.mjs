@@ -52,7 +52,8 @@ async function render(label, phase, reference) {
   verifyProcess(stats, seconds, 1536)
   const report = JSON.parse(await readFile(path.join(cwd, 'report.json')))
   const frame = { rgba: await readFile(path.join(cwd, 'frame.rgba')), png: await readFile(path.join(cwd, 'frame.png')) }
-  verifyFrame(target, stats, report, frame, reference, options)
+  verifyFrame(target, stats, report, frame, reference, options,
+    { deviceType: 'IntegratedGpu', requireVulkan: true })
   if (label !== 'cpu') assert.equal(report.backend.device_type, 'IntegratedGpu')
   return frame
 }
@@ -74,6 +75,15 @@ try {
   ])
   for (const result of results) if (result.status === 'rejected') throw result.reason
   for (const file of files) assert.ok((await readFile(path.join(dir, file))).length > 5)
+  // Both explicit Vulkan and automatic matching can enter the same ICD.
+  // Keep the frame work concurrent and join every child before disposal.
+  for (let i = 0; i < 4; i++) {
+    const pair = await Promise.allSettled([
+      render('vulkan', 'gradient-vk-' + i, gradientRef),
+      render('auto', 'gradient-auto-' + i, gradientRef),
+    ])
+    for (const result of pair) if (result.status === 'rejected') throw result.reason
+  }
 } finally {
   await scratch.remove()
 }
