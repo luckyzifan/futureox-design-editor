@@ -252,10 +252,90 @@ impl FigExporter<'_> {
     pub(super) fn write_text_style(
         &mut self,
         style: &crate::font::TextStyle,
+        style_id: &str,
         node: &mut Map<String, Value>,
     ) -> Result<(), Error> {
-        let face = self.selected_face(&style.font_id, None, None, style.weight, style.italic);
+        let font_source = self
+            .doc
+            .design_system
+            .as_ref()
+            .and_then(|s| s.font_sources.get(style_id));
+        let original_resolved = font_source.is_some_and(|s| {
+            s.style
+                .as_deref()
+                .is_some_and(|name| s.resolved.contains(name))
+        });
+        let retained_face = if original_resolved {
+            None
+        } else {
+            let containers = self
+                .doc
+                .design_system
+                .as_ref()
+                .map(|s| &s.sketch_containers);
+            containers
+                .and_then(|c| c.get("figStyleFontFaces"))
+                .and_then(|map| map.get(style_id))
+                .and_then(|entry| {
+                    let parsed = super::super::face::Name::parse(entry)?;
+                    let stored_weight = entry.get("weight").and_then(Value::as_f64);
+                    let stored_italic = entry.get("italic").and_then(Value::as_bool);
+                    let unchanged = match (stored_weight, stored_italic) {
+                        (Some(w), Some(it)) => {
+                            (w - f64::from(style.weight)).abs() <= 0.5 && it == style.italic
+                        }
+                        _ => {
+                            let parsed_weight =
+                                super::super::style_weight(&parsed.style).unwrap_or(400.);
+                            let parsed_italic = super::super::style_italic(&parsed.style);
+                            (parsed_weight - style.weight).abs() <= 0.5
+                                && parsed_italic == style.italic
+                        }
+                    };
+                    if unchanged {
+                        Some(parsed)
+                    } else {
+                        let adapted = super::super::face::Name {
+                            family: parsed.family,
+                            style: fig_style_name(style.weight, style.italic).into(),
+                            postscript: String::new(),
+                        };
+                        adapted.valid().then_some(adapted)
+                    }
+                })
+                .or_else(|| {
+                    let family = containers?
+                        .get("figStyleFontFamilies")?
+                        .get(style_id)?
+                        .as_str()?;
+                    let candidate = super::super::face::Name {
+                        family: family.to_owned(),
+                        style: fig_style_name(style.weight, style.italic).into(),
+                        postscript: String::new(),
+                    };
+                    candidate.valid().then_some(candidate)
+                })
+        };
+        let style_hint = font_source
+            .and_then(|s| s.style.as_deref())
+            .filter(|name| font_source.is_none_or(|s| !s.resolved.contains(*name)));
+        let face = self.selected_face(
+            &style.font_id,
+            retained_face.as_ref(),
+            style_hint,
+            style.weight,
+            style.italic,
+        );
+        let source_identity_present = retained_face.is_some()
+            || style_hint.is_some()
+            || font_source.is_some_and(|s| {
+                s.style
+                    .as_deref()
+                    .is_some_and(|st| !st.trim().is_empty())
+                    || s.digest.is_some()
+            });
         if !(style.font_id == "default"
+            && !source_identity_present
             && face.family == "Inter"
             && face.style == "Regular"
             && face.postscript.is_empty())
@@ -442,54 +522,6 @@ impl FigExporter<'_> {
             .as_ref()
             .and_then(|s| s.font_sources.get(&n.id))
             .or(retained_source.as_ref());
-        if let Some(key) = node_key.as_deref()
-            && let Some(source) = font_source
-        {
-            let valid_digest = |digest: &str| {
-                digest.len() == 40 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
-            };
-            let mut retained = Map::new();
-            if let Some(style) = source.style.as_deref() {
-                retained.insert("style".into(), json!(style));
-            }
-            if let Some(digest) = source
-                .digest
-                .as_deref()
-                .filter(|digest| valid_digest(digest))
-            {
-                retained.insert("digest".into(), json!(digest));
-            }
-            let runs: Map<String, Value> = source
-                .runs
-                .iter()
-                .filter(|(index, name)| {
-                    index.parse::<usize>().is_ok()
-                        && !name.trim().is_empty()
-                        && name.len() <= 200
-                        && !name.chars().any(char::is_control)
-                })
-                .map(|(index, name)| (index.clone(), json!(name)))
-                .collect();
-            if !runs.is_empty() {
-                retained.insert("runs".into(), Value::Object(runs));
-            }
-            let run_digests: Map<String, Value> = source
-                .run_digests
-                .iter()
-                .filter(|(index, digest)| index.parse::<usize>().is_ok() && valid_digest(digest))
-                .map(|(index, digest)| (index.clone(), json!(digest)))
-                .collect();
-            if !run_digests.is_empty() {
-                retained.insert("runDigests".into(), Value::Object(run_digests));
-            }
-            if !retained.is_empty()
-                && self.retained_font_sources.len() < 512
-                && !self.retained_font_sources.contains_key(key)
-            {
-                self.retained_font_sources
-                    .insert(key.to_owned(), Value::Object(retained));
-            }
-        }
         if retained_source.is_some() && unresolved_single_face_sketch_style(&style, n) {
             m.insert("futureoxFallbackWeight".into(), json!(style.weight));
             // The shortest decimal survives the archive without binary32
@@ -631,6 +663,7 @@ impl FigExporter<'_> {
         td.insert("characters".into(), json!(n.text));
         let utf16_len = n.text.encode_utf16().count();
         let mut predicted_run_weights = vec![None; n.text_runs.len()];
+        let mut emitted_run_indices: Vec<usize> = Vec::new();
         if !n.text_runs.is_empty() && utf16_len > 0 {
             let mut char_ids = vec![0u64; utf16_len];
             let mut table = Vec::new();
@@ -641,6 +674,7 @@ impl FigExporter<'_> {
                 if start >= end {
                     continue;
                 }
+                emitted_run_indices.push(ri);
                 for slot in &mut char_ids[start..end] {
                     *slot = style_id;
                 }
@@ -872,6 +906,61 @@ impl FigExporter<'_> {
                     super::super::text_indices::native_ids(&n.text, &char_ids),
                 );
                 td.insert("styleOverrideTable".into(), Value::Array(table));
+            }
+        }
+        if let Some(key) = node_key.as_deref()
+            && let Some(source) = font_source
+        {
+            let valid_digest = |digest: &str| {
+                digest.len() == 40 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+            };
+            let valid_name = |name: &str| {
+                !name.trim().is_empty() && name.len() <= 200 && !name.chars().any(char::is_control)
+            };
+            let mut retained = Map::new();
+            let retained_style = source.style.as_deref().filter(|s| valid_name(s));
+            if let Some(style_name) = retained_style {
+                retained.insert("style".into(), json!(style_name));
+            }
+            let has_digest = retained_style.is_some()
+                && source
+                    .digest
+                    .as_deref()
+                    .filter(|digest| valid_digest(digest))
+                    .map(|digest| {
+                        retained.insert("digest".into(), json!(digest));
+                    })
+                    .is_some();
+            let mut runs = Map::new();
+            let mut run_digests = Map::new();
+            for (emitted_idx, &orig_ri) in emitted_run_indices.iter().enumerate() {
+                let orig_key = orig_ri.to_string();
+                let Some(name) = source.runs.get(&orig_key).filter(|name| valid_name(name)) else {
+                    continue;
+                };
+                let emitted_key = emitted_idx.to_string();
+                runs.insert(emitted_key.clone(), json!(name));
+                if let Some(digest) = source
+                    .run_digests
+                    .get(&orig_key)
+                    .filter(|digest| valid_digest(digest))
+                {
+                    run_digests.insert(emitted_key, json!(digest));
+                }
+            }
+            if !runs.is_empty() {
+                retained.insert("runs".into(), Value::Object(runs));
+            }
+            let has_run_digests = !run_digests.is_empty();
+            if has_run_digests {
+                retained.insert("runDigests".into(), Value::Object(run_digests));
+            }
+            if (has_digest || has_run_digests)
+                && self.retained_font_sources.len() < 512
+                && !self.retained_font_sources.contains_key(key)
+            {
+                self.retained_font_sources
+                    .insert(key.to_owned(), Value::Object(retained));
             }
         }
         self.retain_text_fields_meta(

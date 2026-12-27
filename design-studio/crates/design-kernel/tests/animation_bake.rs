@@ -472,7 +472,11 @@ fn session_revision_bump_rebuilds_and_shared_context_surfaces_conflicts() {
     first.bake(&doc, &doc, "old", "new", 3).unwrap();
     // A second session over the same context collides with the in-flight pair.
     let mut second = SaBakeSession::with_context(context.clone());
-    let conflict: BakeConflict = second.bake(&doc, &doc, "old", "new", 3).unwrap_err();
+    let conflict: BakeConflict = second
+        .bake(&doc, &doc, "old", "new", 3)
+        .unwrap_err()
+        .into_conflict()
+        .expect("expected bake conflict");
     assert_eq!(conflict.kind, 2);
     assert_eq!(conflict.tag, "bake");
     assert_eq!(
@@ -576,4 +580,68 @@ fn smart_animate_interpolates_text_size_and_style_when_content_matches() {
     assert!((mixed.weight - 600.).abs() < 1e-6);
     assert!((mixed.letter_spacing - 1.).abs() < 1e-9);
     assert!((text.transform.0[4] - 60.).abs() < 1e-6);
+}
+
+#[test]
+fn plan_cache_isolates_distinct_documents_and_blocks_stale_revision_downgrade() {
+    let mut doc_a = transition_document();
+    doc_a.id = "doc-a".into();
+    let mut doc_b = transition_document();
+    doc_b.id = "doc-b".into();
+    doc_b.nodes.get_mut("shared-new").unwrap().transform = Transform([1., 0., 0., 1., 400., 300.]);
+
+    let cache = SaPlanCache::new(4);
+    let key_a = SaPlanCacheKey::for_document(&doc_a.id, "old", "new");
+    let key_b = SaPlanCacheKey::for_document(&doc_b.id, "old", "new");
+    assert_ne!(key_a, key_b);
+
+    let rev10 = SaVersionTriple::from_revision(10);
+    let rev3 = SaVersionTriple::from_revision(3);
+    let plan_a = Arc::new(PlanTree::build(&doc_a, &doc_a, "old", "new"));
+    let plan_b = Arc::new(PlanTree::build(&doc_b, &doc_b, "old", "new"));
+    cache.insert(key_a.clone(), rev10, Arc::clone(&plan_a));
+    cache.insert(key_b.clone(), rev10, Arc::clone(&plan_b));
+
+    assert!(Arc::ptr_eq(&cache.lookup(&key_a, rev10).unwrap(), &plan_a));
+    assert!(Arc::ptr_eq(&cache.lookup(&key_b, rev10).unwrap(), &plan_b));
+
+    // Stale lower revision insert and lookup must neither downgrade nor evict the newer rev 10 slot.
+    let stale_plan = Arc::new(PlanTree::build(&doc_b, &doc_b, "old", "new"));
+    cache.insert(key_a.clone(), rev3, stale_plan);
+    assert!(cache.lookup(&key_a, rev3).is_none());
+    assert!(
+        Arc::ptr_eq(&cache.lookup(&key_a, rev10).unwrap(), &plan_a),
+        "rev 10 slot must survive stale rev 3 insert/lookup"
+    );
+}
+
+#[test]
+fn session_two_document_bake_retains_old_doc_and_invalid_doc_fails_eagerly() {
+    let mut old_doc = transition_document();
+    old_doc.id = "doc-old".into();
+    old_doc.nodes.get_mut("shared-old").unwrap().transform = Transform([1., 0., 0., 1., 0., 0.]);
+    let mut new_doc = transition_document();
+    new_doc.id = "doc-new".into();
+    // Mutate `shared-old` in `new_doc` to prove `session.sample()` uses `old_doc`, NOT `new_doc`!
+    new_doc.nodes.get_mut("shared-old").unwrap().transform = Transform([1., 0., 0., 1., 999., 999.]);
+    new_doc.nodes.get_mut("shared-new").unwrap().transform = Transform([1., 0., 0., 1., 100., 50.]);
+
+    let context = SaBakeContext::new();
+    let mut session = SaBakeSession::with_context(context.clone());
+    session.bake(&old_doc, &new_doc, "old", "new", 1).unwrap();
+    let mid = session.sample(0.5).unwrap();
+    assert!((mid.nodes["shared-new"].transform.0[4] - 50.).abs() < 1e-6);
+    assert!((mid.nodes["shared-new"].transform.0[5] - 25.).abs() < 1e-6);
+    drop(session);
+
+    // Invalid document must fail eagerly in bake() without holding a guard or touching the cache.
+    let mut bad_doc = transition_document();
+    bad_doc.id = "doc-bad".into();
+    bad_doc.nodes.get_mut("shared-old").unwrap().opacity = f64::NAN;
+    let fresh_ctx = SaBakeContext::new();
+    let mut bad_session = SaBakeSession::with_context(fresh_ctx.clone());
+    let err = bad_session.bake(&bad_doc, &new_doc, "old", "new", 1).unwrap_err();
+    assert!(err.into_conflict().is_none(), "invalid doc must fail with InvalidDocument, not conflict");
+    assert_eq!(fresh_ctx.registry.in_flight_len(), 0);
+    assert_eq!(fresh_ctx.cache.stats().lookups, 0);
 }

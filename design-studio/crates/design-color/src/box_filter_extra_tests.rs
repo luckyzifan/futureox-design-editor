@@ -279,3 +279,51 @@ fn repeated_bands_with_a_one_pixel_change_match_the_reference() {
         }
     }
 }
+
+#[test]
+fn single_channel_clamp_edges_matches_four_channel_rejects_negative_r_and_guards_core_overflow() {
+    let rect = Rect::new(0, 0, 17, 13);
+    let mut one_ch = Surface::new(rect).unwrap();
+    one_ch.pixels.fill(Pixel([0., 0., 0., 1.0]));
+    let mut four_ch = one_ch.try_clone().unwrap();
+    for horizontal in [true, false] {
+        box_pass_with_core::<1>(&mut one_ch, 3, horizontal, true, None, true).unwrap();
+        box_pass_with_core::<4>(&mut four_ch, 3, horizontal, true, None, true).unwrap();
+    }
+    for (a, b) in one_ch.pixels.iter().zip(&four_ch.pixels) {
+        assert_eq!(a.0[3].to_bits(), b.0[3].to_bits());
+        assert!((a.0[3] - 1.0).abs() <= 1e-6, "uniform clamped alpha must stay 1.0, got {}", a.0[3]);
+    }
+    // Negative control: clamp_edges=false still darkens borders via zero padding.
+    let mut zero_padded = Surface::new(rect).unwrap();
+    zero_padded.pixels.fill(Pixel([0., 0., 0., 1.0]));
+    box_pass_with_core::<1>(&mut zero_padded, 3, true, true, None, false).unwrap();
+    assert!(zero_padded.pixels[0].0[3] < 0.9, "zero-padded edge must darken");
+
+    // Negative radius and overflow radius must fail closed with Err.
+    let mut target = Surface::new(Rect::new(0, 0, 8, 8)).unwrap();
+    for bad_r in [-1, -100, i32::MIN, i32::MAX] {
+        assert!(box_pass_with_core::<1>(&mut target, bad_r, true, true, None, false).is_err());
+        assert!(box_pass_with_core::<4>(&mut target, bad_r, false, false, None, true).is_err());
+        assert!(reference_box_pass(&target, bad_r, true).is_err());
+    }
+
+    // Extreme solid_core coordinates near i32::MAX / i32::MIN must never panic on overflow.
+    let mut extreme = Surface::new(Rect::new(0, 0, 12, 6)).unwrap();
+    for (i, p) in extreme.pixels.iter_mut().enumerate() {
+        *p = Pixel([0.25, 0.5, 0.75, (i % 5) as f32 * 0.2]);
+    }
+    let expected = reference_box_pass(&extreme, 2, true).unwrap();
+    for core in [
+        Rect::new(i32::MAX, 0, 2, 1),
+        Rect::new(i32::MIN, 0, 2, 1),
+        Rect::new(0, i32::MAX, 1, 2),
+        Rect::new(0, i32::MIN, 1, 2),
+    ] {
+        let mut actual = extreme.try_clone().unwrap();
+        box_pass_with_core::<4>(&mut actual, 2, true, true, Some(core), false).unwrap();
+        for (a, b) in actual.pixels.iter().zip(&expected.pixels) {
+            assert_eq!(a.0.map(f32::to_bits), b.0.map(f32::to_bits));
+        }
+    }
+}

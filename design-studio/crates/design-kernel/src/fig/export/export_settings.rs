@@ -30,7 +30,7 @@ impl FigExporter<'_> {
             return;
         }
         let format_fields: Option<Vec<Value>> =
-            crate::interop::sketch_binding(self.doc, n, "sketchExportFormatFields")
+            crate::scene::export_settings::export_format_fields_for_node_inherited(self.doc, n)
                 .and_then(|raw| serde_json::from_str(raw).ok());
         let mut preset_options_omitted = preset_note;
         if let Some(list) = format_fields.as_ref() {

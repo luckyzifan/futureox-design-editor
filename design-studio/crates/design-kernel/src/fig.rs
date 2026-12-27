@@ -982,7 +982,7 @@ impl FigImporter<'_> {
         node.blend = change
             .get("blendMode")
             .map(blend_name)
-            .unwrap_or_else(|| "normal".into());
+            .unwrap_or_else(|| "pass-through".into());
         if let Some(size) = change.get("size") {
             node.width = f64_of(Some(size), "x").max(0.);
             node.height = f64_of(Some(size), "y").max(0.);

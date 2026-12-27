@@ -351,6 +351,9 @@ pub(super) fn import_styles(
     notes: &mut Vec<String>,
 ) -> Result<(), Error> {
     let mut styles = BTreeMap::new();
+    let mut style_font_faces: Map<String, Value> = Map::new();
+    let mut style_font_families: Map<String, Value> = Map::new();
+    let mut style_font_sources: BTreeMap<String, crate::design_system::FontSource> = BTreeMap::new();
     let mut key_to_style_id = BTreeMap::new();
     let mut retained = Vec::new();
     for (id, record) in records {
@@ -376,14 +379,114 @@ pub(super) fn import_styles(
         if let Some(style) =
             build_style(importer, record, include_in_scene(record, records), notes)?
         {
+            if style_type == "TEXT"
+                && let Some(font_obj) = record.get("fontName")
+            {
+                let weight = style
+                    .value
+                    .get("weight")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(400.) as f32;
+                let italic = style
+                    .value
+                    .get("italic")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if let Some(family) = str_of(font_obj, "family")
+                    .map(str::trim)
+                    .filter(|f| !f.is_empty() && f.len() <= 200 && !f.chars().any(char::is_control))
+                {
+                    style_font_families.insert(id.clone(), Value::String(family.to_owned()));
+                    let parsed_face = super::face::Name::parse(font_obj).or_else(|| {
+                        let postscript = str_of(font_obj, "postscript")
+                            .filter(|ps| {
+                                !ps.trim().is_empty()
+                                    && ps.len() <= 200
+                                    && !ps.chars().any(char::is_control)
+                            })
+                            .unwrap_or("")
+                            .to_owned();
+                        let fallback_style = match (weight.round() as i32, italic) {
+                            (w, false) if w <= 150 => "Thin",
+                            (w, true) if w <= 150 => "Thin Italic",
+                            (w, false) if w <= 250 => "ExtraLight",
+                            (w, true) if w <= 250 => "ExtraLight Italic",
+                            (w, false) if w <= 350 => "Light",
+                            (w, true) if w <= 350 => "Light Italic",
+                            (w, false) if w <= 450 => "Regular",
+                            (w, true) if w <= 450 => "Italic",
+                            (w, false) if w <= 550 => "Medium",
+                            (w, true) if w <= 550 => "Medium Italic",
+                            (w, false) if w <= 650 => "SemiBold",
+                            (w, true) if w <= 650 => "SemiBold Italic",
+                            (w, false) if w <= 750 => "Bold",
+                            (w, true) if w <= 750 => "Bold Italic",
+                            (w, false) if w <= 850 => "ExtraBold",
+                            (w, true) if w <= 850 => "ExtraBold Italic",
+                            (_, false) => "Black",
+                            (_, true) => "Black Italic",
+                        };
+                        let candidate = super::face::Name {
+                            family: family.to_owned(),
+                            style: fallback_style.into(),
+                            postscript,
+                        };
+                        candidate.valid().then_some(candidate)
+                    });
+                    if let Some(face) = parsed_face {
+                        let label = if !face.postscript.is_empty() {
+                            face.postscript.clone()
+                        } else {
+                            format!("{} {}", face.family, face.style)
+                        };
+                        if id.len() <= 256 && !label.is_empty() && label.len() <= 512 {
+                            style_font_sources.insert(
+                                id.clone(),
+                                crate::design_system::FontSource {
+                                    style: Some(label),
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                        style_font_faces.insert(
+                            id.clone(),
+                            serde_json::json!({
+                                "family": face.family,
+                                "style": face.style,
+                                "postscript": face.postscript,
+                                "weight": weight,
+                                "italic": italic,
+                            }),
+                        );
+                    }
+                }
+            }
             styles.insert(id.clone(), style);
         }
     }
     if !styles.is_empty() {
-        doc.design_system
-            .get_or_insert_with(Default::default)
-            .styles
-            .extend(styles);
+        let system = doc.design_system.get_or_insert_with(Default::default);
+        system.styles.extend(styles);
+        if !style_font_families.is_empty() {
+            system
+                .sketch_containers
+                .insert("figStyleFontFamilies".into(), Value::Object(style_font_families));
+        }
+        if !style_font_faces.is_empty() {
+            system
+                .sketch_containers
+                .insert("figStyleFontFaces".into(), Value::Object(style_font_faces));
+        }
+        if !style_font_sources.is_empty() {
+            for (style_id, source) in style_font_sources {
+                if system.font_sources.len() >= 20_000
+                    && !system.font_sources.contains_key(&style_id)
+                {
+                    break;
+                }
+                system.font_sources.insert(style_id, source);
+            }
+        }
     }
     if !retained.is_empty() {
         doc.design_system

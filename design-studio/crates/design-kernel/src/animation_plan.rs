@@ -286,7 +286,12 @@ impl PlanTree {
         let guard = context
             .registry
             .begin_bake(old_root, revision, new_root, revision)?;
-        let key = crate::animation_bake::SaPlanCacheKey::new(old_root, new_root);
+        let key = crate::animation_bake::SaPlanCacheKey::for_documents(
+            &old_doc.id,
+            &new_doc.id,
+            old_root,
+            new_root,
+        );
         let version = crate::animation_bake::SaVersionTriple::from_revision(revision);
         let plan = match context.cache.lookup(&key, version) {
             Some(plan) => plan,
@@ -328,61 +333,80 @@ impl PlanTree {
         progress: f64,
         plan: &PlanTree,
     ) -> Result<Document, String> {
-        Self::sample_document_with_plan_validated(doc, from, to, progress, plan, true)
+        Self::sample_documents_with_plan_validated(doc, doc, from, to, progress, plan, true)
     }
 
-    pub(crate) fn sample_document_with_plan_prevalidated(
-        doc: &Document,
+    pub(crate) fn sample_documents_with_plan_prevalidated(
+        old_doc: &Document,
+        new_doc: &Document,
         from: &str,
         to: &str,
         progress: f64,
         plan: &PlanTree,
     ) -> Result<Document, String> {
-        Self::sample_document_with_plan_validated(doc, from, to, progress, plan, false)
+        Self::sample_documents_with_plan_validated(old_doc, new_doc, from, to, progress, plan, false)
     }
 
-    fn sample_document_with_plan_validated(
-        doc: &Document,
+    fn sample_documents_with_plan_validated(
+        old_doc: &Document,
+        new_doc: &Document,
         from: &str,
         to: &str,
         progress: f64,
         plan: &PlanTree,
         validate_source: bool,
     ) -> Result<Document, String> {
+        let same_doc = std::ptr::eq(old_doc, new_doc);
         if validate_source {
-            doc.validate()?;
+            old_doc.validate()?;
+            if !same_doc {
+                new_doc.validate()?;
+            }
         }
         // This is eased position, not clock time. Underdamped springs and
         // cubic curves can overshoot; only bounded paint properties clamp.
         if !progress.is_finite() || !(-10. ..=10.).contains(&progress) {
             return Err("Invalid prototype progress".into());
         }
-        if !doc.nodes.contains_key(from) {
+        if !old_doc.nodes.contains_key(from) {
             return Err("Prototype source missing".into());
         }
-        if !doc.nodes.contains_key(to) {
+        if !new_doc.nodes.contains_key(to) {
             return Err("Prototype target missing".into());
         }
         if progress == 1. {
-            return Ok(doc.clone());
+            return Ok(new_doc.clone());
         }
-        let resolved_source;
-        let source = if doc.design_system.is_some()
-            && doc.nodes.values().any(|n| {
-                n.instance_origin.is_none()
-                    && (!n.bindings.is_empty() || !n.style_refs.is_empty())
-            })
-        {
-            let mut resolved = doc.clone();
-            crate::design_system::resolve_authored(&mut resolved)?;
-            resolved_source = resolved;
-            &resolved_source
-        } else {
-            doc
+        let needs_resolve = |d: &Document| {
+            d.design_system.is_some()
+                && d.nodes.values().any(|n| {
+                    n.instance_origin.is_none()
+                        && (!n.bindings.is_empty() || !n.style_refs.is_empty())
+                })
         };
-        let old_root = source.nodes.get(from).ok_or("Prototype source missing")?;
-        let new_root = source.nodes.get(to).ok_or("Prototype target missing")?;
-        let mut output = source.clone();
+        let resolved_new;
+        let new_source = if needs_resolve(new_doc) {
+            let mut resolved = new_doc.clone();
+            crate::design_system::resolve_authored(&mut resolved)?;
+            resolved_new = resolved;
+            &resolved_new
+        } else {
+            new_doc
+        };
+        let resolved_old;
+        let old_source = if same_doc {
+            new_source
+        } else if needs_resolve(old_doc) {
+            let mut resolved = old_doc.clone();
+            crate::design_system::resolve_authored(&mut resolved)?;
+            resolved_old = resolved;
+            &resolved_old
+        } else {
+            old_doc
+        };
+        let old_root = old_source.nodes.get(from).ok_or("Prototype source missing")?;
+        let new_root = new_source.nodes.get(to).ok_or("Prototype target missing")?;
+        let mut output = new_source.clone();
         output.animations.clear();
         struct RetiredChild {
             id: String,
@@ -393,7 +417,8 @@ impl PlanTree {
         let mut retired: Vec<RetiredChild> = Vec::new();
         fn sample_children(
             siblings: &[PlanNode],
-            doc: &Document,
+            old_doc: &Document,
+            new_doc: &Document,
             output: &mut Document,
             t: f64,
             parent: &str,
@@ -407,17 +432,17 @@ impl PlanTree {
                     let Some(old) = child
                         .old_scene_node_id
                         .as_ref()
-                        .and_then(|id| doc.nodes.get(id))
+                        .and_then(|id| old_doc.nodes.get(id))
                     else {
                         continue;
                     };
-                    let Some(new) = doc.nodes.get(id) else {
+                    let Some(new) = new_doc.nodes.get(id) else {
                         continue;
                     };
                     let a = crate::animation::Pose::from(old);
                     let b = crate::animation::Pose::from(new);
                     let mut pose = if crate::animation::compatible(&a, &b) {
-                        crate::animation::interpolate(&a, &b, t, 0.0, doc.color_management)
+                        crate::animation::interpolate(&a, &b, t, 0.0, new_doc.color_management)
                     } else {
                         // Merge compatibility per style section: a compatible fill
                         // or stroke still tweens even when another section changes
@@ -450,17 +475,17 @@ impl PlanTree {
                             &b,
                             t,
                             0.0,
-                            doc.color_management,
+                            new_doc.color_management,
                         )
                     };
                     sanitize_pose_for_target_kind(&mut pose, &new.kind);
                     let node = output.nodes.get_mut(id).unwrap();
                     pose.apply(node);
                     if old.kind == "text" && new.kind == "text" {
-                        interpolate_text_node(node, old, new, t, doc.color_management);
+                        interpolate_text_node(node, old, new, t, new_doc.color_management);
                     }
                     crate::animation::clear_sampled_design_system_links(node);
-                    sample_children(&child.children, doc, output, t, id, retired);
+                    sample_children(&child.children, old_doc, new_doc, output, t, id, retired);
                 } else if child.old_canvas_transform.is_some() {
                     // Preserve the retiring layer's Z-order relative to matched
                     // siblings so exiting backgrounds never jump above matched
@@ -481,8 +506,44 @@ impl PlanTree {
                 }
             }
         }
-        sample_children(&plan.root.children, source, &mut output, progress, to, &mut retired);
+        sample_children(
+            &plan.root.children,
+            old_source,
+            new_source,
+            &mut output,
+            progress,
+            to,
+            &mut retired,
+        );
         if !retired.is_empty() {
+            // In a two-document transition, retiring layers from `old_source`
+            // may not exist in `new_source`; import their subtrees into `output`
+            // before reparenting and fading them out.
+            if !same_doc {
+                let mut import_stack: Vec<String> = retired
+                    .iter()
+                    .map(|entry| entry.id.clone())
+                    .filter(|id| !output.nodes.contains_key(id))
+                    .collect();
+                while let Some(cur_id) = import_stack.pop() {
+                    if output.nodes.contains_key(&cur_id) {
+                        continue;
+                    }
+                    let Some(old_node) = old_source.nodes.get(&cur_id) else {
+                        continue;
+                    };
+                    if let Some(style) = old_node.text_style.as_deref() {
+                        if let Some(font) = old_source.fonts.get(&style.font_id) {
+                            output
+                                .fonts
+                                .entry(style.font_id.clone())
+                                .or_insert_with(|| font.clone());
+                        }
+                    }
+                    import_stack.extend(old_node.children.iter().cloned());
+                    output.nodes.insert(cur_id, old_node.clone());
+                }
+            }
             // Apply every reparent with one pass over the node/page tables
             // instead of one full scan per unmatched layer.
             let retired_ids: std::collections::HashSet<&str> =
@@ -541,7 +602,7 @@ impl PlanTree {
         let old_pose = crate::animation::Pose::from(old_root);
         let new_pose = crate::animation::Pose::from(new_root);
         let mut root_pose = if crate::animation::compatible(&old_pose, &new_pose) {
-            crate::animation::interpolate(&old_pose, &new_pose, progress, 0.0, doc.color_management)
+            crate::animation::interpolate(&old_pose, &new_pose, progress, 0.0, new_doc.color_management)
         } else {
             let mut styled_old = old_pose.clone();
             styled_old.kind = new_pose.kind.clone();
@@ -571,7 +632,7 @@ impl PlanTree {
                 &new_pose,
                 progress,
                 0.0,
-                doc.color_management,
+                new_doc.color_management,
             )
         };
         sanitize_pose_for_target_kind(&mut root_pose, &new_root.kind);
@@ -584,7 +645,7 @@ impl PlanTree {
         root.height =
             (old_root.height + (new_root.height - old_root.height) * progress).clamp(0.01, 1e7);
         if old_root.kind == "text" && new_root.kind == "text" {
-            interpolate_text_node(root, old_root, new_root, progress, source.color_management);
+            interpolate_text_node(root, old_root, new_root, progress, new_source.color_management);
         }
         crate::animation::clear_sampled_design_system_links(root);
         // Solved child transforms are authoritative during the transition.

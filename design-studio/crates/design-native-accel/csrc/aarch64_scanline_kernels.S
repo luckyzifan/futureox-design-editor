@@ -462,10 +462,14 @@ FO_SYM(futureox_asm_aarch64_shade_solid_normal_masked):
     fmov v2.4s, #1.0
     // Precompute exact color * 1.0f (v31) and 1.0f - color_one.a (v30) for the
     // common interior mask == 1.0f fast path. Preserves 0-ULP even for sNaN.
+    movz w8, #0x7f80, lsl #16
+    dup v23.4s, w8
     fmul v31.4s, v0.4s, v2.4s
     dup v29.4s, v31.s[3]
     fsub v30.4s, v2.4s, v29.4s
-    fcmle v29.4s, v29.4s, v1.4s
+    fcmgt v21.4s, v29.4s, v1.4s
+    fcmlt v29.4s, v29.4s, v23.4s
+    and v29.16b, v21.16b, v29.16b
     fmov w7, s29
 .Lsolid_vec4:
     cmp x2, #4
@@ -478,8 +482,8 @@ FO_SYM(futureox_asm_aarch64_shade_solid_normal_masked):
     b.eq .Lsolid_skip4
     // Fast path for interior 4-pixel blocks where every coverage == 1.0f.
     fcmeq v22.4s, v3.4s, v2.4s
-    uminv s23, v22.4s
-    fmov w5, s23
+    uminv s21, v22.4s
+    fmov w5, s21
     cmn w5, #1
     b.eq .Lsolid_one4
     // Active count = 4 + sum(v20) where inactive lanes are -1 and active lanes are 0.
@@ -496,12 +500,16 @@ FO_SYM(futureox_asm_aarch64_shade_solid_normal_masked):
     fsub v26.4s, v2.4s, v24.4s
     fmul v26.4s, v4.4s, v26.4s
     fadd v26.4s, v16.4s, v26.4s
-    fcmle v27.4s, v25.4s, v1.4s
-    bsl v27.16b, v16.16b, v26.16b
-    fcmle v28.4s, v24.4s, v1.4s
+    fcmgt v27.4s, v25.4s, v1.4s
+    fcmlt v21.4s, v25.4s, v23.4s
+    and v27.16b, v27.16b, v21.16b
+    bsl v27.16b, v26.16b, v16.16b
+    fcmgt v28.4s, v24.4s, v1.4s
+    fcmlt v21.4s, v24.4s, v23.4s
+    and v28.16b, v28.16b, v21.16b
     dup v29.4s, v20.s[0]
-    orr v28.16b, v28.16b, v29.16b
-    bsl v28.16b, v4.16b, v27.16b
+    bic v28.16b, v28.16b, v29.16b
+    bsl v28.16b, v27.16b, v4.16b
     mov v4.16b, v28.16b
 
     // Pixel 1
@@ -511,12 +519,16 @@ FO_SYM(futureox_asm_aarch64_shade_solid_normal_masked):
     fsub v26.4s, v2.4s, v24.4s
     fmul v26.4s, v5.4s, v26.4s
     fadd v26.4s, v17.4s, v26.4s
-    fcmle v27.4s, v25.4s, v1.4s
-    bsl v27.16b, v17.16b, v26.16b
-    fcmle v28.4s, v24.4s, v1.4s
+    fcmgt v27.4s, v25.4s, v1.4s
+    fcmlt v21.4s, v25.4s, v23.4s
+    and v27.16b, v27.16b, v21.16b
+    bsl v27.16b, v26.16b, v17.16b
+    fcmgt v28.4s, v24.4s, v1.4s
+    fcmlt v21.4s, v24.4s, v23.4s
+    and v28.16b, v28.16b, v21.16b
     dup v29.4s, v20.s[1]
-    orr v28.16b, v28.16b, v29.16b
-    bsl v28.16b, v5.16b, v27.16b
+    bic v28.16b, v28.16b, v29.16b
+    bsl v28.16b, v27.16b, v5.16b
     mov v5.16b, v28.16b
 
     // Pixel 2
@@ -526,12 +538,16 @@ FO_SYM(futureox_asm_aarch64_shade_solid_normal_masked):
     fsub v26.4s, v2.4s, v24.4s
     fmul v26.4s, v6.4s, v26.4s
     fadd v26.4s, v18.4s, v26.4s
-    fcmle v27.4s, v25.4s, v1.4s
-    bsl v27.16b, v18.16b, v26.16b
-    fcmle v28.4s, v24.4s, v1.4s
+    fcmgt v27.4s, v25.4s, v1.4s
+    fcmlt v21.4s, v25.4s, v23.4s
+    and v27.16b, v27.16b, v21.16b
+    bsl v27.16b, v26.16b, v18.16b
+    fcmgt v28.4s, v24.4s, v1.4s
+    fcmlt v21.4s, v24.4s, v23.4s
+    and v28.16b, v28.16b, v21.16b
     dup v29.4s, v20.s[2]
-    orr v28.16b, v28.16b, v29.16b
-    bsl v28.16b, v6.16b, v27.16b
+    bic v28.16b, v28.16b, v29.16b
+    bsl v28.16b, v27.16b, v6.16b
     mov v6.16b, v28.16b
 
     // Pixel 3
@@ -541,12 +557,16 @@ FO_SYM(futureox_asm_aarch64_shade_solid_normal_masked):
     fsub v26.4s, v2.4s, v24.4s
     fmul v26.4s, v7.4s, v26.4s
     fadd v26.4s, v19.4s, v26.4s
-    fcmle v27.4s, v25.4s, v1.4s
-    bsl v27.16b, v19.16b, v26.16b
-    fcmle v28.4s, v24.4s, v1.4s
+    fcmgt v27.4s, v25.4s, v1.4s
+    fcmlt v21.4s, v25.4s, v23.4s
+    and v27.16b, v27.16b, v21.16b
+    bsl v27.16b, v26.16b, v19.16b
+    fcmgt v28.4s, v24.4s, v1.4s
+    fcmlt v21.4s, v24.4s, v23.4s
+    and v28.16b, v28.16b, v21.16b
     dup v29.4s, v20.s[3]
-    orr v28.16b, v28.16b, v29.16b
-    bsl v28.16b, v7.16b, v27.16b
+    bic v28.16b, v28.16b, v29.16b
+    bsl v28.16b, v27.16b, v7.16b
     mov v7.16b, v28.16b
 
     st1 {v4.4s, v5.4s, v6.4s, v7.4s}, [x0], #64
@@ -554,7 +574,7 @@ FO_SYM(futureox_asm_aarch64_shade_solid_normal_masked):
     b .Lsolid_vec4
 .Lsolid_one4:
     add x4, x4, #4
-    cbnz w7, .Lsolid_skip4
+    cbz w7, .Lsolid_skip4
     ld1 {v4.4s, v5.4s, v6.4s, v7.4s}, [x0]
     fmul v16.4s, v4.4s, v30.4s
     fmul v17.4s, v5.4s, v30.4s
@@ -568,14 +588,22 @@ FO_SYM(futureox_asm_aarch64_shade_solid_normal_masked):
     fadd v17.4s, v31.4s, v17.4s
     fadd v18.4s, v31.4s, v18.4s
     fadd v19.4s, v31.4s, v19.4s
-    fcmle v24.4s, v24.4s, v1.4s
-    fcmle v25.4s, v25.4s, v1.4s
-    fcmle v26.4s, v26.4s, v1.4s
-    fcmle v27.4s, v27.4s, v1.4s
-    bsl v24.16b, v31.16b, v16.16b
-    bsl v25.16b, v31.16b, v17.16b
-    bsl v26.16b, v31.16b, v18.16b
-    bsl v27.16b, v31.16b, v19.16b
+    fcmgt v21.4s, v24.4s, v1.4s
+    fcmlt v24.4s, v24.4s, v23.4s
+    and v24.16b, v21.16b, v24.16b
+    fcmgt v21.4s, v25.4s, v1.4s
+    fcmlt v25.4s, v25.4s, v23.4s
+    and v25.16b, v21.16b, v25.16b
+    fcmgt v21.4s, v26.4s, v1.4s
+    fcmlt v26.4s, v26.4s, v23.4s
+    and v26.16b, v21.16b, v26.16b
+    fcmgt v21.4s, v27.4s, v1.4s
+    fcmlt v27.4s, v27.4s, v23.4s
+    and v27.16b, v21.16b, v27.16b
+    bsl v24.16b, v16.16b, v31.16b
+    bsl v25.16b, v17.16b, v31.16b
+    bsl v26.16b, v18.16b, v31.16b
+    bsl v27.16b, v19.16b, v31.16b
     st1 {v24.4s, v25.4s, v26.4s, v27.4s}, [x0], #64
     sub x2, x2, #4
     b .Lsolid_vec4
@@ -592,16 +620,20 @@ FO_SYM(futureox_asm_aarch64_shade_solid_normal_masked):
     dup v3.4s, v3.s[0]
     fmul v16.4s, v0.4s, v3.4s
     dup v24.4s, v16.s[3]
-    fcmle v28.4s, v24.4s, v1.4s
+    fcmgt v28.4s, v24.4s, v1.4s
+    fcmlt v21.4s, v24.4s, v23.4s
+    and v28.16b, v28.16b, v21.16b
     fmov w5, s28
-    cbnz w5, .Lsolid_tail_skip
+    cbz w5, .Lsolid_tail_skip
     ldr q4, [x0]
     dup v25.4s, v4.s[3]
     fsub v26.4s, v2.4s, v24.4s
     fmul v26.4s, v4.4s, v26.4s
     fadd v26.4s, v16.4s, v26.4s
-    fcmle v27.4s, v25.4s, v1.4s
-    bsl v27.16b, v16.16b, v26.16b
+    fcmgt v27.4s, v25.4s, v1.4s
+    fcmlt v21.4s, v25.4s, v23.4s
+    and v27.16b, v27.16b, v21.16b
+    bsl v27.16b, v26.16b, v16.16b
     str q27, [x0]
 .Lsolid_tail_skip:
     add x0, x0, #16

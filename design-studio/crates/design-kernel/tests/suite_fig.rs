@@ -130,3 +130,6 @@ mod issues_7421_7422_text_lists;
 
 #[path = "issue_7937_fig_nonfinite.rs"]
 mod issue_7937_fig_nonfinite;
+
+#[path = "issues_7563_7631_8006_8116.rs"]
+mod issues_7563_7631_8006_8116;

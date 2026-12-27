@@ -125,21 +125,32 @@ fn scanline_core_skip(
     len: i32,
 ) -> Option<(i32, i32)> {
     let core = solid_core?;
+    if len <= 0 || core.w == 0 || core.h == 0 {
+        return None;
+    }
+    let core_x0 = i64::from(core.x);
+    let core_x1 = core_x0 + i64::from(core.w);
+    let core_y0 = i64::from(core.y);
+    let core_y1 = core_y0 + i64::from(core.h);
+    let rect_x = i64::from(rect.x);
+    let rect_y = i64::from(rect.y);
+    let line = i64::from(line);
+    let len = i64::from(len);
     if horizontal {
-        let y = rect.y + line;
-        if y < core.y || y >= core.bottom() {
+        let y = rect_y + line;
+        if y < core_y0 || y >= core_y1 {
             return None;
         }
-        let x0 = (core.x - rect.x).clamp(0, len);
-        let x1 = (core.right() - rect.x).clamp(0, len);
+        let x0 = (core_x0 - rect_x).clamp(0, len) as i32;
+        let x1 = (core_x1 - rect_x).clamp(0, len) as i32;
         (x0 < x1).then_some((x0, x1))
     } else {
-        let x = rect.x + line;
-        if x < core.x || x >= core.right() {
+        let x = rect_x + line;
+        if x < core_x0 || x >= core_x1 {
             return None;
         }
-        let y0 = (core.y - rect.y).clamp(0, len);
-        let y1 = (core.bottom() - rect.y).clamp(0, len);
+        let y0 = (core_y0 - rect_y).clamp(0, len) as i32;
+        let y1 = (core_y1 - rect_y).clamp(0, len) as i32;
         (y0 < y1).then_some((y0, y1))
     }
 }
@@ -420,13 +431,16 @@ pub fn box_pass_with_core<const CHANNELS: usize>(
     solid_core: Option<Rect>,
     clamp_edges: bool,
 ) -> Result<(), String> {
-    if CHANNELS == 1 && bounded {
+    if r < 0 || r.checked_mul(2).and_then(|v| v.checked_add(1)).is_none() {
+        return Err("Invalid box blur radius".into());
+    }
+    if r == 0 {
+        return Ok(());
+    }
+    if CHANNELS == 1 && bounded && !clamp_edges {
         return box_pass_unit_alpha(input, r, horizontal, solid_core);
     }
     let rect = input.rect;
-    if r <= 0 {
-        return Ok(());
-    }
     let (lines, len) = if horizontal {
         (rect.h as i32, rect.w as i32)
     } else {
@@ -568,7 +582,10 @@ pub fn box_pass_with_core<const CHANNELS: usize>(
 #[cfg(any(test, feature = "test-support"))]
 pub fn reference_box_pass(input: &Surface, r: i32, horizontal: bool) -> Result<Surface, String> {
     let rect = input.rect;
-    if r <= 0 {
+    if r < 0 || r.checked_mul(2).and_then(|v| v.checked_add(1)).is_none() {
+        return Err("Invalid box blur radius".into());
+    }
+    if r == 0 {
         return input.try_clone();
     }
     let mut out = input.new_like(rect)?;

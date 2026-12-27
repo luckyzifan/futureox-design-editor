@@ -796,15 +796,21 @@ void f16_to_f32_f16c(const uint16_t* src, float* dst, size_t count) noexcept {
 // 4. Masked solid-color Normal Source-Over & opaque-solid span shaders
 // =============================================================================
 
+inline bool is_positive_finite_f32(float x) noexcept {
+    uint32_t bits = 0;
+    memcpy(&bits, &x, sizeof(bits));
+    return bits > 0u && bits < 0x7f800000u;
+}
+
 inline void shade_solid_pixel_scalar(float* dst, float alpha, const float color[4]) noexcept {
     const float s0 = color[0] * alpha;
     const float s1 = color[1] * alpha;
     const float s2 = color[2] * alpha;
     const float s3 = color[3] * alpha;
-    if (s3 <= 0.0f) {
+    if (!is_positive_finite_f32(s3)) {
         return;
     }
-    if (dst[3] <= 0.0f) {
+    if (!is_positive_finite_f32(dst[3])) {
         dst[0] = s0;
         dst[1] = s1;
         dst[2] = s2;
@@ -847,12 +853,13 @@ size_t shade_solid_normal_masked_neon(
             ++shaded;
             const float32x4_t s = vmulq_n_f32(vc, m_vals[k]);
             const float sa = vgetq_lane_f32(s, 3);
-            if (sa <= 0.0f) {
+            if (!is_positive_finite_f32(sa)) {
                 continue;
             }
             float* dptr = dst + (i + k) * 4;
             const float32x4_t d = vld1q_f32(dptr);
-            if (vgetq_lane_f32(d, 3) <= 0.0f) {
+            const float da = vgetq_lane_f32(d, 3);
+            if (!is_positive_finite_f32(da)) {
                 vst1q_f32(dptr, s);
             } else {
                 const float32x4_t inv = vsubq_f32(one, vdupq_n_f32(sa));
@@ -897,13 +904,13 @@ size_t shade_solid_normal_masked_sse2(
             ++shaded;
             const __m128 s = _mm_mul_ps(vc, _mm_set1_ps(masks[i + k]));
             const __m128 sa = _mm_shuffle_ps(s, s, _MM_SHUFFLE(3, 3, 3, 3));
-            if (_mm_cvtss_f32(sa) <= 0.0f) {
+            if (!is_positive_finite_f32(_mm_cvtss_f32(sa))) {
                 continue;
             }
             float* dptr = dst + (i + k) * 4;
             const __m128 d = _mm_loadu_ps(dptr);
             const __m128 da = _mm_shuffle_ps(d, d, _MM_SHUFFLE(3, 3, 3, 3));
-            if (_mm_cvtss_f32(da) <= 0.0f) {
+            if (!is_positive_finite_f32(_mm_cvtss_f32(da))) {
                 _mm_storeu_ps(dptr, s);
             } else {
                 const __m128 inv = _mm_sub_ps(one, sa);

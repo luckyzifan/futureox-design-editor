@@ -1491,7 +1491,7 @@ function trimIslandResources(document: DesignDocument, nodes: DesignDocument['no
     if (Object.keys(picked).length) rasterAssets = picked
   }
   const fontSources = system?.fontSources
-    ? pickedRecord(system.fontSources, id => nodeIds.has(id)) as DesignSystemValue['fontSources']
+    ? pickedRecord(system.fontSources, id => nodeIds.has(id) || styleIds.has(id)) as DesignSystemValue['fontSources']
     : undefined
   let sketchContainers: Record<string, unknown> | undefined
   if (system?.sketchContainers) {
@@ -1503,6 +1503,10 @@ function trimIslandResources(document: DesignDocument, nodes: DesignDocument['no
     if (textSourceLayouts) next.textSourceLayouts = textSourceLayouts
     const sharedStyleFidelity = pickedRecord(source.sharedStyleFidelity, id => styleIds.has(id))
     if (sharedStyleFidelity) next.sharedStyleFidelity = sharedStyleFidelity
+    const figStyleFontFaces = pickedRecord(source.figStyleFontFaces, id => styleIds.has(id))
+    if (figStyleFontFaces) next.figStyleFontFaces = figStyleFontFaces
+    const figStyleFontFamilies = pickedRecord(source.figStyleFontFamilies, id => styleIds.has(id))
+    if (figStyleFontFamilies) next.figStyleFontFamilies = figStyleFontFamilies
     if ('sketchDocumentColorSpace' in source) next.sketchDocumentColorSpace = source.sketchDocumentColorSpace
     const figDocument = source.figDocument
     if (figDocument && typeof figDocument === 'object' && !Array.isArray(figDocument)) {

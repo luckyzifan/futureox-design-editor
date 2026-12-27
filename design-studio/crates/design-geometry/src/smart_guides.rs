@@ -70,10 +70,16 @@ pub struct Snap {
 /// - `[23..30]`: `gap1_present (0/1), a.start, a.end, a.cross, b.start, b.end, b.cross`
 pub fn encode_snap_packet30(snap: &Snap, gaps: Option<[Option<GapPair>; 2]>) -> [f64; 30] {
     let mut out = [0.0_f64; 30];
+    if !snap.dx.is_finite() || !snap.dy.is_finite() {
+        return [0.0_f64; 30];
+    }
     out[0] = snap.dx;
     out[1] = snap.dy;
     for (slot, base) in [(0usize, 2usize), (1usize, 6usize)] {
         if let Some(g) = snap.guides[slot] {
+            if !g.position.is_finite() || !g.start.is_finite() || !g.end.is_finite() {
+                return [0.0_f64; 30];
+            }
             out[base] = match g.axis {
                 Axis::X => 1.0,
                 Axis::Y => 2.0,
@@ -85,6 +91,9 @@ pub fn encode_snap_packet30(snap: &Snap, gaps: Option<[Option<GapPair>; 2]>) -> 
     }
     for (slot, base) in [(0usize, 10usize), (1usize, 13usize)] {
         if let Some((lo, hi)) = snap.target_spans[slot] {
+            if !lo.is_finite() || !hi.is_finite() {
+                return [0.0_f64; 30];
+            }
             out[base] = 1.0;
             out[base + 1] = lo;
             out[base + 2] = hi;
@@ -93,6 +102,12 @@ pub fn encode_snap_packet30(snap: &Snap, gaps: Option<[Option<GapPair>; 2]>) -> 
     if let Some(lines) = gaps {
         for (slot, base) in [(0usize, 16usize), (1usize, 23usize)] {
             if let Some([a, b]) = lines[slot] {
+                if ![a.start, a.end, a.cross, b.start, b.end, b.cross]
+                    .iter()
+                    .all(|v| v.is_finite())
+                {
+                    return [0.0_f64; 30];
+                }
                 out[base] = 1.0;
                 out[base + 1] = a.start;
                 out[base + 2] = a.end;
@@ -705,5 +720,113 @@ mod tests {
         assert_eq!(packet[2], 1.0);
         assert_eq!(packet[3], 50.0);
         assert_eq!(packet[5], 100.0);
+    }
+
+    #[test]
+    fn encode_snap_packet30_fails_closed_on_nonfinite_fields_and_preserves_finite() {
+        let valid_gap = super::GapPair::from([
+            super::spacing::GapLine {
+                start: 10.,
+                end: 20.,
+                cross: 5.,
+            },
+            super::spacing::GapLine {
+                start: 30.,
+                end: 40.,
+                cross: 5.,
+            },
+        ]);
+        let valid = Snap {
+            dx: 2.5,
+            dy: -1.25,
+            guides: [
+                Some(Guide {
+                    axis: Axis::X,
+                    position: 50.,
+                    start: 0.,
+                    end: 100.,
+                }),
+                None,
+            ],
+            target_spans: [Some((10., 90.)), None],
+        };
+        let encoded = super::encode_snap_packet30(&valid, Some([Some(valid_gap), None]));
+        assert_eq!(encoded[0], 2.5);
+        assert_eq!(encoded[1], -1.25);
+        assert_eq!(encoded[2], 1.0);
+        assert_eq!(encoded[10], 1.0);
+        assert_eq!(encoded[16], 1.0);
+        assert_eq!(encoded[22], 5.0);
+
+        let corrupt_cases: Vec<(Snap, Option<[Option<super::GapPair>; 2]>)> = vec![
+            (
+                Snap {
+                    dx: f64::NAN,
+                    ..valid
+                },
+                None,
+            ),
+            (
+                Snap {
+                    dy: f64::INFINITY,
+                    ..valid
+                },
+                None,
+            ),
+            (
+                Snap {
+                    guides: [
+                        Some(Guide {
+                            axis: Axis::X,
+                            position: f64::NEG_INFINITY,
+                            start: 0.,
+                            end: 10.,
+                        }),
+                        None,
+                    ],
+                    ..valid
+                },
+                None,
+            ),
+            (
+                Snap {
+                    target_spans: [Some((0., f64::NAN)), None],
+                    ..valid
+                },
+                None,
+            ),
+            (
+                valid,
+                Some([
+                    Some([
+                        super::spacing::GapLine {
+                            start: 10.,
+                            end: 20.,
+                            cross: f64::NAN,
+                        },
+                        valid_gap[1],
+                    ]),
+                    None,
+                ]),
+            ),
+            (
+                valid,
+                Some([
+                    None,
+                    Some([
+                        valid_gap[0],
+                        super::spacing::GapLine {
+                            start: 30.,
+                            end: f64::INFINITY,
+                            cross: 5.,
+                        },
+                    ]),
+                ]),
+            ),
+        ];
+        for (snap_case, gaps_case) in corrupt_cases {
+            let packet = super::encode_snap_packet30(&snap_case, gaps_case);
+            assert_eq!(packet, [0.0_f64; 30]);
+        }
     }
 }

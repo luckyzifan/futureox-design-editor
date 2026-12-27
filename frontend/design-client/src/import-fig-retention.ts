@@ -1,5 +1,91 @@
 import { validColor } from './color'
 import { defaultSizing, type DesignNode, type Network } from './model'
+import { utf8ByteLength } from './shared/encoding'
+
+const VALID_FONT_DIGEST_RE = /^[0-9a-f]{40}$/i
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/
+
+export type RetainedFontSource = {
+  style?: string
+  digest?: string
+  runs?: Record<string, string>
+  runDigests?: Record<string, string>
+}
+
+export type ImportedFontSource = {
+  style?: string
+  runs: Record<string, string>
+  digest?: string
+  runDigests?: Record<string, string>
+}
+
+function validFontSourceName(value: unknown, maxBytes: number): value is string {
+  return typeof value === 'string' && value.trim().length > 0 &&
+    !CONTROL_CHAR_RE.test(value) && utf8ByteLength(value) <= maxBytes
+}
+
+/** Merge retained Futureox font-digest sidecar fields onto imported FIG font
+ * identities while strictly enforcing every kernel `design_system::validate`
+ * invariant (never emit `digest` without `style`, never emit `runDigests` for
+ * absent `runs`, and keep string lengths/counts bounded). */
+export function mergeRetainedFontSource(
+  importedFonts: ImportedFontSource,
+  retained: RetainedFontSource | undefined,
+  runCount: number,
+): void {
+  if (retained) {
+    if (retained.style && validFontSourceName(retained.style, 512)) {
+      importedFonts.style = retained.style
+    }
+    if (retained.digest && importedFonts.style && VALID_FONT_DIGEST_RE.test(retained.digest)) {
+      importedFonts.digest = retained.digest
+    }
+    if (retained.runs) {
+      for (const [index, name] of Object.entries(retained.runs)) {
+        const numeric = Number(index)
+        if (/^\d+$/.test(index) && numeric < runCount &&
+            !Object.hasOwn(importedFonts.runs, index) && validFontSourceName(name, 512)) {
+          importedFonts.runs[index] = name
+        }
+      }
+    }
+    if (retained.runDigests) {
+      const merged: Record<string, string> = { ...(importedFonts.runDigests ?? {}) }
+      for (const [index, digest] of Object.entries(retained.runDigests)) {
+        if (Object.hasOwn(importedFonts.runs, index) && VALID_FONT_DIGEST_RE.test(digest)) {
+          merged[index] = digest
+        }
+      }
+      if (Object.keys(merged).length) importedFonts.runDigests = merged
+    }
+  }
+  if (!validFontSourceName(importedFonts.style, 512)) {
+    delete importedFonts.style
+    delete importedFonts.digest
+  } else if (importedFonts.digest !== undefined && !VALID_FONT_DIGEST_RE.test(importedFonts.digest)) {
+    delete importedFonts.digest
+  }
+  const cleanRuns: Record<string, string> = {}
+  let kept = 0
+  for (const [index, name] of Object.entries(importedFonts.runs)) {
+    if (kept >= 4096) break
+    if (/^\d+$/.test(index) && validFontSourceName(name, 512)) {
+      cleanRuns[index] = name
+      kept++
+    }
+  }
+  importedFonts.runs = cleanRuns
+  if (importedFonts.runDigests) {
+    const cleanDigests: Record<string, string> = {}
+    for (const [index, digest] of Object.entries(importedFonts.runDigests)) {
+      if (Object.hasOwn(cleanRuns, index) && VALID_FONT_DIGEST_RE.test(digest)) {
+        cleanDigests[index] = digest
+      }
+    }
+    if (Object.keys(cleanDigests).length) importedFonts.runDigests = cleanDigests
+    else delete importedFonts.runDigests
+  }
+}
 
 const guid = (g: any) => (typeof g === 'string' ? g : g ? `${g.sessionID}:${g.localID}` : '')
 const SIZE_MODES = new Set(['fixed', 'hug', 'fill', 'relative'])
@@ -39,7 +125,7 @@ export function setupFigRetention(futureoxMeta: Record<string, any> | undefined,
   const retainedParagraphFixed = new Map<string, Map<number, { min: number; max: number; runLineHeight?: number }>>()
   const retainedEffectFlags = new Map<string, Map<number, string>>()
   const retainedNetworkHandles = new Map<string, Map<number, number>>()
-  const retainedFontSources = new Map<string, { style?: string; digest?: string; runDigests?: Record<string, string> }>()
+  const retainedFontSources = new Map<string, RetainedFontSource>()
   const retainedNodeProperties = new Map<string, RetainedNodeProperties>()
   if (futureoxArchive) {
     const weights = futureoxMeta?.futureox_text_weights
@@ -115,17 +201,27 @@ export function setupFigRetention(futureoxMeta: Record<string, any> | undefined,
     const sources = futureoxMeta?.futureox_font_sources
     if (sources && typeof sources === 'object') {
       const validDigest = (value: unknown): value is string =>
-        typeof value === 'string' && /^[0-9a-f]{40}$/i.test(value)
+        typeof value === 'string' && VALID_FONT_DIGEST_RE.test(value)
       for (const [key, value] of Object.entries(sources as Record<string, unknown>).slice(0, 512)) {
         if (key.length > 40 || !key.includes(':') || !value || typeof value !== 'object' || Array.isArray(value)) continue
         const raw = value as Record<string, unknown>
-        const entry: { style?: string; digest?: string; runDigests?: Record<string, string> } = {}
-        if (typeof raw.style === 'string' && raw.style.trim() && raw.style.length <= 200) entry.style = raw.style
-        if (validDigest(raw.digest)) entry.digest = raw.digest
+        const entry: RetainedFontSource = {}
+        if (validFontSourceName(raw.style, 200)) entry.style = raw.style
+        if (entry.style && validDigest(raw.digest)) entry.digest = raw.digest
+        if (raw.runs && typeof raw.runs === 'object' && !Array.isArray(raw.runs)) {
+          const runs: Record<string, string> = {}
+          for (const [index, name] of Object.entries(raw.runs as Record<string, unknown>)) {
+            if (/^\d+$/.test(index) && validFontSourceName(name, 200)) runs[index] = name
+          }
+          if (Object.keys(runs).length) entry.runs = runs
+        }
         if (raw.runDigests && typeof raw.runDigests === 'object' && !Array.isArray(raw.runDigests)) {
           const runDigests: Record<string, string> = {}
           for (const [index, digest] of Object.entries(raw.runDigests as Record<string, unknown>)) {
-            if (/^\d+$/.test(index) && validDigest(digest)) runDigests[index] = digest
+            if (/^\d+$/.test(index) && validDigest(digest) &&
+                (!entry.runs || Object.hasOwn(entry.runs, index))) {
+              runDigests[index] = digest
+            }
           }
           if (Object.keys(runDigests).length) entry.runDigests = runDigests
         }

@@ -806,9 +806,11 @@ fn sketch_absolute_size_zero_scale_roundtrips_and_native_zero_does_not() {
         .unwrap()
         .sketch_containers
         .remove("nodeMetadata");
-    assert_eq!(
-        native.validate().unwrap_err(),
-        "Invalid layer export settings"
+    let err = native.validate().unwrap_err();
+    assert!(
+        err.starts_with("Invalid layer export settings")
+            && err.contains("scale=0 without absolute width/height constraint"),
+        "{err}"
     );
     let multiplier = json!({
         "_class":"rectangle","do_objectID":"n",

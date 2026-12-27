@@ -42,6 +42,8 @@ pub(crate) fn canonical_angle(paint: &Paint) -> Option<f64> {
 /// Other paint transforms retain their existing coordinate implementation.
 pub fn supported(paint: &Paint, matrix: Transform) -> bool {
     paint.kind == "linear"
+        && paint.opacity.is_finite()
+        && (0. ..=1.).contains(&paint.opacity)
         && paint
             .spread_method
             .is_none_or(|spread| spread == crate::scene::GradientSpread::Pad)
@@ -50,6 +52,10 @@ pub fn supported(paint: &Paint, matrix: Transform) -> bool {
         && canonical_angle(paint).is_some()
         && paint.constant_color().is_none()
         && !paint.stops.is_empty()
+        && paint
+            .stops
+            .iter()
+            .all(|stop| stop.offset.is_finite() && (0. ..=1.).contains(&stop.offset))
         && matrix.0.iter().all(|v| v.is_finite())
         && matrix.0[1] == 0.
         && matrix.0[2] == 0.
@@ -67,7 +73,7 @@ pub(crate) fn direct_partial_leaf(
     if !profile.is_device_export()
         || node.kind != "rectangle"
         || node.opacity != 1.
-        || node.blend != "normal"
+        || !matches!(node.blend.as_str(), "normal" | "pass-through")
         || node.mask
         || node.boolean_operation.is_some()
         || !node.children.is_empty()
@@ -124,10 +130,12 @@ impl Coordinates {
         sample: usize,
         software: bool,
     ) -> Result<Self, String> {
+        let size_f32 = size.map(|v| v as f32);
         if !supported(paint, matrix)
             || size
                 .iter()
                 .any(|v| !v.is_finite() || *v <= 0. || *v > 10_000_000.)
+            || size_f32.iter().any(|v| !v.is_finite() || *v <= 0.0_f32)
         {
             return Err("Unsupported measured gradient coordinates".into());
         }
@@ -136,7 +144,7 @@ impl Coordinates {
             .ok_or("Invalid gradient sample")?;
         Ok(Self {
             inverse: matrix.inverse_composed(rect)?,
-            size: size.map(|v| v as f32),
+            size: size_f32,
             direction: (canonical_angle(paint)
                 .ok_or("Unsupported gradient transform")?
                 .rem_euclid(360.)
@@ -162,6 +170,9 @@ impl Coordinates {
             6 => 1. - v,
             _ => (u + (1. - v)) * 0.5,
         };
+        if !t.is_finite() {
+            return Err("Non-finite gradient parameter".into());
+        }
         let noise = reduced_dither_offset(x, y, self.software);
         Ok([t, noise, 0., 0.])
     }
@@ -212,7 +223,11 @@ impl Coordinates {
                 return Ok(None);
             }
             let qx = x_part + m[4];
-            u_values.push(qx as f32 / self.size[0]);
+            let u = qx as f32 / self.size[0];
+            if !u.is_finite() {
+                return Ok(None);
+            }
+            u_values.push(u);
             x_phases.push(x.rem_euclid(DITHER_PHASE) as u32);
         }
         let mut v_values = Vec::new();
@@ -230,7 +245,11 @@ impl Coordinates {
                 return Ok(None);
             }
             let qy = y_part + m[5];
-            v_values.push(qy as f32 / self.size[1]);
+            let v = qy as f32 / self.size[1];
+            if !v.is_finite() {
+                return Ok(None);
+            }
+            v_values.push(v);
             y_phases.push(y.rem_euclid(DITHER_PHASE) as u32);
         }
         let table = dither_table(self.software);
@@ -427,13 +446,17 @@ pub fn dither_offset(pixel: [u32; 2]) -> Result<f32, Error> {
 /// Explicit software-export dither, with separately rounded dot products.
 /// The authored amplitude, pixel-center coordinates and alpha lock stay the
 /// same as the legacy path. Only the specified scalar arithmetic changes.
-pub fn software_dither_offset(pixel: [u32; 2]) -> f32 {
+pub fn software_dither_offset(pixel: [u32; 2]) -> Result<f32, Error> {
+    // Binary32 must represent the pixel center, including its half fraction.
+    if pixel.iter().any(|value| *value >= 8_388_608) {
+        return Err(Error::InvalidInput("source pixel center"));
+    }
     let x = pixel[0] as f32 + 0.5;
     let y = pixel[1] as f32 + 0.5;
     let argument = x * 12.9898_f32 + y * 78.233_f32;
     let wave = crate::software_raster::trigonometry::sin(argument);
     let scrambled = wave * 43_758.547_f32;
-    ((scrambled - scrambled.floor()) - 0.5) * 0.007843_f32
+    Ok(((scrambled - scrambled.floor()) - 0.5) * 0.007843_f32)
 }
 
 const DITHER_PHASE: i32 = 512;
@@ -450,6 +473,7 @@ fn dither_table(software: bool) -> &'static [f32] {
             for x in 0..DITHER_PHASE as u32 {
                 table.push(if software {
                     software_dither_offset([x, y])
+                        .expect("512-phase dither coordinate is representable")
                 } else {
                     dither_offset([x, y]).expect("512-phase dither coordinate is representable")
                 });
@@ -539,7 +563,7 @@ mod tests {
             for x in 0..DITHER_PHASE {
                 let phase = [x as u32, y as u32];
                 let native = dither_offset(phase).unwrap();
-                let software = software_dither_offset(phase);
+                let software = software_dither_offset(phase).unwrap();
                 for (sx, sy) in [
                     (x, y),
                     (x - DITHER_PHASE, y),
@@ -568,8 +592,63 @@ mod tests {
             );
             assert_eq!(
                 reduced_dither_offset(x, y, true).to_bits(),
-                software_dither_offset(phase).to_bits()
+                software_dither_offset(phase).unwrap().to_bits()
             );
         }
+    }
+
+    #[test]
+    fn subnormal_f32_size_bad_opacity_stops_and_dither_bound_fail_closed() {
+        let valid_paint: Paint = serde_json::from_value(serde_json::json!({
+            "kind": "linear",
+            "color": "#000000",
+            "opacity": 0.75,
+            "angle": 45.0,
+            "stops": [
+                {"offset": 0.0, "color": "#000000"},
+                {"offset": 1.0, "color": "#ffffff"}
+            ]
+        }))
+        .unwrap();
+        assert!(supported(&valid_paint, Transform::default()));
+
+        // Positive f64 sizes that underflow to 0.0_f32 or overflow to +Inf_f32 must fail closed.
+        for bad_size in [[1e-46, 10.0], [10.0, 1e-46], [f64::MAX, 10.0], [10.0, f64::MAX]] {
+            assert!(
+                Coordinates::with_raster(
+                    Rect::new(0, 0, 4, 4),
+                    Transform::default(),
+                    bad_size,
+                    &valid_paint,
+                    0,
+                    false,
+                )
+                .is_err(),
+                "expected Err for bad_size={bad_size:?}"
+            );
+        }
+
+        // Non-finite or out-of-range opacity and stop offsets must be rejected by supported().
+        for bad_opacity in [f64::NAN, f64::INFINITY, -0.01, 1.01] {
+            let mut p = valid_paint.clone();
+            p.opacity = bad_opacity;
+            assert!(
+                !supported(&p, Transform::default()),
+                "expected unsupported for opacity={bad_opacity:?}"
+            );
+        }
+        for bad_offset in [f64::NAN, f64::NEG_INFINITY, -0.1, 1.1] {
+            let mut p = valid_paint.clone();
+            p.stops[0].offset = bad_offset;
+            assert!(
+                !supported(&p, Transform::default()),
+                "expected unsupported for stop offset={bad_offset:?}"
+            );
+        }
+
+        // software_dither_offset must reject coordinates >= 2^23 and accept 2^23 - 1.
+        assert!(software_dither_offset([8_388_608, 0]).is_err());
+        assert!(software_dither_offset([0, 8_388_608]).is_err());
+        assert!(software_dither_offset([8_388_607, 8_388_607]).is_ok());
     }
 }
