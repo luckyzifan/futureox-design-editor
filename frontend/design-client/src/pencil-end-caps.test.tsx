@@ -264,7 +264,7 @@ test('the Figma right rail sets each pencil cap before the stroke and can still 
     const advancedToggle = rail().querySelector<HTMLButtonElement>('[data-testid="figma-stroke-advanced-toggle"]')!
     expect(advancedToggle).not.toBeNull()
     if (advancedToggle.getAttribute('aria-expanded') !== 'true') await act(async () => { advancedToggle.click() })
-    const advanced = rail().querySelector<HTMLElement>('[data-testid="figma-stroke-advanced-body"]')!
+    const advanced = rail().querySelector<HTMLElement>('[data-testid="figma-stroke-settings-popover"]')!
     expect(advanced).not.toBeNull()
     const field = advanced.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="Cap"]')!
     await act(async () => { field.click() })

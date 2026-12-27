@@ -220,6 +220,10 @@ describe('Issue #1508 — Figma Individual Strokes end-to-end fidelity', () => {
       )
     })
 
+    const individualToggle = mount.querySelector<HTMLButtonElement>('[data-testid="figma-individual-strokes-toggle"]')
+    expect(individualToggle).not.toBeNull()
+    await act(async () => { individualToggle!.click() })
+
     const sideSelect = mount.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="四边描边"]')
     expect(sideSelect).not.toBeNull()
     expect(sideSelect!.dataset.value).toBe('all')

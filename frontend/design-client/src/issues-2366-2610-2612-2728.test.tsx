@@ -431,10 +431,14 @@ describe('Issue #2610: 2.5D / 3D Spatial transforms', () => {
       expect(quick()).toBeNull()
       expect(editor.authoredDocument.nodes[sketchRect.id].spatial).toBeUndefined()
       await act(async () => { interfacePreference.set({ uiMode: 'figma' }) })
-      const addTrigger = quick()
-      if (!addTrigger) throw new Error('Missing Figma 3D entry')
-      expect(addTrigger.getAttribute('aria-pressed')).toBe('false')
-      await act(async () => addTrigger.click())
+      // #8190: Figma Effects header omits the non-native 3D pill; 3D transform lives in the Effects "+" menu.
+      expect(quick()).toBeNull()
+      const effectsTrigger = mount.querySelector<HTMLButtonElement>('button.figma-effects-add-trigger')
+      if (!effectsTrigger) throw new Error('Missing Figma effects + trigger')
+      await act(async () => effectsTrigger.click())
+      const poseOption = document.querySelector<HTMLButtonElement>('.figma-effects-menu [data-effect-kind="pose"]')
+      if (!poseOption) throw new Error('Missing Figma 3D transform menu item')
+      await act(async () => poseOption.click())
       expect(editor.authoredDocument.nodes[sketchRect.id].spatial?.pose).toMatchObject({
         rotateX: 0,
         rotateY: 0,

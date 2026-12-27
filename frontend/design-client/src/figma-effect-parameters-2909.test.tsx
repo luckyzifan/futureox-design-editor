@@ -70,15 +70,27 @@ async function addEffect(kind: string) {
 
 function effectRow(title: string) {
   const row = [...document.querySelectorAll<HTMLElement>('[data-paint-row][data-paint-field="effects"]')]
-    .find(candidate => candidate.querySelector('.property-title b, .blur-settings-trigger')?.textContent?.includes(title))
+    .find(candidate => candidate.querySelector('.property-title b, .blur-settings-trigger, .figma-effect-settings-trigger')?.textContent?.includes(title))
   expect(row, `effect row ${title}`).toBeTruthy()
   return row!
 }
 
-/** Effect parameter boxes: accessible name, shown value and the value the control publishes. */
+/** Effect numeric parameter boxes: accessible name, shown value and the value the control publishes. */
 function fields(scope: ParentNode) {
-  return [...scope.querySelectorAll<HTMLInputElement>('.effect-fields input:not([type=range])')]
+  return [...scope.querySelectorAll<HTMLInputElement>('.effect-fields input[role="spinbutton"]')]
     .map(input => ({ input, label: input.getAttribute('aria-label'), value: input.value, now: input.getAttribute('aria-valuenow') }))
+}
+
+async function openEffectPopover(row: HTMLElement) {
+  let popover = row.querySelector<HTMLElement>('[data-testid="figma-effect-settings-popover"]')
+  if (!popover) {
+    const trigger = row.querySelector<HTMLButtonElement>('[data-testid="figma-effect-settings-trigger"]')!
+    expect(trigger).toBeTruthy()
+    await act(async () => { trigger.click() })
+    popover = row.querySelector<HTMLElement>('[data-testid="figma-effect-settings-popover"]')
+  }
+  expect(popover).toBeTruthy()
+  return popover!
 }
 
 async function commit(input: HTMLInputElement, text: string) {
@@ -90,29 +102,29 @@ async function commit(input: HTMLInputElement, text: string) {
   await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
 }
 
-test('#2909 drop shadow and inner shadow show their authored blur, X, Y, spread and opacity', async () => {
+test('#2909 drop shadow and inner shadow show their authored X, Y, blur, spread and opacity in the left settings popover', async () => {
   await mount()
   await addEffect('shadow')
-  await addEffect('inner-shadow')
-  const shadow = effectRow('投影').querySelector('.effect-fields')!
-  const inner = effectRow('内阴影').querySelector('.effect-fields')!
-  // Authored defaults in inspector units; opacity is shown in percent.
-  expect(fields(shadow).map(field => [field.label, field.value, field.now])).toEqual([
-    ['模糊', '8', '8'], ['偏移 X', '0', '0'], ['偏移 Y', '8', '8'], ['扩展', '0', '0'], ['不透明度 %', '25', '25'],
+  const shadowPopover = await openEffectPopover(effectRow('投影'))
+  // Figma 126 authored defaults in inspector order: Position (X, Y) -> Blur -> Spread -> Opacity %.
+  expect(fields(shadowPopover).map(field => [field.label, field.value, field.now])).toEqual([
+    ['偏移 X', '0', '0'], ['偏移 Y', '4', '4'], ['模糊', '4', '4'], ['扩展', '0', '0'], ['不透明度 %', '25', '25'],
   ])
-  expect(fields(inner).map(field => [field.label, field.value, field.now])).toEqual([
-    ['模糊', '8', '8'], ['偏移 X', '0', '0'], ['偏移 Y', '0', '0'], ['扩展', '0', '0'], ['不透明度 %', '25', '25'],
+  await addEffect('inner-shadow')
+  const innerPopover = await openEffectPopover(effectRow('内阴影'))
+  expect(fields(innerPopover).map(field => [field.label, field.value, field.now])).toEqual([
+    ['偏移 X', '0', '0'], ['偏移 Y', '4', '4'], ['模糊', '4', '4'], ['扩展', '0', '0'], ['不透明度 %', '25', '25'],
   ])
 })
 
 test('#2909 every shadow parameter is editable and writes the authored effect', async () => {
   const instance = await mount()
   await addEffect('shadow')
-  const box = effectRow('投影').querySelector('.effect-fields')!
+  const box = await openEffectPopover(effectRow('投影'))
   const byLabel = (label: string) => fields(box).find(field => field.label === label)!.input
-  await commit(byLabel('模糊'), '12')
   await commit(byLabel('偏移 X'), '-3')
   await commit(byLabel('偏移 Y'), '6')
+  await commit(byLabel('模糊'), '12')
   await commit(byLabel('扩展'), '2')
   await commit(byLabel('不透明度 %'), '40')
   const id = instance.state.selection[0]
@@ -120,7 +132,7 @@ test('#2909 every shadow parameter is editable and writes the authored effect', 
   expect(instance.state.doc.nodes[id].effects[0]).toMatchObject({ kind: 'shadow', radius: 12, x: -3, y: 6, spread: 2, opacity: 0.4 })
   // The boxes follow the authored values after the edits.
   expect(fields(box).map(field => [field.label, field.value])).toEqual([
-    ['模糊', '12'], ['偏移 X', '-3'], ['偏移 Y', '6'], ['扩展', '2'], ['不透明度 %', '40'],
+    ['偏移 X', '-3'], ['偏移 Y', '6'], ['模糊', '12'], ['扩展', '2'], ['不透明度 %', '40'],
   ])
 })
 

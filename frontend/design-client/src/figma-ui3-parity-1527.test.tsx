@@ -398,15 +398,21 @@ test('Stroke row renders inline Hex, live preview without Cancel/Apply, variable
     await commitEnter(strokeHex)
     expect(editor.authoredDocument.nodes[rect.id].strokes[0].paint.color.toLowerCase()).toBe('#ff5500')
 
-    // Miter limit input is visible when join === 'miter', stores non-4 values, and omits default 4.
-    const miterInput = mount.querySelector<HTMLInputElement>('input[aria-label="尖角限制"]')!
-    expect(miterInput.value).toBe('4')
-    await typeInput(miterInput, '8.5')
+    // Miter angle input lives inside the floating Stroke settings popover when join === 'miter',
+    // converts degrees <-> SVG miterLimit, and omits default 4 (~28.96°).
+    const advancedToggle = mount.querySelector<HTMLButtonElement>('[data-testid="figma-stroke-advanced-toggle"]')!
+    expect(advancedToggle).not.toBeNull()
+    await act(async () => advancedToggle.click())
+    const miterInput = mount.querySelector<HTMLInputElement>('input[aria-label="尖角角度"]')!
+    expect(miterInput).not.toBeNull()
+    expect(miterInput.value).toBe('28.96')
+    await typeInput(miterInput, '15')
     await commitEnter(miterInput)
-    expect(editor.authoredDocument.nodes[rect.id].strokes[0].miterLimit).toBe(8.5)
-    await typeInput(miterInput, '4')
+    expect(editor.authoredDocument.nodes[rect.id].strokes[0].miterLimit).toBeCloseTo(7.6613, 3)
+    await typeInput(miterInput, '28.96')
     await commitEnter(miterInput)
     expect(editor.authoredDocument.nodes[rect.id].strokes[0].miterLimit).toBeUndefined()
+    await act(async () => advancedToggle.click())
 
     // Stroke color popover previews live without Cancel/Apply buttons and binds color variable.
     const strokeSection = mount.querySelector<HTMLElement>('[data-property-section="stroke"]')!

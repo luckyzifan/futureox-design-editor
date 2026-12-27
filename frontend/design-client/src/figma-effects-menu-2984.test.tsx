@@ -142,24 +142,22 @@ test('#4860 the effect menu focuses its first item and navigates with arrows, Ho
   expect(document.activeElement).toBe(trigger)
 })
 
-test('#2984 a short window ends the menu scroll on the bottom edge of a whole row', async () => {
+test('#2984 a genuinely short window still ends the menu scroll on the bottom edge of a whole row', async () => {
   await mount()
-  // The Figma menu now lists 9 rows (264 px of content), so the 940 px window
-  // would show it whole; this test shrinks the window to 880 px to keep
-  // exercising the whole-row scroll bound.
-  layout(600, 880)
+  // #8190: normal desktop viewports flip above and show all 10 effects without
+  // a 5-row scrollbar; shrink the viewport so neither side fits all rows to
+  // exercise the whole-row scroll bound.
+  layout(40, 320)
   const trigger = document.querySelector<HTMLButtonElement>('button.figma-effects-add-trigger')!
   await act(async () => { trigger.click() })
   const menu = document.querySelector<HTMLElement>('.figma-effects-menu')!
   expect(menu).not.toBeNull()
-  // The 26 px trigger at y=600 ends at 626; the menu opens 8 px below it and
-  // has 238 px of room in the 880 px window. The box ends after the 8th whole
-  // row (content end 229) plus its two 1 px borders: 231 px. The menu has no
-  // bottom padding, so the 9th row cannot peek through it.
+  // Trigger at y=40 ends at 66; menu opens 8px below (y=74) with 238px room in
+  // the 320px window. The box ends after the 8th whole row (5 + 8*28 + 2 = 231px).
   const maxHeight = Number.parseFloat(menu.style.maxHeight)
-  expect(menu.style.top).toBe('634px')
+  expect(menu.style.top).toBe('74px')
   expect(maxHeight).toBe(231)
-  expect(maxHeight).toBeLessThan(880 - 634 - 8)
+  expect(maxHeight).toBeLessThan(320 - 74 - 8)
   const contentBottom = maxHeight - BORDER
   const rows = [...menu.children].map(row => ({
     top: (row as HTMLElement).offsetTop + BORDER,
@@ -171,17 +169,24 @@ test('#2984 a short window ends the menu scroll on the bottom edge of a whole ro
   expect(menu.scrollHeight).toBeGreaterThan(maxHeight)
 })
 
-test('#3286 a short viewport still ends the effects menu on the last whole row', async () => {
+test('#3286 a very short viewport still ends the effects menu on the last whole row while normal viewports expand full height', async () => {
   await mount()
-  layout(760)
+  // Normal 940px viewport with low trigger at y=760 flips above at full height (#8190).
+  layout(760, 940)
   const trigger = document.querySelector<HTMLButtonElement>('button.figma-effects-add-trigger')!
+  await act(async () => { trigger.click() })
+  const fullMenu = document.querySelector<HTMLElement>('.figma-effects-menu')!
+  expect(fullMenu).not.toBeNull()
+  expect(Number.parseFloat(fullMenu.style.maxHeight)).toBeGreaterThanOrEqual(fullMenu.scrollHeight)
+  expect(Number.parseFloat(fullMenu.style.top) + Number.parseFloat(fullMenu.style.maxHeight)).toBeLessThanOrEqual(760 - 8)
+  await act(async () => { trigger.click() })
+  restoreLayout?.()
+
+  // Ultra-short 240px viewport with 150px below (and 32px above) bounds to 5 whole rows (147px).
+  layout(48, 240)
   await act(async () => { trigger.click() })
   const menu = document.querySelector<HTMLElement>('.figma-effects-menu')!
   expect(menu).not.toBeNull()
-  // The trigger ends at y=786. Only 138px of below-room remains, so the
-  // previous 160px minimum floor started cutting the sixth row (Noise). The
-  // bounded box must stop at the bottom edge of the fifth complete row:
-  // 5px top padding + 5 * 28px rows + 2px borders = 147px.
   expect(menu.style.maxHeight).toBe('147px')
   const maxHeight = Number.parseFloat(menu.style.maxHeight)
   const contentBottom = maxHeight - BORDER

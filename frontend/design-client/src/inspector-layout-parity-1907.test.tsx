@@ -250,6 +250,9 @@ test('drop shadow exposes blend mode and the behind-transparent-areas toggle', a
   interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
   const instance = await mountInspector('figma')
   const childId = instance.state.selection[0]
+  const shadowTrigger = document.querySelector<HTMLButtonElement>('[data-testid="figma-effect-settings-trigger"]')!
+  expect(shadowTrigger).not.toBeNull()
+  await act(async () => { shadowTrigger.click() })
   const blend = document.querySelector<HTMLButtonElement>('button[aria-label="效果混合模式"]')!
   expect(blend).not.toBeNull()
   await act(async () => { blend.click() })

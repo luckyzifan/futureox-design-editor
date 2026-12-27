@@ -105,7 +105,15 @@ for (const uiMode of ['figma', 'sketch'] as const) {
   test(`#3516 #3517 #3520 ${uiMode} stroke inspector selects are app listboxes and update stroke state`, async () => {
     const { line } = await renderLine(uiMode)
     const positionLabel = uiMode === 'sketch' ? '边框位置' : '描边位置'
-    for (const label of [positionLabel, '端点', '连接', '起点箭头', '终点箭头', '宽度轮廓']) {
+    if (uiMode === 'figma') {
+      const toggle = host!.querySelector<HTMLButtonElement>('[data-testid="figma-stroke-advanced-toggle"]')!
+      expect(toggle).not.toBeNull()
+      await act(async () => { toggle.click() })
+    }
+    const selectLabels = uiMode === 'figma'
+      ? [positionLabel, '描边样式', '端点', '起点箭头', '终点箭头', '宽度轮廓']
+      : [positionLabel, '端点', '连接', '起点箭头', '终点箭头', '宽度轮廓']
+    for (const label of selectLabels) {
       expect(host!.querySelector(`select[aria-label="${label}"]`), `${label} native select`).toBeNull()
       const button = trigger(label)
       expect(button, `${label} trigger`).not.toBeNull()
@@ -145,19 +153,30 @@ for (const uiMode of ['figma', 'sketch'] as const) {
     expect(layer(line.id).strokes[0].cap).toBe('round')
     expect(triggerLabel('端点')).toBe('圆头')
 
-    // Join (#3517): round / miter / bevel; leaving miter hides the miter limit field.
-    expect(triggerLabel('连接')).toBe('尖角')
-    const join = await openMenu('连接')
-    expect([...join.listbox.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(optionRow)).toEqual([
-      ['round', '圆角连接', 'false'],
-      ['miter', '尖角', 'true'],
-      ['bevel', '斜角', 'false'],
-    ])
-    expect(host!.querySelector('input[aria-label="尖角限制"]')).not.toBeNull()
-    await act(async () => { join.listbox.querySelector<HTMLButtonElement>('[data-value="bevel"]')!.click() })
-    expect(layer(line.id).strokes[0].join).toBe('bevel')
-    expect(triggerLabel('连接')).toBe('斜角')
-    expect(host!.querySelector('input[aria-label="尖角限制"]')).toBeNull()
+    // Join (#3517 / #8189): Figma uses 3-icon segmented buttons + Miter angle; Sketch uses AppSelect + Miter limit.
+    if (uiMode === 'figma') {
+      const joinGroup = host!.querySelector<HTMLElement>('[data-testid="figma-stroke-join-segmented"]')!
+      expect(joinGroup).not.toBeNull()
+      expect(joinGroup.querySelector<HTMLButtonElement>('[data-join="miter"]')?.getAttribute('aria-pressed')).toBe('true')
+      expect(host!.querySelector('input[aria-label="尖角角度"]')).not.toBeNull()
+      await act(async () => { joinGroup.querySelector<HTMLButtonElement>('[data-join="bevel"]')!.click() })
+      expect(layer(line.id).strokes[0].join).toBe('bevel')
+      expect(joinGroup.querySelector<HTMLButtonElement>('[data-join="bevel"]')?.getAttribute('aria-pressed')).toBe('true')
+      expect(host!.querySelector('input[aria-label="尖角角度"]')).toBeNull()
+    } else {
+      expect(triggerLabel('连接')).toBe('尖角')
+      const join = await openMenu('连接')
+      expect([...join.listbox.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(optionRow)).toEqual([
+        ['round', '圆角连接', 'false'],
+        ['miter', '尖角', 'true'],
+        ['bevel', '斜角', 'false'],
+      ])
+      expect(host!.querySelector('input[aria-label="尖角限制"]')).not.toBeNull()
+      await act(async () => { join.listbox.querySelector<HTMLButtonElement>('[data-value="bevel"]')!.click() })
+      expect(layer(line.id).strokes[0].join).toBe('bevel')
+      expect(triggerLabel('连接')).toBe('斜角')
+      expect(host!.querySelector('input[aria-label="尖角限制"]')).toBeNull()
+    }
 
     // Start / end arrows (#3517): same ordered marker list, independent values.
     const markerOptions = [
@@ -202,7 +221,13 @@ for (const uiMode of ['figma', 'sketch'] as const) {
   test(`#3516 #3517 #3520 ${uiMode} Escape and repeated trigger click dismiss without changing stroke`, async () => {
     const { line } = await renderLine(uiMode)
     const positionLabel = uiMode === 'sketch' ? '边框位置' : '描边位置'
-    for (const label of [positionLabel, '端点', '连接', '起点箭头', '终点箭头', '宽度轮廓']) {
+    if (uiMode === 'figma') {
+      await act(async () => { host!.querySelector<HTMLButtonElement>('[data-testid="figma-stroke-advanced-toggle"]')!.click() })
+    }
+    const labels = uiMode === 'figma'
+      ? [positionLabel, '描边样式', '端点', '起点箭头', '终点箭头', '宽度轮廓']
+      : [positionLabel, '端点', '连接', '起点箭头', '终点箭头', '宽度轮廓']
+    for (const label of labels) {
       const before = JSON.stringify(layer(line.id).strokes[0])
       const { button } = await openMenu(label)
       await act(async () => {
@@ -224,6 +249,7 @@ for (const uiMode of ['figma', 'sketch'] as const) {
 
 test('#3521 Figma width profile menu flips, clamps and scrolls inside the viewport with the last item reachable', async () => {
   const { line } = await renderLine('figma')
+  await act(async () => { host!.querySelector<HTMLButtonElement>('[data-testid="figma-stroke-advanced-toggle"]')!.click() })
   const originalWidth = window.innerWidth
   const originalHeight = window.innerHeight
   const originalScrollIntoView = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
@@ -398,10 +424,12 @@ test('#3520 width profile keeps disabled state for text strokes and English copy
 
 test('#3516 #3517 #3558 English copy keeps app listbox labels and option order', async () => {
   const { line } = await renderLine('figma', 'en')
-  for (const label of ['Stroke position', 'Cap', 'Join', 'Start marker', 'End marker', 'Width profile']) {
+  await act(async () => { host!.querySelector<HTMLButtonElement>('[data-testid="figma-stroke-advanced-toggle"]')!.click() })
+  for (const label of ['Stroke position', 'Style', 'Cap', 'Start marker', 'End marker', 'Width profile']) {
     expect(host!.querySelector(`select[aria-label="${label}"]`), `${label} native select`).toBeNull()
     expect(trigger(label), `${label} trigger`).not.toBeNull()
   }
+  expect(host!.querySelector('[data-testid="figma-stroke-join-segmented"][aria-label="Join"]')).not.toBeNull()
   const align = await openMenu('Stroke position')
   expect([...align.listbox.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(option => option.textContent)).toEqual([
     'Center', 'Inside', 'Outside',

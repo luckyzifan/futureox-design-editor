@@ -127,47 +127,27 @@ export function FigmaStrokeBlock({
   paintRow,
   alignSelect,
   weightField,
+  advancedPopover,
   individualToggle,
-  hasAdvancedStroke,
-  advancedStrokeBody,
+  individualControls,
 }: {
   paintRow: ReactNode
   alignSelect: ReactNode
   weightField: ReactNode
+  advancedPopover: ReactNode
   individualToggle?: ReactNode
-  hasAdvancedStroke: boolean
-  advancedStrokeBody: ReactNode
+  individualControls?: ReactNode
 }) {
-  const { locale } = usePropertyText()
-  const en = isEnglishLocale(locale)
-  const [manualOpen, setManualOpen] = useState<boolean | null>(null)
-  const open = manualOpen ?? hasAdvancedStroke
-  const advancedLabel = en ? 'Advanced stroke' : '高级描边选项'
   return (
     <div className="property-card figma-stroke-block">
       {paintRow}
       <div className="field-grid figma-stroke-primary-grid">
         {alignSelect}
         {weightField}
+        {advancedPopover}
         {individualToggle}
-        <button
-          type="button"
-          className="figma-stroke-advanced-toggle"
-          data-testid="figma-stroke-advanced-toggle"
-          aria-label={advancedLabel}
-          title={advancedLabel}
-          aria-expanded={open}
-          aria-pressed={open}
-          onClick={() => setManualOpen(current => !(current ?? hasAdvancedStroke))}
-        >
-          <SlidersHorizontal size={13} aria-hidden="true" />
-        </button>
       </div>
-      {open && (
-        <div className="figma-stroke-advanced-body" data-testid="figma-stroke-advanced-body">
-          {advancedStrokeBody}
-        </div>
-      )}
+      {individualControls}
     </div>
   )
 }

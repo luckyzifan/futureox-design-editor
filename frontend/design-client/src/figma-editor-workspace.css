@@ -2489,18 +2489,17 @@ body > .tool-popover-content[data-ui-mode="figma"] svg {
 .figma-effects-add-trigger[aria-expanded="true"] {
   background: var(--workspace-hover);
 }
-/* Figma owns the effect menu so its scroll ends on a whole row (#2984).
-   A native select popup is drawn outside the DOM and cut the last effect. */
+/* Figma 126 dark #1e1e1e "+" effects menu with icons & group separators (#2984, #8190). */
 .figma-effects-menu {
   min-width: 196px;
   /* No bottom padding: the whole-row bound must end exactly on a row's bottom
      edge, otherwise the next row peeks out by the padding height (#2984). */
   padding: 5px 5px 0;
-  border: 1px solid var(--workspace-border);
+  border: 1px solid #383838;
   border-radius: 8px;
-  background: var(--workspace-panel);
-  color: var(--workspace-text);
-  box-shadow: 0 8px 24px #00000033, 0 2px 6px #0000001f;
+  background: #1e1e1e;
+  color: #ffffff;
+  box-shadow: 0 8px 24px #00000066, 0 2px 6px #00000040;
 }
 .figma-effects-menu > button {
   display: flex;
@@ -2508,23 +2507,44 @@ body > .tool-popover-content[data-ui-mode="figma"] svg {
   /* Start-aligned like every other menu; flex items ignore text-align, so the
      main axis alignment is pinned too (#4718). */
   justify-content: flex-start;
+  gap: 8px;
   width: 100%;
   height: 28px;
   padding: 0 8px;
   border: 0;
   border-radius: 5px;
   background: transparent;
-  color: inherit;
+  color: #ffffff;
   font-size: 11px;
   text-align: left;
   white-space: nowrap;
 }
-.figma-effects-menu > button:hover:not(:disabled) {
-  background: var(--workspace-hover);
+.figma-effects-menu > button > .figma-effect-kind-icon {
+  flex: none;
+  color: #b3b3b3;
+}
+.figma-effects-menu > button:hover:not(:disabled),
+.figma-effects-menu > button:focus-visible {
+  background: #0d99ff;
+  color: #ffffff;
+  outline: none;
+}
+.figma-effects-menu > button:hover:not(:disabled) > .figma-effect-kind-icon,
+.figma-effects-menu > button:focus-visible > .figma-effect-kind-icon {
+  color: #ffffff;
 }
 .figma-effects-menu > button:disabled {
-  color: var(--workspace-muted);
-  opacity: .55;
+  color: #ffffff59;
+  opacity: 1;
+}
+.figma-effects-menu > button:disabled > .figma-effect-kind-icon {
+  color: #ffffff40;
+}
+.figma-effects-menu > .figma-effects-menu-separator {
+  height: 1px;
+  margin: 4px 4px;
+  background: #383838;
+  pointer-events: none;
 }
 
 .figma-sizing-modes {

@@ -97,6 +97,9 @@ describe('PR 3 (#2113): Styles, Effects, Gradient, Glass & Plus-Darker parity', 
     expect(flipBtn).toBeTruthy()
     expect(rotateBtn).toBeTruthy()
     expect(host.querySelector('[data-testid="noise-effect-controls"]')).toBeTruthy()
+    const shadowTrigger = host.querySelector<HTMLButtonElement>('[data-testid="figma-effect-settings-trigger"]')!
+    expect(shadowTrigger).toBeTruthy()
+    act(() => { shadowTrigger.click() })
     expect(host.querySelector('[data-testid="shadow-behind-node-toggle"]')).toBeTruthy()
     expect(host.querySelectorAll('[data-testid="effect-blend-select"]').length).toBeGreaterThanOrEqual(2)
 
