@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
-import { modalKeyDown, useModalEscape, useModalOwnership } from './modal-keyboard'
+import { modalBackdropProps, modalKeyDown, useModalEscape, useModalOwnership } from './modal-keyboard'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { renameSketchSharedStyle, subscribeSketchStyleRename, type SketchStyleRenameRequest } from './sketch-text-style'
 
 export function SketchStyleRenameDialog({ editor }: { editor: Editor }) {
   const { locale } = useProfessionalDialogText()
   const en = locale === 'en'
+  const readOnly = useEditorReadOnly(editor)
   const [request, setRequest] = useState<SketchStyleRenameRequest & { editor: Editor; session: number }>()
   const [name, setName] = useState('')
   const [error, setError] = useState('')
@@ -40,7 +42,7 @@ export function SketchStyleRenameDialog({ editor }: { editor: Editor }) {
     close()
   }
   return createPortal(
-    <div className="modal-backdrop" onPointerDown={event => { if (event.target === event.currentTarget) close() }}>
+    <div className="modal-backdrop" {...modalBackdropProps(close)}>
       <section ref={dialog} role="dialog" aria-modal="true" tabIndex={-1}
         aria-label={en ? 'Rename Style' : '重命名样式'} className="remote-modal dialog-structured"
         data-testid="sketch-style-rename-dialog" onKeyDown={event => modalKeyDown(event, close)}>
@@ -53,7 +55,7 @@ export function SketchStyleRenameDialog({ editor }: { editor: Editor }) {
           {error && <p role="alert">{error}</p>}
           <div className="remote-actions">
             <button type="button" onClick={close}>{en ? 'Cancel' : '取消'}</button>
-            <button type="submit" className="primary" disabled={!name.trim()}>{en ? 'Rename' : '重命名'}</button>
+            <button type="submit" className="primary" disabled={readOnly || !name.trim()}>{en ? 'Rename' : '重命名'}</button>
           </div>
         </form>
       </section>

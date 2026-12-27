@@ -1,7 +1,7 @@
 import { createPortal } from 'react-dom'
 import { SketchReadOnlyPreview } from './SketchReadOnlyPreview'
 import { useEffect, useRef, useState } from 'react'
-import { dismissModalBackdrop, modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { modalBackdropProps, modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { sketchPageSummary, useProfessionalDialogText } from './professional-dialog-messages'
 import type { SketchInspection } from './sketch-inspection'
 
@@ -14,7 +14,6 @@ export function SketchInspectionDialog({ result, onClose, onChoose, pending = fa
   const canOpen=!!result&&result.preview.status!=='unavailable'
   const unavailableReason=result&&result.preview.status==='unavailable'?result.preview.reason:null
   const backdrop = useRef<HTMLDivElement>(null)
-  const dismissed = useRef(false)
   // The lazy native shell already portals and owns focus. Its suspension
   // must hide this child too when a file-close prompt takes over.
   useModalOwnership(backdrop, close, null, !owned)
@@ -28,10 +27,7 @@ export function SketchInspectionDialog({ result, onClose, onChoose, pending = fa
       close.current?.focus({ preventScroll: true })
     }
   }, [identity, confirmed, canOpen, unavailableReason, pending, result])
-  const content = <div ref={backdrop} className="modal-backdrop" data-desktop-dialog="true" onPointerDown={event => {
-    event.stopPropagation()
-    dismissModalBackdrop(event,dismiss,dismissed,pending)
-  }}>
+  const content = <div ref={backdrop} className="modal-backdrop" data-desktop-dialog="true" {...modalBackdropProps(dismiss)}>
     <section ref={dialog} tabIndex={-1} className={`remote-modal sketch-open-dialog ${confirmed?'is-open':'is-confirmation'}`} role="dialog" aria-modal="true" aria-labelledby="sketch-inspection-title"
       onKeyDown={event => modalKeyDown(event, dismiss)}>
       <header className="sketch-open-header">

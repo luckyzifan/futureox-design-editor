@@ -12,6 +12,7 @@ import type { DesignNode, Matrix } from './model'
 import type { Editor, View } from './engine'
 import { desktopBridge } from './desktop'
 import { dispatchEditorCommand } from './editor-commands'
+import { useEditorReadOnly } from './editor-selectors'
 import { useFigmaDevMode } from './figma-dev-mode'
 import { normalizeSafePrototypeUrl } from './prototype'
 import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
@@ -44,8 +45,9 @@ export const CanvasSelectionFloatingActions = memo(function CanvasSelectionFloat
   const shortcutProfile = useShortcutProfile()
   const shortcutProfileMode = useShortcutProfileMode()
   const devMode = useFigmaDevMode()
+  const editorReadOnly = useEditorReadOnly(editor)
   const figmaDev = uiMode === 'figma' && devMode
-  const readOnly = editor.readOnly || figmaDev
+  const readOnly = editorReadOnly || editor.readOnly || figmaDev
   const doc = editor.state.doc
   const parents = editor.parentMap(doc)
   const locked = isEffectivelyLocked(doc, node.id, parents)
@@ -99,7 +101,7 @@ export const CanvasSelectionFloatingActions = memo(function CanvasSelectionFloat
       data-testid="canvas-add-variant-btn" data-figma-add-variant={node.id}
       style={{ left: 0, top: 0, transform: `translate3d(${left}px, ${top}px, 0)` }}
       onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
-      onClick={() => { editor.addVariant(firstVariant); onRestoreFocus() }}>
+      onClick={() => { if (!editor.readOnly && !figmaDev) { editor.addVariant(firstVariant); onRestoreFocus() } }}>
       <svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
         <circle cx="6.5" cy="6.5" r="5.5" />
         <path d="M3.5 6.5h6M6.5 3.5v6" />
@@ -123,6 +125,7 @@ export const CanvasSelectionFloatingActions = memo(function CanvasSelectionFloat
     data-sketch-add-variant={node.id} style={{ left: 0, top: 0, transform: `translate3d(${variantLeft}px, ${variantTop}px, 0)` }}
     onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
     onClick={() => {
+      if (editor.readOnly) return
       if (editor.state.selection.length === 1 && editor.state.selection[0] === node.id)
         void dispatchEditorCommand(editor, 'create-component')
       onRestoreFocus()

@@ -1,3 +1,4 @@
+import { useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
 import { AppSelect, type AppSelectOption } from './AppSelect'
 import { effectiveNodeVariableModes, setEffectiveNodeVariableMode } from './design-system'
@@ -23,10 +24,11 @@ function canEditNodeVariableModes(doc: DesignDocument, ids: readonly string[], p
 /** Per-collection mode on the selected layers, including Auto to inherit. */
 export function LayerVariableModes({ editor, ids }: { editor: Editor; ids: string[] }) {
   const { locale, tr } = usePropertyText()
+  const readOnly = useEditorReadOnly(editor)
   const doc = editor.state.doc
   const collections = Object.entries(doc.designSystem?.collections || {})
   if (!ids.length || !collections.length) return null
-  const disabled = editor.readOnly || !canEditNodeVariableModes(doc, ids, editor.parentMap(doc))
+  const disabled = readOnly || editor.readOnly || editor.state.busy || editor.interactionActive || !canEditNodeVariableModes(doc, ids, editor.parentMap(doc))
   return <div className="layer-variable-modes" aria-label={tr('应用变量模式')}>
     <span>{tr('应用变量模式')}</span>
     {collections.map(([id, collection]) => {

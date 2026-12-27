@@ -203,17 +203,30 @@ test('CPU: structured BUSY preserves pending dirty records and retries on the ne
  assert.equal(saved.includes('secret'), false)
 })
 
-test('CPU: PERMISSION_DENIED is reported as host-disabled without retry storm (#6135)', async () => {
- let writes = 0
+test('CPU: PERMISSION_DENIED is reported as host-disabled without retry storm (#6135, #7797)', async () => {
+ let readDeniedWrites = 0
  const denied = Object.assign(new Error('denied'), { code: 'PERMISSION_DENIED' })
- const store = createDiagnosticStore({ ...opts, adapter: { read: () => { throw denied }, write: () => { writes++; throw denied } } })
+ const store = createDiagnosticStore({ ...opts, adapter: { read: () => { throw denied }, write: () => { readDeniedWrites++; throw denied } } })
  await store.ready
  assert.equal(store.snapshot().status, 'host-disabled')
  store.record({ component: 'storage', code: 'STORAGE_ERROR' })
  await store.flush()
  await new Promise(resolve => setTimeout(resolve, 15))
- assert.equal(writes, 1)
+ assert.equal(readDeniedWrites, 0)
  assert.equal(store.snapshot().status, 'host-disabled')
+
+ let writeDeniedWrites = 0
+ const writeDeniedStore = createDiagnosticStore({ ...opts, adapter: { read: () => null, write: () => { writeDeniedWrites++; throw denied } } })
+ await writeDeniedStore.ready
+ writeDeniedStore.record({ component: 'storage', code: 'STORAGE_ERROR' })
+ await writeDeniedStore.flush()
+ assert.equal(writeDeniedWrites, 1)
+ assert.equal(writeDeniedStore.snapshot().status, 'host-disabled')
+ writeDeniedStore.record({ component: 'storage', code: 'TIMEOUT' })
+ await writeDeniedStore.flush()
+ await new Promise(resolve => setTimeout(resolve, 15))
+ assert.equal(writeDeniedWrites, 1)
+ assert.equal(writeDeniedStore.snapshot().status, 'host-disabled')
 })
 
 test('CPU: supplied host requestId is preserved and duplicate rows are coalesced (#5984)', async () => {

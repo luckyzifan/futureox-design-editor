@@ -1,7 +1,7 @@
 import { useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { useInterfacePreferences } from './interface-preference'
-import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { modalBackdropProps, modalKeyDown, useModalOwnership } from './modal-keyboard'
 import type { SketchImageAppearancePrompt } from './sketch-image-appearance-refusal'
 export { isSketchImageAppearanceRefusal, type SketchImageAppearancePrompt } from './sketch-image-appearance-refusal'
 
@@ -16,10 +16,7 @@ export function SketchImageAppearanceDialog({prompt, busy, onCancel, onConfirm}:
   const cancel = useRef<HTMLButtonElement>(null)
   useModalOwnership(dialog, cancel)
   const title = en ? 'Sketch cannot preserve image adjustments losslessly' : 'Sketch 无法无损保留图片调整'
-  return createPortal(<div className="frame-preset-backdrop" onPointerDown={event => {
-    event.stopPropagation()
-    if (event.target === event.currentTarget && !busy) onCancel()
-  }}>
+  return createPortal(<div className="frame-preset-backdrop" {...modalBackdropProps(() => { if (!busy) onCancel() })}>
     <section ref={dialog} tabIndex={-1} className="frame-preset-panel sketch-replacement-panel"
       role="dialog" aria-modal="true" aria-label={title} onKeyDown={event => modalKeyDown(event, () => { if (!busy) onCancel() })}>
       <header><strong>{title}</strong></header>
@@ -34,7 +31,7 @@ export function SketchImageAppearanceDialog({prompt, busy, onCancel, onConfirm}:
             </li>)}
           </ul>
           <div className="sketch-dialog-actions">
-            <button ref={cancel} className="dialog-btn primary" onClick={onCancel}>{en ? 'Done' : '完成'}</button>
+            <button type="button" ref={cancel} className="dialog-btn primary" onClick={onCancel}>{en ? 'Done' : '完成'}</button>
           </div>
         </> : <>
           <p className="dialog-status-note">{en
@@ -44,8 +41,8 @@ export function SketchImageAppearanceDialog({prompt, busy, onCancel, onConfirm}:
             ? `The image-preserving copy also contains conflicting embedded fonts named ${prompt.fontConflict}. A compatible copy can deduplicate them, which may change text appearance. Review the losses before saving.`
             : `保留外观的副本中还有重名嵌入字体 ${prompt.fontConflict}。兼容副本可去重字体，但文字外观可能改变；保存前请查看损失提示。`}</p>}
           <div className="sketch-dialog-actions">
-            <button ref={cancel} className="dialog-btn" disabled={busy} onClick={onCancel}>{en ? 'Cancel' : '取消'}</button>
-            <button className="dialog-btn primary" disabled={busy} onClick={onConfirm}>{busy
+            <button type="button" ref={cancel} className="dialog-btn" disabled={busy} onClick={onCancel}>{en ? 'Cancel' : '取消'}</button>
+            <button type="button" className="dialog-btn primary" disabled={busy} onClick={onConfirm}>{busy
               ? (en ? 'Exporting…' : '正在导出…')
               : prompt.fontConflict ? (en ? 'Preserve Appearance and Review Font Deduplication' : '保留外观并审核字体去重') : (en ? 'Preserve Appearance and Export' : '保留外观并导出')}</button>
           </div>

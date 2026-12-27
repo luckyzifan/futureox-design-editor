@@ -76,7 +76,7 @@ export async function loadProviderQuotas(desktop?: DesktopBridge | null): Promis
     const res = await bridge.designAgent.getConfig().catch(() => null)
     if (res?.status === 'ok' && res.config) {
       const remote = normalizeQuotas((res.config as { quotas?: unknown }).quotas)
-      if (remote && Object.keys(remote).length > 0) {
+      if (remote !== null) {
         writeLocal(QUOTA_KEY, remote)
         return remote
       }
@@ -322,7 +322,7 @@ export async function setDesignMemoryEnabled(enabled: boolean, desktop?: Desktop
       notifyChange()
       return res.enabled
     }
-    return false
+    throw hostFailure(res, '设计记忆开关保存失败')
   }
   const state = readMemoryState()
   state.enabled = enabled
@@ -438,12 +438,14 @@ export async function searchDesignMemories(
   }
   const state = readMemoryStateForSearch()
   if (state.enabled === false) return []
+  const maxHits = Number.isFinite(limit) ? Math.max(0, Math.min(300, Math.trunc(limit))) : 8
+  if (maxHits === 0) return []
   const active = state.items.filter(i => i.enabled !== false)
   const clean = query.trim()
   if (!clean) {
     return [...active]
       .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt)
-      .slice(0, limit)
+      .slice(0, maxHits)
       .map(item => ({ ...item }))
   }
   const qSet = new Set(tokenizeCjk(clean))
@@ -451,14 +453,15 @@ export async function searchDesignMemories(
   return active
     .map(item => {
       const analysis = memorySearchAnalysis(item)
-      let score = item.pinned ? 1.5 : 0
+      let score = 0
       if (analysis.contentLower.includes(qLower)) score += 4
       for (const t of qSet) if (analysis.tokens.has(t)) score += 1
+      if (score > 0 && item.pinned) score += 1.5
       return { item, score }
     })
     .filter(x => x.score > 0)
     .sort((a, b) => b.score - a.score)
-    .slice(0, limit)
+    .slice(0, maxHits)
     .map(x => ({ ...x.item }))
 }
 
@@ -700,9 +703,10 @@ export async function searchDesignKnowledge(
     if (res.status === 'ok') return res.hits
     throw hostFailure(res, '知识库检索失败')
   }
+  const maxHits = Number.isFinite(limit) ? Math.max(0, Math.min(500, Math.trunc(limit))) : 5
   const clean = query.trim()
   const docs = readKbDocs(readLocalForSearch<unknown>(KB_KEY, [])).filter(d => d.enabled !== false)
-  if (!clean || !docs.length) return []
+  if (!clean || !docs.length || maxHits === 0) return []
   const qTerms = [...new Set(tokenizeCjk(clean))]
   if (!qTerms.length) return []
   const shards: Array<{ doc: StoredKbDoc; analysis: KbDocAnalysis; offset: number; count: number }> = []
@@ -785,7 +789,7 @@ export async function searchDesignKnowledge(
     if (score > 0) scored.push({ shard, local, score })
   }
   scored.sort((a, b2) => b2.score - a.score)
-  return scored.slice(0, limit).map(({ shard, local, score }) => {
+  return scored.slice(0, maxHits).map(({ shard, local, score }) => {
     const chunk = shard.doc.chunks[local]
     return {
       docId: shard.doc.id,
@@ -860,9 +864,17 @@ export async function getGatewayConfig(desktop?: DesktopBridge | null): Promise<
     if (res?.status === 'ok' && res.config) return res.config
   }
   const stored = readLocal<Partial<GatewayConfigView>>(GATEWAY_KEY, {})
+  const cooldownSecs = typeof stored.cooldownSecs === 'number' && Number.isFinite(stored.cooldownSecs)
+    ? Math.max(0, Math.min(3600, Math.round(stored.cooldownSecs)))
+    : DEFAULT_GATEWAY_CONFIG.cooldownSecs
+  const autoCompactTokens = typeof stored.autoCompactTokens === 'number' && Number.isFinite(stored.autoCompactTokens)
+    ? Math.max(4000, Math.min(500_000, Math.round(stored.autoCompactTokens)))
+    : DEFAULT_GATEWAY_CONFIG.autoCompactTokens
   return {
     ...DEFAULT_GATEWAY_CONFIG,
     ...stored,
+    cooldownSecs,
+    autoCompactTokens,
     privacy: {
       ...DEFAULT_GATEWAY_CONFIG.privacy,
       ...(stored.privacy || {}),
@@ -919,12 +931,18 @@ export async function saveGatewayConfig(
     update.privacy.appendAllowlist !== undefined
   )
     writeLocal(GATEWAY_SECRETS_KEY, { customSecrets: nextCustomSecrets, allowlist: nextAllowlist })
+  const cooldownSecs = typeof update.cooldownSecs === 'number' && Number.isFinite(update.cooldownSecs)
+    ? Math.max(0, Math.min(3600, Math.round(update.cooldownSecs)))
+    : (Number.isFinite(previous.cooldownSecs) ? previous.cooldownSecs : DEFAULT_GATEWAY_CONFIG.cooldownSecs)
+  const autoCompactTokens = typeof update.autoCompactTokens === 'number' && Number.isFinite(update.autoCompactTokens)
+    ? Math.max(4000, Math.min(500_000, Math.round(update.autoCompactTokens)))
+    : (Number.isFinite(previous.autoCompactTokens) ? previous.autoCompactTokens : DEFAULT_GATEWAY_CONFIG.autoCompactTokens)
   const view: GatewayConfigView = {
     autoFallback: update.autoFallback,
     fallbackOrder: update.fallbackOrder,
-    cooldownSecs: Math.max(0, Math.min(3600, update.cooldownSecs)),
+    cooldownSecs,
     defaultPermissionMode: update.defaultPermissionMode,
-    autoCompactTokens: Math.max(4000, Math.min(500_000, update.autoCompactTokens)),
+    autoCompactTokens,
     privacy: {
       enabled: update.privacy.enabled,
       strictEntropy: update.privacy.strictEntropy,
@@ -986,7 +1004,59 @@ export async function testPrivacyRedaction(
   ].filter(Boolean))
   const hits: PrivacyHit[] = []
   const blockedKinds: string[] = []
-  let maskedText = text
+  type PrivacySegment = { text: string; protected: boolean }
+  let segments: PrivacySegment[] = [{ text, protected: false }]
+  const applyRegex = (
+    re: RegExp,
+    onMatch: (match: string) => { prefix?: string; placeholder: string } | null,
+  ) => {
+    const next: PrivacySegment[] = []
+    for (const seg of segments) {
+      if (seg.protected || !seg.text) {
+        next.push(seg)
+        continue
+      }
+      re.lastIndex = 0
+      let cursor = 0
+      for (let match = re.exec(seg.text); match; match = re.exec(seg.text)) {
+        const matched = match[0]
+        if (!matched) {
+          re.lastIndex += 1
+          continue
+        }
+        const replaced = onMatch(matched)
+        if (!replaced) continue
+        if (match.index > cursor) next.push({ text: seg.text.slice(cursor, match.index), protected: false })
+        if (replaced.prefix) next.push({ text: replaced.prefix, protected: false })
+        next.push({ text: replaced.placeholder, protected: true })
+        cursor = match.index + matched.length
+      }
+      if (cursor < seg.text.length) next.push({ text: seg.text.slice(cursor), protected: false })
+    }
+    segments = next
+  }
+  const applyLiteral = (needle: string, placeholder: string, shouldMask: boolean): boolean => {
+    let found = false
+    const next: PrivacySegment[] = []
+    for (const seg of segments) {
+      if (seg.protected || !seg.text.includes(needle)) {
+        next.push(seg)
+        continue
+      }
+      found = true
+      if (!shouldMask) {
+        next.push(seg)
+        continue
+      }
+      const parts = seg.text.split(needle)
+      for (let i = 0; i < parts.length; i += 1) {
+        if (parts[i]) next.push({ text: parts[i], protected: false })
+        if (i + 1 < parts.length) next.push({ text: placeholder, protected: true })
+      }
+    }
+    if (shouldMask && found) segments = next
+    return found
+  }
   const patterns: Array<{ kind: string; re: RegExp }> = [
     { kind: 'PRIVATE_KEY', re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g },
     { kind: 'API_KEY', re: /\b(?:sk-(?:ant-|proj-|or-)?[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{35}|AKIA[0-9A-Z]{16})\b/g },
@@ -998,39 +1068,43 @@ export async function testPrivacyRedaction(
   let idx = 1
   for (const { kind, re } of patterns) {
     const action = effectiveKindActions[kind] || 'mask'
-    maskedText = maskedText.replace(re, match => {
-      if (allowlist.has(match.trim())) return match
+    applyRegex(re, match => {
+      if (allowlist.has(match.trim())) return null
       const placeholder = `{{${kind}_${String(idx++).padStart(4, '0')}abcd}}`
       hits.push({ kind, prefix: match.slice(0, 6), length: match.length, placeholder, action })
       if (action === 'block' && !blockedKinds.includes(kind)) blockedKinds.push(kind)
-      if (action !== 'mask') return match
+      if (action !== 'mask') return null
       const separator = /^[^\s=:]+[\s]*[=:][\s]*/.exec(match)?.[0]
-      return kind === 'PASSWORD' && separator ? `${separator}${placeholder}` : placeholder
+      return kind === 'PASSWORD' && separator
+        ? { prefix: separator, placeholder }
+        : { placeholder }
     })
   }
   if (effectiveStrictEntropy) {
     const action = effectiveKindActions.API_KEY || 'mask'
-    maskedText = maskedText.replace(/\b[A-Za-z0-9+/=_-]{24,}\b/g, match => {
-      if (match.startsWith('{{') || allowlist.has(match) || !/[A-Za-z]/.test(match) || !/\d/.test(match)) return match
+    applyRegex(/\b[A-Za-z0-9+/=_-]{24,}\b/g, match => {
+      if (match.startsWith('{{') || allowlist.has(match) || !/[A-Za-z]/.test(match) || !/\d/.test(match)) return null
       const counts = new Map<string, number>()
       for (const char of match) counts.set(char, (counts.get(char) ?? 0) + 1)
       const entropy = -[...counts.values()].reduce((sum, count) => sum + (count / match.length) * Math.log2(count / match.length), 0)
-      if (entropy < 3.2) return match
+      if (entropy < 3.2) return null
       const placeholder = `{{API_KEY_${String(idx++).padStart(4, '0')}abcd}}`
       hits.push({ kind: 'API_KEY', prefix: match.slice(0, 6), length: match.length, placeholder, action })
       if (action === 'block' && !blockedKinds.includes('API_KEY')) blockedKinds.push('API_KEY')
-      return action === 'mask' ? placeholder : match
+      return action === 'mask' ? { placeholder } : null
     })
   }
   for (const sec of secrets) {
     const clean = sec.trim()
-    if (clean.length < 4 || allowlist.has(clean) || !maskedText.includes(clean)) continue
+    if (clean.length < 4 || allowlist.has(clean)) continue
     const action = effectiveKindActions.CUSTOM || 'mask'
-    const placeholder = `{{CUSTOM_${String(idx++).padStart(4, '0')}abcd}}`
+    const placeholder = `{{CUSTOM_${String(idx).padStart(4, '0')}abcd}}`
+    if (!applyLiteral(clean, placeholder, action === 'mask')) continue
+    idx += 1
     hits.push({ kind: 'CUSTOM', prefix: clean.slice(0, 4), length: clean.length, placeholder, action })
     if (action === 'block' && !blockedKinds.includes('CUSTOM')) blockedKinds.push('CUSTOM')
-    if (action === 'mask') maskedText = maskedText.split(clean).join(placeholder)
   }
+  const maskedText = segments.map(seg => seg.text).join('')
   return { maskedText, hits, blockedKinds }
 }
 
@@ -1069,7 +1143,10 @@ export async function getUsageSummary(desktop?: DesktopBridge | null): Promise<U
 export async function resetUsageLedger(desktop?: DesktopBridge | null): Promise<void> {
   const bridge = desktop ?? desktopBridge()
   if (bridge?.designAgent?.resetUsage) {
-    await bridge.designAgent.resetUsage()
+    const res = await bridge.designAgent.resetUsage()
+    if (res && res.status !== 'ok') {
+      throw hostFailure(res, '用量账本重置失败')
+    }
     notifyChange()
     return
   }

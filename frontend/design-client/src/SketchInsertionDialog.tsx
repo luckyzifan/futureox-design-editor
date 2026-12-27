@@ -47,8 +47,13 @@ export function SketchInsertionDialog({ editor, anchor, onClose }: {
   const insertCount = useRef(0)
   const doc = useSyncExternalStore(editor.subscribe, () => editor.authoredDocument)
   const readOnly = useEditorReadOnly(editor)
+  const interactionBlocked = useSyncExternalStore(
+    editor.subscribe,
+    () => editor.state.busy || editor.interactionActive,
+    () => editor.state.busy || editor.interactionActive,
+  )
   const insertionBlocked = () => editor.readOnly || isProtectedPage(editor.authoredDocument, anchor.page)
-  const disableConfirm = readOnly || isProtectedPage(doc, anchor.page)
+  const disableConfirm = readOnly || interactionBlocked || editor.state.busy || editor.interactionActive || isProtectedPage(doc, anchor.page)
   const libraries = useMemo(() => allSketchLibraries(doc)
     .filter(lib => !sketchLibraryDisabledForDocument(doc, lib.id)), [doc, libraryRevision])
   const sourceFilter = requestedSource === 'document' || libraries.some(lib => lib.id === requestedSource)

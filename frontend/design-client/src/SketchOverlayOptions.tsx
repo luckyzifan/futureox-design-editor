@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react'
 import { useEditorReadOnly } from './editor-selectors'
 import { availableSketchColor } from './sketch-find-color'
 import { SketchSelect } from './SketchSelect'
@@ -52,6 +53,11 @@ export function SketchOverlayOptions({ editor, frame: frameProp, frames, source,
   editor: Editor; frame?: DesignNode; frames?: readonly DesignNode[]; source?: DesignNode; english: boolean
 }) {
   const readOnly = useEditorReadOnly(editor)
+  const interactionBlocked = useSyncExternalStore(
+    editor.subscribe,
+    () => editor.state.busy || editor.interactionActive,
+    () => editor.state.busy || editor.interactionActive,
+  )
   const targets = frames ?? (frameProp ? [frameProp] : [])
   const frame = targets[0]
   if (!frame) return null
@@ -65,16 +71,16 @@ export function SketchOverlayOptions({ editor, frame: frameProp, frames, source,
   const session = editor.sessionGeneration
   const parents = editor.parentMap()
   const canWrite = () => {
-    if (editor.readOnly || editor.sessionGeneration !== session) return false
+    if (editor.readOnly || editor.state.busy || editor.interactionActive || editor.sessionGeneration !== session) return false
     const current = editor.state.doc
     const tree = editor.parentMap(current)
     if (!targets.every(target => canEditSketchOverlayFrame(current, current.nodes[target.id], tree))) return false
     const editable = sketchWireSources(editor)
     return source ? editable.includes(source.id) : targets.every(target => editable.includes(target.id))
   }
-  const disabled = readOnly || !canWrite()
+  const disabled = readOnly || interactionBlocked || !canWrite()
   const update = (write: (doc: DesignDocument, target: DesignNode) => void) =>
-    canWrite() && editor.change('修改覆盖层选项', draft => {
+    canWrite() && editor.change(english ? 'Edit overlay options' : '修改覆盖层选项', draft => {
       const writable = source ? [draft.nodes[frame.id]] : targets.map(target => draft.nodes[target.id])
       for (const target of writable) {
         if (!target || !sketchOverlay(draft, target)) continue

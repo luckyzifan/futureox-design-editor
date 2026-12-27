@@ -1,9 +1,10 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
+import { useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
 import { applyFrameSizePreset, filterFramePresets } from './frame-presets'
 import { useInterfacePreferences } from './interface-preference'
-import { modalKeyDown } from './modal-keyboard'
+import { isCompositionKey, menuOverlayOwnsEscape, modalBackdropProps, modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { sketchLibraryDisabledForDocument } from './sketch-library-external'
 import { sketchLibraryRegistryRevision, subscribeSketchLibraryRegistry } from './sketch-library-registry'
 import { replaceSketchTemplateWith, sketchTemplates, sketchTemplateTargetGate } from './sketch-templates'
@@ -22,12 +23,12 @@ export function SketchTemplateReplacementDialog({
   const { locale, uiMode } = useInterfacePreferences()
   const en = locale === 'en'
   const doc = useSyncExternalStore(editor.subscribe, () => editor.authoredDocument)
-  const readOnly = useSyncExternalStore(editor.subscribe, () => editor.readOnlyMessage)
+  const isReadOnly = useEditorReadOnly(editor)
+  const readOnly = isReadOnly ? (editor.readOnlyMessage || (en ? 'Read-only' : '只读')) : undefined
   const libraryRevision = useSyncExternalStore(subscribeSketchLibraryRegistry, sketchLibraryRegistryRevision, () => 0)
   const [query, setQuery] = useState('')
   const [error, setError] = useState('')
   const dialog = useRef<HTMLElement>(null)
-  const backdrop = useRef<HTMLDivElement>(null)
   const search = useRef<HTMLInputElement>(null)
   const target = doc.nodes[targetId]
   const graphic = !!target?.graphic
@@ -42,25 +43,22 @@ export function SketchTemplateReplacementDialog({
     : filterFramePresets(query, 'all', uiMode === 'sketch' ? 'sketch' : 'figma'),
   [graphic, query, uiMode])
   const title = en ? 'Choose Template' : '选择模板'
-  useLayoutEffect(() => {
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    const background = [...document.body.children]
-      .filter(element => element !== backdrop.current)
-      .map(element => ({ element, inert: element.getAttribute('inert') }))
-    background.forEach(({ element }) => element.setAttribute('inert', ''))
-    search.current?.focus()
-    return () => {
-      background.forEach(({ element, inert }) => inert === null ? element.removeAttribute('inert') : element.setAttribute('inert', inert))
-      if (previous?.isConnected && !previous.closest('[role="menu"]')) previous.focus()
-      else document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus()
-    }
-  }, [])
+  useModalOwnership(dialog, search)
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return
+      if (
+        event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        isCompositionKey(event) ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.shiftKey ||
+        menuOverlayOwnsEscape()
+      ) return
       event.preventDefault()
       event.stopPropagation()
-      onClose()
+      if (!event.repeat) onClose()
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
@@ -90,10 +88,7 @@ export function SketchTemplateReplacementDialog({
   const invalid = !target || target.kind !== 'frame' ||
     sketchTemplateTargetGate(editor.state.doc, editor.state.page, editor.state.selection, editor.parentMap(), targetId) !== 'ready'
   return createPortal(
-    <div className="frame-preset-backdrop" ref={backdrop} onPointerDown={event => {
-      event.stopPropagation()
-      if (event.target === event.currentTarget) onClose()
-    }} onWheel={event => event.stopPropagation()}>
+    <div className="frame-preset-backdrop" {...modalBackdropProps(onClose)} onWheel={event => event.stopPropagation()}>
       <section role="dialog" aria-modal="true" aria-label={title} className="frame-preset-panel template-replacement-panel" ref={dialog}
         onKeyDown={event => modalKeyDown(event, onClose)}>
         <header>

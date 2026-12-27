@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
-import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { modalBackdropProps, modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { commitPendingEdits } from './pending-edits'
 import { useNoticeCountdown } from './notice-countdown'
 import {
@@ -71,10 +71,7 @@ function PromptDialog({ editor, en, prompt, close, apply }: {
   useEffect(() => { if (!choice) input.current?.select() }, [choice])
   const invalidName = !choice && (!name.trim() || hasControlCharacters(name))
   const title = prompt.newPage ? (en ? 'New Page' : '新建页面') : (en ? 'Send To' : '发送至')
-  return createPortal(<div className="modal-backdrop" onPointerDown={e => {
-    e.stopPropagation()
-    if (e.target === e.currentTarget) close()
-  }}>
+  return createPortal(<div className="modal-backdrop" {...modalBackdropProps(close)}>
     <form ref={dialog} className="remote-modal dialog-compact-alert sketch-send-dialog" role="dialog" tabIndex={-1}
       aria-modal="true" aria-label={title} onKeyDown={e => modalKeyDown(e, close)}
       onSubmit={e => { e.preventDefault(); if (!invalidName) apply(choice ? { id: choice } : { newPage: name }) }}>

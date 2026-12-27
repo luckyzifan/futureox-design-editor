@@ -192,6 +192,10 @@ function ownEntry(info) {
   return typeof process.getuid !== 'function' || typeof info.uid !== 'number' || info.uid === process.getuid()
 }
 
+function validTimestamp(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+}
+
 function normalizeHostErrorEntry(value, now) {
   if (!value || typeof value !== 'object') return null
   const event = typeof value.operation === 'string' ? operations.get(value.operation) : undefined
@@ -212,8 +216,9 @@ export function parseHostErrorLog(raw, now = Date.now()) {
   if (value?.schema !== HOST_ERROR_LOG_SCHEMA || !Array.isArray(value.entries) || value.entries.length > HOST_ERROR_LOG_MAX_ENTRIES) {
     throw new Error('Invalid host error log schema')
   }
+  const effectiveNow = validTimestamp(now) ? now : Date.now()
   const dropped = Number.isSafeInteger(value.dropped) && value.dropped >= 0 ? Math.min(value.dropped, Number.MAX_SAFE_INTEGER - 1) : 0
-  return { schema: HOST_ERROR_LOG_SCHEMA, dropped, entries: value.entries.map(entry => normalizeHostErrorEntry(entry, now)).filter(Boolean) }
+  return { schema: HOST_ERROR_LOG_SCHEMA, dropped, entries: value.entries.map(entry => normalizeHostErrorEntry(entry, effectiveNow)).filter(Boolean) }
 }
 
 /** Read and validate this profile's bounded host log without creating files. */
@@ -227,7 +232,9 @@ export function readHostErrorLogSnapshot(directory, now = Date.now()) {
     throw error
   }
   if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) throw new Error('Unsafe host error log directory')
-  if (process.platform !== 'win32' && !ownEntry(dirInfo)) throw new Error('Unsafe host error log directory')
+  if (process.platform !== 'win32' && (!ownEntry(dirInfo) || (dirInfo.mode & 0o077) !== 0)) {
+    throw new Error('Unsafe host error log directory')
+  }
   let fileInfo
   try {
     fileInfo = lstatSync(target)
@@ -236,9 +243,11 @@ export function readHostErrorLogSnapshot(directory, now = Date.now()) {
     throw error
   }
   if (fileInfo.isSymbolicLink() || !fileInfo.isFile()) throw new Error('Unsafe host error log')
-  if (process.platform !== 'win32' && !ownEntry(fileInfo)) throw new Error('Unsafe host error log')
+  if (process.platform !== 'win32' && (!ownEntry(fileInfo) || (fileInfo.mode & 0o077) !== 0)) {
+    throw new Error('Unsafe host error log')
+  }
   if (fileInfo.size > HOST_ERROR_LOG_MAX_BYTES) throw new Error('Host error log is oversized')
-  return parseHostErrorLog(readFileSync(target, 'utf8'), now)
+  return parseHostErrorLog(readFileSync(target, 'utf8'), validTimestamp(now) ? now : Date.now())
 }
 
 async function checkHostErrorLogExportTarget(targetPath) {
@@ -264,6 +273,9 @@ async function checkHostErrorLogExportTarget(targetPath) {
 export async function writeHostErrorLogExport(targetPath, raw, now = Date.now()) {
   if (typeof targetPath !== 'string' || !path.isAbsolute(targetPath) || targetPath.includes('\0')) {
     throw new Error('Invalid host error log export destination')
+  }
+  if (!validTimestamp(now)) {
+    throw new Error('Invalid host error log export timestamp')
   }
   const parsed = parseHostErrorLog(raw, now)
   await checkHostErrorLogExportTarget(targetPath)

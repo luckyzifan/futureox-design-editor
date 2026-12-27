@@ -59,7 +59,8 @@ export function CodeLayerPanel({ editor, node }: { editor: Editor; node: DesignN
   committedRef.current = committedSource
   const lockedRef = useRef(locked)
   lockedRef.current = locked
-  const [result, setResult] = useState<CodeLayerRunResult | null>(null)
+  const [runState, setRunState] = useState<{ nodeId: string; result: CodeLayerRunResult } | null>(null)
+  const result = runState?.nodeId === liveNode.id ? runState.result : null
   const [running, setRunning] = useState(false)
   const [runToken, setRunToken] = useState(0)
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -74,7 +75,12 @@ export function CodeLayerPanel({ editor, node }: { editor: Editor; node: DesignN
   }, [editor, liveNode, source, resumed, draft, sameSource, session])
   const preview = clampCodeLayerSize(Math.min(Math.max(liveNode.width, 1), 640), Math.min(Math.max(liveNode.height, 1), 480))
   useEffect(() => {
-    if (!committedSource) return
+    if (!committedSource) {
+      setRunState(null)
+      setRunning(false)
+      return
+    }
+    const targetNodeId = liveNode.id
     const controller = new AbortController()
     let active = true
     setRunning(true)
@@ -85,18 +91,18 @@ export function CodeLayerPanel({ editor, node }: { editor: Editor; node: DesignN
       signal: controller.signal,
     }).then(next => {
       if (!active) return
-      setResult(next)
+      setRunState({ nodeId: targetNodeId, result: next })
       setRunning(false)
     }).catch(() => {
       if (!active) return
-      setResult({ ok: false, code: 'code_layer_error', message: tr('代码图层执行失败') })
+      setRunState({ nodeId: targetNodeId, result: { ok: false, code: 'code_layer_error', message: tr('代码图层执行失败') } })
       setRunning(false)
     })
     return () => {
       active = false
       controller.abort()
     }
-  }, [committedSource, preview.width, preview.height, runToken, tr])
+  }, [liveNode.id, committedSource, preview.width, preview.height, runToken, tr])
   useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas || !result?.ok) return
@@ -117,10 +123,10 @@ export function CodeLayerPanel({ editor, node }: { editor: Editor; node: DesignN
       const outcome = editor.updateProperties([node.id], draft => {
         if (!draft.codeLayer) return
         draft.codeLayer = { ...draft.codeLayer, source: nextSource }
-      }, '编辑代码图层')
+      }, tr('编辑代码图层'))
       if (outcome?.status !== 'committed') {
         if (outcome?.status === 'rejected' && outcome.message) {
-          setResult({ ok: false, code: 'code_layer_invalid', message: outcome.message })
+          setRunState({ nodeId: node.id, result: { ok: false, code: 'code_layer_invalid', message: outcome.message } })
         }
         pendingEditsChanged(editor)
         return 'invalid'
@@ -129,7 +135,8 @@ export function CodeLayerPanel({ editor, node }: { editor: Editor; node: DesignN
       pendingEditsChanged(editor)
       return 'committed'
     } catch (error) {
-      setResult({ ok: false, code: 'code_layer_invalid', message: error instanceof Error ? error.message : tr('代码图层执行失败') })
+      void error
+      setRunState({ nodeId: node.id, result: { ok: false, code: 'code_layer_invalid', message: tr('代码图层执行失败') } })
       return 'invalid'
     }
   }, [editor, node.id, tr, session])
@@ -160,7 +167,7 @@ export function CodeLayerPanel({ editor, node }: { editor: Editor; node: DesignN
       <p className="muted">{tr('本地 QuickJS 零网络沙箱预览；无 DOM、网络、存储或宿主函数权限。')}</p>
       <button type="button" aria-label={tr('移除代码图层')} disabled={locked} onClick={() => {
         if (locked) return
-        editor.updateProperties([node.id], draft => { delete draft.codeLayer }, '移除代码图层')
+        editor.updateProperties([node.id], draft => { delete draft.codeLayer }, tr('移除代码图层'))
       }}>
         {tr('移除代码图层')}
       </button>
@@ -241,7 +248,7 @@ export function CodeLayerSection({ editor, node }: { editor: Editor; node: Desig
         editor.updateProperties([liveNode.id], draft => {
           if (draft.kind === 'frame' && !draft.codeLayer)
             draft.codeLayer = { language: 'javascript', source: DEFAULT_CODE_LAYER_SOURCE, entry: 'render' }
-        }, '添加代码图层')
+        }, tr('添加代码图层'))
       }}>
         {tr('添加代码图层')}
       </button>
