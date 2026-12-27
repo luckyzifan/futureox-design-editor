@@ -444,6 +444,19 @@ export function fitSelectionToPixelBounds(editor: Editor) {
           x: snap(originX + (px - localBox.x) * lsx),
           y: snap(originY + (py - localBox.y) * lsy),
         })
+      } else if (!rotated && scaleX > 1e-9 && scaleY > 1e-9) {
+        const targetSpanX = swappedAxes ? b - y : r - x
+        const targetSpanY = swappedAxes ? r - x : b - y
+        const lsx = !hugWidth && localBox.width > 1e-9 && targetSpanX > 0 ? (targetSpanX / scaleX) / localBox.width : 1
+        const lsy = !hugHeight && localBox.height > 1e-9 && targetSpanY > 0 ? (targetSpanY / scaleY) / localBox.height : 1
+        mapPoint = (px, py) => {
+          const sxCoord = localBox.x + snap((px - localBox.x) * lsx * scaleX) / scaleX
+          const syCoord = localBox.y + snap((py - localBox.y) * lsy * scaleY) / scaleY
+          return {
+            x: Math.abs(sxCoord - px) <= 1e-10 ? px : sxCoord,
+            y: Math.abs(syCoord - py) <= 1e-10 ? py : syCoord,
+          }
+        }
       }
       const geometry = snapVectorLayer(layer, mapPoint)
       const measuredDoc = geometry ? { ...doc, nodes: { ...doc.nodes, [id]: { ...layer, ...geometry } } } : doc
@@ -583,7 +596,7 @@ export function roundSelectionToPixels(editor: Editor) {
     // reject the container. Snap its origin and leave descendants. Frames,
     // sections, graphics and instances carry authored width/height and use the
     // exact-pixel path below so their dimensions round without scaling children.
-    if (layer && layer.kind === 'group' && layer.children.length) {
+    if (layer?.kind === 'group') {
       const box = selectionParentBounds(doc, id, matrix)
       const targetX = nearestPixel(box.x), targetY = nearestPixel(box.y)
       if (targetX === stableEdge(box.x) && targetY === stableEdge(box.y)) return

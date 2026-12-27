@@ -1,7 +1,8 @@
 import { multiply } from './commands/affine'
-import type { ParentMap } from './geometry'
+import { allParents, type ParentMap } from './geometry'
 import { isEffectivelyLocked } from './layer-lock'
 import { defaultSizing, type DesignDocument, type DesignNode, type Matrix, type Paint } from './model'
+import { createProtectedNodeScope, protectedNodeReason } from './protected-node'
 
 export type FlipAxis = 'horizontal' | 'vertical'
 
@@ -49,6 +50,19 @@ function mirrorUvMatrix(axis: FlipAxis): Matrix {
 
 function normalizeMatrixZeros(matrix: Matrix): Matrix {
   return matrix.map(value => (Object.is(value, -0) ? 0 : value)) as Matrix
+}
+
+function reflectUnitCoordinate(value: number): number {
+  const reflected = Math.round((1 - value) * 1e12) / 1e12
+  return Object.is(reflected, -0) ? 0 : reflected
+}
+
+function isFrameFlipBlocked(node: DesignNode, doc?: DesignDocument): boolean {
+  if (node.locked) return true
+  if (!doc) return false
+  const parents = allParents(doc)
+  if (isEffectivelyLocked(doc, node.id, parents)) return true
+  return protectedNodeReason(doc, node.id, createProtectedNodeScope(doc, parents)) !== null
 }
 
 function paintChangesOnMirror(paint: Paint, axis: FlipAxis): boolean {
@@ -112,8 +126,8 @@ function mirrorPaint(paint: Paint, axis: FlipAxis): boolean {
         const cur = points[r * columns + c]
         const mapped = {
           ...src,
-          x: axis === 'horizontal' ? Math.round((1 - src.x) * 1000) / 1000 : src.x,
-          y: axis === 'vertical' ? Math.round((1 - src.y) * 1000) / 1000 : src.y,
+          x: axis === 'horizontal' ? reflectUnitCoordinate(src.x) : src.x,
+          y: axis === 'vertical' ? reflectUnitCoordinate(src.y) : src.y,
         }
         if (mapped.color !== cur.color || mapped.opacity !== cur.opacity ||
             Math.abs(mapped.x - cur.x) > 1e-9 || Math.abs(mapped.y - cur.y) > 1e-9) changed = true
@@ -227,6 +241,7 @@ export function hasUprightFrameAppearanceMirror(node: DesignNode, axis: FlipAxis
  * (radii, cornerStyles, individual stroke weights/sides, variable bindings, and
  * directional gradients) so flipping a frame matches flipping a shape (#7064). */
 export function mirrorUprightFrameAppearance(node: DesignNode, axis: FlipAxis, doc?: DesignDocument): boolean {
+  if (isFrameFlipBlocked(node, doc)) return false
   let changed = directionalFrameChanges(node, axis, true)
   const [tl, tr, br, bl] = node.radii
   if (axis === 'horizontal' ? (tl !== tr || bl !== br) : (tl !== bl || tr !== br)) {
@@ -318,13 +333,24 @@ export function hasFlippedFrameChanges(doc: DesignDocument, flips: ReadonlyMap<s
 
 /** Mirror both auto-layout flow and upright frame appearance for a flipped frame. */
 export function mirrorFlippedFrameNode(node: DesignNode, axis: FlipAxis, doc?: DesignDocument): boolean {
+  if (isFrameFlipBlocked(node, doc)) return false
+  if (doc) {
+    const flow = node.layout && node.layout.mode !== 'none'
+    if (node.children.some(childId => {
+      const child = doc.nodes[childId]
+      return !!child && (flow || pinnedChild(node, child, axis)) && child.locked
+    })) return false
+  }
   const layoutChanged = mirrorAutoLayoutNode(node, axis, doc)
   const appearanceChanged = mirrorUprightFrameAppearance(node, axis, doc)
   let anchorsChanged = false
   if (doc) {
+    const parents = allParents(doc)
+    const scope = createProtectedNodeScope(doc, parents)
     for (const id of node.children) {
       const child = doc.nodes[id]
-      if (!child?.constraints || child.locked || !pinnedChild(node, child, axis)) continue
+      if (!child?.constraints || child.locked || isEffectivelyLocked(doc, id, parents) ||
+          protectedNodeReason(doc, id, scope) !== null || !pinnedChild(node, child, axis)) continue
       child.constraints[axis] = child.constraints[axis] === 'start' ? 'end' : 'start'
       anchorsChanged = true
     }
@@ -357,11 +383,32 @@ function isGridFlowChild(node: DesignNode): boolean {
   return !(node.mask && node.maskType !== 'shape')
 }
 
+function validGridColumns(columns: unknown): number | null {
+  return typeof columns === 'number' && Number.isFinite(columns) && Number.isInteger(columns) && columns >= 1 && columns <= 64
+    ? columns
+    : null
+}
+
+function safePositiveInt(value: unknown, fallback: number, max: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value) && value >= 1
+    ? Math.min(max, value)
+    : fallback
+}
+
+function safeOptionalStart(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value) && value >= 1
+    ? Math.min(256, value)
+    : undefined
+}
+
 /** CSS Grid placement matching design-kernel grid_solver.rs, including the
  * explicit row/column anchor passes and auto-flow cursor advancement. */
 function gridPlacements(node: DesignNode, doc: DesignDocument): { slots: GridSlot[]; rows: number; columns: number } {
-  const layout = node.layout!
-  const columns = Math.max(1, Math.min(64, layout.columns))
+  const layout = node.layout
+  const columns = layout ? validGridColumns(layout.columns) : null
+  if (!layout || columns === null) {
+    return { slots: [], rows: Math.max(1, layout?.gridRows?.length ?? 0), columns: 1 }
+  }
   const order = node.children
     .map((id) => doc.nodes[id])
     .filter((child): child is DesignNode => !!child && isGridFlowChild(child))
@@ -369,16 +416,17 @@ function gridPlacements(node: DesignNode, doc: DesignDocument): { slots: GridSlo
   if (gridReversesFlow(layout)) order.reverse()
   const occupied: boolean[][] = []
   const ensureRows = (end: number) => {
-    while (occupied.length < end) occupied.push(new Array<boolean>(columns).fill(false))
+    const bounded = Math.min(512, Math.max(0, Math.trunc(end)))
+    while (occupied.length < bounded) occupied.push(new Array<boolean>(columns).fill(false))
   }
   const mark = (row: number, col: number, rowSpan: number, colSpan: number) => {
     ensureRows(row + rowSpan)
-    for (let r = row; r < row + rowSpan; r++) {
+    for (let r = row; r < row + rowSpan && r < occupied.length; r++) {
       for (let c = col; c < Math.min(columns, col + colSpan); c++) occupied[r][c] = true
     }
   }
   const isFree = (row: number, col: number, rowSpan: number, colSpan: number) => {
-    if (col + colSpan > columns) return false
+    if (col + colSpan > columns || row + rowSpan > 512) return false
     ensureRows(row + rowSpan)
     for (let r = row; r < row + rowSpan; r++) {
       for (let c = col; c < col + colSpan; c++) if (occupied[r][c]) return false
@@ -389,10 +437,10 @@ function gridPlacements(node: DesignNode, doc: DesignDocument): { slots: GridSlo
   const spans = (id: string) => {
     const sizing = doc.nodes[id].sizing
     return {
-      colSpan: Math.max(1, Math.min(columns, sizing?.columnSpan ?? 1)),
-      rowSpan: Math.max(1, sizing?.rowSpan ?? 1),
-      columnStart: sizing?.columnStart,
-      rowStart: sizing?.rowStart,
+      colSpan: safePositiveInt(sizing?.columnSpan, 1, columns),
+      rowSpan: safePositiveInt(sizing?.rowSpan, 1, 256),
+      columnStart: safeOptionalStart(sizing?.columnStart),
+      rowStart: safeOptionalStart(sizing?.rowStart),
     }
   }
   // Pass 1: definite row + column placement.
@@ -461,15 +509,26 @@ function gridPlacements(node: DesignNode, doc: DesignDocument): { slots: GridSlo
 function mirrorGridLayout(node: DesignNode, axis: FlipAxis, doc?: DesignDocument): boolean {
   const layout = node.layout
   if (!layout) return false
-  if (node.locked || (doc && (isEffectivelyLocked(doc, node.id) || node.children.some(childId => Boolean(doc.nodes[childId]?.locked))))) {
+  if (isFrameFlipBlocked(node, doc) || (doc && node.children.some(childId => Boolean(doc.nodes[childId]?.locked)))) {
     return false
   }
-  const columns = Math.max(1, Math.min(64, layout.columns))
+  const columns = validGridColumns(layout.columns)
+  if (columns === null) return false
   const placements = doc ? gridPlacements(node, doc) : undefined
   const rows = placements?.rows ?? Math.max(1, layout.gridRows?.length ?? 0)
   mirrorLayoutPadding(node, layout, axis)
   if (axis === 'horizontal') {
-    if (layout.gridColumns && layout.gridColumns.length > 1) layout.gridColumns = [...layout.gridColumns].reverse()
+    if (layout.gridColumns?.length) {
+      // Explicit column tracks are a prefix; materialize implicit flex tracks
+      // symmetrically with gridRows so fixed tracks follow mirrored children.
+      const tracks = layout.gridColumns
+      if (columns <= 64) {
+        const implicit = () => ({ mode: 'flex' as const, value: 1 })
+        layout.gridColumns = Array.from({ length: columns }, (_, index) => tracks[index] ?? implicit()).reverse()
+      } else if (tracks.length > 1) {
+        layout.gridColumns = [...tracks].reverse()
+      }
+    }
     layout.justify = swapStartEnd(layout.justify) as typeof layout.justify
   } else {
     if (layout.gridRows?.length) {
@@ -511,10 +570,13 @@ function mirrorGridLayout(node: DesignNode, axis: FlipAxis, doc?: DesignDocument
         let changed = false
         if (axis === 'horizontal') {
           if (sizing.columnStart !== undefined) {
-            const span = Math.max(1, Math.min(columns, sizing.columnSpan ?? 1))
-            const col = Math.max(0, Math.min(columns - span, sizing.columnStart - 1))
-            sizing.columnStart = columns - col - span + 1
-            changed = true
+            const safeStart = safeOptionalStart(sizing.columnStart)
+            if (safeStart !== undefined) {
+              const span = safePositiveInt(sizing.columnSpan, 1, columns)
+              const col = Math.max(0, Math.min(columns - span, safeStart - 1))
+              sizing.columnStart = columns - col - span + 1
+              changed = true
+            }
           }
           if (sizing.justifySelf) {
             sizing.justifySelf = swapStartEnd(sizing.justifySelf) as typeof sizing.justifySelf
@@ -522,10 +584,13 @@ function mirrorGridLayout(node: DesignNode, axis: FlipAxis, doc?: DesignDocument
           }
         } else {
           if (sizing.rowStart !== undefined) {
-            const span = Math.max(1, sizing.rowSpan ?? 1)
-            const row = Math.max(0, sizing.rowStart - 1)
-            sizing.rowStart = Math.max(1, rows - row - span + 1)
-            changed = true
+            const safeStart = safeOptionalStart(sizing.rowStart)
+            if (safeStart !== undefined) {
+              const span = safePositiveInt(sizing.rowSpan, 1, 256)
+              const row = Math.max(0, safeStart - 1)
+              sizing.rowStart = Math.max(1, rows - row - span + 1)
+              changed = true
+            }
           }
           if (sizing.alignSelf) {
             sizing.alignSelf = swapStartEnd(sizing.alignSelf) as typeof sizing.alignSelf
@@ -551,7 +616,7 @@ function mirrorGridLayout(node: DesignNode, axis: FlipAxis, doc?: DesignDocument
 export function mirrorAutoLayoutNode(node: DesignNode, axis: FlipAxis, doc?: DesignDocument): boolean {
   const layout = node.layout
   if (!layout) return false
-  if (node.locked || (doc && (isEffectivelyLocked(doc, node.id) || node.children.some(childId => Boolean(doc.nodes[childId]?.locked))))) {
+  if (isFrameFlipBlocked(node, doc) || (doc && node.children.some(childId => Boolean(doc.nodes[childId]?.locked)))) {
     return false
   }
   if (layout.mode === 'grid') return mirrorGridLayout(node, axis, doc)

@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
 import { Editor } from './engine'
+import { interfacePreference } from './interface-preference'
 import { initializePicking } from './kernel/picking'
 import { createMeshPreset, resizeMeshGradient, type MeshGradient } from './mesh-gradient'
 import { MeshGradientEditor } from './MeshGradientEditor'
@@ -69,6 +70,7 @@ afterEach(() => {
     mounted = null
   }
   while (editors.length) editors.pop()?.dispose()
+  interfacePreference.reset()
 })
 
 describe('#7514 MeshGradientEditor lock/readOnly preview guards and 4x4 preset detection', () => {
@@ -113,7 +115,8 @@ describe('#7514 MeshGradientEditor lock/readOnly preview guards and 4x4 preset d
     const editor = new Editor(validateDocument(doc))
     editors.push(editor)
 
-    // 1. Locked layer
+    // 1. Locked layer in Sketch mode (Figma mode preserves inspector editability per #8178)
+    interfacePreference.set({ uiMode: 'sketch' })
     editor.select([lockedRect.id])
     const onChangeLocked = vi.fn()
     const viewLocked = mount(

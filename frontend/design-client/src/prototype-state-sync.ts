@@ -115,7 +115,10 @@ export function propagateCrossFrameInstanceStates(
       const idx = pathCursor.get(pathKey) ?? 0
       pathCursor.set(pathKey, idx + 1)
       const matched = pathMatches[idx]
-      if (!matched) continue
+      if (!matched) {
+        unmatchedTargets.push(target)
+        continue
+      }
       consumedSources.add(matched)
       if (Object.hasOwn(instanceStates, matched.stateKey)) {
         instanceStates[target.stateKey] = instanceStates[matched.stateKey]
@@ -238,36 +241,55 @@ function resolveVariantTargetForInstance(
     resolvedAxes.push({ axis, kind: variable.kind, value: resolvedValue, axisValues })
   }
   if (!resolvedAxes.length) return undefined
-  const boundAxisSet = new Set(resolvedAxes.map(entry => entry.axis))
+  const matchedAnyMemberAxes = new Set<string>()
+  for (const entry of resolvedAxes) {
+    for (const memberId of members) {
+      const candidateAxis = doc.nodes[memberId]?.component?.variants[entry.axis]
+      if (candidateAxis !== undefined && variantAxisValueMatches(candidateAxis, entry.kind, entry.value, entry.axisValues)) {
+        matchedAnyMemberAxes.add(entry.axis)
+        break
+      }
+    }
+  }
   let bestId: string | undefined
   let bestBound = 0
   let bestUnbound = -1
+  let bestPreservedBound = -1
   let bestIsCurrent = -1
   for (const memberId of members) {
     const comp = doc.nodes[memberId]?.component
     if (!comp) continue
     let boundMatches = 0
+    const matchedOnCandidate = new Set<string>()
     for (const entry of resolvedAxes) {
       const candidateAxis = comp.variants[entry.axis]
       if (candidateAxis !== undefined && variantAxisValueMatches(candidateAxis, entry.kind, entry.value, entry.axisValues)) {
         boundMatches += 1
+        matchedOnCandidate.add(entry.axis)
       }
     }
     if (boundMatches === 0) continue
     let unboundMatches = 0
+    let preservedBoundMatches = 0
     for (const [key, prevVal] of Object.entries(source.component.variants)) {
-      if (!boundAxisSet.has(key) && comp.variants[key] === prevVal) unboundMatches += 1
+      if (comp.variants[key] !== prevVal) continue
+      if (!matchedAnyMemberAxes.has(key)) unboundMatches += 1
+      else if (!matchedOnCandidate.has(key)) preservedBoundMatches += 1
     }
     const isCurrent = memberId === source.id ? 1 : 0
     if (
       boundMatches > bestBound ||
       (boundMatches === bestBound && (
         unboundMatches > bestUnbound ||
-        (unboundMatches === bestUnbound && isCurrent > bestIsCurrent)
+        (unboundMatches === bestUnbound && (
+          preservedBoundMatches > bestPreservedBound ||
+          (preservedBoundMatches === bestPreservedBound && isCurrent > bestIsCurrent)
+        ))
       ))
     ) {
       bestBound = boundMatches
       bestUnbound = unboundMatches
+      bestPreservedBound = preservedBoundMatches
       bestIsCurrent = isCurrent
       bestId = memberId
     }
@@ -388,6 +410,25 @@ function collectionAncestorsSafe(system: DesignSystem, collectionId: string): Se
   return ancestors
 }
 
+function relatedCollectionsSafe(system: DesignSystem, collectionId: string): Set<string> {
+  const related = collectionAncestorsSafe(system, collectionId)
+  // Include extended collections that descend from any affected collection.
+  let grew = true
+  let guard = 0
+  while (grew && guard <= 16) {
+    grew = false
+    guard += 1
+    for (const [colId, col] of Object.entries(system.collections)) {
+      if (related.has(colId)) continue
+      if (col.extendsCollectionId && related.has(col.extendsCollectionId)) {
+        related.add(colId)
+        grew = true
+      }
+    }
+  }
+  return related
+}
+
 function variableDependsOnChange(
   system: DesignSystem,
   varId: string,
@@ -412,6 +453,7 @@ function variableDependsOnChange(
     for (const [colId, col] of Object.entries(system.collections)) {
       const overrides = col.overrides?.[currentId]
       if (!overrides) continue
+      if (changedCollections.has(colId)) return true
       if (!collectionAncestorsSafe(system, colId).has(variable.collection)) continue
       for (const val of Object.values(overrides)) {
         if (val && typeof val === 'object' && typeof val.alias === 'string' && !visited.has(val.alias)) {
@@ -483,7 +525,7 @@ export function clearVariantBoundInstanceStates(
   if (!state.instanceStates || !doc.designSystem) return
   const system = doc.designSystem
   const changedCollections = changedCollectionId
-    ? collectionAncestorsSafe(system, changedCollectionId)
+    ? relatedCollectionsSafe(system, changedCollectionId)
     : new Set<string>()
   const states = state.instanceStates
   const rendered = new Map<string, DesignNode>()

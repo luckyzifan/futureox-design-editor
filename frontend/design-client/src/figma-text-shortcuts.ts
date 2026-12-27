@@ -102,14 +102,16 @@ function stepWeight(weight: number, delta: 1 | -1) {
   return next === weight ? undefined : next
 }
 function stepTracking(current: number, fontSize: number, delta: 1 | -1, mode: UiMode) {
+  if (!Number.isFinite(current) || !Number.isFinite(fontSize) || !(fontSize > 0)) return undefined
   // Sketch 2026.4.2 changes tracking by 0.55 px per step at 40 px.
   const fraction = mode === 'sketch' ? 0.01375 : 0.01
   const next = Math.min(1000, Math.max(-1000, roundDesign(current + delta * fontSize * fraction)))
-  return next === current ? undefined : next
+  return !Number.isFinite(next) || next === current ? undefined : next
 }
 function stepLine(multiplier: number, fontSize: number, delta: 1 | -1) {
+  if (!Number.isFinite(multiplier) || !Number.isFinite(fontSize) || !(fontSize > 0)) return undefined
   const next = Math.min(10, Math.max(0.1, roundDesign((multiplier * fontSize + delta) / fontSize)))
-  return next === multiplier ? undefined : next
+  return !Number.isFinite(next) || next === multiplier ? undefined : next
 }
 function deltaOf(command: FigmaTextCommand): 1 | -1 {
   return command.startsWith('decrease') ? -1 : 1
@@ -167,12 +169,27 @@ export function paragraphBase(node: DesignNode, existing?: TextParagraph): TextP
   }
 }
 const onGrapheme = isGraphemeBoundaryAt
+function writableParagraphSpan(node: DesignNode, paragraph: { start: number; end: number }) {
+  if (paragraph.start < paragraph.end) return paragraph
+  if (paragraph.start !== paragraph.end) return null
+  const spans = paragraphSpans(node.text)
+  const idx = spans.findIndex(span => span.start === paragraph.start && span.end === paragraph.end)
+  if (idx < 0) return null
+  if (idx + 1 < spans.length && paragraph.start < spans[idx + 1].start) {
+    return { start: paragraph.start, end: spans[idx + 1].start }
+  }
+  if (idx > 0 && spans[idx - 1].start < spans[idx - 1].end && spans[idx - 1].end < paragraph.start) {
+    return { start: spans[idx - 1].end, end: paragraph.start }
+  }
+  return null
+}
 function writeParagraph(node: DesignNode, paragraph: { start: number; end: number }, value: TextParagraph) {
-  if (paragraph.start >= paragraph.end) return false
-  if (!onGrapheme(node.text, paragraph.start) || !onGrapheme(node.text, paragraph.end)) return false
+  const target = writableParagraphSpan(node, paragraph)
+  if (!target || target.start >= target.end) return false
+  if (!onGrapheme(node.text, target.start) || !onGrapheme(node.text, target.end)) return false
   // Paragraph attributes must cover the whole paragraph: anchoring them to the
   // first grapheme loses list/indent state as soon as that character is deleted.
-  styleTextRange(node, paragraph.start, paragraph.end, { paragraph: value })
+  styleTextRange(node, target.start, target.end, { paragraph: value })
   return true
 }
 function paragraphOverride(node: DesignNode) {
@@ -342,7 +359,9 @@ export function adjustListIndent(node: DesignNode, range: readonly [number, numb
   if (paragraphSpans(node.text).length === 1 && !paragraphOverride(node)) {
     const style = node.textStyle
     if (!style?.list) return false
-    const next = (style.listLevel ?? 0) + direction
+    const currentLevel = style.listLevel ?? 0
+    if (!Number.isFinite(currentLevel)) return false
+    const next = currentLevel + direction
     if (next < 0 || next > 4) return false
     if (next === 0) delete style.listLevel
     else style.listLevel = next
@@ -350,7 +369,9 @@ export function adjustListIndent(node: DesignNode, range: readonly [number, numb
   }
   let changed = false
   for (const span of targets) {
-    const next = levelAt(node, span.start) + direction
+    const currentLevel = levelAt(node, span.start)
+    if (!Number.isFinite(currentLevel)) continue
+    const next = currentLevel + direction
     if (next < 0 || next > 4) continue
     const existing = runAt(node, span.start)?.paragraph
     const kind = listKindAt(node, span.start)
@@ -379,8 +400,9 @@ function adjustTextIndentationKind(
   const style = ensureStyle(node)
   if (normalized === 'all' || coversWholeText(node, effectiveRange) || paragraphSpans(node.text).length <= 1) {
     const currentIndent = style.paragraphIndent ?? 0
+    if (!Number.isFinite(currentIndent)) return false
     const nextIndent = Math.max(0, Math.min(TEXT_INDENT_MAX_PX, Math.round((currentIndent + direction * TEXT_INDENT_STEP_PX) * 100) / 100))
-    if (nextIndent === currentIndent) return false
+    if (!Number.isFinite(nextIndent) || nextIndent === currentIndent) return false
     style.paragraphIndent = nextIndent
     for (const run of node.textRuns ?? []) {
       if (run.paragraph) run.paragraph.indent = nextIndent
@@ -391,8 +413,9 @@ function adjustTextIndentationKind(
   for (const span of spans) {
     const existing = runAt(node, span.start)?.paragraph
     const base = paragraphBase(node, existing)
+    if (!Number.isFinite(base.indent)) continue
     const nextIndent = Math.max(0, Math.min(TEXT_INDENT_MAX_PX, Math.round((base.indent + direction * TEXT_INDENT_STEP_PX) * 100) / 100))
-    if (nextIndent === base.indent) continue
+    if (!Number.isFinite(nextIndent) || nextIndent === base.indent) continue
     changed = writeParagraph(node, span, { ...base, indent: nextIndent }) || changed
   }
   return changed ? 'paragraph' : false
@@ -622,7 +645,7 @@ function adjustLine(node: DesignNode, delta: 1 | -1, range: 'all' | readonly [nu
           ...(mode === 'figma' && style?.lineHeightAuto ? { lineBoxBaseline: 'figma-pixel-leading' as const } : {}) })
         changed = true
       }
-    } else {
+    } else if (Number.isFinite(pixels) && Number.isFinite(node.fontSize) && node.fontSize > 0) {
       const next = Math.max(.1, Math.min(40960, pixels + delta))
       if (next !== pixels) {
         applyWholeTextStyle(node, { lineHeightPixels: next,

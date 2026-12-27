@@ -126,10 +126,25 @@ export function GlassEffectPanel({ effect: fx, editor: editorProp, nodeId, effec
   const [keepZeroSpecular, setKeepZeroSpecular] = useState(false)
   const localZeroSpecularEdit = useRef(false)
   const specularEnabled = glass.lightIntensity !== 0 || keepZeroSpecular
+  const openOnCreateRef = useRef(openOnCreate)
+  openOnCreateRef.current = openOnCreate
+  const onOpenedRef = useRef(onOpened)
+  onOpenedRef.current = onOpened
+  const prevIdentityRef = useRef({ id: fx.id, mode })
   useEffect(() => {
+    const prev = prevIdentityRef.current
+    prevIdentityRef.current = { id: fx.id, mode }
+    if (prev.id === fx.id && prev.mode === mode) return
     setKeepZeroSpecular(false)
     localZeroSpecularEdit.current = false
-  }, [fx.id])
+    setSettingsRevision(value => value + 1)
+    if (openOnCreateRef.current) {
+      setExpanded(true)
+      onOpenedRef.current()
+    } else {
+      setExpanded(false)
+    }
+  }, [fx.id, mode])
   useEffect(() => {
     if (glass.lightIntensity !== 0) {
       localZeroSpecularEdit.current = false
@@ -219,7 +234,7 @@ export function GlassEffectPanel({ effect: fx, editor: editorProp, nodeId, effec
     }
   }, [expanded, place, close, editor])
   useEffect(() => {
-    if (openOnCreate) { setExpanded(true); onOpened() }
+    if (openOnCreate) { setExpanded(true); onOpenedRef.current() }
   }, [openOnCreate])
   const mutateGlass = (apply: (effect: Effect) => void) => {
     if (ownerMutationBlocked) return
@@ -235,14 +250,23 @@ export function GlassEffectPanel({ effect: fx, editor: editorProp, nodeId, effec
       ),
     )
     if (hasTintBinding && editor && ownerNodeId) {
-      editor.updateProperties([ownerNodeId], target => {
-        const slot = target.effects.findIndex(item => item.id === fx.id)
-        const idx = slot >= 0 ? slot : ownerEffectIndex
-        const current = target.effects[idx]
-        if (!current?.glass) return
-        clearNodeBindings(target, [`effects.${idx}.glass.tintColor`])
-        apply(current)
-      }, historyLabel)
+      const alreadyActive = editor.interactionActive
+      if (!alreadyActive && !editor.begin(historyLabel)) return
+      if (!alreadyActive) ownInteractionRef.current = true
+      try {
+        editor.updateProperties([ownerNodeId], target => {
+          const slot = target.effects.findIndex(item => item.id === fx.id)
+          const idx = slot >= 0 ? slot : ownerEffectIndex
+          if (idx >= 0) clearNodeBindings(target, [`effects.${idx}.glass.tintColor`])
+        }, historyLabel)
+        onChange(apply)
+        if (!alreadyActive) editor.commit()
+      } catch (error) {
+        if (!alreadyActive) editor.cancel()
+        throw error
+      } finally {
+        if (!alreadyActive) ownInteractionRef.current = false
+      }
       return
     }
     onChange(apply)
@@ -367,7 +391,7 @@ export function GlassEffectPanel({ effect: fx, editor: editorProp, nodeId, effec
               onChange={event => {
                 const material = event.currentTarget.value as 'clear' | 'tinted' | 'custom'
                 const applyMaterial = (effect: Effect) => { applyGlassMaterial(effect, material) }
-                if (material === 'clear') updateGlassWithTintUnbind('修改玻璃材质', applyMaterial)
+                if (material === 'clear' || material === 'tinted') updateGlassWithTintUnbind('修改玻璃材质', applyMaterial)
                 else mutateGlass(applyMaterial)
               }}
             >
@@ -425,7 +449,12 @@ export function GlassEffectPanel({ effect: fx, editor: editorProp, nodeId, effec
               sliderLabel={key === 'saturation' ? '饱和度滑块' : '亮度滑块'} sliderStep="any" sliderResetValue={0}
               unit="percent" min={-100} max={100} disabled={ownerMutationBlocked} value={((fx.colorControls?.[key] ?? neutral) - neutral) * 100}
               onChange={value => mutateGlass(effect => {
-                effect.colorControls = { ...defaultColorControls(), space: documentSpace, ...effect.colorControls, [key]: value / 100 + neutral }
+                effect.colorControls = {
+                  ...defaultColorControls(),
+                  ...(documentSpace !== undefined ? { space: documentSpace } : {}),
+                  ...effect.colorControls,
+                  [key]: value / 100 + neutral,
+                }
               })}/>
           })}
           <label className="glass-light-toggle">

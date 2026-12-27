@@ -89,19 +89,20 @@ export function documentColorChoices(doc: DesignDocument): DocumentColorChoice[]
     nextSuffix.set(next, 2)
     return next
   }
-  const normalizeColor = (color: string) => (/^#[0-9a-f]{6}$/i.test(color) ? color.toLowerCase() : color)
+  const normalizeColor = (color: string) => (/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(color) ? color.toLowerCase() : color)
   if (system) {
     for (const [id, variable] of Object.entries(system.variables)) {
       if (!availableSketchColor(system,id)) continue
       let color = ''
       try { color = String(variableValue(system, id)) } catch (error) { void error; continue }
       if (!color) continue
+      const normalized = normalizeColor(color)
       const collection = system.collections[variable.collection]?.name
       const label = collection ? `${collection} / ${variable.name}` : variable.name
       const key = `var:${id}`
       if (seen.has(key)) continue
       seen.add(key)
-      choices.push({ key, color, variable: id, label: uniqueLabel(label) })
+      choices.push({ key, color: normalized, variable: id, label: uniqueLabel(label) })
     }
     for (const [colId, col] of Object.entries(system.collections)) {
       if (!col.extendsCollectionId || !col.overrides) continue
@@ -173,6 +174,7 @@ type Slot = {
   opacity?: number
   writeColor?: (color: string) => void
   writeOpacity?: (opacity: number) => void
+  writeColorWithOpacity?: (color: string, opacity: number, space: string) => void
 }
 type Change = { id:string; path:string; next:ColorChoice }
 
@@ -308,7 +310,28 @@ function slots(n:DesignNode, visit:(path:string, slot:Slot, bindable:boolean)=>v
     if (noise?.secondaryColor) visit('effects.'+i+'.noise.secondaryColor',{
       color:noise.secondaryColor, opacity:e.opacity,
       writeColor:color=>{noise.secondaryColor=color},
-      writeOpacity:opacity=>{e.opacity=opacity},
+      writeColorWithOpacity:(color,targetOpacity,space)=>{
+        const dstColor = rgba(color, space)
+        const effOpacity = e.opacity
+        if (targetOpacity <= effOpacity + 1e-8 && effOpacity > 0) {
+          const intrinsicAlpha = Math.max(0, Math.min(1, targetOpacity / effOpacity))
+          noise.secondaryColor = Math.abs(intrinsicAlpha - 1) <= 1e-8 && dstColor.alpha === 1
+            ? color
+            : `color(${dstColor.space} ${dstColor.channels.join(' ')} / ${intrinsicAlpha})`
+          return
+        }
+        const primary = rgba(e.color, space)
+        const nextPrimaryAlpha = targetOpacity > 0
+          ? Math.max(0, Math.min(1, (primary.alpha * effOpacity) / targetOpacity))
+          : 0
+        if (Math.abs(nextPrimaryAlpha - primary.alpha) > 1e-8) {
+          e.color = `color(${primary.space} ${primary.channels.join(' ')} / ${nextPrimaryAlpha})`
+        }
+        e.opacity = targetOpacity
+        noise.secondaryColor = dstColor.alpha === 1
+          ? color
+          : `color(${dstColor.space} ${dstColor.channels.join(' ')} / 1)`
+      },
     },false)
   })
   n.textRuns?.forEach((run,i)=>{if(run.color)visit('textRuns.'+i+'.color',run,true)})
@@ -332,6 +355,8 @@ type ProjectedSlot = {
   shared: string | undefined
   bindingValue: string | undefined
   opacityBinding: string | undefined
+  primaryNoiseColorBinding: string | undefined
+  isNoiseSecondary: boolean
   channel: string
   bindable: boolean
 }
@@ -373,6 +398,15 @@ function projectSlot(doc: DesignDocument, node: DesignNode, path: string, slot: 
       shared = node.styleRefs.textStyle
     }
   }
+  const isNoiseSecondary = path.endsWith('.noise.secondaryColor')
+  const opacityPath = isNoiseSecondary
+    ? path.replace(/\.noise\.secondaryColor$/, '.opacity')
+    : path.endsWith('.color')
+      ? path.slice(0, -'.color'.length) + '.opacity'
+      : undefined
+  const primaryNoiseColorPath = isNoiseSecondary
+    ? path.replace(/\.noise\.secondaryColor$/, '.color')
+    : undefined
   return {
     id: node.id,
     path,
@@ -380,12 +414,13 @@ function projectSlot(doc: DesignDocument, node: DesignNode, path: string, slot: 
     now,
     before: now.alpha * (slot.opacity ?? 1),
     slotOpacity: slot.opacity,
-    hasOpacityChannel: slot.opacity !== undefined && (!slot.writeColor || !!slot.writeOpacity),
+    hasOpacityChannel: slot.opacity !== undefined && (!slot.writeColor || !!slot.writeOpacity || !!slot.writeColorWithOpacity),
     locked,
     shared,
     bindingValue: node.bindings?.[path],
-    opacityBinding: node.bindings?.[path.endsWith('.noise.secondaryColor')
-      ? path.replace(/\.noise\.secondaryColor$/, '.opacity') : path.replace(/color$/, 'opacity')],
+    opacityBinding: opacityPath ? node.bindings?.[opacityPath] : undefined,
+    primaryNoiseColorBinding: primaryNoiseColorPath ? node.bindings?.[primaryNoiseColorPath] : undefined,
+    isNoiseSecondary,
     channel,
     bindable,
   }
@@ -504,7 +539,10 @@ export function colorPlan(doc:DesignDocument, options:FindColorOptions) {
     if (!matchesSlot(slot.bindingValue, slot.now, slot.before)) continue
     const targetOpacity = preserveOpacity ? slot.before : dst.alpha * replace.opacity
     const needsOpacityChannel = Math.abs(dst.alpha - targetOpacity) > 1e-8
-    if (slot.locked || slot.shared || slot.opacityBinding ||
+    const blocksBoundPrimaryNoise = slot.isNoiseSecondary &&
+      !!slot.primaryNoiseColorBinding &&
+      targetOpacity > (slot.slotOpacity ?? 1) + 1e-8
+    if (slot.locked || slot.shared || slot.opacityBinding || blocksBoundPrimaryNoise ||
         (makeBinding && (!slot.bindable || dst.alpha < targetOpacity ||
           (needsOpacityChannel && !slot.hasOpacityChannel)))) { skipped++; continue }
     if (!options.create && find.variable === replace.variable && slot.now.space === dst.space &&
@@ -512,6 +550,7 @@ export function colorPlan(doc:DesignDocument, options:FindColorOptions) {
         Math.abs(targetOpacity - slot.before) <= 1e-8) continue
     let next: ColorChoice
     if (makeBinding) next = { ...replace, opacity: dst.alpha > 0 ? targetOpacity / dst.alpha : 1 }
+    else if (slot.isNoiseSecondary) next = { color: replace.color, opacity: targetOpacity }
     else if (slot.slotOpacity !== undefined && dst.alpha === 1) next = { color: replace.color, opacity: targetOpacity }
     else next = { opacity: 1, color: targetOpacity === dst.alpha ? replace.color :
       `color(${dst.space} ${dst.channels.join(' ')} / ${targetOpacity})` }
@@ -533,17 +572,21 @@ export function replaceDocumentColors(editor:Editor, snapshot:DesignDocument, op
   }
   const messages = FIND_COLOR_MESSAGES[resolveLocale(interfacePreference.getSnapshot().locale)]
   return editor.change(messages.undoLabel,draft=>{
-    const created=options.create && createSketchSwatch(draft,options.create,canonicalReplaceColor(normalizedInput(options.replace.color),draft.colorManagement?.documentSpace ?? 'srgb'))
+    const draftSpace = draft.colorManagement?.documentSpace ?? 'srgb'
+    const created=options.create && createSketchSwatch(draft,options.create,canonicalReplaceColor(normalizedInput(options.replace.color),draftSpace))
     for(const [id,fields] of byLayer){
       const n=draft.nodes[id]
       if(!n) throw new Error(messages.sourceColorChanged)
       slots(n,(path,slot,bindable)=>{
         const next=fields.get(path)
         if(!next) return
-        if(slot.writeColor) slot.writeColor(next.color)
-        else slot.color=next.color
-        if(slot.writeOpacity) slot.writeOpacity(next.opacity)
-        else if(slot.opacity!==undefined && !slot.writeColor) slot.opacity=next.opacity
+        if(slot.writeColorWithOpacity) slot.writeColorWithOpacity(next.color,next.opacity,draftSpace)
+        else {
+          if(slot.writeColor) slot.writeColor(next.color)
+          else slot.color=next.color
+          if(slot.writeOpacity) slot.writeOpacity(next.opacity)
+          else if(slot.opacity!==undefined && !slot.writeColor) slot.opacity=next.opacity
+        }
         const bound=created || next.variable
         if(bound && bindable) (n.bindings??={})[path]=bound
         else if(n.bindings) {
