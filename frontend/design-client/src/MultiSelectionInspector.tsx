@@ -302,6 +302,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
     return { value, anchor: suffix.anchor }
   }
   const metric = (field: SelectionMetric, input: number | string) => {
+    const beforeVersion = editor.state.version
     update('修改所选图层属性', (node, units, draft, source) => {
       const resolved = field === 'rotation' || field === 'opacity' ? undefined : units(node.id)
       const offset = positionOffset(node, field, source, resolved)
@@ -333,7 +334,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
         if (sketch) applySketchFrameContentPatches(source, draft, node)
       }
     })
-    if (field === 'rotation' && selectionPivot?.visible && anglePivot) repinSelectionPivot(editor, anglePivot)
+    if (field === 'rotation' && selectionPivot?.visible && anglePivot) repinSelectionPivot(editor, anglePivot, editor.state.version !== beforeVersion)
   }
   const anyLocked = useMemo(() => nodes.some(node => isEffectivelyLocked(baseDoc, node.id, parents)), [baseDoc, nodes, parents])
   const allLocked = useMemo(() => nodes.length > 0 && nodes.every(node => isEffectivelyLocked(baseDoc, node.id, parents)), [baseDoc, nodes, parents])

@@ -215,10 +215,11 @@ export function RotationAngleField({
   return <NumberField historyLabel="旋转 °" diagnosticFamily={2} unit="angle" label={label}
     caption="∠" formatValue={formatAngleDegrees} value={angle}
     onChange={v => {
+      const beforeVersion = editor.state.version
       update(target => anglePivot
         ? rotateNodeAroundWorld(editor.state.doc, target, nodeDegreesForPanelAngle(v, uiMode, flipV), anglePivot, parents)
         : rotateNode(target, nodeDegreesForPanelAngle(v, uiMode, flipV), selectionLocalBounds(editor.state.doc, target.id)))
-      if (selectionPivot?.visible && anglePivot) repinSelectionPivot(editor, anglePivot)
+      if (selectionPivot?.visible && anglePivot) repinSelectionPivot(editor, anglePivot, editor.state.version !== beforeVersion)
     }} />
 }
 
