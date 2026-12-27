@@ -136,6 +136,8 @@ test('Inspector Blend Mode dropdown live-previews on hover and restores cleanly 
   await act(async () => root.render(<Harness />))
 
   const authoredBefore = editor.authoredDocument
+  const droplet = mount.querySelector<HTMLButtonElement>('[data-testid="appearance-blend-toggle"]')!
+  await act(async () => droplet.click())
   const trigger = mount.querySelector<HTMLButtonElement>('button[aria-label="Blend mode"]')!
   await act(async () => trigger.click())
   const menu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="Blend mode"]')!

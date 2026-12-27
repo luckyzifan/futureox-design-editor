@@ -14,6 +14,7 @@ import {
   type Ref,
 } from 'react'
 import { createPortal } from 'react-dom'
+import { interfacePreference, type UiMode } from './interface-preference'
 import { menuPlacementScale } from './menu-placement-scale'
 import { isCompositionKey, isPlainKey, modalOwnsKeyboard, releaseFocusToCanvas } from './modal-keyboard'
 import './app-select.css'
@@ -80,6 +81,7 @@ export function AppSelect<T extends string>({
   triggerRef,
   triggerTestId,
   menuTestId,
+  uiMode,
   minMenuWidth = 160,
   placeholder,
   menuHeader,
@@ -110,6 +112,7 @@ export function AppSelect<T extends string>({
   triggerRef?: Ref<HTMLButtonElement>
   triggerTestId?: string
   menuTestId?: string
+  uiMode?: UiMode
   minMenuWidth?: number
   placeholder?: ReactNode
   triggerProps?: Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'role' | 'className' | 'id' | 'type' | 'disabled' | 'value'> & Record<string, unknown>
@@ -129,6 +132,7 @@ export function AppSelect<T extends string>({
   const released = useRef(false)
   const [open, setOpen] = useState(false)
   const [portal, setPortal] = useState<HTMLElement | null>(null)
+  const [resolvedUiMode, setResolvedUiMode] = useState<UiMode>(() => uiMode ?? interfacePreference.getSnapshot().uiMode)
   const [active, setActive] = useState(0)
   const [placement, setPlacement] = useState<Placement>({ left: 8, top: 8, width: Math.max(minMenuWidth, 120), maxHeight: 240 })
   const onOptionHoverRef = useRef(onOptionHover)
@@ -217,10 +221,15 @@ export function AppSelect<T extends string>({
     released.current = false
     button.focus({ preventScroll: true })
     const dialogRoot = button.closest<HTMLElement>('[role="dialog"]')
+    const ancestorMode = button.closest<HTMLElement>('[data-ui-mode]')?.dataset.uiMode
+      ?? button.closest<HTMLElement>('[data-geometry-mode]')?.dataset.geometryMode
+    const nextMode: UiMode = uiMode
+      ?? (ancestorMode === 'figma' || ancestorMode === 'sketch' ? ancestorMode : interfacePreference.getSnapshot().uiMode)
+    setResolvedUiMode(nextMode)
     setPortal(dialogRoot ?? document.body)
     setActive(selectedIndex >= 0 ? selectedIndex : firstEnabled())
     setOpen(true)
-  }, [disabled, firstEnabled, selectedIndex])
+  }, [disabled, firstEnabled, selectedIndex, uiMode])
 
   const close = useCallback((restoreFocus = false) => {
     emitHover(null)
@@ -402,6 +411,7 @@ export function AppSelect<T extends string>({
           aria-label={ariaLabel}
           aria-labelledby={ariaLabelledBy}
           className={`app-select-menu${menuClassName ? ` ${menuClassName}` : ''}`}
+          data-ui-mode={uiMode ?? resolvedUiMode}
           data-testid={menuTestId}
           style={{ left: placement.left, top: placement.top, width: placement.width, maxHeight: placement.maxHeight, ...menuStyle }}
           onMouseDown={event => { if ((event.target as Element | null)?.closest?.('input,textarea,select')) return; event.preventDefault() }}

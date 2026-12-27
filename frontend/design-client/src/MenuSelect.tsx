@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent, type MouseEventHandler } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent, type MouseEventHandler, type ReactNode } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { AnchoredMenu } from './anchored-menu'
 import { isCompositionKey, isPlainKey, modalOwnsKeyboard, releaseFocusToCanvas } from './modal-keyboard'
@@ -26,6 +26,8 @@ export function MenuSelect<T extends string>({
   disabled = false,
   testId,
   className,
+  triggerContent,
+  title,
   onOpenChange,
   onMenuMouseOver,
   onMenuMouseOut,
@@ -37,6 +39,8 @@ export function MenuSelect<T extends string>({
   disabled?: boolean
   testId?: string
   className?: string
+  triggerContent?: ReactNode
+  title?: string
   onOpenChange?: (open: boolean) => void
   onMenuMouseOver?: MouseEventHandler<HTMLDivElement>
   onMenuMouseOut?: MouseEventHandler<HTMLDivElement>
@@ -149,6 +153,7 @@ export function MenuSelect<T extends string>({
       type="button"
       className={className ? `menu-select-trigger ${className}` : 'menu-select-trigger'}
       aria-label={label}
+      title={title}
       aria-haspopup="listbox"
       aria-expanded={open}
       data-testid={testId}
@@ -189,9 +194,11 @@ export function MenuSelect<T extends string>({
         }
       }}
     >
-      <span className="menu-select-value" data-overridden={selected?.overridden ? 'true' : undefined}
-        style={selected?.italic ? { fontStyle: 'italic' } : undefined}>{selected?.label ?? ''}</span>
-      <ChevronDown size={12} aria-hidden="true" className="menu-select-chevron" />
+      {triggerContent ?? <>
+        <span className="menu-select-value" data-overridden={selected?.overridden ? 'true' : undefined}
+          style={selected?.italic ? { fontStyle: 'italic' } : undefined}>{selected?.label ?? ''}</span>
+        <ChevronDown size={12} aria-hidden="true" className="menu-select-chevron" />
+      </>}
     </button>
     {open && anchor && <AnchoredMenu anchor={anchor} className="menu-select-menu" prefer="below" avoidTrigger
       role="listbox" label={label} onKeyDown={onMenuKeyDown} onMouseOver={onMenuMouseOver} onMouseOut={onMenuMouseOut}>

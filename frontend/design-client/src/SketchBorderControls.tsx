@@ -65,7 +65,7 @@ export function setSketchBorderWidth(n: DesignNode, index: number, width: number
   }
 }
 
-export function SketchBorderControls({ nodes, index, update, scale, widthField, positionField, description }: {
+export function SketchBorderControls({ nodes, index, update, scale, widthField, positionField, description, positionFirst = false }: {
   nodes: DesignNode[]
   index: number
   update: (change: (node: DesignNode) => void, label: string) => void
@@ -73,6 +73,7 @@ export function SketchBorderControls({ nodes, index, update, scale, widthField, 
   widthField: ReactNode
   positionField: ReactNode
   description?: string
+  positionFirst?: boolean
 }) {
   const { tr, locale } = usePropertyText()
   const { uiMode } = useInterfacePreferences()
@@ -101,7 +102,9 @@ export function SketchBorderControls({ nodes, index, update, scale, widthField, 
   if (!rows.every(supportsIndividualStrokes)) {
     return (
       <fieldset className="sketch-locked-fieldset" disabled={editBlocked}>
-        <div className="field-grid">{widthField}{positionField}</div>
+        <div className={positionFirst ? 'sketch-border-main' : 'field-grid'}>
+          {positionFirst ? <>{positionField}{widthField}</> : <>{widthField}{positionField}</>}
+        </div>
       </fieldset>
     )
   }
@@ -118,8 +121,13 @@ export function SketchBorderControls({ nodes, index, update, scale, widthField, 
     <fieldset className="sketch-locked-fieldset" disabled={editBlocked}>
       <div className="sketch-border-controls">
         <div className="sketch-border-main">
-          {!custom && widthField}
-          {positionField}
+          {positionFirst ? <>
+            {positionField}
+            {!custom && widthField}
+          </> : <>
+            {!custom && widthField}
+            {positionField}
+          </>}
           <label className="sketch-border-picker" title={label}>
             <span data-side={active ?? 'mixed'} aria-hidden="true" />
             <AppSelect<IndividualStrokeSide | ''>

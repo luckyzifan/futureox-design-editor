@@ -396,6 +396,82 @@ export function LayoutPanel({
   // modes on their own 2-column row directly below (#6491).
   const topFigmaSizingModes = uiMode === 'figma' && embedded && geometry != null && showSizingModeFields &&
     (active || flow || hasExistingRelative)
+  const figmaActiveAutoLayout = uiMode === 'figma' && active && !nativeStack
+  const foldFigmaAutoLayoutMinMax = figmaActiveAutoLayout && embedded && !hasCustomMinMax
+  const figmaMinMaxGrid = !sketchMode ? (
+    <div className="field-grid">
+      {minMaxFields.map(([key, i]) => {
+        const scale = i ? units.y : units.x
+        const maxVal = i ? sizing.maxHeight : sizing.maxWidth
+        const labelText = tr(i ? '最小高度' : '最小宽度')
+        const baseVal = sizing[key] <= 0.01 ? 0 : sizing[key] * scale
+        const parseMin = (text: string) => {
+          try { return propertyExpression(text, baseVal, 'length') } catch { return NaN }
+        }
+        const field = (
+          <label className="number-field" key={key}>
+            <span title={labelText}>{uiMode === 'figma' ? (locale === 'en' ? (i ? 'Min H' : 'Min W') : (i ? '最小高' : '最小宽')) : labelText}</span>
+            <DraftInput aria-label={labelText} type="text" inputMode="decimal" disabled={blocked}
+              value={sizing[key] <= 0.01 ? '' : String(Number((sizing[key] * scale).toFixed(2)))}
+              placeholder="—"
+              validate={(text) => {
+                const trimmed = text.trim()
+                if (trimmed === '') return true
+                const parsed = parseMin(trimmed)
+                return Number.isFinite(parsed) && parsed / scale >= 0.01 && parsed / scale <= maxVal
+              }}
+              onCommit={(text) => {
+                const trimmed = text.trim()
+                updateSize({ [key]: trimmed === '' ? 0.01 : parseMin(trimmed) / scale })
+              }} />
+          </label>
+        )
+        return uiMode === 'figma' ? (
+          <PropertyVariableSlot key={key} editor={editor} nodeId={n.id} path={`sizing.${key}`} kinds={['number']}
+            applyLabel={i ? '应用最小高度变量' : '应用最小宽度变量'}
+            boundPrefix={i ? { zh: '最小高度变量', en: 'Min height variable' } : { zh: '最小宽度变量', en: 'Min width variable' }}
+            unbindLabel={i ? '解除最小高度变量' : '解除最小宽度变量'}
+            searchLabel="搜索尺寸变量" filterLabel="尺寸变量集合" listLabel="尺寸变量" emptyLabel="没有匹配的数值变量">
+            {field}
+          </PropertyVariableSlot>
+        ) : field
+      })}
+      {maxMaxFields.map(([key, i]) => {
+        const scale = i ? units.y : units.x
+        const minVal = i ? sizing.minHeight : sizing.minWidth
+        const baseVal = sizing[key] >= 1e7 ? (i ? n.height : n.width) * scale : sizing[key] * scale
+        const parseMax = (text: string) => {
+          try { return propertyExpression(text, baseVal, 'length') } catch { return NaN }
+        }
+        const field = (
+          <label className="number-field" key={key}>
+            <span title={tr(i ? '最大高度' : '最大宽度')}>{uiMode === 'figma' ? (locale === 'en' ? (i ? 'Max H' : 'Max W') : (i ? '最大高' : '最大宽')) : tr(i ? '最大高度' : '最大宽度')}</span>
+            <DraftInput aria-label={tr(i ? '最大高度' : '最大宽度')} type="text" inputMode="decimal" disabled={blocked}
+              value={sizing[key] >= 1e7 ? '' : String(Number((sizing[key] * scale).toFixed(2)))} placeholder="—"
+              validate={(text) => {
+                const trimmed = text.trim()
+                if (trimmed === '') return true
+                const parsed = parseMax(trimmed)
+                return Number.isFinite(parsed) && parsed / scale >= minVal && parsed / scale <= 1e7
+              }}
+              onCommit={(text) => {
+                const trimmed = text.trim()
+                updateSize({ [key]: trimmed === '' ? 1e7 : parseMax(trimmed) / scale })
+              }} />
+          </label>
+        )
+        return uiMode === 'figma' ? (
+          <PropertyVariableSlot key={key} editor={editor} nodeId={n.id} path={`sizing.${key}`} kinds={['number']}
+            applyLabel={i ? '应用最大高度变量' : '应用最大宽度变量'}
+            boundPrefix={i ? { zh: '最大高度变量', en: 'Max height variable' } : { zh: '最大宽度变量', en: 'Max width variable' }}
+            unbindLabel={i ? '解除最大高度变量' : '解除最大宽度变量'}
+            searchLabel="搜索尺寸变量" filterLabel="尺寸变量集合" listLabel="尺寸变量" emptyLabel="没有匹配的数值变量">
+            {field}
+          </PropertyVariableSlot>
+        ) : field
+      })}
+    </div>
+  ) : null
   const sizingControls = !parent?.graphic && (!sketchMode || sketchHasSizingContext) && <>
       {!topFigmaSizingModes && sizingModeFields}
       {sketchMode ? <>
@@ -468,81 +544,10 @@ export function LayoutPanel({
             )
           })}
         </div>}
-      </> : <details className="figma-minmax-disclosure" key="bounds">
+      </> : !foldFigmaAutoLayoutMinMax ? <details className="figma-minmax-disclosure" key="bounds" open={hasCustomMinMax || undefined}>
         <summary>{tr("最小 / 最大尺寸")}</summary>
-        <div className="field-grid">
-          {minMaxFields.map(([key, i]) => {
-            const scale = i ? units.y : units.x
-            const maxVal = i ? sizing.maxHeight : sizing.maxWidth
-            const labelText = tr(i ? '最小高度' : '最小宽度')
-            const baseVal = sizing[key] <= 0.01 ? 0 : sizing[key] * scale
-            const parseMin = (text: string) => {
-              try { return propertyExpression(text, baseVal, 'length') } catch { return NaN }
-            }
-            const field = (
-              <label className="number-field" key={key}>
-                <span title={labelText}>{uiMode === 'figma' ? (locale === 'en' ? (i ? 'Min H' : 'Min W') : (i ? '最小高' : '最小宽')) : labelText}</span>
-                <DraftInput aria-label={labelText} type="text" inputMode="decimal" disabled={blocked}
-                  value={sizing[key] <= 0.01 ? '' : String(Number((sizing[key] * scale).toFixed(2)))}
-                  placeholder="—"
-                  validate={(text) => {
-                    const trimmed = text.trim()
-                    if (trimmed === '') return true
-                    const parsed = parseMin(trimmed)
-                    return Number.isFinite(parsed) && parsed / scale >= 0.01 && parsed / scale <= maxVal
-                  }}
-                  onCommit={(text) => {
-                    const trimmed = text.trim()
-                    updateSize({ [key]: trimmed === '' ? 0.01 : parseMin(trimmed) / scale })
-                  }} />
-              </label>
-            )
-            return uiMode === 'figma' ? (
-              <PropertyVariableSlot key={key} editor={editor} nodeId={n.id} path={`sizing.${key}`} kinds={['number']}
-                applyLabel={i ? '应用最小高度变量' : '应用最小宽度变量'}
-                boundPrefix={i ? { zh: '最小高度变量', en: 'Min height variable' } : { zh: '最小宽度变量', en: 'Min width variable' }}
-                unbindLabel={i ? '解除最小高度变量' : '解除最小宽度变量'}
-                searchLabel="搜索尺寸变量" filterLabel="尺寸变量集合" listLabel="尺寸变量" emptyLabel="没有匹配的数值变量">
-                {field}
-              </PropertyVariableSlot>
-            ) : field
-          })}
-          {maxMaxFields.map(([key, i]) => {
-            const scale = i ? units.y : units.x
-            const minVal = i ? sizing.minHeight : sizing.minWidth
-            const baseVal = sizing[key] >= 1e7 ? (i ? n.height : n.width) * scale : sizing[key] * scale
-            const parseMax = (text: string) => {
-              try { return propertyExpression(text, baseVal, 'length') } catch { return NaN }
-            }
-            const field = (
-              <label className="number-field" key={key}>
-                <span title={tr(i ? '最大高度' : '最大宽度')}>{uiMode === 'figma' ? (locale === 'en' ? (i ? 'Max H' : 'Max W') : (i ? '最大高' : '最大宽')) : tr(i ? '最大高度' : '最大宽度')}</span>
-                <DraftInput aria-label={tr(i ? '最大高度' : '最大宽度')} type="text" inputMode="decimal" disabled={blocked}
-                  value={sizing[key] >= 1e7 ? '' : String(Number((sizing[key] * scale).toFixed(2)))} placeholder="—"
-                  validate={(text) => {
-                    const trimmed = text.trim()
-                    if (trimmed === '') return true
-                    const parsed = parseMax(trimmed)
-                    return Number.isFinite(parsed) && parsed / scale >= minVal && parsed / scale <= 1e7
-                  }}
-                  onCommit={(text) => {
-                    const trimmed = text.trim()
-                    updateSize({ [key]: trimmed === '' ? 1e7 : parseMax(trimmed) / scale })
-                  }} />
-              </label>
-            )
-            return uiMode === 'figma' ? (
-              <PropertyVariableSlot key={key} editor={editor} nodeId={n.id} path={`sizing.${key}`} kinds={['number']}
-                applyLabel={i ? '应用最大高度变量' : '应用最大宽度变量'}
-                boundPrefix={i ? { zh: '最大高度变量', en: 'Max height variable' } : { zh: '最大宽度变量', en: 'Max width variable' }}
-                unbindLabel={i ? '解除最大高度变量' : '解除最大宽度变量'}
-                searchLabel="搜索尺寸变量" filterLabel="尺寸变量集合" listLabel="尺寸变量" emptyLabel="没有匹配的数值变量">
-                {field}
-              </PropertyVariableSlot>
-            ) : field
-          })}
-        </div>
-      </details>}
+        {figmaMinMaxGrid}
+      </details> : null}
       </>
   const Tag = embedded ? 'div' : 'section'
   const Heading = embedded ? 'h4' : 'h3'
@@ -585,7 +590,7 @@ export function LayoutPanel({
       {geometryLeading}
       {geometry}
       {topFigmaSizingModes && sizingModeFields}
-      {geometryExtras}
+      {!figmaActiveAutoLayout && geometryExtras}
       {active && !nativeStack && (
         <>
           {existingGridInSketch && <p>{tr("Sketch 兼容导出时，网格以当前位置导出。")}</p>}
@@ -872,11 +877,20 @@ export function LayoutPanel({
               </label>
             </>
             return uiMode === 'figma' ? (
-              <details className="layout-options figma-autolayout-advanced">
-                <summary>{locale === 'en' ? 'Advanced layout' : '高级布局选项'}</summary>
-                {advancedControls}
-                {suggestions}
-              </details>
+              <>
+                {figmaActiveAutoLayout && geometryExtras}
+                <details className="layout-options figma-autolayout-advanced">
+                  <summary>{locale === 'en' ? 'Advanced layout' : '高级布局选项'}</summary>
+                  {advancedControls}
+                  {foldFigmaAutoLayoutMinMax && !parent?.graphic && (
+                    <div className="figma-autolayout-minmax-group">
+                      <h4>{tr('最小 / 最大尺寸')}</h4>
+                      {figmaMinMaxGrid}
+                    </div>
+                  )}
+                  {suggestions}
+                </details>
+              </>
             ) : advancedControls
           })()}
         </>
@@ -1119,28 +1133,30 @@ function AutoLayoutPaddingFields({ editor, nodeId, layout, units, uiMode, locale
   const sideShort = locale === 'en' ? ['T', 'R', 'B', 'L'] : ['上', '右', '下', '左']
   const sideNames = ['上内边距', '右内边距', '下内边距', '左内边距'] as const
   const sideNamesEn = ['Top padding', 'Right padding', 'Bottom padding', 'Left padding'] as const
+  const toggleButton = uiMode === 'figma' ? (
+    <button
+      type="button"
+      className="layout-padding-toggle"
+      data-testid="toggle-individual-padding"
+      aria-label={toggleLabel}
+      title={toggleLabel}
+      aria-pressed={showIndividual}
+      disabled={disabled}
+      onClick={() => setIndividual(current => !current)}
+    >
+      <span aria-hidden="true">⊞</span>
+    </button>
+  ) : null
   return (
     <>
-      <div className="layout-padding-heading">
-        <h4>{tr('内边距')}</h4>
-        {uiMode === 'figma' && (
-          <button
-            type="button"
-            className="layout-padding-toggle"
-            data-testid="toggle-individual-padding"
-            aria-label={toggleLabel}
-            title={toggleLabel}
-            aria-pressed={showIndividual}
-            disabled={disabled}
-            onClick={() => setIndividual(current => !current)}
-          >
-            <span aria-hidden="true">⊞</span>
-          </button>
-        )}
-      </div>
-      {showIndividual ? (
+      {uiMode !== 'figma' && (
+        <div className="layout-padding-heading">
+          <h4>{tr('内边距')}</h4>
+        </div>
+      )}
+      <div className={uiMode === 'figma' ? (showIndividual ? 'figma-padding-individual-row' : 'figma-padding-row') : undefined}>
         <div className="field-grid">
-          {layout.padding.map((v, i) => {
+          {showIndividual ? layout.padding.map((v, i) => {
             const field = (
               <UnitNumberField
                 historyLabel={sideNames[i]}
@@ -1169,58 +1185,57 @@ function AutoLayoutPaddingFields({ editor, nodeId, layout, units, uiMode, locale
                 {field}
               </PropertyVariableSlot>
             ) : field
-          })}
+          }) : <>
+            <PropertyVariableSlot editor={editor} nodeId={nodeId} path="layout.padding.1" additionalPaths={['layout.padding.3']} kinds={['number']}
+              applyLabel="应用水平内边距变量" boundPrefix={{ zh: '水平内边距变量', en: 'Horizontal padding variable' }}
+              unbindLabel="解除水平内边距变量" searchLabel="搜索内边距变量" filterLabel="内边距变量集合"
+              listLabel="内边距变量" emptyLabel="没有匹配的数值变量">
+              <UnitNumberField
+                historyLabel="水平内边距"
+                unit="length"
+                diagnosticFamily={2}
+                unitScale={units.x}
+                label={horizLabel}
+                caption="⇄"
+                disabled={disabled}
+                value={layout.padding[1]}
+                displayText={hSymmetric ? undefined : tr('混合')}
+                commitEqualValue={!hSymmetric}
+                min={0}
+                max={1e5}
+                clampMinimum
+                onChange={(value) => {
+                  updateLayout({ padding: [layout.padding[0], value, layout.padding[2], value] }, ['layout.padding.1', 'layout.padding.3'])
+                }}
+              />
+            </PropertyVariableSlot>
+            <PropertyVariableSlot editor={editor} nodeId={nodeId} path="layout.padding.0" additionalPaths={['layout.padding.2']} kinds={['number']}
+              applyLabel="应用垂直内边距变量" boundPrefix={{ zh: '垂直内边距变量', en: 'Vertical padding variable' }}
+              unbindLabel="解除垂直内边距变量" searchLabel="搜索内边距变量" filterLabel="内边距变量集合"
+              listLabel="内边距变量" emptyLabel="没有匹配的数值变量">
+              <UnitNumberField
+                historyLabel="垂直内边距"
+                unit="length"
+                diagnosticFamily={2}
+                unitScale={units.y}
+                label={vertLabel}
+                caption="⇅"
+                disabled={disabled}
+                value={layout.padding[0]}
+                displayText={vSymmetric ? undefined : tr('混合')}
+                commitEqualValue={!vSymmetric}
+                min={0}
+                max={1e5}
+                clampMinimum
+                onChange={(value) => {
+                  updateLayout({ padding: [value, layout.padding[1], value, layout.padding[3]] }, ['layout.padding.0', 'layout.padding.2'])
+                }}
+              />
+            </PropertyVariableSlot>
+          </>}
         </div>
-      ) : (
-        <div className="field-grid">
-          <PropertyVariableSlot editor={editor} nodeId={nodeId} path="layout.padding.1" additionalPaths={['layout.padding.3']} kinds={['number']}
-            applyLabel="应用水平内边距变量" boundPrefix={{ zh: '水平内边距变量', en: 'Horizontal padding variable' }}
-            unbindLabel="解除水平内边距变量" searchLabel="搜索内边距变量" filterLabel="内边距变量集合"
-            listLabel="内边距变量" emptyLabel="没有匹配的数值变量">
-            <UnitNumberField
-              historyLabel="水平内边距"
-              unit="length"
-              diagnosticFamily={2}
-              unitScale={units.x}
-              label={horizLabel}
-              caption="⇄"
-              disabled={disabled}
-              value={layout.padding[1]}
-              displayText={hSymmetric ? undefined : tr('混合')}
-              commitEqualValue={!hSymmetric}
-              min={0}
-              max={1e5}
-              clampMinimum
-              onChange={(value) => {
-                updateLayout({ padding: [layout.padding[0], value, layout.padding[2], value] }, ['layout.padding.1', 'layout.padding.3'])
-              }}
-            />
-          </PropertyVariableSlot>
-          <PropertyVariableSlot editor={editor} nodeId={nodeId} path="layout.padding.0" additionalPaths={['layout.padding.2']} kinds={['number']}
-            applyLabel="应用垂直内边距变量" boundPrefix={{ zh: '垂直内边距变量', en: 'Vertical padding variable' }}
-            unbindLabel="解除垂直内边距变量" searchLabel="搜索内边距变量" filterLabel="内边距变量集合"
-            listLabel="内边距变量" emptyLabel="没有匹配的数值变量">
-            <UnitNumberField
-              historyLabel="垂直内边距"
-              unit="length"
-              diagnosticFamily={2}
-              unitScale={units.y}
-              label={vertLabel}
-              caption="⇅"
-              disabled={disabled}
-              value={layout.padding[0]}
-              displayText={vSymmetric ? undefined : tr('混合')}
-              commitEqualValue={!vSymmetric}
-              min={0}
-              max={1e5}
-              clampMinimum
-              onChange={(value) => {
-                updateLayout({ padding: [value, layout.padding[1], value, layout.padding[3]] }, ['layout.padding.0', 'layout.padding.2'])
-              }}
-            />
-          </PropertyVariableSlot>
-        </div>
-      )}
+        {toggleButton}
+      </div>
     </>
   )
 }

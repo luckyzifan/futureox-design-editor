@@ -151,20 +151,32 @@ test('#3559 rendered Sketch and Figma stroke rows keep the full sRGB tag and all
     await act(async () => {
       root!.render(<PendingEditContext.Provider value={editor!}><Inspector editor={editor!} /></PendingEditContext.Provider>)
     })
-    const row = element.querySelector<HTMLElement>('[data-property-section="stroke"] .paint-color-row[data-inline-solid]')
-    expect(row, uiMode).not.toBeNull()
-    const badge = row!.querySelector<HTMLElement>('.color-input .color-gamut-badge')
-    expect(badge?.textContent, uiMode).toBe('sRGB')
-    expect(badge?.dataset.gamut, uiMode).toBe('srgb')
-    const colorInput = row!.querySelector<HTMLInputElement>('input.paint-inline-color')
-    expect(colorInput?.getAttribute('aria-label'), uiMode).toBe(uiMode === 'sketch' ? '边框颜色' : '描边颜色')
-    expect(colorInput?.value, uiMode).toBe('0.592 0.592 0.592')
-    const alphaInput = row!.querySelector<HTMLInputElement>(`input[aria-label="${uiMode === 'sketch' ? '边框不透明度' : '描边不透明度'}"]`)
-    expect(alphaInput?.value, uiMode).toBe('53.08')
-    expect(row!.querySelector('.paint-inline-alpha > span')?.textContent, uiMode).toBe('%')
-    expect([...row!.children].map(child => child.className), uiMode).toEqual([
-      'color-input', 'paint-inline-color', 'paint-inline-alpha',
-    ])
+    if (uiMode === 'sketch') {
+      // #8130: Sketch 2026 converges border rows to a single compact line [switch] [swatch] [position] [weight],
+      // omitting inline hex/alpha readouts while keeping the full sRGB swatch popover reachable.
+      const swatchRow = element.querySelector<HTMLElement>('[data-property-section="stroke"] .paint-editor-swatch-only')
+      expect(swatchRow, uiMode).not.toBeNull()
+      expect(element.querySelector('[data-property-section="stroke"] input.paint-inline-color')).toBeNull()
+      expect(element.querySelector('[data-property-section="stroke"] .paint-inline-alpha')).toBeNull()
+      const badge = swatchRow!.querySelector<HTMLElement>('.color-input .color-gamut-badge')
+      expect(badge?.textContent, uiMode).toBe('sRGB')
+      expect(badge?.dataset.gamut, uiMode).toBe('srgb')
+    } else {
+      const row = element.querySelector<HTMLElement>('[data-property-section="stroke"] .paint-color-row[data-inline-solid]')
+      expect(row, uiMode).not.toBeNull()
+      const badge = row!.querySelector<HTMLElement>('.color-input .color-gamut-badge')
+      expect(badge?.textContent, uiMode).toBe('sRGB')
+      expect(badge?.dataset.gamut, uiMode).toBe('srgb')
+      const colorInput = row!.querySelector<HTMLInputElement>('input.paint-inline-color')
+      expect(colorInput?.getAttribute('aria-label'), uiMode).toBe('描边颜色')
+      expect(colorInput?.value, uiMode).toBe('0.592 0.592 0.592')
+      const alphaInput = row!.querySelector<HTMLInputElement>('input[aria-label="描边不透明度"]')
+      expect(alphaInput?.value, uiMode).toBe('53.08')
+      expect(row!.querySelector('.paint-inline-alpha > span')?.textContent, uiMode).toBe('%')
+      expect([...row!.children].map(child => child.className), uiMode).toEqual([
+        'color-input', 'paint-inline-color', 'paint-inline-alpha', 'paint-options-icon-trigger',
+      ])
+    }
     await act(async () => root!.unmount())
     root = undefined
     editor.dispose()

@@ -381,16 +381,16 @@ describe('I.3 Sketch inspector collapse persistence & style row drag-out delete'
       document.querySelector<HTMLButtonElement>(`[data-property-section="${section}"] .sketch-style-disclosure`)
 
     expect(disclosure('fill')?.getAttribute('aria-expanded')).toBe('true')
-    expect(disclosure('stroke')?.getAttribute('aria-expanded')).toBe('true')
+    // #8130: Sketch Borders header uses flat heading + ⚙ border settings button (no disclosure chevron).
+    expect(disclosure('stroke')).toBeNull()
+    expect(document.querySelector('[data-property-section="stroke"] [data-testid="sketch-border-settings-toggle"]')).not.toBeNull()
     expect(disclosure('shadows')?.getAttribute('aria-expanded')).toBe('true')
 
     await act(async () => {
       disclosure('fill')?.click()
-      disclosure('stroke')?.click()
       disclosure('shadows')?.click()
     })
     expect(disclosure('fill')?.getAttribute('aria-expanded')).toBe('false')
-    expect(disclosure('stroke')?.getAttribute('aria-expanded')).toBe('false')
     expect(disclosure('shadows')?.getAttribute('aria-expanded')).toBe('false')
 
     // Deselect to page inspector (unmounts node sections), then select layer B.
@@ -398,13 +398,11 @@ describe('I.3 Sketch inspector collapse persistence & style row drag-out delete'
     expect(disclosure('fill')).toBeNull()
     await act(async () => { editor.select([b.id]) })
     expect(disclosure('fill')?.getAttribute('aria-expanded')).toBe('false')
-    expect(disclosure('stroke')?.getAttribute('aria-expanded')).toBe('false')
     expect(disclosure('shadows')?.getAttribute('aria-expanded')).toBe('false')
 
     // Verify localStorage reload preserves collapsed state.
     const reloaded = createSketchInspectorCollapseStore(() => localStorage)
     expect(reloaded.isOpen('fill')).toBe(false)
-    expect(reloaded.isOpen('stroke')).toBe(false)
     expect(reloaded.isOpen('shadows')).toBe(false)
     expect(localStorage.getItem(SKETCH_INSPECTOR_COLLAPSE_STORAGE_KEY)).toBeTruthy()
   })

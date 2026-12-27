@@ -306,10 +306,36 @@ body > .tool-popover-content[data-ui-mode="figma"] svg {
   gap: 6px;
   padding: 10px;
 }
-.assets-panel .assets-search { position: relative; color: var(--workspace-muted); }
-.assets-panel .assets-search svg { position: absolute; left: 8px; top: 8px; pointer-events: none; }
+.assets-panel .assets-search {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--workspace-muted);
+}
+.assets-panel .assets-search-input-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.assets-panel .assets-search-input-wrap > .assets-search-icon {
+  position: absolute;
+  left: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
 .assets-panel .assets-search input { box-sizing: border-box; width: 100%; }
-.assets-panel .assets-search:has(svg) input { padding-left: 28px; }
+.assets-panel .assets-search-input-wrap:has(> .assets-search-icon) input { padding-left: 26px; }
+.assets-panel .assets-search > .icon-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 6px;
+}
 .editor-shell[data-ui-mode="figma"] .assets-library-entry {
   display: flex;
   align-items: center;
@@ -3555,4 +3581,148 @@ body > .tool-popover-content[data-ui-mode="figma"] svg {
   height: 1px;
   margin: 4px 0;
   background: #383838;
+}
+
+/* #8134: Figma 126 dark #1e1e1e AppSelect & container type + preset submenus. */
+.app-select-menu[data-ui-mode="figma"] {
+  background: #1e1e1e;
+  color: #ffffff;
+  border-color: #383838;
+  border-radius: 8px;
+  box-shadow: 0 8px 24px #00000066, 0 2px 6px #00000040;
+}
+.app-select-menu[data-ui-mode="figma"] > button.app-select-option {
+  color: #ffffff;
+  gap: 6px;
+  min-height: 26px;
+  padding: 3px 8px;
+}
+.app-select-menu[data-ui-mode="figma"] > button.app-select-option:hover:not(:disabled),
+.app-select-menu[data-ui-mode="figma"] > button.app-select-option.is-active {
+  background: #0d99ff;
+  color: #ffffff;
+}
+.app-select-menu[data-ui-mode="figma"] > button.app-select-option[aria-selected="true"] {
+  background: transparent;
+  color: #ffffff;
+  font-weight: 600;
+}
+.app-select-menu[data-ui-mode="figma"] > button.app-select-option[aria-selected="true"]:hover:not(:disabled),
+.app-select-menu[data-ui-mode="figma"] > button.app-select-option[aria-selected="true"].is-active {
+  background: #0d99ff;
+  color: #ffffff;
+}
+.app-select-menu[data-ui-mode="figma"] > button.app-select-option:disabled {
+  color: #ffffff59;
+  opacity: 1;
+}
+.app-select-menu[data-ui-mode="figma"] > .app-select-group {
+  color: #a3a3a3;
+  border-top: 1px solid #383838;
+  margin-top: 4px;
+  padding-top: 6px;
+}
+.app-select-menu[data-ui-mode="figma"] > .app-select-separator {
+  height: 1px;
+  margin: 4px 6px;
+  background: #383838;
+}
+.app-select-menu[data-ui-mode="figma"] .app-select-shortcut {
+  color: #b3b3b3;
+}
+.app-select-menu[data-ui-mode="figma"] > button.app-select-option:is(:hover, .is-active):not(:disabled) .app-select-shortcut {
+  color: #ffffff;
+}
+.figma-menu-check {
+  flex: none;
+  width: 12px;
+  font-size: 11px;
+  text-align: center;
+}
+.figma-submenu-arrow {
+  flex: none;
+  margin-left: auto;
+  opacity: 0.72;
+}
+.figma-container-preset-item {
+  justify-content: space-between;
+}
+.figma-preset-dims {
+  flex: none;
+  margin-left: auto;
+  font-size: 11px;
+  color: #a3a3a3;
+  font-variant-numeric: tabular-nums;
+}
+.app-select-menu[data-ui-mode="figma"] > button.app-select-option:is(:hover, .is-active):not(:disabled) .figma-preset-dims {
+  color: #ffffff;
+}
+
+/* #8128: Compact Figma 126 Auto Layout vertical density so Fill/Stroke/Effects remain visible. */
+.editor-shell[data-ui-mode="figma"] .inspector .figma-sizing-modes {
+  margin-top: 4px;
+  gap: 4px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .figma-sizing-mode-field {
+  min-height: 24px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .figma-sizing-mode-field > .menu-select-trigger {
+  height: 22px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .figma-autolayout-align-gap {
+  gap: 6px;
+  margin: 4px 0;
+  align-items: start;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .figma-autolayout-align-gap .align-pad {
+  padding: 3px;
+  gap: 2px;
+  grid-template-columns: repeat(3, 16px);
+}
+.editor-shell[data-ui-mode="figma"] .inspector .figma-autolayout-align-gap .align-pad button {
+  width: 16px;
+  height: 16px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .figma-autolayout-align-gap .align-baseline {
+  height: 18px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .figma-padding-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 24px;
+  gap: 4px;
+  align-items: center;
+  margin-top: 4px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .figma-padding-row > .field-grid,
+.editor-shell[data-ui-mode="figma"] .inspector .figma-padding-individual-row > .field-grid {
+  margin: 0;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .figma-padding-individual-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 24px;
+  gap: 4px;
+  align-items: start;
+  margin-top: 4px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .layout-padding-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 5px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="layout"] .geometry-clip {
+  margin-top: 4px;
+  min-height: 22px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .figma-autolayout-minmax-group {
+  margin-top: 6px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector .figma-autolayout-minmax-group > h4 {
+  margin: 0 0 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--workspace-muted);
 }

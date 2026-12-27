@@ -118,6 +118,11 @@ test('#3518 Figma single-selection appearance blend is an AppSelect listbox with
   await render(<Inspector editor={editor} />)
 
   expect(container.querySelector('select[aria-label="混合模式"]')).toBeNull()
+  // #8128: default normal blend hides the inline blend select until the Appearance droplet button is clicked.
+  expect(container.querySelector('button[aria-label="混合模式"]')).toBeNull()
+  const droplet = container.querySelector<HTMLButtonElement>('[data-testid="appearance-blend-toggle"]')!
+  expect(droplet).not.toBeNull()
+  await act(async () => { droplet.click() })
   const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="混合模式"]')!
   expect(trigger).not.toBeNull()
   expect(trigger.classList.contains('app-select-trigger')).toBe(true)
