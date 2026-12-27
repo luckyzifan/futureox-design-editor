@@ -232,7 +232,7 @@ test('#5211 closing the manager while a plugin UI runs keeps the UI window alive
 
 test('the live Dev toggle changes the plugin catalog and launches its inspection context', async () => {
   interfacePreference.set({ locale: 'en', uiMode: 'figma' })
-  const dev = JSON.stringify({ ...JSON.parse(manifestText), name: 'Only Dev', editorType: ['dev'] })
+  const dev = JSON.stringify({ ...JSON.parse(manifestText), name: 'Only Dev', editorType: ['dev'], capabilities: ['inspect'] })
   const opened: unknown[] = []
   const desktop = {
     plugins: {

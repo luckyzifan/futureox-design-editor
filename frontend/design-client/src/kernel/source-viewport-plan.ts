@@ -41,16 +41,23 @@ export function backingCoversSettledSource(backing:ResidentAcknowledgement|undef
 export function improvesSourceZoom(previous:ResidentAcknowledgement|undefined, next:ResidentAcknowledgement,
   target:{view:CanvasCamera;width:number;height:number}, tiles:Iterable<RasterTile & {gpuTile?:number}>, previousTiles?:Iterable<RasterTile & {gpuTile?:number}>,
   pictureDensity?:number){
-  if(!previous||(next.preview && !next.zoomUnderlay)||next.dpr!==previous.dpr||previous.width!==target.width||previous.height!==target.height||
+  if(!previous||(next.preview && !next.zoomUnderlay)||next.dpr!==previous.dpr||
+      !Number.isFinite(next.dpr)||!(next.dpr>0)||
+      !Number.isFinite(target.width)||!Number.isFinite(target.height)||!(target.width>0)||!(target.height>0)||
+      previous.width!==target.width||previous.height!==target.height||
       next.width!==target.width||next.height!==target.height||
+      !Number.isFinite(previous.view.zoom)||!Number.isFinite(next.view.zoom)||!Number.isFinite(target.view.zoom)||
       !(previous.view.zoom>0)||!(next.view.zoom>0)||!(target.view.zoom>0)||
+      !Number.isFinite(previous.view.x)||!Number.isFinite(previous.view.y)||
+      !Number.isFinite(next.view.x)||!Number.isFinite(next.view.y)||
+      !Number.isFinite(target.view.x)||!Number.isFinite(target.view.y)||
       next.view.zoom<previous.view.zoom||next.view.zoom>target.view.zoom||
       (next.view.zoom===previous.view.zoom && (next.view.x!==previous.view.x||next.view.y!==previous.view.y)))return false
   // A newer wheel event may already have arrived. An immutable frame can
   // advance if its world rectangle still covers the entire current viewport.
   const ratio=next.view.zoom/target.view.zoom
   const left=next.view.x-target.view.x*ratio,top=next.view.y-target.view.y*ratio
-  if(left< -1e-6||top< -1e-6||left+target.width*ratio>next.width+1e-6||top+target.height*ratio>next.height+1e-6)return false
+  if(!(left>=-1e-6&&top>=-1e-6&&left+target.width*ratio<=next.width+1e-6&&top+target.height*ratio<=next.height+1e-6))return false
   const entries: readonly (RasterTile & {gpuTile?:number})[] = Array.isArray(tiles) ? tiles : [...tiles]
   const prior = new Set(previous.ids), shown = new Set(next.ids)
   const priorSource: readonly (RasterTile & {gpuTile?:number})[] = previousTiles ? (Array.isArray(previousTiles) ? previousTiles : [...previousTiles]) : entries
@@ -127,7 +134,11 @@ function completeSourceTier<T extends RasterTile>(tiles:T[],world:{x:number;y:nu
  * the exact requested sampling phase has its own receipt. */
 export function retainedZoomOut<T extends RasterTile & {used:number}>(cache:Iterable<T>,view:CanvasCamera,
   size:{width:number;height:number}, dpr:number,wholeTier=false):T[]|undefined {
+  if(!Number.isFinite(dpr)||!(dpr>0)||!Number.isFinite(view.zoom)||!(view.zoom>0)||
+      !Number.isFinite(view.x)||!Number.isFinite(view.y)||
+      !Number.isFinite(size.width)||!Number.isFinite(size.height)||!(size.width>0)||!(size.height>0))return
   const scale=view.zoom*dpr
+  if(!Number.isFinite(scale)||!(scale>0))return
   const visible: T[] = []
   for (const t of cache) {
     if (t.zoom >= scale && tileIntersectsView(t, view, size)) visible.push(t)
@@ -249,8 +260,12 @@ export class SourceViewportPlanner {
     private readonly overview=false,private readonly minifiedFullSource=false){}
   focus(view:CanvasCamera,width:number,height:number){
     const focus=this.zoomFocus
-    if(focus&&focus.x*view.zoom+view.x>=0&&focus.x*view.zoom+view.x<width&&focus.y*view.zoom+view.y>=0&&focus.y*view.zoom+view.y<height)return focus
-    return {x:(width/2-view.x)/view.zoom,y:(height/2-view.y)/view.zoom}
+    const validFocus=focus&&Number.isFinite(focus.x)&&Number.isFinite(focus.y)?focus:undefined
+    if(!Number.isFinite(view.zoom)||!(view.zoom>0)||!Number.isFinite(view.x)||!Number.isFinite(view.y)||
+        !Number.isFinite(width)||!Number.isFinite(height))return validFocus??{x:0,y:0}
+    if(validFocus&&validFocus.x*view.zoom+view.x>=0&&validFocus.x*view.zoom+view.x<width&&validFocus.y*view.zoom+view.y>=0&&validFocus.y*view.zoom+view.y<height)return validFocus
+    const x=(width/2-view.x)/view.zoom,y=(height/2-view.y)/view.zoom
+    return Number.isFinite(x)&&Number.isFinite(y)?{x,y}:validFocus??{x:0,y:0}
   }
   /** A physical gap or rejected display band retries the same native density
    * on the established, uncropped tile lattice before any lower tier. */
@@ -266,12 +281,14 @@ export class SourceViewportPlanner {
    * through a pan. Speculative settled plans must not replace this receipt. */
   presented(view:CanvasCamera,dpr:number,width:number,height:number){
     this.inwardRung=0
-    this.visibleDensity=view.zoom*dpr
+    const density=view.zoom*dpr
+    if(Number.isFinite(density)&&density>0)this.visibleDensity=density
     if(this.accepted?.dpr===dpr&&this.accepted.view.x===view.x&&this.accepted.view.y===view.y&&this.accepted.view.zoom===view.zoom)return
     this.accepted={view:{...view},dpr,raster:canvasRasterPlan(view,dpr,width,height,{rasterProfile:this.rasterProfile,exactPhase:true})}
     this.demands[1]=undefined
   }
   presentedDetail(scale:number){
+    if(!Number.isFinite(scale)||!(scale>0))return false
     if(scale>this.visibleDensity){this.visibleDensity=scale;this.demands[1]=undefined;return true}
     return false
   }

@@ -91,8 +91,13 @@ test('#3183: download_assets shares byte and entry budgets across renders, raw i
   t.after(() => assetServer.close())
 
   // 8 x 4 MiB renders (= exact 32 MiB store capacity) + 8 x 512 KiB raw images
-  const fourMiB = Buffer.alloc(4 * 1024 * 1024, 0x42).toString('base64')
-  const raw512KiB = Buffer.alloc(512 * 1024, 0x24).toString('base64')
+  const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  const fourMiBBuf = Buffer.alloc(4 * 1024 * 1024, 0x42)
+  pngSig.copy(fourMiBBuf)
+  const fourMiB = fourMiBBuf.toString('base64')
+  const raw512KiBBuf = Buffer.alloc(512 * 1024, 0x24)
+  pngSig.copy(raw512KiBBuf)
+  const raw512KiB = raw512KiBBuf.toString('base64')
   const ids = Array.from({ length: 8 }, (_, idx) => `1:${idx + 1}`)
 
   const api = new FigmaFacade({

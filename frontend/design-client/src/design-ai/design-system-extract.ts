@@ -9,6 +9,7 @@
 import type { Editor } from '../engine'
 import type { DesignMemoryCategory } from '../desktop'
 import { pageDivider, protectedPageIds } from '../fig-document'
+import { interfacePreference, type InterfaceLocale } from '../interface-preference'
 import type { DesignDocument, DesignNode } from '../model'
 
 export interface ExtractedDesignSystem {
@@ -46,6 +47,98 @@ export function collectVisibleUserNodes(doc: DesignDocument): DesignNode[] {
   return visibleNodes
 }
 
+const EXTRACT_COPY: Readonly<Record<InterfaceLocale, {
+  colorMemory: (docName: string, palette: string) => string
+  typographyMemory: (docName: string, families: string[], sizes: number[]) => string
+  layoutMemory: (docName: string, radii: number[], frameSizes: string[]) => string
+  docTitle: (docName: string) => string
+  heading: (docName: string) => string
+  scannedLine: (count: number) => string
+  colorSection: string
+  colorRow: (hex: string, count: number) => string
+  noColors: string
+  typographySection: string
+  fontFamiliesRow: (families: string[]) => string
+  defaultFontFamily: string
+  fontSizesRow: (sizes: Array<{ size: number; count: number }>) => string
+  noTextLayers: string
+  radiiSection: string
+  radiiRow: (radii: Array<{ radius: number; count: number }>) => string
+  noRadii: string
+  frameSizesRow: (frameSizes: string[]) => string
+  noFrames: string
+  componentsSection: string
+}>> = {
+  'zh-CN': {
+    colorMemory: (docName, palette) => `【${docName}】画布高频品牌色板：${palette}`,
+    typographyMemory: (docName, families, sizes) => {
+      const famStr = families.length ? `字体 ${families.join(' / ')}，` : ''
+      const sizeStr = sizes.length ? `常用字号 ${sizes.map(size => `${size}px`).join(' / ')}` : ''
+      return `【${docName}】排版体系：${famStr}${sizeStr}`
+    },
+    layoutMemory: (docName, radii, frameSizes) => {
+      const parts: string[] = []
+      if (radii.length) parts.push(`常用圆角 ${radii.map(radius => `${radius}px`).join(' / ')}`)
+      if (frameSizes.length) parts.push(`画板尺寸 ${frameSizes.slice(0, 3).join('、')}`)
+      return `【${docName}】布局与圆角规范：${parts.join('；')}`
+    },
+    docTitle: docName => `${docName} 设计系统规范`,
+    heading: docName => `# ${docName} 设计系统规范（自动提取）`,
+    scannedLine: count => `扫描可见图层：${count} 个。`,
+    colorSection: '## 色彩体系',
+    colorRow: (hex, count) => `- \`${hex}\`（使用 ${count} 次）`,
+    noColors: '- 当前画布尚未检测到纯色填充。',
+    typographySection: '## 字体与字号层级',
+    fontFamiliesRow: families => `- 字体族：${families.join('、')}`,
+    defaultFontFamily: '- 字体族：默认系统无衬线字体',
+    fontSizesRow: sizes => `- 字号阶梯：${sizes.map(f => `${f.size}px (${f.count}处)`).join(' · ')}`,
+    noTextLayers: '- 暂未检测到文字图层。',
+    radiiSection: '## 圆角与画板尺寸',
+    radiiRow: radii => `- 圆角 Token：${radii.map(r => `${r.radius}px`).join(' / ')}`,
+    noRadii: '- 圆角：直角 (0px)',
+    frameSizesRow: frameSizes => `- 主画板尺寸：${frameSizes.join('、')}`,
+    noFrames: '- 画板：自适应容器',
+    componentsSection: '## 组件清单',
+  },
+  en: {
+    colorMemory: (docName, palette) => `[${docName}] Frequent brand color palette: ${palette}`,
+    typographyMemory: (docName, families, sizes) => {
+      const parts: string[] = []
+      if (families.length) parts.push(`fonts ${families.join(' / ')}`)
+      if (sizes.length) parts.push(`common sizes ${sizes.map(size => `${size}px`).join(' / ')}`)
+      return `[${docName}] Typography system: ${parts.join(', ')}`
+    },
+    layoutMemory: (docName, radii, frameSizes) => {
+      const parts: string[] = []
+      if (radii.length) parts.push(`common radii ${radii.map(radius => `${radius}px`).join(' / ')}`)
+      if (frameSizes.length) parts.push(`frame sizes ${frameSizes.slice(0, 3).join(', ')}`)
+      return `[${docName}] Layout & corner radius rules: ${parts.join('; ')}`
+    },
+    docTitle: docName => `${docName} Design System Spec`,
+    heading: docName => `# ${docName} Design System Spec (Auto-extracted)`,
+    scannedLine: count => `Scanned visible layers: ${count}.`,
+    colorSection: '## Color System',
+    colorRow: (hex, count) => `- \`${hex}\` (used ${count} ${count === 1 ? 'time' : 'times'})`,
+    noColors: '- No solid fills detected on the current canvas.',
+    typographySection: '## Typography & Type Scale',
+    fontFamiliesRow: families => `- Font families: ${families.join(', ')}`,
+    defaultFontFamily: '- Font families: Default system sans-serif',
+    fontSizesRow: sizes => `- Font size scale: ${sizes.map(f => `${f.size}px (${f.count})`).join(' · ')}`,
+    noTextLayers: '- No text layers detected yet.',
+    radiiSection: '## Corner Radii & Frame Sizes',
+    radiiRow: radii => `- Radius tokens: ${radii.map(r => `${r.radius}px`).join(' / ')}`,
+    noRadii: '- Corner radius: sharp (0px)',
+    frameSizesRow: frameSizes => `- Primary frame sizes: ${frameSizes.join(', ')}`,
+    noFrames: '- Frames: responsive container',
+    componentsSection: '## Components',
+  },
+}
+
+function normalizeLocale(locale: InterfaceLocale | string | undefined): InterfaceLocale {
+  if (typeof locale === 'string' && /^en(?:$|[-_])/i.test(locale.trim())) return 'en'
+  return 'zh-CN'
+}
+
 function canonicalColorToken(raw: string): string {
   const trimmed = raw.trim()
   if (trimmed.startsWith('#')) {
@@ -62,10 +155,15 @@ function canonicalColorToken(raw: string): string {
     }
     return `#${body.toUpperCase()}`
   }
-  return trimmed.toUpperCase()
+  return trimmed.toLowerCase()
 }
 
-export function extractDesignSystemFromCanvas(editor: Editor): ExtractedDesignSystem {
+export function extractDesignSystemFromCanvas(
+  editor: Editor,
+  locale: InterfaceLocale | string = interfacePreference.getSnapshot().locale,
+): ExtractedDesignSystem {
+  const resolvedLocale = normalizeLocale(locale)
+  const copy = EXTRACT_COPY[resolvedLocale]
   const doc = editor.state.doc
   const nodes = collectVisibleUserNodes(doc)
 
@@ -78,14 +176,18 @@ export function extractDesignSystemFromCanvas(editor: Editor): ExtractedDesignSy
 
   for (const n of nodes) {
     for (const fill of n.fills) {
-      if (fill.visible && fill.kind === 'solid' && fill.color) {
+      if (fill.visible && fill.kind === 'solid' && fill.color &&
+          (fill.opacity === undefined || (Number.isFinite(fill.opacity) && fill.opacity > 0))) {
         const hex = canonicalColorToken(fill.color)
         colorCounts.set(hex, (colorCounts.get(hex) || 0) + 1)
       }
     }
     if (n.kind === 'text') {
-      const sz = Math.round(n.fontSize || 14)
-      if (sz > 0) sizeCounts.set(sz, (sizeCounts.get(sz) || 0) + 1)
+      const rawFontSize = n.fontSize === undefined ? 14 : n.fontSize
+      if (typeof rawFontSize === 'number' && Number.isFinite(rawFontSize) && rawFontSize > 0) {
+        const sz = Math.round(rawFontSize)
+        if (sz > 0) sizeCounts.set(sz, (sizeCounts.get(sz) || 0) + 1)
+      }
       const rawFontId = n.textStyle?.fontId?.trim()
       if (rawFontId && rawFontId.toLowerCase() !== 'default') {
         const resolvedFamily = doc.fonts?.[rawFontId]?.family?.trim() || rawFontId
@@ -105,7 +207,7 @@ export function extractDesignSystemFromCanvas(editor: Editor): ExtractedDesignSy
         radiusCounts.set(r, (radiusCounts.get(r) || 0) + 1)
       }
     }
-    if (n.kind === 'frame' && n.width >= 200 && n.height >= 120) {
+    if (n.kind === 'frame' && Number.isFinite(n.width) && Number.isFinite(n.height) && n.width >= 200 && n.height >= 120) {
       frameSizeSet.add(`${Math.round(n.width)}×${Math.round(n.height)}`)
     }
     if ((n.component || n.componentSet) && componentNames.length < 16) {
@@ -136,55 +238,51 @@ export function extractDesignSystemFromCanvas(editor: Editor): ExtractedDesignSy
   const frameSizes = [...frameSizeSet].slice(0, 6)
 
   const memoryItems: Array<{ content: string; category: DesignMemoryCategory; pinned: boolean }> = []
+  const paletteSeparator: Readonly<Record<InterfaceLocale, string>> = { 'zh-CN': '、', en: ', ' }
   if (colors.length > 0) {
     memoryItems.push({
-      content: `【${doc.name}】画布高频品牌色板：${colors.slice(0, 6).map(c => c.hex).join('、')}`,
+      content: copy.colorMemory(doc.name, colors.slice(0, 6).map(c => c.hex).join(paletteSeparator[resolvedLocale])),
       category: 'color',
       pinned: true,
     })
   }
   if (fontSizes.length > 0 || fontFamilies.length > 0) {
-    const famStr = fontFamilies.length ? `字体 ${fontFamilies.join(' / ')}，` : ''
-    const sizeStr = fontSizes.length ? `常用字号 ${fontSizes.map(f => `${f.size}px`).join(' / ')}` : ''
     memoryItems.push({
-      content: `【${doc.name}】排版体系：${famStr}${sizeStr}`,
+      content: copy.typographyMemory(doc.name, fontFamilies, fontSizes.map(f => f.size)),
       category: 'typography',
       pinned: true,
     })
   }
   if (radii.length > 0 || frameSizes.length > 0) {
-    const parts: string[] = []
-    if (radii.length) parts.push(`常用圆角 ${radii.map(r => `${r.radius}px`).join(' / ')}`)
-    if (frameSizes.length) parts.push(`画板尺寸 ${frameSizes.slice(0, 3).join('、')}`)
     memoryItems.push({
-      content: `【${doc.name}】布局与圆角规范：${parts.join('；')}`,
+      content: copy.layoutMemory(doc.name, radii.map(r => r.radius), frameSizes),
       category: 'layout',
       pinned: false,
     })
   }
 
   const mdLines = [
-    `# ${doc.name} 设计系统规范（自动提取）`,
+    copy.heading(doc.name),
     '',
-    `扫描可见图层：${nodes.length} 个。`,
+    copy.scannedLine(nodes.length),
     '',
-    '## 色彩体系',
+    copy.colorSection,
     colors.length
-      ? colors.map(c => `- \`${c.hex}\`（使用 ${c.count} 次）`).join('\n')
-      : '- 当前画布尚未检测到纯色填充。',
+      ? colors.map(c => copy.colorRow(c.hex, c.count)).join('\n')
+      : copy.noColors,
     '',
-    '## 字体与字号层级',
-    fontFamilies.length ? `- 字体族：${fontFamilies.join('、')}` : '- 字体族：默认系统无衬线字体',
+    copy.typographySection,
+    fontFamilies.length ? copy.fontFamiliesRow(fontFamilies) : copy.defaultFontFamily,
     fontSizes.length
-      ? `- 字号阶梯：${fontSizes.map(f => `${f.size}px (${f.count}处)`).join(' · ')}`
-      : '- 暂未检测到文字图层。',
+      ? copy.fontSizesRow(fontSizes)
+      : copy.noTextLayers,
     '',
-    '## 圆角与画板尺寸',
-    radii.length ? `- 圆角 Token：${radii.map(r => `${r.radius}px`).join(' / ')}` : '- 圆角：直角 (0px)',
-    frameSizes.length ? `- 主画板尺寸：${frameSizes.join('、')}` : '- 画板：自适应容器',
+    copy.radiiSection,
+    radii.length ? copy.radiiRow(radii) : copy.noRadii,
+    frameSizes.length ? copy.frameSizesRow(frameSizes) : copy.noFrames,
   ]
   if (componentNames.length > 0) {
-    mdLines.push('', '## 组件清单', componentNames.map(c => `- ${c}`).join('\n'))
+    mdLines.push('', copy.componentsSection, componentNames.map(c => `- ${c}`).join('\n'))
   }
 
   return {
@@ -197,7 +295,7 @@ export function extractDesignSystemFromCanvas(editor: Editor): ExtractedDesignSy
     frameSizes,
     memoryItems,
     knowledgeDoc: {
-      title: `${doc.name} 设计系统规范`,
+      title: copy.docTitle(doc.name),
       tags: ['design-system', 'brand', 'tokens'],
       content: mdLines.join('\n'),
     },

@@ -141,7 +141,7 @@ export function handleGridStyleHostOp(op: string, host: GridStyleHost): { handle
     const id = shortText(body.id, 'id', 128)
     const style = host.styleRecord(id)
     if (style) {
-      assertGrid(style)
+      if (style.kind !== 'grid') return { handled: true, value: null }
       return { handled: true, value: gridStyleView(id, style, descriptionFor(host.currentStore(), id), host.colorSpace?.()) }
     }
     const stored = host.currentStore()
@@ -158,6 +158,7 @@ export function handleGridStyleHostOp(op: string, host: GridStyleHost): { handle
   }
   if (op === 'gridStylePatch') {
     host.requireDesignWrite()
+    host.ensureRoom()
     const id = shortText(body.id, 'id', 128)
     const style = host.styleRecord(id)
     const doc = host.stagedDocument()
@@ -206,6 +207,7 @@ export function handleGridStyleHostOp(op: string, host: GridStyleHost): { handle
   }
   if (op === 'gridStyleDelete') {
     host.requireDesignWrite()
+    host.ensureRoom()
     const id = shortText(body.id, 'id', 128)
     const style = host.styleRecord(id)
     const doc = host.stagedDocument()
@@ -219,10 +221,20 @@ export function handleGridStyleHostOp(op: string, host: GridStyleHost): { handle
       }
       host.pushCommand({ type: 'styleDelete', id })
       const store = host.loadStore()
+      let storeChanged = false
       if (styleDescriptionGet(store, id)) {
         styleDescriptionDelete(store, id)
-        host.setStoreDirty()
+        storeChanged = true
       }
+      if (store.nodeGridStyles) {
+        const entries = Object.entries(store.nodeGridStyles)
+        const kept = entries.filter(([, styleId]) => styleId !== id)
+        if (kept.length !== entries.length) {
+          store.nodeGridStyles = kept.length ? Object.fromEntries(kept) : undefined
+          storeChanged = true
+        }
+      }
+      if (storeChanged) host.setStoreDirty()
       host.markCommandsDirty()
       return { handled: true, value: null }
     }

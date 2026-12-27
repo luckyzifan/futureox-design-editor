@@ -14,7 +14,8 @@ const FGSC = 0x43534746
 const LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1
 
 export function expandU16Curves(bytes: Uint8Array, offset: number, words: number, out?: Float32Array): Float32Array {
-  if (offset < 0 || words < 0 || offset + words * 2 > bytes.byteLength) throw Error('Truncated packed curves')
+  if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(words) || offset < 0 || words < 0 || offset + words * 2 > bytes.byteLength)
+    throw Error('Truncated packed curves')
   const target = out ?? new Float32Array(words)
   if (target.length < words) throw Error('Truncated packed curves')
   const byteStart = bytes.byteOffset + offset
@@ -35,15 +36,18 @@ export function expandU16Curves(bytes: Uint8Array, offset: number, words: number
 }
 
 function readLaneDirectory(bytes: Uint8Array, offset: number) {
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset + 4 > bytes.byteLength) throw Error('Invalid packed curve lane')
   const view = new DataView(bytes.buffer, bytes.byteOffset + offset, bytes.byteLength - offset)
   const count = view.getUint32(0, true)
   if (!Number.isSafeInteger(count) || count === 0 || count > 8192) throw Error('Invalid packed curve lane')
+  const size = 4 + count * 8
+  if (size > bytes.byteLength - offset) throw Error('Invalid packed curve lane')
   const ranges: Array<[number, number]> = []
   for (let index = 0; index < count; index++) {
     const at = 4 + index * 8
     ranges.push([view.getUint32(at, true), view.getUint32(at + 4, true)])
   }
-  return { size: 4 + count * 8, ranges }
+  return { size, ranges }
 }
 
 function unlaneUnplaneInto(src: Uint8Array, dst: Uint8Array) {
@@ -150,7 +154,8 @@ export function expandPackedU16Curves(
   ranges: ReadonlyArray<readonly [number, number]>,
   out?: Float32Array,
 ): Float32Array {
-  if (offset < 0 || words < 0 || offset + words * 2 > bytes.byteLength) throw Error('Truncated packed curves')
+  if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(words) || offset < 0 || words < 0 || offset + words * 2 > bytes.byteLength)
+    throw Error('Truncated packed curves')
   if (!ranges.length) return expandU16Curves(bytes, offset, words, out)
   let next = 0
   for (let i = 0; i < ranges.length; i++) {
@@ -293,20 +298,23 @@ export function decodeScenePacket(input:ScenePacket,store?:FrameResources,lease?
   const header=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength)
   const version=header.getUint32(4,true)
   if(header.getUint32(0,true)!==FGSC||(version!==1&&version!==2&&version!==3))throw Error('Unsupported GPU scene packet')
-  rememberTransport(input, bytes)
   const metadataLength=header.getUint32(8,true),nv=header.getUint32(12,true),nc=header.getUint32(16,true),payload=header.getUint32(20,true)
+  if(metadataLength>bytes.length-24)throw Error('Invalid GPU scene packet length')
   const start=Math.ceil((24+metadataLength)/4)*4
   const packedInline=version===2||version===3
+  if(packedInline&&nc>8_000_000)throw Error('Invalid GPU scene packet length')
   const inlineWire=packedInline?(nc*2+3)&~3:nc*4
+  const laneOffset=start+nv*4+inlineWire
+  if(laneOffset>bytes.length||inlineWire<nc*(packedInline?2:4))throw Error('Invalid GPU scene packet length')
   let laneDirectory=0
   let inlineLanes: Array<[number, number]> = []
   if(version===3){
-    const directory=readLaneDirectory(bytes,start+nv*4+inlineWire)
+    const directory=readLaneDirectory(bytes,laneOffset)
     laneDirectory=directory.size
     inlineLanes=directory.ranges
   }
-  const resourceStart=start+nv*4+inlineWire+laneDirectory
-  if(packedInline&&(nc>8_000_000||inlineWire<nc*2)||resourceStart+payload!==bytes.length)throw Error('Invalid GPU scene packet length')
+  const resourceStart=laneOffset+laneDirectory
+  if(resourceStart+payload!==bytes.length)throw Error('Invalid GPU scene packet length')
   const metadata=decodeFrameValue(bytes.subarray(24,24+metadataLength))
   const {resourceScope,frameSequence,nodeResources,scenePlan,curveResources,...fields}=metadata
   if(typeof resourceScope!=='string'||!Number.isSafeInteger(frameSequence)||frameSequence<=0||!Array.isArray(nodeResources)||
@@ -453,6 +461,7 @@ if(store&&lease){
   immutablePacketNodeTables.add(nodes)
   decoded.set(input,scene)
   if (curveResources !== undefined) wireCurveBytes.set(input, curveBytes)
+  rememberTransport(input, bytes)
   // Exact tile equivalence excludes retransmitted resource bodies, but includes
   // the producer scope and immutable logical IDs that prove their identity.
   let witness:CompilationWitness=bytes

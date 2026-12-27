@@ -66,8 +66,34 @@ export const FIGMA_MCP_GAPS = Object.freeze([
 const KINDS = new Set(['slice', 'frame', 'section', 'group', 'rectangle', 'ellipse', 'polygon', 'star', 'line', 'vector', 'text'])
 const IGNORED = new Set()
 const EXPORT_SETTING_FORMATS = new Set(['png', 'jpg', 'jpeg', 'svg', 'pdf', 'pdf-vector'])
+const EXPORT_PLAN_FORMATS = new Set(['png', 'jpg', 'svg', 'pdf'])
 const SVG_LEAF_KINDS = new Set(['vector', 'ellipse', 'polygon', 'star', 'line'])
 const SVG_CONTAINER_KINDS = new Set(['frame', 'group'])
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const UNSAFE_TEXT_RE = /[\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
+const MAX_OPERATION_COORD = 1e7
+const MAX_OPERATION_NAME_CHARS = 512
+const MAX_OPERATION_TEXT_CHARS = 100_000
+const MAX_OPERATION_FILLS = 16
+const MAX_OPERATION_NODE_IDS = 500
+
+function hasLoneSurrogate(value) {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) i += 1
+      else return true
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true
+    }
+  }
+  return false
+}
+
+function hasUnsafeChars(value) {
+  return UNSAFE_TEXT_RE.test(value) || hasLoneSurrogate(value)
+}
 
 export const tool = (name, description, properties, required = [], annotations) => ({
   name,
@@ -130,10 +156,17 @@ export const identityOf = response => ({ documentId: response.documentId, sessio
 
 export function clientList(value, key) {
   if (value === undefined) return { values: undefined }
+  if (typeof value === 'string' && hasUnsafeChars(value)) {
+    return { error: `${key} contains invalid control or surrogate characters` }
+  }
   const items = typeof value === 'string'
     ? (value.length > 2048 ? null : value.split(',').map(part => part.trim()).filter(Boolean))
     : Array.isArray(value) ? value : null
-  if (!items || items.length > 20 || items.some(item => typeof item !== 'string' || !item.trim() || item.length > 128))
+  if (!items || items.length > 20 || items.some(item => {
+    if (typeof item !== 'string') return true
+    const trimmed = item.trim()
+    return !trimmed || item.length > 128 || hasUnsafeChars(item) || FORBIDDEN_KEYS.has(trimmed)
+  }))
     return { error: `${key} must be a comma-separated string of at most 20 names` }
   return { values: items.map(item => item.trim()) }
 }
@@ -167,6 +200,9 @@ export function downloadNodeIds(value, nodeIdsArg) {
   }
   const ids = []
   for (const part of rawParts) {
+    if (FORBIDDEN_KEYS.has(part) || hasUnsafeChars(part)) {
+      return { error: 'Each nodeId must match ^\\d+[:-]\\d+$, for example 1:2 or 1-2, or be a valid local node id' }
+    }
     const normalized = normalizeNodeId(part)
     if (SIMPLE_NODE_ID.test(normalized) || isMetadataNodeId(normalized)) {
       if (!ids.includes(normalized)) ids.push(normalized)
@@ -193,20 +229,40 @@ function toolExportFormat(format) {
  * Figma remote download_assets rule. Omitted fields use the first supported
  * export setting, then png at scale 1. pdf-vector is the product's
  * vector-PDF setting; this path still emits the CPU bitmap PDF. */
-export function exportPlan(node, args, { presetFirst = false } = {}) {
+export function exportPlan(node, args = {}, { presetFirst = false } = {}) {
+  const safeArgs = isRecord(args) ? args : {}
+  const explicitFormat = safeArgs.defaultFormat !== undefined
+  const explicitScale = safeArgs.defaultScale !== undefined
+  let normalizedDefaultFormat
+  if (explicitFormat) {
+    if (typeof safeArgs.defaultFormat !== 'string') {
+      throw new RangeError('defaultFormat must be png, jpg, svg, or pdf')
+    }
+    const candidate = safeArgs.defaultFormat === 'jpeg' ? 'jpg' : safeArgs.defaultFormat
+    if (!EXPORT_PLAN_FORMATS.has(candidate)) {
+      throw new RangeError('defaultFormat must be png, jpg, svg, or pdf')
+    }
+    normalizedDefaultFormat = candidate
+  }
+  let normalizedDefaultScale
+  if (explicitScale) {
+    if (typeof safeArgs.defaultScale !== 'number' || !Number.isFinite(safeArgs.defaultScale) ||
+        safeArgs.defaultScale < ASSET_MIN_SCALE || safeArgs.defaultScale > 4) {
+      throw new RangeError(`defaultScale must be a finite number from ${ASSET_MIN_SCALE} to 4`)
+    }
+    normalizedDefaultScale = safeArgs.defaultScale
+  }
   const settings = Array.isArray(node?.exportSettings) ? node.exportSettings : []
   const setting = settings.find(item => isRecord(item) && EXPORT_SETTING_FORMATS.has(item.format))
   const settingFormat = setting ? toolExportFormat(setting.format) : null
   const authoredScale = setting && Number.isFinite(setting.scale) ? setting.scale : null
   const settingScale = authoredScale !== null && authoredScale >= ASSET_MIN_SCALE && authoredScale <= 4 ? authoredScale : null
-  const explicitFormat = args.defaultFormat !== undefined
-  const explicitScale = args.defaultScale !== undefined
   const format = presetFirst
-    ? (settingFormat ?? args.defaultFormat ?? 'png')
-    : (explicitFormat ? args.defaultFormat : (settingFormat ?? 'png'))
+    ? (settingFormat ?? normalizedDefaultFormat ?? 'png')
+    : (explicitFormat ? normalizedDefaultFormat : (settingFormat ?? 'png'))
   const scale = presetFirst
-    ? (settingScale ?? args.defaultScale ?? 1)
-    : (explicitScale ? args.defaultScale : (settingScale ?? 1))
+    ? (settingScale ?? normalizedDefaultScale ?? 1)
+    : (explicitScale ? normalizedDefaultScale : (settingScale ?? 1))
   return {
     format, scale,
     scaleFromSettings: presetFirst ? settingScale !== null : !explicitScale && settingScale !== null,
@@ -349,13 +405,66 @@ export function selectSvgAssetNodes(nodes) {
   return chosen
 }
 
+function isSafeSvgText(raw) {
+  if (typeof raw !== 'string') return false
+  let text = raw.replace(/^\uFEFF/, '').trim()
+  if (!text) return false
+  for (let i = 0; i < 8; i++) {
+    const next = text
+      .replace(/^<\?xml\b[\s\S]*?\?>\s*/i, '')
+      .replace(/^<!--[\s\S]*?-->\s*/, '')
+      .replace(/^<!DOCTYPE\s+svg\b[^>]*>\s*/i, '')
+      .trim()
+    if (next === text) break
+    text = next
+  }
+  if (!/^<svg(?:\s|>|\/)/i.test(text)) return false
+  if (!/(?:<\/svg>|\/>)\s*$/i.test(text)) return false
+  if (/<script\b/i.test(text) || /<foreignObject\b/i.test(text)) return false
+  if (/\bon[a-z]+\s*=/i.test(text) || /\bjavascript\s*:/i.test(text)) return false
+  return true
+}
+
+function isValidPreviewBuffer(buf, mime) {
+  if (!Buffer.isBuffer(buf) || buf.length === 0) return false
+  if (mime === 'image/png') {
+    return buf.length >= 8 &&
+      buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47 &&
+      buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a
+  }
+  if (mime === 'image/jpeg') {
+    return buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff
+  }
+  if (mime === 'image/gif') {
+    if (buf.length < 6) return false
+    const header = buf.subarray(0, 6).toString('ascii')
+    return header === 'GIF87a' || header === 'GIF89a'
+  }
+  if (mime === 'image/webp') {
+    return buf.length >= 12 &&
+      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  }
+  if (mime === 'application/pdf') {
+    return buf.length >= 5 && buf.subarray(0, 5).toString('ascii') === '%PDF-'
+  }
+  if (mime === 'image/svg+xml') {
+    return isSafeSvgText(buf.toString('utf8'))
+  }
+  return true
+}
+
 export function bytesFromPreview(result, mime) {
   const prefix = `data:${mime};base64,`
   if (typeof result?.dataUrl === 'string' && result.dataUrl.startsWith(prefix)) {
     const data = result.dataUrl.slice(prefix.length)
-    return base64ByteLength(data) > 0 ? Buffer.from(data, 'base64') : null
+    if (base64ByteLength(data) <= 0) return null
+    const buf = Buffer.from(data, 'base64')
+    return isValidPreviewBuffer(buf, mime) ? buf : null
   }
-  if (mime === 'image/svg+xml' && typeof result?.content === 'string' && result.content.trim()) return Buffer.from(result.content)
+  if (mime === 'image/svg+xml' && typeof result?.content === 'string' && isSafeSvgText(result.content)) {
+    return Buffer.from(result.content)
+  }
   return null
 }
 
@@ -465,7 +574,9 @@ function own(object, allowed) {
 }
 
 function asId(value, label) {
-  if (typeof value !== 'string' || !value.trim() || value.length > 128) return `${label} must be a nonempty string of at most 128 characters`
+  if (typeof value !== 'string' || !value.trim() || value.length > 128 || hasUnsafeChars(value) || FORBIDDEN_KEYS.has(value.trim())) {
+    return `${label} must be a nonempty safe string of at most 128 characters`
+  }
 }
 
 /** Pure check of one structured use_figma operation. Position reads happen later. */
@@ -476,23 +587,34 @@ export function validateFigmaOperation(operation) {
     for (const key of ['width', 'height', 'x', 'y', 'opacity', 'fontSize']) {
       const value = operation[key]
       if (value === undefined) continue
-      if (!Number.isFinite(value)) return key + ' must be a finite number'
-      if ((key === 'width' || key === 'height') && value < 0) return key + ' must be nonnegative'
+      if (typeof value !== 'number' || !Number.isFinite(value)) return key + ' must be a finite number'
+      if ((key === 'width' || key === 'height') && (value < 0 || value > MAX_OPERATION_COORD)) return key + ` must be between 0 and ${MAX_OPERATION_COORD}`
+      if ((key === 'x' || key === 'y') && Math.abs(value) > MAX_OPERATION_COORD) return key + ` must be within ±${MAX_OPERATION_COORD}`
       if (key === 'opacity' && (value < 0 || value > 1)) return 'opacity must be between 0 and 1'
-      if (key === 'fontSize' && value <= 0) return 'fontSize must be positive'
+      if (key === 'fontSize' && (value <= 0 || value > 10000)) return 'fontSize must be positive and at most 10000'
     }
-    if (operation.name !== undefined && typeof operation.name !== 'string') return 'name must be a string'
-    if (operation.text !== undefined && typeof operation.text !== 'string') return 'text must be a string'
+    if (operation.name !== undefined) {
+      if (typeof operation.name !== 'string' || operation.name.length > MAX_OPERATION_NAME_CHARS || hasUnsafeChars(operation.name)) {
+        return `name must be a safe string of at most ${MAX_OPERATION_NAME_CHARS} characters`
+      }
+    }
+    if (operation.text !== undefined) {
+      if (typeof operation.text !== 'string' || operation.text.length > MAX_OPERATION_TEXT_CHARS || operation.text.includes('\0') || hasLoneSurrogate(operation.text)) {
+        return `text must be a valid string of at most ${MAX_OPERATION_TEXT_CHARS} characters`
+      }
+    }
     if (operation.visible !== undefined && typeof operation.visible !== 'boolean') return 'visible must be a boolean'
     if (operation.locked !== undefined && typeof operation.locked !== 'boolean') return 'locked must be a boolean'
-    if (operation.fills !== undefined && (!Array.isArray(operation.fills) || !operation.fills.every(isRecord))) return 'fills must be an array of paint objects'
+    if (operation.fills !== undefined && (!Array.isArray(operation.fills) || operation.fills.length > MAX_OPERATION_FILLS || !operation.fills.every(item => isRecord(item) && typeof item.kind === 'string' && item.kind.length > 0 && item.kind.length <= 32))) {
+      return `fills must be an array of at most ${MAX_OPERATION_FILLS} paint objects`
+    }
   }
   if ((op === 'create' || op === 'move') && operation.index !== undefined &&
       (!Number.isSafeInteger(operation.index) || operation.index < 0)) return 'index must be a nonnegative integer'
   if (op === 'delete' || op === 'move' || op === 'select') {
     if (operation.nodeId !== undefined && asId(operation.nodeId, 'nodeId')) return asId(operation.nodeId, 'nodeId')
     if (operation.nodeIds !== undefined) {
-      if (!Array.isArray(operation.nodeIds) || (op !== 'select' && !operation.nodeIds.length)) return 'Expected a node id list'
+      if (!Array.isArray(operation.nodeIds) || operation.nodeIds.length > MAX_OPERATION_NODE_IDS || (op !== 'select' && !operation.nodeIds.length)) return 'Expected a node id list'
       for (const id of operation.nodeIds) if (asId(id, 'nodeIds')) return asId(id, 'nodeIds')
     }
   }
@@ -512,8 +634,14 @@ export function validateFigmaOperation(operation) {
     if (asId(operation.nodeId, 'nodeId')) return asId(operation.nodeId, 'nodeId')
     if (operation.fill !== undefined && operation.fills !== undefined) return 'Pass fill or fills, not both'
     if (operation.fill !== undefined && solidFill(operation.fill).error) return solidFill(operation.fill).error
-    if (operation.transform !== undefined && (!Array.isArray(operation.transform) || operation.transform.length !== 6 ||
-        !Array.from(operation.transform).every(Number.isFinite))) return 'transform must be [a, b, c, d, tx, ty]'
+    if (operation.transform !== undefined) {
+      if (!Array.isArray(operation.transform) || operation.transform.length !== 6 ||
+          !Array.from(operation.transform).every(item => typeof item === 'number' && Number.isFinite(item) && Math.abs(item) <= MAX_OPERATION_COORD)) {
+        return 'transform must be [a, b, c, d, tx, ty]'
+      }
+      const det = operation.transform[0] * operation.transform[3] - operation.transform[1] * operation.transform[2]
+      if (!Number.isFinite(det) || Math.abs(det) < 1e-12) return 'transform must be invertible'
+    }
     if ((operation.x !== undefined || operation.y !== undefined) && operation.transform !== undefined) return 'Pass x/y or transform, not both'
     if (!['name', 'text', 'fontSize', 'opacity', 'visible', 'locked', 'width', 'height', 'x', 'y', 'fill', 'fills', 'transform'].some(key => operation[key] !== undefined)) return 'update requires at least one property'
     return null

@@ -12,6 +12,26 @@ export type PluginEditorType = 'figma' | 'figjam' | 'dev' | 'slides' | 'buzz'
 
 const EDITOR_TYPES: readonly PluginEditorType[] = ['figma', 'figjam', 'dev', 'slides', 'buzz']
 const CAPABILITIES = new Set(['textreview', 'codegen', 'inspect', 'vscode'])
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const UNSAFE_TEXT_RE = /[\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
+
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) i += 1
+      else return true
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true
+    }
+  }
+  return false
+}
+
+function hasUnsafeText(value: string): boolean {
+  return UNSAFE_TEXT_RE.test(value) || hasLoneSurrogate(value)
+}
 
 export function pluginEditorType(mode: PluginLaunchMode): PluginEditorType {
   return mode === 'inspect' || mode === 'codegen' ? 'dev' : 'figma'
@@ -95,7 +115,7 @@ export type PluginBundle = {
 function text(value: unknown, label: string, max: number): string {
   if (typeof value !== 'string') throw new PluginApiError('invalid_manifest', `${label} must be a string`)
   const trimmed = value.trim()
-  if (!trimmed || trimmed.length > max || /[\u0000-\u001f\u007f]/.test(trimmed))
+  if (!trimmed || trimmed.length > max || hasUnsafeText(trimmed))
     throw new PluginApiError('invalid_manifest', `${label} must be 1–${max} characters without control characters`)
   return trimmed
 }
@@ -209,14 +229,14 @@ function domainList(value: unknown, label: string): string[] {
     if (typeof item !== 'string')
       throw new PluginApiError('invalid_manifest', `${label} must be an array of strings`)
     const trimmed = item.trim()
-    if (!trimmed || trimmed.length > 200 || /[\u0000-\u001f\u007f]/.test(trimmed))
+    if (!trimmed || trimmed.length > 200 || hasUnsafeText(trimmed))
       throw new PluginApiError('invalid_manifest', `${label} entries must be 1–200 characters without control characters`)
-    if (trimmed !== 'none') domains.push(trimmed)
+    if (trimmed.toLowerCase() !== 'none') domains.push(trimmed)
   }
   return domains
 }
 
-function menuCommands(value: unknown, into: PluginCommand[], depth: number) {
+function menuCommands(value: unknown, into: PluginCommand[], depth: number, seen = new Set<string>()) {
   if (value === undefined) return
   if (!Array.isArray(value) || depth > 3)
     throw new PluginApiError('invalid_manifest', 'menu must be an array')
@@ -225,12 +245,18 @@ function menuCommands(value: unknown, into: PluginCommand[], depth: number) {
       throw new PluginApiError('invalid_manifest', 'menu items must be objects')
     const entry = item as Record<string, unknown>
     if (entry.separator === true) continue
-    if (entry.menu !== undefined) menuCommands(entry.menu, into, depth + 1)
+    if (entry.menu !== undefined) menuCommands(entry.menu, into, depth + 1, seen)
     if (entry.command !== undefined || (entry.name !== undefined && entry.menu === undefined)) {
       if (entry.command === undefined) continue
+      const command = text(entry.command, 'command', 80)
+      if (FORBIDDEN_KEYS.has(command))
+        throw new PluginApiError('invalid_manifest', 'menu command cannot be a reserved property name')
+      if (seen.has(command))
+        throw new PluginApiError('invalid_manifest', 'menu must not repeat a command')
+      seen.add(command)
       into.push({
         name: text(entry.name, 'menu name', 80),
-        command: text(entry.command, 'command', 80),
+        command,
         ...(entry.parameters === undefined ? {} : { parameters: parameterList(entry.parameters) }),
         ...(entry.parameterOnly === undefined ? {} : { parameterOnly: boolean(entry.parameterOnly, 'menu parameterOnly') }),
       })
@@ -412,6 +438,8 @@ function namedUiFiles(value: unknown) {
   if (entries.length === 0 || entries.length > PLUGIN_LIMITS.uiFiles)
     throw new PluginApiError('invalid_manifest', `ui must declare 1–${PLUGIN_LIMITS.uiFiles} files`)
   return Object.fromEntries(entries.map(([name, file]) => {
+    if (FORBIDDEN_KEYS.has(name))
+      throw new PluginApiError('invalid_manifest', 'UI name cannot be a reserved property name')
     if (text(name, 'UI name', 80) !== name) throw new PluginApiError('invalid_manifest', 'UI names must not have surrounding whitespace')
     return [name, pluginRelativePath(file, '.html')]
   }))
@@ -427,6 +455,8 @@ export function parsePluginManifest(value: unknown, { desktopFolder = false, all
     ? localArchiveManifestId(record)
     : typeof record.id === 'number' && Number.isSafeInteger(record.id) && record.id > 0
       ? String(record.id) : text(record.id, 'id', 128)
+  if (FORBIDDEN_KEYS.has(id))
+    throw new PluginApiError('invalid_manifest', 'id cannot be a reserved property name')
   if (id.startsWith(LOCAL_FOLDER_ID_PREFIX) && (!desktopFolder || !/^[0-9a-f]{64}$/.test(id.slice(LOCAL_FOLDER_ID_PREFIX.length))))
     throw new PluginApiError('invalid_manifest', 'This plugin id is reserved for an installed local folder')
   if (record.api !== '1.0.0') throw new PluginApiError('invalid_manifest', 'api must be "1.0.0"')
@@ -504,17 +534,20 @@ export function pluginLaunchContext(manifest: PluginManifest, preferred: PluginL
     throw new PluginApiError('unsupported_codegen', 'This plugin does not declare the codegen capability')
   const wanted = pluginEditorType(preferred)
   if (manifest.editorType.includes(wanted)) {
-    if (wanted === 'dev' && preferred === 'inspect' && !manifest.capabilities.includes('inspect') && manifest.capabilities.includes('codegen'))
-      return { editorType: 'dev', mode: 'codegen' }
+    if (wanted === 'dev' && preferred === 'inspect') {
+      if (manifest.capabilities.includes('inspect')) return { editorType: 'dev', mode: 'inspect' }
+      if (manifest.capabilities.includes('codegen')) return { editorType: 'dev', mode: 'codegen' }
+      throw new PluginApiError('editor_type_unavailable', 'This Dev plugin does not declare the inspect or codegen capability')
+    }
     return { editorType: wanted, mode: preferred }
   }
   if (wanted === 'dev')
     throw new PluginApiError('editor_type_unavailable', 'This plugin does not declare the Dev editor type')
   if (manifest.editorType.includes('figma')) return { editorType: 'figma', mode: 'default' }
   if (manifest.editorType.includes('dev')) {
-    const mode = manifest.capabilities.includes('inspect') ? 'inspect'
-      : manifest.capabilities.includes('codegen') ? 'codegen' : 'inspect'
-    return { editorType: 'dev', mode }
+    if (manifest.capabilities.includes('inspect')) return { editorType: 'dev', mode: 'inspect' }
+    if (manifest.capabilities.includes('codegen')) return { editorType: 'dev', mode: 'codegen' }
+    throw new PluginApiError('editor_type_unavailable', 'This Dev plugin does not declare the inspect or codegen capability')
   }
   const missing = manifest.editorType.filter(type => type !== 'figma' && type !== 'dev')
   throw new PluginApiError(
