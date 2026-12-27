@@ -36,7 +36,7 @@ import { InitializationGate, readKernelAsset } from './initialization'
 import { loadKernelResourcePair, rememberInjectedKernelFont } from './kernel-resources'
 import type { DesignNode, Point, DesignDocument, Bounds, Matrix, VectorGeometry } from '../model'
 import { defaultLayout, defaultSizing, validNodeTransform, validateVariableModes, validateDocument } from '../model'
-import { connectorIntoSubtree, hasAutoCorners, hasSketchSmartLayout, independentPageRemoval, pageEditScope, snapshotParent, type PageEditScope } from '../page-edit-scope'
+import { connectorIntoSubtree, hasAutoCorners, hasSketchSmartLayout, independentPageRemoval, pageEditScope, snapshotParent, snapshotParents, type PageEditScope } from '../page-edit-scope'
 import { translationOnlyChanges } from './translation-preview'
 import { documentNodeValues, hasSharedRoster, immutableDocument, pagedDocument, projectedChanges, projectedIds, projectedNode, tableIdentity, patchProjectedRows, createProjectedSubsetDocument } from '../immutable-document'
 import { committedPageGrowth } from './page-leaf-commit'
@@ -1531,7 +1531,7 @@ function trimIslandResources(document: DesignDocument, nodes: DesignDocument['no
   return { designSystem, fonts }
 }
 function layoutIslandDependencyClosure(
-  previous: DesignDocument,
+  previousParents: ReadonlyMap<string, string>,
   document: DesignDocument,
   roots: ReadonlySet<string>,
   addSubtree: (root: string) => void,
@@ -1572,7 +1572,7 @@ function layoutIslandDependencyClosure(
     const n = projectedNode(document, id)
     if (!n) continue
     if (n.component) {
-      const parentId = snapshotParent(previous, id)
+      const parentId = previousParents.get(id)
       if (parentId && projectedNode(document, parentId)?.componentSet) addSubtree(parentId)
     }
     if (n.instance) {
@@ -1632,8 +1632,11 @@ function layoutPageIsland(previous: DesignDocument, document: DesignDocument, sc
   const page = document.pages.find(item => item.id === scope.pageId)
   if (!page) return
   const scopeIds = new Set(scope.ids)
+  // Mutable preview documents rebuild their index on every lookup. Read it
+  // once per layout pass, never across edits to the draft.
+  const previousParents = snapshotParents(previous)
   const parentOf = (id: string): string | undefined => {
-    const previousParent = snapshotParent(previous, id)
+    const previousParent = previousParents.get(id)
     if (previousParent) return previousParent
     for (const containerId of scopeIds) {
       if (containerId !== id && projectedNode(document, containerId)?.children.includes(id)) return containerId
@@ -1692,7 +1695,7 @@ function layoutPageIsland(previous: DesignDocument, document: DesignDocument, sc
   }
   for (const root of roots) addSubtree(root)
   if (blocked || !included.size) return
-  layoutIslandDependencyClosure(previous, document, roots, addSubtree, queue)
+  layoutIslandDependencyClosure(previousParents, document, roots, addSubtree, queue)
   if (blocked) return
   const pageRoots = page.children.filter(id => roots.has(id))
   const extraRoots: string[] = []
