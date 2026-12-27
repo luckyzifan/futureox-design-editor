@@ -921,10 +921,12 @@ describe('#7890 sketch-export-bounds rotated clip polygons, multi-selection shad
     expect(strokedClip.bounds.width).toBeLessThan(131)
     expect(strokedClip.bounds.width).toBeGreaterThan(127)
 
-    // Off-frame ellipse in rotated frame's world-AABB corner contributes zero phantom area
+    // Off-frame ellipse in rotated frame's world-AABB corner contributes zero phantom area (#8143)
     const rawOff = { x: 63, y: 81, width: 22, height: 22 }
     const offSingle = sketchClippedSelectionBounds(doc, pageId, { kind: 'selection', nodeIds: [offEllipse.id] }, rawOff)
-    expect(offSingle.bounds).toEqual(rawOff)
+    expect(offSingle.clipped).toBe(true)
+    expect(offSingle.empty).toBe(true)
+    expect(offSingle.bounds).toEqual({ x: 0, y: 0, width: 0, height: 0 })
 
     const offMulti = sketchClippedSelectionBounds(doc, pageId, { kind: 'selection', nodeIds: [plainRect.id, offEllipse.id] }, { x: -100, y: -100, width: 300, height: 300 })
     expect(offMulti.bounds.width).toBeCloseTo(plainClip.bounds.width, 2)

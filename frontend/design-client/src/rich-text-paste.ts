@@ -154,10 +154,13 @@ function parseStyleAttribute(style: string, state: StyleState) {
       const parsed = normalizeColor(rawValue)
       if (parsed) state.color = parsed
     } else if (key === 'font-size') {
-      const size = /^([\d.]+)\s*(px|pt|rem)$/.exec(value)
+      const size = /^(\d+(?:\.\d+)?|\.\d+)\s*(px|pt|rem)$/.exec(value)
       if (size) {
         const amount = Number(size[1])
-        state.fontSize = size[2] === 'pt' ? (amount * 4) / 3 : size[2] === 'rem' ? amount * 16 : amount
+        const px = size[2] === 'pt' ? (amount * 4) / 3 : size[2] === 'rem' ? amount * 16 : amount
+        if (Number.isFinite(px) && px >= 1 && px <= 4096) {
+          state.fontSize = px
+        }
       }
     }
   }
@@ -632,11 +635,16 @@ export function parseRichTextRtf(input: string): ParsedRichText | null {
   const colors = rtfColorTable(input)
   let state = emptyStyle()
   let encoding = 'windows-1252'
-  const stack: StyleState[] = []
+  const stack: Array<{ style: StyleState; ucSkip: number }> = []
   const groupStarts: number[] = []
   let text = ''
   const pieces: { text: string; style: StyleState }[] = []
   let ucSkip = 1
+  const popGroup = () => {
+    const popped = stack.pop()
+    state = popped?.style ?? emptyStyle()
+    ucSkip = popped?.ucSkip ?? 1
+  }
   const append = (value: string) => {
     for (let index = 0; index < value.length; index++) {
       const char = value[index]
@@ -646,8 +654,8 @@ export function parseRichTextRtf(input: string): ParsedRichText | null {
   }
   for (let i = 0; i < input.length;) {
     const ch = input[i]
-    if (ch === '{') { stack.push(copyStyle(state)); groupStarts.push(i); i++; continue }
-    if (ch === '}') { state = stack.pop() ?? emptyStyle(); groupStarts.pop(); i++; continue }
+    if (ch === '{') { stack.push({ style: copyStyle(state), ucSkip }); groupStarts.push(i); i++; continue }
+    if (ch === '}') { popGroup(); groupStarts.pop(); i++; continue }
     if (ch === '\r' || ch === '\n') { i++; continue }
     if (ch !== '\\') { append(ch); i++; continue }
     const next = input[i + 1]
@@ -659,7 +667,7 @@ export function parseRichTextRtf(input: string): ParsedRichText | null {
     if (next === '-' || next === '_') { i += 2; continue }
     if (next === '*') {
       const start = groupStarts.pop() ?? Math.max(0, i - 1)
-      state = stack.pop() ?? emptyStyle()
+      popGroup()
       i = skipRtfGroup(input, start)
       continue
     }
@@ -700,7 +708,7 @@ export function parseRichTextRtf(input: string): ParsedRichText | null {
         else if (input[i] === '\\') i++
         i++
       }
-      state = stack.pop() ?? emptyStyle()
+      popGroup()
       groupStarts.pop()
       continue
     }
@@ -729,7 +737,12 @@ export function parseRichTextRtf(input: string): ParsedRichText | null {
     }
     if (name === 'par' || name === 'line') { append('\n'); continue }
     if (name === 'tab') { append('\t'); continue }
-    if (name === 'plain') { state = emptyStyle(); ucSkip = 1; continue }
+    if (name === 'plain') {
+      const inheritedLink = state.link
+      state = emptyStyle()
+      if (inheritedLink) state.link = inheritedLink
+      continue
+    }
     if (name === 'pard') { continue }
     if (name === 'b') { state.weight = param !== 0 ? 700 : undefined; continue }
     if (name === 'i') { state.italic = param !== 0; continue }

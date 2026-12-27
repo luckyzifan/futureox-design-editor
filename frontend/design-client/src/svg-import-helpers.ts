@@ -190,22 +190,28 @@ export function transformSubpaths(subpaths: readonly SvgSubpath[], m: Matrix): S
 }
 
 export function rectSubpath(x: number, y: number, width: number, height: number, rxParam = 0, ryParam = rxParam): SvgSubpath {
-  const rx = Math.max(0, Math.min(rxParam, width / 2))
-  const ry = Math.max(0, Math.min(ryParam, height / 2))
+  const sx = Number.isFinite(x) ? x : 0
+  const sy = Number.isFinite(y) ? y : 0
+  const w = Number.isFinite(width) ? Math.max(0, width) : 0
+  const h = Number.isFinite(height) ? Math.max(0, height) : 0
+  const safeRx = Number.isFinite(rxParam) ? rxParam : 0
+  const safeRy = Number.isFinite(ryParam) ? ryParam : 0
+  const rx = Math.max(0, Math.min(safeRx, w / 2))
+  const ry = Math.max(0, Math.min(safeRy, h / 2))
   if (rx <= 1e-9 || ry <= 1e-9) {
     return {
-      start: { x, y },
+      start: { x: sx, y: sy },
       segments: [
-        { kind: 'line', to: { x: x + width, y } },
-        { kind: 'line', to: { x: x + width, y: y + height } },
-        { kind: 'line', to: { x, y: y + height } },
+        { kind: 'line', to: { x: sx + w, y: sy } },
+        { kind: 'line', to: { x: sx + w, y: sy + h } },
+        { kind: 'line', to: { x: sx, y: sy + h } },
       ],
       closed: true,
     }
   }
   const kx = rx * KAPPA
   const ky = ry * KAPPA
-  const x0 = x, y0 = y, x1 = x + width, y1 = y + height
+  const x0 = sx, y0 = sy, x1 = sx + w, y1 = sy + h
   const segments: SvgSubpathSegment[] = []
   if (x1 - rx > x0 + rx + 1e-9) segments.push({ kind: 'line', to: { x: x1 - rx, y: y0 } })
   segments.push({ kind: 'cubic', c1: { x: x1 - rx + kx, y: y0 }, c2: { x: x1, y: y0 + ry - ky }, to: { x: x1, y: y0 + ry } })
@@ -223,15 +229,19 @@ export function rectSubpath(x: number, y: number, width: number, height: number,
 }
 
 export function ellipseSubpath(cx: number, cy: number, rx: number, ry: number): SvgSubpath {
-  const kx = rx * KAPPA
-  const ky = ry * KAPPA
+  const scx = Number.isFinite(cx) ? cx : 0
+  const scy = Number.isFinite(cy) ? cy : 0
+  const srx = Number.isFinite(rx) ? Math.max(0, rx) : 0
+  const sry = Number.isFinite(ry) ? Math.max(0, ry) : 0
+  const kx = srx * KAPPA
+  const ky = sry * KAPPA
   return {
-    start: { x: cx + rx, y: cy },
+    start: { x: scx + srx, y: scy },
     segments: [
-      { kind: 'cubic', c1: { x: cx + rx, y: cy + ky }, c2: { x: cx + kx, y: cy + ry }, to: { x: cx, y: cy + ry } },
-      { kind: 'cubic', c1: { x: cx - kx, y: cy + ry }, c2: { x: cx - rx, y: cy + ky }, to: { x: cx - rx, y: cy } },
-      { kind: 'cubic', c1: { x: cx - rx, y: cy - ky }, c2: { x: cx - kx, y: cy - ry }, to: { x: cx, y: cy - ry } },
-      { kind: 'cubic', c1: { x: cx + kx, y: cy - ry }, c2: { x: cx + rx, y: cy - ky }, to: { x: cx + rx, y: cy } },
+      { kind: 'cubic', c1: { x: scx + srx, y: scy + ky }, c2: { x: scx + kx, y: scy + sry }, to: { x: scx, y: scy + sry } },
+      { kind: 'cubic', c1: { x: scx - kx, y: scy + sry }, c2: { x: scx - srx, y: scy + ky }, to: { x: scx - srx, y: scy } },
+      { kind: 'cubic', c1: { x: scx - srx, y: scy - ky }, c2: { x: scx - kx, y: scy - sry }, to: { x: scx, y: scy - sry } },
+      { kind: 'cubic', c1: { x: scx + kx, y: scy - sry }, c2: { x: scx + srx, y: scy - ky }, to: { x: scx + srx, y: scy } },
     ],
     closed: true,
   }
@@ -320,12 +330,7 @@ export function svgPathMarkerPlacements(subpaths: readonly SvgSubpath[]): Marker
   return allVerts.map((v, idx) => {
     const slot: MarkerPlacement['slot'] =
       idx === 0 ? 'start' : idx === allVerts.length - 1 ? 'end' : 'mid'
-    const angleRad =
-      slot === 'start'
-        ? bisectDirection(null, v.outVec)
-        : slot === 'end'
-          ? bisectDirection(v.inVec, null)
-          : bisectDirection(v.inVec, v.outVec)
+    const angleRad = bisectDirection(v.inVec, v.outVec)
     return { slot, x: v.x, y: v.y, angleRad }
   })
 }
@@ -491,7 +496,10 @@ export function collapseSvgWrappers(
   collapsibleWrappers: ReadonlySet<string>,
   namedInternalUseWrappers: ReadonlySet<string>,
 ): void {
+  const seen = new Set<string>()
   const visit = (parentId: string) => {
+    if (seen.has(parentId)) return
+    seen.add(parentId)
     const parent = doc.nodes[parentId]
     if (!parent || !parent.children.length) return
     for (const childId of parent.children) visit(childId)
@@ -499,6 +507,7 @@ export function collapseSvgWrappers(
     const parentIsIsolatedRoot = parentId === rootFrameId && parent.blend === 'normal'
     const parentHadSingleChild = parent.children.length === 1
     for (const childId of parent.children) {
+      if (childId === parentId) continue
       const g = doc.nodes[childId]
       if (!g) continue
       const isNamedInternalUse = namedInternalUseWrappers.has(childId)
@@ -656,15 +665,18 @@ export function parseSvgFontFamily(raw: string | undefined): string | undefined 
 }
 
 export function parseSvgFontWeight(raw: string | undefined, inherited = 400): number {
+  const base = Number.isFinite(inherited) ? Math.min(1000, Math.max(1, inherited)) : 400
   const token = (raw || '').trim().toLowerCase()
-  if (!token) return inherited
+  if (!token) return base
   if (token === 'normal') return 400
   if (token === 'bold') return 700
-  if (token === 'bolder') return inherited < 350 ? 400 : inherited < 550 ? 700 : 900
-  if (token === 'lighter') return inherited < 550 ? 100 : inherited < 750 ? 400 : 700
-  const numeric = Number(token)
-  if (Number.isFinite(numeric) && numeric >= 1) return Math.min(1000, Math.max(1, numeric))
-  return inherited
+  if (token === 'bolder') return base < 350 ? 400 : base < 550 ? 700 : 900
+  if (token === 'lighter') return base < 550 ? 100 : base < 750 ? 400 : 700
+  if (/^[+]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(token)) {
+    const numeric = Number(token)
+    if (Number.isFinite(numeric) && numeric >= 1) return Math.min(1000, Math.max(1, numeric))
+  }
+  return base
 }
 
 export function isSvgItalic(raw: string | undefined): boolean {
@@ -701,6 +713,8 @@ export function parseSvgTextDecoration(raw: string | undefined): { underline: bo
 
 export function hasValidEmbeddedRasterHeader(mime: 'png' | 'jpeg' | 'webp' | 'gif', b64: string): boolean {
   if (b64.length < 4 || b64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) return false
+  const padding = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0
+  const totalBytes = (b64.length / 4) * 3 - padding
   const headChars = Math.min(b64.length, 36) - (Math.min(b64.length, 36) % 4)
   if (headChars < 4) return false
   let raw: string
@@ -722,12 +736,32 @@ export function hasValidEmbeddedRasterHeader(mime: 'png' | 'jpeg' | 'webp' | 'gi
     return w >= 1 && h >= 1 && w <= 65536 && h <= 65536
   }
   if (mime === 'jpeg') {
-    return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
+    if (bytes.length < 6 || totalBytes < 12) return false
+    if (bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) return false
+    const marker = bytes[3]
+    if (marker === 0x00 || marker === 0xff) return false
+    const standalone = marker === 0x01 || (marker >= 0xd0 && marker <= 0xd9)
+    if (!standalone) {
+      const segLen = (bytes[4] << 8) | bytes[5]
+      if (segLen < 2 || 4 + segLen > totalBytes) return false
+    }
+    return true
   }
   if (mime === 'webp') {
-    return bytes.length >= 12 &&
-      bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
-      bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+    if (bytes.length < 20 || totalBytes < 20) return false
+    if (
+      bytes[0] !== 0x52 || bytes[1] !== 0x49 || bytes[2] !== 0x46 || bytes[3] !== 0x46 ||
+      bytes[8] !== 0x57 || bytes[9] !== 0x45 || bytes[10] !== 0x42 || bytes[11] !== 0x50
+    ) {
+      return false
+    }
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    const riffSize = view.getUint32(4, true)
+    if (riffSize < 12 || 8 + riffSize > totalBytes) return false
+    const fourCC = raw.slice(12, 16)
+    if (fourCC !== 'VP8 ' && fourCC !== 'VP8L' && fourCC !== 'VP8X') return false
+    const chunkSize = view.getUint32(16, true)
+    return chunkSize >= 1 && 20 + chunkSize <= totalBytes
   }
   if (mime === 'gif') {
     if (bytes.length < 10) return false
@@ -741,11 +775,14 @@ export function hasValidEmbeddedRasterHeader(mime: 'png' | 'jpeg' | 'webp' | 'gi
 }
 
 export function estimateSvgTextWidth(text: string, fontSize: number, letterSpacing: number): number {
+  const safeFontSize = Number.isFinite(fontSize) && fontSize > 0 ? fontSize : 16
+  const safeLetterSpacing = Number.isFinite(letterSpacing) ? letterSpacing : 0
   let units = 0, chars = 0
   for (const ch of text) {
     chars++
     const code = ch.codePointAt(0) || 0
     units += code > 0x2e7f ? 1 : ch === ' ' ? 0.35 : 0.62
   }
-  return Math.max(1, units * fontSize + Math.max(0, chars - 1) * letterSpacing)
+  const width = units * safeFontSize + Math.max(0, chars - 1) * safeLetterSpacing
+  return Number.isFinite(width) ? Math.max(1, width) : 1
 }

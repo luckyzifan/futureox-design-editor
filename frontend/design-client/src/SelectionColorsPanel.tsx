@@ -7,7 +7,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AnchoredMenu } from './anchored-menu'
 import { DesktopSlider } from './DesktopSlider'
-import { useEditorPanelSlice } from './editor-selectors'
+import { useEditorInteractionActive, useEditorPanelSlice, useEditorReadOnly } from './editor-selectors'
 import { ChevronDown, ChevronRight, Link2Off, ListFilter, Settings } from 'lucide-react'
 import type { Editor } from './engine'
 import { DraftInput } from './DraftInput'
@@ -64,12 +64,14 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
     sketchSelectionColorsExpanded,
     sketchSelectionColorsCombineOpacity,
   } = useInterfacePreferences()
-  const { doc, page, selection } = useEditorPanelSlice(
+  const { doc, page, selection, busy } = useEditorPanelSlice(
     editor,
-    panel => ({ doc: panel.doc, page: panel.page, selection: panel.selection }),
+    panel => ({ doc: panel.doc, page: panel.page, selection: panel.selection, busy: panel.busy }),
   )
+  const editorReadOnly = useEditorReadOnly(editor)
+  const interactionActive = useEditorInteractionActive(editor)
   const sketch = uiMode === 'sketch', en = locale === 'en'
-  const panelReadOnly = editor.readOnly || isProtectedPage(doc, page)
+  const panelReadOnly = editorReadOnly || isProtectedPage(doc, page)
   const combineOpacity = sketch && sketchSelectionColorsCombineOpacity
   const [showAllFor, setShowAllFor] = useState<readonly string[] | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -90,6 +92,9 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
     if (cancel) editor.cancel()
     else editor.commit()
   }
+  useEffect(() => {
+    if (panelReadOnly) finishSliderDrag(true)
+  }, [panelReadOnly])
   const clearHover = () => {
     if (editor.state.sketchColorHover) editor.set({ sketchColorHover: undefined })
   }
@@ -363,10 +368,10 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
             value={Math.round((typeof opacity === 'number' ? opacity : (avgOpacity ?? 0.5)) * 100)}
             restoreOnCancel={false}
             onScrubStart={startSlider => {
-              if (editor.state.busy || editor.interactionActive) return false
+              if (panelReadOnly || editor.readOnly || editor.state.busy || editor.interactionActive) return false
               if (!commitPendingEdits(editor)) return false
               const baseline = captureSelectionColorOpacities(doc, editableGroup, includeGradients)
-              editor.begin('调整选区颜色相对不透明度')
+              editor.begin(tr('调整选区颜色相对不透明度'))
               if (!editor.interactionActive) return false
               sliderDragRef.current = {
                 rowKey,
@@ -388,22 +393,24 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
               editor.updateProperties(
                 editableIds,
                 node => shiftSelectionColorOpacity(node, editableGroup, delta, baseline, includeGradients),
-                '调整选区颜色相对不透明度',
+                tr('调整选区颜色相对不透明度'),
               )
             }}
           />
         )}
         {opacity !== undefined && <label className="sketch-selection-opacity" title={references}>
-          <DraftInput aria-label={en ? 'Selection color opacity' : '选区颜色不透明度'} inputMode="decimal" disabled={allLocked}
+          <DraftInput editor={editor} aria-label={en ? 'Selection color opacity' : '选区颜色不透明度'} inputMode="decimal" disabled={allLocked || busy || (interactionActive && !sliderDragRef.current)}
             placeholder={en ? 'Mixed' : '混合'} onFocus={event => event.currentTarget.select()}
             value={opacity === 'mixed' ? '' : String(Number((100 * opacity).toFixed(2)))}
             normalize={text => text.trim().replace(/%$/, '').trim()}
             validate={text => /^(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)$/.test(text) && Number(text) <= 100}
             onCommit={text => {
               if (!editableIds.length) return
-              sliderDragRef.current = null
+              finishSliderDrag(true)
+              if (panelReadOnly || editor.readOnly || editor.state.busy || editor.interactionActive) return
+              if (!commitPendingEdits(editor)) return
               editor.updateProperties(editableIds,
-                node => updateSelectionColorOpacity(node, editableGroup, Number(text) / 100, includeGradients), '修改选区颜色不透明度')
+                node => updateSelectionColorOpacity(node, editableGroup, Number(text) / 100, includeGradients), tr('修改选区颜色不透明度'))
             }} />
           <span aria-hidden="true">%</span>
         </label>}
@@ -416,13 +423,15 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
           className="selection-color-reset-overrides"
           aria-label={en ? 'Reset Overrides' : '重置覆盖'}
           title={en ? 'Reset Overrides' : '重置覆盖'} onClick={() => {
-            if (!editableIds.length) return
+            if (!editableIds.length || panelReadOnly || editor.readOnly || editor.state.busy || editor.interactionActive) return
+            if (!commitPendingEdits(editor)) return
             editor.updateProperties(editableIds, (node, document) => resetSelectionColorOverrides(document, node, editableUses), tr('重置颜色覆盖'))
           }}>{en ? 'Reset Overrides' : '重置覆盖'}</button>}
         {linked && <button type="button" className="selection-color-convert" disabled={allLocked}
           aria-label={tr("转为本地颜色")}
           title={`${tr("转为本地颜色")} · ${tr("保留当前外观；所在填充、描边或效果列表的共享样式将转为本地属性")}`} onClick={() => {
-          if (!editableIds.length) return
+          if (!editableIds.length || panelReadOnly || editor.readOnly || editor.state.busy || editor.interactionActive) return
+          if (!commitPendingEdits(editor)) return
           editor.updateProperties(editableIds, (node, document) => replaceSelectionColor(node, editableUses, group.color, true, document), tr('将选区颜色转为本地覆盖'))
         }}><Link2Off size={14} aria-hidden="true" /></button>}
       </div>
@@ -567,7 +576,8 @@ function SelectionGradientRow({
       aria-label={tr("转为本地颜色")}
       title={`${tr("转为本地颜色")} · ${tr("保留当前外观；所在填充、描边或效果列表的共享样式将转为本地属性")}`}
       onClick={() => {
-        if (!editableIds.length) return
+        if (!editableIds.length || panelReadOnly || editor.readOnly || editor.state.busy || editor.interactionActive) return
+        if (!commitPendingEdits(editor)) return
         editor.updateProperties(
           editableIds,
           (node, document) => replaceSelectionGradient(node, editableUses, currentPaint, true, document),

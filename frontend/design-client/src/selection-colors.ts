@@ -99,11 +99,16 @@ function resolvedSelectionStyleRef(
   return undefined
 }
 
-const CANONICAL_UNIT = String.raw`[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?`
+const CANONICAL_UNIT = String.raw`[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?%?`
 const CANONICAL_COLOR_FN = new RegExp(
   `^color\\(\\s*([a-z][a-z0-9-]*)\\s+(${CANONICAL_UNIT})\\s+(${CANONICAL_UNIT})\\s+(${CANONICAL_UNIT})(?:\\s*\\/\\s*(${CANONICAL_UNIT}))?\\s*\\)$`,
   'i',
 )
+
+function parseCanonicalUnit(token: string): number {
+  if (token.endsWith('%')) return Number(token.slice(0, -1)) / 100
+  return Number(token)
+}
 
 function canonicalChannel(value: number): string {
   return Object.is(value, -0) ? '0' : String(value)
@@ -139,8 +144,8 @@ export function canonicalSelectionColor(color: string): string {
   const trimmed = color.trim()
   const fn = CANONICAL_COLOR_FN.exec(trimmed)
   if (fn) {
-    const channels = [fn[2], fn[3], fn[4]].map(Number)
-    const alpha = fn[5] === undefined ? 1 : Number(fn[5])
+    const channels = [fn[2], fn[3], fn[4]].map(parseCanonicalUnit)
+    const alpha = fn[5] === undefined ? 1 : parseCanonicalUnit(fn[5])
     if (channels.every(Number.isFinite) && Number.isFinite(alpha)) {
       return `${fn[1].toLowerCase()}|${channels.map(canonicalChannel).join('|')}|${canonicalChannel(alpha)}`
     }
@@ -497,14 +502,18 @@ export function captureSelectionColorOpacities(doc: DesignDocument, group: Selec
 
 export function updateSelectionColorOpacity(node: DesignNode, group: SelectionColor, value: number, includeGradients = false) {
   if (!Number.isFinite(value) || value < 0 || value > 1) throw new Error('Invalid opacity')
-  const updated = new Set<object>()
+  const targets: Array<{ opacity: number; color?: string }> = []
+  const seen = new Set<object>()
   const allowLinkedVariable = !!group.variable
   for (const use of group.uses) {
     if (use.id !== node.id) continue
     const target = opacityTarget(node, use, includeGradients, allowLinkedVariable)
     if (!target || !useMatchesGroupColor(node, use, group.color)) throw new Error('选区颜色位置已变化')
-    if (updated.has(target)) continue
-    updated.add(target)
+    if (seen.has(target)) continue
+    seen.add(target)
+    targets.push(target)
+  }
+  for (const target of targets) {
     target.opacity = value
   }
 }
@@ -519,16 +528,20 @@ export function shiftSelectionColorOpacity(
   includeGradients = false,
 ) {
   if (!Number.isFinite(delta)) throw new Error('Invalid opacity delta')
-  const updated = new Set<object>()
+  const updates: Array<{ target: { opacity: number; color?: string }; nextOpacity: number }> = []
+  const seen = new Set<object>()
   const allowLinkedVariable = !!group.variable
   for (const use of group.uses) {
     if (use.id !== node.id) continue
     const target = opacityTarget(node, use, includeGradients, allowLinkedVariable)
     if (!target || !useMatchesGroupColor(node, use, group.color)) throw new Error('选区颜色位置已变化')
-    if (updated.has(target)) continue
-    updated.add(target)
+    if (seen.has(target)) continue
+    seen.add(target)
     const base = baseline?.get(`${use.id}\0${use.path}`) ?? target.opacity
-    target.opacity = Math.max(0, Math.min(1, Number((base + delta).toFixed(4))))
+    updates.push({ target, nextOpacity: Math.max(0, Math.min(1, Number((base + delta).toFixed(4)))) })
+  }
+  for (const { target, nextOpacity } of updates) {
+    target.opacity = nextOpacity
   }
 }
 
@@ -610,7 +623,7 @@ export function selectionGradients(
         }
         rows.set(signature, row)
       }
-      const linked = Boolean(paintBinding || stopBindings || resolvedStyle)
+      const linked = Boolean(paintBinding || opacityBinding || stopBindings || resolvedStyle)
       row.uses.push({ id, path, field, linked })
     }
     let runsCoverTextWithColors = false
@@ -662,12 +675,23 @@ export function replaceSelectionGradient(
   ) {
     throw new Error('无效渐变变换')
   }
-  if (!Array.isArray(nextPaint.stops) || (nextPaint.kind !== 'solid' && nextPaint.stops.length < 2)) {
-    throw new Error('渐变色标无效')
-  }
-  for (const stop of nextPaint.stops) {
-    if (!stop || !Number.isFinite(stop.offset) || stop.offset < 0 || stop.offset > 1 || !validColor(stop.color, true)) {
+  if (nextPaint.kind !== 'solid') {
+    if (!Array.isArray(nextPaint.stops) || nextPaint.stops.length < 2) {
       throw new Error('渐变色标无效')
+    }
+    for (const stop of nextPaint.stops) {
+      if (!stop || !Number.isFinite(stop.offset) || stop.offset < 0 || stop.offset > 1 || !validColor(stop.color, true)) {
+        throw new Error('渐变色标无效')
+      }
+    }
+  } else if (nextPaint.stops !== undefined) {
+    if (!Array.isArray(nextPaint.stops)) {
+      throw new Error('渐变色标无效')
+    }
+    for (const stop of nextPaint.stops) {
+      if (!stop || !Number.isFinite(stop.offset) || stop.offset < 0 || stop.offset > 1 || !validColor(stop.color, true)) {
+        throw new Error('渐变色标无效')
+      }
     }
   }
   if (nextPaint.color !== undefined && !validColor(nextPaint.color, true)) {
@@ -731,26 +755,33 @@ export function replaceSelectionGradient(
     const target = resolveGradientPaint(node, use.path)
     if (!target) throw new Error('选区颜色位置已变化')
     target.kind = nextPaint.kind
-    target.stops = cloneValue(nextPaint.stops)
-    target.color = nextPaint.kind === 'solid'
-      ? nextPaint.color
-      : (nextPaint.stops[0]?.color ?? nextPaint.color ?? target.color)
-    if (nextPaint.angle !== undefined) target.angle = nextPaint.angle
-    if (nextPaint.opacity !== undefined) target.opacity = nextPaint.opacity
-    if (nextPaint.transform) {
-      target.transform = [...nextPaint.transform] as Matrix
-    } else {
+    if (nextPaint.kind === 'solid') {
+      target.color = nextPaint.color
+      target.stops = []
+      if (nextPaint.opacity !== undefined) target.opacity = nextPaint.opacity
       delete target.transform
-    }
-    if (nextPaint.colorInterpolation) {
-      target.colorInterpolation = nextPaint.colorInterpolation
-    } else {
       delete target.colorInterpolation
-    }
-    if (nextPaint.spreadMethod && target.kind === 'linear') {
-      target.spreadMethod = nextPaint.spreadMethod
-    } else {
       delete target.spreadMethod
+    } else {
+      target.stops = cloneValue(nextPaint.stops)
+      target.color = nextPaint.stops[0]?.color ?? nextPaint.color ?? target.color
+      if (nextPaint.angle !== undefined) target.angle = nextPaint.angle
+      if (nextPaint.opacity !== undefined) target.opacity = nextPaint.opacity
+      if (nextPaint.transform) {
+        target.transform = [...nextPaint.transform] as Matrix
+      } else {
+        delete target.transform
+      }
+      if (nextPaint.colorInterpolation) {
+        target.colorInterpolation = nextPaint.colorInterpolation
+      } else {
+        delete target.colorInterpolation
+      }
+      if (nextPaint.spreadMethod && target.kind === 'linear') {
+        target.spreadMethod = nextPaint.spreadMethod
+      } else {
+        delete target.spreadMethod
+      }
     }
     if (doc) {
       if (!doc.colorManagement) sanitizePaintValueForUnmanaged(target, false)
@@ -908,15 +939,8 @@ export function resetSelectionColorOverrides(document: DesignDocument, node: Des
     )
     if (!use.linked && !overriddenTextStyleUse) continue
     const path = use.path
-    const at = (() => {
-      const parts = path.split('.')
-      const last = parts.pop()
-      if (!last) return undefined
-      let cursor: any = node
-      for (const part of parts) cursor = cursor?.[part]
-      return cursor ? { cursor, last } : undefined
-    })()
-    if (!at) continue
+    const slot = resolveColorSlot(node, path)
+    if (!slot) continue
     let color: string | undefined
     const binding = node.bindings?.[path] ?? node.bindings?.[path.replace(/\.color$/, '')]
     const variable = binding ? document.designSystem?.variables[binding] : undefined
@@ -970,7 +994,7 @@ export function resetSelectionColorOverrides(document: DesignDocument, node: Des
       }
     }
     if (typeof color === 'string' && color) {
-      at.cursor[at.last] = color
+      slot.owner[slot.key] = color
       if (path.endsWith('.glass.tintColor')) {
         const effect = node.effects[Number(path.split('.')[1])]
         if (effect) effect.color = color
