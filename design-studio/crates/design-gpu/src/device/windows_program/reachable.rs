@@ -19,6 +19,9 @@ fn retain_entries(source: &str, entries: &[&str]) -> Option<String> {
     }
     let mut functions = Vec::new();
     let mut names = HashMap::new();
+    // Avoid hashing numeric literals, swizzles and local identifiers. Bits
+    // may alias, but a candidate still needs an exact name match below.
+    let mut lengths = [0u64; 256];
     let mut offset = 0;
     for line in source.split_inclusive('\n') {
         let start = offset;
@@ -39,7 +42,9 @@ fn retain_entries(source: &str, entries: &[&str]) -> Option<String> {
             continue;
         };
         let (name, _) = definition.split_once('(')?;
-        if definition.contains("fn ") || names.insert(name.trim(), functions.len()).is_some() {
+        let name = name.trim();
+        lengths[*name.as_bytes().first()? as usize] |= 1 << (name.len() % 64);
+        if definition.contains("fn ") || names.insert(name, functions.len()).is_some() {
             return None;
         }
         let after_open = start + line.find('{')? + 1;
@@ -59,10 +64,12 @@ fn retain_entries(source: &str, entries: &[&str]) -> Option<String> {
         // local names. A false positive only retains an extra helper.
         for token in functions[index]
             .2
-            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .as_bytes()
+            .split(|c| !(c.is_ascii_alphanumeric() || *c == b'_'))
         {
             if !token.is_empty()
-                && let Some(&callee) = names.get(token)
+                && lengths[token[0] as usize] & (1 << (token.len() % 64)) != 0
+                && let Some(&callee) = names.get(std::str::from_utf8(token).ok()?)
                 && !used[callee]
             {
                 stack.push(callee);
