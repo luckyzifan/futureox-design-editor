@@ -321,7 +321,10 @@ test('bound color picker keeps fill-type toolbar, switches variables, and protec
   await act(async () => trigger().click())
   const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
   expect(dialog.querySelector('.property-color-kinds')).not.toBeNull()
-  await act(async () => dialog.querySelector<HTMLButtonElement>('button[aria-label="变量"]')!.click())
+  const varsTab = [...dialog.querySelectorAll<HTMLButtonElement>('.property-color-tabs [role="tab"]')]
+    .find(tab => tab.textContent === '颜色变量')!
+  expect(varsTab).toBeTruthy()
+  await act(async () => varsTab.click())
   const option = [...document.querySelectorAll<HTMLButtonElement>('[role="option"][data-variable-id]')]
     .find(button => button.dataset.variableId === SECONDARY)!
   expect(option).toBeTruthy()

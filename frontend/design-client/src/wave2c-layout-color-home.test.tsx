@@ -904,6 +904,11 @@ describe('#2161 — LocalHome, SketchComponentsView external libs, Floating C In
       searchToggle.click()
       for (let i = 0; i < 10; i++) await Promise.resolve()
     })
+    expect(mount.querySelector('[data-testid="figma-layer-type-filters"]')).toBeNull()
+    await act(async () => {
+      mount.querySelector<HTMLButtonElement>('.windows-find-bar button[aria-expanded]')!.click()
+      for (let i = 0; i < 10; i++) await Promise.resolve()
+    })
     const filterGroup = mount.querySelector('[data-testid="figma-layer-type-filters"]')!
     expect(filterGroup).not.toBeNull()
     const textChip = filterGroup.querySelector<HTMLButtonElement>('[data-layer-filter="text"]')!

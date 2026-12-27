@@ -96,6 +96,7 @@ test('find supports regex, keeps type filters in replace mode, reports occurrenc
   await act(async () => setValue(input, 'Hel+o'))
   // literal query matches nothing; regex finds text and shape-name hits
   expect(host.querySelectorAll('[data-find-type]')).toHaveLength(0)
+  await act(async () => host.querySelector<HTMLButtonElement>('.windows-find-bar button[aria-expanded]')!.click())
   const settings = [...host.querySelectorAll<HTMLButtonElement>('.layer-find-toolbar button')].find(button => button.textContent === '设置')!
   await act(async () => settings.click())
   const regex = [...host.querySelectorAll<HTMLLabelElement>('.layer-find-options label')].find(label => label.textContent === '正则表达式')!.querySelector<HTMLInputElement>('input')!

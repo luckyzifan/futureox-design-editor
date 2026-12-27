@@ -1043,6 +1043,7 @@ describe('#7754 DevInspector, ComponentPanel, and Layers regressions', () => {
     const resultNames = () => [...(host?.querySelectorAll<HTMLElement>('.layer-find [role="option"] .layer-name') ?? [])].map(el => el.textContent)
     expect(resultNames()).toEqual(['AlphaText', 'AlphaRect'])
 
+    await act(async () => { host?.querySelector<HTMLButtonElement>('.windows-find-bar button[aria-expanded]')?.click() })
     const textChip = host?.querySelector<HTMLButtonElement>('[data-testid="figma-layer-type-filters"] [data-layer-filter="text"]')
     expect(textChip).not.toBeNull()
     await act(async () => { textChip?.click() })

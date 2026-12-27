@@ -374,10 +374,10 @@ test('#5846 layout switch closes Color, Frame Presets and Batch Rename panels', 
   await switchMode('Figma')
   expect(document.querySelector('.color-modal')).toBeNull()
 
-  const regionTools = document.querySelector<HTMLButtonElement>('button[aria-label="区域工具"]')
-  expect(regionTools).not.toBeNull()
+  const commandsMenu = document.querySelector<HTMLButtonElement>('button[aria-label="排列与编辑"]')
+  expect(commandsMenu).not.toBeNull()
   await act(async () => {
-    regionTools!.click()
+    commandsMenu!.click()
     for (let i = 0; i < 8; i++) await Promise.resolve()
   })
   const presetButton = [...document.querySelectorAll<HTMLButtonElement>('button')]

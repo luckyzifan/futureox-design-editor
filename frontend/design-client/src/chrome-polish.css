@@ -881,8 +881,8 @@ html[data-reduced-motion="true"] .editor-shell[data-layout-transition] .editor-w
 .dev-inspector dl .dev-property-row:hover, .dev-inspector dl .dev-property-row:focus-visible { background: var(--workspace-hover); outline: none; }
 .dev-color-swatch { display: inline-block; width: 10px; height: 10px; margin-inline-end: 5px; padding: 0; border: 1px solid var(--workspace-border, #d0d0d0); border-radius: 3px; vertical-align: -1px; cursor: copy; }
 .dev-copy-status { margin: 2px 0 6px; font-size: 11px; color: var(--workspace-muted); }
-.dev-inspector dt { color: var(--workspace-muted); }
-.dev-inspector dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+.dev-inspector dt { color: var(--workspace-muted); flex: 0 0 auto; white-space: nowrap; }
+.dev-inspector dd { margin: 0; min-width: 0; text-align: right; overflow-wrap: anywhere; }
 .dev-inspector .dev-property-row { cursor: copy; border-radius: 4px; }
 .dev-inspector .dev-property-row:hover, .dev-inspector .dev-property-row:focus-visible { background: var(--workspace-hover); outline: none; }
 .dev-inspector .dev-property-group-heading { align-items: center; margin-top: 6px; font-size: 11px; font-weight: 600; color: var(--workspace-muted); }
@@ -896,7 +896,49 @@ html[data-reduced-motion="true"] .editor-shell[data-layout-transition] .editor-w
   max-height: 20rem;
   overflow: auto;
   padding: 8px;
+  margin: 0 0 6px;
   font-size: 11px;
+}
+.dev-inspector .dev-codegen-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+.dev-inspector .dev-codegen-controls .dev-code-copy-btn {
+  margin-left: auto;
+  padding: 2px 8px;
+  min-height: 24px;
+  font-size: 11px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+.dev-inspector .dev-annotations-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.dev-inspector .dev-annotations-empty p {
+  margin: 0;
+  font-size: 11px;
+}
+.dev-inspector .dev-code-handoff {
+  margin-top: 4px;
+}
+.dev-inspector .dev-code-handoff > summary {
+  cursor: pointer;
+  font-size: 11px;
+  color: var(--workspace-muted);
+  user-select: none;
+  padding: 2px 0;
+}
+.dev-inspector .dev-code-handoff-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0 4px;
 }
 .dev-box-model {
   display: grid;

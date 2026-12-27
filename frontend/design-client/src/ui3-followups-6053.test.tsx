@@ -89,6 +89,9 @@ test('#6053 Layers filter chips wait for search/filter state and single-page Fig
   expect(Number.parseFloat(body.style.height)).toBeLessThan(64)
   const search = host!.querySelector<HTMLButtonElement>('button[aria-label="搜索图层"]')!
   await act(async () => { search.click(); for (let i = 0; i < 4; i++) await Promise.resolve() })
+  // #8120: compact single-row find bar hides redundant chip bar until options are expanded.
+  expect(host!.querySelector('[data-testid="figma-layer-type-filters"]')).toBeNull()
+  await act(async () => { host!.querySelector<HTMLButtonElement>('.windows-find-bar button[aria-expanded]')!.click(); for (let i = 0; i < 4; i++) await Promise.resolve() })
   expect(host!.querySelector('[data-testid="figma-layer-type-filters"]')).not.toBeNull()
 })
 

@@ -118,13 +118,19 @@ async function openMenu(testId: string) {
 }
 
 for (const uiMode of ['sketch', 'figma'] as const) {
-  test(`#3532/#3533/#3534 ${uiMode}: blend, gamut and depth are app listbox triggers, never native selects`, async () => {
+  test(`#3532/#3533/#3534 ${uiMode}: blend (Figma), gamut and depth are app listbox triggers, never native selects`, async () => {
     await openPicker(uiMode)
-    const controls = [
-      ['color-picker-blend', '填充混合模式'],
-      ['color-picker-gamut', '色域'],
-      ['color-picker-depth', '色深'],
-    ] as const
+    const controls = uiMode === 'figma'
+      ? ([
+        ['color-picker-blend', '填充混合模式'],
+        ['color-picker-gamut', '色域'],
+        ['color-picker-depth', '色深'],
+      ] as const)
+      : ([
+        ['color-picker-gamut', '色域'],
+        ['color-picker-depth', '色深'],
+      ] as const)
+    if (uiMode === 'sketch') expect(triggerOf('color-picker-blend')).toBeNull()
     for (const [testId, label] of controls) {
       expect(dialog()!.querySelector(`select[aria-label="${label}"]`)).toBeNull()
       const trigger = triggerOf(testId)!
@@ -138,8 +144,12 @@ for (const uiMode of ['sketch', 'figma'] as const) {
     expect(dialog()!.querySelectorAll('select')).toHaveLength(0)
   })
 
-  test(`#3532 ${uiMode}: blend listbox keeps option values/order and localized labels, and selection updates blend state`, async () => {
+  test(`#3532 ${uiMode}: blend listbox keeps option values/order and localized labels in Figma and stays absent in Sketch`, async () => {
     const { calls } = await openPicker(uiMode, 'zh-CN')
+    if (uiMode === 'sketch') {
+      expect(triggerOf('color-picker-blend')).toBeNull()
+      return
+    }
     const { trigger, menu } = await openMenu('color-picker-blend')
     expect(menu.getAttribute('aria-label')).toBe('填充混合模式')
     expect(trigger.textContent).toContain('正常')
@@ -236,7 +246,10 @@ for (const uiMode of ['sketch', 'figma'] as const) {
   test(`#3532/#3533/#3534 ${uiMode}: Escape and repeat-trigger dismissal close the listbox without changing values`, async () => {
     const { calls } = await openPicker(uiMode)
     const beforeColor = editor.state.doc.nodes[id].fills[0].color
-    for (const testId of ['color-picker-blend', 'color-picker-gamut', 'color-picker-depth']) {
+    const testIds = uiMode === 'figma'
+      ? ['color-picker-blend', 'color-picker-gamut', 'color-picker-depth']
+      : ['color-picker-gamut', 'color-picker-depth']
+    for (const testId of testIds) {
       const trigger = triggerOf(testId)!
       const beforeText = trigger.textContent
       await act(async () => trigger.click())
@@ -259,6 +272,6 @@ for (const uiMode of ['sketch', 'figma'] as const) {
     expect(editor.state.doc.nodes[id].fills[0].color).toBe(beforeColor)
     expect(dialog()!.dataset.channelDepth).toBe('8')
     expect(triggerOf('color-picker-gamut')!.textContent).toContain('sRGB')
-    expect(triggerOf('color-picker-blend')!.textContent).toContain('正常')
+    if (uiMode === 'figma') expect(triggerOf('color-picker-blend')!.textContent).toContain('正常')
   })
 }

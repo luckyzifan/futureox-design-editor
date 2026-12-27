@@ -194,6 +194,7 @@ test('#2811.2 LayerFindPanel replace mode keeps type filters accessible, auto-se
   editor.clearSelection()
 
   await act(async () => root.render(<LayerFindPanel editor={editor} generation={1} refocus={0} />))
+  await act(async () => { mount.querySelector<HTMLButtonElement>('.windows-find-bar button[aria-expanded]')!.click() })
   const replaceModeBtn = mount.querySelector<HTMLButtonElement>('[data-find-mode="replace"]')!
   await act(async () => { replaceModeBtn.click() })
 

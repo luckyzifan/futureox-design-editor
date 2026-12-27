@@ -86,8 +86,8 @@ test('#6040 Inspect rows, content, group headings and properties copy to the cli
   const strokeText = [...document.querySelectorAll<HTMLElement>('[data-testid="dev-property-row"]')]
     .find(row => row.querySelector('dt')?.textContent === 'Stroke')!.querySelector('dd')!.textContent
   expect(strokeText).toContain('Dash 8 4 (offset 2)')
-  expect(strokeText).toContain('Cap round')
-  expect(strokeText).toContain('Join bevel')
+  expect(strokeText).toContain('Cap Round')
+  expect(strokeText).toContain('Join Bevel')
   await act(async () => root?.unmount())
   root = undefined
   editor?.dispose()

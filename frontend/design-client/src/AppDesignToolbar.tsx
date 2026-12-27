@@ -217,10 +217,10 @@ export function AppDesignToolbar({
           </ToolPopover>
           <ToolPopover label={toolbarText.regionTools} icon={<RegionIcon size={16} />} open={showRegions} onOpenChange={open => openToolbarMenu('regions', open)}
             primary={{ label: regionTool.label, title: `${regionTool.label}${regionTool.key ? ` (${regionTool.key})` : ''}`, active: s.tool === regionTool.id, onClick: () => chooseTool(regionTool.id) }}>
-            {(['frame', 'section', 'slice'] as const).map(id => tools.find(tool => tool.id === id)!).map(({ id, label, key, icon: Icon }) => (
-              <button type="button" role="menuitemradio" tabIndex={-1} key={id} aria-label={label} aria-checked={regionTool.id === id} onClick={() => { chooseTool(id); setShowRegions(false) }}><Icon size={16} /><span>{label}</span><kbd>{key}</kbd></button>
-            ))}
-            <button type="button" role="menuitem" tabIndex={-1} disabled={mutationBlocked} onClick={() => { if (mutationBlocked || !commitPendingEdits(editor)) return; setShowRegions(false); setShowFramePresets('create') }}>{toolbarText.devicePresets}</button>
+            {(['frame', 'section', 'slice'] as const).map(id => tools.find(tool => tool.id === id)!).map(({ id, label, key, icon: Icon }) => {
+              const displayKey = id === 'frame' ? key.split(' / ')[0] : key
+              return <button type="button" role="menuitemradio" tabIndex={-1} key={id} aria-label={label} aria-checked={regionTool.id === id} onClick={() => { chooseTool(id); setShowRegions(false) }}><Icon size={16} /><span>{label}</span><kbd>{displayKey}</kbd></button>
+            })}
           </ToolPopover>
           <ToolPopover label={toolbarText.shapeTools} icon={<ShapeIcon size={16} />} open={showShapes} onOpenChange={open => openToolbarMenu('shapes', open)}
             primary={{ label: shapeTool.label, title: `${shapeTool.label}${shapeTool.key ? ` (${shapeTool.key})` : ''}`, active: s.tool === shapeTool.id, onClick: () => chooseTool(shapeTool.id) }}>
@@ -233,13 +233,8 @@ export function AppDesignToolbar({
               finishImageCropEdit(editor)
               requestPlaceImagePicker()
             }}>
-              <ImagePlus size={16} /><span>{locale === 'en' ? 'Place image…' : '置入图片…'}</span><kbd>{shortcutLabel('place-image', shortcutContext)}</kbd>
+              <ImagePlus size={16} /><span>{english ? 'Image/video…' : '置入图片 / 视频…'}</span><kbd>{shortcutLabel('place-image', shortcutContext)}</kbd>
             </button>
-            <button type="button" role="menuitem" tabIndex={-1} disabled={mutationBlocked} aria-label={english ? 'Place video' : '置入视频'} onClick={() => {
-              if (mutationBlocked || !commitPendingEdits(editor)) return
-              setShowShapes(false)
-              placeVideoInput.current?.click()
-            }}><span>{english ? 'Place video' : '置入视频'}</span></button>
           </ToolPopover>
           {figmaDraw && tools.filter(({ id }) => id === 'pencil' || id === 'brush').map(({ id, label, key, icon: Icon }) =>
             <button key={id} type="button" aria-label={label} aria-pressed={s.tool === id}
@@ -330,6 +325,12 @@ export function AppDesignToolbar({
             <button type="button" role="menuitem" tabIndex={-1} disabled={selectionMutationBlocked || s.selection.length < 2} onClick={() => { void dispatchEditorCommand(editor, 'mask-selection'); setShowCommands(false) }}>{toolbarText.maskGroup}</button>
             <button type="button" role="menuitem" tabIndex={-1} disabled={commandDisabled('group')} onClick={() => { void dispatchEditorCommand(editor, 'group'); setShowCommands(false) }}>{toolbarText.group} <kbd>{shortcutLabel('group', shortcutContext)}</kbd></button>
             <button type="button" role="menuitem" tabIndex={-1} disabled={commandDisabled('ungroup')} onClick={() => { void dispatchEditorCommand(editor, 'ungroup'); setShowCommands(false) }}>{toolbarText.ungroup} <kbd>{shortcutLabel('ungroup', shortcutContext)}</kbd></button>
+            <button type="button" role="menuitem" tabIndex={-1} disabled={mutationBlocked} onClick={() => { if (mutationBlocked || !commitPendingEdits(editor)) return; setShowCommands(false); setShowFramePresets('create') }}>{toolbarText.devicePresets}</button>
+            <button type="button" role="menuitem" tabIndex={-1} disabled={mutationBlocked} aria-label={english ? 'Place video' : '置入视频'} onClick={() => {
+              if (mutationBlocked || !commitPendingEdits(editor)) return
+              setShowCommands(false)
+              placeVideoInput.current?.click()
+            }}>{english ? 'Place video' : '置入视频'}</button>
             <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setShowTools('variables'); setShowCommands(false) }}>{toolbarText.designSystems}</button>
             <button type="button" role="menuitem" tabIndex={-1} aria-pressed={showAnimation} onClick={() => {
               setShowCommands(false)

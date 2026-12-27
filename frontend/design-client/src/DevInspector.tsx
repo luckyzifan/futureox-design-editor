@@ -308,6 +308,16 @@ function summarizeDevStroke(
     center: ['居中', 'Center'],
     outside: ['外部', 'Outside'],
   }
+  const capLabels: Record<Stroke['cap'], readonly [string, string]> = {
+    butt: ['平头', 'Butt'],
+    round: ['圆头', 'Round'],
+    square: ['方头', 'Square'],
+  }
+  const joinLabels: Record<Stroke['join'], readonly [string, string]> = {
+    miter: ['尖角', 'Miter'],
+    round: ['圆角', 'Round'],
+    bevel: ['斜切', 'Bevel'],
+  }
   const paintSummary = summarizeDevPaint(stroke.paint, en, formatNumber, colorFormat, documentSpace)
   const sides = stroke.sideWeights ?? nodeStrokeWeights
   const widthSummary = sides
@@ -325,7 +335,9 @@ function summarizeDevStroke(
     const offset = stroke.dashOffset ? (en ? ` (offset ${formatNumber(stroke.dashOffset)})` : `（偏移 ${formatNumber(stroke.dashOffset)}）`) : ''
     parts.push(`${en ? 'Dash' : '虚线'} ${dash}${offset}`)
   }
-  parts.push(`${en ? 'Cap' : '端点'} ${stroke.cap}`, `${en ? 'Join' : '连接'} ${stroke.join}`)
+  const capLabel = capLabels[stroke.cap]?.[en ? 1 : 0] ?? stroke.cap
+  const joinLabel = joinLabels[stroke.join]?.[en ? 1 : 0] ?? stroke.join
+  parts.push(`${en ? 'Cap' : '端点'} ${capLabel}`, `${en ? 'Join' : '连接'} ${joinLabel}`)
   return parts.join(' · ')
 }
 
@@ -1459,7 +1471,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
     <DevAnnotationsSection key="dev-annotations" editor={editor} document={document} page={page} selection={selection} locale={locale} unit={devUnit} unitsFor={unitsFor} />
     <section aria-label={en ? 'Code' : '代码'}>
       <h3>{en ? 'Code' : '代码'}</h3>
-      <div className="dev-codegen-controls" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
+      <div className="dev-codegen-controls">
         <AppSelect<CodeLanguage>
           ariaLabel={en ? 'Code language' : '代码语言'}
           triggerTestId="dev-code-lang"
@@ -1490,149 +1502,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
           ]}
           onChange={scale => setUnitScale(Number(scale))}
         />
-        <button type="button" data-testid="dev-generate-code" onClick={() => generateCode(true)}>
-          {en ? `Generate ${langTitle}` : `生成 ${langTitle}`}
-        </button>
-        {(language === 'tailwind' || language === 'react-tailwind') && (
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11 }}>
-            <input
-              type="checkbox"
-              data-testid="dev-react-component-toggle"
-              checked={language === 'react-tailwind' || reactComponentWrapper}
-              onChange={e => {
-                setReactComponentWrapper(e.target.checked)
-                if (e.target.checked) setLanguage('react-tailwind')
-                else setLanguage(prev => prev === 'react-tailwind' ? 'tailwind' : prev)
-              }}
-            />
-            {en ? 'React JSX component' : 'React JSX 组件'}
-          </label>
-        )}
-      </div>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
-        {language !== 'html' && (
-          <button
-            type="button"
-            onClick={() => chooseLanguage('html')}
-          >
-            {en ? 'Generate HTML' : '生成 HTML'}
-          </button>
-        )}
-        <button
-          type="button"
-          onClick={() => void (async () => {
-            try {
-              const { copyDesignHtml } = await import('./html-handoff')
-              const { snippet } = await copyDesignHtml(document, { pageId: page, nodeIds: selection })
-              if (language !== 'html' || codeUnit === 'pt' || codeUnit === 'dp') {
-                preserveNextMessageRef.current = true
-              }
-              chooseLanguage('html', true)
-              setCode(snippet)
-              setMessage(en ? 'HTML + CSS copied' : '已复制 HTML + CSS')
-            } catch (error) {
-              preserveNextMessageRef.current = false
-              setMessage(error instanceof Error ? error.message : String(error))
-            }
-          })()}
-        >
-          {en ? 'Copy as HTML' : '复制为 HTML'}
-        </button>
-        <button
-          type="button"
-          onClick={() => void (async () => {
-            try {
-              const { exportDesignHtmlZip } = await import('./html-handoff')
-              const base = layers.length === 1 ? layers[0].name : document.name
-              const out = await exportDesignHtmlZip(document, base, { pageId: page, nodeIds: selection })
-              setMessage(
-                out.status === 'cancelled'
-                  ? (en ? 'Export cancelled' : '已取消导出')
-                  : (en ? `Exported ${out.displayName ?? 'design-html.zip'}` : `已导出 ${out.displayName ?? 'design-html.zip'}`),
-              )
-            } catch (error) {
-              setMessage(error instanceof Error ? error.message : String(error))
-            }
-          })()}
-        >
-          {en ? 'Export HTML ZIP' : '导出 HTML 包'}
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            if (previewDoc) {
-              setPreviewDoc(null)
-              return
-            }
-            try {
-              const result = exportDesignCode(document, { pageId: page, nodeIds: selection, maxNodes: EXPORT_LIMITS.nodes })
-              setPreviewDoc(sandboxedCodePreview(result))
-              setMessage('')
-            } catch (error) {
-              setMessage(error instanceof Error ? error.message : String(error))
-            }
-          }}
-        >
-          {previewDoc ? (en ? 'Hide preview' : '收起预览') : (en ? 'Preview HTML' : '预览 HTML')}
-        </button>
-        <button
-          type="button"
-          data-testid="dev-interactive-preview"
-          aria-label="Point and edit"
-          onClick={() => {
-            if (interactiveSource) {
-              setInteractiveSource(null)
-              return
-            }
-            try {
-              const result = exportDesignCode(document, { pageId: page, nodeIds: selection, maxNodes: EXPORT_LIMITS.nodes })
-              setInteractiveSource(codePreviewSourceFromDesignCode(result))
-              setMessage('')
-            } catch (error) {
-              setMessage(error instanceof Error ? error.message : String(error))
-            }
-          }}
-        >
-          {interactiveSource ? (en ? 'Hide Point and edit' : '收起点选即改') : (en ? 'Point and edit' : '点选即改')}
-        </button>
-      </div>
-      <p className="muted" style={{ fontSize: 11, margin: '4px 0' }}>
-        {en ? APPROXIMATE_HTML_NOTICE_EN : APPROXIMATE_HTML_NOTICE_ZH}
-      </p>
-      {previewDoc && (
-        <iframe
-          title={en ? 'Sandboxed HTML preview' : '沙箱 HTML 预览'}
-          sandbox=""
-          srcDoc={previewDoc}
-          style={{ width: '100%', height: 200, border: '1px solid var(--workspace-border)', borderRadius: 6, background: '#fff', marginBottom: 6 }}
-        />
-      )}
-      {interactiveSource && (
-        <InteractiveCodePreview
-          editor={editor}
-          initialSource={interactiveSource}
-          initialName={document.name}
-          locale={locale as 'zh-CN' | 'en'}
-          embedded
-          onClose={() => setInteractiveSource(null)}
-        />
-      )}
-      {code && <>
-        {devCodeCompatibilityWarnings(effectivePlatform, code).map(warning => (
-          <p
-            key={warning.id}
-            role="note"
-            data-testid="dev-code-compat-notice"
-            data-min-version={warning.minVersion}
-            style={{ fontSize: 11, margin: '4px 0', padding: '6px 8px', borderRadius: 6, background: 'var(--surface-warning, rgba(245, 158, 11, 0.12))', color: 'var(--text-warning, #b45309)' }}
-          >
-            {COMPOSE_COMPAT_NOTICE[en ? 'en' : 'zh-CN'](warning.minVersion, warning.api)}
-          </p>
-        ))}
-        <pre data-testid="dev-generated-code" aria-label={customGeneratedLabel
-          ? (en ? `Generated ${customGeneratedLabel}` : `生成的 ${customGeneratedLabel}`)
-          : en ? `Generated ${activeCodeLabel}` : `生成的 ${activeCodeLabel}`}>{codeDisplay}</pre>
-        <button type="button" onClick={async () => {
+        {code && <button type="button" className="dev-code-copy-btn" data-testid="dev-copy-code" onClick={async () => {
           const clipboard = desktopBridge()?.clipboard
           if (clipboard) {
             try {
@@ -1651,9 +1521,154 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
           } catch {
             setMessage(en ? 'Clipboard unavailable' : '无法访问剪贴板')
           }
-        }}>{en ? 'Copy ' + activeCodeLabel : '复制 ' + activeCodeLabel}</button>
+        }}>{en ? 'Copy ' + activeCodeLabel : '复制 ' + activeCodeLabel}</button>}
+        {(language === 'tailwind' || language === 'react-tailwind') && (
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11 }}>
+            <input
+              type="checkbox"
+              data-testid="dev-react-component-toggle"
+              checked={language === 'react-tailwind' || reactComponentWrapper}
+              onChange={e => {
+                setReactComponentWrapper(e.target.checked)
+                if (e.target.checked) setLanguage('react-tailwind')
+                else setLanguage(prev => prev === 'react-tailwind' ? 'tailwind' : prev)
+              }}
+            />
+            {en ? 'React JSX component' : 'React JSX 组件'}
+          </label>
+        )}
+      </div>
+      {code && <>
+        {devCodeCompatibilityWarnings(effectivePlatform, code).map(warning => (
+          <p
+            key={warning.id}
+            role="note"
+            data-testid="dev-code-compat-notice"
+            data-min-version={warning.minVersion}
+            style={{ fontSize: 11, margin: '4px 0', padding: '6px 8px', borderRadius: 6, background: 'var(--surface-warning, rgba(245, 158, 11, 0.12))', color: 'var(--text-warning, #b45309)' }}
+          >
+            {COMPOSE_COMPAT_NOTICE[en ? 'en' : 'zh-CN'](warning.minVersion, warning.api)}
+          </p>
+        ))}
+        <pre data-testid="dev-generated-code" aria-label={customGeneratedLabel
+          ? (en ? `Generated ${customGeneratedLabel}` : `生成的 ${customGeneratedLabel}`)
+          : en ? `Generated ${activeCodeLabel}` : `生成的 ${activeCodeLabel}`}>{codeDisplay}</pre>
       </>}
       {message && <p role="status">{message}</p>}
+      <details className="dev-code-handoff" data-testid="dev-code-handoff">
+        <summary>{en ? 'HTML handoff & preview' : 'HTML 交付与预览'}</summary>
+        <div className="dev-code-handoff-actions">
+          <button type="button" data-testid="dev-generate-code" onClick={() => generateCode(true)}>
+            {en ? `Generate ${langTitle}` : `生成 ${langTitle}`}
+          </button>
+          {language !== 'html' && (
+            <button
+              type="button"
+              onClick={() => chooseLanguage('html')}
+            >
+              {en ? 'Generate HTML' : '生成 HTML'}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void (async () => {
+              try {
+                const { copyDesignHtml } = await import('./html-handoff')
+                const { snippet } = await copyDesignHtml(document, { pageId: page, nodeIds: selection })
+                if (language !== 'html' || codeUnit === 'pt' || codeUnit === 'dp') {
+                  preserveNextMessageRef.current = true
+                }
+                chooseLanguage('html', true)
+                setCode(snippet)
+                setMessage(en ? 'HTML + CSS copied' : '已复制 HTML + CSS')
+              } catch (error) {
+                preserveNextMessageRef.current = false
+                setMessage(error instanceof Error ? error.message : String(error))
+              }
+            })()}
+          >
+            {en ? 'Copy as HTML' : '复制为 HTML'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void (async () => {
+              try {
+                const { exportDesignHtmlZip } = await import('./html-handoff')
+                const base = layers.length === 1 ? layers[0].name : document.name
+                const out = await exportDesignHtmlZip(document, base, { pageId: page, nodeIds: selection })
+                setMessage(
+                  out.status === 'cancelled'
+                    ? (en ? 'Export cancelled' : '已取消导出')
+                    : (en ? `Exported ${out.displayName ?? 'design-html.zip'}` : `已导出 ${out.displayName ?? 'design-html.zip'}`),
+                )
+              } catch (error) {
+                setMessage(error instanceof Error ? error.message : String(error))
+              }
+            })()}
+          >
+            {en ? 'Export HTML ZIP' : '导出 HTML 包'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (previewDoc) {
+                setPreviewDoc(null)
+                return
+              }
+              try {
+                const result = exportDesignCode(document, { pageId: page, nodeIds: selection, maxNodes: EXPORT_LIMITS.nodes })
+                setPreviewDoc(sandboxedCodePreview(result))
+                setMessage('')
+              } catch (error) {
+                setMessage(error instanceof Error ? error.message : String(error))
+              }
+            }}
+          >
+            {previewDoc ? (en ? 'Hide preview' : '收起预览') : (en ? 'Preview HTML' : '预览 HTML')}
+          </button>
+          <button
+            type="button"
+            data-testid="dev-interactive-preview"
+            aria-label="Point and edit"
+            onClick={() => {
+              if (interactiveSource) {
+                setInteractiveSource(null)
+                return
+              }
+              try {
+                const result = exportDesignCode(document, { pageId: page, nodeIds: selection, maxNodes: EXPORT_LIMITS.nodes })
+                setInteractiveSource(codePreviewSourceFromDesignCode(result))
+                setMessage('')
+              } catch (error) {
+                setMessage(error instanceof Error ? error.message : String(error))
+              }
+            }}
+          >
+            {interactiveSource ? (en ? 'Hide Point and edit' : '收起点选即改') : (en ? 'Point and edit' : '点选即改')}
+          </button>
+        </div>
+        <p className="muted" style={{ fontSize: 11, margin: '4px 0' }}>
+          {en ? APPROXIMATE_HTML_NOTICE_EN : APPROXIMATE_HTML_NOTICE_ZH}
+        </p>
+      </details>
+      {previewDoc && (
+        <iframe
+          title={en ? 'Sandboxed HTML preview' : '沙箱 HTML 预览'}
+          sandbox=""
+          srcDoc={previewDoc}
+          style={{ width: '100%', height: 200, border: '1px solid var(--workspace-border)', borderRadius: 6, background: '#fff', marginBottom: 6 }}
+        />
+      )}
+      {interactiveSource && (
+        <InteractiveCodePreview
+          editor={editor}
+          initialSource={interactiveSource}
+          initialName={document.name}
+          locale={locale as 'zh-CN' | 'en'}
+          embedded
+          onClose={() => setInteractiveSource(null)}
+        />
+      )}
     </section>
     <section aria-label={en ? 'Assets' : '资源'} data-testid="dev-assets" className="dev-assets">
       <h3>{en ? 'Assets' : '资源'}</h3>

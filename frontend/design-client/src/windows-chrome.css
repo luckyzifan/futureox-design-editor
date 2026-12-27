@@ -120,6 +120,10 @@
 .layer-find[data-find-empty] .layer-find-nav {
   display: none;
 }
+.layer-find[data-find-empty] {
+  flex: none;
+  min-height: 0;
+}
 .windows-find-bar {
   display: flex;
   align-items: center;

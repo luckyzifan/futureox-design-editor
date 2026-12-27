@@ -228,7 +228,7 @@ test('mounted solid picker color edit then gradient switch preserves the edited 
   const hex = field('填充颜色值')
   expect(hex).toBeTruthy()
   await type(hex!, '#3B82F6')
-  await click(button('线性渐变', dialog()!))
+  await click(button('渐变', dialog()!))
   expect(dialog()).not.toBeNull()
   const fill = editor.authoredDocument.nodes[shape.id].fills[0]
   expect(fill.kind).toBe('linear')
@@ -259,11 +259,15 @@ test('mounted gradient popover exposes inline HEX controls, accessible labels, w
   expect(popover).not.toBeNull()
 
   const kinds = [...popover.querySelectorAll<HTMLButtonElement>('.property-color-kinds button')]
-  expect(kinds).toHaveLength(11)
+  expect(kinds).toHaveLength(7)
   expect(kinds.every(item => !!item.getAttribute('aria-label'))).toBe(true)
   expect(kinds.every(item => !!item.getAttribute('title'))).toBe(true)
+  const gradientKinds = [...popover.querySelectorAll<HTMLButtonElement>('.property-color-gradient-kinds button')]
+  expect(gradientKinds.map(item => item.getAttribute('aria-label'))).toEqual([
+    '线性渐变', '径向渐变', '角度渐变', '菱形渐变', '网格渐变',
+  ])
   const styles = readFileSync(new FileURL('./styles.css', import.meta.url), 'utf8')
-  expect(styles).toContain('grid-template-columns: repeat(auto-fit, minmax(26px, 1fr))')
+  expect(styles).toContain('.property-color-gradient-kinds')
   expect(styles).toContain('.popover-gradient-stop-hex')
   expect(styles).toContain('.popover-gradient-angle-field')
 
@@ -311,6 +315,11 @@ test('dark-mode picker contrast uses the paper canvas background and keeps the l
 
   await mountInspector(doc, shape.id)
   await click(button('颜色'))
+  // #8118: contrast starts collapsed by default on solid fills and opens on toggle click.
+  expect(dialog()!.querySelector('.property-color-contrast')).toBeNull()
+  const toggle = dialog()!.querySelector<HTMLButtonElement>('[data-testid="color-contrast-toggle"]')!
+  expect(toggle.getAttribute('aria-pressed')).toBe('false')
+  await click(toggle)
   const note = dialog()!.querySelector<HTMLElement>('.property-color-contrast')!
   expect(note).not.toBeNull()
   expect(note.dataset.grade).toBe('aaa')
