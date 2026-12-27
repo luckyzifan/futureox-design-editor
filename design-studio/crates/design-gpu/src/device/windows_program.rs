@@ -515,21 +515,24 @@ fn matches_mode(condition: &str, mode: usize) -> bool {
 
 pub(super) fn take_block(source: &str) -> Result<(&str, &str), &'static str> {
     let mut depth = 1;
-    let mut offset = 0;
-    for line in source.split_inclusive('\n') {
-        let code = line.split_once("//").map_or(line, |(code, _)| code);
-        for (index, c) in code.match_indices(['{', '}']) {
-            if c == "{" {
-                depth += 1;
-            } else {
+    let mut comment = false;
+    let bytes = source.as_bytes();
+    for (i, &byte) in bytes.iter().enumerate() {
+        if comment {
+            comment = byte != b'\n';
+            continue;
+        }
+        match byte {
+            b'/' if bytes.get(i + 1) == Some(&b'/') => comment = true,
+            b'{' => depth += 1,
+            b'}' => {
                 depth -= 1;
                 if depth == 0 {
-                    let pos = offset + index;
-                    return Ok((&source[..pos], &source[pos + 1..]));
+                    return Ok((&source[..i], &source[i + 1..]));
                 }
             }
+            _ => {}
         }
-        offset += line.len();
     }
     Err(INVALID)
 }
@@ -731,6 +734,9 @@ fn specialize(source: &str, mode: usize, slot: usize) -> Result<String, &'static
     #[cfg(windows)]
     if matches!(slot, FXC_LINEAR | FXC_LINEAR_MASKED) {
         fxc_linear::restrict(&mut out, mode, slot)?;
+        // These slots require u(60).x == 0. The final managed multiply
+        // otherwise keeps four copies of binary32 arithmetic alive in FXC.
+        fxc_byte::linear_mask(&mut out)?;
     }
     #[cfg(windows)]
     if matches!(slot, LOCAL_BYTE_GLASS | CAPTURED_BYTE_GLASS) {
@@ -757,6 +763,10 @@ fn specialize(source: &str, mode: usize, slot: usize) -> Result<String, &'static
             return Err(INVALID);
         }
         out.replace_range(start..out.len() - device.len(), "");
+        #[cfg(any(windows, test))]
+        if out.contains("fn fxcDeviceFourPass(") {
+            fxc_byte::compact_export(&mut out)?;
+        }
     }
     if mode == 12 || matches!(slot, NORMAL | POINT_NORMAL | POINT_REPLACE | NORMAL_REPLACE) {
         // Background grid and normal source-over never call a blend mode.
