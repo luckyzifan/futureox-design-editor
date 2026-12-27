@@ -7,7 +7,7 @@ import { compositeDrawPlan, compositePlacement } from './composite-draw-plan'
 // The interaction viewport rasterizes glyphs in its own coordinate system.
 // A rotated text layer can differ at coverage edges even for the same final
 // document and integer translation. Keep the preview until the canvas renders.
-export function isOffAxisText(node: DesignNode | null | undefined) {
+export function isOffAxisText(node: Pick<DesignNode, 'kind' | 'transform'> | null | undefined) {
   return node?.kind === 'text' && (node.transform[1] !== 0 || node.transform[2] !== 0)
 }
 

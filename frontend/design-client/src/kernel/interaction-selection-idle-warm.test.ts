@@ -186,8 +186,10 @@ test.each([false, true])('text translation only queues a terminal pose for axis-
     const committed = { ...f.document, nodes: { ...f.document.nodes, [f.leaf.id]: { ...f.leaf, transform } } }
     expect(f.owner.control.apply(f.document, { [f.leaf.id]: { transform } })).not.toBeNull()
     const before = transport.poses.length
-    f.owner.control.end(committed)
+    f.owner.control.releaseInput?.('move')
     expect(transport.poses.length - before).toBe(rotated ? 0 : 1)
+    f.owner.control.end(committed)
+    expect(transport.poses.length - before).toBe(rotated ? 0 : 2)
     expect(transport.jobs).toHaveLength(1)
   } finally { vi.unstubAllGlobals() }
 })
@@ -217,8 +219,10 @@ test.each([['win32', false, false], ['win32', true, false], ['darwin', false, tr
       const committed = { ...f.document, nodes: { ...f.document.nodes, [f.leaf.id]: { ...f.leaf, transform } } }
       expect(f.move()).not.toBeNull()
       const before = transport.poses.length
-      f.owner.control.end(committed)
+      f.owner.control.releaseInput?.('move')
       expect(transport.poses.length - before).toBe(terminal ? 1 : 0)
+      f.owner.control.end(committed)
+      expect(transport.poses.length - before).toBe(terminal ? 2 : 0)
       expect(transport.jobs).toHaveLength(1)
     } finally { vi.unstubAllGlobals() }
   })
