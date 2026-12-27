@@ -771,12 +771,7 @@ fn looks_like_svg(bytes: &[u8]) -> bool {
 }
 
 fn looks_like_heic(bytes: &[u8]) -> bool {
-    bytes.len() >= 12
-        && &bytes[4..8] == b"ftyp"
-        && matches!(
-            &bytes[8..12],
-            b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" | b"mif1" | b"msf1"
-        )
+    crate::raster_import::detected_kind(bytes) == Some(crate::raster_import::RasterKind::Heic)
 }
 
 pub(crate) fn try_sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {

@@ -6,35 +6,70 @@ use crate::{
     path::{Command, Path},
 };
 
+fn sanitize_radii(radii: [f64; 4]) -> [f64; 4] {
+    radii.map(|r| if r.is_finite() && r > 0. { r } else { 0. })
+}
+
+fn edge_limit(extent: f64, r: f64, adj: f64) -> f64 {
+    if !extent.is_finite() || extent <= 0. || r <= 0. {
+        return 0.;
+    }
+    let sum = r + adj;
+    let num = extent * r;
+    let ratio = if num.is_finite() && sum.is_finite() && sum > 0. {
+        num / sum
+    } else {
+        // Avoid `inf / inf = NaN` when `r` or `extent * r` overflows f64.
+        extent / (1. + adj / r)
+    };
+    if ratio.is_finite() {
+        ratio.clamp(0., extent)
+    } else {
+        0.
+    }
+}
+
+fn corner_limit(width: f64, height: f64, radii: [f64; 4], i: usize) -> f64 {
+    if !width.is_finite() || !height.is_finite() || width <= 0. || height <= 0. {
+        return 0.;
+    }
+    let r = radii[i];
+    if r <= 0. {
+        return 0.;
+    }
+    let horizontal = match i {
+        0 => 1,
+        1 => 0,
+        2 => 3,
+        _ => 2,
+    };
+    let vertical = 3 - i;
+    edge_limit(width, r, radii[horizontal]).min(edge_limit(height, r, radii[vertical]))
+}
+
 /// Radius actually consumed by each corner, in TL, TR, BR, BL order.
 /// Matches the limit inside [`rectangle`] before smoothing expands the handle.
 pub fn fitted_radii(width: f64, height: f64, radii: [f64; 4]) -> [f64; 4] {
-    let radii = radii.map(|r| r.max(0.));
+    let radii = sanitize_radii(radii);
     let mut fitted = [0.; 4];
     for i in 0..4 {
         let r = radii[i];
-        let horizontal = if i == 0 {
-            1
-        } else if i == 1 {
-            0
-        } else if i == 2 {
-            3
-        } else {
-            2
-        };
-        let vertical = 3 - i;
-        let limit = if r == 0. {
-            0.
-        } else {
-            (width * r / (r + radii[horizontal])).min(height * r / (r + radii[vertical]))
-        };
-        fitted[i] = r.min(limit);
+        let limit = corner_limit(width, height, radii, i);
+        fitted[i] = r.clamp(0., limit.max(0.));
     }
     fitted
 }
 
 pub fn rectangle(width: f64, height: f64, radii: [f64; 4], smoothing: f64) -> Path {
-    let radii = radii.map(|r| r.max(0.));
+    if !width.is_finite() || !height.is_finite() {
+        return Path::default();
+    }
+    let radii = sanitize_radii(radii);
+    let smoothing = if smoothing.is_finite() {
+        smoothing.clamp(0., 1.)
+    } else {
+        0.
+    };
     let mut path = Path::default();
     path.commands.reserve(17);
     let mut bias = Vec::with_capacity(if smoothing != 0. { 17 } else { 0 });
@@ -56,8 +91,7 @@ pub fn rectangle(width: f64, height: f64, radii: [f64; 4], smoothing: f64) -> Pa
             _ => Point::new(p.y, height - p.x),
         };
         if r == 0. {
-            let r = r.min(0.);
-            let p = orient(Point::new(0., r));
+            let p = orient(Point::new(0., 0.));
             push(
                 &mut path,
                 &mut bias,
@@ -70,20 +104,10 @@ pub fn rectangle(width: f64, height: f64, radii: [f64; 4], smoothing: f64) -> Pa
             );
             continue;
         }
-        let horizontal = if i == 0 {
-            1
-        } else if i == 1 {
-            0
-        } else if i == 2 {
-            3
-        } else {
-            2
-        };
-        let vertical = 3 - i;
-        let limit = (width * r / (r + radii[horizontal])).min(height * r / (r + radii[vertical]));
-        let r = r.min(limit);
+        let limit = corner_limit(width, height, radii, i);
+        let r = r.clamp(0., limit.max(0.));
         if r == 0. {
-            let p = orient(Point::new(0., r));
+            let p = orient(Point::new(0., 0.));
             push(
                 &mut path,
                 &mut bias,
@@ -128,7 +152,12 @@ pub fn rectangle(width: f64, height: f64, radii: [f64; 4], smoothing: f64) -> Pa
             continue;
         }
         let s = if r > 0. {
-            smoothing.clamp(0., 1.).min((limit / r - 1.).max(0.))
+            let extra = (limit / r - 1.).max(0.);
+            if extra.is_finite() {
+                smoothing.min(extra)
+            } else {
+                smoothing
+            }
         } else {
             0.
         };
@@ -944,21 +973,8 @@ mod tests {
     }
 
     #[test]
-    fn rectangle_matches_reference_across_degenerate_inputs() {
-        let dimensions = [
-            (120., 80.),
-            (0., 80.),
-            (120., 0.),
-            (0., 0.),
-            (-10., 80.),
-            (80., -20.),
-            (-10., -20.),
-            (f64::NAN, 80.),
-            (120., f64::NAN),
-            (f64::NAN, f64::NAN),
-            (1e-12, 1e-12),
-            (f64::INFINITY, 80.),
-        ];
+    fn rectangle_matches_reference_across_valid_inputs() {
+        let dimensions = [(120., 80.), (0., 80.), (120., 0.), (0., 0.), (1e-12, 1e-12)];
         let radius_sets = [
             [0.; 4],
             [16.; 4],
@@ -966,10 +982,9 @@ mod tests {
             [16., 0., 8., 20.],
             [40., 0., 0., 0.],
             [-5., 10., -1., 4.],
-            [f64::INFINITY, 1., 2., 3.],
             [f64::NAN, 4., 5., 6.],
         ];
-        let smoothings = [0., 0.5, 1., -0.25, 1.5, f64::NAN];
+        let smoothings = [0., 0.5, 1., 1.5];
         for (width, height) in dimensions {
             for radii in radius_sets {
                 for smoothing in smoothings {
@@ -982,6 +997,96 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn issue_7990_non_finite_smoothing_overflowing_radii_and_negative_dims_stay_bounded() {
+        let assert_all_points_finite_within = |path: &Path, min_x: f64, max_x: f64, min_y: f64, max_y: f64| {
+            for cmd in &path.commands {
+                let pts: Vec<Point> = match *cmd {
+                    Command::Move(p) | Command::Line(p) => vec![p],
+                    Command::Quad(a, b) => vec![a, b],
+                    Command::Cubic(a, b, c) => vec![a, b, c],
+                    Command::Arc { center, radius, .. } => {
+                        assert!(radius.x.is_finite() && radius.x >= 0.);
+                        assert!(radius.y.is_finite() && radius.y >= 0.);
+                        vec![center]
+                    }
+                    Command::SmoothCorner(_) | Command::Close => vec![],
+                };
+                for p in pts {
+                    assert!(
+                        p.x.is_finite()
+                            && p.y.is_finite()
+                            && p.x >= min_x - 1e-9
+                            && p.x <= max_x + 1e-9
+                            && p.y >= min_y - 1e-9
+                            && p.y <= max_y + 1e-9,
+                        "point {p:?} out of bounds [{min_x}, {max_x}] x [{min_y}, {max_y}] in {cmd:?}"
+                    );
+                }
+            }
+            for b in path.coverage_bias.iter().flatten() {
+                let s = match *b {
+                    crate::path::SmoothCoverageBias::Shoulder(s)
+                    | crate::path::SmoothCoverageBias::Arc(s) => s,
+                };
+                assert!(s.is_finite() && (0.0..=1.0).contains(&s), "illegal smoothing bias {s}");
+            }
+        };
+
+        // 1. NaN / non-finite / negative smoothing normalizes to 0.0 (exact circular arcs).
+        let expected_zero = rectangle(100., 100., [10.; 4], 0.);
+        for bad_smoothing in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.5] {
+            let actual = rectangle(100., 100., [10.; 4], bad_smoothing);
+            assert!(same_path_bits(&actual, &expected_zero));
+            assert_all_points_finite_within(&actual, 0., 100., 0., 100.);
+        }
+
+        // 2. Huge finite radii must not trigger inf / inf = NaN.
+        assert_eq!(
+            fitted_radii(100., 100., [1e308, 1e308, 0., 0.]),
+            [50., 50., 0., 0.]
+        );
+        for smoothing in [0., 0.6, 1.] {
+            let path = rectangle(100., 100., [1e308, 1e308, 0., 0.], smoothing);
+            assert_all_points_finite_within(&path, 0., 100., 0., 100.);
+        }
+
+        // 3. Infinite / NaN radii fail closed to 0.0 without emitting non-finite commands.
+        assert_eq!(
+            fitted_radii(100., 100., [f64::INFINITY, 10., f64::NAN, f64::NEG_INFINITY]),
+            [0., 10., 0., 0.]
+        );
+        for smoothing in [0., 0.6, 1.] {
+            let path = rectangle(
+                100.,
+                100.,
+                [f64::INFINITY, 10., f64::NAN, f64::NEG_INFINITY],
+                smoothing,
+            );
+            assert_all_points_finite_within(&path, 0., 100., 0., 100.);
+        }
+
+        // 4. Negative dimensions never produce negative fitted radii or negative Arc radii.
+        assert_eq!(fitted_radii(-10., 100., [20.; 4]), [0.; 4]);
+        assert_eq!(fitted_radii(100., -20., [20.; 4]), [0.; 4]);
+        let neg_path = rectangle(-10., 100., [20.; 4], 0.);
+        assert!(
+            !neg_path
+                .commands
+                .iter()
+                .any(|cmd| matches!(cmd, Command::Arc { .. })),
+            "negative width must not emit negative-radius arcs: {:?}",
+            neg_path.commands
+        );
+        assert_all_points_finite_within(&neg_path, -10., 0., 0., 100.);
+
+        // 5. Non-finite dimensions fail closed to zero radii and empty path.
+        assert_eq!(fitted_radii(f64::NAN, 80., [16.; 4]), [0.; 4]);
+        assert_eq!(fitted_radii(f64::INFINITY, 80., [16.; 4]), [0.; 4]);
+        assert!(rectangle(f64::NAN, 80., [16.; 4], 0.5).commands.is_empty());
+        assert!(rectangle(100., f64::INFINITY, [16.; 4], 0.5).commands.is_empty());
     }
 
     #[test]

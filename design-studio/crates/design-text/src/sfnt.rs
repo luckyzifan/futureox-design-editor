@@ -54,6 +54,17 @@ pub fn ascii_mac_roman_name(name: ttf_parser::name::Name<'_>) -> Option<&str> {
 /// preferring Unicode English (`0x0409`), then any Unicode record, then
 /// MacRoman English (`0`), then any printable ASCII MacRoman record.
 pub fn face_name_value(face: &ttf_parser::Face<'_>, ids: &[u16]) -> Option<String> {
+    // Work around `ttf-parser 0.25.1` parsing OpenType `name` table Format 1
+    // with `langTagCount`/`langTagRecord` before `NameRecord[count]`.
+    if let Some(table) = face
+        .raw_face()
+        .table(ttf_parser::Tag::from_bytes(b"name"))
+        && read_be_u16(table, 0) == Some(1)
+    {
+        let records = name_table_records(table, Some(ids))?;
+        return pick_name_table_value(&records, ids, false)
+            .or_else(|| pick_name_table_value(&records, ids, true));
+    }
     for id in ids {
         let mut fallback = None;
         for name in face.names().into_iter().filter(|name| name.name_id == *id) {
@@ -382,7 +393,6 @@ pub fn face_name_key_set(
     keys
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 struct NameTableRecord {
     language: u16,
     name_id: u16,
@@ -390,7 +400,6 @@ struct NameTableRecord {
     mac_roman: Option<String>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn read_be_u16(data: &[u8], offset: usize) -> Option<u16> {
     let bytes = data.get(offset..offset + 2)?;
     Some(u16::from_be_bytes([bytes[0], bytes[1]]))
@@ -399,7 +408,6 @@ fn read_be_u16(data: &[u8], offset: usize) -> Option<u16> {
 /// Unicode names use the same platforms as ttf-parser 0.25 `Name::to_string`:
 /// Unicode, plus Windows symbol and BMP. An unpaired surrogate drops the
 /// whole record. An odd trailing byte is ignored.
-#[cfg(not(target_arch = "wasm32"))]
 fn unicode_name_string(platform: u16, encoding: u16, raw: &[u8]) -> Option<String> {
     let unicode = platform == 0 || (platform == 3 && (encoding == 0 || encoding == 1));
     if !unicode {
@@ -411,7 +419,6 @@ fn unicode_name_string(platform: u16, encoding: u16, raw: &[u8]) -> Option<Strin
     char::decode_utf16(units).collect::<Result<String, _>>().ok()
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn mac_roman_name_string(platform: u16, encoding: u16, raw: &[u8]) -> Option<String> {
     if platform != 1 || encoding != 0 || !raw.iter().all(|byte| matches!(*byte, b' '..=b'~')) {
         return None;
@@ -419,37 +426,41 @@ fn mac_roman_name_string(platform: u16, encoding: u16, raw: &[u8]) -> Option<Str
     checked_face_name(std::str::from_utf8(raw).ok()?).map(str::to_owned)
 }
 
-/// Records ttf-parser would yield. The first record it cannot parse ends the
-/// list, matching `NamesIter`.
-#[cfg(not(target_arch = "wasm32"))]
-fn name_table_records(table: &[u8]) -> Option<Vec<NameTableRecord>> {
+/// Parse OpenType `name` table Format 0 and Format 1 records per specification.
+/// In both Format 0 and Format 1, `NameRecord[count]` begins at byte offset 6;
+/// Format 1 places `langTagCount` and `LangTagRecord[langTagCount]` immediately
+/// after `NameRecord[count]`, followed by string storage at `storageOffset`.
+fn name_table_records(table: &[u8], filter_ids: Option<&[u16]>) -> Option<Vec<NameTableRecord>> {
     let version = read_be_u16(table, 0)?;
     let count = usize::from(read_be_u16(table, 2)?);
     let storage_offset = usize::from(read_be_u16(table, 4)?);
-    let mut cursor = 6usize;
-    if version == 1 {
-        let languages = usize::from(read_be_u16(table, cursor)?);
-        cursor = cursor
-            .checked_add(2)?
-            .checked_add(languages.checked_mul(4)?)?;
-        if cursor > table.len() {
-            return None;
-        }
-    } else if version != 0 {
-        return None;
-    }
-    let records_end = cursor.checked_add(count.checked_mul(12)?)?;
+    let records_start = 6usize;
+    let records_end = records_start.checked_add(count.checked_mul(12)?)?;
     if records_end > table.len() {
         return None;
     }
-    let storage_at = records_end.max(storage_offset);
+    let header_end = match version {
+        0 => records_end,
+        1 => {
+            let lang_tag_count = usize::from(read_be_u16(table, records_end)?);
+            let end = records_end
+                .checked_add(2)?
+                .checked_add(lang_tag_count.checked_mul(4)?)?;
+            if end > table.len() {
+                return None;
+            }
+            end
+        }
+        _ => return None,
+    };
+    let storage_at = header_end.max(storage_offset);
     if storage_at > table.len() {
         return None;
     }
     let storage = &table[storage_at..];
-    let mut records = Vec::with_capacity(count);
+    let mut records = Vec::with_capacity(count.min(64));
     for index in 0..count {
-        let at = cursor + index * 12;
+        let at = records_start + index * 12;
         let platform = read_be_u16(table, at)?;
         if platform > 4 {
             break;
@@ -465,22 +476,23 @@ fn name_table_records(table: &[u8]) -> Option<Vec<NameTableRecord>> {
         let Some(raw) = storage.get(offset..end) else {
             break;
         };
-        let needed = matches!(name_id, 1 | 2 | 6 | 16 | 17);
+        let needed = match filter_ids {
+            Some(ids) => ids.contains(&name_id),
+            None => matches!(name_id, 1 | 2 | 6 | 16 | 17),
+        };
+        if !needed {
+            continue;
+        }
         records.push(NameTableRecord {
             language,
             name_id,
-            unicode: needed
-                .then(|| unicode_name_string(platform, encoding, raw))
-                .flatten(),
-            mac_roman: needed
-                .then(|| mac_roman_name_string(platform, encoding, raw))
-                .flatten(),
+            unicode: unicode_name_string(platform, encoding, raw),
+            mac_roman: mac_roman_name_string(platform, encoding, raw),
         });
     }
     Some(records)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn pick_name_table_value(
     records: &[NameTableRecord],
     ids: &[u16],
@@ -514,7 +526,7 @@ fn pick_name_table_value(
 /// `face_name_keys` for every face ttf-parser can open.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn name_keys_from_name_table(table: &[u8]) -> BTreeSet<String> {
-    let Some(records) = name_table_records(table) else {
+    let Some(records) = name_table_records(table, None) else {
         return BTreeSet::new();
     };
     let family_ids = [
@@ -537,7 +549,7 @@ pub(crate) fn name_keys_from_name_table(table: &[u8]) -> BTreeSet<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -580,5 +592,183 @@ mod tests {
             pick_name_table_value(&records, &[ttf_parser::name_id::FAMILY], true).as_deref(),
             Some("Helvetica")
         );
+    }
+
+    pub(crate) fn build_name_table(
+        version: u16,
+        entries: &[(u16, u16, u16, u16, Vec<u8>)],
+        lang_tags: &[&str],
+    ) -> Vec<u8> {
+        let mut storage = Vec::new();
+        let mut encoded_records = Vec::with_capacity(entries.len());
+        for (platform, encoding, language, name_id, raw) in entries {
+            let offset = storage.len() as u16;
+            storage.extend_from_slice(raw);
+            encoded_records.push((
+                *platform,
+                *encoding,
+                *language,
+                *name_id,
+                raw.len() as u16,
+                offset,
+            ));
+        }
+        let mut encoded_tags = Vec::with_capacity(lang_tags.len());
+        for tag in lang_tags {
+            let raw: Vec<u8> = tag.encode_utf16().flat_map(u16::to_be_bytes).collect();
+            let offset = storage.len() as u16;
+            storage.extend_from_slice(&raw);
+            encoded_tags.push((raw.len() as u16, offset));
+        }
+        let header_len = 6
+            + encoded_records.len() * 12
+            + if version == 1 {
+                2 + encoded_tags.len() * 4
+            } else {
+                0
+            };
+        let mut table = Vec::with_capacity(header_len + storage.len());
+        table.extend_from_slice(&version.to_be_bytes());
+        table.extend_from_slice(&(encoded_records.len() as u16).to_be_bytes());
+        table.extend_from_slice(&(header_len as u16).to_be_bytes());
+        for (platform, encoding, language, name_id, length, offset) in encoded_records {
+            table.extend_from_slice(&platform.to_be_bytes());
+            table.extend_from_slice(&encoding.to_be_bytes());
+            table.extend_from_slice(&language.to_be_bytes());
+            table.extend_from_slice(&name_id.to_be_bytes());
+            table.extend_from_slice(&length.to_be_bytes());
+            table.extend_from_slice(&offset.to_be_bytes());
+        }
+        if version == 1 {
+            table.extend_from_slice(&(encoded_tags.len() as u16).to_be_bytes());
+            for (length, offset) in encoded_tags {
+                table.extend_from_slice(&length.to_be_bytes());
+                table.extend_from_slice(&offset.to_be_bytes());
+            }
+        }
+        table.extend_from_slice(&storage);
+        table
+    }
+
+    pub(crate) fn build_minimal_ttf_with_name_table(name_table: Vec<u8>) -> Vec<u8> {
+        let mut head = vec![0u8; 54];
+        head[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        head[12..16].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
+        head[18..20].copy_from_slice(&1000u16.to_be_bytes());
+        let mut hhea = vec![0u8; 36];
+        hhea[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        hhea[34..36].copy_from_slice(&1u16.to_be_bytes());
+        let mut maxp = vec![0u8; 6];
+        maxp[0..4].copy_from_slice(&0x0000_5000u32.to_be_bytes());
+        maxp[4..6].copy_from_slice(&1u16.to_be_bytes());
+        let mut tables: Vec<([u8; 4], Vec<u8>)> = vec![
+            (*b"head", head),
+            (*b"hhea", hhea),
+            (*b"maxp", maxp),
+            (*b"name", name_table),
+        ];
+        tables.sort_by_key(|(tag, _)| *tag);
+        let count = tables.len();
+        let mut offset = 12 + count * 16;
+        let total = tables
+            .iter()
+            .fold(offset, |acc, (_, data)| acc + ((data.len() + 3) & !3));
+        let mut font = vec![0u8; total];
+        font[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        font[4..6].copy_from_slice(&(count as u16).to_be_bytes());
+        font[6..8].copy_from_slice(&64u16.to_be_bytes());
+        font[8..10].copy_from_slice(&2u16.to_be_bytes());
+        font[10..12].copy_from_slice(&0u16.to_be_bytes());
+        let mut head_offset = 0usize;
+        for (i, (tag, data)) in tables.into_iter().enumerate() {
+            if tag == *b"head" {
+                head_offset = offset;
+            }
+            let len = data.len();
+            font[offset..offset + len].copy_from_slice(&data);
+            let sum = sfnt_checksum(&font[offset..offset + len]);
+            let rec = 12 + i * 16;
+            font[rec..rec + 4].copy_from_slice(&tag);
+            font[rec + 4..rec + 8].copy_from_slice(&sum.to_be_bytes());
+            font[rec + 8..rec + 12].copy_from_slice(&(offset as u32).to_be_bytes());
+            font[rec + 12..rec + 16].copy_from_slice(&(len as u32).to_be_bytes());
+            offset += (len + 3) & !3;
+        }
+        let adjustment = 0xb1b0_afbau32.wrapping_sub(sfnt_checksum(&font));
+        font[head_offset + 8..head_offset + 12].copy_from_slice(&adjustment.to_be_bytes());
+        font
+    }
+
+    fn utf16be(s: &str) -> Vec<u8> {
+        s.encode_utf16().flat_map(u16::to_be_bytes).collect()
+    }
+
+    #[test]
+    fn issue_7990_format_1_name_table_parses_identically_to_format_0() {
+        let entries = vec![
+            (3, 1, 0x0409, ttf_parser::name_id::FAMILY, utf16be("FutureoxSans")),
+            (3, 1, 0x0409, ttf_parser::name_id::SUBFAMILY, utf16be("Regular")),
+            (3, 1, 0x0409, ttf_parser::name_id::FULL_NAME, utf16be("FutureoxSans Regular")),
+            (3, 1, 0x0409, ttf_parser::name_id::POST_SCRIPT_NAME, utf16be("FutureoxSans-Regular")),
+        ];
+        let format0_table = build_name_table(0, &entries, &[]);
+        let format1_empty_tags = build_name_table(1, &entries, &[]);
+        let format1_with_tags = build_name_table(1, &entries, &["en-US", "zh-Hans"]);
+
+        let expected_keys: BTreeSet<String> = ["futureoxsans", "futureoxsansregular"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            assert_eq!(name_keys_from_name_table(&format0_table), expected_keys);
+            assert_eq!(name_keys_from_name_table(&format1_empty_tags), expected_keys);
+            assert_eq!(name_keys_from_name_table(&format1_with_tags), expected_keys);
+        }
+
+        for table in [format0_table, format1_empty_tags, format1_with_tags] {
+            let ttf = build_minimal_ttf_with_name_table(table);
+            let face = ttf_parser::Face::parse(&ttf, 0).expect("minimal ttf parses");
+            assert_eq!(
+                face_name_value(&face, &[ttf_parser::name_id::FAMILY]).as_deref(),
+                Some("FutureoxSans")
+            );
+            assert_eq!(
+                face_name_value(&face, &[ttf_parser::name_id::SUBFAMILY]).as_deref(),
+                Some("Regular")
+            );
+            assert_eq!(
+                face_name_value(&face, &[ttf_parser::name_id::FULL_NAME]).as_deref(),
+                Some("FutureoxSans Regular")
+            );
+            assert_eq!(
+                face_name_value(&face, &[ttf_parser::name_id::POST_SCRIPT_NAME]).as_deref(),
+                Some("FutureoxSans-Regular")
+            );
+        }
+
+        // Format 1 with MacRoman-only record and language-tag ID (>= 0x8000) still resolves.
+        let mac_entries = vec![
+            (1, 0, 0, ttf_parser::name_id::FAMILY, b"FutureoxMac".to_vec()),
+            (3, 1, 0x8000, ttf_parser::name_id::SUBFAMILY, utf16be("Bold")),
+        ];
+        let mac_ttf =
+            build_minimal_ttf_with_name_table(build_name_table(1, &mac_entries, &["en-US"]));
+        let mac_face = ttf_parser::Face::parse(&mac_ttf, 0).unwrap();
+        assert_eq!(
+            face_name_value(&mac_face, &[ttf_parser::name_id::FAMILY]).as_deref(),
+            Some("FutureoxMac")
+        );
+        assert_eq!(
+            face_name_value(&mac_face, &[ttf_parser::name_id::SUBFAMILY]).as_deref(),
+            Some("Bold")
+        );
+
+        // Truncated Format 1 (missing langTagCount) and unknown version 2 fail closed.
+        let mut truncated = build_name_table(1, &entries, &["en-US"]);
+        truncated.truncate(6 + entries.len() * 12);
+        assert!(name_table_records(&truncated, None).is_none());
+        let bad_version = build_name_table(2, &entries, &[]);
+        assert!(name_table_records(&bad_version, None).is_none());
     }
 }

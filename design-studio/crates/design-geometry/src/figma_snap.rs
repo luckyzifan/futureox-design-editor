@@ -1,9 +1,6 @@
 //! Axis snapping: stable nearest-target selection, gap targets and grid helpers.
 //! The caller supplies the query radius; equal-distance targets keep sorted order.
 
-pub const AXIS_SENTINEL: f64 = -1.;
-/// Tolerance for the axis-sentinel test above.
-pub const AXIS_SENTINEL_EPSILON: f64 = 1e-6;
 pub const GAP_MIDPOINT_FACTOR: f64 = 0.5;
 pub const GAP_MILLIPIXEL_SCALE: f32 = 1000.;
 pub const GAP_DEGENERATE_EPSILON: f64 = 1e-6;
@@ -54,23 +51,27 @@ pub struct SnapHit {
     pub delta: f64,
 }
 
-pub fn axis_participates(coordinate: f64) -> bool {
-    (coordinate - AXIS_SENTINEL).abs() >= AXIS_SENTINEL_EPSILON
+pub fn axis_participates(coordinate: Option<f64>) -> bool {
+    coordinate.is_some_and(f64::is_finite)
 }
 
 pub fn nearest_in_window(sorted: &[SnapTarget], x: f64, r: f64) -> Option<SnapHit> {
-    if !r.is_finite() || r <= 0. {
+    if !x.is_finite() || !r.is_finite() || r <= 0. {
         return None;
     }
+    let lo = x - r;
+    let hi = x + r;
     let mut best_score = r;
     let mut best: Option<SnapHit> = None;
-    for target in sorted
-        .iter()
-        .skip_while(|t| t.coordinate < x - r)
-        .take_while(|t| t.coordinate <= x + r)
-    {
-        if !axis_participates(target.coordinate) {
+    for target in sorted {
+        if !target.coordinate.is_finite() {
             continue;
+        }
+        if target.coordinate < lo {
+            continue;
+        }
+        if target.coordinate > hi {
+            break;
         }
         let distance = (target.coordinate - x).abs();
         if distance < best_score {
@@ -101,7 +102,12 @@ pub fn margin_target_promoted(content_offset: f64, padding: f32) -> bool {
 }
 
 pub fn dot_grid_point_rejected(dx: f64, dy: f64, scale: f64) -> bool {
-    dx.hypot(dy) > DOT_GRID_REJECT_RADIUS * scale
+    if !dx.is_finite() || !dy.is_finite() || !scale.is_finite() || scale < 0. {
+        return true;
+    }
+    let limit = DOT_GRID_REJECT_RADIUS * scale;
+    let distance = dx.hypot(dy);
+    !limit.is_finite() || !distance.is_finite() || distance > limit
 }
 
 pub fn quantize_biased(w0: f64, w1: f64) -> f64 {
@@ -132,6 +138,9 @@ impl SnapAxis {
     }
 
     pub fn push(&mut self, target: SnapTarget) {
+        if !target.coordinate.is_finite() {
+            return;
+        }
         self.targets.push(target);
         self.sorted = false;
     }
@@ -146,11 +155,8 @@ impl SnapAxis {
 
     fn ensure_sorted(&mut self) {
         if !self.sorted {
-            self.targets.sort_by(|a, b| {
-                a.coordinate
-                    .partial_cmp(&b.coordinate)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
+            self.targets
+                .sort_by(|a, b| a.coordinate.total_cmp(&b.coordinate));
             self.sorted = true;
         }
     }
@@ -220,13 +226,18 @@ mod tests {
     }
 
     #[test]
-    fn axis_sentinel_targets_are_short_circuited() {
+    fn axis_participates_uses_explicit_option_and_accepts_negative_one() {
+        assert!(!axis_participates(None));
+        assert!(!axis_participates(Some(f64::NAN)));
+        assert!(!axis_participates(Some(f64::INFINITY)));
+        assert!(!axis_participates(Some(f64::NEG_INFINITY)));
+        assert!(axis_participates(Some(-1.)));
+        assert!(axis_participates(Some(0.)));
+
         let targets = vec![target(-1., 1), target(9., 2)];
-        let hit = nearest_in_window(&targets, 9., 2.).unwrap();
-        assert_eq!(hit.target.id, 2);
-        assert!(!axis_participates(-1. + 5e-7));
-        assert!(axis_participates(-1. + 2e-6));
-        assert!(axis_participates(0.));
+        let hit = nearest_in_window(&targets, -1., 2.).unwrap();
+        assert_eq!(hit.target.id, 1);
+        assert_eq!(hit.delta, 0.);
     }
 
     #[test]
@@ -296,5 +307,39 @@ mod tests {
         assert_eq!(hit.target.id, 2);
         assert!((hit.delta - 0.1).abs() < 1e-12);
         assert_eq!(axis.nearest(20., 1.), None);
+    }
+
+    #[test]
+    fn issue_8016_nan_targets_do_not_poison_axis_and_dot_grid_fails_closed() {
+        // 1. Pushing NaN / Inf targets into SnapAxis does not poison valid targets.
+        let mut axis = SnapAxis::new();
+        axis.push(target(f64::NAN, 99));
+        axis.push(target(f64::INFINITY, 98));
+        axis.push(target(f64::NEG_INFINITY, 97));
+        axis.push(target(10., 1));
+        axis.push(target(-1., 2));
+        assert_eq!(axis.len(), 2);
+        assert_eq!(axis.nearest(10.2, 1.).unwrap().target.id, 1);
+        assert_eq!(axis.nearest(-1.1, 1.).unwrap().target.id, 2);
+        assert_eq!(axis.nearest(f64::NAN, 1.), None);
+
+        // 2. Direct slice with leading NaN/Inf still finds valid targets in nearest_in_window.
+        let raw = vec![
+            target(f64::NAN, 1),
+            target(f64::NEG_INFINITY, 2),
+            target(10., 3),
+            target(f64::INFINITY, 4),
+        ];
+        let hit = nearest_in_window(&raw, 10.25, 1.).unwrap();
+        assert_eq!(hit.target.id, 3);
+
+        // 3. dot_grid_point_rejected fails closed (returns true) on NaN, Inf, and negative scale.
+        assert!(dot_grid_point_rejected(f64::NAN, 0., 1.));
+        assert!(dot_grid_point_rejected(0., f64::NAN, 1.));
+        assert!(dot_grid_point_rejected(0., 0., f64::NAN));
+        assert!(dot_grid_point_rejected(f64::INFINITY, 0., 1.));
+        assert!(dot_grid_point_rejected(0., 0., f64::INFINITY));
+        assert!(dot_grid_point_rejected(f64::INFINITY, 0., f64::INFINITY));
+        assert!(dot_grid_point_rejected(0., 0., -1.));
     }
 }

@@ -69,14 +69,20 @@ where
     let mut role = role_from_argv0(&argv0).unwrap_or(default);
     // Only the first argument may carry the role flag.
     if let Some(first) = argv.first() {
-        if let Some(value) = first.to_str().and_then(|s| s.strip_prefix("--role=")) {
+        if first.as_encoded_bytes().starts_with(b"--role=") {
+            let value = first
+                .to_str()
+                .and_then(|s| s.strip_prefix("--role="))
+                .ok_or_else(|| "Invalid non-UTF-8 role value".to_string())?;
             role = Role::parse(value).ok_or_else(|| format!("Unknown role {value}"))?;
             argv.remove(0);
         } else if first == OsStr::new("--role") {
-            let value = argv
+            let raw = argv
                 .get(1)
-                .and_then(|v| v.to_str())
                 .ok_or_else(|| "--role requires a value".to_string())?;
+            let value = raw
+                .to_str()
+                .ok_or_else(|| "Invalid non-UTF-8 role value".to_string())?;
             role = Role::parse(value).ok_or_else(|| format!("Unknown role {value}"))?;
             argv.drain(0..2);
         }
@@ -102,8 +108,9 @@ pub fn string_args(rest: Vec<OsString>) -> Result<Vec<String>, String> {
 fn role_from_argv0(argv0: &OsStr) -> Option<Role> {
     let name = argv0.to_string_lossy();
     let name = name.rsplit(['/', '\\']).next().unwrap_or(&name);
-    let name = name.strip_suffix(".exe").unwrap_or(name);
-    match name {
+    let lower = name.to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    match stem {
         "design-render" => Some(Role::Render),
         "design-prepare" => Some(Role::Prepare),
         _ => None,
@@ -171,5 +178,39 @@ mod tests {
         assert_eq!(d.rest, vec![raw.clone()]);
         assert!(string_args(vec![raw]).is_err());
         assert_eq!(string_args(argv(&["--font", "f"])).unwrap(), vec!["--font", "f"]);
+    }
+
+    #[test]
+    fn issue_8016_windows_uppercase_exe_and_mixed_case_argv0_dispatch() {
+        for (exe, expected) in [
+            (r"C:\Program Files\Futureox\DESIGN-RENDER.EXE", Role::Render),
+            (r"C:\Program Files\Futureox\design-prepare.EXE", Role::Prepare),
+            (r"D:\Tools\Design-Render.Exe", Role::Render),
+            ("DESIGN-PREPARE", Role::Prepare),
+        ] {
+            let d = resolve(argv(&[exe, "--serve"]), Role::Backend).unwrap();
+            assert_eq!(d.role, expected, "argv0={exe}");
+            assert_eq!(d.rest, argv(&["--serve"]));
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn issue_8016_non_utf8_role_flag_fails_closed() {
+        use std::os::unix::ffi::OsStringExt;
+        let bad_inline = OsString::from_vec(b"--role=\xff".to_vec());
+        assert!(resolve(vec![OsString::from("backend"), bad_inline], Role::Backend).is_err());
+        let bad_separate = OsString::from_vec(vec![0xff]);
+        assert!(
+            resolve(
+                vec![
+                    OsString::from("backend"),
+                    OsString::from("--role"),
+                    bad_separate,
+                ],
+                Role::Backend,
+            )
+            .is_err()
+        );
     }
 }

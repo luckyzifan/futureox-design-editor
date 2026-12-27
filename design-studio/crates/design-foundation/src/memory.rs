@@ -38,24 +38,37 @@ impl Budget {
         surface: bool,
     ) -> Result<Allocation, String> {
         let error = || "Compositing memory budget exceeded".to_string();
-        let bytes = count.checked_mul(element_bytes).ok_or_else(error)?;
         let mut state = self
             .state
             .lock()
             .map_err(|_| "Compositing budget lock poisoned")?;
-        let live = state.live_bytes.checked_add(bytes).ok_or_else(error)?;
-        if live > self.limit {
-            state.rejections += 1;
+        let Some(bytes) = count.checked_mul(element_bytes) else {
+            state.rejections = state.rejections.saturating_add(1);
+            state.last_rejection_requested_bytes = usize::MAX;
+            state.last_rejection_live_bytes = state.live_bytes;
+            return Err(error());
+        };
+        let Some(live) = state
+            .live_bytes
+            .checked_add(bytes)
+            .filter(|n| *n <= self.limit)
+        else {
+            state.rejections = state.rejections.saturating_add(1);
             state.last_rejection_requested_bytes = bytes;
             state.last_rejection_live_bytes = state.live_bytes;
             return Err(error());
-        }
+        };
         let pixels = if surface { count } else { 0 };
-        let allocated = state
+        let Some(allocated) = state
             .allocated_surface_pixels
             .checked_add(pixels)
             .filter(|n| *n <= SURFACE_WORK_PIXELS)
-            .ok_or("Frame compositing work budget exceeded")?;
+        else {
+            state.rejections = state.rejections.saturating_add(1);
+            state.last_rejection_requested_bytes = bytes;
+            state.last_rejection_live_bytes = state.live_bytes;
+            return Err("Frame compositing work budget exceeded".to_string());
+        };
         state.live_bytes = live;
         state.peak_bytes = state.peak_bytes.max(live);
         state.live_surface_pixels += pixels;
@@ -79,8 +92,14 @@ impl Budget {
         let Ok(state) = self.state.lock() else {
             return false;
         };
-        state.live_bytes.saturating_add(extra_bytes) <= self.limit
-            && state.allocated_surface_pixels.saturating_add(extra_pixels) <= SURFACE_WORK_PIXELS
+        state
+            .live_bytes
+            .checked_add(extra_bytes)
+            .is_some_and(|n| n <= self.limit)
+            && state
+                .allocated_surface_pixels
+                .checked_add(extra_pixels)
+                .is_some_and(|n| n <= SURFACE_WORK_PIXELS)
     }
 }
 
@@ -349,5 +368,44 @@ mod gpu_ledger_tests {
         assert_eq!(shared.usage().blob_bytes, 32);
         shared.free(GpuMemoryCategory::Blob, 32);
         assert_eq!(ledger.usage().total_bytes(), 0);
+    }
+
+    #[test]
+    fn issue_7990_work_budget_rejection_and_overflow_update_rejections_and_match_admits() {
+        // 1. Exhausting SURFACE_WORK_PIXELS must record rejections and last_rejection_*.
+        let budget = Budget::new(usize::MAX);
+        {
+            let first = budget.reserve(100_000_000, 4, true).unwrap();
+            drop(first);
+            let second = budget.reserve(100_000_000, 4, true).unwrap();
+            drop(second);
+        }
+        assert!(!budget.admits(4, 1));
+        assert_eq!(budget.usage().rejections, 0);
+        let err = budget.reserve(1, 4, true).err().unwrap();
+        assert_eq!(err, "Frame compositing work budget exceeded");
+        let usage = budget.usage();
+        assert_eq!(usage.rejections, 1);
+        assert_eq!(usage.last_rejection_requested_bytes, 4);
+        assert_eq!(usage.last_rejection_live_bytes, 0);
+
+        // 2. Overflow boundary: admits() and reserve() must agree when live_bytes + extra overflows.
+        let max_budget = Budget::new(usize::MAX);
+        let held = max_budget.reserve(10, 1, false).unwrap();
+        assert!(!max_budget.admits(usize::MAX, 0));
+        assert!(!max_budget.admits(0, usize::MAX));
+        assert!(max_budget.reserve(usize::MAX, 1, false).is_err());
+        let usage = max_budget.usage();
+        assert_eq!(usage.rejections, 1);
+        assert_eq!(usage.last_rejection_requested_bytes, usize::MAX);
+        assert_eq!(usage.last_rejection_live_bytes, 10);
+
+        // 3. Multiplication overflow in reserve also increments rejections.
+        assert!(max_budget.reserve(usize::MAX, 2, false).is_err());
+        let usage = max_budget.usage();
+        assert_eq!(usage.rejections, 2);
+        assert_eq!(usage.last_rejection_requested_bytes, usize::MAX);
+        assert_eq!(usage.last_rejection_live_bytes, 10);
+        drop(held);
     }
 }
