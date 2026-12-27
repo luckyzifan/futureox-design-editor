@@ -1,3 +1,4 @@
+use super::outlined_leaf::outlined_stroke_pose_bounds;
 use super::*;
 use serde_json::json;
 
@@ -8,13 +9,13 @@ fn patch(before: &Document, after: &Document) -> crate::editing::DocumentPatch {
 #[test]
 fn page_shape_uses_exact_bytes_and_bounded_damage_in_both_directions() {
     for kind in ["rectangle", "ellipse"] {
-        let mut before = document(json!(["a","b"]));
+        let mut before = document(json!(["a", "b"]));
         let mut after = before.clone();
         let id = "新增\"形状".to_string();
         let mut leaf = before.nodes["b"].clone();
         leaf.id = id.clone();
         leaf.kind = kind.into();
-        leaf.transform = Transform([1.,0.,0.,1.,23.25,19.5]);
+        leaf.transform = Transform([1., 0., 0., 1., 23.25, 19.5]);
         after.nodes.insert(id.clone(), leaf);
         after.pages[0].children.push(id.clone());
         before.nodes.share();
@@ -23,7 +24,7 @@ fn page_shape_uses_exact_bytes_and_bounded_damage_in_both_directions() {
             let delta = patch(old, new);
             let damage = patch_damage(old, new, &delta);
             assert!(!damage.full, "{damage:?}");
-            let [x,y,w,h] = damage.bounds.unwrap();
+            let [x, y, w, h] = damage.bounds.unwrap();
             assert!(x <= 23.25 && y <= 19.5 && x + w >= 63.25 && y + h >= 59.5);
             assert!(w < 100. && h < 100.);
             let bytes = serde_json::to_vec(old).unwrap().len();
@@ -48,9 +49,12 @@ fn page_shape_uses_exact_bytes_and_bounded_damage_in_both_directions() {
 #[test]
 fn passive_sketch_blur_moves_its_coverage_and_still_invalidates_later_readers() {
     let mut before = document(json!(["a", "b"]));
-    before.nodes.get_mut("a").unwrap().effects = vec![serde_json::from_value(json!({
-        "kind": "background-blur", "radius": 30., "color": "#000000", "sketchBackdrop": true
-    })).unwrap()];
+    before.nodes.get_mut("a").unwrap().effects = vec![
+        serde_json::from_value(json!({
+            "kind": "background-blur", "radius": 30., "color": "#000000", "sketchBackdrop": true
+        }))
+        .unwrap(),
+    ];
     let moved = |doc: &Document| {
         let mut after = doc.clone();
         after.nodes.get_mut("a").unwrap().transform = Transform([0., 1., -1., 0., 110., 24.]);
@@ -67,9 +71,12 @@ fn passive_sketch_blur_moves_its_coverage_and_still_invalidates_later_readers() 
     assert!(expanded[0] + expanded[2] > 112.);
     let mut extra = plain.clone();
     extra.nodes.get_mut("a").unwrap().effects = before.nodes["a"].effects.clone();
-    extra.nodes.get_mut("a").unwrap().effects.push(serde_json::from_value(json!({
-        "kind": "shadow", "radius": 15., "x": 40., "color": "#000000"
-    })).unwrap());
+    extra.nodes.get_mut("a").unwrap().effects.push(
+        serde_json::from_value(json!({
+            "kind": "shadow", "radius": 15., "x": 40., "color": "#000000"
+        }))
+        .unwrap(),
+    );
     assert!(moved(&extra).bounds.unwrap()[2] > 90.);
 }
 
@@ -493,6 +500,46 @@ fn add_background_blur(doc: &mut Document, id: &str, x: f64, width: f64) {
         .unwrap(),
     );
     doc.pages[0].children.push(id.into());
+}
+
+#[test]
+fn analytic_text_pose_uses_both_shaped_outlines_and_preserves_later_reads() {
+    let bytes = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
+    ))
+    .unwrap();
+    let mut fonts = Fonts::new();
+    fonts.load(&bytes).unwrap();
+    let mut doc = document(json!(["a"]));
+    let node = doc.nodes.get_mut("a").unwrap();
+    node.kind = "text".into();
+    node.text = "MMMMMM".into();
+    node.font_size = 24.;
+    // Overhang the narrow axis, leave unpainted space on the tall axis.
+    node.width = 1.;
+    node.height = 400.;
+    node.text_style = Some(serde_json::from_value(json!({"wrap":false})).unwrap());
+    let path = fonts.node_path_shared(node).unwrap();
+    let initial = node.transform;
+    add_background_blur(&mut doc, "later", 40., 80.);
+    doc.nodes.get_mut("later").unwrap().effects[0].sketch_backdrop = true;
+    let parents = crate::render_index::Parents::new(&doc);
+    let rotated = Transform([0., 1., -1., 0., 40., 56.]);
+    let proof = |d: &Document, f: &Fonts| analytic_display_damage(d, &parents, "a", rotated, 8., f);
+    assert!(proof(&doc, &Fonts::new()).is_none());
+    let damage = proof(&doc, &fonts).unwrap();
+    assert_eq!(damage.reads.len(), 1);
+    assert!(damage.direct[0][2] > 60. && damage.direct[0][3] < 50.);
+    assert!(damage.direct[1][2] < 50. && damage.direct[1][3] > 60.);
+    for (transform, [x, y, w, h]) in [initial, rotated].into_iter().zip(damage.direct) {
+        let ink = crate::bounds::path_bounds(&path, transform).unwrap();
+        assert!(x < ink.x && y < ink.y);
+        assert!(x + w > ink.x + ink.width && y + h > ink.y + ink.height);
+    }
+    let reader = doc.nodes["later"].effects.clone();
+    doc.nodes.get_mut("a").unwrap().effects = reader;
+    assert!(proof(&doc, &fonts).is_none());
 }
 
 #[test]
@@ -1973,4 +2020,61 @@ fn rotated_sharp_star_shadow_spread_damage_covers_miter_tips_on_rotate_and_undo(
         undone_damage.rects.as_ref().expect("undo damage rects"),
     );
     assert_eq!(undone, original);
+}
+
+#[test]
+fn sketch_117_text_ignores_earlier_backdrops_but_never_borrows_their_pixels() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../testing/fixtures/user-regression-20261109/117.sketch");
+    let doc = crate::interop::import_sketch_report(&std::fs::read(fixture).unwrap())
+        .unwrap()
+        .document;
+    let id = doc
+        .nodes
+        .iter()
+        .find(|(_, n)| n.text == "87,859")
+        .unwrap()
+        .0
+        .clone();
+    let font = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
+    ))
+    .unwrap();
+    let mut engine = crate::renderer::Engine::new();
+    engine.load_font(&font).unwrap();
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
+    engine.resolve_layout().unwrap();
+    let resolved = engine.doc.as_ref().unwrap();
+    let selected = &resolved.nodes[&id];
+    assert!(selected.derived_text_paint);
+    let mut next = selected.transform;
+    next.0[4] += 9.;
+    let display = analytic_display_damage(
+        resolved,
+        &engine.render_index.as_ref().unwrap().parents,
+        &id,
+        next,
+        8.,
+        &engine.fonts,
+    )
+    .expect("native outline proof");
+    assert!(display.reads.is_empty());
+    assert!(display.repair_blockers.is_none());
+    assert!(display.direct[0][2] < 156.);
+    assert!((display.direct[1][0] - display.direct[0][0] - 9.).abs() < 1e-6);
+
+    // The raw Sketch import has not established its constraint references.
+    // A valid outline alone must never authorize a retained pose in that case.
+    let doc = engine.source_doc.as_ref().unwrap();
+    let mut moved = (**doc).clone();
+    moved.nodes.get_mut(&id).unwrap().transform.0[4] += 9.;
+    let mut display = None;
+    let damage = engine
+        .apply_document_patch_with_display_damage(&patch(doc, &moved), Some((8., &mut display)))
+        .unwrap();
+    assert!(damage.rects.unwrap().len() > 2);
+    assert!(display.is_none());
 }

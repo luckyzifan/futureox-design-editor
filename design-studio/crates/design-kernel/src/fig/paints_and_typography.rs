@@ -115,6 +115,58 @@ pub(super) fn encode_sketch_gaussian(m: &mut serde_json::Map<String, Value>, sig
     m.insert("futureoxEffectKind".into(), Value::from(kind));
 }
 
+const BACKDROP_TAG: &str = "sketch-backdrop:";
+const TEXT_SHADOW_TAG: &str = "sketch-text-shadow:";
+
+// Edge profiles at 1x give the same variance for a FIG shadow, backdrop
+// and layer blur. Match the actual Sketch filter, including the text
+// knockout shoulder. Retain the editable value below the native f32.
+fn fig_optical_radius(tag: &str, authored: f64) -> Option<f64> {
+    let sigma = match tag {
+        BACKDROP_TAG => authored,
+        TEXT_SHADOW_TAG => crate::scene::Node::knockout_text_radius(authored) * 0.5,
+        _ => return None,
+    };
+    fig_layer_radius(sigma)
+}
+
+pub(super) fn encode_sketch_optics(
+    record: &mut Value,
+    node: &crate::scene::Node,
+    fx: &crate::scene::Effect,
+) {
+    if fx.gradient_blur.is_some() || !node.bindings.is_empty() {
+        return;
+    }
+    let tag = match fx.kind.as_str() {
+        "background-blur" if fx.sketch_backdrop && fx.glass.is_none() => BACKDROP_TAG,
+        "shadow"
+            if node.kind == "text"
+                && fx.shadow_knockout
+                && fx.spread == 0.
+                && fx.show_shadow_behind_node != Some(true) =>
+        {
+            TEXT_SHADOW_TAG
+        }
+        _ => return,
+    };
+    if let Some(radius) = fig_optical_radius(tag, fx.radius) {
+        record["radius"] = Value::from(radius);
+        record["futureoxEffectKind"] = Value::from(format!("{tag}{}", fx.radius));
+    }
+}
+
+fn restored_optical_radius(effect: &Value, tag: &str) -> Option<f64> {
+    let field = str_of(effect, "futureoxEffectKind")?;
+    if field.len() > 48 {
+        return None;
+    }
+    let authored = field.strip_prefix(tag)?.parse::<f64>().ok()?;
+    let expected = fig_optical_radius(tag, authored)?;
+    let radius = effect.get("radius")?.as_f64()?;
+    ((0.0..=1000.0).contains(&radius) && expected as f32 == radius as f32).then_some(authored)
+}
+
 /// Editor FIG import calls this through WASM. A missing layer box cannot place
 /// normalized ends, so differing radii stay on the uniform radius and name why.
 pub(crate) fn progressive_background_import(
@@ -159,7 +211,13 @@ pub(crate) fn progressive_background_import(
                     _ => {}
                 }
             }
-            Ok(FigProgressive::NotProgressive) => {}
+            Ok(FigProgressive::NotProgressive) => {
+                if str_of(effect, "type") == Some("BACKGROUND_BLUR")
+                    && let Some(radius) = restored_optical_radius(effect, BACKDROP_TAG)
+                {
+                    out.insert("radius".into(), Value::from(radius));
+                }
+            }
             Ok(FigProgressive::Uniform(radius)) => {
                 out.insert("radius".into(), Value::from(radius));
                 note(
@@ -176,6 +234,13 @@ pub(crate) fn progressive_background_import(
             }
             Err(message) => note(&mut out, &reason(message)),
         }
+    } else if kind == "shadow"
+        && str_of(effect, "type") == Some("DROP_SHADOW")
+        && f64_of(Some(effect), "spread") == 0.
+        && effect.get("showShadowBehindNode").and_then(Value::as_bool) == Some(false)
+        && let Some(radius) = restored_optical_radius(effect, TEXT_SHADOW_TAG)
+    {
+        out.insert("radius".into(), Value::from(radius));
     }
     Value::Object(out)
 }

@@ -80,3 +80,19 @@ test('a variance-matched FIG blur restores only the unchanged finite Sketch sigm
     expect(mapFigBlurEffect({ ...layer, futureoxEffectKind: 'gaussian-blur-sigma:' + invalid }, 'blur', [64, 64])).toEqual({})
   }
 })
+
+test('Sketch backdrop and knockout tags require a matching native kind and unchanged radius', () => {
+  const bg = { type: 'BACKGROUND_BLUR', radius: Math.fround(9 * Math.sqrt(6)), futureoxEffectKind: 'sketch-backdrop:9' }
+  const sh = { type: 'DROP_SHADOW', showShadowBehindNode: false, radius: Math.fround(7.05 * Math.sqrt(6)), futureoxEffectKind: 'sketch-text-shadow:15' }
+  const map = (record: object, kind: string) => mapFigBlurEffect(record, kind, [100, 100])
+  expect(map(bg, 'background-blur')).toEqual({ radius: 9 })
+  expect(map(sh, 'shadow')).toEqual({ radius: 15 })
+  expect(map({ ...sh, showShadowBehindNode: true }, 'shadow')).toEqual({})
+  expect(map({ ...sh, spread: 1 }, 'shadow')).toEqual({})
+  for (const [record, kind] of [[bg, 'background-blur'], [sh, 'shadow']] as const) {
+    expect(map({ ...record, type: 'INNER_SHADOW' }, kind)).toEqual({})
+    expect(map({ ...record, radius: record.radius + 0.125 }, kind)).toEqual({})
+    expect(map({ ...record, futureoxEffectKind: undefined }, kind)).toEqual({})
+    expect(map({ ...record, futureoxEffectKind: 'sketch-backdrop:NaN' }, kind)).toEqual({})
+  }
+})
