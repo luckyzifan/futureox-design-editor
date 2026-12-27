@@ -169,6 +169,7 @@ test('#5259 clearing rotate-copies count keeps the dragged rotation center', asy
   await act(async () => { requestRotateCopies(editor!) })
   const custom = { x: 130, y: 170 }
   await act(async () => { updateRotateCopiesCenter(editor!, custom) })
+  await act(async () => { document.querySelector<HTMLButtonElement>('[data-testid="rotate-copies-center-toggle"]')!.click() })
   const copies = document.querySelector<HTMLInputElement>('input[aria-label="Copies"]')!
   const centerX = document.querySelector<HTMLInputElement>('input[aria-label="Rotation center X"]')!
   const centerY = document.querySelector<HTMLInputElement>('input[aria-label="Rotation center Y"]')!

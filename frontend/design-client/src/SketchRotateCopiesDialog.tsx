@@ -1,5 +1,6 @@
+import { ChevronRight, RotateCw } from 'lucide-react'
 import { NumericDraftControl } from './NumericDraftControl'
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
@@ -61,6 +62,7 @@ function RotateCopies({ editor, target, onClose }: { editor: Editor; target: Ske
   const { locale } = useInterfacePreferences()
   const text = (zh: string, en: string) => locale === 'en' ? en : zh
   const title = text('旋转副本', 'Rotate Copies')
+  const copiesId = useId()
   const dialog = useRef<HTMLElement>(null), first = useRef<HTMLInputElement>(null)
   const panelDrag = useFloatingPanelOffset('futureox.sketch.floating.rotate-copies')
   useLayoutEffect(() => {
@@ -74,6 +76,7 @@ function RotateCopies({ editor, target, onClose }: { editor: Editor; target: Ske
   }, [])
   const [raw, setRaw] = useState(String(DEFAULT_ROTATE_COPIES))
   const [failure, setFailure] = useState('')
+  const [centerOpen, setCenterOpen] = useState(false)
   const preview = useRotateCopiesPreview(editor)
   const copies = Number(raw)
   const current = rotateCopiesTargetIsCurrent(editor, target)
@@ -107,7 +110,7 @@ function RotateCopies({ editor, target, onClose }: { editor: Editor; target: Ske
     return Number.isFinite(parsed) && Math.abs(parsed) <= 1e7 ? parsed : null
   }
 
-  const bounded = parseCoordinateDraft(centerXRaw) !== null && parseCoordinateDraft(centerYRaw) !== null
+  const bounded = !centerOpen || (parseCoordinateDraft(centerXRaw) !== null && parseCoordinateDraft(centerYRaw) !== null)
   const valid = current && bounded && validRotateCopies(copies)
   useEffect(() => {
     if (!current || !validRotateCopies(copies)) {
@@ -136,17 +139,25 @@ function RotateCopies({ editor, target, onClose }: { editor: Editor; target: Ske
     : !valid ? text(`请输入 1–${MAX_ROTATE_COPIES} 之间的副本数量。`, `Enter a copy count from 1 to ${MAX_ROTATE_COPIES}.`)
       : failure
   const centerChanged = Math.hypot(center.x - target.center.x, center.y - target.center.y) > 0.5
-  return createPortal(<div className="rotate-copies-floating-layer">
-    <section ref={dialog} tabIndex={-1} className="frame-preset-panel sketch-replacement-panel rotate-copies-floating-hud" role="dialog"
-      aria-modal="false" aria-label={title} data-testid="rotate-copies-dialog"
-      data-panel-offset-x={panelDrag.offset.x || undefined} data-panel-offset-y={panelDrag.offset.y || undefined}
+  return createPortal(<div className="rotate-copies-floating-layer sketch-compact-hud-layer">
+    <section
+      ref={dialog}
+      tabIndex={-1}
+      className="frame-preset-panel sketch-replacement-panel rotate-copies-floating-hud sketch-compact-hud"
+      role="dialog"
+      aria-modal="false"
+      aria-label={title}
+      data-testid="rotate-copies-dialog"
+      data-panel-offset-x={panelDrag.offset.x || undefined}
+      data-panel-offset-y={panelDrag.offset.y || undefined}
       style={{ transform: `translate(${panelDrag.offset.x}px, ${panelDrag.offset.y}px)` }}
       onKeyDown={event => {
         if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
         event.preventDefault()
         event.stopPropagation()
         if (!event.repeat) onClose()
-      }}>
+      }}
+    >
       <header {...panelDrag.dragHandleProps}>
         <strong>{title}</strong>
         <button type="button" className="dialog-close-btn" aria-label={text('关闭', 'Close')} onClick={onClose}>×</button>
@@ -159,65 +170,110 @@ function RotateCopies({ editor, target, onClose }: { editor: Editor; target: Ske
         if (result?.status === 'committed' || result?.status === 'unchanged') onClose()
         else setFailure(result?.status === 'rejected' ? result.message : text('无法旋转副本。', 'Could not rotate copies.'))
       }}>
-        <p className="dialog-status-note">{text('画布上的虚线是副本预览。拖动蓝色十字，或改下面的中心。', 'Dashed outlines on the canvas are the copies. Drag the blue cross, or edit the center below.')}</p>
-        <label>{text('副本数量：', 'Copies:')}
-          <NumericDraftControl ref={first} min={1} max={MAX_ROTATE_COPIES} step={1} aria-label={text('副本数量', 'Copies')}
-            value={raw} disabled={!current} onValue={value => { setRaw(value); setFailure('') }} />
-        </label>
-        <div className="rotate-copies-center-row">
-          <label>{text('中心 X', 'Center X')}
-            <input type="text" inputMode="decimal" aria-label={text('旋转中心 X', 'Rotation center X')}
-              aria-invalid={parseCoordinateDraft(centerXRaw) === null} value={centerXRaw} disabled={!current}
-              onChange={event => {
-                const next = event.target.value
-                setCenterXRaw(next)
-                const parsed = parseCoordinateDraft(next)
-                if (parsed !== null) {
-                  syncedCenter.current.x = parsed
-                  lastCenter.current = { target, center: { x: parsed, y: center.y } }
-                  updateRotateCopiesCenter(editor, { x: parsed, y: center.y })
-                }
-              }}
-              onBlur={() => {
-                if (parseCoordinateDraft(centerXRaw) === null) setCenterXRaw(formatCoordinate(center.x))
-              }} />
-          </label>
-          <label>{text('中心 Y', 'Center Y')}
-            <input type="text" inputMode="decimal" aria-label={text('旋转中心 Y', 'Rotation center Y')}
-              aria-invalid={parseCoordinateDraft(centerYRaw) === null} value={centerYRaw} disabled={!current}
-              onChange={event => {
-                const next = event.target.value
-                setCenterYRaw(next)
-                const parsed = parseCoordinateDraft(next)
-                if (parsed !== null) {
-                  syncedCenter.current.y = parsed
-                  lastCenter.current = { target, center: { x: center.x, y: parsed } }
-                  updateRotateCopiesCenter(editor, { x: center.x, y: parsed })
-                }
-              }}
-              onBlur={() => {
-                if (parseCoordinateDraft(centerYRaw) === null) setCenterYRaw(formatCoordinate(center.y))
-              }} />
-          </label>
-          {centerChanged && (
-            <button type="button" className="dialog-btn" disabled={!current} onClick={() => {
-              if (!current) return
-              syncedCenter.current = { x: target.center.x, y: target.center.y }
-              lastCenter.current = { target, center: target.center }
-              setCenterXRaw(formatCoordinate(target.center.x))
-              setCenterYRaw(formatCoordinate(target.center.y))
-              updateRotateCopiesCenter(editor, target.center)
-            }}>
-              {text('重置', 'Reset')}
-            </button>
+        <div className="sketch-hud-copies-row">
+          <label htmlFor={copiesId} className="sketch-hud-row-label">{text('副本', 'Copies')}</label>
+          <div className="sketch-hud-icon-field sketch-hud-copies-field">
+            <span className="sketch-hud-field-icon" aria-hidden="true">
+              <RotateCw size={13} />
+            </span>
+            <NumericDraftControl
+              id={copiesId}
+              ref={first}
+              min={1}
+              max={MAX_ROTATE_COPIES}
+              step={1}
+              aria-label={text('副本数量', 'Copies')}
+              value={raw}
+              disabled={!current}
+              onValue={value => { setRaw(value); setFailure('') }}
+            />
+          </div>
+        </div>
+        {validation
+          ? <p className="sketch-hud-alert" role="alert">{validation}</p>
+          : <p role="status" className="sketch-hud-status">{text(`将生成共 ${copies + 1} 个图层。`, `This creates ${copies + 1} layers in total.`)}</p>}
+        <div className="sketch-hud-center-section">
+          <button
+            type="button"
+            className="sketch-hud-disclosure"
+            data-testid="rotate-copies-center-toggle"
+            aria-expanded={centerOpen}
+            onClick={() => setCenterOpen(open => !open)}
+          >
+            <ChevronRight size={12} aria-hidden="true" className={centerOpen ? 'is-open' : undefined} />
+            <span>{text('中心坐标', 'Center coordinates')}</span>
+          </button>
+          {centerOpen && (
+            <div className="rotate-copies-center-row sketch-hud-center-row">
+              <label>{text('中心 X', 'Center X')}
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  aria-label={text('旋转中心 X', 'Rotation center X')}
+                  aria-invalid={parseCoordinateDraft(centerXRaw) === null}
+                  value={centerXRaw}
+                  disabled={!current}
+                  onChange={event => {
+                    const next = event.target.value
+                    setCenterXRaw(next)
+                    const parsed = parseCoordinateDraft(next)
+                    if (parsed !== null) {
+                      syncedCenter.current.x = parsed
+                      lastCenter.current = { target, center: { x: parsed, y: center.y } }
+                      updateRotateCopiesCenter(editor, { x: parsed, y: center.y })
+                    }
+                  }}
+                  onBlur={() => {
+                    if (parseCoordinateDraft(centerXRaw) === null) setCenterXRaw(formatCoordinate(center.x))
+                  }}
+                />
+              </label>
+              <label>{text('中心 Y', 'Center Y')}
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  aria-label={text('旋转中心 Y', 'Rotation center Y')}
+                  aria-invalid={parseCoordinateDraft(centerYRaw) === null}
+                  value={centerYRaw}
+                  disabled={!current}
+                  onChange={event => {
+                    const next = event.target.value
+                    setCenterYRaw(next)
+                    const parsed = parseCoordinateDraft(next)
+                    if (parsed !== null) {
+                      syncedCenter.current.y = parsed
+                      lastCenter.current = { target, center: { x: center.x, y: parsed } }
+                      updateRotateCopiesCenter(editor, { x: center.x, y: parsed })
+                    }
+                  }}
+                  onBlur={() => {
+                    if (parseCoordinateDraft(centerYRaw) === null) setCenterYRaw(formatCoordinate(center.y))
+                  }}
+                />
+              </label>
+              {centerChanged && (
+                <button
+                  type="button"
+                  className="dialog-btn"
+                  disabled={!current}
+                  onClick={() => {
+                    if (!current) return
+                    syncedCenter.current = { x: target.center.x, y: target.center.y }
+                    lastCenter.current = { target, center: target.center }
+                    setCenterXRaw(formatCoordinate(target.center.x))
+                    setCenterYRaw(formatCoordinate(target.center.y))
+                    updateRotateCopiesCenter(editor, target.center)
+                  }}
+                >
+                  {text('重置', 'Reset')}
+                </button>
+              )}
+            </div>
           )}
         </div>
-        {validation ? <p role="alert">{validation}</p>
-          : <p role="status" className="dialog-status-note">{text(`将生成共 ${copies + 1} 个图层。`, `This creates ${copies + 1} layers in total.`)}</p>}
-        <div className="sketch-dialog-actions">
-          <button type="button" className="dialog-btn" onClick={onClose}>{text('取消', 'Cancel')}</button>
-          <button type="submit" className="dialog-btn primary" disabled={!valid}>{text('旋转', 'Rotate')}</button>
-        </div>
+        <button type="submit" className="dialog-btn primary sketch-hud-done-btn" disabled={!valid}>
+          {text('完成', 'Done')}
+        </button>
       </form>
     </section>
   </div>, document.body)

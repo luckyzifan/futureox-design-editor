@@ -12,7 +12,7 @@
   button { color: inherit; font: inherit; }
   h3 { margin: 6px 0 12px; padding-inline: 10px; font-weight: 650; font-size: 11.5px; }
   .sketch-components-bar, .sketch-components-controls { display: contents; }
-  .layer-tabs, .asset-size, .asset-new {
+  .layer-tabs, .asset-size, .asset-new, .sketch-components-library-menu {
     position: absolute;
     z-index: 95;
     top: -44px;
@@ -55,42 +55,45 @@
     .app-select-trigger { width: 100%; height: 100%; min-height: 0; padding: 0; border: 0; background: transparent; cursor: pointer; }
   }
   .asset-size:focus-within { outline: 2px solid var(--workspace-accent); }
-  /* Library management lives in the folders column so the two buttons stay
-     bounded by the sidebar width instead of stretching across the whole view. */
-  .sketch-components-library-import,
-  .sketch-components-library-manage {
-    position: absolute;
-    z-index: 32;
-    top: 8px;
-    height: 28px;
-    width: calc((var(--asset-left) - 24px) / 2);
-    max-width: 112px;
-    min-width: 0;
-    padding: 0 8px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 4px;
-    box-sizing: border-box;
-    border: 1px solid var(--workspace-border);
-    border-radius: 14px;
-    background: var(--workspace-panel);
-    color: var(--workspace-text);
-    font-size: 11px;
-    line-height: 1;
-    -webkit-app-region: no-drag;
-    box-shadow: 0 2px 8px #14142012;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    svg { flex: none; }
-    span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* Secondary library actions menu lives in the center toolbar strip next to
+     thumbnail size so the left folders sidebar matches Sketch 2026 (#8173). */
+  .sketch-components-library-menu {
+    right: calc(var(--asset-right) + 67px);
+    width: var(--sketch-tool-size);
+    padding: 0;
+    cursor: pointer;
     &:hover:enabled { background: var(--workspace-hover); }
-    &:disabled { opacity: .5; }
   }
-  .sketch-components-library-import { left: 8px; }
-  .sketch-components-library-manage { left: calc(16px + min(calc((var(--asset-left) - 24px) / 2), 112px)); }
-  .layer-search { position: absolute; z-index: 1; bottom: 8px; left: 8px; width: calc(var(--asset-left) - 16px); margin: 0; border: 1px solid var(--workspace-border); background: var(--workspace-field); }
+  .layer-search {
+    position: absolute;
+    z-index: 95;
+    top: -44px;
+    right: calc(var(--asset-right) + 109px);
+    left: auto;
+    bottom: auto;
+    width: var(--sketch-tool-size);
+    height: var(--sketch-tool-size);
+    padding: 0 10px;
+    margin: 0;
+    border-radius: 20px;
+    border: 1px solid var(--workspace-border);
+    background: var(--workspace-panel);
+    box-shadow: 0 4px 16px #14142013;
+    box-sizing: border-box;
+    -webkit-app-region: no-drag;
+    pointer-events: auto;
+    overflow: hidden;
+    gap: 6px;
+    transition: width 140ms ease;
+    svg { flex: none; }
+    input.sketch-component-search { min-width: 0; width: 0; padding: 0; opacity: 0; }
+  }
+  .layer-search:is(:focus-within, [data-has-query="true"]) {
+    z-index: 97;
+    width: 176px;
+    background: var(--workspace-field);
+    input.sketch-component-search { width: 100%; opacity: 1; }
+  }
   /* One focus ring on the field. The global input outline sat inside that
      border and put the magnifying glass between two blue lines. */
   .layer-search:focus-within { border-color: var(--workspace-accent); outline: none; }
@@ -116,22 +119,13 @@
     flex: 1; min-height: 0;
     > * { min-width: 0; overflow: auto; }
   }
-  .sketch-asset-folders { padding: 46px 8px 40px; }
+  .sketch-asset-folders { padding: 10px 8px 12px; }
   .asset-groups-heading {
     display: flex; align-items: center; justify-content: space-between; gap: 6px;
     padding: 0 4px 0 6px; margin-top: 8px; font-size: 11px; color: var(--workspace-muted);
     button { border: 0; background: transparent; color: inherit; font-size: 10.5px; padding: 2px 4px; border-radius: 4px; }
     button:hover:enabled { background: var(--workspace-hover); }
     button:disabled { opacity: .45; }
-  }
-  .asset-preview-backdrop {
-    display: flex; gap: 3px; margin: 0 0 8px;
-    button {
-      flex: 1; height: 22px; padding: 0 4px; border: 1px solid var(--workspace-border);
-      border-radius: 6px; background: var(--workspace-field); color: var(--workspace-text);
-      font-size: 10.5px; line-height: 1;
-    }
-    button[aria-pressed="true"] { border-color: var(--workspace-accent); color: var(--workspace-accent); }
   }
   .sketch-asset-folders .asset-source-filter {
     display: flex;
@@ -183,10 +177,19 @@
       padding: 32px 24px;
       box-sizing: border-box;
     }
+    .sketch-asset-empty-icon {
+      display: inline-grid;
+      place-items: center;
+      width: 64px;
+      height: 64px;
+      margin-bottom: 4px;
+      color: var(--workspace-muted);
+      opacity: 0.48;
+    }
     .sketch-asset-empty-title {
       margin: 0;
-      font-size: 13px;
-      font-weight: 600;
+      font-size: 14px;
+      font-weight: 650;
       color: var(--workspace-text);
     }
     .sketch-asset-empty-hint {
@@ -257,6 +260,7 @@
   .asset-preview {
     display: grid; place-items: center; aspect-ratio: 1; border-radius: 10px; overflow: hidden;
     margin-bottom: 6px; background: color-mix(in srgb, var(--workspace-text) 4%, var(--workspace-panel));
+    &[data-preview-backdrop="app"] { background: color-mix(in srgb, var(--workspace-text) 4%, var(--workspace-panel)); }
     &[data-preview-backdrop="checker"] {
       background-color: #ffffff;
       background-image:
@@ -284,11 +288,32 @@
     b { font-size: 36px; }
   }
   .sketch-asset-inspector {
-    padding: 0 16px;
+    display: flex;
+    flex-direction: column;
+    padding: 10px 16px 12px;
     .asset-field-label { display: grid; gap: 4px; margin-top: 10px; font-size: 11px; color: var(--workspace-muted); }
     .asset-field-label > span { line-height: 14px; }
     .asset-field-label > :is(input, textarea) { margin-top: 0; }
-    .asset-inspector-empty { margin: 18px 0; color: var(--workspace-muted); font-size: 11.5px; }
+    .asset-inspector-backdrop {
+      margin-top: auto;
+      padding-top: 14px;
+      border-top: 1px solid var(--workspace-border);
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      align-items: center;
+      gap: 10px;
+      .asset-inspector-backdrop-label { font-size: 11.5px; color: var(--workspace-muted); white-space: nowrap; }
+      .app-select { width: 100%; min-width: 0; }
+      .app-select > .app-select-trigger {
+        width: 100%; height: 26px; min-height: 26px; padding: 0 8px;
+        border-radius: 7px; border: 1px solid var(--workspace-border);
+        background: var(--workspace-field); color: var(--workspace-text);
+        font-size: 11.5px; justify-content: space-between;
+      }
+      .asset-backdrop-option { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+      .asset-backdrop-option svg { flex: none; opacity: 0.8; }
+      .asset-backdrop-option span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    }
     h3 { padding: 0; }
     h3:not(:first-child) { margin: 24px 0 14px; }
     > button { margin-top: 10px; padding: 8px; border-radius: 7px; background: var(--workspace-hover); }
@@ -334,14 +359,15 @@
   }
   @media (max-width:990px) {
     padding-top: 42px;
-    .layer-tabs, .asset-size, .asset-new { top: 4px; }
-    .sketch-components-library-import, .sketch-components-library-manage { top: 6px; }
+    .layer-tabs, .asset-size, .asset-new, .sketch-components-library-menu, .layer-search { top: 4px; }
     .layer-tabs { left: calc((100% + var(--asset-left) + var(--sketch-tool-size) - 54px) / 2); }
     .asset-size { right: 10px; }
+    .sketch-components-library-menu { right: 68px; }
+    .layer-search { right: 108px; }
     .asset-rgba { gap: 6px !important; }
     .asset-new { left: calc(var(--asset-left) + 9px); }
     .sketch-color-variable-form { top: 42px; left: calc(var(--asset-left) + 9px); }
-    .sketch-asset-folders { padding-top: 0; }
+    .sketch-asset-folders { padding-top: 8px; }
     .sketch-asset-inspector { padding-inline: 8px; }
     .sketch-asset-list { padding-inline: 12px; }
   }

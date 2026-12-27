@@ -18,7 +18,7 @@ import { growSketchSection, SKETCH_SECTION_PADDING } from './sketch-sections'
 import { resourceLimits } from './resource-budget'
 export const MAX_GRID_CELLS = resourceLimits().maxGridCells
 const GRID_TOLERANCE = 0.01
-const DEFAULT_GRID_GAP = 16
+const DEFAULT_GRID_GAP = 0
 
 export type MakeGridOptions = { rows: number; columns: number; gapX: number; gapY: number }
 type ExistingCell = { id: string; column: number; row: number; x: number; y: number }

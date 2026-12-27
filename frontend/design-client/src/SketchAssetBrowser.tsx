@@ -18,12 +18,12 @@ import { ConfirmAssetRemoval } from './ConfirmAssetRemoval'
 import { canManageAssets, copyAssets, removeAssets } from './sketch-asset-actions'
 import { family, switchVariant as switchComponentVariant } from './components'
 import { variantMembers } from './sketch-variants'
-import { AssetField, SketchAssetInspector } from './SketchAssetInspector'
+import { AssetField, SketchAssetInspector, type AssetPreviewBackdrop } from './SketchAssetInspector'
 import { colorCopyValueFormats, formatColorCopyValue, rememberColorCopyFormat, writeClipboardText } from './color-copy-value'
 import { assetPage, SketchAssetPreview } from './SketchAssetPreview'
 import { sketchAssetVariants } from './sketch-variants'
 import type { SketchComponentCategory } from './SketchComponentsView'
-import type { SketchComponentsViewMode } from './sketch-component-categories'
+import { SketchCategoryGlyph, type SketchComponentsViewMode } from './sketch-component-categories'
 import {
   collator,
   describeAssets,
@@ -123,7 +123,7 @@ export function SketchAssetBrowser({
   const folderName = useRef<HTMLInputElement>(null)
   const dragged = useRef<{ snapshot: DesignDocument; items: Asset[] } | null>(null)
   const [folder, setFolder] = useState('')
-  const [previewBackdrop, setPreviewBackdrop] = useState<'checker' | 'light' | 'dark'>('checker')
+  const [previewBackdrop, setPreviewBackdrop] = useState<AssetPreviewBackdrop>('app')
   const [variantPreview, setVariantPreview] = useState<{ assetId: string; variantId?: string }>()
   const [hoverPreview, setHoverPreview] = useState<{ assetId: string; variantId: string }>()
   const [folderMenu, setFolderMenu] = useState<{ x: number; y: number; path: string }>()
@@ -559,26 +559,14 @@ export function SketchAssetBrowser({
       <aside className="sketch-asset-folders">
         <h3>{title}</h3>
         {sourceFilter}
-        <div className="asset-preview-backdrop" role="group" aria-label={t('预览背景', 'Preview background')}>
-          {(['checker', 'light', 'dark'] as const).map(backdrop => (
-            <button
-              key={backdrop}
-              type="button"
-              data-testid={`asset-preview-backdrop-${backdrop}`}
-              aria-label={backdrop === 'checker' ? t('透明棋盘格', 'Checkerboard') : backdrop === 'light' ? t('浅色背景', 'Light background') : t('深色背景', 'Dark background')}
-              aria-pressed={previewBackdrop === backdrop}
-              onClick={() => setPreviewBackdrop(backdrop)}
-            >
-              {backdrop === 'checker' ? t('棋盘格', 'Checker') : backdrop === 'light' ? t('浅色', 'Light') : t('深色', 'Dark')}
-            </button>
-          ))}
-        </div>
-        <div className="asset-groups-heading">
-          <span>{t('资源编组', 'Asset groups')}</span>
-          <button type="button" data-testid="collapse-all-groups" aria-label={t('折叠所有编组', 'Collapse All Groups')}
-            title={t('折叠所有编组', 'Collapse All Groups')} disabled={!expanded.size}
-            onClick={() => setExpanded(new Set())}>{t('折叠所有编组', 'Collapse All Groups')}</button>
-        </div>
+        {(folders.some(path => branches.has(path)) || expanded.size > 0) && (
+          <div className="asset-groups-heading">
+            <span>{t('资源编组', 'Asset groups')}</span>
+            <button type="button" data-testid="collapse-all-groups" aria-label={t('折叠所有编组', 'Collapse All Groups')}
+              title={t('折叠所有编组', 'Collapse All Groups')} disabled={!expanded.size}
+              onClick={() => setExpanded(new Set())}>{t('折叠所有编组', 'Collapse All Groups')}</button>
+          </div>
+        )}
         <nav aria-label={t('资源编组', 'Asset groups')}>
           {['', ...folders.filter(shown)].map(path => (
             <div
@@ -797,7 +785,7 @@ export function SketchAssetBrowser({
                     if (!event.currentTarget.contains(event.relatedTarget as Node | null)) clearHover()
                   }}
                 >
-                  <SketchAssetPreview doc={doc} item={item} category={category} icon={icon} parents={parents} backdrop={previewBackdrop} variantId={activePreviewVariant}
+                  <SketchAssetPreview doc={doc} item={item} category={category} icon={icon} parents={parents} backdrop={previewBackdrop === 'app' ? undefined : previewBackdrop} variantId={activePreviewVariant}
                     onVariantHover={variantId => {
                       if (!variantId) {
                         clearHover()
@@ -878,10 +866,13 @@ export function SketchAssetBrowser({
           >
             {!visible.length && (
               <div className="sketch-asset-empty" data-testid="sketch-asset-empty">
+                <div className="sketch-asset-empty-icon" data-testid="sketch-asset-empty-icon" aria-hidden="true">
+                  <SketchCategoryGlyph category={category} size={48} />
+                </div>
                 {category === 'symbols' && !needle ? (
                   <>
-                    <p className="sketch-asset-empty-title">{t('此文档暂无组件', 'This document has no Components')}</p>
-                    <p className="muted sketch-asset-empty-hint">{t('在画布中选择图层即可创建组件。', 'Select layers on the Canvas to create Components.')}</p>
+                    <p className="sketch-asset-empty-title">{t('没有组件', 'No Components')}</p>
+                    <p className="muted sketch-asset-empty-hint">{t('本文档不包含任何组件。您可以在画布上创建。', 'This document does not contain any Components. You can create them on the Canvas.')}</p>
                     <button
                       type="button"
                       className="sketch-asset-empty-action"
@@ -890,6 +881,17 @@ export function SketchAssetBrowser({
                     >
                       {t('转到画布', 'Go to Canvas')}
                     </button>
+                  </>
+                ) : !needle ? (
+                  <>
+                    <p className="sketch-asset-empty-title">
+                      {category === 'text' ? t('没有文本样式', 'No Text Styles')
+                        : category === 'layer' ? t('没有图层样式', 'No Layer Styles')
+                          : category === 'color' ? t('没有颜色变量', 'No Color Variables')
+                            : category === 'frames' ? t('没有画框模板', 'No Frame Templates')
+                              : t('没有图形模板', 'No Graphic Templates')}
+                    </p>
+                    <p className="muted sketch-asset-empty-hint">{empty}</p>
                   </>
                 ) : (
                   <p className="muted">{empty}</p>
@@ -958,6 +960,8 @@ export function SketchAssetBrowser({
         editable={editable}
         nameRef={name}
         finish={focusList}
+        previewBackdrop={previewBackdrop}
+        onPreviewBackdrop={setPreviewBackdrop}
         reveal={targets.length === 1 && (source || assetLink(doc, category, targets[0].id)) ? () => reveal(targets[0]) : undefined}
         variantPreviewId={selectedVariantPreview}
         onVariantPreview={variantId => {

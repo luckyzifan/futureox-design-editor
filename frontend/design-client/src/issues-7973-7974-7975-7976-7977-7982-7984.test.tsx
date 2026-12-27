@@ -693,7 +693,8 @@ describe('#7982 UI dialogs and timeline menu', () => {
     const close = vi.fn()
     act(() => r.render(<SketchFindColor editor={editor} doc={editor.state.doc} close={close} />))
 
-    // Trims whitespace before % in opacity input.
+    // Trims whitespace before % in opacity input (inside Find color popover).
+    act(() => document.querySelector<HTMLButtonElement>('[data-testid="sketch-find-color-trigger"]')!.click())
     const findOpacity = document.querySelector<HTMLInputElement>('input[aria-label="Find opacity"]')!
     setInputValue(findOpacity, '50 %')
     expect(findOpacity.value).toBe('50')
@@ -715,6 +716,7 @@ describe('#7982 UI dialogs and timeline menu', () => {
     const ed2 = trackEditor(plainDoc)
     ed2.select([box.id])
     act(() => r.render(<SketchFindColor key="ed2" editor={ed2} doc={ed2.state.doc} close={close} />))
+    act(() => document.querySelector<HTMLButtonElement>('[data-testid="sketch-replace-color-trigger"]')!.click())
     setInputValue(document.querySelector<HTMLInputElement>('input[aria-label="Replace with color"]')!, '#445566')
     const replaceBtn = document.querySelector<HTMLButtonElement>('.sketch-find-color button.primary')!
     expect(replaceBtn.disabled).toBe(false)

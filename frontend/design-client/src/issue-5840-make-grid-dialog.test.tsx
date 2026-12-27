@@ -69,9 +69,9 @@ test('#5840 confirming Make Grid after a canvas handle drag commits the dragged 
     adjusted = adjustMakeGridPreview(editor, { rows: 3, columns: 4, gapX: 12, gapY: 16 })
   })
   expect(adjusted).toBe(true)
-  // The dialog must follow the canvas preview instead of sticking at 2×2.
-  expect(inputs()[0].value).toBe('3')
-  expect(inputs()[1].value).toBe('4')
+  // The dialog must follow the canvas preview (columns-first order per Sketch 2026 #8171) instead of sticking at 2×2.
+  expect(inputs()[0].value).toBe('4')
+  expect(inputs()[1].value).toBe('3')
   // 12 lattice slots minus the 2 existing selected cells.
   expect(document.querySelector('[role="status"]')?.textContent).toContain('新增 10 个副本')
 

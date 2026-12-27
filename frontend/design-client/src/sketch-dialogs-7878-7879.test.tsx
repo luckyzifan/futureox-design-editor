@@ -75,16 +75,22 @@ test('missing target and read-only component creation are disabled, group bounda
 
 test('color replacement only validates active opacity drafts and reacts to read-only changes', () => {
   act(() => root.render(<SketchFindColor editor={editor} doc={editor.state.doc} close={vi.fn()}/>))
+  act(() => document.querySelector<HTMLButtonElement>('[data-testid="sketch-replace-color-trigger"]')!.click())
   input('input[aria-label="Replace with color"]','#123456')
   const submit = document.querySelector<HTMLButtonElement>('.sketch-find-color button.primary')!
+  const triggers = ['sketch-find-color-trigger', 'sketch-replace-color-trigger'] as const
   for (const [i, name] of ['Find','Replace with'].entries()) {
+    const trigger = document.querySelector<HTMLButtonElement>(`[data-testid="${triggers[i]}"]`)!
+    if (trigger.getAttribute('aria-expanded') !== 'true') act(() => trigger.click())
     input('input[aria-label="'+name+' opacity"]','abc')
     expect(document.querySelector('.sketch-find-percent-error')).toBeTruthy()
-    const toggles = document.querySelectorAll('fieldset')[i].querySelectorAll<HTMLInputElement>('input[type="checkbox"]')
-    act(() => toggles[toggles.length-1].click())
+    const toggles = document.querySelectorAll<HTMLInputElement>('.sketch-find-color input[type="checkbox"][role="switch"]')
+    act(() => toggles[i].click())
     expect(document.querySelector('.sketch-find-percent-error')).toBeNull()
     expect(submit.disabled).toBe(false)
   }
+  const replaceTrigger = document.querySelector<HTMLButtonElement>('[data-testid="sketch-replace-color-trigger"]')!
+  if (replaceTrigger.getAttribute('aria-expanded') !== 'true') act(() => replaceTrigger.click())
   const field = document.querySelector<HTMLInputElement>('input[aria-label="Replace with color"]')!
   for (const modifier of ['altKey','metaKey','ctrlKey','shiftKey']) {
     act(() => { field.dispatchEvent(new KeyboardEvent('keydown',{ key:'Enter', bubbles:true, cancelable:true, [modifier]:true })) })

@@ -112,18 +112,28 @@ test('#6058 folder rename works for local assets sharing a prefix with library a
   expect(editor.authoredDocument.designSystem!.styles[`${libId}/remote`].name).toBe('Group/Library')
 })
 
-test('#6058 preview cards expose checkerboard default and light/dark backdrop toggles', async () => {
+test('#6058 preview cards default to App Appearance and switch light/dark/checker backdrop via right inspector', async () => {
   const { editor, doc } = fixture()
   const items: Asset[] = [{ id: 'local', name: 'Local' }]
   await act(async () => {
     root.render(<SketchAssetBrowser editor={editor} doc={doc} items={items} category="layer" id="assets" title="Layer styles" icon={null} needle="" empty="none" en actions={() => null} insert={() => {}} returnToCanvas={() => {}} />)
   })
   const preview = host.querySelector<HTMLElement>('.asset-preview')!
-  expect(preview.dataset.previewBackdrop).toBe('checker')
-  await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="asset-preview-backdrop-dark"]')!.click() })
+  expect(preview.dataset.previewBackdrop).toBe('app')
+  const chooseBackdrop = async (value: 'app' | 'light' | 'dark' | 'checker') => {
+    const trigger = host.querySelector<HTMLButtonElement>('.sketch-asset-inspector [data-testid="asset-preview-backdrop"]')!
+    expect(trigger).not.toBeNull()
+    await act(async () => { trigger.click() })
+    const option = document.querySelector<HTMLButtonElement>(`[data-testid="asset-preview-backdrop-menu"] [role="option"][data-value="${value}"]`)!
+    expect(option).not.toBeNull()
+    await act(async () => { option.click() })
+  }
+  await chooseBackdrop('dark')
   expect(host.querySelector<HTMLElement>('.asset-preview')!.dataset.previewBackdrop).toBe('dark')
-  await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="asset-preview-backdrop-light"]')!.click() })
+  await chooseBackdrop('light')
   expect(host.querySelector<HTMLElement>('.asset-preview')!.dataset.previewBackdrop).toBe('light')
+  await chooseBackdrop('checker')
+  expect(host.querySelector<HTMLElement>('.asset-preview')!.dataset.previewBackdrop).toBe('checker')
 })
 
 test('#6058 embedded external sketch resources stay out of Current Document and appear as a library source', async () => {

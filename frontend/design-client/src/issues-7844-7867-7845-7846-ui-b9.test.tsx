@@ -351,7 +351,9 @@ describe('#7844 LayerFindPanel and Sketch dialogs', () => {
     expect(rotDialog).not.toBeNull()
     expect(gridDialog).not.toBeNull()
 
-    // Shift center so Reset button appears, then deselect so !current -> Reset must be disabled.
+    // Expand secondary center coordinates and shift center so Reset button appears,
+    // then deselect so !current -> Reset must be disabled.
+    await act(async () => { rotDialog.querySelector<HTMLButtonElement>('[data-testid="rotate-copies-center-toggle"]')!.click() })
     const cxInput = rotDialog.querySelector<HTMLInputElement>('input[aria-label="Rotation center X"]')!
     await act(async () => { setInputValue(cxInput, '200') })
     const resetBtn = () => [...rotDialog.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Reset')

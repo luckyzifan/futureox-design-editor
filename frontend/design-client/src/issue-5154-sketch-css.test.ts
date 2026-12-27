@@ -35,20 +35,26 @@ function contrastRatio(foreground: string, background: string) {
 }
 
 describe('#5154 CSS contracts', () => {
-  test('library import/manage controls are bounded sidebar buttons and asset popovers have outlines', () => {
+  test('library actions control is a bounded toolbar menu button and asset popovers have outlines', () => {
     const css = readCss('./sketch-assets.css')
-    for (const selector of ['.sketch-components-library-import', '.sketch-components-library-manage']) {
-      const style = declarationsFor(css, selector)
-      expect(style.position).toBe('absolute')
-      expect(style.width).toContain('var(--asset-left)')
-      expect(style.width).not.toBe('100%')
-      expect(style['max-width']).toBeTruthy()
-      expect(style.border).toContain('var(--workspace-border)')
+    const baseDeclarationsFor = (selectorPart: string) => {
+      const result: Record<string, string> = {}
+      css.walkRules(rule => {
+        if (rule.parent?.type === 'atrule') return
+        const selectors = rule.selector.split(',').map(selector => selector.trim().replace(/\s+/g, ' '))
+        if (!selectors.includes(selectorPart)) return
+        Object.assign(result, declarations(rule))
+      })
+      return result
     }
-    expect(declarationsFor(css, '.sketch-components-library-import').left).toBe('8px')
-    expect(declarationsFor(css, '.sketch-components-library-manage').left).toContain('var(--asset-left)')
-    expect(declarationsFor(css, '.layer-tabs').border).toContain('var(--workspace-border)')
-    expect(declarationsFor(css, '.sketch-color-variable-form').border).toContain('var(--workspace-border)')
+    const menuStyle = baseDeclarationsFor('.sketch-components-library-menu')
+    expect(menuStyle.position).toBe('absolute')
+    expect(menuStyle.right).toContain('var(--asset-right)')
+    expect(menuStyle.width).toBe('var(--sketch-tool-size)')
+    expect(menuStyle.border).toContain('var(--workspace-border)')
+    expect(baseDeclarationsFor('.sketch-asset-folders').padding).toBe('10px 8px 12px')
+    expect(baseDeclarationsFor('.layer-tabs').border).toContain('var(--workspace-border)')
+    expect(baseDeclarationsFor('.sketch-color-variable-form').border).toContain('var(--workspace-border)')
   })
 
   test('narrow Sketch headers exclude docked compact state and overflow appears with collapsed tiers', () => {

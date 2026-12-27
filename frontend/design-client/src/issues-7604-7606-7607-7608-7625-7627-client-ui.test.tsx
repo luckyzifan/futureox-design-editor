@@ -1210,8 +1210,12 @@ describe('#7627 SketchComponentsView, SketchAssetBrowser, SketchAssetInspector',
       />,
     )
 
-    // Read-only disables import, new color, and card insert buttons.
-    expect(container.querySelector<HTMLButtonElement>('.sketch-components-library-import')?.disabled).toBe(true)
+    // Read-only disables import (in secondary library actions menu), new color, and card insert buttons.
+    const libraryMenuBtn = container.querySelector<HTMLButtonElement>('[data-testid="sketch-components-library-menu"]')!
+    expect(libraryMenuBtn).not.toBeNull()
+    await act(async () => { libraryMenuBtn.click() })
+    expect(document.querySelector<HTMLButtonElement>('button.sketch-components-library-import[role="menuitem"]')?.disabled).toBe(true)
+    await act(async () => { libraryMenuBtn.click() })
     expect(container.querySelector<HTMLButtonElement>('button[aria-label="New Color Variable"]')?.disabled).toBe(true)
     expect(container.querySelector<HTMLButtonElement>('button[aria-label="Insert Brand / Alpha50"]')?.disabled).toBe(true)
 
