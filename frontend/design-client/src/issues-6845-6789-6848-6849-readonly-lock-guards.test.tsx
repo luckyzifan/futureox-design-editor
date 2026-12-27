@@ -433,10 +433,11 @@ describe('#6789 P1: ColorPanel (all 4 tabs), SpecificationDialog, HDR rejection 
       // Export 16-bit PNG buttons remain enabled in read-only mode.
       expect(buttonByText(document.body, 'Display P3')?.disabled).toBe(false)
 
-      // Tab 4 (Libraries, Sketch mode read-only): Add Local Library button, file input, and all checkboxes disabled.
+      // Tab 4 (Libraries, Sketch Document Settings read-only, #8167): Add Local Library button, file input, and all checkboxes disabled.
       await act(async () => {
         interfacePreference.set({ locale: 'zh-CN', uiMode: 'sketch' })
         editor.setMutationRestriction('此文件为只读或已锁定，不能修改。', 'file-readonly')
+        currentRoot.render(<ColorPanel editor={editor} onClose={() => {}} exports={exportsOwner} initialTab="general" />)
       })
       const libsTab = document.body.querySelector<HTMLButtonElement>('[role="tab"][data-tab="libraries"]')
       expect(libsTab).not.toBeNull()

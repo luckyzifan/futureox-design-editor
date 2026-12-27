@@ -328,7 +328,7 @@ test('multi-selected frames open Grid Settings and apply to every selected frame
   await act(async () => root.render(<SketchGridSettingsDialog available editor={editor} />))
   await act(async () => { expect(requestSketchGridDialog(editor, 'square')).toBe(true); for (let i = 0; i < 5; i++) await Promise.resolve() })
   expect(document.querySelector('[data-testid="sketch-grid-settings"]')?.textContent).toContain('2 个画框')
-  await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(button => button.textContent === '应用')!.click())
+  await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(button => button.textContent === '确认')!.click())
   const map = sketchGridMap(editor.state.doc)
   expect(sketchGridFor(map, a.id).square).toBeTruthy()
   expect(sketchGridFor(map, b.id).square).toBeTruthy()

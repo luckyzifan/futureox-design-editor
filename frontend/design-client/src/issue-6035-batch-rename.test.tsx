@@ -46,6 +46,12 @@ async function openRename() {
   await act(async () => dispatchEditorCommand(editor, 'rename'))
   expect(dialog()).not.toBeNull()
 }
+async function openMore() {
+  const toggleBtn = document.querySelector<HTMLButtonElement>('[data-testid="batch-rename-more-toggle"]')
+  if (toggleBtn && toggleBtn.getAttribute('aria-expanded') !== 'true') {
+    await act(async () => toggleBtn.click())
+  }
+}
 test('Rename All with an empty selection targets the whole page and filters by current names', async () => {
   editor.select([])
   await act(async () => root.render(<BatchRenameDialog editor={editor} />))
@@ -53,10 +59,11 @@ test('Rename All with an empty selection targets the whole page and filters by c
   const session = batchRenameSnapshot(editor)!
   expect(session.scope).toBe('page')
   expect(new Set(session.selection)).toEqual(new Set([groupId, a, b, other]))
-  expect(input('过滤')).not.toBeNull()
+  expect(input('筛选')).not.toBeNull()
   expect([...dialog().querySelectorAll('tbody td:first-child')].map(cell => cell.textContent)).toEqual(['Other', 'Group', 'Item B', 'Item A'])
-  await fill('过滤', 'item')
+  await fill('筛选', 'item')
   expect([...dialog().querySelectorAll('tbody tr')].map(row => row.textContent)).toEqual(['Item BItem B', 'Item AItem A'])
+  await openMore()
   await fill('前缀', 'Renamed ')
   expect([...dialog().querySelectorAll('tbody td:nth-child(2)')].map(cell => cell.textContent)).toEqual(['Renamed Item B', 'Renamed Item A'])
   const before = editor.state.doc
@@ -77,7 +84,7 @@ test('Sketch rename tokens and options support case conversion, alphabetical seq
   expect(planBatchRename(editor.state.doc, editor.state.page, [a, b], { renameTo: 'Card ', alphabetical: { direction: 'desc', uppercase: true, separator: '' } }).entries.map(entry => entry.to)).toEqual(['Card B', 'Card A'])
   expect(planBatchRename(editor.state.doc, editor.state.page, [a, b], { renameTo: '%A-%a-%Z-%z' }).entries.map(entry => entry.to)).toEqual(['A-a-B-b', 'B-b-A-a'])
   await openRename()
-  await fill('重命名为', '%A')
+  await fill('重命名', '%A')
   expect([...dialog().querySelectorAll('tbody tr')].map(row => row.textContent)).toEqual(['Item BA', 'Item AB'])
   await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="batch-rename-reverse"]')!.click())
   expect([...dialog().querySelectorAll('tbody tr')].map(row => row.textContent)).toEqual(['Item AA', 'Item BB'])
@@ -92,15 +99,18 @@ test('Sketch rename tokens and options support case conversion, alphabetical seq
 test('placeholder buttons insert at the caret position', async () => {
   editor.select([a, b])
   await openRename()
-  await fill('重命名为', 'AB')
-  const rename = input('重命名为')
+  await fill('重命名', 'AB')
+  const rename = input('重命名')
   await act(async () => {
     rename.focus()
     rename.setSelectionRange(1, 1)
-    const token = [...document.querySelectorAll<HTMLButtonElement>('.batch-rename-tokens button')].find(item => item.textContent === '当前名称')!
+    document.querySelector<HTMLButtonElement>('[data-testid="batch-rename-chip-name"]')!.click()
+  })
+  await act(async () => {
+    const token = [...document.querySelectorAll<HTMLButtonElement>('.batch-rename-token-menu [role="menuitem"]')].find(item => item.firstElementChild?.textContent === '当前名称')!
     token.click()
   })
-  expect(input('重命名为').value).toBe('A%*B')
+  expect(input('重命名').value).toBe('A%*B')
 })
 test('Sketch default-name copies increment from siblings while custom names keep the backup suffix', () => {
   interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
@@ -126,13 +136,14 @@ test('Sketch default-name copies increment from siblings while custom names keep
 test('Sketch dialog exposes case conversion and alphabetical direction controls', async () => {
   editor.select([a, b])
   await openRename()
+  await openMore()
   const caseSelect = document.querySelector<HTMLButtonElement>('.batch-rename-dialog button[role="combobox"][aria-label="大小写转换"]')!
   expect(caseSelect).not.toBeNull()
   await act(async () => caseSelect.click())
   const uppercase = [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(option => option.textContent === '大写')!
   await act(async () => uppercase.click())
   expect([...dialog().querySelectorAll('tbody td:nth-child(2)')].map(cell => cell.textContent)).toEqual(['ITEM B', 'ITEM A'])
-  await fill('重命名为', 'Card')
+  await fill('重命名', 'Card')
   const letterToggle = [...document.querySelectorAll<HTMLLabelElement>('.batch-rename-dialog .batch-rename-toggle')].find(label => label.textContent === '字母序列')!.querySelector<HTMLInputElement>('input')!
   await act(async () => letterToggle.click())
   expect([...dialog().querySelectorAll('tbody tr td:nth-child(2)')].map(cell => cell.textContent)).toEqual(['CARD A', 'CARD B'])

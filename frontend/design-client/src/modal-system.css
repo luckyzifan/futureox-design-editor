@@ -788,7 +788,7 @@ fieldset.dialog-card > legend + * {
   min-height: 30px;
 }
 
-.dialog-row > label:only-child {
+.dialog-row > label:only-child:not(.sketch-check-row):not(:has(> input[type="checkbox"])) {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -797,6 +797,20 @@ fieldset.dialog-card > legend + * {
   margin: 0;
   color: var(--workspace-text, #1e1e1e);
   font-size: 12px;
+}
+
+.dialog-row > label.sketch-check-row,
+.dialog-row > label.history-named-only-toggle,
+.history-filter-row > label.sketch-check-row {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  width: auto;
+  margin: 0;
+  color: var(--workspace-text, #1e1e1e);
+  font-size: 12px;
+  cursor: pointer;
 }
 
 .dialog-row-label {
@@ -1218,6 +1232,289 @@ fieldset.dialog-card > legend + * {
 .remote-modal[data-ui-mode="figma"] .history-version-entry .history-version-main {
   flex: 1 1 280px;
   min-width: 240px;
+}
+
+/* #8164 Figma 126 Version History Right-Dock Timeline */
+.history-dock-host {
+  position: fixed;
+  top: var(--editor-header-height, 44px);
+  right: 0;
+  bottom: 0;
+  z-index: 900;
+  pointer-events: none;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.history-dock-panel {
+  pointer-events: auto;
+  width: 280px;
+  max-width: calc(100vw - 16px);
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--workspace-panel, #ffffff);
+  color: var(--workspace-text, #1e1e1e);
+  border-left: 1px solid var(--workspace-border, #e6e6e6);
+  box-shadow: -4px 0 18px rgba(15, 23, 42, 0.08);
+  overflow: hidden;
+  font-size: 12px;
+}
+
+.history-dock-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 40px;
+  padding: 6px 10px 6px 12px;
+  border-bottom: 1px solid var(--workspace-border, #e6e6e6);
+}
+
+.history-dock-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.dialog-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--workspace-muted, #666666);
+  cursor: pointer;
+}
+
+.dialog-icon-btn:hover:not(:disabled) {
+  background: var(--workspace-hover, #f5f5f5);
+  color: var(--workspace-text, #1e1e1e);
+}
+
+.dialog-icon-btn.is-active {
+  background: var(--workspace-selected, #e5f4ff);
+  color: var(--workspace-accent, #0d99ff);
+}
+
+.dialog-icon-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.history-dock-hint {
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--workspace-field, #f5f5f5);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.history-dock-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.history-timeline-list {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.local-file-row.history-timeline-entry {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 8px;
+  padding: 7px 6px;
+  border-radius: 6px;
+  border-bottom: 1px solid var(--workspace-border, #e6e6e6);
+}
+
+.history-timeline-entry .history-version-main {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.history-timeline-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex: none;
+  background: var(--workspace-border, #cbd5e1);
+}
+
+.history-timeline-dot.is-milestone {
+  background: var(--workspace-accent, #0d99ff);
+}
+
+.history-entry-more {
+  position: relative;
+  flex: none;
+}
+
+.history-entry-more > summary {
+  list-style: none;
+}
+
+.history-entry-more > summary::-webkit-details-marker {
+  display: none;
+}
+
+.history-entry-more[open] > .history-entry-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 30;
+  min-width: 154px;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  border: 1px solid var(--workspace-border, #e6e6e6);
+  border-radius: 8px;
+  background: var(--workspace-panel, #ffffff);
+  box-shadow: var(--workspace-shadow);
+}
+
+.history-entry-menu .dialog-btn {
+  width: 100%;
+  justify-content: flex-start;
+  min-height: 26px;
+  padding: 4px 8px;
+  border: 0;
+  font-size: 11.5px;
+}
+
+/* #8165 Figma 126 Compact Floating Export Card (Shift+Cmd+E) */
+.figma-export-floating-host {
+  position: fixed;
+  top: calc(var(--editor-header-height, 44px) + 12px);
+  right: 16px;
+  z-index: 920;
+  pointer-events: none;
+}
+
+.design-tools.export-panel.export-panel-figma-compact {
+  pointer-events: auto;
+  width: min(340px, calc(100vw - 32px));
+  max-height: min(440px, calc(100dvh - 80px));
+  border-radius: 12px;
+  box-shadow: var(--workspace-shadow, 0 12px 32px rgba(15, 23, 42, 0.16));
+}
+
+.figma-export-compact-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 38px;
+  padding: 6px 10px 6px 14px;
+  border-bottom: 1px solid var(--workspace-border, #e6e6e6);
+}
+
+.figma-export-compact-body {
+  padding: 10px 12px 12px;
+  gap: 10px;
+}
+
+.figma-export-compact {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.figma-export-compact-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.figma-export-select-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--workspace-text, #1e1e1e);
+  cursor: pointer;
+}
+
+.figma-export-empty {
+  padding: 12px 4px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--workspace-muted, #666666);
+}
+
+.figma-export-empty p {
+  margin: 0;
+}
+
+.figma-export-compact-list {
+  max-height: 200px;
+  overflow: auto;
+}
+
+.figma-export-compact-status {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.figma-export-compact-delivery {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* #8167 Sketch 2026 3-Tab Icon Document Settings Header */
+.remote-modal.sketch-doc-settings-modal {
+  width: min(460px, calc(100vw - 32px));
+}
+
+.dialog-tabs.sketch-doc-settings-tabs {
+  gap: 4px;
+  padding: 3px;
+}
+
+.dialog-tabs.sketch-doc-settings-tabs > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  font-weight: 500;
+}
+
+.dialog-tabs.sketch-doc-settings-tabs > button > svg {
+  flex: none;
+}
+
+/* Dark appearance support for Figma right-dock history & compact floating export */
+:root[data-figma-appearance="dark"] body[data-ui-mode="figma"] :is(.history-dock-host, .figma-export-floating-host) {
+  --workspace-panel: #2c2c2c;
+  --workspace-text: #ffffff;
+  --workspace-muted: #b3b3b3;
+  --workspace-border: rgba(255, 255, 255, 0.12);
+  --workspace-hover: #383838;
+  --workspace-field: #383838;
+  --workspace-accent: #0c8ce9;
+  --workspace-accent-hover: #0a78ca;
+  --workspace-selected: rgba(12, 140, 233, 0.28);
+  --workspace-shadow: 0 12px 32px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.3);
+  color-scheme: dark;
+  color: var(--workspace-text);
 }
 
 /* Compact alert & status banners */

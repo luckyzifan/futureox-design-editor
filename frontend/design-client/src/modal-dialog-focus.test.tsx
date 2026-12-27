@@ -103,6 +103,26 @@ test('history and prototype preview take initial focus and Escape closes them', 
   const { DocumentHistoryDialog } = await import('./DocumentHistoryDialog')
   const { PrototypePlayer } = await import('./PrototypePlayer')
   let closed = false
+  // #8164: Figma Version History docks non-modally on the right edge so the
+  // canvas stays pan/zoomable without an inert backdrop, while still taking
+  // initial focus and closing on Escape.
+  await act(async () => {
+    root.render(<DocumentHistoryDialog documentId="doc" documentName="Untitled" unsaved={false} onLocalAdopt={() => true} onClose={() => { closed = true }} />)
+  })
+  const figmaHistory = document.querySelector('[role="dialog"]')
+  expect(figmaHistory?.getAttribute('aria-modal')).toBe('false')
+  expect(figmaHistory?.getAttribute('data-history-dock')).toBe('figma')
+  expect(figmaHistory?.contains(document.activeElement)).toBe(true)
+  expect(background.closest('[inert]')).toBeFalsy()
+  press(document.activeElement!, 'Escape')
+  expect(closed).toBe(true)
+  await act(async () => root.render(null))
+  expect(document.activeElement).toBe(trigger)
+
+  // Sketch mode keeps the centered modal history dialog with inert background & Tab wrap.
+  closed = false
+  trigger.focus()
+  interfacePreference.set({ locale: 'en', uiMode: 'sketch' })
   await act(async () => {
     root.render(<DocumentHistoryDialog documentId="doc" documentName="Untitled" unsaved={false} onLocalAdopt={() => true} onClose={() => { closed = true }} />)
   })
@@ -119,6 +139,7 @@ test('history and prototype preview take initial focus and Escape closes them', 
   expect(closed).toBe(true)
   await act(async () => root.render(null))
   expect(document.activeElement).toBe(trigger)
+  interfacePreference.set({ locale: 'en', uiMode: 'figma' })
 
   const doc = blank('Preview')
   const frame = node('frame', 0, 0, 240, 160)

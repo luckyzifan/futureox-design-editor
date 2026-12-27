@@ -1,3 +1,4 @@
+import { BookOpen, Settings, Type } from 'lucide-react'
 import { AppSelect } from './AppSelect'
 import { DraftInput } from './DraftInput'
 import { NumberField } from './fields'
@@ -38,7 +39,7 @@ export function ColorPanel({
   editor: Editor
   onClose: () => void
   exports: ExportOwner
-  /** Sketch's Document Settings opens on Fonts; the Color menu opens on Color. */
+  /** Sketch 2026 Document Settings opens on General with 3 icon+label tabs; Color opens standalone Color/HDR. */
   initialTab?: DocumentSettingsTab
 }) {
   const { tr, locale } = useProfessionalDialogText()
@@ -46,7 +47,15 @@ export function ColorPanel({
   const devMode = useFigmaDevMode()
   const en = locale === 'en'
   const showLibrariesTab = uiMode === 'sketch'
-  const [tab, setTab] = useState<DocumentSettingsTab>(() => (showLibrariesTab || initialTab !== 'libraries' ? initialTab : 'color'))
+  const sketchDocSettings = uiMode === 'sketch' && initialTab !== 'color'
+  const [tab, setTab] = useState<DocumentSettingsTab>(() => {
+    if (uiMode === 'sketch') {
+      if (initialTab === 'color') return 'color'
+      if (initialTab === 'libraries') return 'libraries'
+      return 'general'
+    }
+    return initialTab === 'libraries' ? 'color' : initialTab
+  })
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? editor.snapshot),
     settings = s.doc.colorManagement
   const readOnly = editor.readOnly || (uiMode === 'figma' && devMode)
@@ -84,25 +93,31 @@ export function ColorPanel({
   const tabRefs = useRef<Partial<Record<DocumentSettingsTab, HTMLButtonElement | null>>>({})
   const extendedColorReset = useRef<(() => void) | null>(null)
   const exportRequest = useRef<ExportRequest | null>(null)
-  const tabs: readonly { id: DocumentSettingsTab; label: string }[] = showLibrariesTab
+  const tabs: readonly { id: DocumentSettingsTab; label: string; icon?: typeof Settings }[] = sketchDocSettings
     ? [
-        { id: 'general', label: en ? 'General' : '通用' },
-        { id: 'color', label: tr('色彩与 HDR') },
-        { id: 'fonts', label: tr('字体') },
-        { id: 'libraries', label: tr('组件库') },
+        { id: 'general', label: en ? 'General' : '通用', icon: Settings },
+        { id: 'fonts', label: en ? 'Embedded Fonts' : '嵌入的字体', icon: Type },
+        { id: 'libraries', label: en ? 'Libraries' : '组件库', icon: BookOpen },
       ]
-    : [
-        { id: 'general', label: en ? 'General' : '通用' },
-        { id: 'color', label: tr('色彩与 HDR') },
-        { id: 'fonts', label: tr('字体') },
-      ]
-  const activeTab: DocumentSettingsTab = !showLibrariesTab && tab === 'libraries' ? 'color' : tab
+    : uiMode === 'sketch'
+      ? []
+      : [
+          { id: 'general', label: en ? 'General' : '通用' },
+          { id: 'color', label: tr('色彩与 HDR') },
+          { id: 'fonts', label: tr('字体') },
+        ]
+  const activeTab: DocumentSettingsTab = sketchDocSettings
+    ? (tab === 'color' ? 'general' : tab)
+    : uiMode === 'sketch'
+      ? 'color'
+      : (!showLibrariesTab && tab === 'libraries' ? 'color' : tab)
   const tabId = (key: DocumentSettingsTab) => `${idPrefix}-${key}-tab`
   const panelId = (key: DocumentSettingsTab) => `${idPrefix}-${key}-panel`
   useModalOwnership(backdrop, closeButton)
   useEffect(() => {
     if (!showLibrariesTab && tab === 'libraries') setTab('color')
-  }, [showLibrariesTab, tab])
+    else if (sketchDocSettings && tab === 'color') setTab('general')
+  }, [showLibrariesTab, sketchDocSettings, tab])
   useEffect(() => {
     setError('')
   }, [selected?.id, boundVariableId])
@@ -238,7 +253,8 @@ export function ColorPanel({
         aria-modal="true"
         aria-label={tr('文档设置')}
         tabIndex={-1}
-        className="remote-modal dialog-structured color-modal"
+        className={sketchDocSettings ? 'remote-modal dialog-structured color-modal sketch-doc-settings-modal' : 'remote-modal dialog-structured color-modal'}
+        data-sketch-doc-settings={sketchDocSettings ? 'true' : undefined}
         onKeyDownCapture={(e) => {
           if (busy && e.key === 'Escape' && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
             e.preventDefault()
@@ -254,30 +270,36 @@ export function ColorPanel({
           closePanel()
         })}
       >
-        <div className="dialog-header">
+        <div className={sketchDocSettings ? 'dialog-header sketch-doc-settings-header' : 'dialog-header'}>
           <div className="dialog-header-title">
-            <h2>{tr('文档设置')}</h2>
-            <div className="dialog-tabs" role="tablist" aria-label={tr('文档设置')}>
-              {tabs.map((item, index) => (
-                <button
-                  key={item.id}
-                  ref={el => { tabRefs.current[item.id] = el }}
-                  type="button"
-                  role="tab"
-                  id={tabId(item.id)}
-                  data-tab={item.id}
-                  aria-selected={activeTab === item.id}
-                  aria-controls={panelId(item.id)}
-                  tabIndex={activeTab === item.id ? 0 : -1}
-                  disabled={busy}
-                  className={activeTab === item.id ? 'active' : undefined}
-                  onKeyDown={event => onTabKeyDown(event, index)}
-                  onClick={() => selectTab(item.id)}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
+            <h2>{uiMode === 'sketch' && !sketchDocSettings ? tr('色彩与 HDR') : tr('文档设置')}</h2>
+            {tabs.length > 0 && (
+              <div className={sketchDocSettings ? 'dialog-tabs sketch-doc-settings-tabs' : 'dialog-tabs'} role="tablist" aria-label={tr('文档设置')}>
+                {tabs.map((item, index) => {
+                  const Icon = item.icon
+                  return (
+                    <button
+                      key={item.id}
+                      ref={el => { tabRefs.current[item.id] = el }}
+                      type="button"
+                      role="tab"
+                      id={tabId(item.id)}
+                      data-tab={item.id}
+                      aria-selected={activeTab === item.id}
+                      aria-controls={panelId(item.id)}
+                      tabIndex={activeTab === item.id ? 0 : -1}
+                      disabled={busy}
+                      className={activeTab === item.id ? 'active' : undefined}
+                      onKeyDown={event => onTabKeyDown(event, index)}
+                      onClick={() => selectTab(item.id)}
+                    >
+                      {Icon && <Icon size={14} aria-hidden="true" />}
+                      <span>{item.label}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            )}
           </div>
           <button ref={closeButton} type="button" className="dialog-close-btn" aria-label={tr('关闭文档设置')} disabled={busy} onClick={closePanel}>
             ×

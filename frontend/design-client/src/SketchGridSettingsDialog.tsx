@@ -79,6 +79,9 @@ type GridDraftKey =
   | 'gutterWidth' | 'columnWidth' | 'rowHeight' | 'gutterHeight'
 
 const gridNumber = (value: number) => Number.isFinite(value) ? String(Number(value.toFixed(4))) : ''
+const layoutUsesRowMultiplier = (value: SketchLayoutGrid) => value.gutterHeight > 0
+const rowHeightDraftValue = (value: SketchLayoutGrid) =>
+  gridNumber(layoutUsesRowMultiplier(value) ? value.rowHeight / value.gutterHeight : value.rowHeight)
 
 function GridSettings({ editor, active, close }: { editor: Editor; active: OwnedDialog; close: () => void }) {
   const { locale } = useInterfacePreferences()
@@ -96,11 +99,12 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
     columns: String(initial.layout.columns),
     gutterWidth: gridNumber(initial.layout.gutterWidth),
     columnWidth: gridNumber(layoutColumnWidth(initial.layout)),
-    rowHeight: gridNumber(initial.layout.rowHeight),
+    rowHeight: rowHeightDraftValue(initial.layout),
     gutterHeight: gridNumber(initial.layout.gutterHeight),
   }))
   const [draftErrors, setDraftErrors] = useState<Partial<Record<GridDraftKey, boolean>>>({})
   const [centerEachFrame, setCenterEachFrame] = useState(false)
+  const [saveAsDefault, setSaveAsDefault] = useState(false)
   const [message, setMessage] = useState('')
   const dialog = useRef<HTMLDivElement>(null)
   const first = useRef<HTMLInputElement>(null)
@@ -134,7 +138,7 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
       ...('offset' in patch ? { offset: gridNumber(next.offset) } : {}),
       ...('columns' in patch ? { columns: String(next.columns) } : {}),
       ...('gutterWidth' in patch ? { gutterWidth: gridNumber(next.gutterWidth) } : {}),
-      ...('rowHeight' in patch ? { rowHeight: gridNumber(next.rowHeight) } : {}),
+      ...('rowHeight' in patch || 'gutterHeight' in patch ? { rowHeight: rowHeightDraftValue(next) } : {}),
       ...('gutterHeight' in patch ? { gutterHeight: gridNumber(next.gutterHeight) } : {}),
       ...(('totalWidth' in patch || 'columns' in patch || 'gutterWidth' in patch || 'outsideGutter' in patch)
         ? { columnWidth: gridNumber(layoutColumnWidth(next)) }
@@ -150,7 +154,7 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
       case 'columns': return String(layout.columns)
       case 'gutterWidth': return gridNumber(layout.gutterWidth)
       case 'columnWidth': return gridNumber(layoutColumnWidth(layout))
-      case 'rowHeight': return gridNumber(layout.rowHeight)
+      case 'rowHeight': return rowHeightDraftValue(layout)
       case 'gutterHeight': return gridNumber(layout.gutterHeight)
     }
   }
@@ -201,12 +205,17 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
         break
       }
       case 'rowHeight': {
-        nextLayout = { ...baseLayout, rowHeight: value }
+        if (!(value > 0)) return null
+        const rowHeightPx = layoutUsesRowMultiplier(baseLayout) ? value * baseLayout.gutterHeight : value
+        nextLayout = { ...baseLayout, rowHeight: rowHeightPx }
         if (!validSketchLayout(nextLayout)) return null
         break
       }
       case 'gutterHeight': {
-        nextLayout = { ...baseLayout, gutterHeight: value }
+        const nextRowHeight = baseLayout.gutterHeight > 0 && value > 0
+          ? (baseLayout.rowHeight / baseLayout.gutterHeight) * value
+          : baseLayout.rowHeight
+        nextLayout = { ...baseLayout, gutterHeight: value, rowHeight: nextRowHeight }
         if (!validSketchLayout(nextLayout)) return null
         break
       }
@@ -222,7 +231,7 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
       columns: String(nextLayout.columns),
       gutterWidth: gridNumber(nextLayout.gutterWidth),
       columnWidth: gridNumber(layoutColumnWidth(nextLayout)),
-      rowHeight: gridNumber(nextLayout.rowHeight),
+      rowHeight: rowHeightDraftValue(nextLayout),
       gutterHeight: gridNumber(nextLayout.gutterHeight),
     })
   }
@@ -245,8 +254,11 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
         case 'columns': next.columns = String(committed.layout.columns); next.columnWidth = gridNumber(layoutColumnWidth(committed.layout)); break
         case 'gutterWidth': next.gutterWidth = gridNumber(committed.layout.gutterWidth); next.columnWidth = gridNumber(layoutColumnWidth(committed.layout)); break
         case 'columnWidth': next.columnWidth = gridNumber(layoutColumnWidth(committed.layout)); next.totalWidth = gridNumber(committed.layout.totalWidth); break
-        case 'rowHeight': next.rowHeight = gridNumber(committed.layout.rowHeight); break
-        case 'gutterHeight': next.gutterHeight = gridNumber(committed.layout.gutterHeight); break
+        case 'rowHeight': next.rowHeight = rowHeightDraftValue(committed.layout); break
+        case 'gutterHeight':
+          next.gutterHeight = gridNumber(committed.layout.gutterHeight)
+          next.rowHeight = rowHeightDraftValue(committed.layout)
+          break
       }
       return next
     })
@@ -257,7 +269,10 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
   const commitPendingDrafts = (): { square: typeof square; layout: typeof layout } | null => {
     let nextSquare = square
     let nextLayout = layout
-    const keys = Object.keys(drafts) as GridDraftKey[]
+    const keys: GridDraftKey[] = [
+      'blockSize', 'thickEvery', 'totalWidth', 'offset', 'columns',
+      'gutterWidth', 'columnWidth', 'gutterHeight', 'rowHeight',
+    ]
     for (const key of keys) {
       if (drafts[key] === currentDraftValue(key)) continue
       const committed = resolveField(key, drafts[key], nextSquare, nextLayout)
@@ -323,19 +338,18 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
       setMessage(t('无法保存网格设置。', 'The grid settings could not be saved.'))
       return
     }
+    if (saveAsDefault) {
+      try {
+        if (isSquare) setSketchGridDefault('square', nextSquare)
+        else setSketchGridDefault('layout', nextLayout)
+      } catch {
+        setMessage(t('无法保存默认设置。', 'The default settings could not be saved.'))
+        return
+      }
+    }
     if (isSquare) editor.set({ grid: true })
     else editor.set({ showAuthoredLayout: true })
     close()
-  }
-  const setDefault = () => {
-    if (!valid || blocked()) return
-    const committed = commitPendingDrafts()
-    if (!committed) return
-    try {
-      if (isSquare) setSketchGridDefault('square', committed.square)
-      else setSketchGridDefault('layout', committed.layout)
-      setMessage(t('已保存默认设置。', 'Default settings saved.'))
-    } catch { setMessage(t('无法保存默认设置。', 'The default settings could not be saved.')) }
   }
   const center = () => {
     if (readOnly || blocked()) return
@@ -392,17 +406,33 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
     },
   })
   const number = (key: GridDraftKey, name: string, label: string, min: number, max: number,
-    integer = false, focus = false) =>
+    integer = false, focus = false, unitSuffix?: string) =>
     <label className="sketch-grid-field"><span>{label}</span>
-      <NumericDraftControl disabled={readOnly} name={name} {...inputDraftProps(key, focus)}
-        min={min} max={max} step={integer ? 1 : 0.01} />
+      <span className="sketch-grid-field-input">
+        <NumericDraftControl disabled={readOnly} name={name} {...inputDraftProps(key, focus)}
+          min={min} max={max} step={integer ? 1 : 0.01} />
+        {unitSuffix && <span className="sketch-grid-unit">{unitSuffix}</span>}
+      </span>
     </label>
   const check = (label: string, checked: boolean, onChange: (value: boolean) => void) =>
     <label className="sketch-grid-check"><input type="checkbox" disabled={readOnly} checked={checked} onChange={event => { if (!readOnly) onChange(event.target.checked) }} />{label}</label>
+  const toggleSwitch = (label: string, checked: boolean, onChange: (value: boolean) => void, testId?: string) =>
+    <label className="sketch-grid-switch">
+      <input
+        type="checkbox"
+        role="switch"
+        data-testid={testId}
+        disabled={readOnly}
+        checked={checked}
+        onChange={event => { if (!readOnly) onChange(event.target.checked) }}
+      />
+      <span>{label}</span>
+    </label>
   const field = (key: 'totalWidth' | 'offset' | 'columns' | 'gutterWidth' | 'rowHeight' | 'gutterHeight',
-    label: string, min: number, max: number, integer = false) =>
-    number(key, key, label, min, max, integer)
+    label: string, min: number, max: number, integer = false, unitSuffix?: string) =>
+    number(key, key, label, min, max, integer, false, unitSuffix)
   const palette = isSquare ? square : layout
+  const usesRowMultiplier = layoutUsesRowMultiplier(layout)
   return createPortal(<div className="sketch-grid-backdrop" onPointerDown={event => dismissModalBackdrop(event,close,pointerDismissed)}>
     <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby={id} tabIndex={-1}
       className="sketch-grid-dialog" data-testid={isSquare ? 'sketch-grid-settings' : 'sketch-layout-settings'}
@@ -411,65 +441,107 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
       <p className="sketch-grid-target">{target.frameIds && target.frameIds.length > 1
         ? t(`${target.frameIds.length} 个画框`, `${target.frameIds.length} frames`)
         : target.frame?.name ?? active.document.pages.find(page => page.id === target.pageId)?.name}</p>
-      {isSquare ? <div className="sketch-grid-fields">
-        {number('blockSize', 'blockSize', t(`网格块尺寸 (${rulerUnit})`, `Grid block size (${rulerUnit})`),
-          pxToRulerUnit(1, rulerUnit), pxToRulerUnit(1024, rulerUnit), false, true)}
-        {number('thickEvery', 'thickEvery', t('粗线间隔（格）', 'Thick lines every (blocks)'), 1, 64, true)}
-      </div> : <>
-        <fieldset>
-          <legend>{check(t('列', 'Columns'), layout.columnsEnabled, columnsEnabled => update({ columnsEnabled }))}</legend>
+      {isSquare ? <section className="sketch-grid-section">
+        <div className="sketch-grid-fields">
+          {number('blockSize', 'blockSize', t(`网格块尺寸 (${rulerUnit})`, `Grid block size (${rulerUnit})`),
+            pxToRulerUnit(1, rulerUnit), pxToRulerUnit(1024, rulerUnit), false, true)}
+          {number('thickEvery', 'thickEvery', t('粗线间隔（格）', 'Thick lines every (blocks)'), 1, 64, true)}
+        </div>
+      </section> : <>
+        <section className="sketch-grid-section">
+          <div className="sketch-grid-section-head">
+            {toggleSwitch(t('列', 'Columns'), layout.columnsEnabled, columnsEnabled => update({ columnsEnabled }), 'sketch-layout-columns-switch')}
+          </div>
           <div className="sketch-grid-fields">
-            {field('totalWidth', t('总宽度', 'Total width'), 1, 1e6)}
-            {field('offset', t('偏移', 'Offset'), -1e7, 1e7)}
+            {field('totalWidth', t('总宽度', 'Total width'), 1, 1e6, false, 'px')}
+            {field('offset', t('偏移', 'Offset'), -1e7, 1e7, false, 'px')}
             <button type="button" disabled={readOnly} onClick={center}>{t('居中', 'Center')}</button>
             {field('columns', t('列数', 'Number of columns'), 1, 64, true)}
-            {field('gutterWidth', t('槽宽', 'Gutter width'), 0, 1e5)}
-            {number('columnWidth', 'columnWidth', t('列宽', 'Column width'), .01, 1e6)}
+            {field('gutterWidth', t('槽宽', 'Gutter width'), 0, 1e5, false, 'px')}
+            {number('columnWidth', 'columnWidth', t('列宽', 'Column width'), .01, 1e6, false, false, 'px')}
             {check(t('外侧槽宽', 'Gutter on outside'), layout.outsideGutter, outsideGutter => update({ outsideGutter }))}
           </div>
-        </fieldset>
-        <fieldset>
-          <legend>{check(t('行', 'Rows'), layout.rowsEnabled, rowsEnabled => update({ rowsEnabled }))}</legend>
-          <div className="sketch-grid-fields">
-            {field('rowHeight', t('行高', 'Row height'), 1, 1e5)}
-            {field('gutterHeight', t('行间距', 'Gutter height'), 0, 1e5)}
-            {check(t('绘制所有水平线', 'Draw all horizontal lines'), layout.horizontalLines, horizontalLines => update({ horizontalLines }))}
+        </section>
+        <section className="sketch-grid-section" data-testid="sketch-layout-rows-section">
+          <div className="sketch-grid-section-head">
+            {toggleSwitch(t('行', 'Rows'), layout.rowsEnabled, rowsEnabled => update({ rowsEnabled }), 'sketch-layout-rows-switch')}
           </div>
-        </fieldset>
-        <fieldset><legend>{t('显示样式', 'Visuals')}</legend>
-          <label className="sketch-grid-check"><input type="radio" name="gridVisuals" value="fill" disabled={readOnly} checked={layout.style === 'fill'} onChange={() => { if (!readOnly) update({ style: 'fill' }) }} />{t('填充网格', 'Fill grid')}</label>
-          <label className="sketch-grid-check"><input type="radio" name="gridVisuals" value="outline" disabled={readOnly} checked={layout.style === 'outline'} onChange={() => { if (!readOnly) update({ style: 'outline' }) }} />{t('描边轮廓', 'Stroke outline')}</label>
-        </fieldset>
+          <div className="sketch-grid-fields sketch-grid-rows-fields">
+            {field('gutterHeight', t('间距高度', 'Gutter height'), 0, 1e5, false, 'px')}
+            <label className="sketch-grid-field">
+              <span>{t('行高', 'Row height')}</span>
+              <span className="sketch-grid-field-input">
+                <NumericDraftControl
+                  disabled={readOnly}
+                  name="rowHeight"
+                  {...inputDraftProps('rowHeight', false)}
+                  min={usesRowMultiplier ? 0.01 : 1}
+                  max={1e5}
+                  step={0.01}
+                />
+                <span className="sketch-grid-unit" data-testid="sketch-layout-row-multiplier-suffix">
+                  {usesRowMultiplier ? t('× 间距高度', '× gutter height') : 'px'}
+                </span>
+              </span>
+            </label>
+            {toggleSwitch(t('绘制所有水平线', 'Draw all horizontal lines'), layout.horizontalLines, horizontalLines => update({ horizontalLines }), 'sketch-layout-horizontal-lines-switch')}
+          </div>
+        </section>
+        <section className="sketch-grid-section sketch-grid-visuals-section">
+          <span className="sketch-grid-section-label">{t('显示样式', 'Visuals')}</span>
+          <div className="sketch-grid-visuals-options">
+            <label className="sketch-grid-check"><input type="radio" name="gridVisuals" value="fill" disabled={readOnly} checked={layout.style === 'fill'} onChange={() => { if (!readOnly) update({ style: 'fill' }) }} />{t('填充网格', 'Fill grid')}</label>
+            <label className="sketch-grid-check"><input type="radio" name="gridVisuals" value="outline" disabled={readOnly} checked={layout.style === 'outline'} onChange={() => { if (!readOnly) update({ style: 'outline' }) }} />{t('描边轮廓', 'Stroke outline')}</label>
+          </div>
+        </section>
       </>}
-      <fieldset><legend>{t('颜色', 'Colors')}</legend>
-        <div className="sketch-grid-fields">{(['light', 'dark'] as const).map(role =>
-          <label className="sketch-grid-field" key={role}><span>{role === 'light' ? t('浅色画布', 'Light canvas') : t('深色画布', 'Dark canvas')}</span>
-            <ColorSwatchPicker
-              disabled={readOnly}
-              label={role === 'light' ? t('浅色画布', 'Light canvas') : t('深色画布', 'Dark canvas')}
-              value={palette[role]}
-              onChange={value => {
-                if (readOnly) return
-                // The picker emits color(srgb … / a) when opacity is lowered.
-                // Sketch grids store opaque #rrggbb, so normalize instead of
-                // rejecting every value that is not a six-digit hex.
-                const color = opaqueHexColor(value)
-                if (!color) return
-                if (isSquare) setSquare(previous => ({ ...previous, [role]: color }))
-                else update({ [role]: color })
-              }}
-            />
-          </label>)}</div>
-      </fieldset>
+      <section className="sketch-grid-section sketch-grid-color-section" data-testid="sketch-grid-colors">
+        <span className="sketch-grid-section-label">{t('颜色', 'Colors')}</span>
+        <div className="sketch-grid-color-swatches">
+          {(['dark', 'light'] as const).map(role => {
+            const label = role === 'dark' ? t('暗', 'Dark') : t('亮', 'Light')
+            return (
+              <label className="sketch-grid-color-option" key={role} data-grid-color-role={role}>
+                <ColorSwatchPicker
+                  disabled={readOnly}
+                  label={label}
+                  value={palette[role]}
+                  onChange={value => {
+                    if (readOnly) return
+                    // The picker emits color(srgb … / a) when opacity is lowered.
+                    // Sketch grids store opaque #rrggbb, so normalize instead of
+                    // rejecting every value that is not a six-digit hex.
+                    const color = opaqueHexColor(value)
+                    if (!color) return
+                    if (isSquare) setSquare(previous => ({ ...previous, [role]: color }))
+                    else update({ [role]: color })
+                  }}
+                />
+                <span>{label}</span>
+              </label>
+            )
+          })}
+        </div>
+      </section>
       {!valid && <p role="alert">{t('请检查尺寸范围，布局列宽必须大于零。', 'Check the input ranges and keep the column width positive.')}</p>}
       {message && <p role="status">{message}</p>}
       <footer>
-        <button type="button" disabled={!valid || readOnly} onClick={setDefault}>{t('设为默认设置', 'Make default settings')}</button>
+        <label className="sketch-grid-switch sketch-grid-default-switch">
+          <input
+            type="checkbox"
+            role="switch"
+            data-testid="sketch-grid-save-default"
+            disabled={!valid || readOnly}
+            checked={saveAsDefault}
+            onChange={event => { if (!readOnly) setSaveAsDefault(event.target.checked) }}
+          />
+          <span>{t('保存为默认设置', 'Save as default settings')}</span>
+        </label>
         <button type="button" onClick={close}>{t('取消', 'Cancel')}</button>
         <button type="button" className="primary" disabled={!valid || readOnly} onClick={() => {
           const committed = commitPendingDrafts()
           if (committed) save(committed.square, committed.layout, 'all')
-        }}>{t('应用', 'Apply')}</button>
+        }}>{t('确认', 'OK')}</button>
       </footer>
     </div>
   </div>, document.body)

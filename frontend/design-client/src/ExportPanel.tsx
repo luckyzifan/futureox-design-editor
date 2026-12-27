@@ -288,6 +288,8 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   const { locale, uiMode } = useInterfacePreferences()
   const tx = (zh: string, en: string) => locale === 'en' ? en : zh
   const selectionPresets = initialTarget === 'selection-presets'
+  const [expandedFullExport, setExpandedFullExport] = useState(false)
+  const compactFigmaAssets = uiMode === 'figma' && (initialTarget === 'assets' || initialTarget === 'selection-presets') && !expandedFullExport
   const [kind, setKind] = useState<ExportTarget['kind'] | 'assets'>(initialTarget === 'page' ? 'page' : initialTarget ? 'assets' : s.selection.length ? 'selection' : 'page')
   const [pickCanvas,setPickCanvas]=useState<HTMLElement|null>(null)
   const picking=useRef(false)
@@ -428,7 +430,17 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     const active = typeof document !== 'undefined' ? document.activeElement : null
     if (active instanceof HTMLElement && active !== document.body) returnFocusRef.current = active
   }, [])
-  useModalOwnership(dialog, closeButton, returnFocusRef.current, !pickCanvas)
+  useModalOwnership(dialog, closeButton, returnFocusRef.current, !pickCanvas && !compactFigmaAssets)
+  useLayoutEffect(() => {
+    if (!compactFigmaAssets || pickCanvas) return
+    closeButton.current?.focus({ preventScroll: true })
+    return () => {
+      const opener = returnFocusRef.current
+      if (opener?.isConnected && opener !== document.body && !opener.closest('[inert]')) {
+        opener.focus({ preventScroll: true })
+      }
+    }
+  }, [compactFigmaAssets, pickCanvas])
   useModalEscape(!pickCanvas, onClose)
   const videoReady = useVideoEncodeAvailable()
   const pageClips = (s.doc.animations || []).filter(clip => clip.pageId === s.page)
@@ -1566,6 +1578,46 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       return { source: null, name: '', error: error instanceof Error ? error.message : String(error) }
     }
   }, [interactivePreviewOpen, htmlPreviewKey])
+  if (compactFigmaAssets) {
+    return (
+      <div className="figma-export-floating-host" data-testid="figma-export-floating-card">
+        <section
+          className="design-tools export-panel export-panel-figma-compact"
+          data-ui-mode="figma"
+          role="dialog"
+          aria-modal="false"
+          aria-label={tx('导出', 'Export')}
+          tabIndex={-1}
+          ref={dialog}
+          onKeyDown={(event) => modalKeyDown(event, onClose)}
+        >
+          <header className="figma-export-compact-header">
+            <strong>{tx('导出', 'Export')}</strong>
+            <button
+              ref={closeButton}
+              type="button"
+              className="dialog-close-btn"
+              onClick={onClose}
+              aria-label={tx('关闭切图', 'Close export')}
+            >
+              ×
+            </button>
+          </header>
+          <div className="export-panel-body figma-export-compact-body">
+            <Suspense fallback={<p role="status">{tx('正在读取导出预设…', 'Loading export presets…')}</p>}>
+              <AllAssetsExport
+                editor={editor}
+                selectionOnly={selectionPresets}
+                compactFigma
+                onOpenFullExport={() => setExpandedFullExport(true)}
+                onClose={onClose}
+              />
+            </Suspense>
+          </div>
+        </section>
+      </div>
+    )
+  }
   return (
     <>
     {pickCanvas && <ExportRegionPicker editor={editor} canvas={pickCanvas} english={locale==='en'} onCancel={stopPicking} onPick={box=>{

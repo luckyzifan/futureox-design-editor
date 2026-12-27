@@ -167,6 +167,7 @@ test('batch rename isolates Figma tokens, fixes locked-layer wording and shows i
   const rename = dialog.querySelector<HTMLInputElement>('.batch-rename-field-wide input')!
   expect(rename.placeholder).toContain('$&')
   expect(rename.placeholder).not.toContain('%')
+  await act(async () => dialog.querySelector<HTMLButtonElement>('[data-testid="batch-rename-more-toggle"]')!.click())
   const help = dialog.querySelector('[data-batch-rename-syntax-help]')!.textContent || ''
   expect(help).toContain('$&')
   expect(help).not.toMatch(/Sketch|%[nN*wph]/)

@@ -233,6 +233,11 @@ test('#4727a the Document Settings fonts tab follows the live selection', async 
   editor.select([text.id])
   mount()
   await render(<ColorPanel editor={editor} onClose={() => {}} exports={new ExportOwner()} initialTab="fonts" />)
+  // #8167: Sketch Document Settings opens on General with 3 icon+label tabs;
+  // switching to Embedded Fonts follows the live selection.
+  const fontsTab = document.querySelector<HTMLButtonElement>('[role="tab"][data-tab="fonts"]')!
+  expect(fontsTab).not.toBeNull()
+  await act(async () => { fontsTab.click() })
   const apply = [...document.querySelectorAll('button')].find(button => button.textContent?.includes('应用所选文字'))!
   expect(apply).not.toBeNull()
   expect(apply.textContent).toContain('应用所选文字（1）')

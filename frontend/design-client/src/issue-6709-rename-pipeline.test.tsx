@@ -448,6 +448,7 @@ test('#6709.4.3 BatchRenameDialog groups sequence toggles with spacing and gives
 
   await act(async () => { root.render(<BatchRenameDialog editor={editor} />) })
   await act(async () => { await dispatchEditorCommand(editor, 'rename') })
+  await act(async () => { document.querySelector<HTMLButtonElement>('[data-testid="batch-rename-more-toggle"]')?.click() })
 
   const sequenceRow = document.querySelector<HTMLElement>('.batch-rename-options.batch-rename-sequence-options')
   expect(sequenceRow).not.toBeNull()

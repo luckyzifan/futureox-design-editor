@@ -779,7 +779,7 @@ describe('#7511: LayoutGuidePanel, CanvasGuides, SketchGridSettingsDialog, and s
         .find(btn => btn.textContent === text)
 
     const centerBtn = dialogBtn('居中')
-    const applyBtn = dialogBtn('应用')
+    const applyBtn = dialogBtn('确认')
     expect(centerBtn).toBeTruthy()
     expect(applyBtn).toBeTruthy()
 
@@ -816,7 +816,7 @@ describe('#7511: LayoutGuidePanel, CanvasGuides, SketchGridSettingsDialog, and s
       await flush()
     })
     await act(async () => {
-      dialogBtn('应用')?.click()
+      dialogBtn('确认')?.click()
       await flush()
     })
     const map2 = sketchGridMap(editor.state.doc)
@@ -837,7 +837,7 @@ describe('#7511: LayoutGuidePanel, CanvasGuides, SketchGridSettingsDialog, and s
       await flush()
     })
     await act(async () => {
-      dialogBtn('应用')?.click()
+      dialogBtn('确认')?.click()
       await flush()
     })
     const map3 = sketchGridMap(editor.state.doc)

@@ -74,12 +74,17 @@ describe('#5024 ExportPanel assets batch mode, NodeExportPanel preview/512w+512h
     await act(async () => {
       root.render(<ExportPanel editor={ed} initialTarget="assets" onClose={() => {}} />)
     })
+    // Figma 126 compact floating card (#8165): also omits presets card and HTML/Tailwind buttons.
     expect(mount.querySelector('[data-testid="export-panel-presets-card"]')).toBeNull()
     expect(mount.textContent).not.toContain('复制为 HTML')
     expect(mount.textContent).not.toContain('预览 HTML')
     expect(mount.textContent).not.toContain('复制 Tailwind HTML')
 
-    // Switching to page target restores presets card and HTML handoff controls.
+    // In full ExportPanel (Sketch mode assets target), switching to page target restores presets card and HTML handoff controls.
+    await act(async () => {
+      interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
+    })
+    expect(mount.querySelector('[data-testid="export-panel-presets-card"]')).toBeNull()
     const pageRadio = [...mount.querySelectorAll<HTMLInputElement>('input[name="export-target"]')][0]
     await act(async () => { pageRadio.click() })
     expect(mount.querySelector('[data-testid="export-panel-presets-card"]')).not.toBeNull()
