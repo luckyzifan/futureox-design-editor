@@ -450,3 +450,38 @@ test('only a still-mounted exact GPU cohort may suppress a preview while returni
   ready.clear()
   expect(proof()).toBe(false)
 })
+
+test('release preserves both motion layers but disposal retires all backing dimensions',async()=>{
+ const h=paired()
+ await h.receive(0);await h.receive(1)
+ const size=()=>[h.canvas.width,h.canvas.height,h.detail.width,h.detail.height]
+ const before=size()
+ expect(before.every(n=>n>0)).toBe(true)
+ expect(h.owner.project(centered(2))).toBe(true)
+ h.owner.endProjection()
+ expect(size()).toEqual(before)
+ expect(h.owner.project(centered(1.1))).toBe(true)
+ h.owner.dispose()
+ expect(h.canvas.hidden && h.detail.hidden).toBe(true)
+ expect(size()).toEqual([0,0,0,0])
+ expect(h.owner.project(centered(1))).toBe(false)
+ h.owner.dispose()
+ expect(h.stop).toHaveBeenCalledOnce()
+})
+
+test('an uncovered replacement retires the old pair before acquiring the new lease',async()=>{
+ const h=paired()
+ try {
+  await h.receive(0);await h.receive(1)
+  h.owner.prepare({...camera,width:1598,height:1564,view:{x:4000,y:40,zoom:2}},2)
+  expect([h.canvas.width,h.canvas.height,h.detail.width,h.detail.height]).toEqual([0,0,0,0])
+  expect(h.owner.project(centered(1.1))).toBe(false)
+  await tick()
+  expect(h.frame).toHaveBeenCalledTimes(3)
+  const {width,height}=h.frame.mock.calls[2][0]
+  h.canvas.width=width; h.canvas.height=height
+  h.deliver(3,width,height);h.replies[2](3)
+  await tick()
+  expect(h.owner.project({x:2000,y:20,zoom:1})).toBe(true)
+ }finally{h.owner.dispose()}
+})

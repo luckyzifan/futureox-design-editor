@@ -151,6 +151,17 @@ export class NativeMotion {
   private canvasRoot?: HTMLElement
   private transform?: {x:number; y:number; ratio:number}
   private reveal?: () => void
+  // A hidden canvas retains its pixel store across React owner changes.
+  // Reset both dimensions only after the old image has been retired. A
+  // gesture release alone still leaves the two certified levels warm.
+  private retireSurfaces() {
+    for (const layer of [this.stage,this.detailStage]) {
+      if (!layer?.hidden) continue
+      if (layer.width) layer.width = 0
+      if (layer.height) layer.height = 0
+    }
+    this.transform = undefined
+  }
   private hide() {
     if (this.displayed) this.displayed.hidden = true
     this.displayed = undefined
@@ -260,9 +271,11 @@ export class NativeMotion {
     if (this.warmingDetail || !camera) this.cancelArrival?.()
     this.current = camera ? {camera,revision:++this.revision,dpr,gesture:this.gesture} : undefined
     if (!this.idleOnly && this.basis && this.show(this.basis)) return
+    const retiring = this.idleOnly && (!!this.basis || !camera)
     this.basis = this.detail = undefined
     this.endProjection()
-    if (this.detailStage) this.detailStage.width = 0
+    if (retiring) this.retireSurfaces()
+    else if (this.detailStage) this.detailStage.width = 0
     this.next = this.current
     if (this.next && !this.busy) void this.drain()
   }
@@ -401,6 +414,8 @@ export class NativeMotion {
     this.cancelArrival?.()
     this.next = this.current = this.basis = this.detail = undefined
     this.accept = undefined
+    if (this.idleOnly) this.retireSurfaces()
+    this.canvasRoot = undefined
     if (activeMotion === this) {
       activeMotion = undefined
       this.receiver?.()
