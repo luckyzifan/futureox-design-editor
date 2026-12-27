@@ -1,7 +1,8 @@
 import { insertTextWithNeighborStyle, replaceTextRange, styleTextRange } from '../../text'
-import type { DesignNode, TextCase, TextRun } from '../../model'
+import type { DesignNode, Paint, TextCase, TextRun } from '../../model'
 import { PluginApiError } from './errors'
 import { hexToFigmaColor, type FigmaColorSpace } from './colors'
+import { toFigmaFills } from './figma-paints'
 import { styleName } from './system-font-style'
 import { normalizeSafePrototypeUrl } from '../../safe-url'
 
@@ -23,8 +24,45 @@ function solidTextPaint(value: string, opacity = 1, colorSpace: FigmaColorSpace 
   }
 }
 
+function normalizeNodeTextFill(fill: Paint): Paint {
+  return {
+    ...fill,
+    opacity: typeof fill.opacity === 'number' && Number.isFinite(fill.opacity) ? fill.opacity : 1,
+    visible: fill.visible ?? true,
+    blend: fill.blend ?? 'normal',
+    stops: Array.isArray(fill.stops) ? fill.stops : [],
+    angle: typeof fill.angle === 'number' && Number.isFinite(fill.angle) ? fill.angle : 0,
+  }
+}
+
+function normalizeRunsInRange(runs: readonly TextRun[] | undefined, start: number, end: number): TextRun[] {
+  if (!runs?.length || start >= end) return []
+  const valid = runs.filter(
+    run =>
+      Number.isFinite(run.start) &&
+      Number.isFinite(run.end) &&
+      run.end > run.start &&
+      run.end > start &&
+      run.start < end,
+  )
+  if (valid.length <= 1) return valid
+  let sorted = true
+  for (let i = 1; i < valid.length; i++) {
+    if (valid[i].start < valid[i - 1].start) {
+      sorted = false
+      break
+    }
+  }
+  return sorted ? valid : valid.slice().sort((a, b) => a.start - b.start)
+}
+
 function makeReaders(node: DesignNode, helpers?: TextSegmentHelpers) {
   const style = node.textStyle
+  const styleDecoration = style as (typeof style & {
+    strikethrough?: boolean
+    underline?: boolean
+    textDecoration?: string
+  }) | undefined
   const familyOf = helpers?.familyOf ?? (id => (id === 'default' ? 'Noto Sans SC' : id))
   const styleNameOf = helpers?.styleNameOf ?? styleName
   const colorSpace = helpers?.colorSpace ?? 'srgb'
@@ -32,7 +70,7 @@ function makeReaders(node: DesignNode, helpers?: TextSegmentHelpers) {
     helpers?.nodeFills
       ? helpers.nodeFills()
       : node.fills.length
-        ? node.fills.map(f => solidTextPaint(f.color, f.opacity, colorSpace))
+        ? toFigmaFills(node.fills.map(normalizeNodeTextFill), undefined, undefined, undefined, colorSpace)
         : [solidTextPaint('#000000', 1, colorSpace)]
 
   return {
@@ -60,8 +98,18 @@ function makeReaders(node: DesignNode, helpers?: TextSegmentHelpers) {
     },
     fills: (run?: TextRun) => (run?.color ? [solidTextPaint(run.color, 1, colorSpace)] : baseFills()),
     hyperlink: (run?: TextRun) => (run?.link ? { type: 'URL', value: run.link } : null),
-    textDecoration: (run?: TextRun) =>
-      run?.strikethrough ? 'STRIKETHROUGH' : run?.underline ? 'UNDERLINE' : 'NONE',
+    textDecoration: (run?: TextRun) => {
+      const strike = run?.strikethrough ?? styleDecoration?.strikethrough
+      if (strike) return 'STRIKETHROUGH'
+      const underline = run?.underline ?? styleDecoration?.underline
+      if (underline) return 'UNDERLINE'
+      if (run?.strikethrough === false || run?.underline === false) return 'NONE'
+      if (typeof styleDecoration?.textDecoration === 'string') {
+        const normalized = styleDecoration.textDecoration.toUpperCase()
+        if (normalized === 'STRIKETHROUGH' || normalized === 'UNDERLINE') return normalized
+      }
+      return 'NONE'
+    },
     textCase: (run?: TextRun) => {
       const value = run?.textCase ?? style?.textCase
       return value === 'upper'
@@ -155,12 +203,14 @@ export function styledTextSegments(
     else segments.push({ start: from, end: to, values, signature })
   }
   let cursor = start
-  for (const run of node.textRuns ?? []) {
-    if (run.end <= start) continue
-    if (run.start >= end) break
-    append(cursor, run.start)
-    cursor = Math.min(run.end, end)
-    append(Math.max(run.start, start), cursor, run)
+  for (const run of normalizeRunsInRange(node.textRuns, start, end)) {
+    const runStart = Math.max(run.start, cursor)
+    const runEnd = Math.min(run.end, end)
+    if (runEnd <= cursor) continue
+    if (runStart > cursor) append(cursor, runStart)
+    append(runStart, runEnd, run)
+    cursor = runEnd
+    if (cursor >= end) break
   }
   append(cursor, end)
   return segments.map(({ start, end, values }) => ({
@@ -198,13 +248,14 @@ export function readTextRangeFontNames(
     if (!names.has(key)) names.set(key, name)
   }
   let cursor = start
-  for (const run of node.textRuns ?? []) {
-    if (run.end <= cursor) continue
-    if (run.start >= end) break
-    if (run.start > cursor) add()
+  for (const run of normalizeRunsInRange(node.textRuns, start, end)) {
+    const runStart = Math.max(run.start, cursor)
+    const runEnd = Math.min(run.end, end)
+    if (runEnd <= cursor) continue
+    if (runStart > cursor) add()
     add(run)
-    cursor = Math.min(end, run.end)
-    if (cursor === end) break
+    cursor = runEnd
+    if (cursor >= end) break
   }
   if (cursor < end) add()
   return [...names.values()]

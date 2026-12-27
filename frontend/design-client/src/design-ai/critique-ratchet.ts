@@ -120,7 +120,7 @@ function parseSinglePanelistBody(body: string): {
     }
   }
 
-  const scoreMatch = /(?:^|\n)\s*(?:score|评分)\s*[:：]\s*([0-9]+(?:\.[0-9]+)?)(?:\s*\/\s*10)?/i.exec(trimmed)
+  const scoreMatch = /(?:^|\r?\n)\s*(?:score|评分)\s*[:：]\s*([0-9]+(?:\.[0-9]+)?)(?:\s*\/\s*10(?:\.0+)?)?\s*(?:\r?\n|$)/i.exec(trimmed)
   const score = scoreMatch ? validScore(Number(scoreMatch[1])) : null
   const lines = trimmed.split(/\r?\n/).map(l => l.trim()).filter(Boolean)
   const issues = lines
@@ -245,12 +245,19 @@ export function createCritiqueRatchet<TSnapshot = unknown>(options: {
         return terminalDecision
       }
       const round = history.length + 1
-      if (!parsed.complete) {
+      const invalidRoles = SCORING_ROLES.filter(role => validScore(parsed.scores?.[role]) === null)
+      if (!parsed.complete || invalidRoles.length > 0) {
+        const missingRoles = [...new Set([...(parsed.missingRoles ?? []), ...invalidRoles])]
+        const sanitizedScores: Partial<Record<ScoringPanelistRole, number>> = {}
+        for (const role of SCORING_ROLES) {
+          const valid = validScore(parsed.scores?.[role])
+          if (valid !== null) sanitizedScores[role] = valid
+        }
         const rec: CritiqueRoundRecord<TSnapshot> = {
           round,
           composite: null,
-          scores: parsed.scores,
-          missingRoles: parsed.missingRoles,
+          scores: sanitizedScores,
+          missingRoles,
           entries: parsed.entries,
           snapshot,
         }
@@ -262,8 +269,8 @@ export function createCritiqueRatchet<TSnapshot = unknown>(options: {
           threshold,
           composite: null,
           bestRound: best,
-          missingRoles: parsed.missingRoles,
-          reason: `Missing required panelist scores: ${parsed.missingRoles.join(', ')}`,
+          missingRoles,
+          reason: `Missing or invalid required panelist scores: ${missingRoles.join(', ')}`,
         }
         if (round >= maxRounds) terminalDecision = decision
         return decision
@@ -303,7 +310,7 @@ export function createCritiqueRatchet<TSnapshot = unknown>(options: {
           round,
           maxRounds,
           threshold,
-          composite,
+          composite: best.composite,
           bestRound: best,
           missingRoles: [],
           reason: `Reached maxRounds (${maxRounds}); shipping best round #${best.round} (${best.composite?.toFixed(2)}).`,
@@ -367,21 +374,33 @@ export function seedCritiqueFromLinter(report: DesignLintReport): ParsedPanelist
     }
   }
 
-  const entries: PanelistEntry[] = SCORING_ROLES.map(role => ({
-    role,
-    score: report.byAxis[role],
-    summary: byRole[role].length === 0
-      ? `No deterministic ${role} lint issues across ${report.scannedNodes} layers.`
-      : `${byRole[role].length} deterministic ${role} issue(s) found.`,
-    issues: byRole[role],
-    raw: JSON.stringify({ score: report.byAxis[role], issues: byRole[role] }),
-  }))
+  const scores: Partial<Record<ScoringPanelistRole, number>> = {}
+  const missingRoles: ScoringPanelistRole[] = []
+  const malformedRoles: PanelistRole[] = []
+  const entries: PanelistEntry[] = SCORING_ROLES.map(role => {
+    const score = validScore(report.byAxis?.[role])
+    if (score !== null) {
+      scores[role] = score
+    } else {
+      missingRoles.push(role)
+      malformedRoles.push(role)
+    }
+    return {
+      role,
+      score,
+      summary: byRole[role].length === 0
+        ? `No deterministic ${role} lint issues across ${report.scannedNodes} layers.`
+        : `${byRole[role].length} deterministic ${role} issue(s) found.`,
+      issues: byRole[role],
+      raw: JSON.stringify({ score, issues: byRole[role] }),
+    }
+  })
 
   return {
     entries,
-    scores: { ...report.byAxis },
-    missingRoles: [],
-    malformedRoles: [],
-    complete: true,
+    scores,
+    missingRoles,
+    malformedRoles,
+    complete: missingRoles.length === 0,
   }
 }

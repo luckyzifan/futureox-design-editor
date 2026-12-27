@@ -58,10 +58,14 @@ export function displayTileBudget(width: number, height: number, dpr: number, hd
  * at 128 MiB), so the floor only guards degenerate tiny budgets; it must
  * never lift a plan past the resident budget. */
 export function budgetTileLimit(residentBudgetBytes: number, floatCompositing: boolean): number {
+  if (!Number.isFinite(residentBudgetBytes) || residentBudgetBytes < 0)
+    throw new RangeError('Invalid display tile budget')
   const bytesPerPixel = floatCompositing ? 28 : 8
   return Math.max(16, Math.min(256, Math.floor(residentBudgetBytes / (TILE_SIDE * TILE_SIDE * bytesPerPixel))))
 }
 export function tileLevel(zoom: number) {
+  if (!Number.isFinite(zoom) || zoom <= 0)
+    throw new RangeError('Invalid tile zoom')
   return Math.max(1 / 512, Math.min(512, 2 ** (Math.ceil(Math.log2(zoom) * 4) / 4)))
 }
 export function calculateDynamicDensity(
@@ -468,7 +472,7 @@ export function devicePixelPhase(position: number, dpr: number) {
   const device = position * dpr
   if (!Number.isFinite(device) || !Number.isFinite(dpr) || dpr <= 0)
     throw new Error('Invalid device pixel phase')
-  return device - Math.floor(device)
+  return normalizeRasterPhase(device).phase
 }
 
 /** Dynamic tile density by zoom scale:

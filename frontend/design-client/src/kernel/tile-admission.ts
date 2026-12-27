@@ -63,7 +63,15 @@ export function* residentTiles<T>(...groups: Iterable<T>[]): Generator<T> {
   for (const group of groups) yield* group
 }
 
+function hasValidTileDimensions(tile: Payload): boolean {
+  return typeof tile.width === 'number' && typeof tile.height === 'number' &&
+    Number.isFinite(tile.width) && Number.isFinite(tile.height) &&
+    tile.width >= 0 && tile.height >= 0 &&
+    Number.isFinite(tile.width * tile.height * 8)
+}
+
 function tileResidencyBytes(tile: Payload) {
+  if (!hasValidTileDimensions(tile)) return Number.POSITIVE_INFINITY
   let bytes = 0
   let buffer: ArrayBufferLike | undefined
   if (tile.bytes?.byteLength) { buffer = tile.bytes.buffer; bytes += buffer.byteLength }
@@ -77,6 +85,7 @@ function tileResidencyBytes(tile: Payload) {
 }
 
 function tileAllocations(tile: Payload): [object | number, number][] {
+  if (!hasValidTileDimensions(tile)) throw new RangeError('Invalid tile dimensions')
   const allocations: [object | number, number][] = []
   const buffer = tile.bytes?.byteLength ? tile.bytes.buffer : undefined
   if (buffer) allocations.push([buffer, buffer.byteLength])
@@ -314,6 +323,18 @@ export class TileAdmissionTracker<T extends AdmissionTile> {
   }
 
   plan(live: ReadonlyMap<string, T>, incoming: T, options: TileAdmissionOptions<T>): TileAdmissionPlan<T> {
+    if (!hasValidTileDimensions(incoming)) {
+      const diagnostic = Object.freeze({
+        proposedBytes: Number.POSITIVE_INFINITY,
+        budgetBytes: options.budget,
+        heldCount: 0,
+        usedCount: options.used.size,
+        pinnedCount: 0,
+        incomingBytes: Number.POSITIVE_INFINITY,
+        reserveBytes: options.reserveBytes || 0,
+      })
+      throw new TileAdmissionBudgetError(diagnostic)
+    }
     try {
       if (this.mapRef !== live || this.mapSize !== live.size) {
         // Index only a stable map once large enough to amortize node allocation.
@@ -381,7 +402,7 @@ export class TileAdmissionTracker<T extends AdmissionTile> {
         this.heldTickets.push(this.addTicket(tile, ++this.maxOrder, false))
       }
       const bytes = this.residenceBytes
-      const pinned = bytes > options.budget ? new Set<string>() : undefined
+      const pinned = (!Number.isFinite(bytes) || bytes < 0 || bytes > options.budget) ? new Set<string>() : undefined
       let pinnedCount = 0
       for (const [key, tile] of map) if (options.pinned(key, tile)) {
         pinnedCount++
@@ -389,7 +410,7 @@ export class TileAdmissionTracker<T extends AdmissionTile> {
       }
       if (pinned) {
         for (const [key, tile] of map) {
-          if (this.residenceBytes <= options.budget) break
+          if (Number.isFinite(this.residenceBytes) && this.residenceBytes >= 0 && this.residenceBytes <= options.budget) break
           if (pinned.has(key) || options.used.has(tile)) continue
           map.delete(key); retired.add(tile)
           const entry = this.entries.get(key)
@@ -400,7 +421,7 @@ export class TileAdmissionTracker<T extends AdmissionTile> {
       const diagnostic = Object.freeze({ proposedBytes: finalBytes, budgetBytes: options.budget,
         heldCount: held.length, usedCount: options.used.size, pinnedCount,
         incomingBytes: tileResidencyBytes(incoming), reserveBytes: options.reserveBytes || 0 })
-      if (!Number.isSafeInteger(options.budget) || options.budget < 0 || finalBytes > options.budget)
+      if (!Number.isSafeInteger(options.budget) || options.budget < 0 || !Number.isFinite(finalBytes) || finalBytes < 0 || finalBytes > options.budget)
         throw new TileAdmissionBudgetError(diagnostic)
       this.mapRef = map; this.mapSize = map.size
       return { map, retired, bytes: finalBytes, held, diagnostic }
@@ -413,6 +434,18 @@ export class TileAdmissionTracker<T extends AdmissionTile> {
 
 function planTileAdmissionUntracked<T extends AdmissionTile>(live: ReadonlyMap<string, T>, incoming: T,
   options: TileAdmissionOptions<T>): TileAdmissionPlan<T> {
+  if (!hasValidTileDimensions(incoming)) {
+    const diagnostic = Object.freeze({
+      proposedBytes: Number.POSITIVE_INFINITY,
+      budgetBytes: options.budget,
+      heldCount: 0,
+      usedCount: options.used.size,
+      pinnedCount: 0,
+      incomingBytes: Number.POSITIVE_INFINITY,
+      reserveBytes: options.reserveBytes || 0,
+    })
+    throw new TileAdmissionBudgetError(diagnostic)
+  }
   const map = touchCompositeContributors(live, options.used), retired = new Set<T>()
   const replaced = map.get(incoming.key)
   if (replaced) retired.add(replaced)
@@ -428,10 +461,16 @@ function planTileAdmissionUntracked<T extends AdmissionTile>(live: ReadonlyMap<s
     seenHeld.add(tile)
     if (map.get(tile.key) !== tile) held.push(tile)
   }
-  let bytes = estimatedTileResidencyBytes(residentTiles(map.values(), held))
+  const allValid = () => {
+    for (const tile of residentTiles(map.values(), held)) {
+      if (!hasValidTileDimensions(tile)) return false
+    }
+    return true
+  }
+  let bytes = allValid() ? estimatedTileResidencyBytes(residentTiles(map.values(), held)) : Number.POSITIVE_INFINITY
   // Most incoming tiles fit outright. Only eviction needs a removable ledger
   // that records every alias owner for each backing allocation.
-  const pinned = bytes > options.budget ? new Set<string>() : undefined
+  const pinned = (!Number.isFinite(bytes) || bytes < 0 || bytes > options.budget) ? new Set<string>() : undefined
   let pinnedCount = 0
   for (const [key, tile] of map) if (options.pinned(key, tile)) {
     pinnedCount++
@@ -440,16 +479,16 @@ function planTileAdmissionUntracked<T extends AdmissionTile>(live: ReadonlyMap<s
   if (pinned) {
     const ledger = new TileResidencyLedger(residentTiles(map.values(), held))
     for (const [key, tile] of map) {
-      if (ledger.bytes <= options.budget) break
+      if (Number.isFinite(ledger.bytes) && ledger.bytes >= 0 && ledger.bytes <= options.budget) break
       if (pinned.has(key) || options.used.has(tile)) continue
       map.delete(key); retired.add(tile); ledger.remove(tile)
     }
-    bytes = ledger.bytes
+    bytes = allValid() ? ledger.bytes : Number.POSITIVE_INFINITY
   }
   const diagnostic = Object.freeze({ proposedBytes: bytes, budgetBytes: options.budget, heldCount: held.length,
     usedCount: options.used.size, pinnedCount, incomingBytes: tileResidencyBytes(incoming),
     reserveBytes: options.reserveBytes || 0 })
-  if (!Number.isSafeInteger(options.budget) || options.budget < 0 || bytes > options.budget)
+  if (!Number.isSafeInteger(options.budget) || options.budget < 0 || !Number.isFinite(bytes) || bytes < 0 || bytes > options.budget)
     throw new TileAdmissionBudgetError(diagnostic)
   return { map, retired, bytes, held, diagnostic }
 }
@@ -471,6 +510,6 @@ export function retireRejectedTile<T extends AdmissionTile>(incoming: T, survivo
   const live = [...survivors]
   try { retirement.retire([incoming], live) }
   finally {
-    if (incoming.gpuTile && !live.some(tile => tile.gpuTile === incoming.gpuTile)) release([incoming.gpuTile])
+    if (incoming.gpuTile !== undefined && !live.some(tile => tile.gpuTile === incoming.gpuTile)) release([incoming.gpuTile])
   }
 }

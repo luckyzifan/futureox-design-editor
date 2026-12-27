@@ -100,7 +100,13 @@ async function readDocument(operation, method, args, params, context, terminalSi
 
 function escapeText(value, max = 120) {
   const text = value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim()
-  return JSON.stringify(text.length > max ? text.slice(0, max) + '…' : text)
+  if (text.length <= max) return JSON.stringify(text)
+  let cut = max
+  if (cut > 0) {
+    const last = text.charCodeAt(cut - 1)
+    if (last >= 0xd800 && last <= 0xdbff) cut -= 1
+  }
+  return JSON.stringify(text.slice(0, cut) + '…')
 }
 
 function formatGridTrack(track) {
@@ -147,9 +153,10 @@ function layerLine(node, depth) {
   } else if (node.instanceOrigin) {
     parts.push(`inherited-instance=${node.instanceOrigin.owner}`)
   }
-  if (node.layout && node.layout.mode !== 'none') {
+  if (isRecord(node.layout) && typeof node.layout.mode === 'string' && node.layout.mode && node.layout.mode !== 'none') {
     const padding = Array.isArray(node.layout.padding) ? node.layout.padding.join(',') : ''
-    const layoutParts = [`stack=${node.layout.mode}`, `gap=${node.layout.gap}`]
+    const layoutParts = [`stack=${node.layout.mode}`]
+    if (Number.isFinite(node.layout.gap)) layoutParts.push(`gap=${node.layout.gap}`)
     if (node.layout.mode === 'grid') {
       if (Number.isFinite(node.layout.lineGap)) layoutParts.push(`lineGap=${node.layout.lineGap}`)
       if (Number.isInteger(node.layout.columns) && node.layout.columns > 0) layoutParts.push(`columns=${node.layout.columns}`)

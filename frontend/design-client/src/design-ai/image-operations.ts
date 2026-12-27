@@ -1,5 +1,5 @@
 import type { Editor } from '../engine'
-import { inverse, multiply, translate } from '../commands/affine'
+import { multiply, translate, tryInverse } from '../commands/affine'
 import { isProtectedPage } from '../fig-document'
 import { figmaDevMode } from '../figma-dev-mode'
 import { contoursToNetwork, worldMatrix } from '../geometry'
@@ -94,11 +94,20 @@ export type TraceCommit = { frameId: string; pathCount: number; groupCount: numb
 export function commitTracedImage(editor: Editor, source: DesignNode, result: VectorizeResult): TraceCommit {
   const pageId = findNodePageId(editor, source.id) ?? editor.state.page
   assertImageWriteAllowed(editor, pageId)
+  if (
+    !Number.isFinite(source.width) || !Number.isFinite(source.height) || source.width <= 0 || source.height <= 0 ||
+    !Number.isFinite(result.width) || !Number.isFinite(result.height) || result.width <= 0 || result.height <= 0
+  ) {
+    throw new Error('矢量化尺寸无效，原图没有改动。')
+  }
   const frame = node('frame', 0, 0, source.width, source.height)
   frame.name = `矢量化 · ${source.name || source.kind}`.slice(0, 200)
   frame.fills = []
   const scaleX = source.width / result.width
   const scaleY = source.height / result.height
+  if (!Number.isFinite(scaleX) || !Number.isFinite(scaleY) || scaleX <= 0 || scaleY <= 0) {
+    throw new Error('矢量化尺寸无效，原图没有改动。')
+  }
   const children: DesignNode[] = []
   for (const group of result.groups) {
     const points = group.contours.flat()
@@ -148,6 +157,13 @@ export function extractVisibleImagePixels(
   nodeHeight: number,
   maxSide = MAX_EXPAND_SIDE,
 ): PixelImage {
+  if (
+    !Number.isFinite(source.width) || !Number.isFinite(source.height) || source.width <= 0 || source.height <= 0 ||
+    !Number.isFinite(nodeWidth) || !Number.isFinite(nodeHeight) || nodeWidth <= 0 || nodeHeight <= 0 ||
+    !Number.isFinite(maxSide) || maxSide <= 0
+  ) {
+    throw new Error('图片尺寸无效，无法扩图。')
+  }
   const sw = Math.max(1, Math.floor(source.width))
   const sh = Math.max(1, Math.floor(source.height))
   if (source.data.length < sw * sh * 4) throw new Error('位图数据不完整，无法扩图。')
@@ -162,7 +178,10 @@ export function extractVisibleImagePixels(
   if (isIdentity) {
     return { width: sw, height: sh, data: new Uint8ClampedArray(source.data) }
   }
-  const inv = inverse(uvTransform)
+  const inv = tryInverse(uvTransform)
+  if (!inv || !inv.every(Number.isFinite)) {
+    throw new Error('图片裁切变换无效，无法扩图。')
+  }
   const rawW = Math.hypot(inv[0] * sw, inv[1] * sh)
   const rawH = Math.hypot(inv[2] * sw, inv[3] * sh)
   if (!(rawW > 0) || !(rawH > 0) || !Number.isFinite(rawW) || !Number.isFinite(rawH)) {
@@ -273,6 +292,22 @@ function encodePixels(image: { width: number; height: number; data: Uint8Clamped
   })
 }
 
+function detachExpandedImageBindingsAndStyle(target: DesignNode) {
+  if (target.bindings && (Object.hasOwn(target.bindings, 'width') || Object.hasOwn(target.bindings, 'height'))) {
+    const nextBindings = { ...target.bindings }
+    delete nextBindings.width
+    delete nextBindings.height
+    if (Object.keys(nextBindings).length > 0) target.bindings = nextBindings
+    else delete target.bindings
+  }
+  if (target.styleRefs && Object.hasOwn(target.styleRefs, 'fills')) {
+    const nextRefs = { ...target.styleRefs }
+    delete nextRefs.fills
+    if (Object.keys(nextRefs).length > 0) target.styleRefs = nextRefs
+    else delete target.styleRefs
+  }
+}
+
 /** Expand a picture layer and fill the new canvas by mirroring its visible
  * edges. Only the currently visible cropped/cover/contain region is extracted
  * and mirror-extended so original visible pixels stay 1:1 while preserving
@@ -309,6 +344,7 @@ export async function commitExpandedImageContent(editor: Editor, source: DesignN
     if (!target) throw new Error('源图层已不存在。')
     const fill = target.fills.find(item => item.id === paintId) ?? target.fills.find(item => item.visible && item.kind === 'image')
     if (!fill) throw new Error('源图层的图片填充已不存在。')
+    detachExpandedImageBindingsAndStyle(target)
     target.width = nextWidth
     target.height = nextHeight
     fill.kind = 'image'
@@ -330,12 +366,28 @@ export async function commitExpandedImageContent(editor: Editor, source: DesignN
 export type ExpandAspect = '1:1' | '4:3' | '16:9' | '9:16'
 
 export function expandedSize(width: number, height: number, aspect: ExpandAspect) {
-  const [w, h] = aspect.split(':').map(Number)
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    throw new RangeError('图片尺寸无效，无法计算扩图尺寸。')
+  }
+  if (typeof aspect !== 'string') {
+    throw new RangeError('扩图比例无效。')
+  }
+  const parts = aspect.split(':')
+  if (parts.length !== 2) throw new RangeError('扩图比例无效。')
+  const w = Number(parts[0])
+  const h = Number(parts[1])
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+    throw new RangeError('扩图比例无效。')
+  }
   const targetRatio = w / h
   const sourceRatio = width / height
-  return targetRatio >= sourceRatio
+  const result = targetRatio >= sourceRatio
     ? { width: height * targetRatio, height }
     : { width, height: width / targetRatio }
+  if (!Number.isFinite(result.width) || !Number.isFinite(result.height) || result.width <= 0 || result.height <= 0) {
+    throw new RangeError('扩图目标尺寸超出有效范围。')
+  }
+  return result
 }
 
 export function expandAspectFor(width: number, height: number): ExpandAspect {
@@ -362,6 +414,7 @@ export function commitExpandedImage(editor: Editor, source: DesignNode, aspect: 
     const fill = target.fills.find(item => item.id === paintId && item.visible && item.kind === 'image')
       ?? target.fills.find(item => item.visible && item.kind === 'image')
     if (!fill) throw new Error('源图层的图片填充已不存在。')
+    detachExpandedImageBindingsAndStyle(target)
     target.width = nextWidth
     target.height = nextHeight
     fill.fit = 'contain'

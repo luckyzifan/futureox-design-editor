@@ -11,7 +11,7 @@ export class JsonLineReader {
     this.buffer = Buffer.allocUnsafe(Math.min(65536, maxBytes))
     this.length = 0
     this.discarding = false
-    this.decoder = new TextDecoder('utf-8', { fatal: true })
+    this.decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
   }
 
   push(chunk) {
@@ -82,7 +82,11 @@ export class JsonLineReader {
   }
 }
 
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+
 export const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value) &&
   (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null)
 export const isRequestId = value => (typeof value === 'string' && value.length > 0 && value.length <= 256 &&
-  !/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u.test(value)) || (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0)
+  value.trim().length > 0 &&
+  !/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u.test(value) &&
+  !LONE_SURROGATE_RE.test(value)) || (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && !Object.is(value, -0))

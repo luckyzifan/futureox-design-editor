@@ -49,6 +49,7 @@ export function createGraphHistoryState(
   let disposed = false
   let syncFrames = options?.syncFrames ?? null
   let commitMutatedKernel = false
+  let inAmend = false
 
   const assertLive = () => {
     if (disposed) throw Error('编辑历史已释放')
@@ -127,9 +128,17 @@ export function createGraphHistoryState(
       } catch (error) {
         if (!scope?.ignoreUndoRedo) {
           graph.undo()
+          if (!inAmend) {
+            // Clear the failed op left on the kernel's redo stack without adding
+            // an undo entry, and clear TS redoSnaps to match the cleared kernel redo.
+            const rollbackJson = augmentedDocumentJson(current, currentPreparedDocumentJson(current))
+            graph.replaceDocument(rollbackJson, { ...scope, ignoreUndoRedo: true })
+            redoSnaps.length = 0
+          }
         } else {
           const rollbackJson = augmentedDocumentJson(current, currentPreparedDocumentJson(current))
           graph.replaceDocument(rollbackJson, { ...scope, ignoreUndoRedo: true })
+          if (!inAmend) redoSnaps.length = 0
         }
         throw error
       }
@@ -270,6 +279,7 @@ export function createGraphHistoryState(
         return result(cancelled.patch)
       }
       commitMutatedKernel = false
+      inAmend = true
       try {
         return this.apply(revision, after, scope)
       } catch (error) {
@@ -283,6 +293,8 @@ export function createGraphHistoryState(
           previousFrameBytes,
           commitMutatedKernel ? { previous, scope } : undefined,
         )
+      } finally {
+        inAmend = false
       }
     },
     undo(): EditResult {
