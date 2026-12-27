@@ -52,6 +52,32 @@ fn smootherstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 }
 
+/// Continuous extension of the SDR Reinhard exposure scalar map outside
+/// `[0, 1]` so wide-gamut negative channels and HDR values above `1.0` match
+/// the SDR boundary continuously without a step discontinuity while staying
+/// strictly monotone in both value and exposure and preserving linear-light
+/// HDR gain for bright values.
+fn expose_extended_scalar(v: f32, j: f32, k: f32, kp1: f32) -> f32 {
+    if !v.is_finite() || !j.is_finite() || !k.is_finite() || !kp1.is_finite() {
+        return v * kp1;
+    }
+    let scale = if j < 0.0 { 1.0 + j / 16.0 } else { 1.0 };
+    let denom1 = scale * k + 1.0;
+    if !(scale > 0.0 && kp1 > 0.0 && denom1 > 0.0) {
+        return v * kp1;
+    }
+    let linear_gain = scale * kp1;
+    if v < 0.0 {
+        return v * linear_gain;
+    }
+    if v <= 1.0 {
+        let vs = v * scale;
+        return vs * kp1 / (vs * k + 1.0);
+    }
+    let g1 = linear_gain / denom1;
+    g1 + (v - 1.0) * linear_gain
+}
+
 /// GLSL `i` / WGSL `ht`: exposure as an inverted Reinhard-like curve around
 /// `k = 10^(2j) − 1`, preserving saturation through the luminance anchor `n`
 /// (restored with a contrast-dependent factor `m`; negative exposure also
@@ -59,30 +85,32 @@ fn smootherstep(edge0: f32, edge1: f32, x: f32) -> f32 {
 fn exposure_adjust(mut c: [f32; 3], j: f32, k: f32, extended: bool) -> [f32; 3] {
     const SATURATION_ANCHOR: f32 = 0.75;
     let kp1 = k + 1.0;
-    if extended {
-        // Extended-range (wide-gamut/HDR) input has no SDR white ceiling to
-        // anchor against; expose it as a linear-light gain so negative P3
-        // channels and HDR headroom survive the SDR rational curve.
-        return c.map(|v| v * kp1);
-    }
     let mut m = 1.0 / (1.0 - SATURATION_ANCHOR) - 1.0;
     let mut n = dot_luma(c);
     let negative = j.min(0.0);
-    m *= 1.0 + n * n * negative / (0.2 - negative);
+    let n_sat = if extended { n.clamp(0.0, 1.0) } else { n };
+    m *= 1.0 + n_sat * n_sat * negative / (0.2 - negative);
     for channel in &mut c {
         *channel += (n - *channel) * SATURATION_ANCHOR;
     }
-    if j < 0.0 {
-        let scale = 1.0 + j / 16.0;
+    if extended {
         for channel in &mut c {
-            *channel *= scale;
+            *channel = expose_extended_scalar(*channel, j, k, kp1);
         }
-        n *= scale;
+        n = expose_extended_scalar(n, j, k, kp1);
+    } else {
+        if j < 0.0 {
+            let scale = 1.0 + j / 16.0;
+            for channel in &mut c {
+                *channel *= scale;
+            }
+            n *= scale;
+        }
+        for channel in &mut c {
+            *channel *= kp1 / (*channel * k + 1.0);
+        }
+        n *= kp1 / (n * k + 1.0);
     }
-    for channel in &mut c {
-        *channel *= kp1 / (*channel * k + 1.0);
-    }
-    n *= kp1 / (n * k + 1.0);
     for channel in &mut c {
         *channel += (*channel - n) * m;
     }
@@ -248,12 +276,9 @@ impl ImageAdjust {
     pub const fn mid_threshold() -> f64 {
         0.5
     }
-    /// All sliders at zero is a no-op for every threshold value, so old
-    /// documents render unchanged whether or not a threshold round-tripped.
-    /// The three carried-only fields (detail/vignette/brightness) join the
-    /// identity check so a non-zero authored value is still preserved by the
-    /// importer instead of collapsing to "no adjustment".
-    pub fn is_identity(&self) -> bool {
+    /// True when the seven rendered sliders are all zero (the render pipeline is
+    /// an exact bit-preserving no-op regardless of carried-only wire fields).
+    pub fn is_render_identity(&self) -> bool {
         self.exposure == 0.0
             && self.contrast == 0.0
             && self.temperature == 0.0
@@ -261,9 +286,23 @@ impl ImageAdjust {
             && self.highlights == 0.0
             && self.shadows == 0.0
             && self.color == 0.0
+    }
+    /// True when both rendered sliders and carried-only wire fields
+    /// (`detail`/`vignette`/`brightness`) are zero, so serialization and
+    /// importers may omit the adjustment block without losing authored data.
+    pub fn is_serialized_identity(&self) -> bool {
+        self.is_render_identity()
             && self.detail == 0.0
             && self.vignette == 0.0
             && self.brightness == 0.0
+    }
+    /// All sliders at zero is a no-op for every threshold value, so old
+    /// documents render unchanged whether or not a threshold round-tripped.
+    /// The three carried-only fields (detail/vignette/brightness) join the
+    /// identity check so a non-zero authored value is still preserved by the
+    /// importer instead of collapsing to "no adjustment".
+    pub fn is_identity(&self) -> bool {
+        self.is_serialized_identity()
     }
     /// Sliders span [-1,1] (the shader itself clamps `globalColor` to that
     /// range; exposure's `10^(2j)` saturates beyond it); the threshold is a
@@ -291,15 +330,15 @@ impl ImageAdjust {
     /// bit.
     pub fn prepare(&self) -> PreparedAdjust<'_> {
         PreparedAdjust {
-            core: PreparedCore::new(self, self.is_identity()),
+            core: PreparedCore::new(self, self.is_render_identity()),
             _marker: PhantomData,
         }
     }
     /// Owning prepared form for a sampler that keeps one authored adjustment
-    /// across many pixels. Identity has no prepared form because it stays on
-    /// the untouched fast path.
+    /// across many pixels. Render identity has no prepared form because it
+    /// stays on the untouched fast path.
     pub fn prepare_owned(&self) -> Option<PreparedImageAdjust> {
-        (!self.is_identity()).then(|| PreparedImageAdjust {
+        (!self.is_render_identity()).then(|| PreparedImageAdjust {
             core: PreparedCore::new(self, false),
         })
     }
@@ -448,7 +487,7 @@ mod prepared_tests {
     /// The pipeline with both powers taken per texel, as it was before
     /// [`ImageAdjust::prepare`].
     fn reference(adjust: &ImageAdjust, rgb: [f32; 3], srgb: bool) -> [f32; 3] {
-        if adjust.is_identity() {
+        if adjust.is_render_identity() {
             return rgb;
         }
         let extended = rgb.iter().any(|v| *v < 0.0 || *v > 1.0);
@@ -532,7 +571,7 @@ mod prepared_tests {
         fn compare(state: &mut u64, checked: &mut u64, adjust: &ImageAdjust) {
             let prepared = adjust.prepare();
             let owned = adjust.prepare_owned();
-            assert_eq!(owned.is_some(), !adjust.is_identity());
+            assert_eq!(owned.is_some(), !adjust.is_render_identity());
             for _ in 0..8 {
                 let rgb = [next(state), next(state), next(state)];
                 for srgb in [true, false] {
@@ -656,5 +695,90 @@ mod prepared_tests {
         };
         let encoded = enc.apply_srgb([0.5, 0.5, 0.5]);
         assert!(encoded[0] > 0.5 && encoded[0] < 0.8, "{encoded:?}");
+    }
+
+    #[test]
+    fn exposure_transitions_continuously_across_sdr_hdr_and_wide_gamut_boundaries() {
+        for exposure in [0.5_f64, 0.25, -0.5, 1.0, -1.0] {
+            let adjust = ImageAdjust {
+                exposure,
+                ..ImageAdjust::default()
+            };
+            let sdr_white = adjust.apply_linear([1.0, 1.0, 1.0]);
+            let hdr_just_above = adjust.apply_linear([1.0001, 1.0001, 1.0001]);
+            for ch in 0..3 {
+                assert!(hdr_just_above[ch].is_finite());
+                assert!(
+                    (hdr_just_above[ch] - sdr_white[ch]).abs() < 0.02,
+                    "exposure={exposure} ch={ch}: sdr={sdr_white:?} hdr={hdr_just_above:?}"
+                );
+            }
+            let sdr_black = adjust.apply_linear([0.0, 0.0, 0.0]);
+            let p3_black = adjust.apply_linear([-0.0001, -0.0001, -0.0001]);
+            for ch in 0..3 {
+                assert!(p3_black[ch].is_finite());
+                assert!(
+                    (p3_black[ch] - sdr_black[ch]).abs() < 0.015,
+                    "exposure={exposure} ch={ch}: sdr={sdr_black:?} p3={p3_black:?}"
+                );
+            }
+            // Direct exposure_adjust continuity across the extended flag switch at [0.5, 0.5, 0.0].
+            let j = exposure as f32;
+            let k = 10_f32.powf(2.0 * j) - 1.0;
+            let sdr_edge = exposure_adjust([0.5, 0.5, 0.0], j, k, false);
+            let p3_just_below = exposure_adjust([0.5, 0.5, -0.0001], j, k, true);
+            for ch in 0..3 {
+                assert!(p3_just_below[ch].is_finite());
+                assert!(
+                    (p3_just_below[ch] - sdr_edge[ch]).abs() < 0.01,
+                    "exposure={exposure} ch={ch}: sdr={sdr_edge:?} p3={p3_just_below:?}"
+                );
+            }
+        }
+        // Positive exposure brightens HDR white; negative exposure darkens it.
+        let hdr = [4.0_f32, 4.0, 4.0];
+        let brighter = ImageAdjust {
+            exposure: 0.5,
+            ..ImageAdjust::default()
+        }
+        .apply_linear(hdr);
+        let darker = ImageAdjust {
+            exposure: -0.5,
+            ..ImageAdjust::default()
+        }
+        .apply_linear(hdr);
+        assert!(brighter[0] > hdr[0], "{brighter:?}");
+        assert!(darker[0] < hdr[0] && darker[0] > 0.0, "{darker:?}");
+    }
+
+    #[test]
+    fn carried_only_fields_preserve_serialized_identity_without_drifting_pixels() {
+        let carried_only = ImageAdjust {
+            detail: 0.5,
+            vignette: -0.25,
+            brightness: 0.1,
+            ..ImageAdjust::default()
+        };
+        assert!(!carried_only.is_serialized_identity());
+        assert!(!carried_only.is_identity());
+        assert!(carried_only.is_render_identity());
+        assert!(carried_only.prepare_owned().is_none());
+
+        let sample = [0.5_f32, 0.25, 0.75];
+        assert_eq!(
+            carried_only.apply_srgb(sample).map(f32::to_bits),
+            sample.map(f32::to_bits)
+        );
+        assert_eq!(
+            carried_only.apply_linear(sample).map(f32::to_bits),
+            sample.map(f32::to_bits)
+        );
+        // Negative control: setting a rendered slider must still activate prepare_owned.
+        let rendered = ImageAdjust {
+            exposure: 0.2,
+            ..carried_only
+        };
+        assert!(!rendered.is_render_identity());
+        assert!(rendered.prepare_owned().is_some());
     }
 }

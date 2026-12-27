@@ -3,7 +3,10 @@
 //! Any other placement is shaded again from the decoded bitmap.
 
 use crate::blend::{Pixel, Surface};
-use std::sync::{Arc, Weak};
+use std::sync::{
+    Arc, Weak,
+    atomic::{AtomicU64, Ordering},
+};
 
 const SLOTS: usize = 2;
 const MAX_PIXELS: u64 = 2_500_000;
@@ -39,16 +42,23 @@ pub fn translation_phase(value: f64) -> Option<(i32, u64)> {
     if !value.is_finite() {
         return None;
     }
-    let floor = value.floor();
+    let mut floor = value.floor();
+    let mut fract = value - floor;
+    if fract >= 1.0 {
+        floor += 1.0;
+        fract = 0.0;
+    } else if fract == 0.0 {
+        fract = 0.0;
+    }
     if !(i32::MIN as f64..=i32::MAX as f64).contains(&floor) {
         return None;
     }
-    Some((floor as i32, (value - floor).to_bits()))
+    Some((floor as i32, fract.to_bits()))
 }
 
 pub struct ImagePlaneCache {
     slots: [Option<Plane>; SLOTS],
-    clock: u64,
+    clock: AtomicU64,
 }
 
 struct Plane {
@@ -61,7 +71,7 @@ struct Plane {
     pixels: Vec<Pixel>,
     qx: Vec<u64>,
     qy: Vec<u64>,
-    used: u64,
+    used: AtomicU64,
 }
 
 /// A cache plane resolved once for a paint. The borrow must end before
@@ -81,21 +91,24 @@ impl PlaneLookup<'_> {
         x_bits: impl Fn(usize) -> u64,
         y_bits: impl Fn(i32) -> u64,
     ) -> bool {
-        for y in area.y..area.bottom() {
+        if area.empty() {
+            return false;
+        }
+        let (Some(right), Some(bottom)) = (area.checked_right(), area.checked_bottom()) else {
+            return false;
+        };
+        for y in area.y..bottom {
             let Some(iy) = y.checked_sub(floor_y) else {
                 return false;
             };
             let Some(row) = self.row(iy, y_bits(y)) else {
                 return false;
             };
-            for (i, x) in (area.x..area.right()).enumerate() {
-                if row
-                    .pixel(
-                        x.checked_sub(floor_x).unwrap_or(i32::MIN),
-                        x_bits(i),
-                    )
-                    .is_none()
-                {
+            for (i, x) in (area.x..right).enumerate() {
+                let Some(ix) = x.checked_sub(floor_x) else {
+                    return false;
+                };
+                if row.pixel(ix, x_bits(i)).is_none() {
                     return false;
                 }
             }
@@ -145,12 +158,26 @@ impl Default for ImagePlaneCache {
     fn default() -> Self {
         Self {
             slots: [None, None],
-            clock: 0,
+            clock: AtomicU64::new(0),
         }
     }
 }
 
 impl ImagePlaneCache {
+    fn tick(&self) -> u64 {
+        self.clock.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+    }
+
+    fn find_plane(&self, image: &Arc<Surface>, key: &PlaneKey) -> Option<&Plane> {
+        self.slots.iter().flatten().find(|plane| {
+            plane.key == *key
+                && plane
+                    .image
+                    .upgrade()
+                    .is_some_and(|stored| Arc::ptr_eq(&stored, image))
+        })
+    }
+
     /// Drop cached planes whose decoded source surface is gone. Weak slots used
     /// to keep their pixel buffers until overwritten by a later qualifying pan.
     pub fn prune(&mut self) {
@@ -164,16 +191,11 @@ impl ImagePlaneCache {
         }
     }
 
-    /// Resolve the matching cache plane once. The returned borrow must end
-    /// before [`Self::store`] mutates the slots.
+    /// Resolve the matching cache plane once and refresh its LRU recency.
+    /// The returned borrow must end before [`Self::store`] mutates the slots.
     pub fn lookup(&self, image: &Arc<Surface>, key: &PlaneKey) -> Option<PlaneLookup<'_>> {
-        let plane = self.slots.iter().flatten().find(|plane| {
-            plane.key == *key
-                && plane
-                    .image
-                    .upgrade()
-                    .is_some_and(|stored| Arc::ptr_eq(&stored, image))
-        })?;
+        let plane = self.find_plane(image, key)?;
+        plane.used.store(self.tick(), Ordering::Relaxed);
         Some(PlaneLookup { plane })
     }
 
@@ -190,7 +212,7 @@ impl ImagePlaneCache {
     }
 
     pub fn has(&self, image: &Arc<Surface>, key: &PlaneKey) -> bool {
-        self.lookup(image, key).is_some()
+        self.find_plane(image, key).is_some()
     }
 
     pub fn reuse(
@@ -224,8 +246,7 @@ impl ImagePlaneCache {
             return;
         }
         self.prune();
-        self.clock = self.clock.wrapping_add(1);
-        let used = self.clock;
+        let used = AtomicU64::new(self.tick());
         let replacement = Plane {
             image: Arc::downgrade(&image),
             key,
@@ -254,7 +275,11 @@ impl ImagePlaneCache {
                 self.slots
                     .iter()
                     .enumerate()
-                    .min_by_key(|(_, slot)| slot.as_ref().map(|plane| plane.used).unwrap_or(0))
+                    .min_by_key(|(_, slot)| {
+                        slot.as_ref()
+                            .map(|plane| plane.used.load(Ordering::Relaxed))
+                            .unwrap_or(0)
+                    })
                     .map(|(index, _)| index)
                     .unwrap_or(0)
             });
@@ -445,5 +470,76 @@ mod tests {
         let mut evicted = key();
         evicted.fract_x = 257;
         assert!(!cache.has(&image, &evicted));
+    }
+
+    #[test]
+    fn covers_rejects_x_underflow_empty_and_overflowing_rects_without_aliasing() {
+        let mut cache = ImagePlaneCache::default();
+        let image = Arc::new(Surface::new(Rect::new(0, 0, 2, 2)).unwrap());
+        let key = key();
+        cache.store(
+            Arc::clone(&image),
+            key,
+            i32::MIN,
+            0,
+            2,
+            1,
+            vec![Pixel([1., 0., 0., 1.]), Pixel([0., 1., 0., 1.])],
+            vec![77, 88],
+            vec![99],
+        );
+        let lookup = cache.lookup(&image, &key).expect("stored plane");
+        // Underflow on x - floor_x must fail closed instead of aliasing to i32::MIN.
+        assert!(!lookup.covers(
+            Rect::new(i32::MIN + 5, 0, 1, 1),
+            10,
+            0,
+            |_| 77,
+            |_| 99,
+        ));
+        // Empty and overflowing Rects must return false without panicking.
+        assert!(!lookup.covers(Rect::new(0, 0, 0, 0), 0, 0, |_| 77, |_| 99));
+        assert!(!lookup.covers(Rect::new(i32::MAX, 0, 10, 1), 0, 0, |_| 77, |_| 99));
+        // Negative control: exact in-bounds coordinates still cover.
+        assert!(lookup.covers(
+            Rect::new(i32::MIN, 0, 2, 1),
+            0,
+            0,
+            |i| [77, 88][i],
+            |_| 99,
+        ));
+    }
+
+    #[test]
+    fn translation_phase_normalizes_sub_ulp_negative_rounding_to_zero() {
+        assert_eq!(translation_phase(-1e-17), Some((0, 0.0_f64.to_bits())));
+        assert_eq!(translation_phase(-0.0), Some((0, 0.0_f64.to_bits())));
+        assert_eq!(translation_phase(0.0), Some((0, 0.0_f64.to_bits())));
+        let (floor, bits) = translation_phase(-0.25).unwrap();
+        assert_eq!(floor, -1);
+        assert_eq!(f64::from_bits(bits), 0.75);
+        assert!(translation_phase(f64::NAN).is_none());
+        assert!(translation_phase(f64::INFINITY).is_none());
+    }
+
+    #[test]
+    fn lookup_refreshes_lru_recency_so_hot_slot_survives_eviction() {
+        let mut cache = ImagePlaneCache::default();
+        let image = Arc::new(Surface::new(Rect::new(0, 0, 2, 2)).unwrap());
+        let mut k0 = key();
+        k0.fract_x = 1;
+        let mut k1 = key();
+        k1.fract_x = 2;
+        let mut k2 = key();
+        k2.fract_x = 3;
+        cache.store(Arc::clone(&image), k0, 0, 0, 1, 1, vec![Pixel::default()], vec![0], vec![0]);
+        cache.store(Arc::clone(&image), k1, 0, 0, 1, 1, vec![Pixel::default()], vec![0], vec![0]);
+        for _ in 0..5 {
+            assert!(cache.lookup(&image, &k0).is_some());
+        }
+        cache.store(Arc::clone(&image), k2, 0, 0, 1, 1, vec![Pixel::default()], vec![0], vec![0]);
+        assert!(cache.has(&image, &k0), "hot k0 must survive LRU eviction");
+        assert!(cache.has(&image, &k2));
+        assert!(!cache.has(&image, &k1), "cold k1 must be evicted");
     }
 }

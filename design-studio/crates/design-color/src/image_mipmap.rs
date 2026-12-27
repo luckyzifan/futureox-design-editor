@@ -39,9 +39,12 @@ pub fn mip_levels(image: [u32; 2]) -> u32 {
 pub fn level_dimensions(image: [u32; 2], level: u32) -> [u32; 2] {
     let mut dims = image;
     for _ in 0..level {
+        if dims[0] <= 1 && dims[1] <= 1 {
+            break;
+        }
         dims = [halve(dims[0]), halve(dims[1])];
     }
-    [dims[0].max(1), dims[1].max(1)]
+    dims
 }
 
 /// Recover the premultiplied byte for one channel. `rgba8_quantized`
@@ -101,6 +104,9 @@ fn downsample(
     if source.rect.w == 0 || source.rect.h == 0 {
         return Err("Cannot downsample an empty image".into());
     }
+    if source.rect.checked_right().is_none() || source.rect.checked_bottom().is_none() {
+        return Err("Source image rectangle overflows coordinates".into());
+    }
     if source.rect.w == 1 && source.rect.h == 1 {
         return Err("Image mip chain already reached one texel".into());
     }
@@ -150,19 +156,29 @@ fn downsample(
         return Ok(out);
     }
     let mut values = Vec::new();
-    for y in 0..h as i32 {
-        for x in 0..w as i32 {
+    for y in 0..h {
+        for x in 0..w {
             values.clear();
-            for dy in 0..2 {
-                for dx in 0..2 {
+            for dy in 0..2u32 {
+                for dx in 0..2u32 {
                     let sx = 2 * x + dx;
                     let sy = 2 * y + dy;
-                    if (sx as u32) < source.rect.w && (sy as u32) < source.rect.h {
-                        values.push(source.at(sx, sy));
+                    if sx < source.rect.w
+                        && sy < source.rect.h
+                        && let (Ok(sx_i32), Ok(sy_i32)) = (i32::try_from(sx), i32::try_from(sy))
+                        && let (Some(px), Some(py)) = (
+                            source.rect.x.checked_add(sx_i32),
+                            source.rect.y.checked_add(sy_i32),
+                        )
+                    {
+                        values.push(source.at(px, py));
                     }
                 }
             }
-            let index = out.rect.index(x, y).expect("output within bounds");
+            let index = out
+                .rect
+                .index(x as i32, y as i32)
+                .expect("output within bounds");
             out.pixels[index] = reduce(&values, values.len() as u32);
         }
     }
@@ -442,5 +458,46 @@ mod tests {
             levels += 1;
         }
         assert_eq!(levels, mip_levels([5, 3]));
+    }
+
+    #[test]
+    fn offset_surface_downsamples_identically_to_origin_surface() {
+        for (ox, oy, w, h) in [(10, 20, 4u32, 4u32), (-7, -3, 5, 3), (100, -50, 3, 2)] {
+            let origin = surface(w, h, |x, y| {
+                Pixel([
+                    ((x * 53 + y * 29 + 17) % 256) as f32 / 255.,
+                    ((x * 13 + y * 71 + 41) % 256) as f32 / 255.,
+                    ((x * 31 + y * 19 + 83) % 256) as f32 / 255.,
+                    1.,
+                ])
+            });
+            let mut offset = Surface::new(Rect::new(ox, oy, w, h)).unwrap();
+            offset.pixels.copy_from_slice(&origin.pixels);
+
+            let expected_byte = downsample_byte(&origin).unwrap();
+            let actual_byte = downsample_byte(&offset).unwrap();
+            assert_eq!(actual_byte.rect, expected_byte.rect);
+            for (a, b) in actual_byte.pixels.iter().zip(&expected_byte.pixels) {
+                assert_eq!(a.0.map(f32::to_bits), b.0.map(f32::to_bits));
+            }
+
+            let expected_lin = downsample_linear(&origin).unwrap();
+            let actual_lin = downsample_linear(&offset).unwrap();
+            assert_eq!(actual_lin.rect, expected_lin.rect);
+            for (a, b) in actual_lin.pixels.iter().zip(&expected_lin.pixels) {
+                assert_eq!(a.0.map(f32::to_bits), b.0.map(f32::to_bits));
+            }
+        }
+    }
+
+    #[test]
+    fn level_dimensions_preserves_zero_axes_and_terminates_early_for_large_levels() {
+        assert_eq!(level_dimensions([0, 5], 0), [0, 5]);
+        assert_eq!(level_dimensions([0, 5], 1), [0, 3]);
+        assert_eq!(level_dimensions([0, 5], u32::MAX), [0, 1]);
+        assert_eq!(level_dimensions([5, 0], u32::MAX), [1, 0]);
+        assert_eq!(level_dimensions([0, 0], u32::MAX), [0, 0]);
+        assert_eq!(level_dimensions([5, 3], u32::MAX), [1, 1]);
+        assert_eq!(level_dimensions([u32::MAX, u32::MAX], u32::MAX), [1, 1]);
     }
 }

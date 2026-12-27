@@ -165,8 +165,22 @@ fn add_kernel(sum: &mut f64, kernel: Kernel, point: [f64; 2]) {
         kernel.amplitude * (std::f64::consts::TAU / CARRIER * along + kernel.phase).cos() * window;
 }
 
+/// Maximum normalized coordinate whose lattice cell index stays strictly inside
+/// the non-overflowing `i64` range for `base ± reach` and `i + 1`.
+const MAX_FIELD_COORD: f64 = (i64::MAX / 4) as f64 * SPACING;
+
+#[inline]
+fn valid_field_point(point: [f64; 2]) -> bool {
+    point
+        .iter()
+        .all(|v| v.is_finite() && v.abs() <= MAX_FIELD_COORD)
+}
+
 /// Raw field in noise-size units; std is `field_std()` in expectation.
 pub fn field(point: [f64; 2], channel: usize) -> f64 {
+    if !valid_field_point(point) {
+        return f64::NAN;
+    }
     let base = [
         (point[0] / SPACING).floor() as i64,
         (point[1] / SPACING).floor() as i64,
@@ -179,8 +193,13 @@ pub fn field(point: [f64; 2], channel: usize) -> f64 {
         let mut cache = cache.borrow_mut();
         let mut sum = 0.;
         for di in -reach..=reach {
-            let i = base[0] + di;
-            let dx = (point[0] - (i + 1) as f64 * SPACING)
+            let Some(i) = base[0].checked_add(di) else {
+                continue;
+            };
+            let Some(i_next) = i.checked_add(1) else {
+                continue;
+            };
+            let dx = (point[0] - i_next as f64 * SPACING)
                 .max(i as f64 * SPACING - point[0])
                 .max(0.);
             let dx_sq = dx * dx;
@@ -188,8 +207,13 @@ pub fn field(point: [f64; 2], channel: usize) -> f64 {
                 continue;
             }
             for dj in -reach..=reach {
-                let j = base[1] + dj;
-                let dy = (point[1] - (j + 1) as f64 * SPACING)
+                let Some(j) = base[1].checked_add(dj) else {
+                    continue;
+                };
+                let Some(j_next) = j.checked_add(1) else {
+                    continue;
+                };
+                let dy = (point[1] - j_next as f64 * SPACING)
                     .max(j as f64 * SPACING - point[1])
                     .max(0.);
                 if dx_sq + dy * dy > CELL_REACH_SQ {
@@ -204,6 +228,9 @@ pub fn field(point: [f64; 2], channel: usize) -> f64 {
 }
 
 fn field_pair(point: [f64; 2]) -> [f64; 2] {
+    if !valid_field_point(point) {
+        return [f64::NAN; 2];
+    }
     let base = [
         (point[0] / SPACING).floor() as i64,
         (point[1] / SPACING).floor() as i64,
@@ -214,8 +241,13 @@ fn field_pair(point: [f64; 2]) -> [f64; 2] {
         let mut cache = cache.borrow_mut();
         let mut sums = [0.; 2];
         for di in -reach..=reach {
-            let i = base[0] + di;
-            let dx = (point[0] - (i + 1) as f64 * SPACING)
+            let Some(i) = base[0].checked_add(di) else {
+                continue;
+            };
+            let Some(i_next) = i.checked_add(1) else {
+                continue;
+            };
+            let dx = (point[0] - i_next as f64 * SPACING)
                 .max(i as f64 * SPACING - point[0])
                 .max(0.);
             let dx_sq = dx * dx;
@@ -223,8 +255,13 @@ fn field_pair(point: [f64; 2]) -> [f64; 2] {
                 continue;
             }
             for dj in -reach..=reach {
-                let j = base[1] + dj;
-                let dy = (point[1] - (j + 1) as f64 * SPACING)
+                let Some(j) = base[1].checked_add(dj) else {
+                    continue;
+                };
+                let Some(j_next) = j.checked_add(1) else {
+                    continue;
+                };
+                let dy = (point[1] - j_next as f64 * SPACING)
                     .max(j as f64 * SPACING - point[1])
                     .max(0.);
                 if dx_sq + dy * dy > CELL_REACH_SQ {
@@ -255,6 +292,9 @@ pub fn displacement(q: [f64; 2], noise_size: [f64; 2], radius: f64) -> Result<[f
     }
     let scale = radius / 4. / *FIELD_STD;
     let p = [q[0] / noise_size[0], q[1] / noise_size[1]];
+    if !valid_field_point(p) {
+        return Err("Nonfinite Gabor noise displacement".into());
+    }
     let field = field_pair(p);
     let out = [field[0] * scale, field[1] * scale];
     if out.iter().any(|v| !v.is_finite()) {
@@ -568,5 +608,28 @@ mod tests {
         let (_, sa) = mean_std(&a);
         let (_, sb) = mean_std(&b);
         assert!((sa / sb - 1.).abs() < 0.1, "{sa} vs {sb}");
+    }
+
+    #[test]
+    fn extreme_scaled_coordinates_fail_closed_without_integer_overflow() {
+        assert_eq!(
+            displacement([1e308, 0.0], [0.5, 1.0], 10.0),
+            Err("Nonfinite Gabor noise displacement".into())
+        );
+        assert_eq!(
+            displacement([-1e308, 0.0], [0.5, 1.0], 10.0),
+            Err("Nonfinite Gabor noise displacement".into())
+        );
+        assert_eq!(
+            displacement([0.0, 1e20], [1.0, 1.0], 10.0),
+            Err("Nonfinite Gabor noise displacement".into())
+        );
+        assert!(field([-1e20, 0.0], 0).is_nan());
+        assert!(field([1e20, 0.0], 1).is_nan());
+        assert!(field([f64::INFINITY, 0.0], 0).is_nan());
+        assert!(field([f64::NAN, 0.0], 0).is_nan());
+        // Negative control: normal finite coordinates still succeed.
+        assert!(field([12.5, -4.25], 0).is_finite());
+        assert!(displacement([12.5, -4.25], [8.0, 8.0], 10.0).is_ok());
     }
 }

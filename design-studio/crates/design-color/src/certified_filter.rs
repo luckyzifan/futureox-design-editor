@@ -117,6 +117,12 @@ pub fn blur_owned(
     clamp_edges: bool,
     kernel: &RationalKernel,
 ) -> Result<Surface, String> {
+    if !radius.is_finite() || radius <= 0. {
+        return Err("Exact blur radius must be positive and finite".into());
+    }
+    if current.rect.empty() {
+        return Ok(current);
+    }
     // Transparent-boundary shadows are the wide export. The Q64 line prefix is
     // the same enclosure as the GPU certificate: accepted pixels are exact
     // binary32, and a declined pixel still uses RationalKernel::convolve.
@@ -128,32 +134,48 @@ pub fn blur_owned(
         }
     }
     let reach = kernel.reach() as i32;
-    let interior = radius.floor() as i32 - 1;
+    let interior = (radius.floor() as i32 - 1).max(0);
     let one = Interval::point(1.);
     let r = Interval::point(radius);
     let square = r.times(r);
-    let center = r.minus(one.over(Interval::point(3.))).over(square);
-    let boundary: Vec<_> = (interior + 1..=reach)
-        .map(|d| {
-            let a = r.plus(one).minus(Interval::point(f64::from(d)));
-            let a = Interval {
-                lo: a.lo.max(0.),
-                hi: a.hi.max(0.),
-            };
-            let b = r.minus(Interval::point(f64::from(d)));
-            let b = Interval {
-                lo: b.lo.max(0.),
-                hi: b.hi.max(0.),
-            };
-            (
-                d,
-                a.times(a)
-                    .times(a)
-                    .minus(b.times(b).times(b).times(Interval::point(2.)))
-                    .over(square.times(Interval::point(6.))),
-            )
-        })
-        .collect();
+    let (center, boundary): (Interval, Vec<(i32, Interval)>) = if radius <= 1. {
+        let center = one.minus(r.over(Interval::point(3.)));
+        let boundary = (1..=reach)
+            .map(|d| {
+                let weight = if d == 1 {
+                    r.over(Interval::point(6.))
+                } else {
+                    Interval::point(0.)
+                };
+                (d, weight)
+            })
+            .collect();
+        (center, boundary)
+    } else {
+        let center = r.minus(one.over(Interval::point(3.))).over(square);
+        let boundary = (interior + 1..=reach)
+            .map(|d| {
+                let a = r.plus(one).minus(Interval::point(f64::from(d)));
+                let a = Interval {
+                    lo: a.lo.max(0.),
+                    hi: a.hi.max(0.),
+                };
+                let b = r.minus(Interval::point(f64::from(d)));
+                let b = Interval {
+                    lo: b.lo.max(0.),
+                    hi: b.hi.max(0.),
+                };
+                (
+                    d,
+                    a.times(a)
+                        .times(a)
+                        .minus(b.times(b).times(b).times(Interval::point(2.)))
+                        .over(square.times(Interval::point(6.))),
+                )
+            })
+            .collect();
+        (center, boundary)
+    };
     let _taps = current.reserve_scratch::<f32>((reach * 2 + 1) as usize)?;
     let mut taps = vec![0.; (reach * 2 + 1) as usize];
     for horizontal in [true, false] {
@@ -752,6 +774,76 @@ mod q64_cpu_boundary_tests {
                         let q = x / y;
                         assert!(direct.lo <= q && q <= direct.hi);
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn empty_axis_surfaces_succeed_without_panicking_under_clamp_edges() {
+        for rect in [Rect::new(0, 0, 0, 2), Rect::new(0, 0, 2, 0), Rect::new(4, -3, 0, 0)] {
+            for radius in [0.5, 32.0, 64.0] {
+                let kernel = RationalKernel::tent(radius).unwrap();
+                for clamp_edges in [false, true] {
+                    let surface = Surface::new(rect).unwrap();
+                    let out = blur_owned(surface, radius, clamp_edges, &kernel)
+                        .expect("empty-axis surface must succeed without panicking");
+                    assert_eq!(out.rect, rect);
+                    assert!(out.pixels.is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sub_unit_radius_matches_direct_rational_convolution_bit_for_bit() {
+        let rect = Rect::new(-2, 3, 7, 5);
+        let mut base = Surface::new(rect).unwrap();
+        for (i, pixel) in base.pixels.iter_mut().enumerate() {
+            *pixel = Pixel([
+                ((i * 19 + 3) % 256) as f32 / 255.,
+                ((i * 41 + 11) % 256) as f32 / 255.,
+                if i % 3 == 0 { -0.25 } else { 1.5 },
+                1.,
+            ]);
+        }
+        for radius in [0.25, 0.5, 0.99, 1.0, 1.5] {
+            let kernel = RationalKernel::tent(radius).unwrap();
+            let reach = kernel.reach() as i32;
+            for clamp_edges in [false, true] {
+                let actual =
+                    blur_owned(base.try_clone().unwrap(), radius, clamp_edges, &kernel).unwrap();
+                let mut expected = base.try_clone().unwrap();
+                let mut taps = vec![0.; 2 * reach as usize + 1];
+                for horizontal in [true, false] {
+                    let mut out = expected.new_like(rect).unwrap();
+                    for (index, result) in out.pixels.iter_mut().enumerate() {
+                        let px = rect.x + (index % rect.w as usize) as i32;
+                        let py = rect.y + (index / rect.w as usize) as i32;
+                        for channel in 0..4 {
+                            for (tap, d) in taps.iter_mut().zip(-reach..=reach) {
+                                let (mut sx, mut sy) = if horizontal {
+                                    (px + d, py)
+                                } else {
+                                    (px, py + d)
+                                };
+                                if clamp_edges {
+                                    sx = sx.clamp(rect.x, rect.x + rect.w as i32 - 1);
+                                    sy = sy.clamp(rect.y, rect.y + rect.h as i32 - 1);
+                                }
+                                *tap = expected.at(sx, sy).0[channel];
+                            }
+                            result.0[channel] = kernel.convolve(&taps).unwrap();
+                        }
+                    }
+                    expected = out;
+                }
+                for (a, b) in actual.pixels.iter().zip(&expected.pixels) {
+                    assert_eq!(
+                        a.0.map(f32::to_bits),
+                        b.0.map(f32::to_bits),
+                        "radius={radius} clamp_edges={clamp_edges}"
+                    );
                 }
             }
         }

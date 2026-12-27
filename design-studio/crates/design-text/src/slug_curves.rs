@@ -164,46 +164,48 @@ impl SlugGlyphBandTable {
         }
         let band_cap = max_bands.clamp(1, MAX_SLUG_BANDS);
         let target_bands = (curves.len().div_ceil(4)).clamp(1, band_cap);
-        let width = max_x - min_x;
-        let height = max_y - min_y;
-        let h_count = if height > 0.0 { target_bands } else { 1 };
-        let v_count = if width > 0.0 { target_bands } else { 1 };
-
-        let h_band_scale = if height > 0.0 {
-            h_count as f32 / height
-        } else {
-            0.0
-        };
-        let h_band_offset = -min_y * h_band_scale;
-        let v_band_scale = if width > 0.0 {
-            v_count as f32 / width
-        } else {
-            0.0
-        };
-        let v_band_offset = -min_x * v_band_scale;
+        let (h_count, h_band_scale, h_band_offset, y_slack) =
+            compute_band_axis(min_y, max_y, target_bands);
+        let (v_count, v_band_scale, v_band_offset, x_slack) =
+            compute_band_axis(min_x, max_x, target_bands);
 
         let mut h_buckets: Vec<Vec<u32>> = vec![Vec::new(); h_count];
         let mut v_buckets: Vec<Vec<u32>> = vec![Vec::new(); v_count];
-
-        // Small boundary slack ensures curves touching a band divider are never missed
-        // under IEEE-754 rounding of `floor(coord * scale + offset)`.
-        let y_slack = height.abs().max(1.0) * 1e-5;
-        let x_slack = width.abs().max(1.0) * 1e-5;
 
         for (idx, curve) in curves.iter().enumerate() {
             let idx_u32 = idx as u32;
             if !curve.is_horizontal() {
                 let (cy0, cy1) = curve.bounds_y();
-                let b0 = band_index(cy0 - y_slack, h_band_scale, h_band_offset, h_count);
-                let b1 = band_index(cy1 + y_slack, h_band_scale, h_band_offset, h_count);
+                let b0 = band_index(
+                    (f64::from(cy0) - f64::from(y_slack)).max(f64::from(min_y)) as f32,
+                    h_band_scale,
+                    h_band_offset,
+                    h_count,
+                );
+                let b1 = band_index(
+                    (f64::from(cy1) + f64::from(y_slack)).min(f64::from(max_y)) as f32,
+                    h_band_scale,
+                    h_band_offset,
+                    h_count,
+                );
                 for bucket in &mut h_buckets[b0..=b1] {
                     bucket.push(idx_u32);
                 }
             }
             if !curve.is_vertical() {
                 let (cx0, cx1) = curve.bounds_x();
-                let b0 = band_index(cx0 - x_slack, v_band_scale, v_band_offset, v_count);
-                let b1 = band_index(cx1 + x_slack, v_band_scale, v_band_offset, v_count);
+                let b0 = band_index(
+                    (f64::from(cx0) - f64::from(x_slack)).max(f64::from(min_x)) as f32,
+                    v_band_scale,
+                    v_band_offset,
+                    v_count,
+                );
+                let b1 = band_index(
+                    (f64::from(cx1) + f64::from(x_slack)).min(f64::from(max_x)) as f32,
+                    v_band_scale,
+                    v_band_offset,
+                    v_count,
+                );
                 for bucket in &mut v_buckets[b0..=b1] {
                     bucket.push(idx_u32);
                 }
@@ -258,6 +260,9 @@ impl SlugGlyphBandTable {
     /// Exhaustive unbanded CPU reference winding evaluation along the `+X` ray
     /// using Eric Lengyel's `0x2E74` root-eligibility bitmask.
     pub fn eval_winding_exhaustive(&self, x: f32, y: f32) -> i32 {
+        if !x.is_finite() || !y.is_finite() {
+            return 0;
+        }
         let mut winding = 0i32;
         for curve in &self.curves {
             winding += eval_horizontal_ray_winding(curve, x, y);
@@ -268,7 +273,12 @@ impl SlugGlyphBandTable {
     /// Band-accelerated CPU horizontal `+X` ray winding evaluation with descending
     /// `max_x` early exit. Returns `(winding, curves_tested)`.
     pub fn eval_winding_banded(&self, x: f32, y: f32) -> (i32, usize) {
-        if y < self.bounds[1] || y > self.bounds[3] || x > self.bounds[2] {
+        if !x.is_finite()
+            || !y.is_finite()
+            || y < self.bounds[1]
+            || y > self.bounds[3]
+            || x > self.bounds[2]
+        {
             return (0, 0);
         }
         let b = band_index(y, self.h_band_scale, self.h_band_offset, self.h_bands.len());
@@ -291,7 +301,12 @@ impl SlugGlyphBandTable {
     /// Band-accelerated CPU vertical `+Y` ray winding evaluation with descending
     /// `max_y` early exit. Returns `(winding, curves_tested)`.
     pub fn eval_winding_vertical_banded(&self, x: f32, y: f32) -> (i32, usize) {
-        if x < self.bounds[0] || x > self.bounds[2] || y > self.bounds[3] {
+        if !x.is_finite()
+            || !y.is_finite()
+            || x < self.bounds[0]
+            || x > self.bounds[2]
+            || y > self.bounds[3]
+        {
             return (0, 0);
         }
         let b = band_index(x, self.v_band_scale, self.v_band_offset, self.v_bands.len());
@@ -410,8 +425,10 @@ impl SlugCurveSink {
             return;
         };
         let p2 = [x, y];
-        if (p2[0] - p0[0]).abs() > 1e-7 || (p2[1] - p0[1]).abs() > 1e-7 {
-            let p1 = [0.5 * (p0[0] + p2[0]), 0.5 * (p0[1] + p2[1])];
+        if (f64::from(p2[0]) - f64::from(p0[0])).abs() > 1e-7
+            || (f64::from(p2[1]) - f64::from(p0[1])).abs() > 1e-7
+        {
+            let p1 = midpoint(p0, p2);
             self.emit_curve(SlugQuadraticCurve { p0, p1, p2 });
         }
         self.current = Some(p2);
@@ -432,10 +449,10 @@ impl SlugCurveSink {
         };
         let p1 = [cx0, cy0];
         let p2 = [x, y];
-        if (p2[0] - p0[0]).abs() > 1e-7
-            || (p2[1] - p0[1]).abs() > 1e-7
-            || (p1[0] - p0[0]).abs() > 1e-7
-            || (p1[1] - p0[1]).abs() > 1e-7
+        if (f64::from(p2[0]) - f64::from(p0[0])).abs() > 1e-7
+            || (f64::from(p2[1]) - f64::from(p0[1])).abs() > 1e-7
+            || (f64::from(p1[0]) - f64::from(p0[0])).abs() > 1e-7
+            || (f64::from(p1[1]) - f64::from(p0[1])).abs() > 1e-7
         {
             self.emit_curve(SlugQuadraticCurve { p0, p1, p2 });
         }
@@ -468,8 +485,10 @@ impl SlugCurveSink {
             return;
         }
         if let (Some(cur), Some(start)) = (self.current, self.start) {
-            if (cur[0] - start[0]).abs() > 1e-7 || (cur[1] - start[1]).abs() > 1e-7 {
-                let p1 = [0.5 * (cur[0] + start[0]), 0.5 * (cur[1] + start[1])];
+            if (f64::from(cur[0]) - f64::from(start[0])).abs() > 1e-7
+                || (f64::from(cur[1]) - f64::from(start[1])).abs() > 1e-7
+            {
+                let p1 = midpoint(cur, start);
                 self.emit_curve(SlugQuadraticCurve {
                     p0: cur,
                     p1,
@@ -483,6 +502,13 @@ impl SlugCurveSink {
 
     fn emit_curve(&mut self, curve: SlugQuadraticCurve) {
         if self.error.is_some() {
+            return;
+        }
+        if ![curve.p0, curve.p1, curve.p2]
+            .into_iter()
+            .all(|p| p[0].is_finite() && p[1].is_finite())
+        {
+            self.error = Some(SlugCurveError::NonFiniteCoordinate);
             return;
         }
         let next = self.curves.len() + 1;
@@ -507,18 +533,26 @@ impl SlugCurveSink {
         if self.error.is_some() {
             return;
         }
-        let dx = p3[0] - 3.0 * p2[0] + 3.0 * p1[0] - p0[0];
-        let dy = p3[1] - 3.0 * p2[1] + 3.0 * p1[1] - p0[1];
-        let max_err = CUBIC_QUAD_ERROR_FACTOR * dx.hypot(dy);
-        if max_err <= self.cubic_tolerance || depth >= MAX_CUBIC_SUBDIV_DEPTH {
+        let dx =
+            f64::from(p3[0]) - 3.0 * f64::from(p2[0]) + 3.0 * f64::from(p1[0]) - f64::from(p0[0]);
+        let dy =
+            f64::from(p3[1]) - 3.0 * f64::from(p2[1]) + 3.0 * f64::from(p1[1]) - f64::from(p0[1]);
+        let max_err = f64::from(CUBIC_QUAD_ERROR_FACTOR) * dx.hypot(dy);
+        if max_err <= f64::from(self.cubic_tolerance) || depth >= MAX_CUBIC_SUBDIV_DEPTH {
             let q1 = [
-                0.75 * (p1[0] + p2[0]) - 0.25 * (p0[0] + p3[0]),
-                0.75 * (p1[1] + p2[1]) - 0.25 * (p0[1] + p3[1]),
+                (0.75 * (f64::from(p1[0]) + f64::from(p2[0]))
+                    - 0.25 * (f64::from(p0[0]) + f64::from(p3[0]))) as f32,
+                (0.75 * (f64::from(p1[1]) + f64::from(p2[1]))
+                    - 0.25 * (f64::from(p0[1]) + f64::from(p3[1]))) as f32,
             ];
-            if (p3[0] - p0[0]).abs() > 1e-7
-                || (p3[1] - p0[1]).abs() > 1e-7
-                || (q1[0] - p0[0]).abs() > 1e-7
-                || (q1[1] - p0[1]).abs() > 1e-7
+            if !q1[0].is_finite() || !q1[1].is_finite() {
+                self.error = Some(SlugCurveError::NonFiniteCoordinate);
+                return;
+            }
+            if (f64::from(p3[0]) - f64::from(p0[0])).abs() > 1e-7
+                || (f64::from(p3[1]) - f64::from(p0[1])).abs() > 1e-7
+                || (f64::from(q1[0]) - f64::from(p0[0])).abs() > 1e-7
+                || (f64::from(q1[1]) - f64::from(p0[1])).abs() > 1e-7
             {
                 self.emit_curve(SlugQuadraticCurve { p0, p1: q1, p2: p3 });
             }
@@ -569,20 +603,49 @@ pub fn extract_glyph_slug_table(
     sink.finish_band_table(max_bands)
 }
 
+fn compute_band_axis(min_v: f32, max_v: f32, target_bands: usize) -> (usize, f32, f32, f32) {
+    let span_f64 = f64::from(max_v) - f64::from(min_v);
+    if !span_f64.is_finite() || span_f64 <= 0.0 || target_bands <= 1 {
+        return (1, 0.0, 0.0, 0.0);
+    }
+    let scale_f64 = target_bands as f64 / span_f64;
+    let offset_f64 = -f64::from(min_v) * scale_f64;
+    let scale = scale_f64 as f32;
+    let offset = offset_f64 as f32;
+    let min_mapped = f64::from(min_v) * f64::from(scale) + f64::from(offset);
+    let max_mapped = f64::from(max_v) * f64::from(scale) + f64::from(offset);
+    // Small boundary slack ensures curves touching a band divider are never missed
+    // under IEEE-754 rounding of `floor(coord * scale + offset)`.
+    let slack = (span_f64.max(1.0) * 1e-5) as f32;
+    if !scale.is_finite()
+        || scale <= 0.0
+        || !offset.is_finite()
+        || !min_mapped.is_finite()
+        || !max_mapped.is_finite()
+        || !slack.is_finite()
+    {
+        return (1, 0.0, 0.0, 0.0);
+    }
+    (target_bands, scale, offset, slack)
+}
+
 #[inline]
 fn midpoint(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
-    [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])]
+    [
+        (0.5 * (f64::from(a[0]) + f64::from(b[0]))) as f32,
+        (0.5 * (f64::from(a[1]) + f64::from(b[1]))) as f32,
+    ]
 }
 
 #[inline]
 fn band_index(coord: f32, scale: f32, offset: f32, count: usize) -> usize {
-    if count <= 1 {
+    if count <= 1 || !coord.is_finite() || !scale.is_finite() || !offset.is_finite() {
         return 0;
     }
-    let idx = (coord * scale + offset).floor();
-    if idx <= 0.0 {
+    let idx = (f64::from(coord) * f64::from(scale) + f64::from(offset)).floor();
+    if !idx.is_finite() || idx <= 0.0 {
         0
-    } else if idx >= (count - 1) as f32 {
+    } else if idx >= (count - 1) as f64 {
         count - 1
     } else {
         idx as usize
@@ -594,6 +657,11 @@ fn band_index(coord: f32, scale: f32, offset: f32, count: usize) -> usize {
 /// Bit 0 (`0x1`): downward root `t1` is eligible; Bit 1 (`0x2`): upward root `t2`.
 #[inline]
 pub fn slug_root_code(v0: f32, v1: f32, v2: f32) -> u32 {
+    slug_root_code_f64(f64::from(v0), f64::from(v1), f64::from(v2))
+}
+
+#[inline]
+fn slug_root_code_f64(v0: f64, v1: f64, v2: f64) -> u32 {
     let shift = ((v0 > 0.0) as u32) | (((v1 > 0.0) as u32) << 1) | (((v2 > 0.0) as u32) << 2);
     (SLUG_ROOT_MASK >> (shift * 2)) & 0x3
 }
@@ -602,10 +670,7 @@ pub fn slug_root_code(v0: f32, v1: f32, v2: f32) -> u32 {
 /// in binary64 precision so nearly-linear segments at large font-unit scales
 /// (~1000..4000 UPEM) never lose precision from dividing by tiny `a`.
 #[inline]
-fn solve_quad_roots(v0: f32, v1: f32, v2: f32) -> Option<(f32, f32)> {
-    let v0 = f64::from(v0);
-    let v1 = f64::from(v1);
-    let v2 = f64::from(v2);
+fn solve_quad_roots_f64(v0: f64, v1: f64, v2: f64) -> Option<(f64, f64)> {
     let a = v0 - 2.0 * v1 + v2;
     let b = v0 - v1;
     let c = v0;
@@ -615,11 +680,11 @@ fn solve_quad_roots(v0: f32, v1: f32, v2: f32) -> Option<(f32, f32)> {
         if denom.abs() <= 1e-12 * scale.max(1.0) {
             return None;
         }
-        let t = (c / denom) as f32;
-        return Some((t, t));
+        let t = c / denom;
+        return t.is_finite().then_some((t, t));
     }
     let disc = b * b - a * c;
-    if disc < 0.0 {
+    if disc < 0.0 || !disc.is_finite() {
         return None;
     }
     let sqrt_d = disc.sqrt();
@@ -636,9 +701,10 @@ fn solve_quad_roots(v0: f32, v1: f32, v2: f32) -> Option<(f32, f32)> {
         let t2 = if q < 0.0 { c / q } else { 0.0 };
         (t1, t2)
     };
-    Some((t1 as f32, t2 as f32))
+    (t1.is_finite() && t2.is_finite()).then_some((t1, t2))
 }
 
+#[cfg(test)]
 #[inline]
 fn eval_quad_1d(p0: f32, p1: f32, p2: f32, t: f32) -> f32 {
     let u = 1.0 - t;
@@ -646,25 +712,31 @@ fn eval_quad_1d(p0: f32, p1: f32, p2: f32, t: f32) -> f32 {
 }
 
 #[inline]
+fn eval_quad_1d_f64(p0: f64, p1: f64, p2: f64, t: f64) -> f64 {
+    let u = 1.0 - t;
+    u * u * p0 + 2.0 * u * t * p1 + t * t * p2
+}
+
+#[inline]
 fn eval_horizontal_ray_winding(curve: &SlugQuadraticCurve, x: f32, y: f32) -> i32 {
-    let y0 = curve.p0[1] - y;
-    let y1 = curve.p1[1] - y;
-    let y2 = curve.p2[1] - y;
-    let code = slug_root_code(y0, y1, y2);
+    let y0 = f64::from(curve.p0[1]) - f64::from(y);
+    let y1 = f64::from(curve.p1[1]) - f64::from(y);
+    let y2 = f64::from(curve.p2[1]) - f64::from(y);
+    let code = slug_root_code_f64(y0, y1, y2);
     if code == 0 {
         return 0;
     }
-    let Some((t1, t2)) = solve_quad_roots(y0, y1, y2) else {
+    let Some((t1, t2)) = solve_quad_roots_f64(y0, y1, y2) else {
         return 0;
     };
-    let x0 = curve.p0[0] - x;
-    let x1 = curve.p1[0] - x;
-    let x2 = curve.p2[0] - x;
+    let x0 = f64::from(curve.p0[0]) - f64::from(x);
+    let x1 = f64::from(curve.p1[0]) - f64::from(x);
+    let x2 = f64::from(curve.p2[0]) - f64::from(x);
     let mut delta = 0i32;
-    if (code & 1) != 0 && eval_quad_1d(x0, x1, x2, t1) > 0.0 {
+    if (code & 1) != 0 && eval_quad_1d_f64(x0, x1, x2, t1) > 0.0 {
         delta -= 1;
     }
-    if (code & 2) != 0 && eval_quad_1d(x0, x1, x2, t2) > 0.0 {
+    if (code & 2) != 0 && eval_quad_1d_f64(x0, x1, x2, t2) > 0.0 {
         delta += 1;
     }
     delta
@@ -672,25 +744,25 @@ fn eval_horizontal_ray_winding(curve: &SlugQuadraticCurve, x: f32, y: f32) -> i3
 
 #[inline]
 fn eval_vertical_ray_winding(curve: &SlugQuadraticCurve, x: f32, y: f32) -> i32 {
-    let x0 = curve.p0[0] - x;
-    let x1 = curve.p1[0] - x;
-    let x2 = curve.p2[0] - x;
-    let code = slug_root_code(x0, x1, x2);
+    let x0 = f64::from(curve.p0[0]) - f64::from(x);
+    let x1 = f64::from(curve.p1[0]) - f64::from(x);
+    let x2 = f64::from(curve.p2[0]) - f64::from(x);
+    let code = slug_root_code_f64(x0, x1, x2);
     if code == 0 {
         return 0;
     }
-    let Some((t1, t2)) = solve_quad_roots(x0, x1, x2) else {
+    let Some((t1, t2)) = solve_quad_roots_f64(x0, x1, x2) else {
         return 0;
     };
-    let y0 = curve.p0[1] - y;
-    let y1 = curve.p1[1] - y;
-    let y2 = curve.p2[1] - y;
+    let y0 = f64::from(curve.p0[1]) - f64::from(y);
+    let y1 = f64::from(curve.p1[1]) - f64::from(y);
+    let y2 = f64::from(curve.p2[1]) - f64::from(y);
     let mut delta = 0i32;
     // Swapping (x, y) reverses 2D orientation, so signs invert to match horizontal winding.
-    if (code & 1) != 0 && eval_quad_1d(y0, y1, y2, t1) > 0.0 {
+    if (code & 1) != 0 && eval_quad_1d_f64(y0, y1, y2, t1) > 0.0 {
         delta += 1;
     }
-    if (code & 2) != 0 && eval_quad_1d(y0, y1, y2, t2) > 0.0 {
+    if (code & 2) != 0 && eval_quad_1d_f64(y0, y1, y2, t2) > 0.0 {
         delta -= 1;
     }
     delta
@@ -810,5 +882,114 @@ mod tests {
             bounded.finish_curves(),
             Err(SlugCurveError::CurveBudgetExceeded { count: 3, limit: 2 })
         );
+    }
+
+    #[test]
+    fn extreme_finite_coordinates_keep_finite_bands_and_non_finite_queries_early_exit() {
+        // Tiny finite height (1e-39) must not produce +inf scale or NaN offset.
+        let tiny_curves = (0..8)
+            .map(|i| {
+                let x = i as f32;
+                SlugQuadraticCurve {
+                    p0: [x, 0.0],
+                    p1: [x + 0.5, 0.5e-39],
+                    p2: [x + 1.0, 1e-39],
+                }
+            })
+            .collect();
+        let tiny_table = SlugGlyphBandTable::from_curves(tiny_curves, 8).unwrap();
+        assert!(tiny_table.h_band_scale.is_finite());
+        assert!(tiny_table.h_band_offset.is_finite());
+        assert!(tiny_table.v_band_scale.is_finite());
+        assert!(tiny_table.v_band_offset.is_finite());
+        assert_eq!(tiny_table.h_bands.len(), 1);
+
+        // Huge finite span (±2e38) must keep finite non-zero band scale and non-empty upper bands.
+        let huge_curves = vec![
+            SlugQuadraticCurve {
+                p0: [-2e38, -2e38],
+                p1: [0.0, -2e38],
+                p2: [2e38, -2e38],
+            },
+            SlugQuadraticCurve {
+                p0: [2e38, -2e38],
+                p1: [2e38, 0.0],
+                p2: [2e38, 2e38],
+            },
+            SlugQuadraticCurve {
+                p0: [2e38, 2e38],
+                p1: [0.0, 2e38],
+                p2: [-2e38, 2e38],
+            },
+            SlugQuadraticCurve {
+                p0: [-2e38, 2e38],
+                p1: [-2e38, 0.0],
+                p2: [-2e38, -2e38],
+            },
+            SlugQuadraticCurve {
+                p0: [-1e38, -1e38],
+                p1: [0.0, 0.0],
+                p2: [1e38, 1e38],
+            },
+            SlugQuadraticCurve {
+                p0: [1e38, 1e38],
+                p1: [1e38, 1.5e38],
+                p2: [1e38, 2e38],
+            },
+        ];
+        let huge_table = SlugGlyphBandTable::from_curves(huge_curves, 4).unwrap();
+        assert!(huge_table.h_band_scale.is_finite() && huge_table.h_band_scale > 0.0);
+        assert!(huge_table.h_band_offset.is_finite());
+        assert!(huge_table.h_bands.last().unwrap().count > 0);
+        assert_eq!(
+            huge_table.eval_winding_banded(0.0, 0.0).0,
+            huge_table.eval_winding_exhaustive(0.0, 0.0)
+        );
+
+        // Non-finite query coordinates must exit immediately without scanning any curves.
+        for (qx, qy) in [
+            (f32::NAN, f32::NAN),
+            (f32::NAN, 0.0),
+            (0.0, f32::NAN),
+            (f32::INFINITY, 0.0),
+            (0.0, f32::NEG_INFINITY),
+        ] {
+            assert_eq!(huge_table.eval_winding_banded(qx, qy), (0, 0));
+            assert_eq!(huge_table.eval_winding_vertical_banded(qx, qy), (0, 0));
+            assert_eq!(huge_table.eval_winding_exhaustive(qx, qy), 0);
+        }
+    }
+
+    #[test]
+    fn cubic_with_large_finite_coordinates_never_emits_non_finite_control_points() {
+        let mut sink = SlugCurveSink::default();
+        sink.push_move(0.0, 0.0);
+        sink.push_cubic(2e38, 0.0, 2e38, 2e38, 0.0, 2e38);
+        sink.push_close();
+        let curves = sink
+            .finish_curves()
+            .expect("representable large finite cubic must stay finite");
+        assert!(!curves.is_empty());
+        for c in &curves {
+            for p in [c.p0, c.p1, c.p2] {
+                assert!(p[0].is_finite() && p[1].is_finite(), "non-finite curve {c:?}");
+            }
+        }
+
+        // Control points whose quadratic projection exceeds f32::MAX must fail closed.
+        let mut overflow = SlugCurveSink::default();
+        overflow.push_move(-3.4e38, 0.0);
+        overflow.push_cubic(3.4e38, 0.0, 3.4e38, 1.0, -3.4e38, 1.0);
+        overflow.push_close();
+        match overflow.finish_curves() {
+            Ok(curves) => {
+                for c in &curves {
+                    for p in [c.p0, c.p1, c.p2] {
+                        assert!(p[0].is_finite() && p[1].is_finite(), "non-finite {c:?}");
+                    }
+                }
+            }
+            Err(err) => assert_eq!(err, SlugCurveError::NonFiniteCoordinate),
+        }
     }
 }

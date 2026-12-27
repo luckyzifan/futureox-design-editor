@@ -37,6 +37,9 @@ pub struct MeshGradient {
 
 impl MeshGradient {
     pub fn validate(&self, settings: Option<ColorSettings>) -> Result<(), String> {
+        if let Some(settings) = settings {
+            settings.validate()?;
+        }
         let axis = crate::capacity::mesh_axis_limit();
         if !(MIN_MESH_AXIS..=axis).contains(&self.rows)
             || !(MIN_MESH_AXIS..=axis).contains(&self.columns)
@@ -555,11 +558,11 @@ impl MeshSampler {
         bounds: Rect,
         projection: Option<crate::spatial::PaintProjection>,
     ) -> Result<Self, String> {
+        validate_paint_mesh(paint, settings)?;
         let mesh = paint
             .mesh
             .as_deref()
             .ok_or_else(|| "Mesh paint requires mesh control points".to_string())?;
-        mesh.validate(settings)?;
         let inverse = matrix.inverse_composed(bounds)?;
         let paint_inverse = paint.transform.map(|m| m.inverse()).transpose()?;
         let patches = mesh.patches(settings)?;
@@ -826,6 +829,13 @@ pub fn rasterize_mesh_png_data_uri(
     width: u32,
     height: u32,
 ) -> Result<String, String> {
+    if width == 0 || height == 0 {
+        return Err("Mesh gradient raster dimensions must be positive".into());
+    }
+    validate_paint_mesh(paint, settings)?;
+    if paint.kind != "mesh" {
+        return Err("Mesh rasterization requires a mesh paint".into());
+    }
     let max_dim = crate::capacity::mesh_bake_dimension_limit();
     let mut w = width.clamp(8, max_dim);
     let mut h = height.clamp(8, max_dim);

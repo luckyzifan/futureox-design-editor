@@ -497,3 +497,36 @@ fn cached_patch_geometry_matches_direct_bilinear_formulas_bit_for_bit() {
         }
     }
 }
+
+#[test]
+fn mesh_validate_and_rasterize_fail_closed_on_zero_dims_wrong_kind_and_invalid_settings() {
+    let valid_paint = sample_mesh_paint();
+    let mesh = valid_paint.mesh.as_deref().unwrap();
+
+    // MeshGradient::validate must validate ColorSettings.
+    let bad_settings = ColorSettings {
+        reference_white_nits: f64::NAN,
+        ..ColorSettings::default()
+    };
+    assert!(mesh.validate(Some(bad_settings)).is_err());
+    assert!(validate_paint_mesh(&valid_paint, Some(bad_settings)).is_err());
+    assert!(mesh.validate(Some(ColorSettings::default())).is_ok());
+
+    // rasterize_mesh_png_data_uri must reject zero width or height instead of clamping to 8x8.
+    assert!(rasterize_mesh_png_data_uri(&valid_paint, None, 0, 0).is_err());
+    assert!(rasterize_mesh_png_data_uri(&valid_paint, None, 0, 32).is_err());
+    assert!(rasterize_mesh_png_data_uri(&valid_paint, None, 32, 0).is_err());
+
+    // rasterize_mesh_png_data_uri must validate paint kind and reject solid paints carrying mesh.
+    let mut solid_with_mesh = sample_mesh_paint();
+    solid_with_mesh.kind = "solid".into();
+    assert!(validate_paint_mesh(&solid_with_mesh, None).is_err());
+    assert!(rasterize_mesh_png_data_uri(&solid_with_mesh, None, 32, 32).is_err());
+
+    let mut solid_without_mesh = solid_with_mesh.clone();
+    solid_without_mesh.mesh = None;
+    assert!(rasterize_mesh_png_data_uri(&solid_without_mesh, None, 32, 32).is_err());
+
+    // Negative control: valid mesh paint with positive dims succeeds.
+    assert!(rasterize_mesh_png_data_uri(&valid_paint, None, 16, 16).is_ok());
+}
