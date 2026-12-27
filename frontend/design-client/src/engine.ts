@@ -154,7 +154,7 @@ import { documentCodeBlockIds, documentFreeConnectorIds, documentHasSpatial } fr
 import { createEditingHistory, redoHistoryDocument, undoHistoryDocument } from './kernel/graph-history'
 import { ensurePreparedDocument, takePreparedDocument, preparedDocumentEncoding, forgetPreparedDocumentEncoding, validatedPreparedPublication } from './prepared-document'
 import {captureImmutable,captureImmutableTransition,documentNodeValues,immutableDocument,projectedNode,projectedIds,projectedOverlayDocument,tableIdentity} from './immutable-document'
-import {poseDocumentSource,producePoseDocument,retirePoseDocument,scenePoseSource} from './pose-document'
+import {poseDocumentSource,producePoseDocument,retirePoseDocument,scenePoseSource,resolvedTextPose} from './pose-document'
 import { rigidSelectionTranslation, rigidSiblingInterval } from './kernel/rigid-sibling-repair'
 import { overrideFieldSnapshot, changedOverrideFields } from './override-field-snapshot'
 import { disabledOverrideFields } from './disabled-override-fields'
@@ -1968,11 +1968,11 @@ export class Editor {
       })
       const layoutStarted = performance.now()
       const resolvedLayout = measureCpuStage(CpuStage.previewLayout, () => kernelLayout(visible, this.state.doc, true, paused, this.state.page))
-      const resolved = paused ? rebasePausedSmartLayouts(base, resolvedLayout) : resolvedLayout
+      const resolved = paused ? rebasePausedSmartLayouts(base, resolvedLayout)
+        : previewOwner && !move ? resolvedTextPose(base, resolvedLayout, patches) : resolvedLayout
       this.admitSpatial(resolved)
       const resolvedEpoch=pickingGeometryEpoch()
-      // A failed derived offset must never become the React scene. Scene/hit
-      // queries are synchronous: publishing it first can unmount the editor.
+      // Check derived offsets before synchronous scene queries can observe them.
       measureCpuStage(CpuStage.previewBounds, () => {
         const ids = pageLimitedEditIds(resolved) ?? Object.keys(resolved.nodes)
         for (const id of ids) {

@@ -808,6 +808,17 @@ export function kernelPdfVectorPageSets(
     })
   } finally { restoreResidentLayoutScene(trackedFonts) }
 }
+/** Measure short export labels without replacing the current canvas font. */
+export function withIsolatedTextMetrics(bytes: Uint8Array, measure: (advance: (label: DesignNode) => number) => void) {
+  const engine = new VectorEngine()
+  try {
+    engine.load_font(bytes)
+    measure(label => JSON.parse(engine.text_layout(JSON.stringify(label))).width)
+  } finally {
+    engine.free()
+  }
+}
+
 /** Small isolated CPU raster used by the bounded local Sketch raster bridge. */
 export function kernelSmallLocalRasterPng(doc: DesignDocument, width: number, height: number, zoom: number, maxSide = 256): Uint8Array {
   if (!ready || width < 1 || height < 1 || width > maxSide || height > maxSide) throw new Error('Unsupported local raster size')

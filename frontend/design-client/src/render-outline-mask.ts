@@ -1,3 +1,5 @@
+import { captureImmutable, immutableDocument } from './immutable-document'
+import { producePoseDocument, scenePoseSource } from './pose-document'
 import { inverse, multiply } from './geometry'
 import { documentNeedsMaskIntervals } from './mask-crop'
 import {identity, node, type DesignDocument, type DesignNode, type Paint} from './model'
@@ -27,9 +29,20 @@ type DrawChange =
   | {op:'paint'|'alpha'; id:string}
   | {op:'page'; index:number; children:string[]}
 
+// Keep the SVG projection separate from authored documents. A stable draw
+// plan can reuse the immutable mask view for an unrelated transform, leaving
+// spatial validation and native rasterization on the usual pose path.
+const maskViews = new WeakMap<DesignDocument, { view: DesignDocument; plan: string }>()
+const recentViews: WeakRef<DesignDocument>[] = []
+
+export function displayMaskScene(doc: DesignDocument): DesignDocument {
+  if (!immutableDocument(doc) || import.meta.env.VITE_DESIGN_POSE_PATCHES === '0') return sketchMaskScene(doc)
+  return maskViews.get(doc)?.view ?? sketchMaskScene(doc, true)
+}
+
 /** Apply the kernel's draw order to SVG definitions, without round-tripping
  * paths, images, fonts or authored materials through WASM. */
-export function sketchMaskScene(doc: DesignDocument): DesignDocument {
+export function sketchMaskScene(doc: DesignDocument, display = false): DesignDocument {
   if (!documentNeedsMaskIntervals(doc)) return doc
   const values = Object.values(doc.nodes)
   // Selection exports retain other nodes in the table but narrow the roots.
@@ -58,7 +71,21 @@ export function sketchMaskScene(doc: DesignDocument): DesignDocument {
       sketchFade:n.mask && n.sketchFade?.enabled ? n.sketchFade : undefined,
     }])),
   }
-  const changes: DrawChange[] = JSON.parse(sketch_mask_draw_plan(JSON.stringify(topology)))
+  const plan = sketch_mask_draw_plan(JSON.stringify(topology))
+  const changes: DrawChange[] = JSON.parse(plan)
+  const cacheable = display && immutableDocument(doc) && changes.length > 0 && plan.length <= 65536
+  const pose = cacheable ? scenePoseSource(doc) : undefined
+  if (pose) {
+    const base = maskViews.get(pose.document)
+    const ids = Object.keys(pose.transforms)
+    const moved = new Set(ids)
+    if (base && base.plan === plan && ids.every(id => base.view.nodes[id] === pose.document.nodes[id]) &&
+        !changes.some(op => ('source' in op && moved.has(op.source)) || ('paint' in op && moved.has(op.paint)))) {
+      const patches = Object.fromEntries(ids.map(id => [id, { transform: pose.transforms[id] }]))
+      const view = producePoseDocument(base.view, patches)
+      if (view) return view
+    }
+  }
   const nodes = {...doc.nodes}, pages = [...doc.pages]
   for (const op of changes) {
     if (op.op === 'page') { pages[op.index] = {...pages[op.index], children:op.children}; continue }
@@ -124,5 +151,17 @@ export function sketchMaskScene(doc: DesignDocument): DesignDocument {
       nodes[op.id] = {...alpha, visible: alpha.visible || !!alpha.sketchFade?.enabled, maskChain:undefined}
     }
   }
-  return {...doc, nodes, pages}
+  const result = {...doc, nodes, pages}
+  if (cacheable && !pose && !maskViews.has(doc)) {
+    const view = captureImmutable(result)
+    if (view) {
+      // Bound retained projections even when undo history keeps the documents alive.
+      const oldest = recentViews.length === 2 ? recentViews.shift()?.deref() : undefined
+      if (oldest) maskViews.delete(oldest)
+      recentViews.push(new WeakRef(doc))
+      maskViews.set(doc, { view, plan })
+      return view
+    }
+  }
+  return result
 }

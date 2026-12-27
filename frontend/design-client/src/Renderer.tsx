@@ -9,7 +9,7 @@ import { maskChild } from './model'
 import { backdropEffect } from './kernel/render-dependency'
 import { individualStrokeWeights } from './stroke-profile'
 import { shadowFilterOffset } from './shadow-offset'
-import { outlineMaskForRendering, sketchMaskScene } from './render-outline-mask'
+import { outlineMaskForRendering, displayMaskScene, sketchMaskScene } from './render-outline-mask'
 import { svgImageTile } from './svg-image-tile'
 import type { DesignDocument, DesignNode, Paint, Effect, Matrix, Bounds, Stroke } from './model'
 import { shaderPreviewDataUrl } from './shader-eval'
@@ -559,7 +559,7 @@ export const SvgShapeSurface = React.memo(function SvgShapeSurface({ n, fonts, t
 type Props = { doc: DesignDocument; pageId: string; viewport?: Bounds; exportViewport?: Bounds; exporting?: boolean; retainedNodeId?: string; textMode?: 'outlines' | 'editable'; simplifyStroke?: boolean; svgRamps?:CompatibleRamps; transparentPageBackground?: boolean; markExportLayers?: boolean }
 export function Scene({ doc, pageId, viewport, exportViewport, exporting = false, retainedNodeId, textMode = 'outlines', simplifyStroke = true, svgRamps, transparentPageBackground = false, markExportLayers = false }: Props) {
   const expanded = useMemo(() => expandRepeats(doc), [doc])
-  doc = useMemo(() => sketchMaskScene(expanded), [expanded])
+  doc = useMemo(() => exporting ? sketchMaskScene(expanded) : displayMaskScene(expanded), [expanded, exporting])
   const page = doc.pages.find((p) => p.id === pageId)!
   const definitions = useRef(new Map<string, {node:DesignNode; children:string; mask:DesignNode|undefined; fonts:DesignDocument['fonts']; textMode: 'outlines' | 'editable'; simplifyStroke: boolean; element:React.ReactNode}>())
   const parents = useMemo(() => allParents(doc), [doc])

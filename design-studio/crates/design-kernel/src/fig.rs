@@ -1459,13 +1459,7 @@ impl FigImporter<'_> {
                     "NOISE" => "noise",
                     _ => continue,
                 };
-                // FIG has one layer blur, so the archived type cannot spell out
-                // the authored kernel effect. Our own namespace restores it
-                // instead of downgrading the effect and changing the pixels.
-                let kind = match str_of(e, "futureoxEffectKind") {
-                    Some("gaussian-blur") if kind == "blur" => "gaussian-blur",
-                    _ => kind,
-                };
+                let mut kind = kind;
                 let (ox, oy) = e
                     .get("offset")
                     .map(|o| (f64_of(Some(o), "x"), f64_of(Some(o), "y")))
@@ -1478,6 +1472,9 @@ impl FigImporter<'_> {
                 if kind == "background-blur" || kind == "blur" {
                     let decision =
                         progressive_background_import(e, Some([node.width, node.height]), kind);
+                    if decision.get("gaussianBlur") == Some(&Value::Bool(true)) {
+                        kind = "gaussian-blur";
+                    }
                     if let Some(value) = decision.get("radius").and_then(Value::as_f64) {
                         radius = value;
                     }
