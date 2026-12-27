@@ -566,7 +566,7 @@ impl<'c> Compositor<'_, '_, 'c> {
         let resolved_glass = fx.evaluated_glass();
         let tint = glass_tint(self.scene, fx)?;
         if let Some((shape, glass)) = n.glass_shape.zip(resolved_glass.as_ref()) {
-            self.frame.prepare_glass_texture(n, false)?;
+            self.frame.prepare_glass_texture(n, None)?;
             let values = futureox_design_kernel::optics::field_with_raster(
                 n.rect, shape,
                 n.matrix,
