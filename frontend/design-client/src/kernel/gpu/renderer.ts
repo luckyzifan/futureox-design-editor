@@ -77,6 +77,7 @@ import { BYTE_RASTER_SLICE_PIXELS, OVERVIEW_SLICE_DRAWS, RASTER_SLICE_COMMANDS, 
 import { sceneIndex, selectionHas, opaqueSolidGroup, opaqueSolidRuns, boundedPaintGroup, hasOpaqueSolidGroups, sceneScale as scale, type SceneIndex } from './scene-index'
 import { deferTileBoxPrefix, sceneEffectScan } from './scene-effect-scan'
 import { coldStartProgramsEnabled } from './program-builds'
+import { backdropImageBatch, backdropImageLimit, cacheableChildSource, fullImageRegion, warmSourceHit } from './interaction-source-cache'
 import type { Driver, GpuAdmissionDiagnostic, Texture, Rect, GpuNode, GpuScene, PathMesh, GpuPaint, TextureReplayPlan, TextureSourcePlan } from './types'
 import { parameters, shaderBlendIndex, rect, intersect } from './types'
 import { opaquePainterStart, sourcePainterOrder } from './opaque-painter-prefix'
@@ -401,7 +402,7 @@ export class GpuRenderer {
       return targets
     }finally{this.release(...contribution!)}
   }
-  private interactionRoots = new Map<GpuNode, { anchor: Rect; planes: Surface[]; source?: boolean; batch?: object }>()
+  private interactionRoots = new Map<GpuNode, { anchor: Rect; planes: Surface[]; source?: boolean; batch?: object; warmLease?: object }>()
   private interactionRootBatch?: object
   private interactionArithmetic = ''
   private interactionCapturing = false
@@ -4084,33 +4085,32 @@ export class GpuRenderer {
     const n = this.scene.nodes[id]
     if (!n) return
     if (n.opacity <= 0) return this.empty(n.rect)
-    // An externally blurred root must resample its backdrop, but its isolated
-    // child groups need not repaint hundreds of paths. Cache raw child sources
-    // before parent opacity/blend/clip, preserving those live dependencies.
-    const cacheable = !this.scene.skipInteractionCacheFill && !hasBlendedOuterShadow(n) && !n.previewDynamic && !this.nativeChanging.has(id) && this.scene.interactionRetained && this.optimized && this.driver.managed &&
-      !this.scene.coherentSamples && !this.interactionCapturing && !sceneIndex(this.scene).roots.has(id) &&
-      (n.children.length > 1 || n.fills.some(paint=>paint.kind==='image') ||
-        n.effects.some(effect=>effect.visible) || n.rect.w*n.rect.h>=262144&&n.fills.length>0) &&
-      classifyCompiledSourceReuse(n, sceneIndex(this.scene).unknownEffectSubtrees.has(id)).reusable
+    const cacheable = this.optimized && this.driver.managed && !this.interactionCapturing && !this.nativeChanging.has(id) &&
+      cacheableChildSource(this.scene, id, n, !!this.interactionRootBatch && !!this.driver.displayPyramidBlur)
     if (!cacheable) return this.node(id, backdrop, false, underShadows)
     const key = n.previewSource || n, cached = this.interactionRoots.get(key)
-    if (cached?.source && cached.anchor.w === n.rect.w && cached.anchor.h === n.rect.h) {
+    if (cached?.source && cached.anchor.w === n.rect.w && cached.anchor.h === n.rect.h &&
+        (cached.warmLease ? warmSourceHit(cached, n, this.scene, this.driver, this.outputFrame) : !this.scene.skipInteractionCacheFill)) {
       const source = cached.planes[0], dx = n.rect.x - cached.anchor.x, dy = n.rect.y - cached.anchor.y
       this.used.add(source.texture); this.interactionHits++
       return this.retain({ ...source, rect: { ...source.rect, x: source.rect.x + dx, y: source.rect.y + dy } })
     }
+    // Motion can read a completed capture but must not wait for a speculative fill.
+    if (this.scene.skipInteractionCacheFill && (this.scene.queuedClippedMotion || !fullImageRegion(n.rect, this.drawRegion(n.rect)))) return this.node(id, backdrop, false, underShadows)
+    const limit = this.scene.skipInteractionCacheFill ? Math.min(this.interactionBudget, backdropImageLimit) : this.interactionBudget
     if (cached) this.retireInteractionRoots(new Set([...this.interactionRoots.keys()].filter(source => source !== key)))
     const needed = n.rect.w * n.rect.h * 16
-    if (this.interactionBytes + needed > this.interactionBudget || this.interactionRoots.size >= 128 || this.overBudget(needed * 2))
+    if (this.interactionBytes + needed > limit || this.interactionRoots.size >= 128 || this.overBudget(needed * 2))
       return this.node(id, backdrop)
-    this.interactionCapturing = true
+    this.interactionCapturing = !this.scene.skipInteractionCacheFill
     let source: Surface | undefined
     try { source = await this.node(id, backdrop) }
     finally { this.interactionCapturing = false }
-    if (source && this.interactionBytes + source.rect.w*source.rect.h*16 <= this.interactionBudget &&
-        !this.overBudget(source.rect.w*source.rect.h*16)) {
+    if (source && this.interactionBytes + source.rect.w*source.rect.h*16 <= limit &&
+        !this.overBudget(source.rect.w*source.rect.h*16) && (!this.scene.skipInteractionCacheFill || containsRect(source.rect, n.rect))) {
       const saved = this.copyInteractionSource(source)
-      this.interactionRoots.set(key, { anchor: { ...n.rect }, planes: [saved], source: true, batch: this.interactionRootBatch })
+      this.interactionRoots.set(key, { anchor: { ...n.rect }, planes: [saved], source: true, batch: this.interactionRootBatch,
+        warmLease: this.scene.skipInteractionCacheFill ? this.scene.interactionLease : undefined })
       this.interactionTextures.add(saved.texture); this.interactionBytes += saved.texture.bytes
     }
     return source
@@ -8225,15 +8225,15 @@ export class GpuRenderer {
     // witness. An intervening settled tile has no authority over that lease.
     if (retainRoots && [...this.analyticPrefixes.values()].some(entry => entry.plan.lease !== scene.interactionLease))
       this.retireAnalyticPrefixes(25)
-    const rootBatch = this.interactionRootBatch = retainRoots && scene.nativeInteraction && scene.interactionLease ? {} : undefined
+    const retainSources = retainRoots || this.optimized && scene.skipInteractionCacheFill && coldStartProgramsEnabled() && backdropImageBatch(scene, this.driver, present, readback)
+    const rootBatch = this.interactionRootBatch = retainSources && scene.nativeInteraction && scene.interactionLease ? {} : undefined
     if (this.interactionInvalid || !retainRoots || this.nestedPrefix?.plan.lease !== scene.interactionLease)
       this.retireNestedPrefix()
     // Canvas tiles and transient movement share this renderer/device. A
     // settled tile must not evict the selection's warmed subtree textures.
     // The next interaction scene validates identity and retires stale roots.
-    if (retainRoots || this.interactionInvalid)
-      this.retireInteractionRoots(retainRoots && !this.interactionInvalid
-        ? index.sources : undefined)
+    if (retainSources || this.interactionInvalid)
+      this.retireInteractionRoots(retainSources && !this.interactionInvalid ? index.sources : undefined)
     if(retainRoots||this.interactionInvalid)this.retireCoherentSubtrees(retainRoots&&!this.interactionInvalid?index.sources:undefined,scene.interactionLease)
     if(this.interactionInvalid)this.retireInteractionPrefix()
     if(this.interactionInvalid||retainRoots&&this.movingBackdrop?.lease!==scene.interactionLease)this.releaseMovingBackdrop()
