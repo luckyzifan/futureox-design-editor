@@ -134,13 +134,32 @@ function normalizeTemplate(raw: unknown): WorkflowTemplate | null {
       typeof entry.id === 'string' && typeof entry.name === 'string').map(entry => ({ id: entry.id, name: entry.name }))
     : []
   const skeletonRaw = isRecord(raw.skeleton) ? raw.skeleton : undefined
-  const skeleton = skeletonRaw && Array.isArray(skeletonRaw.roots) && isRecord(skeletonRaw.nodes)
-    ? {
-        pageName: typeof skeletonRaw.pageName === 'string' ? skeletonRaw.pageName : '',
-        roots: skeletonRaw.roots.filter((id): id is string => typeof id === 'string' && typeof (skeletonRaw.nodes as Record<string, unknown>)[id] === 'object'),
-        nodes: skeletonRaw.nodes as Record<string, DesignNode>,
+  let skeleton: WorkflowTemplateSkeleton | undefined
+  if (skeletonRaw && Array.isArray(skeletonRaw.roots) && isRecord(skeletonRaw.nodes)) {
+    const rawNodes = skeletonRaw.nodes as Record<string, unknown>
+    const validNodes: Record<string, DesignNode> = {}
+    for (const [nodeId, entry] of Object.entries(rawNodes)) {
+      if (
+        isRecord(entry) &&
+        typeof entry.id === 'string' &&
+        Array.isArray(entry.children) &&
+        Array.isArray(entry.transform) &&
+        entry.transform.length === 6
+      ) {
+        validNodes[nodeId] = entry as unknown as DesignNode
       }
-    : undefined
+    }
+    const validRoots = skeletonRaw.roots.filter(
+      (id): id is string => typeof id === 'string' && Object.hasOwn(validNodes, id),
+    )
+    if (validRoots.length) {
+      skeleton = {
+        pageName: typeof skeletonRaw.pageName === 'string' ? skeletonRaw.pageName : '',
+        roots: validRoots,
+        nodes: validNodes,
+      }
+    }
+  }
   return {
     id: raw.id,
     name: raw.name.trim().slice(0, MAX_WORKFLOW_TEMPLATE_NAME),
@@ -359,15 +378,25 @@ function cloneSkeletonNodes(skeleton: WorkflowTemplateSkeleton): {
   let minX = Infinity
   let minY = Infinity
   for (const [oldId, original] of Object.entries(skeleton.nodes)) {
+    if (!isRecord(original)) continue
     const copy = cloneJson(original)
     const nextId = idMap.get(oldId) ?? uid()
     copy.id = nextId
-    copy.children = original.children
+    copy.children = (Array.isArray(original.children) ? original.children : [])
       .map(childId => idMap.get(childId))
       .filter((childId): childId is string => Boolean(childId))
     if (copy.instance?.componentId) {
       const mapped = idMap.get(copy.instance.componentId)
       if (mapped) copy.instance.componentId = mapped
+    }
+    if (copy.instanceOrigin) {
+      const mappedOwner = idMap.get(copy.instanceOrigin.owner)
+      const mappedSource = idMap.get(copy.instanceOrigin.source)
+      copy.instanceOrigin = {
+        ...copy.instanceOrigin,
+        ...(mappedOwner ? { owner: mappedOwner } : {}),
+        ...(mappedSource ? { source: mappedSource } : {}),
+      }
     }
     nodes[nextId] = copy
   }
@@ -438,8 +467,11 @@ export function applyWorkflowTemplate(editor: Editor, template: WorkflowTemplate
       const targetX = hasContent ? maxRight + 120 : 0
       const dx = targetX - cloned.minX
       const dy = 0 - cloned.minY
+      const rootSet = new Set(cloned.roots)
       for (const node of Object.values(cloned.nodes)) {
-        node.transform = [node.transform[0], node.transform[1], node.transform[2], node.transform[3], node.transform[4] + dx, node.transform[5] + dy]
+        if (rootSet.has(node.id)) {
+          node.transform = [node.transform[0], node.transform[1], node.transform[2], node.transform[3], node.transform[4] + dx, node.transform[5] + dy]
+        }
         draft.nodes[node.id] = node
       }
       for (const rootId of cloned.roots) {

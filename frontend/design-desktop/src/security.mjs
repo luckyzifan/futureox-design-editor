@@ -82,7 +82,12 @@ function resolvedRoot(root) {
 export async function resourcePath(root, value) {
   if (!isAppResource(value)) throw new Error('Invalid resource origin')
   const url = new URL(value)
-  let name = decodeURIComponent(url.pathname)
+  let name
+  try {
+    name = decodeURIComponent(url.pathname)
+  } catch {
+    throw new Error('Invalid resource path')
+  }
   if (!name || name === '/') name = '/index.html'
   if (name.includes('\\') || name.includes('\0') || name.split('/').includes('..')) {
     throw new Error('Invalid resource path')
@@ -101,11 +106,12 @@ export async function resourcePath(root, value) {
 }
 
 export function record(value, keys) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Invalid desktop request')
+  }
+  const proto = Object.getPrototypeOf(value)
   if (
-    !value ||
-    typeof value !== 'object' ||
-    Array.isArray(value) ||
-    Object.getPrototypeOf(value) !== Object.prototype ||
+    (proto !== Object.prototype && proto !== null) ||
     Object.keys(value).some((key) => !keys.includes(key))
   )
     throw new Error('Invalid desktop request')
@@ -182,26 +188,40 @@ export function normalizeSafeExternalUrl(raw) {
     }
     const end = afterSlashes.search(/[/?#]/)
     const authority = end === -1 ? afterSlashes : afterSlashes.slice(0, end)
+    const restAfterAuthority = end === -1 ? '' : afterSlashes.slice(end)
     if (!authority || authority.includes('@') || authority.includes('\\') || /^\.+$/.test(authority)) return undefined
     let strictIpv4Host = false
+    let canonicalAuthority = authority
     if (authority.startsWith('[')) {
       const close = authority.indexOf(']')
       if (close < 0) return undefined
+      const hostPart = authority.slice(0, close + 1)
       const tail = authority.slice(close + 1)
-      if (tail && !/^:\d{1,5}$/.test(tail)) return undefined
+      if (tail) {
+        if (!/^:\d{1,5}$/.test(tail)) return undefined
+        const portNum = Number(tail.slice(1))
+        if (portNum < 1 || portNum > 65535) return undefined
+        const isDefault = (scheme === 'https' && portNum === 443) || (scheme === 'http' && portNum === 80)
+        canonicalAuthority = isDefault ? hostPart : `${hostPart}:${portNum}`
+      }
     } else {
       const colonIdx = authority.indexOf(':')
       const host = colonIdx === -1 ? authority : authority.slice(0, colonIdx)
       const port = colonIdx === -1 ? undefined : authority.slice(colonIdx + 1)
-      if (port !== undefined && !/^\d{1,5}$/.test(port)) return undefined
-      if (port !== undefined && Number(port) > 65535) return undefined
+      if (port !== undefined) {
+        if (!/^\d{1,5}$/.test(port)) return undefined
+        const portNum = Number(port)
+        if (portNum < 1 || portNum > 65535) return undefined
+        const isDefault = (scheme === 'https' && portNum === 443) || (scheme === 'http' && portNum === 80)
+        canonicalAuthority = isDefault ? host : `${host}:${portNum}`
+      }
       if (!host || host.startsWith('.') || host.includes('..') || FORBIDDEN_HOST_CHAR_RE.test(host)) return undefined
       const trimmedHost = host.endsWith('.') ? host.slice(0, -1) : host
       const labels = trimmedHost.split('.')
       if (!trimmedHost || labels.some(l => !l || l.length > 63 || l.startsWith('-') || l.endsWith('-'))) return undefined
       strictIpv4Host = isStrictIpv4Host(trimmedHost)
     }
-    const candidate = `${scheme}://${afterSlashes}`
+    const candidate = `${scheme}://${canonicalAuthority}${restAfterAuthority}`
     try {
       const parsed = new URL(candidate)
       if (parsed.protocol !== `${scheme}:` || !parsed.hostname || parsed.username || parsed.password) return undefined
@@ -333,8 +353,9 @@ const englishMessages = {
   PLUGIN_NETWORK_WILDCARD_UNSUPPORTED: 'This plugin declares wildcard network access allowedDomains ["*"], which is not supported by the local host policy.',
 }
 
-const HOST_PATH_RE = /(?:^|[\s"'(:=\[{,<])(?:\/[^\s"'`<>|:,;)]+\/[^\s"'`<>|:,;)]*|~[\\/][^\s"'`<>|:,;)]*|[A-Za-z]:[\\/][^\s"'`<>|:,;)]*|\\\\[^\\\s"'`<>|]+\\[^\s"'`<>|:,;)]*|file:\/\/[^\s"'`<>|]+)/i
+const HOST_PATH_RE = /(?:^|[\s"'`(:=\[{,<])(?:\/[^\s"'`<>|:,;)]+\/[^\s"'`<>|:,;)]*|~[\\/][^\s"'`<>|:,;)]*|\.{1,2}[\\/][^\s"'`<>|:,;)]*|[A-Za-z]:[\\/][^\s"'`<>|:,;)]*|\\\\[^\\\s"'`<>|]+\\[^\s"'`<>|:,;)]*|file:\/\/[^\s"'`<>|]+)|(?:^|[\s"'`(:=\[{,</\\])\.\.[\\/][^\s"'`<>|:,;)]*/i
 const OS_ERROR_RE = /\(os error \d+\)|\b(?:ENOENT|EACCES|EPERM|EROFS|ENOSPC|EIO|EISDIR|ENOTDIR|ELOOP|EMFILE|ENFILE|EBUSY|EEXIST|EXDEV|ENAMETOOLONG|ETIMEDOUT)\b|permission denied|no such file or directory/i
+const SAFE_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{0,63}$/
 
 function isEnglishLocale(locale) {
   return typeof locale === 'string' && /^en(?:[-_]|$)/i.test(locale.trim())
@@ -472,7 +493,8 @@ const zhMessages = {
 
 export function resultError(error, locale = 'zh-CN') {
   const en = isEnglishLocale(locale)
-  const code = typeof error?.code === 'string' ? error.code : 'INVALID_REQUEST'
+  const rawCode = typeof error?.code === 'string' ? error.code : ''
+  const code = SAFE_ERROR_CODE_RE.test(rawCode) ? rawCode : 'INVALID_REQUEST'
   const messageKey = code === 'PLUGIN_NETWORK_DENIED' && error?.reason === 'wildcard-unsupported'
     ? 'PLUGIN_NETWORK_WILDCARD_UNSUPPORTED'
     : code

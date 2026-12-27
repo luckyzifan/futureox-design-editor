@@ -1,6 +1,7 @@
 import type { AutomationExtension } from '../../automation'
 import { applySketchTextOverride, effectiveComponentProperties, instanceDescendantSource } from '../../components'
 import { allParents } from '../../geometry'
+import { isEffectivelyLocked } from '../../layer-lock'
 import type { DesignDocument, DesignNode } from '../../model'
 import { createProtectedNodeScope, protectedNodeReason } from '../../protected-node'
 import { readSketchNodeBinding } from '../../sketch-node-bindings'
@@ -28,10 +29,14 @@ export type SketchInstanceOverrideRow = {
 export function resolveOutermostInstanceOwner(document: DesignDocument, nodeId: string): DesignNode | undefined {
   let cursor: DesignNode | undefined = Object.hasOwn(document.nodes, nodeId) ? document.nodes[nodeId] : undefined
   if (!cursor?.instanceOrigin) return undefined
+  const visited = new Set<string>([nodeId])
   let guard = 0
   let owner: DesignNode | undefined
-  while (cursor?.instanceOrigin && guard++ < 32) {
+  while (cursor?.instanceOrigin) {
+    if (guard++ >= 32) return undefined
     const ownerId: string = cursor.instanceOrigin.owner
+    if (visited.has(ownerId)) return undefined
+    visited.add(ownerId)
     const next: DesignNode | undefined = Object.hasOwn(document.nodes, ownerId) ? document.nodes[ownerId] : undefined
     if (!next?.instance) return owner
     owner = next
@@ -174,7 +179,18 @@ export function listSketchInstanceOverrides(document: DesignDocument, instanceId
     ? document.nodes[instanceNode.instance.componentId]
     : undefined
   if (!source?.component) return []
+  const effectiveOwner = instanceNode.instanceOrigin
+    ? resolveOutermostInstanceOwner(document, instanceNode.id)
+    : instanceNode
+  if (!effectiveOwner?.instance) return []
+  const outerSource = effectiveOwner !== instanceNode && Object.hasOwn(document.nodes, effectiveOwner.instance.componentId)
+    ? document.nodes[effectiveOwner.instance.componentId]
+    : undefined
+  const ownerKeyPrefix = instanceNode.instanceOrigin?.key ? `${instanceNode.instanceOrigin.key}/` : ''
   const props = effectiveComponentProperties(document, source.id)
+  const ownerProps = effectiveOwner !== instanceNode
+    ? effectiveComponentProperties(document, effectiveOwner.instance.componentId)
+    : props
   const contexts = new Map<string, OverrideResolutionContext>()
   const contextFor = (targetSource: DesignNode): OverrideResolutionContext => {
     let ctx = contexts.get(targetSource.id)
@@ -187,16 +203,25 @@ export function listSketchInstanceOverrides(document: DesignDocument, instanceId
   const rootResolution = contextFor(source)
   const rows: SketchInstanceOverrideRow[] = []
   const seenIds = new Set<string>()
+  const visitedNodes = new Set<string>([instanceNode.id])
 
   const visit = (nodeId: string, depth: number, nestedSources: readonly AncestorSourceFrame[]) => {
-    if (depth > 24 || rows.length >= MAX_INSTANCE_OVERRIDES) return
+    if (depth > 24 || rows.length >= MAX_INSTANCE_OVERRIDES || visitedNodes.has(nodeId)) return
+    visitedNodes.add(nodeId)
     const child = Object.hasOwn(document.nodes, nodeId) ? document.nodes[nodeId] : undefined
     if (!child) return
     const origin = child.instanceOrigin
-    if (origin && origin.owner === instanceNode.id) {
+    const belongsToInstance = Boolean(
+      origin && (origin.owner === instanceNode.id || origin.owner === effectiveOwner.id),
+    )
+    if (origin && belongsToInstance) {
       const sourceChild = instanceDescendantSource(document, child.id)
       const sourceId = sourceChild?.id ?? origin.source
-      const keyPath = origin.key || sourceId
+      const fullKeyPath = origin.key || sourceId
+      const keyPath = origin.owner === effectiveOwner.id && ownerKeyPrefix && fullKeyPath.startsWith(ownerKeyPrefix)
+        ? fullKeyPath.slice(ownerKeyPrefix.length)
+        : fullKeyPath
+      const overrideOwner = Object.hasOwn(document.nodes, origin.owner) ? document.nodes[origin.owner] : instanceNode
       const effectiveNested = nestedSources.length > 0
         ? nestedSources
         : templateNestedSources(document, source, keyPath)
@@ -206,6 +231,17 @@ export function listSketchInstanceOverrides(document: DesignDocument, instanceId
         if (seenIds.has(resolved.id)) return
         seenIds.add(resolved.id)
         let allowedAcrossChain = resolved.editable
+        if (allowedAcrossChain && outerSource?.component) {
+          const outerResolved = resolveInventoryEntryForSource(
+            document,
+            outerSource,
+            contextFor(outerSource),
+            sourceId,
+            field,
+            fullKeyPath,
+          )
+          if (!outerResolved.editable) allowedAcrossChain = false
+        }
         if (allowedAcrossChain && effectiveNested.length > 0) {
           for (const frame of effectiveNested) {
             const prefix = frame.keyPrefix ? `${frame.keyPrefix}/` : ''
@@ -241,12 +277,22 @@ export function listSketchInstanceOverrides(document: DesignDocument, instanceId
       if (child.kind === 'text') {
         const currentText = child.text ?? ''
         const sourceText = sourceChild?.text ?? ''
-        const explicitOverride = Object.prototype.hasOwnProperty.call(instanceNode.instance?.overrides[origin.key] ?? {}, 'text')
-        const propOverride = Object.entries(props).some(([propId, prop]) =>
+        const explicitOverride = Object.prototype.hasOwnProperty.call(overrideOwner.instance?.overrides[origin.key] ?? {}, 'text')
+        const matchesProp = (
+          propMap: ReturnType<typeof effectiveComponentProperties>,
+          compId: string,
+          targetKey: string,
+          propValues: Record<string, unknown> | undefined,
+        ) => Object.entries(propMap).some(([propId, prop]) =>
           prop.kind === 'text' &&
-          (prop.targetKey === origin.key || prop.alsoTargets?.includes(origin.key)) &&
-          Object.prototype.hasOwnProperty.call(instanceNode.instance?.propertyValues ?? {}, propId),
+          (prop.targetKey === targetKey ||
+            prop.alsoTargets?.includes(targetKey) ||
+            prop.variantTargets?.[compId]?.includes(targetKey)) &&
+          Object.prototype.hasOwnProperty.call(propValues ?? {}, propId),
         )
+        const propOverride = matchesProp(props, source.id, keyPath, instanceNode.instance?.propertyValues) ||
+          (effectiveOwner !== instanceNode && !!effectiveOwner.instance &&
+            matchesProp(ownerProps, effectiveOwner.instance.componentId, origin.key, effectiveOwner.instance.propertyValues))
         const isDefault = !explicitOverride && !propOverride && currentText === sourceText
         pushRow('stringValue', currentText, isDefault)
       } else if (child.instance) {
@@ -256,7 +302,7 @@ export function listSketchInstanceOverrides(document: DesignDocument, instanceId
       } else if (child.fills.some(fill => fill.kind === 'image')) {
         const imageFill = child.fills.find(fill => fill.kind === 'image')
         const value = imageFill && 'image' in imageFill && typeof imageFill.image === 'string' ? imageFill.image : ''
-        const explicitOverride = Object.prototype.hasOwnProperty.call(instanceNode.instance?.overrides[origin.key] ?? {}, 'fills')
+        const explicitOverride = Object.prototype.hasOwnProperty.call(overrideOwner.instance?.overrides[origin.key] ?? {}, 'fills')
         pushRow('image', value, !explicitOverride)
       }
     }
@@ -264,7 +310,11 @@ export function listSketchInstanceOverrides(document: DesignDocument, instanceId
     if (child.instance && Object.hasOwn(document.nodes, child.instance.componentId)) {
       const nestedComp = document.nodes[child.instance.componentId]
       if (nestedComp?.component) {
-        childNestedSources = [...nestedSources, { source: nestedComp, keyPrefix: origin?.key ?? '' }]
+        const rawNestedKey = origin?.key ?? ''
+        const nestedPrefix = origin?.owner === effectiveOwner.id && ownerKeyPrefix && rawNestedKey.startsWith(ownerKeyPrefix)
+          ? rawNestedKey.slice(ownerKeyPrefix.length)
+          : rawNestedKey
+        childNestedSources = [...nestedSources, { source: nestedComp, keyPrefix: nestedPrefix }]
       }
     }
     for (const nestedId of child.children) visit(nestedId, depth + 1, childNestedSources)
@@ -352,6 +402,12 @@ export function readSketchSelectedLayerIds(
 export function sketchInstanceOverrideParams(body: Record<string, unknown>) {
   const id = shortText(body.id, 'SymbolInstance id', 80)
   const overrideId = shortText(body.overrideId, 'Sketch override id', 4096)
+  if (!id.trim()) {
+    throw new PluginApiError('invalid_value', 'SymbolInstance id must be a non-empty string')
+  }
+  if (!overrideId.trim()) {
+    throw new PluginApiError('invalid_value', 'Sketch override id must be a non-empty string')
+  }
   if (typeof body.value !== 'string' || body.value.length > MAX_OVERRIDE_TEXT_LENGTH) {
     throw new PluginApiError('invalid_value', 'Sketch override value must be a bounded string')
   }
@@ -418,9 +474,18 @@ export function clearSketchTextOverrideBindings(
   const owner = Object.hasOwn(document.nodes, origin.owner) ? document.nodes[origin.owner] : undefined
   if (!owner?.instance) return
   const key = origin.key
-  const props = effectiveComponentProperties(document, owner.instance.componentId)
+  const sourceComponentId = owner.instance.componentId
+  const sourceChildForProp = instanceDescendantSource(document, childId)
+  const props = effectiveComponentProperties(document, sourceComponentId)
   const matchingPropPaths = Object.entries(props)
-    .filter(([, prop]) => prop.kind === 'text' && (prop.targetKey === key || prop.alsoTargets?.includes(key)))
+    .filter(([, prop]) =>
+      prop.kind === 'text' && (
+        prop.targetKey === key ||
+        prop.alsoTargets?.includes(key) ||
+        prop.variantTargets?.[sourceComponentId]?.includes(key) ||
+        (sourceChildForProp !== undefined && prop.variantTargets?.[sourceComponentId]?.includes(sourceChildForProp.id))
+      ),
+    )
     .map(([propId]) => `componentOverrides.${propId}`)
 
   if (matchingPropPaths.length && owner.bindings) {
@@ -560,10 +625,14 @@ export function handleSketchOverrideHostOp(
     return { handled: true, value: readSketchSelectedLayerIds(view.document, view.pageId, requestedPageId, view.selection) }
   }
   if (op === 'listSketchSourceOverrides') {
-    return { handled: true, value: listSketchSourceOverrides(view.document, shortText(body.id, 'Symbol Source id', 80)) }
+    const id = shortText(body.id, 'Symbol Source id', 80)
+    if (!id.trim()) throw new PluginApiError('invalid_value', 'Symbol Source id must be a non-empty string')
+    return { handled: true, value: listSketchSourceOverrides(view.document, id) }
   }
   if (op === 'listSketchInstanceOverrides') {
-    const rows = listSketchInstanceOverrides(view.document, shortText(body.id, 'SymbolInstance id', 80))
+    const id = shortText(body.id, 'SymbolInstance id', 80)
+    if (!id.trim()) throw new PluginApiError('invalid_value', 'SymbolInstance id must be a non-empty string')
+    const rows = listSketchInstanceOverrides(view.document, id)
     return {
       handled: true,
       value: rows.map(({ id, path, property, value, editable, isDefault, affectedLayerId, affectedLayerName }) => ({
@@ -574,6 +643,20 @@ export function handleSketchOverrideHostOp(
   deps.requireDesignWrite()
   if (op === 'writeSketchSourceOverrideEditable') {
     const params = sketchSourceOverrideParams(body)
+    if (!params.id.trim() || !params.overrideId.trim()) {
+      throw new PluginApiError('invalid_value', 'Symbol Source id and overrideId must be non-empty strings')
+    }
+    const parents = allParents(view.document)
+    const reason = protectedNodeReason(view.document, params.id, createProtectedNodeScope(view.document, parents))
+    if (reason === 'library' || reason === 'page') {
+      throw new PluginApiError('protected_page', 'Cannot modify Symbol Source overrides on a protected or read-only page')
+    }
+    if (reason === 'cycle') {
+      throw new PluginApiError('invalid_structure', 'Cyclic layer ancestry')
+    }
+    if (isEffectivelyLocked(view.document, params.id, parents)) {
+      throw new PluginApiError('locked', 'Symbol Source or parent is locked')
+    }
     const current = listSketchSourceOverrides(view.document, params.id).find(row => row.id === params.overrideId)
     if (!current) {
       throw new PluginApiError('not_found', 'Sketch override does not exist on this Symbol Source')

@@ -219,13 +219,14 @@ export function addAnnotation(
   note = '',
   position?: Point,
 ): AiAnnotation | null {
+  if (typeof note !== 'string') return null
   if (aiWriteBlocked(editor)) return null
   const doc = editor.state.doc
   const node = Object.hasOwn(doc.nodes, nodeId) ? doc.nodes[nodeId] : undefined
   if (!node) return null
   if (isEffectivelyLocked(doc, nodeId)) return null
-  const pageId = findNodePageId(editor, nodeId) ?? editor.state.page
-  if (isProtectedPage(doc, pageId)) return null
+  const pageId = findNodePageId(editor, nodeId)
+  if (!pageId || isProtectedPage(doc, pageId)) return null
   const current = stateForDocument(doc.id)
   if (current.items.length >= MAX_ANNOTATION_QUEUE_ITEMS) return null
   const anchor = position && Number.isFinite(position.x) && Number.isFinite(position.y)
@@ -262,8 +263,8 @@ export function addAnnotationsForSelection(editor: Editor): { added: number; ski
     const node = Object.hasOwn(doc.nodes, id) ? doc.nodes[id] : undefined
     if (!node) continue
     if (isEffectivelyLocked(doc, id)) { skipped += 1; continue }
-    const pageId = findNodePageId(editor, id) ?? editor.state.page
-    if (isProtectedPage(doc, pageId)) { skipped += 1; continue }
+    const pageId = findNodePageId(editor, id)
+    if (!pageId || isProtectedPage(doc, pageId)) { skipped += 1; continue }
     if (room === 0) { skipped += 1; continue }
     const item: AiAnnotation = {
       id: `ai-ann-${crypto.randomUUID()}`,
@@ -288,6 +289,10 @@ export function addAnnotationsForSelection(editor: Editor): { added: number; ski
 
 export function updateAnnotation(id: string, patch: Partial<Pick<AiAnnotation, 'note' | 'pageId' | 'nodeId' | 'nodeName' | 'position'>>) {
   if (!state.items.some(item => item.id === id)) return
+  if (patch.note !== undefined && typeof patch.note !== 'string') return
+  if (patch.pageId !== undefined && typeof patch.pageId !== 'string') return
+  if (patch.nodeId !== undefined && typeof patch.nodeId !== 'string') return
+  if (patch.nodeName !== undefined && typeof patch.nodeName !== 'string') return
   let nextPosition: Point | undefined
   if (patch.position !== undefined) {
     if (
@@ -358,9 +363,11 @@ export function anchorFromWorldPoint(editor: Editor, nodeId: string, world: Poin
 }
 
 export function locateAnnotation(editor: Editor, item: AiAnnotation): boolean {
+  if (editor.state.busy || editor.interactionActive) return false
   const doc = editor.state.doc
-  if (!doc.nodes[item.nodeId]) return false
-  const pageId = resolvedPageId(editor, item)
+  if (!Object.hasOwn(doc.nodes, item.nodeId)) return false
+  const pageId = findNodePageId(editor, item.nodeId)
+  if (!pageId || isProtectedPage(doc, pageId)) return false
   if (doc.pages.some(page => page.id === pageId) && editor.state.page !== pageId) editor.switchPage(pageId)
   editor.select([item.nodeId])
   editor.requestReveal([item.nodeId])

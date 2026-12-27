@@ -260,17 +260,26 @@ test('#7643 shortcutOverrides can clear existing accelerators (empty/null) and b
   // Un-overridden row keeps its existing accelerator.
   assert.equal(noInitMenu[0].submenu[1].accelerator, 'Shift+A')
 
-  // 3. Negative controls: decoupled profile WITHOUT override never invents an accelerator on a row that had none,
-  // and invalid non-empty override fails closed to the existing accelerator.
-  const withoutOverride = [{ label: 'Object', submenu: [{ label: 'Remove Auto Layout' }, { label: 'Add Auto Layout', accelerator: 'Shift+A' }] }]
+  // 3. Decoupled profile binds unbound items that have an explicit DECOUPLED_COMBOS entry,
+  // never invents an accelerator for unmapped items, and invalid non-empty overrides fail closed.
+  const withoutOverride = [{
+    label: 'Object',
+    submenu: [
+      { label: 'Remove Auto Layout' },
+      { label: 'Unmapped Action' },
+      { label: 'Add Auto Layout', accelerator: 'Shift+A' },
+    ],
+  }]
   applyProfileMenuAccelerators(withoutOverride, {
     interfaceMode: 'figma',
     shortcutProfile: 'sketch-like',
     platform: 'darwin',
     shortcutOverrides: { 'auto-layout': 'not a chord' },
   })
-  assert.equal(withoutOverride[0].submenu[0].accelerator, undefined)
-  assert.equal(withoutOverride[0].submenu[1].accelerator, 'CmdOrCtrl+L')
+  assert.equal(withoutOverride[0].submenu[0].accelerator, 'CmdOrCtrl+Alt+L')
+  assert.equal(withoutOverride[0].submenu[0].registerAccelerator, false)
+  assert.equal(withoutOverride[0].submenu[1].accelerator, undefined)
+  assert.equal(withoutOverride[0].submenu[2].accelerator, 'CmdOrCtrl+L')
 
   // Normal valid override still works.
   const normalOverride = buildTemplate({

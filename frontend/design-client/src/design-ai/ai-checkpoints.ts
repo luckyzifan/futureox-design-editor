@@ -11,6 +11,7 @@ import type { Editor } from '../engine'
 import { isProtectedPage } from '../fig-document'
 import { figmaDevMode } from '../figma-dev-mode'
 import { interfacePreference, type InterfaceLocale } from '../interface-preference'
+import { isEffectivelyLocked } from '../layer-lock'
 import { validateDocument, type DesignDocument } from '../model'
 import { commitPendingEdits } from '../pending-edits'
 import {
@@ -257,13 +258,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }
 
+function isValidChangeKind(value: unknown): value is AiCheckpointChangeKind {
+  return value === 'added' || value === 'modified' || value === 'deleted'
+}
+
 function isStoredChange(value: unknown): value is DesignChangeItem {
   if (!isRecord(value)) return false
   return typeof value.id === 'string' &&
     typeof value.nodeId === 'string' &&
     typeof value.name === 'string' &&
     typeof value.nodeKind === 'string' &&
-    (value.changeType === 'added' || value.changeType === 'modified' || value.changeType === 'deleted') &&
+    isValidChangeKind(value.changeType) &&
     Array.isArray(value.props)
 }
 
@@ -275,7 +280,7 @@ function normalizeCheckpoint(raw: unknown): AiCheckpoint | null {
   const changes = raw.changes.map(item => cloneChangeForStorage(item, Boolean(item.beforeNode)))
   const preview: AiCheckpointPreviewShape[] = Array.isArray(raw.preview)
     ? raw.preview.filter((shape): shape is AiCheckpointPreviewShape => isRecord(shape) &&
-      typeof shape.nodeId === 'string' && typeof shape.changeType === 'string' &&
+      typeof shape.nodeId === 'string' && isValidChangeKind(shape.changeType) &&
       typeof shape.x === 'number' && Number.isFinite(shape.x) &&
       typeof shape.y === 'number' && Number.isFinite(shape.y) &&
       typeof shape.width === 'number' && Number.isFinite(shape.width) &&
@@ -446,6 +451,43 @@ export function clearAiCheckpoints(documentId?: string): number {
   return all.length - next.length
 }
 
+function canAtomicallyRevertChanges(editor: Editor, pendingChanges: readonly DesignChangeItem[]): boolean {
+  if (!pendingChanges.length) return false
+  const doc = editor.state.doc
+  const parents = editor.parentMap(doc)
+  const preserveIds = new Set(pendingChanges.filter(item => item.changeType !== 'added').map(item => item.nodeId))
+  const hasLockedAddedDescendant = (item: DesignChangeItem): boolean => {
+    const seen = new Set<string>([item.nodeId])
+    const stack = [...(doc.nodes[item.nodeId]?.children ?? [])]
+    while (stack.length > 0) {
+      const id = stack.pop()
+      if (!id || seen.has(id)) continue
+      seen.add(id)
+      const node = Object.hasOwn(doc.nodes, id) ? doc.nodes[id] : undefined
+      if (!node) continue
+      if (!preserveIds.has(id) && !item.originalLocations?.[id] && node.locked) return true
+      for (const childId of node.children) stack.push(childId)
+    }
+    return false
+  }
+  for (const item of pendingChanges) {
+    if (item.changeType === 'modified') {
+      if (!item.beforeNode || !Object.hasOwn(doc.nodes, item.nodeId)) return false
+      if (isEffectivelyLocked(doc, item.nodeId, parents)) return false
+      if (item.parentId && Object.hasOwn(doc.nodes, item.parentId) && isEffectivelyLocked(doc, item.parentId, parents)) return false
+    } else if (item.changeType === 'added') {
+      if (!Object.hasOwn(doc.nodes, item.nodeId)) return false
+      if (isEffectivelyLocked(doc, item.nodeId, parents) || hasLockedAddedDescendant(item)) return false
+    } else if (item.changeType === 'deleted') {
+      if (!item.beforeNode || Object.hasOwn(doc.nodes, item.nodeId)) return false
+      if (item.parentId && Object.hasOwn(doc.nodes, item.parentId) && isEffectivelyLocked(doc, item.parentId, parents)) return false
+    } else {
+      return false
+    }
+  }
+  return true
+}
+
 /**
  * One-click rollback to a historical AI iteration. Prefers the exact post-turn
  * snapshot applied as a single undoable transaction (preserving prior undo
@@ -483,6 +525,9 @@ export function restoreAiCheckpoint(editor: Editor, checkpoint: AiCheckpoint, lo
     if (protectedPagesDiffer(editor.state.doc, target)) {
       return { ok: false, error: copy.protectedPageModified }
     }
+    if (!target.pages.some(page => page.id === editor.state.page) && !target.pages.some(page => !isProtectedPage(target, page.id))) {
+      return { ok: false, error: copy.protectedPage }
+    }
     const nextSelection = editor.state.selection.filter(id => Object.hasOwn(target.nodes, id))
     const result = editor.change(copy.restoreTitle, draft => {
       const record = draft as unknown as Record<string, unknown>
@@ -493,11 +538,15 @@ export function restoreAiCheckpoint(editor: Editor, checkpoint: AiCheckpoint, lo
     }, nextSelection)
     ok = result.status === 'committed' || result.status === 'unchanged'
     if (!ok) return { ok: false, error: (result.status === 'rejected' && result.message) || copy.restoreFailed }
-    if (!editor.state.doc.pages.some(page => page.id === editor.state.page) && editor.state.doc.pages[0]) {
-      editor.set({ page: editor.state.doc.pages[0].id })
+    if (!editor.state.doc.pages.some(page => page.id === editor.state.page)) {
+      const fallbackPage = editor.state.doc.pages.find(page => !isProtectedPage(editor.state.doc, page.id))
+      if (fallbackPage) editor.set({ page: fallbackPage.id })
     }
   } else {
     const pendingChanges = checkpoint.changes.filter(item => !item.reverted)
+    if (!pendingChanges.length) {
+      return { ok: false, error: copy.noSnapshot }
+    }
     const touchesProtected = pendingChanges.some(item => {
       const pageId = (Object.hasOwn(editor.state.doc.nodes, item.nodeId) ? findNodePageId(editor, item.nodeId) : undefined) ?? item.pageId
       return Boolean(pageId && isProtectedPage(editor.state.doc, pageId))
@@ -505,9 +554,12 @@ export function restoreAiCheckpoint(editor: Editor, checkpoint: AiCheckpoint, lo
     if (touchesProtected) {
       return { ok: false, error: copy.protectedPageModified }
     }
+    if (!canAtomicallyRevertChanges(editor, pendingChanges)) {
+      return { ok: false, error: copy.restoreFailed }
+    }
     const ids = revertDesignChanges(editor, pendingChanges)
-    ok = ids.length > 0
-    if (!ok) return { ok: false, error: copy.noSnapshot }
+    ok = ids.length === pendingChanges.length
+    if (!ok) return { ok: false, error: copy.restoreFailed }
   }
   const all = readStoredCheckpoints()
   const next = all.map(item => item.id === checkpoint.id ? { ...item, restoredAt: Date.now() } : item)
@@ -563,17 +615,21 @@ export function checkpointPreviewBounds(shapes: readonly AiCheckpointPreviewShap
     if (!Number.isFinite(shape.x) || !Number.isFinite(shape.y)) continue
     const w = Number.isFinite(shape.width) ? Math.max(1, shape.width) : 1
     const h = Number.isFinite(shape.height) ? Math.max(1, shape.height) : 1
+    const right = shape.x + w
+    const bottom = shape.y + h
     minX = Math.min(minX, shape.x)
     minY = Math.min(minY, shape.y)
-    maxX = Math.max(maxX, shape.x + w)
-    maxY = Math.max(maxY, shape.y + h)
+    maxX = Math.max(maxX, Number.isFinite(right) ? right : Number.MAX_VALUE)
+    maxY = Math.max(maxY, Number.isFinite(bottom) ? bottom : Number.MAX_VALUE)
     found = true
   }
   if (!found) return { minX: 0, minY: 0, width: 1, height: 1 }
+  const rawWidth = maxX - minX
+  const rawHeight = maxY - minY
   return {
     minX,
     minY,
-    width: Math.max(1, maxX - minX),
-    height: Math.max(1, maxY - minY),
+    width: Number.isFinite(rawWidth) ? Math.max(1, rawWidth) : Number.MAX_VALUE,
+    height: Number.isFinite(rawHeight) ? Math.max(1, rawHeight) : Number.MAX_VALUE,
   }
 }

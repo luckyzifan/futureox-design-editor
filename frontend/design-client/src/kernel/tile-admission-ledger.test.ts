@@ -238,7 +238,8 @@ test('alias plans keep history and inactive page accounting valid until reset or
   expect(tracker.bytesWith([tile])).toBe(canonical.bytes)
   tracker.reset()
   expect(tracker.bytes).toBe(0)
-  expect(() => tracker.bytesWith([])).toThrow('not initialized')
+  expect(tracker.bytesWith([])).toBe(0)
+  expect(tracker.bytesWith([tile])).toBe(estimatedTileResidencyBytes([tile]))
 })
 
 test('tracker touch keeps tracked residency ledger alive across LRU reorders with exact parity', () => {

@@ -108,11 +108,13 @@ test('#7731.1 & #7764.1 security.mjs: resultError own-lookup, U+2028/U+2029 URL 
   }
   assert.equal(normalizeSafeExternalUrl('  https://example.com/ok  '), 'https://example.com/ok')
 
-  // 3. record() rejects non-plain objects (Date, custom prototypes, Map, null-proto).
-  for (const nonPlain of [new Date(), Object.create({ evil: 1 }), Object.create(null), new Map(), /abc/]) {
+  // 3. record() rejects non-plain objects (Date, custom prototypes, Map, RegExp) while accepting plain and null-prototype dictionaries.
+  for (const nonPlain of [new Date(), Object.create({ evil: 1 }), new Map(), /abc/]) {
     assert.throws(() => record(nonPlain, ['handle']))
   }
   assert.deepEqual(record({ handle: 'ok' }, ['handle']), { handle: 'ok' })
+  const nullProto = Object.assign(Object.create(null), { handle: 'ok' })
+  assert.equal(record(nullProto, ['handle']).handle, 'ok')
 
   // 4. Desktop CSP allows ONLY the exact SHA-256 hash of PREVIEW_BRIDGE_SCRIPT without unsafe-inline/unsafe-eval.
   const previewSource = await readFile(

@@ -73,7 +73,7 @@ export function analyticSolidLeaf(node: GpuNode | undefined, target: Rect, curve
   if (!node || !path || !paint || node.opacity !== 1 || node.blend !== 'normal' || node.passthrough ||
     node.mask || node.maskId || node.clip || node.children.length || node.strokes.length ||
     node.effects.some(effect => effect.visible) || node.captureReplay || node.textureReplay ||
-    node.opticalPrefixNext || node.gaussianRegion || node.sourceFilterField || node.fills.length !== 1 ||
+    node.opticalPrefixNext || node.gaussianRegion || node.sourceFilterField || node.previewSource || node.fills.length !== 1 ||
     !paint.visible || paint.kind !== 'solid' || paint.blend !== 'normal' || !finiteUnit(paint.opacity)) return
   const rgb = color(paint.color)
   const channel = alpha(paint.color)
@@ -104,8 +104,34 @@ export function analyticSolidLeaf(node: GpuNode | undefined, target: Rect, curve
   }
 }
 
+function validAnalyticSolidRecord(item: AnalyticSolid | undefined): boolean {
+  if (!item || item.gradient) return false
+  if (!lattice(item.path) || !lattice(item.write)) return false
+  const p = item.program
+  if (!p) return false
+  if (p.kind === 'area') {
+    if (!Number.isSafeInteger(p.first) || p.first < 0 || p.first > 16_777_216 ||
+        !Number.isSafeInteger(p.count) || p.count <= 0) return false
+  } else if (p.kind === 'rect') {
+    if (!Array.isArray(p.edges) || p.edges.length !== 4 ||
+        !p.edges.every(v => Number.isFinite(v) && Math.abs(v) <= 2_097_152)) return false
+  } else {
+    return false
+  }
+  if (!Array.isArray(item.rgb) || item.rgb.length < 3 ||
+      !finiteUnit(item.rgb[0]) || !finiteUnit(item.rgb[1]) || !finiteUnit(item.rgb[2])) return false
+  if (!finiteUnit(item.alpha) || !finiteUnit(item.opacity)) return false
+  if (item.group !== undefined && (!Number.isSafeInteger(item.group) || item.group < 0)) return false
+  if (item.role !== undefined && item.role !== 0 && item.role !== 1 && item.role !== 2) return false
+  if (item.clip !== undefined && item.clip !== 0 && item.clip !== 2 && item.clip !== 3) return false
+  return true
+}
+
 export function packAnalyticSolids(items: readonly AnalyticSolid[]) {
   if (items.length < 1 || items.length > ANALYTIC_SOLID_LIMIT || items.some(item => item.gradient)) throw new Error('Analytic solid batch size')
+  for (const item of items) {
+    if (!validAnalyticSolidRecord(item)) throw new RangeError('Invalid analytic solid record')
+  }
   const out = new Float32Array(items.length * ANALYTIC_SOLID_FLOATS)
   for (let i=0; i<items.length; i++) writeSolidRecord(out,i,items[i])
   return out
@@ -131,8 +157,19 @@ export function writeSolidRecord(out:Float32Array,index:number,item:AnalyticSoli
  * half the target stay in their own draw so the old neighbour rule still applies.
  * A multi-brush leaf stays in one batch even when its own brushes overlap. */
 export function planAnalyticSolidBatches(items: readonly AnalyticSolid[], targetArea: number, limit = ANALYTIC_SOLID_LIMIT) {
+  if (typeof targetArea !== 'number' || !Number.isFinite(targetArea) || targetArea <= 0) {
+    throw new RangeError('Analytic solid batch target area')
+  }
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > ANALYTIC_SOLID_LIMIT) {
     throw new RangeError('Analytic solid batch limit')
+  }
+  for (const item of items) {
+    if (!lattice(item.write)) {
+      throw new RangeError('Invalid analytic solid write rectangle')
+    }
+    if (item.group !== undefined && (!Number.isSafeInteger(item.group) || item.group < 0)) {
+      throw new RangeError('Invalid analytic solid group id')
+    }
   }
   if (items.some(item => item.group)) return planAnalyticSolidGroups(items, targetArea, limit)
   const batches: { items: AnalyticSolid[]; fullPass: boolean }[] = []
@@ -162,6 +199,9 @@ function spatialSolidEligible(item: AnalyticSolid, targetArea: number) {
 /** Independent pairs can share two draws while keeping each pair's painter
  * order. Require a saving against the minimum sequential draw count. */
 export function planSpatialSolidBatches(items: readonly AnalyticSolid[], targetArea: number) {
+  if (typeof targetArea !== 'number' || !Number.isFinite(targetArea) || targetArea <= 0) {
+    throw new RangeError('Analytic solid batch target area')
+  }
   const start = items.length % 2
   if (items.length < start + 4 ||
       !sharesWriteFootprint(items[start].write, items[start + 1].write) ||
@@ -278,14 +318,15 @@ export function analyticSolidBrushes(node: GpuNode | undefined, target: Rect, cu
   if (!node || node.opacity !== 1 || node.blend !== 'normal' || node.passthrough ||
     node.mask || node.maskId || node.clip || node.children.length || !node.strokes.length ||
     node.effects.some(effect => effect.visible) || node.captureReplay || node.textureReplay ||
-    node.opticalPrefixNext || node.gaussianRegion || node.sourceFilterField) return
+    node.opticalPrefixNext || node.gaussianRegion || node.sourceFilterField || node.previewSource) return
   if (!lattice(node.rect) || !lattice(target)) return
   const write = intersect(node.rect, target)
   if (!lattice(write)) return
   const fills = node.fills.filter(paint => paint.visible)
-  if (fills.length + node.strokes.length + 1 > ANALYTIC_SOLID_LIMIT) return
+  const strokes = node.strokes.filter(stroke => stroke.paint?.visible)
+  if (fills.length + strokes.length + 1 > ANALYTIC_SOLID_LIMIT) return
   const shape = coverageOf(node.fill, write, curveWords)
-  const needsShape = node.strokes.some(stroke => stroke.align === 'inside' || stroke.align === 'outside')
+  const needsShape = strokes.some(stroke => stroke.align === 'inside' || stroke.align === 'outside')
   if ((fills.length || needsShape) && !shape) return
   const items: AnalyticSolid[] = []
   if (!fills.length && needsShape && shape)
@@ -295,7 +336,7 @@ export function analyticSolidBrushes(node: GpuNode | undefined, target: Rect, cu
     if (!channels || !shape) return
     items.push({ ...shape, ...channels, group: 1, role: needsShape ? 1 : 0, clip: 0 })
   }
-  for (const stroke of node.strokes) {
+  for (const stroke of strokes) {
     if (stroke.align !== 'center' && stroke.align !== 'inside' && stroke.align !== 'outside') return
     const channels = paintChannels(stroke.paint, color, alpha)
     const covered = coverageOf(stroke.path, write, curveWords)
@@ -469,6 +510,13 @@ export function acceptAnalyticGradientBatch(data: Float32Array, count: number) {
         !Number.isFinite(stops) || !finiteUnit(opacity)) return false
     if (!Number.isInteger(fieldW) || !Number.isInteger(fieldH) || !Number.isInteger(fieldOffset) || !Number.isInteger(stops)) return false
     if (fieldW < 1 || fieldH < 1 || fieldW * fieldH > ANALYTIC_GRADIENT_FIELD_TEXELS) return false
+    const nodeW = data[at + 14], nodeH = data[at + 15]
+    const validFieldShape =
+      (fieldW === nodeW && fieldH === nodeH) ||
+      (fieldW === nodeW && fieldH === 1) ||
+      (fieldW === 1 && fieldH === nodeH) ||
+      (fieldW === 1 && fieldH === 1)
+    if (!validFieldShape) return false
     if (stops < 2 || stops > ANALYTIC_GRADIENT_STOPS) return false
     if (!finiteUnit(data[at + 27]) || !finiteUnit(data[at + 28]) || !finiteUnit(data[at + 29]) ||
         !finiteUnit(data[at + 30]) || !Number.isFinite(data[at + 31])) return false
