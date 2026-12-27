@@ -2069,6 +2069,17 @@ impl FigImporter<'_> {
                     ));
                     Ok(stroke)
                 })
+                .map_err(|err| {
+                    if crate::fig_geometry::is_nonfinite_coordinate_error(&err) {
+                        crate::fig_geometry::format_nonfinite_error(
+                            fig_type,
+                            "vectorData.vectorNetworkBlob",
+                            &err,
+                        )
+                    } else {
+                        err
+                    }
+                })
                 .map_err(Error::Malformed)?;
             let mut corner_round_failed = false;
             if scalar_radius > 0. || vd.get("styleOverrideTable").is_some() {
@@ -2190,35 +2201,14 @@ impl FigImporter<'_> {
                 .and_then(Value::as_array)
                 .filter(|v| !v.is_empty())
         {
-            let (fill, rule) = self.baked_geometry(entries)?;
-            let corner_fallback = node.bindings.remove("figCornerRoundFallback").is_some();
-            let stroke = if change.get("strokeBrushGuid").is_some()
-                || fig_type == "BRUSH" && node.strokes.is_empty()
-                || corner_fallback
-            {
-                fill.clone()
-            } else if let Some(geometry) = &node.vector_geometry {
-                geometry.paths().map_err(Error::Malformed)?.1
-            } else if let Some(network) = &node.network {
-                network.paths().map_err(Error::Malformed)?.1
-            } else if node.strokes.iter().any(|s| s.visible && s.width > 0.) {
-                return Err(Error::Unsupported(
-                    "FIG fill outline has no corresponding stroke path".into(),
-                ));
-            } else {
-                fill.clone()
-            };
-            let mut geometry =
-                crate::vector_geometry::VectorGeometry::from_paths(&fill, &stroke, rule)
-                    .map_err(Error::Malformed)?;
-            if fig_type == "VECTOR" && change.get("strokeBrushGuid").is_none() {
-                geometry.corner_source = node
-                    .vector_geometry
-                    .as_ref()
-                    .and_then(|g| g.corner_source.clone());
-            }
-            node.vector_geometry = Some(geometry.into());
-            node.network = None;
+            mixed_vector::apply_vector_fill_geometry(
+                self,
+                fig_type,
+                change,
+                &mut node,
+                entries,
+                untranslated,
+            )?;
         }
         node.bindings.remove("figCornerRoundFallback");
         if fig_type == "VECTOR"

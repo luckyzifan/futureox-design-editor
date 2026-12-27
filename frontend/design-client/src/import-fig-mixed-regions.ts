@@ -1,4 +1,5 @@
 import { node, type DesignNode, type Paint } from './model'
+import { formatNonfiniteFigCoordinateError, isNonfiniteFigCoordinateError } from './import-fig-geometry-error'
 
 function figRegionRule(entry: any): 'evenodd' | 'nonzero' {
   return entry.windingRule === 'ODD' || entry.windingRule === 'EVENODD' ? 'evenodd' : 'nonzero'
@@ -135,11 +136,19 @@ export function figMixedVectorRegions(
     const ratio = size / normalized
     return Number.isFinite(ratio) && ratio > 0 ? ratio : 1
   }
-  const decoded = decodeNetwork(
-    getBlob(source.vectorNetworkBlob),
-    scale(layer.width, source.normalizedSize?.x),
-    scale(layer.height, source.normalizedSize?.y),
-  )
+  let decoded: FigMixedRegionsDecoded
+  try {
+    decoded = decodeNetwork(
+      getBlob(source.vectorNetworkBlob),
+      scale(layer.width, source.normalizedSize?.x),
+      scale(layer.height, source.normalizedSize?.y),
+    )
+  } catch (error) {
+    if (isNonfiniteFigCoordinateError(error)) {
+      throw formatNonfiniteFigCoordinateError(record.type, 'vectorData.vectorNetworkBlob', error)
+    }
+    throw error
+  }
   if (!decoded.vectorGeometry || decoded.regionStyles.length !== entries.length || decoded.regionWindings.length !== entries.length) {
     if (hasMixedWindings) throw new Error('FIG 混合填充未覆盖所有原始区域')
     return
@@ -148,7 +157,15 @@ export function figMixedVectorRegions(
   const children = entries.map((entry, index) => {
     const bakedStyle = entry.styleID ?? 0
     const networkStyle = decoded.regionStyles[index]
-    const geometry = figBakedGeometry([entry], readCommands)
+    let geometry: NonNullable<DesignNode['vectorGeometry']>
+    try {
+      geometry = figBakedGeometry([entry], readCommands)
+    } catch (error) {
+      if (isNonfiniteFigCoordinateError(error)) {
+        throw formatNonfiniteFigCoordinateError(record.type, 'fillGeometry.commandsBlob', error)
+      }
+      throw error
+    }
     if (decoded.regionWindings[index] !== geometry.fillRule) {
       throw new Error('FIG 混合填充与源区域不符')
     }

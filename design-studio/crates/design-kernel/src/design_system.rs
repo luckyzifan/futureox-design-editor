@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 mod effect_bindings;
+mod override_mask;
+pub(crate) use override_mask::override_binding_mask;
 
 /// Structural mode limit shared by validation and FIG import.
 pub const MAX_DOCUMENT_VARIABLE_MODES: usize = 40;
@@ -2205,130 +2207,6 @@ pub(crate) fn resolve_node(
 ) -> Result<(), String> {
     let mut cache = ParsedStyleCache::default();
     resolve_node_with_cache(system, n, modes, &overridden, &overridden, &mut cache, true)
-}
-
-/// Exact leaf paths explicitly changed by a component override map, relative
-/// to the node before overrides are applied. Compound overrides keep unrelated
-/// variable bindings live (for example overriding fill opacity must not freeze
-/// a bound fill color), while structural changes block the whole field.
-pub(crate) fn override_binding_mask(
-    n: &Node,
-    fields: &BTreeMap<String, Value>,
-    system: Option<&DesignSystem>,
-    _modes: &Modes,
-) -> BTreeSet<String> {
-    fn diff(base: &Value, next: &Value, path: &str, out: &mut BTreeSet<String>) {
-        match (base, next) {
-            (Value::Object(base), Value::Object(next)) => {
-                for (key, value) in next {
-                    let child = format!("{path}.{key}");
-                    match base.get(key) {
-                        Some(base_value) => diff(base_value, value, &child, out),
-                        None => {
-                            out.insert(child);
-                        }
-                    }
-                }
-            }
-            (Value::Array(base), Value::Array(next)) => {
-                if base.len() != next.len() {
-                    out.insert(path.to_owned());
-                } else {
-                    for (index, (base_value, value)) in base.iter().zip(next).enumerate() {
-                        diff(base_value, value, &format!("{path}.{index}"), out);
-                    }
-                }
-            }
-            _ => {
-                if base != next {
-                    out.insert(path.to_owned());
-                }
-            }
-        }
-    }
-    let mut out = BTreeSet::new();
-    for (key, value) in fields {
-        let base = match key.as_str() {
-            "fills" => serde_json::to_value(&n.fills).ok(),
-            "strokes" => serde_json::to_value(&n.strokes).ok(),
-            "effects" => serde_json::to_value(&n.effects).ok(),
-            "layout" => serde_json::to_value(&n.layout).ok(),
-            "textStyle" => serde_json::to_value(&n.text_style).ok(),
-            "sizing" => serde_json::to_value(&n.sizing).ok(),
-            "radii" => serde_json::to_value(&n.radii).ok(),
-            "strokeWeights" => serde_json::to_value(&n.stroke_weights).ok(),
-            "textRuns" => serde_json::to_value(&n.text_runs).ok(),
-            "bindings" | "styleRefs" | "variableModes" | "swapComponent" | "propertyValues" => {
-                continue;
-            }
-            _ => {
-                out.insert(key.clone());
-                continue;
-            }
-        };
-        match base {
-            Some(base) => diff(&base, value, key, &mut out),
-            None => {
-                out.insert(key.clone());
-            }
-        }
-    }
-    if let Some(system) = system {
-        let override_bindings = match fields.get("bindings") {
-            Some(value) => serde_json::from_value::<BTreeMap<String, String>>(value.clone()).ok(),
-            None => None,
-        };
-        let bindings = override_bindings.as_ref().unwrap_or(&n.bindings);
-        let stale: Vec<String> = out
-            .iter()
-            .filter(|path| {
-                if is_non_variable_binding_key(path) {
-                    return false;
-                }
-                let Some(var_id) = bindings.get(*path) else {
-                    return false;
-                };
-                let Some(override_value) = override_leaf_value(fields, path) else {
-                    return false;
-                };
-                let Some(variable) = system.variables.get(var_id) else {
-                    return false;
-                };
-                let Some(collection) = system.collections.get(&variable.collection) else {
-                    return false;
-                };
-                collection.modes.iter().any(|mode| {
-                    let mut selection = BTreeMap::new();
-                    selection.insert(variable.collection.clone(), mode.clone());
-                    value_in_with_collection(
-                        system,
-                        Some(variable.collection.as_str()),
-                        var_id,
-                        &selection,
-                    )
-                    .is_ok_and(|resolved| &resolved == override_value)
-                })
-            })
-            .cloned()
-            .collect();
-        for path in stale {
-            out.remove(&path);
-        }
-    }
-    out
-}
-
-fn override_leaf_value<'a>(fields: &'a BTreeMap<String, Value>, path: &str) -> Option<&'a Value> {
-    let mut parts = path.split('.');
-    let mut current = fields.get(parts.next()?)?;
-    for part in parts {
-        if let Ok(index) = part.parse::<usize>() {
-            current = current.get(index)?;
-        } else {
-            current = current.get(part)?;
-        }
-    }
-    Some(current)
 }
 
 pub(crate) fn apply_component_override_binding(

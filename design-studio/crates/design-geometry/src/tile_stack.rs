@@ -30,11 +30,9 @@ impl TileKey {
     }
     /// Device-pixel rect this tile occupies when composited at `level`.
     pub fn device_rect(self) -> (i32, i32, u32, u32) {
-        let origin = self.world_origin();
-        let scale = self.scale();
         (
-            (origin.0 * scale).round() as i32,
-            (origin.1 * scale).round() as i32,
+            self.x.saturating_mul(TILE_SIZE),
+            self.y.saturating_mul(TILE_SIZE),
             TILE_SIZE as u32,
             TILE_SIZE as u32,
         )
@@ -101,8 +99,8 @@ impl TileState {
     /// Scissor offset by the tile origin, for render-target-relative passes.
     pub fn scissor_relative_to_render_target(&self) -> Rect {
         Rect {
-            x: self.scissor.x - self.viewport.x,
-            y: self.scissor.y - self.viewport.y,
+            x: self.scissor.x.saturating_sub(self.viewport.x),
+            y: self.scissor.y.saturating_sub(self.viewport.y),
             w: self.scissor.w,
             h: self.scissor.h,
         }
@@ -112,13 +110,14 @@ impl TileState {
         intersect(self.scissor, self.viewport)
     }
     pub fn uv_space_rect(&self) -> UvRect {
-        let (u0, v0) = (
-            (self.scissor.x - self.viewport.x) as f64 / TILE_SIZE as f64,
-            (self.scissor.y - self.viewport.y) as f64 / TILE_SIZE as f64,
-        );
+        let dx = i64::from(self.scissor.x) - i64::from(self.viewport.x);
+        let dy = i64::from(self.scissor.y) - i64::from(self.viewport.y);
+        let (w, h) = self.size();
+        let tile = f64::from(TILE_SIZE);
+        let (u0, v0) = (dx as f64 / tile, dy as f64 / tile);
         let (u1, v1) = (
-            (self.scissor.x - self.viewport.x + self.scissor.w) as f64 / TILE_SIZE as f64,
-            (self.scissor.y - self.viewport.y + self.scissor.h) as f64 / TILE_SIZE as f64,
+            (dx + i64::from(w)) as f64 / tile,
+            (dy + i64::from(h)) as f64 / tile,
         );
         UvRect {
             u: u0,
@@ -133,15 +132,15 @@ impl TileState {
 }
 
 fn intersect(a: Rect, b: Rect) -> Rect {
-    let x0 = a.x.max(b.x);
-    let y0 = a.y.max(b.y);
-    let x1 = (a.x + a.w).min(b.x + b.w);
-    let y1 = (a.y + a.h).min(b.y + b.h);
+    let x0 = i64::from(a.x).max(i64::from(b.x));
+    let y0 = i64::from(a.y).max(i64::from(b.y));
+    let x1 = (i64::from(a.x) + i64::from(a.w)).min(i64::from(b.x) + i64::from(b.w));
+    let y1 = (i64::from(a.y) + i64::from(a.h)).min(i64::from(b.y) + i64::from(b.h));
     Rect {
-        x: x0,
-        y: y0,
-        w: (x1 - x0).max(0),
-        h: (y1 - y0).max(0),
+        x: x0.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+        y: y0.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+        w: (x1 - x0).clamp(0, i64::from(i32::MAX)) as i32,
+        h: (y1 - y0).clamp(0, i64::from(i32::MAX)) as i32,
     }
 }
 
@@ -213,12 +212,24 @@ impl TileStack {
     /// node bounds.
     pub fn tiles_for_rect(&self, level: i32, world: Rect, pad: i32) -> Vec<TileKey> {
         let scale = TileKey { level, x: 0, y: 0 }.scale();
-        let tile = TILE_SIZE as f64;
-        let x0 = ((world.x - pad) as f64 * scale / tile).floor() as i32;
-        let y0 = ((world.y - pad) as f64 * scale / tile).floor() as i32;
-        let x1 = (((world.x + world.w + pad) as f64 * scale / tile).ceil() as i32).max(x0);
-        let y1 = (((world.y + world.h + pad) as f64 * scale / tile).ceil() as i32).max(y0);
-        let mut keys = Vec::with_capacity(((x1 - x0 + 1) * (y1 - y0 + 1)).max(0) as usize);
+        if !scale.is_finite() || scale <= 0. {
+            return Vec::new();
+        }
+        let tile = f64::from(TILE_SIZE);
+        let min_x = (i64::from(world.x) - i64::from(pad)) as f64 * scale / tile;
+        let min_y = (i64::from(world.y) - i64::from(pad)) as f64 * scale / tile;
+        let max_x = (i64::from(world.x) + i64::from(world.w) + i64::from(pad)) as f64 * scale / tile;
+        let max_y = (i64::from(world.y) + i64::from(world.h) + i64::from(pad)) as f64 * scale / tile;
+        if ![min_x, min_y, max_x, max_y].iter().all(|v| v.is_finite()) {
+            return Vec::new();
+        }
+        let x0 = min_x.floor().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
+        let y0 = min_y.floor().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
+        let x1 = (max_x.ceil().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32).max(x0);
+        let y1 = (max_y.ceil().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32).max(y0);
+        let cols = (i64::from(x1) - i64::from(x0) + 1).max(0) as u64;
+        let rows = (i64::from(y1) - i64::from(y0) + 1).max(0) as u64;
+        let mut keys = Vec::with_capacity(cols.saturating_mul(rows).min(65536) as usize);
         for y in y0..=y1 {
             for x in x0..=x1 {
                 keys.push(TileKey { level, x, y });
@@ -254,7 +265,11 @@ pub fn exact_bucket_scale(scale: f64) -> f64 {
     }
     let mut bucket = 0.25;
     while bucket < scale {
-        bucket *= 2.;
+        let next = bucket * 2.;
+        if !next.is_finite() {
+            return scale;
+        }
+        bucket = next;
     }
     bucket
 }
@@ -567,5 +582,70 @@ mod tests {
         // Coverage still snaps outward around the visible span.
         let partial = raster_addresses([-1., -1., 1., 1.], 1., 64, [0., 0.]).unwrap();
         assert_eq!(partial, vec![[-1, -1]]);
+    }
+
+    #[test]
+    fn tiles_for_rect_does_not_overflow_near_i32_bounds() {
+        let stack = TileStack::default();
+        let keys = stack.tiles_for_rect(
+            0,
+            Rect {
+                x: i32::MAX - 2000,
+                y: 0,
+                w: 4000,
+                h: 100,
+            },
+            0,
+        );
+        // x spans 9 columns (4194300..=4194308), y spans 2 rows (0..=1) => 18 tiles.
+        assert_eq!(keys.len(), 18);
+        assert_eq!(keys.first().copied(), Some(TileKey { level: 0, x: 4_194_300, y: 0 }));
+        assert_eq!(keys.last().copied(), Some(TileKey { level: 0, x: 4_194_308, y: 1 }));
+
+        // Extreme non-finite / zero scales fail safely without panic or wraparound.
+        assert!(stack.tiles_for_rect(1024, Rect { x: 0, y: 0, w: 100, h: 100 }, 0).is_empty());
+        assert!(stack.tiles_for_rect(-1075, Rect { x: 0, y: 0, w: 100, h: 100 }, 0).is_empty());
+    }
+
+    #[test]
+    fn exact_bucket_scale_stays_finite_for_f64_max() {
+        let bucket = exact_bucket_scale(f64::MAX);
+        assert!(bucket.is_finite());
+        assert_eq!(bucket, f64::MAX);
+        let near_pow2 = 2f64.powi(1023);
+        assert_eq!(exact_bucket_scale(near_pow2), near_pow2);
+        let above_pow2 = near_pow2 * 1.5;
+        assert!(above_pow2.is_finite());
+        assert_eq!(exact_bucket_scale(above_pow2), above_pow2);
+    }
+
+    #[test]
+    fn device_rect_handles_extreme_levels_without_collapsing_to_origin() {
+        assert_eq!(
+            TileKey { level: 1024, x: 2, y: -3 }.device_rect(),
+            (1024, -1536, 512, 512)
+        );
+        assert_eq!(
+            TileKey { level: -1075, x: 2, y: -3 }.device_rect(),
+            (1024, -1536, 512, 512)
+        );
+        assert_eq!(
+            TileKey { level: 0, x: i32::MAX, y: i32::MIN }.device_rect(),
+            (i32::MAX, i32::MIN, 512, 512)
+        );
+    }
+
+    #[test]
+    fn uv_space_rect_clamps_negative_scissor_dimensions_like_size() {
+        let mut stack = TileStack::default();
+        let handle = stack.tile_handle(TileKey { level: 0, x: 0, y: 0 });
+        let state = stack.get_mut(handle).unwrap();
+        state.scissor = Rect { x: 64, y: 128, w: -40, h: -20 };
+        assert_eq!(state.size(), (0, 0));
+        let uv = state.uv_space_rect();
+        assert!((uv.u - 0.125).abs() < 1e-9);
+        assert!((uv.v - 0.25).abs() < 1e-9);
+        assert_eq!(uv.du, 0.0);
+        assert_eq!(uv.dv, 0.0);
     }
 }

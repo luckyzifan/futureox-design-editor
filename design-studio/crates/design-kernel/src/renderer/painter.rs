@@ -107,7 +107,7 @@ impl Painter<'_> {
             return;
         }
         for pixel in &mut surface.pixels {
-            let alpha = pixel.0[3].clamp(0., 1.);
+            let alpha = if pixel.0[3].is_finite() { pixel.0[3].clamp(0., 1.) } else { continue; };
             pixel.0 = [
                 pixel.0[0].clamp(0., alpha),
                 pixel.0[1].clamp(0., alpha),

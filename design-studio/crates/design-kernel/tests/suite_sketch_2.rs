@@ -127,3 +127,6 @@ mod issues_5839_5844_sketch_styles_proto;
 
 #[path = "issues_7531_7532_sketch_import_compat.rs"]
 mod issues_7531_7532_sketch_import_compat;
+
+#[path = "issues_7766_7936_sketch_interop.rs"]
+mod issues_7766_7936_sketch_interop;
