@@ -11,6 +11,9 @@ export const MAX_DESKTOP_MEMORY_BUDGET_MIB = 8192
 export const MAX_DESKTOP_MEMORY_BUDGET_ABSOLUTE_MIB = 65536
 const MAX_DOCUMENT_MEMORY_BYTES = 4 * 1024 * MIB
 export function desktopMemoryBudgetCeilingMib({ total, available, constrained } = {}) {
+  if (constrained !== undefined && (!Number.isSafeInteger(constrained) || constrained < MIB)) {
+    throw new TypeError('Invalid desktop memory constraint')
+  }
   const valid = value => Number.isSafeInteger(value) && value > 0
   const samples = [total, available, constrained].filter(valid)
   // With no measurements there is no evidence for an expanded allowance.

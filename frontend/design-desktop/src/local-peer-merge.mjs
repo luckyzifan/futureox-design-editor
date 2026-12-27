@@ -19,9 +19,11 @@ export function resolveRendererSourceTransfer(source, lookup) {
 }
 
 export function resolveRendererMergeDocuments(documents, lookup) {
+  if (!Array.isArray(documents)) return null
   const resolved = []
   for (const document of documents) {
-    if (!document.source) { resolved.push(document); continue }
+    if (!document || typeof document !== 'object' || typeof document.id !== 'string' || typeof document.name !== 'string') return null
+    if (!document.source) { resolved.push({ id: document.id, name: document.name }); continue }
     const source = resolveRendererSourceTransfer(document.source, lookup)
     if (!source) return null
     resolved.push({ id: document.id, name: document.name, source })
@@ -37,6 +39,7 @@ export function rendererSourceTransfer(handle, source, sourceKey, displayName = 
   return {
     handle, displayName, ...(sourceKey ? { sourceKey } : {}),
     ...(source.readonly ? { readonly: true } : {}),
+    ...(source.immutable ? { immutable: true } : {}),
     ...(source.externalLock ? { externalLock: true } : {}),
     ...(source.dirty ? { dirty: true } : {}),
     ...(source.externalChanged ? { externalChanged: true } : {}),
@@ -48,6 +51,7 @@ export function attachTransferredSourceDocuments(documents, install) {
     if (!document.source) return { id: document.id, name: document.name }
     const source = install(document.source)
     if (!source?.handle || (document.source.readonly && !source.readonly) ||
+        (document.source.immutable && !source.immutable) ||
         (document.source.externalLock && !source.externalLock))
       throw Object.assign(new Error('Source file binding unavailable'), { code: 'SOURCE_UNAVAILABLE' })
     return { id: document.id, name: document.name, source }

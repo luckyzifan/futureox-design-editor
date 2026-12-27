@@ -61,6 +61,7 @@ export class ResourceLedger<Texture extends object, Surface extends { texture: T
   completionSample: ResidencySample | null = null
   private readonly tracked = new WeakMap<Texture, Track>()
   private readonly pendingEpochs = new Map<number, number>()
+  private completedEpoch = -1
   private readonly uploadRetirements: Texture[] = []
 
   get retiredUploads(): readonly Texture[] { return this.uploadRetirements }
@@ -128,17 +129,13 @@ export class ResourceLedger<Texture extends object, Surface extends { texture: T
   }
 
   /** Charge `texture.bytes` and remember it as active. A second call does not
-   * add the life bytes again. */
+   * double-count charged, class, or life bytes. */
   chargeTracked(texture: Texture & { bytes: number }, klass: ResourceClass) {
     const bytes = texture.bytes
-    if (!finiteBytes(bytes)) return
-    const seen = this.tracked.has(texture)
+    if (!finiteBytes(bytes) || this.tracked.has(texture)) return
+    this.tracked.set(texture, { class: klass })
+    this.lifeBytes.active += bytes
     this.applyDelta(bytes, klass)
-    if (!seen) {
-      this.tracked.set(texture, { class: klass })
-      this.lifeBytes.active += bytes
-      if (this.peak === this.bytes) this.peakSample = this.sample()
-    }
   }
 
   /** Drop a tracked texture's life first, then its class charge. An unknown
@@ -225,17 +222,17 @@ export class ResourceLedger<Texture extends object, Surface extends { texture: T
     if (!slot || slot.parkedEpoch !== undefined || !finiteBytes(texture.bytes)) return
     this.fold(completed)
     this.lifeBytes.active -= texture.bytes
-    const known = Number.isSafeInteger(epoch) && epoch! > 0
-    if (!known) {
+    const validEpoch = typeof epoch === 'number' && Number.isSafeInteger(epoch) && epoch > 0 ? epoch : undefined
+    if (validEpoch === undefined) {
       this.lifeBytes['epoch-unknown'] += texture.bytes
       slot.parkedEpoch = 0
-    } else if (Number.isSafeInteger(completed) && epoch! <= completed!) {
+    } else if (validEpoch <= this.completedEpoch) {
       this.lifeBytes.reclaimable += texture.bytes
-      slot.parkedEpoch = epoch
+      slot.parkedEpoch = validEpoch
     } else {
       this.lifeBytes['retired-pending-completion'] += texture.bytes
-      this.pendingEpochs.set(epoch!, (this.pendingEpochs.get(epoch!) || 0) + texture.bytes)
-      slot.parkedEpoch = epoch
+      this.pendingEpochs.set(validEpoch, (this.pendingEpochs.get(validEpoch) || 0) + texture.bytes)
+      slot.parkedEpoch = validEpoch
     }
     this.noteCompletion(completed)
   }
@@ -244,7 +241,7 @@ export class ResourceLedger<Texture extends object, Surface extends { texture: T
     const slot = this.tracked.get(texture)
     if (!slot || slot.parkedEpoch === undefined || !finiteBytes(texture.bytes)) return
     this.fold(completed)
-    this.takeParked(texture.bytes, slot.parkedEpoch, completed)
+    this.takeParked(texture.bytes, slot.parkedEpoch)
     slot.parkedEpoch = undefined
     this.lifeBytes.active += texture.bytes
     this.noteCompletion(completed)
@@ -255,15 +252,16 @@ export class ResourceLedger<Texture extends object, Surface extends { texture: T
     if (!slot) return undefined
     this.fold(completed)
     if (slot.parkedEpoch === undefined) this.lifeBytes.active -= texture.bytes
-    else this.takeParked(texture.bytes, slot.parkedEpoch, completed)
+    else this.takeParked(texture.bytes, slot.parkedEpoch)
     this.tracked.delete(texture)
     return slot.class
   }
 
   private fold(completed: number | undefined) {
-    if (!Number.isSafeInteger(completed) || completed! < 0) return
+    if (typeof completed !== 'number' || !Number.isSafeInteger(completed) || completed < 0) return
+    if (completed > this.completedEpoch) this.completedEpoch = completed
     for (const [epoch, bytes] of [...this.pendingEpochs]) {
-      if (epoch <= completed!) {
+      if (epoch <= this.completedEpoch) {
         this.pendingEpochs.delete(epoch)
         this.lifeBytes['retired-pending-completion'] -= bytes
         this.lifeBytes.reclaimable += bytes
@@ -271,12 +269,12 @@ export class ResourceLedger<Texture extends object, Surface extends { texture: T
     }
   }
 
-  private takeParked(bytes: number, epoch: number, completed: number | undefined) {
+  private takeParked(bytes: number, epoch: number) {
     if (epoch === 0) {
       this.lifeBytes['epoch-unknown'] -= bytes
       return
     }
-    if (Number.isSafeInteger(completed) && epoch <= completed!) {
+    if (epoch <= this.completedEpoch) {
       this.lifeBytes.reclaimable -= bytes
       return
     }

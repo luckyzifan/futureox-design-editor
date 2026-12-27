@@ -144,7 +144,7 @@ test('profiles without durable stores, markers in the target, and missing source
   }
 })
 
-test('migration skips a non-directory and a dangling state and rejects nested recovery links atomically', t => {
+test('migration skips a non-directory, rejects a dangling state and rejects nested recovery links atomically', t => {
   const { appData, cleanup } = sandbox()
   t.after(cleanup)
   const userData = path.join(appData, 'target')
@@ -152,7 +152,7 @@ test('migration skips a non-directory and a dangling state and rejects nested re
   writeFileSync(path.join(appData, 'Forma Local'), 'file')
   const bad = legacyProfile(appData, 'Forma', { workspace: false, catalog: false })
   symlinkSync(path.join(appData, 'missing'), path.join(bad, 'window-state-v1.json'))
-  assert.equal(planLegacyUserDataMigration({ appData, userData }), null)
+  assert.throws(() => planLegacyUserDataMigration({ appData, userData }), { code: 'ELOOP' })
   const source = legacyProfile(appData, 'Forma Preview', { recovery: true })
   const sub = path.join(source, 'recovery-v1', 'sub')
   mkdirSync(sub)

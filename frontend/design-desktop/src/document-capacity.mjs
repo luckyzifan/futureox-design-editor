@@ -75,10 +75,11 @@ async function availableMemory() {
 const inherited = process.env.CORE_DOCUMENT_MEMORY_INHERITED === '1'
 const inheritedBytes = Number(process.env.CORE_DOCUMENT_MEMORY_BYTES)
 if (inherited && (!Number.isSafeInteger(inheritedBytes) || inheritedBytes < MIB || inheritedBytes > WASM_ADDRESS_BYTES)) throw new TypeError('Invalid inherited document memory policy')
+const rawConstrainedMemory = typeof process.constrainedMemory === 'function' ? process.constrainedMemory() : 0
 export const STARTUP_MEMORY = Object.freeze(inherited ? {} : {
   total: totalmem(),
   available: await availableMemory(),
-  constrained: typeof process.constrainedMemory === 'function' ? process.constrainedMemory() : 0,
+  ...(Number.isSafeInteger(rawConstrainedMemory) && rawConstrainedMemory > 0 ? { constrained: rawConstrainedMemory } : {}),
 })
 export const DOCUMENT_MEMORY_BYTES = inherited ? inheritedBytes : selectDocumentMemoryBytes({
   ...STARTUP_MEMORY, configured: process.env.CORE_DOCUMENT_MEMORY_BYTES,

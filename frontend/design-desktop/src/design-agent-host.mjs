@@ -30,7 +30,13 @@ const fail = (error, code = error?.code || 'AGENT') => {
 }
 
 export function resolveDesignAgentBinary({ env = process.env, resourcesRoot, platform = process.platform } = {}) {
-  if (env.DESIGN_AGENT_BIN) return env.DESIGN_AGENT_BIN
+  const override = env?.DESIGN_AGENT_BIN
+  if (override !== undefined && override !== '') {
+    if (typeof override !== 'string' || !override.trim() || /[\0\r\n]/.test(override)) {
+      throw new TypeError('DESIGN_AGENT_BIN must be a non-empty path without NUL or control characters')
+    }
+    return override.trim()
+  }
   const filename = `futureox-design-agent${platform === 'win32' ? '.exe' : ''}`
   return path.join(resourcesRoot, 'bin', filename)
 }
@@ -275,7 +281,10 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
   }
 
   async function startOnce(token) {
-    if (!bin) throw Object.assign(new Error('未找到设计助手程序。请重新构建桌面版。'), { code: 'AGENT_BIN' })
+    if (token !== generation) throw Object.assign(new Error('设计助手已关闭'), { code: 'AGENT_EXIT' })
+    if (typeof bin !== 'string' || !bin.trim() || /[\0\r\n]/.test(bin)) {
+      throw Object.assign(new Error('未找到设计助手程序。请重新构建桌面版。'), { code: 'AGENT_BIN' })
+    }
     // Generate a fresh per-launch 256-bit bearer token and pass it exclusively
     // over the private stdin pipe (never via world-readable CLI arguments or
     // process environ). Keeping stdin open also delivers immediate EOF to
@@ -307,15 +316,18 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
       await waitUntilReady(() => ({ spawnError, closed, stderr, pid: proc.pid }), launchToken)
       if (token !== generation) throw Object.assign(new Error('设计助手已关闭'), { code: 'AGENT_EXIT' })
       await writeRecordedPid(proc.pid, launchToken)
+      if (token !== generation) throw Object.assign(new Error('设计助手已关闭'), { code: 'AGENT_EXIT' })
       authToken = launchToken
       base = root()
       await restore()
       if (token !== generation) throw Object.assign(new Error('设计助手已关闭'), { code: 'AGENT_EXIT' })
       return base
     } catch (error) {
-      if (child === proc) child = null
-      base = ''
-      authToken = ''
+      if (child === proc || token === generation) {
+        if (child === proc) child = null
+        base = ''
+        authToken = ''
+      }
       await clearRecordedPid(proc.pid)
       stop(proc)
       // On Windows kill() can return while the failed launch still owns
@@ -801,12 +813,17 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
         const decoder = new TextDecoder()
         let carry = ''
         let carryBytes = 0
+        let totalStreamBytes = 0
         try {
           while (true) {
             const { done, value: chunk } = await reader.read()
             signal.throwIfAborted()
             if (done) break
             if (!chunk || chunk.byteLength === 0) continue
+            totalStreamBytes += chunk.byteLength
+            if (totalStreamBytes > MAX_STREAM_TEXT_BYTES) {
+              throw Object.assign(new Error('设计助手响应超过大小上限。'), { code: 'AGENT_STREAM_LIMIT' })
+            }
             if (carryBytes + chunk.byteLength > MAX_STREAM_CARRY_BYTES) {
               throw Object.assign(new Error('设计助手流式事件超过单条大小上限。'), { code: 'AGENT_STREAM_LIMIT' })
             }
@@ -856,6 +873,7 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
       child = null
       base = ''
       authToken = ''
+      starting = null
       if (proc?.pid) void clearRecordedPid(proc.pid)
       stop(proc)
     },

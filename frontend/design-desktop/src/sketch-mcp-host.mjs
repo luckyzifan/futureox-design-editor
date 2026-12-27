@@ -46,12 +46,16 @@ export function attachSketchMcp(bridge, start) {
       const current = () => request === generation && bridge.active?.sessionId === config.sessionId
       let host
       try {
-        const previous = hosts.get(config.sessionId)
-        if (previous) {
-          hosts.delete(config.sessionId)
+        const previousHosts = [...hosts.values()]
+        if (previousHosts.length) {
+          hosts.clear()
           published = null
-          const closing = closingHosts.then(() => previous.close?.())
-          closingHosts = closing.catch(() => undefined)
+          const closing = closingHosts
+            .then(() => Promise.allSettled(previousHosts.map(async previous => {
+              try { await previous?.close?.() } catch { reportSketchMcpHostError('sketch-mcp-close') }
+            })))
+            .then(() => undefined, () => undefined)
+          closingHosts = closing
           await closing
         } else {
           await closingHosts

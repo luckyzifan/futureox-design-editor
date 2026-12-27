@@ -100,9 +100,10 @@ export function extractSketchSourceFontNames(input: DesignDocument | string): st
         if (seenNodes.has(id) || !source || typeof source !== 'object') continue
         const hasStyle = validSourceFontName(source.style)
         const hasRuns = !!source.runs && typeof source.runs === 'object' && Object.keys(source.runs).length > 0
-        if (!hasStyle && !hasRuns) continue
+        const hasFallbacks = Array.isArray(source.fallbacks) && source.fallbacks.some(validSourceFontName)
+        if (!hasStyle && !hasRuns && !hasFallbacks) continue
         seenNodes.add(id)
-        collectRawSourceNames(names, { style: source.style, runs: source.runs })
+        collectRawSourceNames(names, source)
       }
     }
   }
@@ -142,6 +143,29 @@ function toLocalFontPayloadItem(read: DesktopFontData, sketchSystemFallback = fa
   }
 }
 
+function utf8ByteLength(text: string): number {
+  let bytes = 0
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code < 0x80) {
+      bytes += 1
+    } else if (code < 0x800) {
+      bytes += 2
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4
+        i++
+      } else {
+        bytes += 3
+      }
+    } else {
+      bytes += 3
+    }
+  }
+  return bytes
+}
+
 export function decodeHostFontPayload(
   payload: Uint8Array | string | null | undefined,
   source: 'document' | 'platform' = 'document',
@@ -150,7 +174,8 @@ export function decodeHostFontPayload(
   const limits = resourceLimits()
   const limit = source === 'platform' ? limits.maxPlatformFontWireBytes : limits.maxHostFontWireBytes
   if (typeof payload === 'string') {
-    return payload.length <= limit ? payload : undefined
+    if (payload.length > limit) return undefined
+    return utf8ByteLength(payload) <= limit ? payload : undefined
   }
   if (payload instanceof Uint8Array) {
     if (payload.byteLength > limit) return undefined
@@ -251,13 +276,13 @@ function parseSourceFontLookup(rawName: string): {
   const aliases: string[] = []
   if (hadNumeric && nonNumeric.length > 0) {
     const stripped = compactHostFontName(nonNumeric.join(''))
-    if ([...stripped].length >= 4) aliases.push(stripped)
+    if ([...stripped].length >= 2) aliases.push(stripped)
   }
   const last = nonNumeric[nonNumeric.length - 1]
   const parsedStyle = last ? parseStyleWeightAndItalic(last) : undefined
   if (parsedStyle && nonNumeric.length >= 2) {
     const baseFamily = compactHostFontName(nonNumeric.slice(0, -1).join(''))
-    if ([...baseFamily].length >= 4) {
+    if ([...baseFamily].length >= 2) {
       return {
         aliases,
         baseFamily,
@@ -502,7 +527,7 @@ export function createDesktopHostFontSource(bridge: FontBridge): HostFontSource 
     let unresolvedCount = 0
     for (const rawName of names) {
       const wanted = compactHostFontName(rawName)
-      if ([...wanted].length < 4) {
+      if (!wanted) {
         unresolvedCount++
         continue
       }
@@ -577,6 +602,7 @@ export function createDesktopHostFontSource(bridge: FontBridge): HostFontSource 
     }> = []
     let decodedBytes = 0
     let wireBytes = 2
+    const hostLimits = resourceLimits()
     for (let i = 0; i < selectedIds.length; i++) {
       const id = selectedIds[i]
       const reply = replies[i]
@@ -585,9 +611,8 @@ export function createDesktopHostFontSource(bridge: FontBridge): HostFontSource 
       if (!parsed) continue
       const serialized = JSON.stringify(parsed.entry)
       const nextDecoded = decodedBytes + parsed.estimatedBytes
-      const nextWire = wireBytes + (items.length > 0 ? 1 : 0) + serialized.length
-      const hostLimits = resourceLimits()
-      if (nextDecoded > hostLimits.maxHostFontPayloadBytes || nextWire > hostLimits.maxHostFontWireBytes) break
+      const nextWire = wireBytes + (items.length > 0 ? 1 : 0) + utf8ByteLength(serialized)
+      if (nextDecoded > hostLimits.maxHostFontPayloadBytes || nextWire > hostLimits.maxHostFontWireBytes) continue
       decodedBytes = nextDecoded
       wireBytes = nextWire
       items.push(parsed.entry)
