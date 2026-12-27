@@ -604,6 +604,36 @@ export async function applyBundledSketchFonts(doc: DesignDocument) {
   if (fonts.changed) fitFallbackHanLabels(doc, true)
 }
 
+// A fixed, vertically centered FIG caption can have a line taller than
+// its box. With the bundled face, center the explicit line rather than
+// applying the old Sketch ascender. Leave authored metrics and runs alone.
+function matchPortableCaptions(doc: DesignDocument) {
+  let changed = false
+  for (const [id, face] of Object.entries(doc.designSystem?.fontSources ?? {})) {
+    const regular = face.style === 'Noto Sans SC Regular'
+    const numeric = face.style === 'Inter-Regular'
+    if ((!regular && !numeric) || face.digest || face.resolved?.length ||
+        Object.keys(face.runDigests ?? {}).length ||
+        Object.values(face.runs ?? {}).some(name => name !== face.style)) continue
+    const n = doc.nodes[id], s = n?.textStyle, run = n?.textRuns?.[0]
+    if (n?.kind !== 'text' || n.textPath || n.instanceOrigin || n.sizing || !s ||
+        (regular ? s.fontId !== 'default' : doc.fonts?.[s.fontId]?.postscript !== face.style) ||
+        s.lineBoxBaseline !== 'sketch-font-leading' || s.weight !== 400 || s.italic || s.variations?.length ||
+        !s.wrap || s.verticalAlign !== 'center' || s.writingMode === 'vertical' || s.fallbacks.length ||
+        !s.lineHeightPixels || n.height >= s.lineHeightPixels || s.paragraphIndent || s.letterSpacing ||
+        !(regular ? /^(?:[\u4e00-\u9fff]+|[A-Za-z]+)$/u : /^\d+(?:[.,]\d+)?[°%]?$/u).test(n.text) ||
+        !run || n.textRuns?.length !== 1 || run.start !== 0 || run.end !== n.text.length ||
+        (run.fontId ?? s.fontId) !== s.fontId || (run.fontSize ?? n.fontSize) !== n.fontSize ||
+        run.italic || run.weight != null || run.variations?.length || run.baselineOffset || run.lineHeight ||
+        run.letterSpacing || !run.paragraph || run.paragraph.indent ||
+        run.paragraph.minimumLineHeight !== run.paragraph.maximumLineHeight ||
+        Math.abs(run.paragraph.minimumLineHeight - s.lineHeightPixels) > 1e-4) continue
+    n.textStyle = { ...s, lineBoxBaseline: 'figma-pixel-leading' }
+    changed = true
+  }
+  return changed
+}
+
 // A portable FIG copy can retain the old Sketch weight and paragraph
 // alongside a new, explicit Black face. Match the built-in variable font
 // without embedding it or letting the platform pick an unrelated fallback.
@@ -641,7 +671,8 @@ export async function applyBundledFigFonts<T extends { document: DesignDocument;
 ): Promise<T> {
   const headings = matchPortableHeadings(fig.document)
   const fonts = await matchBundledImportFonts(fig.document, undefined, instanceTextLayouts)
-  if (fonts.changed || headings) {
+  const captions = matchPortableCaptions(fig.document)
+  if (fonts.changed || headings || captions) {
     fitFallbackHanLabels(fig.document)
     retainTextBoxes(fig.document)
   }
