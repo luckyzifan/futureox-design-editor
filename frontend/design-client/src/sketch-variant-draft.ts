@@ -1,13 +1,21 @@
 import type { Editor } from './engine'
 import { uid, type DesignDocument, type DesignNode } from './model'
+import { interfacePreference } from './interface-preference'
 import { interactivePath } from './selection-hierarchy'
 import { allParents } from './geometry'
-import { isEffectivelyLocked } from './layer-lock'
+import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
+import { commitPendingEdits } from './pending-edits'
 import { isNodeOnProtectedPage } from './protected-page-guard'
+import { localizedRuntimeError } from './runtime-error-i18n'
 import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 import { newSketchVariantValue, SKETCH_INACTIVE_SPECS, SKETCH_VARIANT_PROPERTIES, setVariantAxisOrder, toggleVariantValues, variantAxisOrder, variantMembers } from './sketch-variants'
 import { removeVariantAxisBindingPaths, renameVariantAxisBindingPaths } from './variant-binding-paths'
-import { validVariantAxisName, validVariantValue } from './variant-names'
+import { formatVariantName, validVariantAxisName, validVariantValue } from './variant-names'
+
+const VARIANT_DRAFT_LABELS = {
+  'zh-CN': { editProperties: '编辑变体属性' },
+  en: { editProperties: 'Edit Variant Properties' },
+} as const
 
 type NamedId = { do_objectID: string; name: string; _class?: string }
 type Property = NamedId & { values: NamedId[] }
@@ -129,11 +137,15 @@ export function editVariantProperty(draft: VariantDraft, property: Property): Va
     }
   }
   const renamed = new Map(draft.properties[index].values.map(v => [v.name, values.get(v.do_objectID)]))
-  if (draft.rows.some(row => !renamed.has(row.values[index]) || !renamed.get(row.values[index]))) return
+  if (draft.rows.some(row => {
+    const current = row.values[index]
+    return current !== '' && (!renamed.has(current) || !renamed.get(current))
+  })) return
   return {
     properties: draft.properties.map((p,i) => i === index ? property : p),
     rows: draft.rows.map(row => ({
-      ...row, values: row.values.map((name,i) => i === index ? renamed.get(name)! : name),
+      ...row,
+      values: row.values.map((name,i) => i === index ? (name === '' ? '' : (renamed.get(name) ?? '')) : name),
     })),
   }
 }
@@ -152,7 +164,9 @@ export function canEditVariantSet(editor: Editor, setId: string) {
   const doc = editor.authoredDocument
   if (editor.readOnly || !doc.nodes[setId]) return false
   const parents = editor.parentMap(doc)
-  return !isEffectivelyLocked(doc, setId, parents) && !isNodeOnProtectedPage(doc, setId, parents)
+  return !isEffectivelyLocked(doc, setId, parents) &&
+    !isEffectivelyHidden(doc, setId, parents) &&
+    !isNodeOnProtectedPage(doc, setId, parents)
 }
 
 /** The editor re-validates this single transaction in Rust. A partially
@@ -161,28 +175,38 @@ export function commitVariantDraft(editor: Editor, setId: string, base: DesignDo
   if (!changes.properties.length || changes.properties.some(p=>!axis(p.name)) ||
       new Set(changes.properties.map(p=>p.name)).size!==changes.properties.length ||
       editor.authoredDocument !== base || editor.state.busy || editor.interactionActive ||
-        !canEditVariantSet(editor, setId) || variantIssues(changes).some(Boolean)) return false
+      !canEditVariantSet(editor, setId) || variantIssues(changes).some(Boolean)) return false
+  if (!commitPendingEdits(editor)) return false
+  if (editor.authoredDocument !== base || editor.state.busy || editor.interactionActive ||
+      !canEditVariantSet(editor, setId)) return false
   const members = variantMembers(base, base.nodes[setId])
   const parents = editor.parentMap(base)
   if (members.length !== changes.rows.length || members.some((id,i) =>
       changes.rows[i].id !== id || !interactivePath(base,editor.state.page,id,false,parents).length)) return false
+  const { uiMode, locale } = interfacePreference.getSnapshot()
+  const sketchMode = uiMode === 'sketch'
   const { properties, rows } = structuredClone(changes)
   const previousProperties = readVariantDraft(base, base.nodes[setId])?.properties.map(property => ({
     id: property.do_objectID, name: property.name,
   })) ?? [...new Set(members.flatMap(id => Object.keys(base.nodes[id]?.component?.variants ?? {})))]
     .map(name => ({ id: undefined as string | undefined, name }))
-  const result = editor.change('编辑变体属性', doc => {
+  const result = editor.change(VARIANT_DRAFT_LABELS[locale].editProperties, doc => {
     const owner = doc.nodes[setId]
     for (const row of rows) {
       const member = doc.nodes[row.id]
-      const previous = member.component!.variants
-      const next = properties.map((p,i) => {
+      const component = member.component
+      if (!component) continue
+      const previous = component.variants
+      const next: [string, string][] = properties.map((p,i) => {
         addValue(p,row.values[i])
         return [p.name,row.values[i]]
       })
-      if (next.length !== Object.keys(previous).length || next.some(([name,value]) => value !== previous[name]))
-        member.name = row.values.join('/')
-      member.component!.variants = Object.fromEntries(next)
+      const nextVariants = Object.fromEntries(next)
+      if (next.length !== Object.keys(previous).length || next.some(([name,value]) => value !== previous[name])) {
+        const formatted = sketchMode ? row.values.join('/') : formatVariantName(nextVariants)
+        if (formatted) member.name = formatted
+      }
+      component.variants = nextVariants
     }
     owner.componentSet = true
     const nextNames = new Set(properties.map(property => property.name))
@@ -204,6 +228,7 @@ export function commitVariantDraft(editor: Editor, setId: string, base: DesignDo
       }
     })
     setSketchNodeBinding(doc, owner, SKETCH_VARIANT_PROPERTIES, JSON.stringify(properties))
+    if (!sketchMode) setVariantAxisOrder(doc, owner, properties.map(property => property.name))
     deleteSketchNodeBinding(doc,owner,SKETCH_INACTIVE_SPECS)
   })
   return result.status === 'committed' || result.status === 'unchanged'
@@ -299,26 +324,32 @@ export function removeVariantValueInDoc(doc: DesignDocument, setId: string, axis
 
 export function removeVariantAxisInDoc(doc: DesignDocument, setId: string, axis: string, sketch: boolean) {
   const set = doc.nodes[setId]
-  if (!set?.componentSet) throw new Error('请选择组件集')
+  if (!set?.componentSet) throw localizedRuntimeError('请选择组件集')
   const members = variantMembers(doc, set)
   const first = members.length ? doc.nodes[members[0]]?.component?.variants : undefined
   if (!first || !Object.hasOwn(first, axis)) return
   const order = variantAxisOrder(doc, set, first).filter(name => name !== axis)
-  if (!order.length) throw new Error('组件集至少需要保留一个变体属性')
+  if (!order.length) throw localizedRuntimeError('组件集至少需要保留一个变体属性')
   const seen = new Set<string>()
   for (const id of members) {
     const comp = doc.nodes[id]?.component
     if (!comp) continue
     const combination = JSON.stringify(order.map(key => comp.variants[key]))
-    if (seen.has(combination)) throw new Error('删除该变体属性会导致多个变体组合冲突')
+    if (seen.has(combination)) throw localizedRuntimeError('删除该变体属性会导致多个变体组合冲突')
     seen.add(combination)
   }
   if (sketch) removeVariantPropertyInDoc(doc, setId, axis)
   for (const id of members) {
-    const comp = doc.nodes[id]?.component
+    const member = doc.nodes[id]
+    const comp = member?.component
     if (!comp || !Object.hasOwn(comp.variants, axis)) continue
     delete comp.variants[axis]
-    if (sketch) doc.nodes[id].name = order.map(key => comp.variants[key]).join('/')
+    const orderedKeys = order.filter(key => Object.hasOwn(comp.variants, key))
+    comp.variants = Object.fromEntries(orderedKeys.map(key => [key, comp.variants[key]]))
+    const formatted = sketch
+      ? orderedKeys.map(key => comp.variants[key]).join('/')
+      : formatVariantName(comp.variants)
+    if (formatted) member.name = formatted
   }
   removeVariantAxisBindingPaths(doc, setId, axis)
   if (!sketch) setVariantAxisOrder(doc, set, order)
@@ -326,7 +357,7 @@ export function removeVariantAxisInDoc(doc: DesignDocument, setId: string, axis:
 
 export function reorderVariantAxisInDoc(doc: DesignDocument, setId: string, axis: string, delta: -1 | 1, sketch: boolean) {
   const set = doc.nodes[setId]
-  if (!set?.componentSet) throw new Error('请选择组件集')
+  if (!set?.componentSet) throw localizedRuntimeError('请选择组件集')
   if (sketch) {
     if (!reorderVariantPropertyInDoc(doc, setId, axis, delta)) return
     const members = variantMembers(doc, set)
@@ -350,4 +381,13 @@ export function reorderVariantAxisInDoc(doc: DesignDocument, setId: string, axis
   const [moved] = order.splice(at, 1)
   order.splice(to, 0, moved)
   setVariantAxisOrder(doc, set, order)
+  for (const id of members) {
+    const member = doc.nodes[id]
+    const comp = member?.component
+    if (!comp) continue
+    const orderedKeys = order.filter(key => Object.hasOwn(comp.variants, key))
+    comp.variants = Object.fromEntries(orderedKeys.map(key => [key, comp.variants[key]]))
+    const formatted = formatVariantName(comp.variants)
+    if (formatted) member.name = formatted
+  }
 }

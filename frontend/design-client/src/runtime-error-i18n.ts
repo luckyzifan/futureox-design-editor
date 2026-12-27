@@ -58,6 +58,15 @@ const EXACT_EN: Readonly<Record<string, string>> = Object.freeze({
   '无法应用交互：未找到有效的原型目标': 'Action target not found',
   '无法应用交互：过渡动画样式无效': 'Invalid directional transition',
   '无法应用交互：外部链接地址或打开方式无效': 'Invalid external prototype URL or target',
+  '矢量圆角数值无效': 'Invalid vector corner radius.',
+  '矢量圆角平滑度无效': 'Invalid vector corner smoothing.',
+  '所选顶点不属于同一圆角对象': 'Selected vertices do not belong to the same corner object.',
+  '组件集内的变体名称必须包含有效的“属性=值”组合': 'Variant names in a component set must use valid "Property=Value" pairs.',
+  '同一组件集内的所有变体必须使用相同的属性轴，请同时调整该组件集下其他变体的名称': 'All variants in a component set must use the same property axes. Rename the other variants in the set together.',
+  '同一组件集内存在重复的变体属性组合，请确保每个变体名称对应唯一组合': 'Duplicate variant property combinations exist in this component set. Ensure each variant has a unique combination.',
+  '请选择组件集': 'Select a component set.',
+  '组件集至少需要保留一个变体属性': 'A component set must keep at least one variant property.',
+  '删除该变体属性会导致多个变体组合冲突': 'Removing this variant property would create conflicting variant combinations.',
 })
 
 const FIG_REASON_EN: Readonly<Record<string, string>> = Object.freeze({

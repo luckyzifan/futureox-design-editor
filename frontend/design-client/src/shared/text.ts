@@ -21,3 +21,6 @@ export function isWellFormedText(value: string): boolean {
   }
   return true
 }
+
+/** Alias kept for callers checking lone UTF-16 surrogates. */
+export const isWellFormedUtf16 = isWellFormedText

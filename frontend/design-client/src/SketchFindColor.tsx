@@ -1,5 +1,5 @@
 import { useEditorReadOnly } from './editor-selectors'
-import { useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { AppSelect } from './AppSelect'
 import { displayColorHex } from './color'
@@ -30,6 +30,12 @@ function initialColorPercent(doc:DesignDocument, color?:SelectionColor):string {
 }
 export function SketchFindColor({editor,doc,close}: {editor:Editor;doc:DesignDocument;close:()=>void}) {
   const readOnly=useEditorReadOnly(editor)
+  const busy=useSyncExternalStore(
+    editor.subscribe,
+    ()=>editor.state.busy || editor.interactionActive,
+    ()=>false,
+  )
+  const blocked=readOnly || busy
   const en=useInterfacePreferences().locale==='en'
   const label=(zh:string,english:string)=>en?english:zh
   const title=label('查找并替换颜色','Find and Replace Color')
@@ -48,8 +54,21 @@ export function SketchFindColor({editor,doc,close}: {editor:Editor;doc:DesignDoc
   const palette=useMemo(()=>documentColorChoices(doc),[doc])
   const options=useMemo(()=>{
     function choice({value,percent,variable}:Draft, ignoreOpacity:boolean):ColorChoice {
-      return {color:variable?String(variableValue(system!,variable)):/^[0-9a-f]{6}$/i.test(value)?'#'+value:value,
-        opacity:ignoreOpacity?1:/^\d+(\.\d+)?$/.test(percent)?Number(percent)/100:NaN,variable:variable||undefined}
+      let resolvedColor=/^[0-9a-f]{6}$/i.test(value)?'#'+value:value
+      let resolvedVariable:string|undefined
+      if(variable && system && availableSketchColor(system,variable)) {
+        try {
+          resolvedColor=String(variableValue(system,variable))
+          resolvedVariable=variable
+        } catch (err) {
+          void err
+        }
+      }
+      return {
+        color:resolvedColor,
+        opacity:ignoreOpacity?1:/^\d+(\.\d+)?$/.test(percent)?Number(percent)/100:NaN,
+        variable:resolvedVariable,
+      }
     }
     return {find:choice(find,all),replace:choice(replace,preserve),create,allOpacities:all,preserveOpacity:preserve}
   },[system,find,replace,all,preserve,create])
@@ -60,7 +79,7 @@ export function SketchFindColor({editor,doc,close}: {editor:Editor;doc:DesignDoc
   const findPercentValid=all||percentValid(find.percent),replacePercentValid=preserve||percentValid(replace.percent)
   const percentInvalid=!findPercentValid||!replacePercentValid
   const apply=()=>{
-    if(editor.readOnly || percentInvalid || !changes.length) return
+    if(editor.readOnly || editor.state.busy || editor.interactionActive || percentInvalid || !changes.length) return
     if(replaceDocumentColors(editor,doc,options)) close()
     else setError(true)
   }
@@ -83,7 +102,7 @@ export function SketchFindColor({editor,doc,close}: {editor:Editor;doc:DesignDoc
           onChange={e=>patch({value:e.target.value.trim(),variable:''})}/>
         <input aria-label={caption+label('不透明度',' opacity')} value={draft.percent} inputMode="decimal"
           aria-invalid={!(search?findPercentValid:replacePercentValid)||undefined}
-          disabled={search?all:preserve} onChange={e=>patch({percent:e.target.value.replace(/%$/,'')})}/><span>%</span>
+          disabled={search?all:preserve} onChange={e=>patch({percent:e.target.value.trim().replace(/\s*%$/,'')})}/><span>%</span>
       </div>
       {!!palette.length && (search || create===undefined) && <AppSelect
         ariaLabel={caption+label('文档颜色',' document color')}
@@ -109,12 +128,12 @@ export function SketchFindColor({editor,doc,close}: {editor:Editor;doc:DesignDoc
         value={draft.variable}
         options={[
           { value: '', label: label('自定义颜色','Custom Color') },
-          ...vars.map(([id,v])=>({ value: id, label: `${system!.collections[v.collection].name} / ${v.name}` })),
+          ...vars.map(([id,v])=>({ value: id, label: `${system?.collections[v.collection]?.name ?? ''} / ${v.name}` })),
         ]}
         onChange={nextVar=>{
           if(!nextVar) { patch({variable:'',value}); return }
           let nextColor=''
-          try { if(system) nextColor=String(variableValue(system,nextVar)) } catch {}
+          try { if(system) nextColor=String(variableValue(system,nextVar)) } catch (err) { void err }
           patch({variable:nextVar,value:nextColor})
         }}/>}
       {!search && <label className="check-row"><input type="checkbox" checked={create!==undefined}
@@ -149,7 +168,7 @@ export function SketchFindColor({editor,doc,close}: {editor:Editor;doc:DesignDoc
       {error && <p role="alert">{label('文档已变化或无法应用替换，请重试。','The document changed or could not be updated. Try again.')}</p>}
       <div className="remote-actions">
         <button type="button" onClick={close}>{label('取消','Cancel')}</button>
-        <button type="button" className="primary" disabled={readOnly || percentInvalid || !changes.length} onClick={apply}>{label('替换','Replace')}</button>
+        <button type="button" className="primary" disabled={blocked || percentInvalid || !changes.length} onClick={apply}>{label('替换','Replace')}</button>
       </div>
     </section>
   </div>,document.body)

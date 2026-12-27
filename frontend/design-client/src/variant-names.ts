@@ -3,6 +3,7 @@
  * `, `, so names that cannot be represented without ambiguity fail closed. */
 import { allParents } from './geometry'
 import type { DesignDocument, DesignNode } from './model'
+import { localizedRuntimeError } from './runtime-error-i18n'
 import { utf8ByteLength } from './shared/encoding'
 import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 import { isInheritedInstanceSublayer } from './slot-content-ancestry'
@@ -16,8 +17,10 @@ const CONTROL = /[\u0000-\u001f\u007f-\u009f]/
 const DELIMITER = /[=,]/
 
 export function validVariantAxisName(axis: unknown): axis is string {
-  return typeof axis === 'string' && axis.trim().length > 0 && utf8ByteLength(axis) <= 128 &&
-    !FORBIDDEN_VARIANT_AXES.has(axis) && !CONTROL.test(axis) && !DELIMITER.test(axis)
+  if (typeof axis !== 'string') return false
+  const trimmed = axis.trim()
+  return trimmed.length > 0 && trimmed === axis && utf8ByteLength(axis) <= 128 &&
+    !FORBIDDEN_VARIANT_AXES.has(trimmed) && !CONTROL.test(axis) && !DELIMITER.test(axis)
 }
 
 export function validVariantValue(value: unknown): value is string {
@@ -214,6 +217,22 @@ function syncComponentSetAxisMetadata(
   }
 }
 
+function readVariantAxisOrder(doc: DesignDocument, setNode: DesignNode): string[] {
+  const rawOrder = readSketchNodeBinding(doc, setNode, VARIANT_AXIS_ORDER_KEY)
+  if (!rawOrder) return []
+  try {
+    const parsed: unknown = JSON.parse(rawOrder)
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : []
+  } catch (error) {
+    void error
+    return []
+  }
+}
+
+function sameSortedAxes(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((axis, index) => axis === b[index])
+}
+
 /** Keep a Figma variant member's `component.variants` map, instance
  * `componentVariants.*` bindings, and owning component-set axis metadata
  * synchronized when its layer name is edited into `Axis=Value, ...` syntax (#7301). */
@@ -221,6 +240,7 @@ export function syncVariantPropertiesFromName(
   doc: DesignDocument,
   nodeId: string,
   parents: ReadonlyMap<string, string> = allParents(doc),
+  options?: { batchValidated?: boolean },
 ): boolean {
   const node = doc.nodes[nodeId]
   if (!node?.component) return false
@@ -230,14 +250,58 @@ export function syncVariantPropertiesFromName(
   if (!parsed || !validVariantMap(parsed)) return false
   const previousVariants = node.component.variants || {}
   const { renames, removed } = diffVariantAxes(previousVariants, parsed)
+  const prevAxes = Object.keys(previousVariants).sort()
+  const nextAxes = Object.keys(parsed).sort()
+  const axesChanged = !sameSortedAxes(prevAxes, nextAxes)
+  const renamedTargets = new Set(renames.values())
+  const addedAxes = nextAxes.filter(axis => !Object.hasOwn(previousVariants, axis) && !renamedTargets.has(axis))
+  const members = componentSetMembers(doc, ownerSet)
+  const siblings = members.filter(member => member.id !== nodeId)
+  const siblingUpdates = new Map<string, Record<string, string>>()
+
+  if (axesChanged && siblings.length > 0 && !options?.batchValidated) {
+    // Adding a brand-new axis on a single variant cannot invent sibling values;
+    // fail closed rather than leaving the component set in an axis-mismatched state.
+    if (addedAxes.length > 0) return false
+    const seenCombinations = new Set<string>([
+      JSON.stringify(nextAxes.map(axis => [axis, parsed[axis]])),
+    ])
+    for (const sibling of siblings) {
+      if (sibling.locked || !sibling.component) return false
+      const sibPrev = sibling.component.variants || {}
+      const sibNext: Record<string, string> = {}
+      for (const [axis, value] of Object.entries(sibPrev)) {
+        if (removed.has(axis)) continue
+        const mapped = renames.get(axis) ?? axis
+        if (Object.hasOwn(sibNext, mapped)) return false
+        sibNext[mapped] = value
+      }
+      const sibAxes = Object.keys(sibNext).sort()
+      if (!sibAxes.length || !validVariantMap(sibNext) || !sameSortedAxes(sibAxes, nextAxes)) return false
+      const signature = JSON.stringify(nextAxes.map(axis => [axis, sibNext[axis]]))
+      if (seenCombinations.has(signature)) return false
+      seenCombinations.add(signature)
+      siblingUpdates.set(sibling.id, sibNext)
+    }
+  }
+
   node.component.variants = parsed
+  for (const [siblingId, sibNext] of siblingUpdates) {
+    const sibling = doc.nodes[siblingId]
+    if (sibling?.component) sibling.component.variants = sibNext
+  }
+
   if (renames.size || removed.size) {
-    migrateVariantAxisBindings(
-      doc,
-      new Map([[nodeId, { renames, removed, validAxes: new Set(Object.keys(parsed)) }]]),
-    )
+    const validAxisSet = new Set(Object.keys(parsed))
+    const bindingUpdates = new Map<string, { renames: Map<string, string>; removed: Set<string>; validAxes: Set<string> }>([
+      [nodeId, { renames, removed, validAxes: validAxisSet }],
+    ])
+    for (const siblingId of siblingUpdates.keys()) {
+      bindingUpdates.set(siblingId, { renames, removed, validAxes: validAxisSet })
+    }
+    migrateVariantAxisBindings(doc, bindingUpdates)
     const remainingAxes = new Set<string>()
-    for (const member of componentSetMembers(doc, ownerSet)) {
+    for (const member of members) {
       for (const axis of Object.keys(member.component?.variants || {})) remainingAxes.add(axis)
     }
     const retiredRenames = new Map<string, string>()
@@ -249,6 +313,10 @@ export function syncVariantPropertiesFromName(
       if (!remainingAxes.has(oldAxis)) retiredRemoved.add(oldAxis)
     }
     syncComponentSetAxisMetadata(doc, ownerSet, retiredRenames, retiredRemoved)
+  }
+
+  for (const siblingId of siblingUpdates.keys()) {
+    syncVariantNameFromProperties(doc, siblingId, parents)
   }
   return true
 }
@@ -274,22 +342,30 @@ export function validateVariantRenameBatch(
     const seenCombinations = new Set<string>()
     for (const member of members) {
       const plannedName = plannedNames.get(member.id)
-      const parsed = plannedName !== undefined ? parseVariantName(plannedName) : undefined
-      const variants = parsed && validVariantMap(parsed) ? parsed : member.component?.variants || {}
+      let variants: Record<string, string>
+      if (plannedName !== undefined) {
+        const parsed = parseVariantName(plannedName)
+        if (!parsed || !validVariantMap(parsed)) {
+          throw localizedRuntimeError('组件集内的变体名称必须包含有效的“属性=值”组合')
+        }
+        variants = parsed
+      } else {
+        variants = member.component?.variants || {}
+      }
       const axes = Object.keys(variants).sort()
       if (!axes.length) {
-        throw new Error('组件集内的变体名称必须包含有效的“属性=值”组合')
+        throw localizedRuntimeError('组件集内的变体名称必须包含有效的“属性=值”组合')
       }
       if (
         expectedAxes &&
         (axes.length !== expectedAxes.length || axes.some((axis, idx) => axis !== expectedAxes?.[idx]))
       ) {
-        throw new Error('同一组件集内的所有变体必须使用相同的属性轴，请同时调整该组件集下其他变体的名称')
+        throw localizedRuntimeError('同一组件集内的所有变体必须使用相同的属性轴，请同时调整该组件集下其他变体的名称')
       }
       expectedAxes = axes
       const signature = JSON.stringify(axes.map(axis => [axis, variants[axis]]))
       if (seenCombinations.has(signature)) {
-        throw new Error('同一组件集内存在重复的变体属性组合，请确保每个变体名称对应唯一组合')
+        throw localizedRuntimeError('同一组件集内存在重复的变体属性组合，请确保每个变体名称对应唯一组合')
       }
       seenCombinations.add(signature)
     }
@@ -305,8 +381,13 @@ export function syncVariantNameFromProperties(
 ): boolean {
   const node = doc.nodes[nodeId]
   if (!node?.component) return false
-  if (!ownerComponentSet(doc, nodeId, parents)) return false
-  const formatted = formatVariantName(node.component.variants)
+  const ownerSet = ownerComponentSet(doc, nodeId, parents)
+  if (!ownerSet) return false
+  const variants = node.component.variants
+  const preferredOrder = readVariantAxisOrder(doc, ownerSet).filter(axis => Object.hasOwn(variants, axis))
+  const orderedKeys = [...new Set([...preferredOrder, ...Object.keys(variants)])]
+  const ordered = Object.fromEntries(orderedKeys.map(axis => [axis, variants[axis]]))
+  const formatted = formatVariantName(ordered)
   if (!formatted) return false
   node.name = formatted
   return true

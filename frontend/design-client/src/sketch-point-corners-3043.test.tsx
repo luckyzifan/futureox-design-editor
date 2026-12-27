@@ -214,7 +214,8 @@ test('#3043 multi-selected points apply smoothing, maximum and radius as one sco
   expect(mixedSmoothing.placeholder).toBe('混合')
   await commitNumber(mixedSmoothing, '25')
   source = editor!.state.doc.nodes[id].vectorGeometry?.cornerSource
-  expect(source?.smoothings).toEqual([0.25, 0.25, 0.25, 0.25])
+  expect(source?.smoothing).toBe(0.25)
+  expect(source?.smoothings).toBeUndefined()
   await act(async () => editor!.undo())
   source = editor!.state.doc.nodes[id].vectorGeometry?.cornerSource
   expect(source?.radii).toEqual([12, 12, 12, 12])

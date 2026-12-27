@@ -1,5 +1,6 @@
 import {
   apply,
+  authoredContours,
   contours,
   pointInContours,
   segmentDistance,
@@ -10,10 +11,11 @@ import {
   type ParentMap,
   type SceneEntry,
 } from './geometry'
+import { kernelGeometryNetwork } from './kernel/picking'
 import { owningSiblingMask } from './mask-chain'
 import { isEmptyLeafAlphaMask } from './mask-coverage'
 import { selectionLocalBounds } from './canvas-view'
-import { type Bounds, type DesignDocument, type Point } from './model'
+import { type Bounds, type CurveCommand, type DesignDocument, type DesignNode, type Matrix, type Network, type Point, type VectorGeometry } from './model'
 
 export type SelectionFillRule = 'evenodd' | 'nonzero'
 export type SelectionLoop = { points: Point[]; closed: boolean }
@@ -97,6 +99,78 @@ export function entryBoundsOutline(entry: SceneEntry): SelectionOutline {
   return { loops: boundsLoops(entry.bounds).map(points => ({ points, closed: true })), filled: true, fillRule: 'evenodd' }
 }
 
+function hasVisibleFill(node: DesignNode): boolean {
+  return node.fills.some(paint => paint.visible !== false && (paint.opacity ?? 1) > 0)
+}
+
+function networkLoops(network: Network, matrix: Matrix): SelectionLoop[] {
+  const vertices = vertexIndex(network)
+  return strokeWalks(network).map(walk => ({
+    points: walkPoints(network, walk, vertices).map(point => apply(matrix, point)),
+    closed: walk.closed,
+  })).filter(loop => loop.points.length >= 2)
+}
+
+function sampleCurveCommandLoops(commands: readonly CurveCommand[] | undefined, matrix: Matrix): SelectionLoop[] {
+  if (!commands?.length) return []
+  const loops: SelectionLoop[] = []
+  let current: Point[] = []
+  const flush = (closed: boolean) => {
+    if (current.length >= 2) loops.push({ points: current.map(point => apply(matrix, point)), closed })
+    current = []
+  }
+  for (const command of commands) {
+    if (command === 'close') {
+      flush(true)
+      continue
+    }
+    if ('move' in command) {
+      flush(false)
+      current = [{ x: command.move[0], y: command.move[1] }]
+    } else if ('line' in command) {
+      current.push({ x: command.line[0], y: command.line[1] })
+    } else if ('quad' in command) {
+      const start = current.at(-1)
+      if (!start) continue
+      const [cx, cy, ex, ey] = command.quad
+      for (let i = 1; i <= 12; i++) {
+        const t = i / 12, u = 1 - t
+        current.push({
+          x: u * u * start.x + 2 * u * t * cx + t * t * ex,
+          y: u * u * start.y + 2 * u * t * cy + t * t * ey,
+        })
+      }
+    } else if ('cubic' in command) {
+      const start = current.at(-1)
+      if (!start) continue
+      const [x1, y1, x2, y2, ex, ey] = command.cubic
+      for (let i = 1; i <= 16; i++) {
+        const t = i / 16, u = 1 - t
+        current.push({
+          x: u * u * u * start.x + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t * t * t * ex,
+          y: u * u * u * start.y + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t * ey,
+        })
+      }
+    }
+  }
+  flush(false)
+  return loops
+}
+
+function vectorGeometryLoops(geometry: VectorGeometry, matrix: Matrix): SelectionLoop[] {
+  try {
+    const network = kernelGeometryNetwork(geometry)
+    const loops = networkLoops(network, matrix)
+    if (loops.length) return loops
+  } catch (error) {
+    void error
+  }
+  const strokeLoops = sampleCurveCommandLoops(geometry.stroke, matrix)
+  const fillLoops = sampleCurveCommandLoops(geometry.fill, matrix)
+  if (strokeLoops.length && fillLoops.length) return [...fillLoops, ...strokeLoops]
+  return strokeLoops.length ? strokeLoops : fillLoops
+}
+
 /** A marquee outline is a list of independent subpaths. Open paths must not be
  * treated as a closed filled contour, and separate subpaths must not be bridged
  * into one polygon. Containers contribute their transformed oriented box so a
@@ -108,19 +182,33 @@ export function entryOutline(document: DesignDocument, entry: SceneEntry): Selec
   if (node.booleanOperation) {
     const loops = contours(node).map(points => ({ points: points.map(point => apply(entry.matrix, point)), closed: true }))
     if (!loops.length) return null
-    return { loops, filled: true, fillRule }
+    return { loops, filled: hasVisibleFill(node), fillRule }
   }
   const container = node.kind === 'group' || node.kind === 'frame' || node.kind === 'section' ||
     node.component || node.instance || node.componentSet
   if (container) {
     // Unrotated containers keep the cheaper axis-aligned bounds path.
     if (entry.matrix[1] === 0 && entry.matrix[2] === 0) return null
+    const filled = node.kind === 'group' ? true : hasVisibleFill(node)
+    const hasStyledCorners = node.kind !== 'group' && (
+      node.radii.some(radius => radius > 0) ||
+      node.cornerStyle !== undefined ||
+      node.cornerStyles !== undefined
+    )
+    if (hasStyledCorners) {
+      const sourceContours = node.cornerStyle || node.cornerStyles ? authoredContours(node) : contours(node)
+      const resolvedContours = sourceContours.length ? sourceContours : contours(node)
+      const loops = resolvedContours
+        .filter(points => points.length >= 2)
+        .map(points => ({ points: points.map(point => apply(entry.matrix, point)), closed: true }))
+      if (loops.length) return { loops, filled, fillRule }
+    }
     const box = node.kind === 'group' ? selectionLocalBounds(document, entry.id) : { x: 0, y: 0, width: node.width, height: node.height }
     const corners = [
       { x: box.x, y: box.y }, { x: box.x + box.width, y: box.y },
       { x: box.x + box.width, y: box.y + box.height }, { x: box.x, y: box.y + box.height },
     ].map(point => apply(entry.matrix, point))
-    return { loops: [{ points: corners, closed: true }], filled: true, fillRule }
+    return { loops: [{ points: corners, closed: true }], filled, fillRule }
   }
   if (node.kind === 'line' && !node.network)
     return {
@@ -129,23 +217,28 @@ export function entryOutline(document: DesignDocument, entry: SceneEntry): Selec
       fillRule,
     }
   if (node.network) {
-    const network = node.network
-    const vertices = vertexIndex(network)
-    const loops = strokeWalks(network).map(walk => ({
-      points: walkPoints(network, walk, vertices).map(point => apply(entry.matrix, point)),
-      closed: walk.closed,
-    })).filter(loop => loop.points.length >= 2)
+    const loops = networkLoops(node.network, entry.matrix)
     if (loops.length) {
       return {
         loops,
-        filled: node.fills.some(paint => paint.visible !== false && (paint.opacity ?? 1) > 0),
+        filled: hasVisibleFill(node),
+        fillRule,
+      }
+    }
+  }
+  if (node.vectorGeometry) {
+    const loops = vectorGeometryLoops(node.vectorGeometry, entry.matrix)
+    if (loops.length) {
+      return {
+        loops,
+        filled: hasVisibleFill(node),
         fillRule,
       }
     }
   }
   const loops = contours(node).map(points => ({ points: points.map(point => apply(entry.matrix, point)), closed: true }))
   if (!loops.length) return null
-  return { loops, filled: node.fills.some(paint => paint.visible !== false && (paint.opacity ?? 1) > 0), fillRule }
+  return { loops, filled: hasVisibleFill(node), fillRule }
 }
 
 /** Clip regions are the filling geometry of every `clip: true` ancestor AND
