@@ -187,14 +187,14 @@ test('main forwards the launch display frequency and refresh-rate-derived budget
   assert.ok(main.indexOf('const tileFrameBudgetMs = ') < main.indexOf('.whenReady()'), 'The tile frame budget must be fixed before the first window')
   assert.match(main, /\.\.\.\(tileFrameBudgetMs === undefined \? \[\] : \[`--core-tile-frame-budget-ms=\$\{tileFrameBudgetMs\}`\]\)/)
   // Cross-display moves, display topology/metric changes and wake re-report the frequency.
-  assert.match(main, /watchWindowDisplayFrequency\(ownedWindow, screen, powerMonitor, windowDisplay\)/)
+  assert.match(main, /watchWindowDisplayFrequency\(ownedWindow, screen, powerMonitor, windowDisplay, \{ onWake: getPowerHost\(\).refresh \}\)/)
   const policy = await readFile(new URL('../src/display-policy.mjs', import.meta.url), 'utf8')
   assert.match(policy, /const bounds = window\.getBounds\?\.\(\)/)
   assert.match(policy, /selectWindowDisplay\(screen, bounds\)/)
   assert.match(policy, /'maximize', 'unmaximize', 'restore', 'focus'/)
   assert.match(policy, /for \(const event of topology\) screen\.on\(event, publish\)/)
   assert.match(policy, /const topology = \['display-added', 'display-removed', 'display-metrics-changed'\]/)
-  assert.match(policy, /powerMonitor\.on\('resume', publish\)/)
+  assert.match(policy, /powerMonitor\.on\('resume', wake\)/)
   assert.match(policy, /contents\.send\('design-desktop:display-frequency', hz\)/)
   assert.match(policy, /contents\.removeListener\('did-finish-load', reload\)/)
   assert.match(main, /refresh\.detach\(\)/)
@@ -309,6 +309,58 @@ test('the probe never spawns on macOS/Linux and fails closed on every error', ()
   assert.equal(probeHostDisplay({ ...ok(), spawn: () => ({ error: new Error('missing'), status: null }) }), undefined)
   assert.equal(probeHostDisplay({ ...ok(), spawn: () => { throw new Error('boom') } }), undefined)
   assert.equal(probeHostDisplay({ ...ok(), spawn: () => ({ status: 0, stdout: '{"schema":2}' }) }), undefined)
+})
+
+test('Windows rechecks a temporarily missing display once and cancels stale checks', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const sent = [], power = new EventEmitter()
+  const webContents = Object.assign(new EventEmitter(), { send: (_, hz) => sent.push(hz) })
+  const window = Object.assign(new EventEmitter(), { isDestroyed: () => false, webContents,
+    getBounds: () => ({ x: 0, y: 0, width: 1200, height: 800 }) })
+  let hz, matches = 0
+  const screen = Object.assign(new EventEmitter(), { getDisplayMatching() {
+    matches++
+    return { displayFrequency: hz }
+  } })
+  const launch = { displayFrequency: 240 }
+  const onWake = t.mock.fn()
+  const { detach } = watchWindowDisplayFrequency(window, screen, power, launch, { platform: 'win32', onWake })
+  power.emit('resume')
+  power.emit('resume')
+  hz = 240
+  t.mock.timers.tick(2000)
+  assert.deepEqual(sent, [undefined, 240])
+  hz = 120
+  power.emit('unlock-screen')
+  assert.deepEqual(sent, [undefined, 240, 120])
+  assert.equal(onWake.mock.callCount(), 3)
+  hz = undefined
+  power.emit('resume')
+  hz = 144
+  screen.emit('display-metrics-changed')
+  const stable = matches
+  t.mock.timers.tick(2000)
+  assert.equal(matches, stable)
+  hz = undefined
+  power.emit('resume')
+  t.mock.timers.tick(2000)
+  assert.equal(matches, stable + 2)
+  t.mock.timers.tick(10000)
+  assert.equal(matches, stable + 2, 'no polling while disconnected')
+  hz = 240
+  power.emit('unlock-screen')
+  hz = undefined
+  power.emit('resume')
+  detach()
+  const end = matches
+  t.mock.timers.tick(2000)
+  assert.equal(matches, end)
+  assert.equal(power.listenerCount('unlock-screen'), 0)
+  const other = watchWindowDisplayFrequency(window, screen, power, launch, { platform: 'darwin', onWake: () => assert.fail() })
+  power.emit('resume')
+  t.mock.timers.tick(2000)
+  assert.equal(matches, end + 1)
+  other.detach()
 })
 
 test('coalesces identical bounds only, rematching after wake, reload and failed probes', () => {

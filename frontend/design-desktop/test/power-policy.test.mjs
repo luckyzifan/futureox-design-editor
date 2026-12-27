@@ -56,6 +56,27 @@ test('on-battery/on-ac events forward only real transitions and dispose stops th
   assert.equal(monitor.listenerCount('on-ac'), 0)
 })
 
+test('Windows rechecks power after sleep or unlock without widening a known battery budget on probe failure', () => {
+  const monitor = new EventEmitter(), sent = []
+  let battery = false
+  monitor.isOnBatteryPower = () => battery
+  const host = createPowerHost({ powerMonitor: monitor, policy: 'auto', send: v => sent.push(v.state) })
+  battery = true
+  host.refresh()
+  host.refresh()
+  monitor.isOnBatteryPower = () => { throw Error('probe unavailable') }
+  host.refresh()
+  assert.deepEqual(sent, ['battery'])
+  assert.equal(host.snapshot().state, 'battery')
+  monitor.isOnBatteryPower = () => false
+  host.refresh()
+  assert.deepEqual(sent, ['battery', 'ac'])
+  host.dispose()
+  monitor.isOnBatteryPower = () => true
+  host.refresh()
+  assert.deepEqual(sent, ['battery', 'ac'])
+})
+
 test('the host switch off keeps reporting battery but marks budgets non-adaptive', () => {
   const monitor = new EventEmitter()
   monitor.isOnBatteryPower = () => true
