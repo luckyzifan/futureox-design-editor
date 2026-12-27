@@ -9,6 +9,7 @@ import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import { electronAppDirectory, electronLaunchArgs } from './lib/electron-app-path.mjs'
 import { assertNativeZoomFrame, describeAcceptedZoomFrame, waitForNativeZoomFrame } from './lib/high-zoom-contract.mjs'
 import { nativeEnvironment } from './lib/windows-native-gpu.mjs'
+import { withContinuousGpu } from './lib/windows-gpu-continuity.mjs'
 
 const desktop = electronAppDirectory(import.meta.url)
 const electron = createRequire(path.join(desktop, 'package.json'))('electron')
@@ -119,12 +120,14 @@ try {
   await app.evaluate(({ contentTracing }) => contentTracing.startRecording({
     included_categories: ['viz', 'benchmark'], record_mode: 'record-continuously', trace_buffer_size_in_kb: 12288,
   }))
-  const elapsed = []
-  for (let i = 0; i < 24; i++) elapsed.push(await wheel(Math.floor(i / 4) % 2 ? 34 : -34))
-  const presented = await measurePresentation(app, scratch.root)
+  const { elapsed, presented, sameGpuProcess } = await withContinuousGpu(app, async () => {
+    const elapsed = []
+    for (let i = 0; i < 24; i++) elapsed.push(await wheel(Math.floor(i / 4) % 2 ? 34 : -34))
+    return { elapsed, presented: await measurePresentation(app, scratch.root) }
+  })
   if (keepModifier) await page.keyboard.up('Control')
   assert.equal(errors, 0)
-  console.log(JSON.stringify({ preference, keepModifier, adapters, display, host, exact: timings(elapsed), presented }))
+  console.log(JSON.stringify({ preference, keepModifier, adapters, display, host, sameGpuProcess, exact: timings(elapsed), presented }))
 } catch (error) {
   priorError = error
   throw error

@@ -239,7 +239,7 @@ test('a portable FIG heading reopens and exports with the same native Black face
   n.width = n.sizing!.maxWidth = 80
   n.height = 27
   n.textRuns![0].paragraph = { align: 'center', minimumLineHeight: 26.4, maximumLineHeight: 26.4, spacing: 0, indent: 0 }
-  let doc = figFontCopy(d)!.document
+  let doc: typeof d = figFontCopy(d)!.document
   for (let cycle = 0; cycle < 2; cycle++) {
     const bytes = export_fig_json(JSON.stringify(doc))
     const wire = decodeFig(bytes).data.nodeChanges.find((row: { type: string }) => row.type === 'TEXT')
