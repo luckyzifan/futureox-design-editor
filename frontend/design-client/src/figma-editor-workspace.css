@@ -3556,3 +3556,137 @@ body > .tool-popover-content[data-ui-mode="figma"] svg {
   margin: 4px 0;
   background: #383838;
 }
+
+/* #8154 #8155: Figma 126 dark (#1e1e1e) main menu, flyout submenus, help menu, and document title menu. */
+.file-menu.figma-file-menu,
+.file-menu[data-ui-mode="figma"],
+.figma-submenu-panel,
+.figma-help-menu,
+.figma-title-menu {
+  background: #1e1e1e;
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+  padding: 6px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  min-width: 220px;
+  max-width: min(320px, calc(100vw - 16px));
+  --workspace-panel: #1e1e1e;
+  --workspace-text: #ffffff;
+  --workspace-muted: #a6a6a6;
+  --workspace-border: rgba(255, 255, 255, 0.12);
+  --workspace-hover: #0d99ff;
+  --workspace-selected: #0d99ff;
+  --workspace-selected-ink: #ffffff;
+}
+.figma-submenu-panel {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+.figma-help-menu,
+.figma-title-menu {
+  display: flex;
+  flex-direction: column;
+  width: max-content;
+}
+:is(.file-menu.figma-file-menu, .file-menu[data-ui-mode="figma"], .figma-submenu-panel, .figma-help-menu, .figma-title-menu) button {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  min-height: 28px;
+  padding: 5px 10px;
+  gap: 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #ffffff;
+  font-size: 12px;
+  line-height: 18px;
+  text-align: left;
+  cursor: pointer;
+}
+:is(.file-menu.figma-file-menu, .file-menu[data-ui-mode="figma"], .figma-submenu-panel, .figma-help-menu, .figma-title-menu) button:hover:not(:disabled),
+:is(.file-menu.figma-file-menu, .file-menu[data-ui-mode="figma"], .figma-submenu-panel, .figma-help-menu, .figma-title-menu) button:focus-visible,
+:is(.file-menu.figma-file-menu, .file-menu[data-ui-mode="figma"], .figma-submenu-panel, .figma-help-menu, .figma-title-menu) button[aria-expanded="true"] {
+  background: #0d99ff;
+  color: #ffffff;
+  outline: none;
+}
+:is(.file-menu.figma-file-menu, .file-menu[data-ui-mode="figma"], .figma-submenu-panel, .figma-help-menu, .figma-title-menu) button:disabled {
+  color: rgba(255, 255, 255, 0.38);
+  cursor: not-allowed;
+}
+:is(.file-menu.figma-file-menu, .file-menu[data-ui-mode="figma"], .figma-submenu-panel, .figma-help-menu, .figma-title-menu) kbd {
+  margin-left: auto;
+  flex: none;
+  white-space: nowrap;
+  color: #a6a6a6;
+  font-family: inherit;
+  font-size: 11px;
+}
+:is(.file-menu.figma-file-menu, .file-menu[data-ui-mode="figma"], .figma-submenu-panel, .figma-help-menu, .figma-title-menu) button:is(:hover:not(:disabled), :focus-visible, [aria-expanded="true"]) :is(kbd, .figma-submenu-chevron, .figma-title-menu-meta) {
+  color: rgba(255, 255, 255, 0.92);
+}
+:is(.file-menu.figma-file-menu, .file-menu[data-ui-mode="figma"], .figma-submenu-panel, .figma-help-menu, .figma-title-menu) :is(hr, [role="separator"]) {
+  border: 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  margin: 5px 4px;
+}
+.figma-submenu-chevron {
+  margin-left: auto;
+  flex: none;
+  color: #a6a6a6;
+}
+.figma-menu-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.figma-title-menu-meta {
+  margin-left: auto;
+  font-size: 11px;
+  color: #a6a6a6;
+}
+.figma-title-menu-meta + .figma-submenu-chevron {
+  margin-left: 4px;
+}
+.figma-document-name-group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.editor-shell[data-app-menu] .figma-docked-document > .figma-document-name-group {
+  grid-area: 1 / 2;
+  width: 100%;
+}
+.figma-document-name-group > input {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  padding: 0 4px;
+}
+.figma-title-menu-trigger {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--workspace-muted);
+  cursor: pointer;
+}
+.figma-title-menu-trigger:hover:not(:disabled),
+.figma-title-menu-trigger[aria-expanded="true"] {
+  background: var(--workspace-hover);
+  color: var(--workspace-text);
+}

@@ -163,7 +163,6 @@ import {
   FolderOpen,
   Plus,
   Check,
-  HelpCircle,
   ImagePlus,
   Puzzle, Box, Spline,
   Play,
@@ -243,7 +242,7 @@ import { exportDocument, exportDocumentAsync, exportDocumentCommentsCsv, readDes
 import { createImportedCopy } from './import-identity'
 import { ImportOwner, importStep, type ImportRequest } from './import-ownership'
 import { openAppImportDialog, type AppImportDialogMode } from './app-import-dialog'
-import { FigmaMainMenuSections, FigmaFileHistoryItems, figmaFileSectionLabel } from './FigmaMainMenuSections'
+import { FigmaMainMenu, FigmaFileHistoryItems } from './FigmaMainMenuSections'; import { FigmaHelpMenu } from './FigmaHelpMenu'; import { FigmaTitleMenu } from './FigmaTitleMenu'
 import { figmaDrawPaintTools, loadAgentDock, loadCheckDesigns, loadExportPanel, loadVariablesWorkspace, toolItems, utilityToolItems } from './app-tool-catalog'
 import { useSketchWorkspaceActions, type SketchTemplateTarget } from './useSketchWorkspaceActions'; import { installBuiltinSketchLibrariesIntoDocument } from './sketch-builtin-libraries'
 import { ExportOwner } from './export-ownership'
@@ -1932,7 +1931,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }, [ready, desktop, editor, desktopSession])
   const openSettings = useCallback(() => {
     if ((!ready && !showHome) || switching || (desktopStatus.transitioning && ready) || editor.interactionActive ||
-        (modalOwnsKeyboard(document.activeElement) && !document.activeElement?.closest?.('.file-menu'))) return
+        (modalOwnsKeyboard(document.activeElement) && !document.activeElement?.closest?.('.file-menu, .file-menu-layer'))) return
     if (!commitPendingEdits(editor)) return
     setMenu(false)
     setShowSettings(true)
@@ -3153,6 +3152,20 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const documentNameField = <DocumentNameField editor={editor} label={menuText.documentName}
     value={source?.name === '正在打开文件' ? translateProfessional(source.name, locale) : (source?.name || s.doc.name)}
     readOnly={!!source || figmaDev} />
+  const figmaTitleGroup = <div className="figma-document-name-group">{documentNameField}<FigmaTitleMenu
+    editor={editor} locale={locale} platform={shortcutContext.platform}
+    disabled={!ready || switching || desktopStatus.busy}
+    readOnly={!!source || figmaDev || editor.readOnly}
+    canHistory={ready && !switching && !desktopStatus.busy && !source && !largeDocument}
+    canLibraries={!sourceBrowsing}
+    canDuplicate={ready && !switching && !desktopStatus.busy && !source}
+    canRename={!source && !figmaDev && !editor.readOnly}
+    onShowHistory={() => { setHistoryCreateMilestone(false); setHistoryInitialCompare(false); setShowHistory(true) }}
+    onOpenLibraries={openLibraries}
+    onExport={() => openExportPanel('assets')}
+    onOpenColorSettings={() => { if (!source && !figmaDev && !editor.readOnly) { setColorPanelTab('color'); setShowColor(true) } }}
+    onDuplicate={() => { if (desktopSession?.supportsWorkspace) void desktopSession.duplicateDocument(); else void switchDocument({ ...structuredClone(s.doc), id: uid(), name: duplicateName(s.doc.name, locale) }, undefined, false) }}
+    onRename={() => { const input = document.querySelector<HTMLInputElement>('.figma-document-name-group input'); input?.focus({ preventScroll: true }); input?.select() }} /></div>
   const figmaHideLabel = shortcutLabel('toggle-ui', shortcutContext)
   const chromeUsesHidden = uiMode === 'figma'
   const chromeCollapsed = chromeUsesHidden ? uiHidden : uiMinimized
@@ -3581,7 +3594,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           {!figmaNameInSidebar && figmaFileButton(false)}
           {!compactTitle && (!appMenuBarVisible || !figmaNameInSidebar) && documentLocation}
           <b>/</b>
-          {!compactTitle && !figmaNameInSidebar && documentNameField}
+          {!compactTitle && !figmaNameInSidebar && figmaTitleGroup}
           <span className="draft-badge">{panelText.localBadge}</span>
           {!figmaNameInSidebar && uiCollapseButton}
         </div>}
@@ -3714,28 +3727,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {uiMode === 'figma' && desktopSession?.supportsWorkspace && !inlineFigmaTabs && <WorkspaceTabs session={desktopSession} activeId={s.doc.id}
         onOpenNewTab={source ? undefined : openFigmaNewTab} />}
       {menu && <WorkspaceFileMenu anchor={fileMenuTrigger.current} close={() => setMenu(false)}>
-            <button type="button" onClick={enterHome}><FolderOpen size={16} />{menuText.localHome}</button>
-            {uiMode === 'sketch' && <button type="button" onClick={() => { setMenu(false); openPersistentLibrary() }}>
-              {desktopSession ? menuText.localDesign : menuText.myDesigns}
-            </button>}
-            <button type="button" onClick={openSettings}><SettingsIcon size={16} />{panelText.settingsTitle}</button>
-            <button type="button" disabled={!!largeDocument || !!source} onClick={() => { setMenu(false); setPluginPanelView('plugins') }}><Puzzle size={16} />{locale === 'en' ? 'Plugins' : '插件'}</button>
-            <button type="button" onClick={() => { const opener = fileMenuTrigger.current; setMenu(false); requestCommandSearch(opener) }}>
-              <Search size={16} />{commandSearchLabels.title}
-              <kbd>{shortcutLabels('open-command-search', shortcutContext)}</kbd>
-            </button>
-            {uiMode === 'sketch' && <>
-              <button type="button" onClick={() => { setMenu(false); openSketchAgentsToggle() }}>
-                {locale === 'en' ? 'Show or Hide Agents' : '显示或隐藏代理'}
-                <kbd>{shortcutLabels('sketch-toggle-agents', shortcutContext)}</kbd>
-              </button>
-              <button type="button" onClick={() => { setMenu(false); openSketchAgentsSession() }}>
-                {locale === 'en' ? 'Start or Resume Session' : '开始或恢复会话'}
-                <kbd>{shortcutLabels('sketch-start-agent-session', shortcutContext)}</kbd>
-              </button>
-            </>}
             {(() => {
-              const fileActions = <>
+              const renderFileActions = () => <>
                 <button onClick={() => { void createNewDocument(newBlankDocument()) }}>
                   <Plus size={16} />{panelText.newDesign}
                 </button>
@@ -3765,7 +3758,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                 <button disabled={!ready || desktopStatus.busy} onClick={() => {
                   if (source) { setMenu(false); void source.exportFile() }
                   else if (desktopSession) { setMenu(false); void desktopSession.save(true) }
-                  else void switchDocument({ ...structuredClone(s.doc), id: uid(), name: duplicateName(s.doc.name, locale === 'en' ? 'en' : 'zh-CN') }, undefined, false)
+                  else void switchDocument({ ...structuredClone(s.doc), id: uid(), name: duplicateName(s.doc.name, locale) }, undefined, false)
                 }}>
                   <Plus size={16} />{source ? menuText.exportFull : menuText.exportCopy}
                 </button>
@@ -3788,10 +3781,19 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                 <button type="button" disabled={!!source && !source.editingCanvas} onClick={() => { if (source && !source.editingCanvas) return; setPrintDialogMode('print'); setMenu(false) }}>{menuText.printDocument}{uiMode !== 'sketch' && <kbd>{formatShortcutCombo('Mod+P', shortcutContext.platform)}</kbd>}</button>
                 {(uiMode === 'figma' ? ['png'] as const : ['svg', 'png'] as const).map((format) => <button type="button" key={format} disabled={sourceBrowsing} onClick={() => { if (!sourceBrowsing) { void generateExport(format); setMenu(false) } }}>{format === 'png' ? menuText.exportPng2x : (locale === 'en' ? 'Export SVG' : '导出 SVG')}</button>)}
               </>
-              return uiMode === 'figma' ? <>
-                <details className="figma-menu-group" data-figma-menu-section="file"><summary>{figmaFileSectionLabel(locale)}</summary><div className="figma-menu-group-items">{fileActions}</div></details>
-                <FigmaMainMenuSections editor={editor} locale={locale} shortcutContext={shortcutContext} close={() => setMenu(false)} openSettings={openSettings} />
-              </> : fileActions
+              return uiMode === 'figma' ? <FigmaMainMenu editor={editor} locale={locale} shortcutContext={shortcutContext} close={() => setMenu(false)}
+                onHome={enterHome} onQuickActions={() => { const opener = fileMenuTrigger.current; setMenu(false); requestCommandSearch(opener) }}
+                onOpenPlugins={() => { setMenu(false); setPluginPanelView('plugins') }} pluginsDisabled={!!largeDocument || !!source}
+                openSettings={openSettings} openShortcuts={() => requestShortcutReference(fileMenuTrigger.current)} renderFileActions={renderFileActions} /> : <>
+                <button type="button" onClick={enterHome}><FolderOpen size={16} />{menuText.localHome}</button>
+                <button type="button" onClick={() => { setMenu(false); openPersistentLibrary() }}>{desktopSession ? menuText.localDesign : menuText.myDesigns}</button>
+                <button type="button" onClick={openSettings}><SettingsIcon size={16} />{panelText.settingsTitle}</button>
+                <button type="button" disabled={!!largeDocument || !!source} onClick={() => { setMenu(false); setPluginPanelView('plugins') }}><Puzzle size={16} />{locale === 'en' ? 'Plugins' : '插件'}</button>
+                <button type="button" onClick={() => { const opener = fileMenuTrigger.current; setMenu(false); requestCommandSearch(opener) }}><Search size={16} />{commandSearchLabels.title}<kbd>{shortcutLabels('open-command-search', shortcutContext)}</kbd></button>
+                <button type="button" onClick={() => { setMenu(false); openSketchAgentsToggle() }}>{locale === 'en' ? 'Show or Hide Agents' : '显示或隐藏代理'}<kbd>{shortcutLabels('sketch-toggle-agents', shortcutContext)}</kbd></button>
+                <button type="button" onClick={() => { setMenu(false); openSketchAgentsSession() }}>{locale === 'en' ? 'Start or Resume Session' : '开始或恢复会话'}<kbd>{shortcutLabels('sketch-start-agent-session', shortcutContext)}</kbd></button>
+                {renderFileActions()}
+              </>
             })()}
       </WorkspaceFileMenu>}
       <HostFileInput
@@ -3952,7 +3954,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           onInsert={id => { if (switchSketchWorkspace(false)) editor.insertComponent(id) }}
           onInsertMany={ids => { if (switchSketchWorkspace(false)) insertSketchComponents(editor, ids) }} /></Suspense>}
         <WorkspaceLayers panelRef={leftPanel} inactive={variablesExpanded}
-          heading={figmaNameInSidebar && <div className="layers-document-title figma-docked-document">{figmaFileButton(true)}{documentNameField}{uiCollapseButton}{appMenuBarVisible && documentLocation}</div>}
+          heading={figmaNameInSidebar && <div className="layers-document-title figma-docked-document">{figmaFileButton(true)}{figmaTitleGroup}{uiCollapseButton}{appMenuBarVisible && documentLocation}</div>}
           rail={<WorkspaceRail section={workspaceSection} onSection={switchWorkspaceSection} vertical={verticalRail}
             dockedSections={figmaNameInSidebar && !showToolPanel && !verticalRail}
             onFiles={libraryRailVisible(uiMode, libraryHostKind(desktopSession)) ? openPersistentLibrary : undefined}
@@ -4024,21 +4026,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               <span>{menuText.expandUi}</span>
             </button>
           )}
-          {!showHome && !uiHidden && (uiMode === 'figma' || !uiMinimized) && (
-            <button
-              type="button"
-              className={uiMode === 'figma' ? 'figma-help-trigger' : 'sketch-help-trigger'}
-              data-testid={uiMode === 'figma' ? 'figma-help-trigger' : 'sketch-help-trigger'}
-              aria-label={locale === 'en' ? 'Keyboard shortcuts' : '键盘快捷键'}
-              title={`${locale === 'en' ? 'Keyboard shortcuts' : '键盘快捷键'} (${formatShortcutCombo('Ctrl+Shift+/', shortcutContext.platform)})`}
-              aria-pressed={shortcutRefOpen}
-              onClick={event => {
-                if (shortcutReferenceOpen()) closeShortcutReference()
-                else requestShortcutReference(event.currentTarget)
-              }}
-            >
-              <HelpCircle size={16} aria-hidden="true" />
-            </button>
+          {!showHome && !uiHidden && uiMode === 'figma' && (
+            <FigmaHelpMenu locale={locale} platform={shortcutContext.platform} shortcutRefOpen={shortcutRefOpen} openSettings={openSettings} />
           )}
         </div>
         <PropertiesWorkspace {...propertyHost} inactive={variablesExpanded}

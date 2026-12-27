@@ -1,4 +1,6 @@
-import { useSyncExternalStore } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import { Check, ChevronRight, FolderOpen, Search } from 'lucide-react'
 import { dispatchEditorCommand, type EditorCommand } from './editor-commands'
 import { useEditorReadOnly } from './editor-selectors'
 import { isChromeCommand, runChromeCommand } from './chrome-commands'
@@ -34,13 +36,40 @@ import {
   canRestoreMainComponent,
   canSuggestAutoLayout,
 } from './figma-object-commands'
+import { computeSubmenuPosition, isPointInSubmenuTriangle, type SubmenuPoint } from './figma-submenu-aim'
+import { FileMenuLayerContext } from './WorkspaceLayoutHosts'
+import { modalTabStops } from './modal-keyboard'
 
 const PREFS_COPY = {
-  en: { file: 'File', preferences: 'Preferences', openSettings: 'Preferences…', help: 'Help & shortcuts', keyboardShortcuts: 'Keyboard shortcuts…' },
-  'zh-CN': { file: '文件', preferences: '偏好设置', openSettings: '偏好设置…', help: '帮助与快捷键', keyboardShortcuts: '键盘快捷键…' },
+  en: {
+    backToHome: 'Back to local home',
+    quickActions: 'Quick actions…',
+    file: 'File',
+    plugins: 'Plugins',
+    managePlugins: 'Manage local plugins…',
+    runLastPlugin: 'Run last plugin',
+    preferences: 'Preferences',
+    openSettings: 'Preferences…',
+    help: 'Help & shortcuts',
+    keyboardShortcuts: 'Keyboard shortcuts…',
+  },
+  'zh-CN': {
+    backToHome: '返回本机首页',
+    quickActions: '快速操作…',
+    file: '文件',
+    plugins: '插件',
+    managePlugins: '管理本地插件…',
+    runLastPlugin: '运行上一个插件',
+    preferences: '偏好设置',
+    openSettings: '偏好设置…',
+    help: '帮助与快捷键',
+    keyboardShortcuts: '键盘快捷键…',
+  },
 } as const
 
 export const figmaFileSectionLabel = (locale: InterfaceLocale) => PREFS_COPY[locale].file
+
+const SUBMENU_AIM_DELAY_MS = 220
 
 const TEXT_MUTATE_COMMANDS = new Set<string>([
   'text-bold', 'text-italic', 'text-underline', 'text-strikethrough', 'text-create-link',
@@ -95,22 +124,39 @@ const MULTI_SELECTION_COMMANDS = new Set<string>([
   'distribute-right', 'distribute-top', 'distribute-vertical-centers', 'distribute-bottom',
 ])
 
-export function FigmaMainMenuSections({
-  editor,
-  locale,
-  shortcutContext,
-  close,
-  openSettings,
-  openShortcuts,
-}: {
+type SubmenuSectionId = 'file' | 'edit' | 'view' | 'object' | 'vector' | 'text' | 'arrange' | 'plugins' | 'preferences'
+
+type FigmaMainMenuSharedProps = {
   editor: Editor
   locale: InterfaceLocale
   shortcutContext: ShortcutContext
   close: () => void
   openSettings: () => void
   openShortcuts?: () => void
+}
+
+type FigmaMainMenuFullProps = FigmaMainMenuSharedProps & {
+  onHome: () => void
+  onQuickActions: () => void
+  onOpenPlugins: () => void
+  pluginsDisabled: boolean
+  renderFileActions: () => ReactNode
+}
+
+function FigmaMenuBody({
+  editor,
+  locale,
+  shortcutContext,
+  close,
+  openSettings,
+  openShortcuts,
+  fullMenu,
+}: FigmaMainMenuSharedProps & {
+  fullMenu?: Omit<FigmaMainMenuFullProps, keyof FigmaMainMenuSharedProps>
 }) {
   const copy = PREFS_COPY[locale]
+  const layerCtx = useContext(FileMenuLayerContext)
+  const layerEl = layerCtx?.layer ?? null
   const state = useSyncExternalStore(editor.subscribe, editor.snapshot)
   const prefs = useInterfacePreferences()
   const guidesLocked = useSyncExternalStore(guidesLockedPreference.subscribe, guidesLockedPreference.getSnapshot)
@@ -136,6 +182,112 @@ export function FigmaMainMenuSections({
   const mutable = canMutatePage && nodes.length > 0 && lockedSelectionIds(editor).length === 0 && !hasProtectedSelection
   const menu = new Map(canvasMenuItems(editor, shortcutContext).map(item => [item.command, item]))
   const autoLayoutActive = menu.has('remove-auto-layout')
+
+  const [activeSection, setActiveSection] = useState<SubmenuSectionId | null>(null)
+  const [focusSeq, setFocusSeq] = useState(0)
+  const [submenuPos, setSubmenuPos] = useState<{ left: number; top: number; maxHeight: number } | null>(null)
+  const triggerRefs = useRef<Partial<Record<SubmenuSectionId, HTMLButtonElement | null>>>({})
+  const submenuRef = useRef<HTMLDivElement | null>(null)
+  const lastPointerRef = useRef<SubmenuPoint | null>(null)
+  const aimTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pendingFocusFirstRef = useRef(false)
+
+  const clearAimTimer = useCallback(() => {
+    if (aimTimerRef.current !== null) {
+      clearTimeout(aimTimerRef.current)
+      aimTimerRef.current = null
+    }
+  }, [])
+
+  useEffect(() => clearAimTimer, [clearAimTimer])
+
+  const openSectionNow = useCallback((id: SubmenuSectionId | null, focusFirst = false) => {
+    clearAimTimer()
+    pendingFocusFirstRef.current = focusFirst
+    setActiveSection(id)
+    if (focusFirst && id !== null) setFocusSeq(seq => seq + 1)
+  }, [clearAimTimer])
+
+  useEffect(() => {
+    if (!layerCtx) return
+    layerCtx.controllerRef.current = {
+      openAndFocus: (sectionId: string) => {
+        openSectionNow(sectionId as SubmenuSectionId, true)
+      },
+      closeSubmenu: () => {
+        clearAimTimer()
+        pendingFocusFirstRef.current = false
+        setActiveSection(null)
+      },
+    }
+    return () => {
+      layerCtx.controllerRef.current = null
+    }
+  }, [layerCtx, openSectionNow, clearAimTimer])
+
+  useLayoutEffect(() => {
+    if (!activeSection) {
+      setSubmenuPos(null)
+      return
+    }
+    const place = () => {
+      const trigger = triggerRefs.current[activeSection]
+      const panel = submenuRef.current
+      if (!trigger) return
+      const box = trigger.getBoundingClientRect()
+      if (box.width === 0 && box.height === 0) {
+        setSubmenuPos({ left: 8, top: 8, maxHeight: Math.max(120, window.innerHeight - 16) })
+        return
+      }
+      const next = computeSubmenuPosition(
+        box,
+        { width: panel?.offsetWidth || 248, height: panel?.offsetHeight || 280 },
+        { width: window.innerWidth, height: window.innerHeight },
+      )
+      setSubmenuPos({ left: next.left, top: next.top, maxHeight: next.maxHeight })
+    }
+    place()
+    window.addEventListener('resize', place)
+    return () => window.removeEventListener('resize', place)
+  }, [activeSection])
+
+  useLayoutEffect(() => {
+    if (!activeSection || !pendingFocusFirstRef.current) return
+    pendingFocusFirstRef.current = false
+    const panel = submenuRef.current
+    if (!panel) return
+    const firstItem = modalTabStops(panel)[0]
+    if (firstItem) {
+      firstItem.focus({ preventScroll: true })
+    } else {
+      triggerRefs.current[activeSection]?.focus({ preventScroll: true })
+    }
+  }, [activeSection, focusSeq])
+
+  const handleRootMouseMove = (event: ReactMouseEvent) => {
+    lastPointerRef.current = { x: event.clientX, y: event.clientY }
+  }
+
+  const requestHoverSection = (next: SubmenuSectionId | null, event: ReactMouseEvent) => {
+    const point: SubmenuPoint = { x: event.clientX, y: event.clientY }
+    if (next === activeSection) {
+      clearAimTimer()
+      lastPointerRef.current = point
+      return
+    }
+    const submenuBounds = submenuRef.current?.getBoundingClientRect() ?? null
+    if (activeSection !== null && isPointInSubmenuTriangle(point, lastPointerRef.current, submenuBounds)) {
+      clearAimTimer()
+      aimTimerRef.current = setTimeout(() => {
+        aimTimerRef.current = null
+        setActiveSection(next)
+      }, SUBMENU_AIM_DELAY_MS)
+      lastPointerRef.current = point
+      return
+    }
+    lastPointerRef.current = point
+    openSectionNow(next, false)
+  }
 
   const disableFor = (command: FigmaMainMenuCommand): boolean => {
     if (blocked) return true
@@ -235,63 +387,235 @@ export function FigmaMainMenuSections({
   }
 
   const preferenceMenuItems = FIGMA_PREFERENCE_ITEMS.filter(item => item.inPreferencesMenu)
+  const quickActionShortcut = shortcutLabels('open-command-search', shortcutContext)
+  const runLastPluginShortcut = shortcutLabels('figma-run-last-plugin', shortcutContext)
 
-  return <>
-    {FIGMA_MAIN_MENU_SECTIONS.map(section => (
-      <details key={section.id} className="figma-menu-group" data-figma-menu-section={section.id}>
-        <summary>{section.label[locale]}</summary>
-        <div className="figma-menu-group-items">
-          {(section.id === 'object' && autoLayoutActive ? section.items.map(item => item.command === 'auto-layout' ? {
-            ...item,
-            command: 'remove-auto-layout' as const,
-            label: { en: 'Remove auto layout', 'zh-CN': '移除自动布局' },
-            shortcut: 'remove-auto-layout',
-          } : item) : section.items).map(item => {
-            const keyText = item.shortcut ? shortcutLabels(item.shortcut as never, shortcutContext) : ''
-            const disabled = disableFor(item.command)
-            const checked = item.toggle ? checkedFor(item.command) : undefined
-            return (
-              <button key={`${section.id}:${item.command}`} type="button" disabled={disabled}
-                role={item.toggle ? 'menuitemcheckbox' : 'menuitem'}
-                aria-checked={item.toggle ? !!checked : undefined}
+  const renderTrigger = (id: SubmenuSectionId, label: string) => (
+    <button
+      key={id}
+      ref={el => { triggerRefs.current[id] = el }}
+      type="button"
+      role="menuitem"
+      className="figma-submenu-trigger"
+      data-figma-menu-section={id}
+      data-figma-submenu-trigger={id}
+      aria-haspopup="menu"
+      aria-expanded={activeSection === id}
+      onMouseMove={handleRootMouseMove}
+      onMouseEnter={event => requestHoverSection(id, event)}
+      onClick={() => openSectionNow(activeSection === id ? null : id, false)}
+    >
+      <span>{label}</span>
+      <ChevronRight size={14} className="figma-submenu-chevron" aria-hidden="true" />
+    </button>
+  )
+
+  const activeSectionMeta = (() => {
+    if (!activeSection) return null
+    if (activeSection === 'file' && fullMenu) {
+      return { label: copy.file, content: fullMenu.renderFileActions() }
+    }
+    if (activeSection === 'plugins' && fullMenu) {
+      return {
+        label: copy.plugins,
+        content: (
+          <>
+            <button
+              type="button"
+              role="menuitem"
+              data-menu-command="open-plugins"
+              disabled={fullMenu.pluginsDisabled}
+              onClick={() => {
+                if (fullMenu.pluginsDisabled) return
+                close()
+                fullMenu.onOpenPlugins()
+              }}
+            >
+              <span>{copy.managePlugins}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              data-menu-command="figma-run-last-plugin"
+              disabled={fullMenu.pluginsDisabled || blocked}
+              onClick={() => {
+                if (fullMenu.pluginsDisabled || blocked) return
+                close()
+                if (isChromeCommand('figma-run-last-plugin')) runChromeCommand('figma-run-last-plugin')
+              }}
+            >
+              <span>{copy.runLastPlugin}</span>
+              {runLastPluginShortcut && <kbd>{runLastPluginShortcut}</kbd>}
+            </button>
+          </>
+        ),
+      }
+    }
+    if (activeSection === 'preferences') {
+      return {
+        label: copy.preferences,
+        content: (
+          <>
+            {preferenceMenuItems.map(item => (
+              <button
+                key={item.command}
+                type="button"
+                disabled={blocked}
+                role="menuitemcheckbox"
+                aria-checked={prefs[item.key]}
                 data-menu-command={item.command}
                 onClick={() => {
-                  if (disabled) return
+                  if (blocked) return
                   close()
-                  runCommand(item.command)
-                }}>
+                  void dispatchEditorCommand(editor, item.command)
+                }}
+              >
+                <span className="figma-menu-check" aria-hidden="true">
+                  {prefs[item.key] ? <Check size={14} /> : null}
+                </span>
                 <span>{item.label[locale]}</span>
-                {keyText && <kbd>{keyText}</kbd>}
               </button>
-            )
-          })}
-        </div>
-      </details>
-    ))}
-    <details className="figma-menu-group" data-figma-menu-section="preferences">
-      <summary>{copy.preferences}</summary>
-      <div className="figma-menu-group-items">
-        {preferenceMenuItems.map(item => (
+            ))}
+            <hr role="separator" />
+            <button
+              type="button"
+              role="menuitem"
+              data-menu-command="open-settings"
+              onClick={() => { close(); openSettings() }}
+            >
+              <span>{copy.openSettings}</span>
+            </button>
+            {openShortcuts && (
+              <button
+                type="button"
+                role="menuitem"
+                data-menu-command="open-shortcuts"
+                onClick={() => { close(); openShortcuts() }}
+              >
+                <span>{copy.keyboardShortcuts}</span>
+              </button>
+            )}
+          </>
+        ),
+      }
+    }
+    const section = FIGMA_MAIN_MENU_SECTIONS.find(entry => entry.id === activeSection)
+    if (!section) return null
+    const items = section.id === 'object' && autoLayoutActive
+      ? section.items.map(item => item.command === 'auto-layout' ? {
+          ...item,
+          command: 'remove-auto-layout' as const,
+          label: { en: 'Remove auto layout', 'zh-CN': '移除自动布局' },
+          shortcut: 'remove-auto-layout',
+        } : item)
+      : section.items
+    return {
+      label: section.label[locale],
+      content: items.map(item => {
+        const keyText = item.shortcut ? shortcutLabels(item.shortcut as never, shortcutContext) : ''
+        const disabled = disableFor(item.command)
+        const checked = item.toggle ? checkedFor(item.command) : undefined
+        return (
           <button
-            key={item.command}
+            key={`${section.id}:${item.command}`}
             type="button"
-            disabled={blocked}
-            role="menuitemcheckbox"
-            aria-checked={prefs[item.key]}
+            disabled={disabled}
+            role={item.toggle ? 'menuitemcheckbox' : 'menuitem'}
+            aria-checked={item.toggle ? !!checked : undefined}
             data-menu-command={item.command}
             onClick={() => {
-              if (blocked) return
+              if (disabled) return
               close()
-              void dispatchEditorCommand(editor, item.command)
-            }}>
+              runCommand(item.command)
+            }}
+          >
+            {item.toggle && (
+              <span className="figma-menu-check" aria-hidden="true">
+                {checked ? <Check size={14} /> : null}
+              </span>
+            )}
             <span>{item.label[locale]}</span>
+            {keyText && <kbd>{keyText}</kbd>}
           </button>
-        ))}
-        <button type="button" role="menuitem" data-menu-command="open-settings" onClick={() => { close(); openSettings() }}>{copy.openSettings}</button>
-        {openShortcuts && <button type="button" role="menuitem" data-menu-command="open-shortcuts" onClick={() => { close(); openShortcuts() }}>{copy.keyboardShortcuts}</button>}
-      </div>
-    </details>
-  </>
+        )
+      }),
+    }
+  })()
+
+  const submenuPanel = activeSection && activeSectionMeta ? (
+    <div
+      ref={submenuRef}
+      className="figma-submenu-panel"
+      data-figma-submenu-panel={activeSection}
+      data-figma-menu-section-panel={activeSection}
+      data-ui-mode="figma"
+      role="menu"
+      aria-label={activeSectionMeta.label}
+      onMouseEnter={clearAimTimer}
+      style={layerEl ? {
+        position: 'fixed',
+        zIndex: 812,
+        left: submenuPos?.left ?? 8,
+        top: submenuPos?.top ?? 8,
+        maxHeight: submenuPos?.maxHeight,
+      } : undefined}
+    >
+      {activeSectionMeta.content}
+    </div>
+  ) : null
+
+  return (
+    <>
+      {fullMenu && (
+        <>
+          <button
+            type="button"
+            role="menuitem"
+            data-menu-command="local-home"
+            onMouseMove={handleRootMouseMove}
+            onMouseEnter={event => requestHoverSection(null, event)}
+            onClick={fullMenu.onHome}
+          >
+            <FolderOpen size={16} aria-hidden="true" />
+            <span>{copy.backToHome}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            data-menu-command="open-command-search"
+            onMouseMove={handleRootMouseMove}
+            onMouseEnter={event => requestHoverSection(null, event)}
+            onClick={fullMenu.onQuickActions}
+          >
+            <Search size={16} aria-hidden="true" />
+            <span>{copy.quickActions}</span>
+            {quickActionShortcut && <kbd>{quickActionShortcut}</kbd>}
+          </button>
+          <hr role="separator" />
+          {renderTrigger('file', copy.file)}
+        </>
+      )}
+      {FIGMA_MAIN_MENU_SECTIONS.map(section => renderTrigger(section.id, section.label[locale]))}
+      {fullMenu && <hr role="separator" />}
+      {fullMenu && renderTrigger('plugins', copy.plugins)}
+      {renderTrigger('preferences', copy.preferences)}
+      {submenuPanel && (layerEl ? createPortal(submenuPanel, layerEl) : <div className="figma-submenu-host">{submenuPanel}</div>)}
+    </>
+  )
+}
+
+export function FigmaMainMenu(props: FigmaMainMenuFullProps) {
+  const { onHome, onQuickActions, onOpenPlugins, pluginsDisabled, renderFileActions, ...shared } = props
+  return (
+    <FigmaMenuBody
+      {...shared}
+      fullMenu={{ onHome, onQuickActions, onOpenPlugins, pluginsDisabled, renderFileActions }}
+    />
+  )
+}
+
+export function FigmaMainMenuSections(props: FigmaMainMenuSharedProps) {
+  return <FigmaMenuBody {...props} />
 }
 
 export function FigmaFileHistoryItems({ editor, locale, disabled, shortcutContext, openHistory }: {
@@ -307,7 +631,7 @@ export function FigmaFileHistoryItems({ editor, locale, disabled, shortcutContex
     openHistory(milestone)
   }
   return <>
-    <button type="button" disabled={disabled} onClick={() => open(false)}>{text.showHistory}</button>
-    <button type="button" disabled={disabled} onClick={() => open(true)}>{text.saveHistory} <kbd>{formatShortcutCombo('Mod+Alt+S', shortcutContext.platform)}</kbd></button>
+    <button type="button" role="menuitem" disabled={disabled} onClick={() => open(false)}>{text.showHistory}</button>
+    <button type="button" role="menuitem" disabled={disabled} onClick={() => open(true)}>{text.saveHistory} <kbd>{formatShortcutCombo('Mod+Alt+S', shortcutContext.platform)}</kbd></button>
   </>
 }

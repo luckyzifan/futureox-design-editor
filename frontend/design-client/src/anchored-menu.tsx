@@ -53,7 +53,7 @@ export function clampAnchoredMenu(
 }
 
 export function AnchoredMenu({
-  anchor, menuRef, className, prefer = 'below', wholeRows = false, avoidTrigger = false, children, role, label, onKeyDown, onMouseOver, onMouseOut, id, ariaOrientation,
+  anchor, menuRef, className, prefer = 'below', wholeRows = false, avoidTrigger = false, children, role, label, onKeyDown, onMouseOver, onMouseOut, id, ariaOrientation, dataUiMode, dataTestId,
 }: {
   anchor: HTMLElement | null
   menuRef?: React.RefObject<HTMLDivElement | null>
@@ -71,6 +71,8 @@ export function AnchoredMenu({
   onMouseOut?: MouseEventHandler<HTMLDivElement>
   id?: string
   ariaOrientation?: 'vertical' | 'horizontal'
+  dataUiMode?: 'figma' | 'sketch'
+  dataTestId?: string
 }) {
   const localMenu = useRef<HTMLDivElement>(null)
   const menu = menuRef ?? localMenu
@@ -167,7 +169,7 @@ export function AnchoredMenu({
   // scale to land on the menu's layout pixels (#4725).
   const left = position ? (position.zoom ? position.left / position.scale : position.left) : (hasAnchorBox ? box.left : 8)
   const top = position ? (position.zoom ? position.top / position.scale : position.top) : (hasAnchorBox ? box.bottom + 8 : 48)
-  return <div ref={menu} id={id} className={className} role={role} aria-label={label} aria-orientation={ariaOrientation} onKeyDown={onKeyDown}
+  return <div ref={menu} id={id} className={className} data-ui-mode={dataUiMode} data-testid={dataTestId} role={role} aria-label={label} aria-orientation={ariaOrientation} onKeyDown={onKeyDown}
     onMouseOver={onMouseOver} onMouseOut={onMouseOut}
     style={{ position: 'fixed', zIndex: 810, left, top, visibility: position || hasAnchorBox ? 'visible' : 'hidden',
       maxHeight: rowBound ?? (position ? position.maxHeight / position.scale : prefer === 'below' && typeof window !== 'undefined' ? Math.max(0, window.innerHeight - top - 8) : undefined),

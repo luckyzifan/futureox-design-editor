@@ -280,10 +280,13 @@ test('#5153.4 Settings Libraries Edit triggers from modal/home, Data persists gl
     expect(listSketchDatasets(freshDoc, 'en').some(d => d.id === custom.id)).toBe(false)
     removeGlobalSketchDataset(custom.id)
 
-    // 4. Switch to Labs tab: verify local toggles, host lock, and opt-in flag list
-    const labsTab = [...document.querySelectorAll<HTMLButtonElement>('.settings-dialog [role="tab"]')]
-      .find(t => t.textContent === 'Labs')!
-    await act(async () => labsTab.click())
+    // 4. Switch to Labs via the secondary Advanced drawer (#8157): verify local toggles, host lock, and opt-in flag list
+    const advToggle = document.querySelector<HTMLButtonElement>('[data-testid="sketch-settings-advanced-toggle"]')!
+    expect(advToggle).not.toBeNull()
+    await act(async () => advToggle.click())
+    const labsBtn = document.querySelector<HTMLButtonElement>('[data-sketch-advanced-section="labs"]')!
+    expect(labsBtn).not.toBeNull()
+    await act(async () => labsBtn.click())
     const labsPanel = document.querySelector<HTMLElement>('[data-testid="sketch-labs-settings-panel"]')!
     const mipsToggle = labsPanel.querySelector<HTMLInputElement>('[data-testid="sketch-lab-mips"]')!
     expect(mipsToggle.checked).toBe(false)

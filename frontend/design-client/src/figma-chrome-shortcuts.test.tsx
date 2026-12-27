@@ -587,7 +587,10 @@ test('Design B selects the code tool, Draw B keeps the brush, and text fields ke
   expect(current.canUndo).toBe(false)
 
   await press(canvas(), '?', { code: 'Slash', ctrlKey: true, shiftKey: true })
-  expect(shortcutRow('set-tool-code-block')?.textContent).toBe('B')
+  const refTab = (title: string) => [...(reference()?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ?? [])].find(el => el.textContent === title)
+  await act(async () => { refTab('工具')?.click() })
+  expect(shortcutRow('set-tool-slice')?.textContent).toBe('S')
+  expect(shortcutRow('set-tool-code-block')).toBeNull()
   expect(shortcutRow('set-tool-brush')).toBeNull()
 
   await act(async () => mode('绘制').click())
@@ -617,7 +620,9 @@ test('Design B selects the code tool, Draw B keeps the brush, and text fields ke
   expect(brushButton()).toBeNull()
   await press(canvas(), 'b', { code: 'KeyB' })
   expect(current.state.tool).toBe('code-block')
-  expect(shortcutRow('set-tool-code-block')?.textContent).toBe('B')
+  await act(async () => { refTab('工具')?.click() })
+  expect(shortcutRow('set-tool-slice')?.textContent).toBe('S')
+  expect(shortcutRow('set-tool-code-block')).toBeNull()
 
   // Editable textarea / contenteditable fields also keep B without switching tools.
   const editable = document.createElement('div')

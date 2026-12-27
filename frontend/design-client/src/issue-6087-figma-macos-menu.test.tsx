@@ -116,17 +116,27 @@ test('mounted Figma main menu gates Reverse Path Direction, toggles Remove Auto 
   const { host, render } = mount(<FigmaMainMenuSections editor={editor} locale="zh-CN"
     shortcutContext={context} close={() => {}} openSettings={() => {}} />)
   await render()
+  const openSection = async (id: string) => {
+    const trigger = host.querySelector<HTMLButtonElement>(`[data-figma-submenu-trigger="${id}"]`)!
+    expect(trigger).not.toBeNull()
+    if (trigger.getAttribute('aria-expanded') !== 'true') {
+      await act(async () => click(trigger))
+    }
+  }
   const button = (command: string) => host.querySelector<HTMLButtonElement>(`[data-menu-command="${command}"]`)
+  await openSection('text')
   expect(button('text-bullet-list')?.querySelector('kbd')?.textContent).toBeTruthy()
   expect(button('text-numbered-list')?.querySelector('kbd')?.textContent).toBeTruthy()
-  expect(button('find-and-replace')?.querySelector('kbd')?.textContent).toBeTruthy()
-  expect(button('toggle-layout-grids')?.querySelector('kbd')?.textContent).toBe('⇧G')
   expect(button('text-bold')?.querySelector('kbd')?.textContent).toBe('⌘B')
   expect(button('text-italic')?.querySelector('kbd')?.textContent).toBe('⌘I')
   expect(button('text-underline')?.querySelector('kbd')?.textContent).toContain('⌘U')
   expect(button('text-strikethrough')?.querySelector('kbd')?.textContent).toBe('⇧⌘X')
+  await openSection('edit')
   expect(button('find-and-replace')?.querySelector('kbd')?.textContent).toBe('⌥⌘F')
+  await openSection('view')
+  expect(button('toggle-layout-grids')?.querySelector('kbd')?.textContent).toBe('⇧G')
 
+  await openSection('vector')
   await act(async () => editor.select([rectA.id, rectB.id]))
   expect(button('reverse-order')?.disabled).toBe(true)
   const orderBefore = [...editor.state.doc.pages[0].children], version = editor.state.version
@@ -141,6 +151,7 @@ test('mounted Figma main menu gates Reverse Path Direction, toggles Remove Auto 
   expect(editor.state.doc.nodes[path.id].network!.edges.map(edge => edge.id)).toEqual([...edgesBefore].reverse())
   expect(editor.state.doc.pages[0].children).toEqual(orderBefore)
 
+  await openSection('object')
   await act(async () => editor.select([frame.id]))
   const add = button('auto-layout')!
   expect(add.textContent).toContain('添加自动布局')

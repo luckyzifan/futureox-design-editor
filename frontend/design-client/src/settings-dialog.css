@@ -217,3 +217,103 @@
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   overflow-wrap: anywhere;
 }
+
+/* #8157: Sketch 2026 macOS native horizontal icon + label toolbar preferences window. */
+.settings-dialog[data-ui-mode="sketch"] .settings-layout {
+  display: flex;
+  flex-direction: column;
+}
+.settings-dialog[data-ui-mode="sketch"] .settings-sketch-nav {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid var(--workspace-border);
+  background: var(--workspace-field, #f5f5f5);
+}
+.settings-dialog[data-ui-mode="sketch"] .settings-sketch-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+}
+.settings-dialog[data-ui-mode="sketch"] .settings-tabs {
+  flex: 1 1 auto;
+  flex-direction: row;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 4px;
+  padding: 0;
+  border-right: 0;
+  background: transparent;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.settings-dialog[data-ui-mode="sketch"] .settings-tabs button[role="tab"] {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 64px;
+  min-height: 52px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  text-align: center;
+  font-size: 11px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.settings-dialog[data-ui-mode="sketch"] .settings-tabs button[role="tab"] svg {
+  flex: none;
+}
+.settings-dialog[data-ui-mode="sketch"] .settings-sketch-advanced-toggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 7px;
+  background: var(--workspace-panel);
+  color: var(--workspace-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.settings-dialog[data-ui-mode="sketch"] .settings-sketch-advanced-toggle:hover,
+.settings-dialog[data-ui-mode="sketch"] .settings-sketch-advanced-toggle[aria-expanded="true"],
+.settings-dialog[data-ui-mode="sketch"] .settings-sketch-advanced-toggle[data-active="true"] {
+  color: var(--workspace-text);
+  background: var(--workspace-selected);
+  border-color: var(--workspace-border);
+}
+.settings-dialog[data-ui-mode="sketch"] .settings-sketch-advanced-drawer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px 8px;
+  border-top: 1px solid var(--workspace-border);
+  background: var(--workspace-panel);
+}
+.settings-dialog[data-ui-mode="sketch"] .settings-sketch-advanced-drawer button {
+  min-height: 26px;
+  padding: 3px 10px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 6px;
+  background: var(--workspace-field);
+  color: var(--workspace-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.settings-dialog[data-ui-mode="sketch"] .settings-sketch-advanced-drawer button:hover {
+  color: var(--workspace-text);
+  background: var(--workspace-hover);
+}
+.settings-dialog[data-ui-mode="sketch"] .settings-sketch-advanced-drawer button[aria-pressed="true"] {
+  background: var(--workspace-selected);
+  color: var(--workspace-text);
+  font-weight: 600;
+}

@@ -1057,13 +1057,11 @@ describe('#7284 Figma Editor Main Menu keyboard navigation expands/collapses col
 
     const fileGroup = document.querySelector<HTMLDetailsElement>('details[data-figma-menu-section="file"]')
     const fileSummary = fileGroup?.querySelector<HTMLElement>('summary') ?? null
-    const editGroup = document.querySelector<HTMLDetailsElement>('details[data-figma-menu-section="edit"]')
-    const editSummary = editGroup?.querySelector<HTMLElement>('summary') ?? null
-    const textGroup = document.querySelector<HTMLDetailsElement>('details[data-figma-menu-section="text"]')
-    const textSummary = textGroup?.querySelector<HTMLElement>('summary') ?? null
+    const editTrigger = document.querySelector<HTMLButtonElement>('[data-figma-submenu-trigger="edit"]')
+    const textTrigger = document.querySelector<HTMLButtonElement>('[data-figma-submenu-trigger="text"]')
     expect(fileSummary).not.toBeNull()
-    expect(editSummary).not.toBeNull()
-    expect(textSummary).not.toBeNull()
+    expect(editTrigger).not.toBeNull()
+    expect(textTrigger).not.toBeNull()
 
     // Tab moves to 「文件」 summary; ArrowRight expands it instead of moving to 「编辑」
     await pressKey('Tab')
@@ -1071,37 +1069,40 @@ describe('#7284 Figma Editor Main Menu keyboard navigation expands/collapses col
     await pressKey('ArrowRight')
     expect(fileGroup?.open).toBe(true)
     expect(document.activeElement?.textContent).toContain('新建设计')
-    expect(document.activeElement).not.toBe(editSummary)
+    expect(document.activeElement).not.toBe(editTrigger)
 
-    // ArrowLeft collapses back to 「文件」; ArrowDown moves to 「编辑」
+    // ArrowLeft collapses back to 「文件」; ArrowDown moves to 「编辑」 flyout trigger
     await pressKey('ArrowLeft')
     expect(fileGroup?.open).toBe(false)
     expect(document.activeElement).toBe(fileSummary)
     await pressKey('ArrowDown')
-    expect(document.activeElement).toBe(editSummary)
+    expect(document.activeElement).toBe(editTrigger)
 
-    // Focus 「文本」 group: #5821 added always-enabled toggle-spell-check so ArrowRight focuses it and Escape collapses back
-    await act(async () => { textSummary?.focus() })
+    // Focus 「文本」 flyout trigger: #5821 added always-enabled toggle-spell-check so ArrowRight opens flyout and focuses it, Escape closes flyout back to trigger
+    await act(async () => { textTrigger?.focus() })
     await pressKey('ArrowRight')
-    expect(textGroup?.open).toBe(true)
+    expect(textTrigger?.getAttribute('aria-expanded')).toBe('true')
+    expect(document.querySelector('[data-figma-submenu-panel="text"]')).not.toBeNull()
     expect(document.activeElement?.getAttribute('data-menu-command')).toBe('toggle-spell-check')
     await pressKey('Escape')
-    expect(textGroup?.open).toBe(false)
-    expect(document.activeElement).toBe(textSummary)
+    expect(textTrigger?.getAttribute('aria-expanded')).toBe('false')
+    expect(document.querySelector('[data-figma-submenu-panel="text"]')).toBeNull()
+    expect(document.activeElement).toBe(textTrigger)
     expect(closed).toBe(0)
 
-    // Clear selection so 「矢量」 group is genuinely all-disabled: ArrowRight expands and stays on summary
+    // Clear selection so 「矢量」 flyout is genuinely all-disabled: ArrowRight opens flyout and stays on trigger
     await act(async () => { ed.select([]) })
-    const vectorGroup = document.querySelector<HTMLDetailsElement>('details[data-figma-menu-section="vector"]')
-    const vectorSummary = vectorGroup?.querySelector<HTMLElement>('summary') ?? null
-    expect(vectorSummary).not.toBeNull()
-    await act(async () => { vectorSummary?.focus() })
+    const vectorTrigger = document.querySelector<HTMLButtonElement>('[data-figma-submenu-trigger="vector"]')
+    expect(vectorTrigger).not.toBeNull()
+    await act(async () => { vectorTrigger?.focus() })
     await pressKey('ArrowRight')
-    expect(vectorGroup?.open).toBe(true)
-    expect(document.activeElement).toBe(vectorSummary)
+    expect(vectorTrigger?.getAttribute('aria-expanded')).toBe('true')
+    expect(document.querySelector('[data-figma-submenu-panel="vector"]')).not.toBeNull()
+    expect(document.activeElement).toBe(vectorTrigger)
     await pressKey('Escape')
-    expect(vectorGroup?.open).toBe(false)
-    expect(document.activeElement).toBe(vectorSummary)
+    expect(vectorTrigger?.getAttribute('aria-expanded')).toBe('false')
+    expect(document.querySelector('[data-figma-submenu-panel="vector"]')).toBeNull()
+    expect(document.activeElement).toBe(vectorTrigger)
     expect(closed).toBe(0)
   })
 })

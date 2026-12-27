@@ -1,13 +1,13 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { X } from 'lucide-react'
 import { commandTitleForShortcuts } from './command-search'
 import { desktopBridge } from './desktop'
-import { FIGMA_KEYBOARD_LAYOUTS, interfacePreference, isFigmaKeyboardLayout, useInterfacePreferences, type DocumentedFigmaKeyboardLayout, type InterfaceLocale, type UiMode } from './interface-preference'
+import { FIGMA_KEYBOARD_LAYOUTS, interfacePreference, isFigmaKeyboardLayout, shortcutOverridesForProfile, useInterfacePreferences, type DocumentedFigmaKeyboardLayout, type InterfaceLocale, type UiMode } from './interface-preference'
 import { isCompositionKey, isPlainKey, menuOverlayOwnsEscape } from './modal-keyboard'
 import { AppSelect } from './AppSelect'
 import { formatShortcutCombo, shortcutBindings, shortcutPlatform, type ShortcutAction, type ShortcutBinding, type ShortcutPlatform } from './shortcut-profiles'
 import { shortcutPreference, useShortcutProfile, useShortcutProfileMode, type ShortcutProfileMode } from './shortcut-preference'
-import { closeShortcutReference, shortcutReferenceOpen, shortcutUseKey, subscribeShortcutReference, subscribeUsedShortcuts, usedShortcutSnapshot } from './shortcut-reference-session'
+import { clearShortcutReferenceRequestedTab, closeShortcutReference, shortcutReferenceOpen, shortcutReferenceRequestedTab, shortcutUseKey, subscribeShortcutReference, subscribeUsedShortcuts, usedShortcutSnapshot } from './shortcut-reference-session'
 import { localizedToolCommands } from './tool-registry'
 import { useFigmaDrawMode } from './figma-toolbelt'
 import { useFigmaDevMode } from './figma-dev-mode'
@@ -65,14 +65,21 @@ const windowsDesignRows: ExtraRows = {
   ],
   cursor: [
     { command: 'measure-distance', zh: '悬停查看间距', en: 'Measure while hovering', combos: ['Alt'] },
-    { command: 'deep-select', zh: '单击选择嵌套图层', en: 'Deep select on click', combos: ['Ctrl'] },
-    { command: 'deep-marquee', zh: '框选嵌套图层', en: 'Deep select within rectangle', combos: ['Ctrl'] },
+    { command: 'deep-select', zh: '单击选择嵌套图层', en: 'Deep select on click', combos: ['Mod'] },
+    { command: 'deep-marquee', zh: '框选嵌套图层', en: 'Deep select within rectangle', combos: ['Mod'] },
     { command: 'drag-copy', zh: '拖动复制', en: 'Duplicate while dragging', combos: ['Alt'] },
     { command: 'resize-center', zh: '从中心调整大小', en: 'Resize from center', combos: ['Alt'] },
     { command: 'resize-proportional', zh: '等比调整大小', en: 'Resize proportionally', combos: ['Shift'] },
     { command: 'pan-canvas', zh: '拖动平移画布', en: 'Pan while dragging', combos: ['Space'] },
   ],
 }
+
+// FigJam and cloud-collab tools do not belong in the default Figma Design Tools reference (#8154).
+const FIGMA_DESIGN_EXCLUDED_TOOLS = new Set<ShortcutAction>([
+  'set-tool-sticky',
+  'set-tool-code-block',
+  'set-tool-comments',
+])
 
 function designGroup(command: ShortcutAction): Exclude<Tab, 'layout'> {
   if (command.startsWith('zoom-') || command === 'previous-page' || command === 'next-page') return 'zoom'
@@ -352,17 +359,27 @@ export function ShortcutReference() {
 }
 
 function ShortcutDock() {
-  const { locale, uiMode, figmaKeyboardLayout } = useInterfacePreferences()
+  const { locale, uiMode, figmaKeyboardLayout, shortcutOverrides } = useInterfacePreferences()
   const en = locale === 'en'
   const profileMode = useShortcutProfileMode()
   const profile = useShortcutProfile()
   const figmaDraw = useFigmaDrawMode()
   const figmaDev = useFigmaDevMode()
   const used = useSyncExternalStore(subscribeUsedShortcuts, usedShortcutSnapshot)
-  const windowsDesign = uiMode === 'figma' && profile === 'figma-like' && desktopBridge()?.platform === 'win32' && !figmaDraw && !figmaDev
-  const visibleTabs: readonly Tab[] = windowsDesign ? designTabs : profile === 'sketch-like' ? ['tools', 'edit', 'view', 'file'] : allTabs
-  const [tab, setTab] = useState<Tab>(visibleTabs[0])
+  const requestedTab = useSyncExternalStore(subscribeShortcutReference, shortcutReferenceRequestedTab, () => null)
+  const figmaDesign = uiMode === 'figma' && profile === 'figma-like' && !figmaDraw && !figmaDev
+  const visibleTabs: readonly Tab[] = figmaDesign ? designTabs : profile === 'sketch-like' ? ['tools', 'edit', 'view', 'file'] : allTabs
+  const initialTab = requestedTab && visibleTabs.includes(requestedTab as Tab) ? (requestedTab as Tab) : visibleTabs[0]
+  const [tab, setTab] = useState<Tab>(initialTab)
   const [query, setQuery] = useState('')
+  useEffect(() => {
+    if (!requestedTab) return
+    if (visibleTabs.includes(requestedTab as Tab)) {
+      setTab(requestedTab as Tab)
+      setQuery('')
+    }
+    clearShortcutReferenceRequestedTab()
+  }, [requestedTab, visibleTabs])
   const activeTab: Tab = visibleTabs.includes(tab) ? tab : visibleTabs[0]
   const dock = useRef<HTMLElement | null>(null)
   useLayoutEffect(() => {
@@ -399,19 +416,24 @@ function ShortcutDock() {
     ...(uiMode === 'figma' ? { keyboardLayout: figmaKeyboardLayout } : {}),
     figmaDraw: uiMode === 'figma' && figmaDraw,
     figmaDev: uiMode === 'figma' && figmaDev, profileExplicit: profileMode !== 'follow-layout' })
-  const extraRows = useMemo(() => windowsDesign ? windowsDesignRows :
-    profile === 'sketch-like' ? sketchExtraRows(platform) : figmaExtraRows, [windowsDesign, profile, platform])
+  const extraRows = useMemo(() => figmaDesign ? windowsDesignRows :
+    profile === 'sketch-like' ? sketchExtraRows(platform) : figmaExtraRows, [figmaDesign, profile, platform])
   const extraTitle = new Map(visibleTabs.flatMap(value =>
     value === 'layout' ? [] : (extraRows[value] ?? []).map(row => [row.command, en ? row.en : row.zh] as const)))
+  const customSliceOverride = Boolean(shortcutOverridesForProfile(shortcutOverrides, profile)['set-tool-slice'])
   const needle = query.trim().toLocaleLowerCase(locale)
   const rows = useMemo(() => {
     const tabs = needle ? visibleTabs.filter(value => value !== 'layout') : [activeTab]
     const result = new Map<string, { label: string; bindings: ShortcutBinding[] }[]>()
     for (const binding of bindings) {
-      const group = windowsDesign ? designGroup(binding.command) : shortcutReferenceGroup(binding.command)
+      if (figmaDesign && FIGMA_DESIGN_EXCLUDED_TOOLS.has(binding.command)) continue
+      const group = figmaDesign ? designGroup(binding.command) : shortcutReferenceGroup(binding.command)
       if (!tabs.includes(group) && !(tabs.includes('essential') && essentials.has(binding.command))) continue
       const keys = result.get(binding.command) ?? []
-      const formatted = formatShortcutCombo(binding.combo, platform)
+      const displayCombo = figmaDesign && binding.command === 'set-tool-slice' && !customSliceOverride
+        ? 'S'
+        : binding.combo
+      const formatted = formatShortcutCombo(displayCombo, platform)
       const existing = keys.find(item => item.label === formatted)
       if (existing) existing.bindings.push(binding)
       else keys.push({ label: formatted, bindings: [binding] })
@@ -432,10 +454,10 @@ function ShortcutDock() {
       return title.toLocaleLowerCase(locale).includes(needle) ||
         keys.some(item => item.label.toLocaleLowerCase(locale).includes(needle))
     })
-  }, [bindings, activeTab, platform, extraRows, extraTitle, needle, locale, tools, uiMode, visibleTabs, windowsDesign])
+  }, [bindings, activeTab, platform, extraRows, extraTitle, needle, locale, tools, uiMode, visibleTabs, figmaDesign, customSliceOverride])
   const layoutName = uiMode === 'sketch' ? 'Sketch' : 'Figma'
 
-  return <section ref={dock} role="dialog" className="shortcut-reference" data-windows-design={windowsDesign || undefined} data-ui-mode={uiMode} data-shortcut-profile={profile} aria-label={text.title} onKeyDown={event => {
+  return <section ref={dock} role="dialog" className="shortcut-reference" data-figma-design={figmaDesign || undefined} data-windows-design={figmaDesign || undefined} data-ui-mode={uiMode} data-shortcut-profile={profile} aria-label={text.title} onKeyDown={event => {
     event.stopPropagation()
     if (event.defaultPrevented || isCompositionKey(event.nativeEvent)) return
     if (event.ctrlKey && event.shiftKey && !event.metaKey && !event.altKey &&
@@ -484,7 +506,7 @@ function ShortcutDock() {
     }}>
       {visibleTabs.map(value => <button key={value} type="button" role="tab" id={`${id}-${value}`} tabIndex={activeTab === value ? 0 : -1}
         aria-controls={`${id}-panel`} aria-selected={activeTab === value} onClick={() => setTab(value)}>
-          {windowsDesign ? designTabNames[value][en ? 1 : 0] : text[value as StandardTab]}
+          {figmaDesign ? designTabNames[value][en ? 1 : 0] : text[value as StandardTab]}
         </button>)}
     </div>
     {/* Keyed per tab: the list is one scroll container, so without a remount a

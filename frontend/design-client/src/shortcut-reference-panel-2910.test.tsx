@@ -110,14 +110,14 @@ test('#4860 shortcut reference is a dialog with search, file/window, nudge and c
 test('#2910 switching tabs starts the new list at the top instead of half a row down', async () => {
   await open()
   const before = content()
-  expect(tab('编辑与选区').getAttribute('aria-selected')).toBe('false')
+  expect(tab('形状').getAttribute('aria-selected')).toBe('false')
   before.scrollTop = 120
   expect(before.scrollTop).toBe(120)
-  await act(async () => { tab('编辑与选区').click() })
+  await act(async () => { tab('形状').click() })
   const after = content()
   expect(after).not.toBe(before)
   expect(after.scrollTop).toBe(0)
-  expect(tab('编辑与选区').getAttribute('aria-selected')).toBe('true')
+  expect(tab('形状').getAttribute('aria-selected')).toBe('true')
   // The new tab's own content is showing.
   expect(after.querySelector('[data-shortcut-command="remove-fill"]')).not.toBeNull()
   expect(after.id).toBe(before.id)
@@ -130,7 +130,7 @@ test('#2910 keyboard tab navigation also resets the list scroll', async () => {
   const tabs = document.querySelector<HTMLElement>('.shortcut-reference [role="tablist"]')!
   await act(async () => { tabs.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })) })
   expect(content().scrollTop).toBe(0)
-  expect(tab('编辑与选区').getAttribute('aria-selected')).toBe('true')
+  expect(tab('工具').getAttribute('aria-selected')).toBe('true')
 })
 
 test('#3253 the Figma panel uses the rendered toolbar top and follows viewport layout', async () => {

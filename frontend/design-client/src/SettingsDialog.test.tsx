@@ -27,7 +27,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   ;(window as any).coreDesktop = { renderDiagnostics: true, renderDiagnosticsDetail: true }
   vi.spyOn(console, 'log').mockImplementation(() => {})
-  localStorage.clear(); pageMemoryPreference.reset(); settingsPreference.reset(); shortcutPreference.set('figma-like')
+  localStorage.clear(); interfacePreference.reset(); pageMemoryPreference.reset(); settingsPreference.reset(); shortcutPreference.set('figma-like')
   savingPreference.reset(); rulerUnitPreference.reset(); devUnitPreference.reset()
   mount = document.createElement('div'); document.body.append(mount); root = createRoot(mount)
   canvas = document.createElement('div'); canvas.tabIndex = 0; canvas.dataset.testid = 'canvas'; document.body.append(canvas)
@@ -352,7 +352,7 @@ test('non-canvas preference families emit only bounded family identifiers after 
 test('#4388 Sketch guide color top-layer picker keeps focus and restores the dialog trap when closed', async () => {
   interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
   await act(async () => root.render(<Harness />))
-  await tab('画布辅助')
+  await tab('画布')
   const swatch = document.querySelector<HTMLButtonElement>('[data-testid="sketch-guide-color"] button[aria-haspopup="dialog"]')!
   await act(async () => { swatch.click() })
   const popover = document.querySelector<HTMLElement>('.property-color-popover')!

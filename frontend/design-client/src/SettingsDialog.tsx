@@ -1,4 +1,5 @@
 import { useInterfaceText } from './interface-preference'
+import { ChevronDown, Database, Layers, LayoutGrid, Library, Puzzle, Sliders, SlidersHorizontal, Wrench } from 'lucide-react'
 import { HostFileInput } from './HostFileInput'
 import { sketchDatasetCountLabel, sketchDatasetOriginLabel } from './sketch-compat-messages'
 import { platformModifierText, savingModeDescription, type InterfaceMessageKey } from './interface-messages'
@@ -99,6 +100,15 @@ function resetLocalLabFlags(): boolean {
 
 const SKETCH_SETTINGS_COPY = {
   en: {
+    tabGeneral: 'General',
+    tabCanvas: 'Canvas',
+    tabLayers: 'Layers',
+    tabLibraries: 'Libraries',
+    tabData: 'Data',
+    tabPlugins: 'Plugins',
+    tabPresets: 'Presets',
+    advancedButton: 'Advanced',
+    advancedDrawerLabel: 'Advanced settings',
     unmanagedSrgb: 'Unmanaged (sRGB)',
     addedGlobalData: 'Added global data source(s).',
     addedSessionData: 'Added for this session (storage quota exceeded).',
@@ -142,6 +152,15 @@ const SKETCH_SETTINGS_COPY = {
     flagOffDefault: 'Off (default)',
   },
   'zh-CN': {
+    tabGeneral: '通用',
+    tabCanvas: '画布',
+    tabLayers: '图层',
+    tabLibraries: '组件库',
+    tabData: '数据',
+    tabPlugins: '插件',
+    tabPresets: '预设',
+    advancedButton: '高级',
+    advancedDrawerLabel: '高级与工程设置',
     unmanagedSrgb: '未托管（默认 sRGB）',
     addedGlobalData: '已添加全局数据源，将在所有文档中可用。',
     addedSessionData: '已在本次会话添加（超出本地存储配额）。',
@@ -193,6 +212,23 @@ export { requestSettingsSection, subscribeSettingsSection, type SettingsSection 
 const commonSections: { id: SettingsSection; label: InterfaceMessageKey }[] = [
   { id: 'input', label: 'inputTab' }, { id: 'canvas', label: 'canvasTab' }, { id: 'accessibility', label: 'accessibilityTab' }, { id: 'exports', label: 'exportsTab' }, { id: 'saving', label: 'savingTab' }, { id: 'agent', label: 'agentTab' }, { id: 'diagnostics', label: 'diagnosticsTab' },
 ]
+const SKETCH_ADVANCED_SECTIONS: readonly { id: SettingsSection; label: InterfaceMessageKey }[] = [
+  { id: 'labs', label: 'labsTab' },
+  { id: 'accessibility', label: 'accessibilityTab' },
+  { id: 'saving', label: 'savingTab' },
+  { id: 'agent', label: 'agentTab' },
+  { id: 'diagnostics', label: 'diagnosticsTab' },
+]
+const SKETCH_ADVANCED_IDS = new Set<SettingsSection>(SKETCH_ADVANCED_SECTIONS.map(item => item.id))
+const SKETCH_PRIMARY_TAB_ICONS: Readonly<Record<'input' | 'canvas' | 'layers' | 'libraries' | 'data' | 'plugins' | 'exports', typeof SlidersHorizontal>> = {
+  input: SlidersHorizontal,
+  canvas: LayoutGrid,
+  layers: Layers,
+  libraries: Library,
+  data: Database,
+  plugins: Puzzle,
+  exports: Sliders,
+}
 const canvasControls: { key: CanvasSetting; label: InterfaceMessageKey; detail: InterfaceMessageKey }[] = [
   { key: 'snap', label: 'snap', detail: 'snapHelp' },
   { key: 'snapPixels', label: 'snapPixels', detail: 'snapPixelsHelp' },
@@ -219,19 +255,26 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
     sketchMeasureColor, sketchPrototypeColor, sketchNewDocumentColorProfile, sketchUseCommandBarReplace } = useInterfacePreferences()
   const en = locale === 'en'
   const sketchCopy = sketchSettingsCopy(locale)
-  const sections: typeof commonSections = uiMode === 'sketch'
+  const sketchPrimaryTabs: readonly { id: keyof typeof SKETCH_PRIMARY_TAB_ICONS; title: string }[] = [
+    { id: 'input', title: sketchCopy.tabGeneral },
+    { id: 'canvas', title: sketchCopy.tabCanvas },
+    { id: 'layers', title: sketchCopy.tabLayers },
+    { id: 'libraries', title: sketchCopy.tabLibraries },
+    { id: 'data', title: sketchCopy.tabData },
+    { id: 'plugins', title: sketchCopy.tabPlugins },
+    { id: 'exports', title: sketchCopy.tabPresets },
+  ]
+  const sections: { id: SettingsSection; label: InterfaceMessageKey }[] = uiMode === 'sketch'
     ? [
-        ...commonSections.slice(0, 2),
-        { id: 'layers', label: 'layersTab' },
-        { id: 'libraries', label: 'librariesTab' },
-        { id: 'data', label: 'dataTab' },
-        { id: 'plugins', label: 'pluginsTab' },
-        { id: 'labs', label: 'labsTab' },
-        ...commonSections.slice(2),
+        ...sketchPrimaryTabs.map(item => ({ id: item.id as SettingsSection, label: 'inputTab' as InterfaceMessageKey })),
+        ...SKETCH_ADVANCED_SECTIONS,
       ]
     : [...commonSections]
   const [tab, setSection] = useState<SettingsSection>(initialSection ?? 'input')
+  const [advancedOpen, setAdvancedOpen] = useState(false)
   const section = sections.some(item => item.id === tab) ? tab : sections[0].id
+  const isSketchAdvancedSection = uiMode === 'sketch' && SKETCH_ADVANCED_IDS.has(section)
+  const showSketchAdvancedDrawer = uiMode === 'sketch' && (advancedOpen || isSketchAdvancedSection)
   const state = useEditorPanelSlice(editor, panel => ({
     doc: uiMode === 'sketch' && section === 'data' ? panel.doc : null,
     scrollWheelZoom: panel.scrollWheelZoom,
@@ -484,7 +527,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
   return createPortal(<div ref={backdrop} className="settings-backdrop"
     onPointerDown={event => { event.stopPropagation(); if (event.target === event.currentTarget) dismiss() }}
     onPointerUp={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()} onWheel={event => event.stopPropagation()}>
-    <section ref={dialog} className="settings-dialog" role="dialog" aria-modal="true" aria-busy={busy || undefined} aria-labelledby={`${id}-title`} aria-describedby={`${id}-scope`} tabIndex={-1}
+    <section ref={dialog} className="settings-dialog" data-ui-mode={uiMode} role="dialog" aria-modal="true" aria-busy={busy || undefined} aria-labelledby={`${id}-title`} aria-describedby={`${id}-scope`} tabIndex={-1}
       onKeyDown={event => {
         event.stopPropagation()
         if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
@@ -505,19 +548,96 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
         <button ref={closeButton} type="button" aria-label={text.closeSettings} disabled={busy} onClick={dismiss}>×</button>
       </header>
       <div className="settings-layout">
-        <div className="settings-tabs" role="tablist" aria-label={text.settingsCategories}>
-          {sections.map(({ id: value, label }, index) => <button key={value} type="button" role="tab" id={`${id}-tab-${value}`}
-            aria-controls={`${id}-panel-${value}`} aria-selected={section === value} tabIndex={section === value ? 0 : -1}
-            onClick={() => setSection(value)} onKeyDown={event => {
-              if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-              if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
-              event.preventDefault()
-              const next = event.key === 'Home' ? 0 : event.key === 'End' ? sections.length - 1
-                : (index + (['ArrowRight', 'ArrowDown'].includes(event.key) ? 1 : -1) + sections.length) % sections.length
-              setSection(sections[next].id)
-              document.getElementById(`${id}-tab-${sections[next].id}`)?.focus()
-            }}>{text[label]}</button>)}
-        </div>
+        {uiMode === 'sketch' ? (
+          <div className="settings-sketch-nav">
+            <div className="settings-sketch-toolbar">
+              <div className="settings-tabs" role="tablist" aria-label={text.settingsCategories}>
+                {sketchPrimaryTabs.map(({ id: value, title }, index) => {
+                  const Icon = SKETCH_PRIMARY_TAB_ICONS[value]
+                  const selected = section === value
+                  return (
+                    <button
+                      key={value}
+                      type="button"
+                      role="tab"
+                      id={`${id}-tab-${value}`}
+                      aria-controls={`${id}-panel-${value}`}
+                      aria-selected={selected}
+                      tabIndex={selected || (isSketchAdvancedSection && index === 0) ? 0 : -1}
+                      onClick={() => {
+                        setSection(value)
+                        setAdvancedOpen(false)
+                      }}
+                      onKeyDown={event => {
+                        if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+                        if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
+                        event.preventDefault()
+                        const next = event.key === 'Home' ? 0 : event.key === 'End' ? sketchPrimaryTabs.length - 1
+                          : (index + (['ArrowRight', 'ArrowDown'].includes(event.key) ? 1 : -1) + sketchPrimaryTabs.length) % sketchPrimaryTabs.length
+                        setSection(sketchPrimaryTabs[next].id)
+                        setAdvancedOpen(false)
+                        document.getElementById(`${id}-tab-${sketchPrimaryTabs[next].id}`)?.focus()
+                      }}
+                    >
+                      <Icon size={18} aria-hidden="true" />
+                      <span>{title}</span>
+                    </button>
+                  )
+                })}
+              </div>
+              <button
+                type="button"
+                className="settings-sketch-advanced-toggle"
+                data-testid="sketch-settings-advanced-toggle"
+                aria-expanded={showSketchAdvancedDrawer}
+                data-active={isSketchAdvancedSection || undefined}
+                onClick={() => setAdvancedOpen(value => !value)}
+              >
+                <Wrench size={14} aria-hidden="true" />
+                <span>{sketchCopy.advancedButton}</span>
+                <ChevronDown size={12} aria-hidden="true" />
+              </button>
+            </div>
+            {showSketchAdvancedDrawer && (
+              <div
+                className="settings-sketch-advanced-drawer"
+                data-testid="sketch-settings-advanced-drawer"
+                role="group"
+                aria-label={sketchCopy.advancedDrawerLabel}
+              >
+                {SKETCH_ADVANCED_SECTIONS.map(({ id: value, label }) => (
+                  <button
+                    key={value}
+                    type="button"
+                    id={`${id}-tab-${value}`}
+                    data-sketch-advanced-section={value}
+                    aria-pressed={section === value}
+                    onClick={() => {
+                      setSection(value)
+                      setAdvancedOpen(true)
+                    }}
+                  >
+                    {text[label]}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="settings-tabs" role="tablist" aria-label={text.settingsCategories}>
+            {sections.map(({ id: value, label }, index) => <button key={value} type="button" role="tab" id={`${id}-tab-${value}`}
+              aria-controls={`${id}-panel-${value}`} aria-selected={section === value} tabIndex={section === value ? 0 : -1}
+              onClick={() => setSection(value)} onKeyDown={event => {
+                if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+                if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
+                event.preventDefault()
+                const next = event.key === 'Home' ? 0 : event.key === 'End' ? sections.length - 1
+                  : (index + (['ArrowRight', 'ArrowDown'].includes(event.key) ? 1 : -1) + sections.length) % sections.length
+                setSection(sections[next].id)
+                document.getElementById(`${id}-tab-${sections[next].id}`)?.focus()
+              }}>{text[label]}</button>)}
+          </div>
+        )}
         <div className="settings-content">
           <section role="tabpanel" id={`${id}-panel-accessibility`} aria-labelledby={`${id}-tab-accessibility`} hidden={section !== 'accessibility'} data-testid="accessibility-settings-panel">
             <div className="settings-card">
