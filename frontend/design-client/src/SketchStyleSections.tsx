@@ -1,6 +1,7 @@
 import { SketchSelect } from './SketchSelect'
-import { ChevronDown, ChevronRight, ChevronUp, Minus, Plus, RotateCcw, Trash2 } from 'lucide-react'
-import { Fragment, type ReactNode } from 'react'
+import { ChevronDown, ChevronRight, ChevronUp, CornerDownRight, Minus, Plus, RotateCcw, Trash2 } from 'lucide-react'
+import { Fragment, useState, type ReactNode } from 'react'
+import './sketch-shadow-card.css'
 import { isProtectedPage } from './fig-document'
 import { isEffectivelyLocked } from './layer-lock'
 import { sketchInspectorCollapseStore, useSketchInspectorCollapseMap } from './sketch-inspector-collapse'
@@ -132,6 +133,8 @@ export function SketchStyleSections({
   const reorder = useSketchStyleReorder(editor)
   const layerLocked = isEffectivelyLocked(doc, n.id, editor.parentMap(doc))
   const persistedSections = useSketchInspectorCollapseMap()
+  const [shadowColorToOpen, setShadowColorToOpen] = useState<string | null>(null)
+  const [shadowColorCloseSignal, setShadowColorCloseSignal] = useState(0)
   const defaultColorAdjustOpen = n.effects.some(effect => effect.visible && !!effect.colorControls)
   const openSections = {
     tints: persistedSections.tints ?? true,
@@ -271,12 +274,19 @@ export function SketchStyleSections({
 
   const renderShadowRows = (entries: { fx: Effect; index: number }[], kindLabel: string) => {
     const groupIds = entries.map(entry => entry.fx.id)
+    const metricDefs = [
+      { key: 'x', rawLabel: '偏移 X', caption: 'X', min: -1000 },
+      { key: 'y', rawLabel: '偏移 Y', caption: 'Y', min: -1000 },
+      { key: 'radius', rawLabel: '模糊', caption: '模糊', min: 0 },
+      { key: 'spread', rawLabel: '扩展', caption: '扩展', min: -1000 },
+    ] as const
     return entries.map(({ fx, index }, ordinal) => (
-      <div key={`shell:${fx.id}`} className="sketch-shadow-row-shell" data-paint-row="" data-paint-field="effects"
+      <div key={`shell:${fx.id}`} className="sketch-shadow-row-shell sketch-shadow-card" data-paint-row="" data-paint-field="effects"
         data-paint-index={index} data-paint-id={fx.id} style={{ display: 'contents' }}>
       <StylePropertyRow
         key={fx.id}
         sketch
+        sketchCompact
         label={`${kindLabel} ${ordinal + 1}`}
         drag={!layerLocked ? reorder(n, 'effects', fx.id, fx.kind, () => onEditBlur?.(null)) : undefined}
         dragLabel={en ? `Drag to reorder ${kindLabel.toLowerCase()}` : `拖动排列${kindLabel}`}
@@ -284,99 +294,116 @@ export function SketchStyleSections({
         effect
         check={effectCheck(fx, kindLabel, ordinal + 1)}
         actions={effectRowActions(index, true, kindLabel, ordinal + 1, groupIds)}
-      >
-        <div className="field-grid effect-fields">
-          {(['x', 'y', 'radius', 'spread', 'opacity'] as const).map(key => {
-            const rawLabel = {
-              x: '偏移 X',
-              y: '偏移 Y',
-              radius: '模糊',
-              spread: '扩展',
-              opacity: '不透明度 %',
-            }[key]
-            return (
-              <UnitNumberField
-                key={key}
-                unitDescription={key !== 'opacity' ? styleDescription : undefined}
-                historyLabel={rawLabel}
-                unit={key === 'opacity' ? 'percent' : 'number'}
-                diagnosticFamily={2}
-                unitScale={key !== 'opacity' ? units.style : 1}
-                label={tr(rawLabel)}
-                caption={key === 'opacity' ? tr('不透明度') : undefined}
-                value={key === 'opacity' ? fx.opacity * 100 : fx[key]}
-                min={key === 'x' || key === 'y' || key === 'spread' ? -1000 : 0}
-                max={key === 'opacity' ? 100 : 1000}
-                step={1}
-                onChange={value => update(target => {
-                  const current = target.effects.find(item => item.id === fx.id)
-                  if (current) current[key] = key === 'opacity' ? value / 100 : value
-                })}
-              />
-            )
-          })}
-        </div>
-        <SketchVariableColorInput
-          editor={editor}
-          nodeId={n.id}
-          variablePath={`effects.${index}.color`}
-          label={tr('阴影颜色')}
-          value={fx.color}
-          opacity={fx.opacity}
-          onChange={(color, nextOpacity) => update(target => {
-            const current = target.effects.find(item => item.id === fx.id)
-            if (!current) return
-            const currentIndex = target.effects.indexOf(current)
-            if (color !== current.color && currentIndex >= 0) clearNodeBindings(target, [`effects.${currentIndex}.color`])
-            current.color = color
-            if (nextOpacity !== undefined && Number.isFinite(nextOpacity)) {
-              current.opacity = Math.max(0, Math.min(1, nextOpacity))
-            }
-          })}
-        />
-        <label className="labeled-select">
-          {tr('混合模式')}
-          <SketchSelect
-            aria-label={tr('效果混合模式')}
-            value={fx.blend ?? 'normal'}
-            onChange={event => update(target => {
-              const current = target.effects.find(item => item.id === fx.id)
-              if (current) current.blend = event.target.value as Blend
-            }, '修改效果混合模式')}
-          >
-            {blendModes.map(b => (
-              <option key={b} value={b}>{blendModeLabel(b, locale)}</option>
+        extra={
+          <div className="sketch-shadow-metrics" data-testid="sketch-shadow-metrics">
+            <CornerDownRight size={12} className="sketch-shadow-indent" aria-hidden="true" />
+            {metricDefs.map(({ key, rawLabel, caption, min }) => (
+              <span key={key} className="sketch-shadow-metric" data-shadow-metric={key}>
+                <UnitNumberField
+                  unitDescription={styleDescription}
+                  historyLabel={rawLabel}
+                  unit="number"
+                  diagnosticFamily={2}
+                  unitScale={units.style}
+                  label={tr(rawLabel)}
+                  caption={caption}
+                  value={fx[key]}
+                  min={min}
+                  max={1000}
+                  step={1}
+                  onChange={value => update(target => {
+                    const current = target.effects.find(item => item.id === fx.id)
+                    if (current) current[key] = value
+                  })}
+                />
+              </span>
             ))}
-          </SketchSelect>
-        </label>
-        {fx.kind === 'shadow' && (
-          <label className="check-row" data-testid="sketch-shadow-behind-node-toggle">
-            <input
-              type="checkbox"
-              role="switch"
-              className="sketch-style-check"
-              aria-label={tr('透明区域后显示')}
-              checked={!fx.shadowKnockout && fx.showShadowBehindNode !== false}
-              onChange={event => {
-                const showBehind = event.currentTarget.checked
-                update(target => {
-                  const current = target.effects.find(item => item.id === fx.id)
-                  if (!current) return
-                  if (current.showShadowBehindNode !== undefined) {
-                    current.showShadowBehindNode = showBehind
-                    delete current.shadowKnockout
-                  } else {
-                    current.shadowKnockout = !showBehind
-                  }
-                }, '修改阴影透背')
-              }}
-            />
-            {tr('透明区域后显示')}
-          </label>
-        )}
+          </div>
+        }
+      >
+        <div className="sketch-shadow-color-line" data-testid="sketch-shadow-color-line">
+          <SketchVariableColorInput
+            editor={editor}
+            nodeId={n.id}
+            variablePath={`effects.${index}.color`}
+            label={tr('阴影颜色')}
+            value={fx.color}
+            opacity={fx.opacity}
+            editableHex
+            swatchShape="circle"
+            openOnCreate={fx.id === shadowColorToOpen}
+            onOpened={() => setShadowColorToOpen(null)}
+            closeSignal={shadowColorCloseSignal}
+            blend={fx.blend ?? 'normal'}
+            blendLabel={tr('效果混合模式')}
+            onBlend={nextBlend => update(target => {
+              const current = target.effects.find(item => item.id === fx.id)
+              if (current) current.blend = nextBlend
+            }, '修改效果混合模式')}
+            onChange={(color, nextOpacity) => update(target => {
+              const current = target.effects.find(item => item.id === fx.id)
+              if (!current) return
+              const currentIndex = target.effects.indexOf(current)
+              if (color !== current.color && currentIndex >= 0) clearNodeBindings(target, [`effects.${currentIndex}.color`])
+              current.color = color
+              if (nextOpacity !== undefined && Number.isFinite(nextOpacity)) {
+                current.opacity = Math.max(0, Math.min(1, nextOpacity))
+              }
+            })}
+          />
+          <UnitNumberField
+            historyLabel="不透明度 %"
+            unit="percent"
+            diagnosticFamily={2}
+            unitScale={1}
+            label={tr('不透明度 %')}
+            caption={tr('不透明度')}
+            value={fx.opacity * 100}
+            min={0}
+            max={100}
+            step={1}
+            onChange={value => update(target => {
+              const current = target.effects.find(item => item.id === fx.id)
+              if (current) current.opacity = value / 100
+            })}
+          />
+        </div>
       </StylePropertyRow>
       </div>
     ))
+  }
+
+  const addShadowKind = (kind: 'shadow' | 'inner-shadow') => {
+    if (editor.readOnly || layerLocked || isProtectedPage(doc, pageId ?? editor.state.page) || editor.state.busy || editor.interactionActive) return
+    if (n.effects.length >= resourceLimits().maxEffectsPerLayer) return
+    const added: Effect = kind === 'shadow'
+      ? {
+          ...effect('shadow'),
+          x: 0,
+          y: 4,
+          radius: 8,
+          spread: 0,
+          color: '#000000',
+          opacity: 0.25,
+          shadowKnockout: true,
+          sketchShadowOffset: true,
+        }
+      : {
+          ...effect('inner-shadow'),
+          x: 0,
+          y: 0,
+          radius: 8,
+          spread: 0,
+          color: '#000000',
+          opacity: 0.25,
+        }
+    update(target => {
+      if (target.effects.length < resourceLimits().maxEffectsPerLayer) target.effects.push(added)
+    }, kind === 'shadow' ? '添加阴影' : '添加内阴影')
+    if (!editor.state.doc.nodes[n.id]?.effects.some(item => item.id === added.id)) return
+    sketchInspectorCollapseStore.setOpen(kind === 'shadow' ? 'shadows' : 'innerShadows', true)
+    setShadowColorCloseSignal(signal => signal + 1)
+    setShadowColorToOpen(added.id)
   }
 
   const addBlurKind = (kind: typeof SKETCH_BLUR_ADD_KINDS[number]) => {
@@ -596,13 +623,11 @@ export function SketchStyleSections({
               title={removeStacks ? (en ? 'Remove all shadows' : '移除全部阴影') : (en ? 'Add shadow' : '添加阴影')}
               disabled={removeStacks ? !shadows.length : n.effects.length >= resourceLimits().maxEffectsPerLayer}
               onClick={() => {
-                update(target => {
-                  if (removeStacks) filterEffectRows(target, item => item.kind !== 'shadow')
-                  else if (target.effects.length < resourceLimits().maxEffectsPerLayer) {
-                    target.effects.push({ ...effect('shadow'), shadowKnockout: true, sketchShadowOffset: true })
-                  }
-                }, removeStacks ? '移除全部阴影' : '添加阴影')
-                if (!removeStacks) sketchInspectorCollapseStore.setOpen('shadows', true)
+                if (removeStacks) {
+                  update(target => { filterEffectRows(target, item => item.kind !== 'shadow') }, '移除全部阴影')
+                } else {
+                  addShadowKind('shadow')
+                }
               }}
             >
               {removeStacks ? <Minus size={15} /> : <Plus size={15} />}
@@ -625,11 +650,11 @@ export function SketchStyleSections({
               title={removeStacks ? (en ? 'Remove all inner shadows' : '移除全部内阴影') : (en ? 'Add inner shadow' : '添加内阴影')}
               disabled={removeStacks ? !innerShadows.length : n.effects.length >= resourceLimits().maxEffectsPerLayer}
               onClick={() => {
-                update(target => {
-                  if (removeStacks) filterEffectRows(target, item => item.kind !== 'inner-shadow')
-                  else if (target.effects.length < resourceLimits().maxEffectsPerLayer) target.effects.push(effect('inner-shadow'))
-                }, removeStacks ? '移除全部内阴影' : '添加内阴影')
-                if (!removeStacks) sketchInspectorCollapseStore.setOpen('innerShadows', true)
+                if (removeStacks) {
+                  update(target => { filterEffectRows(target, item => item.kind !== 'inner-shadow') }, '移除全部内阴影')
+                } else {
+                  addShadowKind('inner-shadow')
+                }
               }}
             >
               {removeStacks ? <Minus size={15} /> : <Plus size={15} />}

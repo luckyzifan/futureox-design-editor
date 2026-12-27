@@ -273,7 +273,7 @@ test('#4495-3 layout grid edits detach shared style instead of reverting', async
   const doc = blank('Grid style edit')
   doc.schemaVersion = 12
   const frame = node('frame', 0, 0, 320, 240)
-  frame.layoutGrids = [{ ...defaultLayoutGrid(), axis: 'column', count: 4, gutter: 8, margin: 12 }]
+  frame.layoutGrids = [{ ...defaultLayoutGrid(), axis: 'column', count: 4, gutter: 8, margin: 12, sectionSize: undefined }]
   frame.styleRefs = { layoutGrids: 'grid' }
   doc.designSystem = {
     ...emptySystem(),

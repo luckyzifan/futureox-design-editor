@@ -110,6 +110,56 @@
 }
 .sketch-frame-template-list button .sketch-template-preview img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .sketch-frame-template-list button .sketch-template-name { flex: 1; min-width: 0; }
+.inspector.figma-frame-presets .panel-tabs.figma-frame-presets-header {
+  height: 40px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--workspace-border, #e5e5e5);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.inspector.figma-frame-presets .figma-frame-presets-title {
+  color: var(--workspace-text, inherit);
+  font-size: 12px;
+  font-weight: 600;
+}
+.figma-frame-preset-group {
+  border-bottom: 1px solid var(--workspace-border, #e5e5e5);
+  padding: 2px 0;
+}
+.figma-frame-preset-group > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--workspace-text, inherit);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.figma-frame-preset-group > summary::-webkit-details-marker { display: none; }
+.figma-frame-preset-group > summary:hover,
+.figma-frame-preset-group > summary:focus-visible {
+  background: var(--workspace-hover, #f0f0f2);
+}
+.figma-frame-preset-group > summary svg {
+  flex: none;
+  color: var(--workspace-muted, #69696c);
+}
+.figma-frame-preset-items {
+  padding: 2px 6px 6px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+:root[data-figma-appearance="dark"] .figma-frame-preset-group > summary:hover,
+:root[data-figma-appearance="dark"] .figma-frame-preset-group > summary:focus-visible {
+  background: var(--workspace-hover, #383838);
+  color: var(--workspace-text, #ffffff);
+}
 
 .modal-backdrop .remote-modal.sketch-library-preview {
   accent-color: #595bff;

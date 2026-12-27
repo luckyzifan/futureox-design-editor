@@ -610,7 +610,7 @@ describe('#7511: LayoutGuidePanel, CanvasGuides, SketchGridSettingsDialog, and s
     await openPopover()
     await pickAxis('uniform')
     const mid = editor.state.doc.nodes[unlocked.id].layoutGrids?.[0]
-    expect(mid).toMatchObject({ axis: 'uniform', alignment: 'start', sectionSize: 32, count: 0, gutter: 0 })
+    expect(mid).toMatchObject({ axis: 'uniform', alignment: 'start', sectionSize: 10, count: 0, gutter: 0 })
 
     await pickAxis('column')
     const restored = editor.state.doc.nodes[unlocked.id].layoutGrids?.[0]

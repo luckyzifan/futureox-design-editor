@@ -677,13 +677,14 @@ export type LayoutGrid = {
   sectionSize?: number
 }
 export const defaultLayoutGrid = (): LayoutGrid => ({
-  axis: 'column',
-  count: 12,
-  gutter: 20,
+  axis: 'uniform',
+  count: 0,
+  gutter: 0,
   margin: 0,
   color: '#ff0000',
   visible: true,
   opacity: 0.1,
+  sectionSize: 10,
 })
 export const defaultLayout = (): AutoLayout => ({
   mode: 'horizontal',
@@ -1083,9 +1084,9 @@ export const effect = (kind: Effect['kind']): Effect => ({
   visible: true,
   radius: kind === 'glass' ? 12 : kind === 'texture' ? 2 : kind === 'shader' ? 0 : 8,
   x: 0,
-  y: kind === 'shadow' ? 8 : 0,
+  y: kind === 'shadow' ? 4 : 0,
   spread: 0,
-  color: kind === 'glass' ? GLASS_DEFAULT_TINT_COLOR : '#172033',
+  color: kind === 'glass' ? GLASS_DEFAULT_TINT_COLOR : '#000000',
   opacity: kind === 'noise' ? 0.2 : kind === 'glass' ? 0.5 : kind === 'shader' ? 1 : 0.25,
   amount: kind === 'glass' ? 14 : kind === 'texture' ? 3 : kind === 'noise' ? 0.5 : kind === 'shader' ? 0 : 0.65,
   ...(kind === 'shader' ? { shader: defaultShaderDefinition(uid()) } : {}),
@@ -2098,7 +2099,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       const grids = n.layoutGrid === undefined ? n.layoutGrids ?? [] : [n.layoutGrid]
       for (const grid of grids) {
         if (!isObject(grid)) throw new Error('布局网格参数无效')
-        const g = { ...defaultLayoutGrid(), ...grid } as LayoutGrid
+        const g = { gutter: 0, margin: 0, visible: true, opacity: 1, ...(grid as Partial<LayoutGrid>) } as LayoutGrid
         const fixed = g.alignment === 'start' || g.alignment === 'end' || g.alignment === 'center'
         if (!['column', 'row', 'uniform'].includes(g.axis) || !Number.isInteger(g.count) ||
             g.count < 0 || g.count > 64 || (g.count === 0 && g.sectionSize === undefined) ||

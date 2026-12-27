@@ -156,22 +156,16 @@ test('#3483 Sketch inspector export format, presets, blend mode and grid options
   expect(editor!.state.doc.nodes[frame.id].blend).toBe('multiply')
   expect(trigger('混合模式').textContent).toContain('正片叠底')
 
-  // Layout grid direction keeps Columns/Rows/Grid and initializes square grid values.
+  // Layout grid direction keeps Columns/Rows/Grid and hides alignment on uniform grids (#8191).
   const axes = openMenu('网格方向')
   expect(axes.map(option => [option.dataset.value, option.textContent])).toEqual([
-    ['column', '列'], ['row', '行'], ['uniform', '方块'],
+    ['column', '列'], ['row', '行'], ['uniform', '网格'],
   ])
   await pick(axes, 'uniform')
   expect(gridOf()).toMatchObject({ axis: 'uniform', alignment: 'start', sectionSize: 32 })
+  expect(element.querySelector('button[aria-label="网格对齐"]')).toBeNull()
 
-  // Uniform grids disable Stretch; choosing Center updates alignment, and switching
-  // back to Rows re-enables Stretch.
-  const uniformAlign = openMenu('网格对齐')
-  expect(uniformAlign.map(option => [option.dataset.value, option.textContent, option.disabled])).toEqual([
-    ['start', '起点', false], ['center', '居中', false], ['end', '终点', false], ['stretch', '拉伸', true],
-  ])
-  await pick(uniformAlign, 'center')
-  expect(gridOf()).toMatchObject({ axis: 'uniform', alignment: 'center', sectionSize: 32 })
+  // Switching to Rows re-exposes Grid alignment with Stretch enabled.
   await pick(openMenu('网格方向'), 'row')
   expect(gridOf().axis).toBe('row')
   const rowAlign = openMenu('网格对齐')

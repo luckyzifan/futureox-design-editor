@@ -38,7 +38,7 @@ test('flip distinguishes normalized and local coordinates and only swaps grids o
     { ...effect('zoom-blur'), zoomBlur: { amount: 5, center: [.25,.75] } },
     effect('glass'),
   ]
-  frame.layoutGrids = [{ ...defaultLayoutGrid(), alignment:'start' }, { ...defaultLayoutGrid(), axis:'row', alignment:'end' }]
+  frame.layoutGrids = [{ ...defaultLayoutGrid(), axis: 'column', count: 12, alignment:'start' }, { ...defaultLayoutGrid(), axis:'row', count: 12, alignment:'end' }]
   frame.layoutGrid = { ...frame.layoutGrids[0] }
   const original = structuredClone(frame)
   mirrorFlippedFrameNode(frame, 'horizontal')

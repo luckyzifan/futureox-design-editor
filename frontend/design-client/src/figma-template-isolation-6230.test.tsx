@@ -437,7 +437,7 @@ test('#6230 cross-page component instances import their master closure into the 
   }
 })
 
-test('#6230 SketchTemplateBrowser catches corrupted custom template errors without mutating the document', async () => {
+test('#6230 corrupted custom template throws without mutating the document and #8188 keeps UI Kit browser out of Figma Frame presets', async () => {
   interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
   localStorage.setItem(CUSTOM_FIGMA_TEMPLATES_KEY, JSON.stringify([{
     id: 'custom-broken',
@@ -451,13 +451,10 @@ test('#6230 SketchTemplateBrowser catches corrupted custom template errors witho
   document.pages[0].children = [anchor.id]
   editor = new Editor(document)
   await act(async () => root?.render(<SketchFrameTemplates editor={editor as Editor} />))
-  const button = host.querySelector<HTMLButtonElement>('[data-figma-template="custom-broken"]')
-  expect(button).not.toBeNull()
+  expect(host.querySelector('[data-testid="figma-template-browser"]')).toBeNull()
+  expect(host.querySelector('[data-figma-template="custom-broken"]')).toBeNull()
   const before = JSON.stringify(editor.authoredDocument)
-  const notify = vi.spyOn(editor, 'notify')
-  await act(async () => button?.click())
-  expect(notify).toHaveBeenCalled()
-  expect(editor.state.message).toContain('该自定义模板已损坏')
+  expect(() => insertFigmaTemplate(editor as Editor, 'custom-broken', { locale: 'zh-CN' })).toThrow('该自定义模板已损坏')
   expect(JSON.stringify(editor.authoredDocument)).toBe(before)
   expect(editor.state.version).toBe(0)
 })

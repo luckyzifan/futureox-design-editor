@@ -470,6 +470,10 @@ test('#5062.1 MultiSelectionInspector renders Layout Guides for multi-selected f
 
   const rowTrigger = guideSection?.querySelector<HTMLButtonElement>('.layout-guide-trigger')
   expect(rowTrigger).not.toBeNull()
+  // #8191: Adding a layout guide auto-opens the left settings popover immediately.
+  expect(guideSection?.querySelector('[data-testid="layout-grid-editor"]')).not.toBeNull()
+  await act(async () => { rowTrigger?.click() })
+  expect(guideSection?.querySelector('[data-testid="layout-grid-editor"]')).toBeNull()
   await act(async () => { rowTrigger?.click() })
   expect(guideSection?.querySelector('[data-testid="layout-grid-editor"]')).not.toBeNull()
 })

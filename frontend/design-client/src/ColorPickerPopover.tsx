@@ -911,7 +911,7 @@ export function InlineColorDialog({ trigger, color, opacity, opacityMixed = fals
   />
 }
 
-export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, initialTab = 'custom', color: colorValue, opacity: opacityValue, opacityPlaceholder, valid, error, kind, targetNodeId, targetFillIndex, bindingPath, bindingKind: bindingNodeKind, boundVariableId, variableReadOnly = false, onDetachVariable, onUpdateVariable, onRenameVariable, blend, onBlend, onBlendHover, onPreviewSwatch, onPreviewVariable, onUpdate, onComposition, onCommit, onCancel, onUndo, onRedo, onSample, onScreenSample, onKind, onVideo, isVideo, imageControls, onBindVariable, onCreateStyle, leading, liveGradient = false, onGestureStart, onGestureEnd }: {
+export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, initialTab = 'custom', color: colorValue, opacity: opacityValue, opacityPlaceholder, valid, error, kind, targetNodeId, targetFillIndex, bindingPath, bindingKind: bindingNodeKind, boundVariableId, variableReadOnly = false, onDetachVariable, onUpdateVariable, onRenameVariable, blend, onBlend, onBlendHover, onPreviewSwatch, onPreviewVariable, onUpdate, onComposition, onCommit, onCancel, onUndo, onRedo, onSample, onScreenSample, onKind, onVideo, isVideo, imageControls, onBindVariable, onCreateStyle, leading, footer, liveGradient = false, onGestureStart, onGestureEnd }: {
   trigger: RefObject<HTMLElement | null>; focusOpacity: boolean; preview: boolean
   initialTab?: 'custom' | 'libraries'
   portalContainer?: HTMLElement | null
@@ -945,6 +945,7 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
   onBindVariable?: (variableId: string) => void
   onCreateStyle?: (name: string) => void
   leading?: ReactNode
+  footer?: ReactNode
   liveGradient?: boolean
   onGestureStart?: () => void | boolean
   onGestureEnd?: (action: 'commit' | 'cancel', pointerId?: number) => void
@@ -1241,7 +1242,7 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
   useEffect(() => {
     const outside = (event: PointerEvent) => {
       const target = event.target as Element | null
-      if (panel.current?.contains(target) || trigger.current?.contains(target) || target?.closest('[data-property-preview-undo], .editable-context-menu, .canvas-context-menu')) return
+      if (panel.current?.contains(target) || trigger.current?.contains(target) || target?.closest('[data-property-preview-undo], .editable-context-menu, .canvas-context-menu, .app-select-menu, .menu-select-menu')) return
       if ((liveGradient || kind === 'mesh') && target?.closest('[data-canvas-gradient-handles]')) return
       if ((preview || liveGradient) && editor && hasCanvasColorPicker(editor) && target?.closest('[data-testid="canvas"]')) return
       // Sketch color panels stay available while editing the canvas; close
@@ -2147,6 +2148,7 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
         {option.label}
       </button>)}
     </ActionContextMenu>}
+    {footer}
     {error && <p role="alert">{tr(error)}</p>}
     {!liveColor && <div className="property-color-actions">
       <button type="button" onClick={() => onCancel()}>{tr('取消')}</button>

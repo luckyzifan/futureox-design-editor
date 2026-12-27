@@ -84,7 +84,7 @@ test('repeated authored colors share canonical grouping without losing alpha, va
     ] },
     { color: '#ff000080', uses: [['fills.2.color', false, 1]] },
     { color: 'tomato', uses: [['fills.3.color', false, 1], ['fills.4.color', false, 0.25]] },
-    { color: '#172033', uses: [['effects.0.color', false, 0.25]] },
+    { color: '#000000', uses: [['effects.0.color', false, 0.25]] },
   ])
 
   const split = selectionColors(d, ['n1'], { separateVariables: true, splitOpacity: true, splitVariableOpacity: true })
@@ -95,7 +95,7 @@ test('repeated authored colors share canonical grouping without losing alpha, va
     ['tomato', undefined, '1.0000', 'fills.3.color'],
     ['#ff6347', undefined, '0.2500', 'fills.4.color'],
     ['color(srgb 1 0 0)', undefined, '1.0000', 'fills.5.color', 'strokes.0.paint.stops.0.color', 'strokes.0.paint.stops.1.color', 'textRuns.0.color', 'textRuns.1.color'],
-    ['#172033', undefined, '0.2500', 'effects.0.color'],
+    ['#000000', undefined, '0.2500', 'effects.0.color'],
     ['#ff0000', undefined, '0.2500', 'effects.1.color'],
   ])
 })

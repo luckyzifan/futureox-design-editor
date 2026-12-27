@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { Columns3, Eye, EyeOff, Grid3X3, Minus, Plus, Rows3, X } from 'lucide-react'
+import { ChevronDown, Columns3, Eye, EyeOff, Grid3X3, Minus, Plus, Rows3, X } from 'lucide-react'
 import { ColorInput } from './ColorInput'
 import { useEditorReadOnly } from './editor-selectors'
 import { hasCanvasColorPicker } from './canvas-color-picker'
@@ -20,15 +20,27 @@ import { PropertyVariableSlot } from './PropertyVariableSlot'
 import { pruneInvalidIndexedBindings } from './paint-row-clipboard'
 import { clearLayoutGridEditBindings, remapLayoutGridBindings, type LayoutGridBindingField } from './node-binding-cleanup'
 import { inspectorPopoverScale, shouldYieldInspectorPopoverEscape } from './inspector-popover-placement'
+import './layout-guide-panel.css'
 
 type LinearGridPreset = Pick<LayoutGrid, 'count' | 'gutter' | 'margin' | 'alignment' | 'sectionSize'>
+const DEFAULT_UNIFORM_SECTION_SIZE = 10
+const DEFAULT_LINEAR_COUNT = 12
+const DEFAULT_LINEAR_GUTTER = 20
 
-function GridFields({ grid, update, onAxisChange, unitScale, editor, nodeId, nodeIds, index }: {
+function layoutGridAxisOptions(tr: (key: string) => string, uniformFirst: boolean) {
+  const uniform = { value: 'uniform' as const, label: tr('网格') }
+  const column = { value: 'column' as const, label: tr('列') }
+  const row = { value: 'row' as const, label: tr('行') }
+  return uniformFirst ? [uniform, column, row] : [column, row, uniform]
+}
+
+function GridFields({ grid, update, onAxisChange, unitScale, editor, nodeId, nodeIds, index, showAxisSelect = true }: {
   grid: LayoutGrid
   update: (patch: Partial<LayoutGrid>, clearFields?: readonly LayoutGridBindingField[]) => void
   onAxisChange: (axis: LayoutGrid['axis']) => void
   unitScale: number
   editor: Editor; nodeId: string; nodeIds?: readonly string[]; index: number
+  showAxisSelect?: boolean
 }) {
   const { tr } = usePropertyText()
   const alignmentValue: NonNullable<LayoutGrid['alignment']> = grid.axis === 'uniform' && (grid.alignment === undefined || grid.alignment === 'stretch')
@@ -42,67 +54,63 @@ function GridFields({ grid, update, onAxisChange, unitScale, editor, nodeId, nod
   )
   const offsetLabel = alignmentValue === 'stretch' ? '边距' : '偏移'
   return <>
-    <label className="labeled-select">{tr('网格方向')}<MenuSelect
+    {showAxisSelect && <label className="labeled-select">{tr('网格方向')}<MenuSelect
       label={tr('网格方向')}
       value={grid.axis}
-      options={[
-        { value: 'column' as const, label: tr('列') },
-        { value: 'row' as const, label: tr('行') },
-        { value: 'uniform' as const, label: tr('方块') },
-      ]}
+      options={layoutGridAxisOptions(tr, false)}
       onChange={axis => {
         if (axis === grid.axis) return
         onAxisChange(axis)
-      }} /></label>
-    <label className="labeled-select">{tr('网格对齐')}<MenuSelect
+      }} /></label>}
+    {grid.axis !== 'uniform' && <label className="labeled-select">{tr('网格对齐')}<MenuSelect
       label={tr('网格对齐')}
       value={alignmentValue}
       options={[
         { value: 'start' as const, label: tr('起点') },
         { value: 'center' as const, label: tr('居中') },
         { value: 'end' as const, label: tr('终点') },
-        { value: 'stretch' as const, label: tr('拉伸'), disabled: grid.axis === 'uniform' },
+        { value: 'stretch' as const, label: tr('拉伸') },
       ]}
       onChange={alignment => {
-        if (grid.axis === 'uniform') {
-          update({ alignment: alignment === 'stretch' ? 'start' : alignment, sectionSize: grid.sectionSize ?? 32 })
-          return
-        }
         update(alignment === 'stretch'
-          ? { alignment, sectionSize: undefined, count: grid.count || 12 }
-          : { alignment, sectionSize: grid.sectionSize ?? 32 })
-      }} /></label>
+          ? { alignment, sectionSize: undefined, count: grid.count || DEFAULT_LINEAR_COUNT }
+          : { alignment, sectionSize: grid.sectionSize ?? DEFAULT_UNIFORM_SECTION_SIZE })
+      }} /></label>}
     <div className="field-grid">
       {grid.axis !== 'uniform' && numberSlot('count', '数量',
         <NumberField historyLabel="数量" diagnosticFamily={2} unit="number"
           label={tr(grid.sectionSize === undefined ? '数量' : '数量（0 为自动）')} value={grid.count}
           min={grid.sectionSize === undefined ? 1 : 0} max={64} onChange={count => update({ count: Math.round(count) }, ['count'])} />)}
-      {grid.sectionSize !== undefined && numberSlot('sectionSize', '区块尺寸',
+      {(grid.sectionSize !== undefined || grid.axis === 'uniform') && numberSlot('sectionSize', '区块尺寸',
         <UnitNumberField unitScale={unitScale}
-          label={tr('区块尺寸')} value={grid.sectionSize} min={0.01} onChange={sectionSize => update({ sectionSize }, ['sectionSize'])} />)}
+          label={tr('区块尺寸')}
+          caption={grid.axis === 'uniform' ? tr('大小') : undefined}
+          value={grid.sectionSize ?? DEFAULT_UNIFORM_SECTION_SIZE} min={0.01} onChange={sectionSize => update({ sectionSize }, ['sectionSize'])} />)}
       {grid.axis !== 'uniform' && numberSlot('gutterSize', '间距',
         <UnitNumberField historyLabel="间距" unit="length" diagnosticFamily={2} unitScale={unitScale}
           label={tr('间距')} value={grid.gutter} min={0} max={1e5} onChange={gutter => update({ gutter }, ['gutterSize'])} />)}
       {grid.axis !== 'uniform' && alignmentValue !== 'center' && numberSlot('offset', offsetLabel,
         <UnitNumberField historyLabel={offsetLabel} unit="length" diagnosticFamily={2} unitScale={unitScale}
           label={tr(offsetLabel)} value={grid.margin} min={0} max={1e5} onChange={margin => update({ margin }, ['offset'])} />)}
+    </div>
+    <div className="layout-guide-color-row" data-testid="layout-guide-color-row">
+      <PropertyVariableSlot editor={editor} nodeId={nodeId} nodeIds={nodeIds} path={path('color')} kinds={['color']}
+        applyLabel="应用网格颜色变量" boundPrefix={{ zh: '网格颜色变量', en: 'Grid color variable' }}
+        unbindLabel="解除网格颜色变量" searchLabel="搜索布局网格颜色变量" filterLabel="布局网格变量集合"
+        listLabel="布局网格颜色变量" emptyLabel="没有匹配的颜色变量">
+        <ColorInput
+          label={tr('网格颜色')}
+          value={grid.color}
+          opacity={grid.opacity}
+          onChange={(color, nextOpacity) => update(nextOpacity === undefined || !Number.isFinite(nextOpacity)
+            ? { color }
+            : { color, opacity: Math.max(0, Math.min(1, nextOpacity)) }, ['color'])}
+        />
+      </PropertyVariableSlot>
       <NumberField historyLabel="不透明度 %" diagnosticFamily={11} unit="percent" label={tr('不透明度 %')}
         caption="不透明度"
         value={grid.opacity * 100} min={0} max={100} onChange={v => update({ opacity: v / 100 })} />
     </div>
-    <PropertyVariableSlot editor={editor} nodeId={nodeId} nodeIds={nodeIds} path={path('color')} kinds={['color']}
-      applyLabel="应用网格颜色变量" boundPrefix={{ zh: '网格颜色变量', en: 'Grid color variable' }}
-      unbindLabel="解除网格颜色变量" searchLabel="搜索布局网格颜色变量" filterLabel="布局网格变量集合"
-      listLabel="布局网格颜色变量" emptyLabel="没有匹配的颜色变量">
-      <ColorInput
-        label={tr('网格颜色')}
-        value={grid.color}
-        opacity={grid.opacity}
-        onChange={(color, nextOpacity) => update(nextOpacity === undefined || !Number.isFinite(nextOpacity)
-          ? { color }
-          : { color, opacity: Math.max(0, Math.min(1, nextOpacity)) }, ['color'])}
-      />
-    </PropertyVariableSlot>
   </>
 }
 
@@ -110,15 +118,15 @@ export function LayoutGuidePanel({ editor, frame, frames, ids, compact = false }
   editor: Editor; frame: DesignNode; frames?: DesignNode[]; ids: string[]; compact?: boolean
 }) {
   const { tr, locale } = usePropertyText()
-  const targetFrames = frames && frames.length ? frames : [frame]
+  const readOnly = useEditorReadOnly(editor)
+  const doc = useSyncExternalStore(editor.subscribe, () => editor.state.doc)
+  const page = useSyncExternalStore(editor.subscribe, () => editor.state.page)
+  const targetFrames = (frames && frames.length ? frames : [frame]).map(item => doc.nodes[item.id] ?? item)
   const frameGrids = (node: DesignNode) => node.layoutGrids ?? (node.layoutGrid ? [node.layoutGrid] : [])
   const firstGrids = frameGrids(targetFrames[0])
   const firstSignature = targetFrames.length > 1 ? JSON.stringify(firstGrids) : ''
   const mixed = targetFrames.length > 1 && targetFrames.some(item => JSON.stringify(frameGrids(item)) !== firstSignature)
   const grids = mixed ? [] : firstGrids
-  const readOnly = useEditorReadOnly(editor)
-  const doc = useSyncExternalStore(editor.subscribe, () => editor.state.doc)
-  const page = useSyncExternalStore(editor.subscribe, () => editor.state.page)
   const parents = editor.parentMap(doc)
   const protectedScope = createProtectedNodeScope(doc, parents)
   const checkedIds = [...new Set([...targetFrames.map(item => item.id), ...ids])]
@@ -140,6 +148,8 @@ export function LayoutGuidePanel({ editor, frame, frames, ids, compact = false }
     savedLinearRef.current.clear()
   }
   const [active, setActive] = useState<{ index: number; trigger: HTMLButtonElement } | null>(null)
+  const [pendingOpenIndex, setPendingOpenIndex] = useState<number | null>(null)
+  const rowTriggersRef = useRef<Map<number, HTMLButtonElement>>(new Map())
   const popover = useRef<HTMLDivElement>(null)
   const popoverId = useId()
   const grid = active ? grids[active.index] : undefined
@@ -149,6 +159,19 @@ export function LayoutGuidePanel({ editor, frame, frames, ids, compact = false }
     setActive(null)
     if (restoreFocus) active?.trigger.focus({ preventScroll: true })
   }
+  useLayoutEffect(() => {
+    setPendingOpenIndex(null)
+  }, [selectionKey])
+  useLayoutEffect(() => {
+    if (pendingOpenIndex === null) return
+    const trigger = rowTriggersRef.current.get(pendingOpenIndex)
+    if (trigger && grids[pendingOpenIndex]) {
+      setActive({ index: pendingOpenIndex, trigger })
+      setPendingOpenIndex(null)
+    } else if (pendingOpenIndex >= grids.length) {
+      setPendingOpenIndex(null)
+    }
+  }, [pendingOpenIndex, grids.length, selectionKey])
   useLayoutEffect(() => {
     if (active && !hasGrid) {
       setActive(null)
@@ -182,9 +205,9 @@ export function LayoutGuidePanel({ editor, frame, frames, ids, compact = false }
     const outside = (event: PointerEvent) => {
       const target = event.target
       if (!(target instanceof Element) || panel.contains(target) || trigger.contains(target)) return
-      // ColorInput and context menus mount under document.body. Treat those
-      // overlays as part of this settings panel instead of closing it on click.
-      if (target.closest('.property-color-popover, .editable-context-menu, .canvas-context-menu')) return
+      // ColorInput, MenuSelect, and context menus mount under document.body.
+      // Treat those overlays as part of this settings panel instead of closing it on click.
+      if (target.closest('.property-color-popover, .editable-context-menu, .canvas-context-menu, .menu-select-menu, .app-select-menu')) return
       if (hasCanvasColorPicker(editor) && target.closest('[data-testid="canvas"]')) return
       if (commitPendingEdits(editor)) setActive(null)
     }
@@ -249,7 +272,7 @@ export function LayoutGuidePanel({ editor, frame, frames, ids, compact = false }
       update(index, {
         axis,
         alignment: currentGrid.alignment === 'stretch' ? 'start' : (currentGrid.alignment ?? 'start'),
-        sectionSize: currentGrid.sectionSize ?? 32,
+        sectionSize: currentGrid.sectionSize ?? DEFAULT_UNIFORM_SECTION_SIZE,
         count: 0,
         gutter: 0,
       })
@@ -269,11 +292,10 @@ export function LayoutGuidePanel({ editor, frame, frames, ids, compact = false }
         })
         return
       }
-      const defaults = defaultLayoutGrid()
       update(index, {
         axis,
-        count: currentGrid.count > 0 ? currentGrid.count : defaults.count,
-        gutter: currentGrid.gutter > 0 ? currentGrid.gutter : defaults.gutter,
+        count: currentGrid.count > 0 ? currentGrid.count : DEFAULT_LINEAR_COUNT,
+        gutter: currentGrid.gutter > 0 ? currentGrid.gutter : DEFAULT_LINEAR_GUTTER,
         alignment: 'stretch',
         sectionSize: undefined,
       })
@@ -297,13 +319,17 @@ export function LayoutGuidePanel({ editor, frame, frames, ids, compact = false }
   }
   const addLabel = tr(compact ? '添加布局辅助线' : '添加布局网格')
   const add = <button type="button" aria-label={addLabel} title={addLabel} disabled={editingDisabled || targetFrames.every(item => frameGrids(item).length >= MAX_LAYOUT_GRIDS)}
-    onClick={() => edit(current => current.length < MAX_LAYOUT_GRIDS ? [...current, defaultLayoutGrid()] : current, '添加布局网格')}><Plus size={16} /></button>
+    onClick={() => {
+      const nextIndex = compact && !mixed && grids.length < MAX_LAYOUT_GRIDS ? grids.length : null
+      const result = edit(current => current.length < MAX_LAYOUT_GRIDS ? [...current, defaultLayoutGrid()] : current, '添加布局网格')
+      if (nextIndex !== null && result?.status === 'committed') setPendingOpenIndex(nextIndex)
+    }}><Plus size={16} /></button>
   const targetIds = targetFrames.map(item => item.id)
-  const fields = (value: LayoutGrid, index: number) => <GridFields grid={value}
+  const fields = (value: LayoutGrid, index: number, showAxisSelect = true) => <GridFields grid={value}
     update={(patch, clearFields) => update(index, patch, clearFields)}
     onAxisChange={axis => changeAxis(index, value, axis)}
     unitScale={value.axis === 'row' ? units.y : units.x}
-    editor={editor} nodeId={frame.id} nodeIds={targetIds} index={index} />
+    editor={editor} nodeId={frame.id} nodeIds={targetIds} index={index} showAxisSelect={showAxisSelect} />
   if (!compact) return <div className="layout-grid-list">
     <h4 id="layout-grid-settings" tabIndex={-1}>{tr('布局网格')} {add}</h4>
     {grids.map((value, index) => <fieldset key={index} className="layout-grid-editor" data-testid="layout-grid-editor" disabled={editingDisabled}>
@@ -325,14 +351,22 @@ export function LayoutGuidePanel({ editor, frame, frames, ids, compact = false }
       const Icon = value.axis === 'column' ? Columns3 : value.axis === 'row' ? Rows3 : Grid3X3
       const type = tr(value.axis === 'column' ? '列' : value.axis === 'row' ? '行' : '网格')
       const count = value.axis === 'uniform' || !value.count ? '' : `${value.count} `
-      const summary = `${count}${count && locale === 'en' ? type.toLowerCase() : type}${value.sectionSize === undefined ? '' : ` (${formatter.format(value.sectionSize)}px)`}`
+      const summary = value.axis === 'uniform' && value.sectionSize !== undefined
+        ? `${type} ${formatter.format(value.sectionSize)}px`
+        : `${count}${count && locale === 'en' ? type.toLowerCase() : type}${value.sectionSize === undefined ? '' : ` (${formatter.format(value.sectionSize)}px)`}`
       return <div key={index} className="layout-guide-row">
-        <button type="button" className="layout-guide-trigger" aria-label={`${settings} · ${summary}`} aria-haspopup="dialog"
+        <button
+          ref={el => { if (el) rowTriggersRef.current.set(index, el); else rowTriggersRef.current.delete(index) }}
+          type="button" className="layout-guide-trigger" aria-label={`${settings} · ${summary}`} aria-haspopup="dialog"
           aria-expanded={active?.index === index} aria-controls={active?.index === index ? popoverId : undefined}
           onClick={event => {
             if (active?.index === index) close(true)
             else if (commitPendingEdits(editor)) setActive({ index, trigger: event.currentTarget })
-          }}><Icon size={16} /><span title={summary}>{summary}</span></button>
+          }}>
+          <Icon size={16} />
+          <span title={summary}>{summary}</span>
+          <ChevronDown size={12} className="layout-guide-trigger-chevron" aria-hidden="true" />
+        </button>
         <button type="button" aria-label={`${tr('显示布局网格')} · ${summary}`} aria-pressed={value.visible}
           disabled={editingDisabled} onClick={() => update(index, { visible: !value.visible })}>{value.visible ? <Eye size={14} /> : <EyeOff size={14} />}</button>
         <button type="button" title={tr('移除网格')} aria-label={`${tr('移除网格')} · ${summary}`}
@@ -346,10 +380,20 @@ export function LayoutGuidePanel({ editor, frame, frames, ids, compact = false }
         event.preventDefault(); event.stopPropagation(); close(true)
       }}>
       <div className="layout-guide-popover-heading">
-        <strong>{settings}</strong>
+        <MenuSelect
+          className="layout-guide-axis-select"
+          label={tr('网格方向')}
+          disabled={editingDisabled}
+          value={grid.axis}
+          options={layoutGridAxisOptions(tr, true)}
+          onChange={axis => {
+            if (axis === grid.axis) return
+            changeAxis(active.index, grid, axis)
+          }}
+        />
         <button type="button" aria-label={tr('关闭')} onClick={() => close(true)}><X size={14} /></button>
       </div>
-      <fieldset className="layout-grid-editor" data-testid="layout-grid-editor" disabled={editingDisabled}>{fields(grid, active.index)}</fieldset>
+      <fieldset className="layout-grid-editor" data-testid="layout-grid-editor" disabled={editingDisabled}>{fields(grid, active.index, false)}</fieldset>
     </div>}
   </section>
 }

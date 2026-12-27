@@ -275,7 +275,7 @@ describe('#6520 inspector popovers and dual-layout isolation', () => {
     }
     const f1 = node('frame', 0, 0, 200, 200)
     const f2 = node('frame', 240, 0, 200, 200)
-    const sharedGrid = defaultLayoutGrid()
+    const sharedGrid = { ...defaultLayoutGrid(), axis: 'column' as const, count: 12, gutter: 20, sectionSize: undefined }
     f1.layoutGrids = [{ ...sharedGrid }]
     f2.layoutGrids = [{ ...sharedGrid }]
     f1.spatial = { pose: { rotateX: 0, rotateY: 0, rotateZ: 0, depth: 0, origin: [0.5, 0.5], visible: true, backfaceVisible: true } }

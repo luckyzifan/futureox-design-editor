@@ -98,7 +98,7 @@ test('#2909 drop shadow and inner shadow show their authored blur, X, Y, spread 
   const inner = effectRow('内阴影').querySelector('.effect-fields')!
   // Authored defaults in inspector units; opacity is shown in percent.
   expect(fields(shadow).map(field => [field.label, field.value, field.now])).toEqual([
-    ['模糊', '8', '8'], ['偏移 X', '0', '0'], ['偏移 Y', '8', '8'], ['扩展', '0', '0'], ['不透明度 %', '25', '25'],
+    ['模糊', '8', '8'], ['偏移 X', '0', '0'], ['偏移 Y', '4', '4'], ['扩展', '0', '0'], ['不透明度 %', '25', '25'],
   ])
   expect(fields(inner).map(field => [field.label, field.value, field.now])).toEqual([
     ['模糊', '8', '8'], ['偏移 X', '0', '0'], ['偏移 Y', '0', '0'], ['扩展', '0', '0'], ['不透明度 %', '25', '25'],

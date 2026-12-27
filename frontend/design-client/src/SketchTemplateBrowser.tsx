@@ -1,8 +1,9 @@
 import { SketchSelect } from './SketchSelect'
+import { ChevronDown, ChevronRight } from 'lucide-react'
 import { useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
-import { createPresetFrame, filterFramePresets, frameCategories, sketchFrameCategories } from './frame-presets'
+import { createPresetFrame, filterFramePresets, frameCategories, sketchFrameCategories, type FrameCategory } from './frame-presets'
 import { isPlainKey } from './modal-keyboard'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { usePropertyText } from './property-interface-messages'
@@ -10,8 +11,44 @@ import { placeSketchTemplate, sketchTemplates } from './sketch-templates'
 import { sketchTemplatePreview } from './sketch-template-preview'
 import { sketchLibraryDisabled, sketchLibraryName } from './sketch-library-external'
 import { sketchLibraryRegistryRevision, subscribeSketchLibraryRegistry } from './sketch-library-registry'
-import { figmaTemplateSectionLabels, figmaTemplateSummaries, insertFigmaTemplate } from './figma-templates'
 import './sketch-variants.css'
+
+export const FIGMA_FRAME_PRESET_GROUPS_KEY = 'forma.figma-frame-preset-groups.v1'
+const validFigmaCategories = new Set<string>(Object.keys(frameCategories))
+let figmaExpandedFallback: FrameCategory[] = []
+
+function loadExpandedFigmaGroups(): FrameCategory[] {
+  try {
+    if (typeof localStorage === 'undefined') return [...figmaExpandedFallback]
+    const raw = localStorage.getItem(FIGMA_FRAME_PRESET_GROUPS_KEY)
+    if (!raw) return []
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return [...new Set(parsed.filter((item): item is FrameCategory => typeof item === 'string' && validFigmaCategories.has(item)))]
+  } catch {
+    return [...figmaExpandedFallback]
+  }
+}
+
+function saveExpandedFigmaGroups(next: readonly FrameCategory[]) {
+  figmaExpandedFallback = [...next]
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(FIGMA_FRAME_PRESET_GROUPS_KEY, JSON.stringify(next))
+    }
+  } catch {
+    return
+  }
+}
+
+export function resetExpandedFigmaFrameGroups() {
+  figmaExpandedFallback = []
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.removeItem(FIGMA_FRAME_PRESET_GROUPS_KEY)
+  } catch {
+    return
+  }
+}
 
 
 function TemplateItem({editor,doc,node,swap}:{editor:Editor;doc:import('./model').DesignDocument;node:import('./model').DesignNode;swap:boolean}) {
@@ -60,33 +97,64 @@ export function SketchTemplateBrowser({editor,graphic,query='',swap=false,childr
 }
 
 /** Right-inspector preset browser for the armed Frame/Artboard tool. Sketch
- * keeps its document template-library wrapper; Figma shows the device catalogue. */
+ * keeps its document template-library wrapper; Figma shows the compact 9-group
+ * collapsible device catalogue matching Figma Desktop 126. */
 export function SketchFrameTemplates({editor}:{editor:Editor}) {
   const {locale,uiMode,tr}=usePropertyText()
   const readOnly = useEditorReadOnly(editor)
-  const title=tr('画框模板')
+  const title = uiMode === 'figma' ? tr('画板') : tr('画框模板')
   const {tr:category}=useProfessionalDialogText()
   const [query,setQuery]=useState(''), [swap,setSwap]=useState(false)
+  const [expandedFigmaGroups, setExpandedFigmaGroups] = useState<FrameCategory[]>(loadExpandedFigmaGroups)
   const en = locale === 'en'
-  const figmaTemplates = uiMode === 'figma'
-    ? figmaTemplateSummaries(locale).filter(item => {
-        const needle = query.trim().toLocaleLowerCase()
-        return !needle || item.name.toLocaleLowerCase().includes(needle) || item.description.toLocaleLowerCase().includes(needle)
-      })
-    : []
-  const figmaLabels = figmaTemplateSectionLabels(locale)
-  const presets = filterFramePresets(query, 'all', uiMode)
-  const categories = uiMode === 'sketch' ? sketchFrameCategories : frameCategories
-  const lists = Object.entries(categories).flatMap(([id,label])=>{
+  const applyPreset = (preset: { name: string; width: number; height: number }, swapOrientation: boolean) => {
+    if (editor.readOnly) return
+    const result = createPresetFrame(editor, swapOrientation ? { ...preset, width: preset.height, height: preset.width } : preset)
+    if (result.ok) editor.set({ tool: 'select' })
+    else editor.notify(tr(result.error ?? '画板未创建'))
+  }
+  const toggleFigmaGroup = (id: FrameCategory) => {
+    setExpandedFigmaGroups(current => {
+      const next = current.includes(id) ? current.filter(item => item !== id) : [...current, id]
+      saveExpandedFigmaGroups(next)
+      return next
+    })
+  }
+  if (uiMode === 'figma') {
+    const figmaPresets = filterFramePresets('', 'all', 'figma')
+    const expandedSet = new Set(expandedFigmaGroups)
+    return <aside className="inspector figma-frame-presets" aria-label={title}>
+      <div className="panel-tabs figma-frame-presets-header">
+        <span className="figma-frame-presets-title">{title}</span>
+      </div>
+      <div className="inspector-scroll">
+        {(Object.entries(frameCategories) as [FrameCategory, string][]).map(([id, label]) => {
+          const matches = figmaPresets.filter(p => p.category === id)
+          if (!matches.length) return null
+          const isOpen = expandedSet.has(id)
+          return <details key={id} className="sketch-frame-template-list figma-frame-preset-group" data-frame-category={id} open={isOpen}>
+            <summary onClick={event => { event.preventDefault(); toggleFigmaGroup(id) }}>
+              {isOpen ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}
+              <span>{category(label)}</span>
+            </summary>
+            {isOpen && <div className="figma-frame-preset-items">
+              {matches.map(p => <button key={p.id} type="button" disabled={readOnly} onClick={() => applyPreset(p, false)}>
+                <span>{p.name}</span><small>{p.width} × {p.height}</small>
+              </button>)}
+            </div>}
+          </details>
+        })}
+      </div>
+    </aside>
+  }
+  const presets = filterFramePresets(query, 'all', 'sketch')
+  const lists = Object.entries(sketchFrameCategories).flatMap(([id,label])=>{
     const matches=presets.filter(p=>p.category===id)
     return matches.length ? [<section key={id} className="sketch-frame-template-list" data-frame-category={id}>
       <h3>{category(label)}</h3>
-      {matches.map(p=><button key={p.id} type="button" disabled={readOnly} onClick={()=>{
-        if (editor.readOnly) return
-        const result=createPresetFrame(editor, swap ? {...p,width:p.height,height:p.width} : p)
-        if(result.ok)editor.set({tool:'select'})
-        else editor.notify(tr(result.error??'画板未创建'))
-      }}><span>{p.name}</span><small>{swap?p.height:p.width} × {swap?p.width:p.height}</small></button>)}
+      {matches.map(p=><button key={p.id} type="button" disabled={readOnly} onClick={() => applyPreset(p, swap)}>
+        <span>{p.name}</span><small>{swap?p.height:p.width} × {swap?p.width:p.height}</small>
+      </button>)}
     </section>] : []
   })
   return <aside className="inspector" aria-label={title}>
@@ -98,27 +166,7 @@ export function SketchFrameTemplates({editor}:{editor:Editor}) {
           onKeyDown={event=>{ if(isPlainKey(event) && event.key==='ArrowDown'){const first=event.currentTarget.parentElement?.parentElement?.querySelector<HTMLButtonElement>('.sketch-frame-template-list button:not(:disabled)'); if(first){event.preventDefault(); first.focus()}} }}/>
         <label><input type="checkbox" checked={swap} onChange={event=>setSwap(event.target.checked)}/>{en ? 'Swap orientation' : '交换横竖方向'}</label>
       </div>
-      {uiMode === 'sketch'
-        ? <SketchTemplateBrowser editor={editor} graphic={false} query={query} swap={swap}>{lists}</SketchTemplateBrowser>
-        : <>
-          {lists}
-          {figmaTemplates.length > 0 && <section className="sketch-frame-template-list figma-template-library" data-testid="figma-template-browser" data-frame-category="templates">
-            <h3>{figmaLabels.library}</h3>
-            {figmaTemplates.map(item => <button key={item.id} type="button" data-figma-template={item.id} disabled={readOnly}
-              onClick={() => {
-                if (editor.readOnly) return
-                try {
-                  if (!insertFigmaTemplate(editor, item.id, { locale })) editor.notify(tr('模板未创建'))
-                  else editor.set({ tool: 'select' })
-                } catch (error) {
-                  const message = error instanceof Error && error.message ? error.message : tr('模板未创建')
-                  editor.notify(message, { key: 'operationFailedCanvasRetained', error: message })
-                }
-              }}>
-              <span>{item.name}</span><small>{item.description}</small>
-            </button>)}
-          </section>}
-        </>}
+      <SketchTemplateBrowser editor={editor} graphic={false} query={query} swap={swap}>{lists}</SketchTemplateBrowser>
     </div>
   </aside>
 }

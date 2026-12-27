@@ -280,12 +280,15 @@ describe('#4865 prototype device crop and presets', () => {
       expect(resolveDeviceFrame('auto', width, height).category).toBe('watch')
     }
 
-    // Current Figma 126.13.5 phone presets stay available in the inspector catalog.
+    // Current Figma 126.13.7 phone presets stay available without fictional entries (#8188).
     const names = filterFramePresets('', 'phone').map(preset => preset.name)
     expect(names).toEqual(expect.arrayContaining([
-      'iPhone 18 Pro', 'iPhone 18 Pro Max', 'iPhone 17', 'iPhone 16 & 17 Pro',
-      'iPhone 16 & 17 Pro Max', 'iPhone Air', 'iPhone Duo, Closed', 'iPhone Duo, Open',
+      'iPhone 17', 'iPhone 16 & 17 Pro',
+      'iPhone 16 & 17 Pro Max', 'iPhone Air',
       'Android Compact', 'Android Medium',
     ]))
+    for (const fictional of ['iPhone 18 Pro', 'iPhone 18 Pro Max', 'iPhone Duo, Closed', 'iPhone Duo, Open']) {
+      expect(names).not.toContain(fictional)
+    }
   })
 })

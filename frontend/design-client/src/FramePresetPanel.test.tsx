@@ -21,10 +21,10 @@ async function fill(label:string,value:string){await act(async()=>{const el=inpu
 const presets=()=>[...document.querySelectorAll<HTMLButtonElement>('.frame-preset-list button')]
 test('search + category + orientation lead to actual named selected frame and undo',async()=>{
   expect(document.activeElement).toBe(input('搜索画板预设'));expect(mount.hasAttribute('inert')).toBe(true)
-  await fill('搜索画板预设','iPhone Duo, Open');expect(presets()).toHaveLength(1)
-  await act(async()=>document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());expect(presets()[0].textContent).toContain('669 × 951')
+  await fill('搜索画板预设','iPhone 16 Plus');expect(presets()).toHaveLength(1)
+  await act(async()=>document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());expect(presets()[0].textContent).toContain('932 × 430')
   await act(async()=>presets()[0].click());expect(closed).toHaveBeenCalledTimes(1)
-  const frame=editor.state.doc.nodes[editor.state.selection[0]];expect(frame).toMatchObject({kind:'frame',name:'iPhone Duo, Open',width:669,height:951})
+  const frame=editor.state.doc.nodes[editor.state.selection[0]];expect(frame).toMatchObject({kind:'frame',name:'iPhone 16 Plus',width:932,height:430})
   editor.undo();expect(editor.state.doc.pages[0].children).toEqual([])
 })
 test('custom inputs create exact editable dimensions; invalid size is disabled',async()=>{

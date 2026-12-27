@@ -333,9 +333,9 @@ describe('#2641: Layout Grids, Sketch Grid Settings, Rotate Copies, Slice, Comma
   test('Layout Grids: 400x80 navbar column grid retains full 80px height and 1440x900 uniform grid renders true squares', () => {
     const doc = blank('Grids 2641')
     const navbar = node('frame', 0, 0, 400, 80)
-    navbar.layoutGrid = { ...defaultLayoutGrid(), axis: 'column', count: 12, gutter: 12, margin: 40 }
+    navbar.layoutGrid = { ...defaultLayoutGrid(), axis: 'column', count: 12, gutter: 12, margin: 40, sectionSize: undefined }
     const desktop = node('frame', 0, 120, 1440, 900)
-    desktop.layoutGrid = { ...defaultLayoutGrid(), axis: 'uniform', count: 12, gutter: 16, margin: 20 }
+    desktop.layoutGrid = { ...defaultLayoutGrid(), axis: 'uniform', count: 12, gutter: 16, margin: 20, sectionSize: undefined }
     doc.nodes[navbar.id] = navbar
     doc.nodes[desktop.id] = desktop
     doc.pages[0].children = [navbar.id, desktop.id]
@@ -348,7 +348,7 @@ describe('#2641: Layout Grids, Sketch Grid Settings, Rotate Copies, Slice, Comma
       expect(band.width).toBeGreaterThan(0)
     }
 
-    const rowGrid = { ...defaultLayoutGrid(), axis: 'row' as const, count: 4, gutter: 8, margin: 40 }
+    const rowGrid = { ...defaultLayoutGrid(), axis: 'row' as const, count: 4, gutter: 8, margin: 40, sectionSize: undefined }
     const rowBands = layoutGridRectangles(rowGrid, desktop.id, doc)
     expect(rowBands).toHaveLength(4)
     for (const band of rowBands) {
@@ -370,10 +370,10 @@ describe('#2641: Layout Grids, Sketch Grid Settings, Rotate Copies, Slice, Comma
     }
   })
 
-  test('LayoutGuidePanel: switching to uniform sets non-stretch alignment and disables stretch option', async () => {
+  test('LayoutGuidePanel: switching to uniform sets non-stretch alignment, 10px default size, and hides alignment selector', async () => {
     const doc = blank('GuidePanel 2641')
     const frame = node('frame', 0, 0, 600, 400)
-    frame.layoutGrid = { ...defaultLayoutGrid(), alignment: 'stretch' }
+    frame.layoutGrid = { ...defaultLayoutGrid(), axis: 'column', count: 12, gutter: 20, alignment: 'stretch', sectionSize: undefined }
     doc.nodes[frame.id] = frame
     doc.pages[0].children = [frame.id]
     const editor = makeEditor(doc)
@@ -392,12 +392,8 @@ describe('#2641: Layout Grids, Sketch Grid Settings, Rotate Copies, Slice, Comma
     const updated = editor.state.doc.nodes[frame.id].layoutGrids?.[0] ?? editor.state.doc.nodes[frame.id].layoutGrid!
     expect(updated.axis).toBe('uniform')
     expect(updated.alignment).toBe('start')
-    expect(updated.sectionSize).toBe(32)
-    const alignTrigger = document.querySelector<HTMLButtonElement>('button[aria-label="网格对齐"]')!
-    expect(alignTrigger.classList.contains('menu-select-trigger')).toBe(true)
-    await act(async () => { alignTrigger.click() })
-    const stretchOption = document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="网格对齐"] [role="option"][data-value="stretch"]')!
-    expect(stretchOption.disabled).toBe(true)
+    expect(updated.sectionSize).toBe(10)
+    expect(document.querySelector<HTMLButtonElement>('button[aria-label="网格对齐"]')).toBeNull()
   })
 
   test('Sketch ⌃⌘G Grid Settings: Cancel discards draft edits and Make Default persists custom values', async () => {

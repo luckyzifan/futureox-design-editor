@@ -408,7 +408,7 @@ test('#6779 LayoutGuidePanel removes bound grids cleanly, avoids hijacking next 
   // Switching axis Column -> Uniform clears count/gutterSize/offset bindings cleanly.
   const axisTrigger = document.body.querySelector<HTMLButtonElement>('button[aria-label="网格方向"]')!
   await act(async () => { axisTrigger.click(); await flush() })
-  const uniformOpt = [...document.body.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(el => el.textContent?.trim() === '方块')!
+  const uniformOpt = document.body.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="网格方向"] [role="option"][data-value="uniform"]')!
   await act(async () => { uniformOpt.click(); await flush() })
   expect(editor.state.doc.nodes[frame.id].layoutGrids?.[0].axis).toBe('uniform')
   expect(editor.state.doc.nodes[frame.id].layoutGrids?.[0].count).toBe(0)
