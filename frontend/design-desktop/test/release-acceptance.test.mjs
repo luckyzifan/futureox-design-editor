@@ -12,6 +12,12 @@ import { asarFromFiles, auditReleasePackageProblems, buildComponentInventory, op
 import { assessColorFixtures, electronPackageLayout, inventoryFromPackageBytes, verifyPackageByteInventory } from '../scripts/release-package-bytes.mjs'
 import { hashPackageIdentity, stageElectronNotices, stageMacElectronNotices, verifyDeclaredResourceList, verifyPackagedAttribution, writeAsarArchive, writeUnsignedResourceList } from '../scripts/release-package-resources.mjs'
 
+async function stageProjectNotices(directory) {
+  await mkdir(path.join(directory, 'LICENSES'), { recursive: true })
+  for (const name of ['LICENSE', 'NOTICE', 'LICENSES/MIT.txt'])
+    await writeFile(path.join(directory, name), await readFile(new URL('../../../' + name, import.meta.url)))
+}
+
 test('macOS package inventory records framework aliases and identifies the repackaged app icon', { skip: process.platform === 'win32' }, async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'fx-framework-inventory-'))
   try {
@@ -639,7 +645,7 @@ test('component inventory maps packaged inputs and keeps the lockfile out of the
   }
   assert.equal((report.referenceNotices ?? []).length, 2)
   assert.equal(report.referenceNotices.every(item => item.matchesInventory), true)
-  assert.equal(report.icons.every(icon => icon.traceable && icon.license === 'MIT'), true)
+  assert.equal(report.icons.every(icon => icon.traceable && icon.license === 'AGPL-3.0-only'), true)
   assert.deepEqual(report.unresolvedPackageInputs, [])
   assert.deepEqual(report.colorFixtures.map(item => item.name).sort(), ['hlg-highlights.png', 'p3-red-icc.png', 'pq-highlights.png'])
   const repoRoot = path.resolve(import.meta.dirname, '../../..')
@@ -869,13 +875,13 @@ test('locked rustc-hash 1.1.0 and 2.1.3 notices stay versioned and preserve orig
 test('a color fixture stays untraceable when its bytes differ from the provenance record', () => {
   const repoRoot = path.resolve(import.meta.dirname, '../../..')
   const provenance = readFileSync(path.join(repoRoot, 'frontend/design-client/public/color-fixtures/PROVENANCE.json'))
-  const license = readFileSync(path.join(repoRoot, 'LICENSE'))
+  const license = readFileSync(path.join(repoRoot, 'LICENSES/MIT.txt'))
   const png = Buffer.from('not-the-generated-fixture')
   const digest = bytes => createHash('sha256').update(bytes).digest('hex')
   const files = [
     { path: 'resources/app.asar/renderer/color-fixtures/hlg-highlights.png', sha256: digest(png), bytes: png.length, text: () => null },
     { path: 'resources/app.asar/renderer/color-fixtures/PROVENANCE.json', sha256: digest(provenance), bytes: provenance.length, text: () => provenance.toString('utf8') },
-    { path: 'resources/project-license/LICENSE', sha256: digest(license), bytes: license.length, text: () => license.toString('utf8') },
+    { path: 'resources/project-license/LICENSES/MIT.txt', sha256: digest(license), bytes: license.length, text: () => license.toString('utf8') },
   ]
   const mismatched = assessColorFixtures(files, { provenanceSha256: digest(provenance) })
   assert.equal(mismatched.every(item => item.traceable === false), true)
@@ -1002,7 +1008,7 @@ test('a release package inventory is read from package bytes, not from the lockf
       notices: [{ file: 'COPYING.GPLv3', sha256: digest(ffmpegNotice) }],
     }))
     await writeFile(path.join(resources, 'stray.bin'), Buffer.from('not-a-known-component'))
-    await writeFile(path.join(resources, 'project-license/LICENSE'), await readFile(new URL('../../../LICENSE', import.meta.url)))
+    await stageProjectNotices(path.join(resources, 'project-license'))
     await writeFile(path.join(resources, 'fonts/NotoSansSC.ttf'), await readFile(new URL('../../design-client/public/fonts/NotoSansSC.ttf', import.meta.url)))
     await writeFile(path.join(resources, 'fonts/OFL.txt'), await readFile(new URL('../../design-client/public/fonts/OFL.txt', import.meta.url)))
     await writeFile(path.join(resources, 'fonts/source.json'), await readFile(new URL('../../design-client/public/fonts/source.json', import.meta.url)))
@@ -1105,7 +1111,8 @@ test('a release package inventory is read from package bytes, not from the lockf
     assert.equal(noto.traceable, true)
     const mark = report.fromPackage.icons.find(item => item.packagePath.endsWith('mark.png'))
     assert.equal(mark.sha256, digest(icon))
-    assert.equal(mark.license, 'MIT')
+    assert.equal(mark.license, 'AGPL-3.0-only')
+    assert.equal(mark.notices.length, 3)
     assert.equal(mark.traceable, true)
     const backend = report.fromPackage.native.find(item => item.packagePath.endsWith('sidecar/futureox-design-desktop-backend'))
     assert.equal(backend.sha256, digest(nativeBinary))
@@ -1153,6 +1160,12 @@ test('a release package inventory is read from package bytes, not from the lockf
     assert.equal(report.fromPackage.gaps.some(item => item.gap === 'verification-page' && item.id.endsWith('canvas-chrome-verify.html')), true)
     assert.equal(report.releaseAcceptance, 'not_closed')
 
+    assert.equal(backend.license, 'AGPL-3.0-only')
+    assert.equal(backend.notices.length, 3)
+    await rm(path.join(resources, 'project-license/LICENSES/MIT.txt'))
+    const missingMit = buildComponentInventory({ releaseDir: packageDir, skipCargo: true }).fromPackage
+    assert.ok(missingMit.gaps.some(gap => gap.gap === 'project_license_not_in_package'))
+    await stageProjectNotices(path.join(resources, 'project-license'))
     await writeFile(path.join(resources, 'project-license/LICENSE'), 'unrelated license contents')
     const differing = buildComponentInventory({ releaseDir: packageDir, skipCargo: true }).fromPackage
     assert.ok(differing.gaps.some(gap => gap.gap === 'project_license_differs_from_source'))
@@ -1290,7 +1303,7 @@ test('byte inventory and release audit admit both production renderer entries an
     await writeFile(path.join(bundle, 'version'), '44.7.0\n')
     await writeFile(path.join(bundle, 'LICENSE'), 'Electron MIT License\n')
     await writeFile(path.join(bundle, 'LICENSES.chromium.html'), '<html>Chromium</html>\n')
-    await writeFile(path.join(bundle, 'resources/project-license/LICENSE'), await readFile(path.join(repoRoot, 'LICENSE')))
+    await stageProjectNotices(path.join(bundle, 'resources/project-license'))
 
     const inspectAsar = async entries => {
       await writeFile(path.join(bundle, 'resources/app.asar'), asarFromFiles(entries))
@@ -1364,7 +1377,7 @@ test('cross-platform Electron notices and in-package attribution verify cleanly 
       await mkdir(path.join(resources, 'project-license'), { recursive: true })
       await mkdir(path.join(resources, 'fonts'), { recursive: true })
       await writeFile(path.join(resources, 'app.asar'), asarFromFiles([{ path: 'renderer/index.html', bytes: Buffer.from('<!doctype html>\n') }]))
-      await writeFile(path.join(resources, 'project-license/LICENSE'), await readFile(path.join(repoRoot, 'LICENSE')))
+      await stageProjectNotices(path.join(resources, 'project-license'))
       for (const name of ['NotoSansSC.ttf', 'OFL.txt', 'source.json']) {
         await writeFile(path.join(resources, 'fonts', name), await readFile(path.join(repoRoot, 'frontend/design-client/public/fonts', name)))
       }

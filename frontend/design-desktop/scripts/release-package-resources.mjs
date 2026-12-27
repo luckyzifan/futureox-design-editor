@@ -1,5 +1,6 @@
 // Identity and resource listing for a release package. This does not install,
 // launch, sign, or accept a formal desktop package. GUI steps stay not_run.
+import { projectTerms } from '../../../scripts/lib/project-license.mjs'
 import { createHash } from 'node:crypto'
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
@@ -81,6 +82,12 @@ export function verifyPackagedAttribution({
   const packagedLicense = hashReadonlyFile(path.join(resources, 'project-license', 'LICENSE'))
   if (packagedLicense.size <= 0 || packagedLicense.sha256 !== repoLicense.sha256) {
     throw new Error('Packaged project LICENSE is missing or differs from repository LICENSE')
+  }
+
+  for (const name of projectTerms(repoLicense.sha256).paths.slice(1)) {
+    const packaged = hashReadonlyFile(path.join(resources, 'project-license', name))
+    if (!packaged.size || packaged.sha256 !== hashReadonlyFile(path.join(core, name)).sha256)
+      throw new Error(`Packaged project notice differs from source: ${name}`)
   }
 
   const expectedFontsDir = existsSync(path.join(desktop, 'dist/fonts'))

@@ -5,20 +5,28 @@ import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises'
 import { readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { projectTerms } from './lib/project-license.mjs'
 import { inspectLicenseCoverage } from './check-license-coverage.mjs'
 import { classifyAsset, evaluateGrant, inventoryPublicationAssets, matchSourceNotice } from './inventory-publication-assets.mjs'
 
 const repo = path.resolve(import.meta.dirname, '..')
 const syntheticSource = 'Locally generated synthetic pixels; no user images or Figma reference pixels.'
 
-test('project MIT metadata stays separate from vendored crate licenses', () => {
+test('project AGPL-3.0-only metadata stays separate from vendored crate licenses', () => {
   const report = inspectLicenseCoverage(repo)
   assert.deepEqual(report.problems, [])
-  assert.equal(report.projectLicense, 'MIT')
+  assert.equal(report.projectLicense, 'AGPL-3.0-only')
   assert.equal(report.vendors.find(item => item.crate === 'vendor/moxcms').license, 'BSD-3-Clause OR Apache-2.0')
   assert.equal(report.vendors.find(item => item.crate === 'vendor/flo_curves').license, 'Apache-2.0')
   assert.equal(report.confirmedRuntimeFault, false)
   assert.equal(JSON.stringify(report).includes('visibilityUnchanged'), true)
+})
+
+test('release notices recognize historical MIT separately from the current AGPL-only grant', async () => {
+  const terms = async name => projectTerms(createHash('sha256').update(await readFile(path.join(repo, name))).digest('hex'))
+  assert.deepEqual(await terms('LICENSE'), { license: 'AGPL-3.0-only', paths: ['LICENSE', 'NOTICE', 'LICENSES/MIT.txt'] })
+  assert.deepEqual(await terms('LICENSES/MIT.txt'), { license: 'MIT', paths: ['LICENSE'] })
+  assert.throws(() => projectTerms('0'.repeat(64)), /Unrecognized/)
 })
 
 test('asset classification never turns a nearby license or source list into a grant', () => {
@@ -170,7 +178,7 @@ test('a parent LICENSE inside a fixture tree is recorded and not applied', async
     await mkdir(fidelity, { recursive: true })
     await writeFile(path.join(dir, 'LICENSE'), 'MIT License\nCopyright (c) someone else\n')
     await writeFile(path.join(dir, 'mark.png'), 'not-a-real-png')
-    await writeFile(path.join(root, 'LICENSE'), 'MIT License\nCopyright (c) 2026 Cookieboty and contributors\n')
+    await writeFile(path.join(root, 'LICENSE'), await readFile(path.join(repo, 'LICENSE')))
     const report = await inventoryPublicationAssets(root)
     const mark = report.files.find(file => file.path.endsWith('mark.png'))
     assert.equal(mark.nearestLicenseFile, 'testing/fixtures/sample/LICENSE')
@@ -199,7 +207,8 @@ test('an explicit synthetic grant is rejected when the checkout bytes differ', a
       generator: 'generate.py',
       images: [{ file: 'sample.png', sha256: sha, bytes: bytes.length }],
     }, null, 2)}\n`)
-    await writeFile(path.join(root, 'LICENSE'), 'MIT License\nCopyright (c) 2026 Cookieboty and contributors\n')
+    await mkdir(path.join(root, 'LICENSES'))
+    await writeFile(path.join(root, 'LICENSES/MIT.txt'), await readFile(path.join(repo, 'LICENSES/MIT.txt')))
     const grant = {
       schema: 1,
       files: [{
@@ -215,6 +224,9 @@ test('an explicit synthetic grant is rejected when the checkout bytes differ', a
     await writeFile(path.join(root, 'docs/publication/explicit-grants.json'), `${JSON.stringify(grant, null, 2)}\n`)
     const accepted = await inventoryPublicationAssets(root)
     assert.deepEqual(accepted.proposedPublic, ['testing/fixtures/design/io/sample.png'])
+    await writeFile(path.join(root, 'LICENSES/MIT.txt'), 'unrelated MIT text')
+    assert.deepEqual((await inventoryPublicationAssets(root)).proposedPublic, [])
+    await writeFile(path.join(root, 'LICENSES/MIT.txt'), await readFile(path.join(repo, 'LICENSES/MIT.txt')))
     await writeFile(path.join(dir, 'sample.png'), Buffer.from('synthetic-pixels-changed'))
     const rejected = await inventoryPublicationAssets(root)
     assert.deepEqual(rejected.proposedPublic, [])

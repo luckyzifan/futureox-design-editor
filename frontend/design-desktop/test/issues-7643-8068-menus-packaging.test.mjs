@@ -316,7 +316,9 @@ async function buildMacAppFixtureWithUnpackedAsar(tempRoot, { includeFontNotice 
   await writeFile(path.join(resourcesDir, 'electron-runtime-notices/version'), `${electronVersion}\n`)
   await writeFile(path.join(resourcesDir, 'electron-runtime-notices/LICENSE'), 'Copyright (c) Electron contributors\nMIT License\n')
   await writeFile(path.join(resourcesDir, 'electron-runtime-notices/LICENSES.chromium.html'), '<!doctype html><title>Chromium Notices</title>\n')
-  await copyFile(path.join(repoRoot, 'LICENSE'), path.join(resourcesDir, 'project-license/LICENSE'))
+  await mkdir(path.join(resourcesDir, 'project-license/LICENSES'), { recursive: true })
+  for (const name of ['LICENSE', 'NOTICE', 'LICENSES/MIT.txt'])
+    await copyFile(path.join(repoRoot, name), path.join(resourcesDir, 'project-license', name))
 
   // Native Rust binaries + noise LUT + MCP entry
   await writeFile(path.join(resourcesDir, 'sidecar/futureox-design-desktop-backend'), machOArm64Binary('desktop-backend'))

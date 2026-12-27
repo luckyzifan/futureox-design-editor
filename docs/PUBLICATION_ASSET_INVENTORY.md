@@ -123,8 +123,8 @@ The only public paths are the three synthetic I/O images named in
 - `testing/fixtures/design/io/orientation-6.jpg`
 
 Their provenance source sentence is "Locally generated synthetic pixels; no
-user images or Figma reference pixels." The copyright line is the root
-`LICENSE` line, `Copyright (c) 2026 Cookieboty and contributors`, and the
+user images or Figma reference pixels." The copyright line is the archived
+[`LICENSES/MIT.txt`](../LICENSES/MIT.txt) line, `Copyright (c) 2026 Cookieboty and contributors`, and the
 license field is MIT. `generate.py` and `provenance.json` were restored from
 the parent of `d81c3b42`, the commit that deleted them. The JPEG and WebP checkout
 sha256 values match that provenance record. Pillow 12.3.0 on this Linux host
@@ -237,7 +237,7 @@ node scripts/check-license-coverage.mjs
 ```
 
 An independent Python hashlib check, not the inventory scanner, compared each
-grant with the provenance `images` entry, the root `LICENSE`, and the
+grant with the provenance `images` entry, the then-current MIT `LICENSE`, and the
 checkout bytes. The same script compared named sha256 entries inside fidelity
 `provenance.json` and `cases.json` files with the PNG bytes.
 

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3459D4?style=flat-square" alt="License: MIT" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-3459D4?style=flat-square" alt="AGPL-3.0-only" /></a>
   <a href="docs/ROADMAP.md"><img src="https://img.shields.io/badge/stage-Developer%20Alpha-D9A441?style=flat-square" alt="Stage: Developer Alpha" /></a>
   <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/core-Rust-242938?style=flat-square" alt="Core: Rust" /></a>
   <a href="design-studio/crates/design-native-accel/build.rs"><img src="https://img.shields.io/badge/native-C11%20%2F%20C%2B%2B17%20SIMD-27665A?style=flat-square" alt="Native acceleration in C11 and C++17" /></a>
@@ -24,7 +24,8 @@
   <a href="#quick-start">Quick start</a> ·
   <a href="docs/README.md">Docs</a> ·
   <a href="docs/ROADMAP.md">Roadmap</a> ·
-  <a href="CONTRIBUTING.md">Contribute</a>
+  <a href="CONTRIBUTING.md">Contribute</a> ·
+  <a href="#commercial-licensing-and-services">Commercial services</a>
 </p>
 
 <p align="center">
@@ -190,6 +191,14 @@ A useful change can be small: a reproduction, a clearer sentence, a translation,
 
 Talk through a large feature or an architecture change in an issue first. Rendering work follows [AGENTS.md](AGENTS.md) and the [rendering skill](.agents/skills/futureox-rendering-first/SKILL.md). Real interaction problems come before new art tools.
 
+## Commercial licensing and services
+
+You can use Futureox Design commercially under [AGPL-3.0-only](LICENSE). If you need different terms for a closed-source integration or private deployment, contact us through [GitHub Issues](https://github.com/luckyzifan/futureox-design-editor/issues/new?template=commercial_support.yml) to discuss licensing options.
+
+We also offer paid help with on-premises deployment, design file compatibility and migration, custom features, plugin and API integration, AI and MCP workflows, priority bug fixes, and team training.
+
+Issues are public. Please describe your goals without sharing confidential designs, source code, credentials, or customer data.
+
 ## Contributors
 
 <p>
@@ -206,6 +215,8 @@ Thanks also to everyone who reports issues, joins discussions, and tests, and to
 
 ## License
 
-The project's original code is under the [MIT License](LICENSE). Dependencies, fonts, assets, and tools keep their own licenses. See [third-party notices](THIRD_PARTY_NOTICES.md).
+Futureox Design is licensed under the [GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`). See the [project notice](NOTICE) and [license coverage](docs/LICENSE_COVERAGE.md).
+
+Earlier MIT releases retain their [original terms](LICENSES/MIT.txt). Dependencies and separately licensed resources keep their own terms. See [third-party notices](THIRD_PARTY_NOTICES.md).
 
 Copyright (c) 2026 Cookieboty and contributors

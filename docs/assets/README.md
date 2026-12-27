@@ -58,4 +58,4 @@ A 1280×640 scale-and-crop of `workspace.png` for GitHub's social preview slot. 
 
 ## License
 
-Original assets in this directory follow the [MIT License](../../LICENSE) with the project's own code. Fonts and other third-party resources inside the app keep [their own licenses](../../THIRD_PARTY_NOTICES.md).
+Original assets in this directory follow the [GNU AGPL version 3 only](../../LICENSE) with the project's own code. Fonts and other third-party resources inside the app keep [their own licenses](../../THIRD_PARTY_NOTICES.md).

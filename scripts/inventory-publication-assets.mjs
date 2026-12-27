@@ -3,6 +3,7 @@
 // is evidence. It becomes a publication grant only when docs/publication/
 // explicit-grants.json names that path and the checkout bytes match the
 // synthetic-pixel provenance it cites.
+import { LEGACY_LICENSE_PATH, MIT_SHA256 } from './lib/project-license.mjs'
 import { isMainScript } from './lib/invoked.mjs'
 import { createHash } from 'node:crypto'
 import { access, readdir, readFile, writeFile } from 'node:fs/promises'
@@ -514,9 +515,10 @@ export async function evaluateGrant(grant, draft, root, parsed) {
   if (provenance.generator !== 'generate.py') return { ok: false, reason: 'explicit grant provenance generator is not generate.py' }
   const listed = Array.isArray(provenance.images) ? provenance.images.find(item => item?.file === path.posix.basename(draft.path)) : null
   if (!listed || listed.sha256 !== draft.checkoutSha256) return { ok: false, reason: 'explicit grant file is not listed with this sha256 in provenance images' }
-  const licenseText = await exists(path.join(root, 'LICENSE')) ? await readFile(path.join(root, 'LICENSE'), 'utf8') : ''
-  if (!/^MIT License\r?\n/.test(licenseText) || !licenseText.includes(grant.copyright)) {
-    return { ok: false, reason: 'explicit grant copyright is not the copyright line in the root MIT LICENSE' }
+  const noticeFile = path.join(root, LEGACY_LICENSE_PATH)
+  const licenseText = await exists(noticeFile) ? await readFile(noticeFile, 'utf8') : ''
+  if (createHash('sha256').update(licenseText).digest('hex') !== MIT_SHA256 || !licenseText.includes(grant.copyright)) {
+    return { ok: false, reason: 'explicit grant copyright is not the copyright line in the archived MIT notice' }
   }
   if (Array.isArray(grant.filesMustMatch)) {
     for (const check of grant.filesMustMatch) {

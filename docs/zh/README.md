@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="../../LICENSE"><img src="https://img.shields.io/badge/license-MIT-3459D4?style=flat-square" alt="License: MIT" /></a>
+  <a href="../../LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-3459D4?style=flat-square" alt="AGPL-3.0-only" /></a>
   <a href="ROADMAP.md"><img src="https://img.shields.io/badge/stage-Developer%20Alpha-D9A441?style=flat-square" alt="阶段：开发者 Alpha" /></a>
   <a href="../../rust-toolchain.toml"><img src="https://img.shields.io/badge/core-Rust-242938?style=flat-square" alt="核心：Rust" /></a>
   <a href="../../design-studio/crates/design-native-accel/build.rs"><img src="https://img.shields.io/badge/native-C11%20%2F%20C%2B%2B17%20SIMD-27665A?style=flat-square" alt="原生加速使用 C11 与 C++17" /></a>
@@ -24,7 +24,8 @@
   <a href="#快速开始">快速开始</a> ·
   <a href="../README.md">文档</a> ·
   <a href="ROADMAP.md">路线图</a> ·
-  <a href="CONTRIBUTING.md">参与贡献</a>
+  <a href="CONTRIBUTING.md">参与贡献</a> ·
+  <a href="#商业授权与付费服务">商业服务</a>
 </p>
 
 <p align="center">
@@ -180,6 +181,14 @@ testing/                            测试命令与回归夹具
 
 较大的功能或架构调整，先在 Issue 里说清楚方向。渲染相关贡献遵循 [AGENTS.md](../../AGENTS.md) 与[渲染优先检查规范](../../.agents/skills/futureox-rendering-first/SKILL.md)，先处理真实的交互问题。
 
+## 商业授权与付费服务
+
+遵守 [AGPL-3.0-only](../../LICENSE) 即可商用 Futureox Design。如需为闭源集成或私有化部署洽谈其他授权条款，请通过 [GitHub Issues](https://github.com/luckyzifan/futureox-design-editor/issues/new?template=commercial_support.yml) 联系我们。
+
+我们也提供内网部署协助、设计文件兼容适配与迁移、功能定制、插件与 API 集成、AI 与 MCP 工作流开发、优先修复 Bug 及团队培训等付费服务。
+
+Issue 内容公开可见。请简述需求，勿上传保密设计稿、源代码、密钥或客户资料。
+
 ## 贡献者
 
 <p>
@@ -196,6 +205,8 @@ testing/                            测试命令与回归夹具
 
 ## 许可证
 
-项目自有代码采用 [MIT License](../../LICENSE)。依赖、字体、素材和工具保留各自的许可证，见[第三方声明](../../THIRD_PARTY_NOTICES.md)。
+Futureox Design 采用 [GNU Affero 通用公共许可证第 3 版](../../LICENSE)，仅适用第 3 版（`AGPL-3.0-only`）。详见[项目声明](../../NOTICE)和[许可范围](../LICENSE_COVERAGE.md)。
+
+此前以 MIT 发布的版本保留[原有授权](../../LICENSES/MIT.txt)。依赖和单独授权的资源保留各自的许可，见[第三方声明](../../THIRD_PARTY_NOTICES.md)。
 
 Copyright (c) 2026 Cookieboty and contributors
