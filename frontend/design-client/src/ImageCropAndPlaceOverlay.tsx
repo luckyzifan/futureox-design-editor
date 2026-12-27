@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
+import { useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
 import { apply, inverse, matrixString, worldMatrix } from './geometry'
 import { rotatedResizeCursor } from './rotated-cursor'
@@ -23,8 +24,14 @@ import {
  * keeps a free drag; otherwise the box grows to the larger pointer extent so it
  * keeps following the cursor while matching the image proportions. */
 export function boxFromPoints(a: Point, b: Point, aspect: number | null): Bounds {
+  if (!Number.isFinite(a.x) || !Number.isFinite(a.y) || !Number.isFinite(b.x) || !Number.isFinite(b.y)) {
+    return { x: 0, y: 0, width: 0, height: 0 }
+  }
   const dx = b.x - a.x
   const dy = b.y - a.y
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
+    return { x: 0, y: 0, width: 0, height: 0 }
+  }
   if (!aspect || !Number.isFinite(aspect) || aspect <= 0) {
     return {
       x: dx >= 0 ? a.x : a.x + dx,
@@ -35,6 +42,9 @@ export function boxFromPoints(a: Point, b: Point, aspect: number | null): Bounds
   }
   const height = Math.max(Math.abs(dy), Math.abs(dx) / aspect)
   const width = height * aspect
+  if (!Number.isFinite(width) || !Number.isFinite(height)) {
+    return { x: 0, y: 0, width: 0, height: 0 }
+  }
   return {
     x: dx >= 0 ? a.x : a.x - width,
     y: dy >= 0 ? a.y : a.y - height,
@@ -107,7 +117,11 @@ export function InteractiveCropSvg({
     const active = drag.current
     if (!active) return
     drag.current = null
-    if (active.target.hasPointerCapture?.(active.pointerId)) active.target.releasePointerCapture(active.pointerId)
+    try {
+      if (active.target.hasPointerCapture?.(active.pointerId)) active.target.releasePointerCapture(active.pointerId)
+    } catch (error) {
+      void error
+    }
     onGestureCancelRef.current?.()
   }, [])
   useEffect(() => {
@@ -144,7 +158,11 @@ export function InteractiveCropSvg({
     if (drag.current?.pointerId !== event.pointerId) return
     event.stopPropagation()
     drag.current = null
-    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
+    try {
+      if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
+    } catch (error) {
+      void error
+    }
     onGestureEnd()
   }
   const cancel = (event: React.PointerEvent<SVGElement>) => {
@@ -152,7 +170,8 @@ export function InteractiveCropSvg({
     event.stopPropagation()
     cancelDrag()
   }
-  const hs = 8 / zoom
+  const safeZoom = Number.isFinite(zoom) && zoom > 0 ? Math.max(1e-4, zoom) : 1
+  const hs = 8 / safeZoom
   const events = {
     onPointerMove: move,
     onPointerUp: finish,
@@ -238,10 +257,10 @@ export function InteractiveCropSvg({
               y={at.y - hs / 2}
               width={hs}
               height={hs}
-              rx={1.5 / zoom}
+              rx={1.5 / safeZoom}
               fill="#ffffff"
               stroke="#0d99ff"
-              strokeWidth={1.25 / zoom}
+              strokeWidth={1.25 / safeZoom}
               style={{ cursor: rotatedResizeCursor(handle.rx - 0.5, handle.ry - 0.5, cursorMatrix) }}
               onPointerDown={event => begin(event, handle.id)}
               {...events}
@@ -313,7 +332,13 @@ export function PlaceImageStage({
   panActive?: boolean
 }) {
   const en = locale === 'en'
-  const readOnly = editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page)
+  const editorReadOnly = useEditorReadOnly(editor)
+  const protectedPage = useSyncExternalStore(
+    editor.subscribe,
+    () => isProtectedPage(editor.state.doc, editor.state.page),
+    () => isProtectedPage(editor.state.doc, editor.state.page),
+  )
+  const readOnly = editorReadOnly || protectedPage
   const [pointer, setPointer] = useState<Point | null>(null)
   const [dragBox, setDragBox] = useState<Bounds | null>(null)
   const drag = useRef<{ pointerId: number; target: HTMLDivElement; startScreen: Point; startWorld: Point } | null>(null)
@@ -336,7 +361,10 @@ export function PlaceImageStage({
   }, [])
 
   useEffect(() => {
-    if (readOnly) cancelDrag()
+    if (readOnly) {
+      cancelDrag()
+      clearPlaceImageQueue()
+    }
   }, [readOnly, cancelDrag])
 
   useEffect(() => {
@@ -375,7 +403,7 @@ export function PlaceImageStage({
     return () => window.removeEventListener('keydown', onKey, true)
   }, [cancelDrag])
 
-  if (!current) return null
+  if (!current || readOnly) return null
 
   const toScreen = (event: React.PointerEvent) => {
     const r = hostRect()

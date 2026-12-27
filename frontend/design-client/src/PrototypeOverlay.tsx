@@ -78,20 +78,30 @@ export function Overlay({
   const overlayData = useMemo(() => {
     const nodes = { ...viewDoc.nodes }
     const children = new Set<string>()
-    const visit = (target: string) => {
+    const visited = new Set<string>()
+    const stack: string[] = [id]
+    while (stack.length > 0) {
+      const target = stack.pop()
+      if (!target || visited.has(target)) continue
+      visited.add(target)
       const node = viewDoc.nodes[target]
-      if (!node || node.visible === false) return
+      if (!node || node.visible === false) continue
       children.add(target)
-      node.children.forEach(visit)
+      for (let i = node.children.length - 1; i >= 0; i--) {
+        stack.push(node.children[i])
+      }
     }
-    visit(id)
     let at = id
-    while (parents.has(at)) {
+    const seenAncestors = new Set<string>()
+    while (parents.has(at) && !seenAncestors.has(at)) {
+      seenAncestors.add(at)
       const parent = parents.get(at)
       if (!parent) break
       const siblings = nodes[parent]?.children || viewDoc.pages.find((p) => p.id === parent)?.children || []
       for (const sibling of siblings)
-        if (sibling !== at) nodes[sibling] = { ...nodes[sibling], visible: false }
+        if (sibling !== at && Object.hasOwn(nodes, sibling) && nodes[sibling]) {
+          nodes[sibling] = { ...nodes[sibling], visible: false }
+        }
       at = parent
     }
     return { nodes, children }
@@ -117,8 +127,9 @@ export function Overlay({
   const scrollX = overflow === 'horizontal' || overflow === 'both'
   const scrollY = overflow === 'vertical' || overflow === 'both'
   const scrollable = !transparent && (scrollX || scrollY)
-  const contentWidth = box.width * zoom
-  const contentHeight = box.height * zoom
+  const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1
+  const contentWidth = Number.isFinite(box.width * safeZoom) ? Math.max(0, box.width * safeZoom) : 0
+  const contentHeight = Number.isFinite(box.height * safeZoom) ? Math.max(0, box.height * safeZoom) : 0
   const scrollContextRef = useRef({ doc, pageId, view, overlayEntryTable, children, box, zoom, scrollable, scrollX, scrollY })
   scrollContextRef.current = { doc, pageId, view, overlayEntryTable, children, box, zoom, scrollable, scrollX, scrollY }
   useEffect(() => {
@@ -126,16 +137,26 @@ export function Overlay({
     const ctx = scrollContextRef.current
     if (!ctx.children.has(scrollRequest.target)) return
     const cancels: Array<() => void> = []
+    const safeOffset = scrollRequest.offset
+      ? {
+          x: Number.isFinite(scrollRequest.offset.x) ? scrollRequest.offset.x : 0,
+          y: Number.isFinite(scrollRequest.offset.y) ? scrollRequest.offset.y : 0,
+        }
+      : undefined
     if (ctx.view.ranges.size > 0) {
-      const { moves } = planNestedScrollTo(ctx.doc, ctx.pageId, ctx.view.ranges, scrollRequest.target, scrollRequest.offset)
+      const { moves } = planNestedScrollTo(ctx.doc, ctx.pageId, ctx.view.ranges, scrollRequest.target, safeOffset)
       if (moves.size > 0) {
-        if (!scrollRequest.transitionMs || reducedMotionRequested()) {
+        const transitionMs =
+          typeof scrollRequest.transitionMs === 'number' && Number.isFinite(scrollRequest.transitionMs) && scrollRequest.transitionMs > 0
+            ? scrollRequest.transitionMs
+            : 0
+        if (!transitionMs || reducedMotionRequested()) {
           const next = { ...scrollOffsetsRef.current }
           for (const [ancId, move] of moves) next[ancId] = move.to
           scrollOffsetsRef.current = next
           setScrollOffsets(next)
         } else {
-          const stopClock = startTransitionClock(scrollRequest.transitionMs, t => {
+          const stopClock = startTransitionClock(transitionMs, t => {
             const eased = prototypeEase(scrollRequest.transitionEasing, t, scrollRequest.transitionSpringParams)
             setScrollOffsets(prev => {
               const next = { ...prev }
@@ -155,12 +176,20 @@ export function Overlay({
     } else if (ctx.scrollable && element.current) {
       const targetEntry = ctx.overlayEntryTable.get(scrollRequest.target)
       if (targetEntry) {
-        const targetLeft = Math.max(0, (targetEntry.bounds.x - ctx.box.x + (scrollRequest.offset?.x ?? 0)) * ctx.zoom)
-        const targetTop = Math.max(0, (targetEntry.bounds.y - ctx.box.y + (scrollRequest.offset?.y ?? 0)) * ctx.zoom)
+        const offsetX = typeof scrollRequest.offset?.x === 'number' && Number.isFinite(scrollRequest.offset.x) ? scrollRequest.offset.x : 0
+        const offsetY = typeof scrollRequest.offset?.y === 'number' && Number.isFinite(scrollRequest.offset.y) ? scrollRequest.offset.y : 0
+        const rawLeft = (targetEntry.bounds.x - ctx.box.x + offsetX) * ctx.zoom
+        const rawTop = (targetEntry.bounds.y - ctx.box.y + offsetY) * ctx.zoom
+        const targetLeft = Number.isFinite(rawLeft) ? Math.max(0, rawLeft) : 0
+        const targetTop = Number.isFinite(rawTop) ? Math.max(0, rawTop) : 0
+        const transitionMs =
+          typeof scrollRequest.transitionMs === 'number' && Number.isFinite(scrollRequest.transitionMs) && scrollRequest.transitionMs > 0
+            ? scrollRequest.transitionMs
+            : 0
         cancels.push(animatePrototypeScroll(element.current, {
           left: ctx.scrollX ? targetLeft : 0,
           top: ctx.scrollY ? targetTop : 0,
-        }, scrollRequest.transitionMs ?? 0, scrollRequest.transitionEasing, undefined, scrollRequest.transitionSpringParams))
+        }, transitionMs, scrollRequest.transitionEasing, undefined, scrollRequest.transitionSpringParams))
       }
     }
     if (!cancels.length) return
@@ -316,13 +345,16 @@ export function Overlay({
       const ownerComp = node?.instance?.componentId ?? (node?.instanceOrigin ? doc.nodes[node.instanceOrigin.owner]?.instance?.componentId ?? '' : '')
       effectivePrototypeInteractions(doc, target).forEach((e, idx) => {
         if (e.trigger !== 'after-delay') return
-        const key = `${target}:${ownerComp}:${idx}:${e.delayMs || 0}`
+        const rawDelay = e.delayMs
+        if (rawDelay !== undefined && (!Number.isFinite(rawDelay) || rawDelay < 0)) return
+        const delayMs = rawDelay ?? 0
+        const key = `${target}:${ownerComp}:${idx}:${delayMs}`
         activeKeys.add(key)
         if (!map.has(key) && !fired.has(key)) map.set(key, window.setTimeout(() => {
           map.delete(key)
           fired.add(key)
           dispatchRef.current(target, e.trigger, e)
-        }, e.delayMs || 0))
+        }, delayMs))
       })
     }
     for (const [key, timer] of [...map.entries()]) {
@@ -381,9 +413,9 @@ export function Overlay({
           <KernelSurface
             document={previousIsolatedDoc}
             pageId={pageId}
-            width={Math.ceil(contentWidth)}
-            height={Math.ceil(contentHeight)}
-            view={{ x: -box.x * zoom, y: -box.y * zoom, zoom }}
+            width={Math.max(1, Math.ceil(contentWidth))}
+            height={Math.max(1, Math.ceil(contentHeight))}
+            view={{ x: -box.x * safeZoom, y: -box.y * safeZoom, zoom: safeZoom }}
             grid={false}
             suppressLoadingPlaceholder
             gpuFallbackOnBusy
@@ -391,13 +423,13 @@ export function Overlay({
         </div>
       )}
       <div style={dissolveOpacity !== undefined ? { opacity: dissolveOpacity } : undefined}>
-      {transparent ? <TransparentOverlay doc={viewDoc} id={id} pageId={pageId} box={box} zoom={zoom} onReadyStateChange={handleTransparentReadyChange} /> :
+      {transparent ? <TransparentOverlay doc={viewDoc} id={id} pageId={pageId} box={box} zoom={safeZoom} onReadyStateChange={handleTransparentReadyChange} /> :
       <KernelSurface
         document={{ ...viewDoc, nodes }}
         pageId={pageId}
         width={Math.max(1, Math.floor(contentWidth + 1e-6))}
         height={Math.max(1, Math.floor(contentHeight + 1e-6))}
-        view={{ x: -box.x * zoom, y: -box.y * zoom, zoom }}
+        view={{ x: -box.x * safeZoom, y: -box.y * safeZoom, zoom: safeZoom }}
         grid={false}
         suppressLoadingPlaceholder
         gpuFallbackOnBusy

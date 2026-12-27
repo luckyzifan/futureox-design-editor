@@ -7,6 +7,7 @@ import { utf8ByteLength } from './shared/encoding'
 import { clearNonLayoutSizing } from './layout-sizing'
 import { node as createSceneNode, uid, type DesignDocument, type DesignNode, type Matrix, type Point } from './model'
 import type { OperationStatus } from './operation-status-messages'
+import { commitPendingEdits } from './pending-edits'
 import { scenePoseSource } from './pose-document'
 import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { readSliceIncludedLayerIds, setSliceIncludedLayerIds } from './slice-export-layers'
@@ -18,14 +19,22 @@ const mul=(a:Matrix,b:Matrix):Matrix=>[a[0]*b[0]+a[2]*b[1],a[1]*b[0]+a[3]*b[1],a
 const identity=():Matrix=>[1,0,0,1,0,0]
 const finite=(v:unknown,max=1e7):v is number=>typeof v==='number'&&Number.isFinite(v)&&Math.abs(v)<=max
 const point=(v:unknown):v is Point=>!!v&&typeof v==='object'&&Object.keys(v).length===2&&finite((v as Point).x)&&finite((v as Point).y)
-function checkTransform(t:Matrix) { if(t.some(v=>!finite(v,1e9))||Math.abs(t[0]*t[3]-t[1]*t[2])<1e-12)throw Error('重复变换超出精度预算') }
+const REPEAT_PRECISION_ERROR: Record<InterfaceLocale, string> = {
+  'zh-CN': '重复变换超出精度预算',
+  en: 'Repeat transform exceeds precision budget.',
+}
+const REPEAT_INVALID_PARAMS_ERROR: Record<InterfaceLocale, string> = {
+  'zh-CN': '重复变换参数无效：次数 1–256，正缩放 0.01–100',
+  en: 'Invalid repeat transform parameters: count must be 1–256 and scale must be 0.01–100.',
+}
+function checkTransform(t:Matrix,locale:InterfaceLocale=interfacePreference.getSnapshot().locale) { if(t.some(v=>!finite(v,1e9))||Math.abs(t[0]*t[3]-t[1]*t[2])<1e-12)throw Error(REPEAT_PRECISION_ERROR[locale]) }
 export function repeatStep(r:RepeatTransform):Matrix {
  const s=Math.sin(r.rotation),c=Math.cos(r.rotation),a=c*r.scale.x,b=s*r.scale.x,d=c*r.scale.y,e=-s*r.scale.y
  return [a,b,e,d,r.translation.x+r.pivot.x-a*r.pivot.x-e*r.pivot.y,r.translation.y+r.pivot.y-b*r.pivot.x-d*r.pivot.y]
 }
-export function validateRepeat(r:RepeatTransform) {
- if(!r||typeof r!=='object'||Object.keys(r).sort().join(',')!=='count,pivot,rotation,scale,translation'||!Number.isInteger(r.count)||r.count<1||r.count>256||!point(r.translation)||!point(r.pivot)||!point(r.scale)||!finite(r.rotation,Math.PI*2*100)||r.scale.x<0.01||r.scale.x>100||r.scale.y<0.01||r.scale.y>100)throw Error('重复变换参数无效：次数 1–256，正缩放 0.01–100')
- let power=identity();for(let i=1;i<r.count;i++){power=mul(repeatStep(r),power);checkTransform(power)}
+export function validateRepeat(r:RepeatTransform,locale:InterfaceLocale=interfacePreference.getSnapshot().locale) {
+ if(!r||typeof r!=='object'||Object.keys(r).sort().join(',')!=='count,pivot,rotation,scale,translation'||!Number.isInteger(r.count)||r.count<1||r.count>256||!point(r.translation)||!point(r.pivot)||!point(r.scale)||!finite(r.rotation,Math.PI*2*100)||r.scale.x<0.01||r.scale.x>100||r.scale.y<0.01||r.scale.y>100)throw Error(REPEAT_INVALID_PARAMS_ERROR[locale])
+ let power=identity();for(let i=1;i<r.count;i++){power=mul(repeatStep(r),power);checkTransform(power,locale)}
 }
 export const hasRepeats=(d:DesignDocument)=>{
  for(const id in d.nodes){if(!Object.hasOwn(d.nodes,id))continue;if(d.nodes[id].repeat!==undefined)return true}
@@ -345,6 +354,20 @@ function componentSetSubtreeHasVariantRepeat(
   return false
 }
 
+function subtreeHasComponentSetVariantRepeat(
+  d: DesignDocument,
+  id: string,
+  seen = new Set<string>(),
+): boolean {
+  if (seen.has(id)) return false
+  seen.add(id)
+  const n = d.nodes[id]
+  if (!n || n.instanceOrigin) return false
+  if (n.componentSet && componentSetSubtreeHasVariantRepeat(d, id)) return true
+  if (n.instance) return false
+  return n.children.some(childId => subtreeHasComponentSetVariantRepeat(d, childId, seen))
+}
+
 export type BakeRepeatsBlockReason = 'protected' | 'locked' | 'component-set-variant'
 
 export function bakeRepeatsBlockReason(
@@ -373,6 +396,9 @@ export function bakeRepeatsBlockReason(
     }
     if ((n.componentSet || (n.kind === 'section' && !n.component && !n.instance && isInsideComponentSetStructure(d, id, parents))) &&
         componentSetSubtreeHasVariantRepeat(d, id)) {
+      return 'component-set-variant'
+    }
+    if (subtreeHasComponentSetVariantRepeat(d, id)) {
       return 'component-set-variant'
     }
   }
@@ -405,9 +431,20 @@ export function bakeRepeatsInDocument(
   const bakedSelection: string[] = []
   const expandedBySource = new Map<string, string[]>()
   const allSnapshots: Record<string, DesignNode> = {}
-  const uniqueTargets = [...new Set(targetIds)].filter(id => {
+  const candidateTargets = [...new Set(targetIds)].filter(id => {
     const n = d.nodes[id]
     return !!n && !n.instanceOrigin && !isEffectivelyLocked(d, id, parents) && parentChildren.has(id) && subtreeHasRepeat(d, id)
+  })
+  const candidateSet = new Set(candidateTargets)
+  const uniqueTargets = candidateTargets.filter(id => {
+    let at = parents.get(id)
+    const visited = new Set<string>()
+    while (at && !visited.has(at)) {
+      visited.add(at)
+      if (candidateSet.has(at)) return false
+      at = parents.get(at)
+    }
+    return true
   })
 
   for (const rootId of uniqueTargets) {
@@ -667,6 +704,12 @@ export function executeBakeSelectionRepeats(
   },
   selected?: readonly string[],
 ) {
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) {
+    return { status: 'rejected' as const, revision: editor.state.version }
+  }
+  if (!commitPendingEdits(editor)) {
+    return { status: 'rejected' as const, revision: editor.state.version }
+  }
   if (editor.readOnly || editor.state.busy || editor.interactionActive) {
     return { status: 'rejected' as const, revision: editor.state.version }
   }
