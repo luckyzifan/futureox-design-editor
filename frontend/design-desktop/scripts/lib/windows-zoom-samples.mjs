@@ -2,6 +2,19 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import path from 'node:path'
 
+// Count long Viz intervals without inferring a missed scanout or which
+// surface was displayed. A refresh period comes only from the host display.
+export function refreshGaps(gaps, hz) {
+  if (!Number.isFinite(hz) || hz <= 0 || hz > 1000) return undefined
+  assert.ok(gaps.length > 0 && gaps.every(ms => Number.isFinite(ms) && ms > 0))
+  const periodMs = 1000 / hz
+  return {
+    periodMs,
+    overTwoPeriods: gaps.filter(ms => ms > 2 * periodMs).length,
+    overFourPeriods: gaps.filter(ms => ms > 4 * periodMs).length,
+  }
+}
+
 // Only compare feedback within a single active input window. A feedback
 // timestamp is not a claim that this input has already changed the pixels.
 export function activeWindows(times, wheels, starts, ends) {

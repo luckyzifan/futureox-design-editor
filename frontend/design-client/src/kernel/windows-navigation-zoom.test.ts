@@ -20,6 +20,28 @@ test('Windows AC isolated wheel repair observes refresh period and stable frames
   }
 })
 
+test('240 Hz AC cadence follows the reference across jitter, eviction and reversal', () => {
+  for (const settleHz of [undefined, 240]) {
+    const windows = begin()
+    const reference = begin()
+    let now = 0
+    const compare = (at: number) => {
+      expect(windows.frame(at, 240, settleHz, true, false))
+        .toEqual(reference.frame(at, 240, settleHz, false, false))
+    }
+    for (const sign of [1, -1]) {
+      for (const [index, dt] of [8, 8, 9, 6, 12, 7, 9, 8, 17, 8, 12, 7, 5, 7, 9, 10, 9, 8].entries()) {
+        now += dt
+        const target = view(1.1 + sign * (index + 1) / 100)
+        windows.update(target, now)
+        reference.update(target, now)
+        for (let elapsed = 0; elapsed < 5; elapsed += 1000 / 240) compare(now + elapsed)
+      }
+    }
+    for (let i = 2; i < 50; i++) compare(now + i * 1000 / 240)
+  }
+})
+
 test('sustained callbacks at 200 Hz and above keep the Windows quiet floor', () => {
   for (const hz of [200, 240, 360]) {
     const wheel = begin()

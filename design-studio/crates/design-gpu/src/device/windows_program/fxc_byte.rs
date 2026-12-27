@@ -118,7 +118,56 @@ pub(super) fn compact_export(source: &mut String) -> Result<(), &'static str> {
  return result;
 ",
     );
+    device_normalization(source)?;
     super::fxc_rounded_ops(source)
+}
+
+// After clamping each byte to alpha, four device taps contribute
+// 0..=4080 Q4 units. Normalize against 255 * 16 in integer space.
+// A high byte of 255 selects the next exponent. The numerator is
+// strictly below 255 << 24, so adding 127 cannot overflow. Since the
+// divisor is odd there is no halfway case. Fold the implicit leading
+// bit into the exponent and select exact zero for the empty channel.
+fn device_normalization(source: &mut String) -> Result<(), &'static str> {
+    let (_, rest) = source
+        .split_once("fn figmaNormalizeQ4(q:u32)->f32 {")
+        .ok_or(INVALID)?;
+    let (body, _) = super::take_block(rest)?;
+    let original = [
+        "if(q==0u){return 0.0;}",
+        "let msb:u32=figmaMsb32(q);",
+        "var exponent:i32=i32(msb)-8;",
+        "if(msb>=7u){",
+        "if(q>=(255u<<(msb-7u))){exponent=exponent+1;}",
+        "}",
+        "let numerator:u32=q<<u32(23-exponent);",
+        "var significand:u32=numerator/255u;",
+        "let remainder:u32=numerator%255u;",
+        "if(remainder>=128u){significand=significand+1u;}",
+        "let bits:u32=(u32(exponent+123)<<23u)|(significand-8388608u);",
+        "return bitcast<f32>(bits);",
+    ];
+    if !body
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .eq(original)
+    {
+        return Err(INVALID);
+    }
+    let start = source.len() - rest.len();
+    source.replace_range(
+        start..start + body.len(),
+        "
+ let msb=firstLeadingBit(q|1u);
+ let aligned=q<<(31u-msb);
+ let carry=select(0u,1u,aligned>=0xff000000u);
+ let significand=((aligned>>carry)+127u)/255u;
+ let bits=((msb+114u+carry)<<23u)+significand;
+ return bitcast<f32>(select(0u,bits,q!=0u));
+",
+    );
+    Ok(())
 }
 
 pub(super) fn prepare(source: &mut String) -> Result<(), &'static str> {
@@ -185,6 +234,7 @@ mod tests {
                 assert_eq!(active.contains("fn softwareBlendBytes("), !scalar);
                 if scalar {
                     assert!(active.contains("let dst=figmaExactByteValue(previous);"));
+                    assert!(active.contains("let aligned=q<<(31u-msb);"));
                     assert!(active.contains("let encoded=figmaEncodeUnorm8(value);"));
                     assert_eq!(active.matches("figmaDevicePair(source").count(), 4);
                 }
@@ -194,9 +244,25 @@ mod tests {
     }
 
     #[test]
+    fn device_q4_is_bit_exact_including_exponent_carries() {
+        for q in 0..=4080u32 {
+            let msb = (q | 1).ilog2();
+            let aligned = q << (31 - msb);
+            let carry = u32::from(aligned >= 0xff00_0000);
+            let significand = ((aligned >> carry) + 127) / 255;
+            let bits = ((msb + 114 + carry) << 23) + significand;
+            let exact = (f64::from(q) / 4080.0) as f32;
+            assert_eq!(if q == 0 { 0 } else { bits }, exact.to_bits(), "q={q}");
+        }
+    }
+
+    #[test]
     fn byte_paths_fail_closed_on_changed_channel_or_mask() {
         let (programs, _, _) = sources(true, Some("fxc"), false).unwrap();
         for drift in [
+            programs
+                .byte
+                .replace("if(remainder>=128u)", "if(remainder>128u)"),
             programs
                 .byte
                 .replace("figmaEncodeUnorm8(value.w)", "figmaEncodeUnorm8(value.y)"),

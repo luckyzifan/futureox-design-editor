@@ -6,6 +6,8 @@
 //! presentation for Electron 44's `sharedTexture` → `VideoFrame` path.
 
 mod dxgi_stub;
+#[cfg(windows)]
+mod dxgi_pool;
 #[cfg(target_os = "macos")]
 mod iosurface_metal;
 mod napi_helpers;
@@ -34,7 +36,8 @@ unsafe extern "C" fn js_addon_info(env: napi_env, _info: napi_callback_info) -> 
                 env,
                 obj,
                 "sharedTextureSupported",
-                create_bool(env, cfg!(target_os = "macos"))?,
+                create_bool(env, cfg!(target_os = "macos") ||
+                    (cfg!(windows) && probe_ready && crate::dxgi_stub::direct_surface_env_enabled()))?,
             )?;
             set_named_property(
                 env,
@@ -201,9 +204,14 @@ unsafe extern "C" fn js_render_shared_texture(
                     set_named_property(
                         env,
                         obj,
-                        "ioSurface",
+                        if cfg!(windows) { "ntHandle" } else { "ioSurface" },
                         create_buffer_copy(env, &out.io_surface_bytes)?,
                     )?;
+                    #[cfg(windows)]
+                    {
+                        set_named_property(env, obj, "vendorId", create_u32(env, out.dxgi_ids.0)?)?;
+                        set_named_property(env, obj, "deviceId", create_u32(env, out.dxgi_ids.1)?)?;
+                    }
                     set_named_property(
                         env,
                         obj,
@@ -554,7 +562,9 @@ unsafe extern "C" fn js_compile_gpu_packet(
 }
 
 /// Standard Node-API v8 module initializer resolved by Node 24 and Electron 44.
-#[unsafe(no_mangle)]
+// A Windows Rust unit-test executable has no Electron import table.
+// Only the actual DLL needs to retain and export the Node entry point.
+#[cfg_attr(not(all(windows, test)), unsafe(no_mangle))]
 pub unsafe extern "C" fn napi_register_module_v1(
     env: napi_env,
     exports: napi_value,

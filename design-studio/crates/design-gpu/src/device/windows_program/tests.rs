@@ -1,5 +1,32 @@
 use super::*;
 
+#[test]
+fn fxc_captured_spectrum_rounds_the_fused_tap_only_once() {
+    for dispersion in [0., 0.001, 0.3, 1.] {
+        let mut u = [-42.; 256];
+        u[40] = dispersion;
+        let before = u;
+        prepare_glass_spectrum(&mut u, true);
+        assert_eq!(u[..64], before[..64]);
+        assert_eq!(u[97..], before[97..]);
+        let mut weights = 0.0_f32;
+        for tap in 0..8 {
+            // Binary64 represents the small integer product and difference
+            // exactly. The captured shader rounds only at the end of fmaRN.
+            let t = (tap as f64 * f64::from(0.14285715_f32) - 0.5) as f32;
+            let weight = 1.0 - (t * 2.0).abs();
+            let row = 64 + 4 * tap;
+            for (lane, offset) in [0.5, 0.0, -0.5].into_iter().enumerate() {
+                let product = (f64::from(t + offset) * f64::from(dispersion)) as f32;
+                assert_eq!(u[row + lane].to_bits(), (1.0 + product).to_bits());
+            }
+            assert_eq!(u[row + 3].to_bits(), weight.to_bits());
+            weights += weight;
+        }
+        assert_eq!(u[96].to_bits(), weights.to_bits());
+    }
+}
+
 pub(super) fn validate(shader: &str) {
     let parsed = naga::front::wgsl::parse_str(shader).unwrap();
     naga::valid::Validator::new(
@@ -493,7 +520,7 @@ fn fxc_spectrum_matches_separately_rounded_binary32_taps() {
     for dispersion in [0., 0.001, 0.3, 1.] {
         u[40] = dispersion;
         let before = u;
-        prepare_glass_spectrum(&mut u);
+        prepare_glass_spectrum(&mut u, false);
         assert_eq!(u[..64], before[..64]);
         assert_eq!(u[97..], before[97..]);
         let mut weights = 0.0_f32;
@@ -545,7 +572,7 @@ fn windows_shaders_validate_for_both_compilers_and_byte_and_float_surfaces() {
         let compact = reachable::paint_source(&specialized).unwrap();
         assert_eq!(compact.matches("materialSample(").count(), 2);
         assert_eq!(compact.matches("materialRoot5(").count(), 2);
-        assert_eq!(programs.float.contains("fn fxcExactGlass("), compiler == "fxc");
+        assert!(programs.float.contains("fn fxcExactGlass("));
         validate(&area);
         validate(&filter);
         let float = programs.float.replace("\r\n", "\n").replace('\n', "\r\n");

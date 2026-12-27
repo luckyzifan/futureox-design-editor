@@ -58,6 +58,7 @@ pub(super) fn specialize(source: &mut String, captured: bool) -> Result<(), &'st
 // captured FMA distinct from the separately rounded local operations.
 fn compact_fxc(source: &mut String, captured: bool) -> Result<(), &'static str> {
     super::dx12_material::byte_optics(source, captured)?;
+    use_spectrum(source, captured)?;
     super::fxc_rounded_ops(source)?;
     super::compact_rounded_vectors(source)?;
     let (from, expression) = if captured {
@@ -91,4 +92,39 @@ fn compact_fxc(source: &mut String, captured: bool) -> Result<(), &'static str> 
 fn body_start(source: &str, name: &str) -> Result<usize, &'static str> {
     let at = source.find(name).ok_or(INVALID)?;
     Ok(at + source[at..].find('{').ok_or(INVALID)? + 1)
+}
+
+// Only the two FXC hardware slots get here. The matching CPU routine
+// writes these eight rows on every draw, including on a PSO cache hit.
+fn use_spectrum(source: &mut String, captured: bool) -> Result<(), &'static str> {
+    let start = body_start(source, "fn analyticGlass(")?;
+    let (body, _) = take_block(&source[start..])?;
+    let tap = if captured {
+        "t=fmaRN(f32(tap),0.14285715,-0.5);"
+    } else {
+        "t=addRN(mulRN(f32(tap),0.14285715),-0.5);"
+    };
+    let mut out = body.to_owned();
+    for (from, to) in [
+        ("var weights:f32=0.;", "let weights=u(24).x;"),
+        ("var t:f32=0.;", "let spectrum=u(16u+tap);"),
+        (tap, ""),
+        (
+            "let weight:f32=addRN(1.,-abs(mulRN(t,2.)));",
+            "let weight=spectrum.w;",
+        ),
+        (
+            "let phase:f32=addRN(t,addRN(0.5,-mulRN(f32(channel),0.5)));",
+            "",
+        ),
+        ("addRN(1.,mulRN(phase,dispersion))", "spectrum[channel]"),
+        ("weights=addRN(weights,weight);", ""),
+    ] {
+        if out.matches(from).count() != 1 {
+            return Err(INVALID);
+        }
+        out = out.replacen(from, to, 1);
+    }
+    source.replace_range(start..start + body.len(), &out);
+    Ok(())
 }

@@ -28,7 +28,7 @@ async fn dx12_four_target_stages_use_distinct_artifacts() {
         .await
         .unwrap();
     let cache = gpu.dx12_artifacts.as_ref().expect("DX12 cache required");
-    let u = [0.0; 256];
+    let mut u = [0.0; 256];
     let slot = gpu.paint_slot(0, &u);
     for target in [
         super::windows_program::PaintTarget::Byte,
@@ -39,7 +39,7 @@ async fn dx12_four_target_stages_use_distinct_artifacts() {
     }
     assert!(cache.quad.get().is_some());
     assert!(gpu.area_stages(true, None).unwrap().1.is_some());
-    gpu.byte_planes_pipeline(&u).unwrap();
+    gpu.byte_planes_pipeline(&mut u).unwrap();
     gpu.area_planes_pipeline(None).unwrap();
     gpu.check_errors().unwrap();
 }

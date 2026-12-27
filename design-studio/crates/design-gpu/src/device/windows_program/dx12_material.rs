@@ -98,8 +98,11 @@ mod tests {
             assert!(active.contains("mulRN(tint[i],result.a)"));
             assert!(!active.contains("fn bsBilinearWide("));
             assert!(active.contains("fn figmaSampleQ8Pair("));
+            assert!(active.contains("let spectrum=u(16u+tap);"));
+            assert!(active.contains("let weights=u(24).x;"));
+            assert!(!active.contains("f32(tap)"));
             assert_eq!(
-                active.contains("fmaRN(f32(tap)"),
+                active.contains("fmaRN(value[i],weight,result[i])"),
                 key == CAPTURED_BYTE_GLASS
             );
             super::super::tests::validate(&active);
