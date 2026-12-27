@@ -4552,9 +4552,9 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       this.periodicFence = undefined
       const epoch = this.resourceEpoch
       const coveredCompletion = this.waitForQueue(waitReason)
-      if (waitReason === 'interaction' && !byteTentSnapshot.length && !retiredTables.length) {
-        // All commands in this scope have been submitted. Observe validation
-        // while the existing pose fence is in flight, and require both.
+      // Check submitted Windows display tiles while the queue drains. Keep both completion gates.
+      const overlap = this.coldStartPrograms && captured && !this.hdr && !transfer && !readback && !timingRead && !this.linearCapture
+      if ((waitReason === 'interaction' || overlap) && !byteTentSnapshot.length && !retiredTables.length) {
         pendingValidation = this.popFrameScope().then(
           value => ({status: 'fulfilled', value}),
           reason => ({status: 'rejected', reason}),

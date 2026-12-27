@@ -112,6 +112,7 @@ async function exercise({ page, expect, note, settleSelection }, canvas, target)
     const { current } = await exactFrame(page, { zoom: original.zoom, afterRevision: revision, timeoutMs: 60_000 })
     revision = describeAcceptedZoomFrame(current).revision
     assert.ok(Number.isFinite(revision), 'CHILD_REVISION_MISSING')
+    return current.tiles.length === 1 ? current.tiles[0] : undefined
   }
   await nextFrame()
   // Exercise a completed Windows standby as well as prompt input. Keep the
@@ -142,10 +143,20 @@ async function exercise({ page, expect, note, settleSelection }, canvas, target)
         return !state.active && state.version > prior.version
       }, { timeout: 8000 }).toBe(true)
       const committed = phases && performance.now()
-      await nextFrame()
+      const frame = await nextFrame()
       const ready = performance.now()
       releaseMs.push(Math.round(ready - start))
-      if (phases) phases.push({ commitMs: Math.round(committed - start), frameMs: Math.round(ready - committed) })
+      if (phases) {
+        // Reuse the accepted frame snapshot. These are renderer counters,
+        // not additional intervals to add to the release clock.
+        const counters = {}
+        for (const key of ['tilesRendered', 'viewportTilesRendered', 'cacheHits', 'compileMs', 'graphMs',
+          'finishMs', 'checkpointMs', 'pipelineWallMs', 'preparationWaitMs', 'overlappedPreparations', 'refineMs']) {
+          if (frame?.[key] && Number.isFinite(+frame[key])) counters[key] = +frame[key]
+        }
+        phases.push({ commitMs: Math.round(committed - start), frameMs: Math.round(ready - committed),
+          ...(frame && { retained: frame.retainedCommit === 'true' }), ...counters })
+      }
       const after = await observer.evaluate(snapshot => snapshot(true))
       if (target.verifySteps || target.verifyPixels) {
         await expect(canvas.getByTestId('canvas-selection-outline').first()).toBeVisible()
