@@ -158,10 +158,12 @@ test('an async plugin rejection is shown and does not commit the queued rectangl
   })
   expect(editor.state.version).toBe(version)
   expect(Object.values(editor.state.doc.nodes).map(node => node.name)).not.toContain('QA before async rejection')
-  const sample = [...document.querySelectorAll('button')].find(button => button.textContent === 'Run sample plugin')
   const stop = [...document.querySelectorAll('button')].find(button => button.textContent === 'Stop plugin')
+  expect(stop).toBeUndefined()
+  expect(document.querySelector('.plugin-panel')?.getAttribute('data-running')).toBe('false')
+  await act(async () => { document.querySelector<HTMLButtonElement>('[data-testid="plugin-dev-tools-toggle"]')?.click() })
+  const sample = [...document.querySelectorAll('button')].find(button => button.textContent === 'Run sample plugin') as HTMLButtonElement | undefined
   expect(sample?.disabled).toBe(false)
-  expect(stop?.disabled).toBe(true)
 })
 
 test('command schema overrides defaults, sends entered values only to the chosen command, and an empty schema suppresses the form', async () => {
@@ -254,10 +256,9 @@ test('a one-shot plugin without closePlugin releases the panel, keeps its notifi
   })
   await act(async () => {
     await vi.waitFor(() => {
-      const sample = [...document.querySelectorAll('button')].find(button => button.textContent === 'Run sample plugin') as HTMLButtonElement | undefined
-      const stop = [...document.querySelectorAll('button')].find(button => button.textContent === 'Stop plugin') as HTMLButtonElement | undefined
-      expect(sample?.disabled).toBe(false)
-      expect(stop?.disabled).toBe(true)
+      const stop = [...document.querySelectorAll('button')].find(button => button.textContent === 'Stop plugin')
+      expect(stop).toBeUndefined()
+      expect(document.querySelector('.plugin-panel')?.getAttribute('data-running')).toBe('false')
     }, { timeout: 20_000 })
   })
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
@@ -470,10 +471,9 @@ test('closing the plugin UI during async startup stops the run and releases list
       expect(storageRequested).toBe(true)
       expect(storageEnded).toBe(true)
       expect(uiMessageUnsubscribed).toBe(true)
-      const sample = [...document.querySelectorAll('button')].find(button => button.textContent === 'Run sample plugin') as HTMLButtonElement | undefined
-      const stop = [...document.querySelectorAll('button')].find(button => button.textContent === 'Stop plugin') as HTMLButtonElement | undefined
-      expect(sample?.disabled).toBe(false)
-      expect(stop?.disabled).toBe(true)
+      const stop = [...document.querySelectorAll('button')].find(button => button.textContent === 'Stop plugin')
+      expect(stop).toBeUndefined()
+      expect(document.querySelector('.plugin-panel')?.getAttribute('data-running')).toBe('false')
     }, { timeout: 20_000 })
   })
   expect(Object.values(editor.state.doc.nodes).some(node => node.name === 'AfterUiClosed')).toBe(false)

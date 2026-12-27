@@ -143,7 +143,8 @@ describe('#4717 plugin runtime and panel regressions', () => {
       const beforeCalls = closeUiCalls
       await act(async () => { stopBtn.click() })
       expect(closeUiCalls).toBeGreaterThan(beforeCalls)
-      expect(stopBtn.disabled).toBe(true)
+      expect(document.querySelector('[data-testid="plugin-stop-btn"]')).toBeNull()
+      expect(document.querySelector('.plugin-panel')?.getAttribute('data-running')).toBe('false')
       expect(loadFolderBtn.disabled).toBe(false)
       expect(loadArchiveBtn.disabled).toBe(false)
       expect(document.body.textContent).not.toContain('插件界面在单独的沙箱窗口中打开。')

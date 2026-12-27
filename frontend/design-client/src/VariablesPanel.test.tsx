@@ -111,7 +111,7 @@ test('keyboard duplication reveals the copy on its sorted variable page', async 
 
  test('collection and typed variable controls commit atomic changes and UI edits survive binary disk reopen', async () => {
   const e = editor(); await act(async () => root.render(<VariablesPanel editor={e} />))
-  type(label('集合名称'), 'Tokens'); click(button('新建集合')); click(button('+ 数值'))
+  click(label('新建集合')); finish('编辑集合名称', 'Tokens'); click(button('+ 数值'))
   const id = Object.keys(e.state.doc.designSystem!.variables)[0], cid = Object.keys(e.state.doc.designSystem!.collections)[0]
   finish('变量名称', 'Spacing/base')
   const before = e.state.doc, version = e.state.version

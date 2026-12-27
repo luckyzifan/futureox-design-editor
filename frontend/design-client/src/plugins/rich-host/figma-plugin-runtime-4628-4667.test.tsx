@@ -548,7 +548,8 @@ describe('PluginPanel regressions (#4629, #4631, #4633, #4634, #4651)', () => {
       await act(async () => { stopBtn.click() })
       expect(closeUiCalls).toBeGreaterThan(beforeCloseCalls)
       expect(loadFolderBtn.disabled).toBe(false)
-      expect(stopBtn.disabled).toBe(true)
+      expect(document.querySelector('[data-testid="plugin-stop-btn"]')).toBeNull()
+      expect(document.querySelector('.plugin-panel')?.getAttribute('data-running')).toBe('false')
       expect(document.body.textContent).not.toContain('插件界面在单独的沙箱窗口中打开。')
 
       // 4. Deferred download-saved notice arriving AFTER plugin stop/close still shows (#4629).

@@ -37,6 +37,11 @@ afterEach(async () => {
 async function renderPanel(uiMode: 'sketch' | 'figma', locale: 'zh-CN' | 'en' = 'zh-CN') {
   await act(async () => { interfacePreference.set({ uiMode, locale }) })
   await act(async () => { root!.render(<PluginPanel editor={{} as Editor} onClose={() => {}} />) })
+  // #8172: API coverage table is tucked inside explicit Development tools.
+  expect(mount!.querySelector('.plugin-coverage-table')).toBeNull()
+  const devToggle = mount!.querySelector<HTMLButtonElement>('[data-testid="plugin-dev-tools-toggle"]')
+  expect(devToggle).toBeTruthy()
+  await act(async () => { devToggle!.click() })
 }
 
 /** Offsets where a readable wrap is allowed: after a dot, or before a

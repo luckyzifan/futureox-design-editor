@@ -2,10 +2,11 @@ import { resolveTypedPluginParameters, submittedPluginParameters, type PluginPar
 import { AppSelect } from '../AppSelect'
 import { HostFileInput } from '../HostFileInput'
 import { bindLocalPngDrop } from './local-png-drop'
+import { Search } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { initialPromptFormValues, PluginPromptDialog, type PluginPromptFormValues } from './PluginPromptDialog'
 import type { Editor } from '../engine'
-import { desktopBridge, type DesktopBridge, type NativePluginHostRequest, type PluginCatalogItem, type PluginCatalogSource, type PluginStorageOrigin, type PluginUiDrop } from '../desktop'
+import { desktopBridge, type DesktopBridge, type NativePluginHostRequest, type PluginStorageOrigin, type PluginUiDrop } from '../desktop'
 import { interfacePreference, useInterfacePreferences } from '../interface-preference'
 import { figmaDevMode, useFigmaDevMode } from '../figma-dev-mode'
 import { modalKeyDown, modalOwnsKeyboard } from '../modal-keyboard'
@@ -125,33 +126,11 @@ const copy = {
     rescan: '重新扫描',
     missing: '当前编辑模式无法运行这个本机插件。',
     nativeUnavailable: '原生插件需要桌面宿主执行。',
-    tabsLabel: '插件视图',
-    installedTab: '已安装',
-    discoverTab: '下载',
-    catalogSourceLabel: '插件来源',
-    catalogSources: { figma: 'Figma', sketch: 'Sketch' },
-    refresh: '刷新',
-    refreshCatalog: '刷新插件目录',
-    catalogSearch: '搜索插件',
-    catalogSearchPlaceholder: '按名称、描述或作者搜索',
-    catalogListLabel: '插件目录',
-    catalogLoading: '正在加载插件目录…',
-    catalogEmpty: '没有可下载的插件。',
-    catalogSearchEmpty: (query: string) => `没有匹配“${query}”的插件。`,
-    catalogResultCount: (count: number) => `共 ${count} 个结果`,
-    catalogTruncated: '目录结果已截断，仅显示前一部分可用插件。',
-    loadMore: '加载更多',
-    install: '安装',
-    installing: '安装中…',
-    installed: '已安装',
-    update: '更新',
-    unavailable: '不可下载',
-    catalogBy: (author: string) => `作者：${author}`,
-    catalogVersion: (version: string) => `版本 ${version}`,
-    catalogUpdated: (updated: string) => `更新于 ${updated}`,
-    catalogLicense: (license: string) => `许可证：${license}`,
-    catalogInstalling: (name: string) => `正在安装 ${name}…`,
-    catalogInstallSuccess: (name: string) => `已安装插件：${name}`,
+    installedSearchLabel: '搜索已安装插件',
+    installedSearchPlaceholder: '搜索已安装插件或命令…',
+    installedSearchEmpty: (query: string) => `没有匹配“${query}”的本机插件。`,
+    clearSearch: '清除搜索',
+    devTools: '开发工具',
     folderInstalled: (name: string) => `已安装插件：${name}`,
     sketchCaseRepairTitle: '修复 Sketch 脚本路径大小写',
     sketchCaseRepairPrompt: '此 Sketch 插件清单中的脚本路径大小写与包内文件不一致。确认后将仅在导入的内存副本或安装副本中修正这些路径，原始插件包不会被修改。',
@@ -166,28 +145,6 @@ const copy = {
       layoutMismatch: '此插件属于另一编辑器布局。请先切换布局再导入；未安装插件。',
       sketchCaseRepair: 'Sketch 插件清单中的脚本路径大小写与包内文件不一致。确认修复后将导入修正副本，原始插件包不会被修改。',
       sketchCaseAmbiguous: 'Sketch 插件包含仅大小写不同的歧义脚本路径，已拒绝导入。',
-    },
-    catalogPage: '打开页面',
-    catalogErrors: {
-      invalidSource: '不支持的插件目录来源',
-      unavailable: '此版本不支持插件目录',
-      network: '无法连接插件目录，请检查网络后重试',
-      networkDenied: '插件目录请求被本机网络安全策略拦截（目标域名解析到了受限网段或不在允许范围内）',
-      fetchFailed: '加载插件目录失败，请重试',
-      timeout: '插件目录请求超时',
-      cancelled: '已取消插件目录请求',
-      notFound: '找不到该插件，它可能已被移除',
-      notDownloadable: '该插件不支持应用内下载',
-      invalid: '插件目录请求或返回内容无效',
-      download: '插件下载失败或超出允许的大小限制',
-      archive: '插件压缩包无效或超出允许的限制',
-      manifest: '插件压缩包必须包含一个有效的插件清单',
-      unusable: '插件包缺少清单所需的文件，无法加载',
-      conflict: '已安装其他使用相同插件 ID 的插件，请先移除',
-      busy: '请先停止正在运行的插件，再更新该插件',
-      limit: '已达到本机插件数量上限，请先移除插件',
-      installFailed: '安装插件失败，请重试',
-      generic: '插件目录请求失败',
     },
   },
   en: {
@@ -274,33 +231,11 @@ const copy = {
     rescan: 'Rescan',
     missing: 'That local plugin is unavailable in this editor mode.',
     nativeUnavailable: 'Native plugins require the desktop host.',
-    tabsLabel: 'Plugin views',
-    installedTab: 'Installed',
-    discoverTab: 'Discover',
-    catalogSourceLabel: 'Plugin source',
-    catalogSources: { figma: 'Figma', sketch: 'Sketch' },
-    refresh: 'Refresh',
-    refreshCatalog: 'Refresh plugin catalog',
-    catalogSearch: 'Search plugins',
-    catalogSearchPlaceholder: 'Search by name, description, or author',
-    catalogListLabel: 'Plugin catalog',
-    catalogLoading: 'Loading plugin catalog…',
-    catalogEmpty: 'No plugins available to download.',
-    catalogSearchEmpty: (query: string) => `No plugins match "${query}".`,
-    catalogResultCount: (count: number) => `${count} ${count === 1 ? 'result' : 'results'}`,
-    catalogTruncated: 'Catalog results were truncated; only part of the available plugins is shown.',
-    loadMore: 'Load more',
-    install: 'Install',
-    installing: 'Installing…',
-    installed: 'Installed',
-    update: 'Update',
-    unavailable: 'Unavailable',
-    catalogBy: (author: string) => `By ${author}`,
-    catalogVersion: (version: string) => `Version ${version}`,
-    catalogUpdated: (updated: string) => `Updated ${updated}`,
-    catalogLicense: (license: string) => `License: ${license}`,
-    catalogInstalling: (name: string) => `Installing ${name}…`,
-    catalogInstallSuccess: (name: string) => `Installed plugin: ${name}`,
+    installedSearchLabel: 'Search installed plugins',
+    installedSearchPlaceholder: 'Search installed plugins or commands…',
+    installedSearchEmpty: (query: string) => `No local plugins match "${query}".`,
+    clearSearch: 'Clear search',
+    devTools: 'Development',
     folderInstalled: (name: string) => `Installed plugin: ${name}`,
     sketchCaseRepairTitle: 'Repair Sketch script path case',
     sketchCaseRepairPrompt: 'This Sketch plugin manifest declares script paths whose letter case differs from the package files. Confirming repairs only the imported in-memory or installed copy; the original package is not modified.',
@@ -316,61 +251,8 @@ const copy = {
       sketchCaseRepair: 'The Sketch plugin manifest has case-mismatched script paths. Confirm repair to import a corrected copy; the original package is not modified.',
       sketchCaseAmbiguous: 'The Sketch plugin contains ambiguous script paths that differ only by letter case. Import was refused.',
     },
-    catalogPage: 'Page',
-    catalogErrors: {
-      invalidSource: 'Unsupported plugin catalog source',
-      unavailable: 'The plugin catalog is unavailable in this version',
-      network: 'Could not reach the plugin catalog. Check your connection and try again.',
-      networkDenied: 'The plugin catalog request was blocked by host network policy (restricted IP or disallowed address).',
-      fetchFailed: 'Could not load the plugin catalog. Try again.',
-      timeout: 'The plugin catalog request timed out',
-      cancelled: 'The plugin catalog request was cancelled',
-      notFound: 'That plugin was not found. It may have been removed',
-      notDownloadable: 'This plugin cannot be downloaded in the app',
-      invalid: 'The plugin catalog response or request was invalid.',
-      download: 'The plugin download failed or exceeded the allowed size limit.',
-      archive: 'The plugin archive is invalid or exceeds the allowed limits.',
-      manifest: 'The plugin archive must contain one valid plugin manifest.',
-      unusable: 'The plugin package does not contain the files its manifest requires.',
-      conflict: 'Another installed plugin already uses the same plugin id. Remove it before installing this catalog plugin.',
-      busy: 'Stop the running plugin before updating it.',
-      limit: 'The local plugin limit has been reached. Remove a plugin before installing another.',
-      installFailed: 'Could not install the plugin. Try again.',
-      generic: 'The plugin catalog request failed.',
-    },
   },
 } as const
-
-type PluginCopy = typeof copy['zh-CN'] | typeof copy['en']
-type CatalogErrorKey = keyof typeof copy.en.catalogErrors
-const CATALOG_ERROR_COPY: Record<string, CatalogErrorKey> = {
-  PLUGIN_CATALOG_INVALID_SOURCE: 'invalidSource',
-  PLUGIN_CATALOG_UNSUPPORTED_SOURCE: 'invalidSource',
-  PLUGIN_CATALOG_UNAVAILABLE: 'unavailable',
-  PLUGIN_CATALOG_NETWORK: 'network',
-  PLUGIN_CATALOG_NETWORK_ERROR: 'network',
-  PLUGIN_CATALOG_NETWORK_DENIED: 'networkDenied',
-  PLUGIN_CATALOG_FETCH_FAILED: 'fetchFailed',
-  PLUGIN_CATALOG_TIMEOUT: 'timeout',
-  PLUGIN_CATALOG_CANCELLED: 'cancelled',
-  PLUGIN_CATALOG_NOT_FOUND: 'notFound',
-  PLUGIN_CATALOG_ITEM_NOT_FOUND: 'notFound',
-  PLUGIN_CATALOG_NOT_DOWNLOADABLE: 'notDownloadable',
-  PLUGIN_CATALOG_DOWNLOAD_FAILED: 'installFailed',
-  PLUGIN_CATALOG_INSTALL_FAILED: 'installFailed',
-  PLUGIN_CATALOG_INVALID_ARCHIVE: 'installFailed',
-  PLUGIN_CATALOG_INTEGRITY_FAILED: 'installFailed',
-  PLUGIN_CATALOG_VERIFY_FAILED: 'installFailed',
-  PLUGIN_CATALOG_TOO_LARGE: 'installFailed',
-  PLUGIN_CATALOG_LIMIT: 'limit',
-  PLUGIN_CATALOG_INVALID: 'invalid',
-  PLUGIN_CATALOG_DOWNLOAD: 'download',
-  PLUGIN_CATALOG_ARCHIVE: 'archive',
-  PLUGIN_CATALOG_MANIFEST: 'manifest',
-  PLUGIN_CATALOG_UNUSABLE: 'unusable',
-  PLUGIN_CATALOG_CONFLICT: 'conflict',
-  PLUGIN_CATALOG_BUSY: 'busy',
-}
 
 const FOLDER_INSTALL_ERROR_COPY: Record<string, keyof typeof copy.en.folderErrors> = {
   PLUGIN_INSTALL_INVALID: 'invalid',
@@ -395,9 +277,36 @@ function declaredPluginHasCommands(plugin: DeclaredPlugin): boolean {
     if (isNativePluginManifest(raw)) return false
     if (isSketchPluginManifest(raw, plugin.manifestPath ?? '')) return parseSketchManifest(raw).commands.length > 0
     return parseRichManifest(raw).commands.length > 0
-  } catch {
+  } catch (err) {
+    void err
     return false
   }
+}
+
+function declaredPluginSearchHaystack(plugin: DeclaredPlugin): string {
+  const parts: string[] = [plugin.name, plugin.displayName, plugin.id]
+  if (plugin.sketchCommandIndex?.commands.length) {
+    for (const cmd of plugin.sketchCommandIndex.commands) {
+      parts.push(cmd.name, cmd.identifier)
+    }
+  }
+  try {
+    const raw = JSON.parse(plugin.manifestText)
+    if (!isNativePluginManifest(raw)) {
+      if (isSketchPluginManifest(raw, plugin.manifestPath ?? '')) {
+        for (const cmd of parseSketchManifest(raw).commands) {
+          parts.push(cmd.name, cmd.identifier)
+        }
+      } else {
+        for (const cmd of parseRichManifest(raw).commands) {
+          parts.push(cmd.name, cmd.command)
+        }
+      }
+    }
+  } catch (err) {
+    void err
+  }
+  return parts.filter(Boolean).join('\n').toLowerCase()
 }
 
 function manifestDeclaresWildcardNetwork(manifestText: string): boolean {
@@ -411,35 +320,8 @@ function manifestDeclaresWildcardNetwork(manifestText: string): boolean {
   }
 }
 
-function formatCatalogError(code: string | undefined, message: string, text: PluginCopy, locale: 'zh-CN' | 'en'): string {
-  if (code?.startsWith('PLUGIN_CATALOG_')) {
-    const key = CATALOG_ERROR_COPY[code]
-    if (key) return text.catalogErrors[key]
-  }
-  return formatPluginError(message || text.catalogErrors.generic, locale)
-}
-
-function formatCatalogUpdated(value: string): string {
-  const trimmed = value.trim()
-  const date = /^(\d{4}-\d{2}-\d{2})(?:$|[T\s])/.exec(trimmed)
-  return date ? date[1] : trimmed
-}
-
-function safeCatalogExternalUrl(value: string | undefined): string | null {
-  if (!value) return null
-  try {
-    const url = new URL(value.trim())
-    return url.protocol === 'https:' || url.protocol === 'http:' ? url.toString() : null
-  } catch {
-    return null
-  }
-}
-
-const CATALOG_SOURCES: readonly PluginCatalogSource[] = ['figma', 'sketch']
-const CATALOG_PAGE_SIZE = 60
 const COMMAND_PAGE_SIZE = 40
 const INSTALLED_CATALOG_KEY = 'futureox.plugin-catalog.installed.v1'
-const NO_CATALOG_ITEMS: PluginCatalogItem[] = []
 
 function readInstalledCatalogMap(): Record<string, string> {
   try {
@@ -458,9 +340,6 @@ function writeInstalledCatalogMap(map: Record<string, string>) {
   } catch { return }
 }
 
-function normalizeCatalogPluginName(value: string): string {
-  return value.trim().replace(/\s+/g, ' ').toLowerCase()
-}
 const INSTALLED_CATALOG_META_KEY = 'futureox.plugin-catalog.installed-meta.v1'
 type InstalledCatalogMeta = { pluginId?: string; version?: string; updated?: string }
 function readInstalledCatalogMeta(): Record<string, InstalledCatalogMeta> {
@@ -487,10 +366,6 @@ function writeInstalledCatalogMeta(map: Record<string, InstalledCatalogMeta>) {
     if (typeof window !== 'undefined') window.localStorage?.setItem(INSTALLED_CATALOG_META_KEY, JSON.stringify(map))
   } catch { return }
 }
-type CatalogLoadState =
-  | { state: 'loading' }
-  | { state: 'ready'; items: PluginCatalogItem[]; truncated: boolean; fetchedAt: number }
-  | { state: 'error'; code?: string; message: string }
 
 function formatPluginError(message: string, locale: 'zh-CN' | 'en'): string {
   if (locale === 'en') return message
@@ -791,6 +666,9 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   }
   const closePanelRef = useRef(closePanel)
   closePanelRef.current = closePanel
+  const [installedQuery, setInstalledQuery] = useState('')
+  const [devToolsOpen, setDevToolsOpen] = useState(false)
+  const installedSearchRef = useRef<HTMLInputElement>(null)
   const escapePanel = () => {
     if (promptState || promptResolveRef.current) {
       cancelPrompt()
@@ -800,6 +678,10 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       setConfirmRemove(null)
       return
     }
+    if (installedQuery && document.activeElement === installedSearchRef.current) {
+      setInstalledQuery('')
+      return
+    }
     closePanel()
   }
   const escapePanelRef = useRef(escapePanel)
@@ -807,26 +689,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   const [codegen, setCodegen] = useState<PluginCodegenOutput[]>([])
   const [enabled, setEnabled] = useState<DeclaredPlugin[] | null>(null)
   const [rescan, setRescan] = useState(0)
-  const [activeTab, setActiveTab] = useState<'installed' | 'discover'>('installed')
-  const [catalogSource, setCatalogSource] = useState<PluginCatalogSource>(() => uiMode === 'sketch' ? 'sketch' : 'figma')
-  const [catalogState, setCatalogState] = useState<Partial<Record<PluginCatalogSource, CatalogLoadState>>>({})
-  const [catalogQuery, setCatalogQuery] = useState('')
-  const [catalogLimit, setCatalogLimit] = useState(CATALOG_PAGE_SIZE)
-  const [installing, setInstalling] = useState<{ source: PluginCatalogSource; id: string; key: string; title: string } | null>(null)
-  const [installError, setInstallError] = useState<{ code?: string; message: string } | null>(null)
-  const [installSuccessName, setInstallSuccessName] = useState<string | null>(null)
   const installedCatalogRef = useRef<Record<string, string>>(readInstalledCatalogMap())
   const installedCatalogMetaRef = useRef<Record<string, InstalledCatalogMeta>>(readInstalledCatalogMeta())
-  const [installedKeys, setInstalledKeys] = useState<Set<string>>(() => new Set(Object.keys(installedCatalogRef.current)))
-  const installedCatalogNames = useMemo(() => {
-    const names = new Set<string>()
-    for (const plugin of enabled ?? []) {
-      for (const value of [plugin.id, plugin.name, plugin.displayName]) {
-        if (typeof value === 'string' && value.trim()) names.add(normalizeCatalogPluginName(value))
-      }
-    }
-    return names
-  }, [enabled])
   function reconcileInstalledCatalog(plugins: DeclaredPlugin[]) {
     const live = new Set<string>()
     for (const plugin of plugins) {
@@ -841,29 +705,24 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       installedCatalogRef.current = next
       writeInstalledCatalogMap(next)
     }
-    setInstalledKeys(new Set(Object.keys(installedCatalogRef.current)))
   }
-  const catalogRequests = useRef<Record<PluginCatalogSource, number>>({ figma: 0, sketch: 0 })
-  const catalogAlive = useRef(true)
-  const catalogAvailable = Boolean(desktop?.plugins?.catalog)
-  const catalogEntry = catalogState[catalogSource]
-  const catalogItems = catalogEntry?.state === 'ready' ? catalogEntry.items : NO_CATALOG_ITEMS
-  const normalizedCatalog = useMemo(() => catalogItems.map(item => ({
-    item,
-    // Precompute once per fetched list so typing never lowercases every item.
-    haystack: `${item.title}\n${item.description}\n${item.author ?? ''}`.toLowerCase(),
-  })), [catalogItems])
-  const catalogNeedle = useMemo(() => catalogQuery.trim().toLowerCase(), [catalogQuery])
-  const filteredCatalog = useMemo(
-    () => catalogNeedle ? normalizedCatalog.filter(entry => entry.haystack.includes(catalogNeedle)) : normalizedCatalog,
-    [normalizedCatalog, catalogNeedle],
-  )
-  const visibleCatalog = filteredCatalog.slice(0, catalogLimit)
-  const showDiscover = catalogAvailable && activeTab === 'discover'
   // The panel lists the plugins this editor context can launch. Every granted
   // declaration stays in the catalog so a menu launch can still explain a
   // FigJam, Slides, or Buzz manifest.
-  const visible = enabled?.filter(plugin => plugin.editorType.includes(editorType) && declaredPluginMatchesLayout(plugin, uiMode)) ?? null
+  const visible = useMemo(
+    () => enabled?.filter(plugin => plugin.editorType.includes(editorType) && declaredPluginMatchesLayout(plugin, uiMode)) ?? null,
+    [enabled, editorType, uiMode],
+  )
+  const indexedVisible = useMemo(
+    () => visible?.map(plugin => ({ plugin, haystack: declaredPluginSearchHaystack(plugin) })) ?? null,
+    [visible],
+  )
+  const installedNeedle = installedQuery.trim().toLowerCase()
+  const filteredVisible = useMemo(() => {
+    if (!indexedVisible) return null
+    if (!installedNeedle) return visible
+    return indexedVisible.filter(entry => entry.haystack.includes(installedNeedle)).map(entry => entry.plugin)
+  }, [indexedVisible, installedNeedle, visible])
   const activePluginId = useRef<string | undefined>(undefined)
   const controller = useRef<PluginController | null>(null)
   const selectionListener = useRef<SketchSelectionListener | null>(null)
@@ -881,7 +740,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   // and errors visibly revealed at the top even if the user scrolled down a
   // long installed plugin list (#5348, #5349, #5350).
   useEffect(() => {
-    if (!open || showDiscover) return
+    if (!open) return
     if (!pending && !promptRequest && !confirmRemove && !error) return
     if (panelBodyRef.current) panelBodyRef.current.scrollTop = 0
     activeStepRef.current?.scrollIntoView?.({ block: 'nearest' })
@@ -892,7 +751,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     } else if (pendingStep === 'selection-action') {
       activeStepRef.current?.querySelector<HTMLButtonElement>('[data-testid="plugin-selection-action-start"]:not(:disabled)')?.focus({ preventScroll: true })
     }
-  }, [open, showDiscover, pending, pendingStep, promptRequest, confirmRemove, error])
+  }, [open, pending, pendingStep, promptRequest, confirmRemove, error])
   // The manager floats beside the canvas: it must not inert the page while a
   // plugin watches selection, document changes or codegen.
   useEffect(() => {
@@ -1138,7 +997,11 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     // earlier run instead of leaving a previous NSPanel error on screen (#5305).
     setError('')
     setStatus('')
-    if (!open && promptResolveRef.current) stopRef.current()
+    if (!open) {
+      setInstalledQuery('')
+      setDevToolsOpen(false)
+      if (promptResolveRef.current) stopRef.current()
+    }
   }, [open])
   const lastLayoutMode = useRef(uiMode)
   useEffect(() => {
@@ -1227,98 +1090,6 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     const off = desktop.plugins?.onChanged?.(refresh)
     return () => { live = false; off?.() }
   }, [desktop, editorType, open, rescan])
-
-  useEffect(() => {
-    catalogAlive.current = true
-    return () => { catalogAlive.current = false }
-  }, [])
-
-  useEffect(() => {
-    setCatalogSource(uiMode === 'sketch' ? 'sketch' : 'figma')
-  }, [uiMode])
-
-  useEffect(() => {
-    setCatalogLimit(CATALOG_PAGE_SIZE)
-  }, [catalogSource, catalogQuery])
-
-  useEffect(() => {
-    if (!open || !catalogAvailable || activeTab !== 'discover') return
-    if (catalogState[catalogSource]) return
-    void loadCatalog(catalogSource)
-  }, [open, catalogAvailable, activeTab, catalogSource, catalogState])
-
-  async function loadCatalog(source: PluginCatalogSource, force = false) {
-    const catalog = desktop?.plugins?.catalog
-    if (!catalog) return
-    if (!force && catalogState[source]) return
-    catalogRequests.current[source] += 1
-    const requestId = catalogRequests.current[source]
-    setCatalogState(prev => ({ ...prev, [source]: { state: 'loading' } }))
-    try {
-      const result = await catalog({ source })
-      if (!catalogAlive.current || catalogRequests.current[source] !== requestId) return
-      if (result.status === 'ok') {
-        setCatalogState(prev => ({
-          ...prev,
-          [source]: {
-            state: 'ready',
-            items: Array.isArray(result.items) ? result.items : [],
-            truncated: Boolean(result.truncated),
-            fetchedAt: typeof result.fetchedAt === 'number' ? result.fetchedAt : Date.now(),
-          },
-        }))
-      } else if (result.status === 'cancelled') {
-        setCatalogState(prev => ({ ...prev, [source]: { state: 'error', code: 'PLUGIN_CATALOG_CANCELLED', message: '' } }))
-      } else {
-        setCatalogState(prev => ({ ...prev, [source]: { state: 'error', code: result.code, message: result.message } }))
-      }
-    } catch (cause) {
-      if (!catalogAlive.current || catalogRequests.current[source] !== requestId) return
-      setCatalogState(prev => ({
-        ...prev,
-        [source]: { state: 'error', message: cause instanceof Error ? cause.message : String(cause) },
-      }))
-    }
-  }
-
-  async function installCatalogItem(item: PluginCatalogItem) {
-    const install = desktop?.plugins?.installCatalog
-    if (!install || installing || !item.downloadable) return
-    const source = item.source
-    const key = `${source}:${item.id}`
-    setInstalling({ source, id: item.id, key, title: item.title })
-    setInstallError(null)
-    setInstallSuccessName(null)
-    try {
-      const result = await install({ source, id: item.id })
-      if (!catalogAlive.current) return
-      if (result.status === 'ok') {
-        const name = result.name || item.title || item.id
-        installedCatalogRef.current = { ...installedCatalogRef.current, [key]: result.pluginId || name }
-        writeInstalledCatalogMap(installedCatalogRef.current)
-        installedCatalogMetaRef.current = {
-          ...installedCatalogMetaRef.current,
-          [key]: {
-            pluginId: result.pluginId || name,
-            ...(item.version ? { version: item.version } : {}),
-            ...(item.updated ? { updated: item.updated } : {}),
-          },
-        }
-        writeInstalledCatalogMeta(installedCatalogMetaRef.current)
-        setInstalledKeys(prev => new Set(prev).add(key))
-        setInstallSuccessName(name)
-        setRescan(value => value + 1)
-      } else if (result.status === 'cancelled') {
-        setInstallError({ code: 'PLUGIN_CATALOG_CANCELLED', message: '' })
-      } else {
-        setInstallError({ code: result.code, message: result.message })
-      }
-    } catch (cause) {
-      if (catalogAlive.current) setInstallError({ message: cause instanceof Error ? cause.message : String(cause) })
-    } finally {
-      if (catalogAlive.current) setInstalling(current => current?.key === key ? null : current)
-    }
-  }
 
   async function run(manifestText: string, mainSource: string, uiHtml: string, notes: string[], command?: string) {
     try {
@@ -2276,195 +2047,31 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     if (devAction.action === 'hot-reload') { void hotReloadPlugin(); return }
   }, [devAction, open, enabled, desktop, editor, mode, uiMode])
 
-  const discoverView = (
-    <div id="plugin-panel-discover" role="tabpanel" aria-labelledby="plugin-tab-discover" className="plugin-tab-panel plugin-discover-view">
-      <div className="plugin-catalog-toolbar">
-        <div className="plugin-catalog-sources" role="group" aria-label={text.catalogSourceLabel}>
-          {CATALOG_SOURCES.map(source => (
-            <button
-              key={source}
-              type="button"
-              className={`plugin-catalog-source-btn${catalogSource === source ? ' is-active' : ''}`}
-              aria-pressed={catalogSource === source}
-              data-testid={`plugin-catalog-source-${source}`}
-              onClick={() => {
-                setCatalogSource(source)
-                setCatalogLimit(CATALOG_PAGE_SIZE)
-              }}
-            >
-              {text.catalogSources[source]}
-            </button>
-          ))}
-        </div>
-        <button
-          type="button"
-          data-testid="plugin-catalog-refresh"
-          disabled={catalogEntry?.state === 'loading'}
-          onClick={() => void loadCatalog(catalogSource, true)}
-        >
-          {text.refresh}
-        </button>
-      </div>
-      <div className="plugin-catalog-search">
-        <label htmlFor="plugin-catalog-search-input">{text.catalogSearch}</label>
-        <input
-          id="plugin-catalog-search-input"
-          type="search"
-          data-testid="plugin-catalog-search"
-          value={catalogQuery}
-          placeholder={text.catalogSearchPlaceholder}
-          autoComplete="off"
-          spellCheck={false}
-          onChange={event => {
-            setCatalogQuery(event.currentTarget.value)
-            setCatalogLimit(CATALOG_PAGE_SIZE)
-          }}
-        />
-      </div>
-      {installError ? (
-        <p role="alert" data-testid="plugin-catalog-install-error">
-          {formatCatalogError(installError.code, installError.message, text, locale)}
-        </p>
-      ) : null}
-      {installSuccessName ? (
-        <div className="plugin-running-bar plugin-catalog-success">
-          <p role="status" data-testid="plugin-catalog-install-status">{text.catalogInstallSuccess(installSuccessName)}</p>
-        </div>
-      ) : null}
-      {installing ? (
-        <div
-          className="plugin-catalog-progress"
-          role="status"
-          data-testid="plugin-catalog-installing"
-          data-installing-id={`${installing.source}:${installing.id}`}
-        >
-          <span className="plugin-catalog-spinner" aria-hidden="true" />
-          <span>{text.catalogInstalling(installing.title || installing.id)}</span>
-        </div>
-      ) : null}
-      {catalogEntry?.state === 'loading' ? (
-        <div className="plugin-catalog-state" role="status" data-testid="plugin-catalog-loading">
-          <span className="plugin-catalog-spinner" aria-hidden="true" />
-          <span>{text.catalogLoading}</span>
-        </div>
-      ) : null}
-      {catalogEntry?.state === 'error' ? (
-        <div className="dialog-card plugin-catalog-state plugin-catalog-error-state">
-          <p role="alert" data-testid="plugin-catalog-error">
-            {formatCatalogError(catalogEntry.code, catalogEntry.message, text, locale)}
-          </p>
-          <div className="plugin-empty-actions">
-            <button type="button" onClick={() => void loadCatalog(catalogSource, true)}>{text.refresh}</button>
-          </div>
-        </div>
-      ) : null}
-      {catalogEntry?.state === 'ready' ? (
-        <>
-          <div className="plugin-catalog-summary">
-            <p data-testid="plugin-catalog-count">{text.catalogResultCount(filteredCatalog.length)}</p>
-            {catalogEntry.truncated ? (
-              <p className="plugin-catalog-note" data-testid="plugin-catalog-truncated">{text.catalogTruncated}</p>
-            ) : null}
-          </div>
-          {filteredCatalog.length === 0 ? (
-            <div className="dialog-card plugin-empty-state" data-testid="plugin-catalog-empty">
-              <p>{catalogQuery.trim() ? text.catalogSearchEmpty(catalogQuery.trim()) : text.catalogEmpty}</p>
-            </div>
-          ) : (
-            <>
-              <div className="plugin-catalog-scroll">
-                <ul className="plugin-catalog-list" aria-label={text.catalogListLabel}>
-                  {visibleCatalog.map(({ item }) => {
-                    const key = `${item.source}:${item.id}`
-                    const activeInstall = installing?.key === key
-                    const normalizedTitle = normalizeCatalogPluginName(item.title)
-                    const installed = installedKeys.has(key) ||
-                      installedCatalogNames.has(normalizedTitle) ||
-                      installedCatalogNames.has(normalizeCatalogPluginName(item.id))
-                    const installedMeta = installedCatalogMetaRef.current[key]
-                    const updateAvailable = installed && item.downloadable && (
-                      (item.version !== undefined && item.version !== installedMeta?.version) ||
-                      (item.updated !== undefined && item.updated !== installedMeta?.updated) ||
-                      ((item.version !== undefined || item.updated !== undefined) && installedMeta === undefined)
-                    )
-                    const pageUrl = safeCatalogExternalUrl(item.homepage) ?? safeCatalogExternalUrl(item.communityUrl)
-                    return (
-                      <li
-                        key={key}
-                        className="plugin-catalog-card"
-                        data-testid="plugin-catalog-item"
-                        data-item-id={item.id}
-                        data-source={item.source}
-                      >
-                        <div className="plugin-catalog-card-head">
-                          <h4>{item.title}</h4>
-                          <span className="plugin-catalog-source-badge">{text.catalogSources[item.source]}</span>
-                        </div>
-                        {item.description ? <p className="plugin-catalog-description">{item.description}</p> : null}
-                        <div className="plugin-catalog-meta">
-                          {item.author ? <span>{text.catalogBy(item.author)}</span> : null}
-                          {item.version ? <span>{text.catalogVersion(item.version)}</span> : null}
-                          {item.updated ? <span>{text.catalogUpdated(formatCatalogUpdated(item.updated))}</span> : null}
-                          {item.license ? <span>{text.catalogLicense(item.license)}</span> : null}
-                        </div>
-                        <div className="plugin-catalog-actions">
-                          {pageUrl ? (
-                            <button
-                              type="button"
-                              className="plugin-catalog-page"
-                              data-testid={`plugin-catalog-page-${item.id}`}
-                              onClick={() => void desktop?.openExternalLink?.({ url: pageUrl })}
-                            >
-                              {text.catalogPage}
-                            </button>
-                          ) : null}
-                          <button
-                            type="button"
-                            className="plugin-catalog-install"
-                            data-testid={`plugin-catalog-install-${item.id}`}
-                            data-update={updateAvailable ? 'true' : undefined}
-                            disabled={!item.downloadable || installing !== null || (installed && !updateAvailable)}
-                            aria-busy={activeInstall}
-                            onClick={() => void installCatalogItem(item)}
-                          >
-                            {activeInstall ? text.installing : !item.downloadable ? text.unavailable : installed ? (updateAvailable ? text.update : text.installed) : text.install}
-                          </button>
-                        </div>
-                      </li>
-                    )
-                  })}
-                </ul>
-              </div>
-              {filteredCatalog.length > catalogLimit ? (
-                <div className="plugin-catalog-more">
-                  <button
-                    type="button"
-                    data-testid="plugin-catalog-load-more"
-                    onClick={() => setCatalogLimit(limit => limit + CATALOG_PAGE_SIZE)}
-                  >
-                    {text.loadMore}
-                  </button>
-                </div>
-              ) : null}
-            </>
-          )}
-        </>
-      ) : null}
-    </div>
-  )
-
   if (!open) return null
   return (
-    <div ref={backdrop} className="plugin-panel-backdrop">
-      <section className="plugin-panel" role="dialog" aria-modal="false" aria-labelledby="plugin-panel-title" tabIndex={-1} onKeyDown={event => {
-        if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
-          event.preventDefault()
-          event.stopPropagation()
-          if (!event.repeat) escapePanel()
-          return
-        }
-        modalKeyDown(event, closePanel)
-      }}>
+    <div
+      ref={backdrop}
+      className={uiMode === 'figma' ? 'plugin-panel-backdrop is-bottom-popover' : 'plugin-panel-backdrop'}
+      data-layout-mode={uiMode}
+      data-popover-anchor={uiMode === 'figma' ? 'bottom' : undefined}
+    >
+      <section
+        className="plugin-panel"
+        role="dialog"
+        aria-modal="false"
+        aria-labelledby="plugin-panel-title"
+        data-running={running ? 'true' : 'false'}
+        tabIndex={-1}
+        onKeyDown={event => {
+          if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+            event.preventDefault()
+            event.stopPropagation()
+            if (!event.repeat) escapePanel()
+            return
+          }
+          modalKeyDown(event, closePanel)
+        }}
+      >
         <header>
           <div className="dialog-header-title">
             <h2 id="plugin-panel-title">{text.title}</h2>
@@ -2473,41 +2080,38 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           <button ref={closeButton} type="button" className="dialog-close-btn" onClick={closePanel}>{text.close}</button>
         </header>
         <section ref={panelBodyRef}>
-          <div className="plugin-panel-tabs" role="tablist" aria-label={text.tabsLabel}>
-            <button
-              type="button"
-              role="tab"
-              id="plugin-tab-installed"
-              aria-selected={!showDiscover}
-              aria-controls="plugin-panel-installed"
-              data-testid="plugin-tab-installed"
-              className={!showDiscover ? 'is-active' : undefined}
-              onClick={() => setActiveTab('installed')}
-            >
-              {text.installedTab}
-            </button>
-            {catalogAvailable ? (
+          <div
+            id="plugin-panel-installed"
+            className="plugin-tab-panel"
+          >
+          <div className="plugin-installed-search">
+            <Search size={14} className="plugin-installed-search-icon" aria-hidden="true" />
+            <input
+              ref={installedSearchRef}
+              type="search"
+              data-testid="plugin-installed-search"
+              aria-label={text.installedSearchLabel}
+              placeholder={text.installedSearchPlaceholder}
+              value={installedQuery}
+              autoComplete="off"
+              spellCheck={false}
+              onChange={event => setInstalledQuery(event.currentTarget.value)}
+            />
+            {installedQuery ? (
               <button
                 type="button"
-                role="tab"
-                id="plugin-tab-discover"
-                aria-selected={showDiscover}
-                aria-controls="plugin-panel-discover"
-                data-testid="plugin-tab-discover"
-                className={showDiscover ? 'is-active' : undefined}
-                onClick={() => setActiveTab('discover')}
+                className="plugin-installed-search-clear"
+                data-testid="plugin-installed-search-clear"
+                aria-label={text.clearSearch}
+                onClick={() => {
+                  setInstalledQuery('')
+                  installedSearchRef.current?.focus({ preventScroll: true })
+                }}
               >
-                {text.discoverTab}
+                ×
               </button>
             ) : null}
           </div>
-          {showDiscover ? discoverView : (
-          <div
-            id="plugin-panel-installed"
-            role="tabpanel"
-            aria-labelledby="plugin-tab-installed"
-            className="plugin-tab-panel"
-          >
           {(error || status || sketchContinuation || sketchCaseRepair || pending || promptState || confirmRemove) ? (
           <div ref={activeStepRef} className="plugin-panel-feedback" data-testid="plugin-panel-feedback">
           {error ? <p role="alert">{formatPluginError(error, locale)}</p> : null}
@@ -2577,8 +2181,12 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             </div>
           </div>}
           {pending?.step === 'commands' && (() => {
-            const commandChoices = pending.bundle.sketchCommandIndex?.commands.map(item => ({ name: item.name, command: item.identifier }))
+            const allCommandChoices = pending.bundle.sketchCommandIndex?.commands.map(item => ({ name: item.name, command: item.identifier }))
               ?? pending.bundle.manifest.commands
+            const bundleNameMatches = installedNeedle && pending.bundle.manifest.name.toLowerCase().includes(installedNeedle)
+            const commandChoices = installedNeedle && !bundleNameMatches
+              ? allCommandChoices.filter(item => `${item.name}\n${item.command}`.toLowerCase().includes(installedNeedle))
+              : allCommandChoices
             const pageCount = Math.max(1, Math.ceil(commandChoices.length / COMMAND_PAGE_SIZE))
             const page = Math.min(commandPage, pageCount - 1)
             const visibleCommands = commandChoices.slice(page * COMMAND_PAGE_SIZE, (page + 1) * COMMAND_PAGE_SIZE)
@@ -2764,11 +2372,12 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           </div>
           ) : null}
           {visible && visible.length > 0 ? (
+            filteredVisible && filteredVisible.length > 0 ? (
             <div className="plugin-local-section">
               <h3>{text.enabled}</h3>
               <div className="plugin-local-scroll" data-testid="plugin-local-scroll">
                 <ul className="plugin-local-list" aria-label={text.enabled}>
-                {visible.map(plugin => {
+                {filteredVisible.map(plugin => {
                   const hasWildcard = manifestDeclaresWildcardNetwork(plugin.manifestText)
                   const canQueueCommandChoice = !plugin.sketchSelectionActionOnly && declaredPluginHasCommands(plugin)
                   const isRunningPlugin = running && (runningGrant ? runningGrant === plugin.grant : activePluginId.current === plugin.id)
@@ -2841,6 +2450,14 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
                 </ul>
               </div>
             </div>
+            ) : (
+              <div className="dialog-card plugin-empty-state" data-testid="plugin-installed-search-empty">
+                <p>{text.installedSearchEmpty(installedQuery.trim())}</p>
+                <div className="plugin-empty-actions">
+                  <button type="button" onClick={() => setInstalledQuery('')}>{text.clearSearch}</button>
+                </div>
+              </div>
+            )
           ) : visible ? <div className="dialog-card plugin-empty-state">
             <p>{text.none}</p>
             <div className="plugin-empty-actions">
@@ -2941,25 +2558,50 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
               ? <pre data-testid="plugin-console-logs">{consoleLogs.join('\n')}</pre>
               : <p>{text.consoleEmpty}</p>}
           </section> : null}
-          <details className="dialog-details">
-            <summary>{text.coverageSummary(counts.supported, counts.partial, counts.unsupported)}</summary>
-            <div className="dialog-details-body">
-              <p>{text.intro}</p>
-              <div className="plugin-coverage-scroll">
-                <table className="plugin-coverage-table">
-                  <tbody>
-                    {PLUGIN_API_COVERAGE.map(entry => <tr key={entry.api}>
-                      <td className="plugin-coverage-api"><code>{pluginApiIdentifier(entry.api)}</code></td>
-                      <td className="plugin-coverage-status">{text.coverageStatus[entry.status]}</td>
-                      <td className="plugin-coverage-notes">{pluginApiNotes(entry, locale)}</td>
-                    </tr>)}
-                  </tbody>
-                </table>
+          {devToolsOpen ? (
+            <section className="dialog-card plugin-dev-tools" data-testid="plugin-dev-tools" aria-label={text.devTools}>
+              <h3>{text.devTools}</h3>
+              <div className="plugin-dev-tools-actions">
+                <button
+                  type="button"
+                  data-testid="plugin-toggle-console"
+                  aria-expanded={consoleOpen}
+                  onClick={() => setConsoleOpen(value => !value)}
+                >
+                  {text.consoleToggle}
+                </button>
+                {uiMode === 'figma' ? (
+                  <button
+                    type="button"
+                    className="plugin-panel-primary"
+                    data-testid="plugin-run-sample"
+                    disabled={mode === 'inspect'}
+                    onClick={() => void runSample()}
+                  >
+                    {text.sample}
+                  </button>
+                ) : null}
               </div>
-            </div>
-          </details>
+              <details className="dialog-details">
+                <summary>{text.coverageSummary(counts.supported, counts.partial, counts.unsupported)}</summary>
+                <div className="dialog-details-body">
+                  <p>{text.intro}</p>
+                  <div className="plugin-coverage-scroll">
+                    <table className="plugin-coverage-table">
+                      <tbody>
+                        {PLUGIN_API_COVERAGE.map(entry => <tr key={entry.api}>
+                          <td className="plugin-coverage-api"><code>{pluginApiIdentifier(entry.api)}</code></td>
+                          <td className="plugin-coverage-status">{text.coverageStatus[entry.status]}</td>
+                          <td className="plugin-coverage-notes">{pluginApiNotes(entry, locale)}</td>
+                        </tr>)}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </details>
+            </section>
+          ) : null}
           </div>
-          )}
         </section>
         <footer>
           <div className="dialog-footer-start">
@@ -2968,15 +2610,24 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             {desktop?.plugins?.showFolder ? (
               <button type="button" data-testid="plugin-show-folder" onClick={() => void openPluginsFolder()}>{text.showFolder}</button>
             ) : null}
-            <button type="button" data-testid="plugin-toggle-console" aria-expanded={consoleOpen} onClick={() => setConsoleOpen(value => !value)}>{text.consoleToggle}</button>
             <HostFileInput ref={archive} hidden accept=".zip,.figma,.sketchplugin,.nativeplugin,application/zip" data-testid="plugin-archive" onFiles={files => {
               const file = files[0]
               if (file) void loadArchive(file)
             }} />
           </div>
           <div className="dialog-footer-end">
-            <button type="button" disabled={!running} onClick={() => { setPending(null); stop(true) }}>{text.stop}</button>
-            {uiMode === 'figma' ? <button type="button" className="plugin-panel-primary" disabled={mode === 'inspect'} onClick={() => void runSample()}>{text.sample}</button> : null}
+            {running ? (
+              <button type="button" data-testid="plugin-stop-btn" onClick={() => { setPending(null); stop(true) }}>{text.stop}</button>
+            ) : null}
+            <button
+              type="button"
+              className={devToolsOpen ? 'plugin-dev-toggle is-active' : 'plugin-dev-toggle'}
+              data-testid="plugin-dev-tools-toggle"
+              aria-expanded={devToolsOpen}
+              onClick={() => setDevToolsOpen(value => !value)}
+            >
+              {text.devTools}
+            </button>
           </div>
         </footer>
       </section>

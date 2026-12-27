@@ -1026,6 +1026,9 @@ describe('Issue #2803: Modal a11y, focus trap, Esc, & locale / UUID leaks', () =
     const { doc } = makeDocWithRect()
     const editor = makeEditor(doc)
     await renderEl(<PluginPanel editor={editor} onClose={() => {}} />)
+    // #8172: API coverage summary stays tucked inside Development tools until opened.
+    expect(mount!.querySelector('details summary')).toBeNull()
+    await act(async () => { mount!.querySelector<HTMLButtonElement>('[data-testid="plugin-dev-tools-toggle"]')!.click() })
     const summary = mount!.querySelector('details summary')!.textContent!
     expect(summary).toContain('API 覆盖')
     expect(summary).toContain('项已支持')

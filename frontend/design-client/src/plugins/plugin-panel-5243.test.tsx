@@ -154,8 +154,8 @@ test('Reattach Instance with no selected frame reports the message, resets runni
     expect(document.querySelector('[role="status"]')?.textContent).toBe('Select frames you want to replace with instances')
   })
   expect(document.querySelector('[role="alert"]')?.textContent ?? '').toBe('')
-  expect(button('Stop plugin')?.disabled).toBe(true)
-  expect(button('Run sample plugin')?.disabled).toBe(false)
+  expect(button('Stop plugin')).toBeUndefined()
+  expect(document.querySelector('.plugin-panel')?.getAttribute('data-running')).toBe('false')
   expect([...document.querySelectorAll('.plugin-local-list button')].filter(item => item.textContent === 'Run')
     .every(item => !(item as HTMLButtonElement).disabled)).toBe(true)
 
@@ -166,7 +166,7 @@ test('Reattach Instance with no selected frame reports the message, resets runni
     expect(Object.values(editor.state.doc.nodes).some(node => node.name === 'second-ran')).toBe(true)
     expect(document.querySelector('[role="status"]')?.textContent).toBe('second done')
   })
-  expect(button('Stop plugin')?.disabled).toBe(true)
+  expect(button('Stop plugin')).toBeUndefined()
 
   await act(async () => { document.querySelector<HTMLButtonElement>('.plugin-panel .dialog-close-btn')?.click() })
   expect(closed).toBe(1)
@@ -181,7 +181,7 @@ test('Reattach Instance with no selected frame reports the message, resets runni
   await act(async () => { retry?.click() })
   await vi.waitFor(() => {
     expect(document.querySelector('[role="status"]')?.textContent).toBe('Select frames you want to replace with instances')
-    expect(button('Stop plugin')?.disabled).toBe(true)
+    expect(button('Stop plugin')).toBeUndefined()
   })
   opener.remove()
 })
@@ -197,7 +197,7 @@ test('Stop cancels an unresolved host prompt without hidden mutation and the plu
   expect(button('Stop plugin')?.disabled).toBe(false)
   await act(async () => { button('Stop plugin')?.click() })
   expect(document.querySelector('[data-testid="plugin-input-prompt"]')).toBeNull()
-  expect(button('Stop plugin')?.disabled).toBe(true)
+  expect(button('Stop plugin')).toBeUndefined()
   expect(document.querySelector('[role="alert"]')?.textContent ?? '').toBe('')
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
   expect(Object.values(editor.state.doc.nodes).map(node => node.name)).not.toContain('cancelled-prompt')
@@ -208,7 +208,7 @@ test('Stop cancels an unresolved host prompt without hidden mutation and the plu
   await vi.waitFor(() => {
     expect(Object.values(editor.state.doc.nodes).map(node => node.name)).toContain('confirmed:New')
     expect(document.querySelector('[role="status"]')?.textContent).toBe('prompt done')
-    expect(button('Stop plugin')?.disabled).toBe(true)
+    expect(button('Stop plugin')).toBeUndefined()
   }, { timeout: 20_000 })
 })
 
@@ -228,7 +228,7 @@ test('Close stops an unanswered prompt, resets running on reopen, and Escape clo
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
   expect(Object.values(editor.state.doc.nodes).map(node => node.name)).not.toContain('cancelled-prompt')
   await act(async () => { document.querySelector<HTMLButtonElement>('[data-testid="reopen"]')?.click() })
-  expect(button('Stop plugin')?.disabled).toBe(true)
+  expect(button('Stop plugin')).toBeUndefined()
   expect([...document.querySelectorAll('.plugin-local-list button')].filter(item => item.textContent === 'Run')
     .every(item => !(item as HTMLButtonElement).disabled)).toBe(true)
 
@@ -265,6 +265,6 @@ test('Escape cancels a focused prompt without hanging and document switch stops 
   await act(async () => { editor.load(blank('Other document')) })
   await vi.waitFor(() => {
     expect(document.querySelector('[data-testid="plugin-input-prompt"]')).toBeNull()
-    expect(button('Stop plugin')?.disabled).toBe(true)
+    expect(button('Stop plugin')).toBeUndefined()
   }, { timeout: 20_000 })
 })

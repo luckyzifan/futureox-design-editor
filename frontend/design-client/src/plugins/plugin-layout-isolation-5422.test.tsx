@@ -103,7 +103,7 @@ test('#5422 switching Figma to Sketch closes the plugin UI and stops the QuickJS
   await act(async () => { interfacePreference.set({ uiMode: 'sketch' }) })
   await vi.waitFor(() => expect(closeUi).toBeGreaterThanOrEqual(1))
   expect(message).toBeNull()
-  expect(button('Stop plugin')?.disabled).toBe(true)
+  expect(button('Stop plugin')).toBeUndefined()
 
   // Even a late/stale UI message cannot mutate the new layout's canvas.
   await act(async () => {
@@ -219,7 +219,7 @@ test('#5422 switching layout cancels an unanswered PluginPromptDialog without hi
 
   await act(async () => { interfacePreference.set({ uiMode: 'figma' }) })
   await vi.waitFor(() => expect(document.querySelector('[data-testid="plugin-input-prompt"]')).toBeNull())
-  expect(button('Stop plugin')?.disabled).toBe(true)
+  expect(button('Stop plugin')).toBeUndefined()
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
   expect(Object.values(editor.state.doc.nodes).map(n => n.name)).not.toContain('cancelled-prompt')
   expect(Object.values(editor.state.doc.nodes).map(n => n.name)).not.toContain('confirmed')

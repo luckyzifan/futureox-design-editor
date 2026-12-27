@@ -319,7 +319,7 @@ export function VariablesWorkspace({ editor, floating, onToggleFloating, onClose
       wrapModalTabFocus(event, host.current)
     } : undefined}>
     <div className="variables-workspace-scroll">
-      <VariablesPanel editor={editor} onReturnToCanvas={onClose} floating={floating} toggleFloating={onToggleFloating}
+      <VariablesPanel editor={editor} onClose={onClose} onReturnToCanvas={floating ? undefined : onClose} floating={floating} toggleFloating={onToggleFloating}
         dragHandle={floating ? {
           onPointerDown: beginMove,
           onPointerMove: moveWindow,
