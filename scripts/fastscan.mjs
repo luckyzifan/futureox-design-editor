@@ -3,7 +3,8 @@
 // (tools/fastscan, built with Go), hashing is delegated to the parallel Go
 // scanner; scripts/fastscan.test.mjs proves the two produce identical digests.
 import * as nodeCrypto from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { closeSync, existsSync, openSync, readSync } from 'node:fs'
+import { setImmediate as yieldTask } from 'node:timers/promises'
 import { readFile } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
 import path from 'node:path'
@@ -23,7 +24,36 @@ export function sha256Hex(data) {
   return nodeCrypto.createHash('sha256').update(data).digest('hex')
 }
 
+// On macOS, a desktop preflight scans thousands of small sources alongside
+// large fonts. Keep one bounded buffer, yielding between short batches and
+// during long reads. A partial read does not imply EOF.
+async function hashMacInputs(core, files) {
+  const result = {}
+  const buffer = Buffer.allocUnsafe(128 * 1024)
+  let deadline = performance.now() + 2
+  for (const name of files) {
+    const fd = openSync(path.join(core, name), 'r')
+    try {
+      const hash = nodeCrypto.createHash('sha256')
+      for (;;) {
+        const bytesRead = readSync(fd, buffer, 0, buffer.length, null)
+        if (!bytesRead) break
+        hash.update(buffer.subarray(0, bytesRead))
+        if (performance.now() >= deadline) {
+          await yieldTask()
+          deadline = performance.now() + 2
+        }
+      }
+      result[name] = hash.digest('hex')
+    } finally {
+      closeSync(fd)
+    }
+  }
+  return result
+}
+
 export async function hashFilesNode(core, files, concurrency = 32) {
+  if (process.platform === 'darwin') return hashMacInputs(core, files)
   const hashes = new Array(files.length)
   let next = 0
   async function worker() {

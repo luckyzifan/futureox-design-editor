@@ -102,3 +102,22 @@ test('Go fastscan produces byte-identical digests to the Node hasher', { skip: !
     else process.env.FUTUREOX_FASTSCAN_BIN = previousBin
   }
 })
+
+test('input digests preserve order and exact byte lengths across reusable buffer boundaries', async t => {
+  const root = await mkdtemp(path.join(tmpdir(),'fastscan-boundary-'))
+  t.after(() => rm(root,{recursive:true,force:true}))
+  const files = {}
+  for (const size of [262145,0,131072,1,131071,131073,393216]) {
+    const name = 'input-' + size
+    const bytes = Buffer.alloc(size, size%251)
+    if (size) bytes[size-1] = 217
+    await writeFile(path.join(root,name), bytes)
+    files[name] = createHash('sha256').update(bytes).digest('hex')
+  }
+  for (const workers of [1,3]) {
+    const actual = await hashFilesNode(root,Object.keys(files),workers)
+    assert.deepEqual(Object.keys(actual),Object.keys(files))
+    assert.deepEqual(actual,files)
+  }
+  await assert.rejects(hashFilesNode(root,['missing']),{code:'ENOENT'})
+})

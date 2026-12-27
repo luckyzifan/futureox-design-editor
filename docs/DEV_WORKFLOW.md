@@ -59,6 +59,16 @@ git worktree add -b feat/<topic> ../wt-<topic> origin/main
 node scripts/prepare-worktree.mjs --worktree="$(cd ../wt-<topic> && pwd)" --profile=desktop-dev
 ```
 
+On macOS, a new worktree for a renderer-only change can reuse a trusted local desktop-dev output from another worktree of this repository. Use this option during initialization, before creating the destination desktop output. It skips Cargo cache seeding. Keep the same toolchain environment, native features and render flags for the subsequent build.
+
+```sh
+node scripts/prepare-worktree.mjs --worktree=/abs/new-tree --mac-renderer-from=/abs/built-tree
+cd /abs/new-tree
+node frontend/design-desktop/scripts/build.mjs --fast --if-stale
+```
+
+The opt-in path checks the source and cloned manifests and native digests. A renderer change still requires the normal build to refresh the UI. A stale output, cross-target build, missing addon reference, changed native inputs or a different build context stops reuse. Run ordinary worktree preparation and build if reuse is unavailable. The logical size of a copy-on-write tree does not measure additional physical disk consumption.
+
 3. **Concurrency & isolation boundaries**:
    - If a nested worktree is unavoidable, export `recommendedEnv.CARGO_ENCODED_RUSTFLAGS` reported by `prepare-worktree.mjs` so rustflags do not stack.
    - Give concurrent builds separate `CARGO_TARGET_DIR` values and cap at `CARGO_BUILD_JOBS=2`, `VITEST_MAX_WORKERS=2` (or `--concurrency=1`) on busy hosts.
