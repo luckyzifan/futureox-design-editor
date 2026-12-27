@@ -22,16 +22,24 @@ export function parsePrepareWorktreeArgs(argv) {
   let worktree = process.cwd()
   let profile = 'desktop-dev'
   let skipCargo = false
+  let macRendererFrom
   let help = false
   for (const arg of argv) {
     if (arg === '--help' || arg === '-h') help = true
+    else if (arg.startsWith('--mac-renderer-from=')) {
+      const value = arg.slice('--mac-renderer-from='.length)
+      if (macRendererFrom || !value) throw new Error('Choose one nonempty --mac-renderer-from=PATH')
+      macRendererFrom = path.resolve(value)
+      skipCargo = true
+    }
     else if (arg === '--skip-cargo') skipCargo = true
     else if (arg.startsWith('--repo=')) repo = arg.slice('--repo='.length)
     else if (arg.startsWith('--worktree=')) worktree = arg.slice('--worktree='.length)
     else if (arg.startsWith('--profile=')) profile = arg.slice('--profile='.length)
     else throw new Error(`Unknown argument: ${arg}`)
   }
-  return { repo, worktree: path.resolve(worktree), profile, skipCargo, help }
+  if (macRendererFrom && profile !== 'desktop-dev') throw new Error('Mac renderer reuse requires desktop-dev')
+  return { repo, worktree: path.resolve(worktree), profile, skipCargo, help, ...(macRendererFrom ? {macRendererFrom} : {}) }
 }
 
 export function discoverMainRepoRoot(worktreeDir) {
@@ -219,14 +227,19 @@ const isMain = isMainScript(import.meta.url)
 if (isMain) {
   const opts = parsePrepareWorktreeArgs(process.argv.slice(2))
   if (opts.help) {
-    console.log('Usage: node scripts/prepare-worktree.mjs [--worktree=/abs/wt] [--repo=/abs/main-repo] [--profile=desktop-dev|debug|release|profiling] [--skip-cargo]')
+    console.log('Usage: node scripts/prepare-worktree.mjs [--worktree=/abs/wt] [--repo=/abs/main-repo] [--profile=desktop-dev|debug|release|profiling] [--skip-cargo] [--mac-renderer-from=/abs/built-worktree]')
     process.exit(0)
   }
+  if (opts.macRendererFrom && process.platform !== 'darwin') throw new Error('Mac renderer reuse requires macOS')
   const result = prepareIsolatedWorktree({
     worktree: opts.worktree,
     repo: opts.repo ?? undefined,
     profile: opts.profile,
     skipCargo: opts.skipCargo,
   })
+  if (opts.macRendererFrom) {
+    const { seedMacRenderer } = await import('./lib/mac-renderer-seed.mjs')
+    result.desktop = await seedMacRenderer({source:opts.macRendererFrom,worktree:opts.worktree})
+  }
   console.log(JSON.stringify(result, null, 2))
 }
