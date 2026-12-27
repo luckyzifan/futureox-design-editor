@@ -1,5 +1,6 @@
 import { desktopBridge } from '../desktop'
 import { KERNEL_ERROR_CODES } from './error-codes'
+import { isOffAxisText } from './gpu/retained-commit'
 import { poseTransformMatches } from './pose-transform-match'
 import { isBitmapPoseLayer, isInnerShadowFill } from './interaction-patch-transforms'
 import { captureFailureCause, observedFailureCause, type FailedCaptureCause } from './pose-failed-cause'
@@ -694,8 +695,12 @@ export class InteractionRenderer {
         const backdrop = this.profile === 'analytic' && r.live && r.active && !!(offsets || affine) &&
           r.plan.ids.length === 1 && desktopBridge()?.platform === 'win32' &&
           projectedNode(r.plan.document, r.plan.ids[0])?.effects.some(fx => fx.visible && fx.kind === 'background-blur')
-        const opticalRelease = backdrop || !!offsets && this.endedMove && this.usesCanonicalOpticalRelease(r)
-        const retainOpticalPose = opticalRelease && !backdrop && import.meta.env.VITE_DESIGN_CANONICAL_TILE_POSE_SOURCE !== '0' &&
+        // Off-axis glyphs must settle on the canvas lattice. Avoid sending a
+        // redundant terminal pose ahead of those tiles, even on a later move.
+        const canvasRelease = backdrop || r.live && r.active && r.plan.ids.length === 1 &&
+          isOffAxisText(projectedNode(document, r.plan.ids[0]))
+        const opticalRelease = canvasRelease || !!offsets && this.endedMove && this.usesCanonicalOpticalRelease(r)
+        const retainOpticalPose = opticalRelease && !canvasRelease && import.meta.env.VITE_DESIGN_CANONICAL_TILE_POSE_SOURCE !== '0' &&
           import.meta.env.VITE_DESIGN_CANONICAL_TILE_SCISSOR !== '0'
         if((!opticalRelease||retainOpticalPose)&&!interruptedBitmapMove&&(!r.containedForeground||exactInnerShadowGesture(r))&&r.live&&r.active&&(offsets||affine)&&r.workerPoses&&this.sharedClient&&!this.liveRunning&&!this.livePending&&r.tiles[0]?.gpuTile){
           // Finish the gesture through the already compiled pose session.

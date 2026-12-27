@@ -851,7 +851,7 @@ fn authored_list_spacing_only_separates_neighboring_list_items() {
 }
 
 #[test]
-fn figma_black_heading_retains_one_em_baseline_in_a_fixed_paragraph() {
+fn figma_black_heading_snaps_the_baseline_but_preserves_the_fixed_advance() {
     let fonts = fonts();
     for (size, advance, text) in [(42.33, 50.764, "标题"), (40., 51.52, "12,345")] {
         let mut n = node(
@@ -876,7 +876,7 @@ fn figma_black_heading_retains_one_em_baseline_in_a_fixed_paragraph() {
         .into();
         let layout = fonts.node_layout(&n, Some(n.width)).unwrap();
         assert_eq!(layout.lines[0].height, advance);
-        assert!(layout.glyphs.iter().all(|g| g.y == size));
+        assert!(layout.glyphs.iter().all(|g| g.y == size.round()));
         n.text_runs[0].weight = Some(500.);
         let regular = fonts.node_layout(&n, Some(n.width)).unwrap();
         assert!(regular.glyphs[0].y > size);
@@ -884,6 +884,55 @@ fn figma_black_heading_retains_one_em_baseline_in_a_fixed_paragraph() {
         let plain = fonts.node_layout(&n, Some(n.width)).unwrap();
         assert!(plain.glyphs[0].y > size);
     }
+}
+
+#[test]
+fn figma_han_fallback_uses_the_primary_medium_face_baseline() {
+    let base = fonts();
+    let bytes = include_bytes!(
+        "../../../../../../frontend/design-client/public/fonts/barlow/Barlow-Medium.ttf"
+    );
+    let fonts = base
+        .with_resources(&BTreeMap::from([(
+            "latin".into(),
+            FontResource {
+                family: "Barlow".into(),
+                data: base64::engine::general_purpose::STANDARD
+                    .encode(bytes)
+                    .into(),
+                index: 0,
+                postscript: Some("Barlow-Medium".into()),
+                style: None,
+            },
+        )]))
+        .unwrap();
+    let mut n = node(
+        "指标名称",
+        serde_json::json!({
+            "lineHeight": 1.2, "lineHeightPixels": 26.4, "fontId": "latin",
+            "lineBoxBaseline": "figma-pixel-leading", "weight": 500
+        }),
+        88.,
+    );
+    n.font_size = 22.;
+    n.text_runs = vec![TextRun {
+        start: 0,
+        end: 4,
+        paragraph: Some(TextParagraph {
+            minimum_line_height: 26.4,
+            maximum_line_height: 26.4,
+            ..Default::default()
+        }),
+        ..Default::default()
+    }]
+    .into();
+    let layout = fonts.node_layout(&n, Some(n.width)).unwrap();
+    assert_eq!(layout.lines[0].height, 26.4);
+    assert_eq!(layout.glyphs.len(), 4);
+    assert!(layout.glyphs.iter().all(|g| g.y == 22.));
+    n.text_runs[0].weight = Some(400.);
+    let overridden = fonts.node_layout(&n, Some(n.width)).unwrap();
+    assert!(overridden.glyphs[0].y > 22.);
 }
 
 #[test]

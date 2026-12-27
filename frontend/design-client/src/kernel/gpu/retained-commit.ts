@@ -1,8 +1,15 @@
-import type { DesignDocument } from '../../model'
+import type { DesignDocument, DesignNode } from '../../model'
 import { equalValue } from '../../document-patch'
 import type { GpuScene } from './types'
 import type { ResidentFrame } from './resident-presenter'
 import { compositeDrawPlan, compositePlacement } from './composite-draw-plan'
+
+// The interaction viewport rasterizes glyphs in its own coordinate system.
+// A rotated text layer can differ at coverage edges even for the same final
+// document and integer translation. Keep the preview until the canvas renders.
+export function isOffAxisText(node: DesignNode | null | undefined) {
+  return node?.kind === 'text' && (node.transform[1] !== 0 || node.transform[2] !== 0)
+}
 
 /** Admission for committing the native-density frame already displayed by a
  * validated integer translation. This is canvas residency, never an export or

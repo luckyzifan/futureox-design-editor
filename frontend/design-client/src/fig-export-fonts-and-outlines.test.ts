@@ -94,6 +94,7 @@ test('matching a Sketch face refreshes only the unchanged full-em fallback signa
       continue
     }
     expect(matched.height).toBe(27)
+    expect(n.textStyle!.weight).toBe(500)
     expect(n.textStyle!.lineBoxBaseline).toBe('figma-pixel-leading')
     expect(n.textStyle!.fontId).not.toBe('default')
     expect(matched.signature.textStyle).toEqual(n.textStyle)
@@ -140,6 +141,8 @@ test('only a single-line, unconstrained full-Han Sketch fallback box adopts the 
     return d.nodes[id]
   }
   const fitted = add({ width: 88, height: 27 })
+  const override = add({ textStyle: { ...n.textStyle!, weight: 700 } })
+  const runWeight = add({ textRuns: [{ ...n.textRuns![0], weight: 300 }] })
   const differentBox = add({ width: 87, height: 27 })
   const fixed = add({ sizing: defaultSizing() })
   const wrapped = add({ textStyle: { ...n.textStyle!, wrap: true } })
@@ -147,7 +150,12 @@ test('only a single-line, unconstrained full-Han Sketch fallback box adopts the 
   const limited = add({ sizing: { ...n.sizing!, maxWidth: 85 } })
   const authored = add({ textStyle: { ...n.textStyle!, lineBoxBaseline: 'figma-pixel-leading' } })
   await applyBundledFigFonts({ document: d, warnings: [] }, undefined, retainFigTextBoxes)
+  expect(override.textStyle!.weight).toBe(700)
+  expect(runWeight.textStyle!.weight).toBe(400)
+  expect(runWeight.textRuns![0].weight).toBe(300)
+  expect(mixed.textStyle!.weight).toBe(400)
   for (const item of [n, fitted]) {
+    expect(item.textStyle!.weight).toBe(500)
     expect([item.width, item.height]).toEqual([88, 27])
     expect(item.textStyle!.lineBoxBaseline).toBe('figma-pixel-leading')
   }

@@ -564,7 +564,7 @@ export async function matchBundledImportFonts(document:DesignDocument,read=readB
 function fitFallbackHanLabels(doc: DesignDocument, sketch = false) {
   const sources = doc.designSystem?.sketchContainers?.textSourceLayouts as
     Record<string, { width: number; height: number; signature: { text: string; fontSize: number }; frame?: object }> | undefined
-  const latin = new Set(bundledImportFonts.filter(face => face.family === 'Barlow').map(fontId))
+  const latin = new Map(bundledImportFonts.filter(face => face.family === 'Barlow').map(face => [fontId(face), face.style]))
   for (const n of Object.values(doc.nodes)) {
     const s = n.textStyle, limits = n.sizing
     if (n.kind !== 'text' || n.textPath || n.instanceOrigin || !s || !latin.has(s.fontId) ||
@@ -580,7 +580,12 @@ function fitFallbackHanLabels(doc: DesignDocument, sketch = false) {
     if (width < limits.minWidth || width > limits.maxWidth || height < limits.minHeight || height > limits.maxHeight) continue
     // Barlow supplies no Han ink. Center the fallback on the same pixel
     // line as FIG, including on reopen of an already fitted label.
-    const style = { ...s, lineBoxBaseline: 'figma-pixel-leading' as const }
+    // Sketch may encode Medium only in the static Latin face name. Han
+    // comes from the variable fallback, which needs the numeric weight.
+    const run = runs[0]
+    const medium = latin.get(s.fontId) === 'Medium' && s.weight === 400 && run.weight == null &&
+      !s.italic && !run.italic && !s.variations?.length && !run.variations?.length
+    const style = { ...s, weight: medium ? 500 : s.weight, lineBoxBaseline: 'figma-pixel-leading' as const }
     if (sketch) {
       const source = sources?.[n.id]
       // Matching the local Latin face invalidates Sketch's original layout

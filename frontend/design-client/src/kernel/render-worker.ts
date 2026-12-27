@@ -99,7 +99,7 @@ import { analyticDisplayDamage, disjointNativeRepair, paintDamageIntersects, str
 import { rigidSiblingRepair } from './rigid-sibling-repair'
 import { effectRepairBounds, pageHasFilteredContent, pageHasSketchBackdrop } from './canvas-effect-sampling'
 import {residentFrameSignature, sameResidentFrame} from './gpu/resident-frame'
-import { canCommitResidentFrame, matchesResidentFrame } from './gpu/retained-commit'
+import { canCommitResidentFrame, isOffAxisText, matchesResidentFrame } from './gpu/retained-commit'
 import { pageTranslationCommit } from './gpu/page-translation-commit'
 import { bindContentOwner, pixelSourceContract } from './gpu/page-background'
 import { CameraSeqlockMailbox, deferWorkerPan, sameDisplayViewport, workerOffscreenPresentEnabled } from './gpu/worker-offscreen-presenter'
@@ -2728,7 +2728,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
       // whether the last displayed pose is exactly the patch being committed.
       let paintDamage: PaintDamage | undefined
       let priorRepairOwner: object | undefined
-      let canonicalOpticalDamage = false, filteredEdit = false
+      let canonicalOpticalDamage = false, filteredEdit = false, offAxisTextEdit = false
       let inverseTileHistory: typeof canonicalTileHistory
 
       let bitmapViewportCommit = false
@@ -2963,9 +2963,9 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
         // Native mutation and the ordinary damage calculation still run.
         if (inverseTileHistory && !damage.full && damage.translationOnly) paintDamage.nativeDisplay = inverseTileHistory.damage
         if(channel==='canvas'){
-          // Preserve canonical tile domains for backdrop reads. Only narrow
-          // text damage when the kernel proved both exact ink footprints.
+          // Only narrow text damage when the kernel proved both ink footprints.
           const edited = Object.values(patch.nodes)
+          offAxisTextEdit = edited.some(isOffAxisText)
           filteredEdit = edited.some(node => node?.effects.some(fx => fx.visible))
           if (import.meta.env.VITE_DESIGN_CANONICAL_OPTICAL_DAMAGE !== '0' &&
             renderOptions.rasterProfile === 'analytic' && !damage.full && (damage.rects?.length ?? 0) > 2 && edited.length === 1 &&
@@ -3276,7 +3276,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
             }
             const settledPoseOptions = settledPose ? JSON.parse(settledPose.options) : undefined
             if (channel === 'canvas' && request.documentPatch && !tileViewport.length && !canonicalOpticalDamage &&
-                !clippedBitmapRepair &&
+                !clippedBitmapRepair && !offAxisTextEdit &&
                 renderIntent === 'canvas' && !request.readback && !renderOptions.grid && !renderOptions.checkerboard &&
                 !renderOptions.pixelPreview && allowsResidentSdr(executionPolicy) &&
                 laneState.interactionDocument && settledPose?.input && !settledPose.bitmapPreviewOnly && displayFrame && gpu?.driver.snapshotPresented &&

@@ -1,29 +1,54 @@
 use serde::Serialize;
 
 impl super::Fonts {
-    // Restored Sketch paragraphs in a FIG keep the fixed advance. For an
-    // Noto Sans SC Black heading Figma places the first baseline
-    // one em below the top (including fractional sizes). Centering the
-    // font's hhea bounds here lowers both the outlines and their shadow.
-    pub(super) fn figma_black_heading(
+    // Fixed single-line Sketch paragraphs carried in a FIG keep their
+    // authored advance. These faces use a pixel-aligned one-em baseline
+    // in document coordinates, before any camera or layer transform.
+    pub(super) fn figma_em_baseline(
         &self,
         style: &super::TextStyle,
         glyphs: &[super::Glyph],
         size: f64,
         text: &str,
+        height: f64,
     ) -> bool {
-        self.default_is_noto_sans_sc
-            && self.default_is_variable
-            && style.line_box_baseline == "figma-pixel-leading"
-            && style.writing_mode == "horizontal"
-            && style.font_id == "default"
-            && style.weight == 900.
-            && !glyphs.is_empty()
-            && glyphs.iter().all(|g| {
-                g.font_id == "default" && g.weight == 900. && g.size == size && g.vars.is_empty()
+        if size < 1.
+            || !self.default_is_noto_sans_sc
+            || !self.default_is_variable
+            || style.line_box_baseline != "figma-pixel-leading"
+            || style.writing_mode != "horizontal"
+            || glyphs.is_empty()
+            || !glyphs.iter().all(|g| {
+                g.font_id == "default"
+                    && g.weight == style.weight
+                    && g.size == size
+                    && g.vars.is_empty()
             })
-            && (text.chars().all(|c| matches!(c, '\u{4e00}'..='\u{9fff}'))
-                || text.bytes().all(|b| b.is_ascii_digit() || b == b','))
+        {
+            return false;
+        }
+        let han = text.chars().all(|c| matches!(c, '\u{4e00}'..='\u{9fff}'));
+        if style.font_id == "default" {
+            return style.weight == 900.
+                && (han || text.bytes().all(|b| b.is_ascii_digit() || b == b','));
+        }
+        // Barlow supplies the paragraph metrics even when every Han glyph
+        // comes from the variable fallback. Do not recenter the line using
+        // the fallback's taller ascent and descent.
+        han && style.weight == 500.
+            && self.face(&style.font_id, style.weight).is_ok_and(|font| {
+                let face = font.borrow_face();
+                let em = f64::from(face.units_per_em());
+                let natural =
+                    (f64::from(face.ascender()) - f64::from(face.descender())) * size / em;
+                f64::from(face.ascender()) == em
+                    && (natural - height).abs() < 1e-4
+                    && ttf_parser::Face::parse(face.bytes(), face.face_index()).is_ok_and(|raw| {
+                        super::face_name_value(&raw, &[ttf_parser::name_id::POST_SCRIPT_NAME])
+                            .as_deref()
+                            == Some("Barlow-Medium")
+                    })
+            })
     }
 }
 

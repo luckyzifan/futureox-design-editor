@@ -196,20 +196,49 @@ export async function exactFrame(page, { zoom, afterRevision, timeoutMs = 25_000
   return { current, inPageMs }
 }
 
-export async function samplePixels(canvas, selector = '.kernel-compositor', contentOnly = false) {
-  return canvas.evaluate(async (element, { selector, contentOnly }) => {
+export async function samplePixels(canvas, selector = '.kernel-compositor', contentOnly = false, expected) {
+  return canvas.evaluate(async (element, { selector, contentOnly, expected }) => {
     const target = [...element.querySelectorAll(`canvas${selector}`)]
       .find(c => c.width && c.height && c.checkVisibility())
     if (!target) throw Error('COMPOSITOR_BITMAP_UNAVAILABLE')
-    let bitmap
+    // Exact-frame admission and GPU readback are separate asynchronous calls.
+    // Bind both sides of the copy to the admitted revision and camera. Held
+    // gestures deliberately sample uncommitted content and pass no expectation.
+    const checkOwner = () => {
+      const surface = target.closest('.kernel-presentation')
+      const p = surface?.dataset
+      const tiles = surface?.querySelector('.kernel-tiles')?.dataset
+      if (!target.isConnected || !target.checkVisibility() || p?.presentationReady !== 'true' ||
+          p.presentationBackend !== 'gpu' || p.previewActive !== 'false' ||
+          p.displayedDocument !== expected.document || p.requestedDocument !== expected.document ||
+          p.displayedEpoch !== expected.epoch || p.requestedEpoch !== expected.epoch ||
+          Number(p.pixelRatio) !== expected.dpr || target.ownerDocument.defaultView.devicePixelRatio !== expected.dpr ||
+          ['X', 'Y', 'Zoom'].some((axis, i) => Number(p['camera' + axis]) !== expected.camera[i] ||
+            Number(p['requestedCamera' + axis]) !== expected.camera[i]) ||
+          tiles?.detailReady !== 'true' || tiles.previewActive !== 'false' ||
+          tiles.revision !== expected.revision || tiles.requestedRevision !== expected.revision)
+        throw Error('CONTENT_FRAME_CHANGED')
+    }
+    let bitmap, frame
     if (contentOnly) {
       const host = target.parentElement
       let owner = host[Object.keys(host).find(key => key.startsWith('__reactFiber$'))]
       while (owner && !owner.memoizedProps?.client?.captureContentBitmap) owner = owner.return
       if (!owner) throw Error('CONTENT_COMPOSITOR_UNAVAILABLE')
-      bitmap = (await owner.memoizedProps.client.captureContentBitmap()).bitmap
+      if (expected) checkOwner()
+      const capture = await owner.memoizedProps.client.captureContentBitmap()
+      bitmap = capture.bitmap
+      frame = capture.frame
     }
     try {
+      if (expected) {
+        checkOwner()
+        if (!frame?.presentationId || frame.preview || frame.previewGaps?.length || frame.zoomUnderlay || frame.interaction ||
+            bitmap.width !== target.width || bitmap.height !== target.height ||
+            frame.dpr !== expected.dpr || frame.view?.x !== expected.camera[0] || frame.view.y !== expected.camera[1] ||
+            frame.view.zoom !== expected.camera[2] || !(Math.abs(bitmap.width - frame.width * frame.dpr) < 1.001) ||
+            !(Math.abs(bitmap.height - frame.height * frame.dpr) < 1.001)) throw Error('CONTENT_FRAME_MISMATCH')
+      }
       const source = bitmap ?? target
       const copy = new OffscreenCanvas(source.width, source.height)
       const context = copy.getContext('2d', { colorSpace: 'srgb', willReadFrequently: true })
@@ -229,11 +258,18 @@ export async function samplePixels(canvas, selector = '.kernel-compositor', cont
     } finally {
       bitmap?.close()
     }
-  }, { selector, contentOnly })
+  }, { selector, contentOnly, expected })
 }
 
 export async function certifiedPixels(canvas, page, zoom) {
   const { current } = await exactFrame(page, { zoom })
-  const frame = current.presentation.find(p => p.presentationReady === 'true' && p.presentationBackend === 'gpu' && p.previewActive === 'false')
-  return { ...await samplePixels(canvas, '.kernel-compositor', true), camera: [frame.cameraX, frame.cameraY, frame.cameraZoom].map(Number) }
+  const frame = current.presentation.find(p => p.presentationReady === 'true' && p.presentationBackend === 'gpu' &&
+    p.previewActive === 'false' && (zoom === undefined || Number(p.cameraZoom) === zoom))
+  if (!frame) throw Error('CONTENT_FRAME_UNAVAILABLE')
+  const camera = [frame.cameraX, frame.cameraY, frame.cameraZoom].map(Number)
+  const tile = current.tiles.find(t => t.detailReady === 'true' && t.previewActive === 'false' &&
+    t.renderer === 'webgpu' && t.revision === t.requestedRevision && Number(t.requestedCameraZoom) === camera[2])
+  if (!tile) throw Error('CONTENT_REVISION_UNAVAILABLE')
+  const expected = { camera, dpr: current.dpr, document: frame.displayedDocument, epoch: frame.displayedEpoch, revision: tile.revision }
+  return { ...await samplePixels(canvas, '.kernel-compositor', true, expected), camera }
 }
