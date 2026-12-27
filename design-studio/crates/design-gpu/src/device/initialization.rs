@@ -87,12 +87,12 @@ impl NativeGpu {
             std::env::var_os("FUTUREOX_DX12_COMPILER").is_some(),
         );
         #[cfg(windows)]
-        let mut vulkan = None;
-        #[cfg(windows)]
         if try_vulkan && let Some(id) = lightweight_preference(gpu_preference) {
             // No DX12 device, compiler or driver state on the successful path.
-            let instance = vulkan.insert(vulkan_instance());
-            if let Some(adapter) = matching_vulkan(instance, &id).await {
+            let mut vk = wgpu::InstanceDescriptor::new_without_display_handle();
+            vk.backends = Backends::VULKAN;
+            let instance = wgpu::Instance::new(vk);
+            if let Some(adapter) = matching_vulkan(&instance, &id).await {
                 match create(adapter).await {
                     Ok(gpu) => return Ok(gpu),
                     Err(_) => {
@@ -101,12 +101,6 @@ impl NativeGpu {
                     }
                 }
             }
-        }
-        #[cfg(windows)]
-        if backends.contains(Backends::DX12 | Backends::VULKAN) {
-            // Defer the Vulkan loader for forced DX12 and interop clients.
-            // Never pay for a second instance after the lightweight probe.
-            descriptor.backends.remove(Backends::VULKAN);
         }
         let instance = wgpu::Instance::new(descriptor);
         #[cfg(windows)]
@@ -117,13 +111,7 @@ impl NativeGpu {
                 if !backends.contains(api) {
                     continue;
                 }
-                let source: &wgpu::Instance =
-                    if api == Backends::VULKAN && backends.contains(Backends::DX12) {
-                        vulkan.get_or_insert_with(vulkan_instance)
-                    } else {
-                        &instance
-                    };
-                let selected = source
+                let selected = instance
                     .enumerate_adapters(api)
                     .await
                     .into_iter()
@@ -139,18 +127,15 @@ impl NativeGpu {
                 let Some((_, preferred)) = selected else {
                     continue;
                 };
-                if try_vulkan && api == Backends::DX12 {
-                    let id = Hardware::from(&preferred);
-                    if id.eligible() {
-                        let instance = vulkan.get_or_insert_with(vulkan_instance);
-                        if let Some(adapter) = matching_vulkan(instance, &id).await {
-                            match create(adapter).await {
-                                Ok(gpu) => return Ok(gpu),
-                                Err(_) => {
-                                    eprintln!("Native Vulkan initialization failed, retrying DX12")
-                                }
-                            }
-                        }
+                if try_vulkan
+                    && api == Backends::DX12
+                    && let Some(vk) = matching_vulkan(&instance, &Hardware::from(&preferred)).await
+                {
+                    // Still inside the same initialization deadline, before
+                    // uploading any document or submitting a frame.
+                    match create(vk).await {
+                        Ok(gpu) => return Ok(gpu),
+                        Err(_) => eprintln!("Native Vulkan initialization failed, retrying DX12"),
                     }
                 }
                 return create(preferred).await;
@@ -200,13 +185,6 @@ fn lightweight_preference(preference: super::GpuPreference) -> Option<Hardware> 
 #[cfg(any(windows, test))]
 fn is_first_choice(id: &Hardware, preference: super::GpuPreference) -> bool {
     id.eligible() && id.luid.is_some() && super::adapter_rank_for(id.kind, preference) == Some(0)
-}
-
-#[cfg(windows)]
-fn vulkan_instance() -> wgpu::Instance {
-    let mut vk = wgpu::InstanceDescriptor::new_without_display_handle();
-    vk.backends = Backends::VULKAN;
-    wgpu::Instance::new(vk)
 }
 
 #[cfg(windows)]

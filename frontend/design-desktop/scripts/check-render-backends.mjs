@@ -16,7 +16,9 @@ const interaction = process.argv.includes('--windows-interaction')
 const repeatPan = process.argv.includes('--repeat-pan')
 if (repeatPan && !interaction) throw Error('--repeat-pan requires --windows-interaction')
 if (interaction && process.platform !== 'win32') throw Error('Windows desktop required')
-const preference = interaction ? process.env.FUTUREOX_TEST_GPU_PREFERENCE : undefined
+const samplers = process.argv.includes('--check-windows-samplers')
+const preference = interaction || (process.platform === 'win32' && samplers)
+  ? process.env.FUTUREOX_TEST_GPU_PREFERENCE : undefined
 if (preference !== undefined && !['discrete', 'integrated'].includes(preference))
   throw Error('Windows test requires a discrete or integrated GPU preference')
 const fixture = path.resolve(desktop, interaction
@@ -88,12 +90,15 @@ async function check(backend) {
       }, preference)
       assert.equal(adapter?.isFallbackAdapter, false, 'Hardware WebGPU is required')
       if (preference) {
+        const expected = process.env.FUTUREOX_TEST_GPU_VENDOR
+        assert.ok(adapter.vendor, 'Expected a hardware vendor for Windows readback')
+        if (expected) assert.equal(adapter.vendor.toLowerCase(), expected.toLowerCase(), 'Unexpected test GPU')
+      }
+      if (interaction && preference) {
         // A second requestAdapter alone does not prove which GPU drew the frame.
         const active = await page.locator('[data-testid="canvas"] .kernel-presentation[data-presentation-backend="gpu"] [data-gpu-adapter]')
           .first().getAttribute('data-gpu-adapter', { timeout: 5000 })
         assert.ok(adapter.vendor && active?.toLowerCase().includes(adapter.vendor.toLowerCase()), 'Unexpected canvas GPU vendor')
-        const expected = process.env.FUTUREOX_TEST_GPU_VENDOR
-        if (expected) assert.equal(adapter.vendor.toLowerCase(), expected.toLowerCase(), 'Unexpected test GPU')
         console.log('Windows canvas GPU', { preference, active })
       }
       if (timing) {
@@ -105,11 +110,17 @@ async function check(backend) {
           console.log('Windows repeated pan', JSON.stringify({ first, firstPictureMs, readyMs, pans }))
         }
       }
-      if (process.argv.includes('--check-windows-samplers')) {
-        const { checkWindowsSamplers } = await import('./lib/check-windows-samplers.mjs')
-        console.log('Windows managed sampler readback', await checkWindowsSamplers(page))
+      // The small sampler fixture can present without tile adapter metadata.
+      // Verify each actual readback device independently of the canvas.
+      const probe = preference && {
+        powerPreference: preference === 'integrated' ? 'low-power' : 'high-performance',
+        vendor: adapter.vendor, architecture: adapter.architecture,
       }
-      if (process.argv.includes('--check-byte-box')) console.log('Byte box readback', await checkByteBox(page))
+      if (samplers) {
+        const { checkWindowsSamplers } = await import('./lib/check-windows-samplers.mjs')
+        console.log('Windows managed sampler readback', await checkWindowsSamplers(page, probe))
+      }
+      if (process.argv.includes('--check-byte-box')) console.log('Byte box readback', await checkByteBox(page, probe))
     }
     assert.equal(errors, 0)
     console.log(JSON.stringify({ backend, dpr: current.dpr, policy, adapter, frame }))

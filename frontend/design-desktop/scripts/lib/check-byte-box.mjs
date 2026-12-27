@@ -2,11 +2,13 @@
 // against independent CPU sums, including incomplete workgroups and pitch.
 import { readFile } from 'node:fs/promises'
 
-export async function checkByteBox(page) {
+export async function checkByteBox(page, probe) {
   const shader = new URL('../../../design-client/src/kernel/gpu/byte-box-scan.wgsl', import.meta.url)
-  return page.evaluate(async code => {
-    const adapter = await navigator.gpu?.requestAdapter()
+  return page.evaluate(async ({ code, probe }) => {
+    const adapter = await navigator.gpu?.requestAdapter(probe && { powerPreference: probe.powerPreference })
     if (adapter?.info.isFallbackAdapter !== false) throw Error('Hardware WebGPU required')
+    if (probe && (adapter.info.vendor !== probe.vendor || adapter.info.architecture !== probe.architecture))
+      throw Error('Unexpected byte box GPU')
     const device = await adapter.requestDevice()
     let cases = 0, channels = 0
     try {
@@ -75,5 +77,5 @@ export async function checkByteBox(page) {
     } finally {
       device.destroy()
     }
-  }, await readFile(shader, 'utf8'))
+  }, { code: await readFile(shader, 'utf8'), probe })
 }
