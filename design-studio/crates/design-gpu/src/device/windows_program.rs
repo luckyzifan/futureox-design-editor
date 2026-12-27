@@ -65,8 +65,21 @@ impl super::Frame<'_> {
         };
         let gpu = self.gpu;
         #[cfg(windows)]
-        let parallel = gpu.description.shader_compiler.as_deref() == Some("fxc")
-            || gpu.residency.nvidia_vulkan;
+        // Dynamic DXC in the sidecar creates a private compiler per stage.
+        // Overlap only the two necessary stages on a discrete NVIDIA device.
+        // Leave UMA, the shared wgpu DXC compiler and explicit budgets serial.
+        let parallel = match gpu.description.shader_compiler.as_deref() {
+            Some("fxc") => true,
+            None => gpu.residency.nvidia_discrete,
+            Some("dynamic-dxc") => {
+                gpu.residency.nvidia_discrete
+                    && gpu.dx12_artifacts.is_some()
+                    && !gpu.ledger.needs_free()
+                    && gpu.texture_pool_limit() > 0
+                    && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4)
+            }
+            _ => false,
+        };
         #[cfg(not(windows))]
         let parallel = false;
         if !cfg!(windows)
@@ -332,13 +345,12 @@ pub(super) fn sources(
         }
         if dx12 {
             compact_area(&mut area)?;
-        }
-        compact_filter(&mut filter, fxc)?;
-        // Even on a pixel-cache hit wgpu validates the area module for
-        // its vertex entry. Keep both render targets and skip dead helpers.
-        if fxc {
+            // Both compilers use the same exact coverage operations. Even
+            // on a pixel cache hit wgpu validates the vertex module, so
+            // keep both render targets and remove only unreachable helpers.
             area = reachable::area_source(&area).unwrap_or(area);
         }
+        compact_filter(&mut filter, fxc)?;
     }
     Ok((sources, area, filter))
 }

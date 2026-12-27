@@ -17,6 +17,8 @@ fn dx12_area_shares_only_the_interval_tail_and_keeps_exact_operations() {
     let (_, vk, _) = sources(false, None, false).unwrap();
     let original = crate::dx12_shader::sources().unwrap().area;
     assert_eq!(dxc, area);
+    assert!(original.contains("fn cvDifference("));
+    assert!(!dxc.contains("fn cvDifference("));
     assert_eq!(vk, futureox_design_kernel::gpu::area_shader());
     assert_eq!(area.matches("min(u32(params.values[63].z),").count(), 4);
     let (_, planes) = area.split_once("fn areaPlanesFragment(").unwrap();

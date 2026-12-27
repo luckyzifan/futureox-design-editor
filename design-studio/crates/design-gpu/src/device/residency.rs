@@ -60,7 +60,7 @@ struct State {
 
 #[cfg(windows)]
 pub(super) struct Residency {
-    pub(super) nvidia_vulkan: bool,
+    pub(super) nvidia_discrete: bool,
     monitor: BudgetMonitor,
     state: std::cell::Cell<State>,
     #[cfg(all(feature = "cuda-preview", target_arch = "x86_64"))]
@@ -72,7 +72,7 @@ impl Residency {
     pub(super) fn new(adapter: &wgpu::Adapter) -> Self {
         let info = adapter.get_info();
         Self {
-            nvidia_vulkan: info.backend == wgpu::Backend::Vulkan
+            nvidia_discrete: matches!(info.backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12)
                 && info.vendor == 0x10de
                 && info.device_type == wgpu::DeviceType::DiscreteGpu,
             monitor: BudgetMonitor::new(adapter),
