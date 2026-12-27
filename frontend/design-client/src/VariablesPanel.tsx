@@ -2,7 +2,7 @@ import { variablePanelLabels } from './variable-panel-labels'
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
 import { HostFileInput } from './HostFileInput'
 import { createPortal } from 'react-dom'
-import { useEditorPanelSlice } from './editor-selectors'
+import { useEditorPanelSlice, useEditorReadOnly } from './editor-selectors'
 import { ArrowLeft, Check, Maximize2, Minimize2 } from 'lucide-react'
 import type { Editor } from './engine'
 import type { DesignDocument } from './model'
@@ -209,7 +209,7 @@ const VariableCell = memo(function VariableCell({
               testId={`variable-color-swatch-${id}-${mode}`}
               label={`${variable.name} ${mode} color`}
               value={colorValue}
-              disabled={readOnly || (inherited && overrideState !== 'override')}
+              disabled={readOnly}
               onChange={next => change('修改变量值', doc => writeValue(doc, next))}
             />
           </PendingEditContext.Provider>
@@ -264,9 +264,9 @@ function VariableDescription({ editor, id, value, change, readOnly }: { editor: 
     onChange={event => { latest.current = event.target.value }}
     onBlur={() => finish()}
     onKeyDown={event => {
-      if (event.nativeEvent.isComposing) return
-      if (event.key === 'Escape') { event.preventDefault(); finish(true); event.currentTarget.blur() }
-      if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); if (finish()) event.currentTarget.blur() }
+      if (event.nativeEvent.isComposing || event.keyCode === 229) return
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); finish(true); event.currentTarget.blur() }
+      if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); event.stopPropagation(); if (finish()) event.currentTarget.blur() }
     }} />
 }
 
@@ -314,7 +314,8 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
     editor,
     panel => ({ doc: panel.doc, selection: panel.selection, page: panel.page, canUndo: editor.canUndo, canRedo: editor.canRedo }),
   )
-  const readOnly = editor.readOnly || figmaDev
+  const editorReadOnly = useEditorReadOnly(editor)
+  const readOnly = editorReadOnly || editor.readOnly || figmaDev
   const system = doc.designSystem || EMPTY
   const figma = !!onReturnToCanvas
   const index = useMemo(() => variableIndex(system, figma), [system, figma])
@@ -350,6 +351,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
       if (target && !contextMenuRef.current?.contains(target)) setContextMenu(null)
     }
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()
@@ -423,6 +425,15 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
   const modes = collection?.modes.slice(columnPage * MODE_PAGE_SIZE, (columnPage + 1) * MODE_PAGE_SIZE) || []
   const groups = new Map<string, [string, Variable][]>()
   for (const entry of visible) { const group = variableGroup(entry[1].name); const entries = groups.get(group) || []; entries.push(entry); groups.set(group, entries) }
+  const sidebarGroups = useMemo(() => {
+    const map = new Map<string, number>()
+    for (const [, v] of variables) {
+      const group = variableGroup(v.name)
+      if (group === '未分组') continue
+      map.set(group, (map.get(group) ?? 0) + 1)
+    }
+    return [...map.entries()]
+  }, [variables])
   const change: Change = useCallback((label, edit) => {
     if (readOnly) return false
     const before = editor.state.doc
@@ -632,7 +643,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
     )
   }, [])
   const localModesDisabled = useMemo(
-    () => readOnly || !canEditLocalModes(doc, selection, editor.parentMap(doc)),
+    () => readOnly || isProtectedPage(doc, editor.state.page) || !canEditLocalModes(doc, selection, editor.parentMap(doc)),
     [readOnly, canEditLocalModes, doc, selection, editor],
   )
   const pageModeDisabled = readOnly || isProtectedPage(doc, editor.state.page)
@@ -654,8 +665,13 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
   const pageShown = filtered.length ? `${page * VARIABLE_PAGE_SIZE + 1}–${Math.min((page + 1) * VARIABLE_PAGE_SIZE, filtered.length)}` : '0'
   return <div ref={panelRef} className="variables-panel" onKeyDown={event => {
     if (onReturnToCanvas && !event.metaKey && !event.ctrlKey) event.stopPropagation()
+    const hasBlockingModal = () =>
+      !!contextMenu || !!(removal && removalExists) || !!detailsId ||
+      [...document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')]
+        .some(el => !panelRef.current || !el.contains(panelRef.current))
     if (event.key === 'Enter' && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey &&
-        !event.nativeEvent.isComposing && !(event.target as Element).closest('input,textarea,select,[contenteditable=true]') &&
+        !event.nativeEvent.isComposing && event.keyCode !== 229 && !hasBlockingModal() &&
+        !(event.target as Element).closest('input,textarea,select,[contenteditable=true]') &&
         selectedRows.size && !readOnly) {
       event.preventDefault()
       event.stopPropagation()
@@ -663,7 +679,8 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
       return
     }
     if ((event.key === 'Delete' || event.key === 'Backspace') && !event.metaKey && !event.ctrlKey && !event.altKey &&
-        !event.nativeEvent.isComposing && !(event.target as Element).closest('input,textarea,select,[contenteditable=true]') &&
+        !event.nativeEvent.isComposing && event.keyCode !== 229 && !hasBlockingModal() &&
+        !(event.target as Element).closest('input,textarea,select,[contenteditable=true]') &&
         selectedRows.size && !readOnly) {
       event.preventDefault()
       event.stopPropagation()
@@ -787,14 +804,14 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
             <span>{c.extendsCollectionId ? `↳ ${c.name}` : c.name}</span><small>{count}</small>
           </button>
         })}</div>
-        {groups.size > 0 && <div className="variables-group-sidebar" data-testid="variables-group-sidebar" style={{ marginTop: 8, borderTop: '1px solid var(--workspace-border, #e5e5e5)', paddingTop: 6 }}>
+        {variables.length > 0 && <div className="variables-group-sidebar" data-testid="variables-group-sidebar" style={{ marginTop: 8, borderTop: '1px solid var(--workspace-border, #e5e5e5)', paddingTop: 6 }}>
           <div style={{ fontSize: 10, fontWeight: 600, opacity: 0.7, padding: '2px 6px' }}>{{ en: 'Groups', 'zh-CN': '分组' }[locale]}</div>
           <button type="button" aria-pressed={!query} onClick={() => { setQuery(''); setRowPage(0) }}>
             <span>{{ en: 'All', 'zh-CN': '全部' }[locale]}</span><small>{variables.length}</small>
           </button>
-          {[...groups.entries()].filter(([g]) => g !== '未分组').map(([g, list]) => (
+          {sidebarGroups.map(([g, count]) => (
             <button type="button" key={g} aria-pressed={query === `${g}/`} onClick={() => { setQuery(`${g}/`); setRowPage(0) }}>
-              <span>{g}</span><small>{list.length}</small>
+              <span>{g}</span><small>{count}</small>
             </button>
           ))}
         </div>}
@@ -933,7 +950,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
               renameVariableMode(d, collectionId, mode, value)
             })} />
             <button type="button" aria-label={exportModeLabel(mode, locale)} onClick={() => exportMode(mode)}>{tr('导出模式')}</button>
-            <button type="button" disabled={readOnly} aria-label={deleteModeLabel(mode, locale)} onClick={() => requestRemoval({ kind: 'mode', id: collectionId, mode })}>{tr('删除模式')}</button>
+            <button type="button" disabled={readOnly || collection.modes.length <= 1} aria-label={deleteModeLabel(mode, locale)} onClick={() => requestRemoval({ kind: 'mode', id: collectionId, mode })}>{tr('删除模式')}</button>
           </th>)}<th>{tr('管理')}</th></tr></thead>
           {[...groups].map(([group, entries]) => <tbody key={group}><tr className="variables-group"><th colSpan={modes.length + 2}>{group === '未分组' ? tr('未分组') : group}</th></tr>{entries.map(([id, v]) => {
             const effective = effectiveMap?.get(id)
@@ -1052,19 +1069,19 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
           })
         }} /></label>
       })}</div>
-      <div className="variables-binding-controls"><AppSelect disabled={readOnly} ariaLabel={tr('绑定属性')} value={property} minMenuWidth={150}
+      <div className="variables-binding-controls"><AppSelect disabled={localModesDisabled} ariaLabel={tr('绑定属性')} value={property} minMenuWidth={150}
         options={[
           ['fills.0.color', '填充颜色'], ['strokes.0.paint.color', '描边颜色'], ['fills.0.opacity', '填充透明度'], ['width', '宽度'], ['height', '高度'], ['opacity', '图层透明度'],
           ['visible', '图层可见性'], ['text', '文字内容'], ['fontSize', '字号'], ['layout.gap', '自动布局间距'], ['textStyle.weight', '字重'],
         ].map(([path, label]) => ({ value: path, label: tr(label) }))}
-        onChange={next => navigate(() => setProperty(next))} /><input aria-label={tr('搜索绑定变量')} placeholder={tr('搜索绑定变量')} value={bindingQuery} onChange={e => setBindingQuery(e.target.value)} /><AppSelect disabled={readOnly} ariaLabel={tr('绑定变量')} value={binding} minMenuWidth={200}
+        onChange={next => navigate(() => setProperty(next))} /><input aria-label={tr('搜索绑定变量')} placeholder={tr('搜索绑定变量')} disabled={localModesDisabled} value={bindingQuery} onChange={e => setBindingQuery(e.target.value)} /><AppSelect disabled={localModesDisabled} ariaLabel={tr('绑定变量')} value={binding} minMenuWidth={200}
         options={[
           { value: '', label: tr('未绑定') },
           ...(binding === '__mixed__' ? [{ value: '__mixed__', label: tr('多种绑定'), disabled: true }] : []),
           ...bindingOptions.map(([id, v]) => ({ value: id, label: `${system.collections[v.collection]?.name} / ${v.name}` })),
         ]}
         onChange={next => {
-          if (readOnly || !commitPendingEdits(editor)) return
+          if (localModesDisabled || readOnly || isProtectedPage(editor.state.doc, editor.state.page) || !canEditLocalModes(editor.state.doc, selection, editor.parentMap(editor.state.doc)) || !commitPendingEdits(editor)) return
           const before = editor.state.doc
           editor.updateProperties(selection, (n, draft) => {
             n.bindings = { ...n.bindings }

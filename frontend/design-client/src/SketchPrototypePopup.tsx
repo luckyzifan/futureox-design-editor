@@ -1,7 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Check, ChevronLeft, Play, RotateCcw } from 'lucide-react'
 import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
+import { useEditorPanelSlice, useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
+import { editableOwnsKeyboard, menuOverlayOwnsEscape, modalOwnsKeyboard } from './modal-keyboard'
 import { commitPendingEdits } from './pending-edits'
 import { canEditSketchOverlayFrame, hasSketchFlowOverlayOverrides, promoteSketchFlowOverlayOverrides, resetSketchFlowOverlayOverrides, sketchFlowOverlay, sketchOverlay } from './sketch-overlay'
 import { sketchNavigationIndex, sketchPrimaryInteraction, sketchWireSources } from './sketch-prototype-actions'
@@ -13,10 +15,11 @@ import { useFloatingPanelOffset } from './floating-panel-position'
 export function SketchPrototypePopup({ editor, armed, english, preview, playStart, close }: {
   editor: Editor; armed: boolean; english: boolean; preview?: () => void; playStart?: (id: string) => void; close: () => void
 }) {
-  // The floating prototype panel remains available beside the design inspector;
-  // keep the prop for hosts that still pass it without rendering a duplicate ×.
-  void close
-  const { doc, selection } = editor.state
+  const { doc, selection } = useEditorPanelSlice(
+    editor,
+    panel => ({ doc: panel.doc, selection: panel.selection, version: panel.version, page: panel.page }),
+  )
+  useEditorReadOnly(editor)
   const [options, setOptions] = useState<{ frame: string; source?: string }>()
   const panelDrag = useFloatingPanelOffset('futureox.sketch.floating.prototype-panel')
   const frame = options && doc.nodes[options.frame]
@@ -30,6 +33,23 @@ export function SketchPrototypePopup({ editor, armed, english, preview, playStar
   const frameEditable = canEditSketchOverlayFrame(doc, frame, editor.parentMap())
   const visible = frame && sketchOverlay(doc, frame) &&
     (!source || interaction?.actions[sketchNavigationIndex(interaction)]?.target === frame.id)
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.repeat ||
+          event.isComposing || event.keyCode === 229 ||
+          event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+      if (editableOwnsKeyboard(event.target) || modalOwnsKeyboard(event.target) || menuOverlayOwnsEscape()) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (visible) {
+        if (commitPendingEdits(editor)) setOptions(undefined)
+        return
+      }
+      if (commitPendingEdits(editor)) close()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [close, editor, visible])
   const selectedNodes = selection.flatMap(id => doc.nodes[id] ? [doc.nodes[id]] : [])
   const batchOverlays = !visible && selectedNodes.length > 1 &&
     selectedNodes.every(node => node.kind === 'frame' && !!sketchOverlay(doc, node))
@@ -63,11 +83,12 @@ export function SketchPrototypePopup({ editor, armed, english, preview, playStar
           }}><Check size={15} /></button>
       </>}
       <button type="button" aria-label={english ? 'Preview Prototype' : '预览交互原型'} disabled={!preview}
-        title={formatShortcutCombo('Mod+P', shortcutPlatform())} onClick={preview}><Play size={14}/></button>
+        title={formatShortcutCombo('Mod+P', shortcutPlatform())}
+        onClick={() => { if (preview && commitPendingEdits(editor)) preview() }}><Play size={14}/></button>
     </header>
     {visible ? <SketchOverlayOptions editor={editor} frame={frame} source={source} english={english} />
       : <>
-        {!selection.length && playStart && <SketchStartPoints editor={editor} english={english} play={playStart} />}
+        {!selection.length && playStart && <SketchStartPoints editor={editor} english={english} play={id => { if (commitPendingEdits(editor)) playStart(id) }} />}
         {batchOverlays && <SketchOverlayOptions editor={editor} frames={selectedNodes} english={english} />}
         <SketchInteractionPanel editor={editor} doc={doc} selection={selection} armed={armed} floating
           showOverlay={(frame, source) => { if (commitPendingEdits(editor)) setOptions({ frame, source }) }} />

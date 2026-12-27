@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight, Folder, LayoutGrid, LibraryBig, List, Search
 import { ActionContextMenu } from './ActionContextMenu'
 import { deferBlurForEditableContextMenu } from './EditableContextMenuHost'
 import type { Editor } from './engine'
+import { useEditorReadOnly } from './editor-selectors'
 import { hasControlCharacters } from './shared/text'
 import { componentSources, family } from './components'
 import { dispatchEditorCommand } from './editor-commands'
@@ -205,7 +206,7 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
   const doc = editor.state.doc
   const parents = useMemo(() => editor.parentMap(doc), [editor, doc])
   const protectedScope = useMemo(() => createProtectedNodeScope(doc, parents), [doc, parents])
-  const readOnly = useSyncExternalStore(editor.subscribe, () => editor.readOnly, () => editor.readOnly)
+  const readOnly = useEditorReadOnly(editor)
   const pageProtected = isProtectedPage(doc, editor.state.page)
   const cannotInsertOnPage = readOnly || pageProtected || editor.state.busy || editor.interactionActive
   const canCreateFromSelection = !cannotInsertOnPage && editor.state.selection.length > 0 &&
@@ -376,6 +377,7 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
     await activateTool(editor, 'select')
     const currentDoc = editor.state.doc
     if (editor.readOnly || isProtectedPage(currentDoc, editor.state.page) ||
+        editor.state.busy || editor.interactionActive ||
         editor.sessionGeneration !== currentMenu.session || currentDoc.id !== currentMenu.document ||
         editor.state.page !== currentMenu.page || hasPendingEdits(editor)) return
     if (armComponentPlacement(editor, currentMenu.id)) {
@@ -526,6 +528,7 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
         else openMenu(n.id, event.currentTarget, box.left, box.bottom)
       }}
       onKeyDown={event => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return
         if (!(event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10')) return
         event.preventDefault(); event.stopPropagation()
         const box = event.currentTarget.getBoundingClientRect()
@@ -646,10 +649,21 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
               className="component-asset has-preview"
               draggable={!cannotInsertOnPage}
               aria-label={group.name}
+              aria-haspopup="menu"
               onContextMenu={event => {
                 event.preventDefault()
                 event.stopPropagation()
-                openMenu(representative.id, event.currentTarget, event.clientX, event.clientY, setId)
+                const box = event.currentTarget.getBoundingClientRect()
+                if (event.clientX || event.clientY) openMenu(representative.id, event.currentTarget, event.clientX, event.clientY, setId)
+                else openMenu(representative.id, event.currentTarget, box.left, box.bottom, setId)
+              }}
+              onKeyDown={event => {
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return
+                if (!(event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) return
+                event.preventDefault()
+                event.stopPropagation()
+                const box = event.currentTarget.getBoundingClientRect()
+                openMenu(representative.id, event.currentTarget, box.left, box.bottom, setId)
               }}
               onDragStart={e => {
                 if (editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page) || editor.state.busy || editor.interactionActive) {

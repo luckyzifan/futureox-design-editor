@@ -30,6 +30,9 @@ import {
   type PrototypeTransitionStyle,
 } from './prototype'
 import { resolveFigOverlayPosition } from './fig-overlay-settings'
+import { useEditorReadOnly } from './editor-selectors'
+import { editableOwnsKeyboard } from './modal-keyboard'
+import { isNodeOnProtectedPage } from './protected-page-guard'
 import { protectedPrototypeSource, prototypeVariableChoices } from './prototype-editing-policy'
 import { outerPrototypeFrame } from './prototype-flows'
 
@@ -330,7 +333,7 @@ function VariableValueInput({ kind, value, label, en, disabled = false, onCommit
   }
   if (kind === 'number' || kind === 'timing') {
     return <DraftNumberInput label={label} disabled={disabled} value={typeof value === 'number' && Number.isFinite(value) ? value : 0}
-      min={-1e6} max={1e6} onCommit={next => onCommit(next)} />
+      min={kind === 'timing' ? 0 : -1e6} max={1e6} onCommit={next => onCommit(next)} />
   }
   return <DraftTextInput label={label} disabled={disabled} value={typeof value === 'string' ? value : ''} onCommit={next => onCommit(next)} />
 }
@@ -403,7 +406,8 @@ export function CanvasPrototypeInteractionPopover({
   const variables = prototypeVariableChoices(system)
   const page = document.pages.find(p => p.id === editor.state.page) ?? document.pages[0]
   const parents = editor.parentMap(document)
-  const sourceLocked = editor.readOnly || protectedPrototypeSource(document, sourceId, parents)
+  const readOnly = useEditorReadOnly(editor)
+  const sourceLocked = readOnly || editor.readOnly || protectedPrototypeSource(document, sourceId, parents)
   const findSourceVariant = (nodeId: string): { variantId: string; setId: string } | undefined => {
     let at: string | undefined = nodeId
     for (let depth = 0; depth < 128 && at; depth++) {
@@ -611,8 +615,13 @@ export function CanvasPrototypeInteractionPopover({
       event.stopPropagation()
       if (!event.repeat) onClose()
     }
+    const onBlur = () => onClose()
     window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('blur', onBlur)
+    }
   }, [onClose])
   const triggerOptions = TRIGGER_OPTIONS.map(trigger => ({ value: trigger, label: triggerLabels[trigger] }))
   const hasCollections = Object.values(system?.collections ?? {}).some(col => col.modes.length > 0)
@@ -651,12 +660,19 @@ export function CanvasPrototypeInteractionPopover({
     onPointerDown={event => event.stopPropagation()}
     onDoubleClick={event => event.stopPropagation()}
     onKeyDown={event => {
-      event.stopPropagation()
       if (event.key === 'Escape') {
-        if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+        event.stopPropagation()
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return
         event.preventDefault()
         if (!event.repeat) onClose()
+        return
       }
+      if ((event.key === 'Backspace' || event.key === 'Delete') &&
+          !event.nativeEvent.isComposing && event.keyCode !== 229 &&
+          !editableOwnsKeyboard(event.target)) {
+        return
+      }
+      event.stopPropagation()
     }}
   >
     <header>
@@ -1015,7 +1031,7 @@ export function CanvasPrototypeInteractionPopover({
             disabled={sourceLocked}
             value={action.target ?? ''}
             minMenuWidth={160}
-            options={[{ value: '', label: en ? 'None' : '无' }, ...Object.values(document.nodes).filter(node => !node.instanceOrigin && node.kind !== 'slice').map(node => ({ value: node.id, label: node.name || node.id }))]}
+            options={[{ value: '', label: en ? 'None' : '无' }, ...Object.values(document.nodes).filter(node => !node.instanceOrigin && node.kind !== 'slice' && !isNodeOnProtectedPage(document, node.id, parents)).map(node => ({ value: node.id, label: node.name || node.id }))]}
             onChange={nextTarget => updateInteraction(en ? 'Change media target' : '修改媒体目标', (_, targetAction) => {
               if (nextTarget) targetAction.target = nextTarget
               else delete targetAction.target
@@ -1031,7 +1047,7 @@ export function CanvasPrototypeInteractionPopover({
             disabled={sourceLocked}
             value={action.target ?? ''}
             minMenuWidth={160}
-            options={Object.values(document.nodes).filter(node => !node.instanceOrigin && node.kind !== 'slice' && node.kind !== 'section').map(node => ({ value: node.id, label: node.name || node.id }))}
+            options={Object.values(document.nodes).filter(node => !node.instanceOrigin && node.kind !== 'slice' && node.kind !== 'section' && !isNodeOnProtectedPage(document, node.id, parents)).map(node => ({ value: node.id, label: node.name || node.id }))}
             onChange={nextTarget => updateInteraction(en ? 'Change visibility target' : '修改显隐目标', (_, targetAction) => {
               targetAction.target = nextTarget
             })}

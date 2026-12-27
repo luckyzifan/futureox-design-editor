@@ -20,6 +20,7 @@ import { editablePointNetwork } from './editable-network'
 import { embeddedRasterUri } from './raster-assets'
 import { useInterfacePreferences } from './interface-preference'
 import type { Editor, EditorState } from './engine'
+import { useEditorReadOnly } from './editor-selectors'
 import { apply, boxPoints, cubicAt, edgeD, inverse, matrixString, networkD, type vertexIndex, worldMatrix } from './geometry'
 import { cancelImageCropEdit, commitImageCropEdit, finishImageCropEdit, previewImageCrop } from './image-editing'
 import { ALIGNMENT_GUIDE, crispOutlinePath, crispSegmentPath } from './kernel/gpu/canvas-overlay'
@@ -197,6 +198,8 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
   world: (event: { clientX: number; clientY: number }) => Point
 }) {
   const { sketchMeasureColor, sketchPrototypeColor, sketchHighlights } = useInterfacePreferences()
+  const readOnly = useEditorReadOnly(editor)
+  const editBlocked = () => readOnly || editor.readOnly || state.busy || editor.state.busy || editor.interactionActive
   const sketchMeasureInk = uiMode === 'sketch' ? sketchMeasureColor : ALIGNMENT_GUIDE
   const prototypeLinkInk = uiMode === 'sketch' ? sketchPrototypeColor : selectionColor
   const sketchHeadLink = (() => {
@@ -329,6 +332,7 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
                     !displayedSnapshotPresent ||
                     e.button !== 0 ||
                     !e.isPrimary ||
+                    editBlocked() ||
                     dragRef.current ||
                     pencilActive ||
                     (e.ctrlKey && /Mac|iPhone|iPad/.test(navigator.platform))
@@ -365,6 +369,7 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
                   if (
                     !displayedSnapshotPresent ||
                     e.button !== 0 ||
+                    editBlocked() ||
                     dragRef.current ||
                     pencilActive ||
                     !editor.topSelection().includes(node.id)
@@ -477,6 +482,7 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
                     if (
                       !displayedSnapshotPresent ||
                       e.button !== 0 ||
+                      editBlocked() ||
                       dragRef.current ||
                       pencilActive ||
                       !editor.topSelection().includes(node.id)
@@ -795,7 +801,7 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
             )
           }}
           onFlipDirection={() => {
-            if (editor.readOnly || editor.interactionActive || !commitPendingEdits(editor)) return
+            if (editBlocked() || !commitPendingEdits(editor)) return
             editor.update(
               [textPathNode.id],
               (target) => {

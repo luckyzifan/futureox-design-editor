@@ -7,6 +7,8 @@ import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useStat
 import { createPortal } from 'react-dom'
 import { Check, ChevronRight, Lock } from 'lucide-react'
 import type { Editor } from './engine'
+import { useEditorReadOnly } from './editor-selectors'
+import { isEffectivelyLocked } from './layer-lock'
 import type { CurveMode, Point } from './model'
 import { dispatchEditorCommand, type EditorCommand } from './editor-commands'
 import { editablePointNetwork } from './editable-network'
@@ -21,7 +23,7 @@ import { useShortcutProfile, useShortcutProfileMode } from './shortcut-preferenc
 import { figmaDevMode } from './figma-dev-mode'
 import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
 import { desktopBridge } from './desktop'
-import { realPages } from './fig-document'
+import { isProtectedPage, realPages } from './fig-document'
 import { pluginMatchesLayout } from './plugins/catalog'
 import { pluginLaunchGrant, requestOpenPlugins, requestOpenWidgetCatalog } from './plugins/open-plugins'
 import { commandSearchCopy } from './command-search-copy'
@@ -231,8 +233,11 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   const profile = useShortcutProfile()
   const profileMode = useShortcutProfileMode()
   const figma = uiMode === 'figma', empty = origin === 'empty-canvas', figmaDevReadOnly = figma && figmaDevMode()
+  const readOnly = useEditorReadOnly(editor)
+  const pageProtected = isProtectedPage(state.doc, state.page)
   const enLocale = locale === 'en'
   const busyOrActive = state.busy || editor.interactionActive
+  const writeBlocked = readOnly || editor.readOnly || pageProtected || busyOrActive
   const openMotion = useContext(OpenSelectionMotion)
   const windowsDesign = figma && profile === 'figma-like' && desktopBridge()?.platform === 'win32' &&
     !layerPickerOnly && !vectorTarget && !figmaDevReadOnly
@@ -528,10 +533,11 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     </>
     if (name === 'data') {
       const datasets = listSketchDatasets(state.doc, locale)
-      const canPopulate = !busyOrActive && (empty || state.selection.length === 0 || canPopulateSketchDataSelection(editor))
-      const canRefresh = !busyOrActive && sketchDataTargets(editor, state.selection.length ? state.selection : undefined).length > 0
-      const canDetach = !busyOrActive && sketchDataTargets(editor, state.selection).length > 0
+      const canPopulate = !writeBlocked && (empty || state.selection.length === 0 || canPopulateSketchDataSelection(editor))
+      const canRefresh = !writeBlocked && sketchDataTargets(editor, state.selection.length ? state.selection : undefined).length > 0
+      const canDetach = !writeBlocked && sketchDataTargets(editor, state.selection).length > 0
       const applyDataset = (datasetId: string) => {
+        if (editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page) || editor.state.busy || editor.interactionActive) return
         restoreFocus.current = true
         close.current()
         try {
@@ -576,16 +582,18 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
         <span className="context-label">{candidate.name}</span>{candidate.locked && <Lock size={12} aria-hidden="true" />}
       </button>) : name === 'pages' && send ? <>
         {sendTargets(editor, send).map(t => <button type="button" role="menuitem" key={t.id}
-          data-send-target={t.id} disabled={t.current} style={{ paddingLeft: 8 + Math.min(8, t.depth) * 14 }}
-          onClick={() => action('sketch-send-to', t.id)}><span className="context-label">{t.name}</span></button>)}
+          data-send-target={t.id} disabled={writeBlocked || locked || t.current} style={{ paddingLeft: 8 + Math.min(8, t.depth) * 14 }}
+          onClick={() => { if (!writeBlocked && !locked) action('sketch-send-to', t.id) }}><span className="context-label">{t.name}</span></button>)}
         <div role="separator" />
         {send.components && !componentsPage(state.doc) &&
-          <button role="menuitem" type="button" onClick={() => action('sketch-send-components')}>
+          <button role="menuitem" type="button" disabled={writeBlocked || locked} onClick={() => { if (!writeBlocked && !locked) action('sketch-send-components') }}>
             {locale === 'en' ? 'New “Components” Page' : '新建“组件”页面'}</button>}
-        <button type="button" role="menuitem" onClick={() => action('sketch-send-new-page')}>
+        <button type="button" role="menuitem" disabled={writeBlocked || locked} onClick={() => { if (!writeBlocked && !locked) action('sketch-send-new-page') }}>
           {locale === 'en' ? 'New Page…' : '新建页面…'}</button>
       </> : name === 'pages' ? realPages(state.doc).map(page =>
-        <button type="button" role="menuitem" key={page.id} disabled={page.id === state.page} onClick={() => action('move-to-page', page.id)}>{page.name}</button>) :
+        <button type="button" role="menuitem" key={page.id}
+          disabled={writeBlocked || locked || figmaDevReadOnly || page.id === state.page}
+          onClick={() => { if (!writeBlocked && !locked && !figmaDevReadOnly) action('move-to-page', page.id) }}>{page.name}</button>) :
         name === 'plugins' ? <>
           <button type="button" role="menuitem" onClick={() => openPlugins()}>{text.openPlugins}</button>
           {pluginRows.length > 0 && <div role="separator" />}
@@ -705,12 +713,12 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
       <div role="separator" />
       {addMotion}
       {origin === 'canvas' && visible.length > 0 && branchButton('layers', busyOrActive)}
-      {pagePicker(busyOrActive || locked || realPages(state.doc).length < 2)}
+      {pagePicker(writeBlocked || locked || figmaDevReadOnly || realPages(state.doc).length < 2)}
       <div role="separator" />
       {commandRows(windowsStack)}
       <div role="separator" />
       {onEditText && selected?.kind === 'text' && !locked && <button type="button" role="menuitem"
-        disabled={busyOrActive} onClick={() => { close.current(); onEditText(selected.id) }}>{text.editText}</button>}
+        disabled={writeBlocked} onClick={() => { if (writeBlocked) return; close.current(); onEditText(selected.id) }}>{text.editText}</button>}
       {commandRows(windowsStructure)}
       {byCommand.has('boolean-union') && branchButton('boolean', busyOrActive)}
       <div role="separator" />
@@ -738,8 +746,12 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
       ? (state.editingVertices?.includes(vectorTarget.vertexId) ? state.editingVertices : [vectorTarget.vertexId])
       : (state.editingVertices?.length ? state.editingVertices : state.editingVertex ? [state.editingVertex] : [])
     const activeMode = net && activeVertices.length === 1 ? explicitCurveMode(net, activeVertices[0]) : undefined
+    const vectorLocked = locked || isEffectivelyLocked(state.doc, vectorNodeTarget.id, parents)
+    const vectorWriteBlocked = () =>
+      editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page) ||
+      state.busy || editor.state.busy || editor.interactionActive || vectorLocked || figmaDevReadOnly
     const applyMode = (mode: CurveMode) => {
-      if (!activeVertices.length || state.busy || editor.interactionActive || figmaDevReadOnly) return
+      if (!activeVertices.length || vectorWriteBlocked()) return
       close.current()
       editor.update([vectorTarget.nodeId], target => {
         const network = target.network ?? editablePointNetwork(target, !figma)
@@ -748,16 +760,17 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
       }, '修改锚点曲线模式')
     }
     const splitRightClickedEdge = () => {
-      if (!vectorTarget.edgeId || state.busy || editor.interactionActive || figmaDevReadOnly) return
+      const edgeId = vectorTarget.edgeId
+      if (!edgeId || vectorWriteBlocked()) return
       close.current()
       editor.update([vectorTarget.nodeId], target => {
         const network = target.network ?? editablePointNetwork(target, !figma)
-        splitEdge(network, vectorTarget.edgeId!)
+        splitEdge(network, edgeId)
         if (!target.network) Object.assign(target, pointNetworkPatch(target, network))
       }, '分割路径段')
     }
     const deleteHeal = () => {
-      if (!activeVertices.length || state.busy || editor.interactionActive || !net || figmaDevReadOnly) return
+      if (!activeVertices.length || !net || vectorWriteBlocked()) return
       close.current()
       // Clone the plain graph before entering the Immer draft: an update draft
       // Proxy cannot be structured-cloned, and the pure heal helper returns a
@@ -784,7 +797,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
       ['independent', figma ? '断开手柄' : '独立手柄', figma ? 'Disconnected' : 'Independent'],
       ['asymmetric', '非对称', 'Asymmetric'],
     ]
-    const disabled = state.busy || editor.interactionActive || locked || figmaDevReadOnly
+    const disabled = writeBlocked || vectorLocked || figmaDevReadOnly
     return <>
       {activeVertices.length > 0 && <>
         {curveRows.map(([mode, zh, en]) => (
@@ -856,7 +869,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
       onContextMenu={event => { event.preventDefault(); event.stopPropagation() }} onKeyDown={event => onMenuKeyDown(event)}>
       {vectorTarget && vectorNodeTarget ? renderVectorMenu() : primaryBranch ? renderBranch(primaryBranch) : winCanvas ? winMenu() : <>
         {!empty && onEditText && selected?.kind === 'text' && !locked && !figmaDevReadOnly && <>
-          <button type="button" role="menuitem" disabled={busyOrActive} onClick={() => { close.current(); onEditText(selected.id) }}>{text.editText}</button>
+          <button type="button" role="menuitem" disabled={writeBlocked} onClick={() => { if (writeBlocked) return; close.current(); onEditText(selected.id) }}>{text.editText}</button>
           <div role="separator" />
         </>}
         {!figma && !empty && state.selection.length > 0 ? <>
@@ -905,7 +918,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
           const pageSlot = figma && !empty && index === moveToPageIndex(commands)
           const pluginSlot = figma && !empty && index === pluginsMenuIndex(commands)
           return <div key={item.command} role="none">
-            {pageSlot && <>{layerPicker || <div role="separator" />}{pagePicker(state.busy || editor.interactionActive || locked || figmaDevReadOnly || realPages(state.doc).length < 2)}</>}
+            {pageSlot && <>{layerPicker || <div role="separator" />}{pagePicker(writeBlocked || locked || figmaDevReadOnly || realPages(state.doc).length < 2)}</>}
             {pluginSlot && <><div role="separator" />{pluginPicker}</>}
             {separator && <div role="separator" />}
             {item.command === 'move-to-page' ? pagePicker(!!item.disabled) : menuCommand(item)}
@@ -917,7 +930,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
           <div role="separator" />
           {pluginPicker}
           {origin === 'canvas' && visible.length > 0 && branchButton('layers', busyOrActive)}
-          {pagePicker(state.busy || editor.interactionActive || locked || figmaDevReadOnly || realPages(state.doc).length < 2)}
+          {pagePicker(writeBlocked || locked || figmaDevReadOnly || realPages(state.doc).length < 2)}
         </>}
         {empty && <>
           <div role="separator" />

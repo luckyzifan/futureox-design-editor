@@ -107,8 +107,18 @@ export function clampFloatingMenuPosition(input: {
   pad?: number
   flipAboveY?: number
 }): { left: number; top: number; maxHeight?: number } {
-  const pad = input.pad ?? MENU_VIEWPORT_PAD
-  const { anchorX, anchorY, menuWidth, menuHeight, viewportWidth, viewportHeight, flipAboveY } = input
+  const pad = typeof input.pad === 'number' && Number.isFinite(input.pad) && input.pad >= 0
+    ? input.pad
+    : MENU_VIEWPORT_PAD
+  const viewportWidth = Number.isFinite(input.viewportWidth) ? input.viewportWidth : 0
+  const viewportHeight = Number.isFinite(input.viewportHeight) ? input.viewportHeight : 0
+  const menuWidth = Number.isFinite(input.menuWidth) && input.menuWidth > 0 ? input.menuWidth : 0
+  const menuHeight = Number.isFinite(input.menuHeight) && input.menuHeight > 0 ? input.menuHeight : 0
+  const anchorX = Number.isFinite(input.anchorX) ? input.anchorX : pad
+  const anchorY = Number.isFinite(input.anchorY) ? input.anchorY : pad
+  const flipAboveY = typeof input.flipAboveY === 'number' && Number.isFinite(input.flipAboveY)
+    ? input.flipAboveY
+    : undefined
   if (viewportWidth <= 0 || viewportHeight <= 0 || (menuWidth <= 0 && menuHeight <= 0)) {
     return { left: anchorX, top: anchorY }
   }
@@ -257,6 +267,12 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
    }
    el.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({preventScroll:true})
   }
+ },[menu])
+ useEffect(()=>{
+  if(!menu)return
+  const onBlur=()=>dismissEntryMenu(false)
+  window.addEventListener('blur',onBlur)
+  return()=>window.removeEventListener('blur',onBlur)
  },[menu])
  const commitOrganization=(next:HomeOrganization)=>{
   setOrganization(next)
@@ -457,9 +473,10 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
    void operate(()=>trashIds(visibleSelected,false))
    return
   }
-  if(event.key!=='Escape'||disabled||event.repeat)return
+  if(event.key!=='Escape'||event.repeat)return
   event.preventDefault()
   if(renaming){setRenaming(null);return}
+  if(folderRenaming){cancelFolderRename();return}
   if(menu){dismissEntryMenu(true);return}
   if(folderDraft!==null){cancelNewFolder();return}
   if(visibleSelected.length>0){setSelected([]);anchor.current=null;return}
@@ -895,7 +912,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
         onAuxClick={e=>{if(e.button!==1||disabled||entry.deleted)return;e.preventDefault();anchor.current=entry.id;setSelected([entry.id]);void run(()=>latest.current.open(entry.id))}}>{card}</button>}
     {!disabled&&<button type="button" className="local-home-entry-menu" aria-label={`${text.designEntryActions} · ${entry.name}`} aria-haspopup="menu" aria-expanded={menu?.id===entry.id}
       onClick={e=>{if(menu?.id===entry.id&&menu.anchor==='button')dismissEntryMenu(true);else openEntryMenu(entry.id,'button',0,0,e.currentTarget)}}><MoreVertical size={16}/></button>}
-    {menu?.id===entry.id&&<div ref={entryMenu} role="menu" className="local-home-entry-actions" data-anchor={menu.anchor} style={menu.anchor==='cursor'?(() => { const s = typeof getComputedStyle==='function'&&typeof document!=='undefined' ? parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--workspace-ui-scale')) : 1; const scale = Number.isFinite(s)&&s>0?s:1; return {position:'fixed',left:menu.x/scale,top:menu.y/scale,right:'auto',bottom:'auto'} })():undefined} aria-label={`${text.designEntryActions} · ${entry.name}`}
+    {menu?.id===entry.id&&<div ref={entryMenu} role="menu" className="local-home-entry-actions" data-anchor={menu.anchor} style={menu.anchor==='cursor'?(() => { const s = typeof getComputedStyle==='function'&&typeof document!=='undefined' ? parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--workspace-ui-scale')) : 1; const scale = Number.isFinite(s)&&s>0?s:1; return {position:'fixed',left:Number.isFinite(menu.x)?menu.x/scale:MENU_VIEWPORT_PAD,top:Number.isFinite(menu.y)?menu.y/scale:MENU_VIEWPORT_PAD,right:'auto',bottom:'auto'} })():undefined} aria-label={`${text.designEntryActions} · ${entry.name}`}
       onKeyDown={onMenuKeyDown} onBlur={e=>{
        if(e.relatedTarget instanceof Node&&e.relatedTarget!==entryMenuTrigger.current&&!e.currentTarget.contains(e.relatedTarget))dismissEntryMenu(false)
       }}>
@@ -1069,7 +1086,7 @@ function HomeTrashConfirm({kind,count,locale,folderName,returnFocus,onCancel,onC
  return createPortal(<div className="modal-backdrop" data-home-trash-confirm="true" role="presentation"
   onPointerDown={event=>{
    event.stopPropagation()
-   if(event.target===event.currentTarget){event.preventDefault();onCancel()}
+   if(event.target===event.currentTarget&&event.button===0&&event.isPrimary!==false){event.preventDefault();onCancel()}
   }}>
   <section ref={dialog} className="remote-modal dialog-compact-alert" role="alertdialog" aria-modal="true"
    aria-labelledby={title} aria-describedby={body} tabIndex={-1}

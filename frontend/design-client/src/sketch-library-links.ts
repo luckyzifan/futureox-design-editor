@@ -82,7 +82,7 @@ export function assetLink(doc: DesignDocument, category: Category, id: string): 
     return
   }
   for (const [library, record] of Object.entries(system.libraries)) {
-    const entry = Object.entries(record.nodeMap).find(([, local]) => local === id)
+    const entry = Object.entries(record.nodeMap ?? {}).find(([, local]) => local === id)
     if (entry) return ref(library, entry[0])
   }
   const node = doc.nodes[id]
@@ -200,8 +200,8 @@ function unlinkSymbol(draft: DesignDocument, link: LinkedAsset, en: boolean) {
     draft.pages.push(destination)
   }
   if (lib) {
-    lib.componentIds = lib.componentIds.filter(id => !members[id])
-    for (const [remote, local] of Object.entries(lib.nodeMap)) if (members[local]) delete lib.nodeMap[remote]
+    lib.componentIds = (lib.componentIds ?? []).filter(id => !members[id])
+    for (const [remote, local] of Object.entries(lib.nodeMap ?? {})) if (members[local]) delete lib.nodeMap[remote]
   }
   for (const n of Object.values(members)) {
     for (const field of [
@@ -232,8 +232,8 @@ function unlinkTemplate(draft: DesignDocument, link: LinkedAsset, en: boolean) {
   if (!current) throw Error('组件库来源不完整')
   const lib = system.libraries[link.library]
   if (lib) {
-    lib.componentIds = lib.componentIds.filter(id => !members[id])
-    for (const [remote, local] of Object.entries(lib.nodeMap)) if (members[local]) delete lib.nodeMap[remote]
+    lib.componentIds = (lib.componentIds ?? []).filter(id => !members[id])
+    for (const [remote, local] of Object.entries(lib.nodeMap ?? {})) if (members[local]) delete lib.nodeMap[remote]
   }
   for (const n of Object.values(members)) {
     for (const field of [
@@ -399,7 +399,7 @@ export function unlinkAsset(editor: Editor, base: DesignDocument, link: LinkedAs
     } else throw Error('不支持此资源')
     // Installed definitions remain available to other components belonging
     // to the library. Relink consumers only, including authored overrides.
-    const installed = new Set(Object.values(s.libraries).flatMap(l => Object.values(l.nodeMap)))
+    const installed = new Set(Object.values(s.libraries).flatMap(l => Object.values(l.nodeMap ?? {})))
     const draftParents = allParents(draft)
     for (const n of Object.values(draft.nodes)) {
       if (installed.has(n.id) || n.instanceOrigin) continue

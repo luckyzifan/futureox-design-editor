@@ -16,8 +16,9 @@ import { DesignTools } from './DesignTools'
 import * as editing from './variable-editing'
 import { commitPendingEdits, hasPendingEdits } from './pending-edits'
 import { encodeDocumentBinary, decodeDocumentBinary } from './kernel/binfmt'
-import { componentFixture } from './component-fixtures'
+import { componentFixture, originNode } from './component-fixtures'
 import { interfacePreference } from './interface-preference'
+import { setSketchNodeBinding } from './sketch-node-bindings'
 
 const bootstrap = await vi.hoisted(async () => {
   // @ts-expect-error jsdom is a test-only runtime dependency.
@@ -398,14 +399,18 @@ test('text content binding lists number and string variables and follows the mod
   expect(e.state.doc.nodes[text.id].text).toBe('Hello')
 })
 
-test('explicit multi-layer variable binding includes locked selection and undoes atomically', async () => {
+test('multi-layer variable binding blocks locked selection atomically and unlocks cleanly with atomic undo', async () => {
   const { doc, layer } = fixture(), other = node('rectangle', 30, 0, 10, 10)
   layer.locked = true; doc.nodes[other.id] = other; doc.pages[0].children.push(other.id)
-  const e = editor(doc); e.select([layer.id, other.id]); const before = e.state.doc
+  const e = editor(doc); e.select([layer.id, other.id])
   await act(async () => root.render(<VariablesPanel editor={e} />))
+  expect(label<HTMLButtonElement>('绑定属性').disabled).toBe(true)
+  expect(label<HTMLButtonElement>('绑定变量').disabled).toBe(true)
+  expect(e.state.doc.nodes[layer.id].locked).toBe(true)
+  await act(async () => { e.updateProperties([layer.id], { locked: false }, '切换锁定') })
+  const before = e.state.doc
   choose('绑定属性', 'width'); choose('绑定变量', 'v1')
   for (const id of [layer.id, other.id]) { expect(e.state.doc.nodes[id].bindings?.width).toBe('v1'); expect(e.state.doc.nodes[id].width).toBe(11) }
-  expect(e.state.doc.nodes[layer.id].locked).toBe(true)
   click(button('撤销')); expect(e.state.doc).toEqual(before)
 })
 
@@ -568,23 +573,28 @@ test('failed variable binding leaves the instance override untouched and reports
   doc.designSystem = emptySystem()
   doc.designSystem.collections.theme = { name: 'Theme', modes: ['Light'], defaultMode: 'Light' }
   doc.designSystem.activeModes.theme = 'Light'
-  doc.designSystem.variables.widthVar = { name: 'Card width', kind: 'number', collection: 'theme', values: { Light: 55 } }
-  doc.nodes[ids.a].instance!.overrides.$root = { width: 170 }
-  doc.nodes[ids.a].locked = true
+  doc.designSystem.variables.fillVar = { name: 'Label fill', kind: 'color', collection: 'theme', values: { Light: '#ff0000' } }
+  const labelKey = doc.nodes[ids.label].componentKey!
+  doc.nodes[ids.a].instance!.overrides[labelKey] = { fills: [paint('#123456')] }
+  setSketchNodeBinding(doc, doc.nodes[ids.button], 'sketchLayerFlags', JSON.stringify({ allowsOverrides: false }))
   const previous = interfacePreference.getSnapshot()
   interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
   try {
     const e = editor(doc)
-    e.select([ids.a])
+    const textSlot = originNode(e.state.doc, ids.a, labelKey)
+    e.select([textSlot.id])
     const before = e.state.doc
     await act(async () => root.render(<VariablesPanel editor={e} />))
-    choose('绑定属性', 'width')
-    choose('绑定变量', 'widthVar')
+    choose('绑定属性', 'fills.0.color')
+    choose('绑定变量', 'fillVar')
     expect(e.state.doc).toBe(before)
-    expect(e.state.doc.nodes[ids.a].instance!.overrides.$root?.width).toBe(170)
-    expect(e.state.doc.nodes[ids.a].bindings?.width).toBeUndefined()
-    expect(mount.querySelector('[role="alert"]')?.textContent).toMatch(/解锁/)
+    expect((e.state.doc.nodes[ids.a].instance!.overrides[labelKey]?.fills as { color?: string }[] | undefined)?.[0]?.color).toBe('#123456')
+    expect(e.state.doc.nodes[textSlot.id].bindings?.['fills.0.color']).toBeUndefined()
+    expect(mount.querySelector('[role="alert"]')?.textContent).toMatch(/已禁用覆盖/)
     expect(e.canUndo).toBe(false)
+    // Locked instance also disables binding controls upfront.
+    await act(async () => { e.updateProperties([ids.a], { locked: true }, '切换锁定'); e.select([ids.a]) })
+    expect(label<HTMLButtonElement>('绑定变量').disabled).toBe(true)
   } finally {
     act(() => { interfacePreference.set(previous) })
   }

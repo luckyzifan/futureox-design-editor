@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { ActionContextMenu } from './ActionContextMenu'
 import { selectionLocalBounds } from './canvas-view'
 import { dispatchEditorCommand } from './editor-commands'
@@ -7,6 +7,7 @@ import { allParents } from './geometry'
 import { editSketchPin, effectiveSketchAxisPin, isSketchEdgePinned, setSketchPinPreset, syncSketchUnpinnedAxes } from './layout-constraints'
 import { applyNodeSizing, sketchRelativeRatio } from './layout-sizing'
 import type { DesignNode } from './model'
+import { commitPendingEdits } from './pending-edits'
 import { usePropertyText } from './property-interface-messages'
 
 const edges = [
@@ -24,13 +25,25 @@ const presets = [
 
 export function SketchPinControls({ editor, node, disabled }: { editor: Editor; node: DesignNode; disabled: boolean }) {
   const { tr } = usePropertyText()
-  const [menu, setMenu] = useState<{ point: { x: number; y: number }; trigger: HTMLElement | null; version: number } | null>(null)
-  const activeMenu = !disabled && menu?.version === editor.state.version ? menu : null
-  const autoPin = () => void dispatchEditorCommand(editor, 'auto-pin-selection')
+  const editorKey = useSyncExternalStore(
+    editor.subscribe,
+    () => `${editor.sessionGeneration}|${editor.state.version}|${editor.state.page}|${editor.state.selection.join('\n')}`,
+    () => '',
+  )
+  const [menu, setMenu] = useState<{ point: { x: number; y: number }; trigger: HTMLElement | null; nodeId: string; editorKey: string } | null>(null)
+  const activeMenu = !disabled && menu && menu.nodeId === node.id && menu.editorKey === editorKey ? menu : null
+  useEffect(() => {
+    if (menu && (disabled || menu.nodeId !== node.id || menu.editorKey !== editorKey)) setMenu(null)
+  }, [disabled, editorKey, menu, node.id])
+  const autoPin = () => {
+    if (disabled || !commitPendingEdits(editor)) return
+    void dispatchEditorCommand(editor, 'auto-pin-selection')
+  }
   const menuAction = (action: () => void) => {
-    if (!activeMenu) return
+    if (!activeMenu || disabled) return
     setMenu(null)
     activeMenu.trigger?.focus({ preventScroll: true })
+    if (!commitPendingEdits(editor)) return
     action()
   }
   return <div className="constraint-box sketch-constraint-box" role="group" aria-label={tr('父画板尺寸约束')}
@@ -40,21 +53,23 @@ export function SketchPinControls({ editor, node, disabled }: { editor: Editor; 
       event.stopPropagation()
       const button = (event.target instanceof Element ? event.target.closest('button') : null)
         ?? event.currentTarget.querySelector<HTMLButtonElement>('.edge-center')
-      setMenu({ point: { x: event.clientX, y: event.clientY }, trigger: button, version: editor.state.version })
+      setMenu({ point: { x: event.clientX, y: event.clientY }, trigger: button, nodeId: node.id, editorKey })
     }}
     onKeyDown={event => {
-      if (disabled || event.repeat || !(event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) return
+      if (disabled || event.repeat || event.nativeEvent.isComposing || event.keyCode === 229 ||
+          !(event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) return
       event.preventDefault()
       event.stopPropagation()
       if (!(event.target instanceof HTMLElement)) return
       const bounds = event.target.getBoundingClientRect()
-      setMenu({ point: { x: bounds.left, y: bounds.bottom }, trigger: event.target, version: editor.state.version })
+      setMenu({ point: { x: bounds.left, y: bounds.bottom }, trigger: event.target, nodeId: node.id, editorKey })
     }}>
     {edges.map(([edge, axis, anchor, label]) => {
       const current = effectiveSketchAxisPin(node.constraints, axis)
       return <button type="button" key={edge} className={`constraint-edge edge-${edge}`} aria-label={tr(label)}
         title={tr('按住 Option 修改此轴的固定')} aria-pressed={isSketchEdgePinned(current, anchor)} disabled={disabled}
         onClick={event => {
+          if (disabled || !commitPendingEdits(editor)) return
           const alternate = event.altKey
           editor.updateProperties([node.id], target => editSketchPin(target, axis, anchor, alternate), '修改约束')
         }} />
@@ -73,7 +88,9 @@ export function SketchPinControls({ editor, node, disabled }: { editor: Editor; 
         aria-pressed={isFixed}
         aria-label={axis === 'width' ? tr('固定宽度') : tr('固定高度')}
         title={axis === 'width' ? tr('固定宽度') : tr('固定高度')} disabled={disabled}
-        onClick={() => editor.updateProperties([node.id], (target, doc) => {
+        onClick={() => {
+          if (disabled || !commitPendingEdits(editor)) return
+          editor.updateProperties([node.id], (target, doc) => {
           const current = target.sizing?.[axis] ?? 'fixed'
           if (target.constraints?.[cAxis] === 'stretch') {
             // W/H fix the axis width/height; release the opposing-edge stretch
@@ -96,14 +113,18 @@ export function SketchPinControls({ editor, node, disabled }: { editor: Editor; 
           } else {
             applyNodeSizing(doc, target, { [axis]: 'fixed' })
           }
-        }, '修改尺寸模式')}>{axis === 'width' ? 'W' : 'H'}</button>
+        }, '修改尺寸模式')
+        }}>{axis === 'width' ? 'W' : 'H'}</button>
     })}
     {activeMenu && <ActionContextMenu point={activeMenu.point} label={tr('固定操作')}
       returnFocus={activeMenu.trigger} onClose={() => setMenu(null)}>
       <button type="button" role="menuitem" onClick={() => menuAction(autoPin)}>{tr('自动固定选区')}</button>
       {presets.map(([value, label]) => <button type="button" role="menuitem" key={value}
         onClick={() => menuAction(() => {
-          editor.updateProperties([node.id], target => setSketchPinPreset(target, value), '修改约束')
+          const targetId = activeMenu.nodeId
+          if (!editor.state.doc.nodes[targetId]) return
+          if (editor.state.selection.length && !editor.state.selection.includes(targetId)) return
+          editor.updateProperties([targetId], target => setSketchPinPreset(target, value), '修改约束')
         })}>
         {tr(label)}
       </button>)}

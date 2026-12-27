@@ -4,6 +4,8 @@ import { largeCameraRebase, rebaseMatrix } from './canvas-rebase'
 import type { canvasOverlayCommands } from './canvas-overlay-commands'
 import type { Drag, FrameTitleEditState } from './canvas-types'
 import type { Editor, EditorState } from './engine'
+import { useEditorReadOnly } from './editor-selectors'
+import { isProtectedPage } from './fig-document'
 import type { CanvasSceneSnapshots } from './canvas-scene-snapshots'
 import { apply, authoredContours, matrixString, type scene, worldMatrix } from './geometry'
 import { layoutGridRectangles } from './grid-overlay'
@@ -172,6 +174,7 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
   dragRef: React.MutableRefObject<Drag | null>
 }) {
   const stateParentMap = useMemo(() => editor.parentMap(state.doc), [editor, state.doc])
+  const readOnly = useEditorReadOnly(editor)
   const viewport = useMemo(
     () => viewportWorldBounds(displayView, zoom, size),
     [displayView.x, displayView.y, zoom, size.width, size.height],
@@ -478,7 +481,7 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
                     owner={owner}
                     english={locale === 'en'}
                     selected={selection.has(node.id) && state.selection.length === 1}
-                    editable={state.tool === 'select' && !entry.locked && !state.busy && !editor.interactionActive}
+                    editable={state.tool === 'select' && !entry.locked && !readOnly && !editor.readOnly && !isProtectedPage(state.doc, state.page) && !state.busy && !editor.interactionActive}
                   />
                 </foreignObject>
               </g>
