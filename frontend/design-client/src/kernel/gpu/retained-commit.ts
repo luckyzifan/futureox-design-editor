@@ -11,6 +11,14 @@ export function isOffAxisText(node: Pick<DesignNode, 'kind' | 'transform'> | nul
   return node?.kind === 'text' && (node.transform[1] !== 0 || node.transform[2] !== 0)
 }
 
+// Only a change of the text's local x-axis can turn an in-flight
+// translation into a rotation. Keep pure translations on the fast path.
+export function rotatesTextPreview(before?: DesignNode, after?: DesignNode) {
+  if (before?.kind !== 'text' || !after || !isOffAxisText(after)) return false
+  const a = before.transform, b = after.transform
+  return Math.atan2(a[1], a[0]) !== Math.atan2(b[1], b[0])
+}
+
 /** Admission for committing the native-density frame already displayed by a
  * validated integer translation. This is canvas residency, never an export or
  * an exact-tile-cache certificate. Changed content, density reduction, stale

@@ -99,7 +99,7 @@ import { analyticDisplayDamage, disjointNativeRepair, paintDamageIntersects, str
 import { rigidSiblingRepair } from './rigid-sibling-repair'
 import { effectRepairBounds, pageHasFilteredContent, pageHasSketchBackdrop } from './canvas-effect-sampling'
 import {residentFrameSignature, sameResidentFrame} from './gpu/resident-frame'
-import { canCommitResidentFrame, isOffAxisText, matchesResidentFrame } from './gpu/retained-commit'
+import { canCommitResidentFrame, isOffAxisText, matchesResidentFrame, rotatesTextPreview } from './gpu/retained-commit'
 import { pageTranslationCommit } from './gpu/page-translation-commit'
 import { bindContentOwner, pixelSourceContract } from './gpu/page-background'
 import { CameraSeqlockMailbox, deferWorkerPan, sameDisplayViewport, workerOffscreenPresentEnabled } from './gpu/worker-offscreen-presenter'
@@ -2728,7 +2728,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
       // whether the last displayed pose is exactly the patch being committed.
       let paintDamage: PaintDamage | undefined
       let priorRepairOwner: object | undefined
-      let canonicalOpticalDamage = false, filteredEdit = false, offAxisTextEdit = false
+      let canonicalOpticalDamage = false, filteredEdit = false, offAxisTextEdit = false, rotatingPreview = false
       let inverseTileHistory: typeof canonicalTileHistory
 
       let bitmapViewportCommit = false
@@ -2865,8 +2865,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
         const patchAt = performance.now()
         const predecessor = synchronizedAuthored.get(channel)
         synchronizedAuthored.delete(channel)
-        const actualBefore = laneState.synchronizedInteractionDocument
-        const priorAuthoredDocument = laneState.interactionDocument
+        const actualBefore = laneState.synchronizedInteractionDocument, priorAuthoredDocument = laneState.interactionDocument
         const wasDeferred = !!laneState.deferredInteractionDocument
         laneState.authoredSnapshot = undefined
         if (request.baseDocumentRevision !== laneState.loadedRevision)
@@ -2959,9 +2958,12 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
         // Kernel-tiled frames consume the same damage: full repaint, bounded
         // world rects, or no paint change.
         paintDamage = {full:damage.full,translationOnly:damage.translationOnly,bounds:damage.bounds??undefined,rects:damage.rects,reason:damage.reason}
-        // The original certified footprints apply to the exact inverse move.
-        // Native mutation and the ordinary damage calculation still run.
+        // Reuse the certified footprints only for the exact inverse move.
         if (inverseTileHistory && !damage.full && damage.translationOnly) paintDamage.nativeDisplay = inverseTileHistory.damage
+        if (channel === 'interaction' && retainInteraction && interactionSelection?.length === 1) {
+          const id = interactionSelection[0]
+          rotatingPreview = rotatesTextPreview(actualBefore?.nodes[id], laneState.synchronizedInteractionDocument?.nodes[id])
+        }
         if(channel==='canvas'){
           // Only narrow text damage when the kernel proved both ink footprints.
           const edited = Object.values(patch.nodes)
@@ -4391,8 +4393,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               if (cacheScene) laneState.compiledScene = { revision: laneState.loadedRevision, options, scene: scene! }
             }
           }
-          // A compile can outlive the camera request while the preparation
-          // worker is busy. Do not initialize/encode its superseded graph.
+          // Do not encode a graph superseded during compilation.
           if ((livePreview || tileViewport) && !previewCurrent()) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
           if (retainInteraction && interactionSelection !== undefined) {
             if (!Array.isArray(interactionSelection) || interactionSelection.length > MAX_LIVE_SELECTION ||
@@ -4592,7 +4593,8 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
           if (firstMovedCapture || warmBackdrop && scene?.nativeInteraction && executionPolicy.desktopDisplay) scene!.skipInteractionCacheFill = true
           await hydrateImages(scene!)
           const previewReadback = !!(request.png || request.readback || (!!color && !gpu.driver.hdr && !((retainInteraction || displayCanvas) && backend === 'webgpu')))
-          // Bind the canonical source before allocating or submitting the gesture texture.
+          // Let the control channel retire a released transform before the GPU draw.
+          if (rotatingPreview && !previewReadback && packetWait) await yieldPreviewTask()
           const canvasOwner=retainInteraction && (scene!.interactionLocalFootprint ||
             (scene!.nativeInteraction && renderOptions.rasterProfile==='analytic' && !!renderOptions.captureViewport))
             ? (await lanes.get('canvas').enginePromise)?.contentIdentity : undefined

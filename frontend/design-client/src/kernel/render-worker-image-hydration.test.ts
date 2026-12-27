@@ -706,6 +706,47 @@ test('request-scoped cancellation applies its ordered patch but leaves independe
   expect(state.renders).toHaveLength(3)
 })
 
+test.each([false, true])('only a rotated text preview yields to a pending release before GPU submission (%s)', async rotated => {
+  const f = fixture(0), w = await worker(true)
+  state.font = new Uint8Array(readFileSync(new URL('../../public/fonts/NotoSansSC.ttf', import.meta.url)))
+  const label = node('text', 4, 2, 40, 14)
+  label.id = 'label'
+  label.text = '123'
+  label.fontSize = 10
+  label.transform = [.8, .6, -.6, .8, 4, 2]
+  f.doc.nodes[label.id] = label
+  f.doc.pages[0].children.push(label.id)
+  const options = { ...f.options, renderIntent: 'preview', livePreview: true,
+    retainInteractionGraph: true, interactionNative: true, interactionSelection: [label.id] }
+  w.send({ id: 803, channel: 'interaction', document: JSON.stringify(f.doc), documentRevision: 1, options })
+  expect((await w.finish(803)).error).toBeUndefined()
+  const next = structuredClone(f.doc)
+  next.nodes[label.id].transform = rotated ? [.6, .8, -.8, .6, 6, 3] : [.8, .6, -.6, .8, 6, 3]
+  // Deliver the release when the worker posts a continuation. No timer
+  // races and no cancellation before the ordered document load.
+  let posted = false
+  for (const { port2 } of channels) {
+    const post = port2.postMessage.bind(port2)
+    vi.spyOn(port2, 'postMessage').mockImplementation(value => {
+      if (value === 0 && !posted) {
+        posted = true
+        queueMicrotask(() => w.send({ command: 'cancel-request', requestId: 804 }))
+      }
+      post(value)
+    })
+  }
+  w.send({ id: 804, channel: 'interaction', documentPatch: JSON.stringify(documentPatch(f.doc, next)),
+    baseDocumentRevision: 1, documentRevision: 2, options })
+  const result = await w.finish(804)
+  expect(posted).toBe(rotated)
+  if (rotated) expect(result.error).toContain('PREVIEW_CANCELLED')
+  else expect(result.error).toBeUndefined()
+  expect(state.renders).toHaveLength(rotated ? 1 : 2)
+  w.send({ id: 805, channel: 'interaction', documentRevision: 2, options: f.options, readback: true })
+  expect((await w.finish(805)).error).toBeUndefined()
+  expect(state.renders.at(-1)?.readback).toBe(true)
+})
+
 // Real worker/native scene path; GPU transport deliberately mocked. These
 // assertions certify queue/pose ownership, not physical display or GPU pixels.
 async function affineWorker(affine=true,masked=false,fixedMaskWidth?:number,canvasCommit=false, fullMath=false) {
