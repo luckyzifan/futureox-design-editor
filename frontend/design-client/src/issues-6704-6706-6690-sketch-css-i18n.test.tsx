@@ -13,7 +13,7 @@ import { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import { applyInterfaceLayoutShortcut } from './layout-shortcut'
 import { interfaceLayoutFromShortcut } from './interface-layout'
-import { blank, defaultTextStyle, node, paint, type DesignDocument } from './model'
+import { blank, defaultLayout, defaultTextStyle, node, paint, type DesignDocument } from './model'
 import { MultiSelectionLayoutControls } from './MultiSelectionLayoutControls'
 import { PrototypeWire } from './PrototypeWire'
 import { RenderProfilePanel, renderProfileShortcut } from './RenderProfilePanel'
@@ -535,10 +535,13 @@ describe('#6706 Dark contrast, dead nested CSS, responsive topbar, bitmap edit, 
     const doc = blank('Controls')
     const text = node('text', 0, 0, 200, 60)
     text.text = 'One\nTwo'
-    const a = node('rectangle', 0, 80, 100, 60)
-    const b = node('rectangle', 120, 80, 100, 60)
-    doc.nodes = { [text.id]: text, [a.id]: a, [b.id]: b }
-    doc.pages[0].children = [text.id, a.id, b.id]
+    const stack = node('frame', 0, 80, 260, 100)
+    stack.layout = { ...defaultLayout(), mode: 'horizontal', gap: 12 }
+    const a = node('rectangle', 0, 0, 100, 60)
+    const b = node('rectangle', 112, 0, 100, 60)
+    stack.children = [a.id, b.id]
+    doc.nodes = { [text.id]: text, [stack.id]: stack, [a.id]: a, [b.id]: b }
+    doc.pages[0].children = [text.id, stack.id]
     const editor = makeEditor(doc)
 
     editor.select([text.id])

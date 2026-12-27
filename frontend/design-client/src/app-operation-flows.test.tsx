@@ -3349,7 +3349,8 @@ test('Figma Command+K opens Quick Actions without taking keys from Find, text or
     key: 'k', code: 'KeyK', metaKey: true, bubbles: true, cancelable: true,
   })))
   await shortcut(canvas())
-  expect(dock()?.querySelector('h2')?.textContent).toBe('快速操作')
+  expect(dock()?.querySelector('header')).toBeNull()
+  expect(dock()?.getAttribute('aria-label')).toBe('快速操作')
   const search = dock()!.querySelector('input')!
   // Quick Actions now virtualizes the list. Search for the command to mount
   // its actual result before checking that it can be reached.
