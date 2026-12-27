@@ -570,7 +570,7 @@ test('download_assets returns temporary URLs for up to 20 nodes and the original
     'preview.capture': request => ({
       format: 'futureox.design-preview.v1', mimeType: request.params.format === 'pdf' ? 'application/pdf' : request.params.format === 'jpeg' ? 'image/jpeg' : 'image/png',
       width: 8, height: 4, naturalWidth: 40, naturalHeight: 20,
-      dataUrl: `data:${request.params.format === 'pdf' ? 'application/pdf' : request.params.format === 'jpeg' ? 'image/jpeg' : 'image/png'};base64,${request.params.format === 'pdf' ? Buffer.from('%PDF-1.4').toString('base64') : base64}`,
+      dataUrl: `data:${request.params.format === 'pdf' ? 'application/pdf' : request.params.format === 'jpeg' ? 'image/jpeg' : 'image/png'};base64,${request.params.format === 'pdf' ? Buffer.from('%PDF-1.4').toString('base64') : request.params.format === 'jpeg' ? Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64') : base64}`,
     }),
     'vector.export': () => ({ content: '<svg xmlns="http://www.w3.org/2000/svg"/>' }),
     'raster.sourceAssets': request => ({ rawImagesTruncated: request.params.nodeIds.length > 1, assets: request.params.nodeIds.slice(0, 20).map(nodeId => ({ nodeId, mimeType: 'image/png', base64 })) }),
@@ -658,7 +658,7 @@ test('download_assets follows explicit overrides and returns local vector SVG ur
     'node.get': request => ({ node: { id: request.params.id, exportSettings: settings[request.params.id] ?? [] } }),
     'preview.capture': request => ({
       mimeType: request.params.format === 'pdf' ? 'application/pdf' : 'image/png', width: 4, height: 4, naturalWidth: 40, naturalHeight: 40,
-      dataUrl: `data:${request.params.format === 'pdf' ? 'application/pdf' : 'image/png'};base64,${Buffer.from(request.params.format === 'pdf' ? '%PDF-1.4' : 'png').toString('base64')}`,
+      dataUrl: `data:${request.params.format === 'pdf' ? 'application/pdf' : 'image/png'};base64,${request.params.format === 'pdf' ? Buffer.from('%PDF-1.4').toString('base64') : makePng(1, 1, Buffer.from([12, 34, 56, 255])).toString('base64')}`,
     }),
     'vector.export': request => ({ content: `<svg data-node="${request.params.nodeIds[0]}" data-scale="${request.params.scale}"/>` }),
     'raster.sourceAssets': () => ({ rawImagesTruncated: false, assets: [{ nodeId: '1:7', mimeType: 'image/gif', base64: gif }, { nodeId: '1:7', mimeType: 'image/tiff', base64: gif }] }),
@@ -691,10 +691,11 @@ test('download_assets follows explicit overrides and returns local vector SVG ur
   assert.equal(many.svgAssets.length, 20)
   assert.equal(many.svgAssetsTruncated, true)
   assert.deepEqual(many.svgAssets.map(item => item.nodeId), vectors.slice(0, 20).map(item => item.id))
+  const tinyPngDataUrl = `data:image/png;base64,${makePng(1, 1, Buffer.from([1, 2, 3, 255])).toString('base64')}`
   const skipped = facade({
     'node.find': () => ({ nodes: [{ id: '3:1', kind: 'vector', name: 'Bad', parentId: 'page-1' }, { id: '3:2', kind: 'ellipse', name: 'Good', parentId: 'page-1' }], nextCursor: null }),
     'node.get': request => ({ node: { id: request.params.id } }),
-    'preview.capture': () => ({ mimeType: 'image/png', width: 1, height: 1, dataUrl: 'data:image/png;base64,cG5n' }),
+    'preview.capture': () => ({ mimeType: 'image/png', width: 1, height: 1, dataUrl: tinyPngDataUrl }),
     'vector.export': request => request.params.nodeIds[0] === '3:1'
       ? { ok: false, error: { code: 'unsupported_fidelity', message: 'effects' } }
       : { content: '<svg data-node="3:2"/>' },
@@ -706,7 +707,7 @@ test('download_assets follows explicit overrides and returns local vector SVG ur
   const unavailable = facade({
     'node.find': () => ({ nodes: [{ id: '1:2', kind: 'vector' }], nextCursor: null }),
     'node.get': () => ({ node: { id: '1:2' } }),
-    'preview.capture': () => ({ mimeType: 'image/png', width: 1, height: 1, dataUrl: 'data:image/png;base64,cG5n' }),
+    'preview.capture': () => ({ mimeType: 'image/png', width: 1, height: 1, dataUrl: tinyPngDataUrl }),
   }, { methods: ['document.get', 'page.list', 'node.find', 'node.get', 'preview.capture'] })
   const plain = ok(await unavailable.api.callTool('download_assets', { fileKey: FILE_KEY, nodeId: '1:2' })).result
   assert.equal(plain.svgAssetsStatus, 'method_unavailable')
@@ -716,13 +717,15 @@ test('download_assets follows explicit overrides and returns local vector SVG ur
 test('download_assets preset-first precedence is an explicit host opt-in', async () => {
   const png = makePng(1, 1, Buffer.from([9, 8, 7, 255]))
   const base64 = png.toString('base64')
+  const jpegBase64 = Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64')
   const settings = { '1:2': [{ format: 'svg', scale: 2 }] }
   const handlers = {
     'node.find': () => ({ nodes: [{ id: '1:2' }, { id: '1:3' }], nextCursor: null }),
     'node.get': request => ({ node: { id: request.params.id, exportSettings: settings[request.params.id] ?? [] } }),
     'preview.capture': request => {
-      const mime = request.params.format === 'jpeg' ? 'image/jpeg' : 'image/png'
-      return { mimeType: mime, width: 8, height: 4, naturalWidth: 40, naturalHeight: 20, dataUrl: `data:${mime};base64,${base64}` }
+      const isJpeg = request.params.format === 'jpeg'
+      const mime = isJpeg ? 'image/jpeg' : 'image/png'
+      return { mimeType: mime, width: 8, height: 4, naturalWidth: 40, naturalHeight: 20, dataUrl: `data:${mime};base64,${isJpeg ? jpegBase64 : base64}` }
     },
     'vector.export': request => ({ content: `<svg data-scale="${request.params.scale}"/>` }),
     'raster.sourceAssets': () => ({ assets: [], rawImagesTruncated: false }),
@@ -1076,7 +1079,7 @@ test('standalone facade resolves local node ids, computes screenshot scale, and 
         format: 'futureox.design-preview.v1',
         mimeType: request.params.format === 'jpeg' ? 'image/jpeg' : 'image/png',
         naturalWidth: 40, naturalHeight: 20,
-        dataUrl: `data:${request.params.format === 'jpeg' ? 'image/jpeg' : 'image/png'};base64,${png.toString('base64')}`,
+        dataUrl: `data:${request.params.format === 'jpeg' ? 'image/jpeg' : 'image/png'};base64,${request.params.format === 'jpeg' ? Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64') : png.toString('base64')}`,
       },
     }
     if (request.method === 'variable.list') return {
@@ -2046,8 +2049,9 @@ test('facade guards library ownership, node ids, preview bytes and finite operat
   for (const id of ['.', '..', '---']) assert.ok(downloadNodeIds(undefined, [id]).error)
   assert.deepEqual(downloadNodeIds('1-2,logo.v2').ids, ['1:2', 'logo.v2'])
   const preview = data => bytesFromPreview({ dataUrl: 'data:image/png;base64,' + data }, 'image/png')
-  for (const data of ['', 'AB==', 'a??=']) assert.equal(preview(data), null)
-  assert.deepEqual(preview('AQ=='), Buffer.of(1))
+  for (const data of ['', 'AB==', 'a??=', 'AQ==']) assert.equal(preview(data), null)
+  const validPngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  assert.deepEqual(preview(validPngHeader.toString('base64')), validPngHeader)
   for (const patch of [{ width: -2 }, { height: NaN }, { opacity: 2 }, { opacity: -1 }, { x: '2' }]) {
     assert.ok(validateFigmaOperation({ op: 'create', kind: 'rectangle', ...patch }))
     assert.ok(validateFigmaOperation({ op: 'update', nodeId: 'a', ...patch }))

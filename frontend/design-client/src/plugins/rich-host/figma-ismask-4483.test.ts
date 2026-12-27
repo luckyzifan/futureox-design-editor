@@ -18,7 +18,7 @@ function bundle(main: string, editorType: ['figma'] | ['dev'] = ['figma']): Plug
   return {
     manifest: parsePluginManifest({
       name: 'Figma isMask regression', id: 'local.test.figma.ismask', api: '1.0.0', main: 'code.js',
-      editorType, networkAccess: { allowedDomains: ['none'] },
+      editorType, ...(editorType[0] === 'dev' ? { capabilities: ['inspect'] } : {}), networkAccess: { allowedDomains: ['none'] },
     }),
     main,
     ui: null,

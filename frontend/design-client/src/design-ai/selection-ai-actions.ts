@@ -103,17 +103,44 @@ const CONTEXT_MESSAGES: Readonly<Record<InterfaceLocale, {
   },
 }
 
+const LOCALE_INDEX: Readonly<Record<InterfaceLocale, 0 | 1>> = {
+  'zh-CN': 0,
+  en: 1,
+}
+
+function normalizeLocale(locale: InterfaceLocale | string | undefined): InterfaceLocale {
+  if (typeof locale === 'string' && /^en(?:$|[-_])/i.test(locale.trim())) return 'en'
+  return 'zh-CN'
+}
+
+function isNodeVisible(
+  doc: Editor['state']['doc'],
+  parents: ReadonlyMap<string, string>,
+  id: string,
+): boolean {
+  let cursor: string | undefined = id
+  const seen = new Set<string>()
+  while (cursor && Object.hasOwn(doc.nodes, cursor)) {
+    if (seen.has(cursor)) return false
+    seen.add(cursor)
+    if (doc.nodes[cursor].visible === false) return false
+    cursor = parents.get(cursor)
+  }
+  return true
+}
+
 /** Truthful local-mode refusal for selection AI actions that require semantic reasoning. */
-export function selectionAiLocalBlockedMessage(action: SelectionAiAction, locale: InterfaceLocale): string {
-  return LOCAL_MODE_BLOCKED[locale](selectionAiLabel(action, locale))
+export function selectionAiLocalBlockedMessage(action: SelectionAiAction, locale: InterfaceLocale | string): string {
+  const resolved = normalizeLocale(locale)
+  return LOCAL_MODE_BLOCKED[resolved](selectionAiLabel(action, resolved))
 }
 
-export function selectionAiModelSettingsLabel(locale: InterfaceLocale): string {
-  return MODEL_SETTINGS_ACTION[locale]
+export function selectionAiModelSettingsLabel(locale: InterfaceLocale | string): string {
+  return MODEL_SETTINGS_ACTION[normalizeLocale(locale)]
 }
 
-export function selectionAiLabel(action: SelectionAiAction, locale: InterfaceLocale): string {
-  return LABELS[action][locale === 'en' ? 1 : 0]
+export function selectionAiLabel(action: SelectionAiAction, locale: InterfaceLocale | string): string {
+  return LABELS[action][LOCALE_INDEX[normalizeLocale(locale)]]
 }
 
 /** Translate and rewrite expose explicit language/tone/length choices before
@@ -182,23 +209,25 @@ export function autoLayoutContentContext(editor: Editor): AutoLayoutContentConte
 
 /** Shared admission for ⌘K rows and context-menu rows. Busy/interaction gates
  * are handled by the hosts before this runs. */
-export function selectionAiReason(editor: Editor, action: SelectionAiAction, locale: InterfaceLocale): string | undefined {
-  const copy = CONTEXT_MESSAGES[locale]
+export function selectionAiReason(editor: Editor, action: SelectionAiAction, locale: InterfaceLocale | string): string | undefined {
+  const copy = CONTEXT_MESSAGES[normalizeLocale(locale)]
   if (aiWriteBlocked(editor)) return copy.readOnly
-  const nodes = editor.state.selection.map(id => editor.state.doc.nodes[id]).filter(Boolean)
+  const doc = editor.state.doc
+  const parents = editor.parentMap()
+  const nodes = editor.state.selection.map(id => doc.nodes[id]).filter(Boolean)
   if (!nodes.length) return copy.selectLayer
   if (lockedSelectionIds(editor).length) return copy.locked
   if (action === 'rewrite-text' || action === 'shorten-text' || action === 'translate-text') {
-    return nodes.some(node => node.kind === 'text' && node.text.trim()) ? undefined : copy.textRequired
+    return nodes.some(node => node.kind === 'text' && isNodeVisible(doc, parents, node.id) && node.text.trim()) ? undefined : copy.textRequired
   }
   if (action === 'replace-content' || action === 'duplicate-with-new-content') {
     const containerPresent = nodes.some(node => node.layout && node.layout.mode !== 'none')
     const inAutoLayout = nodes.some(node => {
-      let parent = editor.parentMap().get(node.id)
-      while (parent && editor.state.doc.nodes[parent]) {
-        const layout = editor.state.doc.nodes[parent].layout
+      let parent = parents.get(node.id)
+      while (parent && doc.nodes[parent]) {
+        const layout = doc.nodes[parent].layout
         if (layout && layout.mode !== 'none') return true
-        parent = editor.parentMap().get(parent)
+        parent = parents.get(parent)
       }
       return false
     })
@@ -270,11 +299,13 @@ export function selectionAiPrompt(
   editor: Editor,
   action: SelectionAiAction,
   options?: SelectionAiOptions,
-  locale: InterfaceLocale = interfacePreference.getSnapshot().locale,
+  locale: InterfaceLocale | string = interfacePreference.getSnapshot().locale,
 ): string {
-  const builder = PROMPT_BUILDERS[locale] ?? PROMPT_BUILDERS['zh-CN']
+  const builder = PROMPT_BUILDERS[normalizeLocale(locale)]
+  const doc = editor.state.doc
+  const parents = editor.parentMap()
   const names = editor.state.selection
-    .map(id => editor.state.doc.nodes[id]?.name)
+    .map(id => doc.nodes[id]?.name)
     .filter((name): name is string => !!name)
     .slice(0, 12)
   const scope = builder.scope(names)
@@ -286,9 +317,9 @@ export function selectionAiPrompt(
   }
   if (action === 'shorten-text') return builder.shorten(scope)
   if (action === 'translate-text') {
-    const selectedText = editor.state.doc.nodes ? editor.state.selection
-      .map(id => editor.state.doc.nodes[id])
-      .filter(node => node?.kind === 'text' && node.visible !== false && node.locked !== true)
+    const selectedText = doc.nodes ? editor.state.selection
+      .map(id => doc.nodes[id])
+      .filter(node => node?.kind === 'text' && isNodeVisible(doc, parents, node.id) && node.locked !== true)
       .map(node => node?.text ?? '')
       .join(' ') : ''
     const language = translateLanguage(options?.translateLanguage, selectedText)

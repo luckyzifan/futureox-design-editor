@@ -15,19 +15,22 @@ export type TileBudgetCutoffReason =
 
 export function tileViewportDistance(tile: RasterTile, viewport: ViewportRect): number {
   const scale = tile.zoom
+  if (!Number.isFinite(scale) || !(scale > 0)) return Number.MAX_SAFE_INTEGER
   const g = tile.gutter ?? 1
   const left = (tile.x + g - (tile.phaseX || 0)) / scale
   const top = (tile.y + g - (tile.phaseY || 0)) / scale
   const right = left + (tile.width - 2 * g) / scale
   const bottom = top + (tile.height - 2 * g) / scale
-  return Math.hypot(Math.max(viewport.x - right, left - viewport.x - viewport.width, 0),
+  const distance = Math.hypot(Math.max(viewport.x - right, left - viewport.x - viewport.width, 0),
     Math.max(viewport.y - bottom, top - viewport.y - viewport.height, 0))
+  return Number.isFinite(distance) ? distance : Number.MAX_SAFE_INTEGER
 }
 
 /** Visible content overlap; gutters cannot buy the on-screen exemption. */
 export function tileOverlapsViewport(tile: RasterTile, viewport: ViewportRect): boolean {
-  const scale = tile.zoom,
-    g = tile.gutter ?? 1,
+  const scale = tile.zoom
+  if (!Number.isFinite(scale) || !(scale > 0)) return false
+  const g = tile.gutter ?? 1,
     coreW = tile.width - 2 * g,
     coreH = tile.height - 2 * g
   if (!(coreW > 0 && coreH > 0)) return false
@@ -96,6 +99,7 @@ export function prioritizeTileFill(
   // Each partition uses a different metric. Only compute the one it sorts by.
   for (let index = 0; index < count; index++) {
     const tile = tiles[index]
+    if (!Number.isFinite(tile.zoom) || !(tile.zoom > 0)) continue
     if (tile.prefetch !== true && tileOverlapsViewport(tile, viewport)) {
       const dx = (tile.x + tile.width / 2 - (tile.phaseX || 0)) / tile.zoom - centerX
       const dy = (tile.y + tile.height / 2 - (tile.phaseY || 0)) / tile.zoom - centerY
@@ -458,7 +462,9 @@ export class TileFillScheduler {
       }
     } catch (error) {
       if (generation !== this.fillGeneration) return
-      this.cancelled = true
+      // Abort only this failed fill generation so a transient submit rejection
+      // never permanently locks out subsequent fills; only cancel() closes it.
+      this.fillGeneration++
       this.onScreen = []
       this.offScreen = []
       this.visibleIndex = 0
@@ -542,7 +548,9 @@ export function createTileSchedulePolicy(values: {
  * host launch pin wins over the derivation for A/B measurement. */
 export function tileFrameTimeBudgetMs(policy?: TileSchedulePolicy): number {
   const fixed = policy?.tileFrameBudgetMs
-  if (fixed !== undefined) return fixed
+  if (typeof fixed === 'number' && Number.isFinite(fixed) && fixed > 0) {
+    return Math.min(MAX_TILE_FRAME_BUDGET_MS, Math.max(MIN_TILE_FRAME_BUDGET_MS, fixed))
+  }
   const hz = policy?.displayFrequencyHz
   return hz === undefined || !validDisplayFrequencyHz(hz) || hz <= 60
     ? DEFAULT_TILE_FRAME_TIME_BUDGET_MS

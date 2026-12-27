@@ -87,6 +87,19 @@ export function exportRunnableApp(document: DesignDocument, input: AppExportOpti
       }
     }
   }
+  const sanitizeOfflineTextRuns = (runs: unknown, nodeId: string) => {
+    if (!Array.isArray(runs)) return
+    for (const run of runs) {
+      if (run && typeof run === 'object' && 'link' in run && (run as { link?: unknown }).link) {
+        delete (run as { link?: unknown }).link
+        warnings.push({
+          code: 'OFFLINE_LINK_OMITTED',
+          nodeId,
+          message: 'External text links are omitted from offline apps. Use an explicit local route action.',
+        })
+      }
+    }
+  }
   for (const n of Object.values(source.nodes)) {
     sanitizeOfflinePaintList(n.fills, n.id)
     sanitizeOfflineStrokeList(n.strokes, n.id)
@@ -95,9 +108,10 @@ export function exportRunnableApp(document: DesignDocument, input: AppExportOpti
         if (!fields || typeof fields !== 'object') continue
         sanitizeOfflinePaintList((fields as { fills?: unknown }).fills, n.id)
         sanitizeOfflineStrokeList((fields as { strokes?: unknown }).strokes, n.id)
+        sanitizeOfflineTextRuns((fields as { textRuns?: unknown }).textRuns, n.id)
       }
     }
-    for (const run of n.textRuns ?? []) if (run.link) { delete run.link; warnings.push({ code: 'OFFLINE_LINK_OMITTED', nodeId: n.id, message: 'External text links are omitted from offline apps. Use an explicit local route action.' }) }
+    sanitizeOfflineTextRuns(n.textRuns, n.id)
   }
   if (source.designSystem?.styles) {
     for (const style of Object.values(source.designSystem.styles)) {

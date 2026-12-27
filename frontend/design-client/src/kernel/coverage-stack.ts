@@ -14,6 +14,7 @@ export function tileVisibleWorld(tile: RasterTile, view: CanvasCamera, size: { w
  *  tile many times. The single source of truth for the visible-core maths. */
 export function tileVisibleWorldInto(tile: RasterTile, view: CanvasCamera, size: { width: number; height: number },
   out: { x: number; y: number; width: number; height: number }) {
+  if (!Number.isFinite(tile.zoom) || !(tile.zoom > 0) || !Number.isFinite(view.zoom) || !(view.zoom > 0)) return false
   const g = tile.gutter ?? 1
   const x0 = (tile.x + g - (tile.phaseX ?? 0)) / tile.zoom
   const y0 = (tile.y + g - (tile.phaseY ?? 0)) / tile.zoom
@@ -181,18 +182,20 @@ export class PreparedCoverage {
   }
 
   reset(tiles?: Iterable<RasterTile>) {
+    if (this.count > 0) this.zooms.fill(0, 0, this.count)
     this.count = 0
     if (tiles) this.appendAll(tiles)
     return this
   }
 
   append(tile: RasterTile) {
+    const zoom = tile.zoom
+    if (!Number.isFinite(zoom) || !(zoom > 0)) return
     if (this.count === this.capacity) this.reserve(this.count + 1)
     const index = this.count++
     const gutter = tile.gutter ?? 1
     const phaseX = tile.phaseX || 0
     const phaseY = tile.phaseY || 0
-    const zoom = tile.zoom
     this.xs[index] = (tile.x + gutter - phaseX) / zoom
     this.rights[index] = (tile.x + tile.width - gutter - phaseX) / zoom
     this.ys[index] = (tile.y + gutter - phaseY) / zoom
@@ -240,6 +243,7 @@ export class PreparedCoverage {
     let finiteY = true
     for (let k = 0; k < indices.length; k++) {
       const index = indices[k]
+      if (!Number.isInteger(index) || index < 0 || index >= this.count) continue
       if (!(this.zooms[index] >= minZoom)) continue
       const x = this.xs[index]
       const xEnd = this.rights[index]

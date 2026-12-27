@@ -14,9 +14,28 @@ export const SKETCH_MANIFEST_ADMITTED_COMMANDS = 40
 
 const utf8 = new TextEncoder()
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const UNSAFE_TEXT_RE = /[\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
 const JS_IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]{0,79}$/
 const ACTION_KEY_RE = /^[A-Za-z_][A-Za-z0-9_.]{0,79}$/
 const SUPPLIER_ACTION_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,79}$/
+
+function hasLoneSurrogate(value) {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) i += 1
+      else return true
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true
+    }
+  }
+  return false
+}
+
+function hasUnsafeText(value) {
+  return UNSAFE_TEXT_RE.test(value) || hasLoneSurrogate(value)
+}
 
 function isValidJsIdentifier(value) {
   return typeof value === 'string' && JS_IDENT_RE.test(value) && !FORBIDDEN_KEYS.has(value)
@@ -29,14 +48,20 @@ function utf8ByteLength(value) {
 function cleanText(value, fallback, max) {
   if (typeof value !== 'string') return fallback
   const trimmed = value.trim()
-  if (!trimmed || trimmed.length > max || /[\u0000-\u001f]/.test(trimmed)) return fallback
+  if (!trimmed || trimmed.length > max || hasUnsafeText(trimmed) || FORBIDDEN_KEYS.has(trimmed)) return fallback
   return trimmed
+}
+
+function hasExplicitUnsafeField(value) {
+  if (typeof value !== 'string') return false
+  const trimmed = value.trim()
+  return trimmed.length > 0 && (hasUnsafeText(trimmed) || FORBIDDEN_KEYS.has(trimmed))
 }
 
 function cleanShortcut(value) {
   if (typeof value !== 'string') return undefined
   const trimmed = value.trim()
-  if (!trimmed || trimmed.length > 80 || /[\u0000-\u001f\u007f]/.test(trimmed)) return undefined
+  if (!trimmed || trimmed.length > 80 || hasUnsafeText(trimmed)) return undefined
   return trimmed
 }
 
@@ -119,7 +144,7 @@ function normalizeScriptPath(raw) {
     }
   }
   const trimmed = raw.trim().replaceAll('\\', '/').replace(/^\.\//, '')
-  if (!trimmed || trimmed.length > 180 || trimmed.startsWith('/') || trimmed.includes('\0')) {
+  if (!trimmed || trimmed.length > 180 || trimmed.startsWith('/') || trimmed.includes(':') || hasUnsafeText(trimmed)) {
     return {
       ok: false,
       code: 'invalid_manifest',
@@ -169,6 +194,9 @@ export function parseSketchManifestValue(raw, options = {}) {
     return fail('invalid_manifest', 'Sketch manifest.json must be an object')
   }
   const obj = raw
+  if (hasExplicitUnsafeField(obj.name) || hasExplicitUnsafeField(obj.identifier) || hasExplicitUnsafeField(obj.version)) {
+    return fail('invalid_manifest', 'Sketch manifest metadata contains unsafe characters or a reserved property name')
+  }
   const name = cleanText(obj.name, 'Sketch Plugin', 120)
   const id = cleanText(obj.identifier, `sketch.local.${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, 160)
   const version = typeof obj.version === 'number' && Number.isFinite(obj.version)
@@ -193,6 +221,9 @@ export function parseSketchManifestValue(raw, options = {}) {
       return fail('invalid_manifest', 'Sketch command entry must be an object')
     }
     const entry = item
+    if (hasExplicitUnsafeField(entry.identifier) || hasExplicitUnsafeField(entry.name)) {
+      return fail('invalid_manifest', 'Sketch command metadata contains unsafe characters or a reserved property name')
+    }
     if (entry.script === undefined) continue
     const normalized = normalizeScriptPath(entry.script)
     if (!normalized.ok) return fail(normalized.code, normalized.message, normalized.desktopMessage)
@@ -396,14 +427,16 @@ export function buildSketchManifestAdmission(raw, options = {}) {
   const maxCommands = options.maxCommands ?? SKETCH_MANIFEST_ADMITTED_COMMANDS
   const maxIndexEntries = options.maxIndexEntries ?? SKETCH_MANIFEST_INDEX_ENTRIES
   const maxIndexBytes = options.maxIndexBytes ?? SKETCH_MANIFEST_INDEX_BYTES
-  let originalManifestBytes = options.originalManifestBytes
-  if (!Number.isFinite(originalManifestBytes) || originalManifestBytes < 0) {
-    try {
-      originalManifestBytes = utf8ByteLength(JSON.stringify(raw))
-    } catch {
-      return { ok: false, code: 'invalid_manifest', message: 'Sketch manifest.json is not valid JSON' }
-    }
+  let actualManifestBytes
+  try {
+    actualManifestBytes = utf8ByteLength(JSON.stringify(raw))
+  } catch {
+    return { ok: false, code: 'invalid_manifest', message: 'Sketch manifest.json is not valid JSON' }
   }
+  const providedManifestBytes = options.originalManifestBytes
+  const originalManifestBytes = Number.isFinite(providedManifestBytes) && providedManifestBytes >= 0
+    ? Math.max(actualManifestBytes, providedManifestBytes)
+    : actualManifestBytes
   if (originalManifestBytes > scanLimitBytes) {
     return {
       ok: false,
@@ -655,10 +688,10 @@ export function validateSketchManifestSubset(value) {
   const total = integer('total', 0, SKETCH_MANIFEST_INDEX_ENTRIES)
   const admitted = integer('admitted', 0, SKETCH_MANIFEST_ADMITTED_COMMANDS)
   const omitted = integer('omitted', 0, SKETCH_MANIFEST_INDEX_ENTRIES)
-  const originalManifestBytes = integer('originalManifestBytes', 0, SKETCH_MANIFEST_SCAN_BYTES)
-  const manifestBytes = integer('manifestBytes', 0, 64 * 1024)
+  const originalManifestBytes = integer('originalManifestBytes', 2, SKETCH_MANIFEST_SCAN_BYTES)
+  const manifestBytes = integer('manifestBytes', 2, 64 * 1024)
   if (total === null || admitted === null || omitted === null || originalManifestBytes === null || manifestBytes === null ||
-      admitted + omitted !== total || (admitted > 0 && manifestBytes === 0)) return null
+      admitted + omitted !== total || (total > 0 && admitted === 0)) return null
   const page = value.page === null ? null : integer('page', 0, SKETCH_MANIFEST_INDEX_ENTRIES)
   const pageSize = integer('pageSize', 1, SKETCH_MANIFEST_ADMITTED_COMMANDS)
   const pageCount = value.pageCount === null ? null : integer('pageCount', 1, SKETCH_MANIFEST_INDEX_ENTRIES)
@@ -684,7 +717,7 @@ export function validateSketchManifestSubset(value) {
   }
   let indexBytes
   if (value.indexBytes !== undefined) {
-    indexBytes = integer('indexBytes', 0, SKETCH_MANIFEST_INDEX_BYTES)
+    indexBytes = integer('indexBytes', total > 0 ? 2 : 0, SKETCH_MANIFEST_INDEX_BYTES)
     if (indexBytes === null) return null
   }
   return {

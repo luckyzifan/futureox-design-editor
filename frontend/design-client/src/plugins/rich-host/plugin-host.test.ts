@@ -557,7 +557,7 @@ describe('Figma plugin host', () => {
       })()
     `
     const inspector = {
-      manifest: parsePluginManifest({ name: 'Vector Inspector', id: 'vector-inspector.plugin', api: '1.0.0', main: 'code.js', editorType: ['dev'] }),
+      manifest: parsePluginManifest({ name: 'Vector Inspector', id: 'vector-inspector.plugin', api: '1.0.0', main: 'code.js', editorType: ['dev'], capabilities: ['inspect'] }),
       main: main('permission_denied'),
       ui: null,
     }
@@ -916,7 +916,7 @@ describe('Figma plugin host', () => {
       doc.pages[0].children.push(rectangle.id)
     })
     const plugin = {
-      manifest: parsePluginManifest({ name: 'Inspector', id: 'inspect.plugin', api: '1.0.0', main: 'code.js', editorType: ['dev'] }),
+      manifest: parsePluginManifest({ name: 'Inspector', id: 'inspect.plugin', api: '1.0.0', main: 'code.js', editorType: ['dev'], capabilities: ['inspect'] }),
       main: `
         if (figma.editorType !== 'dev' || figma.mode !== 'inspect') throw new Error('Wrong plugin mode')
         const found = figma.currentPage.children[0]

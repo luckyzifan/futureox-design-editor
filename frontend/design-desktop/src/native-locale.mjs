@@ -3,26 +3,39 @@ import { randomUUID } from 'node:crypto'
 import { open, unlink } from 'node:fs/promises'
 import { renameWithRetry } from './atomic-replace.mjs'
 
+function normalizeFallbackLocale(fallback) {
+  return fallback === 'en' || fallback === 'zh-CN' ? fallback : 'zh-CN'
+}
+
 export function resolveSystemLocale(rawLocale, fallback = 'zh-CN') {
-  if (typeof rawLocale !== 'string') return fallback
+  const safeFallback = normalizeFallbackLocale(fallback)
+  if (typeof rawLocale !== 'string') return safeFallback
   const trimmed = rawLocale.trim()
-  if (!trimmed) return fallback
+  if (!trimmed) return safeFallback
   return /^zh(?:$|[-_])/i.test(trimmed) ? 'zh-CN' : 'en'
 }
 
 export function detectSystemLocale(electronApp, fallback = 'zh-CN') {
+  const safeFallback = normalizeFallbackLocale(fallback)
   const candidates = []
   try {
     const primary = electronApp?.getLocale?.()
-    if (typeof primary === 'string' && primary.trim()) candidates.push(primary)
+    if (typeof primary === 'string' && primary.trim()) candidates.push(primary.trim())
   } catch {}
   try {
     const preferred = electronApp?.getPreferredSystemLanguages?.()
-    if (Array.isArray(preferred) && typeof preferred[0] === 'string' && preferred[0].trim()) {
-      candidates.push(preferred[0])
+    if (Array.isArray(preferred)) {
+      for (const entry of preferred) {
+        if (typeof entry === 'string' && entry.trim()) candidates.push(entry.trim())
+      }
     }
   } catch {}
-  return candidates.length ? resolveSystemLocale(candidates[0], fallback) : fallback
+  if (!candidates.length) return safeFallback
+  for (const candidate of candidates) {
+    if (/^zh(?:$|[-_])/i.test(candidate)) return 'zh-CN'
+    if (/^en(?:$|[-_])/i.test(candidate)) return 'en'
+  }
+  return resolveSystemLocale(candidates[0], safeFallback)
 }
 
 export async function readInterfaceLocale(filename) {
@@ -272,6 +285,9 @@ const menuLabels = {
   'Increase Indentation': '增加缩进', 'Decrease Indentation': '减少缩进', 'Spell Check': '拼写检查',
   'Layering': '层级顺序', 'First on top': '首个置顶', 'Last on top': '末个置顶',
   'Set as Thumbnail': '设为文档缩略图', 'Fit Layers to Pixel Bounds': '将图层对齐到像素边缘',
+  'Window': '窗口', 'Settings…': '设置…', 'Code Connect…': '代码连接…', 'Mask Image': '蒙版图像',
+  'Animation': '动画', 'Slide': '滑动', 'Easing': '缓动', 'Scrolling': '滚动', 'Scroll Viewport': '滚动视口', 'Visibility': '可见性',
+  'Names': '姓名', 'Roles': '职位', 'Cities': '城市', 'Local Avatars': '本地头像', 'Tile Patterns': '平铺图案', 'Team Member Cards (JSON)': '团队成员卡片 (JSON)',
 }
 /** Sketch 2026.4.2 Chinese terminology for shared native rows (#4742). */
 const sketchMenuLabels = {
@@ -285,7 +301,8 @@ const roles = {
 }
 export function localizeNativeMenu(template, locale, uiMode = 'sketch') {
   if (locale !== 'zh-CN' && locale !== 'en') throw new TypeError('Unsupported interface locale')
-  return template.map(item => {
+  if (!Array.isArray(template)) return []
+  return template.filter(item => item && typeof item === 'object').map(item => {
     const copy = { ...item }
     const preserveLabel = copy.preserveLabel === true
     delete copy.preserveLabel

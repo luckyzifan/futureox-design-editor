@@ -6,6 +6,7 @@ import type { DesignDocument, DesignNode } from '../model'
 import type { InterfaceLocale } from '../interface-preference'
 import { componentSources } from '../components'
 import { componentLibraryOwners, emptySystem } from '../design-system'
+import { internalPageIds } from '../fig-document'
 
 export type LocalComponentMatch = {
   id: string
@@ -75,8 +76,13 @@ const COPY: Readonly<Record<InterfaceLocale, {
   },
 }
 
-function localeCopy(locale: InterfaceLocale) {
-  return COPY[locale] ?? COPY['zh-CN']
+function normalizeLocale(locale: InterfaceLocale | string | undefined): InterfaceLocale {
+  if (typeof locale === 'string' && /^en(?:$|[-_])/i.test(locale.trim())) return 'en'
+  return 'zh-CN'
+}
+
+function localeCopy(locale: InterfaceLocale | string) {
+  return COPY[normalizeLocale(locale)]
 }
 
 function parseHex(color: string): { r: number; g: number; b: number } | null {
@@ -124,13 +130,19 @@ function featureForDoc(doc: DesignDocument, node: DesignNode): VisualFeature {
   let hasImage = false
   let hasStroke = false
   let hasShadow = false
+  const visited = new Set<string>()
   const walk = (current: DesignNode, depth: number) => {
-    if (depth > 8) return
+    if (depth > 8 || visited.has(current.id) || current.visible === false) return
+    visited.add(current.id)
     childCount += current.children.length
-    if (current.strokes.length) hasStroke = true
-    if (current.effects.some(effect => effect.kind === 'shadow' || effect.kind === 'inner-shadow')) hasShadow = true
+    if (current.strokes.some(s => s.visible !== false && (s.paint?.opacity === undefined || (Number.isFinite(s.paint.opacity) && s.paint.opacity > 0)))) {
+      hasStroke = true
+    }
+    if (current.effects.some(effect => effect.visible !== false && (effect.kind === 'shadow' || effect.kind === 'inner-shadow'))) {
+      hasShadow = true
+    }
     for (const fill of current.fills) {
-      if (!fill.visible) continue
+      if (!fill.visible || (fill.opacity !== undefined && (!Number.isFinite(fill.opacity) || fill.opacity <= 0))) continue
       if (fill.kind === 'image') { hasImage = true; continue }
       if (fill.kind === 'solid' && typeof fill.color === 'string') colors.add(fill.color.toLowerCase())
     }
@@ -140,8 +152,8 @@ function featureForDoc(doc: DesignDocument, node: DesignNode): VisualFeature {
       tagsEn.add(en.text)
     }
     for (const childId of current.children) {
-      const child = doc.nodes[childId]
-      if (child) walk(child, depth + 1)
+      const child = Object.hasOwn(doc.nodes, childId) ? doc.nodes[childId] : undefined
+      if (child && child.visible !== false) walk(child, depth + 1)
     }
   }
   walk(node, 0)
@@ -205,11 +217,45 @@ function featureForDoc(doc: DesignDocument, node: DesignNode): VisualFeature {
   }
 }
 
+function excludedInternalNodeIds(doc: DesignDocument): Set<string> {
+  const excludedPages = new Set(internalPageIds(doc))
+  const directInternal = (doc as { internalPages?: unknown }).internalPages
+  if (Array.isArray(directInternal)) {
+    for (const id of directInternal) {
+      if (typeof id === 'string') excludedPages.add(id)
+    }
+  }
+  for (const page of doc.pages) {
+    const meta = page as { internalOnly?: unknown }
+    if (meta.internalOnly === true) excludedPages.add(page.id)
+  }
+  const auxiliary = doc.designSystem?.sketchContainers?.sketchAuxiliaryPages
+  if (auxiliary && typeof auxiliary === 'object' && !Array.isArray(auxiliary)) {
+    for (const id of Object.keys(auxiliary)) excludedPages.add(id)
+  }
+  const excludedNodes = new Set<string>()
+  if (!excludedPages.size) return excludedNodes
+  const visit = (id: string) => {
+    if (excludedNodes.has(id) || !Object.hasOwn(doc.nodes, id)) return
+    excludedNodes.add(id)
+    const node = doc.nodes[id]
+    if (Array.isArray(node.children)) {
+      for (const childId of node.children) visit(childId)
+    }
+  }
+  for (const page of doc.pages) {
+    if (!excludedPages.has(page.id)) continue
+    for (const rootId of page.children) visit(rootId)
+  }
+  return excludedNodes
+}
+
 function componentFeatures(doc: DesignDocument): VisualFeature[] {
+  const excludedNodes = excludedInternalNodeIds(doc)
   const seen = new Set<string>()
   const features: VisualFeature[] = []
   const add = (node: DesignNode) => {
-    if (seen.has(node.id) || node.instanceOrigin) return
+    if (seen.has(node.id) || node.instanceOrigin || excludedNodes.has(node.id)) return
     seen.add(node.id)
     features.push(featureForDoc(doc, node))
   }
@@ -225,7 +271,8 @@ function compactSearch(value: string) {
 }
 
 /** Return local components ranked by text and visual/structure similarity. */
-export function searchLocalComponents(editor: Editor, query: string, locale: InterfaceLocale, limit = 12): LocalComponentMatch[] {
+export function searchLocalComponents(editor: Editor, query: string, locale: InterfaceLocale | string, limit = 12): LocalComponentMatch[] {
+  if (typeof limit !== 'number' || Number.isNaN(limit) || limit <= 0) return []
   const doc = editor.state.doc
   const copy = localeCopy(locale)
   const owners = componentLibraryOwners(doc.designSystem ?? emptySystem())
@@ -276,21 +323,22 @@ export function searchLocalComponents(editor: Editor, query: string, locale: Int
     })
   }
   matches.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
-  return matches.slice(0, Math.max(1, limit))
+  return Number.isFinite(limit) ? matches.slice(0, Math.floor(limit)) : matches
 }
 
 /** Bilingual visual/structure alias phrase for ⌘K component rows. */
-export function componentVisualSearchAliases(editor: Editor, nodeId: string, locale: InterfaceLocale): string[] {
+export function componentVisualSearchAliases(editor: Editor, nodeId: string, locale: InterfaceLocale | string): string[] {
   const doc = editor.state.doc
   const node = doc.nodes[nodeId]
   if (!node) return []
   const feature = featureForDoc(doc, node)
-  const copy = localeCopy(locale)
+  const resolved = normalizeLocale(locale)
+  const copy = COPY[resolved]
   const localeTags: Readonly<Record<InterfaceLocale, string[]>> = { 'zh-CN': feature.tagsZh, en: feature.tagsEn }
   return [
     feature.tagsZh.join(' '),
     feature.tagsEn.join(' '),
     feature.colors.join(' '),
-    copy.detail(feature.colors.length, (localeTags[locale] ?? feature.tagsZh).length),
+    copy.detail(feature.colors.length, localeTags[resolved].length),
   ].filter(Boolean)
 }
