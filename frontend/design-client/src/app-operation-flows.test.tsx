@@ -3251,20 +3251,22 @@ test('Sketch layout opens the shortcut reference from the canvas and keeps one l
   expect(dock()).toBeNull()
   await act(async () => { current.load(doc); current.select([child.id]); current.set({ tool: 'vector' }) })
   const bars = () => [...document.querySelectorAll('[data-testid="vector-edit-toolbar"]')]
-  expect(bars()).toHaveLength(1)
-  expect(bars()[0].getAttribute('data-ui-mode')).toBe('sketch')
-  expect(bars()[0].textContent).toContain('编辑锚点')
-  expect(bars()[0].textContent).not.toContain('弯折')
+  // #8156: Sketch vector edit must not leak a Figma-style floating bar at canvas bottom;
+  // anchor editing lives in the Sketch right inspector and top context toolbar.
+  expect(bars()).toHaveLength(0)
+  expect(document.querySelector('[data-testid="sketch-point-controls"]')).not.toBeNull()
   await act(async () => applyInterfaceLayout('figma'))
   await act(async () => { current.set({ tool: 'vector' }) })
   expect(bars()).toHaveLength(1)
   expect(bars()[0].getAttribute('data-ui-mode')).toBe('figma')
   expect(bars()[0].textContent).toContain('弯折')
+  expect(bars()[0].querySelectorAll('.vector-edit-bar-tools svg').length).toBeGreaterThanOrEqual(7)
+  expect(document.querySelector('.figma-workspace-tools .figma-toolbelt-mode')).not.toBeNull()
   await act(async () => { current.set({ tool: 'bend' }) })
   await act(async () => applyInterfaceLayout('sketch'))
   expect(current.state.tool).toBe('vector')
-  expect(bars()).toHaveLength(1)
-  expect(bars()[0].getAttribute('data-ui-mode')).toBe('sketch')
+  expect(bars()).toHaveLength(0)
+  expect(document.querySelector('[data-testid="sketch-point-controls"]')).not.toBeNull()
 })
 
 test('Figma property labels synchronize inspector captions, navigation text, and native View commands', async () => {

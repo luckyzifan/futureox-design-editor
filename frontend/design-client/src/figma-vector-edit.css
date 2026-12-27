@@ -1,0 +1,167 @@
+/* Isolated styles for Figma floating secondary vector toolbar and focused Vector inspector (#8156). */
+
+.figma-vector-secondary-toolbar {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 26;
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+  max-width: min(calc(100vw - 32px), 760px);
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 4px 6px;
+  border-radius: 10px;
+  background: var(--workspace-panel);
+  border: 1px solid var(--workspace-border);
+  box-shadow: var(--workspace-shadow, 0 6px 16px rgba(0, 0, 0, 0.14));
+}
+.figma-vector-secondary-toolbar::-webkit-scrollbar {
+  display: none;
+}
+
+.vector-edit-bar-tools button,
+.vector-edit-bar-done,
+.vector-edit-toolbar > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+  flex: none;
+}
+
+.vector-edit-bar-tools button svg,
+.vector-edit-bar-done svg,
+.vector-edit-toolbar > button svg {
+  flex: none;
+}
+
+.editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools .figma-vector-secondary-toolbar .vector-edit-bar.vector-edit-bar-embedded {
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+
+.editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools .figma-vector-secondary-toolbar .vector-edit-bar-tools,
+.editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools .figma-vector-secondary-toolbar .tool-group.vector-edit-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 3px;
+  overflow: visible;
+}
+
+.editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools .figma-vector-secondary-toolbar :is(.vector-edit-bar-tools > button, .tool-group.vector-edit-toolbar > button, .vector-edit-bar-done) {
+  width: auto;
+  min-width: max-content;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  gap: 5px;
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  flex: none;
+}
+
+.editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools .figma-vector-secondary-toolbar :is(.vector-edit-bar-tools > button, .tool-group.vector-edit-toolbar > button):not(.vector-edit-done):is(.active, [aria-pressed="true"]),
+.vector-edit-bar[data-ui-mode="figma"] .vector-edit-bar-tools > button:is(.active, [aria-pressed="true"]) {
+  background: #0768cf;
+  color: #ffffff;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools .figma-vector-secondary-toolbar :is(.vector-edit-bar-tools > button, .tool-group.vector-edit-toolbar > button):not(.vector-edit-done):is(.active, [aria-pressed="true"]):hover:not(:disabled),
+.vector-edit-bar[data-ui-mode="figma"] .vector-edit-bar-tools > button:is(.active, [aria-pressed="true"]):hover:not(:disabled) {
+  background: #0559b3;
+  color: #ffffff;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools .figma-vector-secondary-toolbar :is(.vector-edit-bar-done, .vector-edit-done) {
+  background: var(--workspace-field);
+  color: var(--workspace-text);
+  border: 1px solid var(--workspace-border);
+  font-weight: 500;
+}
+
+.editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools .figma-vector-secondary-toolbar :is(.vector-edit-bar-done, .vector-edit-done):hover:not(:disabled) {
+  background: var(--workspace-hover);
+  color: var(--workspace-text);
+}
+
+.editor-shell[data-ui-mode="figma"] .canvas-workspace:has(.figma-vector-secondary-toolbar) .kernel-status {
+  bottom: max(158px, var(--figma-kernel-status-bottom, 158px));
+}
+
+.editor-shell[data-ui-mode="figma"] .floating-toolbar:has(.figma-vector-secondary-toolbar) .figma-view-tools {
+  bottom: calc(100% + 54px);
+}
+
+/* Focused Figma Vector inspector controls */
+.vector-point-alignment {
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--workspace-border);
+}
+
+.vector-point-group-title {
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--workspace-text);
+}
+
+.vector-point-group-title + .vector-point-modes {
+  margin-top: 0;
+}
+
+.vector-point-controls .vector-point-modes {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 2px;
+  padding: 2px;
+  margin-top: 4px;
+  margin-bottom: 8px;
+  border-radius: 7px;
+  background: var(--workspace-field);
+  border: 1px solid var(--workspace-border);
+}
+
+.vector-point-controls .vector-point-modes button {
+  display: grid;
+  place-items: center;
+  min-height: 28px;
+  padding: 3px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--workspace-text);
+  text-align: center;
+  cursor: pointer;
+}
+
+.vector-point-controls .vector-point-modes button:hover:not(:disabled):not([aria-pressed="true"]) {
+  background: var(--workspace-hover);
+}
+
+.vector-point-controls .vector-point-modes button[aria-pressed="true"] {
+  background: var(--workspace-panel);
+  color: var(--workspace-accent);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
+}
+
+.vector-point-controls .vector-point-modes button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.vector-point-controls .vector-point-modes button svg {
+  display: block;
+}

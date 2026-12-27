@@ -3997,7 +3997,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           </div>}
           {source&&<Suspense fallback={null}><SourceDocumentStatus source={source}/></Suspense>}
           {importReport?.documentId === s.doc.id && <Suspense fallback={null}><ImportNotice warnings={importReport.warnings} droppedOccurrences={importReport.droppedOccurrences} onClose={() => setImportReport(null)} /></Suspense>}
-          <HomeCanvasGate home={showHome}><Suspense fallback={null}><MemoizedCanvas pencilDocked={pencilDocked} vectorToolbarDocked={!!dockedVector} sketchPrototype={uiMode === 'sketch' && (activeProperties === 'prototype' || sketchPrototyping)} renderPaused={homeRenderIdle || sketchComponentsVisible} releaseRetainedSource={homeRenderIdle} editor={editor} compactChrome loading={!ready||!!source&&!source.ready}
+          <HomeCanvasGate home={showHome}><Suspense fallback={null}><MemoizedCanvas pencilDocked={pencilDocked} vectorToolbarDocked={figmaVectorEdit} sketchPrototype={uiMode === 'sketch' && (activeProperties === 'prototype' || sketchPrototyping)} renderPaused={homeRenderIdle || sketchComponentsVisible} releaseRetainedSource={homeRenderIdle} editor={editor} compactChrome loading={!ready||!!source&&!source.ready}
             fitInitialSession={homeOpenedSession}
             suppressLoadingPlaceholder={openingOverlayActive}
             onOpeningStatus={source?.onOpeningStatus ?? (activeCanvasOpening !== undefined || workspaceFramePending ? onOpeningStatus : undefined)}
