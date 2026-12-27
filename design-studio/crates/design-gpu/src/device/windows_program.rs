@@ -842,10 +842,9 @@ fn compact_ray_pair(source: &mut String) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn fxc_samples(source: &mut String) -> Result<(), &'static str> {
-    compact_ray_pair(source)?;
-    // Keep this substitution in the FXC float source fingerprint. Other
-    // callers of packRN (including FMA) retain the shared implementation.
+// FXC inlines every binary32 rounding step. Substitute just add and
+// multiply, keeping the shared packRN for all other callers (including FMA).
+fn fxc_rounded_ops(source: &mut String) -> Result<(), &'static str> {
     let begin = source.find("fn addRN(a:f32,b:f32)->f32{").ok_or(INVALID)?;
     let end = source.find("fn addRN4(").ok_or(INVALID)?;
     let helpers = source.get(begin..end).ok_or(INVALID)?;
@@ -856,6 +855,12 @@ fn fxc_samples(source: &mut String) -> Result<(), &'static str> {
         return Err(INVALID);
     }
     source.replace_range(begin..end, include_str!("../dx12/fxc-round.wgsl"));
+    Ok(())
+}
+
+fn fxc_samples(source: &mut String) -> Result<(), &'static str> {
+    compact_ray_pair(source)?;
+    fxc_rounded_ops(source)?;
     // A dynamic vector store inside a second sampling loop forces FXC to
     // unroll the entire outer loop (X3511). Keep it a masked register write.
     let start = source
@@ -1132,13 +1137,21 @@ impl Sources {
             &self.byte
         };
         let shader = specialize(source, mode, slot)?;
+        #[cfg(windows)]
+        let shader = if matches!(target, PaintTarget::Byte) {
+            fxc_byte::backdrop(shader, mode, slot)?
+        } else {
+            shader
+        };
         let shader = reachable::paint_source(&shader).unwrap_or(shader);
         #[cfg(windows)]
         let pixel = artifacts.and_then(|cache| {
             cache.fragment(device, &shader, mode, matches!(target, PaintTarget::Planes))
         });
         #[cfg(windows)]
-        if pixel.is_some() && let Some(quad) = artifacts.and_then(|cache| cache.quad(device, &shader)) {
+        if pixel.is_some()
+            && let Some(quad) = artifacts.and_then(|cache| cache.quad(device, &shader))
+        {
             return Ok((quad, pixel));
         }
         #[cfg(not(windows))]
