@@ -7,6 +7,57 @@ use windows::Win32::{
     Graphics::{Direct3D12::*, Dxgi::Common::*},
 };
 
+// DXGI and Chromium can both list a second alias for an Optimus GPU.
+// Require a single matching physical graphics adapter in DXCore, and
+// compare its boot-local identity against the actual D3D12 producer.
+// Electron reports only PCI IDs. Two physical cards with the same IDs
+// cannot be distinguished, so refuse the shared path in that case.
+fn unique_producer(dx: &ID3D12Device, vendor: u32, device: u32) -> Option<()> {
+    use windows::Win32::{Foundation::LUID, Graphics::DXCore::*};
+    let core = super::dxcore_factory()?;
+    // SAFETY: the factory and its library outlive all queried interfaces.
+    // Each property buffer has the exact size and type specified by DXCore.
+    unsafe {
+        let list: IDXCoreAdapterList = core
+            .factory
+            .CreateAdapterList(&[DXCORE_ADAPTER_ATTRIBUTE_D3D12_GRAPHICS])
+            .ok()?;
+        let expected = super::identity(dx.GetAdapterLuid())?;
+        let mut matched = false;
+        for index in 0..list.GetAdapterCount() {
+            let card: IDXCoreAdapter = list.GetAdapter(index).ok()?;
+            let mut hardware = 0u8;
+            card.GetProperty(IsHardware, 1, std::ptr::from_mut(&mut hardware).cast())
+                .ok()?;
+            if hardware == 0 {
+                continue;
+            }
+            let mut id = DXCoreHardwareID::default();
+            card.GetProperty(
+                HardwareID,
+                std::mem::size_of_val(&id),
+                std::ptr::from_mut(&mut id).cast(),
+            )
+            .ok()?;
+            if (id.vendorID, id.deviceID) != (vendor, device) {
+                continue;
+            }
+            let mut luid = LUID::default();
+            card.GetProperty(
+                InstanceLuid,
+                std::mem::size_of_val(&luid),
+                std::ptr::from_mut(&mut luid).cast(),
+            )
+            .ok()?;
+            if matched || super::identity(luid)? != expected {
+                return None;
+            }
+            matched = true;
+        }
+        (matched && !list.IsStale()).then_some(())
+    }
+}
+
 pub struct SharedRgba {
     texture: wgpu::Texture,
     handle: OwnedHandle,
@@ -48,9 +99,11 @@ impl SharedRgba {
         };
         // SAFETY: pin the actual rendering device. A default shared heap is
         // initialized by D3D12. Only the returned resource owns its storage.
+        let info = device.adapter_info();
         let (raw, handle) = unsafe {
             let guard = device.as_hal::<Dx12>()?;
             let dx = guard.raw_device();
+            unique_producer(dx, info.vendor, info.device)?;
             let mut resource: Option<ID3D12Resource> = None;
             dx.CreateCommittedResource(
                 &heap,

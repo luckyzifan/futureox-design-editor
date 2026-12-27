@@ -32,12 +32,13 @@ fn identity(id: windows::Win32::Foundation::LUID) -> Option<NonZeroU64> {
     NonZeroU64::new((u64::from(id.HighPart as u32) << 32) | u64::from(id.LowPart))
 }
 
-/// Follow the same DXGI enumeration order as wgpu-hal without instantiating
-/// D3D12 on every GPU. Older Windows releases can lack DXCore. Use the full
-/// adapter path if we cannot classify a device before the first rank-zero
-/// match. As in Iterator::min_by_key, later adapters cannot outrank it.
-/// Some hybrid drivers enumerate additional aliases with no DXCore entry.
-pub fn preferred_hardware(want_integrated: bool) -> Option<HardwareAdapter> {
+// Fields drop in declaration order. Release the COM factory before its DLL.
+struct CoreFactory {
+    factory: windows::Win32::Graphics::DXCore::IDXCoreAdapterFactory,
+    _library: libloading::os::windows::Library,
+}
+
+fn dxcore_factory() -> Option<CoreFactory> {
     use libloading::os::windows::{LOAD_LIBRARY_SEARCH_SYSTEM32, Library};
     use std::ffi::c_void;
     use windows::Win32::Graphics::DXCore::*;
@@ -56,7 +57,20 @@ pub fn preferred_hardware(want_integrated: bool) -> Option<HardwareAdapter> {
     if raw.is_null() {
         return None;
     }
-    let core = unsafe { IDXCoreAdapterFactory::from_raw(raw) };
+    Some(CoreFactory {
+        factory: unsafe { IDXCoreAdapterFactory::from_raw(raw) },
+        _library: library,
+    })
+}
+
+/// Follow the same DXGI enumeration order as wgpu-hal without instantiating
+/// D3D12 on every GPU. Older Windows releases can lack DXCore. Use the full
+/// adapter path if we cannot classify a device before the first rank-zero
+/// match. As in Iterator::min_by_key, later adapters cannot outrank it.
+/// Some hybrid drivers enumerate additional aliases with no DXCore entry.
+pub fn preferred_hardware(want_integrated: bool) -> Option<HardwareAdapter> {
+    use windows::Win32::Graphics::DXCore::*;
+    let core = dxcore_factory()?;
     let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.ok()?;
     for index in 0.. {
         // SAFETY: Read-only OS queries against live interfaces. Both DXCore
@@ -73,7 +87,8 @@ pub fn preferred_hardware(want_integrated: bool) -> Option<HardwareAdapter> {
         if desc.Flags & DXGI_ADAPTER_FLAG_REMOTE.0 as u32 != 0 {
             return None;
         }
-        let dx: IDXCoreAdapter = unsafe { core.GetAdapterByLuid(&desc.AdapterLuid) }.ok()?;
+        let dx: IDXCoreAdapter =
+            unsafe { core.factory.GetAdapterByLuid(&desc.AdapterLuid) }.ok()?;
         let flag = |key| {
             let mut value = 0u8;
             unsafe { dx.GetProperty(key, 1, std::ptr::from_mut(&mut value).cast()) }.ok()?;

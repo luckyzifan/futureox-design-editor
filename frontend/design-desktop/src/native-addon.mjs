@@ -55,11 +55,9 @@ function chromiumDevice() {
     app.once('gpu-info-update', clear)
     windowsDevice = app.getGPUInfo('complete').then(info => {
       const active = info.gpuDevice?.filter(device => device.active)
-      if (active?.length !== 1) return undefined
-      const [gpu] = active
-      // Vendor/device IDs alone cannot disambiguate two identical boards.
-      const matches = info.gpuDevice.filter(d => d.vendorId === gpu.vendorId && d.deviceId === gpu.deviceId)
-      return matches.length === 1 ? gpu : undefined
+      // Hybrid drivers can expose an inactive alias. The native producer
+      // verifies a unique physical DXCore match for these PCI identifiers.
+      return active?.length === 1 ? active[0] : undefined
     }, () => { clear() })
   }
   return windowsDevice
