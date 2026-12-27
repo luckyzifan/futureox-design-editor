@@ -159,7 +159,7 @@ export function DesignToolbar({ children, disabled = false, className = '', cont
         : 0
       const offset = figma && capsule && capsuleBox
         ? figmaViewCapsuleOffset(safeCanvasBox, effectiveToolBox, capsuleBox, 16, 12, rightReserve,
-            shell.classList.contains('design-agent-open') || toolbar.querySelector('.draw-pencil-tools, .draw-freehand-tools') ? 'corner' : 'above')
+            shell.classList.contains('design-agent-open') || toolbar.querySelector('.draw-pencil-tools, .draw-freehand-tools, .figma-vector-secondary-toolbar') ? 'corner' : 'above')
         : null
       const kernelObstacles: Array<{ left: number; right: number; top: number; bottom: number }> = []
       if (figma && capsuleBox && capsuleBox.width > 0 && capsuleBox.height > 0) {

@@ -6902,8 +6902,8 @@ export function Canvas({ editor, checkVisual, pencilDocked = false, vectorToolba
         background: 'var(--workspace-panel, #ffffffeb)', color: 'var(--workspace-muted, #616675)', border: '1px solid var(--workspace-border, rgba(0, 0, 0, 0.08))',
       }}>{presentChrome(selectionFeedback.message, locale)}</div>}
       <div className="canvas-caption"><span className="status-dot" />{chromeCopy.freeCanvas}<span>{chromeCopy.freeCanvasHint}</span></div>
-      {vectorBarNode && !pen && !vectorToolbarDocked && (
-        <VectorEditBar mode={uiMode} editor={editor} node={vectorBarNode} tool={state.tool} locale={locale} />
+      {uiMode === 'figma' && vectorBarNode && !pen && !vectorToolbarDocked && (
+        <VectorEditBar mode="figma" editor={editor} node={vectorBarNode} tool={state.tool} locale={locale} />
       )}
       {pen && (
         <div className="pen-hint" data-testid="pen-hint" data-pen-closed={pen.closed ? 'true' : 'false'}>

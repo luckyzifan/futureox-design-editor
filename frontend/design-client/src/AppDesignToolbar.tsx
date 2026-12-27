@@ -45,6 +45,7 @@ import { localizedToolLabel } from './tool-registry'
 import { utilityToolNames } from './utility-tools'
 import { VectorEditBar } from './VectorEditOverlay'
 import { MultiEditVariantsButton } from './MultiEditVariantsButton'
+import './figma-vector-edit.css'
 
 export type ToolbarToolItem = { id: Tool; label: string; key: string; icon: GlyphIcon }
 export type ToolbarMenuName = 'move' | 'regions' | 'shapes' | 'drawing' | 'utility' | 'commands'
@@ -172,19 +173,6 @@ export function AppDesignToolbar({
   commandDisabled,
   action,
 }: AppDesignToolbarProps) {
-  if (figmaVectorEdit) {
-    return (
-      <DesignToolbar disabled={toolbarDisabled} className="figma-workspace-tools figma-vector-edit-toolbar">
-        {dockedVector ? (
-          <VectorEditBar embedded mode="figma" editor={editor} node={dockedVector} tool={s.tool}
-            locale={locale} disabled={toolbarDisabled} onTool={chooseTool} onDone={exitVectorEdit} />
-        ) : (
-          <FigmaVectorEditToolbar tool={s.tool} locale={locale} disabled={toolbarDisabled} onTool={chooseTool} onDone={exitVectorEdit} />
-        )}
-      </DesignToolbar>
-    )
-  }
-
   const quickInsertKey = shortcutLabel('open-quick-insert', shortcutContext)
   const MoveIcon = moveTool.icon
   const RegionIcon = regionTool.icon
@@ -202,7 +190,7 @@ export function AppDesignToolbar({
   return (
     <DesignToolbar disabled={toolbarDisabled} className={figmaDraw && !figmaDev ? 'figma-workspace-tools figma-draw-toolbelt' : 'figma-workspace-tools'}>
       {!figmaDev && <>
-        {ready && !showHome && !source?.nativeCanvas && !source?.openingPreview && !editor.interactionActive && ['rectangle', 'ellipse', 'polygon', 'star', 'frame', 'section', 'slice', 'line', 'arrow', 'pen', 'eraser'].includes(s.tool) && (
+        {!figmaVectorEdit && ready && !showHome && !source?.nativeCanvas && !source?.openingPreview && !editor.interactionActive && ['rectangle', 'ellipse', 'polygon', 'star', 'frame', 'section', 'slice', 'line', 'arrow', 'pen', 'eraser'].includes(s.tool) && (
           <div className="creation-tool-hint" role="status">
             <b>{localizedToolLabel(s.tool, locale)}</b>
             <span>{s.tool === 'pen' ? canvasPhrase('penToolHint', locale, shortcutContext.uiMode ?? 'figma', shortcutContext.platform) : s.tool === 'eraser' ? toolbarText.eraserToolHint : s.tool === 'line' || s.tool === 'arrow' ? toolbarText.creationHintLine : toolbarText.creationHint}</span>
@@ -384,6 +372,16 @@ export function AppDesignToolbar({
       </div>
       {false && figmaViewsFloat && <div className="figma-view-tools" data-testid="figma-view-tools" role="group"
         aria-label={handToolLabel} />}
+      {!figmaDev && figmaVectorEdit && (
+        <div className="figma-vector-secondary-toolbar" data-testid="figma-vector-secondary-toolbar">
+          {dockedVector ? (
+            <VectorEditBar embedded mode="figma" editor={editor} node={dockedVector} tool={s.tool}
+              locale={locale} disabled={toolbarDisabled} onTool={chooseTool} onDone={exitVectorEdit} />
+          ) : (
+            <FigmaVectorEditToolbar tool={s.tool} locale={locale} disabled={toolbarDisabled} onTool={chooseTool} onDone={exitVectorEdit} />
+          )}
+        </div>
+      )}
       {!figmaDev && figmaDraw && !toolbarDisabled && (s.tool === 'pencil'
         ? <DrawPencilToolbar editor={editor} />
         : figmaDrawDocksFreehandOptions('figma', figmaDraw, s.tool) &&

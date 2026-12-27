@@ -222,6 +222,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
     selection: panel.selection,
     page: panel.page,
     tool: panel.tool,
+    vectorEditLatched: panel.vectorEditLatched,
     busy: panel.busy,
     grid: panel.grid,
     snap: panel.snap,
@@ -698,7 +699,8 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
     setNodePosition(node, axis, displayLocal, doc, freshUnits)
   })
   const sketchPoints = sketchStyles && (s.tool === 'vector' || s.tool === 'paint-bucket' || s.tool === 'cut') && ids.length === 1 && vectorPointKinds.includes(n.kind)
-  const figmaVectorPoints = !sketchStyles && ['vector', 'pen', 'bend'].includes(s.tool) && ids.length === 1 && vectorPointKinds.includes(n.kind)
+  const figmaVectorEditActive = !sketchStyles && ids.length === 1 && vectorPointKinds.includes(n.kind) && (['vector', 'bend', 'paint-bucket', 'cut'].includes(s.tool) || (!!s.vectorEditLatched && ['pen', 'vector-lasso', 'eraser'].includes(s.tool)))
+  const figmaVectorPoints = figmaVectorEditActive || (!sketchStyles && s.tool === 'pen' && ids.length === 1 && vectorPointKinds.includes(n.kind))
   const booleanParentId = parents.get(n.id)
   const booleanParent = booleanParentId ? projectedNode(s.doc, booleanParentId) : undefined
   const insideBooleanParent = booleanParent?.booleanOperation ? booleanParent : undefined
@@ -1119,10 +1121,12 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
   }
   return (
     <>
-    <aside className="inspector" data-node-id={n.id} data-node-name={n.name} data-geometry-mode={uiMode} data-sketch-locked={sketchPropertyLock || undefined} aria-label={propertyOwnerLabel(n.name, locale)}>
+    <aside className="inspector" data-node-id={n.id} data-node-name={n.name} data-geometry-mode={uiMode} data-vector-edit={figmaVectorEditActive ? 'figma' : sketchPoints ? 'sketch' : undefined} data-sketch-locked={sketchPropertyLock || undefined} aria-label={propertyOwnerLabel(n.name, locale)}>
       <div className={uiMode === 'figma' ? 'panel-tabs property-selection-context' : 'panel-tabs'}>
         {uiMode === 'figma' ? <div className="property-selection-title">
-          {(n.kind === 'frame' || n.kind === 'group' || n.kind === 'section') &&
+          {figmaVectorEditActive ? (
+            <h2 data-testid="figma-vector-inspector-title" title={n.name}>{en ? 'Vector' : '矢量'}</h2>
+          ) : (n.kind === 'frame' || n.kind === 'group' || n.kind === 'section') &&
             !n.component && !n.componentSet && !n.instance && !n.instanceOrigin && !n.booleanOperation && !dormant && !n.graphic ? (
             <AppSelect<'frame' | 'group' | 'section'>
               className="figma-container-type"
@@ -1165,7 +1169,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
           />
         ) : <span>{n.componentSet || dormant ? (locale === 'en' ? 'Variant Set' : '变体集') : n.component ? tr('组件') : n.instance ? tr('实例') : layerKind}</span>}
         <span className="inspector-layer-name" data-testid="inspector-layer-name" title={n.name}>{n.name}</span>
-        <div className="property-context-actions">
+        {!figmaVectorEditActive && <div className="property-context-actions">
           {sketchStyles && n.instance && !n.instanceOrigin && (
             <button
               type="button"
@@ -1245,7 +1249,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
             const box = event.currentTarget.getBoundingClientRect()
             setContext(event.detail ? { x: event.clientX, y: event.clientY } : { x: box.right, y: box.bottom })
           }}><Ellipsis size={14} aria-hidden="true" /></button>
-        </div>
+        </div>}
       </div>
       <fieldset className="inspector-edit-scope" disabled={sketchPropertyLock} data-testid="inspector-edit-scope">
       {sketchStyles && !sketchPoints && <div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact /></div>}
@@ -1255,7 +1259,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
         <fieldset className="sketch-locked-fieldset" disabled={sketchLocked}>
         {isOffsetPathSupportedNode(n) && s.tool === 'offset-path' &&
           <SketchOffsetPathPanel key={`offset-${n.id}`} editor={editor} node={n} activeTool />}
-        {activeComponent && <ComponentPanel editor={editor} node={n} ids={ids} />}
+        {!figmaVectorEditActive && activeComponent && <ComponentPanel editor={editor} node={n} ids={ids} />}
         {insideBooleanParent && (
           <InspectorBooleanOperandBanner
             editor={editor}
@@ -1268,8 +1272,8 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
           />
         )}
         {styleDescription && <p role="note" className="property-unit-notice">{tr('＊ 最大缩放系数换算。')}{tr(styleDescription)}</p>}
-        {uiMode === 'figma' && figmaVectorPoints && <FigmaVectorPointControls editor={editor} node={n} styleScale={units.style} />}
-        {sketchPoints ? <SketchPointControls editor={editor} node={n} /> : <>
+        {uiMode === 'figma' && figmaVectorPoints && <FigmaVectorPointControls editor={editor} node={n} styleScale={units.style} showAlignment={figmaVectorEditActive} />}
+        {sketchPoints ? <SketchPointControls editor={editor} node={n} /> : figmaVectorEditActive ? null : <>
         <section className="geometry-position-section" data-property-section="position">
           {sketchStyles ? <div className="sketch-position-fields">
             <fieldset className="geometry-position" disabled={positionFixedByStack}>{positionFields}</fieldset>
@@ -1489,7 +1493,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
             geometryExtras={uiMode === 'figma' ? dimensionsExtras : undefined} />}
         </section>
         </>}
-        {n.kind!=='slice' && <section data-property-section="appearance">
+        {!figmaVectorEditActive && n.kind!=='slice' && <section data-property-section="appearance">
           {sketchStyles && ids.length === 1 ? (
             <SketchLayerStyle key={n.id} editor={editor} node={n} heading={en ? 'Style' : '样式'} />
           ) : (
@@ -2261,6 +2265,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
           })}
         </section>
         })()}
+        {!figmaVectorEditActive && <>
         {uiMode === 'figma' && n.sketchFade && <SketchFadeSection editor={editor} key={n.id} doc={s.doc} node={n} update={update} />}
         {(sketchStyles as boolean) ? <SketchStyleSections editor={editor} node={n} doc={s.doc} pageId={s.page} update={update}
           removeStacks={removeStacks} units={units} styleDescription={styleDescription}
@@ -2667,7 +2672,8 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
         {uiMode === 'figma' && n.kind === 'frame' &&
           <LayoutGuidePanel key={`${editor.sessionGeneration}:${n.id}`} editor={editor} frame={n} ids={ids} compact />}
         </>}
-        {uiMode === 'figma' && relaunchActions.length > 0 && (
+        </>}
+        {!figmaVectorEditActive && uiMode === 'figma' && relaunchActions.length > 0 && (
           <section data-property-section="relaunch" data-testid="inspector-relaunch-section">
             <h3>{locale === 'en' ? 'Plugin relaunch' : '插件快捷操作'}</h3>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -2687,10 +2693,10 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
             </div>
           </section>
         )}
-        <ErrorBoundary variant="panel" label="图层导出">
+        {!figmaVectorEditActive && <ErrorBoundary variant="panel" label="图层导出">
           <NodeExportPanel key={n.id} editor={editor} node={n} figmaMode={uiMode === 'figma'} />
-        </ErrorBoundary>
-        {n.kind !== 'slice' && extraLayerControls}
+        </ErrorBoundary>}
+        {!figmaVectorEditActive && n.kind !== 'slice' && extraLayerControls}
         </fieldset>
       </div>
       </fieldset>

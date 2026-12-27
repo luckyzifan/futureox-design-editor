@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react'
+import { GitBranch, Lasso, Scissors, Spline, X } from 'lucide-react'
+import { toolGlyph, type GlyphIcon } from './chrome-icons'
 import { useEditorPanelSlice, useEditorReadOnly } from './editor-selectors'
+import './figma-vector-edit.css'
 import type { Editor, Tool } from './engine'
 import { editablePointNetwork } from './editable-network'
 import { rebaseMatrix } from './canvas-rebase'
@@ -135,20 +138,22 @@ export function VectorEditBar({
     }
     setVectorBranchArmed(editor, true)
   }
-  const figmaTools: { id: Tool | 'branch'; label: string; title: string }[] = [
-    { id: 'vector', label: en ? 'Nodes' : '锚点', title: en ? 'Edit anchors and handles' : '编辑锚点与手柄' },
-    { id: 'pen', label: en ? 'Pen' : '钢笔', title: en ? 'Add path points with the pen' : '用钢笔添加路径点' },
-    { id: 'branch', label: en ? 'Branch' : '分叉', title: en ? 'Pull a new edge from the selected anchor' : '从所选锚点拉出新的一条边' },
-    { id: 'bend', label: en ? 'Bend' : '弯折', title: en ? 'Bend a path segment' : '拖弯路径边' },
-    { id: 'paint-bucket', label: en ? 'Bucket' : '油漆桶', title: en ? 'Fill or clear a closed face' : '为闭合面独立填色或清除' },
-    { id: 'cut', label: en ? 'Scissors' : '剪刀', title: en ? 'Cut the hovered path edge' : '剪断悬停的路径边' },
+  const figmaTools: { id: Tool | 'branch'; label: string; title: string; icon: GlyphIcon }[] = [
+    { id: 'vector', label: en ? 'Move' : '移动', title: en ? 'Edit anchors and handles (V)' : '编辑锚点与手柄 (V)', icon: toolGlyph.select },
+    { id: 'vector-lasso', label: en ? 'Lasso' : '套索', title: en ? 'Lasso select anchors (Q)' : '套索选择 (Q)', icon: Lasso },
+    { id: 'pen', label: en ? 'Pen' : '钢笔', title: en ? 'Add path points with the pen (P)' : '用钢笔添加路径点 (P)', icon: toolGlyph.pen },
+    { id: 'paint-bucket', label: en ? 'Paint' : '油漆桶', title: en ? 'Fill or clear a closed face (B)' : '为闭合面独立填色或清除 (B)', icon: toolGlyph['paint-bucket'] },
+    { id: 'bend', label: en ? 'Bend' : '弯折', title: en ? 'Bend a path segment' : '拖弯路径边', icon: Spline },
+    { id: 'cut', label: en ? 'Cut' : '剪刀', title: en ? 'Cut the hovered path edge' : '剪断悬停的路径边', icon: Scissors },
+    { id: 'eraser', label: en ? 'Erase' : '橡皮擦', title: en ? 'Erase path or layer (E)' : '橡皮擦 (E)', icon: toolGlyph.eraser },
+    { id: 'branch', label: en ? 'Branch' : '分叉', title: en ? 'Pull a new edge from the selected anchor' : '从所选锚点拉出新的一条边', icon: GitBranch },
   ]
   // Sketch edits anchor types in the right inspector; only the point-edit
   // session and its completion belong on a Sketch-adapted bar.
-  const sketchTools: { id: Tool | 'branch'; label: string; title: string }[] = [
-    { id: 'vector', label: en ? 'Edit points' : '编辑锚点', title: en ? 'Edit anchor points and curves' : '编辑锚点与曲线' },
-    { id: 'paint-bucket', label: en ? 'Bucket' : '油漆桶', title: en ? 'Fill or clear a closed face' : '为闭合面独立填色或清除' },
-    { id: 'cut', label: en ? 'Scissors' : '剪刀', title: en ? 'Cut the hovered path edge' : '剪断悬停的路径边' },
+  const sketchTools: { id: Tool | 'branch'; label: string; title: string; icon: GlyphIcon }[] = [
+    { id: 'vector', label: en ? 'Edit points' : '编辑锚点', title: en ? 'Edit anchor points and curves' : '编辑锚点与曲线', icon: toolGlyph.select },
+    { id: 'paint-bucket', label: en ? 'Bucket' : '油漆桶', title: en ? 'Fill or clear a closed face' : '为闭合面独立填色或清除', icon: toolGlyph['paint-bucket'] },
+    { id: 'cut', label: en ? 'Scissors' : '剪刀', title: en ? 'Cut the hovered path edge' : '剪断悬停的路径边', icon: Scissors },
   ]
   const tools = mode === 'sketch' ? sketchTools : figmaTools
   return (
@@ -162,20 +167,26 @@ export function VectorEditBar({
       onPointerDown={event => event.stopPropagation()}
     >
       <div className="vector-edit-bar-tools">
-        {tools.map(item => (
-          <button
-            key={item.id}
-            type="button"
-            data-tool={item.id} disabled={editBlocked}
-            data-testid={`vector-edit-${item.id}`}
-            className={(item.id === 'branch' ? armed : tool === item.id) ? 'active' : undefined}
-            aria-pressed={item.id === 'branch' ? armed : tool === item.id}
-            title={item.title}
-            onClick={() => item.id === 'branch' ? armBranch() : switchTool(item.id)}
-          >
-            {item.label}
-          </button>
-        ))}
+        {tools.map(item => {
+          const Icon = item.icon
+          const active = item.id === 'branch' ? armed : tool === item.id
+          return (
+            <button
+              key={item.id}
+              type="button"
+              data-tool={item.id} disabled={editBlocked}
+              data-testid={`vector-edit-${item.id}`}
+              aria-label={item.label}
+              className={active ? 'active' : undefined}
+              aria-pressed={active}
+              title={item.title}
+              onClick={() => item.id === 'branch' ? armBranch() : switchTool(item.id)}
+            >
+              <Icon size={15} aria-hidden="true" />
+              <span>{item.label}</span>
+            </button>
+          )
+        })}
       </div>
       {armed && <span className="vector-edit-bar-stats" data-testid="vector-branch-hint">{en ? 'Click to branch' : '点击分叉'}</span>}
       {stats && !armed && (
@@ -185,8 +196,11 @@ export function VectorEditBar({
             : `${stats.vertexCount} 点 · ${stats.edgeCount} 边${stats.hubVertexIds.length ? ` · ${stats.hubVertexIds.length} 分叉` : ''}`}
         </span>
       )}
-      <button type="button" className="vector-edit-bar-done" data-tool="done" data-testid="vector-edit-done" disabled={doneDisabled} onClick={() => switchTool('select')}>
-        {en ? 'Done' : '完成'}
+      <button type="button" className="vector-edit-bar-done" data-tool="done" data-testid="vector-edit-done"
+        aria-label={en ? 'Done' : '完成'} title={en ? 'Done (Esc / Enter)' : '完成 (Esc / Enter)'}
+        disabled={doneDisabled} onClick={() => switchTool('select')}>
+        <X size={14} aria-hidden="true" />
+        <span>{en ? 'Done' : '完成'}</span>
       </button>
     </div>
   )

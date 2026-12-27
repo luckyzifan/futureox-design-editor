@@ -2,9 +2,9 @@ import type { Tool } from './engine'
 import type { DesignNode } from './model'
 import { editablePointNetwork } from './editable-network'
 
-/** Tools that stay inside an entered vector-edit session. A normal pen
- * session never latches, so the design toolbar stays in place. */
-export const VECTOR_EDIT_CHROME_TOOLS = new Set<Tool>(['vector', 'pen', 'bend', 'paint-bucket', 'cut'])
+/** Tools that stay inside an entered vector-edit session. A normal pen,
+ * lasso, or eraser session never latches, so the design toolbar stays in place. */
+export const VECTOR_EDIT_CHROME_TOOLS = new Set<Tool>(['vector', 'pen', 'bend', 'paint-bucket', 'cut', 'vector-lasso', 'eraser'])
 
 /** Next latched state after a tool write. Entering vector edit latches the
  * session; its sub-tools keep the latch (and `scale` keeps it while vertices

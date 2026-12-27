@@ -77,7 +77,7 @@ export function FlipControls({ editor }: { editor: Editor }) {
   </>
 }
 
-export function AlignmentControls({ editor, compact = false }: { editor: Editor; compact?: boolean }) {
+export function AlignmentControls({ editor, compact = false, vectorOnly = false }: { editor: Editor; compact?: boolean; vectorOnly?: boolean }) {
   const { tr } = usePropertyText()
   const readOnly = useEditorReadOnly(editor)
   const { uiMode, locale, figmaPropertyLabels } = useInterfacePreferences()
@@ -178,8 +178,8 @@ export function AlignmentControls({ editor, compact = false }: { editor: Editor;
     }}><Icon size={16}/>
       {showLabels && <span className="property-control-caption" aria-hidden="true">{tr(title)}</span>}</button>)
   return <div className={`alignment-controls${compact ? ' compact-alignment' : ''}`} role="group" data-property-labels={showLabels || undefined} aria-label={tr(compact ? "对齐" : "对齐与翻转")}>
-    {buttons(compact && !sketch ? positions.slice(0, 6) : positions)}
-    {compact && !sketch && <details ref={moreRef} className="alignment-more" onKeyDown={event => {
+    {buttons((compact || vectorOnly) && !sketch ? positions.slice(0, 6) : positions)}
+    {compact && !vectorOnly && !sketch && <details ref={moreRef} className="alignment-more" onKeyDown={event => {
       if (event.key !== 'Escape' || !event.currentTarget.open || !isPlainKey(event)) return
       event.preventDefault()
       clearPreview?.()
@@ -189,8 +189,8 @@ export function AlignmentControls({ editor, compact = false }: { editor: Editor;
         {showLabels && <span className="property-control-caption" aria-hidden="true">{tr("更多对齐选项")}</span>}</summary>
       <div>{buttons(positions.slice(6))}</div>
     </details>}
-    {!compact && <FlipControls editor={editor}/>}
-    {compact && <button type="button" title={tidyLabel} aria-label={tidyLabel}
+    {!compact && !vectorOnly && <FlipControls editor={editor}/>}
+    {compact && !vectorOnly && <button type="button" title={tidyLabel} aria-label={tidyLabel}
       disabled={!canTidy} onPointerEnter={() => {
         if (!canTidy) return
         previewTidy(editor)
