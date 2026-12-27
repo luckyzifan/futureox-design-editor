@@ -24,7 +24,8 @@
   <a href="#快速开始">快速开始</a> ·
   <a href="../README.md">文档</a> ·
   <a href="ROADMAP.md">路线图</a> ·
-  <a href="CONTRIBUTING.md">参与贡献</a>
+  <a href="CONTRIBUTING.md">参与贡献</a> ·
+  <a href="#商业授权与付费服务">商业服务</a>
 </p>
 
 <p align="center">
@@ -179,6 +180,14 @@ testing/                            测试命令与回归夹具
 - **准备改代码**：先读[贡献指南](CONTRIBUTING.md)，把差异保持在一件事上，再开 [Pull Request](https://github.com/luckyzifan/futureox-design-editor/pulls)。
 
 较大的功能或架构调整，先在 Issue 里说清楚方向。渲染相关贡献遵循 [AGENTS.md](../../AGENTS.md) 与[渲染优先检查规范](../../.agents/skills/futureox-rendering-first/SKILL.md)，先处理真实的交互问题。
+
+## 商业授权与付费服务
+
+遵守 [AGPL-3.0-only](../../LICENSE) 即可商用 Futureox Design。如需为闭源集成或私有化部署洽谈其他授权条款，请通过 [GitHub Issues](https://github.com/luckyzifan/futureox-design-editor/issues/new?template=commercial_support.yml) 联系我们。
+
+我们也提供内网部署协助、设计文件兼容适配与迁移、功能定制、插件与 API 集成、AI 与 MCP 工作流开发、优先修复 Bug 及团队培训等付费服务。
+
+Issue 内容公开可见。请简述需求，勿上传保密设计稿、源代码、密钥或客户资料。
 
 ## 贡献者
 
