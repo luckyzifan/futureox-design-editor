@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { lstatSync } from 'node:fs'
 import path from 'node:path'
 
 /** Show the workspace database in the OS file manager. The renderer supplies
@@ -6,8 +6,19 @@ import path from 'node:path'
  * this library, not separate documents on disk. */
 export function revealWorkspaceLibrary(shell, workspaceDb) {
   const unavailable = { status: 'error', code: 'WORKSPACE_REVEAL_UNAVAILABLE', message: '本机文档库不可显示' }
+  if (typeof shell?.showItemInFolder !== 'function') return unavailable
   if (typeof workspaceDb !== 'string' || !path.isAbsolute(workspaceDb) || workspaceDb.includes('\0')) return unavailable
-  if (!existsSync(workspaceDb)) return unavailable
-  shell.showItemInFolder(workspaceDb)
+  let stat
+  try {
+    stat = lstatSync(workspaceDb)
+  } catch {
+    return unavailable
+  }
+  if (stat.isSymbolicLink() || !stat.isFile()) return unavailable
+  try {
+    shell.showItemInFolder(workspaceDb)
+  } catch {
+    return unavailable
+  }
   return { status: 'ok' }
 }

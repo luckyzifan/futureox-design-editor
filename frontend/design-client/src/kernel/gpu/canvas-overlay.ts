@@ -28,13 +28,17 @@ function parseOverlayColor(value: string | undefined): readonly [number, number,
   const text = value.trim().toLowerCase()
   let parsed: readonly [number, number, number, number] | null = null
   const hex = /^#([0-9a-f]{6})([0-9a-f]{2})?$/.exec(text)
+  const shortHex = hex ? null : /^#([0-9a-f])([0-9a-f])([0-9a-f])([0-9a-f])?$/.exec(text)
   const premultiplied = (r: number, g: number, b: number, alpha: number): readonly [number, number, number, number] =>
     [r * alpha, g * alpha, b * alpha, alpha]
   if (hex) {
     const channel = (at: number) => Number.parseInt(hex[1].slice(at, at + 2), 16) / 255
     parsed = premultiplied(channel(0), channel(2), channel(4), hex[2] ? Number.parseInt(hex[2], 16) / 255 : 1)
+  } else if (shortHex) {
+    const expand = (digit: string) => Number.parseInt(digit + digit, 16) / 255
+    parsed = premultiplied(expand(shortHex[1]), expand(shortHex[2]), expand(shortHex[3]), shortHex[4] ? expand(shortHex[4]) : 1)
   } else {
-    const rgba = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*(0|1|0?\.\d+))?\s*\)$/.exec(text)
+    const rgba = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*(0(?:\.\d+)?|1(?:\.0+)?|\.\d+))?\s*\)$/.exec(text)
     const srgb = /^color\(\s*srgb\s+([^\s/]+)\s+([^\s/]+)\s+([^\s/)]+)(?:\s*\/\s*([^\s)]+))?\s*\)$/.exec(text)
     if (rgba) {
       const channels = [Number(rgba[1]), Number(rgba[2]), Number(rgba[3])]
@@ -131,8 +135,9 @@ export function clipSegmentToViewport(
   pad = 16,
 ): { a: Point; b: Point; t0: number; t1: number } | null {
   if (!Number.isFinite(a.x) || !Number.isFinite(a.y) || !Number.isFinite(b.x) || !Number.isFinite(b.y)) return null
-  if (!(width > 0) || !(height > 0)) return { a, b, t0: 0, t1: 1 }
-  const minX = -pad, maxX = width + pad, minY = -pad, maxY = height + pad
+  if (!Number.isFinite(width) || !(width > 0) || !Number.isFinite(height) || !(height > 0)) return null
+  const safePad = Number.isFinite(pad) && pad >= 0 ? pad : 0
+  const minX = -safePad, maxX = width + safePad, minY = -safePad, maxY = height + safePad
   const dx = b.x - a.x, dy = b.y - a.y
   let t0 = 0, t1 = 1
   const clipEdge = (p: number, q: number): boolean => {
@@ -160,6 +165,8 @@ export function clipSegmentToViewport(
 }
 
 export function crispStrokeQuad(a: Point, b: Point, stroke: number): [Point, Point, Point, Point] | null {
+  if (!Number.isFinite(a.x) || !Number.isFinite(a.y) || !Number.isFinite(b.x) || !Number.isFinite(b.y) ||
+    !Number.isFinite(stroke) || !(stroke > 0)) return null
   const dx = b.x - a.x, dy = b.y - a.y
   const length = Math.hypot(dx, dy)
   if (!(length > 1e-6)) return null
@@ -206,7 +213,8 @@ export function crispScreenOutlinePath(
   stroke: number,
   pad = 0,
 ): string {
-  if (!(view.zoom > 0) || !Number.isFinite(view.x) || !Number.isFinite(view.y)) return ''
+  if (!Number.isFinite(view.zoom) || !(view.zoom > 0) || !Number.isFinite(view.x) || !Number.isFinite(view.y) ||
+    !Number.isFinite(stroke) || !(stroke > 0)) return ''
   const screen = points.map(point => ({ x: point.x * view.zoom + view.x, y: point.y * view.zoom + view.y }))
   const clipPad = Math.max(8, stroke * 4, Number.isFinite(pad) && pad > 0 ? pad : 0)
   let path = ''
@@ -229,7 +237,7 @@ export function clippedScreenEdgesPath(
   height: number,
   pad = 32,
 ): string {
-  if (!(view.zoom > 0) || !Number.isFinite(view.x) || !Number.isFinite(view.y)) return ''
+  if (!Number.isFinite(view.zoom) || !(view.zoom > 0) || !Number.isFinite(view.x) || !Number.isFinite(view.y)) return ''
   const screen = points.map(point => ({ x: point.x * view.zoom + view.x, y: point.y * view.zoom + view.y }))
   let path = ''
   for (let i = 0; i < screen.length; i++) {
@@ -243,7 +251,8 @@ export function clippedScreenEdgesPath(
 /** SVG path in the camera group's user space (`translate(view) scale(zoom)`).
  * The quads are the same CSS-pixel fills as the selection stroke. */
 export function crispOutlinePath(points: readonly Point[], view: { x: number; y: number; zoom: number }, stroke: number): string {
-  if (!(view.zoom > 0) || !Number.isFinite(view.x) || !Number.isFinite(view.y)) return ''
+  if (!Number.isFinite(view.zoom) || !(view.zoom > 0) || !Number.isFinite(view.x) || !Number.isFinite(view.y) ||
+    !Number.isFinite(stroke) || !(stroke > 0)) return ''
   const screen = points.map(point => ({ x: point.x * view.zoom + view.x, y: point.y * view.zoom + view.y }))
   return crispClosedStroke(screen, stroke).map(quad => {
     const local = quad.map(point => ({ x: (point.x - view.x) / view.zoom, y: (point.y - view.y) / view.zoom }))
@@ -253,7 +262,8 @@ export function crispOutlinePath(points: readonly Point[], view: { x: number; y:
 
 /** One open alignment segment, snapped onto the same CSS-pixel grid as the selection hairline. */
 export function crispSegmentPath(a: Point, b: Point, view: { x: number; y: number; zoom: number }, stroke: number): string {
-  if (!(view.zoom > 0) || !Number.isFinite(view.x) || !Number.isFinite(view.y)) return ''
+  if (!Number.isFinite(view.zoom) || !(view.zoom > 0) || !Number.isFinite(view.x) || !Number.isFinite(view.y) ||
+    !Number.isFinite(stroke) || !(stroke > 0)) return ''
   const quad = crispStrokeQuad(
     { x: a.x * view.zoom + view.x, y: a.y * view.zoom + view.y },
     { x: b.x * view.zoom + view.x, y: b.y * view.zoom + view.y },
@@ -292,6 +302,10 @@ function appendVertex(sink: VertexSink, x: number, y: number, r: number, g: numb
 
 function writeOverlayVertices(sink: VertexSink, overlay: CanvasOverlay, view: CanvasCamera, width: number, height: number) {
   sink.len = 0
+  if (!Number.isFinite(width) || !(width > 0) || !Number.isFinite(height) || !(height > 0) ||
+    !Number.isFinite(view.zoom) || !(view.zoom > 0) || !Number.isFinite(view.x) || !Number.isFinite(view.y)) {
+    return
+  }
   const quad = (points: readonly Point[], color: readonly number[], dist = 0, halfWidth = -1) => {
     const r = color[0], g = color[1], b = color[2], a = color[3]
     for (let k = 0; k < 6; k++) {

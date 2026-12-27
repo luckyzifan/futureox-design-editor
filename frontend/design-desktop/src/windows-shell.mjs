@@ -16,7 +16,7 @@ export function windowBackgroundColor(theme) {
 
 export function windowsJumpListTasks({ execPath, locale = 'zh-CN' } = {}) {
   if (!execPath || typeof execPath !== 'string') return []
-  const en = locale === 'en'
+  const en = typeof locale === 'string' && /^en(?:[-_]|$)/i.test(locale.trim())
   return [
     {
       program: execPath,

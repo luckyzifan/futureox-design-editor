@@ -23,13 +23,16 @@ function copyRange(parts,start,target){
 function readRange(parts,start,length){
  let position=0
  for(const part of parts){
-  if(start>=position&&start+length<=position+part.length)return part.subarray(start-position,start-position+length)
+  if(start>=position&&start+length<=position+part.length){
+   return Buffer.from(part.buffer,part.byteOffset+(start-position),length)
+  }
   position+=part.length
  }
  const bytes=Buffer.allocUnsafe(length)
  copyRange(parts,start,bytes)
  return bytes
 }
+const metadataDecoder = new TextDecoder('utf-8', { fatal: true })
 export const PREPARATION_METADATA_BYTES = 2 * 1024 * 1024
 export const PREPARATION_BINARY_BYTES = 128 * 1024 * 1024
 // Header (12) + the two field caps. The previous 130 MiB literal was 12 bytes
@@ -38,25 +41,31 @@ export const PREPARATION_TOTAL_BYTES = 12 + PREPARATION_METADATA_BYTES + PREPARA
 export class NativePreparationFrame {
  constructor(){this.parts=[];this.received=0;this.expected=undefined}
  append(part){
-  this.received+=part.length
-  if(this.received>PREPARATION_TOTAL_BYTES)throw Error('Native preparation frame exceeds limit')
-  this.parts.push(part)
-  if(!this.expected&&this.received>=12){
-   const header=readRange(this.parts,0,12)
+  if(!(part instanceof Uint8Array))throw new TypeError('Expected Uint8Array native preparation chunk')
+  const nextReceived=this.received+part.length
+  if(nextReceived>PREPARATION_TOTAL_BYTES)throw Error('Native preparation frame exceeds limit')
+  if(this.expected&&nextReceived>this.expected.total)throw Error('Unexpected native preparation frame')
+  let nextExpected=this.expected
+  if(!nextExpected&&nextReceived>=12){
+   const header=readRange(this.parts.length?[...this.parts,part]:[part],0,12)
    if(header[0]!==0x46||header[1]!==0x50||header[2]!==0x52||header[3]!==0x31)throw Error('Invalid native preparation protocol')
    const metadata=header.readUInt32LE(4),binary=header.readUInt32LE(8)
    if(metadata>PREPARATION_METADATA_BYTES||binary>PREPARATION_BINARY_BYTES)throw Error('Native preparation payload exceeds limit')
-   this.expected={metadata,binary,total:12+metadata+binary}
+   const total=12+metadata+binary
+   if(nextReceived>total)throw Error('Unexpected native preparation frame')
+   nextExpected={metadata,binary,total}
   }
-  if(!this.expected||this.received<this.expected.total)return false
-  if(this.received!==this.expected.total)throw Error('Unexpected native preparation frame')
-  return true
+  this.received=nextReceived
+  this.expected=nextExpected
+  this.parts.push(part)
+  return Boolean(this.expected&&this.received===this.expected.total)
  }
  decode(id){
   if(!this.expected||this.received!==this.expected.total)throw Error('Unexpected native preparation frame')
-  const reply=JSON.parse(readRange(this.parts,12,this.expected.metadata).toString('utf8'))
+  if(id===undefined)throw Error('Native preparation sequence mismatch')
+  const reply=JSON.parse(metadataDecoder.decode(readRange(this.parts,12,this.expected.metadata)))
   if(!reply||typeof reply!=='object'||Array.isArray(reply))throw Error('Invalid native preparation metadata')
-  if(reply.id!==id)throw Error('Native preparation sequence mismatch')
+  if(reply.id===undefined||reply.id!==id)throw Error('Native preparation sequence mismatch')
   const transfers=[]
   if(reply.encoding==null&&this.expected.binary!==0)throw Error('Missing native preparation encoding')
   if(reply.encoding!=null){

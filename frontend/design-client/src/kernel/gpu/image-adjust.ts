@@ -52,7 +52,8 @@ type AdjustPlan = {
 }
 
 function createAdjustPlan(a: ImageAdjust): AdjustPlan {
-  const threshold = a.highlightShadowThreshold ?? 0.5
+  const rawThreshold = a.highlightShadowThreshold ?? 0.5
+  const threshold = Number.isFinite(rawThreshold) ? clamp01(rawThreshold) : 0.5
   const midpoint = threshold * 100
   const edge0 = midpoint - 30
   const edgeSpan = midpoint + 30 - edge0
@@ -253,6 +254,9 @@ export function imageAdjustTag(a: ImageAdjust): string {
     a.shadows,
     a.color,
     a.highlightShadowThreshold ?? 0.5,
+    a.detail ?? 0,
+    a.vignette ?? 0,
+    a.brightness ?? 0,
   ].join(',')
 }
 

@@ -41,6 +41,10 @@ export function nativePanBackingCovers(
   dpr: number,
 ) {
   if (!backing.panBacking || backing.preview || backing.interaction ||
+    !Number.isFinite(dpr) || dpr <= 0 ||
+    !Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0 ||
+    !Number.isFinite(backing.width) || backing.width <= 0 || !Number.isFinite(backing.height) || backing.height <= 0 ||
+    !Number.isFinite(view.zoom) || view.zoom <= 0 ||
     backing.dpr !== dpr || backing.view.zoom !== view.zoom) return false
   const dx = backing.view.x - view.x, dy = backing.view.y - view.y
   return Number.isSafeInteger(dx * dpr) && Number.isSafeInteger(dy * dpr) &&

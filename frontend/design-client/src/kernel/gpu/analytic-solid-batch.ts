@@ -131,6 +131,9 @@ export function writeSolidRecord(out:Float32Array,index:number,item:AnalyticSoli
  * half the target stay in their own draw so the old neighbour rule still applies.
  * A multi-brush leaf stays in one batch even when its own brushes overlap. */
 export function planAnalyticSolidBatches(items: readonly AnalyticSolid[], targetArea: number, limit = ANALYTIC_SOLID_LIMIT) {
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > ANALYTIC_SOLID_LIMIT) {
+    throw new RangeError('Analytic solid batch limit')
+  }
   if (items.some(item => item.group)) return planAnalyticSolidGroups(items, targetArea, limit)
   const batches: { items: AnalyticSolid[]; fullPass: boolean }[] = []
   let current: AnalyticSolid[] = []
@@ -225,6 +228,9 @@ function planAnalyticSolidGroups(items: readonly AnalyticSolid[], targetArea: nu
   const flush = () => { if (current.length) batches.push({ items: current, fullPass: false }); current = []; currentAtoms = [] }
   const expanded = (atom: readonly AnalyticSolid[]) => atom.map(item => expandAnalyticSolid(item.write))
   for (const atom of atoms) {
+    if (atom.length > limit) {
+      throw new RangeError('Analytic solid group exceeds batch limit')
+    }
     if (unionArea(atom) * 2 >= targetArea) {
       flush()
       batches.push({ items: atom, fullPass: true })
@@ -426,6 +432,15 @@ export function packAnalyticGradients(items: readonly AnalyticSolid[]) {
   return out
 }
 
+function validPackedLattice(data: Float32Array, at: number) {
+  const x = data[at], y = data[at + 1], w = data[at + 2], h = data[at + 3]
+  return w > 0 && h > 0 &&
+    Number.isSafeInteger(x) && Math.abs(x) <= 1_048_576 &&
+    Number.isSafeInteger(y) && Math.abs(y) <= 1_048_576 &&
+    Number.isSafeInteger(w) && Math.abs(w) <= 1_048_576 &&
+    Number.isSafeInteger(h) && Math.abs(h) <= 1_048_576
+}
+
 /** GPU admission for one analytic gradient upload. Stop indices have to address
  * the packed stops; the payload has to be exactly the fields those records name. */
 export function acceptAnalyticGradientBatch(data: Float32Array, count: number) {
@@ -436,12 +451,36 @@ export function acceptAnalyticGradientBatch(data: Float32Array, count: number) {
   let cursor = count * (ANALYTIC_GRADIENT_FLOATS / 4)
   for (let index = 0; index < count; index++) {
     const at = index * ANALYTIC_GRADIENT_FLOATS
+    if (!validPackedLattice(data, at) || !validPackedLattice(data, at + 12) || !validPackedLattice(data, at + 17)) return false
+    const first = data[at + 4], areaCount = data[at + 5], clip = data[at + 6], kind = data[at + 7]
+    if (clip !== 0 && clip !== 2 && clip !== 3) return false
+    if (kind === 0) {
+      if (!Number.isSafeInteger(first) || first < 0 || !Number.isSafeInteger(areaCount) || areaCount <= 0) return false
+    } else if (kind === 2) {
+      if (!Number.isFinite(data[at + 8]) || !Number.isFinite(data[at + 9]) ||
+          !Number.isFinite(data[at + 10]) || !Number.isFinite(data[at + 11])) return false
+    } else {
+      return false
+    }
+    const group = data[at + 21], role = data[at + 22]
+    if (!Number.isSafeInteger(group) || group < 0 || (role !== 0 && role !== 1 && role !== 2)) return false
     const fieldW = data[at + 23], fieldH = data[at + 24], fieldOffset = data[at + 25], stops = data[at + 26], opacity = data[at + 16]
     if (!Number.isFinite(fieldW) || !Number.isFinite(fieldH) || !Number.isFinite(fieldOffset) ||
-        !Number.isFinite(stops) || !Number.isFinite(opacity)) return false
+        !Number.isFinite(stops) || !finiteUnit(opacity)) return false
     if (!Number.isInteger(fieldW) || !Number.isInteger(fieldH) || !Number.isInteger(fieldOffset) || !Number.isInteger(stops)) return false
     if (fieldW < 1 || fieldH < 1 || fieldW * fieldH > ANALYTIC_GRADIENT_FIELD_TEXELS) return false
-    if (stops < 2 || stops > ANALYTIC_GRADIENT_STOPS || opacity < 0 || opacity > 1) return false
+    if (stops < 2 || stops > ANALYTIC_GRADIENT_STOPS) return false
+    if (!finiteUnit(data[at + 27]) || !finiteUnit(data[at + 28]) || !finiteUnit(data[at + 29]) ||
+        !finiteUnit(data[at + 30]) || !Number.isFinite(data[at + 31])) return false
+    let prevOffset = -1
+    for (let stopIndex = 0; stopIndex < stops; stopIndex++) {
+      const base = at + 32 + stopIndex * 8
+      const stopOffset = data[base]
+      if (!finiteUnit(stopOffset) || stopOffset < prevOffset) return false
+      if (!finiteUnit(data[base + 1]) || !finiteUnit(data[base + 2]) ||
+          !finiteUnit(data[base + 3]) || !finiteUnit(data[base + 4])) return false
+      prevOffset = stopOffset
+    }
     if (fieldOffset !== cursor) return false
     const texels = fieldW * fieldH
     if (cursor + texels > words) return false

@@ -9,7 +9,8 @@ export const IMAGE_ADJUST_UNIFORM_BYTES = 64
 /** Pack ImageAdjust parameters into four vec4<f32> uniforms matching
  * `createAdjustPlan` in `image-adjust.ts` verbatim. */
 export function packImageAdjustUniforms(adjust: ImageAdjust, linear: boolean): Float32Array<ArrayBuffer> {
-  const threshold = adjust.highlightShadowThreshold ?? 0.5
+  const rawThreshold = adjust.highlightShadowThreshold ?? 0.5
+  const threshold = Number.isFinite(rawThreshold) ? Math.max(0, Math.min(1, rawThreshold)) : 0.5
   const midpoint = threshold * 100
   const edge0 = midpoint - 30
   const edgeSpan = midpoint + 30 - edge0

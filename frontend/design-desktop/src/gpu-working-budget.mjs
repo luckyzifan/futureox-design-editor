@@ -11,7 +11,9 @@ export function maxGpuWorkingBudgetMiB({ platform = process.platform, total, ava
     total = Number.isSafeInteger(total) && total > 0 ? Math.min(total, constrained) : constrained
   }
   if (!Number.isSafeInteger(total) || total <= 0) return MAX_GPU_WORKING_BUDGET_MIB
-  const usable = Number.isSafeInteger(available) && available > 0 ? available : total
+  const usable = available === undefined
+    ? total
+    : (Number.isSafeInteger(available) && available >= 0 ? available : 0)
   const derived = Math.floor(Math.min(total / 4, usable / 2) / MIB)
   // The Windows native sidecar accepts at most 4096 MiB even on large
   // workstations. RAM may narrow that launch limit but cannot widen it.
@@ -38,16 +40,18 @@ function applyBatteryWorkingBudgetCap(budget, powerSnapshot) {
 export function selectGpuWorkingBudgetMiB(value, { platform, arch, total, available, constrained, viewport, scaleFactor, powerSnapshot } = {}) {
   const configured = parseGpuWorkingBudgetMiB(value, maxGpuWorkingBudgetMiB({ platform, total, available, constrained }))
   if (configured !== undefined) return configured
-  if (!Number.isSafeInteger(total) || !Number.isSafeInteger(available)) return undefined
-  const usable = constrained > 0 ? Math.min(available, constrained) : available
+  if (!Number.isSafeInteger(total) || total <= 0 || !Number.isSafeInteger(available) || available < 0) return undefined
+  const validConstrained = Number.isSafeInteger(constrained) && constrained > 0 ? constrained : undefined
+  const usable = validConstrained !== undefined ? Math.min(available, validConstrained) : available
   if (platform === 'darwin' && arch === 'arm64') {
     // macOS reports unified memory. Allow a larger working set only when
     // startup has enough reclaimable memory for both the renderer and the OS.
     const base = total >= 16 * GiB && usable >= 4 * GiB ? 2048 : undefined
     return applyBatteryWorkingBudgetCap(base, powerSnapshot)
   }
-  // Linux shares the launch-only surface calculation, bounded by the
-  // previous 1 GiB default. The preliminary check runs before placement.
+  // Linux shares the launch-only surface calculation bounded by the host
+  // memory envelope (`maxGpuWorkingBudgetMiB` and `min(total/16, usable/4)`).
+  // The preliminary check runs before window placement (`viewport === undefined`).
   const linux = platform === 'linux' && viewport !== undefined
   if ((platform === 'win32' || linux) && (arch === 'x64' || arch === 'arm64')) {
     // Use only the host's launch geometry. A document or an oversized
@@ -55,7 +59,7 @@ export function selectGpuWorkingBudgetMiB(value, { platform, arch, total, availa
     // available memory outside this ceiling, rounded down to 256 MiB steps.
     const step = MIN_GPU_WORKING_BUDGET_MIB
     if (total < 16 * GiB || usable < 4 * GiB || !Number.isSafeInteger(usable)) return step
-    const ceiling = Math.min(maxGpuWorkingBudgetMiB({ platform, total, available: usable }),
+    const ceiling = Math.min(maxGpuWorkingBudgetMiB({ platform, total, available: usable, constrained: validConstrained }),
       Math.floor(Math.min(total / 16, usable / 4) / (step * 1024 ** 2)) * step)
     const { width, height } = viewport ?? {}
     if (![width, height].every(n => Number.isSafeInteger(n) && n > 0) ||
