@@ -788,21 +788,32 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
       disabled={layerLocked || s.busy || editor.interactionActive}
       onClick={() => void dispatchEditorCommand(editor, 'set-tool-scale')}><Maximize size={14}/></button>}
   </div>
+  const sketchAdjustContent = sketchStyles && n.kind === 'frame' && !n.graphic ? (
+    <label className="check-row geometry-adjust-content sketch-stack-switch">
+      <input type="checkbox" role="switch" aria-label={tr('调整大小时调整内容')} checked={sketchFrameAdjustsContent(s.doc, n)}
+        disabled={layerLocked || !!n.instance || !!n.instanceOrigin}
+        onChange={event => update((node, doc) => setSketchFrameAdjustsContent(doc, node, event.target.checked), '调整大小时调整内容')} />
+      {tr('调整大小时调整内容')}
+    </label>
+  ) : undefined
   const dimensionsExtras = <>
     {primitiveShape && <div className="geometry-primitive-fields" role="group"
       aria-label={locale === 'en' ? 'Shape' : '形状'}>{primitiveCount}{primitiveRatio}{primitiveCorner}{primitiveSmoothing}</div>}
-    {container(n) && n.kind === 'frame' && !(uiMode === 'sketch' && (n.layout?.mode === 'horizontal' || n.layout?.mode === 'vertical')) &&
-      <label className="check-row geometry-clip">
-      <input type="checkbox" checked={n.clip} onChange={event => update(node => { node.clip = event.target.checked })} />
-      {tr("裁剪超出内容")}
-    </label>}
-    {sketchStyles && n.kind === 'frame' && !n.graphic &&
-      <label className="check-row geometry-adjust-content">
-        <input type="checkbox" aria-label={tr('调整大小时调整内容')} checked={sketchFrameAdjustsContent(s.doc, n)}
-          disabled={layerLocked || !!n.instance || !!n.instanceOrigin}
-          onChange={event => update((node, doc) => setSketchFrameAdjustsContent(doc, node, event.target.checked), '调整大小时调整内容')} />
-        {tr('调整大小时调整内容')}
-      </label>}
+    {container(n) && n.kind === 'frame' && !(uiMode === 'sketch' && (n.layout?.mode === 'horizontal' || n.layout?.mode === 'vertical')) && (
+      sketchStyles ? (
+        <label className="check-row geometry-clip sketch-stack-switch">
+          <input type="checkbox" role="switch" aria-label={tr('裁剪超出内容')} checked={n.clip}
+            disabled={layerLocked || s.busy || editor.interactionActive}
+            onChange={event => update(node => { node.clip = event.target.checked }, '裁剪超出内容')} />
+          {en ? 'Clip content' : '裁剪内容'}
+        </label>
+      ) : (
+        <label className="check-row geometry-clip">
+          <input type="checkbox" checked={n.clip} onChange={event => update(node => { node.clip = event.target.checked })} />
+          {tr("裁剪超出内容")}
+        </label>
+      )
+    )}
   </>
   const dimensions = <>
     {dimensionsRow}
@@ -1486,7 +1497,8 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
           {n.kind!=='slice' && <LayoutPanel editor={editor} node={n} ids={ids} uiMode={uiMode} embedded
             geometryLeading={uiMode === 'figma' && n.kind === 'text' && !constraintParent?.graphic ? <TextSizingControls editor={editor} nodes={[n]} disabled={layerLocked || s.busy || editor.interactionActive} /> : undefined}
             geometry={uiMode === 'figma' ? dimensionsRow : undefined}
-            geometryExtras={uiMode === 'figma' ? dimensionsExtras : undefined} />}
+            geometryExtras={uiMode === 'figma' ? dimensionsExtras : undefined}
+            sketchAdjustContent={sketchAdjustContent} />}
         </section>
         </>}
         {n.kind!=='slice' && <section data-property-section="appearance">
