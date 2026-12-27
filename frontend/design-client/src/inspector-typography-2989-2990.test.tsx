@@ -73,12 +73,10 @@ function declarations(sheetRoot: postcss.Root, selector: string) {
     .map(item => [item.prop, item.value]))
 }
 
-test('#2989 the Figma font style and size controls own full-width rows', async () => {
+test('#2989/#8100 the Figma font style and size controls share one compact 2-column row', async () => {
   const container = await mount('figma')
   const row = container.querySelector<HTMLElement>('.field-grid.figma-type-weight-size')!
   expect(row).not.toBeNull()
-  // The style select is a direct grid child, so its full track includes the
-  // native arrow; the size field follows on its own row.
   expect(row.children).toHaveLength(2)
   expect(row.children[0].matches('select[data-testid="figma-font-style-select"], button[data-testid="figma-font-style-select"]')).toBe(true)
   expect(row.children[1].querySelector('input[aria-label="字号"]')).not.toBeNull()
@@ -86,7 +84,7 @@ test('#2989 the Figma font style and size controls own full-width rows', async (
   const figmaCss = sheet('./figma-editor-workspace.css')
   expect(declarations(figmaCss,
     '.editor-shell[data-ui-mode="figma"] .inspector .field-grid.figma-type-weight-size'))
-    .toMatchObject({ 'grid-template-columns': 'minmax(0, 1fr)' })
+    .toMatchObject({ 'grid-template-columns': 'minmax(0, 1.15fr) minmax(0, 0.85fr)' })
 })
 
 test('#2989 the Sketch font style select is not squeezed by the size field', async () => {
@@ -118,8 +116,8 @@ test('#2990 the Sketch letter-spacing label keeps a full-width metrics row', asy
   expect(declarations(sketchCss,
     '.editor-shell[data-ui-mode="sketch"] .inspector .field-grid.figma-type-metrics'))
     .toMatchObject({ 'grid-template-columns': 'minmax(0, 1fr)' })
-  // The Figma row already used the full inspector width; the fix keeps parity.
+  // #8100: Figma 126 pairs line height and letter spacing side-by-side in 2 columns.
   expect(declarations(sheet('./figma-editor-workspace.css'),
     '.editor-shell[data-ui-mode="figma"] .inspector .field-grid.figma-type-metrics'))
-    .toMatchObject({ 'grid-template-columns': 'minmax(0, 1fr)' })
+    .toMatchObject({ 'grid-template-columns': 'repeat(2, minmax(0, 1fr))' })
 })

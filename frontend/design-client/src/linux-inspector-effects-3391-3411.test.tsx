@@ -466,8 +466,14 @@ test('#3411 fill type uses the app listbox instead of a native select in both la
     const element = mount()
     await renderInspector()
     const section = element.querySelector('[data-property-section="fill"]')!
-    expect(section.querySelector('select[aria-label="填充类型"]')).toBeNull()
-    const trigger = section.querySelector<HTMLButtonElement>('button[aria-label="填充类型"]')!
+    expect(section.querySelector('details.paint-options')).toBeNull()
+    const optionsToggle = section.querySelector<HTMLButtonElement>('[data-testid="paint-options-toggle"]')!
+    expect(optionsToggle, uiMode).not.toBeNull()
+    click(optionsToggle)
+    const popover = document.querySelector<HTMLElement>('.paint-options-popover')!
+    expect(popover, uiMode).not.toBeNull()
+    expect(popover.querySelector('select[aria-label="填充类型"]')).toBeNull()
+    const trigger = popover.querySelector<HTMLButtonElement>('button[aria-label="填充类型"]')!
     expect(trigger, uiMode).not.toBeNull()
     expect(trigger.classList.contains('menu-select-trigger')).toBe(true)
     expect(trigger.getAttribute('aria-haspopup')).toBe('listbox')

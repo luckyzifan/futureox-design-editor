@@ -3,9 +3,11 @@ import { AppSelect } from './AppSelect'
 import { MenuSelect } from './MenuSelect'
 import { cloneValue } from './draft'
 import { emptySystem } from './design-system'
+import { useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
 import { allParents } from './geometry'
 import { isEffectivelyLocked } from './layer-lock'
+import { isCompositionKey } from './modal-keyboard'
 import { uid, type DesignDocument, type DesignNode } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
@@ -110,8 +112,12 @@ function updateTextStyleFromSource(editor: Editor, styleId: string, sourceId: st
 
 function SketchMultiStylePicker({ editor, nodes, kind }: { editor: Editor; nodes: DesignNode[]; kind: MultiKind }) {
   const { locale, tr } = usePropertyText()
-  const en = locale === 'en'
-  const doc = useSyncExternalStore(editor.subscribe, () => editor.state.doc)
+  const en = typeof locale === 'string' && locale.toLowerCase().startsWith('en')
+  const doc = useSyncExternalStore(editor.subscribe, () => editor.state.doc, () => editor.state.doc)
+  const page = useSyncExternalStore(editor.subscribe, () => editor.state.page, () => editor.state.page)
+  const busy = useSyncExternalStore(editor.subscribe, () => editor.state.busy, () => editor.state.busy)
+  const interactionActive = useSyncExternalStore(editor.subscribe, () => editor.interactionActive, () => editor.interactionActive)
+  const readOnly = useEditorReadOnly(editor)
   const styleKind = kind === 'text' ? 'text' : 'paint'
   const styles = Object.entries(doc.designSystem?.styles || {}).filter(([, style]) => style.kind === styleKind)
   const grouped = styles
@@ -127,9 +133,9 @@ function SketchMultiStylePicker({ editor, nodes, kind }: { editor: Editor; nodes
   const [name, setName] = useState('')
   const [choosingUpdate, setChoosingUpdate] = useState(false)
   const anyLocked = nodes.some(node => isEffectivelyLocked(doc, node.id, parents))
-  const anyProtected = isProtectedPage(doc, editor.state.page) ||
+  const anyProtected = isProtectedPage(doc, page) ||
     nodes.some(node => protectedNodeReason(doc, node.id, protectedScope) !== null)
-  const blocked = editor.readOnly || editor.state.busy || editor.interactionActive || anyLocked || anyProtected
+  const blocked = readOnly || busy || interactionActive || anyLocked || anyProtected
   useEffect(() => {
     if (blocked) {
       setCreating(false)
@@ -340,7 +346,7 @@ function SketchMultiStylePicker({ editor, nodes, kind }: { editor: Editor; nodes
           aria-label={kind === 'text' ? (en ? 'Text style name' : '字符样式名称') : (en ? 'Layer style name' : '图层样式名称')}
           value={name} maxLength={200} disabled={blocked}
           onChange={event => setName(event.target.value)}
-          onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setCreating(false) } }} />
+          onKeyDown={event => { if (event.key === 'Escape' && !isCompositionKey(event.nativeEvent)) { event.stopPropagation(); setCreating(false) } }} />
         <button type="submit" disabled={blocked || !name.trim()}>{en ? 'Save' : '保存'}</button>
         <button type="button" onClick={() => setCreating(false)}>{en ? 'Cancel' : '取消'}</button>
       </form>

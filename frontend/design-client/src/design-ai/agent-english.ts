@@ -1,3 +1,4 @@
+import { useCallback } from 'react'
 import { presentChrome } from '../english-chrome'
 import { useInterfacePreferences, type InterfaceLocale } from '../interface-preference'
 import { translateAgentRuntimeText } from './agent-runtime-i18n'
@@ -256,17 +257,22 @@ export const agentEnglish: Readonly<Record<string, string>> = Object.freeze({
 })
 
 const agentEnglishLookup = new Map(Object.entries(agentEnglish))
-export function translateAgent(source: string, locale: InterfaceLocale = 'zh-CN'): string {
-  if (locale === 'en') {
+function normalizedAgentLocale(locale: string | undefined): InterfaceLocale {
+  return typeof locale === 'string' && locale.toLowerCase().startsWith('en') ? 'en' : 'zh-CN'
+}
+export function translateAgent(source: string, locale: InterfaceLocale | string = 'zh-CN'): string {
+  const resolved = normalizedAgentLocale(locale)
+  if (resolved === 'en') {
     const translated = agentEnglishLookup.get(source)
     if (translated !== undefined) return translated
   }
-  const runtime = translateAgentRuntimeText(source, locale)
+  const runtime = translateAgentRuntimeText(source, resolved)
   if (runtime !== source) return runtime
-  return presentChrome(source, locale)
+  return presentChrome(source, resolved)
 }
 
 export function useAgentText() {
   const { locale } = useInterfacePreferences()
-  return { locale, tr: (source: string) => translateAgent(source, locale) }
+  const tr = useCallback((source: string) => translateAgent(source, locale), [locale])
+  return { locale, tr }
 }

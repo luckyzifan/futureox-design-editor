@@ -561,7 +561,8 @@ test('Figma UI3 compact Inspector eliminates duplicate constraints, flattens Fil
     const strokeItem = strokeSection.querySelector<HTMLElement>('.figma-paint-item')!
     expect(strokeItem).not.toBeNull()
     expect(strokeSection.querySelector('.figma-stroke-primary-grid')).not.toBeNull()
-    expect(strokeSection.querySelector('details.figma-stroke-advanced')).not.toBeNull()
+    expect(strokeSection.querySelector('details.figma-stroke-advanced')).toBeNull()
+    expect(strokeSection.querySelector('[data-testid="figma-stroke-advanced-toggle"]')).not.toBeNull()
     expect(strokeSection.querySelector('.property-title')).toBeNull()
     expect(getComputedStyle(strokeItem).borderTopWidth).toBe('0px')
 

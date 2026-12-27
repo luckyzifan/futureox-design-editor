@@ -160,10 +160,13 @@ test('#1985 and #1993 non-solid fill summary chips reflect gradient/mesh/image s
   expect(meshChip?.textContent).not.toContain('C75555')
   expect(document.querySelector<HTMLButtonElement>('.paint-color-row .color-swatch-trigger')?.getAttribute('data-paint-kind')).toBe('mesh')
 
-  // Switch solid #D9D9D9 at 100% -> image via Fill type select
+  // Switch solid #D9D9D9 at 100% -> image via Fill type select in paint options popover
   editor.updateProperties([shape.id], n => { n.fills = [paint('#d9d9d9')] })
   await renderInspector()
-  const fillType = document.querySelector<HTMLButtonElement>('button[aria-label="Fill type"]')!
+  const optionsToggle = document.querySelector<HTMLButtonElement>('[data-testid="paint-options-toggle"]')!
+  expect(optionsToggle).not.toBeNull()
+  await act(async () => { optionsToggle.click() })
+  const fillType = document.querySelector<HTMLButtonElement>('.paint-options-popover button[aria-label="Fill type"]')!
   expect(fillType.getAttribute('aria-haspopup')).toBe('listbox')
   await act(async () => { fillType.click() })
   const imageOption = document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="Fill type"] [role="option"][data-value="image"]')!

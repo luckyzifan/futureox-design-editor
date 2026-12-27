@@ -770,7 +770,7 @@ describe('#4649 Figma Inspector, Selection colors, Min/Max, Text resizing, Left 
     expect(mount.querySelector('input[aria-label="Maximum height"]')).not.toBeNull()
   })
 
-  test('TextSizingControls uses wide figma-text-sizing-field and left sidebar CSS fits Layers/Components + icons cleanly', async () => {
+  test('TextSizingControls uses segmented figma-text-sizing-field and left sidebar CSS fits Layers/Components + icons cleanly', async () => {
     interfacePreference.set({ uiMode: 'figma', locale: 'en' })
     const doc = blank('TextResize')
     const t = node('text', 0, 0, 120, 32); t.text = 'Hello'
@@ -780,10 +780,13 @@ describe('#4649 Figma Inspector, Selection colors, Min/Max, Text resizing, Left 
     await act(async () => {
       root.render(<PendingEditContext.Provider value={ed}><TextSizingControls editor={ed} nodes={[t]} /></PendingEditContext.Provider>)
     })
-    expect(mount.querySelector('.figma-text-sizing-field')).not.toBeNull()
+    const segmented = mount.querySelector('.figma-text-sizing-field.figma-text-sizing-segmented')
+    expect(segmented).not.toBeNull()
+    expect(segmented?.getAttribute('role')).toBe('radiogroup')
+    expect(segmented?.querySelectorAll('button[role="radio"]')).toHaveLength(3)
     const css = readCss('figma-editor-workspace.css')
-    expect(css).toContain('.editor-shell[data-ui-mode="figma"] .inspector .figma-text-sizing-field > .menu-select-trigger')
-    expect(css).toContain('min-width: 112px')
+    expect(css).toContain('.editor-shell[data-ui-mode="figma"] .inspector .figma-text-sizing-segmented > button')
+    expect(css).toContain('grid-template-columns: repeat(3, minmax(0, 1fr))')
     expect(css).toContain('.editor-shell[data-ui-mode="figma"] .layer-heading > .sketch-section-jump')
   })
 

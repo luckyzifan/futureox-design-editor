@@ -213,8 +213,14 @@ for (const uiMode of ['sketch', 'figma'] as const) {
 
     const section = document.querySelector<HTMLElement>('[data-property-section="fill"]')!
     expect(section).not.toBeNull()
-    expect(section.querySelector('select[aria-label="填充混合模式"]')).toBeNull()
-    const trigger = section.querySelector<HTMLButtonElement>('[data-testid="paint-blend-select"]')!
+    expect(section.querySelector('details.paint-options')).toBeNull()
+    const optionsToggle = section.querySelector<HTMLButtonElement>('[data-testid="paint-options-toggle"]')!
+    expect(optionsToggle).not.toBeNull()
+    await act(async () => optionsToggle.click())
+    const popover = document.querySelector<HTMLElement>('.paint-options-popover')!
+    expect(popover).not.toBeNull()
+    expect(popover.querySelector('select[aria-label="填充混合模式"]')).toBeNull()
+    const trigger = popover.querySelector<HTMLButtonElement>('[data-testid="paint-blend-select"]')!
     expect(trigger).not.toBeNull()
     expect(trigger.tagName).toBe('BUTTON')
     expect(trigger.getAttribute('role')).toBe('combobox')

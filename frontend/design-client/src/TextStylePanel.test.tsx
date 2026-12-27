@@ -344,9 +344,11 @@ test('#4500 switching text sizing back to auto height preserves Fill container w
     n.textStyle = { ...defaultTextStyle(), ...n.textStyle, wrap: true }
   }, '修改文字排版')
   const tree = h.render(() => TextSizingControls({ editor: f.editor, nodes: [f.editor.state.doc.nodes[f.text.id]] }))
-  const mode = find(tree, byLabel('文字尺寸模式'))
-  expect(mode.props.value).toBe('fixed')
-  mode.props.onChange('height')
+  const group = find(tree, byLabel('文字尺寸模式'))
+  expect(group.props.role).toBe('radiogroup')
+  const fixedBtn = find(tree, (el: any) => el?.props?.['data-sizing-mode'] === 'fixed')
+  expect(fixedBtn.props['aria-checked']).toBe(true)
+  find(tree, (el: any) => el?.props?.['data-sizing-mode'] === 'height').props.onClick()
   expect(f.editor.state.doc.nodes[f.text.id].sizing).toMatchObject({ width: 'fill', height: 'hug' })
   expect(f.editor.state.doc.nodes[f.text.id].textStyle?.wrap).toBe(true)
   expect(validateDocument(structuredClone(f.editor.state.doc))).toBeTruthy()
@@ -808,7 +810,7 @@ test('#6061 mixed rich text shows Mixed for font family, style, spacing, line he
   h.unmount()
 })
 
-test('#5879 baseline controls are visible, range-aware, and variable axes are not hidden in collapsed details', async () => {
+test('#5879/#8100 baseline controls and variable axes stay range-aware inside collapsible figma-type-advanced', async () => {
   await loadFontFixture()
   const f = fixture(), h = harness()
   let tree = panel(f, h)
@@ -823,10 +825,12 @@ test('#5879 baseline controls are visible, range-aware, and variable axes are no
   }
   const slider = (value: any) => value?.props?.['data-testid'] === 'fvar-axis-slider-wght'
   expect(find(tree, slider)).toBeTruthy()
-  expect(insideClosedDetails(tree, slider)).toBe(false)
+  // #8100: Figma 126 tucks variable axes and baseline controls inside details.figma-type-advanced.
+  expect(insideClosedDetails(tree, slider)).toBe(true)
   const baselineField = () => find(panel(f, h), (el: any) => el?.props?.label === '基线偏移')
   const offsetField = baselineField()
   expect(offsetField).toBeTruthy()
+  expect(insideClosedDetails(tree, (el: any) => el?.props?.['data-testid'] === 'text-baseline-row')).toBe(true)
   offsetField.props.onChange(4)
   expect(f.editor.state.doc.nodes[f.text.id].textRuns?.[0]?.baselineOffset).toBe(4)
   tree = panel(f, h)

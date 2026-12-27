@@ -655,7 +655,9 @@ test('#4742 Sketch inspector uses 画框 and 边框 instead of 画板 and 描边
   expect(document.querySelector('.inspector .sketch-container-type')?.textContent).toContain('画框')
   const strokeSection = document.querySelector('[data-property-section="stroke"]')
   expect(strokeSection?.querySelector('h3')?.textContent).toContain('边框')
-  expect(strokeSection?.textContent).toContain('边框1')
+  // #8088: compact Sketch solid border row omits the redundant header line while preserving 边框1 metadata & switch label.
+  expect(strokeSection?.querySelector('[data-style-label="边框1"]')).not.toBeNull()
+  expect(strokeSection?.querySelector('input[aria-label="启用 边框 1"]')).not.toBeNull()
   expect(strokeSection?.textContent).not.toContain('描边1')
   expect(document.querySelector('button[aria-label="添加边框"]')).not.toBeNull()
 })
