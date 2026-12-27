@@ -6,18 +6,18 @@ import {
   sanitizeRecentDocuments,
 } from '../src/recent-documents.mjs'
 
-test('Windows deduplicates drive and UNC separator variants without rewriting the path used for opening', async () => {
+test('Windows deduplicates drive paths and refuses both UNC separator variants without rewriting the path used for opening', async () => {
   const drive = 'C:\\Design Work\\草稿.FD'
   const driveAlias = 'c:/design work/草稿.fd'
   const network = '\\\\server\\shared\\概念.sketch'
   const networkAlias = '//SERVER/shared/概念.sketch'
-  assert.deepEqual(sanitizeRecentDocuments([drive, driveAlias, network, networkAlias], 'win32'), [drive, network])
+  assert.deepEqual(sanitizeRecentDocuments([drive, driveAlias, network, networkAlias], 'win32'), [drive])
 
   const recents = new RecentDocumentsStore({ platform: 'win32', getSystemRecent: () => [driveAlias, networkAlias] })
   await recents.load()
   recents.add(drive)
   recents.add(network)
-  assert.deepEqual(recents.list(), [network, drive])
+  assert.deepEqual(recents.list(), [drive])
 })
 
 test('Windows recent menu disambiguates case variants in different folders; Linux stays case-sensitive', () => {

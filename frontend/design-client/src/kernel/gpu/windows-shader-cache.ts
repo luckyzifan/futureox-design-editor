@@ -1,6 +1,6 @@
 // Only immutable, built-in WGSL enters these caches. No scene, uniforms,
 // bindings, labels derived from documents or persistent driver blobs.
-import { compositorSpecialization, type WgslStageEntry } from './wgsl-specialization'
+import { compositorSpecialization, stageSources, type WgslStageEntry } from './wgsl-specialization'
 import { WINDOWS_FILL, WINDOWS_IMAGE, withWindowsPaint } from './windows-paint'
 import { WINDOWS_NORMAL_BACKDROP, withNormalBackdrop } from './windows-normal-backdrop'
 
@@ -54,6 +54,31 @@ export function windowsCompositor(source: string, requests: readonly WgslStageEn
     recipes.push({ source, signature, program, chars })
   }
   return program
+}
+
+// Limit the WGSL the Windows translator sees on the cold path.
+// Share a small vertex module and fixed groups of common fragment programs.
+// All uncommon entries and generic overrides still use the original module.
+export async function windowsStages(device: GPUDevice, program: ReturnType<typeof windowsCompositor>, full: GPUShaderModule, paint: string) {
+  const mode = (COMPOSITOR_MODE: number) => program.entry('fragment', { COMPOSITOR_MODE }).entryPoint
+  const groups = [
+    ['quad', program.entry(paint, { COMPOSITOR_MODE: 12 }).entryPoint, program.entry('exactPresent').entryPoint],
+    ['exactNormal', 'exactNormalCorner', 'exactCopyCorner', 'exactSolidPaintOver', 'exactResolveStep', 'exactImageResolveStep', 'exactAlphaResolve', 'exactShadowOver'].map(name => program.entry(name).entryPoint),
+    [1, 6, 15, 19, 21, 23, 24, 29, WINDOWS_NORMAL_BACKDROP].map(mode),
+    [26, 27, 28, 65, WINDOWS_IMAGE, WINDOWS_FILL].map(mode),
+  ]
+  let slices: string[]
+  try { slices = stageSources(program.code, groups) }
+  catch { return undefined } // A new shader shape retains its already validated full module.
+  const modules = await Promise.all(slices.map(code => checkedShader(device, code, 'Windows compositor stages', true)))
+  const fragments = new Map<string, GPUShaderModule>()
+  for (const [i, { module, errors }] of modules.entries()) {
+    const names = groups[i]
+    if (errors.length || !names) return
+    for (const entry of names) fragments.set(entry, module)
+  }
+  const vertex = fragments.get('quad')
+  if (vertex) return { vertex, fragment: (name: string) => fragments.get(name) ?? full }
 }
 
 type Checked = { module: GPUShaderModule; errors: GPUCompilationMessage[] }

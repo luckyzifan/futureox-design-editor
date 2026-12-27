@@ -305,6 +305,21 @@ describe('Windows cold-start coverage program demand', () => {
     expect(painting()).toEqual([100, 101])
   })
 
+  test('Windows display uses compact stages and keeps other modes on the complete compositor', async () => {
+    const { driver, starts } = await startDriver()
+    await driver.prepareScene(nonemptyScene(), true)
+    const paint = starts.find(d => modeOf(d) === 100)!
+    const image = starts.find(d => modeOf(d) === 101)!
+    expect(paint.vertex.module.code).toContain('fn quad(')
+    expect(paint.vertex.module.code).not.toContain('fn linearImage(')
+    expect(paint.fragment.module.code).toContain('fn ' + paint.fragment.entryPoint + '(')
+    expect(image.fragment.module.code).toContain('fn ' + image.fragment.entryPoint + '(')
+    await driver.prepareScene(nonemptyScene(), false)
+    const dynamic = starts.find(d => modeOf(d) === 25)!
+    expect(dynamic.fragment.module.code).toContain('fn ' + dynamic.fragment.entryPoint + '(')
+    expect(dynamic.fragment.module.code.length).toBeGreaterThan(paint.fragment.module.code.length)
+  })
+
   test('Windows first display waits only for used programs and later exact work fills the same registry', async () => {
     const { driver, starts } = await startDriver()
     await driver.prepareSourceDisplay()

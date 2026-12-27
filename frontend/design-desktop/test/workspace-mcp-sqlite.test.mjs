@@ -97,11 +97,28 @@ test('MCP tools/list/call reaches root-bound workspace CAS and history in real t
       }
       assert.fail(`Unexpected host operation ${method}`)
     } })
+  // The in-memory adapter propagates exceptions directly to the server.
+  // Verify the exact host failure and the sanitized tool response separately.
+  let hostError
+  const expectHostError = (response, code) => {
+    assert.equal(hostError, code)
+    assert.equal(response.isError, true)
+    assert.deepEqual(response.structuredContent.error, { code: 'BACKEND_ERROR', message: 'Design operation failed' })
+    assert.equal(JSON.stringify(response).includes(code), false)
+  }
   const connect = async () => {
     const owner = randomUUID()
     await host.grant(owner, { workspace: 'write', settings: 'write' })
     const backend = new OperationBackend({ capabilities: { version: 1, methods: host.methods(owner) }, scope: 'read', grants: { workspace: 'write', settings: 'write' }, target: { documentId: state.documentId, session: state.session },
-      execute: (request, context) => host.execute({ kind: 'execute', request, sessionId: owner, scope: 'read', documentId: state.documentId, session: state.session, deadline: Date.now() + 15000 }, context.signal ?? new AbortController().signal) })
+      execute: async (request, context) => {
+        hostError = undefined
+        try {
+          return await host.execute({ kind: 'execute', request, sessionId: owner, scope: 'read', documentId: state.documentId, session: state.session, deadline: Date.now() + 15000 }, context.signal ?? new AbortController().signal)
+        } catch (error) {
+          hostError = error.code
+          throw error
+        }
+      } })
     const input = new PassThrough(), output = new PassThrough(), diagnostics = new PassThrough(), replies = new Map(); let buffer = '', nextId = 0
     diagnostics.resume()
     output.on('data', bytes => { buffer += bytes.toString(); let newline; while ((newline = buffer.indexOf('\n')) >= 0) { const response = JSON.parse(buffer.slice(0, newline)); buffer = buffer.slice(newline + 1); replies.get(response.id)?.(response); replies.delete(response.id) } })
@@ -132,8 +149,7 @@ test('MCP tools/list/call reaches root-bound workspace CAS and history in real t
   const saved = await read('workspace.save', saveParams); assert.equal(saved.storageRevision, 2)
   assert.deepEqual(await read('workspace.save', saveParams), saved)
   const conflict = await call('workspace.save', { ...base, expectedStorageRevision: 1, mutationId: randomUUID() })
-  assert.equal(conflict.isError, true)
-  assert.match(JSON.stringify(conflict), /STORAGE_REVISION_CONFLICT/)
+  expectHostError(conflict, 'STORAGE_REVISION_CONFLICT')
   const history = await read('workspace.revisions', { ...base, documentHandle }); assert.equal(history.revisions.length, 2)
   const first = history.revisions.find(row => row.storageRevision === 1)
   assert(first.revisionHandle)
@@ -142,14 +158,14 @@ test('MCP tools/list/call reaches root-bound workspace CAS and history in real t
   // fresh approval/handshake with independently issued root/document handles.
   const reconnect = async oldBase => {
     const stale = await call('settings.get')
-    assert.equal(stale.structuredContent.error.code, 'STALE_SESSION')
+    expectHostError(stale, 'STALE_SESSION')
     host.revoke(connection.owner)
     const revoked = await call('settings.get')
-    assert.equal(revoked.structuredContent.error.code, 'SESSION_CLOSED')
+    expectHostError(revoked, 'SESSION_CLOSED')
     await connection.close()
     connection = await connect()
     const rejected = await call('workspace.list', oldBase)
-    assert.equal(rejected.structuredContent.error.code, 'WRONG_ROOT')
+    expectHostError(rejected, 'WRONG_ROOT')
     base = { rootHandle: (await read('workspace.root.status')).rootHandle }
     documentHandle = (await read('workspace.list', { ...base, limit: 10 })).documents[0].documentHandle
   }

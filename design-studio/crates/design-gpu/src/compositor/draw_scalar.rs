@@ -756,7 +756,24 @@ impl<'c> Compositor<'_, '_, 'c> {
             self.backdrop_blur(copy, n, fx, false, n.backdrop_box)?
         } else {
             let copy = self.copy(backdrop, n.rect)?;
-            let raw = self.blur(copy, fx.backdrop_radius() * n.matrix.max_scale(), false)?;
+            let radius = fx.backdrop_radius() * n.matrix.max_scale();
+            // Only precompile the filter when the scalar glass backdrop
+            // actually dispatches a float filter pass.
+            if cfg!(windows)
+                && !self.frame.byte_targets()
+                && fx.kind == "glass"
+                && n.glass_shape.is_some()
+                && fx.evaluated_glass().is_some()
+                && radius > 0.
+                && radius <= 512.
+                && (self.scene.integrated_blur
+                    || futureox_design_kernel::effects::gaussian_box_radii(radius / 2.)?
+                        .iter()
+                        .any(|r| *r > 0))
+            {
+                self.frame.prepare_glass_texture(n, true)?;
+            }
+            let raw = self.blur(copy, radius, false)?;
             let mixed = self.gradient_blur(copy, raw, n, fx)?;
             if mixed.id != raw.id && raw.id != copy.id {
                 self.frame.release(&[raw]);

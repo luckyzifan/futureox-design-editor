@@ -548,8 +548,9 @@ test('#2252: win32 and linux expose in-app Open Recent submenu with safe reopen 
   }
 })
 
-test('Windows recents merge drive and UNC separator variants without changing the path used to reopen', async () => {
+test('Windows recents preserve local spelling and exclude UNC variants after reopening', async () => {
   const drivePath = 'D:/designs/Mockup.FD'
+  const reviewPath = 'C:/reviews/mockup.fd'
   const networkPath = '\\\\Studio\\Work\\reviews\\mockup.fd'
   const fromSystem = ['d:\\DESIGNS\\mockup.fd', '//studio/work/REVIEWS/MOCKUP.FD']
   const dir = await mkdtemp(path.join(os.tmpdir(), 'fx-recent-path-variants-'))
@@ -559,12 +560,13 @@ test('Windows recents merge drive and UNC separator variants without changing th
     const store = new RecentDocumentsStore(options)
     await store.load()
     store.add(drivePath)
+    store.add(reviewPath)
     store.add(networkPath)
     await store.flush()
     const reopened = new RecentDocumentsStore(options)
-    assert.deepEqual(await reopened.load(), [networkPath, drivePath])
+    assert.deepEqual(await reopened.load(), [reviewPath, drivePath])
     assert.equal(recentMenuItemLabel(drivePath, reopened.list(), 'win32'), 'Mockup.FD (designs)')
-    assert.equal(recentMenuItemLabel(networkPath, reopened.list(), 'win32'), 'mockup.fd (reviews)')
+    assert.equal(recentMenuItemLabel(reviewPath, reopened.list(), 'win32'), 'mockup.fd (reviews)')
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

@@ -43,7 +43,7 @@ import { exactFilterPacketLayout, exactFilterPacketTexels } from './exact-filter
 import { managedBackgroundEntryPoint, managedBackgroundWgsl } from './managed-background'
 import { translatorSamplingSource, type WgslStageEntry } from './wgsl-specialization'
 import { WINDOWS_IMAGE, windowsPaintModes } from './windows-paint'
-import { checkedShader, windowsCompositor } from './windows-shader-cache'
+import { checkedShader, windowsCompositor, windowsStages } from './windows-shader-cache'
 import { RenderBundleCache, decodeFloat16ToFloat32, formatBytesPerPixel, type ManagedLayerFormat, selectManagedLayerFormat } from './render-bundle-cache'
 import { baseCompositorModes, compositorModes, compositorPipelineMode, constantCompositorModes, SOLID_BIN_DRAW_MODE, windowsConditionalModes, windowsWarmModes } from './compositor-modes'
 import { coldStartProgramsEnabled, trackProgramBuilds } from './program-builds'
@@ -692,6 +692,7 @@ private queuedNativeInteractionPresentation = false
   private maskLayout!: GPUBindGroupLayout
   private paintPipeline!: GPURenderPipeline
   private compositorModule!: GPUShaderModule
+  private stages?: Awaited<ReturnType<typeof windowsStages>>
   /** Specialized entries of the compositor module. Absent when the source has
    * no shape this build can specialize or the backend rejects the clones;
    * every pipeline then keeps its generic entry and constants. */
@@ -1180,9 +1181,9 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
       ;({ module, errors } = await compile(compositorSource))
     }
     if (errors.length) throw new Error(errors.map((e) => `${e.lineNum}:${e.message}`).join('\n'))
-    this.compositorModule = module
-    // Motion keeps single-round sampling and arithmetic on both byte and
-    // display-math targets. Other presentation modes retain their own policy.
+    if (this.compositorEntries?.splitPaint && this.compositorEntries.normalBackdrop)
+      this.stages = await windowsStages(this.device, this.compositorEntries, module, paintEntryPoint)
+    this.compositorModule = module = this.stages?.vertex ?? module
     if (!this.managed) {
       const motionBase = compositorCode.replace(byteSamplingShader, samplingShader)
         .replace('fn bsCorner4(a:vec4<f32>,b:vec4<f32>,c:vec4<f32>,d:vec4<f32>)->vec4<f32>{return a;}', '')
@@ -1536,11 +1537,10 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
   private noteSpecialization(fields: Record<string, number>) {
     try { recordGpuDiagnostic('specialize', fields) } catch { /* diagnostics own no render path */ }
   }
-  /** Fragment stage of a compositor pipeline: its specialized entry when the
-   * module has one, else the generic entry with its constants. */
+  /** Resolve the fragment entry and its matching compact or full module together. */
   private compositorStage(module: GPUShaderModule, entryPoint: string, constants?: Record<string, number>) {
-    return { module, ...this.compositorEntries?.entry(entryPoint, constants)
-      ?? { entryPoint, ...(constants !== undefined ? { constants } : {}) } }
+    const stage = this.compositorEntries?.entry(entryPoint, constants) ?? { entryPoint, ...(constants !== undefined ? { constants } : {}) }
+    return { module: this.stages?.fragment(stage.entryPoint) ?? module, ...stage }
   }
   /** Opt-in same-device descriptor dependencies. The registry alone owns
    * in-flight and sticky failure promises; this map only holds fulfilled objects.

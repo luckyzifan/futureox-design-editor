@@ -47,15 +47,14 @@ pub(super) struct Sources {
     pub byte: Cow<'static, str>,
 }
 
-// The optical pass and the following normal texture use independent
-// pipelines. Only overlap the first two misses; the normal lazy path still
-// owns budgeted frames, a single miss and every other compiler. Include
-// the keyed fragment lookup and FXC translation in each task. Join both
-// before checking device errors and publishing either pipeline.
+// Overlap cold FXC programs for the same material. On a scalar backdrop
+// with at least three logical CPUs the calling thread builds the filter
+// while the two paint workers compile. Never publish before both join.
 impl super::Frame<'_> {
     pub(crate) fn prepare_glass_texture(
         &self,
         node: &futureox_design_kernel::gpu::GpuNode,
+        needs_filter: bool,
     ) -> Result<(), String> {
         use super::{
             FLOAT_PAINT_OPTIONS, FloatPaintPipelines, VectorPipelineOptions, vector_pipeline_stages,
@@ -112,20 +111,42 @@ impl super::Frame<'_> {
                 },
             ))
         };
+        let filter = needs_filter
+            && gpu.float_filter.get().is_none()
+            && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 3);
         let start = gpu.begin_lazy_compile()?;
-        let (a, b) = std::thread::scope(|scope| -> Result<_, String> {
+        let (a, b, c) = std::thread::scope(|scope| -> Result<_, String> {
             let task = std::thread::Builder::new()
                 .name("fxc-texture".into())
                 .spawn_scoped(scope, || compile(8, EXACT_TEXTURE_NORMAL));
-            let a = compile(34, EXACT_ANALYTIC_GLASS);
+            let optical = filter.then(|| {
+                std::thread::Builder::new()
+                    .name("fxc-glass".into())
+                    .spawn_scoped(scope, || compile(34, EXACT_ANALYTIC_GLASS))
+            });
+            let c = filter.then(|| gpu.build_float_filter());
+            let a = match optical {
+                Some(Ok(task)) => task.join().map_err(|_| "FXC glass compiler stopped")?,
+                _ => compile(34, EXACT_ANALYTIC_GLASS),
+            };
             let b = match task {
                 Ok(task) => task.join().map_err(|_| "FXC texture compiler stopped")?,
                 Err(_) => compile(8, EXACT_TEXTURE_NORMAL),
             };
-            Ok((a?, b?))
+            Ok((a?, b?, c))
         })?;
-        gpu.finish_lazy_compile("float_glass_texture", start);
+        gpu.finish_lazy_compile(
+            if filter {
+                "float_glass_texture_filter"
+            } else {
+                "float_glass_texture"
+            },
+            start,
+        );
         gpu.check_errors()?;
+        if let Some(pipeline) = c {
+            gpu.float_filter.get_or_init(|| pipeline);
+        }
         glass.get_or_init(|| a);
         texture.get_or_init(|| b);
         Ok(())

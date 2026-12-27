@@ -104,20 +104,31 @@ impl NativeGpu {
         }
         let instance = wgpu::Instance::new(descriptor);
         #[cfg(windows)]
-        if backends.contains(Backends::DX12) {
-            let selected = instance
-                .enumerate_adapters(Backends::DX12)
-                .await
-                .into_iter()
-                .filter_map(|adapter| {
-                    super::adapter_rank_for(adapter.get_info().device_type, gpu_preference)
+        if backends.intersects(Backends::DX12 | Backends::VULKAN) {
+            // Preserve the DXGI preference order. With explicit Vulkan a
+            // power hint alone can select a driver below the required limits.
+            for api in [Backends::DX12, Backends::VULKAN] {
+                if !backends.contains(api) {
+                    continue;
+                }
+                let selected = instance
+                    .enumerate_adapters(api)
+                    .await
+                    .into_iter()
+                    .filter_map(|adapter| {
+                        compatible_rank(
+                            adapter.get_info().device_type,
+                            gpu_preference,
+                            &adapter.limits(),
+                        )
                         .map(|rank| (rank, adapter))
-                })
-                .min_by_key(|(rank, _)| *rank);
-            if let Some((_, preferred)) = selected {
-                // The byte-stream renderer has no DXGI surface affinity. Vulkan
-                // avoids FXC expanding the exact arithmetic in each material.
+                    })
+                    .min_by_key(|(rank, _)| *rank);
+                let Some((_, preferred)) = selected else {
+                    continue;
+                };
                 if try_vulkan
+                    && api == Backends::DX12
                     && let Some(vk) = matching_vulkan(&instance, &Hardware::from(&preferred)).await
                 {
                     // Still inside the same initialization deadline, before
@@ -129,6 +140,7 @@ impl NativeGpu {
                 }
                 return create(preferred).await;
             }
+            return Err("No compatible native GPU adapter (software adapter rejected)".into());
         }
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
@@ -182,7 +194,23 @@ async fn matching_vulkan(instance: &wgpu::Instance, id: &Hardware) -> Option<wgp
     }
     let mut vk = instance.enumerate_adapters(Backends::VULKAN).await;
     let index = matching_device(id, vk.iter().map(Hardware::from))?;
-    Some(vk.swap_remove(index))
+    let adapter = vk.swap_remove(index);
+    let limits = adapter.limits();
+    super::native_required_limits(&limits)
+        .check_limits(&limits)
+        .then_some(adapter)
+}
+
+#[cfg(any(windows, test))]
+fn compatible_rank(
+    kind: wgpu::DeviceType,
+    preference: super::GpuPreference,
+    limits: &wgpu::Limits,
+) -> Option<u8> {
+    let rank = super::adapter_rank_for(kind, preference)?;
+    super::native_required_limits(limits)
+        .check_limits(limits)
+        .then_some(rank)
 }
 
 #[cfg(any(windows, test))]
@@ -268,6 +296,88 @@ mod tests {
         assert!(sidecar_cache_enabled(Vulkan, || Some("1".into())));
         assert!(sidecar_cache_enabled(Dx12, || unreachable!()));
         assert!(!sidecar_cache_enabled(Metal, || Some("1".into())));
+    }
+
+    #[test]
+    fn windows_adapter_capability_and_preference_matrix() {
+        use super::super::GpuPreference::*;
+        use DeviceType::*;
+        let limits = wgpu::Limits::default();
+        let mut old = limits.clone();
+        old.max_texture_dimension_2d /= 2;
+        let mut small = limits.clone();
+        small.max_buffer_size /= 2;
+        let mut large = limits.clone();
+        large.max_texture_dimension_2d *= 2;
+        for preference in [Auto, Integrated, Discrete] {
+            let select = |adapters: &[(DeviceType, &wgpu::Limits)]| {
+                adapters
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, (kind, limits))| {
+                        compatible_rank(*kind, preference, limits).map(|rank| (rank, i))
+                    })
+                    .min_by_key(|pair| pair.0)
+                    .map(|pair| pair.1)
+            };
+            let d = (DiscreteGpu, &large);
+            let i = (IntegratedGpu, &limits);
+            let v = (VirtualGpu, &limits);
+            let cpu = (Cpu, &limits);
+            assert_eq!(
+                select(&[cpu, v, i, d]),
+                Some(if preference == Integrated { 2 } else { 3 })
+            );
+            assert_eq!(
+                select(&[d, i, v, cpu]),
+                Some(usize::from(preference == Integrated))
+            );
+            assert_eq!(select(&[cpu, (DiscreteGpu, &old), i]), Some(2));
+            assert_eq!(select(&[(IntegratedGpu, &small), d, d]), Some(1));
+            assert_eq!(
+                select(&[cpu, (IntegratedGpu, &small), (DiscreteGpu, &old)]),
+                None
+            );
+            assert_eq!(select(&[]), None);
+        }
+    }
+
+    #[test]
+    fn windows_same_model_and_cross_vendor_matrix() {
+        for (vendor, device, kind) in [
+            (0x8086, 0x46a6, DeviceType::IntegratedGpu),
+            (0x10de, 0x24a0, DeviceType::DiscreteGpu),
+            (0x1002, 0x744c, DeviceType::DiscreteGpu),
+            (0x1002, 0x164e, DeviceType::IntegratedGpu),
+            (0x8086, 0x56a0, DeviceType::DiscreteGpu),
+            (0x5143, 0x1234, DeviceType::IntegratedGpu),
+        ] {
+            let dx = Hardware {
+                vendor,
+                device,
+                kind,
+                luid: std::num::NonZeroU64::new(9),
+                ..gpu()
+            };
+            let vk = Hardware {
+                bus: String::new(),
+                ..dx.clone()
+            };
+            let twin = Hardware {
+                luid: std::num::NonZeroU64::new(10),
+                ..vk.clone()
+            };
+            let other = Hardware {
+                vendor: vendor ^ 1,
+                ..vk.clone()
+            };
+            assert_eq!(
+                matching_device(&dx, [twin.clone(), other.clone(), vk.clone()].into_iter()),
+                Some(2)
+            );
+            assert_eq!(matching_device(&dx, [other, twin].into_iter()), None);
+            assert_eq!(matching_device(&dx, [vk.clone(), vk].into_iter()), None);
+        }
     }
 
     fn gpu() -> Hardware {

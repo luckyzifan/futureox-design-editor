@@ -76,8 +76,17 @@ test('acceptance profile must be one real private directory', async () => {
     assert.throws(() => resolveAcceptanceProfile(['--desktop-acceptance-profile=relative'], { defaultUserData: userData, home }), /absolute/)
     assert.throws(() => resolveAcceptanceProfile([`--desktop-acceptance-profile=${userData}`], { defaultUserData: userData, home }), /default user data/)
     assert.throws(() => resolveAcceptanceProfile([`--desktop-acceptance-profile=${home}`], { defaultUserData: userData, home }), /home directory/)
-    await chmod(profile, 0o777)
-    assert.throws(() => resolveAcceptanceProfile([`--desktop-acceptance-profile=${profile}`], { defaultUserData: userData, home, platform: 'linux' }), /world-writable/)
+    if (process.platform === 'win32') {
+      // Simulate POSIX with a POSIX path and mode. Windows drive letters
+      // would exercise the absolute path guard before the mode check.
+      assert.throws(() => resolveAcceptanceProfile(['--desktop-acceptance-profile=/profile'], {
+        platform: 'linux', lstat: () => ({ isDirectory: () => true, mode: 0o40777 }),
+      }), /world-writable/)
+    } else {
+      await chmod(profile, 0o777)
+      assert.throws(() => resolveAcceptanceProfile([`--desktop-acceptance-profile=${profile}`], { defaultUserData: userData, home }), /world-writable/)
+      await chmod(profile, 0o700)
+    }
     // Windows synthesizes 0o40666 for every directory; the POSIX bit is ignored.
     assert.equal(resolveAcceptanceProfile(
       ['--desktop-acceptance-profile=/profile'],
@@ -89,9 +98,8 @@ test('acceptance profile must be one real private directory', async () => {
         realpath: (value) => value,
       },
     ), '/profile')
-    await chmod(profile, 0o700)
     const link = path.join(root, 'link')
-    await symlink(profile, link)
+    await symlink(profile, link, process.platform === 'win32' ? 'junction' : 'dir')
     assert.throws(() => resolveAcceptanceProfile([`--desktop-acceptance-profile=${link}`], { defaultUserData: userData, home }), /real directory/)
     assert.equal(selectDesktopProfile({ acceptanceProfile: resolved }).profile, realpathSync(profile))
     assert.throws(() => selectDesktopProfile({ acceptanceProfile: profile, smoke: true }), /cannot be combined/)

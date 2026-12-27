@@ -15,6 +15,12 @@ const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
 // Sample the computed colors after all workspace and portal styles have loaded.
 async function checkSurface(surface, foreground, dark) {
   await surface.waitFor({ state: 'visible' })
+  // A portal can have layout before its lazy stylesheet or text transition
+  // has settled. Require both opaque colors before taking the contrast sample.
+  const opaque = /^rgb\(\d+, \d+, \d+\)$/
+  await expect(surface).toHaveCSS('background-color', opaque, { timeout: 2000 })
+  await expect(foreground ? surface.locator(foreground).first() : surface)
+    .toHaveCSS('color', opaque, { timeout: 2000 })
   const { background, ink } = await surface.evaluate((element, selector) => {
     function luminance(color) {
       const channels = color.match(/^rgb\((\d+), (\d+), (\d+)\)$/)

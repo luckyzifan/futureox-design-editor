@@ -829,6 +829,34 @@ function shareClones(groups: readonly { suffix: string; clones: string[] }[]) {
   return { kept, renamed }
 }
 
+/** Keep declarations and reachable functions in source order, including
+ * their original attributes. Only static, already specialized WGSL enters
+ * this index. Unknown syntax rejects the optional compact module. */
+export function stageSources(source: string, groups: readonly (readonly string[])[]) {
+  const code = blank(source)
+  const functions = indexFunctions(code)
+  return groups.map(entries => {
+    const needed = new Set(entries)
+    for (const name of needed) {
+      const fn = functions.get(name)
+      if (!fn) throw Error('Missing WGSL stage dependency')
+      const body = code.slice(fn.bodyOpen + 1, fn.bodyClose)
+      for (const match of body.matchAll(/\b([A-Za-z_]\w*)\s*\(/g)) {
+        const called = match[1]
+        if (called && functions.has(called)) needed.add(called)
+      }
+    }
+    const parts: string[] = []
+    let start = 0
+    for (const fn of functions.values()) {
+      if (needed.has(fn.name)) continue
+      parts.push(source.slice(start, fn.start))
+      start = fn.bodyClose + 1
+    }
+    return parts.join('') + source.slice(start)
+  })
+}
+
 /** Specialized copies of the requested stage entries, appended to `code`.
  * Each entry binds its pipeline constants and normal `over`; one that depends
  * on neither is left out and resolved to the generic entry with its constants.

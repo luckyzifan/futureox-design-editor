@@ -1,3 +1,4 @@
+import { coldStartProgramsEnabled } from './program-builds'
 import { PresenterTexturePool, type PresenterTextureKey } from './presenter-texture-pool'
 import type { Rect } from './types'
 import { MAX_NAVIGATION_GAPS, NATIVE_PAN_BACKING_MARGINS, NAVIGATION_BACKING_BYTES } from '../navigation-backing'
@@ -43,6 +44,28 @@ export type ResidentItem = Omit<CompositeItem, 'tile'> & {
    * being re-rasterized. Worker-local only; never a wire/exact certificate. */
   affine?: import('../../model').Matrix
 }
+/** Reject impossible pan margins before sorting and clipping every candidate.
+ * A complete native bitmap needs a source at all four corners. Include the
+ * entire gutter and a full CSS pixel of slack (DPR >= 1) around each corner.
+ * A hit never certifies coverage. The exact plan and pixel proof still do. */
+export function possiblePanCorners(items: readonly ResidentItem[], view: CanvasCamera, width: number, height: number, density: number) {
+  let corners = 0
+  const scale = view.zoom / density
+  for (const item of items) {
+    const tile = item.tile
+    if (tile.zoom !== density || item.placement || item.clip) continue
+    if ((item.gutter ?? 1) < 0) return true
+    const left = (tile.x - (tile.phaseX || 0)) * scale + view.x
+    const top = (tile.y - (tile.phaseY || 0)) * scale + view.y
+    const right = left + tile.width * scale, bottom = top + tile.height * scale
+    const edges = (left <= 1 ? 1 : 0) | (right >= width - 1 ? 2 : 0)
+    if (top <= 1) corners |= edges
+    if (bottom >= height - 1) corners |= edges << 2
+    if (corners === 15) return true
+  }
+  return false
+}
+
 export type ResidentFrame = {
   /** A motion draw from immutable resident pixels never certifies exact output. */
   zoomSample?: true
@@ -1179,6 +1202,7 @@ export class ResidentPresenter {
       const w = width * frame.dpr, h = height * frame.dpr
       if (![x * frame.dpr, y * frame.dpr, w, h].every(Number.isSafeInteger)) continue
       if (w * h > 8_388_608 || w > this.device.limits.maxTextureDimension2D || h > this.device.limits.maxTextureDimension2D) continue
+      if (coldStartProgramsEnabled() && !possiblePanCorners(active, view, width, height, density)) continue
       const rows = compositeDrawPlan(active as CompositeItem[], view, width, height)
       let witness: PixelContentProof | undefined
       const boxes: { x: number; y: number; width: number; height: number }[] = []

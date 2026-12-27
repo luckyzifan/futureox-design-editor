@@ -108,14 +108,14 @@ function parseSharedStyle(value) {
   return { ...input }
 }
 
-export function parseSketchViewOptions(value, current) {
+export function parseSketchViewOptions(value, current, platform = process.platform) {
   const requiredBooleans = ['selection', 'highlight', 'guides', 'comments', 'resolved']
   const optionalBooleans = ['prototyping', 'renameFormat', 'grid', 'rulers', 'layout', 'minimap', 'pixelPreview']
   const input = readMenuRecord(value, [...requiredBooleans, ...optionalBooleans, 'commandBar', 'pixelFitting', 'thumbnail',
     'stack', 'sharedStyle', 'librarySwap', 'libraryEdit', 'frameOrder', 'textFeatures', 'dataSources'])
   if (!input ||
       typeof input.commandBar !== 'string' ||
-      !isSketchCommandBarShortcut(input.commandBar) ||
+      !isSketchCommandBarShortcut(input.commandBar, platform) ||
       !requiredBooleans.every(key => typeof input[key] === 'boolean') ||
       !optionalBooleans.every(key => input[key] === undefined || typeof input[key] === 'boolean'))
     throw new TypeError('Unsupported Sketch view options')

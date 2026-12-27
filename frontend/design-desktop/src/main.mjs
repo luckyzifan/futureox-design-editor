@@ -1202,7 +1202,7 @@ register('set-editor-menu-state', value => {
   return { status: 'ok' }
 }, false)
 register('set-sketch-view-options', value => {
-  const parsed = parseSketchViewOptions(value, sketchViewMenuState())
+  const parsed = parseSketchViewOptions(value, sketchViewMenuState(), process.platform)
   if (parsed.changed) {
     ({
       sketchView, sketchThumbnailChecked, sketchStackState, sketchSharedStyleState,

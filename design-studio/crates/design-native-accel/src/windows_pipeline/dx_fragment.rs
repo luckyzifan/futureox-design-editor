@@ -26,9 +26,31 @@ pub enum Fragment {
     Area,
 }
 
+// wgpu-hal 30 formats CheckInterfaceSupport(IDXGIDevice) as four WORDs
+// and substitutes 0.0.0.0 on failure. Never share that sentinel across
+// unknown drivers. Leave Vulkan's vendor-specific driver strings opaque.
+fn known_dxgi_driver(version: &str) -> bool {
+    let mut fields = version.split('.');
+    let mut known = false;
+    for _ in 0..4 {
+        let Some(field) = fields.next() else {
+            return false;
+        };
+        if field.is_empty() || !field.bytes().all(|v| v.is_ascii_digit()) {
+            return false;
+        }
+        let Ok(value) = field.parse::<u16>() else {
+            return false;
+        };
+        known |= value != 0;
+    }
+    known && fields.next().is_none()
+}
+
 impl Dx12Fragments {
     pub fn new(info: &wgpu::AdapterInfo, compiler: Option<&str>) -> Option<Self> {
         if info.backend != wgpu::Backend::Dx12
+            || !known_dxgi_driver(&info.driver)
             || !matches!(
                 info.device_type,
                 wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
@@ -302,5 +324,57 @@ fn dxc(source: &str, entry: &str, path: &std::path::Path) -> Option<Vec<u8>> {
             return None;
         }
         Some(std::slice::from_raw_parts(blob.GetBufferPointer().cast(), size).to_vec())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn sample_info(driver: &str) -> wgpu::AdapterInfo {
+        wgpu::AdapterInfo {
+            name: "Adapter".into(),
+            vendor: 0x10de,
+            device: 0x0001,
+            device_type: wgpu::DeviceType::DiscreteGpu,
+            device_pci_bus_id: String::new(),
+            driver: driver.into(),
+            driver_info: "1.0".into(),
+            backend: wgpu::Backend::Dx12,
+            subgroup_min_size: 4,
+            subgroup_max_size: 64,
+            transient_saves_memory: Some(false),
+            limit_bucket: None,
+        }
+    }
+
+    #[test]
+    fn dxgi_driver_versions_do_not_alias_unknown_or_upgraded_devices() {
+        for value in [
+            "",
+            "0.0.0.0",
+            "31.0.101",
+            "32.0.0.65536",
+            "32.0.1.+2",
+            "1.2.3.4.5",
+            "Mesa 24.1",
+        ] {
+            assert!(Dx12Fragments::new(&sample_info(value), Some("fxc")).is_none());
+        }
+        let mut keys = std::collections::HashSet::new();
+        for version in [
+            "32.0.15.6607",
+            "32.0.15.6608",
+            "31.0.101.4502",
+            "31.0.24027.1012",
+            "31.0.24027.1011",
+        ] {
+            assert!(known_dxgi_driver(version));
+            let mut info = sample_info(version);
+            for vendor in [0x8086, 0x1002, 0x10de] {
+                info.vendor = vendor;
+                let fragments = Dx12Fragments::new(&info, Some("fxc")).unwrap();
+                assert!(keys.insert(fragments.identity.finalize()));
+            }
+        }
     }
 }

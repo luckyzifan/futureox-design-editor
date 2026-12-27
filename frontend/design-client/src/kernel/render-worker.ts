@@ -1651,8 +1651,9 @@ pose.input=ending.input;pose.terminal=true;pose.committed=ending.committed;pendi
         if(bitmapRepairScene && pose.terminal) next={...next,nodes:bitmapRepairScene.nodes,
           interactionRetained:false,nativeInteraction:false,repairOutput:true}
         next.gestureSoftEffects = session.softEffectPreview === true && !pose.terminal
-        next.skipInteractionCacheFill = session.firstInputWithoutCache && !pose.terminal &&
-          next.nativeInteraction && next.interactionLocalFootprint && !next.gestureSoftEffects
+        const movingBackdrop = !!terminalOptions && !clippedTranslation && coldStartProgramsEnabled()
+        next.skipInteractionCacheFill = !pose.terminal && (movingBackdrop ||
+          session.firstInputWithoutCache && next.nativeInteraction && next.interactionLocalFootprint && !next.gestureSoftEffects)
         const releaseFrame = clippedTranslation && !movedForCoverage && sameDisplay
           ? clippedReleaseViewport(session, pose, next, gpu.driver) : undefined
         const renderedViewport = clippedTranslation ? displayFrame : undefined
@@ -1673,9 +1674,8 @@ pose.input=ending.input;pose.terminal=true;pose.committed=ending.committed;pendi
           prepareDisplay()
           const localTerminal = session.canvasOwner && next.interactionLocalFootprint && !next.gestureSoftEffects &&
             ids.length===1 && isInnerShadowFill(session.baseDocument.nodes[ids[0]])
-// A private Sketch mask can decline the JS patch session. The full
-          // native bitmap capture still proves coverage, and absolute or
-          // clipped releases can overlap the next exact compile with GPU work.
+          // A clipped backdrop can prepare the exact release during motion.
+          // Only the settled pose fills caches for the next gesture.
           const prepareTerminal = poseKernel && !pose.terminal &&
             (bitmapTerminal || session.affine && localTerminal || (fullNativePose || queuedLeaf) && session.patch ||
               queuedLeaf && boundedTextPatch || (fullNativeAffine || clippedTranslation) && session.patch)
@@ -1754,7 +1754,8 @@ pose.input=ending.input;pose.terminal=true;pose.committed=ending.committed;pendi
               if(last?.terminal)prioritizeTerminalPose(last)
               else if(last && prepareMotionAhead && next.queuedClippedMotion) start(last,new AbortController())
             } : undefined
-          if (bitmapTerminal || clippedTranslation || queuedLeaf) prepareTerminal?.()
+          const earlyTerminal = bitmapTerminal || clippedTranslation || movingBackdrop || queuedLeaf
+          if (earlyTerminal) prepareTerminal?.()
           if (bitmapTerminal && pose.terminal && next.interactionFixedMask) {
             next.interactionRelease = true
             renderingBitmapRelease = pose
@@ -1763,7 +1764,7 @@ pose.input=ending.input;pose.terminal=true;pose.committed=ending.committed;pendi
           const paceClippedRaster = clippedTranslation && next.queuedClippedMotion &&
             desktopClippedViewportReuse(executionPolicy, import.meta.env.VITE_DESIGN_CLIPPED_RASTER_PACING)
           const result=await failureAttempt(12, () => gpu!.render(next,false,true,current,undefined,paceClippedRaster,
-            bitmapTerminal || clippedTranslation || queuedLeaf ? undefined : prepareTerminal))
+            earlyTerminal ? undefined : prepareTerminal))
             .finally(()=>{prioritizeTerminalPose=undefined;preparePendingMotion=undefined;renderingBitmapRelease=undefined})
           if(!result.gpuTile)throw Error('Resident movement did not produce a GPU texture')
           if(!current()){gpu.driver.releasePresented?.([result.gpuTile]);continue}
@@ -2695,7 +2696,6 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
       if (request.png || exportFormat || renderOptions.exportRegion) renderOptions.checkerboard = false
       const pixelContract = pixelSourceContract(renderOptions), disableExactCache = request.debug?.disableExactTileCache === true
       const poseTransportSetting = import.meta.env.VITE_DESIGN_CLIPPED_POSE_CURVE_RESOURCES
-      // Reuse confirmed curves for a Windows backdrop clip without granting it a board release.
       const warmBackdrop = interactionClippedIdleCapture && !interactionClippedBoard && coldStartProgramsEnabled()
       const reuseCurvePrograms = (poseTransportSetting === undefined || poseTransportSetting === '1') &&
         channel === 'interaction' && retainInteraction && interactionNative === true &&

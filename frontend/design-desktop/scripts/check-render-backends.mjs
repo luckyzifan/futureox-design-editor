@@ -13,6 +13,8 @@ const desktop = electronAppDirectory(import.meta.url)
 const electron = createRequire(import.meta.url)('electron')
 const { _electron } = createRequire(path.resolve(desktop, '../design-client/package.json'))('@playwright/test')
 const interaction = process.argv.includes('--windows-interaction')
+const repeatPan = process.argv.includes('--repeat-pan')
+if (repeatPan && !interaction) throw Error('--repeat-pan requires --windows-interaction')
 if (interaction && process.platform !== 'win32') throw Error('Windows desktop required')
 const preference = interaction ? process.env.FUTUREOX_TEST_GPU_PREFERENCE : undefined
 if (preference !== undefined && !['discrete', 'integrated'].includes(preference))
@@ -94,7 +96,15 @@ async function check(backend) {
         if (expected) assert.equal(adapter.vendor.toLowerCase(), expected.toLowerCase(), 'Unexpected test GPU')
         console.log('Windows canvas GPU', { preference, active })
       }
-      if (timing) console.log('Windows interaction', { first, firstPictureMs, readyMs, ...await timing.measureWindowsPan(page) })
+      if (timing) {
+        const initial = await timing.measureWindowsPan(page)
+        console.log('Windows interaction', { first, firstPictureMs, readyMs, ...initial })
+        if (repeatPan) {
+          const pans = [initial]
+          for (let i = 1; i < 5; i++) pans.push(await timing.measureWindowsPan(page))
+          console.log('Windows repeated pan', JSON.stringify({ first, firstPictureMs, readyMs, pans }))
+        }
+      }
       if (process.argv.includes('--check-windows-samplers')) {
         const { checkWindowsSamplers } = await import('./lib/check-windows-samplers.mjs')
         console.log('Windows managed sampler readback', await checkWindowsSamplers(page))

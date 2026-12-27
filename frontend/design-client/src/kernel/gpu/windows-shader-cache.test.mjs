@@ -4,8 +4,8 @@ import test from 'node:test'
 import { WINDOWS_FILL, WINDOWS_IMAGE, windowsPaintModes } from './windows-paint.ts'
 import { constantCompositorModes, compositorPipelineMode } from './compositor-modes.ts'
 import { scalarCoverageSource } from './scalar-coverage.ts'
-import { compositorSpecialization, translatorSamplingSource } from './wgsl-specialization.ts'
-import { checkedShader, windowsCompositor } from './windows-shader-cache.ts'
+import { compositorSpecialization, stageSources, translatorSamplingSource } from './wgsl-specialization.ts'
+import { checkedShader, windowsCompositor, windowsStages } from './windows-shader-cache.ts'
 
 const request = mode => ({ entryPoint: 'fragment', constants: { COMPOSITOR_MODE: mode } })
 const root = new URL('../../../../../design-studio/crates/design-gpu-packet/shaders/', import.meta.url)
@@ -119,6 +119,39 @@ test('Windows recipes evict the least recently used source and bypass oversized 
   assert.notEqual(get(2), b)
   const huge = '//'.padEnd(1024 * 1024 + 1, ' ')
   assert.notEqual(windowsCompositor(huge, []), windowsCompositor(huge, []))
+})
+
+test('stage groups preserve declarations, nested calls, attributes and entry bodies', () => {
+  const common = 'const scale = 2.;\nfn tap() -> f32 {return scale;}'
+  const shade = 'fn value() -> f32 {return abs(tap());}'
+  const unused = 'fn unused() -> f32 {return 3.;}'
+  const first = '@fragment fn paint() -> @location(0) f32 {return value();}'
+  const second = '@fragment fn mask() -> @location(0) f32 {return unused();}'
+  const program = [common, shade, unused, first, second, '// unused()'].join('\n')
+  const [a, b] = stageSources(program, [['paint'], ['mask']])
+  assert.ok(a.includes(common) && a.includes(shade) && a.includes(first))
+  assert.ok(!a.includes(unused) && !a.includes(second))
+  assert.ok(b.includes(unused) && b.includes(second) && !b.includes(shade) && !b.includes(first))
+  assert.throws(() => stageSources(program, [['missing']]))
+  assert.throws(() => stageSources(program + '\n' + shade, [['paint']]))
+})
+
+test('Windows stage groups reject missing entries and invalid modules without publishing a partial map', async () => {
+  const gpu = mockDevice()
+  const entries = windowsCompositor(source, [request(2)], true)
+  assert.equal(await windowsStages(gpu, entries, {}, 'unavailable'), undefined)
+  assert.equal(gpu.created, 0)
+  const code = '@vertex fn quad(){}\n@fragment fn simple(){}'
+  const program = { code, entry: () => ({ entryPoint: 'simple' }) }
+  const full = {}
+  const stages = await windowsStages(gpu, program, full, 'paint')
+  assert.equal(stages.fragment('unknown'), full)
+  assert.notEqual(stages.fragment('simple'), full)
+  const bad = mockDevice()
+  bad.createShaderModule = () => ({
+    getCompilationInfo: async () => ({ messages: ++bad.created === 2 ? [{ type: 'error' }] : [] })
+  })
+  assert.equal(await windowsStages(bad, program, full, 'paint'), undefined)
 })
 
 function mockDevice() {
