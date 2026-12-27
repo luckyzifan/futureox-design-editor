@@ -19,12 +19,17 @@ function Read-DisplayEvents([datetime] $From, [datetime] $Until) {
     # never a fault timestamp or proof of process attribution.
     $wer = "Provider[@Name='Windows Error Reporting'] and EventID=1001 and $time"
     $live = "Data[@Name='EventName']='LiveKernelEvent'"
+    # Count Application Error once, not each WER copy. A matching module
+    # identifies where the exception surfaced, not which workload caused it.
+    $fault = "Provider[@Name='Application Error'] and EventID=1000 and $time"
+    $intel = "Data[@Name='AppName']='design-render.exe' and Data[@Name='ModuleName']='igvk64.dll' and Data[@Name='ExceptionCode']='c0000094'"
     $windows = @(
         @{ log = 'System'; filter = "*[System[($match) and $time]]" },
+        @{ log = 'Application'; filter = "*[System[$fault] and EventData[$intel]]" },
         @{ log = 'Application'; code = 141; filter = "*[System[$wer] and EventData[$live and Data[@Name='P1']='141']]" },
         @{ log = 'Application'; code = 117; filter = "*[System[$wer] and EventData[$live and Data[@Name='P1']='117']]" }
     )
-    $counts = @{ nvidia153 = 0; display4101 = 0; liveKernel141 = 0; liveKernel117 = 0; offsets = @() }
+    $counts = @{ nvidia153 = 0; display4101 = 0; intelVulkanDivide = 0; liveKernel141 = 0; liveKernel117 = 0; offsets = @() }
     foreach ($window in $windows) {
         $query = [System.Diagnostics.Eventing.Reader.EventLogQuery]::new(
             $window.log, [System.Diagnostics.Eventing.Reader.PathType]::LogName, $window.filter)
@@ -36,7 +41,10 @@ function Read-DisplayEvents([datetime] $From, [datetime] $Until) {
                 try {
                     $row = @{ id = $event.Id
                         offsetMs = [long][math]::Floor(($event.TimeCreated.ToUniversalTime() - $From.ToUniversalTime()).TotalMilliseconds) }
-                    if ($window.code) {
+                    if ($event.Id -eq 1000) {
+                        $row.fault = 'intelVulkanDivide'
+                        $counts.intelVulkanDivide++
+                    } elseif ($window.code) {
                         $row.reportCode = $window.code
                         $counts["liveKernel$($window.code)"]++
                     } elseif ($event.Id -eq 153) { $counts.nvidia153++ }
@@ -97,6 +105,7 @@ try {
         exitCode = $exitCode
         nvidia153 = $events.nvidia153
         display4101 = $events.display4101
+        intelVulkanDivide = $events.intelVulkanDivide
         liveKernel141 = $events.liveKernel141
         liveKernel117 = $events.liveKernel117
         driverEvents = $events.offsets
@@ -104,4 +113,5 @@ try {
 }
 if ($exitCode -ne 0) { throw 'Windows acceptance scenario failed' }
 if ($events.nvidia153 -or $events.display4101) { throw 'Concurrent Windows display driver event' }
+if ($events.intelVulkanDivide) { throw 'Concurrent native renderer Intel Vulkan divide fault' }
 if ($events.liveKernel141 -or $events.liveKernel117) { throw 'Concurrent Windows GPU timeout report' }
