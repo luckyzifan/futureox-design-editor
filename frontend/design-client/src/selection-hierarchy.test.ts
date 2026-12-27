@@ -149,7 +149,7 @@ test('Enter selects direct children including hidden and locked, Shift+Enter ret
   expect(editor.state.doc).toBe(original); expect(editor.canUndo).toBe(false)
 })
 
-test('an authored locked container does not open and its children do not climb or cycle', () => {
+test('an authored locked container selected in the tree opens on Return while inherited lock still blocks children from climbing or cycling (#7961)', () => {
   const document = blank(), inner = node('frame'), a = node('rectangle'), b = node('rectangle')
   inner.locked = true
   inner.children = [a.id, b.id]
@@ -158,8 +158,8 @@ test('an authored locked container does not open and its children do not climb o
   const editor = new Editor(document); editors.push(editor)
   const original = editor.state.doc, version = editor.state.version
   editor.select([inner.id])
-  expect(editor.selectChildren()).toBe(false)
-  expect(editor.state.selection).toEqual([inner.id])
+  expect(editor.selectChildren()).toBe(true)
+  expect(editor.state.selection).toEqual([b.id, a.id])
   editor.select([a.id])
   expect(editor.selectSibling(1)).toBe(false)
   expect(editor.selectParent()).toBe(false)
@@ -268,12 +268,13 @@ test('Figma sibling collapse handles partial, cross-container, and parent/child 
 })
 
 test('inherited lock blocks navigation and canvas hover; layer hover can identify a locked layer', () => {
-  const { editor, inner, a, locked, hidden } = fixture()
+  const { editor, inner, a, b, locked, hidden } = fixture()
   editor.hoverLayer(locked.id, 'canvas'); expect(editor.state.hover).toBeNull()
   editor.hoverLayer(locked.id, 'layers'); expect(editor.state.hover).toBe(locked.id)
   editor.hoverLayer(hidden.id, 'layers'); expect(editor.state.hover).toBeNull()
   editor.update([inner.id], { locked: true }, '切换锁定')
-  editor.select([inner.id]); expect(editor.selectChildren()).toBe(false)
+  editor.select([inner.id]); expect(editor.selectChildren()).toBe(true)
+  expect(editor.state.selection).toEqual([locked.id, hidden.id, b.id, a.id])
   editor.select([a.id]); expect(editor.selectSibling(1)).toBe(false)
 })
 

@@ -34,6 +34,7 @@ import { canEditBitmapSelection } from './bitmap-pixel-edit'
 import { canEnterOutlineEdit } from './figma-basic-ops'
 import { editableInstancePath } from './sketch-instance-path'
 import { commitPendingEdits } from './pending-edits'
+import { isCompositionKey } from './modal-keyboard'
 import { editableFrameCrop } from './selection-properties'
 import { sketchTemplateTargetGate } from './sketch-templates'
 import { sketchInsertTools, sketchToolMenu } from './interface-layout'
@@ -160,6 +161,10 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
   const [open, setOpen] = useState<Menu | null>(null)
   const [toolbarMenu, setToolbarMenu] = useState<{ x: number; y: number } | null>(null)
   const [customizeAnchor, setCustomizeAnchor] = useState<{ x: number; y: number } | null>(null)
+  const [viewport, setViewport] = useState(() => ({
+    width: typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1280,
+    height: typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 800,
+  }))
   const [visibleGroups, setVisibleGroups] = useState<SketchToolbarGroups>(loadSketchToolbarGroups)
   const [toolbarPrefs, setToolbarPrefs] = useState<SketchToolbarPrefs>(loadSketchToolbarPrefs)
   const [draggedToolbarId, setDraggedToolbarId] = useState<string | null>(null)
@@ -209,22 +214,33 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
   }, [])
   useEffect(() => {
     if (!customizeAnchor) return
+    const syncViewport = () => {
+      const width = window.innerWidth || 1280
+      const height = window.innerHeight || 800
+      setViewport(prev => (prev.width === width && prev.height === height ? prev : { width, height }))
+    }
+    syncViewport()
     const onPointerDown = (event: PointerEvent) => {
       if (customizePopoverRef.current?.contains(event.target as Node)) return
       setCustomizeAnchor(null)
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+      if (event.key !== 'Escape' || event.defaultPrevented || isCompositionKey(event)) return
       if (document.querySelector('[aria-modal="true"]')) return
       event.preventDefault()
       event.stopPropagation()
       setCustomizeAnchor(null)
     }
+    const onWindowBlur = () => setCustomizeAnchor(null)
     document.addEventListener('pointerdown', onPointerDown, true)
     document.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('resize', syncViewport)
+    window.addEventListener('blur', onWindowBlur)
     return () => {
       document.removeEventListener('pointerdown', onPointerDown, true)
       document.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('resize', syncViewport)
+      window.removeEventListener('blur', onWindowBlur)
     }
   }, [customizeAnchor])
   const s = useEditorPanelSlice(
@@ -817,7 +833,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         const clamped = clampAnchoredMenu(
           { left: customizeAnchor.x, top: customizeAnchor.y, right: customizeAnchor.x + 1, bottom: customizeAnchor.y + 1 },
           { width: 260, height: 420 },
-          { viewport: { width: window.innerWidth || 1280, height: window.innerHeight || 800 } },
+          { viewport },
         )
         const groupOptions: readonly [SketchToolbarGroupKey, string, string][] = [
           ['create', '创建工具（画框 / 图形 / 文本 / 形状 / 矢量）', 'Create (Frame, Text, Shapes, Vector)'],
@@ -852,22 +868,43 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
               <span>{label('图标与文字', 'Icon and Text')}</span>
             </label>
             <div className="sketch-customize-toolbar-display-modes" role="radiogroup" aria-label={label('显示模式', 'Display Mode')} data-testid="sketch-toolbar-display-mode">
-              {([
-                ['icon-only', '仅图标', 'Icon Only'],
-                ['icon-and-text', '图标与文字', 'Icon & Text'],
-                ['text-only', '仅文字', 'Text Only'],
-              ] as const).map(([mode, zh, en]) => (
-                <button
-                  key={mode}
-                  type="button"
-                  role="radio"
-                  aria-checked={toolbarPrefs.displayMode === mode}
-                  data-toolbar-display-mode-option={mode}
-                  onClick={() => setDisplayMode(mode)}
-                >
-                  {label(zh, en)}
-                </button>
-              ))}
+              {(() => {
+                const displayModes = [
+                  ['icon-only', '仅图标', 'Icon Only'],
+                  ['icon-and-text', '图标与文字', 'Icon & Text'],
+                  ['text-only', '仅文字', 'Text Only'],
+                ] as const
+                return displayModes.map(([mode, zh, en], idx) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    role="radio"
+                    aria-checked={toolbarPrefs.displayMode === mode}
+                    tabIndex={toolbarPrefs.displayMode === mode ? 0 : -1}
+                    data-toolbar-display-mode-option={mode}
+                    onClick={() => setDisplayMode(mode)}
+                    onKeyDown={event => {
+                      if (event.defaultPrevented || isCompositionKey(event.nativeEvent) ||
+                          event.metaKey || event.ctrlKey || event.altKey) return
+                      let nextIndex = -1
+                      if (event.key === 'ArrowRight' || event.key === 'ArrowDown') nextIndex = (idx + 1) % displayModes.length
+                      else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') nextIndex = (idx - 1 + displayModes.length) % displayModes.length
+                      else if (event.key === 'Home') nextIndex = 0
+                      else if (event.key === 'End') nextIndex = displayModes.length - 1
+                      if (nextIndex < 0) return
+                      event.preventDefault()
+                      event.stopPropagation()
+                      const nextMode = displayModes[nextIndex][0]
+                      setDisplayMode(nextMode)
+                      event.currentTarget.parentElement
+                        ?.querySelector<HTMLButtonElement>(`[data-toolbar-display-mode-option="${nextMode}"]`)
+                        ?.focus()
+                    }}
+                  >
+                    {label(zh, en)}
+                  </button>
+                ))
+              })()}
             </div>
             <div className="sketch-customize-toolbar-spacers">
               <button

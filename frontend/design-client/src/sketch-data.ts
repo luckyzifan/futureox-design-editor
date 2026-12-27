@@ -322,9 +322,10 @@ const BUILTIN_DATASETS_EN: SketchDataset[] = [
 export const SKETCH_DATA_REGISTRY_KEY = 'forma.sketch-data-registry.v1'
 const MAX_GLOBAL_DATASETS = 64
 const MAX_GLOBAL_STORAGE_BYTES = 4 * 1024 * 1024
+const REVEAL_TOKEN_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const datasetRevealTokens = new Map<string, string>()
 export function rememberSketchDatasetRevealToken(id: string, token: string) {
-  if (!id || typeof token !== 'string' || !/^[0-9a-f-]{36}$/.test(token)) return
+  if (!id || typeof token !== 'string' || !REVEAL_TOKEN_RE.test(token)) return
   datasetRevealTokens.set(id, token)
   while (datasetRevealTokens.size > 256) datasetRevealTokens.delete(datasetRevealTokens.keys().next().value as string)
 }
@@ -375,6 +376,9 @@ function sanitizeStoredDataset(raw: unknown): SketchDataset | undefined {
   ) return undefined
   const items = value.items.filter((item): item is string => typeof item === 'string')
   if (!items.length || items.length > MAX_DATASET_RECORDS) return undefined
+  if (value.kind === 'images' && (items.length > MAX_IMAGE_COUNT || items.length !== value.items.length || !items.every(isImageDataUri))) {
+    return undefined
+  }
   const dataset: SketchDataset = {
     id: value.id,
     name: value.name.trim(),
@@ -518,13 +522,54 @@ function validateSketchDatasetId(dataset: SketchDataset) {
   }
 }
 
+function validateSketchDataset(dataset: SketchDataset): SketchDataset {
+  validateSketchDatasetId(dataset)
+  if (typeof dataset.name !== 'string' || !dataset.name.trim()) {
+    throw new Error('数据集名称不能为空')
+  }
+  if (dataset.kind !== 'text' && dataset.kind !== 'json' && dataset.kind !== 'images') {
+    throw new Error('数据集类型无效')
+  }
+  if (
+    !Array.isArray(dataset.items) ||
+    !dataset.items.length ||
+    dataset.items.length > MAX_DATASET_RECORDS ||
+    !dataset.items.every(item => typeof item === 'string')
+  ) {
+    throw new Error('数据集条目无效')
+  }
+  if (dataset.kind === 'images') {
+    if (dataset.items.length > MAX_IMAGE_COUNT || !dataset.items.every(isImageDataUri)) {
+      throw new Error('图片数据集包含无效图片地址')
+    }
+  }
+  if (dataset.kind === 'json' && dataset.records !== undefined) {
+    if (!Array.isArray(dataset.records) || dataset.records.length > MAX_DATASET_RECORDS) {
+      throw new Error('JSON 数据集记录无效')
+    }
+    for (const row of dataset.records) {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) throw new Error('JSON 数据集记录无效')
+      for (const [k, v] of Object.entries(row)) {
+        if (!k || FORBIDDEN_KEYS.has(k) || typeof v !== 'string') throw new Error('JSON 数据集字段无效')
+      }
+    }
+    if (dataset.fields !== undefined) {
+      if (!Array.isArray(dataset.fields) || !dataset.fields.every(f => typeof f === 'string' && !FORBIDDEN_KEYS.has(f))) {
+        throw new Error('JSON 数据集字段列表无效')
+      }
+    }
+  }
+  const copy = cloneValue(dataset)
+  copy.name = copy.name.trim()
+  return copy
+}
+
 function planGlobalSketchDatasets(datasets: readonly SketchDataset[]): SketchDataRegistryState {
   const current = sketchDataRegistrySnapshot()
   let nextDatasets = [...current.datasets]
   let nextDisabled = [...current.disabledIds]
   for (const dataset of datasets) {
-    validateSketchDatasetId(dataset)
-    const copy = cloneValue(dataset)
+    const copy = validateSketchDataset(dataset)
     const filtered = nextDatasets.filter(item => item.id !== copy.id)
     if (filtered.length >= MAX_GLOBAL_DATASETS) {
       throw new Error(`全局数据集数量已达上限 (${MAX_GLOBAL_DATASETS})`)
@@ -539,7 +584,7 @@ export function registerGlobalSketchDatasets(datasets: readonly SketchDataset[])
   if (!datasets.length) return { saved: true, datasets: [] }
   const plan = planGlobalSketchDatasets(datasets)
   const saved = persistGlobalDataRegistry(plan)
-  return { saved, datasets: datasets.map(dataset => cloneValue(dataset)) }
+  return { saved, datasets: datasets.map(dataset => validateSketchDataset(dataset)) }
 }
 
 export function registerGlobalSketchDataset(dataset: SketchDataset): { saved: boolean; dataset: SketchDataset } {

@@ -16,6 +16,7 @@ import {
   stampKeys,
   templateMap,
 } from './components'
+import { pruneDevMeasures } from './dev-measures'
 import { cloneValue } from './draft'
 import type { Editor } from './engine'
 import { realPages } from './fig-document'
@@ -53,6 +54,7 @@ import { prunePrototypeReferences } from './prototype'
 import { migrateCrossPageReparent } from './reparent-page-migration'
 import { deleteSketchNodeBinding, readSketchNodeBinding } from './sketch-node-bindings'
 import { readSliceIncludedLayerIds, setSliceIncludedLayerIds } from './slice-export-layers'
+import { pruneDeletedSliceIncludedLayerIds } from './slice-ref-maintenance'
 import { migrateVariantAxisBindings, pruneVariantAxisBindings, VARIANT_BINDING_PREFIX } from './variant-binding-paths'
 
 export type FigmaObjectCommandId =
@@ -344,6 +346,8 @@ function recreateMissingMainComponent(
 ): string {
   const main = node('frame', 0, 0, Math.max(0.01, instanceNode.width), Math.max(0.01, instanceNode.height))
   main.name = instanceNode.name || localeText(locale, '组件', 'Component')
+  main.opacity = instanceNode.opacity
+  main.blend = instanceNode.blend
   main.fills = cloneValue(instanceNode.fills)
   main.strokes = cloneValue(instanceNode.strokes)
   if (instanceNode.strokeWeights) main.strokeWeights = [...instanceNode.strokeWeights]
@@ -356,11 +360,19 @@ function recreateMissingMainComponent(
     const cleaned = clearNonLayoutSizing(instanceNode.sizing) ?? cloneValue(instanceNode.sizing)
     main.sizing = cleaned
   }
+  if (instanceNode.layoutGrids) main.layoutGrids = cloneValue(instanceNode.layoutGrids)
+  else if (instanceNode.layoutGrid) main.layoutGrid = cloneValue(instanceNode.layoutGrid)
+  if (instanceNode.bindings) {
+    main.bindings = cloneValue(instanceNode.bindings)
+    stripNodeVariantBindings(main)
+  }
   if (instanceNode.styleRefs) main.styleRefs = cloneValue(instanceNode.styleRefs)
   if (instanceNode.variableModes) main.variableModes = cloneValue(instanceNode.variableModes)
   if (instanceNode.cornerStyle) main.cornerStyle = instanceNode.cornerStyle
   if (instanceNode.cornerStyles) main.cornerStyles = [...instanceNode.cornerStyles]
   if (instanceNode.autoCorners) main.autoCorners = true
+  if (instanceNode.sketchFade) main.sketchFade = cloneValue(instanceNode.sketchFade)
+  if (instanceNode.spatial) main.spatial = cloneValue(instanceNode.spatial)
 
   const assignedSlotRoots = new Set(Object.values(instanceNode.instance?.slotContents ?? {}).flat())
   const slotHostsByKey = new Map<string, string>()
@@ -521,6 +533,26 @@ export function restoreMainComponentInDoc(
       migrateVariantAxisBindings(draft, new Map([
         [main.id, { renames: new Map(), removed: new Set(), validAxes: new Set() }],
       ]))
+      if (enclosingSet.children.length === 0) {
+        const enclosingSetId = enclosingSet.id
+        const setParentId = parents.get(enclosingSetId)
+        if (setParentId) {
+          const setParentNode = draft.nodes[setParentId]
+          if (setParentNode) {
+            setParentNode.children = setParentNode.children.filter(id => id !== enclosingSetId)
+          } else {
+            const setPage = draft.pages.find(page => page.id === setParentId)
+            if (setPage) setPage.children = setPage.children.filter(id => id !== enclosingSetId)
+          }
+        }
+        delete draft.nodes[enclosingSetId]
+        const removedSet = new Set([enclosingSetId])
+        cleanupDeletedPatternSources(draft, removedSet)
+        cleanupDeletedNodeMetadata(draft, removedSet)
+        pruneDeletedSliceIncludedLayerIds(draft, removedSet, beforeDoc)
+        pruneAnimations(draft)
+        prunePrototypeReferences(beforeDoc, draft)
+      }
     }
     const [x, y] = findNonOverlappingAdjacentOrigin(draft, pageId, anchorBox, main.width, main.height, main.id)
     main.transform = [1, 0, 0, 1, x, y]
@@ -621,7 +653,7 @@ export function suggestAutoLayoutForSelection(editor: Editor): boolean {
   const doc = editor.state.doc
   if (isProtectedPage(doc, editor.state.page)) return false
   const parents = editor.parentMap(doc)
-  const check = canSuggestAutoLayout(doc, editor.topSelection(), parents)
+  const check = canSuggestAutoLayout(doc, editor.topSelection(true), parents)
   if (!check.ok) {
     if (check.reason === 'locked') {
       editor.notify('请先解锁选中的图层及其父级', { key: 'lockedLayerEditBlocked' })
@@ -778,7 +810,7 @@ export function removeAllAutoLayoutForSelection(editor: Editor): boolean {
   const doc = editor.state.doc
   if (isProtectedPage(doc, editor.state.page)) return false
   const parents = editor.parentMap(doc)
-  const check = canRemoveAllAutoLayout(doc, editor.topSelection(), parents)
+  const check = canRemoveAllAutoLayout(doc, editor.topSelection(true), parents)
   if (!check.ok) {
     if (check.reason === 'locked') {
       editor.notify('请先解锁选中的图层及其父级', { key: 'lockedLayerEditBlocked' })
@@ -868,6 +900,19 @@ export function canDeleteContents(
   for (const id of removed) {
     if (protectedNodeReason(doc, id, scope) !== null) return { ok: false, reason: 'protected-page' }
     if (doc.nodes[id]?.locked) return { ok: false, reason: 'locked' }
+  }
+  // Fail closed if deleting descendants would remove a Main Component still
+  // referenced by any surviving external instance (directly or via swapComponent).
+  for (const id of removed) {
+    if (!doc.nodes[id]?.component) continue
+    const hasSurvivingInstance = Object.values(doc.nodes).some(candidate => {
+      if (removed.has(candidate.id) || !candidate.instance) return false
+      if (candidate.instance.componentId === id) return true
+      return Object.values(candidate.instance.overrides ?? {}).some(
+        fields => !!fields && typeof fields === 'object' && fields.swapComponent === id,
+      )
+    })
+    if (hasSurvivingInstance) return { ok: false, reason: 'referenced-main-component' }
   }
   // Fail closed if deleting descendants inside a Main Component would remove a
   // declared slot whose slotId is currently assigned on any instance.
@@ -993,10 +1038,33 @@ export function deleteContainerContentsInDoc(
     if (kept.length !== included.length) setSliceIncludedLayerIds(draft, candidate, kept)
   }
 
-  // Clean animations, prototype refs, pattern sources, and sketch metadata.
+  // Clear surviving text-on-path bindings referencing removed descendants.
+  for (const candidate of Object.values(draft.nodes)) {
+    const sourceId = readSketchNodeBinding(draft, candidate, 'sketchTextPathSource')
+    if (sourceId && removed.has(sourceId)) {
+      deleteSketchNodeBinding(draft, candidate, 'sketchTextPathSource')
+    }
+  }
+  const rawMetadata = draft.designSystem?.sketchContainers?.nodeMetadata
+  if (rawMetadata && typeof rawMetadata === 'object' && !Array.isArray(rawMetadata)) {
+    const nodeMetadata = rawMetadata as Record<string, unknown>
+    for (const [id, entry] of Object.entries(nodeMetadata)) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+      const bindings = (entry as { bindings?: Record<string, unknown> }).bindings
+      if (!bindings || typeof bindings !== 'object' || Array.isArray(bindings)) continue
+      if (typeof bindings.sketchTextPathSource === 'string' && removed.has(bindings.sketchTextPathSource)) {
+        delete bindings.sketchTextPathSource
+        if (!Object.keys(bindings).length) delete (entry as { bindings?: unknown }).bindings
+        if (!Object.keys(entry).length) delete nodeMetadata[id]
+      }
+    }
+  }
+
+  // Clean animations, prototype refs, pattern sources, dev measures, and sketch metadata.
   pruneAnimations(draft)
   cleanupDeletedPatternSources(draft, removed)
   cleanupDeletedNodeMetadata(draft, removed)
+  pruneDevMeasures(draft)
   prunePrototypeReferences(before, draft)
   return removed
 }
@@ -1006,7 +1074,7 @@ export function deleteSelectionContents(editor: Editor): boolean {
   const before = editor.state.doc
   if (isProtectedPage(before, editor.state.page)) return false
   const parents = editor.parentMap(before)
-  const roots = editor.topSelection()
+  const roots = editor.topSelection(true)
   const check = canDeleteContents(before, roots, parents)
   if (!check.ok) {
     if (check.reason === 'locked') {
@@ -1031,6 +1099,9 @@ export function figmaObjectCommandReason(
 ): string | undefined {
   const doc = editor.state.doc
   const parents = editor.parentMap(doc)
+  if (editor.readOnly) {
+    return localeText(locale, '文档处于只读模式，无法修改', 'Document is read-only and cannot be modified')
+  }
   const protectedReason = localeText(locale, '受保护页面为只读，无法修改', 'Protected or read-only pages cannot be modified')
   if (isProtectedPage(doc, editor.state.page)) return protectedReason
   if (command === 'push-instance-changes') {
@@ -1051,25 +1122,26 @@ export function figmaObjectCommandReason(
     return localeText(locale, '请选择主组件已缺失或归档的组件实例', 'Select an instance whose main component is archived or missing')
   }
   if (command === 'suggest-auto-layout') {
-    const check = canSuggestAutoLayout(doc, editor.topSelection(), parents)
+    const check = canSuggestAutoLayout(doc, editor.topSelection(true), parents)
     if (check.ok) return undefined
     if (check.reason === 'protected-page') return protectedReason
     if (check.reason === 'locked') return localeText(locale, '所选图层已锁定', 'The selection is locked')
     return localeText(locale, '请选择单个非分区的画框或编组', 'Select one frame or group (not a section)')
   }
   if (command === 'remove-all-auto-layout') {
-    const check = canRemoveAllAutoLayout(doc, editor.topSelection(), parents)
+    const check = canRemoveAllAutoLayout(doc, editor.topSelection(true), parents)
     if (check.ok) return undefined
     if (check.reason === 'protected-page') return protectedReason
     if (check.reason === 'locked') return localeText(locale, '选区或其嵌套自动布局图层已锁定', 'The selection or a nested auto-layout layer is locked')
     if (check.reason === 'instance-structure') return localeText(locale, '请先分离实例再移除自动布局', 'Detach the instance before removing auto layout')
     return localeText(locale, '所选图层及其子级没有自动布局', 'No auto layout found in selection or descendants')
   }
-  const check = canDeleteContents(doc, editor.topSelection(), parents)
+  const check = canDeleteContents(doc, editor.topSelection(true), parents)
   if (check.ok) return undefined
   if (check.reason === 'protected-page') return protectedReason
   if (check.reason === 'locked') return localeText(locale, '所选容器或其子图层已锁定', 'The container or a child layer is locked')
   if (check.reason === 'instance-structure') return localeText(locale, '实例内部结构由主组件控制，请先分离实例', 'Detach the instance before deleting its contents')
+  if (check.reason === 'referenced-main-component') return localeText(locale, '容器内包含仍被外部实例引用的主组件，请先分离或删除相关实例', 'Container holds a main component still referenced by external instances')
   if (check.reason === 'assigned-slot-descendant') return localeText(locale, '请先重置或分离已使用内部插槽的实例', 'Reset or detach instances using nested slots first')
   if (check.reason === 'empty-container') return localeText(locale, '所选容器为空', 'The selected container has no contents')
   return localeText(locale, '请选择包含子图层的画框、编组、分区或插槽', 'Select a frame, group, section, or slot with contents')

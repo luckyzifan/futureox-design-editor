@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { dismissModalBackdrop, modalKeyDown, useModalEscape, useModalOwnership } from './modal-keyboard'
 import type { SketchComponentCategory } from './SketchComponentsView'
 
 export function ConfirmAssetRemoval({
@@ -19,9 +19,11 @@ export function ConfirmAssetRemoval({
   focus: HTMLElement | null
 }) {
   const modal = useRef<HTMLElement>(null),
-    cancel = useRef<HTMLButtonElement>(null)
+    cancel = useRef<HTMLButtonElement>(null),
+    pointerDismissed = useRef(false)
   const [failed, setFailed] = useState(false)
   useModalOwnership(modal, cancel, focus)
+  useModalEscape(true, close)
   const template = category === 'frames' || category === 'graphics'
   const label =
     category === 'symbols'
@@ -71,10 +73,11 @@ export function ConfirmAssetRemoval({
   return createPortal(
     <div
       className="modal-backdrop sketch-library-backdrop"
-      onPointerDown={e => {
-        e.stopPropagation()
-        if (e.target === e.currentTarget) close()
+      onPointerDownCapture={e => {
+        if (e.target === e.currentTarget) dismissModalBackdrop(e, close, pointerDismissed)
       }}
+      onPointerDown={e => e.stopPropagation()}
+      onClick={e => dismissModalBackdrop(e, close, pointerDismissed)}
     >
       <section
         className="remote-modal sketch-library-preview"
@@ -100,6 +103,8 @@ export function ConfirmAssetRemoval({
           </button>
           <button
             type="button"
+            className="danger"
+            data-destructive="true"
             disabled={failed}
             onClick={() => {
               if (remove()) close()

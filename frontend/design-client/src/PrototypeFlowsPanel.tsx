@@ -3,10 +3,12 @@ import { AppSelect } from './AppSelect'
 import { useId, useMemo } from 'react'
 import { jumpToNode } from './canvas-navigation'
 import { DraftInput } from './DraftInput'
+import { useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
 import { isEffectivelyLocked } from './layer-lock'
 import { validFlowName, type DesignDocument } from './model'
 import { commitPendingEdits } from './pending-edits'
+import { isProtectedPage } from './protected-node'
 import {
   addPrototypeFlow, hasComponentSetAncestor, outerPrototypeFrame, prototypeFlowsOnPage, removePrototypeFlow,
   updatePrototypeFlow, validFlowDescription,
@@ -24,10 +26,12 @@ export function PrototypeFlowsPanel({ editor, doc, pageId, selection, onPreview 
   const en = locale === 'en'
   const title = en ? 'Prototype flows' : '原型流程'
   const id = useId()
+  const editorReadOnly = useEditorReadOnly(editor)
   const flows = useMemo(() => prototypeFlowsOnPage(doc, pageId), [doc, pageId])
   const parents = editor.parentMap()
+  const readOnly = editorReadOnly || isProtectedPage(doc, pageId)
   const selected = selection.length === 1 ? doc.nodes[selection[0]] : undefined
-  const canAdd = selected?.kind === 'frame' && !selected.componentSet && !isEffectivelyLocked(doc, selected.id, parents) &&
+  const canAdd = !readOnly && selected?.kind === 'frame' && !selected.componentSet && !isEffectivelyLocked(doc, selected.id, parents) &&
     !flows.some(flow => flow.startNode === selected.id) &&
     outerPrototypeFrame(doc, selected.id, parents) === selected.id &&
     !hasComponentSetAncestor(doc, selected.id, parents)
@@ -51,10 +55,14 @@ export function PrototypeFlowsPanel({ editor, doc, pageId, selection, onPreview 
   const run = (next: () => void) => {
     if (!editor.state.busy && !editor.interactionActive && commitPendingEdits(editor)) next()
   }
+  const runMutation = (next: () => void) => {
+    if (readOnly || editor.readOnly || isProtectedPage(editor.state.doc, pageId)) return
+    run(next)
+  }
   return <section className="prototype-flows" aria-labelledby={id}>
     <header>
       <h3 id={id}>{title}</h3>
-      <button type="button" disabled={!canAdd} onClick={() => run(() => {
+      <button type="button" disabled={!canAdd} onClick={() => runMutation(() => {
         if (!selected) return
         editor.change('添加流程起点', draft => addPrototypeFlow(draft, pageId, selected.id))
       })}>
@@ -62,11 +70,12 @@ export function PrototypeFlowsPanel({ editor, doc, pageId, selection, onPreview 
       </button>
     </header>
     {flows.map(flow => {
-      const flowLocked = isEffectivelyLocked(doc, flow.startNode, parents)
+      const flowLocked = readOnly || isEffectivelyLocked(doc, flow.startNode, parents)
       return <div className="prototype-flow" key={flow.id} data-flow-start={flow.startNode}>
       <DraftInput editor={editor} aria-label={en ? `Flow name · ${flow.name}` : `流程名称 · ${flow.name}`}
         disabled={flowLocked}
         value={flow.name} normalize={value => value.trim()} validate={validFlowName} onCommit={value => {
+          if (flowLocked || editor.readOnly || isProtectedPage(editor.state.doc, pageId)) return
           editor.change('重命名原型流程', draft => updatePrototypeFlow(draft, pageId, flow.id, { name: value }))
         }} />
       <DraftInput editor={editor} aria-label={en ? `Flow description · ${flow.name}` : `流程描述 · ${flow.name}`}
@@ -74,6 +83,7 @@ export function PrototypeFlowsPanel({ editor, doc, pageId, selection, onPreview 
         value={flow.description ?? ''} placeholder={en ? 'Flow description' : '流程描述'}
         normalize={value => value.trim()} validate={validFlowDescription}
         onCommit={value => {
+          if (flowLocked || editor.readOnly || isProtectedPage(editor.state.doc, pageId)) return
           editor.change('更新原型流程描述', draft => updatePrototypeFlow(draft, pageId, flow.id, { description: value }))
         }} />
       <label className="prototype-flow-start">
@@ -84,7 +94,8 @@ export function PrototypeFlowsPanel({ editor, doc, pageId, selection, onPreview 
           value={flow.startNode}
           options={[flow.startNode, ...freeFrames].map(frame => ({ value: frame, label: doc.nodes[frame].name }))}
           onChange={startNode => {
-            run(() => editor.change('移动原型流程起点', draft => updatePrototypeFlow(draft, pageId, flow.id, { startNode })))
+            if (flowLocked) return
+            runMutation(() => editor.change('移动原型流程起点', draft => updatePrototypeFlow(draft, pageId, flow.id, { startNode })))
           }}
         />
       </label>
@@ -97,7 +108,10 @@ export function PrototypeFlowsPanel({ editor, doc, pageId, selection, onPreview 
         })}><Crosshair size={14} aria-hidden="true" /></button>
         <button type="button" aria-label={en ? `Remove flow · ${flow.name}` : `移除流程 · ${flow.name}`}
           disabled={flowLocked}
-          onClick={() => run(() => editor.change('移除原型流程', draft => removePrototypeFlow(draft, pageId, flow.id)))}>
+          onClick={() => {
+            if (flowLocked) return
+            runMutation(() => editor.change('移除原型流程', draft => removePrototypeFlow(draft, pageId, flow.id)))
+          }}>
           <Trash2 size={14} aria-hidden="true" />
         </button>
       </div>

@@ -78,13 +78,4 @@ export function buildSketchManifestAdmission(raw: unknown, options?: {
 export function validateSketchCommandIndex(value: unknown):
   | { ok: true; value: SketchCommandIndex }
   | { ok: false; code: string; message: string }
-export function validateSketchManifestSubset(value: unknown): {
-  total: number
-  admitted: number
-  omitted: number
-  page: number | null
-  pageSize: number
-  pageCount: number | null
-  originalManifestBytes: number
-  manifestBytes: number
-} | null
+export function validateSketchManifestSubset(value: unknown): SketchManifestSubsetInfo | null

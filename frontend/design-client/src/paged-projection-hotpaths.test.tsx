@@ -139,7 +139,9 @@ describe('#6494 batch-rename safeRegex & AppSuggestionInput fixes', () => {
       })
       const btn = document.querySelector<HTMLButtonElement>('[data-testid="plugins-update-all"]')!
       await act(async () => { btn.click() })
-      expect(document.querySelector('[role="alert"]')?.textContent).toContain('Offline catalog error')
+      const alertText = document.querySelector('[role="alert"]')?.textContent ?? ''
+      expect(alertText).toMatch(/Failed to query plugin catalog|读取插件目录失败/)
+      expect(alertText).not.toContain('Offline catalog error')
       expect(document.querySelector('[role="status"]')?.textContent ?? '').not.toMatch(/All plugins are up to date|所有插件均为最新版本/)
     } finally {
       ;(window as { coreDesktop?: unknown }).coreDesktop = prevDesktop

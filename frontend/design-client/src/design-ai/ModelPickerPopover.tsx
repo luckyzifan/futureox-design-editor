@@ -8,6 +8,7 @@ import { createPortal } from 'react-dom'
 import { Brain, Check, ChevronDown, Eye, Search, Settings2 } from 'lucide-react'
 import { findModelMeta, findProviderPreset, formatTokenCount } from './provider-presets'
 import { useAgentText } from './agent-english'
+import { isCompositionKey } from '../modal-keyboard'
 
 export interface PickerProvider {
   id: string
@@ -74,8 +75,8 @@ export function ModelPickerPopover({
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([])
 
   useEffect(() => {
-    if (!active) setOpen(false)
-  }, [active])
+    if (!active || disabled) setOpen(false)
+  }, [active, disabled])
 
   const updatePosition = useCallback(() => {
     const trigger = triggerRef.current
@@ -118,8 +119,10 @@ export function ModelPickerPopover({
       if (rootRef.current?.contains(target) || popoverRef.current?.contains(target)) return
       setOpen(false)
     }
+    const onBlur = () => setOpen(false)
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (e.defaultPrevented || isCompositionKey(e)) return
         e.preventDefault()
         e.stopPropagation()
         setOpen(false)
@@ -127,12 +130,14 @@ export function ModelPickerPopover({
       }
     }
     window.addEventListener('resize', onResize)
+    window.addEventListener('blur', onBlur)
     document.addEventListener('scroll', onScroll, true)
     document.addEventListener('pointerdown', onDown, true)
     document.addEventListener('mousedown', onDown, true)
     document.addEventListener('keydown', onKey, true)
     return () => {
       window.removeEventListener('resize', onResize)
+      window.removeEventListener('blur', onBlur)
       document.removeEventListener('scroll', onScroll, true)
       document.removeEventListener('pointerdown', onDown, true)
       document.removeEventListener('mousedown', onDown, true)
@@ -206,6 +211,7 @@ export function ModelPickerPopover({
     : undefined
 
   const selectOption = (providerId: string, model: string, restoreFocus = false) => {
+    if (disabled) return
     onSelect(providerId, model)
     setOpen(false)
     setQuery('')
@@ -220,7 +226,7 @@ export function ModelPickerPopover({
       className="nomi-model-picker"
       ref={rootRef}
       onKeyDown={e => {
-        if (open && e.key === 'Escape') {
+        if (open && e.key === 'Escape' && !e.defaultPrevented && !isCompositionKey(e.nativeEvent)) {
           e.preventDefault()
           e.stopPropagation()
           setOpen(false)
@@ -233,17 +239,17 @@ export function ModelPickerPopover({
         type="button"
         className={`nomi-pill-btn nomi-model-trigger${open ? ' is-active' : ''}`}
         aria-label={`${tr('切换模型与套餐')}: ${label}`}
-        aria-expanded={open}
+        aria-expanded={open && !disabled}
         disabled={disabled}
         title={activeProvider ? `${activeProvider.name} · ${label}` : label}
-        onClick={() => setOpen(v => !v)}
+        onClick={() => { if (!disabled) setOpen(v => !v) }}
       >
         <span className="nomi-model-trigger-text">{label}</span>
         {activeProvider?.coding_plan && <span className="nomi-mini-tag">{tr("套餐")}</span>}
         <ChevronDown size={11} />
       </button>
 
-      {open && active && createPortal(
+      {open && active && !disabled && createPortal(
         <div
           ref={popoverRef}
           className="nomi-model-popover"
@@ -251,6 +257,7 @@ export function ModelPickerPopover({
           aria-label={tr("选择模型与供应商")}
           style={{ left: `${pos.left}px`, top: `${pos.top}px` }}
           onKeyDown={e => {
+            if (e.defaultPrevented || isCompositionKey(e.nativeEvent)) return
             if (e.key === 'Escape') {
               e.preventDefault()
               e.stopPropagation()
@@ -279,7 +286,7 @@ export function ModelPickerPopover({
               setActiveIndex(flatOptions.length - 1)
               return
             }
-            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+            if (e.key === 'Enter' && !isCompositionKey(e.nativeEvent)) {
               const target = e.target as HTMLElement | null
               if (target?.closest('.nomi-model-popover-footer')) return
               const picked = flatOptions[activeIndex >= 0 ? activeIndex : 0]

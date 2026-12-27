@@ -1,7 +1,11 @@
 import type { Editor } from '../engine'
 import { inverse, multiply, translate } from '../commands/affine'
+import { isProtectedPage } from '../fig-document'
+import { figmaDevMode } from '../figma-dev-mode'
 import { contoursToNetwork, worldMatrix } from '../geometry'
 import { materializedImageTransform } from '../image-crop'
+import { interfacePreference } from '../interface-preference'
+import { isEffectivelyLocked } from '../layer-lock'
 import { node, paint, type DesignNode, type Paint, type Point } from '../model'
 import { findNodePageId } from './design-changes'
 import { vectorizeBitmap, type VectorizeMode, type VectorizeResult } from './bitmap-vectorize'
@@ -13,10 +17,28 @@ const INSERT_GAP = 24
 
 export type SelectedImage = { node: DesignNode; uri: string }
 
+function assertImageWriteAllowed(editor: Editor, pageId: string, source?: DesignNode) {
+  if (editor.readOnly) {
+    throw new Error(editor.readOnlyMessage || '当前文档为只读，原图没有改动。')
+  }
+  if (interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode()) {
+    throw new Error('开发模式只能查看，不能修改文档')
+  }
+  if (!editor.state.doc.pages.some(item => item.id === pageId) || isProtectedPage(editor.state.doc, pageId)) {
+    throw new Error('当前页面为受保护的外部组件库或内部页，原图没有改动。')
+  }
+  if (source && isEffectivelyLocked(editor.state.doc, source.id)) {
+    throw new Error('选中的图层或父级已锁定，原图没有改动。')
+  }
+}
+
 export function selectedImageNode(editor: Editor): SelectedImage | undefined {
+  if (editor.readOnly) return undefined
+  if (interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode()) return undefined
+  if (isProtectedPage(editor.state.doc, editor.state.page)) return undefined
   if (editor.state.selection.length !== 1) return undefined
   const selected = editor.state.doc.nodes[editor.state.selection[0]]
-  if (!selected || selected.locked) return undefined
+  if (!selected || isEffectivelyLocked(editor.state.doc, selected.id)) return undefined
   const fills = selected.fills.filter(fill => fill.visible && fill.kind === 'image' && typeof fill.image === 'string')
   if (fills.length !== 1) return undefined
   const uri = embeddedRasterUri(editor.state.doc, fills[0].image)
@@ -71,6 +93,7 @@ export type TraceCommit = { frameId: string; pathCount: number; groupCount: numb
  * images inside translated, rotated, or scaled containers never jump away. */
 export function commitTracedImage(editor: Editor, source: DesignNode, result: VectorizeResult): TraceCommit {
   const pageId = findNodePageId(editor, source.id) ?? editor.state.page
+  assertImageWriteAllowed(editor, pageId)
   const frame = node('frame', 0, 0, source.width, source.height)
   frame.name = `矢量化 · ${source.name || source.kind}`.slice(0, 200)
   frame.fills = []
@@ -255,19 +278,23 @@ function encodePixels(image: { width: number; height: number; data: Uint8Clamped
  * and mirror-extended so original visible pixels stay 1:1 while preserving
  * `tile` and `adjust`; no generative model is called. */
 export async function commitExpandedImageContent(editor: Editor, source: DesignNode, aspect: ExpandAspect) {
+  const pageId = findNodePageId(editor, source.id) ?? editor.state.page
+  assertImageWriteAllowed(editor, pageId, source)
   const fillIndex = source.fills.findIndex(fill => fill.visible && fill.kind === 'image' && typeof fill.image === 'string')
   if (fillIndex < 0) throw new Error('选中的图层没有可扩展的图片填充。')
   const sourceFill = source.fills[fillIndex]
+  const sourceImage = sourceFill.image
+  if (typeof sourceImage !== 'string') throw new Error('选中的图层没有可扩展的图片填充。')
   const paintId = sourceFill.id
   const size = expandedSize(source.width, source.height, aspect)
   const nextWidth = Math.round(size.width * 100) / 100
   const nextHeight = Math.round(size.height * 100) / 100
   if (nextWidth === source.width && nextHeight === source.height) throw new Error('当前已经是这个比例，原图没有改动。')
   const hasActiveTile = Boolean(sourceFill.tile && sourceFill.tile.mode !== 'none')
-  let uri = sourceFill.image!
+  let uri = sourceImage
   let capped = false
   if (!hasActiveTile) {
-    const sourceUri = embeddedRasterUri(editor.state.doc, sourceFill.image)
+    const sourceUri = embeddedRasterUri(editor.state.doc, sourceImage)
     if (!sourceUri) throw new Error('缺少文档内嵌图片')
     const decoded = await decodeImageForExpand(sourceUri)
     const visible = extractVisibleImagePixels(decoded, sourceFill, source.width, source.height)
@@ -276,6 +303,7 @@ export async function commitExpandedImageContent(editor: Editor, source: DesignN
     uri = await encodePixels(expanded)
     capped = pixels.capped
   }
+  assertImageWriteAllowed(editor, pageId, source)
   const commit = editor.change(`扩图（${aspect}）`, draft => {
     const target = draft.nodes[source.id]
     if (!target) throw new Error('源图层已不存在。')
@@ -319,6 +347,11 @@ export function expandAspectFor(width: number, height: number): ExpandAspect {
  * or resampling the source bitmap. The image paint is switched to `contain`,
  * so the original pixels stay visible and the added area is transparent. */
 export function commitExpandedImage(editor: Editor, source: DesignNode, aspect: ExpandAspect) {
+  const pageId = findNodePageId(editor, source.id) ?? editor.state.page
+  assertImageWriteAllowed(editor, pageId, source)
+  const sourceFill = source.fills.find(fill => fill.visible && fill.kind === 'image' && typeof fill.image === 'string')
+  if (!sourceFill) throw new Error('选中的图层没有可扩展的图片填充。')
+  const paintId = sourceFill.id
   const size = expandedSize(source.width, source.height, aspect)
   const nextWidth = Math.round(size.width * 100) / 100
   const nextHeight = Math.round(size.height * 100) / 100
@@ -326,15 +359,15 @@ export function commitExpandedImage(editor: Editor, source: DesignNode, aspect: 
   const commit = editor.change(`扩图（${aspect}）`, draft => {
     const target = draft.nodes[source.id]
     if (!target) throw new Error('源图层已不存在。')
+    const fill = target.fills.find(item => item.id === paintId && item.visible && item.kind === 'image')
+      ?? target.fills.find(item => item.visible && item.kind === 'image')
+    if (!fill) throw new Error('源图层的图片填充已不存在。')
     target.width = nextWidth
     target.height = nextHeight
-    for (const fill of target.fills) {
-      if (fill.kind !== 'image') continue
-      fill.fit = 'contain'
-      // Clear any authored crop transform; keeping it would distort the image
-      // after the canvas extends beyond the original bounds.
-      fill.transform = [1, 0, 0, 1, 0, 0]
-    }
+    fill.fit = 'contain'
+    // Clear any authored crop transform; keeping it would distort the image
+    // after the canvas extends beyond the original bounds.
+    fill.transform = [1, 0, 0, 1, 0, 0]
   }, [source.id])
   if (commit.status !== 'committed') throw new Error('扩图没有通过文档校验，原图没有改动。')
   editor.notify(`已按 ${aspect} 扩展到 ${Math.round(nextWidth)}×${Math.round(nextHeight)}，可单步撤销`)

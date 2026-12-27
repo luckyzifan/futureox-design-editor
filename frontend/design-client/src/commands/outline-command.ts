@@ -1,7 +1,10 @@
+import { current, isDraft } from 'immer'
+import { pruneAnimations } from '../animation'
 import { isSlotHost } from '../component-slots'
+import { pruneDevMeasures } from '../dev-measures'
 import { cloneValue } from '../draft'
 import { editableNetwork } from '../editable-network'
-import { allParents, bounds, contoursToNetwork, inverse, multiply, worldMatrix, type ParentMap } from '../geometry'
+import { allParents, apply, bounds, clampConnectorPoint, contoursToNetwork, inverse, multiply, worldMatrix, type ParentMap } from '../geometry'
 import { kernelSvgPaths } from '../kernel/picking'
 import { isEffectivelyLocked } from '../layer-lock'
 import {
@@ -21,11 +24,13 @@ import {
 } from '../model'
 import { replaceSlotRoots } from '../node-edit-guards'
 import { pathNetwork } from '../path-network'
-import { cleanupDeletedNodeMetadata } from '../pattern-source-cleanup'
+import { cleanupDeletedNodeMetadata, cleanupDeletedPatternSources } from '../pattern-source-cleanup'
 import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from '../protected-node'
+import { prunePrototypeReferences } from '../prototype'
 import { applyTextOutlines, planTextOutlines, type OutlinePlan as TextOutlinePlan } from '../sketch-flatten-bitmap'
 import { pruneDeletedSliceIncludedLayerIds } from '../slice-ref-maintenance'
 import { strokeHasInk } from '../stroke-ink'
+import { pruneDeletedTextPathSources } from '../text-path-link'
 import { interfacePreference } from '../interface-preference'
 import { clearPrimitiveVectorProperties } from '../vector-geometry-bindings'
 import { contourVector, evaluateBooleanContainer, isCompatibleVectorBinding } from './flatten-command'
@@ -405,7 +410,26 @@ export function applyOutlinePlan(draft: DesignDocument, plan: OutlineBuildPlan):
     draft.schemaVersion = 4
   }
   for (const addition of plan.additions) draft.nodes[addition.id] = addition
-  const nodeParents = allParents(draft)
+  const hasReplace = plan.mutations.some(mutation => mutation.kind === 'replace')
+  const beforeSnapshot: DesignDocument | undefined = hasReplace
+    ? (isDraft(draft)
+      ? current(draft)
+      : {
+          ...draft,
+          nodes: { ...draft.nodes },
+          pages: draft.pages.map(page => ({ ...page, children: [...page.children] })),
+          ...(draft.animations ? { animations: [...draft.animations] } : {}),
+          ...(draft.prototype
+            ? {
+                prototype: {
+                  ...draft.prototype,
+                  ...(draft.prototype.flows ? { flows: [...draft.prototype.flows] } : {}),
+                },
+              }
+            : {}),
+        })
+    : undefined
+  const nodeParents = beforeSnapshot ? allParents(beforeSnapshot) : allParents(draft)
   const removedIds = new Set<string>()
   const removeTree = (id: string) => {
     for (const child of [...(draft.nodes[id]?.children ?? [])]) removeTree(child)
@@ -432,8 +456,6 @@ export function applyOutlinePlan(draft: DesignDocument, plan: OutlineBuildPlan):
           sourceNode: source,
           outlineReplacement: true,
         })
-      } else {
-        pruneDeletedSliceIncludedLayerIds(draft, new Set([mutation.sourceId]), draft)
       }
       removeTree(mutation.sourceId)
     } else {
@@ -453,7 +475,45 @@ export function applyOutlinePlan(draft: DesignDocument, plan: OutlineBuildPlan):
       list.splice(at < 0 ? list.length : at + 1, 0, ...mutation.outlines.map(outline => outline.id))
     }
   }
-  if (removedIds.size) {
+  if (removedIds.size && beforeSnapshot) {
+    for (const candidate of Object.values(draft.nodes)) {
+      const conn = candidate.connector
+      if (!conn) continue
+      for (const side of ['from', 'to'] as const) {
+        const ep = conn[side]
+        if (!ep.nodeId || !removedIds.has(ep.nodeId)) continue
+        const old = beforeSnapshot.nodes[ep.nodeId]
+        if (old && ep.anchor) {
+          const pt = clampConnectorPoint(apply(worldMatrix(beforeSnapshot, ep.nodeId, nodeParents), {
+            x: old.width * ep.anchor.x,
+            y: old.height * ep.anchor.y,
+          }))
+          if (pt) ep.point = pt
+        }
+        delete ep.nodeId
+        delete ep.anchor
+      }
+    }
+    if (draft.reviews?.length) {
+      draft.reviews = draft.reviews.filter(
+        review => !(review.kind === 'annotation' && review.nodeId && removedIds.has(review.nodeId)),
+      )
+      for (const review of draft.reviews) {
+        if (!review.nodeId || !removedIds.has(review.nodeId)) continue
+        if (beforeSnapshot.nodes[review.nodeId]) {
+          review.position = apply(worldMatrix(beforeSnapshot, review.nodeId, nodeParents), review.position)
+        }
+        delete review.nodeId
+      }
+    }
+    pruneAnimations(draft)
+    cleanupDeletedPatternSources(draft, removedIds)
+    pruneDeletedTextPathSources(draft, removedIds)
+    cleanupDeletedNodeMetadata(draft, removedIds)
+    pruneDevMeasures(draft)
+    prunePrototypeReferences(beforeSnapshot, draft)
+    pruneDeletedSliceIncludedLayerIds(draft, removedIds, beforeSnapshot)
+  } else if (removedIds.size) {
     cleanupDeletedNodeMetadata(draft, removedIds)
   }
 }

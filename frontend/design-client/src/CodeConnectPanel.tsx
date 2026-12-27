@@ -2,7 +2,9 @@ import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type
 import { createPortal } from 'react-dom'
 import { AppSelect } from './AppSelect'
 import { AppSuggestionInput } from './AppSuggestionInput'
+import { useEditorReadOnlyMessage } from './editor-selectors'
 import type { Editor } from './engine'
+import { figmaDevMode, useFigmaDevMode } from './figma-dev-mode'
 import type { DesignDocument } from './model'
 import { interfacePreference, useInterfacePreferences, type InterfaceLocale } from './interface-preference'
 import { dismissModalBackdrop, modalKeyDown, useModalOwnership } from './modal-keyboard'
@@ -58,7 +60,7 @@ type Copy = {
   saveButton: string
   cancelEdit: string
   mappingsTitle: string
-  mappingsCount: (count: number, max: number) => string
+  mappingsCount: (count: number, max: number, stale?: number) => string
   mappingsEmpty: string
   edit: string
   remove: string
@@ -121,7 +123,7 @@ const COPY: Record<InterfaceLocale, Copy> = {
     saveButton: '保存更改',
     cancelEdit: '取消编辑',
     mappingsTitle: '本地映射',
-    mappingsCount: (count, max) => `${count} / ${max}`,
+    mappingsCount: (count, max, stale = 0) => (stale > 0 ? `${count} / ${max}（含 ${stale} 条已失效）` : `${count} / ${max}`),
     mappingsEmpty: '此文档还没有会话本地的 Code Connect 映射。',
     edit: '编辑',
     remove: '移除',
@@ -182,7 +184,7 @@ const COPY: Record<InterfaceLocale, Copy> = {
     saveButton: 'Save changes',
     cancelEdit: 'Cancel edit',
     mappingsTitle: 'Local mappings',
-    mappingsCount: (count, max) => `${count} / ${max}`,
+    mappingsCount: (count, max, stale = 0) => (stale > 0 ? `${count} / ${max} (${stale} stale)` : `${count} / ${max}`),
     mappingsEmpty: 'This document has no session-local Code Connect mappings yet.',
     edit: 'Edit',
     remove: 'Remove',
@@ -287,6 +289,12 @@ function targetOptionLabel(text: Copy, target: CodeConnectTarget): string {
   return `${target.name} · ${roleLabel(text, target.role)} · ${target.nodeId}`
 }
 
+const FIGMA_DEV_ONLY_MESSAGE = '开发模式只能查看，不能修改文档'
+
+function isCodeConnectWriteBlocked(readOnlyMessage: string | undefined, devMode: boolean): boolean {
+  return !!readOnlyMessage && !(devMode && readOnlyMessage === FIGMA_DEV_ONLY_MESSAGE)
+}
+
 export function CodeConnectDialog({ editor, initialNodeId, onClose, locale: localeOverride, returnFocus }: {
   editor: Editor
   initialNodeId?: string
@@ -297,6 +305,9 @@ export function CodeConnectDialog({ editor, initialNodeId, onClose, locale: loca
   const preferences = useInterfacePreferences()
   const text = copyFor(localeOverride ?? preferences.locale)
   const state = useSyncExternalStore(editor.subscribe, editor.snapshot)
+  const readOnlyMessage = useEditorReadOnlyMessage(editor)
+  const devMode = useFigmaDevMode()
+  const readOnlyBlocked = isCodeConnectWriteBlocked(readOnlyMessage, devMode)
   const doc = state.doc
   const { host, mappings, loadError } = useDocumentCodeConnect(doc)
   const collected = useMemo(() => collectCodeConnectTargets(doc), [doc])
@@ -304,7 +315,8 @@ export function CodeConnectDialog({ editor, initialNodeId, onClose, locale: loca
     mapping,
     reference: codeConnectMappingReferenceStatus(doc, mapping),
   })), [mappings, doc])
-  const activeMappingCount = mappingViews.filter(view => view.reference.valid).length
+  const totalMappingCount = mappingViews.length
+  const staleMappingCount = mappingViews.filter(view => !view.reference.valid).length
   const [form, setForm] = useState<FormState>(() => ({
     nodeId: initialTargetId(editor.state.doc, editor.state.selection, initialNodeId),
     label: '',
@@ -320,11 +332,32 @@ export function CodeConnectDialog({ editor, initialNodeId, onClose, locale: loca
   const pointerDismissed = useRef(false)
   const mountedRef = useRef(true)
   const docIdRef = useRef(doc.id)
+  const prevDocIdRef = useRef(doc.id)
   docIdRef.current = doc.id
   useEffect(() => {
     mountedRef.current = true
     return () => { mountedRef.current = false }
   }, [])
+  useEffect(() => {
+    if (prevDocIdRef.current === doc.id) return
+    prevDocIdRef.current = doc.id
+    setEditingKey(null)
+    setError(null)
+    setStatus('')
+    setForm({
+      nodeId: initialTargetId(editor.state.doc, editor.state.selection),
+      label: '',
+      componentName: '',
+      source: '',
+      snippet: '',
+    })
+  }, [doc.id, editor])
+  useEffect(() => {
+    if (readOnlyBlocked && editingKey) {
+      setEditingKey(null)
+      setError(null)
+    }
+  }, [readOnlyBlocked, editingKey])
   const listId = useId()
   const errorId = `${listId}-error`
   useModalOwnership(dialogRef, closeRef, returnFocus)
@@ -345,6 +378,7 @@ export function CodeConnectDialog({ editor, initialNodeId, onClose, locale: loca
     if (!editingKey) setError(null)
   }
   const editMapping = (mapping: CodeConnectMapping) => {
+    if (readOnlyBlocked || isCodeConnectWriteBlocked(editor.readOnlyMessage, figmaDevMode())) return
     setEditingKey(codeConnectMappingKey(mapping.nodeId, mapping.label))
     setForm({
       nodeId: mapping.nodeId,
@@ -375,6 +409,7 @@ export function CodeConnectDialog({ editor, initialNodeId, onClose, locale: loca
   }
   const save = (event: FormEvent) => {
     event.preventDefault()
+    if (readOnlyBlocked || isCodeConnectWriteBlocked(editor.readOnlyMessage, figmaDevMode())) return
     const draft: CodeConnectDraft = {
       nodeId: form.nodeId,
       label: form.label.trim(),
@@ -405,6 +440,7 @@ export function CodeConnectDialog({ editor, initialNodeId, onClose, locale: loca
     setStatus(host ? text.persistentRemoved : text.removed)
   }
   const remove = (mapping: CodeConnectMapping) => {
+    if (readOnlyBlocked || isCodeConnectWriteBlocked(editor.readOnlyMessage, figmaDevMode())) return
     const key = codeConnectMappingKey(mapping.nodeId, mapping.label)
     if (!host) {
       applyRemoveResult(key, removeCodeConnectMapping(doc.id, key))
@@ -466,7 +502,7 @@ export function CodeConnectDialog({ editor, initialNodeId, onClose, locale: loca
               </>}
               <h3 className="code-connect-section-title">
                 {text.mappingsTitle} <span className="code-connect-table-note" data-testid="code-connect-mapping-count">
-                  {text.mappingsCount(activeMappingCount, CODE_CONNECT_LIMITS.maxMappings)}
+                  {text.mappingsCount(totalMappingCount, CODE_CONNECT_LIMITS.maxMappings, staleMappingCount)}
                 </span>
               </h3>
               {mappingViews.length === 0 ? <p className="code-connect-notice" data-testid="code-connect-mappings-empty">
@@ -490,10 +526,10 @@ export function CodeConnectDialog({ editor, initialNodeId, onClose, locale: loca
                         <pre className="code-connect-snippet">{mapping.snippet}</pre>
                       </details>}
                       <div className="code-connect-actions">
-                        <button type="button" className="dialog-btn" data-testid="code-connect-edit" disabled={stale}
+                        <button type="button" className="dialog-btn" data-testid="code-connect-edit" disabled={readOnlyBlocked || stale}
                           aria-label={`${text.edit} ${mapping.componentName} (${mapping.label})`}
                           onClick={() => editMapping(mapping)}>{text.edit}</button>
-                        <button type="button" className="dialog-btn" data-testid="code-connect-remove"
+                        <button type="button" className="dialog-btn" data-testid="code-connect-remove" disabled={readOnlyBlocked}
                           aria-label={`${text.remove} ${mapping.componentName} (${mapping.label})`}
                           onClick={() => remove(mapping)}>{text.remove}</button>
                       </div>
@@ -510,6 +546,7 @@ export function CodeConnectDialog({ editor, initialNodeId, onClose, locale: loca
                   <AppSelect
                     triggerTestId="code-connect-target-select"
                     ariaLabel={text.targetField}
+                    disabled={readOnlyBlocked}
                     ariaInvalid={error?.field === 'nodeId' || undefined}
                     ariaDescribedBy={error?.field === 'nodeId' ? errorId : undefined}
                     value={form.nodeId}
@@ -523,6 +560,7 @@ export function CodeConnectDialog({ editor, initialNodeId, onClose, locale: loca
                 <label className="dialog-field">
                   <span>{text.labelField}</span>
                   <AppSuggestionInput type="text" data-testid="code-connect-label" aria-label={text.labelField}
+                    disabled={readOnlyBlocked}
                     suggestions={CODE_CONNECT_LABELS}
                     value={form.label} maxLength={CODE_CONNECT_LIMITS.maxLabel}
                     placeholder="React" aria-invalid={error?.field === 'label' || undefined}
@@ -533,6 +571,7 @@ export function CodeConnectDialog({ editor, initialNodeId, onClose, locale: loca
                 <label className="dialog-field">
                   <span>{text.componentNameField}</span>
                   <input type="text" data-testid="code-connect-component-name" aria-label={text.componentNameField}
+                    disabled={readOnlyBlocked}
                     value={form.componentName} maxLength={CODE_CONNECT_LIMITS.maxComponentName}
                     placeholder="Button" aria-invalid={error?.field === 'componentName' || undefined}
                     aria-describedby={error?.field === 'componentName' ? errorId : undefined}
@@ -541,6 +580,7 @@ export function CodeConnectDialog({ editor, initialNodeId, onClose, locale: loca
                 <label className="dialog-field">
                   <span>{text.sourceField}</span>
                   <input type="text" data-testid="code-connect-source" aria-label={text.sourceField}
+                    disabled={readOnlyBlocked}
                     value={form.source} maxLength={CODE_CONNECT_LIMITS.maxSource}
                     placeholder={text.sourcePlaceholder} aria-invalid={error?.field === 'source' || undefined}
                     aria-describedby={error?.field === 'source' ? errorId : undefined}
@@ -549,6 +589,7 @@ export function CodeConnectDialog({ editor, initialNodeId, onClose, locale: loca
                 <label className="dialog-field">
                   <span>{text.snippetField}</span>
                   <textarea data-testid="code-connect-snippet" aria-label={text.snippetField}
+                    disabled={readOnlyBlocked}
                     value={form.snippet} maxLength={CODE_CONNECT_LIMITS.maxSnippet}
                     aria-invalid={error?.field === 'snippet' || undefined}
                     aria-describedby={error?.field === 'snippet' ? errorId : undefined}
@@ -556,7 +597,7 @@ export function CodeConnectDialog({ editor, initialNodeId, onClose, locale: loca
                   <small>{text.snippetHint}</small>
                 </label>
                 <div className="code-connect-actions">
-                  <button type="submit" className="dialog-btn primary" data-testid="code-connect-save">
+                  <button type="submit" className="dialog-btn primary" data-testid="code-connect-save" disabled={readOnlyBlocked}>
                     {editingKey ? text.saveButton : text.addButton}
                   </button>
                   {editingKey && <button type="button" className="dialog-btn" data-testid="code-connect-cancel-edit" onClick={cancelEdit}>

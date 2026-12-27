@@ -242,7 +242,7 @@ describe('#6567 Color variable eyedropper defects', () => {
     expect(updatedRect.fills).toHaveLength(1)
     expect(updatedRect.fills[0].color).toBe('#11aa22')
     expect(updatedRect.bindings?.['fills.0.color']).toBe('vGreen')
-    expect(updatedRect.styleRefs).toBeUndefined()
+    expect(updatedRect.styleRefs).toEqual({ fills: 'fillStyle' })
     expect(updatedRect.sketchLayerStyleOverridden).toBe(true)
   })
 

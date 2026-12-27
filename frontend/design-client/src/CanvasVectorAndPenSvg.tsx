@@ -774,8 +774,28 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
           locale={locale}
           onDragStartOffset={(e) => onStartTextPathHandleDrag(textPathNode.id, 'offset', e)}
           onDragNormalOffset={(e) => onStartTextPathHandleDrag(textPathNode.id, 'normal', e)}
+          onNudgeStartOffset={(delta) => {
+            if (editor.readOnly || editor.interactionActive || !commitPendingEdits(editor)) return
+            editor.update(
+              [textPathNode.id],
+              (target) => {
+                if (target.textPath) target.textPath.offset = Math.max(-10000, Math.min(10000, target.textPath.offset + delta))
+              },
+              '沿路径偏移',
+            )
+          }}
+          onNudgeNormalOffset={(delta) => {
+            if (editor.readOnly || editor.interactionActive || !commitPendingEdits(editor)) return
+            editor.update(
+              [textPathNode.id],
+              (target) => {
+                if (target.textPath) target.textPath.normal = Math.max(-1000, Math.min(1000, target.textPath.normal + delta))
+              },
+              '路径基线偏移',
+            )
+          }}
           onFlipDirection={() => {
-            if (editor.interactionActive || !commitPendingEdits(editor)) return
+            if (editor.readOnly || editor.interactionActive || !commitPendingEdits(editor)) return
             editor.update(
               [textPathNode.id],
               (target) => {

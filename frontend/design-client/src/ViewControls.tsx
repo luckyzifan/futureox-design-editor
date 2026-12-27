@@ -14,9 +14,21 @@ import { NumberField } from './fields'
 import { PendingEditContext } from './pending-edit-context'
 import { Check, ChevronRight } from 'lucide-react'
 import { memo, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { createPortal } from 'react-dom'
 import { useEditorPanelSlice } from './editor-selectors'
 import { AppSelect } from './AppSelect'
+import { bodyPortalScale } from './menu-placement-scale'
 import { wholeRowsMaxHeight } from './menu-rows'
+import { isCompositionKey } from './modal-keyboard'
+
+function hidePopoverSafe(panel: HTMLElement | null) {
+  if (!panel || typeof panel.hidePopover !== 'function') return
+  try {
+    panel.hidePopover()
+  } catch (error) {
+    void error
+  }
+}
 
 const noopSubscribe = () => () => {}
 
@@ -221,7 +233,8 @@ export function ViewControls({
   }
   useEffect(() => {
     const dismiss = (event: Event) => {
-      if (menu.current && !menu.current.contains(event.target as Node)) closeMenu()
+      const target = event.target as Node | null
+      if (menu.current && !menu.current.contains(target) && !menuBody.current?.contains(target)) closeMenu()
     }
     const blur = () => closeMenu()
     document.addEventListener('pointerdown', dismiss, true); window.addEventListener('blur', blur)
@@ -241,12 +254,12 @@ export function ViewControls({
       if (frame !== undefined) cancelAnimationFrame(frame)
     }
   }, [menuOpen])
-  useEffect(() => {
+  useLayoutEffect(() => {
     const root = menu.current
     if (!root) return
     const fit = (event?: Event) => {
       if (event && event.type === 'toggle' && event.target !== root) return
-      const body = root.querySelector<HTMLElement>('.view-menu-body')
+      const body = menuBody.current ?? root.querySelector<HTMLElement>('.view-menu-body')
       if (!body) return
       if (!root.open) {
         body.style.position = ''
@@ -259,24 +272,26 @@ export function ViewControls({
         body.style.overflowY = ''
         return
       }
-      if (sketch && root.closest('.sketch-window-zoom')) {
-        // Detach from `.editor-header.sketch-window-toolbar` overflow-x:auto clipping
-        // (<=900px) by fixing the popover directly beneath the zoom summary button.
+      if (sketchToolbarZoom || (sketch && root.closest('.sketch-window-zoom'))) {
         const summary = root.querySelector<HTMLElement>(':scope > summary')
         const anchor = summary?.getBoundingClientRect()
-        const width = Math.max(body.offsetWidth, 238)
+        const scale = sketchToolbarZoom ? bodyPortalScale() : 1
+        const rawWidth = Math.max(body.offsetWidth, 238)
+        const visualWidth = rawWidth * scale
         const top = anchor && anchor.height > 0 ? Math.max(8, Math.round(anchor.bottom + 6)) : 52
-        const rawLeft = anchor && anchor.width > 0 ? Math.round(anchor.right - width) : window.innerWidth - width - 8
-        const left = Math.max(8, Math.min(window.innerWidth - width - 8, rawLeft))
+        const rawLeft = anchor && anchor.width > 0 ? Math.round(anchor.right - visualWidth) : window.innerWidth - visualWidth - 8
+        const left = Math.max(8, Math.min(window.innerWidth - visualWidth - 8, rawLeft))
         body.style.position = 'fixed'
-        body.style.zIndex = '820'
+        body.style.zIndex = sketchToolbarZoom ? '940' : '820'
         body.style.top = `${top}px`
         body.style.left = `${left}px`
         body.style.right = 'auto'
         body.style.bottom = 'auto'
-        const available = Math.max(180, Math.floor(window.innerHeight - top - 8))
+        body.style.maxHeight = ''
+        const available = Math.max(180, Math.floor((window.innerHeight - top - 8) / scale))
         body.style.maxHeight = `${wholeRowsMaxHeight(body, available)}px`
         body.style.overflowY = 'auto'
+        updateMenuScroll()
         return
       }
       if (sketch || !root.closest('.properties-zoom')) {
@@ -285,14 +300,17 @@ export function ViewControls({
       }
       const top = body.getBoundingClientRect().top
       const available = Math.max(180, Math.floor(window.innerHeight - top - 8))
+      body.style.maxHeight = ''
       body.style.maxHeight = `${wholeRowsMaxHeight(body, available)}px`
+      updateMenuScroll()
     }
     const onScroll = (event: Event) => {
       if (!root.open) return
-      const body = root.querySelector<HTMLElement>('.view-menu-body')
+      const body = menuBody.current ?? root.querySelector<HTMLElement>('.view-menu-body')
       if (body && event.target instanceof Node && body.contains(event.target)) return
       fit()
     }
+    if (menuOpen) fit()
     root.addEventListener('toggle', fit)
     window.addEventListener('resize', fit)
     document.addEventListener('scroll', onScroll, true)
@@ -301,7 +319,7 @@ export function ViewControls({
       window.removeEventListener('resize', fit)
       document.removeEventListener('scroll', onScroll, true)
     }
-  }, [sketch])
+  }, [sketch, sketchToolbarZoom, menuOpen])
   useLayoutEffect(() => {
     if (!pixelOpen && !outlineOpen) return
     // A canvas right-click must dismiss both levels of this menu and still
@@ -316,9 +334,9 @@ export function ViewControls({
   }, [pixelOpen, outlineOpen])
   useLayoutEffect(() => {
     const panel = pixelList.current, trigger = pixelTrigger.current
-    const body = menu.current?.querySelector('.view-menu-body')
+    const body = menuBody.current ?? menu.current?.querySelector('.view-menu-body')
     if (!pixelOpen || !panel || !trigger || !body) return
-    panel.showPopover?.()
+    try { panel.showPopover?.() } catch (error) { void error }
     const place = () => {
       const anchor = trigger.getBoundingClientRect(), parent = body.getBoundingClientRect()
       const left = parent.left - panel.offsetWidth - 4
@@ -329,13 +347,17 @@ export function ViewControls({
     panel.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus({ preventScroll: true })
     window.addEventListener('resize', place)
     body.addEventListener('scroll', place)
-    return () => { window.removeEventListener('resize', place); body.removeEventListener('scroll', place) }
+    return () => {
+      window.removeEventListener('resize', place)
+      body.removeEventListener('scroll', place)
+      hidePopoverSafe(panel)
+    }
   }, [pixelOpen])
   useLayoutEffect(() => {
     const panel = outlineList.current, trigger = outlineTrigger.current
-    const body = menu.current?.querySelector('.view-menu-body')
+    const body = menuBody.current ?? menu.current?.querySelector('.view-menu-body')
     if (!outlineOpen || !panel || !trigger || !body) return
-    panel.showPopover?.()
+    try { panel.showPopover?.() } catch (error) { void error }
     const place = () => {
       const anchor = trigger.getBoundingClientRect(), parent = body.getBoundingClientRect()
       const width = panel.offsetWidth || 216
@@ -349,7 +371,11 @@ export function ViewControls({
     first?.focus({ preventScroll: true })
     window.addEventListener('resize', place)
     body.addEventListener('scroll', place)
-    return () => { window.removeEventListener('resize', place); body.removeEventListener('scroll', place) }
+    return () => {
+      window.removeEventListener('resize', place)
+      body.removeEventListener('scroll', place)
+      hidePopoverSafe(panel)
+    }
   }, [outlineOpen])
   const zoom = (value: number) => {
     // Parked wheel cameras must land before button math: otherwise the next
@@ -391,7 +417,7 @@ export function ViewControls({
       onPointerDown={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
       onKeyDownCapture={(e) => {
-        if (!menu.current?.open) return
+        if (!menu.current?.open || isCompositionKey(e.nativeEvent)) return
         if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return
         const target = e.target as HTMLElement | null
         if (!target) return
@@ -399,7 +425,7 @@ export function ViewControls({
         if (target.closest('.pixel-preview-submenu [role="menu"], .view-outline-submenu [role="menu"], .app-select, .app-select-menu') || target.tagName === 'SELECT') return
         if (target.tagName === 'TEXTAREA' || target.getAttribute('role') === 'spinbutton' ||
             (target.tagName === 'INPUT' && (target as HTMLInputElement).type !== 'checkbox')) return
-        const body = menu.current.querySelector<HTMLElement>('.view-menu-body')
+        const body = menuBody.current ?? menu.current.querySelector<HTMLElement>('.view-menu-body')
         if (!body) return
         const items = [...body.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled)')]
           .filter(el => !el.closest('.pixel-preview-submenu [role="menu"], .view-outline-submenu [role="menu"], .app-select-menu'))
@@ -417,10 +443,13 @@ export function ViewControls({
       }}
       onKeyDown={(e) => {
         // Global ⌘K belongs to the command search even while this menu is
-        // open. Stopping every key left the compositor's menu permanently
-        // armed and blocked the palette.
-        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') return
-        if (e.key === 'Escape' && menu.current?.open) {
+        // open. Close the view menu before letting ⌘K propagate so the two
+        // overlays never overlap.
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+          if (menu.current?.open) closeMenu()
+          return
+        }
+        if (!isCompositionKey(e.nativeEvent) && e.key === 'Escape' && menu.current?.open) {
           e.stopPropagation(); closeMenu(true); e.preventDefault(); return
         }
         const target = e.target as HTMLElement | null
@@ -446,21 +475,26 @@ export function ViewControls({
         }
       }}>
         <ViewZoomSummary editor={editor} sketch={sketch} label={text.zoomView} />
-        <div ref={menuBody} className="view-menu-body" data-testid="view-menu-body" data-sketch-zoom-menu={sketchToolbarZoom || undefined} onScroll={updateMenuScroll} role={menuOpen ? 'dialog' : undefined} aria-label={menuOpen ? label('视图菜单', 'View menu') : undefined}>
-          <div className="menu-scroll-hint" data-direction="top" data-testid="view-menu-scroll-top" data-visible={menuScroll.top || undefined} aria-hidden="true" />
-          {sketchToolbarZoom ? <>
+        {sketchToolbarZoom ? (menuOpen && createPortal(
+          <div ref={menuBody} className="view-menu-body" data-testid="view-menu-body" data-sketch-zoom-menu="true" data-ui-mode={uiMode}
+            onPointerDown={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()} onScroll={updateMenuScroll}
+            role="dialog" aria-label={label('视图菜单', 'View menu')}>
+            <div className="menu-scroll-hint" data-direction="top" data-testid="view-menu-scroll-top" data-visible={menuScroll.top || undefined} aria-hidden="true" />
             <button type="button" data-testid="sketch-zoom-tool" aria-pressed={viewState.tool === 'zoom'}
               onClick={() => { editor.set({ tool: 'zoom' }); closeMenu() }}>
               <span className="view-submenu-check" aria-hidden="true">{viewState.tool === 'zoom' && <Check size={13} />}</span>
               {label('缩放', 'Zoom')}{zoomToolKey && <kbd>{zoomToolKey}</kbd>}
             </button>
             <hr className="view-menu-divider" />
+            <ViewZoomNumberField editor={editor} sketch={sketch} active={menuOpen} label={text.zoomRatio} onZoom={zoom} onCloseMenu={closeMenu} />
+            <ViewZoomPresets editor={editor} sketch={sketch} active={menuOpen} locale={locale} zoom50Key={zoom50Key} zoom100Key={zoom100Key} zoom200Key={zoom200Key} onZoom={zoom} onCloseMenu={closeMenu} />
+            <hr className="view-menu-divider" />
             <button type="button" data-testid="sketch-zoom-in" title={text.zoomIn}
-              onClick={() => { stepZoom(1); closeMenu(true) }}>
+              onClick={() => { stepZoom(1) }}>
               {label('放大', 'Zoom In')}{zoomInKey && <kbd>{zoomInKey}</kbd>}
             </button>
             <button type="button" data-testid="sketch-zoom-out" title={text.zoomOut}
-              onClick={() => { stepZoom(-1); closeMenu(true) }}>
+              onClick={() => { stepZoom(-1) }}>
               {label('缩小', 'Zoom Out')}{zoomOutKey && <kbd>{zoomOutKey}</kbd>}
             </button>
             <button type="button" data-testid="sketch-zoom-actual"
@@ -490,7 +524,12 @@ export function ViewControls({
               }}>
               {label('居中选中项', 'Center Selection')}{centerKey && <kbd>{centerKey}</kbd>}
             </button>
-          </> : <>
+            <div className="menu-scroll-hint" data-direction="bottom" data-testid="view-menu-scroll-bottom" data-visible={menuScroll.bottom || undefined} aria-hidden="true" />
+          </div>,
+          document.body,
+        )) : (
+        <div ref={menuBody} className="view-menu-body" data-testid="view-menu-body" onScroll={updateMenuScroll} role={menuOpen ? 'dialog' : undefined} aria-label={menuOpen ? label('视图菜单', 'View menu') : undefined}>
+          <div className="menu-scroll-hint" data-direction="top" data-testid="view-menu-scroll-top" data-visible={menuScroll.top || undefined} aria-hidden="true" />
           {sketch && zoomSteps}
           <ViewZoomNumberField editor={editor} sketch={sketch} active={menuOpen} label={text.zoomRatio} onZoom={zoom} onCloseMenu={closeMenu} />
           {!sketch && zoomSteps}
@@ -562,6 +601,7 @@ export function ViewControls({
               }}>{text.pixelPreview}{viewState.pixelPreview > 0 && <small className="pixel-preview-badge">{viewState.pixelPreview}×</small>}{pixelPreviewKey && <kbd>{pixelPreviewKey}</kbd>}<ChevronRight size={14} aria-hidden="true" /></button>
             {pixelOpen && <div ref={pixelList} id={pixelId} popover="manual" role="menu" aria-label={text.pixelPreview}
               onKeyDown={event => {
+                if (isCompositionKey(event.nativeEvent)) return
                 if (event.key === 'Escape' || event.key === 'ArrowLeft') {
                   event.preventDefault(); event.stopPropagation()
                   pixelTrigger.current?.focus({ preventScroll: true })
@@ -688,6 +728,7 @@ export function ViewControls({
               {outlineOpen && <div ref={outlineList} id={outlineId} popover="manual" role="menu"
                 data-testid="view-outline-submenu" aria-label={label('轮廓', 'Outlines')}
                 onKeyDown={event => {
+                  if (isCompositionKey(event.nativeEvent)) return
                   if (event.key === 'Escape' || event.key === 'ArrowLeft') {
                     event.preventDefault(); event.stopPropagation()
                     outlineTrigger.current?.focus({ preventScroll: true })
@@ -741,9 +782,9 @@ export function ViewControls({
               </label>
             </details>
           ))}
-          </>}
           <div className="menu-scroll-hint" data-direction="bottom" data-testid="view-menu-scroll-bottom" data-visible={menuScroll.bottom || undefined} aria-hidden="true" />
         </div>
+        )}
       </details>
       {!compact && <><button type="button" title={text.zoomIn} onClick={() => stepZoom(1)}>
         ＋

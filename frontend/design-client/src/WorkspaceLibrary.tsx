@@ -4,7 +4,7 @@ import { History, RefreshCw, Search, Trash2 } from 'lucide-react'
 import { FileMark } from './chrome-icons'
 import type { DesktopSession } from './desktop-session'
 import type { WorkspaceDocument } from './desktop'
-import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { dismissModalBackdrop, modalKeyDown, useModalEscape, useModalOwnership } from './modal-keyboard'
 import { formatLocalTimestamp, libraryHistoryTitle, libraryVersionLine, useProfessionalDialogText } from './professional-dialog-messages'
 
 const PAGE_SIZE = 50
@@ -20,14 +20,18 @@ export function WorkspaceLibrary({ session, onClose }: { session: DesktopSession
   const [busy, setBusy] = useState(false), [error, setError] = useState('')
   const [hasMore, setHasMore] = useState(false), [cursor, setCursor] = useState<LibraryCursor | undefined>(undefined)
   const [confirm, setConfirm] = useState<TrashConfirm | null>(null)
-  const panel = useRef<HTMLElement>(null), search = useRef<HTMLInputElement>(null), heading = useId()
+  const backdrop = useRef<HTMLDivElement>(null), panel = useRef<HTMLElement>(null), search = useRef<HTMLInputElement>(null), heading = useId()
+  const pointerDismissed = useRef(false)
+  const confirmPointerDismissed = useRef(false)
   const confirmDialog = useRef<HTMLElement>(null), confirmCancel = useRef<HTMLButtonElement>(null), confirmTitle = useId(), confirmBody = useId()
   const confirmReturn = useRef<HTMLElement | null>(null)
   const visibleDocuments = documents.filter(d => d.deleted === trash && d.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()))
   const canPurge = typeof session.purgeWorkspaceFile === 'function'
   const canEmptyTrash = typeof session.emptyWorkspaceTrash === 'function'
-  useModalOwnership(panel, search, undefined, !confirm)
+  useModalOwnership(backdrop, search, undefined, !confirm)
   useModalOwnership(confirmDialog, confirmCancel, confirmReturn.current, !!confirm)
+  useModalEscape(!busy && !confirm, onClose)
+  useModalEscape(!busy && !!confirm, () => setConfirm(null))
 
   async function readPage(activeTrash = trash, before?: LibraryCursor) {
     const result = await session.listWorkspace(activeTrash, PAGE_SIZE, before, activeTrash)
@@ -84,7 +88,12 @@ export function WorkspaceLibrary({ session, onClose }: { session: DesktopSession
     ? tr('永久删除回收站中的全部设计？此操作无法撤销。')
     : tr('永久删除该设计及其历史记录？此操作无法撤销。')
 
-  return <div className="modal-backdrop" onPointerDown={e => { if (e.target === e.currentTarget && !busy && !confirm) onClose() }}>
+  const modal = <div ref={backdrop} className="modal-backdrop"
+    onPointerDown={e => {
+      e.stopPropagation()
+      dismissModalBackdrop(e, onClose, pointerDismissed, busy || !!confirm)
+    }}
+    onClick={e => dismissModalBackdrop(e, onClose, pointerDismissed, busy || !!confirm)}>
     <section ref={panel} className="remote-modal dialog-structured workspace-library" role="dialog" aria-modal="true" aria-labelledby={heading} aria-busy={busy}
       tabIndex={-1} onKeyDown={event => modalKeyDown(event, () => { if (!busy && !confirm) onClose() })}>
       <header className="dialog-header">
@@ -96,7 +105,7 @@ export function WorkspaceLibrary({ session, onClose }: { session: DesktopSession
       </header>
       <div className="dialog-body">
         <div className="dialog-toolbar">
-          <label className="library-search"><Search size={14} aria-hidden="true" /><input ref={search} aria-label={tr('搜索本机设计')} placeholder={tr('搜索设计名称')} value={query} onChange={e => setQuery(e.target.value)} /></label>
+          <label className="library-search"><Search size={14} aria-hidden="true" /><input ref={search} disabled={busy} aria-label={tr('搜索本机设计')} placeholder={tr('搜索设计名称')} value={query} onChange={e => setQuery(e.target.value)} /></label>
           <button type="button" className="secondary" aria-pressed={trash} disabled={busy} onClick={() => {
             setDocuments([]); setHasMore(false); setCursor(undefined); setHistory(null); setError('')
             setTrash(v => !v)
@@ -154,8 +163,9 @@ export function WorkspaceLibrary({ session, onClose }: { session: DesktopSession
     {confirm && createPortal(<div className="modal-backdrop" data-library-trash-confirm="true" role="presentation"
       onPointerDown={event => {
         event.stopPropagation()
-        if (event.target === event.currentTarget && !busy) setConfirm(null)
-      }}>
+        dismissModalBackdrop(event, () => setConfirm(null), confirmPointerDismissed, busy)
+      }}
+      onClick={event => dismissModalBackdrop(event, () => setConfirm(null), confirmPointerDismissed, busy)}>
       <section ref={confirmDialog} className="remote-modal dialog-compact-alert" role="alertdialog" aria-modal="true"
         aria-labelledby={confirmTitle} aria-describedby={confirmBody} tabIndex={-1}
         onKeyDown={event => modalKeyDown(event, () => { if (!busy) setConfirm(null) })}>
@@ -185,4 +195,5 @@ export function WorkspaceLibrary({ session, onClose }: { session: DesktopSession
       </section>
     </div>, document.body)}
   </div>
+  return typeof document !== 'undefined' && document.body ? createPortal(modal, document.body) : modal
 }

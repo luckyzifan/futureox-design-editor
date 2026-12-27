@@ -1,12 +1,16 @@
 import { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 import { pageOfNode } from './canvas-navigation'
+import { useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
+import { isEffectivelyLocked } from './layer-lock'
 import { MAX_TEXT_CODE_UNITS, type DesignNode } from './model'
 import { useFigmaDevMode } from './figma-dev-mode'
 import { useInterfacePreferences } from './interface-preference'
-import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { dismissModalBackdrop, modalKeyDown, useModalEscape, useModalOwnership } from './modal-keyboard'
 import { translateProfessional } from './professional-dialog-messages'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { MarkdownView } from './design-ai/MarkdownView'
 import { isSpecification, MAX_SPECIFICATION_NAME_LENGTH, specificationMarkdownFileName, specificationText } from './specifications'
 import { interactivePath } from './selection-hierarchy'
@@ -28,9 +32,23 @@ export function SpecificationDialog({ editor, session, onClose }: {
 }) {
   const { locale, uiMode } = useInterfacePreferences(), copy = specificationText[locale]
   const devMode = useFigmaDevMode()
+  const editorReadOnly = useEditorReadOnly(editor)
   const snapshot = useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? editor.snapshot)
-  const readOnly = editor.readOnly || (uiMode === 'figma' && devMode)
-  const readOnlyMessage = editor.readOnlyMessage ? translateProfessional(editor.readOnlyMessage, locale) : copy.readOnly
+  const isInsert = session.mode === 'insert'
+  const parents = editor.parentMap(snapshot.doc)
+  const pageProtected = isProtectedPage(snapshot.doc, session.page)
+  const nodeProtected = !isInsert && Boolean(snapshot.doc.nodes[session.node.id]) &&
+    protectedNodeReason(snapshot.doc, session.node.id, createProtectedNodeScope(snapshot.doc, parents)) !== null
+  const targetLocked = !isInsert && Boolean(snapshot.doc.nodes[session.node.id]) &&
+    isEffectivelyLocked(snapshot.doc, session.node.id, parents)
+  const readOnly = editorReadOnly || editor.readOnly || (uiMode === 'figma' && devMode) || pageProtected || nodeProtected || targetLocked
+  const readOnlyMessage = (editorReadOnly || editor.readOnly || (uiMode === 'figma' && devMode))
+    ? (editor.readOnlyMessage ? translateProfessional(editor.readOnlyMessage, locale) : copy.readOnly)
+    : (pageProtected || nodeProtected)
+      ? copy.protectedPage
+      : targetLocked
+        ? copy.locked
+        : copy.readOnly
   const [name, setName] = useState(session.node.name)
   const [markdown, setMarkdown] = useState(session.node.text)
   const [failure, setFailure] = useState('')
@@ -38,8 +56,8 @@ export function SpecificationDialog({ editor, session, onClose }: {
   const preview = useDeferredValue(markdown)
   const titleId = useId(), source = useRef<HTMLTextAreaElement>(null), backdrop = useRef<HTMLDivElement>(null)
   const keepEditingBtn = useRef<HTMLButtonElement>(null)
+  const pointerDismissed = useRef(false)
   useModalOwnership(backdrop, source)
-  const isInsert = session.mode === 'insert'
   const isDirty = name !== session.node.name || markdown !== session.node.text
   const closeRef = useRef(onClose)
   closeRef.current = onClose
@@ -66,8 +84,10 @@ export function SpecificationDialog({ editor, session, onClose }: {
     }
     requestClose()
   }, [confirmDiscard, requestClose])
+  useModalEscape(true, handleEscape)
   const knownNodeIds = useMemo(() => new Set(Object.keys(snapshot.doc.nodes)), [snapshot.doc])
   const selectCanvasNode = useCallback((nodeId: string) => {
+    if (editor.interactionActive || editor.state.busy) return
     const doc = editor.state.doc
     if (!doc.nodes[nodeId]) {
       editor.notify(copy.missingLayer)
@@ -91,14 +111,33 @@ export function SpecificationDialog({ editor, session, onClose }: {
   const tooLong = markdown.length > MAX_TEXT_CODE_UNITS
   const nameTooLong = name.trim().length > MAX_SPECIFICATION_NAME_LENGTH
   const save = () => {
-    if (readOnly || editor.readOnly) { setFailure(readOnlyMessage); return }
+    const liveDoc = editor.state.doc
+    const liveParents = editor.parentMap(liveDoc)
+    const liveProtected = isProtectedPage(liveDoc, session.page) ||
+      (!isInsert && Boolean(liveDoc.nodes[session.node.id]) &&
+        protectedNodeReason(liveDoc, session.node.id, createProtectedNodeScope(liveDoc, liveParents)) !== null)
+    const liveLocked = !isInsert && Boolean(liveDoc.nodes[session.node.id]) &&
+      isEffectivelyLocked(liveDoc, session.node.id, liveParents)
+    if (readOnly || editor.readOnly || liveProtected || liveLocked) {
+      setFailure(
+        (editor.readOnly || (uiMode === 'figma' && devMode))
+          ? (editor.readOnlyMessage ? translateProfessional(editor.readOnlyMessage, locale) : copy.readOnly)
+          : liveProtected
+            ? copy.protectedPage
+            : liveLocked
+              ? copy.locked
+              : readOnlyMessage,
+      )
+      return
+    }
     if (tooLong || nameTooLong) return
     if (isStale() || editor.state.busy || editor.interactionActive) { setFailure(copy.stale); return }
     if (editor.state.page !== session.page) {
       const switched = editor.switchPage(session.page)
       if (!switched || editor.sessionGeneration !== session.session || editor.state.doc.id !== session.documentId ||
-          editor.state.page !== session.page || isStale() || editor.state.busy || editor.interactionActive) {
-        setFailure(copy.stale)
+          editor.state.page !== session.page || isProtectedPage(editor.state.doc, session.page) || isStale() ||
+          editor.state.busy || editor.interactionActive) {
+        setFailure(isProtectedPage(editor.state.doc, session.page) ? copy.protectedPage : copy.stale)
         return
       }
     }
@@ -131,8 +170,12 @@ export function SpecificationDialog({ editor, session, onClose }: {
     if (outcome.status === 'committed' || outcome.status === 'unchanged') onClose()
     else setFailure(outcome.status === 'rejected' ? outcome.message : copy.stale)
   }
-  return <div className="specification-backdrop" ref={backdrop}
-    onPointerDown={event => { if (event.target === event.currentTarget) requestClose() }}>
+  const dialog = <div className="specification-backdrop" ref={backdrop}
+    onPointerDown={event => {
+      event.stopPropagation()
+      dismissModalBackdrop(event, requestClose, pointerDismissed)
+    }}
+    onClick={event => dismissModalBackdrop(event, requestClose, pointerDismissed)}>
     <section role="dialog" aria-modal="true" aria-labelledby={titleId} className="specification-editor"
       tabIndex={-1} onKeyDown={event => modalKeyDown(event, handleEscape)}>
       <header>
@@ -171,4 +214,5 @@ export function SpecificationDialog({ editor, session, onClose }: {
       </footer>
     </section>
   </div>
+  return typeof document !== 'undefined' && document.body ? createPortal(dialog, document.body) : dialog
 }

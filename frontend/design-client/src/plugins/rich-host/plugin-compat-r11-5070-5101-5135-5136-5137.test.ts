@@ -661,20 +661,25 @@ describe('#5135 Sketch Batch Create Symbols 3.0.0: 200 & 500 layers within uncha
     // Right edge of WideExisting is 300 + 200 = 500 -> +40 spacing = 540
     expect(rotMaster.transform[4]).toBe(540)
     expect(rotMaster.name).toBe('RotatedBox')
-    // Next master placed at 540 + 60 + 40 = 640
-    expect(negMaster.transform[4]).toBe(640)
+    // 45-degree rotated 60x30 rectangle has affine AABB width 60*cos(pi/4) + 30*sin(pi/4)
+    const rotBoxSpan = 60 * Math.cos(angle) + 30 * Math.sin(angle)
+    const rotLeftOffset = 30 * Math.sin(angle)
+    expect(rotMaster.width).toBeCloseTo(rotBoxSpan, 5)
+    expect(rotMaster.height).toBeCloseTo(rotBoxSpan, 5)
+    // Next master placed at 540 + rotMaster.width + 40
+    expect(negMaster.transform[4]).toBeCloseTo(540 + rotBoxSpan + 40, 5)
     expect(negMaster.name).toBe('NegBoxStaged')
-    // Rotated child inside master retains its rotation matrix
+    // Rotated child inside master retains its rotation matrix and fits inside master bounds
     const rotChild = after.nodes[rotMaster.children[0]]
     expect(rotChild.transform[0]).toBeCloseTo(Math.cos(angle), 5)
     expect(rotChild.transform[1]).toBeCloseTo(Math.sin(angle), 5)
-    expect(rotChild.transform[4]).toBeCloseTo(0, 5)
+    expect(rotChild.transform[4]).toBeCloseTo(rotLeftOffset, 5)
     expect(rotChild.transform[5]).toBeCloseTo(0, 5)
-    // Working page instances sit at exact original coordinates
+    // Working page instances sit at the exact affine bounding origin so rendered pixels match identically
     const inst0 = after.nodes[after.pages[0].children[0]]
     const inst1 = after.nodes[after.pages[0].children[1]]
-    expect(inst0.transform[4]).toBe(40)
-    expect(inst0.transform[5]).toBe(50)
+    expect(inst0.transform[4]).toBeCloseTo(40 - rotLeftOffset, 5)
+    expect(inst0.transform[5]).toBeCloseTo(50, 5)
     expect(inst1.transform[4]).toBe(-80)
     expect(inst1.transform[5]).toBe(-60)
     // Rendered CPU viewport pixels match identically before vs after symbolization

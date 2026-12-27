@@ -87,7 +87,18 @@ if #available(macOS 14.0, *) {
             guard let observation = request.results?.first else {
                 exit(5)
             }
-            let maskImage = CIImage(cvPixelBuffer: observation.pixelBuffer)
+            let rawMask = CIImage(cvPixelBuffer: observation.pixelBuffer)
+            let maskExtent = rawMask.extent
+            guard maskExtent.width > 0, maskExtent.height > 0 else {
+                exit(9)
+            }
+            let scaleX = extent.width / maskExtent.width
+            let scaleY = extent.height / maskExtent.height
+            let maskImage = rawMask
+                .transformed(by: CGAffineTransform(translationX: -maskExtent.origin.x, y: -maskExtent.origin.y))
+                .transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
+                .transformed(by: CGAffineTransform(translationX: extent.origin.x, y: extent.origin.y))
+                .cropped(to: extent)
             let background = CIImage(color: .clear).cropped(to: extent)
             guard let filter = CIFilter(name: "CIBlendWithMask") else {
                 exit(9)
@@ -214,7 +225,7 @@ function parseJpegHeader(bytes) {
     }
     offset += segmentLen
   }
-  return { width: null, height: null }
+  throw fail('DESIGN_AI_INVALID', 'JPEG 图片内容无效或缺少帧头。')
 }
 
 function parseWebpHeader(bytes) {
@@ -235,14 +246,21 @@ function parseWebpHeader(bytes) {
     const b0 = bytes[21], b1 = bytes[22], b2 = bytes[23], b3 = bytes[24]
     width = 1 + (((b1 & 0x3f) << 8) | b0)
     height = 1 + (((b3 & 0x0f) << 10) | (b2 << 2) | ((b1 & 0xc0) >> 6))
-  } else if (chunk === 'VP8 ' && bytes.length >= 30) {
+  } else if (
+    chunk === 'VP8 ' &&
+    bytes.length >= 30 &&
+    bytes[23] === 0x9d &&
+    bytes[24] === 0x01 &&
+    bytes[25] === 0x2a
+  ) {
     width = bytes.readUInt16LE(26) & 0x3fff
     height = bytes.readUInt16LE(28) & 0x3fff
   }
-  if (width !== null && height !== null) {
-    if (width < 1 || height < 1 || width > MAX_VISION_SIDE || height > MAX_VISION_SIDE || width * height > MAX_VISION_IMAGE_PIXELS) {
-      throw fail('DESIGN_AI_INVALID', '图片尺寸超出本机离线抠图限制（最大 8192px 且不超过 36MP）。')
-    }
+  if (width === null || height === null) {
+    throw fail('DESIGN_AI_INVALID', 'WebP 图片内容无效。')
+  }
+  if (width < 1 || height < 1 || width > MAX_VISION_SIDE || height > MAX_VISION_SIDE || width * height > MAX_VISION_IMAGE_PIXELS) {
+    throw fail('DESIGN_AI_INVALID', '图片尺寸超出本机离线抠图限制（最大 8192px 且不超过 36MP）。')
   }
   return { width, height }
 }
@@ -424,7 +442,6 @@ export async function removeBackgroundWithLocalVision(
       throw fail('LOCAL_VISION_FAILED', '本机 Vision 输出的 PNG 缺少透明通道。')
     }
     if (
-      input.format === 'png' &&
       input.width &&
       input.height &&
       (outHeader.width !== input.width || outHeader.height !== input.height)

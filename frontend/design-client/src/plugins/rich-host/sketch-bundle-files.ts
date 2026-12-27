@@ -162,6 +162,26 @@ function __installSketchBundleDataApis(host, textOf, makeData) {
     }
     return out
   }
+  function utf8ByteLen(str) {
+    let bytes = 0
+    for (let i = 0; i < str.length; i++) {
+      const code = str.charCodeAt(i)
+      if (code < 0x80) bytes += 1
+      else if (code < 0x800) bytes += 2
+      else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+        const next = str.charCodeAt(i + 1)
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          bytes += 4
+          i++
+        } else {
+          bytes += 3
+        }
+      } else {
+        bytes += 3
+      }
+    }
+    return bytes
+  }
   function extractJsonText(data) {
     if (data == null) throw new Error('invalid_value: NSJSONSerialization requires NSData input')
     if (data instanceof Uint8Array) {
@@ -173,11 +193,11 @@ function __installSketchBundleDataApis(host, textOf, makeData) {
       return typeof data.__sketchText === 'string' ? data.__sketchText : utf8DecodeBytes(data.__sketchBytes)
     }
     if (typeof data === 'object' && typeof data.__sketchText === 'string') {
-      if (data.__sketchText.length > MAX_JSON_BYTES) throw new Error('plugin_limit: NSJSONSerialization input exceeds limit')
+      if (utf8ByteLen(data.__sketchText) > MAX_JSON_BYTES) throw new Error('plugin_limit: NSJSONSerialization input exceeds limit')
       return data.__sketchText
     }
     if (typeof data === 'string') {
-      if (data.length > MAX_JSON_BYTES) throw new Error('plugin_limit: NSJSONSerialization input exceeds limit')
+      if (utf8ByteLen(data) > MAX_JSON_BYTES) throw new Error('plugin_limit: NSJSONSerialization input exceeds limit')
       return data
     }
     throw new Error('invalid_value: NSJSONSerialization requires NSData input')
@@ -208,7 +228,7 @@ function __installSketchBundleDataApis(host, textOf, makeData) {
         return null
       }
       if (typeof json !== 'string') return null
-      if (json.length > MAX_JSON_BYTES) throw new Error('plugin_limit: NSJSONSerialization output exceeds limit')
+      if (utf8ByteLen(json) > MAX_JSON_BYTES) throw new Error('plugin_limit: NSJSONSerialization output exceeds limit')
       return makeData(json)
     },
   })

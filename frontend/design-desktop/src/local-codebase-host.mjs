@@ -35,28 +35,34 @@ function safeRootName(root) {
   return path.basename(root).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 120) || 'local-codebase'
 }
 
-async function readUtf8File(fullPath, info, remaining) {
-  if (Number(info.size) > remaining || Number(info.size) > LOCAL_CODEBASE_HOST_LIMITS.maxFileBytes) return null
+async function readUtf8File(fullPath, info, remaining, maxFileBytes) {
+  const fileSize = Number(info.size)
+  if (!Number.isSafeInteger(fileSize) || fileSize < 0) return { status: 'skip' }
+  if (fileSize > maxFileBytes || fileSize > remaining) return { status: 'limit' }
   const flags = fsConstants.O_RDONLY | (process.platform === 'win32' ? 0 : (fsConstants.O_NOFOLLOW || 0))
   const handle = await open(fullPath, flags)
   try {
     const before = await handle.stat({ bigint: true })
-    if (!before.isFile() || before.dev !== info.dev || before.ino !== info.ino || before.size !== info.size || before.mtimeNs !== info.mtimeNs) return null
-    const bytes = new Uint8Array(Number(info.size))
+    if (!before.isFile() || before.dev !== info.dev || before.ino !== info.ino || before.size !== info.size || before.mtimeNs !== info.mtimeNs) {
+      return { status: 'skip' }
+    }
+    const bytes = new Uint8Array(fileSize)
     let offset = 0
     while (offset < bytes.byteLength) {
       const { bytesRead } = await handle.read(bytes, offset, bytes.byteLength - offset, offset)
-      if (!bytesRead) return null
+      if (!bytesRead) return { status: 'skip' }
       offset += bytesRead
     }
     const after = await handle.stat({ bigint: true })
-    if (after.dev !== before.dev || after.ino !== before.ino || after.size !== before.size || after.mtimeNs !== before.mtimeNs) return null
-    if (bytes.includes(0)) return null
+    if (after.dev !== before.dev || after.ino !== before.ino || after.size !== before.size || after.mtimeNs !== before.mtimeNs) {
+      return { status: 'skip' }
+    }
+    if (bytes.includes(0)) return { status: 'skip' }
     try {
       const content = new TextDecoder('utf-8', { fatal: true }).decode(bytes).replace(/\r\n?/g, '\n')
-      return { content, bytes: bytes.byteLength }
+      return { status: 'ok', content, bytes: bytes.byteLength }
     } catch {
-      return null
+      return { status: 'skip' }
     }
   } finally {
     await handle.close()
@@ -66,6 +72,7 @@ async function readUtf8File(fullPath, info, remaining) {
 export function createLocalCodebaseHost({ pickDirectory, limits: overrides = {} } = {}) {
   const limits = { ...LOCAL_CODEBASE_HOST_LIMITS, ...overrides }
   const grants = new Map()
+  const writeQueues = new Map()
 
   async function verifyRoot(grant) {
     let current
@@ -134,10 +141,12 @@ export function createLocalCodebaseHost({ pickDirectory, limits: overrides = {} 
               skipped += 1
               continue
             }
-            const remaining = limits.maxFileBytes + limits.maxTotalBytes - totalBytes
+            const remaining = Math.min(limits.maxFileBytes, limits.maxTotalBytes - totalBytes)
+            if (remaining < 0) { truncated = true; return }
             let read
-            try { read = await readUtf8File(fullPath, info, remaining) } catch { read = null }
-            if (!read) { skipped += 1; truncated = true; continue }
+            try { read = await readUtf8File(fullPath, info, remaining, limits.maxFileBytes) } catch { read = { status: 'skip' } }
+            if (read.status === 'limit') { skipped += 1; truncated = true; continue }
+            if (read.status !== 'ok') { skipped += 1; continue }
             if (totalBytes + read.bytes > limits.maxTotalBytes) { truncated = true; return }
             totalBytes += read.bytes
             const fileId = `f${files.length + 1}-${randomUUID().slice(0, 8)}`
@@ -178,29 +187,46 @@ export function createLocalCodebaseHost({ pickDirectory, limits: overrides = {} 
           throw Object.assign(new Error('写入参数无效。'), { code: 'CODEBASE_INVALID' })
         }
         const bytes = Buffer.byteLength(value.content, 'utf8')
-        if (bytes < 1 || bytes > limits.maxFileBytes || value.content.includes('\0')) {
-          throw Object.assign(new Error('代码文件内容为空或超过大小上限。'), { code: 'CODEBASE_LIMIT' })
+        if (bytes > limits.maxFileBytes || value.content.includes('\0')) {
+          throw Object.assign(new Error('代码文件内容超过大小上限或包含空字节。'), { code: 'CODEBASE_LIMIT' })
         }
         const grant = grants.get(value.handle)
         if (!grant) throw Object.assign(new Error('请重新选择本地代码目录。'), { code: 'CODEBASE_RESELECT' })
-        await verifyRoot(grant)
         const entry = grant.files.get(value.fileId)
         if (!entry) throw Object.assign(new Error('该文件不在已授权的代码目录中。'), { code: 'CODEBASE_DENIED' })
-        const real = await realpath(entry.fullPath).catch(() => '')
-        if (!real || real !== entry.fullPath || !real.startsWith(grant.root + path.sep)) {
-          throw Object.assign(new Error('拒绝写入目录以外的文件。'), { code: 'CODEBASE_DENIED' })
-        }
-        const current = await lstat(entry.fullPath, { bigint: true })
-        if (current.isSymbolicLink() || !current.isFile() || current.dev !== entry.dev || current.ino !== entry.ino || current.size !== entry.size || current.mtimeNs !== entry.mtimeNs) {
-          throw Object.assign(new Error('磁盘上的代码文件已变化，请重新打开目录。'), { code: 'CODEBASE_CHANGED' })
-        }
-        await writeFileAtomic(entry.fullPath, value.content, { mode: entry.mode & 0o777 || 0o644 })
-        const next = await lstat(entry.fullPath, { bigint: true })
-        entry.dev = next.dev
-        entry.ino = next.ino
-        entry.size = next.size
-        entry.mtimeNs = next.mtimeNs
-        return { status: 'ok', fileId: entry.fileId, bytes }
+        const queueKey = `${grant.handle}:${entry.fileId}`
+        const previous = writeQueues.get(queueKey) ?? Promise.resolve()
+        const run = previous.then(async () => {
+          try {
+            if (grants.get(value.handle) !== grant) {
+              throw Object.assign(new Error('请重新选择本地代码目录。'), { code: 'CODEBASE_RESELECT' })
+            }
+            await verifyRoot(grant)
+            const real = await realpath(entry.fullPath).catch(() => '')
+            if (!real || real !== entry.fullPath || !real.startsWith(grant.root + path.sep)) {
+              throw Object.assign(new Error('拒绝写入目录以外的文件。'), { code: 'CODEBASE_DENIED' })
+            }
+            const current = await lstat(entry.fullPath, { bigint: true })
+            if (current.isSymbolicLink() || !current.isFile() || current.dev !== entry.dev || current.ino !== entry.ino || current.size !== entry.size || current.mtimeNs !== entry.mtimeNs) {
+              throw Object.assign(new Error('磁盘上的代码文件已变化，请重新打开目录。'), { code: 'CODEBASE_CHANGED' })
+            }
+            await writeFileAtomic(entry.fullPath, value.content, { mode: entry.mode & 0o777 || 0o644 })
+            const next = await lstat(entry.fullPath, { bigint: true })
+            entry.dev = next.dev
+            entry.ino = next.ino
+            entry.size = next.size
+            entry.mtimeNs = next.mtimeNs
+            return { status: 'ok', fileId: entry.fileId, bytes }
+          } catch (error) {
+            return fail(error)
+          }
+        })
+        const tail = run.then(() => undefined, () => undefined)
+        writeQueues.set(queueKey, tail)
+        tail.finally(() => {
+          if (writeQueues.get(queueKey) === tail) writeQueues.delete(queueKey)
+        })
+        return await run
       } catch (error) {
         return fail(error)
       }

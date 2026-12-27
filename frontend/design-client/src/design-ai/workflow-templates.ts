@@ -6,6 +6,9 @@
  * skeleton. Everything is stored and replayed locally with zero network calls.
  */
 import type { Editor } from '../engine'
+import { isProtectedPage } from '../fig-document'
+import { figmaDevMode } from '../figma-dev-mode'
+import { interfacePreference } from '../interface-preference'
 import { uid, type DesignDocument, type DesignNode } from '../model'
 import { commitPendingEdits } from '../pending-edits'
 
@@ -49,6 +52,8 @@ export type WorkflowTemplateErrorCode =
   | 'EMPTY_NAME'
   | 'EMPTY_PROMPT'
   | 'BUSY'
+  | 'READ_ONLY'
+  | 'PROTECTED_PAGE'
   | 'SKELETON_TOO_LARGE'
   | 'APPLY_FAILED'
   | 'NOT_FOUND'
@@ -86,11 +91,26 @@ export function workflowTemplateErrorMessage(code: WorkflowTemplateErrorCode | s
   if (code === 'EMPTY_NAME') return en ? 'Enter a template name.' : '请填写模板名称。'
   if (code === 'EMPTY_PROMPT') return en ? 'Enter a prompt blueprint.' : '请填写提示词蓝图。'
   if (code === 'BUSY') return en ? 'Finish the current edit or operation first.' : '请先完成当前输入或编辑操作后再试。'
+  if (code === 'READ_ONLY') return en ? 'This document is read-only; templates cannot be applied.' : '当前文档为只读模式，无法套用模板。'
+  if (code === 'PROTECTED_PAGE') return en
+    ? 'This page is a protected external library or internal page; switch to an editable page first.'
+    : '当前页面为受保护的外部组件库或内部页，请先切换到可编辑页面后再套用模板。'
   if (code === 'SKELETON_TOO_LARGE') return en
     ? 'The starting canvas skeleton is too large to store locally. Save a smaller selection.'
     : '起始画布骨架超过本地模板存储上限，请只选中较小的画板或图层后保存。'
   if (code === 'NOT_FOUND') return en ? 'This template no longer exists.' : '该模板已不存在。'
   return en ? 'The template could not be applied to the canvas.' : '无法把模板套用到当前画布。'
+}
+
+export function workflowTemplateApplyBlockCode(editor: Editor): 'READ_ONLY' | 'PROTECTED_PAGE' | null {
+  if (editor.readOnly || (interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode())) {
+    return 'READ_ONLY'
+  }
+  const pageId = editor.state.page
+  if (!editor.state.doc.pages.some(item => item.id === pageId) || isProtectedPage(editor.state.doc, pageId)) {
+    return 'PROTECTED_PAGE'
+  }
+  return null
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -382,9 +402,17 @@ export function applyWorkflowTemplate(editor: Editor, template: WorkflowTemplate
     promptBlueprint: template.promptBlueprint,
     skillName: template.makeKit.skillName,
   }
+  const blocked = workflowTemplateApplyBlockCode(editor)
+  if (blocked) {
+    return { ...base, ok: false, error: blocked }
+  }
   if (template.skeleton && template.skeleton.roots.length) {
     if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) {
       return { ...base, ok: false, error: 'BUSY' }
+    }
+    const postCommitBlocked = workflowTemplateApplyBlockCode(editor)
+    if (postCommitBlocked) {
+      return { ...base, ok: false, error: postCommitBlocked }
     }
     const pageId = editor.state.page
     const cloned = cloneSkeletonNodes(template.skeleton)

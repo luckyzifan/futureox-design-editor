@@ -36,18 +36,21 @@ class SseStream {
       connection: 'keep-alive',
       'x-accel-buffering': 'no',
     })
+    response.on('error', () => this.close())
+    response.on('close', () => this.close())
     response.write(': stream open\n\n')
     this.keepAlive = setInterval(() => this.comment('keepalive'), 25_000)
     this.keepAlive.unref?.()
-    response.on('close', () => this.close())
   }
 
   comment(text) {
-    if (!this.closed) this.response.write(`: ${text}\n\n`)
+    if (this.closed || this.response.destroyed || this.response.writableEnded) return
+    try { this.response.write(`: ${text}\n\n`) } catch { this.close() }
   }
 
   event(message, raw) {
-    if (!this.closed) this.response.write(`event: message\ndata: ${raw ?? JSON.stringify(message)}\n\n`)
+    if (this.closed || this.response.destroyed || this.response.writableEnded) return
+    try { this.response.write(`event: message\ndata: ${raw ?? JSON.stringify(message)}\n\n`) } catch { this.close() }
   }
 
   close() {
@@ -88,7 +91,9 @@ class HttpMcpSession {
     this.lastUsed = Date.now()
     const stream = new SseStream(response)
     this.streams.add(stream)
-    response.on('close', () => this.streams.delete(stream))
+    const detach = () => this.streams.delete(stream)
+    response.on('close', detach)
+    response.on('error', detach)
     return stream
   }
 
@@ -651,7 +656,7 @@ export async function startLoopbackFigmaMcp({
 }
 
 function parsePort(value) {
-  if (typeof value !== 'string' || !/^[0-9]{1,5}$/.test(value) || Number(value) > 65535) {
+  if (typeof value !== 'string' || !/^(?:0|[1-9][0-9]{0,4})$/.test(value) || Number(value) > 65535) {
     throw new Error('--port requires an integer between 0 and 65535')
   }
   return Number(value)
@@ -665,6 +670,7 @@ export function extractLoopbackFlags(argv, portSetting, unauthenticatedSetting) 
   const forward = []
   const envPort = portSetting?.trim()
   let port
+  let portSeen = false
   let allowUnauthenticatedLoopback = unauthenticatedSetting === '1' || unauthenticatedSetting === 'true' ? true : undefined
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i]
@@ -673,6 +679,8 @@ export function extractLoopbackFlags(argv, portSetting, unauthenticatedSetting) 
       continue
     }
     if (flag === '--port' || flag.startsWith('--port=')) {
+      if (portSeen) throw new Error('--port may only be specified once')
+      portSeen = true
       port = parsePort(flag === '--port' ? argv[++i] : flag.slice(7))
       continue
     }

@@ -2,10 +2,10 @@ import type { InterfaceLocale } from './interface-preference'
 import { localizedToolCommands, unavailableReason } from './tool-registry'
 /** Ephemeral UI metadata only. Never serialize into a document or history label. */
 export type OperationStatus =
-  | { key: 'flattenSameParent' | 'flattenUnsupported' | 'flattenNoShapes' | 'flattenNoOutline' | 'geometrySelection' | 'geometrySameParent' | 'geometryReadOnly' | 'geometryLocked' | 'geometryRepeatUnsupported' | 'geometryMaskUnsupported' }
+  | { key: 'flattenSameParent' | 'flattenUnsupported' | 'flattenNoShapes' | 'flattenNoOutline' | 'divideNoOutline' | 'geometryInvalidTransform' | 'geometrySelection' | 'geometrySameParent' | 'geometryReadOnly' | 'geometryLocked' | 'geometryRepeatUnsupported' | 'geometryMaskUnsupported' }
   | { key: 'flattenLimit'; limit: number }
   | { key: 'confirmChanged' | 'librarySaved' | 'revisionRestoredWithChanges' | 'revisionRestoredCanvasKept' | 'localCopySavedWithChanges' | 'readChanged' | 'openHandleUnavailable' | 'copyRecovered' | 'closePendingCalculation' | 'closeChanged' | 'fileOperationBusy' | 'saveDuringDrag' | 'diskFileChanged' | 'noDiskVersion' | 'restoreDuringDrag' | 'diskRestored' | 'switchDuringDrag' }
-  | { key: 'exportPreviewGenerating' | 'exportFileReady' | 'sketchExportGenerating' | 'sketchExportReadyCompatibility' | 'sketchExportReadyStaticGrid' | 'openBlockedActiveOperation' | 'imageImportBlockedActiveOperation' | 'designImportComplete' | 'finishOrCancelDrag' | 'propertiesCopied' | 'sharedFontStyleNeedsLocalOverride' | 'instanceDetachHint' | 'repeatInstanceProtected' | 'importInputTooLarge' | 'importInputInvalid' | 'openCanvasBeforeImageImport' | 'figExportGenerating' | 'exportCancelled' | 'exportDiscarded' | 'exportBusy' | 'exportBlocked' | 'exportStaleRefusal' | 'devModeReadOnly' | 'devModeCannotImportImages' | 'eyedropperLockedTarget' | 'eyedropperUnsupportedTarget' | 'saveBlockedObserver' | 'saveBlockedReadonlyFile' | 'detachTabWindowUnavailable' | 'detachTabWindowSaveBlocked' | 'detachTabWindowClosePending' | 'mergeWindowsUnavailable' | 'mergeWindowsBusy' | 'mergeWindowsCancelled' | 'mergeWindowsTabsIncomplete' | 'imageReduceReadOnly' | 'imageReduceNoImages' | 'imageReduceSelectLayers' | 'textPathRequiresContinuousPath' | 'bitmapEditLayerRequired' | 'sketchFitRequiresLayout' }
+  | { key: 'exportPreviewGenerating' | 'exportFileReady' | 'sketchExportGenerating' | 'sketchExportReadyCompatibility' | 'sketchExportReadyStaticGrid' | 'openBlockedActiveOperation' | 'imageImportBlockedActiveOperation' | 'designImportComplete' | 'finishOrCancelDrag' | 'propertiesCopied' | 'sharedFontStyleNeedsLocalOverride' | 'instanceDetachHint' | 'repeatInstanceProtected' | 'importInputTooLarge' | 'importInputInvalid' | 'openCanvasBeforeImageImport' | 'figExportGenerating' | 'exportCancelled' | 'exportDiscarded' | 'exportBusy' | 'exportBlocked' | 'exportStaleRefusal' | 'devModeReadOnly' | 'devModeCannotImportImages' | 'eyedropperLockedTarget' | 'eyedropperUnsupportedTarget' | 'eyedropperReadOnly' | 'saveBlockedObserver' | 'saveBlockedReadonlyFile' | 'detachTabWindowUnavailable' | 'detachTabWindowSaveBlocked' | 'detachTabWindowClosePending' | 'mergeWindowsUnavailable' | 'mergeWindowsBusy' | 'mergeWindowsCancelled' | 'mergeWindowsTabsIncomplete' | 'imageReduceReadOnly' | 'imageReduceNoImages' | 'imageReduceSelectLayers' | 'textPathRequiresContinuousPath' | 'bitmapEditLayerRequired' | 'sketchFitRequiresLayout' }
   | { key: 'importedGroupsAppended'; count: number; nodeIds?: string[] }
   | { key: 'mergeWindowsMerged'; count: number }
   | { key: 'layersMovedToPage'; pageName: string; layerName?: string; count: number; pageId?: string; nodeIds?: string[] }
@@ -25,7 +25,7 @@ export type OperationStatus =
   | { key: 'eyedropperAppliedVariable'; variableName: string }
   | { key: 'eyedropperColorBound'; name: string }
   | { key: 'eyedropperBindUnavailable' | 'eyedropperNoReference' }
-  | { key: 'groupTintConvertBlocked' | 'lockedLayerEditBlocked' | 'prototypeNoFrames' }
+  | { key: 'groupTintConvertBlocked' | 'lockedLayerEditBlocked' | 'prototypeNoFrames' | 'vectorCornerCannotPreserve' }
   | { key: 'pdfFramesExported'; delivered: string; output: 'book' | 'separate'; count: number; rasterCount: number; rasterScale: number }
 export type MessagePresentation = Readonly<{ raw: string; status: OperationStatus }>
 /** Only explicitly tagged producers localize; arbitrary text is never interpreted. */
@@ -37,6 +37,8 @@ export function operationStatusText(raw: string, presentation: MessagePresentati
     case 'flattenUnsupported': return 'Slices and components cannot be flattened.'
     case 'flattenNoShapes': return 'Select a shape to flatten.'
     case 'flattenNoOutline': return 'Flattening produced no outline.'
+    case 'divideNoOutline': return 'Divide produced no outlines.'
+    case 'geometryInvalidTransform': return 'Parent transform is singular and cannot be used for geometry operations.'
     case 'geometrySelection': return 'Select a shape or vector layer.'
     case 'geometrySameParent': return 'Select layers in the same container for this operation.'
     case 'geometryReadOnly': return 'Read-only document cannot be modified.'
@@ -141,6 +143,7 @@ export function operationStatusText(raw: string, presentation: MessagePresentati
     case 'devModeCannotImportImages': return 'Dev Mode is view-only; images cannot be imported.'
     case 'eyedropperLockedTarget': return 'Locked layers cannot be changed with the eyedropper'
     case 'eyedropperUnsupportedTarget': return 'The selected layer cannot receive an eyedropper color'
+    case 'eyedropperReadOnly': return 'Read-only document cannot be modified with the eyedropper'
     case 'eyedropperColorBound': return `Bound ${status.name}`
     case 'eyedropperBindUnavailable': return 'The selected layer cannot bind that color variable or style'
     case 'eyedropperNoReference': return 'No color variable or style on the target layer; fill was not changed'
@@ -156,6 +159,7 @@ export function operationStatusText(raw: string, presentation: MessagePresentati
     case 'imageReduceSelectLayers': return 'Select unlocked image layers.'
     case 'groupTintConvertBlocked': return 'Remove the group tints before converting this group to a frame.'
     case 'lockedLayerEditBlocked': return 'Unlock selected layers and their parents before editing.'
+    case 'vectorCornerCannotPreserve': return 'Vector corner radii cannot be preserved at this position'
     default: return raw
   }
 }

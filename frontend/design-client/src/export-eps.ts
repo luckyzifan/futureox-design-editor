@@ -180,8 +180,17 @@ function parseTransform(value: string | null | undefined): SvgMatrix {
         const [, cx, cy] = args
         next = multiply([1, 0, 0, 1, cx, cy], multiply(rotation, [1, 0, 0, 1, -cx, -cy]))
       } else next = rotation
-    } else if (name === 'skewx' && args.length >= 1) next = [1, 0, Math.tan((args[0] * Math.PI) / 180), 1, 0, 0]
-    else if (name === 'skewy' && args.length >= 1) next = [1, Math.tan((args[0] * Math.PI) / 180), 0, 1, 0, 0]
+    } else if (name === 'skewx' && args.length >= 1) {
+      const rad = (args[0] * Math.PI) / 180
+      const shear = Math.abs(Math.cos(rad)) < 1e-7 ? Number.NaN : Math.tan(rad)
+      if (!Number.isFinite(shear) || Math.abs(shear) > 1e6) return [Number.NaN, 0, 0, Number.NaN, 0, 0]
+      next = [1, 0, shear, 1, 0, 0]
+    } else if (name === 'skewy' && args.length >= 1) {
+      const rad = (args[0] * Math.PI) / 180
+      const shear = Math.abs(Math.cos(rad)) < 1e-7 ? Number.NaN : Math.tan(rad)
+      if (!Number.isFinite(shear) || Math.abs(shear) > 1e6) return [Number.NaN, 0, 0, Number.NaN, 0, 0]
+      next = [1, shear, 0, 1, 0, 0]
+    }
     matrix = multiply(matrix, next)
   }
   return matrix
@@ -213,16 +222,190 @@ function styleAttr(node: XmlNode, name: string): string | undefined {
   return found
 }
 
-function prop(node: XmlNode, name: string): string | null {
-  // Inline style overrides SVG presentation attributes.
+type CssSelectorPart = {
+  tag?: string
+  id?: string
+  classes: string[]
+  combinator: ' ' | '>' | null
+}
+type CssRule = {
+  parts: CssSelectorPart[]
+  specificity: [number, number, number]
+  order: number
+  declarations: { name: string; value: string; important: boolean }[]
+}
+
+function parseSimpleSelector(raw: string, combinator: ' ' | '>' | null): CssSelectorPart | undefined {
+  const token = raw.trim()
+  if (!token) return undefined
+  if (token === '*') return { classes: [], combinator }
+  let tag: string | undefined
+  let id: string | undefined
+  const classes: string[] = []
+  let idx = 0
+  const identRe = /^[A-Za-z_-][A-Za-z0-9_-]*/
+  if (token[idx] !== '.' && token[idx] !== '#') {
+    const m = identRe.exec(token.slice(idx))
+    if (!m) return undefined
+    tag = m[0].toLowerCase()
+    idx += m[0].length
+  }
+  while (idx < token.length) {
+    const ch = token[idx]
+    if (ch !== '.' && ch !== '#') return undefined
+    const m = identRe.exec(token.slice(idx + 1))
+    if (!m) return undefined
+    if (ch === '#') id = m[0]
+    else classes.push(m[0])
+    idx += 1 + m[0].length
+  }
+  return { ...(tag ? { tag } : {}), ...(id ? { id } : {}), classes, combinator }
+}
+
+function parseCssSelector(selector: string): { parts: CssSelectorPart[]; specificity: [number, number, number] } | undefined {
+  const trimmed = selector.trim()
+  if (!trimmed || /[:\[\]+~]/.test(trimmed)) return undefined
+  const rawTokens = trimmed.replace(/\s*>\s*/g, ' > ').split(/\s+/).filter(Boolean)
+  const parts: CssSelectorPart[] = []
+  let nextCombinator: ' ' | '>' | null = null
+  let ids = 0, cls = 0, tags = 0
+  for (const tok of rawTokens) {
+    if (tok === '>') {
+      if (!parts.length || nextCombinator === '>') return undefined
+      nextCombinator = '>'
+      continue
+    }
+    const part = parseSimpleSelector(tok, parts.length ? (nextCombinator ?? ' ') : null)
+    if (!part) return undefined
+    if (part.id) ids++
+    cls += part.classes.length
+    if (part.tag) tags++
+    parts.push(part)
+    nextCombinator = null
+  }
+  if (!parts.length || nextCombinator === '>') return undefined
+  return { parts, specificity: [ids, cls, tags] }
+}
+
+function parseSvgStyleRules(cssText: string, startOrder: number): CssRule[] {
+  const cleaned = cssText.replace(/\/\*[\s\S]*?\*\//g, '')
+  const rules: CssRule[] = []
+  let order = startOrder
+  let i = 0
+  while (i < cleaned.length) {
+    while (i < cleaned.length && /\s/.test(cleaned[i])) i++
+    if (i >= cleaned.length) break
+    if (cleaned[i] === '@') {
+      while (i < cleaned.length && cleaned[i] !== '{' && cleaned[i] !== ';') i++
+      if (cleaned[i] === ';') { i++; continue }
+      if (cleaned[i] === '{') {
+        let depth = 1
+        i++
+        while (i < cleaned.length && depth > 0) {
+          if (cleaned[i] === '{') depth++
+          else if (cleaned[i] === '}') depth--
+          i++
+        }
+      }
+      continue
+    }
+    const open = cleaned.indexOf('{', i)
+    if (open < 0) break
+    const close = cleaned.indexOf('}', open + 1)
+    if (close < 0) break
+    const selectorGroup = cleaned.slice(i, open).trim()
+    const body = cleaned.slice(open + 1, close)
+    i = close + 1
+    const declarations: { name: string; value: string; important: boolean }[] = []
+    for (const decl of body.split(';')) {
+      const colon = decl.indexOf(':')
+      if (colon < 0) continue
+      const name = decl.slice(0, colon).trim().toLowerCase()
+      const rawVal = decl.slice(colon + 1).trim()
+      if (!name || !rawVal) continue
+      const important = /\s*!important\s*$/i.test(rawVal)
+      const value = rawVal.replace(/\s*!important\s*$/i, '').trim()
+      if (value) declarations.push({ name, value, important })
+    }
+    if (!declarations.length) continue
+    for (const sel of selectorGroup.split(',')) {
+      const parsed = parseCssSelector(sel)
+      if (!parsed) continue
+      rules.push({ parts: parsed.parts, specificity: parsed.specificity, order: order++, declarations })
+    }
+  }
+  return rules
+}
+
+function matchesSelectorPart(node: XmlNode, part: CssSelectorPart): boolean {
+  if (part.tag && tagOf(node) !== part.tag) return false
+  if (part.id && attr(node, 'id') !== part.id) return false
+  if (part.classes.length) {
+    const classList = (attr(node, 'class') ?? '').trim().split(/\s+/).filter(Boolean)
+    if (!part.classes.every(c => classList.includes(c))) return false
+  }
+  return true
+}
+
+function matchesCssRule(node: XmlNode, ancestors: readonly XmlNode[], rule: CssRule): boolean {
+  const { parts } = rule
+  if (!matchesSelectorPart(node, parts[parts.length - 1])) return false
+  let ancIdx = ancestors.length - 1
+  for (let pIdx = parts.length - 2; pIdx >= 0; pIdx--) {
+    const comb = parts[pIdx + 1].combinator
+    if (comb === '>') {
+      if (ancIdx < 0 || !matchesSelectorPart(ancestors[ancIdx], parts[pIdx])) return false
+      ancIdx--
+    } else {
+      let found = false
+      while (ancIdx >= 0) {
+        if (matchesSelectorPart(ancestors[ancIdx], parts[pIdx])) {
+          ancIdx--
+          found = true
+          break
+        }
+        ancIdx--
+      }
+      if (!found) return false
+    }
+  }
+  return true
+}
+
+function resolveCssPropsForNode(node: XmlNode, ancestors: readonly XmlNode[], rules: readonly CssRule[]): Map<string, string> | undefined {
+  if (!rules.length) return undefined
+  const best = new Map<string, { value: string; important: boolean; spec: [number, number, number]; order: number }>()
+  for (const rule of rules) {
+    if (!matchesCssRule(node, ancestors, rule)) continue
+    for (const decl of rule.declarations) {
+      const prev = best.get(decl.name)
+      const wins = !prev ||
+        (decl.important !== prev.important ? decl.important
+          : rule.specificity[0] !== prev.spec[0] ? rule.specificity[0] > prev.spec[0]
+          : rule.specificity[1] !== prev.spec[1] ? rule.specificity[1] > prev.spec[1]
+          : rule.specificity[2] !== prev.spec[2] ? rule.specificity[2] > prev.spec[2]
+          : rule.order >= prev.order)
+      if (wins) best.set(decl.name, { value: decl.value, important: decl.important, spec: rule.specificity, order: rule.order })
+    }
+  }
+  if (!best.size) return undefined
+  const out = new Map<string, string>()
+  for (const [k, v] of best) out.set(k, v.value)
+  return out
+}
+
+function prop(node: XmlNode, name: string, cssProps?: ReadonlyMap<string, string>): string | null {
+  // Inline style overrides <style> CSS rules, which override SVG presentation attributes.
   const inline = styleAttr(node, name)
   if (inline !== undefined && inline !== '') return inline
+  const fromCss = cssProps?.get(name)
+  if (fromCss !== undefined && fromCss !== '') return fromCss
   const direct = attr(node, name)
   return direct !== null && direct !== '' ? direct : null
 }
 
-function isDisplayNone(node: XmlNode): boolean {
-  return (prop(node, 'display') ?? '').trim().toLowerCase() === 'none'
+function isDisplayNone(node: XmlNode, cssProps?: ReadonlyMap<string, string>): boolean {
+  return (prop(node, 'display', cssProps) ?? '').trim().toLowerCase() === 'none'
 }
 
 function isHiddenVisibility(visibility: string): boolean {
@@ -238,27 +421,27 @@ function isActiveCssProp(value: string | null | undefined, inert: ReadonlySet<st
   return normalized !== '' && !inert.has(normalized)
 }
 
-function assertSupportedCompositing(node: XmlNode): void {
+function assertSupportedCompositing(node: XmlNode, cssProps?: ReadonlyMap<string, string>): void {
   const unsupported: string[] = []
   const hasMask = [
-    prop(node, 'mask'),
-    prop(node, 'mask-image'),
-    styleAttr(node, '-webkit-mask'),
-    styleAttr(node, '-webkit-mask-image'),
+    prop(node, 'mask', cssProps),
+    prop(node, 'mask-image', cssProps),
+    styleAttr(node, '-webkit-mask') ?? cssProps?.get('-webkit-mask'),
+    styleAttr(node, '-webkit-mask-image') ?? cssProps?.get('-webkit-mask-image'),
   ].some(value => isActiveCssProp(value, INERT_MASK_OR_FILTER_VALUES))
   if (hasMask) {
     unsupported.push('SVG mask 蒙版')
   }
   const hasFilter = [
-    prop(node, 'filter'),
-    styleAttr(node, '-webkit-filter'),
-    styleAttr(node, 'backdrop-filter'),
-    styleAttr(node, '-webkit-backdrop-filter'),
+    prop(node, 'filter', cssProps),
+    styleAttr(node, '-webkit-filter') ?? cssProps?.get('-webkit-filter'),
+    styleAttr(node, 'backdrop-filter') ?? cssProps?.get('backdrop-filter'),
+    styleAttr(node, '-webkit-backdrop-filter') ?? cssProps?.get('-webkit-backdrop-filter'),
   ].some(value => isActiveCssProp(value, INERT_MASK_OR_FILTER_VALUES))
   if (hasFilter) {
     unsupported.push('SVG filter 滤镜')
   }
-  const blendVal = prop(node, 'mix-blend-mode')
+  const blendVal = prop(node, 'mix-blend-mode', cssProps)
   if (isActiveCssProp(blendVal, INERT_BLEND_MODE_VALUES)) {
     unsupported.push('mix-blend-mode 混合模式')
   }
@@ -725,28 +908,28 @@ function inheritProp(value: string | null, parentValue: string): string {
   return value.trim().toLowerCase() === 'inherit' ? parentValue : value
 }
 
-function inheritStyle(node: XmlNode, parent: InheritedStyle): InheritedStyle {
-  const fill = prop(node, 'fill')
-  const stroke = prop(node, 'stroke')
-  const color = prop(node, 'color')
-  const visibility = prop(node, 'visibility')
-  const fillRule = prop(node, 'fill-rule')
-  const fillOpacity = prop(node, 'fill-opacity')
-  const strokeOpacity = prop(node, 'stroke-opacity')
-  const strokeWidth = prop(node, 'stroke-width')
-  const strokeLinecap = prop(node, 'stroke-linecap')
-  const strokeLinejoin = prop(node, 'stroke-linejoin')
-  const strokeMiterlimit = prop(node, 'stroke-miterlimit')
-  const strokeDasharray = prop(node, 'stroke-dasharray')
-  const strokeDashoffset = prop(node, 'stroke-dashoffset')
-  const opacity = prop(node, 'opacity')
-  const fontSize = prop(node, 'font-size')
-  const fontFamily = prop(node, 'font-family')
-  const fontWeight = prop(node, 'font-weight')
-  const fontStyle = prop(node, 'font-style')
-  const letterSpacing = prop(node, 'letter-spacing')
-  const textDecoration = prop(node, 'text-decoration')
-  const textAnchor = prop(node, 'text-anchor')
+function inheritStyle(node: XmlNode, parent: InheritedStyle, cssProps?: ReadonlyMap<string, string>): InheritedStyle {
+  const fill = prop(node, 'fill', cssProps)
+  const stroke = prop(node, 'stroke', cssProps)
+  const color = prop(node, 'color', cssProps)
+  const visibility = prop(node, 'visibility', cssProps)
+  const fillRule = prop(node, 'fill-rule', cssProps)
+  const fillOpacity = prop(node, 'fill-opacity', cssProps)
+  const strokeOpacity = prop(node, 'stroke-opacity', cssProps)
+  const strokeWidth = prop(node, 'stroke-width', cssProps)
+  const strokeLinecap = prop(node, 'stroke-linecap', cssProps)
+  const strokeLinejoin = prop(node, 'stroke-linejoin', cssProps)
+  const strokeMiterlimit = prop(node, 'stroke-miterlimit', cssProps)
+  const strokeDasharray = prop(node, 'stroke-dasharray', cssProps)
+  const strokeDashoffset = prop(node, 'stroke-dashoffset', cssProps)
+  const opacity = prop(node, 'opacity', cssProps)
+  const fontSize = prop(node, 'font-size', cssProps)
+  const fontFamily = prop(node, 'font-family', cssProps)
+  const fontWeight = prop(node, 'font-weight', cssProps)
+  const fontStyle = prop(node, 'font-style', cssProps)
+  const letterSpacing = prop(node, 'letter-spacing', cssProps)
+  const textDecoration = prop(node, 'text-decoration', cssProps)
+  const textAnchor = prop(node, 'text-anchor', cssProps)
   const nextColor = color !== null && !['inherit', 'currentcolor'].includes(color.trim().toLowerCase()) ? color : parent.color
   const parsedFillOpacity = parseOptionalAlpha(fillOpacity)
   const parsedStrokeOpacity = parseOptionalAlpha(strokeOpacity)
@@ -1106,29 +1289,69 @@ function parseJpegHeader(bytes: Uint8Array): { width: number; height: number; co
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   let offset = 2
-  while (offset + 4 <= bytes.length) {
+  let sof: { width: number; height: number; components: number } | undefined
+  let sawEoi = false
+  while (offset < bytes.length) {
     if (bytes[offset] !== 0xff) { offset++; continue }
     while (offset < bytes.length && bytes[offset] === 0xff) offset++
     if (offset >= bytes.length) break
     const marker = bytes[offset++]
-    if (marker === 0xd9 || marker === 0xda) break
-    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue
+    if (marker === 0x00 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue
+    if (marker === 0xd9) {
+      sawEoi = true
+      break
+    }
     if (offset + 2 > bytes.length) break
     const length = view.getUint16(offset, false)
-    if (length < 2 || offset + length > bytes.length) break
-    const isSof = (marker >= 0xc0 && marker <= 0xc3) || (marker >= 0xc5 && marker <= 0xc7) ||
-      (marker >= 0xc9 && marker <= 0xcb) || (marker >= 0xcd && marker <= 0xcf)
-    if (isSof && length >= 8) {
+    if (length < 2 || offset + length > bytes.length) {
+      throw new Error('EPS 无法解码截断的 JPEG 图像数据')
+    }
+    const isNonBaselineSof =
+      (marker >= 0xc1 && marker <= 0xc3) ||
+      (marker >= 0xc5 && marker <= 0xc7) ||
+      (marker >= 0xc9 && marker <= 0xcb) ||
+      (marker >= 0xcd && marker <= 0xcf)
+    if (isNonBaselineSof) {
+      throw new Error('EPS 仅支持基线 8-bit 顺序 JPEG（SOF0），不支持渐进式或非基线 JPEG，请转为 PNG 或导出 PDF/PNG')
+    }
+    if (marker === 0xc0) {
+      if (length < 8) throw new Error('EPS 无法读取 JPEG 图像尺寸头')
+      const precision = bytes[offset + 2]
       const height = view.getUint16(offset + 3, false)
       const width = view.getUint16(offset + 5, false)
       const components = bytes[offset + 7]
-      if (width > 0 && height > 0 && [1, 3, 4].includes(components)) {
-        return { width, height, components }
+      if (precision !== 8) {
+        throw new Error('EPS 仅支持 8-bit 基线 JPEG，请转为 PNG 或导出 PDF/PNG')
       }
+      if (!(width > 0) || !(height > 0) || width * height > MAX_EPS_IMAGE_PIXELS) {
+        throw new Error('EPS 图像尺寸无效或超过像素上限')
+      }
+      if (![1, 3, 4].includes(components)) {
+        throw new Error('EPS 不支持的 JPEG 颜色通道数')
+      }
+      sof = { width, height, components }
     }
     offset += length
+    if (marker === 0xda) {
+      // Scan entropy-coded data after SOS until the next non-stuffed, non-restart marker.
+      while (offset < bytes.length) {
+        if (bytes[offset] !== 0xff) { offset++; continue }
+        const markerStart = offset
+        while (offset < bytes.length && bytes[offset] === 0xff) offset++
+        if (offset >= bytes.length) break
+        const next = bytes[offset]
+        if (next === 0x00 || (next >= 0xd0 && next <= 0xd7)) {
+          offset++
+          continue
+        }
+        offset = markerStart
+        break
+      }
+    }
   }
-  throw new Error('EPS 无法读取 JPEG 图像尺寸头')
+  if (!sof) throw new Error('EPS 无法读取 JPEG 图像尺寸头')
+  if (!sawEoi) throw new Error('EPS 无法解码截断的 JPEG 图像数据（缺少 EOI 结束标记）')
+  return sof
 }
 
 function fitAspectRect(
@@ -1162,6 +1385,10 @@ function fitAspectRect(
 
 class EpsBuilder {
   private readonly ids = new Map<string, XmlNode>()
+  private readonly cssRules: CssRule[] = []
+  private readonly cssPropsByNode = new WeakMap<XmlNode, Map<string, string>>()
+  private readonly activeUseIds = new Set<string>()
+  private readonly activePatternNodes = new Set<XmlNode>()
   private depth = 0
   private viewBoxWidth: number
   private viewBoxHeight: number
@@ -1175,18 +1402,92 @@ class EpsBuilder {
   ) {
     this.viewBoxWidth = viewBoxWidth
     this.viewBoxHeight = viewBoxHeight
-    this.collectIds(root)
+    this.collectIdsAndStyles(root)
+    if (this.cssRules.length) this.attachCssProps(root, [])
   }
 
-  private collectIds(node: XmlNode) {
+  private collectIdsAndStyles(node: XmlNode) {
     const id = attr(node, 'id')
     if (id && !this.ids.has(id)) this.ids.set(id, node)
+    if (tagOf(node) === 'style') {
+      const text = node.textContent ?? ''
+      if (text.trim()) {
+        this.cssRules.push(...parseSvgStyleRules(text, this.cssRules.length))
+      }
+      return
+    }
     const children = node.childNodes ?? []
-    for (let index = 0; index < children.length; index++) this.collectIds(children[index])
+    for (let index = 0; index < children.length; index++) this.collectIdsAndStyles(children[index])
+  }
+
+  private attachCssProps(node: XmlNode, ancestors: XmlNode[]) {
+    if (node.nodeType === 3 || node.nodeType === 4) return
+    const matched = resolveCssPropsForNode(node, ancestors, this.cssRules)
+    if (matched) this.cssPropsByNode.set(node, matched)
+    const children = node.childNodes ?? []
+    if (!children.length) return
+    ancestors.push(node)
+    for (let index = 0; index < children.length; index++) this.attachCssProps(children[index], ancestors)
+    ancestors.pop()
+  }
+
+  private cssProps(node: XmlNode): ReadonlyMap<string, string> | undefined {
+    return this.cssPropsByNode.get(node)
   }
 
   private resolvedStyle(node: XmlNode, parent: InheritedStyle): InheritedStyle {
-    return inheritStyle(node, parent)
+    return inheritStyle(node, parent, this.cssProps(node))
+  }
+
+  private nodeBounds(node: XmlNode, seen = new Set<XmlNode>()): Bounds | undefined {
+    if (seen.has(node)) return undefined
+    seen.add(node)
+    const tag = tagOf(node)
+    if (tag === 'image' || tag === 'svg') {
+      const x = parseEpsLength(attr(node, 'x'), this.viewBoxWidth) ?? 0
+      const y = parseEpsLength(attr(node, 'y'), this.viewBoxHeight) ?? 0
+      const w = parseEpsLength(attr(node, 'width'), this.viewBoxWidth) ?? 0
+      const h = parseEpsLength(attr(node, 'height'), this.viewBoxHeight) ?? 0
+      return w > 0 && h > 0 ? { x, y, width: w, height: h } : undefined
+    }
+    if (tag === 'use') {
+      const href = hrefOf(node)
+      const id = href?.startsWith('#') ? href.slice(1) : undefined
+      const target = id ? this.ids.get(id) : undefined
+      if (!target) return undefined
+      const inner = this.nodeBounds(target, seen)
+      if (!inner) return undefined
+      const ux = parseEpsLength(attr(node, 'x'), this.viewBoxWidth) ?? 0
+      const uy = parseEpsLength(attr(node, 'y'), this.viewBoxHeight) ?? 0
+      return { x: inner.x + ux, y: inner.y + uy, width: inner.width, height: inner.height }
+    }
+    if (tag === 'g' || tag === 'a') {
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+      const children = node.childNodes ?? []
+      for (let i = 0; i < children.length; i++) {
+        const child = children[i]
+        if (child.nodeType === 3 || isDisplayNone(child, this.cssProps(child))) continue
+        const cb = this.nodeBounds(child, seen)
+        if (!cb) continue
+        const m = parseTransform(attr(child, 'transform'))
+        if (isSingularMatrix(m)) continue
+        for (const [px, py] of [
+          [cb.x, cb.y],
+          [cb.x + cb.width, cb.y],
+          [cb.x + cb.width, cb.y + cb.height],
+          [cb.x, cb.y + cb.height],
+        ]) {
+          const tx = m[0] * px + m[2] * py + m[4]
+          const ty = m[1] * px + m[3] * py + m[5]
+          if (tx < minX) minX = tx
+          if (tx > maxX) maxX = tx
+          if (ty < minY) minY = ty
+          if (ty > maxY) maxY = ty
+        }
+      }
+      return Number.isFinite(minX) ? { x: minX, y: minY, width: maxX - minX, height: maxY - minY } : undefined
+    }
+    return shapeBounds(node, tag)
   }
 
   private emitColor(rgb: Rgb, space: ColorSpaceTag): string {
@@ -1362,7 +1663,7 @@ class EpsBuilder {
   }
 
   private emitPatternFill(pattern: ResolvedPattern, paintOpacity: number, bounds: Bounds | undefined): string {
-    if (this.depth > 64 || paintOpacity <= 0) return ''
+    if (this.depth > 64 || paintOpacity <= 0 || this.activePatternNodes.has(pattern.contentNode)) return ''
     const targetBox = bounds ?? { x: 0, y: 0, width: this.viewBoxWidth, height: this.viewBoxHeight }
     const tileX = pattern.units === 'objectBoundingBox' ? targetBox.x + pattern.x * targetBox.width : pattern.x
     const tileY = pattern.units === 'objectBoundingBox' ? targetBox.y + pattern.y * targetBox.height : pattern.y
@@ -1373,6 +1674,7 @@ class EpsBuilder {
     const prevW = this.viewBoxWidth
     const prevH = this.viewBoxHeight
     const contentChunks: string[] = []
+    this.activePatternNodes.add(pattern.contentNode)
     this.depth++
     try {
       const hasVb = pattern.viewBox.length >= 4 && pattern.viewBox[2] > 0 && pattern.viewBox[3] > 0
@@ -1386,6 +1688,7 @@ class EpsBuilder {
       }
     } finally {
       this.depth--
+      this.activePatternNodes.delete(pattern.contentNode)
       this.viewBoxWidth = prevW
       this.viewBoxHeight = prevH
     }
@@ -1456,6 +1759,7 @@ class EpsBuilder {
     }
     return [
       psiConcat(pattern.transform),
+      '8 dict begin\n',
       '/_fxp {\n',
       'gsave\n',
       tileClip,
@@ -1473,6 +1777,7 @@ class EpsBuilder {
       '    grestore\n',
       '  } for\n',
       '} for\n',
+      'end\n',
     ].join('')
   }
 
@@ -1545,37 +1850,51 @@ class EpsBuilder {
     return out
   }
 
-  private clip(_node: XmlNode, clipRef: string | null, style: InheritedStyle, out: string[]): boolean {
+  private clip(_node: XmlNode, clipRef: string | null, style: InheritedStyle, out: string[], targetBounds?: Bounds): boolean {
     if (!clipRef) return false
     const match = /^url\(\s*['"]?#([^)'"\s]+)['"]?\s*\)/i.exec(clipRef.trim())
     if (!match) return false
     const target = this.ids.get(match[1])
     if (!target) return false
+    const units = (attr(target, 'clipPathUnits') ?? 'userSpaceOnUse').trim()
+    const clipTransform = parseTransform(attr(target, 'transform'))
+    if (isSingularMatrix(clipTransform)) return false
+    let clipMatrix: SvgMatrix = clipTransform
+    if (units === 'objectBoundingBox') {
+      if (!targetBounds || !(targetBounds.width > 1e-6) || !(targetBounds.height > 1e-6)) return false
+      const bboxMatrix: SvgMatrix = [targetBounds.width, 0, 0, targetBounds.height, targetBounds.x, targetBounds.y]
+      clipMatrix = multiply(bboxMatrix, clipTransform)
+    }
+    const invClip = !isIdentity(clipMatrix) ? invert(clipMatrix) : undefined
+    if (!isIdentity(clipMatrix) && !invClip) return false
     const children = target.childNodes ?? []
     const pieces: string[] = []
-    let evenOdd = (prop(target, 'clip-rule') ?? '').toLowerCase() === 'evenodd'
+    let evenOdd = (prop(target, 'clip-rule', this.cssProps(target)) ?? '').toLowerCase() === 'evenodd'
     for (let index = 0; index < children.length; index++) {
       const child = children[index]
-      if (isDisplayNone(child)) continue
+      if (isDisplayNone(child, this.cssProps(child))) continue
       const tag = tagOf(child)
       if (!['path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'use'].includes(tag)) continue
-      if ((prop(child, 'clip-rule') ?? '').toLowerCase() === 'evenodd') evenOdd = true
+      if ((prop(child, 'clip-rule', this.cssProps(child)) ?? '').toLowerCase() === 'evenodd') evenOdd = true
       const piece = this.clipShape(child, style)
       if (piece) pieces.push(piece)
     }
     if (!pieces.length) return false
+    if (!isIdentity(clipMatrix)) out.push(psiConcat(clipMatrix))
     out.push('newpath\n', ...pieces, evenOdd ? 'eoclip\nnewpath\n' : 'clip\nnewpath\n')
+    if (invClip) out.push(psiConcat(invClip))
     return true
   }
 
   private clipShape(node: XmlNode, inherited: InheritedStyle): string {
-    if (isDisplayNone(node)) return ''
+    if (isDisplayNone(node, this.cssProps(node))) return ''
     const tag = tagOf(node)
     if (tag === 'use') {
       const href = hrefOf(node)
       const id = href?.startsWith('#') ? href.slice(1) : undefined
       const target = id ? this.ids.get(id) : undefined
-      if (!target || this.depth > 64) return ''
+      if (!id || !target || this.depth > 64 || this.activeUseIds.has(id)) return ''
+      this.activeUseIds.add(id)
       this.depth++
       try {
         const transform = multiply(
@@ -1584,11 +1903,12 @@ class EpsBuilder {
         )
         const inverse = invert(transform)
         if (!isIdentity(transform) && !inverse) return ''
-        const inner = this.clipShape(target, inheritStyle(node, inherited))
+        const inner = this.clipShape(target, this.resolvedStyle(node, inherited))
         if (!inner) return ''
         return psiConcat(transform) + inner + (inverse ? psiConcat(inverse) : '')
       } finally {
         this.depth--
+        this.activeUseIds.delete(id)
       }
     }
     const path = shapePath(node, tag, false)
@@ -1609,7 +1929,7 @@ class EpsBuilder {
     const width = parseFloat(attr(node, 'width') ?? '0') || 0
     const height = parseFloat(attr(node, 'height') ?? '0') || 0
     if (!(width > 0) || !(height > 0)) return
-    assertSupportedCompositing(node)
+    assertSupportedCompositing(node, this.cssProps(node))
     const href = hrefOf(node)?.trim()
     if (!href) throw new Error('EPS 无法导出缺少数据引用的 <image> 图层，请嵌入 PNG/JPEG 或导出 PDF/PNG')
     const dataMatch = /^data:image\/(png|jpe?g);base64,([\s\S]+)$/i.exec(href)
@@ -1623,14 +1943,15 @@ class EpsBuilder {
     } catch {
       throw new Error('EPS 无法解码 <image> Base64 数据')
     }
-    const clipRef = attr(node, 'clip-path') ?? styleAttr(node, 'clip-path') ?? null
+    const clipRef = prop(node, 'clip-path', this.cssProps(node))
     const aspect = attr(node, 'preserveAspectRatio')
+    const imageBounds: Bounds = { x, y, width, height }
     if (format === 'png') {
       const decoded = decodePngToRgb(rawBytes, style.opacity)
       const rect = fitAspectRect(x, y, width, height, decoded.width, decoded.height, aspect)
       out.push('gsave\n')
       out.push(psiConcat(transform))
-      if (clipRef) this.clip(node, clipRef, style, out)
+      if (clipRef) this.clip(node, clipRef, style, out, imageBounds)
       if (rect.clipBox) {
         out.push(pathCommands(roundedRectPath(x, y, width, height, 0, 0)), 'clip\nnewpath\n')
       }
@@ -1654,7 +1975,7 @@ class EpsBuilder {
     const decode = jpeg.components === 1 ? '[0 1]' : jpeg.components === 4 ? '[0 1 0 1 0 1 0 1]' : '[0 1 0 1 0 1]'
     out.push('gsave\n')
     out.push(psiConcat(transform))
-    if (clipRef) this.clip(node, clipRef, style, out)
+    if (clipRef) this.clip(node, clipRef, style, out, imageBounds)
     if (rect.clipBox) {
       out.push(pathCommands(roundedRectPath(x, y, width, height, 0, 0)), 'clip\nnewpath\n')
     }
@@ -1673,7 +1994,7 @@ class EpsBuilder {
     if (this.depth > 80) return
     const tag = tagOf(node)
     if (!tag || tag === 'defs' || tag === 'title' || tag === 'desc' || tag === 'metadata' || tag === 'style' || tag === 'clipPath' || tag === 'clippath' || tag === 'mask' || tag === 'filter' || tag === 'pattern') return
-    if (isDisplayNone(node)) return
+    if (isDisplayNone(node, this.cssProps(node))) return
     if (tag === 'svg') {
       const style = this.resolvedStyle(node, inherited)
       if (style.opacity <= 0) return
@@ -1706,12 +2027,12 @@ class EpsBuilder {
         this.viewBoxHeight = prevH
       }
       if (!childOut.length) return
-      assertSupportedCompositing(node)
-      const clipRef = attr(node, 'clip-path') ?? styleAttr(node, 'clip-path') ?? null
-      const overflowVisible = (prop(node, 'overflow') ?? '').trim().toLowerCase() === 'visible'
+      assertSupportedCompositing(node, this.cssProps(node))
+      const clipRef = prop(node, 'clip-path', this.cssProps(node))
+      const overflowVisible = (prop(node, 'overflow', this.cssProps(node)) ?? '').trim().toLowerCase() === 'visible'
       out.push('gsave\n')
       out.push(psiConcat(transform))
-      if (clipRef) this.clip(node, clipRef, style, out)
+      if (clipRef) this.clip(node, clipRef, style, out, { x, y, width, height })
       if (x !== 0 || y !== 0) out.push(psiConcat([1, 0, 0, 1, x, y]))
       if (!overflowVisible) {
         out.push(pathCommands(roundedRectPath(0, 0, width, height, 0, 0)), 'clip\nnewpath\n')
@@ -1738,11 +2059,11 @@ class EpsBuilder {
         this.render(children[index], style, childOut)
       }
       if (!childOut.length) return
-      assertSupportedCompositing(node)
-      const clipRef = attr(node, 'clip-path') ?? styleAttr(node, 'clip-path') ?? null
+      assertSupportedCompositing(node, this.cssProps(node))
+      const clipRef = prop(node, 'clip-path', this.cssProps(node))
       out.push('gsave\n')
       out.push(psiConcat(transform))
-      if (clipRef) this.clip(node, clipRef, style, out)
+      if (clipRef) this.clip(node, clipRef, style, out, this.nodeBounds(node))
       out.push(...childOut)
       out.push('grestore\n')
       return
@@ -1751,13 +2072,14 @@ class EpsBuilder {
       const href = hrefOf(node)
       const id = href?.startsWith('#') ? href.slice(1) : undefined
       const target = id ? this.ids.get(id) : undefined
-      if (!target || isDisplayNone(target)) return
+      if (!id || !target || isDisplayNone(target, this.cssProps(target)) || this.activeUseIds.has(id)) return
       const style = this.resolvedStyle(node, inherited)
       if (style.opacity <= 0) return
       const baseTransform = parseTransform(attr(node, 'transform'))
       if (isSingularMatrix(baseTransform)) return
       const childOut: string[] = []
       const targetTag = tagOf(target)
+      this.activeUseIds.add(id)
       this.depth++
       try {
         if (targetTag === 'symbol') {
@@ -1780,9 +2102,9 @@ class EpsBuilder {
               this.render(symChildren[i], style, inner)
             }
             if (inner.length) {
-              assertSupportedCompositing(target)
+              assertSupportedCompositing(target, this.cssProps(target))
               childOut.push('gsave\n')
-              if ((prop(target, 'overflow') ?? '').trim().toLowerCase() !== 'visible') {
+              if ((prop(target, 'overflow', this.cssProps(target)) ?? '').trim().toLowerCase() !== 'visible') {
                 childOut.push(pathCommands(roundedRectPath(0, 0, w, h, 0, 0)), 'clip\nnewpath\n')
               }
               if (hasVb) {
@@ -1802,15 +2124,16 @@ class EpsBuilder {
         }
       } finally {
         this.depth--
+        this.activeUseIds.delete(id)
       }
       if (!childOut.length) return
-      assertSupportedCompositing(node)
+      assertSupportedCompositing(node, this.cssProps(node))
       const ux = parseEpsLength(attr(node, 'x'), this.viewBoxWidth) ?? 0
       const uy = parseEpsLength(attr(node, 'y'), this.viewBoxHeight) ?? 0
-      const clipRef = attr(node, 'clip-path') ?? styleAttr(node, 'clip-path') ?? null
+      const clipRef = prop(node, 'clip-path', this.cssProps(node))
       out.push('gsave\n')
       out.push(psiConcat(baseTransform))
-      if (clipRef) this.clip(node, clipRef, style, out)
+      if (clipRef) this.clip(node, clipRef, style, out, this.nodeBounds(node))
       if (ux !== 0 || uy !== 0) out.push(psiConcat([1, 0, 0, 1, ux, uy]))
       out.push(...childOut)
       out.push('grestore\n')
@@ -1830,15 +2153,16 @@ class EpsBuilder {
     if (isHiddenVisibility(style.visibility) || style.opacity <= 0) return
     const transform = parseTransform(attr(node, 'transform'))
     if (isSingularMatrix(transform)) return
-    assertSupportedCompositing(node)
-    const clipRef = attr(node, 'clip-path') ?? styleAttr(node, 'clip-path') ?? null
+    assertSupportedCompositing(node, this.cssProps(node))
+    const clipRef = prop(node, 'clip-path', this.cssProps(node))
     const fill = resolvePaint(style.fill, this.ids, style.color, this.viewBoxWidth, this.viewBoxHeight)
     const stroke = resolvePaint(style.stroke, this.ids, style.color, this.viewBoxWidth, this.viewBoxHeight)
-    const painted = this.paintWithPath(path, fill, stroke, style, shapeBounds(node, tag))
+    const bounds = shapeBounds(node, tag)
+    const painted = this.paintWithPath(path, fill, stroke, style, bounds)
     if (!painted) return
     out.push('gsave\n')
     out.push(psiConcat(transform))
-    if (clipRef) this.clip(node, clipRef, style, out)
+    if (clipRef) this.clip(node, clipRef, style, out, bounds)
     out.push(painted)
     out.push('grestore\n')
   }
@@ -1965,8 +2289,16 @@ class EpsBuilder {
         continue
       }
       const childTag = tagOf(child)
+      if (childTag === 'textpath') {
+        if (isDisplayNone(child, this.cssProps(child))) continue
+        const tpStyle = this.resolvedStyle(child, style)
+        if (!isHiddenVisibility(tpStyle.visibility) && tpStyle.opacity > 0 && (child.textContent ?? '').trim()) {
+          throw new Error('EPS 暂不支持无损导出 <textPath> 路径文字，请先将文字转为轮廓或导出 PDF/PNG')
+        }
+        continue
+      }
       if (childTag !== 'tspan' && childTag !== 'a') continue
-      if (isDisplayNone(child)) continue
+      if (isDisplayNone(child, this.cssProps(child))) continue
       const spanStyle = this.resolvedStyle(child, style)
       const xAttr = attr(child, 'x')
       const yAttr = attr(child, 'y')
@@ -1982,7 +2314,7 @@ class EpsBuilder {
       this.collectTextSegments(child, spanStyle, nextPending, out)
       if (out.length > beforeCount) {
         if (!isHiddenVisibility(spanStyle.visibility) && spanStyle.opacity > 0) {
-          assertSupportedCompositing(child)
+          assertSupportedCompositing(child, this.cssProps(child))
         }
         pending.x = undefined
         pending.y = undefined
@@ -1993,7 +2325,7 @@ class EpsBuilder {
   }
 
   private renderText(node: XmlNode, inherited: InheritedStyle, out: string[]) {
-    if (isDisplayNone(node)) return
+    if (isDisplayNone(node, this.cssProps(node))) return
     const style = this.resolvedStyle(node, inherited)
     if (style.opacity <= 0) return
     const transform = parseTransform(attr(node, 'transform'))
@@ -2031,8 +2363,9 @@ class EpsBuilder {
       }
     }
 
-    const clipRef = attr(node, 'clip-path') ?? styleAttr(node, 'clip-path') ?? null
+    const clipRef = prop(node, 'clip-path', this.cssProps(node))
     const commands: string[] = []
+    let textBounds: Bounds | undefined
     let currentFontKey = ''
     let currentColorKey = ''
 
@@ -2096,6 +2429,15 @@ class EpsBuilder {
         y: chunk.y - maxFontSize * 0.85,
         width: Math.max(1, estChunkWidth),
         height: Math.max(1, maxFontSize * 1.15),
+      }
+      if (!textBounds) {
+        textBounds = { ...chunkBounds }
+      } else {
+        const minX = Math.min(textBounds.x, chunkBounds.x)
+        const minY = Math.min(textBounds.y, chunkBounds.y)
+        const maxX = Math.max(textBounds.x + textBounds.width, chunkBounds.x + chunkBounds.width)
+        const maxY = Math.max(textBounds.y + textBounds.height, chunkBounds.y + chunkBounds.height)
+        textBounds = { x: minX, y: minY, width: maxX - minX, height: maxY - minY }
       }
 
       let pendingChunkMove = true
@@ -2265,17 +2607,17 @@ class EpsBuilder {
       }
     }
     if (!commands.length) return
-    assertSupportedCompositing(node)
+    assertSupportedCompositing(node, this.cssProps(node))
     out.push('gsave\n')
     out.push(psiConcat(transform))
-    if (clipRef) this.clip(node, clipRef, style, out)
+    if (clipRef) this.clip(node, clipRef, style, out, textBounds)
     out.push(...commands)
     out.push('grestore\n')
   }
 
   body(): string {
     const out: string[] = []
-    if (isDisplayNone(this.root)) return ''
+    if (isDisplayNone(this.root, this.cssProps(this.root))) return ''
     const style = this.resolvedStyle(this.root, DEFAULT_STYLE)
     if (style.opacity <= 0) return ''
     const children = this.root.childNodes ?? []
@@ -2283,7 +2625,7 @@ class EpsBuilder {
       if (children[index].nodeType === 3) continue
       this.render(children[index], style, out)
     }
-    if (out.length) assertSupportedCompositing(this.root)
+    if (out.length) assertSupportedCompositing(this.root, this.cssProps(this.root))
     return out.join('')
   }
 }
@@ -2294,24 +2636,36 @@ export function epsFromSvg(source: string, title = ''): Uint8Array {
   const root = parsed.documentElement as unknown as XmlNode
   if (!root || tagOf(root) !== 'svg') throw new Error('无法生成 EPS：SVG 源无效')
   const viewBox = numbers(attr(root, 'viewBox'))
+  const hasViewBox = viewBox.length >= 4 && viewBox[2] > 0 && viewBox[3] > 0
   const widthAttr = parseEpsLength(attr(root, 'width'))
   const heightAttr = parseEpsLength(attr(root, 'height'))
-  const vbWidth = viewBox.length >= 4 && viewBox[2] > 0 ? viewBox[2] : (widthAttr ?? Number.NaN)
-  const vbHeight = viewBox.length >= 4 && viewBox[3] > 0 ? viewBox[3] : (heightAttr ?? Number.NaN)
+  const vbWidth = hasViewBox ? viewBox[2] : (widthAttr ?? Number.NaN)
+  const vbHeight = hasViewBox ? viewBox[3] : (heightAttr ?? Number.NaN)
   const width = widthAttr !== undefined && widthAttr > 0 ? widthAttr : vbWidth
   const height = heightAttr !== undefined && heightAttr > 0 ? heightAttr : vbHeight
   if (!(width > 0) || !(height > 0) || !Number.isFinite(width) || !Number.isFinite(height))
     throw new Error('EPS 尺寸无效')
-  const vx = viewBox.length >= 4 ? viewBox[0] : 0
-  const vy = viewBox.length >= 4 ? viewBox[1] : 0
-  const sx = width / (vbWidth || width)
-  const sy = height / (vbHeight || height)
-  const rootMatrix: SvgMatrix = [sx, 0, 0, -sy, -vx * sx, height + vy * sy]
+  let rootMatrix: SvgMatrix
+  let rootClip = false
+  if (hasViewBox) {
+    const vx = viewBox[0]
+    const vy = viewBox[1]
+    const fit = fitAspectRect(0, 0, width, height, vbWidth, vbHeight, attr(root, 'preserveAspectRatio'))
+    const sx = fit.drawW / vbWidth
+    const sy = fit.drawH / vbHeight
+    rootMatrix = [sx, 0, 0, -sy, fit.drawX - vx * sx, height - fit.drawY + vy * sy]
+    rootClip = fit.clipBox
+  } else {
+    rootMatrix = [1, 0, 0, -1, 0, height]
+  }
   const builder = new EpsBuilder(root, vbWidth || width, vbHeight || height)
   const body = builder.body()
   const titleText = psiString(title || attr(root, 'aria-label') || 'Futureox Design')
   const prolog = ['/FutureoxEps 1 def']
   if (builder.usesDisplayP3) prolog.push(DISPLAY_P3_COLORSPACE_PROLOG)
+  const rootClipLines = rootClip
+    ? [`newpath 0 0 moveto ${num(width)} 0 lineto ${num(width)} ${num(height)} lineto 0 ${num(height)} lineto closepath clip newpath`]
+    : []
   const lines = [
     '%!PS-Adobe-3.0 EPSF-3.0',
     '%%Creator: Futureox Design',
@@ -2326,6 +2680,7 @@ export function epsFromSvg(source: string, title = ''): Uint8Array {
     '%%EndProlog',
     '%%Page: 1 1',
     'gsave',
+    ...rootClipLines,
     psiConcat(rootMatrix).trim(),
     'newpath',
     body.trimEnd(),

@@ -38,12 +38,13 @@ export function expressionType(expr:Expr,doc:DesignDocument,budget={nodes:0},dep
     ternary:['kind','cond','thenExpr','elseExpr'],
     call:['kind','func','args'],
   }
-  if(!fields[expr.kind]||Object.keys(expr).some(k=>!fields[expr.kind].includes(k)))throw new Error('Unknown prototype expression field')
+  if(!Object.hasOwn(fields,expr.kind)||Object.keys(expr).some(k=>!fields[expr.kind].includes(k)))throw new Error('Unknown prototype expression field')
   const child=(e:Expr)=>expressionType(e,doc,budget,depth+1,seen)
   let result:string
   if(expr.kind==='literal')result=typeof scalar(expr.value)
   else if(expr.kind==='variable'){
-    const variable=doc.designSystem?.variables[expr.id]
+    const variables=doc.designSystem?.variables
+    const variable=typeof expr.id==='string'&&variables&&Object.hasOwn(variables,expr.id)?variables[expr.id]:undefined
     if(!variable||!['number','timing','string','boolean','color'].includes(variable.kind))throw new Error('Prototype expression variable missing or unsupported')
     result=variable.kind==='timing'?'number':variable.kind
   }else if(expr.kind==='unary'){
@@ -306,7 +307,7 @@ export function resolveNodeScopedModes(
       if (!cur || seen.has(cur)) continue
       seen.add(cur)
       nodePage.set(cur, page.id)
-      const n = doc.nodes[cur]
+      const n = Object.hasOwn(doc.nodes, cur) ? doc.nodes[cur] : undefined
       if (!n) continue
       for (const child of n.children) {
         parents.set(child, cur)
@@ -317,7 +318,7 @@ export function resolveNodeScopedModes(
   const chain: string[] = []
   let at: string | undefined = nodeId
   const guard = new Set<string>()
-  while (at && !guard.has(at) && doc.nodes[at]) {
+  while (at && !guard.has(at) && Object.hasOwn(doc.nodes, at)) {
     guard.add(at)
     chain.push(at)
     at = parents.get(at)
@@ -418,7 +419,10 @@ export function parsePrototypeExpr(input: string, doc?: DesignDocument): Expr {
     if (expr.kind === 'unary') return expr.op === 'stringify'
     if (expr.kind === 'binary') return expr.op === 'concat'
     if (expr.kind === 'ternary') return isStringExpr(expr.thenExpr) && isStringExpr(expr.elseExpr)
-    if (expr.kind === 'variable' && doc) return doc.designSystem?.variables[expr.id]?.kind === 'string'
+    if (expr.kind === 'variable' && doc) {
+      const variables = doc.designSystem?.variables
+      return !!(variables && Object.hasOwn(variables, expr.id) && variables[expr.id]?.kind === 'string')
+    }
     return false
   }
   const peekOp = (v: string) => tokens[pos]?.k === 'op' && tokens[pos].v === v
@@ -546,13 +550,21 @@ function validVariableEasing(value:unknown):boolean {
     (index%2===0?component>=0&&component<=1:Math.abs(component)<=10))
 }
 function validSetVariableLiteral(doc:DesignDocument,kind:string,value:unknown):boolean {
-  if(kind==='number')return typeof value==='number'&&Number.isFinite(value)
+  if(kind==='number')return typeof value==='number'&&Number.isFinite(value)&&Math.abs(value)<=LOGIC_LIMITS.number
   if(kind==='timing')return typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=1e7
   if(kind==='boolean')return typeof value==='boolean'
-  if(kind==='easing')return validVariableEasing(value)
-  if(kind==='color')return typeof value==='string'&&validColor(value,!!doc.colorManagement)
-  if(kind==='string')return typeof value==='string'
+  if(kind==='easing')return validVariableEasing(value)&&utf8ByteLength(value as string)<=LOGIC_LIMITS.stringBytes
+  if(kind==='color')return typeof value==='string'&&utf8ByteLength(value)<=LOGIC_LIMITS.stringBytes&&validColor(value,!!doc.colorManagement)
+  if(kind==='string')return typeof value==='string'&&utf8ByteLength(value)<=LOGIC_LIMITS.stringBytes
   return false
+}
+function foldConstantPrototypeExpr(expr:Expr):{ok:true;value:Scalar}|{ok:false} {
+  if(expressionVariables(expr).length>0)return {ok:false}
+  try{
+    return {ok:true,value:evaluate(expr,()=>{throw new Error('Non-constant prototype expression')},{steps:0})}
+  }catch{
+    return {ok:false}
+  }
 }
 const MAX_COLLECTION_INHERITANCE_DEPTH = 16
 
@@ -579,7 +591,7 @@ export function resolvesVariableCollection(
 }
 
 function nodeOnAnyEditablePage(doc: DesignDocument, nodeId: string): boolean {
-  if (!nodeId || !doc.nodes[nodeId]) return false
+  if (!nodeId || !Object.hasOwn(doc.nodes, nodeId)) return false
   const protectedPages = protectedPageIds(doc)
   const libraryOwned = new Set<string>()
   for (const library of Object.values(doc.designSystem?.libraries || {})) {
@@ -597,7 +609,7 @@ function nodeOnAnyEditablePage(doc: DesignDocument, nodeId: string): boolean {
     if (!id || visited.has(id) || libraryOwned.has(id)) continue
     visited.add(id)
     if (id === nodeId) return true
-    const node = doc.nodes[id]
+    const node = Object.hasOwn(doc.nodes, id) ? doc.nodes[id] : undefined
     if (node) stack.push(...node.children)
   }
   return false
@@ -625,7 +637,8 @@ function validateSetVariableAction(doc:DesignDocument,a:PrototypeAction,budget:{
   const collectionId=a.targetVariableSetId||a.targetVariableSetKey
   if(!varId){
     if(a.value===undefined&&a.expression===undefined&&modeId&&collectionId){
-      const collection=doc.designSystem?.collections[collectionId]
+      const collections=doc.designSystem?.collections
+      const collection=collections&&Object.hasOwn(collections,collectionId)?collections[collectionId]:undefined
       if(!collection)throw new Error('Missing prototype variable collection')
       if(!collection.modes.includes(modeId))throw new Error('Unknown prototype variable mode')
       if(a.targetNodeId!==undefined){
@@ -636,7 +649,8 @@ function validateSetVariableAction(doc:DesignDocument,a:PrototypeAction,budget:{
     throw new Error('Missing prototype variable')
   }
   if(a.targetNodeId!==undefined)throw new Error('Prototype targetNodeId requires a set-variable mode action')
-  const variable=doc.designSystem?.variables[varId]
+  const variables=doc.designSystem?.variables
+  const variable=variables&&Object.hasOwn(variables,varId)?variables[varId]:undefined
   if(!variable)throw new Error('Missing prototype variable')
   if(modeId!==undefined){
     const collections=doc.designSystem?.collections
@@ -647,8 +661,9 @@ function validateSetVariableAction(doc:DesignDocument,a:PrototypeAction,budget:{
   if(a.expression!==undefined){
     const exprKind=expressionType(a.expression,doc,budget)
     if(exprKind!==variable.kind&&!(variable.kind==='color'&&exprKind==='string')&&!(variable.kind==='timing'&&exprKind==='number'))throw new Error('Prototype assignment expression type mismatch')
-    if(variable.kind==='color'&&a.expression.kind==='literal'&&!validSetVariableLiteral(doc,'color',a.expression.value))throw new Error('Prototype value type mismatch')
-    if(variable.kind==='timing'&&a.expression.kind==='literal'&&!validSetVariableLiteral(doc,'timing',a.expression.value))throw new Error('Prototype value type mismatch')
+    const folded=foldConstantPrototypeExpr(a.expression)
+    if(variable.kind==='color'&&folded.ok&&!validSetVariableLiteral(doc,'color',folded.value))throw new Error('Prototype value type mismatch')
+    if(variable.kind==='timing'&&folded.ok&&!validSetVariableLiteral(doc,'timing',folded.value))throw new Error('Prototype value type mismatch')
     return
   }
   if(a.value===undefined)throw new Error('Missing prototype value')

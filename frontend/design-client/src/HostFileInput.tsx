@@ -4,12 +4,14 @@ import { pickedFilesToFiles } from './host-picked-files'
 
 const MIME_EXTENSIONS: Record<string, string[]> = {
   'application/json': ['json'],
+  'application/pdf': ['pdf'],
   'application/zip': ['zip'],
   'text/plain': ['txt'],
   'text/markdown': ['md', 'markdown'],
   'image/png': ['png'],
   'image/jpeg': ['jpg', 'jpeg'],
   'image/webp': ['webp'],
+  'image/avif': ['avif'],
   'image/gif': ['gif'],
   'image/svg+xml': ['svg'],
   'image/tiff': ['tif', 'tiff'],
@@ -32,7 +34,8 @@ const MIME_EXTENSIONS: Record<string, string[]> = {
 
 const FILE_MIME_BY_EXTENSION: Record<string, string> = {
   json: 'application/json', zip: 'application/zip', txt: 'text/plain', md: 'text/markdown',
-  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif',
+  pdf: 'application/pdf', fig: 'application/octet-stream', sketch: 'application/zip', fd: 'application/json',
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', avif: 'image/avif', gif: 'image/gif',
   svg: 'image/svg+xml', tif: 'image/tiff', tiff: 'image/tiff', heic: 'image/heic', heif: 'image/heif',
   mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime',
   mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', flac: 'audio/flac', aac: 'audio/aac', m4a: 'audio/mp4',
@@ -53,7 +56,7 @@ export function filtersForAccept(accept?: string): DesktopPickFilter[] {
       continue
     }
     if (token.includes('/')) {
-      if (token === 'image/*') { for (const ext of ['png', 'jpg', 'jpeg', 'webp', 'gif', 'tif', 'tiff', 'heic', 'heif']) extensions.add(ext); continue }
+      if (token === 'image/*') { for (const ext of ['png', 'jpg', 'jpeg', 'webp', 'avif', 'gif', 'svg', 'tif', 'tiff', 'heic', 'heif']) extensions.add(ext); continue }
       if (token === 'audio/*') { for (const ext of ['mp3', 'wav', 'ogg', 'flac', 'aac', 'm4a', 'mp4', 'm4b', 'oga']) extensions.add(ext); continue }
       if (token === 'video/*') { for (const ext of ['mp4', 'webm', 'mov', 'm4v']) extensions.add(ext); continue }
       for (const ext of MIME_EXTENSIONS[token] ?? []) extensions.add(ext)
@@ -87,20 +90,33 @@ export const HostFileInput = forwardRef<HTMLInputElement, HostFileInputProps>(fu
 ) {
   const input = useRef<HTMLInputElement>(null)
   const picking = useRef(false)
+  const mounted = useRef(true)
   useImperativeHandle(ref, () => input.current as HTMLInputElement)
 
   useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+
+  useEffect(() => {
     const element = input.current
-    if (!element || !directory) return
-    element.setAttribute('webkitdirectory', '')
-    element.setAttribute('directory', '')
+    if (!element) return
+    if (directory) {
+      element.setAttribute('webkitdirectory', '')
+      element.setAttribute('directory', '')
+    } else {
+      element.removeAttribute('webkitdirectory')
+      element.removeAttribute('directory')
+    }
   }, [directory])
 
   const reportError = (error: unknown) => {
+    if (!mounted.current) return
     if (onPickError) onPickError(error instanceof Error ? error.message : String(error))
   }
 
   const acceptFiles = (files: File[], allowEmpty = false) => {
+    if (!mounted.current) return
     if (!files.length && !allowEmpty) return
     try {
       const result = onFiles(files)
@@ -144,6 +160,7 @@ export const HostFileInput = forwardRef<HTMLInputElement, HostFileInputProps>(fu
     void Promise.resolve()
       .then(() => pick(request))
       .then(result => {
+        if (!mounted.current) return
         if (result.status === 'cancelled') return
         if (result.status !== 'ok') { reportError(result.message); return }
         const picked: readonly DesktopPickedFile[] = result.files
@@ -152,7 +169,7 @@ export const HostFileInput = forwardRef<HTMLInputElement, HostFileInputProps>(fu
         for (let index = 0; index < files.length; index++) {
           const relativePath = picked[index].relativePath
           if (relativePath) {
-            try { Object.defineProperty(files[index], 'webkitRelativePath', { value: relativePath, configurable: true }) } catch {}
+            try { Object.defineProperty(files[index], 'webkitRelativePath', { value: relativePath, configurable: true }) } catch (error) { void error }
           }
           const revealToken = picked[index].revealToken
           if (revealToken) {

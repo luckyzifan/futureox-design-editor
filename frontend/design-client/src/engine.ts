@@ -2724,7 +2724,7 @@ export class Editor {
     const state = this.state
     const existing = state.doc.nodes[id]
     if (state.tool !== 'vector' || !state.selection.includes(id) ||
-        !existing || !['vector', 'rectangle', 'ellipse', 'polygon', 'star', 'line'].includes(existing.kind) ||
+        !existing || existing.instanceOrigin || readSketchNodeBinding(state.doc, existing, 'sketchSourceHotspot') === 'true' || !['vector', 'rectangle', 'ellipse', 'polygon', 'star', 'line'].includes(existing.kind) ||
         state.busy || this.interactionActive ||
         isEffectivelyLocked(state.doc, id, this.parentMap())) return false
     const primary = state.editingVertex && selected.includes(state.editingVertex) ? state.editingVertex : selected[0] ?? null

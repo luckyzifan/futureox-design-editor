@@ -94,7 +94,14 @@ export async function saveMakeKit(
     notifyChange()
     return { ok: true, kit: normalized }
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : 'Make Kit 保存失败。' }
+    const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined
+    if (code === 'MAKE_KITS_LIMIT') {
+      return { ok: false, error: '本地 Make Kits 存储超过大小上限。' }
+    }
+    if (error instanceof DOMException && error.name === 'QuotaExceededError') {
+      return { ok: false, error: '本地存储空间已满，Make Kit 保存失败。' }
+    }
+    return { ok: false, error: 'Make Kit 保存失败。' }
   }
 }
 

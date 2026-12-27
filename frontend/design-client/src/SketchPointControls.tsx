@@ -1,5 +1,6 @@
 import { SketchSelect } from './SketchSelect'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { isProtectedPage } from './protected-node'
 import type { Editor } from './engine'
 import type { CurveMode, DesignNode, Network } from './model'
 import { apply, inverse, multiply, worldMatrix } from './geometry'
@@ -60,14 +61,18 @@ export function SketchPointControls({editor,node}: {editor:Editor; node:DesignNo
   const world = worldMatrix(doc,node.id)
   const basis = frame ? multiply(inverse(worldMatrix(doc,frame)),world) : world
   const position = points.length === 1 ? apply(basis,points[0]) : null
-  const enabled = editor.topSelection().includes(node.id) && !editor.state.busy && !editor.interactionActive
+  const readOnly = editor.readOnly || isProtectedPage(doc, editor.state.page)
+  const enabled = !readOnly && editor.topSelection().includes(node.id) && !editor.state.busy && !editor.interactionActive
   const snap = sketchPointSnap ?? (snapPixels ? 1 : 0)
   const session = editor.sessionGeneration
+  useEffect(() => {
+    if (!enabled && cornerSettings) setCornerSettings(false)
+  }, [enabled, cornerSettings])
   const ownsPoints = () => enabled && editor.state.doc === doc && editor.sessionGeneration === session &&
     (editor.state.tool === 'vector' || editor.state.tool === 'paint-bucket' || editor.state.tool === 'cut') && editor.topSelection().includes(node.id)
   function edit(label:string, applyEdit:(net:Network) => Network | undefined) {
-    if (!ownsPoints()) return
-    const next = applyEdit(structuredClone(network!))
+    if (!ownsPoints() || !network) return
+    const next = applyEdit(structuredClone(network))
     if (next) editor.update([node.id], n => Object.assign(n, pointNetworkPatch(n, next)), label)
   }
   const stats = vectorNetworkStats(network)
@@ -81,7 +86,7 @@ export function SketchPointControls({editor,node}: {editor:Editor; node:DesignNo
     {position && <><h4>{en ? 'Position' : '位置'}{singleDegree >= 3 && <span className="vector-degree-chip" data-testid="vector-degree-chip">{en ? `${singleDegree} edges` : `${singleDegree} 条边`}</span>}</h4>
       <div className="field-grid">
         {(['x','y'] as const).map(axis => <NumberField key={axis} historyLabel="微移矢量节点" unit="length"
-          label={axis.toUpperCase()} value={position[axis]} onChange={value => {
+          label={axis.toUpperCase()} disabled={!enabled} value={position[axis]} onChange={value => {
             const local = apply(inverse(basis),{...position,[axis]:value})
             edit('微移矢量节点', net => translateVertices(net,[points[0].id],{x:local.x-points[0].x,y:local.y-points[0].y}))
           }}/>)}
@@ -91,8 +96,8 @@ export function SketchPointControls({editor,node}: {editor:Editor; node:DesignNo
       {SKETCH_POINT_SNAP_STEPS.map((value, i) => {
         const label = (en ? ['No snapping','Full pixel','Half pixel','Quarter pixel']
           : ['没有像素对齐','对齐全像素','对齐半像素','对齐四分之一像素'])[i]
-        return <button type="button" key={value} aria-label={label} title={label} aria-pressed={snap === value}
-          onClick={() => { if (commitPendingEdits(editor)) editor.set({sketchPointSnap:value}) }}>{['–','1','½','¼'][i]}</button>
+        return <button type="button" key={value} aria-label={label} title={label} aria-pressed={snap === value} disabled={!enabled}
+          onClick={() => { if (enabled && commitPendingEdits(editor)) editor.set({sketchPointSnap:value}) }}>{['–','1','½','¼'][i]}</button>
       })}
     </div>
     <h4>{en ? 'Point type' : '点类型'}</h4>
@@ -115,7 +120,7 @@ export function SketchPointControls({editor,node}: {editor:Editor; node:DesignNo
     {corners && corners.length > 0 && cornerScale > 0 && (
       <div className="sketch-corner-controls sketch-point-corners"
         onKeyDown={event => {
-          if (cornerSettings && event.key === 'Escape') {
+          if (cornerSettings && event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
             setCornerSettings(false)
             event.stopPropagation()
           }
@@ -123,11 +128,11 @@ export function SketchPointControls({editor,node}: {editor:Editor; node:DesignNo
         <div className="sketch-corner-heading">
           <h4>{en ? 'Corners' : '角'}<span> · {en ? 'Selected Point' : '选中点'}</span></h4>
           <button type="button" title={en ? 'Corner settings' : '圆角设置'}
-            aria-label={en ? 'Corner settings' : '圆角设置'} aria-expanded={cornerSettings}
-            onClick={() => setCornerSettings(!cornerSettings)}><Settings size={14} /></button>
+            aria-label={en ? 'Corner settings' : '圆角设置'} aria-expanded={cornerSettings} disabled={!enabled}
+            onClick={() => { if (enabled) setCornerSettings(!cornerSettings) }}><Settings size={14} /></button>
           <button type="button" title={en ? 'Toggle maximum corner radius' : '切换最大圆角'}
             aria-label={en ? 'Toggle maximum corner radius' : '切换最大圆角'}
-            aria-pressed={maxCorner}
+            aria-pressed={maxCorner} disabled={!enabled}
             onPointerDown={event => event.preventDefault()}
             onClick={() => {
               if (!ownsPoints() || !commitPendingEdits(editor)) return
@@ -137,7 +142,7 @@ export function SketchPointControls({editor,node}: {editor:Editor; node:DesignNo
         <div className="sketch-corner-main">
           {sharedRadius !== undefined
             ? <UnitNumberField label={en ? 'Corner radius' : '顶点圆角'} historyLabel="顶点圆角" diagnosticFamily={2}
-              unit="length" unitScale={cornerScale} value={sharedRadius} min={0} max={1e7}
+              unit="length" unitScale={cornerScale} disabled={!enabled} value={sharedRadius} min={0} max={1e7}
               formatValue={value => value === MAX_SKETCH_RADIUS * cornerScale
                 ? (en ? 'Max' : '最大') : String(+value.toFixed(2))}
               onChange={value => {
@@ -145,7 +150,7 @@ export function SketchPointControls({editor,node}: {editor:Editor; node:DesignNo
                 editor.update([node.id], target => setEditablePointCorners(target, corners, value), '修改矢量圆角')
               }} />
             : <MixedNumberField label={en ? 'Corner radius' : '顶点圆角'} historyLabel="顶点圆角" diagnosticFamily={2}
-              unit="length" min={0} max={1e7 * cornerScale} value={undefined} bases={corners.map(corner => corner.radius * cornerScale)}
+              unit="length" disabled={!enabled} min={0} max={1e7 * cornerScale} value={undefined} bases={corners.map(corner => corner.radius * cornerScale)}
               formatValue={value => value === MAX_SKETCH_RADIUS * cornerScale
                 ? (en ? 'Max' : '最大') : String(+value.toFixed(2))}
               onChange={value => {
@@ -155,14 +160,14 @@ export function SketchPointControls({editor,node}: {editor:Editor; node:DesignNo
         </div>
         {cornerSettings && (sharedSmoothing !== undefined
           ? <NumberField historyLabel="圆角平滑 %" diagnosticFamily={2}
-            unit="percent" label={tr('圆角平滑 %')} caption="%" min={0} max={100}
+            unit="percent" label={tr('圆角平滑 %')} caption="%" disabled={!enabled} min={0} max={100}
             sliderLabel={en ? 'Smoothing' : '平滑度'} sliderResetValue={0} value={sharedSmoothing * 100}
             onChange={value => {
               if (!ownsPoints()) return
               editor.update([node.id], target => setEditablePointSmoothings(target, corners, value / 100), '圆角平滑 %')
             }} />
           : <MixedNumberField historyLabel="圆角平滑 %" diagnosticFamily={2}
-            unit="percent" label={tr('圆角平滑 %')} caption="%" min={0} max={100}
+            unit="percent" label={tr('圆角平滑 %')} caption="%" disabled={!enabled} min={0} max={100}
             bases={(cornerSmoothings ?? []).map(value => value * 100)} value={undefined}
             onChange={value => {
               if (!ownsPoints()) return
@@ -189,10 +194,10 @@ export function SketchPointControls({editor,node}: {editor:Editor; node:DesignNo
       </label>
     )}
     <div className="vector-quick-tools">
-      <button type="button" data-testid="vector-tool-paint" aria-pressed={editor.state.tool === 'paint-bucket'} disabled={!enabled} onClick={() => { if (commitPendingEdits(editor)) editor.set({ tool: editor.state.tool === 'paint-bucket' ? 'vector' : 'paint-bucket' }) }}>
+      <button type="button" data-testid="vector-tool-paint" aria-pressed={editor.state.tool === 'paint-bucket'} disabled={!enabled} onClick={() => { if (enabled && commitPendingEdits(editor)) editor.set({ tool: editor.state.tool === 'paint-bucket' ? 'vector' : 'paint-bucket' }) }}>
         {en ? 'Paint Bucket' : '油漆桶填面'}
       </button>
-      <button type="button" data-testid="vector-tool-scissors" aria-pressed={editor.state.tool === 'cut'} disabled={!enabled} onClick={() => { if (commitPendingEdits(editor)) editor.set({ tool: editor.state.tool === 'cut' ? 'vector' : 'cut' }) }}>
+      <button type="button" data-testid="vector-tool-scissors" aria-pressed={editor.state.tool === 'cut'} disabled={!enabled} onClick={() => { if (enabled && commitPendingEdits(editor)) editor.set({ tool: editor.state.tool === 'cut' ? 'vector' : 'cut' }) }}>
         {en ? 'Scissors' : '剪刀剪断'}
       </button>
     </div>

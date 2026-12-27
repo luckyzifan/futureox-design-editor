@@ -1,5 +1,7 @@
 import { documentNodeValues } from './immutable-document'
-import type { DesignDocument, DesignNode } from './model'
+import type { DesignDocument, DesignNode, Effect, Paint, Stroke } from './model'
+import type { Interaction, PrototypeAction } from './prototype'
+import { PROTOTYPE_TRIGGER_SCHEMA } from './prototype-triggers'
 
 export const INDIVIDUAL_STROKE_SCHEMA = 38 as const
 export const VERTEX_CORNER_SMOOTHING_SCHEMA = 41 as const
@@ -282,4 +284,142 @@ export function hasSchema38Features(d: DesignDocument, nodes = documentNodeValue
   if (Object.keys(d.designSystem?.sketchDatasets ?? {}).length) return true
   for (const n of nodes) if (n && schema38Node(n)) return true
   return schema38AfterNodes(d)
+}
+
+const EXTENDED_PROTOTYPE_TRIGGERS = new Set<string>([
+  'drag', 'key', 'mouse-down', 'mouse-up', 'touch-down', 'touch-up',
+  'while-hovering', 'while-pressing', 'on-media-hit', 'on-media-end',
+])
+
+function prototypeActionNeedsSchema12(a: PrototypeAction): boolean {
+  return !!(
+    a.easingCurve !== undefined ||
+    a.overlayPosition !== undefined ||
+    a.targetVariable ||
+    a.targetVariableModeId ||
+    a.targetVariableSetId ||
+    a.targetVariableSetKey ||
+    a.targetVariableData ||
+    a.mediaAction ||
+    a.mediaSkipByAmount !== undefined ||
+    a.mediaSkipToTime !== undefined ||
+    a.transitionShouldSmartAnimate !== undefined ||
+    a.transitionOverridesEnabled !== undefined ||
+    a.transitionPreserveScroll !== undefined ||
+    a.transitionResetScrollPosition !== undefined ||
+    a.transitionResetInteractiveComponents !== undefined ||
+    a.transitionResetVideoPosition !== undefined ||
+    a.scrollOffset !== undefined ||
+    a.transitionDurationVar ||
+    a.transitionEasingVar
+  )
+}
+
+function prototypeActionNeedsSchema15(a: PrototypeAction): boolean {
+  return a.kind === 'if' || a.expression !== undefined || a.linkParam !== undefined || (a.elseIf?.length ?? 0) > 0
+}
+
+function prototypeActionNeedsSchema39(a: PrototypeAction): boolean {
+  const pos = a.overlayPosition
+  return !!pos && (pos.backgroundColor !== undefined || pos.backgroundOpacity !== undefined || pos.closeOnOutsideClick !== undefined)
+}
+
+/** Promote `doc.schemaVersion` to satisfy every prototype flow, trigger, and
+ * action gate enforced by TS `validateDocument` and Rust `prototype::validate`. */
+export function bumpPrototypeSchemaVersion(doc: DesignDocument, extraEvents?: readonly Interaction[]): void {
+  let required: number = doc.schemaVersion
+  if (doc.prototype != null && required < 4) required = 4
+  if (doc.prototype?.flows !== undefined && required < 35) required = 35
+  const allEvents: Interaction[] = []
+  for (const events of Object.values(doc.prototype?.interactions ?? {})) {
+    if (Array.isArray(events)) allEvents.push(...events)
+  }
+  if (extraEvents?.length) allEvents.push(...extraEvents)
+  const walkActions = (actions: readonly PrototypeAction[] | undefined, depth = 0) => {
+    if (!actions?.length || depth > 128) return
+    for (const action of actions) {
+      if (required < 12 && prototypeActionNeedsSchema12(action)) required = 12
+      if (required < 15 && prototypeActionNeedsSchema15(action)) required = 15
+      if (required < 20 && action.transitionStyle !== undefined) required = 20
+      if (required < 39 && prototypeActionNeedsSchema39(action)) required = 39
+      if (action.thenActions) walkActions(action.thenActions, depth + 1)
+      if (action.elseIf) {
+        for (const branch of action.elseIf) walkActions(branch.actions, depth + 1)
+      }
+      if (action.elseActions) walkActions(action.elseActions, depth + 1)
+    }
+  }
+  for (const event of allEvents) {
+    if (
+      required < PROTOTYPE_TRIGGER_SCHEMA &&
+      (EXTENDED_PROTOTYPE_TRIGGERS.has(String(event.trigger)) ||
+        event.key !== undefined ||
+        (Array.isArray(event.endActions) && event.endActions.length > 0))
+    ) {
+      required = PROTOTYPE_TRIGGER_SCHEMA
+    }
+    if (required < INDIVIDUAL_STROKE_SCHEMA && prototypeInteractionNeedsSchema38(event)) {
+      required = INDIVIDUAL_STROKE_SCHEMA
+    }
+    walkActions(event.actions)
+    walkActions(event.endActions)
+  }
+  if (required > doc.schemaVersion) {
+    doc.schemaVersion = required as DesignDocument['schemaVersion']
+  }
+}
+
+/** Promote `doc.schemaVersion` for authored paint properties admitted by Rust/TS. */
+export function bumpPaintSchemaVersion(doc: DesignDocument, paint: Paint): void {
+  let required: number = doc.schemaVersion
+  if (doc.colorManagement != null && required < 3) required = 3
+  if ((paint.transform != null || paint.kind === 'angular' || paint.kind === 'diamond') && required < 4) required = 4
+  if (paint.kind === 'image' && paint.adjust != null && required < 13) required = 13
+  if ((paint.kind === 'image' || paint.kind === 'pattern') && paint.tile != null && required < 14) required = 14
+  if (paint.video != null && required < 34) required = 34
+  if ((paint.kind === 'mesh' || paint.mesh != null || paint.colorInterpolation != null) && required < INDIVIDUAL_STROKE_SCHEMA) {
+    required = INDIVIDUAL_STROKE_SCHEMA
+  }
+  if (paint.spreadMethod != null && required < GRADIENT_SPREAD_SCHEMA) required = GRADIENT_SPREAD_SCHEMA
+  if ((paint.kind === 'shader' || paint.shader != null) && required < SHADER_CODE_LAYER_SCHEMA) {
+    required = SHADER_CODE_LAYER_SCHEMA
+  }
+  if (required > doc.schemaVersion) {
+    doc.schemaVersion = required as DesignDocument['schemaVersion']
+  }
+}
+
+/** Promote `doc.schemaVersion` for authored stroke properties and its paint. */
+export function bumpStrokeSchemaVersion(doc: DesignDocument, stroke: Stroke): void {
+  bumpPaintSchemaVersion(doc, stroke.paint)
+  let required: number = doc.schemaVersion
+  if (
+    ((stroke.startMarker != null && stroke.startMarker !== 'none') ||
+      (stroke.endMarker != null && stroke.endMarker !== 'none')) &&
+    required < 8
+  ) {
+    required = 8
+  }
+  if ((stroke.sideWeights != null || stroke.strokeSide != null) && required < INDIVIDUAL_STROKE_SCHEMA) {
+    required = INDIVIDUAL_STROKE_SCHEMA
+  }
+  if (required > doc.schemaVersion) {
+    doc.schemaVersion = required as DesignDocument['schemaVersion']
+  }
+}
+
+/** Promote `doc.schemaVersion` for authored effect properties. */
+export function bumpEffectSchemaVersion(doc: DesignDocument, effect: Effect): void {
+  let required: number = doc.schemaVersion
+  if ((effect.glass != null || effect.texture != null) && required < 5) required = 5
+  if ((effect.gradientBlur != null || effect.inactiveGradientBlur != null) && required < 9) required = 9
+  if ((effect.colorControls != null || effect.kind === 'color-controls') && required < 17) required = 17
+  if ((effect.kind === 'gaussian-blur' || effect.kind === 'motion-blur') && required < 18) required = 18
+  if ((effect.kind === 'zoom-blur' || effect.zoomBlur != null) && required < 19) required = 19
+  if ((effect.kind === 'shader' || effect.shader != null) && required < SHADER_CODE_LAYER_SCHEMA) {
+    required = SHADER_CODE_LAYER_SCHEMA
+  }
+  if (required > doc.schemaVersion) {
+    doc.schemaVersion = required as DesignDocument['schemaVersion']
+  }
 }

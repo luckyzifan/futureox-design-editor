@@ -8,7 +8,7 @@ const DOCUMENT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 const SAFE_NODE_ID = /^(?!\.{1,2}$)[A-Za-z0-9._:-]{1,128}$/
 
 export function parseDeepLinkUrl(rawUrl) {
-  if (typeof rawUrl !== 'string' || rawUrl.length > MAX_DEEP_LINK_LENGTH || /\p{Cc}/u.test(rawUrl)) return null
+  if (typeof rawUrl !== 'string' || rawUrl.length > MAX_DEEP_LINK_LENGTH || /[\p{Cc}\u2028\u2029]/u.test(rawUrl)) return null
   const trimmed = rawUrl.trim()
   if (!trimmed) return null
   const prefix = `${DEEP_LINK_SCHEME}:`

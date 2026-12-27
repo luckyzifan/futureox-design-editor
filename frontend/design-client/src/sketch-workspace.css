@@ -1871,28 +1871,37 @@
 }
 .editor-shell[data-ui-mode="sketch"] .sketch-document-compact-trigger > svg { flex: none; }
 .editor-shell[data-ui-mode="sketch"] .sketch-document-compact-menu,
-.editor-shell[data-ui-mode="sketch"] .sketch-pages-compact-menu {
+.editor-shell[data-ui-mode="sketch"] .sketch-pages-compact-menu,
+body > .sketch-pages-compact-menu[data-ui-mode="sketch"] {
   position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 40; display: flex; flex-direction: column;
   gap: 1px; max-height: 190px; overflow: auto; padding: 4px; border: 1px solid var(--workspace-border);
   border-radius: 10px; background: var(--workspace-panel); box-shadow: var(--workspace-shadow);
 }
+body > .sketch-pages-compact-menu[data-ui-mode="sketch"] {
+  position: fixed;
+  z-index: 940;
+}
 .editor-shell[data-ui-mode="sketch"] .sketch-document-compact-menu button,
-.editor-shell[data-ui-mode="sketch"] .sketch-pages-compact-menu button {
+.editor-shell[data-ui-mode="sketch"] .sketch-pages-compact-menu button,
+body > .sketch-pages-compact-menu[data-ui-mode="sketch"] button {
   display: flex; align-items: center; gap: 7px; width: 100%; min-width: 0; height: 25px; padding: 0 8px;
   border: 0; border-radius: 7px; background: transparent; color: var(--workspace-text);
   font: inherit; font-size: 11.5px; text-align: left;
 }
 .editor-shell[data-ui-mode="sketch"] .sketch-document-compact-menu button > span,
-.editor-shell[data-ui-mode="sketch"] .sketch-pages-compact-menu button > span {
+.editor-shell[data-ui-mode="sketch"] .sketch-pages-compact-menu button > span,
+body > .sketch-pages-compact-menu[data-ui-mode="sketch"] button > span {
   flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .editor-shell[data-ui-mode="sketch"] .sketch-document-compact-menu button > svg,
 .editor-shell[data-ui-mode="sketch"] .sketch-document-compact-menu button > .workspace-tab-dirty { flex: none; }
 .editor-shell[data-ui-mode="sketch"] .sketch-document-compact-menu button:is(:hover,:focus-visible,.selected),
-.editor-shell[data-ui-mode="sketch"] .sketch-pages-compact-menu button:is(:hover,:focus-visible,.selected) {
+.editor-shell[data-ui-mode="sketch"] .sketch-pages-compact-menu button:is(:hover,:focus-visible,.selected),
+body > .sketch-pages-compact-menu[data-ui-mode="sketch"] button:is(:hover,:focus-visible,.selected) {
   background: var(--workspace-selected); color: var(--workspace-selected-ink);
 }
-.editor-shell[data-ui-mode="sketch"] .sketch-pages-compact-divider { height: 1px; margin: 3px 5px; background: var(--workspace-border); }
+.editor-shell[data-ui-mode="sketch"] .sketch-pages-compact-divider,
+body > .sketch-pages-compact-menu[data-ui-mode="sketch"] .sketch-pages-compact-divider { height: 1px; margin: 3px 5px; background: var(--workspace-border); }
 .editor-shell[data-ui-mode="sketch"] .layers-pages { position: relative; }
 .editor-shell[data-ui-mode="sketch"] .layers-pages[data-pages-expanded="false"] { overflow: visible; z-index: 30; }
 .editor-shell[data-ui-mode="sketch"] .layers-pages > .pages-heading > .pages-search-toggle,

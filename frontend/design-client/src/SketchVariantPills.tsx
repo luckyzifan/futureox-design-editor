@@ -1,6 +1,8 @@
-import { Fragment, useState } from 'react'
+import { Fragment, useRef, useState } from 'react'
 import { AppSuggestionInput } from './AppSuggestionInput'
+import { deferBlurForEditableContextMenu } from './EditableContextMenuHost'
 import type { Editor } from './engine'
+import { isCompositionKey } from './modal-keyboard'
 import type { DesignNode, DesignDocument } from './model'
 import { VariantPropertyButton } from './SketchVariantProperty'
 import { EditVariants } from './SketchVariantEditor'
@@ -53,6 +55,8 @@ function InactivePills({editor,node,owner,selected,editable,english}: PillProps)
 export function SketchVariantPills(pill: PillProps) {
   const { editor, node, owner, selected, editable, english } = pill
   const [axis, setAxis] = useState<string>()
+  const [validationError, setValidationError] = useState('')
+  const cancelling = useRef(false)
   if (!owner.componentSet) return <InactivePills {...pill}/>
   const props = node.component!.variants
   const properties = variantAxisOrder(editor.state.doc,owner,props).map(name=>[name,props[name]])
@@ -63,33 +67,59 @@ export function SketchVariantPills(pill: PillProps) {
       if (axis !== name)
         return <Fragment key={name}><button type="button" title={name} aria-label={name + ' ' + value}
           onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
-          onClick={() => { if (commitPendingEdits(editor)) setAxis(name) }}>{value}</button>
+          onClick={() => {
+            if (commitPendingEdits(editor)) {
+              cancelling.current = false
+              setValidationError('')
+              setAxis(name)
+            }
+          }}>{value}</button>
           <VariantPropertyButton editor={editor} owner={owner} axis={name} value={value}/>
         </Fragment>
       const values = variantMembers(editor.state.doc, owner).map(id => editor.state.doc.nodes[id].component!.variants[name])
+      const finishBlur = (input: HTMLInputElement) => {
+        const next = input.value.trim()
+        if (next && next !== value) {
+          renameSketchVariantValue(editor, owner.id, name, value, next)
+        }
+        setValidationError('')
+        setAxis(undefined)
+      }
       return <label key={name} onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
         <AppSuggestionInput suggestions={sketchVariantChoices(editor.state.doc, owner, name, values)}
-          aria-label={name} autoFocus defaultValue={value}
+          aria-label={name} aria-invalid={validationError ? true : undefined} autoFocus defaultValue={value}
           onFocus={event => event.currentTarget.select()}
-          onBlur={() => setAxis(undefined)}
-          onInput={event => event.currentTarget.setCustomValidity('')}
+          onBlur={event => {
+            const input = event.currentTarget
+            if (deferBlurForEditableContextMenu(event, () => {
+              if (!cancelling.current) finishBlur(input)
+            })) return
+            if (cancelling.current) {
+              cancelling.current = false
+              return
+            }
+            finishBlur(input)
+          }}
+          onInput={() => { if (validationError) setValidationError('') }}
           onKeyDown={event => {
             event.stopPropagation()
-            if (event.nativeEvent.isComposing || !['Enter', 'Escape'].includes(event.key)) return
+            if (event.defaultPrevented || isCompositionKey(event.nativeEvent) || !['Enter', 'Escape'].includes(event.key)) return
             event.preventDefault()
             const input = event.currentTarget
             const next = input.value.trim()
             if (event.key === 'Enter' && next !== value) {
               if (!next || !renameSketchVariantValue(editor, owner.id, name, value, next)) {
-                input.setCustomValidity(english ? 'Choose a unique variant value.' : '请选择不冲突的变体值。')
-                input.reportValidity()
+                setValidationError(english ? 'Choose a unique variant value.' : '请选择不冲突的变体值。')
                 return
               }
             }
+            cancelling.current = true
+            setValidationError('')
             setAxis(undefined)
             input.closest<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
           }} />
       </label>
     })}
+    {validationError && <span className="sketch-variant-pill-error" role="alert">{validationError}</span>}
   </div>
 }

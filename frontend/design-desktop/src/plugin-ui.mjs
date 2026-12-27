@@ -195,13 +195,47 @@ async function moveFileAcrossDevices(sourcePath, targetPath) {
   }
 }
 
+function decodeSvgNumericEntities(input) {
+  return input.replace(/&#(?:x([0-9a-fA-F]{1,6})|([0-9]{1,7}));?/g, (_match, hex, dec) => {
+    const code = hex ? Number.parseInt(hex, 16) : Number.parseInt(dec, 10)
+    if (!Number.isSafeInteger(code) || code <= 0 || code > 0x10ffff) return '\ufffd'
+    try { return String.fromCodePoint(code) } catch { return '\ufffd' }
+  })
+}
+
+function decodeCssEscapes(input) {
+  return input
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\\(?:([0-9a-fA-F]{1,6})(?:\r\n|[ \t\r\n\f])?|([^\r\n\f0-9a-fA-F]))/g, (_match, hex, literal) => {
+      if (literal !== undefined) return literal
+      const code = Number.parseInt(hex, 16)
+      if (!Number.isSafeInteger(code) || code <= 0 || code > 0x10ffff) return '\ufffd'
+      try { return String.fromCodePoint(code) } catch { return '\ufffd' }
+    })
+}
+
 // Dragged SVGs are static artwork. Permit local fragment references (gradients,
-// masks and symbols), but no active content, external references or XML entities.
-function validDroppedSvg(value) {
-  const text = value.trim().replace(/^<\?xml\s+[^?]*\?>\s*/i, '')
+// masks and symbols) and leading/trailing XML comments emitted by Sketch and
+// Illustrator, but no active content, external references or XML entities.
+export function validDroppedSvg(value) {
+  if (typeof value !== 'string' || value.includes('\0')) return false
+  let text = value.replace(/^\ufeff/, '').trim().replace(/^<\?xml\s+[^?]*\?>\s*/i, '')
+  while (text.startsWith('<!--')) {
+    const end = text.indexOf('-->', 4)
+    if (end < 0) return false
+    text = text.slice(end + 3).trimStart()
+  }
+  while (text.endsWith('-->')) {
+    const start = text.lastIndexOf('<!--')
+    if (start < 0) return false
+    text = text.slice(0, start).trimEnd()
+  }
   if (!/^<svg(?=[\s/>])/i.test(text) || !/(?:<\/svg\s*>|\/>)$/i.test(text)) return false
-  if (/\0|<\?|<!(?:DOCTYPE|ENTITY)|<(?:[\w.-]+:)?(?:script|foreignObject|iframe|object|embed|set|animate\w*)\b|\bon[a-z]+\s*=|javascript\s*:/i.test(text)) return false
-  if (/\b(?:href|src)\s*=(?!\s*["']#)|@import|url\s*\((?!\s*["']?#)/i.test(text)) return false
+  const normalized = decodeCssEscapes(decodeSvgNumericEntities(text))
+  const forbiddenMarkup = /\0|<\?|<!(?:DOCTYPE|ENTITY)|<(?:[\w.-]+:)?(?:script|foreignObject|iframe|object|embed|set|animate\w*)\b|\bon[a-z]+\s*=|javascript\s*:/i
+  const forbiddenRefs = /\b(?:href|src)\s*=(?!\s*["']#)|@import|url\s*\((?!\s*["']?#)/i
+  if (forbiddenMarkup.test(text) || forbiddenMarkup.test(normalized)) return false
+  if (forbiddenRefs.test(text) || forbiddenRefs.test(normalized)) return false
   return true
 }
 
@@ -836,7 +870,7 @@ export function createPluginUiHost({
       }
       if (lower.startsWith('http://') || lower.startsWith('https://')) {
         if (owner && wildcardDomains.has(owner)) notifyWildcardNetworkUnsupported(owner)
-        else notifyNetworkBlocked(owner ?? child)
+        else if (owner) notifyNetworkBlocked(owner)
       }
       callback({ cancel: true })
     })

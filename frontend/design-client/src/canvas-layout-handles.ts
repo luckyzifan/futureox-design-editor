@@ -335,6 +335,7 @@ export function resizeGridTrack(
   trackSizes:readonly number[],
   options?:{preserveFr?:boolean;stepPx?:number},
 ):AutoLayout{
+  if(!Number.isFinite(deltaPx)||!Number.isInteger(index))return {...layout}
   const count=axis==='col'?Math.max(1,layout.columns):Math.max(1,trackSizes.length)
   if(index<0||index>=count)return {...layout}
   const explicitTracks=axis==='col'?layout.gridColumns:layout.gridRows
@@ -344,17 +345,20 @@ export function resizeGridTrack(
     const source=explicitTracks?.[i]
     if(source)return {...source}
     if(options?.preserveFr!==false&&implicitIsFlex)return {mode:'flex',value:1}
-    return {mode:'fixed',value:Math.max(16,Math.round(trackSizes[i]??100))}
+    const rawSize=trackSizes[i]
+    return {mode:'fixed',value:Math.max(16,Math.round(Number.isFinite(rawSize)?rawSize:100))}
   })
   const minTrackPx=(t:GridTrack)=>Math.max(16,t.min??16)
   const maxTrackPx=(t:GridTrack)=>t.max??1e5
-  const step=options?.stepPx&&options.stepPx>0?options.stepPx:1
+  const step=options?.stepPx&&Number.isFinite(options.stepPx)&&options.stepPx>0?options.stepPx:1
   const snap=(v:number)=>Math.round(v/step)*step
   const hasAdjacent=index+1<count
   const t0=current[index]
   const t1=hasAdjacent?current[index+1]:undefined
-  const s0=trackSizes[index]??100
-  const s1=hasAdjacent?(trackSizes[index+1]??100):0
+  const raw0=trackSizes[index]
+  const raw1=hasAdjacent?trackSizes[index+1]:0
+  const s0=Number.isFinite(raw0)?raw0:100
+  const s1=hasAdjacent?(Number.isFinite(raw1)?raw1:100):0
 
   if(options?.preserveFr!==false&&hasAdjacent&&t0.mode==='flex'&&t1?.mode==='flex'){
     const totalPx=Math.max(32,s0+s1)
@@ -396,6 +400,7 @@ export function mutateGridTrackCount(
   doc?:DesignDocument,
   gridId?:string,
 ):AutoLayout{
+  if((delta!==1&&delta!==-1)||!Number.isFinite(currentRows)||!Number.isFinite(layout.columns))return {...layout}
   const next={...layout}
   if(axis==='col'){
     const cols=Math.max(1,Math.min(64,layout.columns+delta))
@@ -409,9 +414,10 @@ export function mutateGridTrackCount(
       clampGridChildrenToTrackCount(doc,gridId,{clampCols:true,clampRows:false,colCount:cols})
     }
   }else{
-    const rows=Math.max(1,Math.min(64,currentRows+delta))
+    const safeRows=Math.max(1,Math.min(64,Math.round(currentRows)))
+    const rows=Math.max(1,Math.min(64,safeRows+delta))
     const defaultRow=():GridTrack=>layout.fillRows?{mode:'flex',value:1}:{mode:'hug'}
-    const base:GridTrack[]=layout.gridRows?.length?[...layout.gridRows]:Array.from({length:currentRows},defaultRow)
+    const base:GridTrack[]=layout.gridRows?.length?[...layout.gridRows]:Array.from({length:safeRows},defaultRow)
     const copy:GridTrack[]=base.slice(0,rows)
     while(copy.length<rows)copy.push(defaultRow())
     next.gridRows=copy
@@ -756,6 +762,7 @@ export function layoutHandleForPair(doc:DesignDocument,id:string,pair:readonly [
 }
 export type LayoutPaddingMode = 'individual' | 'paired' | 'unpaired'
 export function adjustLayoutHandle(layout:AutoLayout,h:LayoutHandle,delta:number,{alt,shift,ctrl,gapMin,paddingMode}:{alt:boolean;shift:boolean;ctrl:boolean;gapMin:number;paddingMode?:LayoutPaddingMode}):AutoLayout{
+  if(!Number.isFinite(delta)||!Number.isFinite(h.value)||!Number.isFinite(h.sign)||!Number.isFinite(gapMin))return {...layout,padding:[...layout.padding] as AutoLayout['padding']}
   let value=h.value+delta*h.sign
   if(!ctrl)value=Math.round(value/(shift&&!alt?10:1))*(shift&&!alt?10:1)
   value=h.padding===undefined?Math.min(LAYOUT_GAP_LIMIT,Math.max(gapMin,value)):Math.min(LAYOUT_GAP_LIMIT,Math.max(0,value))

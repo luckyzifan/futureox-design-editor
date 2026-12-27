@@ -1,4 +1,4 @@
-import { allParents, apply, bounds, boxPoints, around, inverse, rotate, unionBounds, worldMatrix } from './geometry'
+import { allParents, apply, bounds, boxPoints, around, inverse, rotate, unionBounds, worldMatrix, type ParentMap } from './geometry'
 import { selectionLocalBounds } from './canvas-view'
 import { applyBooleanCreate, prepareBooleanCreate } from './commands/boolean-command'
 import { prepareDuplication, type DuplicationPlan } from './commands/duplication-command'
@@ -9,12 +9,20 @@ import { duplicateGraph } from './duplicate-graph'
 import { sketchTargetIsCurrent } from './editor-preview-channel'
 import type { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
+import { isEffectivelyHidden } from './layer-lock'
+import { isActiveSiblingMask } from './mask-crop'
 import { node, type DesignDocument, type DesignNode, type Point } from './model'
+import { commitPendingEdits } from './pending-edits'
 import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { resourceLimits } from './resource-budget'
 import { isSketchHotspot } from './sketch-hotspot'
 import { readSketchNodeBinding } from './sketch-node-bindings'
 import { readSliceIncludedLayerIds, setSliceIncludedLayerIds } from './slice-export-layers'
+
+const ROTATE_COPIES_LABEL = {
+  en: 'Rotate Copies',
+  'zh-CN': '旋转副本',
+} as const
 
 /** Native Sketch 2025.1.3 Layer > Path > Rotate Copies asks for a copy count
  * and rotates copies around a center point. The sheet default is 6 copies,
@@ -61,23 +69,43 @@ function selectionCenter(doc: DesignDocument, roots: readonly string[]): Point |
   return { x: all.x + all.width / 2, y: all.y + all.height / 2 }
 }
 
+function isHiddenForRotateCopies(doc: DesignDocument, id: string, parents: ParentMap): boolean {
+  const n = doc.nodes[id]
+  if (!n) return true
+  const parentId = parents.get(id)
+  if (parentId && doc.nodes[parentId] && isEffectivelyHidden(doc, parentId, parents)) return true
+  if (n.visible) return false
+  // A hidden Sketch shape mask (`mask: true, maskType: 'shape', visible: false`)
+  // still actively clips visible siblings on canvas (#7313).
+  return !isActiveSiblingMask(n)
+}
+
+function isRotateCopiesBlockedNode(doc: DesignDocument, id: string, parents: ParentMap): boolean {
+  const n = doc.nodes[id]
+  if (!n) return true
+  if (n.kind === 'section' || n.kind === 'slice' || isSketchHotspot(doc, n) || !!n.connector) return true
+  if (n.component || n.componentSet) return true
+  const parentId = parents.get(id)
+  if (parentId && doc.nodes[parentId]?.componentSet) return true
+  if (isHiddenForRotateCopies(doc, id, parents)) return true
+  return false
+}
+
 /** Snapshot the admitted selection before the dialog can be answered. */
 export function rotateCopiesTarget(editor: Editor): SketchRotateCopiesTarget | null {
   const { doc, page, selection, busy } = editor.state
   if (editor.readOnly || interfacePreference.getSnapshot().uiMode !== 'sketch' || busy || editor.interactionActive ||
       isProtectedPage(doc, page) || !selection.length || selection.length > MAX_ROTATE_COPIES) return null
-  if (selection.some(id => {
-    const n = doc.nodes[id]
-    return !n || n.kind === 'section' || n.kind === 'slice' || isSketchHotspot(doc, n)
-  })) return null
+  const parents = editor.parentMap()
+  if (selection.some(id => isRotateCopiesBlockedNode(doc, id, parents))) return null
   try {
     const plan = prepareDuplication(doc, selection, { kind: 'world-offset', x: 0, y: 0 },
       { fresh: true, singleStep: true, mutable: false })
-    const roots = plan.content.roots, parents = editor.parentMap()
+    const roots = plan.content.roots
     const protectedScope = createProtectedNodeScope(doc, parents)
     if (isProtectedPage(doc, plan.pageId) || roots.some(id => protectedNodeReason(doc, id, protectedScope) !== null)) return null
-    // Sections, slices and hotspots are not rotate-copy operands.
-    if (!roots.length || roots.some(id => !doc.nodes[id] || doc.nodes[id].kind === 'section' || doc.nodes[id].kind === 'slice' || isSketchHotspot(doc, doc.nodes[id]))) return null
+    // Sections, slices, hotspots, connectors, hidden layers and component definitions/variants are not rotate-copy operands.
+    if (!roots.length || roots.some(id => isRotateCopiesBlockedNode(doc, id, parents))) return null
     // Native layout owns the placement of flow children, so a rotated copy
     // would not keep its authored transform. Absolute children keep their
     // transform inside a layout container and containers themselves stay valid.
@@ -294,16 +322,21 @@ export function combineMaskCopies(
  * world rotation around the pivot (the captured selection center unless the
  * live preview moved it). Duplicated copies become the selection. */
 export function applySketchRotateCopies(editor: Editor, target: SketchRotateCopiesTarget, copies: number, center: Point = target.center) {
-  if (editor.readOnly || !rotateCopiesTargetIsCurrent(editor, target) || !validRotateCopies(copies)) return
+  if (editor.readOnly || !validRotateCopies(copies)) return
+  if (![center.x, center.y].every(value => Number.isFinite(value) && Math.abs(value) <= 1e7)) return
+  if (!commitPendingEdits(editor) || !rotateCopiesTargetIsCurrent(editor, target)) return
   const protectedScope = createProtectedNodeScope(target.document)
   if (isProtectedPage(target.document, target.page) ||
-      target.roots.some(id => protectedNodeReason(target.document, id, protectedScope) !== null)) return
-  if (![center.x,center.y].every(value => Number.isFinite(value) && Math.abs(value) <= 1e7)) return
+      target.roots.some(id =>
+        protectedNodeReason(target.document, id, protectedScope) !== null ||
+        isRotateCopiesBlockedNode(target.document, id, protectedScope.parents),
+      )) return
   const step = 360 / (copies + 1)
   const hasMaskRoot = target.roots.some(id => !!target.document.nodes[id]?.mask)
   // Sketch keeps the original in the resulting selection with its copies.
   const selection: string[] = hasMaskRoot ? [] : [...target.roots]
-  return editor.change('旋转副本', draft => {
+  const undoLabel = ROTATE_COPIES_LABEL[interfacePreference.getSnapshot().locale]
+  return editor.change(undoLabel, draft => {
     if (!hasMaskRoot) {
       for (let index = 1; index <= copies; index++) {
         const transforms = new Map(target.roots.map(id => [id, around(center, rotate(step * index))]))
@@ -344,6 +377,8 @@ export function bindRotateCopiesDialog(editor: Editor, open: (target: SketchRota
 }
 
 export function requestRotateCopies(editor: Editor) {
-  const open = dialogs.get(editor), target = rotateCopiesTarget(editor)
-  if (open && target) open(target)
+  const open = dialogs.get(editor)
+  if (!open || !commitPendingEdits(editor)) return
+  const target = rotateCopiesTarget(editor)
+  if (target) open(target)
 }

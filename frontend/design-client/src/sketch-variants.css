@@ -20,6 +20,7 @@
 .sketch-variant-pills button { background: #f2dffa; color: #a612c5; }
 .sketch-variant-pills [data-missing-value] { border: 1px dashed currentColor; line-height: 15px; background: transparent; }
 .sketch-variant-pills input { width: 132px; background: #fff; color: #252529; }
+.sketch-variant-pills .sketch-variant-pill-error { background: transparent; color: var(--workspace-danger, #c92a2a); font-size: 11px; }
 :root[data-sketch-appearance="dark"] .sketch-variant-pills { color: #c7c7ce; }
 :root[data-sketch-appearance="dark"] .sketch-variant-pills :is(span, button, input) { background: #38383d; color: #e4e4e7; }
 :root[data-sketch-appearance="dark"] .sketch-variant-pills button { background: #33244a; color: #e9d5ff; }
@@ -119,6 +120,15 @@
     > .app-select > .app-select-trigger { width: 100%; height: 28px; min-height: 28px; }
   }
   .remote-actions { display: flex; justify-content: flex-end; gap: 8px; }
+  .remote-actions button.danger:not(:disabled) {
+    background: var(--workspace-danger, #d92d20);
+    border-color: var(--workspace-danger, #d92d20);
+    color: #ffffff;
+  }
+  .remote-actions button.danger:not(:disabled):hover {
+    background: color-mix(in srgb, var(--workspace-danger, #d92d20) 88%, #000000);
+    border-color: color-mix(in srgb, var(--workspace-danger, #d92d20) 88%, #000000);
+  }
   .primary:not(:disabled) { background-color: #595bff; }
 }
 

@@ -2,10 +2,13 @@ import { replaceSketchSelection, sketchReplacementCandidates, type ReplaceSelect
 import { editInstanceOverride, effectiveComponentProperties, instanceOwner, swapInstance } from './components'
 import { disabledOverrideFields } from './disabled-override-fields'
 import type { Editor } from './engine'
+import { allParents } from './geometry'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { isEffectivelyLocked } from './layer-lock'
 import { commitPendingEdits } from './pending-edits'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { applySketchLayerStyle } from './sketch-layer-style'
+import { applySketchTextStyle } from './sketch-text-style'
 import { sketchReplacementTarget, type SketchReplacementTarget } from './sketch-replacement-target'
 export { sketchReplacementTarget, type SketchReplacementTarget }
 import { sketchAssetVariants, sketchComponentEntries } from './sketch-variants'
@@ -94,7 +97,8 @@ export function SketchReplacementDialog({ editor, target, onClose }: {
     }]
   })
   const ownsTarget = () => {
-    if (editor.state.busy || editor.interactionActive) return false
+    if (editor.readOnly || editor.state.busy || editor.interactionActive) return false
+    if (isProtectedPage(editor.state.doc, target.page)) return false
     const current = sketchReplacementTarget(editor)
     return current?.generation === target.generation && current.page === target.page &&
       current.id === target.id && current.kind === target.kind && current.source === target.source
@@ -106,7 +110,12 @@ export function SketchReplacementDialog({ editor, target, onClose }: {
       if (!id && !hideNested) return en ? 'This replacement is unavailable.' : '此替换项已不可用。'
       const result = editor.change(id ? '替换组件实例' : '隐藏嵌套组件', draft => {
         const draftParents = editor.parentMap(draft)
+        const draftScope = createProtectedNodeScope(draft, draftParents)
         const owner = instanceOwner(draft, target.id)
+        if (isProtectedPage(draft, target.page) || protectedNodeReason(draft, target.id, draftScope) !== null ||
+            (owner && protectedNodeReason(draft, owner, draftScope) !== null)) {
+          throw new Error(en ? 'Protected or read-only page cannot be edited.' : '无法编辑受保护或只读页面。')
+        }
         if (isEffectivelyLocked(draft, target.id, draftParents) || (owner && isEffectivelyLocked(draft, owner, draftParents))) {
           throw new Error('图层已锁定')
         }
@@ -165,10 +174,21 @@ export function SketchReplacementDialog({ editor, target, onClose }: {
     const result = target.kind === 'symbol'
       ? editor.swapInstance(target.id, id, interfacePreference.getSnapshot().sketchPreserveInstanceSize)
       : editor.change('应用共享样式', draft => {
+          const draftParents = allParents(draft)
+          const draftScope = createProtectedNodeScope(draft, draftParents)
+          if (isProtectedPage(draft, target.page) || protectedNodeReason(draft, target.id, draftScope) !== null) {
+            throw new Error(en ? 'Protected or read-only page cannot be edited.' : '无法编辑受保护或只读页面。')
+          }
+          if (isEffectivelyLocked(draft, target.id, draftParents)) {
+            throw new Error('图层已锁定')
+          }
           const style = draft.designSystem?.styles[id], node = draft.nodes[target.id]
-          if (!style || style.kind !== target.kind) throw new Error(en ? 'The style is unavailable.' : '此样式已不可用。')
+          if (!style || style.kind !== target.kind || !node) throw new Error(en ? 'The style is unavailable.' : '此样式已不可用。')
           if (style.kind === 'paint') applySketchLayerStyle(node, id, style, draft)
-          else node.styleRefs = { ...node.styleRefs, textStyle: id }
+          else {
+            applySketchTextStyle(draft, node, id, style)
+            if (draft.schemaVersion < 4) draft.schemaVersion = 4
+          }
         })
     if (result.status !== 'committed' && result.status !== 'unchanged')
       return result.status === 'rejected' ? result.message : en ? 'Finish the current edit and try again.' : '请先完成当前编辑。'

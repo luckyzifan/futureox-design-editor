@@ -79,7 +79,7 @@ test('Figma and Sketch layer trees render distinct semantic icons and Figma purp
   const slice = node('slice'); slice.name = 'Slice'
   const section = node('section'); section.name = 'Section'
   const img = node('rectangle'); img.name = 'Photo'
-  img.fills = [{ id: 'img-fill', kind: 'image', color: '#000000', opacity: 1, visible: true, angle: 0, stops: [], image: 'data:image/png;base64,AA==', fit: 'cover', blend: 'normal' }]
+  img.fills = [{ id: 'img-fill', kind: 'image', color: '#000000', opacity: 1, visible: true, angle: 0, stops: [], image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', fit: 'cover', blend: 'normal' }]
   const baseLayout = { gap: 8, lineGap: 8, padding: [0, 0, 0, 0] as [number, number, number, number], wrap: false, justify: 'start' as const, align: 'start' as const, columns: 2, fillRows: false }
   const hStack = node('frame'); hStack.name = 'HStack'; hStack.layout = { ...baseLayout, mode: 'horizontal' }
   const vStack = node('frame'); vStack.name = 'VStack'; vStack.layout = { ...baseLayout, mode: 'vertical' }

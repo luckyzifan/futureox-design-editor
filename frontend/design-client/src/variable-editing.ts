@@ -4,11 +4,12 @@ import { allActions, expressionVariables } from './prototype-logic'
 import { validColor } from './color'
 import { syncSketchSwatchTables } from './sketch-swatch'
 import { cloneValue } from './draft'
-import { emptySystem, effectiveVariableModesForNode, isMotionVariable, isSketchLayoutReceiptBinding, MOTION_VARIABLE_SCHEMA, variableValue, type DesignSystem, type VariableValue } from './design-system'
+import { emptySystem, effectiveVariableModesForNode, hasAliasCycleWithOverrides, isMotionVariable, isSketchLayoutReceiptBinding, MOTION_VARIABLE_SCHEMA, variableValue, type DesignSystem, type VariableValue } from './design-system'
 import { allParents } from './geometry'
 import { COMPONENT_PROPERTY_BINDING_PREFIX } from './component-property-variables'
 import { uid, type DesignDocument, type DesignNode } from './model'
 import { isPrototypeEasing, normalizedOverrideInteractions, type Interaction, type PrototypeAction } from './prototype'
+import { remapInstanceOverrideExtendedKeys, remapPrototypeExtendedKeys } from './prototype-key-bindings'
 import { utf8ByteLength } from './shared/encoding'
 import { VARIANT_BINDING_PREFIX, variantBindingAxis } from './variant-binding-paths'
 
@@ -120,10 +121,12 @@ function layerAcceptsPath(kind: DesignNode['kind'], path: string) {
  * checked against that layer instead of being offered on every node (#2622). */
 export function variableVisibleForBinding(variable: { kind: string; scopes?: string[] }, path: string, nodeKind?: DesignNode['kind']) {
   if (!bindingAccepts(path, variable.kind)) return false
-  if (path.startsWith(VARIANT_BINDING_PREFIX)) return true
+  if (path.startsWith(VARIANT_BINDING_PREFIX)) {
+    return variable.scopes === undefined || variable.scopes.length > 0
+  }
   if (nodeKind !== undefined && !layerAcceptsPath(nodeKind, path)) return false
   if (variable.scopes === undefined || variable.scopes.includes('ALL_SCOPES')) return true
-  if (variable.kind === 'boolean') return true
+  if (variable.kind === 'boolean') return variable.scopes.length > 0
   const needed = bindingScopeNames(path, nodeKind)
   if (!needed) return false
   if (isFillColorPath(path) || isFillStopColorPath(path)) {
@@ -783,32 +786,40 @@ function prunePrototypeActions(
     }
     return removeAction(action) ? [] : [action]
   })
-  const retainEvents = (events: Interaction[]): Interaction[] => events.flatMap(event => {
-    if (removeEvent(event)) return []
-    const actions = prune(event.actions)
-    const endActions = event.endActions ? prune(event.endActions) : undefined
-    if (!actions.length && !endActions?.length) return []
-    const next: Interaction = { ...event, actions }
-    if (endActions?.length) next.endActions = endActions
-    else delete next.endActions
-    return [next]
-  })
+  const retainEvents = (events: Interaction[]): { kept: Interaction[]; keptIndices: number[] } => {
+    const kept: Interaction[] = []
+    const keptIndices: number[] = []
+    events.forEach((event, index) => {
+      if (removeEvent(event)) return
+      const actions = prune(event.actions)
+      const endActions = event.endActions ? prune(event.endActions) : undefined
+      if (!actions.length && !endActions?.length) return
+      const next: Interaction = { ...event, actions }
+      if (endActions?.length) next.endActions = endActions
+      else delete next.endActions
+      kept.push(next)
+      keptIndices.push(index)
+    })
+    return { kept, keptIndices }
+  }
   const prototype = doc.prototype
   if (prototype) {
     for (const [ownerId, events] of Object.entries(prototype.interactions)) {
-      const retained = retainEvents(events)
-      if (retained.length) prototype.interactions[ownerId] = retained
+      const { kept, keptIndices } = retainEvents(events)
+      if (kept.length) prototype.interactions[ownerId] = kept
       else delete prototype.interactions[ownerId]
+      if (keptIndices.length !== events.length) remapPrototypeExtendedKeys(doc, ownerId, keptIndices)
     }
   }
   for (const n of Object.values(doc.nodes)) {
     if (!n.instance?.overrides) continue
-    for (const fields of Object.values(n.instance.overrides)) {
+    for (const [overrideKey, fields] of Object.entries(n.instance.overrides)) {
       const events = normalizedOverrideInteractions(fields)
       if (!events?.length) continue
-      const retained = retainEvents(events)
-      if (retained.length !== events.length || retained.some((event, i) => event !== events[i])) {
-        fields.prototypeInteractions = retained
+      const { kept, keptIndices } = retainEvents(events)
+      if (kept.length !== events.length || kept.some((event, i) => event !== events[i])) {
+        fields.prototypeInteractions = kept
+        if (keptIndices.length !== events.length) remapInstanceOverrideExtendedKeys(doc, n.id, overrideKey, keptIndices)
       }
     }
   }
@@ -1664,9 +1675,15 @@ export function setVariableCell(doc: DesignDocument, id: string, mode: string, v
       throw new Error('无效的变量别名')
     const target = variable(doc, value.alias)
     if (target.kind !== v.kind || value.alias === id) throw new Error('别名必须引用其他同类型变量')
-    const system = doc.designSystem!
+    const system = doc.designSystem
+    if (!system) throw new Error('变量集合不存在')
     variableValue(system, value.alias, { ...system.activeModes, [v.collection]:mode }, new Set([id]))
+    const prev = v.values[mode]
     v.values[mode] = { alias: value.alias }
+    if (hasAliasCycleWithOverrides(system)) {
+      v.values[mode] = prev
+      throw new Error('变量别名循环或超过 64 层')
+    }
   } else v.values[mode] = parseVariableLiteral(v.kind, String(value), !!doc.colorManagement)
   if (doc.designSystem) pruneStaleDtcgCellMetadata(doc.designSystem, id, mode, v.values[mode])
   syncSketchSwatchTables(doc)

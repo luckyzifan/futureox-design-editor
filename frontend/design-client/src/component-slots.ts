@@ -87,7 +87,10 @@ function cleanReleasedSlotNode(node: DesignNode) {
 
 export function assignSlot(d: DesignDocument, instanceId: string, slotId: string, roots: string[] | null) {
   const owner = d.nodes[instanceId], spec = owner?.instance
-  if (!spec || owner.instanceOrigin || definitionOwner(d, instanceId)) throw new Error('Choose an outer instance outside a main component')
+  const isClearing = roots === null || roots.length === 0
+  if (!spec || (!isClearing && (owner.instanceOrigin || definitionOwner(d, instanceId)))) {
+    throw new Error('Choose an outer instance outside a main component')
+  }
   const slots = d.nodes[spec.componentId]?.component?.slots
   const declaration = slots && Object.hasOwn(slots,slotId) ? slots[slotId] : undefined
   if (!declaration) throw new Error('Unknown component slot')

@@ -6,6 +6,7 @@ import { assistantToolRecord, AssistantMessageView } from './design-ai/Assistant
 import { TaskPlanCard } from './design-ai/DesignChangesPanel'
 import { PermissionCard } from './design-ai/PermissionCard'
 import type { InterfaceLocale } from './interface-preference'
+import { isCompositionKey } from './modal-keyboard'
 import './design-ai/design-agent.css'
 import './assistant-window.css'
 
@@ -33,7 +34,9 @@ export function AssistantWindow() {
   const [snapshot, setSnapshot] = useState<AssistantWindowSnapshot>(empty)
   const [draft, setDraft] = useState('')
   const [error, setError] = useState('')
+  const [inFlight, setInFlight] = useState(false)
   const [systemDark, setSystemDark] = useState(prefersDark)
+  const inFlightRef = useRef(false)
   const composer = useRef<HTMLTextAreaElement>(null)
   const transcript = useRef<HTMLDivElement>(null)
 
@@ -90,37 +93,78 @@ export function AssistantWindow() {
   const send = async () => {
     const api = bridge()
     const text = draft.trim()
-    if (!api || !text) return
+    if (!api || !text || inFlightRef.current) return
+    inFlightRef.current = true
+    setInFlight(true)
     setError('')
     try {
       await api.event({ kind: 'prompt', text })
       setDraft('')
     } catch {
       setError(en ? 'The message was not sent.' : '消息未发送。')
+    } finally {
+      inFlightRef.current = false
+      setInFlight(false)
     }
   }
 
   const act = async (event: AssistantWindowActionEvent) => {
     const api = bridge()
-    if (!api) return
+    if (!api || inFlightRef.current) return
+    inFlightRef.current = true
+    setInFlight(true)
     setError('')
     try {
       await api.event(event)
     } catch {
       setError(en ? 'The editor did not accept that action.' : '编辑器未接受该操作。')
+    } finally {
+      inFlightRef.current = false
+      setInFlight(false)
     }
   }
 
   const dock = async () => {
     const api = bridge()
-    if (!api) return
+    if (!api || inFlightRef.current) return
+    inFlightRef.current = true
+    setInFlight(true)
     try {
       await api.event({ kind: 'draft', text: draft })
       await api.event({ kind: 'close' })
     } catch {
       window.close()
+    } finally {
+      inFlightRef.current = false
+      setInFlight(false)
     }
   }
+
+  const handleEscape = () => {
+    if (snapshot.writeConfirmation) {
+      void act({ kind: 'write-decision', allow: false })
+      return
+    }
+    if (snapshot.permission) {
+      void act({ kind: 'permission-decision', decision: 'deny' })
+      return
+    }
+    void dock()
+  }
+  const escapeRef = useRef(handleEscape)
+  escapeRef.current = handleEscape
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat || isCompositionKey(event) ||
+        event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      escapeRef.current()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   return <main className="assistant-window" data-theme={dark ? 'dark' : 'light'} aria-label={snapshot.title}>
     <header>
@@ -128,7 +172,7 @@ export function AssistantWindow() {
         <strong>{snapshot.title}</strong>
         {snapshot.context && <small>{snapshot.context}</small>}
       </div>
-      <button type="button" onClick={() => void dock()}>{en ? 'Return to sidebar' : '停靠回侧栏'}</button>
+      <button type="button" disabled={inFlight} onClick={() => void dock()}>{en ? 'Return to sidebar' : '停靠回侧栏'}</button>
     </header>
     <div ref={transcript} className="assistant-transcript" aria-live="polite" aria-busy={snapshot.busy}>
       {!snapshot.messages.length && <p className="assistant-empty">{en
@@ -161,7 +205,7 @@ export function AssistantWindow() {
     </div>
     {(snapshot.plan || snapshot.canUndo) && <div className="assistant-canvas-state">
       {snapshot.canUndo && snapshot.undoToken && <div className="assistant-canvas-actions">
-        <button type="button" onClick={() => { if (snapshot.canUndo && snapshot.undoToken) void act({ kind: 'undo', undoToken: snapshot.undoToken }) }}>
+        <button type="button" disabled={inFlight} onClick={() => { if (snapshot.canUndo && snapshot.undoToken) void act({ kind: 'undo', undoToken: snapshot.undoToken }) }}>
           {en
             ? `Undo the last canvas edit${snapshot.changeCount ? ` (${snapshot.changeCount} changes)` : ''}`
             : `撤销上一步画布修改${snapshot.changeCount ? `（${snapshot.changeCount} 处变更）` : ''}`}
@@ -179,10 +223,10 @@ export function AssistantWindow() {
       </div>
       <ul>{snapshot.writeConfirmation.summary.map((line, index) => <li key={index}>{line}</li>)}</ul>
       <div className="nomi-write-confirm-actions">
-        <button type="button" className="nomi-pending-cancel" onClick={() => { void act({ kind: 'write-decision', allow: false }) }}>
+        <button type="button" className="nomi-pending-cancel" disabled={inFlight} onClick={() => { void act({ kind: 'write-decision', allow: false }) }}>
           {en ? 'Cancel' : '取消，不写入'}
         </button>
-        <button type="button" className="primary" onClick={() => { void act({ kind: 'write-decision', allow: true }) }}>
+        <button type="button" className="primary" disabled={inFlight} onClick={() => { void act({ kind: 'write-decision', allow: true }) }}>
           {en ? 'Allow and write' : '允许并写入'}
         </button>
       </div>
@@ -194,20 +238,25 @@ export function AssistantWindow() {
         onChange={event => setDraft(event.target.value)}
         onBlur={() => { void bridge()?.event({ kind: 'draft', text: draft }) }}
         onKeyDown={event => {
-          if (event.nativeEvent.isComposing) return
-          if (event.key === 'Escape') { event.preventDefault(); void dock() }
+          if (event.defaultPrevented || isCompositionKey(event.nativeEvent)) return
+          if (event.key === 'Escape') {
+            event.preventDefault()
+            event.stopPropagation()
+            handleEscape()
+            return
+          }
           if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void send() }
         }}/>
       <div>
         <span>{snapshot.busy ? (en ? 'Queued while the current turn finishes' : '当前回合结束后排队发送') : (en ? 'Enter sends · Shift+Enter adds a line' : 'Enter 发送 · Shift+Enter 换行')}</span>
         <div className="assistant-composer-actions">
-          {snapshot.busy && <button type="button" className="assistant-stop"
+          {snapshot.busy && <button type="button" className="assistant-stop" disabled={inFlight}
             aria-label={en ? 'Stop generating' : '停止生成'}
             onClick={() => { void act({ kind: 'stop' }) }}>
             <Square size={11} />
             {en ? 'Stop' : '停止'}
           </button>}
-          <button type="button" className="primary" disabled={!draft.trim()} onClick={() => void send()}>{en ? 'Send' : '发送'}</button>
+          <button type="button" className="primary" disabled={inFlight || !draft.trim()} onClick={() => void send()}>{en ? 'Send' : '发送'}</button>
         </div>
       </div>
       {(error || snapshot.error) && <p role="alert">{error || snapshot.error}</p>}

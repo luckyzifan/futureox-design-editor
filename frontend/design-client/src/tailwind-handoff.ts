@@ -9,7 +9,9 @@ import { cssLinearGradient, cssRadialGradient } from './automation/css-gradient'
 import { ancestorScaleFactorsForNode, applyAncestorScaleForDevCss } from './dev-handoff'
 import { allParents, shapeD } from './geometry'
 import { stackOrder } from './layer-order'
-import type { AutoLayout, DesignDocument, DesignNode, Effect, Paint, TextRun } from './model'
+import { resourceLimits } from './resource-budget'
+import { sharedStyleBindingsForField } from './shared-style-apply'
+import { defaultTextStyle, paint as createPaint, stroke as createStroke, type AutoLayout, type DesignDocument, type DesignNode, type Effect, type Paint, type TextRun } from './model'
 import {
   TAILWIND_BLEND_MODES,
   twBoundDarkDimension,
@@ -163,12 +165,26 @@ function twTransformClasses(transform: readonly number[]): string[] {
     else if (!near(d, 1)) classes.push(`scale-y-[${round(d)}]`)
     return classes
   }
+  const sx = Math.hypot(a, b)
+  const syMag = Math.hypot(c, d)
+  const det = a * d - b * c
+  const dot = a * c + b * d
+  if (Math.abs(det) <= eps || (sx > eps && syMag > eps && Math.abs(dot) > eps * sx * syMag)) {
+    if (near(a, 1) && near(b, 0) && near(d, 1) && !near(c, 0)) {
+      const deg = (Math.atan(c) * 180) / Math.PI
+      return [`skew-x-[${round(deg)}deg]`]
+    }
+    if (near(a, 1) && near(c, 0) && near(d, 1) && !near(b, 0)) {
+      const deg = (Math.atan(b) * 180) / Math.PI
+      return [`skew-y-[${round(deg)}deg]`]
+    }
+    return [`[transform:matrix(${round(a)},${round(b)},${round(c)},${round(d)},0,0)]`]
+  }
   const classes: string[] = []
   const deg = (Math.atan2(b, a) * 180) / Math.PI
   if (Math.abs(Math.abs(deg) - 180) < 0.05) classes.push('rotate-180')
   else if (Math.abs(deg) > 0.05) classes.push(`rotate-[${round(deg)}deg]`)
-  const sx = Math.hypot(a, b)
-  const sy = (a * d - b * c < -eps ? -1 : 1) * Math.hypot(c, d)
+  const sy = (det < -eps ? -1 : 1) * syMag
   if (near(sx, sy) && !near(sx, 1) && !near(sx, -1)) {
     classes.push(`scale-[${round(sx)}]`)
   } else {
@@ -178,6 +194,95 @@ function twTransformClasses(transform: readonly number[]): string[] {
     else if (!near(sy, 1)) classes.push(`scale-y-[${round(sy)}]`)
   }
   return classes
+}
+
+const SHARED_TEXT_STYLE_KEYS: ReadonlySet<string> = new Set([
+  'verticalAlign', 'textCase', 'paragraphSpacing', 'paragraphIndent', 'list', 'listLevel',
+  'listStartOffset', 'isFirstLineOfList', 'checklistChecked', 'listSpacing', 'listStart',
+  'listPrefix', 'listSuffix', 'listBullet', 'listNumberStyle', 'fontId', 'fallbacks',
+  'weight', 'italic', 'lineHeight', 'lineHeightPixels', 'lineBoxBaseline', 'lineHeightAuto',
+  'letterSpacing', 'wrapStyle', 'truncation', 'maxLines', 'align', 'direction', 'features',
+  'variations', 'writingMode', 'leadingTrim', 'hangingPunctuation', 'hangingList',
+])
+
+function resolveNodeWithStyleRefs(node: DesignNode, document: DesignDocument | undefined): DesignNode {
+  const styles = document?.designSystem?.styles
+  const refs = node.styleRefs
+  if (!styles || !refs) return node
+  const refEntries = Object.entries(refs)
+  if (!refEntries.length) return node
+  const resolved: DesignNode = { ...node }
+  let mergedBindings: Record<string, string> | undefined
+  const mergeStyleBindings = (extra: Record<string, string>) => {
+    const entries = Object.entries(extra)
+    if (!entries.length) return
+    if (!mergedBindings) mergedBindings = { ...(resolved.bindings ?? {}) }
+    for (const [path, varId] of entries) {
+      if (!Object.hasOwn(mergedBindings, path)) mergedBindings[path] = varId
+    }
+  }
+  if (refs.fills && node.sketchLayerStyleOverridden !== true) {
+    const shared = styles[refs.fills]
+    if (shared?.kind === 'paint') {
+      if (Array.isArray(shared.value)) resolved.fills = shared.value as Paint[]
+      if (shared.strokes?.length && !refs.strokes) resolved.strokes = shared.strokes
+      if (shared.effects?.length && !refs.effects) resolved.effects = shared.effects
+      if (shared.sketchCorners?.enabled) {
+        resolved.radii = [...shared.sketchCorners.radii] as DesignNode['radii']
+      }
+      mergeStyleBindings(sharedStyleBindingsForField('fills', shared))
+    }
+  }
+  if (refs.strokes) {
+    const shared = styles[refs.strokes]
+    if (shared?.kind === 'paint') {
+      if (shared.strokes?.length) {
+        resolved.strokes = shared.strokes
+      } else if (Array.isArray(shared.value)) {
+        const paints = shared.value as Paint[]
+        resolved.strokes = paints.map((item, idx) => {
+          const existing = resolved.strokes[idx]
+          return existing ? { ...existing, paint: item } : { ...createStroke('#000000', 1), paint: item }
+        })
+      }
+      mergeStyleBindings(sharedStyleBindingsForField('strokes', shared))
+    }
+  }
+  if (refs.effects) {
+    const shared = styles[refs.effects]
+    if (shared?.kind === 'effect' && Array.isArray(shared.value)) {
+      resolved.effects = shared.value as Effect[]
+      mergeStyleBindings(sharedStyleBindingsForField('effects', shared))
+    }
+  }
+  if (refs.textStyle && node.kind === 'text' && node.sketchTextStyleOverridden !== true) {
+    const shared = styles[refs.textStyle]
+    if (shared?.kind === 'text' && shared.value && typeof shared.value === 'object' && !Array.isArray(shared.value)) {
+      const raw = shared.value as Record<string, unknown>
+      const includeAlignment = raw.includeAlignment !== false
+      const includeColor = raw.includeColor !== false
+      const nextTextStyle: Record<string, unknown> = { ...(resolved.textStyle ?? defaultTextStyle()) }
+      for (const [key, val] of Object.entries(raw)) {
+        if (val === undefined || !SHARED_TEXT_STYLE_KEYS.has(key)) continue
+        if (!includeAlignment && (key === 'align' || key === 'verticalAlign')) continue
+        if ((key === 'wrapStyle' || key === 'truncation' || key === 'lineBoxBaseline') && val === '') continue
+        nextTextStyle[key] = val
+      }
+      if (raw.lineHeightPixels === undefined && raw.lineHeight !== undefined) {
+        delete nextTextStyle.lineHeightPixels
+      }
+      resolved.textStyle = nextTextStyle as DesignNode['textStyle']
+      if (typeof raw.fontSize === 'number' && Number.isFinite(raw.fontSize) && raw.fontSize > 0) {
+        resolved.fontSize = raw.fontSize
+      }
+      if (includeColor && typeof raw.color === 'string' && raw.color && !refs.fills) {
+        resolved.fills = [createPaint(raw.color)]
+      }
+      mergeStyleBindings(sharedStyleBindingsForField('textStyle', shared))
+    }
+  }
+  if (mergedBindings) resolved.bindings = mergedBindings
+  return resolved
 }
 
 function visibleFills(node: DesignNode): Paint[] {
@@ -426,6 +531,9 @@ function tailwindTextClasses(node: DesignNode, document: DesignDocument | undefi
   else if (ts?.textCase === 'smallCaps') classes.push('[font-variant-caps:small-caps]')
   else if (ts?.textCase === 'smallCapsForced') classes.push('[font-variant-caps:all-small-caps]')
   if (ts?.truncation === 'ending') classes.push(ts.maxLines && ts.maxLines > 1 ? `line-clamp-${ts.maxLines}` : 'truncate')
+  if (node.text.includes('\n') && !ts?.list) {
+    classes.push(ts?.wrap === false ? 'whitespace-pre' : 'whitespace-pre-wrap')
+  }
   const decoration = twTextDecoration(node)
   if (decoration.underline && decoration.lineThrough) classes.push('[text-decoration-line:underline_line-through]')
   else if (decoration.underline) classes.push('underline')
@@ -475,6 +583,7 @@ function tailwindGapClasses(layout: AutoLayout, _node: DesignNode, remBase?: num
     return classes
   }
   const horizontal = layout.mode === 'horizontal'
+  const reversed = stackOrder(layout) === 'first-on-top'
   const mainGap = Number.isFinite(gap) ? Math.max(0, gap) : 0
   const crossGap = Number.isFinite(lineGap) ? Math.max(0, lineGap) : 0
   if (!layout.wrap) {
@@ -482,6 +591,7 @@ function tailwindGapClasses(layout: AutoLayout, _node: DesignNode, remBase?: num
     // existing non-wrapping output stays stable.
     if (gap < 0) {
       classes.push(horizontal ? `-space-x-[${formatLength(Math.abs(gap), remBase)}]` : `-space-y-[${formatLength(Math.abs(gap), remBase)}]`)
+      if (reversed) classes.push(horizontal ? 'space-x-reverse' : 'space-y-reverse')
     } else if (mainGap > 0) {
       classes.push(twSpacing('gap', mainGap, remBase))
     }
@@ -489,6 +599,7 @@ function tailwindGapClasses(layout: AutoLayout, _node: DesignNode, remBase?: num
   }
   if (gap < 0) {
     classes.push(horizontal ? `-space-x-[${formatLength(Math.abs(gap), remBase)}]` : `-space-y-[${formatLength(Math.abs(gap), remBase)}]`)
+    if (reversed) classes.push(horizontal ? 'space-x-reverse' : 'space-y-reverse')
   }
   if (mainGap === 0 && crossGap === 0 && !(lineGap < 0)) return classes
   if (mainGap > 0 && crossGap > 0 && mainGap === crossGap) {
@@ -645,12 +756,13 @@ function twTextListItemsHtml(node: DesignNode, document?: DesignDocument, remBas
 }
 
 export function tailwindClassesForNode(
-  node: DesignNode,
+  rawNode: DesignNode,
   positioned: boolean,
   parentMode: TailwindParentMode = null,
   document?: DesignDocument,
   options?: { renderedAsVector?: boolean; remBase?: number; parents?: ReadonlyMap<string, string> },
 ): string {
+  const node = resolveNodeWithStyleRefs(rawNode, document)
   const classes: string[] = []
   const layout = node.layout
   const remBase = normalizeRemBase(options?.remBase)
@@ -961,7 +1073,7 @@ function svgPaintRef(paint: Paint | undefined, gradId: string, defs: string[]): 
       const [a, b, c, d, e, f] = paint.transform
       defs.push(`<linearGradient id="${escapeAttr(gradId)}" x1="0" y1="0.5" x2="1" y2="0.5" gradientTransform="matrix(${round(a)} ${round(b)} ${round(c)} ${round(d)} ${round(e)} ${round(f)})">${stopsHtml}</linearGradient>`)
     } else {
-      const rad = ((paint.angle ?? 0) * Math.PI) / 180
+      const rad = ((paint.angle ?? 180) * Math.PI) / 180
       const cos = Math.cos(rad), sin = Math.sin(rad)
       const x1 = round((0.5 - 0.5 * cos) * 100), y1 = round((0.5 - 0.5 * sin) * 100)
       const x2 = round((0.5 + 0.5 * cos) * 100), y2 = round((0.5 + 0.5 * sin) * 100)
@@ -990,7 +1102,8 @@ function svgPaintRef(paint: Paint | undefined, gradId: string, defs: string[]): 
   return 'none'
 }
 
-function vectorSvgHtml(node: DesignNode, _document?: DesignDocument, svgIndex = 0): string | undefined {
+function vectorSvgHtml(rawNode: DesignNode, document?: DesignDocument, svgIndex = 0): string | undefined {
+  const node = resolveNodeWithStyleRefs(rawNode, document)
   if (!isVectorLikeNode(node)) return undefined
   const viewport = vectorViewport(node)
   const defs: string[] = []
@@ -1038,26 +1151,51 @@ export function exportDesignTailwindHtml(
   doc: DesignDocument,
   options: TailwindExportOptions = {},
 ): TailwindExportResult {
-  const maxNodes = options.maxNodes ?? 500
+  const hostMaxNodes = Math.max(500, resourceLimits().maxHtmlExportNodes)
+  if (options.maxNodes !== undefined && (!Number.isInteger(options.maxNodes) || options.maxNodes < 1)) {
+    throw new Error('maxNodes must be a positive integer')
+  }
+  const maxNodes = options.maxNodes === undefined ? 500 : Math.min(options.maxNodes, hostMaxNodes)
   const remBase = normalizeRemBase(options.remBase)
-  const needsScope = Boolean(options.region) || Boolean(options.nodeIds?.some(id => doc.nodes[id]?.kind === 'slice'))
+  const parents = allParents(doc)
+  const normalizedNodeIds = options.nodeIds?.length
+    ? (() => {
+        const unique: string[] = []
+        const selected = new Set<string>()
+        for (const id of options.nodeIds) {
+          if (!doc.nodes[id] || selected.has(id)) continue
+          selected.add(id)
+          unique.push(id)
+        }
+        return unique.filter(id => {
+          let cur = parents.get(id)
+          const visited = new Set<string>([id])
+          while (cur && !visited.has(cur)) {
+            if (selected.has(cur)) return false
+            visited.add(cur)
+            cur = parents.get(cur)
+          }
+          return true
+        })
+      })()
+    : undefined
+  const needsScope = Boolean(options.region) || Boolean(normalizedNodeIds?.some(id => doc.nodes[id]?.kind === 'slice'))
   const regionScope = needsScope
     ? resolveCodeExportRegionScope(doc, {
       pageId: options.pageId,
-      nodeIds: options.nodeIds ? [...options.nodeIds] : undefined,
+      nodeIds: normalizedNodeIds ? [...normalizedNodeIds] : undefined,
       region: options.region,
     })
     : undefined
   const page = doc.pages.find(p => p.id === (regionScope?.pageId ?? options.pageId)) ?? doc.pages[0]
   const roots = regionScope
     ? regionScope.roots
-    : options.nodeIds?.length
-      ? options.nodeIds.filter(id => Boolean(doc.nodes[id]))
+    : normalizedNodeIds
+      ? normalizedNodeIds
       : (page?.children ?? [])
   const included = regionScope?.includedIds
 
-  const parents = allParents(doc)
-  const renderDoc = !regionScope && options.nodeIds?.length
+  const renderDoc = !regionScope && normalizedNodeIds?.length
     ? applyAncestorScaleForDevCss(doc, roots, parents)
     : doc
   const classesByNode: Record<string, string> = {}
@@ -1065,8 +1203,9 @@ export function exportDesignTailwindHtml(
   let truncated = false
 
   const renderNode = (id: string, depth: number, parentHasFlow: boolean, isRoot: boolean, parentMode: TailwindParentMode): string => {
-    const node = renderDoc.nodes[id]
-    if (!node || !node.visible || node.mask || node.kind === 'slice' || (included && !included.has(id))) return ''
+    const rawNode = renderDoc.nodes[id]
+    if (!rawNode || !rawNode.visible || rawNode.mask || rawNode.kind === 'slice' || (included && !included.has(id))) return ''
+    const node = resolveNodeWithStyleRefs(rawNode, renderDoc)
     if (count >= maxNodes) {
       truncated = true
       return ''

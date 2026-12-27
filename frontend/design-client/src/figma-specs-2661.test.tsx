@@ -139,7 +139,7 @@ describe('#2661 Figma Specs regressions', () => {
         />,
       )
     })
-    const cancelBtn = Array.from(host!.querySelectorAll('button')).find(b => b.textContent === 'Cancel')!
+    const cancelBtn = Array.from(document.querySelectorAll('button')).find(b => b.textContent === 'Cancel')!
     await act(async () => { cancelBtn.click() })
     expect(onClose1).toHaveBeenCalledTimes(1)
     expect(editor.state.doc).toBe(beforeDoc)
@@ -158,9 +158,9 @@ describe('#2661 Figma Specs regressions', () => {
         />,
       )
     })
-    const nameInput = host!.querySelector('input')!
+    const nameInput = document.querySelector<HTMLInputElement>('.specification-editor input')!
     expect(nameInput.maxLength).toBe(200)
-    const textarea = host!.querySelector('textarea')!
+    const textarea = document.querySelector<HTMLTextAreaElement>('.specification-editor textarea')!
     const setNativeValue = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
       const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
       Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(el, value)
@@ -173,14 +173,14 @@ describe('#2661 Figma Specs regressions', () => {
 
     // Canvas jump link renders as clickable button and selects/reveals layer on canvas.
     const revealSpy = vi.spyOn(editor, 'requestReveal')
-    const pill = host!.querySelector<HTMLButtonElement>(`button[data-layer-ref="${existing.id}"]`)
+    const pill = document.querySelector<HTMLButtonElement>(`button[data-layer-ref="${existing.id}"]`)
     expect(pill).not.toBeNull()
     expect(pill!.title).toContain('Locate layer on canvas')
     await act(async () => { pill!.click() })
     expect(editor.state.selection).toEqual([existing.id])
     expect(revealSpy).toHaveBeenCalledWith([existing.id])
 
-    const saveBtn = Array.from(host!.querySelectorAll('button')).find(b => b.textContent === 'Save')!
+    const saveBtn = Array.from(document.querySelectorAll('button')).find(b => b.textContent === 'Save')!
     await act(async () => { saveBtn.click() })
     expect(onClose2).toHaveBeenCalledTimes(1)
     const specsAfterSave = Object.values(editor.state.doc.nodes).filter(isSpecification)
@@ -209,14 +209,14 @@ describe('#2661 Figma Specs regressions', () => {
         />,
       )
     })
-    const nameInput = host!.querySelector('input')!
+    const nameInput = document.querySelector<HTMLInputElement>('.specification-editor input')!
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, 'x'.repeat(205))
       nameInput.dispatchEvent(new Event('input', { bubbles: true }))
     })
-    const alert = host!.querySelector('[role="alert"]')
+    const alert = document.querySelector('.specification-editor [role="alert"]')
     expect(alert?.textContent).toBe('Name must be at most 200 characters.')
-    const saveBtn = Array.from(host!.querySelectorAll('button')).find(b => b.textContent === 'Save') as HTMLButtonElement
+    const saveBtn = Array.from(document.querySelectorAll('button')).find(b => b.textContent === 'Save') as HTMLButtonElement
     expect(saveBtn.disabled).toBe(true)
 
     await act(async () => {

@@ -9,6 +9,7 @@ import { blank, node } from './model'
 import { figArchive } from './import-fig'
 import { dispatchEditorCommand } from './editor-commands'
 import { CLIPBOARD_FORMA_TYPE, CLIPBOARD_TEXT_PREFIX, MAX_CLIPBOARD_BYTES, readEditorClipboard, writeWebGraphClipboard } from './clipboard-adapter'
+import { encodePngBytes } from './png-rgba'
 
 // Browser Clipboard/Blob transport doubles, production adapter + real Editor,
 // admission, and WASM history. These are not an OS permission/paste claim.
@@ -129,15 +130,17 @@ describe('production rich clipboard adapter', () => {
     ['web application/x-forma-png-v1', 178, 136],
   ])('pastes %s at its logical size without resampling', async (mime, width, height) => {
     const editor = new Editor(blank()); editors.push(editor)
+    const validPngBytes = new Uint8Array(encodePngBytes(356, 272, new Uint8Array(356 * 272 * 4)))
+    const validPngB64 = Buffer.from(validPngBytes).toString('base64')
     // Image decoding is a browser API double, not real pixel validation.
     class DecodedImage { src = ''; naturalWidth = 356; naturalHeight = 272; async decode() {} }
     vi.stubGlobal('Image', DecodedImage)
-    browser({ read: async () => [item({ [mime]: new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }) })] })
+    browser({ read: async () => [item({ [mime]: new Blob([validPngBytes], { type: 'image/png' }) })] })
     const before = editor.state.doc
     await dispatchEditorCommand(editor, 'paste')
     expect(editor.state.selection).toHaveLength(1)
     const image = editor.state.doc.nodes[editor.state.selection[0]]
-    expect(image.width).toBe(width); expect(image.height).toBe(height); expect(image.fills[0].image).toBe('data:image/png;base64,iVBORw==')
+    expect(image.width).toBe(width); expect(image.height).toBe(height); expect(image.fills[0].image).toBe(`data:image/png;base64,${validPngB64}`)
     editor.undo(); expect(editor.state.doc).toBe(before); expect(editor.canUndo).toBe(false)
   })
   it('image decode failure and oversized decoded dimensions cannot mutate history', async () => {

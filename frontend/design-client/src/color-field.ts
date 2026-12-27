@@ -18,8 +18,8 @@ export type ColorEntry = Readonly<{ color: string; opacity?: string }>
 export function parseColorInput(input: string): ColorEntry | null {
   const text = input.trim()
   if (!text) return null
-  const named = CSS_NAMED_COLORS[text.toLowerCase()]
-  if (named) return { color: named }
+  const namedKey = text.toLowerCase()
+  if (Object.hasOwn(CSS_NAMED_COLORS, namedKey)) return { color: CSS_NAMED_COLORS[namedKey] }
   const digits = (text.startsWith('#') ? text.slice(1) : text).toLowerCase()
   if (!/^[0-9a-f]+$/.test(digits)) return null
   if (digits.length === 1) return { color: `#${digits.repeat(6)}` }
@@ -428,19 +428,23 @@ export function commitPaintReadout(text: string, previous: string, documentSpace
   const entry = parseColorInput(trimmed)
   const hexRgb = entry ? parseHex(entry.color) : null
   const prior = documentPickerColor(previous, documentSpace)
-  if (hexRgb) {
+  if (entry && hexRgb) {
     if (prior && /^color\(/i.test(previous.trim())) {
       const srgb: [number, number, number] = [hexRgb[0] / 255, hexRgb[1] / 255, hexRgb[2] / 255]
       const encoded = prior.space === 'srgb' ? srgb : convertEncoded(srgb, 'srgb', prior.space)
       const depth = prior.space === 'srgb' ? 8 : 'full'
       return formatPickerColor(prior.space, encoded, depth, prior.alpha, documentSpace)
     }
-    return entry!.color
+    return entry.color
   }
   if (/^color\(/i.test(trimmed)) {
-    if (validColor(trimmed, true)) return trimmed
+    const wideGamutAllowed = !!documentSpace && documentSpace !== 'srgb'
+    if (validColor(trimmed, wideGamutAllowed)) return trimmed
     const parsed = parseCssFunctionColor(trimmed)
     if (parsed) {
+      if (!wideGamutAllowed && (parsed.space !== 'srgb' || !parsed.editable)) {
+        return previous
+      }
       return parsed.editable
         ? formatPickerColor(parsed.space, parsed.rgb, inferChannelDepth(parsed.rgb), parsed.alpha, documentSpace)
         : formatExtendedPickerColor(parsed.space, parsed.rgb, parsed.alpha)
@@ -714,11 +718,17 @@ export function parseCssColorEntry(text: string, previous: string, depth: Channe
   const parsed = parsePickerColor(trimmed) ?? parseCssFunctionColor(trimmed)
   if (!parsed) return null
   // HDR/out-of-gamut channels cannot be re-encoded by the 8/16-bit picker
-  // without clipping; preserve the authored color() function verbatim.
-  if (!parsed.editable)
-    return parsed.alpha === undefined || parsed.alpha >= 1
-      ? { color: pickerCss(parsed) }
-      : { color: pickerCss(parsed), opacity: String(parsed.alpha * 100) }
+  // without clipping; preserve the authored color() channels verbatim, but
+  // strip inline alpha when splitting it into the separate opacity field.
+  if (!parsed.editable) {
+    if (parsed.alpha !== undefined && prior?.alpha === undefined) {
+      return {
+        color: pickerCss({ ...parsed, alpha: undefined }),
+        opacity: String(parsed.alpha * 100),
+      }
+    }
+    return { color: pickerCss(parsed) }
+  }
   if (parsed.alpha !== undefined && prior?.alpha === undefined) {
     return { color: formatPickerColor(parsed.space, parsed.rgb, depth, undefined, documentSpace), opacity: String(parsed.alpha * 100) }
   }
@@ -842,7 +852,8 @@ export function effectiveContrastBackgroundRgb(
     const entry = entries[i]
     if (entry.hidden) continue
     const node = doc.nodes[entry.id]
-    if (!node || !node.visible || node.opacity <= 0 || node.kind === 'slice') continue
+    if (!node || !node.visible || node.mask || node.opacity <= 0 || node.kind === 'slice') continue
+    if (entry.ancestors.some(ancestorId => doc.nodes[ancestorId]?.mask)) continue
     if (!node.fills.length || !containsCenter(entry.bounds)) continue
     const clippedOut = entry.ancestors.some(ancestorId => {
       const ancestor = doc.nodes[ancestorId]

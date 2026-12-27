@@ -129,7 +129,7 @@ function __installSketchCocoaBridge(options) {
       },
     },
     stringByAddingPercentEncodingWithAllowedCharacters: {
-      value: function () { return __makeNSString(encodeURI(this.__sketchText)) },
+      value: function () { return __makeNSString(encodeURI(__toWellFormedString(this.__sketchText))) },
     },
     pathExtension: {
       value: function () {
@@ -184,6 +184,28 @@ function __installSketchCocoaBridge(options) {
     })
   }
 
+  function __toWellFormedString(str) {
+    if (typeof str.toWellFormed === 'function') return str.toWellFormed()
+    let out = ''
+    for (let i = 0; i < str.length; i++) {
+      const code = str.charCodeAt(i)
+      if (code >= 0xd800 && code <= 0xdbff) {
+        const next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          out += str[i] + str[i + 1]
+          i++
+        } else {
+          out += '\uFFFD'
+        }
+      } else if (code >= 0xdc00 && code <= 0xdfff) {
+        out += '\uFFFD'
+      } else {
+        out += str[i]
+      }
+    }
+    return out
+  }
+
   function __makeNSString(raw) {
     if (raw && typeof raw === 'object' && raw.__sketchClass === 'NSString') return raw
     const str = String(raw == null ? '' : raw)
@@ -218,6 +240,26 @@ function __installSketchCocoaBridge(options) {
     return value
   }
 
+  const UNSAFE_DICT_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+  const RESERVED_DICT_KEYS = new Set([
+    '__proto__', 'constructor', 'prototype',
+    '__sketchClass', 'isKindOfClass', 'isMemberOfClass',
+    'setValue_forKeyPath', 'setObject_forKey', 'objectForKey',
+    'valueForKey', 'removeObjectForKey', 'allKeys',
+  ])
+  function __assertSafeDictKey(target, key) {
+    if (!key || UNSAFE_DICT_KEYS.has(key)) {
+      throw new Error('invalid_value: Forbidden dictionary key "' + key + '"')
+    }
+    if (target && target.__sketchClass === 'NSDictionary' && RESERVED_DICT_KEYS.has(key)) {
+      throw new Error('invalid_value: Cannot overwrite dictionary method "' + key + '"')
+    }
+  }
+  function __defineDictEntry(target, key, value) {
+    __assertSafeDictKey(target, key)
+    Object.defineProperty(target, key, { value: value, writable: true, configurable: true, enumerable: true })
+  }
+
   const dictProto = Object.create(null)
   Object.defineProperties(dictProto, {
     __sketchClass: { value: 'NSDictionary' },
@@ -234,55 +276,58 @@ function __installSketchCocoaBridge(options) {
       },
     },
     setValue_forKeyPath: {
-      writable: true,
-      configurable: true,
       value: function (value, keyPath) {
-        const parts = textOf(keyPath).split('.')
+        const rawPath = textOf(keyPath)
+        const parts = rawPath.split('.')
+        for (let i = 0; i < parts.length; i++) {
+          if (!parts[i] || UNSAFE_DICT_KEYS.has(parts[i])) {
+            throw new Error('invalid_value: Forbidden dictionary key "' + parts[i] + '"')
+          }
+        }
+        __assertSafeDictKey(this, parts[0])
         let target = this
         for (let i = 0; i < parts.length - 1; i++) {
           const segment = parts[i]
-          if (!target[segment] || typeof target[segment] !== 'object') target[segment] = makeDictionary()
+          __assertSafeDictKey(target, segment)
+          const existing = Object.prototype.hasOwnProperty.call(target, segment) ? target[segment] : undefined
+          if (!existing || typeof existing !== 'object') {
+            __defineDictEntry(target, segment, makeDictionary())
+          }
           target = target[segment]
         }
-        target[parts[parts.length - 1]] = value
+        __defineDictEntry(target, parts[parts.length - 1], value)
         return this
       },
     },
     setObject_forKey: {
-      writable: true,
-      configurable: true,
       value: function (value, key) {
-        this[textOf(key)] = value
+        __defineDictEntry(this, textOf(key), value)
         return this
       },
     },
     objectForKey: {
-      writable: true,
-      configurable: true,
       value: function (key) {
         const k = textOf(key)
+        if (RESERVED_DICT_KEYS.has(k)) return null
         return Object.prototype.hasOwnProperty.call(this, k) ? this[k] : null
       },
     },
     valueForKey: {
-      writable: true,
-      configurable: true,
       value: function (key) {
         const k = textOf(key)
+        if (RESERVED_DICT_KEYS.has(k)) return null
         return Object.prototype.hasOwnProperty.call(this, k) ? this[k] : null
       },
     },
     removeObjectForKey: {
-      writable: true,
-      configurable: true,
       value: function (key) {
-        delete this[textOf(key)]
+        const k = textOf(key)
+        __assertSafeDictKey(this, k)
+        if (Object.prototype.hasOwnProperty.call(this, k)) delete this[k]
         return this
       },
     },
     allKeys: {
-      writable: true,
-      configurable: true,
       value: function () {
         return makeList(Object.keys(this).map(function (k) { return __makeNSString(k) }))
       },
@@ -295,8 +340,8 @@ function __installSketchCocoaBridge(options) {
       const keys = Object.keys(initial)
       for (let i = 0; i < keys.length; i++) {
         const k = keys[i]
-        if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue
-        dict[k] = depth !== undefined ? __boxCocoaValue(initial[k], depth) : initial[k]
+        if (RESERVED_DICT_KEYS.has(k)) continue
+        __defineDictEntry(dict, k, depth !== undefined ? __boxCocoaValue(initial[k], depth) : initial[k])
       }
     }
     return dict
@@ -308,6 +353,7 @@ function __installSketchCocoaBridge(options) {
     for (let i = 0; i < parts.length; i++) {
       if (cur == null) return undefined
       const seg = parts[i]
+      if (!seg || UNSAFE_DICT_KEYS.has(seg)) return undefined
       const prop = cur[seg]
       cur = typeof prop === 'function' ? prop.call(cur) : prop
     }
@@ -372,76 +418,181 @@ function __installSketchCocoaBridge(options) {
     return __evalKeyPath(result, fn.suffixPath)
   }
 
+  function __tokenizePredicate(format) {
+    const tokens = []
+    let i = 0
+    while (i < format.length) {
+      const ch = format[i]
+      if (/\s/.test(ch)) { i++; continue }
+      if (ch === "'" || ch === '"') {
+        const quote = ch
+        let value = ''
+        let closed = false
+        i++
+        while (i < format.length) {
+          const c = format[i]
+          if (c === '\\' && i + 1 < format.length) {
+            value += format[i + 1]
+            i += 2
+            continue
+          }
+          if (c === quote) {
+            closed = true
+            i++
+            break
+          }
+          value += c
+          i++
+        }
+        if (!closed) return null
+        tokens.push({ type: 'string', value: value })
+        continue
+      }
+      if (ch === '|' && format[i + 1] === '|') { tokens.push({ type: 'or', value: '||' }); i += 2; continue }
+      if (ch === '&' && format[i + 1] === '&') { tokens.push({ type: 'and', value: '&&' }); i += 2; continue }
+      if (ch === '=' && format[i + 1] === '=') { tokens.push({ type: 'op', value: '==' }); i += 2; continue }
+      if (ch === '!' && format[i + 1] === '=') { tokens.push({ type: 'op', value: '!=' }); i += 2; continue }
+      if (ch === '=') { tokens.push({ type: 'op', value: '=' }); i += 1; continue }
+      if (ch === '(' || ch === ')' || ch === ',') { tokens.push({ type: ch, value: ch }); i += 1; continue }
+      if (ch === '%' && format[i + 1] === '@') { tokens.push({ type: 'placeholder', value: '%@' }); i += 2; continue }
+      let start = i
+      while (i < format.length && !/[\s(),='"!&|]/.test(format[i])) i++
+      if (i === start) return null
+      tokens.push({ type: 'word', value: format.slice(start, i) })
+    }
+    return tokens
+  }
+
   function __compilePredicate(rawFormat, args) {
     const format = textOf(rawFormat).trim()
+    const tokens = __tokenizePredicate(format)
+    let pos = 0
     let argIndex = 0
-    // Pre-bind %@ placeholders in left-to-right order so repeated calls stay pure.
-    const orParts = format.split(/\s*(?:\|\||\bOR\b)\s*/).map(function (orClause) {
-      return orClause.split(/\s*(?:&&|\bAND\b)\s*/).map(function (atom) {
-        const trimmed = atom.trim()
-        const match = /^(.*?)\s*(==|!=|=)\s*(.+)$/.exec(trimmed)
-        if (!match) return null
-        const lhsRaw = match[1].trim()
-        const rhsRaw = match[3].trim()
-        const hasPlaceholder = rhsRaw === '%@'
-        const boundArg = hasPlaceholder ? args[argIndex++] : undefined
-        let lhsPath = null
-        let lhsFunction = null
-        if (/^[A-Za-z_][A-Za-z0-9_.]*$/.test(lhsRaw)) {
-          lhsPath = lhsRaw
+    const peek = function () { return tokens && pos < tokens.length ? tokens[pos] : null }
+    const next = function () { return tokens && pos < tokens.length ? tokens[pos++] : null }
+    const isOrTok = function (tok) { return !!tok && (tok.type === 'or' || (tok.type === 'word' && tok.value === 'OR')) }
+    const isAndTok = function (tok) { return !!tok && (tok.type === 'and' || (tok.type === 'word' && tok.value === 'AND')) }
+
+    function parseAtom() {
+      let lhsPath = null
+      let lhsFunction = null
+      const first = next()
+      if (!first || first.type !== 'word') return null
+      if (first.value === 'function' && peek() && peek().type === '(') {
+        next()
+        const receiver = next()
+        const comma1 = next()
+        const selector = next()
+        const comma2 = next()
+        const keyArg = next()
+        const close = next()
+        if (
+          !receiver || receiver.type !== 'word' || !/^[A-Za-z_][A-Za-z0-9_.]*$/.test(receiver.value) ||
+          !comma1 || comma1.type !== ',' ||
+          !selector || selector.type !== 'string' || selector.value !== 'valueForKeyPath:' ||
+          !comma2 || comma2.type !== ',' ||
+          !keyArg || !close || close.type !== ')'
+        ) return null
+        let keyPath
+        if (keyArg.type === 'placeholder') {
+          if (argIndex >= args.length) return null
+          keyPath = args[argIndex++]
+        } else if (keyArg.type === 'string') {
+          keyPath = keyArg.value
         } else {
-          const fnMatch = /^function\(\s*([A-Za-z_][A-Za-z0-9_.]*)\s*,\s*['"]valueForKeyPath:['"]\s*,\s*(%@|'[^']*'|"[^"]*")\s*\)(?:\.([A-Za-z_][A-Za-z0-9_.]*))?$/.exec(lhsRaw)
-          if (!fnMatch) return null
-          const rawArg = fnMatch[2]
-          let keyPath
-          if (rawArg === '%@') {
-            if (argIndex >= args.length) return null
-            keyPath = args[argIndex++]
-          } else {
-            keyPath = rawArg.slice(1, -1)
-          }
-          lhsFunction = {
-            receiverPath: fnMatch[1],
-            keyPath: keyPath,
-            suffixPath: fnMatch[3] || '',
-          }
+          return null
         }
-        return {
-          lhsPath: lhsPath,
-          lhsFunction: lhsFunction,
-          op: match[2],
-          rhsRaw: rhsRaw,
-          hasPlaceholder: hasPlaceholder,
-          boundArg: boundArg,
+        let suffixPath = ''
+        if (peek() && peek().type === 'word' && peek().value.startsWith('.')) {
+          const suffix = next().value.slice(1)
+          if (!/^[A-Za-z_][A-Za-z0-9_.]*$/.test(suffix)) return null
+          suffixPath = suffix
         }
-      })
-    })
+        lhsFunction = { receiverPath: receiver.value, keyPath: keyPath, suffixPath: suffixPath }
+      } else {
+        if (!/^[A-Za-z_][A-Za-z0-9_.]*$/.test(first.value)) return null
+        lhsPath = first.value
+      }
+      const opTok = next()
+      if (!opTok || opTok.type !== 'op') return null
+      const rhsTok = next()
+      if (!rhsTok) return null
+      let expected
+      if (rhsTok.type === 'placeholder') {
+        expected = args[argIndex++]
+      } else if (rhsTok.type === 'string') {
+        expected = rhsTok.value
+      } else if (rhsTok.type === 'word') {
+        const raw = rhsTok.value
+        if (raw === 'true' || raw === 'YES') expected = true
+        else if (raw === 'false' || raw === 'NO') expected = false
+        else if (raw === 'nil' || raw === 'null') expected = null
+        else if (!Number.isNaN(Number(raw))) expected = Number(raw)
+        else expected = raw
+      } else {
+        return null
+      }
+      return {
+        kind: 'cmp',
+        lhsPath: lhsPath,
+        lhsFunction: lhsFunction,
+        op: opTok.value,
+        expected: expected,
+      }
+    }
+
+    function parsePrimary(depth) {
+      if (depth > 64) return null
+      if (peek() && peek().type === '(') {
+        next()
+        const inner = parseOr(depth + 1)
+        const close = next()
+        if (!inner || !close || close.type !== ')') return null
+        return inner
+      }
+      return parseAtom()
+    }
+
+    function parseAnd(depth) {
+      let left = parsePrimary(depth)
+      if (!left) return null
+      while (isAndTok(peek())) {
+        next()
+        const right = parsePrimary(depth)
+        if (!right) return null
+        left = { kind: 'and', left: left, right: right }
+      }
+      return left
+    }
+
+    function parseOr(depth) {
+      let left = parseAnd(depth)
+      if (!left) return null
+      while (isOrTok(peek())) {
+        next()
+        const right = parseAnd(depth)
+        if (!right) return null
+        left = { kind: 'or', left: left, right: right }
+      }
+      return left
+    }
+
+    const ast = tokens && tokens.length > 0 ? parseOr(0) : null
+    const validAst = ast && tokens && pos === tokens.length ? ast : null
+
+    function evalAst(node, item) {
+      if (!node) return false
+      if (node.kind === 'or') return evalAst(node.left, item) || evalAst(node.right, item)
+      if (node.kind === 'and') return evalAst(node.left, item) && evalAst(node.right, item)
+      const lhs = __normalizeCompareValue(__evalPredicateLhs(item, node))
+      const rhs = __normalizeCompareValue(node.expected)
+      return node.op === '!=' ? lhs != rhs : lhs == rhs
+    }
+
     return {
       __sketchPredicate: true,
       evaluateWithObject: function (item) {
-        for (let i = 0; i < orParts.length; i++) {
-          const andParts = orParts[i]
-          let allMatch = true
-          for (let j = 0; j < andParts.length; j++) {
-            const spec = andParts[j]
-            if (!spec) { allMatch = false; break }
-            let expected
-            if (spec.hasPlaceholder) expected = spec.boundArg
-            else if ((spec.rhsRaw.startsWith("'") && spec.rhsRaw.endsWith("'")) || (spec.rhsRaw.startsWith('"') && spec.rhsRaw.endsWith('"'))) {
-              expected = spec.rhsRaw.slice(1, -1)
-            } else if (spec.rhsRaw === 'true' || spec.rhsRaw === 'YES') expected = true
-            else if (spec.rhsRaw === 'false' || spec.rhsRaw === 'NO') expected = false
-            else if (spec.rhsRaw === 'nil' || spec.rhsRaw === 'null') expected = null
-            else if (!Number.isNaN(Number(spec.rhsRaw))) expected = Number(spec.rhsRaw)
-            else expected = spec.rhsRaw
-            const lhs = __normalizeCompareValue(__evalPredicateLhs(item, spec))
-            const rhs = __normalizeCompareValue(expected)
-            const ok = spec.op === '!=' ? lhs != rhs : lhs == rhs
-            if (!ok) { allMatch = false; break }
-          }
-          if (allMatch) return true
-        }
-        return false
+        return evalAst(validAst, item)
       },
     }
   }

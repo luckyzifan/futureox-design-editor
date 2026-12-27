@@ -219,7 +219,7 @@ pub fn install_fig_prototype(
             let Some(actions) = actions.filter(|actions| !actions.is_empty()) else {
                 continue;
             };
-            match playable_interaction(id, interaction, trigger_name, actions, &ctx) {
+            match playable_interaction(Some(id.as_str()), interaction, trigger_name, actions, &ctx) {
                 Ok(event) => interactions.entry(id.clone()).or_default().push(event),
                 Err(reason) => {
                     remember_note(
@@ -299,9 +299,15 @@ pub fn install_fig_prototype(
             && let Some(page) = doc.pages.iter().find(|page| page.id == *id)
         {
             let mut stack = page.children.clone();
+            let mut visited = std::collections::HashSet::new();
             while let Some(frame_id) = stack.pop() {
+                if !visited.insert(frame_id.clone()) {
+                    continue;
+                }
                 if let Some(node) = doc.nodes.get_mut(&frame_id) {
-                    if node.kind == "frame" && node.instance_origin.is_none() {
+                    if node.kind == "section" && node.instance_origin.is_none() {
+                        stack.extend(node.children.iter().cloned());
+                    } else if node.kind == "frame" && node.instance_origin.is_none() {
                         if let Some(preset) = preset {
                             node.bindings
                                 .entry("prototypeDevicePreset".into())
@@ -313,7 +319,6 @@ pub fn install_fig_prototype(
                                 .or_insert_with(|| "landscape".to_string());
                         }
                     }
-                    stack.extend(node.children.iter().cloned());
                 }
             }
         }
@@ -403,13 +408,7 @@ pub(crate) fn install_fig_prototype_overrides(
             else {
                 continue;
             };
-            let source_node_id = if path == "$root" {
-                node_id.clone()
-            } else if doc.nodes.contains_key(path) {
-                path.clone()
-            } else {
-                instance.component_id.clone()
-            };
+            let source_node_id = resolve_override_source_node(doc, node_id, instance, path);
             let mut converted = Vec::new();
             let mut failure = None;
             for item in raw {
@@ -428,7 +427,13 @@ pub(crate) fn install_fig_prototype_overrides(
                 let Some(actions) = actions else {
                     continue;
                 };
-                match playable_interaction(&source_node_id, item, trigger_name, actions, &ctx) {
+                match playable_interaction(
+                    source_node_id.as_deref(),
+                    item,
+                    trigger_name,
+                    actions,
+                    &ctx,
+                ) {
                     Ok(interaction) => converted.push(interaction),
                     Err(reason) => {
                         failure = Some(reason);
@@ -845,6 +850,122 @@ fn is_component_node(doc: &Document, records: &BTreeMap<String, Value>, id: &str
                 == Some("SYMBOL"))
 }
 
+fn find_member_in_scope<'a>(
+    doc: &'a Document,
+    root_id: &str,
+    key: &str,
+) -> Option<&'a crate::scene::Node> {
+    let root = doc.nodes.get(root_id)?;
+    let mut stack: Vec<&str> = root.children.iter().map(String::as_str).collect();
+    let mut visited = std::collections::HashSet::new();
+    while let Some(cid) = stack.pop() {
+        if !visited.insert(cid) {
+            continue;
+        }
+        let Some(child) = doc.nodes.get(cid) else {
+            continue;
+        };
+        if child.component_key.as_deref() == Some(key) || child.id == key {
+            return Some(child);
+        }
+        if child.instance.is_none() {
+            stack.extend(child.children.iter().map(String::as_str));
+        }
+    }
+    None
+}
+
+fn find_materialized_override_target(
+    doc: &Document,
+    instance_node_id: &str,
+    path: &str,
+) -> Option<String> {
+    let root = doc.nodes.get(instance_node_id)?;
+    let mut stack: Vec<&str> = root.children.iter().map(String::as_str).collect();
+    let mut visited = std::collections::HashSet::new();
+    while let Some(cid) = stack.pop() {
+        if !visited.insert(cid) {
+            continue;
+        }
+        let Some(child) = doc.nodes.get(cid) else {
+            continue;
+        };
+        if child
+            .instance_origin
+            .as_deref()
+            .is_some_and(|origin| origin.owner == instance_node_id && origin.key == path)
+        {
+            return Some(child.id.clone());
+        }
+        stack.extend(child.children.iter().map(String::as_str));
+    }
+    let mut cur_id = instance_node_id;
+    let mut resolved = None;
+    for seg in path.split('/') {
+        let member = find_member_in_scope(doc, cur_id, seg)?;
+        cur_id = member.id.as_str();
+        resolved = Some(member.id.clone());
+    }
+    resolved
+}
+
+fn resolve_override_source_node(
+    doc: &Document,
+    instance_node_id: &str,
+    instance: &crate::components::Instance,
+    path: &str,
+) -> Option<String> {
+    let swap_at = |target_path: &str| {
+        instance
+            .overrides
+            .get(target_path)
+            .and_then(|fields| fields.get("swapComponent"))
+            .and_then(Value::as_str)
+            .filter(|id| doc.nodes.contains_key(*id))
+    };
+    if path == "$root" {
+        return Some(
+            swap_at("$root")
+                .map(str::to_string)
+                .unwrap_or_else(|| instance_node_id.to_string()),
+        );
+    }
+    if let Some(swapped) = swap_at(path) {
+        return Some(swapped.to_string());
+    }
+    if let Some(materialized) = find_materialized_override_target(doc, instance_node_id, path) {
+        return Some(materialized);
+    }
+    let segments: Vec<&str> = path.split('/').collect();
+    let mut cur_comp = swap_at("$root").unwrap_or(instance.component_id.as_str());
+    let mut resolved = None;
+    for (idx, seg) in segments.iter().enumerate() {
+        let Some(member) = find_member_in_scope(doc, cur_comp, seg) else {
+            resolved = None;
+            break;
+        };
+        if idx + 1 < segments.len() {
+            let prefix = segments[..=idx].join("/");
+            let Some(next_comp) = swap_at(&prefix)
+                .or_else(|| member.instance.as_deref().map(|sub| sub.component_id.as_str()))
+            else {
+                resolved = None;
+                break;
+            };
+            cur_comp = next_comp;
+        } else {
+            resolved = Some(
+                member
+                    .instance
+                    .as_deref()
+                    .map(|sub| sub.component_id.clone())
+                    .unwrap_or_else(|| member.id.clone()),
+            );
+        }
+    }
+    resolved.or_else(|| doc.nodes.contains_key(path).then(|| path.to_string()))
+}
+
 fn owning_component_id(ctx: &MapContext<'_>, start_id: &str) -> Option<String> {
     let mut cur = Some(start_id);
     let mut guard = 0usize;
@@ -855,6 +976,16 @@ fn owning_component_id(ctx: &MapContext<'_>, start_id: &str) -> Option<String> {
         }
         if is_component_node(ctx.doc, ctx.records, id) {
             return Some(id.to_string());
+        }
+        if let Some(comp_id) = ctx
+            .doc
+            .nodes
+            .get(id)
+            .and_then(|node| node.instance.as_deref())
+            .map(|inst| inst.component_id.as_str())
+            .filter(|comp_id| is_component_node(ctx.doc, ctx.records, comp_id))
+        {
+            return Some(comp_id.to_string());
         }
         cur = ctx.parents.get(id).map(String::as_str);
     }
@@ -909,7 +1040,7 @@ fn guid_text(value: &Value) -> Option<String> {
 }
 
 fn playable_interaction(
-    source_node_id: &str,
+    source_node_id: Option<&str>,
     interaction: &Value,
     trigger_name: &str,
     actions: &[Value],
@@ -958,7 +1089,8 @@ fn playable_interaction(
                 ..Action::default()
             }])
         } else if let Some(change) = mapped.iter().find(|action| action.kind == "change-to")
-            && let Some(origin_variant) = owning_component_id(ctx, source_node_id)
+            && let Some(source_id) = source_node_id
+            && let Some(origin_variant) = owning_component_id(ctx, source_id)
             && change.target.as_deref() != Some(origin_variant.as_str())
         {
             Some(vec![Action {

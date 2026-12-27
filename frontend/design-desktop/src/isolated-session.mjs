@@ -44,10 +44,17 @@ export async function publishStagedDownload(tempFile, dest, {
 }
 
 function sanitizeDownloadFilename(raw) {
-  return Array.from(path.basename(raw))
+  const cleaned = Array.from(path.basename(String(raw ?? '')))
     .map(character => (character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127 || '/\\'.includes(character) ? '_' : character))
     .join('')
-    .slice(0, 200)
+  if (cleaned.length <= 200) return cleaned
+  const ext = path.extname(cleaned)
+  if (!ext || ext.length >= 200) return cleaned.slice(0, 200)
+  let stemEnd = 200 - ext.length
+  if (stemEnd > 0 && cleaned.charCodeAt(stemEnd - 1) >= 0xd800 && cleaned.charCodeAt(stemEnd - 1) <= 0xdbff) {
+    stemEnd -= 1
+  }
+  return cleaned.slice(0, stemEnd) + ext
 }
 
 export async function configureIsolatedSession({
@@ -104,8 +111,9 @@ export async function configureIsolatedSession({
     // FD, HTML/asset ZIP, and motion PNG ZIP panel exports use export-product-file.
     const motionMime = MOTION_DOWNLOAD_MIME.get(extension)
     const expectedMime = extension === '.md' ? 'text/markdown' : motionMime
+    const actualMime = item.getMimeType?.()?.split(';', 1)[0]?.trim().toLowerCase()
     if ((!ALLOWED_DOWNLOAD_EXTENSIONS.has(extension) && !motionMime) ||
-        (expectedMime && item.getMimeType?.()?.split(';', 1)[0] !== expectedMime)) {
+        (expectedMime && actualMime !== expectedMime)) {
       event.preventDefault()
       void showMessage(currentWindow, { type: 'error', message: text.rejectedDownload(extension) })
       return
@@ -152,9 +160,26 @@ export async function configureIsolatedSession({
             const selection = await dialog.showSaveDialog(liveWindow, saveDialogOptions)
             if (!selection.canceled && selection.filePath) {
               let dest = selection.filePath
-              if (!path.extname(dest)) dest += extension
-              await publishStagedDownload(tempFile, dest)
-              completed = true
+              if (typeof dest !== 'string' || !path.isAbsolute(dest) || dest.includes('\0') ||
+                  dest.split(path.sep === '\\' ? /[\\/]/ : '/').includes('..')) {
+                if (liveWindow && !liveWindow.isDestroyed()) {
+                  void showMessage(liveWindow, { type: 'error', message: desktopText[getLocale()].rejectedDownload('') })
+                }
+              } else {
+                const destExt = path.extname(dest).toLowerCase()
+                if (!destExt) {
+                  dest += extension
+                } else if (destExt !== extension) {
+                  if (liveWindow && !liveWindow.isDestroyed()) {
+                    void showMessage(liveWindow, { type: 'error', message: desktopText[getLocale()].rejectedDownload(destExt) })
+                  }
+                  dest = null
+                }
+                if (dest) {
+                  await publishStagedDownload(tempFile, dest)
+                  completed = true
+                }
+              }
             }
           } else if (state === 'interrupted') {
             const liveWindow = getWindow()
@@ -229,7 +254,8 @@ export async function configureIsolatedSession({
       const resource = asset.pathname === '/fonts/NotoSansSC.ttf'
         ? await resourcePath(sharedFontsRoot, request.url).catch(() => resourcePath(rendererRoot, request.url))
         : await resourcePath(rendererRoot, request.url)
-      const mime = mimeTypes[path.extname(resource)]
+      const resourceExt = path.extname(resource).toLowerCase()
+      const mime = Object.hasOwn(mimeTypes, resourceExt) ? mimeTypes[resourceExt] : undefined
       if (!mime) {
         onProtocolFailure()
         return new Response('Not found', { status: 404 })

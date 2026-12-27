@@ -1,10 +1,14 @@
 import { memo, useMemo, useRef } from 'react'
-import { useEditorPanelSlice } from './editor-selectors'
+import { createPortal } from 'react-dom'
+import { selectionCommandAdmission } from './commands/selection-command'
+import { useEditorPanelSlice, useEditorReadOnly } from './editor-selectors'
+import { isEffectivelyLocked } from './layer-lock'
 import { operationStatusText } from './operation-status-messages'
 import { translateProfessional } from './professional-dialog-messages'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { accessibilitySelectionSummary } from './accessibility-summary'
 import { canvasStatusLabel } from './canvas-status-label'
-import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { dismissModalBackdrop, modalKeyDown, useModalEscape, useModalOwnership } from './modal-keyboard'
 import { jumpToNode } from './canvas-navigation'
 import { useNoticeCountdown } from './notice-countdown'
 import type { Editor } from './engine'
@@ -12,7 +16,7 @@ import type { Editor } from './engine'
 /** Structured statuses that are errors, refusals, progress or pending choices.
  * They remain visible until the user acts or the producer replaces them. */
 const PERSISTENT_STATUS_KEYS = new Set<string>([
-  'flattenSameParent', 'flattenUnsupported', 'flattenNoShapes', 'flattenNoOutline', 'geometrySelection', 'geometrySameParent', 'geometryReadOnly', 'geometryLocked', 'geometryRepeatUnsupported', 'geometryMaskUnsupported', 'flattenLimit',
+  'flattenSameParent', 'flattenUnsupported', 'flattenNoShapes', 'flattenNoOutline', 'divideNoOutline', 'geometryInvalidTransform', 'geometrySelection', 'geometrySameParent', 'geometryReadOnly', 'geometryLocked', 'geometryRepeatUnsupported', 'geometryMaskUnsupported', 'flattenLimit',
   'confirmChanged', 'readChanged', 'openHandleUnavailable', 'closePendingCalculation', 'closeChanged', 'fileOperationBusy',
   'saveDuringDrag', 'diskFileChanged', 'noDiskVersion', 'restoreDuringDrag', 'switchDuringDrag',
   'openBlockedActiveOperation', 'imageImportBlockedActiveOperation', 'finishOrCancelDrag',
@@ -58,6 +62,7 @@ export const AppStatusFooter = memo(function AppStatusFooter({
   locale: 'zh-CN' | 'en'
   figmaScreenReader: boolean
 }) {
+  const readOnly = useEditorReadOnly(editor)
   const s = useEditorPanelSlice(
     editor,
     panel => panel,
@@ -67,10 +72,26 @@ export const AppStatusFooter = memo(function AppStatusFooter({
       a.messagePresentation === b.messagePresentation &&
       a.busy === b.busy &&
       (!(uiMode === 'figma' && !b.busy && b.messagePresentation?.status.key === 'layersMovedToPage') || a.version === b.version) &&
-      (uiMode === 'figma' || a.selection.length === b.selection.length) &&
+      (uiMode === 'figma' || (a.doc === b.doc && a.page === b.page && a.selection === b.selection)) &&
       (!figmaScreenReader || (a.doc === b.doc && a.page === b.page && a.selection === b.selection)),
     [uiMode, figmaScreenReader],
   )
+  const sketchActions = useMemo(() => {
+    if (uiMode === 'figma' || !s.selection.length) return { canReorder: false, canUngroup: false }
+    if (readOnly || editor.readOnly || s.busy || editor.interactionActive || isProtectedPage(s.doc, s.page)) {
+      return { canReorder: false, canUngroup: false }
+    }
+    const parents = editor.parentMap(s.doc)
+    const scope = createProtectedNodeScope(s.doc, parents)
+    const blocked = s.selection.some(id => !s.doc.nodes[id] ||
+      protectedNodeReason(s.doc, id, scope) !== null ||
+      isEffectivelyLocked(s.doc, id, parents))
+    if (blocked) return { canReorder: false, canUngroup: false }
+    const roots = editor.topSelection()
+    const canReorder = roots.length > 0 && !roots.some(id => !!s.doc.nodes[id]?.instanceOrigin)
+    const canUngroup = selectionCommandAdmission(s.doc, s.selection, 'unwrap', parents).ok
+    return { canReorder, canUngroup }
+  }, [uiMode, editor, readOnly, s.doc, s.page, s.selection, s.busy, s.version])
   // Successful operation notices clear themselves; error/blocked/pending
   // messages stay until the user acts. Structured statuses use the same rule
   // instead of remaining forever only because they are tagged.
@@ -124,13 +145,13 @@ export const AppStatusFooter = memo(function AppStatusFooter({
       {uiMode !== 'figma' && <div>
         {s.selection.length ? translateProfessional(`${s.selection.length} 个图层已选择`, locale) : translateProfessional('空格拖动画布 · Esc 选择 · V 钢笔', locale)}
         <span>·</span>
-        <button onClick={() => editor.reorder('front')} disabled={!s.selection.length}>
+        <button type="button" onClick={() => editor.reorder('front')} disabled={!sketchActions.canReorder}>
           {translateProfessional('置顶', locale)}
         </button>
-        <button onClick={() => editor.reorder('back')} disabled={!s.selection.length}>
+        <button type="button" onClick={() => editor.reorder('back')} disabled={!sketchActions.canReorder}>
           {translateProfessional('置底', locale)}
         </button>
-        <button onClick={() => editor.ungroup()} disabled={!s.selection.length}>
+        <button type="button" onClick={() => editor.ungroup()} disabled={!sketchActions.canUngroup}>
           {translateProfessional('解除编组', locale)}
         </button>
       </div>}
@@ -147,12 +168,23 @@ export function ExportAssetPreviewModal({
   locale: 'zh-CN' | 'en'
   onClose: () => void
 }) {
+  const backdropRef = useRef<HTMLDivElement>(null)
   const modalRef = useRef<HTMLElement>(null)
   const closeRef = useRef<HTMLButtonElement>(null)
-  useModalOwnership(modalRef, closeRef)
+  const pointerDismissed = useRef(false)
+  useModalOwnership(backdropRef, closeRef)
+  useModalEscape(true, onClose)
   const title = translateProfessional('导出预览', locale)
-  return (
-    <div className="modal-backdrop" onPointerDown={e => { if (e.target === e.currentTarget) onClose() }}>
+  const modal = (
+    <div
+      ref={backdropRef}
+      className="modal-backdrop"
+      onPointerDown={e => {
+        e.stopPropagation()
+        dismissModalBackdrop(e, onClose, pointerDismissed)
+      }}
+      onClick={e => dismissModalBackdrop(e, onClose, pointerDismissed)}
+    >
       <section
         ref={modalRef}
         className="remote-modal"
@@ -174,7 +206,7 @@ export function ExportAssetPreviewModal({
             ×
           </button>
         </h2>
-        <div className="dialog-card" style={{ padding: 8, marginBottom: 12, background: 'repeating-conic-gradient(#eceff3 0% 25%, #ffffff 0% 50%) 0 / 12px 12px' }}>
+        <div className="dialog-card export-asset-preview-card" style={{ padding: 8, marginBottom: 12 }}>
           <img
             src={asset.url}
             alt={translateProfessional('设计导出预览', locale)}
@@ -194,4 +226,5 @@ export function ExportAssetPreviewModal({
       </section>
     </div>
   )
+  return typeof document !== 'undefined' && document.body ? createPortal(modal, document.body) : modal
 }

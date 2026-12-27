@@ -22,6 +22,7 @@ import { DesignTools } from './DesignTools'
 import { DesktopSession, type LeaveDecision } from './desktop-session'
 import type { DesktopBridge } from './desktop'
 import { cancelPendingOperations, commitPendingEdits, hasPendingEdits } from './pending-edits'
+import { encodePngDataUri } from './png-rgba'
 
 // Deterministic component-handler boundary tests, using actual React JSX and WASM.
 // This is intentionally not a DOM/browser integration or Electron focus-sequencing test.
@@ -275,10 +276,16 @@ describe('modal keyboard and asynchronous insertion ownership', () => {
       tree = h.render(() => Canvas({ editor }))
       tree.props.ref.current = { getBoundingClientRect: () => ({ left: 0, top: 0 }) }
       let finish!: () => void
-      const decoded = new Promise<void>((resolve) => { finish = resolve })
-      const decode = vi.fn(() => decoded)
-      vi.stubGlobal('FileReader', class { result = 'data:image/png;base64,AA=='; onload!: () => void; readAsDataURL() { this.onload() } })
-      vi.stubGlobal('Image', class { naturalWidth = 100; naturalHeight = 100; width = 1; height = 1; decode = decode })
+      const decode = vi.fn()
+      const png100 = encodePngDataUri(100, 100, new Uint8Array(100 * 100 * 4))
+      vi.stubGlobal('FileReader', class {
+        result = png100
+        onload!: () => void
+        readAsDataURL() {
+          decode()
+          finish = () => this.onload()
+        }
+      })
       const dropping = tree.props.onDrop({ preventDefault() {}, clientX: 50, clientY: 50, dataTransfer: { getData: () => '', files: [{ name: 'drop.png', type: 'image/png', size: 1 }] } })
       await settle()
       expect(decode).toHaveBeenCalledOnce()
@@ -431,7 +438,7 @@ test('inspector image decode does not apply to a reloaded same-ID document', asy
   let finish!: () => void; const decoded = new Promise<void>((resolve) => { finish = resolve })
   const decode = vi.spyOn(imageImport, 'imageData').mockImplementation(async () => {
     await decoded
-    return { data: 'data:image/png;base64,AA==', width: 100, height: 100 }
+    return { data: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', width: 100, height: 100 }
   })
   const imageInput = find(paintTree, (el) => el.type === HostFileInput && el.props.accept?.includes('image/png'))
   expect(imageInput).toBeDefined()

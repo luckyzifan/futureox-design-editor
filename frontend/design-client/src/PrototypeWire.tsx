@@ -1,5 +1,6 @@
-import { SketchSelect } from './SketchSelect'
-import { memo, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
+import { AppSelect } from './AppSelect'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
+import { isProtectedPage } from './protected-node'
 import { SketchCanvasOverlay } from './SketchCanvasOverlay'
 import { sketchOverlay } from './sketch-overlay'
 import { jumpToNode } from './canvas-navigation'
@@ -65,7 +66,7 @@ function wireCurveControls(edge: WireEdge, from: Point, to: Point): { c1: Point;
 
 type WirePress = {
   pointer: number; origin: Point; session: number; revision: number; moved: boolean
-  sourceId: string; edge: WireEdge; head: boolean
+  sourceId: string; edge: WireEdge; head: boolean; target?: HTMLElement
   eventIndex?: number; actionIndex?: number
 }
 
@@ -78,8 +79,9 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
 }) {
   const { sketchPrototypeColor } = useInterfacePreferences()
   const { doc, page } = editor.state
+  const readOnly = editor.readOnly || isProtectedPage(doc, page)
   const selection = selectionProp ?? editor.state.selection
-  const armed = sketch && (sketchWireProp ?? !!editor.state.sketchWire)
+  const armed = !readOnly && sketch && (sketchWireProp ?? !!editor.state.sketchWire)
   const byId = useMemo(() => entryById ?? new Map(entries.map(entry => [entry.id, entry])), [entryById, entries])
   const isUsableEntry = (id: string | null | undefined): SceneEntry | undefined => {
     if (!id) return undefined
@@ -90,7 +92,8 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
     return entry
   }
   const layer = useRef<HTMLDivElement>(null)
-  const choiceSelect = useRef<HTMLSelectElement>(null)
+  const choiceWrap = useRef<HTMLDivElement>(null)
+  const choiceSelect = useRef<HTMLButtonElement>(null)
   const press = useRef<WirePress | null>(null)
   const ignoreMouseClick = useRef(false)
   const [preview, setPreview] = useState<{ point: Point; target?: SceneEntry; edge: WireEdge } | null>(null)
@@ -107,9 +110,10 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
   const source = isUsableEntry(activeSourceId)
   useEffect(() => {
     if (!choosing) return
+    choiceSelect.current?.focus({ preventScroll: true })
     const outside = (event: globalThis.PointerEvent) => {
       const target = event.target as Node | null
-      if (choiceSelect.current?.contains(target)) return
+      if (choiceWrap.current?.contains(target)) return
       if (target instanceof Element && target.closest('.app-select-menu')) return
       setChoosing(null)
     }
@@ -143,14 +147,26 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
       return sketch && !outer
     })
   }, [doc, editor, entries, sketch, source?.id])
-  const clear = () => { press.current = null; setPreview(null) }
+  const clear = useCallback(() => {
+    const active = press.current
+    press.current = null
+    if (active?.target) {
+      try {
+        if (active.target.hasPointerCapture?.(active.pointer)) active.target.releasePointerCapture(active.pointer)
+      } catch (error) {
+        void error
+      }
+    }
+    setPreview(null)
+  }, [])
   useEffect(() => {
     clear()
     setChoosing(null)
     setPinnedHoverId(null)
-  }, [editor, editor.sessionGeneration, editor.state.version, page, selectedId, armed, sketch])
+  }, [clear, editor, editor.sessionGeneration, editor.state.version, page, selectedId, armed, sketch, readOnly])
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) return
       if (event.key !== 'Escape' || (!press.current && !choosing)) return
       event.preventDefault()
       event.stopPropagation()
@@ -158,10 +174,19 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
       clear()
       setChoosing(null)
     }
+    const onBlur = () => {
+      if (!press.current) return
+      ignoreMouseClick.current = true
+      clear()
+    }
     window.addEventListener('keydown', key, true)
-    return () => window.removeEventListener('keydown', key, true)
-  }, [choosing])
-  if (!source) return null
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('keydown', key, true)
+      window.removeEventListener('blur', onBlur)
+    }
+  }, [choosing, clear])
+  if (readOnly || !source) return null
   const outer = sketch ? outerPrototypeFrame(doc, source.id, editor.parentMap(doc)) : undefined
   const frame = outer ? byId.get(outer) : undefined
   const rtl = sketch && activeSketchFrameOrder() === 'rtl'
@@ -221,6 +246,7 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
   }
   const generation = editor.sessionGeneration
   const link = (target: string, expected?: WirePress, relative?: 'back' | 'automatic') => {
+    if (readOnly) return
     const linkSourceId = expected?.sourceId ?? source.id
     if (editor.state.doc !== doc || editor.state.page !== page ||
         (sketch && editor.state.selection[0] !== linkSourceId) ||
@@ -399,7 +425,7 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
         event.currentTarget.setPointerCapture(event.pointerId)
         const headLink = isHead && !sketch ? figmaLink : undefined
         press.current = { pointer: event.pointerId, origin: position(event), session: editor.sessionGeneration,
-          revision: editor.state.version, moved: false, sourceId: source.id, edge, head: isHead,
+          revision: editor.state.version, moved: false, sourceId: source.id, edge, head: isHead, target: event.currentTarget,
           ...(headLink ? { eventIndex: headLink.eventIndex, actionIndex: headLink.actionIndex } : {}) }
       }}
       onPointerMove={event => {
@@ -442,41 +468,54 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
       const selectW = 160, selectH = 30
       const choiceLeft = Math.max(8, Math.min(choiceOrigin.x + 14, Math.max(8, maxW - selectW - 8)))
       const choiceTop = Math.max(8, Math.min(choiceOrigin.y, Math.max(8, maxH - selectH - 8)))
-      return <SketchSelect ref={choiceSelect} autoFocus className="prototype-wire-choice" style={{ left: 0, top: 0, transform: `translate3d(${choiceLeft}px, ${choiceTop}px, 0)` }}
-        aria-label={en ? 'Prototype destination' : '原型目标'} value=""
+      return <div
+        ref={choiceWrap}
+        className="prototype-wire-choice"
+        style={{ left: 0, top: 0, transform: `translate3d(${choiceLeft}px, ${choiceTop}px, 0)` }}
         onPointerDown={event => event.stopPropagation()}
-        onBlur={event => {
-          if (event.relatedTarget instanceof Element && event.relatedTarget.closest('.app-select-menu')) return
-          setChoosing(null)
-        }}
-        onChange={event => {
-          const val = event.currentTarget.value
-          if (val === '__back__' || val === '__url__') {
-            if (editor.state.doc === doc && editor.state.page === page && !editor.interactionActive && !editor.state.busy &&
-                commitPendingEdits(editor) && editor.state.doc === doc && editor.sessionGeneration === generation &&
-                editor.state.page === page && doc.nodes[source.id] && !doc.nodes[source.id].locked) {
-              let linkedAt: { eventIndex: number; actionIndex: number } | undefined
-              const result = editor.change('添加原型交互', draft => {
-                const existingList = editablePrototypeWireInteractions(draft, source.id)
-                existingList.push({
-                  trigger: 'click',
-                  actions: [val === '__back__' ? { kind: 'back', transitionStyle: 'none' } : { kind: 'open-link', url: 'https://example.com', openInNewTab: true }],
+      >
+        <AppSelect
+          triggerRef={choiceSelect}
+          ariaLabel={en ? 'Prototype destination' : '原型目标'}
+          value=""
+          placeholder={en ? 'Choose action or frame' : '选择画框或动作'}
+          options={[
+            { value: '', label: en ? 'Choose action or frame' : '选择画框或动作', disabled: true },
+            ...targets.map(entry => ({ value: entry.id, label: doc.nodes[entry.id].name })),
+            { value: '__back__', label: en ? 'Back' : '返回上一页' },
+            { value: '__url__', label: en ? 'Open URL' : '打开链接' },
+          ]}
+          triggerProps={{
+            onBlur: event => {
+              if (event.relatedTarget instanceof Element && (choiceWrap.current?.contains(event.relatedTarget) || event.relatedTarget.closest('.app-select-menu'))) return
+              setChoosing(null)
+            },
+          }}
+          onChange={val => {
+            if (readOnly) { setChoosing(null); return }
+            if (val === '__back__' || val === '__url__') {
+              if (editor.state.doc === doc && editor.state.page === page && !editor.interactionActive && !editor.state.busy &&
+                  commitPendingEdits(editor) && editor.state.doc === doc && editor.sessionGeneration === generation &&
+                  editor.state.page === page && doc.nodes[source.id] && !doc.nodes[source.id].locked) {
+                let linkedAt: { eventIndex: number; actionIndex: number } | undefined
+                const result = editor.change('添加原型交互', draft => {
+                  const existingList = editablePrototypeWireInteractions(draft, source.id)
+                  existingList.push({
+                    trigger: 'click',
+                    actions: [val === '__back__' ? { kind: 'back', transitionStyle: 'none' } : { kind: 'open-link', url: 'https://example.com', openInNewTab: true }],
+                  })
+                  linkedAt = { eventIndex: existingList.length - 1, actionIndex: 0 }
                 })
-                linkedAt = { eventIndex: existingList.length - 1, actionIndex: 0 }
-              })
-              if (result.status === 'committed' && linkedAt && onWireLinked)
-                onWireLinked(source.id, linkedAt.eventIndex, linkedAt.actionIndex)
+                if (result.status === 'committed' && linkedAt && onWireLinked)
+                  onWireLinked(source.id, linkedAt.eventIndex, linkedAt.actionIndex)
+              }
+            } else {
+              link(val)
             }
-          } else {
-            link(val)
-          }
-          setChoosing(null)
-        }}>
-        <option value="" disabled>{en ? 'Choose action or frame' : '选择画框或动作'}</option>
-        {targets.map(entry => <option key={entry.id} value={entry.id}>{doc.nodes[entry.id].name}</option>)}
-        <option value="__back__">{en ? 'Back' : '返回上一页'}</option>
-        <option value="__url__">{en ? 'Open URL' : '打开链接'}</option>
-      </SketchSelect>
+            setChoosing(null)
+          }}
+        />
+      </div>
     })()}
   </div>
 })

@@ -27,8 +27,11 @@ export function useTimelinePan() {
   return {
     onKeyDownCapture(event: KeyboardEvent<HTMLDivElement>) {
       const target = event.target as HTMLElement
-      if (!isPlainKey(event) || target.isContentEditable ||
-          target.closest('input,select,textarea,button,a,[role=button],[role=slider],[role=menuitem],[contenteditable]:not([contenteditable=false]),.animation-track-expand,.animation-subtrack-add')) return
+      if (!isPlainKey(event) || target.isContentEditable) return
+      // Clicking a keyframe leaves its button focused. Space still belongs
+      // to timeline playback/pan there, while Enter activates the button.
+      const keyframeSpace = event.code === 'Space' && target.matches('button.animation-keyframe')
+      if (!keyframeSpace && target.closest('input,select,textarea,button,a,[role=button],[role=slider],[role=menuitem],[contenteditable]:not([contenteditable=false]),.animation-track-expand,.animation-subtrack-add')) return
       const el = event.currentTarget
       if (event.key === 'Escape' && held.current) {
         reset()

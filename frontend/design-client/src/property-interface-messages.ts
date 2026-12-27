@@ -1076,6 +1076,22 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "着色器预览不可用": "Shader preview unavailable",
   "着色器名称": "Shader name",
   "应用着色器源码": "Apply shader source",
+  "着色器定义无效": "Invalid shader definition",
+  "着色器定义包含未知字段": "Shader definition contains unknown fields",
+  "着色器 id 无效": "Invalid shader ID",
+  "着色器名称无效": "Invalid shader name",
+  "着色器版本无效": "Invalid shader version",
+  "仅支持 wgsl 着色器语言": "Only the WGSL shader language is supported",
+  "着色器入口名称无效": "Invalid shader entry point name",
+  "着色器源码不能为空": "Shader source cannot be empty",
+  "着色器源码包含无效 Unicode 字符": "Shader source contains invalid Unicode characters",
+  "着色器源码包含不允许的控制字符": "Shader source contains disallowed control characters",
+  "着色器源码包含未闭合的注释": "Shader source contains an unterminated comment",
+  "着色器源码包含不允许的字符": "Shader source contains disallowed characters",
+  "着色器源码括号不匹配": "Shader source has mismatched delimiters",
+  "着色器源码必须且只能定义一个 @fragment 函数": "Shader source must define exactly one @fragment function",
+  "着色器入口必须接收 @location(0) vec2<f32> 并返回 @location(0) vec4<f32>": "Shader entry point must take @location(0) vec2<f32> and return @location(0) vec4<f32>",
+  "着色器入口必须返回颜色": "Shader entry point must return a color",
   "重置": "Reset",
   "本地着色器": "Local shader",
   "代码图层": "Code layer",
@@ -1119,6 +1135,40 @@ const sketchPropertyEnglish: Readonly<Record<string, string>> = Object.freeze({
 const propertyEnglishLookup = new Map(Object.entries(propertyEnglish))
 const figmaPropertyLookup = new Map(Object.entries(figmaPropertyEnglish))
 const sketchPropertyLookup = new Map(Object.entries(sketchPropertyEnglish))
+
+export function translateShaderError(problem: string, locale: InterfaceLocale = 'zh-CN'): string {
+  if (locale !== 'en' || !problem) return problem
+  const direct = propertyEnglishLookup.get(problem)
+  if (direct !== undefined) return direct
+  const patterns: readonly [RegExp, (...groups: string[]) => string][] = [
+    [/^着色器源码超过 (\d+) 字符上限$/, limit => `Shader source exceeds the ${limit}-character limit`],
+    [/^着色器源码不被允许：([\s\S]+)$/, reason => `Shader source is not allowed: ${reason}`],
+    [/^着色器入口必须是 ([\s\S]+)$/, entry => `Shader entry point must be ${entry}`],
+    [/^着色器参数最多 (\d+) 项$/, max => `At most ${max} shader parameters are allowed`],
+    [/^着色器参数 ([\s\S]+) 重复$/, key => `Duplicate shader parameter "${key}"`],
+    [/^着色器参数 (\d+) 无效$/, index => `Shader parameter ${index} is invalid`],
+    [/^着色器参数 (\d+) 包含未知字段$/, index => `Shader parameter ${index} contains unknown fields`],
+    [/^着色器参数 (\d+) 的 key 必须是合法 WGSL 标识符$/, index => `Shader parameter ${index} key must be a valid WGSL identifier`],
+    [/^着色器参数 (\d+) 的 label 无效$/, index => `Shader parameter ${index} label is invalid`],
+    [/^着色器参数 (\d+) 的类型无效$/, index => `Shader parameter ${index} type is invalid`],
+    [/^着色器参数 (\d+) 缺少 value$/, index => `Shader parameter ${index} is missing a value`],
+    [/^着色器参数 ([\s\S]+) 需要有限数值$/, key => `Shader parameter "${key}" requires a finite number`],
+    [/^着色器参数 ([\s\S]+) 的 min 无效$/, key => `Shader parameter "${key}" has an invalid minimum`],
+    [/^着色器参数 ([\s\S]+) 的 max 无效$/, key => `Shader parameter "${key}" has an invalid maximum`],
+    [/^着色器参数 ([\s\S]+) 的 step 无效$/, key => `Shader parameter "${key}" has an invalid step`],
+    [/^着色器参数 ([\s\S]+) 的 min 大于 max$/, key => `Shader parameter "${key}" minimum exceeds maximum`],
+    [/^着色器参数 ([\s\S]+) 超出范围$/, key => `Shader parameter "${key}" is out of range`],
+    [/^着色器参数 ([\s\S]+) 需要整数$/, key => `Shader parameter "${key}" requires an integer`],
+    [/^着色器参数 ([\s\S]+) 需要布尔值$/, key => `Shader parameter "${key}" requires a boolean`],
+    [/^着色器参数 ([\s\S]+) 需要十六进制颜色$/, key => `Shader parameter "${key}" requires a hex color`],
+    [/^着色器参数 ([\s\S]+) 需要 (\d+) 个有限数值$/, (key, size) => `Shader parameter "${key}" requires ${size} finite numbers`],
+  ]
+  for (const [pattern, format] of patterns) {
+    const match = pattern.exec(problem)
+    if (match) return format(...match.slice(1))
+  }
+  return translateProperty(problem, locale)
+}
 
 export function translateProperty(source: string, locale: InterfaceLocale = 'zh-CN', uiMode: UiMode = interfacePreference.getSnapshot().uiMode): string {
   if (locale === 'en') {

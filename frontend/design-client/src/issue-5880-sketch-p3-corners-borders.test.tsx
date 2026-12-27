@@ -105,17 +105,17 @@ test('ColorPanel Assign/Convert sets Display P3 compositingSpace and 8-bit PNG f
   owner = new ExportOwner({ createObjectURL: () => 'blob:test', revokeObjectURL: () => {} })
   owner.activate(editor)
   await mount(<ColorPanel editor={editor} onClose={() => {}} exports={owner} />)
-  const spaceSelect = host!.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="默认颜色空间"]')!
+  const spaceSelect = document.body.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="默认颜色空间"]')!
   await pickOption(spaceSelect, '默认颜色空间', 'display-p3')
   await act(async () => {
-    [...host!.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '指定')!.click()
+    [...document.body.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '指定')!.click()
   })
   expect(editor.state.doc.colorManagement).toMatchObject({
     documentSpace: 'display-p3', compositingSpace: 'display-p3',
   })
   await pickOption(spaceSelect, '默认颜色空间', 'srgb')
   await act(async () => {
-    [...host!.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '转换')!.click()
+    [...document.body.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '转换')!.click()
   })
   expect(editor.state.doc.colorManagement?.documentSpace).toBe('srgb')
   expect(editor.state.doc.colorManagement?.compositingSpace).toBeUndefined()
@@ -129,7 +129,7 @@ test('ColorPanel Assign/Convert sets Display P3 compositingSpace and 8-bit PNG f
     name: 'out-p3@1x.png', blob: new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])]),
     backend: 'cpu', width: 10, height: 10, scale: 1,
   })
-  const depth = host!.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="导出色深"]')!
+  const depth = document.body.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="导出色深"]')!
   await pickOption(depth, '导出色深', '8')
   await act(async () => {
     const button = [...document.querySelectorAll<HTMLButtonElement>('button')]

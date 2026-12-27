@@ -4,6 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { CodeConnectHost } from './CodeConnectPanel'
+import { emptySystem } from './design-system'
 import { requestOpenCodeConnect } from './code-connect'
 import { commandSearchEntries, filterCommandSearch, runCommandSearch } from './command-search'
 import { requestOpenPanel } from './command-search-copy'
@@ -150,6 +151,7 @@ describe('#5845 Sketch native menu capabilities, shortcuts, and Command Bar comm
     // Empty selection on canvas: canvas tools on, all selection/type actions off.
     const emptyCaps = sketchMenuCapabilities(editor, true)
     expect(emptyCaps.canvas).toBe(true)
+    expect(emptyCaps.canInsert).toBe(true)
     expect(emptyCaps.hasPageLayers).toBe(true)
     expect(emptyCaps.hasSelection).toBe(false)
     expect(emptyCaps.mutable).toBe(false)
@@ -158,6 +160,10 @@ describe('#5845 Sketch native menu capabilities, shortcuts, and Command Bar comm
     expect(emptyCaps.canConvertToHotspot).toBe(false)
     expect(emptyCaps.canText).toBe(false)
     expect(emptyCaps.canEditSelection).toBe(false)
+
+    editor.setMutationRestriction('Read only')
+    expect(sketchMenuCapabilities(editor, true).canInsert).toBe(false)
+    editor.setMutationRestriction(undefined)
 
     // Two rectangles selected: boolean/align/hotspot on, text off.
     editor.select([rect1.id, rect2.id])
@@ -197,6 +203,15 @@ describe('#5845 Sketch native menu capabilities, shortcuts, and Command Bar comm
     expect(assetsState.sketchCapabilities?.canvas).toBe(false)
     expect(assetsState.sketchCapabilities?.canText).toBe(false)
     expect(assetsState.sketchCapabilities?.hasSelection).toBe(false)
+  })
+
+  test('#7643 protected pages allow canvas navigation but disable insertion', () => {
+    const doc = blank('Protected canvas')
+    doc.schemaVersion = 38
+    doc.designSystem = emptySystem()
+    doc.designSystem.sketchContainers = { figDocument: { source: 'figma', internalPages: [doc.pages[0].id] } }
+    editor = new Editor(doc)
+    expect(sketchMenuCapabilities(editor, true)).toMatchObject({ canvas: true, canInsert: false })
   })
 
   test('Option+Shift+Cmd+Up moves a nested non-stack Frame to parent instead of shrinking its height', async () => {

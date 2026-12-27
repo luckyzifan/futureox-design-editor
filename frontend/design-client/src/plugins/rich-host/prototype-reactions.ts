@@ -23,7 +23,7 @@ import {
 } from '../../prototype'
 import { PluginApiError } from './errors'
 import { clearAllPrototypeExtendedKeys, hydratePrototypeExtendedKeys, writePrototypeInteractionKey } from '../../prototype-key-bindings'
-import { expressionVariables, hasLogic, type ConditionalBranch, type Expr } from '../../prototype-logic'
+import { expressionVariables, hasLogic, validateLogicActions, type ConditionalBranch, type Expr } from '../../prototype-logic'
 import { resolvePrototypeMotion } from '../../prototype-motion'
 import {
   composePrototypeKey,
@@ -1258,6 +1258,12 @@ export function validateSetReactionsTarget(
     }
     validateActions(event.actions)
     if (event.endActions) validateActions(event.endActions)
+    try {
+      validateLogicActions(doc, event.actions)
+      if (event.endActions) validateLogicActions(doc, event.endActions)
+    } catch (err) {
+      throw new PluginApiError('invalid_value', err instanceof Error ? err.message : 'Invalid reaction logic')
+    }
   }
 }
 

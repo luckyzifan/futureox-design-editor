@@ -34,20 +34,29 @@ function plainRecord(value: unknown): Record<string, string> | undefined {
 }
 
 /** Binding map applied to an instance node, including authored override maps
- * that the kernel projects onto materialized nested instances. */
+ * that the kernel projects onto materialized nested instances. Explicit
+ * override `bindings` (including `{}`) take precedence over stale `node.bindings`. */
 export function effectiveVariantBindingMap(doc: DesignDocument, node: DesignNode): Record<string, string> {
-  let base: Record<string, string> = {}
   if (node.instanceOrigin) {
     const owner = doc.nodes[node.instanceOrigin.owner]
     const fields = owner?.instance?.overrides?.[node.instanceOrigin.key]
-    const installed = plainRecord(fields?.bindings)
-    if (installed) base = { ...installed }
-  } else if (node.instance) {
-    const rootBindings = plainRecord(node.instance.overrides?.$root?.bindings)
-    if (rootBindings) base = { ...rootBindings }
+    if (fields && Object.hasOwn(fields, 'bindings')) {
+      const installed = plainRecord(fields.bindings)
+      if (installed !== undefined) return { ...installed }
+    }
+    return node.bindings ? { ...node.bindings } : {}
   }
-  if (node.bindings) base = { ...base, ...node.bindings }
-  return base
+  if (node.instance) {
+    const rootFields = node.instance.overrides?.$root
+    if (rootFields && Object.hasOwn(rootFields, 'bindings')) {
+      const rootBindings = plainRecord(rootFields.bindings)
+      if (rootBindings !== undefined) {
+        if (Object.keys(rootBindings).length === 0) return {}
+        return { ...(node.bindings || {}), ...rootBindings }
+      }
+    }
+  }
+  return node.bindings ? { ...node.bindings } : {}
 }
 
 function setNodeBindings(node: DesignNode, bindings: Record<string, string>) {
@@ -230,6 +239,54 @@ function templateMapFor(doc: DesignDocument, root: string, depth = 0): Map<strin
   return result
 }
 
+function commitOverrideBindingsField(
+  overrides: Record<string, Record<string, unknown>>,
+  path: string,
+  fields: Record<string, unknown>,
+  next: Record<string, string>,
+  sourceBindings?: Record<string, string>,
+) {
+  if (sameBindingRecord(next, sourceBindings)) {
+    delete fields.bindings
+  } else if (Object.keys(next).length) {
+    fields.bindings = next
+  } else if (sourceBindings && Object.keys(sourceBindings).length) {
+    fields.bindings = {}
+  } else {
+    delete fields.bindings
+  }
+  if (!Object.keys(fields).length) delete overrides[path]
+}
+
+function resolveOverrideSourceBindings(
+  doc: DesignDocument,
+  node: DesignNode,
+  path: string,
+  materializedSources: ReadonlyMap<string, string>,
+  templates: Map<string, Map<string, string>>,
+): Record<string, string> | undefined {
+  if (path === '$root') {
+    const compId = node.instance?.componentId
+    return compId ? plainRecord(doc.nodes[compId]?.bindings) : undefined
+  }
+  const directSource = materializedSources.get(`${node.id}\0${path}`)
+  if (directSource) return plainRecord(doc.nodes[directSource]?.bindings)
+  const origin = node.instanceOrigin
+  if (origin) {
+    const nestedSource = materializedSources.get(`${origin.owner}\0${origin.key}/${path}`)
+    if (nestedSource) return plainRecord(doc.nodes[nestedSource]?.bindings)
+  }
+  const componentId = node.instance?.componentId
+  if (!componentId) return undefined
+  let map = templates.get(componentId)
+  if (!map) {
+    map = templateMapFor(doc, componentId)
+    templates.set(componentId, map)
+  }
+  const targetId = map.get(path)
+  return targetId ? plainRecord(doc.nodes[targetId]?.bindings) : undefined
+}
+
 type ScopedBindingUpdate = (bindings: Record<string, string>) => Record<string, string> | undefined
 
 /** Mutate only binding storage whose target component belongs to `setId`.
@@ -238,11 +295,13 @@ function updateVariantSetBindingPaths(doc: DesignDocument, setId: string, update
   const members = variantSetMemberIds(doc, setId)
   if (!members.size) return
   const materialized = new Map<string, string>()
+  const materializedSources = new Map<string, string>()
   for (const node of Object.values(doc.nodes)) {
     const origin = node.instanceOrigin
-    if (!origin || !node.instance) continue
+    if (!origin) continue
     const key = `${origin.owner}\0${origin.key}`
-    if (!materialized.has(key)) materialized.set(key, node.instance.componentId)
+    if (!materializedSources.has(key)) materializedSources.set(key, origin.source)
+    if (node.instance && !materialized.has(key)) materialized.set(key, node.instance.componentId)
   }
   const templates = new Map<string, Map<string, string>>()
   const overrideTarget = (node: DesignNode, path: string, fields: Record<string, unknown>): string | undefined => {
@@ -287,11 +346,14 @@ function updateVariantSetBindingPaths(doc: DesignDocument, setId: string, update
       if (!belongs) continue
       const next = update(current)
       if (!next) continue
-      if (Object.keys(next).length) (fields as { bindings?: Record<string, string> }).bindings = next
-      else {
-        delete (fields as { bindings?: Record<string, string> }).bindings
-        if (!Object.keys(fields).length) delete overrides[path]
-      }
+      const sourceBindings = resolveOverrideSourceBindings(doc, node, path, materializedSources, templates)
+      commitOverrideBindingsField(
+        overrides as Record<string, Record<string, unknown>>,
+        path,
+        fields as Record<string, unknown>,
+        next,
+        sourceBindings,
+      )
     }
   }
 }
@@ -312,11 +374,13 @@ export function migrateVariantAxisBindings(
 ) {
   if (!migrations.size) return
   const materialized = new Map<string, string>()
+  const materializedSources = new Map<string, string>()
   for (const node of Object.values(doc.nodes)) {
     const origin = node.instanceOrigin
-    if (!origin || !node.instance) continue
+    if (!origin) continue
     const key = `${origin.owner}\0${origin.key}`
-    if (!materialized.has(key)) materialized.set(key, node.instance.componentId)
+    if (!materializedSources.has(key)) materializedSources.set(key, origin.source)
+    if (node.instance && !materialized.has(key)) materialized.set(key, node.instance.componentId)
   }
   const templates = new Map<string, Map<string, string>>()
   const overrideComponent = (node: DesignNode, path: string, fields: Record<string, unknown>): string | undefined => {
@@ -390,11 +454,14 @@ export function migrateVariantAxisBindings(
         : overrideComponent(node, path, fields as Record<string, unknown>)
       const next = reconcile(bindings, target)
       if (!next) continue
-      if (Object.keys(next).length) (fields as { bindings?: Record<string, string> }).bindings = next
-      else {
-        delete (fields as { bindings?: Record<string, string> }).bindings
-        if (!Object.keys(fields).length) delete node.instance.overrides[path]
-      }
+      const sourceBindings = resolveOverrideSourceBindings(doc, node, path, materializedSources, templates)
+      commitOverrideBindingsField(
+        node.instance.overrides as Record<string, Record<string, unknown>>,
+        path,
+        fields as Record<string, unknown>,
+        next,
+        sourceBindings,
+      )
     }
   }
 }

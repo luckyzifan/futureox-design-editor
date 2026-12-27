@@ -180,11 +180,12 @@ export function SketchAssetInspector({
     }
     if (best) chooseVariant(best.id)
   }
+  const effectiveEditable = editable && !editor?.readOnly
   const fields = items.map(v => v.color && colorFields(v.color, doc.colorManagement?.documentSpace))
   const colors = fields.flatMap(c => (c ? [[...(mode === 'RGB' ? c.bytes : notationChannels('#' + c.hex, mode)), c.hex, c.percent + '%']] : []))
   const color = fields[0]
-  const canEdit = editable && items.every(v => swatchMode(doc, v.id) !== undefined)
-  const patch = (field: number, value: string) => !!editor && editSwatches(editor, doc, items, field, value, mode)
+  const canEdit = effectiveEditable && items.every(v => swatchMode(doc, v.id) !== undefined)
+  const patch = (field: number, value: string) => canEdit && !!editor && editSwatches(editor, doc, items, field, value, mode)
   const hints = items.map(a => a.keywords ?? '')
   const localColorVariable = items.length === 1 &&
     isLocalSketchColorVariable(items[0].id, doc.designSystem?.variables[items[0].id])
@@ -223,7 +224,7 @@ export function SketchAssetInspector({
             label={t('资源名称', 'Asset name')}
             value={shared(items.map(a => leaf(a.name)))}
             placeholder={mixed}
-            disabled={!editable}
+            disabled={!effectiveEditable}
             commit={rename}
             finish={finish}
           />
@@ -242,13 +243,13 @@ export function SketchAssetInspector({
                     'Add alternate names or keywords to search for this asset',
                   )
             }
-            disabled={!editable}
+            disabled={!effectiveEditable}
             commit={describe}
             finish={finish}
           />
         </label>
       </> : <p className="asset-inspector-empty" role="status">{t('未选择资源', 'No asset selected')}</p>}
-      {!!items.length && !editable && <p>{t('只读资源', 'Read-only asset')}</p>}
+      {!!items.length && !effectiveEditable && <p>{t('只读资源', 'Read-only asset')}</p>}
       {variantInfo && activeVariantId && singleItem && (
         <section className="asset-variants" data-testid="asset-variant-inspector" data-variant-id={activeVariantId} aria-label={t('变体', 'Variants')}>
           <h3>{t('变体', 'Variants')}</h3>
@@ -292,7 +293,7 @@ export function SketchAssetInspector({
       )}
       {items.length === 1 && !items[0].color && doc.designSystem?.styles[items[0].id] &&
         <SketchSharedStyleEditor key={items[0].id} editor={editor} doc={doc} en={en}
-          id={items[0].id} disabled={!editor || !editable} />}
+          id={items[0].id} disabled={!editor || !effectiveEditable} />}
       {color && colors.length === items.length && (
         <>
           {localColorVariable && editor && (
@@ -310,17 +311,17 @@ export function SketchAssetInspector({
                         <ColorSwatchPicker
                           label={mode === SKETCH_LIGHT_MODE ? t('浅色值', 'Light value') : t('深色值', 'Dark value')}
                           value={current}
-                          disabled={!editable || !canEdit}
+                          disabled={!effectiveEditable || !canEdit}
                           onChange={next => {
-                            if (editor) setSketchColorModeValue(editor, doc, items[0].id, mode, next)
+                            if (editor && effectiveEditable && canEdit) setSketchColorModeValue(editor, doc, items[0].id, mode, next)
                           }}
                         />
                         <AssetField
                           label={mode === SKETCH_LIGHT_MODE ? t('浅色颜色值', 'Light color value') : t('深色颜色值', 'Dark color value')}
                           value={typeof raw === 'string' ? raw : ''}
-                          disabled={!editable || !canEdit}
+                          disabled={!effectiveEditable || !canEdit}
                           finish={finish}
-                          commit={value => !!editor && setSketchColorModeValue(editor, doc, items[0].id, mode, value.trim())}
+                          commit={value => !!editor && effectiveEditable && canEdit && setSketchColorModeValue(editor, doc, items[0].id, mode, value.trim())}
                         />
                       </label>
                     )
@@ -330,9 +331,9 @@ export function SketchAssetInspector({
                 <button
                   type="button"
                   data-testid="sketch-make-adaptive-color"
-                  disabled={!editable}
+                  disabled={!effectiveEditable}
                   onClick={() => {
-                    if (editor) makeSketchColorsAdaptive(editor, doc, items[0].id)
+                    if (editor && effectiveEditable) makeSketchColorsAdaptive(editor, doc, items[0].id)
                   }}
                 >
                   {t('设为自适应颜色（浅色 / 深色）', 'Make Adaptive (Light / Dark)')}

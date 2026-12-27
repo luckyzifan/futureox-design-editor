@@ -299,8 +299,7 @@ function formatGridTrack(track) {
   if (track.min !== undefined || track.max !== undefined) {
     if (track.mode === 'flex') {
       const min = track.min === undefined ? '0px' : unit(track.min)
-      const max = track.max === undefined ? `${round(track.value)}fr` : unit(track.max)
-      return `minmax(${min},${max})`
+      return `minmax(${min},${round(track.value)}fr)`
     }
     if (track.mode === 'hug') {
       const min = track.min === undefined ? 'auto' : unit(track.min)
@@ -308,7 +307,9 @@ function formatGridTrack(track) {
       return `minmax(${min},${max})`
     }
     if (track.mode === 'fixed') {
-      return `minmax(${unit(track.min ?? track.value)},${unit(track.max ?? track.value)})`
+      const lo = track.min ?? Math.min(track.value, track.max)
+      const hi = track.max ?? Math.max(track.value, track.min)
+      return lo === hi ? unit(lo) : `minmax(${unit(lo)},${unit(hi)})`
     }
     return null
   }
@@ -610,15 +611,23 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
       node.classes.push('grid')
       if (node.layout.gridColumns?.length) {
         const formatted = node.layout.gridColumns.map(formatGridTrack)
-        if (formatted.every(Boolean)) node.classes.push(`grid-cols-[${formatted.join('_')}]`)
-        else mark(nodeId, 'layout.gridColumns', 'unsupported grid column track definition', node.layout.gridColumns)
+        if (formatted.every(Boolean)) {
+          node.classes.push(`grid-cols-[${formatted.join('_')}]`)
+          if (node.layout.gridColumns.some(track => track.mode === 'flex' && track.max !== undefined)) {
+            mark(nodeId, 'layout.gridColumns', 'CSS Grid tracks cannot combine fr weight with a pixel max cap; preserved fr weight without the max cap', node.layout.gridColumns)
+          }
+        } else mark(nodeId, 'layout.gridColumns', 'unsupported grid column track definition', node.layout.gridColumns)
       } else if (node.layout.columns > 0) {
         node.classes.push(`grid-cols-[repeat(${node.layout.columns},minmax(0,1fr))]`)
       }
       if (node.layout.gridRows?.length) {
         const formatted = node.layout.gridRows.map(formatGridTrack)
-        if (formatted.every(Boolean)) node.classes.push(`grid-rows-[${formatted.join('_')}]`)
-        else mark(nodeId, 'layout.gridRows', 'unsupported grid row track definition', node.layout.gridRows)
+        if (formatted.every(Boolean)) {
+          node.classes.push(`grid-rows-[${formatted.join('_')}]`)
+          if (node.layout.gridRows.some(track => track.mode === 'flex' && track.max !== undefined)) {
+            mark(nodeId, 'layout.gridRows', 'CSS Grid tracks cannot combine fr weight with a pixel max cap; preserved fr weight without the max cap', node.layout.gridRows)
+          }
+        } else mark(nodeId, 'layout.gridRows', 'unsupported grid row track definition', node.layout.gridRows)
       }
     }
     if (mode !== 'none') {

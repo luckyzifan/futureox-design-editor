@@ -73,11 +73,11 @@ test('#5936 read-only documents never open the reduction dialog or offer an acti
   try {
     editor.setMutationRestriction('此文件为只读或已锁定，不能修改。', 'file-readonly')
     const notify = vi.spyOn(editor, 'notify')
-    const { host } = mount(<SketchImageDialogs editor={editor} />)
+    mount(<SketchImageDialogs editor={editor} />)
     await act(async () => { await dispatchEditorCommand(editor, 'sketch-reduce-file-size') })
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 120)) })
-    expect(host.querySelector('[data-testid="sketch-reduce-size-dialog"]')).toBeNull()
-    expect(host.querySelector('[data-testid="sketch-reduce-size-confirm"]')).toBeNull()
+    expect(document.querySelector('[data-testid="sketch-reduce-size-dialog"]')).toBeNull()
+    expect(document.querySelector('[data-testid="sketch-reduce-size-confirm"]')).toBeNull()
     expect(notify).toHaveBeenCalledWith(expect.stringContaining('只读文档无法修改'), { key: 'imageReduceReadOnly' })
     expect(notify.mock.calls.some(call => String(call[0]).includes('文档已变化'))).toBe(false)
   } finally {
@@ -90,10 +90,10 @@ test('#5936 empty documents give a visible notification instead of a silent dead
   const editor = new Editor(blank('Empty'))
   try {
     const notify = vi.spyOn(editor, 'notify')
-    const { host } = mount(<SketchImageDialogs editor={editor} />)
+    mount(<SketchImageDialogs editor={editor} />)
     await act(async () => { await dispatchEditorCommand(editor, 'sketch-reduce-file-size') })
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 120)) })
-    expect(host.querySelector('[data-testid="sketch-reduce-size-dialog"]')).toBeNull()
+    expect(document.querySelector('[data-testid="sketch-reduce-size-dialog"]')).toBeNull()
     expect(notify).toHaveBeenCalledWith(expect.stringContaining('没有可优化的嵌入图像'), { key: 'imageReduceNoImages' })
   } finally {
     editor.dispose()
@@ -105,10 +105,10 @@ test('#5936 Reduce File Size uses one consistent title across menu, command sear
   const { doc } = imageDocument()
   const editor = new Editor(doc)
   try {
-    const { host } = mount(<SketchImageDialogs editor={editor} />)
+    mount(<SketchImageDialogs editor={editor} />)
     await act(async () => { await dispatchEditorCommand(editor, 'sketch-reduce-file-size') })
-    expect(await waitUntil(() => !!host.querySelector('[data-testid="sketch-reduce-size-confirm"]'))).toBe(true)
-    const dialog = host.querySelector<HTMLElement>('[data-testid="sketch-reduce-size-dialog"]')!
+    expect(await waitUntil(() => !!document.querySelector('[data-testid="sketch-reduce-size-confirm"]'))).toBe(true)
+    const dialog = document.querySelector<HTMLElement>('[data-testid="sketch-reduce-size-dialog"]')!
     expect(dialog.getAttribute('aria-label')).toBe('减小文件大小')
     expect(dialog.querySelector('h3')?.textContent).toBe('减小文件大小')
   } finally {
@@ -122,12 +122,12 @@ test('#5936 the read-only guard also blocks a stale open dialog confirm instead 
   const editor = new Editor(doc)
   try {
     const notify = vi.spyOn(editor, 'notify')
-    const { host } = mount(<SketchImageDialogs editor={editor} />)
+    mount(<SketchImageDialogs editor={editor} />)
     await act(async () => { await dispatchEditorCommand(editor, 'sketch-reduce-file-size') })
-    expect(await waitUntil(() => !!host.querySelector('[data-testid="sketch-reduce-size-confirm"]'))).toBe(true)
+    expect(await waitUntil(() => !!document.querySelector('[data-testid="sketch-reduce-size-confirm"]'))).toBe(true)
     editor.setMutationRestriction('This document is read-only', 'file-readonly')
-    act(() => { host.querySelector<HTMLButtonElement>('[data-testid="sketch-reduce-size-confirm"]')!.click() })
-    expect(host.querySelector('[data-testid="sketch-reduce-size-dialog"]')).toBeNull()
+    act(() => { document.querySelector<HTMLButtonElement>('[data-testid="sketch-reduce-size-confirm"]')!.click() })
+    expect(document.querySelector('[data-testid="sketch-reduce-size-dialog"]')).toBeNull()
     expect(notify).toHaveBeenCalledWith(expect.stringContaining('Read-only'), { key: 'imageReduceReadOnly' })
     expect(notify.mock.calls.some(call => String(call[0]).includes('Document changed'))).toBe(false)
   } finally {

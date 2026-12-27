@@ -35,6 +35,7 @@ export interface LayerSnapshot {
   fontSize: number
   visible: boolean
   locked?: boolean
+  radiiJson?: string
   transformLinear?: string
   transformSummary?: string
   fillsJson?: string
@@ -105,11 +106,46 @@ function primaryStroke(node: DesignNode): string {
   return first.paint.kind === 'solid' ? `${first.paint.color} (${first.width}px)` : `${first.paint.kind} (${first.width}px)`
 }
 
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value
+}
+
+function formatMetric(value: number): string {
+  const clean = normalizeZero(value)
+  const rounded = Math.round(clean * 100) / 100
+  return String(normalizeZero(rounded))
+}
+
+function formatPairMetric(before: number, after: number): [string, string] {
+  const b = formatMetric(before)
+  const a = formatMetric(after)
+  return b === a ? [String(normalizeZero(before)), String(normalizeZero(after))] : [b, a]
+}
+
 function formatRadius(radii: DesignNode['radii']): string {
   if (!Array.isArray(radii)) return '0'
-  const rounded = radii.map(r => Math.round(r))
-  if (rounded.every(r => r === rounded[0])) return `${rounded[0]}px`
-  return rounded.map(r => `${r}px`).join(' / ')
+  const formatted = radii.map(formatMetric)
+  if (formatted.every(r => r === formatted[0])) return `${formatted[0]}px`
+  return formatted.map(r => `${r}px`).join(' / ')
+}
+
+const EXPLICIT_SNAPSHOT_KEYS = new Set([
+  'id', 'name', 'kind', 'transform', 'width', 'height', 'opacity', 'radii',
+  'fills', 'strokes', 'strokeWeights', 'text', 'fontSize', 'textStyle', 'textRuns',
+  'visible', 'locked',
+])
+
+function captureAdvancedFingerprint(n: DesignNode): string {
+  const extra: Record<string, unknown> = {}
+  for (const key of Object.keys(n).sort()) {
+    if (EXPLICIT_SNAPSHOT_KEYS.has(key)) continue
+    const value = (n as unknown as Record<string, unknown>)[key]
+    if (value !== undefined) extra[key] = value
+  }
+  if (n.kind === 'text' && String(n.text || '').length > 120) {
+    extra.__textTail = String(n.text).slice(120)
+  }
+  return JSON.stringify(extra)
 }
 
 function formatTransformSummary(transform: DesignNode['transform']): string {
@@ -179,16 +215,17 @@ export function captureCanvasSnapshot(editor: Editor, includeUndoState = true): 
       pageId: loc?.pageId,
       parentId: loc?.parentId,
       childIndex: loc?.childIndex,
-      x: Math.round(n.transform[4]),
-      y: Math.round(n.transform[5]),
-      width: Math.round(n.width),
-      height: Math.round(n.height),
-      opacity: Math.round(n.opacity * 100),
+      x: normalizeZero(n.transform[4]),
+      y: normalizeZero(n.transform[5]),
+      width: normalizeZero(n.width),
+      height: normalizeZero(n.height),
+      opacity: normalizeZero(n.opacity * 100),
       radius: formatRadius(n.radii),
+      radiiJson: JSON.stringify(n.radii),
       fill: primaryFill(n),
       stroke: primaryStroke(n),
       text: n.kind === 'text' ? String(n.text || '').slice(0, 120) : '',
-      fontSize: n.kind === 'text' ? Math.round(n.fontSize || 0) : 0,
+      fontSize: n.kind === 'text' ? normalizeZero(n.fontSize || 0) : 0,
       visible: n.visible,
       locked: n.locked,
       transformLinear: formatLinearMatrix(n.transform),
@@ -200,18 +237,7 @@ export function captureCanvasSnapshot(editor: Editor, includeUndoState = true): 
       childIds: [...n.children],
       // Private frozen nodes remain valid across later editor commits.
       rawNode: includeUndoState ? (immutableDocument(n) ? n : cloneNode(n)) : undefined,
-      advanced: JSON.stringify({
-        layout: n.layout ?? null, sizing: n.sizing ?? null, constraints: n.constraints ?? null,
-        effects: n.effects, blend: n.blend, clip: n.clip, bindings: n.bindings ?? null, children: n.children,
-        mask: n.mask, maskType: n.maskType ?? null, maskChain: n.maskChain ?? null,
-        vectorBrush: n.vectorBrush ?? null, dynamicStroke: n.dynamicStroke ?? null,
-        spatial: n.spatial ?? null, codeLayer: n.codeLayer ?? null,
-        smoothing: n.smoothing, cornerStyle: n.cornerStyle ?? null, cornerStyles: n.cornerStyles ?? null,
-        autoCorners: n.autoCorners ?? null, cornerRadius: n.cornerRadius ?? null,
-        textPath: n.textPath ?? null, sketchFade: n.sketchFade ?? null,
-        styleRefs: n.styleRefs ?? null, variableModes: n.variableModes ?? null,
-        textTail: n.kind === 'text' && String(n.text || '').length > 120 ? String(n.text).slice(120) : '',
-      }),
+      advanced: captureAdvancedFingerprint(n),
       interactionsJson: JSON.stringify(doc.prototype?.interactions?.[id] ?? []),
     })
   }
@@ -265,7 +291,7 @@ export function diffCanvasSnapshots(
     const prev = before.get(id)
     if (!prev) {
       const props: PropertyDiff[] = [
-        { field: 'bounds', label: '尺寸与位置', after: `${next.width}×${next.height} @ (${next.x}, ${next.y})` },
+        { field: 'bounds', label: '尺寸与位置', after: `${formatMetric(next.width)}×${formatMetric(next.height)} @ (${formatMetric(next.x)}, ${formatMetric(next.y)})` },
       ]
       if (next.fill) props.push({ field: 'fill', label: '填充', after: next.fill, isColor: next.fill.startsWith('#') })
       if (next.text) props.push({ field: 'text', label: '文本', after: next.text })
@@ -308,7 +334,9 @@ export function diffCanvasSnapshots(
       props.push({ field: 'strokes', label: '描边样式', before: '修改前描边', after: 'AI 修改后描边' })
     }
     if (prev.x !== next.x || prev.y !== next.y) {
-      props.push({ field: 'pos', label: '位置', before: `(${prev.x}, ${prev.y})`, after: `(${next.x}, ${next.y})` })
+      const [bx, ax] = prev.x !== next.x ? formatPairMetric(prev.x, next.x) : [formatMetric(prev.x), formatMetric(next.x)]
+      const [by, ay] = prev.y !== next.y ? formatPairMetric(prev.y, next.y) : [formatMetric(prev.y), formatMetric(next.y)]
+      props.push({ field: 'pos', label: '位置', before: `(${bx}, ${by})`, after: `(${ax}, ${ay})` })
     }
     if (prev.transformLinear !== next.transformLinear) {
       props.push({
@@ -319,16 +347,20 @@ export function diffCanvasSnapshots(
       })
     }
     if (prev.width !== next.width || prev.height !== next.height) {
-      props.push({ field: 'size', label: '尺寸', before: `${prev.width}×${prev.height}`, after: `${next.width}×${next.height}` })
+      const [bw, aw] = prev.width !== next.width ? formatPairMetric(prev.width, next.width) : [formatMetric(prev.width), formatMetric(next.width)]
+      const [bh, ah] = prev.height !== next.height ? formatPairMetric(prev.height, next.height) : [formatMetric(prev.height), formatMetric(next.height)]
+      props.push({ field: 'size', label: '尺寸', before: `${bw}×${bh}`, after: `${aw}×${ah}` })
     }
-    if (prev.radius !== next.radius) {
+    if (prev.radius !== next.radius || prev.radiiJson !== next.radiiJson) {
       props.push({ field: 'radius', label: '圆角', before: prev.radius, after: next.radius })
     }
     if (prev.opacity !== next.opacity) {
-      props.push({ field: 'opacity', label: '不透明度', before: `${prev.opacity}%`, after: `${next.opacity}%` })
+      const [bo, ao] = formatPairMetric(prev.opacity, next.opacity)
+      props.push({ field: 'opacity', label: '不透明度', before: `${bo}%`, after: `${ao}%` })
     }
     if (prev.fontSize !== next.fontSize) {
-      props.push({ field: 'fontSize', label: '字号', before: `${prev.fontSize}px`, after: `${next.fontSize}px` })
+      const [bf, af] = formatPairMetric(prev.fontSize, next.fontSize)
+      props.push({ field: 'fontSize', label: '字号', before: `${bf}px`, after: `${af}px` })
     }
     if (prev.textStyleJson !== next.textStyleJson) {
       props.push({ field: 'textStyle', label: '字体样式', before: '修改前样式', after: 'AI 修改后样式' })
@@ -390,7 +422,7 @@ export function diffCanvasSnapshots(
         toolName,
         timestamp: now,
         props: [
-          { field: 'bounds', label: '原尺寸', before: `${prev.width}×${prev.height}` },
+          { field: 'bounds', label: '原尺寸', before: `${formatMetric(prev.width)}×${formatMetric(prev.height)}` },
         ],
         pageId: prev.pageId,
         parentId: prev.parentId,
@@ -429,8 +461,21 @@ export function revertDesignChanges(editor: Editor, items: readonly DesignChange
   const preserveIds = new Set(list.filter(item => item.changeType !== 'added').map(item => item.nodeId))
   const pendingRestoreIds = new Set(deleted.map(item => item.nodeId))
   const result = editor.change(`撤销本轮 AI 修改（${list.length} 项）`, draft => {
+    const purgedAddedNodeIds = new Set<string>()
     for (const item of added) {
-      if (restoreAddedNode(draft, item, editor.state.page, preserveIds)) reverted.push(item.id)
+      if (purgedAddedNodeIds.has(item.nodeId)) {
+        reverted.push(item.id)
+        continue
+      }
+      const doomed = draft.nodes[item.nodeId] ? subtreeIds(draft, item.nodeId) : undefined
+      if (restoreAddedNode(draft, item, editor.state.page, preserveIds)) {
+        reverted.push(item.id)
+        if (doomed) {
+          for (const id of doomed) {
+            if (!draft.nodes[id]) purgedAddedNodeIds.add(id)
+          }
+        }
+      }
     }
     for (const item of modified) {
       if (restoreModifiedNode(draft, item, editor.state.page, preserveIds, pendingRestoreIds)) reverted.push(item.id)

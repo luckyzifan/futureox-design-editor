@@ -1,12 +1,25 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ColorOutput } from './color'
-import type { ExportTarget } from './export-metadata'
+import { sliceParentContainerId, type ExportTarget } from './export-metadata'
 import { buildPreviewDragExportFile, deliverExportDrag } from './export-drag'
 import { presentExportError } from './export-error-text'
+import { exportFileName } from './export-names'
 import { exportPixelSize, previewRasterScale } from './export-pixel-size'
 import { EXPORT_PREVIEW_DEBOUNCE_MS } from './export-preview-debounce'
 import { DEFAULT_JPEG_MATTE, normalizeMatteHex, transcodePngBlob } from './export-transcode'
 import type { DesignDocument } from './model'
+
+type PreviewDragFormat = 'png' | 'jpeg' | 'webp' | 'avif' | 'pdf' | 'tiff' | 'heic'
+
+const DRAG_MIME_BY_FORMAT: Readonly<Record<PreviewDragFormat, string>> = {
+  png: 'image/png',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  avif: 'image/avif',
+  pdf: 'application/pdf',
+  tiff: 'image/tiff',
+  heic: 'image/heic',
+}
 
 export function ExportLivePreview({
   doc,
@@ -30,7 +43,7 @@ export function ExportLivePreview({
   pageId: string
   target: ExportTarget
   scale: number
-  format?: 'png' | 'jpeg' | 'webp' | 'avif' | 'pdf' | 'tiff' | 'heic'
+  format?: PreviewDragFormat
   colorOutput?: ColorOutput
   quality?: number
   jpegMatteColor?: string
@@ -46,11 +59,21 @@ export function ExportLivePreview({
   const [size, setSize] = useState<{ width: number; height: number } | null>(null)
   const [src, setSrc] = useState('')
   const [note, setNote] = useState('')
+  const mountedRef = useRef(true)
+  const dragInFlightRef = useRef(false)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   const previewFormat: 'png' | 'jpeg' | 'webp' | 'avif' =
     format === 'jpeg' ? 'jpeg' : format === 'webp' ? 'webp' : format === 'avif' ? 'avif' : 'png'
   const colorSpace = colorOutput?.space
   const colorToneMap = colorOutput?.toneMap
-  const matteColor = normalizeMatteHex(jpegMatteColor)
+  const matteColor = normalizeMatteHex(
+    target.kind === 'slice' && sliceUseBg && sliceBgColor && jpegMatteColor === DEFAULT_JPEG_MATTE
+      ? sliceBgColor
+      : jpegMatteColor,
+  )
   const effectiveWebpQuality = webpQuality ?? quality
   const previewQuality = previewFormat === 'jpeg'
     ? quality
@@ -63,6 +86,35 @@ export function ExportLivePreview({
     : 90
   const customWebp = previewFormat === 'webp' && webpLossless === false && roundedWebpQuality < 100
   const renderFormat = customJpeg || customWebp ? 'png' : previewFormat
+  const effectiveTarget = useMemo((): ExportTarget => {
+    if (target.kind !== 'slice') return target
+    const next: Extract<ExportTarget, { kind: 'slice' }> = { ...target }
+    if (sliceGroupOnly !== undefined) {
+      if (sliceGroupOnly) {
+        const groupNodeId = target.groupNodeId ?? (selectedSliceId ? sliceParentContainerId(doc, selectedSliceId) : undefined)
+        if (groupNodeId) {
+          next.exportGroupContentsOnly = true
+          next.groupNodeId = groupNodeId
+        } else {
+          delete next.exportGroupContentsOnly
+          delete next.groupNodeId
+        }
+      } else {
+        delete next.exportGroupContentsOnly
+        delete next.groupNodeId
+      }
+    }
+    if (sliceUseBg !== undefined) {
+      if (sliceUseBg) {
+        next.backgroundColor = normalizeMatteHex(sliceBgColor ?? target.backgroundColor ?? '#ffffff')
+      } else {
+        delete next.backgroundColor
+      }
+    } else if (sliceBgColor !== undefined && target.backgroundColor !== undefined) {
+      next.backgroundColor = normalizeMatteHex(sliceBgColor)
+    }
+    return next
+  }, [doc, target, sliceGroupOnly, sliceUseBg, sliceBgColor, selectedSliceId])
   useEffect(() => {
     const abort = new AbortController()
     let reader: FileReader | undefined
@@ -76,7 +128,7 @@ export function ExportLivePreview({
           if (abort.signal.aborted || !('rasterExportBounds' in exportModule)) return
           const { rasterExportBounds } = exportModule
           if (typeof rasterExportBounds !== 'function') return
-          const bounds = rasterExportBounds(doc, pageId, target, format)
+          const bounds = rasterExportBounds(doc, pageId, effectiveTarget, format)
           const pixels = exportPixelSize(bounds, scale)
           if (abort.signal.aborted) return
           setSize(pixels)
@@ -105,7 +157,7 @@ export function ExportLivePreview({
             previewScale,
             output,
             abort.signal,
-            target,
+            effectiveTarget,
             previewQuality,
           )
           if (abort.signal.aborted) return
@@ -141,12 +193,12 @@ export function ExportLivePreview({
       abort.abort()
       reader?.abort()
     }
-  }, [doc, pageId, target, scale, format, previewFormat, renderFormat, colorSpace, colorToneMap, previewQuality, matteColor, webpLossless, effectiveWebpQuality, sliceGroupOnly, sliceUseBg, sliceBgColor, selectedSliceId])
+  }, [doc, pageId, effectiveTarget, scale, format, previewFormat, renderFormat, colorSpace, colorToneMap, previewQuality, matteColor, webpLossless, effectiveWebpQuality, sliceGroupOnly, sliceUseBg, sliceBgColor, selectedSliceId])
   const resolvedDragName = dragName
     || (target.kind === 'selection' && target.nodeIds.length === 1 ? doc.nodes[target.nodeIds[0]]?.name : undefined)
     || doc.name
     || 'export'
-  const dragFormat: 'png' | 'jpeg' | 'webp' | 'avif' | 'pdf' | 'tiff' | 'heic' = format
+  const dragFormat: PreviewDragFormat = format
   return <figure className="export-live-preview">
     {src ? <img
       src={src}
@@ -156,22 +208,24 @@ export function ExportLivePreview({
       title={label('拖到桌面或其他应用以快速导出', 'Drag onto your desktop or another app for a quick export')}
       onDragStart={event => {
         const dt = event.dataTransfer
-        const ext = dragFormat === 'jpeg' ? 'jpg' : dragFormat
-        const mime = dragFormat === 'jpeg' ? 'image/jpeg'
-          : dragFormat === 'webp' ? 'image/webp'
-            : dragFormat === 'avif' ? 'image/avif'
-              : dragFormat === 'pdf' ? 'application/pdf' : 'image/png'
+        const targetDragFormat: PreviewDragFormat = event.altKey ? 'pdf' : dragFormat
+        const ext = targetDragFormat === 'jpeg' ? 'jpg' : targetDragFormat
+        const mime = DRAG_MIME_BY_FORMAT[targetDragFormat]
+        const safeDownloadFile = exportFileName(resolvedDragName, ext).replace(/:/g, '_')
         if (dt && src.startsWith('data:')) {
           try {
-            dt.setData('DownloadURL', `${mime}:${resolvedDragName}.${ext}:${src}`)
+            dt.setData('DownloadURL', `${mime}:${safeDownloadFile}:${src}`)
             dt.setData('text/uri-list', src)
             dt.effectAllowed = 'copy'
-          } catch { /* ignore */ }
+          } catch (error) {
+            void error
+          }
         }
-        event.preventDefault()
-        void buildPreviewDragExportFile(doc, pageId, target, {
+        if (dragInFlightRef.current) return
+        dragInFlightRef.current = true
+        void buildPreviewDragExportFile(doc, pageId, effectiveTarget, {
           name: resolvedDragName,
-          format: event.altKey ? 'pdf' : dragFormat,
+          format: targetDragFormat,
           scale,
           colorOutput,
           quality: previewFormat === 'webp' ? effectiveWebpQuality : quality,
@@ -179,8 +233,16 @@ export function ExportLivePreview({
           webpLossless,
           webpQuality: effectiveWebpQuality,
         })
-          .then(({ file, iconPng }) => deliverExportDrag([file], { iconPng, dataTransfer: dt }))
-          .catch(error => setNote(error instanceof Error ? error.message : String(error)))
+          .then(({ file, iconPng }) => {
+            if (!mountedRef.current) return
+            return deliverExportDrag([file], { iconPng, dataTransfer: dt })
+          })
+          .catch(error => {
+            if (mountedRef.current) setNote(error instanceof Error ? error.message : String(error))
+          })
+          .finally(() => {
+            dragInFlightRef.current = false
+          })
       }}
     /> : <span className="export-live-preview-empty" aria-hidden="true" />}
     <figcaption>

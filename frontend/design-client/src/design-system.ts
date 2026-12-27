@@ -11,7 +11,7 @@ import { utf8ByteLength } from './shared/encoding'
 import { cloneValue } from './draft'
 import { resourceLimits } from './resource-budget'
 import { variableModeLimit } from './variable-limits'
-import { defaultColorSettings } from './color'
+import { defaultColorSettings, validColor } from './color'
 import { equalValue } from './document-patch'
 import { installSketchResources, inheritSketchTypography, syncInstanceOverrideTextStyle, syncInstanceOverrideSharedCorners } from './sketch-library-resources'
 import { applySharedCorners } from './sketch-shared-corners'
@@ -207,7 +207,8 @@ export function importDesignDependencies(
   if (boundDatasets.size && target.schemaVersion < 38) target.schemaVersion = 38
   for (const id of boundDatasets) {
     if (id.startsWith('builtin-')) continue
-    const dataset = source.designSystem?.sketchDatasets?.[id]
+    const datasets = source.designSystem?.sketchDatasets
+    const dataset = datasets && Object.hasOwn(datasets, id) ? datasets[id] : undefined
     if (!dataset) throw new Error('剪贴板缺少绑定的数据集')
     const system = target.designSystem ??= emptySystem()
     const catalog = system.sketchDatasets ??= {}
@@ -231,10 +232,10 @@ export function importDesignDependencies(
   if (!incoming) throw new Error('剪贴板缺少设计系统资源')
   for (const reference of references)
     for (const [id, mode] of Object.entries(reference.variableModes || {}))
-      if (!incoming.collections[id]?.modes.includes(mode))
+      if (!Object.hasOwn(incoming.collections, id) || !incoming.collections[id].modes.includes(mode))
         throw new Error('剪贴板缺少局部变量模式或集合')
   for (const id of styles) {
-    const style = incoming.styles[id]
+    const style = Object.hasOwn(incoming.styles, id) ? incoming.styles[id] : undefined
     if (!style) throw new Error('剪贴板缺少共享样式')
     for (const varId of Object.values(style.bindings || {}))
       if (typeof varId === 'string' && varId) variables.add(varId)
@@ -259,7 +260,7 @@ export function importDesignDependencies(
       pendingCols.delete(cid)
       if (processedCols.has(cid)) continue
       processedCols.add(cid)
-      const col = incoming.collections[cid]
+      const col = Object.hasOwn(incoming.collections, cid) ? incoming.collections[cid] : undefined
       if (!col) throw new Error('剪贴板缺少变量或集合')
       if (col.extendsCollectionId && !collections.has(col.extendsCollectionId)) {
         collections.add(col.extendsCollectionId)
@@ -275,8 +276,8 @@ export function importDesignDependencies(
       pendingVars.delete(id)
       if (processedVars.has(id)) continue
       processedVars.add(id)
-      const variable = incoming.variables[id]
-      if (!variable || !incoming.collections[variable.collection])
+      const variable = Object.hasOwn(incoming.variables, id) ? incoming.variables[id] : undefined
+      if (!variable || !Object.hasOwn(incoming.collections, variable.collection))
         throw new Error('剪贴板缺少变量或集合')
       if (!collections.has(variable.collection)) {
         collections.add(variable.collection)
@@ -304,7 +305,7 @@ export function importDesignDependencies(
   }
   const styleOwner = (id: string): string | undefined => {
     const installed = incoming.sketchContainers?.sketchInstalledStyles as Record<string, string> | undefined
-    if (installed?.[id]) return installed[id]
+    if (installed && Object.hasOwn(installed, id) && installed[id]) return installed[id]
     for (const table of ['foreignLayerStyles', 'foreignTextStyles'] as const) {
       const row = foreignRows(table).find(entry => entry.localSharedStyle?.do_objectID === id)
       if (typeof row?.libraryID === 'string' && row.libraryID) return row.libraryID
@@ -314,7 +315,7 @@ export function importDesignDependencies(
   const variableOwner = (id: string): string | undefined => {
     const prefix = libraryPrefix(id)
     if (prefix) return prefix
-    const variable = incoming.variables[id]
+    const variable = Object.hasOwn(incoming.variables, id) ? incoming.variables[id] : undefined
     if (variable?.collection) {
       const slash = variable.collection.indexOf('/')
       if (slash > 0) {
@@ -324,7 +325,7 @@ export function importDesignDependencies(
       }
     }
     const wires = incoming.sketchContainers?.sketchSwatchVariables as Record<string, string> | undefined
-    const wire = wires?.[id]?.toUpperCase()
+    const wire = wires && Object.hasOwn(wires, id) ? wires[id]?.toUpperCase() : undefined
     const row = foreignRows('foreignSwatches').find(entry => {
       const local = entry.localSwatch?.do_objectID?.toUpperCase()
       return (wire && local === wire) || local === id.toUpperCase()
@@ -335,7 +336,7 @@ export function importDesignDependencies(
   const targetStyleKey = (libId: string, sourceId: string): string | undefined => {
     const libKey = targetLibraryKey(libId)
     if (!libKey) return undefined
-    if (system.styles[sourceId]) {
+    if (Object.hasOwn(system.styles, sourceId)) {
       const slash = sourceId.indexOf('/')
       if (slash > 0 && lower(sourceId.slice(0, slash)) === lower(libKey)) return sourceId
     }
@@ -362,7 +363,7 @@ export function importDesignDependencies(
       if (slash <= 0 || lower(sourceId.slice(0, slash)) === lower(libKey)) return sourceId
     }
     const wires = incoming.sketchContainers?.sketchSwatchVariables as Record<string, string> | undefined
-    const wire = wires?.[sourceId]?.toUpperCase()
+    const wire = wires && Object.hasOwn(wires, sourceId) ? wires[sourceId]?.toUpperCase() : undefined
     const row = foreignRows('foreignSwatches').find(entry => {
       const local = entry.localSwatch?.do_objectID?.toUpperCase()
       return (wire && local === wire) || local === sourceId.toUpperCase()
@@ -412,7 +413,7 @@ export function importDesignDependencies(
     const containers = (system.sketchContainers ??= {})
     const sourceContainers = incoming.sketchContainers
     const wires = sourceContainers?.sketchSwatchVariables as Record<string, string> | undefined
-    const wire = wires?.[oldId]?.toUpperCase()
+    const wire = wires && Object.hasOwn(wires, oldId) ? wires[oldId]?.toUpperCase() : undefined
     if (!wire) return
     const shared = (sourceContainers?.sharedSwatches as { objects?: Array<Record<string, unknown>> } | undefined)?.objects
     const foreign = sourceContainers?.foreignSwatches as Array<{ localSwatch?: Record<string, unknown> }> | undefined
@@ -579,7 +580,7 @@ export function collectionInheritanceChain(system: DesignSystem, collectionId: s
   return chain
 }
 
-function hasAliasCycleWithOverrides(system: DesignSystem): boolean {
+export function hasAliasCycleWithOverrides(system: DesignSystem): boolean {
   const colors = new Map<string, 1 | 2>()
   const visit = (id: string, depth: number): boolean => {
     if (depth > 64) return true
@@ -610,8 +611,36 @@ function hasAliasCycleWithOverrides(system: DesignSystem): boolean {
   return Object.keys(system.variables).some(id => visit(id, 0))
 }
 
+const VALID_OVERRIDE_EASINGS = new Set([
+  'linear', 'ease-in', 'ease-out', 'ease-in-out', 'spring', 'gentle-spring', 'quick-spring', 'bouncy-spring', 'slow-spring', 'custom-spring',
+  'ease-in-sine', 'ease-out-sine', 'ease-in-out-sine', 'ease-in-quad', 'ease-out-quad', 'ease-in-out-quad',
+  'ease-in-cubic', 'ease-out-cubic', 'ease-in-out-cubic', 'ease-in-quart', 'ease-out-quart', 'ease-in-out-quart',
+  'ease-in-quint', 'ease-out-quint', 'ease-in-out-quint', 'ease-in-expo', 'ease-out-expo', 'ease-in-out-expo',
+  'ease-in-circ', 'ease-out-circ', 'ease-in-out-circ',
+])
+
+function validOverrideEasing(value: unknown): boolean {
+  if (typeof value !== 'string') return false
+  if (VALID_OVERRIDE_EASINGS.has(value)) return true
+  const match = /^cubic-bezier\(([^)]+)\)$/.exec(value)
+  if (!match) return false
+  const parts = match[1].split(',').map(p => p.trim())
+  if (parts.length !== 4 || !parts.every(p => /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(p))) return false
+  const values = parts.map(Number)
+  return values.every((c, i) => Number.isFinite(c) && (i % 2 === 0 ? c >= 0 && c <= 1 : Math.abs(c) <= 10))
+}
+
+function validTypedVariableValue(kind: VariableKind, value: unknown, managed: boolean): boolean {
+  if (kind === 'color') return typeof value === 'string' && validColor(value, managed)
+  if (kind === 'number') return typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 1e7
+  if (kind === 'timing') return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1e7
+  if (kind === 'easing') return validOverrideEasing(value)
+  if (kind === 'boolean') return typeof value === 'boolean'
+  return typeof value === 'string' && utf8ByteLength(value) <= 100000
+}
+
 /** Fail-closed validation of extended variable collection links, cycles, depth, and sparse overrides. */
-export function validateCollectionInheritance(system: DesignSystem): void {
+export function validateCollectionInheritance(system: DesignSystem, managed = true): void {
   for (const [id, col] of Object.entries(system.collections)) {
     if (!col || typeof col !== 'object' || Array.isArray(col)) {
       throw new Error('无效的变量集合对象')
@@ -657,11 +686,11 @@ export function validateCollectionInheritance(system: DesignSystem): void {
             throw new Error('集合覆盖引用了不存在的模式')
           }
           if (isAliasValue(val)) {
-            const target = system.variables[val.alias]
+            const target = Object.hasOwn(system.variables, val.alias) ? system.variables[val.alias] : undefined
             if (!target) throw new Error('变量别名目标不存在')
             if (target.kind !== variable.kind) throw new Error('变量别名类型不匹配')
-          } else if (typeof val === 'object' && val !== null) {
-            throw new Error('集合覆盖值无效')
+          } else if (!validTypedVariableValue(variable.kind, val, managed)) {
+            throw new Error('集合覆盖值类型无效')
           }
         }
       }
@@ -924,16 +953,18 @@ export function setCollectionOverride(
   }
   if (typeof value === 'object') {
     if (!isAliasValue(value)) throw new Error('集合覆盖值无效')
-    const target = s.variables[value.alias]
+    const target = Object.hasOwn(s.variables, value.alias) ? s.variables[value.alias] : undefined
     if (!target || target.kind !== variable.kind || value.alias === variableId) {
       throw new Error('别名必须引用其他同类型变量')
     }
+  } else if (!validTypedVariableValue(variable.kind, value, !!doc.colorManagement)) {
+    throw new Error('集合覆盖值类型无效')
   }
   const prevOverrides = col.overrides ? cloneValue(col.overrides) : undefined
   col.overrides ??= {}
   col.overrides[variableId] = { ...(col.overrides[variableId] || {}), [mode]: typeof value === 'object' ? { alias: value.alias } : value }
   try {
-    validateCollectionInheritance(s)
+    validateCollectionInheritance(s, !!doc.colorManagement)
   } catch (err) {
     if (prevOverrides) col.overrides = prevOverrides
     else delete col.overrides
@@ -1341,6 +1372,16 @@ function stripHiddenFromPublishedLibrary(doc: DesignDocument) {
         variable.values[mode] = variableValue(system, raw.alias, { ...system.activeModes, [variable.collection]: mode }, new Set(), variable.collection)
       }
     }
+    for (const [colId, collection] of Object.entries(system.collections)) {
+      if (hiddenCollections.has(colId) || !collection.overrides) continue
+      for (const [varId, modeMap] of Object.entries(collection.overrides)) {
+        if (hiddenVariables.has(varId) || !modeMap) continue
+        for (const [mode, raw] of Object.entries(modeMap)) {
+          if (!raw || typeof raw !== 'object' || !('alias' in raw) || !hiddenVariables.has(raw.alias)) continue
+          modeMap[mode] = variableValue(system, raw.alias, { ...system.activeModes, [colId]: mode }, new Set(), colId)
+        }
+      }
+    }
   }
   for (const id of hiddenCollections) {
     delete system.collections[id]
@@ -1452,6 +1493,7 @@ export async function verifyLibrary(value: unknown): Promise<LibraryPackage> {
   )
     throw new Error('无效组件库文件')
   validateDocument(p.document)
+  if (p.document.designSystem) validateCollectionInheritance(p.document.designSystem, !!p.document.colorManagement)
   if (p.id !== p.document.id) throw new Error('组件库标识与发布文档不一致')
   if ((await digest(p.document)) !== p.digest) throw new Error('组件库摘要不匹配')
   return p

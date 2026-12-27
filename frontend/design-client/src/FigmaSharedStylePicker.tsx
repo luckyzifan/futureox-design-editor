@@ -10,7 +10,9 @@ import {
   styleBindableSlots,
 } from './design-system'
 import { defaultTextStyle, uid, type DesignDocument, type DesignNode } from './model'
+import { allParents } from './geometry'
 import { isEffectivelyLocked } from './layer-lock'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { usePropertyText } from './property-interface-messages'
 import { AppSelect } from './AppSelect'
 import { ColorSwatchPicker } from './ColorInput'
@@ -124,7 +126,17 @@ function captureStyleRecord(field: SharedStyleField, current: DesignNode, name: 
 }
 
 export function detachSharedStyleField(editor: Editor, nodeId: string, field: SharedStyleField) {
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return
+  const doc = editor.state.doc
+  const parents = editor.parentMap()
+  const scope = createProtectedNodeScope(doc, parents)
+  if (isProtectedPage(doc, editor.state.page) || isEffectivelyLocked(doc, nodeId, parents) ||
+      protectedNodeReason(doc, nodeId, scope) !== null) return
   editor.change('解除共享样式', draft => {
+    if (isProtectedPage(draft, editor.state.page)) return
+    const draftParents = allParents(draft)
+    const draftScope = createProtectedNodeScope(draft, draftParents)
+    if (isEffectivelyLocked(draft, nodeId, draftParents) || protectedNodeReason(draft, nodeId, draftScope) !== null) return
     const target = draft.nodes[nodeId]
     if (target) detachSharedStyleFieldInDraft(target, field, draft)
   })
@@ -138,10 +150,15 @@ export function FigmaLinkedStyleBadge({ editor, node, field, onOpen }: {
 }) {
   const { locale } = usePropertyText()
   const en = locale === 'en'
+  const doc = editor.state.doc
   const linkedId = node.styleRefs?.[field]
-  const linkedStyle = linkedId ? editor.state.doc.designSystem?.styles[linkedId] : undefined
+  const linkedStyle = linkedId ? doc.designSystem?.styles[linkedId] : undefined
   if (!linkedStyle) return null
-  const locked = isEffectivelyLocked(editor.state.doc, node.id, editor.parentMap()) || editor.state.busy || editor.interactionActive
+  const parents = editor.parentMap()
+  const scope = createProtectedNodeScope(doc, parents)
+  const locked = editor.readOnly || isProtectedPage(doc, editor.state.page) ||
+    protectedNodeReason(doc, node.id, scope) !== null ||
+    isEffectivelyLocked(doc, node.id, parents) || editor.state.busy || editor.interactionActive
   const [zhTitle, enTitle] = fieldLabels[field]
   return (
     <div className="figma-shared-style-pill" data-testid={`linked-style-${field}`} title={linkedStyle.name}>
@@ -193,6 +210,12 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
   const [pos, setPos] = useState({ left: 8, top: 8 })
   const doc = editor.state.doc
   const parents = editor.parentMap()
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  const pageProtected = isProtectedPage(doc, editor.state.page)
+  const targetBlocked = (target: DesignNode) =>
+    isEffectivelyLocked(doc, target.id, parents) || protectedNodeReason(doc, target.id, protectedScope) !== null
+  const blocked = editor.readOnly || pageProtected || targets.some(targetBlocked)
+  const controlDisabled = editor.state.busy || editor.interactionActive || blocked
   const styles = doc.designSystem?.styles ?? {}
   const variables = doc.designSystem?.variables ?? {}
   const collections = doc.designSystem?.collections ?? {}
@@ -286,31 +309,52 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
     }
   }, [editor, open, renamingId])
 
+  useEffect(() => {
+    if (controlDisabled && open) {
+      editor.clearTransientPreview()
+      setOpen(false)
+      setRenamingId(null)
+    }
+  }, [controlDisabled, open, editor])
+
   useEffect(() => () => { editor.clearTransientPreview() }, [editor])
 
-  const targetIds = targets.filter(target => !isEffectivelyLocked(doc, target.id, parents)).map(target => target.id)
+  const targetIds = blocked ? [] : targets.filter(target => !targetBlocked(target)).map(target => target.id)
 
   const previewStyle = (styleId: string | null) => {
-    if (!styleId) {
+    if (!styleId || controlDisabled || !targetIds.length) {
       editor.clearTransientPreview()
       return
     }
     editor.setTransientPreview(draft => {
+      if (isProtectedPage(draft, editor.state.page)) return
+      const draftParents = allParents(draft)
+      const draftScope = createProtectedNodeScope(draft, draftParents)
+      if (targetIds.some(id => isEffectivelyLocked(draft, id, draftParents) || protectedNodeReason(draft, id, draftScope) !== null)) return
       for (const id of targetIds) applySharedStyleInDraft(draft, id, field, styleId)
     })
   }
 
   const applyStyle = (styleId: string) => {
     editor.clearTransientPreview()
+    if (controlDisabled || !targetIds.length) return
     editor.change('应用共享样式', draft => {
+      if (isProtectedPage(draft, editor.state.page)) return
+      const draftParents = allParents(draft)
+      const draftScope = createProtectedNodeScope(draft, draftParents)
+      if (targetIds.some(id => isEffectivelyLocked(draft, id, draftParents) || protectedNodeReason(draft, id, draftScope) !== null)) return
       for (const id of targetIds) applySharedStyleInDraft(draft, id, field, styleId)
     })
     setOpen(false)
   }
 
   const detachStyle = () => {
-    if (!targetIds.length) return
+    if (controlDisabled || !targetIds.length) return
     editor.change('解除共享样式', draft => {
+      if (isProtectedPage(draft, editor.state.page)) return
+      const draftParents = allParents(draft)
+      const draftScope = createProtectedNodeScope(draft, draftParents)
+      if (targetIds.some(id => isEffectivelyLocked(draft, id, draftParents) || protectedNodeReason(draft, id, draftScope) !== null)) return
       for (const id of targetIds) {
         const target = draft.nodes[id]
         if (target) detachSharedStyleFieldInDraft(target, field, draft)
@@ -320,7 +364,7 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
   }
 
   const commitRename = (styleId: string) => {
-    if (editor.readOnly || isReadOnlyExternalStyle(editor.state.doc, styleId)) {
+    if (editor.readOnly || pageProtected || isReadOnlyExternalStyle(editor.state.doc, styleId)) {
       setRenamingId(null)
       return
     }
@@ -334,7 +378,7 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
   }
 
   const updateFromSelection = (styleId: string) => {
-    if (editor.readOnly || isReadOnlyExternalStyle(editor.state.doc, styleId) || !canCreateFromNode || !node) return
+    if (controlDisabled || isReadOnlyExternalStyle(editor.state.doc, styleId) || !canCreateFromNode || !node) return
     editor.clearTransientPreview()
     const current = (editor.authoredDocument ?? editor.state.doc).nodes[node.id]
     if (!current) return
@@ -374,13 +418,13 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
   }
 
   const deleteStyle = (styleId: string) => {
-    if (editor.readOnly || isReadOnlyExternalStyle(editor.state.doc, styleId)) return
+    if (editor.readOnly || pageProtected || isReadOnlyExternalStyle(editor.state.doc, styleId)) return
     editor.change('删除共享样式', draft => { deleteSharedStyleInDraft(draft, styleId) })
     if (renamingId === styleId) setRenamingId(null)
   }
 
   const createAndLink = () => {
-    if (editor.readOnly || !node) return
+    if (controlDisabled || !node || !targetIds.length) return
     const rawTrimmed = newName.trim()
     if (rawTrimmed && hasControlCharacters(rawTrimmed)) return
     const trimmed = rawTrimmed || `${node.name || 'Style'} ${en ? enTitle.replace(/s$/, '') : zhTitle}`
@@ -391,6 +435,10 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
     const styleId = uid()
     const style = captureStyleRecord(field, current, trimmed)
     editor.change('创建并应用共享样式', draft => {
+      if (isProtectedPage(draft, editor.state.page)) return
+      const draftParents = allParents(draft)
+      const draftScope = createProtectedNodeScope(draft, draftParents)
+      if (targetIds.some(id => isEffectivelyLocked(draft, id, draftParents) || protectedNodeReason(draft, id, draftScope) !== null)) return
       const sys = (draft.designSystem ??= emptySystem())
       sys.styles[styleId] = style
       draft.schemaVersion = Math.max(field === 'strokes' || field === 'layoutGrids' ? 12 : 4, draft.schemaVersion) as DesignDocument['schemaVersion']
@@ -403,7 +451,7 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
   }
 
   const bindStyleVariable = (styleId: string, path: string, varId: string) => {
-    if (editor.readOnly || isReadOnlyExternalStyle(editor.state.doc, styleId)) return
+    if (editor.readOnly || pageProtected || isReadOnlyExternalStyle(editor.state.doc, styleId)) return
     editor.change('绑定样式变量', draft => {
       const targetStyle = draft.designSystem?.styles[styleId]
       if (!targetStyle) return
@@ -419,18 +467,17 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
   }
 
   if (!node) return null
-  const locked = targets.some(target => isEffectivelyLocked(doc, target.id, parents))
   return (
     <span ref={controlRef} className="figma-shared-style-control">
       {showBadge && (inlineBadge || linkedStyle) && node && linkedStyle &&
         (targets.length === 1
-          ? <FigmaLinkedStyleBadge editor={editor} node={node} field={field} onOpen={() => setOpen(value => !value)} />
+          ? <FigmaLinkedStyleBadge editor={editor} node={node} field={field} onOpen={() => { if (!controlDisabled) setOpen(value => !value) }} />
           : <div className="figma-shared-style-pill" data-testid={`linked-style-${field}`} title={linkedStyle.name}>
               <FourDotIcon />
-              <span className="figma-shared-style-name" role="button" tabIndex={locked ? -1 : 0} aria-disabled={locked || undefined}
-                onClick={locked ? undefined : () => setOpen(value => !value)}>{linkedStyle.name}</span>
+              <span className="figma-shared-style-name" role="button" tabIndex={controlDisabled ? -1 : 0} aria-disabled={controlDisabled || undefined}
+                onClick={controlDisabled ? undefined : () => setOpen(value => !value)}>{linkedStyle.name}</span>
               <button type="button" aria-label={en ? `Detach ${enTitle.toLowerCase()}` : `解除${zhTitle}`} title={en ? 'Detach style' : '解除样式'}
-                disabled={locked} onClick={() => { if (!locked) detachStyle() }}>
+                disabled={controlDisabled} onClick={() => { if (!controlDisabled) detachStyle() }}>
                 <Unlink2 size={11} aria-hidden="true" />
               </button>
             </div>)}
@@ -439,7 +486,7 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
           <FourDotIcon />
           <span>{en ? 'Mixed' : '混合'}</span>
           <button type="button" aria-label={en ? `Detach ${enTitle.toLowerCase()}` : `解除${zhTitle}`} title={en ? 'Detach style' : '解除样式'}
-            disabled={locked} onClick={() => { if (!locked) detachStyle() }}>
+            disabled={controlDisabled} onClick={() => { if (!controlDisabled) detachStyle() }}>
             <Unlink2 size={11} aria-hidden="true" />
           </button>
         </div>
@@ -453,8 +500,8 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
         title={label}
         aria-haspopup="dialog"
         aria-expanded={open}
-        disabled={editor.state.busy || editor.interactionActive || locked}
-        onClick={() => setOpen(value => !value)}
+        disabled={controlDisabled}
+        onClick={() => { if (!controlDisabled) setOpen(value => !value) }}
       >
         <FourDotIcon />
       </button>

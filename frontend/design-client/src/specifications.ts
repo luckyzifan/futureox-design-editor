@@ -27,6 +27,8 @@ export const specificationText = {
     keepEditing: 'Keep editing',
     discard: 'Discard changes',
     readOnly: 'This document is read-only. You can review or export this specification, but changes cannot be saved.',
+    protectedPage: 'Specifications on protected external library or system pages cannot be modified or inserted.',
+    locked: 'This specification layer or an ancestor is locked. Unlock it before saving changes.',
   },
   'zh-CN': {
     untitled: '未命名规格文档', create: '新建规格文档', insert: '插入规格文档',
@@ -41,6 +43,8 @@ export const specificationText = {
     keepEditing: '继续编辑',
     discard: '放弃更改',
     readOnly: '当前文档为只读，仅可查看或导出规格文档，无法修改或保存。',
+    protectedPage: '受保护的外部组件库或系统页面中的规格文档不可插入或修改。',
+    locked: '当前规格文档图层或其父级已锁定，请先解锁后再修改或保存。',
   },
 } as const
 

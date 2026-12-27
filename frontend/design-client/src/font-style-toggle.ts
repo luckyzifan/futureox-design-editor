@@ -1,12 +1,15 @@
 import type { Editor } from './engine'
 import type { DesignDocument, DesignNode } from './model'
+import { effectiveVariableModesForNode, variableValue } from './design-system'
 import { applyWholeTextStyle, compactEmptyTextRuns, styleTextRange } from './text'
 import { parseFontStyle, recognizedFontStyle } from './font-catalog'
+import { parseEmbeddedFontVariations } from './font-fvar'
 import { splitFamilyAndStyle, normalizeFamilyKey } from './font-family-groups'
 import { bundledImportFonts, loadBundledTypeface, peekVerifiedBundledFont } from './bundled-import-fonts'
 import { sourceFonts, storeRemappedSourceFonts, type FontResource } from './font-matching'
 import { withFontResource } from './font-management'
-import { isEffectivelyLocked } from './layer-lock'
+import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
+import { commitPendingEdits } from './pending-edits'
 import { createProtectedNodeScope, protectedNodeReason } from './protected-node'
 import { disabledOverrideFields } from './disabled-override-fields'
 import { interfacePreference } from './interface-preference'
@@ -20,6 +23,22 @@ interface ResolvedFaceInfo {
   weight: number
   italic: boolean
   variable: boolean
+  weightMin?: number
+  weightMax?: number
+}
+
+function resolvedBoundWeight(doc: DesignDocument, node: DesignNode): number | undefined {
+  const variableId = node.bindings?.['textStyle.weight']
+  const system = doc.designSystem
+  if (!variableId || !system?.variables?.[variableId]) return undefined
+  if (system.variables[variableId].kind !== 'number') return undefined
+  try {
+    const value = variableValue(system, variableId, effectiveVariableModesForNode(doc, node.id))
+    return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+  } catch (error) {
+    void error
+    return undefined
+  }
 }
 
 function resolveFaceInfo(doc: DesignDocument, fontId: string | undefined): ResolvedFaceInfo | undefined {
@@ -44,12 +63,15 @@ function resolveFaceInfo(doc: DesignDocument, fontId: string | undefined): Resol
   const fallbackFamily = !rawFamily && psDash > 0 ? ps.slice(0, psDash).trim() : rawFamily || ps
   const parsed = splitFamilyAndStyle(fallbackFamily, ps || undefined)
   const styleParsed = rawStyle && recognizedFontStyle(rawStyle) ? parseFontStyle(rawStyle) : undefined
+  const variations = parseEmbeddedFontVariations(embedded)
+  const wghtAxis = variations?.axes.find(axis => axis.tag === 'wght')
   return {
     familyKey: normalizeFamilyKey(parsed.family),
     family: parsed.family,
     weight: styleParsed?.weight ?? parsed.weight,
     italic: styleParsed ? styleParsed.italic : parsed.italic,
-    variable: false,
+    variable: !!wghtAxis,
+    ...(wghtAxis ? { weightMin: wghtAxis.min, weightMax: wghtAxis.max } : {}),
   }
 }
 
@@ -61,6 +83,23 @@ export interface SiblingFontMatch {
   needsLoad: boolean
 }
 
+function candidateWeightForTarget(
+  candidate: { weight: number; variable: boolean; weightMin?: number; weightMax?: number },
+  targetWeight: number,
+): number | undefined {
+  if (candidate.variable) {
+    const min = candidate.weightMin ?? 100
+    const max = candidate.weightMax ?? 900
+    const clamped = Math.max(min, Math.min(max, targetWeight))
+    if (targetWeight >= 600 ? clamped >= 600 : clamped < 600) return clamped
+    return undefined
+  }
+  if (targetWeight >= 600 ? candidate.weight >= 600 : candidate.weight < 600) {
+    return candidate.weight
+  }
+  return undefined
+}
+
 export function findSiblingFontFace(
   doc: DesignDocument,
   currentFontId: string | undefined,
@@ -70,14 +109,30 @@ export function findSiblingFontFace(
   const current = resolveFaceInfo(doc, currentFontId)
   if (!current) return undefined
 
-  let bestDoc: { fontId: string; weight: number; italic: boolean; dist: number } | undefined
-  for (const [id, resource] of Object.entries(doc.fonts ?? {})) {
+  let bestStaticDoc: { fontId: string; weight: number; italic: boolean; dist: number } | undefined
+  let bestVariableDoc: { fontId: string; weight: number; italic: boolean; dist: number } | undefined
+  for (const [id] of Object.entries(doc.fonts ?? {})) {
     const info = resolveFaceInfo(doc, id)
     if (!info || info.familyKey !== current.familyKey || info.italic !== targetItalic) continue
-    const dist = info.variable ? 0 : Math.abs(info.weight - targetWeight)
-    if (!bestDoc || dist < bestDoc.dist) bestDoc = { fontId: id, weight: info.variable ? targetWeight : info.weight, italic: info.italic, dist }
+    const matchesNamedSide = targetWeight >= 600 ? info.weight >= 600 : info.weight < 600
+    if (matchesNamedSide) {
+      const dist = Math.abs(info.weight - targetWeight)
+      if (!bestStaticDoc || dist < bestStaticDoc.dist) {
+        bestStaticDoc = { fontId: id, weight: info.weight, italic: info.italic, dist }
+      }
+    }
+    if (info.variable) {
+      const matchedWeight = candidateWeightForTarget(info, targetWeight)
+      if (matchedWeight !== undefined) {
+        const dist = id === currentFontId ? 0 : 1
+        if (!bestVariableDoc || dist < bestVariableDoc.dist) {
+          bestVariableDoc = { fontId: id, weight: matchedWeight, italic: info.italic, dist }
+        }
+      }
+    }
   }
-  if (bestDoc && (bestDoc.dist <= 100 || (targetWeight >= 600 ? bestDoc.weight >= 600 : bestDoc.weight < 600))) {
+  const bestDoc = bestStaticDoc ?? bestVariableDoc
+  if (bestDoc) {
     return { fontId: bestDoc.fontId, weight: bestDoc.weight, italic: bestDoc.italic, needsLoad: false }
   }
 
@@ -86,13 +141,15 @@ export function findSiblingFontFace(
     if (normalizeFamilyKey(face.family) !== current.familyKey) continue
     const parsed = splitFamilyAndStyle(`${face.family} ${face.style}`, face.postscript)
     if (parsed.italic !== targetItalic) continue
-    const dist = face.variable ? 0 : Math.abs(parsed.weight - targetWeight)
+    const matchedWeight = candidateWeightForTarget({ weight: parsed.weight, variable: !!face.variable }, targetWeight)
+    if (matchedWeight === undefined) continue
+    const dist = face.variable ? 0 : Math.abs(matchedWeight - targetWeight)
     const id = `${face.sha}-0`
     if (!bestBundled || dist < bestBundled.dist) {
-      bestBundled = { fontId: id, weight: face.variable ? targetWeight : parsed.weight, italic: parsed.italic, dist }
+      bestBundled = { fontId: id, weight: matchedWeight, italic: parsed.italic, dist }
     }
   }
-  if (bestBundled && (bestBundled.dist <= 100 || (targetWeight >= 600 ? bestBundled.weight >= 600 : bestBundled.weight < 600))) {
+  if (bestBundled) {
     const inDoc = !!(doc.fonts && Object.hasOwn(doc.fonts, bestBundled.fontId))
     const cached = inDoc ? undefined : peekVerifiedBundledFont(bestBundled.fontId)
     return {
@@ -103,12 +160,12 @@ export function findSiblingFontFace(
       needsLoad: !inDoc && !cached,
     }
   }
-  return bestDoc ? { fontId: bestDoc.fontId, weight: bestDoc.weight, italic: bestDoc.italic, needsLoad: false } : undefined
+  return undefined
 }
 
 export function isNodeBold(doc: DesignDocument, node: DesignNode): boolean {
   const face = resolveFaceInfo(doc, node.textStyle?.fontId)
-  const baseWeight = node.textStyle?.weight ?? face?.weight ?? 400
+  const baseWeight = resolvedBoundWeight(doc, node) ?? node.textStyle?.weight ?? face?.weight ?? 400
   if (!node.textRuns?.length || node.text.length === 0) return baseWeight >= 600
   let cursor = 0
   for (const run of [...node.textRuns].sort((a, b) => a.start - b.start)) {
@@ -152,17 +209,20 @@ export function applyCanvasBoldItalicToggle(
   kind: 'bold' | 'italic',
   label: string,
 ): boolean {
-  if (!ids.length || editor.readOnly) return false
+  if (!ids.length || editor.readOnly || editor.state.busy || editor.interactionActive) return false
+  if (!commitPendingEdits(editor)) return false
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return false
   const { doc, version } = editor.state
   const parents = editor.parentMap(doc)
   const textIds = [...new Set(ids)].filter(id => doc.nodes[id]?.kind === 'text')
   if (!textIds.length) return false
   const protectedScope = createProtectedNodeScope(doc, parents)
   // Fail closed atomically when any selected text layer is on a protected page,
-  // effectively locked, or has Sketch symbol textStyle overrides disabled (#7298, #7488).
+  // effectively locked, effectively hidden, or has Sketch symbol textStyle overrides disabled (#7298, #7488, #7959).
   if (textIds.some(id =>
     protectedNodeReason(doc, id, protectedScope) !== null ||
     isEffectivelyLocked(doc, id, parents) ||
+    isEffectivelyHidden(doc, id, parents) ||
     isTextStyleOverrideDisabled(doc, id, parents),
   )) return false
   const editableIds = textIds
@@ -184,10 +244,16 @@ export function applyCanvasBoldItalicToggle(
     const draftParents = editor.parentMap(draft)
     for (const id of editableIds) {
       const node = draft.nodes[id]
-      if (!node || node.kind !== 'text' || isEffectivelyLocked(draft, id, draftParents) || isTextStyleOverrideDisabled(draft, id, draftParents)) continue
+      if (
+        !node ||
+        node.kind !== 'text' ||
+        isEffectivelyLocked(draft, id, draftParents) ||
+        isEffectivelyHidden(draft, id, draftParents) ||
+        isTextStyleOverrideDisabled(draft, id, draftParents)
+      ) continue
       const beforeNode = doc.nodes[id]
       const currentItalic = isNodeItalic(draft, node)
-      const currentWeight = node.textStyle?.weight ?? resolveFaceInfo(draft, node.textStyle?.fontId)?.weight ?? 400
+      const currentWeight = resolvedBoundWeight(draft, node) ?? node.textStyle?.weight ?? resolveFaceInfo(draft, node.textStyle?.fontId)?.weight ?? 400
       const targetWeight = kind === 'bold' ? (nextActive ? 700 : 400) : currentWeight
       const targetItalic = kind === 'italic' ? nextActive : currentItalic
       const sibling = findSiblingFontFace(draft, node.textStyle?.fontId, targetWeight, targetItalic)
@@ -198,10 +264,10 @@ export function applyCanvasBoldItalicToggle(
           (targetWeight >= 600 ? sibling.weight >= 600 : sibling.weight < 600)
         const resolvedWeight = matchesBoldSide ? sibling.weight : targetWeight
         const patch: { weight: number; fontId?: string } = { weight: resolvedWeight }
-        if (sibling && !sibling.needsLoad) {
+        if (matchesBoldSide && sibling && !sibling.needsLoad) {
           if (sibling.resource) draft.fonts = withFontResource(draft.fonts, sibling.fontId, sibling.resource)
           patch.fontId = sibling.fontId
-        } else if (sibling?.needsLoad) {
+        } else if (matchesBoldSide && sibling?.needsLoad) {
           const list = pendingLoads.get(sibling.fontId) ?? []
           list.push({
             nodeId: id,
@@ -249,8 +315,9 @@ export function applyCanvasBoldItalicToggle(
           detachSharedStyleFieldInDraft(node, 'textStyle', draft)
         }
         if (fontChanged) unbindNodeProperties(node, ['textStyle.fontId'])
+        const hadRuns = Boolean(node.textRuns?.length)
         applyWholeTextStyle(node, patch)
-        if (node.text.length > 0) {
+        if (node.text.length > 0 && hadRuns) {
           const fonts = styleTextRange(node, 0, node.text.length, { italic: nextActive ? true : undefined }, sourceFonts(draft, node))
           storeRemappedSourceFonts(draft, node.id, fonts)
           compactEmptyTextRuns(node)
@@ -275,11 +342,12 @@ export function applyCanvasBoldItalicToggle(
         node.kind !== 'text' ||
         protectedNodeReason(currentDoc, target.nodeId, currentProtectedScope) !== null ||
         isEffectivelyLocked(currentDoc, target.nodeId, currentParents) ||
+        isEffectivelyHidden(currentDoc, target.nodeId, currentParents) ||
         isTextStyleOverrideDisabled(currentDoc, target.nodeId, currentParents)
       ) return false
       if ((node.textStyle?.fontId ?? 'default') !== target.expectedFontId) return false
       if (kind === 'bold') {
-        const currentWeight = node.textStyle?.weight ?? resolveFaceInfo(currentDoc, node.textStyle?.fontId)?.weight ?? 400
+        const currentWeight = resolvedBoundWeight(currentDoc, node) ?? node.textStyle?.weight ?? resolveFaceInfo(currentDoc, node.textStyle?.fontId)?.weight ?? 400
         return currentWeight === target.weight && isNodeBold(currentDoc, node) === nextActive
       }
       return (node.textStyle?.italic ?? false) === nextActive && isNodeItalic(currentDoc, node) === nextActive

@@ -9,6 +9,7 @@ import { useFigmaDevMode } from './figma-dev-mode'
 import { kernelLayout } from './kernel/picking'
 import { useInterfacePreferences } from './interface-preference'
 import { hasPendingEdits } from './pending-edits'
+import { isProtectedPage } from './protected-node'
 import { shortcutPlatform } from './shortcut-profiles'
 import {
   applyDesignCheckFixes, checkDesigns, designCheckCategories, draftDesignCheckPreview,
@@ -79,11 +80,11 @@ export function CheckDesignsPanel({ editor, scope, close, onVisual }: {
 }) {
   const { locale, uiMode } = useInterfacePreferences()
   const devMode = useFigmaDevMode()
-  const readOnly = editor.readOnly || (uiMode === 'figma' && devMode)
   const language = locale === 'en' ? 1 : 0
   const en = language === 1
   const title = en ? 'Check designs' : '检查设计'
   const doc = useEditorPanelSlice(editor, panel => panel.doc, Object.is)
+  const readOnly = editor.readOnly || (uiMode === 'figma' && devMode) || isProtectedPage(doc, scope.pageId)
   const [excludedLibraries, setExcludedLibraries] = useState<ReadonlySet<string>>(() => new Set())
   const libraries = useMemo(() => {
     const active = new Set<string>()
@@ -127,9 +128,9 @@ export function CheckDesignsPanel({ editor, scope, close, onVisual }: {
     if (!current()) return
     const ids = new Set(row.nodeIds)
     onVisual({ base: doc, ids })
-    if (!choice || !row.editable) return
+    if (readOnly || !choice || !row.editable) return
     raf.current = requestAnimationFrame(() => {
-      if (!current()) return
+      if (readOnly || editor.readOnly || !current()) return
       try {
         const draft = draftDesignCheckPreview(doc, { row, choice })
         onVisual({ base: doc, ids, preview: kernelLayout(draft) })
@@ -261,21 +262,22 @@ export function CheckDesignsPanel({ editor, scope, close, onVisual }: {
                 <AppSelect
                   ariaLabel={en ? `Suggestion for ${label}` : `${label}的建议`}
                   value={choice.id}
-                  disabled={!row.editable}
+                  disabled={readOnly || !row.editable}
                   options={row.choices.map(item => ({
                     value: item.id,
                     label: `${item.name}${item.name === item.value ? '' : ` · ${item.value}`}${item.exact ? (en ? ' · Match' : ' · 完全匹配') : ''}`,
                   }))}
                   onChange={next => {
+                    if (readOnly) return
                     const ids = new Map(chosen?.report === report ? chosen.ids : undefined)
                     ids.set(row.id, next)
                     setChosen({ report, ids })
                     clearVisual()
                   }}
                 />
-                <button type="button" disabled={!row.editable} aria-label={previewLabel}
-                  onPointerEnter={() => showRow(row, choice)} onPointerLeave={() => showRow(row)}
-                  onFocus={() => showRow(row, choice)} onBlur={clearVisual}>{en ? 'Preview' : '预览'}</button>
+                <button type="button" disabled={readOnly || !row.editable} aria-label={previewLabel}
+                  onPointerEnter={() => { if (!readOnly) showRow(row, choice) }} onPointerLeave={() => showRow(row)}
+                  onFocus={() => { if (!readOnly) showRow(row, choice) }} onBlur={clearVisual}>{en ? 'Preview' : '预览'}</button>
                 <button type="button" disabled={readOnly || !row.editable} onClick={() => apply([row])}>{en ? 'Apply' : '应用'}</button>
               </div>}
             </article>

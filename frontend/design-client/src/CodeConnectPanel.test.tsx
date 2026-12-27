@@ -391,7 +391,7 @@ describe('Code Connect persistent desktop host', () => {
     expect(mapping?.getAttribute('data-stale')).toBe('true')
     expect(mapping?.querySelector('[data-testid="code-connect-mapping-stale"]')?.textContent).toContain('Stale')
     expect(mapping?.querySelector<HTMLButtonElement>('[data-testid="code-connect-edit"]')?.disabled).toBe(true)
-    expect(document.querySelector('[data-testid="code-connect-mapping-count"]')?.textContent).toContain('0 / 200')
+    expect(document.querySelector('[data-testid="code-connect-mapping-count"]')?.textContent).toContain('1 / 200 (1 stale)')
     await act(async () => mapping?.querySelector<HTMLButtonElement>('[data-testid="code-connect-remove"]')?.click())
     await flush()
     expect(remove).toHaveBeenCalledWith({ documentId: doc.id, nodeId: instance.id, label: 'React' })

@@ -1,6 +1,7 @@
 import { defaultLayout, defaultSizing, type AutoLayout, type DesignDocument, type DesignNode, type Sizing } from './model'
 import { peekChangedNodes } from './document-patch'
 import { projectedNode } from './immutable-document'
+import { clearNodeBindings } from './node-binding-cleanup'
 
 export function safeAlignment<T extends string>(value: T) {
   return value === 'unsafe-center' ? 'center' : value === 'unsafe-end' ? 'end' : value
@@ -36,11 +37,21 @@ export function switchToGridLayout(
 }
 
 export function setLayoutProperties(node: DesignNode, patch: Partial<AutoLayout>, sketch: boolean) {
+  const prevPadding = node.layout?.padding ?? defaultLayout().padding
   const layout = { ...defaultLayout(), ...node.layout }
   for (const [key, value] of Object.entries(patch)) {
     if (value === undefined) delete (layout as unknown as Record<string, unknown>)[key]
     else (layout as unknown as Record<string, unknown>)[key] = value
   }
+  const clearPaths: string[] = []
+  if ('gap' in patch && patch.gap !== undefined) clearPaths.push('layout.gap')
+  if ('lineGap' in patch && patch.lineGap !== undefined) clearPaths.push('layout.lineGap')
+  if ('padding' in patch && Array.isArray(patch.padding)) {
+    for (let i = 0; i < 4; i++) {
+      if (patch.padding[i] !== prevPadding[i]) clearPaths.push(`layout.padding.${i}`)
+    }
+  }
+  if (clearPaths.length) clearNodeBindings(node, clearPaths)
   if (layout.mode !== 'horizontal' && layout.align === 'baseline') layout.align = 'start'
   if (sketch) {
     // Official Sketch 2026.4.2 uses signed overflow for Center and End (#4616).

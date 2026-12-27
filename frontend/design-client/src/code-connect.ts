@@ -356,9 +356,24 @@ function documentStore(documentId: string, create: boolean): Map<string, CodeCon
   return created
 }
 
+function advanceLoadToken(documentId: string): number {
+  const token = ++loadSequence
+  loadTokens.set(documentId, token)
+  while (loadTokens.size > CODE_CONNECT_LIMITS.maxDocuments) {
+    const oldest = loadTokens.keys().next().value
+    if (typeof oldest !== 'string' || oldest === documentId) break
+    loadTokens.delete(oldest)
+  }
+  return token
+}
+
+function cloneMapping(mapping: CodeConnectMapping): CodeConnectMapping {
+  return { ...mapping }
+}
+
 export function listCodeConnectMappings(documentId: string): CodeConnectMapping[] {
   const store = documentStore(documentId, false)
-  return store ? [...store.values()] : []
+  return store ? Array.from(store.values(), cloneMapping) : []
 }
 
 type ValidCodeConnectDraft = {
@@ -382,11 +397,11 @@ function validateCodeConnectDraft(document: DesignDocument, input: CodeConnectDr
     return { ok: false, code: 'invalid_field', field: 'label' }
   }
   const trimmedComponentName = typeof componentName === 'string' ? componentName.trim() : ''
-  if (typeof componentName !== 'string' || !trimmedComponentName || componentName.length > CODE_CONNECT_LIMITS.maxComponentName) {
+  if (typeof componentName !== 'string' || !trimmedComponentName || componentName.length > CODE_CONNECT_LIMITS.maxComponentName || hasControlCharacters(componentName)) {
     return { ok: false, code: 'invalid_field', field: 'componentName' }
   }
   const trimmedSource = typeof source === 'string' ? source.trim() : ''
-  if (typeof source !== 'string' || !trimmedSource || source.length > CODE_CONNECT_LIMITS.maxSource) {
+  if (typeof source !== 'string' || !trimmedSource || source.length > CODE_CONNECT_LIMITS.maxSource || hasControlCharacters(source)) {
     return { ok: false, code: 'invalid_field', field: 'source' }
   }
   let snippet = ''
@@ -426,6 +441,9 @@ export function saveCodeConnectMapping(
 ): CodeConnectSaveResult {
   const checked = validateCodeConnectDraft(document, input)
   if (!checked.ok) return checked
+  if (options.revision !== undefined && (typeof options.revision !== 'number' || !Number.isSafeInteger(options.revision) || options.revision < 0)) {
+    return { ok: false, code: 'invalid_field' }
+  }
   const { nodeId, label, componentName, source, snippet, componentId } = checked
   const originalKey = typeof options.originalKey === 'string' && options.originalKey ? options.originalKey : undefined
   const existingStore = documentStore(document.id, false)
@@ -438,7 +456,7 @@ export function saveCodeConnectMapping(
   if (existing && key !== originalKey && !replace) {
     const same = existing.componentName === componentName && existing.source === source && existing.snippet === snippet
     if (originalKey) return { ok: false, code: 'mapping_conflict', field: 'label' }
-    if (same) return { ok: true, mapping: existing, created: false }
+    if (same) return { ok: true, mapping: cloneMapping(existing), created: false }
     return { ok: false, code: 'mapping_conflict', field: 'label' }
   }
   if (!existing && !originalKey && (existingStore?.size ?? 0) >= CODE_CONNECT_LIMITS.maxMappings) {
@@ -447,7 +465,7 @@ export function saveCodeConnectMapping(
 
   const store = documentStore(document.id, true)
   if (!store) return { ok: false, code: 'invalid_field', field: 'nodeId' }
-  const revision = typeof options.revision === 'number' && Number.isFinite(options.revision) ? options.revision : 0
+  const revision = options.revision ?? 0
   const mapping: CodeConnectMapping = {
     nodeId,
     componentId,
@@ -457,16 +475,18 @@ export function saveCodeConnectMapping(
     snippet,
     documentRevision: revision,
   }
+  advanceLoadToken(document.id)
   if (originalKey && originalKey !== key) store.delete(originalKey)
   const created = !existing && (!originalKey || originalKey !== key)
   store.set(key, mapping)
   notify()
-  return { ok: true, mapping, created }
+  return { ok: true, mapping: cloneMapping(mapping), created }
 }
 
 export function removeCodeConnectMapping(documentId: string, key: string): boolean {
   const store = documentStore(documentId, false)
   if (!store?.has(key)) return false
+  advanceLoadToken(documentId)
   store.delete(key)
   if (store.size === 0) stores.delete(documentId)
   notify()
@@ -506,8 +526,8 @@ function hostMapping(value: unknown): CodeConnectMapping | null {
   if (typeof nodeId !== 'string' || !nodeId.trim() || nodeId.length > CODE_CONNECT_LIMITS.maxNodeId || hasControlCharacters(nodeId)) return null
   if (typeof label !== 'string' || !label.trim() || label.length > CODE_CONNECT_LIMITS.maxLabel || hasControlCharacters(label)) return null
   if (typeof componentId !== 'string' || !componentId.trim() || componentId.length > CODE_CONNECT_LIMITS.maxNodeId || hasControlCharacters(componentId)) return null
-  if (typeof componentName !== 'string' || !componentName.trim() || componentName.length > CODE_CONNECT_LIMITS.maxComponentName) return null
-  if (typeof source !== 'string' || !source.trim() || source.length > CODE_CONNECT_LIMITS.maxSource) return null
+  if (typeof componentName !== 'string' || !componentName.trim() || componentName.length > CODE_CONNECT_LIMITS.maxComponentName || hasControlCharacters(componentName)) return null
+  if (typeof source !== 'string' || !source.trim() || source.length > CODE_CONNECT_LIMITS.maxSource || hasControlCharacters(source)) return null
   if (value.snippet !== undefined && (typeof value.snippet !== 'string' || value.snippet.length > CODE_CONNECT_LIMITS.maxSnippet)) return null
   if (typeof documentRevision !== 'number' || !Number.isSafeInteger(documentRevision) || documentRevision < 0) return null
   if (value.version !== undefined && (typeof value.version !== 'string' || !value.version.trim() || value.version.length > 256)) return null
@@ -535,7 +555,7 @@ function replaceDocumentMappings(documentId: string, mappings: readonly CodeConn
     return
   }
   const next = new Map<string, CodeConnectMapping>()
-  for (const mapping of mappings) next.set(codeConnectMappingKey(mapping.nodeId, mapping.label), mapping)
+  for (const mapping of mappings) next.set(codeConnectMappingKey(mapping.nodeId, mapping.label), cloneMapping(mapping))
   stores.delete(documentId)
   stores.set(documentId, next)
   while (stores.size > CODE_CONNECT_LIMITS.maxDocuments) {
@@ -551,7 +571,7 @@ function updateCachedMapping(documentId: string, mapping: CodeConnectMapping, or
   if (!store) return
   const key = codeConnectMappingKey(mapping.nodeId, mapping.label)
   if (originalKey && originalKey !== key) store.delete(originalKey)
-  store.set(key, mapping)
+  store.set(key, cloneMapping(mapping))
   notify()
 }
 
@@ -570,13 +590,7 @@ function removeCachedMapping(documentId: string, key: string) {
 export async function loadCodeConnectMappings(documentId: string): Promise<CodeConnectMapping[]> {
   const host = codeConnectHost()
   if (!host) return listCodeConnectMappings(documentId)
-  const token = ++loadSequence
-  loadTokens.set(documentId, token)
-  while (loadTokens.size > CODE_CONNECT_LIMITS.maxDocuments) {
-    const oldest = loadTokens.keys().next().value
-    if (typeof oldest !== 'string' || oldest === documentId) break
-    loadTokens.delete(oldest)
-  }
+  const token = advanceLoadToken(documentId)
   let response: unknown
   try {
     response = await host.list({ documentId })
@@ -599,7 +613,7 @@ export async function loadCodeConnectMappings(documentId: string): Promise<CodeC
   }
   if (loadTokens.get(documentId) !== token) return listCodeConnectMappings(documentId)
   replaceDocumentMappings(documentId, mappings)
-  return mappings
+  return mappings.map(cloneMapping)
 }
 
 function mapHostSaveError(response: unknown): CodeConnectSaveError {
@@ -624,6 +638,9 @@ export async function saveCodeConnectMappingPersisted(
 ): Promise<CodeConnectSaveResult> {
   const checked = validateCodeConnectDraft(document, input)
   if (!checked.ok) return checked
+  if (options.revision !== undefined && (typeof options.revision !== 'number' || !Number.isSafeInteger(options.revision) || options.revision < 0)) {
+    return { ok: false, code: 'invalid_field' }
+  }
   const host = codeConnectHost()
   if (!host) return saveCodeConnectMapping(document, input, options)
   const originalKey = typeof options.originalKey === 'string' && options.originalKey ? options.originalKey : undefined
@@ -632,8 +649,7 @@ export async function saveCodeConnectMappingPersisted(
   if (existingStore && !existingStore.has(key) && !originalKey && existingStore.size >= CODE_CONNECT_LIMITS.maxMappings) {
     return { ok: false, code: 'limit_reached', field: 'nodeId' }
   }
-  const revision = typeof options.revision === 'number' && Number.isSafeInteger(options.revision) && options.revision >= 0
-    ? options.revision : 0
+  const revision = options.revision ?? 0
   const payload = {
     documentId: document.id,
     nodeId: checked.nodeId,
@@ -646,6 +662,7 @@ export async function saveCodeConnectMappingPersisted(
     ...(originalKey ? { originalKey } : {}),
     ...(options.replace === true ? { replace: true } : {}),
   }
+  advanceLoadToken(document.id)
   let response: unknown
   try {
     response = await host.save(payload)
@@ -658,8 +675,9 @@ export async function saveCodeConnectMappingPersisted(
   if (!mapping || mapping.nodeId !== checked.nodeId || mapping.label !== checked.label || mapping.componentId !== checked.componentId) {
     return { ok: false, code: 'storage_error' }
   }
+  advanceLoadToken(document.id)
   updateCachedMapping(document.id, mapping, options.originalKey)
-  return { ok: true, mapping, created: responsePayload.created === true }
+  return { ok: true, mapping: cloneMapping(mapping), created: responsePayload.created === true }
 }
 
 /** Remove one mapping through the desktop host when available. */
@@ -670,6 +688,7 @@ export async function removeCodeConnectMappingPersisted(documentId: string, key:
   if (at <= 0 || at !== key.lastIndexOf('\u0000')) return false
   const nodeId = key.slice(0, at)
   const label = key.slice(at + 1)
+  advanceLoadToken(documentId)
   let response: unknown
   try {
     response = await host.remove({ documentId, nodeId, label })
@@ -680,6 +699,7 @@ export async function removeCodeConnectMappingPersisted(documentId: string, key:
   if (!payload || (payload.removed !== undefined && typeof payload.removed !== 'boolean')) {
     throw hostError(isRecord(response) ? response.code : undefined)
   }
+  advanceLoadToken(documentId)
   removeCachedMapping(documentId, key)
   return payload.removed !== false
 }

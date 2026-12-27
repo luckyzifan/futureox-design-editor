@@ -2586,7 +2586,7 @@ export function AnimationPanel({
           {sideOpen && (
             <aside className="animation-dock-side" data-testid="animation-dock-side" aria-label={tr('缓动与动效参数')}>
               <fieldset disabled={pageLocked} inert={pageLocked} style={{ minWidth: 0, padding: 0, margin: 0, border: 0 }}>
-                <EasingControls value={easing} onChange={changeEasing} durationMs={clip.durationMs} />
+                <EasingControls editor={editor} disabled={pageLocked} value={easing} onChange={changeEasing} durationMs={clip.durationMs} />
               </fieldset>
               <div className="animation-motion-settings" data-testid="motion-blur-controls">
                 <label>

@@ -481,6 +481,11 @@ export function validateFigmaOperation(operation) {
       if (key === 'opacity' && (value < 0 || value > 1)) return 'opacity must be between 0 and 1'
       if (key === 'fontSize' && value <= 0) return 'fontSize must be positive'
     }
+    if (operation.name !== undefined && typeof operation.name !== 'string') return 'name must be a string'
+    if (operation.text !== undefined && typeof operation.text !== 'string') return 'text must be a string'
+    if (operation.visible !== undefined && typeof operation.visible !== 'boolean') return 'visible must be a boolean'
+    if (operation.locked !== undefined && typeof operation.locked !== 'boolean') return 'locked must be a boolean'
+    if (operation.fills !== undefined && (!Array.isArray(operation.fills) || !operation.fills.every(isRecord))) return 'fills must be an array of paint objects'
   }
   if ((op === 'create' || op === 'move') && operation.index !== undefined &&
       (!Number.isSafeInteger(operation.index) || operation.index < 0)) return 'index must be a nonnegative integer'
@@ -498,6 +503,7 @@ export function validateFigmaOperation(operation) {
     if (operation.fill !== undefined && operation.fills !== undefined) return 'Pass fill or fills, not both'
     if (operation.fill !== undefined && solidFill(operation.fill).error) return solidFill(operation.fill).error
     if (operation.parentId !== undefined && asId(operation.parentId, 'parentId')) return asId(operation.parentId, 'parentId')
+    if (operation.id !== undefined && asId(operation.id, 'id')) return asId(operation.id, 'id')
     return null
   }
   if (op === 'update') {
@@ -523,6 +529,7 @@ export function validateFigmaOperation(operation) {
     const extra = own(operation, ['op', 'nodeIds', 'pageId'])
     if (extra.length) return `select does not accept ${extra.join(', ')}`
     if (!Array.isArray(operation.nodeIds)) return 'select requires nodeIds'
+    if (operation.pageId !== undefined && asId(operation.pageId, 'pageId')) return asId(operation.pageId, 'pageId')
     return null
   }
   if (op === 'move') {

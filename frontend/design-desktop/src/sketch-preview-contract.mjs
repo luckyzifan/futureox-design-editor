@@ -12,7 +12,8 @@ function number(value, max = 1e7, min = -max) { is(typeof value === 'number' && 
 function integer(value, max, min = 0) { number(value, max, min); is(Number.isInteger(value)); return value }
 function tuple(value, length, max = 1e7) { is(Array.isArray(value) && value.length === length); value.forEach(v => number(v, max)); return value }
 function empty(value) { is(Array.isArray(value) && value.length === 0) }
-function name(value) { is(typeof value === 'string' && value.length > 0 && value.length <= 128 && !/[\u0000-\u001f]/.test(value) && !['__proto__', 'constructor', 'prototype'].includes(value)); return value }
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+function name(value) { is(typeof value === 'string' && value.length > 0 && value.length <= 128 && !/[\u0000-\u001f\u007f]/.test(value) && !FORBIDDEN_KEYS.has(value)); return value }
 function rect(value) {
   record(value, ['x', 'y', 'w', 'h']); integer(value.x, 512); integer(value.y, 384)
   integer(value.w, 512); integer(value.h, 384); is(value.x + value.w <= 512 && value.y + value.h <= 384)
@@ -93,8 +94,10 @@ function alphaLinear(paint, node, colors) {
   let error = 0
   values.forEach((value, i) => {
     const scaled = value * scale
-    is(Number.isFinite(scaled) && Math.abs(scaled) < 2 ** 61)
-    is(coefficients[i] === BigInt(tiesEven(scaled)))
+    is(Number.isFinite(scaled) && Math.abs(scaled) <= Number.MAX_SAFE_INTEGER)
+    const rounded = tiesEven(scaled)
+    is(Number.isSafeInteger(rounded))
+    is(coefficients[i] === BigInt(rounded))
     error += Math.abs(value - Number(coefficients[i]) / scale) * (i < 2 ? 32768 : 1)
   })
   is(error <= 1e-8)
@@ -102,7 +105,9 @@ function alphaLinear(paint, node, colors) {
 export function admitSketchPreview(frameJson, expectedOwner, expectedRevision = 0) {
   is(typeof frameJson === 'string' && frameJson.length <= MAX_PREVIEW_BYTES)
   is(Buffer.byteLength(frameJson, 'utf8') <= MAX_PREVIEW_BYTES)
-  const frame = record(JSON.parse(frameJson), ['owner', 'revision', 'page_id', 'scene'])
+  let parsed
+  try { parsed = JSON.parse(frameJson) } catch { bad() }
+  const frame = record(parsed, ['owner', 'revision', 'page_id', 'scene'])
   const owner = record(frame.owner, ['kernel_id', 'document_schema', 'document_id', 'session_epoch'])
   is(owner.kernel_id === 'sketch' && owner.document_schema === 'sketch-native-v1')
   name(owner.document_id); integer(owner.session_epoch, Number.MAX_SAFE_INTEGER, 1)
@@ -127,8 +132,12 @@ export function admitSketchPreview(frameJson, expectedOwner, expectedRevision = 
   const ids = Object.keys(s.nodes); is(ids.length <= 128)
   is(Array.isArray(s.roots) && s.roots.length === ids.length && new Set(s.roots).size === ids.length)
   is(s.roots.every(id => typeof id === 'string' && Object.hasOwn(s.nodes, id)))
-  const colors = s.colors || {}; is(colors && typeof colors === 'object' && !Array.isArray(colors) && Object.keys(colors).length <= 256)
-  for (const [key, color] of Object.entries(colors)) { is(key.length < 256); tuple(color, 4, 1).forEach(v => is(v >= 0)) }
+  const colors = s.colors === undefined ? {} : s.colors
+  is(colors && typeof colors === 'object' && !Array.isArray(colors) && Object.keys(colors).length <= 256)
+  for (const [key, color] of Object.entries(colors)) {
+    is(key.length > 0 && key.length < 256 && !/[\u0000-\u001f\u007f]/.test(key) && !FORBIDDEN_KEYS.has(key))
+    tuple(color, 4, 1).forEach(v => is(v >= 0))
+  }
   let paintCount = 0
   for (const id of ids) {
     name(id)

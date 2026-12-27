@@ -566,26 +566,49 @@ export async function buildSketchLibraryUpdatePackage(
     variable.values = aligned
   }
   const previousSystem = previous?.designSystem
-  if (previousSystem) {
-    const tryResolveFallback = (alias: string, collection: string, mode: string) => {
+  const nextSystem = next.document.designSystem
+  const tryResolveFallback = (alias: string, collection: string, mode: string, collectionHint?: string) => {
+    for (const sourceSystem of [previousSystem, nextSystem]) {
+      if (!sourceSystem || !Object.hasOwn(sourceSystem.variables, alias)) continue
+      const aliasCol = sourceSystem.variables[alias].collection
+      const modes = {
+        ...sourceSystem.activeModes,
+        [collection]: mode,
+        ...(aliasCol ? { [aliasCol]: mode } : {}),
+      }
       try {
-        return variableValue(
-          previousSystem,
-          alias,
-          { ...previousSystem.activeModes, [collection]: mode },
-        )
+        return variableValue(sourceSystem, alias, modes, new Set(), collectionHint)
       } catch {
-        return undefined
+        continue
       }
     }
-    for (const variable of Object.values(mergedSystem.variables)) {
-      for (const [mode, val] of Object.entries(variable.values)) {
+    return undefined
+  }
+  for (const variable of Object.values(mergedSystem.variables)) {
+    for (const [mode, val] of Object.entries(variable.values)) {
+      if (!val || typeof val !== 'object' || !('alias' in val)) continue
+      if (Object.hasOwn(mergedSystem.variables, val.alias)) continue
+      const resolved = tryResolveFallback(val.alias, variable.collection, mode)
+      if (resolved !== undefined) variable.values[mode] = resolved
+    }
+  }
+  for (const [colId, col] of Object.entries(mergedSystem.collections)) {
+    if (!col.overrides) continue
+    for (const [varId, modeMap] of Object.entries(col.overrides)) {
+      if (!modeMap || typeof modeMap !== 'object' || !Object.hasOwn(mergedSystem.variables, varId)) {
+        delete col.overrides[varId]
+        continue
+      }
+      for (const [mode, val] of Object.entries(modeMap)) {
         if (!val || typeof val !== 'object' || !('alias' in val)) continue
         if (Object.hasOwn(mergedSystem.variables, val.alias)) continue
-        const resolved = tryResolveFallback(val.alias, variable.collection, mode)
-        if (resolved !== undefined) variable.values[mode] = resolved
+        const resolved = tryResolveFallback(val.alias, colId, mode, colId)
+        if (resolved !== undefined) modeMap[mode] = resolved
+        else delete modeMap[mode]
       }
+      if (!Object.keys(modeMap).length) delete col.overrides[varId]
     }
+    if (!Object.keys(col.overrides).length) delete col.overrides
   }
   const built = await publishLibrary(merged, next.version, true)
   return {

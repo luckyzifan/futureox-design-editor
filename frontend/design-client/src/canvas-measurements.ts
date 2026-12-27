@@ -42,15 +42,29 @@ const encloses = (outer: Bounds, inner: Bounds) => outer.x <= inner.x + EPS && o
 const segment = (x: number, y: number, u: number, v: number, axis: MeasurementAxis): Measurement =>
   ({ from: { x, y }, to: { x: u, y: v }, distance: Math.hypot(u - x, v - y), axis })
 
-/** Project the two text edges onto the canvas Y axis; keep the box's X extent. */
+/** Transform the local text cap-height-to-baseline rectangle through the full
+ * 2D affine matrix so both X and Y bounds clip accurately at any rotation. */
 export function textMeasurementBounds(box: Bounds, width: number, matrix: Matrix, text: TextVerticalMeasurement): Bounds {
-  const [, b, , d, , originY] = matrix
-  const left = Math.min(0, b * width), right = Math.max(0, b * width)
-  const baseline = originY + d * text.baselineY
-  const cap = text.capY === null ? null : originY + d * text.capY
-  const top = d < 0 ? baseline + left : cap === null ? box.y : cap + left
-  const bottom = d >= 0 ? baseline + right : cap === null ? box.y + box.height : cap + right
-  return Number.isFinite(top) && Number.isFinite(bottom) && bottom > top ? { ...box, y: top, height: bottom - top } : box
+  const y0 = text.capY ?? 0
+  const y1 = text.baselineY
+  if (!Number.isFinite(width) || width < 0 || !Number.isFinite(y0) || !Number.isFinite(y1) || !(y1 > y0) || !matrix.every(Number.isFinite)) {
+    return box
+  }
+  const [a, b, c, d, tx, ty] = matrix
+  const p0x = c * y0 + tx, p0y = d * y0 + ty
+  const p1x = a * width + c * y0 + tx, p1y = b * width + d * y0 + ty
+  const p2x = a * width + c * y1 + tx, p2y = b * width + d * y1 + ty
+  const p3x = c * y1 + tx, p3y = d * y1 + ty
+  const minX = Math.min(p0x, p1x, p2x, p3x)
+  const maxX = Math.max(p0x, p1x, p2x, p3x)
+  const minY = Math.min(p0y, p1y, p2y, p3y)
+  const maxY = Math.max(p0y, p1y, p2y, p3y)
+  const nextWidth = maxX - minX
+  const nextHeight = maxY - minY
+  if (![minX, minY, nextWidth, nextHeight].every(Number.isFinite) || (nextWidth <= EPS && nextHeight <= EPS)) {
+    return box
+  }
+  return { x: minX, y: minY, width: nextWidth, height: nextHeight }
 }
 
 const spanOverlap = (a0: number, a1: number, b0: number, b1: number) => Math.min(a1, b1) - Math.max(a0, b0)
@@ -239,7 +253,8 @@ export function spacingDiagram(selection: Bounds, target: Bounds, zoom = 1, unit
       ? { ...segment(along - distance / 2, (cross0 + cross1) / 2, along + distance / 2, (cross0 + cross1) / 2, 'horizontal'), tick: true, role: 'gap' }
       : { ...segment((cross0 + cross1) / 2, along - distance / 2, (cross0 + cross1) / 2, along + distance / 2, 'vertical'), tick: true, role: 'gap' }
     const label = formattedDistance(distance, unit)
-    const next: SpacingPill[] = distance * scale < 18
+    const dual = distance * scale < 18 && cross1 - cross0 > EPS
+    const next: SpacingPill[] = dual
       ? horizontal
         ? [
             { text: label, anchor: { x: along, y: cross0 }, offset: { x: 0, y: -12 } },
@@ -267,11 +282,27 @@ export function spacingDiagram(selection: Bounds, target: Bounds, zoom = 1, unit
     return separatedGap(gap, (top.y + top.height + bottom.y) / 2, x0, x1, false)
   }
   const gaps = measureBounds(selection, target).map(item => ({ ...item, tick: true, role: 'gap' as const }))
+  const extensions: Measurement[] = []
   for (const line of gaps) {
     const placed = measurementLabel(line, scale, unit)
     pills.push({ text: formattedDistance(line.distance, unit), anchor: placed.anchor, offset: placed.offset })
+    if (line.axis === 'horizontal') {
+      const tx = selRight <= target.x + EPS ? target.x : tgtRight
+      if (line.from.y < target.y - EPS) {
+        extensions.push({ ...segment(tx, line.from.y, tx, target.y, 'vertical'), tick: false, role: 'box', dash: true })
+      } else if (line.from.y > tgtBottom + EPS) {
+        extensions.push({ ...segment(tx, tgtBottom, tx, line.from.y, 'vertical'), tick: false, role: 'box', dash: true })
+      }
+    } else {
+      const ty = selBottom <= target.y + EPS ? target.y : tgtBottom
+      if (line.from.x < target.x - EPS) {
+        extensions.push({ ...segment(line.from.x, ty, target.x, ty, 'horizontal'), tick: false, role: 'box', dash: true })
+      } else if (line.from.x > tgtRight + EPS) {
+        extensions.push({ ...segment(tgtRight, ty, line.from.x, ty, 'horizontal'), tick: false, role: 'box', dash: true })
+      }
+    }
   }
-  return { lines: [...outline, ...gaps], pills }
+  return { lines: [...outline, ...extensions, ...gaps], pills }
 }
 
 /** Gap from a selection box to one axis-aligned ruler guide.
@@ -393,9 +424,8 @@ export function anchorPlacementBox(from: Point, to: Point, unit: DevUnit = 'px')
     edge(x0, y0, x0, y1, 'vertical'),
   ].filter(item => item.distance > EPS)
   const pills: SpacingPill[] = []
-  const mid = { x: (x0 + x1) / 2, y: (y0 + y1) / 2 }
-  if (width > EPS) pills.push({ text: formattedDistance(width, unit), anchor: mid, offset: { x: 0, y: -14 } })
-  if (height > EPS) pills.push({ text: formattedDistance(height, unit), anchor: mid, offset: { x: 14, y: 0 } })
+  if (width > EPS) pills.push({ text: formattedDistance(width, unit), anchor: { x: (x0 + x1) / 2, y: y0 }, offset: { x: 0, y: -14 } })
+  if (height > EPS) pills.push({ text: formattedDistance(height, unit), anchor: { x: x1, y: (y0 + y1) / 2 }, offset: { x: 14, y: 0 } })
   return { lines, pills }
 }
 

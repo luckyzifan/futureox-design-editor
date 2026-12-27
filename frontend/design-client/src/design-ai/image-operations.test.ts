@@ -56,7 +56,7 @@ test('a traced frame commits editable vector paths in one undo entry without cha
   const doc = blank('Trace QA')
   const image = node('rectangle', 20, 30, 100, 80)
   image.name = 'Source image'
-  image.fills = [{ ...paint('#ffffff'), kind: 'image', image: 'data:image/png;base64,AAAA', fit: 'cover' }]
+  image.fills = [{ ...paint('#ffffff'), kind: 'image', image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', fit: 'cover' }]
   doc.nodes[image.id] = image
   doc.pages[0].children = [image.id]
   const editor = new Editor(doc)
@@ -84,7 +84,7 @@ test('expand keeps the source pixels and changes only the image canvas once', ()
   const doc = blank('Expand QA')
   const image = node('rectangle', 10, 10, 160, 100)
   image.name = 'Poster'
-  image.fills = [{ ...paint('#ffffff'), kind: 'image', image: 'data:image/png;base64,AAAA', fit: 'cover' }]
+  image.fills = [{ ...paint('#ffffff'), kind: 'image', image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', fit: 'cover' }]
   doc.nodes[image.id] = image
   doc.pages[0].children = [image.id]
   const editor = new Editor(doc)
@@ -94,7 +94,7 @@ test('expand keeps the source pixels and changes only the image canvas once', ()
   const next = editor.state.doc.nodes[image.id]
   expect(next.width).toBe(177.78)
   expect(next.height).toBe(100)
-  expect(next.fills[0]).toMatchObject({ kind: 'image', fit: 'contain', image: 'data:image/png;base64,AAAA' })
+  expect(next.fills[0]).toMatchObject({ kind: 'image', fit: 'contain', image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' })
   expect(editor.canUndo).toBe(true)
   editor.undo()
   expect(editor.state.doc.nodes[image.id]).toMatchObject({ width: 160, height: 100 })
@@ -109,7 +109,7 @@ test('issue #3192: commitTracedImage places traced frame beside a nested image i
   parent.name = 'Card Frame'
   const image = node('rectangle', 20, 30, 100, 80)
   image.name = 'Nested Photo'
-  image.fills = [{ ...paint('#ffffff'), kind: 'image', image: 'data:image/png;base64,AAAA', fit: 'cover' }]
+  image.fills = [{ ...paint('#ffffff'), kind: 'image', image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', fit: 'cover' }]
   parent.children = [image.id]
   doc.nodes[parent.id] = parent
   doc.nodes[image.id] = image
@@ -189,7 +189,7 @@ function stubExpandCanvas(sourcePixels: PixelImage) {
     })
     Object.defineProperty(canvas, 'toDataURL', {
       configurable: true,
-      value: () => 'data:image/png;base64,iVBORw0KGgo=',
+      value: () => 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
     })
     return canvas
   })
@@ -260,7 +260,7 @@ test('issue #3193: mirror-expanding a cropped cover image preserves adjust and k
   image.fills = [{
     ...paint('#ffffff'),
     kind: 'image',
-    image: 'data:image/png;base64,AAAA',
+    image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
     fit: 'cover',
     transform: initialTransform,
     adjust,
@@ -307,7 +307,7 @@ test('issue #3193: mirror-expanding a cover image with active tile preserves til
   image.fills = [{
     ...paint('#ffffff'),
     kind: 'image',
-    image: 'data:image/png;base64,iVBORw==',
+    image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
     fit: 'cover',
     adjust,
     tile,
@@ -322,7 +322,7 @@ test('issue #3193: mirror-expanding a cover image with active tile preserves til
   expect(next.height).toBe(100)
   expect(next.fills[0].tile).toEqual(tile)
   expect(next.fills[0].adjust).toEqual(adjust)
-  expect(next.fills[0].image).toBe('data:image/png;base64,iVBORw==')
+  expect(next.fills[0].image).toBe('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==')
   editor.dispose()
 })
 test('issue #4489: transparent expand clears an authored crop transform so the contained image is not distorted', () => {
@@ -332,7 +332,7 @@ test('issue #4489: transparent expand clears an authored crop transform so the c
   image.fills = [{
     ...paint('#ffffff'),
     kind: 'image',
-    image: 'data:image/png;base64,AAAA',
+    image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
     fit: 'cover',
     transform: [0.5, 0, 0, 0.5, 0.25, 0.25],
   }]

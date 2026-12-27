@@ -466,9 +466,14 @@ export function pruneDemotedFrameTargets(
       if (action.target && demoted.has(action.target) && disallowed.has(action.kind)) return []
       if (action.kind !== 'if') return [action]
       const thenActions = action.thenActions ? prune(action.thenActions) : undefined
+      const elseIf = action.elseIf?.map(b => {
+        const actions = prune(b.actions)
+        return actions !== b.actions ? { ...b, actions } : b
+      })
       const elseActions = action.elseActions ? prune(action.elseActions) : undefined
-      return thenActions !== action.thenActions || elseActions !== action.elseActions
-        ? [{ ...action, thenActions, elseActions }] : [action]
+      return thenActions !== action.thenActions || elseActions !== action.elseActions ||
+        (elseIf && elseIf.some((b, idx) => b !== action.elseIf?.[idx]))
+        ? [{ ...action, thenActions, ...(elseIf ? { elseIf } : {}), elseActions }] : [action]
     })
     return kept.length === items.length && kept.every((action, i) => action === items[i]) ? items : kept
   }
@@ -617,7 +622,9 @@ function springParamsForEasing(kind: PrototypeEasing, override?: SpringParams): 
   }
   return override && Number.isFinite(override.mass) && override.mass > 0 &&
     Number.isFinite(override.stiffness) && override.stiffness > 0 &&
-    Number.isFinite(override.damping) && override.damping > 0 ? override : fallback
+    Number.isFinite(override.damping) && override.damping > 0 &&
+    (override.initialVelocity === undefined || (Number.isFinite(override.initialVelocity) && Math.abs(override.initialVelocity) <= 1e6))
+    ? override : fallback
 }
 export function prototypeEase(
   kind: PrototypeEasing | undefined,
@@ -653,20 +660,18 @@ export function prototypeEase(
     const mass = Math.max(0.01, sp.mass)
     const omega = Math.sqrt(sp.stiffness / mass)
     const zeta = sp.damping / (2 * Math.sqrt(sp.stiffness * mass))
+    const v0 = typeof sp.initialVelocity === 'number' && Number.isFinite(sp.initialVelocity) ? sp.initialVelocity : 0
     const evalSpring = (time: number) => {
-      if (Math.abs(zeta - 1) < 1e-7) return 1 - (1 + omega * time) * Math.exp(-omega * time)
+      if (Math.abs(zeta - 1) < 1e-7) return 1 + (-1 + (v0 - omega) * time) * Math.exp(-omega * time)
       if (zeta < 1) {
         const wo = omega * Math.sqrt(1 - zeta * zeta)
-        return (
-          1 -
-          Math.exp(-zeta * omega * time) *
-            (Math.cos(wo * time) + (zeta * omega * Math.sin(wo * time)) / wo)
-        )
+        return 1 + Math.exp(-zeta * omega * time) * (-Math.cos(wo * time) + ((v0 - zeta * omega) / wo) * Math.sin(wo * time))
       }
       const q = Math.sqrt(zeta * zeta - 1)
       const r1 = -omega / (zeta + q)
       const r2 = -omega * (zeta + q)
-      return 1 - (r2 * Math.exp(r1 * time) - r1 * Math.exp(r2 * time)) / (r2 - r1)
+      const c1 = (v0 + r2) / (r1 - r2)
+      return 1 + c1 * Math.exp(r1 * time) + (-1 - c1) * Math.exp(r2 * time)
     }
     const end = evalSpring(seconds)
     return evalSpring(t * seconds) + t * (1 - end)

@@ -4,7 +4,7 @@
 // and then succeeds moments later. The Rust side retries the same errors.
 import { randomBytes } from 'node:crypto'
 import { constants, renameSync } from 'node:fs'
-import { copyFile, mkdir, open, rename as renameAsync, rm } from 'node:fs/promises'
+import { chmod, copyFile, mkdir, open, rename as renameAsync, rm } from 'node:fs/promises'
 import path from 'node:path'
 
 const TRANSIENT_RENAME_CODES = new Set(['EACCES', 'EPERM', 'EBUSY', 'EEXIST'])
@@ -62,14 +62,30 @@ export async function copyFileAtomic(sourcePath, targetPath, {
   random = randomBytes,
 } = {}) {
   const dir = path.dirname(targetPath)
+  await mkdir(dir, { recursive: true })
   const tmp = path.join(dir, `.${path.basename(targetPath)}.${process.pid}.${random(12).toString('hex')}.tmp`)
   let handle = null
   try {
     await copy(sourcePath, tmp, constants.COPYFILE_EXCL)
-    handle = await openFile(tmp, constants.O_RDWR | (platform === 'win32' ? 0 : (constants.O_NOFOLLOW || 0)))
+    let restoredReadOnly = false
+    if (platform === 'win32') {
+      // Win32 FlushFileBuffers requires GENERIC_WRITE; if the source had the
+      // read-only attribute, temporarily clear it on the private temp copy.
+      try {
+        handle = await openFile(tmp, constants.O_RDWR)
+      } catch (error) {
+        if (error?.code !== 'EACCES' && error?.code !== 'EPERM') throw error
+        await chmod(tmp, 0o600)
+        restoredReadOnly = true
+        handle = await openFile(tmp, constants.O_RDWR)
+      }
+    } else {
+      handle = await openFile(tmp, constants.O_RDONLY | (constants.O_NOFOLLOW || 0))
+    }
     await handle.sync()
     await handle.close()
     handle = null
+    if (restoredReadOnly) await chmod(tmp, 0o444)
     await renameWithRetry(tmp, targetPath, { rename, wait, platform })
   } catch (error) {
     if (handle) await handle.close().catch(() => {})

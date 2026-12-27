@@ -6,6 +6,7 @@ import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import type { Editor } from './engine'
 import type { DesignDocument } from './model'
 import { allParents } from './geometry'
+import { isProtectedPage } from './protected-node'
 import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import { SketchLibraryActions } from './SketchLibraryActions'
 import { assetLink, editLibrary } from './sketch-library-links'
@@ -162,8 +163,12 @@ export function SketchAssetBrowser({
   const visibleIndex = useMemo(() => new Map(visible.map((item, index) => [item.id, index])), [visible])
   const selectedIds = new Set(selected)
   const targets = visible.filter(a => selectedIds.has(a.id))
-  const editableRows = (rows: Asset[]) => rows.filter(a => editableAsset(doc, category, a.id)?.name === a.name)
-  const canEdit = (rows: Asset[]) => !!editor && rows.length > 0 && rows.every(a => editableAsset(doc, category, a.id)?.name === a.name)
+  const readOnly = !!editor?.readOnly
+  const pageProtected = !!editor && isProtectedPage(editor.state.doc, editor.state.page)
+  const editableRows = (rows: Asset[]) =>
+    readOnly ? [] : rows.filter(a => editableAsset(doc, category, a.id)?.name === a.name)
+  const canEdit = (rows: Asset[]) =>
+    !!editor && !readOnly && rows.length > 0 && rows.every(a => editableAsset(doc, category, a.id)?.name === a.name)
   const editable = canEdit(targets)
   const local = editable && canManageAssets(doc, category, targets)
   const focusList = () => list.current?.focus({ preventScroll: true })
@@ -275,9 +280,11 @@ export function SketchAssetBrowser({
         setFolder(directory(parent))
         focusList()
       }
-    } else if (action === 'undo') editor.undo()
-    else if (action === 'redo') editor.redo()
-    else return false
+    } else if (action === 'undo') {
+      if (!readOnly) editor.undo()
+    } else if (action === 'redo') {
+      if (!readOnly) editor.redo()
+    } else return false
     return true
   }
   async function copyCss(items: Asset[]) {
@@ -288,7 +295,13 @@ export function SketchAssetBrowser({
       const className = slug(item.name)
       if (category === 'color') {
         const c = item.color && colorFields(item.color, doc.colorManagement?.documentSpace)
-        const value = c ? '#' + c.hex + (c.percent !== 100 ? '' : '') : item.color ?? '#000000'
+        const value = c
+          ? (c.space === 'display-p3'
+              ? `color(display-p3 ${c.channels.map(n => +n.toFixed(6)).join(' ')}${c.alpha < 1 ? ` / ${+c.alpha.toFixed(6)}` : ''})`
+              : c.alpha < 1
+                ? `rgba(${c.bytes[0]}, ${c.bytes[1]}, ${c.bytes[2]}, ${+c.alpha.toFixed(4)})`
+                : '#' + c.hex)
+          : item.color ?? '#000000'
         texts.push(`.${className} {\n  color: ${value};\n}`)
       } else if (category === 'layer' || category === 'text') {
         const style = doc.designSystem?.styles[item.id]
@@ -469,7 +482,8 @@ export function SketchAssetBrowser({
   const selectedVariantPreview = targets.length === 1 && variantPreview?.assetId === targets[0].id
     ? variantPreview.variantId
     : undefined
-  const canInsertSelection = targets.length > 0 && (!!editor || category === 'symbols')
+  const canInsert = !readOnly && !pageProtected && (!!editor || category === 'symbols')
+  const canInsertSelection = targets.length > 0 && canInsert
   return (
     <div
       className="sketch-asset-body"
@@ -1059,7 +1073,8 @@ export function SketchAssetBrowser({
           onClose={() => setMenu(undefined)}
         >
           {targets.length === 1 && (
-            <button type="button" role="menuitem" data-menu-command="asset-insert" onClick={() => { const item = targets[0]; setMenu(undefined); insert(item) }}>
+            <button type="button" role="menuitem" data-menu-command="asset-insert" disabled={!canInsert}
+              onClick={() => { if (!canInsert) return; const item = targets[0]; setMenu(undefined); insert(item) }}>
               {t('置入', 'Insert')}
             </button>
           )}

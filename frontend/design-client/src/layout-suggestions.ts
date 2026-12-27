@@ -7,12 +7,14 @@ import { SelectionCommandError } from './commands/selection-command'
 import { cloneValue } from './draft'
 import { allParents, multiply, translate } from './geometry'
 import { hasDirectMaskChild, hasSketchGroupTint } from './layout-guard-helpers'
-import { container, defaultLayout, type AutoLayout, type DesignDocument, type DesignNode } from './model'
+import { container, defaultLayout, defaultSizing, type AutoLayout, type DesignDocument, type DesignNode } from './model'
 import { unbindNodeProperties } from './node-bindings'
 import { slotRootAssignment } from './node-edit-guards'
 import { createProtectedNodeScope, protectedNodeReason } from './protected-node'
 import { frameCropPatches } from './selection-properties'
 import { utf8ByteLength } from './shared/encoding'
+import { isSketchHotspot } from './sketch-hotspot'
+import { deleteSketchNodeBinding, sketchOrdinaryGroupBinding } from './sketch-node-bindings'
 
 export const LAYOUT_SUGGESTION_LIMIT = 1000
 const EPS = 1e-9
@@ -33,6 +35,8 @@ const NON_GEOMETRY_BINDING_EXACT = new Set([
 ])
 const NON_GEOMETRY_BINDING_PREFIX =
   /^(?:fills|strokes|strokeWeights|effects|radii|textStyle|textRuns|layout|layoutGrid|layoutGrids|componentOverrides|componentVariants)\./
+const hasBoundLayoutRule = (n: DesignNode) =>
+  Object.keys(n.bindings || {}).some(path => path === 'layout' || path.startsWith('layout.'))
 const hasBoundLayoutGeometry = (n: DesignNode) =>
   Object.keys(n.bindings || {}).some(path =>
     !NON_GEOMETRY_BINDING_EXACT.has(path) &&
@@ -97,7 +101,7 @@ function grid(frame: DesignNode, children: DesignNode[], boxOf: BoxReader): Layo
     rows[rows.length - 1].push(n)
   }
   const cols = rows[0].length
-  if (rows.length < 2 || cols < 2 || cols > 100 || rows.some(row => row.length !== cols)) return
+  if (rows.length < 2 || rows.length > 64 || cols < 2 || cols > 64 || rows.some(row => row.length !== cols)) return
   const xs = rows[0].map(n => boxOf(n).x)
   if (rows.some(row => row.some((n, i) => !near(boxOf(n).x, xs[i])))) return
   const itemW = boxOf(order[0]).width, itemH = boxOf(order[0]).height
@@ -105,7 +109,13 @@ function grid(frame: DesignNode, children: DesignNode[], boxOf: BoxReader): Layo
   const ys = rows.map(row => boxOf(row[0]).y), lineGaps = ys.slice(1).map((y, i) => y - ys[i] - itemH)
   const pad = padding(frame, order, boxOf)
   if (!pad || !uniform(gaps) || !uniform(lineGaps) || [...gaps, ...lineGaps].some(v => v < 0 || v > 1e5)) return
-  return { frameId: frame.id, order: rows.flat().map(n => n.id), layout: { ...defaultLayout(), mode: 'grid', columns: cols, gap: gaps[0], lineGap: lineGaps[0], padding: pad } }
+  const tracks = itemW >= 0 && itemW <= 1e5 && itemH >= 0 && itemH <= 1e5
+    ? {
+        gridColumns: Array.from({ length: cols }, () => ({ mode: 'fixed' as const, value: itemW })),
+        gridRows: Array.from({ length: rows.length }, () => ({ mode: 'fixed' as const, value: itemH })),
+      }
+    : {}
+  return { frameId: frame.id, order: rows.flat().map(n => n.id), layout: { ...defaultLayout(), mode: 'grid', columns: cols, gap: gaps[0], lineGap: lineGaps[0], padding: pad, ...tracks } }
 }
 function inspect(doc: DesignDocument, frameId: string): DesignNode[] {
   const root = doc.nodes[frameId]
@@ -199,15 +209,15 @@ export function previewLayoutSuggestion(doc: DesignDocument, frameId: string): L
     if (frame.mask || frame.booleanOperation || hasDirectMaskChild(doc, frame) || hasSketchGroupTint(frame)) {
       warningById.set(frame.id, { text: `${frame.name}: masked children or group tint require explicit layout editing`, display: { key: 'explicit-edit-required', frameName: frame.name } }); continue
     }
-    if (hasBoundLayoutGeometry(frame) || frame.board || frame.connector || frame.textPath) {
+    if (hasBoundLayoutGeometry(frame) || hasBoundLayoutRule(frame) || frame.board || frame.connector || frame.textPath || (frame.kind === 'group' && frame.repeat)) {
       warningById.set(frame.id, { text: `${frame.name}: bound or dependent layout geometry requires explicit layout editing`, display: { key: 'explicit-edit-required', frameName: frame.name } }); continue
     }
     if (frame.layout && frame.layout.mode !== 'none') continue
     const children = frame.children
       .map(id => doc.nodes[id])
-      .filter(n => n.visible && !n.sizing?.absolute && n.kind !== 'slice')
+      .filter(n => n.visible && !n.sizing?.absolute && n.kind !== 'slice' && !isSketchHotspot(doc, n))
     if (children.length < 2) continue
-    if (!fixed(frame) || children.some(n => n.locked || !fixed(n) || !axisAligned(n) || hasSpecialChildSizing(n) || hasBoundLayoutGeometry(n) || n.board || n.connector || n.textPath)) {
+    if (!fixed(frame) || (frame.kind === 'group' && !axisAligned(frame)) || children.some(n => n.locked || !fixed(n) || !axisAligned(n) || hasSpecialChildSizing(n) || hasBoundLayoutGeometry(n) || n.board || n.connector || n.textPath)) {
       warningById.set(frame.id, { text: `${frame.name}: locked, transformed or responsive children require explicit layout editing`, display: { key: 'explicit-edit-required', frameName: frame.name } }); continue
     }
     const candidate = stack(frame, children, 0, boxOf) ?? stack(frame, children, 1, boxOf) ?? grid(frame, children, boxOf)
@@ -233,7 +243,11 @@ export function previewLayoutSuggestion(doc: DesignDocument, frameId: string): L
     if (candidate) changes.push(candidate)
   }
   const suggestions: LayoutSuggestion[] = changes.length ? [{ id: 'preserve-geometry', label: changes.length > 1 ? 'Nested layouts' : changes[0].layout.mode, confidence: 1, explanation: ['Regular geometry matches to numerical precision; coordinates and sizes are preserved.', 'Existing nested containers are inferred independently; hidden and absolute children retain their slots.', ...changes.map(c => `${doc.nodes[c.frameId].name}: ${c.layout.mode}, gap ${c.layout.gap}, alignment ${c.layout.align}`)], changes }] : []
-  if (rootGrid) suggestions.push({ id: 'wrapped-rows', label: 'Wrapped rows', confidence: 0.85, explanation: ['The same regular geometry also fits wrapped horizontal rows.', 'Choose grid for stable columns, or wrap for flow that adapts to available width.'], changes: changes.map(c => c === rootGrid ? { ...c, layout: { ...c.layout, mode: 'horizontal', wrap: true } } : c) })
+  if (rootGrid) suggestions.push({ id: 'wrapped-rows', label: 'Wrapped rows', confidence: 0.85, explanation: ['The same regular geometry also fits wrapped horizontal rows.', 'Choose grid for stable columns, or wrap for flow that adapts to available width.'], changes: changes.map(c => {
+    if (c !== rootGrid) return c
+    const { gridColumns: _gridColumns, gridRows: _gridRows, ...baseLayout } = c.layout
+    return { ...c, layout: { ...baseLayout, mode: 'horizontal', wrap: true, columns: 1 } }
+  }) })
   // Attach display descriptors only after inference has produced unchanged raw API data.
   for (const suggestion of suggestions) {
     suggestion.display = suggestion.id === 'wrapped-rows'
@@ -261,7 +275,7 @@ export function applyLayoutSuggestion(doc: DesignDocument, frameId: string, fing
     if (frame.mask || frame.booleanOperation) throw new SelectionCommandError('unsupported_layout_topology', 'Boolean and mask containers cannot be converted to Auto Layout')
     if (hasDirectMaskChild(doc, frame)) throw new SelectionCommandError('unsupported_layout_topology', 'Containers with masked children cannot be flattened into Auto Layout')
     if (hasSketchGroupTint(frame)) throw new SelectionCommandError('unsupported_layout_topology', 'Remove the group tints before converting this group to a frame.')
-    if (hasBoundLayoutGeometry(frame) || frame.board || frame.connector || frame.textPath) {
+    if (hasBoundLayoutGeometry(frame) || hasBoundLayoutRule(frame) || frame.board || frame.connector || frame.textPath || (frame.kind === 'group' && (frame.repeat || !axisAligned(frame)))) {
       throw new SelectionCommandError('unsupported_layout_topology', 'Bound or dependent layout geometry is not supported by this command')
     }
     const beforeGroup = frame.kind === 'group' ? cloneValue(frame) : undefined
@@ -288,6 +302,16 @@ export function applyLayoutSuggestion(doc: DesignDocument, frameId: string, fing
     }
     frame.kind = 'frame'
     frame.layout = change.layout
+    deleteSketchNodeBinding(doc, frame, sketchOrdinaryGroupBinding)
+    if ((change.layout.gridColumns?.length || change.layout.gridRows?.length) && doc.schemaVersion < 38) {
+      doc.schemaVersion = 38
+    }
+    for (const childId of frame.children) {
+      const child = doc.nodes[childId]
+      if (child && isSketchHotspot(doc, child) && !child.sizing?.absolute) {
+        child.sizing = { ...defaultSizing(), ...child.sizing, absolute: true }
+      }
+    }
     if (beforeGroup) {
       rebaseNodeLocalGeometryAnimations(doc, beforeGroup, frame, { syncNetwork: false })
       for (const clip of doc.animations ?? []) {

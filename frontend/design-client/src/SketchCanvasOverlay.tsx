@@ -2,15 +2,17 @@ import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { worldToScreen, type CanvasCamera } from './canvas-camera'
 import type { Editor } from './engine'
 import type { SceneEntry } from './geometry'
+import { isCompositionKey } from './modal-keyboard'
 import type { Point } from './model'
 import { commitPendingEdits } from './pending-edits'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { effectiveSketchOverlay, layoutSketchOverlay, overlayAlignment, writeSketchAlignment } from './sketch-overlay'
 import { sketchOverlayTarget } from './sketch-overlay-target'
 import { sketchWireSources } from './sketch-prototype-actions'
 import { sketchViewport } from './sketch-prototype-viewport'
 import { TransparentOverlay } from './TransparentOverlay'
 
-type Press = { pointer: number; session: number; revision: number; x: number; y: number; transaction: boolean }
+type Press = { pointer: number; element: HTMLDivElement; session: number; revision: number; x: number; y: number; transaction: boolean }
 
 /** A temporary preview of the linked frame. Moving it writes one link
  * override on release. The frame and its default position stay untouched. */
@@ -25,13 +27,20 @@ export function SketchCanvasOverlay({ editor, source, frame, target, view, local
     const active = press.current
     press.current = undefined
     setDelta(undefined)
+    if (active) {
+      try {
+        if (active.element.hasPointerCapture?.(active.pointer)) {
+          active.element.releasePointerCapture?.(active.pointer)
+        }
+      } catch (error) { void error }
+    }
     if (active?.transaction) editor.cancel()
   }
   const releaseRef = useRef(release)
   releaseRef.current = release
   useEffect(() => {
     const cancel = (event: KeyboardEvent) => {
-      if (!press.current || event.key !== 'Escape') return
+      if (!press.current || event.defaultPrevented || isCompositionKey(event) || event.key !== 'Escape') return
       event.preventDefault(); event.stopPropagation()
       releaseRef.current()
     }
@@ -57,9 +66,15 @@ export function SketchCanvasOverlay({ editor, source, frame, target, view, local
   const trigger = { ...source.bounds, x: source.bounds.x - frame.bounds.x, y: source.bounds.y - frame.bounds.y }
   const placement = layoutSketchOverlay(align, screen, box, trigger)
   const origin = worldToScreen(view, { x: frame.bounds.x + placement.x, y: frame.bounds.y + placement.y })
-  const available = () => !editor.readOnly && !editor.interactionActive && !editor.propertyPreviewActive && !editor.state.busy && editor.state.doc === doc &&
-    editor.sessionGeneration === session && editor.state.page === page && editor.state.selection.length === 1 &&
-    sketchWireSources(editor).includes(source.id)
+  const available = () => {
+    if (editor.readOnly || editor.interactionActive || editor.propertyPreviewActive || editor.state.busy || editor.state.doc !== doc ||
+        editor.sessionGeneration !== session || editor.state.page !== page || editor.state.selection.length !== 1 ||
+        !sketchWireSources(editor).includes(source.id)) return false
+    if (isProtectedPage(doc, page)) return false
+    const scope = createProtectedNodeScope(doc, editor.parentMap(doc))
+    if (protectedNodeReason(doc, source.id, scope) !== null || protectedNodeReason(doc, target, scope) !== null) return false
+    return true
+  }
   const step = (event: PointerEvent, start: Press) => ({
     x: Math.round((event.clientX - start.x) / view.zoom), y: Math.round((event.clientY - start.y) / view.zoom),
   })
@@ -71,11 +86,11 @@ export function SketchCanvasOverlay({ editor, source, frame, target, view, local
     }}
     onPointerDown={event => {
       event.stopPropagation()
-      if (event.button !== 0 || !commitPendingEdits(editor) || !available()) return
+      if (event.button !== 0 || event.isPrimary === false || press.current || !commitPendingEdits(editor) || !available()) return
       event.preventDefault()
       editor.begin('移动覆盖层位置')
-      press.current = { pointer: event.pointerId, session, revision: version, x: event.clientX, y: event.clientY, transaction: editor.interactionActive }
-      event.currentTarget.setPointerCapture(event.pointerId)
+      press.current = { pointer: event.pointerId, element: event.currentTarget, session, revision: version, x: event.clientX, y: event.clientY, transaction: editor.interactionActive }
+      try { event.currentTarget.setPointerCapture?.(event.pointerId) } catch (error) { void error }
     }}
     onPointerMove={event => {
       if (press.current?.pointer !== event.pointerId) return
@@ -92,6 +107,7 @@ export function SketchCanvasOverlay({ editor, source, frame, target, view, local
       if (!d.x && !d.y) return
       const offset = { x: align.offset.x + d.x, y: align.offset.y + d.y }
       if (Math.max(Math.abs(offset.x), Math.abs(offset.y)) > 1e6) return
+      if (isProtectedPage(editor.state.doc, editor.state.page)) return
       editor.change('移动覆盖层位置', draft =>
         writeSketchAlignment(draft, draft.nodes[target], draft.nodes[source.id], { ...align, offset }))
     }}

@@ -27,8 +27,11 @@ const itemByPath = (template, path) => {
 }
 
 test('#5155.2 desktop accepts canonical Sketch command bar digits, punctuation and Space', () => {
-  for (const combo of ['Mod+K', 'Mod+/', 'Mod+1', 'Mod+Space', 'Mod+Ctrl+W', 'Mod+Alt+Shift+/', "Mod+'", 'Mod+\\', 'Mod+=', 'Mod+-', 'Mod+,'])
+  for (const combo of ['Mod+K', 'Mod+/', 'Mod+1', 'Mod+Space', 'Mod+Alt+Shift+/', "Mod+'", 'Mod+\\', 'Mod+=', 'Mod+-', 'Mod+,'])
     assert.equal(isSketchCommandBarShortcut(combo), true, combo)
+  assert.equal(isSketchCommandBarShortcut('Mod+Ctrl+W', 'darwin'), true)
+  assert.equal(isSketchCommandBarShortcut('Mod+Ctrl+W', 'win32'), false)
+  assert.equal(isSketchCommandBarShortcut('Mod+Ctrl+W', 'linux'), false)
   for (const combo of ['Mod+.', 'Mod+;', 'Mod+`', 'Mod+ArrowUp', 'Mod+', 'Ctrl+K', 'Mod+Ctrl+Ctrl+W', 'Mod+Shift+Alt+W', 'mod+k', 'Mod+KK'])
     assert.equal(isSketchCommandBarShortcut(combo), false, combo)
 })

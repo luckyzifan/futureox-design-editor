@@ -48,6 +48,7 @@ export function createGraphHistoryState(
   let frameBytes = 0
   let disposed = false
   let syncFrames = options?.syncFrames ?? null
+  let commitMutatedKernel = false
 
   const assertLive = () => {
     if (disposed) throw Error('编辑历史已释放')
@@ -119,6 +120,7 @@ export function createGraphHistoryState(
     // Rejection is an editing error, not a reason to silently commit a
     // different operation. GraphApi stages failed batches atomically.
     measureCpuStage(CpuStage.historyApply, () => graph.applyOps(ops, scope))
+    commitMutatedKernel = true
     if (stagedFrame && syncFrames) {
       try {
         syncFrames.onFrame(stagedFrame.frame, stagedFrame.revision)
@@ -135,10 +137,33 @@ export function createGraphHistoryState(
     mode = 'op-batch'
     frameBytes = nextFrameBytes
   }
+  /** Re-commit `previousCurrent` on top of `previous` when an amend failed
+   * after `applyOps` had already overwritten the kernel's redo stack (for
+   * example, when `syncFrames.onFrame` threw). Never call `graph.redo()` in
+   * that state because redo holds the failed amendment instead of `previousCurrent`. */
+  const restorePreviousOnKernel = (
+    previous: DesignDocument,
+    previousCurrent: DesignDocument,
+    scope: EditScope,
+  ): void => {
+    const restoreScope: EditScope = { ...scope, ignoreUndoRedo: false }
+    const batch = compileEditOps(previous, previousCurrent)
+    if (batch.mode === 'ops' && batch.ops.length > 0) {
+      try {
+        graph.applyOps(batch.ops, restoreScope)
+        return
+      } catch (applyError) {
+        if (!(applyError instanceof Error)) throw applyError
+      }
+    }
+    const json = augmentedDocumentJson(previousCurrent, currentPreparedDocumentJson(previousCurrent))
+    graph.replaceDocument(json, restoreScope)
+  }
   /** A failed amend/rollback must not leave the kernel timeline one step
-   * ahead of the authored history snapshot. graph.undo() already staged the
-   * pre-transaction state on redo, so one redo restores the exact pre-failure
-   * kernel head before the JS snapshot is reinstated. */
+   * ahead of the authored history snapshot. When the kernel redo stack still
+   * holds the pre-transaction state, one redo restores the exact pre-failure
+   * kernel head; if `applyOps` already replaced redo, re-apply `previousCurrent`
+   * directly instead of redoing the failed operation. */
   const restoreFailedTransaction = (
     error: unknown,
     previousSnaps: HistoryProjection[],
@@ -147,16 +172,23 @@ export function createGraphHistoryState(
     previousRevision: number,
     previousMode: 'op-batch' | 'document',
     previousFrameBytes: number,
+    reapplyFrom?: { previous: DesignDocument; scope: EditScope },
   ): never => {
+    let redoCleared = false
     try {
-      if (graph.redoDepth() > 0) graph.redo()
-    } catch (error) {
-      if (!(error instanceof Error)) throw error
+      if (reapplyFrom) {
+        restorePreviousOnKernel(reapplyFrom.previous, previousCurrent, reapplyFrom.scope)
+        redoCleared = true
+      } else if (graph.redoDepth() > 0) {
+        graph.redo()
+      }
+    } catch (restoreError) {
+      if (!(restoreError instanceof Error)) throw restoreError
     }
     undoSnaps.length = 0
     undoSnaps.push(...previousSnaps)
     redoSnaps.length = 0
-    redoSnaps.push(...previousRedo)
+    if (!redoCleared) redoSnaps.push(...previousRedo)
     current = previousCurrent
     revision = previousRevision
     mode = previousMode
@@ -237,10 +269,20 @@ export function createGraphHistoryState(
         revision++
         return result(cancelled.patch)
       }
+      commitMutatedKernel = false
       try {
         return this.apply(revision, after, scope)
       } catch (error) {
-        return restoreFailedTransaction(error, previousSnaps, previousRedo, previousCurrent, previousRevision, previousMode, previousFrameBytes)
+        return restoreFailedTransaction(
+          error,
+          previousSnaps,
+          previousRedo,
+          previousCurrent,
+          previousRevision,
+          previousMode,
+          previousFrameBytes,
+          commitMutatedKernel ? { previous, scope } : undefined,
+        )
       }
     },
     undo(): EditResult {

@@ -24,7 +24,7 @@ const geometry = readFileSync(new URL('./editor-geometry-actions.ts', import.met
 const sources: Record<OperationStatus['key'], string> = {
  flattenSameParent: geometry, flattenUnsupported: geometry, flattenNoShapes: geometry,
  noCommentsToExport: persistence,
- flattenNoOutline: geometry, geometrySelection: geometry, geometrySameParent: geometry, geometryReadOnly: geometry, geometryLocked: geometry, geometryRepeatUnsupported: geometry, geometryMaskUnsupported: geometry, flattenLimit: geometry,
+ flattenNoOutline: geometry, divideNoOutline: geometry, geometryInvalidTransform: geometry, geometrySelection: geometry, geometrySameParent: geometry, geometryReadOnly: geometry, geometryLocked: geometry, geometryRepeatUnsupported: geometry, geometryMaskUnsupported: geometry, flattenLimit: geometry,
  confirmChanged: desktopSession,
  librarySaved: desktopSession,
  revisionRestoredWithChanges: desktopSession,
@@ -61,7 +61,7 @@ const sources: Record<OperationStatus['key'], string> = {
  importInputInvalid: readFileSync(new URL('./import-input-policy.ts', import.meta.url), 'utf8'),
  openCanvasBeforeImageImport: app,
  devModeReadOnly: app, devModeCannotImportImages: app,
- eyedropperLockedTarget: colorPicker, eyedropperUnsupportedTarget: colorPicker, eyedropperAppliedVariable: colorPicker,
+ eyedropperLockedTarget: colorPicker, eyedropperUnsupportedTarget: colorPicker, eyedropperReadOnly: colorPicker, eyedropperAppliedVariable: colorPicker,
  eyedropperColorBound: colorPicker, eyedropperBindUnavailable: colorPicker, eyedropperNoReference: colorPicker,
  saveBlockedObserver: readFileSync(new URL('./desktop-session.ts', import.meta.url), 'utf8'),
  saveBlockedReadonlyFile: readFileSync(new URL('./desktop-session.ts', import.meta.url), 'utf8'),
@@ -78,6 +78,7 @@ const sources: Record<OperationStatus['key'], string> = {
  imageReduceReadOnly: commands, imageReduceNoImages: commands, imageReduceSelectLayers: commands,
  groupTintConvertBlocked: figmaContainerCommands, lockedLayerEditBlocked: figmaContainerCommands,
  prototypeNoFrames: app,
+ vectorCornerCannotPreserve: readFileSync(new URL('./vector-edit-gestures.ts', import.meta.url), 'utf8'),
 }
 test.each(Object.keys(sources) as OperationStatus['key'][])('explicit producer %s localizes only tagged display; raw diagnostic/history APIs remain raw', key => {
  expect(sources[key]).toContain(`'${key}'`)

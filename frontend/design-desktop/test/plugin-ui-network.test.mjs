@@ -321,15 +321,17 @@ test('both plugin fetch paths preserve HEAD across 303 and never deliver a body'
   }
 })
 
-test('invalid request headers fail before transport and the outgoing header limit includes host headers', async () => {
-  const transport = localTransport([])
+test('invalid request headers fail before transport and user header budget is counted separately from host headers', async () => {
+  const transport = localTransport([{}, {}])
   const broker = createPluginUiNetwork(pattern, transport)
   const headersOf = count => Object.fromEntries(Array.from({ length: count }, (_, i) => ['x-test-' + i, 'a']))
   for (const headers of [{ Cookie: 'value' }, { Host: 'host' }, { 'Bad\r\nKey': 'x' }, { X: 'a', x: 'b' },
-    { ['__proto__']: 'reserved' }, headersOf(18), headersOf(20)]) {
+    { ['__proto__']: 'reserved' }, headersOf(21)]) {
     await assert.rejects(broker.fetch({ url, headers }), { code: 'PLUGIN_NETWORK_DENIED' })
   }
   assert.equal(transport.calls.length, 0)
-  await broker.fetch({ url, headers: headersOf(17) })
-  assert.equal(Object.keys(transport.calls[0].headers).length, 20)
+  await broker.fetch({ url, headers: headersOf(19) })
+  assert.equal(Object.keys(transport.calls[0].headers).length, 22)
+  await broker.fetch({ url, headers: headersOf(20) })
+  assert.equal(Object.keys(transport.calls[1].headers).length, 23)
 })

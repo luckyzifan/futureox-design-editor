@@ -8,6 +8,7 @@ import {
   adjacentLayerFindResult, canReplaceLayerFindTarget, createLayerFindIndex, layerFindExclusions, layerFindRegexStatus, layerFindResultsFromIndex, layerFindTextExcerpt, layerFindTextSpans, layerFindTypes, locateLayerFindResult, replaceLayerFindTextDetailed,
   type LayerFindScope, type LayerFindType,
 } from './layer-find'
+import { matchesSketchLayerFilter, type SketchLayerFilter } from './layer-tree'
 import { closeLayerFind, layerFindMode, layerFindStepSnapshot, subscribeLayerFind } from './layer-find-session'
 import { clearLayerFindHighlight, setLayerFindHighlight } from './layer-find-highlight'
 import { useFigmaDevMode } from './figma-dev-mode'
@@ -28,7 +29,17 @@ function clearNonTextFindTypes(current: ReadonlySet<LayerFindType>): ReadonlySet
 type FindRow = { kind: 'heading'; key: string; label: string } | { kind: 'hit'; key: string; resultIndex: number }
 
 /** Figma-layout Find. Replaces the layer tree while open; it does not edit the document. */
-export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor; generation: number; refocus: number }) {
+export function LayerFindPanel({
+  editor,
+  generation,
+  refocus,
+  externalTypeFilters,
+}: {
+  editor: Editor
+  generation: number
+  refocus: number
+  externalTypeFilters?: ReadonlySet<SketchLayerFilter>
+}) {
   const text = useInterfaceText()
   const { locale, uiMode } = useInterfacePreferences()
   const en = locale === 'en'
@@ -74,11 +85,19 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
     () => layerFindRegexStatus(deferredQuery, matchCase, wholeWords, useRegex),
     [deferredQuery, matchCase, wholeWords, useRegex],
   )
-  const results = useMemo(() => layerFindResultsFromIndex(findIndex, {
-    query: deferredQuery, scope, pageId: s.page, matchCase, wholeWords, useRegex,
-    types,
-    textOnly: activeMode === 'replace',
-  }), [findIndex, s.page, deferredQuery, scope, matchCase, wholeWords, useRegex, types, activeMode])
+  const results = useMemo(() => {
+    const base = layerFindResultsFromIndex(findIndex, {
+      query: deferredQuery, scope, pageId: s.page, matchCase, wholeWords, useRegex,
+      types,
+      textOnly: activeMode === 'replace',
+    })
+    if (!externalTypeFilters?.size) return base
+    const filters = [...externalTypeFilters]
+    return base.filter(result => {
+      const node = s.doc.nodes[result.id]
+      return !!node && filters.some(filter => matchesSketchLayerFilter(s.doc, node, filter))
+    })
+  }, [findIndex, s.doc, s.page, deferredQuery, scope, matchCase, wholeWords, useRegex, types, activeMode, externalTypeFilters])
   const rows = useMemo(() => {
     const built: FindRow[] = []
     let lastPage = ''
@@ -139,8 +158,8 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
   }, [rows, selectedIndex, height])
   // Only a new search should reposition the selection. Navigating across
   // pages, undoing an edit or revealing a hit must not restart the search.
-  const search = useMemo(() => ({ query: deferredQuery, scope, types, matchCase, wholeWords, useRegex, mode: activeMode }),
-    [deferredQuery, scope, types, matchCase, wholeWords, useRegex, activeMode])
+  const search = useMemo(() => ({ query: deferredQuery, scope, types, externalTypeFilters, matchCase, wholeWords, useRegex, mode: activeMode }),
+    [deferredQuery, scope, types, externalTypeFilters, matchCase, wholeWords, useRegex, activeMode])
   const previousSearch = useRef(search)
   useLayoutEffect(() => {
     if (previousSearch.current === search) return

@@ -1,8 +1,13 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { LayoutTemplate, Play, Trash2, X } from 'lucide-react'
+import { AppSuggestionInput } from '../AppSuggestionInput'
 import type { Editor } from '../engine'
 import type { DesktopBridge } from '../desktop'
+import { useEditorReadOnly } from '../editor-selectors'
+import { useFigmaDevMode } from '../figma-dev-mode'
+import { useInterfacePreferences } from '../interface-preference'
+import { modalBackdropProps, modalKeyDown, useModalEscape, useModalOwnership } from '../modal-keyboard'
 import {
   WorkflowTemplateError,
   applyWorkflowTemplate,
@@ -11,6 +16,7 @@ import {
   listDocumentLibraries,
   listWorkflowTemplates,
   subscribeWorkflowTemplates,
+  workflowTemplateApplyBlockCode,
   workflowTemplateErrorMessage,
   type WorkflowTemplate,
 } from './workflow-templates'
@@ -33,6 +39,11 @@ export function WorkflowTemplatesMenu({
   onApplied: (template: WorkflowTemplate) => void
 }) {
   const en = locale === 'en'
+  const readOnly = useEditorReadOnly(editor)
+  const devMode = useFigmaDevMode()
+  const { uiMode } = useInterfacePreferences()
+  const editorPage = useSyncExternalStore(editor.subscribe, () => editor.state.page, () => editor.state.page)
+  const editorDoc = useSyncExternalStore(editor.subscribe, () => editor.state.doc, () => editor.state.doc)
   const [open, setOpen] = useState(false)
   const [templates, setTemplates] = useState<WorkflowTemplate[]>(() => listWorkflowTemplates())
   const [name, setName] = useState('')
@@ -44,6 +55,27 @@ export function WorkflowTemplatesMenu({
   const [skills, setSkills] = useState<SkillOption[]>([])
   const [status, setStatus] = useState('')
   const [error, setError] = useState('')
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const dialogRef = useRef<HTMLElement>(null)
+  const closeButtonRef = useRef<HTMLButtonElement>(null)
+
+  const closeDialog = useCallback(() => {
+    setOpen(false)
+    setError('')
+  }, [])
+
+  useModalOwnership(dialogRef, closeButtonRef, triggerRef.current, open)
+  useModalEscape(open, closeDialog)
+
+  const applyBlockedCode = useMemo(() => {
+    void readOnly
+    void devMode
+    void uiMode
+    void editorPage
+    void editorDoc
+    return workflowTemplateApplyBlockCode(editor)
+  }, [editor, readOnly, devMode, uiMode, editorPage, editorDoc])
+  const applyBlocked = applyBlockedCode !== null
 
   useEffect(() => {
     setTemplates(listWorkflowTemplates())
@@ -68,8 +100,8 @@ export function WorkflowTemplatesMenu({
   }, [open, desktop])
 
   const libraries = useMemo(
-    () => listDocumentLibraries(editor.state.doc),
-    [editor.state.doc, open],
+    () => listDocumentLibraries(editorDoc),
+    [editorDoc, open],
   )
 
   const openDialog = () => {
@@ -82,11 +114,6 @@ export function WorkflowTemplatesMenu({
     setStatus('')
     setError('')
     setOpen(true)
-  }
-
-  const closeDialog = () => {
-    setOpen(false)
-    setError('')
   }
 
   const saveCurrent = () => {
@@ -145,9 +172,15 @@ export function WorkflowTemplatesMenu({
     return [...map.values()]
   }, [skills, activeSkillName])
 
+  const skillSuggestions = useMemo(
+    () => skillOptions.map(skill => skill.name),
+    [skillOptions],
+  )
+
   return (
     <>
       <button
+        ref={triggerRef}
         type="button"
         className="nomi-pill-btn"
         data-testid="workflow-templates-btn"
@@ -162,20 +195,21 @@ export function WorkflowTemplatesMenu({
         <div
           className="nomi-template-backdrop"
           role="presentation"
-          onClick={event => { if (event.target === event.currentTarget) closeDialog() }}
-          onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); closeDialog() } }}
+          {...modalBackdropProps(closeDialog)}
         >
           <section
+            ref={dialogRef}
             className="nomi-template-dialog"
             role="dialog"
             aria-modal="true"
             aria-label={en ? 'Local workflow template library' : '本地工作流模板库'}
             data-testid="workflow-template-dialog"
             tabIndex={-1}
+            onKeyDown={event => modalKeyDown(event, closeDialog)}
           >
             <header className="nomi-template-dialog-head">
               <strong><LayoutTemplate size={14} /> {en ? 'Local workflow template library' : '本地工作流模板库'}</strong>
-              <button type="button" className="nomi-icon-btn" aria-label={en ? 'Close template library' : '关闭模板库'} onClick={closeDialog}>
+              <button ref={closeButtonRef} type="button" className="nomi-icon-btn" aria-label={en ? 'Close template library' : '关闭模板库'} onClick={closeDialog}>
                 <X size={13} />
               </button>
             </header>
@@ -216,18 +250,13 @@ export function WorkflowTemplatesMenu({
                   </label>
                   <label>
                     {en ? 'Bound Make Kit / design skill' : '绑定 Make Kit / 设计技能'}
-                    <input
+                    <AppSuggestionInput
                       aria-label={en ? 'Bound Make Kit or design skill' : '绑定 Make Kit 或设计技能'}
-                      list="nomi-template-skill-options"
                       placeholder={en ? 'Optional skill name' : '可选技能名称'}
+                      suggestions={skillSuggestions}
                       value={skillName}
                       onChange={event => setSkillName(event.target.value)}
                     />
-                    <datalist id="nomi-template-skill-options">
-                      {skillOptions.map(skill => (
-                        <option key={skill.name} value={skill.name}>{skill.title || skill.name}</option>
-                      ))}
-                    </datalist>
                   </label>
                   <label>
                     {en ? 'Starting canvas skeleton' : '起始画布骨架'}
@@ -312,6 +341,8 @@ export function WorkflowTemplatesMenu({
                             className="primary nomi-mini-btn"
                             aria-label={en ? `Apply template ${template.name}` : `套用模板 ${template.name}`}
                             data-apply-template={template.id}
+                            disabled={applyBlocked}
+                            title={applyBlockedCode ? workflowTemplateErrorMessage(applyBlockedCode, locale) : undefined}
                             onClick={() => applyTemplate(template)}
                           >
                             <Play size={10} /> {en ? 'Apply' : '一键套用'}

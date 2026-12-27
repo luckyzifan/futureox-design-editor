@@ -407,6 +407,9 @@ export function clearSketchExportFormats(doc: DesignDocument, node: DesignNode) 
 }
 
 export function applySketchExportPreset(doc: DesignDocument, node: DesignNode, presetId: SketchExportPresetId) {
+  if (!Object.hasOwn(SKETCH_EXPORT_PRESETS, presetId)) {
+    throw new Error('未知的 Sketch 导出预设')
+  }
   const specs = SKETCH_EXPORT_PRESETS[presetId]
   node.exportSettings = specs.map(spec => ({
     id: uid(),
@@ -456,6 +459,11 @@ function directoryPrefixEncodesScale(directories: readonly string[]): boolean {
   return directories.some(segment => SCALE_DIRECTORY_SEGMENT_RE.test(segment))
 }
 
+function sanitizeExportExtension(raw: string, fallback: string): string {
+  const trimmed = raw.trim().replace(/^\.+/, '')
+  return /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(trimmed) ? trimmed : fallback
+}
+
 /** Structured relative export path preserving authored sketch prefix folders
  * and slash-separated layer names. Each leaf stays within the host basename
  * limit and every path stays within the host relative path limit. */
@@ -465,8 +473,11 @@ export function formatLayerExportPath(
   mode: ExportAffixMode = 'suffix',
   extensionOverride?: string,
 ): string {
-  const extension = extensionOverride ?? (setting.format === 'jpeg' || setting.format === 'jpg'
-    ? 'jpg' : setting.format === 'pdf-vector' ? 'pdf' : setting.format)
+  const defaultExtension = setting.format === 'jpeg' || setting.format === 'jpg'
+    ? 'jpg' : setting.format === 'pdf-vector' ? 'pdf' : setting.format
+  const extension = extensionOverride !== undefined
+    ? sanitizeExportExtension(extensionOverride, defaultExtension)
+    : defaultExtension
   const segments = assetPathSegments(nodeName)
   const leaf = segments.pop() ?? 'design'
   let directories = segments
@@ -504,11 +515,14 @@ export function nextLayerExportSetting(doc: DesignDocument, node: DesignNode): E
   for (const [index, setting] of (node.exportSettings ?? []).entries()) {
     if (setting.format !== 'png') continue
     const size = readSketchExportSize(doc, node, index)
-    if (size.unit === 'x') existingScales.add(size.value)
-    const naming = size.unit === 'x' ? setting : { ...setting, scale: 1 }
+    if (size.unit === 'x' && Number.isFinite(size.value) && size.value > 0) existingScales.add(size.value)
+    const naming = size.unit === 'x' && Number.isFinite(setting.scale) ? setting : { ...setting, scale: 1 }
     names.add(filename(formatLayerExportStem(node.name, naming, readSketchExportAffixMode(doc, node, index))).normalize('NFC').toLowerCase())
   }
-  const maxScale = Math.floor(Math.max(0, ...existingScales))
+  let maxScale = 0
+  for (const scale of existingScales) {
+    if (scale <= 128 && scale > maxScale) maxScale = Math.floor(scale)
+  }
   for (let offset = 0; offset < 128; offset++) {
     const scale = (maxScale + offset) % 128 + 1
     if (existingScales.has(scale)) continue
@@ -946,16 +960,49 @@ export function unsupportedMaskBlend(doc: DesignDocument, n: DesignNode) {
   return siblings[offset - 1] !== mask.id || !!next && !next.mask && next.maskChain !== 'break'
 }
 
+function parseCssStopAlpha(raw: string | undefined): number {
+  if (raw === undefined) return 1
+  const trimmed = raw.trim()
+  const value = trimmed.endsWith('%') ? Number(trimmed.slice(0, -1)) / 100 : Number(trimmed)
+  return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 1
+}
+
+function parseHueDegrees(token: string): number {
+  const lower = token.trim().toLowerCase()
+  if (lower.endsWith('deg')) return Number(lower.slice(0, -3))
+  if (lower.endsWith('rad')) return (Number(lower.slice(0, -3)) * 180) / Math.PI
+  if (lower.endsWith('grad')) return Number(lower.slice(0, -4)) * 0.9
+  if (lower.endsWith('turn')) return Number(lower.slice(0, -4)) * 360
+  return Number(lower)
+}
+
+function hslToSrgb(hDeg: number, s: number, l: number): [number, number, number] {
+  const h = ((hDeg % 360) + 360) % 360
+  const sat = Math.max(0, Math.min(1, s))
+  const lit = Math.max(0, Math.min(1, l))
+  const c = (1 - Math.abs(2 * lit - 1)) * sat
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1))
+  const m = lit - c / 2
+  const [r1, g1, b1] =
+    h < 60 ? [c, x, 0] :
+    h < 120 ? [x, c, 0] :
+    h < 180 ? [0, c, x] :
+    h < 240 ? [0, x, c] :
+    h < 300 ? [x, 0, c] : [c, 0, x]
+  return [r1 + m, g1 + m, b1 + m]
+}
+
 function parseStopColor(value: string, encodedP3: boolean): { channels: string; alpha: number } {
   const trimmed = value.trim()
+  const srgbSpace = encodedP3 ? 'display-p3' : 'srgb'
   if (/^#[0-9a-f]{6}$/i.test(trimmed)) {
     const channels = [1, 3, 5].map(i => Math.fround(parseInt(trimmed.slice(i, i + 2), 16) / 255))
-    return { channels: [encodedP3 ? 'display-p3' : 'srgb', ...channels].join(' '), alpha: 1 }
+    return { channels: [srgbSpace, ...channels].join(' '), alpha: 1 }
   }
   if (/^#[0-9a-f]{8}$/i.test(trimmed)) {
     const channels = [1, 3, 5].map(i => Math.fround(parseInt(trimmed.slice(i, i + 2), 16) / 255))
     return {
-      channels: [encodedP3 ? 'display-p3' : 'srgb', ...channels].join(' '),
+      channels: [srgbSpace, ...channels].join(' '),
       alpha: parseInt(trimmed.slice(7, 9), 16) / 255,
     }
   }
@@ -963,7 +1010,7 @@ function parseStopColor(value: string, encodedP3: boolean): { channels: string; 
     const expand = (index: number) => parseInt(trimmed[index] + trimmed[index], 16) / 255
     const channels = [1, 2, 3].map(i => Math.fround(expand(i)))
     return {
-      channels: [encodedP3 ? 'display-p3' : 'srgb', ...channels].join(' '),
+      channels: [srgbSpace, ...channels].join(' '),
       alpha: trimmed.length === 5 ? expand(4) : 1,
     }
   }
@@ -971,21 +1018,49 @@ function parseStopColor(value: string, encodedP3: boolean): { channels: string; 
   if (rgbMatch) {
     const [rgbPart, slashAlpha] = rgbMatch[1].split('/')
     const parts = rgbPart.trim().split(/[\s,]+/).filter(Boolean)
-    const channels = parts.slice(0, 3).map(c => Math.fround(Number(c) / 255))
-    const rawAlpha = slashAlpha !== undefined ? slashAlpha.trim() : parts[3]
-    const alpha = rawAlpha === undefined ? 1 : Number(rawAlpha)
+    const channels = parts.slice(0, 3).map(c => Math.fround(c.endsWith('%') ? Number(c.slice(0, -1)) / 100 : Number(c) / 255))
+    const rawAlpha = slashAlpha !== undefined ? slashAlpha : parts[3]
     return {
-      channels: [encodedP3 ? 'display-p3' : 'srgb', ...channels].join(' '),
-      alpha: Number.isFinite(alpha) ? alpha : 1,
+      channels: [srgbSpace, ...channels].join(' '),
+      alpha: parseCssStopAlpha(rawAlpha),
     }
   }
-  const [rgbPart, slashAlpha] = trimmed.slice(6, -1).split('/')
-  const [space, ...channels] = rgbPart.trim().split(/\s+/)
-  const alpha = slashAlpha === undefined ? 1 : Number(slashAlpha.trim())
-  return {
-    channels: [space, ...channels.map(c => Math.fround(Number(c)))].join(' '),
-    alpha: Number.isFinite(alpha) ? alpha : 1,
+  const hslMatch = /^hsla?\(\s*([^)]+)\)$/i.exec(trimmed)
+  if (hslMatch) {
+    const [hslPart, slashAlpha] = hslMatch[1].split('/')
+    const parts = hslPart.trim().split(/[\s,]+/).filter(Boolean)
+    if (parts.length >= 3) {
+      const h = parseHueDegrees(parts[0])
+      const s = parts[1].endsWith('%') ? Number(parts[1].slice(0, -1)) / 100 : Number(parts[1])
+      const l = parts[2].endsWith('%') ? Number(parts[2].slice(0, -1)) / 100 : Number(parts[2])
+      const rawAlpha = slashAlpha !== undefined ? slashAlpha : parts[3]
+      if (Number.isFinite(h) && Number.isFinite(s) && Number.isFinite(l)) {
+        const [r, g, b] = hslToSrgb(h, s, l)
+        return {
+          channels: [srgbSpace, Math.fround(r), Math.fround(g), Math.fround(b)].join(' '),
+          alpha: parseCssStopAlpha(rawAlpha),
+        }
+      }
+    }
   }
+  const colorMatch = /^color\(\s*([^)]+)\)$/i.exec(trimmed)
+  if (colorMatch) {
+    const [rgbPart, slashAlpha] = colorMatch[1].split('/')
+    const [space, ...channels] = rgbPart.trim().split(/\s+/)
+    return {
+      channels: [space.toLowerCase(), ...channels.map(c => Math.fround(Number(c)))].join(' '),
+      alpha: parseCssStopAlpha(slashAlpha),
+    }
+  }
+  const fnMatch = /^([a-z][a-z0-9-]*)\(\s*([^)]+)\)$/i.exec(trimmed)
+  if (fnMatch) {
+    const [body, slashAlpha] = fnMatch[2].split('/')
+    return {
+      channels: `${fnMatch[1].toLowerCase()} ${body.trim().replace(/\s+/g, ' ')}`,
+      alpha: parseCssStopAlpha(slashAlpha),
+    }
+  }
+  return { channels: trimmed.toLowerCase(), alpha: 1 }
 }
 
 const pdfSupportedBlends = new Set([

@@ -2,12 +2,15 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { Layers, Plus, Trash2, X } from 'lucide-react'
 import type { Editor } from '../engine'
-import { useEditorPanelSlice } from '../editor-selectors'
+import { useEditorPanelSlice, useEditorReadOnly } from '../editor-selectors'
+import { isProtectedPage } from '../fig-document'
+import { useFigmaDevMode } from '../figma-dev-mode'
 import { useInterfacePreferences } from '../interface-preference'
 import { screenToWorld, worldToScreen } from '../canvas-camera'
 import { editableOwnsKeyboard, menuOverlayOwnsEscape, modalOwnsKeyboard } from '../modal-keyboard'
 import { commitPendingEdits } from '../pending-edits'
 import { findNodePageId } from './design-changes'
+import { aiWriteBlocked } from './write-access'
 import {
   MAX_ANNOTATION_NOTE_LENGTH,
   MAX_ANNOTATION_QUEUE_ITEMS,
@@ -45,16 +48,27 @@ type CanvasClipRect = {
 const FOREGROUND_OVERLAY_SELECTOR = [
   '[role="dialog"]:not(.ai-annotation-queue)',
   '[role="alertdialog"]',
+  '[aria-modal="true"]',
   '.command-search-dialog',
   '.settings-dialog',
   '.frame-preset-panel',
   '.nomi-model-popover',
   '.nomi-settings-modal',
+  '.nomi-template-dialog',
+  '.nomi-ctx-ring-tip',
   '.selection-ai-options-dialog',
   '.nomi-lightbox',
   '.property-color-popover',
   '.figma-font-popover',
   '.figma-shared-style-popover',
+  '.variable-picker',
+  '.sketch-customize-toolbar-popover',
+  '.app-suggest-menu',
+  '.app-select-menu',
+  '.menu-select-menu',
+  '.editable-context-menu',
+  '[data-composer-palette]',
+  '[data-popover]:not(.ai-annotation-queue)',
   '.comment-popover',
   '.sketch-fade-popup',
   '.file-menu',
@@ -141,6 +155,8 @@ function claimQueueHost(id: symbol) {
  * available even before the lazy assistant dock has been opened. */
 export function AnnotationQueueHost({ editor }: { editor: Editor }) {
   const { locale, uiMode } = useInterfacePreferences()
+  const readOnly = useEditorReadOnly(editor)
+  const devMode = useFigmaDevMode()
   const copy = annotationQueueCopy(locale)
   const queue = useSyncExternalStore(subscribeAnnotationQueue, annotationQueueSnapshot, annotationQueueSnapshot)
   const panel = useEditorPanelSlice(editor, slice => ({
@@ -149,6 +165,7 @@ export function AnnotationQueueHost({ editor }: { editor: Editor }) {
     selection: slice.selection,
     version: slice.version,
   }))
+  const writeBlocked = readOnly || (uiMode === 'figma' && devMode) || aiWriteBlocked(editor)
   const view = useSyncExternalStore(editor.subscribeCamera, () => editor.effectiveView(), () => editor.effectiveView())
   const panelRef = useRef<HTMLElement>(null)
   const [hostId] = useState(() => Symbol('annotation-queue-host'))
@@ -189,19 +206,22 @@ export function AnnotationQueueHost({ editor }: { editor: Editor }) {
   useEffect(() => {
     if (!queue.open || !isOwner) return
     const onPointerDown = (event: PointerEvent) => {
-      if (event.button !== 0) return
+      if (event.button !== 0 || event.isPrimary === false) return
       const target = event.target
       if (!(target instanceof Element)) return
       if (target.closest('[data-ai-annotation-ui], .ai-annotation-pin')) return
       const host = target.closest<HTMLElement>('[data-testid="canvas"]')
       if (!host) return
-      if (editor.state.busy || editor.interactionActive) return
+      if (editor.state.busy || editor.interactionActive || aiWriteBlocked(editor)) return
       if (!commitPendingEdits(editor)) return
+      if (aiWriteBlocked(editor)) return
       const rect = host.getBoundingClientRect()
       const screen = { x: event.clientX - rect.left, y: event.clientY - rect.top }
       const world = screenToWorld(editor.effectiveView(), screen)
       const hit = editor.hit(world, true)
       if (!hit) return
+      const hitPageId = findNodePageId(editor, hit) ?? editor.state.page
+      if (isProtectedPage(editor.state.doc, hitPageId)) return
       const local = anchorFromWorldPoint(editor, hit, world)
       if (!local) return
       event.preventDefault()
@@ -334,9 +354,13 @@ export function AnnotationQueueHost({ editor }: { editor: Editor }) {
             type="button"
             className="ai-annotation-btn"
             data-testid="ai-annotation-add-selection"
-            disabled={panel.selection.length === 0 || queue.items.length >= MAX_ANNOTATION_QUEUE_ITEMS}
-            title={panel.selection.length === 0 ? copy.addSelectionDisabled : undefined}
+            disabled={writeBlocked || panel.selection.length === 0 || queue.items.length >= MAX_ANNOTATION_QUEUE_ITEMS}
+            title={writeBlocked ? copy.readOnlyBlocked : panel.selection.length === 0 ? copy.addSelectionDisabled : undefined}
             onClick={() => {
+              if (aiWriteBlocked(editor)) {
+                setNotice(copy.readOnlyBlocked)
+                return
+              }
               const result = addAnnotationsForSelection(editor)
               setNotice(result.skipped > 0 ? copy.limitReached(MAX_ANNOTATION_QUEUE_ITEMS) : '')
             }}
@@ -421,7 +445,8 @@ export function AnnotationQueueHost({ editor }: { editor: Editor }) {
             type="button"
             className="primary ai-annotation-queue-send"
             data-testid="ai-annotation-send"
-            disabled={queue.items.length === 0 || issues.length > 0}
+            disabled={writeBlocked || queue.items.length === 0 || issues.length > 0}
+            title={writeBlocked ? copy.readOnlyBlocked : undefined}
             onClick={() => {
               const result = sendAnnotationQueue(editor, locale)
               if (!result.sent) setNotice(result.reason || copy.empty)

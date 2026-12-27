@@ -225,7 +225,7 @@ test('Layers preferences control new style defaults, image fit, Shift proportion
   })
   editor.select([frame.id])
   const file = new File(['x'], 'photo.png', { type: 'image/png' })
-  const decode = async () => ({ uri: 'data:image/png;base64,AA==', width: 400, height: 400 })
+  const decode = async () => ({ uri: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', width: 400, height: 400 })
   sketchLayerPreference.set({ importImageScaleToFit: false })
   await appendImageFiles(editor, [file], { x: 50, y: 25 }, decode)
   const rootImage = Object.values(editor.state.doc.nodes).find(item => item.fills.some(fill => fill.kind === 'image' && fill.image))!

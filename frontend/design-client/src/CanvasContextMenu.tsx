@@ -515,7 +515,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
       </>
     }
     if (name === 'view') return <>
-      {commandRows(['toggle-rulers', 'toggle-grid', 'toggle-layout-grids'])}
+      {commandRows(['toggle-rulers', 'toggle-grid', 'toggle-layout-guides', 'toggle-layout-grids'])}
       {onToggleUi && <button type="button" role="menuitemcheckbox" aria-label={text.showInterface}
         aria-checked={interfaceVisible} disabled={state.busy || editor.interactionActive}
         onClick={() => { restoreFocus.current = true; close.current(); onToggleUi() }}>
@@ -885,7 +885,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
           {pluginPicker}
           {commandRows(['export-selected'])}
         </> : <>{!figma && empty && <>{branchButton('data', busyOrActive)}<div role="separator" /></>}{aiMenu}{visibleItems.map((item, index) => {
-          if (empty && !figma && (item.command === 'toggle-grid' || item.command === 'toggle-layout-grids')) return null
+          if (empty && !figma && (item.command === 'toggle-grid' || item.command === 'toggle-layout-grids' || item.command === 'toggle-layout-guides')) return null
           if (winLayers && item.command === 'suggest-auto-layout') return null
           const separator = previousGroup && previousGroup !== item.group
           previousGroup = item.group

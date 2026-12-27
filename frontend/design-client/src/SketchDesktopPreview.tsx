@@ -8,6 +8,7 @@ import { jumpToNode } from './canvas-navigation'
 import { outerPrototypeFrame } from './prototype-flows'
 import type { PrototypeHost, PrototypePreferences } from './prototype-window-contract'
 import { commitPendingEdits } from './pending-edits'
+import { isCompositionKey } from './modal-keyboard'
 import { interactivePath } from './selection-hierarchy'
 import { setSketchStart, sketchFrameTargets, sketchPreviewStart } from './sketch-prototype-actions'
 import { sketchOverlay } from './sketch-overlay'
@@ -52,7 +53,7 @@ export function SketchDesktopPreview({ editor, host, locale, sequence, start, re
     // claimed events keeps close() from firing twice (#5817).
     const dismiss=(event:KeyboardEvent)=>{
       if (event.defaultPrevented) return
-      if (event.key!=='Escape' || event.isComposing || event.repeat ||
+      if (event.key!=='Escape' || isCompositionKey(event) || event.repeat ||
           event.metaKey || event.shiftKey || event.ctrlKey || event.altKey) return
       event.preventDefault()
       event.stopPropagation()
@@ -78,11 +79,11 @@ export function SketchDesktopPreview({ editor, host, locale, sequence, start, re
       if (event.kind === 'flag') {
         const { state } = editor
         const page = event.page
-        if (state.busy || editor.interactionActive || editor.propertyPreviewActive || state.version !== event.revision ||
+        if (editor.readOnly || state.busy || editor.interactionActive || editor.propertyPreviewActive || state.version !== event.revision ||
             !interactivePath(state.doc, page, event.id, false, editor.parentMap()).length ||
             !sketchFrameTargets(state.doc).some(group => group.page.id === page && group.frames.some(n => n.id === event.id)) ||
             (event.enabled && !!sketchOverlay(state.doc, state.doc.nodes[event.id])) ||
-            !commitPendingEdits(editor) || editor.sessionGeneration !== session || editor.state !== state) return
+            !commitPendingEdits(editor) || editor.readOnly || editor.sessionGeneration !== session || editor.state !== state) return
         editor.change('设置原型起点', doc => setSketchStart(doc, page, event.id, event.enabled))
       }
       if (event.kind === 'reveal') {

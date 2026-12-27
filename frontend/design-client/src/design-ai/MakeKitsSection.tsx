@@ -65,6 +65,9 @@ const MAKECOPY = {
     enabled: '已启用',
     disabled: '已停用',
     delete: '删除',
+    confirmDelete: '确认删除',
+    cancelDelete: '取消',
+    importingKnowledge: '导入中…',
     kitSummary: (specs: number, codebase: MakeKitCodebaseSnapshot | null) => `${specs} 份规范${codebase ? ` · ${codebase.components.length} 个代码组件 · package.json ${codebase.packageName || '本地'}` : ' · 未绑定代码库'}`,
     librarySummary: (library: MakeKitLibrarySnapshot) => `库：${library.colors.length} 色 · ${library.variables.length} 变量 · ${library.styles.length} 样式 · ${library.components.length} 组件`,
     saved: (name: string) => `已保存本地 Make Kit「${name}」，可在设计助手输入框附带。`,
@@ -122,6 +125,9 @@ const MAKECOPY = {
     enabled: 'Enabled',
     disabled: 'Disabled',
     delete: 'Delete',
+    confirmDelete: 'Confirm delete',
+    cancelDelete: 'Cancel',
+    importingKnowledge: 'Importing…',
     kitSummary: (specs: number, codebase: MakeKitCodebaseSnapshot | null) => `${specs} spec${specs === 1 ? '' : 's'}${codebase ? ` · ${codebase.components.length} code components · package.json ${codebase.packageName || 'local'}` : ' · no codebase linked'}`,
     librarySummary: (library: MakeKitLibrarySnapshot) => `Library: ${library.colors.length} colors · ${library.variables.length} variables · ${library.styles.length} styles · ${library.components.length} components`,
     saved: (name: string) => `Saved local Make Kit “${name}”. Attach it from the assistant composer.`,
@@ -188,16 +194,32 @@ export function MakeKitsSection({
   const [hostHandle, setHostHandle] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [codebusy, setCodeBusy] = useState(false)
+  const [importingKnowledge, setImportingKnowledge] = useState(false)
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [busyKitIds, setBusyKitIds] = useState<ReadonlySet<string>>(() => new Set())
+  const mountedRef = useRef(true)
+  const importingKnowledgeRef = useRef(false)
+  const busyKitIdsRef = useRef(new Set<string>())
   const codeInputRef = useRef<HTMLInputElement>(null)
   const specInputRef = useRef<HTMLInputElement>(null)
 
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
   const reload = useCallback(async () => {
     try {
-      setKits(await listMakeKits(desktop))
+      const next = await listMakeKits(desktop)
+      if (mountedRef.current) setKits(next)
     } catch (error) {
-      onNotify('error', error instanceof Error ? error.message : copy.specReadFailed)
+      if (mountedRef.current) {
+        onNotify('error', error instanceof Error ? error.message : copy.specReadFailed)
+      }
     }
-  }, [copy.librarySummary, desktop, onNotify])
+  }, [copy.specReadFailed, desktop, onNotify])
 
   useEffect(() => {
     void reload()
@@ -248,6 +270,7 @@ export function MakeKitsSection({
     }
     try {
       const text = await readTextFile(file)
+      if (!mountedRef.current) return
       if (text.length > MAKE_KIT_LIMITS.maxSpecChars) {
         onNotify('error', copy.specTooLarge)
         return
@@ -256,14 +279,19 @@ export function MakeKitsSection({
       setSpecTitle(title)
       setSpecContent(text)
       onNotify('status', copy.specImported(title))
-    } catch {
-      onNotify('error', copy.specReadFailed)
+    } catch (error) {
+      void error
+      if (mountedRef.current) onNotify('error', copy.specReadFailed)
     }
   }
 
   const importKnowledgeSpecs = async () => {
+    if (importingKnowledgeRef.current) return
+    importingKnowledgeRef.current = true
+    setImportingKnowledge(true)
     try {
       const result = await listDesignKnowledge(desktop)
+      if (!mountedRef.current) return
       const enabled = result.docs.filter(doc => doc.enabled)
       if (!enabled.length) {
         onNotify('error', copy.knowledgeEmpty)
@@ -275,19 +303,27 @@ export function MakeKitsSection({
         return
       }
       // Knowledge list views intentionally omit full content; use the local
-      // search facade to pull representative chunks for each enabled doc.
+      // search facade to pull representative chunks scoped strictly to each doc.
       const added: MakeKitSpec[] = []
       for (const doc of enabled.slice(0, room)) {
         const hits = await searchDesignKnowledge(doc.title, 12, desktop)
-        const content = hits.length
-          ? hits.map(hit => `## ${hit.heading}\n${hit.text}`).join('\n\n')
+        if (!mountedRef.current) return
+        const docHits = hits.filter(hit => hit.docId === doc.id)
+        const content = docHits.length
+          ? docHits.map(hit => `## ${hit.heading}\n${hit.text}`).join('\n\n')
           : doc.preview
         added.push(makeKitSpecFromText(doc.title, content, doc.tags))
       }
+      if (!mountedRef.current) return
       setSpecs(prev => [...prev, ...added].slice(0, MAKE_KIT_LIMITS.maxSpecs))
       onNotify('status', copy.knowledgeImported(added.length))
     } catch (error) {
-      onNotify('error', error instanceof Error ? error.message : copy.knowledgeEmpty)
+      if (mountedRef.current) {
+        onNotify('error', error instanceof Error ? error.message : copy.knowledgeEmpty)
+      }
+    } finally {
+      importingKnowledgeRef.current = false
+      if (mountedRef.current) setImportingKnowledge(false)
     }
   }
 
@@ -312,6 +348,7 @@ export function MakeKitsSection({
       const host = desktop?.localCodebase
       if (host) {
         const result = await host.open()
+        if (!mountedRef.current) return
         if (result.status === 'cancelled') {
           onNotify('status', copy.codebaseCancelled)
           return
@@ -326,7 +363,7 @@ export function MakeKitsSection({
       }
       codeInputRef.current?.click()
     } finally {
-      setCodeBusy(false)
+      if (mountedRef.current) setCodeBusy(false)
     }
   }
 
@@ -344,11 +381,14 @@ export function MakeKitsSection({
         { readText: raw => readTextFile(raw as File) },
         files,
       )
+      if (!mountedRef.current) return
       applyCodebaseFiles(converted, rootName, null)
     } catch (error) {
-      onNotify('error', copy.codebaseFailed + (error instanceof Error ? error.message : String(error)))
+      if (mountedRef.current) {
+        onNotify('error', copy.codebaseFailed + (error instanceof Error ? error.message : String(error)))
+      }
     } finally {
-      setCodeBusy(false)
+      if (mountedRef.current) setCodeBusy(false)
     }
   }
 
@@ -366,6 +406,7 @@ export function MakeKitsSection({
         let mappings = editor ? listCodeConnectMappings(editor.state.doc.id) : []
         if (editor) {
           await loadCodeConnectMappings(editor.state.doc.id).catch(() => undefined)
+          if (!mountedRef.current) return
           mappings = listCodeConnectMappings(editor.state.doc.id)
         }
         const scan = scanLocalCodebase(codeFiles, { rootName: codeRootName })
@@ -377,11 +418,15 @@ export function MakeKitsSection({
       }
       const kit = createMakeKit({ name: kitName, description, library, specs: combinedSpecs, codebase })
       const result = await saveMakeKit(kit, desktop)
+      if (!mountedRef.current) return
       if (!result.ok) {
         onNotify('error', result.error)
         return
       }
-      setKits(await listMakeKits(desktop))
+      const nextKits = await listMakeKits(desktop)
+      if (!mountedRef.current) return
+      const previousHandle = hostHandle
+      setKits(nextKits)
       setName('')
       setDescription('')
       setLibrary(null)
@@ -389,31 +434,63 @@ export function MakeKitsSection({
       setSpecTitle('')
       setSpecTags('')
       setSpecContent('')
+      setCodeFiles([])
+      setCodeRootName('')
+      setBaselineFiles([])
+      setHostHandle(null)
+      if (previousHandle && desktop?.localCodebase) {
+        void desktop.localCodebase.close({ handle: previousHandle }).catch(error => { void error })
+      }
       onNotify('status', copy.saved(result.kit.name))
     } catch (error) {
-      onNotify('error', error instanceof Error ? error.message : String(error))
+      if (mountedRef.current) {
+        onNotify('error', error instanceof Error ? error.message : String(error))
+      }
     } finally {
-      setSaving(false)
+      if (mountedRef.current) setSaving(false)
+    }
+  }
+
+  const withKitLock = async (kitId: string, work: () => Promise<void>) => {
+    if (busyKitIdsRef.current.has(kitId)) return
+    busyKitIdsRef.current.add(kitId)
+    setBusyKitIds(new Set(busyKitIdsRef.current))
+    try {
+      await work()
+    } finally {
+      busyKitIdsRef.current.delete(kitId)
+      if (mountedRef.current) setBusyKitIds(new Set(busyKitIdsRef.current))
     }
   }
 
   const toggleKit = async (kit: MakeKit) => {
-    try {
-      await setMakeKitEnabled(kit.id, !kit.enabled, desktop)
-      await reload()
-    } catch (error) {
-      onNotify('error', error instanceof Error ? error.message : String(error))
-    }
+    await withKitLock(kit.id, async () => {
+      try {
+        await setMakeKitEnabled(kit.id, !kit.enabled, desktop)
+        if (!mountedRef.current) return
+        await reload()
+      } catch (error) {
+        if (mountedRef.current) {
+          onNotify('error', error instanceof Error ? error.message : String(error))
+        }
+      }
+    })
   }
 
   const deleteKit = async (kit: MakeKit) => {
-    try {
-      await removeMakeKit(kit.id, desktop)
-      await reload()
-      onNotify('status', copy.deleted(kit.name))
-    } catch (error) {
-      onNotify('error', error instanceof Error ? error.message : String(error))
-    }
+    await withKitLock(kit.id, async () => {
+      try {
+        await removeMakeKit(kit.id, desktop)
+        if (!mountedRef.current) return
+        setConfirmDeleteId(current => current === kit.id ? null : current)
+        await reload()
+        if (mountedRef.current) onNotify('status', copy.deleted(kit.name))
+      } catch (error) {
+        if (mountedRef.current) {
+          onNotify('error', error instanceof Error ? error.message : String(error))
+        }
+      }
+    })
   }
 
   return (
@@ -452,6 +529,7 @@ export function MakeKitsSection({
           accept=".md,.markdown,.txt"
           hidden
           onFiles={files => { void handleSpecFile(files[0]) }}
+          onPickError={message => onNotify('error', message || copy.specReadFailed)}
         />
         <div className="agent-settings-grid">
           <label>{copy.specTitle}
@@ -477,8 +555,13 @@ export function MakeKitsSection({
           <button type="button" className="agent-connection-action" onClick={addCurrentSpec} disabled={!specContent.trim() || specs.length >= MAKE_KIT_LIMITS.maxSpecs}>
             {copy.addSpec}
           </button>
-          <button type="button" className="agent-connection-action" onClick={() => void importKnowledgeSpecs()}>
-            {copy.fromKnowledge}
+          <button
+            type="button"
+            className="agent-connection-action"
+            disabled={importingKnowledge}
+            onClick={() => void importKnowledgeSpecs()}
+          >
+            {importingKnowledge ? copy.importingKnowledge : copy.fromKnowledge}
           </button>
         </div>
         {specs.length === 0 ? (
@@ -508,6 +591,7 @@ export function MakeKitsSection({
           hidden
           aria-label={copy.importCodebase}
           onFiles={files => { void handleCodebaseInput(files) }}
+          onPickError={message => onNotify('error', copy.codebaseFailed + (message || copy.specReadFailed))}
         />
         <div className="design-ai-actions">
           <button type="button" className="agent-connection-action" disabled={codebusy} onClick={() => void openCodebase()}>
@@ -573,12 +657,48 @@ export function MakeKitsSection({
                   <div className="nomi-muted-small">{copy.librarySummary(kit.library)}</div>
                 </span>
                 <span className="agent-saved-actions">
-                  <button type="button" className="agent-connection-action" aria-pressed={kit.enabled} onClick={() => void toggleKit(kit)}>
+                  <button
+                    type="button"
+                    className="agent-connection-action"
+                    aria-pressed={kit.enabled}
+                    disabled={busyKitIds.has(kit.id)}
+                    onClick={() => void toggleKit(kit)}
+                  >
                     {kit.enabled ? copy.enabled : copy.disabled}
                   </button>
-                  <button type="button" className="agent-connection-action danger" aria-label={`${copy.delete} ${kit.name}`} onClick={() => void deleteKit(kit)}>
-                    <Trash2 size={12} /> {copy.delete}
-                  </button>
+                  {confirmDeleteId === kit.id ? (
+                    <>
+                      <button
+                        type="button"
+                        className="agent-connection-action danger"
+                        data-testid="make-kit-confirm-delete"
+                        aria-label={`${copy.confirmDelete} ${kit.name}`}
+                        disabled={busyKitIds.has(kit.id)}
+                        onClick={() => void deleteKit(kit)}
+                      >
+                        {copy.confirmDelete}
+                      </button>
+                      <button
+                        type="button"
+                        className="agent-connection-action"
+                        data-testid="make-kit-cancel-delete"
+                        disabled={busyKitIds.has(kit.id)}
+                        onClick={() => setConfirmDeleteId(null)}
+                      >
+                        {copy.cancelDelete}
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="agent-connection-action danger"
+                      aria-label={`${copy.delete} ${kit.name}`}
+                      disabled={busyKitIds.has(kit.id)}
+                      onClick={() => setConfirmDeleteId(kit.id)}
+                    >
+                      <Trash2 size={12} /> {copy.delete}
+                    </button>
+                  )}
                 </span>
               </li>
             ))}

@@ -132,16 +132,25 @@ export type AutoLayoutContentContext = {
 export function autoLayoutContentContext(editor: Editor): AutoLayoutContentContext {
   const doc = editor.state.doc
   const parents = editor.parentMap()
+  const isAncestorHiddenOrLocked = (id: string): boolean => {
+    let cursor: string | undefined = id
+    while (cursor && doc.nodes[cursor]) {
+      const current = doc.nodes[cursor]
+      if (current.visible === false || current.locked === true) return true
+      cursor = parents.get(cursor)
+    }
+    return false
+  }
   const containers = new Map<string, { id: string; name: string; textNodes: { id: string; text: string }[] }>()
   const collectText = (at: string, result: { id: string; text: string }[]) => {
     const node = doc.nodes[at]
-    if (!node) return
+    if (!node || node.visible === false || node.locked === true) return
     if (node.kind === 'text' && node.text.trim()) result.push({ id: node.id, text: node.text.slice(0, 160) })
     for (const child of node.children) collectText(child, result)
   }
   for (const selectedId of editor.state.selection) {
     const selected = doc.nodes[selectedId]
-    if (!selected || selected.locked) continue
+    if (!selected || selected.visible === false || selected.locked === true || isAncestorHiddenOrLocked(selectedId)) continue
     let containerId: string | undefined
     if (selected.layout && selected.layout.mode !== 'none') containerId = selected.id
     else {
@@ -154,14 +163,15 @@ export function autoLayoutContentContext(editor: Editor): AutoLayoutContentConte
     }
     if (!containerId) continue
     const container = doc.nodes[containerId]
-    if (!container) continue
+    if (!container || container.visible === false || container.locked === true) continue
     const scopeId = containerId === selected.id ? containerId : selectedId
+    if (containers.has(scopeId)) continue
     const scope = doc.nodes[scopeId]
-    if (!scope) continue
-    const existing = containers.get(scopeId) ?? {
+    if (!scope || scope.visible === false || scope.locked === true) continue
+    const existing = {
       id: scopeId,
       name: scope.name || scope.kind,
-      textNodes: [],
+      textNodes: [] as { id: string; text: string }[],
     }
     collectText(scopeId, existing.textNodes)
     containers.set(scopeId, existing)
@@ -206,54 +216,98 @@ function translateLanguage(id: TranslateLanguage | undefined, text: string) {
   return TRANSLATE_LANGUAGES.find(item => item.id === resolved) ?? TRANSLATE_LANGUAGES[0]
 }
 
-export function selectionAiPrompt(editor: Editor, action: SelectionAiAction, options?: SelectionAiOptions): string {
+const PROMPT_BUILDERS: Readonly<Record<InterfaceLocale, {
+  scope: (names: readonly string[]) => string
+  rename: (scope: string) => string
+  rewrite: (scope: string, tone: typeof REWRITE_TONES[number], length: typeof REWRITE_LENGTHS[number]) => string
+  shorten: (scope: string) => string
+  translate: (scope: string, language: typeof TRANSLATE_LANGUAGES[number]) => string
+  replaceContent: (scope: string, context: AutoLayoutContentContext) => string
+  duplicateContent: (scope: string, context: AutoLayoutContentContext) => string
+  makePrototype: (scope: string) => string
+}>> = {
+  'zh-CN': {
+    scope: names => names.length ? names.map(name => `「${name}」`).join('、') : CONTEXT_MESSAGES['zh-CN'].selectionScope,
+    rename: scope => `用 AI 重命名 ${scope}：根据每个图层的内容、文字与用途生成简洁语义化名称（批量时保持同一命名体系），只修改图层名称，不要改动画布上任何其他属性。`,
+    rewrite: (scope, tone, length) => `用 AI 改写 ${scope} 的文字：语气风格为${tone.zh}（${tone.promptZh}），${length.instructionZh}；保持语义与信息准确，只替换文字内容，保持字号、字重与布局不变。`,
+    shorten: scope => `浓缩 ${scope} 的文字：在不丢失关键信息的前提下精简约 30%，保持原语言；只替换文字内容，不改字号与布局。`,
+    translate: (scope, language) => `翻译 ${scope} 的文字为目标语言：${language.zh}（${language.en}，${language.id}）；只替换文字内容，保持字号、字重与布局不变。`,
+    replaceContent: (scope, context) => {
+      const fields = context.containers.slice(0, 8).map(item => {
+        const texts = item.textNodes.slice(0, 8).map(entry => `「${entry.text.replace(/\s+/g, ' ').slice(0, 80)}」`).join('')
+        return `「${item.name}」：${texts || '（无文本）'}`
+      }).join('；')
+      return `为 ${scope} 的自动布局内容批量替换文本：基于现有字段 ${fields.slice(0, 1200)}，为每一项生成多样化、真实可信的新文案（相同字段保持含义对应、每项内容不重复），保持原语言风格、字号、字重与自动布局不变，只替换文字内容。`
+    },
+    duplicateContent: (scope, context) => {
+      const fields = context.containers.slice(0, 8).map(item => item.name).join('、')
+      return `复制 ${scope} 的自动布局项（${fields || scope}）并填充新内容：保留原项布局、尺寸与样式，在新副本中生成不同于原项的多样化真实文案；只新增副本并替换副本文字，不改动原项。`
+    },
+    makePrototype: scope => `为 ${scope} 自动生成原型连线：按画框在当前页面上的阅读顺序（先左右后上下）把相邻画框连接为 On click → Navigate to，并保留已有链接。`,
+  },
+  en: {
+    scope: names => names.length ? names.map(name => `“${name}”`).join(', ') : CONTEXT_MESSAGES.en.selectionScope,
+    rename: scope => `Rename ${scope} with AI: generate concise, semantic layer names based on each layer's content, text, and purpose (keep a consistent naming scheme across the batch). Update only layer names; do not change any other canvas properties.`,
+    rewrite: (scope, tone, length) => `Rewrite the text in ${scope}: use a ${tone.en.toLowerCase()} tone (${tone.promptEn}) and ${length.instructionEn}. Preserve meaning and accuracy, replace only the text content, and keep font size, weight, and layout unchanged.`,
+    shorten: scope => `Shorten the text in ${scope} by about 30% without losing key information, keeping the original language. Replace only the text content and keep font size and layout unchanged.`,
+    translate: (scope, language) => `Translate the text in ${scope} into ${language.en} (${language.id}). Replace only the text content and keep font size, weight, and layout unchanged.`,
+    replaceContent: (scope, context) => {
+      const fields = context.containers.slice(0, 8).map(item => {
+        const texts = item.textNodes.slice(0, 8).map(entry => `“${entry.text.replace(/\s+/g, ' ').slice(0, 80)}”`).join(', ')
+        return `“${item.name}”: ${texts || '(no text)'}`
+      }).join('; ')
+      return `Batch replace auto layout text content in ${scope}: based on the existing fields ${fields.slice(0, 1200)}, generate diverse, realistic new copy for each item (keep corresponding fields aligned without repeating items). Keep the original language style, font size, weight, and auto layout unchanged; replace only text content.`
+    },
+    duplicateContent: (scope, context) => {
+      const fields = context.containers.slice(0, 8).map(item => item.name).join(', ')
+      return `Duplicate the auto layout items in ${scope} (${fields || scope}) and populate them with new content: keep the original layout, size, and styles, and generate diverse realistic copy in the new copies that differs from the originals. Only add new copies and replace their text; do not modify the originals.`
+    },
+    makePrototype: scope => `Automatically create prototype connections for ${scope}: connect adjacent frames in reading order on the current page (left-to-right, then top-to-bottom) using On click → Navigate to, preserving existing links.`,
+  },
+}
+
+export function selectionAiPrompt(
+  editor: Editor,
+  action: SelectionAiAction,
+  options?: SelectionAiOptions,
+  locale: InterfaceLocale = interfacePreference.getSnapshot().locale,
+): string {
+  const builder = PROMPT_BUILDERS[locale] ?? PROMPT_BUILDERS['zh-CN']
   const names = editor.state.selection
     .map(id => editor.state.doc.nodes[id]?.name)
     .filter((name): name is string => !!name)
     .slice(0, 12)
-  const scope = names.length ? names.map(name => `「${name}」`).join('、') : CONTEXT_MESSAGES['zh-CN'].selectionScope
-  if (action === 'rename-layers')
-    return `用 AI 重命名 ${scope}：根据每个图层的内容、文字与用途生成简洁语义化名称（批量时保持同一命名体系），只修改图层名称，不要改动画布上任何其他属性。`
+  const scope = builder.scope(names)
+  if (action === 'rename-layers') return builder.rename(scope)
   if (action === 'rewrite-text') {
     const tone = REWRITE_TONES.find(item => item.id === (options?.rewriteTone ?? 'natural')) ?? REWRITE_TONES[0]
     const length = REWRITE_LENGTHS.find(item => item.id === (options?.rewriteLength ?? 'same')) ?? REWRITE_LENGTHS[0]
-    return `用 AI 改写 ${scope} 的文字：语气风格为${tone.zh}（${tone.promptZh}），${length.instructionZh}；保持语义与信息准确，只替换文字内容，保持字号、字重与布局不变。`
+    return builder.rewrite(scope, tone, length)
   }
-  if (action === 'shorten-text')
-    return `浓缩 ${scope} 的文字：在不丢失关键信息的前提下精简约 30%，保持原语言；只替换文字内容，不改字号与布局。`
+  if (action === 'shorten-text') return builder.shorten(scope)
   if (action === 'translate-text') {
     const selectedText = editor.state.doc.nodes ? editor.state.selection
       .map(id => editor.state.doc.nodes[id])
-      .filter(node => node?.kind === 'text')
+      .filter(node => node?.kind === 'text' && node.visible !== false && node.locked !== true)
       .map(node => node?.text ?? '')
       .join(' ') : ''
     const language = translateLanguage(options?.translateLanguage, selectedText)
-    return `翻译 ${scope} 的文字为目标语言：${language.zh}（${language.en}，${language.id}）；只替换文字内容，保持字号、字重与布局不变。`
+    return builder.translate(scope, language)
   }
-  if (action === 'replace-content') {
-    const context = autoLayoutContentContext(editor)
-    const fields = context.containers.slice(0, 8).map(item => {
-      const texts = item.textNodes.slice(0, 8).map(entry => `「${entry.text.replace(/\s+/g, ' ').slice(0, 80)}」`).join('')
-      return `「${item.name}」：${texts || '（无文本）'}`
-    }).join('；')
-    return `为 ${scope} 的自动布局内容批量替换文本：基于现有字段 ${fields.slice(0, 1200)}，为每一项生成多样化、真实可信的新文案（相同字段保持含义对应、每项内容不重复），保持原语言风格、字号、字重与自动布局不变，只替换文字内容。`
-  }
-  if (action === 'duplicate-with-new-content') {
-    const context = autoLayoutContentContext(editor)
-    const fields = context.containers.slice(0, 8).map(item => item.name).join('、')
-    return `复制 ${scope} 的自动布局项（${fields || scope}）并填充新内容：保留原项布局、尺寸与样式，在新副本中生成不同于原项的多样化真实文案；只新增副本并替换副本文字，不改动原项。`
-  }
-  return `为 ${scope} 自动生成原型连线：按画框在当前页面上的阅读顺序（先左右后上下）把相邻画框连接为 On click → Navigate to，并保留已有链接。`
+  if (action === 'replace-content') return builder.replaceContent(scope, autoLayoutContentContext(editor))
+  if (action === 'duplicate-with-new-content') return builder.duplicateContent(scope, autoLayoutContentContext(editor))
+  return builder.makePrototype(scope)
 }
 
 /** Prefill-and-send one selection action through the docked assistant. */
 export function requestSelectionAi(editor: Editor, action: SelectionAiAction, options?: SelectionAiOptions): boolean {
   if (editor.state.busy || editor.interactionActive) return false
   if (aiWriteBlocked(editor) || !commitPendingEdits(editor)) return false
-  if (editor.state.busy || editor.interactionActive || selectionAiReason(editor, action, interfacePreference.getSnapshot().locale)) return false
+  const locale = interfacePreference.getSnapshot().locale
+  if (editor.state.busy || editor.interactionActive || selectionAiReason(editor, action, locale)) return false
   requestAgentTarget({
     pageId: editor.state.page,
-    prompt: selectionAiPrompt(editor, action, options),
+    prompt: selectionAiPrompt(editor, action, options, locale),
     send: true,
     selectionAction: action,
   })

@@ -1121,7 +1121,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     }
 
     if (cmd.name === 'compact') {
-      const compacted = compactLlmMessages(llmMessages.current, 2)
+      const bridge = getBridge()
+      const compacted = compactLlmMessages(llmMessages.current, 2, bridge)
       if (!compacted) {
         pushSystemCard({
           title: '当前对话上下文已足够精简',
@@ -1129,7 +1130,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         })
       } else {
         llmMessages.current = compacted.messages
-        if (hasExternalMcpTaint(compacted.messages)) sessionTaintedRef.current = true
+        if (hasExternalMcpTaint(compacted.messages, bridge)) sessionTaintedRef.current = true
         setRows(current => [
           ...current,
           { id: `cmp-${crypto.randomUUID()}`, role: 'compaction', text: '上下文已压缩', compaction: compacted.info },
@@ -1546,7 +1547,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         const applied = await applyAgentOperations(editor, turn.operations, turn.skills.includes('detail-adjust') ? '细节调整' : '一键出图', turn.mutationId, fence)
         if (ticket !== generation.current || localController.signal.aborted) return
         if (!applied.ok) {
-          const reason = explainApplyFailure(applied.error)
+          const reason = explainApplyFailure(applied.error, locale)
           setError(reason)
           setActor('')
           setRows(current => {
@@ -2498,7 +2499,12 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           }}
         >
           {active && slashMatches.length > 0 && !busy && (
-            <ComposerPalette anchor={composerBoxRef} active={active} label={locale === 'en' ? 'Slash commands' : '斜杠命令'}>
+            <ComposerPalette
+              anchor={composerBoxRef}
+              active={active}
+              label={locale === 'en' ? 'Slash commands' : '斜杠命令'}
+              onDismiss={() => setSlashDismissed(true)}
+            >
               {slashMatches.map((cmd, idx) => (
                 <button
                   key={cmd.name}
@@ -2521,7 +2527,13 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           )}
 
           {active && mentionMatches.length > 0 && !busy && slashMatches.length === 0 && (
-            <ComposerPalette anchor={composerBoxRef} active={active} className="nomi-layer-mention-palette" label={locale === 'en' ? 'Reference layer' : '引用图层'}>
+            <ComposerPalette
+              anchor={composerBoxRef}
+              active={active}
+              className="nomi-layer-mention-palette"
+              label={locale === 'en' ? 'Reference layer' : '引用图层'}
+              onDismiss={() => setMentionDismissed(true)}
+            >
               {mentionMatches.map((layer, idx) => (
                 <button
                   key={layer.id}

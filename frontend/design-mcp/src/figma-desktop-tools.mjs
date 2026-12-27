@@ -407,11 +407,21 @@ function protectedPagesOf(fences) {
 function isNodeOnProtectedPage(pageId, nodeId, doc, hiddenPages) {
   if (!hiddenPages || hiddenPages.size === 0) return false
   if (typeof pageId === 'string' && pageId && hiddenPages.has(pageId)) return true
+  if (typeof nodeId === 'string' && nodeId && hiddenPages.has(nodeId)) return true
   if (!pageId && isRecord(doc) && Array.isArray(doc.pages)) {
+    const nodes = isRecord(doc.nodes) ? doc.nodes : null
     for (const page of doc.pages) {
-      if (isRecord(page) && typeof page.id === 'string' && hiddenPages.has(page.id) &&
-          Array.isArray(page.children) && page.children.includes(nodeId)) {
-        return true
+      if (!isRecord(page) || typeof page.id !== 'string' || !hiddenPages.has(page.id) || !Array.isArray(page.children)) continue
+      const stack = [...page.children]
+      const seen = new Set()
+      while (stack.length) {
+        const cur = stack.pop()
+        if (typeof cur !== 'string' || seen.has(cur)) continue
+        seen.add(cur)
+        if (cur === nodeId) return true
+        if (nodes && Object.hasOwn(nodes, cur) && Array.isArray(nodes[cur]?.children)) {
+          for (const child of nodes[cur].children) stack.push(child)
+        }
       }
     }
   }
@@ -754,6 +764,9 @@ async function codeConnectSuggestions(facade, args, context) {
     const node = read.node ?? {}
     const identity = componentIdentity(node)
     if (!identity) { ignored.push(requestedId); continue }
+    readCache.set(id, { node: read.node, pageId: read.pageId })
+    const liveComponent = await validateLiveIdentityComponent(facade, context, fences, identity, readCache)
+    if (!liveComponent.valid) { ignored.push(requestedId); continue }
     const storedMappings = (await resolveHostMappingsForNode(
       facade, context, fences, allMappings, id, identity.componentId, read.node, read.pageId, readCache, hiddenPages, { includeInvalid: false },
     )).map(entry => entry.mapping)
@@ -804,8 +817,8 @@ async function addCodeConnectMap(facade, args, context) {
     const problem = text(args[key], key, max)
     if (problem) return failure('add_code_connect_map', 'invalid_params', problem)
   }
-  const snippetProblem = optionalText(args.snippet, 'snippet', 65536)
-  if (snippetProblem) return failure('add_code_connect_map', 'invalid_params', snippetProblem)
+  if (args.snippet !== undefined && (typeof args.snippet !== 'string' || args.snippet.length > 65536))
+    return failure('add_code_connect_map', 'invalid_params', 'snippet must be a string of at most 65536 characters')
   const versionProblem = optionalText(args.version, 'version', 256)
   if (versionProblem) return failure('add_code_connect_map', 'invalid_params', versionProblem)
   if (args.mutationId !== undefined && (typeof args.mutationId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(args.mutationId)))
@@ -840,6 +853,16 @@ async function addCodeConnectMap(facade, args, context) {
   const identity = componentIdentity(read.node)
   if (!identity)
     return failure('add_code_connect_map', 'not_a_component', 'nodeId must identify a local main component or instance. Plain layers have no Code Connect mapping.', fences)
+  const readCache = new Map([[localId, { node: read.node, pageId: read.pageId }]])
+  const liveComponent = await validateLiveIdentityComponent(facade, context, fences, identity, readCache)
+  if (!liveComponent.valid)
+    return failure(
+      'add_code_connect_map',
+      liveComponent.invalidReason === 'node_missing' ? 'not_found' : 'not_a_component',
+      'Instance componentId does not reference a live local component.',
+      fences,
+      { reason: liveComponent.invalidReason },
+    )
   const key = `${localId}\u0000${label}`
   if (hostWritesCodeConnect(facade)) {
     const listed = await readHostCodeConnectStore(facade, context, fences, 'add_code_connect_map')
@@ -909,7 +932,7 @@ async function addCodeConnectMap(facade, args, context) {
   if (existing) {
     const same = existing.componentId === identity.componentId &&
       existing.source === source && existing.componentName === componentName &&
-      existing.snippet === args.snippet && existing.version === version
+      (existing.snippet ?? '') === (args.snippet ?? '') && (existing.version ?? null) === (version ?? null)
     if (!same && args.replace !== true)
       return failure('add_code_connect_map', 'mapping_conflict',
         'A different local Code Connect mapping already exists for this nodeId and label. Pass the identical mapping, or replace: true to update it.',
@@ -1551,14 +1574,24 @@ async function motionContext(facade, args, context) {
 
   const fences = await facade.fences(context)
   if (!fences.ok) return remap(fences, 'get_motion_context')
+  const hiddenPages = protectedPagesOf(fences)
   const resolved = await resolveToolNodeId(facade, args.nodeId, context, fences, 'get_motion_context')
   if (!resolved.ok) return resolved.response
   const targetLocalId = resolved.localId
+  if (isNodeOnProtectedPage(undefined, targetLocalId, fences.document, hiddenPages)) {
+    return failure('get_motion_context', 'not_found', 'Node is not in this document.', fences)
+  }
   let pageId
   if (facade.methodNames.has('node.get')) {
     const node = await facade.call('node.get', { id: targetLocalId }, context, fences)
     if (!node.ok) return remap(node, 'get_motion_context')
-    if (typeof node.result?.pageId === 'string' && node.result.pageId) pageId = node.result.pageId
+    const rawPageId = typeof node.result?.pageId === 'string' && node.result.pageId
+      ? node.result.pageId
+      : (typeof node.result?.node?.pageId === 'string' && node.result.node.pageId ? node.result.node.pageId : undefined)
+    if (rawPageId) pageId = rawPageId
+    if (isNodeOnProtectedPage(pageId, targetLocalId, fences.document, hiddenPages)) {
+      return failure('get_motion_context', 'not_found', 'Node is not in this document.', fences)
+    }
   }
   const ids = new Set([targetLocalId])
   const canReadSubtree = facade.methodNames.has('node.find')
@@ -1571,6 +1604,7 @@ async function motionContext(facade, args, context) {
       if (!Array.isArray(found.result?.nodes)) return failure('get_motion_context', 'invalid_backend', 'The native response did not contain a node list.', fences)
       for (const entry of found.result.nodes) {
         if (typeof entry?.id !== 'string' || ids.has(entry.id)) continue
+        if (isNodeOnProtectedPage(entry.pageId, entry.id, fences.document, hiddenPages)) continue
         if (ids.size < MOTION_NODE_LIMIT) ids.add(entry.id)
         else subtreeTruncated = true
       }
@@ -1595,9 +1629,11 @@ async function motionContext(facade, args, context) {
     const summaries = listed.result.clips
     animationTruncated = summaries.length > MOTION_CLIP_SCAN_LIMIT
     for (const summary of summaries.slice(0, MOTION_CLIP_SCAN_LIMIT)) {
+      if (typeof summary?.pageId === 'string' && hiddenPages.has(summary.pageId)) continue
       const read = await facade.call('animation.get', { id: summary.id }, context, fences)
       if (!read.ok) return remap(read, 'get_motion_context')
       const clip = read.result
+      if (typeof clip?.pageId === 'string' && hiddenPages.has(clip.pageId)) continue
       if (!isRecord(clip) || !Array.isArray(clip.tracks)) return failure('get_motion_context', 'invalid_backend', 'The native response did not contain animation tracks.', fences)
       const tracks = []
       for (const track of clip.tracks) {
@@ -1809,7 +1845,7 @@ export async function callFigmaDesktopTool(facade, name, args, context = {}) {
   if (FIGMA_DESKTOP_WRITE_TOOLS.has(name) && facade.scope !== 'write')
     return failure(name, 'read_only', 'This connection is read-only. Enable read and edit access to use Code Connect write tools.')
   try {
-    const toolArgs = args ?? {}
+    const toolArgs = args === undefined ? {} : args
     if (name === 'get_code_connect_map') return await codeConnectMap(facade, toolArgs, context)
     if (name === 'get_code_connect_suggestions') return await codeConnectSuggestions(facade, toolArgs, context)
     if (name === 'get_motion_context') return await motionContext(facade, toolArgs, context)

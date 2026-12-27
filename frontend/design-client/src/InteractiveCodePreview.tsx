@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent } from 'react'
 import { AppSelect } from './AppSelect'
+import { NumberField } from './fields'
 import type { Editor } from './engine'
+import { isProtectedPage } from './fig-document'
 import { useFigmaDevMode } from './figma-dev-mode'
 import { useInterfacePreferences, type InterfaceLocale } from './interface-preference'
 import {
@@ -10,6 +12,7 @@ import {
   applyPreviewTextEdit,
   CODE_PREVIEW_CHANNEL,
   CODE_PREVIEW_PROTOCOL_VERSION,
+  CodePreviewError,
   collectPreviewComponentNames,
   INTERACTIVE_PREVIEW_SANDBOX,
   parsePreviewBridgeMessage,
@@ -35,8 +38,8 @@ const TEXT = {
     title: '交互式代码预览',
     close: '关闭交互预览',
     frameTitle: '沙箱交互代码预览',
-    pointEdit: 'Point and edit',
-    copyLayers: 'Copy as Design Layers',
+    pointEdit: '点选即改',
+    copyLayers: '复制为设计图层',
     selected: '已选元素',
     noSelection: '点击预览中的元素即可直接修改样式、文案或组件。',
     text: '文字',
@@ -66,7 +69,30 @@ const TEXT = {
     editFailed: (message: string) => `无法应用修改：${message}`,
     sourceError: (message: string) => `预览源码无效：${message}`,
     noEditor: '当前没有可粘贴的设计文档',
-    readOnly: '只读模式下无法复制为设计图层',
+    readOnly: '只读模式或受保护页面无法复制为设计图层',
+    readOnlyNotice: '当前为只读模式、开发模式或受保护页面，仅可预览，无法修改代码或复制为设计图层。',
+    protectedPage: '受保护页面为只读，无法粘贴预览图层',
+    documentChanged: '准备预览快照期间文档已变化，请重试',
+    snapshotUnavailable: '无法读取实时预览快照，请重试',
+    genericCopyError: '未能将预览内容转换为设计图层',
+    genericEditError: '未能应用此次预览修改',
+    genericSourceError: '预览源码包含不受支持或无效内容',
+    errorCodes: {
+      source_too_large: '预览源码超过本地大小上限',
+      invalid_source: '预览源码格式无效',
+      unsafe_source: '沙箱预览不允许脚本、内联事件或外部不安全链接',
+      element_missing: '已选元素已不存在于当前预览源码中',
+      invalid_style_property: '不支持该样式属性',
+      invalid_style_value: '样式值无效或包含不安全语法',
+      text_too_large: '文字内容超过本地长度上限',
+      invalid_text: '文字包含无效控制字符',
+      non_text_element: '该元素不支持编辑文本内容',
+      invalid_component: '组件名称无效',
+      unknown_component: '当前源码中没有匹配的组件模板',
+      invalid_prompt: '修改提示为空或包含无效字符',
+      unsupported_prompt: '本地提示编辑器暂无法解析该指令',
+      preview_unavailable: '预览桥接脚本暂不可用',
+    } as Readonly<Record<string, string>>,
     componentUnavailable: '当前源码没有可替换的组件模板',
   },
   en: {
@@ -104,10 +130,54 @@ const TEXT = {
     editFailed: (message: string) => `Could not apply edit: ${message}`,
     sourceError: (message: string) => `Invalid preview source: ${message}`,
     noEditor: 'No editable design document is available for pasting',
-    readOnly: 'Read-only mode cannot copy as design layers',
+    readOnly: 'Read-only mode or protected pages cannot copy as design layers',
+    readOnlyNotice: 'Preview is read-only in read-only mode, Dev Mode, or on a protected page.',
+    protectedPage: 'Protected pages are read-only and cannot receive pasted preview layers',
+    documentChanged: 'The document changed while preparing the preview snapshot; try again',
+    snapshotUnavailable: 'Could not read the live preview snapshot; try again',
+    genericCopyError: 'Preview content could not be converted to design layers',
+    genericEditError: 'Could not apply this preview edit',
+    genericSourceError: 'Preview source contains invalid or unsupported markup',
+    errorCodes: {
+      source_too_large: 'Preview source exceeds the local size limit',
+      invalid_source: 'Preview source format is invalid',
+      unsafe_source: 'Sandboxed preview does not allow scripts, inline handlers, or unsafe URLs',
+      element_missing: 'The selected element is no longer present in the preview source',
+      invalid_style_property: 'Unsupported style property',
+      invalid_style_value: 'Style value is invalid or contains unsafe syntax',
+      text_too_large: 'Text content exceeds the local length limit',
+      invalid_text: 'Text contains invalid control characters',
+      non_text_element: 'This element does not support text editing',
+      invalid_component: 'Component name is invalid',
+      unknown_component: 'No matching component template was found in the preview source',
+      invalid_prompt: 'Prompt is empty or contains invalid characters',
+      unsupported_prompt: 'The local prompt editor could not interpret this instruction',
+      preview_unavailable: 'Preview bridge script is unavailable',
+    } as Readonly<Record<string, string>>,
     componentUnavailable: 'The current source has no component template to swap',
   },
 } as const
+
+type PreviewTextCatalog = (typeof TEXT)[InterfaceLocale]
+
+const NOOP_SUBSCRIBE = () => () => {}
+const NOOP_SNAPSHOT = () => null
+
+function parseNumericStyle(raw: string, fallback: number, min: number, max: number): number {
+  const trimmed = raw.trim().toLowerCase()
+  if (trimmed === 'bold' || trimmed === 'bolder') return 700
+  if (trimmed === 'normal' || trimmed === 'lighter') return 400
+  const parsed = Number.parseFloat(trimmed.replace(/px$/i, ''))
+  if (!Number.isFinite(parsed)) return fallback
+  return Math.max(min, Math.min(max, parsed))
+}
+
+function localizedPreviewError(error: unknown, text: PreviewTextCatalog, fallback: string): string {
+  if (error instanceof CodePreviewError && Object.hasOwn(text.errorCodes, error.code)) {
+    return text.errorCodes[error.code]
+  }
+  return fallback
+}
 
 export type InteractiveCodePreviewProps = {
   readonly editor?: Editor
@@ -164,13 +234,20 @@ export function InteractiveCodePreview({
   const text = TEXT[locale]
   const devMode = useFigmaDevMode()
   const { uiMode } = useInterfacePreferences()
-  const readOnly = Boolean(editor?.readOnly || (uiMode === 'figma' && devMode))
+  const editorState = useSyncExternalStore(
+    editor ? editor.subscribe : NOOP_SUBSCRIBE,
+    editor ? editor.snapshot : NOOP_SNAPSHOT,
+  )
+  const protectedPage = Boolean(editor && editorState && isProtectedPage(editorState.doc, editorState.page))
+  const readOnly = Boolean(editor?.readOnly || protectedPage || (uiMode === 'figma' && devMode))
   const [source, setSource] = useState<CodePreviewSource>(initialSource)
   const sourceRef = useRef<CodePreviewSource>(initialSource)
   const versionRef = useRef(0)
   const [selected, setSelected] = useState<PreviewElementSelection | null>(null)
   const selectedRef = useRef<PreviewElementSelection | null>(null)
   const [textDraft, setTextDraft] = useState('')
+  const [fontSizeValue, setFontSizeValue] = useState(16)
+  const [fontWeightValue, setFontWeightValue] = useState(400)
   const [displayValue, setDisplayValue] = useState('block')
   const [directionValue, setDirectionValue] = useState<'row' | 'column'>('row')
   const [componentValue, setComponentValue] = useState('')
@@ -201,10 +278,10 @@ export function InteractiveCodePreview({
       return {
         srcDoc: null,
         sandbox: INTERACTIVE_PREVIEW_SANDBOX,
-        error: error instanceof Error ? error.message : String(error),
+        error: localizedPreviewError(error, text, text.genericSourceError),
       }
     }
-  }, [source])
+  }, [source, text])
 
   const components = useMemo(() => collectPreviewComponentNames(source), [source])
 
@@ -237,14 +314,14 @@ export function InteractiveCodePreview({
           type: 'request-snapshot',
           requestId,
         }, '*')
-      } catch (error) {
+      } catch {
         window.clearTimeout(timer)
         pendingRef.current.delete(requestId)
-        setStatus(error instanceof Error ? error.message : String(error))
+        setStatus(text.snapshotUnavailable)
         resolve(null)
       }
     })
-  }, [])
+  }, [text])
 
   const resolveSnapshotForCopy = useCallback(async (): Promise<PreviewLayerSnapshot> => {
     if (readyRef.current) {
@@ -275,6 +352,8 @@ export function InteractiveCodePreview({
         selectedRef.current = message.selection
         setSelected(message.selection)
         setTextDraft(message.selection.text)
+        setFontSizeValue(parseNumericStyle(styleDefault(message.selection, 'font-size'), 16, 1, 4096))
+        setFontWeightValue(Math.round(parseNumericStyle(styleDefault(message.selection, 'font-weight'), 400, 1, 1000)))
         setDisplayValue(styleDefault(message.selection, 'display') || 'block')
         setDirectionValue(styleDefault(message.selection, 'flex-direction') === 'column' ? 'column' : 'row')
         setComponentValue(message.selection.component || '')
@@ -299,7 +378,7 @@ export function InteractiveCodePreview({
       setStatus(text.noEditor)
       return null
     }
-    if (readOnly || editor.readOnly) {
+    if (readOnly || editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page)) {
       setStatus(text.readOnly)
       return null
     }
@@ -311,12 +390,18 @@ export function InteractiveCodePreview({
       const snapshot = await resolveSnapshotForCopy()
       if (!mountedRef.current) return null
       if (editor.state.doc.id !== documentId || editor.sessionGeneration !== session) {
-        throw new Error('The document changed while preparing the preview snapshot')
+        if (mountedRef.current) setStatus(text.copyFailed(text.documentChanged))
+        return null
       }
       await loadCodeConnectMappings(documentId).catch(() => undefined)
       if (!mountedRef.current) return null
       if (editor.state.doc.id !== documentId || editor.sessionGeneration !== session) {
-        throw new Error('The document changed while loading local Code Connect mappings')
+        if (mountedRef.current) setStatus(text.copyFailed(text.documentChanged))
+        return null
+      }
+      if (editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page)) {
+        if (mountedRef.current) setStatus(text.readOnly)
+        return null
       }
       const report = pastePreviewDesignLayers(editor, snapshot, {
         name: initialName,
@@ -326,7 +411,7 @@ export function InteractiveCodePreview({
       onCopyDesignLayers?.(report, snapshot)
       return report
     } catch (error) {
-      if (mountedRef.current) setStatus(text.copyFailed(error instanceof Error ? error.message : String(error)))
+      if (mountedRef.current) setStatus(text.copyFailed(localizedPreviewError(error, text, text.genericCopyError)))
       return null
     } finally {
       if (mountedRef.current) setBusy(false)
@@ -340,7 +425,9 @@ export function InteractiveCodePreview({
       getSource: () => sourceRef.current,
       getSnapshot: () => resolveSnapshotForCopy(),
       copyAsDesignLayers: () => {
-        if (readOnly || editor.readOnly) return Promise.reject(new Error(text.copyFailed(text.readOnly)))
+        if (readOnly || editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page)) {
+          return Promise.reject(new Error(text.copyFailed(text.readOnly)))
+        }
         const result = copyDesignLayers()
         if (!result) throw new Error(text.copyFailed(text.noEditor))
         return result.then((report) => {
@@ -352,16 +439,21 @@ export function InteractiveCodePreview({
   }, [copyDesignLayers, editor, initialName, readOnly, resolveSnapshotForCopy, text])
 
   const applySelectionEdit = useCallback((edit: () => CodePreviewSource, message = '') => {
+    if (readOnly) {
+      setStatus(text.readOnly)
+      return
+    }
     const selection = selectedRef.current
     if (!selection) return
     try {
       commitSource(edit(), message)
     } catch (error) {
-      setStatus(text.editFailed(error instanceof Error ? error.message : String(error)))
+      setStatus(text.editFailed(localizedPreviewError(error, text, text.genericEditError)))
     }
-  }, [commitSource, text])
+  }, [commitSource, readOnly, text])
 
   const applyText = (value: string) => {
+    if (readOnly) return
     setTextDraft(value)
     const selection = selectedRef.current
     if (!selection) return
@@ -369,40 +461,49 @@ export function InteractiveCodePreview({
   }
 
   const applyStyle = (property: PreviewStyleProperty, value: string | null) => {
+    if (readOnly) return
     const selection = selectedRef.current
     if (!selection) return
     applySelectionEdit(() => applyPreviewStyleEdit(sourceRef.current, targetFromSelection(selection), property, value))
   }
 
   const applyLayout = (layout: Parameters<typeof applyPreviewLayoutEdit>[2]) => {
+    if (readOnly) return
     const selection = selectedRef.current
     if (!selection) return
     applySelectionEdit(() => applyPreviewLayoutEdit(sourceRef.current, targetFromSelection(selection), layout))
   }
 
   const applyPrompt = () => {
+    if (readOnly) {
+      setStatus(text.readOnly)
+      return
+    }
     const selection = selectedRef.current
     if (!selection) return
     const result = applyPreviewPromptEdit(sourceRef.current, targetFromSelection(selection), prompt)
     if (!result.ok) {
-      setStatus(text.editFailed(result.message))
+      const reason = Object.hasOwn(text.errorCodes, result.code) ? text.errorCodes[result.code] : text.genericEditError
+      setStatus(text.editFailed(reason))
       return
     }
     commitSource(result.source, text.promptApplied(result.applied.join(', ')))
   }
 
   const swapComponent = (name: string) => {
+    if (readOnly) return
     const selection = selectedRef.current
     if (!selection || !name) return
     applySelectionEdit(() => swapPreviewElementComponent(sourceRef.current, targetFromSelection(selection), name))
   }
 
   const handleFileChange = (event: ChangeEvent<HTMLTextAreaElement>, key: 'html' | 'css') => {
+    if (readOnly) return
     const next = { ...sourceRef.current, [key]: event.target.value }
     try {
       commitSource(next)
     } catch (error) {
-      setStatus(text.sourceError(error instanceof Error ? error.message : String(error)))
+      setStatus(text.sourceError(localizedPreviewError(error, text, text.genericSourceError)))
     }
   }
 
@@ -419,6 +520,7 @@ export function InteractiveCodePreview({
           {onClose && <button type="button" className="dialog-close-btn" aria-label={text.close} onClick={onClose}>{text.close}</button>}
         </div>
       </header>
+      {readOnly && <p role="note" className="code-preview-hint" data-testid="code-preview-readonly-notice">{text.readOnlyNotice}</p>}
       {preview.error && <p role="alert" className="code-preview-error">{text.sourceError(preview.error)}</p>}
       {status && <p role="status" className="code-preview-status">{status}</p>}
       {selected && (
@@ -430,39 +532,51 @@ export function InteractiveCodePreview({
           <div className="code-preview-fields">
             <label>
               <span>{text.text}</span>
-              <input aria-label={text.text} value={textDraft} onChange={(event) => applyText(event.target.value)} />
+              <input aria-label={text.text} disabled={readOnly} readOnly={readOnly} value={textDraft} onChange={(event) => applyText(event.target.value)} />
             </label>
             <label>
               <span>{text.fontFamily}</span>
-              <input aria-label={text.fontFamily} defaultValue={styleDefault(selected, 'font-family')} onChange={(event) => applyStyle('font-family', event.target.value.trim() ? event.target.value : null)} />
+              <input aria-label={text.fontFamily} disabled={readOnly} readOnly={readOnly} defaultValue={styleDefault(selected, 'font-family')} onChange={(event) => applyStyle('font-family', event.target.value.trim() ? event.target.value : null)} />
             </label>
-            <label>
-              <span>{text.fontSize}</span>
-              <input aria-label={text.fontSize} type="number" min="1" max="4096" step="any" defaultValue={styleDefault(selected, 'font-size').replace('px', '')} onChange={(event) => applyStyle('font-size', lengthValue(event.target.value))} />
-            </label>
-            <label>
-              <span>{text.fontWeight}</span>
-              <input aria-label={text.fontWeight} type="number" min="1" max="1000" step="1" defaultValue={styleDefault(selected, 'font-weight')} onChange={(event) => applyStyle('font-weight', event.target.value.trim() || null)} />
-            </label>
+            <NumberField
+              label={text.fontSize}
+              value={fontSizeValue}
+              min={1}
+              max={4096}
+              step={1}
+              unit="length"
+              disabled={readOnly}
+              onChange={(next) => { setFontSizeValue(next); applyStyle('font-size', `${next}px`) }}
+            />
+            <NumberField
+              label={text.fontWeight}
+              value={fontWeightValue}
+              min={1}
+              max={1000}
+              step={100}
+              unit="number"
+              disabled={readOnly}
+              onChange={(next) => { const rounded = Math.round(next); setFontWeightValue(rounded); applyStyle('font-weight', String(rounded)) }}
+            />
             <label>
               <span>{text.color}</span>
-              <input aria-label={text.color} defaultValue={colorInputValue(selected, 'color')} placeholder="#111827" onChange={(event) => applyStyle('color', event.target.value.trim() || null)} />
+              <input aria-label={text.color} disabled={readOnly} readOnly={readOnly} defaultValue={colorInputValue(selected, 'color')} placeholder="#111827" onChange={(event) => applyStyle('color', event.target.value.trim() || null)} />
             </label>
             <label>
               <span>{text.background}</span>
-              <input aria-label={text.background} defaultValue={colorInputValue(selected, 'background-color')} placeholder="#ffffff" onChange={(event) => applyStyle('background-color', event.target.value.trim() || null)} />
+              <input aria-label={text.background} disabled={readOnly} readOnly={readOnly} defaultValue={colorInputValue(selected, 'background-color')} placeholder="#ffffff" onChange={(event) => applyStyle('background-color', event.target.value.trim() || null)} />
             </label>
             <label>
               <span>{text.padding}</span>
-              <input aria-label={text.padding} defaultValue={styleDefault(selected, 'padding-top')} placeholder="0px" onChange={(event) => applyStyle('padding', event.target.value.trim() || null)} />
+              <input aria-label={text.padding} disabled={readOnly} readOnly={readOnly} defaultValue={styleDefault(selected, 'padding-top')} placeholder="0px" onChange={(event) => applyStyle('padding', event.target.value.trim() || null)} />
             </label>
             <label>
               <span>{text.radius}</span>
-              <input aria-label={text.radius} defaultValue={styleDefault(selected, 'border-radius')} placeholder="0px" onChange={(event) => applyStyle('border-radius', lengthValue(event.target.value))} />
+              <input aria-label={text.radius} disabled={readOnly} readOnly={readOnly} defaultValue={styleDefault(selected, 'border-radius')} placeholder="0px" onChange={(event) => applyStyle('border-radius', lengthValue(event.target.value))} />
             </label>
             <label>
               <span>{text.gap}</span>
-              <input aria-label={text.gap} defaultValue={styleDefault(selected, 'gap')} placeholder="8px" onChange={(event) => applyStyle('gap', lengthValue(event.target.value))} />
+              <input aria-label={text.gap} disabled={readOnly} readOnly={readOnly} defaultValue={styleDefault(selected, 'gap')} placeholder="8px" onChange={(event) => applyStyle('gap', lengthValue(event.target.value))} />
             </label>
             <label>
               <span>{text.display}</span>
@@ -471,6 +585,7 @@ export function InteractiveCodePreview({
                 value={displayValue}
                 placeholder={displayValue}
                 minMenuWidth={120}
+                disabled={readOnly}
                 options={['block', 'flex', 'grid', 'inline-block', 'inline-flex', 'none'].map((value) => ({ value, label: value }))}
                 onChange={(value) => { setDisplayValue(value); applyStyle('display', value) }}
               />
@@ -481,6 +596,7 @@ export function InteractiveCodePreview({
                 ariaLabel={text.direction}
                 value={directionValue}
                 minMenuWidth={120}
+                disabled={readOnly}
                 options={[
                   { value: 'row', label: text.row },
                   { value: 'column', label: text.column },
@@ -496,6 +612,7 @@ export function InteractiveCodePreview({
                   value={componentValue}
                   placeholder={text.componentPlaceholder}
                   minMenuWidth={120}
+                  disabled={readOnly}
                   options={[
                     { value: '', label: text.componentPlaceholder },
                     ...components.map((name) => ({ value: name, label: name })),
@@ -508,9 +625,9 @@ export function InteractiveCodePreview({
           <div className="code-preview-prompt">
             <label>
               <span>{text.prompt}</span>
-              <input aria-label={text.prompt} value={prompt} placeholder={text.promptPlaceholder} onChange={(event) => setPrompt(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); applyPrompt() } }} />
+              <input aria-label={text.prompt} disabled={readOnly} readOnly={readOnly} value={prompt} placeholder={text.promptPlaceholder} onChange={(event) => setPrompt(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); applyPrompt() } }} />
             </label>
-            <button type="button" aria-label={text.applyPrompt} onClick={applyPrompt}>{text.applyPrompt}</button>
+            <button type="button" aria-label={text.applyPrompt} disabled={readOnly} onClick={applyPrompt}>{text.applyPrompt}</button>
           </div>
         </div>
       )}
@@ -529,11 +646,11 @@ export function InteractiveCodePreview({
       <div className="code-preview-source">
         <label>
           <span>{text.htmlSource}</span>
-          <textarea aria-label={text.htmlSource} spellCheck={false} value={source.html} onChange={(event) => handleFileChange(event, 'html')} />
+          <textarea aria-label={text.htmlSource} spellCheck={false} disabled={readOnly} readOnly={readOnly} value={source.html} onChange={(event) => handleFileChange(event, 'html')} />
         </label>
         <label>
           <span>{text.cssSource}</span>
-          <textarea aria-label={text.cssSource} spellCheck={false} value={source.css} onChange={(event) => handleFileChange(event, 'css')} />
+          <textarea aria-label={text.cssSource} spellCheck={false} disabled={readOnly} readOnly={readOnly} value={source.css} onChange={(event) => handleFileChange(event, 'css')} />
         </label>
       </div>
     </section>

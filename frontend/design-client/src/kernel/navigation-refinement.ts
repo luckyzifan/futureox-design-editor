@@ -79,6 +79,8 @@ export class NavigationRefinementScheduler {
     if (requested.coveredOverviewZoom && this.waitForOverview(requested.scope, requested.coveredOverviewZoom)) return false
     this.busy = true
     const owns = () => this.goal?.scope === requested.scope && this.goal.current()
+    const previousCredit = this.credit
+    let activeCredit: { scope: string; sequence: NavigationRefinementGoal['sequence'] } | undefined
     try {
       let more = false, spent = 0, reserve = 0, turns = 0
       do {
@@ -90,7 +92,8 @@ export class NavigationRefinementScheduler {
         if (goal && owns()) {
           // A queued turn may retarget to a newer sample. Spend that actual
           // sample's credit as well, so it cannot earn a second identical turn.
-          this.credit = { scope: goal.scope, sequence: goal.sequence }
+          activeCredit = { scope: goal.scope, sequence: goal.sequence }
+          this.credit = activeCredit
           const started = performance.now()
           more = await goal.run() === true && goal.continuous === true
           const cost = Math.max(0, performance.now() - started)
@@ -107,7 +110,12 @@ export class NavigationRefinementScheduler {
       } while (more && owns() && turns < 4 && spent + reserve < (this.goal?.budgetMs ?? Infinity))
       return true
     } catch (error) {
-      if (!String(error).includes(KERNEL_ERROR_CODES.PREVIEW_CANCELLED) && owns()) this.goal!.failed(error)
+      if (String(error).includes(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)) {
+        if (activeCredit && this.credit === activeCredit) this.credit = previousCredit
+      } else {
+        const current = this.goal
+        if (current && owns()) current.failed(error)
+      }
       return false
     } finally { this.busy = false }
   }

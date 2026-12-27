@@ -232,7 +232,7 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
             const currentDoc = editor.state.doc
             const scope = createProtectedNodeScope(currentDoc, editor.parentMap(currentDoc))
             if (protectedNodeReason(currentDoc, source, scope) !== null) throw new Error('源图形已不存在')
-            const payload = extractBrushSourcePayload(currentDoc, source, kernelSvgPaths)
+            const payload = extractBrushSourcePayload(currentDoc, source, kernelSvgPaths, node.id)
             return editor.updateProperties(
               [node.id],
               n => {

@@ -41,6 +41,9 @@ import { gradientStopColor, rotateGradientPaint, setGradientAngle, sketchGradien
 import { applyGradientInterpolation, applyGradientStops, flipGradientStops, gradientCssInterpolation, rememberNewGradientInterpolation } from './gradient-paint-editing'
 import type { PencilCap } from './freehand'
 import type { Editor } from './engine'
+import { useEditorReadOnly } from './editor-selectors'
+import { isProtectedPage } from './fig-document'
+import { isEffectivelyLocked } from './layer-lock'
 import {
   type Paint,
   type Blend,
@@ -175,6 +178,7 @@ export function PaintEditor({
   channel = 'fill',
   nodeId,
   editor: editorProp,
+  disabled = false,
 }: {
   target?: PaintColorTarget
   value: Paint
@@ -183,12 +187,14 @@ export function PaintEditor({
   channel?: 'fill' | 'stroke'
   nodeId?: string
   editor?: Editor | null
+  disabled?: boolean
 }) {
   const { locale, uiMode, tr } = usePropertyText()
   const file = useRef<HTMLInputElement>(null), videoFile = useRef<HTMLInputElement>(null)
   const videoRead = useRef<AbortController | null>(null)
   const contextEditor = useContext(PendingEditContext)
   const editor = editorProp ?? contextEditor
+  const readOnly = useEditorReadOnly(editor)
   const activeTextRange = useActiveTextEditRange(editor, nodeId)
   const mounted = useRef(true), latestPaint = useRef(p), imageRequest = useRef(0)
   const [stopAt, setStopAtState] = useState(0)
@@ -1084,7 +1090,19 @@ export function PaintEditor({
         <PatternFillControls paint={p} onChange={onChange} editor={editor} nodeId={nodeId} />
       )}
       {p.kind === 'shader' && p.shader && (
-        <ShaderControls shader={p.shader} onChange={next => onChange({ ...p, shader: next })} />
+        <ShaderControls
+          editor={editor ?? undefined}
+          disabled={Boolean(
+            disabled
+            || readOnly
+            || editor?.state.busy
+            || editor?.interactionActive
+            || (editor && isProtectedPage(editor.state.doc, editor.state.page))
+            || (editor && ownerNode && isEffectivelyLocked(editor.state.doc, ownerNode.id, editor.parentMap(editor.state.doc))),
+          )}
+          shader={p.shader}
+          onChange={next => onChange({ ...p, shader: next })}
+        />
       )}
     </div>
   )

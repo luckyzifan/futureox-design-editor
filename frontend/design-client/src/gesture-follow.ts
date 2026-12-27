@@ -211,26 +211,32 @@ export function cpuLeafTranslationPlan(
   const self = entries.find(entry => entry.id === id)
   if (!self || ![self.bounds.x, self.bounds.y, self.bounds.width, self.bounds.height].every(Number.isFinite) ||
       self.bounds.width <= 0 || self.bounds.height <= 0) return null
-  let pad = 0
+  const parents = parentMap(document)
+  const world = ancestorMatrix(document, id, parents)
+  if (!world) return null
+  const worldScale = Math.max(Math.hypot(world[0], world[1]), Math.hypot(world[2], world[3]))
+  if (!Number.isFinite(worldScale) || worldScale <= 0) return null
+  let localPad = 0
   // Authored bounds exclude centered/outside strokes (a Sketch L path can
   // paint well beyond its 10x10 geometry box). Capture and clear that paint
   // too so the snapshot does not clip the stroke or leave shards behind.
   for (const stroke of node.strokes) {
     if (!stroke.visible) continue
-    const width = stroke.sideWeights ? Math.max(...stroke.sideWeights) : stroke.width
+    const sides = stroke.sideWeights ?? node.strokeWeights
+    const width = sides ? Math.max(...sides) : stroke.width
     const extent = width * 2
-    if (extent > pad) pad = extent
+    if (extent > localPad) localPad = extent
   }
   for (const effect of node.effects) {
     if (!effect.visible) continue
-    pad = Math.max(pad, Math.abs(effect.radius) * 3 + Math.abs(effect.spread || 0) + Math.abs(effect.x || 0) + Math.abs(effect.y || 0))
+    localPad = Math.max(localPad, Math.abs(effect.radius) * 3 + Math.abs(effect.spread || 0) + Math.abs(effect.x || 0) + Math.abs(effect.y || 0))
   }
+  const pad = localPad * worldScale
   if (!Number.isFinite(pad) || pad > 4096) return null
   const box = {
     x: self.bounds.x - pad, y: self.bounds.y - pad,
     width: self.bounds.width + pad * 2, height: self.bounds.height + pad * 2,
   }
-  const parents = parentMap(document)
   let clip: Bounds | null = null
   for (let at = parents.get(id); at; at = parents.get(at)) {
     const parent = document.nodes[at]
@@ -270,13 +276,73 @@ export function cpuLeafTranslationPlan(
   return { box, covers, clip }
 }
 
-/** Fill the punched-out snapshot hole. A solid parent frame is closer to what
- * was behind the object than the page color; otherwise use the page. */
+function parseHexColor(raw: string): { r: number; g: number; b: number; a: number } | undefined {
+  const m = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(raw.trim())
+  if (!m) return undefined
+  const digits = m[1]
+  const step = digits.length <= 4 ? 1 : 2
+  const channel = (index: number) => {
+    const part = digits.slice(index * step, index * step + step)
+    return parseInt(step === 1 ? part + part : part, 16)
+  }
+  return {
+    r: channel(0),
+    g: channel(1),
+    b: channel(2),
+    a: digits.length === 4 || digits.length === 8 ? channel(3) / 255 : 1,
+  }
+}
+
+function formatHexRgb(r: number, g: number, b: number): string {
+  const hex = (v: number) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')
+  return `#${hex(r)}${hex(g)}${hex(b)}`
+}
+
+/** Fill the punched-out snapshot hole. Composite visible solid parent fills
+ * from bottom to top with their effective alpha over the page color so semi-
+ * transparent bottom fills never flash dark beneath an opaque top fill. */
 export function gestureHoleColor(document: DesignDocument, pageId: string, parent: DesignNode | undefined): string {
   const page = document.pages.find(item => item.id === pageId)?.background || '#ffffff'
-  const fill = parent?.fills.find(paint => paint.visible && paint.kind === 'solid' && paint.opacity > 0 &&
-    /^#[\da-fA-F]{6}(?:[\da-fA-F]{2})?$/.test(paint.color))
-  return fill?.color.slice(0, 7) || page
+  const solidLayers: Array<{ r: number; g: number; b: number; a: number }> = []
+  if (parent) {
+    const parentOpacity = Math.max(0, Math.min(1, Number.isFinite(parent.opacity) ? parent.opacity : 1))
+    for (const paint of parent.fills) {
+      if (!paint.visible || paint.kind !== 'solid' || !(paint.opacity > 0)) continue
+      const parsed = parseHexColor(paint.color)
+      if (!parsed) continue
+      const alpha = Math.max(0, Math.min(1, parsed.a * paint.opacity * parentOpacity))
+      if (alpha > 0) solidLayers.push({ r: parsed.r, g: parsed.g, b: parsed.b, a: alpha })
+    }
+  }
+  if (!solidLayers.length) return page
+  const pageRgb = parseHexColor(page)
+  let r: number
+  let g: number
+  let b: number
+  let startIndex = 0
+  if (pageRgb) {
+    r = pageRgb.r * pageRgb.a + 255 * (1 - pageRgb.a)
+    g = pageRgb.g * pageRgb.a + 255 * (1 - pageRgb.a)
+    b = pageRgb.b * pageRgb.a + 255 * (1 - pageRgb.a)
+  } else {
+    let lastOpaque = -1
+    for (let i = solidLayers.length - 1; i >= 0; i--) {
+      if (solidLayers[i].a >= 0.999) { lastOpaque = i; break }
+    }
+    if (lastOpaque < 0) return page
+    r = solidLayers[lastOpaque].r
+    g = solidLayers[lastOpaque].g
+    b = solidLayers[lastOpaque].b
+    startIndex = lastOpaque + 1
+  }
+  for (let i = startIndex; i < solidLayers.length; i++) {
+    const layer = solidLayers[i]
+    const inv = 1 - layer.a
+    r = layer.r * layer.a + r * inv
+    g = layer.g * layer.a + g * inv
+    b = layer.b * layer.a + b * inv
+  }
+  return formatHexRgb(r, g, b)
 }
 
 export type GestureFollowLayer = {

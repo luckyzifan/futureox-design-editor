@@ -143,8 +143,10 @@ const LAYOUT_SYMBOLS: Partial<Record<FigmaKeyboardLayout, LayoutSymbols>> = {
     commandSearch: layoutKey(',', 'Comma'),
     selectParent: layoutKey('′', 'Backslash'),
     toggleUi: layoutCombo('$', 'Backquote'),
-    pixelGrid: layoutCombo('Shift+′', 'Quote'),
-    pixelSnapping: layoutCombo('Mod+Shift+′', 'Quote'),
+    pixelGrid: layoutCombo('Shift+′', 'Backslash'),
+    pixelSnapping: layoutCombo('Mod+Shift+′', 'Backslash'),
+    minimizeUi: layoutCombo('Shift+$', 'Backquote'),
+    minimizeUiMod: layoutCombo('Mod+Shift+$', 'Backquote'),
     removeFill: layoutCombo('Alt+,', 'Comma'),
     removeStroke: layoutCombo('Shift+,', 'Comma'),
     sendBackward: layoutKey('Æ', 'Semicolon'),
@@ -156,8 +158,10 @@ const LAYOUT_SYMBOLS: Partial<Record<FigmaKeyboardLayout, LayoutSymbols>> = {
     commandSearch: layoutKey(',', 'Comma'),
     selectParent: layoutKey('′', 'Backslash'),
     toggleUi: layoutCombo('§', 'Backquote'),
-    pixelGrid: layoutCombo('Shift+′', 'Quote'),
-    pixelSnapping: layoutCombo('Mod+Shift+′', 'Quote'),
+    pixelGrid: layoutCombo('Shift+′', 'Backslash'),
+    pixelSnapping: layoutCombo('Mod+Shift+′', 'Backslash'),
+    minimizeUi: layoutCombo('Shift+§', 'Backquote'),
+    minimizeUiMod: layoutCombo('Mod+Shift+§', 'Backquote'),
     removeFill: layoutCombo('Alt+,', 'Comma'),
     removeStroke: layoutCombo('Shift+,', 'Comma'),
     sendBackward: layoutKey('Ö', 'Semicolon'),
@@ -171,8 +175,10 @@ const LAYOUT_SYMBOLS: Partial<Record<FigmaKeyboardLayout, LayoutSymbols>> = {
     commandSearch: layoutKey(',', 'Comma'),
     selectParent: layoutKey('′', 'Backslash'),
     toggleUi: layoutCombo('$', 'Backquote'),
-    pixelGrid: layoutCombo('Shift+′', 'Quote'),
-    pixelSnapping: layoutCombo('Mod+Shift+′', 'Quote'),
+    pixelGrid: layoutCombo('Shift+′', 'Backslash'),
+    pixelSnapping: layoutCombo('Mod+Shift+′', 'Backslash'),
+    minimizeUi: layoutCombo('Shift+$', 'Backquote'),
+    minimizeUiMod: layoutCombo('Mod+Shift+$', 'Backquote'),
     removeFill: layoutCombo('Alt+,', 'Comma'),
     removeStroke: layoutCombo('Shift+,', 'Comma'),
     sendBackward: layoutKey('Æ', 'Semicolon'),
@@ -201,6 +207,7 @@ const LAYOUT_SYMBOLS: Partial<Record<FigmaKeyboardLayout, LayoutSymbols>> = {
     toggleUi: layoutCombo('Mod+.', 'Period'),
     pixelGrid: layoutCombo('Mod+#', 'Backslash'),
     pixelSnapping: layoutCombo('Shift+#', 'Backslash'),
+    minimizeUi: layoutCombo('Shift+`', 'Backquote'),
     removeFill: layoutCombo('Alt+,', 'Comma'),
     removeStroke: layoutCombo('Shift+,', 'Comma'),
     sendBackward: layoutKey('Ö', 'BracketLeft'),
@@ -211,9 +218,11 @@ const LAYOUT_SYMBOLS: Partial<Record<FigmaKeyboardLayout, LayoutSymbols>> = {
   'it-italian': {
     commandSearch: layoutKey(',', 'Comma'),
     selectParent: layoutKey('Ù', 'Backslash'),
-    toggleUi: layoutCombo('\\', 'Backslash'),
-    pixelGrid: layoutCombo('Shift+Ù', 'Quote'),
-    pixelSnapping: layoutCombo('Mod+Shift+Ù', 'Quote'),
+    toggleUi: layoutCombo('\\', 'Backquote'),
+    pixelGrid: layoutCombo('Shift+Ù', 'Backslash'),
+    pixelSnapping: layoutCombo('Mod+Shift+Ù', 'Backslash'),
+    minimizeUi: layoutCombo('Shift+\\', 'Backquote'),
+    minimizeUiMod: layoutCombo('Mod+Shift+\\', 'Backquote'),
     removeFill: layoutCombo('Alt+,', 'Comma'),
     removeStroke: layoutCombo('Shift+,', 'Comma'),
     sendBackward: layoutKey('Ò', 'Semicolon'),
@@ -224,7 +233,7 @@ const LAYOUT_SYMBOLS: Partial<Record<FigmaKeyboardLayout, LayoutSymbols>> = {
   'ja-kana': {
     commandSearch: layoutKey('/', 'Slash'),
     selectParent: layoutKey('￥', 'Backslash'),
-    toggleUi: layoutCombo('゛', 'Backslash'),
+    toggleUi: layoutCombo('゛', 'Backquote'),
     pixelGrid: layoutCombo('Shift+￥', 'Quote'),
     pixelSnapping: layoutCombo('Mod+Shift+￥', 'Quote'),
     removeFill: layoutCombo('Alt+/', 'Slash'),
@@ -247,8 +256,10 @@ const LAYOUT_SYMBOLS: Partial<Record<FigmaKeyboardLayout, LayoutSymbols>> = {
     commandSearch: layoutKey(',', 'Comma'),
     selectParent: layoutKey('@', 'Backslash'),
     toggleUi: layoutCombo('′', 'Backquote'),
-    pixelGrid: layoutCombo('Shift+@', 'Quote'),
-    pixelSnapping: layoutCombo('Mod+Shift+@', 'Quote'),
+    pixelGrid: layoutCombo('Shift+@', 'Backslash'),
+    pixelSnapping: layoutCombo('Mod+Shift+@', 'Backslash'),
+    minimizeUi: layoutCombo('Shift+′', 'Backquote'),
+    minimizeUiMod: layoutCombo('Mod+Shift+′', 'Backquote'),
     removeFill: layoutCombo('Alt+,', 'Comma'),
     removeStroke: layoutCombo('Shift+,', 'Comma'),
     sendBackward: layoutKey('Ø', 'Semicolon'),
@@ -276,10 +287,10 @@ const LAYOUT_SYMBOLS: Partial<Record<FigmaKeyboardLayout, LayoutSymbols>> = {
   },
   'es-spanish': {
     commandSearch: layoutKey(',', 'Comma'),
-    selectParent: layoutKey('`', 'Backquote'),
+    selectParent: layoutKey('`', 'BracketLeft'),
     toggleUi: layoutCombo('º', 'Backquote'),
-    pixelGrid: layoutCombo('Shift+`', 'Backquote'),
-    pixelSnapping: layoutCombo('Mod+Shift+`', 'Backquote'),
+    pixelGrid: layoutCombo('Shift+`', 'BracketLeft'),
+    pixelSnapping: layoutCombo('Mod+Shift+`', 'BracketLeft'),
     removeFill: layoutCombo('Alt+,', 'Comma'),
     removeStroke: layoutCombo('Shift+,', 'Comma'),
     sendBackward: layoutKey('Ñ', 'Semicolon'),
@@ -933,8 +944,12 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
     const { key: stepMore, physicalCode: stepMoreCode } = symbols.stepMore ?? symbols.fontMore
     const size = german && platform !== 'mac' ? 'Mod' : 'Mod+Shift'
     // Generic Windows keyboards use Alt+,/. for tracking and Alt+/ for fill.
+    // Layouts whose stepping pair occupies Minus/Equal also use Alt so they
+    // never collide with Mod+Shift+Alt+-/= interface-scale chords.
     const windowsTracking = windowsFigma && (keyboardLayout === 'us-qwerty' || keyboardLayout === 'zh-pinyin')
-    const tracking = windowsTracking || german || keyboardLayout === 'uk-qwerty' || platform === 'mac' ? 'Alt' : 'Mod+Shift+Alt'
+    const tracking = windowsTracking || german || keyboardLayout === 'uk-qwerty' || platform === 'mac' ||
+      stepLessCode === 'Minus' || stepMoreCode === 'Equal'
+      ? 'Alt' : 'Mod+Shift+Alt'
     const step = (command: ShortcutAction, combo: string, physicalCode: string): ShortcutBinding => ({ command, combo, physicalCode, repeat: true })
     bindings.push(
       step('decrease-font-size', `${size}+${less}`, lessCode), step('increase-font-size', `${size}+${more}`, moreCode),

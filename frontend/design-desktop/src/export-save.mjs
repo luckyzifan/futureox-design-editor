@@ -60,6 +60,8 @@ export function validateExportBytes(value, limit = MAX_EXPORT_FILE_BYTES) {
 // ftyp box but are not MP4 video exports. Mirrors the renderer local-video
 // admission list so the host fails closed on renamed non-video content.
 const MP4_VIDEO_BRANDS = new Set(['isom', 'iso2', 'iso4', 'iso5', 'iso6', 'mp41', 'mp42', 'avc1', 'dash', 'MSNV', 'M4V ', 'mmp4'])
+const MP4_MEDIA_BOXES = new Set(['moov', 'mdat', 'moof'])
+const MP4_TOP_LEVEL_BOXES = new Set(['moov', 'mdat', 'moof', 'free', 'skip', 'wide', 'meta', 'pdin', 'sidx', 'styp', 'mfra', 'uuid'])
 const WEBM_DOCTYPE = Buffer.from('webm')
 export const VIDEO_EXPORT_MIME_TYPES = Object.freeze({
   mp4: 'video/mp4',
@@ -134,13 +136,41 @@ function hasWebmEbmlDocType(bytes) {
   return available > 0 && (segment.value === null || (segment.value > 0 && segment.value <= available))
 }
 
+function hasValidMp4Container(bytes) {
+  if (bytes.length < 24) return false
+  if (bytes.toString('ascii', 4, 8) !== 'ftyp') return false
+  const ftypSize = bytes.readUInt32BE(0)
+  if (ftypSize < 16 || ftypSize >= bytes.length || (ftypSize & 3) !== 0) return false
+  if (!MP4_VIDEO_BRANDS.has(bytes.toString('ascii', 8, 12))) return false
+  let offset = ftypSize
+  let sawMediaOrMetaBox = false
+  while (offset < bytes.length) {
+    if (offset + 8 > bytes.length) return false
+    const size32 = bytes.readUInt32BE(offset)
+    const boxType = bytes.toString('ascii', offset + 4, offset + 8)
+    if (!/^[\x20-\x7e]{4}$/.test(boxType)) return false
+    let boxSize
+    if (size32 === 0) {
+      boxSize = bytes.length - offset
+    } else if (size32 === 1) {
+      if (offset + 16 > bytes.length) return false
+      const large = bytes.readBigUInt64BE(offset + 8)
+      if (large < 16n || large > BigInt(bytes.length - offset)) return false
+      boxSize = Number(large)
+    } else {
+      if (size32 < 8 || offset + size32 > bytes.length) return false
+      boxSize = size32
+    }
+    if (MP4_MEDIA_BOXES.has(boxType)) sawMediaOrMetaBox = true
+    else if (!MP4_TOP_LEVEL_BOXES.has(boxType)) return false
+    offset += boxSize
+  }
+  return sawMediaOrMetaBox && offset === bytes.length
+}
+
 function exportContentMatches(ext, bytes) {
   if (ext === 'mp4') {
-    if (bytes.length < 16) return false
-    if (bytes.toString('ascii', 4, 8) !== 'ftyp') return false
-    const boxSize = bytes.readUInt32BE(0)
-    if (boxSize < 16 || boxSize > bytes.length || (boxSize & 3) !== 0) return false
-    return MP4_VIDEO_BRANDS.has(bytes.toString('ascii', 8, 12))
+    return hasValidMp4Container(bytes)
   }
   if (ext === 'webm') {
     // Parse the EBML Header element-by-element and require an exact DocType
@@ -434,7 +464,14 @@ export async function publishSingleExportFile(choice, bytes, { confirmReplace } 
     reject('name')
   }
   if (typeof choice.directory !== 'string' || !path.isAbsolute(choice.directory)) reject('path')
-  validateExportContent(choice.ext, validateExportBytes(bytes, exportFileByteLimit(choice.ext)))
+  const normalizedExt = typeof choice.ext === 'string'
+    ? choice.ext.trim().replace(/^\./, '').toLowerCase()
+    : ''
+  const actualExt = path.extname(choice.basename).slice(1).toLowerCase()
+  if (!normalizedExt || !ALLOWED_SET.has(normalizedExt) || !actualExt || actualExt !== normalizedExt) {
+    reject('extension', { actual: actualExt ? `.${actualExt}` : '' })
+  }
+  validateExportContent(normalizedExt, validateExportBytes(bytes, exportFileByteLimit(normalizedExt)))
   const directory = await realpath(choice.directory)
   const directoryInfo = await lstat(directory)
   if (!directoryInfo.isDirectory()) reject('path')
@@ -452,7 +489,7 @@ export async function publishSingleExportFile(choice, bytes, { confirmReplace } 
     catch (error) { if (error?.code !== 'ENOENT') throw error }
     if (existing && (existing.isSymbolicLink() || !existing.isFile())) reject('path')
   }
-  await writeAtomicExportFile(target, bytes, choice.ext)
+  await writeAtomicExportFile(target, bytes, normalizedExt)
   await syncExportDirectory(directory)
   return target
 }

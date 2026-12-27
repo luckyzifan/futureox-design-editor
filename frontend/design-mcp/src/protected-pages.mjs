@@ -119,8 +119,12 @@ export function validArchivedComponents(doc, all) {
     const archivedRoots = unmounted.filter(id => !unmountedChildIds.has(id))
     for (const rootId of archivedRoots) {
       const rootNode = doc.nodes[rootId]
+      const hasComponent = isRecord(rootNode.component)
+      const isComponentSet = rootNode.componentSet === true
       if (rootNode.instanceOrigin != null || rootNode.instance != null ||
-          (!isRecord(rootNode.component) && !isRecord(rootNode.componentSet))) {
+          (rootNode.component !== undefined && !hasComponent) ||
+          (rootNode.componentSet !== undefined && typeof rootNode.componentSet !== 'boolean') ||
+          (!hasComponent && !isComponentSet)) {
         return false
       }
       const stack = [rootId]

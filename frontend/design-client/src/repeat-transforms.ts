@@ -9,6 +9,7 @@ import { node as createSceneNode, uid, type DesignDocument, type DesignNode, typ
 import type { OperationStatus } from './operation-status-messages'
 import { scenePoseSource } from './pose-document'
 import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
+import { readSliceIncludedLayerIds, setSliceIncludedLayerIds } from './slice-export-layers'
 /** Total appearances includes the source. Transform = (T(delta) T(pivot)
  * R(radians) S(scale) T(-pivot))^i × source transform, in parent coordinates. */
 export type RepeatTransform = { count: number; translation: Point; pivot: Point; rotation: number; scale: Point }
@@ -169,6 +170,125 @@ const REPEAT_PROTECTED_ERROR: Record<InterfaceLocale, string> = {
   en: 'Protected or read-only pages cannot be modified.',
 }
 
+const REPEAT_COPY_FALLBACK: Record<InterfaceLocale, string> = {
+  'zh-CN': '图层',
+  en: 'Layer',
+}
+
+const REPEAT_BAKED_SUFFIX: Record<InterfaceLocale, string> = {
+  'zh-CN': '(重复烘焙)',
+  en: '(Baked Repeat)',
+}
+
+const REPEAT_LOCKED_ERROR: Record<InterfaceLocale, string> = {
+  'zh-CN': '请先解锁选中的图层及其父级',
+  en: 'Unlock selected layers and their parents before editing.',
+}
+
+const REPEAT_INSTANCE_ERROR: Record<InterfaceLocale, string> = {
+  'zh-CN': '实例内部结构由主组件控制，请先分离实例',
+  en: 'Instance internal structure is controlled by its main component. Detach the instance first.',
+}
+
+const REPEAT_BAKE_UNDO_LABEL: Record<InterfaceLocale, string> = {
+  'zh-CN': '烘焙重复变换',
+  en: 'Bake Repeat Transforms',
+}
+
+function cubicAxisRange(p0: number, p1: number, p2: number, p3: number): [number, number] {
+  let min = Math.min(p0, p3)
+  let max = Math.max(p0, p3)
+  const a = -p0 + 3 * p1 - 3 * p2 + p3
+  const b = p0 - 2 * p1 + p2
+  const c = p1 - p0
+  const sample = (t: number) => {
+    if (!(t > 0 && t < 1)) return
+    const s = 1 - t
+    const value = s * s * s * p0 + 3 * s * s * t * p1 + 3 * s * t * t * p2 + t * t * t * p3
+    if (value < min) min = value
+    if (value > max) max = value
+  }
+  if (Math.abs(a) <= 1e-12) {
+    if (Math.abs(b) > 1e-12) sample(-c / (2 * b))
+  } else {
+    const disc = b * b - a * c
+    if (disc >= 0) {
+      const root = Math.sqrt(disc)
+      sample((-b + root) / a)
+      sample((-b - root) / a)
+    }
+  }
+  return [min, max]
+}
+
+function quadAxisRange(p0: number, p1: number, p2: number): [number, number] {
+  let min = Math.min(p0, p2)
+  let max = Math.max(p0, p2)
+  const denom = p0 - 2 * p1 + p2
+  if (Math.abs(denom) > 1e-12) {
+    const t = (p0 - p1) / denom
+    if (t > 0 && t < 1) {
+      const s = 1 - t
+      const value = s * s * p0 + 2 * s * t * p1 + t * t * p2
+      if (value < min) min = value
+      if (value > max) max = value
+    }
+  }
+  return [min, max]
+}
+
+function readSourceSketchBinding(d: DesignDocument, node: DesignNode, key: string): string | undefined {
+  const metadata = d.designSystem?.sketchContainers?.nodeMetadata as
+    | Record<string, { bindings?: Record<string, unknown> }>
+    | undefined
+  const value = node.bindings?.[key] ?? metadata?.[node.id]?.bindings?.[key]
+  return typeof value === 'string' ? value : undefined
+}
+
+function syncBakedSliceIncludedLayerIds(
+  d: DesignDocument,
+  expandedBySource: ReadonlyMap<string, readonly string[]>,
+  sourceSnapshots: Readonly<Record<string, DesignNode>>,
+): void {
+  if (!expandedBySource.size) return
+  const aliasMap = new Map<string, readonly string[]>()
+  for (const [srcId, produced] of expandedBySource) {
+    if (produced.length <= 1) continue
+    aliasMap.set(srcId.toUpperCase(), produced)
+    const src = sourceSnapshots[srcId]
+    if (!src || src.kind === 'slice') continue
+    for (const key of ['sketchObjectId', 'sketchLayerFromLibraryObjectID', 'sketchInstalledWireID'] as const) {
+      const bound = readSourceSketchBinding(d, src, key)
+      if (bound) aliasMap.set(bound.toUpperCase(), produced)
+    }
+  }
+  if (!aliasMap.size) return
+  for (const slice of Object.values(d.nodes)) {
+    if (!slice || slice.kind !== 'slice') continue
+    const included = readSliceIncludedLayerIds(d, slice)
+    if (!included.length) continue
+    let changed = false
+    const next: string[] = []
+    const seen = new Set<string>()
+    for (const layerId of included) {
+      const replacement = expandedBySource.get(layerId) ?? aliasMap.get(layerId.toUpperCase())
+      if (replacement && replacement.length > 1) {
+        changed = true
+        for (const id of replacement) {
+          if (!seen.has(id)) {
+            seen.add(id)
+            next.push(id)
+          }
+        }
+      } else if (!seen.has(layerId)) {
+        seen.add(layerId)
+        next.push(layerId)
+      }
+    }
+    if (changed) setSliceIncludedLayerIds(d, slice, next)
+  }
+}
+
 function isInsideComponentSetStructure(
   d: DesignDocument,
   nodeId: string,
@@ -265,6 +385,7 @@ export function bakeRepeatsInDocument(
   d: DesignDocument,
   targetIds: readonly string[],
   makeId: () => string = uid,
+  locale: InterfaceLocale = interfacePreference.getSnapshot().locale,
 ): string[] {
   validateRepeatDocument(d)
   const parents = allParents(d)
@@ -282,6 +403,8 @@ export function bakeRepeatsInDocument(
   }
 
   const bakedSelection: string[] = []
+  const expandedBySource = new Map<string, string[]>()
+  const allSnapshots: Record<string, DesignNode> = {}
   const uniqueTargets = [...new Set(targetIds)].filter(id => {
     const n = d.nodes[id]
     return !!n && !n.instanceOrigin && !isEffectivelyLocked(d, id, parents) && parentChildren.has(id) && subtreeHasRepeat(d, id)
@@ -295,63 +418,32 @@ export function bakeRepeatsInDocument(
 
     const snap: Record<string, DesignNode> = {}
     collectSubtreeSnap(d, rootId, snap)
+    Object.assign(allSnapshots, snap)
     for (const oldId of Object.keys(snap)) delete d.nodes[oldId]
 
-    const expandNode = (srcId: string, keepOriginalId: boolean, instanceOwnerId?: string): string[] => {
-      const source = snap[srcId]
-      if (!source) return []
-      // Generated instance children belong to their component master; never
-      // expand repeats inside an instance subtree.
-      const freezeInstanceChild = Boolean(source.instanceOrigin)
-      const count = freezeInstanceChild ? 1 : (source.repeat?.count ?? 1)
-      const step = !freezeInstanceChild && source.repeat ? repeatStep(source.repeat) : identity()
-      let power = identity()
-      const produced: string[] = []
-      for (let i = 0; i < count; i++) {
-        const useOrig = keepOriginalId && i === 0
-        let newId = useOrig ? srcId : makeId()
-        while (!useOrig && (d.nodes[newId] || snap[newId])) newId = makeId()
-        const transform = mul(power, source.transform)
-        checkTransform(transform)
-        const nextOwner = !useOrig && source.instance ? newId : instanceOwnerId
-        const children = source.children.flatMap(cid => expandNode(cid, useOrig, nextOwner))
-        const copy = cloneValue(source)
-        copy.id = newId
-        copy.transform = transform
-        copy.children = children
-        if (!freezeInstanceChild) delete copy.repeat
-        if (!useOrig) {
-          copy.name = `${source.name || '图层'} ${i + 1}`
-          delete copy.component
-          delete copy.componentKey
-          delete copy.componentSet
-          if (copy.instanceOrigin && instanceOwnerId) {
-            copy.instanceOrigin = { ...copy.instanceOrigin, owner: instanceOwnerId }
-          } else {
-            delete copy.instanceOrigin
-          }
-        }
-        d.nodes[newId] = copy
-        for (const cid of children) parentChildren.set(cid, copy.children)
-        produced.push(newId)
-        power = mul(step, power)
-      }
-      return produced
-    }
+    const applyPt = (m: Matrix, x: number, y: number): Point => ({
+      x: m[0] * x + m[2] * y + m[4],
+      y: m[1] * x + m[3] * y + m[5],
+    })
 
-    const rootSource = snap[rootId]
-    const expandedRoots = expandNode(rootId, true)
-    if (expandedRoots.length > 1) {
+    const wrapExpandedCopies = (
+      expandedIds: string[],
+      source: DesignNode,
+      parentFlows: boolean,
+    ): string => {
       let groupId = makeId()
       while (d.nodes[groupId] || snap[groupId]) groupId = makeId()
-      const applyPt = (m: Matrix, x: number, y: number): Point => ({
-        x: m[0] * x + m[2] * y + m[4],
-        y: m[1] * x + m[3] * y + m[5],
-      })
       let minX = Infinity
       let minY = Infinity
       let maxX = -Infinity
       let maxY = -Infinity
+      const includePt = (x: number, y: number) => {
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return
+        if (x < minX) minX = x
+        if (y < minY) minY = y
+        if (x > maxX) maxX = x
+        if (y > maxY) maxY = y
+      }
       const includeSubtree = (nodeId: string, parentMatrix: Matrix) => {
         const cur = d.nodes[nodeId]
         if (!cur) return
@@ -360,42 +452,105 @@ export function bakeRepeatsInDocument(
           for (const cid of cur.children) includeSubtree(cid, m)
           return
         }
-        const w = Math.max(0, cur.width)
-        const h = Math.max(0, cur.height)
-        for (const [cx, cy] of [[0, 0], [w, 0], [w, h], [0, h]] as const) {
-          const pt = applyPt(m, cx, cy)
-          if (Number.isFinite(pt.x) && Number.isFinite(pt.y)) {
-            if (pt.x < minX) minX = pt.x
-            if (pt.y < minY) minY = pt.y
-            if (pt.x > maxX) maxX = pt.x
-            if (pt.y > maxY) maxY = pt.y
+        if (cur.network && cur.network.vertices.length > 0) {
+          const byId = new Map<string, Point>()
+          for (const v of cur.network.vertices) {
+            const pt = applyPt(m, v.x, v.y)
+            byId.set(v.id, pt)
+            includePt(pt.x, pt.y)
+          }
+          for (const edge of cur.network.edges) {
+            if (!edge.c1 && !edge.c2) continue
+            const a = byId.get(edge.from)
+            const b = byId.get(edge.to)
+            if (!a || !b) continue
+            const c1 = edge.c1 ? applyPt(m, edge.c1.x, edge.c1.y) : a
+            const c2 = edge.c2 ? applyPt(m, edge.c2.x, edge.c2.y) : b
+            const [x0, x1] = cubicAxisRange(a.x, c1.x, c2.x, b.x)
+            const [y0, y1] = cubicAxisRange(a.y, c1.y, c2.y, b.y)
+            includePt(x0, y0)
+            includePt(x1, y1)
+          }
+        } else if (
+          cur.vectorGeometry &&
+          (cur.vectorGeometry.fill.length > 0 || (cur.vectorGeometry.stroke?.length ?? 0) > 0)
+        ) {
+          const walkCommands = (commands: readonly (typeof cur.vectorGeometry.fill)[number][]) => {
+            let pen: Point | undefined
+            for (const cmd of commands) {
+              if (cmd === 'close') continue
+              if ('move' in cmd) {
+                pen = applyPt(m, cmd.move[0], cmd.move[1])
+                includePt(pen.x, pen.y)
+              } else if ('line' in cmd) {
+                pen = applyPt(m, cmd.line[0], cmd.line[1])
+                includePt(pen.x, pen.y)
+              } else if ('quad' in cmd) {
+                const c = applyPt(m, cmd.quad[0], cmd.quad[1])
+                const p = applyPt(m, cmd.quad[2], cmd.quad[3])
+                if (pen) {
+                  const [x0, x1] = quadAxisRange(pen.x, c.x, p.x)
+                  const [y0, y1] = quadAxisRange(pen.y, c.y, p.y)
+                  includePt(x0, y0)
+                  includePt(x1, y1)
+                } else {
+                  includePt(c.x, c.y)
+                  includePt(p.x, p.y)
+                }
+                pen = p
+              } else if ('cubic' in cmd) {
+                const c1 = applyPt(m, cmd.cubic[0], cmd.cubic[1])
+                const c2 = applyPt(m, cmd.cubic[2], cmd.cubic[3])
+                const p = applyPt(m, cmd.cubic[4], cmd.cubic[5])
+                if (pen) {
+                  const [x0, x1] = cubicAxisRange(pen.x, c1.x, c2.x, p.x)
+                  const [y0, y1] = cubicAxisRange(pen.y, c1.y, c2.y, p.y)
+                  includePt(x0, y0)
+                  includePt(x1, y1)
+                } else {
+                  includePt(c1.x, c1.y)
+                  includePt(c2.x, c2.y)
+                  includePt(p.x, p.y)
+                }
+                pen = p
+              }
+            }
+          }
+          walkCommands(cur.vectorGeometry.fill)
+          if (cur.vectorGeometry.stroke) walkCommands(cur.vectorGeometry.stroke)
+        } else {
+          const w = Math.max(0, cur.width)
+          const h = Math.max(0, cur.height)
+          for (const [cx, cy] of [[0, 0], [w, 0], [w, h], [0, h]] as const) {
+            const pt = applyPt(m, cx, cy)
+            includePt(pt.x, pt.y)
           }
         }
+        if (!cur.clip && cur.children.length > 0) {
+          for (const cid of cur.children) includeSubtree(cid, m)
+        }
       }
-      for (const cid of expandedRoots) includeSubtree(cid, identity())
+      for (const cid of expandedIds) includeSubtree(cid, identity())
       const ux = Number.isFinite(minX) ? minX : 0
       const uy = Number.isFinite(minY) ? minY : 0
-      const uw = Number.isFinite(minX) && Number.isFinite(maxX) ? Math.max(0.01, maxX - minX) : Math.max(1, rootSource.width)
-      const uh = Number.isFinite(minY) && Number.isFinite(maxY) ? Math.max(0.01, maxY - minY) : Math.max(1, rootSource.height)
+      const uw = Number.isFinite(minX) && Number.isFinite(maxX) ? Math.max(0.01, maxX - minX) : Math.max(1, source.width)
+      const uh = Number.isFinite(minY) && Number.isFinite(maxY) ? Math.max(0.01, maxY - minY) : Math.max(1, source.height)
       const grp = createSceneNode('group', ux, uy, uw, uh)
       grp.id = groupId
-      grp.name = `${rootSource.name || '图层'} (重复烘焙)`
+      grp.name = `${source.name || REPEAT_COPY_FALLBACK[locale]} ${REPEAT_BAKED_SUFFIX[locale]}`
       grp.fills = []
       grp.strokes = []
       grp.effects = []
       grp.blend = 'pass-through'
       grp.transform = [1, 0, 0, 1, ux, uy]
-      const parentId = parentIdOf.get(rootId)
-      const parentNode = parentId ? d.nodes[parentId] : undefined
-      const parentFlows = !!parentNode?.layout && parentNode.layout.mode !== 'none'
-      if (rootSource.constraints) grp.constraints = cloneValue(rootSource.constraints)
-      if (rootSource.sizing) {
-        const inherited = cloneValue(rootSource.sizing)
+      if (source.constraints) grp.constraints = cloneValue(source.constraints)
+      if (source.sizing) {
+        const inherited = cloneValue(source.sizing)
         if (inherited.width === 'hug') inherited.width = 'fixed'
         if (inherited.height === 'hug') inherited.height = 'fixed'
         grp.sizing = parentFlows ? inherited : (clearNonLayoutSizing(inherited) ?? inherited)
       }
-      for (const cid of expandedRoots) {
+      for (const cid of expandedIds) {
         const child = d.nodes[cid]
         if (!child) continue
         child.transform = [
@@ -414,10 +569,77 @@ export function bakeRepeatsInDocument(
           child.constraints = { ...child.constraints, referenceWidth: null, referenceHeight: null }
         }
       }
-      grp.children = expandedRoots
-      rebaseNodeAnimations(d, expandedRoots, [1, 0, 0, 1, -ux, -uy])
+      grp.children = expandedIds
+      rebaseNodeAnimations(d, expandedIds, [1, 0, 0, 1, -ux, -uy])
       d.nodes[groupId] = grp
-      for (const cid of expandedRoots) parentChildren.set(cid, grp.children)
+      for (const cid of expandedIds) parentChildren.set(cid, grp.children)
+      return groupId
+    }
+
+    const expandNode = (srcId: string, keepOriginalId: boolean, instanceOwnerId?: string): string[] => {
+      const source = snap[srcId]
+      if (!source) return []
+      // Generated instance children belong to their component master; never
+      // expand repeats inside an instance subtree.
+      const freezeInstanceChild = Boolean(source.instanceOrigin)
+      const count = freezeInstanceChild ? 1 : (source.repeat?.count ?? 1)
+      const step = !freezeInstanceChild && source.repeat ? repeatStep(source.repeat) : identity()
+      const sourceFlows = !!source.layout && source.layout.mode !== 'none'
+      let power = identity()
+      const produced: string[] = []
+      for (let i = 0; i < count; i++) {
+        const useOrig = keepOriginalId && i === 0
+        let newId = useOrig ? srcId : makeId()
+        while (!useOrig && (d.nodes[newId] || snap[newId])) newId = makeId()
+        const transform = mul(power, source.transform)
+        checkTransform(transform)
+        const nextOwner = !useOrig && source.instance ? newId : instanceOwnerId
+        const children = source.children.flatMap(cid => {
+          const expanded = expandNode(cid, useOrig, nextOwner)
+          if (expanded.length > 1) {
+            const childSource = snap[cid]
+            if (childSource) {
+              return [wrapExpandedCopies(expanded, childSource, sourceFlows)]
+            }
+          }
+          return expanded
+        })
+        const copy = cloneValue(source)
+        copy.id = newId
+        copy.transform = transform
+        copy.children = children
+        if (!freezeInstanceChild) delete copy.repeat
+        if (!useOrig) {
+          copy.name = `${source.name || REPEAT_COPY_FALLBACK[locale]} ${i + 1}`
+          delete copy.component
+          delete copy.componentKey
+          delete copy.componentSet
+          if (copy.instanceOrigin && instanceOwnerId) {
+            copy.instanceOrigin = { ...copy.instanceOrigin, owner: instanceOwnerId }
+          } else {
+            delete copy.instanceOrigin
+          }
+        }
+        d.nodes[newId] = copy
+        for (const cid of children) parentChildren.set(cid, copy.children)
+        produced.push(newId)
+        power = mul(step, power)
+      }
+      if (produced.length > 1 || !keepOriginalId) {
+        const bucket = expandedBySource.get(srcId) ?? []
+        bucket.push(...produced)
+        expandedBySource.set(srcId, bucket)
+      }
+      return produced
+    }
+
+    const rootSource = snap[rootId]
+    const expandedRoots = expandNode(rootId, true)
+    if (expandedRoots.length > 1) {
+      const parentId = parentIdOf.get(rootId)
+      const parentNode = parentId ? d.nodes[parentId] : undefined
+      const parentFlows = !!parentNode?.layout && parentNode.layout.mode !== 'none'
+      const groupId = wrapExpandedCopies(expandedRoots, rootSource, parentFlows)
       siblings.splice(at, 1, groupId)
       parentChildren.set(groupId, siblings)
       bakedSelection.push(groupId)
@@ -428,6 +650,7 @@ export function bakeRepeatsInDocument(
     }
   }
 
+  syncBakedSliceIncludedLayerIds(d, expandedBySource, allSnapshots)
   return bakedSelection
 }
 
@@ -435,13 +658,18 @@ export function bakeRepeatsInDocument(
  * instance protection and localized user notices (#6889). */
 export function executeBakeSelectionRepeats(
   editor: {
-    state: { doc: DesignDocument; version: number; page?: string }
+    readOnly?: boolean
+    interactionActive?: boolean
+    state: { doc: DesignDocument; version: number; page?: string; busy?: boolean }
     topSelection: () => string[]
     change: (label: string, fn: (doc: DesignDocument) => void, selection?: string[]) => { status: string; message?: string; revision: number }
     notify: (message: string, status?: OperationStatus) => void
   },
   selected?: readonly string[],
 ) {
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) {
+    return { status: 'rejected' as const, revision: editor.state.version }
+  }
   const doc = editor.state.doc
   const locale = interfacePreference.getSnapshot().locale
   if (editor.state.page && isProtectedPage(doc, editor.state.page)) {
@@ -456,7 +684,7 @@ export function executeBakeSelectionRepeats(
     return { status: 'rejected' as const, revision: editor.state.version }
   }
   if (blocked === 'locked') {
-    editor.notify('请先解锁选中的图层及其父级', { key: 'lockedLayerEditBlocked' })
+    editor.notify(REPEAT_LOCKED_ERROR[locale], { key: 'lockedLayerEditBlocked' })
     return { status: 'rejected' as const, revision: editor.state.version }
   }
   if (blocked === 'component-set-variant') {
@@ -465,10 +693,10 @@ export function executeBakeSelectionRepeats(
     return { status: 'rejected' as const, revision: editor.state.version, message }
   }
   const probe = cloneValue(doc)
-  const nextSelection = bakeRepeatsInDocument(probe, ids)
+  const nextSelection = bakeRepeatsInDocument(probe, ids, uid, locale)
   if (!nextSelection.length) {
     if (hasBlockedInstanceRepeatTarget(doc, ids)) {
-      editor.notify('实例内部结构由主组件控制，请先分离实例', { key: 'repeatInstanceProtected' })
+      editor.notify(REPEAT_INSTANCE_ERROR[locale], { key: 'repeatInstanceProtected' })
       return { status: 'rejected' as const, revision: editor.state.version }
     }
     return
@@ -476,9 +704,9 @@ export function executeBakeSelectionRepeats(
   const seededIds = Object.keys(probe.nodes).filter(k => !doc.nodes[k])
   let cursor = 0
   const result = editor.change(
-    '烘焙重复变换',
+    REPEAT_BAKE_UNDO_LABEL[locale],
     draft => {
-      bakeRepeatsInDocument(draft, ids, () => seededIds[cursor++] ?? uid())
+      bakeRepeatsInDocument(draft, ids, () => seededIds[cursor++] ?? uid(), locale)
     },
     nextSelection,
   )

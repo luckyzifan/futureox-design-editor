@@ -398,12 +398,15 @@ function isCssIdentChar(ch: string | undefined): boolean {
 }
 
 /** Replace only real CSS custom-property declarations at identifier boundaries,
- * skipping block comments, line comments, and quoted string literals so
- * comments, JS strings, and prefixed tokens (`---bg`, `--card--bg`) are never mutated. */
+ * skipping block comments, CSS url(...) tokens, line comments (in non-CSS files),
+ * and quoted string literals so comments, protocol-relative URLs (`url(//...)`),
+ * JS strings, and prefixed tokens (`---bg`, `--card--bg`) are never mutated or
+ * misparsed. */
 function replaceCssCustomProperty(
   content: string,
   tokenName: string,
   nextValue: string,
+  allowLineComments: boolean,
 ): { content: string; count: number } {
   const len = content.length
   const tokenLen = tokenName.length
@@ -418,7 +421,31 @@ function replaceCssCustomProperty(
       i = end < 0 ? len : end + 2
       continue
     }
-    if (ch === '/' && content[i + 1] === '/' && (i === 0 || content[i - 1] !== ':')) {
+    if (
+      (ch === 'u' || ch === 'U') &&
+      !isCssIdentChar(i > 0 ? content[i - 1] : undefined) &&
+      content.slice(i, i + 4).toLowerCase() === 'url('
+    ) {
+      i += 4
+      let urlQuote = ''
+      while (i < len) {
+        const uc = content[i]
+        if (urlQuote) {
+          if (uc === '\\') { i += 2; continue }
+          if (uc === urlQuote) urlQuote = ''
+          else if (uc === '\r' || uc === '\n') break
+          i += 1
+          continue
+        }
+        if (uc === '\\') { i += 2; continue }
+        if (uc === '"' || uc === "'") { urlQuote = uc; i += 1; continue }
+        if (uc === ')') { i += 1; break }
+        if (uc === '\r' || uc === '\n') break
+        i += 1
+      }
+      continue
+    }
+    if (allowLineComments && ch === '/' && content[i + 1] === '/' && (i === 0 || content[i - 1] !== ':')) {
       const end = content.indexOf('\n', i + 2)
       i = end < 0 ? len : end + 1
       continue
@@ -521,8 +548,9 @@ export function applyVisualTokenEdits(
   const next = files.map(file => {
     let content = file.content
     let fileChanged = false
+    const allowLineComments = extensionOf(file.path) !== 'css'
     for (const edit of normalized) {
-      const replaced = replaceCssCustomProperty(content, edit.tokenName, edit.value)
+      const replaced = replaceCssCustomProperty(content, edit.tokenName, edit.value, allowLineComments)
       if (replaced.count > 0) {
         content = replaced.content
         applied += replaced.count

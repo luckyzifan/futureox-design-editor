@@ -5,6 +5,7 @@ import { rotatedResizeCursor } from './rotated-cursor'
 import { screenToWorld, type CanvasCamera, type CanvasSize } from './canvas-camera'
 import { imageCursorMatrix, imagePixelMatrix, panImageTransform, resizeImageTransform } from './image-crop'
 import type { Bounds, DesignNode, Matrix, Point } from './model'
+import { isProtectedPage } from './protected-node'
 import {
   canFillNodeWithPlacedImage,
   clearPlaceImageQueue,
@@ -312,12 +313,40 @@ export function PlaceImageStage({
   panActive?: boolean
 }) {
   const en = locale === 'en'
+  const readOnly = editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page)
   const [pointer, setPointer] = useState<Point | null>(null)
   const [dragBox, setDragBox] = useState<Bounds | null>(null)
-  const drag = useRef<{ pointerId: number; startScreen: Point; startWorld: Point } | null>(null)
+  const drag = useRef<{ pointerId: number; target: HTMLDivElement; startScreen: Point; startWorld: Point } | null>(null)
   const lastPlaced = useRef<{ id: string; item: PlaceImageItem; queue: PlaceImageState } | null>(null)
   const current = placeState.items[0]
   const placedIndex = placeState.total - placeState.items.length + 1
+
+  const cancelDrag = useCallback(() => {
+    const active = drag.current
+    if (!active) return
+    drag.current = null
+    setDragBox(null)
+    try {
+      if (active.target.hasPointerCapture?.(active.pointerId)) {
+        active.target.releasePointerCapture(active.pointerId)
+      }
+    } catch (error) {
+      void error
+    }
+  }, [])
+
+  useEffect(() => {
+    if (readOnly) cancelDrag()
+  }, [readOnly, cancelDrag])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    window.addEventListener('blur', cancelDrag)
+    return () => {
+      window.removeEventListener('blur', cancelDrag)
+      cancelDrag()
+    }
+  }, [cancelDrag])
 
   useEffect(() => {
     return editor.subscribe(() => {
@@ -332,15 +361,19 @@ export function PlaceImageStage({
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        event.stopPropagation()
-        clearPlaceImageQueue()
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) return
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      if (drag.current) {
+        cancelDrag()
+        return
       }
+      clearPlaceImageQueue()
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [])
+  }, [cancelDrag])
 
   if (!current) return null
 
@@ -354,16 +387,17 @@ export function PlaceImageStage({
       className="place-image-stage"
       data-testid="place-image-stage"
       onPointerDown={event => {
-        if (event.button !== 0) return
+        if (event.button !== 0 || drag.current) return
         // Space/hand panning keeps the stage transparent so the canvas camera
         // can move between queue items.
         if (panActive) return
+        if (editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page)) return
         event.preventDefault()
         event.stopPropagation()
         const screen = toScreen(event)
         const worldPt = screenToWorld(view, screen)
         setPointer(screen)
-        drag.current = { pointerId: event.pointerId, startScreen: screen, startWorld: worldPt }
+        drag.current = { pointerId: event.pointerId, target: event.currentTarget, startScreen: screen, startWorld: worldPt }
         setDragBox(null)
         event.currentTarget.setPointerCapture?.(event.pointerId)
       }}
@@ -384,6 +418,7 @@ export function PlaceImageStage({
         drag.current = null
         setDragBox(null)
         if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
+        if (editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page)) return
         const endScreen = toScreen(event)
         const endWorld = screenToWorld(view, endScreen)
         const dist = Math.hypot(endScreen.x - active.startScreen.x, endScreen.y - active.startScreen.y)
@@ -403,9 +438,14 @@ export function PlaceImageStage({
           if (created && !before.nodes[created]) lastPlaced.current = { id: created, item, queue: queued }
         }
       }}
-      onPointerCancel={() => {
-        drag.current = null
-        setDragBox(null)
+      onPointerCancel={event => {
+        if (drag.current?.pointerId === event.pointerId) cancelDrag()
+      }}
+      onLostPointerCapture={event => {
+        if (drag.current?.pointerId === event.pointerId) cancelDrag()
+      }}
+      onLostPointerCaptureCapture={event => {
+        if (drag.current?.pointerId === event.pointerId) cancelDrag()
       }}
       onPointerLeave={() => {
         if (!drag.current) setPointer(null)

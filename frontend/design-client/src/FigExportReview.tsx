@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { pageOfNode } from './canvas-navigation'
 import { dispatchEditorCommand } from './editor-commands'
 import type { Editor } from './engine'
 import type { FigExportAffectedLayer } from './fig-export-attribution'
-import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { dismissModalBackdrop, modalKeyDown, useModalEscape, useModalOwnership } from './modal-keyboard'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 
 const warnings = {
   'discarded-motion-blur-effect': ['兼容副本将移除动态模糊效果。', 'The copy will omit motion blur.'],
@@ -76,9 +78,18 @@ const warnings = {
 type Review = { messages: string[]; affected: readonly FigExportAffectedLayer[]; editor?: Editor; finish: (accepted: boolean) => void }
 
 export function locateFigExportAffectedLayer(editor: Editor, target: FigExportAffectedLayer): boolean {
-  if (!target.nodeId) return false
+  if (!target.nodeId || editor.interactionActive || editor.state.busy) return false
   const doc = editor.state.doc
   if (!doc.nodes[target.nodeId]) return false
+  const targetPageId = target.pageId || pageOfNode(doc, target.nodeId)
+  if (targetPageId && isProtectedPage(doc, targetPageId)) return false
+  const parents = typeof editor.parentMap === 'function'
+    ? editor.parentMap(doc)
+    : new Map<string, string>([
+        ...(doc.pages ?? []).flatMap(page => (page.children ?? []).map(child => [child, page.id] as const)),
+        ...Object.values(doc.nodes ?? {}).flatMap(item => (item?.children ?? []).map(child => [child, item.id] as const)),
+      ])
+  if (protectedNodeReason(doc, target.nodeId, createProtectedNodeScope(doc, parents)) !== null) return false
   if (target.pageId && editor.state.page !== target.pageId) {
     if (!doc.pages.some(page => page.id === target.pageId)) return false
     if (!editor.switchPage(target.pageId)) return false
@@ -95,14 +106,26 @@ export function figExportReviewMessage(note: string, en: boolean) {
 }
 
 function ReviewDialog({ review, en }: { review: Review; en: boolean }) {
+  const backdrop = useRef<HTMLDivElement>(null)
   const dialog = useRef<HTMLElement>(null)
   const cancel = useRef<HTMLButtonElement>(null)
-  useModalOwnership(dialog, cancel)
+  const pointerDismissed = useRef(false)
+  const close = () => review.finish(false)
+  useModalOwnership(backdrop, cancel)
+  useModalEscape(true, close)
   const title = en ? 'Review FIG export changes' : '检查 FIG 导出差异'
   const heading = en ? 'Affected objects' : '受影响对象'
-  return createPortal(<div className="frame-preset-backdrop" onPointerDown={e => e.stopPropagation()}>
+  return createPortal(<div
+    ref={backdrop}
+    className="frame-preset-backdrop"
+    onPointerDown={e => {
+      e.stopPropagation()
+      dismissModalBackdrop(e, close, pointerDismissed)
+    }}
+    onClick={e => dismissModalBackdrop(e, close, pointerDismissed)}
+  >
     <section ref={dialog} tabIndex={-1} className="frame-preset-panel sketch-replacement-panel"
-      role="dialog" aria-modal="true" aria-label={title} onKeyDown={e => modalKeyDown(e, () => review.finish(false))}>
+      role="dialog" aria-modal="true" aria-label={title} onKeyDown={e => modalKeyDown(e, close)}>
       <header><strong>{title}</strong></header>
       <div className="frame-preset-body">
         <ul>{review.messages.map(message => <li key={message}>{message}</li>)}</ul>
@@ -127,8 +150,8 @@ function ReviewDialog({ review, en }: { review: Review; en: boolean }) {
           </ul>
         </>}
         <div className="sketch-dialog-actions">
-          <button ref={cancel} className="dialog-btn" onClick={() => review.finish(false)}>{en ? 'Cancel' : '取消'}</button>
-          <button className="dialog-btn primary" onClick={() => review.finish(true)}>{en ? 'Export anyway' : '继续导出'}</button>
+          <button ref={cancel} type="button" className="dialog-btn" onClick={close}>{en ? 'Cancel' : '取消'}</button>
+          <button type="button" className="dialog-btn primary" onClick={() => review.finish(true)}>{en ? 'Export anyway' : '继续导出'}</button>
         </div>
       </div>
     </section>

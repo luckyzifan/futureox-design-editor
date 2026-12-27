@@ -220,23 +220,26 @@ export class ResidentDocumentCodec {
     }
 
     let nextNodeState
+    let priorChunks = null
+    let dirtyChunks = null
     if (canReuseNodeOrder) {
       if (!Array.isArray(nodes) || nodes.length > nodeOrder.length) {
         throw Error('Invalid codec replacements')
       }
+      priorChunks = prior.nodeChunks
       if (nodes.length === 0) {
         nextNodeState = {
           nodeOrder: prior.nodeOrder,
           nodeIndex: prior.nodeIndex,
           nodeEntries: prior.nodeEntries,
           nodePairBytes: prior.nodePairBytes,
-          nodeChunks: prior.nodeChunks,
+          nodeChunks: null,
         }
       } else {
         const seenChanges = new Set()
         const nextEntries = prior.nodeEntries.slice()
         let nextPairBytes = prior.nodePairBytes
-        const dirtyChunks = new Set()
+        dirtyChunks = new Set()
         for (let i = 0; i < nodes.length; i++) {
           const entry = nodes[i]
           if (!Array.isArray(entry) || entry.length !== 2 || seenChanges.has(entry[0])) {
@@ -252,21 +255,12 @@ export class ResidentDocumentCodec {
           nextEntries[idx] = frag
           dirtyChunks.add(Math.floor(idx / NODE_CHUNK_SIZE))
         }
-        let nextChunks = null
-        if (prior.nodeChunks) {
-          nextChunks = prior.nodeChunks.slice()
-          for (const chunkIdx of dirtyChunks) {
-            const start = chunkIdx * NODE_CHUNK_SIZE
-            const end = Math.min(start + NODE_CHUNK_SIZE, nextEntries.length)
-            nextChunks[chunkIdx] = buildChunkBuffer(nextEntries, start, end)
-          }
-        }
         nextNodeState = {
           nodeOrder: prior.nodeOrder,
           nodeIndex: prior.nodeIndex,
           nodeEntries: nextEntries,
           nodePairBytes: nextPairBytes,
-          nodeChunks: nextChunks,
+          nodeChunks: null,
         }
       }
     } else {
@@ -291,7 +285,19 @@ export class ResidentDocumentCodec {
 
     const threshold = options?.compressThresholdBytes
     if (Number.isSafeInteger(threshold) && threshold > 0 && bytes >= threshold) {
-      if (!nextNodeState.nodeChunks) {
+      if (priorChunks) {
+        if (!dirtyChunks || dirtyChunks.size === 0) {
+          nextNodeState.nodeChunks = priorChunks
+        } else {
+          const updatedChunks = priorChunks.slice()
+          for (const chunkIdx of dirtyChunks) {
+            const start = chunkIdx * NODE_CHUNK_SIZE
+            const end = Math.min(start + NODE_CHUNK_SIZE, nextNodeState.nodeEntries.length)
+            updatedChunks[chunkIdx] = buildChunkBuffer(nextNodeState.nodeEntries, start, end)
+          }
+          nextNodeState.nodeChunks = updatedChunks
+        }
+      } else {
         nextNodeState.nodeChunks = buildAllNodeChunks(nextNodeState.nodeEntries)
       }
       const utf8 = Buffer.allocUnsafe(bytes)

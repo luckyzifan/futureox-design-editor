@@ -174,20 +174,58 @@ function nativeFace(raw: any): NativeFace | undefined {
   return {family,style,postscript}
 }
 
+type ImportedFontMaps = {
+  runs?: Record<string, string>
+  runDigests?: Record<string, string>
+  slots?: WeightSlots
+}
+
+const importedFontMapsByNode = new WeakMap<object, ImportedFontMaps>()
+
 /** Figma Desktop archives have one style ID per code point. Document
- * offsets use UTF-16. Preserve old arrays with more IDs than code points
- * and expand only the supplied prefix of a sparse native array. */
-function utf16StyleIds(text: string, ids: readonly number[]) {
-  if (!ids.length || ids.length >= text.length) return ids
-  const expanded: number[] = []
-  let count = 0
+ * offsets use UTF-16. Preserve legacy UTF-16 arrays while still expanding
+ * code-point arrays (including those with trailing 0 sentinels). */
+function utf16StyleIds(text: string, ids: readonly number[]): readonly number[] {
+  if (!ids.length) return ids
+  let codePoints = 0
+  let hasSurrogate = false
   for (const ch of text) {
-    if (count === ids.length) break
-    const id = ids[count++]
-    expanded.push(id)
-    if (ch.length === 2) expanded.push(id)
+    codePoints++
+    if (ch.length === 2) hasSurrogate = true
   }
-  return count === ids.length ? expanded : ids
+  if (!hasSurrogate) return ids
+  const expand = (limit: number) => {
+    const expanded: number[] = []
+    let count = 0
+    for (const ch of text) {
+      if (count === limit) break
+      const id = ids[count++]
+      expanded.push(id)
+      if (ch.length === 2) expanded.push(id)
+    }
+    return expanded
+  }
+  if (ids.length <= codePoints) return expand(ids.length)
+  let trailingAllZero = true
+  for (let i = codePoints; i < ids.length; i++) {
+    if (ids[i] !== 0) { trailingAllZero = false; break }
+  }
+  if (!trailingAllZero) return ids
+  if (ids.length !== text.length) return expand(codePoints)
+  // `ids.length === text.length` with trailing zeros past `codePoints`:
+  // keep legacy UTF-16 arrays where every surrogate pair agrees (and single-
+  // code-point partial surrogate tests like '🙂' with [1, 0]), but expand
+  // multi-code-point code-point-indexed arrays whose low surrogates disagree.
+  if (codePoints > 1) {
+    let utf16Offset = 0
+    for (const ch of text) {
+      if (ch.length === 2 && utf16Offset + 1 < ids.length && ids[utf16Offset] !== ids[utf16Offset + 1]) {
+        return expand(codePoints)
+      }
+      utf16Offset += ch.length
+    }
+  }
+  return ids
 }
 
 /** Figma stores `fillPaints` bottom-to-top; the last visible paint is visually topmost. */
@@ -223,7 +261,13 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
       if (id === 0 || !style) { previous=undefined; return }
       if (id === previous && runs.at(-1)?.end === start) { runs.at(-1)!.end=end; return }
       const run: TextRun = {start,end}
-      if (Number.isFinite(style.fontSize)) run.fontSize=style.fontSize
+      if (style.fontSize !== undefined) {
+        if (finite(style.fontSize) && style.fontSize >= 1 && style.fontSize <= 4096) {
+          run.fontSize = style.fontSize
+        } else {
+          warnings.add(`文字片段 fontSize=${style.fontSize} 尚需核对`)
+        }
+      }
       if (style.fontName) {
         const parsedStyle = parseFigFontStyle(style.fontName.style)
         run.weight = parsedStyle.weight ?? 400
@@ -236,7 +280,23 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
       const fill = topVisibleFigFillPaint(style.fillPaints)
       if (fill?.type==='SOLID' && fill.color) {
         const {r=0,g=0,b=0,a=1}=fill.color
-        run.color=`color(${colorSpace} ${r} ${g} ${b} / ${a*(fill.opacity ?? 1)})`
+        const opacity = fill.opacity ?? 1
+        if (finite(r) && finite(g) && finite(b) && finite(a) && finite(opacity)) {
+          const clampUnit = (v: number) => Math.max(0, Math.min(1, v))
+          const clampP3 = (v: number) => Math.max(-65504, Math.min(65504, v))
+          const outOfRange =
+            (colorSpace === 'srgb' && (r < 0 || r > 1 || g < 0 || g > 1 || b < 0 || b > 1)) ||
+            (colorSpace !== 'srgb' && (Math.abs(r) > 65504 || Math.abs(g) > 65504 || Math.abs(b) > 65504)) ||
+            a < 0 || a > 1 || opacity < 0 || opacity > 1
+          const cr = colorSpace === 'srgb' ? clampUnit(r) : clampP3(r)
+          const cg = colorSpace === 'srgb' ? clampUnit(g) : clampP3(g)
+          const cb = colorSpace === 'srgb' ? clampUnit(b) : clampP3(b)
+          const ca = clampUnit(clampUnit(a) * clampUnit(opacity))
+          if (outOfRange) warnings.add('文字片段填充颜色超出有效范围，已裁剪')
+          run.color=`color(${colorSpace} ${cr} ${cg} ${cb} / ${ca})`
+        } else {
+          warnings.add('文字片段填充颜色无效，已忽略')
+        }
       } else if (fill) warnings.add('文字片段非纯色填充尚需核对')
       if (style.hyperlink && typeof style.hyperlink === 'object') {
         const url = style.hyperlink.url
@@ -254,7 +314,7 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
       if (style.textDecorationSkipInk === false) warnings.add('textDecorationSkipInk=false 尚需核对')
       if (style.textDecorationThickness !== undefined && style.textDecorationThickness !== null) warnings.add('textDecorationThickness 尚需核对')
       if (style.textDecorationOffset !== undefined && style.textDecorationOffset !== null) warnings.add('textDecorationOffset 尚需核对')
-      const metricSize = Number.isFinite(style.fontSize) ? style.fontSize : node.fontSize
+      const metricSize = run.fontSize ?? node.fontSize
       const lineHeight = lineHeightMultiplier(style.lineHeight, metricSize)
       // Our writer emits RAW for segment lineHeight and PIXELS for the
       // re-expressed fixed Sketch paragraph. Only restore the latter for
@@ -397,11 +457,17 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
   }
   const style = fontName(record.fontName)
   const digest = digests.get(fontKey(record.fontName))
+  const hasDigests = Object.keys(runDigests).length > 0
+  importedFontMapsByNode.set(node, {
+    runs: fonts,
+    ...(hasDigests ? { runDigests } : {}),
+    ...(slots ? { slots } : {}),
+  })
   return {
     ...(style ? { style } : {}),
     runs: fonts,
     ...(digest ? { digest } : {}),
-    ...(Object.keys(runDigests).length ? { runDigests } : {}),
+    ...(hasDigests ? { runDigests } : {}),
   }
 }
 
@@ -525,7 +591,8 @@ export function importFigTextExtras(node: DesignNode, record: any, warnings: Imp
     let validWght: number | undefined
     for (const variation of record.fontVariations) {
       const strictTag = axisTag(variation, true)
-      if (strictTag === 'wght') {
+      const tag = strictTag ?? axisTag(variation)
+      if (tag === 'wght') {
         wghtCount++
         if (finite(variation?.value) && variation.value >= 1 && variation.value <= 1000) {
           validWght = variation.value
@@ -534,8 +601,6 @@ export function importFigTextExtras(node: DesignNode, record: any, warnings: Imp
       }
       const value = variation?.value
       if (typeof value !== 'number' || !Number.isFinite(value)) continue
-      const tag = axisTag(variation)
-      if (tag === 'wght') continue
       if (!tag || Math.abs(value) > 10000 || seenTags.has(tag)) {
         throw new Error(`FIG 字体变体轴 ${tag || variation?.axisTag || variation?.axisName || ''} 无效；原文件未修改`)
       }
@@ -685,9 +750,23 @@ function attachParagraph(
 /** Ordered, unordered, and checklist FIG lines use the list layout, including
  * ordered starts, segment restarts, and checklist checked state. A layer URL
  * is kept on the text runs. */
-export function importFigTextLists(node: { text: string; textStyle?: TextStyle; textRuns?: TextRun[] }, record: any, warnings?: ImportWarningSink) {
+export function importFigTextLists(
+  node: { text: string; textStyle?: TextStyle; textRuns?: TextRun[] },
+  record: any,
+  warnings?: ImportWarningSink,
+  fontMaps?: { runs?: Record<string, string>; runDigests?: Record<string, string> },
+) {
   const style = node.textStyle
   if (!style) return
+  const trackedFonts: ImportedFontMaps | undefined = fontMaps ?? importedFontMapsByNode.get(node)
+  const initialSpans = trackedFonts && node.textRuns?.length
+    ? node.textRuns.map((run, i) => ({
+        start: run.start,
+        end: run.end,
+        font: trackedFonts.runs?.[String(i)],
+        digest: trackedFonts.runDigests?.[String(i)],
+      }))
+    : undefined
   const seen: string[] = []
   const text = node.text || ''
   const lines = record?.textData?.lines
@@ -767,7 +846,12 @@ export function importFigTextLists(node: { text: string; textStyle?: TextStyle; 
           node.textRuns ??= []
           for (let index = 0; index < items.length; index++) {
             const item = items[index]
-            if (item.kind === 'plain') continue
+            if (item.kind === 'plain') {
+              if (item.level > 0) {
+                noteOnce(warnings, seen, `PLAIN indentationLevel=${item.level} is not applied as a list marker`)
+              }
+              continue
+            }
             const [start, end] = paragraphs[index]
             const coverEnd = end > start ? end : (text[start] ? start + text[start].length : start)
             if (coverEnd <= start) noteOnce(warnings, seen, 'an empty trailing list item was not styled')
@@ -776,6 +860,12 @@ export function importFigTextLists(node: { text: string; textStyle?: TextStyle; 
               isFirstLineOfList: item.isFirstLineOfList && (index > 0 || item.kind === 'ordered'),
               checklistChecked: item.checklistChecked,
             }), paragraphs[index + 1]?.[0])
+          }
+        } else {
+          for (const item of items) {
+            if (item.kind === 'plain' && item.level > 0) {
+              noteOnce(warnings, seen, `PLAIN indentationLevel=${item.level} is not applied as a list marker`)
+            }
           }
         }
       }
@@ -858,5 +948,41 @@ export function importFigTextLists(node: { text: string; textStyle?: TextStyle; 
   else if (record?.hangingList === false) style.hangingList = false
   else if (record?.hangingList !== undefined) {
     noteOnce(warnings, seen, 'hangingList is not a boolean and was not applied')
+  }
+  if (trackedFonts && initialSpans?.length && node.textRuns?.length) {
+    const remappedRuns: Record<string, string> = {}
+    const remappedDigests: Record<string, string> = {}
+    for (let i = 0; i < node.textRuns.length; i++) {
+      const run = node.textRuns[i]
+      const origin = initialSpans.find(s => s.start <= run.start && run.end <= s.end)
+      if (!origin) continue
+      if (origin.font) remappedRuns[String(i)] = origin.font
+      if (origin.digest) remappedDigests[String(i)] = origin.digest
+    }
+    if (trackedFonts.runs) {
+      for (const k of Object.keys(trackedFonts.runs)) delete trackedFonts.runs[k]
+      Object.assign(trackedFonts.runs, remappedRuns)
+    }
+    if (trackedFonts.runDigests) {
+      for (const k of Object.keys(trackedFonts.runDigests)) delete trackedFonts.runDigests[k]
+      Object.assign(trackedFonts.runDigests, remappedDigests)
+    }
+    const slots = trackedFonts.slots
+    if (slots?.ranges.length) {
+      const remappedSlots: [number, number, number][] = []
+      for (const run of node.textRuns) {
+        const hit = slots.ranges.find(([s, e]) => s <= run.start && run.end <= e)
+        if (hit) remappedSlots.push([run.start, run.end, hit[2]])
+      }
+      slots.ranges = remappedSlots
+    }
+    if (slots?.names?.ranges.length) {
+      const remappedNames: typeof slots.names.ranges = []
+      for (const run of node.textRuns) {
+        const hit = slots.names.ranges.find(([s, e]) => s <= run.start && run.end <= e)
+        if (hit) remappedNames.push([run.start, run.end, hit[2]])
+      }
+      slots.names.ranges = remappedNames
+    }
   }
 }

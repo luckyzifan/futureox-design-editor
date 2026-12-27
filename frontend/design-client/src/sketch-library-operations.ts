@@ -107,7 +107,7 @@ export function markSketchDocumentLibraryEnabled(doc: DesignDocument, id: string
  * is committed through the normal Editor history before registration. */
 export async function registerCurrentDocumentAsLibrary(editor: Editor, locale: InterfaceLocale, options?: { markAsLibrary?: boolean }): Promise<boolean> {
   const en = locale === 'en'
-  if (!commitPendingEdits(editor)) return false
+  if (editor.readOnly || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return false
   if (options?.markAsLibrary) {
     const result = editor.change(en ? 'Add as Library' : '添加为组件库', draft => {
       setSketchDocumentTypeInDraft(draft, 'library')
@@ -133,7 +133,7 @@ export async function registerCurrentDocumentAsLibrary(editor: Editor, locale: I
         : previous.version + 1
       : 1
     const pkg = { ...probe, version }
-    if (editor.authoredDocument !== document) {
+    if (editor.authoredDocument !== document || editor.readOnly || editor.state.busy || editor.interactionActive) {
       const message = libraryMessage(locale, '文档已更改，请重试', 'The document changed. Try again.')
       editor.notify(message, { key: 'sketchLibraryImportFailed', error: message })
       return false
@@ -401,7 +401,13 @@ export async function loadLibraryDocumentForEdit(
 
 /** Unbind every reference to an installed library and remove it atomically.
  * Useful when a document still links instances, styles or color variables. */
-export function detachAndUninstallLibrary(editor: Editor, base: DesignDocument, id: string, locale: InterfaceLocale) {
+export function detachAndUninstallLibrary(
+  editor: Editor,
+  base: DesignDocument,
+  id: string,
+  locale: InterfaceLocale,
+  options?: { markDocumentDisabled?: boolean; historyLabel?: string },
+) {
   if (
     editor.readOnly ||
     editor.authoredDocument !== base ||
@@ -439,7 +445,7 @@ export function detachAndUninstallLibrary(editor: Editor, base: DesignDocument, 
   }
   let committed = false
   try {
-    const result = editor.change(en ? 'Unbind and Uninstall Library' : '解绑并卸载组件库', draft => {
+    const result = editor.change(options?.historyLabel ?? (en ? 'Unbind and Uninstall Library' : '解绑并卸载组件库'), draft => {
       const system = draft.designSystem
       const library = system?.libraries[id]
       if (!system || !library) throw new Error(en ? 'The library does not exist.' : '组件库不存在')
@@ -631,6 +637,7 @@ export function detachAndUninstallLibrary(editor: Editor, base: DesignDocument, 
         }
       }
       uninstallLibrary(draft, id)
+      if (options?.markDocumentDisabled) markSketchDocumentLibraryEnabled(draft, id, false)
     })
     committed = result.status === 'committed'
     if (result.status === 'rejected' && result.message) {
@@ -654,6 +661,7 @@ export function detachAndUninstallLibrary(editor: Editor, base: DesignDocument, 
  * one transaction so existing instances stay live instead of being detached. */
 export function releaseLibraryKeepingInstances(editor: Editor, base: DesignDocument, id: string, locale: InterfaceLocale) {
   if (
+    editor.readOnly ||
     editor.authoredDocument !== base ||
     editor.interactionActive ||
     editor.state.busy ||

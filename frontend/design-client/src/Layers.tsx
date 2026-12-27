@@ -123,6 +123,7 @@ import { canRenamePageTo } from './fig-document'
 import { hasControlCharacters } from './shared/text'
 import { isInstanceSublayer, syncVariantPropertiesFromName } from './variant-names'
 import { LayerFindPanel } from './LayerFindPanel'
+import { isProtectedPage } from './protected-node'
 import { closeLayerFind, layerFindRefocus, layerFindReturnTarget, layerFindSnapshot, requestLayerFind, subscribeLayerFind } from './layer-find-session'
 import { rememberDocumentEditor } from './sketch-document-editor'
 import { usePanelSnapshotSlice } from './deferred-panel-release'
@@ -1783,7 +1784,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
           onClick={() => { setTypeFilters(new Set()); setScroll(0); if (list.current) list.current.scrollTop = 0 }}>×</button>}
       </div>}
       {devMode && <ReadyForDevelopment editor={editor} document={s.doc} page={s.page} locale={locale} />}
-      {findOpen ? <LayerFindPanel editor={editor} generation={findGeneration} refocus={findRefocus} /> : <div
+      {findOpen ? <LayerFindPanel editor={editor} generation={findGeneration} refocus={findRefocus} externalTypeFilters={uiMode === 'figma' ? typeFilters : undefined} /> : <div
         className="layer-list"
         role="tree" aria-label={text.layerTree} aria-multiselectable="true"
         ref={list}
@@ -2338,35 +2339,38 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
         onCollapseLayers={collapseAllLayers}
         onExpandAllLayers={expandAllLayers}
         onCollapseOtherLayers={() => collapseOtherLayers(context.id)} />}
-      {emptyContext && <ActionContextMenu className="layers-empty-menu" point={emptyContext}
-        label={locale === 'en' ? 'Layers panel' : '图层面板'} onClose={() => setEmptyContext(null)}>
-        {uiMode === 'sketch' && <>
-          <button type="button" role="menuitem" data-menu-command="new-frame"
-            disabled={s.busy || editor.interactionActive || editor.readOnly}
-            onClick={() => { setEmptyContext(null); createNewSketchFrameFromLayers(editor, locale) }}>
-            {sketchContextLabel('new-frame', locale)}
+      {emptyContext && (() => {
+        const readOnlyPage = editor.readOnly || isProtectedPage(s.doc, s.page)
+        return <ActionContextMenu className="layers-empty-menu" point={emptyContext}
+          label={locale === 'en' ? 'Layers panel' : '图层面板'} onClose={() => setEmptyContext(null)}>
+          {uiMode === 'sketch' && <>
+            <button type="button" role="menuitem" data-menu-command="new-frame"
+              disabled={s.busy || editor.interactionActive || readOnlyPage}
+              onClick={() => { if (readOnlyPage) return; setEmptyContext(null); createNewSketchFrameFromLayers(editor, locale) }}>
+              {sketchContextLabel('new-frame', locale)}
+            </button>
+            <div role="separator" />
+          </>}
+          <button type="button" role="menuitem" data-menu-command="paste" disabled={s.busy || editor.interactionActive || readOnlyPage}
+            onClick={() => { if (readOnlyPage) return; setEmptyContext(null); void dispatchEditorCommand(editor, 'paste') }}>
+            {locale === 'en' ? 'Paste' : '粘贴'}
+          </button>
+          <button type="button" role="menuitem" data-menu-command="select-all"
+            disabled={s.busy || editor.interactionActive || !(s.doc.pages.find(p => p.id === s.page)?.children.length)}
+            onClick={() => { setEmptyContext(null); void dispatchEditorCommand(editor, 'select-all') }}>
+            {locale === 'en' ? 'Select all' : '全选'}
           </button>
           <div role="separator" />
-        </>}
-        <button type="button" role="menuitem" data-menu-command="paste" disabled={s.busy || editor.interactionActive}
-          onClick={() => { setEmptyContext(null); void dispatchEditorCommand(editor, 'paste') }}>
-          {locale === 'en' ? 'Paste' : '粘贴'}
-        </button>
-        <button type="button" role="menuitem" data-menu-command="select-all"
-          disabled={s.busy || editor.interactionActive || !(s.doc.pages.find(p => p.id === s.page)?.children.length)}
-          onClick={() => { setEmptyContext(null); void dispatchEditorCommand(editor, 'select-all') }}>
-          {locale === 'en' ? 'Select all' : '全选'}
-        </button>
-        <div role="separator" />
-        <button type="button" role="menuitem" data-menu-command="expand-all-layers"
-          onClick={() => { setEmptyContext(null); expandAllLayers() }}>
-          {locale === 'en' ? 'Expand all' : '展开全部'}
-        </button>
-        <button type="button" role="menuitem" data-menu-command="collapse-all-layers"
-          onClick={() => { setEmptyContext(null); collapseAllLayers() }}>
-          {locale === 'en' ? 'Collapse all' : '折叠全部'}
-        </button>
-      </ActionContextMenu>}
+          <button type="button" role="menuitem" data-menu-command="expand-all-layers"
+            onClick={() => { setEmptyContext(null); expandAllLayers() }}>
+            {locale === 'en' ? 'Expand all' : '展开全部'}
+          </button>
+          <button type="button" role="menuitem" data-menu-command="collapse-all-layers"
+            onClick={() => { setEmptyContext(null); collapseAllLayers() }}>
+            {locale === 'en' ? 'Collapse all' : '折叠全部'}
+          </button>
+        </ActionContextMenu>
+      })()}
     </aside>
   )
 }

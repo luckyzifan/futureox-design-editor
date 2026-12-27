@@ -82,7 +82,7 @@ function scaleDash(dash: string, factor: number): string {
 function scaleCurveCommands(commands: readonly CurveCommand[], factor: number): CurveCommand[] {
   return commands.map(command => {
     if (command === 'close') return command
-    const scaled = (values: number[]) => values.map(value => value * factor)
+    const scaled = (values: number[]) => values.map(value => clamp(value * factor, -1e7, 1e7))
     if ('move' in command) return { move: scaled(command.move) as [number, number] }
     if ('line' in command) return { line: scaled(command.line) as [number, number] }
     if ('quad' in command) return { quad: scaled(command.quad) as [number, number, number, number] }
@@ -195,13 +195,14 @@ function scaleRadius(value: number, factor: number): number {
 // Gradient handles are local design pixels, while counts and stop strengths
 // are dimensionless multipliers of the separately scaled base radius.
 function scaleNetwork(network: NonNullable<DesignNode['network']>, factor: number): NonNullable<DesignNode['network']> {
+  const coord = (value: number) => clamp(value * factor, -1e7, 1e7)
   return {
     ...network,
-    vertices: network.vertices.map(vertex => ({ ...vertex, x: vertex.x * factor, y: vertex.y * factor })),
+    vertices: network.vertices.map(vertex => ({ ...vertex, x: coord(vertex.x), y: coord(vertex.y) })),
     edges: network.edges.map(edge => ({
       ...edge,
-      ...(edge.c1 ? { c1: { x: edge.c1.x * factor, y: edge.c1.y * factor } } : {}),
-      ...(edge.c2 ? { c2: { x: edge.c2.x * factor, y: edge.c2.y * factor } } : {}),
+      ...(edge.c1 ? { c1: { x: coord(edge.c1.x), y: coord(edge.c1.y) } } : {}),
+      ...(edge.c2 ? { c2: { x: coord(edge.c2.x), y: coord(edge.c2.y) } } : {}),
     })),
   }
 }
@@ -294,7 +295,7 @@ function pruneScaledStyleRefs(
     (patch.cornerRadius !== undefined && patch.cornerRadius !== n.cornerRadius)
 
   if (refs.fills && (!n.sketchLayerStyleOverridden || isInstanceSubtree)) {
-    const fillStyle = styles?.[refs.fills]
+    const fillStyle = styles && Object.hasOwn(styles, refs.fills) ? styles[refs.fills] : undefined
     const hasSketchPayload = fillStyle?.kind === 'paint' && (
       (fillStyle.strokes?.length ?? 0) > 0 ||
       (fillStyle.effects?.length ?? 0) > 0 ||
@@ -316,7 +317,7 @@ function pruneScaledStyleRefs(
   }
 
   if (refs.strokes && strokesChanged) {
-    const strokeStyle = styles?.[refs.strokes]
+    const strokeStyle = styles && Object.hasOwn(styles, refs.strokes) ? styles[refs.strokes] : undefined
     const strokesAffected = !strokeStyle || (strokeStyle.strokes?.length ?? 0) > 0 || n.strokes.some(stroke => !!stroke.paint.tile)
     if (strokesAffected) {
       delete next.strokes
@@ -380,7 +381,10 @@ function bakedStyle(
   doc?: DesignDocument,
   isInstanceSubtree = false,
 ): Partial<DesignNode> {
-  const patch: Partial<DesignNode> = { width: n.width * factor, height: n.height * factor }
+  const patch: Partial<DesignNode> = {
+    width: clamp(n.width * factor, Number.MIN_VALUE, 1e7),
+    height: clamp(n.height * factor, Number.MIN_VALUE, 1e7),
+  }
   if (n.pathOffset !== undefined) patch.pathOffset = clamp(n.pathOffset * factor, -10000, 10000)
   if (n.textPath) patch.textPath = {
     ...n.textPath,
@@ -395,7 +399,7 @@ function bakedStyle(
     scatter: clamp(n.vectorBrush.scatter * factor, 0, 1e5),
     source: scaleNetwork(n.vectorBrush.source, factor),
     ...(n.vectorBrush.sourceBounds ? {
-      sourceBounds: n.vectorBrush.sourceBounds.map(value => value * factor) as [number, number, number, number],
+      sourceBounds: n.vectorBrush.sourceBounds.map(value => clamp(value * factor, -1e7, 1e7)) as [number, number, number, number],
     } : {}),
     ...(n.vectorBrush.layers ? {
       layers: n.vectorBrush.layers.map(layer => ({ ...layer, source: scaleNetwork(layer.source, factor) })),
@@ -622,7 +626,7 @@ function scaledOverrideFields(node: DesignNode, factor: number, doc: DesignDocum
     if (field !== 'bindings' && field !== 'styleRefs' && INSTANCE_SCALE_FIELDS.has(field) && value !== undefined)
       fields[field] = value
   const t = node.transform
-  fields.transform = [t[0], t[1], t[2], t[3], t[4] * factor, t[5] * factor]
+  fields.transform = [t[0], t[1], t[2], t[3], clamp(t[4] * factor, -1e7, 1e7), clamp(t[5] * factor, -1e7, 1e7)]
   return { fields, baked }
 }
 function recordOf(value: unknown): Record<string, unknown> | undefined {
@@ -834,7 +838,11 @@ export function scaleSubtreePatches(doc: DesignDocument, ids: readonly string[],
     const t = n.transform
     const patch: Partial<DesignNode> = {
       ...bakedStyle(n, factor, parentScaled, frameAncestorScaled, parentLayout, repeatAnchor, doc, !!n.instance),
-      transform: [t[0], t[1], t[2], t[3], t[4] * translate + (shift?.x ?? 0), t[5] * translate + (shift?.y ?? 0)],
+      transform: [
+        t[0], t[1], t[2], t[3],
+        clamp(t[4] * translate + (shift?.x ?? 0), -1e7, 1e7),
+        clamp(t[5] * translate + (shift?.y ?? 0), -1e7, 1e7),
+      ],
     }
     if (n.connector && (!n.connector.from.nodeId || !n.connector.to.nodeId)) {
       patch.connector = {
@@ -902,8 +910,8 @@ function scaleAnimationPose(pose: Pose, factor: number, pivot: Point): void {
     clamp(pivot.x + (t[4] - pivot.x) * factor, -1e7, 1e7),
     clamp(pivot.y + (t[5] - pivot.y) * factor, -1e7, 1e7),
   ]
-  pose.width = clamp(pose.width * factor, 0, 1e7)
-  pose.height = clamp(pose.height * factor, 0, 1e7)
+  pose.width = clamp(pose.width * factor, Number.MIN_VALUE, 1e7)
+  pose.height = clamp(pose.height * factor, Number.MIN_VALUE, 1e7)
   if (pose.radii.some(value => value !== 0)) {
     pose.radii = pose.radii.map(value => scaleRadius(value, factor)) as DesignNode['radii']
   }

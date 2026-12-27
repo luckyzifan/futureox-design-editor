@@ -20,7 +20,7 @@ export function createHostDiagnosticLog({
 } = {}) {
   let sequence = 0
   let tail = Promise.resolve()
-  const active = enabled === true && typeof directory === 'string' && !/\p{Cc}/u.test(directory) && path.isAbsolute(directory) && adapter !== undefined
+  const active = enabled === true && typeof directory === 'string' && !/[\p{Cc}\u2028\u2029]/u.test(directory) && path.isAbsolute(directory) && adapter !== undefined
   const dedupeMs = Number.isFinite(dedupeWindowMs) && dedupeWindowMs > 0 ? dedupeWindowMs : 0
   let lastKey = null
   let lastTime = 0

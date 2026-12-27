@@ -1,4 +1,5 @@
 import { current, isDraft } from 'immer'
+import { setNodeTransformWithRepeat } from './commands/structure-plan'
 import { inspectNodeRows, produceDocumentDraft } from './document-patch'
 import { documentNodeValues } from './immutable-document'
 import { editableNetwork } from './editable-network'
@@ -7,6 +8,7 @@ import { kernelExportLayout, kernelLayoutReady, kernelSvgPaths } from './kernel/
 import { validNodeTransform, type DesignDocument, type DesignNode, type Matrix, type Network } from './model'
 import { unbindNodeProperties } from './node-bindings'
 import { pathNetwork } from './path-network'
+import { createProtectedNodeScope, protectedNodeReason, type ProtectedNodeScope } from './protected-node'
 import { uprightTextMatrix } from './text-transform'
 import { isSingleContinuousTextPath } from './typography-advanced'
 
@@ -36,6 +38,34 @@ export function clearTextPathSource(node: DesignNode) {
 export function detachTextPath(node: DesignNode) {
   clearTextPathSource(node)
   delete node.textPath
+}
+
+/** Clear `sketchTextPathSource` bindings pointing at deleted or rasterized
+ * source nodes across both top-level nodes and component instance overrides,
+ * preserving any existing baked `textPath` geometry snapshot on the text layer. */
+export function pruneDeletedTextPathSources(doc: DesignDocument, removed: ReadonlySet<string>): void {
+  if (!removed.size) return
+  for (const candidate of Object.values(doc.nodes)) {
+    const sourceId = linkedTextPathSourceId(candidate)
+    if (sourceId && removed.has(sourceId)) {
+      clearTextPathSource(candidate)
+    }
+    const overrides = candidate.instance?.overrides
+    if (!overrides) continue
+    for (const [key, fields] of Object.entries(overrides)) {
+      const bindings = fields?.bindings
+      if (!bindings || typeof bindings !== 'object' || Array.isArray(bindings)) continue
+      const record = bindings as Record<string, unknown>
+      const overrideSource = Object.hasOwn(record, TEXT_PATH_SOURCE_BINDING) ? record[TEXT_PATH_SOURCE_BINDING] : undefined
+      if (typeof overrideSource === 'string' && removed.has(overrideSource)) {
+        const nextBindings = { ...record }
+        delete nextBindings[TEXT_PATH_SOURCE_BINDING]
+        if (Object.keys(nextBindings).length) fields.bindings = nextBindings
+        else delete fields.bindings
+        if (!Object.keys(fields).length) delete overrides[key]
+      }
+    }
+  }
 }
 
 function pathShapeSource(node: DesignNode | undefined): node is DesignNode {
@@ -115,8 +145,16 @@ function ownerParent(doc: DesignDocument, id: string, parents: Map<string, strin
   return parent && doc.nodes[parent] ? parent : undefined
 }
 
-function isProtectedLinkedTarget(doc: DesignDocument, node: DesignNode, parents: Map<string, string>): boolean {
+function isProtectedLinkedTarget(
+  doc: DesignDocument,
+  node: DesignNode,
+  parents: Map<string, string>,
+  protectedScope?: ProtectedNodeScope,
+): boolean {
   if (node.locked || node.instance || node.instanceOrigin) return true
+  if (protectedNodeReason(doc, node.id, protectedScope ?? createProtectedNodeScope(doc, parents)) !== null) {
+    return true
+  }
   let seen: Set<string> | undefined
   let steps = 0
   for (let current = parents.get(node.id); current; current = parents.get(current)) {
@@ -302,7 +340,7 @@ function applyResolvedTextPath(
     changed = true
   }
   if (matrixDiffers(node.transform, resolved.transform)) {
-    node.transform = resolved.transform
+    setNodeTransformWithRepeat(node, resolved.transform)
     changed = true
   }
   const unbind: string[] = []
@@ -333,16 +371,29 @@ export function remapLinkedTextPathSource(doc: DesignDocument, oldId: string, ne
   }
   if (!linked.length) return
   const parents = allParents(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
   const newSourcePage = nodePageId(doc, newId, parents)
   if (!newSourcePage) return
-  const baseNetwork = sourceNetwork(newSource)
+  let resolveDoc = doc
+  let resolveSource = newSource
+  let resolveParents = parents
+  if (newSource.booleanOperation && newSource.children.length > 0) {
+    const snapshot = resolveBooleanDraftSnapshot(doc, newSourcePage, new Map())
+    const freshSource = snapshot?.doc.nodes[newId]
+    if (snapshot && freshSource) {
+      resolveDoc = snapshot.doc
+      resolveSource = freshSource
+      resolveParents = snapshot.parents
+    }
+  }
+  const baseNetwork = sourceNetwork(resolveSource)
   if (!baseNetwork) return
   for (const node of linked) {
-    if (isProtectedLinkedTarget(doc, node, parents)) continue
+    if (isProtectedLinkedTarget(doc, node, parents, protectedScope)) continue
     const textPage = nodePageId(doc, node.id, parents)
     if (!textPage || textPage !== newSourcePage) continue
     const textParent = ownerParent(doc, node.id, parents)
-    const resolved = resolveLinkedTextPath(doc, newSource, parents, textParent, baseNetwork)
+    const resolved = resolveLinkedTextPath(resolveDoc, resolveSource, resolveParents, textParent, baseNetwork)
     if (!resolved) continue
     linkTextPathToSource(node, newId)
     applyResolvedTextPath(node, resolved)
@@ -367,9 +418,10 @@ export function syncLinkedTextPaths(
   if (!texts.length) return
   const beforeParents = allParents(before)
   const draftParents = allParents(draft)
+  const protectedScope = createProtectedNodeScope(draft, draftParents)
   const resolvedBooleanCache = new Map<string, { doc: DesignDocument; parents: Map<string, string> } | null>()
   for (const { node, sourceId } of texts) {
-    if (!node.textPath || isProtectedLinkedTarget(draft, node, draftParents)) continue
+    if (!node.textPath || isProtectedLinkedTarget(draft, node, draftParents, protectedScope)) continue
     const source = draft.nodes[sourceId]
     if (!source || !pathShapeSource(source)) {
       // Missing or incompatible source: keep the last valid snapshot and stop
@@ -378,8 +430,14 @@ export function syncLinkedTextPaths(
       continue
     }
     const textPage = nodePageId(draft, node.id, draftParents)
+    if (!textPage) continue
     const sourcePage = nodePageId(draft, sourceId, draftParents)
-    if (!textPage || !sourcePage || textPage !== sourcePage) continue
+    if (!sourcePage || textPage !== sourcePage) {
+      // Source moved to another page or detached from pages: keep the last
+      // valid path snapshot and drop the dangling cross-page binding.
+      clearTextPathSource(node)
+      continue
+    }
     const textParent = ownerParent(draft, node.id, draftParents)
     const textParentChanged = checkTextParentShift && !!before.nodes[node.id] && (
       beforeParents.get(node.id) !== draftParents.get(node.id) ||
@@ -405,17 +463,19 @@ export function syncLinkedTextPaths(
   }
 }
 
+let reconcilingPostLayout = false
+
 /** Re-sync linked text-on-path layers after `kernelLayout` resolves variable
  * modes, variable edits, auto-layout sizing, or constraints on source shapes,
- * running one convergence layout pass when safe so components and layout
- * receipts stay consistent. */
+ * running one controlled convergence layout pass so flow siblings, Hug
+ * containers, components, and layout receipts stay consistent without looping. */
 export function reconcilePostLayoutTextPaths(
   preLayout: DesignDocument,
   laid: DesignDocument,
   runLayout: (doc: DesignDocument) => DesignDocument,
   reapplyPaused?: (doc: DesignDocument) => DesignDocument,
 ): DesignDocument {
-  if (laid === preLayout) return laid
+  if (laid === preLayout || reconcilingPostLayout) return laid
   let hasLinked = false
   for (const node of documentNodeValues(laid)) {
     if (node.kind === 'text' && node.textPath && linkedTextPathSourceId(node)) {
@@ -429,17 +489,13 @@ export function reconcilePostLayoutTextPaths(
     syncLinkedTextPaths(preLayout, draft, syncedIds, true)
   })
   if (!syncedIds.length || synced === laid) return laid
-  const parents = allParents(synced)
-  const hasFlowSyncedText = syncedIds.some(id => {
-    const node = synced.nodes[id]
-    if (!node || node.sizing?.absolute) return false
-    const parentId = parents.get(id)
-    const parent = parentId ? synced.nodes[parentId] : undefined
-    return !!parent?.layout && parent.layout.mode !== 'none'
-  })
-  if (hasFlowSyncedText) return synced
-  const converged = runLayout(synced)
-  return reapplyPaused ? reapplyPaused(converged) : converged
+  reconcilingPostLayout = true
+  try {
+    const converged = runLayout(synced)
+    return reapplyPaused ? reapplyPaused(converged) : converged
+  } finally {
+    reconcilingPostLayout = false
+  }
 }
 
 /** Wrap an engine draft recipe so linked path text follows source geometry in

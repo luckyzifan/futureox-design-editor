@@ -74,18 +74,32 @@ export const SKETCH_RECTANGLE_SOURCE = `  function Rectangle(x, y, width, height
     return { x: cx - w / 2, y: cy - h / 2 }
   }
 
+  function finiteFrameNumber(value, label) {
+    const num = Number(value)
+    if (!Number.isFinite(num)) throw new Error('invalid_value: Frame.' + label + ' must be a finite number')
+    return num
+  }
+
   function applyFrame(node, frame) {
     if (!frame || typeof frame !== 'object') return
-    if (typeof frame.x === 'number' || typeof frame.y === 'number') {
+    const hasX = typeof frame.x === 'number'
+    const hasY = typeof frame.y === 'number'
+    const hasW = typeof frame.width === 'number'
+    const hasH = typeof frame.height === 'number'
+    if (hasX && !Number.isFinite(frame.x)) throw new Error('invalid_value: Frame.x must be a finite number')
+    if (hasY && !Number.isFinite(frame.y)) throw new Error('invalid_value: Frame.y must be a finite number')
+    if (hasW && !Number.isFinite(frame.width)) throw new Error('invalid_value: Frame.width must be a finite number')
+    if (hasH && !Number.isFinite(frame.height)) throw new Error('invalid_value: Frame.height must be a finite number')
+    if (hasX || hasY) {
       const origin = sketchFrameOrigin(node)
-      const dx = typeof frame.x === 'number' ? frame.x - origin.x : 0
-      const dy = typeof frame.y === 'number' ? frame.y - origin.y : 0
+      const dx = hasX ? frame.x - origin.x : 0
+      const dy = hasY ? frame.y - origin.y : 0
       if (dx !== 0) node.x = (Number(node.x) || 0) + dx
       if (dy !== 0) node.y = (Number(node.y) || 0) + dy
     }
-    const w = typeof frame.width === 'number' ? Math.max(0.01, frame.width) : node.width
-    const h = typeof frame.height === 'number' ? Math.max(0.01, frame.height) : node.height
-    if (typeof frame.width === 'number' || typeof frame.height === 'number') {
+    const w = hasW ? Math.max(0.01, frame.width) : node.width
+    const h = hasH ? Math.max(0.01, frame.height) : node.height
+    if (hasW || hasH) {
       node.resize(w, h)
     }
   }
@@ -111,33 +125,47 @@ export const SKETCH_RECTANGLE_SOURCE = `  function Rectangle(x, y, width, height
           return Rectangle.prototype.changeBasis.call(frame, options)
         }
         if (prop === 'offset') return function (dx, dy) {
-          node.x = (Number(node.x) || 0) + dx
-          node.y = (Number(node.y) || 0) + dy
+          const ox = finiteFrameNumber(dx, 'x')
+          const oy = finiteFrameNumber(dy, 'y')
+          node.x = (Number(node.x) || 0) + ox
+          node.y = (Number(node.y) || 0) + oy
           return frame
         }
         if (prop === 'scale') return function (sx, sy) {
-          node.resize(Math.max(0.01, node.width * sx), Math.max(0.01, node.height * (sy === undefined ? sx : sy)))
+          const fx = finiteFrameNumber(sx, 'width')
+          const fy = finiteFrameNumber(sy === undefined ? sx : sy, 'height')
+          node.resize(Math.max(0.01, node.width * fx), Math.max(0.01, node.height * fy))
           return frame
         }
         return undefined
       },
       set: function (_t, prop, value) {
         if (prop === 'x') {
-          if (host('setSketchUnrotatedFramePosition', { id: node.id, axis: 'x', value: Number(value) })) return true
+          const nextX = finiteFrameNumber(value, 'x')
+          if (host('setSketchUnrotatedFramePosition', { id: node.id, axis: 'x', value: nextX })) return true
           const origin = sketchFrameOrigin(node)
-          const dx = Number(value) - origin.x
+          const dx = nextX - origin.x
           if (dx !== 0) node.x = (Number(node.x) || 0) + dx
           return true
         }
         if (prop === 'y') {
-          if (host('setSketchUnrotatedFramePosition', { id: node.id, axis: 'y', value: Number(value) })) return true
+          const nextY = finiteFrameNumber(value, 'y')
+          if (host('setSketchUnrotatedFramePosition', { id: node.id, axis: 'y', value: nextY })) return true
           const origin = sketchFrameOrigin(node)
-          const dy = Number(value) - origin.y
+          const dy = nextY - origin.y
           if (dy !== 0) node.y = (Number(node.y) || 0) + dy
           return true
         }
-        if (prop === 'width') { node.resize(Math.max(0.01, Number(value)), node.height); return true }
-        if (prop === 'height') { node.resize(node.width, Math.max(0.01, Number(value))); return true }
+        if (prop === 'width') {
+          const nextW = finiteFrameNumber(value, 'width')
+          node.resize(Math.max(0.01, nextW), node.height)
+          return true
+        }
+        if (prop === 'height') {
+          const nextH = finiteFrameNumber(value, 'height')
+          node.resize(node.width, Math.max(0.01, nextH))
+          return true
+        }
         return true
       },
     })
@@ -191,7 +219,7 @@ export const SKETCH_SCALE_SOURCE = `  function normalizeScaleOrigin(raw) {
     if (typeof raw !== 'string') {
       throw new Error('invalid_value: Layer.scale origin must be a ScaleOrigin or string')
     }
-    const key = raw.replace(/[\s_-]+/g, '').toLowerCase()
+    const key = raw.replace(/[\\s_-]+/g, '').toLowerCase()
     const axes = SCALE_ORIGIN_AXES[key]
     if (!axes) throw new Error('invalid_value: Unknown Layer.scale origin "' + raw + '"')
     return { x: axes[0], y: axes[1] }

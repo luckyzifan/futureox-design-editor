@@ -10,7 +10,7 @@ import { sketchSourceDisabledFieldIndex, sketchSourcePropertyFilter } from './sk
 import { ChevronDown, ChevronRight, Database, ImagePlus, Orbit, RotateCcw } from 'lucide-react'
 import { DraftInput } from './DraftInput'
 import { AppSelect } from './AppSelect'
-import { useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { Editor } from './engine'
 import type { DesignDocument, DesignNode, ComponentProperty, Paint } from './model'
 import { container, defaultPatternTile, defaultTextStyle, paint } from './model'
@@ -1076,11 +1076,16 @@ export function ComponentPanel({
     [docLinkLabel, setDocLinkLabel] = useState(''),
     [swapQuery, setSwapQuery] = useState(''),
     [swapSourceFilter, setSwapSourceFilter] = useState<'all' | 'document' | string>('all'),
-    [variantConflict, setVariantConflict] = useState<{ axis: string; desired: string; rivalId: string; current: string } | null>(null)
+    [variantConflict, setVariantConflict] = useState<{
+      nodeId: string; setId: string; axis: string; desired: string; rivalId: string; current: string
+    } | null>(null)
   const listScope = useId()
   const variants = n.component?.variants || {},
     sourceProps = source ? effectiveComponentProperties(d, source.id) : {}
   const ownVariantSet = n.component ? family(d, n.id, parents) : undefined
+  useEffect(() => {
+    setVariantConflict(null)
+  }, [n.id, ownVariantSet?.id])
   const memberEffectiveProps = n.component ? effectiveComponentProperties(d, n.id) : {}
   const variantRoot = sketch ? (n.componentSet || dormantVariantSet(d,n) ? n
     : variantOwner(d, source?.id ?? n.id, parents)) : undefined
@@ -1292,8 +1297,8 @@ export function ComponentPanel({
                         return !!mv && Object.keys(mv).length === Object.keys(variants).length && Object.keys(variants).every(k => mv[k] === (k === axis ? trimmed : variants[k]))
                       })
                     : undefined
-                  if (rival) {
-                    setVariantConflict({ axis, desired: trimmed, rivalId: rival, current: value })
+                  if (rival && ownVariantSet) {
+                    setVariantConflict({ nodeId: n.id, setId: ownVariantSet.id, axis, desired: trimmed, rivalId: rival, current: value })
                     return
                   }
                   setVariantConflict(null)
@@ -1307,25 +1312,26 @@ export function ComponentPanel({
               />
             </label>
           ))}
-          {!sketch && variantConflict && (() => {
-            const copy = { en: { warn: `Variant combination conflicts on "${variantConflict.axis}=${variantConflict.desired}".`, swap: 'Swap values' }, 'zh-CN': { warn: `变体组合「${variantConflict.axis}=${variantConflict.desired}」与已有变体冲突。`, swap: '与冲突变体交换值' } }[locale]
+          {!sketch && variantConflict && ownVariantSet && variantConflict.nodeId === n.id && variantConflict.setId === ownVariantSet.id && variantMembers(d, ownVariantSet).includes(variantConflict.rivalId) && (() => {
+            const activeConflict = variantConflict
+            const copy = { en: { warn: `Variant combination conflicts on "${activeConflict.axis}=${activeConflict.desired}".`, swap: 'Swap values' }, 'zh-CN': { warn: `变体组合「${activeConflict.axis}=${activeConflict.desired}」与已有变体冲突。`, swap: '与冲突变体交换值' } }[locale]
             return <div className="variant-conflict-banner" role="alert" data-testid="variant-conflict-banner">
               <span>{copy.warn}</span>
               <button type="button" data-testid="swap-conflicting-variant"
-                disabled={locked || isEffectivelyLocked(d, variantConflict.rivalId, parents) || nodeProtected(variantConflict.rivalId)}
+                disabled={locked || isEffectivelyLocked(d, activeConflict.rivalId, parents) || nodeProtected(activeConflict.rivalId)}
                 onClick={() => {
-                if (locked || isEffectivelyLocked(d, variantConflict.rivalId, parents) || nodeProtected(variantConflict.rivalId)) return
-                const { axis, desired, rivalId, current } = variantConflict
+                if (locked || activeConflict.nodeId !== n.id || activeConflict.setId !== ownVariantSet.id ||
+                    isEffectivelyLocked(d, activeConflict.rivalId, parents) || nodeProtected(activeConflict.rivalId)) return
+                const { nodeId, setId, axis, desired, rivalId, current } = activeConflict
                 editor.change('交换冲突变体值', draft => {
                   const draftParents = allParents(draft)
-                  if (isEffectivelyLocked(draft, n.id, draftParents) || isEffectivelyLocked(draft, rivalId, draftParents)) return
-                  const selfComp = draft.nodes[n.id]?.component
+                  if (family(draft, nodeId, draftParents)?.id !== setId || family(draft, rivalId, draftParents)?.id !== setId) return
+                  if (isEffectivelyLocked(draft, nodeId, draftParents) || isEffectivelyLocked(draft, rivalId, draftParents)) return
+                  const selfComp = draft.nodes[nodeId]?.component
                   const rivalComp = draft.nodes[rivalId]?.component
-                  if (selfComp) {
+                  if (selfComp && rivalComp) {
                     selfComp.variants[axis] = desired
-                    syncVariantNameFromProperties(draft, n.id, draftParents)
-                  }
-                  if (rivalComp) {
+                    syncVariantNameFromProperties(draft, nodeId, draftParents)
                     rivalComp.variants[axis] = current
                     syncVariantNameFromProperties(draft, rivalId, draftParents)
                   }

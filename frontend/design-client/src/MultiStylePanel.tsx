@@ -3,8 +3,10 @@ import { canAddSketchEffect } from './blur-settings'
 import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Eye, EyeOff, Minus, Trash2 } from 'lucide-react'
 import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderControls'
+import { useEditorReadOnly } from './editor-selectors'
 import { usePropertyText, stylePropertyLabel, blendModeLabel } from './property-interface-messages'
 import type { Editor } from './engine'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { blendModes, defaultColorControls, paint, sketchDefaultStroke, stroke, supportsIndividualStrokes, effect, type DesignDocument, type DesignNode, type Effect, type Paint, type Stroke } from './model'
 import { propertyUnitReader, styleUnitDescription, type PropertyUnitReader } from './property-units'
 import { commonValue } from './selection-properties'
@@ -68,21 +70,38 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
   editor: Editor; nodes: DesignNode[]; field: StyleField; readUnits?: PropertyUnitReader; removeStacks?: boolean
 }) {
   const doc = useSyncExternalStore(editor.subscribe, () => editor.state.doc)
+  const readOnly = useEditorReadOnly(editor)
   const nodes = useMemo(() => inputNodes.map(node => doc.nodes[node.id] ?? node), [doc, inputNodes])
   const { locale, uiMode, tr } = usePropertyText()
   const sketch = uiMode === 'sketch'
   const fieldNames = sketch ? sketchNames : names
-  const editTargets = (targets: string[], edit: (node: DesignNode, document: DesignDocument) => void, label: string) =>
+  const parents = useMemo(() => editor.parentMap(doc), [editor, doc])
+  const protectedScope = useMemo(() => createProtectedNodeScope(doc, parents), [doc, parents])
+  const protectedSelection = isProtectedPage(doc, editor.state.page) ||
+    nodes.some(n => !!doc.nodes[n.id] && protectedNodeReason(doc, n.id, protectedScope) !== null)
+  const editBlocked = readOnly || protectedSelection
+  const canMutateTargets = (targets: readonly string[]) => {
+    if (editor.readOnly) return false
+    const liveDoc = editor.state.doc
+    if (isProtectedPage(liveDoc, editor.state.page)) return false
+    const liveParents = editor.parentMap(liveDoc)
+    const liveScope = createProtectedNodeScope(liveDoc, liveParents)
+    return !targets.some(id => !!liveDoc.nodes[id] && protectedNodeReason(liveDoc, id, liveScope) !== null)
+  }
+  const editTargets = (targets: string[], edit: (node: DesignNode, document: DesignDocument) => void, label: string) => {
+    if (!canMutateTargets(targets)) return
     editor.updateProperties(targets, (node, document) => {
       const styleEdit = sketch ? undefined : beginSharedStyleEdit(node)
       edit(node, document)
       if (styleEdit) detachEditedSharedStyles(node, styleEdit)
       pruneInvalidIndexedBindings(node)
     }, label)
+  }
   const [customSidesOpen, setCustomSidesOpen] = useState(false)
   const dragSlotRef = useRef<{ field: StyleField; index: number; kind: string; ids: string[] } | null>(null)
   const managed = !!editor.authoredDocument.colorManagement
   const add = (kind: Effect['kind'] = 'shadow') => {
+    if (editBlocked || !canMutateTargets(nodes.map(n => n.id))) return
     const eligible = nodes.filter(n => supportsStyleField(n, field))
     if (!eligible.length) return
     const open = eligible.filter(n => n[field].length < 16 &&
@@ -123,14 +142,15 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
         multi-select inspector instead of the per-field Figma picker. */}
     {!sketch && styleTargets.length > 0 && <FigmaMultiSharedStylePicker editor={editor} nodes={styleTargets} field={field} />}
     {sketch && removeStacks ? <button type="button" aria-label={tr(`移除全部${fieldNames[field]}`)}
-      disabled={!nodes.some(node => node[field].length || node.styleRefs?.[field])}
+      disabled={editBlocked || !nodes.some(node => node[field].length || node.styleRefs?.[field])}
       onClick={() => {
-        if (commitPendingEdits(editor))
+        if (!editBlocked && commitPendingEdits(editor))
           editTargets(nodes.map(node => node.id), node => {
             if (node[field].length || node.styleRefs?.[field]) clearStyleStack(node, field)
           }, `移除全部${fieldNames[field]}`)
       }}>−</button> : field === 'effects' ? <AppSelect
       ariaLabel={tr("添加效果")}
+      disabled={editBlocked}
       value=""
       placeholder={tr("＋ 添加")}
       triggerTestId="multi-effect-add"
@@ -141,7 +161,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
         disabled: sketch && !nodes.some(n => canAddSketchEffect(kind, n.effects, n)),
       }))}
       onChange={next => { if (next) add(next as Effect['kind']) }}
-    /> : <button type="button" aria-label={locale === 'en' ? `Add ${tr(fieldNames[field]).toLowerCase()} to selection` : `批量添加${fieldNames[field]}`} onClick={() => add()}>{tr("＋ 添加")}</button>}
+    /> : <button type="button" disabled={editBlocked} aria-label={locale === 'en' ? `Add ${tr(fieldNames[field]).toLowerCase()} to selection` : `批量添加${fieldNames[field]}`} onClick={() => add()}>{tr("＋ 添加")}</button>}
   </h3>{(() => { const slots = styleSlots(nodes, field, field === 'fills' ? isSketchInstanceTintPaint : undefined); return slots.map(slot => {
     const slotIds = new Set(slot.ids), selected = nodes.filter(n => slotIds.has(n.id)), items = selected.map(n => n[field][slot.index])
     const title = `${fieldNames[field]} ${slot.index + 1}`, displayTitle = `${tr(fieldNames[field])} ${slot.index + 1}`, prefix = field === 'strokes' ? 'paint.' : ''
@@ -197,7 +217,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
       if (values.every(v => v === undefined)) return null
       const fieldUnit: NumericUnit = percent ? 'percent' : path === 'angle' || path.endsWith('.angle') || path === 'glass.lightAngle' || path === 'motionAngle' ? 'angle' : field === 'strokes' || path === 'glass.bevelSize' || path.startsWith('texture.noiseSize.') ? 'length' : 'number'
       const definedBases = values.filter((v): v is number => typeof v === 'number')
-      return <MixedNumberField key={path} unitDescription={scaled ? styleUnitDescription(editor.state.doc, selected.map(n => n.id), editor.parentMap()) : undefined} historyLabel={label} diagnosticFamily={2} unit={fieldUnit} label={displayLabel(label)} value={commonValue(values)} min={min} max={max} clampRelative={percent}
+      return <MixedNumberField key={path} disabled={editBlocked} unitDescription={scaled ? styleUnitDescription(editor.state.doc, selected.map(n => n.id), editor.parentMap()) : undefined} historyLabel={label} diagnosticFamily={2} unit={fieldUnit} label={displayLabel(label)} value={commonValue(values)} min={min} max={max} clampRelative={percent}
         bases={definedBases}
         onExpression={expr => {
           const units = propertyUnitReader(editor.state.doc)
@@ -250,7 +270,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
     }
     const choice = (path: string, label: string, options: readonly (readonly [string, string])[]) => {
       const value = commonValue(items.map(item => styleValue(item, path)))
-      return <label className="labeled-select" key={path}><span>{displayLabel(label)}</span><SketchSelect aria-label={displayLabel(label)} value={typeof value === 'string' ? value : ''} onChange={e => update(path, e.target.value)}>
+      return <label className="labeled-select" key={path}><span>{displayLabel(label)}</span><SketchSelect disabled={editBlocked} aria-label={displayLabel(label)} value={typeof value === 'string' ? value : ''} onChange={e => update(path, e.target.value)}>
         <option value="" disabled>{tr("混合")}</option>{options.map(([v, text]) => <option key={v} value={v}>{tr(text)}</option>)}
       </SketchSelect></label>
     }
@@ -259,6 +279,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
       const ariaLabel = displayLabel(label)
       return <label className="labeled-select" key={path}><span>{ariaLabel}</span><AppSelect
         ariaLabel={ariaLabel}
+        disabled={editBlocked}
         value={typeof value === 'string' ? value : ''}
         minMenuWidth={140}
         options={[
@@ -270,7 +291,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
     }
     const color = (path: string, label: string) => {
       const value = commonValue(items.map(item => styleValue(item, path)))
-      return <label className="labeled-select" key={path}><span>{displayLabel(label)}</span><DraftInput aria-label={displayLabel(label)} value={typeof value === 'string' ? value : ''} placeholder={tr("混合")}
+      return <label className="labeled-select" key={path}><span>{displayLabel(label)}</span><DraftInput disabled={editBlocked} aria-label={displayLabel(label)} value={typeof value === 'string' ? value : ''} placeholder={tr("混合")}
         normalize={v => v.trim()} validate={v => !v || validColor(v, managed)} onCommit={v => { if (v) update(path, v) }}/></label>
     }
     const updatePaintColor = (nextColor: string, nextOpacity?: number) => {
@@ -330,8 +351,9 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
     const hideLabel = locale === 'en' ? `${visible ? 'Hide' : 'Show'} ${displayTitle}` : `${tr(visible ? '隐藏' : '显示')}${title}`
     const removeLabel = locale === 'en' ? `Remove ${displayTitle}` : `删除${title}`
     return <div className="property-card" key={`${slot.index}:${slot.kind}`}
-      draggable={slots.length > 1}
+      draggable={!editBlocked && slots.length > 1}
       onDragStart={event => {
+        if (editBlocked) { event.preventDefault(); return }
         const payload = { field, index: slot.index, kind: slot.kind, ids: slot.ids }
         dragSlotRef.current = payload
         event.dataTransfer.setData('application/x-forma-multi-style', JSON.stringify(payload))
@@ -339,12 +361,13 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
       }}
       onDragEnd={() => { dragSlotRef.current = null }}
       onDragOver={event => {
-        if (event.dataTransfer.types.includes('application/x-forma-multi-style')) {
+        if (!editBlocked && event.dataTransfer.types.includes('application/x-forma-multi-style')) {
           event.preventDefault()
           event.dataTransfer.dropEffect = 'move'
         }
       }}
       onDrop={event => {
+        if (editBlocked) return
         const raw = event.dataTransfer.getData('application/x-forma-multi-style')
         const activeDrag = dragSlotRef.current
         dragSlotRef.current = null
@@ -394,10 +417,10 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
       }}>
       <div className="property-title"><b>{displayTitle} · {tr(field === 'effects' ? effectNames[slot.kind as Effect['kind']] : paintNames[slot.kind])}</b><small>{locale === 'en' ? `${slot.ids.length}/${nodes.length} layers` : `${slot.ids.length}/${nodes.length} 层`}</small></div>
       {fillRow && <div className="selection-actions multi-fill-order">
-        <button type="button" aria-label={locale === 'en' ? `Move up ${displayTitle}` : `上移${title}`} disabled={slot.index === 0} onClick={() => reorder(-1)}>↑</button>
-        <button type="button" aria-label={locale === 'en' ? `Move down ${displayTitle}` : `下移${title}`} disabled={selected.every(n => n[field].length <= slot.index + 1)} onClick={() => reorder(1)}>↓</button>
+        <button type="button" aria-label={locale === 'en' ? `Move up ${displayTitle}` : `上移${title}`} disabled={editBlocked || slot.index === 0} onClick={() => reorder(-1)}>↑</button>
+        <button type="button" aria-label={locale === 'en' ? `Move down ${displayTitle}` : `下移${title}`} disabled={editBlocked || selected.every(n => n[field].length <= slot.index + 1)} onClick={() => reorder(1)}>↓</button>
       </div>}
-      {fillRow ? <MultiFillRow editor={editor} title={title} displayTitle={displayTitle} kind={slot.kind}
+      {fillRow ? <MultiFillRow editor={editor} disabled={editBlocked} title={title} displayTitle={displayTitle} kind={slot.kind}
         sketch={sketch}
         managed={!!editor.authoredDocument.colorManagement}
         color={typeof sharedPaintColor === 'string' ? sharedPaintColor : undefined}
@@ -408,30 +431,35 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
         visible={visible} visibleMixed={visibleMixed} hideLabel={hideLabel}
         removeLabel={removeLabel}
         onColor={updatePaintColor} onOpacity={value => update(`${prefix}opacity`, value / 100)}
-        onOpacityExpression={expr => editTargets(slot.ids, n => editStyleSlot(n, field, slot, item => {
-          const raw = styleValue(item, `${prefix}opacity`)
-          if (typeof raw !== 'number') return
-          const evaluated = Math.max(0, Math.min(100, propertyExpression(expr, raw * 100, 'percent')))
-          setStyleValue(item, `${prefix}opacity`, evaluated / 100)
-          if (field === 'fills') clearWholeTextRunColor(n)
-        }), `批量修改${title}不透明度`)}
+        onOpacityExpression={expr => {
+          const clearedBindings = styleSlotBindingPaths(field, slot.index, `${prefix}opacity`)
+          editTargets(slot.ids, n => editStyleSlot(n, field, slot, item => {
+            const raw = styleValue(item, `${prefix}opacity`)
+            if (typeof raw !== 'number') return
+            const evaluated = Math.max(0, Math.min(100, propertyExpression(expr, raw * 100, 'percent')))
+            if (clearedBindings.length) clearNodeBindings(n, clearedBindings)
+            setStyleValue(item, `${prefix}opacity`, evaluated / 100)
+            if (field === 'fills') clearWholeTextRunColor(n)
+          }), `批量修改${title}不透明度`)
+        }}
         onVisible={() => update('visible', !visible)} onRemove={remove} /> : <div className="selection-actions">
-        <button type="button" aria-label={locale === 'en' ? `Move up ${displayTitle}` : `上移${title}`} disabled={slot.index === 0} onClick={() => reorder(-1)}>↑</button>
-        <button type="button" aria-label={locale === 'en' ? `Move down ${displayTitle}` : `下移${title}`} disabled={selected.every(n => n[field].length <= slot.index + 1)} onClick={() => reorder(1)}>↓</button>
+        <button type="button" aria-label={locale === 'en' ? `Move up ${displayTitle}` : `上移${title}`} disabled={editBlocked || slot.index === 0} onClick={() => reorder(-1)}>↑</button>
+        <button type="button" aria-label={locale === 'en' ? `Move down ${displayTitle}` : `下移${title}`} disabled={editBlocked || selected.every(n => n[field].length <= slot.index + 1)} onClick={() => reorder(1)}>↓</button>
         {sketch ? <input type="checkbox" role="switch" className="sketch-style-check"
           ref={el => { if (el) el.indeterminate = visibleMixed }}
           aria-label={hideLabel} title={hideLabel}
+          disabled={editBlocked}
           aria-checked={visibleMixed ? 'mixed' : visible} checked={visible}
           onChange={() => update('visible', !visible)} />
-          : <button type="button" aria-label={hideLabel} title={hideLabel}
+          : <button type="button" disabled={editBlocked} aria-label={hideLabel} title={hideLabel}
             aria-pressed={visibleMixed ? 'mixed' : !visible}
             onClick={() => update('visible', !visible)}>{visible ? <Eye size={14} /> : <EyeOff size={14} />}</button>}
-        <button type="button" aria-label={removeLabel} title={removeLabel} onClick={remove}>
+        <button type="button" disabled={editBlocked} aria-label={removeLabel} title={removeLabel} onClick={remove}>
           {sketch ? <Trash2 size={14} /> : <Minus size={14} />}
         </button>
       </div>}
       {field !== 'effects' && <>
-        {solidStroke && <MultiStrokeColorField editor={editor} title={title} displayTitle={displayTitle}
+        {solidStroke && <MultiStrokeColorField editor={editor} disabled={editBlocked} title={title} displayTitle={displayTitle}
           colorLabel={displayLabel(`${title}颜色`)}
           color={typeof sharedPaintColor === 'string' ? sharedPaintColor : undefined}
           opacity={sharedPaintOpacity}
@@ -442,6 +470,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
         {['linear', 'radial', 'angular', 'diamond'].includes(slot.kind) && <>
           {sketch && <label className="labeled-select"><span>{displayLabel(`${title}渐变插值`)}</span><AppSelect<GradientInterpolationMode | ''>
             ariaLabel={displayLabel(`${title}渐变插值`)}
+            disabled={editBlocked}
             value={sharedInterpolation ?? ''}
             minMenuWidth={140}
             options={[
@@ -493,7 +522,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
             }, `批量修改${title}四边`)
           }
           return <>
-            <label className="labeled-select">{displayLabel(`${title}四边`)}<SketchSelect aria-label={displayLabel(`${title}四边`)} value={typeof sharedSide === 'string' ? sharedSide : ''} onChange={e => applySidePreset(e.target.value as IndividualStrokeSide)}>
+            <label className="labeled-select">{displayLabel(`${title}四边`)}<SketchSelect disabled={editBlocked} aria-label={displayLabel(`${title}四边`)} value={typeof sharedSide === 'string' ? sharedSide : ''} onChange={e => applySidePreset(e.target.value as IndividualStrokeSide)}>
               <option value="" disabled>{tr("混合")}</option>
               {([['all', '全部'], ['top', '上'], ['left', '左'], ['bottom', '下'], ['right', '右'], ['custom', '自定义']] as const).map(([v, text]) => <option key={v} value={v}>{tr(text)}</option>)}
             </SketchSelect></label>
@@ -505,6 +534,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
                 return raw * readUnits(n.id).style
               })
               return <MixedNumberField key={`strokeWeights.${sideIdx}`}
+                disabled={editBlocked}
                 unitDescription={styleUnitDescription(editor.state.doc, selected.map(n => n.id), editor.parentMap())}
                 historyLabel={sideLabel}
                 diagnosticFamily={2}
@@ -555,6 +585,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
                 <label className="labeled-select" key={markerField}>
                   <span>{markerLabel}</span>
                   <SketchSelect
+                    disabled={editBlocked}
                     aria-label={markerLabel}
                     data-testid={`multi-stroke-${markerField}`}
                     value={typeof markerValue === 'string' ? markerValue : ''}
@@ -568,6 +599,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
             })}
             <button
               type="button"
+              disabled={editBlocked}
               className="stroke-marker-swap"
               aria-label={tr('交换起点终点箭头')}
               title={tr('交换起点终点箭头')}
@@ -590,10 +622,10 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
             sliders and glass material/tint/optical depth, not an empty card
             or the Figma bevel/splay/raw-depth parameter set. */}
         {sketch && slot.kind === 'color-controls' &&
-          <SketchMultiColorAdjustFields editor={editor} slot={slot} selected={selected} label={suffix => displayLabel(`${title}${suffix}`)} />}
+          <fieldset className="sketch-locked-fieldset" disabled={editBlocked}><SketchMultiColorAdjustFields editor={editor} slot={slot} selected={selected} label={suffix => displayLabel(`${title}${suffix}`)} /></fieldset>}
         {sketch && slot.kind === 'glass' &&
-          <SketchMultiGlassFields editor={editor} slot={slot} selected={selected} label={suffix => displayLabel(`${title}${suffix}`)}
-            styleScale={selected.length ? readUnits(selected[0].id).style : 1} />}
+          <fieldset className="sketch-locked-fieldset" disabled={editBlocked}><SketchMultiGlassFields editor={editor} slot={slot} selected={selected} label={suffix => displayLabel(`${title}${suffix}`)}
+            styleScale={selected.length ? readUnits(selected[0].id).style : 1} /></fieldset>}
         {!['zoom-blur', 'glass', 'noise', 'color-controls'].includes(slot.kind) && number('radius', `${title}模糊`, 0, 1000, true)}
         {slot.kind === 'motion-blur' && number('motionAngle', `${title}角度`, -360, 360)}
         {['shadow', 'inner-shadow'].includes(slot.kind) && <>{color('color', `${title}阴影颜色`)}{number('x', `${title}偏移 X`, -1000, 1000, true)}{number('y', `${title}偏移 Y`, -1000, 1000, true)}{number('spread', `${title}扩展`, -1000, 1000, true)}</>}
@@ -625,19 +657,20 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
       label: string,
       applyPose: (pose: NonNullable<NonNullable<DesignNode['spatial']>['pose']>) => void,
     ) => {
-      const currentDoc = editor.state.doc
-      const parents = editor.parentMap(currentDoc)
       const allPoseIds = withPose.map(target => target.id)
-      const unlockedPoseIds = allPoseIds.filter(id => !isEffectivelyLocked(currentDoc, id, parents))
-      if (sketch && unlockedPoseIds.length < allPoseIds.length) {
-        editor.updateProperties(allPoseIds, () => {}, `批量修改 ${label}`)
+      if (editBlocked || !canMutateTargets(allPoseIds)) return
+      const currentDoc = editor.state.doc
+      const liveParents = editor.parentMap(currentDoc)
+      const unlockedPoseIds = allPoseIds.filter(id => !isEffectivelyLocked(currentDoc, id, liveParents))
+      if (unlockedPoseIds.length < allPoseIds.length) {
+        if (sketch) {
+          editor.updateProperties(allPoseIds, () => {}, `批量修改 ${label}`)
+        } else {
+          editor.notify('请先解锁选中的图层及其父级', { key: 'lockedLayerEditBlocked' })
+        }
         return
       }
-      if (!unlockedPoseIds.length) {
-        editor.notify('请先解锁选中的图层及其父级', { key: 'lockedLayerEditBlocked' })
-        return
-      }
-      editor.updateProperties(unlockedPoseIds, (target, draft) => {
+      editor.updateProperties(allPoseIds, (target, draft) => {
         if (isEffectivelyLocked(draft, target.id)) return
         const pose = target.spatial?.pose
         if (pose) applyPose(pose)
@@ -649,7 +682,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
         const vals = withPose.map(n => n.spatial?.pose?.[k] ?? 0)
         const same = vals.every(v => Math.abs(v - vals[0]) < 1e-6)
         const fieldUnit: NumericUnit = k === 'depth' ? 'number' : 'angle'
-        return <MixedNumberField key={k} historyLabel={label} diagnosticFamily={2}
+        return <MixedNumberField key={k} disabled={editBlocked} historyLabel={label} diagnosticFamily={2}
           unit={fieldUnit} label={tr(label)} value={same ? vals[0] : undefined}
           bases={vals} min={min} max={max}
           onExpression={expr => {

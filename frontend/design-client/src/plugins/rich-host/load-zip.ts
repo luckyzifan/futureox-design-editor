@@ -17,11 +17,13 @@ const CD_SIG = 0x02014b50
 const LFH_SIG = 0x04034b50
 const INFLATE_CHUNK_BYTES = 512
 
+const UNSAFE_ZIP_SEGMENTS = new Set(['__proto__', 'prototype', 'constructor'])
+
 function safeZipPath(name: string): string | null {
   const path = name.replaceAll('\\', '/').replace(/^\.\//, '')
   if (!path || path.startsWith('/') || path.includes('\0')) return null
   const parts = path.split('/')
-  if (parts.some(part => !part || part === '.' || part === '..')) return null
+  if (parts.some(part => !part || part === '.' || part === '..' || UNSAFE_ZIP_SEGMENTS.has(part))) return null
   return parts.join('/')
 }
 

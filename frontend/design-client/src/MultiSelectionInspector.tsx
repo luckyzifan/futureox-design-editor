@@ -336,6 +336,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
     if (field === 'rotation' && selectionPivot?.visible && anglePivot) repinSelectionPivot(editor, anglePivot)
   }
   const anyLocked = useMemo(() => nodes.some(node => isEffectivelyLocked(baseDoc, node.id, parents)), [baseDoc, nodes, parents])
+  const allLocked = useMemo(() => nodes.length > 0 && nodes.every(node => isEffectivelyLocked(baseDoc, node.id, parents)), [baseDoc, nodes, parents])
   const structureDisabled = editor.state.busy || editor.interactionActive || anyLocked
   const selectedInstanceIds = useMemo(() => nodes.filter(node => !!node.instance && !node.instanceOrigin).map(node => node.id), [nodes])
   const resettableInstanceIds = useMemo(
@@ -381,6 +382,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
   const blend = commonValue(nodes.map((node) => node.blend))
   const visible = commonValue(nodes.map((node) => node.visible)), locked = commonValue(nodes.map((node) => node.locked))
   const sketchLocked = sketch && nodes.some(node => lockedInHierarchy(editor.state.doc, node.id, editor.parentMap()))
+  const styleLocked = sketch ? (anyLocked || sketchLocked) : allLocked
   const metricField = (field: SelectionMetric, label: string) => {
     const rotation = field === 'rotation', opacity = field === 'opacity'
     const dimension = field === 'width' || field === 'height'
@@ -712,11 +714,11 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
           <button
             type="button"
             data-testid="multi-visibility-toggle"
-            disabled={editor.state.busy || editor.interactionActive}
+            disabled={structureDisabled}
             aria-pressed={visibleMixed ? 'mixed' : visible === false}
             aria-label={tr(visible === true ? '隐藏所选图层' : '显示所选图层')}
             title={tr(visible === true ? '隐藏所选图层' : '显示所选图层')}
-            onClick={() => update('切换可见性', (node) => { clearNodeBindings(node, ['visible']); node.visible = visible !== true })}
+            onClick={() => { if (!structureDisabled) update('切换可见性', (node) => { clearNodeBindings(node, ['visible']); node.visible = visible !== true }) }}
           >
             {visible === false ? <EyeOff size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
           </button>
@@ -856,7 +858,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
       </fieldset>}
       <section data-property-section="appearance">
         <h3>{tr('外观')}</h3>
-        <fieldset className="sketch-locked-fieldset" disabled={sketch && (anyLocked || sketchLocked)}>
+        <fieldset className="sketch-locked-fieldset" disabled={styleLocked}>
         {!sketch && <LayerVariableModes editor={editor} ids={ids} />}
         {roundedLayers ? (
           <MultiSelectionCornerControls
@@ -911,8 +913,8 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
               aria-label={en ? 'Selected layers visibility' : '所选图层可见性'}
               aria-checked={visibleMixed ? 'mixed' : visible === true}
               checked={visible === true}
-              disabled={editor.state.busy || editor.interactionActive}
-              onChange={() => update('切换可见性', (node) => { clearNodeBindings(node, ['visible']); node.visible = visible !== true })} />
+              disabled={structureDisabled || sketchLocked}
+              onChange={() => { if (!structureDisabled && !sketchLocked) update('切换可见性', (node) => { clearNodeBindings(node, ['visible']); node.visible = visible !== true }) }} />
             <span>{visibleMixed ? (en ? 'Visibility (Mixed)' : '可见性（混合）') : visible === true ? (en ? 'Visible' : '可见') : (en ? 'Hidden' : '隐藏')}</span>
           </label>
           <label className="check-row sketch-stack-switch">
@@ -927,7 +929,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
           </label>
         </div>}
       </section>
-      <fieldset className="sketch-locked-fieldset" disabled={sketch && (anyLocked || sketchLocked)}>
+      <fieldset className="sketch-locked-fieldset" disabled={styleLocked}>
       {smart && !spacingBesideTidy && <section><h3>{tr("智能选择")}</h3>{spacingFields}</section>}
       <SelectionColorsPanel editor={editor} />
       {!!textNodes.length && <FontManagementPanel editor={editor} ids={textIds} />}

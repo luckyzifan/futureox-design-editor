@@ -1,10 +1,12 @@
 import { usePropertyText, fontEditStatus, propertyStatusText, type PropertyStatus } from './property-interface-messages'
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { desktopBridge, type DesktopFontData } from './desktop'
+import { useEditorReadOnly } from './editor-selectors'
 import { resourceLimits } from './resource-budget'
 import type { Editor } from './engine'
 import { useFigmaDevMode } from './figma-dev-mode'
 import { useInterfacePreferences } from './interface-preference'
+import { isCompositionKey } from './modal-keyboard'
 import type { DesignDocument } from './model'
 import { ImportOwner, importStep } from './import-ownership'
 import { applySelectionFont, FONT_PAGE_SIZE, searchFontChoices, matchSourceFontsInDocument, unmatchedEditableSourceFontRequests } from './font-management'
@@ -24,9 +26,22 @@ export function fontAccessStatus(error: unknown): PropertyStatus {
   // DOMExceptions can originate in another realm. Store a presentation key so
   // a later locale change translates the existing result without re-requesting
   // permission. Unknown/native diagnostics remain intact.
-  if (error && typeof error === 'object' && 'name' in error && error.name === 'NotAllowedError')
-    return '本机字体访问未获授权；可重新授权或导入 TTF / OTF 字体'
-  return String(error)
+  if (error && typeof error === 'object' && 'name' in error) {
+    if (error.name === 'NotAllowedError' || error.name === 'SecurityError')
+      return '本机字体访问未获授权；可重新授权或导入 TTF / OTF 字体'
+    if (error.name === 'AbortError') return '已取消'
+  }
+  if (error === null || error === undefined) {
+    return { zh: '无法读取本机字体，请稍后重试或导入 TTF / OTF 字体', en: 'Could not read local fonts. Try again or import a TTF / OTF font.' }
+  }
+  if (error instanceof Error) {
+    if (!error.message.trim()) {
+      return { zh: '无法读取本机字体，请稍后重试或导入 TTF / OTF 字体', en: 'Could not read local fonts. Try again or import a TTF / OTF font.' }
+    }
+    return String(error)
+  }
+  if (typeof error === 'string') return error || { zh: '无法读取本机字体，请稍后重试或导入 TTF / OTF 字体', en: 'Could not read local fonts. Try again or import a TTF / OTF font.' }
+  return { zh: '无法读取本机字体，请稍后重试或导入 TTF / OTF 字体', en: 'Could not read local fonts. Try again or import a TTF / OTF font.' }
 }
 
 export async function browserFontResource(font: BrowserFont): Promise<FontResource> {
@@ -61,7 +76,8 @@ export function SystemFontPicker({ editor, ids, detachSharedStyle = false }: { e
   const { locale, tr } = usePropertyText()
   const { uiMode } = useInterfacePreferences()
   const devMode = useFigmaDevMode()
-  const readOnly = editor.readOnly || (uiMode === 'figma' && devMode)
+  const editorReadOnly = useEditorReadOnly(editor)
+  const readOnly = editorReadOnly || (uiMode === 'figma' && devMode)
   const native = desktopBridge()?.fonts
   const [open, setOpen] = useState(false), [fonts, setFonts] = useState<SystemFont[]>([])
   const [query, setQuery] = useState(''), [busy, setBusy] = useState(false), [message, setMessage] = useState<PropertyStatus>(''), [pageIndex, setPageIndex] = useState(0)
@@ -73,6 +89,33 @@ export function SystemFontPicker({ editor, ids, detachSharedStyle = false }: { e
   const targetsKey = ids.join('\0')
   const session = useSyncExternalStore(editor.subscribe, () => editor.sessionGeneration)
   useEffect(() => { owner.invalidate(); setBusy(false) }, [owner, editor, targetsKey, session])
+  useEffect(() => {
+    if (!readOnly) return
+    owner.invalidate()
+    setBusy(false)
+    setOpen(false)
+  }, [readOnly, owner])
+  useEffect(() => {
+    if (!open) return
+    const closePicker = () => {
+      owner.invalidate()
+      setBusy(false)
+      setOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || isCompositionKey(event) ||
+          event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+      event.preventDefault()
+      event.stopPropagation()
+      closePicker()
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('blur', closePicker)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('blur', closePicker)
+    }
+  }, [open, owner])
   const available = !!native || typeof window !== 'undefined' && !!queryFonts()
   const list = async (
     request?: { isCurrent(): boolean },
@@ -205,14 +248,14 @@ export function SystemFontPicker({ editor, ids, detachSharedStyle = false }: { e
   }
   if (!available) return null
   return <>
-    <button disabled={readOnly || busy} onClick={() => void load()}>{tr("选择本机字体")}</button>
-    <button disabled={readOnly || busy} onClick={() => void matchDocument()}>{tr("匹配文档原字体")}</button>
+    <button type="button" disabled={readOnly || busy} onClick={() => void load()}>{tr("选择本机字体")}</button>
+    <button type="button" disabled={readOnly || busy} onClick={() => void matchDocument()}>{tr("匹配文档原字体")}</button>
     {!open && message && <p role="status">{propertyStatusText(message, locale)}</p>}
     {open && <section className="system-font-picker" aria-label={tr("本机字体选择")}>
-      <div className="remote-actions"><input aria-label={tr("搜索本机字体")} placeholder={tr("字体名称或样式")} value={query} onChange={e => { setQuery(e.target.value); setPageIndex(0) }} /><button onClick={() => { owner.invalidate(); setBusy(false); setOpen(false) }}>{tr("关闭")}</button></div>
+      <div className="remote-actions"><input aria-label={tr("搜索本机字体")} placeholder={tr("字体名称或样式")} value={query} onChange={e => { setQuery(e.target.value); setPageIndex(0) }} /><button type="button" onClick={() => { owner.invalidate(); setBusy(false); setOpen(false) }}>{tr("关闭")}</button></div>
       <p role="status">{propertyStatusText(message, locale)}</p>
       <div style={{maxHeight:240,overflowY:'auto'}}>{visible.map(f =>
-        <button style={{display:'flex',width:'100%',justifyContent:'space-between'}} disabled={readOnly || busy || !ids.length} key={f.id} onClick={() => void choose(f)}><span>{f.family}</span><small>{f.style}{f.variable ? ` · ${tr('可变')}` : ''}</small></button>)}</div>
+        <button type="button" style={{display:'flex',width:'100%',justifyContent:'space-between'}} disabled={readOnly || busy || !ids.length} key={f.id} onClick={() => void choose(f)}><span>{f.family}</span><small>{f.style}{f.variable ? ` · ${tr('可变')}` : ''}</small></button>)}</div>
       <div className="selection-actions"><button type="button" disabled={page === 0} onClick={() => setPageIndex(page - 1)}>{tr("上一页字体")}</button><span>{matches.length ? page * FONT_PAGE_SIZE + 1 : 0}–{Math.min((page + 1) * FONT_PAGE_SIZE, matches.length)} / {matches.length}</span><button type="button" disabled={(page + 1) * FONT_PAGE_SIZE >= matches.length} onClick={() => setPageIndex(page + 1)}>{tr("下一页字体")}</button></div>
     </section>}
   </>

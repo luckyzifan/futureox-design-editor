@@ -26,6 +26,7 @@ import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from '
 import { prunePrototypeReferences } from './prototype'
 import { isSketchHotspot } from './sketch-hotspot'
 import { pruneDeletedSliceIncludedLayerIds } from './slice-ref-maintenance'
+import { clearTextPathSource, linkedTextPathSourceId, TEXT_PATH_SOURCE_BINDING } from './text-path-link'
 import { booleanContours } from './vector'
 
 export const ERASER_SCREEN_PX = 12
@@ -900,6 +901,9 @@ function isErasableNode(doc: DesignDocument, node: DesignNode | undefined): node
 }
 
 export function createEraserPlanCache(doc: DesignDocument, pageId: string, radius: number): EraserPlanCache {
+  if (!Number.isFinite(radius) || radius <= 0) {
+    throw new Error('Eraser plan cache requires a positive finite radius')
+  }
   const cell = Math.max(128, radius * 2)
   const cache: EraserPlanCache = {
     source: doc,
@@ -1354,6 +1358,24 @@ export function applyEraserEdits(doc: DesignDocument, edits: EraserEdit[]) {
   }
   if (removed.size > 0 && beforeDoc) {
     for (const candidate of Object.values(doc.nodes)) {
+      const textSource = linkedTextPathSourceId(candidate)
+      if (textSource && removed.has(textSource)) clearTextPathSource(candidate)
+      if (candidate.instance?.overrides) {
+        for (const [overrideKey, fields] of Object.entries(candidate.instance.overrides)) {
+          const bindings = fields.bindings as Record<string, unknown> | undefined
+          if (
+            bindings &&
+            typeof bindings === 'object' &&
+            !Array.isArray(bindings) &&
+            typeof bindings[TEXT_PATH_SOURCE_BINDING] === 'string' &&
+            removed.has(bindings[TEXT_PATH_SOURCE_BINDING])
+          ) {
+            delete bindings[TEXT_PATH_SOURCE_BINDING]
+            if (!Object.keys(bindings).length) delete fields.bindings
+            if (!Object.keys(fields).length) delete candidate.instance.overrides[overrideKey]
+          }
+        }
+      }
       const conn = candidate.connector
       if (!conn) continue
       for (const side of ['from', 'to'] as const) {

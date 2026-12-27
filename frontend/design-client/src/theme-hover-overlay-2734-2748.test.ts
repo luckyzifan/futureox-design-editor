@@ -153,7 +153,7 @@ test('#2742 menus, anchored portals, modal focus and slider resets', () => {
   expect(source.animation).toContain('useModalOwnership(modal, modal)')
   expect(source.animation).toContain('if (event.target !== event.currentTarget) return')
   expect(source.commandSearch).toContain('tabIndex={-1}')
-  expect(source.specification).toContain('if (event.target === event.currentTarget) requestClose()')
+  expect(source.specification).toContain('dismissModalBackdrop(event, requestClose, pointerDismissed)')
   expect(source.specification).toContain('className="dialog-close-btn"')
   expect(css.sketch).toContain('width: 140px; height: 7px;')
 })

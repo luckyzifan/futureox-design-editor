@@ -1,11 +1,13 @@
 import { SketchSelect } from './SketchSelect'
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import { AlignHorizontalJustifyStart, AlignVerticalJustifyStart, CornerDownLeft, Hexagon, MinusCircle, Square, SquareDashed, X } from 'lucide-react'
 import { SketchIcon } from './SketchIcon'
 import { UnitNumberField } from './UnitNumberField'
+import { isEffectivelyLocked } from './layer-lock'
 import { stackOrder } from './layer-order'
 import { safeAlignment } from './layout-properties'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { usePropertyText } from './property-interface-messages'
 import { LAYOUT_GAP_LIMIT, type AutoLayout, type StackingOrder } from './model'
 import type { Editor } from './engine'
@@ -17,16 +19,40 @@ type Props = {
   layout: AutoLayout
   units: { x: number; y: number }
   suggestions: ReactNode
-  update: (patch: Partial<AutoLayout>) => void
+  update: (patch: Partial<AutoLayout>, clearBindings?: readonly string[]) => void
   setOrder: (order: StackingOrder) => void
   remove: () => void
   editor?: Editor
   nodeId?: string
+  disabled?: boolean
 }
 
-export function SketchStackControls({layout,units,suggestions,update,setOrder,remove,editor,nodeId}: Props) {
+export function SketchStackControls({layout,units,suggestions,update,setOrder,remove,editor,nodeId,disabled = false}: Props) {
   const { locale, tr } = usePropertyText()
   const t = (zh: string, en: string) => locale === 'en' ? en : zh
+  const blocked = (() => {
+    if (disabled) return true
+    if (!editor) return false
+    if (editor.readOnly || editor.state.busy || editor.interactionActive) return true
+    const doc = editor.state.doc
+    if (isProtectedPage(doc, editor.state.page)) return true
+    if (!nodeId) return false
+    const parents = editor.parentMap(doc)
+    return isEffectivelyLocked(doc, nodeId, parents) ||
+      protectedNodeReason(doc, nodeId, createProtectedNodeScope(doc, parents)) !== null
+  })()
+  const safeUpdate = (patch: Partial<AutoLayout>, clearBindings?: readonly string[]) => {
+    if (blocked) return
+    update(patch, clearBindings)
+  }
+  const safeSetOrder = (order: StackingOrder) => {
+    if (blocked) return
+    setOrder(order)
+  }
+  const safeRemove = () => {
+    if (blocked) return
+    remove()
+  }
   const vertical = layout.mode === 'vertical'
   const options = (vertical: boolean, distribute: boolean) => <>
     <option value="start">{vertical ? t('顶部','Top') : t('左','Left')}</option>
@@ -49,6 +75,9 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
     setOpened(false)
     if (restoreFocus) triggerBtn.current?.focus({ preventScroll: true })
   }
+  useEffect(() => {
+    if (blocked && opened) setOpened(false)
+  }, [blocked, opened])
   useLayoutEffect(() => {
     const el = dialog.current, trigger = triggerBtn.current
     if (!opened || !el || !trigger) return
@@ -103,24 +132,33 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
   const [top,right,bottom,left] = layout.padding
   const separated = individual || (!link && (top !== bottom || left !== right))
   const changePadding = (i: number, value: number) => {
+    if (blocked) return
     const padding = [...layout.padding] as AutoLayout['padding']
     if (link) {
       if (i % 2 === 1) {
         // Horizontal is the linked primary value; editing it keeps all four paired.
         padding.fill(value)
+        safeUpdate({padding}, ['layout.padding.0', 'layout.padding.1', 'layout.padding.2', 'layout.padding.3'])
+        return
       } else {
         // Editing the paired vertical placeholder unpairs vertical from horizontal.
         padding[0] = value
         padding[2] = value
-        update({padding})
+        safeUpdate({padding}, ['layout.padding.0', 'layout.padding.2'])
         setPaddingState({ individual: false, link: false })
         return
       }
     } else {
       padding[i] = value
-      if (!separated) padding[(i + 2) % 4] = value
+      const cleared = [`layout.padding.${i}`]
+      if (!separated) {
+        const opposite = (i + 2) % 4
+        padding[opposite] = value
+        cleared.push(`layout.padding.${opposite}`)
+      }
+      safeUpdate({padding}, cleared)
+      return
     }
-    update({padding})
   }
   const justify = safeAlignment(layout.justify)
   const block = layout.alignContent ?? layout.sketchWrapAlignment ?? 'start'
@@ -133,18 +171,18 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
   return <div className="sketch-stack-controls" data-testid="sketch-stack-controls">
     <h4>{t('层叠','Stack')}
       <button ref={triggerBtn} type="button" title={settings} aria-label={settings} aria-haspopup="dialog" aria-expanded={opened} aria-controls={id}
-        onClick={() => setOpened(v => !v)}><Hexagon size={15}/></button>
-      <button type="button" onClick={remove} aria-label={t('移除层叠','Remove Stack')} title={`${t('移除层叠','Remove Stack')} · ${formatShortcutCombo('Mod+Alt+L', shortcutPlatform())}`}><MinusCircle size={15}/></button>
+        disabled={blocked} onClick={() => { if (!blocked) setOpened(v => !v) }}><Hexagon size={15}/></button>
+      <button type="button" disabled={blocked} onClick={safeRemove} aria-label={t('移除层叠','Remove Stack')} title={`${t('移除层叠','Remove Stack')} · ${formatShortcutCombo('Mod+Alt+L', shortcutPlatform())}`}><MinusCircle size={15}/></button>
     </h4>
     <div popover="manual" id={id} ref={dialog} className="sketch-stack-settings" data-ui-mode="sketch" role={opened ? 'dialog' : undefined}
       aria-label={opened ? settings : undefined} hidden={!opened}>
       <h4>{settings}<button type="button" aria-label={t('关闭','Close')} onClick={() => close(true)}><X size={13}/></button></h4>
       <label className="sketch-stack-borders">
         <span>{tr('边框计入布局')}</span>
-        <input type="checkbox" role="switch" className="sketch-style-check" checked={!!layout.bordersAffectLayout} onChange={e=>update({bordersAffectLayout:e.currentTarget.checked || undefined})}/>
+        <input type="checkbox" role="switch" className="sketch-style-check" disabled={blocked} checked={!!layout.bordersAffectLayout} onChange={e=>safeUpdate({bordersAffectLayout:e.currentTarget.checked || undefined})}/>
       </label>
-      <label>{t('叠放方式','Stacking')}<SketchSelect aria-label={tr('重叠顺序')} value={stackOrder(layout)}
-        onChange={e=>setOrder(e.currentTarget.value as StackingOrder)}>
+      <label>{t('叠放方式','Stacking')}<SketchSelect aria-label={tr('重叠顺序')} disabled={blocked} value={stackOrder(layout)}
+        onChange={e=>safeSetOrder(e.currentTarget.value as StackingOrder)}>
         <option value="first-on-top">{tr('首项在上')}</option>
         <option value="last-on-top">{tr('末项在上')}</option>
       </SketchSelect></label>
@@ -155,33 +193,33 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
         {(['vertical','horizontal'] as const).map(mode=>{
           const label = mode === 'vertical' ? tr('纵向布局') : tr('横向布局')
           return <button type="button" key={mode} role="radio" aria-checked={layout.mode===mode} aria-label={label} title={label}
-            onClick={()=>update({mode})}><SketchIcon name={mode} size={15}/></button>
+            disabled={blocked} onClick={()=>safeUpdate({mode})}><SketchIcon name={mode} size={15}/></button>
         })}
       </div>
-      <button type="button" title={wrap} aria-label={wrap} aria-pressed={layout.wrap} onClick={()=>update(layout.wrap
+      <button type="button" title={wrap} aria-label={wrap} aria-pressed={layout.wrap} disabled={blocked} onClick={()=>safeUpdate(layout.wrap
           ? {wrap:false,alignContent:undefined,sketchWrapAlignment:undefined}
           : {wrap:true,sketchWrapAlignment:block,align:layout.align==='stretch'?'start':layout.align})}>
         <CornerDownLeft size={15} style={vertical ? {transform:'rotate(-90deg)'} : undefined}/>
       </button>
-      <label><Axis size={13}/><SketchSelect aria-label={tr('主轴分布')} value={safeAlignment(layout.justify)}
-        onChange={e=>update({justify:e.currentTarget.value as Alignment})}>{options(vertical,true)}</SketchSelect></label>
+      <label><Axis size={13}/><SketchSelect aria-label={tr('主轴分布')} disabled={blocked} value={safeAlignment(layout.justify)}
+        onChange={e=>safeUpdate({justify:e.currentTarget.value as Alignment})}>{options(vertical,true)}</SketchSelect></label>
       <UnitNumberField label={tr('项目间距')} historyLabel="项目间距" unit="length" diagnosticFamily={2}
         unitScale={vertical?units.y:units.x} caption={vertical?'↕':'↔'} value={layout.gap}
-        displayText={gapAuto ? 'Auto' : undefined} disabled={gapAuto}
-        min={-LAYOUT_GAP_LIMIT} max={LAYOUT_GAP_LIMIT} onChange={gap=>update({gap})}/>
-      <label><Cross size={13}/><SketchSelect aria-label={tr('交叉轴对齐')} value={itemAlign} onChange={e=>update({
+        displayText={gapAuto ? 'Auto' : undefined} disabled={blocked || gapAuto}
+        min={-LAYOUT_GAP_LIMIT} max={LAYOUT_GAP_LIMIT} onChange={gap=>safeUpdate({gap}, ['layout.gap'])}/>
+      <label><Cross size={13}/><SketchSelect aria-label={tr('交叉轴对齐')} disabled={blocked} value={itemAlign} onChange={e=>safeUpdate({
         align:e.currentTarget.value as AutoLayout['align'], ...(layout.wrap && !layout.alignContent ? {sketchWrapAlignment:block} : {}),
       })}>{options(!vertical,false)}
         {(!layout.wrap || itemAlign === 'stretch') && <option value="stretch">{tr('拉伸')}</option>}
         {itemAlign==='baseline' && <option value="baseline">{t('文字基线','Text baseline')}</option>}
       </SketchSelect></label>
       {layout.wrap && <>
-        <label><CornerDownLeft size={13}/><SketchSelect aria-label={t('换行对齐','Wrap alignment')} value={block}
-          onChange={e=>update({alignContent:undefined,sketchWrapAlignment:e.currentTarget.value as Alignment})}>{options(!vertical,true)}</SketchSelect></label>
+        <label><CornerDownLeft size={13}/><SketchSelect aria-label={t('换行对齐','Wrap alignment')} disabled={blocked} value={block}
+          onChange={e=>safeUpdate({alignContent:undefined,sketchWrapAlignment:e.currentTarget.value as Alignment})}>{options(!vertical,true)}</SketchSelect></label>
         <UnitNumberField label={tr('换行间距')} historyLabel="换行间距" unit="length" diagnosticFamily={2}
           unitScale={vertical?units.x:units.y} caption={vertical?'↔':'↕'} value={layout.lineGap}
-          displayText={lineGapAuto ? 'Auto' : undefined} disabled={lineGapAuto}
-          min={-LAYOUT_GAP_LIMIT} max={LAYOUT_GAP_LIMIT} onChange={lineGap=>update({lineGap})}/>
+          displayText={lineGapAuto ? 'Auto' : undefined} disabled={blocked || lineGapAuto}
+          min={-LAYOUT_GAP_LIMIT} max={LAYOUT_GAP_LIMIT} onChange={lineGap=>safeUpdate({lineGap}, ['layout.lineGap'])}/>
       </>}
     </div>
     <div className="sketch-stack-padding">
@@ -190,16 +228,18 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
         return <UnitNumberField label={tr(label)} key={i} historyLabel={label} unit="length" diagnosticFamily={2}
           unitScale={i%2 ? units.x:units.y} caption={separated ? ['↑','→','↓','←'][i] : i ? '⇥' : '↧'}
           placeholder={!separated && link && i === 0 ? String(layout.padding[3]) : undefined}
-          value={layout.padding[i]} min={0} max={1e5} onChange={value=>changePadding(i,value)}/>
+          disabled={blocked} value={layout.padding[i]} min={0} max={1e5} onChange={value=>changePadding(i,value)}/>
       })}
-      <button type="button" title={paddingMode} aria-label={paddingMode} aria-pressed={separated} onClick={()=>{
+      <button type="button" title={paddingMode} aria-label={paddingMode} aria-pressed={separated} disabled={blocked} onClick={()=>{
+        if (blocked) return
         const next = !separated
-        if (separated && !next && (top !== bottom || left !== right)) update({padding:[top,left,top,left]})
+        if (separated && !next && (top !== bottom || left !== right)) safeUpdate({padding:[top,left,top,left]}, ['layout.padding.1', 'layout.padding.2'])
         setPaddingState({individual: next, link: next ? false : link})
       }}><SquareDashed size={14}/></button>
-      <button type="button" title={paddingLink} aria-label={paddingLink} aria-pressed={link} onClick={()=>{
+      <button type="button" title={paddingLink} aria-label={paddingLink} aria-pressed={link} disabled={blocked} onClick={()=>{
+        if (blocked) return
         if (link) { setPaddingState({individual, link:false}); return }
-        if (top !== right || top !== bottom || top !== left) update({padding:[top,top,top,top]})
+        if (top !== right || top !== bottom || top !== left) safeUpdate({padding:[top,top,top,top]}, ['layout.padding.1', 'layout.padding.2', 'layout.padding.3'])
         setPaddingState({individual:false, link:true})
       }}><Square size={14}/></button>
     </div>

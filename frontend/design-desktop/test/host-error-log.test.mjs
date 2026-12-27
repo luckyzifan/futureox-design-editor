@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
@@ -9,7 +9,7 @@ import {
 } from '../src/host-error-log.mjs'
 
 async function fixture(t) {
-  const root = await mkdtemp(path.join(tmpdir(), 'desktop-error-'))
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'desktop-error-')))
   t.after(() => rm(root, { recursive: true, force: true }))
   const directory = path.join(root, 'log')
   const log = path.join(directory, HOST_ERROR_LOG_FILENAME)

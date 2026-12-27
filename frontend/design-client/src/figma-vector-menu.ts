@@ -7,6 +7,7 @@ import { interfacePreference } from './interface-preference'
 import { allParents, edgePoints, multiply, segmentDistance, strokeWalks, translate, vertexIndex } from './geometry'
 import { changeCurveModes, deleteAndHealVertex } from './pen-geometry'
 import { lockedSelectionIds } from './canvas-menu-model'
+import { isEffectivelyLocked } from './layer-lock'
 import { bakePaintsForTarget, bakeStrokesForTarget, rebasePaintGeometry } from './commands/paint-bake'
 import { clearGridPlacement } from './layout-sizing'
 import { isFigmaVectorOperationNode, splitVectorPaths } from './vector-split-paths'
@@ -92,6 +93,11 @@ export function joinFigmaVectorEndpoints(editor: Editor): boolean {
   if (!a || !b) return false
 
   if (Math.hypot(a.x - b.x, a.y - b.y) <= 1e-6) {
+    // Reject welding coincident endpoints of a 2-edge open V sharing the same
+    // single neighbor, which would produce two parallel edges on the same pair.
+    const startNeighbor = startEdge.from === first ? startEdge.to : startEdge.from
+    const endNeighbor = endEdge.from === second ? endEdge.to : endEdge.from
+    if (startNeighbor === endNeighbor) return false
     // Weld coincident open endpoints into one vertex rather than rejecting or
     // adding a degenerate zero-length bridge edge.
     const nextCurveModes = network.curveModes ? { ...network.curveModes } : undefined
@@ -163,14 +169,20 @@ export function smoothJoinSelection(editor: Editor): boolean {
   if (!node || (!node.network && !node.vectorGeometry?.cornerSource)) return false
   let source: Network
   try { source = editablePointNetwork(node, false) } catch { return false }
-  const chosen = selectedVertices(editor, node.id)
+  const inVectorTool = editor.state.tool === 'vector'
+  const chosen = inVectorTool ? selectedVertices(editor, node.id) : []
   const network = structuredClone(source)
   if (chosen.length === 2 && joinEndpoints(network, chosen[0], chosen[1])) {
     return editor.updatePointNetwork(node.id, network, [], '平滑连接', (_, target) => syncClosedStrokeProfiles(target))
   }
-  const targets = smoothTargets(editor, network, node.id)
+  const targets = inVectorTool
+    ? smoothTargets(editor, network, node.id)
+    : (() => {
+        const degrees = degree(network)
+        return network.vertices.filter(vertex => degrees.get(vertex.id) === 2).map(vertex => vertex.id)
+      })()
   if (!targets.length || !changeCurveModes(network, targets, 'mirrored')) return false
-  if (editor.state.tool === 'vector') return editor.updatePointNetwork(node.id, network, chosen, '平滑连接')
+  if (inVectorTool) return editor.updatePointNetwork(node.id, network, chosen, '平滑连接')
   const before = editor.state.doc
   const patch = pointNetworkPatch(node, network)
   editor.update([node.id], draft => { Object.assign(draft, patch) }, '平滑连接')
@@ -220,7 +232,7 @@ export function deleteAndHealSelection(editor: Editor): boolean {
     if (next) reselect.add(next)
     network = deleteAndHealVertex(network, id)
   }
-  if (!network.vertices.length) {
+  if (!network.vertices.length || !network.edges.length) {
     editor.removeNodes([node.id], '删除并修复')
     if (editor.state.doc.nodes[node.id]) return false
     editor.set({ editingVertex: null, editingVertices: [] })
@@ -266,7 +278,10 @@ export function splitVectorSelection(editor: Editor): boolean {
 export function replaceVectorPaths(editor: Editor, node: DesignNode, paths: Network[], label: string, keepPointEdit = false): boolean {
   const { doc, page, busy, editingVertex, editingVertices } = editor.state
   if (editor.readOnly || busy || isProtectedPage(doc, page)) return false
+  const live = doc.nodes[node.id]
+  if (!live || live.instanceOrigin || live.instance) return false
   const parents = editor.parentMap(doc)
+  if (isEffectivelyLocked(doc, node.id, parents)) return false
   if (protectedNodeReason(doc, node.id, createProtectedNodeScope(doc, parents))) return false
   const parentId = parents.get(node.id)
   const parentNode = parentId ? doc.nodes[parentId] : undefined
@@ -900,6 +915,11 @@ function simplifyNetwork(network: Network, tolerance: number): boolean {
     const a = first.from === vertex.id ? first.to : first.from
     const b = second.from === vertex.id ? second.to : second.from
     if (a === b || a === vertex.id || b === vertex.id) continue
+    const hasDirectEdge = (adjacency.get(a) ?? []).some(
+      edge => edge !== first && edge !== second &&
+        ((edge.from === a && edge.to === b) || (edge.from === b && edge.to === a)),
+    )
+    if (hasDirectEdge) continue
     const pa = points.get(a), pb = points.get(b)
     if (!pa || !pb) continue
     const dx = pb.vertex.x - pa.vertex.x, dy = pb.vertex.y - pa.vertex.y
@@ -1006,7 +1026,7 @@ export function previewFigmaVectorOperation(target: FigmaVectorOperationTarget, 
       next.sizing.alignSelf = null
     }
     if (parentMode === 'grid' && changedAxes.includes('width') && next.sizing.justifySelf === 'stretch') {
-      next.sizing.justifySelf = null
+      delete next.sizing.justifySelf
     }
   }
   return next

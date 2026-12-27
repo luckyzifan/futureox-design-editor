@@ -674,12 +674,19 @@ function fullWalkReference(before, after) {
       if (equalValue(a[key], b[key])) continue
       if (key === 'name') ops.push({ type: 'setName', id, name: b.name })
       else if (key === 'visible') ops.push({ type: 'setVisible', id, visible: b.visible })
-      else if (key === 'opacity') ops.push({ type: 'setOpacity', id, opacity: b.opacity })
-      else if (key === 'transform') {
-        if (b.transform.length !== 6 || b.transform.some(v => typeof v !== 'number' || !Number.isFinite(v))) return null
+      else if (key === 'opacity') {
+        if (typeof b.opacity !== 'number' || !Number.isFinite(b.opacity)) return null
+        ops.push({ type: 'setOpacity', id, opacity: b.opacity })
+      } else if (key === 'transform') {
+        if (b.transform.length !== 6 || Array.from(b.transform).some(v => typeof v !== 'number' || !Number.isFinite(v))) return null
         ops.push({ type: 'setTransform', id, matrix: [...b.transform] })
-      } else if (key === 'width' || key === 'height') { if (b.network) return null; resize = true }
-      else if (key === 'blend') ops.push({ type: 'applyFacet', id, kind: 'blend', facet: { kind: 'blend', mode: b.blend, opacity: b.opacity } })
+      } else if (key === 'width' || key === 'height') {
+        if (b.network || typeof b.width !== 'number' || !Number.isFinite(b.width) || typeof b.height !== 'number' || !Number.isFinite(b.height)) return null
+        resize = true
+      } else if (key === 'blend') {
+        if (typeof b.opacity !== 'number' || !Number.isFinite(b.opacity)) return null
+        ops.push({ type: 'applyFacet', id, kind: 'blend', facet: { kind: 'blend', mode: b.blend, opacity: b.opacity } })
+      }
       else if (key === 'clip') { if (!CLIP.has(b.kind)) return null; ops.push({ type: 'applyFacet', id, kind: 'clip', facet: { kind: 'clip', on: b.clip } }) }
       else if (key === 'mask' || key === 'maskType') {
         if (ops.some(op => op.type === 'applyFacet' && op.kind === 'mask')) continue

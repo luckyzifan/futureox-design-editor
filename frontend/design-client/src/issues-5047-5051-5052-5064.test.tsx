@@ -434,7 +434,7 @@ describe('#5064 Print, Multi-page PDF, Settings, Export Presets, PluginPanel, Ca
       setEditor,
       [new File(['x'], 'photo.png', { type: 'image/png' })],
       { x: 220, y: 140 },
-      async () => ({ uri: 'data:image/png;base64,AA==', width: 40, height: 30 }),
+      async () => ({ uri: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', width: 40, height: 30 }),
     )
     expect(pngResult.status).toBe('committed')
     expect(setEditor.state.doc.nodes[compSet.id].children).toEqual([variant.id])

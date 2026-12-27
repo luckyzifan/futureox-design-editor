@@ -4,6 +4,7 @@ import { applySelectionWrap, configureSelectionWrapper, prepareSelectionWrap, Se
 import { owningSiblingMask } from '../../mask-chain'
 import { setMaskMode } from '../../mask-mode'
 import { node as createNode, type DesignDocument } from '../../model'
+import { createProtectedNodeScope, protectedNodeReason } from '../../protected-node'
 import { PluginApiError } from './errors'
 import { shortText } from './value-guards'
 
@@ -17,6 +18,7 @@ export type SketchMaskState = {
 }
 
 function assertEditableMaskTarget(doc: DesignDocument, id: string, allowContainerMask = true) {
+  if (!Object.hasOwn(doc.nodes, id)) throw new PluginApiError('not_found', 'Layer does not exist')
   const layer = doc.nodes[id]
   if (!layer) throw new PluginApiError('not_found', 'Layer does not exist')
   if (layer.kind === 'slice' || layer.kind === 'section') {
@@ -29,6 +31,13 @@ function assertEditableMaskTarget(doc: DesignDocument, id: string, allowContaine
     throw new PluginApiError('invalid_kind', 'Sketch mask target is not supported')
   }
   const parents = allParents(doc)
+  const protectedReason = protectedNodeReason(doc, id, createProtectedNodeScope(doc, parents))
+  if (protectedReason === 'library' || protectedReason === 'page') {
+    throw new PluginApiError('protected_page', 'Sketch masking cannot mutate layers on a protected or read-only page')
+  }
+  if (protectedReason === 'cycle') {
+    throw new PluginApiError('invalid_structure', 'Cyclic layer ancestry')
+  }
   let inComponent = false
   for (let cursor: string | undefined = id; cursor; cursor = parents.get(cursor)) {
     const ancestor = doc.nodes[cursor]
@@ -105,6 +114,9 @@ export function parseSketchMaskWriteParams(body: Record<string, unknown>, id: st
   if (Object.keys(params).length <= 1) {
     throw new PluginApiError('invalid_value', 'Sketch mask update requires masksSiblings, maskMode, or breaksMaskChain')
   }
+  if (params.masksSiblings === true && params.breaksMaskChain === true) {
+    throw new PluginApiError('invalid_value', 'A layer cannot simultaneously mask siblings and break the mask chain')
+  }
   return params
 }
 
@@ -125,7 +137,13 @@ export const sketchMaskExtension: AutomationExtension = {
   },
   execute(doc: DesignDocument, params: Record<string, unknown>) {
     const id = String(params.id)
+    if (params.masksSiblings === true && params.breaksMaskChain === true) {
+      throw new PluginApiError('invalid_value', 'A layer cannot simultaneously mask siblings and break the mask chain')
+    }
     const layer = assertEditableMaskTarget(doc, id)
+    if (params.breaksMaskChain === true && params.masksSiblings !== false && layer.mask) {
+      throw new PluginApiError('invalid_value', 'A layer cannot simultaneously mask siblings and break the mask chain')
+    }
     if (typeof params.masksSiblings === 'boolean') {
       layer.mask = params.masksSiblings
       if (layer.mask) {

@@ -75,8 +75,6 @@ const COPY: Readonly<Record<InterfaceLocale, {
   },
 }
 
-const OTHER_LOCALE: Readonly<Record<InterfaceLocale, InterfaceLocale>> = { 'zh-CN': 'en', en: 'zh-CN' }
-
 function localeCopy(locale: InterfaceLocale) {
   return COPY[locale] ?? COPY['zh-CN']
 }
@@ -115,8 +113,9 @@ function colorKey(color: string): ColorKey | null {
   return 'pink'
 }
 
-function featureForDoc(doc: DesignDocument, node: DesignNode, locale: InterfaceLocale): VisualFeature {
-  const copy = localeCopy(locale)
+function featureForDoc(doc: DesignDocument, node: DesignNode): VisualFeature {
+  const zh = COPY['zh-CN']
+  const en = COPY.en
   const tagsZh = new Set<string>()
   const tagsEn = new Set<string>()
   const colors = new Set<string>()
@@ -137,8 +136,8 @@ function featureForDoc(doc: DesignDocument, node: DesignNode, locale: InterfaceL
     }
     if (current.kind === 'text' && current.text.trim()) {
       text += ` ${current.text.trim().slice(0, 120)}`
-      tagsZh.add(copy.text)
-      tagsEn.add(copy.text)
+      tagsZh.add(zh.text)
+      tagsEn.add(en.text)
     }
     for (const childId of current.children) {
       const child = doc.nodes[childId]
@@ -150,8 +149,8 @@ function featureForDoc(doc: DesignDocument, node: DesignNode, locale: InterfaceL
   for (const color of colorList) {
     const key = colorKey(color)
     if (!key) continue
-    tagsZh.add(copy.colorNames[key])
-    tagsEn.add(copy.colorNames[key])
+    tagsZh.add(zh.colorNames[key])
+    tagsEn.add(en.colorNames[key])
     if (key === 'neutral') {
       const rgb = parseHex(color)
       if (rgb) {
@@ -163,39 +162,39 @@ function featureForDoc(doc: DesignDocument, node: DesignNode, locale: InterfaceL
   }
   const radii = node.radii ?? []
   if (radii.some(radius => radius > 0)) {
-    tagsZh.add(copy.rounded)
-    tagsEn.add(copy.rounded)
+    tagsZh.add(zh.rounded)
+    tagsEn.add(en.rounded)
     if (node.height > 0 && Math.max(...radii) >= node.height / 2 - 1) {
-      tagsZh.add(copy.pill)
-      tagsEn.add(copy.pill)
+      tagsZh.add(zh.pill)
+      tagsEn.add(en.pill)
     }
   }
   const maxDim = Math.max(node.width, node.height)
   const isContainer = node.kind === 'frame' || node.kind === 'group' || node.kind === 'section'
   if (node.layout && node.layout.mode !== 'none') {
-    tagsZh.add(copy.autoLayout)
-    tagsEn.add(copy.autoLayout)
-    if (node.layout.mode === 'horizontal') { tagsZh.add(copy.horizontal); tagsEn.add(copy.horizontal) }
-    if (node.layout.mode === 'vertical') { tagsZh.add(copy.vertical); tagsEn.add(copy.vertical) }
-    if (node.layout.mode === 'grid') { tagsZh.add(copy.grid); tagsEn.add(copy.grid) }
+    tagsZh.add(zh.autoLayout)
+    tagsEn.add(en.autoLayout)
+    if (node.layout.mode === 'horizontal') { tagsZh.add(zh.horizontal); tagsEn.add(en.horizontal) }
+    if (node.layout.mode === 'vertical') { tagsZh.add(zh.vertical); tagsEn.add(en.vertical) }
+    if (node.layout.mode === 'grid') { tagsZh.add(zh.grid); tagsEn.add(en.grid) }
   }
-  if (isContainer && node.width >= 160 && node.height >= 120) { tagsZh.add(copy.card); tagsEn.add(copy.card) }
-  if (maxDim <= 64) { tagsZh.add(copy.icon); tagsEn.add(copy.icon) }
+  if (isContainer && node.width >= 160 && node.height >= 120) { tagsZh.add(zh.card); tagsEn.add(en.card) }
+  if (maxDim <= 64) { tagsZh.add(zh.icon); tagsEn.add(en.icon) }
   if (node.width >= 48 && node.width <= 120 && Math.abs(node.width - node.height) <= 24 && (hasImage || node.kind === 'ellipse')) {
-    tagsZh.add(copy.avatar); tagsEn.add(copy.avatar)
+    tagsZh.add(zh.avatar); tagsEn.add(en.avatar)
   }
-  if (node.height <= 60 && node.width >= 72 && text.trim() && !isContainer) {
-    tagsZh.add(copy.button); tagsEn.add(copy.button)
+  if (node.height > 0 && node.height <= 60 && node.width >= 72 && text.trim() && node.kind !== 'section') {
+    tagsZh.add(zh.button); tagsEn.add(en.button)
   }
   if (node.height >= 28 && node.height <= 64 && node.width >= 120 && !text.trim() && !isContainer) {
-    tagsZh.add(copy.input); tagsEn.add(copy.input)
+    tagsZh.add(zh.input); tagsEn.add(en.input)
   }
-  if (hasStroke) { tagsZh.add(copy.outlined); tagsEn.add(copy.outlined) }
-  if (hasShadow) { tagsZh.add(copy.shadow); tagsEn.add(copy.shadow) }
-  if (hasImage) { tagsZh.add(copy.image); tagsEn.add(copy.image) }
-  if (childCount >= 3 && isContainer) { tagsZh.add(copy.list); tagsEn.add(copy.list) }
-  const kindZh = copy.componentKind(node.kind)
-  const kindEn = COPY.en.componentKind(node.kind)
+  if (hasStroke) { tagsZh.add(zh.outlined); tagsEn.add(en.outlined) }
+  if (hasShadow) { tagsZh.add(zh.shadow); tagsEn.add(en.shadow) }
+  if (hasImage) { tagsZh.add(zh.image); tagsEn.add(en.image) }
+  if (childCount >= 3 && isContainer) { tagsZh.add(zh.list); tagsEn.add(en.list) }
+  const kindZh = zh.componentKind(node.kind)
+  const kindEn = en.componentKind(node.kind)
   return {
     node,
     colors: colorList,
@@ -206,13 +205,13 @@ function featureForDoc(doc: DesignDocument, node: DesignNode, locale: InterfaceL
   }
 }
 
-function componentFeatures(doc: DesignDocument, locale: InterfaceLocale): VisualFeature[] {
+function componentFeatures(doc: DesignDocument): VisualFeature[] {
   const seen = new Set<string>()
   const features: VisualFeature[] = []
   const add = (node: DesignNode) => {
     if (seen.has(node.id) || node.instanceOrigin) return
     seen.add(node.id)
-    features.push(featureForDoc(doc, node, locale))
+    features.push(featureForDoc(doc, node))
   }
   for (const node of componentSources(doc)) add(node)
   for (const node of Object.values(doc.nodes)) {
@@ -230,7 +229,7 @@ export function searchLocalComponents(editor: Editor, query: string, locale: Int
   const doc = editor.state.doc
   const copy = localeCopy(locale)
   const owners = componentLibraryOwners(doc.designSystem ?? emptySystem())
-  const features = componentFeatures(doc, locale)
+  const features = componentFeatures(doc)
   const trimmed = query.trim().toLowerCase()
   const compactQuery = compactSearch(trimmed)
   const tokens = trimmed.split(/[\s,，。;；/]+/).filter(Boolean)
@@ -270,8 +269,8 @@ export function searchLocalComponents(editor: Editor, query: string, locale: Int
       colors: feature.colors,
       tagsZh: feature.tagsZh,
       tagsEn: feature.tagsEn,
-      detailZh: copy.detail(feature.colors.length, feature.tagsZh.length),
-      detailEn: copy.detail(feature.colors.length, feature.tagsEn.length),
+      detailZh: COPY['zh-CN'].detail(feature.colors.length, feature.tagsZh.length),
+      detailEn: COPY.en.detail(feature.colors.length, feature.tagsEn.length),
       width: node.width,
       height: node.height,
     })
@@ -285,15 +284,13 @@ export function componentVisualSearchAliases(editor: Editor, nodeId: string, loc
   const doc = editor.state.doc
   const node = doc.nodes[nodeId]
   if (!node) return []
-  const feature = featureForDoc(doc, node, locale)
-  const other = featureForDoc(doc, node, OTHER_LOCALE[locale] ?? 'zh-CN')
+  const feature = featureForDoc(doc, node)
   const copy = localeCopy(locale)
+  const localeTags: Readonly<Record<InterfaceLocale, string[]>> = { 'zh-CN': feature.tagsZh, en: feature.tagsEn }
   return [
     feature.tagsZh.join(' '),
     feature.tagsEn.join(' '),
-    other.tagsZh.join(' '),
-    other.tagsEn.join(' '),
     feature.colors.join(' '),
-    copy.detail(feature.colors.length, feature.tagsZh.length),
+    copy.detail(feature.colors.length, (localeTags[locale] ?? feature.tagsZh).length),
   ].filter(Boolean)
 }

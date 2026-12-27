@@ -24,6 +24,8 @@ import {
   defaultTextStyle,
   defaultLayout,
   defaultSizing,
+  MAX_GRADIENT_STOPS,
+  MAX_SHAPE_POINTS,
   hasStrokeMarkers,
   hasLayerExports,
   hasLocalTools,
@@ -59,7 +61,7 @@ import { emptySystem } from './design-system'
 import { shareImportedRasters } from './raster-assets'
 import { applyFigTextLayout, figTextCase, hasFigAutomaticLineHeight, importFigTextExtras, importFigTextLists, importFigTextRuns, type FigInstanceTextLayout } from './import-fig-text'
 import { applyFigFacet, assertFigStructure, figNodeKind, figNote, figPreserveRaw, figShaderEffects, figShaderPaint, importFigPrototype, isFigShaderPaint, parkFigReceipts, type FigReceipts } from './import-fig-nodes'
-import { defaultColorSettings } from './color'
+import { defaultColorSettings, validColor } from './color'
 import { figImageAdjust, figImageTile, markFigImagePlaceholder, UnreadableFigImage, validateFigImageBytes } from './import-fig-image'
 import { importFigComponents } from './import-fig-components'
 import { figArcData, figBlendMode, figExportSettings, figLayoutGrids, figPrototypeOverflow } from './import-fig-properties'
@@ -1192,7 +1194,14 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       }
       if (p.type === 'PATTERN' && (p.sourceNodeId || p.sourceNodeID)) {
         const sourceKey = guid(p.sourceNodeId ?? p.sourceNodeID)
-        const mappedSourceId = ids.get(sourceKey)
+        const sourceRecord = records.get(sourceKey)
+        const mappedSourceId = sourceRecord &&
+          sourceRecord.type !== 'DOCUMENT' &&
+          sourceRecord.type !== 'CANVAS' &&
+          includeFigRecord(sourceRecord, records, guid) &&
+          !isOrphanedByExcludedAncestor(sourceKey)
+          ? ids.get(sourceKey)
+          : undefined
         if (mappedSourceId) {
           const tileScale = typeof p.scale === 'number' && Number.isFinite(p.scale) && p.scale >= 0.01 && p.scale <= 100
             ? p.scale
@@ -1234,18 +1243,34 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     )[p.type]
     if (!kind) throw new Error(`FIG 填充 ${p.type} 暂不支持`)
     const mappedPaintBlend = figBlendMode(p.blendMode)
+    const rawPaintOpacity = (typeof p.opacity === 'number' && Number.isFinite(p.opacity) ? p.opacity : 1) *
+      (p.type === 'SOLID' && typeof p.color?.a === 'number' && Number.isFinite(p.color.a) ? p.color.a : 1)
+    const clampedPaintOpacity = Math.max(0, Math.min(1, rawPaintOpacity))
+    if (clampedPaintOpacity !== rawPaintOpacity) note?.(`paintOpacity=${rawPaintOpacity}->${clampedPaintOpacity}`)
     const result: Paint = {
       ...paint(rgb(p.color, colorSpace), kind),
-      opacity: (p.opacity ?? 1) * (p.type === 'SOLID' ? (p.color?.a ?? 1) : 1),
+      opacity: clampedPaintOpacity,
       visible: p.visible !== false,
       blend: (mappedPaintBlend && mappedPaintBlend !== 'pass-through' ? mappedPaintBlend : 'normal') as Paint['blend'],
       ...(colorInterpolation ? { colorInterpolation } : {}),
     }
-    if (p.stops)
-      result.stops = p.stops.map((s: any) => ({
-        offset: s.position ?? s.offset,
-        color: gradientStopColor(s.color, colorSpace),
-      }))
+    if (Array.isArray(p.stops)) {
+      const normalizedStops = p.stops.slice(0, MAX_GRADIENT_STOPS).map((s: any) => {
+        const rawOffset = s?.position ?? s?.offset
+        const clampedOffset = typeof rawOffset === 'number' && Number.isFinite(rawOffset)
+          ? Math.max(0, Math.min(1, rawOffset)) : 0
+        if (clampedOffset !== rawOffset) note?.(`gradientStopOffset=${String(rawOffset)}->${clampedOffset}`)
+        return { offset: clampedOffset, color: gradientStopColor(s?.color, colorSpace) }
+      })
+      if (p.stops.length > MAX_GRADIENT_STOPS) note?.(`gradientStops=${p.stops.length}->${MAX_GRADIENT_STOPS}`)
+      const isGradient = kind === 'linear' || kind === 'radial' || kind === 'angular' || kind === 'diamond'
+      if (isGradient && normalizedStops.length === 1) {
+        note?.('gradientStops=1->2')
+        result.stops = [{ offset: 0, color: normalizedStops[0].color }, { offset: 1, color: normalizedStops[0].color }]
+      } else if (!isGradient || normalizedStops.length >= 2) {
+        result.stops = normalizedStops
+      }
+    }
     // FIG maps normalized node coordinates into gradient/image UV space;
     // Paint stores UV -> normalized node coordinates, so gradients and
     // STRETCH/CROP images invert `p.transform` once. FILL/FIT ignore stale
@@ -1607,19 +1632,26 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
         ...(seed !== undefined ? { seed } : {}),
       }
     }
+    const rawEffectOpacity = noiseOpacity ?? (typeof x.color?.a === 'number' && Number.isFinite(x.color.a) ? x.color.a : 1)
+    const clampedEffectOpacity = Math.max(0, Math.min(1, rawEffectOpacity))
+    if (clampedEffectOpacity !== rawEffectOpacity) note?.(`effectOpacity=${rawEffectOpacity}->${clampedEffectOpacity}`)
+    const rawEffectRadius = kind === 'noise' ? 0 : (progressive?.radius ?? (typeof x.radius === 'number' && Number.isFinite(x.radius) ? x.radius : 0))
+    const clampedEffectRadius = Math.max(0, Math.min(1000, rawEffectRadius))
+    if (clampedEffectRadius !== rawEffectRadius) note?.(`effectRadius=${rawEffectRadius}->${clampedEffectRadius}`)
+    const clampCoord = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? Math.max(-1e7, Math.min(1e7, value)) : 0
     return [{
       // The native archive carries the authored blur kind separately.
       // Keep foreign effects and FIG progressive blur on their normal path.
       ...effect(kind === 'blur' && x.futureoxEffectKind === 'gaussian-blur' && !progressive?.gradientBlur
         ? 'gaussian-blur' : kind),
       color: rgb(x.color, colorSpace),
-      opacity: noiseOpacity ?? (x.color?.a ?? 1),
+      opacity: clampedEffectOpacity,
       ...(effectBlend ? { blend: effectBlend } : {}),
       amount: kind === 'noise' ? (noiseParams?.density ?? 1) : 0,
-      x: x.offset?.x || 0,
-      y: x.offset?.y || 0,
-      radius: kind === 'noise' ? 0 : (progressive?.radius ?? (x.radius || 0)),
-      spread: x.spread || 0,
+      x: clampCoord(x.offset?.x),
+      y: clampCoord(x.offset?.y),
+      radius: clampedEffectRadius,
+      spread: clampCoord(x.spread),
       visible: x.visible !== false,
       ...(progressive?.gradientBlur ? { gradientBlur: progressive.gradientBlur } : {}),
       ...(kind === 'glass'
@@ -1685,9 +1717,11 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     const unresolvedSize = r.size !== undefined && (axis(rawWidth) === undefined || axis(rawHeight) === undefined)
     if (![width, height].every((v) => v >= 0 && v <= 1e7))
       throw new Error('FIG 图层尺寸无效；原文件未修改')
-    const hairline = (kind === 'line' || kind === 'vector') && Math.max(width, height) > 0 && Math.min(width, height) < 0.01
-    const zeroLine = hairline
-    const n = node(zeroLine ? 'vector' : kind, 0, 0, Math.max(0.01, width), Math.max(0.01, height))
+    // Positive VECTOR sizes scale the network's normalized coordinates.
+    const vectorBox = r.type === 'VECTOR' && width > 0 && height > 0
+    const zeroLine = !vectorBox && (kind === 'line' || kind === 'vector') && Math.max(width, height) > 0 && Math.min(width, height) < 0.01
+    const floor = vectorBox ? 0 : 0.01
+    const n = node(zeroLine ? 'vector' : kind, 0, 0, Math.max(floor, width), Math.max(floor, height))
     if (zeroLine) {
       // The model requires a positive layout box; keep the authored path itself
       // exact instead of turning a horizontal/vertical line into a diagonal.
@@ -1699,7 +1733,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     }
     n.id = ids.get(key)!
     if (unresolvedSize) figNote(receipts, n.id, `size=${String(rawWidth)},${String(rawHeight)}`)
-    else if (!zeroLine && (width < 0.01 || height < 0.01)) figNote(receipts, n.id, `size=${width},${height}`)
+    else if (!zeroLine && (width < floor || height < floor)) figNote(receipts, n.id, `size=${width},${height}`)
     n.name = r.name || r.type
     const unresolvedTransform = r.transform != null && ['m00', 'm01', 'm10', 'm11'].every(k => Number.isNaN(r.transform[k]))
     const sourceTransform: Matrix = unresolvedTransform
@@ -1797,7 +1831,14 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       }
       return Math.max(0, raw)
     }
-    if (kind === 'polygon' || kind === 'star') { n.points = r.count ?? n.points; n.cornerRadius = clampRadius(r.cornerRadius ?? 0) }
+    if (kind === 'polygon' || kind === 'star') {
+      if (typeof r.count === 'number' && Number.isFinite(r.count)) {
+        const clampedPoints = Math.max(3, Math.min(MAX_SHAPE_POINTS, Math.round(r.count)))
+        if (clampedPoints !== r.count) figNote(receipts, n.id, `points=${r.count}->${clampedPoints}`)
+        n.points = clampedPoints
+      }
+      n.cornerRadius = clampRadius(r.cornerRadius ?? 0)
+    }
     if (kind === 'ellipse' && r.arcData) {
       const arc = figArcData(r.arcData)
       if (arc) {
@@ -1805,7 +1846,11 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
         if (r.cornerRadius != null) n.cornerRadius = clampRadius(r.cornerRadius)
       }
     }
-    if (kind === 'star') n.innerRadius = r.starInnerScale ?? n.innerRadius
+    if (kind === 'star' && typeof r.starInnerScale === 'number' && Number.isFinite(r.starInnerScale)) {
+      const clampedInner = Math.max(0, Math.min(1, r.starInnerScale))
+      if (clampedInner !== r.starInnerScale) figNote(receipts, n.id, `innerRadius=${r.starInnerScale}->${clampedInner}`)
+      n.innerRadius = clampedInner
+    }
     const rawFills = Array.isArray(r.fillPaints) && r.fillPaints.length ? r.fillPaints : (r.backgroundPaints || [])
     const fillSlots: Array<number | undefined> = []
     n.fills = []
@@ -1842,7 +1887,10 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       independentRadii ? clampRadius(r.rectangleBottomRightCornerRadius ?? r.cornerRadius ?? 0) : uniformRadius,
       independentRadii ? clampRadius(r.rectangleBottomLeftCornerRadius ?? r.cornerRadius ?? 0) : uniformRadius,
     ]
-    n.smoothing = r.cornerSmoothing || 0
+    const rawSmoothing = typeof r.cornerSmoothing === 'number' && Number.isFinite(r.cornerSmoothing) ? r.cornerSmoothing : 0
+    const clampedSmoothing = Math.max(0, Math.min(1, rawSmoothing))
+    if (clampedSmoothing !== rawSmoothing) figNote(receipts, n.id, `smoothing=${rawSmoothing}->${clampedSmoothing}`)
+    n.smoothing = clampedSmoothing
     n.effects = effectsOf(r, message => figNote(receipts, n.id, message), [n.width, n.height])
     if (typeof r.scrollBehavior === 'string' && !['SCROLLS', 'SCROLLS_WITH_PARENT'].includes(r.scrollBehavior)) {
       const kept = receipts.get(n.id) ?? {}
@@ -1992,8 +2040,16 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
           targetNode.textStyle.lineBoxBaseline = 'figma-pixel-leading'
         }
       }
-      if (rec.letterSpacing?.units === 'PIXELS') targetNode.textStyle.letterSpacing = rec.letterSpacing.value
-      if (rec.letterSpacing?.units === 'PERCENT') targetNode.textStyle.letterSpacing = rec.letterSpacing.value * targetNode.fontSize / 100
+      const rawLetterSpacing = rec.letterSpacing?.units === 'PIXELS'
+        ? rec.letterSpacing.value
+        : rec.letterSpacing?.units === 'PERCENT'
+          ? rec.letterSpacing.value * targetNode.fontSize / 100
+          : undefined
+      if (typeof rawLetterSpacing === 'number' && Number.isFinite(rawLetterSpacing)) {
+        const clampedSpacing = Math.max(-1000, Math.min(1000, rawLetterSpacing))
+        if (clampedSpacing !== rawLetterSpacing) figNote(receipts, targetNode.id, `letterSpacing=${rawLetterSpacing}->${clampedSpacing}`)
+        targetNode.textStyle.letterSpacing = clampedSpacing
+      }
       const retainedLineBox = retainedLineBoxes.get(guid(rec.guid))
       if (retainedLineBox && targetNode.textStyle) { if (retainedLineBox === 'futureox-default') delete targetNode.textStyle.lineBoxBaseline; else targetNode.textStyle.lineBoxBaseline = retainedLineBox }
       keepFonts(targetNode, rec, () => {
@@ -2810,7 +2866,8 @@ function importFigAnnotations(doc: DesignDocument, records: Map<string, any>, id
       if (!item || typeof item !== 'object') continue
       const id = typeof item.id === 'string' && item.id && item.id.length <= 128 ? item.id : undefined
       const label = typeof item.label === 'string' && item.label.trim() && item.label.length <= 200 ? item.label : undefined
-      const color = typeof item.color === 'string' && item.color.trim() && item.color.length <= 64 ? item.color : '#9747ff'
+      const color = typeof item.color === 'string' && item.color.trim().length > 0 && item.color.trim().length <= 64 && validColor(item.color.trim(), !!doc.colorManagement)
+        ? item.color.trim() : '#9747ff'
       if (!id || !label || categoryById.has(id) || categories.length >= 200) continue
       const cat: AnnotationCategory = { id, label, color }
       categoryById.set(id, cat)
@@ -2874,7 +2931,8 @@ function importFigAnnotations(doc: DesignDocument, records: Map<string, any>, id
       } else if (entry?.category && typeof entry.category === 'object') {
         const cid = typeof entry.category.id === 'string' && entry.category.id && entry.category.id.length <= 128 ? entry.category.id : 'imported'
         const clabel = typeof entry.category.label === 'string' && entry.category.label.trim() && entry.category.label.length <= 200 ? entry.category.label : undefined
-        const ccolor = typeof entry.category.color === 'string' && entry.category.color.trim() && entry.category.color.length <= 64 ? entry.category.color : '#9747ff'
+        const ccolor = typeof entry.category.color === 'string' && entry.category.color.trim().length > 0 && entry.category.color.trim().length <= 64 && validColor(entry.category.color.trim(), !!doc.colorManagement)
+          ? entry.category.color.trim() : '#9747ff'
         if (clabel) category = { id: cid, label: clabel, color: ccolor }
       }
       const properties = Array.isArray(entry?.properties)

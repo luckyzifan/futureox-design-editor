@@ -325,8 +325,13 @@ const CSS_RGB_COMMA_FN = new RegExp(
   `^rgba?\\(\\s*(${CSS_COLOR_UNIT}%?)\\s*,\\s*(${CSS_COLOR_UNIT}%?)\\s*,\\s*(${CSS_COLOR_UNIT}%?)(?:\\s*,\\s*(${CSS_COLOR_UNIT}%?))?\\s*\\)$`,
   'i',
 )
+const CSS_CHANNEL = `(?:none|${CSS_COLOR_UNIT}(?:%|deg|rad|grad|turn)?)`
 const CSS_MODERN_SPACE_FN = new RegExp(
-  `^(rgba?|hsla?|hwb|lab|lch|oklab|oklch)\\(\\s*([^/()]+?)(?:\\s*\\/\\s*(${CSS_COLOR_UNIT}%?))?\\s*\\)$`,
+  `^(rgba?|hsla?|hwb|lab|lch|oklab|oklch)\\(\\s*(${CSS_CHANNEL}\\s+${CSS_CHANNEL}\\s+${CSS_CHANNEL})(?:\\s*\\/\\s*(${CSS_COLOR_UNIT}%?))?\\s*\\)$`,
+  'i',
+)
+const CSS_HSL_COMMA_FN = new RegExp(
+  `^(hsla?)\\(\\s*(${CSS_CHANNEL})\\s*,\\s*(${CSS_CHANNEL})\\s*,\\s*(${CSS_CHANNEL})(?:\\s*,\\s*(${CSS_COLOR_UNIT}%?))?\\s*\\)$`,
   'i',
 )
 
@@ -339,6 +344,7 @@ function parseCssAlphaToken(raw: string | undefined): number | null {
 
 function cssRgbaColor(input: string, opacity = 1): string | null {
   const trimmed = input.trim()
+  if (trimmed.toLowerCase() === 'transparent') return 'rgba(0, 0, 0, 0)'
   const mult = Number.isFinite(opacity) ? Math.min(1, Math.max(0, opacity)) : 1
   const parsed = parseHexColor(trimmed)
   if (parsed) {
@@ -365,6 +371,14 @@ function cssRgbaColor(input: string, opacity = 1): string | null {
     const channels = `${rgbComma[1]}, ${rgbComma[2]}, ${rgbComma[3]}`
     return alpha >= 0.9999 ? `rgb(${channels})` : `rgba(${channels}, ${fmt(alpha)})`
   }
+  const hslComma = CSS_HSL_COMMA_FN.exec(trimmed)
+  if (hslComma) {
+    const baseAlpha = parseCssAlphaToken(hslComma[5])
+    if (baseAlpha === null) return null
+    const alpha = Math.min(1, Math.max(0, baseAlpha * mult))
+    const channels = `${hslComma[2]}, ${hslComma[3]}, ${hslComma[4]}`
+    return alpha >= 0.9999 ? `hsl(${channels})` : `hsla(${channels}, ${fmt(alpha)})`
+  }
   const modernFn = CSS_MODERN_SPACE_FN.exec(trimmed)
   if (modernFn) {
     const baseAlpha = parseCssAlphaToken(modernFn[3])
@@ -372,24 +386,6 @@ function cssRgbaColor(input: string, opacity = 1): string | null {
     const alpha = Math.min(1, Math.max(0, baseAlpha * mult))
     const fnName = modernFn[1].toLowerCase()
     const body = modernFn[2].trim().replace(/\s+/g, ' ')
-    if (body.includes(',')) {
-      const parts = body.split(',').map((p) => p.trim())
-      if (parts.length === 4) {
-        const trailingAlpha = parseCssAlphaToken(parts[3])
-        if (trailingAlpha === null) return null
-        const combined = Math.min(1, Math.max(0, trailingAlpha * mult))
-        const baseName = fnName.endsWith('a') ? fnName.slice(0, -1) : fnName
-        return combined >= 0.9999
-          ? `${baseName}(${parts.slice(0, 3).join(', ')})`
-          : `${baseName}a(${parts.slice(0, 3).join(', ')}, ${fmt(combined)})`
-      }
-      if (parts.length === 3) {
-        const baseName = fnName.endsWith('a') ? fnName.slice(0, -1) : fnName
-        return alpha >= 0.9999
-          ? `${baseName}(${parts.join(', ')})`
-          : `${baseName}a(${parts.join(', ')}, ${fmt(alpha)})`
-      }
-    }
     return alpha >= 0.9999 ? `${fnName}(${body})` : `${fnName}(${body} / ${fmt(alpha)})`
   }
   return null
@@ -466,8 +462,8 @@ function poseCssDeclarations(pose: Pose, warnings: Set<string>): string[] {
     const top = visibleFills[visibleFills.length - 1]
     if (top.kind === 'solid') {
       const color = cssRgbaColor(top.color, top.opacity)
-      if (pose.kind === 'text') decls.push(`color: ${color ?? top.color}`)
-      else decls.push(`background-color: ${color ?? top.color}`)
+      if (color) decls.push(pose.kind === 'text' ? `color: ${color}` : `background-color: ${color}`)
+      else warnings.add('Unsupported or invalid fill color was omitted from CSS @keyframes.')
     } else {
       warnings.add(`Non-solid fill (${top.kind}) is omitted from CSS @keyframes; export video or PNG for full fill fidelity.`)
     }
@@ -479,8 +475,10 @@ function poseCssDeclarations(pose: Pose, warnings: Set<string>): string[] {
   if (visibleStrokes.length) {
     const top = visibleStrokes[visibleStrokes.length - 1]
     if (top.paint.kind === 'solid') {
-      const color = cssRgbaColor(top.paint.color, top.paint.opacity) ?? top.paint.color
-      if (pose.kind === 'text') {
+      const color = cssRgbaColor(top.paint.color, top.paint.opacity)
+      if (!color) {
+        warnings.add('Unsupported or invalid stroke color was omitted from CSS @keyframes.')
+      } else if (pose.kind === 'text') {
         decls.push(`-webkit-text-stroke: ${fmt(top.width)}px ${color}`)
         if (top.dash?.trim()) {
           warnings.add('Dashed text strokes are approximated as solid -webkit-text-stroke in CSS @keyframes.')
@@ -501,7 +499,11 @@ function poseCssDeclarations(pose: Pose, warnings: Set<string>): string[] {
   const filters: string[] = []
   for (const fx of pose.effects.filter((e) => e.visible)) {
     if (fx.kind === 'shadow' || fx.kind === 'inner-shadow') {
-      const color = cssRgbaColor(fx.color, fx.opacity) ?? fx.color
+      const color = cssRgbaColor(fx.color, fx.opacity)
+      if (!color) {
+        warnings.add('Unsupported or invalid shadow color was omitted from CSS @keyframes.')
+        continue
+      }
       if (pose.kind === 'text') {
         if (fx.kind === 'inner-shadow') {
           warnings.add('Effect "inner-shadow" on text layers is not representable with CSS text-shadow and was omitted.')
@@ -536,7 +538,20 @@ function poseCssDeclarations(pose: Pose, warnings: Set<string>): string[] {
  * Deterministically exports an AnimationClip to CSS `@keyframes` + helper classes.
  * Unsupported kernel features are never silently faked; they are recorded explicitly in `warnings`.
  */
+function sortDedupStops<T extends { timeMs: number }>(items: readonly T[]): T[] {
+  const ordered = items.map((item, idx) => ({ item, idx })).filter(({ item }) => Number.isFinite(item.timeMs))
+    .sort((a, b) => a.item.timeMs - b.item.timeMs || a.idx - b.idx)
+  const out: T[] = []
+  for (const { item } of ordered) {
+    if (out.length && out[out.length - 1].timeMs === item.timeMs) out[out.length - 1] = item
+    else out.push(item)
+  }
+  return out
+}
+
 export function exportAnimationCss(doc: DesignDocument, clip: AnimationClip): AnimationCssExport {
+  if (!Number.isFinite(clip.durationMs) || clip.durationMs < 0) throw new Error('CSS clip durationMs must be a finite non-negative number')
+  if (!Number.isFinite(clip.delayMs)) throw new Error('CSS clip delayMs must be a finite number')
   const warnings = new Set<string>()
   const blocks: string[] = []
   const clipSlug = safeIdent(clip.name, 'clip')
@@ -562,11 +577,9 @@ export function exportAnimationCss(doc: DesignDocument, clip: AnimationClip): An
     if (!keys.length) return
     if (keys.some(k => !Number.isFinite(k.timeMs) || k.timeMs < 0 || k.timeMs > clip.durationMs))
       throw new Error('CSS keyframe is outside the clip')
-    const stops: Array<{ timeMs: number; value: Pose; easing: Easing }> = keys.map((key) => ({
-      timeMs: key.timeMs,
-      value: key.value,
-      easing: key.easing,
-    }))
+    const stops: Array<{ timeMs: number; value: Pose; easing: Easing }> = sortDedupStops(
+      keys.map((key) => ({ timeMs: key.timeMs, value: key.value, easing: key.easing })),
+    )
     if (clip.durationMs > 0 && stops[0].timeMs > 0) {
       stops.unshift({ timeMs: 0, value: sampleTrackPose(track, 0), easing: {kind:'linear'} })
     }
@@ -647,6 +660,7 @@ function buildLottieProperty(
   warnings: Set<string>,
   offsetMs = 0,
 ): LottieAnimatedProperty {
+  stops = sortDedupStops(stops)
   if (!stops.length) return { a: 0, k: [0] }
   const constant = stops.every((s) =>
     s.value.every((v, idx) => Math.abs(v - stops[0].value[idx]) < 1e-4),
@@ -654,7 +668,8 @@ function buildLottieProperty(
   if (constant || stops.length === 1) {
     return { a: 0, k: stops[0].value.length === 1 ? stops[0].value[0] : stops[0].value }
   }
-  const frameOf = (timeMs: number) => Math.round(((timeMs + offsetMs) / 1000) * fps * 1000) / 1000
+  const safeOffset = Number.isFinite(offsetMs) ? offsetMs : 0
+  const frameOf = (timeMs: number) => Math.round(((timeMs + safeOffset) / 1000) * fps * 1000) / 1000
   const keyframes: LottieKeyframe[] = []
   for (let idx = 0; idx < stops.length; idx++) {
     const cur = stops[idx]
@@ -1095,7 +1110,11 @@ export function exportAnimationLottieJson(
   if (!Number.isFinite(requestedFps)) {
     warnings.add('Invalid fps was replaced with the default 60 FPS in Lottie JSON export.')
   }
-  const totalFrames = Math.max(1, Math.round(((clip.delayMs + clip.durationMs) / 1000) * fps))
+  const durationMs = Number.isFinite(clip.durationMs) && clip.durationMs >= 0 ? clip.durationMs : 0
+  if (!Number.isFinite(clip.durationMs) || clip.durationMs < 0) warnings.add('Invalid clip durationMs was replaced with 0 in Lottie JSON export.')
+  const delayMs = Number.isFinite(clip.delayMs) && clip.delayMs >= 0 ? clip.delayMs : 0
+  if (!Number.isFinite(clip.delayMs) || clip.delayMs < 0) warnings.add('Invalid clip delayMs was replaced with 0 in Lottie JSON export.')
+  const totalFrames = Math.max(1, Math.round(((delayMs + durationMs) / 1000) * fps))
   if (clip.repeat === 'alternate') {
     warnings.add('Alternate (ping-pong) repeat mode must be configured on the Lottie player runtime.')
   }
@@ -1125,7 +1144,6 @@ export function exportAnimationLottieJson(
     return world
   }
 
-  const durationMs = Math.max(0, clip.durationMs)
   const clampTime = (timeMs: number) => Math.min(Math.max(Number.isFinite(timeMs) ? timeMs : 0, 0), durationMs)
   const envelopeTimes = new Set<number>([0, durationMs])
   for (const track of clip.tracks) {
@@ -1371,11 +1389,11 @@ export function exportAnimationLottieJson(
 
     const autoOrient = validMotionPath?.orientToPath ? 1 : 0
     const ks = {
-      o: buildLottieProperty(opacityStops, fps, warnings, clip.delayMs),
-      r: buildLottieProperty(rotStops, fps, warnings, clip.delayMs),
-      p: buildLottieProperty(posStops, fps, warnings, clip.delayMs),
+      o: buildLottieProperty(opacityStops, fps, warnings, delayMs),
+      r: buildLottieProperty(rotStops, fps, warnings, delayMs),
+      p: buildLottieProperty(posStops, fps, warnings, delayMs),
       a: { a: 0 as const, k: [0, 0, 0] as [number, number, number] },
-      s: buildLottieProperty(scaleStops, fps, warnings, clip.delayMs),
+      s: buildLottieProperty(scaleStops, fps, warnings, delayMs),
     }
 
     // Native Lottie Text Layer (`ty: 5`) for text nodes.
@@ -1455,7 +1473,7 @@ export function exportAnimationLottieJson(
         sr: 1,
         ks: {
           ...ks,
-          o: buildLottieProperty(textOpacityStops, fps, warnings, clip.delayMs),
+          o: buildLottieProperty(textOpacityStops, fps, warnings, delayMs),
           a: { a: 0 as const, k: textAnchor },
         },
         ao: autoOrient,
@@ -1603,8 +1621,8 @@ export function exportAnimationLottieJson(
       }))
       shapeItems.push({
         ty: 'tm',
-        s: startStops.length ? buildLottieProperty(startStops, fps, warnings, clip.delayMs) : { a: 0, k: 0 },
-        e: endStops.length ? buildLottieProperty(endStops, fps, warnings, clip.delayMs) : { a: 0, k: 100 },
+        s: startStops.length ? buildLottieProperty(startStops, fps, warnings, delayMs) : { a: 0, k: 0 },
+        e: endStops.length ? buildLottieProperty(endStops, fps, warnings, delayMs) : { a: 0, k: 100 },
         o: { a: 0, k: 0 },
         m: 1,
         nm: 'Trim Paths',
@@ -1984,42 +2002,51 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
   const vw = Number.isFinite(maxX) && maxX > vx ? Math.max(1, Math.ceil(maxX - vx)) : 800
   const vh = Number.isFinite(maxY) && maxY > vy ? Math.max(1, Math.ceil(maxY - vy)) : 600
   const alternate = clip.repeat === 'alternate'
-  const dur = `${fmt((Math.max(1, clip.durationMs) * (alternate ? 2 : 1)) / 1000, 3)}s`
-  const begin = clip.delayMs > 0 ? ` begin="${fmt(clip.delayMs / 1000, 3)}s"` : ''
+  const clipDurationMs = Number.isFinite(clip.durationMs) && clip.durationMs >= 0 ? clip.durationMs : 0
+  const clipDelayMs = Number.isFinite(clip.delayMs) && clip.delayMs >= 0 ? clip.delayMs : 0
+  const dur = `${fmt((Math.max(1, clipDurationMs) * (alternate ? 2 : 1)) / 1000, 3)}s`
+  const begin = clipDelayMs > 0 ? ` begin="${fmt(clipDelayMs / 1000, 3)}s"` : ''
   const repeatCount = clip.repeat === 'once' ? '1' : 'indefinite'
   if (clip.repeat === 'alternate') {
     warnings.add('SMIL alternate ping-pong repeats by concatenating mirrored keyframes.')
   }
 
   const elements: string[] = []
+  const usedIds = new Set<string>()
+  const safeSmilColor = (raw: string): string => {
+    const trimmed = raw.trim()
+    if (trimmed === 'none') return 'none'
+    if (parseHexColor(trimmed)) return trimmed
+    const normalized = cssRgbaColor(trimmed, 1)
+    if (normalized) return normalized
+    if (/^[a-z]{3,20}$/i.test(trimmed)) return trimmed.toLowerCase()
+    warnings.add('Unsupported or invalid SMIL color value was replaced with none.')
+    return 'none'
+  }
   clip.tracks.forEach((track, idx) => {
     const node = doc.nodes[track.nodeId]
     const name = node?.name || `Layer ${idx + 1}`
     const initial = sampleTrackPose(track, 0)
     const initialWorld = worldMatrixAt(track, 0, initial.transform)
     const initialDecomp = decomposeTransform2d(initialWorld)
-    const stops = smilTrackStops(track, clip.durationMs)
+    const stops = smilTrackStops(track, clipDurationMs)
     const easingStops = stops.slice(0, -1)
     const hasSpring = easingStops.some((k) => k.easing.kind === 'spring')
     const hasOvershoot = easingStops.some((k) => easingHasOvershoot(k.easing))
     const hasHold = easingStops.some((k) => k.easing.kind === 'hold')
-    if (hasSpring) {
-      warnings.add(`Spring easing on "${name}" is sampled into dense linear SMIL keyframes.`)
-    }
-    if (hasOvershoot) {
-      warnings.add(`Overshoot easing on "${name}" is sampled into dense linear SMIL keyframes because SMIL keySplines restrict control points to [0, 1].`)
-    }
+    if (hasSpring) warnings.add(`Spring easing on "${name}" is sampled into dense linear SMIL keyframes.`)
+    if (hasOvershoot) warnings.add(`Overshoot easing on "${name}" is sampled into dense linear SMIL keyframes because SMIL keySplines restrict control points to [0, 1].`)
     const mixedHold = hasHold && easingStops.some(k => k.easing.kind !== 'hold')
     if (mixedHold) warnings.add('Mixed hold segments are sampled with a short step at the transition in SMIL.')
-    const stopFracs = stops.map((k) => (clip.durationMs > 0 ? Math.min(1, Math.max(0, k.timeMs / clip.durationMs)) : 0))
+    const stopFracs = stops.map((k) => (clipDurationMs > 0 ? Math.min(1, Math.max(0, k.timeMs / clipDurationMs)) : 0))
     const animatedAncestors = ancestorNodeIds(track.nodeId).filter((ancId) => trackByNode.has(ancId))
     const denseSampling = hasSpring || hasOvershoot || mixedHold || animatedAncestors.length > 0
-    const mergedStopFracs = animatedAncestors.length > 0 && clip.durationMs > 0
+    const mergedStopFracs = animatedAncestors.length > 0 && clipDurationMs > 0
       ? [...new Set([
           ...stopFracs,
           ...animatedAncestors.flatMap((ancId) => {
             const ancTrack = trackByNode.get(ancId)
-            return ancTrack ? smilTrackStops(ancTrack, clip.durationMs).map((k) => Math.min(1, Math.max(0, k.timeMs / clip.durationMs))) : []
+            return ancTrack ? smilTrackStops(ancTrack, clipDurationMs).map((k) => Math.min(1, Math.max(0, k.timeMs / clipDurationMs))) : []
           }),
         ])].sort((a, b) => a - b)
       : stopFracs
@@ -2050,32 +2077,32 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
       ? ` keySplines="${(hasMirror ? [...forwardSplines, ...reverseSplines] : forwardSplines).join(';')}"`
       : ''
 
-    const sampledPoses = sourceFracs.map((f) => sampleTrackPose(track, f * clip.durationMs))
+    const sampledPoses = sourceFracs.map((f) => sampleTrackPose(track, f * clipDurationMs))
     const decomp = sampledPoses.map((p, i) =>
-      decomposeTransform2d(worldMatrixAt(track, sourceFracs[i] * clip.durationMs, p.transform)),
+      decomposeTransform2d(worldMatrixAt(track, sourceFracs[i] * clipDurationMs, p.transform)),
     )
     const ancTracks = animatedAncestors.flatMap((ancId) => {
       const ancTrack = trackByNode.get(ancId)
       return ancTrack ? [ancTrack] : []
     })
     const opacities = sampledPoses.map((p,i) => ancTracks.reduce(
-      (alpha,anc) => alpha * sampleTrackPose(anc,sourceFracs[i] * clip.durationMs).opacity,p.opacity))
+      (alpha,anc) => alpha * sampleTrackPose(anc,sourceFracs[i] * clipDurationMs).opacity,p.opacity))
     const sumUnwrappedRot = (timeMs: number) =>
       unwrappedTrackRotationAt(track, timeMs) + ancTracks.reduce((acc, anc) => acc + unwrappedTrackRotationAt(anc, timeMs), 0)
     const rotBaseOffset = initialDecomp.rotationDeg - sumUnwrappedRot(0)
-    const rotDegs = sourceFracs.map((f) => rotBaseOffset + sumUnwrappedRot(f * clip.durationMs))
+    const rotDegs = sourceFracs.map((f) => rotBaseOffset + sumUnwrappedRot(f * clipDurationMs))
 
     const solidFill = (p: Pose) => {
       const f = [...p.fills].reverse().find((item) => item.visible && item.kind === 'solid')
       if (!f) return { color: 'none', opacity: 1 }
       const op = Number.isFinite(f.opacity) ? Math.min(1, Math.max(0, f.opacity)) : 1
-      return { color: f.color, opacity: op }
+      return { color: safeSmilColor(f.color), opacity: op }
     }
     const solidStroke = (p: Pose) => {
       const s = [...p.strokes].reverse().find((item) => item.visible && item.paint.visible && item.paint.kind === 'solid')
       if (!s) return null
       const op = Number.isFinite(s.paint.opacity) ? Math.min(1, Math.max(0, s.paint.opacity)) : 1
-      return { color: s.paint.color, width: s.width, opacity: op, stroke: s }
+      return { color: safeSmilColor(s.paint.color), width: s.width, opacity: op, stroke: s }
     }
     collectSmilPaintWarnings(name, initial.fills, initial.strokes, warnings)
     const initialFill = solidFill(initial)
@@ -2099,10 +2126,10 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
     if (motionPathValid && track.motionPath) {
       const worldPath = transformMotionPath(track.motionPath, parentWorldMatrixAt(track.nodeId, 0))
       const startPt = worldPath.points[0]
-      const emitPath = clip.delayMs > 0
+      const emitPath = clipDelayMs > 0
         ? translateMotionPath(worldPath, -startPt.x, -startPt.y)
         : worldPath
-      if (clip.delayMs > 0 && (Math.abs(startPt.x) > 1e-3 || Math.abs(startPt.y) > 1e-3)) {
+      if (clipDelayMs > 0 && (Math.abs(startPt.x) > 1e-3 || Math.abs(startPt.y) > 1e-3)) {
         baseTransformParts.push(`translate(${fmt(startPt.x)} ${fmt(startPt.y)})`)
       }
       if (Math.abs(initialDecomp.rotationDeg)>1e-3) baseTransformParts.push(`rotate(${fmt(initialDecomp.rotationDeg)} 0 0)`)
@@ -2224,7 +2251,11 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
     })()
     const baseOpacity = fmt(opacities[0] ?? initial.opacity)
     const shapeAnims = anims.length ? `${anims.join('\n')}\n` : ''
-    const idAttr = `id="${xmlEscape(safeIdent(name, `layer-${idx + 1}`))}"`
+    const baseId = safeIdent(name, `layer-${idx + 1}`)
+    let uniqueId = baseId
+    for (let n = 2; usedIds.has(uniqueId); n++) uniqueId = `${baseId}-${n}`
+    usedIds.add(uniqueId)
+    const idAttr = `id="${xmlEscape(uniqueId)}"`
     const baseTransformAttr = baseTransformParts.length ? ` transform="${baseTransformParts.join(' ')}"` : ''
 
     if (initial.kind === 'ellipse') {
@@ -2483,8 +2514,11 @@ export function encodeAnimatedPng(input: {
     throw new Error('APNG frame count must be between 1 and 1800')
   }
   const expectedLen = width * height * 4
-  if (input.plays !== undefined && !Number.isFinite(input.plays)) throw new Error('Invalid APNG play count')
-  const plays = Math.max(0, Math.min(0x7fffffff, Math.round(input.plays ?? 0)))
+  const rawPlays = input.plays ?? 0
+  if (!Number.isInteger(rawPlays) || rawPlays < 0 || rawPlays > 0x7fffffff) {
+    throw new Error('Invalid APNG play count')
+  }
+  const plays = rawPlays
 
   const delayNums = new Int32Array(frames.length)
   let totalLength = PNG_SIG.byteLength + 25 + 20 + 12

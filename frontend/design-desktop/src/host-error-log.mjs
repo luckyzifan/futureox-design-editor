@@ -1,5 +1,6 @@
 // Desktop-host diagnostic vocabulary. No renderer or exception data is accepted.
 import { chmodSync, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { lstat } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { renameWithRetrySync, writeFileAtomic } from './atomic-replace.mjs'
@@ -240,14 +241,32 @@ export function readHostErrorLogSnapshot(directory, now = Date.now()) {
   return parseHostErrorLog(readFileSync(target, 'utf8'), now)
 }
 
-export async function writeHostErrorLogExport(targetPath, raw, now = Date.now()) {
-  const parsed = parseHostErrorLog(raw, now)
+async function checkHostErrorLogExportTarget(targetPath) {
+  if (typeof targetPath !== 'string' || !path.isAbsolute(targetPath) || targetPath.includes('\0')) {
+    throw new Error('Invalid host error log export destination')
+  }
+  const components = targetPath.split(path.sep === '\\' ? /[\\/]/ : '/')
+  if (components.includes('..')) {
+    throw new Error('Unsafe host error log export path')
+  }
+  for (let parent = path.dirname(targetPath); parent !== path.dirname(parent); parent = path.dirname(parent)) {
+    const info = await lstat(parent)
+    if (info.isSymbolicLink() || !info.isDirectory()) throw new Error('Unsafe host error log export path')
+  }
   try {
-    const info = lstatSync(targetPath)
+    const info = await lstat(targetPath)
     if (info.isSymbolicLink() || !info.isFile()) throw new Error('Unsafe host error log export path')
   } catch (error) {
     if (error?.code !== 'ENOENT') throw error
   }
+}
+
+export async function writeHostErrorLogExport(targetPath, raw, now = Date.now()) {
+  if (typeof targetPath !== 'string' || !path.isAbsolute(targetPath) || targetPath.includes('\0')) {
+    throw new Error('Invalid host error log export destination')
+  }
+  const parsed = parseHostErrorLog(raw, now)
+  await checkHostErrorLogExportTarget(targetPath)
   const output = { schema: HOST_ERROR_LOG_SCHEMA, exportedAt: now, dropped: parsed.dropped, entries: parsed.entries }
   await writeFileAtomic(targetPath, JSON.stringify(output, null, 2), { mode: 0o600 })
   return output

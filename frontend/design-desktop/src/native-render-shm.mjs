@@ -7,7 +7,7 @@ import { closeSync, ftruncateSync, mkdtempSync, openSync, read as readAt } from 
 import { rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { MAX_METADATA_BYTES, MAX_RGBA_BYTES, range } from './native-render-frame.mjs'
+import { MAX_METADATA_BYTES, MAX_RGBA_BYTES, range, readUInt32LE } from './native-render-frame.mjs'
 import { createHostErrorReporter } from './host-error-log.mjs'
 const reportHostError = createHostErrorReporter()
 const METADATA_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
@@ -40,7 +40,13 @@ export async function releaseFrameSlot({ fd, dir }, { reportError = reportHostEr
 /** The wire parser has checked the dimensions and the maximum allocation. */
 export function readFrameSlot({ fd }, bytes, isCurrent) {
   // Exact unpooled backing store; resolves only once all `bytes` are read from fd.
-  const target = bytes === 0 ? new Uint8Array(0) : new Uint8Array(Buffer.allocUnsafeSlow(bytes).buffer, 0, bytes)
+  if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > FRAME_SLOT_BYTES) {
+    return Promise.reject(new Error('Native render payload exceeds limit'))
+  }
+  if (bytes === 0) {
+    return isCurrent() ? Promise.resolve(new Uint8Array(0)) : Promise.reject(new Error('Bridge stopped'))
+  }
+  const target = new Uint8Array(Buffer.allocUnsafeSlow(bytes).buffer, 0, bytes)
   return new Promise((resolve, reject) => {
     let offset = 0
     const step = () => {
@@ -68,7 +74,7 @@ export class NativeRenderShmFrame {
       const header = range(this.parts, 0, 12)
       const frame = header[0] === 0x46 && header[1] === 0x52 && header[2] === 0x53 && header[3] === 0x31
       if (!frame && !(header[0] === 0x46 && header[1] === 0x52 && header[2] === 0x42 && header[3] === 0x31)) throw Error('Invalid native render protocol')
-      const metadata = header.readUInt32LE(4), binary = header.readUInt32LE(8)
+      const metadata = readUInt32LE(header, 4), binary = readUInt32LE(header, 8)
       if (!metadata || metadata > MAX_METADATA_BYTES || binary > MAX_RGBA_BYTES) throw Error('Native render payload exceeds limit')
       // Only an FRS1 frame may declare pixels; anything else stays on the wire.
       if (!frame && binary) throw Error('Unexpected native render payload')

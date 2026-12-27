@@ -105,14 +105,15 @@ function providerNameHash(value: string) {
   return `${(first >>> 0).toString(16).padStart(8, '0')}${(second >>> 0).toString(16).padStart(8, '0')}`
 }
 
-/** Stable host-valid provider id slug. Pure ASCII names keep the legacy slug;
- * non-ASCII names receive a deterministic hash suffix so Chinese names never
- * collapse into the same `custom` id. */
+/** Stable host-valid provider id slug. Lossless ASCII slug names keep the
+ * legacy slug; names whose normalization is lossy (spaces, punctuation,
+ * non-ASCII, or > 24 chars) receive a deterministic hash suffix so distinct
+ * names like "My-API" and "My API" never collide onto the same id. */
 function customProviderSlug(name: string) {
   const normalized = name.trim().toLowerCase()
   if (!normalized) return 'custom'
   const ascii = normalized.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
-  if (/^[\x00-\x7f]*$/.test(normalized) && ascii) return ascii.slice(0, 24)
+  if (/^[a-z0-9-]+$/.test(normalized) && ascii === normalized && ascii.length <= 24) return ascii
   const base = ascii.slice(0, 12).replace(/-$/g, '')
   return `${base ? `${base}-` : 'name-'}${providerNameHash(normalized)}`
 }
@@ -192,26 +193,34 @@ export function AgentSettings({
   const refresh = async (announce = false) => {
     if (!desktop?.designAgent) {
       setTone('error')
-      setMessage('桌面版会连接本机设计助手。请从桌面应用打开设计助手并配置模型连接。')
+      setMessage(en
+        ? 'The desktop app connects to the local design assistant. Open Design Assistant in the desktop app to configure a model connection.'
+        : '桌面版会连接本机设计助手。请从桌面应用打开设计助手并配置模型连接。')
       return null
     }
-    const status = await desktop.designAgent.status()
-    if (status.status !== 'ok') { setTone('error'); setMessage(refused(status, en)); return null }
-    const availability = agentAvailability(status)
-    if (announce) { setTone(availability.tone); setMessage(availability.text) }
-    const next = status.providers || []
-    setProviders(next)
-    setCcswitch(status.ccswitch || null)
-    if (desktop.externalMcp) {
-      const mcpRes = await desktop.externalMcp.list().catch(() => null)
-      if (mcpRes?.status === 'ok') setMcpServers((mcpRes.servers || []) as ExternalMcpServerView[])
+    try {
+      const status = await desktop.designAgent.status()
+      if (status.status !== 'ok') { setTone('error'); setMessage(refused(status, en)); return null }
+      const availability = agentAvailability(status)
+      if (announce) { setTone(availability.tone); setMessage(availability.text) }
+      const next = status.providers || []
+      setProviders(next)
+      setCcswitch(status.ccswitch || null)
+      if (desktop.externalMcp) {
+        const mcpRes = await desktop.externalMcp.list().catch(() => null)
+        if (mcpRes?.status === 'ok') setMcpServers((mcpRes.servers || []) as ExternalMcpServerView[])
+      }
+      if (desktop.designSkills) {
+        const skillRes = await desktop.designSkills.list().catch(() => null)
+        if (skillRes?.status === 'ok') setSkills(skillRes.skills || [])
+      }
+      window.dispatchEvent(new Event(AGENT_CONNECTION_CHANGED))
+      return next
+    } catch (error) {
+      setTone('error')
+      setMessage(error instanceof Error ? error.message : (en ? 'Failed to refresh assistant status.' : '刷新设计助手状态失败。'))
+      return null
     }
-    if (desktop.designSkills) {
-      const skillRes = await desktop.designSkills.list().catch(() => null)
-      if (skillRes?.status === 'ok') setSkills(skillRes.skills || [])
-    }
-    window.dispatchEvent(new Event(AGENT_CONNECTION_CHANGED))
-    return next
   }
   useEffect(() => { void refresh(true) }, [])
 
@@ -228,14 +237,29 @@ export function AgentSettings({
   }
 
   const useSwitch = async (provider: { id: string; app_type: string; name: string }) => {
-    if (!desktop?.designAgent) { setTone('error'); setMessage('请在桌面版里选择 CC Switch 供应商。'); return }
-    const result = await desktop.designAgent.activate({ id: 'ccswitch', profile_id: `${provider.app_type}:${provider.id}` })
-    if (result.status !== 'ok') { setTone('error'); setMessage(refused(result, en)); return }
-    if (!await refresh()) return
-    setTone('status')
-    setMessage(en
-      ? `Switched to CC Switch “${provider.name}”. Secrets remain in the CC Switch database.`
-      : `已改用 CC Switch 的「${provider.name}」。密钥仍留在 CC Switch 数据库里。`)
+    if (pendingRef.current) return
+    if (!desktop?.designAgent) {
+      setTone('error')
+      setMessage(en ? 'Select a CC Switch provider in the desktop app.' : '请在桌面版里选择 CC Switch 供应商。')
+      return
+    }
+    pendingRef.current = 'ccswitch'
+    setPending('ccswitch')
+    try {
+      const result = await desktop.designAgent.activate({ id: 'ccswitch', profile_id: `${provider.app_type}:${provider.id}` })
+      if (result.status !== 'ok') { setTone('error'); setMessage(refused(result, en)); return }
+      if (!await refresh()) return
+      setTone('status')
+      setMessage(en
+        ? `Switched to CC Switch “${provider.name}”. Secrets remain in the CC Switch database.`
+        : `已改用 CC Switch 的「${provider.name}」。密钥仍留在 CC Switch 数据库里。`)
+    } catch (error) {
+      setTone('error')
+      setMessage(error instanceof Error ? error.message : (en ? 'Failed to switch CC Switch provider.' : '切换 CC Switch 供应商失败。'))
+    } finally {
+      pendingRef.current = ''
+      setPending('')
+    }
   }
 
   const probeCurrent = async () => {
@@ -265,6 +289,11 @@ export function AgentSettings({
         if (!model.trim()) setModel(ids[0])
       }
       setProbeDetail(probe.detail || (probe.ok ? (en ? 'Probe succeeded' : '探测通过') : (en ? 'Probe failed' : '探测未通过')))
+    } catch (error) {
+      const errText = error instanceof Error ? error.message : (en ? 'Probe failed.' : '探测失败。')
+      setProbeDetail(errText)
+      setTone('error')
+      setMessage(errText)
     } finally { pendingRef.current = ''; setPending('') }
   }
 
@@ -286,12 +315,21 @@ export function AgentSettings({
       setProbeDetail(ids.length
         ? (en ? `Fetched ${ids.length} models. Click a chip below to fill it in.` : `已拉取 ${ids.length} 个模型，点击下方标签即可填入。`)
         : (en ? 'No models returned by the endpoint. Enter a model ID manually.' : '接口未返回模型列表，可手动输入模型 ID。'))
+    } catch (error) {
+      const errText = error instanceof Error ? error.message : (en ? 'Failed to fetch model list.' : '拉取模型列表失败。')
+      setProbeDetail(errText)
+      setTone('error')
+      setMessage(errText)
     } finally { pendingRef.current = ''; setPending('') }
   }
 
   const save = async () => {
     if (pendingRef.current) return
-    if (!desktop?.designAgent) { setTone('error'); setMessage('请在桌面版里保存 API、Token plan 或 CC Switch。'); return }
+    if (!desktop?.designAgent) {
+      setTone('error')
+      setMessage(en ? 'Save API, Token plan, or CC Switch connections in the desktop app.' : '请在桌面版里保存 API、Token plan 或 CC Switch。')
+      return
+    }
     pendingRef.current = 'save'
     setPending('save')
     try {
@@ -328,6 +366,9 @@ export function AgentSettings({
       if (!await refresh()) return
       setTone('status')
       setMessage(en ? 'Saved to the local assistant. Secrets never appear in the list.' : '已保存到本机助手，密钥不会出现在列表里。')
+    } catch (error) {
+      setTone('error')
+      setMessage(error instanceof Error ? error.message : (en ? 'Failed to save connection.' : '保存连接失败。'))
     } finally {
       pendingRef.current = ''
       setPending('')
@@ -341,7 +382,13 @@ export function AgentSettings({
       const result = await desktop.designAgent.activate({ id: 'local' })
       if (result.status !== 'ok') { setTone('error'); setMessage(refused(result, en)); return }
       if (!await refresh()) return
-      setTone('local'); setMessage('已改用本机模式。不需要外部模型密钥，一键出图由本机规则直接改画布。')
+      setTone('local')
+      setMessage(en
+        ? 'Switched to Local mode. No external model API key is required; built-in rules edit the canvas directly.'
+        : '已改用本机模式。不需要外部模型密钥，一键出图由本机规则直接改画布。')
+    } catch (error) {
+      setTone('error')
+      setMessage(error instanceof Error ? error.message : (en ? 'Failed to switch to local mode.' : '切换本机模式失败。'))
     } finally { pendingRef.current = ''; setPending('') }
   }
 
@@ -359,7 +406,7 @@ export function AgentSettings({
         : `已改用「${provider.name}」。下一轮设计对话会打到这条连接。`)
     } catch (error) {
       setTone('error')
-      setMessage(error instanceof Error ? error.message : '切换连接失败')
+      setMessage(error instanceof Error ? error.message : (en ? 'Failed to switch connection.' : '切换连接失败'))
     } finally { pendingRef.current = ''; setPending('') }
   }
 
@@ -381,7 +428,7 @@ export function AgentSettings({
         : (en ? `Deleted “${provider.name}”.` : `已删除「${provider.name}」。`))
     } catch (error) {
       setTone('error')
-      setMessage(error instanceof Error ? error.message : '删除连接失败')
+      setMessage(error instanceof Error ? error.message : (en ? 'Failed to delete connection.' : '删除连接失败'))
     } finally { pendingRef.current = ''; setPending('') }
   }
 
@@ -701,6 +748,13 @@ export function AgentSettings({
                 <button type="button" disabled={pending !== ''} onClick={() => void useLocal()}>{tr('改用本机模式')}</button>
               </div>
 
+              {matchingSavedProvider && (
+                <p className="settings-help" data-overwrite-provider={matchingSavedProvider.id}>
+                  {en
+                    ? `Saving will overwrite existing connection “${matchingSavedProvider.name}” (${matchingSavedProvider.id}).`
+                    : `保存将覆盖已有连接「${matchingSavedProvider.name}」（${matchingSavedProvider.id}）。`}
+                </p>
+              )}
               {probeDetail && <p role="status" className="settings-help">{probeDetail}</p>}
               <p className="settings-help">{tr('支持 OpenAI Chat / Responses、Anthropic Messages、Google Gemini 四种协议与全部主流 Coding Plan 套餐；密钥仅存于本机桌面端，支持多密钥自动故障转移。')}</p>
             </div>
@@ -715,7 +769,7 @@ export function AgentSettings({
                       {ccswitch.providers.map(provider => (
                         <li key={`${provider.app_type}:${provider.id}`} className={provider.current ? 'is-active' : undefined}>
                           <span>{provider.current ? tr('当前 · ') : ''}{provider.name} · {provider.kind || provider.app_type} · {provider.model || tr('未写模型')}{provider.has_secret ? tr(' · 已有密钥') : tr(' · 缺少可执行地址或密钥')}</span>
-                          <button type="button" className="agent-connection-action" onClick={() => void useSwitch(provider)}>{tr('用这条连接')}</button>
+                          <button type="button" className="agent-connection-action" disabled={pending !== ''} onClick={() => void useSwitch(provider)}>{tr('用这条连接')}</button>
                         </li>
                       ))}
                     </ul>

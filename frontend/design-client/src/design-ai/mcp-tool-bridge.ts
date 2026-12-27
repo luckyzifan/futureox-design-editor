@@ -15,7 +15,7 @@
  */
 import { protectedPageIds, userPages } from '../fig-document'
 import type { Editor } from '../engine'
-import { relativeLuminance as wcagRelativeLuminance } from './design-linter'
+import { parseCssColor, wcagContrastRatio } from './design-linter'
 import type { DesktopBridge, DesignKnowledgeHit, DesignMemoryCategory, DesignMemoryItem } from '../desktop'
 import type { DesignNode } from '../model'
 import { createEditorDesignAutomation } from '../automation'
@@ -809,14 +809,16 @@ export class DesignMcpBridge {
     name: string,
     args: Record<string, unknown>,
     gate: DesignToolGate,
-    context: ToolExecutionContext | AbortSignal = {},
+    context: ToolExecutionContext | AbortSignal | null | undefined = {},
     explicitSelection?: readonly string[],
   ): Promise<ToolExecutionResult> {
-    const isSignal = typeof (context as AbortSignal).aborted === 'boolean'
-      && typeof (context as AbortSignal).addEventListener === 'function'
+    const safeContext = context ?? {}
+    const isSignal = typeof safeContext === 'object'
+      && typeof (safeContext as AbortSignal).aborted === 'boolean'
+      && typeof (safeContext as AbortSignal).addEventListener === 'function'
     const options: ToolExecutionContext = isSignal
-      ? { signal: context as AbortSignal, selection: explicitSelection }
-      : { ...(context as ToolExecutionContext), selection: (context as ToolExecutionContext).selection ?? explicitSelection }
+      ? { signal: safeContext as AbortSignal, selection: explicitSelection }
+      : { ...(safeContext as ToolExecutionContext), selection: (safeContext as ToolExecutionContext).selection ?? explicitSelection }
     if (options.signal?.aborted) {
       const image = name.startsWith('design_image_')
       const code = image ? 'DESIGN_AI_CANCELLED' : 'AGENT_CANCELLED'
@@ -1216,8 +1218,11 @@ export class DesignMcpBridge {
 
       if (name === 'design_parallel_audit') {
         const targetId = typeof args.nodeId === 'string' && args.nodeId.trim() ? args.nodeId.trim() : undefined
-        if (targetId && isProtectedTarget(this.editor, targetId)) {
-          const msg = `目标 ${targetId} 属于受保护的内部/外部库页面，不可审计。`
+        const effectiveTarget = targetId ?? this.editor.state.page
+        if (effectiveTarget && isProtectedTarget(this.editor, effectiveTarget)) {
+          const msg = targetId
+            ? `目标 ${targetId} 属于受保护的内部/外部库页面，不可审计。`
+            : `当前页面 ${effectiveTarget} 属于受保护的内部/外部库页面，不可审计。`
           const payload = { ok: false, code: 'PROTECTED_PAGE', error: msg }
           return { ok: false, data: payload, output: JSON.stringify(payload), error: msg }
         }
@@ -1557,37 +1562,43 @@ interface AuditIssue {
   message: string
 }
 
-function parseHexColor(hex: string): [number, number, number] | null {
-  const clean = hex.trim().replace(/^#/, '')
-  if (clean.length === 3) {
-    const r = parseInt(clean[0] + clean[0], 16)
-    const g = parseInt(clean[1] + clean[1], 16)
-    const b = parseInt(clean[2] + clean[2], 16)
-    return Number.isNaN(r) ? null : [r, g, b]
-  }
-  if (clean.length === 6 || clean.length === 8) {
-    const r = parseInt(clean.slice(0, 2), 16)
-    const g = parseInt(clean.slice(2, 4), 16)
-    const b = parseInt(clean.slice(4, 6), 16)
-    return Number.isNaN(r) ? null : [r, g, b]
+function topVisibleSolidPaint(node: DesignNode | undefined): {
+  rawColor: string
+  rgba: NonNullable<ReturnType<typeof parseCssColor>>
+} | null {
+  if (!node || !Array.isArray(node.fills)) return null
+  const nodeOpacity = typeof node.opacity === 'number' && Number.isFinite(node.opacity)
+    ? Math.max(0, Math.min(1, node.opacity))
+    : 1
+  if (nodeOpacity <= 0.01) return null
+  for (let i = node.fills.length - 1; i >= 0; i -= 1) {
+    const fill = node.fills[i]
+    if (!fill || !fill.visible) continue
+    const fillOpacity = typeof fill.opacity === 'number' && Number.isFinite(fill.opacity)
+      ? Math.max(0, Math.min(1, fill.opacity))
+      : 1
+    if (fillOpacity * nodeOpacity <= 0.01) continue
+    if (fill.kind !== 'solid') return null
+    const parsed = parseCssColor(fill.color)
+    if (!parsed) continue
+    const alpha = Math.max(0, Math.min(1, parsed.a * fillOpacity * nodeOpacity))
+    if (alpha <= 0.01) continue
+    return {
+      rawColor: fill.color,
+      rgba: {
+        r: parsed.r,
+        g: parsed.g,
+        b: parsed.b,
+        a: alpha,
+        ...(alpha === 1 && parsed.y !== undefined ? { y: parsed.y } : {}),
+      },
+    }
   }
   return null
 }
 
-function relativeLuminance([r, g, b]: [number, number, number]): number {
-  return wcagRelativeLuminance({ r, g, b })
-}
-
-function contrastRatio(fg: [number, number, number], bg: [number, number, number]): number {
-  const l1 = relativeLuminance(fg)
-  const l2 = relativeLuminance(bg)
-  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
-}
-
 function firstSolidHex(node: DesignNode | undefined): string | null {
-  if (!node) return null
-  const solid = node.fills.find(f => f.visible && f.kind === 'solid')
-  return solid && solid.kind === 'solid' ? solid.color : null
+  return topVisibleSolidPaint(node)?.rawColor ?? null
 }
 
 const TOOL_TRUNCATION_NOTICE = 'Result exceeds the model text budget; narrow the request.'
@@ -1657,7 +1668,20 @@ function boundedJson(data: unknown, limit = 14_000): string {
 
 async function runParallelDesignAudit(editor: Editor, rootNodeId?: string) {
   const doc = editor.state.doc
-  const page = doc.pages.find(p => p.id === editor.state.page)
+  const hidden = protectedPageIds(doc)
+  if (rootNodeId ? isProtectedTarget(editor, rootNodeId) : hidden.has(editor.state.page)) {
+    return {
+      scannedNodes: 0,
+      totalIssues: 0,
+      auditors: [
+        { name: '设计系统与栅格审计', uniqueColorCount: 0, issues: [] as AuditIssue[] },
+        { name: 'WCAG 无障碍与字号审计', issues: [] as AuditIssue[] },
+        { name: '布局边界与层级审计', issues: [] as AuditIssue[] },
+      ],
+      affectedNodeIds: [] as string[],
+    }
+  }
+  const page = doc.pages.find(p => p.id === editor.state.page && !hidden.has(p.id))
   const rootIds = rootNodeId && doc.nodes[rootNodeId]
     ? [rootNodeId]
     : page?.children || []
@@ -1696,33 +1720,40 @@ async function runParallelDesignAudit(editor: Editor, rootNodeId?: string) {
     }),
     Promise.resolve().then(() => {
       const issues: AuditIssue[] = []
+      const defaultBgRaw = page?.background || '#ffffff'
+      const defaultBg = parseCssColor(defaultBgRaw) ?? { r: 255, g: 255, b: 255, a: 1 }
       for (const n of visited) {
-        if (!n.visible || n.kind !== 'text') continue
+        if (!n.visible || n.kind !== 'text' || (n.opacity ?? 1) <= 0.01) continue
         const size = n.fontSize || 14
         if (size < 11) {
           issues.push({ severity: 'warning', nodeId: n.id, nodeName: n.name, message: `字号 ${Math.round(size)}px 过小（建议 ≥ 12px）` })
         }
-        const fgHex = firstSolidHex(n)
+        const fgPaint = topVisibleSolidPaint(n)
         // Resolve the first painted ancestor: a transparent auto-layout inside a
         // dark card must not be audited against a fabricated white background.
-        let bgHex: string | undefined
+        let bgPaint: ReturnType<typeof topVisibleSolidPaint> = null
+        let occludedByNonSolid = false
         for (let cursor = parentOf.get(n.id); cursor; cursor = parentOf.get(cursor)) {
           const ancestor = doc.nodes[cursor]
-          const hex = ancestor ? firstSolidHex(ancestor) : undefined
-          if (hex) { bgHex = hex; break }
+          if (!ancestor) continue
+          const paintInfo = topVisibleSolidPaint(ancestor)
+          if (paintInfo) { bgPaint = paintInfo; break }
+          const hasVisibleNonSolid = ancestor.fills.some(
+            f => f.visible && (f.opacity ?? 1) * (ancestor.opacity ?? 1) > 0.01 && f.kind !== 'solid',
+          )
+          if (hasVisibleNonSolid) { occludedByNonSolid = true; break }
         }
-        bgHex ??= '#ffffff'
-        const fg = fgHex ? parseHexColor(fgHex) : null
-        const bg = parseHexColor(bgHex)
-        if (fg && bg) {
-          const ratio = contrastRatio(fg, bg)
+        if (fgPaint && !occludedByNonSolid) {
+          const bg = bgPaint?.rgba ?? defaultBg
+          const bgLabel = bgPaint?.rawColor ?? defaultBgRaw
+          const ratio = wcagContrastRatio(fgPaint.rgba, bg)
           const minRequired = size >= 18 ? 3.0 : 4.5
           if (ratio < minRequired) {
             issues.push({
               severity: 'error',
               nodeId: n.id,
               nodeName: n.name,
-              message: `WCAG AA 对比度不足：${ratio.toFixed(2)}:1（要求 ≥ ${minRequired}:1，文字 ${fgHex} / 背景 ${bgHex}）`,
+              message: `WCAG AA 对比度不足：${ratio.toFixed(2)}:1（要求 ≥ ${minRequired}:1，文字 ${fgPaint.rawColor} / 背景 ${bgLabel}）`,
             })
           }
         }
@@ -1732,7 +1763,8 @@ async function runParallelDesignAudit(editor: Editor, rootNodeId?: string) {
     Promise.resolve().then(() => {
       const issues: AuditIssue[] = []
       for (const n of visited) {
-        if (!n.visible || !n.children.length) continue
+        const clips = n.clip === true || (n as { clipsContent?: unknown }).clipsContent === true
+        if (!n.visible || !n.children.length || clips) continue
         for (const cid of n.children) {
           const child = doc.nodes[cid]
           if (!child || !child.visible) continue

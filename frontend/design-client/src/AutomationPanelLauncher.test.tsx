@@ -37,8 +37,8 @@ afterEach(async () => {
   editor.dispose(); dom.window.close(); vi.doUnmock('./AutomationPanel'); vi.restoreAllMocks(); vi.unstubAllGlobals()
 })
 const trigger = () => [...mount.querySelectorAll('button')].find(button => button.textContent === '设计 API')!
-const close = () => mount.querySelector<HTMLButtonElement>('[aria-label="关闭设计 API 与 MCP"]')!
-const dialog = () => mount.querySelector<HTMLElement>('[role="dialog"]')
+const close = () => document.body.querySelector<HTMLButtonElement>('[aria-label="关闭设计 API 与 MCP"]')!
+const dialog = () => document.body.querySelector<HTMLElement>('[role="dialog"]')
 const key = (target: HTMLElement, value: string, shiftKey = false) => {
   const event = new KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true, shiftKey })
   target.dispatchEvent(event); return event
@@ -55,12 +55,12 @@ test('closed launcher loads no dialog; opening immediately shows focused cancell
   await open()
   expect(dialog()?.getAttribute('aria-label')).toBe('设计 API 与 MCP')
   expect(dialog()?.getAttribute('aria-modal')).toBe('true')
-  expect(mount.querySelector('[role="status"]')?.textContent).toContain('正在载入')
+  expect(document.body.querySelector('[role="status"]')?.textContent).toContain('正在载入')
   expect(document.activeElement).toBe(close())
   expect(status).not.toHaveBeenCalled(); expect(subscribe).not.toHaveBeenCalled(); expect(enable).not.toHaveBeenCalled()
   await act(async () => { expect(key(close(), 'Tab').defaultPrevented).toBe(true); expect(key(close(), 'Tab', true).defaultPrevented).toBe(true) })
   expect(document.activeElement).toBe(close())
-  await loaded(); expect(mount.textContent).not.toContain('正在载入')
+  await loaded(); expect(document.body.textContent).not.toContain('正在载入')
   expect(status).toHaveBeenCalledTimes(1); expect(subscribe).toHaveBeenCalledTimes(1); expect(enable).not.toHaveBeenCalled()
   expect(document.activeElement).toBe(close())
 })
@@ -76,13 +76,13 @@ test('Escape during loading closes synchronously and an old failure stays silent
   await act(async () => { expect(key(close(), 'Escape').defaultPrevented).toBe(true) })
   expect(dialog()).toBeNull(); expect(document.activeElement).toBe(trigger())
   await act(async () => { pending.reject(new Error('retired import')); await vi.dynamicImportSettled() })
-  expect(mount.querySelector('[role="alert"]')).toBeNull(); expect(dialog()).toBeNull()
+  expect(document.body.querySelector('[role="alert"]')).toBeNull(); expect(dialog()).toBeNull()
 })
 
 test('loaded close/reopen returns focus, unsubscribes and resets workspace/settings scopes', async () => {
   await render(); await open(); await loaded()
-  const workspace = () => mount.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="工作区 MCP 权限"]')!
-  const settings = () => mount.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="设置 MCP 权限"]')!
+  const workspace = () => document.body.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="工作区 MCP 权限"]')!
+  const settings = () => document.body.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="设置 MCP 权限"]')!
   const choose = async (trigger: HTMLButtonElement, value: string) => {
     await act(async () => { trigger.click() })
     await act(async () => {
@@ -116,21 +116,22 @@ test('load failure is visible, focus stays trapped, and explicit retry recovers 
   await act(async () => { pending.reject(new Error('chunk unavailable')); await vi.dynamicImportSettled() })
   // Vitest wraps rejected module factories; assert the actual visible failure,
   // rather than assuming that mock-runner wrapper has a browser error message.
-  expect(mount.querySelector('[role="alert"]')?.textContent).toContain('面板载入失败：')
-  const retry = [...mount.querySelectorAll('button')].find(button => button.textContent === '重试')!
+  expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('面板载入失败：')
+  expect(document.body.querySelector('[role="alert"]')?.textContent).not.toContain('chunk unavailable')
+  const retry = [...document.body.querySelectorAll('button')].find(button => button.textContent === '重试')!
   await act(async () => { expect(key(close(), 'Tab', true).defaultPrevented).toBe(true) })
   expect(document.activeElement).toBe(retry)
   await act(async () => { expect(key(retry, 'Tab').defaultPrevented).toBe(true) }); expect(document.activeElement).toBe(close())
   pending = deferred<Loaded>(); load = vi.fn(() => pending.promise); vi.doMock('./AutomationPanel', load)
   await act(async () => retry.click()); await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1))
-  expect(mount.querySelector('[role="alert"]')).toBeNull(); expect(mount.textContent).toContain('正在载入'); expect(document.activeElement).toBe(close())
+  expect(document.body.querySelector('[role="alert"]')).toBeNull(); expect(document.body.textContent).toContain('正在载入'); expect(document.activeElement).toBe(close())
   await loaded(); expect(status).toHaveBeenCalledTimes(1); expect(enable).not.toHaveBeenCalled(); expect(document.activeElement).toBe(close())
 })
 
 test('history callback still closes and returns focus before opening the destination', async () => {
   const history = vi.fn(() => expect(document.activeElement).toBe(trigger()))
   await render(history); await open(); await loaded()
-  const historyButton = [...mount.querySelectorAll('button')].find(button => button.textContent === '文档版本与恢复')!
+  const historyButton = [...document.body.querySelectorAll('button')].find(button => button.textContent === '文档版本与恢复')!
   await act(async () => historyButton.click())
   expect(history).toHaveBeenCalledTimes(1); expect(dialog()).toBeNull(); expect(unsubscribe).toHaveBeenCalledTimes(1)
 })

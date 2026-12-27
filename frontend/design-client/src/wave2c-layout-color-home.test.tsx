@@ -705,7 +705,9 @@ describe('#2161 — LocalHome, SketchComponentsView external libs, Floating C In
     extComp.component = { variants: {}, properties: {} }
     doc.nodes[localComp.id] = localComp
     doc.nodes[extComp.id] = extComp
-    doc.pages[0].children = [localComp.id, extComp.id]
+    doc.pages[0].children = [localComp.id]
+    const libPageId = 'page-lib-uikit'
+    doc.pages.push({ id: libPageId, name: 'UIKit', background: '#ffffff', children: [extComp.id] })
     doc.designSystem = emptySystem()
     doc.designSystem.libraries['lib-uikit'] = {
       name: 'UIKit',
@@ -713,7 +715,7 @@ describe('#2161 — LocalHome, SketchComponentsView external libs, Floating C In
       digest: 'd1',
       componentIds: [extComp.id],
       nodeMap: { orig: extComp.id },
-      pageId: doc.pages[0].id,
+      pageId: libPageId,
     }
     const ed = trackEditor(doc)
     const onInsert = vi.fn()
@@ -942,7 +944,7 @@ describe('#1927 — Unified 4-state image fill, 7 adjustment sliders in ColorPic
     rect.name = 'Photo'
     const imgPaint = paint('#ffffff')
     imgPaint.kind = 'image'
-    imgPaint.image = 'data:image/png;base64,iVBORw0KGgo='
+    imgPaint.image = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
     imgPaint.fit = 'cover'
     imgPaint.adjust = {
       exposure: 0.4,

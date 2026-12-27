@@ -22,6 +22,7 @@ type CharSet = {
 
 const ALL_BITS = 0xffffffff >>> 0
 const MAX_OPTIONAL_QUANTIFIERS = 12
+const MAX_BACKTRACK_PATHS = 1 << MAX_OPTIONAL_QUANTIFIERS
 
 function emptyCharSet(): CharSet {
   return { w0: 0, w1: 0, w2: 0, w3: 0, nonAsciiSpace: false, nonAsciiOther: false }
@@ -335,6 +336,9 @@ type RegexFrame = {
   alternation: boolean
   hasAtom: boolean
   zeroWidth: boolean
+  /** Multiplicative backtracking path counts along the current branch and across completed branches. */
+  branchPaths: number
+  groupPaths: number
   /** Current branch state. */
   branchNullable: boolean
   branchLeadingRepeating: CharSet | null
@@ -352,6 +356,8 @@ function createFrame(zeroWidth = false): RegexFrame {
     alternation: false,
     hasAtom: false,
     zeroWidth,
+    branchPaths: 1,
+    groupPaths: 0,
     branchNullable: true,
     branchLeadingRepeating: null,
     lastRepeating: null,
@@ -362,10 +368,18 @@ function createFrame(zeroWidth = false): RegexFrame {
   }
 }
 
-function commitBranch(frame: RegexFrame): void {
+function multiplyPaths(frame: RegexFrame, factor: number): boolean {
+  if (factor <= 1) return true
+  frame.branchPaths *= factor
+  return frame.branchPaths <= MAX_BACKTRACK_PATHS
+}
+
+function commitBranch(frame: RegexFrame): boolean {
   frame.groupLeading = unionCharSets(frame.groupLeading, frame.branchLeadingRepeating)
   frame.groupTrailing = unionCharSets(frame.groupTrailing, frame.lastRepeating)
   frame.groupNullable = frame.groupNullable || frame.branchNullable
+  frame.groupPaths += frame.branchPaths
+  return frame.groupPaths <= MAX_BACKTRACK_PATHS
 }
 
 type PushedElement = {
@@ -405,7 +419,6 @@ export type SafeRegexOptions = {
  * replacement syntax cannot express safely. The message never echoes the
  * pattern or the engine error text. */
 export function safeRegex(pattern: string, options?: SafeRegexOptions): boolean {
-  if (/\\[1-9]/.test(pattern) || /\(\?<[=!]/.test(pattern)) return false
   const ignoreCase = options?.ignoreCase === true
   const root = createFrame(false)
   const frames: RegexFrame[] = [root]
@@ -419,6 +432,7 @@ export function safeRegex(pattern: string, options?: SafeRegexOptions): boolean 
       let next = at + 1
       if (next >= pattern.length) return false
       const escaped = pattern[next]
+      if (escaped >= '1' && escaped <= '9') return false
       if (escaped === 'b' || escaped === 'B') {
         // Zero-width boundary assertions never clear `lastRepeating` so
         // overlapping quantifiers like `a+\Ba+` and `\w+\B\w+` stay rejected.
@@ -475,7 +489,7 @@ export function safeRegex(pattern: string, options?: SafeRegexOptions): boolean 
       }
       const q = readQuantifier(pattern, next)
       if (q.invalid) return false
-      if (q.optional && ++optionalCount > MAX_OPTIONAL_QUANTIFIERS) return false
+      if (q.optional && (++optionalCount > MAX_OPTIONAL_QUANTIFIERS || !multiplyPaths(current(), 2))) return false
       const ok = pushElement(current(), {
         leadingRepeating: q.repeating ? charset : null,
         trailingRepeating: q.repeating ? charset : null,
@@ -493,7 +507,7 @@ export function safeRegex(pattern: string, options?: SafeRegexOptions): boolean 
       if (!parsed) return false
       const q = readQuantifier(pattern, parsed.next)
       if (q.invalid) return false
-      if (q.optional && ++optionalCount > MAX_OPTIONAL_QUANTIFIERS) return false
+      if (q.optional && (++optionalCount > MAX_OPTIONAL_QUANTIFIERS || !multiplyPaths(current(), 2))) return false
       const ok = pushElement(current(), {
         leadingRepeating: q.repeating ? parsed.charset : null,
         trailingRepeating: q.repeating ? parsed.charset : null,
@@ -510,13 +524,20 @@ export function safeRegex(pattern: string, options?: SafeRegexOptions): boolean 
       let next = at + 1
       let zeroWidth = false
       if (pattern[next] === '?') {
-        if (pattern[next + 1] === '<') {
+        const kind = pattern[next + 1]
+        if (kind === ':' || kind === '=' || kind === '!') {
+          if (kind === '=' || kind === '!') zeroWidth = true
+          next += 2
+        } else if (kind === '<') {
+          const after = pattern[next + 2]
+          if (after === '=' || after === '!') return false
           const close = pattern.indexOf('>', next + 2)
-          if (close < 0) return false
+          if (close <= next + 2) return false
           next = close + 1
         } else {
-          if (pattern[next + 1] === '=' || pattern[next + 1] === '!') zeroWidth = true
-          next += 2
+          // Reject ES2025 inline modifier groups (`(?i:...)`) and unknown `(?...)`
+          // extensions fail-closed rather than silently dropping flags.
+          return false
         }
       }
       if (next > pattern.length) return false
@@ -529,7 +550,7 @@ export function safeRegex(pattern: string, options?: SafeRegexOptions): boolean 
       if (frames.length === 1) return false
       const frame = frames.pop()
       if (!frame) return false
-      commitBranch(frame)
+      if (!commitBranch(frame)) return false
       const q = readQuantifier(pattern, at + 1)
       if (q.invalid) return false
       if (q.optional && ++optionalCount > MAX_OPTIONAL_QUANTIFIERS) return false
@@ -540,6 +561,8 @@ export function safeRegex(pattern: string, options?: SafeRegexOptions): boolean 
         return false
       }
       const parent = frames[frames.length - 1]
+      const factor = q.optional ? frame.groupPaths + 1 : frame.groupPaths
+      if (!multiplyPaths(parent, factor)) return false
       if (frame.zeroWidth) {
         // Zero-width lookaheads never wipe out `parent.lastRepeating` (so
         // `a+(?=a)a+` remains rejected), but propagate inner complexity upward.
@@ -571,8 +594,9 @@ export function safeRegex(pattern: string, options?: SafeRegexOptions): boolean 
 
     if (char === '|') {
       const frame = current()
-      commitBranch(frame)
+      if (!commitBranch(frame)) return false
       frame.alternation = true
+      frame.branchPaths = 1
       frame.branchNullable = true
       frame.branchLeadingRepeating = null
       frame.lastRepeating = null
@@ -598,7 +622,7 @@ export function safeRegex(pattern: string, options?: SafeRegexOptions): boolean 
     const charset = char === '.' ? ANY_SET : singleCharSet(pattern.slice(at, at + step), ignoreCase)
     const q = readQuantifier(pattern, at + step)
     if (q.invalid) return false
-    if (q.optional && ++optionalCount > MAX_OPTIONAL_QUANTIFIERS) return false
+    if (q.optional && (++optionalCount > MAX_OPTIONAL_QUANTIFIERS || !multiplyPaths(current(), 2))) return false
     const ok = pushElement(current(), {
       leadingRepeating: q.repeating ? charset : null,
       trailingRepeating: q.repeating ? charset : null,
@@ -610,5 +634,5 @@ export function safeRegex(pattern: string, options?: SafeRegexOptions): boolean 
     at = q.next
   }
 
-  return frames.length === 1
+  return frames.length === 1 && commitBranch(root)
 }

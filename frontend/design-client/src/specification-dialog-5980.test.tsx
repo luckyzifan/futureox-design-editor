@@ -44,7 +44,7 @@ function setFieldValue(el: HTMLInputElement | HTMLTextAreaElement, value: string
 }
 
 function findButton(text: string) {
-  return Array.from(host!.querySelectorAll('button')).find(button => button.textContent === text) as HTMLButtonElement | undefined
+  return Array.from(document.querySelectorAll('button')).find(button => button.textContent === text) as HTMLButtonElement | undefined
 }
 
 beforeEach(() => {
@@ -83,11 +83,11 @@ describe('#5980 SpecificationDialog and spec Markdown export', () => {
         />,
       )
     })
-    const textarea = host!.querySelector('textarea')!
+    const textarea = document.querySelector<HTMLTextAreaElement>('.specification-editor textarea')!
     await act(async () => {
       setFieldValue(textarea, `Jump to [Page2Target](layer:${target.id})`)
     })
-    const pill = host!.querySelector<HTMLButtonElement>(`button[data-layer-ref="${target.id}"]`)
+    const pill = document.querySelector<HTMLButtonElement>(`button[data-layer-ref="${target.id}"]`)
     expect(pill).not.toBeNull()
     await act(async () => { pill!.click() })
     expect(editor.state.page).toBe(page2)
@@ -126,8 +126,8 @@ describe('#5980 SpecificationDialog and spec Markdown export', () => {
         />,
       )
     })
-    const nameInput = host!.querySelector('input')!
-    const textarea = host!.querySelector('textarea')!
+    const nameInput = document.querySelector<HTMLInputElement>('.specification-editor input')!
+    const textarea = document.querySelector<HTMLTextAreaElement>('.specification-editor textarea')!
     await act(async () => {
       setFieldValue(nameInput, 'Normal Spec')
       setFieldValue(textarea, '# Normal\n\nBody')
@@ -163,11 +163,11 @@ describe('#5980 SpecificationDialog and spec Markdown export', () => {
         />,
       )
     })
-    const textarea = host!.querySelector('textarea')!
+    const textarea = document.querySelector<HTMLTextAreaElement>('.specification-editor textarea')!
     await act(async () => {
       setFieldValue(textarea, `Updated [Page2Target](layer:${target.id})`)
     })
-    const pill = host!.querySelector<HTMLButtonElement>(`button[data-layer-ref="${target.id}"]`)
+    const pill = document.querySelector<HTMLButtonElement>(`button[data-layer-ref="${target.id}"]`)
     expect(pill).not.toBeNull()
     await act(async () => { pill!.click() })
     expect(editor.state.page).toBe(page2)

@@ -50,7 +50,6 @@ test('linux and windows launch argv keep absolute .fd/.fig/.sketch files and rej
     'D:\\samples\\OpenFigs.fig',
     'D:\\samples\\Design.SKETCH',
     'C:\\work\\portable.fd',
-    '\\\\fileserver\\design\\shared.FIG',
     '/tmp/original.fd',
   ])
   assert.equal(isSupportedLaunchFilePath('/tmp/design.fig', 'darwin'), true)

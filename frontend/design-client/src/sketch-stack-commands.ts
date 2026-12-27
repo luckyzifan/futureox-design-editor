@@ -92,7 +92,7 @@ export function sketchStackMenuState(editor: Editor): SketchStackMenuState {
     !ids.length ||
     lockedSelectionIds(editor).length ||
     ids.some(id => protectedNodeReason(doc, id, protectedScope) !== null) ||
-    !ids.every(id => isStack(doc.nodes[id]) && !doc.nodes[id].instance)
+    !ids.every(id => isStack(doc.nodes[id]) && !doc.nodes[id].instance && !doc.nodes[id].instanceOrigin)
   ) {
     return { active: false }
   }
@@ -568,6 +568,7 @@ function wrapStackArrowChildren(
     return crossKey > 0 ? B.line - A.line || B.main - A.main : A.line - B.line || A.main - B.main
   })
   if (!moving.length) return undefined
+  const visualIndex = new Map(visual.map((id, index) => [id, index]))
   const working = sorted.map(line => [...line])
   let changed = false
   for (const id of moving) {
@@ -578,11 +579,11 @@ function wrapStackArrowChildren(
     const originIndex = working[from.line].indexOf(id)
     if (originIndex < 0) continue
     if (!edge) {
-      // Swap with the item nearest the same main-axis column/row on the adjacent line.
+      // Swap with the unselected item nearest the same main-axis column/row on the adjacent line.
       const destination = working[target]
       let nearest = -1, nearestDistance = Infinity
       destination.forEach((other, index) => {
-        if (other === id) return
+        if (other === id || selected.has(other)) return
         const distance = Math.abs(mainCenter(other) - from.main)
         if (distance < nearestDistance - 1e-6) { nearest = index; nearestDistance = distance }
       })
@@ -596,7 +597,12 @@ function wrapStackArrowChildren(
     }
     working[from.line].splice(originIndex, 1)
     const destination = working[target] ?? (working[target] = [])
-    const at = destination.findIndex(other => mainCenter(other) > from.main + 1e-6)
+    const idOrder = visualIndex.get(id) ?? 0
+    const at = destination.findIndex(other => {
+      const otherMain = mainCenter(other)
+      if (otherMain > from.main + 1e-6) return true
+      return Math.abs(otherMain - from.main) <= 1e-6 && (visualIndex.get(other) ?? 0) > idOrder
+    })
     destination.splice(at < 0 ? destination.length : at, 0, id)
     changed = true
   }

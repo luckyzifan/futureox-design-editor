@@ -3,6 +3,7 @@ import { allParents, type ParentMap } from './geometry'
 import { projectedNode } from './immutable-document'
 import { isEffectivelyLocked } from './layer-lock'
 import type { BooleanOperandOperation, DesignDocument, DesignNode } from './model'
+import { commitPendingEdits } from './pending-edits'
 import { createProtectedNodeScope, protectedNodeReason } from './protected-node'
 
 export const BOOLEAN_OPERAND_OPERATIONS: readonly BooleanOperandOperation[] = Object.freeze([
@@ -220,6 +221,8 @@ export function setBooleanOperandOperation(
   operation: BooleanOperandOperation,
 ): boolean {
   if (!isBooleanOperandOperation(operation)) return false
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return false
+  if (!commitPendingEdits(editor)) return false
   if (editor.readOnly || editor.state.busy || editor.interactionActive) return false
   const doc = editor.state.doc
   const parents = editor.parentMap(doc)

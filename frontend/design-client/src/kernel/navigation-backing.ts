@@ -125,15 +125,14 @@ export function canProjectCoalescedZoom(
   canProjectOutward = false,
 ) {
   if (!backing || backing.interaction ||
-      ![live.x, live.y, live.zoom, committed.x, committed.y, committed.zoom, width, height].every(Number.isFinite) ||
-      width <= 0 || height <= 0 || live.zoom <= 0 ||
+      ![live.x, live.y, live.zoom, committed.x, committed.y, committed.zoom, backing.view.zoom, width, height].every(Number.isFinite) ||
+      width <= 0 || height <= 0 || live.zoom <= 0 || backing.view.zoom <= 0 ||
       (live.x === committed.x && live.y === committed.y && live.zoom === committed.zoom) ||
       live.zoom === committed.zoom ||
       !previewCameraScaleWithinLimit(backing.view.zoom, live.zoom)) return false
   const target: CameraWindow = { view: live, width, height }
   if (live.zoom >= backing.view.zoom) return hasFullPixels(backing, target)
-  return canProjectOutward && (!backing.preview ||
-    (backing.previewGaps !== undefined && backing.previewGaps.length <= MAX_NAVIGATION_GAPS))
+  return canProjectOutward && (!backing.preview || backing.previewGaps?.length === 0)
 }
 
 /** During active zoom, CSS reprojection already places an accepted frame when

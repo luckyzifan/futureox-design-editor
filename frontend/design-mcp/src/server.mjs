@@ -287,7 +287,7 @@ export class DesignMcpServer {
     try { result = this.dispatch(method, message.params ?? {}, { signal: state.controller.signal, requestId: id, ...(modern ? { modern: true, requestMetadata } : {}) }) }
     catch (error) { result = Promise.reject(error) }
     const respond = envelope => {
-      const authorizationSignal = envelope.result && ['tools/list', 'tools/call', 'resources/list', 'resources/read'].includes(method) ? this.backendTerminalSignal : undefined
+      const authorizationSignal = envelope.result && ['tools/list', 'tools/call', 'resources/list', 'resources/read', 'resources/templates/list', 'prompts/list', 'prompts/get'].includes(method) ? this.backendTerminalSignal : undefined
       if (!modern) return this.write(envelope, { authorizationSignal })
       clearTimeout(state.timer)
       return this.write(envelope, {
@@ -354,7 +354,7 @@ export class DesignMcpServer {
       this.noCursor(params)
       return { resources: [{ uri: CAPABILITIES_URI, name: 'automation-capabilities', title: 'Live design operation capabilities', description: 'Live operation schemas and transport limits. No rendering support is implied.', mimeType: 'application/json' }, ...(context.modern ? [] : this.artifacts.list())] }
     }
-    if (method === 'resources/templates/list') { this.noCursor(params); return { resourceTemplates: [] } }
+    if (method === 'resources/templates/list') { this.assertBackendSession(); this.noCursor(params); return { resourceTemplates: [] } }
     if (method === 'resources/read') {
       this.assertBackendSession()
       if (params.uri !== CAPABILITIES_URI) {
@@ -367,8 +367,9 @@ export class DesignMcpServer {
         return { contents: [{ uri: CAPABILITIES_URI, mimeType: 'application/json', text: JSON.stringify({ protocolVersion: context.modern ? MODERN_PROTOCOL_VERSION : PROTOCOL_VERSION, limits: this.limits, collaboration: LOCAL_COLLABORATION_SCOPE, tools }) }] }
       })
     }
-    if (method === 'prompts/list') { this.noCursor(params); return { prompts: this.designPrompts ? DESIGN_PROMPTS : [] } }
+    if (method === 'prompts/list') { this.assertBackendSession(); this.noCursor(params); return { prompts: this.designPrompts ? DESIGN_PROMPTS : [] } }
     if (method === 'prompts/get') {
+      this.assertBackendSession()
       if (!this.designPrompts) throw invalid('No prompts are available in this catalog')
       try { return getDesignPrompt(params.name, params.arguments) }
       catch (error) { throw invalid(error.message) }
@@ -423,8 +424,8 @@ export class DesignMcpServer {
       // A backend may finish after cancellation or disconnect. Do not repopulate
       // a cleared cache, or evict an earlier resource for an abandoned result.
       if (this.closed || context.signal.aborted) throw context.signal.reason ?? new Error('MCP session closed')
-      if (this.backendTerminalSignal?.aborted) throw Object.assign(new Error('Backend authorization session ended; export resources expired. The operation may already have completed; do not blindly retry a mutation.'), { code: 'backend_session_ended' })
-      if (!isRecord(value) || typeof value.ok !== 'boolean' || (value.ok && !('result' in value)) || (!value.ok && (!isRecord(value.error) || typeof value.error.message !== 'string'))) throw new Error('Backend returned an invalid operation response')
+      if (this.backendTerminalSignal?.aborted) throw Object.assign(new Error('Backend authorization session ended; export resources expired. The operation may already have completed; do not blindly retry a mutation.'), { code: 'backend_session_ended', exposeMessage: true })
+      if (!isRecord(value) || typeof value.ok !== 'boolean' || (value.ok && !('result' in value)) || (!value.ok && (!isRecord(value.error) || typeof value.error.message !== 'string'))) throw Object.assign(new Error('Backend returned an invalid operation response'), { code: 'invalid_backend', exposeMessage: true })
       const isError = value.ok === false
       const unprojected = value
       const projected = this.artifacts.prepare(value)
@@ -459,18 +460,20 @@ export class DesignMcpServer {
         response.content.push(preview)
         responseBytes += 1 + Buffer.byteLength(JSON.stringify(preview))
       }
-      if (responseBytes > this.limits.toolResponseBytes - 2048) throw Object.assign(new Error('Tool result exceeds the 256 KiB model-context budget; narrow the selection or page the query. Large export bytes must be retrieved through resources/read. The operation may already have completed; inspect the revision before retrying a write.'), { code: 'result_too_large' })
+      if (responseBytes > this.limits.toolResponseBytes - 2048) throw Object.assign(new Error('Tool result exceeds the 256 KiB model-context budget; narrow the selection or page the query. Large export bytes must be retrieved through resources/read. The operation may already have completed; inspect the revision before retrying a write.'), { code: 'result_too_large', exposeMessage: true })
       projected.commit?.()
       return response
     } catch (error) {
       if (this.closed || context.signal.aborted) throw error
       // Execution failures are tool results; malformed protocol/tool names are JSON-RPC errors.
+      // Only surface explicitly marked safe errors; never leak raw host/FS messages or paths.
+      const safe = error?.exposeMessage === true
       const value = {
         ok: false,
         error: {
-          code: typeof error?.code === 'string' ? error.code.slice(0, 128) : 'BACKEND_ERROR',
-          ...(typeof error?.feature === 'string' ? { feature: error.feature.slice(0, 128) } : {}),
-          message: typeof error?.message === 'string' ? error.message.slice(0, 1024) : 'Design operation failed',
+          code: safe && typeof error?.code === 'string' ? error.code.slice(0, 128) : 'BACKEND_ERROR',
+          ...(safe && typeof error?.feature === 'string' ? { feature: error.feature.slice(0, 128) } : {}),
+          message: safe && typeof error?.message === 'string' ? error.message.slice(0, 1024) : 'Design operation failed',
         },
       }
       return { content: [{ type: 'text', text: JSON.stringify(value) }], structuredContent: value, isError: true }

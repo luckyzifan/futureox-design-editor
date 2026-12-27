@@ -2,7 +2,7 @@ import { validColor } from '../../color'
 import { variableValue } from '../../design-system'
 import { createSketchSwatch, SKETCH_COLORS_COLLECTION } from '../../sketch-swatch'
 import type { DesignDocument } from '../../model'
-import { deleteVariable } from '../../variable-editing'
+import { deleteVariable, variableReferences } from '../../variable-editing'
 import { PluginApiError } from './errors'
 
 export const SKETCH_PALETTES_MANIFEST_ID = 'com.andrewfiorillo.sketch.sketch-palettes'
@@ -381,7 +381,41 @@ export function loadSketchPaletteColors(document: DesignDocument, rawColors: unk
   return colors.length
 }
 
-/** Remove all local Sketch color swatches. Referenced swatches fail closed. */
+function containsExactSwatchId(
+  value: unknown,
+  upperIds: ReadonlySet<string>,
+  seen: Set<object>,
+  depth = 0,
+): boolean {
+  if (depth > 32 || value === null || value === undefined) return false
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (!trimmed) return false
+    if (upperIds.has(trimmed.toUpperCase())) return true
+    if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed)
+        return containsExactSwatchId(parsed, upperIds, seen, depth + 1)
+      } catch {
+        return false
+      }
+    }
+    return false
+  }
+  if (typeof value !== 'object') return false
+  if (seen.has(value)) return false
+  seen.add(value)
+  if (Array.isArray(value)) {
+    return value.some(item => containsExactSwatchId(item, upperIds, seen, depth + 1))
+  }
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (upperIds.has(key.toUpperCase())) return true
+    if (containsExactSwatchId(entry, upperIds, seen, depth + 1)) return true
+  }
+  return false
+}
+
+/** Remove all local Sketch color swatches atomically. Referenced swatches fail closed before any mutation. */
 export function clearSketchPaletteColors(document: DesignDocument): number {
   const system = document.designSystem
   if (!system) return 0
@@ -391,12 +425,17 @@ export function clearSketchPaletteColors(document: DesignDocument): number {
   if (!ids.length) return 0
   const tables = system.sketchContainers
   if (tables) {
+    const upperIds = new Set(ids.map(id => id.toUpperCase()))
     for (const key of ['nodeMetadata', 'sharedStyleFidelity', 'foreignLayerStyles', 'foreignTextStyles', 'foreignSymbols']) {
       if (!tables[key]) continue
-      const raw = JSON.stringify(tables[key]).toUpperCase()
-      if (ids.some(id => raw.includes(id.toUpperCase()))) {
+      if (containsExactSwatchId(tables[key], upperIds, new Set())) {
         throw new PluginApiError('unsupported_api', 'Clear Palette cannot remove local color swatches referenced by preserved Sketch metadata')
       }
+    }
+  }
+  for (const id of ids) {
+    if (variableReferences(document, id).length > 0) {
+      throw new PluginApiError('unsupported_api', 'Clear Palette cannot remove local color swatches that are referenced by layers, styles, or prototypes')
     }
   }
   for (const id of ids) {

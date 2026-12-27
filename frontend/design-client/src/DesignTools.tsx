@@ -23,8 +23,9 @@ import { DeferredPanel } from './deferred-panel'
 import { loadPrototypePlayer, loadVariablesPanel } from './design-tools-loaders'
 import { commitPendingEdits } from './pending-edits'
 import { useMemo, useRef, useState } from 'react'
-import { useEditorPanelSlice } from './editor-selectors'
+import { useEditorPanelSlice, useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
+import { isProtectedPage } from './fig-document'
 import { hasExtendedPrototypeTriggers, uid, type DesignDocument } from './model'
 import { variableVisibleForBinding } from './variable-editing'
 import { sharedStyleValue } from './shared-style-value'
@@ -309,7 +310,8 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
   const selectedIds = selectedNodes.map(node => node.id)
   const allSelectedFrames = selectedNodes.length > 0 && selectedNodes.every(node => node.kind === 'frame')
   const docParents = editor.parentMap(doc)
-  const selectedHasLocked = editor.readOnly || selectedNodes.some(node => protectedPrototypeSource(doc, node.id, docParents))
+  const readOnly = useEditorReadOnly(editor)
+  const selectedHasLocked = readOnly || isProtectedPage(doc, page) || selectedNodes.some(node => protectedPrototypeSource(doc, node.id, docParents))
   const prototypeVariables = prototypeVariableChoices(system)
   const hasSystemVariables = prototypeVariables.length > 0
   const hasSystemCollections = Object.values(system.collections).some(col => col.modes.length > 0)
@@ -613,8 +615,11 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                             { value: 'both', label: tr('双向滚动') },
                           ]}
                           onChange={overflow => {
-                            if (overflow === 'mixed') return
-                            editor.updateProperties(selectedIds, frame => { frame.prototypeOverflow = overflow }, '设置原型溢出滚动')
+                            if (overflow === 'mixed' || selectedHasLocked || editor.readOnly) return
+                            editor.updateProperties(selectedIds, (frame, draft) => {
+                              if (isProtectedPage(draft, page) || protectedPrototypeSource(draft, frame.id)) return
+                              frame.prototypeOverflow = overflow
+                            }, '设置原型溢出滚动')
                           }}
                         />
                       </label>
@@ -635,8 +640,10 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                             })),
                           ]}
                           onChange={preset => {
-                            if (preset === 'mixed') return
+                            if (preset === 'mixed' || selectedHasLocked || editor.readOnly) return
                             editor.change('设置演示设备外框', draft => {
+                              const draftParents = allParents(draft)
+                              if (isProtectedPage(draft, page) || selectedIds.some(id => protectedPrototypeSource(draft, id, draftParents))) return
                               for (const id of selectedIds) {
                                 const frame = draft.nodes[id]
                                 if (frame) writePrototypeDevicePreset(draft, frame, preset)
@@ -661,8 +668,11 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                         { value: 'sticky', label: locale === 'en' ? 'Sticky' : '吸顶' },
                       ]}
                       onChange={behavior => {
-                        if (behavior === 'mixed') return
-                        editor.updateProperties(selectedIds, (layer, draft) => { assignPrototypeScrollBehavior(layer, behavior, draft) }, '设置滚动定位行为')
+                        if (behavior === 'mixed' || selectedHasLocked || editor.readOnly) return
+                        editor.updateProperties(selectedIds, (layer, draft) => {
+                          if (isProtectedPage(draft, page) || protectedPrototypeSource(draft, layer.id)) return
+                          assignPrototypeScrollBehavior(layer, behavior, draft)
+                        }, '设置滚动定位行为')
                       }}
                     />
                   </label>}
@@ -1090,6 +1100,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           {a.kind === 'open-link' && (
                             <PrototypeOpenLinkEditor
                               editor={editor}
+                              resetKey={`${n.id}:${i}:${j}`}
                               url={a.url}
                               openInNewTab={a.openInNewTab}
                               urlLabel={locale === 'en' ? 'External URL' : '外部链接地址'}
@@ -1485,7 +1496,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               [['easing', 'string'], 'transitionEasingVar', locale === 'en' ? 'Easing variable' : '缓动变量'],
                             ] as const).map(([kinds, key, label]) => {
                               const compatible = Object.entries(system.variables).filter(([id, variable]) =>
-                                (kinds as readonly string[]).includes(variable.kind) || id === a[key])
+                                id === a[key] || ((kinds as readonly string[]).includes(variable.kind) && variable.scopes?.length !== 0))
                               if (!compatible.length) return null
                               return <AppSelect key={key} ariaLabel={label} disabled={selectedHasLocked} value={a[key] || ''}
                                 options={[
@@ -1805,7 +1816,9 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                 value={a.targetVariable || ''}
                                 options={[
                                   { value: '', label: tr('无目标变量') },
-                                  ...Object.entries(system.variables).map(([id, v]) => ({ value: id, label: v.name })),
+                                  ...Object.entries(system.variables)
+                                    .filter(([id, v]) => id === a.targetVariable || v.scopes?.length !== 0)
+                                    .map(([id, v]) => ({ value: id, label: v.name })),
                                 ]}
                                 onChange={(next) =>
                                   action(i, j, (x) => {

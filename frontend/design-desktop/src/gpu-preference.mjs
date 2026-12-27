@@ -90,8 +90,10 @@ const WINDOWS_SHADER_CACHE_FEATURE = GPU_SHADER_CACHE_FEATURES[0]
  * Windows GPU launch enables `AggressiveShaderCacheLimits` while preserving
  * existing `enable-features` entries and respecting `disable-features`. */
 export function applyWindowsShaderCacheFeatures(commandLine, value, { platform, cpuOnly }) {
-  if (platform !== 'win32' || cpuOnly || value === undefined || value === 'auto' || value === 'off') return
-  if (value !== 'on') throw new TypeError('CORE_GPU_SHADER_CACHE_LIMITS must be auto, on or off')
+  if (value !== undefined && (typeof value !== 'string' || !GPU_SHADER_CACHE_LIMITS.includes(value))) {
+    throw new TypeError('CORE_GPU_SHADER_CACHE_LIMITS must be auto, on or off')
+  }
+  if (platform !== 'win32' || cpuOnly || value !== 'on') return
   const features = name => commandLine.getSwitchValue(name).split(',').map(entry => entry.trim()).filter(Boolean)
   const includesCacheFeature = entries => entries.some(entry => entry.split(/[<:]/, 1)[0] === WINDOWS_SHADER_CACHE_FEATURE)
   const enabled = features('enable-features')

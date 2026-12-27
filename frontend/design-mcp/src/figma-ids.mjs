@@ -115,9 +115,15 @@ export function spokenNodeId(localId, pages) {
     pagesOnly = cached.map
   } else pagesOnly = pageIdMap(pages)
   if (pagesOnly.localToFigma.has(localId)) return pagesOnly.localToFigma.get(localId)
-  if (isSimpleNodeId(localId)) return normalizeNodeId(localId)
-  if (isMetadataNodeId(localId)) return normalizeNodeId(localId)
-  return syntheticNodeId(localId)
+  if (isSimpleNodeId(localId) || isMetadataNodeId(localId)) {
+    const normalized = normalizeNodeId(localId)
+    if (!pagesOnly.figmaToLocal.has(normalized)) return normalized
+  }
+  let candidate = syntheticNodeId(localId)
+  for (let attempt = 1; pagesOnly.figmaToLocal.has(candidate); attempt += 1) {
+    candidate = syntheticNodeId(`${localId}\0${attempt}`)
+  }
+  return candidate
 }
 
 // Strip XML 1.0 illegal control chars, noncharacters (U+FFFE/U+FFFF), and lone surrogates.

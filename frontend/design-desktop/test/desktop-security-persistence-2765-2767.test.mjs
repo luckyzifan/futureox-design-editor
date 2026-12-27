@@ -25,6 +25,7 @@ import {
   resolveSpawnSpec,
 } from '../src/external-mcp-host.mjs'
 import { createVideoEncoder, pngFrameBuffers } from '../src/ffmpeg-encode.mjs'
+import { PNG } from './product-export-fixtures.mjs'
 import { LargeDocumentHost } from '../src/large-document.mjs'
 import {
   LEGACY_MIGRATION_MARKER,
@@ -721,7 +722,6 @@ test('#2767: ffmpeg-encode checks frame length before Buffer.from and scrubs std
   assert.throws(() => pngFrameBuffers(['not-a-typed-array']), /bounded PNG/)
   assert.throws(() => pngFrameBuffers([new Uint8Array(9 * 1024 * 1024)]), /bounded PNG/)
 
-  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 1, 2, 3])
   const encoder = createVideoEncoder({
     getSidecar: () => ({
       async request() {
@@ -731,9 +731,9 @@ test('#2767: ffmpeg-encode checks frame length before Buffer.from and scrubs std
         )
       },
     }),
-    resolvePath: () => ({ path: '/opt/futureox/ffmpeg', source: 'bundled' }),
+    resolvePath: () => ({ path: path.resolve('ffmpeg-test-fixture'), source: 'bundled' }),
   })
-  const failed = await encoder.encode({ format: 'mp4', fps: 24, frames: [png] })
+  const failed = await encoder.encode({ format: 'mp4', fps: 24, frames: [PNG] })
   assert.equal(failed.status, 'error')
   assert.equal(failed.code, 'VIDEO_ENCODE_FAILED')
   assert.equal(failed.message.includes('/var/folders'), false)

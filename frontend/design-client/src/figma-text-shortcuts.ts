@@ -39,8 +39,9 @@ const labels: Record<FigmaTextCommand, string> = {
 }
 const roundDesign = (value: number) => Math.round(value * 1e6) / 1e6
 function stepFontSize(size: number, delta: 1 | -1) {
-  const next = size + delta
-  return next >= 1 && next <= 4096 ? next : undefined
+  if (!Number.isFinite(size)) return undefined
+  const next = Math.min(4096, Math.max(1, roundDesign(size + delta)))
+  return next === size ? undefined : next
 }
 const MIN_WEIGHT_STEP = 100
 const MAX_WEIGHT_STEP = 900
@@ -336,11 +337,18 @@ export function commitTextIndentation(
   range: 'all' | readonly [number, number],
   direction: 1 | -1,
 ): boolean {
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return false
   const { doc, version } = editor.state
   const target = doc.nodes[nodeId]
-  if (!target || target.kind !== 'text' || isEffectivelyLocked(doc, nodeId, editor.parentMap(doc))) return false
+  if (!target || target.kind !== 'text' || target.locked || isEffectivelyLocked(doc, nodeId, editor.parentMap(doc))) return false
+  const mode = interfacePreference.getSnapshot().uiMode
   const label = direction > 0 ? '增加缩进' : '减少缩进'
-  editor.update([nodeId], node => {
+  editor.update([nodeId], (node, draft) => {
+    if (mode === 'figma' && node.styleRefs?.textStyle) {
+      const probe = probeTextNodeWithStyle(node, draft)
+      if (!adjustTextIndentation(probe, range, direction)) return
+      detachSharedStyleFieldInDraft(node, 'textStyle', draft)
+    }
     const changed = adjustTextIndentation(node, range, direction)
     if (changed) {
       unbindNodeProperties(node, ['textStyle.paragraphIndent'])
@@ -358,8 +366,14 @@ export function applySelectionTextIndentation(editor: Editor, direction: 1 | -1)
     return !!target && target.kind === 'text' && !isEffectivelyLocked(doc, id, parents)
   })
   if (!ids.length) return false
+  const mode = interfacePreference.getSnapshot().uiMode
   const label = direction > 0 ? '增加缩进' : '减少缩进'
-  editor.update(ids, node => {
+  editor.update(ids, (node, draft) => {
+    if (mode === 'figma' && node.styleRefs?.textStyle) {
+      const probe = probeTextNodeWithStyle(node, draft)
+      if (!adjustTextIndentation(probe, 'all', direction)) return
+      detachSharedStyleFieldInDraft(node, 'textStyle', draft)
+    }
     const changed = adjustTextIndentation(node, 'all', direction)
     if (changed) {
       unbindNodeProperties(node, ['textStyle.paragraphIndent'])

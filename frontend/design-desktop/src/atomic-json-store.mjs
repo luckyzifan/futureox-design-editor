@@ -1,10 +1,12 @@
 // Shared fail-closed local JSON store for desktop host services (mode 0o600 atomic writes).
-import { readFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { lstat, open } from 'node:fs/promises'
 import { writeFileAtomic } from './atomic-replace.mjs'
 
 // Host errors are shown to users and logs. Filesystem failures carry absolute
-// paths and temp-file names, so only authored host codes keep their message.
-const PATH_LEAK = /(^|[\s'"(])(?:[A-Za-z]:[\\/]|\/|~\/)[^\s'")]*/m
+// paths, file:// URLs, UNC shares, and temp-file names, so only authored host
+// codes keep their message.
+const PATH_LEAK = /(?:^|[\s'"(:=\[{,<])(?:[A-Za-z]:[\\/]|\\\\|\/|~\/|file:\/\/)[^\s'")]*/im
 export function createHostErrorFormatter(defaultCode, defaultMessage) {
   const safeMessage = error => {
     const message = typeof error?.message === 'string' ? error.message : ''
@@ -46,7 +48,41 @@ export function createAtomicJsonStore({
       cache = emptyState(); cacheKey = key
       return cache
     }
-    const raw = await readFile(file, 'utf8').catch(err => (err?.code === 'ENOENT' ? '' : Promise.reject(err)))
+    let stat
+    try {
+      stat = await lstat(file)
+    } catch (err) {
+      if (err?.code === 'ENOENT') {
+        cache = emptyState(); cacheKey = key
+        return cache
+      }
+      throw err
+    }
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      throw Object.assign(new Error(invalidMessage), { code: corruptCode })
+    }
+    const flags = constants.O_RDONLY | (process.platform === 'win32' ? 0 : (constants.O_NOFOLLOW || 0))
+    let raw = ''
+    let handle
+    try {
+      handle = await open(file, flags)
+      const opened = await handle.stat()
+      if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino) {
+        throw Object.assign(new Error(invalidMessage), { code: corruptCode })
+      }
+      raw = await handle.readFile('utf8')
+    } catch (err) {
+      if (err?.code === 'ENOENT') {
+        cache = emptyState(); cacheKey = key
+        return cache
+      }
+      if (err?.code === 'ELOOP') {
+        throw Object.assign(new Error(invalidMessage), { code: corruptCode })
+      }
+      throw err
+    } finally {
+      await handle?.close().catch(() => {})
+    }
     if (!raw.trim()) {
       cache = emptyState(); cacheKey = key
       return cache
@@ -67,6 +103,12 @@ export function createAtomicJsonStore({
   async function persist(state) {
     const file = filePath()
     if (file) {
+      let existing = null
+      try { existing = await lstat(file) }
+      catch (err) { if (err?.code !== 'ENOENT') throw err }
+      if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
+        throw Object.assign(new Error(invalidMessage), { code: corruptCode })
+      }
       await writeFileAtomic(file, JSON.stringify(state, null, 2), { mode: 0o600 })
     }
     cache = state; cacheKey = file ?? null

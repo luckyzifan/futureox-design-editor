@@ -27,9 +27,9 @@ export function wholeRowsMaxHeight(element: HTMLElement, available: number) {
   const borderTop = parseFloat(style?.borderTopWidth ?? '') || 0
   const borderBottom = parseFloat(style?.borderBottomWidth ?? '') || 0
   if (element.scrollHeight + borderTop + borderBottom <= available) return available
-  const rows = Array.from(element.children, row => typeof HTMLElement !== 'undefined' && row instanceof HTMLElement
-    ? { top: row.offsetTop, height: row.offsetHeight }
-    : { top: 0, height: 0 })
+  const rows = Array.from(element.children)
+    .filter((row): row is HTMLElement => typeof HTMLElement !== 'undefined' && row instanceof HTMLElement && !row.classList.contains('menu-scroll-hint'))
+    .map(row => ({ top: row.offsetTop, height: row.offsetHeight }))
   const bounded = wholeRowsHeight(rows, available - borderTop - borderBottom, 0)
   return bounded > 0 ? Math.min(available, bounded + borderTop + borderBottom) : available
 }

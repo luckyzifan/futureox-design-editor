@@ -1,6 +1,6 @@
 import { isSketchFrameFillIncludedInExport } from './export-metadata'
-import { allParents, scene } from './geometry'
-import type { DesignDocument, DesignNode } from './model'
+import { allParents, multiply, scene } from './geometry'
+import type { Bounds, DesignDocument, DesignNode, Matrix } from './model'
 import { effectivePrototypeInteractions, type Interaction, type PrototypeAction } from './prototype'
 import type { DeviceFramePreset } from './prototype-device'
 import { outerPrototypeFrame, prototypeFlowsOnPage } from './prototype-flows'
@@ -57,8 +57,9 @@ export function computeFigmaPreviewMetrics(input: {
 
 /** Scale four authored corner radii into a CSS border-radius shorthand. */
 export function previewFrameRadiiCss(radii: readonly number[], zoom: number): string | undefined {
-  if (!radii.length) return undefined
+  if (!radii.length || !Number.isFinite(zoom) || zoom <= 0) return undefined
   const scaled = radii.slice(0, 4).map(radius => Math.max(0, Number.isFinite(radius) ? radius : 0) * zoom)
+  if (scaled.some(radius => !Number.isFinite(radius))) return undefined
   return scaled.some(radius => radius > 0) ? scaled.map(radius => `${radius}px`).join(' ') : undefined
 }
 
@@ -216,11 +217,19 @@ export function shouldUseTransparentOverlay(
 ): boolean {
   if (!node) return false
   const omit = sketch && !isSketchFrameFillIncludedInExport(doc, node)
+  const nonDefaultNodeBlend = !!node.blend && node.blend !== 'normal' && node.blend !== 'pass-through'
   return (
     omit ||
+    nonDefaultNodeBlend ||
     node.opacity !== 1 ||
     node.radii.some(v => v > 0) ||
-    !node.fills.some(fill => fill.kind === 'solid' && fill.visible && fill.opacity === 1 && fill.color.length === 7)
+    !node.fills.some(fill =>
+      fill.kind === 'solid' &&
+      fill.visible &&
+      fill.opacity === 1 &&
+      fill.color.length === 7 &&
+      (!fill.blend || fill.blend === 'normal'),
+    )
   )
 }
 
@@ -236,24 +245,41 @@ export function orderedPageFrames(
   if (!page) return []
   const ids: string[] = []
   const seen = new Set<string>()
-  const collect = (childIds: readonly string[]) => {
+  const fallbackBounds = new Map<string, Bounds>()
+  let hasCycle = false
+  const identityMatrix: Matrix = [1, 0, 0, 1, 0, 0]
+  const collect = (childIds: readonly string[], parentMatrix: Matrix) => {
     for (const id of childIds) {
-      if (seen.has(id)) continue
+      if (seen.has(id)) {
+        hasCycle = true
+        continue
+      }
+      seen.add(id)
       const n = doc.nodes[id]
       if (!n || n.visible === false) continue
+      const world = multiply(parentMatrix, n.transform)
       if (n.kind === 'frame' && !n.instanceOrigin && !n.componentSet) {
         if (excludeSketchOverlays && sketchOverlay(doc, n)) continue
-        seen.add(id)
         ids.push(id)
+        fallbackBounds.set(id, { x: world[4], y: world[5], width: n.width, height: n.height })
       } else if (n.kind === 'section' && !n.componentSet) {
-        collect(n.children)
+        collect(n.children, world)
       }
     }
   }
-  collect(page.children)
+  collect(page.children, identityMatrix)
   if (ids.length <= 1) return ids.map(id => ({ id, name: doc.nodes[id]?.name || '' }))
 
-  const boundsById = new Map(scene(doc, pageId).map(entry => [entry.id, entry.bounds]))
+  let boundsById: Map<string, Bounds>
+  if (hasCycle) {
+    boundsById = fallbackBounds
+  } else {
+    try {
+      boundsById = new Map(scene(doc, pageId).map(entry => [entry.id, entry.bounds]))
+    } catch {
+      boundsById = fallbackBounds
+    }
+  }
   const items = ids.map((id, order) => {
     const n = doc.nodes[id]
     const b = boundsById.get(id) ?? { x: n.transform[4], y: n.transform[5], width: n.width, height: n.height }

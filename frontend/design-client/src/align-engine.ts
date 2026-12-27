@@ -3,7 +3,8 @@ import { planArrangement } from './commands/arrangement-plan'
 import { CORE_SELECTION_PROFILE } from './commands/profiles'
 import type { Bounds, DesignDocument, Matrix, Point } from './model'
 import { identity } from './model'
-import { allParents, inverse, multiply, scene, translate, unionBounds, worldMatrix, type SceneEntry } from './geometry'
+import { allParents, multiply, scene, translate, tryInverse, unionBounds, worldMatrix, type SceneEntry } from './geometry'
+import { isEffectivelyLocked } from './layer-lock'
 import { smartGuidesSnapWorld, type SmartGuideSegment, type SmartSnapResult } from './canvas-smart-guides'
 import { isMultiFrameSelection, multiFrameAlignPatches } from './multi-edit'
 import { expandRepeats, hasRepeats, repeatSourceId } from './repeat-transforms'
@@ -241,7 +242,7 @@ function spacingSnapAxis(
     for (let j = lowerBoundStart(current.end, i + 1); j < list.length; j++) {
       if (!near(current, list[j])) continue
       const g = list[j].start - current.end
-      if (g >= 0) {
+      if (g > EPS) {
         if (!firstGapOrder.has(g)) firstGapOrder.set(g, rawGaps.length)
         rawGaps.push(g)
       }
@@ -293,15 +294,15 @@ function spacingSnapAxis(
       consider(s.start - g - size - m.start, s.start, [s])
     }
   }
-  // Bracketed pair: equalize the gap on both sides of the moving rect. Only
-  // intervals ending before the moving rect and starting after it can bracket
-  // it; for each left interval binary-search the right interval whose start is
-  // nearest the equal-gap midpoint instead of checking every pair.
-  const left = list.filter((a) => a.end <= m.start + EPS)
-  const right = list.filter((b) => b.start >= m.end - EPS)
+  // Bracketed pair: equalize the gap on both sides of the moving rect. Allow
+  // slight overlap within `threshold` so tight slots (whose equal gap is
+  // smaller than `threshold`) still snap smoothly from either side; for each
+  // left interval binary-search the right interval nearest the equal-gap midpoint.
+  const left = list.filter((a) => a.end <= m.start + threshold)
+  const right = list.filter((b) => b.start >= m.end - threshold)
   const rightStarts = right.map((b) => b.start)
   for (const a of left) {
-    const minStart = Math.max(m.end - EPS, a.end + size - EPS)
+    const minStart = Math.max(m.end - threshold, a.end + size + EPS)
     const minIndex = lowerBound(rightStarts, minStart)
     if (minIndex >= right.length) continue
     const target = 2 * m.start + size - a.end
@@ -315,7 +316,7 @@ function spacingSnapAxis(
     for (const index of indices) {
       const b = right[index]
       const span = b.start - a.end
-      if (span < size - EPS || m.start < a.end - EPS || m.end > b.start + EPS) continue
+      if (span <= size + EPS || m.start < a.end - threshold || m.end > b.start + threshold) continue
       consider(a.end + (span - size) / 2 - m.start, a.end, [a, b])
     }
   }
@@ -438,20 +439,41 @@ export function arrangePatches(
       return plan.patches.length ? Object.fromEntries(plan.patches.map(patch => [patch.id, { transform: patch.transform }])) : null
     } catch (error) { if (error instanceof SelectionCommandError) return null; throw error }
   }
-  const selected = new Set(ids),
-    parents = allParents(doc),
-    entries = scene(doc, page)
-  const topSelected = entries.filter((e) => selected.has(e.id) && !e.ancestors.some((id) => selected.has(id)))
-  // Fail closed atomically when any selected target is locked (#4944).
-  if (topSelected.some((e) => e.locked)) return null
-  const movable = topSelected.filter((e) => {
-    const n = doc.nodes[e.id],
-      parentId = parents.get(e.id),
-      parent = parentId ? doc.nodes[parentId] : undefined
-    if (n.instanceOrigin) return false
-    // Auto-layout children are positioned by the container, not by transforms.
-    return !(parent?.layout && parent.layout.mode !== 'none' && !n.sizing?.absolute)
-  })
+  const uniqueIds = [...new Set(ids)]
+  if (!uniqueIds.length) return null
+  const selected = new Set(uniqueIds)
+  const parents = allParents(doc)
+  // Validate every explicit target atomically against doc.nodes and parents
+  // (including hidden+locked layers omitted by scene()) before mutating anything.
+  const topIds = new Set<string>()
+  for (const id of uniqueIds) {
+    if (!Object.hasOwn(doc.nodes, id)) return null
+    if (isEffectivelyLocked(doc, id, parents)) return null
+    let covered = false
+    let at: string | undefined = parents.get(id)
+    const seen = new Set<string>([id])
+    while (at && doc.nodes[at]) {
+      if (seen.has(at)) return null
+      seen.add(at)
+      if (selected.has(at)) covered = true
+      at = parents.get(at)
+    }
+    if (at !== page) return null
+    if (!covered) topIds.add(id)
+  }
+  for (const id of topIds) {
+    const n = doc.nodes[id]
+    const parentId = parents.get(id)
+    const parent = parentId ? doc.nodes[parentId] : undefined
+    // Fail closed atomically on instance-internal layers and auto-layout flow
+    // children rather than silently rewriting the remaining free siblings.
+    if (n.instanceOrigin) return null
+    if (parent?.layout && parent.layout.mode !== 'none' && !n.sizing?.absolute && n.kind !== 'slice') {
+      return null
+    }
+  }
+  const entries = scene(doc, page)
+  const movable = entries.filter((e) => topIds.has(e.id))
   if (!movable.length) return null
   let container: Bounds | undefined
   if (movable.length === 1) {
@@ -463,14 +485,17 @@ export function arrangePatches(
   const offsets = arrangeOffsets(expandedEntryBounds(doc, page, movable), command, container)
   if (!offsets) return null
   const patches: Record<string, { transform: Matrix }> = {}
-  movable.forEach((e, i) => {
+  for (let i = 0; i < movable.length; i++) {
+    const e = movable[i]
     const delta = offsets[i]
-    if (Math.abs(delta.x) < EPS && Math.abs(delta.y) < EPS) return
     const parent = parents.get(e.id),
       basis = parent && doc.nodes[parent] ? worldMatrix(doc, parent, parents) : identity()
-    patches[e.id] = {
-      transform: multiply(inverse(basis), multiply(translate(delta.x, delta.y), e.matrix)),
-    }
-  })
+    const invBasis = tryInverse(basis)
+    if (!invBasis) return null
+    if (Math.abs(delta.x) < EPS && Math.abs(delta.y) < EPS) continue
+    const nextTransform = multiply(invBasis, multiply(translate(delta.x, delta.y), e.matrix))
+    if (!nextTransform.every(Number.isFinite)) return null
+    patches[e.id] = { transform: nextTransform }
+  }
   return Object.keys(patches).length ? patches : null
 }

@@ -47,13 +47,13 @@ function collectOwnershipExclusions(snapshot, invalid) {
   const protectedPages = new Set()
   const foreignNodes = new Set()
   const system = snapshot.designSystem
-  if (system == null) return { ok: true, protectedPages, foreignNodes }
-  if (!isRecord(system)) return { ok: false, error: invalid() }
-  if (system.libraries !== undefined) {
-    if (!isRecord(system.libraries)) return { ok: false, error: invalid() }
-    for (const library of Object.values(system.libraries)) {
+  if (system !== undefined && system !== null && !isRecord(system)) return { ok: false, error: invalid() }
+  for (const libraries of [snapshot.libraries, system?.libraries]) {
+    if (libraries === undefined || libraries === null) continue
+    if (!isRecord(libraries)) return { ok: false, error: invalid() }
+    for (const library of Object.values(libraries)) {
       if (!isRecord(library)) return { ok: false, error: invalid() }
-      if (library.pageId !== undefined) {
+      if (library.pageId !== undefined && library.pageId !== null) {
         if (!id(library.pageId)) return { ok: false, error: invalid() }
         protectedPages.add(library.pageId)
       }
@@ -73,7 +73,7 @@ function collectOwnershipExclusions(snapshot, invalid) {
       }
     }
   }
-  if (system.sketchContainers !== undefined) {
+  if (system?.sketchContainers !== undefined) {
     if (!isRecord(system.sketchContainers)) return { ok: false, error: invalid() }
     const figDocument = system.sketchContainers.figDocument
     if (figDocument !== undefined) {

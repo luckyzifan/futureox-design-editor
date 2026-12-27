@@ -1,6 +1,6 @@
 import path from 'node:path'
 import { readFile } from 'node:fs/promises'
-import { APP_URL, CSP, isAppResource, record, resourcePath } from './security.mjs'
+import { APP_URL, CSP, isAppResource, isSafeSubresourceDataUrl, record, resourcePath } from './security.mjs'
 
 const assistantUrl = new URL('assistant.html', APP_URL).href
 const MAX_MESSAGES = 200
@@ -176,9 +176,15 @@ export function createAssistantWindow({ session, BrowserWindow, ipcMain, root, p
     isolated.setPermissionCheckHandler(() => false)
     isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
     isolated.on('will-download', event => event.preventDefault())
-    isolated.webRequest.onBeforeRequest((request, callback) => callback({
-      cancel: !bundled(request.url) && !request.url.startsWith('blob:design-app://app/') && !request.url.startsWith('data:'),
-    }))
+    isolated.webRequest.onBeforeRequest((request, callback) => {
+      const url = typeof request?.url === 'string' ? request.url : ''
+      const isFrame = request?.resourceType === 'mainFrame' || request?.resourceType === 'subFrame'
+      callback({
+        cancel: !bundled(url) &&
+          !(url.startsWith('blob:design-app://app/') && !isFrame) &&
+          !isSafeSubresourceDataUrl(url, request?.resourceType),
+      })
+    })
     isolated.protocol.handle('design-app', async request => {
       if (request.method !== 'GET' || !bundled(request.url)) return new Response(null, { status: 403 })
       try {
@@ -251,16 +257,24 @@ export function createAssistantWindow({ session, BrowserWindow, ipcMain, root, p
     if (value?.kind === 'permission-decision') {
       record(value, ['kind', 'decision'])
       if (!['allow', 'allow-session', 'deny'].includes(value.decision)) throw new Error('Invalid assistant event')
+      if (!state.snapshot.permission) throw new Error('Stale assistant permission decision')
+      if (value.decision === 'allow-session' && state.snapshot.permission.allowSession === false)
+        throw new Error('Invalid assistant event')
       const win = owner()
-      if (win && state.parent === win) win.webContents.send('design-desktop:assistant-event',
+      if (!win || state.parent !== win) throw new Error('Stale assistant owner')
+      delete state.snapshot.permission
+      win.webContents.send('design-desktop:assistant-event',
         { kind: 'permission-decision', decision: value.decision })
       return { status: 'ok' }
     }
     if (value?.kind === 'write-decision') {
       record(value, ['kind', 'allow'])
       if (typeof value.allow !== 'boolean') throw new Error('Invalid assistant event')
+      if (!state.snapshot.writeConfirmation) throw new Error('Stale assistant write decision')
       const win = owner()
-      if (win && state.parent === win) win.webContents.send('design-desktop:assistant-event',
+      if (!win || state.parent !== win) throw new Error('Stale assistant owner')
+      delete state.snapshot.writeConfirmation
+      win.webContents.send('design-desktop:assistant-event',
         { kind: 'write-decision', allow: value.allow })
       return { status: 'ok' }
     }

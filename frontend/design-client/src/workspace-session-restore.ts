@@ -477,7 +477,7 @@ export function resolveTabLoadTarget(input: {
     ?? (preserveView ? visiblePage(input.previousPage) : undefined)
     ?? visiblePage(archivedPage) ?? visiblePages[0]?.id ?? doc.pages[0].id
   const selection = preserveView
-    ? input.previousSelection.filter(id => !!doc.nodes[id])
+    ? resolveRestoredActiveSelection(doc, page, input.previousSelection)
     : tabPage && tabView
       ? resolveRestoredActiveSelection(doc, tabPage, tabView.selection)
       : restoredHint && restoredPage && page === restoredPage

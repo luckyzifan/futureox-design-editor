@@ -765,6 +765,7 @@ export function SketchStyleSections({
                   key={`sketch:${fx.id}`}
                   editor={editor}
                   activeNodeId={n.id}
+                  disabled={editor.readOnly || isEffectivelyLocked(doc, n.id, editor.parentMap(doc))}
                   page={pageId ?? editor.state.page}
                   documentId={doc.id}
                   effectId={fx.id}

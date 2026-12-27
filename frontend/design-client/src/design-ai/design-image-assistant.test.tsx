@@ -414,7 +414,7 @@ test('issue #4489: WebP layers enable local expand but keep host PNG/JPEG-only e
   editors.push(editor)
   const image = node('rectangle', 10, 10, 120, 90)
   image.name = 'WebP Layer'
-  image.fills = [{ ...image.fills[0], kind: 'image', image: 'data:image/webp;base64,AAAA', fit: 'cover' }]
+  image.fills = [{ ...image.fills[0], kind: 'image', image: 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=', fit: 'cover' }]
   editor.change('add webp', draft => {
     draft.nodes[image.id] = image
     draft.pages[0].children.push(image.id)

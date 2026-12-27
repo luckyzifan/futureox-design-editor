@@ -398,6 +398,8 @@ test('tool responses serialize the payload exactly once with byte-identical outp
   }
   const maskArtifactIds = json => json.replace(/futureox-design:\/\/artifacts\/[0-9a-f-]{36}\//g, 'futureox-design://artifacts/<masked>/')
   const base64 = length => 'A'.repeat(length)
+  const pngBase64 = length => 'iVBORw0KGgoA' + 'A'.repeat(Math.max(0, length - 12))
+  const jpegBase64 = length => '/9j/' + 'A'.repeat(Math.max(0, length - 4))
   const runCase = async (raw, limits = {}) => {
     const input = new PassThrough(), output = new PassThrough(), diagnostics = new PassThrough()
     const server = new DesignMcpServer({ input, output, diagnostics, limits, backend: { listTools: async () => [descriptor], callTool: async () => structuredClone(raw) } })
@@ -417,7 +419,7 @@ test('tool responses serialize the payload exactly once with byte-identical outp
     ['large value truncates model text to summary', { ok: true, method: 'document.inspect', documentId: 'doc-1', session: 7, revision: 3, result: { data: 'y'.repeat(90000) } }],
     ['unicode and escapes keep exact bytes', { ok: true, result: { name: '中文🙂"\\\u0001\n', nested: { list: [1, '二', null, true] } } }],
     ['tool error envelope', { ok: false, error: { code: 'stale_revision', message: 'Revision changed' } }],
-    ['export artifact link and preview image', { ok: true, method: 'document.preview', result: { format: 'futureox.design-preview.v1', mimeType: 'image/png', dataUrl: `data:image/png;base64,${base64(4096)}`, width: 8, height: 8 } }],
+    ['export artifact link and preview image', { ok: true, method: 'document.preview', result: { format: 'futureox.design-preview.v1', mimeType: 'image/png', dataUrl: `data:image/png;base64,${pngBase64(4096)}`, width: 8, height: 8 } }],
     ['design files projection', { ok: true, method: 'document.exportFiles', documentId: 'doc-1', revision: 3, session: 7, result: { format: 'futureox.design-files.v1', sourceDocumentId: 'doc-1', revision: 3, session: 7, files: [{ format: 'fd', filename: 'design.fd', mimeType: 'application/vnd.futureox-desgin', lossless: true, warnings: [], encoding: 'base64', bytes: 3, base64: base64(4) }] } }],
   ]
   for (const [name, raw] of cases) {
@@ -433,7 +435,7 @@ test('tool responses serialize the payload exactly once with byte-identical outp
   // Size sweep across the preview-inclusion boundary and the oversized-throw
   // boundary: any drift in byte accounting flips one of these decisions.
   for (let k = 257200; k <= 258900; k += 100) {
-    const raw = { ok: true, result: { data: 'y'.repeat(k), screenshot: { format: 'futureox.design-preview.v1', mimeType: 'image/jpeg', dataUrl: `data:image/jpeg;base64,${base64(1024)}` } } }
+    const raw = { ok: true, result: { data: 'y'.repeat(k), screenshot: { format: 'futureox.design-preview.v1', mimeType: 'image/jpeg', dataUrl: `data:image/jpeg;base64,${jpegBase64(1024)}` } } }
     const reference = referenceResponse(raw, { messageBytes: 32 * 1024 * 1024, toolResponseBytes: 256 * 1024 })
     const { result, direct } = await runCase(raw)
     if (reference.oversized) assert.equal(result.structuredContent.error.code, 'result_too_large', `sweep preview k=${k}`)

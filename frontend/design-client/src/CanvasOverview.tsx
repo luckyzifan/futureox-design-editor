@@ -1,8 +1,16 @@
-import { Component, memo, useId, useMemo, useRef, type ReactNode } from 'react'
+import { Component, memo, useEffect, useId, useMemo, useRef, type ReactNode } from 'react'
 import type { Editor, View } from './engine'
 import { unionBounds, type SceneEntry } from './geometry'
+import { isCompositionKey } from './modal-keyboard'
 import type { Bounds, DesignDocument } from './model'
 import { Scene } from './Renderer'
+
+function releaseCapture(target: Element | null, pointerId: number) {
+  if (!target) return
+  try {
+    if (target.hasPointerCapture?.(pointerId)) target.releasePointerCapture?.(pointerId)
+  } catch (error) { void error }
+}
 
 const SIZE = { width: 156, height: 112 }
 
@@ -28,7 +36,29 @@ export const CanvasOverview = memo(function CanvasOverview({ editor, entries, vi
   contentBounds?: Bounds
   label: string
 }) {
+  const svgRef = useRef<SVGSVGElement>(null)
   const draggingPointer = useRef<number | null>(null)
+  useEffect(() => {
+    const cancelDrag = () => {
+      const pointerId = draggingPointer.current
+      if (pointerId === null) return
+      draggingPointer.current = null
+      releaseCapture(svgRef.current, pointerId)
+    }
+    const onEscape = (event: KeyboardEvent) => {
+      if (draggingPointer.current === null || event.defaultPrevented || isCompositionKey(event) || event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      cancelDrag()
+    }
+    window.addEventListener('keydown', onEscape, true)
+    window.addEventListener('blur', cancelDrag)
+    return () => {
+      window.removeEventListener('keydown', onEscape, true)
+      window.removeEventListener('blur', cancelDrag)
+      cancelDrag()
+    }
+  }, [])
   const clipId = `canvas-overview-clip-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`
   const nodes = editor.state.doc.nodes
   const roots = useMemo(() => entries.filter(entry => {
@@ -75,13 +105,14 @@ export const CanvasOverview = memo(function CanvasOverview({ editor, entries, vi
     editor.set({ view: { ...current, x: size.width / 2 - x * current.zoom, y: size.height / 2 - y * current.zoom } })
   }
   const viewport = viewportWorld ? map(viewportWorld) : null
-  return <svg className="canvas-overview" width={SIZE.width} height={SIZE.height}
+  return <svg ref={svgRef} className="canvas-overview" width={SIZE.width} height={SIZE.height}
     role="group" aria-label={label} data-testid="canvas-overview" tabIndex={0}
     onPointerDown={event => {
       event.stopPropagation()
-      if (event.button !== 0 || editor.interactionActive) return
+      if (event.button !== 0 || event.isPrimary === false || draggingPointer.current !== null || editor.interactionActive) return
+      event.preventDefault()
       draggingPointer.current = event.pointerId
-      event.currentTarget.setPointerCapture?.(event.pointerId)
+      try { event.currentTarget.setPointerCapture?.(event.pointerId) } catch (error) { void error }
       panToClient(event.currentTarget, event.clientX, event.clientY)
     }}
     onPointerMove={event => {
@@ -93,16 +124,22 @@ export const CanvasOverview = memo(function CanvasOverview({ editor, entries, vi
       event.stopPropagation()
       if (draggingPointer.current === event.pointerId) {
         draggingPointer.current = null
-        event.currentTarget.releasePointerCapture?.(event.pointerId)
+        releaseCapture(event.currentTarget, event.pointerId)
       }
     }}
-    onPointerCancel={() => { draggingPointer.current = null }}
-    onLostPointerCapture={() => { draggingPointer.current = null }}
-    onDoubleClick={event => { event.stopPropagation() }}
-    onClick={event => {
-      panToClient(event.currentTarget, event.clientX, event.clientY)
+    onPointerCancel={event => {
+      if (draggingPointer.current === event.pointerId) {
+        draggingPointer.current = null
+        releaseCapture(event.currentTarget, event.pointerId)
+      }
     }}
+    onLostPointerCapture={event => {
+      if (draggingPointer.current === event.pointerId) draggingPointer.current = null
+    }}
+    onDoubleClick={event => { event.stopPropagation() }}
+    onClick={event => { event.stopPropagation() }}
     onKeyDown={event => {
+      if (event.defaultPrevented || isCompositionKey(event.nativeEvent) || event.metaKey || event.ctrlKey || event.altKey) return
       const x = event.key === 'ArrowLeft' ? 1 : event.key === 'ArrowRight' ? -1 : 0
       const y = event.key === 'ArrowUp' ? 1 : event.key === 'ArrowDown' ? -1 : 0
       if ((!x && !y) || editor.interactionActive) return

@@ -217,6 +217,8 @@ function scanTokens(code) {
   let previous = null
   const regexPrefix = new Set(['(', '[', '{', '=', ':', ';', ',', '!', '?', '&', '|', '+', '-', '*', '%', '^', '~', '<', '>', '=>'])
   const regexWords = new Set(['return', 'case', 'throw', 'typeof', 'instanceof', 'in', 'of', 'delete', 'void', 'new', 'else', 'do', 'yield', 'await'])
+  const controlHeaderWords = new Set(['if', 'while', 'for', 'with'])
+  const parenStack = []
   const advanceLines = (from, to) => {
     const limit = Math.min(to, code.length)
     for (let i = from; i < limit; i++) {
@@ -370,6 +372,7 @@ function scanTokens(code) {
     }
     if (char === '/') {
       const regex = !previous ||
+        previous.regexAfter === true ||
         (previous.type === 'punct' && regexPrefix.has(previous.value)) ||
         (previous.type === 'identifier' && regexWords.has(previous.value))
       if (regex) {
@@ -391,6 +394,30 @@ function scanTokens(code) {
       continue
     }
     index++
+    if (char === '(') {
+      const prev2 = tokens.length >= 2 ? tokens[tokens.length - 2] : null
+      const prev3 = tokens.length >= 3 ? tokens[tokens.length - 3] : null
+      const isControlHeader = (
+        previous?.type === 'identifier' &&
+        controlHeaderWords.has(previous.value) &&
+        !(prev2?.type === 'punct' && prev2.value === '.')
+      ) || (
+        previous?.type === 'identifier' &&
+        previous.value === 'await' &&
+        prev2?.type === 'identifier' &&
+        prev2.value === 'for' &&
+        !(prev3?.type === 'punct' && prev3.value === '.')
+      )
+      parenStack.push(isControlHeader)
+      push('punct', char, start, index, startLine, line)
+      continue
+    }
+    if (char === ')') {
+      const closesControlHeader = parenStack.pop() === true
+      push('punct', char, start, index, startLine, line)
+      if (closesControlHeader) previous.regexAfter = true
+      continue
+    }
     push('punct', char, start, index, startLine, line)
   }
   return tokens
@@ -416,7 +443,7 @@ function identifierName(token) {
   return null
 }
 
-const VIRTUAL_MODULES = Object.freeze({
+const VIRTUAL_MODULES = Object.freeze(Object.assign(Object.create(null), {
   util: `
 exports.isArray = Array.isArray;
 exports.isBoolean = function(value) { return typeof value === 'boolean'; };
@@ -503,7 +530,7 @@ ColorThief.prototype.getPalette = function(img, colorCount) {
 exports.__esModule = true;
 exports.default = ColorThief;
 `,
-})
+}))
 
 function rewriteModuleSource(moduleId, code, resolveSpecifier, dependencies) {
   const tokens = scanTokens(code)
@@ -899,9 +926,12 @@ function buildBundleSync({ entry, files, maxBytes }) {
   }
   const normalizedFiles = new Map()
   for (const [rawPath, content] of Object.entries(files)) {
-    const path = normalizeBundlePath(rawPath)
+    const filePath = normalizeBundlePath(rawPath)
+    if (normalizedFiles.has(filePath)) {
+      throw bundleFailure('path', `Plugin source bundle contains duplicate module path "${filePath}"`)
+    }
     if (typeof content !== 'string') throw bundleFailure('syntax', 'Plugin module must be text')
-    normalizedFiles.set(path, content)
+    normalizedFiles.set(filePath, content)
   }
   const entryPath = normalizeBundlePath(entry)
   if (!normalizedFiles.has(entryPath)) throw bundleFailure('unresolved', `Plugin source entry ${entryPath} is missing`)
@@ -939,10 +969,10 @@ function buildBundleSync({ entry, files, maxBytes }) {
     }
     if (specifier.startsWith('node:')) {
       const name = specifier.slice(5)
-      if (VIRTUAL_MODULES[name]) return `virtual:${name}`
+      if (Object.hasOwn(VIRTUAL_MODULES, name)) return `virtual:${name}`
       throw bundleFailure('unresolved', `Plugin source needs a built JavaScript bundle; Node module "${name}" is not available`)
     }
-    if (VIRTUAL_MODULES[specifier]) return `virtual:${specifier}`
+    if (Object.hasOwn(VIRTUAL_MODULES, specifier)) return `virtual:${specifier}`
     if (specifier.startsWith('.')) {
       const candidate = joinBundlePath(fromId, specifier)
       if (/\.css$/i.test(candidate)) {
@@ -986,7 +1016,7 @@ function buildBundleSync({ entry, files, maxBytes }) {
     if (modules.has(id)) return
     if (id.startsWith('virtual:')) {
       const name = id.slice('virtual:'.length)
-      const body = VIRTUAL_MODULES[name]
+      const body = Object.hasOwn(VIRTUAL_MODULES, name) ? VIRTUAL_MODULES[name] : undefined
       if (body === undefined) throw bundleFailure('unresolved', 'Plugin virtual module is unavailable')
       if (modules.size >= PLUGIN_BUNDLE_MAX_MODULES) throw bundleFailure('limit', 'Plugin bundle exceeds the module count limit')
       modules.set(id, body)
@@ -1031,7 +1061,7 @@ function buildBundleSync({ entry, files, maxBytes }) {
   }
   out.push('var __cache = {};')
   out.push('function __default(m) { return m && m.__esModule ? m.default : m; }')
-  out.push('function __require(id) { if (Object.prototype.hasOwnProperty.call(__cache, id)) return __cache[id].exports; var def = __defs[id]; if (typeof def !== "function") throw new Error("Plugin module missing: " + id); var module = { exports: {} }; __cache[id] = module; def.call(undefined, module, module.exports, __require); return module.exports; }')
+  out.push('function __require(id) { if (Object.prototype.hasOwnProperty.call(__cache, id)) return __cache[id].exports; var def = Object.prototype.hasOwnProperty.call(__defs, id) ? __defs[id] : undefined; if (typeof def !== "function") throw new Error("Plugin module missing: " + id); var module = { exports: {} }; __cache[id] = module; def.call(undefined, module, module.exports, __require); return module.exports; }')
   out.push(`__require(${JSON.stringify(entryPath)});`)
   out.push('})();')
   const script = out.join('\n')
@@ -1137,21 +1167,24 @@ export function validatePluginJavaScript(source) {
  * available to the worker.
  */
 export async function bundlePluginSource({ entry, files, maxBytes }) {
-  const input = files instanceof Map ? Object.fromEntries(files) : files && typeof files === 'object' && !Array.isArray(files) ? files : null
-  if (!input) throw Object.assign(new Error('Plugin source bundle input is invalid'), { code: 'PLUGIN_SOURCE_UNSUPPORTED', reason: 'syntax' })
-  const keys = Object.keys(input)
-  if (keys.length > PLUGIN_BUNDLE_MAX_FILES) {
+  const entries = files instanceof Map
+    ? [...files.entries()]
+    : files && typeof files === 'object' && !Array.isArray(files) ? Object.entries(files) : null
+  if (!entries) throw Object.assign(new Error('Plugin source bundle input is invalid'), { code: 'PLUGIN_SOURCE_UNSUPPORTED', reason: 'syntax' })
+  if (entries.length > PLUGIN_BUNDLE_MAX_FILES) {
     throw Object.assign(new Error('Plugin source bundle exceeds the file count limit'), { code: 'PLUGIN_SOURCE_LIMIT', reason: 'limit' })
   }
   let total = 0
-  const normalized = {}
-  for (const key of keys) {
-    let path
-    try { path = normalizeBundlePath(key) } catch (error) {
+  const normalized = Object.create(null)
+  for (const [key, value] of entries) {
+    let filePath
+    try { filePath = normalizeBundlePath(key) } catch (error) {
       error.code = 'PLUGIN_SOURCE_UNSUPPORTED'
       throw error
     }
-    const value = input[key]
+    if (Object.hasOwn(normalized, filePath)) {
+      throw Object.assign(new Error(`Plugin source bundle contains duplicate module path "${filePath}"`), { code: 'PLUGIN_SOURCE_UNSUPPORTED', reason: 'path' })
+    }
     if (typeof value !== 'string') {
       throw Object.assign(new Error('Plugin source module must be text'), { code: 'PLUGIN_SOURCE_UNSUPPORTED', reason: 'syntax' })
     }
@@ -1160,7 +1193,7 @@ export async function bundlePluginSource({ entry, files, maxBytes }) {
     if (total > PLUGIN_BUNDLE_INPUT_BYTES) {
       throw Object.assign(new Error('Plugin source bundle exceeds the input size limit'), { code: 'PLUGIN_SOURCE_LIMIT', reason: 'limit' })
     }
-    normalized[path] = value
+    normalized[filePath] = value
   }
   if (!Number.isInteger(maxBytes) || maxBytes < 1 || maxBytes > PLUGIN_BUNDLE_MAX_OUTPUT_BYTES) {
     throw Object.assign(new Error('Plugin bundle output limit is invalid'), { code: 'PLUGIN_SOURCE_LIMIT', reason: 'limit' })

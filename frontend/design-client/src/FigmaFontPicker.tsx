@@ -744,8 +744,8 @@ export function FigmaFontPicker({
   useLayoutEffect(() => {
     if (!open) return
     updatePopoverPosition()
-    const activeIdx = filtered.findIndex((f) => f.key === activeFamily?.key)
-    setHighlightIndex(activeIdx >= 0 ? activeIdx : 0)
+    const activeIdx = inheritRow && isInherited ? -1 : filtered.findIndex((f) => f.key === activeFamily?.key)
+    setHighlightIndex(activeIdx >= (inheritRow ? -1 : 0) ? activeIdx : 0)
     queueMicrotask(() => {
       searchInputRef.current?.focus({ preventScroll: true })
       searchInputRef.current?.select()
@@ -811,10 +811,14 @@ export function FigmaFontPicker({
 
   const handleListKeyDown = (event: ReactKeyboardEvent) => {
     if (event.nativeEvent.isComposing) return
+    const minIndex = inheritRow ? -1 : 0
+    const maxIndex = filtered.length - 1
+    const currentIndex = !inheritRow && highlightIndex < 0 ? 0 : highlightIndex
     const moveHighlight = (nextIndex: number) => {
-      const clamped = Math.max(0, Math.min(filtered.length - 1, nextIndex))
+      if (maxIndex < minIndex) return
+      const clamped = Math.max(minIndex, Math.min(maxIndex, nextIndex))
       setHighlightIndex(clamped)
-      previewFamily(filtered[clamped] ?? null)
+      previewFamily(clamped >= 0 ? (filtered[clamped] ?? null) : null)
       const list = listRef.current
       if (list) {
         const rowTop = (rowOffset + clamped) * FONT_ROW_STRIDE
@@ -831,29 +835,36 @@ export function FigmaFontPicker({
     }
     if (event.key === 'ArrowDown') {
       event.preventDefault()
-      moveHighlight(highlightIndex + 1)
+      moveHighlight(currentIndex + 1)
     } else if (event.key === 'ArrowUp') {
       event.preventDefault()
-      moveHighlight(highlightIndex - 1)
+      moveHighlight(currentIndex - 1)
     } else if (event.key === 'Home') {
       event.preventDefault()
-      moveHighlight(0)
+      moveHighlight(minIndex)
     } else if (event.key === 'End') {
       event.preventDefault()
-      moveHighlight(filtered.length - 1)
+      moveHighlight(maxIndex)
     } else if (event.key === 'PageDown') {
       event.preventDefault()
-      moveHighlight(highlightIndex + 8)
+      moveHighlight(currentIndex + 8)
     } else if (event.key === 'PageUp') {
       event.preventDefault()
-      moveHighlight(highlightIndex - 8)
+      moveHighlight(currentIndex - 8)
     } else if (event.key === 'Enter') {
       const targetEl = event.target as HTMLElement | null
       const nonTabButton = targetEl?.closest('button:not([role="tab"])')
       if (nonTabButton) return
       const unselectedTab = targetEl?.closest('button[role="tab"][aria-selected="false"]')
       if (unselectedTab) return
-      const target = filtered[highlightIndex]
+      if (inheritRow && currentIndex === -1) {
+        event.preventDefault()
+        clearFontPreview()
+        onSelectInherit?.()
+        closePopover(true)
+        return
+      }
+      const target = filtered[currentIndex]
       if (target) {
         event.preventDefault()
         void selectFamily(target)
@@ -1035,8 +1046,10 @@ export function FigmaFontPicker({
               type="button"
               role="option"
               aria-selected={isInherited}
-              className={`figma-font-item${isInherited ? ' is-selected' : ''}`}
+              data-font-option-index={-1}
+              className={`figma-font-item${isInherited ? ' is-selected' : ''}${highlightIndex === -1 ? ' is-highlighted' : ''}`}
               style={{ position: 'absolute', top: 0, left: 0, right: 0, height: FONT_ROW_HEIGHT }}
+              onMouseEnter={() => { setHighlightIndex(-1); clearFontPreview() }}
               onClick={() => {
                 onSelectInherit?.()
                 closePopover(true)

@@ -454,8 +454,8 @@ describe('#5025 Dark mode contrast, modal keyboard hijack, color profile, spec d
     const onClose = vi.fn()
 
     await act(async () => root.render(<ColorPanel editor={editor} exports={exports} onClose={onClose} />))
-    expect(mount.querySelector('select[aria-label="默认颜色空间"]')).toBeNull()
-    const select = mount.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="默认颜色空间"]')
+    expect(document.body.querySelector('select[aria-label="默认颜色空间"]')).toBeNull()
+    const select = document.body.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="默认颜色空间"]')
     expect(select).not.toBeNull()
     expect(select?.dataset.value).toBe('srgb')
 
@@ -464,15 +464,15 @@ describe('#5025 Dark mode contrast, modal keyboard hijack, color profile, spec d
       document.body.querySelector<HTMLButtonElement>('[role="listbox"] [role="option"][data-value="display-p3"]')!.click()
     })
     expect(select?.dataset.value).toBe('display-p3')
-    expect(mount.querySelector('.color-space-choice')).not.toBeNull()
+    expect(document.body.querySelector('.color-space-choice')).not.toBeNull()
 
     // First Escape cancels pending space without closing ColorPanel.
-    const dialog = mount.querySelector<HTMLElement>('[role="dialog"]')
+    const dialog = document.body.querySelector<HTMLElement>('[role="dialog"]')
     await act(async () => {
       pressKey(dialog as HTMLElement, { key: 'Escape' })
     })
     expect(onClose).not.toHaveBeenCalled()
-    expect(mount.querySelector('.color-space-choice')).toBeNull()
+    expect(document.body.querySelector('.color-space-choice')).toBeNull()
     expect(select?.dataset.value).toBe('srgb')
 
     // Second Escape closes ColorPanel.
@@ -535,18 +535,18 @@ describe('#5025 Dark mode contrast, modal keyboard hijack, color profile, spec d
       ),
     )
 
-    const textarea = mount.querySelector<HTMLTextAreaElement>('textarea')
+    const textarea = document.querySelector<HTMLTextAreaElement>('.specification-editor textarea')
     expect(textarea).not.toBeNull()
     await act(async () => {
       setFieldValue(textarea as HTMLTextAreaElement, '# Updated\nUnsaved paragraphs')
     })
 
-    const dialog = mount.querySelector<HTMLElement>('[role="dialog"]')
+    const dialog = document.querySelector<HTMLElement>('.specification-editor[role="dialog"]')
     await act(async () => {
       pressKey(dialog as HTMLElement, { key: 'Escape' })
     })
     expect(onClose).not.toHaveBeenCalled()
-    const confirmBox = mount.querySelector<HTMLElement>('[data-testid="specification-discard-confirm"]')
+    const confirmBox = document.querySelector<HTMLElement>('[data-testid="specification-discard-confirm"]')
     expect(confirmBox).not.toBeNull()
     expect(confirmBox?.getAttribute('role')).toBe('alertdialog')
 
@@ -555,7 +555,7 @@ describe('#5025 Dark mode contrast, modal keyboard hijack, color profile, spec d
       pressKey(dialog as HTMLElement, { key: 'Escape' })
     })
     expect(onClose).not.toHaveBeenCalled()
-    expect(mount.querySelector('[data-testid="specification-discard-confirm"]')).toBeNull()
+    expect(document.querySelector('[data-testid="specification-discard-confirm"]')).toBeNull()
     expect(textarea?.value).toBe('# Updated\nUnsaved paragraphs')
 
     // Switching workspace tab / loading another document automatically closes the dialog.

@@ -131,12 +131,19 @@ export function subpathsToVectorGeometry(
   dy = 0,
   includeFill = true,
 ): VectorGeometry {
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
+    throw new Error('SVG 路径包含无效坐标')
+  }
+  const finiteCoord = (value: number): number => {
+    if (!Number.isFinite(value)) throw new Error('SVG 路径包含无效坐标')
+    return value
+  }
   const fill: VectorCurve[] = []
   const stroke: VectorCurve[] = []
   for (const sp of subpaths) {
     if (sp.segments.length === 0) continue
-    const sx = sp.start.x - dx
-    const sy = sp.start.y - dy
+    const sx = finiteCoord(sp.start.x - dx)
+    const sy = finiteCoord(sp.start.y - dy)
     if (includeFill) fill.push({ move: [sx, sy] })
     stroke.push({ move: [sx, sy] })
     for (const seg of sp.segments) {
@@ -144,15 +151,15 @@ export function subpathsToVectorGeometry(
         seg.kind === 'cubic'
           ? {
               cubic: [
-                seg.c1.x - dx,
-                seg.c1.y - dy,
-                seg.c2.x - dx,
-                seg.c2.y - dy,
-                seg.to.x - dx,
-                seg.to.y - dy,
+                finiteCoord(seg.c1.x - dx),
+                finiteCoord(seg.c1.y - dy),
+                finiteCoord(seg.c2.x - dx),
+                finiteCoord(seg.c2.y - dy),
+                finiteCoord(seg.to.x - dx),
+                finiteCoord(seg.to.y - dy),
               ],
             }
-          : { line: [seg.to.x - dx, seg.to.y - dy] }
+          : { line: [finiteCoord(seg.to.x - dx), finiteCoord(seg.to.y - dy)] }
       if (includeFill) fill.push(curve)
       stroke.push(curve)
     }
@@ -182,9 +189,10 @@ export function transformSubpaths(subpaths: readonly SvgSubpath[], m: Matrix): S
   }))
 }
 
-export function rectSubpath(x: number, y: number, width: number, height: number, r = 0): SvgSubpath {
-  const rx = Math.max(0, Math.min(r, width / 2, height / 2))
-  if (rx <= 1e-9) {
+export function rectSubpath(x: number, y: number, width: number, height: number, rxParam = 0, ryParam = rxParam): SvgSubpath {
+  const rx = Math.max(0, Math.min(rxParam, width / 2))
+  const ry = Math.max(0, Math.min(ryParam, height / 2))
+  if (rx <= 1e-9 || ry <= 1e-9) {
     return {
       start: { x, y },
       segments: [
@@ -195,20 +203,21 @@ export function rectSubpath(x: number, y: number, width: number, height: number,
       closed: true,
     }
   }
-  const k = rx * KAPPA
+  const kx = rx * KAPPA
+  const ky = ry * KAPPA
   const x0 = x, y0 = y, x1 = x + width, y1 = y + height
+  const segments: SvgSubpathSegment[] = []
+  if (x1 - rx > x0 + rx + 1e-9) segments.push({ kind: 'line', to: { x: x1 - rx, y: y0 } })
+  segments.push({ kind: 'cubic', c1: { x: x1 - rx + kx, y: y0 }, c2: { x: x1, y: y0 + ry - ky }, to: { x: x1, y: y0 + ry } })
+  if (y1 - ry > y0 + ry + 1e-9) segments.push({ kind: 'line', to: { x: x1, y: y1 - ry } })
+  segments.push({ kind: 'cubic', c1: { x: x1, y: y1 - ry + ky }, c2: { x: x1 - rx + kx, y: y1 }, to: { x: x1 - rx, y: y1 } })
+  if (x1 - rx > x0 + rx + 1e-9) segments.push({ kind: 'line', to: { x: x0 + rx, y: y1 } })
+  segments.push({ kind: 'cubic', c1: { x: x0 + rx - kx, y: y1 }, c2: { x: x0, y: y1 - ry + ky }, to: { x: x0, y: y1 - ry } })
+  if (y1 - ry > y0 + ry + 1e-9) segments.push({ kind: 'line', to: { x: x0, y: y0 + ry } })
+  segments.push({ kind: 'cubic', c1: { x: x0, y: y0 + ry - ky }, c2: { x: x0 + rx - kx, y: y0 }, to: { x: x0 + rx, y: y0 } })
   return {
     start: { x: x0 + rx, y: y0 },
-    segments: [
-      { kind: 'line', to: { x: x1 - rx, y: y0 } },
-      { kind: 'cubic', c1: { x: x1 - rx + k, y: y0 }, c2: { x: x1, y: y0 + rx - k }, to: { x: x1, y: y0 + rx } },
-      { kind: 'line', to: { x: x1, y: y1 - rx } },
-      { kind: 'cubic', c1: { x: x1, y: y1 - rx + k }, c2: { x: x1 - rx + k, y: y1 }, to: { x: x1 - rx, y: y1 } },
-      { kind: 'line', to: { x: x0 + rx, y: y1 } },
-      { kind: 'cubic', c1: { x: x0 + rx - k, y: y1 }, c2: { x: x0, y: y1 - rx + k }, to: { x: x0, y: y1 - rx } },
-      { kind: 'line', to: { x: x0, y: y0 + rx } },
-      { kind: 'cubic', c1: { x: x0, y: y0 + rx - k }, c2: { x: x0 + rx - k, y: y0 }, to: { x: x0 + rx, y: y0 } },
-    ],
+    segments,
     closed: true,
   }
 }
@@ -434,7 +443,7 @@ export function collapseTextChunkWhitespace<T extends { text: string; preserveSp
       prevEndedWithSpace = text.endsWith(' ')
     } else {
       if (!text.length) continue
-      prevEndedWithSpace = false
+      prevEndedWithSpace = /[\r\n\t ]$/.test(text)
     }
     out.push(text === seg.text ? seg : { ...seg, text })
   }
@@ -591,7 +600,8 @@ export function collapseSvgWrappers(
             g.effects.length === 0 &&
             only.opacity === 1 &&
             (only.blend === 'normal' || only.blend === 'pass-through') &&
-            (g.blend !== 'pass-through' || g.opacity === 1)
+            (g.blend !== 'pass-through' || g.opacity === 1) &&
+            (only.effects.length === 0 || (g.opacity === 1 && (g.blend === 'normal' || g.blend === 'pass-through')))
           ) {
             only.opacity = g.opacity
             only.blend = g.blend
@@ -635,7 +645,10 @@ export function parseSvgFontFamily(raw: string | undefined): string | undefined 
   }
   tokens.push(current.trim())
   for (const token of tokens) {
-    const clean = token.replace(/^['"]+|['"]+$/g, '').trim()
+    const clean = token
+      .replace(/^['"]+|['"]+$/g, '')
+      .replace(/[\u0000-\u001f\u007f-\u009f]+/g, '')
+      .trim()
     if (!clean || GENERIC_FONT_FAMILIES.has(clean.toLowerCase())) continue
     return clean.slice(0, 200)
   }

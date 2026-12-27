@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react'
+import { useEditorPanelSlice, useEditorReadOnly } from './editor-selectors'
 import type { Editor, Tool } from './engine'
 import { editablePointNetwork } from './editable-network'
 import { rebaseMatrix } from './canvas-rebase'
 import { add, matrixString, sub, worldMatrix } from './geometry'
 import { kernelSvgPaths } from './kernel/picking'
 import type { DesignNode, Matrix, Point } from './model'
+import { isCompositionKey } from './modal-keyboard'
 import { commitPendingEdits } from './pending-edits'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { rotateCopiesTargetIsCurrent } from './sketch-rotate-copies'
 import { interfacePreference } from './interface-preference'
 import {
@@ -81,16 +84,41 @@ export function VectorEditBar({
   onDone?: () => void
 }) {
   const en = locale === 'en'
+  const readOnly = useEditorReadOnly(editor)
+  const panelState = useEditorPanelSlice(
+    editor,
+    panel => ({ doc: panel.doc, page: panel.page, busy: panel.busy, interactionActive: editor.interactionActive }),
+  )
+  const protectedTarget = useMemo(() => {
+    if (isProtectedPage(panelState.doc, panelState.page)) return true
+    const parents = editor.parentMap(panelState.doc)
+    return protectedNodeReason(panelState.doc, node.id, createProtectedNodeScope(panelState.doc, parents)) !== null
+  }, [editor, panelState.doc, panelState.page, node.id])
+  const editBlocked = disabled || readOnly || protectedTarget || panelState.busy || panelState.interactionActive
+  const doneDisabled = disabled || panelState.busy || panelState.interactionActive
+  const canMutateVector = () => {
+    if (disabled || editor.readOnly || editor.interactionActive || editor.state.busy) return false
+    const liveDoc = editor.state.doc
+    if (isProtectedPage(liveDoc, editor.state.page)) return false
+    const parents = editor.parentMap(liveDoc)
+    return protectedNodeReason(liveDoc, node.id, createProtectedNodeScope(liveDoc, parents)) === null
+  }
   const armed = useVectorBranchArmed(editor)
   const stats = useMemo(() => {
     try { return vectorNetworkStats(editablePointNetwork(node)) } catch { return null }
   }, [node])
   useEffect(() => {
-    if (tool !== 'vector' || mode === 'sketch') setVectorBranchArmed(editor, false)
-  }, [editor, tool, mode])
+    if (tool !== 'vector' || mode === 'sketch' || editBlocked) setVectorBranchArmed(editor, false)
+  }, [editor, tool, mode, editBlocked])
 
   const switchTool = (next: Tool) => {
+    if (next === 'select') {
+      if (disabled || editor.interactionActive || editor.state.busy) return
+    } else if (!canMutateVector()) {
+      return
+    }
     if (!commitPendingEdits(editor)) return
+    if (next !== 'select' && !canMutateVector()) return
     setVectorBranchArmed(editor, false)
     if (next === 'select' && onDone) return onDone()
     if (onTool) return onTool(next)
@@ -98,7 +126,9 @@ export function VectorEditBar({
     else editor.set({ tool: next })
   }
   const armBranch = () => {
+    if (!canMutateVector()) return
     if (!commitPendingEdits(editor)) return
+    if (!canMutateVector()) return
     editor.set({ tool: 'vector' })
     if (!editor.state.editingVertex) {
       editor.notify(en ? 'Select an anchor, then click the canvas to branch a new edge.' : '请先选择锚点，再在画布上点击以分叉新边')
@@ -136,7 +166,7 @@ export function VectorEditBar({
           <button
             key={item.id}
             type="button"
-            data-tool={item.id} disabled={disabled}
+            data-tool={item.id} disabled={editBlocked}
             data-testid={`vector-edit-${item.id}`}
             className={(item.id === 'branch' ? armed : tool === item.id) ? 'active' : undefined}
             aria-pressed={item.id === 'branch' ? armed : tool === item.id}
@@ -155,7 +185,7 @@ export function VectorEditBar({
             : `${stats.vertexCount} 点 · ${stats.edgeCount} 边${stats.hubVertexIds.length ? ` · ${stats.hubVertexIds.length} 分叉` : ''}`}
         </span>
       )}
-      <button type="button" className="vector-edit-bar-done" data-tool="done" data-testid="vector-edit-done" disabled={disabled} onClick={() => switchTool('select')}>
+      <button type="button" className="vector-edit-bar-done" data-tool="done" data-testid="vector-edit-done" disabled={doneDisabled} onClick={() => switchTool('select')}>
         {en ? 'Done' : '完成'}
       </button>
     </div>
@@ -230,30 +260,38 @@ export function VectorPathHover({
       const tool = editor.state.tool
       const probe = probeRef.current
       if (!probe || (tool !== 'cut' && tool !== 'paint-bucket' && tool !== 'bend')) { publish(null, null, null); return }
+      if (editor.readOnly || editor.state.busy || editor.interactionActive || isProtectedPage(editor.state.doc, editor.state.page)) {
+        publish(null, null, null)
+        return
+      }
       const world = probe.worldFromClient(lastX, lastY)
       if (!world) { publish(null, null, null); return }
+      const doc = editor.state.doc
+      const scope = createProtectedNodeScope(doc, editor.parentMap(doc))
+      const isAllowedNode = (candidate: DesignNode | undefined): candidate is DesignNode =>
+        !!candidate && isVectorEditableNode(candidate) && protectedNodeReason(doc, candidate.id, scope) === null
       if (tool === 'cut') {
         const anchor = interfacePreference.getSnapshot().uiMode === 'figma'
           ? findScissorsAnchor(editor, world, probe.zoom, probe.cutMatrix) : null
         if (anchor) { publish(anchor.hit, null, null); return }
         const chosen = editor.state.selection.length === 1 ? probe.node(editor.state.selection[0]) : undefined
-        const id = chosen && isVectorEditableNode(chosen) ? chosen.id : probe.hit(world)
+        const id = isAllowedNode(chosen) ? chosen.id : probe.hit(world)
         const node = id ? probe.node(id) : undefined
         const matrix = id ? probe.matrix(id) : null
-        publish(node && matrix ? findScissorsHoverSegment(node, matrix, world, probe.zoom) : null, null, null)
+        publish(isAllowedNode(node) && matrix ? findScissorsHoverSegment(node, matrix, world, probe.zoom) : null, null, null)
         return
       }
       if (tool === 'bend') {
         const selected = editor.state.selection.length === 1 ? editor.state.selection[0] : probe.hit(world)
         const node = selected ? probe.node(selected) : undefined
         const matrix = selected ? probe.matrix(selected) : null
-        publish(null, null, node && matrix && isVectorEditableNode(node) ? findScissorsHoverSegment(node, matrix, world, probe.zoom) : null)
+        publish(null, null, isAllowedNode(node) && matrix ? findScissorsHoverSegment(node, matrix, world, probe.zoom) : null)
         return
       }
       const selected = editor.state.selection.length === 1 ? editor.state.selection[0] : probe.hit(world)
       const node = selected ? probe.node(selected) : undefined
       const matrix = selected ? probe.matrix(selected) : null
-      publish(null, node && matrix && isVectorEditableNode(node) ? findPaintBucketHoverFace(node, matrix, world, probe.zoom) : null, null)
+      publish(null, isAllowedNode(node) && matrix ? findPaintBucketHoverFace(node, matrix, world, probe.zoom) : null, null)
     }
     const onMove = (event: PointerEvent) => {
       if (event.buttons !== 0) return
@@ -358,8 +396,21 @@ export function MakeGridCanvasPreview({ editor, zoom, locale, origin }: {
     pointerId: number; mode: DragMode; startX: number; startY: number
     options: MakeGridOptions; matrix: Matrix
     cellWidth: number; cellHeight: number
+    target: SVGGElement; detach: () => void
   } | null>(null)
-  useEffect(() => () => { drag.current = null }, [])
+  const finishGridDrag = (revert: boolean) => {
+    const active = drag.current
+    if (!active) return
+    drag.current = null
+    active.detach()
+    try {
+      if (active.target.hasPointerCapture?.(active.pointerId)) active.target.releasePointerCapture(active.pointerId)
+    } catch (error) { void error }
+    if (revert) adjustMakeGridPreview(editor, active.options)
+  }
+  const finishGridDragRef = useRef(finishGridDrag)
+  finishGridDragRef.current = finishGridDrag
+  useEffect(() => () => { finishGridDragRef.current(false) }, [])
   if (!preview || !current || !rects.length) return null
   const added = rects.filter(rect => !rect.existing).length
   const matrix = rects[0].transform
@@ -370,13 +421,29 @@ export function MakeGridCanvasPreview({ editor, zoom, locale, origin }: {
   const minY = Math.min(...rects.map(rect => rect.y)), maxY = Math.max(...rects.map(rect => rect.y + rect.height))
   const { existing, cellWidth, cellHeight } = preview.target.source
   const begin = (event: ReactPointerEvent<SVGGElement>, mode: DragMode) => {
+    if (event.button !== 0 || event.isPrimary === false || drag.current) return
     event.preventDefault()
     event.stopPropagation()
+    const target = event.currentTarget
+    const onBlur = () => finishGridDragRef.current(false)
+    const onKeyDown = (keyEvent: KeyboardEvent) => {
+      if (keyEvent.key !== 'Escape' || isCompositionKey(keyEvent) || !drag.current) return
+      keyEvent.preventDefault()
+      keyEvent.stopPropagation()
+      keyEvent.stopImmediatePropagation()
+      finishGridDragRef.current(true)
+    }
+    window.addEventListener('blur', onBlur)
+    window.addEventListener('keydown', onKeyDown, true)
+    const detach = () => {
+      window.removeEventListener('blur', onBlur)
+      window.removeEventListener('keydown', onKeyDown, true)
+    }
     drag.current = {
       pointerId: event.pointerId, mode, startX: event.clientX, startY: event.clientY,
-      options: { ...preview.options }, matrix, cellWidth, cellHeight,
+      options: { ...preview.options }, matrix, cellWidth, cellHeight, target, detach,
     }
-    event.currentTarget.setPointerCapture?.(event.pointerId)
+    target.setPointerCapture?.(event.pointerId)
   }
   const move = (event: ReactPointerEvent<SVGGElement>) => {
     const active = drag.current
@@ -406,14 +473,15 @@ export function MakeGridCanvasPreview({ editor, zoom, locale, origin }: {
     }
     adjustMakeGridPreview(editor, next)
   }
-  const end = (event: ReactPointerEvent<SVGGElement>) => {
+  const end = (event: ReactPointerEvent<SVGGElement>, revert = false) => {
     if (drag.current?.pointerId !== event.pointerId) return
-    drag.current = null
-    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
+    finishGridDrag(revert)
   }
   const handle = (mode: DragMode, x: number, y: number, cursor: string, testId: string) =>
     <g data-testid={testId} data-make-grid-handle={mode} pointerEvents="all" style={{ cursor }}
-      onPointerDown={event => begin(event, mode)} onPointerMove={move} onPointerUp={end} onPointerCancel={end}>
+      onPointerDown={event => begin(event, mode)} onPointerMove={move}
+      onPointerUp={event => end(event, false)} onPointerCancel={event => end(event, true)}
+      onLostPointerCapture={event => end(event, false)}>
       <circle cx={x} cy={y} r={11 / zoom} fill="transparent" />
       <circle cx={x} cy={y} r={4 / zoom} fill="#ffffff" stroke="#0d99ff" strokeWidth={1 / zoom} />
       <title>{mode === 'corner'
@@ -462,16 +530,27 @@ export function RotateCopiesCanvasPreview({
 }) {
   const ox = origin?.x ?? 0, oy = origin?.y ?? 0
   const preview = useRotateCopiesPreview(editor)
-  const pivotDrag = useRef<{ pointer: number; center: Point; grab: Point } | null>(null)
+  const pivotDrag = useRef<{ pointer: number; center: Point; grab: Point; target: SVGGElement; detach: () => void } | null>(null)
   const pendingDragPoint = useRef<{ clientX: number; clientY: number } | null>(null)
   const dragFrame = useRef(0)
-  useEffect(() => () => {
+  const finishPivotDrag = (revert: boolean) => {
+    const active = pivotDrag.current
     if (dragFrame.current) {
       cancelAnimationFrame(dragFrame.current)
       dragFrame.current = 0
     }
     pendingDragPoint.current = null
-  }, [])
+    if (!active) return
+    pivotDrag.current = null
+    active.detach()
+    try {
+      if (active.target.hasPointerCapture?.(active.pointer)) active.target.releasePointerCapture(active.pointer)
+    } catch (error) { void error }
+    if (revert) updateRotateCopiesCenter(editor, active.center)
+  }
+  const finishPivotDragRef = useRef(finishPivotDrag)
+  finishPivotDragRef.current = finishPivotDrag
+  useEffect(() => () => { finishPivotDragRef.current(false) }, [])
   const current = !!preview && rotateCopiesTargetIsCurrent(editor, preview.target)
   const items = useMemo(
     () => preview && current ? computeRotateCopyPreviewOutlines(preview.target, preview.copies, preview.center) : [],
@@ -527,8 +606,23 @@ export function RotateCopiesCanvasPreview({
           event.stopPropagation()
           event.preventDefault()
           if (event.button !== 0 || !event.isPrimary || pivotDrag.current) return
-          event.currentTarget.setPointerCapture(event.pointerId)
-          pivotDrag.current = { pointer: event.pointerId, center: { ...center }, grab: worldFromEvent(event) }
+          const target = event.currentTarget
+          const onBlur = () => finishPivotDragRef.current(false)
+          const onKeyDown = (keyEvent: KeyboardEvent) => {
+            if (keyEvent.key !== 'Escape' || isCompositionKey(keyEvent) || !pivotDrag.current) return
+            keyEvent.preventDefault()
+            keyEvent.stopPropagation()
+            keyEvent.stopImmediatePropagation()
+            finishPivotDragRef.current(true)
+          }
+          window.addEventListener('blur', onBlur)
+          window.addEventListener('keydown', onKeyDown, true)
+          const detach = () => {
+            window.removeEventListener('blur', onBlur)
+            window.removeEventListener('keydown', onKeyDown, true)
+          }
+          target.setPointerCapture?.(event.pointerId)
+          pivotDrag.current = { pointer: event.pointerId, center: { ...center }, grab: worldFromEvent(event), target, detach }
         }}
         onPointerMove={event => {
           if (pivotDrag.current?.pointer !== event.pointerId) return
@@ -539,19 +633,16 @@ export function RotateCopiesCanvasPreview({
           if (pivotDrag.current?.pointer !== event.pointerId) return
           event.stopPropagation()
           flushDrag({ clientX: event.clientX, clientY: event.clientY })
-          pivotDrag.current = null
+          finishPivotDrag(false)
         }}
         onPointerCancel={event => {
-          const active = pivotDrag.current
-          if (active?.pointer !== event.pointerId) return
+          if (pivotDrag.current?.pointer !== event.pointerId) return
           event.stopPropagation()
-          if (dragFrame.current) {
-            cancelAnimationFrame(dragFrame.current)
-            dragFrame.current = 0
-          }
-          pendingDragPoint.current = null
-          pivotDrag.current = null
-          updateRotateCopiesCenter(editor, active.center)
+          finishPivotDrag(true)
+        }}
+        onLostPointerCapture={event => {
+          if (pivotDrag.current?.pointer !== event.pointerId) return
+          finishPivotDrag(false)
         }}
       >
         <circle r={12 / zoom} fill="transparent" pointerEvents="all" />

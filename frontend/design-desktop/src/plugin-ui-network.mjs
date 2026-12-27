@@ -284,24 +284,43 @@ function matchesPatterns(url, patterns) {
 
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
 const FORBIDDEN_UI_HEADERS = new Set([...FORBIDDEN_REQ_HEADERS, 'origin', 'referer'])
+const MAX_USER_HEADERS = 20
+// Host-controlled defaults added after caller validation: accept, accept-encoding, origin, content-length.
+const MAX_OUTGOING_HEADERS = MAX_USER_HEADERS + 4
 
 function checkedRequestHeaders(rawHeaders, accept) {
   const headers = Object.create(null)
+  let userHeaderCount = 0
   if (rawHeaders !== undefined && rawHeaders !== null) {
     if (typeof rawHeaders !== 'object' || Array.isArray(rawHeaders)) throw denial()
     for (const [rawKey, rawValue] of Object.entries(rawHeaders)) {
-      if (Object.keys(headers).length >= 20) throw denial()
+      if (userHeaderCount >= MAX_USER_HEADERS) throw denial()
       const key = rawKey.toLowerCase()
       if (!HEADER_NAME.test(rawKey) || FORBIDDEN_UI_HEADERS.has(key) || Object.hasOwn(headers, key) ||
           ['__proto__', 'constructor', 'prototype'].includes(key)) throw denial()
       if (typeof rawValue !== 'string' || rawValue.length > 4000 || /[\u0000-\u001f\u007f]/.test(rawValue)) throw denial()
       headers[key] = rawValue
+      userHeaderCount += 1
     }
   }
   const normalizedAccept = headers.accept ?? accept ?? '*/*'
   if (typeof normalizedAccept !== 'string' || normalizedAccept.length > 240 || /[\u0000-\u001f\u007f]/.test(normalizedAccept)) throw denial()
   headers.accept = normalizedAccept
   return headers
+}
+
+function resolveRedirectTarget(location, currentUrl, patterns, { hasWildcard = false } = {}) {
+  if (typeof location !== 'string' || !location || location.length > 2000 || /\p{Cc}/u.test(location)) {
+    throw denial()
+  }
+  let target
+  try { target = new URL(location, currentUrl) } catch { throw denial() }
+  target.hash = ''
+  if (target.href.length > 2000) throw denial()
+  if (!matchesPatterns(target, patterns)) {
+    throw hasWildcard && isPublicHttpsUrl(target) ? wildcardDenial() : denial()
+  }
+  return target
 }
 
 function checkedUiRequest(input, patterns, maxBodyBytes = MAX_BODY_BYTES, { hasWildcard = false } = {}) {
@@ -369,8 +388,8 @@ function fetchPublicHttps(request, address, family, signal, open, { requireCors 
     if (request.body != null) {
       outgoingHeaders['content-length'] = String(Buffer.byteLength(request.body, 'utf8'))
     }
-    // Enforce the limit on the actual options after host-controlled fields.
-    if (Object.keys(outgoingHeaders).length > 20) throw denial()
+    // Enforce the combined cap on user headers plus host-controlled defaults.
+    if (Object.keys(outgoingHeaders).length > MAX_OUTGOING_HEADERS) throw denial()
     const outgoing = open(request.url, {
       method: request.method, agent: false, signal,
       servername: request.url.hostname,
@@ -466,22 +485,14 @@ export function createPluginUiNetwork(domains, { allowWrites = false, lookup = s
           if (current.redirect === 'manual') {
             const headers = {}
             if (result.location) {
-              if (result.location.length > 2000 || /\p{Cc}/u.test(result.location)) throw denial()
-              let target
-              try { target = new URL(result.location, current.url) } catch { throw denial() }
-              if (!matchesPatterns(target, patterns)) throw denial()
+              resolveRedirectTarget(result.location, current.url, patterns, { hasWildcard })
               headers.location = result.location
             }
             return { status: result.status, headers, url: current.url.href, base64: '' }
           }
           if (hop === maxRedirects || !result.location) throw denial()
           redirected = true
-          let nextUrl
-          try { nextUrl = new URL(result.location, current.url) } catch { throw denial() }
-          nextUrl.hash = ''
-          if (!matchesPatterns(nextUrl, patterns)) {
-            throw hasWildcard && isPublicHttpsUrl(nextUrl) ? wildcardDenial() : denial()
-          }
+          const nextUrl = resolveRedirectTarget(result.location, current.url, patterns, { hasWildcard })
           const nextHeaders = { ...current.headers }
           if (nextUrl.origin !== current.url.origin) {
             delete nextHeaders.authorization
@@ -544,12 +555,7 @@ export function createPluginRuntimeNetwork({
             return { status: result.status, headers: result.headers, url: result.url, base64: result.base64 }
           }
           if (hop === maxRedirects || !result.location) throw denial()
-          let nextUrl
-          try { nextUrl = new URL(result.location, current.url) } catch { throw denial() }
-          nextUrl.hash = ''
-          if (!matchesPatterns(nextUrl, patterns)) {
-            throw hasWildcard && isPublicHttpsUrl(nextUrl) ? wildcardDenial() : denial()
-          }
+          const nextUrl = resolveRedirectTarget(result.location, current.url, patterns, { hasWildcard })
           const nextHeaders = { ...current.headers }
           if (nextUrl.origin !== current.url.origin) {
             delete nextHeaders.authorization

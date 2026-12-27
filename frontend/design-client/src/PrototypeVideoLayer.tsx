@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Pause, Play, Volume2, VolumeX } from 'lucide-react'
+import { DesktopSlider } from './DesktopSlider'
 import { apply, inverse, type SceneEntry } from './geometry'
 import { useInterfacePreferences } from './interface-preference'
 import { isLocalVideoData, localVideoObjectUrl } from './local-video-fill'
@@ -134,6 +135,7 @@ export function PrototypeVideoLayer({
   const syncRef = useRef(onRuntimeSync)
   syncRef.current = onRuntimeSync
   const [hovered, setHovered] = useState(false)
+  const [focusWithin, setFocusWithin] = useState(false)
   const [localPlaying, setLocalPlaying] = useState<boolean | null>(null)
   const [localMuted, setLocalMuted] = useState<boolean | null>(null)
   const [localTime, setLocalTime] = useState<number | null>(null)
@@ -155,7 +157,8 @@ export function PrototypeVideoLayer({
     setLocalPlaying(null)
     setLocalMuted(null)
     setLocalTime(null)
-  }, [runtime?.serial, runtime?.seekSerial])
+    userPausedRef.current = false
+  }, [src, runtime?.serial, runtime?.seekSerial])
 
   useEffect(() => {
     const video = ref.current
@@ -303,7 +306,7 @@ export function PrototypeVideoLayer({
   const handleHoverLeave = (related: EventTarget | null) => {
     if (related instanceof Node && (ref.current === related || controlsRef.current?.contains(related))) return
     setHovered(false)
-    userPausedRef.current = false
+    setFocusWithin(false)
     if (hoverStartedRef.current) {
       hoverStartedRef.current = false
       commitPlaying(false)
@@ -321,6 +324,7 @@ export function PrototypeVideoLayer({
   const objectFit = fit === 'contain' ? 'contain' : fit === 'stretch' ? 'fill' : 'cover'
   const resolvedPoster = resolveVideoPosterUri(document, poster)
   const borderRadius = `${radii[0]}px ${radii[1]}px ${radii[2]}px ${radii[3]}px`
+  const controlsVisible = hovered || focusWithin
   return (
     <>
       <video
@@ -357,74 +361,78 @@ export function PrototypeVideoLayer({
           zIndex: 1,
         }}
       />
-      {hovered && (
+      <div
+        ref={controlsRef}
+        data-testid={`prototype-video-controls-${nodeId}`}
+        data-controls-visible={String(controlsVisible)}
+        onPointerEnter={() => setHovered(true)}
+        onPointerLeave={event => handleHoverLeave(event.relatedTarget)}
+        onFocus={() => setFocusWithin(true)}
+        onBlur={event => {
+          if (!controlsRef.current?.contains(event.relatedTarget as Node | null)) setFocusWithin(false)
+        }}
+        onClick={event => event.stopPropagation()}
+        onPointerDown={event => event.stopPropagation()}
+        style={{
+          position: 'absolute',
+          left: 0,
+          top: 0,
+          width,
+          height,
+          transformOrigin: '0 0',
+          transform,
+          clipPath,
+          borderRadius,
+          display: 'flex',
+          alignItems: 'flex-end',
+          pointerEvents: 'none',
+          zIndex: 1,
+        }}
+      >
         <div
-          ref={controlsRef}
-          data-testid={`prototype-video-controls-${nodeId}`}
-          onPointerEnter={() => setHovered(true)}
-          onPointerLeave={event => handleHoverLeave(event.relatedTarget)}
-          onClick={event => event.stopPropagation()}
-          onPointerDown={event => event.stopPropagation()}
           style={{
-            position: 'absolute',
-            left: 0,
-            top: 0,
-            width,
-            height,
-            transformOrigin: '0 0',
-            transform,
-            clipPath,
-            borderRadius,
+            width: '100%',
             display: 'flex',
-            alignItems: 'flex-end',
-            pointerEvents: 'none',
-            zIndex: 1,
+            alignItems: 'center',
+            gap: 6,
+            padding: '4px 8px',
+            background: 'linear-gradient(transparent, rgba(0, 0, 0, 0.72))',
+            color: '#ffffff',
+            opacity: controlsVisible ? 1 : 0,
+            pointerEvents: controlsVisible ? 'auto' : 'none',
+            transition: 'opacity 120ms ease',
           }}
         >
-          <div
-            style={{
-              width: '100%',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 6,
-              padding: '4px 8px',
-              background: 'linear-gradient(transparent, rgba(0, 0, 0, 0.72))',
-              color: '#ffffff',
-              pointerEvents: 'auto',
-            }}
+          <button
+            type="button"
+            data-testid={`prototype-video-play-${nodeId}`}
+            aria-label={effectivePlaying ? playerText.videoPause[locale] : playerText.videoPlay[locale]}
+            onClick={handleTogglePlay}
+            style={{ background: 'none', border: 'none', color: 'inherit', padding: 2, cursor: 'pointer', display: 'inline-flex' }}
           >
-            <button
-              type="button"
-              data-testid={`prototype-video-play-${nodeId}`}
-              aria-label={effectivePlaying ? playerText.videoPause[locale] : playerText.videoPlay[locale]}
-              onClick={handleTogglePlay}
-              style={{ background: 'none', border: 'none', color: 'inherit', padding: 2, cursor: 'pointer', display: 'inline-flex' }}
-            >
-              {effectivePlaying ? <Pause size={13} /> : <Play size={13} />}
-            </button>
-            <input
-              type="range"
-              data-testid={`prototype-video-scrub-${nodeId}`}
-              aria-label={playerText.videoSeek[locale]}
-              min={safeTrimStart}
-              max={scrubMax}
-              step={0.05}
-              value={clampedScrubValue}
-              onChange={event => commitSeek(Number(event.currentTarget.value))}
-              style={{ flex: 1, minWidth: 24, cursor: 'pointer' }}
-            />
-            <button
-              type="button"
-              data-testid={`prototype-video-mute-${nodeId}`}
-              aria-label={effectiveMuted ? playerText.videoUnmute[locale] : playerText.videoMute[locale]}
-              onClick={() => commitMuted(!effectiveMuted)}
-              style={{ background: 'none', border: 'none', color: 'inherit', padding: 2, cursor: 'pointer', display: 'inline-flex' }}
-            >
-              {effectiveMuted ? <VolumeX size={13} /> : <Volume2 size={13} />}
-            </button>
-          </div>
+            {effectivePlaying ? <Pause size={13} /> : <Play size={13} />}
+          </button>
+          <DesktopSlider
+            data-testid={`prototype-video-scrub-${nodeId}`}
+            aria-label={playerText.videoSeek[locale]}
+            min={safeTrimStart}
+            max={scrubMax}
+            step={0.05}
+            value={clampedScrubValue}
+            onChange={commitSeek}
+            style={{ flex: 1, minWidth: 24, cursor: 'pointer' }}
+          />
+          <button
+            type="button"
+            data-testid={`prototype-video-mute-${nodeId}`}
+            aria-label={effectiveMuted ? playerText.videoUnmute[locale] : playerText.videoMute[locale]}
+            onClick={() => commitMuted(!effectiveMuted)}
+            style={{ background: 'none', border: 'none', color: 'inherit', padding: 2, cursor: 'pointer', display: 'inline-flex' }}
+          >
+            {effectiveMuted ? <VolumeX size={13} /> : <Volume2 size={13} />}
+          </button>
         </div>
-      )}
+      </div>
     </>
   )
 }

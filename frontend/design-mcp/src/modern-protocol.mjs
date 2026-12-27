@@ -3,7 +3,22 @@ import { isRecord } from './framing.mjs'
 export const MODERN_PROTOCOL_VERSION = '2026-07-28'
 const prefix = 'io.modelcontextprotocol/'
 export const modernKeys = Object.freeze({ version: `${prefix}protocolVersion`, capabilities: `${prefix}clientCapabilities`, clientInfo: `${prefix}clientInfo`, serverInfo: `${prefix}serverInfo` })
-const extensionName = /^(?:[A-Za-z](?:[A-Za-z0-9-]*[A-Za-z0-9])?)(?:\.[A-Za-z](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\/(?:[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?)?$/
+const extensionName = /^(?:[A-Za-z](?:[A-Za-z0-9-]*[A-Za-z0-9])?)(?:\.[A-Za-z](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\/[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?$/
+const safeDataImageUri = /^data:image\/[a-z0-9.+-]+(?:;[a-z0-9.+-]+=[a-z0-9.+-]+)*(?:;base64)?,/i
+function isSafeHttpUrl(value) {
+  if (typeof value !== 'string' || !value || value.length > 2048 || /[\u0000-\u001f\u007f]/.test(value)) return false
+  try {
+    const parsed = new URL(value)
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:'
+  } catch {
+    return false
+  }
+}
+function isSafeIconSrc(value) {
+  if (typeof value !== 'string' || !value || value.length > 65536 || /[\u0000-\u001f\u007f]/.test(value)) return false
+  if (safeDataImageUri.test(value)) return true
+  return isSafeHttpUrl(value)
+}
 const cached = new Set(['server/discover', 'tools/list', 'prompts/list', 'resources/list', 'resources/templates/list', 'resources/read'])
 export function hasModernEnvelope(message) {
   return message.method === 'server/discover' || (isRecord(message.params?._meta) && [modernKeys.version, modernKeys.capabilities, modernKeys.clientInfo, `${prefix}logLevel`].some(key => Object.hasOwn(message.params._meta, key)))
@@ -18,7 +33,8 @@ export function admitModern(params, ErrorType) {
   if (info !== undefined && (!isRecord(info) || typeof info.name !== 'string' || typeof info.version !== 'string')) fail('clientInfo requires name and version strings')
   if (info !== undefined) {
     for (const key of ['title', 'websiteUrl', 'description']) if (info[key] !== undefined && typeof info[key] !== 'string') fail(`Invalid clientInfo ${key}`)
-    if (info.icons !== undefined && (!Array.isArray(info.icons) || info.icons.some(icon => !isRecord(icon) || typeof icon.src !== 'string' || (icon.mimeType !== undefined && typeof icon.mimeType !== 'string') || (icon.sizes !== undefined && (!Array.isArray(icon.sizes) || icon.sizes.some(size => typeof size !== 'string'))) || (icon.theme !== undefined && !['light', 'dark'].includes(icon.theme))))) fail('Invalid clientInfo icons')
+    if (info.websiteUrl !== undefined && !isSafeHttpUrl(info.websiteUrl)) fail('Invalid clientInfo websiteUrl')
+    if (info.icons !== undefined && (!Array.isArray(info.icons) || info.icons.some(icon => !isRecord(icon) || !isSafeIconSrc(icon.src) || (icon.mimeType !== undefined && typeof icon.mimeType !== 'string') || (icon.sizes !== undefined && (!Array.isArray(icon.sizes) || icon.sizes.some(size => typeof size !== 'string'))) || (icon.theme !== undefined && !['light', 'dark'].includes(icon.theme))))) fail('Invalid clientInfo icons')
   }
   const logLevel = meta[`${prefix}logLevel`]
   if (logLevel !== undefined && !['debug', 'info', 'notice', 'warning', 'error', 'critical', 'alert', 'emergency'].includes(logLevel)) fail('Invalid logLevel')

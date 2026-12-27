@@ -33,12 +33,14 @@ export function SpeechInputButton({
   const [interim, setInterim] = useState('')
   const [error, setError] = useState('')
   const controllerRef = useRef<ReturnType<typeof createLocalSpeechController> | null>(null)
+  const startingRef = useRef(false)
   const mounted = useRef(true)
 
   useEffect(() => {
     mounted.current = true
     return () => {
       mounted.current = false
+      startingRef.current = false
       controllerRef.current?.dispose()
       controllerRef.current = null
     }
@@ -62,6 +64,7 @@ export function SpeechInputButton({
   const usable = checked && policy.enabled && policy.available
 
   const toggle = async () => {
+    if (startingRef.current) return
     if (listening) {
       controllerRef.current?.stop()
       return
@@ -70,36 +73,52 @@ export function SpeechInputButton({
       setError(localSpeechPolicyMessage(policy, locale))
       return
     }
+    startingRef.current = true
     setError('')
     setInterim('')
     controllerRef.current?.dispose()
     controllerRef.current = null
+    let controller: ReturnType<typeof createLocalSpeechController> | null = null
+    const isActive = () => mounted.current && controller !== null && controllerRef.current === controller
     const options: LocalSpeechControllerOptions = {
       desktop,
       locale,
       onTranscript: text => {
-        if (mounted.current) onTranscript(text)
+        if (isActive()) onTranscript(text)
       },
       onInterim: text => {
-        if (mounted.current) setInterim(text)
+        if (isActive()) setInterim(text)
       },
       onStateChange: next => {
-        if (mounted.current) setListening(next)
+        if (isActive()) setListening(next)
       },
       onError: message => {
-        if (mounted.current) setError(message)
+        if (isActive()) setError(message)
       },
     }
-    const controller = createController ? createController(options) : createLocalSpeechController(options)
+    controller = createController ? createController(options) : createLocalSpeechController(options)
     controllerRef.current = controller
-    const outcome = await controller.start()
-    if (!mounted.current) {
-      controller.dispose()
-      return
-    }
-    if (!outcome.ok) {
+    try {
+      const outcome = await controller.start()
+      if (!isActive()) {
+        controller.dispose()
+        return
+      }
+      if (!outcome.ok) {
+        setListening(false)
+        setError(outcome.error || localSpeechPolicyMessage(policy, locale))
+      }
+    } catch (failure) {
+      if (!isActive()) {
+        controller.dispose()
+        return
+      }
       setListening(false)
-      setError(outcome.error || localSpeechPolicyMessage(policy, locale))
+      setError(failure instanceof Error ? failure.message : localSpeechPolicyMessage(policy, locale))
+    } finally {
+      if (controllerRef.current === controller || !mounted.current) {
+        startingRef.current = false
+      }
     }
   }
 

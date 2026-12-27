@@ -8,9 +8,10 @@ import { realpath, stat } from 'node:fs/promises'
 export const APP_URL = 'design-app://app/index.html'
 export const MAX_DOCUMENT_BYTES = DOCUMENT_BYTE_LIMIT
 export const MAX_FRAME_BYTES = 64 * 1024 * 1024
+export const CODE_PREVIEW_BRIDGE_SCRIPT_HASH = 'sha256-KdHyHZRQLk+kbQ4ViiOXywUZja1LgQ6qWpnzKl0VaGE='
 export const CSP = [
   "default-src 'none'",
-  "script-src 'self' 'wasm-unsafe-eval'",
+  `script-src 'self' 'wasm-unsafe-eval' '${CODE_PREVIEW_BRIDGE_SCRIPT_HASH}'`,
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "media-src blob:",
@@ -37,6 +38,15 @@ export function isAppResource(value) {
   } catch {
     return false
   }
+}
+
+const SAFE_SUBRESOURCE_DATA_URL_RE = /^data:(?:image\/(?:png|jpeg|jpg|webp|gif|avif|svg\+xml|x-icon|vnd\.microsoft\.icon)|font\/(?:woff2?|ttf|otf)|application\/(?:font-woff2?|x-font-ttf|x-font-woff|vnd\.ms-fontobject))(?:;[a-z0-9.+-]+(?:=[a-z0-9.+-]+)?)*,/i
+
+/** Allow only static image/font data: subresources; never HTML, XHTML, JS, or frame navigations. */
+export function isSafeSubresourceDataUrl(url, resourceType) {
+  if (typeof url !== 'string') return false
+  if (resourceType === 'mainFrame' || resourceType === 'subFrame') return false
+  return SAFE_SUBRESOURCE_DATA_URL_RE.test(url)
 }
 
 export function assertSender(event, window) {
@@ -93,6 +103,7 @@ export function record(value, keys) {
     !value ||
     typeof value !== 'object' ||
     Array.isArray(value) ||
+    Object.getPrototypeOf(value) !== Object.prototype ||
     Object.keys(value).some((key) => !keys.includes(key))
   )
     throw new Error('Invalid desktop request')
@@ -113,8 +124,8 @@ export function validHandle(value) {
   return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)
 }
 
-const FORBIDDEN_EXTERNAL_URL_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
-const FORBIDDEN_EXTERNAL_URL_WS_RE = /[\u0000-\u0020\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
+const FORBIDDEN_EXTERNAL_URL_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/
+const FORBIDDEN_EXTERNAL_URL_WS_RE = /[\u0000-\u0020\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/
 const FORBIDDEN_HOST_CHAR_RE = /[!"#$%&'()*+,/:;<=>?@[\\\]^`{|}~]/
 const IPV4_LABEL_RE = /^(?:0|[1-9]\d{0,2})$/
 const MAILBOX_ATOM_RE = /^[a-z0-9!#$%&'*+/=?^_`{|}~-]+$/i
@@ -146,7 +157,7 @@ function validMailto(rest) {
  * window IPC handlers. Validates the authority or recipients before handing
  * `https:`, `http:`, and `mailto:` URLs to the operating system. */
 export function normalizeSafeExternalUrl(raw) {
-  if (typeof raw !== 'string') return undefined
+  if (typeof raw !== 'string' || FORBIDDEN_EXTERNAL_URL_RE.test(raw)) return undefined
   const trimmed = raw.trim()
   if (!trimmed || trimmed.length > 2048 || FORBIDDEN_EXTERNAL_URL_RE.test(trimmed)) return undefined
   const encoded = trimmed.includes(' ') ? trimmed.replaceAll(' ', '%20') : trimmed
@@ -448,7 +459,8 @@ export function resultError(error, locale = 'zh-CN') {
   const messageKey = code === 'PLUGIN_NETWORK_DENIED' && error?.reason === 'wildcard-unsupported'
     ? 'PLUGIN_NETWORK_WILDCARD_UNSUPPORTED'
     : code
-  const localized = locale === 'en' ? englishMessages[messageKey] : zhMessages[messageKey]
+  const messageTable = locale === 'en' ? englishMessages : zhMessages
+  const localized = Object.hasOwn(messageTable, messageKey) ? messageTable[messageKey] : undefined
   const unknownOutcomeMessage = locale === 'en'
     ? 'The backend stopped before confirming this change. It may have been applied. Verify the file or session state before trying again.'
     : '后端在确认本次更改前已停止，更改可能已生效。请先核对文件或会话状态后再试。'

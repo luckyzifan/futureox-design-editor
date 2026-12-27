@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { AppSelect } from '../AppSelect'
 import type { Editor } from '../engine'
+import { useEditorReadOnly } from '../editor-selectors'
+import { useFigmaDevMode } from '../figma-dev-mode'
+import type { InterfaceLocale } from '../interface-preference'
 import {
   captureDesignAiOwner,
   designAiAnchor,
@@ -10,6 +13,7 @@ import {
   pngImageDimensions,
   selectedDesignAiImage,
 } from './import-layers'
+import { imageWriteBlockReason } from './image-ai-actions'
 import type { DesignAiBridge, DesignAiModel, DesignAiResult, DesignAiVariant, DesignAiVariantCount } from './types'
 import {
   commitExpandedImage,
@@ -35,8 +39,121 @@ type AssistantMode = 'generate' | 'decompose' | 'isolate-object' | 'edit' | 'obj
 
 const ISOLATE_OBJECT_PROMPT = '分离主体：识别并分离画面中的主要对象，输出独立的透明前景主体图层，保持原构图、颜色、边缘与细节不变。'
 
+const IMAGE_ASSISTANT_COPY: Readonly<Record<InterfaceLocale, {
+  expandedMirror: (aspect: ExpandAspect, width: number, height: number) => string
+  expandedTransparent: (aspect: ExpandAspect, width: number, height: number) => string
+  expandPreviewSize: (width: number, height: number, nextW: number, nextH: number) => string
+  expandedDone: (width: number, height: number) => string
+  expandCancelled: string
+  expandFailed: string
+  traceReading: string
+  tracePreview: (colors: number, paths: number) => string
+  traceEmpty: string
+  traceFailed: string
+  traceCommitted: (groups: number, paths: number) => string
+  traceCommitFailed: string
+  traceCancelled: string
+  isolatingSubject: string
+  addedLayersCloseHint: (count: number) => string
+  addedLayers: (count: number) => string
+  generatingVariants: (count: number) => string
+  generatedVariantsReady: (count: number) => string
+  insertedVariants: (variants: number, layers: number) => string
+  removeBgRunning: string
+  removeBgCancelled: string
+  removeBgAdded: (count: number) => string
+  removeBgFailed: string
+  removeBgOption: string
+  removeBgReady: string
+  removeBgSelectImage: string
+  removeBgUnavailable: string
+  removeBgActionBusy: string
+  removeBgAction: string
+  variantCountOption: (count: number) => string
+  insertSelected: (count: number) => string
+  insertAll: (count: number) => string
+  selectVariant: (index: number) => string
+  variantTitle: (index: number) => string
+}>> = {
+  'zh-CN': {
+    expandedMirror: (aspect, width, height) => `已按 ${aspect} 镜像延伸边缘并扩展到 ${Math.round(width)}×${Math.round(height)}，原图区域像素不变，可单步撤销。`,
+    expandedTransparent: (aspect, width, height) => `已按 ${aspect} 扩展到 ${Math.round(width)}×${Math.round(height)}，原图像素保留，可单步撤销。`,
+    expandPreviewSize: (width, height, nextW, nextH) => `当前 ${Math.round(width)}×${Math.round(height)} · 扩展后 ${Math.round(nextW)}×${Math.round(nextH)}`,
+    expandedDone: (width, height) => `已扩展到 ${Math.round(width)}×${Math.round(height)}`,
+    expandCancelled: '已取消扩图，原图保持不变。',
+    expandFailed: '扩图失败，原图没有改动。',
+    traceReading: '正在读取原图像素并描摹轮廓…',
+    tracePreview: (colors, paths) => `预览：${colors} 个颜色映射，${paths} 条可编辑路径。提交前原图不变。`,
+    traceEmpty: '没有找到可描摹的实色区域，原图没有改动。',
+    traceFailed: '矢量化失败，原图没有改动。',
+    traceCommitted: (groups, paths) => `已添加 ${groups} 组独立矢量路径（${paths} 条轮廓），可单步撤销。`,
+    traceCommitFailed: '矢量化没有提交，原图没有改动。',
+    traceCancelled: '已取消矢量预览，原图没有改动。',
+    isolatingSubject: '正在分离主体…',
+    addedLayersCloseHint: count => `已添加 ${count} 个独立图层。关闭面板即可继续编辑。`,
+    addedLayers: count => `已添加 ${count} 个独立图层。`,
+    generatingVariants: count => `正在一次生成 ${count} 张设计方案…`,
+    generatedVariantsReady: count => `已生成 ${count} 张设计方案。可勾选任意方案或全部一次添加到画布（单步可撤销）。`,
+    insertedVariants: (variants, layers) => `已一次添加 ${variants} 张方案（共 ${layers} 个图层），可单步撤销。`,
+    removeBgRunning: '正在调用 macOS 本机 Vision 离线抠图…',
+    removeBgCancelled: '抠图任务已取消。',
+    removeBgAdded: count => `已离线添加 ${count} 个透明抠图图层，可单步撤销。`,
+    removeBgFailed: '本机离线抠图失败，原图未改动。',
+    removeBgOption: '一键抠图去背景（本机离线）',
+    removeBgReady: 'macOS 本机 Vision 已就绪：全程离线执行、不上传云端，输出透明背景 PNG 新图层，原图保持不变。',
+    removeBgSelectImage: '请先选中一个未锁定、含嵌入式 PNG / JPEG 图片填充的图层。',
+    removeBgUnavailable: '本机离线抠图需要 macOS 14 及以上系统与 Vision 运行时。',
+    removeBgActionBusy: '正在本机抠图…',
+    removeBgAction: '一键离线抠图',
+    variantCountOption: count => `${count} 张`,
+    insertSelected: count => `添加已选 (${count} 张)`,
+    insertAll: count => `全部添加到画布 (${count} 张)`,
+    selectVariant: index => `选择方案 ${index}`,
+    variantTitle: index => `方案 ${index}`,
+  },
+  en: {
+    expandedMirror: (aspect, width, height) => `Expanded to ${Math.round(width)}×${Math.round(height)} (${aspect}) with mirrored edges. Source pixels stay unchanged (undoable).`,
+    expandedTransparent: (aspect, width, height) => `Expanded to ${Math.round(width)}×${Math.round(height)} (${aspect}). Source pixels stay preserved (undoable).`,
+    expandPreviewSize: (width, height, nextW, nextH) => `Current ${Math.round(width)}×${Math.round(height)} · Expanded ${Math.round(nextW)}×${Math.round(nextH)}`,
+    expandedDone: (width, height) => `Expanded to ${Math.round(width)}×${Math.round(height)}`,
+    expandCancelled: 'Image expand cancelled; the original image was not changed.',
+    expandFailed: 'Image expand failed; the original image was not changed.',
+    traceReading: 'Reading source pixels and tracing contours…',
+    tracePreview: (colors, paths) => `Preview: ${colors} color ${colors === 1 ? 'mapping' : 'mappings'}, ${paths} editable ${paths === 1 ? 'path' : 'paths'}. Original image stays unchanged until committed.`,
+    traceEmpty: 'No traceable solid regions were found; the original image was not changed.',
+    traceFailed: 'Vectorization failed; the original image was not changed.',
+    traceCommitted: (groups, paths) => `Added ${groups} vector path ${groups === 1 ? 'group' : 'groups'} (${paths} ${paths === 1 ? 'contour' : 'contours'}), undoable in one step.`,
+    traceCommitFailed: 'Vectorization was not committed; the original image was not changed.',
+    traceCancelled: 'Vector preview cancelled; the original image was not changed.',
+    isolatingSubject: 'Isolating subject…',
+    addedLayersCloseHint: count => `Added ${count} separate ${count === 1 ? 'layer' : 'layers'}. Close this panel to continue editing.`,
+    addedLayers: count => `Added ${count} separate ${count === 1 ? 'layer' : 'layers'}.`,
+    generatingVariants: count => `Generating ${count} design variants…`,
+    generatedVariantsReady: count => `Generated ${count} design variants. Select any variant or insert all onto the canvas in one undo step.`,
+    insertedVariants: (variants, layers) => `Added ${variants} variants (${layers} layers total) in one undo step.`,
+    removeBgRunning: 'Running on-device macOS Vision foreground mask…',
+    removeBgCancelled: 'Background removal cancelled.',
+    removeBgAdded: count => `Added ${count} cutout ${count === 1 ? 'layer' : 'layers'} offline (undoable).`,
+    removeBgFailed: 'Offline background removal failed; the original image was not changed.',
+    removeBgOption: 'Remove background (Offline macOS Vision)',
+    removeBgReady: 'On-device macOS Vision is ready. Runs 100% offline with zero cloud uploads; original layer stays untouched.',
+    removeBgSelectImage: 'Select an unlocked layer with an embedded PNG or JPEG fill first.',
+    removeBgUnavailable: 'Offline background removal requires macOS 14+ with Apple Vision runtime.',
+    removeBgActionBusy: 'Removing background…',
+    removeBgAction: 'Remove background offline',
+    variantCountOption: count => `${count} ${count === 1 ? 'variant' : 'variants'}`,
+    insertSelected: count => `Insert selected (${count})`,
+    insertAll: count => `Insert all (${count})`,
+    selectVariant: index => `Select variant ${index}`,
+    variantTitle: index => `Variant ${index}`,
+  },
+}
+
 export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridge?: DesignAiBridge }) {
   const { locale, tr } = useProfessionalDialogText()
+  const copy = IMAGE_ASSISTANT_COPY[locale]
+  const editorReadOnly = useEditorReadOnly(editor)
+  const devMode = useFigmaDevMode()
   useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? (() => editor.state))
   const [configured, setConfigured] = useState(false), [localVision, setLocalVision] = useState(false), [key, setKey] = useState(''), [savingKey, setSavingKey] = useState(false)
   const [mode, setMode] = useState<AssistantMode>('generate')
@@ -53,8 +170,15 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
   const [trace, setTrace] = useState<VectorizeResult | null>(null)
   const [expanded, setExpanded] = useState<{ width: number; height: number } | null>(null)
   const generation = useRef(0), request = useRef<string | null>(null)
+  const keyDetailsRef = useRef<HTMLDetailsElement>(null)
+  const prevConfiguredRef = useRef<boolean | null>(null)
   const documentKey = `${editor.sessionGeneration}:${editor.state.doc.id}`
   const shownDocument = useRef(documentKey)
+  useEffect(() => {
+    if (prevConfiguredRef.current === configured) return
+    prevConfiguredRef.current = configured
+    if (keyDetailsRef.current) keyDetailsRef.current.open = !configured
+  }, [configured])
   useEffect(() => {
     if (shownDocument.current === documentKey) return
     shownDocument.current = documentKey
@@ -71,6 +195,9 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
     setError('')
     setUnsupported(null)
   }, [documentKey, bridge])
+  void editorReadOnly
+  void devMode
+  const writeBlockReason = imageWriteBlockReason(editor, locale)
   const selectedImage = selectedImageNode(editor)
   const remoteImage = selectedDesignAiImage(editor)
   const expandPreview = selectedImage ? expandedSize(selectedImage.node.width, selectedImage.node.height, expandAspect) : null
@@ -103,7 +230,7 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
         setLocalVision(status.localRemoveBackground === true)
       }
     }).catch(() => { if (current) setError('无法读取图片服务状态。') })
-    return () => { current = false; generation.current++; if (request.current) void bridge?.cancel({ requestId: request.current }).catch(() => {}) }
+    return () => { current = false; generation.current++; if (request.current) void bridge?.cancel({ requestId: request.current }).catch(err => { void err }) }
   }, [bridge])
 
   const configure = async () => {
@@ -120,12 +247,12 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
 
   const cancel = () => {
     generation.current++
-    if (request.current) void bridge?.cancel({ requestId: request.current }).catch(() => {})
-    request.current = null; setBusy(false); setStage('已取消。已生成的结果可手动添加；服务端可能仍在处理请求。')
+    if (request.current) void bridge?.cancel({ requestId: request.current }).catch(err => { void err })
+    request.current = null; setBusy(false); setStage(tr('已取消。已生成的结果可手动添加；服务端可能仍在处理请求。'))
   }
 
   const commitExpand = async () => {
-    if (!selectedImage || busy) return
+    if (!selectedImage || busy || writeBlockReason) return
     const owner = captureDesignAiOwner(editor)
     generation.current += 1
     const token = generation.current
@@ -138,35 +265,35 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
       if (generation.current !== token) return
       setExpanded(size)
       setStage(expandFill === 'mirror'
-        ? `已按 ${expandAspect} 镜像延伸边缘并扩展到 ${Math.round(size.width)}×${Math.round(size.height)}，原图区域像素不变，可单步撤销。`
-        : `已按 ${expandAspect} 扩展到 ${Math.round(size.width)}×${Math.round(size.height)}，原图像素保留，可单步撤销。`)
+        ? copy.expandedMirror(expandAspect, size.width, size.height)
+        : copy.expandedTransparent(expandAspect, size.width, size.height))
     } catch (failure) {
-      if (generation.current === token) setError(failure instanceof Error ? failure.message : '扩图失败，原图没有改动。')
+      if (generation.current === token) setError(failure instanceof Error ? failure.message : copy.expandFailed)
     } finally {
       if (generation.current === token) setBusy(false)
     }
   }
 
   const previewTrace = async () => {
-    if (!selectedImage || busy) return
+    if (!selectedImage || busy || writeBlockReason) return
     const token = ++generation.current
-    setBusy(true); setError(''); setTrace(null); setStage('正在读取原图像素并描摹轮廓…')
+    setBusy(true); setError(''); setTrace(null); setStage(copy.traceReading)
     try {
       const output = await traceSelectedImage(editor, selectedImage, traceMode)
       if (generation.current !== token) return
       setTrace(output)
       setStage(output.pathCount
-        ? `预览：${output.palette.length} 个颜色映射，${output.pathCount} 条可编辑路径。提交前原图不变。`
-        : '没有找到可描摹的实色区域，原图没有改动。')
+        ? copy.tracePreview(output.palette.length, output.pathCount)
+        : copy.traceEmpty)
     } catch (failure) {
-      if (generation.current === token) setError(failure instanceof Error ? failure.message : '矢量化失败，原图没有改动。')
+      if (generation.current === token) setError(failure instanceof Error ? failure.message : copy.traceFailed)
     } finally {
       if (generation.current === token) setBusy(false)
     }
   }
 
   const commitTrace = async () => {
-    if (!selectedImage || !trace || busy) return
+    if (!selectedImage || !trace || busy || writeBlockReason) return
     const owner = captureDesignAiOwner(editor)
     generation.current += 1
     const token = generation.current
@@ -177,16 +304,16 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
       if (generation.current !== token) return
       setTrace(null)
       setInserted(true)
-      setStage(`已添加 ${committed.groupCount} 组独立矢量路径（${trace.pathCount} 条轮廓），可单步撤销。`)
+      setStage(copy.traceCommitted(committed.groupCount, trace.pathCount))
     } catch (failure) {
-      if (generation.current === token) setError(failure instanceof Error ? failure.message : '矢量化没有提交，原图没有改动。')
+      if (generation.current === token) setError(failure instanceof Error ? failure.message : copy.traceCommitFailed)
     } finally {
       if (generation.current === token) setBusy(false)
     }
   }
 
   const start = async (splitTargetUri?: string) => {
-    if (!bridge || busy) return
+    if (!bridge || busy || writeBlockReason) return
     if ((mode === 'object-edit' || mode === 'erase-object') && !splitTargetUri) {
       setUnsupported(createUnsupportedFeatureDiagnostic('ai_object_select_inpaint'))
       return
@@ -227,18 +354,18 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
       if (splitTargetUri || mode === 'decompose' || mode === 'isolate-object') {
         const image = splitTargetUri || remoteImage
         if (!image) throw new Error('请先选中一个 PNG / JPEG 图片图层。')
-        setStage(mode === 'isolate-object' ? '正在分离主体…' : '正在拆分图片…')
+        setStage(mode === 'isolate-object' ? copy.isolatingSubject : tr('正在拆分图片…'))
         output = await invoke('decompose', splitTargetUri ? '' : mode === 'isolate-object' ? ISOLATE_OBJECT_PROMPT : prompt, image)
-        current(); setResult(output); setPickedIndices([0]); setStage('正在添加到画布…')
+        current(); setResult(output); setPickedIndices([0]); setStage(tr('正在添加到画布…'))
         const imported = await importDesignAiLayers(editor, output, anchor, () => { current(); owner() }, pngImageDimensions)
-        current(); setInserted(true); setStage(`已添加 ${imported.count} 个独立图层。关闭面板即可继续编辑。`)
+        current(); setInserted(true); setStage(copy.addedLayersCloseHint(imported.count))
         return
       }
       if (mode === 'edit' && !remoteImage) throw new Error('请先选中一个未锁定的 PNG / JPEG 图片图层。')
       setStage(
         count > 1
-          ? `正在一次生成 ${count} 张设计方案…`
-          : mode === 'edit' ? '正在根据描述修改原图…' : '正在生成设计图片…',
+          ? copy.generatingVariants(count)
+          : mode === 'edit' ? tr('正在根据描述修改原图…') : tr('正在生成设计图片…'),
       )
       output = await invoke('generate', prompt, mode === 'edit' ? remoteImage : undefined, count)
       generated = true
@@ -247,31 +374,31 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
       setPickedIndices(outVariants.map((_, index) => index))
       if (outVariants.length > 1) {
         current()
-        setStage(`已生成 ${outVariants.length} 张设计方案。可勾选任意方案或全部一次添加到画布（单步可撤销）。`)
+        setStage(copy.generatedVariantsReady(outVariants.length))
         return
       }
       if (split) {
-        setStage('图片已生成，正在拆成独立图层…')
+        setStage(tr('图片已生成，正在拆成独立图层…'))
         output = await invoke('decompose', '', outVariants[0].layers[0].uri)
       }
-      current(); setResult(output); setPickedIndices([0]); setStage('正在添加到画布…')
+      current(); setResult(output); setPickedIndices([0]); setStage(tr('正在添加到画布…'))
       const imported = await importDesignAiLayers(editor, output, anchor, () => { current(); owner() }, pngImageDimensions)
-      current(); setInserted(true); setStage(`已添加 ${imported.count} 个独立图层。关闭面板即可继续编辑。`)
+      current(); setInserted(true); setStage(copy.addedLayersCloseHint(imported.count))
     } catch (failure) {
       if (generation.current !== token) return
       if (failure instanceof DOMException && failure.name === 'UnsupportedFeatureError') {
         setStage('')
       } else if (failure instanceof DOMException && failure.name === 'AbortError') {
-        setStage('任务已取消。')
+        setStage(tr('任务已取消。'))
       } else {
         setError(failure instanceof Error ? failure.message : '图片任务失败。')
-        setStage(generated ? '已保留生成的图片。可添加到画布，或重试分层。' : '')
+        setStage(generated ? tr('已保留生成的图片。可添加到画布，或重试分层。') : '')
       }
     } finally { if (generation.current === token) { request.current = null; setBusy(false) } }
   }
 
   const insertVariants = async (indices: readonly number[]) => {
-    if (!variants.length || busy) return
+    if (!variants.length || busy || writeBlockReason) return
     const chosen = indices.map(i => variants[i]).filter((v): v is DesignAiVariant => Boolean(v))
     if (!chosen.length) return
     const token = ++generation.current
@@ -291,8 +418,8 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
       setInserted(true)
       setStage(
         imported.variantCount > 1
-          ? `已一次添加 ${imported.variantCount} 张方案（共 ${imported.count} 个图层），可单步撤销。`
-          : `已添加 ${imported.count} 个独立图层。`,
+          ? copy.insertedVariants(imported.variantCount, imported.count)
+          : copy.addedLayers(imported.count),
       )
     } catch (failure) { if (generation.current === token) setError(failure instanceof Error ? failure.message : '添加失败。') }
     finally { if (generation.current === token) setBusy(false) }
@@ -303,13 +430,14 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
   }
 
   const runLocalRemoveBackground = async () => {
-    if (!bridge || !remoteImage || busy) return
+    if (!bridge || !remoteImage || busy || writeBlockReason) return
     const token = ++generation.current
     const owner = captureDesignAiOwner(editor)
     const anchor = designAiAnchor(editor)
     setBusy(true); setError(''); setUnsupported(null); setInserted(false)
-    setStage(locale === 'en' ? 'Running on-device macOS Vision foreground mask…' : '正在调用 macOS 本机 Vision 离线抠图…')
     try {
+      owner()
+      setStage(copy.removeBgRunning)
       const id = crypto.randomUUID()
       request.current = id
       const reply = await bridge.run({
@@ -320,7 +448,7 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
       })
       if (generation.current !== token) return
       if (reply.status === 'cancelled') {
-        setStage(locale === 'en' ? 'Background removal cancelled.' : '抠图任务已取消。')
+        setStage(copy.removeBgCancelled)
         return
       }
       if (reply.status !== 'ok') throw new Error(reply.message)
@@ -339,17 +467,13 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
       )
       if (generation.current !== token) return
       setInserted(true)
-      setStage(
-        locale === 'en'
-          ? `Added ${imported.count} cutout layer offline (undoable).`
-          : `已离线添加 ${imported.count} 个透明抠图图层，可单步撤销。`,
-      )
+      setStage(copy.removeBgAdded(imported.count))
     } catch (failure) {
       if (generation.current !== token) return
       if (failure instanceof DOMException && failure.name === 'AbortError') {
-        setStage(locale === 'en' ? 'Background removal cancelled.' : '抠图任务已取消。')
+        setStage(copy.removeBgCancelled)
       } else {
-        setError(failure instanceof Error ? failure.message : '本机离线抠图失败，原图未改动。')
+        setError(failure instanceof Error ? failure.message : copy.removeBgFailed)
         setStage('')
       }
     } finally {
@@ -362,6 +486,7 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
   const canGenerate = Boolean(
     bridge &&
       configured &&
+      !writeBlockReason &&
       !busy &&
       !savingKey &&
       mode !== 'object-edit' &&
@@ -374,7 +499,8 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
   return <div className="design-ai-image-panel">
     <p>{tr('先生成画面，再拆成独立图层。移动、缩放、透明度和图片效果均可继续编辑。')}</p>
     {!bridge && <p role="status">{tr('请使用桌面版连接图片服务。当前浏览器不会发送生成请求。')}</p>}
-    {bridge && <details open={!configured}>
+    {writeBlockReason && <p role="status">{writeBlockReason}</p>}
+    {bridge && <details ref={keyDetailsRef}>
       <summary>{tr(configured ? '图片服务已连接 · 更换密钥' : '连接火山方舟')}</summary>
       <div className="design-ai-key-row"><input type="password" aria-label={tr('火山方舟 API Key')} placeholder={tr('API 密钥')} value={key}
         autoComplete="off" onChange={event => setKey(event.target.value)} disabled={busy || savingKey}/>
@@ -396,7 +522,7 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
         { value: 'edit', label: tr('修改选中原图') },
         { value: 'expand', label: tr('按比例扩图（本机）') },
         { value: 'vectorize', label: tr('位图转可编辑矢量（本机）') },
-        { value: 'remove-background', label: locale === 'en' ? 'Remove background (Offline macOS Vision)' : '一键抠图去背景（本机离线）' },
+        { value: 'remove-background', label: copy.removeBgOption },
         { value: 'erase-object', label: tr('擦除对象（Erase object）') },
         { value: 'object-edit', label: tr('对象点选局部重绘（暂不支持）') },
       ]} /></label>
@@ -411,9 +537,9 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
         setCount(value)
         if (value > 1) setSplit(false)
       }} disabled={busy} options={[
-        { value: '1', label: locale === 'en' ? '1 variant' : '1 张' },
-        { value: '2', label: locale === 'en' ? '2 variants' : '2 张' },
-        { value: '4', label: locale === 'en' ? '4 variants' : '4 张' },
+        { value: '1', label: copy.variantCountOption(1) },
+        { value: '2', label: copy.variantCountOption(2) },
+        { value: '4', label: copy.variantCountOption(4) },
       ]} /></label>}
     </div>
     {activeUnsupported && (
@@ -436,28 +562,18 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
       <div className="design-ai-local-op" data-local-op="remove-background" data-local-vision={localVision ? 'ready' : 'unavailable'}>
         <small role="status">
           {localVision
-            ? (remoteImage
-              ? (locale === 'en'
-                ? 'On-device macOS Vision is ready. Runs 100% offline with zero cloud uploads; original layer stays untouched.'
-                : 'macOS 本机 Vision 已就绪：全程离线执行、不上传云端，输出透明背景 PNG 新图层，原图保持不变。')
-              : (locale === 'en'
-                ? 'Select an unlocked layer with an embedded PNG or JPEG fill first.'
-                : '请先选中一个未锁定、含嵌入式 PNG / JPEG 图片填充的图层。'))
-            : (locale === 'en'
-              ? 'Offline background removal requires macOS 14+ with Apple Vision runtime.'
-              : '本机离线抠图需要 macOS 14 及以上系统与 Vision 运行时。')}
+            ? (remoteImage ? copy.removeBgReady : copy.removeBgSelectImage)
+            : copy.removeBgUnavailable}
         </small>
         <div className="design-ai-actions">
           <button
             type="button"
             className="primary"
             data-local-action="remove-background"
-            disabled={busy || !localVision || !remoteImage || !bridge}
+            disabled={busy || Boolean(writeBlockReason) || !localVision || !remoteImage || !bridge}
             onClick={() => void runLocalRemoveBackground()}
           >
-            {busy
-              ? (locale === 'en' ? 'Removing background…' : '正在本机抠图…')
-              : (locale === 'en' ? 'Remove background offline' : '一键离线抠图')}
+            {busy ? copy.removeBgActionBusy : copy.removeBgAction}
           </button>
           {busy && <button type="button" onClick={cancel}>{tr('取消')}</button>}
         </div>
@@ -474,17 +590,17 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
             { value: 'mirror', label: tr('镜像延伸原图内容') }, { value: 'transparent', label: tr('透明画布') },
           ]} /></label>
         <small role="status">
-          {tr(`当前 ${Math.round(selectedImage.node.width)}×${Math.round(selectedImage.node.height)} · 扩展后 ${Math.round(expandPreview.width)}×${Math.round(expandPreview.height)}`)}
+          {copy.expandPreviewSize(selectedImage.node.width, selectedImage.node.height, expandPreview.width, expandPreview.height)}
         </small>
         <div className="design-ai-expand-preview" aria-label={tr('扩图预览')}
           style={{ aspectRatio: `${expandPreview.width} / ${expandPreview.height}` }}>
           <img src={selectedImage.uri} alt={tr('扩图预览')} style={{ objectFit: 'contain' }} />
         </div>
         <div className="design-ai-actions">
-          <button type="button" className="primary" disabled={busy} onClick={() => void commitExpand()}>{tr('提交扩图')}</button>
-          <button type="button" disabled={busy} onClick={() => { setExpanded(null); setStage('已取消扩图，原图保持不变。') }}>{tr('取消')}</button>
+          <button type="button" className="primary" disabled={busy || Boolean(writeBlockReason)} onClick={() => void commitExpand()}>{tr('提交扩图')}</button>
+          <button type="button" disabled={busy} onClick={() => { setExpanded(null); setStage(copy.expandCancelled) }}>{tr('取消')}</button>
         </div>
-        {expanded && <p role="status">{tr(`已扩展到 ${Math.round(expanded.width)}×${Math.round(expanded.height)}`)}</p>}
+        {expanded && <p role="status">{copy.expandedDone(expanded.width, expanded.height)}</p>}
       </div>
     )}
     {mode === 'vectorize' && selectedImage && (
@@ -494,9 +610,9 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
             { value: 'color', label: tr('彩色') }, { value: 'grayscale', label: tr('灰度') }, { value: 'mono', label: tr('黑白') },
           ]} /></label>
         <div className="design-ai-actions">
-          <button type="button" className="primary" disabled={busy} onClick={() => void previewTrace()}>{tr('生成矢量预览')}</button>
-          {trace && <button type="button" disabled={busy} onClick={() => void commitTrace()}>{tr('提交为矢量路径')}</button>}
-          {trace && <button type="button" disabled={busy} onClick={() => { setTrace(null); setStage('已取消矢量预览，原图没有改动。') }}>{tr('取消预览')}</button>}
+          <button type="button" className="primary" disabled={busy || Boolean(writeBlockReason)} onClick={() => void previewTrace()}>{tr('生成矢量预览')}</button>
+          {trace && <button type="button" disabled={busy || Boolean(writeBlockReason)} onClick={() => void commitTrace()}>{tr('提交为矢量路径')}</button>}
+          {trace && <button type="button" disabled={busy} onClick={() => { setTrace(null); setStage(copy.traceCancelled) }}>{tr('取消预览')}</button>}
         </div>
         {trace?.approximation && <small role="status">{tr('照片或渐变会近似为纯色轮廓；需要精确渐变的区域请保留原图。')}</small>}
         {trace && (
@@ -526,31 +642,31 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
       </button>
       {busy && <button type="button" onClick={cancel}>{tr('取消')}</button>}
       {!isMultiVariantResult && result && !inserted && (
-        <button type="button" disabled={busy} onClick={() => void insertVariants([0])}>{tr('添加到当前画布')}</button>
+        <button type="button" disabled={busy || Boolean(writeBlockReason)} onClick={() => void insertVariants([0])}>{tr('添加到当前画布')}</button>
       )}
       {!isMultiVariantResult && result?.layers.length === 1 && mode !== 'isolate-object' && mode !== 'erase-object' && (
-        <button type="button" disabled={busy || !configured} onClick={() => void start(result.layers[0].uri)}>{tr('拆分生成结果')}</button>
+        <button type="button" disabled={busy || Boolean(writeBlockReason) || !configured} onClick={() => void start(result.layers[0].uri)}>{tr('拆分生成结果')}</button>
       )}
       {isMultiVariantResult && (
         <>
           <button
             type="button"
-            disabled={busy || pickedIndices.length === 0}
+            disabled={busy || Boolean(writeBlockReason) || pickedIndices.length === 0}
             onClick={() => void insertVariants(pickedIndices)}
           >
-            {locale === 'en' ? `Insert selected (${pickedIndices.length})` : `添加已选 (${pickedIndices.length} 张)`}
+            {copy.insertSelected(pickedIndices.length)}
           </button>
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || Boolean(writeBlockReason)}
             onClick={() => void insertVariants(variants.map((_, i) => i))}
           >
-            {locale === 'en' ? `Insert all (${variants.length})` : `全部添加到画布 (${variants.length} 张)`}
+            {copy.insertAll(variants.length)}
           </button>
         </>
       )}
     </div>}
-    {stage && <p role="status" aria-live="polite">{tr(stage)}</p>}
+    {stage && <p role="status" aria-live="polite">{stage}</p>}
     {error && <p role="alert">{tr(error)}</p>}
     {!localMode && result && !isMultiVariantResult && <div className="design-ai-result">
       <div className="design-ai-image-preview" aria-label={tr('生成结果预览')} style={{ aspectRatio: `${result.width} / ${result.height}` }}>
@@ -569,21 +685,21 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
               <label className="design-ai-variant-check">
                 <input
                   type="checkbox"
-                  aria-label={locale === 'en' ? `Select variant ${index + 1}` : `选择方案 ${index + 1}`}
+                  aria-label={copy.selectVariant(index + 1)}
                   checked={checked}
                   disabled={busy}
                   onChange={() => togglePicked(index)}
                 />
-                <span>{locale === 'en' ? `Variant ${index + 1}` : `方案 ${index + 1}`} · {variant.width}×{variant.height}</span>
+                <span>{copy.variantTitle(index + 1)} · {variant.width}×{variant.height}</span>
               </label>
               <div className="design-ai-image-preview" style={{ aspectRatio: `${variant.width} / ${variant.height}` }}>
                 {cover && <img src={cover.uri} alt={cover.name} style={{ left: 0, top: 0, width: '100%', height: '100%' }} />}
               </div>
               <div className="design-ai-actions">
-                <button type="button" disabled={busy} onClick={() => void insertVariants([index])}>
+                <button type="button" disabled={busy || Boolean(writeBlockReason)} onClick={() => void insertVariants([index])}>
                   {tr('添加到画布')}
                 </button>
-                <button type="button" disabled={busy || !configured || !cover} onClick={() => cover && void start(cover.uri)}>
+                <button type="button" disabled={busy || Boolean(writeBlockReason) || !configured || !cover} onClick={() => cover && void start(cover.uri)}>
                   {tr('拆分为图层')}
                 </button>
               </div>

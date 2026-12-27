@@ -92,7 +92,14 @@ export function InspectorBooleanOperandBanner({
     >
       <div className="boolean-parent-banner-head">
         <span>{booleanParentOperandHeading(parent.name, locale)}</span>
-        <button type="button" onClick={() => editor.select([parent.id])}>
+        <button
+          type="button"
+          disabled={busy || interactionActive}
+          onClick={() => {
+            if (busy || interactionActive || editor.state.busy || editor.interactionActive) return
+            editor.select([parent.id])
+          }}
+        >
           {tr('返回布尔组')}
         </button>
       </div>
@@ -189,7 +196,6 @@ export const LayerBooleanOperandBadge = memo(function LayerBooleanOperandBadge({
         value={info.effectiveOperation}
         options={options}
         disabled={!editable}
-        tabIndex={-1}
         minMenuWidth={136}
         className="layer-boolean-operand-select"
         triggerClassName="layer-boolean-operand-trigger"

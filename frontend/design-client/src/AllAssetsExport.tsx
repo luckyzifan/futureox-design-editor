@@ -33,6 +33,7 @@ import { exportLeafName, filename, truncateExportStem } from './export-names'
 import { DEFAULT_JPEG_MATTE, normalizeMatteHex } from './export-transcode'
 import { dispatchEditorCommand } from './editor-commands'
 import { AllAssetsThumbnail } from './AllAssetsThumbnail'
+import { DesktopSlider } from './DesktopSlider'
 
 const messageEnglish: Record<string, string> = {
   'Sketch 2026 无法生成 EPS。预设已保留，请选择 SVG 或 PDF。': 'Sketch 2026 cannot export EPS. Your preset is preserved. Choose SVG or PDF.',
@@ -152,12 +153,17 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
     [snap.doc, snap.page, snap.version, scope, selection, selectionIsCurrent, figmaMode],
   )
   const planKey = useMemo(() => `${plan.documentId}:${plan.revision}:${plan.scope}:${plan.pageId}:${plan.tasks.map(task => `${task.id}:${task.executable}:${task.path}`).join('|')}`, [plan])
-  const [checkedKey, setCheckedKey] = useState(planKey)
-  const [checked, setChecked] = useState<Set<string>>(() => defaultChecked(plan.tasks))
-  if (checkedKey !== planKey) {
-    setCheckedKey(planKey)
-    setChecked(defaultChecked(plan.tasks))
-  }
+  const [checkedState, setCheckedState] = useState<{ key: string; ids: Set<string> }>(() => ({
+    key: planKey,
+    ids: defaultChecked(plan.tasks),
+  }))
+  const checked = useMemo(
+    () => checkedState.key === planKey ? checkedState.ids : defaultChecked(plan.tasks),
+    [checkedState, planKey, plan.tasks],
+  )
+  useEffect(() => {
+    setCheckedState(previous => previous.key === planKey ? previous : { key: planKey, ids: defaultChecked(plan.tasks) })
+  }, [planKey, plan.tasks])
   const needsChoice = useMemo(() => {
     const ids = new Set<string>()
     if (!snap.doc.colorManagement) return ids
@@ -183,8 +189,10 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
   }, [plan])
   const effectiveFormat = formatFilter === 'all' || formats.includes(formatFilter as AllAssetTask['format']) ? formatFilter : 'all'
   const effectiveScale = scaleFilter === 'all' || scaleOptions.some(option => option.value === scaleFilter) ? scaleFilter : 'all'
-  if (effectiveFormat !== formatFilter) setFormatFilter('all')
-  if (effectiveScale !== scaleFilter) setScaleFilter('all')
+  useEffect(() => {
+    if (effectiveFormat !== formatFilter) setFormatFilter('all')
+    if (effectiveScale !== scaleFilter) setScaleFilter('all')
+  }, [effectiveFormat, formatFilter, effectiveScale, scaleFilter])
   const deferredQuery = useDeferredValue(query)
   const searchable = useMemo(() => new Map(plan.tasks.map(task => [task.id,
     `${task.nodeName}\n${task.pageName}\n${task.path}\n${task.suffix}\n${task.format}`.toLocaleLowerCase('en-US')])), [plan])
@@ -237,6 +245,8 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
   const request = useRef<AbortController | null>(null)
   const [links, setLinks] = useState<{ zip: string; files: ReadonlyMap<string, string>; previews: ReadonlyMap<string, string> }>({ zip: '', files: new Map(), previews: new Map() })
   const [saving, setSaving] = useState(false)
+  const savingRef = useRef(false)
+  const mountedRef = useRef(true)
   const [savingDir, setSavingDir] = useState(false)
   // A completed run belongs to the exact preset set and encoding it encoded.
   // Showing its ZIP after the user changes the set would write files that are
@@ -247,6 +257,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
     runRasterKey === rasterOptionKey &&
     run.items.length === checked.size && run.items.every(item => checked.has(item.task.id)) ? run : null
   function focusLayer(pageId: string, nodeId: string) {
+    if (busy) return
     if (editor.state.page !== pageId && !editor.switchPage(pageId)) return
     editor.select([nodeId])
     void dispatchEditorCommand(editor, 'center-selection')
@@ -261,10 +272,14 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
       input.indeterminate = selected > 0 && selected < executable.length
     }
   }, [groups, checked, virtualWindowKey])
-  useEffect(() => () => {
-    request.current?.abort()
-    request.current = null
-    folderDelivery.current++
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      request.current?.abort()
+      request.current = null
+      folderDelivery.current++
+    }
   }, [])
   useLayoutEffect(() => {
     if (!currentRun?.counts.delivered) {
@@ -299,13 +314,15 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
     return () => { for (const url of created) URL.revokeObjectURL(url) }
   }, [currentRun, desktop])
   async function saveNativeAssets(destination: 'zip' | 'folder') {
-    if (!currentRun || saving) return
+    if (!currentRun || savingRef.current || saving) return
+    savingRef.current = true
     setSaving(true)
     try {
       const zipName = `${filenameBase(snap.doc.name)}-assets.zip`
       const zipBytes = allAssetsZip(currentRun)
       if (destination === 'zip' && !desktop?.exportProductFile && hasNativeSave) {
         const saved = await saveSingleExport(zipName, bytesBlob(zipBytes, 'application/zip'), { title: text('保存资产压缩包', 'Save assets ZIP') })
+        if (!mountedRef.current) return
         if (saved.status === 'ok') {
           setRevealToken(saved.revealToken ?? null)
           setProgress(text(`已保存 ${saved.displayName}`, `Saved ${saved.displayName}`))
@@ -316,12 +333,16 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
       const result = destination === 'folder'
         ? await desktop?.exportAssetFolder?.(req)
         : await desktop?.exportProductFile?.({ kind: 'assets-zip', ...req })
+      if (!mountedRef.current) return
       if (!result) throw new Error(text('本机素材保存入口不可用', 'Local asset saving is unavailable.'))
       if (result.status === 'ok') setProgress(text(`已保存 ${result.displayName}`, `Saved ${result.displayName}`))
       else if (result.status !== 'cancelled') throw new Error(result.message)
     } catch (error) {
-      setProgress(String(error instanceof Error ? error.message : error))
-    } finally { setSaving(false) }
+      if (mountedRef.current) setProgress(String(error instanceof Error ? error.message : error))
+    } finally {
+      savingRef.current = false
+      if (mountedRef.current) setSaving(false)
+    }
   }
   async function saveFolder() {
     if (!currentRun || savingFolder) return
@@ -353,12 +374,16 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
     }
   }
   async function saveSingleItem(task: AllAssetTask, bytes: Uint8Array) {
+    if (savingRef.current || saving) return
+    savingRef.current = true
+    setSaving(true)
     try {
       const saved = await saveSingleExport(
         exportLeafName(task.path) || task.path,
         bytesBlob(bytes, assetMimeType(task.format, task.path)),
         { title: text('保存资产文件', 'Save asset file') },
       )
+      if (!mountedRef.current) return
       if (saved.status === 'ok') {
         setRevealToken(saved.revealToken ?? null)
         setProgress(text(`已保存 ${saved.displayName}`, `Saved ${saved.displayName}`))
@@ -366,12 +391,16 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
         setProgress(saved.message)
       }
     } catch (error) {
-      setProgress(String(error instanceof Error ? error.message : error))
+      if (mountedRef.current) setProgress(String(error instanceof Error ? error.message : error))
+    } finally {
+      savingRef.current = false
+      if (mountedRef.current) setSaving(false)
     }
   }
   function toggleIds(tasks: readonly AllAssetTask[], on: boolean) {
-    setChecked(previous => {
-      const next = new Set(previous)
+    setCheckedState(previous => {
+      const base = previous.key === planKey ? previous.ids : defaultChecked(plan.tasks)
+      const next = new Set(base)
       for (const task of tasks) {
         if (on) {
           if (task.executable) next.add(task.id)
@@ -379,7 +408,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
           next.delete(task.id)
         }
       }
-      return next
+      return { key: planKey, ids: next }
     })
   }
   function present(message: string | undefined): string {
@@ -548,6 +577,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
                   <button
                     type="button"
                     className="all-assets-layer-focus"
+                    disabled={busy}
                     title={text('定位画布图层', 'Locate layer on canvas')}
                     onClick={event => { event.preventDefault(); focusLayer(group.pageId, group.nodeId) }}
                   >
@@ -599,6 +629,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
             <button
               type="button"
               className="all-assets-layer-focus"
+              disabled={busy}
               title={text('定位画布图层', 'Locate layer on canvas')}
               onClick={event => { event.preventDefault(); focusLayer(group.pageId, group.nodeId) }}
             >
@@ -634,16 +665,15 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
       <div className="dialog-card" style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: 8 }}>
         <div className="dialog-row" style={{ gap: 8, alignItems: 'center' }}>
           <span style={{ fontSize: 12 }}>{text('JPEG 质量', 'JPEG quality')}</span>
-          <input
+          <DesktopSlider
             aria-label={text('批量 JPEG 质量', 'Batch JPEG quality')}
-            type="range"
             min={1}
             max={100}
             step={1}
             value={jpegQuality}
             disabled={busy}
             style={{ flex: 1 }}
-            onChange={event => setJpegQuality(Math.max(1, Math.min(100, Number(event.target.value) || 100)))}
+            onChange={next => setJpegQuality(Math.max(1, Math.min(100, Math.round(next) || 100)))}
           />
           <span style={{ fontSize: 12, minWidth: 34, textAlign: 'right' }}>{jpegQuality}%</span>
         </div>
@@ -674,16 +704,15 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
         {!webpLossless && (
           <div className="dialog-row" style={{ gap: 8, alignItems: 'center' }}>
             <span style={{ fontSize: 12 }}>{text('WebP 质量', 'WebP quality')}</span>
-            <input
+            <DesktopSlider
               aria-label={text('批量 WebP 质量', 'Batch WebP quality')}
-              type="range"
               min={1}
               max={99}
               step={1}
               value={webpQuality}
               disabled={busy}
               style={{ flex: 1 }}
-              onChange={event => setWebpQuality(Math.max(1, Math.min(99, Number(event.target.value) || 90)))}
+              onChange={next => setWebpQuality(Math.max(1, Math.min(99, Math.round(next) || 90)))}
             />
             <span style={{ fontSize: 12, minWidth: 34, textAlign: 'right' }}>{webpQuality}%</span>
           </div>
@@ -699,12 +728,15 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
       onChange={next => setEncoding(next)} /></div></div>
     {waitingForEncoding && <p className="dialog-status-note">{text('有图层含广色域、HDR 或负值分量。请先选择与顶部导出相同的输出编码。', 'Some layers contain wide-gamut, HDR, or negative channels. Choose the same output encoding as the top export first.')}</p>}
     {!!currentRun?.items.length && <ul className="all-assets-results dialog-card" style={{ maxHeight: 160, overflow: 'auto' }}>
-      {currentRun.items.map(item => <li key={item.task.id} data-status={item.status} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-        <span>{item.task.path} · {statusLabel(item.status, english)}{item.message ? ` · ${present(item.message)}` : ''}</span>
-        {item.status === 'delivered' && (hasNativeSave && item.bytes
-          ? <button type="button" className="dialog-btn" onClick={() => void saveSingleItem(item.task, item.bytes!)}>{text('保存…', 'Save…')} {item.task.path}</button>
-          : links.files.get(item.task.id) && <a href={links.files.get(item.task.id)} download={item.task.path.split('/').at(-1)}>{text('下载', 'Download')} {item.task.path}</a>)}
-      </li>)}
+      {currentRun.items.map(item => {
+        const itemBytes = item.bytes
+        return <li key={item.task.id} data-status={item.status} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+          <span>{item.task.path} · {statusLabel(item.status, english)}{item.message ? ` · ${present(item.message)}` : ''}</span>
+          {item.status === 'delivered' && (hasNativeSave && itemBytes
+            ? <button type="button" className="dialog-btn" disabled={saving || busy} onClick={() => void saveSingleItem(item.task, itemBytes)}>{text('保存…', 'Save…')} {item.task.path}</button>
+            : links.files.get(item.task.id) && <a href={links.files.get(item.task.id)} download={item.task.path.split('/').at(-1)}>{text('下载', 'Download')} {item.task.path}</a>)}
+        </li>
+      })}
     </ul>}
     <div className="dialog-row feature-row all-assets-actions">
       <p className="dialog-status-note" role="status" aria-live="polite" style={{ flex: 1 }}>{progress || (currentRun ? allAssetsStatusText(currentRun, english) : '')}</p>

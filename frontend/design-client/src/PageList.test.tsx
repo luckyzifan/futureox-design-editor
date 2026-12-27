@@ -510,7 +510,7 @@ test('#5215 an exception during a page click is contained as a recoverable error
   expect(document.querySelector('[aria-current="page"]')?.textContent).toContain('页面 1')
   expect(document.querySelectorAll('.page-row.selected')).toHaveLength(1)
   expect(document.querySelector('.page-row.selected')?.getAttribute('data-layer-drop-page')).toBe(pages[0].id)
-  expect(editor.state.message).toContain('commit exploded')
+  expect(editor.state.message).not.toContain('commit exploded')
   expect(editor.state.message).toContain('已保留当前页面')
   unregister()
   await act(async () => { document.querySelectorAll<HTMLButtonElement>('button.page')[1].click() })

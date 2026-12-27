@@ -2,9 +2,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { ArtifactResources, previewImage } from '../src/artifacts.mjs'
 import { DesignMcpServer } from '../src/server.mjs'
+const pngBytes = (size = 32) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(Math.max(0, size - 8), 81)])
 const preview = (size = 32) => ({ ok: true, method: 'preview.capture', documentId: 'doc', session: 2, revision: 3, result: {
   format: 'futureox.design-preview.v1', mimeType: 'image/png', width: 4, height: 4, bounds: { x: 5, y: 6, width: 4, height: 4 }, pageId: 'page', nodeIds: ['node'], bytes: size,
-  backend: 'cpu', renderer: 'product-cpu-export', screenshot: false, dataUrl: `data:image/png;base64,${Buffer.alloc(size, 81).toString('base64')}`,
+  backend: 'cpu', renderer: 'product-cpu-export', screenshot: false, dataUrl: `data:image/png;base64,${pngBytes(size).toString('base64')}`,
 } })
 // Binary fixtures test transport only. They deliberately are not claimed as renderer pixels.
 test('even tiny previews have exact immutable resources, with no duplicated inline base64', () => {
@@ -16,7 +17,7 @@ test('even tiny previews have exact immutable resources, with no duplicated inli
   assert.equal(projected.value.revision, 3)
   assert.equal(resources.read(projected.links[0].uri).contents[0].blob, original.result.dataUrl.split(',')[1])
   original.result.dataUrl = 'changed'
-  assert.equal(resources.read(projected.links[0].uri).contents[0].blob, Buffer.alloc(32, 81).toString('base64'))
+  assert.equal(resources.read(projected.links[0].uri).contents[0].blob, pngBytes(32).toString('base64'))
   assert.match(projected.links[0].description, /Immutable export snapshot/)
   resources.clear(); assert.equal(resources.read(projected.links[0].uri), undefined)
 })

@@ -140,7 +140,7 @@ function isBlockedIn(lookup, paths, key) {
 }
 
 function resolvePropertyOverride(propScopes, kind, pathKey, sourceKey, layerId) {
-  for (let i = propScopes.length - 1; i >= 0; i--) {
+  for (let i = 0; i < propScopes.length; i++) {
     const { properties, values, prefix } = propScopes[i]
     if (!isRecord(properties) || !isRecord(values)) continue
     for (const [propId, prop] of Object.entries(properties)) {

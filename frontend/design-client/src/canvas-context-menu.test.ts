@@ -720,14 +720,14 @@ test('blank canvas menus follow Mac Figma and Sketch and view toggles do not edi
     interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
     const sketch = canvasContextItems(editor, { ...mac, profile: 'sketch-like' }, 'sketch', 'empty-canvas')
     expect(sketch.map(item => item.command)).toEqual([
-      'paste-here', 'select-all', 'zoom-100', 'zoom-fit', 'toggle-rulers', 'toggle-grid', 'toggle-layout-grids', 'set-tool-frame', 'set-tool-rectangle', 'set-tool-ellipse', 'set-tool-text',
+      'paste-here', 'select-all', 'zoom-100', 'zoom-fit', 'toggle-rulers', 'toggle-grid', 'toggle-layout-guides', 'set-tool-frame', 'set-tool-rectangle', 'set-tool-ellipse', 'set-tool-text',
     ])
     expect(sketch.find(item => item.command === 'paste-here')?.label).toBe('粘贴')
     expect(sketch.find(item => item.command === 'zoom-100')).toMatchObject({ label: '缩放至实际尺寸', shortcut: '⌘0' })
     expect(sketch.find(item => item.command === 'zoom-fit')).toMatchObject({ label: '适应画布', shortcut: '⌘1' })
     expect(sketch.find(item => item.command === 'toggle-rulers')).toMatchObject({ label: '显示标尺', shortcut: '⌃R' })
     expect(sketch.find(item => item.command === 'toggle-grid')).toMatchObject({ label: '网格', checked: false, shortcut: '⌃G' })
-    expect(sketch.find(item => item.command === 'toggle-layout-grids')).toMatchObject({ label: '布局', shortcut: '⌃L' })
+    expect(sketch.find(item => item.command === 'toggle-layout-guides')).toMatchObject({ label: '布局', shortcut: '⌃L' })
     expect(sketch.find(item => item.command === 'set-tool-frame')?.label).toBe('插入画框')
     await dispatchEditorCommand(editor, 'set-tool-frame')
     expect(editor.state.tool).toBe('frame')

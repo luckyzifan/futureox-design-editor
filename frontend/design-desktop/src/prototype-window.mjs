@@ -1,6 +1,6 @@
 import path from 'node:path'
 import { readFile } from 'node:fs/promises'
-import { APP_URL, CSP, isAppResource, normalizeSafeExternalUrl, record, resourcePath, MAX_DOCUMENT_BYTES } from './security.mjs'
+import { APP_URL, CSP, isAppResource, isSafeSubresourceDataUrl, normalizeSafeExternalUrl, record, resourcePath, MAX_DOCUMENT_BYTES } from './security.mjs'
 
 const previewUrl = new URL('prototype.html', APP_URL).href
 const LIGHT_PREVIEW_BACKGROUND = '#eeeeef'
@@ -31,6 +31,9 @@ function checkSnapshot(input, opening) {
       !identifier(input.start) || !identifier(input.page) || input.selection !== null && !identifier(input.selection))
     throw new Error('Invalid prototype snapshot owner or frame')
   if (opening && (typeof input.follow !== 'boolean' || typeof input.floating !== 'boolean'))
+    throw new Error('Invalid prototype window preferences')
+  if ((input.follow !== undefined && typeof input.follow !== 'boolean') ||
+      (input.floating !== undefined && typeof input.floating !== 'boolean'))
     throw new Error('Invalid prototype window preferences')
   if (opening || input.snapshot !== undefined) {
     if (typeof input.snapshot !== 'string' || Buffer.byteLength(input.snapshot) > snapshotLimit)
@@ -65,9 +68,15 @@ export function createPrototypeWindow({ session, BrowserWindow, ipcMain, shell, 
     isolated.setPermissionCheckHandler(() => false)
     isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
     isolated.on('will-download', event => event.preventDefault())
-    isolated.webRequest.onBeforeRequest((request, callback) => callback({
-      cancel: !bundled(request.url) && !request.url.startsWith('blob:design-app://app/') && !request.url.startsWith('data:'),
-    }))
+    isolated.webRequest.onBeforeRequest((request, callback) => {
+      const url = typeof request?.url === 'string' ? request.url : ''
+      const isFrame = request?.resourceType === 'mainFrame' || request?.resourceType === 'subFrame'
+      callback({
+        cancel: !bundled(url) &&
+          !(url.startsWith('blob:design-app://app/') && !isFrame) &&
+          !isSafeSubresourceDataUrl(url, request?.resourceType),
+      })
+    })
     isolated.protocol.handle('design-app', async request => {
       if (request.method !== 'GET' || !bundled(request.url)) return new Response(null, { status: 403 })
       try {
@@ -157,9 +166,12 @@ export function createPrototypeWindow({ session, BrowserWindow, ipcMain, shell, 
     Object.assign(state, { locale: input.locale, frameOrder:input.frameOrder ?? state.frameOrder,
       sketchAppearance: nextAppearance,
       ...(input.reducedMotion !== undefined ? { reducedMotion: input.reducedMotion } : {}),
+      ...(opening ? { follow: input.follow, floating: input.floating } : {}),
       start: input.start, page: input.page, selection: input.selection, revision: input.revision })
-    if (!state.child.isDestroyed())
+    if (!state.child.isDestroyed()) {
       state.child.setBackgroundColor?.(previewBackgroundColor(nextAppearance, nativeTheme))
+      if (opening) state.child.setAlwaysOnTop?.(input.floating)
+    }
     // Inspector Play deliberately restarts a pinned preview. Ordinary
     // activation and selection updates never reset playback history.
     if (opening && input.restart) state.playbackRequest++

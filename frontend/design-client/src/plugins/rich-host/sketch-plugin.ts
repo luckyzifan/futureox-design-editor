@@ -178,7 +178,8 @@ export function buildSketchPluginBundle(
         // plugin actually imports are still validated when parsed.
         continue
       }
-      moduleEntries.push(`${JSON.stringify(relPath)}: function(module) { module.exports = ${scriptSource}; }`)
+      const jsonLiteral = JSON.stringify(scriptSource).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')
+      moduleEntries.push(`${JSON.stringify(relPath)}: function(module) { module.exports = __jsonParse(${jsonLiteral}); }`)
     } else {
       const translation = translateCocoaScriptObjCSyntax(adaptAutomateCharacterCount(parsed.id, parsed.version, relPath, scriptSource))
       if (!translation.ok) {
@@ -196,10 +197,10 @@ export function buildSketchPluginBundle(
         .flatMap(c => c.supplierActions ? Object.values(c.supplierActions) : [c.handler, ...(c.setUp ? [c.setUp] : []), ...(c.tearDown ? [c.tearDown] : []), ...Object.values(c.actions ?? {})])
       if (selectionSpec?.script === relPath) handlerNames.push(selectionSpec.handler)
       const handlerHooks = handlerNames
-        .filter((h, idx, arr) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(h) && arr.indexOf(h) === idx)
+        .filter((h, idx, arr) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(h) && !Object.hasOwn(Object.prototype, h) && h !== '__proto__' && h !== 'prototype' && arr.indexOf(h) === idx)
         .map(h => {
           const key = JSON.stringify(h)
-          return `{ const __pluginExportDescriptor = __futureoxOwnDescriptor(exports, ${key}); if (typeof ${h} === 'function' && (__pluginExportDescriptor === undefined || (__futureoxHasOwn(__pluginExportDescriptor, 'value') && __pluginExportDescriptor.value === undefined))) { exports[${key}] = ${h}; } else if (typeof ${h} !== 'undefined' && typeof ${h} !== 'function' && __futureoxSelectedHandler === ${key}) { __futureoxMarkNonFunction(); } }`
+          return `{ const __pluginExportDescriptor = __futureoxOwnDescriptor(exports, ${key}); if (typeof ${h} === 'function' && ${h} !== globalThis[${key}] && (__pluginExportDescriptor === undefined || (__futureoxHasOwn(__pluginExportDescriptor, 'value') && __pluginExportDescriptor.value === undefined))) { exports[${key}] = ${h}; } else if (typeof ${h} !== 'undefined' && typeof ${h} !== 'function' && __futureoxSelectedHandler === ${key}) { __futureoxMarkNonFunction(); } }`
         })
         .join('\n')
       // Unrequired sibling scripts must not parse-fail the whole package when
@@ -260,6 +261,7 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
     '@skpm/dialog': Object.freeze({ showMessageBox: function (options) { __rt.ui.message(options && options.message ? options.message : ''); return { response: 0 } } }),
     'futureox/palette': __rt.palette,
   })
+  const __jsonParse = JSON.parse
   const __modules = Object.assign(Object.create(null), {
     ${moduleEntries.join(',\n    ')}
   })
@@ -466,12 +468,27 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
       }
     }
     if (!target) throw new Error('unsupported_api: Sketch action "' + action + '" for command "' + commandId + '" is not declared by this plugin')
-    const entry = __cache[target.script]
     const handlerName = target.actions[action]
-    const handler = entry && entry.module && entry.module.exports ? entry.module.exports[handlerName] : null
-    if (typeof handler !== 'function') throw new Error('unsupported_api: Sketch action handler "' + handlerName + '" is not exported by ' + target.script)
+    if (typeof handlerName !== 'string' || !handlerName) throw new Error('unsupported_api: Sketch action handler is not declared by ' + target.script)
     const context = Object.assign({}, __context, { actionContext: actionContext && typeof actionContext === 'object' ? actionContext : {} })
-    const result = handler.call(entry.module.exports, context)
+    if (!__hasOwn(__cache, target.script)) __makeRequire('', context)(target.script)
+    const entry = __hasOwn(__cache, target.script) ? __cache[target.script] : null
+    const exportsObj = entry && entry.module ? entry.module.exports : null
+    const exportsDescriptor = exportsObj && (typeof exportsObj === 'object' || typeof exportsObj === 'function')
+      ? __ownDescriptor(exportsObj, handlerName) : undefined
+    let handler = null
+    let handlerReceiver = exportsObj
+    if (exportsDescriptor && __hasOwn(exportsDescriptor, 'value') && typeof exportsDescriptor.value === 'function') {
+      handler = exportsDescriptor.value
+    } else if (entry && entry.receiver) {
+      const receiverDescriptor = __ownDescriptor(entry.receiver, handlerName)
+      if (receiverDescriptor && __hasOwn(receiverDescriptor, 'value') && typeof receiverDescriptor.value === 'function') {
+        handler = receiverDescriptor.value
+        handlerReceiver = entry.receiver
+      }
+    }
+    if (typeof handler !== 'function') throw new Error('unsupported_api: Sketch action handler "' + handlerName + '" is not exported by ' + target.script)
+    const result = __apply(handler, handlerReceiver, [context])
     if (result && typeof result.then === 'function') await result
     __rt.flushDetachedLegacyNodes()
   }

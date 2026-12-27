@@ -9,6 +9,7 @@ import { isEffectivelyLocked } from './layer-lock'
 import { menuOverlayOwnsEscape, modalPopoverOwnsNode } from './modal-keyboard'
 import { type DesignDocument, type DesignNode, uid } from './model'
 import { commitPendingEdits } from './pending-edits'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { usePropertyText } from './property-interface-messages'
 import { disabledOverrideFields } from './disabled-override-fields'
 import { MenuSelect } from './MenuSelect'
@@ -78,22 +79,30 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
     }
   }, [creating, choosingUpdateTarget])
   const parents = editor.parentMap(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
   const disabledFields = node.instanceOrigin ? disabledOverrideFields(doc, node.id) : null
   const styleOverrideDisabled = !!disabledFields && (isText
     ? disabledFields.has('textStyle')
     : disabledFields.has('layerStyle') || disabledFields.has('fillColor'))
-  const canEdit = () => editor.state.doc.id === doc.id && editor.sessionGeneration === session &&
+  const canEdit = () => !editor.readOnly && editor.state.doc.id === doc.id && editor.sessionGeneration === session &&
     editor.state.selection.length === 1 && editor.state.selection[0] === node.id &&
-    !editor.state.busy && !editor.interactionActive && !isEffectivelyLocked(doc, node.id, parents) && !node.instance && !styleOverrideDisabled
+    !editor.state.busy && !editor.interactionActive &&
+    !isProtectedPage(doc, editor.state.page) &&
+    protectedNodeReason(doc, node.id, protectedScope) === null &&
+    !isEffectivelyLocked(doc, node.id, parents) && !node.instance && !styleOverrideDisabled
   const change = (label: string, edit: (document: DesignDocument, selected: DesignNode) => void) => {
     if (!canEdit() || !commitPendingEdits(editor) || !canEdit()) return false
     return editor.change(label, draft => {
+      if (isProtectedPage(draft, editor.state.page)) return
+      const draftParents = allParents(draft)
+      const draftScope = createProtectedNodeScope(draft, draftParents)
       const selected = draft.nodes[node.id]
-      if (selected && !isEffectivelyLocked(draft, selected.id, allParents(draft))) edit(draft, selected)
+      if (selected && !isEffectivelyLocked(draft, selected.id, draftParents) &&
+          protectedNodeReason(draft, selected.id, draftScope) === null) edit(draft, selected)
     }).status === 'committed'
   }
   const detach = () => {
-    if (!current) return
+    if (!current || !canEdit()) return
     if (isText) {
       detachSketchTextStyle(editor)
       return
@@ -207,6 +216,7 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
             <label className="check-row">
               <input type="checkbox" data-testid="sketch-text-style-include-color" disabled={!canEdit()} checked={textStyleValue.includeColor !== false}
                 onChange={e => {
+                  if (!canEdit()) return
                   const include = e.currentTarget.checked
                   editAssetStyles(editor, doc, [current[0]], style => {
                     const val = style.value as Typography
@@ -219,6 +229,7 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
             <label className="check-row">
               <input type="checkbox" data-testid="sketch-text-style-include-alignment" disabled={!canEdit()} checked={textStyleValue.includeAlignment !== false}
                 onChange={e => {
+                  if (!canEdit()) return
                   const include = e.currentTarget.checked
                   editAssetStyles(editor, doc, [current[0]], style => {
                     const val = style.value as Typography
@@ -233,6 +244,7 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
           <label className="check-row">
             <input type="checkbox" data-testid="sketch-layer-style-include-corners" disabled={!canEdit()} checked={!!current[1].sketchCorners?.enabled}
               onChange={e => {
+                if (!canEdit()) return
                 const enabled = e.currentTarget.checked
                 editAssetStyles(editor, doc, [current[0]], style => {
                   ;(style.sketchCorners ??= defaultSharedCorners()).enabled = enabled
@@ -286,7 +298,7 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
     {creating && <form onSubmit={event => {
       event.preventDefault()
       const title = name.trim()
-      if (!title) return
+      if (!title || !canEdit()) return
       if (isText) {
         if (createSketchTextStyle(editor, title)) { setCreating(false); setName('') }
         return

@@ -108,10 +108,19 @@ impl Pixel {
         self.over_rgba8_mode(source, opacity, BlendMode::from_name(mode))
     }
     pub fn over_rgba8_mode(self, source: Self, opacity: f32, mode: BlendMode) -> Self {
-        let dst = self.0.map(|v| (v * 255.).round_ties_even() as u32);
-        let src = source.0.map(|v| (v * 255.).round_ties_even() as u32);
-        let weight = (opacity.clamp(0., 1.) * 65535.).round_ties_even() as u32;
-        const DENOMINATOR: u32 = 255 * 65535;
+        let opacity = sanitize_unit(opacity);
+        if !matches!(
+            mode,
+            BlendMode::Normal | BlendMode::Multiply | BlendMode::Screen | BlendMode::Other
+        ) {
+            let dst = self.rgba8_quantized();
+            let src = source.rgba8_quantized().opacity(opacity);
+            return over_mode(dst, src, mode).rgba8_quantized();
+        }
+        let dst = self.0.map(quantize_rgba8_u64);
+        let src = source.0.map(quantize_rgba8_u64);
+        let weight = (opacity * 65535.).round_ties_even() as u64;
+        const DENOMINATOR: u64 = 255 * 65535;
         Self(std::array::from_fn(|c| {
             let numerator = if c < 3 && mode == BlendMode::Multiply {
                 src[c] * weight * (255 - dst[3] + dst[c]) + dst[c] * (DENOMINATOR - src[3] * weight)
@@ -122,44 +131,51 @@ impl Pixel {
             };
             let q = numerator / DENOMINATOR;
             let remainder = numerator % DENOMINATOR;
-            (q + u32::from(remainder * 2 > DENOMINATOR)) as f32 / 255.
+            (q + u64::from(remainder * 2 > DENOMINATOR)).min(255) as f32 / 255.
         }))
     }
     pub fn interpolate(self, other: Self, amount: f32, rgba8: bool) -> Self {
-        Self(std::array::from_fn(|c| {
-            if rgba8 {
-                let a = (self.0[c] * 255.).round_ties_even() as u32;
-                let b = (other.0[c] * 255.).round_ties_even() as u32;
-                let weight = (amount.clamp(0., 1.) * 65535.).round_ties_even() as u32;
-                const DENOMINATOR: u32 = 65535;
+        if rgba8 {
+            let weight = (sanitize_unit(amount) * 65535.).round_ties_even() as u64;
+            const DENOMINATOR: u64 = 65535;
+            Self(std::array::from_fn(|c| {
+                let a = quantize_rgba8_u64(self.0[c]);
+                let b = quantize_rgba8_u64(other.0[c]);
                 let numerator = a * (DENOMINATOR - weight) + b * weight;
                 let q = numerator / DENOMINATOR;
                 let remainder = numerator % DENOMINATOR;
-                (q + u32::from(remainder * 2 > DENOMINATOR)) as f32 / 255.
-            } else {
+                (q + u64::from(remainder * 2 > DENOMINATOR)).min(255) as f32 / 255.
+            }))
+        } else {
+            Self(std::array::from_fn(|c| {
                 self.0[c] * (1. - amount) + other.0[c] * amount
-            }
-        }))
+            }))
+        }
     }
     pub fn rgba8_quantized(self) -> Self {
         Self(
             self.0
-                .map(|v| (v.clamp(0., 1.) * 255.).round_ties_even() / 255.),
+                .map(|v| (sanitize_unit(v) * 255.).round_ties_even() / 255.),
         )
     }
     pub fn rgba(r: f32, g: f32, b: f32, a: f32) -> Self {
+        if a.is_nan() {
+            return Self([0., 0., 0., 0.]);
+        }
         let a = a.clamp(0., 1.);
         Self([r * a, g * a, b * a, a])
     }
     pub fn hex(s: &str, alpha: f32) -> Result<Self, String> {
-        if s.len() != 7 || !s.starts_with('#') {
+        let Some(rest) = s.strip_prefix('#') else {
             return Err("Invalid color".into());
-        }
-        let v = u32::from_str_radix(&s[1..], 16).map_err(|_| "Invalid color")?;
+        };
+        let Some([r, g, b]) = crate::hex::decode_exact::<3>(rest) else {
+            return Err("Invalid color".into());
+        };
         Ok(Self::rgba(
-            ((v >> 16) & 255) as f32 / 255.,
-            ((v >> 8) & 255) as f32 / 255.,
-            (v & 255) as f32 / 255.,
+            f32::from(r) / 255.,
+            f32::from(g) / 255.,
+            f32::from(b) / 255.,
             alpha,
         ))
     }
@@ -212,6 +228,16 @@ impl Pixel {
             da,
         ])
     }
+}
+
+#[inline]
+fn sanitize_unit(v: f32) -> f32 {
+    if v.is_nan() { 0. } else { v.clamp(0., 1.) }
+}
+
+#[inline]
+fn quantize_rgba8_u64(v: f32) -> u64 {
+    (sanitize_unit(v) * 255.).round_ties_even() as u64
 }
 
 /// `(v.clamp(0., 1.) * 255.).round() as u8`.
@@ -494,5 +520,129 @@ mod pixel_rgb_tests {
             };
             assert_eq!(pixel.rgb().map(f32::to_bits), expected.map(f32::to_bits));
         }
+    }
+
+    #[test]
+    fn over_rgba8_clamps_hdr_and_nonfinite_inputs_without_wrapping() {
+        let gray = Pixel([0.5, 0.5, 0.5, 1.0]);
+        let hdr_black = Pixel([0.0, 0.0, 0.0, 1.01]);
+        let out = gray.over_rgba8(hdr_black, 1.0);
+        assert_eq!(out, Pixel([0.0, 0.0, 0.0, 1.0]));
+
+        // Extended-range RGB and alpha > 1.0, negative wide-gamut channels, and
+        // super-luminous (rgb > alpha) pixels must never panic, wrap, or exceed [0, 1].
+        let cases = [
+            (Pixel([1.5, 1.5, 1.5, 1.2]), Pixel([1.2, 0.5, 0.0, 1.1])),
+            (Pixel([2.0, 2.0, 2.0, 0.5]), Pixel([2.0, 2.0, 2.0, 1.0])),
+            (Pixel([-0.5, -1.0, 0.5, 1.0]), Pixel([-0.2, 0.5, 0.5, -0.1])),
+            (
+                Pixel([f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1.0]),
+                Pixel([0.5, f32::NAN, 2.0, f32::NAN]),
+            ),
+            (Pixel([1.0, 1.0, 1.0, 0.0]), Pixel([1.0, 1.0, 1.0, 0.0])),
+        ];
+        let modes = [
+            BlendMode::Normal,
+            BlendMode::Multiply,
+            BlendMode::Screen,
+            BlendMode::Overlay,
+            BlendMode::Darken,
+            BlendMode::Lighten,
+            BlendMode::ColorDodge,
+            BlendMode::ColorBurn,
+            BlendMode::HardLight,
+            BlendMode::SoftLight,
+            BlendMode::Difference,
+            BlendMode::Exclusion,
+            BlendMode::Hue,
+            BlendMode::Saturation,
+            BlendMode::Color,
+            BlendMode::Luminosity,
+            BlendMode::LinearBurn,
+            BlendMode::LinearDodge,
+            BlendMode::PlusLighter,
+            BlendMode::PlusDarker,
+            BlendMode::Other,
+        ];
+        for (dst, src) in cases {
+            for opacity in [0.0, 0.5, 1.0, 1.5, -0.5, f32::NAN, f32::INFINITY] {
+                for mode in modes {
+                    let result = dst.over_rgba8_mode(src, opacity, mode);
+                    assert!(
+                        result.0.iter().all(|c| c.is_finite() && (0.0..=1.0).contains(c)),
+                        "mode={mode:?} opacity={opacity:?} dst={dst:?} src={src:?} -> {result:?}"
+                    );
+                }
+                let interp = dst.interpolate(src, opacity, true);
+                assert!(
+                    interp.0.iter().all(|c| c.is_finite() && (0.0..=1.0).contains(c)),
+                    "interpolate opacity={opacity:?} dst={dst:?} src={src:?} -> {interp:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn over_rgba8_supports_all_w3c_and_figma_blend_modes() {
+        let dst = Pixel::rgba(0.75, 0.35, 0.2, 0.9);
+        let src = Pixel::rgba(0.25, 0.65, 0.85, 0.8);
+        let normal = dst.over_rgba8_blend(src, 0.75, "normal");
+        let non_normal_modes = [
+            "multiply",
+            "screen",
+            "overlay",
+            "darken",
+            "lighten",
+            "color-dodge",
+            "color-burn",
+            "hard-light",
+            "soft-light",
+            "difference",
+            "exclusion",
+            "hue",
+            "saturation",
+            "color",
+            "luminosity",
+            "linear-burn",
+            "linear-dodge",
+            "plus-lighter",
+            "plus-darker",
+        ];
+        for name in non_normal_modes {
+            let mode = BlendMode::from_name(name);
+            let actual = dst.over_rgba8_blend(src, 0.75, name);
+            assert_ne!(
+                actual, normal,
+                "blend mode {name} must not silently fall back to normal"
+            );
+            if !matches!(mode, BlendMode::Multiply | BlendMode::Screen) {
+                let expected =
+                    over_mode(dst.rgba8_quantized(), src.rgba8_quantized().opacity(0.75), mode)
+                        .rgba8_quantized();
+                assert_eq!(actual, expected, "blend mode {name} must match quantized over_mode");
+            }
+        }
+    }
+
+    #[test]
+    fn hex_rejects_leading_signs_and_rgba_guards_nan_alpha() {
+        for bad in ["#+000ff", "#-000ff", "#+12345", "#12345g", "#fff", "#1234567", "0000ff"] {
+            assert!(Pixel::hex(bad, 1.0).is_err(), "expected Err for {bad:?}");
+        }
+        assert_eq!(
+            Pixel::hex("#0000ff", 1.0).unwrap().straight_rgba8(),
+            [0, 0, 255, 255]
+        );
+        assert_eq!(
+            Pixel::hex("#ABCDEF", 1.0).unwrap().straight_rgba8(),
+            [0xab, 0xcd, 0xef, 255]
+        );
+        let nan_rgba = Pixel::rgba(1.0, 0.5, 0.25, f32::NAN);
+        assert_eq!(nan_rgba, Pixel([0.0, 0.0, 0.0, 0.0]));
+        assert!(nan_rgba.0.iter().all(|c| c.is_finite()));
+        let nan_inf = Pixel::rgba(f32::INFINITY, f32::NEG_INFINITY, 1.0, f32::NAN);
+        assert_eq!(nan_inf, Pixel([0.0, 0.0, 0.0, 0.0]));
+        let nan_hex = Pixel::hex("#112233", f32::NAN).unwrap();
+        assert_eq!(nan_hex, Pixel([0.0, 0.0, 0.0, 0.0]));
     }
 }

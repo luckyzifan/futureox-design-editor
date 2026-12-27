@@ -6,7 +6,8 @@ import { appendImageFiles as appendImages, captureImageImportAnchor, type Decode
 import { worldToScreen } from './canvas-camera'
 const viewport = { width: 800, height: 600 }
 const appendImageFiles = (editor: Editor, files: File[], decode: DecodeImportImage) => appendImages(editor, files, captureImageImportAnchor(editor, viewport), decode)
-const image = { uri: 'data:image/png;base64,AA==', width: 20, height: 30 }
+const ONE_PIXEL_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+const image = { uri: ONE_PIXEL_PNG, width: 20, height: 30 }
 const file = new File(['opaque test bytes'], 'fixture.png', { type: 'image/png' })
 function pending() { let resolve!: (image: DecodedImportImage) => void; const promise = new Promise<DecodedImportImage>(yes => { resolve = yes }); return { promise, resolve } }
 describe('image import target ownership', () => {

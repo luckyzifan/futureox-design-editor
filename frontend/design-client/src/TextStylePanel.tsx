@@ -21,7 +21,9 @@ import { FontManagementPanel } from './FontManagementPanel'
 import { applySelectionFont, unmatchedEditableSourceFontUsage } from './font-management'
 import { commitPendingEdits, pendingEditsChanged, registerPendingEdit } from './pending-edits'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useEditorPanelSlice } from './editor-selectors'
+import { useEditorPanelSlice, useEditorReadOnly } from './editor-selectors'
+import { figmaDevMode, useFigmaDevMode } from './figma-dev-mode'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { ImportOwner, importStep } from './import-ownership'
 import { isBundledCjkTypeface, isBundledTypeface, loadBundledCjkTypeface, loadBundledTypeface } from './bundled-import-fonts'
 import { splitFamilyAndStyle } from './font-family-groups'
@@ -177,7 +179,7 @@ export function TextStylePanel({
   const paragraph: TextParagraph = paragraphRange && node.textRuns?.find(r => r.start <= paragraphRange.start && paragraphRange.start < r.end)?.paragraph
     || { align: node.textStyle?.align ?? 'start', minimumLineHeight: 0, maximumLineHeight: 0, spacing: node.textStyle?.paragraphSpacing ?? 0, indent: node.textStyle?.paragraphIndent ?? 0 }
   const updateParagraph = (patch: Partial<TextParagraph>) => {
-    if (!paragraphRange) return
+    if (!paragraphRange || !canMutateText()) return
     editor.updateProperties(ids, (n, draft) => {
       if (n.kind !== 'text') return
       const targetScan = scanTextParagraphs(n.text)
@@ -198,7 +200,22 @@ export function TextStylePanel({
   // Match the Inspector's camera-independent, bounded preview cadence. A
   // direct full-state subscription would rebuild these controls on every pan.
   const doc = useEditorPanelSlice(editor, panel => panel.doc, Object.is)
+  const readOnly = useEditorReadOnly(editor)
+  const devMode = useFigmaDevMode()
   const parents = editor.parentMap(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  const targetIds = ids.length ? ids : [node.id]
+  const protectedTarget = isProtectedPage(doc, editor.state.page) ||
+    targetIds.some(id => !!doc.nodes[id] && protectedNodeReason(doc, id, protectedScope) !== null)
+  const editBlocked = readOnly || (uiMode === 'figma' && devMode) || protectedTarget
+  const canMutateText = () => {
+    if (editor.readOnly || (uiMode === 'figma' && figmaDevMode())) return false
+    const liveDoc = editor.state.doc
+    if (isProtectedPage(liveDoc, editor.state.page)) return false
+    const liveParents = editor.parentMap(liveDoc)
+    const liveScope = createProtectedNodeScope(liveDoc, liveParents)
+    return !targetIds.some(id => !!liveDoc.nodes[id] && protectedNodeReason(liveDoc, id, liveScope) !== null)
+  }
   const units = propertyUnits(doc, node.id, parents)
   const styleDescription = styleUnitDescription(doc, [node.id], parents)
   const rawUnmatchedRequests = useMemo(() => unmatchedSourceFontRequests(doc, node), [doc, node])
@@ -255,7 +272,8 @@ export function TextStylePanel({
     input?.addEventListener('cancel', onCancel)
     return () => input?.removeEventListener('cancel', onCancel)
   })
-  const update = (patch: Partial<TextStyle>) =>
+  const update = (patch: Partial<TextStyle>) => {
+    if (!canMutateText()) return
     editor.updateProperties(
       ids,
       (n, draft) => {
@@ -278,6 +296,7 @@ export function TextStylePanel({
       },
       '修改文字排版',
     )
+  }
   const runValuesForActiveRange = <T,>(pick: (run: TextRun | undefined) => T): T[] => {
     if (!activeTextRange || activeTextRange[0] >= activeTextRange[1]) return wholeTextRunValues(node, pick)
     const cuts = new Set<number>([activeTextRange[0], activeTextRange[1]])
@@ -296,6 +315,7 @@ export function TextStylePanel({
     return [...values]
   }
   const applyBaselineCommand = (command: SketchTypographyCommand) => {
+    if (!canMutateText()) return
     editor.updateProperties(ids, (n, draft) => {
       const styleEdit = uiMode === 'figma' ? beginSharedStyleEdit(n) : undefined
       const range = activeTextRange && n.id === node.id ? activeTextRange : 'all'
@@ -304,6 +324,7 @@ export function TextStylePanel({
     }, '修改文字排版')
   }
   const updateBaselineOffset = (offset: number) => {
+    if (!canMutateText()) return
     editor.updateProperties(ids, (n, draft) => {
       const styleEdit = uiMode === 'figma' ? beginSharedStyleEdit(n) : undefined
       const range = activeTextRange && n.id === node.id ? activeTextRange : null
@@ -317,7 +338,8 @@ export function TextStylePanel({
       if (styleEdit) detachEditedTextStyle(n, styleEdit, false)
     }, '修改文字排版')
   }
-  const updateLetterSpacingPercent = (pct: number) =>
+  const updateLetterSpacingPercent = (pct: number) => {
+    if (!canMutateText()) return
     editor.updateProperties(
       ids,
       (n, draft) => {
@@ -330,7 +352,9 @@ export function TextStylePanel({
       },
       '修改文字排版',
     )
+  }
   const updateLineHeight = (mode: LineHeightMode, value?: number) => {
+    if (!canMutateText()) return
     editor.updateProperties(ids, (n, draft) => {
       const styleEdit = uiMode === 'figma' ? beginSharedStyleEdit(n) : undefined
       if (mode === 'auto') {
@@ -368,6 +392,7 @@ export function TextStylePanel({
     return undefined
   }
   const updateVariationAxis = (tag: string, value: number) => {
+    if (!canMutateText()) return
     editor.updateProperties(ids, (n, draft) => {
       const styleEdit = uiMode === 'figma' ? beginSharedStyleEdit(n) : undefined
       if (tag === 'wght') {
@@ -419,6 +444,7 @@ export function TextStylePanel({
     if (editFallbacks) patch.fallbacks = fallbacksItems
     if (editVariations) patch.variations = nextVariations.length ? nextVariations : undefined
     if (editFeatures || editFallbacks || editVariations) {
+      if (!canMutateText()) return false
       if (ids.length <= 1) {
         update(patch)
       } else {
@@ -461,6 +487,7 @@ export function TextStylePanel({
   }), [editor])
   useEffect(() => { pendingEditsChanged(editor) }, [editor, featuresDraft, fallbacksDraft, draftRows])
   const selectFont = async (id: string) => {
+    if (!canMutateText()) return
     imports.invalidate()
     const options = { detachSharedStyle: detachFontStyle }
     if (!isBundledTypeface(id) && !isBundledCjkTypeface(id)) {
@@ -482,6 +509,7 @@ export function TextStylePanel({
     } finally { request.finish() }
   }
   const applyResolvedFont = (selection: ResolvedFontSelection) => {
+    if (!canMutateText()) return
     imports.invalidate()
     const result = applySelectionFont(
       editor,
@@ -493,6 +521,7 @@ export function TextStylePanel({
     if (result.status === 'blocked' || result.status === 'rejected') editor.notify(result.message)
   }
   const importFontFiles = async (selectedFiles: FileList | File[]) => {
+    if (!canMutateText()) return
     const list = Array.from(selectedFiles)
     if (!list.length || !commitPendingEdits(editor)) return
     const request = imports.begin(editor)
@@ -529,6 +558,7 @@ export function TextStylePanel({
   // Import TTF / OTF (#3430): desktop routes through the host's localized
   // picker; the hidden input stays for the browser and test fallback.
   const pickFontFiles = async () => {
+    if (!canMutateText()) return
     const pick = desktopBridge()?.pickFontFiles
     if (!pick) { file.current?.click(); return }
     if (pickingFonts.current) return
@@ -553,7 +583,7 @@ export function TextStylePanel({
       <SystemFontPicker editor={editor} ids={ids} detachSharedStyle={uiMode === 'figma' ? true : detachFontStyle} />
       {/* Batch replacement owns a separate, explicit detach choice. */}
       <details open={hasMissingFonts || undefined}><summary>{tr("字体管理与批量替换")}</summary><FontManagementPanel editor={editor} ids={ids} includeNative={false} detachSharedStyle={detachFontStyle} onDetachSharedStyleChange={setDetachFontStyle} /></details>
-      <button type="button" title={tr("导入 TTF / OTF / TTC 字体（可多选）")} onClick={() => { if (commitPendingEdits(editor)) { imports.invalidate(); void pickFontFiles() } }}>{tr("导入 TTF / OTF 字体")}</button>
+      <button type="button" disabled={editBlocked} title={tr("导入 TTF / OTF / TTC 字体（可多选）")} onClick={() => { if (!editBlocked && canMutateText() && commitPendingEdits(editor)) { imports.invalidate(); void pickFontFiles() } }}>{tr("导入 TTF / OTF 字体")}</button>
       <HostFileInput
         ref={file}
         multiple
@@ -581,6 +611,7 @@ export function TextStylePanel({
   const effectiveWeight = runWeights.length === 1 ? runWeights[0] : style.weight
   const rawWeightField = (
     <MixedNumberField historyLabel="字重" diagnosticFamily={2} unit="number"
+      disabled={editBlocked}
       label={tr("字重")}
       caption={uiMode === 'figma' ? (locale === 'en' ? 'Wt' : '字重') : undefined}
       value={runWeights.length === 1 ? runWeights[0] : undefined}
@@ -615,12 +646,14 @@ export function TextStylePanel({
   const uniformBaselineOffset = baselineOffsetValues.length === 1 ? baselineOffsetValues[0] : 0
   const baselineOffsetField = baselineOffsetMixed ? (
     <MixedNumberField unitDescription={styleDescription} historyLabel="基线偏移" diagnosticFamily={2} unit="length"
+      disabled={editBlocked}
       label={baselineOffsetLabel} caption={uiMode === 'figma' ? '↕' : undefined}
       value={undefined} bases={baselineOffsetValues.map(value => value * units.style)}
       min={-4096 * units.style} max={4096 * units.style}
       onChange={(offset) => updateBaselineOffset(offset / units.style)} />
   ) : (
     <UnitNumberField unitDescription={styleDescription} historyLabel="基线偏移" diagnosticFamily={2} unit="length" unitScale={units.style}
+      disabled={editBlocked}
       hideUnitSuffix label={baselineOffsetLabel} caption={uiMode === 'figma' ? '↕' : undefined} testId="text-baseline-offset"
       value={uniformBaselineOffset} min={-4096} max={4096}
       onChange={updateBaselineOffset} />
@@ -641,6 +674,7 @@ export function TextStylePanel({
       {letterSpacingUnit === 'percent' ? (
         letterSpacingMixed ? (
           <MixedNumberField
+            disabled={editBlocked}
             historyLabel="字间距"
             diagnosticFamily={2}
             unit="number"
@@ -654,6 +688,7 @@ export function TextStylePanel({
           />
         ) : (
           <NumberField
+            disabled={editBlocked}
             historyLabel="字间距"
             diagnosticFamily={2}
             unit="number"
@@ -667,6 +702,7 @@ export function TextStylePanel({
         )
       ) : letterSpacingMixed ? (
         <MixedNumberField unitDescription={styleDescription} historyLabel="字间距" diagnosticFamily={2} unit="length"
+          disabled={editBlocked}
           label={tr("字间距")}
           caption={uiMode === 'figma' ? '|A|' : undefined}
           value={undefined}
@@ -677,6 +713,7 @@ export function TextStylePanel({
         />
       ) : (
         <UnitNumberField unitDescription={styleDescription} historyLabel="字间距" diagnosticFamily={2} unit="length" unitSuffix="px" unitScale={units.style}
+          disabled={editBlocked}
           hideUnitSuffix
           label={tr("字间距")}
           caption={uiMode === 'figma' ? '|A|' : undefined}
@@ -752,6 +789,7 @@ export function TextStylePanel({
           activeWeight={effectiveWeight}
           activeItalic={activeItalic}
           mixed={fontIdMixed}
+          disabled={editBlocked}
           hostFont={resolvedHostFont}
           onSelectResolved={applyResolvedFont}
           onImportFiles={importFontFiles}
@@ -761,6 +799,7 @@ export function TextStylePanel({
           data-layer-typeface
           tabIndex={-1}
           className="sr-only-typeface-select"
+          disabled={editBlocked}
           value={style.fontId}
           onChange={(e) => selectFont(e.target.value)}
           onKeyDown={event => {
@@ -788,6 +827,7 @@ export function TextStylePanel({
             activeWeight={effectiveWeight}
             activeItalic={activeItalic}
             mixed={fontStyleMixed}
+            disabled={editBlocked}
             hostFont={resolvedHostFont}
             onSelectResolved={applyResolvedFont}
           />
@@ -807,6 +847,7 @@ export function TextStylePanel({
             activeWeight={effectiveWeight}
             activeItalic={activeItalic}
             mixed={fontStyleMixed}
+            disabled={editBlocked}
             hostFont={resolvedHostFont}
             onSelectResolved={applyResolvedFont}
           />
@@ -817,6 +858,7 @@ export function TextStylePanel({
         {(() => {
           const autoLineHeightField = (
             <NumberField key="auto" historyLabel="行高" diagnosticFamily={2}
+              disabled={editBlocked}
               unit="percent" hideUnitSuffix
               label={tr('行高（%）')} caption="↕"
               displayText={tr('自动')}
@@ -833,6 +875,7 @@ export function TextStylePanel({
           const lineHeightCell = uiMode === 'figma' && lineHeightMode === 'auto' ? autoLineHeightField : (
             <div className="figma-line-height-cell">
               <MenuSelect<LineHeightMode> label={tr('行高模式')} value={lineHeightMode}
+                disabled={editBlocked}
                 options={[
                   { value: 'auto', label: tr('自动') },
                   { value: 'percent', label: '%' },
@@ -843,6 +886,7 @@ export function TextStylePanel({
                 }} />
               {lineHeightMixed ? (
                 <MixedNumberField key={lineHeightMode === 'pixels' ? 'pixels' : 'percent'} historyLabel="行高" diagnosticFamily={2}
+                  disabled={editBlocked}
                   unit={lineHeightMode === 'pixels' ? 'length' : 'percent'}
                   label={tr(lineHeightMode === 'pixels' ? '行高（px）' : '行高（%）')}
                   caption="↕"
@@ -852,6 +896,7 @@ export function TextStylePanel({
                   onChange={value => updateLineHeight(lineHeightMode === 'pixels' ? 'pixels' : 'percent', value)} />
               ) : (
                 <NumberField key={lineHeightMode === 'pixels' ? 'pixels' : 'percent'} historyLabel="行高" diagnosticFamily={2}
+                  disabled={editBlocked}
                   unit={lineHeightMode === 'pixels' ? 'length' : 'percent'}
                   hideUnitSuffix
                   label={tr(lineHeightMode === 'pixels' ? '行高（px）' : '行高（%）')}
@@ -883,6 +928,7 @@ export function TextStylePanel({
                     <MenuSelect
                       testId="fvar-instance-select"
                       label={locale === 'en' ? 'Variable font instance' : '可变字体实例'}
+                      disabled={editBlocked}
                       value=""
                       options={[
                         { value: '', label: locale === 'en' ? 'Select instance…' : '选择命名实例…' },
@@ -914,12 +960,13 @@ export function TextStylePanel({
                         type="range"
                         data-testid={`fvar-axis-slider-${axis.tag}`}
                         aria-label={`${axis.name} (${axis.tag})`}
+                        disabled={editBlocked}
                         min={axis.min}
                         max={axis.max}
                         step={axis.max - axis.min <= 10 ? 0.1 : 1}
                         value={Math.max(axis.min, Math.min(axis.max, currentValue))}
                         onPointerDown={(event) => {
-                          if (event.button !== 0 || !event.isPrimary || editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) {
+                          if (editBlocked || !canMutateText() || event.button !== 0 || !event.isPrimary || editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) {
                             event.preventDefault()
                             return
                           }
@@ -962,17 +1009,17 @@ export function TextStylePanel({
         {baselineOffsetField}
         <div className="text-baseline-controls" data-testid="text-baseline-controls" role="group"
           aria-label={tr('基线')} style={{ display: 'inline-flex', gap: 2 }}>
-          <button type="button" title={tr('上标')} aria-label={tr('上标')}
+          <button type="button" disabled={editBlocked} title={tr('上标')} aria-label={tr('上标')}
             aria-pressed={!baselineOffsetMixed && uniformBaselineOffset > 0}
             onClick={() => applyBaselineCommand('text-baseline-superscript')}>x²</button>
-          <button type="button" title={tr('下标')} aria-label={tr('下标')}
+          <button type="button" disabled={editBlocked} title={tr('下标')} aria-label={tr('下标')}
             aria-pressed={!baselineOffsetMixed && uniformBaselineOffset < 0}
             onClick={() => applyBaselineCommand('text-baseline-subscript')}>x₂</button>
-          <button type="button" title={tr('提高基线')} aria-label={tr('提高基线')}
+          <button type="button" disabled={editBlocked} title={tr('提高基线')} aria-label={tr('提高基线')}
             onClick={() => applyBaselineCommand('text-baseline-raise')}>↑</button>
-          <button type="button" title={tr('降低基线')} aria-label={tr('降低基线')}
+          <button type="button" disabled={editBlocked} title={tr('降低基线')} aria-label={tr('降低基线')}
             onClick={() => applyBaselineCommand('text-baseline-lower')}>↓</button>
-          <button type="button" title={tr('使用默认基线')} aria-label={tr('使用默认基线')}
+          <button type="button" disabled={editBlocked} title={tr('使用默认基线')} aria-label={tr('使用默认基线')}
             onClick={() => applyBaselineCommand('text-baseline-default')}>↺</button>
         </div>
       </div>
@@ -988,7 +1035,7 @@ export function TextStylePanel({
             ] as const
             return <>
               {alignMixed && <span className="text-align-mixed" data-testid="text-align-mixed" aria-label={tr('混合')}>{tr('混合')}</span>}
-              {buttons.map(([align, label, Icon]) => <button type="button" key={label}
+              {buttons.map(([align, label, Icon]) => <button type="button" key={label} disabled={editBlocked}
                 aria-label={tr(label)} title={tr(label)} aria-pressed={!alignMixed && style.align === align}
                 onClick={() => update({ align })}><Icon size={14} />
                 {showPropertyLabels && <span className="property-control-caption" aria-hidden="true">{tr(label)}</span>}
@@ -996,7 +1043,7 @@ export function TextStylePanel({
             </>
           })()}
         </div>
-        <MenuSelect label={tr('文本垂直对齐')} value={style.verticalAlign ?? 'top'}
+        <MenuSelect label={tr('文本垂直对齐')} disabled={editBlocked} value={style.verticalAlign ?? 'top'}
           options={[
             { value: 'top', label: locale === 'en' ? 'Top' : '顶部' },
             { value: 'center', label: locale === 'en' ? 'Center' : '居中' },
@@ -1006,11 +1053,15 @@ export function TextStylePanel({
       </div>
       {(() => {
         const runs = node.textRuns ?? []
-        const hasUnderline = node.text.length > 0 && runs.length > 0 && wholeTextRunValues(node, r => !!r?.underline).every(Boolean)
-        const hasStrike = node.text.length > 0 && runs.length > 0 && wholeTextRunValues(node, r => !!r?.strikethrough).every(Boolean)
+        const activeDecRange = activeTextRange && activeTextRange[0] < activeTextRange[1] ? activeTextRange : null
+        const underlineValues = runValuesForActiveRange(r => !!r?.underline)
+        const strikeValues = runValuesForActiveRange(r => !!r?.strikethrough)
+        const hasUnderline = node.text.length > 0 && runs.length > 0 && underlineValues.length > 0 && underlineValues.every(Boolean)
+        const hasStrike = node.text.length > 0 && runs.length > 0 && strikeValues.length > 0 && strikeValues.every(Boolean)
         const decCopy = { en: { group: 'Decoration', none: 'None', italic: 'Italic', underline: 'Underline', strike: 'Strikethrough' }, 'zh-CN': { group: '文本装饰', none: '无装饰', italic: '斜体', underline: '下划线', strike: '删除线' } }[locale]
         const toggleDecoration = (kind: 'none' | 'underline' | 'strikethrough') => {
-          editor.updateProperties(ids, n => {
+          if (!canMutateText()) return
+          editor.updateProperties(ids, (n, draft) => {
             if (!n.text.length) return
             const next = kind === 'none'
               ? { underline: undefined, strikethrough: undefined }
@@ -1018,23 +1069,26 @@ export function TextStylePanel({
                 ? { underline: hasUnderline ? undefined : true }
                 : { strikethrough: hasStrike ? undefined : true }
             const runsEdit = uiMode === 'figma' ? beginTextRunsEdit(n) : undefined
-            // Apply the decoration to every segment so each run keeps its own
-            // weight, color, font and paragraph overrides.
-            styleTextRange(n, 0, n.text.length, next)
+            const range = activeDecRange && n.id === node.id ? activeDecRange : null
+            const start = range ? Math.max(0, Math.min(n.text.length, range[0])) : 0
+            const end = range ? Math.max(start, Math.min(n.text.length, range[1])) : n.text.length
+            if (end <= start) return
+            const fonts = styleTextRange(n, start, end, next, sourceFonts(draft, n))
+            storeRemappedSourceFonts(draft, n.id, fonts)
             if (runsEdit) detachEditedTextRuns(n, runsEdit)
           }, '修改文本装饰')
         }
         return (
           <div className="figma-text-decorations" data-testid="text-decoration-controls" role="group" aria-label={decCopy.group} style={{ display: 'inline-flex', gap: 1 }}>
-            <button type="button" aria-label={decCopy.none} title={decCopy.none} aria-pressed={!hasUnderline && !hasStrike} onClick={() => toggleDecoration('none')}>
+            <button type="button" disabled={editBlocked} aria-label={decCopy.none} title={decCopy.none} aria-pressed={!hasUnderline && !hasStrike} onClick={() => toggleDecoration('none')}>
               <svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true"><path d="M3 7h8" /></svg>
             </button>
-            <button type="button" data-testid="figma-text-italic-toggle" aria-label={decCopy.italic} title={decCopy.italic} aria-pressed={activeItalic}
+            <button type="button" disabled={editBlocked} data-testid="figma-text-italic-toggle" aria-label={decCopy.italic} title={decCopy.italic} aria-pressed={activeItalic}
               onClick={() => update({ italic: !activeItalic })} style={{ fontStyle: 'italic' }}>I</button>
-            <button type="button" aria-label={decCopy.underline} title={decCopy.underline} aria-pressed={hasUnderline} onClick={() => toggleDecoration('underline')}>
+            <button type="button" disabled={editBlocked} aria-label={decCopy.underline} title={decCopy.underline} aria-pressed={hasUnderline} onClick={() => toggleDecoration('underline')}>
               <svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true"><path d="M4 2.5v4.2a3 3 0 0 0 6 0V2.5M3 11.5h8" /></svg>
             </button>
-            <button type="button" aria-label={decCopy.strike} title={decCopy.strike} aria-pressed={hasStrike} onClick={() => toggleDecoration('strikethrough')}>
+            <button type="button" disabled={editBlocked} aria-label={decCopy.strike} title={decCopy.strike} aria-pressed={hasStrike} onClick={() => toggleDecoration('strikethrough')}>
               <svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true"><path d="M4.2 3.7c.5-.8 1.5-1.2 2.8-1.2 1.5 0 2.6.5 3 1.3M9.8 10.3c-.5.8-1.5 1.2-2.8 1.2-1.5 0-2.6-.5-3-1.3M2.5 7h9" /></svg>
             </button>
           </div>
@@ -1047,11 +1101,13 @@ export function TextStylePanel({
           <label className="check-row">
             <input
               type="checkbox"
+              disabled={editBlocked}
               checked={style.wrap}
               onChange={(e) => update({ wrap: e.target.checked })}
             />{tr("按文本框宽度换行")}</label>
           {(uiMode === 'figma' || style.wrapStyle === 'balance' || style.wrapStyle === 'pretty') && style.wrap && <label className="labeled-select">{tr('换行方式')}<MenuSelect
             label={tr('换行方式')}
+            disabled={editBlocked}
             value={style.wrapStyle ?? 'auto'}
             options={[
               { value: 'auto', label: tr('自动') },
@@ -1063,9 +1119,11 @@ export function TextStylePanel({
           {(uiMode === 'figma' || style.truncation === 'ending') && <label className="check-row">
             <input
               type="checkbox"
+              disabled={editBlocked}
               aria-label={tr('末尾截断')}
               checked={style.truncation === 'ending'}
               onChange={(event) => {
+                if (!canMutateText()) return
                 const ending = event.target.checked
                 editor.updateProperties(ids, (n) => {
                   const styleEdit = uiMode === 'figma' ? beginSharedStyleEdit(n) : undefined
@@ -1086,11 +1144,13 @@ export function TextStylePanel({
             <label className="check-row">
               <input
                 type="checkbox"
+                disabled={editBlocked}
                 aria-label={tr('限制行数')}
                 checked={style.maxLines !== undefined}
                 onChange={(event) => update({ maxLines: event.target.checked ? style.maxLines ?? 1 : undefined })}
               />{tr('限制行数')}</label>
             {style.maxLines !== undefined && <NumberField testId="text-max-lines" historyLabel="最大行数" diagnosticFamily={2} unit="number"
+              disabled={editBlocked}
               label={tr('最大行数')} value={style.maxLines} min={1} max={10000}
               onChange={(value) => update({ maxLines: Math.max(1, Math.min(10000, Math.round(value))) })} />}
           </>}
@@ -1099,6 +1159,7 @@ export function TextStylePanel({
             <MenuSelect
               testId="text-leading-trim"
               label={locale === 'en' ? 'Vertical trim' : '垂直裁切'}
+              disabled={editBlocked}
               value={style.leadingTrim ?? 'standard'}
               options={[
                 { value: 'standard', label: locale === 'en' ? 'Standard' : '标准行框' },
@@ -1114,6 +1175,7 @@ export function TextStylePanel({
           <label className="check-row">
             <input
               type="checkbox"
+              disabled={editBlocked}
               data-testid="text-hanging-punctuation"
               checked={!!style.hangingPunctuation}
               onChange={(event) => update({ hangingPunctuation: event.currentTarget.checked || undefined })}
@@ -1123,6 +1185,7 @@ export function TextStylePanel({
           <label className="check-row">
             <input
               type="checkbox"
+              disabled={editBlocked}
               data-testid="text-hanging-list"
               checked={!!style.hangingList}
               onChange={(event) => update({ hangingList: event.currentTarget.checked || undefined })}
@@ -1130,38 +1193,46 @@ export function TextStylePanel({
             {locale === 'en' ? 'Hanging list' : '悬挂列表'}
           </label>
           <div className="field-grid text-paragraph-fields">
-            <UnitNumberField unitDescription={styleDescription} historyLabel="段落间距" diagnosticFamily={2} unit="length" unitScale={units.style} label={tr("段落间距")} caption={uiMode === 'figma' ? '¶' : undefined} value={style.paragraphSpacing||0} min={0} max={10000} onChange={paragraphSpacing=>update({paragraphSpacing})}/>
-            <UnitNumberField unitDescription={styleDescription} historyLabel="首行缩进" diagnosticFamily={2} unit="length" unitScale={units.style} label={tr("首行缩进")} caption={uiMode === 'figma' ? '⇥' : undefined} value={style.paragraphIndent||0} min={-10000} max={10000} onChange={paragraphIndent=>update({paragraphIndent})}/>
+            <UnitNumberField disabled={editBlocked} unitDescription={styleDescription} historyLabel="段落间距" diagnosticFamily={2} unit="length" unitScale={units.style} label={tr("段落间距")} caption={uiMode === 'figma' ? '¶' : undefined} value={style.paragraphSpacing||0} min={0} max={10000} onChange={paragraphSpacing=>update({paragraphSpacing})}/>
+            <UnitNumberField disabled={editBlocked} unitDescription={styleDescription} historyLabel="首行缩进" diagnosticFamily={2} unit="length" unitScale={units.style} label={tr("首行缩进")} caption={uiMode === 'figma' ? '⇥' : undefined} value={style.paragraphIndent||0} min={-10000} max={10000} onChange={paragraphIndent=>update({paragraphIndent})}/>
           </div>
           <>
             <label className="labeled-select">{tr('列表样式')}<MenuSelect
               testId="data-layer-list-type"
               label={tr('列表样式')}
+              disabled={editBlocked}
               value={style.list ?? ''}
               options={[
                 { value: '', label: tr('无') },
                 { value: 'bullet', label: tr('项目符号列表') },
                 { value: 'ordered', label: tr('编号列表') },
-                { value: 'checklist', label: tr('检查清单') },
+                ...(uiMode === 'figma'
+                  ? [{ value: 'checklist', label: tr('检查清单') }]
+                  : style.list === 'checklist'
+                    ? [{ value: 'checklist', label: tr('检查清单'), disabled: true }]
+                    : []),
               ]}
-              onChange={value => update({
-                list: (value || undefined) as TextStyle['list'],
-                listLevel: value ? style.listLevel : undefined,
-                ...(value ? {} : { isFirstLineOfList: undefined }),
-                ...(value === 'ordered' ? {} : { listStartOffset: undefined, listStart: undefined, listNumberStyle: undefined }),
-                ...(value === 'bullet' ? {} : { listBullet: undefined }),
-                ...(value === 'bullet' || value === 'ordered' ? {} : { listPrefix: undefined, listSuffix: undefined }),
-                ...(value === 'checklist' ? {} : { checklistChecked: undefined }),
-              })}
+              onChange={value => {
+                if (uiMode !== 'figma' && value === 'checklist') return
+                update({
+                  list: (value || undefined) as TextStyle['list'],
+                  listLevel: value ? style.listLevel : undefined,
+                  ...(value ? {} : { isFirstLineOfList: undefined }),
+                  ...(value === 'ordered' ? {} : { listStartOffset: undefined, listStart: undefined, listNumberStyle: undefined }),
+                  ...(value === 'bullet' ? {} : { listBullet: undefined }),
+                  ...(value === 'bullet' || value === 'ordered' ? {} : { listPrefix: undefined, listSuffix: undefined }),
+                  ...(value === 'checklist' ? {} : { checklistChecked: undefined }),
+                })
+              }}
             /></label>
-            {style.list === 'ordered' && <NumberField historyLabel="起始编号" diagnosticFamily={2} unit="number"
+            {style.list === 'ordered' && <NumberField disabled={editBlocked} historyLabel="起始编号" diagnosticFamily={2} unit="number"
               label={tr('起始编号')} value={style.listStartOffset ?? style.listStart ?? 1} min={1} max={100000}
               onChange={value => {
                 const start = Math.round(value)
                 update({ listStartOffset: start <= 1 ? undefined : start, listStart: undefined })
               }} />}
             {style.list === 'checklist' && <label className="check-row">
-              <input type="checkbox" aria-label={tr('已勾选')} checked={!!style.checklistChecked}
+              <input type="checkbox" disabled={editBlocked} aria-label={tr('已勾选')} checked={!!style.checklistChecked}
                 onChange={event => update({ checklistChecked: event.target.checked })} />
               {tr('已勾选')}
             </label>}
@@ -1179,7 +1250,7 @@ export function TextStylePanel({
                       type="button"
                       aria-label={locale === 'en' ? 'Decrease list indent' : '减少列表缩进'}
                       title={locale === 'en' ? 'Decrease indent (Shift+Tab)' : '减少缩进 (Shift+Tab)'}
-                      disabled={level <= 0}
+                      disabled={editBlocked || level <= 0}
                       onClick={() => {
                         const next = clampListLevel(level - 1)
                         update({ list: style.list, listLevel: next === 0 ? undefined : next })
@@ -1191,7 +1262,7 @@ export function TextStylePanel({
                       type="button"
                       aria-label={locale === 'en' ? 'Increase list indent' : '增加列表缩进'}
                       title={locale === 'en' ? 'Increase indent (Tab)' : '增加缩进 (Tab)'}
-                      disabled={level >= MAX_LIST_LEVEL}
+                      disabled={editBlocked || level >= MAX_LIST_LEVEL}
                       onClick={() => {
                         const next = clampListLevel(level + 1)
                         update({ list: style.list, listLevel: next })
@@ -1204,7 +1275,7 @@ export function TextStylePanel({
               )
             })()}
             {(uiMode === 'figma' || style.list) && (
-              <UnitNumberField unitDescription={styleDescription} historyLabel="列表间距" diagnosticFamily={2} unit="length"
+              <UnitNumberField disabled={editBlocked} unitDescription={styleDescription} historyLabel="列表间距" diagnosticFamily={2} unit="length"
                 unitScale={units.style} label={tr('列表间距')} caption={locale === 'en' ? 'List' : '列距'} value={style.listSpacing ?? 0} min={0} max={10000}
                 onChange={listSpacing => update({ listSpacing })} />
             )}
@@ -1221,6 +1292,7 @@ export function TextStylePanel({
             /></label>
             <label>{tr('对齐')}<MenuSelect
               label={tr('段落对齐')}
+              disabled={editBlocked}
               value={paragraph.align}
               options={[
                 { value: 'start', label: tr('起始') },
@@ -1232,15 +1304,21 @@ export function TextStylePanel({
             /></label>
             <label>{locale === 'en' ? 'Paragraph list' : '本段列表'}<MenuSelect
               label={locale === 'en' ? 'Paragraph list style' : '本段列表样式'}
+              disabled={editBlocked}
               value={paragraph.list ?? ''}
               options={[
                 { value: '', label: locale === 'en' ? 'Inherit layer' : '继承图层' },
                 { value: 'none', label: tr('无') },
                 { value: 'bullet', label: tr('项目符号列表') },
                 { value: 'ordered', label: tr('编号列表') },
-                { value: 'checklist', label: tr('检查清单') },
+                ...(uiMode === 'figma'
+                  ? [{ value: 'checklist', label: tr('检查清单') }]
+                  : paragraph.list === 'checklist'
+                    ? [{ value: 'checklist', label: tr('检查清单'), disabled: true }]
+                    : []),
               ]}
               onChange={value => {
+                if (uiMode !== 'figma' && value === 'checklist') return
                 if (!value) updateParagraph({ list: undefined, listLevel: undefined, listStartOffset: undefined, isFirstLineOfList: undefined, checklistChecked: undefined })
                 else if (value === 'none') updateParagraph({ list: 'none', listLevel: undefined, listStartOffset: undefined, isFirstLineOfList: undefined, checklistChecked: undefined })
                 else updateParagraph({
@@ -1266,7 +1344,7 @@ export function TextStylePanel({
                     <button
                       type="button"
                       aria-label={locale === 'en' ? 'Decrease paragraph list indent' : '减少本段缩进'}
-                      disabled={pLevel <= 0}
+                      disabled={editBlocked || pLevel <= 0}
                       onClick={() => updateParagraph({ list: effectiveList, listLevel: clampListLevel(pLevel - 1) })}
                     >
                       ⇤
@@ -1274,7 +1352,7 @@ export function TextStylePanel({
                     <button
                       type="button"
                       aria-label={locale === 'en' ? 'Increase paragraph list indent' : '增加本段缩进'}
-                      disabled={pLevel >= MAX_LIST_LEVEL}
+                      disabled={editBlocked || pLevel >= MAX_LIST_LEVEL}
                       onClick={() => updateParagraph({ list: effectiveList, listLevel: clampListLevel(pLevel + 1) })}
                     >
                       ⇥
@@ -1284,30 +1362,31 @@ export function TextStylePanel({
               )
             })()}
             {paragraph.list === 'ordered' || (paragraph.list === undefined && style.list === 'ordered') ? <>
-              <NumberField historyLabel="起始编号" diagnosticFamily={2} unit="number"
+              <NumberField disabled={editBlocked} historyLabel="起始编号" diagnosticFamily={2} unit="number"
                 label={tr('起始编号')} value={paragraph.listStartOffset ?? style.listStartOffset ?? style.listStart ?? 1} min={1} max={100000}
                 onChange={value => updateParagraph({ listStartOffset: Math.round(value) <= 1 ? undefined : Math.round(value) })} />
               <label className="check-row">
-                <input type="checkbox" aria-label={tr('从此段重新编号')}
+                <input type="checkbox" disabled={editBlocked} aria-label={tr('从此段重新编号')}
                   checked={!!paragraph.isFirstLineOfList}
                   onChange={event => updateParagraph({ isFirstLineOfList: event.target.checked ? true : undefined })} />
                 {tr('从此段重新编号')}
               </label>
             </> : null}
             {paragraph.list === 'checklist' || (paragraph.list === undefined && style.list === 'checklist') ? <label className="check-row">
-              <input type="checkbox" aria-label={tr('已勾选')}
+              <input type="checkbox" disabled={editBlocked} aria-label={tr('已勾选')}
                 checked={paragraph.checklistChecked ?? style.checklistChecked ?? false}
                 onChange={event => updateParagraph({ checklistChecked: event.target.checked })} />
               {tr('已勾选')}
             </label> : null}
-            <NumberField label="段落最小行高" value={paragraph.minimumLineHeight} min={0} max={paragraph.maximumLineHeight || 10000} onChange={minimumLineHeight=>updateParagraph({minimumLineHeight})}/>
-            <NumberField label="段落最大行高" value={paragraph.maximumLineHeight} min={0} max={10000} onChange={maximumLineHeight=>updateParagraph({maximumLineHeight})}/>
+            <NumberField disabled={editBlocked} label="段落最小行高" value={paragraph.minimumLineHeight} min={0} max={paragraph.maximumLineHeight || 10000} onChange={minimumLineHeight=>updateParagraph({minimumLineHeight})}/>
+            <NumberField disabled={editBlocked} label="段落最大行高" value={paragraph.maximumLineHeight} min={0} max={10000} onChange={maximumLineHeight=>updateParagraph({maximumLineHeight})}/>
             <small>{tr('行高为文档单位，0 表示不限制。')}</small>
-            <NumberField label="本段段后间距" value={paragraph.spacing} min={0} max={10000} onChange={spacing=>updateParagraph({spacing})}/>
-            <NumberField label="本段首行缩进" value={paragraph.indent} min={-10000} max={10000} onChange={indent=>updateParagraph({indent})}/>
+            <NumberField disabled={editBlocked} label="本段段后间距" value={paragraph.spacing} min={0} max={10000} onChange={spacing=>updateParagraph({spacing})}/>
+            <NumberField disabled={editBlocked} label="本段首行缩进" value={paragraph.indent} min={-10000} max={10000} onChange={indent=>updateParagraph({indent})}/>
           </details>}
           <label className="labeled-select">{tr("方向")}<MenuSelect
               label={tr("文字方向")}
+              disabled={editBlocked}
               value={style.direction}
               options={[
                 { value: 'auto', label: tr("自动") },
@@ -1318,6 +1397,7 @@ export function TextStylePanel({
             /></label>
           <label className="labeled-select">{tr('文字大小写')}<MenuSelect
             label={tr('文字大小写')}
+            disabled={editBlocked}
             value={textCase}
             options={[
               ...(textCase === 'mixed' ? [{ value: 'mixed', label: tr('混合'), disabled: true }] : []),
@@ -1334,6 +1414,7 @@ export function TextStylePanel({
           /></label>
           <label className="labeled-select">{tr("排版走向")}<MenuSelect
               label={tr("文字排版走向")}
+              disabled={editBlocked}
               value={style.writingMode ?? 'horizontal'}
               options={[
                 { value: 'horizontal', label: tr("水平") },
@@ -1356,11 +1437,13 @@ export function TextStylePanel({
                       <button
                         key={spec.tag}
                         type="button"
+                        disabled={editBlocked}
                         className="opentype-chip"
                         data-opentype-tag={spec.tag}
                         aria-pressed={active}
                         title={`${name} (${spec.tag})`}
                         onClick={() => {
+                          if (!canMutateText()) return
                           const nextEnabled = !active
                           const primaryNext = setOpenTypeFeature(style.features, spec, nextEnabled)
                           setFeaturesDraft((primaryNext ?? []).join(','))
@@ -1387,6 +1470,7 @@ export function TextStylePanel({
           </div>
           <label className="text-style-text-field"><span className="text-style-field-label">{tr("OpenType 特性")}</span><input
               aria-label={tr("OpenType 特性")}
+              disabled={editBlocked}
               type="text"
               placeholder="-liga,kern,ss01"
               value={featuresDraft}
@@ -1401,6 +1485,7 @@ export function TextStylePanel({
               <div className="feature-row" key={i}>
                 <input
                   aria-label={`${locale === 'en' ? 'Variation axis tag' : '变体轴标签'} ${i + 1}`}
+                  disabled={editBlocked}
                   type="text"
                   placeholder="wdth"
                   value={row.tag}
@@ -1418,6 +1503,7 @@ export function TextStylePanel({
                 />
                 <input
                   aria-label={`${locale === 'en' ? 'Variation axis value' : '变体轴数值'} ${i + 1}`}
+                  disabled={editBlocked}
                   type="text"
                   inputMode="decimal"
                   value={row.value}
@@ -1436,8 +1522,10 @@ export function TextStylePanel({
                 {row.tag.trim() === 'wght' && <span>{tr("由字重字段控制")}</span>}
                 <button
                   type="button"
+                  disabled={editBlocked}
                   aria-label={`${locale === 'en' ? 'Remove variation axis' : '删除变体轴'} ${i + 1}`}
                   onClick={() => {
+                    if (!canMutateText()) return
                     const removedTag = row.tag.trim()
                     const next = variationRows.filter((_, j) => j !== i)
                     setVariationRows(next)
@@ -1466,8 +1554,9 @@ export function TextStylePanel({
             ))}
             <button
               type="button"
+              disabled={editBlocked}
               aria-label={tr("添加变体轴")}
-              onClick={() => setVariationRows([...variationRows, { tag: '', value: '' }])}
+              onClick={() => { if (!editBlocked) setVariationRows([...variationRows, { tag: '', value: '' }]) }}
             >
               ＋
             </button>
@@ -1475,6 +1564,7 @@ export function TextStylePanel({
           {hint(variationsHint)}
           <label className="text-style-text-field"><span className="text-style-field-label">{tr("后备字体")}</span><input
               aria-label={tr("后备字体")}
+              disabled={editBlocked}
               type="text"
               placeholder={tr("逗号分隔字体资源编号")}
               value={fallbacksDraft}

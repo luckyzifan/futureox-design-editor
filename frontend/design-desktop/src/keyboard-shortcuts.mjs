@@ -16,7 +16,7 @@ const SKETCH_COMMAND_BAR_KEY = /^(?:[A-Z0-9]|Space|[\/.,\[\]\\'\-=])$/
 const SKETCH_COMMAND_BAR_MODIFIERS = ['Mod', 'Ctrl', 'Alt', 'Shift']
 /** Structural validation for the renderer-owned Sketch Command Bar chord.
  * Matches isSketchCommandBarCombo() without accepting reserved presentation mode. */
-export function isSketchCommandBarShortcut(value) {
+export function isSketchCommandBarShortcut(value, platform = process.platform) {
   if (typeof value !== 'string' || value.length > 64) return false
   const parts = value.split('+')
   const key = parts.pop()
@@ -27,6 +27,7 @@ export function isSketchCommandBarShortcut(value) {
     if (index <= last) return false
     last = index
   }
+  if (actualModifiers(parts, platform).size !== parts.length) return false
   return value !== 'Mod+.'
 }
 
@@ -117,17 +118,66 @@ export function nativeAcceleratorFromShortcut(combo, platform = process.platform
   return [...ordered, electronKey(key)].join('+')
 }
 
+function electronModifierToActual(part, platform) {
+  if (part === 'CmdOrCtrl' || part === 'CommandOrControl') return isMacPlatform(platform) ? 'Meta' : 'Ctrl'
+  if (part === 'Command' || part === 'Cmd' || part === 'Meta' || part === 'Super') return 'Meta'
+  if (part === 'Control' || part === 'Ctrl') return 'Ctrl'
+  if (part === 'Alt' || part === 'Option') return 'Alt'
+  if (part === 'Shift') return 'Shift'
+  return undefined
+}
+
+function electronKeyToCanonical(key) {
+  if (key === 'Up' || key === 'Down' || key === 'Left' || key === 'Right') return `Arrow${key}`
+  if (key === 'Plus') return '+'
+  if (key === 'Comma') return ','
+  if (key === 'Period') return '.'
+  return normalizeKey(key)
+}
+
+function acceleratorSignature(accelerator, platform) {
+  if (typeof accelerator !== 'string' || !accelerator) return undefined
+  const parts = accelerator.split('+')
+  const key = parts.pop()
+  if (!key) return undefined
+  const actual = new Set()
+  for (const part of parts) {
+    const modifier = electronModifierToActual(part, platform)
+    if (!modifier) return undefined
+    actual.add(modifier)
+  }
+  return signatureFor(actual, electronKeyToCanonical(key))
+}
+
+function isEffectiveShortcutOverride(combo, platform) {
+  return combo === '' || combo === null || (typeof combo === 'string' && isNativeShortcutCombo(combo, platform))
+}
+
 /** Resolve the menu accelerator for a renderer command. Invalid overrides fail
- * closed to the platform default instead of leaking raw text into Electron. */
+ * closed to the platform default instead of leaking raw text into Electron.
+ * If another command explicitly claimed the fallback chord, omit the stale
+ * fallback so native menus never advertise conflicting accelerators. */
 export function resolveNativeAccelerator(command, fallback, { platform = process.platform, shortcutOverrides = null, aliases = [] } = {}) {
   if (!shortcutOverrides || typeof shortcutOverrides !== 'object') return fallback
-  for (const candidate of [command, ...aliases]) {
+  const ownNames = new Set([command, ...aliases])
+  for (const candidate of ownNames) {
     if (!Object.prototype.hasOwnProperty.call(shortcutOverrides, candidate)) continue
     const override = shortcutOverrides[candidate]
     if (override === '' || override === null) return undefined
     if (typeof override !== 'string') continue
     const converted = nativeAcceleratorFromShortcut(override, platform)
     if (converted !== undefined) return converted
+  }
+  if (typeof fallback === 'string') {
+    const fallbackSig = acceleratorSignature(fallback, platform)
+    if (fallbackSig) {
+      for (const [otherCommand, combo] of Object.entries(shortcutOverrides)) {
+        if (ownNames.has(otherCommand)) continue
+        if (typeof combo === 'string' && shortcutComboSignature(combo, platform) === fallbackSig) {
+          return undefined
+        }
+      }
+    }
   }
   return fallback
 }
@@ -184,30 +234,47 @@ function inputComboSignature(input, key, platform) {
 /** Default chords of host-menu commands that are not all in nativeShortcutRoute's
  * key map; used only to suppress stale native accelerators after a rebind. */
 const DEFAULT_COMMAND_CHORDS = Object.freeze({
+  'new': () => 'Mod+N',
+  'save': () => 'Mod+S',
   'rename': () => 'Mod+R',
   'edit-selection': () => 'Mod+Enter',
   'preview-prototype': () => 'Mod+P',
   'sketch-preview': () => 'Mod+P',
   'print-document': () => 'Mod+P',
-  'toggle-pixel-preview': platform => pixelPreviewShortcut(platform),
+  'toggle-pixel-preview': (platform, interfaceMode) => pixelPreviewShortcut(platform, interfaceMode),
   'place-image': () => 'Mod+Shift+K',
   'paste-to-replace': () => 'Mod+Shift+R',
+  'duplicate-behind': () => 'Mod+Shift+D',
+  'open-layer-find': () => 'Mod+F',
+  'find-next': () => 'Mod+Shift+F',
+  'find-previous': () => 'Mod+Shift+D',
   'select-matching': () => 'Mod+Alt+A',
   'select-inverse': () => 'Mod+Shift+A',
   'select-all': () => 'Mod+A',
+  'sketch-run-script': platform => isMacPlatform(platform) ? 'Ctrl+Shift+K' : 'Alt+Shift+K',
+  'sketch-run-last-plugin': platform => isMacPlatform(platform) ? 'Ctrl+Shift+R' : 'Alt+Shift+L',
+  'figma-run-last-plugin': platform => isMacPlatform(platform) ? 'Mod+Alt+P' : 'Ctrl+Alt+P',
 })
 
-function shortcutOverridesAffectRoute(shortcutOverrides, command, input, key, platform = process.platform) {
+function shortcutOverridesAffectRoute(shortcutOverrides, command, input, key, platform = process.platform, interfaceMode = 'figma') {
   if (!shortcutOverrides || typeof shortcutOverrides !== 'object') return false
   const mappedCommand = command ? nativeCommandIdForOverrides(command) : undefined
-  if (mappedCommand && (Object.hasOwn(shortcutOverrides, mappedCommand) || (command && Object.hasOwn(shortcutOverrides, command)))) {
-    return true
+  if (mappedCommand) {
+    if (Object.hasOwn(shortcutOverrides, mappedCommand) && isEffectiveShortcutOverride(shortcutOverrides[mappedCommand], platform)) {
+      return true
+    }
+    if (command && Object.hasOwn(shortcutOverrides, command) && isEffectiveShortcutOverride(shortcutOverrides[command], platform)) {
+      return true
+    }
   }
   const pressed = inputComboSignature(input, key, platform)
   if (!pressed) return false
   for (const [overrideCommand, combo] of Object.entries(shortcutOverrides)) {
+    if (!isEffectiveShortcutOverride(combo, platform)) continue
     if (typeof combo === 'string' && shortcutComboSignature(combo, platform) === pressed) return true
-    const baseline = Object.hasOwn(DEFAULT_COMMAND_CHORDS,overrideCommand) ? DEFAULT_COMMAND_CHORDS[overrideCommand](platform) : undefined
+    const baseline = Object.hasOwn(DEFAULT_COMMAND_CHORDS, overrideCommand)
+      ? DEFAULT_COMMAND_CHORDS[overrideCommand](platform, interfaceMode)
+      : undefined
     if (baseline && shortcutComboSignature(baseline, platform) === pressed) return true
   }
   return false
@@ -219,9 +286,9 @@ export function nativeShortcutRoute(input, platform, interfaceMode = 'figma', fi
   const composing = input.isComposing || input.keyCode === 229 || key === 'dead' || key === 'process'
   if (composing) return { suppressMenu: true, consume: false }
   const mod = platform === 'darwin' ? input.meta && !input.control : input.control && !input.meta
-  // Let the active renderer resolve Windows editing chords in non-Latin
-  // layouts before Electron can fire a second, physical-key accelerator.
-  if (platform === 'win32' && mod && !input.alt && /^Key[ACDGVXYZ]$/.test(input.code) &&
+  // Let the active renderer resolve editing chords in non-Latin layouts on all
+  // platforms before Electron can fire a second, physical-key accelerator.
+  if (mod && !input.alt && /^Key[ACDGNRSVXYZ]$/.test(input.code) &&
       /^\p{L}$/u.test(key) && !/\p{Script=Latin}/u.test(key)) {
     return { suppressMenu: input.type !== 'keyUp', consume: false }
   }
@@ -240,7 +307,7 @@ export function nativeShortcutRoute(input, platform, interfaceMode = 'figma', fi
   const rendererDelete = key === 'backspace' || key === 'delete' ||
     input.code === 'Backspace' || input.code === 'Delete'
   if (!mod) {
-    const overrideAffects = shortcutOverridesAffectRoute(shortcutOverrides, undefined, input, key, platform)
+    const overrideAffects = shortcutOverridesAffectRoute(shortcutOverrides, undefined, input, key, platform, interfaceMode)
     return { suppressMenu: (rendererDelete && input.type !== 'keyUp') || (overrideAffects && input.type !== 'keyUp'), consume: false }
   }
   // Electron does not expose AltGraph here. Let renderer getModifierState make
@@ -275,7 +342,7 @@ export function nativeShortcutRoute(input, platform, interfaceMode = 'figma', fi
   else command = { __proto__: null, ',': 'settings', '0': 'zoom100', z: 'undo', c: 'copy', x: 'cut', v: 'paste', a: 'select-all', d: 'duplicate', g: 'group' }[key]
   // Honor user shortcut overrides: if the default command was rebound or
   // another command was rebound onto this chord, defer to the renderer (#4983).
-  if (shortcutOverridesAffectRoute(shortcutOverrides, command, input, key, platform)) {
+  if (shortcutOverridesAffectRoute(shortcutOverrides, command, input, key, platform, interfaceMode)) {
     return { suppressMenu: true, consume: false }
   }
   return { suppressMenu, consume: !!command, command: suppressMenu ? undefined : command }
@@ -289,7 +356,7 @@ export function sketchPixelPreviewShortcut(input, interfaceMode, platform = proc
   if (!isMacPlatform(platform)) return false
   if (input.isComposing || input.keyCode === 229) return false
   const key = String(input.key || '').toLowerCase()
-  if (shortcutOverridesAffectRoute(shortcutOverrides, 'toggle-pixel-preview', input, key, platform)) return false
+  if (shortcutOverridesAffectRoute(shortcutOverrides, 'toggle-pixel-preview', input, key, platform, interfaceMode)) return false
   const pressed = inputComboSignature(input, key, platform)
   return pressed !== undefined && pressed === shortcutComboSignature(pixelPreviewShortcut(platform), platform)
 }

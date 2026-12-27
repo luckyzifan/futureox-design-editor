@@ -1,11 +1,19 @@
 import type { AutomationExtension } from '../../automation'
+import { isOwnedSlotRoot } from '../../automation/edit-guards'
 import { AutomationError } from '../../automation/types'
-import { allParents, apply, around, bounds, multiply } from '../../geometry'
+import { pruneAnimations } from '../../animation'
+import { releaseSlotRoot } from '../../component-slots'
+import { pruneDevMeasures } from '../../dev-measures'
+import { allParents, apply, around, bounds, clampConnectorPoint, multiply, worldMatrix, type ParentMap } from '../../geometry'
 import { editableNetwork } from '../../editable-network'
 import { uid, type DesignDocument, type DesignNode, type Matrix, type Network, type Point } from '../../model'
+import { cleanupDeletedNodeMetadata, cleanupDeletedPatternSources } from '../../pattern-source-cleanup'
+import { createProtectedNodeScope, protectedNodeReason, type ProtectedNodeScope } from '../../protected-node'
+import { prunePrototypeReferences } from '../../prototype'
 import { applyTextOutlines, planTextOutlines } from '../../sketch-flatten-bitmap'
 import { readSketchNodeBinding, setSketchNodeBinding } from '../../sketch-node-bindings'
 import { sketchFrameAdjustsContent, setSketchFrameAdjustsContent } from '../../sketch-frame-resize'
+import { pruneDeletedSliceIncludedLayerIds } from '../../slice-ref-maintenance'
 import { PluginApiError } from './errors'
 import { finite, shortText } from './value-guards'
 
@@ -171,12 +179,129 @@ function networkPoints(network: Network): Point[] {
   ]
 }
 
-function assertUnlocked(doc: DesignDocument, id: string): void {
-  const parents = allParents(doc)
+function assertUnlocked(doc: DesignDocument, id: string, parents: ParentMap = allParents(doc)): void {
   for (let cursor: string | undefined = id; cursor; cursor = parents.get(cursor)) {
     const layer = doc.nodes[cursor]
     if (!layer) break
     if (layer.locked) throw new PluginApiError('locked_node', 'Layer or an ancestor is locked')
+  }
+}
+
+function assertEditableLayer(
+  doc: DesignDocument,
+  id: string,
+  scope: ProtectedNodeScope = createProtectedNodeScope(doc),
+): void {
+  const reason = protectedNodeReason(doc, id, scope)
+  if (reason === 'library') {
+    throw new PluginApiError('protected_page', 'Cannot modify a read-only external library layer')
+  }
+  if (reason === 'page') {
+    throw new PluginApiError('protected_page', 'Cannot modify a layer on a protected or read-only page')
+  }
+  if (reason === 'cycle') {
+    throw new PluginApiError('invalid_structure', 'Cyclic layer ancestry')
+  }
+  if (doc.nodes[id]?.instanceOrigin) {
+    throw new PluginApiError('instance_structure', 'Detach the instance before modifying its internal layers')
+  }
+  let prev = id
+  let allowedSlotOwner: string | undefined
+  for (let cursor = scope.parents.get(id); cursor; cursor = scope.parents.get(cursor)) {
+    const ancestor = doc.nodes[cursor]
+    if (!ancestor) break
+    if (ancestor.instanceOrigin) {
+      if (isOwnedSlotRoot(doc, prev, scope.parents)) {
+        allowedSlotOwner = ancestor.instanceOrigin.owner
+      } else if (allowedSlotOwner !== ancestor.instanceOrigin.owner) {
+        throw new PluginApiError('instance_structure', 'Detach the instance before modifying its internal layers')
+      }
+    } else {
+      allowedSlotOwner = undefined
+    }
+    prev = cursor
+  }
+}
+
+function assertEditableContainerParent(doc: DesignDocument, parentId: string): void {
+  const parentNode = doc.nodes[parentId]
+  if (parentNode && (parentNode.instance || parentNode.instanceOrigin)) {
+    throw new PluginApiError('instance_structure', 'Detach the instance before editing its child structure')
+  }
+}
+
+function cleanupDeletedNativeGeometryNodes(
+  beforeDoc: DesignDocument,
+  doc: DesignDocument,
+  removed: ReadonlySet<string>,
+  parents: ParentMap,
+): void {
+  if (!removed.size) return
+  for (const candidate of Object.values(doc.nodes)) {
+    const conn = candidate.connector
+    if (!conn) continue
+    for (const side of ['from', 'to'] as const) {
+      const ep = conn[side]
+      if (!ep.nodeId || !removed.has(ep.nodeId)) continue
+      const old = beforeDoc.nodes[ep.nodeId]
+      if (old && ep.anchor) {
+        const pt = clampConnectorPoint(apply(worldMatrix(beforeDoc, ep.nodeId, parents), {
+          x: old.width * ep.anchor.x,
+          y: old.height * ep.anchor.y,
+        }))
+        if (pt) ep.point = pt
+      }
+      delete ep.nodeId
+      delete ep.anchor
+    }
+  }
+  if (doc.reviews?.length) {
+    doc.reviews = doc.reviews.filter(
+      review => !(review.kind === 'annotation' && review.nodeId && removed.has(review.nodeId)),
+    )
+    for (const review of doc.reviews) {
+      if (!review.nodeId || !removed.has(review.nodeId)) continue
+      if (beforeDoc.nodes[review.nodeId]) {
+        review.position = apply(worldMatrix(beforeDoc, review.nodeId, parents), review.position)
+      }
+      delete review.nodeId
+    }
+  }
+  pruneAnimations(doc)
+  cleanupDeletedPatternSources(doc, removed)
+  cleanupDeletedNodeMetadata(doc, removed)
+  pruneDevMeasures(doc)
+  prunePrototypeReferences(beforeDoc, doc)
+  pruneDeletedSliceIncludedLayerIds(doc, removed, beforeDoc)
+}
+
+function assertResizeChildEditable(
+  doc: DesignDocument,
+  childId: string,
+  scope: ProtectedNodeScope,
+  depth: number,
+): void {
+  if (depth > 64) throw new PluginApiError('plugin_limit', 'Sketch group resize exceeds the supported nesting depth')
+  const child = doc.nodes[childId]
+  if (!child) throw new PluginApiError('not_found', 'Group child does not exist')
+  assertEditableLayer(doc, childId, scope)
+  assertUnlocked(doc, childId, scope.parents)
+  const unprojectableContainer = child.component || child.instance || child.instanceOrigin
+  const isContainer = !unprojectableContainer && (CONTAINER_KINDS.has(child.kind) || child.children.length > 0)
+  if (isContainer) {
+    if (!basisIdentity(child.transform)) {
+      throw new PluginApiError('unsupported_api', 'Sketch group resize cannot scale a rotated or sheared nested container')
+    }
+    for (const grandchildId of child.children) assertResizeChildEditable(doc, grandchildId, scope, depth + 1)
+    return
+  }
+  if (child.kind === 'vector') {
+    if (!child.network || child.vectorGeometry || child.cornerStyle || child.cornerStyles) {
+      throw new PluginApiError('unsupported_api', 'Sketch group resize supports flattened network vectors only')
+    }
+    if (!basisIdentity(child.transform)) {
+      throw new PluginApiError('unsupported_api', 'Sketch group resize cannot scale a rotated or sheared vector path')
+    }
   }
 }
 
@@ -305,22 +430,42 @@ function rotateAroundCenter(node: DesignNode, degrees: number): void {
   node.transform = next
 }
 
-function moveTransformsToChildren(doc: DesignDocument, node: DesignNode): void {
+function moveTransformsToChildren(doc: DesignDocument, node: DesignNode, scope: ProtectedNodeScope): void {
   if (!node.children.length) return
+  if (node.instance || node.instanceOrigin) {
+    throw new PluginApiError('instance_structure', 'Detach the instance before modifying its internal layers')
+  }
   const matrix = node.transform
   if (!matrixIsFinite(matrix)) throw new PluginApiError('geometry_unavailable', 'Group transform is not finite')
-  const degrees = Math.atan2(-matrix[1], matrix[0]) * 180 / Math.PI
+  const det = matrix[0] * matrix[3] - matrix[1] * matrix[2]
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-9) {
+    throw new PluginApiError('geometry_unavailable', 'Group transform is singular')
+  }
   const localCenter = { x: node.width / 2, y: node.height / 2 }
   const parentCenter = apply(matrix, localCenter)
-  const rotation = around(localCenter, sketchRotation(degrees))
+  const nextParentTransform: Matrix = [1, 0, 0, 1, parentCenter.x - localCenter.x, parentCenter.y - localCenter.y]
+  if (!matrixIsFinite(nextParentTransform) ||
+      Math.abs(nextParentTransform[4]) > MAX_COORDINATE || Math.abs(nextParentTransform[5]) > MAX_COORDINATE) {
+    throw new PluginApiError('geometry_unavailable', 'Group transform is outside the supported coordinate bounds')
+  }
+  const linear: Matrix = [matrix[0], matrix[1], matrix[2], matrix[3], 0, 0]
+  const transfer = around(localCenter, linear)
+  const updates: Array<{ child: DesignNode; transform: Matrix }> = []
   for (const childId of node.children) {
     const child = doc.nodes[childId]
     if (!child) throw new PluginApiError('not_found', 'Group child does not exist')
-    const next = multiply(rotation, child.transform)
-    if (!matrixIsFinite(next)) throw new PluginApiError('geometry_unavailable', 'Child transform is not finite')
-    child.transform = next
+    assertEditableLayer(doc, childId, scope)
+    assertUnlocked(doc, childId, scope.parents)
+    const next = multiply(transfer, child.transform)
+    const childDet = next[0] * next[3] - next[1] * next[2]
+    if (!matrixIsFinite(next) || !Number.isFinite(childDet) || Math.abs(childDet) < 1e-9 ||
+        next.some(value => Math.abs(value) > MAX_COORDINATE)) {
+      throw new PluginApiError('geometry_unavailable', 'Child transform is not finite')
+    }
+    updates.push({ child, transform: next })
   }
-  node.transform = [1, 0, 0, 1, parentCenter.x - localCenter.x, parentCenter.y - localCenter.y]
+  for (const update of updates) update.child.transform = update.transform
+  node.transform = nextParentTransform
 }
 
 function flattenGeometryNode(doc: DesignDocument, node: DesignNode): void {
@@ -356,12 +501,19 @@ function flattenGeometryNode(doc: DesignDocument, node: DesignNode): void {
   delete node.autoCorners
 }
 
-function cloneForFlatten(doc: DesignDocument, source: DesignNode, context: { createdIds: string[] }): string {
+function cloneForFlatten(
+  doc: DesignDocument,
+  source: DesignNode,
+  context: { createdIds: string[] },
+  scope: ProtectedNodeScope,
+): string {
   if (source.children.length) throw new PluginApiError('unsupported_api', 'flattenedLayer expects a leaf path layer')
   if (source.kind === 'text') throw new PluginApiError('unsupported_api', 'Convert Sketch text layers to outlines before flattening')
+  assertEditableLayer(doc, source.id, scope)
   assertPathLayer(doc, source)
-  assertUnlocked(doc, source.id)
-  const { list, index } = nodeParent(doc, source.id)
+  assertUnlocked(doc, source.id, scope.parents)
+  const { parentId, list, index } = nodeParent(doc, source.id)
+  assertEditableContainerParent(doc, parentId)
   const copy = structuredClone(source)
   copy.id = crypto.randomUUID()
   copy.children = []
@@ -373,29 +525,34 @@ function cloneForFlatten(doc: DesignDocument, source: DesignNode, context: { cre
 
 function applyAction(doc: DesignDocument, params: Record<string, unknown>, context: { createdIds: string[] }): unknown {
   const action = String(params.action || '')
+  const scope = createProtectedNodeScope(doc)
   if (action === 'setResizesContent') {
     const node = getResizeFrame(doc, params.id)
-    assertUnlocked(doc, node.id)
+    assertEditableLayer(doc, node.id, scope)
+    assertUnlocked(doc, node.id, scope.parents)
     if (typeof params.value !== 'boolean') throw new PluginApiError('invalid_value', 'resizesContent must be boolean')
     setSketchFrameAdjustsContent(doc, node, params.value)
     return null
   }
   if (action === 'setRotation') {
     const node = getNode(doc, params.id)
-    assertUnlocked(doc, node.id)
+    assertEditableLayer(doc, node.id, scope)
+    assertUnlocked(doc, node.id, scope.parents)
     const degrees = finite(params.degrees, 'rotation', -1e6, 1e6)
     rotateAroundCenter(node, degrees)
     return null
   }
   if (action === 'moveTransformsToChildren') {
     const node = getNode(doc, params.id)
-    assertUnlocked(doc, node.id)
-    moveTransformsToChildren(doc, node)
+    assertEditableLayer(doc, node.id, scope)
+    assertUnlocked(doc, node.id, scope.parents)
+    moveTransformsToChildren(doc, node, scope)
     return null
   }
   if (action === 'setFrameOrigin') {
     const node = getNode(doc, params.id)
-    assertUnlocked(doc, node.id)
+    assertEditableLayer(doc, node.id, scope)
+    assertUnlocked(doc, node.id, scope.parents)
     const origin = frameOrigin(node)
     const dx = params.x === undefined ? 0 : finite(params.x, 'x', -MAX_COORDINATE, MAX_COORDINATE) - origin.x
     const dy = params.y === undefined ? 0 : finite(params.y, 'y', -MAX_COORDINATE, MAX_COORDINATE) - origin.y
@@ -408,7 +565,8 @@ function applyAction(doc: DesignDocument, params: Record<string, unknown>, conte
   }
   if (action === 'resizeFrame') {
     const node = getNode(doc, params.id)
-    assertUnlocked(doc, node.id)
+    assertEditableLayer(doc, node.id, scope)
+    assertUnlocked(doc, node.id, scope.parents)
     const width = params.width === undefined ? node.width : finite(params.width, 'width', MIN_VECTOR_SIZE, MAX_COORDINATE)
     const height = params.height === undefined ? node.height : finite(params.height, 'height', MIN_VECTOR_SIZE, MAX_COORDINATE)
     if (!(node.width > 0) || !(node.height > 0)) throw new PluginApiError('invalid_value', 'Sketch frame size must be positive')
@@ -420,9 +578,13 @@ function applyAction(doc: DesignDocument, params: Record<string, unknown>, conte
     }
     const isContainer = CONTAINER_KINDS.has(node.kind) || node.children.length > 0
     if (isContainer) {
+      if (node.instance || node.instanceOrigin) {
+        throw new PluginApiError('instance_structure', 'Detach the instance before modifying its internal layers')
+      }
       if (!basisIdentity(node.transform)) {
         throw new PluginApiError('unsupported_api', 'Sketch frame resize requires a non-rotated group')
       }
+      for (const childId of node.children) assertResizeChildEditable(doc, childId, scope, 0)
       for (const childId of node.children) scaleChildInGroup(doc, childId, sx, sy, 0)
     } else {
       scaleLeafLocal(node, sx, sy)
@@ -433,25 +595,29 @@ function applyAction(doc: DesignDocument, params: Record<string, unknown>, conte
   }
   if (action === 'cloneForFlatten') {
     const source = getNode(doc, params.id)
-    return { id: cloneForFlatten(doc, source, context) }
+    return { id: cloneForFlatten(doc, source, context, scope) }
   }
   if (action === 'flattenGeometry') {
     const node = getNode(doc, params.id)
-    assertUnlocked(doc, node.id)
+    assertEditableLayer(doc, node.id, scope)
+    assertUnlocked(doc, node.id, scope.parents)
     flattenGeometryNode(doc, node)
     return { id: node.id }
   }
   if (action === 'moveAfter') {
     const node = getNode(doc, params.id)
     const anchor = getNode(doc, params.anchorId)
+    assertEditableLayer(doc, node.id, scope)
+    assertEditableLayer(doc, anchor.id, scope)
+    assertUnlocked(doc, node.id, scope.parents)
     if (node.id === anchor.id) return null
-    assertUnlocked(doc, node.id)
-    const parents = allParents(doc)
+    const parents = scope.parents
     const nodeParentId = parents.get(node.id)
     const anchorParentId = parents.get(anchor.id)
     if (!nodeParentId || nodeParentId !== anchorParentId) {
       throw new PluginApiError('unsupported_api', 'insertLayer_afterLayer requires both layers in the same parent')
     }
+    assertEditableContainerParent(doc, nodeParentId)
     const page = doc.pages.find(candidate => candidate.id === nodeParentId)
     const list = page ? page.children : doc.nodes[nodeParentId]?.children
     if (!list) throw new PluginApiError('invalid_structure', 'Layer parent has no children')
@@ -467,35 +633,50 @@ function applyAction(doc: DesignDocument, params: Record<string, unknown>, conte
     const originalId = shortText(params.originalId, 'originalId', 80)
     const replacementId = shortText(params.replacementId, 'replacementId', 80)
     const original = getNode(doc, originalId)
+    assertEditableLayer(doc, original.id, scope)
+    assertUnlocked(doc, original.id, scope.parents)
+    if (originalId === replacementId) return { id: originalId }
     const replacement = getNode(doc, replacementId)
-    assertUnlocked(doc, original.id)
+    assertEditableLayer(doc, replacement.id, scope)
+    assertUnlocked(doc, replacement.id, scope.parents)
     if (original.children.length || replacement.children.length) {
       throw new PluginApiError('unsupported_api', 'flattened layer replacement only supports leaf paths')
     }
-    const parents = allParents(doc)
-    if (parents.get(originalId) !== parents.get(replacementId)) {
+    const parents = scope.parents
+    const parentId = parents.get(originalId)
+    if (!parentId || parentId !== parents.get(replacementId)) {
       throw new PluginApiError('unsupported_api', 'flattened layer replacement requires both layers in the same parent')
     }
+    if (!isOwnedSlotRoot(doc, replacementId, parents)) assertEditableContainerParent(doc, parentId)
+    const beforeDoc = structuredClone(doc)
+    releaseSlotRoot(doc, replacementId)
     const { list, index } = nodeParent(doc, replacementId)
     list.splice(index, 1)
     delete doc.nodes[replacementId]
     const next = structuredClone(replacement)
     next.id = originalId
     doc.nodes[originalId] = next
+    cleanupDeletedNativeGeometryNodes(beforeDoc, doc, new Set([replacementId]), parents)
     return { id: originalId }
   }
   if (action === 'removeLayer') {
     const node = getNode(doc, params.id)
-    assertUnlocked(doc, node.id)
+    assertEditableLayer(doc, node.id, scope)
+    assertUnlocked(doc, node.id, scope.parents)
     if (node.children.length) throw new PluginApiError('unsupported_api', 'removeLayer replacement only supports leaf paths')
-    const { list, index } = nodeParent(doc, node.id)
+    const { parentId, list, index } = nodeParent(doc, node.id)
+    if (!isOwnedSlotRoot(doc, node.id, scope.parents)) assertEditableContainerParent(doc, parentId)
+    const beforeDoc = structuredClone(doc)
+    releaseSlotRoot(doc, node.id)
     list.splice(index, 1)
     delete doc.nodes[node.id]
+    cleanupDeletedNativeGeometryNodes(beforeDoc, doc, new Set([node.id]), scope.parents)
     return null
   }
   if (action === 'convertTextToOutlines') {
     const node = getNode(doc, params.id)
-    assertUnlocked(doc, node.id)
+    assertEditableLayer(doc, node.id, scope)
+    assertUnlocked(doc, node.id, scope.parents)
     if (node.kind !== 'text') throw new PluginApiError('invalid_kind', 'layersByConvertingToOutlines requires a text layer')
     if (!node.text.trim().length) return { ids: [] }
     let plans: ReturnType<typeof planTextOutlines>
@@ -511,6 +692,8 @@ function applyAction(doc: DesignDocument, params: Record<string, unknown>, conte
   }
   if (action === 'markBitmap') {
     const node = getNode(doc, params.id)
+    assertEditableLayer(doc, node.id, scope)
+    assertUnlocked(doc, node.id, scope.parents)
     if (node.kind !== 'rectangle') throw new PluginApiError('invalid_kind', 'Sketch bitmap layers require a rectangle-backed image')
     setSketchNodeBinding(doc, node, 'sketchSourceBitmap', 'true')
     return null
@@ -569,7 +752,9 @@ export function handleSketchNativeGeometryHostOp(
   if (action === 'setResizesContent') {
     const doc = ctx.stagedDocument()
     const node = getResizeFrame(doc, body.id)
-    assertUnlocked(doc, node.id)
+    const scope = createProtectedNodeScope(doc)
+    assertEditableLayer(doc, node.id, scope)
+    assertUnlocked(doc, node.id, scope.parents)
     if (typeof body.value !== 'boolean') throw new PluginApiError('invalid_value', 'resizesContent must be boolean')
     if (sketchFrameAdjustsContent(doc, node) === body.value) return { handled: true, value: null }
   }

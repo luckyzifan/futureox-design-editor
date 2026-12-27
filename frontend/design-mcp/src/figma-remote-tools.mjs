@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { inspectMediaDimensions } from './figma-shared.mjs'
+import { inspectMediaDimensions, isValidSvgMarkup } from './figma-shared.mjs'
 import { isRecord } from './framing.mjs'
+import { protectedPageIds } from './protected-pages.mjs'
 import { fileKeyForDocument, isMetadataNodeId, isSimpleNodeId, normalizeNodeId } from './figma-ids.mjs'
 
 /** Figma remote/catalog tool names that the core Figma-shaped facade did not
@@ -36,6 +37,7 @@ export const SCALE_MODE_TO_FIT = Object.freeze({ FILL: 'cover', FIT: 'contain', 
 export const FIGMA_REMOTE_DOC = 'docs/FIGMA_MCP_FACADE.md#listed-remote-only-tools'
 const COMMENT_SCAN_LIMIT = 2000
 const COMMENT_PAGE_LIMIT = 100
+const COMMENT_SCAN_MAX_PAGES = 100
 const COMMENT_MESSAGE_LIMIT = 50
 const COMMENT_REPLY_LIMIT = 20
 const COMMENT_TEXT_LIMIT = 2000
@@ -519,15 +521,21 @@ async function getComments(facade, args, context, { failure, done, identityOf })
   let rows = []
   if (scan) {
     let at = 0
-    while (at < COMMENT_SCAN_LIMIT) {
+    let pages = 0
+    while (at < COMMENT_SCAN_LIMIT && pages < COMMENT_SCAN_MAX_PAGES && rows.length < COMMENT_SCAN_LIMIT) {
       context.signal?.throwIfAborted()
+      pages += 1
       const listed = await facade.call('review.list', { ...(pageId ? { pageId } : {}), offset: at, limit: COMMENT_PAGE_LIMIT }, context, identity ?? undefined)
       if (!listed.ok) return listed
       identity = identity ?? identityOf(listed)
       const items = Array.isArray(listed.result?.items) ? listed.result.items : []
       rows.push(...items)
-      if (listed.result?.nextOffset === null || listed.result?.nextOffset === undefined || !items.length) break
-      at = listed.result.nextOffset
+      const next = listed.result?.nextOffset
+      if (next === null || next === undefined || !items.length) break
+      if (!Number.isSafeInteger(next) || next <= at) {
+        return failure('get_comments', 'invalid_backend', 'Design API review.list returned a non-advancing nextOffset.', identity)
+      }
+      at = next
     }
     rows = rows.filter(review =>
       (nodeId === undefined || review.nodeId === nodeId) &&
@@ -780,6 +788,7 @@ function prepareAsset(asset, index) {
     if (!hasContent || hasDataUrl) return { error: `assets[${index}] is SVG and requires content text, not dataUrl` }
     const contentBytes = Buffer.byteLength(asset.content, 'utf8')
     if (contentBytes > UPLOAD_ASSET_BYTES) return { error: `assets[${index}] exceeds 512 KiB`, code: 'asset_too_large' }
+    if (!isValidSvgMarkup(asset.content)) return { error: `assets[${index}].content must be valid static SVG markup without scripts or external references` }
     return { kind: 'svg', name: assetName(asset, index), content: asset.content, encodedBytes: Buffer.byteLength(JSON.stringify(asset.content), 'utf8') }
   }
   if (!hasDataUrl || hasContent) return { error: `assets[${index}] is raster and requires a base64 dataUrl, not content` }
@@ -860,6 +869,30 @@ function rejectedUpload(result, fences) {
   }
 }
 
+function isProtectedUploadTarget(doc, hiddenPages, targetId, pageId) {
+  if (!hiddenPages || hiddenPages.size === 0) return false
+  if (typeof pageId === 'string' && pageId && hiddenPages.has(pageId)) return true
+  if (typeof targetId === 'string' && targetId && hiddenPages.has(targetId)) return true
+  if (!pageId && typeof targetId === 'string' && targetId && isRecord(doc) && Array.isArray(doc.pages)) {
+    const nodes = isRecord(doc.nodes) ? doc.nodes : null
+    for (const page of doc.pages) {
+      if (!isRecord(page) || typeof page.id !== 'string' || !hiddenPages.has(page.id) || !Array.isArray(page.children)) continue
+      const stack = [...page.children]
+      const seen = new Set()
+      while (stack.length) {
+        const cur = stack.pop()
+        if (typeof cur !== 'string' || seen.has(cur)) continue
+        seen.add(cur)
+        if (cur === targetId) return true
+        if (nodes && Object.hasOwn(nodes, cur) && Array.isArray(nodes[cur]?.children)) {
+          for (const child of nodes[cur].children) stack.push(child)
+        }
+      }
+    }
+  }
+  return false
+}
+
 async function uploadAssets(facade, args, context, { failure, done, identityOf }) {
   const problem = remoteToolArgumentsProblem('upload_assets', args)
   if (problem) return failure('upload_assets', 'invalid_params', problem)
@@ -914,6 +947,36 @@ async function uploadAssets(facade, args, context, { failure, done, identityOf }
     ...(resolvedPage.localId !== undefined ? { currentPageId: resolvedPage.localId } : {}),
     ...(resolvedParent.localId !== undefined ? { nodeId: resolvedParent.localId } : {}),
     ...(resolvedNodeIds !== undefined ? { nodeIds: resolvedNodeIds } : {}),
+  }
+  const hiddenPages = protectedPageIds(fences.document, { strict: false }).hidden
+  if (hiddenPages.size > 0) {
+    if (resolvedPage.localId !== undefined && hiddenPages.has(resolvedPage.localId)) {
+      return failure('upload_assets', 'not_found', 'Protected external library, internal, or auxiliary pages cannot be targeted for asset uploads.', fences)
+    }
+    const targetIds = []
+    if (resolvedParent.localId !== undefined) targetIds.push(resolvedParent.localId)
+    if (Array.isArray(resolvedNodeIds)) {
+      for (const id of resolvedNodeIds) if (!targetIds.includes(id)) targetIds.push(id)
+    }
+    if (!targetIds.length && resolvedPage.localId === undefined &&
+        typeof fences.document?.activePageId === 'string' && hiddenPages.has(fences.document.activePageId)) {
+      return failure('upload_assets', 'not_found', 'Protected external library, internal, or auxiliary pages cannot be targeted for asset uploads.', fences)
+    }
+    for (const targetId of targetIds) {
+      if (isProtectedUploadTarget(fences.document, hiddenPages, targetId)) {
+        return failure('upload_assets', 'not_found', 'Protected external library, internal, or auxiliary pages cannot be targeted for asset uploads.', fences)
+      }
+      if (facade.methodNames.has('node.get')) {
+        const read = await facade.call('node.get', { id: targetId }, context, fences)
+        if (!read.ok && read.error?.code === 'stale_revision') return rejectedUpload(read, fences)
+        const nodePageId = typeof read.result?.pageId === 'string'
+          ? read.result.pageId
+          : (typeof read.result?.node?.pageId === 'string' ? read.result.node.pageId : undefined)
+        if (read.ok && isProtectedUploadTarget(fences.document, hiddenPages, targetId, nodePageId)) {
+          return failure('upload_assets', 'not_found', 'Protected external library, internal, or auxiliary pages cannot be targeted for asset uploads.', fences)
+        }
+      }
+    }
   }
   context.signal?.throwIfAborted()
   const operations = prepared.map((asset, index) => assetOperation(asset, index, resolvedArgs, fit))
@@ -994,5 +1057,7 @@ export async function callRemoteFigmaTool(facade, name, args, context, helpers) 
       return response
     },
   }
-  return handler(facade, isRecord(args) ? args : {}, context, withDetails)
+  const toolArgs = args === undefined ? {} : args
+  if (!isRecord(toolArgs)) return withDetails.failure(name, 'invalid_params', 'Tool arguments must be an object')
+  return handler(facade, toolArgs, context, withDetails)
 }

@@ -13,6 +13,17 @@ import { immutableDocument } from './immutable-document'
 export type ColorChoice = { color: string; opacity: number; variable?: string }
 export type DocumentColorChoice = { key: string; color: string; label: string; variable?: string }
 
+const FIND_COLOR_MESSAGES = {
+  en: {
+    undoLabel: 'Find and Replace Color',
+    sourceColorChanged: 'Original layer colors have changed',
+  },
+  'zh-CN': {
+    undoLabel: '查找并替换颜色',
+    sourceColorChanged: '原始图层颜色已变化',
+  },
+} as const
+
 /** Readable label for a document color choice (#3591, #3593): keep stored
  * colors untouched, but show authored sRGB color(srgb ...) values as hex,
  * with an 8th alpha byte for translucent colors. Colors outside that range or
@@ -155,12 +166,26 @@ function excludedPageIds(doc: DesignDocument): Set<string> {
 function variableAcceptsColor(system: DesignSystem, variableId: string, color: string): boolean {
   const variable = system.variables[variableId]
   if (!availableSketchColor(system,variableId)) return false
-  const normalize = (value: string) => (/^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : value)
+  const normalize = (value: string) => {
+    const expanded = normalizedInput(value)
+    return /^#[0-9a-f]{6}$/i.test(expanded) ? expanded.toLowerCase() : expanded
+  }
   const expected = normalize(color)
   try {
     if (normalize(String(variableValue(system, variableId))) === expected) return true
   } catch (error) {
     void error
+  }
+  const baseCollection = system.collections[variable.collection]
+  if (baseCollection) {
+    for (const mode of baseCollection.modes) {
+      try {
+        const resolved = String(variableValue(system, variableId, { ...system.activeModes, [variable.collection]: mode }))
+        if (normalize(resolved) === expected) return true
+      } catch (error) {
+        void error
+      }
+    }
   }
   for (const [colId, col] of Object.entries(system.collections)) {
     if (!col.extendsCollectionId || !col.overrides) continue
@@ -193,6 +218,8 @@ export function requestFindColor(editor:Editor) {
 // grammar unchanged and preserve fractional channels without hex rounding.
 function normalizedInput(color: string) {
   if (typeof color !== 'string' || color.length > 256) return ''
+  const shortHex = /^#([0-9a-f]{3}|[0-9a-f]{4})$/i.exec(color)
+  if (shortHex) return '#' + [...shortHex[1].toLowerCase()].map(digit => digit + digit).join('')
   if (!/^rgba?\(/i.test(color) && !(color.startsWith('color(') && color.includes('%'))) return color
   const parsed = parseCssFunctionColor(color)
   if (!parsed) return ''
@@ -214,7 +241,7 @@ function rgba(color:string, documentSpace:string) {
 }
 
 function validColorChoice(value:string, managed:boolean) {
-  return /^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(value) || validColor(value, managed)
+  return /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(value) || validColor(value, managed)
 }
 
 function canonicalReplaceColor(color:string, space:string):string {
@@ -268,6 +295,11 @@ function slots(n:DesignNode, visit:(path:string, slot:Slot, bindable:boolean)=>v
     },false)
   })
   n.textRuns?.forEach((run,i)=>{if(run.color)visit('textRuns.'+i+'.color',run,true)})
+  const extrusion = n.spatial?.pose?.extrusion
+  if (extrusion?.color) visit('spatial.pose.extrusion.color', {
+    color: extrusion.color,
+    writeColor: color => { extrusion.color = color },
+  }, false)
 }
 
 type ParsedRgba = { space: string; channels: number[]; alpha: number }
@@ -478,11 +510,12 @@ export function replaceDocumentColors(editor:Editor, snapshot:DesignDocument, op
     fields.set(row.path,row.next)
     byLayer.set(row.id,fields)
   }
-  return editor.change('查找并替换颜色',draft=>{
+  const messages = FIND_COLOR_MESSAGES[interfacePreference.getSnapshot().locale]
+  return editor.change(messages.undoLabel,draft=>{
     const created=options.create && createSketchSwatch(draft,options.create,canonicalReplaceColor(normalizedInput(options.replace.color),draft.colorManagement?.documentSpace ?? 'srgb'))
     for(const [id,fields] of byLayer){
       const n=draft.nodes[id]
-      if(!n) throw new Error('原始图层颜色已变化')
+      if(!n) throw new Error(messages.sourceColorChanged)
       slots(n,(path,slot,bindable)=>{
         const next=fields.get(path)
         if(!next) return
@@ -492,12 +525,17 @@ export function replaceDocumentColors(editor:Editor, snapshot:DesignDocument, op
         else if(slot.opacity!==undefined && !slot.writeColor) slot.opacity=next.opacity
         const bound=created || next.variable
         if(bound && bindable) (n.bindings??={})[path]=bound
-        else if(n.bindings) delete n.bindings[path]
-        if(path.endsWith('.glass.tintColor') && n.bindings)
+        else if(n.bindings) {
+          delete n.bindings[path]
+          if(!Object.keys(n.bindings).length) delete n.bindings
+        }
+        if(path.endsWith('.glass.tintColor') && n.bindings) {
           delete n.bindings[path.slice(0,-'.glass.tintColor'.length)+'.color']
+          if(!Object.keys(n.bindings).length) delete n.bindings
+        }
         fields.delete(path)
       })
-      if(fields.size) throw new Error('原始图层颜色已变化')
+      if(fields.size) throw new Error(messages.sourceColorChanged)
     }
   }).status==='committed'
 }

@@ -1,7 +1,7 @@
 import { timingSafeEqual } from 'node:crypto'
 import { validPngHeader } from './figma-png-codec.mjs'
 
-const LOOPBACK_HOST_RE = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$/i
+const LOOPBACK_HOST_RE = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::([1-9]\d{0,4}))?$/i
 
 export function loopbackAddressAllowed(address) {
   return address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1'
@@ -50,29 +50,59 @@ function parseSvgViewBox(raw) {
   return width > 0 && height > 0 ? { width, height } : { width: null, height: null }
 }
 
+/** Validate static UTF-8 SVG markup: require an <svg> root element and reject
+ * executable markup, event handlers, javascript: URIs, DTD/ENTITY, and external refs. */
+export function isValidSvgMarkup(text) {
+  if (typeof text !== 'string' || !text.length || text.includes('\0')) return false
+  let svg = text.replace(/^\uFEFF/, '').trim().replace(/^<\?xml\s+[^?]*\?>\s*/i, '')
+  while (svg.startsWith('<!--')) {
+    const end = svg.indexOf('-->', 4)
+    if (end < 0) return false
+    svg = svg.slice(end + 3).trimStart()
+  }
+  while (svg.endsWith('-->')) {
+    const start = svg.lastIndexOf('<!--')
+    if (start < 0) return false
+    svg = svg.slice(0, start).trimEnd()
+  }
+  if (!/^<(?:[A-Za-z_][\w.-]*:)?svg(?=[\s/>])/i.test(svg) || !/(?:<\/(?:[A-Za-z_][\w.-]*:)?svg\s*>|\/>)$/i.test(svg)) return false
+  if (/<\?|<!(?:DOCTYPE|ENTITY)|<(?:[\w.-]+:)?(?:script|foreignObject|iframe|object|embed|set|animate\w*)\b|\bon[a-z]+\s*=|javascript\s*:/i.test(svg)) return false
+  if (/\b(?:href|src)\s*=(?!\s*["']#)|@import|url\s*\((?!\s*["']?#)/i.test(svg)) return false
+  return true
+}
+
 function extractRootSvgAttributes(text) {
-  let cleaned = text.replace(/<!--[\s\S]*?-->/g, '')
-  const unclosed = cleaned.indexOf('<!--')
-  if (unclosed !== -1) cleaned = cleaned.slice(0, unclosed)
   let i = 0
-  const len = cleaned.length
+  const len = text.length
   while (i < len) {
-    const lt = cleaned.indexOf('<', i)
+    const lt = text.indexOf('<', i)
     if (lt === -1) return null
-    const between = i === 0 ? cleaned.slice(0, lt).replace(/^\uFEFF/, '') : cleaned.slice(i, lt)
+    const between = i === 0 ? text.slice(0, lt).replace(/^\uFEFF/, '') : text.slice(i, lt)
     if (between.trim().length > 0) return null
-    if (cleaned.startsWith('<?', lt)) {
-      const end = cleaned.indexOf('?>', lt + 2)
+    if (text.startsWith('<!--', lt)) {
+      const end = text.indexOf('-->', lt + 4)
+      if (end === -1) return null
+      i = end + 3
+      continue
+    }
+    if (text.startsWith('<?', lt)) {
+      const end = text.indexOf('?>', lt + 2)
       if (end === -1) return null
       i = end + 2
       continue
     }
-    if (cleaned.startsWith('<!', lt)) {
+    if (text.startsWith('<!', lt)) {
       let j = lt + 2
       let quote = ''
       let bracketDepth = 0
       while (j < len) {
-        const ch = cleaned[j]
+        if (!quote && text.startsWith('<!--', j)) {
+          const end = text.indexOf('-->', j + 4)
+          if (end === -1) return null
+          j = end + 3
+          continue
+        }
+        const ch = text[j]
         if (quote) {
           if (ch === quote) quote = ''
         } else if (ch === '"' || ch === "'") {
@@ -90,18 +120,18 @@ function extractRootSvgAttributes(text) {
       i = j + 1
       continue
     }
-    const match = /^<(?:[A-Za-z_][\w.-]*:)?svg(?=[\s/>])/i.exec(cleaned.slice(lt))
+    const match = /^<(?:[A-Za-z_][\w.-]*:)?svg(?=[\s/>])/i.exec(text.slice(lt))
     if (!match) return null
     let j = lt + match[0].length
     let quote = ''
     while (j < len) {
-      const ch = cleaned[j]
+      const ch = text[j]
       if (quote) {
         if (ch === quote) quote = ''
       } else if (ch === '"' || ch === "'") {
         quote = ch
       } else if (ch === '>') {
-        return cleaned.slice(lt + match[0].length, j)
+        return text.slice(lt + match[0].length, j)
       }
       j += 1
     }

@@ -19,14 +19,17 @@ const CORE_ROOT_FONT_FILES = new Set([
   'fonts/source.json',
 ])
 const MAX_EXTENSION_FONT_BYTES = 20 * 1024 * 1024
-const VALID_FONT_REL_RE = /^fonts\/[a-z0-9_-]+\/(?:[A-Za-z0-9_.-]+\/)?[A-Za-z0-9_.-]+\.(?:ttf|txt|json)$/
+const MAX_FONT_PATH_SEGMENTS = 10
+const FONT_FAMILY_RE = /^[A-Za-z0-9_-]+$/
+const FONT_SEGMENT_RE = /^[A-Za-z0-9_.-]+$/
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/
 
-function toPosix(value) {
-  return String(value ?? '')
-    .split(path.sep)
-    .join('/')
-    .replace(/^(?:\.\/|\/)+/, '')
+function normalizeFontRelPath(value) {
+  if (typeof value !== 'string') return null
+  const raw = value.replaceAll('\\', '/')
+  const parts = raw.split('/').filter(segment => segment !== '' && segment !== '.')
+  if (parts.includes('..')) return null
+  return parts.join('/')
 }
 
 /**
@@ -34,17 +37,19 @@ function toPosix(value) {
  * detachable offline font extension pack rather than the core UI/fallback set.
  */
 export function isExtensionFontPath(relativePath) {
-  const normalized = toPosix(relativePath)
-  if (!normalized.startsWith('fonts/')) return false
+  const normalized = normalizeFontRelPath(String(relativePath ?? ''))
+  if (!normalized || !normalized.startsWith('fonts/')) return false
   if (CORE_ROOT_FONT_FILES.has(normalized)) return false
   const parts = normalized.split('/')
   if (parts.length < 2) return false
+  const family = parts[1]
   if (parts.length === 2) {
     // Only directory entries for extension families are filtered at depth 2;
-    // any non-core top-level file under fonts/ is treated as extension data.
-    return !CORE_FAMILY_SET.has(parts[1])
+    // stray top-level files (e.g. `fonts/extra.ttf`) are not family dirs.
+    if (family.includes('.')) return false
+    return !CORE_FAMILY_SET.has(family.toLowerCase())
   }
-  return !CORE_FAMILY_SET.has(parts[1])
+  return !CORE_FAMILY_SET.has(family.toLowerCase())
 }
 
 function sha256Buffer(buffer) {
@@ -85,7 +90,7 @@ export function buildOfflineFontPackManifest(publicFontsDir) {
 
   for (const item of all) {
     const isTtf = item.rel.endsWith('.ttf')
-    if (isExtensionFontPath(item.rel)) {
+    if (isSafeManifestEntryPath(item.rel)) {
       const data = readFileSync(item.full)
       const sha256 = sha256Buffer(data)
       if (isTtf) {
@@ -99,7 +104,7 @@ export function buildOfflineFontPackManifest(publicFontsDir) {
         sha256,
         kind: isTtf ? 'font' : 'notice',
       })
-    } else if (isTtf) {
+    } else if (isTtf && (CORE_ROOT_FONT_FILES.has(item.rel) || CORE_FAMILY_SET.has((item.rel.split('/')[1] ?? '').toLowerCase()))) {
       coreBytes += item.bytes
       coreFontFiles += 1
     }
@@ -154,9 +159,14 @@ function isSafeManifestEntryPath(value) {
   if (typeof value !== 'string' || !value || value.length > 512 || !value.startsWith('fonts/') || value.includes('\\')) {
     return false
   }
-  if (!isExtensionFontPath(value)) return false
   const segments = value.split('/')
-  return segments.length >= 3 && segments.every(segment => segment && segment !== '.' && segment !== '..')
+  if (segments.length < 3 || segments.length > MAX_FONT_PATH_SEGMENTS) return false
+  if (segments[0] !== 'fonts' || !FONT_FAMILY_RE.test(segments[1])) return false
+  for (let i = 2; i < segments.length; i++) {
+    const seg = segments[i]
+    if (!seg || seg === '.' || seg === '..' || !FONT_SEGMENT_RE.test(seg)) return false
+  }
+  return isExtensionFontPath(value)
 }
 
 function validateOfflineFontManifest(manifest) {
@@ -208,9 +218,9 @@ async function loadFontManifestIndex(manifestPath) {
  * manifests, path traversal, symlinks, size mismatches, or tampered bytes.
  */
 export async function resolveAuthenticatedOfflineFont({ offlineFontPackRoot, pathname }) {
-  if (!offlineFontPackRoot || typeof pathname !== 'string') return null
-  const normalized = toPosix(pathname)
-  if (!normalized.endsWith('.ttf') || !VALID_FONT_REL_RE.test(normalized) || !isExtensionFontPath(normalized)) {
+  if (!offlineFontPackRoot || typeof pathname !== 'string' || pathname.includes('\\')) return null
+  const normalized = pathname.replace(/^\/+/, '')
+  if (!normalized.endsWith('.ttf') || !isSafeManifestEntryPath(normalized)) {
     return null
   }
   const root = path.resolve(typeof offlineFontPackRoot === 'function' ? offlineFontPackRoot() : offlineFontPackRoot)

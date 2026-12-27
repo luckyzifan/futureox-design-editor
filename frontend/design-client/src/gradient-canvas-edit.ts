@@ -1,12 +1,24 @@
 import { cloneValue } from './draft'
+import { allParents } from './geometry'
 import { applyGradientStops } from './gradient-paint-editing'
-import { interfacePreference } from './interface-preference'
+import { interfacePreference, type InterfaceLocale } from './interface-preference'
 import { reconcilePaintRowBindings } from './paint-row-clipboard'
 import type { Editor } from './engine'
-import { isEffectivelyLocked } from './layer-lock'
+import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
 import type { DesignDocument, DesignNode, Paint } from './model'
+import { isPaintOverrideDisabled } from './node-edit-guards'
 import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { detachSharedStyleFieldInDraft } from './shared-style-apply'
+
+const DELETE_GRADIENT_STOP_LABEL: Record<InterfaceLocale, string> = {
+  'zh-CN': '删除渐变色标',
+  en: 'Delete gradient stop',
+}
+
+const MOVE_GRADIENT_STOP_LABEL: Record<InterfaceLocale, string> = {
+  'zh-CN': '调整渐变色标位置',
+  en: 'Adjust gradient stop position',
+}
 
 /** Canvas gradient handles follow an explicit fill-edit session.
  * Selecting a layer does not open the session. */
@@ -21,8 +33,10 @@ export type GradientCanvasEdit = {
 
 type EditorSlice = {
   sessionGeneration: number
+  readOnly?: boolean
+  interactionActive?: boolean
   parentMap?: (doc?: DesignDocument) => ReturnType<Editor['parentMap']>
-  state: { page: string; doc?: { pages?: unknown; nodes: Record<string, unknown> } }
+  state: { page: string; busy?: boolean; doc?: { pages?: unknown; nodes: Record<string, unknown> } }
 }
 
 const STOP_GRADIENT_KINDS = new Set(['linear', 'radial', 'angular', 'diamond'])
@@ -63,9 +77,40 @@ function emit() {
   for (const listener of listeners) listener()
 }
 
+function isGradientTargetBlocked(
+  editor: EditorSlice,
+  nodeId: string,
+  paintId: string,
+): boolean {
+  if (editor.readOnly || editor.interactionActive || editor.state.busy) return true
+  if (isProtectedGradientTarget(editor, nodeId)) return true
+  const doc = editor.state.doc
+  if (!doc) return false
+  const rawNode = doc.nodes[nodeId] as
+    | {
+        visible?: boolean
+        locked?: boolean
+        fills?: { id: string }[]
+        strokes?: { paint: { id: string } }[]
+      }
+    | undefined
+  if (!rawNode) return true
+  if (Array.isArray(doc.pages)) {
+    const full = doc as DesignDocument
+    const parents = editor.parentMap?.(full) ?? allParents(full)
+    if (isEffectivelyLocked(full, nodeId, parents) || isEffectivelyHidden(full, nodeId, parents)) return true
+    const target = full.nodes[nodeId]
+    if (!target) return true
+    const isStroke = !target.fills.some(f => f.id === paintId) && target.strokes.some(s => s.paint.id === paintId)
+    if (isPaintOverrideDisabled(full, nodeId, parents, isStroke ? 'strokes' : 'fills')) return true
+    return false
+  }
+  return !!rawNode.locked || rawNode.visible === false
+}
+
 export function beginGradientCanvasEdit(editor: EditorSlice, nodeId: string, paintId: string, selectedStop?: number) {
   if (!nodeId || !paintId) return
-  if (isProtectedGradientTarget(editor, nodeId)) return
+  if (isGradientTargetBlocked(editor, nodeId, paintId)) return
   const same = current && current.nodeId === nodeId && current.paintId === paintId &&
     current.session === editor.sessionGeneration && current.page === editor.state.page
   const nextStop = selectedStop ?? (same ? current?.selectedStop : undefined)
@@ -164,14 +209,33 @@ function writeGradientStops(
 export function tryDeleteActiveGradientStop(editor: {
   sessionGeneration: number
   readOnly?: boolean
+  interactionActive?: boolean
   parentMap?: (doc?: DesignDocument) => ReturnType<Editor['parentMap']>
-  state: { page: string; version?: number; doc: { pages?: unknown; nodes: Record<string, { locked?: boolean; fills: { id: string; kind?: string; stops?: unknown[] }[]; strokes: { paint: { id: string; kind?: string; stops?: unknown[] } }[] }> } }
+  state: {
+    page: string
+    version?: number
+    busy?: boolean
+    selection?: readonly string[]
+    doc: {
+      pages?: unknown
+      nodes: Record<
+        string,
+        {
+          visible?: boolean
+          locked?: boolean
+          fills: { id: string; kind?: string; stops?: unknown[] }[]
+          strokes: { paint: { id: string; kind?: string; stops?: unknown[] } }[]
+        }
+      >
+    }
+  }
   update?: (ids: string[], mutate: (n: any, document: any) => void, label?: string) => void
   updateProperties: (ids: string[], mutate: (n: any, document: any) => void, label?: string) => void
 }): boolean {
   const gEdit = gradientCanvasEdit()
   if (!gEdit || gEdit.session !== editor.sessionGeneration || gEdit.page !== editor.state.page || gEdit.selectedStop === undefined) return false
-  if (editor.readOnly) return false
+  if (editor.readOnly || editor.interactionActive || editor.state.busy) return false
+  if (editor.state.selection && (editor.state.selection.length !== 1 || editor.state.selection[0] !== gEdit.nodeId)) return false
   const target = editor.state.doc.nodes[gEdit.nodeId]
   if (!target) {
     endGradientCanvasEdit()
@@ -181,12 +245,25 @@ export function tryDeleteActiveGradientStop(editor: {
     endGradientCanvasEdit()
     return false
   }
-  const locked = editor.state.doc.pages
-    ? isEffectivelyLocked(editor.state.doc as DesignDocument, gEdit.nodeId, editor.parentMap?.(editor.state.doc as DesignDocument))
+  const hasPages = Array.isArray(editor.state.doc.pages)
+  const fullDoc = hasPages ? (editor.state.doc as DesignDocument) : undefined
+  const parents = fullDoc ? (editor.parentMap?.(fullDoc) ?? allParents(fullDoc)) : undefined
+  const hidden = fullDoc && parents
+    ? isEffectivelyHidden(fullDoc, gEdit.nodeId, parents)
+    : target.visible === false
+  if (hidden) {
+    endGradientCanvasEdit()
+    return false
+  }
+  const locked = fullDoc && parents
+    ? isEffectivelyLocked(fullDoc, gEdit.nodeId, parents)
     : !!target.locked
   if (locked) return false
   const isStroke = !target.fills.some(f => f.id === gEdit.paintId) && target.strokes.some(s => s.paint.id === gEdit.paintId)
   const resolvedField: GradientStyleField = isStroke ? 'strokes' : 'fills'
+  if (fullDoc && parents && isPaintOverrideDisabled(fullDoc, gEdit.nodeId, parents, resolvedField)) {
+    return false
+  }
   const paint = isStroke
     ? target.strokes.find(s => s.paint.id === gEdit.paintId)?.paint
     : target.fills.find(f => f.id === gEdit.paintId)
@@ -198,6 +275,7 @@ export function tryDeleteActiveGradientStop(editor: {
   const dropIndex = gEdit.selectedStop
   const versionBefore = editor.state.version
   const apply = editor.update ?? editor.updateProperties
+  const locale = interfacePreference.getSnapshot().locale
   apply.call(editor, [gEdit.nodeId], (draftNode: DesignNode, document: DesignDocument | undefined) => {
     prepareGradientStyleForEdit(draftNode, resolvedField, gEdit.paintId, document)
     const index = resolvedField === 'strokes'
@@ -212,7 +290,7 @@ export function tryDeleteActiveGradientStop(editor: {
       reconcilePaintRowBindings(draftNode, resolvedField, index, previousStops, document)
       markSketchGradientOverride(draftNode, resolvedField, document)
     }
-  }, '删除渐变色标')
+  }, DELETE_GRADIENT_STOP_LABEL[locale])
   if (versionBefore !== undefined && editor.state.version === versionBefore) return false
   selectGradientCanvasStop(Math.max(0, dropIndex - 1))
   return true
@@ -222,6 +300,7 @@ export function tryDeleteActiveGradientStop(editor: {
  * Shift+arrows use a coarse step. Returns true when the key was consumed. */
 export function handleGradientCanvasKey(editor: Editor, event: { key: string; shiftKey: boolean; altKey: boolean; ctrlKey: boolean; metaKey: boolean }): boolean {
   if (event.altKey || event.ctrlKey || event.metaKey) return false
+  if (editor.readOnly || editor.interactionActive || editor.state.busy) return false
   const edit = gradientCanvasEdit()
   if (!edit || edit.session !== editor.sessionGeneration || edit.page !== editor.state.page) return false
   if (editor.state.selection.length !== 1 || editor.state.selection[0] !== edit.nodeId) return false
@@ -234,9 +313,15 @@ export function handleGradientCanvasKey(editor: Editor, event: { key: string; sh
     endGradientCanvasEdit()
     return false
   }
-  if (isEffectivelyLocked(editor.state.doc, edit.nodeId, editor.parentMap(editor.state.doc))) return false
+  const parents = editor.parentMap(editor.state.doc)
+  if (isEffectivelyHidden(editor.state.doc, edit.nodeId, parents)) {
+    endGradientCanvasEdit()
+    return false
+  }
+  if (isEffectivelyLocked(editor.state.doc, edit.nodeId, parents)) return false
   const isStroke = !node.fills.some(fill => fill.id === edit.paintId) && node.strokes.some(stroke => stroke.paint.id === edit.paintId)
   const field: GradientStyleField = isStroke ? 'strokes' : 'fills'
+  if (isPaintOverrideDisabled(editor.state.doc, edit.nodeId, parents, field)) return false
   const paintIndex = isStroke
     ? node.strokes.findIndex(stroke => stroke.paint.id === edit.paintId)
     : node.fills.findIndex(fill => fill.id === edit.paintId)
@@ -254,7 +339,7 @@ export function handleGradientCanvasKey(editor: Editor, event: { key: string; sh
     selectGradientCanvasStop(next)
     return true
   }
-  if (editor.readOnly) return false
+  const locale = interfacePreference.getSnapshot().locale
   if (event.key === 'Backspace' || event.key === 'Delete') {
     if (count <= 2) return true
     const dropIndex = selected
@@ -271,7 +356,7 @@ export function handleGradientCanvasKey(editor: Editor, event: { key: string; sh
       writeGradientStops(draftNode, field, fieldIndex, nextStops, document)
       reconcilePaintRowBindings(draftNode, field, fieldIndex, previous, document)
       markSketchGradientOverride(draftNode, field, document)
-    }, '删除渐变色标')
+    }, DELETE_GRADIENT_STOP_LABEL[locale])
     if (editor.state.version === versionBefore) return false
     selectGradientCanvasStop(Math.max(0, dropIndex - 1))
     return true
@@ -304,7 +389,7 @@ export function handleGradientCanvasKey(editor: Editor, event: { key: string; sh
     writeGradientStops(draftNode, field, fieldIndex, nextStops, document)
     reconcilePaintRowBindings(draftNode, field, fieldIndex, previous, document)
     markSketchGradientOverride(draftNode, field, document)
-  }, '调整渐变色标位置')
+  }, MOVE_GRADIENT_STOP_LABEL[locale])
   if (editor.state.version === versionBefore) return false
   selectGradientCanvasStop(nextIndex)
   return true

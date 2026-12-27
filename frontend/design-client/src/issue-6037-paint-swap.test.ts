@@ -32,7 +32,7 @@ function tokenDoc() {
 test('#6037 Shift+X swaps image fills, bound paints and frame tints while remapping bindings', () => {
   const { doc } = tokenDoc()
   const frame = node('frame', 0, 0, 120, 80)
-  const fill = { ...paint('#ff0000'), kind: 'image' as const, image: 'data:image/png;base64,AAAA' }
+  const fill = { ...paint('#ff0000'), kind: 'image' as const, image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' }
   fill.id = 'fill-1'
   frame.fills = [fill, { ...paint('#00ff00'), id: SKETCH_INSTANCE_TINT_ID }]
   frame.strokes = [{ ...stroke('#0000ff', 3), paint: { ...paint('#0000ff'), id: 'stroke-paint' }, id: 'stroke-1' }]
@@ -68,6 +68,7 @@ test('#6037 Shift+X swaps image fills, bound paints and frame tints while remapp
 })
 
 test('#6037 Shift+X pairs only enabled rows top-down and normalizes translucent fill gradients to opaque borders', () => {
+  interfacePreference.set({ uiMode: 'sketch' })
   const doc = blank('Enabled pairing')
   doc.schemaVersion = 8
   const rect = node('rectangle', 0, 0, 100, 100)
@@ -98,7 +99,7 @@ test('#6037 Shift+X pairs only enabled rows top-down and normalizes translucent 
     expect(out.strokes[1].visible).toBe(true)
     expect(out.strokes[1].paint).toMatchObject({ kind: 'linear', color: '#ff0000', opacity: 1, stops: [{ offset: 0, color: '#ff0000' }, { offset: 1, color: '#0000ff' }] })
     expect(out.strokes[2].paint).toMatchObject({ kind: 'solid', color: '#00ff00' })
-  } finally { editor.dispose() }
+  } finally { editor.dispose(); interfacePreference.reset() }
 })
 
 test('#6037 toggling fills restores rows when a layer starts with every fill disabled', () => {

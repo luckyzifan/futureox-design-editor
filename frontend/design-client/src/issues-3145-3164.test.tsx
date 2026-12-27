@@ -468,10 +468,10 @@ describe('Issues #3145–#3164 end-to-end regressions', () => {
         />,
       )
     })
-    const page0Check = mount.querySelector<HTMLInputElement>('[data-testid="tiff-page-option-0"] input')!
-    const modeSelect = mount.querySelector<HTMLButtonElement>('button[aria-label="Import TIFF pages as"]')!
+    const page0Check = document.querySelector<HTMLInputElement>('[data-testid="tiff-page-option-0"] input')!
+    const modeSelect = document.querySelector<HTMLButtonElement>('button[aria-label="Import TIFF pages as"]')!
     expect(modeSelect).not.toBeNull()
-    const confirmBtn = mount.querySelector<HTMLButtonElement>('[data-testid="tiff-page-picker-confirm"]')!
+    const confirmBtn = document.querySelector<HTMLButtonElement>('[data-testid="tiff-page-picker-confirm"]')!
     await act(async () => { page0Check.click() })
     await act(async () => { modeSelect.click() })
     const frameOption = document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="Import TIFF pages as"] [role="option"][data-value="frames"]')!
@@ -508,14 +508,14 @@ describe('Issues #3145–#3164 end-to-end regressions', () => {
         await act(async () => root.render(<TiffPagePickerDialog editor={editor}
           request={{fileName: 'history.tiff', data, pages, anchor: { x: 100, y: 100 }}}
           locale="en" onClose={onClose} />))
-        const mode = mount.querySelector<HTMLButtonElement>('button[aria-label="Import TIFF pages as"]')!
+        const mode = document.querySelector<HTMLButtonElement>('button[aria-label="Import TIFF pages as"]')!
         expect(mode).not.toBeNull()
         await act(async () => { mode.click() })
         const option = document.querySelector<HTMLButtonElement>(`[role="listbox"][aria-label="Import TIFF pages as"] [role="option"][data-value="${importAs}"]`)!
         expect(option).not.toBeNull()
         await act(async () => { option.click() })
         expect(mode.textContent).toContain(importAs === 'frames' ? 'Frames (Artboards)' : 'Image layers')
-        const confirm = mount.querySelector<HTMLButtonElement>('[data-testid="tiff-page-picker-confirm"]')!
+        const confirm = document.querySelector<HTMLButtonElement>('[data-testid="tiff-page-picker-confirm"]')!
         await act(async () => { confirm.click(); await new Promise(r => setTimeout(r, 30)) })
         const ids = [...editor.state.selection]
         expect(onClose).toHaveBeenCalledTimes(1)
@@ -546,15 +546,17 @@ describe('Issues #3145–#3164 end-to-end regressions', () => {
         await act(async () => root.render(<TiffPagePickerDialog editor={editor}
           request={{fileName: 'reject.tiff', data, pages, anchor: {x:100,y:100}}}
           locale={locale} onClose={onClose} />))
-        editor.setMutationRestriction('TIFF document is read-only')
-        const confirm = mount.querySelector<HTMLButtonElement>('[data-testid="tiff-page-picker-confirm"]')!
+        await act(async () => { editor.setMutationRestriction('TIFF document is read-only') })
+        const confirm = document.querySelector<HTMLButtonElement>('[data-testid="tiff-page-picker-confirm"]')!
+        expect(confirm.disabled).toBe(true)
         await act(async () => { confirm.click(); await new Promise(r => setTimeout(r, 30)) })
         expect(editor.state.doc).toBe(original)
         expect(editor.state.selection).toEqual([])
         expect(editor.canUndo).toBe(false)
         expect(onClose).not.toHaveBeenCalled()
-        expect(mount.querySelector('[role="alert"]')?.textContent).toContain('TIFF document is read-only')
-        editor.setMutationRestriction(undefined)
+        expect(document.querySelector('[data-testid="tiff-page-picker-dialog"] [role="alert"]')?.textContent).toContain('TIFF document is read-only')
+        await act(async () => { editor.setMutationRestriction(undefined) })
+        expect(confirm.disabled).toBe(false)
         await act(async () => { confirm.click(); await new Promise(r => setTimeout(r, 30)) })
         expect(onClose).toHaveBeenCalledTimes(1)
         expect(editor.state.selection).toHaveLength(2)
@@ -861,8 +863,14 @@ describe('Issues #3145–#3164 end-to-end regressions', () => {
     const redRowsDefault = mount.querySelectorAll('.selection-color-row[data-selection-color="#ff0000"]')
     expect(redRowsDefault.length).toBe(2)
 
-    // Turn ON Combine Opacity via settings checkbox
-    const combineBox = mount.querySelector<HTMLInputElement>('input[aria-label="Combine Opacity"]')!
+    // Turn ON Combine Opacity via portaled settings menu checkbox
+    const settingsDetails = mount.querySelector<HTMLDetailsElement>('.sketch-selection-color-settings')!
+    expect(settingsDetails).not.toBeNull()
+    await act(async () => {
+      settingsDetails.open = true
+      settingsDetails.dispatchEvent(new Event('toggle'))
+    })
+    const combineBox = document.querySelector<HTMLInputElement>('input[aria-label="Combine Opacity"]')!
     expect(combineBox).not.toBeNull()
     await act(async () => { combineBox.click() })
     await rerender()
@@ -874,13 +882,22 @@ describe('Issues #3145–#3164 end-to-end regressions', () => {
     expect(varRowsCombined.length).toBe(2)
 
     // Dragging combined opacity slider down by 20% shifts 100% -> 80% and 50% -> 30% (preserves 50% gap!)
-    const slider = redRowsCombined[0].querySelector<HTMLInputElement>('input.sketch-selection-opacity-slider')!
+    const slider = redRowsCombined[0].querySelector<HTMLElement>('[role="slider"].sketch-selection-opacity-slider')!
     expect(slider).not.toBeNull()
-    expect(Number(slider.value)).toBe(75)
+    expect(Number(slider.getAttribute('aria-valuenow'))).toBe(75)
+    vi.spyOn(slider, 'getBoundingClientRect').mockReturnValue({
+      left: 0, top: 0, right: 100, bottom: 18, width: 100, height: 18, x: 0, y: 0, toJSON() {},
+    })
     await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
-      setter.call(slider, '55')
-      slider.dispatchEvent(new Event('change', { bubbles: true }))
+      const down = new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 75, clientY: 9, button: 0 })
+      Object.defineProperty(down, 'pointerId', { value: 1 })
+      slider.dispatchEvent(down)
+      const move = new MouseEvent('pointermove', { bubbles: true, cancelable: true, clientX: 55, clientY: 9, button: 0 })
+      Object.defineProperty(move, 'pointerId', { value: 1 })
+      window.dispatchEvent(move)
+      const up = new MouseEvent('pointerup', { bubbles: true, cancelable: true, clientX: 55, clientY: 9, button: 0 })
+      Object.defineProperty(up, 'pointerId', { value: 1 })
+      window.dispatchEvent(up)
     })
     expect(editor.state.doc.nodes[r1.id].fills[0].opacity).toBeCloseTo(0.8, 2)
     expect(editor.state.doc.nodes[r2.id].fills[0].opacity).toBeCloseTo(0.3, 2)

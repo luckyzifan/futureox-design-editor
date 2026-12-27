@@ -1,6 +1,8 @@
 import { componentLibraryOwners, emptySystem } from './design-system'
 import { protectedPageIds } from './fig-document'
+import { displayedLayerChildren } from './layer-order'
 import type { DesignDocument, DesignNode } from './model'
+import { isSketchHotspot } from './sketch-hotspot'
 
 /** Sketch `exportOptions.layerOptions` modes for slice layers:
  * 0 = all overlapping layers, 1 = group contents only, 2 = specified layers only (`includedLayerIds`). */
@@ -68,12 +70,14 @@ export function readSliceIncludedLayerIds(doc: DesignDocument, node: DesignNode)
     const parsed = JSON.parse(raw) as unknown
     if (!Array.isArray(parsed)) return []
     const out: string[] = []
+    const selfUpper = node.id.toUpperCase()
     const seen = new Set<string>()
     for (const item of parsed) {
       if (typeof item !== 'string') continue
       const trimmed = item.trim()
-      if (!trimmed || trimmed === node.id || seen.has(trimmed)) continue
-      seen.add(trimmed)
+      const upper = trimmed.toUpperCase()
+      if (!trimmed || upper === selfUpper || seen.has(upper)) continue
+      seen.add(upper)
       out.push(trimmed)
     }
     return out
@@ -132,15 +136,14 @@ export function resolveSliceIncludedNodeIds(
 ): string[] {
   if (!rawIds.length) return []
   const allowedOnPage = pageNodeIdSet(doc, pageId)
-  const excluded = allowedOnPage ? undefined : protectedDocumentNodeIds(doc)
-  const candidatePool = allowedOnPage
-    ? [...allowedOnPage]
-    : Object.keys(doc.nodes).filter(id => !excluded?.has(id))
+  const excluded = protectedDocumentNodeIds(doc)
+  const candidatePool = (allowedOnPage ? [...allowedOnPage] : Object.keys(doc.nodes))
+    .filter(id => !excluded.has(id))
   const byUpper = new Map<string, string>()
   const bySketchBinding = new Map<string, string>()
   for (const id of candidatePool) {
     const node = doc.nodes[id]
-    if (!node || node.kind === 'slice') continue
+    if (!node || node.kind === 'slice' || isSketchHotspot(doc, node)) continue
     byUpper.set(id.toUpperCase(), id)
     for (const bindingKey of ['sketchObjectId', 'sketchLayerFromLibraryObjectID', 'sketchInstalledWireID'] as const) {
       const bound = readBindingString(doc, node, bindingKey)
@@ -154,7 +157,13 @@ export function resolveSliceIncludedNodeIds(
     if (!trimmed) continue
     let match: string | undefined
     const direct = doc.nodes[trimmed]
-    if (direct && direct.kind !== 'slice' && !excluded?.has(trimmed) && (!allowedOnPage || allowedOnPage.has(trimmed))) {
+    if (
+      direct &&
+      direct.kind !== 'slice' &&
+      !isSketchHotspot(doc, direct) &&
+      !excluded.has(trimmed) &&
+      (!allowedOnPage || allowedOnPage.has(trimmed))
+    ) {
       match = trimmed
     } else {
       const upper = trimmed.toUpperCase()
@@ -169,12 +178,14 @@ export function resolveSliceIncludedNodeIds(
 
 export function setSliceIncludedLayerIds(doc: DesignDocument, node: DesignNode, ids: readonly string[]): void {
   const cleaned: string[] = []
+  const selfUpper = node.id.toUpperCase()
   const seen = new Set<string>()
   for (const id of ids) {
     if (typeof id !== 'string') continue
     const trimmed = id.trim()
-    if (!trimmed || trimmed === node.id || seen.has(trimmed)) continue
-    seen.add(trimmed)
+    const upper = trimmed.toUpperCase()
+    if (!trimmed || upper === selfUpper || seen.has(upper)) continue
+    seen.add(upper)
     cleaned.push(trimmed)
   }
   writeBindingString(
@@ -203,6 +214,8 @@ export function setSliceLayerMode(
   }
   if (includedLayerIds !== undefined) {
     setSliceIncludedLayerIds(doc, node, includedLayerIds)
+  } else if (mode !== 2) {
+    setSliceIncludedLayerIds(doc, node, [])
   }
 }
 
@@ -235,20 +248,29 @@ export function remapDuplicatedSliceIncludedLayerIds(
     }
     return aliasMap.get(layerId.toUpperCase())
   }
+  const crossDoc = sourceDoc !== doc
   for (const copiedId of idMap.values()) {
     const node = doc.nodes[copiedId]
     if (!node || node.kind !== 'slice') continue
     const included = readSliceIncludedLayerIds(doc, node)
     if (!included.length) continue
     let changed = false
-    const remapped = included.map(layerId => {
+    const remapped: string[] = []
+    for (const layerId of included) {
       const next = resolveMapped(layerId)
-      if (next && next !== layerId) {
-        changed = true
-        return next
+      if (next) {
+        if (next !== layerId) changed = true
+        remapped.push(next)
+      } else if (crossDoc) {
+        if (doc.nodes[layerId]) {
+          remapped.push(layerId)
+        } else {
+          changed = true
+        }
+      } else {
+        remapped.push(layerId)
       }
-      return layerId
-    })
+    }
     if (changed) setSliceIncludedLayerIds(doc, node, remapped)
   }
 }
@@ -264,34 +286,43 @@ export function pageCandidateSliceLayers(
   if (!page) return []
   const out: SliceCandidateLayer[] = []
   const visited = new Set<string>()
-  const walk = (id: string, depth: number) => {
+  const walk = (id: string, depth: number, ancestorVisible: boolean) => {
     if (visited.has(id)) return
     visited.add(id)
     const node = doc.nodes[id]
     if (!node) return
+    const effectiveVisible = ancestorVisible && node.visible !== false
     if (node.instanceOrigin) {
       // Materialized slot hosts carry instanceOrigin, while user-authored layers
       // assigned into those slots do not; traverse through to surface slot content
       // without exposing inherited template layers.
-      for (const childId of node.children) walk(childId, depth)
+      for (const childId of displayedLayerChildren(node, node.children, true)) {
+        walk(childId, depth, effectiveVisible)
+      }
       return
     }
-    if (id !== sliceId && node.kind !== 'slice') {
+    if (id !== sliceId && node.kind !== 'slice' && !isSketchHotspot(doc, node)) {
       out.push({
         id: node.id,
         name: node.name || node.kind,
         kind: node.kind,
         depth,
-        visible: node.visible !== false,
+        visible: effectiveVisible,
       })
     }
-    for (const childId of node.children) walk(childId, depth + 1)
+    for (const childId of displayedLayerChildren(node, node.children, true)) {
+      walk(childId, depth + 1, effectiveVisible)
+    }
     if (node.instance?.slotContents) {
       for (const slotRoots of Object.values(node.instance.slotContents)) {
-        for (const rootId of slotRoots) walk(rootId, depth + 1)
+        for (const rootId of displayedLayerChildren(node, slotRoots, true)) {
+          walk(rootId, depth + 1, effectiveVisible)
+        }
       }
     }
   }
-  for (const childId of page.children) walk(childId, 0)
+  for (const childId of displayedLayerChildren(undefined, page.children, true)) {
+    walk(childId, 0, true)
+  }
   return out
 }

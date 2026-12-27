@@ -16,6 +16,7 @@ import { lastBatchRenameFormat } from './batch-rename-session'
 import { isChromeCommand, runChromeCommand } from './chrome-commands'
 import type { Editor, Tool } from './engine'
 import { realPages } from './fig-document'
+import { isProtectedPage } from './protected-node'
 import { interfacePreference, type InterfaceLocale, type UiMode } from './interface-preference'
 import { autoLinkLabel } from './sketch-auto-link'
 import { sketchToolbarSupportsTool } from './interface-layout'
@@ -601,6 +602,16 @@ const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'select', 'hand', 'zoom', 'comments', 'annotate', 'measure',
 ])
 
+const WRITE_SKETCH_WORKSPACE_ACTIONS: ReadonlySet<SketchWorkspaceAction> = new Set([
+  'replace-template',
+  'insert-text-style',
+  'insert-layer-style',
+  'insert-frame-template',
+  'insert-graphic-template',
+  'add-library',
+  'document-settings',
+])
+
 type ReadOnlyContext = Pick<ShortcutContext, 'uiMode' | 'figmaDev'>
 
 function readOnlyBlock(editor: Editor, context: ReadOnlyContext | undefined, locale: InterfaceLocale): string | undefined {
@@ -609,6 +620,9 @@ function readOnlyBlock(editor: Editor, context: ReadOnlyContext | undefined, loc
     return phrase(locale, '开发模式只能查看，不能修改文档', 'Dev Mode is view-only; documents cannot be modified')
   }
   if (editor.readOnly) return phrase(locale, '只读文档无法修改', 'Read-only document cannot be modified')
+  if (isProtectedPage(editor.state.doc, editor.state.page)) {
+    return phrase(locale, '组件库页面为只读，不能直接修改', 'Library pages are read-only and cannot be modified')
+  }
   return undefined
 }
 
@@ -620,8 +634,11 @@ function isWriteAction(action: CommandSearchAction): boolean {
     }
     return !READ_ONLY_COMMANDS.has(action.command)
   }
+  if (action.kind === 'sketch-action') {
+    return WRITE_SKETCH_WORKSPACE_ACTIONS.has(action.action)
+  }
   return ![
-    'open-panel', 'go-to-page', 'run-plugin', 'open-plugins', 'select-all-widgets', 'sketch-action',
+    'open-panel', 'go-to-page', 'run-plugin', 'open-plugins', 'select-all-widgets',
     'toggle-sketch-prototyping', 'agent-open', 'annotation-queue',
   ].includes(action.kind)
 }
@@ -1327,6 +1344,7 @@ function availability(editor: Editor, action: CommandSearchAction, context: Shor
  * document resources, so no text is embedded in the result ledger. */
 function librarySearchRows(editor: Editor, locale: InterfaceLocale, context?: ReadOnlyContext): CommandSearchEntry[] {
   const { doc, selection, busy } = editor.state
+  const mode = context?.uiMode ?? interfacePreference.getSnapshot().uiMode
   const nodes = selection.map(id => doc.nodes[id]).filter((node): node is DesignNode => !!node)
   const rows: CommandSearchEntry[] = []
   let order = 0
@@ -1349,7 +1367,7 @@ function librarySearchRows(editor: Editor, locale: InterfaceLocale, context?: Re
         : style.kind === 'effect' ? true
           : style.kind === 'grid' ? supportsLayoutGridStyle(node)
             : fields.some(field => field === 'fills' || field === 'strokes')))
-    const sketchInsert = !selection.length && interfacePreference.getSnapshot().uiMode === 'sketch' &&
+    const sketchInsert = !selection.length && mode === 'sketch' &&
       ['text', 'paint', 'effect', 'grid'].includes(style.kind)
     const reason = readOnly ?? (sketchInsert ? (editor.interactionActive ? phrase(locale, '请先结束拖动', 'Finish the drag first') : undefined)
       : !selection.length ? phrase(locale, '没有选中图层', 'Select at least one node')
@@ -1389,7 +1407,7 @@ function librarySearchRows(editor: Editor, locale: InterfaceLocale, context?: Re
       disabled: !!reason, reason, action: { kind: 'bind-variable', variableId: id },
     })
   }
-  if (interfacePreference.getSnapshot().uiMode === 'sketch') {
+  if (mode === 'sketch') {
     for (const graphic of [false, true]) for (const { node, library } of sketchTemplates(doc, graphic)) {
       if (library && sketchLibraryDisabled(library)) continue
       const reason = readOnly ?? (busy || editor.interactionActive
@@ -1475,6 +1493,7 @@ export function commandSearchEntries(
     })
   }
   for (const [id, operation, key] of geometrySpec) {
+    if (operation === 'divide' && mode !== 'sketch') continue
     const phraseFor = (targetLocale: InterfaceLocale) => mode === 'figma' && operation !== 'divide'
       ? booleanOperationLabel(operation, targetLocale, 'figma')
       : canvasPhrase(key, targetLocale, mode)
@@ -1953,10 +1972,14 @@ export function commandSearchEntries(
   const seenIds = new Set<string>()
   return entries.filter(entry => {
     const key = `${entry.label}\u0000${entry.combo ?? entry.shortcut ?? ''}`
-    const componentRow = entry.id.startsWith('insert-')
-    if (seenIds.has(entry.id) || (!componentRow && seenRows.has(key))) return false
+    const assetRow =
+      entry.action.kind === 'insert-component' ||
+      entry.action.kind === 'apply-style' ||
+      entry.action.kind === 'bind-variable' ||
+      entry.action.kind === 'place-template'
+    if (seenIds.has(entry.id) || (!assetRow && seenRows.has(key))) return false
     seenIds.add(entry.id)
-    if (!componentRow) seenRows.add(key)
+    if (!assetRow) seenRows.add(key)
     return true
   })
 }
@@ -2408,11 +2431,13 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
       return node && node.kind !== 'slice' && (style.kind !== 'grid' || supportsLayoutGridStyle(node))
     })
     if (!ids.length) {
+      if ((context.uiMode ?? uiMode) !== 'sketch') return
       const inserted = insertSketchSharedStyle(editor, action.styleId)
       if (inserted) record()
       return
     }
     const before = editor.state.version
+    const effectiveMode = context.uiMode ?? uiMode
     editor.change('应用共享样式', draft => {
       for (const id of ids) {
         const target = draft.nodes[id]
@@ -2425,7 +2450,7 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
         } else if (style.kind === 'grid') {
           if (!supportsLayoutGridStyle(target)) continue
           applySharedStyleInDraft(draft, id, 'layoutGrids', action.styleId)
-        } else if (interfacePreference.getSnapshot().uiMode === 'sketch') {
+        } else if (effectiveMode === 'sketch') {
           // Sketch layer styles replace the whole style stack (borders,
           // shadows, fade) under the single fills ref, like the inspector.
           applySketchLayerStyle(target, action.styleId, style, draft)
@@ -2465,6 +2490,7 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
     return
   }
   if (entry.action.kind === 'place-template') {
+    if ((context.uiMode ?? uiMode) !== 'sketch') return
     const before = editor.state.version
     placeSketchTemplate(editor, entry.action.templateId)
     if (editor.state.version !== before) record()
@@ -2489,6 +2515,7 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
   }
   if (!commitPendingEdits(editor)) return
   if (action.kind === 'geometry') {
+    if (action.operation === 'divide' && (context.uiMode ?? uiMode) !== 'sketch') return
     await editor.geometry(action.operation)
     record()
   }

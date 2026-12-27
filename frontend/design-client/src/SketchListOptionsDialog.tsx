@@ -1,11 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AppSelect } from './AppSelect'
+import { useEditorPanelSlice, useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
 import { formatListMarker, TEXT_LIST_NUMBER_STYLES, type TextListNumberStyle } from './list-options'
-import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { dismissModalBackdrop, modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { translateProfessional } from './professional-dialog-messages'
 import { usePropertyText } from './property-interface-messages'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import {
   applySketchListOptions,
   sketchListOptionsValueFromStyle,
@@ -25,6 +27,11 @@ const LIST_OPTION_ERROR_EN: Readonly<Record<string, string>> = {
 
 export function SketchListOptionsDialog({ editor }: { editor: Editor }) {
   const { locale, tr } = usePropertyText()
+  const readOnly = useEditorReadOnly(editor)
+  const editorState = useEditorPanelSlice(
+    editor,
+    panel => ({ doc: panel.doc, page: panel.page, busy: panel.busy, interactionActive: editor.interactionActive }),
+  )
   const [open, setOpen] = useState<{ ids: string[]; session: number; docId: string } | null>(null)
   const [kind, setKind] = useState<SketchListOptionsValue['kind']>('none')
   const [level, setLevel] = useState('0')
@@ -37,6 +44,8 @@ export function SketchListOptionsDialog({ editor }: { editor: Editor }) {
   const [error, setError] = useState('')
   const dialog = useRef<HTMLElement>(null)
   const firstControl = useRef<HTMLElement>(null)
+  const pointerDismissed = useRef(false)
+  const pointerDownInside = useRef(false)
   useModalOwnership(dialog, firstControl, undefined, open !== null)
 
   useEffect(() => subscribeSketchListOptionsDialog(request => {
@@ -54,6 +63,8 @@ export function SketchListOptionsDialog({ editor }: { editor: Editor }) {
     setNumberStyle(value.numberStyle)
     setChecklistChecked(value.checklistChecked)
     setError('')
+    pointerDismissed.current = false
+    pointerDownInside.current = false
     setOpen({ ids, session: editor.sessionGeneration, docId: editor.state.doc.id })
   }), [editor])
 
@@ -96,6 +107,23 @@ export function SketchListOptionsDialog({ editor }: { editor: Editor }) {
         suffix,
       })
 
+  const staleDoc = editor.sessionGeneration !== open.session || editorState.doc.id !== open.docId
+  const onProtectedPage = isProtectedPage(editorState.doc, editorState.page)
+  const hasProtectedTarget = !staleDoc && (() => {
+    const parents = editor.parentMap(editorState.doc)
+    const scope = createProtectedNodeScope(editorState.doc, parents)
+    return open.ids.some(id => editorState.doc.nodes[id] && protectedNodeReason(editorState.doc, id, scope) !== null)
+  })()
+  const controlsDisabled = readOnly || onProtectedPage || hasProtectedTarget || editorState.busy || editorState.interactionActive || staleDoc
+  const restrictionError = readOnly
+    ? formatError(editor.readOnlyMessage || '当前文档为只读，无法修改列表选项')
+    : (onProtectedPage || hasProtectedTarget)
+      ? formatError('所选图层位于受保护页面或外部组件库中，无法修改列表选项')
+      : staleDoc
+        ? tr('文档已变化，请关闭后重新打开')
+        : ''
+  const displayError = error || restrictionError
+
   const apply = () => {
     if (editor.sessionGeneration !== open.session || editor.state.doc.id !== open.docId) {
       setError(tr('文档已变化，请关闭后重新打开'))
@@ -103,6 +131,10 @@ export function SketchListOptionsDialog({ editor }: { editor: Editor }) {
     }
     if (editor.readOnly) {
       setError(formatError(editor.readOnlyMessage || '当前文档为只读，无法修改列表选项'))
+      return
+    }
+    if (isProtectedPage(editor.state.doc, editor.state.page)) {
+      setError(formatError('所选图层位于受保护页面或外部组件库中，无法修改列表选项'))
       return
     }
     const validation = sketchListOptionsError(value)
@@ -113,13 +145,19 @@ export function SketchListOptionsDialog({ editor }: { editor: Editor }) {
     try {
       const applied = applySketchListOptions(editor, open.ids, value)
       if (!applied && (editor.readOnly || editor.lastChangeOutcome === 'rejected')) {
-        setError(formatError(editor.readOnlyMessage || editor.state.message || '无法修改列表选项'))
+        setError(formatError(editor.readOnlyMessage || '无法修改列表选项'))
         return
       }
       setOpen(null)
       setError('')
     } catch (cause) {
-      setError(formatError(cause instanceof Error ? cause.message : String(cause)))
+      const raw = cause instanceof Error ? cause.message : ''
+      const known = !!raw && (
+        Object.prototype.hasOwnProperty.call(LIST_OPTION_ERROR_EN, raw) ||
+        (!!editor.readOnlyMessage && raw === editor.readOnlyMessage) ||
+        raw === sketchListOptionsError(value)
+      )
+      setError(formatError(known ? raw : '无法修改列表选项'))
     }
   }
 
@@ -128,7 +166,20 @@ export function SketchListOptionsDialog({ editor }: { editor: Editor }) {
       className="frame-preset-backdrop"
       onPointerDown={event => {
         event.stopPropagation()
-        if (event.target === event.currentTarget) setOpen(null)
+        if (event.target !== event.currentTarget) {
+          pointerDownInside.current = true
+          return
+        }
+        pointerDownInside.current = false
+        dismissModalBackdrop(event, () => setOpen(null), pointerDismissed, false)
+      }}
+      onClick={event => {
+        event.stopPropagation()
+        if (pointerDownInside.current) {
+          pointerDownInside.current = false
+          return
+        }
+        dismissModalBackdrop(event, () => setOpen(null), pointerDismissed, false)
       }}
     >
       <section
@@ -160,6 +211,7 @@ export function SketchListOptionsDialog({ editor }: { editor: Editor }) {
                 triggerRef={element => { firstControl.current = element }}
                 ariaLabel={tr('列表类型')}
                 triggerTestId="sketch-list-options-kind"
+                disabled={controlsDisabled}
                 value={kind}
                 options={[
                   { value: 'none', label: tr('无') },
@@ -175,6 +227,7 @@ export function SketchListOptionsDialog({ editor }: { editor: Editor }) {
               <AppSelect<string>
                 ariaLabel={tr('嵌套层级')}
                 triggerTestId="sketch-list-options-level"
+                disabled={controlsDisabled}
                 value={level}
                 options={[0, 1, 2, 3, 4].map(depth => ({ value: String(depth), label: `${depth + 1}` }))}
                 onChange={next => setLevel(next)}
@@ -186,6 +239,7 @@ export function SketchListOptionsDialog({ editor }: { editor: Editor }) {
                   type="checkbox"
                   aria-label={tr('已勾选')}
                   data-testid="sketch-list-options-checked"
+                  disabled={controlsDisabled}
                   checked={checklistChecked === true}
                   onChange={event => setChecklistChecked(event.target.checked)}
                 />
@@ -201,6 +255,7 @@ export function SketchListOptionsDialog({ editor }: { editor: Editor }) {
                     data-testid="sketch-list-options-start"
                     type="text"
                     inputMode="numeric"
+                    disabled={controlsDisabled}
                     value={start}
                     onChange={event => setStart(event.target.value)}
                   />
@@ -210,6 +265,7 @@ export function SketchListOptionsDialog({ editor }: { editor: Editor }) {
                   <AppSelect<TextListNumberStyle | ''>
                     ariaLabel={tr('编号样式')}
                     triggerTestId="sketch-list-options-number-style"
+                    disabled={controlsDisabled}
                     value={numberStyle}
                     options={[
                       { value: '', label: tr('自动（按层级循环）') },
@@ -234,6 +290,7 @@ export function SketchListOptionsDialog({ editor }: { editor: Editor }) {
                 <input
                   aria-label={tr('项目符号')}
                   data-testid="sketch-list-options-bullet"
+                  disabled={controlsDisabled}
                   value={bullet}
                   maxLength={8}
                   placeholder="•"
@@ -248,6 +305,7 @@ export function SketchListOptionsDialog({ editor }: { editor: Editor }) {
                   <input
                     aria-label={tr('标记前缀')}
                     data-testid="sketch-list-options-prefix"
+                    disabled={controlsDisabled}
                     value={prefix}
                     maxLength={32}
                     onChange={event => setPrefix(event.target.value)}
@@ -258,6 +316,7 @@ export function SketchListOptionsDialog({ editor }: { editor: Editor }) {
                   <input
                     aria-label={tr('标记后缀')}
                     data-testid="sketch-list-options-suffix"
+                    disabled={controlsDisabled}
                     value={suffix}
                     maxLength={32}
                     onChange={event => setSuffix(event.target.value)}
@@ -269,7 +328,7 @@ export function SketchListOptionsDialog({ editor }: { editor: Editor }) {
               </>
             )}
           </div>
-          {error && <p role="alert">{error}</p>}
+          {displayError && <p role="alert">{displayError}</p>}
           <div className="sketch-dialog-actions">
             <button type="button" className="dialog-btn" onClick={() => setOpen(null)}>
               {tr('取消')}
@@ -278,6 +337,7 @@ export function SketchListOptionsDialog({ editor }: { editor: Editor }) {
               type="button"
               className="dialog-btn primary"
               data-testid="sketch-list-options-apply"
+              disabled={controlsDisabled}
               onClick={apply}
             >
               {tr('应用')}

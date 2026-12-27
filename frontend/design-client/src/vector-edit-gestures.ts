@@ -1,7 +1,7 @@
 import type { Drag } from './canvas-types'
 import { safeInverseMatrix } from './canvas-sketch-pen-resume'
 import type { Editor } from './engine'
-import { editablePointNetwork, materializeEditableNetwork } from './editable-network'
+import { editablePointNetwork } from './editable-network'
 import { apply, worldMatrix } from './geometry'
 import { kernelSnapPoint } from './kernel/picking'
 import { constrainToAngles, constrainToDirection, dragBezierHandle } from './pen-geometry'
@@ -26,10 +26,19 @@ export type VectorVertexDragOptions = {
   figmaSnapStep?: number
 }
 
-/** Shift locks the anchor's world-space travel to the dominant axis in both
- * layouts. Sketch applies its point snap step and Figma applies `figmaSnapStep`
- * to the anchor's world destination rather than subtracting unsnapped start
- * from a snapped pointer. */
+const VECTOR_GESTURE_MESSAGES = {
+  en: {
+    cornerPreserveFailed: 'Vector corner radii cannot be preserved at this position',
+  },
+  'zh-CN': {
+    cornerPreserveFailed: '此位置无法保留矢量圆角',
+  },
+} as const
+
+/** Shift constrains the anchor's world-space travel to 45° increments (0°/45°/90°/…)
+ * in both layouts. Sketch applies its point snap step and Figma applies
+ * `figmaSnapStep` to the anchor's world destination rather than subtracting
+ * unsnapped start from a snapped pointer, preserving locked orthogonal axes. */
 export function vectorVertexDragDelta(
   anchor: Point,
   matrix: Matrix,
@@ -43,16 +52,32 @@ export function vectorVertexDragDelta(
   let lockX = false
   let lockY = false
   if (options.shift) {
-    if (Math.abs(dx) > Math.abs(dy)) { dy = 0; lockY = true }
-    else { dx = 0; lockX = true }
+    const ax = Math.abs(dx)
+    const ay = Math.abs(dy)
+    const tan225 = Math.SQRT2 - 1
+    if (ax > 0 || ay > 0) {
+      if (ay <= ax * tan225) {
+        dy = 0
+        lockY = true
+      } else if (ax <= ay * tan225) {
+        dx = 0
+        lockX = true
+      } else {
+        const diag = (ax + ay) / 2
+        dx = Math.sign(dx) * diag
+        dy = Math.sign(dy) * diag
+      }
+    }
   }
   let targetWorld = { x: origin.x + dx, y: origin.y + dy }
   if (options.sketch) {
-    const snap = (value: number) =>
-      !options.step || options.ctrlKey || options.shift
-        ? value
-        : Math.round(value / options.step) * options.step
-    targetWorld = { x: snap(targetWorld.x), y: snap(targetWorld.y) }
+    if (options.step && options.step > 0 && !options.ctrlKey) {
+      const snap = (value: number) => Math.round(value / options.step) * options.step
+      targetWorld = {
+        x: lockX ? targetWorld.x : snap(targetWorld.x),
+        y: lockY ? targetWorld.y : snap(targetWorld.y),
+      }
+    }
   } else if (options.figmaSnapStep && options.figmaSnapStep > 0) {
     const step = options.figmaSnapStep
     const snapped = step === 1
@@ -148,7 +173,7 @@ export function previewVectorVertexDrag(
 
         const primary = primaryIndex >= 0 ? incident[primaryIndex] : undefined
         const opposite = incident.length === 2 ? incident[primaryIndex === 0 ? 1 : 0] : undefined
-        const modifierIndependent = modifiers.altKey || modifiers.metaKey
+        const modifierIndependent = uiMode === 'sketch' ? modifiers.metaKey : modifiers.altKey
         if (modifierIndependent && !drag.penAltBreak) {
           drag.penAltBreak = true
           if (opposite) {
@@ -191,8 +216,14 @@ export function previewVectorVertexDrag(
   }
   const restoreBaselinePreview = () => {
     const originalNetwork = drag.sizes?.[node.id]?.network
+    const originalVectorGeometry = node.vectorGeometry
     const live = editor.state.doc.nodes[node.id]
-    if (live && (live.network !== originalNetwork || drag.sampledMovement && node.vectorGeometry?.cornerSource))
+    if (
+      live &&
+      (live.network !== originalNetwork ||
+        live.vectorGeometry !== originalVectorGeometry ||
+        (drag.sampledMovement && node.vectorGeometry?.cornerSource))
+    )
       editor.preview({ [node.id]: { ...node, network: originalNetwork } })
   }
   if (pointerScreen.x === drag.screen.x && pointerScreen.y === drag.screen.y) {
@@ -286,7 +317,10 @@ export function previewVectorVertexDrag(
   try {
     if (editor.preview({ [node.id]: pointNetworkPatch(node, network) })) drag.vertexZeroOffset = false
   } catch {
-    editor.notify('此位置无法保留矢量圆角')
+    editor.notify(
+      VECTOR_GESTURE_MESSAGES[interfacePreference.getSnapshot().locale].cornerPreserveFailed,
+      { key: 'vectorCornerCannotPreserve' },
+    )
   }
   return true
 }
@@ -337,11 +371,7 @@ export function vectorEdgeBendPatch(
       parameter,
       delta: { x: currentLocal.x - startLocal.x, y: currentLocal.y - startLocal.y },
     })
-    return {
-      ...materializeEditableNetwork(source, out.network),
-      arc: undefined,
-      cornerRadius: undefined,
-    }
+    return pointNetworkPatch(source, out.network)
   } catch {
     return null
   }

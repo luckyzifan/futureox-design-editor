@@ -155,7 +155,7 @@ export function sanitizeRecord(value) {
   return {v:1, session, source:value.source, seq, at, event:value.event, ...sanitizeFields(value), ...sanitizeProducerIdentity(value)}
 }
 export function createRenderDiagnostics({enabled=false, detail=false, session=0, source='main', sink=()=>{}, batchSink,  now=()=>Date.now(), schedule=setTimeout, cancel=clearTimeout}={}) {
-  let seq=0, timer, emitted=0, suppressed=0
+  let seq=0, timer, emitted=0, suppressed=0, closed=false
   const aggregates=new Map()
   const provenance = event => seq === 0 || PROVENANCE_EVENTS.has(event) ? producerIdentityFields() : undefined
   const RING_CAP = 512
@@ -171,9 +171,10 @@ export function createRenderDiagnostics({enabled=false, detail=false, session=0,
   function output(event, values) { const identity=provenance(event); const record=localRecord(event,values,identity); if(record) {try{sink(record)}catch{}} }
   function flush() {
     timer=undefined
+    if (closed) return
     if(detail) {
-      const total = ringCount + (dropped ? 1 : 0)
       const summaryRow = dropped ? sanitizeRecord({v:1,session,source,seq:++seq,at:now(),event:'summary',dropped,...producerIdentityFields()}) : null
+      const total = ringCount + (summaryRow ? 1 : 0)
       for (let emittedIdx = 0; emittedIdx < total; emittedIdx += 64) {
         const batchLen = Math.min(64, total - emittedIdx)
         const batch = new Array(batchLen)
@@ -198,21 +199,23 @@ export function createRenderDiagnostics({enabled=false, detail=false, session=0,
   return {
     enabled, detail,
     record(event, values={}) {
-      if (!enabled || !events.has(event)) return
-      if (timer===undefined) timer=schedule(flush,detail?250:1000)
+      if (closed || !enabled || !events.has(event)) return
       if(detail) {
         const identity=provenance(event)
         const row=localRecord(event,values,identity)
+        if (!row) return
+        if (timer===undefined) timer=schedule(flush,250)
         if(ringCount>=RING_CAP){ring[ringHead]=undefined;ringHead=(ringHead+1)&(RING_CAP-1);ringCount--;dropped++}
-        if(row){ring[(ringHead+ringCount)&(RING_CAP-1)]=row;ringCount++}
+        ring[(ringHead+ringCount)&(RING_CAP-1)]=row;ringCount++
         return
       }
+      if (timer===undefined) timer=schedule(flush,1000)
       // At most 8 immediate records plus one latest/count per fixed event kind each second.
       if (emitted++ < 8) output(event,values)
       else {suppressed++;const row=aggregates.get(event);aggregates.set(event,{count:(row?.count||0)+1,last:sanitizeFields(values)})}
     },
-    flush() {if(timer!==undefined)cancel(timer);flush()},
-    close() {if(timer!==undefined)cancel(timer);timer=undefined;aggregates.clear();for(let i=0;i<ringCount;i++)ring[(ringHead+i)&(RING_CAP-1)]=undefined;ringHead=0;ringCount=0},
+    flush() {if(timer!==undefined){cancel(timer);timer=undefined} if(!closed) flush()},
+    close() {closed=true;if(timer!==undefined)cancel(timer);timer=undefined;aggregates.clear();for(let i=0;i<ringCount;i++)ring[(ringHead+i)&(RING_CAP-1)]=undefined;ringHead=0;ringCount=0;dropped=0;emitted=0;suppressed=0},
   }
 }
 let gpuSink

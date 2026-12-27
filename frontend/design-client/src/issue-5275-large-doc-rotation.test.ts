@@ -32,7 +32,7 @@ function largeFixture() {
   doc.designSystem.variables.brand = { name: 'Brand', collection: 'brand', kind: 'color', values: { Default: '#ff0000' } }
   doc.designSystem.styles.body = { name: 'Body', kind: 'text', value: { ...defaultTextStyle() } }
   doc.designSystem.rasterAssets = Object.fromEntries(Array.from({ length: 32 }, (_, i) =>
-    [rasterKey(i), 'data:image/png;base64,iVBORw0KGgo=']))
+    [rasterKey(i), 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==']))
   const page = doc.pages[0]
   page.name = 'Typography'
   const root = node('frame', 0, 0, 1440, 2400)

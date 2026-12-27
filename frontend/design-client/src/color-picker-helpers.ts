@@ -1,6 +1,9 @@
+import type { Editor } from './engine'
 import { gradientCssInterpolation } from './gradient-paint-editing'
+import { isEffectivelyLocked } from './layer-lock'
 import type { Blend, DesignDocument, Matrix, Paint } from './model'
 import type { PaintColorTarget } from './property-preview'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 
 export const EDITABLE_GRADIENTS = ['linear', 'radial', 'angular', 'diamond'] as const
 export type EditableGradient = (typeof EDITABLE_GRADIENTS)[number]
@@ -131,4 +134,40 @@ export function combineColorAlpha(color: string, opacityText: string): string {
     return `color(srgb ${r} ${g} ${b} / ${cleanAlpha})`
   }
   return trimmed
+}
+
+/** Fail-closed edit guard for paint color targets: blocks read-only sessions,
+ * protected external-library/internal pages, and effectively locked layers. */
+export function paintTargetEditBlocked(editor: Editor | null | undefined, nodeId: string | undefined): boolean {
+  if (!editor) return false
+  if (editor.readOnly) return true
+  const doc = editor.state.doc
+  if (isProtectedPage(doc, editor.state.page)) return true
+  if (!nodeId) return false
+  const parents = editor.parentMap(doc)
+  if (isEffectivelyLocked(doc, nodeId, parents)) return true
+  return protectedNodeReason(doc, nodeId, createProtectedNodeScope(doc, parents)) !== null
+}
+
+/** Fail-closed edit guard for loose paint pickers without an explicit lease target. */
+export function loosePaintEditBlocked(editor: Editor | null | undefined, nodeId?: string): boolean {
+  if (!editor) return false
+  if (editor.readOnly) return true
+  const doc = editor.state.doc
+  if (isProtectedPage(doc, editor.state.page)) return true
+  const parents = editor.parentMap(doc)
+  const scope = createProtectedNodeScope(doc, parents)
+  const ids = nodeId ? [nodeId] : editor.state.selection
+  if (!ids.length) return false
+  return ids.some(id => !!doc.nodes[id] && (
+    isEffectivelyLocked(doc, id, parents) ||
+    protectedNodeReason(doc, id, scope) !== null
+  ))
+}
+
+/** In-draft guard before mutating a node paint inside `editor.change`. */
+export function draftPaintTargetEditable(document: DesignDocument, nodeId: string): boolean {
+  if (!document.nodes[nodeId]) return false
+  if (isEffectivelyLocked(document, nodeId)) return false
+  return protectedNodeReason(document, nodeId) === null
 }

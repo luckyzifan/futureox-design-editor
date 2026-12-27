@@ -106,3 +106,10 @@ export function useEditorReadOnly(editor: Editor | null | undefined) {
   const getSnapshot = () => !!editor?.readOnly
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
+
+export function useEditorReadOnlyMessage(editor: Editor | null | undefined) {
+  const subscribe = useCallback((listener: () => void) =>
+    editor ? observeReadOnly(editor, listener) : () => {}, [editor])
+  const getSnapshot = () => editor?.readOnlyMessage ?? ''
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+}

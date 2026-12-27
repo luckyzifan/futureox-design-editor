@@ -1,8 +1,50 @@
 import type { DesignDocument, DesignNode, Matrix, Paint } from './model'
+import { validColor } from './color'
 import { cloneValue } from './draft'
 import { parseColorInput, parseHex, parsePickerColor } from './color-field'
 import { effectiveVariableModesForNode, variableValue, type DesignSystem } from './design-system'
+import { bumpPaintSchemaVersion } from './schema-features'
 import { detachSharedStyleFieldInDraft, type SharedStyleField } from './shared-style-apply'
+import { sanitizePaintValueForUnmanaged } from './unmanaged-colors'
+
+const ALLOWED_SELECTION_COLOR_PATH = /^(?:fills\.\d+\.(?:color|stops\.\d+\.color|mesh\.points\.\d+\.color)|strokes\.\d+\.paint\.(?:color|stops\.\d+\.color|mesh\.points\.\d+\.color)|effects\.\d+\.(?:color|noise\.secondaryColor|glass\.tintColor)|textRuns\.\d+\.color)$/
+const ALLOWED_SELECTION_GRADIENT_PATH = /^(?:fills\.\d+|strokes\.\d+\.paint)$/
+
+function lookupStyle(document: DesignDocument | undefined, styleId: string | undefined) {
+  const styles = document?.designSystem?.styles
+  return styleId && styles && Object.hasOwn(styles, styleId) ? styles[styleId] : undefined
+}
+
+function resolveColorSlot(node: DesignNode, path: string): { owner: Record<string, unknown>; key: string } | null {
+  if (!ALLOWED_SELECTION_COLOR_PATH.test(path)) return null
+  const segments = path.split('.')
+  const last = segments.pop()
+  if (!last) return null
+  let cursor: unknown = node
+  for (const segment of segments) {
+    if (cursor === null || cursor === undefined || typeof cursor !== 'object') return null
+    if (Array.isArray(cursor)) {
+      if (!/^\d+$/.test(segment)) return null
+      cursor = cursor[Number(segment)]
+    } else {
+      const record = cursor as Record<string, unknown>
+      if (!Object.hasOwn(record, segment)) return null
+      cursor = record[segment]
+    }
+  }
+  if (cursor === null || cursor === undefined || typeof cursor !== 'object' || Array.isArray(cursor)) return null
+  const owner = cursor as Record<string, unknown>
+  if (!Object.hasOwn(owner, last) || typeof owner[last] !== 'string') return null
+  return { owner, key: last }
+}
+
+function resolveGradientPaint(node: DesignNode, path: string): Paint | undefined {
+  if (!ALLOWED_SELECTION_GRADIENT_PATH.test(path)) return undefined
+  const parts = path.split('.')
+  if (parts[0] === 'fills') return node.fills[Number(parts[1])]
+  if (parts[0] === 'strokes' && parts[2] === 'paint') return node.strokes[Number(parts[1])]?.paint
+  return undefined
+}
 
 const DETACHABLE_STYLE_FIELDS: ReadonlySet<string> = new Set(['fills', 'strokes', 'effects', 'textStyle'])
 function selectionColorStyleField(field: string): SharedStyleField | undefined {
@@ -30,7 +72,7 @@ function resolvedSelectionStyleRef(
       node.fills[0]?.kind === 'solid' &&
       (options.includeOverriddenTextStyle || node.fills.length === 1)) {
     const textStyleId = node.styleRefs?.textStyle
-    const textStyle = textStyleId ? document?.designSystem?.styles[textStyleId] : undefined
+    const textStyle = lookupStyle(document, textStyleId)
     const value = textStyle?.kind === 'text' ? (textStyle.value as { color?: string; includeColor?: boolean } | undefined) : undefined
     if (textStyleId && value?.includeColor !== false && typeof value?.color === 'string') {
       if (options.includeOverriddenTextStyle && node.sketchTextStyleOverridden) {
@@ -45,7 +87,7 @@ function resolvedSelectionStyleRef(
   if (styleField === 'strokes' || styleField === 'effects') {
     const layerStyleId = node.styleRefs?.fills
     if (!layerStyleId) return undefined
-    const layerStyle = document?.designSystem?.styles[layerStyleId]
+    const layerStyle = lookupStyle(document, layerStyleId)
     if (
       layerStyle?.kind === 'paint' &&
       ((styleField === 'strokes' && (layerStyle.strokes?.length ?? 0) > 0) ||
@@ -187,9 +229,10 @@ export function selectionColors(
       const canonical = canonicalColor(color)
       const binding = n.bindings?.[path]
       const resolvedStyle = resolvedSelectionStyleRef(document, n, field, path)
-      const variable = separateVariables && binding && document.designSystem?.variables[binding]?.kind === 'color' ? binding : undefined
+      const variables = document.designSystem?.variables
+      const variable = separateVariables && binding && variables && Object.hasOwn(variables, binding) && variables[binding]?.kind === 'color' ? binding : undefined
       const rawStyleId = !variable && separateStyles ? resolvedStyle?.styleId : undefined
-      const styleId = rawStyleId && document.designSystem?.styles[rawStyleId] ? rawStyleId : undefined
+      const styleId = rawStyleId && lookupStyle(document, rawStyleId) ? rawStyleId : undefined
       const finiteOpacity = paintOpacity !== undefined && Number.isFinite(paintOpacity)
       const normOpacity = finiteOpacity ? Number((paintOpacity ?? 1).toFixed(4)) : 1
       const useOpacityBucket = variable ? splitVariableOpacity : splitOpacity
@@ -263,11 +306,17 @@ export function selectionColors(
 }
 
 export function replaceSelectionColor(node: DesignNode, uses: ColorUse[], color: string, detach = false, doc?: DesignDocument) {
+  const nodeUses = uses.filter(use => use.id === node.id)
+  if (!nodeUses.length) return
+  if (!validColor(color, doc ? !!doc.colorManagement : true)) throw new Error('无效颜色值')
+  for (const use of nodeUses) {
+    if (use.linked && !detach) throw new Error('请先将引用颜色转为本地颜色')
+    if (!resolveColorSlot(node, use.path)) throw new Error('选区颜色位置已变化')
+  }
   const detachedFields = new Set<string>()
   let detachedBinding = false
   let detachedStyleRefs = false
-  for (const use of uses.filter(use => use.id === node.id)) {
-    if (use.linked && !detach) throw new Error('请先将引用颜色转为本地颜色')
+  for (const use of nodeUses) {
     if (detach) {
       const bindings = node.bindings
       const hasPathBinding = !!(bindings && Object.hasOwn(bindings, use.path))
@@ -291,7 +340,7 @@ export function replaceSelectionColor(node: DesignNode, uses: ColorUse[], color:
       // styleRefs.textStyle intact (#6778).
       if (resolvedStyle && node.styleRefs?.[resolvedStyle.styleField] &&
           !(hasPathBinding && resolvedStyle.styleField === 'textStyle')) {
-        const layerStyle = doc?.designSystem?.styles[resolvedStyle.styleId]
+        const layerStyle = lookupStyle(doc, resolvedStyle.styleId)
         if (resolvedStyle.styleField === 'fills' && node.sketchLayerStyleOverridden) {
           // Local Sketch overrides already live on the node; drop only the style link
           // without clobbering existing local fills/strokes/effects.
@@ -325,12 +374,13 @@ export function replaceSelectionColor(node: DesignNode, uses: ColorUse[], color:
       }
       if (use.field === 'fills') delete node.sketchLayerStyleOverridden
     }
-    const path = use.path.split('.'), last = path.pop()
-    if (!last) throw new Error('选区颜色位置已变化')
-    let at: any = node
-    for (const key of path) at = at?.[key]
-    if (!at || typeof at[last] !== 'string') throw new Error('选区颜色位置已变化')
-    at[last] = color
+    const slot = resolveColorSlot(node, use.path)
+    if (!slot) throw new Error('选区颜色位置已变化')
+    slot.owner[slot.key] = color
+    if (doc) {
+      if (doc.colorManagement && doc.schemaVersion < 3) doc.schemaVersion = 3
+      if (use.path.startsWith('textRuns.') && doc.schemaVersion < 4) doc.schemaVersion = 4
+    }
     if (use.path.endsWith('.glass.tintColor')) {
       const effect = node.effects[Number(use.path.split('.')[1])]
       if (effect) effect.color = color
@@ -399,11 +449,8 @@ function opacityTarget(
 }
 
 function useMatchesGroupColor(node: DesignNode, use: ColorUse, groupColor: string): boolean {
-  const parts = use.path.split('.')
-  const last = parts.pop()!
-  let at: any = node
-  for (const key of parts) at = at?.[key]
-  return typeof at?.[last] === 'string' && canonicalSelectionColor(at[last]) === canonicalSelectionColor(groupColor)
+  const slot = resolveColorSlot(node, use.path)
+  return !!slot && canonicalSelectionColor(String(slot.owner[slot.key])) === canonicalSelectionColor(groupColor)
 }
 
 export function selectionColorOpacity(doc: DesignDocument, group: SelectionColor, includeGradients = false): number | 'mixed' | undefined {
@@ -593,11 +640,50 @@ export function replaceSelectionGradient(
   detach = false,
   doc?: DesignDocument,
 ) {
+  const nodeUses = uses.filter(entry => entry.id === node.id)
+  if (!nodeUses.length) return
+  if (!['solid', 'linear', 'radial', 'angular', 'diamond'].includes(nextPaint.kind)) {
+    throw new Error('无效渐变类型')
+  }
+  if (nextPaint.opacity !== undefined && (!Number.isFinite(nextPaint.opacity) || nextPaint.opacity < 0 || nextPaint.opacity > 1)) {
+    throw new Error('Invalid opacity')
+  }
+  if (nextPaint.angle !== undefined && (!Number.isFinite(nextPaint.angle) || Math.abs(nextPaint.angle) > 1e7)) {
+    throw new Error('无效渐变角度')
+  }
+  if (
+    nextPaint.transform != null &&
+    (
+      !Array.isArray(nextPaint.transform) ||
+      nextPaint.transform.length !== 6 ||
+      !nextPaint.transform.every(v => Number.isFinite(v) && Math.abs(v) <= 1e7) ||
+      Math.abs(nextPaint.transform[0] * nextPaint.transform[3] - nextPaint.transform[1] * nextPaint.transform[2]) < 1e-12
+    )
+  ) {
+    throw new Error('无效渐变变换')
+  }
+  if (!Array.isArray(nextPaint.stops) || (nextPaint.kind !== 'solid' && nextPaint.stops.length < 2)) {
+    throw new Error('渐变色标无效')
+  }
+  for (const stop of nextPaint.stops) {
+    if (!stop || !Number.isFinite(stop.offset) || stop.offset < 0 || stop.offset > 1 || !validColor(stop.color, true)) {
+      throw new Error('渐变色标无效')
+    }
+  }
+  if (nextPaint.color !== undefined && !validColor(nextPaint.color, true)) {
+    throw new Error('无效颜色值')
+  }
+  if (nextPaint.kind === 'solid' && !validColor(nextPaint.color, true)) {
+    throw new Error('无效颜色值')
+  }
+  for (const use of nodeUses) {
+    if (use.linked && !detach) throw new Error('请先将引用颜色转为本地颜色')
+    if (!resolveGradientPaint(node, use.path)) throw new Error('选区颜色位置已变化')
+  }
   const detachedFields = new Set<string>()
   let detachedBinding = false
   let detachedStyleRefs = false
-  for (const use of uses.filter(entry => entry.id === node.id)) {
-    if (use.linked && !detach) throw new Error('请先将引用颜色转为本地颜色')
+  for (const use of nodeUses) {
     if (detach) {
       const bindings = node.bindings
       if (bindings) {
@@ -617,7 +703,7 @@ export function replaceSelectionGradient(
           ? { styleField: 'fills' as const, styleId: node.styleRefs.fills }
           : undefined)
       if (resolvedStyle && node.styleRefs?.[resolvedStyle.styleField]) {
-        const layerStyle = doc?.designSystem?.styles[resolvedStyle.styleId]
+        const layerStyle = lookupStyle(doc, resolvedStyle.styleId)
         if (resolvedStyle.styleField === 'fills' && node.sketchLayerStyleOverridden) {
           delete node.styleRefs.fills
           delete node.sketchLayerStyleOverridden
@@ -642,35 +728,33 @@ export function replaceSelectionGradient(
       }
       if (use.field === 'fills') delete node.sketchLayerStyleOverridden
     }
-    const parts = use.path.split('.')
-    let target: Paint | undefined
-    if (parts[0] === 'fills') target = node.fills[Number(parts[1])]
-    else if (parts[0] === 'strokes' && parts[2] === 'paint') target = node.strokes[Number(parts[1])]?.paint
+    const target = resolveGradientPaint(node, use.path)
     if (!target) throw new Error('选区颜色位置已变化')
     target.kind = nextPaint.kind
     target.stops = cloneValue(nextPaint.stops)
     target.color = nextPaint.kind === 'solid'
       ? nextPaint.color
       : (nextPaint.stops[0]?.color ?? nextPaint.color ?? target.color)
-    if (Number.isFinite(nextPaint.angle)) target.angle = nextPaint.angle
-    if (Number.isFinite(nextPaint.opacity)) target.opacity = nextPaint.opacity
+    if (nextPaint.angle !== undefined) target.angle = nextPaint.angle
+    if (nextPaint.opacity !== undefined) target.opacity = nextPaint.opacity
     if (nextPaint.transform) {
       target.transform = [...nextPaint.transform] as Matrix
-      if (doc && doc.schemaVersion < 4) doc.schemaVersion = 4
     } else {
       delete target.transform
     }
     if (nextPaint.colorInterpolation) {
       target.colorInterpolation = nextPaint.colorInterpolation
-      if (doc && doc.schemaVersion < 38) doc.schemaVersion = 38 as typeof doc.schemaVersion
     } else {
       delete target.colorInterpolation
     }
-    if (nextPaint.spreadMethod) {
+    if (nextPaint.spreadMethod && target.kind === 'linear') {
       target.spreadMethod = nextPaint.spreadMethod
-      if (doc && doc.schemaVersion < 38) doc.schemaVersion = 38 as typeof doc.schemaVersion
     } else {
       delete target.spreadMethod
+    }
+    if (doc) {
+      if (!doc.colorManagement) sanitizePaintValueForUnmanaged(target, false)
+      bumpPaintSchemaVersion(doc, target)
     }
     detachedFields.add(use.field)
   }

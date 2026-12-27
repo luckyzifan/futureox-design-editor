@@ -21,6 +21,16 @@ import { peekChangedNodes, equalValue } from './document-patch'
 import { isEffectivelyLocked } from './layer-lock'
 import { remapUnifiedComponentPropertyReferences } from './component-property-variables'
 import { localizedRuntimeError } from './runtime-error-i18n'
+import {
+  assertComponentPropertyDefinition,
+  assertEditableComponentNodes,
+  assertInstanceNotCyclic,
+  assertUniqueNonNestedIds,
+  assertValidComponentPropertyValue,
+  hoistVariantSetProperties,
+  wouldCreateComponentCycle,
+} from './component-guards'
+import { createProtectedNodeScope, protectedNodeReason } from './protected-node'
 import { SKIPPED_ROOT_PUSH_FIELDS, isExternalLibraryComponent, promotePushedPropertyDefault, remapDetachedSubtreeReferences, splitPushableRootBindings } from './component-push-detach'
 import { assertPushSourceUnlocked, assertPushTargetsUnlocked, retainDetachedNodeBindings } from './component-detach-push-guards'
 import { findExistingImportedMaster, recordImportedComponentOrigin } from './component-import-dedup'
@@ -830,9 +840,11 @@ function ensureSchema4(d: DesignDocument) {
 }
 export function createMain(d: DesignDocument, ids: string[], page: string, figma = false): string {
   if (!ids.length) throw new Error('请先选择图层')
+  const parents = allParents(d)
+  assertUniqueNonNestedIds(d, ids, parents)
+  assertEditableComponentNodes(d, ids, parents, page)
   if (figma && ids.some((id) => d.nodes[id]?.kind === 'section'))
     throw new Error('分区不支持创建为组件')
-  const parents = allParents(d)
   const hasSubtreeMatch = (rootId: string, predicate: (node: DesignNode) => boolean): boolean => {
     const current = d.nodes[rootId]
     if (!current) return false
@@ -868,6 +880,7 @@ export function createMain(d: DesignDocument, ids: string[], page: string, figma
       if (chains.every((chain) => chain[i] === candidate)) parent = candidate
       else break
     }
+    if (d.nodes[parent]) assertEditableComponentNodes(d, [parent], parents)
     for (const id of ids) {
       for (let at = parents.get(id); at && at !== parent && d.nodes[at]; at = parents.get(at)) {
         const ancestor = d.nodes[at]
@@ -940,8 +953,17 @@ export function insertInstance(
   position: Point,
   parent?: string,
 ): string {
-  const source = d.nodes[componentId]
+  const source = Object.hasOwn(d.nodes, componentId) ? d.nodes[componentId] : undefined
   if (!source?.component) throw new Error('组件不存在')
+  const parents = allParents(d)
+  if (parent && !Object.hasOwn(d.nodes, parent)) throw new Error('目标容器不存在')
+  assertEditableComponentNodes(d, parent ? [parent] : [], parents, page)
+  if (parent) {
+    const owner = definitionOwner(d, parent, parents)
+    if (owner && wouldCreateComponentCycle(d, owner, componentId, parents, effectiveComponentProperties)) {
+      throw new Error('Cyclic component dependency')
+    }
+  }
   const n = cloneValue(source)
   n.id = uid()
   n.children = []
@@ -976,9 +998,11 @@ export function insertInstance(
   return n.id
 }
 export function detach(d: DesignDocument, id: string, previous = d) {
-  const root = d.nodes[id]
+  const root = Object.hasOwn(d.nodes, id) ? d.nodes[id] : undefined
   if (!root?.instance) return
   if (root.instanceOrigin) throw new Error('请先分离最外层实例')
+  const parents = allParents(d)
+  assertEditableComponentNodes(d, [id], parents)
   const component = d.nodes[root.instance.componentId] || previous.nodes[root.instance.componentId]
   const retainBindings = (node: DesignNode, template: DesignNode | undefined) => retainDetachedNodeBindings(d, previous, node, template)
   retainBindings(root, component)
@@ -990,7 +1014,6 @@ export function detach(d: DesignDocument, id: string, previous = d) {
   ) as Record<string, string>
   if (Object.keys(modes).length) root.variableModes = modes
   else delete root.variableModes
-  const parents = allParents(d)
   const def = definitionOwner(d, parents.get(id) || '', parents)
   const prefix = def ? (root.componentKey || id) + '/' : ''
   const overrides = root.instance.overrides || {}
@@ -1441,8 +1464,12 @@ export function remapInstance(
   return next
 }
 export function swapInstance(d: DesignDocument, id: string, target: string, sketch?: 'en'|'zh-CN', keepSize?:boolean, reveal?: boolean) {
-  const n = d.nodes[id]
+  const n = Object.hasOwn(d.nodes, id) ? d.nodes[id] : undefined
   if (!n?.instance) throw new Error('请选择实例')
+  if (!Object.hasOwn(d.nodes, target) || !d.nodes[target]?.component) throw new Error('组件不存在')
+  const swapParents = allParents(d)
+  assertEditableComponentNodes(d, n.instanceOrigin ? [id, n.instanceOrigin.owner] : [id], swapParents)
+  assertInstanceNotCyclic(d, id, target, swapParents, definitionOwner, effectiveComponentProperties)
   let forceVisible = false
   if (reveal && !n.visible) {
     if (n.instanceOrigin) {
@@ -1555,9 +1582,10 @@ function releaseInstanceSlots(d: DesignDocument, ownerId: string) {
 }
 
 export function resetInstance(d: DesignDocument, id: string) {
-  const n = d.nodes[id],
+  const n = Object.hasOwn(d.nodes, id) ? d.nodes[id] : undefined,
     owner = instanceOwner(d, id)
-  if (!owner) return
+  if (!n || !owner) return
+  assertEditableComponentNodes(d, id === owner ? [owner] : [id, owner], allParents(d))
   // A reset returns every assigned slot to its declared fallback. Assigned
   // content is preserved on the page rather than silently deleted.
   if (d.nodes[id]?.instance?.slotContents) releaseInstanceSlots(d, id)
@@ -2015,11 +2043,11 @@ export function setProperty(
   key: string,
   value: string | boolean | null | ComponentPropertyVariableAlias,
 ) {
-  const n = d.nodes[id]
-  if (!n.instance) throw new Error('请选择实例')
+  const n = Object.hasOwn(d.nodes, id) ? d.nodes[id] : undefined
+  if (!n?.instance) throw new Error('请选择实例')
   const componentId = n.instance.componentId
   const props = effectiveComponentProperties(d, componentId)
-  const p = props[key]
+  const p = Object.hasOwn(props, key) ? props[key] : undefined
   if (!p) throw new Error('组件属性不存在')
   const field = p.kind === 'text' ? 'text' : p.kind === 'boolean' ? 'visible' : 'swapComponent'
   const keys = p.unbound ? new Set<string>() : propertyOverrideKeys(d, componentId, p)
@@ -2032,6 +2060,11 @@ export function setProperty(
     if (error) throw new Error(error.message)
   } else if (unbind && p.kind !== 'text' && p.kind !== 'boolean')
     throw new Error('Only TEXT and BOOLEAN component properties can unbind a variable')
+  else if (!unbind) {
+    assertValidComponentPropertyValue(d, p.kind, value)
+    if (p.kind === 'instance-swap' && typeof value === 'string')
+      assertInstanceNotCyclic(d, id, value, allParents(d), definitionOwner, effectiveComponentProperties)
+  }
   let retained: string | boolean | undefined
   if (unbind && componentPropertyBindingVariable(d, id, key)) {
     try { retained = componentPropertyBoundValue(d, id, key, p)?.value }
@@ -2189,19 +2222,13 @@ export function defineComponentProperty(
   name: string,
   defaultValue: string | boolean,
 ): string {
-  const owner = d.nodes[componentId]
+  const owner = Object.hasOwn(d.nodes, componentId) ? d.nodes[componentId] : undefined
   if (!owner?.component) throw new Error('请选择主组件')
   const parents = allParents(d)
-  if (isEffectivelyLocked(d, componentId, parents)) throw localizedRuntimeError('图层已锁定')
-  const trimmedName = name.trim()
-  if (!trimmedName) throw new Error('请输入属性名称')
-  if (kind === 'instance-swap') {
-    const only = typeof defaultValue === 'string' ? d.nodes[defaultValue] : undefined
-    if (!only?.component) throw new Error('实例替换默认组件不存在')
-    const ownFamily = family(d, componentId)
-    if (only.id === componentId || (ownFamily && family(d, only.id)?.id === ownFamily.id))
-      throw new Error('实例替换默认组件不能来自当前组件')
-  }
+  const ownFamily = family(d, componentId, parents)
+  const trimmedName = assertComponentPropertyDefinition(
+    d, componentId, [componentId], ownFamily?.id, kind, name, defaultValue, parents, family, effectiveComponentProperties,
+  )
   const props = (owner.component.properties ??= {})
   if (Object.values(props).some(p => p.name === trimmedName)) throw new Error('属性名称已存在')
   const matched = findMatchingLayerInVariant(d, componentId, kind, '', trimmedName)
@@ -2225,20 +2252,15 @@ export function defineComponentSetProperty(
   name: string,
   defaultValue: string | boolean,
 ): string {
-  const set = d.nodes[setId]
+  const set = Object.hasOwn(d.nodes, setId) ? d.nodes[setId] : undefined
   if (!set?.componentSet) throw new Error('请选择组件集')
   const parents = allParents(d)
-  if (isEffectivelyLocked(d, setId, parents)) throw localizedRuntimeError('图层已锁定')
-  const trimmedName = name.trim()
-  if (!trimmedName) throw new Error('请输入属性名称')
-  if (kind === 'instance-swap') {
-    const only = typeof defaultValue === 'string' ? d.nodes[defaultValue] : undefined
-    if (!only?.component) throw new Error('实例替换默认组件不存在')
-    if (family(d, only.id)?.id === setId) throw new Error('实例替换默认组件不能来自当前组件集')
-  }
+  const members = variantMembers(d, set)
+  const trimmedName = assertComponentPropertyDefinition(
+    d, setId, members, setId, kind, name, defaultValue, parents, family, effectiveComponentProperties,
+  )
   const setProps = (set.componentSetProperties ??= {})
   if (Object.values(setProps).some(p => p.name === trimmedName)) throw new Error('属性名称已存在')
-  const members = variantMembers(d, set)
   const variantTargets: Record<string, string[]> = {}
   const variantValues: Record<string, string | boolean> = {}
   for (const memberId of members) {
@@ -2274,13 +2296,19 @@ export function bindLayerToComponentProperty(
   const owner = definitionOwner(d, targetId, parents)
   if (!owner || targetId === owner || d.nodes[targetId]?.instanceOrigin) return false
   const set = family(d, owner, parents)
-  if (isEffectivelyLocked(d, targetId, parents) || isEffectivelyLocked(d, owner, parents) || (set && isEffectivelyLocked(d, set.id, parents)))
+  const protectedScope = createProtectedNodeScope(d, parents)
+  if (
+    protectedNodeReason(d, targetId, protectedScope) !== null ||
+    isEffectivelyLocked(d, targetId, parents) ||
+    isEffectivelyLocked(d, owner, parents) ||
+    (set && isEffectivelyLocked(d, set.id, parents))
+  )
     return false
   stampKeys(d, owner)
   const target = d.nodes[targetId]
   const key = target?.componentKey
   if (!target || !key) return false
-  if (set?.componentSetProperties?.[propId]) {
+  if (set?.componentSetProperties && Object.hasOwn(set.componentSetProperties, propId)) {
     const prop = set.componentSetProperties[propId]
     if ((prop.kind === 'text' && target.kind !== 'text') || (prop.kind === 'instance-swap' && !target.instance)) return false
     const vt = (prop.variantTargets ??= {})
@@ -2290,7 +2318,8 @@ export function bindLayerToComponentProperty(
     delete prop.unbound
     return true
   }
-  const prop = d.nodes[owner]?.component?.properties?.[propId]
+  const ownProps = d.nodes[owner]?.component?.properties
+  const prop = ownProps && Object.hasOwn(ownProps, propId) ? ownProps[propId] : undefined
   if (!prop) return false
   if ((prop.kind === 'text' && target.kind !== 'text') || (prop.kind === 'instance-swap' && !target.instance)) return false
   if (prop.targetKey !== key) {
@@ -2548,16 +2577,20 @@ export function variantSet(
   const sketch = !!locale
   const uiLocale: 'en' | 'zh-CN' = destination?.uiLocale ?? locale ?? 'zh-CN'
   const copy = VARIANT_COPY[uiLocale]
-  if (!ids.length || ids.some((id) => !d.nodes[id]?.component)) throw new Error('请选择主组件')
   const parents = allParents(d)
+  if (!ids.length) throw new Error('请选择主组件')
+  assertUniqueNonNestedIds(d, ids, parents)
+  if (ids.some((id) => !d.nodes[id]?.component)) throw new Error('请选择主组件')
+  if (destination?.index !== undefined && (!Number.isSafeInteger(destination.index) || destination.index < 0)) {
+    throw new Error('组件集插入位置索引无效')
+  }
   const parent = destination?.parentId ?? parents.get(ids[0]) ?? page
   if (!destination?.parentId && ids.some((id) => (parents.get(id) || page) !== parent))
     throw new Error('组件必须位于同一容器')
   const parentNode = d.nodes[parent]
   const targetPage = d.pages.find((p) => p.id === parent)
   if (!parentNode && !targetPage) throw new Error('组件集父容器不存在')
-  if (ids.some((id) => isEffectivelyLocked(d, id, parents)) || (parentNode && isEffectivelyLocked(d, parent, parents)))
-    throw localizedRuntimeError('图层已锁定')
+  assertEditableComponentNodes(d, parentNode ? [...ids, parent] : ids, parents, targetPage ? parent : page)
   if (parentNode?.componentSet && !destination?.parentId) return parent
   for (let at: string | undefined = parent; at && d.nodes[at]; at = parents.get(at)) {
     if (ids.includes(at)) throw new Error('组件集不能放入所选组件内部')
@@ -2582,7 +2615,7 @@ export function variantSet(
   set.transform = multiply(inverse(pm), translate(b.x - left, b.y - top))
   const existingInTarget = ids.map((id) => list.indexOf(id)).filter((index) => index >= 0)
   const defaultAt = existingInTarget.length ? Math.min(...existingInTarget) : list.length
-  const requestedAt = destination?.index === undefined ? defaultAt : Math.max(0, Math.floor(destination.index))
+  const requestedAt = destination?.index === undefined ? defaultAt : destination.index
   for (const id of ids) {
     const oldParent = parents.get(id) ?? page
     const oldList = d.nodes[oldParent]?.children ?? d.pages.find((p) => p.id === oldParent)?.children
@@ -2628,43 +2661,8 @@ export function variantSet(
     }
     if (targets.size) overrideTargets.set(inst.id, targets)
   }
-  // Promote and unify any existing member component properties onto the component set (#3161).
-  const hoisted: Record<string, ComponentProperty> = {}
-  const propIdRemap = new Map<string, Map<string, string>>() // memberId -> (oldPropId -> setPropId)
-  const keyByNameKind = new Map<string, string>()
-  for (const id of ids) {
-    const member = d.nodes[id]
-    const ownProps = member.component?.properties
-    if (!ownProps || !Object.keys(ownProps).length) continue
-    stampKeys(d, id)
-    const remap = new Map<string, string>()
-    for (const [oldPropId, prop] of Object.entries(ownProps)) {
-      const sig = `${prop.kind}\0${prop.name}`
-      let setPropId = keyByNameKind.get(sig)
-      if (!setPropId) {
-        setPropId = Object.hasOwn(hoisted, oldPropId) ? uid() : oldPropId
-        keyByNameKind.set(sig, setPropId)
-        hoisted[setPropId] = {
-          name: prop.name,
-          kind: prop.kind,
-          targetKey: prop.targetKey,
-          ...(prop.preferredValues?.length ? { preferredValues: [...prop.preferredValues] } : {}),
-          variantTargets: {},
-          defaultValue: prop.defaultValue,
-        }
-      }
-      if (!prop.unbound && prop.targetKey) {
-        hoisted[setPropId].variantTargets![id] = [prop.targetKey, ...(prop.alsoTargets ?? [])]
-      }
-      if (prop.preferredValues?.length) {
-        const merged = new Set([...(hoisted[setPropId].preferredValues ?? []), ...prop.preferredValues])
-        hoisted[setPropId].preferredValues = [...merged]
-      }
-      remap.set(oldPropId, setPropId)
-    }
-    member.component!.properties = {}
-    propIdRemap.set(id, remap)
-  }
+  // Promote and unify any existing member component properties onto the component set (#3161, #7726).
+  const { hoisted, propIdRemap } = hoistVariantSetProperties(d, ids, stampKeys)
   if (Object.keys(hoisted).length) {
     set.componentSetProperties = hoisted
     // Remap direct and nested instances (propertyValues and componentOverrides.* bindings).
@@ -2778,17 +2776,23 @@ export function adoptDuplicatedVariant(d: DesignDocument, setId: string, sourceI
 }
 export function switchVariant(d: DesignDocument, instanceId: string, axis: string, value: string,
   sketch?: 'en' | 'zh-CN', keepSize?: boolean) {
-  const n = d.nodes[instanceId],
-    source = d.nodes[n.instance?.componentId || ''],
+  const n = Object.hasOwn(d.nodes, instanceId) ? d.nodes[instanceId] : undefined,
+    source = n?.instance?.componentId && Object.hasOwn(d.nodes, n.instance.componentId) ? d.nodes[n.instance.componentId] : undefined,
     set = source && family(d, source.id)
   if (!set) throw new Error('实例没有组件集')
-  const candidates = variantMembers(d,set).filter((id) => d.nodes[id].component!.variants[axis] === value)
+  const candidates = variantMembers(d, set).filter((id) => {
+    const variants = d.nodes[id]?.component?.variants
+    return !!variants && Object.hasOwn(variants, axis) && variants[axis] === value
+  })
   if (!candidates.length) throw new Error('没有对应的变体')
-  const props = source.component!.variants
-  const score = (id: string) =>
-    Object.entries(props).filter(
-      ([key, v]) => key !== axis && d.nodes[id].component!.variants[key] === v,
+  const props = source.component?.variants ?? {}
+  const score = (id: string) => {
+    const variants = d.nodes[id]?.component?.variants
+    if (!variants) return 0
+    return Object.entries(props).filter(
+      ([key, v]) => key !== axis && Object.hasOwn(variants, key) && variants[key] === v,
     ).length
+  }
   candidates.sort((a, b) => score(b) - score(a))
   // A variant is a component replacement. Sketch's preserve-size preference
   // must apply to it exactly like the component dropdown (#2623).

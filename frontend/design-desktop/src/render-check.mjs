@@ -1,7 +1,8 @@
 // Local validation only. Uses the production renderer/host policy without a
 // debugger, Node integration or access to the developer's normal profile.
 import path from 'node:path'
-import { readFile, stat, mkdir, writeFile, rename } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
+import { writeFileAtomic } from './atomic-replace.mjs'
 import { isAppResource } from './security.mjs'
 
 const entries = {
@@ -19,9 +20,9 @@ export function renderCheckConfig(argv, packaged = false) {
   if (packaged || !argv.includes('--desktop-isolated-profile')) throw Error('Render checks require an unpackaged isolated profile')
   if (!Object.hasOwn(entries, entry)) throw Error('Unknown render check')
   const rendererRoot = option('--desktop-render-check-root'), fixture = option('--desktop-render-check-fixture')
-  if (!rendererRoot || !path.isAbsolute(rendererRoot) || !fixture || !path.isAbsolute(fixture)) throw Error('Render checks require explicit absolute bundle and fixture paths')
+  if (!rendererRoot || rendererRoot.includes('\0') || !path.isAbsolute(rendererRoot) || !fixture || fixture.includes('\0') || !path.isAbsolute(fixture)) throw Error('Render checks require explicit absolute bundle and fixture paths')
   const query = option('--desktop-render-check-query') || ''
-  if (query.length > 4096 || /[#\r\n]/.test(query)) throw Error('Invalid render check query')
+  if (query.length > 4096 || /[#\u0000-\u001f\u007f]/.test(query)) throw Error('Invalid render check query')
   return { entry, rendererRoot, fixture, url: `design-app://app/${entries[entry]}${query ? `?${query}` : ''}` }
 }
 
@@ -65,12 +66,16 @@ export function renderCheckHandler(config, output, environment) {
     // Serialize completion too: a late earlier POST cannot replace the final report.
     const work = writes.then(async () => {
       const bytes = await boundedBody(request, image ? 16 * 1024 * 1024 : 4 * 1024 * 1024)
-      if (report && typeof JSON.parse(bytes).status !== 'string') throw Error('Invalid render check report')
+      if (report) {
+        let parsed
+        try { parsed = JSON.parse(bytes.toString('utf8')) } catch { throw Error('Invalid render check report') }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof parsed.status !== 'string') {
+          throw Error('Invalid render check report')
+        }
+      }
       if (image && !bytes.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) throw Error('Expected PNG result')
-      await mkdir(output, { recursive: true })
       const target = path.join(output, name)
-      await writeFile(`${target}.tmp`, bytes)
-      await rename(`${target}.tmp`, target)
+      await writeFileAtomic(target, bytes)
     })
     writes = work.catch(() => {}) // Keep later diagnostics writable after a failed result.
     await work

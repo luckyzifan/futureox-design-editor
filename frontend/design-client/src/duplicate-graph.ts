@@ -8,7 +8,9 @@ import { defaultNodeNames, identity, node, uid, type DesignDocument, type Design
 import { MOTION_TRACKS_SCHEMA } from './motion-tracks'
 import { allActions } from './prototype-logic'
 import { prototypeFlowsOnPage } from './prototype-flows'
+import { copyPrototypeExtendedKeys } from './prototype-key-bindings'
 import type { Interaction } from './prototype'
+import { bumpPrototypeSchemaVersion } from './schema-features'
 import { copySourceTextLayout, readSketchNodeBinding, setSketchNodeBinding, sketchInheritedCopyBindings } from './sketch-node-bindings'
 import { remapDuplicatedSliceIncludedLayerIds } from './slice-export-layers'
 import { remapPrototypeClipIds } from './prototype-clip-remap'
@@ -148,6 +150,10 @@ export function liftGeneratedCopyRoots(nodes: Record<string, DesignNode>, roots:
 
 function numberedLayer(node: DesignNode) {
   if (node.instance || node.component || node.componentSet || node.instanceOrigin) return
+  if (node.kind === 'frame' && /^[1-9]\d*$/.test(node.name)) {
+    const number = Number(node.name)
+    if (Number.isSafeInteger(number)) return { stem: '', number }
+  }
   const match = /^(.+) ([1-9]\d*)$/.exec(node.name)
   if (!match || (match[1].toLowerCase() !== node.kind && match[1] !== defaultNodeNames[node.kind])) return
   const number = Number(match[2])
@@ -179,7 +185,7 @@ export function numberFigmaSiblingCopies(doc: DesignDocument, sources: readonly 
     }
     const next = (numbers.get(name.stem) ?? name.number) + 1
     if (Number.isSafeInteger(next)) {
-      copy.name = name.stem + ' ' + next
+      copy.name = name.stem ? name.stem + ' ' + next : String(next)
       numbers.set(name.stem, next)
     }
   })
@@ -508,7 +514,7 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
   if (options.numberFigmaCopies) numberFigmaSiblingCopies(target, content.roots, roots)
   const copiedBehaviorIds: string[] = []
   if (source.prototype && !options.omitInteractions) {
-    target.prototype ??= { interactions: {} }
+    const copiedFlows: NonNullable<DesignDocument['prototype']>['flows'] = []
     if (source.prototype.flows?.length) {
       const usedFlowNamesByPage = new Map<string, Set<string>>()
       const flowNamesForPage = (pageId: string | undefined) => {
@@ -524,24 +530,37 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
         }
         return names
       }
-      const flows = source.prototype.flows.flatMap(flow => {
+      for (const flow of source.prototype.flows) {
         const startNode = ids.get(flow.startNode)
-        if (!startNode) return []
+        if (!startNode) continue
         const flowPageId = resolveTargetPageId(startNode)
         const name = allocateUniqueFlowName(flow.name, flowNamesForPage(flowPageId))
-        return [{ ...cloneValue(flow), id: uid(), name, startNode }]
-      })
-      if (flows.length) (target.prototype.flows ??= []).push(...flows)
+        copiedFlows.push({ ...cloneValue(flow), id: uid(), name, startNode })
+      }
     }
+    const copiedInteractions: [string, string, Interaction[]][] = []
     for (const [id, events] of Object.entries(source.prototype.interactions)) {
       if (!ids.has(id)) continue
       const copiedId = ids.get(id)
       if (!copiedId) continue
-      copiedBehaviorIds.push(copiedId)
       const copiedEvents = cloneValue(events)
       remapCopiedPrototypeTargets(copiedEvents, ids)
-      target.prototype.interactions[copiedId] = copiedEvents
+      copiedInteractions.push([id, copiedId, copiedEvents])
     }
+    if (copiedFlows.length || copiedInteractions.length) {
+      target.prototype ??= { interactions: {} }
+      if (copiedFlows.length) (target.prototype.flows ??= []).push(...copiedFlows)
+      for (const [, copiedId, copiedEvents] of copiedInteractions) {
+        copiedBehaviorIds.push(copiedId)
+        target.prototype.interactions[copiedId] = copiedEvents
+      }
+    }
+    for (const [origId, copiedId] of ids) {
+      copyPrototypeExtendedKeys(source, origId, target, copiedId)
+    }
+  }
+  if ((source.prototype && !options.omitInteractions && target.prototype) || copiedOverrideEvents.length) {
+    bumpPrototypeSchemaVersion(target, copiedOverrideEvents.flat())
   }
   const clipIdMap = new Map<string, string>()
   if (source.animations?.length) {

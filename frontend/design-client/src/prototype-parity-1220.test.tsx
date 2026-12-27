@@ -282,7 +282,7 @@ describe('Deliverable 4: Figma Prototyping Parity', () => {
       {
         ...paint('#000000'),
         kind: 'image',
-        image: 'data:image/png;base64,iVBORw0KGgo=',
+        image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
         video: `data:video/mp4;base64,${ftypMp4}`,
         videoSettings: { autoplay: true, loop: false, muted: true },
       },

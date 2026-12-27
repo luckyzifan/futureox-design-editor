@@ -1,4 +1,4 @@
-import { blendModes, effect, isIdentityImageAdjust, paint, stroke, type Effect, type ImageAdjust, type Matrix, type Paint, type Stroke } from '../../model'
+import { MAX_GRADIENT_STOPS, blendModes, effect, isIdentityImageAdjust, paint, stroke, type Effect, type ImageAdjust, type Matrix, type Paint, type Stroke } from '../../model'
 import { figmaColorToDocumentColor, figmaColorToOpaqueColor, hexToFigmaColor, type FigmaColorSpace } from './colors'
 import { PluginApiError } from './errors'
 import { bytesFromDataUrl, dataUrlForImage, imageContentId } from './images'
@@ -99,6 +99,7 @@ function mapFill(value: unknown, images?: Map<string, PluginImage>, colorSpace: 
   if (gradientKind) {
     const stops = fill.gradientStops
     if (!Array.isArray(stops) || stops.length < 2) throw new PluginApiError('invalid_value', `${String(type)} needs at least two gradientStops`)
+    if (stops.length > MAX_GRADIENT_STOPS) throw new PluginApiError('invalid_value', `${String(type)} supports at most ${MAX_GRADIENT_STOPS} gradientStops`)
     const mapped = stops.map(stop => {
       const item = record(stop, 'gradientStop')
       const rawPos = typeof item.position === 'number' && Number.isFinite(item.position)

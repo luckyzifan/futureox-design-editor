@@ -496,8 +496,9 @@ function __installSketchCocoaPanel(options) {
   function inlinePanelLocalScripts(html, resourceName) {
     let count = 0
     let totalChars = 0
-    const pattern = /<script\b([^>]*?)\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)')([^>]*)>([\s\S]*?)<\/script\s*>/gi
+    const pattern = /<!--[\s\S]*?(?:-->|$)|<script\b([^>]*?)\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)')([^>]*)>([\s\S]*?)<\/script\s*>/gi
     return html.replace(pattern, function (match, before, doubleQuoted, singleQuoted, after) {
+      if (match.slice(0, 4) === '<!--') return match
       const sourceRef = String(doubleQuoted != null ? doubleQuoted : (singleQuoted != null ? singleQuoted : ''))
       if (count >= MAX_INLINE_SCRIPTS) return match
       if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(sourceRef)) return match
@@ -517,7 +518,8 @@ function __installSketchCocoaPanel(options) {
   function inlinePanelLocalStyles(html, resourceName) {
     let count = 0
     let totalChars = 0
-    return html.replace(/<link\b([^>]*)>/gi, function (match, attrs) {
+    return html.replace(/<!--[\s\S]*?(?:-->|$)|<link\b([^>]*)>/gi, function (match, attrs) {
+      if (match.slice(0, 4) === '<!--') return match
       if (!/\brel\s*=\s*(?:"stylesheet"|'stylesheet'|stylesheet)(?:\s|$|\/)/i.test(attrs)) return match
       const href = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs)
       if (!href) return match
@@ -562,16 +564,24 @@ function __installSketchCocoaPanel(options) {
       '})();'
   }
 
-  function injectPanelHead(html, injections) {
-    const headMatch = /<head\b[^>]*>/i.exec(html)
-    if (headMatch) {
-      const at = headMatch.index + headMatch[0].length
-      return html.slice(0, at) + injections + html.slice(at)
+  function findTagEndOutsideComments(html, tagName) {
+    const pattern = new RegExp('<!--[\\s\\S]*?(?:-->|$)|<' + tagName + '\\b[^>]*>', 'gi')
+    let match
+    while ((match = pattern.exec(html)) !== null) {
+      if (match[0].slice(0, 4) === '<!--') continue
+      return match.index + match[0].length
     }
-    const htmlMatch = /<html\b[^>]*>/i.exec(html)
-    if (htmlMatch) {
-      const at = htmlMatch.index + htmlMatch[0].length
-      return html.slice(0, at) + '<head>' + injections + '</head>' + html.slice(at)
+    return -1
+  }
+
+  function injectPanelHead(html, injections) {
+    const headAt = findTagEndOutsideComments(html, 'head')
+    if (headAt >= 0) {
+      return html.slice(0, headAt) + injections + html.slice(headAt)
+    }
+    const htmlAt = findTagEndOutsideComments(html, 'html')
+    if (htmlAt >= 0) {
+      return html.slice(0, htmlAt) + '<head>' + injections + '</head>' + html.slice(htmlAt)
     }
     return '<head>' + injections + '</head>' + html
   }
@@ -650,37 +660,44 @@ function __installSketchCocoaPanel(options) {
     if (st.closed || st.closing) return
     st.closing = true
     const delegate = st.delegate
-    if (askFirst && delegate && typeof delegate['windowShouldClose:'] === 'function') {
-      const shouldClose = delegate['windowShouldClose:'](panel)
-      if (!shouldClose) { st.closing = false; return }
-    }
-    const wasVisible = st.visible
-    st.closed = true
-    st.closing = false
-    st.visible = false
-    st.key = false
-    const webState = st.webview && st.webview.__sketchWebViewState
-    if (webState && webState.pendingEvals) {
-      const pending = webState.pendingEvals
-      webState.pendingEvals = Object.create(null)
-      Object.keys(pending).forEach(function (id) {
-        try { pending[id](undefined, new Error('plugin_closed: Sketch panel is closed')) } catch (error) { void error }
-      })
-    }
-    if (st.panelId && panels[st.panelId]) {
-      delete panels[st.panelId]
-      activePanelCount = Math.max(0, activePanelCount - 1)
-    }
-    st.panelId = null
-    if (st.uiPublished) {
-      st.uiPublished = false
-      try { host('uiClose', null) } catch (error) { void error }
-    }
-    if (wasVisible && delegate && typeof delegate['windowDidResignKey:'] === 'function') {
-      delegate['windowDidResignKey:'](panel)
-    }
-    if (delegate && typeof delegate['windowWillClose:'] === 'function') {
-      delegate['windowWillClose:'](panel)
+    try {
+      if (askFirst && delegate && typeof delegate['windowShouldClose:'] === 'function') {
+        const shouldClose = delegate['windowShouldClose:'](panel)
+        if (!shouldClose) return
+      }
+      const wasVisible = st.visible
+      st.closed = true
+      st.visible = false
+      st.key = false
+      const webState = st.webview && st.webview.__sketchWebViewState
+      if (webState && webState.pendingEvals) {
+        const pending = webState.pendingEvals
+        webState.pendingEvals = Object.create(null)
+        Object.keys(pending).forEach(function (id) {
+          try { pending[id](undefined, new Error('plugin_closed: Sketch panel is closed')) } catch (error) { void error }
+        })
+      }
+      if (st.panelId && panels[st.panelId]) {
+        delete panels[st.panelId]
+        activePanelCount = Math.max(0, activePanelCount - 1)
+      }
+      st.panelId = null
+      if (webState) {
+        webState.panelId = null
+        webState.uiPublished = false
+      }
+      if (st.uiPublished) {
+        st.uiPublished = false
+        try { host('uiClose', null) } catch (error) { void error }
+      }
+      if (wasVisible && delegate && typeof delegate['windowDidResignKey:'] === 'function') {
+        delegate['windowDidResignKey:'](panel)
+      }
+      if (delegate && typeof delegate['windowWillClose:'] === 'function') {
+        delegate['windowWillClose:'](panel)
+      }
+    } finally {
+      st.closing = false
     }
   }
 
@@ -1021,7 +1038,8 @@ function __installSketchCocoaPanel(options) {
     if (!panel) throw new Error('invalid_value: Sketch panel webview is not attached to an NSPanel')
     const panelState = panel.__state
     if (panelState.closed) throw new Error('plugin_closed: Sketch panel is closed')
-    if (activePanelCount >= MAX_PANELS) throw new Error('plugin_limit: Too many open Sketch panels')
+    const alreadyRegistered = Boolean(state.panelId && panels[state.panelId])
+    if (!alreadyRegistered && activePanelCount >= MAX_PANELS) throw new Error('plugin_limit: Too many open Sketch panels')
     const resourceName = resolvePanelResourceName(location)
     if (!resourceName) throw new Error('unsupported_api: Sketch panel loadURL only supports bundled Contents/Resources HTML files')
     let html = readResourceText(resourceName)

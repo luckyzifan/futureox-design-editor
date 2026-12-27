@@ -1,13 +1,17 @@
 import type { Editor } from './engine'
-import type { DesignDocument, DesignNode, Paint } from './model'
+import type { DesignDocument, DesignNode, Paint, Stroke } from './model'
 import { paint, stroke } from './model'
-import { allParents, apply, inverse, worldMatrix } from './geometry'
+import { cloneValue } from './draft'
+import { allParents, apply, tryInverse, worldMatrix } from './geometry'
 import { gradientOffsetAtLocal } from './canvas-material-handles'
 import { effectiveVariableModesForNode, variableValue } from './design-system'
 import { clearBindingOverride } from './components'
 import { interfacePreference } from './interface-preference'
-import { isEffectivelyLocked } from './layer-lock'
+import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
+import { isPaintOverrideDisabled } from './node-edit-guards'
 import { createProtectedNodeScope, protectedNodeReason } from './protected-node'
+import { detachSharedStyleFieldInDraft } from './shared-style-apply'
+import { isSketchHotspot } from './sketch-hotspot'
 import { clearWholeTextRunColor } from './text'
 import { screenToWorld } from './canvas-camera'
 import { isSketchInstanceTintPaint, SKETCH_INSTANCE_TINT_ID } from './sketch-tint-fills'
@@ -107,11 +111,30 @@ function textRunVariable(doc: DesignDocument, node: DesignNode, local: { x: numb
   return undefined
 }
 
-function nearStroke(node: DesignNode, strokeWidth: number, local: { x: number; y: number }, zoom: number) {
+function nearStroke(node: DesignNode, strokeValue: Stroke, local: { x: number; y: number }, zoom: number) {
   if (node.kind === 'line' || node.kind === 'vector' || node.network) return true
-  if (local.x < 0 || local.y < 0 || local.x > node.width || local.y > node.height) return false
-  const distance = Math.min(Math.abs(local.x), Math.abs(local.y), Math.abs(local.x - node.width), Math.abs(local.y - node.height))
-  return distance <= strokeWidth / 2 + 2 / Math.max(0.0001, zoom)
+  if (!Number.isFinite(strokeValue.width) || strokeValue.width <= 0) return false
+  const pad = 2 / Math.max(0.0001, zoom)
+  let signedDist: number
+  if (node.kind === 'ellipse' && node.width > 0 && node.height > 0) {
+    const rx = node.width / 2
+    const ry = node.height / 2
+    const dx = local.x - rx
+    const dy = local.y - ry
+    const norm = Math.hypot(dx / rx, dy / ry)
+    signedDist = norm > 1e-9 ? ((norm - 1) * Math.hypot(dx, dy)) / norm : -Math.min(rx, ry)
+  } else {
+    const outX = local.x < 0 ? -local.x : local.x > node.width ? local.x - node.width : 0
+    const outY = local.y < 0 ? -local.y : local.y > node.height ? local.y - node.height : 0
+    if (outX > 0 || outY > 0) {
+      signedDist = strokeValue.join === 'miter' ? Math.max(outX, outY) : Math.hypot(outX, outY)
+    } else {
+      signedDist = -Math.min(local.x, local.y, node.width - local.x, node.height - local.y)
+    }
+  }
+  if (strokeValue.align === 'outside') return signedDist >= -pad && signedDist <= strokeValue.width + pad
+  if (strokeValue.align === 'inside') return signedDist >= -(strokeValue.width + pad) && signedDist <= pad
+  return Math.abs(signedDist) <= strokeValue.width / 2 + pad
 }
 
 /** Collapse selected paint targets onto one concrete paint path, mirroring raw sampling. */
@@ -140,14 +163,51 @@ export function applySampledVariableToNode(
   stopContext: GradientStopContext | null,
   doc: DesignDocument,
 ) {
+  const variable = doc.designSystem?.variables?.[variableId]
+  if (!variable || variable.kind !== 'color') return false
   const parents = allParents(doc)
   if (
     node.kind === 'slice' ||
     node.locked ||
+    !node.visible ||
     isEffectivelyLocked(doc, node.id, parents) ||
+    isEffectivelyHidden(doc, node.id, parents) ||
+    isSketchHotspot(doc, node) ||
     protectedNodeReason(doc, node.id, createProtectedNodeScope(doc, parents)) !== null
   ) {
     return false
+  }
+  const initialTarget = targetPaintPath(node, channel)
+  const initialChannel: PaintChannel = initialTarget?.channel ?? (node.kind === 'line' ? 'stroke' : 'fill')
+  const initialStack: 'fills' | 'strokes' = initialChannel === 'stroke' ? 'strokes' : 'fills'
+  if (isPaintOverrideDisabled(doc, node.id, parents, initialStack)) {
+    return false
+  }
+  if (!initialTarget) {
+    if (node.kind === 'line' && node.strokes.length >= 16) return false
+    if (node.kind !== 'line' && node.fills.length >= 16) return false
+  }
+  const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
+  const fillStyleId = node.styleRefs?.fills
+  const fillStyle = fillStyleId ? doc.designSystem?.styles[fillStyleId] : undefined
+  const keepSketchLayerStyle =
+    sketch &&
+    !node.instance &&
+    !node.instanceOrigin &&
+    !!fillStyleId &&
+    (initialStack === 'fills' || (!node.styleRefs?.strokes && fillStyle?.kind === 'paint' && (fillStyle.strokes?.length ?? 0) > 0))
+  if (keepSketchLayerStyle) {
+    if (!node.sketchLayerStyleOverridden && fillStyle?.kind === 'paint') {
+      if (Array.isArray(fillStyle.value) && !node.fills.length) node.fills = cloneValue(fillStyle.value as Paint[])
+      if (fillStyle.strokes?.length && !node.styleRefs?.strokes && !node.strokes.length) {
+        node.strokes = cloneValue(fillStyle.strokes)
+      }
+      if (fillStyle.effects?.length && !node.styleRefs?.effects && !node.effects.length) {
+        node.effects = cloneValue(fillStyle.effects)
+      }
+    }
+  } else if (node.styleRefs && Object.hasOwn(node.styleRefs, initialStack)) {
+    detachSharedStyleFieldInDraft(node, initialStack, doc)
   }
   const target = targetPaintPath(node, channel)
   let resolvedChannel: PaintChannel = target?.channel ?? (node.kind === 'line' ? 'stroke' : 'fill')
@@ -216,17 +276,11 @@ export function applySampledVariableToNode(
     path = `${prefix}.color`
   }
   const stack = resolvedChannel === 'stroke' ? 'strokes' : 'fills'
-  if (node.styleRefs && Object.hasOwn(node.styleRefs, stack)) {
-    delete node.styleRefs[stack]
-    if (!Object.keys(node.styleRefs).length) delete node.styleRefs
-    if (stack === 'fills') {
-      if (interfacePreference.getSnapshot().uiMode === 'sketch') {
-        node.sketchLayerStyleOverridden = true
-        if (doc.schemaVersion < 26) doc.schemaVersion = 26
-      } else {
-        delete node.sketchLayerStyleOverridden
-      }
-    }
+  if (keepSketchLayerStyle && node.styleRefs?.fills) {
+    node.sketchLayerStyleOverridden = true
+    if (doc.schemaVersion < 26) doc.schemaVersion = 26
+  } else if (node.styleRefs && Object.hasOwn(node.styleRefs, stack)) {
+    detachSharedStyleFieldInDraft(node, stack, doc)
   }
   node.bindings = { ...(node.bindings ?? {}), [path]: variableId }
   clearBindingOverride(doc, node.id, path)
@@ -271,8 +325,8 @@ export function sampleColorVariableAt(editor: Editor, host: HTMLElement, x: numb
   const node = doc.nodes[hitId]
   if (!node) return undefined
   const parents = editor.parentMap(doc)
-  let matrix: ReturnType<typeof inverse>
-  try { matrix = inverse(worldMatrix(doc, node.id, parents)) } catch { matrix = inverse([1, 0, 0, 1, 0, 0]) }
+  const matrix = tryInverse(worldMatrix(doc, node.id, parents))
+  if (!matrix) return undefined
   const point = apply(matrix, world)
   if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return undefined
   const runSource = textRunVariable(doc, node, point)
@@ -282,7 +336,7 @@ export function sampleColorVariableAt(editor: Editor, host: HTMLElement, x: numb
     .filter(({ stroke }) => stroke.visible && stroke.paint.visible && stroke.paint.opacity > 0)
   for (let i = visibleStrokes.length - 1; i >= 0; i--) {
     const { stroke, index } = visibleStrokes[i]
-    if (nearStroke(node, stroke.width, point, view.zoom)) {
+    if (nearStroke(node, stroke, point, view.zoom)) {
       const found = paintVariable(doc, node, `strokes.${index}.paint`, stroke.paint, point)
       if (found) return found
     }

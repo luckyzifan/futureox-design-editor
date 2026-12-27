@@ -47,7 +47,8 @@ const SCALAR_PATHS = new Set([
   'layout.padding.0', 'layout.padding.1', 'layout.padding.2', 'layout.padding.3',
   'radii.0', 'radii.1', 'radii.2', 'radii.3', 'cornerRadius',
 ])
-const INDEXED_PATH = /^(?:fills|strokes)\.(?:[0-9]|1[0-5])\.(?:color|opacity|paint\.color|paint\.opacity|width)$/
+const FILL_INDEXED_PATH = /^fills\.(?:[0-9]|1[0-5])\.(?:color|opacity)$/
+const STROKE_INDEXED_PATH = /^strokes\.(?:[0-9]|1[0-5])\.(?:paint\.color|paint\.opacity|width)$/
 const FILL_BINDING_PATH = /^fills\.(?:[0-9]|1[0-5])\.(?:color|opacity)$/
 const FILL_STOP_BINDING_PATH = /^fills\.(?:[0-9]|1[0-5])\.stops\.(0|[1-9]\d*)\.color$/
 const STROKE_BINDING_PATH = /^strokes\.(?:[0-9]|1[0-5])\.paint\.(?:color|opacity)$/
@@ -82,7 +83,7 @@ function parsePaintVariableAliasId(alias: unknown, label: string): string {
 /** Resolves a figma.setBoundVariable field to its kernel binding path. */
 export function variableBindPath(field: string): string {
   const path = Object.hasOwn(BIND_FIELD_PATHS, field) ? BIND_FIELD_PATHS[field] : field
-  if (!SCALAR_PATHS.has(path) && !INDEXED_PATH.test(path))
+  if (!SCALAR_PATHS.has(path) && !FILL_INDEXED_PATH.test(path) && !STROKE_INDEXED_PATH.test(path))
     throw new PluginApiError('unsupported_api', `setBoundVariable(${field}) is not available`)
   return path
 }
@@ -331,8 +332,24 @@ function buildOverlaySystem(document: DesignDocument, pending: readonly unknown[
       const col = collections[cmd.id]
       if (col) {
         col.modes = col.modes.filter(mode => mode !== cmd.mode)
+        if (col.defaultMode === cmd.mode && col.modes.length > 0) {
+          col.defaultMode = col.modes[0]
+        }
         if (col.overrides) {
           for (const modeMap of Object.values(col.overrides)) delete modeMap[cmd.mode]
+        }
+      }
+      for (const variable of Object.values(variables)) {
+        if (variable.collectionId === cmd.id) delete variable.values[cmd.mode]
+      }
+      for (const childCol of Object.values(collections)) {
+        if (childCol.extendsCollectionId !== cmd.id) continue
+        childCol.modes = childCol.modes.filter(mode => mode !== cmd.mode)
+        if (childCol.defaultMode === cmd.mode && childCol.modes.length > 0) {
+          childCol.defaultMode = childCol.modes[0]
+        }
+        if (childCol.overrides) {
+          for (const modeMap of Object.values(childCol.overrides)) delete modeMap[cmd.mode]
         }
       }
     } else if (cmd.type === 'variableCreate' && typeof cmd.id === 'string' && typeof cmd.collectionId === 'string' && typeof cmd.kind === 'string') {
@@ -508,7 +525,7 @@ function variableAlpha(
     const col = overlay.collections[cid]
     const mode = step === 0
       ? requestedMode
-      : col.modes.includes(requestedMode) ? requestedMode : col.defaultMode
+      : col.modes.includes(requestedMode) ? requestedMode : modeForScopes(scopes, cid, col)
     const overrideVal = col.overrides?.[variableId]?.[mode]
     if (overrideVal !== undefined) {
       value = overrideVal

@@ -139,7 +139,7 @@ export function nativeEditorMenuAvailability(editor: Editor, mode: UiMode, canva
 }
 export function canvasMenuItems(editor: Editor, context: ShortcutContext = { profile: getShortcutProfile(), platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode: interfacePreference.getSnapshot().uiMode, figmaDraw: interfacePreference.getSnapshot().uiMode === 'figma' && figmaDrawMode(), figmaDev: interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode(), profileExplicit: isShortcutProfileExplicit() }): CanvasMenuItem[] {
   const { doc, selection, busy, nodes, roots, parents, locks, pageWritable, selectionWritable, mutable } = menuSelection(editor)
-  const devReadOnly = context.uiMode === 'figma' && figmaDevMode()
+  const devReadOnly = context.uiMode === 'figma' && (context.figmaDev ?? figmaDevMode())
   const hasInstanceChild = nodes.some(n => !!n.instanceOrigin)
   const structurallyMutable = mutable && !hasInstanceChild
   // Desktop Figma order: clipboard, copy/paste as, stacking, group/frame,
@@ -281,7 +281,7 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
     { command: 'select-all', label: '全选', group: 'selection', disabled: !doc.pages.find((p) => p.id === editor.state.page)?.children.length },
     { command: 'zoom-fit', label: '缩放至全部内容', group: 'view', disabled: !doc.pages.find((p) => p.id === editor.state.page)?.children.length },
   )
-  if (context.uiMode === 'figma' && !context.figmaDev) {
+  if (context.uiMode === 'figma' && !devReadOnly) {
     const multiEdit = multiEditVariantsStatus(editor)
     if (multiEdit.available) items.push({
       command: 'toggle-multi-edit-variants', label: '同步编辑变体', group: 'component',
@@ -509,20 +509,18 @@ function emptyCanvasMenu(editor: Editor, context: ShortcutContext, uiMode: UiMod
   const disabled = editor.state.busy || editor.interactionActive
   const pageWritable = !disabled && !editor.readOnly && !isProtectedPage(editor.state.doc, editor.state.page)
   const pageChildren = editor.state.doc.pages.find(page => page.id === editor.state.page)?.children.length ?? 0
-  const layoutShortcut = uiMode === 'sketch'
-    ? (context.platform === 'mac' ? formatShortcutCombo('Ctrl+L', 'mac') : undefined)
-    : menuShortcut('toggle-layout-guides', context)
+  const devReadOnly = uiMode === 'figma' && (context.figmaDev ?? figmaDevMode())
   const row = (command: EditorCommand, zh: string, en: string, group: string, extra: Partial<CanvasMenuItem> = {}): CanvasMenuItem => ({
     command, group, label: text(zh, en), checked: extra.checked,
     disabled: disabled || !!extra.disabled,
     shortcut: 'shortcut' in extra ? extra.shortcut : menuShortcut(command, context),
   })
   if (uiMode === 'figma') return [
-    row('paste-here', '粘贴到此处', 'Paste here', 'clipboard', { disabled: figmaDevMode() || !pageWritable }),
+    row('paste-here', '粘贴到此处', 'Paste here', 'clipboard', { disabled: devReadOnly || !pageWritable }),
     row('select-all', '全选', 'Select all', 'selection', { disabled: !pageChildren }),
     row('check-designs', '检查设计', 'Check designs', 'component', { disabled: !pageChildren }),
     row('toggle-rulers', '标尺', 'Rulers', 'view', { checked: !!editor.state.rulers }),
-    row('toggle-layout-grids', '布局参考线', 'Layout guides', 'view', { checked: editor.state.showAuthoredLayout !== false, shortcut: layoutShortcut }),
+    row('toggle-layout-grids', '布局参考线', 'Layout guides', 'view', { checked: editor.state.showAuthoredLayout !== false, shortcut: menuShortcut('toggle-layout-guides', context) }),
     row('toggle-pixel-grid', '像素网格', 'Pixel grid', 'view', { checked: !!editor.state.pixelGrid }),
     row('toggle-outlines', '轮廓', 'Outlines', 'view', {
       checked: !!editor.state.outlines,
@@ -540,7 +538,7 @@ function emptyCanvasMenu(editor: Editor, context: ShortcutContext, uiMode: UiMod
     row('zoom-fit', '适应画布', 'Fit Canvas', 'zoom'),
     row('toggle-rulers', '显示标尺', 'Show Rulers', 'view', { checked: !!editor.state.rulers }),
     row('toggle-grid', '网格', 'Grid', 'view', { checked: !!editor.state.grid }),
-    row('toggle-layout-grids', '布局', 'Layout', 'view', { checked: uiMode === 'sketch' ? sketchLayoutShown(editor) : editor.state.showAuthoredLayout !== false, shortcut: layoutShortcut }),
+    row('toggle-layout-guides', '布局', 'Layout', 'view', { checked: sketchLayoutShown(editor), shortcut: shortcutLabel('toggle-layout-guides', context) }),
     row('set-tool-frame', '插入画框', 'Insert Frame', 'insert'),
     row('set-tool-rectangle', '矩形', 'Rectangle', 'insert'),
     row('set-tool-ellipse', '椭圆', 'Oval', 'insert'),
@@ -578,7 +576,7 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
   const { busy, selection } = editor.state
   const disabled = busy || editor.interactionActive
   const locale = interfacePreference.getSnapshot().locale
-  const devReadOnly = uiMode === 'figma' && figmaDevMode()
+  const devReadOnly = uiMode === 'figma' && (context.figmaDev ?? figmaDevMode())
   if (uiMode === 'sketch') {
     const commands = sketchSelectionCommands(editor)
     const { parents, mutable, selectionWritable, nodes: selectedNodes } = selectionState

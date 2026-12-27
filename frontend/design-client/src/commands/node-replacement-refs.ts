@@ -5,6 +5,7 @@ import { allParents, apply, inverse, multiply, toNetwork, worldMatrix } from '..
 import type { DesignDocument, DesignNode, Matrix, Paint, Sizing, Stroke } from '../model'
 import { copyPreservedSketchReplacementMetadata } from '../node-edit-guards'
 import { normalizedOverrideInteractions, type Interaction, type PrototypeAction } from '../prototype'
+import { migratePrototypeExtendedKeys } from '../prototype-key-bindings'
 import { remapSliceIncludedLayerIds } from '../slice-ref-maintenance'
 import { tryInverse } from './affine'
 
@@ -253,7 +254,9 @@ export function remapReplacedNodeReferences(
       delete interactions[oldId]
       if (moved?.length) {
         const existing = interactions[newId]
+        const existingCount = existing?.length ?? 0
         interactions[newId] = existing ? [...existing, ...moved] : moved
+        migratePrototypeExtendedKeys(draft, oldId, newId, { existingCount })
       }
     }
     if (draft.prototype.startNode === oldId && (canHostFlowStart || sourceNode?.kind !== 'frame')) {

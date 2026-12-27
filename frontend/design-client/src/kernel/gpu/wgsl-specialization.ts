@@ -76,8 +76,44 @@ function indexFunctions(code: string): Map<string, WgslFunction> {
 }
 
 const parameters = (code: string, fn: WgslFunction) => {
-  const list = code.slice(fn.paramsOpen + 1, fn.paramsClose).split(',').map(part => part.trim())
-  return list.length === 1 && !list[0] ? [] : list
+  const raw = code.slice(fn.paramsOpen + 1, fn.paramsClose)
+  const list: string[] = []
+  let angle = 0, paren = 0, bracket = 0, start = 0
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]
+    if (ch === '<') angle++
+    else if (ch === '>' && angle > 0) angle--
+    else if (ch === '(') paren++
+    else if (ch === ')' && paren > 0) paren--
+    else if (ch === '[') bracket++
+    else if (ch === ']' && bracket > 0) bracket--
+    else if (ch === ',' && angle === 0 && paren === 0 && bracket === 0) {
+      list.push(raw.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  const tail = raw.slice(start).trim()
+  if (tail || list.length > 0) list.push(tail)
+  return list.filter(Boolean)
+}
+
+function genericConstructorEnd(code: string, at: number, limit: number): number {
+  if (code[at] !== '<') return -1
+  let depth = 0
+  for (let i = at; i < limit; i++) {
+    const ch = code[i]
+    if (ch === '<') depth++
+    else if (ch === '>') {
+      if (--depth === 0) {
+        let next = i + 1
+        while (next < limit && /\s/.test(code[next])) next++
+        return code[next] === '(' ? i : -1
+      }
+    } else if (!/[A-Za-z0-9_,\s]/.test(ch)) {
+      return -1
+    }
+  }
+  return -1
 }
 
 /** Every call of an indexed function in `code`, which must be comment-free. */
@@ -90,6 +126,10 @@ function calls(code: string, functions: ReadonlyMap<string, WgslFunction>): Wgsl
     const args: string[] = [], commas: number[] = []
     let depth = 0, start = open + 1
     for (let i = open; i <= close; i++) {
+      if (code[i] === '<' && depth === 1) {
+        const genericEnd = genericConstructorEnd(code, i, close)
+        if (genericEnd > i) { i = genericEnd; continue }
+      }
       if (code[i] === '(') depth++
       else if (code[i] === ')') { if (--depth === 0) args.push(code.slice(start, i).trim()) }
       else if (code[i] === ',' && depth === 1) { args.push(code.slice(start, i).trim()); commas.push(i); start = i + 1 }
@@ -471,14 +511,35 @@ function specializer(source: string) {
     ].join('\0')
     const memo = neededCaches.get(contextKey) ?? new Map<string, boolean>()
     neededCaches.set(contextKey, memo)
+    const visiting = new Set<string>()
+    let sawCycle = false
     const needed = (fn: WgslFunction): boolean => {
       const cached = memo.get(fn.name)
       if (cached !== undefined) return cached
-      memo.set(fn.name, false)
-      const result = (bindings(fn).length > 0 && !isArgument(fn)) || callsOf(fn)
-        .some(call => { const callee = functions.get(call.callee); return !!callee && (literalCall(fn, call) || needed(callee)) })
-      memo.set(fn.name, result)
-      return result
+      if (visiting.has(fn.name)) {
+        sawCycle = true
+        return false
+      }
+      visiting.add(fn.name)
+      const cycleBefore = sawCycle
+      sawCycle = false
+      try {
+        const selfBound = bindings(fn).length > 0 && !isArgument(fn)
+        let childNeeds = false
+        for (const call of callsOf(fn)) {
+          const callee = functions.get(call.callee)
+          if (!callee) continue
+          const isLiteral = literalCall(fn, call)
+          const calleeNeeded = needed(callee)
+          if (isLiteral || calleeNeeded) childNeeds = true
+        }
+        const result = selfBound || childNeeds
+        if (!sawCycle || result) memo.set(fn.name, result)
+        return result
+      } finally {
+        visiting.delete(fn.name)
+        sawCycle = cycleBefore || sawCycle
+      }
     }
     if (!needed(entry)) return undefined
     const reachKey = entry.name + '\0' + contextKey

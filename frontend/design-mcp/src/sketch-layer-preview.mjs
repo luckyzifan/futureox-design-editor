@@ -68,7 +68,8 @@ function nativeFailure(value, message) {
 async function validatedPng(preview) {
   if (typeof preview.dataUrl !== 'string' || !preview.dataUrl.startsWith(prefix)) return false
   const encoded = preview.dataUrl.slice(prefix.length)
-  if (!encoded.length || encoded.length > maxBase64Length) return null
+  if (!encoded.length) return false
+  if (encoded.length > maxBase64Length) return null
   if (encoded.length % 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) return false
   const bytes = Buffer.from(encoded, 'base64')
   if (bytes.length !== preview.bytes || bytes.toString('base64') !== encoded || bytes.length < 45 ||
@@ -114,6 +115,8 @@ function previewResult(target, revision, p, { pageId, nodeIds, resultTarget, sou
 async function loadProtectedPages(operation, target, expectedRevision, context, check) {
   const reply = await operation.callTool(nativeDocumentTool, {
     params: {},
+    documentId: target.documentId,
+    session: target.session,
     ...(expectedRevision === undefined ? {} : { expectedRevision }),
   }, context)
   check()
@@ -157,6 +160,8 @@ export async function readSketchLayerPreview(operation, args, context, terminalS
     const captureRevision = protectedMeta.revision
     const capture = await operation.callTool(nativePreviewTool, {
       params: { format: 'png', contentsOnly: true, scale: 1, maxDimension: maxSide },
+      documentId: target.documentId,
+      session: target.session,
       ...(captureRevision === undefined ? {} : { expectedRevision: captureRevision }),
     }, context)
     check()
@@ -186,8 +191,12 @@ export async function readSketchLayerPreview(operation, args, context, terminalS
     })
   }
 
-  const read = await operation.callTool(nativeNodeTool, { params: { id: args.layerID },
-    ...(args.expectedRevision === undefined ? {} : { expectedRevision: args.expectedRevision }) }, context)
+  const read = await operation.callTool(nativeNodeTool, {
+    params: { id: args.layerID },
+    documentId: target.documentId,
+    session: target.session,
+    ...(args.expectedRevision === undefined ? {} : { expectedRevision: args.expectedRevision }),
+  }, context)
   check()
   if (read?.ok !== true) return nativeFailure(read, 'The exact layer could not be read.')
   if (read.documentId !== target.documentId || read.session !== target.session || !counter(read.revision)) return invalid('invalid_preview_snapshot', 'The native layer read did not match the authorized snapshot.')
@@ -199,8 +208,13 @@ export async function readSketchLayerPreview(operation, args, context, terminalS
   if (protectedMeta.hidden.has(layer.pageId)) {
     return invalid('layer_unavailable', 'The exact layer is not available in the authorized document.')
   }
-  const capture = await operation.callTool(nativePreviewTool, { params: { pageId: layer.pageId, nodeIds: [args.layerID],
-    format: 'png', contentsOnly: true, scale: 1, maxDimension: maxSide }, expectedRevision: read.revision }, context)
+  const capture = await operation.callTool(nativePreviewTool, {
+    params: { pageId: layer.pageId, nodeIds: [args.layerID],
+      format: 'png', contentsOnly: true, scale: 1, maxDimension: maxSide },
+    documentId: target.documentId,
+    session: target.session,
+    expectedRevision: read.revision,
+  }, context)
   check()
   if (capture?.ok !== true) return nativeFailure(capture, 'The exact layer preview could not be produced.')
   const p = capture.result

@@ -94,14 +94,14 @@ test('#4827 trashed documents do not expose the history restore bypass', async (
     listRevisions: vi.fn(async () => ({ status: 'ok', revisions: [trashed], hasMore: false })),
   } as unknown as DesktopSession
   const mount = document.createElement('div'); document.body.append(mount); const root = createRoot(mount)
-  const buttonByText = (label: string) => [...mount.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.trim() === label)
+  const buttonByText = (label: string) => [...document.body.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.trim() === label)
   try {
     await act(async () => root.render(<WorkspaceLibrary session={session} onClose={() => {}} />))
     expect(buttonByText('回收站')).toBeDefined()
     expect(listWorkspace).toHaveBeenLastCalledWith(false, 50, undefined, false)
     await act(async () => { buttonByText('回收站')?.click() })
     await vi.waitFor(() => expect(buttonByText('恢复')).toBeDefined())
-    expect(mount.textContent).toContain(trashed.name)
+    expect(document.body.textContent).toContain(trashed.name)
     expect(listWorkspace).toHaveBeenLastCalledWith(true, 50, undefined, true)
     expect(buttonByText('历史版本')).toBeUndefined()
     expect(session.listRevisions).not.toHaveBeenCalled()

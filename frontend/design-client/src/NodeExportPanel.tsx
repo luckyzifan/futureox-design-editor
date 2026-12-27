@@ -45,9 +45,11 @@ import {
   type ExportAffixMode,
 } from './export-metadata'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
 import { apply, bounds, boxPoints, worldMatrix } from './geometry'
 import { isEffectivelyLocked } from './layer-lock'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import {
   container,
   exportSuffixHasForbiddenCharacters,
@@ -352,9 +354,23 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
       if (!mounted.current) revokeLive()
     }
   }, [showLivePreview, hasSettings, node, editor.state.doc, editor.state.page, selected, figmaMode, jpegQuality, jpegMatteColor, figmaWebpLossless, figmaWebpQuality])
-  const exportLocked = isEffectivelyLocked(editor.state.doc, node.id, editor.parentMap())
-  const update=(fn:(settings:ExportSetting[], target:DesignNode, doc:import('./model').DesignDocument)=>void)=>
+  const readOnly = useEditorReadOnly(editor)
+  const exportParents = editor.parentMap(editor.state.doc)
+  const exportProtected = isProtectedPage(editor.state.doc, editor.state.page) ||
+    protectedNodeReason(editor.state.doc, node.id, createProtectedNodeScope(editor.state.doc, exportParents)) !== null
+  const exportLocked = readOnly || exportProtected || isEffectivelyLocked(editor.state.doc, node.id, exportParents)
+  const canMutateExport = () => {
+    if (busy || editor.readOnly) return false
+    const liveDoc = editor.state.doc
+    if (isProtectedPage(liveDoc, editor.state.page)) return false
+    const liveParents = editor.parentMap(liveDoc)
+    if (isEffectivelyLocked(liveDoc, node.id, liveParents)) return false
+    return protectedNodeReason(liveDoc, node.id, createProtectedNodeScope(liveDoc, liveParents)) === null
+  }
+  const update=(fn:(settings:ExportSetting[], target:DesignNode, doc:import('./model').DesignDocument)=>void)=>{
+    if(!canMutateExport())return
     editor.updateProperties([node.id],(n,doc)=>{n.exportSettings??=[];fn(n.exportSettings,n,doc)},'修改图层导出设置')
+  }
   const finishQualityScrub = (cancel: boolean, restore = true) => {
     const active = qualityScrub.current
     if (!active) return
@@ -398,7 +414,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
     }
   }, [])
   const patchSketchWebp = (patch: { webpLossless?: boolean; webpQuality?: number }) => {
-    if (!commitPendingEdits(editor)) return
+    if (!canMutateExport() || !commitPendingEdits(editor)) return
     update((settings, target, doc) => {
       settings.forEach((setting, index) => {
         if (setting.format === 'webp') setLayerExportOptions(doc, target, index, patch)
@@ -429,7 +445,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
     [editor, node.id, editor.state.doc],
   )
   const createSlice = () => {
-    if (busy || exportLocked || slicePlacementBlockedNow) return
+    if (busy || exportLocked || slicePlacementBlockedNow || !canMutateExport()) return
     createSliceFromLayer(editor, node.id)
   }
   async function generate(save: false | 'single' | 'folder' = false) {
@@ -594,7 +610,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
             ...exportPresets.map(preset => ({ value: preset.id, label: preset.name })),
           ]}
           onChange={presetId => {
-            if (!presetId || !commitPendingEdits(editor)) return
+            if (!canMutateExport() || !presetId || !commitPendingEdits(editor)) return
             const chosen = exportPresets.find(item => item.id === presetId)
             if (!chosen) return
             editor.updateProperties([node.id], (target, doc) => {
@@ -629,7 +645,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
         <button type="button" aria-label={removeFormats ? (en ? 'Remove all export settings' : '移除全部导出设置') : tr('添加图层导出设置')}
           disabled={busy || exportLocked || (removeFormats ? !hasSettings : (node.exportSettings?.length ?? 0) >= resourceLimits().maxNodeExportSettings)}
           onClick={() => {
-            if (!commitPendingEdits(editor)) return
+            if (!canMutateExport() || !commitPendingEdits(editor)) return
             if (removeFormats) editor.updateProperties([node.id],
               (target, document) => clearSketchExportFormats(document, target), '移除全部导出设置')
             else update((settings, target, document) => settings.push(nextLayerExportSetting(document, target)))
@@ -642,7 +658,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           compact
           applyDisabled={busy || exportLocked}
           onApply={preset => {
-            if (busy || exportLocked || !commitPendingEdits(editor)) return false
+            if (busy || exportLocked || !canMutateExport() || !commitPendingEdits(editor)) return false
             editor.updateProperties([node.id], (target, doc) => {
               applyExportPresetToNode(doc, target, preset)
             }, '应用导出预设')
@@ -660,7 +676,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           disabled={busy || exportLocked}
           onChange={event => {
             const checked = event.currentTarget.checked
-            if (!commitPendingEdits(editor)) return
+            if (!canMutateExport() || !commitPendingEdits(editor)) return
             editor.updateProperties([node.id], (target, doc) => {
               setSketchFrameFillIncludedInExport(doc, target, checked)
             }, '修改画板背景导出')
@@ -678,7 +694,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           disabled={busy || exportLocked}
           onChange={event => {
             const transparent = event.currentTarget.checked
-            if (!commitPendingEdits(editor)) return
+            if (!canMutateExport() || !commitPendingEdits(editor)) return
             editor.updateProperties([node.id], (target, doc) => {
               setSketchFrameFillIncludedInExport(doc, target, !transparent)
             }, '修改画板背景导出')
@@ -697,7 +713,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
             disabled={busy || exportLocked || !sliceGroupParent}
             onChange={event => {
               const checked = event.currentTarget.checked
-              if (!commitPendingEdits(editor)) return
+              if (!canMutateExport() || !commitPendingEdits(editor)) return
               editor.updateProperties([node.id], (target, doc) => {
                 setSliceExportGroupContentsOnly(doc, target, checked)
                 if (checked) setSliceLayerMode(doc, target, 1)
@@ -719,7 +735,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
             disabled={busy || exportLocked}
             onChange={event => {
               const checked = event.currentTarget.checked
-              if (!commitPendingEdits(editor)) return
+              if (!canMutateExport() || !commitPendingEdits(editor)) return
               editor.updateProperties([node.id], (target, doc) => {
                 setSliceLayerMode(doc, target, checked ? 2 : 0)
               }, '修改切片指定图层导出')
@@ -745,7 +761,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
                   className="text-button"
                   disabled={busy || exportLocked}
                   onClick={() => {
-                    if (!commitPendingEdits(editor)) return
+                    if (!canMutateExport() || !commitPendingEdits(editor)) return
                     editor.updateProperties([node.id], (target, doc) => {
                       setSliceLayerMode(doc, target, 2, [])
                     }, '清空切片指定图层')
@@ -776,7 +792,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
                         disabled={busy || exportLocked}
                         onChange={event => {
                           const checked = event.currentTarget.checked
-                          if (!commitPendingEdits(editor)) return
+                          if (!canMutateExport() || !commitPendingEdits(editor)) return
                           const nextIds = checked
                             ? [...sliceIncludedIds, item.id]
                             : sliceIncludedIds.filter(id => id !== item.id)
@@ -801,7 +817,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
             disabled={busy || exportLocked}
             onChange={event => {
               const checked = event.currentTarget.checked
-              if (!commitPendingEdits(editor)) return
+              if (!canMutateExport() || !commitPendingEdits(editor)) return
               editor.updateProperties([node.id], (target, doc) => {
                 setSliceBackgroundColor(doc, target, checked ? '#ffffff' : undefined)
               }, '修改切片背景色')
@@ -815,7 +831,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
               disabled={busy || exportLocked}
               onChange={raw => {
                 const value = normalizeMatteHex(raw)
-                if (!commitPendingEdits(editor)) return
+                if (!canMutateExport() || !commitPendingEdits(editor)) return
                 editor.updateProperties([node.id], (target, doc) => {
                   setSliceBackgroundColor(doc, target, value)
                 }, '修改切片背景色')
@@ -1208,7 +1224,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           disabled={busy || exportLocked}
           onChange={event => {
             const trim = event.currentTarget.checked
-            if (commitPendingEdits(editor)) editor.updateProperties([node.id], (target, doc) => {
+            if (canMutateExport() && commitPendingEdits(editor)) editor.updateProperties([node.id], (target, doc) => {
               setSketchExportTrim(doc, target, trim)
             }, '修剪透明像素')
           }}

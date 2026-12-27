@@ -943,7 +943,7 @@ describe('Issue #2803: Modal a11y, focus trap, Esc, & locale / UUID leaks', () =
 
     await renderEl(<AutomationDialog editor={editor} desktop={null} onClose={onClose} />)
 
-    const dialog = mount!.querySelector<HTMLElement>('[role="dialog"]')!
+    const dialog = document.body.querySelector<HTMLElement>('[role="dialog"]')!
     expect(dialog).not.toBeNull()
     expect(bgBtn.hasAttribute('inert')).toBe(true)
     expect(dialog.contains(document.activeElement)).toBe(true)
@@ -973,7 +973,7 @@ describe('Issue #2803: Modal a11y, focus trap, Esc, & locale / UUID leaks', () =
       />,
     )
 
-    const dialog = mount!.querySelector<HTMLElement>('[role="dialog"]')!
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
     expect(dialog).not.toBeNull()
     expect(dialog.getAttribute('aria-modal')).toBe('true')
     expect(dialog.getAttribute('aria-label')).toBe('Export preview')
@@ -1006,7 +1006,7 @@ describe('Issue #2803: Modal a11y, focus trap, Esc, & locale / UUID leaks', () =
 
     await renderEl(<ExportPanel editor={editor} onClose={onClose} />)
 
-    const dialog = mount!.querySelector<HTMLElement>('[role="dialog"]')!
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
     expect(dialog).not.toBeNull()
     expect(bgBtn.hasAttribute('inert')).toBe(true)
     expect(dialog.contains(document.activeElement)).toBe(true)

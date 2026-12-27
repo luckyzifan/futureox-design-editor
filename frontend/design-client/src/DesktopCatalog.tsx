@@ -1,16 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { AppSelect } from './AppSelect'
 import { FolderOpen, RefreshCw } from 'lucide-react'
 import { FileMark } from './chrome-icons'
-import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { dismissModalBackdrop, menuOverlayOwnsEscape, modalKeyDown, useModalEscape, useModalOwnership } from './modal-keyboard'
 import type { CatalogDirectory, CatalogFile, CatalogProject, DesktopBridge, DesktopResult } from './desktop'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 
 type Catalog = { projects: CatalogProject[]; directories: CatalogDirectory[]; files: CatalogFile[] }
 const emptyCatalog: Catalog = { projects: [], directories: [], files: [] }
+const DEFAULT_CATALOG_ERROR = '本机项目目录操作未能完成，请重试。'
+class CatalogUserError extends Error {}
 function checked<T>(result: DesktopResult<T>): (T & { status: 'ok' }) | undefined {
   if (result.status === 'cancelled') return undefined
-  if (result.status !== 'ok') throw new Error(`${result.message} (${result.code})`)
+  if (result.status !== 'ok') throw new CatalogUserError(result.message?.trim() || DEFAULT_CATALOG_ERROR)
   return result
 }
 
@@ -32,6 +35,8 @@ export function DesktopCatalog({ bridge, onOpen, onClose, disabled = false, susp
   const generation = useRef(0)
   const active = useRef(false)
   const mounted = useRef(false)
+  const backdrop = useRef<HTMLDivElement>(null)
+  const pointerDismissed = useRef(false)
   const close = useRef<HTMLButtonElement>(null)
   const panel = useRef<HTMLElement>(null)
   const current = (ticket: number) => mounted.current && generation.current === ticket
@@ -41,7 +46,7 @@ export function DesktopCatalog({ bridge, onOpen, onClose, disabled = false, susp
     const ticket = ++generation.current
     setBusy(true); setError(''); setNotice('')
     try { await action(ticket) } catch (cause) {
-      if (current(ticket)) setError(String(cause instanceof Error ? cause.message : cause))
+      if (current(ticket)) setError(cause instanceof CatalogUserError ? cause.message : DEFAULT_CATALOG_ERROR)
     } finally {
       if (current(ticket)) { active.current = false; setBusy(false) }
     }
@@ -54,17 +59,21 @@ export function DesktopCatalog({ bridge, onOpen, onClose, disabled = false, susp
     setSelected((id) => result.directories.some((directory) => directory.id === id) ? id : result.directories[0]?.id || '')
   }
   async function scan(directory: CatalogDirectory, ticket: number) {
-    if (!directory.directoryHandle || directory.requiresReselection) throw new Error('请通过系统对话框重新选择此目录，以恢复本次会话的访问授权。')
+    if (!directory.directoryHandle || directory.requiresReselection) throw new CatalogUserError('请通过系统对话框重新选择此目录，以恢复本次会话的访问授权。')
     // Even a failed rescan invalidates this panel's previous open eligibility.
     setScanned((old) => { const next = { ...old }; delete next[directory.id]; return next })
     const result = checked(await bridge.scanCatalogDirectory({ directoryHandle: directory.directoryHandle }))
     if (!result || !current(ticket)) return
-    if (result.directoryId !== directory.id) throw new Error('扫描响应与所选目录不一致，请重新选择目录。')
+    if (result.directoryId !== directory.id) throw new CatalogUserError('扫描响应与所选目录不一致，请重新选择目录。')
     setCatalog((old) => ({ ...old, files: [...old.files.filter((file) => file.directoryId !== directory.id), ...result.files] }))
     setScanned((old) => ({ ...old, [directory.id]: directory.directoryHandle! }))
     setNotice(result.truncated ? '目录扫描已达到上限，仅显示部分设计文件。' : `扫描完成：${result.files.length} 个设计文件`)
   }
-  useModalOwnership(panel, close, undefined, !suspended)
+  const blocked = busy || disabled
+  useModalOwnership(backdrop, close, undefined, !suspended)
+  useModalEscape(!suspended && !blocked, () => {
+    if (!blocked && !menuOverlayOwnsEscape()) onClose()
+  })
   useEffect(() => {
     mounted.current = true
     void run(refresh)
@@ -76,10 +85,15 @@ export function DesktopCatalog({ bridge, onOpen, onClose, disabled = false, susp
   const authorized = !!directory?.directoryHandle && !directory.requiresReselection
   const canOpen = authorized && scanned[selected] === directory?.directoryHandle
   const files = catalog.files.filter((file) => file.directoryId === selected)
-  const blocked = busy || disabled
-  return <div className="modal-backdrop" style={suspended ? { display: 'none' } : undefined} onPointerDown={e => { if (e.target === e.currentTarget && !blocked) onClose() }}>
-    <section ref={panel} className="remote-modal dialog-structured desktop-catalog" role="dialog" aria-modal="true" aria-labelledby="desktop-catalog-title" aria-busy={busy}
-      tabIndex={-1} onKeyDown={(event) => modalKeyDown(event, () => { if (!blocked) onClose() })}>
+  const modal = <div ref={backdrop} className="modal-backdrop" hidden={suspended} style={suspended ? { display: 'none' } : undefined}
+    onPointerDown={e => {
+      e.stopPropagation()
+      dismissModalBackdrop(e, onClose, pointerDismissed, blocked || suspended)
+    }}
+    onClick={e => dismissModalBackdrop(e, onClose, pointerDismissed, blocked || suspended)}>
+    <section ref={panel} className="remote-modal dialog-structured desktop-catalog"
+      role={suspended ? undefined : 'dialog'} aria-modal={suspended ? undefined : 'true'} aria-labelledby="desktop-catalog-title" aria-busy={busy}
+      tabIndex={-1} onKeyDown={(event) => modalKeyDown(event, () => { if (!blocked && !suspended && !menuOverlayOwnsEscape()) onClose() })}>
       <header className="dialog-header">
         <div className="dialog-header-title">
           <h2 id="desktop-catalog-title">{tr('本机项目目录')}</h2>
@@ -141,4 +155,5 @@ export function DesktopCatalog({ bridge, onOpen, onClose, disabled = false, susp
       </div>
     </section>
   </div>
+  return typeof document !== 'undefined' && document.body ? createPortal(modal, document.body) : modal
 }

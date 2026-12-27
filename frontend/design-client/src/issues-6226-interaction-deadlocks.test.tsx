@@ -214,12 +214,11 @@ async function renderSelectionPanel(editor: Editor) {
       </PendingEditContext.Provider>,
     )
   })
-  await act(async () => {
-    const combine = document.querySelector<HTMLInputElement>('input[aria-label="合并不透明度"]')
-    if (combine && !combine.checked) combine.click()
-  })
-  const slider = host.querySelector<HTMLInputElement>('input.sketch-selection-opacity-slider')
+  const slider = host.querySelector<HTMLElement>('[role="slider"].sketch-selection-opacity-slider')
   expect(slider).not.toBeNull()
+  vi.spyOn(slider!, 'getBoundingClientRect').mockReturnValue({
+    left: 0, top: 0, right: 100, bottom: 18, width: 100, height: 18, x: 0, y: 0, toJSON() {},
+  })
   return slider!
 }
 
@@ -228,8 +227,8 @@ test('selection opacity slider commits when the pointer releases over the window
   const { a, b, editor } = makeSelectionEditor()
   const slider = await renderSelectionPanel(editor)
   await act(async () => {
-    firePointer(slider, 'pointerdown', 10, 10, 7, 0)
-    setRange(slider, 55)
+    firePointer(slider, 'pointerdown', 75, 10, 7, 0)
+    firePointer(window, 'pointermove', 55, 10, 7, 0)
   })
   expect(editor.interactionActive).toBe(true)
   await act(async () => { firePointer(window, 'pointerup', 400, 400, 7, 0) })
@@ -246,8 +245,8 @@ test('selection opacity slider Escape cancels the drag and prevents the canvas g
   const slider = await renderSelectionPanel(editor)
   const before = editor.state.doc
   await act(async () => {
-    firePointer(slider, 'pointerdown', 10, 10, 8, 0)
-    setRange(slider, 25)
+    firePointer(slider, 'pointerdown', 75, 10, 8, 0)
+    firePointer(window, 'pointermove', 25, 10, 8, 0)
   })
   expect(editor.interactionActive).toBe(true)
   let escape!: KeyboardEvent
@@ -266,8 +265,8 @@ test('selection opacity slider window blur, input blur and unmount cancel instea
   const before = editor.state.doc
 
   await act(async () => {
-    firePointer(slider, 'pointerdown', 10, 10, 9, 0)
-    setRange(slider, 35)
+    firePointer(slider, 'pointerdown', 75, 10, 9, 0)
+    firePointer(window, 'pointermove', 35, 10, 9, 0)
   })
   expect(editor.interactionActive).toBe(true)
   await act(async () => { window.dispatchEvent(new Event('blur')) })
@@ -275,11 +274,11 @@ test('selection opacity slider window blur, input blur and unmount cancel instea
   expect(editor.state.doc).toBe(before)
   expect(editor.canUndo).toBe(false)
 
-  // Blurring the focused range input also cancels rather than committing.
+  // Blurring the focused slider also cancels rather than committing.
   await act(async () => { slider.focus() })
   await act(async () => {
-    firePointer(slider, 'pointerdown', 10, 10, 10, 0)
-    setRange(slider, 30)
+    firePointer(slider, 'pointerdown', 75, 10, 10, 0)
+    firePointer(window, 'pointermove', 30, 10, 10, 0)
   })
   expect(editor.interactionActive).toBe(true)
   await act(async () => { slider.blur() })
@@ -288,8 +287,8 @@ test('selection opacity slider window blur, input blur and unmount cancel instea
 
   // Unmounting the panel mid-drag releases the transaction and restores values.
   await act(async () => {
-    firePointer(slider, 'pointerdown', 10, 10, 11, 0)
-    setRange(slider, 20)
+    firePointer(slider, 'pointerdown', 75, 10, 11, 0)
+    firePointer(window, 'pointermove', 20, 10, 11, 0)
   })
   expect(editor.interactionActive).toBe(true)
   await act(async () => { root?.unmount() })

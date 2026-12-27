@@ -12,8 +12,12 @@ export function sameLayerChildren(a: readonly string[], b: readonly string[]) {
 }
 export function certifyLayerTransition(before: DesignDocument, after: DesignDocument, changed: Record<string, DesignNode | null>) {
   let topology = false, names = false, flow = false
+  const ownNode = (doc: DesignDocument, id: string): DesignNode | undefined => {
+    const candidate = projectedNode(doc, id)
+    return candidate && typeof candidate === 'object' && Array.isArray(candidate.children) ? candidate : undefined
+  }
   for (const id of Object.keys(changed)) {
-    const a = projectedNode(before,id), b = projectedNode(after,id)
+    const a = ownNode(before, id), b = ownNode(after, id)
     if (!a || !b) { topology = true; names = true; flow = true; continue }
     topology ||= !sameLayerChildren(a.children, b.children)
     names ||= a.name !== b.name

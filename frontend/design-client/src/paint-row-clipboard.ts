@@ -7,7 +7,12 @@ import { uid, type DesignDocument, type DesignNode, type Effect, type Paint, typ
 import { isValidPatternSourceInDoc } from './pattern-source-picker'
 import { isRasterReference, RASTER_REF } from './raster-assets'
 import { resourceLimits } from './resource-budget'
-import { supportsIndividualStrokes } from './schema-features'
+import {
+  bumpEffectSchemaVersion,
+  bumpPaintSchemaVersion,
+  bumpStrokeSchemaVersion,
+  supportsIndividualStrokes,
+} from './schema-features'
 import { supportsStrokeAlignment } from './stroke-profile'
 import { clearWholeTextRunColor } from './text'
 import {
@@ -768,6 +773,10 @@ export function appendCopiedPaintRow(
     node.fills.push(next)
     const index = node.fills.length - 1
     restoreCopiedRowBindings(node, field, index, copied, doc)
+    if (doc) {
+      bumpPaintSchemaVersion(doc, next)
+      if (node.bindings && Object.keys(node.bindings).length && doc.schemaVersion < 4) doc.schemaVersion = 4
+    }
     return index
   }
   if (field === 'strokes') {
@@ -783,6 +792,10 @@ export function appendCopiedPaintRow(
     node.strokes.push(next)
     const index = node.strokes.length - 1
     restoreCopiedRowBindings(node, field, index, copied, doc)
+    if (doc) {
+      bumpStrokeSchemaVersion(doc, next)
+      if (node.bindings && Object.keys(node.bindings).length && doc.schemaVersion < 4) doc.schemaVersion = 4
+    }
     return index
   }
   if (node.effects.length >= MAX_EFFECT_ROWS) return null
@@ -790,6 +803,10 @@ export function appendCopiedPaintRow(
   node.effects.push(next)
   const index = node.effects.length - 1
   restoreCopiedRowBindings(node, field, index, copied, doc)
+  if (doc) {
+    bumpEffectSchemaVersion(doc, next)
+    if (node.bindings && Object.keys(node.bindings).length && doc.schemaVersion < 4) doc.schemaVersion = 4
+  }
   return index
 }
 

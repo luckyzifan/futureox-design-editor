@@ -366,14 +366,19 @@ function resolvedNodeFills(
   doc: DesignDocument,
   node: DesignNode,
   system: DesignSystem | undefined,
-): { fills: readonly Pick<Paint, 'kind' | 'visible' | 'color' | 'opacity'>[]; styleBindings?: Record<string, string> } {
+): {
+  fills: readonly Pick<Paint, 'kind' | 'visible' | 'color' | 'opacity' | 'stops'>[]
+  styleBindings?: Record<string, string>
+  fromTextStyle?: boolean
+} {
   const paintStyle = activeSharedStyle(doc, node, system, 'fills', 'paint')
   const textStyle = node.kind === 'text' ? activeSharedStyle(doc, node, system, 'textStyle', 'text') : undefined
   const textVal = sharedStyleValueObject(textStyle)
   if (textVal && textVal.includeColor !== false && typeof textVal.color === 'string' && textVal.color.length > 0) {
     return {
-      fills: [{ kind: 'solid', color: textVal.color, opacity: 1, visible: true }],
+      fills: [{ kind: 'solid', color: textVal.color, opacity: 1, visible: true, stops: [] }],
       styleBindings: paintStyle?.bindings,
+      fromTextStyle: true,
     }
   }
   if (paintStyle && Array.isArray(paintStyle.value)) {
@@ -423,37 +428,180 @@ function effectiveTextTypography(
   return { fontSize, weight }
 }
 
-function topVisibleSolidFill(
+interface TopSolidFillInfo {
+  readonly color: Rgba
+  readonly fillIndex: number | null
+}
+
+function resolveFillOpacity(
+  node: DesignNode,
+  system: DesignSystem | undefined,
+  modes: Record<string, string>,
+  styleBindings: Record<string, string> | undefined,
+  index: number,
+  paintOpacity: number | undefined,
+): number {
+  const boundFillOpacity = resolveBoundNumber(
+    system,
+    modes,
+    node.bindings?.[`fills.${index}.opacity`],
+    styleBindings?.[`fills.${index}.opacity`],
+  )
+  return boundFillOpacity !== undefined
+    ? Math.max(0, Math.min(1, boundFillOpacity))
+    : Math.max(0, Math.min(1, paintOpacity ?? 1))
+}
+
+function topVisibleSolidFillInfo(
   doc: DesignDocument,
   node: DesignNode,
   system: DesignSystem | undefined,
   modes: Record<string, string>,
   settings: ColorSettings | undefined,
   effectiveOpacity: number,
-): Rgba | null {
-  const { fills, styleBindings } = resolvedNodeFills(doc, node, system)
+): TopSolidFillInfo | null {
+  const { fills, styleBindings, fromTextStyle } = resolvedNodeFills(doc, node, system)
   if (!Array.isArray(fills) || fills.length === 0) return null
   for (let i = fills.length - 1; i >= 0; i--) {
     const p = fills[i]
-    if (!p || !p.visible || p.kind !== 'solid') continue
+    if (!p || !p.visible) continue
+    const fillOpacity = resolveFillOpacity(node, system, modes, styleBindings, i, p.opacity)
+    const layerAlpha = Math.max(0, Math.min(1, fillOpacity * effectiveOpacity))
+    if (layerAlpha <= 0.01) continue
+    // Stop scanning if a visible non-solid fill (gradient/image/mesh/etc.) sits on top:
+    // never penetrate an occluding paint to read a covered underlying solid fill.
+    if (p.kind !== 'solid') return null
     const effectiveColor =
       resolveBoundString(system, modes, node.bindings?.[`fills.${i}.color`], styleBindings?.[`fills.${i}.color`]) ?? p.color
     const base = parseContrastColor(effectiveColor, settings)
     if (!base) continue
-    const boundFillOpacity = resolveBoundNumber(
-      system,
-      modes,
-      node.bindings?.[`fills.${i}.opacity`],
-      styleBindings?.[`fills.${i}.opacity`],
-    )
-    const fillOpacity = boundFillOpacity !== undefined
-      ? Math.max(0, Math.min(1, boundFillOpacity))
-      : (p.opacity ?? 1)
-    const alpha = Math.max(0, Math.min(1, base.a * fillOpacity * effectiveOpacity))
+    const alpha = Math.max(0, Math.min(1, base.a * layerAlpha))
     if (alpha <= 0.01) continue
-    return { r: base.r, g: base.g, b: base.b, a: alpha, ...(alpha === 1 && base.y !== undefined ? { y: base.y } : {}) }
+    return {
+      color: { r: base.r, g: base.g, b: base.b, a: alpha, ...(alpha === 1 && base.y !== undefined ? { y: base.y } : {}) },
+      fillIndex: fromTextStyle ? null : i,
+    }
   }
   return null
+}
+
+function estimateGradientSurface(
+  stops: readonly { offset: number; color: string }[],
+  layerAlpha: number,
+  baseBg: Rgba | null,
+  settings: ColorSettings | undefined,
+  composition: ContrastCompositing,
+): Rgba | null {
+  if (!Array.isArray(stops) || stops.length === 0) return null
+  const resolved: Rgba[] = []
+  for (const stop of stops) {
+    const parsed = parseContrastColor(stop?.color, settings)
+    if (!parsed) return null
+    const alpha = Math.max(0, Math.min(1, parsed.a * layerAlpha))
+    if (alpha >= 1) {
+      resolved.push({ r: parsed.r, g: parsed.g, b: parsed.b, a: 1, ...(parsed.y !== undefined ? { y: parsed.y } : {}) })
+    } else if (baseBg) {
+      resolved.push(compositeOver({ ...parsed, a: alpha }, baseBg, composition))
+    } else {
+      return null
+    }
+  }
+  let minL = Infinity
+  let maxL = -Infinity
+  let sumR = 0
+  let sumG = 0
+  let sumB = 0
+  let sumY = 0
+  let allHaveY = true
+  for (const c of resolved) {
+    const l = luminanceOf(c)
+    if (l < minL) minL = l
+    if (l > maxL) maxL = l
+    sumR += c.r
+    sumG += c.g
+    sumB += c.b
+    if (c.y !== undefined) sumY += c.y
+    else allHaveY = false
+  }
+  // If gradient spans light-to-dark (contrast across stops > 2.5:1), the background
+  // behind a child depends on spatial position — treat as unknown rather than guessing.
+  if ((maxL + 0.05) / (minL + 0.05) > 2.5) return null
+  const n = resolved.length
+  return {
+    r: sumR / n,
+    g: sumG / n,
+    b: sumB / n,
+    a: 1,
+    ...(allHaveY ? { y: sumY / n } : {}),
+  }
+}
+
+function resolveSurfaceBackground(
+  doc: DesignDocument,
+  node: DesignNode,
+  inheritedBg: Rgba | null,
+  system: DesignSystem | undefined,
+  modes: Record<string, string>,
+  settings: ColorSettings | undefined,
+  composition: ContrastCompositing,
+  effectiveOpacity: number,
+): Rgba | null {
+  const { fills, styleBindings } = resolvedNodeFills(doc, node, system)
+  if (!Array.isArray(fills) || fills.length === 0) return inheritedBg
+  let current: Rgba | null = inheritedBg
+  for (let i = 0; i < fills.length; i++) {
+    const p = fills[i]
+    if (!p || !p.visible) continue
+    const fillOpacity = resolveFillOpacity(node, system, modes, styleBindings, i, p.opacity)
+    const layerAlpha = Math.max(0, Math.min(1, fillOpacity * effectiveOpacity))
+    if (layerAlpha <= 0.01) continue
+    if (p.kind === 'solid') {
+      const effectiveColor =
+        resolveBoundString(system, modes, node.bindings?.[`fills.${i}.color`], styleBindings?.[`fills.${i}.color`]) ?? p.color
+      const base = parseContrastColor(effectiveColor, settings)
+      if (!base) continue
+      const alpha = Math.max(0, Math.min(1, base.a * layerAlpha))
+      if (alpha <= 0.01) continue
+      const solid: Rgba = { r: base.r, g: base.g, b: base.b, a: alpha, ...(alpha === 1 && base.y !== undefined ? { y: base.y } : {}) }
+      if (alpha >= 1) current = solid
+      else if (current) current = compositeOver(solid, current, composition)
+    } else if (p.kind === 'linear' || p.kind === 'radial' || p.kind === 'angular' || p.kind === 'diamond') {
+      current = estimateGradientSurface(p.stops, layerAlpha, current, settings, composition)
+    } else {
+      // Image / mesh / pattern / shader paint occludes underlying fills with spatially varying pixels.
+      current = null
+    }
+  }
+  return current
+}
+
+function minimumVisibleTextFontSize(
+  node: DesignNode,
+  baseFontSize: number,
+  system: DesignSystem | undefined,
+  modes: Record<string, string>,
+): number {
+  const runs = node.textRuns
+  if (!runs?.length) return baseFontSize
+  const text = node.text || ''
+  let minSize = Infinity
+  let end = 0
+  for (const [index, run] of runs.entries()) {
+    if (/\S/.test(text.slice(end, run.start))) {
+      minSize = Math.min(minSize, baseFontSize)
+    }
+    end = Math.max(end, run.end)
+    if (!/\S/.test(text.slice(run.start, run.end))) continue
+    const boundSize = resolveBoundNumber(system, modes, node.bindings?.[`textRuns.${index}.fontSize`])
+    const runSize = boundSize !== undefined
+      ? Math.max(1, Math.min(4096, boundSize))
+      : (typeof run.fontSize === 'number' && Number.isFinite(run.fontSize) && run.fontSize > 0 ? run.fontSize : baseFontSize)
+    minSize = Math.min(minSize, runSize)
+  }
+  if (/\S/.test(text.slice(end))) {
+    minSize = Math.min(minSize, baseFontSize)
+  }
+  return Number.isFinite(minSize) ? minSize : baseFontSize
 }
 
 /** The kernel materializes explicit run colors as their own solid paints,
@@ -516,7 +664,10 @@ export function lintDesignDocument(
   doc: DesignDocument,
   options: LintDesignOptions = {},
 ): DesignLintReport {
-  const cap = Math.max(1, Math.min(MAX_LINT_FINDINGS, options.maxFindings ?? MAX_LINT_FINDINGS))
+  const rawMaxFindings = options.maxFindings ?? MAX_LINT_FINDINGS
+  const cap = Number.isFinite(rawMaxFindings)
+    ? Math.max(1, Math.min(MAX_LINT_FINDINGS, Math.floor(rawMaxFindings)))
+    : MAX_LINT_FINDINGS
   const rawNodeBudget = options.maxScannedNodes ?? DEFAULT_MAX_SCANNED_NODES
   const maxScannedNodes = Number.isFinite(rawNodeBudget)
     ? Math.max(1, Math.min(MAX_SCANNED_NODES_CEILING, Math.floor(rawNodeBudget)))
@@ -555,9 +706,10 @@ export function lintDesignDocument(
   }
 
   const hiddenPages = protectedPageIds(doc)
+  const visiblePages = doc.pages.filter(p => !hiddenPages.has(p.id) && !pageDivider(p))
   const targetPages = options.pageId
-    ? doc.pages.filter(p => p.id === options.pageId)
-    : doc.pages.filter(p => !hiddenPages.has(p.id) && !pageDivider(p))
+    ? visiblePages.filter(p => p.id === options.pageId)
+    : visiblePages
 
   const filterSet = options.nodeIds && options.nodeIds.length > 0 ? new Set(options.nodeIds) : null
   const visited = new Set<string>()
@@ -576,7 +728,7 @@ export function lintDesignDocument(
 
   function inspectNode(
     node: DesignNode,
-    inheritedBg: Rgba,
+    inheritedBg: Rgba | null,
     inheritedModes: Record<string, string>,
     inheritedOpacity: number,
     inScope: boolean,
@@ -593,8 +745,13 @@ export function lintDesignDocument(
     const active = inScope || (filterSet ? filterSet.has(node.id) : true)
     const ownOpacity = effectiveNodeOpacity(doc, node, doc.designSystem, modes)
     const effectiveOpacity = Math.max(0, Math.min(1, inheritedOpacity * ownOpacity))
-    const ownSolid = topVisibleSolidFill(doc, node, doc.designSystem, modes, doc.colorManagement, effectiveOpacity)
-    const surfaceBg = ownSolid && node.kind !== 'text' ? compositeOver(ownSolid, inheritedBg, composition) : inheritedBg
+    // Completely transparent layers (and their subtrees) are visually invisible.
+    if (effectiveOpacity <= 0.01) return
+    const ownSolidInfo = topVisibleSolidFillInfo(doc, node, doc.designSystem, modes, doc.colorManagement, effectiveOpacity)
+    const ownSolid = ownSolidInfo?.color ?? null
+    const surfaceBg = node.kind !== 'text'
+      ? resolveSurfaceBackground(doc, node, inheritedBg, doc.designSystem, modes, doc.colorManagement, composition, effectiveOpacity)
+      : inheritedBg
 
     if (active) {
       if (scannedNodes >= maxScannedNodes) {
@@ -606,31 +763,34 @@ export function lintDesignDocument(
       // 1. Text typography, contrast, placeholder copy, and emoji overuse.
       if (node.kind === 'text') {
         const { fontSize, weight } = effectiveTextTypography(doc, node, doc.designSystem, modes)
-        if (fontSize < 12) {
+        const minFontSize = minimumVisibleTextFontSize(node, fontSize, doc.designSystem, modes)
+        if (minFontSize < 12) {
           push({
             rule: 'min-font-size',
-            severity: fontSize < 10 ? 'P0' : 'P1',
+            severity: minFontSize < 10 ? 'P0' : 'P1',
             nodeId: node.id,
             nodeName: node.name,
-            message: `Text size ${fontSize}px is below the 12px readability floor.`,
+            message: `Text size ${minFontSize}px is below the 12px readability floor.`,
             suggestion: 'Increase fontSize to at least 12px for captions or 14px for body copy.',
           })
         }
 
-        const failure = worstTextContrast(
-          doc,
-          node,
-          ownSolid,
-          inheritedBg,
-          doc.designSystem,
-          modes,
-          fontSize,
-          weight,
-          options.contrast,
-          doc.colorManagement,
-          composition,
-          effectiveOpacity,
-        )
+        const failure = inheritedBg
+          ? worstTextContrast(
+              doc,
+              node,
+              ownSolid,
+              inheritedBg,
+              doc.designSystem,
+              modes,
+              fontSize,
+              weight,
+              options.contrast,
+              doc.colorManagement,
+              composition,
+              effectiveOpacity,
+            )
+          : undefined
         if (failure) {
           const { ratio, minRatio, severity } = failure
           push({
@@ -708,7 +868,7 @@ export function lintDesignDocument(
       }
 
       // 4. Unbound hardcoded solid fill when document defines color variables.
-      if (docHasColorTokens && ownSolid && unboundColorReports < 20) {
+      if (docHasColorTokens && ownSolidInfo && unboundColorReports < 20) {
         const activePaintStyle = activeSharedStyle(doc, node, doc.designSystem, 'fills', 'paint')
         const activeTextStyle = node.kind === 'text'
           ? activeSharedStyle(doc, node, doc.designSystem, 'textStyle', 'text')
@@ -720,10 +880,18 @@ export function lintDesignDocument(
           typeof textStyleVal.color === 'string' &&
           textStyleVal.color.length > 0,
         )
+        const topIndex = ownSolidInfo.fillIndex
+        const boundColorId = topIndex !== null
+          ? (node.bindings?.[`fills.${topIndex}.color`] ?? node.bindings?.[`fills.${topIndex}`])
+          : undefined
+        const boundColorVar = boundColorId ? doc.designSystem?.variables?.[boundColorId] : undefined
+        const hasBoundTopFillColor = Boolean(
+          boundColorId && (!boundColorVar || boundColorVar.kind === 'color'),
+        )
         const hasFillBinding =
           Boolean(activePaintStyle) ||
           hasTextStyleColor ||
-          Boolean(node.bindings && Object.keys(node.bindings).some(k => k.startsWith('fills')))
+          hasBoundTopFillColor
         if (!hasFillBinding) {
           unboundColorReports += 1
           push({

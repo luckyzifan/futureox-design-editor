@@ -276,6 +276,7 @@ const DECOUPLED_COMBOS = {
     "sketch-collapse-layers": null
   },
   "other:sketch": {
+    "toggle-outlines": "Mod+Y",
     "sketch-document-settings": null,
     "sketch-toggle-agents": null,
     "sketch-start-agent-session": null,
@@ -347,6 +348,13 @@ const DECOUPLED_COMBOS = {
     "paste-as-rich-text": null
   },
   "other:figma": {
+    "toggle-outlines": "Shift+O",
+    "align-left": null,
+    "align-horizontal-center": null,
+    "align-right": null,
+    "align-top": null,
+    "align-vertical-center": null,
+    "align-bottom": null,
     "copy-as-png": null,
     "set-tool-eyedropper": "Shift+I",
     "open-layer-find": null,

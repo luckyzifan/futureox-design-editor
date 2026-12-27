@@ -29,6 +29,25 @@ fn hairline_network() -> Vec<u8> {
 }
 
 #[test]
+fn positive_thin_vector_keeps_box_and_normalized_path_scale() {
+    let input = json!({"nodeChanges":[
+        {"guid":{"sessionID":1,"localID":1},"type":"DOCUMENT","name":"Thin vectors"},
+        {"guid":{"sessionID":1,"localID":2},"type":"CANVAS","name":"Page","parentIndex":{"guid":{"sessionID":1,"localID":1},"position":"a"}},
+        {"guid":{"sessionID":1,"localID":3},"type":"VECTOR","name":"Thin","parentIndex":{"guid":{"sessionID":1,"localID":2},"position":"b"},
+            "size":{"x":14,"y":0.005},"vectorData":{"normalizedSize":{"x":14,"y":1},"vectorNetworkBlob":0}}
+    ]});
+    let mut network = hairline_network();
+    // Second vertex of the normalized network is (14, 1).
+    network[32..36].copy_from_slice(&1f32.to_le_bytes());
+    let doc = fig::document_from_canvas(&input, BTreeMap::new(), vec![network]).unwrap();
+    let node = &doc.nodes["fig-1-3"];
+    assert_eq!(node.height, 0.005);
+    let end = &node.network.as_ref().unwrap().vertices[1];
+    assert_eq!(end.x, 14.);
+    assert!((end.y - node.height).abs() < 1e-9);
+}
+
+#[test]
 fn variable_sets_aliases_and_hairline_vectors_do_not_reject_the_file() {
     let input = json!({"nodeChanges":[
         {"guid":{"sessionID":1,"localID":1},"type":"DOCUMENT","name":"Tokens"},

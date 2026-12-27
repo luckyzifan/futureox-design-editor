@@ -74,7 +74,10 @@ export function PromptContextTray({
 }) {
   const copy = TRAY_COPY[attachmentLocaleFor(locale)]
   const enabledKits = kits.filter(kit => kit.enabled)
-  const attached = attachedKitIds.slice(0, MAKE_KIT_LIMITS.maxAttachedKits)
+  const enabledKitIds = new Set(enabledKits.map(kit => kit.id))
+  const attached = attachedKitIds
+    .filter(id => enabledKitIds.has(id))
+    .slice(0, MAKE_KIT_LIMITS.maxAttachedKits)
   return (
     <div className="nomi-prompt-context-tray" data-testid="prompt-context-tray">
       <div className="nomi-kit-pill-bar" aria-label={copy.kits} data-testid="make-kit-bar">
@@ -122,15 +125,21 @@ export function PromptContextTray({
                 data-attachment-id={attachment.id}
               >
                 {preview ? (
-                  <img
-                    src={preview}
-                    alt={attachment.name}
-                    className="nomi-attach-thumb"
+                  <button
+                    type="button"
+                    className="nomi-attach-thumb-btn"
+                    aria-label={copy.openImage(attachment.name)}
                     title={attachment.kind === 'video'
                       ? `${formatAttachmentTimestamp(attachment.durationSec)} · ${copy.videoFrames(attachment.frames.length)}`
-                      : attachment.name}
+                      : copy.openImage(attachment.name)}
                     onClick={() => onPreviewImage(isImage ? attachment.data : videoFrame ?? '')}
-                  />
+                  >
+                    <img
+                      src={preview}
+                      alt={attachment.name}
+                      className="nomi-attach-thumb"
+                    />
+                  </button>
                 ) : (
                   <span className="nomi-attach-badge" aria-hidden="true">{label}</span>
                 )}

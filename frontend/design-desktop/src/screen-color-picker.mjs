@@ -51,7 +51,11 @@ export function createScreenColorPicker({
   ipcMain,
   preloadPath = SCREEN_PICK_DEFAULT_PRELOAD,
   timeoutMs = PICK_TIMEOUT_MS,
+  hideDelayMs = process.versions?.electron ? 32 : 0,
 }) {
+  const effectiveHideDelayMs = typeof hideDelayMs === 'number' && Number.isFinite(hideDelayMs) && hideDelayMs > 0
+    ? Math.min(hideDelayMs, 500)
+    : 0
   let active = false
   return async function pickScreenColor() {
     if (active) {
@@ -140,6 +144,21 @@ export function createScreenColorPicker({
             width: clamp(Math.round(area.width * scale), 1, MAX_CAPTURE_DIMENSION),
             height: clamp(Math.round(area.height * scale), 1, MAX_CAPTURE_DIMENSION),
           }
+          // Hide the translucent hint overlay before capturing the screen so
+          // sampling near the top banner reads underlying pixels, not the UI.
+          try {
+            if (!overlay.isDestroyed?.()) {
+              overlay.setOpacity?.(0)
+              overlay.hide?.()
+            }
+          } catch { /* ignore hide failure */ }
+          if (effectiveHideDelayMs > 0) {
+            await new Promise(resolveDelay => {
+              const delayTimer = setTimeout(resolveDelay, effectiveHideDelayMs)
+              delayTimer.unref?.()
+            })
+            if (settled) return
+          }
           const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize, fetchWindowIcons: false })
           if (settled) return
           if (!Array.isArray(sources) || !sources.length) throw new Error('No screen source')
@@ -169,8 +188,9 @@ export function createScreenColorPicker({
       timer = setTimeout(() => finish({ status: 'cancelled' }), timeoutMs)
       try {
         contents.setWindowOpenHandler(() => ({ action: 'deny' }))
-        contents.on('will-navigate', event => event.preventDefault())
-        contents.on('will-frame-navigate', event => event.preventDefault())
+        for (const name of ['will-navigate', 'will-frame-navigate', 'will-redirect', 'will-attach-webview']) {
+          contents.on(name, event => event.preventDefault())
+        }
         contents.once('render-process-gone', () =>
           finish({ status: 'error', code: 'SCREEN_PICK_FAILED', message: 'Screen color sampling failed' }))
         const loaded = overlay.loadURL?.(`data:text/html;charset=utf-8,${encodeURIComponent(overlayHtml)}`)

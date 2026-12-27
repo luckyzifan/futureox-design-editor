@@ -27,10 +27,14 @@ const snapshot = (extra: Partial<AssistantWindowSnapshot> = {}): AssistantWindow
 
 async function mount(next: AssistantWindowSnapshot) {
   const events: AssistantWindowEvent[] = []
+  let pushSnapshot: ((value: AssistantWindowSnapshot) => void) | undefined
   ;(window as unknown as { coreAssistant?: unknown }).coreAssistant = {
     read: async () => next,
     event: async (value: AssistantWindowEvent) => { events.push(value); return { status: 'ok' } },
-    subscribe: () => () => {},
+    subscribe: (callback: (value: AssistantWindowSnapshot) => void) => {
+      pushSnapshot = callback
+      return () => { pushSnapshot = undefined }
+    },
   }
   host = document.createElement('div')
   document.body.append(host)
@@ -39,7 +43,7 @@ async function mount(next: AssistantWindowSnapshot) {
     root!.render(<AssistantWindow />)
     await Promise.resolve()
   })
-  return { element: host, events }
+  return { element: host, events, push: (value: AssistantWindowSnapshot) => pushSnapshot?.(value) }
 }
 
 beforeEach(() => { document.body.innerHTML = '' })
@@ -56,12 +60,13 @@ test('#6010 detached window exposes stop, permission confirmation, write confirm
     id: 'p1', toolName: 'design_batch_apply', server: 'futureox-design', reason: '助手请求修改当前设计画布',
     expiresAt: Date.now() + 60_000, allowSession: true, summary: '{\n  "page": "Page 1"\n}',
   }
-  const { element, events } = await mount(snapshot({
+  const baseSnap = snapshot({
     busy: true,
     error: '供应商余额不足',
     permission,
     writeConfirmation: { pageName: '画布一', summary: ['修改标题', '调整圆角'] },
-  }))
+  })
+  const { element, events, push } = await mount(baseSnap)
 
   const alert = element.querySelector<HTMLElement>('.assistant-composer [role="alert"]')
   expect(alert?.textContent).toContain('供应商余额不足')
@@ -75,13 +80,15 @@ test('#6010 detached window exposes stop, permission confirmation, write confirm
   expect(permissionCard.textContent).toContain('design_batch_apply')
   expect(permissionCard.textContent).toContain('助手请求修改当前设计画布')
   expect(permissionCard.textContent).toContain('"page": "Page 1"')
-  const permissionButtons = [...permissionCard.querySelectorAll<HTMLButtonElement>('.nomi-perm-actions button')]
-  expect(permissionButtons).toHaveLength(3)
-  await act(async () => { permissionButtons[0].click() })
+  const getPermButtons = () => [...element.querySelectorAll<HTMLButtonElement>('.assistant-permission .nomi-perm-actions button')]
+  expect(getPermButtons()).toHaveLength(3)
+  await act(async () => { getPermButtons()[0].click() })
   expect(events).toContainEqual({ kind: 'permission-decision', decision: 'allow' })
-  await act(async () => { permissionButtons[1].click() })
+  await act(async () => { push({ ...baseSnap, permission: { ...permission, id: 'p2' } }) })
+  await act(async () => { getPermButtons()[1].click() })
   expect(events).toContainEqual({ kind: 'permission-decision', decision: 'allow-session' })
-  await act(async () => { permissionButtons[2].click() })
+  await act(async () => { push({ ...baseSnap, permission: { ...permission, id: 'p3' } }) })
+  await act(async () => { getPermButtons()[2].click() })
   expect(events).toContainEqual({ kind: 'permission-decision', decision: 'deny' })
 
   const writeConfirm = element.querySelector<HTMLElement>('.assistant-write-confirm[role="alertdialog"]')!

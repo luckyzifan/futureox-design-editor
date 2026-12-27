@@ -80,7 +80,7 @@ test('#5845 Sketch Edit > Rename carries editor-rename id and obeys editor menu 
 test('#5845 Sketch native menu dynamically disables 250+ selection/type items on empty selection and Assets view in both locales', () => {
   for (const interfaceLocale of ['en', 'zh-CN']) {
     const { template } = buildTemplate({ platform: 'darwin', interfaceMode: 'sketch', interfaceLocale })
-    const emptyCanvasCaps = allCapabilities({ canvas: true, hasPageLayers: true, canRenameAll: true })
+    const emptyCanvasCaps = allCapabilities({ canvas: true, canInsert: true, hasPageLayers: true, canRenameAll: true })
     const changed = applySketchMenuCapabilities(template, emptyCanvasCaps, {
       active: true, sketchLibraryEdit: 'none', sketchRenameFormat: true,
     })
@@ -94,7 +94,7 @@ test('#5845 Sketch native menu dynamically disables 250+ selection/type items on
       assert.equal(itemAt(template, 'Text > Bold').enabled, false)
       assert.equal(itemAt(template, 'Edit > Rename with Last Format').enabled, false)
       assert.equal(itemAt(template, 'Plugins > Developer > Copy Layer ID').enabled, false)
-      // Canvas-only tools & page-level Select All stay enabled on canvas.
+      // Insertion and page-level Select All stay enabled on an editable canvas with no selection.
       assert.equal(itemAt(template, 'Insert > Rectangle').enabled, true)
       assert.equal(itemAt(template, 'Edit > Select > Select All').enabled, true)
 
@@ -148,6 +148,10 @@ test('#5845 parseEditorMenuState validates optional sketchCapabilities fail-clos
   assert.equal(valid.sketchCapabilities.canvas, true)
   assert.equal(valid.sketchCapabilities.canBoolean, false)
 
+  const previous = allCapabilities({ canvas: true })
+  delete previous.canInsert
+  assert.equal(parseEditorMenuState({ mode: 'sketch', enabled, sketchCapabilities: previous }, editorMenuCommands).sketchCapabilities.canInsert, false)
+
   assert.throws(() => parseEditorMenuState({
     mode: 'figma', enabled, sketchCapabilities: allCapabilities({}),
   }, editorMenuCommands), TypeError)
@@ -159,6 +163,28 @@ test('#5845 parseEditorMenuState validates optional sketchCapabilities fail-clos
   assert.throws(() => parseEditorMenuState({
     mode: 'sketch', enabled, sketchCapabilities: { ...allCapabilities({}), unknownCap: true },
   }, editorMenuCommands), Error)
+})
+
+test('#7643 Windows Sketch keeps navigation available and gates insertion on writable pages', () => {
+  const { template } = buildTemplate({ platform: 'win32' })
+  const insert = [
+    'Insert > Frame', 'Insert > Rectangle', 'Insert > Text Style…',
+    'Edit > Paste > Paste', 'Edit > Paste > Paste as Rich Text', 'Edit > Paste > Paste in Place', 'Text > Insert Text',
+  ]
+  for (const canInsert of [false, true]) {
+    applySketchMenuCapabilities(template, allCapabilities({ canvas: true, hasPageLayers: true, canInsert }))
+    for (const path of insert) assert.equal(itemAt(template, path).enabled, canInsert, path)
+    assert.equal(itemAt(template, 'Edit > Select > Select All').enabled, true)
+  }
+})
+
+test('#7643 Windows native menu shortcuts follow the selected shortcut scheme', () => {
+  const { template: figma } = buildTemplate({ platform: 'win32', interfaceMode: 'figma', shortcutProfile: 'sketch-like' })
+  for (const name of ['Left', 'Horizontal Centers', 'Right', 'Top', 'Vertical Centers', 'Bottom']) {
+    assert.equal(itemAt(figma, `Arrange > Align ${name}`).accelerator, undefined)
+  }
+  const { template: sketch } = buildTemplate({ platform: 'win32', interfaceMode: 'sketch', shortcutProfile: 'figma-like' })
+  assert.equal(itemAt(sketch, 'View > Outlines').accelerator, 'CmdOrCtrl+Y')
 })
 
 test('#5845 decoupled shortcut profiles preserve user custom shortcutOverrides in native menus and linuxCommandMenu', () => {

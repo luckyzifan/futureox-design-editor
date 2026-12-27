@@ -908,9 +908,10 @@ export function createDesktopPluginHost({
       : PLUGIN_UI_BYTES
     const wildcardNetwork = hasWildcardAllowedDomain(allowedDomains)
     const pluginId = pluginDirectoryHost().pluginId(value.grant)
+    const sessionPluginId = pluginId ?? value.pluginId ?? null
     const ecosystem = pluginDirectoryHost().grantEcosystem(value.grant)
     const grant = typeof value.grant === 'string' ? value.grant : null
-    const key = activeUiKey(grant, value.pluginId ?? pluginId)
+    const key = activeUiKey(grant, sessionPluginId)
     const requestToken = ++uiOpenSequence
     const modeEpoch = interfaceModeEpoch
     if (grant) openingUiGrants.set(grant, { pluginId, ecosystem })
@@ -930,7 +931,7 @@ export function createDesktopPluginHost({
         parent: getWindow(),
         allowedDomains,
         maxUiBytes,
-        pluginId: value.pluginId ?? pluginId,
+        pluginId: sessionPluginId ?? undefined,
         pluginKey: key,
         grant: grant ?? undefined,
       })
@@ -947,7 +948,7 @@ export function createDesktopPluginHost({
         }
       }
       activeUiSessions.set(key, {
-        key, grant, pluginId, ecosystem, token: requestToken, sequence: ++activeUiSequence,
+        key, grant, pluginId: sessionPluginId, ecosystem, token: requestToken, sequence: ++activeUiSequence,
       })
       syncActiveUiSummary()
     } catch (error) {
@@ -999,9 +1000,13 @@ export function createDesktopPluginHost({
       key = grant || pluginId ? activeUiKey(grant ?? undefined, pluginId ?? undefined) : null
     }
     if (pluginId || grant) {
-      closeActiveUiEntries(entry =>
+      const closed = closeActiveUiEntries(entry =>
         (pluginId ? entry.pluginId === pluginId : true) &&
         (grant ? entry.grant === grant : true))
+      if (!closed.length && pluginUi) {
+        if (grant && !pluginId) pluginUi.close(`grant:${grant}`)
+        else if (pluginId && !grant) pluginUi.close(pluginId)
+      }
     } else {
       activeUiSessions.clear()
       syncActiveUiSummary()

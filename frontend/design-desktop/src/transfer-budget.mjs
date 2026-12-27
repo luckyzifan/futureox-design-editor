@@ -33,9 +33,14 @@ export class DesktopTransferBudget {
   // caller cannot declare a smaller charge. Uncompressed text has a known
   // UTF-8 size and the envelope excludes the document itself.
   async encodeWrite(codec, sidecar, id, method, params, input, textBytes) {
-    const bytes = textBytes === undefined ? DOCUMENT_TRANSFER_BYTES : Math.min(DOCUMENT_TRANSFER_BYTES,
+    if (textBytes !== undefined && (!Number.isSafeInteger(textBytes) || textBytes < 0))
+      throw new TypeError('Invalid desktop transfer size')
+    const responseBytes = typeof sidecar?.responseReservation === 'function'
+      ? sidecar.responseReservation(method) : 0
+    const requestBytes = textBytes === undefined ? DOCUMENT_TRANSFER_BYTES : Math.min(DOCUMENT_TRANSFER_BYTES,
       textBytes + assertDocumentSerialization({ id, method, params: { ...params, document: null }, scheduling: true },
         DOCUMENT_TRANSFER_BYTES))
+    const bytes = Math.max(requestBytes, Number.isSafeInteger(responseBytes) && responseBytes > 0 ? responseBytes : 0)
     const release = this.reserve(bytes)
     let receipt
     try {
@@ -56,9 +61,26 @@ export class DesktopTransferBudget {
     if (!Number.isSafeInteger(bytes) || bytes < 0) throw new TypeError('Invalid desktop transfer size')
     const receipt = frame && this.#encoded.get(frame)
     if (receipt) {
-      if (receipt.claimed || bytes > receipt.bytes) throw new Error('Invalid desktop frame reservation')
+      if (receipt.claimed) throw new Error('Invalid desktop frame reservation')
+      if (bytes <= receipt.bytes) {
+        receipt.claimed = true
+        return receipt.release
+      }
+      if (bytes > MAX_LANE_BYTES)
+        throw Object.assign(Error('Desktop transfer capacity busy'), { code: 'BUSY', recoverable: true })
+      const delta = bytes - receipt.bytes
+      if (delta > this.#limit - this.#bytes)
+        throw Object.assign(Error('Desktop transfer capacity busy'), { code: 'BUSY', recoverable: true })
+      this.#bytes += delta
       receipt.claimed = true
-      return receipt.release
+      let deltaLive = true
+      return () => {
+        if (deltaLive) {
+          deltaLive = false
+          this.#bytes -= delta
+        }
+        receipt.release()
+      }
     }
     // Leave room for control/cancel and bounded 512 KiB scene reads. Lane
     // admission still counts these even if a large transfer fills the pool.

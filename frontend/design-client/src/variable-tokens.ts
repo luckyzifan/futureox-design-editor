@@ -41,6 +41,8 @@ export type ImportVariableModeOptions = {
   displayP3?: 'error' | 'enable-document' | 'convert-to-srgb'
 }
 const unsafe = new Set(['__proto__', 'constructor', 'prototype'])
+const unsafeIds = new Set([...unsafe, ...Object.getOwnPropertyNames(Object.prototype)])
+const hasControlChars = (value: string) => /[\u0000-\u001f\u007f]/.test(value)
 const DTCG_TOKEN_METADATA_KEY = 'com.futureox.dtcgTokens'
 const DTCG_COLLECTION_TOKEN_METADATA_KEY = 'com.futureox.dtcgCollectionTokens'
 const supportedDtcgTypes = new Set([
@@ -106,7 +108,7 @@ export function readDtcgTokenMetadata(
   }
   for (let step = 0; step < chain.length; step++) {
     const cid = chain[step]
-    const col = system.collections[cid]
+    const col = Object.hasOwn(system.collections, cid) ? system.collections[cid] : undefined
     if (!col) continue
     const lookupMode = step === 0
       ? mode
@@ -212,7 +214,7 @@ export function writeDtcgTokenMetadata(
 /** One collection mode as a DTCG document with Figma's mode extension. */
 export function exportVariableModeTokens(doc: DesignDocument, collectionId: string, mode: string) {
   const system = doc.designSystem
-  const collection = system?.collections[collectionId]
+  const collection = system && Object.hasOwn(system.collections, collectionId) ? system.collections[collectionId] : undefined
   if (!system || !collection) throw new Error('变量集合不存在')
   if (!collection.modes.includes(mode)) throw new Error('变量模式不存在')
   const root: Record<string, unknown> = {}
@@ -292,7 +294,7 @@ export function importVariableModeTokens(
   options: ImportVariableModeOptions = {},
 ) {
   const system = doc.designSystem
-  const collection = system?.collections[collectionId]
+  const collection = system && Object.hasOwn(system.collections, collectionId) ? system.collections[collectionId] : undefined
   if (!system || !collection) throw new Error('变量集合不存在')
   let parsed: unknown
   try { parsed = JSON.parse(json.replace(/^\uFEFF/, '')) } catch { throw new Error('模式文件不是 JSON') }
@@ -307,7 +309,7 @@ export function importVariableModeTokens(
     ? fileMode
     : collection.defaultMode
   if (!mode) throw new Error('变量集合没有默认模式')
-  if (unsafe.has(mode)) throw new Error('变量模式名称无效')
+  if (unsafe.has(mode) || hasControlChars(mode)) throw new Error('变量模式名称无效')
   const tokens: ModeToken[] = []
   const styleTokens: StyleToken[] = []
   walkTokens(root, [], tokens, styleTokens)
@@ -354,7 +356,7 @@ export function importVariableModeTokens(
       if (collection.modes.length >= limit) throw new Error('变量集合已达到当前设备的模式上限')
       const descendants = collectionSubtreeIds(system, collectionId).slice(1)
       for (const childId of descendants) {
-        const child = system.collections[childId]
+        const child = Object.hasOwn(system.collections, childId) ? system.collections[childId] : undefined
         if (child && !child.modes.includes(mode) && child.modes.length >= limit) {
           throw new Error('变量集合已达到当前设备的模式上限')
         }
@@ -365,7 +367,7 @@ export function importVariableModeTokens(
       const rootOldModes = [...collection.modes]
       const rootSourceMode = rootOldModes.includes(collection.defaultMode) ? collection.defaultMode : rootOldModes[0]
       const seedCollectionMode = (targetId: string, preferredSourceMode: string) => {
-        const target = system.collections[targetId]
+        const target = Object.hasOwn(system.collections, targetId) ? system.collections[targetId] : undefined
         if (!target || target.modes.includes(mode)) return
         const oldModes = [...target.modes]
         const sourceMode = oldModes.includes(preferredSourceMode)
@@ -428,11 +430,11 @@ export function importVariableModeTokens(
       return undefined
     }
     const planned = tokens.map(token => {
-      const existingLocal = token.variableId && system.variables[token.variableId]?.collection === collectionId
+      const existingLocal = token.variableId && Object.hasOwn(system.variables, token.variableId) && system.variables[token.variableId]?.collection === collectionId
         ? token.variableId : findByName(system, collectionId, token.name, index)
       if (existingLocal) return { token, id: existingLocal, created: false, inherited: false }
       if (ancestorChain.length) {
-        const existingInherited = token.variableId && system.variables[token.variableId] &&
+        const existingInherited = token.variableId && Object.hasOwn(system.variables, token.variableId) &&
           ancestorSet.has(system.variables[token.variableId].collection)
           ? token.variableId
           : findInheritedByName(token.name)
@@ -440,7 +442,7 @@ export function importVariableModeTokens(
       }
       let id = token.variableId && !reserved.has(token.variableId) ? token.variableId : ''
       if (!id) {
-        do { id = uid() } while (reserved.has(id))
+        do { id = uid() } while (reserved.has(id) || unsafeIds.has(id))
       }
       reserved.add(id)
       return { token, id, created: true, inherited: false }
@@ -478,7 +480,7 @@ export function importVariableModeTokens(
             updatedOverrides = true
           }
           const parentId = ancestorChain[0]
-          const parentCol = parentId ? system.collections[parentId] : undefined
+          const parentCol = parentId && Object.hasOwn(system.collections, parentId) ? system.collections[parentId] : undefined
           const parentLookupMode = parentCol && parentCol.modes.includes(mode)
             ? mode
             : (parentCol?.defaultMode ?? mode)
@@ -583,11 +585,11 @@ function insertToken(root: Record<string, unknown>, parts: string[], token: Reco
 }
 
 function referenceFor(system: DesignSystem, id: string, collectionId: string, chainSet?: ReadonlySet<string>) {
-  const target = system.variables[id]
+  const target = Object.hasOwn(system.variables, id) ? system.variables[id] : undefined
   if (!target) throw new Error('别名目标不存在')
   const path = tokenParts(target.name).join('.')
   if (target.collection === collectionId || chainSet?.has(target.collection)) return `{${path}}`
-  const collection = system.collections[target.collection]?.name
+  const collection = Object.hasOwn(system.collections, target.collection) ? system.collections[target.collection]?.name : undefined
   if (!collection || /[.{}$]/.test(collection)) throw new Error(`变量「${target.name}」的集合名称不能写入别名`)
   return `{${collection}.${path}}`
 }
@@ -877,7 +879,8 @@ function walkTokens(
       if (key === '$root' && prefix.length) walkTokens(child, prefix, out, styleOut, effective, depth + 1)
       continue
     }
-    if (!key || key.includes('{') || key.includes('}')) throw new Error('模式文件格式无效')
+    if (!key || unsafe.has(key) || key.includes('/') || key.includes('{') || key.includes('}') || hasControlChars(key))
+      throw new Error('模式文件格式无效')
     walkTokens(child, [...prefix, key], out, styleOut, effective, depth + 1)
   }
 }
@@ -911,7 +914,7 @@ function readCodeSyntax(value: unknown): VariableCodeSyntax {
 }
 
 function safeId(value: unknown) {
-  if (typeof value !== 'string' || !value || value.length > 128 || unsafe.has(value) || /[\u0000-\u001f\u007f]/.test(value)) return
+  if (typeof value !== 'string' || !value || value.length > 128 || unsafeIds.has(value) || hasControlChars(value)) return
   return value
 }
 
@@ -996,12 +999,16 @@ function enableDocumentDisplayP3(doc: DesignDocument) {
   }
 }
 
-function convertDisplayP3ToSrgb(color: string) {
+function convertDisplayP3ToSrgb(color: string): string | undefined {
   const match = /^color\(\s*(?:display-p3|p3)\s+([^\s/]+)\s+([^\s/]+)\s+([^\s/]+)(?:\s*\/\s*([^\s)]+))?\s*\)$/i.exec(color.trim())
-  if (!match) return color
-  const rgb = convertEncoded([Number(match[1]), Number(match[2]), Number(match[3])], 'display-p3', 'srgb')
+  if (!match) return undefined
+  const rawChannels = [Number(match[1]), Number(match[2]), Number(match[3])]
+  if (rawChannels.some(v => !Number.isFinite(v) || Math.abs(v) > 65504)) return undefined
+  const rawAlpha = match[4] === undefined ? 1 : Number(match[4])
+  if (!Number.isFinite(rawAlpha) || rawAlpha < 0 || rawAlpha > 1) return undefined
+  const rgb = convertEncoded([rawChannels[0], rawChannels[1], rawChannels[2]], 'display-p3', 'srgb')
     .map(value => Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0)))
-  const alpha = match[4] === undefined ? 1 : Math.max(0, Math.min(1, Number(match[4])))
+  const alpha = Math.max(0, Math.min(1, rawAlpha))
   if (alpha === 1) return `#${rgb.map(value => Math.round(value * 255).toString(16).padStart(2, '0')).join('')}`
   return `color(srgb ${rgb.map(value => Math.round(value * 1e6) / 1e6).join(' ')} / ${Math.round(alpha * 1e6) / 1e6})`
 }
@@ -1014,12 +1021,14 @@ function inheritedParentValue(
   mode: string,
 ): VariableValue | undefined {
   for (const cid of ancestorChain) {
-    const col = system.collections[cid]
+    const col = Object.hasOwn(system.collections, cid) ? system.collections[cid] : undefined
     if (!col) continue
     const lookupMode = col.modes.includes(mode) ? mode : col.defaultMode
-    const ov = col.overrides?.[variableId]?.[lookupMode]
+    const ov = col.overrides && Object.hasOwn(col.overrides, variableId) && Object.hasOwn(col.overrides[variableId], lookupMode)
+      ? col.overrides[variableId][lookupMode]
+      : undefined
     if (ov !== undefined) return ov
-    if (variable.collection === cid) return variable.values[lookupMode]
+    if (variable.collection === cid) return Object.hasOwn(variable.values, lookupMode) ? variable.values[lookupMode] : undefined
   }
   return undefined
 }
@@ -1126,10 +1135,17 @@ function resolveColorString(doc: DesignDocument, name: string, raw: unknown, opt
     if (doc.colorManagement?.documentSpace !== 'display-p3') {
       const mode = options.displayP3 ?? 'error'
       if (mode === 'enable-document') {
+        if (!validColor(color, true)) throw new Error(`变量「${name}」的值无效`)
         enableDocumentDisplayP3(doc)
         return color
       }
-      if (mode === 'convert-to-srgb') return convertDisplayP3ToSrgb(color)
+      if (mode === 'convert-to-srgb') {
+        if (!validColor(color, true)) throw new Error(`变量「${name}」的值无效`)
+        const converted = convertDisplayP3ToSrgb(color)
+        if (!converted || !validColor(converted, !!doc.colorManagement)) throw new Error(`变量「${name}」的值无效`)
+        return converted
+      }
+      if (!validColor(color, true)) throw new Error(`变量「${name}」的值无效`)
       throw new Error(
         `变量「${name}」使用 Display P3 广色域颜色，但当前文档为 sRGB；` +
         '请先在文档设置中启用 Display P3 色彩管理，或使用受控的 Display P3 导入选项后再导入',
@@ -1137,7 +1153,7 @@ function resolveColorString(doc: DesignDocument, name: string, raw: unknown, opt
     }
   }
   if (validColor(color, !!doc.colorManagement)) return color
-  if (space && (colorSpaces as readonly string[]).includes(space)) {
+  if (space && (colorSpaces as readonly string[]).includes(space) && validColor(color, true)) {
     throw new Error(
       `变量「${name}」使用 ${colorSpaceName(space)} 色彩空间（${space}），当前文档色彩管理不支持该色域；` +
       '请先在文档设置中启用相应色彩管理后再导入',
@@ -1158,7 +1174,8 @@ function tokenValue(
   if (body) {
     const target = resolveAlias(system, collectionId, body, index)
     if (target) {
-      if (system.variables[target]?.kind !== token.kind) throw new Error(`别名「${token.name}」的类型不一致`)
+      const targetVar = Object.hasOwn(system.variables, target) ? system.variables[target] : undefined
+      if (targetVar?.kind !== token.kind) throw new Error(`别名「${token.name}」的类型不一致`)
       return { alias: target }
     }
     if (token.kind !== 'string') throw new Error(`找不到别名目标 {${body}}`)
@@ -1383,7 +1400,7 @@ type PlannedStyle = {
 
 function nextStyleId(system: DesignSystem) {
   let id = uid()
-  while (Object.hasOwn(system.styles, id) || unsafe.has(id)) id = uid()
+  while (Object.hasOwn(system.styles, id) || unsafeIds.has(id)) id = uid()
   return id
 }
 
@@ -1413,7 +1430,7 @@ function planImportedStyles(
       strokes = border.strokes
     }
     let existingId: string | undefined
-    if (token.styleId && system.styles[token.styleId]) {
+    if (token.styleId && Object.hasOwn(system.styles, token.styleId)) {
       if (system.styles[token.styleId].kind !== kind)
         throw new Error(`样式「${token.name}」的类型与现有样式不一致`)
       existingId = token.styleId
@@ -1438,7 +1455,7 @@ function applyImportedStyles(doc: DesignDocument, system: DesignSystem, planned:
   if (!planned.length) return
   let needsSchema12 = false
   for (const item of planned) {
-    const previous = system.styles[item.id]
+    const previous = Object.hasOwn(system.styles, item.id) ? system.styles[item.id] : undefined
     const next: DesignSystem['styles'][string] = {
       ...(previous ?? {}),
       name: item.name,
@@ -1471,7 +1488,7 @@ function applyImportedStyles(doc: DesignDocument, system: DesignSystem, planned:
       const rawFidelity = containers.sharedStyleFidelity
       if (rawFidelity !== undefined && !isRecord(rawFidelity)) throw new Error('共享样式保真记录无效')
       const fidelity: Record<string, unknown> = isRecord(rawFidelity) ? rawFidelity : {}
-      const prior = fidelity[item.id]
+      const prior = Object.hasOwn(fidelity, item.id) ? fidelity[item.id] : undefined
       fidelity[item.id] = { ...(isRecord(prior) ? prior : {}), userDescription: item.description }
       containers.sharedStyleFidelity = fidelity
     }
@@ -1517,7 +1534,7 @@ function collectionIdByName(system: DesignSystem, name: string, index: VariableN
 function resolveAlias(system: DesignSystem, collectionId: string, body: string, index?: VariableNameIndex) {
   const direct = findByName(system, collectionId, body, index) || findDotted(system, collectionId, body, index)
   if (direct) return direct
-  const ownCollection = system.collections[collectionId]
+  const ownCollection = Object.hasOwn(system.collections, collectionId) ? system.collections[collectionId] : undefined
   if (ownCollection?.extendsCollectionId) {
     for (const ancestorId of collectionInheritanceChain(system, collectionId).slice(1)) {
       const inherited = findByName(system, ancestorId, body, index) || findDotted(system, ancestorId, body, index)
@@ -1544,25 +1561,29 @@ function dtcgColor(value: unknown): string | undefined {
   // optional `hex` is only an sRGB fallback when structured components are absent.
   if (components && components.length === 3) {
     const channel = (item: unknown): number | undefined => {
-      if (typeof item === 'number' && Number.isFinite(item)) return item
-      if (item && typeof item === 'object' && typeof (item as { value?: unknown }).value === 'number')
-        return (item as { value: number }).value
-      return undefined
+      const value = typeof item === 'number'
+        ? item
+        : (item && typeof item === 'object' && typeof (item as { value?: unknown }).value === 'number'
+          ? (item as { value: number }).value
+          : undefined)
+      return value !== undefined && Number.isFinite(value) && Math.abs(value) <= 65504 ? value : undefined
     }
     const rgb = components.map(channel)
     if (rgb.some(item => item === undefined)) return
     const channels = rgb as number[]
-    const alpha = typeof record.alpha === 'number' && Number.isFinite(record.alpha)
-      ? Math.max(0, Math.min(1, record.alpha))
-      : 1
+    let alpha = 1
+    if (record.alpha !== undefined) {
+      if (typeof record.alpha !== 'number' || !Number.isFinite(record.alpha) || record.alpha < 0 || record.alpha > 1) return
+      alpha = record.alpha
+    }
     const space = String(record.colorSpace || 'srgb').toLowerCase()
     if (space === 'display-p3' || space === 'p3')
       return `color(display-p3 ${channels.map(roundTokenNumber).join(' ')} / ${roundTokenNumber(alpha)})`
     if (space === 'srgb' || space === 'rgb') {
-      if (alpha !== 1)
+      if (alpha !== 1 || channels.some(item => item < 0 || item > 1))
         return `color(srgb ${channels.map(roundTokenNumber).join(' ')} / ${roundTokenNumber(alpha)})`
       const hex = channels
-        .map(item => Math.round(Math.max(0, Math.min(1, item)) * 255).toString(16).padStart(2, '0'))
+        .map(item => Math.round(item * 255).toString(16).padStart(2, '0'))
         .join('')
       return `#${hex}`
     }
@@ -1573,9 +1594,11 @@ function dtcgColor(value: unknown): string | undefined {
   if (typeof record.hex === 'string' && /^#[0-9a-f]{6,8}$/i.test(record.hex)) {
     const hex = record.hex.toLowerCase()
     const hexAlpha = hex.length === 9 ? parseInt(hex.slice(7, 9), 16) / 255 : 1
-    const alpha = typeof record.alpha === 'number' && Number.isFinite(record.alpha)
-      ? Math.max(0, Math.min(1, record.alpha))
-      : hexAlpha
+    let alpha = hexAlpha
+    if (record.alpha !== undefined) {
+      if (typeof record.alpha !== 'number' || !Number.isFinite(record.alpha) || record.alpha < 0 || record.alpha > 1) return
+      alpha = record.alpha
+    }
     if (alpha !== 1) {
       const channels = [1, 3, 5].map(i => roundTokenNumber(parseInt(hex.slice(i, i + 2), 16) / 255))
       return `color(srgb ${channels.join(' ')} / ${roundTokenNumber(alpha)})`

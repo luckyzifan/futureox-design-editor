@@ -77,5 +77,5 @@ test('root and descendants share presentation parsing without changing viewport 
   assert.match(source, /const pres = svgPresentation\(el, inherited, classStyles, parentOpacity\)/)
   assert.match(source, /visit\(e, frame\.children, rootPresentation\.style, 0, rootFontSize, rootPresentation\.opacity\)/)
   assert.match(source, /svgViewportTransform\(vb, frame\.width, frame\.height, root\.getAttribute\('preserveAspectRatio'\)\)/)
-  assert.match(source, /doc\.nodes\[id\]\.transform = multiply\(m, doc\.nodes\[id\]\.transform\)/)
+  assert.match(source, /const nextTransform = multiply\(m, doc\.nodes\[id\]\.transform\)[\s\S]*?doc\.nodes\[id\]\.transform = nextTransform/)
 })

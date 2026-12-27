@@ -269,7 +269,7 @@ describe('deep multi-platform recursive Dev Mode codegen', () => {
     expect(jsx).toContain('border-[color:var(--brand-accent)]')
   })
 
-  test('generates recursive SwiftUI with VStack/HStack/Grid, LinearGradient/RadialGradient, UnevenRoundedRectangle, shadow, blur, ultraThinMaterial, and iOS tokens', () => {
+  test('generates recursive SwiftUI with VStack/FutureoxHorizontalFlow/Grid, LinearGradient/RadialGradient, UnevenRoundedRectangle, shadow, blur, ultraThinMaterial, and iOS tokens', () => {
     const { doc, root, pageId } = makeRichComponentTree()
     const swift = generateDevCode(doc, {
       pageId,
@@ -279,7 +279,8 @@ describe('deep multi-platform recursive Dev Mode codegen', () => {
     })
 
     expect(swift).toContain('VStack(')
-    expect(swift).toContain('HStack(')
+    expect(swift).toContain('FutureoxHorizontalFlow(')
+    expect(swift).toContain('struct FutureoxHorizontalFlow: Layout')
     expect(swift).toContain('Grid(horizontalSpacing:')
     expect(swift).toContain('.gridCellColumns(2)')
     expect(swift).toContain('LinearGradient(stops:')

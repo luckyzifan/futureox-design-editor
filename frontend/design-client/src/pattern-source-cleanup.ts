@@ -111,7 +111,7 @@ export function cleanupDeletedNodeMetadata(doc: DesignDocument, removed: Readonl
   if (!removed.size) return
   const containers = doc.designSystem?.sketchContainers
   if (!containers) return
-  for (const key of ['nodeMetadata', 'textSourceLayouts'] as const) {
+  for (const key of ['nodeMetadata', 'textSourceLayouts', 'prototypeExtendedKeys'] as const) {
     const entries = containers[key]
     if (!entries || typeof entries !== 'object' || Array.isArray(entries)) continue
     for (const id of removed) if (Object.hasOwn(entries, id)) delete (entries as Record<string, unknown>)[id]

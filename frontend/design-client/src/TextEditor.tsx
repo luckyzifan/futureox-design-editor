@@ -154,6 +154,14 @@ function isSoftWrapBoundary(lines: readonly TextLine[], index: number): boolean 
   return index >= 0 && index + 1 < lines.length && lines[index].end === lines[index + 1].start
 }
 
+function clearTextBinding(n: DesignNode) {
+  if (!n.bindings?.text) return
+  const next = { ...n.bindings }
+  delete next.text
+  if (Object.keys(next).length) n.bindings = next
+  else delete n.bindings
+}
+
 export function TextInput({
   node,
   editor,
@@ -191,12 +199,7 @@ export function TextInput({
         return false
       }
       const replace = (n: DesignNode, doc: DesignDocument) => {
-        if (n.bindings?.text) {
-          const next = { ...n.bindings }
-          delete next.text
-          if (Object.keys(next).length) n.bindings = next
-          else delete n.bindings
-        }
+        clearTextBinding(n)
         updateTextLayerTitle(n, value.current)
         const source = replaceText(n, value.current, sourceFonts(doc, n))
         storeRemappedSourceFonts(doc, n.id, source)
@@ -589,6 +592,7 @@ export function CanvasTextEditor({
             if (resource) doc.fonts = withFontResource(doc.fonts, id, resource)
           }
           if (edited.has('text')) {
+            clearTextBinding(n)
             if (!n.connector) updateTextLayerTitle(n, latest.current.text)
             n.text = latest.current.text
           }
@@ -966,7 +970,8 @@ export function CanvasTextEditor({
       }
       batchImportedIds.current.clear()
       if (edited.has('text')) {
-        updateTextLayerTitle(n, latest.current.text)
+        clearTextBinding(n)
+        if (!n.connector) updateTextLayerTitle(n, latest.current.text)
         n.text = latest.current.text
       }
       if (edited.has('fontSize')) n.fontSize = latest.current.fontSize
@@ -976,6 +981,8 @@ export function CanvasTextEditor({
       }
       if (edited.has('textRuns')) n.textRuns = latest.current.textRuns
       storeRemappedSourceFonts(doc, n.id, editedSource.current)
+      if (edited.has('text') || edited.has('fontSize') || edited.has('textStyle'))
+        growStickyNoteToText(doc, n.id)
     }, historyLabel, undefined, allowAmend && newLayer && !newLayerCommitted.current)
     if (editor.state.version === version) return false
     if (newLayer) newLayerCommitted.current = true
@@ -1635,7 +1642,8 @@ export function CanvasTextEditor({
     const value = raw ?? pending
     const parsed = Number(value)
     if (value.trim() !== '' && Number.isFinite(parsed) && parsed > 0) {
-      patchStyle({ fontSize: parsed / styleUnitScale }, selection, undefined, false)
+      const clamped = Math.max(1, Math.min(4096, parsed / styleUnitScale))
+      patchStyle({ fontSize: clamped }, selection, undefined, false)
     }
   }
   return (
@@ -1915,7 +1923,10 @@ export function CanvasTextEditor({
             if (!field) return
             if (field.selectionStart < field.selectionEnd) applyTypography('text-baseline-superscript', field)
             else {
-              const value = Math.max(1, Math.round((activeRun?.fontSize ?? draft.fontSize) * TEXT_SCRIPT_BASELINE_RATIO * 1000) / 1000)
+              const active = !baselineOffsetMixed && runBaselineOffset > 0
+              const value = active
+                ? 0
+                : Math.max(1, Math.round((activeRun?.fontSize ?? draft.fontSize) * TEXT_SCRIPT_BASELINE_RATIO * 1000) / 1000)
               patchStyle({ baselineOffset: value }, selection, undefined, false)
             }
           }}>x²</button>
@@ -1928,7 +1939,10 @@ export function CanvasTextEditor({
             if (!field) return
             if (field.selectionStart < field.selectionEnd) applyTypography('text-baseline-subscript', field)
             else {
-              const value = -Math.max(1, Math.round((activeRun?.fontSize ?? draft.fontSize) * TEXT_SCRIPT_BASELINE_RATIO * 1000) / 1000)
+              const active = !baselineOffsetMixed && runBaselineOffset < 0
+              const value = active
+                ? 0
+                : -Math.max(1, Math.round((activeRun?.fontSize ?? draft.fontSize) * TEXT_SCRIPT_BASELINE_RATIO * 1000) / 1000)
               patchStyle({ baselineOffset: value }, selection, undefined, false)
             }
           }}>x₂</button>

@@ -43,14 +43,14 @@ export function createElectronMemoryCleaner({
     }
   }
 
-  function runReclaim(reason, { destructive = false } = {}) {
-    if (disposed && !destructive) return Promise.resolve({ status: 'skipped', reason })
+  function runReclaim(reason, { destructive = false, allowAfterDispose = false } = {}) {
+    if (disposed && !allowAfterDispose) return Promise.resolve({ status: 'skipped', reason })
     if (inFlight) {
       if (!destructive) return inFlight
       const pending = inFlight
       return (async () => {
         await pending.then(() => undefined, () => undefined)
-        return runReclaim(reason, { destructive })
+        return runReclaim(reason, { destructive, allowAfterDispose })
       })()
     }
     const task = (async () => {
@@ -144,10 +144,12 @@ export function createElectronMemoryCleaner({
     attachWindow,
     reclaim(reason = 'manual') {
       const normalized = ALLOWED_RECLAIM_REASONS.includes(reason) ? reason : 'manual'
+      if (disposed) return Promise.resolve({ status: 'skipped', reason: normalized })
       cancelScheduled()
       return runReclaim(normalized, { destructive: normalized === 'window-closed' || normalized === 'shutdown' })
     },
     onWindowClosed() {
+      if (disposed) return Promise.resolve({ status: 'skipped', reason: 'window-closed' })
       cancelScheduled()
       return runReclaim('window-closed', { destructive: true })
     },
@@ -159,7 +161,7 @@ export function createElectronMemoryCleaner({
         powerMonitor.removeListener('suspend', onSuspend)
         powerMonitor.removeListener('lock-screen', onLockScreen)
       }
-      await runReclaim('shutdown', { destructive: true })
+      await runReclaim('shutdown', { destructive: true, allowAfterDispose: true })
     },
     get stats() {
       return { ...stats, lastReclaimAt }

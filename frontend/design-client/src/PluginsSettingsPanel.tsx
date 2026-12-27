@@ -72,14 +72,22 @@ export function PluginsSettingsPanel({ editor }: { editor: Editor }) {
   const [updatingAll, setUpdatingAll] = useState(false)
   const reloadSeq = useRef(0)
   const mounted = useRef(true)
+  const uiModeRef = useRef(uiMode)
+  uiModeRef.current = uiMode
 
   useEffect(() => {
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
 
+  useEffect(() => {
+    setStatus('')
+    setError('')
+  }, [uiMode])
+
   const reload = useCallback(async (options?: { keepError?: boolean }) => {
     const seq = ++reloadSeq.current
+    const startMode = uiModeRef.current
     if (!pluginsBridge?.list) {
       if (mounted.current && reloadSeq.current === seq) {
         setPlugins([])
@@ -94,17 +102,18 @@ export function PluginsSettingsPanel({ editor }: { editor: Editor }) {
       if (result.status === 'ok') {
         setPlugins(acceptedDeclaredPluginsForHost(result.plugins, 'figma'))
         setSafeMode(result.safeMode === true)
-        if (!options?.keepError) setError('')
-      } else if (result.status !== 'cancelled') {
-        setError(result.message)
+        if (!options?.keepError && uiModeRef.current === startMode) setError('')
+      } else if (result.status !== 'cancelled' && uiModeRef.current === startMode) {
+        setError(en ? 'Could not load plugins.' : '读取插件列表失败。')
       }
     } catch (cause) {
+      void cause
       if (!mounted.current || reloadSeq.current !== seq) return
-      setError(cause instanceof Error ? cause.message : String(cause))
+      if (uiModeRef.current === startMode) setError(en ? 'Could not load plugins.' : '读取插件列表失败。')
     } finally {
       if (mounted.current && reloadSeq.current === seq) setLoading(false)
     }
-  }, [pluginsBridge])
+  }, [pluginsBridge, en])
 
   useEffect(() => { void reload() }, [reload])
   useEffect(() => {
@@ -117,56 +126,88 @@ export function PluginsSettingsPanel({ editor }: { editor: Editor }) {
       .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)),
     [plugins, uiMode],
   )
+  const actionLocked = busy || updatingAll
 
   async function toggle(plugin: DeclaredPlugin) {
-    if (!pluginsBridge?.setEnabled || busy) return
+    if (!pluginsBridge?.setEnabled || actionLocked || safeMode) return
+    const startMode = uiModeRef.current
     setBusy(true)
     setError('')
     try {
       const enabled = plugin.disabled === true
       const result = await pluginsBridge.setEnabled({ grant: plugin.grant, enabled })
+      if (!mounted.current) return
       if (result.status === 'ok') {
         setPlugins(current => current.map(item => item.grant === plugin.grant
           ? { ...item, ...(result.disabled ? { disabled: true as const } : { disabled: undefined }) }
           : item))
-        setStatus(en ? `${enabled ? 'Enabled' : 'Disabled'} plugin: ${plugin.name}` : `已${enabled ? '启用' : '停用'}插件：${plugin.name}`)
-      } else if (result.status !== 'cancelled') setError(result.message)
+        if (uiModeRef.current === startMode) {
+          setStatus(en ? `${enabled ? 'Enabled' : 'Disabled'} plugin: ${plugin.name}` : `已${enabled ? '启用' : '停用'}插件：${plugin.name}`)
+        }
+      } else if (result.status !== 'cancelled' && uiModeRef.current === startMode) {
+        setError(en ? 'Could not update plugin state.' : '更新插件启用状态失败。')
+      }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      void cause
+      if (mounted.current && uiModeRef.current === startMode) {
+        setError(en ? 'Could not update plugin state.' : '更新插件启用状态失败。')
+      }
     } finally {
-      setBusy(false)
+      if (mounted.current) setBusy(false)
     }
   }
 
   async function reveal(plugin: DeclaredPlugin) {
-    if (!pluginsBridge?.reveal) return
+    if (!pluginsBridge?.reveal || actionLocked) return
+    const startMode = uiModeRef.current
+    setBusy(true)
     setError('')
     try {
       const result = await pluginsBridge.reveal({ grant: plugin.grant })
-      if (result.status === 'error' || result.status === 'conflict') setError(result.message)
+      if (!mounted.current || uiModeRef.current !== startMode) return
+      if (result.status === 'error' || result.status === 'conflict') {
+        setError(en ? `Could not reveal plugin in ${fileManager}.` : `无法在${fileManager}中显示该插件。`)
+      }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      void cause
+      if (mounted.current && uiModeRef.current === startMode) {
+        setError(en ? `Could not reveal plugin in ${fileManager}.` : `无法在${fileManager}中显示该插件。`)
+      }
+    } finally {
+      if (mounted.current) setBusy(false)
     }
   }
 
   async function showFolder() {
-    if (!pluginsBridge?.showFolder) return
+    if (!pluginsBridge?.showFolder || actionLocked) return
+    const startMode = uiModeRef.current
+    setBusy(true)
     setError('')
     try {
       const result = await pluginsBridge.showFolder()
-      if (result.status === 'error' || result.status === 'conflict') setError(result.message)
+      if (!mounted.current || uiModeRef.current !== startMode) return
+      if (result.status === 'error' || result.status === 'conflict') {
+        setError(en ? `Could not open plugins folder in ${fileManager}.` : `无法在${fileManager}中打开插件文件夹。`)
+      }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      void cause
+      if (mounted.current && uiModeRef.current === startMode) {
+        setError(en ? `Could not open plugins folder in ${fileManager}.` : `无法在${fileManager}中打开插件文件夹。`)
+      }
+    } finally {
+      if (mounted.current) setBusy(false)
     }
   }
 
   async function updateAll() {
+    if (actionLocked || safeMode) return
     const catalog = pluginsBridge?.catalog
     const install = pluginsBridge?.installCatalog
-    if (!catalog || !install || updatingAll) {
+    if (!catalog || !install) {
       setStatus(en ? 'Plugin catalog updates are unavailable.' : '当前不可用插件目录更新。')
       return
     }
+    const startMode = uiModeRef.current
     setUpdatingAll(true)
     setError('')
     setStatus(en ? 'Updating plugins…' : '正在更新插件…')
@@ -174,13 +215,15 @@ export function PluginsSettingsPanel({ editor }: { editor: Editor }) {
       const meta = readMeta()
       const installed = readJsonRecord(INSTALLED_CATALOG_KEY)
       const keys = [...new Set([...Object.keys(meta), ...Object.keys(installed)])]
-      const sources = [...new Set(keys.map(key => key.split(':')[0]).filter((source): source is PluginCatalogSource => source === uiMode))]
+      const sources = [...new Set(keys.map(key => key.split(':')[0]).filter((source): source is PluginCatalogSource => source === startMode))]
       let updated = 0
-      const failures: string[] = []
+      let catalogFailed = false
+      let installFailureCount = 0
       for (const source of sources) {
         const listed = await catalog({ source })
+        if (!mounted.current) return
         if (listed.status !== 'ok') {
-          if (listed.status !== 'cancelled') failures.push(listed.message || (en ? `Failed to query ${source} catalog.` : `读取 ${source} 插件目录失败。`))
+          if (listed.status !== 'cancelled') catalogFailed = true
           continue
         }
         const items = new Map(listed.items.map(item => [`${item.source}:${item.id}`, item]))
@@ -188,8 +231,9 @@ export function PluginsSettingsPanel({ editor }: { editor: Editor }) {
           const item = items.get(key)
           if (!item || !pluginUpdateAvailable(item, meta[key])) continue
           const result = await install({ source, id: item.id })
+          if (!mounted.current) return
           if (result.status !== 'ok') {
-            if (result.status !== 'cancelled') failures.push(result.message || (en ? `Failed to update ${item.title || item.id}.` : `更新插件 ${item.title || item.id} 失败。`))
+            if (result.status !== 'cancelled') installFailureCount += 1
             continue
           }
           const name = result.pluginId || result.name || item.title || item.id
@@ -204,22 +248,33 @@ export function PluginsSettingsPanel({ editor }: { editor: Editor }) {
       }
       writeJsonRecord(INSTALLED_CATALOG_KEY, installed)
       writeJsonRecord(INSTALLED_CATALOG_META_KEY, meta)
-      if (failures.length > 0) {
-        setError(failures.join(' '))
-        setStatus(updated
-          ? (en ? `Updated ${updated} plugin(s) with ${failures.length} error(s).` : `已更新 ${updated} 个插件，另有 ${failures.length} 项失败。`)
-          : '')
-      } else {
-        setStatus(updated
-          ? (en ? `Updated ${updated} plugin(s).` : `已更新 ${updated} 个插件。`)
-          : (en ? 'All plugins are up to date.' : '所有插件均为最新版本。'))
+      const totalFailures = (catalogFailed ? 1 : 0) + installFailureCount
+      if (mounted.current && uiModeRef.current === startMode) {
+        if (totalFailures > 0) {
+          const alertText = catalogFailed && installFailureCount === 0
+            ? (en ? 'Failed to query plugin catalog.' : '读取插件目录失败。')
+            : catalogFailed
+              ? (en ? 'Failed to query plugin catalog and update some plugins.' : '读取插件目录或更新部分插件失败。')
+              : (en ? 'Failed to update one or more plugins.' : '更新部分插件失败。')
+          setError(alertText)
+          setStatus(updated
+            ? (en ? `Updated ${updated} plugin(s) with ${totalFailures} error(s).` : `已更新 ${updated} 个插件，另有 ${totalFailures} 项失败。`)
+            : '')
+        } else {
+          setStatus(updated
+            ? (en ? `Updated ${updated} plugin(s).` : `已更新 ${updated} 个插件。`)
+            : (en ? 'All plugins are up to date.' : '所有插件均为最新版本。'))
+        }
       }
-      await reload({ keepError: failures.length > 0 })
+      await reload({ keepError: totalFailures > 0 })
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
-      setStatus('')
+      void cause
+      if (mounted.current && uiModeRef.current === startMode) {
+        setError(en ? 'Plugin update failed.' : '插件更新失败。')
+        setStatus('')
+      }
     } finally {
-      setUpdatingAll(false)
+      if (mounted.current) setUpdatingAll(false)
     }
   }
 
@@ -237,11 +292,11 @@ export function PluginsSettingsPanel({ editor }: { editor: Editor }) {
             : `启用或停用已安装的本地插件、在${fileManager}中显示，或更新插件目录中的插件。`}
         </p>
         <div className="settings-btn-row">
-          <button type="button" data-testid="plugins-update-all" disabled={updatingAll} onClick={() => void updateAll()}>
+          <button type="button" data-testid="plugins-update-all" disabled={actionLocked || safeMode} onClick={() => void updateAll()}>
             {updatingAll ? (en ? 'Updating…' : '正在更新…') : (en ? 'Update All' : '全部更新')}
           </button>
           {pluginsBridge?.showFolder && (
-            <button type="button" data-testid="plugins-show-folder" onClick={() => void showFolder()}>
+            <button type="button" data-testid="plugins-show-folder" disabled={actionLocked} onClick={() => void showFolder()}>
               {en ? 'Show Plugins Folder' : '显示插件文件夹'}
             </button>
           )}
@@ -259,13 +314,14 @@ export function PluginsSettingsPanel({ editor }: { editor: Editor }) {
                       type="checkbox"
                       data-testid={`plugin-settings-enabled-${plugin.id}`}
                       checked={plugin.disabled !== true}
-                      disabled={!pluginsBridge?.setEnabled || busy || safeMode}
+                      disabled={!pluginsBridge?.setEnabled || actionLocked || safeMode}
                       onChange={() => void toggle(plugin)}
                     />
                     <span>{plugin.name}{plugin.native ? ` · ${en ? 'Native' : '原生'}` : ''}</span>
                   </label>
                   {pluginsBridge?.reveal && (
                     <button type="button" data-testid={`plugin-settings-reveal-${plugin.id}`}
+                      disabled={actionLocked}
                       onClick={() => void reveal(plugin)}>
                       {en ? `Show in ${fileManager}` : `在${fileManager}中显示`}
                     </button>

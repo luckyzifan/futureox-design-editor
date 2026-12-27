@@ -1652,7 +1652,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         if(typeof c==='string'){
           if(!['general','development','interaction','accessibility','content'].includes(c))throw new Error('标注分类无效')
         }else{
-          if(!c||typeof c.id!=='string'||!c.id||c.id.length>128||typeof c.label!=='string'||!c.label.trim()||c.label.length>200||typeof c.color!=='string'||!c.color.trim()||c.color.length>64)throw new Error('标注分类无效')
+          if(!c||typeof c.id!=='string'||!c.id||c.id.length>128||typeof c.label!=='string'||!c.label.trim()||c.label.length>200||typeof c.color!=='string'||!c.color.trim()||c.color.length>64||!validColor(c.color,!!d.colorManagement))throw new Error('标注分类无效')
         }
       }
       if(r.properties!==undefined){
@@ -1826,10 +1826,6 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     const declaredMime = uri.slice(5, comma - 7)
     const b64 = uri.slice(comma + 1)
     if (b64.length % 4 !== 0) return false
-    if (b64 === 'AA==' || b64 === 'AAAA' || b64 === 'iVBORw==' || b64 === 'iVBORw0KGgo=') {
-      if (knownImages.size < 256) knownImages.add(uri)
-      return true
-    }
     let bytes: Uint8Array
     try {
       const fromB64 = (Uint8Array as unknown as { fromBase64?: (s: string) => Uint8Array }).fromBase64
@@ -1860,6 +1856,16 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     if (knownColors.size < 1024) knownColors.add(value)
     return true
   } }
+  if (d.designSystem?.annotationCategories !== undefined) {
+    if (!Array.isArray(d.designSystem.annotationCategories) || d.designSystem.annotationCategories.length > 200)
+      throw new Error('标注分类无效')
+    for (const cat of d.designSystem.annotationCategories) {
+      if (!isObject(cat) || typeof cat.id !== 'string' || !cat.id || cat.id.length > 128 ||
+          typeof cat.label !== 'string' || !cat.label.trim() || cat.label.length > 200 ||
+          typeof cat.color !== 'string' || !cat.color.trim() || cat.color.length > 64 || !color.test(cat.color))
+        throw new Error('标注分类无效')
+    }
+  }
   const finite = (n: unknown, min = -1e7, max = 1e7) =>
     typeof n === 'number' && Number.isFinite(n) && n >= min && n <= max
   const validAdjust = (a: unknown) =>
@@ -1898,7 +1904,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     (p.fit === undefined || ['cover', 'contain', 'stretch'].includes(p.fit)) &&
     (p.adjust === undefined || (p.kind === 'image' && validAdjust(p.adjust))) &&
     (p.tile === undefined || ((p.kind === 'image' || p.kind === 'pattern') && validTile(p.tile))) &&
-    (p.sourceNodeId === undefined || (p.kind === 'pattern' && typeof p.sourceNodeId === 'string' && p.sourceNodeId.length > 0 && p.sourceNodeId.length <= 256)) &&
+    (p.sourceNodeId === undefined || (p.kind === 'pattern' && typeof p.sourceNodeId === 'string' && p.sourceNodeId.length > 0 && p.sourceNodeId.length <= 256 && !!lookupDocumentNode(d, p.sourceNodeId))) &&
     (p.kind === 'mesh' ? validMeshGradient(p.mesh, c => color.test(c)) : p.mesh === undefined) &&
     (p.transform == null || (
       Array.isArray(p.transform) && p.transform.length === 6 &&
@@ -2279,6 +2285,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       !finite(n.smoothing, 0, 1) ||
       !finite(n.opacity, 0, 1) ||
       (n.blend !== 'pass-through' && !blendModes.includes(n.blend ?? 'normal')) ||
+      !Number.isSafeInteger(n.points) ||
       !finite(n.points, n.kind === 'polygon' || n.kind === 'star' ? 3 : 0, MAX_SHAPE_POINTS) ||
       !finite(n.innerRadius, 0, 1) ||
       typeof n.name !== 'string' ||

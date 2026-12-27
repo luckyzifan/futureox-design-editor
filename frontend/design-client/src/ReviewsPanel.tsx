@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { AppSelect } from './AppSelect'
-import { useEditorPanelSlice } from './editor-selectors'
+import { useEditorPanelSlice, useEditorReadOnlyMessage } from './editor-selectors'
+import { figmaDevMode, useFigmaDevMode } from './figma-dev-mode'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { SKETCH_RULER_SIZE, sketchToolbarBottom } from './sketch-layout-metrics'
 import type { Editor } from './engine'
@@ -157,10 +158,23 @@ function saveLocalReview(
   })
   return result.status !== 'rejected'
 }
+const FIGMA_DEV_ONLY_MESSAGE = '开发模式只能查看，不能修改文档'
+
+function isReviewWriteBlockedLive(editor: Editor): boolean {
+  return editor.readOnly && !(figmaDevMode() && editor.readOnlyMessage === FIGMA_DEV_ONLY_MESSAGE)
+}
+
+function useReviewWriteBlocked(editor: Editor): boolean {
+  const readOnlyMessage = useEditorReadOnlyMessage(editor)
+  const devMode = useFigmaDevMode()
+  return !!readOnlyMessage && !(devMode && readOnlyMessage === FIGMA_DEV_ONLY_MESSAGE)
+}
+
 export function ReviewsPanel({ editor }: { editor: Editor }) {
   const { locale, tr } = useProfessionalDialogText()
   const en = locale === 'en'
   const tx = (zh: string, enText: string) => (en ? enText : zh)
+  const readOnlyBlocked = useReviewWriteBlocked(editor)
   const {
     uiMode,
     sketchComments,
@@ -212,6 +226,13 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
   // A pin explicitly selected on the canvas must stay inspectable even when
   // the list's status/search/page filters hide its row.
   const current = selectedReview && reviewAvailable(selectedReview) ? selectedReview : undefined
+  const reviewWriteDisabled = readOnlyBlocked || (!!current && isProtectedPage(s.doc, current.pageId))
+  useEffect(() => {
+    if (readOnlyBlocked) {
+      setEditingMessageId(null)
+      setEditText('')
+    }
+  }, [readOnlyBlocked])
   useEffect(() => {
     if (resolved && statusFilter === 'open') setStatusFilter('all')
     else if (!resolved && statusFilter !== 'open') setStatusFilter('open')
@@ -275,7 +296,7 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
     editor.set({ tool: 'select', commentDraft: undefined, commentSelection: undefined })
   }
   function submit() {
-    if (!text.trim() || text.length > 10000 || composing.current) return
+    if (reviewWriteDisabled || isReviewWriteBlockedLive(editor) || !text.trim() || text.length > 10000 || composing.current) return
     submitting.current = true
     const ready = commitPendingEdits(editor)
     submitting.current = false
@@ -285,6 +306,7 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
     pendingEditsChanged(editor)
   }
   function saveEditedMessage(reviewId: string, messageId: string) {
+    if (reviewWriteDisabled || isReviewWriteBlockedLive(editor)) return
     const nextText = editText.trim()
     if (!nextText || nextText.length > 10000) return
     const targetReview = s.doc.reviews?.find(r => r.id === reviewId)
@@ -300,6 +322,7 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
     setEditText('')
   }
   function deleteSingleMessage(reviewId: string, messageId: string) {
+    if (reviewWriteDisabled || isReviewWriteBlockedLive(editor)) return
     const targetReview = s.doc.reviews?.find(r => r.id === reviewId)
     if (!targetReview || isProtectedPage(s.doc, targetReview.pageId)) return
     const isAnn = targetReview.kind === 'annotation'
@@ -524,12 +547,14 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
                   <AppSelect
                     triggerTestId="annotation-category-select"
                     ariaLabel={tr('标注分类')}
+                    disabled={reviewWriteDisabled}
                     value={currentCatId}
                     options={[
                       ...REVIEW_CATEGORIES.map((c) => ({ value: c.id, label: en ? c.en : c.zh })),
                       ...extraCustom.map((cat) => ({ value: cat.id, label: annotationCategoryLabel(cat, en) })),
                     ]}
                     onChange={(nextValue) => {
+                      if (reviewWriteDisabled || isReviewWriteBlockedLive(editor)) return
                       const nextCat = nextValue as ReviewCategory
                       changeAnnotation(editor, '更新标注分类', (d) => {
                         const target = d.reviews?.find((r) => r.id === current.id)
@@ -551,8 +576,10 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
                             <input
                               type="checkbox"
                               data-testid={`annotation-pin-${prop.id}`}
+                              disabled={reviewWriteDisabled}
                               checked={pinned}
                               onChange={(e) => {
+                                if (reviewWriteDisabled || isReviewWriteBlockedLive(editor)) return
                                 changeAnnotation(editor, '更新锚定属性', (d) => {
                                   const target = d.reviews?.find((r) => r.id === current.id)
                                   if (!target) return
@@ -610,12 +637,13 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
                   >
                     <textarea
                       aria-label={tx('编辑消息内容', 'Edit message text')}
+                      disabled={reviewWriteDisabled}
                       maxLength={10000}
                       value={editText}
                       onChange={e => setEditText(e.target.value)}
                     />
                     <div style={{ display: 'flex', gap: 4 }}>
-                      <button type="submit" disabled={!editText.trim()}>
+                      <button type="submit" disabled={reviewWriteDisabled || !editText.trim()}>
                         {tx('保存编辑', 'Save edit')}
                       </button>
                       <button
@@ -635,8 +663,10 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
                     <div style={{ display: 'flex', gap: 4, fontSize: 11 }}>
                       <button
                         type="button"
+                        disabled={reviewWriteDisabled}
                         aria-label={tx('编辑此条消息', 'Edit message')}
                         onClick={() => {
+                          if (reviewWriteDisabled) return
                           setEditingMessageId(m.id)
                           setEditText(m.text)
                         }}
@@ -645,6 +675,7 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
                       </button>
                       <button
                         type="button"
+                        disabled={reviewWriteDisabled}
                         aria-label={tx('删除此条消息', 'Delete message')}
                         onClick={() => deleteSingleMessage(current.id, m.id)}
                       >
@@ -657,7 +688,9 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
             )
           })}
           <button
+            disabled={reviewWriteDisabled}
             onClick={() => {
+              if (reviewWriteDisabled || isReviewWriteBlockedLive(editor)) return
               const nextResolved = !current.resolved
               const applyReview = current.kind === 'annotation' ? changeAnnotation : changeComment
               const result = applyReview(
@@ -666,7 +699,8 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
                   ? (current.resolved ? '重新打开标注' : '解决标注')
                   : (current.resolved ? '重新打开评论' : '解决评论'),
                 (d) => {
-                  d.reviews!.find((r) => r.id === current.id)!.resolved = nextResolved
+                  const target = d.reviews?.find((r) => r.id === current.id)
+                  if (target) target.resolved = nextResolved
                 },
               )
               if (result.status !== 'rejected' && nextResolved && !resolved) {
@@ -680,9 +714,11 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
             {tr(current.resolved ? '重新打开' : '标为已解决')}
           </button>
           <button
+            disabled={reviewWriteDisabled}
             onClick={() => {
+              if (reviewWriteDisabled || isReviewWriteBlockedLive(editor)) return
               const result = (current.kind === 'annotation' ? changeAnnotation : changeComment)(editor, current.kind === 'annotation' ? '删除标注' : '删除本地评论', (d) => {
-                d.reviews = d.reviews!.filter((r) => r.id !== current.id)
+                if (d.reviews) d.reviews = d.reviews.filter((r) => r.id !== current.id)
               })
               if (result.status !== 'rejected') editor.set({ commentSelection: undefined })
             }}
@@ -700,6 +736,7 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
         >
           <textarea
             ref={input}
+            disabled={reviewWriteDisabled}
             onCompositionStart={() => {
               composing.current = true
               pendingEditsChanged(editor)
@@ -717,9 +754,9 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
               setText(e.target.value)
               pendingEditsChanged(editor)
             }}
-            autoFocus
+            autoFocus={!reviewWriteDisabled}
           />
-          <button type="submit" disabled={!text.trim()}>
+          <button type="submit" disabled={reviewWriteDisabled || !text.trim()}>
             {tr('保存回复')}
           </button>
         </form>
@@ -741,6 +778,7 @@ export function CommentDraftComposer({ editor, draft, view, viewport }: {
   const { tr } = useProfessionalDialogText()
   const { uiMode, locale, interfaceScale } = useInterfacePreferences()
   const en = locale === 'en'
+  const readOnlyBlocked = useReviewWriteBlocked(editor)
   const [text, setText] = useState('')
   const [categoryId, setCategoryId] = useState('')
   const [pinnedProps, setPinnedProps] = useState<string[]>([])
@@ -801,7 +839,7 @@ export function CommentDraftComposer({ editor, draft, view, viewport }: {
     return () => window.removeEventListener('keydown', onEscape, true)
   }, [offViewport, editor])
   function submit() {
-    if (!text.trim() || text.length > 10000 || composing.current) return
+    if (readOnlyBlocked || !text.trim() || text.length > 10000 || composing.current) return
     submitting.current = true
     const ready = commitPendingEdits(editor)
     submitting.current = false
@@ -830,7 +868,7 @@ export function CommentDraftComposer({ editor, draft, view, viewport }: {
       >
         <span>{tr(draft.kind === 'annotation' ? '未保存的标注草稿在当前视口外' : '未保存的评论草稿在当前视口外')}</span>
         <div className="comment-actions">
-          <button type="button" disabled={!text.trim()} onClick={submit}>
+          <button type="button" disabled={readOnlyBlocked || !text.trim()} onClick={submit}>
             {tr(draft.kind === 'annotation' ? '保存标注' : '保存评论')}
           </button>
           <button type="button" data-testid="comment-draft-offscreen-cancel" onClick={() => discardDraft(false)}>
@@ -900,6 +938,7 @@ export function CommentDraftComposer({ editor, draft, view, viewport }: {
             <AppSelect
               triggerTestId="annotation-draft-category"
               ariaLabel={tr('标注分类')}
+              disabled={readOnlyBlocked}
               value={categoryId}
               options={[
                 { value: '', label: tr('无分类') },
@@ -911,7 +950,7 @@ export function CommentDraftComposer({ editor, draft, view, viewport }: {
               <div className="annotation-pin-selector" role="group" aria-label={tr('钉选属性')}>
                 {PINNABLE_ANNOTATION_PROPERTIES.map((prop) => (
                   <label key={prop}>
-                    <input type="checkbox" data-testid={`annotation-draft-pin-${prop}`} checked={pinnedProps.includes(prop)}
+                    <input type="checkbox" disabled={readOnlyBlocked} data-testid={`annotation-draft-pin-${prop}`} checked={pinnedProps.includes(prop)}
                       onChange={(e) => setPinnedProps((prev) => e.target.checked ? [...prev, prop] : prev.filter((p) => p !== prop))} />
                     {pinnedPropertyLabel(prop, en)}
                   </label>
@@ -922,6 +961,7 @@ export function CommentDraftComposer({ editor, draft, view, viewport }: {
         )}
         <textarea
           ref={input}
+          disabled={readOnlyBlocked}
           onCompositionStart={() => {
             composing.current = true
             pendingEditsChanged(editor)
@@ -934,7 +974,7 @@ export function CommentDraftComposer({ editor, draft, view, viewport }: {
           placeholder={tr(draft.kind === 'annotation' ? '添加标注…' : '添加评论…')}
           maxLength={10000}
           value={text}
-          autoFocus
+          autoFocus={!readOnlyBlocked}
           onChange={(event) => {
             dirty.current = event.target.value
             setText(event.target.value)
@@ -942,7 +982,7 @@ export function CommentDraftComposer({ editor, draft, view, viewport }: {
           }}
         />
         <div className="comment-actions">
-          <button type="submit" disabled={!text.trim()}>
+          <button type="submit" disabled={readOnlyBlocked || !text.trim()}>
             {tr(draft.kind === 'annotation' ? '保存标注' : '保存评论')}
           </button>
           <button
@@ -973,6 +1013,8 @@ export function CommentThreadPopover({ editor, review, view, viewport }: {
 }) {
   const { tr } = useProfessionalDialogText()
   const { uiMode, interfaceScale } = useInterfacePreferences()
+  const readOnlyBlocked = useReviewWriteBlocked(editor)
+  const reviewWriteDisabled = readOnlyBlocked || isProtectedPage(editor.state.doc, review.pageId)
   const [text, setText] = useState('')
   const dirty = useRef(''), submitting = useRef(false), composing = useRef(false), offViewportRef = useRef(false)
   const input = useRef<HTMLTextAreaElement>(null)
@@ -1028,7 +1070,7 @@ export function CommentThreadPopover({ editor, review, view, viewport }: {
     return () => window.removeEventListener('keydown', onEscape, true)
   }, [offViewport, editor])
   const submit = () => {
-    if (!text.trim() || text.length > 10000 || composing.current) return
+    if (reviewWriteDisabled || !text.trim() || text.length > 10000 || composing.current) return
     submitting.current = true
     const ready = commitPendingEdits(editor)
     submitting.current = false
@@ -1053,7 +1095,7 @@ export function CommentThreadPopover({ editor, review, view, viewport }: {
       >
         <span>{tr('未保存的回复草稿在当前视口外')}</span>
         <div className="comment-actions">
-          <button type="button" disabled={!text.trim()} onClick={submit}>{tr('保存回复')}</button>
+          <button type="button" disabled={reviewWriteDisabled || !text.trim()} onClick={submit}>{tr('保存回复')}</button>
           <button type="button" onClick={close}>{tr('取消')}</button>
         </div>
       </div>
@@ -1105,8 +1147,8 @@ export function CommentThreadPopover({ editor, review, view, viewport }: {
         ))}
       </div>
       <div className="comment-actions">
-        <button type="button" onClick={() => {
-          if (isProtectedPage(editor.state.doc, review.pageId)) return
+        <button type="button" disabled={reviewWriteDisabled} onClick={() => {
+          if (reviewWriteDisabled || isProtectedPage(editor.state.doc, review.pageId)) return
           const nextResolved = !review.resolved
           const isAnn = review.kind === 'annotation'
           ;(isAnn ? changeAnnotation : changeComment)(
@@ -1120,8 +1162,8 @@ export function CommentThreadPopover({ editor, review, view, viewport }: {
             },
           )
         }}>{tr(review.resolved ? '重新打开' : '标为已解决')}</button>
-        <button type="button" onClick={() => {
-          if (isProtectedPage(editor.state.doc, review.pageId)) return
+        <button type="button" disabled={reviewWriteDisabled} onClick={() => {
+          if (reviewWriteDisabled || isProtectedPage(editor.state.doc, review.pageId)) return
           const isAnn = review.kind === 'annotation'
           const result = (isAnn ? changeAnnotation : changeComment)(
             editor,
@@ -1136,6 +1178,7 @@ export function CommentThreadPopover({ editor, review, view, viewport }: {
       <form onSubmit={(event) => { event.preventDefault(); submit() }}>
         <textarea
           ref={input}
+          disabled={reviewWriteDisabled}
           aria-label={tr('回复正文')}
           placeholder={tr('回复…')}
           maxLength={10000}
@@ -1149,7 +1192,7 @@ export function CommentThreadPopover({ editor, review, view, viewport }: {
           }}
         />
         <div className="comment-actions">
-          <button type="submit" disabled={!text.trim()}>{tr('保存回复')}</button>
+          <button type="submit" disabled={reviewWriteDisabled || !text.trim()}>{tr('保存回复')}</button>
         </div>
       </form>
     </section>

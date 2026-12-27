@@ -5,17 +5,18 @@ import {
   bounds,
   boxPoints,
   contoursToNetwork,
-  inverse,
   multiply,
   toNetwork,
+  tryInverse,
   worldMatrix,
   type ParentMap,
 } from '../geometry'
 import { pathNetwork } from '../path-network'
 import { activateDocumentFonts, kernelTextLayout } from '../kernel/picking'
-import { node, paint, type BooleanOperandOperation, type DesignDocument, type DesignNode, type Point } from '../model'
+import { node, paint, type BooleanOperandOperation, type DesignDocument, type DesignNode, type Matrix, type Point } from '../model'
 import { defaultBooleanOperandOperation } from '../boolean-subpath-ops'
 import { resourceLimits } from '../resource-budget'
+import { individualStrokeWeights } from '../stroke-profile'
 import { bakePaintsForTarget, bakeStrokesForTarget } from './paint-bake'
 import { sanitizeSizingForNonAutoLayout } from './node-replacement-refs'
 
@@ -260,7 +261,12 @@ export function pickFlattenStyleDonor(
 ): DesignNode {
   const hasVisible = channel === 'fill'
     ? (n: DesignNode | undefined) => !!n?.fills.some(f => f.visible)
-    : (n: DesignNode | undefined) => !!n?.strokes.some(s => s.visible && s.paint.visible)
+    : (n: DesignNode | undefined) => !!n?.strokes.some(s =>
+        s.visible &&
+        s.paint.visible &&
+        s.paint.opacity > 0 &&
+        (individualStrokeWeights(n, s)?.some(w => w > 0) ?? s.width > 0),
+      )
   const hasAny = channel === 'fill'
     ? (n: DesignNode | undefined) => !!n?.fills.length
     : (n: DesignNode | undefined) => !!n?.strokes.length
@@ -285,9 +291,15 @@ export function flattenOperandNode(
 ): DesignNode | null {
   const source = doc.nodes[id]
   if (!source) return null
-  const matrix = parent
-    ? multiply(inverse(worldMatrix(doc, parent, parents)), worldMatrix(doc, id, parents))
-    : worldMatrix(doc, id, parents)
+  let matrix: Matrix
+  if (parent) {
+    const parentInverse = tryInverse(worldMatrix(doc, parent, parents))
+    if (!parentInverse) return null
+    matrix = multiply(parentInverse, worldMatrix(doc, id, parents))
+  } else {
+    matrix = worldMatrix(doc, id, parents)
+  }
+  if (!matrix.every(Number.isFinite)) return null
   if (source.kind === 'text') {
     const network = textOutlineNetwork(doc, source)
     if (!network) return null
@@ -304,7 +316,8 @@ export function flattenEditableNetworks(
   named: DesignNode,
   front: DesignNode,
 ): FlattenEditableResult {
-  const parentInverse = inverse(worldMatrix(doc, parent, parents))
+  const parentInverse = tryInverse(worldMatrix(doc, parent, parents))
+  if (!parentInverse) return { message: '展平没有产生轮廓' }
   const networks = sources.map(id => {
     const source = doc.nodes[id]
     const net = (() => {

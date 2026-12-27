@@ -122,7 +122,7 @@ const NAMED_UI_LIMIT = 16
 const LOCAL_FOLDER_ID_PREFIX = 'futureox.local.folder:'
 function checkSuppliedIdentity(manifest) {
   for (const id of [manifest?.id, manifest?.identifier]) {
-    if (typeof id === 'string' && (id.trim().startsWith(LOCAL_FOLDER_ID_PREFIX) || id.trim().startsWith('local-folder:')))
+    if (typeof id === 'string' && /^(?:futureox\.local\.folder|local-folder):/i.test(id.trim()))
       throw new Error('Reserved local plugin id')
   }
 }

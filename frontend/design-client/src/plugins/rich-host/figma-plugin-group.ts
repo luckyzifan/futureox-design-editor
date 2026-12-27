@@ -1,10 +1,11 @@
 import type { AutomationExtension } from '../../automation'
-import { allParents, apply, bounds, boxPoints, inverse, multiply, unionBounds } from '../../geometry'
+import { allParents, apply, bounds, boxPoints, multiply, tryInverse, unionBounds } from '../../geometry'
 import { kernelBounds } from '../../kernel/picking'
 import { applySelectionWrap, assertStructuralParent, assertUnlocked, configureSelectionWrapper, indexSelection, SelectionCommandError } from '../../commands/selection-command'
 import { planContainerPlacement } from '../../commands/structure-plan'
 import { CORE_SELECTION_PROFILE } from '../../commands/profiles'
 import { identity, node as createNode, type Bounds, type DesignDocument, type DesignNode, type Kind, type Matrix } from '../../model'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from '../../protected-node'
 import { PluginApiError } from './errors'
 
 type AutomationOp = { method: string; params?: Record<string, unknown> }
@@ -45,11 +46,37 @@ export const figmaPluginGroupExtension: AutomationExtension = {
     const requestedIndex = typeof params.index === 'number' ? params.index : undefined
 
     const parents = allParents(doc)
-    const index = indexSelection(doc, rawIds, true, parents)
-    const targetParentNode = doc.nodes[parentId]
+    const protectedScope = createProtectedNodeScope(doc, parents)
+    const targetParentNode = Object.hasOwn(doc.nodes, parentId) ? doc.nodes[parentId] : undefined
     const targetPage = doc.pages.find(page => page.id === parentId)
     if (!targetParentNode && !targetPage) {
       throw new PluginApiError('not_found', 'Group parent does not exist')
+    }
+    if (targetPage && isProtectedPage(doc, targetPage.id)) {
+      throw new PluginApiError('protected_page', 'Cannot group layers on a protected or read-only page')
+    }
+    if (targetParentNode) {
+      const parentReason = protectedNodeReason(doc, parentId, protectedScope)
+      if (parentReason === 'library' || parentReason === 'page') {
+        throw new PluginApiError('protected_page', 'Cannot group layers inside a protected or read-only library layer')
+      }
+      if (parentReason === 'cycle') {
+        throw new PluginApiError('invalid_structure', 'Cyclic layer ancestry')
+      }
+    }
+    for (const id of rawIds) {
+      if (!Object.hasOwn(doc.nodes, id)) continue
+      const reason = protectedNodeReason(doc, id, protectedScope)
+      if (reason === 'library' || reason === 'page') {
+        throw new PluginApiError('protected_page', 'Cannot group layers on a protected or read-only page')
+      }
+      if (reason === 'cycle') {
+        throw new PluginApiError('invalid_structure', 'Cyclic layer ancestry')
+      }
+    }
+    const index = indexSelection(doc, rawIds, true, parents)
+    if (isProtectedPage(doc, index.pageId)) {
+      throw new PluginApiError('protected_page', 'Cannot group layers on a protected or read-only page')
     }
     if (targetParentNode) {
       assertUnlocked(doc, parentId, parents)
@@ -117,7 +144,10 @@ export const figmaPluginGroupExtension: AutomationExtension = {
       return m
     }
     const parentWorld = matrixOf(parentId)
-    const basis = inverse(parentWorld)
+    const basis = tryInverse(parentWorld)
+    if (!basis) {
+      throw new PluginApiError('unsupported_transform', 'Group parent transform is not invertible')
+    }
     const measured = new Map<string, Bounds>()
     const measure = (id: string): Bounds => {
       const hit = measured.get(id)
@@ -142,7 +172,10 @@ export const figmaPluginGroupExtension: AutomationExtension = {
       throw new PluginApiError('geometry_unavailable', 'Selection geometry is not finite')
     }
     const placement = planContainerPlacement(CORE_SELECTION_PROFILE, box, parentWorld)
-    const childBasis = inverse(multiply(parentWorld, placement.transform))
+    const childBasis = tryInverse(multiply(parentWorld, placement.transform))
+    if (!childBasis) {
+      throw new PluginApiError('unsupported_transform', 'Group container transform is not invertible')
+    }
     const targetList = targetParentNode ? targetParentNode.children : (targetPage ? targetPage.children : [])
     if (requestedIndex !== undefined) {
       if (!Number.isInteger(requestedIndex) || requestedIndex < 0 || requestedIndex > targetList.length) {

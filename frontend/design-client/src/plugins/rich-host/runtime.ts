@@ -645,7 +645,7 @@ export class PluginController {
       throw new PluginApiError('invalid_value', 'Sketch plugin URL command is invalid')
     const rawQuery = parsed.search.startsWith('?') ? parsed.search.slice(1) : ''
     if (rawQuery.length > 16384) throw new PluginApiError('plugin_limit', 'Sketch plugin URL query is too large')
-    const query: Record<string, string> = {}
+    const query: Record<string, string> = Object.create(null)
     if (rawQuery) {
       const pairs = rawQuery.split('&')
       if (pairs.length > 16) throw new PluginApiError('plugin_limit', 'Sketch plugin URL has too many query parameters')
@@ -655,8 +655,16 @@ export class PluginController {
         try { key = decodeURIComponent(separator >= 0 ? pair.slice(0, separator) : pair) } catch {
           throw new PluginApiError('invalid_value', 'Sketch plugin URL query key is invalid')
         }
-        const value = separator >= 0 ? pair.slice(separator + 1) : ''
-        if (!/^[A-Za-z0-9._:-]{1,80}$/.test(key) || value.length > 16384)
+        if (!/^[A-Za-z0-9._:-]{1,80}$/.test(key) || key === '__proto__' || key === 'constructor' || key === 'prototype')
+          throw new PluginApiError('invalid_value', 'Sketch plugin URL query is invalid')
+        const rawValue = separator >= 0 ? pair.slice(separator + 1) : ''
+        if (rawValue.length > 16384)
+          throw new PluginApiError('invalid_value', 'Sketch plugin URL query is invalid')
+        let value: string
+        try { value = decodeURIComponent(rawValue) } catch {
+          throw new PluginApiError('invalid_value', 'Sketch plugin URL query value is invalid')
+        }
+        if (value.length > 16384)
           throw new PluginApiError('invalid_value', 'Sketch plugin URL query is invalid')
         if (Object.prototype.hasOwnProperty.call(query, key))
           throw new PluginApiError('invalid_value', 'Sketch plugin URL query repeats a parameter')
@@ -664,7 +672,7 @@ export class PluginController {
       }
     }
     if (this.closed) throw new PluginApiError('plugin_closed', 'The plugin has finished')
-    return this.dispatch(`globalThis.__deliverSketchAction('HandleURL', ${JSON.stringify(commandId)}, ${JSON.stringify({ query })})`)
+    return this.dispatch(`globalThis.__deliverSketchAction('HandleURL', ${JSON.stringify(commandId)}, { query: Object.assign(Object.create(null), ${JSON.stringify(query)}) })`)
   }
 
   /** Context this launch resolved to: default (design), inspect, or codegen. */
@@ -1473,6 +1481,10 @@ function packHostBinaryMessage(value: unknown, seen = new Set<unknown>(), depth 
       if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue
       if (entry !== undefined) out[key] = packHostBinaryMessage(entry, seen, depth + 1)
     }
+    const outKeys = Object.keys(out)
+    if (outKeys.length === 1 && (outKeys[0] === '__futureox_u8__' || outKeys[0] === '__futureox_u8_esc__')) {
+      return { __futureox_u8_esc__: out }
+    }
     return out
   } finally {
     seen.delete(value)
@@ -1525,6 +1537,7 @@ async function performPluginFetch(
 ) {
   const initialDecision = matchNetworkAccess(job.url, domains)
   if (!initialDecision.ok) throw new PluginApiError('network_denied', initialDecision.reason)
+  const effectiveMaxResponseBytes = Math.min(MAX_FETCH_BODY_BYTES, Math.max(0, Math.floor(maxResponseBytes)))
   const result = fetchImpl
     ? await fetchImpl(initialDecision.url.toString(), {
         method: job.method,
@@ -1535,7 +1548,7 @@ async function performPluginFetch(
         method: job.method,
         headers: job.headers,
         ...(job.body == null || job.method === 'GET' || job.method === 'HEAD' ? {} : { body: job.body }),
-      }, domains)
+      }, domains, effectiveMaxResponseBytes)
   const decision = matchNetworkAccess(result.url, domains)
   if (!decision.ok) throw new PluginApiError('network_denied', 'Plugin fetch redirected outside declared domains')
   if (result.body.byteLength > maxResponseBytes) throw new PluginApiError('plugin_limit', 'Plugin fetch response is too large')
@@ -1546,6 +1559,7 @@ async function platformFetchBounded(
   input: string,
   init: { method: string; headers: Record<string, string>; body?: string },
   domains: readonly string[],
+  maxResponseBytes: number = MAX_FETCH_BODY_BYTES,
 ) {
   let currentUrl = input
   let currentMethod = init.method
@@ -1595,7 +1609,7 @@ async function platformFetchBounded(
       currentUrl = nextDecision.url.toString()
       continue
     }
-    const bytes = await readBoundedResponseBytes(response, MAX_FETCH_BODY_BYTES)
+    const bytes = await readBoundedResponseBytes(response, Math.min(MAX_FETCH_BODY_BYTES, Math.max(0, Math.floor(maxResponseBytes))))
     const headers: Record<string, string> = {}
     const type = response.headers.get('content-type')
     if (type) headers['content-type'] = type

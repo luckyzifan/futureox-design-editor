@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import { useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
 import type { CurveMode, DesignNode, Network, Stroke, StrokeMarker } from './model'
 import { AppSelect } from './AppSelect'
@@ -9,6 +10,7 @@ import { MixedNumberField } from './MixedNumberField'
 import { UnitNumberField } from './UnitNumberField'
 import { commitPendingEdits } from './pending-edits'
 import { usePropertyText } from './property-interface-messages'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { selectedVectorVertexEntries, vertexIdsForNode } from './vector-vertex-key'
 
 const CAPS: readonly { value: Stroke['cap']; zh: string; en: string }[] = [
@@ -44,6 +46,7 @@ export function FigmaVectorPointControls({ editor, node, styleScale }: {
 }) {
   const { locale } = usePropertyText()
   const en = locale === 'en'
+  const readOnly = useEditorReadOnly(editor)
   const network = useMemo(() => {
     try { return editablePointNetwork(node, false) } catch { return undefined }
   }, [node])
@@ -51,8 +54,23 @@ export function FigmaVectorPointControls({ editor, node, styleScale }: {
   const { editingVertex, editingVertices } = editor.state
   const ids = vertexIdsForNode(selectedVectorVertexEntries(editingVertices, editingVertex), node.id)
   const points = network.vertices.filter(point => ids.includes(point.id))
-  const activeVectorTool = editor.state.tool === 'vector' || editor.state.tool === 'pen' || editor.state.tool === 'bend'
-  const enabled = editor.topSelection()[0] === node.id && !editor.state.busy && !editor.interactionActive && activeVectorTool
+  const isActiveVectorTool = () => editor.state.tool === 'vector' || editor.state.tool === 'pen' || editor.state.tool === 'bend'
+  const activeVectorTool = isActiveVectorTool()
+  const doc = editor.state.doc
+  const protectedTarget = isProtectedPage(doc, editor.state.page) ||
+    protectedNodeReason(doc, node.id, createProtectedNodeScope(doc, editor.parentMap(doc))) !== null
+  const enabled = editor.topSelection()[0] === node.id &&
+    !readOnly &&
+    !protectedTarget &&
+    !editor.state.busy &&
+    !editor.interactionActive &&
+    activeVectorTool
+  const canEditTarget = () => {
+    if (editor.readOnly || editor.state.busy || editor.interactionActive || !isActiveVectorTool()) return false
+    const liveDoc = editor.state.doc
+    if (isProtectedPage(liveDoc, editor.state.page)) return false
+    return protectedNodeReason(liveDoc, node.id, createProtectedNodeScope(liveDoc, editor.parentMap(liveDoc))) === null
+  }
   // Sharp rectangle anchors and closed straight contour anchors expose
   // per-vertex corner radii for both single and bulk multi-anchor edits.
   const corners = points.length > 0 ? editablePointCorners(node, network, points.map(point => point.id)) : undefined
@@ -65,15 +83,15 @@ export function FigmaVectorPointControls({ editor, node, styleScale }: {
   const session = editor.sessionGeneration
   const radiusLabel = en ? 'Radius' : '顶点圆角'
   const applyCornerRadius = (value: number) => {
-    if (!corners?.length || !firstCorner || !enabled || editor.sessionGeneration !== session || !activeVectorTool) return
+    if (!corners?.length || !firstCorner || !enabled || !canEditTarget() || editor.sessionGeneration !== session) return
     editor.update([node.id], draft => {
       setEditablePointCorners(draft, corners, firstCorner.kind === 'rectangle' ? value : value / cornerScale)
     }, '修改顶点圆角')
   }
   function edit(label: string, applyEdit: (net: Network) => Network | undefined) {
-    if (!enabled || editor.state.doc.nodes[node.id] !== node || editor.sessionGeneration !== session ||
-        !activeVectorTool || editor.topSelection()[0] !== node.id) return
-    const next = applyEdit(structuredClone(network!))
+    if (!enabled || !network || !canEditTarget() || editor.state.doc.nodes[node.id] !== node ||
+        editor.sessionGeneration !== session || editor.topSelection()[0] !== node.id) return
+    const next = applyEdit(structuredClone(network))
     // Keep existing per-point corner radii when the anchor mode changes.
     // applyEditableNetwork deletes vectorGeometry, taking every radius with it.
     if (next) editor.update([node.id], draft => {
@@ -121,8 +139,12 @@ export function FigmaVectorPointControls({ editor, node, styleScale }: {
     document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
   }
   const updateStroke = (label: string, fn: (stroke: Stroke) => void) => {
-    if (!enabled || !primaryStroke || editor.state.doc.nodes[node.id] !== node || editor.sessionGeneration !== session ||
+    if (!enabled || !primaryStroke || !canEditTarget() || editor.sessionGeneration !== session ||
         editor.topSelection()[0] !== node.id) return
+    if (!commitPendingEdits(editor)) return
+    if (!canEditTarget() || editor.sessionGeneration !== session || editor.topSelection()[0] !== node.id) return
+    const liveNode = editor.state.doc.nodes[node.id]
+    if (!liveNode || !liveNode.strokes[primaryStrokeIndex]) return
     editor.update([node.id], draft => {
       const stroke = draft.strokes[primaryStrokeIndex]
       if (stroke) fn(stroke)
@@ -135,24 +157,24 @@ export function FigmaVectorPointControls({ editor, node, styleScale }: {
       : null}
     {points.length > 0 && <div className="vector-point-coordinates">
       {sharedX !== undefined ? <UnitNumberField historyLabel="锚点 X" diagnosticFamily={2} unit="length" unitScale={styleScale}
-        label={en ? 'Anchor X' : '锚点 X'} value={sharedX / styleScale} min={-1e6} max={1e6}
+        label={en ? 'Anchor X' : '锚点 X'} value={sharedX / styleScale} min={-1e6} max={1e6} disabled={!enabled}
         onChange={value => movePoints('x', value * styleScale)} /> : <MixedNumberField historyLabel="锚点 X" diagnosticFamily={2} unit="length"
-        label={en ? 'Anchor X' : '锚点 X'} value={undefined} min={-1e6 * styleScale} max={1e6 * styleScale}
+        label={en ? 'Anchor X' : '锚点 X'} value={undefined} min={-1e6 * styleScale} max={1e6 * styleScale} disabled={!enabled}
         bases={xValues} onChange={value => movePoints('x', value)} />}
       {sharedY !== undefined ? <UnitNumberField historyLabel="锚点 Y" diagnosticFamily={2} unit="length" unitScale={styleScale}
-        label={en ? 'Anchor Y' : '锚点 Y'} value={sharedY / styleScale} min={-1e6} max={1e6}
+        label={en ? 'Anchor Y' : '锚点 Y'} value={sharedY / styleScale} min={-1e6} max={1e6} disabled={!enabled}
         onChange={value => movePoints('y', value * styleScale)} /> : <MixedNumberField historyLabel="锚点 Y" diagnosticFamily={2} unit="length"
-        label={en ? 'Anchor Y' : '锚点 Y'} value={undefined} min={-1e6 * styleScale} max={1e6 * styleScale}
+        label={en ? 'Anchor Y' : '锚点 Y'} value={undefined} min={-1e6 * styleScale} max={1e6 * styleScale} disabled={!enabled}
         bases={yValues} onChange={value => movePoints('y', value)} />}
     </div>}
     {!corners?.length ? <label className="number-field">
       <span>{radiusLabel}</span>
       <input aria-label={radiusLabel} disabled value="" placeholder={points.length > 0 ? (en ? 'No corner' : '无圆角') : (en ? 'Select an anchor' : '选择锚点')} />
     </label> : sharedCornerValue !== undefined ? <UnitNumberField historyLabel="顶点圆角" diagnosticFamily={2} unit="length" unitScale={styleScale}
-      label={radiusLabel} value={sharedCornerValue} min={0} max={1e7}
+      label={radiusLabel} value={sharedCornerValue} min={0} max={1e7} disabled={!enabled}
       onChange={applyCornerRadius} />
       : <MixedNumberField historyLabel="顶点圆角" diagnosticFamily={2} unit="length"
-        label={radiusLabel} value={undefined} min={0} max={1e7 * styleScale}
+        label={radiusLabel} value={undefined} min={0} max={1e7 * styleScale} disabled={!enabled}
         bases={cornerValues.map(value => value * styleScale)}
         onChange={value => applyCornerRadius(value / styleScale)} />}
     <div className="vector-point-modes" role="group" aria-label={en ? 'Anchor handles' : '锚点手柄'}>

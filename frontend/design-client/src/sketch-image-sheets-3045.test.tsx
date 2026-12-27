@@ -116,21 +116,21 @@ test('#3045 Reduce File Size works as a card dialog and Escape dismisses it from
   const { doc } = imageDocument()
   const editor = new Editor(doc)
   try {
-    const { host } = mount(<SketchImageDialogs editor={editor} />)
+    mount(<SketchImageDialogs editor={editor} />)
     await act(async () => { await dispatchEditorCommand(editor, 'sketch-reduce-file-size') })
-    await waitUntil(() => !!host.querySelector('[data-testid="sketch-reduce-size-confirm"]'))
+    await waitUntil(() => !!document.querySelector('[data-testid="sketch-reduce-size-confirm"]'))
 
-    const card = host.querySelector<HTMLElement>('[data-testid="sketch-reduce-size-dialog"]')!
+    const card = document.querySelector<HTMLElement>('[data-testid="sketch-reduce-size-dialog"]')!
     expect(card.className).toBe('modal-card')
     expect(card.getAttribute('role')).toBe('dialog')
     expect(card.getAttribute('aria-modal')).toBe('true')
     expect(card.tabIndex).toBe(-1)
-    expect(host.querySelector('.sketch-reduce-size-list > li span')).not.toBeNull()
+    expect(document.querySelector('.sketch-reduce-size-list > li span')).not.toBeNull()
 
     // The shared modal path moves focus into the sheet, so Escape reaches it.
     expect(card.contains(document.activeElement)).toBe(true)
     await press(document.activeElement!, 'Escape')
-    expect(host.querySelector('[data-testid="sketch-reduce-size-dialog"]')).toBeNull()
+    expect(document.querySelector('[data-testid="sketch-reduce-size-dialog"]')).toBeNull()
   } finally {
     editor.dispose()
   }
@@ -150,21 +150,21 @@ test('#3045 Remove Background sheet is a card dialog and Escape cancels it', asy
         cancel,
       },
     }
-    const { host } = mount(<SketchImageDialogs editor={editor} />)
+    mount(<SketchImageDialogs editor={editor} />)
     await act(async () => { editor.select([Object.keys(editor.state.doc.nodes)[0]]) })
     await act(async () => { await dispatchEditorCommand(editor, 'sketch-image-remove-bg-object') })
     await waitUntil(() => {
-      const sheet = host.querySelector('[data-testid="sketch-remove-bg-sheet"]')
-      return !!sheet && !!host.querySelector('[data-testid="sketch-remove-bg-cancel"]')
+      const sheet = document.querySelector('[data-testid="sketch-remove-bg-sheet"]')
+      return !!sheet && !!document.querySelector('[data-testid="sketch-remove-bg-cancel"]')
     })
 
-    const sheet = host.querySelector<HTMLElement>('[data-testid="sketch-remove-bg-sheet"]')!
+    const sheet = document.querySelector<HTMLElement>('[data-testid="sketch-remove-bg-sheet"]')!
     expect(sheet.className).toBe('modal-card')
     expect(sheet.tabIndex).toBe(-1)
     expect(sheet.contains(document.activeElement)).toBe(true)
 
     await press(document.activeElement!, 'Escape')
-    expect(host.querySelector('[data-testid="sketch-remove-bg-sheet"]')).toBeNull()
+    expect(document.querySelector('[data-testid="sketch-remove-bg-sheet"]')).toBeNull()
     await waitUntil(() => cancel.mock.calls.length > 0, 500)
   } finally {
     editor.dispose()

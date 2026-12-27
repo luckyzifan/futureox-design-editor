@@ -46,6 +46,85 @@ export function createScssColorSession(
   let booleanMismatch = false
   let inactiveSkipped = false
 
+  const componentSetModesForTemplate = (templateId: string): Record<string, string> | undefined => {
+    let at = parent.get(templateId)
+    const visited = new Set<string>([templateId])
+    while (at && !visited.has(at)) {
+      visited.add(at)
+      const ancestor = document.nodes[at]
+      if (!ancestor) break
+      if (ancestor.componentSet) return ancestor.variableModes
+      if (ancestor.kind !== 'section' || ancestor.component || ancestor.instance) return undefined
+      at = parent.get(ancestor.id)
+    }
+    return undefined
+  }
+
+  const uniqueExtendingInScope = (baseCollectionId: string, scope: Record<string, string>): string | undefined => {
+    if (!system) return undefined
+    const baseSelected = Object.hasOwn(scope, baseCollectionId)
+    const candidates: Array<{ id: string; chain: string[] }> = []
+    for (const cid of Object.keys(scope)) {
+      if (cid === baseCollectionId || !Object.hasOwn(system.collections, cid)) continue
+      const collection = system.collections[cid]
+      if (!collection.extendsCollectionId) continue
+      if (baseSelected && scope[cid] === collection.defaultMode) continue
+      try {
+        const chain = collectionInheritanceChain(system, cid)
+        if (chain.includes(baseCollectionId)) candidates.push({ id: cid, chain })
+      } catch (error) {
+        void error
+        return undefined
+      }
+    }
+    if (candidates.length === 0) return undefined
+    if (candidates.length === 1) return candidates[0].id
+    candidates.sort((a, b) => b.chain.length - a.chain.length)
+    const deepest = candidates[0]
+    const deepestSet = new Set(deepest.chain)
+    return candidates.slice(1).every(other => deepestSet.has(other.id)) ? deepest.id : undefined
+  }
+
+  const scopeChainFor = (id: string): Record<string, string>[] => {
+    const scopes: Record<string, string>[] = []
+    const pushScope = (map: Record<string, string> | undefined) => {
+      if (map && Object.keys(map).length > 0) scopes.push(map)
+    }
+    const seen = new Set<string>()
+    let current: string | undefined = id
+    let rootId = id
+    while (current && !seen.has(current)) {
+      seen.add(current)
+      const node = document.nodes[current]
+      if (!node) break
+      rootId = node.id
+      const override = node.instance?.overrides.$root
+      if (override && Object.hasOwn(override, 'variableModes')) {
+        pushScope(stringRecord(override.variableModes))
+      } else {
+        pushScope(node.variableModes)
+        if (node.instance) {
+          const template = document.nodes[node.instance.componentId]
+          pushScope(template?.variableModes)
+          if (template) pushScope(componentSetModesForTemplate(template.id))
+        }
+      }
+      current = parent.get(current)
+    }
+    pushScope(pageModes.get(rootId))
+    pushScope(system?.activeModes)
+    return scopes
+  }
+
+  const resolveCollectionForNode = (nodeId: string, baseCollectionId: string): string => {
+    for (const scope of scopeChainFor(nodeId)) {
+      const extended = uniqueExtendingInScope(baseCollectionId, scope)
+      if (extended) return extended
+      if (Object.hasOwn(scope, baseCollectionId)) return baseCollectionId
+    }
+    return baseCollectionId
+  }
+
   const modesFor = (id: string): Record<string, string> => {
     const cached = modeCache.get(id)
     if (cached) return cached
@@ -70,6 +149,10 @@ export function createScssColorSession(
       }
       if (node.instance) {
         const template = document.nodes[node.instance.componentId]
+        if (template) {
+          const setModes = componentSetModesForTemplate(template.id)
+          if (setModes) Object.assign(modes, setModes)
+        }
         if (template?.variableModes) Object.assign(modes, template.variableModes)
       }
       if (node.variableModes) Object.assign(modes, node.variableModes)
@@ -184,15 +267,17 @@ export function createScssColorSession(
   return {
     color(node: DesignNode | undefined, path: string, literal: string): string {
       const id = node?.bindings?.[path]
-      if (!system || !node || !id || system.variables[id]?.kind !== 'color') return literal
+      const variable = id && system ? system.variables[id] : undefined
+      if (!system || !node || !id || !variable || variable.kind !== 'color') return literal
       const modes = modesFor(node.id)
+      const collectionHint = resolveCollectionForNode(node.id, variable.collection)
       let resolved: string | undefined
-      try { resolved = normalizeColor(String(variableValue(system, id, modes))) } catch (error) { void error; resolved = undefined }
+      try { resolved = normalizeColor(String(variableValue(system, id, modes, new Set(), collectionHint))) } catch (error) { void error; resolved = undefined }
       if (resolved !== literal) {
         report.colorMismatch()
         return literal
       }
-      const key = ensure(id, modes, 'color')
+      const key = ensure(id, modes, 'color', new Set(), collectionHint)
       if (!key || resolveTokenLiteral(key) !== literal) {
         report.colorMismatch()
         return literal
@@ -202,10 +287,12 @@ export function createScssColorSession(
     },
     number(node: DesignNode, path: string, value: number, unit: NumberUnit, cssLiteral: string): string {
       const id = node.bindings?.[path]
-      if (!system || !id || system.variables[id]?.kind !== 'number') return cssLiteral
+      const variable = id && system ? system.variables[id] : undefined
+      if (!system || !id || !variable || variable.kind !== 'number') return cssLiteral
       const modes = modesFor(node.id)
+      const collectionHint = resolveCollectionForNode(node.id, variable.collection)
       let resolved: unknown
-      try { resolved = variableValue(system, id, modes) } catch (error) { void error; resolved = undefined }
+      try { resolved = variableValue(system, id, modes, new Set(), collectionHint) } catch (error) { void error; resolved = undefined }
       // Generic document opacity is canonical 0–1; FIG percent values are
       // normalized during import. Never reinterpret the active token based on
       // the magnitude of another mode or an alias target.
@@ -217,7 +304,7 @@ export function createScssColorSession(
         report.numberMismatch()
         return cssLiteral
       }
-      const key = ensure(id, modes, 'number')
+      const key = ensure(id, modes, 'number', new Set(), collectionHint)
       if (!key || resolveTokenLiteral(key) !== formatted) {
         report.numberMismatch()
         return cssLiteral
@@ -228,15 +315,17 @@ export function createScssColorSession(
     },
     boolean(node: DesignNode, path: string) {
       const id = node.bindings?.[path]
-      if (!system || !id || system.variables[id]?.kind !== 'boolean') return
+      const variable = id && system ? system.variables[id] : undefined
+      if (!system || !id || !variable || variable.kind !== 'boolean') return
       const modes = modesFor(node.id)
+      const collectionHint = resolveCollectionForNode(node.id, variable.collection)
       let resolved: unknown
-      try { resolved = variableValue(system, id, modes) } catch (error) { void error; resolved = undefined }
+      try { resolved = variableValue(system, id, modes, new Set(), collectionHint) } catch (error) { void error; resolved = undefined }
       if (typeof resolved !== 'boolean' || resolved !== node.visible) {
         booleanMismatch = true
         return
       }
-      const key = ensure(id, modes, 'boolean')
+      const key = ensure(id, modes, 'boolean', new Set(), collectionHint)
       if (!key || resolveTokenLiteral(key) !== (node.visible ? 'true' : 'false')) {
         booleanMismatch = true
         return
@@ -339,8 +428,7 @@ type NumberUnit = 'px' | 'none' | 'percent' | 'inverse-percent'
 function expectedLiteral(value: number, unit: NumberUnit, formatNumber: (value: number) => string): string {
   if (unit === 'px') return `${formatNumber(value)}px`
   if (unit === 'none') return formatNumber(value)
-  const ratio = Math.max(0, Math.min(1, value))
-  return `${formatNumber((unit === 'inverse-percent' ? 1 - ratio : ratio) * 100)}%`
+  return `${formatNumber((unit === 'inverse-percent' ? 1 - value : value) * 100)}%`
 }
 
 function plainSolidPaints(style: DesignSystem['styles'][string]): boolean {
@@ -420,7 +508,7 @@ function nestRules(rules: { scss: string; nodeId?: string }[], entries: { node: 
     if (!rule) throw new AutomationError('invalid_params', 'SCSS nesting failed')
     const kids = children.get(id) ?? []
     if (!kids.length) return rule
-    const open = rule.lastIndexOf('{')
+    const open = rule.indexOf('{')
     if (open < 0 || !rule.endsWith('}')) throw new AutomationError('invalid_params', 'SCSS nesting failed')
     const body = rule.slice(open + 1, -1)
     const nestedKids = kids.map(kid => `@at-root ${emit(kid)}`).join(';')

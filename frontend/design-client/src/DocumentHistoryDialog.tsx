@@ -79,6 +79,13 @@ export function DocumentHistoryDialog({
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
   const mountedRef = useRef(true)
+  const documentIdRef = useRef(documentId)
+  documentIdRef.current = documentId
+  const prevDocumentIdRef = useRef(documentId)
+  const initialCreateMilestoneRef = useRef(Boolean(initialCreateMilestone))
+  initialCreateMilestoneRef.current = Boolean(initialCreateMilestone)
+  const readOnlyRef = useRef(readOnly)
+  readOnlyRef.current = readOnly
   const headRevisionRef = useRef<number | undefined>(undefined)
   const [headRevision, setHeadRevision] = useState<number | undefined>(undefined)
   const [diff, setDiff] = useState<DiffState | null>(null)
@@ -244,6 +251,27 @@ export function DocumentHistoryDialog({
     syncCompareDefaults(selectedCompareEntries(result))
   }
   useEffect(() => {
+    if (prevDocumentIdRef.current === documentId) return
+    prevDocumentIdRef.current = documentId
+    setPage(null)
+    updateHeadRevision(undefined)
+    setDiff(null)
+    setDiffView('list')
+    setDiffPage(0)
+    setCompareFrom('')
+    setCompareTo('')
+    setPreview(null)
+    setPending(null)
+    setEditingRevision(null)
+    setEditTitle('')
+    setEditNote('')
+    setCreatingMilestone(initialCreateMilestoneRef.current && !readOnlyRef.current)
+    setMilestoneTitle('')
+    setMilestoneNote('')
+    setError('')
+    setNotice('')
+  }, [documentId])
+  useEffect(() => {
     let alive = true
     loadHistoryPage()
       .then(({ result, headLoaded, head }) => {
@@ -271,22 +299,29 @@ export function DocumentHistoryDialog({
   }, [documentId, history, milestonesOnly])
 
   async function compareSelection() {
-    if (!history.loadNodes || !compareFrom || !compareTo || compareFrom === compareTo) return
+    if (!history.loadNodes || !activeCompareFrom || !activeCompareTo || activeCompareFrom === activeCompareTo) return
+    const requestDocId = documentId
+    const fromRev = activeCompareFrom
+    const toRev = activeCompareTo
     const ids = [...selection]
     // Sequence reads so a low-memory host only needs one reply reservation.
-    const before = await history.loadNodes(documentId, compareFrom, ids)
-    const after = before && await history.loadNodes(documentId, compareTo, ids)
+    const before = await history.loadNodes(requestDocId, fromRev, ids)
+    const after = before && await history.loadNodes(requestDocId, toRev, ids)
+    if (!mountedRef.current || documentIdRef.current !== requestDocId) return
     if (!before || !after) throw Error(tx('所选图层未同时出现在两个版本中，请使用完整版本对比。', 'Some selected layers are missing from one revision. Compare both revisions in full.'))
     setDiffView('list')
     setDiffPage(0)
-    setDiff({ selected: true, from: compareFrom, to: compareTo, changes: diffSelectedNodes(before, after) })
+    setDiff({ selected: true, from: fromRev, to: toRev, changes: diffSelectedNodes(before, after) })
   }
 
   async function compareRevisions(fromRev: number, toRev: number) {
     if (fromRev === toRev) throw new Error(tx('请选择两个不同的版本进行比较', 'Choose two different revisions to compare'))
-    const before = await history.load(documentId, fromRev)
+    const requestDocId = documentId
+    const before = await history.load(requestDocId, fromRev)
+    if (!mountedRef.current || documentIdRef.current !== requestDocId) return
     if (!before) throw new Error('版本已不存在，请刷新列表')
-    const after = await history.load(documentId, toRev)
+    const after = await history.load(requestDocId, toRev)
+    if (!mountedRef.current || documentIdRef.current !== requestDocId) return
     if (!after) throw new Error('版本已不存在，请刷新列表')
     setDiffView('list')
     setDiffPage(0)
@@ -340,6 +375,8 @@ export function DocumentHistoryDialog({
   const canCreateMilestone = Boolean(history.createMilestone && currentDocument)
   const canLabelRevision = Boolean(history.labelRevision)
   const canDuplicateRevision = Boolean(history.duplicateRevision)
+  const activeCompareFrom = compareFrom !== '' && visibleEntries.some(entry => entry.revision === compareFrom) ? compareFrom : ''
+  const activeCompareTo = compareTo !== '' && visibleEntries.some(entry => entry.revision === compareTo) ? compareTo : ''
   const diffPageCount = diff ? Math.max(1, Math.ceil(diff.changes.length / DIFF_PAGE_SIZE)) : 1
   const currentDiffPage = Math.min(diffPage, diffPageCount - 1)
 
@@ -462,14 +499,14 @@ export function DocumentHistoryDialog({
           {page && (
             <div className="dialog-card" aria-label={tx('任意两版对比', 'Compare any two versions')}>
               <div className="dialog-row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-                {page.entries.length >= 2 && (
+                {visibleEntries.length >= 2 && (
                   <>
                     <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
                       <span>{tx('基线 A', 'Base A')}</span>
                       <AppSelect
                         ariaLabel={tx('比较基线版本 A', 'Compare base revision A')}
                         disabled={busy}
-                        value={compareFrom === '' ? '' : String(compareFrom)}
+                        value={activeCompareFrom === '' ? '' : String(activeCompareFrom)}
                         options={compareOptions}
                         onChange={next => setCompareFrom(next ? Number(next) : '')}
                       />
@@ -479,7 +516,7 @@ export function DocumentHistoryDialog({
                       <AppSelect
                         ariaLabel={tx('比较目标版本 B', 'Compare target revision B')}
                         disabled={busy}
-                        value={compareTo === '' ? '' : String(compareTo)}
+                        value={activeCompareTo === '' ? '' : String(activeCompareTo)}
                         options={compareOptions}
                         onChange={next => setCompareTo(next ? Number(next) : '')}
                       />
@@ -487,14 +524,14 @@ export function DocumentHistoryDialog({
                     <button
                       type="button"
                       className="dialog-btn"
-                      disabled={busy || compareFrom === '' || compareTo === '' || compareFrom === compareTo}
-                      onClick={() => void guarded(() => compareRevisions(Number(compareFrom), Number(compareTo)))}
+                      disabled={busy || activeCompareFrom === '' || activeCompareTo === '' || activeCompareFrom === activeCompareTo}
+                      onClick={() => void guarded(() => compareRevisions(Number(activeCompareFrom), Number(activeCompareTo)))}
                     >
                       {tx('对比所选版本', 'Compare A vs B')}
                     </button>
                     {history.loadNodes && selection.length > 0 && selection.length <= resourceLimits().maxHistorySelectionLayers && (
                       <button type="button" className="dialog-btn"
-                        disabled={busy || !compareFrom || !compareTo || compareFrom === compareTo}
+                        disabled={busy || !activeCompareFrom || !activeCompareTo || activeCompareFrom === activeCompareTo}
                         onClick={() => void guarded(compareSelection)}>
                         {tx('只对比所选图层属性', 'Compare selected layer properties')}
                       </button>
@@ -575,7 +612,9 @@ export function DocumentHistoryDialog({
                     aria-label={revisionActionLabel('预览版本', entry.revision, locale)}
                     onClick={() =>
                       void guarded(async () => {
-                        const snapshot = await history.load(documentId, entry.revision)
+                        const requestDocId = documentId
+                        const snapshot = await history.load(requestDocId, entry.revision)
+                        if (!mountedRef.current || documentIdRef.current !== requestDocId) return
                         if (!snapshot) throw new Error(`历史版本 r${entry.revision} 已不存在，请刷新列表`)
                         setPreview({ document: snapshot.document, revision: entry.revision })
                       })
@@ -1079,7 +1118,11 @@ function RevisionPreview({
   const closeButton = useRef<HTMLButtonElement>(null)
   useModalOwnership(backdrop, closeButton)
   const active = visiblePages.find((p) => p.id === pageId) ?? visiblePages[0] ?? document.pages[0]
-  const frame = useMemo(() => computePageFrame(document, active.id), [document, active.id])
+  const activeId = active?.id
+  const frame = useMemo(
+    () => (activeId ? computePageFrame(document, activeId) : { x: 0, y: 0, width: 800, height: 600 }),
+    [document, activeId],
+  )
   const zoom = Math.min(1, 960 / frame.width, 600 / frame.height),
     width = Math.ceil(frame.width * zoom),
     height = Math.ceil(frame.height * zoom)
@@ -1097,7 +1140,7 @@ function RevisionPreview({
               <button
                 key={p.id}
                 type="button"
-                aria-pressed={p.id === active.id}
+                aria-pressed={p.id === activeId}
                 aria-label={previewPageLabel(p.name, locale)}
                 onClick={() => setPageId(p.id)}
               >
@@ -1128,16 +1171,22 @@ function RevisionPreview({
           </button>
         </header>
         <div data-history-preview-frame style={{ overflow: 'auto', width, height, position: 'relative', background: 'var(--workspace-canvas)', margin: '0 auto' }}>
-          <KernelSurface
-            document={document}
-            pageId={active.id}
-            width={width}
-            height={height}
-            view={{ x: -frame.x * zoom, y: -frame.y * zoom, zoom }}
-            grid={false}
-            suppressLoadingPlaceholder
-            gpuFallbackOnBusy
-          />
+          {activeId ? (
+            <KernelSurface
+              document={document}
+              pageId={activeId}
+              width={width}
+              height={height}
+              view={{ x: -frame.x * zoom, y: -frame.y * zoom, zoom }}
+              grid={false}
+              suppressLoadingPlaceholder
+              gpuFallbackOnBusy
+            />
+          ) : (
+            <p role="status" data-testid="history-preview-empty" className="dialog-status-note" style={{ padding: 24, textAlign: 'center' }}>
+              {tr('此历史快照不包含可预览的页面。')}
+            </p>
+          )}
         </div>
       </div>
     </div>

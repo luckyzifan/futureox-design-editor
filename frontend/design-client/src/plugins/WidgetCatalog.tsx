@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { DesktopBridge } from '../desktop'
 import { useInterfacePreferences } from '../interface-preference'
-import { modalKeyDown, useModalOwnership } from '../modal-keyboard'
+import { dismissModalBackdrop, modalKeyDown, useModalEscape, useModalOwnership } from '../modal-keyboard'
 import { acceptedDeclaredPlugins, pluginMatchesLayout } from './catalog'
 import './plugin-panel.css'
 
@@ -14,21 +15,32 @@ const labels = {
     noMatch: '没有匹配的小组件。', unavailable: '无法加载本机小组件目录。' },
 } as const
 
-export function WidgetCatalog({ desktop, onOpenPlugins, onRunWidget, onClose }: {
+export function WidgetCatalog({ desktop, onOpenPlugins, onRunWidget, onClose, returnFocus }: {
   desktop?: DesktopBridge
   onOpenPlugins: () => void
   onRunWidget?: (grant: string) => void
   onClose: () => void
+  returnFocus?: HTMLElement | null
 }) {
-  const { locale } = useInterfacePreferences(), copy = labels[locale]
+  const { locale, uiMode } = useInterfacePreferences(), copy = labels[locale]
+  const isFigma = uiMode === 'figma'
   const title = useId()
   const backdrop = useRef<HTMLDivElement>(null)
   const search = useRef<HTMLInputElement>(null)
+  const pointerDismissed = useRef(false)
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
   const [query, setQuery] = useState('')
   const [widgets, setWidgets] = useState<{ grant: string; id: string; name: string }[] | 'unavailable' | null>(null)
-  useModalOwnership(backdrop, search)
+  useModalOwnership(backdrop, search, returnFocus, isFigma)
+  useModalEscape(isFigma, onClose)
 
   useEffect(() => {
+    if (!isFigma) onCloseRef.current()
+  }, [isFigma])
+
+  useEffect(() => {
+    if (!isFigma) return
     const host = desktop?.plugins
     if (!host?.list) { setWidgets('unavailable'); return }
     let current = true
@@ -50,7 +62,9 @@ export function WidgetCatalog({ desktop, onOpenPlugins, onRunWidget, onClose }: 
     refresh()
     const off = host.onChanged?.(refresh)
     return () => { current = false; off?.() }
-  }, [desktop])
+  }, [desktop, isFigma])
+
+  if (!isFigma) return null
 
   const filter = query.trim().toLocaleLowerCase(locale)
   const matches = Array.isArray(widgets) ? widgets.filter(widget =>
@@ -58,8 +72,12 @@ export function WidgetCatalog({ desktop, onOpenPlugins, onRunWidget, onClose }: 
   const status = widgets === null ? copy.loading : widgets === 'unavailable' ? copy.unavailable :
     widgets.length === 0 ? copy.empty : matches.length === 0 ? copy.noMatch : ''
 
-  return <div ref={backdrop} className="plugin-panel-backdrop is-modal"
-    onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
+  return createPortal(<div ref={backdrop} className="plugin-panel-backdrop is-modal"
+    onPointerDownCapture={event => {
+      if (event.target === event.currentTarget) dismissModalBackdrop(event, onClose, pointerDismissed)
+    }}
+    onPointerDown={event => event.stopPropagation()}
+    onClick={event => dismissModalBackdrop(event, onClose, pointerDismissed)}>
     <section className="plugin-panel" role="dialog" aria-modal="true" aria-labelledby={title}
       tabIndex={-1} onKeyDown={event => modalKeyDown(event, onClose)}>
       <header>
@@ -89,5 +107,5 @@ export function WidgetCatalog({ desktop, onOpenPlugins, onRunWidget, onClose }: 
       </section>
       <footer><button type="button" onClick={onOpenPlugins}>{copy.plugins}</button></footer>
     </section>
-  </div>
+  </div>, document.body)
 }

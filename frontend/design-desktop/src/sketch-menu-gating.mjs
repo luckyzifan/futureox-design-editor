@@ -5,6 +5,7 @@
 
 export const SKETCH_MENU_CAPABILITIES = Object.freeze([
   'canvas',
+  'canInsert',
   'hasPageLayers',
   'canRenameAll',
   'hasTopLevelFrames',
@@ -168,11 +169,11 @@ const CAPABILITY_BY_ID = Object.freeze({
 })
 
 const CAPABILITY_BY_PATH = Object.freeze({
-  'Edit > Paste > Paste': 'canvas',
+  'Edit > Paste > Paste': 'canInsert',
   'Edit > Paste > Paste Over Selection': 'mutable',
   'Edit > Paste > Paste and Replace': 'mutable',
-  'Edit > Paste > Paste as Rich Text': 'canvas',
-  'Edit > Paste > Paste in Place': 'canvas',
+  'Edit > Paste > Paste as Rich Text': 'canInsert',
+  'Edit > Paste > Paste in Place': 'canInsert',
   'Edit > Paste > Paste Style': 'mutable',
   'Edit > Paste > Paste Style without Corners': 'mutable',
   'Edit > Paste > Paste Fills': 'mutable',
@@ -313,7 +314,7 @@ const CAPABILITY_BY_PATH = Object.freeze({
   'Layer > Rasterize & Convert > Convert to Outlines': 'canOutlineStroke',
   'Layer > Rasterize & Convert > Convert to Vector': 'canConvertVector',
   'Layer > Select Containing Component': 'canEditParentComponent',
-  'Text > Insert Text': 'canvas',
+  'Text > Insert Text': 'canInsert',
   'Text > Change Typeface…': 'canText',
   'Text > Bold': 'canText',
   'Text > Italic': 'canText',
@@ -427,12 +428,12 @@ const CAP_ID_PREFIX = 'sketch-cap:'
 function capabilityForTemplateItem(item, path) {
   if (typeof item.id === 'string') {
     if (Object.hasOwn(CAPABILITY_BY_ID, item.id)) return CAPABILITY_BY_ID[item.id]
-    if (item.id.startsWith('sketch-insert-data:')) return 'canvas'
+    if (item.id.startsWith('sketch-insert-data:')) return 'canInsert'
     if (item.id.startsWith('sketch-populate-data:')) return 'mutable'
     if (item.id.startsWith('text-feature-')) return 'canText'
   }
   if (Object.hasOwn(CAPABILITY_BY_PATH, path)) return CAPABILITY_BY_PATH[path]
-  if (path.startsWith('Insert > ')) return 'canvas'
+  if (path.startsWith('Insert > ')) return 'canInsert'
   return undefined
 }
 
@@ -443,7 +444,7 @@ export function sketchCapabilityForId(id) {
     return end > CAP_ID_PREFIX.length ? id.slice(CAP_ID_PREFIX.length, end) : undefined
   }
   if (Object.hasOwn(CAPABILITY_BY_ID, id)) return CAPABILITY_BY_ID[id]
-  if (id.startsWith('sketch-insert-data:')) return 'canvas'
+  if (id.startsWith('sketch-insert-data:')) return 'canInsert'
   if (id.startsWith('sketch-populate-data:')) return 'mutable'
   if (id.startsWith('text-feature-')) return 'canText'
   return undefined

@@ -85,7 +85,7 @@ test('#6065 collapsed pages open a compact switcher without expanding the full l
   const current = mount.querySelector<HTMLButtonElement>('.pages-current')!
   expect(current.getAttribute('role')).toBe('combobox')
   await act(async () => current.click())
-  const options = [...mount.querySelectorAll<HTMLButtonElement>('.sketch-pages-compact-menu [role="option"]')]
+  const options = [...document.querySelectorAll<HTMLButtonElement>('.sketch-pages-compact-menu [role="option"]')]
   expect(options).toHaveLength(2)
   await act(async () => options[1].click())
   expect(editor.state.page).toBe(editor.state.doc.pages[1].id)

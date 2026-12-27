@@ -363,8 +363,9 @@ test('Translate and Rewrite open option dialogs and dispatch language/tone/lengt
     await flush()
     expect(received).toHaveLength(2)
     expect(received[1].selectionAction).toBe('rewrite-text')
-    expect(String(received[1].prompt)).toContain('友好')
-    expect(String(received[1].prompt)).toContain('精简约 30%')
+    expect(String(received[1].prompt)).toContain('friendly')
+    expect(String(received[1].prompt)).toContain('shorten by about 30%')
+    expect(selectionAiPrompt(editor, 'rewrite-text', { rewriteTone: 'friendly', rewriteLength: 'shorter' }, 'zh-CN')).toContain('友好')
     expect(fetchSpy).not.toHaveBeenCalled()
   } finally {
     window.removeEventListener(AGENT_TARGET_EVENT, listener)
@@ -437,11 +438,13 @@ test('Auto Layout Replace content and Duplicate with new content are admitted, p
     expect(entry?.disabled).toBe(false)
   }
   const replacePrompt = selectionAiPrompt(editor, 'replace-content')
-  expect(replacePrompt).toContain('自动布局')
+  expect(replacePrompt).toContain('auto layout')
   expect(replacePrompt).toContain('Invoice #1001')
   const duplicatePrompt = selectionAiPrompt(editor, 'duplicate-with-new-content')
-  expect(duplicatePrompt).toContain('复制')
+  expect(duplicatePrompt).toContain('Duplicate')
   expect(duplicatePrompt).toContain('Invoice card')
+  expect(selectionAiPrompt(editor, 'replace-content', undefined, 'zh-CN')).toContain('自动布局')
+  expect(selectionAiPrompt(editor, 'duplicate-with-new-content', undefined, 'zh-CN')).toContain('复制')
   expect(selectionAiReason(editor, 'replace-content', 'en')).toBeUndefined()
 
   const received: Array<Record<string, unknown>> = []

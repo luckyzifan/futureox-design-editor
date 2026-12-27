@@ -369,6 +369,7 @@ export function dragBlurEffectParameter(
   dy: number,
   shift: boolean,
 ): boolean {
+  if (!Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(at.x) || !Number.isFinite(at.y)) return false
   const effect = effects[handle]
   const originalEffect = originalEffects?.[handle]
   const bound = (value: number, limit: number) => Math.max(-limit, Math.min(limit, value))
@@ -377,25 +378,31 @@ export function dragBlurEffectParameter(
     if (radialStart) {
       const basis = originalEffect?.gradientBlur ?? effect.gradientBlur
       const [x, y] = basis.start
-      effect.gradientBlur.start = [bound(x + dx, 1e7), bound(y + dy, 1e7)]
       const [endX, endY] = basis.end
+      if (![x, y, endX, endY].every(Number.isFinite)) return false
+      effect.gradientBlur.start = [bound(x + dx, 1e7), bound(y + dy, 1e7)]
       effect.gradientBlur.end = [bound(endX + dx, 1e7), bound(endY + dy, 1e7)]
     } else {
       const key = values.blurEndpoint
       const original = originalEffect?.gradientBlur?.[key] ?? effect.gradientBlur[key]
+      if (!Number.isFinite(original[0]) || !Number.isFinite(original[1])) return false
       let target = { x: original[0] + dx, y: original[1] + dy }
       if (shift) {
         const anchorKey = key === 'end' ? 'start' : 'end'
         const anchor = originalEffect?.gradientBlur?.[anchorKey] ?? effect.gradientBlur[anchorKey]
+        if (!Number.isFinite(anchor[0]) || !Number.isFinite(anchor[1])) return false
         target = lockVectorAngle({ x: anchor[0], y: anchor[1] }, target, 15)
       }
+      if (!Number.isFinite(target.x) || !Number.isFinite(target.y)) return false
       effect.gradientBlur[key] = [bound(target.x, 1e7), bound(target.y, 1e7)]
     }
     return true
   }
   if (parameter === 'blurAspect' && effect?.gradientBlur?.sketch) {
     if (effect.gradientBlur.sketch.shape === 'radial') {
-      effect.gradientBlur.sketch.ellipse = blurAspectRatio(effect.gradientBlur, at)
+      const ratio = blurAspectRatio(effect.gradientBlur, at)
+      if (!Number.isFinite(ratio)) return false
+      effect.gradientBlur.sketch.ellipse = ratio
     }
     return true
   }
@@ -403,12 +410,16 @@ export function dragBlurEffectParameter(
     const stops = effect.gradientBlur.sketch.stops
     const index = values.blurStop
     if (!stops[index]) return false
+    const offset = blurStopOffset(effect.gradientBlur, at)
+    if (!Number.isFinite(offset)) return false
     stops[index].offset = Math.max(stops[index - 1]?.offset ?? 0,
-      Math.min(stops[index + 1]?.offset ?? 1, blurStopOffset(effect.gradientBlur, at)))
+      Math.min(stops[index + 1]?.offset ?? 1, offset))
     return true
   }
   if (parameter === 'zoomBlurCenter' && effect?.zoomBlur) {
+    if (!Number.isFinite(size.width) || !Number.isFinite(size.height)) return false
     const [x, y] = originalEffect?.zoomBlur?.center ?? effect.zoomBlur.center
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return false
     const nx = size.width > 1e-6 ? bound(x + dx / size.width, 1e6) : x
     const ny = size.height > 1e-6 ? bound(y + dy / size.height, 1e6) : y
     effect.zoomBlur.center = [Number.isFinite(nx) ? nx : 0.5, Number.isFinite(ny) ? ny : 0.5]
@@ -748,6 +759,7 @@ function uvRotation(
 export function rotateGradientPaint(
   source: Paint, deltaDeg: number, size?: { width: number; height: number },
 ): Paint {
+  if (!Number.isFinite(deltaDeg)) return source
   const stored = Number.isFinite(source.angle) ? source.angle : 0
   const base = source.kind === 'linear' && source.transform
     ? (linearTransformPixelAngle(source.transform, size) ?? stored)
@@ -768,6 +780,7 @@ export function rotateGradientPaint(
   const nextTransform = source.kind === 'angular' || source.kind === 'diamond'
     ? multiply(multiply(rot, source.transform), around({ x: 0.5, y: 0.5 }, rotate(-deltaDeg)))
     : multiply(rot, source.transform)
+  if (!nextTransform.every(Number.isFinite)) return source
   return { ...source, angle: nextAngle, transform: nextTransform }
 }
 

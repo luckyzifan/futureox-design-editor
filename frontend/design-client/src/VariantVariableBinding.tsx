@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Editor } from './engine'
+import { isEffectivelyLocked } from './layer-lock'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { usePropertyText } from './property-interface-messages'
+import { variableVisibleForBinding } from './variable-editing'
+import { validVariantBindingAxis, variantBindingPath } from './variant-binding-paths'
 import { VariablePicker } from './VariablePicker'
 import { resolveVariantAxisBinding } from './variant-bindings'
 
@@ -34,15 +38,22 @@ export function VariantVariableBinding({
       window.removeEventListener('blur', onBlur)
     }
   }, [open])
-  useEffect(() => { if (disabled) setOpen(false) }, [disabled])
   const doc = editor.state.doc
+  const parents = editor.parentMap(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  const effectiveDisabled = disabled || editor.readOnly || editor.state.busy || editor.interactionActive ||
+    isProtectedPage(doc, editor.state.page) ||
+    protectedNodeReason(doc, instanceId, protectedScope) !== null ||
+    isEffectivelyLocked(doc, instanceId, parents)
+  useEffect(() => { if (effectiveDisabled) setOpen(false) }, [effectiveDisabled])
   const system = doc.designSystem
   const resolution = resolveVariantAxisBinding(doc, instanceId, axis)
   const boundId = resolution?.variableId || ''
+  const path = validVariantBindingAxis(axis) ? variantBindingPath(axis) : ''
   const variables = useMemo(() => {
-    if (!system) return []
+    if (!system || !path) return []
     return Object.entries(system.variables)
-      .filter(([, variable]) => variable.kind === 'string' || variable.kind === 'number' || variable.kind === 'boolean')
+      .filter(([, variable]) => variableVisibleForBinding(variable, path))
       .map(([id, variable]) => ({
         id,
         name: variable.name,
@@ -50,12 +61,14 @@ export function VariantVariableBinding({
         collectionName: system.collections[variable.collection]?.name || variable.collection,
       }))
       .sort((a, b) => a.collectionName.localeCompare(b.collectionName) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
-  }, [system])
+  }, [system, path])
   const bind = (variableId: string) => {
+    if (effectiveDisabled) return
     editor.bindVariantAxis(instanceId, axis, variableId)
     setOpen(false)
   }
   const unbind = () => {
+    if (effectiveDisabled) return
     editor.unbindVariantAxis(instanceId, axis)
     setOpen(false)
   }
@@ -88,9 +101,9 @@ export function VariantVariableBinding({
         type="button"
         aria-label={applyLabel}
         aria-expanded={open}
-        disabled={disabled}
+        disabled={effectiveDisabled}
         data-testid={`variant-variable-assign-${instanceId}-${axis}`}
-        onClick={() => setOpen(value => !value)}
+        onClick={() => { if (!effectiveDisabled) setOpen(value => !value) }}
       >{en ? 'Assign variable' : '应用变量'}</button>
     </div>}
     {boundId && <div className="property-variable-bound">
@@ -100,8 +113,8 @@ export function VariantVariableBinding({
         aria-pressed="true"
         aria-expanded={open}
         aria-label={capsuleLabel}
-        disabled={disabled}
-        onClick={() => setOpen(value => !value)}
+        disabled={effectiveDisabled}
+        onClick={() => { if (!effectiveDisabled) setOpen(value => !value) }}
       >
         <b>{variableName}</b>{displayValue && <span>{displayValue}</span>}
       </button>
@@ -109,7 +122,7 @@ export function VariantVariableBinding({
         type="button"
         className="variable-unbind-btn"
         aria-label={unbindLabel}
-        disabled={disabled}
+        disabled={effectiveDisabled}
         onClick={unbind}
       >×</button>
     </div>}
@@ -118,7 +131,7 @@ export function VariantVariableBinding({
       className="variant-variable-mismatch"
       data-testid={`variant-variable-mismatch-${instanceId}-${axis}`}
     >{statusMessage}</span>}
-    {open && <div className="property-variable-picker-host">
+    {open && !effectiveDisabled && <div className="property-variable-picker-host">
       <VariablePicker
         variables={variables}
         selectedId={boundId || undefined}

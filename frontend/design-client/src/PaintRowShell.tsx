@@ -1,18 +1,20 @@
 import { useEffect, useRef, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { GripVertical } from 'lucide-react'
+import { isCompositionKey } from './modal-keyboard'
 import { usePropertyText } from './property-interface-messages'
 import { shortcutPlatform } from './shortcut-profiles'
 import type { StyleField } from './style-stack'
 
 /** A focusable inspector paint row: pointer drag reorders the stack (one undo
  * step on drop) and ⌘C/⌘V/⌘D/⌫ act on the single focused paint, never the layer. */
-export function PaintRowShell({ field, index, count, itemId, selected, clipboard = true, onSelect, onReorder, onCopy, onPaste, onDuplicate, onDelete, onUndo, onRedo, children }: {
+export function PaintRowShell({ field, index, count, itemId, selected, clipboard = true, disabled = false, onSelect, onReorder, onCopy, onPaste, onDuplicate, onDelete, onUndo, onRedo, children }: {
   field: StyleField
   index: number
   count: number
   itemId: string
   selected: boolean
   clipboard?: boolean
+  disabled?: boolean
   onSelect: (id: string) => void
   onReorder: (from: number, to: number) => void
   onCopy: () => void
@@ -24,6 +26,7 @@ export function PaintRowShell({ field, index, count, itemId, selected, clipboard
   children: ReactNode
 }) {
   const { tr } = usePropertyText()
+  const handleRef = useRef<HTMLButtonElement>(null)
   const drop = useRef<number | null>(null), dragging = useRef<number | null>(null), pointer = useRef<number | null>(null), outside = useRef(false)
   const stopCancel = useRef<(() => void) | null>(null)
   useEffect(() => () => { stopCancel.current?.(); stopCancel.current = null }, [])
@@ -47,11 +50,15 @@ export function PaintRowShell({ field, index, count, itemId, selected, clipboard
     stopCancel.current = null
     const fromDom = dragging.current, slot = drop.current, remove = outside.current, pid = pointer.current
     dragging.current = null; drop.current = null; pointer.current = null; outside.current = false
-    if (cancel && pid !== null && (typeof handle.hasPointerCapture !== 'function' || handle.hasPointerCapture(pid))) {
-      handle.releasePointerCapture?.(pid)
+    if (pid !== null && (typeof handle.hasPointerCapture !== 'function' || handle.hasPointerCapture(pid))) {
+      try {
+        handle.releasePointerCapture?.(pid)
+      } catch (error) {
+        void error
+      }
     }
     paintDrop(handle, null)
-    if (cancel || fromDom === null) return
+    if (cancel || disabled || fromDom === null) return
     if (remove) { onDelete(); return }
     if (slot === null) return
     const toDom = slot > fromDom ? slot - 1 : slot
@@ -61,8 +68,13 @@ export function PaintRowShell({ field, index, count, itemId, selected, clipboard
     const toModel = modelIndexOf(list[toDom], toDom)
     if (toModel !== fromModel) onReorder(fromModel, toModel)
   }
+  useEffect(() => {
+    if (disabled && dragging.current !== null && handleRef.current) {
+      finish(handleRef.current, true)
+    }
+  }, [disabled])
   const start = (event: PointerEvent<HTMLButtonElement>) => {
-    if (!event.isPrimary || event.button !== 0 || count < 2) return
+    if (disabled || event.isPrimary === false || event.button !== 0 || count < 2) return
     event.preventDefault()
     event.stopPropagation()
     const handle = event.currentTarget
@@ -75,9 +87,13 @@ export function PaintRowShell({ field, index, count, itemId, selected, clipboard
     drop.current = fromDom
     outside.current = false
     pointer.current = event.pointerId
-    handle.setPointerCapture?.(event.pointerId)
+    try {
+      handle.setPointerCapture?.(event.pointerId)
+    } catch (error) {
+      void error
+    }
     const onCancelKey = (keyEvent: globalThis.KeyboardEvent) => {
-      if (keyEvent.key !== 'Escape' || keyEvent.isComposing || keyEvent.keyCode === 229) return
+      if (keyEvent.key !== 'Escape' || isCompositionKey(keyEvent)) return
       keyEvent.preventDefault()
       keyEvent.stopPropagation()
       finish(handle, true)
@@ -113,12 +129,36 @@ export function PaintRowShell({ field, index, count, itemId, selected, clipboard
     drop.current = slot
     paintDrop(event.currentTarget, slot, dragging.current)
   }
+  const handleDragHandleKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (disabled || count < 2 || event.defaultPrevented || isCompositionKey(event.nativeEvent) ||
+        event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+    event.preventDefault()
+    event.stopPropagation()
+    const delta = event.key === 'ArrowUp' ? -1 : 1
+    const handle = event.currentTarget
+    const list = rows(handle)
+    const currentRow = handle.closest<HTMLElement>('[data-paint-row]')
+    const fromDom = currentRow ? list.indexOf(currentRow) : list.findIndex(row => modelIndexOf(row, -1) === index)
+    if (fromDom >= 0) {
+      const toDom = fromDom + delta
+      if (toDom < 0 || toDom >= list.length) return
+      const fromModel = modelIndexOf(list[fromDom], index)
+      const toModel = modelIndexOf(list[toDom], toDom)
+      if (toModel !== fromModel) onReorder(fromModel, toModel)
+      return
+    }
+    const target = index + delta
+    if (target >= 0 && target < count) onReorder(index, target)
+  }
   const key = (event: KeyboardEvent<HTMLDivElement>) => {
-    const editable = (event.target as Element | null)?.closest?.('input,textarea,select,[contenteditable]:not([contenteditable="false"])')
+    if (event.defaultPrevented || isCompositionKey(event.nativeEvent)) return
+    const editable = (event.target as Element | null)?.closest?.('input,textarea,[contenteditable]:not([contenteditable="false"])')
     if (editable) return
     const primary = shortcutPlatform() === 'mac' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
     const command = primary && !event.altKey ? event.key.toLowerCase() : ''
     if (command === 'z' && !event.altKey) {
+      if (disabled) return
       event.preventDefault()
       event.stopPropagation()
       if (event.shiftKey) onRedo()
@@ -126,15 +166,17 @@ export function PaintRowShell({ field, index, count, itemId, selected, clipboard
       return
     }
     const rowCommand = primary && !event.altKey && !event.shiftKey ? event.key.toLowerCase() : ''
-    const handled = rowCommand === 'c' || rowCommand === 'v' || rowCommand === 'd' ||
-      (!event.metaKey && !event.ctrlKey && !event.altKey && (event.key === 'Backspace' || event.key === 'Delete'))
-    if (!handled) return
+    const isCopy = clipboard && rowCommand === 'c'
+    const isPaste = clipboard && !disabled && rowCommand === 'v'
+    const isDuplicate = !disabled && rowCommand === 'd'
+    const isDelete = !disabled && !event.metaKey && !event.ctrlKey && !event.altKey && (event.key === 'Backspace' || event.key === 'Delete')
+    if (!isCopy && !isPaste && !isDuplicate && !isDelete) return
     event.preventDefault()
     event.stopPropagation()
-    if (rowCommand === 'c' && clipboard) onCopy()
-    else if (rowCommand === 'v' && clipboard) onPaste()
-    else if (rowCommand === 'd') onDuplicate()
-    else if (!rowCommand) onDelete()
+    if (isCopy) onCopy()
+    else if (isPaste) onPaste()
+    else if (isDuplicate) onDuplicate()
+    else if (isDelete) onDelete()
   }
   return <div className="paint-row-shell" data-paint-row="" data-paint-field={field} data-paint-index={index} data-paint-id={itemId}
     data-paint-selected={selected || undefined} tabIndex={0}
@@ -143,10 +185,11 @@ export function PaintRowShell({ field, index, count, itemId, selected, clipboard
       if (!(event.target as Element | null)?.closest?.('input,button,select,textarea,[contenteditable]')) onSelect(itemId)
     }}
     onKeyDown={key}>
-    <button type="button" className="paint-row-drag-handle" tabIndex={-1} aria-label={tr('拖动排序')} title={tr('拖动调整叠放顺序')}
-      disabled={count < 2} onPointerDown={start} onPointerMove={move}
-      onPointerUp={event => finish(event.currentTarget, false)}
-      onPointerCancel={event => finish(event.currentTarget, true)}
+    <button ref={handleRef} type="button" className="paint-row-drag-handle" aria-label={tr('拖动排序')} title={tr('拖动调整叠放顺序')}
+      disabled={disabled || count < 2} onPointerDown={start} onPointerMove={move}
+      onKeyDown={handleDragHandleKeyDown}
+      onPointerUp={event => { if (pointer.current === event.pointerId) finish(event.currentTarget, false) }}
+      onPointerCancel={event => { if (pointer.current === event.pointerId) finish(event.currentTarget, true) }}
       onLostPointerCapture={event => { if (pointer.current === event.pointerId) finish(event.currentTarget, true) }}>
       <GripVertical size={12} aria-hidden="true" />
     </button>

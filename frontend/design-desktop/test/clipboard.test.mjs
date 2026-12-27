@@ -15,7 +15,8 @@ test('Electron 44 clipboard write waits for atomic commit and propagates an asyn
  await assert.rejects(writeDesignClipboard({write:async()=>{throw new Error('OS clipboard failure')}},ClipboardItem,null,{text:'x'},1024),/OS clipboard failure/)
 })
 test('clipboard only reads supported MIME data and preserves a private PNG instead of OS-converted pixels',async()=>{
- const original=Buffer.from([137,80,78,71,1,2,3]),native=Buffer.from([137,80,78,71,9,9,9])
+ const original=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==','base64')
+ const native=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64')
  const item=new ClipboardItem({'text/uri-list':'file:///private/ignored','image/png':new Blob([native]),'web application/x-forma-png-v1':new Blob([original])})
  assert.deepEqual(await readDesignClipboard({read:async()=>[item]},1024),{image:'data:image/png;base64,'+original.toString('base64'),pngScale:2})
  const external=new ClipboardItem({'image/png':new Blob([original])})

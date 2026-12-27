@@ -76,7 +76,7 @@ function resolveReference(value: string, context: NameContext): string {
 // Key order is immaterial: common same-order objects skip the membership probe,
 // and different-order objects fall back to an order-independent check.
 export const equal = (a: unknown, b: unknown): boolean => {
-  if (a === b) return true
+  if (a === b || Object.is(a, b)) return true
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
   const aArray = Array.isArray(a), bArray = Array.isArray(b)
   if (aArray !== bArray) return false
@@ -85,7 +85,7 @@ export const equal = (a: unknown, b: unknown): boolean => {
     if (left.length !== right.length) return false
     for (let i = 0; i < left.length; i++) {
       const av = left[i], bv = right[i]
-      if (av === bv) continue
+      if (av === bv || Object.is(av, bv)) continue
       if (!equal(av, bv)) return false
     }
     return true
@@ -93,23 +93,29 @@ export const equal = (a: unknown, b: unknown): boolean => {
   const aa = a as Record<string, unknown>, bb = b as Record<string, unknown>
   const keys = Object.keys(aa), other = Object.keys(bb)
   const length = keys.length
-  if (length !== other.length) return false
-  let ordered = true
-  for (let i = 0; i < length; i++) if (keys[i] !== other[i]) { ordered = false; break }
-  if (ordered) {
-    for (let i = 0; i < length; i++) {
-      const key = keys[i], av = aa[key], bv = bb[key]
-      if (av === bv) continue
-      if (!av || !bv || typeof av !== 'object' || typeof bv !== 'object' || !equal(av, bv)) return false
+  if (length === other.length) {
+    let ordered = true
+    for (let i = 0; i < length; i++) if (keys[i] !== other[i]) { ordered = false; break }
+    if (ordered) {
+      for (let i = 0; i < length; i++) {
+        const key = keys[i], av = aa[key], bv = bb[key]
+        if (av === bv || Object.is(av, bv)) continue
+        if (!av || !bv || typeof av !== 'object' || typeof bv !== 'object' || !equal(av, bv)) return false
+      }
+      return true
     }
-    return true
   }
   for (let i = 0; i < length; i++) {
-    const key = keys[i]
+    const key = keys[i], av = aa[key]
+    if (av === undefined) continue
     if (!Object.hasOwn(bb, key)) return false
-    const av = aa[key], bv = bb[key]
-    if (av === bv) continue
+    const bv = bb[key]
+    if (av === bv || Object.is(av, bv)) continue
     if (!av || !bv || typeof av !== 'object' || typeof bv !== 'object' || !equal(av, bv)) return false
+  }
+  for (let i = 0; i < other.length; i++) {
+    const key = other[i]
+    if (bb[key] !== undefined && (!Object.hasOwn(aa, key) || aa[key] === undefined)) return false
   }
   return true
 }
@@ -191,7 +197,7 @@ function decomposeTransform(matrix: number[]): DecomposedTransform | null {
 }
 function transformChanges(a: number[], b: number[]) {
   const before = decomposeTransform(a), after = decomposeTransform(b)
-  if (!before || !after) return []
+  if (!before || !after) return null
   const changes: { field: string; before: string; after: string }[] = []
   const pushNumber = (suffix: string, prev: number, next: number) => {
     const beforeText = formatNumber(prev), afterText = formatNumber(next)
@@ -404,7 +410,7 @@ function sameNode(a: Record<string, unknown>, b: Record<string, unknown>) {
         const key = left[i]
         if (nodeKeyExcluded(key)) continue
         const av = a[key], bv = b[key]
-        if (av === bv) continue
+        if (av === bv || Object.is(av, bv)) continue
         if (!av || !bv || typeof av !== 'object' || typeof bv !== 'object' || !equal(av, bv)) return false
       }
       return true
@@ -413,14 +419,16 @@ function sameNode(a: Record<string, unknown>, b: Record<string, unknown>) {
   for (let i = 0; i < length; i++) {
     const key = left[i]
     if (nodeKeyExcluded(key)) continue
-    const av = a[key], bv = b[key]
-    if (av === bv) continue
+    const av = a[key]
+    if (av === undefined) continue
+    const bv = b[key]
+    if (av === bv || Object.is(av, bv)) continue
     if (!Object.hasOwn(b, key) || !av || !bv || typeof av !== 'object' || typeof bv !== 'object' || !equal(av, bv)) return false
   }
   const rightLength = right.length
   for (let i = 0; i < rightLength; i++) {
     const key = right[i]
-    if (!nodeKeyExcluded(key) && !Object.hasOwn(a, key) && b[key] !== undefined) return false
+    if (!nodeKeyExcluded(key) && b[key] !== undefined && (!Object.hasOwn(a, key) || a[key] === undefined)) return false
   }
   return true
 }
@@ -452,10 +460,12 @@ function compare(
       : styleFields.has(field) ? 'style' : 'property'
     if (field === 'transform' && isMatrix(before) && isMatrix(after)) {
       const decomposed = transformChanges(before, after)
-      if (decomposed.length) {
+      if (decomposed !== null) {
         for (const change of decomposed) changes.push({ id, name, kind, field: change.field, before: change.before, after: change.after })
         continue
       }
+      changes.push({ id, name, kind, field: labels.transform, before: summary(before, context), after: summary(after, context) })
+      continue
     }
     const segments = [labels[field] ?? field]
     for (const change of changedFields(before, after, segments, 0, context, childSemantic(field), RESOURCE_FIELD.test(field))) {

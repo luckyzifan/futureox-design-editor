@@ -56,7 +56,7 @@ function toolLabel(tool: AgentToolRecord, tr: (source: string) => string): { ver
   }
   if (tool.name.startsWith('mcp__')) {
     const parts = tool.name.split('__')
-    return { verb: `外部 MCP`, target: `${parts[1] || ''}/${parts.slice(2).join('__')}` }
+    return { verb: tr('外部 MCP'), target: `${parts[1] || ''}/${parts.slice(2).join('__')}` }
   }
   return {
     verb: tool.readOnly ? tr('读取') : tr('修改'),
@@ -190,7 +190,7 @@ export function ReasoningBlock({ text, streaming, locale }: { text: string; stre
         <Brain size={13} className="nomi-tool-kind" />
         <span className="nomi-tool-label">
           <span className="nomi-tool-verb">{streaming ? tr('正在思考…') : tr('思考过程')}</span>
-          <span className="nomi-tool-target">{text.length} 字</span>
+          <span className="nomi-tool-target">{text.length} {tr('字')}</span>
         </span>
         {streaming && <span className="nomi-tool-tail"><span className="nomi-tool-status nomi-tool-spin"><Loader2 size={13} /></span></span>}
       </button>
@@ -211,9 +211,9 @@ function groupTools(tools: AgentToolRecord[]): TimelineSegment[] {
   const out: TimelineSegment[] = []
   let i = 0
   while (i < tools.length) {
-    if (tools[i].readOnly && !(tools[i].images && tools[i].images!.length > 0)) {
+    if (tools[i].readOnly && !(tools[i].images?.length)) {
       const run: AgentToolRecord[] = []
-      while (i < tools.length && tools[i].readOnly && !(tools[i].images && tools[i].images!.length > 0)) {
+      while (i < tools.length && tools[i].readOnly && !(tools[i].images?.length)) {
         run.push(tools[i])
         i += 1
       }
@@ -243,7 +243,7 @@ function ReadGroup({
   const [open, setOpen] = useState(false)
   const { tr } = useToolText(locale)
   const running = tools.some(t => t.status === 'running')
-  const failed = tools.some(t => t.status === 'error')
+  const failed = tools.some(t => t.status === 'error' || t.status === 'denied')
   const totalMs = tools.reduce((sum, t) => sum + (t.durationMs || 0), 0)
   return (
     <div className="nomi-tool-item nomi-tool-group" data-open={open ? 'true' : 'false'} data-status={running ? 'running' : failed ? 'error' : 'done'}>

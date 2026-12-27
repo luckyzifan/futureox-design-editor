@@ -1,4 +1,4 @@
-import { useSyncExternalStore, useState } from 'react'
+import { useEffect, useSyncExternalStore, useState } from 'react'
 import { AppSelect } from './AppSelect'
 import { MenuSelect } from './MenuSelect'
 import { cloneValue } from './draft'
@@ -8,6 +8,7 @@ import { allParents } from './geometry'
 import { isEffectivelyLocked } from './layer-lock'
 import { uid, type DesignDocument, type DesignNode } from './model'
 import { commitPendingEdits } from './pending-edits'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { usePropertyText } from './property-interface-messages'
 import { editableAsset } from './sketch-assets'
 import { captureSharedCorners } from './sketch-shared-corners'
@@ -16,6 +17,7 @@ import {
   bumpStyleEffectsSchema,
   captureLayerStyle,
   copyLayerStyle,
+  hasActiveProtectedStyleConsumer,
 } from './sketch-layer-style'
 import { captureSharedContext, readSharedStyleContext, writeSharedStyleContext } from './sketch-shared-context'
 import { readSharedStyleFade, writeSharedStyleFade } from './sketch-shared-fade'
@@ -29,15 +31,25 @@ type MultiKind = 'layer' | 'text'
 
 
 function updateLayerStyleFromSource(editor: Editor, styleId: string, sourceId: string) {
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return false
   const doc = editor.state.doc
+  if (isProtectedPage(doc, editor.state.page)) return false
   const style = doc.designSystem?.styles[styleId]
   if (!style || style.kind !== 'paint' || !editableAsset(doc, 'layer', styleId)) return false
+  const initialParents = editor.parentMap(doc)
+  const initialScope = createProtectedNodeScope(doc, initialParents)
+  if (isEffectivelyLocked(doc, sourceId, initialParents) || protectedNodeReason(doc, sourceId, initialScope) !== null) return false
+  if (hasActiveProtectedStyleConsumer(doc, styleId, 'fills', initialScope)) return false
   if (!commitPendingEdits(editor)) return false
   const res = editor.change('更新共享样式', draft => {
+    if (isProtectedPage(draft, editor.state.page)) return
     const draftParents = allParents(draft)
+    const draftScope = createProtectedNodeScope(draft, draftParents)
     const source = draft.nodes[sourceId]
     const targetStyle = draft.designSystem?.styles[styleId]
-    if (!source || isEffectivelyLocked(draft, source.id, draftParents) || source.instance || source.instanceOrigin || !targetStyle || targetStyle.kind !== 'paint') return
+    if (!source || isEffectivelyLocked(draft, source.id, draftParents) || protectedNodeReason(draft, source.id, draftScope) !== null ||
+        source.instance || source.instanceOrigin || !targetStyle || targetStyle.kind !== 'paint') return
+    if (hasActiveProtectedStyleConsumer(draft, styleId, 'fills', draftScope)) return
     const updated = captureLayerStyle(source, targetStyle.name)
     if (!targetStyle.sketchCorners) delete updated.sketchCorners
     else updated.sketchCorners = cloneValue(targetStyle.sketchCorners.enabled
@@ -51,6 +63,7 @@ function updateLayerStyleFromSource(editor: Editor, styleId: string, sourceId: s
     for (const node of Object.values(draft.nodes)) {
       if (node.styleRefs?.fills !== styleId) continue
       if (node.sketchLayerStyleOverridden && node.id !== sourceId) continue
+      if (protectedNodeReason(draft, node.id, draftScope) !== null) continue
       if (isEffectivelyLocked(draft, node.id, draftParents)) continue
       applySketchLayerStyle(node, styleId, targetStyle, draft)
     }
@@ -59,15 +72,26 @@ function updateLayerStyleFromSource(editor: Editor, styleId: string, sourceId: s
 }
 
 function updateTextStyleFromSource(editor: Editor, styleId: string, sourceId: string) {
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return false
   const doc = editor.state.doc
+  if (isProtectedPage(doc, editor.state.page)) return false
   const style = doc.designSystem?.styles[styleId]
   if (!style || style.kind !== 'text' || !editableAsset(doc, 'text', styleId)) return false
+  const initialParents = editor.parentMap(doc)
+  const initialScope = createProtectedNodeScope(doc, initialParents)
+  if (isEffectivelyLocked(doc, sourceId, initialParents) || protectedNodeReason(doc, sourceId, initialScope) !== null) return false
+  if (hasActiveProtectedStyleConsumer(doc, styleId, 'textStyle', initialScope)) return false
   if (!commitPendingEdits(editor)) return false
   const res = editor.change('更新字符样式', draft => {
+    if (isProtectedPage(draft, editor.state.page)) return
     const draftParents = allParents(draft)
+    const draftScope = createProtectedNodeScope(draft, draftParents)
     const source = draft.nodes[sourceId]
     const targetStyle = draft.designSystem?.styles[styleId]
-    if (!source || source.kind !== 'text' || isEffectivelyLocked(draft, source.id, draftParents) || source.instance || source.instanceOrigin || !targetStyle || targetStyle.kind !== 'text') return
+    if (!source || source.kind !== 'text' || isEffectivelyLocked(draft, source.id, draftParents) ||
+        protectedNodeReason(draft, source.id, draftScope) !== null || source.instance || source.instanceOrigin ||
+        !targetStyle || targetStyle.kind !== 'text') return
+    if (hasActiveProtectedStyleConsumer(draft, styleId, 'textStyle', draftScope)) return
     const previousValue = cloneValue(targetStyle.value) as Typography
     const next = captureTextStyle(source, targetStyle.name, previousValue)
     Object.assign(targetStyle, next)
@@ -76,6 +100,7 @@ function updateTextStyleFromSource(editor: Editor, styleId: string, sourceId: st
     for (const candidate of Object.values(draft.nodes)) {
       if (candidate.kind !== 'text' || candidate.instanceOrigin || candidate.styleRefs?.textStyle !== styleId) continue
       if (candidate.id === source.id || candidate.sketchTextStyleOverridden) continue
+      if (protectedNodeReason(draft, candidate.id, draftScope) !== null) continue
       if (isEffectivelyLocked(draft, candidate.id, draftParents)) continue
       inheritSketchTypography(candidate, previousValue, next.value as Typography)
     }
@@ -94,12 +119,23 @@ function SketchMultiStylePicker({ editor, nodes, kind }: { editor: Editor; nodes
     .sort((a, b) => sketchStyleGroupRank(a.group) - sketchStyleGroupRank(b.group) ||
       a.group.localeCompare(b.group) || a.style.name.localeCompare(b.style.name) || a.id.localeCompare(b.id))
   const parents = editor.parentMap(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
   const targets = kind === 'text'
     ? nodes.filter(node => node.kind === 'text' && !isEffectivelyLocked(doc, node.id, parents) && !node.instance && !node.instanceOrigin)
     : nodes.filter(node => node.kind !== 'text' && node.kind !== 'slice' && !isEffectivelyLocked(doc, node.id, parents) && !node.instance && !node.instanceOrigin)
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
   const [choosingUpdate, setChoosingUpdate] = useState(false)
+  const anyLocked = nodes.some(node => isEffectivelyLocked(doc, node.id, parents))
+  const anyProtected = isProtectedPage(doc, editor.state.page) ||
+    nodes.some(node => protectedNodeReason(doc, node.id, protectedScope) !== null)
+  const blocked = editor.readOnly || editor.state.busy || editor.interactionActive || anyLocked || anyProtected
+  useEffect(() => {
+    if (blocked) {
+      setCreating(false)
+      setChoosingUpdate(false)
+    }
+  }, [blocked])
   if (!targets.length) return null
   const values = targets.map(node => kind === 'text' ? node.styleRefs?.textStyle ?? '' : node.styleRefs?.fills ?? '')
   const common = commonValue(values)
@@ -108,7 +144,10 @@ function SketchMultiStylePicker({ editor, nodes, kind }: { editor: Editor; nodes
   const linkedStyle = current ? doc.designSystem?.styles[current] : undefined
   const editable = (id: string) => !!id && !!editableAsset(doc, kind === 'text' ? 'text' : 'layer', id)
   const editableStyles = grouped.filter(({ id }) => editable(id))
-  const canMutate = () => !editor.state.busy && !editor.interactionActive && commitPendingEdits(editor)
+  const selectionBlockedInDraft = (draft: DesignDocument, draftParents: ReturnType<typeof allParents>, draftScope: ReturnType<typeof createProtectedNodeScope>) =>
+    isProtectedPage(draft, editor.state.page) ||
+    nodes.some(node => isEffectivelyLocked(draft, node.id, draftParents) || protectedNodeReason(draft, node.id, draftScope) !== null)
+  const canMutate = () => !blocked && commitPendingEdits(editor)
   const detach = (draft: DesignDocument, target: DesignNode) => {
     delete target.sketchLayerStyleOverridden
     delete target.sketchTextStyleOverridden
@@ -129,6 +168,8 @@ function SketchMultiStylePicker({ editor, nodes, kind }: { editor: Editor; nodes
       const style = id ? draft.designSystem?.styles[id] : undefined
       if (id && style?.kind !== styleKind) return
       const draftParents = allParents(draft)
+      const draftScope = createProtectedNodeScope(draft, draftParents)
+      if (selectionBlockedInDraft(draft, draftParents, draftScope)) return
       for (const node of targets) {
         const target = draft.nodes[node.id]
         if (!target || isEffectivelyLocked(draft, target.id, draftParents) || target.instance || target.instanceOrigin) continue
@@ -148,6 +189,8 @@ function SketchMultiStylePicker({ editor, nodes, kind }: { editor: Editor; nodes
     if (!first) return false
     const result = editor.change(kind === 'text' ? '保存字符样式' : '保存共享样式', draft => {
       const draftParents = allParents(draft)
+      const draftScope = createProtectedNodeScope(draft, draftParents)
+      if (selectionBlockedInDraft(draft, draftParents, draftScope)) return
       const sample = draft.nodes[first.id]
       if (!sample || isEffectivelyLocked(draft, sample.id, draftParents) || sample.instance || sample.instanceOrigin) return
       if (kind === 'text') {
@@ -189,7 +232,7 @@ function SketchMultiStylePicker({ editor, nodes, kind }: { editor: Editor; nodes
     return true
   }
   const update = (styleId: string) => {
-    if (!styleId || !editable(styleId) || !targets[0]) return
+    if (blocked || !styleId || !editable(styleId) || !targets[0]) return
     const ok = kind === 'text'
       ? updateTextStyleFromSource(editor, styleId, targets[0].id)
       : updateLayerStyleFromSource(editor, styleId, targets[0].id)
@@ -199,6 +242,8 @@ function SketchMultiStylePicker({ editor, nodes, kind }: { editor: Editor; nodes
     if (!canMutate()) return
     editor.change(kind === 'text' ? '还原字符样式' : '还原共享样式', draft => {
       const draftParents = allParents(draft)
+      const draftScope = createProtectedNodeScope(draft, draftParents)
+      if (selectionBlockedInDraft(draft, draftParents, draftScope)) return
       for (const node of targets) {
         const target = draft.nodes[node.id]
         if (!target || isEffectivelyLocked(draft, target.id, draftParents) || target.instance || target.instanceOrigin) continue
@@ -236,6 +281,7 @@ function SketchMultiStylePicker({ editor, nodes, kind }: { editor: Editor; nodes
         ariaLabel={label}
         triggerTestId={kind === 'text' ? 'multi-sketch-text-style-select' : 'multi-sketch-layer-style-select'}
         menuTestId={kind === 'text' ? 'multi-sketch-text-style-menu' : 'multi-sketch-layer-style-menu'}
+        disabled={blocked}
         value={mixed ? 'mixed' : current}
         options={[
           ...(mixed ? [{ value: 'mixed', label: mixedLabel, disabled: true }] : []),
@@ -247,14 +293,15 @@ function SketchMultiStylePicker({ editor, nodes, kind }: { editor: Editor; nodes
     </label>
     <div className="sketch-layer-style-actions">
       <button type="button" aria-label={createLabel} title={createLabel}
-        aria-expanded={creating}
-        onClick={() => { setChoosingUpdate(false); setCreating(open => !open); setName('') }}>
+        aria-expanded={creating} disabled={blocked}
+        onClick={() => { if (!blocked) { setChoosingUpdate(false); setCreating(open => !open); setName('') } }}>
         {en ? 'Create' : '创建'}
       </button>
       <button type="button" aria-label={updateLabel} title={updateLabel}
         aria-expanded={choosingUpdate}
-        disabled={mixed ? !editableStyles.length : !linkedStyle || !canUpdateDirect}
+        disabled={blocked || (mixed ? !editableStyles.length : !linkedStyle || !canUpdateDirect)}
         onClick={() => {
+          if (blocked) return
           setCreating(false)
           if (canUpdateDirect) update(current)
           else setChoosingUpdate(open => !open)
@@ -262,17 +309,18 @@ function SketchMultiStylePicker({ editor, nodes, kind }: { editor: Editor; nodes
         {en ? 'Update' : '更新'}
       </button>
       <button type="button" aria-label={resetLabel} title={resetLabel}
-        disabled={!hasAnyStyle || !hasOverridden}
+        disabled={blocked || !hasAnyStyle || !hasOverridden}
         onClick={reset}>
         {en ? 'Reset' : '重设'}
       </button>
     </div>
-    {choosingUpdate && editableStyles.length > 0 && (
+    {choosingUpdate && !blocked && editableStyles.length > 0 && (
       <div className="sketch-layer-style-update">
         <label>{kind === 'text' ? (en ? 'Update Text Style with Selection' : '用所选图层更新字符样式') : (en ? 'Update Layer Style with Selection' : '用所选图层更新图层样式')}
           <MenuSelect
             label={updateLabel}
             value=""
+            disabled={blocked}
             options={[
               { value: '', label, disabled: true },
               ...editableStyles.map(({ id, style, group }) => ({ value: id, label: style.name, group })),
@@ -283,17 +331,17 @@ function SketchMultiStylePicker({ editor, nodes, kind }: { editor: Editor; nodes
         <button type="button" onClick={() => setChoosingUpdate(false)}>{en ? 'Cancel' : '取消'}</button>
       </div>
     )}
-    {creating && (
+    {creating && !blocked && (
       <form className="sketch-layer-style-create" onSubmit={event => {
         event.preventDefault()
         create(name.trim())
       }}>
         <input autoFocus
           aria-label={kind === 'text' ? (en ? 'Text style name' : '字符样式名称') : (en ? 'Layer style name' : '图层样式名称')}
-          value={name} maxLength={200}
+          value={name} maxLength={200} disabled={blocked}
           onChange={event => setName(event.target.value)}
           onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setCreating(false) } }} />
-        <button type="submit" disabled={!name.trim()}>{en ? 'Save' : '保存'}</button>
+        <button type="submit" disabled={blocked || !name.trim()}>{en ? 'Save' : '保存'}</button>
         <button type="button" onClick={() => setCreating(false)}>{en ? 'Cancel' : '取消'}</button>
       </form>
     )}

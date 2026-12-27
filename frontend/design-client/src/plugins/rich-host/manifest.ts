@@ -95,7 +95,7 @@ export type PluginBundle = {
 function text(value: unknown, label: string, max: number): string {
   if (typeof value !== 'string') throw new PluginApiError('invalid_manifest', `${label} must be a string`)
   const trimmed = value.trim()
-  if (!trimmed || trimmed.length > max || /[\u0000-\u001f]/.test(trimmed))
+  if (!trimmed || trimmed.length > max || /[\u0000-\u001f\u007f]/.test(trimmed))
     throw new PluginApiError('invalid_manifest', `${label} must be 1–${max} characters without control characters`)
   return trimmed
 }
@@ -202,9 +202,18 @@ export function pluginEntryFlavor(path: string): EntryKind {
 
 function domainList(value: unknown, label: string): string[] {
   if (value == null) return []
-  if (!Array.isArray(value) || value.some(item => typeof item !== 'string' || item.length > 200))
+  if (!Array.isArray(value))
     throw new PluginApiError('invalid_manifest', `${label} must be an array of strings`)
-  return value.filter(item => item !== 'none')
+  const domains: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string')
+      throw new PluginApiError('invalid_manifest', `${label} must be an array of strings`)
+    const trimmed = item.trim()
+    if (!trimmed || trimmed.length > 200 || /[\u0000-\u001f\u007f]/.test(trimmed))
+      throw new PluginApiError('invalid_manifest', `${label} entries must be 1–200 characters without control characters`)
+    if (trimmed !== 'none') domains.push(trimmed)
+  }
+  return domains
 }
 
 function menuCommands(value: unknown, into: PluginCommand[], depth: number) {
@@ -239,7 +248,7 @@ function editorTypeList(value: unknown): PluginEditorType[] {
   }
   if (value.includes('figjam') && value.includes('dev'))
     throw new PluginApiError('invalid_manifest', 'Figma does not support a manifest that lists editorType figjam and dev together')
-  return [...value] as PluginEditorType[]
+  return [...new Set(value)] as PluginEditorType[]
 }
 
 function capabilityList(value: unknown): string[] {
@@ -249,7 +258,7 @@ function capabilityList(value: unknown): string[] {
   for (const item of value) {
     if (!CAPABILITIES.has(item)) throw new PluginApiError('invalid_manifest', `capability ${item} is not a Figma capability`)
   }
-  return [...value] as string[]
+  return [...new Set(value)] as string[]
 }
 
 function codegenLanguageList(value: unknown, capabilities: string[]): PluginCodegenLanguage[] {
@@ -484,7 +493,12 @@ export type PluginLaunchContext = { editorType: PluginEditorType; mode: PluginLa
  * documented launch error.
  */
 export function pluginLaunchContext(manifest: PluginManifest, preferred: PluginLaunchMode, command?: string): PluginLaunchContext {
-  if (command === 'textreview' || (preferred as string) === 'textreview' || manifest.capabilities.includes('textreview'))
+  const hasOtherCapability = manifest.capabilities.some(cap => cap !== 'textreview')
+  const hasNonTextReviewCommand = manifest.commands.some(item => item.command !== 'textreview')
+  const explicitNormalCommand = typeof command === 'string' && command.length > 0 && command !== 'textreview'
+  const textReviewOnly = manifest.capabilities.includes('textreview') &&
+    !hasOtherCapability && !hasNonTextReviewCommand && !explicitNormalCommand
+  if (command === 'textreview' || (preferred as string) === 'textreview' || textReviewOnly)
     throw textReviewUnavailable()
   if (preferred === 'codegen' && !manifest.capabilities.includes('codegen'))
     throw new PluginApiError('unsupported_codegen', 'This plugin does not declare the codegen capability')
@@ -518,8 +532,10 @@ export function pluginLaunchContext(manifest: PluginManifest, preferred: PluginL
 export function isOfflineCodegenPluginManifest(
   manifest: Pick<PluginManifest, 'editorType' | 'capabilities' | 'networkIgnored' | 'networkDomains' | 'uiNetworkDomains' | 'devNetworkDomains'>,
 ): boolean {
-  if (manifest.editorType.length !== 1 || manifest.editorType[0] !== 'dev') return false
-  if (manifest.capabilities.length !== 1 || manifest.capabilities[0] !== 'codegen') return false
+  const editors = [...new Set(manifest.editorType)]
+  const capabilities = [...new Set(manifest.capabilities)]
+  if (editors.length !== 1 || editors[0] !== 'dev') return false
+  if (capabilities.length !== 1 || capabilities[0] !== 'codegen') return false
   if (manifest.networkIgnored) return false
   if (manifest.networkDomains.length > 0) return false
   if ((manifest.uiNetworkDomains?.length ?? 0) > 0) return false

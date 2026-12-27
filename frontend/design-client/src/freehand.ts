@@ -1,7 +1,9 @@
 import { dragThresholdPassed } from './canvas-pointer-intent'
 import { validColor } from './color'
+import { formatHex, parseCssFunctionColor } from './color-field'
 import * as kernelModule from './generated/design-kernel/design_kernel'
 import { applyDrawBrushStyle, isDrawBrushStyle, type DrawBrushStyle } from './draw-brush-style'
+import { interfacePreference, type InterfaceLocale } from './interface-preference'
 import type { BrushDirection, BrushTiltSample } from './vector-brush'
 import {
   node,
@@ -31,14 +33,53 @@ export type PencilSettings = {
   style?: DrawBrushStyle
   direction?: BrushDirection
 }
+const FREEHAND_MESSAGES = {
+  en: {
+    invalidSettings: 'Invalid brush settings',
+    invalidSample: 'Invalid pointer sample',
+    tooManySamples: 'A single stroke cannot exceed 8192 samples; split into multiple strokes',
+    straightRange: 'Straight-line sample exceeds valid coordinate bounds',
+    actions: {
+      pencil: 'Draw pencil path',
+      brush: 'Draw brush path',
+      marker: 'Draw marker path',
+      'washi-tape': 'Draw washi tape',
+    },
+    pathNames: {
+      pencil: 'Pencil path',
+      pressure: 'Pressure path',
+      freehand: 'Freehand path',
+      marker: 'Marker path',
+      'washi-tape': 'Washi tape',
+    },
+  },
+  'zh-CN': {
+    invalidSettings: '无效的画笔设置',
+    invalidSample: '无效的指针采样',
+    tooManySamples: '单笔超过 8192 个采样点，请分段绘制',
+    straightRange: '直线采样超出有效坐标范围',
+    actions: {
+      pencil: '绘制铅笔路径',
+      brush: '绘制画笔路径',
+      marker: '绘制马克笔路径',
+      'washi-tape': '绘制和纸胶带',
+    },
+    pathNames: {
+      pencil: '铅笔路径',
+      pressure: '压感手绘',
+      freehand: '手绘路径',
+      marker: '马克笔路径',
+      'washi-tape': '和纸胶带',
+    },
+  },
+} as const
+
 /** Stable operation summary for committed freehand edits and canvas status. */
-export function freehandToolActionLabel(tool?: FreehandTool): string {
-  switch (tool) {
-    case 'brush': return '绘制画笔路径'
-    case 'marker': return '绘制马克笔路径'
-    case 'washi-tape': return '绘制和纸胶带'
-    default: return '绘制铅笔路径'
-  }
+export function freehandToolActionLabel(
+  tool?: FreehandTool,
+  locale: InterfaceLocale = interfacePreference.getSnapshot().locale,
+): string {
+  return FREEHAND_MESSAGES[locale].actions[tool ?? 'pencil']
 }
 export const LIGHT_PENCIL_COLOR = '#000000'
 export const DARK_PENCIL_COLOR = '#ffffff'
@@ -59,26 +100,54 @@ export const defaultBrush = (): PencilSettings => ({
 export const defaultMarker = (): PencilSettings => ({ width: 24, color: '#f6c944', smoothing: 0.8, pressure: false, opacity: 0.4 })
 export const defaultTape = ():PencilSettings=>({width:32,color:'#9d8bd9',smoothing:.8,pressure:false})
 
+const FREEHAND_HEX3 = /^#([0-9a-f]{3})$/i
+const FREEHAND_HEX4 = /^#([0-9a-f]{4})$/i
 const FREEHAND_HEX6 = /^#[0-9a-f]{6}$/i
 const FREEHAND_HEX8 = /^#([0-9a-f]{6})([0-9a-f]{2})$/i
 
-/** Pencil/brush colors accept opaque sRGB hex, `#rrggbbaa` alpha hex, and
- * authored CSS `color(srgb|display-p3 …)` values. Documents store canonical
- * colors, so alpha hex folds into a canonical `color(srgb … / a)` string. */
+function formatFreehandUnit(value: number): string {
+  return String(Number(value.toFixed(8)))
+}
+
+function foldAlphaHex(rgbHex: string, alphaHex: string): string {
+  const channel = (offset: number) => formatFreehandUnit(Number.parseInt(rgbHex.slice(offset, offset + 2), 16) / 255)
+  const alpha = formatFreehandUnit(Number.parseInt(alphaHex, 16) / 255)
+  return `color(srgb ${channel(0)} ${channel(2)} ${channel(4)} / ${alpha})`
+}
+
+/** Pencil/brush colors accept opaque sRGB hex (`#rgb` / `#rrggbb`), alpha hex
+ * (`#rgba` / `#rrggbbaa`), `rgb()` / `rgba()`, and authored CSS
+ * `color(srgb|display-p3 …)` values. Documents store canonical colors, so
+ * short hex expands and alpha hex / CSS functions fold into canonical strings. */
 export function normalizeFreehandColor(color: string): string | null {
   if (typeof color !== 'string') return null
   const trimmed = color.trim()
   if (FREEHAND_HEX6.test(trimmed)) return trimmed
-  const alphaHex = FREEHAND_HEX8.exec(trimmed)
-  if (alphaHex) {
-    const channel = (offset: number) => {
-      const value = Number.parseInt(alphaHex[1].slice(offset, offset + 2), 16) / 255
-      return String(Number(value.toFixed(8)))
-    }
-    const alpha = Number(parseInt(alphaHex[2], 16) / 255).toFixed(8).replace(/0+$/, '').replace(/\.$/, '')
-    return `color(srgb ${channel(0)} ${channel(2)} ${channel(4)} / ${alpha})`
+  const hex3 = FREEHAND_HEX3.exec(trimmed)
+  if (hex3) return '#' + [...hex3[1].toLowerCase()].map(digit => digit + digit).join('')
+  const hex4 = FREEHAND_HEX4.exec(trimmed)
+  if (hex4) {
+    const expanded = [...hex4[1].toLowerCase()].map(digit => digit + digit).join('')
+    return foldAlphaHex(expanded.slice(0, 6), expanded.slice(6, 8))
   }
-  return validColor(trimmed, true) ? trimmed : null
+  const alphaHex = FREEHAND_HEX8.exec(trimmed)
+  if (alphaHex) return foldAlphaHex(alphaHex[1], alphaHex[2])
+  if (validColor(trimmed, true)) return trimmed
+  if (/^rgba?\(/i.test(trimmed) || (trimmed.startsWith('color(') && trimmed.includes('%'))) {
+    const parsed = parseCssFunctionColor(trimmed)
+    if (!parsed) return null
+    if (
+      parsed.space === 'srgb' &&
+      parsed.alpha === undefined &&
+      parsed.rgb.every(c => c >= 0 && c <= 1 && Math.abs(c * 255 - Math.round(c * 255)) < 1e-6)
+    ) {
+      return formatHex([parsed.rgb[0] * 255, parsed.rgb[1] * 255, parsed.rgb[2] * 255])
+    }
+    const channels = parsed.rgb.map(formatFreehandUnit).join(' ')
+    const canonical = `color(${parsed.space} ${channels}${parsed.alpha === undefined ? '' : ` / ${formatFreehandUnit(parsed.alpha)}`})`
+    return validColor(canonical, true) ? canonical : null
+  }
+  return null
 }
 
 export function isFreehandColor(color: string): boolean {
@@ -262,9 +331,10 @@ export function freehandNode(
   zoom: number,
   tool?: FreehandTool,
   uiMode?: 'figma' | 'sketch',
-  locale: 'zh-CN' | 'en' = 'zh-CN',
+  locale: InterfaceLocale = 'zh-CN',
 ): DesignNode {
   const cap = settings.cap
+  const messages = FREEHAND_MESSAGES[locale]
   // Persisted pencil settings survive document switches. Clamp old tools that
   // still hold 0.25 or 250 into the kernel's supported stroke range instead of
   // rejecting every subsequent stroke with no visible feedback.
@@ -272,11 +342,11 @@ export function freehandNode(
   const color = normalizeFreehandColor(settings.color)
   if (
     !color ||
-    !Number.isFinite(settings.smoothing) || settings.smoothing <= 0 ||
+    !Number.isFinite(settings.smoothing) || settings.smoothing < 0 ||
     !Number.isFinite(zoom) || zoom <= 0 ||
-    (tool === 'pencil' && cap !== undefined && cap !== 'butt' && cap !== 'round' && cap !== 'square')
+    (cap !== undefined && cap !== 'butt' && cap !== 'round' && cap !== 'square')
   )
-    throw new Error('无效的画笔设置')
+    throw new Error(messages.invalidSettings)
   const pressure = (tool === undefined || tool === 'brush') && settings.pressure
   const fitted = fitFreehand(
     pressure ? samples : samples.map((s) => ({ ...s, pressure: 0.5 })),
@@ -300,13 +370,19 @@ export function freehandNode(
         fillRule: 'nonzero',
       }
       n.opacity = fitted.dotPressure === 0 ? 0 : opacity
+      const dotEnds = pencilEnds(tool, settings, uiMode) ?? {
+        ...(cap ? { cap } : {}),
+        ...(settings.join ? { join: settings.join } : {}),
+      }
       n.strokes = [
         {
           ...stroke(color, size),
+          ...dotEnds,
           ...(pressure ? { widthProfile: [{ position: 0, left: 1, right: 1 }, { position: 1, left: 1, right: 1 }] } : {}),
         },
       ]
       applyDrawBrushStyle(n, { ...settings, color, width: size })
+      n.name = freehandDotName(tool, locale)
       return n
     }
     const n = node('ellipse', fitted.origin.x - size / 2, fitted.origin.y - size / 2, size, size)
@@ -320,7 +396,11 @@ export function freehandNode(
   }
   const n = node('vector', fitted.origin.x, fitted.origin.y, fitted.width, fitted.height)
   n.id = id
-  n.name = locale === 'en' ? (tool === 'pencil' ? 'Pencil path' : pressure ? 'Pressure path' : 'Freehand path') : tool === 'pencil' ? '铅笔路径' : pressure ? '压感手绘' : '手绘路径'
+  n.name = tool === 'pencil'
+    ? messages.pathNames.pencil
+    : pressure
+      ? messages.pathNames.pressure
+      : messages.pathNames.freehand
   n.network = fitted.network
   n.fills = []
   // A stroke that returns to its first sample closes into a loop. Pencil paths
@@ -332,13 +412,26 @@ export function freehandNode(
   const lastVertex = fitted.network.vertices[fitted.network.vertices.length - 1]
   const closesLoop = !!first && !!lastVertex && shouldCloseFreehandLoop(fitted.network, width, zoom)
   if (closesLoop) {
-    fitted.network.edges.push({ id: uid(), from: lastVertex.id, to: first.id })
+    const seamGap = Math.hypot(first.x - lastVertex.x, first.y - lastVertex.y)
+    const lastEdge = fitted.network.edges[fitted.network.edges.length - 1]
+    if (seamGap <= 1e-3 && lastEdge && lastEdge.to === lastVertex.id && lastEdge.from !== first.id) {
+      if (lastEdge.c2) {
+        lastEdge.c2 = {
+          x: lastEdge.c2.x + (first.x - lastVertex.x),
+          y: lastEdge.c2.y + (first.y - lastVertex.y),
+        }
+      }
+      lastEdge.to = first.id
+      fitted.network.vertices.pop()
+    } else {
+      fitted.network.edges.push({ id: uid(), from: lastVertex.id, to: first.id })
+    }
     if (tool === 'marker' || tool === 'washi-tape') n.fills = [paint(color)]
   }
   const widthProfile = closesLoop && pressure ? closedWidthProfile(fitted.widthProfile) : fitted.widthProfile
   n.opacity = opacity
-  if (tool === 'marker') n.name = locale === 'en' ? 'Marker path' : '马克笔路径'
-  if (tool === 'washi-tape') { n.name = locale === 'en' ? 'Washi tape' : '和纸胶带'; n.effects = [{ ...effect('noise'), opacity: 0.12, amount: 0.45 }] }
+  if (tool === 'marker') n.name = messages.pathNames.marker
+  if (tool === 'washi-tape') { n.name = messages.pathNames['washi-tape']; n.effects = [{ ...effect('noise'), opacity: 0.12, amount: 0.45 }] }
   const ends = pencilEnds(tool, settings, uiMode)
   n.strokes = [{ ...stroke(color, width), ...(ends ?? {}), ...(pressure ? { widthProfile } : {}) }]
   if (tool === 'brush' && uiMode !== 'sketch') {
@@ -410,6 +503,7 @@ export class PencilInput {
   constructor(
     readonly pointerId: number,
     readonly pressure: boolean,
+    private readonly locale?: InterfaceLocale,
   ) {}
   append(
     events: readonly {
@@ -424,8 +518,10 @@ export class PencilInput {
     map: (p: { clientX: number; clientY: number }) => Point,
     release = false,
     straight = false,
+    locale: InterfaceLocale = this.locale ?? interfacePreference.getSnapshot().locale,
   ) {
     if (!events.some(event => event.pointerId === this.pointerId)) return
+    const messages = FREEHAND_MESSAGES[locale]
     // Shift starts a straight segment at the current endpoint. Releasing Shift
     // freezes that segment and resumes freehand drawing. Original pressure
     // samples are retained and projected onto the segment, not reduced to two
@@ -449,7 +545,7 @@ export class PencilInput {
             ? event.pressure
             : 0.5
       if (!Number.isFinite(point.x) || !Number.isFinite(point.y) || !Number.isFinite(reported))
-        throw new Error('无效的指针采样')
+        throw new Error(messages.invalidSample)
       // A pen can report pressure exactly 0 while it is still touching the
       // surface. Zero is already reserved here for "no pressure data" (release
       // events keep the last measured value, a zero-pressure dab is dropped),
@@ -463,7 +559,7 @@ export class PencilInput {
       if (previous && point.x === previous.x && point.y === previous.y) {
         if (!release) previous.pressure = Math.max(previous.pressure, samplePressure)
       } else {
-        if (target.length + (this.straightPrefix ?? 0) >= 8192) throw new Error('单笔超过 8192 个采样点，请分段绘制')
+        if (target.length + (this.straightPrefix ?? 0) >= 8192) throw new Error(messages.tooManySamples)
         const tiltX = clampTiltAxis(event.tiltX), tiltY = clampTiltAxis(event.tiltY)
         const hasTilt = event.pointerType === 'pen' && (tiltX !== 0 || tiltY !== 0)
         target.push({
@@ -477,14 +573,14 @@ export class PencilInput {
       const first = this.straightSamples[0], last = this.straightSamples[this.straightSamples.length - 1]
       const dx = last.x - first.x, dy = last.y - first.y, length2 = dx * dx + dy * dy
       if (!Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(length2))
-        throw new Error('直线采样超出有效坐标范围')
+        throw new Error(messages.straightRange)
       const projected: { t: number; sample: FreehandSample }[] = []
       const lastIndex = this.straightSamples.length - 1
       for (let index = 0; index <= lastIndex; index++) {
         const sample = this.straightSamples[index]
         const rawT = index === 0 ? 0 : index === lastIndex ? (length2 > 0 ? 1 : 0) : length2 > 0
           ? ((sample.x - first.x) * dx + (sample.y - first.y) * dy) / length2 : 0
-        if (!Number.isFinite(rawT)) throw new Error('直线采样超出有效坐标范围')
+        if (!Number.isFinite(rawT)) throw new Error(messages.straightRange)
         if (length2 > 0 && index > 0 && index < lastIndex && rawT > 1) continue
         // Retract passed or overshot samples when pulling back along the Shift
         // line so projected parameter t stays monotonically increasing 0 -> 1.
@@ -498,7 +594,7 @@ export class PencilInput {
           ...(sample.tiltX !== undefined ? { tiltX: sample.tiltX } : {}),
           ...(sample.tiltY !== undefined ? { tiltY: sample.tiltY } : {}),
         }
-        if (!Number.isFinite(next.x) || !Number.isFinite(next.y)) throw new Error('直线采样超出有效坐标范围')
+        if (!Number.isFinite(next.x) || !Number.isFinite(next.y)) throw new Error(messages.straightRange)
         const previous = projected[projected.length - 1]
         if (previous && previous.sample.x === next.x && previous.sample.y === next.y) {
           previous.sample.pressure = Math.max(previous.sample.pressure, next.pressure)

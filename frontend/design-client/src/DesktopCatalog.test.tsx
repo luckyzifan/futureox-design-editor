@@ -82,13 +82,15 @@ describe('local project catalog panel', () => {
     expect(f.bridge.scanCatalogDirectory).toHaveBeenCalledWith({ directoryHandle: directory.directoryHandle })
     expect(f.button('project.fd').props.disabled).toBe(false)
   })
-  test('failed rescan disables opening and displays the native error', async () => {
+  test('failed rescan disables opening and displays a friendly error without raw error codes', async () => {
     const f = fixture(); await turn()
     f.button('扫描设计文件').props.onClick(); await turn()
     f.bridge.scanCatalogDirectory.mockResolvedValueOnce({ status: 'error', code: 'INVALID_HANDLE', message: '目录授权已失效' })
     f.button('扫描设计文件').props.onClick(); await turn()
     expect(f.button('project.fd').props.disabled).toBe(true)
-    expect(find(f.render(), (value) => value.props?.role === 'alert').props.children.join('')).toContain('INVALID_HANDLE')
+    const alertText = find(f.render(), (value) => value.props?.role === 'alert').props.children.join('')
+    expect(alertText).toContain('目录授权已失效')
+    expect(alertText).not.toContain('INVALID_HANDLE')
   })
   test('cancelled document replacement keeps the catalog and existing canvas workflow', async () => {
     const f = fixture(); await turn(); f.onOpen.mockResolvedValueOnce(false)

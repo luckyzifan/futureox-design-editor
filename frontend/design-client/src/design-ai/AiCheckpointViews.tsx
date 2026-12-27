@@ -1,7 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ChevronDown, ChevronRight, GitCompare, RotateCcw, Star } from 'lucide-react'
 import './design-agent.css'
 import type { Editor } from '../engine'
+import { useEditorReadOnly } from '../editor-selectors'
+import { isProtectedPage } from '../fig-document'
+import { useFigmaDevMode } from '../figma-dev-mode'
 import { useInterfacePreferences } from '../interface-preference'
 import { captureCanvasSnapshot, type DesignChangeItem, type LayerSnapshot } from './design-changes'
 import {
@@ -62,6 +65,8 @@ export function useAiCheckpointRecorder(editor: Editor, documentId: string) {
   return { checkpoints, record, rollback }
 }
 
+const noopSubscribe = () => () => {}
+
 export function AiCheckpointThumbnail({ checkpoint, compact = false }: {
   checkpoint: AiCheckpoint
   compact?: boolean
@@ -70,7 +75,10 @@ export function AiCheckpointThumbnail({ checkpoint, compact = false }: {
   const height = compact ? 46 : 64
   const bounds = checkpointPreviewBounds(checkpoint.preview)
   const pad = 5
-  const scale = Math.min((width - pad * 2) / bounds.width, (height - pad * 2) / bounds.height)
+  const safeWidth = Number.isFinite(bounds.width) && bounds.width > 0 ? bounds.width : 1
+  const safeHeight = Number.isFinite(bounds.height) && bounds.height > 0 ? bounds.height : 1
+  const rawScale = Math.min((width - pad * 2) / safeWidth, (height - pad * 2) / safeHeight)
+  const scale = Number.isFinite(rawScale) && rawScale > 0 ? rawScale : 1
   return (
     <svg
       className="nomi-checkpoint-thumb"
@@ -133,12 +141,25 @@ export function AiCheckpointCard({
   const preferences = useInterfacePreferences()
   const locale = providedLocale ?? preferences.locale
   const en = locale === 'en'
+  const editorReadOnly = useEditorReadOnly(editor)
+  const devMode = useFigmaDevMode()
+  const pageProtected = useSyncExternalStore(
+    editor ? editor.subscribe : noopSubscribe,
+    () => (editor ? isProtectedPage(editor.state.doc, editor.state.page) : false),
+    () => false,
+  )
   const [diffOpen, setDiffOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState('')
   const [error, setError] = useState('')
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   const counts = checkpoint.summary
-  const canRestore = allowRestore && !editor?.readOnly && (Boolean(editor) || Boolean(onRestore))
+  const editorBlocked = Boolean(editor) && (editorReadOnly || pageProtected || (preferences.uiMode === 'figma' && devMode))
+  const canRestore = allowRestore && !editorBlocked && (Boolean(editor) || Boolean(onRestore))
 
   const toggleFavorite = () => {
     setAiCheckpointFavorite(checkpoint.id, !checkpoint.favorite)
@@ -146,6 +167,10 @@ export function AiCheckpointCard({
 
   const restore = async () => {
     if (busy || !canRestore) return
+    if (editor && (editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page))) {
+      setError(en ? 'Rollback is unavailable on a read-only document or protected page.' : '当前文档为只读或处于受保护页面，无法回滚检查点。')
+      return
+    }
     setBusy(true)
     setError('')
     setStatus('')
@@ -158,12 +183,14 @@ export function AiCheckpointCard({
       } else {
         outcome = { ok: false, error: en ? 'Rollback is unavailable here.' : '当前入口暂不可回滚。' }
       }
+      if (!mountedRef.current) return
       if (outcome.ok) setStatus(en ? 'Restored this AI version.' : '已回滚到此 AI 迭代版本。')
       else setError(outcome.error || (en ? 'Could not restore this checkpoint.' : '无法回滚到此检查点。'))
     } catch (failure) {
+      if (!mountedRef.current) return
       setError(failure instanceof Error ? failure.message : (en ? 'Could not restore this checkpoint.' : '无法回滚到此检查点。'))
     } finally {
-      setBusy(false)
+      if (mountedRef.current) setBusy(false)
     }
   }
 

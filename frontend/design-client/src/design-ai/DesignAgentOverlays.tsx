@@ -1,4 +1,5 @@
 import {
+  Children,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -10,7 +11,7 @@ import {
 import { createPortal } from 'react-dom'
 import { Sparkles, X } from 'lucide-react'
 import type { Editor } from '../engine'
-import { modalKeyDown, useModalOwnership } from '../modal-keyboard'
+import { modalBackdropProps, modalKeyDown, useModalEscape, useModalOwnership } from '../modal-keyboard'
 import { AgentSettings, type AgentSettingsSectionId } from './AgentSettings'
 import { placeFixedPopoverAboveAnchor } from './ModelPickerPopover'
 
@@ -24,9 +25,9 @@ export function AgentSettingsModal({ section, editor, locale, onClose }: {
   const modal = useRef<HTMLElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
   useModalOwnership(modal, closeButton)
+  useModalEscape(true, onClose)
   return createPortal(
-    <div className="nomi-settings-backdrop" role="presentation"
-      onClick={event => { if (event.target === event.currentTarget) onClose() }}>
+    <div className="nomi-settings-backdrop" role="presentation" {...modalBackdropProps(onClose)}>
       <section ref={modal} className="nomi-settings-modal" role="dialog" aria-modal="true"
         aria-label={locale === 'en' ? 'AI Design Assistant Local Settings' : 'AI 设计助手本地设置'} tabIndex={-1}
         onKeyDown={event => modalKeyDown(event, onClose)}>
@@ -56,9 +57,10 @@ export function ImageLightbox({ src, locale, onClose }: { src: string; locale: '
   const dialog = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
   useModalOwnership(dialog, closeButton)
+  useModalEscape(true, onClose)
   return createPortal(<div ref={dialog} className="nomi-lightbox" role="dialog" aria-modal="true" aria-label={locale === 'en' ? 'Image preview' : '图片预览'} tabIndex={-1}
     onKeyDown={event => modalKeyDown(event, onClose)}
-    onClick={event => { if (event.target === event.currentTarget) onClose() }}>
+    {...modalBackdropProps(onClose)}>
     <img src={src} alt={locale === 'en' ? 'Full-size preview' : '大图预览'} />
     <button ref={closeButton} type="button" className="nomi-lightbox-close" aria-label={locale === 'en' ? 'Close image preview' : '关闭图片预览'} onClick={onClose}>×</button>
   </div>, document.body)
@@ -71,18 +73,29 @@ export function ImageLightbox({ src, locale, onClose }: { src: string; locale: '
  * the palette is portaled to <body> and placed in viewport coordinates; CSS owns
  * `position: fixed`, this component owns `left`/`top`/`width` and re-measures on
  * scroll, resize and while the match list shrinks. */
-export function ComposerPalette({ anchor, active, className, label, children }: {
+export function ComposerPalette({ anchor, active, className, label, onDismiss, children }: {
   anchor: RefObject<HTMLDivElement | null>
   active: boolean
   className?: string
   label: string
+  onDismiss?: () => void
   children: ReactNode
 }) {
   const palette = useRef<HTMLDivElement>(null)
+  const onDismissRef = useRef(onDismiss)
+  onDismissRef.current = onDismiss
+  const [blurred, setBlurred] = useState(false)
   const [box, setBox] = useState<{ left: number; top: number; width: number | null } | null>(null)
+  const visible = active && !blurred
+  const childCount = Children.count(children)
+
+  useEffect(() => {
+    if (!active) setBlurred(false)
+  }, [active])
+
   const measure = useCallback(() => {
     const anchorElement = anchor.current
-    if (!active || !anchorElement) return
+    if (!visible || !anchorElement) return
     const rect = anchorElement.getBoundingClientRect()
     const own = palette.current?.getBoundingClientRect()
     // The palette spans the composer box. Height comes from the rendered list so
@@ -101,18 +114,33 @@ export function ComposerPalette({ anchor, active, className, label, children }: 
     setBox(current => current && current.left === placed.left && current.top === placed.top && current.width === (width > 0 ? width : null)
       ? current
       : { ...placed, width: width > 0 ? width : null })
-  }, [active, anchor])
-  useLayoutEffect(() => { if (active) measure() })
+  }, [visible, anchor])
+  useLayoutEffect(() => {
+    if (visible) measure()
+  }, [visible, measure, childCount])
   useEffect(() => {
-    if (!active) return
+    if (!visible) return
+    const onBlur = () => {
+      setBlurred(true)
+      onDismissRef.current?.()
+    }
     window.addEventListener('resize', measure)
+    window.addEventListener('blur', onBlur)
     document.addEventListener('scroll', measure, true)
+    let observer: ResizeObserver | undefined
+    if (typeof ResizeObserver === 'function') {
+      observer = new ResizeObserver(measure)
+      if (anchor.current) observer.observe(anchor.current)
+      if (palette.current) observer.observe(palette.current)
+    }
     return () => {
       window.removeEventListener('resize', measure)
+      window.removeEventListener('blur', onBlur)
       document.removeEventListener('scroll', measure, true)
+      observer?.disconnect()
     }
-  }, [active, measure])
-  if (!active) return null
+  }, [visible, measure, anchor])
+  if (!visible) return null
   return createPortal(
     <div
       ref={palette}

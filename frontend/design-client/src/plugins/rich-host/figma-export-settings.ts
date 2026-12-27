@@ -18,6 +18,7 @@ import {
   type LayerExportFormatOptions,
   type SketchExportSize,
 } from '../../export-metadata'
+import { createProtectedNodeScope, protectedNodeReason } from '../../protected-node'
 import { PluginApiError } from './errors'
 import { resourceLimits } from '../../resource-budget'
 import { boolean, finite, record } from './value-guards'
@@ -110,6 +111,11 @@ export function toFigmaExportSettings(doc: DesignDocument, node: DesignNode): Fi
   return out
 }
 
+const COMMON_EXPORT_KEYS = new Set(['format', 'suffix', 'contentsOnly', 'useAbsoluteBounds', 'colorProfile'])
+const RASTER_EXPORT_KEYS = new Set([...COMMON_EXPORT_KEYS, 'constraint'])
+const SVG_EXPORT_KEYS = new Set([...COMMON_EXPORT_KEYS, 'svgIdAttribute', 'svgOutlineText', 'svgSimplifyStroke'])
+const CONSTRAINT_KEYS = new Set(['type', 'value'])
+
 export function parseFigmaExportSettings(value: unknown): ParsedFigmaExportRow[] {
   if (!Array.isArray(value)) throw new PluginApiError('invalid_value', 'exportSettings must be an array')
   if (value.length > resourceLimits().maxNodeExportSettings) throw new PluginApiError('invalid_value', `exportSettings supports at most ${resourceLimits().maxNodeExportSettings} items`)
@@ -131,6 +137,13 @@ export function parseFigmaExportSettings(value: unknown): ParsedFigmaExportRow[]
         'unsupported_api',
         `exportSettings format ${formatRaw} is not supported on this plugin host; PNG, JPG, SVG, and PDF are supported`,
       )
+    }
+    const allowedKeys = format === 'svg' ? SVG_EXPORT_KEYS : format === 'pdf-vector' ? COMMON_EXPORT_KEYS : RASTER_EXPORT_KEYS
+    for (const key of Object.keys(item)) {
+      if (item[key] === undefined) continue
+      if (!allowedKeys.has(key)) {
+        throw new PluginApiError('unsupported_api', `exportSettings[${index}].${key} is not supported for ${formatUpper}`)
+      }
     }
     const suffix = item.suffix === undefined ? '' : item.suffix
     if (typeof suffix !== 'string' || suffix.length > 80 || exportSuffixHasForbiddenCharacters(suffix)) {
@@ -171,6 +184,12 @@ export function parseFigmaExportSettings(value: unknown): ParsedFigmaExportRow[]
         throw new PluginApiError('unsupported_api', `exportSettings constraint is not supported for ${formatUpper}`)
       }
       const constraint = record(item.constraint, `exportSettings[${index}].constraint`)
+      for (const key of Object.keys(constraint)) {
+        if (constraint[key] === undefined) continue
+        if (!CONSTRAINT_KEYS.has(key)) {
+          throw new PluginApiError('unsupported_api', `exportSettings[${index}].constraint.${key} is not supported`)
+        }
+      }
       const cType = String(constraint.type)
       if (cType === 'SCALE') {
         scale = finite(constraint.value, `exportSettings[${index}].constraint.value`, 0.001, 128)
@@ -217,12 +236,20 @@ export const figmaPluginExportSettingsExtension: AutomationExtension = {
   execute(doc: DesignDocument, params: Record<string, unknown>) {
     const id = String(params.id)
     const rows = params.rows as ParsedFigmaExportRow[]
+    if (!Object.hasOwn(doc.nodes, id)) throw new PluginApiError('not_found', 'Node does not exist')
     const target = doc.nodes[id]
     if (!target) throw new PluginApiError('not_found', 'Node does not exist')
     if (target.instanceOrigin) {
       throw new PluginApiError('instance_structure', 'Cannot modify exportSettings on generated instance internals')
     }
     const parents = allParents(doc)
+    const protectedReason = protectedNodeReason(doc, id, createProtectedNodeScope(doc, parents))
+    if (protectedReason === 'library' || protectedReason === 'page') {
+      throw new PluginApiError('protected_page', 'Cannot modify exportSettings on a protected or read-only library layer')
+    }
+    if (protectedReason === 'cycle') {
+      throw new PluginApiError('invalid_structure', 'Cyclic layer ancestry')
+    }
     assertUnlocked(doc, id, parents)
 
     clearSketchExportFormatFields(doc, target)

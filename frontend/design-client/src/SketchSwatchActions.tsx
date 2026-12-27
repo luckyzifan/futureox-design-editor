@@ -1,5 +1,9 @@
 import type { Editor } from './engine'
-import type { DesignDocument } from './model'
+import { useEditorReadOnly } from './editor-selectors'
+import { allParents } from './geometry'
+import { isEffectivelyLocked } from './layer-lock'
+import type { DesignDocument, DesignNode } from './model'
+import { isNodeOnProtectedPage } from './protected-page-guard'
 import { usePropertyText } from './property-interface-messages'
 import { swatchMode, type Asset } from './sketch-assets'
 import {
@@ -48,7 +52,7 @@ export function currentSketchAppearancePreview(doc: DesignDocument): SketchAppea
 }
 
 export function setSketchAppearancePreview(editor: Editor, mode: SketchAppearancePreview): boolean {
-  if (editor.interactionActive || editor.state.busy) return false
+  if (editor.readOnly || editor.interactionActive || editor.state.busy) return false
   const cols = adaptiveSketchColorCollections(editor.authoredDocument)
   if (!cols.length) return false
   if (mode !== 'auto' && mode !== 'light' && mode !== 'dark') return false
@@ -67,9 +71,11 @@ export function setSketchAppearancePreview(editor: Editor, mode: SketchAppearanc
 
 export function SketchAppearancePreviewToggle({ editor, doc }: { editor: Editor; doc: DesignDocument }) {
   const { locale } = usePropertyText()
+  const readOnly = useEditorReadOnly(editor)
   const en = locale === 'en'
   if (!hasAdaptiveSketchColors(doc)) return null
   const current = currentSketchAppearancePreview(doc)
+  const disabled = readOnly || editor.state.busy || editor.interactionActive
   const options: readonly { value: SketchAppearancePreview; label: string }[] = [
     { value: 'light', label: en ? 'Light' : '浅色' },
     { value: 'dark', label: en ? 'Dark' : '深色' },
@@ -92,9 +98,10 @@ export function SketchAppearancePreviewToggle({ editor, doc }: { editor: Editor;
                 type="button"
                 role="radio"
                 aria-checked={active}
+                disabled={disabled}
                 data-appearance-option={option.value}
                 className={active ? 'active' : undefined}
-                onClick={() => setSketchAppearancePreview(editor, option.value)}
+                onClick={() => { if (!disabled) setSketchAppearancePreview(editor, option.value) }}
               >
                 {option.label}
               </button>
@@ -128,7 +135,7 @@ export function localSwatches(doc: DesignDocument, rows: Asset[]) {
  * default, or the selected imported color variable's collection) to adaptive
  * Light/Dark modes. Every existing local swatch receives both values. */
 export function makeSketchColorsAdaptive(editor: Editor, doc: DesignDocument, variableId?: string) {
-  if (editor.interactionActive || editor.state.busy || editor.authoredDocument !== doc) return false
+  if (editor.readOnly || editor.interactionActive || editor.state.busy || editor.authoredDocument !== doc) return false
   const variable = variableId ? doc.designSystem?.variables[variableId] : undefined
   const collectionId = variable && variableId && isLocalSketchColorVariable(variableId, variable)
     ? variable.collection
@@ -140,7 +147,7 @@ export function makeSketchColorsAdaptive(editor: Editor, doc: DesignDocument, va
 
 /** Edit one mode column of a local adaptive color variable. */
 export function setSketchColorModeValue(editor: Editor, doc: DesignDocument, id: string, mode: string, color: string) {
-  if (editor.interactionActive || editor.state.busy || editor.authoredDocument !== doc) return false
+  if (editor.readOnly || editor.interactionActive || editor.state.busy || editor.authoredDocument !== doc) return false
   const system = doc.designSystem
   const variable = system?.variables[id]
   const collection = variable ? system?.collections[variable.collection] : undefined
@@ -161,6 +168,7 @@ export function setSketchColorModeValue(editor: Editor, doc: DesignDocument, id:
 
 export function duplicateSwatches(editor: Editor, doc: DesignDocument, rows: Asset[]) {
   if (
+    editor.readOnly ||
     editor.interactionActive ||
     editor.state.busy ||
     editor.authoredDocument !== doc ||
@@ -169,7 +177,8 @@ export function duplicateSwatches(editor: Editor, doc: DesignDocument, rows: Ass
     return false
   return (
     editor.change('创建颜色变量副本', draft => {
-      const system = draft.designSystem!
+      const system = draft.designSystem
+      if (!system) return
       const names = new Set(Object.values(system.variables).map(v => v.name))
       for (const row of rows) {
         let i = 2
@@ -189,8 +198,69 @@ export function duplicateSwatches(editor: Editor, doc: DesignDocument, rows: Ass
   )
 }
 
+function applyUnboundColorChannel(node: DesignNode, path: string, color: string): boolean {
+  const fillMatch = /^fills\.(\d+)\.color$/.exec(path)
+  if (fillMatch) {
+    const paint = node.fills[Number(fillMatch[1])]
+    if (paint?.kind !== 'solid') return false
+    paint.color = color
+    return true
+  }
+  const fillStopMatch = /^fills\.(\d+)\.stops\.(\d+)\.color$/.exec(path)
+  if (fillStopMatch) {
+    const stop = node.fills[Number(fillStopMatch[1])]?.stops?.[Number(fillStopMatch[2])]
+    if (!stop) return false
+    stop.color = color
+    return true
+  }
+  const strokeMatch = /^strokes\.(\d+)\.paint\.color$/.exec(path)
+  if (strokeMatch) {
+    const paint = node.strokes[Number(strokeMatch[1])]?.paint
+    if (paint?.kind !== 'solid') return false
+    paint.color = color
+    return true
+  }
+  const strokeStopMatch = /^strokes\.(\d+)\.paint\.stops\.(\d+)\.color$/.exec(path)
+  if (strokeStopMatch) {
+    const stop = node.strokes[Number(strokeStopMatch[1])]?.paint?.stops?.[Number(strokeStopMatch[2])]
+    if (!stop) return false
+    stop.color = color
+    return true
+  }
+  const effectMatch = /^effects\.(\d+)\.color$/.exec(path)
+  if (effectMatch) {
+    const fx = node.effects[Number(effectMatch[1])]
+    if (!fx) return false
+    fx.color = color
+    return true
+  }
+  const glassTintMatch = /^effects\.(\d+)\.glass\.tintColor$/.exec(path)
+  if (glassTintMatch) {
+    const glass = node.effects[Number(glassTintMatch[1])]?.glass
+    if (!glass) return false
+    glass.tintColor = color
+    return true
+  }
+  const gridMatch = /^layoutGrids\.(\d+)\.color$/.exec(path)
+  if (gridMatch) {
+    const grid = node.layoutGrids?.[Number(gridMatch[1])]
+    if (!grid) return false
+    grid.color = color
+    return true
+  }
+  const textRunMatch = /^textRuns\.(\d+)\.color$/.exec(path)
+  if (textRunMatch) {
+    const run = node.textRuns?.[Number(textRunMatch[1])]
+    if (!run) return false
+    run.color = color
+    return true
+  }
+  return false
+}
+
 export function removeSwatches(editor: Editor, doc: DesignDocument, rows: Asset[]) {
   if (
+    editor.readOnly ||
     editor.interactionActive ||
     editor.state.busy ||
     editor.authoredDocument !== doc ||
@@ -199,7 +269,8 @@ export function removeSwatches(editor: Editor, doc: DesignDocument, rows: Asset[
     return false
   const deleting = new Set(rows.map(a => a.id))
   // Refuse deletion if an unresolved native reference would dangle.
-  const tables = doc.designSystem!.sketchContainers!
+  const tables = doc.designSystem?.sketchContainers
+  if (!tables) return false
   for (const key of [
     'nodeMetadata',
     'sharedStyleFidelity',
@@ -213,19 +284,31 @@ export function removeSwatches(editor: Editor, doc: DesignDocument, rows: Asset[
   }
   return (
     editor.change('删除颜色变量', draft => {
-      const system = draft.designSystem!
-      const raw = system.sketchContainers!.sharedSwatches as { objects: { do_objectID: string }[] } | undefined
-      const ids = system.sketchContainers!.sketchSwatchVariables as Record<string, string>
+      const system = draft.designSystem
+      const containers = system?.sketchContainers
+      if (!system || !containers) throw new Error('颜色变量容器不存在')
+      const raw = containers.sharedSwatches as { objects: { do_objectID: string }[] } | undefined
+      const ids = containers.sketchSwatchVariables as Record<string, string>
       const deletingWires = new Set([...deleting, ...rows.map(({ id }) => ids[id]).filter((wire): wire is string => !!wire)])
+      const parents = allParents(draft)
+      // Fail closed if any locked layer or protected/external library page references a swatch being deleted.
+      for (const node of Object.values(draft.nodes)) {
+        if (node.instanceOrigin) continue
+        const bindings = node.bindings
+        if (!bindings) continue
+        const referencesDeleting = Object.values(bindings).some(id => deleting.has(id))
+        if (!referencesDeleting) continue
+        if (isEffectivelyLocked(draft, node.id, parents) || isNodeOnProtectedPage(draft, node.id, parents)) {
+          throw new Error('已锁定图层或受保护页面引用了该颜色变量，无法删除')
+        }
+      }
       if (raw) raw.objects = raw.objects.filter(row => !deleting.has(row?.do_objectID) && !deletingWires.has(row?.do_objectID))
       for (const node of Object.values(draft.nodes)) {
         if (node.instanceOrigin) continue
-        for (const [path, id] of Object.entries(node.bindings ?? {})) {
+        const bindings = node.bindings
+        if (!bindings) continue
+        for (const [path, id] of Object.entries(bindings)) {
           if (!deleting.has(id)) continue
-          const match = /^(fills\.(\d+)|strokes\.(\d+)\.paint)\.color$/.exec(path)
-          if (!match) continue
-          const paint = match[2] === undefined ? node.strokes[+match[3]]?.paint : node.fills[+match[2]]
-          if (paint?.kind !== 'solid') continue
           const variable = system.variables[id]
           const collection = system.collections[variable.collection]
           const mode = system.activeModes[variable.collection] ?? collection?.defaultMode ?? 'Default'
@@ -237,9 +320,10 @@ export function removeSwatches(editor: Editor, doc: DesignDocument, rows: Asset[
           }
           if (typeof fallback !== 'string' || !validColor(fallback, !!draft.colorManagement))
             throw new Error('无法解析颜色变量')
-          paint.color = fallback
-          delete node.bindings![path]
+          if (!applyUnboundColorChannel(node, path, fallback)) continue
+          delete bindings[path]
         }
+        if (!Object.keys(bindings).length) delete node.bindings
       }
       // Atomic history rejects alias, prototype and unsupported override references.
       for (const id of deleting) {

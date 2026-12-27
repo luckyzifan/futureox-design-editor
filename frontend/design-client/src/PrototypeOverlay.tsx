@@ -236,23 +236,46 @@ export function Overlay({
       drag.y = event.clientY
       pan(event.clientX, event.clientY, -dx, -dy)
     }
+    const clearDrag = (pointerId?: number) => {
+      const drag = pointerDragRef.current
+      if (!drag || (pointerId !== undefined && drag.id !== pointerId)) return
+      pointerDragRef.current = null
+      if (drag.moved) {
+        try {
+          if (host.hasPointerCapture?.(drag.id)) host.releasePointerCapture(drag.id)
+        } catch (error) {
+          void error
+        }
+      }
+    }
     const dragUp = (event: globalThis.PointerEvent) => {
-      if (pointerDragRef.current?.id === event.pointerId) pointerDragRef.current = null
+      clearDrag(event.pointerId)
+    }
+    const dragLostCapture = (event: globalThis.PointerEvent) => {
+      clearDrag(event.pointerId)
+    }
+    const dragBlur = () => {
+      clearDrag()
     }
     const touchTypes = ['touchstart', 'touchmove', 'touchcancel', 'touchend'] as const
     host.addEventListener('wheel', wheel, { passive: false })
     for (const name of touchTypes) host.addEventListener(name, touch, { passive: false })
     host.addEventListener('pointerdown', dragDown)
+    host.addEventListener('lostpointercapture', dragLostCapture)
     window.addEventListener('pointermove', dragMove)
     window.addEventListener('pointerup', dragUp)
     window.addEventListener('pointercancel', dragUp)
+    window.addEventListener('blur', dragBlur)
     return () => {
+      clearDrag()
       host.removeEventListener('wheel', wheel)
       for (const name of touchTypes) host.removeEventListener(name, touch)
       host.removeEventListener('pointerdown', dragDown)
+      host.removeEventListener('lostpointercapture', dragLostCapture)
       window.removeEventListener('pointermove', dragMove)
       window.removeEventListener('pointerup', dragUp)
       window.removeEventListener('pointercancel', dragUp)
+      window.removeEventListener('blur', dragBlur)
     }
   }, [box.height, box.width, id, overlayEntryTable, view, viewEntries, zoom])
   useLayoutEffect(() => {

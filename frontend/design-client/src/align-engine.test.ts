@@ -191,7 +191,7 @@ test('#4819 spacingSnap preserves pairwise bracket/gap results and prunes linear
         for (let j = i + 1; j < list.length; j++) {
           const g = list[j].start - list[i].end
           if (g < 0 || !near(list[i], list[j])) continue
-          if (!gaps.some(v => Math.abs(v - g) < 1e-6)) gaps.push(g)
+          if (g > EPS && !gaps.some(v => Math.abs(v - g) < 1e-6)) gaps.push(g)
           break
         }
       }
@@ -208,7 +208,7 @@ test('#4819 spacingSnap preserves pairwise bracket/gap results and prunes linear
       }
       for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
         const a = list[i], b = list[j], span = b.start - a.end
-        if (span < size - EPS || m.start < a.end - EPS || m.end > b.start + EPS) continue
+        if (span <= size + EPS || m.start < a.end - threshold || m.end > b.start + threshold) continue
         consider(a.end + (span - size) / 2 - m.start, a.end, [a, b])
       }
       return best ? { delta: best.delta, guide: { axis, position: best.position, start: best.start, end: best.end } } : null

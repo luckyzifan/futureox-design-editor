@@ -16,9 +16,8 @@ type FutureoxParams = { readonly __futureoxParams: true; values: number[][] }
 type Token = { kind: 'ident' | 'number' | 'op' | 'punct'; value: string }
 
 const TYPE_CONSTRUCTORS = new Set(['f32', 'i32', 'u32', 'bool', 'vec2', 'vec3', 'vec4', 'vec2f', 'vec3f', 'vec4f'])
-const SWIZZLE = new Map<string, number>([
-  ['x', 0], ['y', 1], ['z', 2], ['w', 3], ['r', 0], ['g', 1], ['b', 2], ['a', 3],
-])
+const XYZW_SWIZZLE = new Map<string, number>([['x', 0], ['y', 1], ['z', 2], ['w', 3]])
+const RGBA_SWIZZLE = new Map<string, number>([['r', 0], ['g', 1], ['b', 2], ['a', 3]])
 const MAX_VECTOR = 4
 const BUILTINS = new Set([
   'abs', 'min', 'max', 'clamp', 'mix', 'step', 'smoothstep', 'fract', 'floor', 'ceil', 'round', 'trunc',
@@ -107,7 +106,7 @@ type AssignTarget =
   | { kind: 'index'; name: string; index: Expr }
 
 type Stmt =
-  | { kind: 'let'; name: string; expr: Expr }
+  | { kind: 'let'; name: string; mutable: boolean; expr: Expr }
   | { kind: 'return'; expr?: Expr }
   | { kind: 'if'; test: Expr; then: Stmt[]; else?: Stmt[] }
   | { kind: 'assign'; target: AssignTarget; op: string; expr: Expr }
@@ -210,14 +209,16 @@ class Parser {
     if (this.peek('{')) return { kind: 'if', test: { kind: 'bool', value: true }, then: this.parseBlock() }
     const word = this.peekIdent()
     if (word === 'let' || word === 'var' || word === 'const') {
+      const mutable = word === 'var'
       this.advance()
       const name = this.expectIdent()
       const vectorSize = this.peek(':') ? (this.advance(), this.parseType()) : 0
-      if (this.peek('=')) { this.advance(); const expr = this.parseExpression(); this.expect(';'); return { kind: 'let', name, expr } }
+      if (this.peek('=')) { this.advance(); const expr = this.parseExpression(); this.expect(';'); return { kind: 'let', name, mutable, expr } }
       this.expect(';')
       return {
         kind: 'let',
         name,
+        mutable,
         expr: vectorSize > 0 ? { kind: 'vectorCtor', size: vectorSize, args: [] } : { kind: 'number', value: 0 },
       }
     }
@@ -230,14 +231,12 @@ class Parser {
     }
     if (word === 'if') {
       this.advance()
-      this.expect('(')
       const test = this.parseExpression()
-      this.expect(')')
       const then = this.peek('{') ? this.parseBlock() : [this.parseStatement()]
       let otherwise: Stmt[] | undefined
       if (this.peekIdent() === 'else') {
         this.advance()
-        otherwise = this.peekIdent() === 'if' ? [this.parseStatement()] : this.parseBlock()
+        otherwise = this.peek('{') ? this.parseBlock() : [this.parseStatement()]
       }
       return { kind: 'if', test, then, ...(otherwise ? { else: otherwise } : {}) }
     }
@@ -450,21 +449,35 @@ function mapCompare(a: Value, b: Value, fn: (x: number, y: number) => boolean): 
   const av = scalarize(a), bv = scalarize(b)
   if (av.length === 1 && bv.length === 1) return fn(av[0], bv[0])
   const size = Math.max(av.length, bv.length)
+  if (av.length !== 1 && av.length !== size) throw new Error('Shader vector size mismatch')
+  if (bv.length !== 1 && bv.length !== size) throw new Error('Shader vector size mismatch')
   const out: boolean[] = []
   for (let i = 0; i < size; i++) out.push(fn(av[av.length === 1 ? 0 : i], bv[bv.length === 1 ? 0 : i]))
   return out
 }
 
-function swizzleWriteIndices(swizzle: string, vecLen: number): number[] {
+function swizzleIndices(swizzle: string, vecLen: number, unique: boolean): number[] {
   if (!swizzle.length || swizzle.length > MAX_VECTOR) throw new Error(`Invalid shader swizzle ${swizzle}`)
+  const table = XYZW_SWIZZLE.has(swizzle[0]) ? XYZW_SWIZZLE : RGBA_SWIZZLE.has(swizzle[0]) ? RGBA_SWIZZLE : undefined
+  if (!table) throw new Error(`Invalid shader swizzle ${swizzle}`)
   const indices: number[] = []
   for (const ch of swizzle) {
-    const index = SWIZZLE.get(ch)
-    if (index === undefined || index >= vecLen || indices.includes(index))
+    const index = table.get(ch)
+    if (index === undefined || index >= vecLen || (unique && indices.includes(index)))
       throw new Error(`Invalid shader swizzle ${swizzle}`)
     indices.push(index)
   }
   return indices
+}
+
+/** WGSL §17.2.21 round(): IEEE-754 roundTiesToEven (banker's rounding). */
+function wgslRound(x: number): number {
+  if (!Number.isFinite(x)) return x
+  const fl = Math.floor(x)
+  const diff = x - fl
+  if (diff < 0.5) return fl
+  if (diff > 0.5) return fl + 1
+  return fl % 2 === 0 ? fl : fl + 1
 }
 
 const binaryNumeric = (op: string, a: Value, b: Value): Value => {
@@ -496,9 +509,15 @@ function evaluateBuiltin(name: string, args: Value[]): Value {
       const truthy = Array.isArray(cond) ? (cond as unknown[]).map(Boolean) : boolScalarize(cond)
       if (typeof truthy === 'boolean') return truthy ? args[1] : args[0]
       const a = args[0], b = args[1]
-      if (isNumberArray(a) && isNumberArray(b)) return a.map((v, i) => (truthy as boolean[])[i] ? b[i] : v)
-      if (isBoolArray(a) && isBoolArray(b)) return a.map((v, i) => (truthy as boolean[])[i] ? b[i] : v)
-      return args[0]
+      if (isNumberArray(a) && isNumberArray(b)) {
+        if (a.length !== b.length || a.length !== truthy.length) throw new Error('select size mismatch')
+        return a.map((v, i) => truthy[i] ? b[i] : v)
+      }
+      if (isBoolArray(a) && isBoolArray(b)) {
+        if (a.length !== b.length || a.length !== truthy.length) throw new Error('select size mismatch')
+        return a.map((v, i) => truthy[i] ? b[i] : v)
+      }
+      throw new Error('select size mismatch')
     }
     case 'dot': {
       const a = scalarize(args[0]), b = scalarize(args[1])
@@ -520,6 +539,7 @@ function evaluateBuiltin(name: string, args: Value[]): Value {
     }
     case 'reflect': {
       const i = scalarize(args[0]), n = scalarize(args[1])
+      if (i.length !== n.length) throw new Error('reflect size mismatch')
       const d = i.reduce((sum, v, k) => sum + v * n[k], 0) * 2
       return i.length === 1 ? i[0] - d * n[0] : i.map((v, k) => v - d * n[k])
     }
@@ -532,6 +552,8 @@ function evaluateBuiltin(name: string, args: Value[]): Value {
     case 'smoothstep': {
       const e0 = scalarize(args[0]), e1 = scalarize(args[1]), x = scalarize(args[2])
       const size = Math.max(e0.length, e1.length, x.length)
+      if ((e0.length !== 1 && e0.length !== size) || (e1.length !== 1 && e1.length !== size) || (x.length !== 1 && x.length !== size))
+        throw new Error('smoothstep size mismatch')
       const pick = (list: number[], i: number) => list[list.length === 1 ? 0 : i]
       const out = Array.from({ length: size }, (_, i) => smoothstepScalar(pick(e0, i), pick(e1, i), pick(x, i)))
       return out.length === 1 ? out[0] : out
@@ -541,6 +563,8 @@ function evaluateBuiltin(name: string, args: Value[]): Value {
       const a = args[0], b = args[1], t = args[2]
       const av = scalarize(a), bv = scalarize(b), tv = scalarize(t)
       const size = Math.max(av.length, bv.length, tv.length)
+      if ((av.length !== 1 && av.length !== size) || (bv.length !== 1 && bv.length !== size) || (tv.length !== 1 && tv.length !== size))
+        throw new Error('mix size mismatch')
       const out = Array.from({ length: size }, (_, i) => {
         const x = av[av.length === 1 ? 0 : i], y = bv[bv.length === 1 ? 0 : i], w = tv[tv.length === 1 ? 0 : i]
         return x * (1 - w) + y * w
@@ -550,6 +574,8 @@ function evaluateBuiltin(name: string, args: Value[]): Value {
     case 'fma': {
       const a = scalarize(args[0]), b = scalarize(args[1]), c = scalarize(args[2])
       const size = Math.max(a.length, b.length, c.length)
+      if ((a.length !== 1 && a.length !== size) || (b.length !== 1 && b.length !== size) || (c.length !== 1 && c.length !== size))
+        throw new Error('fma size mismatch')
       const out = Array.from({ length: size }, (_, i) => a[a.length === 1 ? 0 : i] * b[b.length === 1 ? 0 : i] + c[c.length === 1 ? 0 : i])
       return out.length === 1 ? out[0] : out
     }
@@ -557,7 +583,7 @@ function evaluateBuiltin(name: string, args: Value[]): Value {
     case 'sign': return mapUnary(args[0], Math.sign)
     case 'floor': return mapUnary(args[0], Math.floor)
     case 'ceil': return mapUnary(args[0], Math.ceil)
-    case 'round': return mapUnary(args[0], Math.round)
+    case 'round': return mapUnary(args[0], wgslRound)
     case 'trunc': return mapUnary(args[0], Math.trunc)
     case 'fract': return mapUnary(args[0], x => x - Math.floor(x))
     case 'sqrt': return mapUnary(args[0], Math.sqrt)
@@ -584,6 +610,9 @@ function smoothstepScalar(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t)
 }
 
+type Binding = { value: Value; mutable: boolean }
+type BlockResult = { returned: false } | { returned: true; value: Value | undefined }
+
 class Evaluator {
   private steps = 0
   constructor(
@@ -594,9 +623,9 @@ class Evaluator {
   ) {}
 
   run(entry: FunctionDef, functions: Map<string, FunctionDef>, uv: [number, number]): [number, number, number, number] {
-    const env = new Map<string, Value>()
+    const env = new Map<string, Binding>()
     const uvValue = [uv[0], uv[1]]
-    if (entry.params[0]) env.set(entry.params[0], uvValue)
+    if (entry.params[0]) env.set(entry.params[0], { value: uvValue, mutable: false })
     const futureox: FutureoxValue = {
       __futureox: true,
       resolution: [this.width, this.height],
@@ -606,26 +635,31 @@ class Evaluator {
         this.uniforms[6 + i * 4] ?? 0, this.uniforms[7 + i * 4] ?? 0,
       ]),
     }
-    env.set('futureox', futureox)
-    const returned = this.execBlock(entry.body, env, functions, 0)
+    env.set('futureox', { value: futureox, mutable: false })
+    const outcome = this.execBlock(entry.body, env, functions, 0)
+    const returned = outcome.returned ? outcome.value : undefined
     if (!Array.isArray(returned) || returned.length !== 4 || !returned.every(v => typeof v === 'number' && Number.isFinite(v)))
       throw new Error('Shader entry must return vec4<f32>')
     const values = returned as number[]
     return [Math.max(0, Math.min(1, values[0])), Math.max(0, Math.min(1, values[1])), Math.max(0, Math.min(1, values[2])), Math.max(0, Math.min(1, values[3]))] as [number, number, number, number]
   }
 
-  private execBlock(stmts: Stmt[], env: Map<string, Value>, functions: Map<string, FunctionDef>, depth: number): Value | undefined {
+  private execBlock(stmts: Stmt[], env: Map<string, Binding>, functions: Map<string, FunctionDef>, depth: number): BlockResult {
     if (depth > SHADER_EVAL_MAX_DEPTH) throw new Error('Shader call depth exceeded')
-    const saved: Array<{ name: string; previous: Value | undefined }> = []
-    const declare = (name: string, value: Value) => {
+    const saved: Array<{ name: string; previous: Binding | undefined }> = []
+    const declare = (name: string, value: Value, mutable: boolean) => {
       if (!saved.some(entry => entry.name === name)) saved.push({ name, previous: env.get(name) })
-      env.set(name, value)
+      env.set(name, { value, mutable })
     }
     try {
       for (const stmt of stmts) {
         if (++this.steps > SHADER_EVAL_MAX_STEPS) throw new Error('Shader evaluation budget exceeded')
-        if (stmt.kind === 'let') declare(stmt.name, this.evalExpr(stmt.expr, env, functions, depth))
+        if (stmt.kind === 'let') declare(stmt.name, this.evalExpr(stmt.expr, env, functions, depth), stmt.mutable)
         else if (stmt.kind === 'assign') {
+          const targetName = stmt.target.name
+          const binding = env.get(targetName)
+          if (!binding) throw new Error(`Cannot assign to undeclared shader variable ${targetName}`)
+          if (!binding.mutable) throw new Error(`Cannot assign to immutable shader binding ${targetName}`)
           const next = this.evalExpr(stmt.expr, env, functions, depth)
           const applyOp = (current: Value, rhs: Value): Value => {
             if (stmt.op === '=') return rhs
@@ -637,12 +671,11 @@ class Evaluator {
             throw new Error(`Unsupported shader assignment ${stmt.op}`)
           }
           if (stmt.target.kind === 'var') {
-            const current = env.get(stmt.target.name)
-            env.set(stmt.target.name, applyOp(current ?? 0, next))
+            env.set(targetName, { value: applyOp(binding.value, next), mutable: true })
           } else if (stmt.target.kind === 'swizzle') {
-            const current = env.get(stmt.target.name)
-            if (!isNumberArray(current)) throw new Error(`Invalid shader swizzle target ${stmt.target.name}`)
-            const indices = swizzleWriteIndices(stmt.target.swizzle, current.length)
+            const current = binding.value
+            if (!isNumberArray(current)) throw new Error(`Invalid shader swizzle target ${targetName}`)
+            const indices = swizzleIndices(stmt.target.swizzle, current.length, true)
             const copy = [...current]
             if (indices.length === 1) {
               const updated = applyOp(copy[indices[0]], next)
@@ -655,10 +688,10 @@ class Evaluator {
                 throw new Error('Invalid shader swizzle assignment arity')
               for (let i = 0; i < indices.length; i++) copy[indices[i]] = updated[i]
             }
-            env.set(stmt.target.name, copy)
+            env.set(targetName, { value: copy, mutable: true })
           } else {
-            const current = env.get(stmt.target.name)
-            if (!isNumberArray(current)) throw new Error(`Invalid shader index target ${stmt.target.name}`)
+            const current = binding.value
+            if (!isNumberArray(current)) throw new Error(`Invalid shader index target ${targetName}`)
             const idx = Math.trunc(Number(scalarize(this.evalExpr(stmt.target.index, env, functions, depth))[0]))
             if (!Number.isInteger(idx) || idx < 0 || idx >= current.length)
               throw new Error('Shader vector index out of range')
@@ -666,21 +699,22 @@ class Evaluator {
             const updated = applyOp(copy[idx], next)
             if (typeof updated !== 'number') throw new Error('Invalid shader component assignment value')
             copy[idx] = updated
-            env.set(stmt.target.name, copy)
+            env.set(targetName, { value: copy, mutable: true })
           }
-        } else if (stmt.kind === 'return') return stmt.expr ? this.evalExpr(stmt.expr, env, functions, depth) : undefined
-        else if (stmt.kind === 'if') {
+        } else if (stmt.kind === 'return') {
+          return { returned: true, value: stmt.expr ? this.evalExpr(stmt.expr, env, functions, depth) : undefined }
+        } else if (stmt.kind === 'if') {
           const test = this.evalExpr(stmt.test, env, functions, depth)
           if (boolScalarize(test)) {
-            const returned = this.execBlock(stmt.then, env, functions, depth)
-            if (returned !== undefined) return returned
+            const outcome = this.execBlock(stmt.then, env, functions, depth)
+            if (outcome.returned) return outcome
           } else if (stmt.else) {
-            const returned = this.execBlock(stmt.else, env, functions, depth)
-            if (returned !== undefined) return returned
+            const outcome = this.execBlock(stmt.else, env, functions, depth)
+            if (outcome.returned) return outcome
           }
         } else if (stmt.kind === 'expr') this.evalExpr(stmt.expr, env, functions, depth)
       }
-      return undefined
+      return { returned: false }
     } finally {
       for (let index = saved.length - 1; index >= 0; index--) {
         const entry = saved[index]
@@ -690,14 +724,14 @@ class Evaluator {
     }
   }
 
-  private evalExpr(expr: Expr, env: Map<string, Value>, functions: Map<string, FunctionDef>, depth: number): Value {
+  private evalExpr(expr: Expr, env: Map<string, Binding>, functions: Map<string, FunctionDef>, depth: number): Value {
     if (++this.steps > SHADER_EVAL_MAX_STEPS) throw new Error('Shader evaluation budget exceeded')
     switch (expr.kind) {
       case 'number': return expr.value
       case 'bool': return expr.value
       case 'ident': {
         const stored = env.get(expr.name)
-        if (stored !== undefined) return stored
+        if (stored !== undefined) return stored.value
         if (expr.name === 'futureox') {
           return {
             __futureox: true,
@@ -746,17 +780,19 @@ class Evaluator {
         }
         const fn = functions.get(expr.name)
         if (!fn) throw new Error(`Unsupported shader call ${expr.name}`)
-        const fnEnv = new Map<string, Value>()
+        if (expr.args.length !== fn.params.length) {
+          throw new Error(`Shader function ${expr.name} expected ${fn.params.length} argument(s), got ${expr.args.length}`)
+        }
+        const fnEnv = new Map<string, Binding>()
         for (let i = 0; i < fn.params.length; i++) {
-          if (i >= expr.args.length) throw new Error(`Missing shader argument for ${expr.name}`)
-          fnEnv.set(fn.params[i], this.evalExpr(expr.args[i], env, functions, depth))
+          fnEnv.set(fn.params[i], { value: this.evalExpr(expr.args[i], env, functions, depth), mutable: false })
         }
         // Keep the host uniform visible to helper functions too.
         const hostUniform = env.get('futureox')
         if (hostUniform !== undefined) fnEnv.set('futureox', hostUniform)
-        const result = this.execBlock(fn.body, fnEnv, functions, depth + 1)
-        if (result === undefined) throw new Error(`Shader helper ${expr.name} did not return a value`)
-        return result
+        const outcome = this.execBlock(fn.body, fnEnv, functions, depth + 1)
+        if (!outcome.returned || outcome.value === undefined) throw new Error(`Shader helper ${expr.name} did not return a value`)
+        return outcome.value
       }
       case 'member': {
         const target = this.evalExpr(expr.target, env, functions, depth)
@@ -767,12 +803,7 @@ class Evaluator {
           throw new Error(`Unknown futureox field ${expr.name}`)
         }
         if (isNumberArray(target) || isBoolArray(target)) {
-          const indices: number[] = []
-          for (const ch of expr.name) {
-            const index = SWIZZLE.get(ch)
-            if (index === undefined || index >= target.length) throw new Error(`Invalid shader swizzle ${expr.name}`)
-            indices.push(index)
-          }
+          const indices = swizzleIndices(expr.name, target.length, false)
           if (indices.length === 1) return target[indices[0]]
           return indices.map(index => target[index]) as number[] | boolean[]
         }

@@ -119,7 +119,8 @@ test('#7526 upload_assets fails closed on nodeIds length mismatch or conflicting
 })
 
 test('#7526 ArtifactResources.project projects oversized nested result.screenshot as resource_link without leaking raw base64 or losing screenshot', async () => {
-  const bigBase64 = Buffer.alloc(230 * 1024, 0x42).toString('base64') // > 300 KiB base64 (> 256 KiB inline image limit)
+  const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  const bigBase64 = Buffer.concat([pngSig, Buffer.alloc(230 * 1024 - 8, 0x42)]).toString('base64') // > 300 KiB base64 (> 256 KiB inline image limit)
   const bigDataUrl = `data:image/png;base64,${bigBase64}`
   const nestedShot = {
     format: 'futureox.design-preview.v1',
@@ -191,7 +192,7 @@ test('#7526 ArtifactResources.project projects oversized nested result.screensho
   assert.equal(server.artifacts.read(mcpShotLink.uri).contents[0].blob, bigBase64)
 
   // 4. Positive control: small nested screenshot attaches both inline image once AND resource_link without duplicating base64 in JSON
-  const smallBase64 = Buffer.alloc(64, 0x33).toString('base64')
+  const smallBase64 = Buffer.concat([pngSig, Buffer.alloc(56, 0x33)]).toString('base64')
   const smallServer = new DesignMcpServer({
     backend: {
       listTools: () => [descriptor],

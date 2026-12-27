@@ -1215,9 +1215,9 @@ describe('Issue #7433: Sketch toolbar zoom dropdown has Zoom tool (Z) at top and
       }
     })
 
-    const body = container.querySelector<HTMLElement>('[data-testid="view-menu-body"]')
+    const body = document.querySelector<HTMLElement>('[data-testid="view-menu-body"]')
     expect(body?.dataset.sketchZoomMenu).toBe('true')
-    const buttons = [...(body?.querySelectorAll<HTMLButtonElement>('button') ?? [])]
+    const buttons = [...(body?.querySelectorAll<HTMLButtonElement>(':scope > button') ?? [])]
     expect(buttons.map(b => b.dataset.testid)).toEqual([
       'sketch-zoom-tool',
       'sketch-zoom-in',
@@ -1236,25 +1236,33 @@ describe('Issue #7433: Sketch toolbar zoom dropdown has Zoom tool (Z) at top and
     await act(async () => { zoomToolBtn.click() })
     expect(ed.state.tool).toBe('zoom')
 
+    // Reopen menu to verify remaining controls and labels
+    await act(async () => {
+      if (details) {
+        details.open = true
+        details.dispatchEvent(new Event('toggle'))
+      }
+    })
+    const openBody = document.querySelector<HTMLElement>('[data-testid="view-menu-body"]')
     // No canvas view settings mixed in (no checkboxes, no AppSelect, no outlines, no grid/layout/comments/prototyping)
-    expect(body?.querySelectorAll('input[type="checkbox"]').length).toBe(0)
-    expect(body?.querySelector('[data-testid="view-toggle-minimap"]')).toBeNull()
-    expect(body?.querySelector('[data-testid="view-outline-options"]')).toBeNull()
-    expect(body?.textContent).not.toContain('显示网格')
-    expect(body?.textContent).not.toContain('显示原型')
-    expect(body?.textContent).not.toContain('显示评论')
-    expect(body?.textContent).not.toContain('显示布局')
+    expect(openBody?.querySelectorAll('input[type="checkbox"]').length).toBe(0)
+    expect(openBody?.querySelector('[data-testid="view-toggle-minimap"]')).toBeNull()
+    expect(openBody?.querySelector('[data-testid="view-outline-options"]')).toBeNull()
+    expect(openBody?.textContent).not.toContain('显示网格')
+    expect(openBody?.textContent).not.toContain('显示原型')
+    expect(openBody?.textContent).not.toContain('显示评论')
+    expect(openBody?.textContent).not.toContain('显示布局')
 
     // Selection-dependent buttons disable cleanly when selection is cleared
     await act(async () => { ed.select([]) })
-    expect(container.querySelector<HTMLButtonElement>('[data-testid="sketch-zoom-selection"]')?.disabled).toBe(true)
-    expect(container.querySelector<HTMLButtonElement>('[data-testid="sketch-zoom-frame"]')?.disabled).toBe(true)
-    expect(container.querySelector<HTMLButtonElement>('[data-testid="sketch-zoom-center"]')?.disabled).toBe(true)
+    expect(document.querySelector<HTMLButtonElement>('[data-testid="sketch-zoom-selection"]')?.disabled).toBe(true)
+    expect(document.querySelector<HTMLButtonElement>('[data-testid="sketch-zoom-frame"]')?.disabled).toBe(true)
+    expect(document.querySelector<HTMLButtonElement>('[data-testid="sketch-zoom-center"]')?.disabled).toBe(true)
 
     // English locale renders official Sketch labels
     await act(async () => { interfacePreference.set({ locale: 'en' }) })
-    expect(container.querySelector('[data-testid="sketch-zoom-tool"]')?.textContent).toContain('Zoom')
-    expect(container.querySelector('[data-testid="sketch-zoom-actual"]')?.textContent).toContain('Actual Size')
-    expect(container.querySelector('[data-testid="sketch-zoom-center"]')?.textContent).toContain('Center Selection')
+    expect(document.querySelector('[data-testid="sketch-zoom-tool"]')?.textContent).toContain('Zoom')
+    expect(document.querySelector('[data-testid="sketch-zoom-actual"]')?.textContent).toContain('Actual Size')
+    expect(document.querySelector('[data-testid="sketch-zoom-center"]')?.textContent).toContain('Center Selection')
   })
 })

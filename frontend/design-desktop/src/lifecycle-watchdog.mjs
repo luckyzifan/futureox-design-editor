@@ -405,6 +405,9 @@ export function attachPeerParentDisconnectGuard(proc, {
   checkIntervalMs = PEER_ORPHAN_CHECK_INTERVAL_MS,
 } = {}) {
   if (!proc || typeof proc.on !== 'function') return () => {}
+  const effectiveCheckIntervalMs = Number.isFinite(checkIntervalMs) && checkIntervalMs > 0
+    ? Math.min(checkIntervalMs, MAX_TIMER_DELAY_MS)
+    : 0
   let orphanTimer
   let triggered = false
   const stopTimer = () => {
@@ -432,14 +435,14 @@ export function attachPeerParentDisconnectGuard(proc, {
       triggerExit(reason)
       return
     }
-    if (orphanTimer === undefined && Number.isFinite(checkIntervalMs) && checkIntervalMs > 0) {
+    if (orphanTimer === undefined && effectiveCheckIntervalMs > 0) {
       orphanTimer = setInterval(() => {
         if (isShuttingDown()) { stopTimer(); return }
         if (!workspaceStorageExists()) {
           lifecycleLog?.('peer-parent-disconnected', { reason: 'workspace-missing', dirty: !!isDirty() }, 'warn')
           triggerExit('workspace-missing')
         }
-      }, checkIntervalMs)
+      }, effectiveCheckIntervalMs)
       orphanTimer.unref?.()
     }
   }
@@ -466,6 +469,7 @@ export function installSignalTerminationHandler(proc, app, {
   const effectiveGraceMs = normalizeTimeoutMs(graceMs, SIGNAL_GRACE_TIMEOUT_MS)
   let terminating = false
   let forced = false
+  let disposed = false
   let signalCount = 0
   let graceTimer
   const clearGrace = () => {
@@ -474,11 +478,23 @@ export function installSignalTerminationHandler(proc, app, {
       graceTimer = undefined
     }
   }
+  const onSigTerm = () => handleSignal('SIGTERM')
+  const onSigInt = () => handleSignal('SIGINT')
+  const dispose = () => {
+    if (disposed) return
+    disposed = true
+    clearGrace()
+    detachEventListener(app, 'quit', dispose)
+    detachEventListener(proc, 'SIGTERM', onSigTerm)
+    detachEventListener(proc, 'SIGINT', onSigInt)
+  }
   const forceExit = (signal, fields) => {
-    if (forced) return
+    if (forced || disposed) return
     forced = true
     clearGrace()
-    detachEventListener(app, 'quit', clearGrace)
+    detachEventListener(app, 'quit', dispose)
+    detachEventListener(proc, 'SIGTERM', onSigTerm)
+    detachEventListener(proc, 'SIGINT', onSigInt)
     lifecycleLog?.('signal-force-exit', { type: signal, ...fields }, 'error')
     try { onForceExit?.(signal) } catch { /* ignore */ }
     if (typeof app?.exit === 'function' && (allowOutsideElectron || process.versions?.electron)) {
@@ -486,6 +502,7 @@ export function installSignalTerminationHandler(proc, app, {
     }
   }
   const handleSignal = signal => {
+    if (disposed) return
     signalCount += 1
     if (terminating) {
       forceExit(signal, { count: signalCount })
@@ -502,19 +519,12 @@ export function installSignalTerminationHandler(proc, app, {
     graceTimer.unref?.()
     try { onGracefulQuit?.(signal) } catch { forceExit(signal, { count: signalCount }) }
   }
-  const onSigTerm = () => handleSignal('SIGTERM')
-  const onSigInt = () => handleSignal('SIGINT')
   proc?.on?.('SIGTERM', onSigTerm)
   proc?.on?.('SIGINT', onSigInt)
-  app?.once?.('quit', clearGrace)
+  app?.once?.('quit', dispose)
   return {
     isTerminating: () => terminating,
-    dispose() {
-      clearGrace()
-      detachEventListener(app, 'quit', clearGrace)
-      detachEventListener(proc, 'SIGTERM', onSigTerm)
-      detachEventListener(proc, 'SIGINT', onSigInt)
-    },
+    dispose,
   }
 }
 

@@ -983,10 +983,9 @@ impl FigImporter<'_> {
             .get("blendMode")
             .map(blend_name)
             .unwrap_or_else(|| "normal".into());
-        let size = change.get("size").cloned().unwrap_or(Value::Null);
-        if change.get("size").is_some() {
-            node.width = f64_of(Some(&size), "x").max(0.);
-            node.height = f64_of(Some(&size), "y").max(0.);
+        if let Some(size) = change.get("size") {
+            node.width = f64_of(Some(size), "x").max(0.);
+            node.height = f64_of(Some(size), "y").max(0.);
         }
         if fig_type == "LINE" && (node.width == 0. || node.height == 0.) {
             let (w, h) = (node.width, node.height);
@@ -1001,16 +1000,14 @@ impl FigImporter<'_> {
                 .expect("static line network"),
             );
         }
-        if fig_type == "VECTOR"
-            && (node.width == 0. || node.height == 0.)
-            && node.width.max(node.height) > 0.
-        {
-            node.width = node.width.max(0.01);
-            node.height = node.height.max(0.01);
-            untranslated.push("zero-size vector kept with a minimum positive layout box".into());
-        }
-        if node.width >= 0. && node.height >= 0. && (node.width < 0.01 || node.height < 0.01) {
-            untranslated.push(format!("size={},{}", node.width, node.height));
+        // Positive VECTOR axes also scale normalized path coordinates.
+        let thin = node.width.min(node.height);
+        if thin < 0.01 && (fig_type != "VECTOR" || thin == 0.) {
+            if fig_type == "VECTOR" && node.width.max(node.height) > 0. {
+                untranslated.push("zero-size vector kept with a minimum positive layout box".into());
+            } else {
+                untranslated.push(format!("size={},{}", node.width, node.height));
+            }
             node.width = node.width.max(0.01);
             node.height = node.height.max(0.01);
         }

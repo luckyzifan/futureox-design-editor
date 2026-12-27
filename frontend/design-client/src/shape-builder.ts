@@ -2,7 +2,7 @@ import { cloneValue } from './draft'
 import { isProtectedPage } from './fig-document'
 import { geometry_json } from './generated/design-kernel/design_kernel'
 import { compiledKernelModule } from './kernel/module'
-import { allParents, apply, bounds, inverse, multiply, worldMatrix } from './geometry'
+import { allParents, apply, bounds, inverse, multiply, tryInverse, worldMatrix } from './geometry'
 import { imageUvTransform } from './image-crop'
 import { interfacePreference } from './interface-preference'
 import { defaultSizing, identity, localizedGeneratedName, node, type DesignDocument, type DesignNode, type Matrix, type Network, type Paint, type Point } from './model'
@@ -12,6 +12,7 @@ import { resourceLimits } from './resource-budget'
 import { hasOpenSiblingMaskChain } from './shape-creation'
 import { isSketchHotspot } from './sketch-hotspot'
 import { isInheritedInstanceSublayer, owningPageIdForNode } from './slot-content-ancestry'
+import { individualStrokeWeights } from './stroke-profile'
 
 export const MAX_SHAPE_BUILDER_INPUTS = resourceLimits().maxShapeBuilderSources
 
@@ -129,7 +130,11 @@ function inputs(doc: DesignDocument, ids: string[]) {
     }
     const hasVisibleFill = n.fills.some((p) => p.visible && p.opacity > 0)
     const hasVisibleStroke = n.strokes.some(
-      (s) => s.visible && s.width > 0 && s.paint.visible && s.paint.opacity > 0,
+      (s) =>
+        s.visible &&
+        s.paint.visible &&
+        s.paint.opacity > 0 &&
+        (individualStrokeWeights(n, s)?.some((w) => w > 0) ?? s.width > 0),
     )
     const isOpenCandidate = n.kind === 'line' || (n.kind === 'vector' && (!!n.network || !!n.vectorGeometry))
     if (!hasVisibleFill && !hasVisibleStroke && !isOpenCandidate) {
@@ -187,7 +192,7 @@ function linearAngleTransform(angleDeg: number): Matrix {
   return inverse([a, -b, b, a, ox, oy])
 }
 
-function remapPaintToTarget(
+export function remapPaintToTarget(
   sourcePaint: Paint,
   sourceNode: DesignNode,
   targetWorldMatrix: Matrix,
@@ -205,7 +210,9 @@ function remapPaintToTarget(
 
   const sourceBox = multiply(sourceNode.transform, [sw, 0, 0, sh, 0, 0])
   const targetBox = multiply(targetWorldMatrix, [tw, 0, 0, th, 0, 0])
-  const boxMap = multiply(inverse(targetBox), sourceBox)
+  const invTargetBox = tryInverse(targetBox)
+  if (!invTargetBox) return next
+  const boxMap = multiply(invTargetBox, sourceBox)
 
   let sourceUv: Matrix = [1, 0, 0, 1, 0, 0]
   if (next.transform) {
@@ -300,7 +307,8 @@ function buildReplacements(
   const parentNode = doc.nodes[current.parent]
   const parentHasLayout = !!parentNode?.layout && parentNode.layout.mode !== 'none'
   const parentWorld = current.parentTransform
-  const toParent = inverse(parentWorld)
+  const toParent = tryInverse(parentWorld)
+  if (!toParent) fail('父容器变换不可逆，无法执行形状构建')
   const imageSizes = result.imageSizes ?? {}
   const locale = interfacePreference.getSnapshot().locale
   const expandedStrokes = new Set<string>()

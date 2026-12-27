@@ -17,6 +17,8 @@ import { useInterfacePreferences } from './interface-preference'
 import { DraftInput } from './DraftInput'
 import { MenuSelect, type MenuSelectOption } from './MenuSelect'
 import type { Editor } from './engine'
+import { allParents } from './geometry'
+import { isEffectivelyLocked } from './layer-lock'
 import {
   type DesignDocument,
   type DesignNode,
@@ -32,6 +34,8 @@ import {
   LAYOUT_GAP_LIMIT,
   container,
 } from './model'
+import { clearNodeBindings } from './node-binding-cleanup'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { NumberField } from './fields'
 import { propertyExpression } from './numeric-expression'
 import { PropertyVariableSlot } from './PropertyVariableSlot'
@@ -138,16 +142,32 @@ export function LayoutPanel({
     setSuggestion(null)
     setSuggestionError('')
   }, [editor.sessionGeneration, n.id, selectionKey])
+  const doc = editor.state.doc
+  const parents = editor.parentMap()
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  const targetIds = ids.length ? ids : [n.id]
+  const effectivelyLocked = targetIds.some(id => isEffectivelyLocked(doc, id, parents))
+  const protectedTarget = isProtectedPage(doc, editor.state.page) ||
+    targetIds.some(id => protectedNodeReason(doc, id, protectedScope) !== null)
+  const blocked = editor.readOnly || protectedTarget || effectivelyLocked || editor.state.busy || editor.interactionActive
+  const draftBlocked = (draft: DesignDocument) => {
+    if (isProtectedPage(draft, editor.state.page)) return true
+    const draftParents = allParents(draft)
+    const draftScope = createProtectedNodeScope(draft, draftParents)
+    return targetIds.some(id =>
+      isEffectivelyLocked(draft, id, draftParents) || protectedNodeReason(draft, id, draftScope) !== null,
+    )
+  }
   useEffect(() => bindLayoutSuggestionRequest((requestEditor, frameId) => {
-    if (requestEditor !== editor || frameId !== n.id || n.locked) return
+    if (requestEditor !== editor || frameId !== n.id || blocked) return
     try { setSuggestion(editor.previewSuggestedLayout(n.id)); setSuggestionError('') }
     catch (error) { setSuggestion(null); setSuggestionError(String(error)) }
-  }), [editor, n.id, n.locked])
+  }), [editor, n.id, blocked])
   const allowsGrid = uiMode !== 'sketch'
   const visibleSuggestions = suggestion?.suggestions.filter(candidate =>
     allowsGrid || candidate.changes.every(change => change.layout.mode !== 'grid')) ?? []
-  const parents = editor.parentMap(), units = propertyUnits(editor.state.doc, n.id, parents)
-  const parent = editor.state.doc.nodes[parents.get(n.id) || ''],
+  const units = propertyUnits(doc, n.id, parents)
+  const parent = doc.nodes[parents.get(n.id) || ''],
     flow = !!parent?.layout && parent.layout.mode !== 'none',
     layout = n.layout || defaultLayout(),
     active = !!n.layout && n.layout.mode !== 'none',
@@ -167,10 +187,13 @@ export function LayoutPanel({
   const alignValue = (sketchMode ? safeAlignment(layout.align) : layout.align) as AutoLayout['align']
   const gapMin = layoutGapMinimum(layout.mode, 'gap', uiMode)
   const lineGapMin = layoutGapMinimum(layout.mode, 'lineGap', uiMode)
-  const updateLayout = (patch: Partial<AutoLayout>) =>
-    editor.updateProperties(ids, (target, doc) => {
+  const updateLayout = (patch: Partial<AutoLayout>, clearBindings?: readonly string[]) => {
+    if (blocked) return
+    editor.updateProperties(ids, (target, draftDoc) => {
+      if (draftBlocked(draftDoc)) return
       const prevCols = target.layout?.mode === 'grid' ? target.layout.columns : undefined
       const prevRows = target.layout?.mode === 'grid' ? target.layout.gridRows?.length : undefined
+      if (clearBindings?.length) clearNodeBindings(target, clearBindings)
       setLayoutProperties(target, patch, sketchMode)
       if (target.layout?.mode === 'grid') {
         const colsShrank = prevCols !== undefined && target.layout.columns < prevCols
@@ -179,20 +202,22 @@ export function LayoutPanel({
           !!target.layout.gridRows?.length &&
           (prevRows === undefined || target.layout.gridRows.length < prevRows)
         if (colsShrank || rowsShrank) {
-          clampGridChildrenToTrackCount(doc, target.id, { clampCols: colsShrank, clampRows: rowsShrank })
+          clampGridChildrenToTrackCount(draftDoc, target.id, { clampCols: colsShrank, clampRows: rowsShrank })
         }
       }
     }, '修改自动布局')
+  }
   const verticalFlow = layout.mode === 'vertical'
   const autoGap = uiMode === 'figma' && layout.mode !== 'grid' && justifyValue.startsWith('space-')
   const setAlignment = (row: PackedAlignment, column: PackedAlignment) => {
+    if (blocked) return
     const justify = verticalFlow ? row : column, align = verticalFlow ? column : row
     if (uiMode !== 'figma') return updateLayout({ justify, align })
     updateLayout(autoGap ? { align: figmaPackedAlignment(align) }
       : { justify: figmaPackedAlignment(justify), align: figmaPackedAlignment(align) })
   }
   const handleAlignmentKey = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (uiMode !== 'figma' || event.defaultPrevented || event.nativeEvent.isComposing ||
+    if (blocked || uiMode !== 'figma' || event.defaultPrevented || event.nativeEvent.isComposing ||
         event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
     const key = event.key.toLowerCase()
     const step = alignmentKeys[key]
@@ -211,36 +236,53 @@ export function LayoutPanel({
       move(verticalFlow ? alignValue : justifyValue, step[1]))
   }
   const updateSize = (patch: Partial<Sizing>) => {
+    if (blocked) return
+    const boundSizingPaths = (['minWidth', 'minHeight', 'maxWidth', 'maxHeight'] as const)
+      .filter(key => key in patch)
+      .map(key => `sizing.${key}`)
     const notices: SizingNotice[] = []
-    editor.updateProperties(ids, (target, doc) => {
-      const notice = applyNodeSizing(doc, target, patch, { figma: uiMode === 'figma', parentId: parents.get(target.id) })
+    editor.updateProperties(ids, (target, draftDoc) => {
+      if (draftBlocked(draftDoc)) return
+      if (boundSizingPaths.length) clearNodeBindings(target, boundSizingPaths)
+      const notice = applyNodeSizing(draftDoc, target, patch, { figma: uiMode === 'figma', parentId: parents.get(target.id) })
       if (notice) notices.push(notice)
     }, '修改响应式尺寸')
     notifySizingFixed(editor, notices[0])
   }
-  const setRelativeSize = (axis: 'width' | 'height') =>
-    editor.updateProperties(ids, (target, doc) => {
-      const parent = doc.nodes[parents.get(target.id) || '']
+  const setRelativeSize = (axis: 'width' | 'height') => {
+    if (blocked) return
+    editor.updateProperties(ids, (target, draftDoc) => {
+      if (draftBlocked(draftDoc)) return
+      const parent = draftDoc.nodes[parents.get(target.id) || '']
       if (!parent || (parent.layout?.mode === 'grid')) return
-      const ratio = sketchRelativeRatio(doc, target, axis, parent.id)
+      const ratio = sketchRelativeRatio(draftDoc, target, axis, parent.id)
       if (ratio === undefined) return
       const ratioKey = axis === 'width' ? 'widthRatio' : 'heightRatio'
       // The shared sizing contract syncs text wrap: a width that is no longer
       // auto-width turns an auto-width text into a wrapped text box (#5840).
-      applyNodeSizing(doc, target, { [axis]: 'relative', [ratioKey]: ratio }, { parentId: parent.id })
+      applyNodeSizing(draftDoc, target, { [axis]: 'relative', [ratioKey]: ratio }, { parentId: parent.id })
     }, '修改响应式尺寸')
-  const updateStackOrder = (order: StackingOrder) => editor.updateProperties(ids, (target, doc) => {
-    applyStackingOrderChange(doc, target, order)
-  }, '修改重叠顺序')
-  const updateConstraint = (patch: Partial<Constraints>) =>
+  }
+  const updateStackOrder = (order: StackingOrder) => {
+    if (blocked) return
+    editor.updateProperties(ids, (target, draftDoc) => {
+      if (draftBlocked(draftDoc)) return
+      applyStackingOrderChange(draftDoc, target, order)
+    }, '修改重叠顺序')
+  }
+  const updateConstraint = (patch: Partial<Constraints>) => {
+    if (blocked) return
     editor.updateProperties(
       ids,
-      (n) => {
-        n.constraints = { horizontal: 'start', vertical: 'start', ...n.constraints, ...patch }
+      (target, draftDoc) => {
+        if (draftBlocked(draftDoc)) return
+        target.constraints = { horizontal: 'start', vertical: 'start', ...target.constraints, ...patch }
       },
       '修改约束',
     )
+  }
   const setLayoutMode = (mode?: AutoLayout['mode']) => {
+    if (blocked) return
     if (mode === 'grid' && !allowsGrid) return
     try {
       const axis = mode === 'vertical' ? 'height' : 'width'
@@ -251,12 +293,14 @@ export function LayoutPanel({
     catch (error) { setSuggestionError(error instanceof Error ? error.message : String(error)) }
   }
   const toggleWrap = (wrap: boolean) => {
+    if (blocked) return
     if (uiMode !== 'figma') {
       updateLayout(wrap ? { wrap: true } : { wrap: false, alignContent: undefined, sketchWrapAlignment: undefined })
       return
     }
     const notices: SizingNotice[] = []
-    editor.updateProperties(ids, target => {
+    editor.updateProperties(ids, (target, draftDoc) => {
+      if (draftBlocked(draftDoc)) return
       const notice = applyLayoutWrap(target, wrap, true)
       if (notice) notices.push(notice)
     }, '修改自动布局')
@@ -266,7 +310,8 @@ export function LayoutPanel({
   const compact = uiMode === 'figma' && embedded && n.kind === 'frame' && !n.graphic && !active && !flow
   const sizingDisclosure = compact || (uiMode === 'figma' && embedded && !active && !flow && !container(n))
   const suggestions = container(n) && !figmaSection && ids.length === 1 && <div className="layout-suggestions">
-        <button type="button" disabled={n.locked} onClick={() => {
+        <button type="button" disabled={blocked} onClick={() => {
+          if (blocked) return
           try { setSuggestion(editor.previewSuggestedLayout(n.id)); setSuggestionError('') }
           catch (error) { setSuggestion(null); setSuggestionError(String(error)) }
         }}>{tr(uiMode === 'sketch' ? "建议层叠…" : "建议自动布局…")}</button>
@@ -279,7 +324,8 @@ export function LayoutPanel({
               return !allowsGrid && display?.key === 'grid-versus-wrap'
                 ? null : <p key={index}>{layoutSuggestionText(display, line, locale)}</p>
             })}
-            <button type="button" onClick={() => {
+            <button type="button" disabled={blocked} onClick={() => {
+              if (blocked) return
               try { editor.applySuggestedLayout(suggestion, candidate.id); setSuggestion(null); setSuggestionError('') }
               catch (error) { setSuggestionError(String(error)) }
             }}>{tr("应用此方案")}</button>
@@ -329,7 +375,7 @@ export function LayoutPanel({
         }
         return <Fragment key={axis}>
           <label className={uiMode === 'figma' ? 'labeled-select figma-sizing-mode-field' : 'labeled-select'} data-axis={axis}><span>{uiMode === 'figma' ? (axis === 'width' ? 'W' : 'H') : tr(modeLabel)}</span>
-            <MenuSelect<Sizing['width']> label={tr(modeLabel)} value={sizing[axis]} options={modeOptions} onChange={mode => {
+            <MenuSelect<Sizing['width']> label={tr(modeLabel)} disabled={blocked} value={sizing[axis]} options={modeOptions} onChange={mode => {
               if (mode === 'relative' && (frameRelativeItem || relativeItem)) setRelativeSize(axis)
               else updateSize(mode === 'relative' ? { [axis]: mode, [ratioKey]: sizing[ratioKey] ?? 1 } : { [axis]: mode })
             }} />
@@ -337,7 +383,7 @@ export function LayoutPanel({
           {axisRelativeEditable && existingRelative &&
             <NumberField historyLabel={ratioLabel} unit="percent" diagnosticFamily={axis === 'width' ? 3 : 4}
               label={tr(ratioLabel)} caption={axis === 'width' ? 'W' : 'H'}
-              value={(sizing[ratioKey] ?? 1) * 100} min={0} max={10000}
+              disabled={blocked} value={(sizing[ratioKey] ?? 1) * 100} min={0} max={10000}
               onChange={value => updateSize({ [ratioKey]: value / 100 })} />}
         </Fragment>
       })}
@@ -352,10 +398,10 @@ export function LayoutPanel({
       {sketchMode ? <>
         <button type="button" className="sketch-constrain-size-toggle" data-testid="sketch-constrain-size-toggle"
           aria-label={constrainSizeText.label}
-          aria-pressed={constrainOpen} disabled={!constrainAvailable}
+          aria-pressed={constrainOpen} disabled={blocked || !constrainAvailable}
           title={!constrainAvailable ? constrainSizeText.unavailable : constrainSizeText.label}
           onClick={() => {
-            if (!constrainAvailable) return
+            if (blocked || !constrainAvailable) return
             if (constrainOpen) {
               updateSize({ minWidth: 0.01, minHeight: 0.01, maxWidth: 1e7, maxHeight: 1e7 })
               setConstrainWanted(false)
@@ -376,7 +422,7 @@ export function LayoutPanel({
             return (
               <label className="number-field" key={key}>
                 <span title={labelText}>{labelText}</span>
-                <DraftInput aria-label={labelText} type="text" inputMode="decimal"
+                <DraftInput aria-label={labelText} type="text" inputMode="decimal" disabled={blocked}
                   value={sizing[key] <= 0.01 ? '' : String(Number((sizing[key] * scale).toFixed(2)))}
                   placeholder="—"
                   validate={(text) => {
@@ -403,7 +449,7 @@ export function LayoutPanel({
             return (
               <label className="number-field" key={key}>
                 <span title={labelText}>{labelText}</span>
-                <DraftInput aria-label={labelText} type="text" inputMode="decimal"
+                <DraftInput aria-label={labelText} type="text" inputMode="decimal" disabled={blocked}
                   value={sizing[key] >= 1e7 ? '' : String(Number((sizing[key] * scale).toFixed(2)))} placeholder="—"
                   validate={(text) => {
                     const trimmed = text.trim()
@@ -433,7 +479,7 @@ export function LayoutPanel({
             const field = (
               <label className="number-field" key={key}>
                 <span title={labelText}>{uiMode === 'figma' ? (locale === 'en' ? (i ? 'Min H' : 'Min W') : (i ? '最小高' : '最小宽')) : labelText}</span>
-                <DraftInput aria-label={labelText} type="text" inputMode="decimal"
+                <DraftInput aria-label={labelText} type="text" inputMode="decimal" disabled={blocked}
                   value={sizing[key] <= 0.01 ? '' : String(Number((sizing[key] * scale).toFixed(2)))}
                   placeholder="—"
                   validate={(text) => {
@@ -468,7 +514,7 @@ export function LayoutPanel({
             const field = (
               <label className="number-field" key={key}>
                 <span title={tr(i ? '最大高度' : '最大宽度')}>{uiMode === 'figma' ? (locale === 'en' ? (i ? 'Max H' : 'Max W') : (i ? '最大高' : '最大宽')) : tr(i ? '最大高度' : '最大宽度')}</span>
-                <DraftInput aria-label={tr(i ? '最大高度' : '最大宽度')} type="text" inputMode="decimal"
+                <DraftInput aria-label={tr(i ? '最大高度' : '最大宽度')} type="text" inputMode="decimal" disabled={blocked}
                   value={sizing[key] >= 1e7 ? '' : String(Number((sizing[key] * scale).toFixed(2)))} placeholder="—"
                   validate={(text) => {
                     const trimmed = text.trim()
@@ -501,12 +547,12 @@ export function LayoutPanel({
     <Tag className="layout-panel">
       {!embedded && !compact && !n.graphic && !figmaSection && <Heading>{tr(legacySmartLayout ? "智能布局（旧版）" : "自动布局")}{' '}
         {!active && (
-          <button title={tr("添加自动布局 Shift+A")} onClick={() => setLayoutMode()}>
+          <button title={tr("添加自动布局 Shift+A")} disabled={blocked} onClick={() => setLayoutMode()}>
             ＋
           </button>
         )}
         {active && (
-          <button title={tr("移除自动布局")} onClick={() => setLayoutMode('none')}>
+          <button title={tr("移除自动布局")} disabled={blocked} onClick={() => setLayoutMode('none')}>
             −
           </button>
         )}
@@ -524,13 +570,13 @@ export function LayoutPanel({
           .filter(([mode]) => (allowsGrid || mode !== 'grid') && (!legacySmartLayout || mode !== 'none')).map(([mode,label,Icon]) => {
           const flowMode = active ? layout.mode : legacySmartLayout?.axis ?? 'none'
           return <button key={mode} type="button" role="radio" aria-label={tr(label)} title={tr(label)} aria-checked={flowMode === mode}
-            onClick={() => { if (flowMode !== mode) setLayoutMode(mode) }}><Icon size={16} />
+            disabled={blocked} onClick={() => { if (!blocked && flowMode !== mode) setLayoutMode(mode) }}><Icon size={16} />
             {showPropertyLabels && <span className="property-control-caption" aria-hidden="true">{tr(label)}</span>}
           </button>
         })}
         {uiMode === 'figma' && active && (layout.mode === 'horizontal' || layout.mode === 'vertical') &&
           <button type="button" className="layout-flow-wrap" aria-label={tr('自动换行')} title={tr('自动换行')}
-            aria-pressed={layout.wrap} onClick={() => toggleWrap(!layout.wrap)}><WrapText size={16} /></button>}
+            disabled={blocked} aria-pressed={layout.wrap} onClick={() => toggleWrap(!layout.wrap)}><WrapText size={16} /></button>}
       </div>}
       {compact && <div className="layout-field-label">{tr('尺寸')}</div>}
       {geometry}
@@ -542,7 +588,7 @@ export function LayoutPanel({
           <div className={uiMode === 'figma' && (layout.mode === 'horizontal' || layout.mode === 'vertical' || layout.mode === 'grid') ? 'figma-autolayout-align-gap' : undefined}>
             {(layout.mode === 'horizontal' || layout.mode === 'vertical' || layout.mode === 'grid') && <div className="align-pad-controls">
               <div className="align-pad" role="group" aria-label={tr("对齐")}
-                data-auto-flow={autoGap ? layout.mode : undefined} tabIndex={uiMode === 'figma' ? 0 : undefined}
+                data-auto-flow={autoGap ? layout.mode : undefined} tabIndex={uiMode === 'figma' && !blocked ? 0 : undefined}
                 onKeyDown={handleAlignmentKey}>
                 {packed.flatMap(row => packed.map(col => {
                   const justify = verticalFlow ? row : col, align = verticalFlow ? col : row
@@ -551,14 +597,16 @@ export function LayoutPanel({
                   const vertical = tr(row === 'start' ? '顶部' : row === 'end' ? '底部' : '居中')
                   return <button key={`${row}-${col}`} type="button"
                     tabIndex={uiMode === 'figma' ? -1 : undefined}
+                    disabled={blocked}
                     aria-pressed={(autoGap || safeAlignment(justifyValue) === justify) && safeAlignment(alignValue) === align}
                     aria-label={autoGap ? (verticalFlow ? horizontal : vertical) : `${horizontal} ${vertical}`}
                     onClick={event => {
+                      if (blocked) return
                       if (uiMode === 'figma') event.currentTarget.parentElement?.focus()
                       setAlignment(row, col)
                     }}
                     onDoubleClick={event => {
-                      if (uiMode !== 'figma' || layout.mode === 'grid') return
+                      if (blocked || uiMode !== 'figma' || layout.mode === 'grid') return
                       event.stopPropagation()
                       updateLayout({ justify: autoGap ? 'start' : 'space-between' })
                     }}>
@@ -567,7 +615,7 @@ export function LayoutPanel({
                 }))}
               </div>
               {layout.mode === 'horizontal' && <button type="button" className="align-baseline"
-                aria-pressed={layout.align === 'baseline'} aria-label={tr("文字基线")} title={tr("文字基线")}
+                disabled={blocked} aria-pressed={layout.align === 'baseline'} aria-label={tr("文字基线")} title={tr("文字基线")}
                 onClick={() => updateLayout({ align: layout.align === 'baseline' ? 'start' : 'baseline' })}>
                 <BaselineAlignmentIcon />
               </button>}
@@ -580,6 +628,7 @@ export function LayoutPanel({
                   <UnitNumberField historyLabel={layout.mode === 'grid' ? '列间距' : '项目间距'} unit="length" diagnosticFamily={2} unitScale={layout.mode === 'vertical' ? units.y : units.x}
                     label={tr(layout.mode === 'grid' ? '列间距' : '项目间距')}
                     caption={uiMode === 'figma' ? (layout.mode === 'grid' ? (locale === 'en' ? 'Col' : '列距') : '⇳') : undefined}
+                    disabled={blocked}
                     value={layout.gap}
                     displayText={gapAuto ? 'Auto' : undefined}
                     resolveInput={figmaAutoGap ? (text, original) => /^(?:auto|自动)$/i.test(text.trim())
@@ -589,7 +638,7 @@ export function LayoutPanel({
                     max={LAYOUT_GAP_LIMIT}
                     clampMinimum={gapMin === 0}
                     commitEqualValue={gapAuto}
-                    onChange={(gap) => updateLayout(gapAuto ? { gap, justify: 'start' } : { gap })}
+                    onChange={(gap) => updateLayout(gapAuto ? { gap, justify: 'start' } : { gap }, ['layout.gap'])}
                   />
                 )
                 return uiMode === 'figma' ? (
@@ -605,11 +654,12 @@ export function LayoutPanel({
                   <UnitNumberField historyLabel={layout.mode === 'grid' ? '行间距' : '换行间距'} unit="length" diagnosticFamily={2} unitScale={layout.mode === 'vertical' ? units.x : units.y}
                     label={tr(layout.mode === 'grid' ? '行间距' : '换行间距')}
                     caption={uiMode === 'figma' ? (layout.mode === 'grid' ? (locale === 'en' ? 'Row' : '行距') : '↵') : undefined}
+                    disabled={blocked}
                     value={layout.lineGap}
                     min={lineGapMin}
                     max={LAYOUT_GAP_LIMIT}
                     clampMinimum={lineGapMin === 0}
-                    onChange={(lineGap) => updateLayout({ lineGap })}
+                    onChange={(lineGap) => updateLayout({ lineGap }, ['layout.lineGap'])}
                   />
                 )
                 return uiMode === 'figma' ? (
@@ -626,6 +676,7 @@ export function LayoutPanel({
             <label className="labeled-select figma-wrap-gap-mode">{tr('换行间距模式')}
               <MenuSelect
                 label={tr('换行间距模式')}
+                disabled={blocked}
                 value={layout.alignContent === 'space-between' ? 'space-between' : 'fixed'}
                 options={[
                   { value: 'fixed', label: tr('固定') },
@@ -640,6 +691,7 @@ export function LayoutPanel({
               <NumberField historyLabel="列数" diagnosticFamily={2} unit="number"
                 label={tr("列数")}
                 caption={uiMode === 'figma' ? (locale === 'en' ? 'Cols' : '列数') : undefined}
+                disabled={blocked}
                 value={layout.columns}
                 min={1}
                 max={64}
@@ -655,6 +707,7 @@ export function LayoutPanel({
               <NumberField historyLabel="行数" diagnosticFamily={2} unit="number"
                 label={tr("行数")}
                 caption={uiMode === 'figma' ? (locale !== 'en' ? '行数' : 'Rows') : undefined}
+                disabled={blocked}
                 value={gridRowCount}
                 min={1}
                 max={64}
@@ -676,6 +729,7 @@ export function LayoutPanel({
                   </span>
                   <DraftInput
                     aria-label={locale === 'en' ? 'Column tracks' : '列轨道模板'}
+                    disabled={blocked}
                     placeholder={Math.max(1, Math.round(layout.columns || 1)) === 1 ? '1fr' : `repeat(${Math.max(1, Math.round(layout.columns || 1))}, 1fr)`}
                     value={formatGridTrackTemplate(layout.gridColumns)}
                     validate={(text) => text.trim() === '' || parseGridTrackTemplate(text) !== null}
@@ -696,6 +750,7 @@ export function LayoutPanel({
                   </span>
                   <DraftInput
                     aria-label={locale === 'en' ? 'Row tracks' : '行轨道模板'}
+                    disabled={blocked}
                     placeholder={gridRowCount <= 1 ? (layout.fillRows ? '1fr' : 'hug') : `repeat(${gridRowCount}, ${layout.fillRows ? '1fr' : 'hug'})`}
                     value={formatGridTrackTemplate(layout.gridRows)}
                     validate={(text) => text.trim() === '' || parseGridTrackTemplate(text) !== null}
@@ -714,6 +769,7 @@ export function LayoutPanel({
               <label className="check-row">
                 <input
                   type="checkbox"
+                  disabled={blocked}
                   checked={layout.fillRows}
                   onChange={(e) => updateLayout({ fillRows: e.target.checked })}
                 />{tr("行均分剩余高度")}</label>
@@ -722,6 +778,7 @@ export function LayoutPanel({
             <label className={uiMode === 'figma' ? 'check-row figma-legacy-wrap-check' : 'check-row'}>
               <input
                 type="checkbox"
+                disabled={blocked}
                 checked={layout.wrap}
                 onChange={(e) => toggleWrap(e.target.checked)}
               />{tr("自动换行")}</label>
@@ -735,12 +792,14 @@ export function LayoutPanel({
             uiMode={uiMode}
             locale={locale}
             tr={tr}
+            disabled={blocked}
             updateLayout={updateLayout}
           />
           {(() => {
             const advancedControls = <>
               {!existingGridInSketch && <label className="labeled-select">{tr("排列方式")}<MenuSelect
                   label={tr("排列方式")}
+                  disabled={blocked}
                   value={layout.mode}
                   options={[
                     { value: 'horizontal', label: tr("横向") },
@@ -753,7 +812,7 @@ export function LayoutPanel({
 
               {(layout.mode === 'horizontal' || layout.mode === 'vertical') &&
                 (uiMode === 'sketch' || layout.bordersAffectLayout || uiMode === 'figma') && <label className="check-row">
-                  <input type="checkbox" checked={!!layout.bordersAffectLayout}
+                  <input type="checkbox" disabled={blocked} checked={!!layout.bordersAffectLayout}
                     onChange={e => updateLayout({ bordersAffectLayout: e.currentTarget.checked || undefined })} />
                   {tr('边框计入布局')}
                 </label>}
@@ -761,6 +820,7 @@ export function LayoutPanel({
                 <label className="labeled-select">{tr('重叠顺序')}
                   <MenuSelect
                     label={tr('重叠顺序')}
+                    disabled={blocked}
                     value={stackOrder(layout)}
                     options={[
                       { value: 'first-on-top', label: tr('首项在上') },
@@ -772,6 +832,7 @@ export function LayoutPanel({
               {(
                 <label className="labeled-select">{tr("主轴分布")}<MenuSelect
                     label={tr("主轴分布")}
+                    disabled={blocked}
                     value={justifyValue}
                     options={[
                       { value: 'start', label: tr("起点") },
@@ -791,6 +852,7 @@ export function LayoutPanel({
               )}
               <label className="labeled-select">{tr("交叉轴对齐")}<MenuSelect
                   label={tr("交叉轴对齐")}
+                  disabled={blocked}
                   value={alignValue}
                   options={[
                     ...(!sketchMode ? [
@@ -830,11 +892,15 @@ export function LayoutPanel({
       </>}
       {nativeStack && <>
         <label className="check-row geometry-clip sketch-stack-switch">
-          <input type="checkbox" role="switch" aria-label={tr('裁剪超出内容')} checked={n.clip}
-            onChange={e=>{const clip=e.currentTarget.checked; editor.updateProperties(ids,node=>{node.clip=clip},'裁剪超出内容')}}/>
+          <input type="checkbox" role="switch" aria-label={tr('裁剪超出内容')} disabled={blocked} checked={n.clip}
+            onChange={e=>{
+              if (blocked) return
+              const clip=e.currentTarget.checked
+              editor.updateProperties(ids,(node, draftDoc)=>{if (draftBlocked(draftDoc)) return; node.clip=clip},'裁剪超出内容')
+            }}/>
           {locale === 'en' ? 'Clip content' : '裁剪内容'}
         </label>
-        <SketchStackControls key={n.id} layout={layout} units={units} suggestions={<>
+        <SketchStackControls key={n.id} layout={layout} units={units} disabled={blocked} suggestions={<>
             {suggestions}
             {n.kind === 'frame' && <LayoutGuidePanel editor={editor} frame={n} ids={ids} />}
           </>}
@@ -849,18 +915,25 @@ export function LayoutPanel({
               type="checkbox"
               role={stackItem ? 'switch' : undefined}
               aria-label={tr("忽略自动布局")}
+              disabled={blocked}
               checked={sizing.absolute}
               onChange={e => {
+                if (blocked) return
                 const absolute = e.currentTarget.checked
-                editor.updateProperties(ids, target => setAbsolutePositioning(target, absolute), '修改响应式尺寸')
+                editor.updateProperties(ids, (target, draftDoc) => {
+                  if (draftBlocked(draftDoc)) return
+                  setAbsolutePositioning(target, absolute)
+                }, '修改响应式尺寸')
               }}
             />{stackItem ? (locale === 'en' ? 'Ignore stack' : '忽略层叠') : tr("忽略自动布局（绝对定位）")}</label>
           {stackItem && <label className="check-row sketch-stack-switch">
-            <input type="checkbox" role="switch" disabled={sizing.absolute || !!n.instanceOrigin || n.locked}
+            <input type="checkbox" role="switch" disabled={blocked || sizing.absolute || !!n.instanceOrigin}
               checked={sketchReservesSpace(editor.state.doc, n)}
               onChange={event => {
+                if (blocked) return
                 const enabled = event.currentTarget.checked
                 editor.change('隐藏时保留空间', draft => {
+                  if (draftBlocked(draft)) return
                   for (const id of ids) setSketchReservesSpace(draft, draft.nodes[id], enabled)
                 })
               }} />
@@ -874,6 +947,7 @@ export function LayoutPanel({
                     {locale === 'en' ? 'Horizontal align' : '水平对齐'}
                     <MenuSelect
                       label={locale === 'en' ? 'Horizontal cell align' : '水平单元格对齐'}
+                      disabled={blocked}
                       value={sizing.justifySelf ? (sketchMode ? safeAlignment(sizing.justifySelf) : sizing.justifySelf) : 'auto'}
                       options={[
                         { value: 'auto', label: tr('跟随容器') },
@@ -893,6 +967,7 @@ export function LayoutPanel({
                     {locale === 'en' ? 'Vertical align' : '垂直对齐'}
                     <MenuSelect
                       label={locale === 'en' ? 'Vertical cell align' : '垂直单元格对齐'}
+                      disabled={blocked}
                       value={sizing.alignSelf ? (sketchMode ? safeAlignment(sizing.alignSelf) : sizing.alignSelf) : 'auto'}
                       options={[
                         { value: 'auto', label: tr('跟随容器') },
@@ -912,6 +987,7 @@ export function LayoutPanel({
               ) : (
                 <label className="labeled-select">{tr("自身对齐")}<MenuSelect
                     label={tr("自身对齐")}
+                    disabled={blocked}
                     value={sizing.alignSelf ? (sketchMode ? safeAlignment(sizing.alignSelf) : sizing.alignSelf) : 'auto'}
                     options={[
                       { value: 'auto', label: tr("跟随容器") },
@@ -934,6 +1010,7 @@ export function LayoutPanel({
                     <span>{locale === 'en' ? 'Col start' : '起始列'}</span>
                     <DraftInput
                       aria-label={locale === 'en' ? 'Column start' : '起始列'}
+                      disabled={blocked}
                       type="number"
                       min={1}
                       max={64}
@@ -947,6 +1024,7 @@ export function LayoutPanel({
                     <span>{locale === 'en' ? 'Row start' : '起始行'}</span>
                     <DraftInput
                       aria-label={locale === 'en' ? 'Row start' : '起始行'}
+                      disabled={blocked}
                       type="number"
                       min={1}
                       max={256}
@@ -958,6 +1036,7 @@ export function LayoutPanel({
                   </label>
                   <NumberField historyLabel="跨列" diagnosticFamily={2} unit="number"
                     label={tr("跨列")}
+                    disabled={blocked}
                     value={sizing.columnSpan}
                     min={1}
                     max={64}
@@ -965,6 +1044,7 @@ export function LayoutPanel({
                   />
                   <NumberField historyLabel="跨行" diagnosticFamily={2} unit="number"
                     label={tr("跨行")}
+                    disabled={blocked}
                     value={sizing.rowSpan}
                     min={1}
                     max={64}
@@ -992,6 +1072,7 @@ export function LayoutPanel({
                 {i ? tr("垂直约束") : tr("水平约束")}
                 <MenuSelect<ConstraintAnchor>
                   label={tr(i ? '垂直约束' : '水平约束')}
+                  disabled={blocked}
                   value={n.constraints?.[axis] || 'start'}
                   options={constraintOptions}
                   onChange={constraint => updateConstraint({ [axis]: constraint })}
@@ -1009,7 +1090,7 @@ export function LayoutPanel({
   )
 }
 
-function AutoLayoutPaddingFields({ editor, nodeId, layout, units, uiMode, locale, tr, updateLayout }: {
+function AutoLayoutPaddingFields({ editor, nodeId, layout, units, uiMode, locale, tr, disabled, updateLayout }: {
   editor: Editor
   nodeId: string
   layout: AutoLayout
@@ -1017,7 +1098,8 @@ function AutoLayoutPaddingFields({ editor, nodeId, layout, units, uiMode, locale
   uiMode: UiMode
   locale: 'zh-CN' | 'en'
   tr: (label: string) => string
-  updateLayout: (patch: Partial<AutoLayout>) => void
+  disabled: boolean
+  updateLayout: (patch: Partial<AutoLayout>, clearBindings?: readonly string[]) => void
 }) {
   const hSymmetric = Math.abs(layout.padding[1] - layout.padding[3]) < 1e-6
   const vSymmetric = Math.abs(layout.padding[0] - layout.padding[2]) < 1e-6
@@ -1045,6 +1127,7 @@ function AutoLayoutPaddingFields({ editor, nodeId, layout, units, uiMode, locale
             aria-label={toggleLabel}
             title={toggleLabel}
             aria-pressed={showIndividual}
+            disabled={disabled}
             onClick={() => setIndividual(current => !current)}
           >
             <span aria-hidden="true">⊞</span>
@@ -1063,13 +1146,14 @@ function AutoLayoutPaddingFields({ editor, nodeId, layout, units, uiMode, locale
                 key={i}
                 label={tr(sideNames[i])}
                 caption={uiMode === 'figma' ? sideShort[i] : undefined}
+                disabled={disabled}
                 value={v}
                 min={0}
                 max={1e5}
                 onChange={(value) => {
                   const padding = [...layout.padding] as AutoLayout['padding']
                   padding[i] = value
-                  updateLayout({ padding })
+                  updateLayout({ padding }, [`layout.padding.${i}`])
                 }}
               />
             )
@@ -1096,6 +1180,7 @@ function AutoLayoutPaddingFields({ editor, nodeId, layout, units, uiMode, locale
               unitScale={units.x}
               label={horizLabel}
               caption="⇄"
+              disabled={disabled}
               value={layout.padding[1]}
               displayText={hSymmetric ? undefined : tr('混合')}
               commitEqualValue={!hSymmetric}
@@ -1103,7 +1188,7 @@ function AutoLayoutPaddingFields({ editor, nodeId, layout, units, uiMode, locale
               max={1e5}
               clampMinimum
               onChange={(value) => {
-                updateLayout({ padding: [layout.padding[0], value, layout.padding[2], value] })
+                updateLayout({ padding: [layout.padding[0], value, layout.padding[2], value] }, ['layout.padding.1', 'layout.padding.3'])
               }}
             />
           </PropertyVariableSlot>
@@ -1118,6 +1203,7 @@ function AutoLayoutPaddingFields({ editor, nodeId, layout, units, uiMode, locale
               unitScale={units.y}
               label={vertLabel}
               caption="⇅"
+              disabled={disabled}
               value={layout.padding[0]}
               displayText={vSymmetric ? undefined : tr('混合')}
               commitEqualValue={!vSymmetric}
@@ -1125,7 +1211,7 @@ function AutoLayoutPaddingFields({ editor, nodeId, layout, units, uiMode, locale
               max={1e5}
               clampMinimum
               onChange={(value) => {
-                updateLayout({ padding: [value, layout.padding[1], value, layout.padding[3]] })
+                updateLayout({ padding: [value, layout.padding[1], value, layout.padding[3]] }, ['layout.padding.0', 'layout.padding.2'])
               }}
             />
           </PropertyVariableSlot>

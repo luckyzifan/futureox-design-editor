@@ -1,8 +1,10 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { createPortal } from 'react-dom'
+import { useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 import { isEffectivelyLocked } from './layer-lock'
-import { modalKeyDown } from './modal-keyboard'
+import { dismissModalBackdrop, modalKeyDown, useModalEscape, useModalOwnership } from './modal-keyboard'
 import { translateProfessional } from './professional-dialog-messages'
 import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { styleTextRange } from './text'
@@ -109,7 +111,7 @@ export function requestTextLinkDialog(editor: Editor, textIds: string[], current
     protectedNodeReason(doc, id, scope) !== null || isEffectivelyLocked(doc, id, parents)
   ))) return
   const editableIds = textIds.filter(id => doc.nodes[id]?.kind === 'text')
-  if (!editableIds.length) return
+  if (!editableIds.length || editableIds.some(id => doc.nodes[id].text.length === 0)) return
   const request: TextLinkRequest = {
     editor,
     textIds: editableIds,
@@ -123,13 +125,27 @@ export function requestTextLinkDialog(editor: Editor, textIds: string[], current
 export function TextLinkDialog({ editor }: { editor: Editor }) {
   const { locale, uiMode } = useInterfacePreferences()
   const text = copy[locale]
+  const editorReadOnly = useEditorReadOnly(editor)
   const [request, setRequest] = useState<TextLinkRequest | null>(null)
   const [value, setValue] = useState('')
   const [error, setError] = useState<string | null>(null)
+  const backdropRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
+  const pointerDismissed = useRef(false)
+
+  const close = useCallback(() => {
+    pointerDismissed.current = false
+    setRequest(null)
+    setError(null)
+  }, [])
+
+  useModalOwnership(backdropRef, inputRef, undefined, Boolean(request))
+  useModalEscape(Boolean(request), close)
 
   useEffect(() => {
     const onRequest = (next: TextLinkRequest) => {
       if (next.editor !== editor) return
+      pointerDismissed.current = false
       setRequest(next)
       setValue(next.currentLink || 'https://')
       setError(null)
@@ -145,26 +161,26 @@ export function TextLinkDialog({ editor }: { editor: Editor }) {
         request.editor.sessionGeneration !== request.session ||
         request.editor.state.doc.id !== request.docId
       ) {
-        setRequest(null)
-        setError(null)
+        close()
       }
     }
     syncSession()
     return request.editor.subscribe(syncSession)
-  }, [request])
+  }, [request, close])
   // A pending link dialog is dismissed when the shell switches layouts; the
   // dialog stays available in both layouts and can be opened again there.
   useEffect(() => {
-    setRequest(null)
-    setError(null)
-  }, [uiMode])
+    close()
+  }, [uiMode, close])
 
   if (!request) return null
 
-  const close = () => {
-    setRequest(null)
-    setError(null)
-  }
+  const readOnlyNow = editorReadOnly || request.editor.readOnly
+  const readOnlyNotice = readOnlyNow
+    ? (request.editor.readOnlyMessage
+        ? translateProfessional(request.editor.readOnlyMessage, locale)
+        : text.readOnly)
+    : null
 
   const commit = (raw: string) => {
     if (
@@ -179,10 +195,10 @@ export function TextLinkDialog({ editor }: { editor: Editor }) {
       setError(text.invalid)
       return
     }
-    const readOnlyNow = request.editor.readOnly
+    const isReadOnly = request.editor.readOnly
     const result = applyTextLinkResult(request.editor, request.textIds, raw)
     if (!result.ok) {
-      const reason = result.reason === 'read-only' || readOnlyNow
+      const reason = result.reason === 'read-only' || isReadOnly
         ? (request.editor.readOnlyMessage
             ? translateProfessional(request.editor.readOnlyMessage, locale)
             : text.readOnly)
@@ -199,16 +215,27 @@ export function TextLinkDialog({ editor }: { editor: Editor }) {
 
   const onSubmit = (event: FormEvent) => {
     event.preventDefault()
+    if (readOnlyNow) return
     commit(value)
   }
 
-  return (
-    <div className="modal-backdrop" onPointerDown={e => { if (e.target === e.currentTarget) close() }}>
+  const alertMessage = error ?? readOnlyNotice
+  const modal = (
+    <div
+      ref={backdropRef}
+      className="modal-backdrop"
+      onPointerDown={e => {
+        e.stopPropagation()
+        dismissModalBackdrop(e, close, pointerDismissed)
+      }}
+      onClick={e => dismissModalBackdrop(e, close, pointerDismissed)}
+    >
       <section
         className="remote-modal text-link-dialog"
         role="dialog"
         aria-modal="true"
         aria-label={text.title}
+        tabIndex={-1}
         onKeyDown={event => modalKeyDown(event, close)}
       >
         <h2>
@@ -219,9 +246,11 @@ export function TextLinkDialog({ editor }: { editor: Editor }) {
           <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
             <span>{text.label}</span>
             <input
+              ref={inputRef}
               type="text"
               inputMode="url"
               autoFocus
+              disabled={readOnlyNow}
               value={value}
               placeholder={text.placeholder}
               aria-label={text.label}
@@ -230,16 +259,17 @@ export function TextLinkDialog({ editor }: { editor: Editor }) {
             />
           </label>
           <p style={{ margin: 0, fontSize: 11, opacity: 0.72 }}>{text.hint}</p>
-          {error && <p role="alert" style={{ margin: 0, fontSize: 12, color: 'var(--danger, #d93025)' }}>{error}</p>}
+          {alertMessage && <p role="alert" style={{ margin: 0, fontSize: 12, color: 'var(--workspace-danger, #d93025)' }}>{alertMessage}</p>}
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
             {request.currentLink && (
-              <button type="button" className="dialog-btn" onClick={() => commit('')}>{text.remove}</button>
+              <button type="button" className="dialog-btn" disabled={readOnlyNow} onClick={() => commit('')}>{text.remove}</button>
             )}
             <button type="button" className="dialog-btn" onClick={close}>{text.cancel}</button>
-            <button type="submit" className="dialog-btn primary">{text.confirm}</button>
+            <button type="submit" className="dialog-btn primary" disabled={readOnlyNow}>{text.confirm}</button>
           </div>
         </form>
       </section>
     </div>
   )
+  return typeof document !== 'undefined' && document.body ? createPortal(modal, document.body) : modal
 }

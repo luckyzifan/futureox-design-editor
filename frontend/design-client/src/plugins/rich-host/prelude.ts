@@ -242,7 +242,20 @@ function pageProxy(id) {
       const collectionId = collection && typeof collection === 'object' ? collection.id : collection
       host('setExplicitVariableMode', { id: id, page: true, collectionId: collectionId, modeId: null })
     },
-    remove: function () { host('removePage', { id: id }); dead.add(id); pageProxies.delete(id) },
+    get removed() { return dead.has(id) },
+    remove: function () {
+      const record = pageRecord(id)
+      const ids = [id]
+      const top = record.childIds || []
+      for (let i = 0; i < top.length; i++) ids.push.apply(ids, collectLiveSubtreeIds(top[i]))
+      host('removePage', { id: id })
+      for (let i = 0; i < ids.length; i++) {
+        dead.add(ids[i])
+        cache.delete(ids[i])
+        nodeSummaries.delete(ids[i])
+      }
+      pageProxies.delete(id)
+    },
     clone: function () { return pageProxy(host('clonePage', { id: id }).id) },
     exportAsync: function (settings) { return pageExportAsync(id, settings) },
     // Local pages already reside in the document; validate the page without switching it.
@@ -1189,27 +1202,43 @@ function base64DecodeLocal(input) {
   }
   return out
 }
-function utf8DecodeBytes(bytes) {
+function utf8DecodeBytes(bytes, fatal) {
   const out = []
   let i = 0
   const len = bytes.length
+  const bad = function () {
+    if (fatal) throw new TypeError('The encoded data was not valid for encoding utf-8')
+    out.push('\ufffd')
+  }
   while (i < len) {
     const b0 = bytes[i++]
     if (b0 < 0x80) {
       out.push(String.fromCharCode(b0))
-    } else if ((b0 & 0xe0) === 0xc0 && i < len) {
-      const b1 = bytes[i++]
-      out.push(String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f)))
-    } else if ((b0 & 0xf0) === 0xe0 && i + 1 < len) {
-      const b1 = bytes[i++], b2 = bytes[i++]
-      out.push(String.fromCharCode(((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f)))
-    } else if ((b0 & 0xf8) === 0xf0 && i + 2 < len) {
-      const b1 = bytes[i++], b2 = bytes[i++], b3 = bytes[i++]
-      const cp = (((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f)) - 0x10000
-      out.push(String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff)))
-    } else {
-      out.push('\ufffd')
-    }
+    } else if (b0 >= 0xc2 && b0 <= 0xdf) {
+      if (i < len && (bytes[i] & 0xc0) === 0x80) out.push(String.fromCharCode(((b0 & 0x1f) << 6) | (bytes[i++] & 0x3f)))
+      else bad()
+    } else if (b0 >= 0xe0 && b0 <= 0xef) {
+      const lo = b0 === 0xe0 ? 0xa0 : 0x80
+      const hi = b0 === 0xed ? 0x9f : 0xbf
+      if (i < len && bytes[i] >= lo && bytes[i] <= hi) {
+        const b1 = bytes[i++]
+        if (i < len && (bytes[i] & 0xc0) === 0x80) out.push(String.fromCharCode(((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (bytes[i++] & 0x3f)))
+        else bad()
+      } else bad()
+    } else if (b0 >= 0xf0 && b0 <= 0xf4) {
+      const lo = b0 === 0xf0 ? 0x90 : 0x80
+      const hi = b0 === 0xf4 ? 0x8f : 0xbf
+      if (i < len && bytes[i] >= lo && bytes[i] <= hi) {
+        const b1 = bytes[i++]
+        if (i < len && (bytes[i] & 0xc0) === 0x80) {
+          const b2 = bytes[i++]
+          if (i < len && (bytes[i] & 0xc0) === 0x80) {
+            const cp = (((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (bytes[i++] & 0x3f)) - 0x10000
+            out.push(String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff)))
+          } else bad()
+        } else bad()
+      } else bad()
+    } else bad()
   }
   return out.join('')
 }
@@ -1241,12 +1270,15 @@ if (typeof globalThis.TextEncoder !== 'function') {
       if (!(destination instanceof Uint8Array)) throw new TypeError('TextEncoder.encodeInto destination must be a Uint8Array')
       const text = String(input == null ? '' : input)
       let read = 0, written = 0
-      for (; read < text.length; read++) {
+      while (read < text.length) {
         let code = text.charCodeAt(read)
         let need = 1
         if (code >= 0xd800 && code <= 0xdbff && read + 1 < text.length) {
           const low = text.charCodeAt(read + 1)
           if (low >= 0xdc00 && low <= 0xdfff) { code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00); need = 2 }
+          else code = 0xfffd
+        } else if (code >= 0xd800 && code <= 0xdfff) {
+          code = 0xfffd
         }
         let bytes
         if (code < 0x80) bytes = [code]
@@ -1255,9 +1287,9 @@ if (typeof globalThis.TextEncoder !== 'function') {
         else bytes = [0xf0 | (code >> 18), 0x80 | ((code >> 12) & 0x3f), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f)]
         if (written + bytes.length > destination.length) break
         for (let i = 0; i < bytes.length; i++) destination[written++] = bytes[i]
-        if (need === 2) read++
+        read += need
       }
-      return { read: read === text.length ? read : read + 1, written: written }
+      return { read: read, written: written }
     }
   }
 }
@@ -1277,7 +1309,7 @@ if (typeof globalThis.TextDecoder !== 'function') {
       else if (input instanceof ArrayBuffer) bytes = new Uint8Array(input)
       else if (ArrayBuffer.isView(input)) bytes = new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
       else throw new TypeError('TextDecoder.decode input must be bytes')
-      let text = utf8DecodeBytes(bytes)
+      let text = utf8DecodeBytes(bytes, this.fatal)
       if (!this.ignoreBOM && text.charCodeAt(0) === 0xfeff) text = text.slice(1)
       return text
     }
@@ -1520,8 +1552,11 @@ if (typeof globalThis.URL !== 'function') {
     get port() { return this._parts.port }
     set port(value) {
       const v = String(value)
-      if (v && !/^\d+$/.test(v)) return
-      this._parts.port = v ? String(Number(v)) : ''
+      if (v === '') { this._parts.port = ''; return }
+      if (!/^\d+$/.test(v)) return
+      const n = Number(v)
+      if (!Number.isInteger(n) || n < 0 || n > 65535) return
+      this._parts.port = String(n)
       if ((this._parts.protocol === 'http:' || this._parts.protocol === 'ws:') && this._parts.port === '80') this._parts.port = ''
       if ((this._parts.protocol === 'https:' || this._parts.protocol === 'wss:') && this._parts.port === '443') this._parts.port = ''
     }
@@ -1660,17 +1695,19 @@ if (typeof globalThis.AbortController !== 'function') {
     constructor() { this.aborted = false; this.reason = undefined; this.onabort = null; this._listeners = [] }
     addEventListener(type, listener, options) {
       if (type !== 'abort' || typeof listener !== 'function') return
-      if (options && options.once) listener.__once = true
-      this._listeners.push(listener)
+      const once = Boolean(options && typeof options === 'object' && options.once)
+      if (this._listeners.some(function (entry) { return entry.fn === listener })) return
+      this._listeners.push({ fn: listener, once: once })
     }
     removeEventListener(type, listener) {
       if (type !== 'abort') return
-      this._listeners = this._listeners.filter(function (entry) { return entry !== listener })
+      this._listeners = this._listeners.filter(function (entry) { return entry.fn !== listener })
     }
     dispatchEvent(event) {
-      for (const listener of this._listeners.slice()) {
-        try { listener.call(this, event) } catch (error) { void error }
-        if (listener.__once) this.removeEventListener('abort', listener)
+      for (const entry of this._listeners.slice()) {
+        if (this._listeners.indexOf(entry) < 0) continue
+        if (entry.once) this._listeners = this._listeners.filter(function (item) { return item !== entry })
+        try { entry.fn.call(this, event) } catch (error) { void error }
       }
       if (typeof this.onabort === 'function') { try { this.onabort(event) } catch (error) { void error } }
       return true
@@ -1714,7 +1751,15 @@ if (typeof globalThis.AbortController !== 'function') {
 if (typeof globalThis.crypto !== 'object' || typeof globalThis.crypto.getRandomValues !== 'function') {
   const __crypto = {
     getRandomValues: function (array) {
-      if (!ArrayBuffer.isView(array) || array instanceof DataView) throw new TypeError('crypto.getRandomValues expects an integer TypedArray')
+      const isIntView = array instanceof Int8Array || array instanceof Uint8Array || array instanceof Uint8ClampedArray ||
+        array instanceof Int16Array || array instanceof Uint16Array || array instanceof Int32Array || array instanceof Uint32Array ||
+        (typeof BigInt64Array === 'function' && array instanceof BigInt64Array) ||
+        (typeof BigUint64Array === 'function' && array instanceof BigUint64Array)
+      if (!isIntView) {
+        const err = new TypeError('crypto.getRandomValues expects an integer TypedArray')
+        err.name = 'TypeMismatchError'
+        throw err
+      }
       const bytes = new Uint8Array(array.buffer, array.byteOffset, array.byteLength)
       if (bytes.length > 65536) throw new Error('QuotaExceededError: crypto.getRandomValues length exceeds 65536')
       const result = host('randomBytes', { length: bytes.length })
@@ -1755,6 +1800,10 @@ function packBinaryMessage(value, seen, depth) {
       const v = value[k]
       if (v !== undefined) out[k] = packBinaryMessage(v, seen, depth + 1)
     }
+    const outKeys = Object.keys(out)
+    if (outKeys.length === 1 && (outKeys[0] === '__futureox_u8__' || outKeys[0] === '__futureox_u8_esc__')) {
+      return { __futureox_u8_esc__: out }
+    }
     return out
   } finally {
     seen.delete(value)
@@ -1769,6 +1818,12 @@ function unpackBinaryMessage(value) {
   const keys = Object.keys(value)
   if (keys.length === 1 && keys[0] === '__futureox_u8__' && typeof value.__futureox_u8__ === 'string') {
     return base64DecodeLocal(value.__futureox_u8__)
+  }
+  if (keys.length === 1 && keys[0] === '__futureox_u8_esc__' && value.__futureox_u8_esc__ && typeof value.__futureox_u8_esc__ === 'object' && !Array.isArray(value.__futureox_u8_esc__)) {
+    const inner = value.__futureox_u8_esc__
+    const innerKeys = Object.keys(inner)
+    for (let i = 0; i < innerKeys.length; i++) inner[innerKeys[i]] = unpackBinaryMessage(inner[innerKeys[i]])
+    return inner
   }
   for (let i = 0; i < keys.length; i++) {
     value[keys[i]] = unpackBinaryMessage(value[keys[i]])
@@ -1953,7 +2008,12 @@ const rawFigma = {
     if (index !== undefined) payload.index = index
     return wrap(host('group', payload).id)
   },
-  ungroup: function (node) { return host('ungroup', { id: node.id }).ids.map(wrap) },
+  ungroup: function (node) {
+    const id = node && node.id
+    const ids = host('ungroup', { id: id }).ids
+    if (typeof id === 'string' && id) { dead.add(id); cache.delete(id); nodeSummaries.delete(id) }
+    return ids.map(wrap)
+  },
   union: function (nodes, parent, index) { return booleanOp('union', nodes, parent, index) },
   subtract: function (nodes, parent, index) { return booleanOp('subtract', nodes, parent, index) },
   intersect: function (nodes, parent, index) { return booleanOp('intersect', nodes, parent, index) },
@@ -2375,37 +2435,24 @@ const rawFigma = {
         return next
       }
       const id = variable && typeof variable === 'object' && typeof variable.id === 'string' ? variable.id : ''
-      const info = id ? host('variableRead', { id: id }) : null
-      if (!info) throw new Error('not_found: Variable alias target does not exist')
-      let currentInfo = info
-      let currentId = info.id
-      let resolved
-      let found = false
-      for (let depth = 0; depth < 16; depth++) {
-        const withValues = host('variableRead', { id: currentId, includeValues: true })
-        const values = withValues && withValues.valuesByMode ? withValues.valuesByMode : {}
-        const mode = host('collectionRead', { id: currentInfo.collectionId })
-        const value = values[mode ? mode.defaultModeId : Object.keys(values)[0]]
-        if (value && typeof value === 'object' && value.type === 'VARIABLE_ALIAS' && typeof value.id === 'string') {
-          currentId = value.id
-          currentInfo = host('variableRead', { id: currentId })
-          if (!currentInfo) throw new Error('not_found: Variable alias target does not exist')
-          continue
-        }
-        resolved = value
-        found = true
-        break
-      }
-      if (!found) throw new Error('invalid_value: Variable alias chain is too deep or cyclic')
+      const resolvedBinding = resolveBoundVariable(id)
+      const info = resolvedBinding.info
+      const resolved = resolvedBinding.resolved
       if (field === 'color') {
-        if (!resolved || typeof resolved !== 'object' || [resolved.r, resolved.g, resolved.b].some(channel => typeof channel !== 'number'))
+        if (info.resolvedType !== 'COLOR' || !resolved || typeof resolved !== 'object' ||
+            [resolved.r, resolved.g, resolved.b].some(function (c) { return typeof c !== 'number' || !Number.isFinite(c) || c < 0 || c > 1 }))
           throw new Error('invalid_value: setBoundVariableForPaint color requires a color variable')
         next.color = { r: resolved.r, g: resolved.g, b: resolved.b }
         // The variable defines the whole colour: its alpha replaces the paint
         // opacity, so a variable made from this paint binds with no visible change.
-        if (typeof resolved.a === 'number') next.opacity = Math.min(1, Math.max(0, resolved.a))
+        if (typeof resolved.a === 'number') {
+          if (!Number.isFinite(resolved.a) || resolved.a < 0 || resolved.a > 1)
+            throw new Error('invalid_value: setBoundVariableForPaint color alpha must be from 0 to 1')
+          next.opacity = resolved.a
+        }
       } else {
-        if (typeof resolved !== 'number') throw new Error('invalid_value: setBoundVariableForPaint opacity requires a number variable')
+        if (info.resolvedType !== 'FLOAT' || typeof resolved !== 'number' || !Number.isFinite(resolved) || resolved < 0 || resolved > 1)
+          throw new Error('invalid_value: setBoundVariableForPaint opacity requires a FLOAT variable between 0 and 1')
         next.opacity = resolved
       }
       bound[field] = { type: 'VARIABLE_ALIAS', id: info.id }

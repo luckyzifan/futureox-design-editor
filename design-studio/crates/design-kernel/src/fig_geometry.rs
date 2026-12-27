@@ -1398,6 +1398,33 @@ enum RegionWalk {
     Open,
 }
 
+/// An explicitly recorded open region suppresses implicit fill. Use the same
+/// walk check as the decoder so a closed or disconnected region cannot be
+/// substituted when face derivation yields no loops.
+pub(crate) fn open_region_indices(
+    net: &Network,
+    vertices: &HashMap<&str, u32>,
+    edges: &HashMap<&str, u32>,
+) -> Option<Vec<u32>> {
+    let [region] = net.filled_faces.as_deref()? else { return None };
+    if region.is_empty() || region.len() > net.edges.len().min(MAX_COMMANDS) {
+        return None;
+    }
+    let indices: Vec<_> = region
+        .iter()
+        .map(|id| edges.get(id.as_str()).map(|&i| i as usize))
+        .collect::<Option<_>>()?;
+    let endpoints: Vec<_> = net
+        .edges
+        .iter()
+        .map(|e| Some((*vertices.get(e.from.as_str())? as usize, *vertices.get(e.to.as_str())? as usize)))
+        .collect::<Option<_>>()?;
+    match validate_region_walk(&net.vertices, &endpoints, &indices).ok()? {
+        RegionWalk::Open => Some(indices.into_iter().map(|i| i as u32).collect()),
+        RegionWalk::Closed { .. } => None,
+    }
+}
+
 fn validate_region_walk(
     vertices: &[Vertex],
     edge_endpoints: &[(usize, usize)],

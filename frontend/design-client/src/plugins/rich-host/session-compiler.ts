@@ -525,7 +525,16 @@ export function createCommandCompiler({
     } else if (key === 'arcData') {
       if (working.kind !== 'ellipse') throw new PluginApiError('invalid_kind', 'arcData is only available on ellipses')
       patch.arc = parseEllipseArc(value)
-    } else if (key === 'pointCount') patch.points = finite(value, 'pointCount', 3, 128)
+    } else if (key === 'pointCount') {
+      if (working.kind !== 'polygon' && working.kind !== 'star') {
+        throw new PluginApiError('invalid_kind', 'pointCount is only available on polygons and stars')
+      }
+      const count = finite(value, 'pointCount', 3, 128)
+      if (!Number.isSafeInteger(count)) {
+        throw new PluginApiError('invalid_value', 'pointCount must be an integer between 3 and 128')
+      }
+      patch.points = count
+    }
     else if (key === 'innerRadius') patch.innerRadius = finite(value, 'innerRadius', 0, 1)
     else if (
       key === 'layoutMode' || key === 'itemSpacing' || key === 'paddingTop' || key === 'paddingRight' ||
@@ -743,6 +752,14 @@ export function createCommandCompiler({
   function compileAssignments(working: Working, assignments: Assignment[], nodeId?: string, parentLayoutMode: AutoLayout['mode'] | null = null, variableCommands?: Command[]) {
     const patch: Record<string, unknown> = {}
     for (const assignment of assignments) applyAssignment(working, assignment, patch, nodeId, false, parentLayoutMode, variableCommands)
+    if (patch.sizing && working.sizing) {
+      if (working.sizing.minWidth > working.sizing.maxWidth) {
+        throw new PluginApiError('invalid_value', 'minWidth cannot exceed maxWidth')
+      }
+      if (working.sizing.minHeight > working.sizing.maxHeight) {
+        throw new PluginApiError('invalid_value', 'minHeight cannot exceed maxHeight')
+      }
+    }
     return patch
   }
   function compile(

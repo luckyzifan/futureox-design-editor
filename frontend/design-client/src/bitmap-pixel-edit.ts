@@ -5,7 +5,7 @@ import { cloneValue } from './draft'
 import { equalValue } from './document-patch'
 import { isProtectedPage } from './fig-document'
 import { multiply, translate } from './geometry'
-import { imageNaturalSize, imagePixelMatrix, imageUvTransform } from './image-crop'
+import { dataUrlImageSize, imageNaturalSize, imagePixelMatrix, imageUvTransform } from './image-crop'
 import { kernelScaleGeometry } from './kernel/picking'
 import { embeddedRasterUri } from './raster-assets'
 import { isEffectivelyLocked } from './layer-lock'
@@ -167,80 +167,21 @@ function decodeBase64Bytes(dataUri: string): Uint8Array | null {
   }
 }
 
-/** Fast, exact binary header parser for embedded PNG/GIF/BMP/JPEG/WebP data URIs. */
+/** Fast, exact binary header parser for embedded PNG/GIF/BMP/JPEG/WebP/TIFF/HEIC
+ * data URIs, reusing `dataUrlImageSize` for EXIF Orientation and JPEG fill bytes. */
 export function parseImageHeaderDimensions(dataUri: string): { width: number; height: number } | null {
   if (!dataUri.startsWith('data:image/')) return null
+  const parsed = dataUrlImageSize(dataUri)
+  if (parsed) return parsed
   const bytes = decodeBase64Bytes(dataUri)
-  if (!bytes || bytes.length < 10) return null
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-
-  // PNG: 89 50 4E 47 0D 0A 1A 0A, IHDR at byte 12, width @ 16, height @ 20 (big-endian u32)
-  if (
-    bytes.length >= 24 &&
-    bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
-    bytes[12] === 0x49 && bytes[13] === 0x48 && bytes[14] === 0x44 && bytes[15] === 0x52
-  ) {
-    const width = view.getUint32(16, false)
-    const height = view.getUint32(20, false)
-    if (width > 0 && height > 0) return { width, height }
-  }
-
-  // GIF: GIF87a / GIF89a, width @ 6, height @ 8 (little-endian u16)
-  if (bytes.length >= 10 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) {
-    const width = view.getUint16(6, true)
-    const height = view.getUint16(8, true)
-    if (width > 0 && height > 0) return { width, height }
-  }
-
+  if (!bytes || bytes.length < 26) return null
   // BMP: 'BM', width @ 18, height @ 22 (little-endian i32)
-  if (bytes.length >= 26 && bytes[0] === 0x42 && bytes[1] === 0x4d) {
+  if (bytes[0] === 0x42 && bytes[1] === 0x4d) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
     const width = Math.abs(view.getInt32(18, true))
     const height = Math.abs(view.getInt32(22, true))
     if (width > 0 && height > 0) return { width, height }
   }
-
-  // JPEG: FF D8 ... SOF0..SOF3 (FF C0..FF C3)
-  if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
-    let offset = 2
-    while (offset + 8 < bytes.length) {
-      if (bytes[offset] !== 0xff) break
-      const marker = bytes[offset + 1]
-      offset += 2
-      if (marker === 0xd9 || marker === 0xda) break
-      const segmentLength = view.getUint16(offset, false)
-      if (segmentLength < 2 || offset + segmentLength > bytes.length) break
-      if ((marker >= 0xc0 && marker <= 0xc3) && segmentLength >= 7) {
-        const height = view.getUint16(offset + 3, false)
-        const width = view.getUint16(offset + 5, false)
-        if (width > 0 && height > 0) return { width, height }
-      }
-      offset += segmentLength
-    }
-  }
-
-  // WebP: RIFF .... WEBP
-  if (
-    bytes.length >= 30 &&
-    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
-    bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
-  ) {
-    const chunk = String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15])
-    if (chunk === 'VP8X') {
-      const width = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16))
-      const height = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16))
-      if (width > 0 && height > 0) return { width, height }
-    } else if (chunk === 'VP8L' && bytes[20] === 0x2f) {
-      const b0 = bytes[21], b1 = bytes[22], b2 = bytes[23], b3 = bytes[24]
-      const width = 1 + (((b1 & 0x3f) << 8) | b0)
-      const height = 1 + (((b3 & 0x0f) << 10) | (b2 << 2) | ((b1 & 0xc0) >> 6))
-      if (width > 0 && height > 0) return { width, height }
-    } else if (chunk === 'VP8 ' && bytes[23] === 0x9d && bytes[24] === 0x01 && bytes[25] === 0x2a) {
-      const width = view.getUint16(26, true) & 0x3fff
-      const height = view.getUint16(28, true) & 0x3fff
-      if (width > 0 && height > 0) return { width, height }
-    }
-  }
-
   return null
 }
 
@@ -373,6 +314,32 @@ export async function resizeSelectionToOriginalSize(
             committedFill = fill
           }
           preserveBitmapFillStyleOverride(draft, layer, before.nodes[id])
+          if (layer.instance && committedFill) {
+            const overrides = { ...layer.instance.overrides }
+            const root: Record<string, unknown> = overrides.$root ? { ...overrides.$root } : {}
+            root.width = layer.width
+            root.height = layer.height
+            root.fills = cloneValue(layer.fills)
+            if (layer.sizing && !equalValue(layer.sizing, previousLayer.sizing)) {
+              const prevSizing = root.sizing && typeof root.sizing === 'object' && !Array.isArray(root.sizing)
+                ? { ...(root.sizing as Record<string, unknown>) }
+                : {}
+              prevSizing.width = 'fixed'
+              prevSizing.height = 'fixed'
+              delete prevSizing.widthRatio
+              delete prevSizing.heightRatio
+              root.sizing = prevSizing
+            }
+            if (root.bindings && typeof root.bindings === 'object' && !Array.isArray(root.bindings)) {
+              const rootBindings = { ...(root.bindings as Record<string, string>) }
+              delete rootBindings.width
+              delete rootBindings.height
+              if (Object.keys(rootBindings).length) root.bindings = rootBindings
+              else delete root.bindings
+            }
+            overrides.$root = root as (typeof overrides)[string]
+            layer.instance = { ...layer.instance, overrides }
+          }
         } else if (layer.instance?.overrides?.$root) {
           const root = layer.instance.overrides.$root
           delete root.width
@@ -607,7 +574,8 @@ export function parseHexRgba(hex: string, opacity = 1): RgbaTuple {
     r = parsed.r; g = parsed.g; b = parsed.b
     a = Math.round(parsed.alpha * 255)
   }
-  const scaledAlpha = Math.max(0, Math.min(255, Math.round(a * Math.max(0, Math.min(1, opacity)))))
+  const safeOpacity = Number.isFinite(opacity) ? Math.max(0, Math.min(1, opacity)) : 1
+  const scaledAlpha = Math.max(0, Math.min(255, Math.round(a * safeOpacity)))
   return [r, g, b, scaledAlpha]
 }
 
@@ -617,8 +585,15 @@ export function fillSelectionRgba(
   color: RgbaTuple,
 ): Uint8ClampedArray {
   if (rgba.length !== mask.length * 4) throw new RangeError('Mask and RGBA size mismatch')
+  const [rawR, rawG, rawB, rawA] = color
+  if (!Number.isFinite(rawR) || !Number.isFinite(rawG) || !Number.isFinite(rawB) || !Number.isFinite(rawA)) {
+    throw new RangeError('Fill color channels must be finite')
+  }
+  const sr = Math.max(0, Math.min(255, Math.round(rawR)))
+  const sg = Math.max(0, Math.min(255, Math.round(rawG)))
+  const sb = Math.max(0, Math.min(255, Math.round(rawB)))
+  const sa = Math.max(0, Math.min(255, Math.round(rawA)))
   const out = new Uint8ClampedArray(rgba)
-  const [sr, sg, sb, sa] = color
   const srcA = sa / 255
   for (let i = 0; i < mask.length; i++) {
     if (!mask[i]) continue

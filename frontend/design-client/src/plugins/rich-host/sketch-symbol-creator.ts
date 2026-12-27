@@ -1,8 +1,9 @@
 import type { AutomationExtension } from '../../automation'
 import { assertStructuralParent } from '../../commands/selection-command'
 import { definitionOwner, insertInstance, instanceOwner, stampKeys } from '../../components'
-import { allParents } from '../../geometry'
-import { node as createNode, type DesignDocument, type DesignNode } from '../../model'
+import { allParents, apply, bounds, boxPoints, multiply, unionBounds } from '../../geometry'
+import { identity, node as createNode, type Bounds, type DesignDocument, type DesignNode, type Matrix } from '../../model'
+import { createProtectedNodeScope, protectedNodeReason } from '../../protected-node'
 import { PluginApiError } from './errors'
 import { PLUGIN_LIMITS } from './limits'
 import type { AutomationOp } from './session-compiler'
@@ -83,6 +84,7 @@ export const sketchSymbolCreateExtension: AutomationExtension = {
 
     const pageIds = new Set(doc.pages.map(page => page.id))
     const parents = allParents(doc)
+    const protectedScope = createProtectedNodeScope(doc, parents)
     const nodes: DesignNode[] = []
     let origParentId: string | null = null
     let origPageId: string | null = null
@@ -90,6 +92,13 @@ export const sketchSymbolCreateExtension: AutomationExtension = {
     for (const id of layerIds) {
       if (id === 'document' || pageIds.has(id) || !Object.hasOwn(doc.nodes, id)) {
         throw new PluginApiError('invalid_value', 'MSSymbolCreator requires live attached layers')
+      }
+      const protectedReason = protectedNodeReason(doc, id, protectedScope)
+      if (protectedReason === 'library' || protectedReason === 'page') {
+        throw new PluginApiError('protected_page', 'Cannot create a symbol from layers on a protected or read-only page')
+      }
+      if (protectedReason === 'cycle') {
+        throw new PluginApiError('invalid_structure', 'Cyclic layer ancestry')
       }
       const parentId = parents.get(id)
       if (!parentId) {
@@ -101,6 +110,9 @@ export const sketchSymbolCreateExtension: AutomationExtension = {
       }
       if (!page || !pageIds.has(page)) {
         throw new PluginApiError('invalid_value', 'MSSymbolCreator requires layers with a valid parent')
+      }
+      if (protectedScope.protectedPages.has(page)) {
+        throw new PluginApiError('protected_page', 'Cannot create a symbol from layers on a protected or read-only page')
       }
       if (origParentId === null) {
         origParentId = parentId
@@ -123,34 +135,55 @@ export const sketchSymbolCreateExtension: AutomationExtension = {
     if (!origPage) {
       throw new PluginApiError('invalid_value', 'MSSymbolCreator requires layers with a valid parent')
     }
+    if (protectedScope.protectedPages.has(origPage.id)) {
+      throw new PluginApiError('protected_page', 'Cannot create a symbol on a protected or read-only page')
+    }
     const parentIsPage = origParentId === origPageId
     const origParentNode = parentIsPage ? null : doc.nodes[origParentId]
     if (!parentIsPage) {
       if (!origParentNode || !Array.isArray(origParentNode.children) || origParentNode.componentSet || instanceOwner(doc, origParentId)) {
         throw new PluginApiError('invalid_value', 'MSSymbolCreator requires layers with a valid parent')
       }
+      const parentProtected = protectedNodeReason(doc, origParentId, protectedScope)
+      if (parentProtected === 'library' || parentProtected === 'page') {
+        throw new PluginApiError('protected_page', 'Cannot create a symbol inside a protected or read-only layer')
+      }
       assertUnlockedWithAllowlist(doc, origParentId, parents, ctx.allowLockedIds)
       assertStructuralParent(doc, origParentId, parents)
     }
 
+    const measureInParent = (item: DesignNode, parentMatrix: Matrix): Bounds => {
+      const m = multiply(parentMatrix, item.transform)
+      if (item.kind === 'group' && item.children.length) {
+        const childBoxes: Bounds[] = []
+        for (const cid of item.children) {
+          const child = Object.hasOwn(doc.nodes, cid) ? doc.nodes[cid] : undefined
+          if (child) childBoxes.push(measureInParent(child, m))
+        }
+        if (childBoxes.length) return unionBounds(childBoxes)
+      }
+      const nw = Number(item.width || 0)
+      const nh = item.kind === 'line' && item.height <= 0.01 ? 0 : Number(item.height || 0)
+      return bounds(boxPoints({ x: 0, y: 0, width: nw, height: nh }).map(pt => apply(m, pt)))
+    }
+
     const siblings = parentIsPage ? origPage.children : (origParentNode ? origParentNode.children : [])
     let minIndex = siblings.length
-    let minX = Infinity
-    let minY = Infinity
-    let maxX = -Infinity
-    let maxY = -Infinity
+    const itemBoxes: Bounds[] = []
 
     for (const item of nodes) {
       const idx = siblings.indexOf(item.id)
       if (idx >= 0 && idx < minIndex) minIndex = idx
-      const nx = Number(item.transform[4] || 0)
-      const ny = Number(item.transform[5] || 0)
-      const nw = Number(item.width || 0)
-      const nh = item.kind === 'line' && item.height <= 0.01 ? 0 : Number(item.height || 0)
-      if (nx < minX) minX = nx
-      if (ny < minY) minY = ny
-      if (nx + nw > maxX) maxX = nx + nw
-      if (ny + nh > maxY) maxY = ny + nh
+      itemBoxes.push(measureInParent(item, identity()))
+    }
+
+    const totalBox = unionBounds(itemBoxes)
+    const minX = totalBox.x
+    const minY = totalBox.y
+    const maxX = totalBox.x + totalBox.width
+    const maxY = totalBox.y + totalBox.height
+    if (![minX, minY, maxX, maxY].every(Number.isFinite)) {
+      throw new PluginApiError('invalid_value', 'Layer geometry is not finite')
     }
 
     const width = Math.max(1, maxX - minX)
@@ -182,7 +215,7 @@ export const sketchSymbolCreateExtension: AutomationExtension = {
     stampKeys(doc, master.id)
 
     if (sendToSymbolsPage) {
-      let symbolsPage = doc.pages.find(page => page.name === 'Symbols')
+      let symbolsPage = doc.pages.find(page => page.name === 'Symbols' && !protectedScope.protectedPages.has(page.id))
       if (!symbolsPage) {
         symbolsPage = {
           id: crypto.randomUUID(),
@@ -196,8 +229,15 @@ export const sketchSymbolCreateExtension: AutomationExtension = {
       for (const childId of symbolsPage.children) {
         const child = doc.nodes[childId]
         if (!child) continue
-        const edge = Number(child.transform[4] || 0) + Number(child.width || 0) + 40
-        if (edge > nextX) nextX = edge
+        const t = child.transform
+        const rightEdge = child.kind !== 'group' && t[0] === 1 && t[1] === 0 && t[2] === 0 && t[3] === 1
+          ? Number(t[4] || 0) + Number(child.width || 0)
+          : (() => {
+            const childBox = measureInParent(child, identity())
+            return childBox.x + childBox.width
+          })()
+        const edge = rightEdge + 40
+        if (Number.isFinite(edge) && edge > nextX) nextX = edge
       }
       master.transform = [1, 0, 0, 1, nextX, 0]
       symbolsPage.children.push(master.id)

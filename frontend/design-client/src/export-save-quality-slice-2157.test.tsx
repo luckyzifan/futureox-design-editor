@@ -267,7 +267,8 @@ test('AllAssetsExport supports native Save to Folder on desktop and passes JPEG/
   const root = createRoot(document.getElementById('root')!)
   try {
     await act(async () => { root.render(<AllAssetsExport editor={editor} encode={encode} />) })
-    expect(document.querySelector('input[aria-label="批量 JPEG 质量"]')).toBeTruthy()
+    expect(document.querySelector('[role="slider"][aria-label="批量 JPEG 质量"]')).toBeTruthy()
+    expect(document.querySelector('input[type="range"]')).toBeNull()
     expect(document.querySelector('button[aria-label="批量 JPEG 底色"]')).toBeTruthy()
     expect(document.querySelector('input[aria-label="批量 WebP 无损编码"]')).toBeTruthy()
 
@@ -322,8 +323,10 @@ test('#5942 AllAssetsExport invalidates completed batch links when JPEG/WebP enc
     await run()
     expect(zipVisible()).toBe(true)
 
-    const quality = document.querySelector<HTMLInputElement>('input[aria-label="批量 JPEG 质量"]')!
-    await act(async () => { setInput(quality, '80') })
+    const quality = document.querySelector<HTMLElement>('[role="slider"][aria-label="批量 JPEG 质量"]')!
+    await act(async () => {
+      quality.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', shiftKey: true, bubbles: true, cancelable: true }))
+    })
     expect(zipVisible()).toBe(false)
     await run()
 
@@ -341,8 +344,10 @@ test('#5942 AllAssetsExport invalidates completed batch links when JPEG/WebP enc
     await act(async () => { lossless.click() })
     expect(zipVisible()).toBe(false)
     await run()
-    const webpQuality = document.querySelector<HTMLInputElement>('input[aria-label="批量 WebP 质量"]')!
-    await act(async () => { setInput(webpQuality, '70') })
+    const webpQuality = document.querySelector<HTMLElement>('[role="slider"][aria-label="批量 WebP 质量"]')!
+    await act(async () => {
+      webpQuality.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', shiftKey: true, bubbles: true, cancelable: true }))
+    })
     expect(zipVisible()).toBe(false)
   } finally {
     await act(async () => root.unmount())

@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { EXPORT_LIMITS, exportDesignCode } from './automation/export'
-import { DEV_CODEGEN_LIMITS, devCodeCompatibilityWarnings, generateDevCode, type DevCodePlatform, type DevCodeUnit } from './dev-codegen'
+import { convertCssUnits, DEV_CODEGEN_LIMITS, devCodeCompatibilityWarnings, generateDevCode, type DevCodePlatform, type DevCodeUnit } from './dev-codegen'
 import { maximumStrokeWidth } from './stroke-profile'
 import { applyAncestorScaleForDevCss, devBoxModel, devExportRows, devTokenRows, discoverDevAssets, type DevAutoAsset, type DevSyntax } from './dev-handoff'
 import { paintReadout, parsePickerColor } from './color-field'
@@ -116,14 +116,14 @@ const DEV_ADHOC_FORMATS: readonly { value: ExportSetting['format']; label: strin
 ]
 
 function parseDevAdHocSize(raw: string): { unit: 'x' | 'w' | 'h'; value: number } | null {
-  const normalized = raw.trim().toLowerCase().replace(/×/g, 'x').replace(/px$/, 'x')
+  const normalized = raw.trim().toLowerCase().replace(/×/g, 'x')
   const match = /^([+]?(?:\d+\.?\d*|\.\d+))\s*([xwh])?$/.exec(normalized)
   if (!match) return null
   const value = Number(match[1])
   if (!Number.isFinite(value) || value <= 0) return null
   const unit = (match[2] ?? 'x') as 'x' | 'w' | 'h'
   if (unit !== 'x' && (!Number.isInteger(value) || value < 1)) return null
-  if (unit === 'x' && value > 128) return null
+  if (unit === 'x' && (value < 0.001 || value > 128)) return null
   return { unit, value }
 }
 
@@ -718,6 +718,7 @@ function prototypeMotionVariableIds(document: DesignDocument, selection: readonl
       if (action.transitionDurationVar) found.add(action.transitionDurationVar)
       if (action.transitionEasingVar) found.add(action.transitionEasingVar)
       visit(action.thenActions)
+      for (const branch of action.elseIf ?? []) visit(branch.actions)
       visit(action.elseActions)
     }
   }
@@ -1028,7 +1029,11 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
           maxNodes: EXPORT_LIMITS.nodes,
           syntax: 'css',
         })
-        setCode(formatHtmlCssSnippet(result))
+        const cssUnit: DevCodeUnit = codeUnit === 'dp' ? 'px' : codeUnit
+        const convertedResult = cssUnit === 'px' && unitScale === 1
+          ? result
+          : { ...result, css: convertCssUnits(result.css, cssUnit, unitScale, 16) }
+        setCode(formatHtmlCssSnippet(convertedResult))
         setPreviewDoc(prev => (prev ? sandboxedCodePreview(result) : null))
         clearTransientMessage()
         return
@@ -1218,7 +1223,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
       const parsedSize = parseDevAdHocSize(draft.scale)
       if (!parsedSize) throw new Error('导出倍率必须为 0.001–128 倍或有效的像素宽高')
       const [{ exportImage, filename, layerExportTarget, rasterExportBounds }, {
-        fitSketchExport, formatLayerExportStem, layerExportColorOutput, readLayerExportOptions,
+        fitSketchExport, formatLayerExportStem, layerExportColorOutput,
         selectionHasUnboundedColor, sketchExportScale,
       }, { layerExportEncoder, layerExportNamingSetting }] =
         await Promise.all([
@@ -1228,24 +1233,15 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
         ])
       const figmaMode = uiMode === 'figma'
       const encoder = layerExportEncoder(draft.format, figmaMode)
-      const target = layerExportTarget(document, page, layer, 0, figmaMode)
+      const target = layerExportTarget(document, page, layer, -1, figmaMode)
       const bounds = rasterExportBounds(document, page, target, encoder)
       const scale = sketchExportScale(parsedSize, bounds)
       if (!Number.isFinite(scale) || scale < 0.001 || scale > 128) throw new Error('导出倍率必须在 0.001–128 之间')
       const isVector = encoder === 'svg' || encoder === 'eps' || encoder === 'pdf-vector'
       const fitted = isVector ? target : fitSketchExport(target, parsedSize, 64_000_000)
-      const rowOptions = readLayerExportOptions(document, layer, 0)
-      const encoding = resolveDevEncoding(rowOptions.colorProfile, layer.id, selectionHasUnboundedColor)
+      const encoding = resolveDevEncoding('DOCUMENT', layer.id, selectionHasUnboundedColor)
       const colorOutput = layerExportColorOutput(document, layer.id, encoding)
-      const runOptions = {
-        jpegQuality: encoder === 'jpeg' ? rowOptions.jpegQuality : undefined,
-        svgIncludeId: encoder === 'svg' ? rowOptions.svgIncludeId : undefined,
-        svgOutlineText: encoder === 'svg' ? rowOptions.svgOutlineText : undefined,
-        svgSimplifyStroke: encoder === 'svg' ? rowOptions.svgSimplifyStroke : undefined,
-        svgCompression: encoder === 'svg' ? rowOptions.svgCompression : undefined,
-      }
-      const asset = await exportImage(document, page, encoder, scale, colorOutput, undefined, fitted, runOptions)
-      const svgGzip = encoder === 'svg' && rowOptions.svgCompression === 'gzip'
+      const asset = await exportImage(document, page, encoder, scale, colorOutput, undefined, fitted)
       const setting = {
         id: key,
         format: draft.format,
@@ -1253,7 +1249,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
         suffix: draft.suffix,
       }
       const naming = layerExportNamingSetting(setting, parsedSize, figmaMode, encoder, draft.affixMode)
-      const ext = draft.format === 'jpeg' ? 'jpg' : draft.format === 'pdf-vector' ? 'pdf' : svgGzip ? 'svgz' : draft.format
+      const ext = draft.format === 'jpeg' ? 'jpg' : draft.format === 'pdf-vector' ? 'pdf' : draft.format
       const outName = ensureExportExtension(filename(formatLayerExportStem(layer.name, naming, draft.affixMode)), ext)
       const saved = await saveSingleExport(outName, asset.blob, en ? 'en' : 'zh-CN')
       if (mounted.current) {

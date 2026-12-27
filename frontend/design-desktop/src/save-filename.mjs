@@ -1,7 +1,7 @@
 import path from 'node:path'
 
 export const WINDOWS_RESERVED_FILENAME_RE = /^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])(?= *(?:\.|$))/i
-export const WINDOWS_INVALID_FILENAME_RE = /[\u0000-\u001f\u007f-\u009f\\/:*?"<>|]/
+export const WINDOWS_INVALID_FILENAME_RE = /[\u0000-\u001f\u007f-\u009f\\/:*?"<>|]|[. ]$/
 
 export function isWindowsReservedFilename(value) {
   return typeof value === 'string' && WINDOWS_RESERVED_FILENAME_RE.test(value)
@@ -56,7 +56,7 @@ export function truncateUtf8(value, maxBytes) {
 // rejecting the document name. Explicitly typed foreign extensions (for
 // example `.txt` or `.sh`) still fail closed at the extension allowlist.
 const KNOWN_FILE_EXTENSIONS = new Set([
-  'fd', 'fig', 'jam', 'deck', 'sketch', 'svg', 'svgz', 'pdf', 'json', 'lottie',
+  'fd', 'fdlib', 'fig', 'jam', 'deck', 'sketch', 'svg', 'svgz', 'pdf', 'json', 'lottie',
   'png', 'jpg', 'jpeg', 'webp', 'avif', 'gif', 'bmp', 'ico', 'tif', 'tiff', 'heic', 'heif', 'psd', 'ai', 'eps',
   'html', 'htm', 'css', 'js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx', 'xml', 'yaml', 'yml', 'toml', 'ini', 'cfg', 'conf',
   'md', 'markdown', 'txt', 'rtf', 'csv', 'tsv', 'log',
@@ -67,8 +67,18 @@ const KNOWN_FILE_EXTENSIONS = new Set([
   'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'numbers', 'pages', 'key', 'bak', 'tmp', 'old',
 ])
 
+function splitCrossPlatformPath(filePath) {
+  const lastSep = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'))
+  return {
+    dirPrefix: lastSep >= 0 ? filePath.slice(0, lastSep + 1) : '',
+    base: lastSep >= 0 ? filePath.slice(lastSep + 1) : filePath,
+  }
+}
+
 export function fileExtension(filePath) {
-  return typeof filePath === 'string' ? path.extname(filePath).slice(1).toLowerCase() : ''
+  if (typeof filePath !== 'string' || !filePath) return ''
+  const { base } = splitCrossPlatformPath(filePath)
+  return path.posix.extname(base).slice(1).toLowerCase()
 }
 
 export function hasKnownFileExtension(filePath) {
@@ -82,8 +92,18 @@ export function hasKnownFileExtension(filePath) {
 export function appendMissingExtension(filePath, extension) {
   const ext = String(extension || '').replace(/^\./, '').toLowerCase()
   if (typeof filePath !== 'string' || !filePath || !ext) return { path: filePath, appended: false }
+  const { dirPrefix, base } = splitCrossPlatformPath(filePath)
+  if (!base || base === '.' || base === '..') return { path: filePath, appended: false }
   const suffix = `.${ext}`
-  if (filePath.toLowerCase().endsWith(suffix)) return { path: filePath, appended: false }
-  if (hasKnownFileExtension(filePath)) return { path: filePath, appended: false }
-  return { path: `${filePath}${suffix}`, appended: true }
+  if (fileExtension(base) === ext) return { path: filePath, appended: false }
+  if (hasKnownFileExtension(base)) return { path: filePath, appended: false }
+  const trimmedBase = base.replace(/\.+$/, '')
+  if (!trimmedBase) return { path: filePath, appended: false }
+  if (trimmedBase !== base) {
+    const trimmedExt = fileExtension(trimmedBase)
+    if (trimmedExt === ext || hasKnownFileExtension(trimmedBase)) {
+      return { path: filePath, appended: false }
+    }
+  }
+  return { path: `${dirPrefix}${trimmedBase}${suffix}`, appended: true }
 }

@@ -27,7 +27,7 @@ afterEach(async () => {
 test('filtersForAccept translates extensions and MIME types into bounded host filters', () => {
   expect(filtersForAccept('image/png,image/jpeg')).toEqual([{ name: 'Files', extensions: ['png', 'jpg', 'jpeg'] }])
   expect(filtersForAccept('.fd,.sketch,.tokens.json')).toEqual([{ name: 'Files', extensions: ['fd', 'sketch', 'tokens.json'] }])
-  expect(filtersForAccept('image/*')).toEqual([{ name: 'Files', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'tif', 'tiff', 'heic', 'heif'] }])
+  expect(filtersForAccept('image/*')).toEqual([{ name: 'Files', extensions: ['png', 'jpg', 'jpeg', 'webp', 'avif', 'gif', 'svg', 'tif', 'tiff', 'heic', 'heif'] }])
   expect(filtersForAccept('')).toEqual([])
   expect(filtersForAccept('*/*')).toEqual([])
 })

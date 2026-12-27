@@ -2,6 +2,8 @@
 // of main.mjs so the host entry stays within its recorded line budget.
 import { randomUUID } from 'node:crypto'
 const OWNER_LIMIT = 64
+const UNSAFE_DIALOG_CHARS = /[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu
+const sanitizeDialogText = (value, max) => String(value ?? '').replace(UNSAFE_DIALOG_CHARS, '').slice(0, max)
 export class RecoverySlots {
   #ids = new Map()
   documentOwner(documentId) {
@@ -30,7 +32,7 @@ export class RecoverySlots {
     const current = this.#ids.get(owner)
     if (current === undefined) return
     await backend.request('recovery.remove', { recoveryId: current })
-    this.#ids.delete(owner)
+    if (this.#ids.get(owner) === current) this.#ids.delete(owner)
   }
   forgetAdopted(sourceId) {
     for (const [owner, id] of this.#ids) if (id === sourceId) this.#ids.delete(owner)
@@ -47,9 +49,10 @@ export class RecoverySlots {
     } catch { return '—' }
   }
   static prompt(text, candidate, index, total, warning, locale) {
-    const name = String(candidate.name).slice(0, 160)
-    const sourcePath = typeof candidate.sourcePath === 'string' && candidate.sourcePath
-      ? candidate.sourcePath.slice(0, 512) : text.recoverNoSource
+    const name = sanitizeDialogText(candidate.name, 160)
+    const rawSourcePath = typeof candidate.sourcePath === 'string'
+      ? sanitizeDialogText(candidate.sourcePath, 512) : ''
+    const sourcePath = rawSourcePath || text.recoverNoSource
     const info = [
       text.recoverSnapshotLabel(index + 1, total),
       `${text.recoverSavedAt}: ${RecoverySlots.timestamp(candidate.updatedAt, locale)}`,
@@ -66,8 +69,9 @@ export class RecoverySlots {
     }
   }
   static confirm(text, name) {
+    const safeName = sanitizeDialogText(name, 160)
     return {
-      type: 'warning', title: text.discardSnapshotTitle, message: text.discardSnapshotMessage(name),
+      type: 'warning', title: text.discardSnapshotTitle, message: text.discardSnapshotMessage(safeName),
       detail: text.discardSnapshotDetail, buttons: [text.cancel, text.discardSnapshot],
       defaultId: 0, cancelId: 0, noLink: true,
     }

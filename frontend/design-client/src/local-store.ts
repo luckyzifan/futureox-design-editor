@@ -156,7 +156,10 @@ export async function localOpen(id?: string): Promise<LocalRecord | null> {
     )
     return { document, revision: record.revision, updatedAt: record.updatedAt }
   }
-  if (legacy) await admitDocument(legacy)
+  if (legacy) {
+    const document = await admitDocument(legacy)
+    return { document, revision: 0, updatedAt: Date.now() }
+  }
   return null
 }
 /** Revisions of one document, as an IndexedDB key range over compound keys. */
@@ -529,6 +532,7 @@ export class SaveCoordinator {
   private queue: Promise<unknown> = Promise.resolve()
   private revisions = new Map<string, number>()
   private durable = new Map<string, number>()
+  private epochs = new Map<string, number>()
   private current?: { document: DesignDocument; version: number }
   constructor(
     private commit = localSave,
@@ -539,8 +543,10 @@ export class SaveCoordinator {
     this.revisions.set(id, revision)
   }
   open(record: LocalRecord, version: number) {
-    this.revisions.set(record.document.id, record.revision)
-    this.durable.set(record.document.id, version)
+    const id = record.document.id
+    this.epochs.set(id, (this.epochs.get(id) ?? 0) + 1)
+    this.revisions.set(id, record.revision)
+    this.durable.set(id, version)
     this.observe(record.document, version)
   }
   observe(document: DesignDocument, version: number) {
@@ -564,6 +570,7 @@ export class SaveCoordinator {
   }
   save(document: DesignDocument, version: number): Promise<void> {
     const documentId = document.id
+    const epoch = this.epochs.get(documentId) ?? 0
     let snapshot: DesignDocument
     try {
       snapshot = immutableDocument(document) ? document : structuredClone(document)
@@ -574,16 +581,19 @@ export class SaveCoordinator {
     const attempt = this.queue
       .catch(() => {})
       .then(async () => {
+        if ((this.epochs.get(documentId) ?? 0) !== epoch) return
         if ((this.durable.get(documentId) ?? -1) >= version) return
         const record = await this.commit(snapshot, this.revisions.get(documentId) || 0)
         if (record.document.id !== documentId) throw new Error('保存回执不属于请求文档；当前修改已保留')
+        if ((this.epochs.get(documentId) ?? 0) !== epoch) return
         this.revisions.set(documentId, record.revision)
         this.durable.set(documentId, version)
         this.emit()
         this.onDurable(record, version)
       })
       .catch((error) => {
-        if (this.current?.document.id === documentId) this.emit(String(error))
+        if (this.current?.document.id === documentId && (this.epochs.get(documentId) ?? 0) === epoch)
+          this.emit(String(error))
         throw error
       })
     this.queue = attempt

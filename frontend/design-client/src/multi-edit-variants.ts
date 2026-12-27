@@ -194,14 +194,77 @@ function insideComponentSet(doc: DesignDocument, id: string, parents: ReadonlyMa
   return false
 }
 
-function framePlan(doc: DesignDocument, pageId: string, selection: readonly string[], parents: ReadonlyMap<string, string>) {
-  if (selection.length !== 1) return undefined
-  const anchor = selection[0]
-  if (!doc.nodes[anchor] || insideComponentSet(doc, anchor, parents)) return undefined
+type FrameSemanticScope = 'component-set' | 'instance' | 'component' | 'frame'
+
+function frameSemanticScope(
+  doc: DesignDocument,
+  id: string,
+  parents: ReadonlyMap<string, string>,
+): FrameSemanticScope {
+  const node = doc.nodes[id]
+  if (!node) return 'frame'
+  if (insideComponentSet(doc, id, parents)) return 'component-set'
+  if (node.instanceOrigin) return 'instance'
+  if (node.component) return 'component'
+  let cur = parents.get(id)
+  while (cur && doc.nodes[cur]) {
+    const ancestor = doc.nodes[cur]
+    if (ancestor.instance || ancestor.instanceOrigin) return 'instance'
+    if (ancestor.component) return 'component'
+    cur = parents.get(cur)
+  }
+  return 'frame'
+}
+
+function isOnPage(
+  doc: DesignDocument,
+  pageId: string,
+  id: string,
+  parents: ReadonlyMap<string, string>,
+): boolean {
+  let cur: string | undefined = id
+  const seen = new Set<string>()
+  while (cur && !seen.has(cur)) {
+    seen.add(cur)
+    const parent = parents.get(cur)
+    if (!parent) return false
+    if (parent === pageId) return true
+    if (!doc.nodes[parent]) return false
+    cur = parent
+  }
+  return false
+}
+
+function isRestorableOrigin(
+  doc: DesignDocument,
+  pageId: string,
+  id: string,
+  parents: ReadonlyMap<string, string>,
+  protectedScope: ReturnType<typeof createProtectedNodeScope>,
+): boolean {
+  return isSelectableVariantTarget(doc, id, parents) &&
+    isOnPage(doc, pageId, id, parents) &&
+    protectedNodeReason(doc, id, protectedScope) === null
+}
+
+function framePlanForAnchor(
+  doc: DesignDocument,
+  pageId: string,
+  anchor: string,
+  parents: ReadonlyMap<string, string>,
+  protectedScope: ReturnType<typeof createProtectedNodeScope>,
+) {
+  if (!doc.nodes[anchor]) return undefined
+  const scope = frameSemanticScope(doc, anchor, parents)
+  if (scope === 'component-set') return undefined
   if (!isSelectableVariantTarget(doc, anchor, parents)) return undefined
   if (matchingLayerKey(doc, anchor, parents) === undefined) return undefined
   const targets = querySelection(doc, pageId, [anchor], 'matching', 'figma', parents)
-    .filter(target => isSelectableVariantTarget(doc, target, parents))
+    .filter(target =>
+      isSelectableVariantTarget(doc, target, parents) &&
+      protectedNodeReason(doc, target, protectedScope) === null &&
+      frameSemanticScope(doc, target, parents) === scope,
+    )
   if (targets.length < 2 || !isMultiFrameSelection(doc, targets, parents)) return undefined
   return { targets }
 }
@@ -212,7 +275,7 @@ function framePlan(doc: DesignDocument, pageId: string, selection: readonly stri
 export function multiEditVariantsStatus(editor: Editor): MultiEditVariantsStatus {
   const { doc, selection, page } = editor.state
   const disabled = editor.state.busy || editor.interactionActive
-  if (editor.readOnly || (interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode())) {
+  if (editor.readOnly || interfacePreference.getSnapshot().uiMode !== 'figma' || figmaDevMode()) {
     sessions.delete(editor)
     framePlanCache.delete(editor)
     return unavailable(disabled)
@@ -247,21 +310,43 @@ export function multiEditVariantsStatus(editor: Editor): MultiEditVariantsStatus
     kind: 'variants', available: true, active: sameIds(selection, variants.targets), disabled,
     setIds: variants.setIds, targets: variants.targets, origin: [...selection],
   }
-  if (selection.length > 1 && isMultiFrameSelection(doc, selection, parents) &&
-      selection.every(id => isSelectableVariantTarget(doc, id, parents))) return {
-    kind: 'frames', available: true, active: true, disabled,
-    setIds: [], targets: [...selection], origin: [...selection],
+  const resolveCachedFramePlan = (anchor: string) => {
+    const cached = framePlanCache.get(editor)
+    if (cached && cached.doc === doc && cached.version === editor.state.version && cached.pageId === page && cached.anchor === anchor) {
+      return cached.result
+    }
+    const result = framePlanForAnchor(doc, page, anchor, parents, protectedScope)
+    framePlanCache.set(editor, { doc, version: editor.state.version, pageId: page, anchor, result })
+    return result
+  }
+  if (selection.length > 1 && selection.every(id => isSelectableVariantTarget(doc, id, parents))) {
+    const anchor = selection[0]
+    const anchorKey = matchingLayerKey(doc, anchor, parents)
+    const anchorScope = frameSemanticScope(doc, anchor, parents)
+    if (
+      anchorKey !== undefined &&
+      anchorScope !== 'component-set' &&
+      selection.every(id =>
+        matchingLayerKey(doc, id, parents) === anchorKey &&
+        frameSemanticScope(doc, id, parents) === anchorScope,
+      )
+    ) {
+      const fullFrames = resolveCachedFramePlan(anchor)
+      if (fullFrames && selection.every(id => fullFrames.targets.includes(id))) {
+        return {
+          kind: 'frames', available: true, active: sameIds(selection, fullFrames.targets), disabled,
+          setIds: [], targets: fullFrames.targets, origin: [...selection],
+        }
+      }
+    }
+    if (isMultiFrameSelection(doc, selection, parents)) return {
+      kind: 'frames', available: true, active: true, disabled,
+      setIds: [], targets: [...selection], origin: [...selection],
+    }
   }
   let frames: { targets: string[] } | undefined
   if (selection.length === 1) {
-    const anchor = selection[0]
-    const cached = framePlanCache.get(editor)
-    if (cached && cached.doc === doc && cached.version === editor.state.version && cached.pageId === page && cached.anchor === anchor) {
-      frames = cached.result
-    } else {
-      frames = framePlan(doc, page, selection, parents)
-      framePlanCache.set(editor, { doc, version: editor.state.version, pageId: page, anchor, result: frames })
-    }
+    frames = resolveCachedFramePlan(selection[0])
   }
   if (frames) return {
     kind: 'frames', available: true, active: false, disabled,
@@ -277,12 +362,15 @@ export function toggleMultiEditVariants(editor: Editor): boolean {
   const stored = sessions.get(editor)
   if (status.active) {
     sessions.delete(editor)
+    const { doc, page } = editor.state
+    const parents = editor.parentMap(doc)
+    const protectedScope = createProtectedNodeScope(doc, parents)
     if (stored) {
-      const restored = stored.origin.filter(id => !!editor.state.doc.nodes[id])
+      const restored = stored.origin.filter(id => isRestorableOrigin(doc, page, id, parents, protectedScope))
       if (restored.length) { editor.select(restored); return true }
     }
-    const anchor = status.origin.find(id => !!editor.state.doc.nodes[id])
-      ?? status.targets.find(id => !!editor.state.doc.nodes[id])
+    const anchor = status.origin.find(id => isRestorableOrigin(doc, page, id, parents, protectedScope))
+      ?? status.targets.find(id => isRestorableOrigin(doc, page, id, parents, protectedScope))
     editor.select(anchor ? [anchor] : [])
     return true
   }
@@ -311,6 +399,10 @@ export function clearMultiEditVariants(editor: Editor, restoreOrigin = false) {
   framePlanCache.delete(editor)
   if (!restoreOrigin || !stored || editor.interactionActive || editor.state.busy) return
   if (stored.session !== editor.sessionGeneration || stored.documentId !== editor.state.doc.id || stored.pageId !== editor.state.page) return
-  const restored = stored.origin.filter(id => !!editor.state.doc.nodes[id])
+  const { doc, page } = editor.state
+  const parents = editor.parentMap(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  if (protectedScope.protectedPages.has(page)) return
+  const restored = stored.origin.filter(id => isRestorableOrigin(doc, page, id, parents, protectedScope))
   if (restored.length) editor.select(restored)
 }

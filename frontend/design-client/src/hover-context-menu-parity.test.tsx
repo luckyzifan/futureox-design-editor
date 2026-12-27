@@ -435,7 +435,7 @@ test('Figma & Sketch multi-selection context menus expose Boolean Operations and
   const viewSub = document.querySelector<HTMLElement>('.canvas-context-submenu')!
   expect(viewSub.querySelector('[data-menu-command="toggle-rulers"]')).toBeTruthy()
   expect(viewSub.querySelector('[data-menu-command="toggle-grid"]')).toBeTruthy()
-  expect(viewSub.querySelector('[data-menu-command="toggle-layout-grids"]')).toBeTruthy()
+  expect(viewSub.querySelector('[data-menu-command="toggle-layout-guides"]')).toBeTruthy()
   expect(viewSub.textContent).toContain('Show Interface')
 })
 

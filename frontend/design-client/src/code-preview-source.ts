@@ -613,6 +613,9 @@ function directText(content: string): string {
 }
 
 function replaceElementText(source: string, element: HtmlElement, text: string): string {
+  if (VOID_TAGS.has(element.tag) || element.selfClosing) {
+    throw new CodePreviewError('non_text_element', `Cannot edit text content of void or self-closing <${element.tag}> element`)
+  }
   if (text.length > CODE_PREVIEW_LIMITS.maxTextChars) {
     throw new CodePreviewError('text_too_large', 'Preview text exceeds the local size limit')
   }
@@ -1083,6 +1086,41 @@ function previewScriptIntegrity(script: string): string {
   return `sha256-${btoa(binary)}`
 }
 
+export function previewBridgeScriptIntegrity(): string {
+  return previewScriptIntegrity(PREVIEW_BRIDGE_SCRIPT)
+}
+
+function findUnclosedCommentStart(source: string): number {
+  let at = 0
+  const length = source.length
+  while (at < length) {
+    const lt = source.indexOf('<', at)
+    if (lt < 0) return -1
+    if (source.startsWith('<!--', lt)) {
+      const end = source.indexOf('-->', lt + 4)
+      if (end < 0) return lt
+      at = end + 3
+      continue
+    }
+    let cursor = lt + 1
+    let quote = ''
+    while (cursor < length) {
+      const ch = source[cursor]
+      if (quote) {
+        if (ch === quote) quote = ''
+      } else if (ch === '"' || ch === "'") {
+        quote = ch
+      } else if (ch === '>') {
+        cursor += 1
+        break
+      }
+      cursor += 1
+    }
+    at = cursor
+  }
+  return -1
+}
+
 /** Build the closed sandbox document for the interactive preview. The iframe
  * MUST use sandbox="allow-scripts" without allow-same-origin; the caller
  * receives the exact sandbox token alongside the document. */
@@ -1096,7 +1134,7 @@ export function sandboxedInteractivePreview(source: CodePreviewSource): { srcDoc
   for (const element of parsed.all) {
     if (element.tag === 'meta') {
       const equiv = (htmlAttr(element, 'http-equiv') ?? '').trim().toLowerCase()
-      if (equiv === 'content-security-policy' || equiv === 'content-security-policy-report-only') {
+      if (equiv === 'content-security-policy' || equiv === 'content-security-policy-report-only' || equiv === 'refresh') {
         edits.push({ start: element.start, end: element.end, text: '' })
       }
       continue
@@ -1114,20 +1152,45 @@ export function sandboxedInteractivePreview(source: CodePreviewSource): { srcDoc
     edits.sort((a, b) => b.start - a.start || b.end - a.end)
     for (const edit of edits) html = replaceRange(html, edit.start, edit.end, edit.text)
   }
-  if (css && !inlinedLink) {
-    const styleTag = `<style>${css}</style>`
-    if (/<\/head\s*>/i.test(html)) html = html.replace(/<\/head\s*>/i, (match) => `${styleTag}${match}`)
-    else if (/<head\b[^>]*>/i.test(html)) html = html.replace(/<head\b[^>]*>/i, (match) => `${match}${styleTag}`)
-    else html = `<head>${styleTag}</head>${html}`
-  }
   const script = PREVIEW_BRIDGE_SCRIPT
   const integrity = previewScriptIntegrity(script)
   const policy = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; media-src data:; style-src 'unsafe-inline'; font-src data:; script-src '${integrity}'; connect-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'">`
+  const styleTag = css && !inlinedLink ? `<style>${css}</style>` : ''
   const scriptTag = `<script>${script}</script>`
-  if (/<head\b[^>]*>/i.test(html)) html = html.replace(/<head\b[^>]*>/i, (match) => `${match}${policy}`)
-  else html = `<head>${policy}</head>${html}`
-  if (/<\/body\s*>/i.test(html)) html = html.replace(/<\/body\s*>/i, (match) => `${scriptTag}${match}`)
-  else html += scriptTag
+
+  // Compute all injection offsets strictly from parsed HTML elements so
+  // comments (e.g. <!-- <head> -->, <!-- </head> -->, <!-- </body> -->) or
+  // quoted attributes can never trap CSP, styles, or the bridge script.
+  const afterStrip = parseHtmlElements(html)
+  const htmlEl = afterStrip.all.find((el) => el.tag === 'html' && !el.parent) ?? null
+  const headEl = afterStrip.all.find((el) => el.tag === 'head' && (!el.parent || el.parent.tag === 'html')) ?? null
+  const bodyEl = afterStrip.all.find((el) => el.tag === 'body' && (!el.parent || el.parent.tag === 'html')) ?? null
+  const insertions: { at: number; order: number; text: string }[] = []
+
+  if (headEl) {
+    insertions.push({ at: headEl.startTagEnd, order: 0, text: policy })
+    if (styleTag) {
+      const styleAt = headEl.contentEnd < headEl.end ? headEl.contentEnd : headEl.startTagEnd
+      insertions.push({ at: styleAt, order: 1, text: styleTag })
+    }
+  } else {
+    const syntheticHead = `<head>${policy}${styleTag}</head>`
+    const doctype = /^\s*<!doctype\b[^>]*>/i.exec(html)
+    const headAt = htmlEl ? htmlEl.startTagEnd : bodyEl ? bodyEl.start : doctype ? doctype[0].length : 0
+    insertions.push({ at: headAt, order: 0, text: syntheticHead })
+  }
+
+  if (bodyEl && bodyEl.contentEnd < bodyEl.end) {
+    insertions.push({ at: bodyEl.contentEnd, order: 2, text: scriptTag })
+  } else {
+    const unclosedComment = findUnclosedCommentStart(html)
+    insertions.push({ at: unclosedComment >= 0 ? unclosedComment : html.length, order: 2, text: scriptTag })
+  }
+
+  insertions.sort((a, b) => b.at - a.at || b.order - a.order)
+  for (const insertion of insertions) {
+    html = replaceRange(html, insertion.at, insertion.at, insertion.text)
+  }
   return { srcDoc: html, sandbox: INTERACTIVE_PREVIEW_SANDBOX }
 }
 
@@ -1157,29 +1220,43 @@ function parseRect(value: unknown): PreviewSnapshotNode['rect'] | null {
   return { x, y, width, height }
 }
 
+const RESERVED_STYLE_KEYS = new Set(['constructor', '__proto__', 'prototype'])
+const SNAPSHOT_TAG_RE = /^[a-zA-Z][\w:-]{0,63}$/
+
 function parseStyleRecord(value: unknown): PreviewSnapshotStyle {
-  if (!isRecord(value)) return {}
-  const style: Record<string, string> = {}
+  const style: Record<string, string> = Object.create(null)
+  if (!isRecord(value)) return style
   let count = 0
   for (const [key, raw] of Object.entries(value)) {
-    if (count >= 128 || !/^[a-z-]{1,64}$/.test(key) || !boundedString(raw, 2048)) continue
+    if (count >= 128 || RESERVED_STYLE_KEYS.has(key) || !/^[a-z-]{1,64}$/.test(key) || !boundedString(raw, 2048)) continue
     style[key] = raw
     count += 1
   }
   return style
 }
 
-function parseSnapshotNode(value: unknown, depth: number, state: { nodes: number }): PreviewSnapshotNode | null {
-  if (depth > CODE_PREVIEW_LIMITS.maxDepth || !isRecord(value)) return null
-  if (++state.nodes > CODE_PREVIEW_LIMITS.maxNodes) return null
-  if (!boundedString(value.tag, 64)) return null
+function parseSnapshotNode(value: unknown, depth: number, state: { nodes: number; truncated: boolean }): PreviewSnapshotNode | null {
+  if (depth > CODE_PREVIEW_LIMITS.maxDepth) {
+    state.truncated = true
+    return null
+  }
+  if (!isRecord(value)) return null
+  if (++state.nodes > CODE_PREVIEW_LIMITS.maxNodes) {
+    state.truncated = true
+    return null
+  }
+  if (!boundedString(value.tag, 64) || !SNAPSHOT_TAG_RE.test(value.tag)) return null
   const rect = parseRect(value.rect)
   if (!rect) return null
   const children: PreviewSnapshotNode[] = []
   if (Array.isArray(value.children)) {
+    if (value.children.length > 4096) state.truncated = true
     for (const child of value.children.slice(0, 4096)) {
       const parsed = parseSnapshotNode(child, depth + 1, state)
-      if (!parsed) continue
+      if (!parsed) {
+        state.truncated = true
+        continue
+      }
       children.push(parsed)
     }
   }
@@ -1214,7 +1291,7 @@ function parseSnapshotNode(value: unknown, depth: number, state: { nodes: number
 }
 
 function parseSelection(value: unknown): PreviewElementSelection | null {
-  if (!isRecord(value) || !boundedString(value.tag, 64)) return null
+  if (!isRecord(value) || !boundedString(value.tag, 64) || !SNAPSHOT_TAG_RE.test(value.tag)) return null
   const rect = parseRect(value.rect)
   if (!rect) return null
   const path = Array.isArray(value.path)
@@ -1260,8 +1337,10 @@ export function parsePreviewBridgeMessage(value: unknown): PreviewBridgeMessage 
     const width = value.snapshot.width
     const height = value.snapshot.height
     if (!finiteNumber(width) || !finiteNumber(height) || width <= 0 || height <= 0 || width > 1e7 || height > 1e7) return null
-    const root = parseSnapshotNode(value.snapshot.root, 0, { nodes: 0 })
+    const state = { nodes: 0, truncated: false }
+    const root = parseSnapshotNode(value.snapshot.root, 0, state)
     if (!root) return null
+    const truncated = value.snapshot.truncated === true || state.truncated
     return {
       channel: CODE_PREVIEW_CHANNEL,
       version: 1,
@@ -1272,7 +1351,7 @@ export function parsePreviewBridgeMessage(value: unknown): PreviewBridgeMessage 
         height,
         ...(boundedString(value.snapshot.background, 2048) ? { background: value.snapshot.background } : {}),
         root,
-        ...(value.snapshot.truncated === true ? { truncated: true } : {}),
+        ...(truncated ? { truncated: true } : {}),
       },
     }
   }

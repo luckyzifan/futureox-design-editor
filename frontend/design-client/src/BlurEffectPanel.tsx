@@ -1,22 +1,31 @@
-import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import { ArrowLeftRight, GripVertical, Move, RotateCw, Waves, X } from 'lucide-react'
 import { changeBlurStopRadius, insertBlurStop, isMotionZoomBlur, progressiveExceedsUniformMax, removeBlurStop, setMotionZoomMode, setProgressiveMode, setProgressiveRadius, setSketchBlurMode } from './blur-settings'
+import { useEditorReadOnly } from './editor-selectors'
+import type { Editor } from './engine'
 import { NumberField } from './fields'
 import { AngleDial } from './AngleDial'
 import { floatingChromeTop, placeInspectorPopover } from './figma-toolbar-layout'
 import { inspectorPopoverScale, shouldYieldInspectorPopoverEscape } from './inspector-popover-placement'
+import { isEffectivelyLocked } from './layer-lock'
 import type { LiveBlur } from './live-blur'
 import { defaultColorControls, MAX_BLUR_STOPS, type DesignNode, type Effect } from './model'
 import { PendingEditContext } from './pending-edit-context'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { usePropertyText } from './property-interface-messages'
 import { UnitNumberField } from './UnitNumberField'
 import type { StyleDrag } from './StylePropertyRow'
+
+const NOOP_SUBSCRIBE = () => () => {}
 
 type Props = {
   effect: Effect
   layer: Pick<DesignNode, 'width' | 'height'>
   label: string
+  editor?: Editor
+  nodeId?: string
+  disabled?: boolean
   sketchModes?: boolean
   blurStopIndex?: number
   onSelectBlurStop?: (index: number) => void
@@ -36,11 +45,27 @@ type Props = {
 }
 
 export function BlurEffectPanel({
-  effect, layer, label, sketchModes, blurStopIndex, onSelectBlurStop, styleScale, coordinateScale, styleDescription, openOnCreate,
+  effect, layer, label, editor: editorProp, nodeId, disabled = false, sketchModes, blurStopIndex, onSelectBlurStop, styleScale, coordinateScale, styleDescription, openOnCreate,
   onOpened, editing, readout, onEdit, onChange, actions, fillNotice, drag, dragLabel,
 }: Props) {
   const { tr, locale } = usePropertyText()
-  const editor = useContext(PendingEditContext)
+  const contextEditor = useContext(PendingEditContext)
+  const editor = editorProp ?? contextEditor
+  const editorReadOnly = useEditorReadOnly(editor)
+  const editorBlocked = useSyncExternalStore(
+    editor?.subscribe ?? NOOP_SUBSCRIBE,
+    () => {
+      if (!editor) return false
+      const { doc, page, busy } = editor.state
+      if (editor.readOnly || busy || isProtectedPage(doc, page)) return true
+      if (!nodeId || !doc.nodes[nodeId]) return false
+      const parents = editor.parentMap(doc)
+      if (protectedNodeReason(doc, nodeId, createProtectedNodeScope(doc, parents)) !== null) return true
+      return Boolean(sketchModes && isEffectivelyLocked(doc, nodeId, parents))
+    },
+    () => false,
+  )
+  const controlsDisabled = Boolean(disabled || editorReadOnly || editorBlocked)
   const id = useId()
   const button = useRef<HTMLButtonElement>(null)
   const popup = useRef<HTMLDivElement>(null)
@@ -51,7 +76,7 @@ export function BlurEffectPanel({
   const motion = isMotionZoomBlur(effect.kind)
   const zoom = effect.kind === 'zoom-blur'
   const gradient = effect.gradientBlur
-  const hasHandles = effect.visible && !!(gradient || zoom)
+  const hasHandles = !controlsDisabled && effect.visible && !!(gradient || zoom)
   const hadHandles = useRef(false)
   const wasEditing = useRef(false)
 
@@ -136,6 +161,7 @@ export function BlurEffectPanel({
         close()
       }
     }
+    const onWindowBlur = () => close()
     position()
     const size = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(position)
     size?.observe(panel)
@@ -143,37 +169,55 @@ export function BlurEffectPanel({
     document.addEventListener('keydown', escape)
     window.addEventListener('resize', position)
     window.addEventListener('scroll', position, true)
+    window.addEventListener('blur', onWindowBlur)
     return () => {
       size?.disconnect()
       document.removeEventListener('pointerdown', outside, true)
       document.removeEventListener('keydown', escape)
       window.removeEventListener('resize', position)
       window.removeEventListener('scroll', position, true)
+      window.removeEventListener('blur', onWindowBlur)
       if (panel.hidePopover && panel.matches(':popover-open')) panel.hidePopover()
     }
   }, [open, editor])
+
+  const commitChange = (historyLabel: string, apply: (draft: Effect) => void): boolean => {
+    if (controlsDisabled) return false
+    let applied = false
+    const versionBefore = editor?.state.version
+    if (editor) editor.lastChangeOutcome = 'idle'
+    onChange(historyLabel, draft => {
+      applied = true
+      apply(draft)
+    })
+    if (!applied) return false
+    if (editor && (editor.lastChangeOutcome === 'rejected' || editor.state.version === versionBefore)) return false
+    return true
+  }
 
   const name = tr(label)
   const settings = tr(`${label} · 设置`)
   const radiusField = (label: string, value: number, change: (effect: Effect, value: number) => void, resetValue = 8) =>
     <UnitNumberField label={tr(label)} historyLabel={label} diagnosticFamily={2} unit="length"
       sliderLabel={motion || sketchModes ? '模糊强度滑块' : undefined} sliderResetValue={resetValue * styleScale} unitScale={styleScale} unitDescription={styleDescription} min={0} max={1000} value={value}
-      onChange={number => onChange(label, draft => change(draft, number))} />
+      disabled={controlsDisabled}
+      onChange={number => { commitChange(label, draft => change(draft, number)) }} />
   const ramp = gradient?.sketch
   const activeStop = ramp ? Math.min(blurStopIndex ?? 0, ramp.stops.length - 1) : 0
   const rampMode = ramp?.shape ?? (gradient ? 'linear' : 'uniform')
   const addStop = (offset: number) => {
+    if (controlsDisabled) return
     let added: number | undefined
-    onChange('添加模糊停靠点', draft => {
+    const committed = commitChange('添加模糊停靠点', draft => {
       const stops = draft.gradientBlur?.sketch?.stops
       if (stops) added = insertBlurStop(stops, offset)
     })
-    if (added !== undefined) onSelectBlurStop?.(added)
+    if (committed && added !== undefined) onSelectBlurStop?.(added)
   }
   return <div className="blur-effect" onDragOver={drag?.over} onDrop={drag?.drop}>
     <div className="blur-effect-row">
-      {drag && <span draggable className="sketch-style-grip" title={dragLabel} aria-label={dragLabel}
-        role="img" onDragStart={drag.start} onDragEnd={drag.end}><GripVertical size={14} aria-hidden /></span>}
+      {drag && <span draggable={!controlsDisabled} tabIndex={controlsDisabled ? -1 : 0} className="sketch-style-grip" title={dragLabel} aria-label={dragLabel}
+        role="button" aria-disabled={controlsDisabled || undefined} onDragStart={controlsDisabled ? undefined : drag.start} onDrag={controlsDisabled ? undefined : drag.drag} onDragEnd={drag.end} onKeyDown={controlsDisabled ? undefined : drag.keyDown}><GripVertical size={14} aria-hidden /></span>}
       <button type="button" ref={button} className="blur-settings-trigger"
         aria-expanded={open} aria-haspopup="dialog" aria-controls={id} aria-label={settings}
         onClick={() => open ? close() : setOpen(true)}>
@@ -193,32 +237,33 @@ export function BlurEffectPanel({
       <div key={presentation} className="blur-settings-body effect-fields">
         <div className="blur-settings-modes" role="group" aria-label={tr('模糊模式')}>
           {motion ? (['motion-blur', 'zoom-blur'] as const).map(kind =>
-            <button type="button" key={kind} aria-pressed={effect.kind === kind} onClick={() =>
-              onChange('模糊模式', draft => setMotionZoomMode(draft, kind))}>
+            <button type="button" key={kind} disabled={controlsDisabled} aria-pressed={effect.kind === kind} onClick={() =>
+              commitChange('模糊模式', draft => setMotionZoomMode(draft, kind))}>
               {kind === 'motion-blur' ? tr('运动') : locale === 'en' ? 'Zoom' : '缩放'}
             </button>
           ) : sketchModes ? (['uniform', 'linear', 'radial'] as const).map(mode =>
-            <button type="button" key={mode} aria-pressed={rampMode === mode} onClick={() =>
-              onChange('模糊模式', draft => setSketchBlurMode(draft, mode, layer.width, layer.height))}>
+            <button type="button" key={mode} disabled={controlsDisabled} aria-pressed={rampMode === mode} onClick={() =>
+              commitChange('模糊模式', draft => setSketchBlurMode(draft, mode, layer.width, layer.height))}>
               {tr({ uniform: '均匀', linear: '线性渐进', radial: '径向渐进' }[mode])}
             </button>
           ) : ([false, true] as const).map(progressive =>
             <button type="button" key={String(progressive)} aria-pressed={!!gradient === progressive}
-              disabled={!progressive && progressiveExceedsUniformMax(effect)}
-              onClick={() => onChange('模糊模式', draft => setProgressiveMode(draft, progressive, layer.width, layer.height))}>
+              disabled={controlsDisabled || (!progressive && progressiveExceedsUniformMax(effect))}
+              onClick={() => commitChange('模糊模式', draft => setProgressiveMode(draft, progressive, layer.width, layer.height))}>
               {tr(progressive ? '渐进' : '均匀')}
             </button>
           )}
         </div>
         {ramp ? <>
           <div className="sketch-blur-ramp">
-            <button type="button" aria-label={tr('反转模糊')} title={tr('反转模糊')} onClick={() => {
-              onChange('反转模糊', draft => {
+            <button type="button" disabled={controlsDisabled} aria-label={tr('反转模糊')} title={tr('反转模糊')} onClick={() => {
+              commitChange('反转模糊', draft => {
                 const stops = draft.gradientBlur?.sketch?.stops
                 if (stops) { stops.reverse(); for (const stop of stops) stop.offset = 1 - stop.offset }
               })
             }}><ArrowLeftRight size={14} /></button>
             <div className="sketch-blur-stop-track" role="group" aria-label={tr('模糊停靠点')} onClick={event => {
+              if (controlsDisabled) return
               const box = event.currentTarget.getBoundingClientRect()
               if (box.width > 0 && event.target === event.currentTarget) addStop(Math.max(0, Math.min(1, (event.clientX - box.left) / box.width)))
             }}>
@@ -231,8 +276,8 @@ export function BlurEffectPanel({
                   onClick={() => onSelectBlurStop?.(index)} />
               ))}
             </div>
-            <button type="button" aria-label={tr('旋转模糊')} title={tr('旋转模糊')} onClick={() =>
-              onChange('旋转模糊', draft => {
+            <button type="button" disabled={controlsDisabled} aria-label={tr('旋转模糊')} title={tr('旋转模糊')} onClick={() =>
+              commitChange('旋转模糊', draft => {
                 const gradient = draft.gradientBlur
                 if (!gradient) return
                 const origin = ramp.shape === 'radial' ? gradient.start : [
@@ -252,19 +297,24 @@ export function BlurEffectPanel({
           <details className="blur-coordinates">
             <summary>{tr('端点坐标')}</summary>
             <NumberField label={tr('停靠点位置 %')} historyLabel="停靠点位置" unit="percent" min={0} max={100} step={.1}
+              disabled={controlsDisabled}
               value={(readout?.blurStopOffsets?.[activeStop] ?? ramp.stops[activeStop].offset) * 100}
-              onChange={value => onChange('停靠点位置', draft => {
+              onChange={value => commitChange('停靠点位置', draft => {
                 const stops = draft.gradientBlur?.sketch?.stops
                 if (!stops?.[activeStop]) return
                 stops[activeStop].offset = Math.max(stops[activeStop - 1]?.offset ?? 0, Math.min(stops[activeStop + 1]?.offset ?? 1, value / 100))
               })} />
-            {ramp.shape === 'radial' && <NumberField label={tr('椭圆半径比')} historyLabel="椭圆半径比" min={0.001} max={1e6} step={.01} value={ramp.ellipse || 1}
-              onChange={value => onChange('椭圆半径比', draft => { if (draft.gradientBlur?.sketch) draft.gradientBlur.sketch.ellipse = value })} />}
+            {ramp.shape === 'radial' && <NumberField label={tr('椭圆半径比')} historyLabel="椭圆半径比" min={0.001} max={1e6} step={.01} disabled={controlsDisabled} value={ramp.ellipse || 1}
+              onChange={value => commitChange('椭圆半径比', draft => { if (draft.gradientBlur?.sketch) draft.gradientBlur.sketch.ellipse = value })} />}
             <div className="sketch-blur-stop-actions">
-              <button type="button" disabled={ramp.stops.length >= MAX_BLUR_STOPS} onClick={() => addStop(.5)}>{tr('添加模糊停靠点')}</button>
-              <button type="button" disabled={ramp.stops.length <= 2} onClick={() => {
-                onChange('删除模糊停靠点', draft => { removeBlurStop(draft, activeStop) })
-                onSelectBlurStop?.(Math.min(activeStop, ramp.stops.length - 2))
+              <button type="button" disabled={controlsDisabled || ramp.stops.length >= MAX_BLUR_STOPS} onClick={() => addStop(.5)}>{tr('添加模糊停靠点')}</button>
+              <button type="button" disabled={controlsDisabled || ramp.stops.length <= 2} onClick={() => {
+                if (controlsDisabled) return
+                let removed = false
+                const committed = commitChange('删除模糊停靠点', draft => {
+                  if (removeBlurStop(draft, activeStop)) removed = true
+                })
+                if (committed && removed) onSelectBlurStop?.(Math.min(activeStop, ramp.stops.length - 2))
               }}>{tr('删除模糊停靠点')}</button>
             </div>
           </details>
@@ -280,14 +330,14 @@ export function BlurEffectPanel({
               const value = (readout?.gradient ?? gradient)[endpoint][axis]
               return <UnitNumberField key={label} label={`${tr(anchor)} ${coordinate}`}
                 historyLabel={label} unit="length" diagnosticFamily={2} unitScale={coordinateScale[axis]}
-                min={-1e7} max={1e7} value={value}
-                onChange={number => onChange(label, draft => {
+                min={-1e7} max={1e7} disabled={controlsDisabled} value={value}
+                onChange={number => commitChange(label, draft => {
                   if (draft.gradientBlur) draft.gradientBlur[endpoint][axis] = number
                 })} />
             }))}
             <label className="check-row">
-              <input type="checkbox" checked={gradient.smooth} aria-label={tr('平滑渐变模糊')}
-                onChange={event => onChange('平滑权重', draft => {
+              <input type="checkbox" disabled={controlsDisabled} checked={gradient.smooth} aria-label={tr('平滑渐变模糊')}
+                onChange={event => commitChange('平滑权重', draft => {
                   if (draft.gradientBlur) draft.gradientBlur.smooth = event.currentTarget.checked
                 })} />
               {tr('平滑权重')}
@@ -295,35 +345,38 @@ export function BlurEffectPanel({
           </details>
         </> : zoom && effect.zoomBlur ? <>
           <NumberField label={tr('模糊')} historyLabel="缩放模糊强度" diagnosticFamily={2}
-            sliderLabel="模糊强度滑块" sliderResetValue={10} unit="length" value={effect.zoomBlur.amount} min={0} max={1000}
-            onChange={value => onChange('缩放模糊强度', draft => { if (draft.zoomBlur) draft.zoomBlur.amount = value })} />
+            sliderLabel="模糊强度滑块" sliderResetValue={10} unit="length" disabled={controlsDisabled} value={effect.zoomBlur.amount} min={0} max={1000}
+            onChange={value => commitChange('缩放模糊强度', draft => { if (draft.zoomBlur) draft.zoomBlur.amount = value })} />
           <details className="blur-coordinates">
             <summary>{tr('缩放模糊焦点')}</summary>
             {([0, 1] as const).map(axis => <NumberField key={axis} label={tr(axis ? '焦点 Y %' : '焦点 X %')}
               historyLabel="缩放模糊焦点" unit="number" diagnosticFamily={2} min={-1e8} max={1e8}
-              value={(readout?.zoomCenter ?? effect.zoomBlur!.center)[axis] * 100}
-              onChange={value => onChange('缩放模糊焦点', draft => { if (draft.zoomBlur) draft.zoomBlur.center[axis] = value / 100 })} />)}
+              disabled={controlsDisabled}
+              value={(readout?.zoomCenter ?? effect.zoomBlur?.center ?? [0.5, 0.5])[axis] * 100}
+              onChange={value => commitChange('缩放模糊焦点', draft => { if (draft.zoomBlur) draft.zoomBlur.center[axis] = value / 100 })} />)}
           </details>
         </> : <>
           {radiusField('模糊', effect.radius, (draft, value) => { draft.radius = value })}
           {motion && <div className="angle-field-row">
             <AngleDial value={effect.motionAngle ?? 0} label={tr('运动模糊角度旋钮')}
-              editor={editor} historyLabel="运动模糊方向"
-              onChange={value => onChange('运动模糊方向', draft => { draft.motionAngle = value })} />
+              editor={editor} historyLabel="运动模糊方向" disabled={controlsDisabled}
+              onChange={value => commitChange('运动模糊方向', draft => { draft.motionAngle = value })} />
             <NumberField label={tr('角度')} historyLabel="运动模糊方向" unit="angle" diagnosticFamily={2}
+              disabled={controlsDisabled}
               value={effect.motionAngle ?? 0} min={-1e7} max={1e7}
-              onChange={value => onChange('运动模糊方向', draft => { draft.motionAngle = value })} />
+              onChange={value => commitChange('运动模糊方向', draft => { draft.motionAngle = value })} />
           </div>}
         </>}
         {sketchModes && effect.kind === 'background-blur'
           ? <NumberField label={tr('饱和度')} historyLabel="饱和度" unit="percent" diagnosticFamily={2}
+              disabled={controlsDisabled}
               value={((effect.colorControls?.saturation ?? 1) - 1) * 100} min={-100} max={Math.max(100, ((effect.colorControls?.saturation ?? 1) - 1) * 100)}
-              onChange={value => onChange('饱和度', draft => {
+              onChange={value => commitChange('饱和度', draft => {
                 draft.colorControls = { ...(draft.colorControls ?? defaultColorControls()), saturation: 1 + value / 100 }
               })} />
           : !motion && (effect.kind === 'background-blur' || effect.colorControls) && <NumberField label={tr('饱和度')} historyLabel="饱和度" unit="number"
-          diagnosticFamily={2} value={effect.colorControls?.saturation ?? 1} min={0} max={4} step={0.05}
-          onChange={value => onChange('饱和度', draft => {
+          diagnosticFamily={2} disabled={controlsDisabled} value={effect.colorControls?.saturation ?? 1} min={0} max={4} step={0.05}
+          onChange={value => commitChange('饱和度', draft => {
             draft.colorControls = { ...(draft.colorControls ?? defaultColorControls()), saturation: value }
           })} />}
       </div>

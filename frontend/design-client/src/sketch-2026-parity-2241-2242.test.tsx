@@ -579,15 +579,15 @@ describe('#2242 — Sketch 2026.4.1 Layer > Image Suite & File > Reduce File Siz
       expect(plan.items[0].targetHeight).toBe(40)
       expect(plan.totalSavedBytes).toBeGreaterThan(0)
 
-      const { host } = mount(<SketchImageDialogs editor={editor} />)
+      mount(<SketchImageDialogs editor={editor} />)
       await act(async () => { await dispatchEditorCommand(editor, 'sketch-reduce-file-size') })
       await waitUntil(() => {
-        const btn = host.querySelector<HTMLButtonElement>('[data-testid="sketch-reduce-size-confirm"]')
+        const btn = document.querySelector<HTMLButtonElement>('[data-testid="sketch-reduce-size-confirm"]')
         return !!btn && !btn.disabled
       })
-      const confirmBtn = host.querySelector<HTMLButtonElement>('[data-testid="sketch-reduce-size-confirm"]')!
+      const confirmBtn = document.querySelector<HTMLButtonElement>('[data-testid="sketch-reduce-size-confirm"]')!
       act(() => { confirmBtn.click() })
-      expect(host.querySelector('[data-testid="sketch-reduce-size-dialog"]')).toBeNull()
+      expect(document.querySelector('[data-testid="sketch-reduce-size-dialog"]')).toBeNull()
 
       const reducedDecoded = await decodeEmbeddedRasterRgba(editor.state.doc.nodes[img.id].fills[0].image!)
       expect(reducedDecoded?.width).toBe(40)

@@ -1,3 +1,5 @@
+import { pruneAnimations } from './animation'
+import { pruneDevMeasures } from './dev-measures'
 import { clearPrimitiveVectorProperties, clearReplacedVectorBindings } from './vector-geometry-bindings'
 import { profileTopology, syncProfileSeamAt } from './stroke-profile'
 import { commitPendingEdits } from './pending-edits'
@@ -7,15 +9,17 @@ import { deleteAndHealVertex, pruneCurveModes } from './pen-geometry'
 import { splitEdge } from './vector'
 import type { Editor } from './engine'
 import { parsePickerColor } from './color-field'
-import { apply, cloneNetwork, inverse, multiply, toNetwork, translate } from './geometry'
+import { apply, clampConnectorPoint, cloneNetwork, inverse, multiply, toNetwork, translate, worldMatrix } from './geometry'
 import { kernelBounds } from './kernel/picking'
 import { isProtectedPage } from './fig-document'
 import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
 import { uid, type DesignDocument, type DesignNode, type Edge, type Effect, type Network, type Paint, type Point, type Stroke, type Vertex } from './model'
-import type { Interaction, PrototypeAction } from './prototype'
+import { cleanupDeletedNodeMetadata, cleanupDeletedPatternSources } from './pattern-source-cleanup'
+import { prunePrototypeReferences, type Interaction, type PrototypeAction } from './prototype'
 import { interactivePath } from './selection-hierarchy'
 import { isSketchHotspot } from './sketch-hotspot'
 import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
+import { pruneDeletedSliceIncludedLayerIds } from './slice-ref-maintenance'
 import { pointNetworkPatch } from './vector-point-corners'
 import {
   formatVectorVertexSelectionKey,
@@ -687,7 +691,7 @@ export function sketchDeletionLeavesNoEdge(node: DesignNode | undefined, vertexI
  * longer carry an edge returns undefined so the layer must go (#5833). */
 function deleteContourVertices(
   source: Network, orderedEdges: readonly Edge[], closed: boolean, deleted: ReadonlySet<string>,
-): { network: Network; survivors: string[] } | undefined {
+): { network: Network; survivors: string[]; openedPath?: boolean } | undefined {
   const remaining = source.vertices.filter(vertex => !deleted.has(vertex.id))
   const survivors = remaining.map(vertex => vertex.id)
   if (remaining.length < 2) return
@@ -704,7 +708,7 @@ function deleteContourVertices(
     const edges = surviving.length ? surviving : [
       { id: uid(), from: remaining[0].id, to: remaining[1].id },
     ]
-    return { network: healedContour(source, remaining, edges), survivors }
+    return { network: healedContour(source, remaining, edges), survivors, openedPath: true }
   }
   const edges = [...surviving]
   const walk = [...remaining].sort((a, b) => (position.get(a.id) ?? 0) - (position.get(b.id) ?? 0))
@@ -738,6 +742,71 @@ function healedContour(source: Network, remaining: readonly Vertex[], edges: rea
   return network
 }
 
+function cleanupDeletedPathNodes(
+  beforeDoc: DesignDocument,
+  draft: DesignDocument,
+  beforeParents: ReadonlyMap<string, string>,
+  removedIds: ReadonlySet<string>,
+) {
+  if (!removedIds.size) return
+  for (const node of Object.values(draft.nodes)) {
+    const sourceId = readSketchNodeBinding(draft, node, 'sketchTextPathSource')
+    if (sourceId && removedIds.has(sourceId)) {
+      deleteSketchNodeBinding(draft, node, 'sketchTextPathSource')
+    }
+    const conn = node.connector
+    if (conn) {
+      for (const side of ['from', 'to'] as const) {
+        const ep = conn[side]
+        if (!ep.nodeId || !removedIds.has(ep.nodeId)) continue
+        const old = beforeDoc.nodes[ep.nodeId]
+        if (old && ep.anchor) {
+          const pt = clampConnectorPoint(apply(worldMatrix(beforeDoc, ep.nodeId, beforeParents), {
+            x: old.width * ep.anchor.x,
+            y: old.height * ep.anchor.y,
+          }))
+          if (pt) ep.point = pt
+        }
+        delete ep.nodeId
+        delete ep.anchor
+      }
+    }
+  }
+  const rawMetadata = draft.designSystem?.sketchContainers?.nodeMetadata
+  if (rawMetadata && typeof rawMetadata === 'object' && !Array.isArray(rawMetadata)) {
+    const nodeMetadata = rawMetadata as Record<string, unknown>
+    for (const [id, entry] of Object.entries(nodeMetadata)) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+      const bindings = (entry as { bindings?: Record<string, unknown> }).bindings
+      if (!bindings || typeof bindings !== 'object' || Array.isArray(bindings)) continue
+      const sourceId = bindings.sketchTextPathSource
+      if (typeof sourceId === 'string' && removedIds.has(sourceId)) {
+        delete bindings.sketchTextPathSource
+        if (!Object.keys(bindings).length) delete (entry as { bindings?: unknown }).bindings
+        if (!Object.keys(entry).length) delete nodeMetadata[id]
+      }
+    }
+  }
+  if (draft.reviews?.length) {
+    draft.reviews = draft.reviews.filter(
+      review => !(review.kind === 'annotation' && review.nodeId && removedIds.has(review.nodeId)),
+    )
+    for (const review of draft.reviews) {
+      if (!review.nodeId || !removedIds.has(review.nodeId)) continue
+      if (beforeDoc.nodes[review.nodeId]) {
+        review.position = apply(worldMatrix(beforeDoc, review.nodeId, beforeParents), review.position)
+      }
+      delete review.nodeId
+    }
+  }
+  pruneAnimations(draft)
+  cleanupDeletedPatternSources(draft, removedIds)
+  cleanupDeletedNodeMetadata(draft, removedIds)
+  pruneDevMeasures(draft)
+  prunePrototypeReferences(beforeDoc, draft)
+  pruneDeletedSliceIncludedLayerIds(draft, removedIds, beforeDoc)
+}
+
 /** Backspace reconnects a single interior anchor in an open Sketch path, or
  * heals any anchor in a closed Sketch path/primitive so closed shapes stay
  * closed (e.g. 4-point rectangle -> 3-point closed triangle). With several
@@ -753,7 +822,10 @@ export function deleteSketchInteriorAnchor(editor: Editor): boolean {
   const vertex = deleting[0]
   if (!vertex) return false
   const layer = doc.nodes[selection[0]]
-  if (!layer || isProtectedPathTarget(doc, page, layer.id, editor.parentMap(doc)) ||
+  const parents = editor.parentMap(doc)
+  if (!layer || layer.instanceOrigin || isSketchHotspot(doc, layer) ||
+      isProtectedPathTarget(doc, page, layer.id, parents) ||
+      isEffectivelyLocked(doc, layer.id, parents) ||
       (layer.vectorGeometry && !layer.vectorGeometry.cornerSource)) return false
   const editableKind = layer.kind === 'vector' ||
     ['rectangle', 'ellipse', 'polygon', 'star', 'line'].includes(layer.kind)
@@ -788,15 +860,42 @@ export function deleteSketchInteriorAnchor(editor: Editor): boolean {
     if (!healed) {
       // No surviving pairing can carry an edge any more. Remove the layer in
       // one undoable step instead of leaving an invisible ghost vector.
-      editor.set({ editingVertex: null, editingVertices: [] })
-      editor.removeNodes([layer.id], '删除图层')
+      const beforeDoc = editor.state.doc
+      const beforeParents = editor.parentMap(beforeDoc)
+      const result = editor.change('删除图层', draft => {
+        const removedIds = new Set<string>()
+        const deleteSubtree = (id: string) => {
+          if (removedIds.has(id)) return
+          removedIds.add(id)
+          const target = draft.nodes[id]
+          if (target) {
+            for (const childId of target.children) deleteSubtree(childId)
+            delete draft.nodes[id]
+          }
+        }
+        const parentId = beforeParents.get(layer.id)
+        const siblings = parentId && draft.nodes[parentId]
+          ? draft.nodes[parentId].children
+          : draft.pages.find(p => p.id === (parentId ?? page))?.children
+        if (siblings) {
+          const idx = siblings.indexOf(layer.id)
+          if (idx >= 0) siblings.splice(idx, 1)
+        }
+        deleteSubtree(layer.id)
+        cleanupDeletedPathNodes(beforeDoc, draft, beforeParents, removedIds)
+        if (parentId) pruneEmptyGroups(draft, beforeParents, [parentId])
+      }, [])
+      if (result.status !== 'committed') return false
+      editor.set({ tool: 'select', editingVertex: null, editingVertices: [], editingHandle: null })
       return true
     }
-    editor.updatePointNetwork(layer.id, healed.network, healed.survivors, '删除矢量节点',
-      nextRadii !== undefined
-        ? (draft, target) => setSketchNodeBinding(draft, target, 'sketchPointCornerRadii', JSON.stringify(nextRadii))
+    return editor.updatePointNetwork(layer.id, healed.network, healed.survivors, '删除矢量节点',
+      healed.openedPath || nextRadii !== undefined
+        ? (draft, target) => {
+          if (healed.openedPath) setSketchNodeBinding(draft, target, 'sketchOpenPath', 'true')
+          if (nextRadii !== undefined) setSketchNodeBinding(draft, target, 'sketchPointCornerRadii', JSON.stringify(nextRadii))
+        }
         : undefined)
-    return true
   }
   const deletedIndex = sourceNetwork.vertices.findIndex(v => v.id === vertex)
   let healed: Network
@@ -822,14 +921,13 @@ export function deleteSketchInteriorAnchor(editor: Editor): boolean {
   const nextRadii = existingRadii !== undefined && deletedIndex >= 0
     ? existingRadii.filter((_, index) => index !== deletedIndex)
     : undefined
-  editor.updatePointNetwork(layer.id, healed, [orderedEdges[outgoing].to], '删除矢量节点',
+  return editor.updatePointNetwork(layer.id, healed, [orderedEdges[outgoing].to], '删除矢量节点',
     openedClosedTriangle || nextRadii !== undefined
       ? (draft, target) => {
         if (openedClosedTriangle) setSketchNodeBinding(draft, target, 'sketchOpenPath', 'true')
         if (nextRadii !== undefined) setSketchNodeBinding(draft, target, 'sketchPointCornerRadii', JSON.stringify(nextRadii))
       }
       : undefined)
-  return true
 }
 
 type SketchLayerDeletionPlan =
@@ -892,6 +990,7 @@ function planSketchLayerDeletion(
     network: healed.network,
     selected: healed.survivors,
     ...(nextRadii !== undefined ? { nextRadii } : {}),
+    ...(healed.openedPath ? { openedPath: true } : {}),
   }
 }
 
@@ -909,7 +1008,9 @@ function deleteSketchInteriorAnchors(editor: Editor): boolean {
   for (const layerId of selection) {
     if (!top.has(layerId)) continue
     const layer = live.nodes[layerId]
-    if (!layer || (layer.vectorGeometry && !layer.vectorGeometry.cornerSource)) continue
+    if (!layer || layer.instanceOrigin || isSketchHotspot(live, layer) ||
+        isEffectivelyLocked(live, layerId, liveParents) ||
+        (layer.vectorGeometry && !layer.vectorGeometry.cornerSource)) continue
     const editableKind = layer.kind === 'vector' ||
       ['rectangle', 'ellipse', 'polygon', 'star', 'line'].includes(layer.kind)
     if (!editableKind) continue
@@ -964,9 +1065,6 @@ function deleteSketchInteriorAnchors(editor: Editor): boolean {
       }
     }
     const pageId = editor.state.page
-    const rawMetadata = draft.designSystem?.sketchContainers?.nodeMetadata
-    const nodeMetadata = rawMetadata && typeof rawMetadata === 'object' && !Array.isArray(rawMetadata)
-      ? (rawMetadata as Record<string, unknown>) : undefined
     const affectedParents = new Set<string>()
     const removedIds = new Set<string>()
     const deleteSubtree = (id: string) => {
@@ -977,7 +1075,6 @@ function deleteSketchInteriorAnchors(editor: Editor): boolean {
         for (const childId of target.children) deleteSubtree(childId)
         delete draft.nodes[id]
       }
-      if (nodeMetadata && id in nodeMetadata) delete nodeMetadata[id]
     }
     for (const layerId of removed) {
       const parentId = parents.get(layerId)
@@ -992,25 +1089,7 @@ function deleteSketchInteriorAnchors(editor: Editor): boolean {
       deleteSubtree(layerId)
     }
     if (removedIds.size) {
-      for (const node of Object.values(draft.nodes)) {
-        const sourceId = readSketchNodeBinding(draft, node, 'sketchTextPathSource')
-        if (sourceId && removedIds.has(sourceId)) {
-          deleteSketchNodeBinding(draft, node, 'sketchTextPathSource')
-        }
-      }
-      if (nodeMetadata) {
-        for (const [id, entry] of Object.entries(nodeMetadata)) {
-          if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
-          const bindings = (entry as { bindings?: Record<string, unknown> }).bindings
-          if (!bindings || typeof bindings !== 'object' || Array.isArray(bindings)) continue
-          const sourceId = bindings.sketchTextPathSource
-          if (typeof sourceId === 'string' && removedIds.has(sourceId)) {
-            delete bindings.sketchTextPathSource
-            if (!Object.keys(bindings).length) delete (entry as { bindings?: unknown }).bindings
-            if (!Object.keys(entry).length) delete nodeMetadata[id]
-          }
-        }
-      }
+      cleanupDeletedPathNodes(live, draft, parents, removedIds)
     }
     if (affectedParents.size) pruneEmptyGroups(draft, parents, affectedParents)
   }, remainingSelection, removed.length ? undefined : (remainingSelection.length ? remainingSelection : selection), 'user', undefined, undefined, false, undefined, pointEdit)
@@ -1032,7 +1111,10 @@ export function commitSketchEdgeInsert(
   if (editor.readOnly) return false
   const { doc, page } = editor.state
   const layer = doc.nodes[layerId]
-  if (!layer || isProtectedPathTarget(doc, page, layerId, editor.parentMap(doc))) return false
+  const parents = editor.parentMap(doc)
+  if (!layer || layer.instanceOrigin || isSketchHotspot(doc, layer) ||
+      isProtectedPathTarget(doc, page, layerId, parents) ||
+      isEffectivelyLocked(doc, layerId, parents)) return false
   let source: Network
   try { source = editablePointNetwork(layer, true) } catch (error) { void error; return false }
   const radii = readPointCornerRadiiForNode(editor.state.doc, layer)
@@ -1054,10 +1136,12 @@ export function commitSketchEdgeInsert(
 /** Split the hit segment at its midpoint while retaining the authored
  * traversal order, point corner radii, and the selected fill regions. */
 export function insertSketchSegmentMidpoint(editor: Editor, layer: DesignNode, edgeId: string): boolean {
+  const parents = editor.parentMap(editor.state.doc)
   if (editor.readOnly || !SCISSORS_KINDS.has(layer.kind) || layer.children.length || layer.instance || layer.instanceOrigin ||
       layer.component || layer.componentSet || layer.booleanOperation || layer.vectorBrush ||
-      layer.dynamicStroke || editor.state.busy || editor.interactionActive ||
-      isProtectedPathTarget(editor.state.doc, editor.state.page, layer.id, editor.parentMap(editor.state.doc)) ||
+      layer.dynamicStroke || isSketchHotspot(editor.state.doc, layer) || editor.state.busy || editor.interactionActive ||
+      isProtectedPathTarget(editor.state.doc, editor.state.page, layer.id, parents) ||
+      isEffectivelyLocked(editor.state.doc, layer.id, parents) ||
       !commitPendingEdits(editor) || editor.state.doc.nodes[layer.id] !== layer) return false
   let source: Network
   try { source = editablePointNetwork(layer, true) } catch { return false }
@@ -1469,6 +1553,8 @@ export function joinSelectionPaths(editor: Editor): boolean {
       ...(edge.c2 ? { c2: local(edge.c2) } : {}),
     })),
   }
+  const beforeDoc = editor.state.doc
+  const beforeParents = editor.parentMap(beforeDoc)
   const result = editor.change('连接路径', doc => {
     const siblings = doc.nodes[parentId]?.children ?? doc.pages.find(item => item.id === page)!.children
     const kept = doc.nodes[retained.id]
@@ -1498,13 +1584,14 @@ export function joinSelectionPaths(editor: Editor): boolean {
       }
     }
     if (joinedRadii !== undefined) setSketchNodeBinding(doc, kept, 'sketchPointCornerRadii', JSON.stringify(joinedRadii))
-    const metadata = doc.designSystem?.sketchContainers?.nodeMetadata as Record<string, unknown> | undefined
+    const droppedIds = new Set<string>()
     for (const id of dropped) {
-      if (metadata && id in metadata) delete metadata[id]
+      droppedIds.add(id)
       const at = siblings.indexOf(id)
       if (at >= 0) siblings.splice(at, 1)
       delete doc.nodes[id]
     }
+    cleanupDeletedPathNodes(beforeDoc, doc, beforeParents, droppedIds)
   }, [retained.id])
   return result.status === 'committed'
 }

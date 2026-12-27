@@ -5,6 +5,7 @@ import { protectedPageIds, userPages } from '../../fig-document'
 import { allParents } from '../../geometry'
 import { clearNonLayoutSizing } from '../../layout-sizing'
 import { node as createNode, uid, type DesignDocument, type DesignNode } from '../../model'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from '../../protected-node'
 import { canChangeSketchContainer } from '../../sketch-sections'
 import { readSketchNodeBinding, setSketchNodeBinding, deleteSketchNodeBinding } from '../../sketch-node-bindings'
 import { SKETCH_INACTIVE_SPECS, SKETCH_VARIANT_PROPERTIES, variantMembers, variantOwner } from '../../sketch-variants'
@@ -25,9 +26,27 @@ const validLabel = (value: unknown): value is string =>
 
 function requireNode(doc: DesignDocument, raw: unknown, label = 'id') {
   const id = shortText(raw, label, 80)
+  if (!Object.hasOwn(doc.nodes, id)) throw new PluginApiError('not_found', 'Layer does not exist')
   const node = doc.nodes[id]
   if (!node) throw new PluginApiError('not_found', 'Layer does not exist')
   return node
+}
+
+function assertMutableNode(doc: DesignDocument, nodeId: string, parents = allParents(doc)) {
+  const seen = new Set<string>()
+  for (let cursor: string | undefined = nodeId; cursor && !seen.has(cursor); cursor = parents.get(cursor)) {
+    seen.add(cursor)
+    if (Object.hasOwn(doc.nodes, cursor) && doc.nodes[cursor].locked) {
+      throw new PluginApiError('locked', 'Layer or ancestor is locked')
+    }
+  }
+  const reason = protectedNodeReason(doc, nodeId, createProtectedNodeScope(doc, parents))
+  if (reason === 'library' || reason === 'page') {
+    throw new PluginApiError('protected_page', 'Cannot modify layers on a protected or read-only page')
+  }
+  if (reason === 'cycle') {
+    throw new PluginApiError('invalid_structure', 'Cyclic layer ancestry')
+  }
 }
 
 function isVariantSet(document: DesignDocument, node: DesignNode) {
@@ -172,34 +191,61 @@ function createVariantSet(document: DesignDocument, params: Record<string, unkno
     throw new PluginApiError('invalid_value', 'VariantSet index must be a nonnegative number')
   }
   let setId: string
+  const parents = allParents(document)
+  const protectedScope = createProtectedNodeScope(document, parents)
   if (layerIds.length) {
-    if (layerIds.some(id => !document.nodes[id]?.component)) {
+    if (layerIds.some(id => !Object.hasOwn(document.nodes, id) || !document.nodes[id]?.component)) {
       throw new PluginApiError('invalid_value', 'VariantSet layers must be Symbol Sources')
     }
+    for (const id of layerIds) {
+      const reason = protectedNodeReason(document, id, protectedScope)
+      if (reason === 'library' || reason === 'page') {
+        throw new PluginApiError('protected_page', 'Cannot create a VariantSet from protected or read-only library layers')
+      }
+    }
     let page = pageId
-    if (parentId && document.pages.some(page => page.id === parentId)) page = parentId
-    else if (parentId && document.nodes[parentId]) {
+    if (parentId && document.pages.some(page => page.id === parentId)) {
+      if (isProtectedPage(document, parentId)) {
+        throw new PluginApiError('protected_page', 'Cannot create a VariantSet on a protected or read-only page')
+      }
+      page = parentId
+    } else if (parentId && Object.hasOwn(document.nodes, parentId)) {
+      const parentReason = protectedNodeReason(document, parentId, protectedScope)
+      if (parentReason === 'library' || parentReason === 'page') {
+        throw new PluginApiError('protected_page', 'Cannot create a VariantSet inside a protected or read-only layer')
+      }
       let at: string | undefined = parentId
-      const parents = allParents(document)
-      while (at && document.nodes[at]) at = parents.get(at)
+      while (at && Object.hasOwn(document.nodes, at)) at = parents.get(at)
       if (at) page = at
     } else if (parentId) throw new PluginApiError('not_found', 'VariantSet parent does not exist')
+    if (isProtectedPage(document, page)) {
+      throw new PluginApiError('protected_page', 'Cannot create a VariantSet on a protected or read-only page')
+    }
     const destination = parentId || index !== undefined ? { ...(parentId ? { parentId } : {}), ...(index !== undefined ? { index } : {}) } : undefined
     setId = combineVariantSet(document, layerIds, page, 'en', destination)
     const set = document.nodes[setId]
     set.name = name
     if (params.properties !== undefined) writeProperties(document, set, params.properties)
   } else {
-    const parents = allParents(document)
     let parentNode: DesignNode | undefined
     if (parentId) {
-      if (document.pages.some(page => page.id === parentId)) parentNode = undefined
-      else {
-        parentNode = document.nodes[parentId]
+      if (document.pages.some(page => page.id === parentId)) {
+        if (isProtectedPage(document, parentId)) {
+          throw new PluginApiError('protected_page', 'Cannot create a VariantSet on a protected or read-only page')
+        }
+        parentNode = undefined
+      } else {
+        parentNode = Object.hasOwn(document.nodes, parentId) ? document.nodes[parentId] : undefined
         if (!parentNode || (parentNode.kind !== 'section' && !isVariantSet(document, parentNode))) {
           throw new PluginApiError('invalid_value', 'VariantSet parent must be a Page or Section')
         }
+        assertMutableNode(document, parentNode.id, parents)
       }
+    }
+    const pageParent = parentId ? document.pages.find(page => page.id === parentId) : undefined
+    const fallbackPage = document.pages.find(page => page.id === pageId) ?? document.pages[0]
+    if (!parentNode && isProtectedPage(document, (pageParent ?? fallbackPage).id)) {
+      throw new PluginApiError('protected_page', 'Cannot create a VariantSet on a protected or read-only page')
     }
     const set = createNode('section', 0, 0, 100, 100)
     set.id = uid()
@@ -207,13 +253,12 @@ function createVariantSet(document: DesignDocument, params: Record<string, unkno
     set.fills = []
     set.componentSet = true
     document.nodes[set.id] = set
-    const pageParent = parentId ? document.pages.find(page => page.id === parentId) : undefined
-    if (pageParent) {
-      pageParent.children.push(set.id)
-    } else if (parentNode) parentNode.children.push(set.id)
-    else {
-      const page = document.pages.find(page => page.id === pageId) ?? document.pages[0]
-      page.children.push(set.id)
+    const targetChildren = pageParent ? pageParent.children : parentNode ? parentNode.children : fallbackPage.children
+    if (index !== undefined) {
+      const slot = Math.min(index, targetChildren.length)
+      targetChildren.splice(slot, 0, set.id)
+    } else {
+      targetChildren.push(set.id)
     }
     if (params.properties !== undefined) writeProperties(document, set, params.properties)
     setId = set.id
@@ -323,11 +368,7 @@ function resetOverride(document: DesignDocument, params: Record<string, unknown>
     throw new PluginApiError('invalid_kind', 'reset requires a directly attached SymbolInstance')
   }
   const parents = allParents(document)
-  for (let cursor: string | undefined = instance.id; cursor; cursor = parents.get(cursor)) {
-    if (document.nodes[cursor]?.locked) {
-      throw new PluginApiError('locked', 'SymbolInstance or parent is locked')
-    }
-  }
+  assertMutableNode(document, instance.id, parents)
   const overrideId = shortText(params.overrideId, 'overrideId', 512)
   const row = listSketchInstanceOverrides(document, instance.id).find(item => item.id === overrideId)
   if (!row) throw new PluginApiError('not_found', 'Override does not exist on this instance')
@@ -419,6 +460,7 @@ function executeCompat(document: DesignDocument, body: Record<string, unknown>, 
   const action = typeof body.action === 'string' ? body.action : ''
   if (action === 'setLayerFlag') {
     const node = requireNode(document, body.id)
+    assertMutableNode(document, node.id)
     const flag = typeof body.flag === 'string' ? body.flag : ''
     if (!['nameIsFixed'].includes(flag)) throw new PluginApiError('invalid_value', 'Unsupported Sketch layer flag')
     const value = boolean(body.value, 'value')
@@ -442,13 +484,17 @@ function executeCompat(document: DesignDocument, body: Record<string, unknown>, 
   if (action === 'createVariantSet') return createVariantSet(document, body, pageId)
   if (action === 'setVariantProperties') {
     const set = requireNode(document, body.id)
+    assertMutableNode(document, set.id)
     if (!isVariantSet(document, set)) throw new PluginApiError('invalid_kind', 'Layer is not a VariantSet')
     return { id: set.id, properties: writeProperties(document, set, body.properties) }
   }
   if (action === 'resetOverride') return resetOverride(document, body)
   if (action === 'importTemplate') {
+    if (isProtectedPage(document, pageId)) {
+      throw new PluginApiError('protected_page', 'Cannot import a template onto a protected or read-only page')
+    }
     const templateId = shortText(body.templateId, 'templateId', 80)
-    const source = document.nodes[templateId]
+    const source = Object.hasOwn(document.nodes, templateId) ? document.nodes[templateId] : undefined
     if (!source?.sketchTemplate || source.instanceOrigin || source.instance || source.component || source.componentSet) {
       throw new PluginApiError('invalid_value', 'Frame or Graphic template is not available')
     }

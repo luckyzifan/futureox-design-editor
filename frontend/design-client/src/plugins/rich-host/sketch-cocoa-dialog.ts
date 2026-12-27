@@ -342,7 +342,7 @@ function __installSketchCocoaDialog(options) {
       cellAtRow_column: function (r, c) {
         const ri = Math.trunc(Number(r))
         const ci = Math.trunc(Number(c))
-        if (ri < 0 || ri >= state.rows || ci < 0 || ci >= state.cols) {
+        if (!Number.isFinite(ri) || !Number.isFinite(ci) || ri < 0 || ri >= state.rows || ci < 0 || ci >= state.cols) {
           throw new RangeError('invalid_value: NSMatrix cell index out of range')
         }
         return state.grid[ri][ci]
@@ -707,12 +707,16 @@ function __installSketchCocoaDialog(options) {
         const info = clampText(this.informativeText, 500)
         const extracted = alertState.accessoryView ? extractAlertForm(alertState.accessoryView) : { fields: [], controls: [] }
         const buttons = this._buttons.slice(0, MAX_BUTTONS)
+        const explicitCancelIndex = buttons.findIndex(function (label) {
+          return String(label).trim().toLowerCase() === 'cancel'
+        })
+        const cancelIndex = explicitCancelIndex >= 0
+          ? explicitCancelIndex
+          : (buttons.length >= 2 ? buttons.length - 1 : 1)
         if (extracted.fields.length > 0) {
-          // A trailing literal Cancel button maps to the host prompt's cancel
-          // action; with three or more buttons the middle choices stay
-          // unreachable in the bounded form prompt (#5579 limitation).
-          const cancelIndex = buttons.length >= 3 && String(buttons[buttons.length - 1]).toLowerCase() === 'cancel'
-            ? buttons.length - 1 : 1
+          // A literal Cancel button (or otherwise the trailing dismissal button)
+          // maps to the host prompt's cancel action so cancellation never fires
+          // an intermediate action button on 3+ button dialogs (#5579, #7796).
           let syncResult
           try {
             syncResult = host('promptInputSync', {
@@ -755,7 +759,7 @@ function __installSketchCocoaDialog(options) {
                 possibleValues: buttons,
                 initialValue: buttons[0],
                 confirmLabel: buttons[0],
-                cancelLabel: buttons[1],
+                cancelLabel: buttons[cancelIndex],
               },
             })
           } catch (error) {
@@ -767,7 +771,7 @@ function __installSketchCocoaDialog(options) {
           }
           const outcome = syncResult.outcome
           if (!outcome || !outcome.ok) {
-            if (outcome && outcome.code === 'user_cancelled') return globalThis.NSAlertSecondButtonReturn
+            if (outcome && outcome.code === 'user_cancelled') return globalThis.NSAlertFirstButtonReturn + cancelIndex
             throw new Error(((outcome && outcome.code) || 'ui_input_unavailable') + ': ' + ((outcome && outcome.message) || 'Interactive confirmation dialog failed'))
           }
           const chosenIndex = buttons.indexOf(outcome.value)

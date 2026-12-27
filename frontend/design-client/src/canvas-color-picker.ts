@@ -16,7 +16,8 @@ import { recentColorsStore } from './recent-colors'
 import { isEffectivelyLocked } from './layer-lock'
 import { allParents, type ParentMap } from './geometry'
 import { disabledOverrideFields } from './disabled-override-fields'
-import { createProtectedNodeScope, protectedNodeReason } from './protected-node'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
+import { editableOwnsKeyboard, isCompositionKey } from './modal-keyboard'
 import { displaySurfaceSpaceCode } from './kernel/display-presentation-plan'
 import { applySampledVariableToNode, sampleColorVariableAt, type SampledVariable } from './eyedropper-variables'
 import { isSketchInstanceTintPaint } from './sketch-tint-fills'
@@ -667,6 +668,10 @@ export async function pickSelectionColor(editor: Editor, signal?: AbortSignal, o
   if(!commitPendingEdits(editor))return
   const session=editor.sessionGeneration,version=editor.state.version,page=editor.state.page,
     ids=editor.topSelection(true),hasSelection=editor.state.selection.length>0,selection=editor.state.selection.join(',')
+  if (hasSelection && (editor.readOnly || isProtectedPage(editor.state.doc, page))) {
+    editor.notify(pickerText('当前文档为只读模式，无法修改图层颜色', 'Read-only document cannot be modified with the eyedropper'), { key: 'eyedropperReadOnly' })
+    return
+  }
   const requestPromise = requestCanvasColor(editor, signal)
   const owner = pending.get(editor)
   if (owner) owner.selectionTarget = true
@@ -691,6 +696,10 @@ export async function pickSelectionColor(editor: Editor, signal?: AbortSignal, o
     else throw new Error(pickerText('当前环境不能写入剪贴板', 'Clipboard write is unavailable in this environment'))
     recentColorsStore.record(picked)
     if(session===editor.sessionGeneration&&page===editor.state.page)editor.notify(pickerText(`已复制 ${text}`, `Copied ${text}`))
+    return
+  }
+  if (editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page)) {
+    editor.notify(pickerText('当前文档为只读模式，无法修改图层颜色', 'Read-only document cannot be modified with the eyedropper'), { key: 'eyedropperReadOnly' })
     return
   }
   const paintTargets = samplePaintTargetIds(editor, ids)
@@ -1437,12 +1446,13 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
     const move=(event:PointerEvent)=>{
       if(editor.state.tool!=='eyedropper'||!host.current)return
       const currentDrag = syncActiveDrag()
+      if (!currentDrag && event.isPrimary === false) return
       if (currentDrag && (currentDrag.released || event.pointerId !== currentDrag.pointerId)) return
       if(!currentDrag && (spaceDown||!isCanvasColorSampleTarget(host.current,event.target))){queued=null;setHover(null);return}
       preview(event.clientX,event.clientY)
     }
     const down=(event:PointerEvent)=>{
-      if(editor.state.tool!=='eyedropper'||event.button!==0||!host.current)return
+      if(editor.state.tool!=='eyedropper'||event.button!==0||event.isPrimary===false||!host.current)return
       if(spaceDown)return
       syncActiveDrag()
       const target=event.target
@@ -1500,6 +1510,13 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
       // own target field and preview lease; never hijack Shift-click or drag
       // previews onto the selected layer's fills.
       const scopedCallbackRequest = !!activeReq && !activeReq.selectionTarget
+      if (!scopedCallbackRequest && editor.state.selection.length > 0 && (editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page))) {
+        if (drag) finishDrag(false)
+        cancelCanvasColorPicker(editor)
+        if (editor.state.tool === 'eyedropper') editor.set({ tool: 'select' })
+        editor.notify(pickerText('当前文档为只读模式，无法修改图层颜色', 'Read-only document cannot be modified with the eyedropper'), { key: 'eyedropperReadOnly' })
+        return
+      }
       if (!scopedCallbackRequest && interfacePreference.getSnapshot().uiMode === 'sketch' && event.shiftKey) {
         let variable: SampledVariable | undefined
         try { variable = sampleColorVariableAt(editor, host.current, event.clientX, event.clientY) } catch (error) { void error; variable = undefined }
@@ -1698,17 +1715,22 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
       finishDrag(false)
     }
     const key=(event:KeyboardEvent)=>{
-      if(event.code==='Space'||event.key===' '){spaceDown=true;queued=null;setHover(null);return}
+      if(isCompositionKey(event))return
+      const hasModifier = event.ctrlKey || event.metaKey || event.altKey
       const lease=pending.get(editor)?.lease
       if(lease && (event.target as Element)?.closest?.('[data-property-preview]'))return
+      const editingInput = editableOwnsKeyboard(event.target)
+      if((event.code==='Space'||event.key===' ')&&!hasModifier&&!editingInput){spaceDown=true;queued=null;setHover(null);return}
       const currentDrag = syncActiveDrag()
-      if (currentDrag && event.key === 'Escape') {
+      if (currentDrag && event.key === 'Escape' && !hasModifier) {
         event.preventDefault(); event.stopImmediatePropagation()
         finishDrag(false)
         return
       }
-      if(lease && event.key==='Escape') {event.preventDefault();event.stopImmediatePropagation();cancelCanvasColorPicker(editor);return}
+      if(lease && event.key==='Escape' && !hasModifier) {event.preventDefault();event.stopImmediatePropagation();cancelCanvasColorPicker(editor);return}
+      if(editingInput || hasModifier)return
       if(editor.state.tool==='eyedropper'&&host.current&&(event.key.startsWith('Arrow')||event.key==='Enter')){
+        if(event.shiftKey)return
         event.preventDefault();event.stopImmediatePropagation()
         const r=host.current.getBoundingClientRect(),p=pointer.current||{x:r.left+r.width/2,y:r.top+r.height/2}
         if(event.key==='Enter')void sample(p.x,p.y)
@@ -1729,7 +1751,7 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
     const keyup=(event:KeyboardEvent)=>{if(event.code==='Space'||event.key===' ')spaceDown=false}
     const blur=()=>{spaceDown=false;if(drag)finishDrag(false)}
     const wheel=(event:WheelEvent)=>{
-      if (editor.state.tool !== 'eyedropper' || spaceDown) return
+      if (editor.state.tool !== 'eyedropper' || spaceDown || event.ctrlKey || event.metaKey) return
       const targetNode = event.target instanceof Node ? event.target : null
       if (targetNode && host.current && !host.current.contains(targetNode)) return
       const delta = event.deltaY || event.deltaX

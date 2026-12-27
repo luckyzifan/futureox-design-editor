@@ -72,7 +72,7 @@ export class NavigationInputTrace implements Sink {
     for (let i = this.entries.length - 1; i >= 0; i--) {
       const entry = this.entries[i]
       if (entry.view !== view) continue
-      if (this.journal.recording && entry.generation !== this.journal.generation) return {}
+      if (entry.generation !== this.journal.generation) return {}
       return { inputSequence: entry.inputSequence, inputAt: entry.inputAt, inputTimeOrigin: entry.inputTimeOrigin,
         inputAgeMs: Math.max(0, this.now() - entry.inputAt) }
     }

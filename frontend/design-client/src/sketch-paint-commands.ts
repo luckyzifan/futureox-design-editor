@@ -1,14 +1,35 @@
 import type { Editor } from './engine'
 import { equalValue } from './document-patch'
 import { cloneValue } from './draft'
-import { interfacePreference } from './interface-preference'
+import { interfacePreference, type InterfaceLocale } from './interface-preference'
 import { isEffectivelyLocked } from './layer-lock'
 import { paint, stroke, uid, type DesignDocument, type DesignNode, type Paint, type Stroke } from './model'
 import { isPaintOverrideDisabled } from './node-edit-guards'
+import { commitPendingEdits } from './pending-edits'
 import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { linkedLayerStyle } from './sketch-layer-style'
 import { linkedTextStyle } from './sketch-shared-style'
 import { isPlainSketchGroupTintHost, SKETCH_INSTANCE_TINT_ID } from './sketch-tint-fills'
+
+function normalizePaintColor(color: string): string {
+  return color.trim().toLowerCase()
+}
+
+const SWAP_PAINTS_LABEL: Record<InterfaceLocale, string> = {
+  'zh-CN': '交换填充和描边',
+  en: 'Swap Fill and Stroke',
+}
+
+const TOGGLE_PAINT_LABELS: Record<'hide' | 'restore', Record<PaintStack, Record<InterfaceLocale, string>>> = {
+  hide: {
+    fills: { 'zh-CN': '隐藏填充', en: 'Hide Fills' },
+    strokes: { 'zh-CN': '隐藏描边', en: 'Hide Borders' },
+  },
+  restore: {
+    fills: { 'zh-CN': '恢复填充', en: 'Restore Fills' },
+    strokes: { 'zh-CN': '恢复描边', en: 'Restore Borders' },
+  },
+}
 
 type UniformTextRunPaint = {
   color: string
@@ -32,14 +53,21 @@ function uniformTextRunPaint(node: DesignNode): UniformTextRunPaint | undefined 
   const runs = node.textRuns
   if (!runs?.length) return undefined
   let shared: string | undefined
+  let sharedNormalized: string | undefined
   let sharedVariable: string | undefined
   let variableConsistent = true
   let sawColoredRun = false
   for (let index = 0; index < runs.length; index++) {
     const run = runs[index]
     if (run.color === undefined) continue
-    if (shared === undefined) shared = run.color
-    else if (shared !== run.color) return 'mixed'
+    const trimmed = run.color.trim()
+    const normalized = trimmed.toLowerCase()
+    if (sharedNormalized === undefined) {
+      shared = trimmed
+      sharedNormalized = normalized
+    } else if (sharedNormalized !== normalized) {
+      return 'mixed'
+    }
     const binding = node.bindings?.[`textRuns.${index}.color`]
     if (!sawColoredRun) {
       sharedVariable = binding
@@ -48,11 +76,11 @@ function uniformTextRunPaint(node: DesignNode): UniformTextRunPaint | undefined 
       variableConsistent = false
     }
   }
-  if (shared === undefined) return undefined
+  if (shared === undefined || sharedNormalized === undefined) return undefined
   const coversAll = textRunsCoverAllCharacters(node)
   if (!coversAll) {
     const visibleFills = node.fills.filter(item => !isTint(item) && item.visible)
-    if (visibleFills.some(item => item.kind !== 'solid' || item.color !== shared)) return 'mixed'
+    if (visibleFills.some(item => item.kind !== 'solid' || normalizePaintColor(item.color) !== sharedNormalized)) return 'mixed'
   }
   return {
     color: shared,
@@ -212,11 +240,13 @@ function paintForBorder(paint: Paint, id: string, forceOpaqueGradient = false): 
     ...cloneValue(paint),
     id,
     visible: true,
-    opacity: gradient && (paint.opacity !== 1 || forceOpaqueGradient) ? 1 : paint.opacity,
+    opacity: forceOpaqueGradient && gradient ? 1 : paint.opacity,
   }
 }
 
 function swapNodePaints(node: DesignNode, doc?: DesignDocument) {
+  const uiMode = interfacePreference.getSnapshot().uiMode
+  const sketchMode = uiMode === 'sketch'
   const oldFills = node.fills
   const oldStrokes = node.strokes
   const runPaintInfo = uniformTextRunPaint(node)
@@ -299,7 +329,7 @@ function swapNodePaints(node: DesignNode, doc?: DesignDocument) {
     if (sourceFill === undefined) continue
     const targetIndex = nextStrokes.length
     const sourcePaint = oldFills[sourceFill]
-    const dropOpacity = isGradientPaint(sourcePaint) &&
+    const dropOpacity = sketchMode && isGradientPaint(sourcePaint) &&
       (sourcePaint.opacity !== 1 || node.bindings?.[`fills.${sourceFill}.opacity`] !== undefined)
     fillTargets.set(sourceFill, { kind: 'strokes', index: targetIndex, ...(dropOpacity ? { dropOpacity: true } : {}) })
     strokeGeometryTargets.set(index, { kind: 'strokes', index: targetIndex })
@@ -307,7 +337,7 @@ function swapNodePaints(node: DesignNode, doc?: DesignDocument) {
     nextStrokes.push({
       ...cloneValue(border),
       visible: true,
-      paint: paintForBorder(sourcePaint, border.paint.id, dropOpacity),
+      paint: paintForBorder(sourcePaint, border.paint.id, sketchMode),
     })
   }
   if (useUniformRunAsFill && !uniformRunPlaced) {
@@ -322,12 +352,12 @@ function swapNodePaints(node: DesignNode, doc?: DesignDocument) {
     for (const sourceFill of pendingFillSources) {
       const base = stroke()
       const sourcePaint = oldFills[sourceFill]
-      const dropOpacity = isGradientPaint(sourcePaint) &&
+      const dropOpacity = sketchMode && isGradientPaint(sourcePaint) &&
         (sourcePaint.opacity !== 1 || node.bindings?.[`fills.${sourceFill}.opacity`] !== undefined)
       fillTargets.set(sourceFill, { kind: 'strokes', index: nextStrokes.length, ...(dropOpacity ? { dropOpacity: true } : {}) })
       nextStrokes.push({
         ...base,
-        paint: paintForBorder(sourcePaint, base.paint.id, dropOpacity),
+        paint: paintForBorder(sourcePaint, base.paint.id, sketchMode),
       })
     }
   }
@@ -338,7 +368,6 @@ function swapNodePaints(node: DesignNode, doc?: DesignDocument) {
   node.fills = nextFills
   node.strokes = nextStrokes
   if (!hasStrokes) delete node.strokeWeights
-  const uiMode = interfacePreference.getSnapshot().uiMode
   const linked = doc ? linkedLayerStyle(doc, node) : undefined
   const preserveSketchSharedStyle =
     !!linked &&
@@ -378,10 +407,12 @@ function swapNodePaints(node: DesignNode, doc?: DesignDocument) {
 }
 
 export function swapSelectionPaints(editor: Editor, rejection: string) {
+  if (!commitPendingEdits(editor)) return
   const targets = selectedPaintSwap(editor)
   if (!targets) { editor.notify(rejection); return }
   if (!targets.length) return
-  editor.change('交换填充和描边', draft => {
+  const { locale } = interfacePreference.getSnapshot()
+  editor.change(SWAP_PAINTS_LABEL[locale], draft => {
     for (const target of targets) {
       const node = draft.nodes[target.id]
       if (node) swapNodePaints(node, draft)
@@ -400,7 +431,9 @@ const hiddenPaint = new WeakMap<Editor, {
 /** Each row keeps its own enabled state when the selected stack is restored. */
 export function toggleSketchPaintVisibility(editor: Editor, stack: PaintStack) {
   if (editor.readOnly || editor.state.busy || editor.interactionActive) return
+  if (!commitPendingEdits(editor)) return
   const { doc, version, page } = editor.state
+  const { uiMode, locale } = interfacePreference.getSnapshot()
   const parents = editor.parentMap(doc)
   if (editor.selectionSplitsLocked() || editor.state.selection.some(id => doc.nodes[id] && isEffectivelyLocked(doc, id, parents))) {
     return
@@ -423,10 +456,9 @@ export function toggleSketchPaintVisibility(editor: Editor, stack: PaintStack) {
     return node.strokes
   }
   const targets = topIds.map(id => doc.nodes[id])
-    // A shared-style link never blocks the F shortcut: toggling paint
-    // visibility is a local override, so the fill stack always admits it and
-    // only a linked Figma stroke-style ref still excludes the border stack.
-    .filter((node): node is DesignNode => !!node && editableRows(node).length > 0 && (stack === 'fills' || !node.styleRefs?.[stack]))
+    // In Sketch mode both F and B toggle local paint visibility even when linked
+    // to a shared layer style; outside Sketch mode a linked stroke style ref stays excluded.
+    .filter((node): node is DesignNode => !!node && editableRows(node).length > 0 && (stack === 'fills' || uiMode === 'sketch' || !node.styleRefs?.[stack]))
   if (!targets.length || targets.some(node => isPaintOverrideDisabled(doc, node.id, parents, stack))) return
   const hide = targets.some(node => editableRows(node).some(row => row.visible))
   const changes = new Map<string, VisibilityRow[]>()
@@ -434,18 +466,27 @@ export function toggleSketchPaintVisibility(editor: Editor, stack: PaintStack) {
   for (const node of targets) {
     const rows = editableRows(node)
     if (hide) {
-      if (!rows.some(row => row.visible)) continue
       saved.set(node.id, rows.map(({ id, visible }) => ({ id, visible })))
+      if (!rows.some(row => row.visible)) continue
       changes.set(node.id, rows.map(({ id }) => ({ id, visible: false })))
     } else {
       const previous = remembered[stack].get(node.id)
       if (previous && previous.length === rows.length &&
-          previous.every(({ id }) => rows.some(row => row.id === id))) changes.set(node.id, previous)
-      else if (!rows.some(row => row.visible)) changes.set(node.id, rows.map(({ id }) => ({ id, visible: true })))
+          previous.every(({ id }) => rows.some(row => row.id === id))) {
+        if (previous.some(row => row.visible)) changes.set(node.id, previous)
+      } else if (!rows.some(row => row.visible)) {
+        changes.set(node.id, rows.map(({ id }) => ({ id, visible: true })))
+      }
+    }
+  }
+  if (!hide && !changes.size) {
+    for (const node of targets) {
+      const rows = editableRows(node)
+      if (!rows.some(row => row.visible)) changes.set(node.id, rows.map(({ id }) => ({ id, visible: true })))
     }
   }
   if (!changes.size) return
-  editor.updateProperties([...changes.keys()], node => {
+  editor.updateProperties([...changes.keys()], (node, draft) => {
     const next = changes.get(node.id)
     if (!next) return
     for (const row of node[stack]) {
@@ -453,7 +494,15 @@ export function toggleSketchPaintVisibility(editor: Editor, stack: PaintStack) {
       const state = next.find(({ id }) => id === row.id)
       if (state) row.visible = state.visible
     }
-  }, `${hide ? '隐藏' : '恢复'}${stack === 'fills' ? '填充' : '描边'}`)
+    if (stack === 'strokes' && uiMode === 'sketch' && node.styleRefs?.strokes && !node.instance && !node.instanceOrigin) {
+      delete node.styleRefs.strokes
+      if (!Object.keys(node.styleRefs).length) delete node.styleRefs
+      if (linkedLayerStyle(draft, node)) {
+        node.sketchLayerStyleOverridden = true
+        if (draft.schemaVersion < 26) draft.schemaVersion = 26
+      }
+    }
+  }, TOGGLE_PAINT_LABELS[hide ? 'hide' : 'restore'][stack][locale])
   if (editor.sessionGeneration !== session || editor.state.version !== version + 1) return
   if (hide) for (const [id, rows] of saved) remembered[stack].set(id, rows)
 }

@@ -54,7 +54,7 @@ function imageNode(name: string) {
   layer.name = name
   layer.fills = [{
     id: 'img-fill', kind: 'image', color: '#000000', opacity: 1, visible: true, angle: 0,
-    stops: [], image: 'data:image/png;base64,AA==', fit: 'cover', blend: 'normal',
+    stops: [], image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', fit: 'cover', blend: 'normal',
   }]
   return layer
 }

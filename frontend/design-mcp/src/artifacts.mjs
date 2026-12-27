@@ -2,9 +2,41 @@ import { randomUUID } from 'node:crypto'
 import { isRecord } from './framing.mjs'
 import { base64ByteLength } from './base64.mjs'
 const validBase64 = value => base64ByteLength(value) > 0
-const unavailable = message => Object.assign(new Error(`${message}; narrow or split the export and retry. No export bytes were returned inline.`), { code: 'artifact_unavailable' })
+const unavailable = message => Object.assign(new Error(`${message}; narrow or split the export and retry. No export bytes were returned inline.`), { code: 'artifact_unavailable', exposeMessage: true })
 const jsonBytes = value => Buffer.byteLength(JSON.stringify(value))
 const previewMedia = { 'image/png': 'png', 'image/jpeg': 'jpeg', 'image/webp': 'webp', 'application/pdf': 'pdf' }
+const screenshotSummaryFields = new Set(['format', 'mimeType', 'width', 'height', 'scale', 'bytes', 'backend', 'renderer'])
+
+/** Verify magic header bytes without decoding the full multi-megabyte payload. */
+function validMediaHeader(mimeType, base64Data) {
+  if (!validBase64(base64Data)) return false
+  const head = Buffer.from(base64Data.slice(0, 16), 'base64')
+  if (mimeType === 'image/png') {
+    return head.length >= 8 && head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47 &&
+      head[4] === 0x0d && head[5] === 0x0a && head[6] === 0x1a && head[7] === 0x0a
+  }
+  if (mimeType === 'image/jpeg') {
+    return head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff
+  }
+  if (mimeType === 'image/webp') {
+    return head.length >= 12 && head.toString('ascii', 0, 4) === 'RIFF' && head.toString('ascii', 8, 12) === 'WEBP'
+  }
+  if (mimeType === 'application/pdf') {
+    return head.length >= 5 && head.toString('ascii', 0, 5) === '%PDF-'
+  }
+  return false
+}
+
+function trimScreenshotSummary(screenshot) {
+  const summary = {}
+  for (const [key, value] of Object.entries(screenshot)) {
+    if (!screenshotSummaryFields.has(key)) continue
+    if (typeof value === 'string' && value.length <= 128) summary[key] = value
+    else if (typeof value === 'number' && Number.isFinite(value)) summary[key] = value
+    else if (typeof value === 'boolean') summary[key] = value
+  }
+  return summary
+}
 
 const designFilesFormat = 'futureox.design-files.v1'
 const designFileTypes = new Map([
@@ -53,7 +85,7 @@ export function previewImage(response, maxBytes = 256 * 1024) {
   const prefix = `data:${preview.mimeType};base64,`
   if (!preview.dataUrl.startsWith(prefix)) return
   const data = preview.dataUrl.slice(prefix.length)
-  if (!data || data.length > maxBytes || !validBase64(data)) return
+  if (!data || data.length > maxBytes || !validMediaHeader(preview.mimeType, data)) return
   const image = { type: 'image', data, mimeType: preview.mimeType }
   // `data` is canonical base64 and mimeType is ASCII, so replacing the empty
   // string with `data` adds exactly `data.length` UTF-8 bytes without copying.
@@ -158,7 +190,7 @@ export class ArtifactResources {
     } else if (result.format === 'futureox.design-preview.v1') {
       if (!Object.hasOwn(previewMedia, result.mimeType) || typeof result.dataUrl !== 'string') throw unavailable('The backend returned invalid preview media')
       const prefix = `data:${result.mimeType};base64,`, data = result.dataUrl.slice(prefix.length)
-      if (!result.dataUrl.startsWith(prefix) || !data || !validBase64(data)) throw unavailable('The backend returned invalid preview data')
+      if (!result.dataUrl.startsWith(prefix) || !data || !validMediaHeader(result.mimeType, data)) throw unavailable('The backend returned invalid preview data')
       candidates.push({ field: 'dataUrl', name: `preview.${previewMedia[result.mimeType]}`, mimeType: result.mimeType, encoding: 'data-url', blob: data })
       delete metadata.dataUrl
     }
@@ -172,7 +204,7 @@ export class ArtifactResources {
       }
       const prefix = `data:${screenshotMime};base64,`
       const data = screenshot.dataUrl.slice(prefix.length)
-      if (!screenshot.dataUrl.startsWith(prefix) || !data || !validBase64(data)) {
+      if (!screenshot.dataUrl.startsWith(prefix) || !data || !validMediaHeader(screenshotMime, data)) {
         throw unavailable('The backend returned invalid preview data')
       }
       candidates.push({
@@ -194,15 +226,18 @@ export class ArtifactResources {
       if (Buffer.byteLength(snapshot) > metadataBytes) {
         candidates.push({ field: '$metadata', name: 'metadata.json', mimeType: 'application/json', encoding: 'json', text: snapshot })
         const keep = new Set(['id', 'name', 'schemaVersion', 'nodeCount'])
-        if (jsonBytes(metadata.pages ?? []) <= 16 * 1024) keep.add('pages')
+        if (jsonBytes(metadata.pages ?? []) <= Math.min(16 * 1024, metadataBytes)) keep.add('pages')
         for (const key of Object.keys(metadata)) if (!keep.has(key)) delete metadata[key]
       }
     }
     if (!candidates.length) return { value: response, links: [] }
-    if (!candidates.some(candidate => candidate.field === '$metadata') && jsonBytes(metadata) > metadataBytes) {
+    const estimatedResourceEnvelopeBytes = (candidates.length + 1) * 180 + 48
+    if (!candidates.some(candidate => candidate.field === '$metadata') &&
+        (jsonBytes(metadata) > metadataBytes || jsonBytes(metadata) + estimatedResourceEnvelopeBytes > metadataBytes)) {
       candidates.push({ field: '$metadata', name: 'metadata.json', mimeType: 'application/json', encoding: 'json', text: JSON.stringify(metadata) })
       const keep = new Set(['format', 'language', 'nativeFormat', 'encoding', 'mimeType', 'filename', 'bytes', 'schemaVersion', 'lossless', 'fidelity', 'sourceDocumentId', 'documentId', 'pageId', 'session', 'revision', 'width', 'height', 'scale', 'bounds', 'backend', 'renderer', 'screenshot', 'target', 'assetCount', 'sourceNodeCount', 'options', 'precisionLossy'])
       for (const key of Object.keys(metadata)) if (!keep.has(key)) delete metadata[key]
+      if (isRecord(metadata.screenshot)) metadata.screenshot = trimScreenshotSummary(metadata.screenshot)
     }
     const prepared = candidates.map(candidate => {
       const blob = candidate.blob
@@ -237,6 +272,25 @@ export class ArtifactResources {
     }
     metadata.resourceOnly = true
     metadata.resources = prepared.map(({ resource, field, encoding }) => ({ field, encoding, uri: resource.uri, mimeType: resource.mimeType, bytes: resource.size }))
+    if (response.method !== 'document.get' && candidates.some(candidate => candidate.field === '$metadata') && jsonBytes(metadata) > metadataBytes) {
+      // Full metadata is already safely stored in $metadata; trim inline kept fields
+      // (starting with nested objects like screenshot/options/bounds/target) so inline
+      // output stays bounded under metadataBytes as tightly as possible.
+      const dropPriority = ['screenshot', 'options', 'bounds', 'target']
+      for (const key of dropPriority) {
+        if (jsonBytes(metadata) <= metadataBytes) break
+        if (Object.hasOwn(metadata, key)) delete metadata[key]
+      }
+      if (jsonBytes(metadata) > metadataBytes) {
+        const remaining = Object.keys(metadata)
+          .filter(key => key !== 'resourceOnly' && key !== 'resources')
+          .sort((a, b) => jsonBytes(metadata[b]) - jsonBytes(metadata[a]))
+        for (const key of remaining) {
+          if (jsonBytes(metadata) <= metadataBytes) break
+          delete metadata[key]
+        }
+      }
+    }
     return { commit, value: { ...response, result: metadata }, links: prepared.map(({ resource }) => ({ type: 'resource_link', ...resource })) }
   }
 

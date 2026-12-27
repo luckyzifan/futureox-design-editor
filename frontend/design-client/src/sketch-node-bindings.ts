@@ -46,10 +46,21 @@ export function hasSketchLayoutMetadata(document: DesignDocument, nodeId: string
   return sketchLayoutReceiptBindings.some(key => typeof bindings[key] === 'string')
 }
 
+const knownHotspotNodes = new WeakSet<DesignNode>()
+
+export function isKnownSketchHotspotNode(node: DesignNode | undefined): boolean {
+  if (!node) return false
+  return node.bindings?.sketchSourceHotspot === 'true' || knownHotspotNodes.has(node)
+}
+
 export function readSketchNodeBinding(document: DesignDocument, node: DesignNode, key: string): string | undefined {
   const metadata = document.designSystem?.sketchContainers?.nodeMetadata as
     Record<string, { bindings?: Record<string, unknown> }> | undefined
   const value = node.bindings?.[key] ?? metadata?.[node.id]?.bindings?.[key]
+  if (key === 'sketchSourceHotspot') {
+    if (value === 'true') knownHotspotNodes.add(node)
+    else knownHotspotNodes.delete(node)
+  }
   return typeof value === 'string' ? value : undefined
 }
 
@@ -57,6 +68,10 @@ export function setSketchNodeBinding(document: DesignDocument, node: DesignNode,
   if (node.bindings) {
     delete node.bindings[key]
     if (!Object.keys(node.bindings).length) delete node.bindings
+  }
+  if (key === 'sketchSourceHotspot') {
+    if (value === 'true') knownHotspotNodes.add(node)
+    else knownHotspotNodes.delete(node)
   }
   const system = (document.designSystem ??= emptySystem())
   const containers = (system.sketchContainers ??= {})
@@ -71,6 +86,7 @@ export function deleteSketchNodeBinding(document: DesignDocument, node: DesignNo
     delete node.bindings[key]
     if (!Object.keys(node.bindings).length) delete node.bindings
   }
+  if (key === 'sketchSourceHotspot') knownHotspotNodes.delete(node)
   const metadata = document.designSystem?.sketchContainers?.nodeMetadata as
     Record<string, { bindings?: Record<string, unknown> }> | undefined
   if (metadata?.[node.id]?.bindings) {

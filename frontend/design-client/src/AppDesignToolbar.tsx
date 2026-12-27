@@ -19,10 +19,12 @@ import { alignSelection, type alignmentAvailability } from './alignment-availabi
 import { figmaCommandTools, figmaDrawDocksFreehandOptions, figmaDrawUtilityTools, figmaToolbarTools } from './app-tool-catalog'
 import { boardShortcutContext, boardToolNames, type BoardTool } from './board-tools'
 import { canvasPhrase, type canvasText } from './canvas-interface-messages'
+import { lockedSelectionIds } from './canvas-menu-model'
 import { toolGlyph, type GlyphIcon } from './chrome-icons'
 import { requestCommandSearch } from './command-search-session'
 import type { DesignToolsTab } from './DesignTools'
 import { dispatchEditorCommand, type EditorCommand } from './editor-commands'
+import { useEditorReadOnly } from './editor-selectors'
 import { DesignToolbar, ToolPopover } from './EditorChrome'
 import type { Editor, EditorState, Tool } from './engine'
 import { setFigmaDevMode } from './figma-dev-mode'
@@ -35,6 +37,7 @@ import type { InterfaceLocale } from './interface-preference'
 import type { SourceWorkspace } from './LargeDocumentWorkspace'
 import type { DesignNode } from './model'
 import { commitPendingEdits } from './pending-edits'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { shortcutLabel, shortcutLabels, toolAriaShortcut, toolShortcutLabel, type ShortcutContext } from './shortcut-profiles'
 import { isSpecification, specificationText } from './specifications'
 import { cancelToolActivation } from './tool-activation'
@@ -187,6 +190,14 @@ export function AppDesignToolbar({
   const RegionIcon = regionTool.icon
   const ShapeIcon = shapeTool.icon
   const DrawingIcon = drawingTool.icon
+  const editorReadOnly = useEditorReadOnly(editor)
+  const parents = editor.parentMap(s.doc)
+  const protectedPage = isProtectedPage(s.doc, s.page)
+  const protectedScope = createProtectedNodeScope(s.doc, parents)
+  const hasProtectedSelection = s.selection.some(id => protectedNodeReason(s.doc, id, protectedScope) !== null)
+  const hasLockedSelection = lockedSelectionIds(editor).length > 0
+  const mutationBlocked = toolbarDisabled || s.busy || editorReadOnly || figmaDev || protectedPage
+  const selectionMutationBlocked = mutationBlocked || hasLockedSelection || hasProtectedSelection
 
   return (
     <DesignToolbar disabled={toolbarDisabled} className={figmaDraw && !figmaDev ? 'figma-workspace-tools figma-draw-toolbelt' : 'figma-workspace-tools'}>
@@ -209,22 +220,23 @@ export function AppDesignToolbar({
             {(['frame', 'section', 'slice'] as const).map(id => tools.find(tool => tool.id === id)!).map(({ id, label, key, icon: Icon }) => (
               <button type="button" role="menuitemradio" tabIndex={-1} key={id} aria-label={label} aria-checked={regionTool.id === id} onClick={() => { chooseTool(id); setShowRegions(false) }}><Icon size={16} /><span>{label}</span><kbd>{key}</kbd></button>
             ))}
-            <button type="button" role="menuitem" tabIndex={-1} onClick={() => { if (!commitPendingEdits(editor)) return; setShowRegions(false); setShowFramePresets('create') }}>{toolbarText.devicePresets}</button>
+            <button type="button" role="menuitem" tabIndex={-1} disabled={mutationBlocked} onClick={() => { if (mutationBlocked || !commitPendingEdits(editor)) return; setShowRegions(false); setShowFramePresets('create') }}>{toolbarText.devicePresets}</button>
           </ToolPopover>
           <ToolPopover label={toolbarText.shapeTools} icon={<ShapeIcon size={16} />} open={showShapes} onOpenChange={open => openToolbarMenu('shapes', open)}
             primary={{ label: shapeTool.label, title: `${shapeTool.label}${shapeTool.key ? ` (${shapeTool.key})` : ''}`, active: s.tool === shapeTool.id, onClick: () => chooseTool(shapeTool.id) }}>
             {shapeTools.map(({ id, label, key, icon: Icon }) => (
               <button type="button" role="menuitemradio" tabIndex={-1} key={id} aria-label={label} aria-checked={shapeTool.id === id} onClick={() => { chooseTool(id); setShowShapes(false) }}><Icon size={16} /><span>{label}</span><kbd>{key}</kbd></button>
             ))}
-            <button type="button" role="menuitem" tabIndex={-1} onClick={() => {
+            <button type="button" role="menuitem" tabIndex={-1} disabled={mutationBlocked} onClick={() => {
+              if (mutationBlocked || !commitPendingEdits(editor)) return
               setShowShapes(false)
               finishImageCropEdit(editor)
               requestPlaceImagePicker()
             }}>
               <ImagePlus size={16} /><span>{locale === 'en' ? 'Place image…' : '置入图片…'}</span><kbd>{shortcutLabel('place-image', shortcutContext)}</kbd>
             </button>
-            <button type="button" role="menuitem" tabIndex={-1} aria-label={english ? 'Place video' : '置入视频'} onClick={() => {
-              if (!commitPendingEdits(editor)) return
+            <button type="button" role="menuitem" tabIndex={-1} disabled={mutationBlocked} aria-label={english ? 'Place video' : '置入视频'} onClick={() => {
+              if (mutationBlocked || !commitPendingEdits(editor)) return
               setShowShapes(false)
               placeVideoInput.current?.click()
             }}><span>{english ? 'Place video' : '置入视频'}</span></button>
@@ -262,7 +274,7 @@ export function AppDesignToolbar({
             ))}
             {!figmaDesignTools && <>
               {figmaDrawUtilityTools.map(id => <button type="button" role="menuitem" tabIndex={-1} key={id} aria-label={localizedToolLabel(id, locale, utilityToolNames[id])} onClick={() => { chooseTool(id); setShowDrawing(false) }}>{localizedToolLabel(id, locale, utilityToolNames[id])}</button>)}
-              <button type="button" role="menuitem" tabIndex={-1} disabled={s.busy || s.selection.length !== 1 || !editor.topSelection().includes(s.selection[0]) || ['frame', 'section', 'group', 'text'].includes(s.doc.nodes[s.selection[0]]?.kind)} onClick={() => { editor.set({ tool: 'vector', editingVertex: null }); setShowDrawing(false) }}>{toolbarText.editVector}</button>
+              <button type="button" role="menuitem" tabIndex={-1} disabled={selectionMutationBlocked || s.selection.length !== 1 || !editor.topSelection().includes(s.selection[0]) || ['frame', 'section', 'group', 'text'].includes(s.doc.nodes[s.selection[0]]?.kind)} onClick={() => { if (selectionMutationBlocked || !commitPendingEdits(editor)) return; editor.set({ tool: 'vector', editingVertex: null }); setShowDrawing(false) }}>{toolbarText.editVector}</button>
               <button type="button" role="menuitem" tabIndex={-1} disabled={commandDisabled('outline-stroke')} onClick={() => { void dispatchEditorCommand(editor, 'outline-stroke'); setShowDrawing(false) }}>{toolbarText.outlineStroke}</button>
             </>}
           </ToolPopover>
@@ -293,8 +305,8 @@ export function AppDesignToolbar({
           <button type="button" aria-label={resourcesLabel} data-tooltip={quickInsertKey ? `${resourcesLabel} (${quickInsertKey})` : resourcesLabel}
             aria-haspopup="dialog" onClick={insertResource}><Component size={16} aria-hidden="true" /></button>
           <ToolPopover label={toolbarText.arrangeAndEdit} icon={<SlidersHorizontal size={16} />} open={showCommands} onOpenChange={open => openToolbarMenu('commands', open)}>
-            {action('撤销', toolGlyph.undo, () => { void dispatchEditorCommand(editor, 'undo'); setShowCommands(false) }, !editor.canUndo || s.busy, true)}
-            {action('重做', toolGlyph.redo, () => { void dispatchEditorCommand(editor, 'redo'); setShowCommands(false) }, !editor.canRedo || s.busy, true)}
+            {action('撤销', toolGlyph.undo, () => { void dispatchEditorCommand(editor, 'undo'); setShowCommands(false) }, !editor.canUndo || s.busy || editorReadOnly || figmaDev, true)}
+            {action('重做', toolGlyph.redo, () => { void dispatchEditorCommand(editor, 'redo'); setShowCommands(false) }, !editor.canRedo || s.busy || editorReadOnly || figmaDev, true)}
             {figmaCommandTools.map(id => <button type="button" role="menuitem" tabIndex={-1} key={id} aria-label={localizedToolLabel(id, locale, utilityToolNames[id])} onClick={() => { chooseTool(id); setShowCommands(false) }}>{localizedToolLabel(id, locale, utilityToolNames[id])}</button>)}
             <strong>{toolbarText.whiteboardAndResponsive}</strong>{(Object.entries(boardToolNames) as [BoardTool, string][]).map(([id, label]) => { const itemLabel = localizedToolLabel(id, locale, label), itemKey = toolShortcutLabel(id, shortcutContext); return <button type="button" role="menuitem" tabIndex={-1} key={id} aria-label={itemLabel} onClick={() => { chooseTool(id); setShowCommands(false) }}><span>{itemLabel}</span>{itemKey ? <kbd>{itemKey}</kbd> : null}</button> })}
             {/* With the sidebar collapsed, keep utility tools in this menu rather than adding top-level toolbar controls. */}
@@ -313,9 +325,9 @@ export function AppDesignToolbar({
             </div>
             <strong>{toolbarText.combineShapes}</strong>
             {([['union', toolbarText.union], ['subtract', toolbarText.subtract], ['intersect', toolbarText.intersect], ['exclude', toolbarText.exclude], ['divide', toolbarText.divideLegacy]] as const).map(([operation, label]) =>
-              <button type="button" role="menuitem" tabIndex={-1} key={operation} disabled={s.selection.length < 2 || s.busy} onClick={() => { void editor.geometry(operation); setShowCommands(false) }}>{label}</button>)}
-            <button type="button" role="menuitem" tabIndex={-1} disabled={!s.selection.length || s.busy} onClick={() => { setShowShapeBuilder(true); setShowCommands(false) }}>{toolbarText.shapeBuilder}</button>
-            <button type="button" role="menuitem" tabIndex={-1} disabled={s.selection.length < 2} onClick={() => { void dispatchEditorCommand(editor, 'mask-selection'); setShowCommands(false) }}>{toolbarText.maskGroup}</button>
+              <button type="button" role="menuitem" tabIndex={-1} key={operation} disabled={selectionMutationBlocked || s.selection.length < 2} onClick={() => { void editor.geometry(operation); setShowCommands(false) }}>{label}</button>)}
+            <button type="button" role="menuitem" tabIndex={-1} disabled={selectionMutationBlocked || !s.selection.length} onClick={() => { setShowShapeBuilder(true); setShowCommands(false) }}>{toolbarText.shapeBuilder}</button>
+            <button type="button" role="menuitem" tabIndex={-1} disabled={selectionMutationBlocked || s.selection.length < 2} onClick={() => { void dispatchEditorCommand(editor, 'mask-selection'); setShowCommands(false) }}>{toolbarText.maskGroup}</button>
             <button type="button" role="menuitem" tabIndex={-1} disabled={commandDisabled('group')} onClick={() => { void dispatchEditorCommand(editor, 'group'); setShowCommands(false) }}>{toolbarText.group} <kbd>{shortcutLabel('group', shortcutContext)}</kbd></button>
             <button type="button" role="menuitem" tabIndex={-1} disabled={commandDisabled('ungroup')} onClick={() => { void dispatchEditorCommand(editor, 'ungroup'); setShowCommands(false) }}>{toolbarText.ungroup} <kbd>{shortcutLabel('ungroup', shortcutContext)}</kbd></button>
             <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setShowTools('variables'); setShowCommands(false) }}>{toolbarText.designSystems}</button>

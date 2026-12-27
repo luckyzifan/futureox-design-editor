@@ -53,9 +53,14 @@ export type FramePdfQuality = 'high' | 'medium' | 'low'
 export type FramePdfColorProfile = 'srgb' | 'display-p3'
 export const FRAME_PDF_SCALES: Readonly<Record<FramePdfQuality, number>> = { high: 2, medium: 1.5, low: 1 }
 export const FRAME_PDF_TITLE_BAND = 28
-const pdfBookLimits = resourceLimits()
-export const MAX_PDF_BOOK_FRAMES = pdfBookLimits.maxPdfBookFrames
-export const MAX_PDF_BOOK_BYTES = pdfBookLimits.maxPdfBookBytes
+export function maxPdfBookFrames() {
+  return resourceLimits().maxPdfBookFrames
+}
+export function maxPdfBookBytes() {
+  return resourceLimits().maxPdfBookBytes
+}
+export const MAX_PDF_BOOK_FRAMES = maxPdfBookFrames()
+export const MAX_PDF_BOOK_BYTES = maxPdfBookBytes()
 const MAX_PDF_SIDE_POINTS = 14400
 // Mirrors the kernel's managed/Figma export and PDF image decode ceilings.
 const MAX_PDF_RASTER_SIDE = 8192
@@ -234,27 +239,36 @@ export function collectExportablePdfFrames(
           width: current.width,
           height: current.height,
         }
-        const axes = entry && rotatedFrameViewport(current, entry.matrix)
-        // Keep physical point dimensions unrounded for the page MediaBox.
-        // Raster fallback pixel sizes are planned separately at the requested
-        // scale (ceil in the kernel region planner), so pixel integrality
-        // must not round the vector or bitmap page's physical size.
-        const width = axes?.bounds.width ?? bounds.width
-        const height = axes?.bounds.height ?? bounds.height
+        let axes: ReturnType<typeof rotatedFrameViewport>
+        let width = bounds.width
+        let height = bounds.height
         let issues: string[] = []
         let blocked: FramePdfBlock | undefined
         let rasterFallback = false
         let maxRasterScale: number | undefined
+        let worldToPage: Matrix | undefined
         try {
+          axes = entry && rotatedFrameViewport(current, entry.matrix)
+          // Keep physical point dimensions unrounded for the page MediaBox.
+          // Raster fallback pixel sizes are planned separately at the requested
+          // scale (ceil in the kernel region planner), so pixel integrality
+          // must not round the vector or bitmap page's physical size.
+          width = axes?.bounds.width ?? bounds.width
+          height = axes?.bounds.height ?? bounds.height
+          worldToPage = axes ? inverse(axes.transform) : undefined
+          if (worldToPage && !worldToPage.every(Number.isFinite)) {
+            throw new Error('Frame transform is not invertible')
+          }
           issues = pdfVectorIssues(doc, page.id, { kind: 'selection', nodeIds: [id] })
           rasterFallback = options.renderAsBitmaps === true || issues.length > 0 || requiresSpatialRaster(doc, [id])
           const plan = rasterFallback ? frameRasterPlan(width, height, rasterScale) : undefined
           blocked = frameBlock(width, height, issues, rasterFallback, rasterScale, includeFrameTitles)
           if (blocked === 'raster-scale' && plan) maxRasterScale = plan.maxScale
         } catch {
+          axes = undefined
+          worldToPage = undefined
           blocked = 'inspection'
         }
-        const worldToPage = axes ? inverse(axes.transform) : undefined
         collected.push({
           id,
           pageId: page.id,
@@ -331,11 +345,13 @@ function frameCommentAnnotations(doc: DesignDocument, frame: ExportablePdfFrame)
 }
 
 async function preparePdfPages(inputDoc: DesignDocument, options: FramePdfOptions) {
+  const bookFrameLimit = maxPdfBookFrames()
+  const bookByteLimit = maxPdfBookBytes()
   if (!options.frameIds.length) {
     throw new Error('Select at least one frame to export to PDF')
   }
-  if (options.frameIds.length > MAX_PDF_BOOK_FRAMES) {
-    throw new Error(`Export at most ${MAX_PDF_BOOK_FRAMES} frames per PDF document`)
+  if (options.frameIds.length > bookFrameLimit) {
+    throw new Error(`Export at most ${bookFrameLimit} frames per PDF document`)
   }
   if (new Set(options.frameIds).size !== options.frameIds.length) throw new Error('PDF frame selection contains duplicate layers')
   const rasterScale = options.rasterScale ?? 2
@@ -432,7 +448,7 @@ async function preparePdfPages(inputDoc: DesignDocument, options: FramePdfOption
       )
       const pngBytes = new Uint8Array(await rendered[0].blob.arrayBuffer())
       rasterBytes += pngBytes.length
-      if (rasterBytes > MAX_PDF_BOOK_BYTES) throw new Error('Selected raster pages exceed the PDF export size limit')
+      if (rasterBytes > bookByteLimit) throw new Error('Selected raster pages exceed the PDF export size limit')
       rasterPngDataUri = bytesToDataUrl(pngBytes, 'image/png')
       rasterFallbackCount += 1
     } else {
@@ -494,7 +510,7 @@ async function preparePdfPages(inputDoc: DesignDocument, options: FramePdfOption
 export async function exportFramesToPdfBook(inputDoc: DesignDocument, options: FramePdfOptions) {
   const { spatial, specs, baseTitle, vectorCount, rasterFallbackCount } = await preparePdfPages(inputDoc, options)
   const pdfBytes = kernelPdfVectorPages(spatial, specs)
-  if (pdfBytes.length > MAX_PDF_BOOK_BYTES) throw new Error('PDF exceeds the export size limit')
+  if (pdfBytes.length > maxPdfBookBytes()) throw new Error('PDF exceeds the export size limit')
   return {
     name: `${safePdfBase(baseTitle)}.pdf`,
     blob: new Blob([new Uint8Array(pdfBytes)], { type: 'application/pdf' }),
@@ -515,9 +531,10 @@ export async function exportFramesToPdfFiles(inputDoc: DesignDocument, options: 
   const { spatial, ordered, specs, baseTitle, vectorCount, rasterFallbackCount } = await preparePdfPages(inputDoc, options)
   const names = new Set<string>()
   let total = 0
+  const bookByteLimit = maxPdfBookBytes()
   const files = kernelPdfVectorPageSets(spatial, specs.map(page => [page]), bytes => {
     total += bytes.length
-    if (total > MAX_PDF_BOOK_BYTES) throw new Error('PDF set exceeds the export size limit')
+    if (total > bookByteLimit) throw new Error('PDF set exceeds the export size limit')
   }).map((bytes, index) => {
     const base = safePdfBase(ordered[index].name)
     let name = `${base}.pdf`, suffix = 2

@@ -101,12 +101,34 @@ export function canReplaceImageLayer(editor: Editor): boolean {
   return ids.length === 1 && editor.topSelection().length === 1
 }
 
+function hasLockedDescendant(doc: DesignDocument, rootId: string): boolean {
+  const root = doc.nodes[rootId]
+  if (!root || !root.children.length) return false
+  const visited = new Set<string>([rootId])
+  const stack = [...root.children]
+  while (stack.length) {
+    const id = stack.pop()
+    if (!id || visited.has(id)) continue
+    visited.add(id)
+    const child = doc.nodes[id]
+    if (!child) continue
+    if (child.locked) return true
+    for (const nextId of child.children) stack.push(nextId)
+  }
+  return false
+}
+
+function hasActiveAutoLayout(node: DesignNode | undefined): boolean {
+  return Boolean(node?.layout && node.layout.mode !== 'none')
+}
+
 export function canTrimImageTransparency(editor: Editor): boolean {
   const ids = mutableSelectedImageIds(editor)
   if (!ids.length || ids.length !== editor.topSelection().length) return false
   const doc = editor.state.doc
   return ids.every(id => {
     const n = doc.nodes[id]
+    if (!n || hasActiveAutoLayout(n) || hasLockedDescendant(doc, id)) return false
     const fill = primaryImageFill(n)
     const uri = embeddedRasterUri(doc, fill?.image)
     if (!uri || !/^data:image\/(png|jpeg|webp|gif);base64,/.test(uri) || n.network ||
@@ -431,7 +453,7 @@ export async function trimImageTransparency(editor: Editor): Promise<TrimTranspa
   const res = editor.change('修剪透明区域', draft => {
     for (const plan of plans) {
       const layer = draft.nodes[plan.id]
-      if (!layer || !layer.fills[plan.fillIndex]) continue
+      if (!layer || !layer.fills[plan.fillIndex] || hasActiveAutoLayout(layer) || hasLockedDescendant(draft, plan.id)) continue
       const beforeLayer = cloneValue(layer)
       const beforeFillImage = beforeLayer.fills[plan.fillIndex]?.image
       const matchingKeyframeFillKeys = new Set<string>()
@@ -475,10 +497,21 @@ export async function trimImageTransparency(editor: Editor): Promise<TrimTranspa
         const height = fixAxis(layer.sizing.height)
         const clearWRatio = width !== 'relative' && layer.sizing.widthRatio !== undefined
         const clearHRatio = height !== 'relative' && layer.sizing.heightRatio !== undefined
-        if (width !== layer.sizing.width || height !== layer.sizing.height || clearWRatio || clearHRatio) {
+        const clearAlignStretch = layer.sizing.alignSelf === 'stretch'
+        const clearJustifyStretch = layer.sizing.justifySelf === 'stretch'
+        if (
+          width !== layer.sizing.width ||
+          height !== layer.sizing.height ||
+          clearWRatio ||
+          clearHRatio ||
+          clearAlignStretch ||
+          clearJustifyStretch
+        ) {
           const nextSizing: Sizing = { ...layer.sizing, width, height }
           if (width !== 'relative') delete nextSizing.widthRatio
           if (height !== 'relative') delete nextSizing.heightRatio
+          if (clearAlignStretch) nextSizing.alignSelf = null
+          if (clearJustifyStretch) delete nextSizing.justifySelf
           layer.sizing = nextSizing
         }
       }
@@ -911,6 +944,174 @@ export async function analyzeImageSizeReduction(
   }
 
   const animationRefs = animationRasterRefs(doc)
+  // Factor animation keyframes (pose dimensions/transforms, property size/fills/strokes,
+  // and ancestor scale animations) into required resolution so animated zoom-ins never
+  // over-downsample shared rasters or inline bitmaps (#7639).
+  if (doc.animations?.length) {
+    const ancestorMaxScale = new Map<string, { sx: number; sy: number }>()
+    const bumpScale = (nodeId: string, sx: number, sy: number) => {
+      if (!Number.isFinite(sx) || !Number.isFinite(sy)) return
+      const prev = ancestorMaxScale.get(nodeId)
+      if (!prev) ancestorMaxScale.set(nodeId, { sx: Math.max(1, sx), sy: Math.max(1, sy) })
+      else {
+        prev.sx = Math.max(prev.sx, sx)
+        prev.sy = Math.max(prev.sy, sy)
+      }
+    }
+    const worldScaleForLocalTransform = (nodeId: string, localTransform: Matrix | undefined): { sx: number; sy: number } => {
+      const parentId = parents.get(nodeId)
+      const parentWm = parentId && doc.nodes[parentId] ? worldMatrix(doc, parentId, parents) : ([1, 0, 0, 1, 0, 0] as Matrix)
+      const local = localTransform && localTransform.length === 6 ? localTransform : ([1, 0, 0, 1, 0, 0] as Matrix)
+      const wm = multiply(parentWm, local)
+      return { sx: Math.hypot(wm[0], wm[1]), sy: Math.hypot(wm[2], wm[3]) }
+    }
+    for (const clip of doc.animations) {
+      for (const track of clip.tracks ?? []) {
+        const node = doc.nodes[track.nodeId]
+        if (!node) continue
+        const restScale = scaleById.get(node.id) ?? { sx: 1, sy: 1 }
+        const restLocalSx = Math.hypot(node.transform[0], node.transform[1])
+        const restLocalSy = Math.hypot(node.transform[2], node.transform[3])
+        const targetNodeId = node.instanceOrigin ? undefined : node.id
+        const targetNodeName = node.instanceOrigin ? undefined : node.name
+        let maxW = node.width
+        let maxH = node.height
+        let maxSx = restScale.sx
+        let maxSy = restScale.sy
+
+        const recordPose = (pose: {
+          width?: number
+          height?: number
+          transform?: Matrix
+          fills?: Paint[]
+          strokes?: Stroke[]
+        } | undefined) => {
+          if (!pose) return
+          const w = typeof pose.width === 'number' && Number.isFinite(pose.width) && pose.width > 0 ? pose.width : node.width
+          const h = typeof pose.height === 'number' && Number.isFinite(pose.height) && pose.height > 0 ? pose.height : node.height
+          const sc = pose.transform ? worldScaleForLocalTransform(node.id, pose.transform) : restScale
+          maxW = Math.max(maxW, w)
+          maxH = Math.max(maxH, h)
+          maxSx = Math.max(maxSx, sc.sx)
+          maxSy = Math.max(maxSy, sc.sy)
+          if (pose.transform) {
+            const kfLocalSx = Math.hypot(pose.transform[0], pose.transform[1])
+            const kfLocalSy = Math.hypot(pose.transform[2], pose.transform[3])
+            if (restLocalSx > 1e-6 && restLocalSy > 1e-6) {
+              bumpScale(node.id, kfLocalSx / restLocalSx, kfLocalSy / restLocalSy)
+            }
+          }
+          const poseBox = { width: w, height: h }
+          const fillGeo = nodeGeometry(poseBox, sc.sx, sc.sy)
+          const poseFills = Array.isArray(pose.fills) ? pose.fills : node.fills
+          for (const fill of poseFills) {
+            if (fill?.kind === 'image' && fill.image && !fill.video && (usageByUri.has(fill.image) || !protectedNodeIds.has(node.id))) {
+              record(targetNodeId, targetNodeName, fillGeo, fill, false)
+            }
+          }
+          const poseStrokes = Array.isArray(pose.strokes) ? pose.strokes : node.strokes
+          for (const stroke of poseStrokes) {
+            const p = stroke?.paint
+            if (p?.kind === 'image' && p.image && !p.video && (usageByUri.has(p.image) || !protectedNodeIds.has(node.id))) {
+              record(targetNodeId, targetNodeName, strokeGeometry({ width: w, height: h, strokeWeights: node.strokeWeights }, sc.sx, sc.sy, stroke), p, false)
+            }
+          }
+          for (const [field, styleId] of Object.entries(node.styleRefs ?? {})) {
+            if (field !== 'fills' && field !== 'strokes') continue
+            const style = doc.designSystem?.styles[styleId]
+            if (!style || style.kind !== 'paint' || protectedStyleIds.has(styleId)) continue
+            if (Array.isArray(style.value)) {
+              for (const paint of style.value as Paint[]) {
+                if (paint?.kind === 'image' && paint.image && !paint.video && usageByUri.has(paint.image)) {
+                  const geo = field === 'strokes'
+                    ? strokeGeometry({ width: w, height: h, strokeWeights: node.strokeWeights }, sc.sx, sc.sy, node.strokes[0] ?? { width: 1, align: 'center' })
+                    : fillGeo
+                  record(undefined, undefined, geo, paint, false)
+                }
+              }
+            }
+            for (const stroke of style.strokes ?? []) {
+              const p = stroke?.paint
+              if (p?.kind === 'image' && p.image && !p.video && usageByUri.has(p.image)) {
+                record(undefined, undefined, strokeGeometry({ width: w, height: h, strokeWeights: node.strokeWeights }, sc.sx, sc.sy, stroke), p, false)
+              }
+            }
+          }
+        }
+
+        for (const kf of track.keyframes ?? []) recordPose(kf.value)
+        for (const kf of track.authoredKeyframes ?? []) recordPose(kf.value)
+        for (const kf of track.properties?.size ?? []) {
+          const val = kf.value
+          if (val && typeof val.width === 'number' && Number.isFinite(val.width) && val.width > 0) maxW = Math.max(maxW, val.width)
+          if (val && typeof val.height === 'number' && Number.isFinite(val.height) && val.height > 0) maxH = Math.max(maxH, val.height)
+        }
+        if (maxW > node.width || maxH > node.height || maxSx > restScale.sx || maxSy > restScale.sy) {
+          const peakGeo = nodeGeometry({ width: maxW, height: maxH }, maxSx, maxSy)
+          for (const fill of node.fills) {
+            if (fill.kind === 'image' && fill.image && !fill.video && usageByUri.has(fill.image)) {
+              record(targetNodeId, targetNodeName, peakGeo, fill, false)
+            }
+          }
+          for (const stroke of node.strokes) {
+            const p = stroke?.paint
+            if (p?.kind === 'image' && p.image && !p.video && usageByUri.has(p.image)) {
+              record(targetNodeId, targetNodeName, strokeGeometry({ width: maxW, height: maxH, strokeWeights: node.strokeWeights }, maxSx, maxSy, stroke), p, false)
+            }
+          }
+        }
+        for (const kf of track.properties?.fills ?? []) {
+          if (!Array.isArray(kf.value)) continue
+          const peakGeo = nodeGeometry({ width: maxW, height: maxH }, maxSx, maxSy)
+          for (const fill of kf.value) {
+            if (fill?.kind === 'image' && fill.image && !fill.video && (usageByUri.has(fill.image) || !protectedNodeIds.has(node.id))) {
+              record(targetNodeId, targetNodeName, peakGeo, fill, false)
+            }
+          }
+        }
+        for (const kf of track.properties?.strokes ?? []) {
+          if (!Array.isArray(kf.value)) continue
+          for (const stroke of kf.value) {
+            const p = stroke?.paint
+            if (p?.kind === 'image' && p.image && !p.video && (usageByUri.has(p.image) || !protectedNodeIds.has(node.id))) {
+              record(targetNodeId, targetNodeName, strokeGeometry({ width: maxW, height: maxH, strokeWeights: node.strokeWeights }, maxSx, maxSy, stroke), p, false)
+            }
+          }
+        }
+      }
+    }
+    if (ancestorMaxScale.size > 0) {
+      for (const n of Object.values(doc.nodes)) {
+        let factorX = 1
+        let factorY = 1
+        let cur = parents.get(n.id)
+        const visited = new Set<string>([n.id])
+        while (cur && !visited.has(cur)) {
+          visited.add(cur)
+          const boost = ancestorMaxScale.get(cur)
+          if (boost) {
+            factorX *= boost.sx
+            factorY *= boost.sy
+          }
+          cur = parents.get(cur)
+        }
+        if (factorX <= 1 + 1e-6 && factorY <= 1 + 1e-6) continue
+        const base = scaleById.get(n.id) ?? { sx: 1, sy: 1 }
+        const boostedGeo = nodeGeometry(n, base.sx * factorX, base.sy * factorY)
+        for (const fill of n.fills) {
+          if (fill.kind === 'image' && fill.image && !fill.video && usageByUri.has(fill.image)) {
+            record(undefined, undefined, boostedGeo, fill, false)
+          }
+        }
+        for (const stroke of n.strokes) {
+          const p = stroke?.paint
+          if (p?.kind === 'image' && p.image && !p.video && usageByUri.has(p.image)) {
+            record(undefined, undefined, strokeGeometry(n, base.sx * factorX, base.sy * factorY, stroke), p, false)
+          }
+        }
+      }
+    }
+  }
   for (const key of Object.keys(doc.designSystem?.rasterAssets ?? {})) {
     if (usageByUri.has(key) || animationRefs.has(key) || protectedRasterKeys.has(key) || !embeddedRasterUri(doc, key)) continue
     const entry = ensureUsage(key)
@@ -1135,6 +1336,36 @@ export function applyImageSizeReduction(
         for (const stroke of style.strokes) replacePaint((stroke as { paint?: Paint } | null)?.paint)
       }
     }
+    for (const clip of draft.animations ?? []) {
+      for (const track of clip.tracks ?? []) {
+        if (protectedNodeIds.has(track.nodeId)) continue
+        if (scoped && !scoped.has(track.nodeId)) continue
+        const syncPoseKeyframes = (keyframes: ReadonlyArray<{ value?: { fills?: Paint[]; strokes?: Stroke[] } }> | undefined) => {
+          for (const kf of keyframes ?? []) {
+            if (Array.isArray(kf.value?.fills)) {
+              for (const fill of kf.value.fills) replacePaint(fill)
+            }
+            if (Array.isArray(kf.value?.strokes)) {
+              for (const stroke of kf.value.strokes) replacePaint(stroke?.paint)
+            }
+          }
+        }
+        syncPoseKeyframes(track.keyframes)
+        syncPoseKeyframes(track.authoredKeyframes)
+        if (track.properties) {
+          for (const kf of track.properties.fills ?? []) {
+            if (Array.isArray(kf.value)) {
+              for (const fill of kf.value) replacePaint(fill)
+            }
+          }
+          for (const kf of track.properties.strokes ?? []) {
+            if (Array.isArray(kf.value)) {
+              for (const stroke of kf.value) replacePaint(stroke?.paint)
+            }
+          }
+        }
+      }
+    }
   })
   return res.status === 'committed'
 }
@@ -1214,7 +1445,20 @@ export async function runHostBackgroundRemoval(
     !editor.readOnly
 
   options.onProgress?.(15, en ? 'Checking local vision capability…' : '正在检查本机视觉能力…')
-  const status = await bridge.status()
+  let status: Awaited<ReturnType<typeof bridge.status>>
+  try {
+    status = await bridge.status()
+  } catch (error) {
+    void error
+    if (options.signal?.aborted) return { status: 'cancelled' }
+    return {
+      status: 'error',
+      code: 'IMAGE_SEGMENTATION_HOST_ERROR',
+      message: en
+        ? 'Failed to query local background removal host capability.'
+        : '查询本机背景移除宿主能力失败。',
+    }
+  }
   if (options.signal?.aborted) return { status: 'cancelled' }
   if (status.status !== 'ok' || !status.available || (status.modes && !status.modes.includes(mode))) {
     return {
@@ -1255,6 +1499,16 @@ export async function runHostBackgroundRemoval(
       let response: DesktopResult<{ image: string }>
       try {
         response = await bridge.removeBackground({ requestId, mode, image: target.sourceImage })
+      } catch (error) {
+        void error
+        if (options.signal?.aborted) return { status: 'cancelled' }
+        return {
+          status: 'error',
+          code: 'IMAGE_SEGMENTATION_HOST_ERROR',
+          message: en
+            ? 'Local background removal host request failed.'
+            : '本机背景移除请求执行失败。',
+        }
       } finally {
         activeRequests.delete(requestId)
       }
@@ -1316,6 +1570,8 @@ export function requestReplaceImagePicker(editor: Editor, nodeId?: string): bool
   if (isProtectedPage(doc, editor.state.page)) return false
   const id = nodeId ?? (canReplaceImageLayer(editor) ? editor.topSelection()[0] : undefined)
   if (!id) return false
+  const target = doc.nodes[id]
+  if (!target || target.instance || target.instanceOrigin || !isImageLayer(target)) return false
   const parents = editor.parentMap(doc)
   if (isEffectivelyLocked(doc, id, parents) || protectedNodeReason(doc, id, createProtectedNodeScope(doc, parents)) !== null) {
     return false

@@ -82,10 +82,16 @@ export function shallowSelectionHit(document: DesignDocument, selection: readonl
   return path.find((id, depth) => clickBarrier(projectedNode(document, id), depth) && !entered.has(id)) || hit
 }
 
-function groupClickTarget(node: DesignNode): boolean {
-  if (node.component || node.instance || node.componentSet) return false
-  if (node.kind === 'frame' || node.kind === 'section') return false
-  return node.kind === 'group' || !!node.booleanOperation
+function plainGroupTarget(node: DesignNode | undefined): boolean {
+  return !!node && node.kind === 'group' &&
+    !node.component && !node.instance && !node.componentSet && !node.booleanOperation
+}
+function nextAfterPlainGroups(document: DesignDocument, chain: readonly string[], startIndex: number): string {
+  let next = startIndex + 1
+  while (next < chain.length - 1 && plainGroupTarget(projectedNode(document, chain[next]))) {
+    next++
+  }
+  return chain[Math.min(next, chain.length - 1)]
 }
 export function deeperSelectionHit(document: DesignDocument, selection: readonly string[],
   hit: string, path: readonly string[], parents?: ParentMap, skipGroupLevels = false): string {
@@ -93,12 +99,21 @@ export function deeperSelectionHit(document: DesignDocument, selection: readonly
   const selected = chain.findIndex(id => selection.includes(id))
   if (selected >= 0) {
     const chosen = projectedNode(document, chain[selected])
-    if (skipGroupLevels && chosen && groupClickTarget(chosen)) return hit
+    if (skipGroupLevels && chosen) {
+      if (chosen.instance || chosen.instanceOrigin) return chain[selected]
+      if (plainGroupTarget(chosen)) return nextAfterPlainGroups(document, chain, selected)
+    }
     return chain[Math.min(selected + 1, chain.length - 1)]
   }
   const shallow = shallowSelectionHit(document, selection, hit, path, parents)
   const shallowNode = projectedNode(document, shallow)
-  if (skipGroupLevels && shallowNode && groupClickTarget(shallowNode)) return hit
+  if (skipGroupLevels && shallowNode) {
+    if (shallowNode.instance || shallowNode.instanceOrigin) return shallow
+    if (plainGroupTarget(shallowNode)) {
+      const shallowAt = chain.indexOf(shallow)
+      return shallowAt >= 0 ? nextAfterPlainGroups(document, chain, shallowAt) : hit
+    }
+  }
   if (shallow === hit) return hit
   const at = path.indexOf(shallow)
   return at >= 0 && at + 1 < path.length ? path[at + 1] : shallow
@@ -151,11 +166,17 @@ function inLayerOrder(document: DesignDocument, id: string): boolean {
 }
 
 function sketchSiblingSelection(document: DesignDocument, page: string, roots: readonly string[],
-  parents: ParentMap, forward: boolean): string[] {
+  parents: ParentMap, forward: boolean): string[] | null {
   const selected = new Set(roots)
   const targets = new Map<string, string>()
   const pageChildren = document.pages.find(item => item.id === page)?.children ?? []
-  for (const parent of new Set(roots.map(id => parents.get(id)!))) {
+  const parentSet = new Set<string>()
+  for (const id of roots) {
+    const parent = parents.get(id)
+    if (parent) parentSet.add(parent)
+  }
+  let moved = false
+  for (const parent of parentSet) {
     const parentNode = projectedNode(document, parent)
     const children = parent === page ? pageChildren : parentNode.children
     const order = forward !== layerFlowOrder(parentNode, true) ? children : [...children].reverse()
@@ -166,11 +187,22 @@ function sketchSiblingSelection(document: DesignDocument, page: string, roots: r
     let next = eligible[eligible.length - 1]
     const allSelected = eligible.every(id => selected.has(id))
     for (const id of order) {
-      if (selected.has(id)) targets.set(id, next)
+      if (selected.has(id)) {
+        if (next !== id) moved = true
+        targets.set(id, next)
+      }
       if (!allSelected && inLayerOrder(document, id)) next = id
     }
   }
-  return excludeSelectionAncestors(document, page, roots.flatMap(id => targets.has(id) ? [targets.get(id)!] : []), parents)
+  const nextIds: string[] = []
+  for (const id of roots) {
+    const target = targets.get(id)
+    if (target) nextIds.push(target)
+  }
+  const result = excludeSelectionAncestors(document, page, nextIds, parents)
+  if (!result.length) return null
+  if (!moved && result.length === roots.length && result.every((id, index) => id === roots[index])) return null
+  return result
 }
 
 /** Sketch selects the next Layer List row after a delete, including a locked
@@ -209,8 +241,9 @@ export function sketchDeleteSuccessor(document: DesignDocument, page: string, de
     for (let index = last + 1; index < order.length; index++) if (keep(order[index])) { next = order[index]; break }
     if (!next) for (let index = last - 1; index >= 0; index--) if (keep(order[index])) { next = order[index]; break }
     if (next) chosen.push(next)
+    else if (owner && parent !== page && owner.kind !== 'group' && !removing.has(parent)) chosen.push(parent)
   }
-  return [...new Set(chosen)]
+  return excludeSelectionAncestors(document, page, chosen, parents)
 }
 
 /** Sketch 2026.4.2 (#5047): when canvas focus is on a single child inside a
@@ -259,7 +292,7 @@ export function navigateSelection(document: DesignDocument, page: string, select
   }
   const selected = new Set(selection)
   const roots = [...selected].filter(id =>
-    (action === 'parent' || sketchSiblings ? canClimb(id) : canvasEligible(id)) &&
+    canClimb(id) &&
     !ancestorIds(document, page, id, parents).some(parent => selected.has(parent)))
   if (!roots.length) return null
   if (sketchSiblings) return sketchSiblingSelection(document, page, roots, parents, action === 'next')
@@ -276,6 +309,15 @@ export function navigateSelection(document: DesignDocument, page: string, select
     const handled = new Set<string>()
     let consumed = false
     const result: string[] = []
+    const step = action === 'next' ? 1 : -1
+    const stepFromRow = (displayed: readonly string[], startIndex: number): string | undefined => {
+      if (startIndex < 0 || !displayed.length) return undefined
+      for (let offset = 1; offset < displayed.length; offset++) {
+        const candidate = displayed[(startIndex + offset * step + displayed.length) % displayed.length]
+        if (canvasEligible(candidate)) return candidate
+      }
+      return undefined
+    }
     for (const id of roots) {
       const parent = parents.get(id)
       const key = parent || ''
@@ -287,7 +329,8 @@ export function navigateSelection(document: DesignDocument, page: string, select
         document.pages.find(value => value.id === key)?.children || []
       // Tab follows the layer list: layout flow when the container has it,
       // otherwise front-to-back storage.
-      const siblings = displayedLayerChildren(parentNode, stored, true).filter(canvasEligible)
+      const displayed = displayedLayerChildren(parentNode, stored, true)
+      const siblings = displayed.filter(canvasEligible)
       if (group.length > 1) {
         const positions = new Map(siblings.map((sibling, index) => [sibling, index]))
         let at = -1
@@ -301,13 +344,35 @@ export function navigateSelection(document: DesignDocument, page: string, select
           result.push(siblings[at])
           continue
         }
+        if (siblings.length > 0) {
+          const displayedPos = new Map(displayed.map((entry, index) => [entry, index]))
+          let rawAt = -1
+          for (const root of group) {
+            const position = displayedPos.get(root)
+            if (position === undefined) continue
+            if (rawAt < 0 || (action === 'next' ? position < rawAt : position > rawAt)) rawAt = position
+          }
+          const target = stepFromRow(displayed, rawAt)
+          if (target) {
+            consumed = true
+            result.push(target)
+            continue
+          }
+        }
         for (const root of group) result.push(root)
         continue
       }
       const at = siblings.indexOf(id)
-      if (at < 0 || siblings.length < 2) { result.push(id); continue }
+      if (at >= 0) {
+        if (siblings.length < 2) { result.push(id); continue }
+        consumed = true
+        result.push(siblings[(at + step + siblings.length) % siblings.length])
+        continue
+      }
+      const target = siblings.length > 0 ? stepFromRow(displayed, displayed.indexOf(id)) : undefined
+      if (!target) { result.push(id); continue }
       consumed = true
-      result.push(siblings[(at + (action === 'next' ? 1 : -1) + siblings.length) % siblings.length])
+      result.push(target)
     }
     return consumed ? [...new Set(result)] : null
   }
@@ -316,9 +381,9 @@ export function navigateSelection(document: DesignDocument, page: string, select
     if (action === 'children') {
       const target = projectedNode(document, id)
       if (sketch && (target.instance || target.instanceOrigin)) return [id]
-      // Mac desktop Figma Return selects every direct child, front to back,
-      // including visibility-off and locked children. Storage is back to front.
-      const children = [...target.children].reverse().filter(child =>
+      // Follow layer-tree visual order: Auto Layout / Stack uses flow order,
+      // while freeform containers list children front to back.
+      const children = displayedLayerChildren(target, target.children, true).filter(child =>
         !!projectedNode(document, child) && parents.get(child) === id)
       if (children.length) { consumed = true; return children }
       return [id]

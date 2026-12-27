@@ -862,6 +862,7 @@ export function CanvasPrototypeInteractionPopover({
       {action.kind === 'open-link' && <div className="prototype-interaction-url">
         <PrototypeOpenLinkEditor
           editor={editor}
+          resetKey={`${sourceId}:${eventIdx}:${actionIdx}`}
           url={action.url}
           openInNewTab={action.openInNewTab}
           urlLabel={en ? 'URL' : '链接'}

@@ -1,5 +1,6 @@
 import { apply, multiply } from './commands/affine'
-import type { DesignDocument, DesignNode, Matrix, Network, Paint } from './model'
+import { tryInverse } from './geometry'
+import type { DesignDocument, DesignNode, Matrix, Network, Paint, Point } from './model'
 import { pathNetwork } from './path-network'
 
 export type BrushDirection = 'forward' | 'backward'
@@ -259,14 +260,251 @@ function networkBounds(net: Network): [number, number, number, number] {
   return [x0, y0, x1, y1]
 }
 
+function hasValidBrushBounds(b: readonly [number, number, number, number]): boolean {
+  return (
+    b.every(v => Number.isFinite(v) && Math.abs(v) <= 1e7) &&
+    b[2] - b[0] > 1e-6 &&
+    b[3] - b[1] > 1e-6
+  )
+}
+
+function brushPolygonArea(poly: readonly Point[]): number {
+  if (poly.length < 3) return 0
+  let sum = 0
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i]
+    const b = poly[(i + 1) % poly.length]
+    sum += a.x * b.y - b.x * a.y
+  }
+  return Math.abs(sum) * 0.5
+}
+
+function clipBrushHalfPlane(
+  polygon: readonly Point[],
+  inside: (p: Point) => boolean,
+  intersect: (a: Point, b: Point) => Point,
+): Point[] {
+  if (polygon.length === 0) return []
+  const output: Point[] = []
+  let prev = polygon[polygon.length - 1]
+  let prevIn = inside(prev)
+  for (const curr of polygon) {
+    const currIn = inside(curr)
+    if (currIn) {
+      if (!prevIn) output.push(intersect(prev, curr))
+      output.push(curr)
+    } else if (prevIn) {
+      output.push(intersect(prev, curr))
+    }
+    prev = curr
+    prevIn = currIn
+  }
+  return output
+}
+
+function clipBrushPolygonToRect(
+  polygon: readonly Point[],
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+): Point[] {
+  let poly = clipBrushHalfPlane(
+    polygon,
+    p => p.x >= x0,
+    (a, b) => {
+      const dx = b.x - a.x
+      const t = Math.abs(dx) > 1e-12 ? (x0 - a.x) / dx : 0
+      return { x: x0, y: a.y + (b.y - a.y) * t }
+    },
+  )
+  poly = clipBrushHalfPlane(
+    poly,
+    p => p.x <= x1,
+    (a, b) => {
+      const dx = b.x - a.x
+      const t = Math.abs(dx) > 1e-12 ? (x1 - a.x) / dx : 0
+      return { x: x1, y: a.y + (b.y - a.y) * t }
+    },
+  )
+  poly = clipBrushHalfPlane(
+    poly,
+    p => p.y >= y0,
+    (a, b) => {
+      const dy = b.y - a.y
+      const t = Math.abs(dy) > 1e-12 ? (y0 - a.y) / dy : 0
+      return { x: a.x + (b.x - a.x) * t, y: y0 }
+    },
+  )
+  return clipBrushHalfPlane(
+    poly,
+    p => p.y <= y1,
+    (a, b) => {
+      const dy = b.y - a.y
+      const t = Math.abs(dy) > 1e-12 ? (y1 - a.y) / dy : 0
+      return { x: a.x + (b.x - a.x) * t, y: y1 }
+    },
+  )
+}
+
+function sampleCubicEdge(a: Point, c1: Point, c2: Point, d: Point, steps = 16): Point[] {
+  const pts: Point[] = []
+  for (let s = 1; s <= steps; s++) {
+    const t = s / steps
+    const u = 1 - t
+    const u2 = u * u
+    const t2 = t * t
+    pts.push({
+      x: u2 * u * a.x + 3 * u2 * t * c1.x + 3 * u * t2 * c2.x + t2 * t * d.x,
+      y: u2 * u * a.y + 3 * u2 * t * c1.y + 3 * u * t2 * c2.y + t2 * t * d.y,
+    })
+  }
+  return pts
+}
+
+function extractNetworkPolygons(net: Network): Point[][] {
+  const vertexById = new Map(net.vertices.map(v => [v.id, v]))
+  const incident = new Map<string, Array<{ edgeIndex: number; to: string; reverse: boolean }>>()
+  for (const v of net.vertices) incident.set(v.id, [])
+  for (let i = 0; i < net.edges.length; i++) {
+    const e = net.edges[i]
+    incident.get(e.from)?.push({ edgeIndex: i, to: e.to, reverse: false })
+    if (e.to !== e.from) {
+      incident.get(e.to)?.push({ edgeIndex: i, to: e.from, reverse: true })
+    }
+  }
+  const used = new Uint8Array(net.edges.length)
+  const polys: Point[][] = []
+  for (let start = 0; start < net.edges.length; start++) {
+    if (used[start]) continue
+    const firstEdge = net.edges[start]
+    const startId = firstEdge.from
+    const poly: Point[] = []
+    let curId = startId
+    let nextChoice: { edgeIndex: number; to: string; reverse: boolean } | undefined = {
+      edgeIndex: start,
+      to: firstEdge.to,
+      reverse: false,
+    }
+    let guard = 0
+    while (nextChoice && guard++ <= net.edges.length) {
+      used[nextChoice.edgeIndex] = 1
+      const e = net.edges[nextChoice.edgeIndex]
+      const pFrom = vertexById.get(curId)
+      const pTo = vertexById.get(nextChoice.to)
+      if (!pFrom || !pTo) break
+      if (e.c1 || e.c2) {
+        const c1 = nextChoice.reverse ? (e.c2 ?? pFrom) : (e.c1 ?? pFrom)
+        const c2 = nextChoice.reverse ? (e.c1 ?? pTo) : (e.c2 ?? pTo)
+        poly.push(...sampleCubicEdge(pFrom, c1, c2, pTo))
+      } else {
+        poly.push({ x: pTo.x, y: pTo.y })
+      }
+      curId = nextChoice.to
+      if (curId === startId) break
+      const list = incident.get(curId)
+      nextChoice = list?.find(item => !used[item.edgeIndex])
+    }
+    if (poly.length >= 3) polys.push(poly)
+  }
+  return polys
+}
+
+type BrushClipRect = { rel: Matrix; inv: Matrix; width: number; height: number }
+
+function networkInsideClipRects(net: Network, clipStack: readonly BrushClipRect[]): boolean {
+  const insideOne = (p: Point, clip: BrushClipRect): boolean => {
+    const local = apply(clip.inv, p)
+    return local.x >= -1e-6 && local.y >= -1e-6 && local.x <= clip.width + 1e-6 && local.y <= clip.height + 1e-6
+  }
+  for (const clip of clipStack) {
+    for (const v of net.vertices) {
+      if (!insideOne(v, clip)) return false
+    }
+    for (const e of net.edges) {
+      if (e.c1 && !insideOne(e.c1, clip)) return false
+      if (e.c2 && !insideOne(e.c2, clip)) return false
+    }
+  }
+  return true
+}
+
+function polygonsToNetwork(
+  polys: readonly (readonly Point[])[],
+  fillRule: Network['fillRule'],
+  prefix: string,
+): Network | undefined {
+  const vertices: Network['vertices'] = []
+  const edges: Network['edges'] = []
+  let contourIndex = 0
+  for (const raw of polys) {
+    const deduped: Point[] = []
+    for (const pt of raw) {
+      const prev = deduped[deduped.length - 1]
+      if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) > 1e-6) {
+        deduped.push(pt)
+      }
+    }
+    if (deduped.length > 1) {
+      const first = deduped[0]
+      const last = deduped[deduped.length - 1]
+      if (Math.hypot(first.x - last.x, first.y - last.y) <= 1e-6) deduped.pop()
+    }
+    if (deduped.length < 3 || brushPolygonArea(deduped) <= 1e-6) continue
+    const base = `${prefix}_c${contourIndex++}`
+    const startIdx = vertices.length
+    for (let i = 0; i < deduped.length; i++) {
+      vertices.push({ id: `${base}_v${i}`, x: deduped[i].x, y: deduped[i].y })
+    }
+    for (let i = 0; i < deduped.length; i++) {
+      const from = vertices[startIdx + i].id
+      const to = vertices[startIdx + ((i + 1) % deduped.length)].id
+      edges.push({ id: `${base}_e${i}`, from, to })
+    }
+  }
+  if (!vertices.length || !edges.length) return undefined
+  return { vertices, edges, fillRule }
+}
+
+function clipNetworkToFrames(
+  net: Network,
+  clipStack: readonly BrushClipRect[],
+  prefix: string,
+): Network | undefined {
+  if (!clipStack.length || networkInsideClipRects(net, clipStack)) {
+    return isClosedBrushNetwork(net) ? net : undefined
+  }
+  let polys = extractNetworkPolygons(net)
+  for (const clip of clipStack) {
+    const nextPolys: Point[][] = []
+    for (const poly of polys) {
+      const localPoly = poly.map(p => apply(clip.inv, p))
+      const clipped = clipBrushPolygonToRect(localPoly, 0, 0, clip.width, clip.height)
+      if (clipped.length >= 3 && brushPolygonArea(clipped) > 1e-6) {
+        nextPolys.push(clipped.map(p => apply(clip.rel, p)))
+      }
+    }
+    polys = nextPolys
+    if (!polys.length) return undefined
+  }
+  const rebuilt = polygonsToNetwork(polys, net.fillRule, prefix)
+  return isClosedBrushNetwork(rebuilt) ? rebuilt : undefined
+}
+
 export function isClosedBrushNetwork(network: Network | undefined): boolean {
   if (!network) return false
   try {
     validateClosedNetwork(network, true)
-    return true
   } catch {
     return false
   }
+  if (!hasValidBrushBounds(networkBounds(network))) return false
+  const hasCurves = network.edges.some(e => e.c1 != null || e.c2 != null)
+  if (!hasCurves) {
+    const polys = extractNetworkPolygons(network)
+    if (!polys.some(poly => brushPolygonArea(poly) > 1e-9)) return false
+  }
+  return true
 }
 
 const ELLIPSE_BRUSH_KAPPA = (4 / 3) * Math.tan(Math.PI / 8)
@@ -374,11 +612,11 @@ function frameIncludesBackgroundFill(doc: DesignDocument, n: DesignNode): boolea
   return !n.graphic
 }
 
-function frameBackgroundFill(doc: DesignDocument, n: DesignNode): Paint | undefined {
-  if (n.kind !== 'frame' || !n.visible || n.opacity <= 0) return undefined
-  if (!Number.isFinite(n.width) || !Number.isFinite(n.height) || n.width <= 0 || n.height <= 0) return undefined
-  if (!frameIncludesBackgroundFill(doc, n)) return undefined
-  return [...n.fills].reverse().find(f => f.visible !== false && f.opacity > 0)
+function frameBackgroundFills(doc: DesignDocument, n: DesignNode): Paint[] {
+  if (n.kind !== 'frame' || !n.visible || !(n.opacity > 0)) return []
+  if (!Number.isFinite(n.width) || !Number.isFinite(n.height) || n.width <= 0 || n.height <= 0) return []
+  if (!frameIncludesBackgroundFill(doc, n)) return []
+  return n.fills.filter(f => f.visible !== false && f.opacity > 0)
 }
 
 function frameBackgroundBrushNetwork(
@@ -456,33 +694,116 @@ function primitiveBrushNetwork(
   return closedPolygonNetwork(pts, n.kind === 'star' ? 's_' : 'p_')
 }
 
-function hasClosedBrushChild(
+const BRUSH_IDENTITY: Matrix = [1, 0, 0, 1, 0, 0]
+
+function collectCompoundBrushLayers(
   doc: DesignDocument,
-  container: DesignNode,
-  selfId: string,
-  depth: number,
-  seen: Set<string>,
-  nodeSvgPaths?: (n: DesignNode) => { fill: string } | null,
-): boolean {
-  if (depth > 16) return false
-  for (const cid of container.children) {
-    if (cid === selfId || seen.has(cid)) continue
-    seen.add(cid)
-    const child = doc.nodes[cid]
-    if (!child || !child.visible) continue
-    if (child.kind === 'group' || child.kind === 'frame') {
-      if (child.kind === 'frame' && frameBackgroundFill(doc, child)) return true
-      if (hasClosedBrushChild(doc, child, selfId, depth + 1, seen, nodeSvgPaths)) return true
-      continue
-    }
-    if (!child.fills.some(f => f.visible !== false && f.opacity > 0)) continue
-    if (child.kind === 'vector') {
-      if (!child.vectorBrush && isClosedBrushNetwork(primitiveBrushNetwork(child, nodeSvgPaths))) return true
-    } else if (isBrushPrimitiveKind(child.kind) && child.width > 0 && child.height > 0) {
-      return true
+  root: DesignNode,
+  nodeSvgPaths: ((n: DesignNode) => { fill: string } | null) | undefined,
+  selfId: string | undefined,
+  maxLayers: number,
+): VectorBrushLayer[] {
+  const rootOpacity = Math.max(0, Math.min(1, Number.isFinite(root.opacity) ? root.opacity : 0))
+  if (!root.visible || !(rootOpacity > 0) || root.id === selfId) return []
+  const layers: VectorBrushLayer[] = []
+  const seen = new Set<string>([root.id])
+
+  const pushPaints = (
+    localNet: Network,
+    relMatrix: Matrix,
+    fills: readonly Paint[],
+    effectiveOpacity: number,
+    clipStack: readonly BrushClipRect[],
+  ) => {
+    let baseClipped: Network | undefined
+    for (const fill of fills) {
+      if (layers.length >= maxLayers) break
+      const layerOpacity = Math.max(0, Math.min(1, fill.opacity * effectiveOpacity))
+      if (!(layerOpacity > 0)) continue
+      const prefix = `l${layers.length}`
+      if (!baseClipped) {
+        const mapped = transformNetwork(localNet, relMatrix, prefix)
+        baseClipped = clipNetworkToFrames(mapped, clipStack, prefix)
+        if (!baseClipped) return
+        layers.push({
+          source: baseClipped,
+          color: extractBrushFillColor(fill),
+          opacity: layerOpacity,
+        })
+      } else {
+        layers.push({
+          source: transformNetwork(baseClipped, BRUSH_IDENTITY, prefix),
+          color: extractBrushFillColor(fill),
+          opacity: layerOpacity,
+        })
+      }
     }
   }
-  return false
+
+  const pushFrameBackground = (
+    frame: DesignNode,
+    relMatrix: Matrix,
+    effectiveOpacity: number,
+    clipStack: readonly BrushClipRect[],
+  ) => {
+    if (layers.length >= maxLayers) return
+    const bgFills = frameBackgroundFills(doc, frame)
+    if (!bgFills.length) return
+    const localNet = frameBackgroundBrushNetwork(frame, nodeSvgPaths)
+    if (!isClosedBrushNetwork(localNet) || !localNet) return
+    pushPaints(localNet, relMatrix, bgFills, effectiveOpacity, clipStack)
+  }
+
+  const collect = (
+    id: string,
+    depth: number,
+    parentRel: Matrix,
+    parentOpacity: number,
+    clipStack: readonly BrushClipRect[],
+  ) => {
+    if (depth > 16 || layers.length >= maxLayers || id === selfId || seen.has(id)) return
+    seen.add(id)
+    const n = doc.nodes[id]
+    if (!n || !n.visible) return
+    const effectiveOpacity = parentOpacity * Math.max(0, Math.min(1, Number.isFinite(n.opacity) ? n.opacity : 0))
+    if (!(effectiveOpacity > 0)) return
+    const relMatrix = multiply(parentRel, n.transform)
+    if (n.kind === 'group' || n.kind === 'frame') {
+      if (n.kind === 'frame') {
+        pushFrameBackground(n, relMatrix, effectiveOpacity, clipStack)
+        let nextClips = clipStack
+        if (n.clip) {
+          if (!Number.isFinite(n.width) || !Number.isFinite(n.height) || n.width <= 0 || n.height <= 0) return
+          const inv = tryInverse(relMatrix)
+          if (!inv) return
+          nextClips = [...clipStack, { rel: relMatrix, inv, width: n.width, height: n.height }]
+        }
+        for (const cid of n.children) collect(cid, depth + 1, relMatrix, effectiveOpacity, nextClips)
+      } else {
+        for (const cid of n.children) collect(cid, depth + 1, relMatrix, effectiveOpacity, clipStack)
+      }
+      return
+    }
+    if (n.kind === 'vector' && n.vectorBrush) return
+    const visibleFills = n.fills.filter(f => f.visible !== false && f.opacity > 0)
+    if (!visibleFills.length) return
+    const localNet = primitiveBrushNetwork(n, nodeSvgPaths)
+    if (!isClosedBrushNetwork(localNet) || !localNet) return
+    pushPaints(localNet, relMatrix, visibleFills, effectiveOpacity, clipStack)
+  }
+
+  let rootClips: readonly BrushClipRect[] = []
+  if (root.kind === 'frame') {
+    pushFrameBackground(root, BRUSH_IDENTITY, rootOpacity, [])
+    if (root.clip) {
+      if (!Number.isFinite(root.width) || !Number.isFinite(root.height) || root.width <= 0 || root.height <= 0) {
+        return layers
+      }
+      rootClips = [{ rel: BRUSH_IDENTITY, inv: BRUSH_IDENTITY, width: root.width, height: root.height }]
+    }
+  }
+  for (const cid of root.children) collect(cid, 0, BRUSH_IDENTITY, rootOpacity, rootClips)
+  return layers
 }
 
 export function isCompoundBrushCandidate(
@@ -491,11 +812,11 @@ export function isCompoundBrushCandidate(
   selfId: string,
   nodeSvgPaths?: (n: DesignNode) => { fill: string } | null,
 ): boolean {
-  if (n.id === selfId || !n.visible) return false
+  if (n.id === selfId || !n.visible || !(n.opacity > 0)) return false
   if (
     n.kind === 'vector' &&
     !n.vectorBrush &&
-    n.fills.some(f => f.visible !== false) &&
+    n.fills.some(f => f.visible !== false && f.opacity > 0) &&
     isClosedBrushNetwork(primitiveBrushNetwork(n, nodeSvgPaths))
   ) {
     return true
@@ -504,15 +825,13 @@ export function isCompoundBrushCandidate(
     isBrushPrimitiveKind(n.kind) &&
     n.width > 0 &&
     n.height > 0 &&
-    n.fills.some(f => f.visible !== false && f.opacity > 0)
+    n.fills.some(f => f.visible !== false && f.opacity > 0) &&
+    isClosedBrushNetwork(primitiveBrushNetwork(n, nodeSvgPaths))
   ) {
     return true
   }
-  if (n.kind === 'frame' && frameBackgroundFill(doc, n)) {
-    return true
-  }
-  if ((n.kind === 'group' || n.kind === 'frame') && n.children.length > 0) {
-    return hasClosedBrushChild(doc, n, selfId, 0, new Set([n.id]), nodeSvgPaths)
+  if (n.kind === 'group' || n.kind === 'frame') {
+    return collectCompoundBrushLayers(doc, n, nodeSvgPaths, selfId, 1).length > 0
   }
   return false
 }
@@ -521,63 +840,35 @@ export function extractBrushSourcePayload(
   doc: DesignDocument,
   sourceNodeId: string,
   nodeSvgPaths?: (n: DesignNode) => { fill: string } | null,
+  selfId?: string,
 ): { source: Network; sourceBounds?: [number, number, number, number]; layers?: VectorBrushLayer[] } {
   const root = doc.nodes[sourceNodeId]
   if (!root) throw new Error('源图形已不存在')
+  if (selfId !== undefined && root.id === selfId) {
+    throw new Error('矢量笔刷源图形不能引用自身')
+  }
   if (root.kind === 'vector') {
+    if (root.vectorBrush) throw new Error('矢量笔刷源图形不能引用已有矢量笔刷')
+    if (!root.visible || !(root.opacity > 0)) throw new Error('矢量笔刷源图形不可见')
     const vectorNet = primitiveBrushNetwork(root, nodeSvgPaths)
     if (!vectorNet) throw new Error('矢量笔刷源图形必须为闭合轮廓')
     validateClosedNetwork(vectorNet, true)
+    if (!isClosedBrushNetwork(vectorNet)) throw new Error('矢量笔刷源边界无效')
     return { source: vectorNet }
   }
   if (isBrushPrimitiveKind(root.kind)) {
+    if (!root.visible || !(root.opacity > 0)) throw new Error('矢量笔刷源图形不可见')
     const primitiveNet = primitiveBrushNetwork(root, nodeSvgPaths)
     if (!primitiveNet) throw new Error('矢量笔刷源图形必须为闭合轮廓')
     validateClosedNetwork(primitiveNet, true)
+    if (!isClosedBrushNetwork(primitiveNet)) throw new Error('矢量笔刷源边界无效')
     return { source: primitiveNet }
   }
   if (root.kind !== 'group' && root.kind !== 'frame') {
     throw new Error('请选择闭合矢量、基础图形或包含多色子图层的编组/画板作为笔刷源')
   }
 
-  const layers: VectorBrushLayer[] = []
-  const pushFrameBackground = (frame: DesignNode, relMatrix: Matrix) => {
-    if (layers.length >= 16) return
-    const bgFill = frameBackgroundFill(doc, frame)
-    if (!bgFill) return
-    const localNet = frameBackgroundBrushNetwork(frame, nodeSvgPaths)
-    if (!isClosedBrushNetwork(localNet) || !localNet) return
-    const mapped = transformNetwork(localNet, relMatrix, `l${layers.length}`)
-    layers.push({
-      source: mapped,
-      color: extractBrushFillColor(bgFill),
-      opacity: Math.max(0, Math.min(1, bgFill.opacity * frame.opacity)),
-    })
-  }
-  const collect = (id: string, depth: number, parentRel: Matrix) => {
-    if (depth > 16 || layers.length >= 16) return
-    const n = doc.nodes[id]
-    if (!n || !n.visible) return
-    const relMatrix = multiply(parentRel, n.transform)
-    if (n.kind === 'group' || n.kind === 'frame') {
-      if (n.kind === 'frame') pushFrameBackground(n, relMatrix)
-      for (const cid of n.children) collect(cid, depth + 1, relMatrix)
-      return
-    }
-    const visibleFill = [...n.fills].reverse().find(f => f.visible !== false && f.opacity > 0)
-    if (!visibleFill) return
-    const localNet = primitiveBrushNetwork(n, nodeSvgPaths)
-    if (!isClosedBrushNetwork(localNet) || !localNet) return
-    const mapped = transformNetwork(localNet, relMatrix, `l${layers.length}`)
-    layers.push({
-      source: mapped,
-      color: extractBrushFillColor(visibleFill),
-      opacity: Math.max(0, Math.min(1, visibleFill.opacity * n.opacity)),
-    })
-  }
-  const rootIdentity: Matrix = [1, 0, 0, 1, 0, 0]
-  if (root.kind === 'frame') pushFrameBackground(root, rootIdentity)
-  for (const cid of root.children) collect(cid, 0, rootIdentity)
+  const layers = collectCompoundBrushLayers(doc, root, nodeSvgPaths, selfId, 16)
   if (!layers.length) {
     throw new Error('编组内未找到闭合填充图形子图层')
   }
@@ -593,6 +884,9 @@ export function extractBrushSourcePayload(
     uy1 = Math.max(uy1, y1)
   }
   const sourceBounds: [number, number, number, number] = [ux0, uy0, ux1, uy1]
+  if (!hasValidBrushBounds(sourceBounds)) {
+    throw new Error('矢量笔刷源边界无效')
+  }
   return {
     source: structuredClone(layers[0].source),
     sourceBounds,

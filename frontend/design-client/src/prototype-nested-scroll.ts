@@ -99,8 +99,8 @@ function pinFixedChild(layer: DesignNode, rect: { x: number; y: number; width: n
 
 // Groups derive their bounds from their children. A group containing only
 // pinned descendants must not contribute its authored box to the scroll range.
-function hasScrollingContent(doc: DesignDocument, layer: DesignNode): boolean {
-  if (!layer.visible || layer.fixedToViewport) return false
+function hasScrollingContent(doc: DesignDocument, layer: DesignNode | undefined): boolean {
+  if (!layer || !layer.visible || layer.fixedToViewport) return false
   return layer.kind !== 'group' || layer.children.some(id => hasScrollingContent(doc, doc.nodes[id]))
 }
 
@@ -225,7 +225,7 @@ export function nestedPrototypeView(
       const padding = frame.layout && frame.layout.mode !== 'none' ? frame.layout.padding : undefined
       for (const child of frame.children) {
         const layer = doc.nodes[child]
-        if (!hasScrollingContent(doc, layer)) continue
+        if (!layer || !hasScrollingContent(doc, layer)) continue
         const inset = layer.sizing?.absolute ? undefined : padding
         const rect = selectionParentBounds(doc, child)
         if (mode !== 'vertical') max.x = Math.max(max.x, rect.x + rect.width + (inset?.[1] ?? 0) - viewWidth)

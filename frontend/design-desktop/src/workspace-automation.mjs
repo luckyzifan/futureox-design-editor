@@ -107,6 +107,7 @@ export class WorkspaceAutomationHost {
     const boundRoot = this.getRoot()
     if (!boundRoot) throw fail('WORKSPACE_UNAVAILABLE', 'No active local workspace')
     try { await this.verifyRoot(boundRoot) } catch { throw fail('WORKSPACE_ROOT_STALE', 'The workspace identity or storage is unavailable; select it again') }
+    if (this.getRoot() !== boundRoot) throw fail('WORKSPACE_ROOT_STALE', 'The active workspace changed while verifying access; select it again')
     const grant = { owner, scopes: { ...scopes }, root: boundRoot, rootHandle: randomUUID(), handles: new Map(), keys: new Map(), names: new Map(), receipts: new Map(), active: true }
     this.grants.set(owner, grant)
     return grant
@@ -217,7 +218,7 @@ export class WorkspaceAutomationHost {
       }
       if (method.name === 'workspace.root.status') {
         const value = await this.rootStatus(); await checkGrant()
-        return envelope({ rootHandle: grant.rootHandle, displayName: value.displayName, isDefault: !!value.isDefault, canSwitch: !!value.canSwitch,
+        return envelope({ rootHandle: grant.rootHandle, displayName: safeDisplayName(value?.displayName), isDefault: !!value?.isDefault, canSwitch: !!value?.canSwitch,
           activeDocumentHandle: this.issue(grant, 'document', state.documentId, state.documentId), storageRevision: state.storageRevision, dirty: state.dirty })
       }
       if (method.name === 'workspace.list') {
@@ -354,6 +355,8 @@ export class WorkspaceAutomationHost {
           : `将“${grant.names.get(value.id) || '所选已保存设计'}”恢复到已保存修订 ${value.revision}？这会创建新的已保存修订，并结束当前文档的自动化访问。`, revision: value.revision })
         const result = await call('workspace.restore', { ...value, expectedStorageRevision: params.expectedStorageRevision, mutationId: params.mutationId })
         const context = navigationContext(result)
+        if (context.documentId !== value.id || !integer(result.revision, 1) || (result.id !== undefined && result.id !== value.id))
+          throw fail('INVALID_RESPONSE', 'Invalid restored document metadata')
         return envelope(metadata(result, this.issue(grant, 'document', value.id, value.id)), context)
       }
       if (method.name === 'workspace.root.select') {
@@ -366,7 +369,7 @@ export class WorkspaceAutomationHost {
         await checkGrant()
         if (value?.status === 'cancelled') throw fail('CANCELLED', 'No workspace was selected')
         if (!plain(value) || value.status !== 'ok' || !boundedId(value.selectionId)) throw fail('WORKSPACE_ROOT_INVALID', 'The selected workspace was not accepted')
-        return envelope({ rootHandle: grant.rootHandle, selectionHandle: this.issue(grant, 'selection', value.selectionId), displayName: value.displayName, isDefault: !!value.isDefault })
+        return envelope({ rootHandle: grant.rootHandle, selectionHandle: this.issue(grant, 'selection', value.selectionId), displayName: safeDisplayName(value.displayName), isDefault: !!value.isDefault })
       }
       if (method.name === 'workspace.root.activate') {
         const selectionId = this.resolve(grant, params.selectionHandle, 'selection')

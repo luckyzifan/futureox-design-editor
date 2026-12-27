@@ -355,7 +355,7 @@ test('#5262 selective paste marks linked style overrides and fd-raster image fil
   rasterDoc.schemaVersion = 4
   rasterDoc.designSystem = {
     ...emptySystem(),
-    rasterAssets: { [rasterRef]: 'data:image/png;base64,iVBORw0KGgo=' },
+    rasterAssets: { [rasterRef]: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' },
   }
   const rasterTarget = node('rectangle', 0, 0, 30, 30)
   rasterDoc.nodes[rasterTarget.id] = rasterTarget

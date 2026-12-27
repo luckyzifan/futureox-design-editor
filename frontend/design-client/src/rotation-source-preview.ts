@@ -118,6 +118,14 @@ function rectangularShape(node: DesignNode): boolean {
     && !node.network && !node.vectorGeometry && !node.booleanOperation && !node.arc && !node.textPath && node.pathOffset == null
 }
 
+function strokeHasVisibleWidth(node: DesignNode, stroke: DesignNode['strokes'][number]): boolean {
+  if (!stroke.visible) return false
+  if (!Number.isFinite(stroke.width) || stroke.width > 0) return true
+  if (stroke.sideWeights?.some(weight => !Number.isFinite(weight) || weight > 0)) return true
+  if (node.strokeWeights?.some(weight => !Number.isFinite(weight) || weight > 0)) return true
+  return false
+}
+
 function ancestorAllowsBackdrop(node: DesignNode, matrix: Matrix, nodes: RotationSourceInput['nodes']): boolean {
   if (!node.visible || !(node.opacity >= 1 - 1e-9)) return false
   if (node.blend !== 'normal' && node.blend !== 'pass-through') return false
@@ -129,7 +137,7 @@ function ancestorAllowsBackdrop(node: DesignNode, matrix: Matrix, nodes: Rotatio
   if (!rectangularShape(node)) return false
   if ((node.cornerRadius ?? 0) > 1e-6 || node.radii.some(radius => radius > 1e-6) || node.smoothing > 1e-6) return false
   if (node.effects.some(effect => effect.visible)) return false
-  if (node.strokes.some(stroke => stroke.visible && stroke.width > 0)) return false
+  if (node.strokes.some(stroke => strokeHasVisibleWidth(node, stroke))) return false
   if (!axisAlignedBox(node, matrix)) return false
   if (node.children.some(id => !nodes?.[id])) return false
   return !node.children.some(id => {
@@ -345,7 +353,7 @@ type StaticFillSnapshot = {
 }
 
 type StaticEffectSnapshot = { visible: boolean; kind: string }
-type StaticStrokeSnapshot = { visible: boolean; width: number }
+type StaticStrokeSnapshot = { visible: boolean; width: number; sideWeights: number[] | null }
 
 type StaticNodeSnapshot = {
   node: DesignNode
@@ -369,6 +377,7 @@ type StaticNodeSnapshot = {
   smoothing: number
   clip: boolean
   layoutReject: boolean
+  strokeWeights: number[] | null
   fills: StaticFillSnapshot[]
   effects: StaticEffectSnapshot[]
   strokes: StaticStrokeSnapshot[]
@@ -476,10 +485,24 @@ function captureStaticNode(node: DesignNode): StaticNodeSnapshot {
     smoothing: node.smoothing,
     clip: Boolean(node.clip),
     layoutReject: Boolean(node.layout && node.layout.mode !== 'none'),
+    strokeWeights: node.strokeWeights ? node.strokeWeights.slice() : null,
     fills: node.fills.map(captureStaticFill),
     effects: node.effects.map(effect => ({ visible: Boolean(effect.visible), kind: effect.kind })),
-    strokes: node.strokes.map(stroke => ({ visible: Boolean(stroke.visible), width: stroke.width })),
+    strokes: node.strokes.map(stroke => ({
+      visible: Boolean(stroke.visible),
+      width: stroke.width,
+      sideWeights: stroke.sideWeights ? stroke.sideWeights.slice() : null,
+    })),
   }
+}
+
+function sameOptionalWeights(weights: readonly number[] | undefined, snapshot: readonly number[] | null): boolean {
+  if (!weights) return snapshot === null
+  if (!snapshot || weights.length !== snapshot.length) return false
+  for (let index = 0; index < snapshot.length; index += 1) {
+    if (!Object.is(weights[index], snapshot[index])) return false
+  }
+  return true
 }
 
 function sameStaticNode(snapshot: StaticNodeSnapshot, node: DesignNode): boolean {
@@ -493,7 +516,8 @@ function sameStaticNode(snapshot: StaticNodeSnapshot, node: DesignNode): boolean
       Boolean(node.textPath) !== snapshot.textPath || (node.pathOffset == null) !== snapshot.pathOffsetNull ||
       !Object.is(node.cornerRadius, snapshot.cornerRadius) ||
       !Object.is(node.smoothing, snapshot.smoothing) || Boolean(node.clip) !== snapshot.clip ||
-      Boolean(node.layout && node.layout.mode !== 'none') !== snapshot.layoutReject) return false
+      Boolean(node.layout && node.layout.mode !== 'none') !== snapshot.layoutReject ||
+      !sameOptionalWeights(node.strokeWeights, snapshot.strokeWeights)) return false
   if (node.children.length !== snapshot.children.length) return false
   for (let index = 0; index < snapshot.children.length; index += 1) {
     if (node.children[index] !== snapshot.children[index]) return false
@@ -517,7 +541,8 @@ function sameStaticNode(snapshot: StaticNodeSnapshot, node: DesignNode): boolean
   for (let index = 0; index < snapshot.strokes.length; index += 1) {
     const stroke = node.strokes[index]
     if (!stroke || Boolean(stroke.visible) !== snapshot.strokes[index].visible ||
-        !Object.is(stroke.width, snapshot.strokes[index].width)) return false
+        !Object.is(stroke.width, snapshot.strokes[index].width) ||
+        !sameOptionalWeights(stroke.sideWeights, snapshot.strokes[index].sideWeights)) return false
   }
   return true
 }
@@ -861,7 +886,9 @@ export function mountRotationSource(host: HTMLElement, options: {
   onPaintError?: () => void
 }): GestureFollowLayer | null {
   const { plan, view } = options
-  if (!(view.zoom > 0) || !(options.viewport.width > 0) || !(options.viewport.height > 0)) return null
+  if (!Number.isFinite(view.zoom) || !(view.zoom > 0) ||
+      !Number.isFinite(options.viewport.width) || !(options.viewport.width > 0) ||
+      !Number.isFinite(options.viewport.height) || !(options.viewport.height > 0)) return null
   const capturedView: FollowCamera = { x: view.x, y: view.y, zoom: view.zoom }
   const warp0 = screenWarp(capturedView, [1, 0, 0, 1, 0, 0])
   if (!warp0) return null
@@ -1668,7 +1695,10 @@ export function mountRotationComposite(host: HTMLElement, options: {
   onDestroy?: () => void
 }): RotationCompositeLayer | null {
   const { plan, view } = options
-  if (!(view.zoom > 0) || !(options.viewport.width > 0) || !(options.viewport.height > 0) || !plan.sprites.length) return null
+  if (!Number.isFinite(view.zoom) || !(view.zoom > 0) ||
+      !Number.isFinite(options.viewport.width) || !(options.viewport.width > 0) ||
+      !Number.isFinite(options.viewport.height) || !(options.viewport.height > 0) ||
+      !plan.sprites.length) return null
   const capturedView: FollowCamera = { x: view.x, y: view.y, zoom: view.zoom }
   const warp0 = screenWarp(capturedView, [1, 0, 0, 1, 0, 0])
   if (!warp0) return null

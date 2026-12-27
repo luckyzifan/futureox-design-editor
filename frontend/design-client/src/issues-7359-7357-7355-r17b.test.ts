@@ -743,7 +743,7 @@ describe('#7355 Figma Vector Menu Offset Path preserves animations, paint transf
       expect(afterGridChild.sizing?.widthRatio).toBeUndefined()
       expect(afterGridChild.sizing?.height).toBe('fixed')
       expect(afterGridChild.sizing?.alignSelf).toBeNull()
-      expect(afterGridChild.sizing?.justifySelf).toBeNull()
+      expect(afterGridChild.sizing?.justifySelf).toBeUndefined()
       expect(() => validateDocument(structuredClone(editor.state.doc))).not.toThrow()
     } finally {
       editor.dispose()

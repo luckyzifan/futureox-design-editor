@@ -8,6 +8,8 @@ import { normalizedOverrideInteractions, type Interaction, type Prototype, type 
 import type { AnimationClip } from './animation'
 import { MOTION_TRACKS_SCHEMA, supportsPathTrim } from './motion-tracks'
 import { remapPrototypeClipIds } from './prototype-clip-remap'
+import { copyPrototypeExtendedKeys, migratePrototypeExtendedKeys } from './prototype-key-bindings'
+import { bumpPrototypeSchemaVersion } from './schema-features'
 import { isSketchHotspot } from './sketch-hotspot'
 import { remapDuplicatedSliceIncludedLayerIds } from './slice-export-layers'
 import { remapLinkedTextPathSource } from './text-path-link'
@@ -83,12 +85,24 @@ export function applyPasteReplaceSemantics(doc: DesignDocument, oldId: string, n
     const existing = doc.prototype.interactions[newId]
     if (!existing?.length) {
       doc.prototype.interactions[newId] = clonedOld
+      migratePrototypeExtendedKeys(doc, oldId, newId)
     } else {
       const existingTriggers = new Set(existing.map(event => event.trigger))
-      const inherited = clonedOld.filter(event => !existingTriggers.has(event.trigger))
+      const inherited: Interaction[] = []
+      const keptOldIndices: number[] = []
+      clonedOld.forEach((event, oldIndex) => {
+        if (!existingTriggers.has(event.trigger)) {
+          inherited.push(event)
+          keptOldIndices.push(oldIndex)
+        }
+      })
       if (inherited.length) {
         doc.prototype.interactions[newId] = [...cloneValue(existing), ...inherited]
       }
+      migratePrototypeExtendedKeys(doc, oldId, newId, {
+        existingCount: existing.length,
+        keptOldIndices,
+      })
     }
     delete doc.prototype.interactions[oldId]
   }
@@ -611,7 +625,14 @@ export function applyClipboardSemantics(
     ]
     remapped.interactions = Object.fromEntries(Object.entries(remapped.interactions).map(([id, events]) => [ids.get(id)!, events.map(remapEvent)]))
     target.prototype = { ...target.prototype, ...remapped, interactions: { ...target.prototype?.interactions, ...remapped.interactions } }
+    for (const sourceId of Object.keys(semantics.prototype.interactions)) {
+      const mappedId = ids.get(sourceId)
+      if (mappedId) copyPrototypeExtendedKeys(source, sourceId, target, mappedId)
+    }
     importedInteractions = remapped.interactions
+  }
+  if (semantics.prototype || importedOverrides.length) {
+    bumpPrototypeSchemaVersion(target, importedOverrides.flat())
   }
   if (!semantics.animations.length) return rootIds
   const page = target.pages.find(page => page.id === pageId)

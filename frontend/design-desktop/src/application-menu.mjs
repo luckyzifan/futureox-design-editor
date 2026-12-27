@@ -119,6 +119,8 @@ export function applySketchMenuState(menu, state = {}) {
     'sketch-shared-style-corners': !!state.sketchSharedStyleState?.includeCorners,
     'sketch-shared-style-color': state.sketchSharedStyleState?.includeColor !== false,
     'sketch-shared-style-alignment': state.sketchSharedStyleState?.includeAlignment !== false,
+    ...(state.guidesLocked !== undefined ? { 'sketch-view-lock-guides': !!state.guidesLocked } : {}),
+    ...(state.sketchSmartLayoutPause !== undefined ? { 'sketch-toggle-smart-layout-pause': state.sketchSmartLayoutPause === true } : {}),
   }
   let matched = 0
   for (const [id, value] of Object.entries(checked)) {
@@ -134,6 +136,7 @@ export function applySketchMenuState(menu, state = {}) {
       (state.sketchCapabilities ? state.sketchCapabilities.canEditSelection === true : true),
     'sketch-rename-last-format': !!view.renameFormat &&
       (state.sketchCapabilities ? state.sketchCapabilities.mutable === true : true),
+    ...(state.sketchSmartLayoutPause !== undefined ? { 'sketch-toggle-smart-layout-pause': state.sketchSmartLayoutPause !== null } : {}),
   }
   for (const [id, value] of Object.entries(enabled)) {
     const item = items.get(id)
@@ -222,6 +225,12 @@ export function buildFigmaPreferencesSubmenu(figmaView = {}, sendCommand) {
   })
 }
 
+function figmaOutlinesAccelerator(platform, oldOutlinesShortcut) {
+  if (platform === 'darwin') return 'Command+Y'
+  if (platform === 'win32') return oldOutlinesShortcut ? 'Control+Shift+3' : 'CmdOrCtrl+Shift+O'
+  return 'Shift+O'
+}
+
 export function applyFigmaMenuState(menu, state = {}) {
   if (!menu) return false
   const items = new Map()
@@ -250,6 +259,8 @@ export function applyFigmaMenuState(menu, state = {}) {
     'figma-review-mask-outlines': !!review.maskOutlines,
     'figma-review-frame-outlines': !!review.frameOutlines,
     'figma-review-show-slices': review.showSlices !== false,
+    ...(state.guidesLocked !== undefined ? { 'figma-view-lock-guides': !!state.guidesLocked } : {}),
+    ...(state.figmaPropertyLabels !== undefined ? { 'figma-view-property-labels': state.figmaPropertyLabels === true } : {}),
   }
   for (const spec of FIGMA_PREFERENCE_MENU_SPECS) {
     if (!spec) continue
@@ -262,6 +273,20 @@ export function applyFigmaMenuState(menu, state = {}) {
     if (!item) continue
     matched++
     if (item.checked !== value) item.checked = value
+  }
+  const outlinesItem = items.get('figma-view-outlines')
+  if (outlinesItem && (state.figmaView !== undefined || state.platform !== undefined)) {
+    const inferredPlatform = state.platform ?? (
+      outlinesItem.accelerator === 'CmdOrCtrl+Shift+O' || outlinesItem.accelerator === 'Control+Shift+3'
+        ? 'win32'
+        : outlinesItem.accelerator === 'Command+Y'
+          ? 'darwin'
+          : outlinesItem.accelerator === 'Shift+O'
+            ? 'linux'
+            : process.platform
+    )
+    const accelerator = figmaOutlinesAccelerator(inferredPlatform, !!view.oldOutlinesShortcut)
+    if (outlinesItem.accelerator !== accelerator) outlinesItem.accelerator = accelerator
   }
   return matched > 0
 }
@@ -293,7 +318,7 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
         { id: 'figma-view-pixel-grid', label: 'Pixel Grid', type: 'checkbox', checked: !!figmaState.pixelGrid, accelerator: "Shift+'", registerAccelerator: false, click: item => { if (item) item.checked = !!figmaState.pixelGrid; sendCommand('toggle-pixel-grid') } },
         { id: 'figma-view-layout-grids', label: 'Layout Grids', type: 'checkbox', checked: !!figmaState.layoutGrids, accelerator: 'Shift+G', registerAccelerator: false, click: item => { if (item) item.checked = !!figmaState.layoutGrids; sendCommand('toggle-layout-grids') } },
         { id: 'figma-view-rulers', label: 'Rulers', type: 'checkbox', checked: !!figmaState.rulers, accelerator: 'Shift+R', registerAccelerator: false, click: item => { if (item) item.checked = !!figmaState.rulers; sendCommand('toggle-rulers') } },
-        { label: 'Lock Guides', type: 'checkbox', checked: guidesLocked, click: item => { if (item) item.checked = guidesLocked; sendCommand('toggle-lock-guides') } },
+        { id: 'figma-view-lock-guides', label: 'Lock Guides', type: 'checkbox', checked: guidesLocked, click: item => { if (item) item.checked = guidesLocked; sendCommand('toggle-lock-guides') } },
         { label: 'Reset Ruler Origin', click: () => sendCommand('reset-ruler-origin') },
         { id: 'figma-review-comments', label: 'Show Comments', type: 'checkbox', checked: review.comments,
           click: item => { if (item) item.checked = review.comments; sendCommand('figma-show-comments') } },
@@ -302,7 +327,7 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
         {
           label: 'Outlines',
           submenu: [
-            { id: 'figma-view-outlines', label: 'Show Outlines', type: 'checkbox', checked: !!figmaState.outlines, accelerator: platform === 'darwin' ? 'Command+Y' : platform === 'win32' ? (figmaState.oldOutlinesShortcut ? 'Control+Shift+3' : 'CmdOrCtrl+Shift+O') : 'Shift+O', registerAccelerator: false, click: item => { if (item) item.checked = !!figmaState.outlines; sendCommand('toggle-outlines') } },
+            { id: 'figma-view-outlines', label: 'Show Outlines', type: 'checkbox', checked: !!figmaState.outlines, accelerator: figmaOutlinesAccelerator(platform, !!figmaState.oldOutlinesShortcut), registerAccelerator: false, click: item => { if (item) item.checked = !!figmaState.outlines; sendCommand('toggle-outlines') } },
             { type: 'separator' },
             { id: 'figma-view-outline-hidden', label: 'Include Hidden Layers', type: 'checkbox', checked: figmaState.outlineHiddenLayers !== false, click: item => { if (item) item.checked = figmaState.outlineHiddenLayers !== false; sendCommand('toggle-outline-hidden-layers') } },
             { id: 'figma-view-outline-bounds', label: 'Include Object Bounds', type: 'checkbox', checked: !!figmaState.outlineObjectBounds, click: item => { if (item) item.checked = !!figmaState.outlineObjectBounds; sendCommand('toggle-outline-object-bounds') } },
@@ -312,7 +337,7 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
         { id: 'figma-review-frame-outlines', label: 'Frame Outlines', type: 'checkbox', checked: !!review.frameOutlines, click: item => { if (item) item.checked = !!review.frameOutlines; sendCommand('toggle-frame-outlines') } },
         { id: 'figma-review-show-slices', label: 'Show Slices', type: 'checkbox', checked: review.showSlices !== false, click: item => { if (item) item.checked = review.showSlices !== false; sendCommand('toggle-show-slices') } },
         { label: 'Accessibility Settings…', click: () => sendCommand('accessibility-settings') },
-        { label: 'Additional labels', type: 'checkbox', checked: figmaPropertyLabels === true,
+        { id: 'figma-view-property-labels', label: 'Additional labels', type: 'checkbox', checked: figmaPropertyLabels === true,
           click: item => { if (item) item.checked = figmaPropertyLabels === true; sendCommand('toggle-property-labels') } },
         {
           label: 'Panels',
@@ -357,7 +382,7 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
           { id: 'sketch-view-selection', label: 'Layer Selection', type: 'checkbox', checked: sketchView.selection, click: item => { if (item) item.checked = sketchView.selection; sendCommand('sketch-show-selection') } },
           { id: 'sketch-view-highlight', label: 'Layer Highlight', type: 'checkbox', checked: sketchView.highlight, click: item => { if (item) item.checked = sketchView.highlight; sendCommand('sketch-show-highlight') } },
           { id: 'sketch-view-guides', label: 'All Guides', type: 'checkbox', checked: sketchView.guides, click: item => { if (item) item.checked = sketchView.guides; sendCommand('sketch-show-guides') } },
-          { label: 'Lock Guides', type: 'checkbox', checked: guidesLocked, click: item => { if (item) item.checked = guidesLocked; sendCommand('toggle-lock-guides') } },
+          { id: 'sketch-view-lock-guides', label: 'Lock Guides', type: 'checkbox', checked: guidesLocked, click: item => { if (item) item.checked = guidesLocked; sendCommand('toggle-lock-guides') } },
           { label: 'Reset Ruler Origin', click: () => sendCommand('reset-ruler-origin') },
           { type: 'separator' },
           { id: 'sketch-view-rulers', label: 'Rulers', type: 'checkbox', checked: !!sketchView.rulers, accelerator: crossPlatformAccelerator('Control+R', 'Alt+R', platform), registerAccelerator: false,
@@ -577,7 +602,7 @@ export function buildSketchMenus({
       ] },
       { label: 'Create Component', accelerator: crossPlatformAccelerator('CmdOrCtrl+Y', 'CmdOrCtrl+Alt+K', platform), registerAccelerator: false, click: () => sendCommand('create-component') },
       { label: 'Replace Component…', accelerator: crossPlatformAccelerator('Alt+Command+R', 'CmdOrCtrl+Alt+R', platform), registerAccelerator: false, click: () => sendCommand('sketch-replace-with-component') },
-      { label: 'Replace Graphic Template…', accelerator: crossPlatformAccelerator('Alt+Command+R', 'CmdOrCtrl+Alt+R', platform), registerAccelerator: false, click: () => sendCommand('sketch-replace-graphic-template') },
+      { label: 'Replace Graphic Template…', click: () => sendCommand('sketch-replace-graphic-template') },
       { label: 'Component', submenu: [
         { id: 'sketch-send-components', label: 'Send to “Components” Page', click: () => sendCommand('sketch-send-components') },
         { id: 'sketch-show-in-assets', label: 'Show in Assets View', click: () => sendCommand('sketch-show-in-assets') },
@@ -1095,7 +1120,7 @@ function buildSketchPluginMenuItems(plugin, descriptor, platform, launchDeclared
     }
     if (item.type === 'submenu' && Array.isArray(item.items)) {
       const submenu = buildSketchPluginMenuItems(plugin, { ...descriptor, menu: { items: item.items } }, platform, launchDeclaredPlugin, depth + 1)
-      if (submenu.some(entry => entry.type !== 'separator')) items.push({ label: item.title, submenu })
+      if (submenu.some(entry => entry.type !== 'separator')) items.push({ label: item.title, preserveLabel: true, submenu })
     }
   }
   while (items[0]?.type === 'separator') items.shift()

@@ -832,17 +832,34 @@ describe('#6673 Section I.4, II.1, II.3 & #7271 — Presentation UX, Shortcuts T
     expect(video).not.toBeNull()
     expect(video?.style.pointerEvents).toBe('auto')
     expect(video?.getAttribute('data-playing')).toBe('false')
-    expect(host.querySelector('[data-testid="prototype-video-controls-vid-ctrl"]')).toBeNull()
+    const controls = () => host.querySelector<HTMLElement>('[data-testid="prototype-video-controls-vid-ctrl"]')
+    expect(controls()).not.toBeNull()
+    expect(controls()?.getAttribute('data-controls-visible')).toBe('false')
 
     // Hover starts playback and shows controls (React maps pointerover/mouseover -> onPointerEnter).
     await act(async () => { if (video) pointerEvent(video, 'pointerover', 20, 20) })
     expect(video?.getAttribute('data-playing')).toBe('true')
-    expect(host.querySelector('[data-testid="prototype-video-controls-vid-ctrl"]')).not.toBeNull()
+    expect(controls()?.getAttribute('data-controls-visible')).toBe('true')
 
-    // Scrub slider seeks time and syncs runtime.
-    const scrub = host.querySelector<HTMLInputElement>('[data-testid="prototype-video-scrub-vid-ctrl"]')
+    // Scrub slider seeks time and syncs runtime (custom DesktopSlider, no native <input type="range">).
+    const scrub = host.querySelector<HTMLElement>('[data-testid="prototype-video-scrub-vid-ctrl"]')
     expect(scrub).not.toBeNull()
-    await act(async () => { if (scrub) setInputValue(scrub, '4.5') })
+    expect(scrub?.getAttribute('role')).toBe('slider')
+    expect(host.querySelector('input[type="range"]')).toBeNull()
+    if (scrub) {
+      vi.spyOn(scrub, 'getBoundingClientRect').mockReturnValue({
+        left: 0, top: 0, right: 100, bottom: 20, width: 100, height: 20, x: 0, y: 0, toJSON() {},
+      })
+    }
+    await act(async () => {
+      if (!scrub) return
+      const down = new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 45, clientY: 10, button: 0 })
+      Object.defineProperty(down, 'pointerId', { value: 3 })
+      scrub.dispatchEvent(down)
+      const up = new MouseEvent('pointerup', { bubbles: true, cancelable: true, clientX: 45, clientY: 10, button: 0 })
+      Object.defineProperty(up, 'pointerId', { value: 3 })
+      window.dispatchEvent(up)
+    })
     expect(video?.getAttribute('data-current-time')).toBe('4.5')
 
     // Mute button toggles data-muted.
@@ -850,10 +867,10 @@ describe('#6673 Section I.4, II.1, II.3 & #7271 — Presentation UX, Shortcuts T
     await act(async () => { muteBtn?.click() })
     expect(video?.getAttribute('data-muted')).toBe('false')
 
-    // Pointer leave pauses hover-started playback and hides controls.
+    // Pointer leave pauses hover-started playback and hides controls while keeping DOM mounted for keyboard access.
     await act(async () => { if (video) pointerEvent(video, 'pointerout', -10, -10) })
     expect(video?.getAttribute('data-playing')).toBe('false')
-    expect(host.querySelector('[data-testid="prototype-video-controls-vid-ctrl"]')).toBeNull()
+    expect(controls()?.getAttribute('data-controls-visible')).toBe('false')
     expect(syncs.some(item => item.currentTime === 4.5)).toBe(true)
   })
 

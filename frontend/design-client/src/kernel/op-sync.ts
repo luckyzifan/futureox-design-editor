@@ -544,6 +544,14 @@ function scanReorderOps(parent: string, current: readonly string[], final: reado
   return ops
 }
 
+function finiteTransform6(matrix: readonly number[]): boolean {
+  if (!matrix || matrix.length !== 6) return false
+  for (let i = 0; i < 6; i++) {
+    if (!Object.hasOwn(matrix, i) || typeof matrix[i] !== 'number' || !Number.isFinite(matrix[i])) return false
+  }
+  return true
+}
+
 /** Node diffs expressible as scalar/facet ops; null when a pair is needed. */
 function scalarOps(id: string, before: DesignNode, after: DesignNode): Op[] | null {
   const ops: Op[] = []
@@ -561,26 +569,32 @@ function scalarOps(id: string, before: DesignNode, after: DesignNode): Op[] | nu
     if (!differs) continue
     if (key === 'name') ops.push({ type: 'setName', id, name: after.name })
     else if (key === 'visible') ops.push({ type: 'setVisible', id, visible: after.visible })
-    else if (key === 'opacity') ops.push({ type: 'setOpacity', id, opacity: after.opacity })
-    else if (key === 'transform') {
-      if (
-        after.transform.length !== 6 ||
-        after.transform.some((v) => typeof v !== 'number' || !Number.isFinite(v))
-      )
-        return null
+    else if (key === 'opacity') {
+      if (typeof after.opacity !== 'number' || !Number.isFinite(after.opacity)) return null
+      ops.push({ type: 'setOpacity', id, opacity: after.opacity })
+    } else if (key === 'transform') {
+      if (!finiteTransform6(after.transform)) return null
       ops.push({ type: 'setTransform', id, matrix: [...after.transform] })
     } else if (key === 'width' || key === 'height') {
       // Kernel resize rescales vector networks; only safe for network-free nodes.
-      if (after.network) return null
+      if (
+        after.network ||
+        typeof after.width !== 'number' ||
+        !Number.isFinite(after.width) ||
+        typeof after.height !== 'number' ||
+        !Number.isFinite(after.height)
+      )
+        return null
       resize = true
-    } else if (key === 'blend')
+    } else if (key === 'blend') {
+      if (typeof after.opacity !== 'number' || !Number.isFinite(after.opacity)) return null
       ops.push({
         type: 'applyFacet',
         id,
         kind: 'blend',
         facet: { kind: 'blend', mode: after.blend, opacity: after.opacity },
       })
-    else if (key === 'clip') {
+    } else if (key === 'clip') {
       if (!CLIP_FACET_KINDS.has(after.kind)) return null
       ops.push({ type: 'applyFacet', id, kind: 'clip', facet: { kind: 'clip', on: after.clip } })
     } else if (key === 'mask' || key === 'maskType') {
@@ -611,8 +625,10 @@ export function compileEditOps(before: DesignDocument, after: DesignDocument): C
   if(pose){
     // Preserve the existing node-map wire order for a multi-target batch.
     const order=projectedOrder(before,Object.keys(pose))
-    return {mode:'ops',ops:order.filter(id=>!equalValue(projectedNode(before,id).transform,pose[id]))
-      .map(id=>({type:'setTransform' as const,id,matrix:[...pose[id]]}))}
+    if(order.every(id=>finiteTransform6(pose[id]))){
+      return {mode:'ops',ops:order.filter(id=>!equalValue(projectedNode(before,id).transform,pose[id]))
+        .map(id=>({type:'setTransform' as const,id,matrix:[...pose[id]]}))}
+    }
   }
   // Page pseudo nodes do not update GraphApi.base.pages. Include every base
   // field, including unknown forward-compatible metadata, in this comparison.

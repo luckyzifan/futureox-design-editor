@@ -134,25 +134,27 @@ test('restoreCanvasDropSizing clears stale grid placement without parked sizing 
   expect(restored).not.toHaveProperty('justifySelf')
 })
 
-test('restoreCanvasDropSizing keeps flow and absolute grid placement inside an active layout parent', () => {
+test('restoreCanvasDropSizing keeps flow grid placement and clears stale grid placement on absolute drops', () => {
   const { doc, child } = gridChildFixture()
   const saved = structuredClone(child.sizing)
   const flow = structuredClone(doc)
   restoreCanvasDropSizing(flow, new Map([[child.id, saved]]), [child.id], false)
   expect(flow.nodes[child.id].sizing).toEqual(saved)
 
+  // #7882: absolute children do not participate in grid tracks, so restoring an
+  // absolute drop clears parked grid placement fields instead of leaking them.
   const absolute = structuredClone(doc)
   restoreCanvasDropSizing(absolute, new Map([[child.id, saved]]), [child.id], true)
   expect(absolute.nodes[child.id].sizing).toMatchObject({
     width: 'fixed',
     height: 'fixed',
     absolute: true,
-    columnStart: 2,
-    rowStart: 1,
-    columnSpan: 2,
-    rowSpan: 2,
-    justifySelf: 'end',
+    columnSpan: 1,
+    rowSpan: 1,
   })
+  expect(absolute.nodes[child.id].sizing).not.toHaveProperty('columnStart')
+  expect(absolute.nodes[child.id].sizing).not.toHaveProperty('rowStart')
+  expect(absolute.nodes[child.id].sizing).not.toHaveProperty('justifySelf')
 })
 
 test.each(['grid', 'horizontal', 'vertical'] as const)(

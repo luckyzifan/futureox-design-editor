@@ -13,6 +13,16 @@ import {
   type ExportSetting,
 } from './model'
 import { resourceLimits } from './resource-budget'
+import { utf8ByteLength } from './shared/encoding'
+
+const FORBIDDEN_PRESET_IDS = new Set(['__proto__', 'prototype', 'constructor'])
+
+function normalizePresetId(raw: unknown): string | undefined {
+  if (typeof raw !== 'string' || raw.length > 64 || /[\x00-\x1f\x7f]/.test(raw)) return undefined
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > 64 || FORBIDDEN_PRESET_IDS.has(trimmed)) return undefined
+  return trimmed
+}
 
 export const EXPORT_PRESETS_STORAGE_KEY = 'forma.custom-export-presets.v1'
 export const EXPORT_DEFAULT_PRESET_STORAGE_KEY = 'forma.default-export-preset.v1'
@@ -198,12 +208,8 @@ export function normalizePresetList(raw: unknown): ExportPreset[] {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
     const obj = entry as Record<string, unknown>
     try {
-      const rawId = typeof obj.id === 'string' ? obj.id : ''
-      const trimmedId = rawId.trim()
-      const id =
-        trimmedId.length > 0 && rawId.length <= 64 && !seen.has(trimmedId)
-          ? trimmedId
-          : uid()
+      const normalizedId = normalizePresetId(obj.id)
+      const id = normalizedId && !seen.has(normalizedId) ? normalizedId : uid()
       const name = normalizePresetName(obj.name)
       if (!Array.isArray(obj.items) || obj.items.length === 0 || obj.items.length > MAX_ITEMS_PER_PRESET) continue
       const items = obj.items.map(normalizePresetItem)
@@ -256,8 +262,8 @@ export function createExportPresetsStore(storage: () => PreferenceStorage | unde
   const readDefault = (target: PreferenceStorage | undefined) => {
     if (!target) { defaultPresetId = null; return }
     try {
-      const raw = target.getItem(EXPORT_DEFAULT_PRESET_STORAGE_KEY)
-      defaultPresetId = raw && raw.length <= 64 && snapshot.some(preset => preset.id === raw) ? raw : null
+      const raw = normalizePresetId(target.getItem(EXPORT_DEFAULT_PRESET_STORAGE_KEY))
+      defaultPresetId = raw && snapshot.some(preset => preset.id === raw) ? raw : null
     } catch {
       defaultPresetId = null
     }
@@ -279,7 +285,7 @@ export function createExportPresetsStore(storage: () => PreferenceStorage | unde
     }
     if (raw === null) {
       snapshot = DEFAULT_EXPORT_PRESETS
-    } else if (raw.length > MAX_EXPORT_PRESETS_BYTES) {
+    } else if (utf8ByteLength(raw) > MAX_EXPORT_PRESETS_BYTES) {
       snapshot = DEFAULT_EXPORT_PRESETS
     } else {
       try {
@@ -296,7 +302,7 @@ export function createExportPresetsStore(storage: () => PreferenceStorage | unde
       throw presetError(RangeError, 'max-presets', `At most ${MAX_EXPORT_PRESETS} export presets are allowed`)
     }
     const serialized = JSON.stringify(next)
-    if (serialized.length > MAX_EXPORT_PRESETS_BYTES) {
+    if (utf8ByteLength(serialized) > MAX_EXPORT_PRESETS_BYTES) {
       throw presetError(RangeError, 'storage-limit', 'Export presets exceed storage size limit')
     }
     snapshot = freezePresets(next)
@@ -344,7 +350,8 @@ export function createExportPresetsStore(storage: () => PreferenceStorage | unde
     setDefaultPreset(id: string | null): boolean {
       const current = getSnapshot()
       if (id !== null) {
-        if (typeof id !== 'string' || id.length > 64 || !current.some(preset => preset.id === id)) {
+        const cleanId = normalizePresetId(id)
+        if (!cleanId || cleanId !== id || !current.some(preset => preset.id === id)) {
           throw presetError(Error, 'not-found', '未找到该导出预设')
         }
       }
@@ -433,32 +440,44 @@ export function createExportPresetsStore(storage: () => PreferenceStorage | unde
       return JSON.stringify(getSnapshot(), null, 2)
     },
     importJson(raw: string): { imported: number; total: number } {
-      if (typeof raw !== 'string' || raw.length > MAX_EXPORT_PRESETS_BYTES) {
+      if (typeof raw !== 'string' || utf8ByteLength(raw) > MAX_EXPORT_PRESETS_BYTES) {
         throw presetError(RangeError, 'import-size', '导入的预设 JSON 超出大小限制')
       }
-      const parsed = JSON.parse(raw) as unknown
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(raw) as unknown
+      } catch {
+        throw presetError(TypeError, 'import-invalid', '未找到有效的导出预设条目')
+      }
       if (!Array.isArray(parsed) || parsed.length === 0) {
         throw presetError(TypeError, 'import-empty', '预设 JSON 必须为非空数组')
       }
       const current = [...getSnapshot()]
       const existingIds = new Set(current.map(p => p.id))
       let imported = 0
+      let hitMaxPresets = false
       for (const entry of parsed) {
-        if (current.length >= MAX_EXPORT_PRESETS) break
         if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
         const obj = entry as Record<string, unknown>
         const name = normalizePresetName(obj.name)
         if (!Array.isArray(obj.items) || obj.items.length === 0 || obj.items.length > MAX_ITEMS_PER_PRESET) continue
         const items = obj.items.map(normalizePresetItem)
-        const id =
-          typeof obj.id === 'string' && obj.id.trim().length > 0 && obj.id.length <= 64 && !existingIds.has(obj.id.trim())
-            ? obj.id.trim()
-            : uid()
+        if (current.length >= MAX_EXPORT_PRESETS) {
+          hitMaxPresets = true
+          break
+        }
+        const normalizedId = normalizePresetId(obj.id)
+        const id = normalizedId && !existingIds.has(normalizedId) ? normalizedId : uid()
         existingIds.add(id)
         current.push({ id, name, items })
         imported += 1
       }
-      if (!imported) throw presetError(TypeError, 'import-invalid', '未找到有效的导出预设条目')
+      if (!imported) {
+        if (hitMaxPresets) {
+          throw presetError(RangeError, 'max-presets', `最多保存 ${MAX_EXPORT_PRESETS} 个导出预设`)
+        }
+        throw presetError(TypeError, 'import-invalid', '未找到有效的导出预设条目')
+      }
       commit(current)
       return { imported, total: current.length }
     },
@@ -525,5 +544,9 @@ export function applyExportPresetToNode(
   preset.items.forEach((item, index) => {
     setSketchExportAffixMode(doc, target, index, item.mode === 'prefix' ? 'prefix' : 'suffix')
   })
-  if (doc.schemaVersion < 8) doc.schemaVersion = 8
+  const needsSchema10 = target.exportSettings.some(
+    item => item.format !== 'png' && item.format !== 'svg',
+  )
+  const minSchema = needsSchema10 ? 10 : 8
+  if (doc.schemaVersion < minSchema) doc.schemaVersion = minSchema
 }

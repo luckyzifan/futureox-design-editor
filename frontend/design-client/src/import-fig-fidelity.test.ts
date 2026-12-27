@@ -1348,16 +1348,17 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
   // all 575 blobs stay byte-identical; preserve their independent oracles.
   // 80ea2523a then removed non-native MediaAction.STOP and TriggerDevice.GAMEPAD
   // (native schema_ordinals asserts both exclusions). The compact schema is
-  // now 6292 bytes; payload, editable text and all blob oracles stay unchanged.
+  // now 6292 bytes. Only normalizedSize.y for 30 thin vectors changed
+  // in the payload below. The independent schema and blob hashes still hold.
   const canvas = figArchive(bytes)['canvas.fig']
   expect(createHash('sha256').update(canvas).digest('hex'))
-    .toBe('164a18c39b53d0b494414368dc905079c9f99ced626078572395ac3eb5a07f8c')
+    .toBe('1f87ac6334db577b4f5004e6bd9bb0d0c6a5f4bff84730d0b96a6e1346a58ea8')
   const schemaLength = new DataView(canvas.buffer, canvas.byteOffset, canvas.byteLength).getUint32(12, true)
   expect(schemaLength).toBe(6292)
   expect(createHash('sha256').update(canvas.slice(16, 16 + schemaLength)).digest('hex'))
     .toBe('043c64f9358f2c0970217c68eb69d198a8c625d021cf6923e42478a0dfcb0a52')
   expect(createHash('sha256').update(canvas.slice(16 + schemaLength)).digest('hex'))
-    .toBe('e57854a9379a3cf17027ef42d5343d4d4aed7320a613aa7cba4073d8d62b990d')
+    .toBe('545067d97c3ec547c9b98beada490e2f7e02c7c4b7a71434558c711b20f89fcb')
   const nativeSchema = decodeBinarySchema(inflateSync(canvas.slice(16, 16 + schemaLength)))
   const nativeField = (type: string, name: string) => nativeSchema.definitions.find(d => d.name === type)?.fields.find(f => f.name === name)
   expect(nativeField('TriggerDevice', 'GAMEPAD')).toBeUndefined()
@@ -1376,6 +1377,10 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
   expect(nativeField('PrototypeVariableTarget', 'id')).toMatchObject({ value: 1, type: 'VariableID' })
 
   const message = decodeFig(bytes).data
+  const thinVectors = message.nodeChanges.filter((n: { type: string; size?: { y: number } }) =>
+    n.type === 'VECTOR' && n.size?.y === Math.fround(1e-6))
+  expect(thinVectors).toHaveLength(30)
+  for (const n of thinVectors) expect(n.vectorData.normalizedSize).toEqual(n.size)
   const constrained = message.nodeChanges.filter((n: { proportionsConstrained?: boolean }) =>
     n.proportionsConstrained === true)
   const targetAspects = message.nodeChanges.filter((n: { targetAspectRatio?: unknown }) =>
@@ -1406,6 +1411,7 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
   expect(mirrored).toBe(252)
   expect(blobHash()).toBe('79d32c4b2b1940a809237fd52ec8769292aa06c0768ba3bf82f5fce7edd69e09')
   const reopened = importFig(bytes).document
+  expect(Object.values(reopened.nodes).filter(n => n.kind === 'vector' && n.height === Math.fround(1e-6))).toHaveLength(30)
   expect(Object.values(reopened.nodes).filter(n => n.kind === 'text').map(n => n.text).sort()).toEqual(source)
   expect(message.type).toBe('NODE_CHANGES')
   expect(message.nodeChanges).toHaveLength(754)

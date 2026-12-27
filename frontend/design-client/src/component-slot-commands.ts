@@ -245,8 +245,13 @@ export function canConvertSlotToFrame(
     return { ok: false, reason: 'locked' }
   }
   const target = doc.nodes[declared.targetId]
-  if (target?.kind === 'group' && target.children.some(id => doc.nodes[id]?.locked))
-    return {ok:false,reason:'locked'}
+  if (target?.kind === 'group') {
+    for (const descendantId of nodeSubtreeIds(doc, target.id)) {
+      if (descendantId !== target.id && doc.nodes[descendantId]?.locked) {
+        return { ok: false, reason: 'locked' }
+      }
+    }
+  }
   if (target?.kind === 'group' && hasSketchGroupTint(target)) {
     return { ok: false, reason: 'group-tint' }
   }
@@ -407,15 +412,16 @@ function resolveSingleSlotEntry(
 ): ResetSlotTarget[] {
   const selected = doc.nodes[selectedId]
   if (!selected) return []
-  // Case 1: Selected node is an outer component instance with assigned slot entries.
-  // If this instance has no assigned slots of its own, continue checking Case 3
-  // because it may itself be user-authored slot content inside an outer slot.
-  if (selected.instance && !selected.instanceOrigin) {
+  // Case 1: Selected node is a component instance (outer or nested) with
+  // non-empty assigned slot entries. If it has no populated slots of its own,
+  // continue checking Case 3 because it may itself be user-authored slot
+  // content inside an outer slot.
+  if (selected.instance) {
     const compSlots = doc.nodes[selected.instance.componentId]?.component?.slots ?? {}
     const entries: ResetSlotTarget[] = []
-    for (const slotId of Object.keys(selected.instance.slotContents ?? {})) {
+    for (const [slotId, roots] of Object.entries(selected.instance.slotContents ?? {})) {
       const decl = compSlots[slotId]
-      if (!decl) continue
+      if (!decl || !Array.isArray(roots) || !roots.length) continue
       entries.push({
         instanceId: selected.id,
         slotId,
@@ -431,7 +437,8 @@ function resolveSingleSlotEntry(
     const compSlots = inst ? doc.nodes[inst.componentId]?.component?.slots : undefined
     if (inst && compSlots) {
       for (const [slotId, decl] of Object.entries(compSlots)) {
-        if (decl.targetKey === selected.instanceOrigin.key && Object.hasOwn(inst.slotContents ?? {}, slotId)) {
+        const roots = inst.slotContents?.[slotId]
+        if (decl.targetKey === selected.instanceOrigin.key && Array.isArray(roots) && roots.length > 0) {
           return [{ instanceId, slotId, hostId: selectedId }]
         }
       }

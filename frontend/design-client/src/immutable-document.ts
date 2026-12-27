@@ -342,10 +342,13 @@ export function projectedOverlayDocument(
       return publishOverlayTable(base, rows.length ? replaceRows(table, rows) : table)
     }
   }
-  const nodes = Object.create(base.nodes) as DesignDocument['nodes']
+  const nodes = Object.create(null) as DesignDocument['nodes']
+  for (const key of Object.keys(base.nodes)) nodes[key] = base.nodes[key]
   for (const [id, patch] of Object.entries(patches)) {
-    Object.defineProperty(nodes, id, { value: { ...base.nodes[id], ...patch }, enumerable: true })
+    const existing = Object.hasOwn(nodes, id) ? nodes[id] : undefined
+    nodes[id] = { ...(existing as DesignNode), ...patch }
   }
+  Object.setPrototypeOf(nodes, Object.prototype)
   return { ...base, nodes }
 }
 
@@ -503,12 +506,13 @@ export function publishImmutableRows(
   updates: readonly (readonly [string, Row])[],
   membership?: { removed: readonly string[]; added: readonly string[] },
 ): DesignDocument | undefined {
+  if (!immutableDocument(before) || !root || typeof root !== 'object') return
   const source = initialTable(before)
   if (!source) return
   if (membership) {
     const changed = new Set(updates.map(([id]) => id))
     const { removed, added } = membership
-    if (!immutableDocument(before) || changed.size !== updates.length ||
+    if (changed.size !== updates.length ||
         new Set(removed).size !== removed.length || new Set(added).size !== added.length ||
         removed.some(id => !source.roster.has(id) || changed.has(id)) ||
         added.some(id => source.roster.has(id) || !changed.has(id) || id === '__proto__' ||
@@ -516,6 +520,7 @@ export function publishImmutableRows(
         updates.filter(([id]) => !source.roster.has(id)).length !== added.length) return
   } else if (updates.some(([id]) => !source.roster.has(id))) return
   try {
+  assertSupportedObject(root)
   const rootCopy: Record<string, unknown> = {}
   const rootKeys = Object.getOwnPropertyNames(root)
   for (let i = 0; i < rootKeys.length; i++) {

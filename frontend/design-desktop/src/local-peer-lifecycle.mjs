@@ -42,7 +42,7 @@ export function sanitizeHostSourceTransfer(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   if (Object.keys(value).some(key => !['path', 'hash', 'readonly', 'immutable', 'externalLock', 'dirty', 'externalChanged'].includes(key))) return null
   if (typeof value.path !== 'string' || !value.path || value.path.length > MAX_SOURCE_PATH ||
-      value.path.includes('\0') || !isAbsolute(value.path) || extname(value.path).toLowerCase() !== '.fd') return null
+      /[\u0000-\u001f\u007f]/.test(value.path) || !isAbsolute(value.path) || extname(value.path).toLowerCase() !== '.fd') return null
   if (value.hash !== null && value.hash !== undefined &&
       (typeof value.hash !== 'string' || value.hash.length > MAX_SOURCE_HASH || /[\u0000-\u001f\u007f]/.test(value.hash))) return null
   for (const key of ['readonly', 'immutable', 'externalLock', 'dirty', 'externalChanged']) {
@@ -129,7 +129,7 @@ export function parsePeerLifecycleMessage(value) {
   return { channel: LOCAL_PEER_LIFECYCLE_CHANNEL, type: value.type, requestId: value.requestId, ok: true, documents }
 }
 
-export function sendPeerLifecycleMessage(target, type, requestId, extra) {
+export function sendPeerLifecycleMessage(target, type, requestId, extra, onError) {
   if (!target?.connected || typeof target.send !== 'function') return false
   try {
     const message = {
@@ -138,7 +138,18 @@ export function sendPeerLifecycleMessage(target, type, requestId, extra) {
       type,
       requestId,
     }
-    target.send(message, () => {})
+    let callbackInvoked = false
+    let syncError = null
+    const sent = target.send(message, error => {
+      callbackInvoked = true
+      if (error) {
+        syncError = error
+        if (typeof onError === 'function') {
+          try { onError(error) } catch {}
+        }
+      }
+    })
+    if (sent === false || (callbackInvoked && syncError)) return false
     return true
   } catch {
     return false
@@ -174,6 +185,7 @@ export function requestPeerChildrenQuit(children, { requestId = randomUUID(), ti
       resolve(result)
     }
     const abort = () => {
+      if (committed || settled) return
       for (const child of remaining) {
         if (isRunningChild(child) && child.connected) sendPeerLifecycleMessage(child, 'quit-abort', requestId)
       }
@@ -193,7 +205,10 @@ export function requestPeerChildrenQuit(children, { requestId = randomUUID(), ti
     }
 
     if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
-      timer = setTimeout(() => abort(), timeoutMs)
+      timer = setTimeout(() => {
+        if (!committed) abort()
+        else finish({ ok: false, cancelled: false, timedOut: true, asked: live.length })
+      }, timeoutMs)
     }
 
     for (const child of live) {
@@ -206,8 +221,9 @@ export function requestPeerChildrenQuit(children, { requestId = randomUUID(), ti
       const onMessage = value => {
         const parsed = parsePeerLifecycleMessage(value)
         if (!parsed || parsed.requestId !== requestId) return
-        if (parsed.type === 'quit-cancelled') abort()
-        else if (parsed.type === 'quit-ready') {
+        if (parsed.type === 'quit-cancelled') {
+          if (!committed) abort()
+        } else if (parsed.type === 'quit-ready') {
           ready.add(child)
           commitIfReady()
         }
@@ -228,7 +244,7 @@ export function requestPeerChildrenQuit(children, { requestId = randomUUID(), ti
         child.off?.('error', onExit)
         child.off?.('disconnect', onDisconnect)
       })
-      if (!sendPeerLifecycleMessage(child, 'quit-request', requestId)) done()
+      if (!sendPeerLifecycleMessage(child, 'quit-request', requestId, undefined, () => done())) done()
     }
   })
 }
@@ -243,6 +259,7 @@ export function mergePeerWindows(children, { requestId = randomUUID(), timeoutMs
 
   return new Promise(resolve => {
     const remaining = new Set(live)
+    const committedPeers = new Set()
     const documents = []
     const seenDocuments = new Set()
     const cleanups = []
@@ -261,7 +278,9 @@ export function mergePeerWindows(children, { requestId = randomUUID(), timeoutMs
     }
     const abort = (result = { ok: false, cancelled: true }) => {
       for (const child of live) {
-        if (isRunningChild(child) && child.connected) sendPeerLifecycleMessage(child, 'merge-abort', requestId)
+        if (!committedPeers.has(child) && isRunningChild(child) && child.connected) {
+          sendPeerLifecycleMessage(child, 'merge-abort', requestId)
+        }
       }
       finish(result)
     }
@@ -306,9 +325,14 @@ export function mergePeerWindows(children, { requestId = randomUUID(), timeoutMs
           }
           for (const peer of live) {
             if (!sendPeerLifecycleMessage(peer, 'merge-commit', requestId)) {
-              abort({ ok: false, cancelled: true })
+              abort({
+                ok: false,
+                cancelled: false,
+                ...(committedPeers.size > 0 ? { partialCommit: true } : {}),
+              })
               return
             }
+            committedPeers.add(peer)
           }
           finish({ ok: true, cancelled: false, documents: prepared })
         }
@@ -324,7 +348,7 @@ export function mergePeerWindows(children, { requestId = randomUUID(), timeoutMs
         child.off?.('error', onExit)
         child.off?.('disconnect', onExit)
       })
-      if (!sendPeerLifecycleMessage(child, 'merge-request', requestId)) {
+      if (!sendPeerLifecycleMessage(child, 'merge-request', requestId, undefined, () => failPending())) {
         abort({ ok: false, cancelled: true })
         return
       }

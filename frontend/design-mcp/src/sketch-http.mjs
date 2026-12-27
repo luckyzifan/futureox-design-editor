@@ -45,8 +45,11 @@ export async function startLoopbackSketchMcp({
   return {
     ...server,
     close: async () => {
-      await server.close()
-      await owned?.()
+      try {
+        await server.close()
+      } finally {
+        await owned?.()
+      }
     },
   }
 }

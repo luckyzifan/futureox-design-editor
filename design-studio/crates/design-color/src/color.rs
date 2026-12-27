@@ -210,7 +210,10 @@ fn srgb8_encoded_lut() -> &'static [f32; 256] {
 }
 
 fn parse_hex_rgb(s: &str) -> Result<[u8; 3], String> {
-    if s.len() != 7 || !s.starts_with('#') {
+    if s.len() != 7
+        || !s.starts_with('#')
+        || !s.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
+    {
         return Err("Invalid color".into());
     }
     let v = u32::from_str_radix(&s[1..], 16).map_err(|_| "Invalid color".to_string())?;
@@ -806,6 +809,20 @@ mod parse_tests {
         }
         assert_eq!(parse_hex_rgb("#12345g").unwrap_err(), "Invalid color");
         assert!(srgb.parse_straight("#12345").is_err());
+        for bad in ["#+000ff", "#-000ff", "#+12345", "#12345g", "#fff"] {
+            assert!(parse_hex_rgb(bad).is_err(), "parse_hex_rgb({bad:?})");
+            assert!(parse(bad, ColorSpace::Srgb).is_err(), "parse({bad:?})");
+            assert!(unmanaged_straight(bad).is_err(), "unmanaged_straight({bad:?})");
+            assert!(srgb.parse_straight(bad).is_err(), "parse_straight({bad:?})");
+            assert!(
+                srgb.project_bounded_sdr_color(bad, ColorSpace::Srgb).is_err(),
+                "project_bounded_sdr_color({bad:?})"
+            );
+            assert!(pixel(Some(srgb), bad, 1.0).is_err(), "pixel(Some, {bad:?})");
+            assert!(pixel(None, bad, 1.0).is_err(), "pixel(None, {bad:?})");
+        }
+        assert_eq!(parse_hex_rgb("#0000ff").unwrap(), [0, 0, 255]);
+        assert_eq!(parse_hex_rgb("#0000FF").unwrap(), [0, 0, 255]);
     }
 
     #[test]

@@ -3,7 +3,7 @@ import { defaultTextStyle, effect, node, paint, stroke } from './model'
 import { equalValue } from './document-patch'
 
 function referenceEqualValue(a: unknown, b: unknown): boolean {
-  if (a === b) return true
+  if (Object.is(a, b)) return true
   if (
     !a ||
     !b ||
@@ -36,9 +36,9 @@ test('equalValue preserves primitives, NaN, signed zero and symbol/function iden
     ['different string', 'a', 'b', false],
     ['same number', 1, 1, true],
     ['different number', 1, 2, false],
-    ['signed zero', 0, -0, true],
-    ['NaN self', NaN, NaN, false],
-    ['NaN property', { x: NaN }, { x: NaN }, false],
+    ['signed zero', 0, -0, false],
+    ['NaN self', NaN, NaN, true],
+    ['NaN property', { x: NaN }, { x: NaN }, true],
     ['NaN property vs number', { x: NaN }, { x: 1 }, false],
     ['bigint', 123n, 123n, true],
     ['different bigint', 123n, 124n, false],

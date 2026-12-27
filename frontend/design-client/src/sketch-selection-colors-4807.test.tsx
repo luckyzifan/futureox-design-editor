@@ -85,16 +85,22 @@ test('Sketch settings menu positions the container and leaves both labels indepe
   const details = view.querySelector<HTMLDetailsElement>('.sketch-selection-color-settings')!
   details.open = true
   await act(async () => { details.dispatchEvent(new Event('toggle')) })
-  const menu = details.querySelector<HTMLElement>('.sketch-selection-color-settings-menu')!
+  const menu = document.body.querySelector<HTMLElement>('.sketch-selection-color-settings-menu')!
+  expect(menu).not.toBeNull()
+  expect(menu.parentElement).toBe(document.body)
   const labels = [...menu.querySelectorAll<HTMLLabelElement>('label')]
   expect(labels).toHaveLength(2)
   expect(labels.map(label => label.textContent?.trim())).toEqual(['合并不透明度', '自动折叠较长的颜色列表'])
   for (const label of labels) expect(label.querySelector('input[type="checkbox"]')).not.toBeNull()
   const combine = menu.querySelector<HTMLInputElement>('input[aria-label="合并不透明度"]')!
-  const autoCollapse = [...menu.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
-    .find(input => input !== combine)!
   await act(async () => { combine.click() })
   expect(interfacePreference.getSnapshot().sketchSelectionColorsCombineOpacity).toBe(true)
+  // Re-open the portaled menu to toggle the second preference independently.
+  details.open = true
+  await act(async () => { details.dispatchEvent(new Event('toggle')) })
+  const menu2 = document.body.querySelector<HTMLElement>('.sketch-selection-color-settings-menu')!
+  const autoCollapse = [...menu2.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
+    .find(input => input.getAttribute('aria-label') !== '合并不透明度')!
   await act(async () => { autoCollapse.click() })
   expect(interfacePreference.getSnapshot().sketchSelectionColorsAutoCollapse).toBe(false)
 })
@@ -106,31 +112,27 @@ test('opacity slider drag commits one undo transaction and cancellation restores
     <PendingEditContext.Provider value={current}><SelectionColorsPanel editor={current} /></PendingEditContext.Provider>,
   )
   const before = current.state.doc
-  const slider = () => view.querySelector<HTMLInputElement>('input.sketch-selection-opacity-slider')!
-  const setSlider = async (value: string) => {
+  const slider = () => view.querySelector<HTMLElement>('[role="slider"].sketch-selection-opacity-slider')!
+  slider().getBoundingClientRect = () => ({
+    left: 0, top: 0, right: 100, bottom: 18, width: 100, height: 18, x: 0, y: 0, toJSON() {},
+  })
+  const pointer = async (target: EventTarget, type: string, clientX = 75) => {
     await act(async () => {
-      const input = slider()
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
-      input.dispatchEvent(new Event('change', { bubbles: true }))
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY: 9, button: 0 })
+      Object.defineProperties(event, { pointerId: { value: 7 }, isPrimary: { value: true } })
+      target.dispatchEvent(event)
     })
   }
-  const pointer = async (type: string) => {
-    await act(async () => {
-      const event = new Event(type, { bubbles: true, cancelable: true })
-      Object.assign(event, { button: 0, pointerId: 7, isPrimary: true })
-      slider().dispatchEvent(event)
-    })
-  }
-  expect(Number(slider().value)).toBe(75)
-  await pointer('pointerdown')
-  await setSlider('65')
-  await setSlider('55')
-  await setSlider('45')
+  expect(Number(slider().getAttribute('aria-valuenow'))).toBe(75)
+  await pointer(slider(), 'pointerdown', 75)
+  await pointer(window, 'pointermove', 65)
+  await pointer(window, 'pointermove', 55)
+  await pointer(window, 'pointermove', 45)
   expect(current.canUndo).toBe(false)
   expect(current.state.version).toBe(0)
   expect(current.state.doc.nodes[a.id].fills[0].opacity).toBeCloseTo(0.7, 3)
   expect(current.state.doc.nodes[b.id].fills[0].opacity).toBeCloseTo(0.2, 3)
-  await pointer('pointerup')
+  await pointer(window, 'pointerup', 45)
   expect(current.canUndo).toBe(true)
   expect(current.state.version).toBe(1)
   expect(current.state.doc.nodes[a.id].fills[0].opacity).toBeCloseTo(0.7, 3)
@@ -140,9 +142,9 @@ test('opacity slider drag commits one undo transaction and cancellation restores
   expect(current.canUndo).toBe(false)
 
   const stable = current.state.doc
-  await pointer('pointerdown')
-  await setSlider('25')
-  await pointer('pointercancel')
+  await pointer(slider(), 'pointerdown', 75)
+  await pointer(window, 'pointermove', 25)
+  await pointer(window, 'pointercancel', 25)
   expect(current.state.doc).toBe(stable)
   expect(current.canUndo).toBe(false)
 })

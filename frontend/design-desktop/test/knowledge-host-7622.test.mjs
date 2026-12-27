@@ -55,8 +55,7 @@ test('knowledge search finds single characters and punctuation and respects zero
     assert.equal((await host.search({ query })).hits.length, 1, `${query} with cached analysis`)
   }
   assert.deepEqual(await host.search({ query: 'grid', limit: 0 }), { status: 'ok', hits: [] })
-  assert.deepEqual(await host.search({ query: 'grid', limit: -3 }), { status: 'ok', hits: [] })
-  for (const limit of [NaN, Infinity, '1']) {
+  for (const limit of [-3, 0.5, NaN, Infinity, '1']) {
     assert.equal((await host.search({ query: 'grid', limit })).code, 'KB_INVALID')
   }
 })

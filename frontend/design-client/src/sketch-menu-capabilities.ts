@@ -4,6 +4,7 @@ import { selectTopLevelCanvasIds } from './canvas-workflow-shortcuts'
 import { lockedSelectionIds } from './canvas-menu-model'
 import { componentSourceId, containingSymbolId } from './component-navigation'
 import type { Editor } from './engine'
+import { isProtectedPage } from './fig-document'
 import { pageMoveRoots } from './layer-drop'
 import { canAutoPinChild } from './layout-constraints'
 import { container } from './model'
@@ -35,6 +36,7 @@ import { canSetSelectionFillRule } from './vector-fill-rule'
 
 export type SketchMenuCapabilities = {
   canvas: boolean
+  canInsert: boolean
   hasPageLayers: boolean
   canRenameAll: boolean
   hasTopLevelFrames: boolean
@@ -123,6 +125,7 @@ export function sketchMenuCapabilities(editor: Editor, canvasAvailable: boolean)
   const canvas = canvasAvailable && !state.busy && !editor.interactionActive
   const doc = state.doc
   const page = doc.pages.find(item => item.id === state.page)
+  const canInsert = canvas && !!page && !editor.readOnly && !isProtectedPage(doc, page.id)
   const hasPageLayers = canvas && Boolean(page?.children.length)
   const nodes = canvas ? state.selection.map(id => doc.nodes[id]).filter(Boolean) : []
   const hasSelection = canvas && nodes.length > 0
@@ -252,6 +255,7 @@ export function sketchMenuCapabilities(editor: Editor, canvasAvailable: boolean)
 
   return {
     canvas,
+    canInsert,
     hasPageLayers,
     canRenameAll,
     hasTopLevelFrames,

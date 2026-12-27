@@ -539,8 +539,8 @@ function createBranch(args) {
  * Otherwise unsupported remote names answer with a typed error before any Design API read. */
 const localFields = new Map([
   ['weave_get_tool_inputs', ['toolId','version']],
-  ['weave_upload_asset', ['toolId','recipeId','fileName','mimeType','dataUrl','assetData']],
-  ['weave_run_tool', ['toolId','recipeId','inputs','version','numberOfRuns','async','deferMs']],
+  ['weave_upload_asset', ['toolId','recipeId','fileName','mimeType','dataUrl','assetData','content']],
+  ['weave_run_tool', ['toolId','recipeId','inputs','version','numberOfRuns','acknowledgedCost','async','deferMs']],
   ['weave_get_tool_run_output', ['toolId','recipeId','runId','runIds']],
   ['weave_cancel_tool_run', ['toolId','recipeId','runId','runIds']],
   ['weave_run_model', ['modelId','input','acknowledgedCost','parameters']],
@@ -572,6 +572,7 @@ function localAliasProblem(name,args) {
   if (args.async !== undefined && typeof args.async !== 'boolean') return 'Expected a boolean async flag'
   if (args.deferMs !== undefined && (!Number.isSafeInteger(args.deferMs) || args.deferMs < 0 || args.deferMs > 5000)) return 'Invalid local delay'
   if (args.numberOfRuns !== undefined && (!Number.isSafeInteger(args.numberOfRuns) || args.numberOfRuns < 1 || args.numberOfRuns > 10)) return 'Invalid run count'
+  if (args.acknowledgedCost !== undefined && (typeof args.acknowledgedCost !== 'number' || !Number.isFinite(args.acknowledgedCost))) return 'Expected a finite cost'
   if ((name === 'weave_run_tool' || name === 'weave_cancel_tool_run') && !id(args.toolId ?? args.recipeId)) {
     return 'A local tool identifier is required'
   }
@@ -582,8 +583,8 @@ function localAliasProblem(name,args) {
       if (problem) return problem
     }
   }
-  if (args.assetData !== undefined && args.dataUrl !== undefined) return 'Conflicting asset sources'
-  for (const key of ['fileName','mimeType','assetData','dataUrl','reason','message','action','reportType','startDate','endDate']) {
+  if ([args.assetData, args.dataUrl, args.content].filter(value => value !== undefined).length > 1) return 'Conflicting asset sources'
+  for (const key of ['fileName','mimeType','assetData','dataUrl','content','reason','message','action','reportType','startDate','endDate']) {
     if (args[key] !== undefined && typeof args[key] !== 'string') return key + ' must be a string'
   }
   return null

@@ -20,7 +20,7 @@ function Hooks({ duration = 1000 }) {
   keys = useTimelineKeys({ editor: e, clip, design: true, selected: { nodeId: clip.tracks[0].nodeId, timeMs: 0 },
     onSelect, onTime: vi.fn(), timeAt: grid.timeAt, playhead: 0, locked: () => false })
   return <div>{dock.separator}<div id="area" {...keys.area}>
-    <button>Interactive</button><span ref={el => { el?.setAttribute('contenteditable', '') }} /><div className="animation-track-lane" />
+    <button>Interactive</button><span contentEditable suppressContentEditableWarning /><div className="animation-track-lane" />
   </div></div>
 }
 
@@ -115,4 +115,32 @@ test('pan leaves controls and editable text alone and releases pointer capture w
   pointer(area, 'pointerup', 190)
   expect(area.hasPointerCapture(8)).toBe(false)
   expect(area.dataset.panning).toBe('ready')
+})
+
+test('Space on a focused keyframe plays on release, except after panning', () => {
+  const area = capture('#area')
+  const key = capture('#area button')
+  key.className = 'animation-keyframe'
+  area.parentElement!.className = 'animation-panel'
+  const play = document.createElement('button')
+  play.dataset.testid = 'timeline-inline-play'
+  const click = vi.fn()
+  play.addEventListener('click', click)
+  area.parentElement!.append(play)
+  key.focus()
+  const release = () => act(() => {
+    key.dispatchEvent(new dom.window.KeyboardEvent('keyup', { key: ' ', code: 'Space', bubbles: true }))
+  })
+  expect(keyboard(key, 'Enter').defaultPrevented).toBe(false)
+  expect(keyboard(key, ' ', { code: 'Space', ctrlKey: true }).defaultPrevented).toBe(false)
+  expect(keyboard(key, ' ', { code: 'Space' }).defaultPrevented).toBe(true)
+  expect(click).not.toHaveBeenCalled()
+  release()
+  expect(click).toHaveBeenCalledTimes(1)
+  keyboard(key, ' ', { code: 'Space' })
+  pointer(area, 'pointerdown', 200)
+  pointer(area, 'pointermove', 150)
+  pointer(area, 'pointerup', 150)
+  release()
+  expect(click).toHaveBeenCalledTimes(1)
 })

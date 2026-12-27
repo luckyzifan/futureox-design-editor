@@ -3,6 +3,7 @@ import { platformModifierText } from './interface-messages'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { AppSelect } from './AppSelect'
 import { desktopBridge } from './desktop'
+import { isCompositionKey } from './modal-keyboard'
 import { effectiveShortcutOverrides, formatShortcutCombo, OPTIONAL_SHORTCUT_COMMANDS, recordSketchCommandBar, shortcutBindings, shortcutLabel, shortcutPlatform, toolShortcutLabel, type ShortcutAction } from './shortcut-profiles'
 import { shortcutPreference, useShortcutProfile, useShortcutProfileMode, type ShortcutProfileMode } from './shortcut-preference'
 import { shortcutOverridesForScheme, shortcutSchemeForProfile, withShortcutOverrides } from './shortcut-overrides'
@@ -110,6 +111,18 @@ export function KeyboardProfileSettings() {
     if (returnFocus) editReturn.current?.focus()
   }
   useEffect(() => () => { void desktopBridge()?.setShortcutRecording?.(false) }, [])
+  useEffect(() => {
+    if (!recording && !editing) return
+    const onWindowBlur = () => {
+      setRecording(false)
+      setInvalid(false)
+      setEditing(null)
+      setError(null)
+      void desktopBridge()?.setShortcutRecording?.(false)
+    }
+    window.addEventListener('blur', onWindowBlur)
+    return () => window.removeEventListener('blur', onWindowBlur)
+  }, [recording, editing])
   useEffect(() => { if (editing) editReturn.current?.focus() }, [editing])
   const bindings = shortcutBindings(context)
   const tools = useMemo(() => {
@@ -162,6 +175,7 @@ export function KeyboardProfileSettings() {
   }
   const handleRecordKey = (event: React.KeyboardEvent<HTMLElement>, command: string, sketchBar = false) => {
     if ((event.target as HTMLElement | null)?.dataset.shortcutRecorder !== command) return
+    if (isCompositionKey(event.nativeEvent)) return
     if (event.key === 'Escape') {
       event.preventDefault(); event.stopPropagation()
       if (sketchBar) { restore.current?.focus(); return }
@@ -169,7 +183,7 @@ export function KeyboardProfileSettings() {
     }
     if (event.key === 'Tab' || ['Meta', 'Alt', 'Shift', 'Control'].includes(event.key)) return
     event.preventDefault(); event.stopPropagation()
-    if (event.repeat || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+    if (event.repeat) return
     const native = event.nativeEvent
     if (sketchBar) {
       const combo = recordSketchCommandBar(native, platform)
@@ -278,7 +292,7 @@ export function KeyboardProfileSettings() {
             </button>}
             {row.overridden && <button type="button" className="keyboard-shortcut-reset"
               data-testid={`shortcut-reset-${row.command}`} aria-label={`${local.resetCommand} ${row.label}`}
-              onClick={() => { resetShortcutOverride(row.command, context); setError(null) }}>{local.reset}</button>}
+              onClick={() => { setTemporary(!resetShortcutOverride(row.command, context)); setError(null) }}>{local.reset}</button>}
             {row.inactive && !rowError && <span role="alert" className="keyboard-shortcut-error">{local.inactiveOverride}</span>}
             {rowError && <span role="alert" className="keyboard-shortcut-error">
               {rowError.kind === 'invalid' ? local.invalid

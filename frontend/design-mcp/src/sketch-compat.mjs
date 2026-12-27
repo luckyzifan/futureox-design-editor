@@ -1,5 +1,5 @@
 import { isRecord } from './framing.mjs'
-import { isDividerPage, protectedPageIds } from './protected-pages.mjs'
+import { isDividerPage, protectedPageIds, validArchivedComponents } from './protected-pages.mjs'
 import { canReadSketchLayerPreview, readSketchLayerPreview, sketchLayerPreviewTool } from './sketch-layer-preview.mjs'
 import { discoverSketchAssets, sketchAssetKinds, sketchAssets } from './sketch-design-assets.mjs'
 import { canReadSymbolOverrides, readSymbolOverrides, symbolOverrides } from './sketch-symbol-overrides.mjs'
@@ -47,12 +47,13 @@ const error = (method, code, message) => ({ ok: false, method, error: { code, me
 const validCounter = value => Number.isSafeInteger(value) && value >= 0
 const validId = value => typeof value === 'string' && value.length > 0 && value.length <= 512
 const validName = value => typeof value === 'string'
+const canRunCode = (names, scope) => scope === 'write' && names.has(overviewOperation)
 const unavailableFor = (assetKinds, names, scope = 'read') => [
   ...(canReadSketchLayerTree(names) ? [] : ['get_layer_tree_summary']),
   ...(assetKinds.length ? [] : ['get_design_assets']),
   ...(canReadSketchLibraries(names) ? [] : ['get_libraries']),
   ...(names.has('design_review_list') ? [] : ['get_comments']),
-  ...(scope === 'write' ? [] : ['run_code']),
+  ...(canRunCode(names, scope) ? [] : ['run_code']),
 ]
 const assetKindsFor = names => names.has(overviewOperation) ? sketchAssetKinds(names) : []
 
@@ -67,7 +68,6 @@ function documentOverview(reply, target, assetKinds, names, scope = 'read') {
     return error(info.name, 'invalid_document_snapshot', 'The native overview did not match the granted document and editor session.')
   }
   const tooLarge = () => error(info.name, 'document_limit', 'The local overview exceeds the page, node, section, frame or size limit; no partial overview was returned.')
-  if (doc.pages.length > limits.pages || doc.nodeCount > limits.nodes) return tooLarge()
   const hiddenResult = protectedPageIds(doc, { strict: true })
   if (hiddenResult.error) return error(info.name, 'invalid_document_snapshot', hiddenResult.error)
   const hiddenPages = hiddenResult.hidden
@@ -98,14 +98,20 @@ function documentOverview(reply, target, assetKinds, names, scope = 'read') {
   }
   let frameCount = 0
   let sectionCount = 0
+  let visiblePageCount = 0
+  let visibleNodeCount = 0
+  let hiddenNodeCount = 0
   const all = new Set()
   const pages = []
   for (const page of doc.pages) {
     if (!isRecord(page) || !validId(page.id) || !validName(page.name) || !Array.isArray(page.children)) {
       return error(info.name, 'invalid_document_snapshot', 'The native snapshot has an invalid page.')
     }
-    if (page.children.length > limits.nodes) return tooLarge()
-    const excludedPage = hiddenPages.has(page.id) || page.internalOnly === true || isDividerPage(page)
+    const isHiddenPage = hiddenPages.has(page.id) || page.internalOnly === true
+    if (!isHiddenPage) {
+      if (++visiblePageCount > limits.pages || page.children.length > limits.nodes) return tooLarge()
+    }
+    const excludedPage = isHiddenPage || isDividerPage(page)
     let layerCount = 0
     const todo = page.children.map(id => ({ id, parentKind: 'page', parentTransform: [1, 0, 0, 1, 0, 0], parentSectionID: null, root: true })).reverse()
     const frames = []
@@ -117,7 +123,11 @@ function documentOverview(reply, target, assetKinds, names, scope = 'read') {
         return error(info.name, 'invalid_document_snapshot', 'The native snapshot has an incomplete or inconsistent layer tree.')
       }
       all.add(id)
-      if (all.size > limits.nodes) return tooLarge()
+      if (isHiddenPage) {
+        hiddenNodeCount++
+      } else if (++visibleNodeCount > limits.nodes) {
+        return tooLarge()
+      }
       layerCount++
       const transform = node.transform
       const validGeometry = () => validName(node.name) && Array.isArray(transform) && transform.length === 6 &&
@@ -149,7 +159,7 @@ function documentOverview(reply, target, assetKinds, names, scope = 'read') {
           x: box.x, y: box.y, width: box.width, height: box.height,
           ...(parentSectionID ? { sectionID: parentSectionID } : {}) })
       }
-      if (todo.length + node.children.length > limits.nodes) return tooLarge()
+      if (!isHiddenPage && todo.length + node.children.length > limits.nodes) return tooLarge()
       const childTransform = nodeTransform
       const childKind = isSectionLike ? 'section' : node.kind === 'frame' ? 'frame' : (node.kind || 'layer')
       const childSectionID = isSectionLike ? id : parentSectionID
@@ -159,6 +169,7 @@ function documentOverview(reply, target, assetKinds, names, scope = 'read') {
     }
     if (!excludedPage) pages.push({ id: page.id, name: page.name, layerCount, frames, sections })
   }
+  if (doc.nodeCount - hiddenNodeCount > limits.nodes) return tooLarge()
   if (!completeNodeInventory(doc, all)) {
     return error(info.name, 'invalid_document_snapshot', 'The native snapshot has an inconsistent node inventory.')
   }
@@ -171,24 +182,7 @@ function documentOverview(reply, target, assetKinds, names, scope = 'read') {
 // Archived components can be detached from every page. Validate them as a
 // separate forest without including their names or geometry in the overview.
 function completeNodeInventory(doc, mounted) {
-  const keys = Object.keys(doc.nodes)
-  if (keys.length !== doc.nodeCount) return false
-  if (mounted.size === keys.length) return true
-  const detached = keys.filter(key => !mounted.has(key))
-  const children = new Set()
-  for (const key of detached) {
-    const node = doc.nodes[key]
-    if (!validId(key) || !isRecord(node) || node.id !== key || !Array.isArray(node.children)) return false
-    for (const child of node.children) {
-      if (!validId(child) || !Object.hasOwn(doc.nodes, child) || mounted.has(child) || children.has(child)) return false
-      children.add(child)
-    }
-  }
-  const reachable = detached.filter(key => !children.has(key))
-  for (const key of reachable) {
-    for (const child of doc.nodes[key].children) reachable.push(child)
-  }
-  return reachable.length === detached.length
+  return validArchivedComponents(doc, mounted)
 }
 
 /** The connector is supplied by the host, never by an MCP request. */
@@ -225,7 +219,7 @@ export class SketchCompatibilityBackend {
       } } }] : []),
       ...(canReadSymbolOverrides(names) ? [symbolOverrides] : []),
       ...(await canReadSketchLayerPreview(native) ? [sketchLayerPreviewTool] : []),
-      ...(operation.scope === 'write' ? [runCodeTool] : []),
+      ...(canRunCode(names, operation.scope) ? [runCodeTool] : []),
       ...passThroughTools(native).map(passThroughOutput)]
   }
 
@@ -254,8 +248,8 @@ export class SketchCompatibilityBackend {
         unsupported: unavailableFor(assetKinds, names, operation.scope) , modelText: guides[args.topic] } }
     }
     if (name === runCodeTool.name) {
-      if (operation.scope !== 'write') {
-        return error(name, 'unsupported_method', 'run_code requires a write-authorized desktop grant.')
+      if (!canRunCode(names, operation.scope)) {
+        return error(name, 'unsupported_method', 'run_code requires a write-authorized desktop grant with document read access.')
       }
       if (args?.expectedRevision !== undefined && !validCounter(args.expectedRevision)) {
         return error(name, 'invalid_params', 'expectedRevision must be a nonnegative safe integer.')
@@ -290,8 +284,9 @@ export class SketchCompatibilityBackend {
           ? reply.error.message.slice(0, 500) : 'The isolated Sketch plugin run did not complete.'
         return error(name, code, message)
       }
-      if (reply.documentId !== target.documentId || reply.session !== target.session || !validCounter(reply.revision)) {
-        return error(name, 'invalid_tool_response', 'The plugin run result did not match the authorized document and session.')
+      if (reply.documentId !== target.documentId || reply.session !== target.session ||
+          !validCounter(reply.revision) || reply.revision < read.revision) {
+        return error(name, 'invalid_tool_response', 'The plugin run result did not match the authorized document, session, and monotonic revision.')
       }
       const result = isRecord(reply.result) ? reply.result : { modelText: typeof reply.result === 'string' ? reply.result.slice(0, 500) : '' }
       if (Buffer.byteLength(JSON.stringify(result)) > limits.outputBytes) {

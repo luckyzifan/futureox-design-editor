@@ -199,25 +199,34 @@ export function LocalWindowControl({
     [busy, setBusy] = useState(false),
     [error, setError] = useState('')
   const trigger = useRef<HTMLButtonElement>(null)
+  const mountedRef = useRef(true)
+  const busyRef = useRef(busy)
+  busyRef.current = busy
   const bridge = desktopBridge()?.live
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   useEffect(() => {
     if (!open) return
     const onPointerDown = (event: PointerEvent) => {
+      if (busyRef.current) return
       const target = event.target
       if (!(target instanceof Element)) return
       if (trigger.current?.contains(target) || target.closest('.local-window-popover')) return
       setOpen(false)
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('[aria-modal="true"]')) return
+      if (event.key !== 'Escape' || event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 || document.querySelector('[aria-modal="true"]')) return
       event.preventDefault()
       event.stopPropagation()
+      if (busyRef.current) return
       setOpen(false)
       trigger.current?.focus({ preventScroll: true })
     }
     const parentDetails = trigger.current?.closest('details')
     const onDetailsToggle = () => {
-      if (parentDetails && !parentDetails.open) setOpen(false)
+      if (!busyRef.current && parentDetails && !parentDetails.open) setOpen(false)
     }
     parentDetails?.addEventListener('toggle', onDetailsToggle)
     document.addEventListener('pointerdown', onPointerDown, true)
@@ -230,22 +239,27 @@ export function LocalWindowControl({
   }, [open])
   if (!bridge) return null
   async function newWindow() {
-    if (session.canOpenWindow === false || editor.interactionActive || busy) return
+    const liveBridge = bridge
+    if (!liveBridge || session.canOpenWindow === false || editor.interactionActive || busyRef.current) return
+    busyRef.current = true
     setBusy(true)
     setError('')
     try {
       if (!(await session.save())) return
+      if (!mountedRef.current) return
       const id = editor.state.doc.id
       const source = session.workspaceSourceForTransfer?.(id)
-      const result = await bridge!.openWindow({ id, ...(source ? { source } : {}) })
+      const result = await liveBridge.openWindow({ id, ...(source ? { source } : {}) })
+      if (!mountedRef.current) return
       if (result.status !== 'ok') throw new Error(result.status === 'cancelled' ? '已取消' : result.message)
       setOpen(false)
       const parentDetails = trigger.current?.closest('details')
       if (parentDetails) parentDetails.open = false
     } catch (e) {
-      setError(cleanCaughtError(e))
+      if (mountedRef.current) setError(cleanCaughtError(e))
     } finally {
-      setBusy(false)
+      busyRef.current = false
+      if (mountedRef.current) setBusy(false)
     }
   }
   const focusPopoverItem = (which: 'first' | 'last') => {
@@ -256,9 +270,11 @@ export function LocalWindowControl({
     ;(which === 'first' ? buttons[0] : buttons[buttons.length - 1])?.focus({ preventScroll: true })
   }
   const onPopoverKeyDown: React.KeyboardEventHandler<HTMLDivElement> = (event) => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
     if (event.key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()
+      if (busyRef.current) return
       setOpen(false)
       trigger.current?.focus({ preventScroll: true })
       return
@@ -290,14 +306,16 @@ export function LocalWindowControl({
         aria-expanded={open}
         onClick={event => {
           event.stopPropagation()
+          if (busy) return
           live.retry?.()
           setOpen(v => !v)
         }}
         onKeyDown={event => {
-          if (!open) return
+          if (!open || event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
           if (event.key === 'Escape') {
             event.preventDefault()
             event.stopPropagation()
+            if (busy) return
             setOpen(false)
             return
           }
@@ -316,7 +334,7 @@ export function LocalWindowControl({
         <AnchoredMenu anchor={trigger.current} className="local-window-popover" prefer="below" role="dialog" label={tr('本机多窗口')} onKeyDown={onPopoverKeyDown}>
           <div className="local-window-popover-header">
             <strong>{tr('本机窗口')}</strong>
-            <button type="button" className="dialog-close-btn" style={{ width: 22, height: 22, minWidth: 22, fontSize: 14 }} aria-label={tr('关闭')} onClick={() => setOpen(false)}>×</button>
+            <button type="button" className="dialog-close-btn" style={{ width: 22, height: 22, minWidth: 22, fontSize: 14 }} aria-label={tr('关闭')} disabled={busy} onClick={() => { if (!busy) setOpen(false) }}>×</button>
           </div>
           <button
             type="button"

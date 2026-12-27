@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { AppSelect } from '../AppSelect'
 import { ColorSwatchPicker } from '../ColorInput'
 import type { Editor } from '../engine'
@@ -10,6 +10,7 @@ import {
   loadCodeConnectMappings,
   subscribeCodeConnectStore,
 } from '../code-connect'
+import { findNodePageId } from './design-changes'
 import {
   applyVisualTokenEdits,
   canvasNodeForLocalComponent,
@@ -33,14 +34,19 @@ const EDITOR_COPY = {
     previewHint: '令牌改动实时更新下方预览与源码；通过 Code Connect 映射可与画布组件互相定位。',
     canvasLinked: (name: string) => `已通过 Code Connect 关联画布组件：${name}`,
     canvasUnlinked: '当前组件尚未建立 Code Connect 映射；仍可编辑本地令牌并保存。',
+    canvasNodeMissing: '关联的画布图层已不存在。',
     syncFromCanvas: '从画布选区同步',
     locateCanvas: '在画布中定位',
     save: '保存修改回本地文件',
+    saving: '保存中…',
     saved: (count: number) => `已保存 ${count} 个本地文件。`,
     saveHostRequired: '当前目录没有写入授权，已改为下载修改后的文件。',
     saveFailed: '保存失败：',
     copy: '复制源码',
     copied: '已复制源码。',
+    copyFailed: '复制失败：',
+    copyCancelled: '已取消',
+    clipboardUnavailable: '当前环境不支持剪贴板写入。',
     dirty: (count: number) => `${count} 个文件有未保存修改`,
     clean: '与已载入源码一致',
     tokenInvalid: '令牌值无效（不能包含 ; { } < > 或 url()）',
@@ -63,14 +69,19 @@ const EDITOR_COPY = {
     previewHint: 'Token edits update the preview and source live; Code Connect mappings navigate between local components and canvas layers.',
     canvasLinked: (name: string) => `Linked to canvas component through Code Connect: ${name}`,
     canvasUnlinked: 'This component has no Code Connect mapping yet; local token edits still save normally.',
+    canvasNodeMissing: 'The linked canvas layer no longer exists.',
     syncFromCanvas: 'Sync canvas selection',
     locateCanvas: 'Locate on canvas',
     save: 'Save changes to local files',
+    saving: 'Saving…',
     saved: (count: number) => `Saved ${count} local file${count === 1 ? '' : 's'}.`,
     saveHostRequired: 'This folder has no host write grant; downloading patched files instead.',
     saveFailed: 'Save failed: ',
     copy: 'Copy source',
     copied: 'Source copied.',
+    copyFailed: 'Copy failed: ',
+    copyCancelled: 'cancelled',
+    clipboardUnavailable: 'Clipboard write is unavailable.',
     dirty: (count: number) => `${count} unsaved file${count === 1 ? '' : 's'}`,
     clean: 'Matches loaded source',
     tokenInvalid: 'Token value is invalid (no ; { } < > or url()).',
@@ -137,6 +148,13 @@ export function LocalCodebaseVisualEditor({
   const [tokenDraft, setTokenDraft] = useState('')
   const [tokenError, setTokenError] = useState('')
   const [status, setStatus] = useState('')
+  const [saving, setSaving] = useState(false)
+  const savingRef = useRef(false)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   const [savedBaselineOverrides, setSavedBaselineOverrides] = useState<ReadonlyMap<string, string>>(() => new Map())
   useEffect(() => {
     setSavedBaselineOverrides(new Map())
@@ -224,13 +242,25 @@ export function LocalCodebaseVisualEditor({
 
   const locateOnCanvas = () => {
     if (!editor || !linkedCanvasNode) return
+    const target = editor.state.doc.nodes[linkedCanvasNode]
+    if (!target) {
+      setStatus(copy.canvasNodeMissing)
+      return
+    }
+    const pageId = findNodePageId(editor, linkedCanvasNode)
+    if (pageId && editor.state.page !== pageId && editor.state.doc.pages.some(page => page.id === pageId)) {
+      editor.switchPage(pageId)
+    }
     editor.select([linkedCanvasNode])
-    setStatus(copy.canvasLinked(editor.state.doc.nodes[linkedCanvasNode]?.name || linkedCanvasNode))
+    if (typeof editor.requestReveal === 'function') editor.requestReveal([linkedCanvasNode])
+    setStatus(copy.canvasLinked(target.name || linkedCanvasNode))
   }
 
   const saveEdits = async () => {
-    if (!dirtyFiles.length) return
+    if (savingRef.current || !dirtyFiles.length) return
     if (hostHandle && bridge?.localCodebase) {
+      savingRef.current = true
+      setSaving(true)
       try {
         const written: EditableCodeFile[] = []
         for (const file of dirtyFiles) {
@@ -238,34 +268,41 @@ export function LocalCodebaseVisualEditor({
           const result = await bridge.localCodebase.write({ handle: hostHandle, fileId: file.fileId, content: file.content })
           if (result.status !== 'ok') {
             if (written.length > 0) {
-              setSavedBaselineOverrides(prev => {
-                const next = new Map(prev)
-                for (const item of written) next.set(item.path, item.content)
-                return next
-              })
+              if (mountedRef.current) {
+                setSavedBaselineOverrides(prev => {
+                  const next = new Map(prev)
+                  for (const item of written) next.set(item.path, item.content)
+                  return next
+                })
+              }
               onSaved?.(written)
             }
             const message = result.status === 'error' ? result.message : 'cancelled'
-            setStatus(copy.saveFailed + message)
+            if (mountedRef.current) setStatus(copy.saveFailed + message)
             onNotify?.('error', message)
             return
           }
           written.push(file)
         }
         if (written.length > 0) {
-          setSavedBaselineOverrides(prev => {
-            const next = new Map(prev)
-            for (const item of written) next.set(item.path, item.content)
-            return next
-          })
+          if (mountedRef.current) {
+            setSavedBaselineOverrides(prev => {
+              const next = new Map(prev)
+              for (const item of written) next.set(item.path, item.content)
+              return next
+            })
+          }
           onSaved?.(written)
         }
-        setStatus(copy.saved(written.length))
+        if (mountedRef.current) setStatus(copy.saved(written.length))
         onNotify?.('status', copy.saved(written.length))
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
-        setStatus(copy.saveFailed + message)
+        if (mountedRef.current) setStatus(copy.saveFailed + message)
         onNotify?.('error', message)
+      } finally {
+        savingRef.current = false
+        if (mountedRef.current) setSaving(false)
       }
       return
     }
@@ -278,12 +315,29 @@ export function LocalCodebaseVisualEditor({
     if (!selectedFile) return
     try {
       const clipboard = bridge?.clipboard
-      if (clipboard) await clipboard.write({ text: selectedFile.content })
-      else if (typeof navigator !== 'undefined' && navigator.clipboard) await navigator.clipboard.writeText(selectedFile.content)
+      if (clipboard) {
+        const result = await clipboard.write({ text: selectedFile.content })
+        if (!mountedRef.current) return
+        if (result.status !== 'ok') {
+          const message = result.status === 'error' ? result.message : copy.copyCancelled
+          setStatus(copy.copyFailed + message)
+          onNotify?.('error', message)
+          return
+        }
+      } else if (typeof navigator !== 'undefined' && navigator.clipboard) {
+        await navigator.clipboard.writeText(selectedFile.content)
+        if (!mountedRef.current) return
+      } else {
+        setStatus(copy.copyFailed + copy.clipboardUnavailable)
+        onNotify?.('error', copy.clipboardUnavailable)
+        return
+      }
       setStatus(copy.copied)
     } catch (error) {
+      if (!mountedRef.current) return
       const message = error instanceof Error ? error.message : String(error)
-      setStatus(copy.saveFailed + message)
+      setStatus(copy.copyFailed + message)
+      onNotify?.('error', message)
     }
   }
 
@@ -302,7 +356,9 @@ export function LocalCodebaseVisualEditor({
         <div className="local-codebase-actions">
           {editor && <button type="button" className="agent-connection-action" onClick={syncFromCanvas}>{copy.syncFromCanvas}</button>}
           <button type="button" className="agent-connection-action" onClick={() => void copySource()}>{copy.copy}</button>
-          <button type="button" className="agent-connection-action" disabled={!dirtyFiles.length} onClick={() => void saveEdits()}>{copy.save}</button>
+          <button type="button" className="agent-connection-action" disabled={saving || !dirtyFiles.length} onClick={() => void saveEdits()}>
+            {saving ? copy.saving : copy.save}
+          </button>
         </div>
       </div>
       {status && <p role="status" className="nomi-muted-small">{status}</p>}

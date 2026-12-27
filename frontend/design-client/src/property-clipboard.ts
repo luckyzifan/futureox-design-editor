@@ -4,9 +4,18 @@ import {
   defaultLayout,
   defaultSizing,
   defaultTextStyle,
+  gradientBlurNode,
+  imageAdjustsNode,
   LAYOUT_GAP_LIMIT,
+  localToolsNode,
+  localVariableModesNode,
   node,
   paint,
+  patternTilesNode,
+  schema20Node,
+  schema33Node,
+  schema37Node,
+  strokeMarkersNode,
   uid,
   validGridTrack,
   validateDocument,
@@ -23,6 +32,7 @@ import {
   type Stroke,
   type VectorGeometry,
 } from './model'
+import { overrideFields } from './components'
 import { utf8ByteLength } from './shared/encoding'
 import { cloneValue } from './draft'
 import { equalValue } from './document-patch'
@@ -41,6 +51,7 @@ import {
   hasSchema43Features,
   hasSchema44Features,
   prototypeInteractionNeedsSchema38,
+  schema15Node,
   SHADER_CODE_LAYER_SCHEMA,
   supportsIndividualStrokes,
   TEXT_BASELINE_OFFSET_SCHEMA,
@@ -650,7 +661,7 @@ export function copyProperties(source: DesignDocument, id: string, kind: Propert
   carrier.styleRefs = cloneValue(original.styleRefs)
   if (original.sketchLayerStyleOverridden) carrier.sketchLayerStyleOverridden = true
   if (original.sketchTextStyleOverridden) carrier.sketchTextStyleOverridden = true
-  // Preserve the effective variable mode at the copy site, including ancestors.
+  // Preserve the effective variable mode at the copy site, including page & ancestors.
   const parents = allParents(source)
   const chain: string[] = []
   let current: string | undefined = id
@@ -658,7 +669,14 @@ export function copyProperties(source: DesignDocument, id: string, kind: Propert
     chain.unshift(current)
     current = parents.get(current)
   }
-  const modes = Object.assign({}, ...chain.map(cid => source.nodes[cid].variableModes || {}))
+  const ownerPage = current
+    ? source.pages.find(p => p.id === current)
+    : source.pages.find(p => p.children.includes(chain[0]))
+  const modes = Object.assign(
+    {},
+    ownerPage?.variableModes || {},
+    ...chain.map(cid => source.nodes[cid].variableModes || {}),
+  )
   if (Object.keys(modes).length) carrier.variableModes = modes
   keepReferences(carrier, allowed)
   const document = blank('属性')
@@ -666,6 +684,7 @@ export function copyProperties(source: DesignDocument, id: string, kind: Propert
   // existing variables and styles instead of cloning a detached copy.
   document.id = source.id
   document.schemaVersion = source.schemaVersion
+  if (Object.keys(modes).length && document.schemaVersion < 6) document.schemaVersion = 6
   document.colorManagement = cloneValue(source.colorManagement)
   document.rasterProfile = source.rasterProfile
   const patternSeedIds = new Set<string>()
@@ -769,34 +788,72 @@ export function readSelectiveSourceFromGraph(encoded: string): PropertyClipboard
 }
 
 function promoteSchemaForNode(target: DesignDocument, n: DesignNode, keys: readonly string[]) {
-  if (target.schemaVersion < 4 && (Object.keys(n.bindings || {}).length > 0 || Object.keys(n.styleRefs || {}).length > 0)) {
-    target.schemaVersion = 4
+  const bump = (version: DesignDocument['schemaVersion']) => {
+    if (target.schemaVersion < version) target.schemaVersion = version
   }
-  if (target.schemaVersion < 5 && n.effects.some(e => e.glass != null || e.texture != null)) {
-    target.schemaVersion = 5
+  const allPaints = [...n.fills, ...n.strokes.map(s => s.paint)]
+  const styles = Object.values(target.designSystem?.styles ?? {})
+  if (
+    target.designSystem != null ||
+    Object.keys(n.bindings || {}).length > 0 ||
+    Object.keys(n.styleRefs || {}).length > 0 ||
+    allPaints.some(p => p.transform != null || p.kind === 'angular' || p.kind === 'diamond') ||
+    (n.textStyle && ((n.textStyle.paragraphSpacing ?? 0) !== 0 || (n.textStyle.paragraphIndent ?? 0) !== 0 || n.textStyle.align === 'justify')) ||
+    n.textRuns?.some(r => r.color != null || r.link != null || r.underline === true || r.strikethrough === true)
+  ) {
+    bump(4)
   }
-  if (target.schemaVersion < 10 && n.exportSettings?.length) {
-    target.schemaVersion = 10
+  if (
+    n.effects.some(e => e.glass != null || e.texture != null) ||
+    styles.some(s => s.kind === 'effect' && Array.isArray(s.value) && s.value.some(e => e?.glass != null || e?.texture != null))
+  ) {
+    bump(5)
   }
-  if (target.schemaVersion < 14 && n.layoutGrids?.length) {
-    target.schemaVersion = 14
+  if (localVariableModesNode(n)) bump(6)
+  if ((n.cornerRadius ?? 0) !== 0 || n.arc != null || n.constrainProportions) bump(7)
+  if (strokeMarkersNode(n)) bump(8)
+  if (gradientBlurNode(n)) bump(9)
+  if (n.exportSettings?.length || localToolsNode(n)) bump(10)
+  if (n.layoutGrid != null) bump(12)
+  if (
+    imageAdjustsNode(n) ||
+    styles.some(s => s.kind === 'paint' && (
+      (Array.isArray(s.value) && s.value.some(p => p?.kind === 'image' && p.adjust != null)) ||
+      (s.strokes?.some(st => st?.paint?.kind === 'image' && st.paint.adjust != null) ?? false)
+    ))
+  ) {
+    bump(13)
   }
-  if (target.schemaVersion < 17 && n.effects.some(e => e.kind === 'color-controls' || e.colorControls != null)) {
-    target.schemaVersion = 17
+  if (
+    n.layoutGrids?.length ||
+    patternTilesNode(n) ||
+    allPaints.some(p => p.kind === 'pattern' || p.tile != null) ||
+    styles.some(s => s.kind === 'paint' && (
+      (Array.isArray(s.value) && s.value.some(p => p?.kind === 'pattern' || p?.tile != null)) ||
+      (s.strokes?.some(st => st?.paint?.kind === 'pattern' || st?.paint?.tile != null) ?? false)
+    ))
+  ) {
+    bump(14)
   }
-  if (target.schemaVersion < 18 && n.effects.some(e => e.kind === 'gaussian-blur' || e.kind === 'motion-blur')) {
-    target.schemaVersion = 18
-  }
-  if (target.schemaVersion < 19 && n.effects.some(e => e.kind === 'zoom-blur')) {
-    target.schemaVersion = 19
-  }
-  if (target.schemaVersion < 34 && (
+  if (schema15Node(n)) bump(15)
+  if (n.effects.some(e => e.kind === 'color-controls' || e.colorControls != null)) bump(17)
+  if (n.effects.some(e => e.kind === 'gaussian-blur' || e.kind === 'motion-blur')) bump(18)
+  if (n.effects.some(e => e.kind === 'zoom-blur')) bump(19)
+  if (schema20Node(n)) bump(20)
+  if (n.spatial) bump(n.spatial.preserve3d ? 25 : 24)
+  if (n.sketchLayerStyleOverridden || n.sketchTextStyleOverridden) bump(26)
+  if (schema33Node(n)) bump(33)
+  if (
     (keys.includes('fills') && n.fills.some(p => p.video)) ||
     (keys.includes('strokes') && n.strokes.some(s => s.paint.video))
-  )) {
-    target.schemaVersion = 34
+  ) {
+    bump(34)
   }
-  if (target.schemaVersion < 38 && (
+  if (Object.values(target.designSystem?.variables ?? {}).some(v => v.kind === 'timing' || v.kind === 'easing')) {
+    bump(36)
+  }
+  if (schema37Node(n)) bump(37)
+  if (
     n.sketchFade !== undefined ||
     n.autoCorners ||
     n.cornerStyle !== undefined ||
@@ -805,22 +862,19 @@ function promoteSchemaForNode(target: DesignDocument, n: DesignNode, keys: reado
     n.strokes.some(s => s.sideWeights !== undefined || s.strokeSide !== undefined) ||
     (keys.includes('fills') && n.fills.some(p => p.colorInterpolation !== undefined || p.mesh !== undefined || p.kind === 'mesh')) ||
     (keys.includes('strokes') && n.strokes.some(s => s.paint.colorInterpolation !== undefined || s.paint.mesh !== undefined || s.paint.kind === 'mesh')) ||
-    Object.keys(n.bindings || {}).some(k => k.startsWith('strokeWeights.'))
-  )) {
-    target.schemaVersion = 38
+    Object.keys(n.bindings || {}).some(k => k.startsWith('strokeWeights.')) ||
+    styles.some(s => s.sketchCorners !== undefined)
+  ) {
+    bump(38)
   }
-  if (target.schemaVersion < 42 && (
+  if (
     (keys.includes('fills') && n.fills.some(p => p.spreadMethod !== undefined)) ||
     (keys.includes('strokes') && n.strokes.some(s => s.paint.spreadMethod !== undefined))
-  )) {
-    target.schemaVersion = 42
+  ) {
+    bump(42)
   }
-  if (target.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(target, [n])) {
-    target.schemaVersion = TEXT_BASELINE_OFFSET_SCHEMA
-  }
-  if (target.schemaVersion < SHADER_CODE_LAYER_SCHEMA && hasSchema44Features(target, [n])) {
-    target.schemaVersion = SHADER_CODE_LAYER_SCHEMA
-  }
+  if (hasSchema43Features(target, [n])) bump(TEXT_BASELINE_OFFSET_SCHEMA)
+  if (hasSchema44Features(target, [n])) bump(SHADER_CODE_LAYER_SCHEMA)
 }
 
 function promoteSchemaForLayout(target: DesignDocument, layout: AutoLayout | undefined) {
@@ -1153,6 +1207,66 @@ function assertPasteTargetsEditable(target: DesignDocument, ids: readonly string
     if (isEffectivelyLocked(target, id, parents)) throw Error('锁定图层不支持粘贴属性')
     const pageId = owningPageIdForPaste(target, id, parents)
     if (pageId && hiddenPages.has(pageId)) throw Error('只读页面不支持粘贴属性')
+    if (n.instanceOrigin) {
+      const owner = target.nodes[n.instanceOrigin.owner]
+      if (!owner?.instance) throw Error('组件实例上下文无效，无法粘贴属性')
+    }
+  }
+}
+
+function overrideDefaultForField(field: string) {
+  if (field === 'pathOffset') return 0
+  if (field === 'sketchLayerStyleOverridden') return false
+  if (['bindings', 'styleRefs', 'variableModes'].includes(field)) return {}
+  if (['textRuns', 'fills', 'strokes', 'effects', 'exportSettings', 'layoutGrids'].includes(field)) return []
+  return null
+}
+
+function snapshotInstanceOrigins(target: DesignDocument, ids: readonly string[]): Map<string, DesignNode> {
+  const snapshots = new Map<string, DesignNode>()
+  for (const id of ids) {
+    const n = target.nodes[id]
+    if (n?.instanceOrigin) snapshots.set(id, cloneValue(n))
+  }
+  return snapshots
+}
+
+function capturePastedInstanceOverrides(
+  target: DesignDocument,
+  beforeSnapshots: ReadonlyMap<string, DesignNode>,
+) {
+  if (!beforeSnapshots.size) return
+  for (const [id, beforeNode] of beforeSnapshots) {
+    const afterNode = target.nodes[id]
+    const origin = afterNode?.instanceOrigin
+    if (!afterNode || !origin) continue
+    const owner = target.nodes[origin.owner]
+    if (!owner?.instance) throw Error('组件实例上下文无效，无法粘贴属性')
+    const changed: Record<string, unknown> = {}
+    for (const field of overrideFields) {
+      if (field === 'prototypeInteractions') continue
+      const prev = (beforeNode as unknown as Record<string, unknown>)[field]
+      const next = (afterNode as unknown as Record<string, unknown>)[field]
+      if (!equalValue(prev, next)) {
+        if (field === 'sizing' && beforeNode.sizing && afterNode.sizing) {
+          const partial: Record<string, unknown> = {}
+          const oldSizing = beforeNode.sizing as unknown as Record<string, unknown>
+          const nextSizing = afterNode.sizing as unknown as Record<string, unknown>
+          for (const key of new Set([...Object.keys(oldSizing), ...Object.keys(nextSizing)])) {
+            if (!equalValue(oldSizing[key], nextSizing[key])) partial[key] = cloneValue(nextSizing[key] ?? null)
+          }
+          if (Object.keys(partial).length) changed.sizing = partial
+        } else {
+          changed[field] = cloneValue(next ?? overrideDefaultForField(field))
+        }
+      }
+    }
+    if (!Object.keys(changed).length) continue
+    const overrides = { ...owner.instance.overrides }
+    const existing = overrides[origin.key] ? { ...overrides[origin.key] } : {}
+    Object.assign(existing, changed)
+    overrides[origin.key] = existing
+    owner.instance = { ...owner.instance, overrides }
   }
 }
 
@@ -1165,6 +1279,7 @@ export function pasteProperties(
   options: { includeCorners?: boolean } = {},
 ) {
   assertPasteTargetsEditable(target, ids)
+  const instanceSnapshots = snapshotInstanceOrigins(target, ids)
   const source = cloneValue(packet.node)
   const managed = !!target.colorManagement
   if (!managed) sanitizeNodeForUnmanaged(source, false)
@@ -1309,9 +1424,10 @@ export function pasteProperties(
         if (target.schemaVersion < minSchema) target.schemaVersion = minSchema
       }
     }
-    promoteSchemaForNode(target, n, keys)
     if (source.variableModes) n.variableModes = { ...n.variableModes, ...cloneValue(source.variableModes) }
+    promoteSchemaForNode(target, n, keys)
   }
+  capturePastedInstanceOverrides(target, instanceSnapshots)
 }
 
 /** Append an embedded raster image URI or document-local `fd-raster:` reference
@@ -1324,6 +1440,7 @@ export function pasteImageAsFill(
 ) {
   assertPasteTargetsEditable(target, ids)
   if (!isRasterReference(imageUri) && !isEmbeddedRasterUri(imageUri)) throw Error('剪贴板图片格式不支持')
+  const instanceSnapshots = snapshotInstanceOrigins(target, ids)
   for (const id of ids) {
     const n = target.nodes[id]
     if (!n) throw Error('粘贴目标已移除')
@@ -1349,6 +1466,7 @@ export function pasteImageAsFill(
     if (nextFill.tile && target.schemaVersion < 14) target.schemaVersion = 14
     promoteSchemaForNode(target, n, ['fills'])
   }
+  capturePastedInstanceOverrides(target, instanceSnapshots)
 }
 
 /** Apply one of Sketch 2026's 14 granular Selective Paste operations inside an atomic change. */
@@ -1360,6 +1478,9 @@ export function pasteSelectiveProperties(
 ) {
   if (!ids.length) throw Error('请选择未锁定的粘贴目标')
   assertPasteTargetsEditable(target, ids)
+  const instanceSnapshots = mode === 'layout' || mode === 'interactions' || mode === 'image-as-fill'
+    ? new Map<string, DesignNode>()
+    : snapshotInstanceOrigins(target, ids)
   const source = cloneValue(packet.node)
   const managed = !!target.colorManagement
   if (!managed) sanitizeNodeForUnmanaged(source, false)
@@ -1388,6 +1509,7 @@ export function pasteSelectiveProperties(
       applied++
     }
     if (!applied) throw Error('自动布局流式子图层不支持粘贴位置')
+    capturePastedInstanceOverrides(target, instanceSnapshots)
     return
   }
 
@@ -1395,9 +1517,12 @@ export function pasteSelectiveProperties(
     const size = selective?.size
     if (!size) throw Error('剪贴板中没有尺寸信息；请先复制图层或拷贝属性')
     if (!validSizeDimension(size.width) || !validSizeDimension(size.height)) throw Error('剪贴板中的尺寸信息无效')
+    const parents = allParents(target)
     for (const id of ids) {
       const n = target.nodes[id]
       if (!n) throw Error('粘贴目标已移除')
+      const parentId = parents.get(id)
+      const parent = parentId ? target.nodes[parentId] : undefined
       const prevWidth = n.width
       const prevHeight = n.height
       const sx = prevWidth > 0 && Number.isFinite(prevWidth) ? size.width / prevWidth : 1
@@ -1432,11 +1557,28 @@ export function pasteSelectiveProperties(
       n.height = size.height
       scaleNodeAnimationKeyframes(target, id, prevWidth, prevHeight, n.width, n.height)
       const wasHugTextWidth = n.kind === 'text' && n.sizing?.width === 'hug'
-      if (n.sizing && (n.sizing.width !== 'fixed' || n.sizing.height !== 'fixed' ||
-          n.sizing.widthRatio !== undefined || n.sizing.heightRatio !== undefined)) {
+      const parentLayout = parent?.layout
+      const parentInAutoLayout = !!parentLayout && parentLayout.mode !== 'none'
+      const parentStretchesCross = parentInAutoLayout && parentLayout.align === 'stretch' && !n.sizing?.absolute
+      const parentStretchesGridJustify = parent?.layout?.mode === 'grid' && parent.layout.justify === 'stretch' && !n.sizing?.absolute
+      if ((n.sizing && (n.sizing.width !== 'fixed' || n.sizing.height !== 'fixed' ||
+          n.sizing.widthRatio !== undefined || n.sizing.heightRatio !== undefined ||
+          n.sizing.alignSelf === 'stretch' || n.sizing.justifySelf === 'stretch')) ||
+          parentStretchesCross || parentStretchesGridJustify) {
         const nextSizing: Sizing = { ...defaultSizing(), ...n.sizing, width: 'fixed', height: 'fixed' }
         delete nextSizing.widthRatio
         delete nextSizing.heightRatio
+        if (nextSizing.alignSelf === 'stretch' || (nextSizing.alignSelf === null && parentStretchesCross)) {
+          nextSizing.alignSelf = parentStretchesCross ? 'start' : null
+        }
+        if (nextSizing.justifySelf === 'stretch' || (nextSizing.justifySelf == null && parentStretchesGridJustify)) {
+          if (parentStretchesGridJustify) {
+            nextSizing.justifySelf = 'start'
+            if (target.schemaVersion < 38) target.schemaVersion = 38
+          } else {
+            delete nextSizing.justifySelf
+          }
+        }
         n.sizing = nextSizing
       }
       if (wasHugTextWidth) {
@@ -1448,6 +1590,7 @@ export function pasteSelectiveProperties(
         if (!Object.keys(n.bindings).length) delete n.bindings
       }
     }
+    capturePastedInstanceOverrides(target, instanceSnapshots)
     return
   }
 
@@ -1468,9 +1611,9 @@ export function pasteSelectiveProperties(
     for (const id of ids) {
       const n = target.nodes[id]
       if (!n) throw Error('粘贴目标已移除')
-      if (layoutInfo.layout && (n.componentSet || n.instanceOrigin)) continue
+      if (n.componentSet || n.instanceOrigin) continue
       let touched = false
-      if (layoutInfo.layout && n.kind === 'frame' && !n.graphic && !n.componentSet && !n.instanceOrigin) {
+      if (layoutInfo.layout && n.kind === 'frame' && !n.graphic) {
         n.layout = cloneValue(layoutInfo.layout)
         promoteSchemaForLayout(target, n.layout)
         if (!layoutInfo.sizing && n.layout.mode === 'none' && n.sizing &&
@@ -1484,14 +1627,14 @@ export function pasteSelectiveProperties(
         if (n.layout.mode === 'none') {
           for (const childId of n.children) {
             const child = target.nodes[childId]
-            if (!child?.sizing) continue
+            if (!child?.sizing || child.locked) continue
             const cleaned = clearNonLayoutSizing(child.sizing)
             if (cleaned) child.sizing = cleaned
           }
         } else if (n.layout.mode !== 'grid') {
           for (const childId of n.children) {
             const child = target.nodes[childId]
-            if (!child?.sizing) continue
+            if (!child?.sizing || child.locked) continue
             const nextChildSizing: Sizing = { ...child.sizing }
             if (clearGridPlacement(nextChildSizing)) child.sizing = nextChildSizing
           }
@@ -1730,6 +1873,7 @@ export function pasteSelectiveProperties(
       } else delete n.sketchLayerStyleOverridden
       promoteSchemaForNode(target, n, ['fills'])
     }
+    capturePastedInstanceOverrides(target, instanceSnapshots)
     return
   }
 
@@ -1803,6 +1947,7 @@ export function pasteSelectiveProperties(
       if (source.variableModes) n.variableModes = { ...n.variableModes, ...cloneValue(source.variableModes) }
       promoteSchemaForNode(target, n, ['strokes', 'strokeWeights'])
     }
+    capturePastedInstanceOverrides(target, instanceSnapshots)
     return
   }
 
@@ -1841,6 +1986,7 @@ export function pasteSelectiveProperties(
       if (source.variableModes) n.variableModes = { ...n.variableModes, ...cloneValue(source.variableModes) }
       promoteSchemaForNode(target, n, ['effects'])
     }
+    capturePastedInstanceOverrides(target, instanceSnapshots)
     return
   }
 
@@ -1891,5 +2037,6 @@ export function pasteSelectiveProperties(
       if (source.variableModes) n.variableModes = { ...n.variableModes, ...cloneValue(source.variableModes) }
       promoteSchemaForNode(target, n, ['effects', 'sketchFade', 'spatial'])
     }
+    capturePastedInstanceOverrides(target, instanceSnapshots)
   }
 }

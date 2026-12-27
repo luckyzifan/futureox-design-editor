@@ -6,7 +6,10 @@ import { MixedNumberField } from './MixedNumberField'
 import { NumberField } from './fields'
 import { splitColorAlpha } from './ColorPickerPopover'
 import type { Editor } from './engine'
-import { defaultColorControls, type DesignDocument, type DesignNode, type Effect } from './model'
+import { allParents } from './geometry'
+import { isEffectivelyLocked } from './layer-lock'
+import { GLASS_DEFAULT_TINT_OPACITY, defaultColorControls, type DesignDocument, type DesignNode, type Effect } from './model'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { usePropertyText } from './property-interface-messages'
 import { propertyExpression, type NumericUnit } from './numeric-expression'
 import { commonValue } from './selection-properties'
@@ -22,11 +25,29 @@ import { clearNodeBindings } from './node-binding-cleanup'
 
 type EditSlotEffects = (apply: (fx: Effect, document: DesignDocument, node: DesignNode) => void, label: string) => void
 
+function multiEffectEditBlocked(editor: Editor, ids: readonly string[]): boolean {
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return true
+  const doc = editor.state.doc
+  if (isProtectedPage(doc, editor.state.page)) return true
+  const parents = editor.parentMap(doc)
+  const scope = createProtectedNodeScope(doc, parents)
+  return ids.some(id =>
+    isEffectivelyLocked(doc, id, parents) || protectedNodeReason(doc, id, scope) !== null,
+  )
+}
+
 function editSlotEffectsFactory(editor: Editor, slot: StyleSlot): EditSlotEffects {
-  return (apply, label) => editor.updateProperties(slot.ids, (node, document) => {
-    editStyleSlot(node, 'effects', slot, item => apply(item as Effect, document, node))
-    pruneInvalidIndexedBindings(node)
-  }, label)
+  return (apply, label) => {
+    if (multiEffectEditBlocked(editor, slot.ids)) return
+    editor.updateProperties(slot.ids, (node, document) => {
+      if (isProtectedPage(document, editor.state.page)) return
+      const draftParents = allParents(document)
+      const draftScope = createProtectedNodeScope(document, draftParents)
+      if (slot.ids.some(id => isEffectivelyLocked(document, id, draftParents) || protectedNodeReason(document, id, draftScope) !== null)) return
+      editStyleSlot(node, 'effects', slot, item => apply(item as Effect, document, node))
+      pruneInvalidIndexedBindings(node)
+    }, label)
+  }
 }
 
 function clampNumber(value: number, min: number, max: number) {
@@ -70,6 +91,7 @@ export function SketchMultiColorAdjustFields({ editor, slot, selected, label }: 
     .map(node => node.effects[slot.index])
     .filter((fx): fx is Effect => !!fx && fx.kind === 'color-controls')
   if (!items.length) return null
+  const blocked = multiEffectEditBlocked(editor, slot.ids)
   const edit = editSlotEffectsFactory(editor, slot)
   const write = (key: ColorAdjustField['key'], value: number, historyLabel: string) =>
     edit((fx, document) => {
@@ -102,9 +124,9 @@ export function SketchMultiColorAdjustFields({ editor, slot, selected, label }: 
       return shared !== undefined
         ? <NumberField key={field.key} label={fieldLabel} historyLabel={fieldLabel} unit={field.unit}
             diagnosticFamily={2} sliderLabel={sliderLabel} sliderResetValue={field.reset}
-            min={field.min} max={field.max} step={field.step} value={shared} onChange={commit} />
+            min={field.min} max={field.max} step={field.step} disabled={blocked} value={shared} onChange={commit} />
         : <MixedNumberField key={field.key} label={fieldLabel} historyLabel={fieldLabel} unit={field.unit}
-            diagnosticFamily={2} min={field.min} max={field.max} bases={values} value={undefined}
+            diagnosticFamily={2} min={field.min} max={field.max} bases={values} disabled={blocked} value={undefined}
             onExpression={commitExpression} onChange={commit} />
     })}
   </div>
@@ -124,9 +146,12 @@ export function SketchMultiGlassFields({ editor, slot, selected, label, styleSca
     .map(node => node.effects[slot.index])
     .filter((fx): fx is Effect => !!fx && fx.kind === 'glass')
   if (!items.length) return null
+  const blocked = multiEffectEditBlocked(editor, slot.ids)
   const edit = editSlotEffectsFactory(editor, slot)
-  const head = items[0].glass
-  const material = head?.material ?? 'custom'
+  const materials = items.map(fx => fx.glass?.material ?? 'custom')
+  const sharedMaterial = commonValue(materials)
+  const mixedMaterial = sharedMaterial === undefined
+  const material = sharedMaterial ?? 'mixed'
   // Sketch stores depth in a 0..1 optical unit (16 document px) displayed as
   // 0..100; Figma keeps raw document px up to 1000 (#4791 normalization).
   const glassNumber = (opts: {
@@ -152,19 +177,60 @@ export function SketchMultiGlassFields({ editor, slot, selected, label, styleSca
     return shared !== undefined
       ? <NumberField key={opts.key} label={fieldLabel} historyLabel={fieldLabel} unit="number" diagnosticFamily={2}
           sliderLabel={opts.slider} sliderResetValue={opts.reset}
-          min={0} max={100} value={shared} onChange={commit} />
+          min={0} max={100} disabled={blocked} value={shared} onChange={commit} />
       : <MixedNumberField key={opts.key} label={fieldLabel} historyLabel={fieldLabel} unit="number" diagnosticFamily={2}
-          min={0} max={100} bases={values} value={undefined} onExpression={commitExpression} onChange={commit} />
+          min={0} max={100} bases={values} disabled={blocked} value={undefined} onExpression={commitExpression} onChange={commit} />
   }
-  const tintSource = head?.tintColor ?? glassTintColor('#ffffff', 0)
-  const tintBase = splitColorAlpha(tintSource).color
-  const tintAlpha = clampNumber(Number(splitColorAlpha(tintSource).opacity), 0, 100) / 100
-  const writeTint = (color: string, opacity: number | undefined, historyLabel: string) =>
+  const readTintParts = (fx: Effect) => {
+    const baseColor = splitColorAlpha(fx.color || '#ffffff').color
+    const source = fx.glass?.tintColor ?? ((fx.glass?.material ?? 'custom') === 'tinted'
+      ? glassTintColor(baseColor)
+      : glassTintColor(baseColor, 0))
+    const parts = splitColorAlpha(source)
+    return {
+      color: parts.color,
+      alpha: clampNumber(Number(parts.opacity), 0, 100) / 100,
+    }
+  }
+  const tintPartsList = items.map(readTintParts)
+  const tintedDisplayParts = items.filter(fx => (fx.glass?.material ?? 'custom') !== 'clear').map(readTintParts)
+  const displayParts = tintedDisplayParts.length ? tintedDisplayParts : tintPartsList
+  const tintBase = displayParts[0]?.color ?? '#ffffff'
+  const tintAlphas = tintPartsList.map(part => part.alpha)
+  const sharedTintAlpha = commonValue(tintAlphas)
+  const tintOpacityValues = tintAlphas.map(alpha => alpha * 100)
+  const sharedTintOpacity = commonValue(tintOpacityValues)
+  const writeTintColor = (color: string, opacity: number | undefined, historyLabel: string) =>
     edit((fx, _doc, node) => {
       if (!fx.glass) return
       clearNodeBindings(node, [`effects.${slot.index}.glass.tintColor`, `effects.${slot.index}.color`])
-      const alpha = opacity !== undefined && Number.isFinite(opacity) ? clampNumber(opacity, 0, 1) : tintAlpha
+      const own = readTintParts(fx)
+      const wasClear = (fx.glass.material ?? 'custom') === 'clear'
+      if (wasClear) fx.glass.material = 'tinted'
+      const fallbackAlpha = wasClear && !fx.glass.tintColor ? GLASS_DEFAULT_TINT_OPACITY : own.alpha
+      const alpha = opacity !== undefined && Number.isFinite(opacity) ? clampNumber(opacity, 0, 1) : fallbackAlpha
       const tint = glassTintColor(color, alpha)
+      fx.glass.tintColor = tint
+      fx.color = tint
+    }, historyLabel)
+  const writeTintOpacity = (opacity: number, historyLabel: string) =>
+    edit((fx, _doc, node) => {
+      if (!fx.glass) return
+      clearNodeBindings(node, [`effects.${slot.index}.glass.tintColor`, `effects.${slot.index}.color`])
+      const own = readTintParts(fx)
+      if ((fx.glass.material ?? 'custom') === 'clear') fx.glass.material = 'tinted'
+      const tint = glassTintColor(own.color, clampNumber(opacity, 0, 1))
+      fx.glass.tintColor = tint
+      fx.color = tint
+    }, historyLabel)
+  const writeTintOpacityExpression = (expr: string, historyLabel: string) =>
+    edit((fx, _doc, node) => {
+      if (!fx.glass) return
+      clearNodeBindings(node, [`effects.${slot.index}.glass.tintColor`, `effects.${slot.index}.color`])
+      const own = readTintParts(fx)
+      if ((fx.glass.material ?? 'custom') === 'clear') fx.glass.material = 'tinted'
+      const evaluated = clampNumber(propertyExpression(expr, own.alpha * 100, 'percent'), 0, 100)
+      const tint = glassTintColor(own.color, evaluated / 100)
       fx.glass.tintColor = tint
       fx.color = tint
     }, historyLabel)
@@ -189,13 +255,23 @@ export function SketchMultiGlassFields({ editor, slot, selected, label, styleSca
       <SketchSelect
         data-testid="multi-sketch-glass-material"
         aria-label={en ? 'Glass material' : '玻璃材质'}
+        disabled={blocked}
         value={material}
-        onChange={event => edit((fx, _doc, node) => {
-          const next = event.currentTarget.value as 'clear' | 'tinted' | 'custom'
-          if (next === 'clear') clearNodeBindings(node, [`effects.${slot.index}.glass.tintColor`])
-          applyGlassMaterial(fx, next)
-        }, en ? 'Change glass material' : '修改玻璃材质')}
+        onChange={event => {
+          const next = event.currentTarget.value
+          if (next !== 'clear' && next !== 'tinted' && next !== 'custom') return
+          edit((fx, _doc, node) => {
+            const hadTintBinding = clearNodeBindings(node, [`effects.${slot.index}.glass.tintColor`, `effects.${slot.index}.color`])
+            if (hadTintBinding && fx.glass) {
+              delete fx.glass.tintColor
+              fx.color = '#ffffff'
+            }
+            applyGlassMaterial(fx, next)
+            if (fx.glass?.tintColor) fx.color = fx.glass.tintColor
+          }, en ? 'Change glass material' : '修改玻璃材质')
+        }}
       >
+        {mixedMaterial && <option value="mixed" disabled>{en ? 'Mixed' : tr('混合')}</option>}
         <option value="clear">{en ? 'Clear' : '清透'}</option>
         <option value="tinted">{en ? 'Tinted' : '染色'}</option>
         <option value="custom">{en ? 'Custom' : '自定义'}</option>
@@ -206,19 +282,38 @@ export function SketchMultiGlassFields({ editor, slot, selected, label, styleSca
         <ColorInput
           label={en ? 'Glass tint' : '玻璃染色'}
           value={tintBase}
-          opacity={tintAlpha}
-          onChange={(color, nextOpacity) => writeTint(color, nextOpacity, en ? 'Edit glass tint' : '修改玻璃染色')}
+          opacity={sharedTintAlpha}
+          opacityMixed={sharedTintAlpha === undefined}
+          disabled={blocked}
+          onChange={(color, nextOpacity) => writeTintColor(color, nextOpacity, en ? 'Edit glass tint' : '修改玻璃染色')}
         />
-        <NumberField
-          label={tr('染色不透明度 %')}
-          historyLabel="染色不透明度 %"
-          diagnosticFamily={2}
-          unit="percent"
-          min={0}
-          max={100}
-          value={tintAlpha * 100}
-          onChange={value => writeTint(tintBase, value / 100, tr('染色不透明度 %'))}
-        />
+        {sharedTintOpacity !== undefined ? (
+          <NumberField
+            label={tr('染色不透明度 %')}
+            historyLabel="染色不透明度 %"
+            diagnosticFamily={2}
+            unit="percent"
+            min={0}
+            max={100}
+            disabled={blocked}
+            value={sharedTintOpacity}
+            onChange={value => writeTintOpacity(value / 100, tr('染色不透明度 %'))}
+          />
+        ) : (
+          <MixedNumberField
+            label={tr('染色不透明度 %')}
+            historyLabel="染色不透明度 %"
+            diagnosticFamily={2}
+            unit="percent"
+            min={0}
+            max={100}
+            bases={tintOpacityValues}
+            disabled={blocked}
+            value={undefined}
+            onExpression={expr => writeTintOpacityExpression(expr, tr('染色不透明度 %'))}
+            onChange={value => writeTintOpacity(value / 100, tr('染色不透明度 %'))}
+          />
+        )}
       </div>
     )}
   </div>

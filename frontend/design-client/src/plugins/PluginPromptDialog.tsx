@@ -1,4 +1,6 @@
+import { useEffect, useRef, useState } from 'react'
 import { AppSelect } from '../AppSelect'
+import { isCompositionKey, isPlainKey, menuOverlayOwnsEscape } from '../modal-keyboard'
 import type { PluginPromptFormField, PluginPromptRequest } from './rich-host/session'
 
 export type PluginPromptFormValues = Record<string, string | number | boolean>
@@ -40,14 +42,48 @@ export function PluginPromptDialog({
   const confirmLabel = request.confirmLabel || confirmFallback
   const cancelLabel = request.cancelLabel || cancelFallback
   const isForm = request.type === 'form' && Array.isArray(request.fields) && request.fields.length > 0
+  const [settled, setSettled] = useState(false)
+  const settledRef = useRef(false)
+  const composingRef = useRef(false)
+  useEffect(() => {
+    settledRef.current = false
+    composingRef.current = false
+    setSettled(false)
+  }, [request])
+  const confirmOnce = () => {
+    if (settledRef.current || composingRef.current) return
+    settledRef.current = true
+    setSettled(true)
+    onConfirm()
+  }
+  const cancelOnce = () => {
+    if (settledRef.current) return
+    settledRef.current = true
+    setSettled(true)
+    onCancel()
+  }
 
   return (
     <form
+      role="dialog"
+      aria-label={heading}
       className="dialog-card plugin-input-prompt"
       data-testid="plugin-input-prompt"
+      onKeyDown={event => {
+        if (event.defaultPrevented || composingRef.current || isCompositionKey(event.nativeEvent)) {
+          if (event.key === 'Enter') event.preventDefault()
+          return
+        }
+        if (event.key === 'Escape' && isPlainKey(event)) {
+          if (menuOverlayOwnsEscape()) return
+          event.preventDefault()
+          event.stopPropagation()
+          cancelOnce()
+        }
+      }}
       onSubmit={event => {
         event.preventDefault()
-        onConfirm()
+        confirmOnce()
       }}
     >
       <h3>{heading}</h3>
@@ -120,6 +156,8 @@ export function PluginPromptDialog({
                   data-testid={`plugin-prompt-field-${field.id}`}
                   aria-label={field.label}
                   value={textValue}
+                  onCompositionStart={() => { composingRef.current = true }}
+                  onCompositionEnd={() => { composingRef.current = false }}
                   onChange={event => onFormValueChange(field.id, event.currentTarget.value)}
                 />
               </label>
@@ -140,12 +178,14 @@ export function PluginPromptDialog({
           data-testid="plugin-prompt-input"
           aria-label={request.message}
           value={value}
+          onCompositionStart={() => { composingRef.current = true }}
+          onCompositionEnd={() => { composingRef.current = false }}
           onChange={event => onValueChange(event.currentTarget.value)}
         />
       )}
       <div className="plugin-prompt-actions">
-        <button type="submit" className="plugin-panel-primary" data-testid="plugin-prompt-confirm">{confirmLabel}</button>
-        <button type="button" data-testid="plugin-prompt-cancel" onClick={onCancel}>{cancelLabel}</button>
+        <button type="submit" className="plugin-panel-primary" data-testid="plugin-prompt-confirm" disabled={settled}>{confirmLabel}</button>
+        <button type="button" data-testid="plugin-prompt-cancel" disabled={settled} onClick={cancelOnce}>{cancelLabel}</button>
       </div>
     </form>
   )

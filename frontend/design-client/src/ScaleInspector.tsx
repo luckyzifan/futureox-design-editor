@@ -7,6 +7,7 @@ import { scaleInputFactor, selectionScaleFrame } from './selection-scale'
 import { interfacePreference } from './interface-preference'
 import { hasVertexScaleSelection, scaleSelectedVectorVertices, selectedVectorScaleFrame } from './vector-vertex-scale'
 import { lockedSelectionIds } from './canvas-menu-model'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 
 const anchors = ['左上', '上中', '右上', '左中', '中心', '右中', '左下', '下中', '右下']
 const presets = [.5, .75, 1, 1.5, 2, 3, 4]
@@ -44,7 +45,12 @@ export function ScaleInspector({ editor, embedded = false }: { editor: Editor; e
   const width = liveFactor !== undefined ? frame.width * liveFactor : (vertexFrame ? frame.width : livePatch?.width ?? frame.width)
   const height = liveFactor !== undefined ? frame.height * liveFactor : (vertexFrame ? frame.height : livePatch?.height ?? frame.height)
   const multiplier = liveFactor ?? (frame.width > 0 ? width / frame.width : 1)
-  const disabled = (hasVertexScaleSelection(s) && !vertexFrame) || s.busy || !!lockedSelectionIds(editor).length || !ids.length
+  const parents = editor.parentMap(s.doc)
+  const protectedScope = createProtectedNodeScope(s.doc, parents)
+  const protectedTarget = isProtectedPage(s.doc, s.page) ||
+    ids.some(id => protectedNodeReason(s.doc, id, protectedScope) !== null)
+  const disabled = editor.readOnly || protectedTarget ||
+    (hasVertexScaleSelection(s) && !vertexFrame) || s.busy || !!lockedSelectionIds(editor).length || !ids.length
   const exit = () => {
     editor.set({ tool: vertexFrame ? 'vector' : 'select' })
     document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })

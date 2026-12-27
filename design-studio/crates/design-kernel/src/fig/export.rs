@@ -536,14 +536,8 @@ fn decode_data_url_image(data_url: &str) -> Result<Vec<u8>, Error> {
 }
 
 fn encode_network_blob(net: &Network, vertex_styles: Option<&[u32]>, include_regions: bool) -> Result<Vec<u8>, Error> {
-    let mut v_index = HashMap::with_capacity(net.vertices.len());
-    for (idx, v) in net.vertices.iter().enumerate() {
-        v_index.insert(v.id.as_str(), idx as u32);
-    }
-    let mut e_index = HashMap::with_capacity(net.edges.len());
-    for (idx, e) in net.edges.iter().enumerate() {
-        e_index.insert(e.id.as_str(), idx as u32);
-    }
+    let v_index: HashMap<_, _> = net.vertices.iter().enumerate().map(|(i, v)| (v.id.as_str(), i as u32)).collect();
+    let e_index: HashMap<_, _> = net.edges.iter().enumerate().map(|(i, e)| (e.id.as_str(), i as u32)).collect();
 
     // Build closed region loops if any exist so fill_rule ("evenodd" vs "nonzero") roundtrips faithfully.
     let mut region_loops: Vec<Vec<u32>> = Vec::new();
@@ -588,6 +582,11 @@ fn encode_network_blob(net: &Network, vertex_styles: Option<&[u32]>, include_reg
         return Err(Error::Unsupported(
             "FIG export cannot preserve a vector network with every fill face cleared".into(),
         ));
+    }
+    if include_regions && region_loops.is_empty()
+        && let Some(open) = crate::fig_geometry::open_region_indices(net, &v_index, &e_index)
+    {
+        region_loops.push(open);
     }
     let nr = u32::from(!region_loops.is_empty());
     let mut out = Vec::with_capacity(12 + net.vertices.len() * 12 + net.edges.len() * 28);
@@ -699,7 +698,13 @@ fn path_to_stroke_network(path: &Path) -> Network {
         });
         idx
     };
-    for cmd in expand_arc_commands(path) {
+    let mut commands = expand_arc_commands(path);
+    // A lone vertex has no stroke in a FIG network. A zero-length edge
+    // keeps the cap of a single-point path at its authored position.
+    if let [Command::Move(p)] = commands.as_slice() {
+        commands.push(Command::Line(*p));
+    }
+    for cmd in commands {
         match cmd {
             Command::Move(p) => {
                 let v = add_v(&mut vertices, p);
@@ -2685,6 +2690,9 @@ impl<'a> FigExporter<'a> {
         // Vector geometry / network blobs
         let mut endpoint_styles: Option<(Vec<u32>, Vec<Value>)> = None;
         if fig_type == "VECTOR" {
+            // The blob uses layer coordinates. Matching even subpixel extents
+            // keeps the FIG size / normalizedSize scale at one on both axes.
+            let normalized_size = json!({ "x": n.width, "y": n.height });
             // Legacy diagonal line nodes without a network still need their
             // real box diagonal instead of becoming a horizontal 0-height line.
             let synthetic_line = (n.kind == "line"
@@ -2737,10 +2745,7 @@ impl<'a> FigExporter<'a> {
                     "vectorData".into(),
                     json!({
                         "vectorNetworkBlob": net_blob_id,
-                        "normalizedSize": {
-                            "x": n.width.max(0.01),
-                            "y": n.height.max(0.01),
-                        },
+                        "normalizedSize": normalized_size,
                     }),
                 );
                 if !path.commands.is_empty() {
@@ -2801,10 +2806,7 @@ impl<'a> FigExporter<'a> {
                 )?);
                 let mut vector_data = json!({
                     "vectorNetworkBlob": blob_id,
-                    "normalizedSize": {
-                        "x": n.width.max(0.01),
-                        "y": n.height.max(0.01),
-                    },
+                    "normalizedSize": normalized_size,
                 });
                 if let Some((_, table)) = &vertex_styles {
                     vector_data["styleOverrideTable"] = Value::Array(table.clone());
@@ -2827,10 +2829,7 @@ impl<'a> FigExporter<'a> {
                 };
                 let mut vector_data = json!({
                     "vectorNetworkBlob": net_blob_id,
-                    "normalizedSize": {
-                        "x": n.width.max(0.01),
-                        "y": n.height.max(0.01),
-                    },
+                    "normalizedSize": normalized_size,
                 });
                 if let Some(table) = style_table {
                     vector_data["styleOverrideTable"] = Value::Array(table);

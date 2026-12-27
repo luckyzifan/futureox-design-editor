@@ -270,6 +270,23 @@ function alignedTextPath(
   }
 }
 
+function hasLockedDescendant(doc: DesignDocument, rootId: string): boolean {
+  const root = doc.nodes[rootId]
+  if (!root?.children.length) return false
+  const seen = new Set<string>([rootId])
+  const stack = [...root.children]
+  while (stack.length) {
+    const id = stack.pop()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    const child = doc.nodes[id]
+    if (!child) continue
+    if (!child.instanceOrigin && child.locked) return true
+    if (child.children.length) stack.push(...child.children)
+  }
+  return false
+}
+
 function applyPixelTransform(editor: Editor, label: string,
   transformLayer: (doc: DesignDocument, id: string, matrix: Matrix, parents: ParentMap) => Matrix | PixelPatch | undefined) {
   const { doc, page, tool, selection } = editor.state
@@ -286,6 +303,7 @@ function applyPixelTransform(editor: Editor, label: string,
       if (doc.nodes[at].locked) return
       at = parents.get(at)
     }
+    if (hasLockedDescendant(doc, id)) return
   }
   const patches = new Map<string, Partial<DesignNode>>()
   const unbindAxes = new Map<string, ('width' | 'height')[]>()
@@ -377,7 +395,7 @@ function applyPixelTransform(editor: Editor, label: string,
 }
 
 export function fitSelectionToPixelBounds(editor: Editor) {
-  applyPixelTransform(editor, '贴合像素边界', (doc, id, matrix, parents) => {
+  applyPixelTransform(editor, translateProfessional('贴合像素边界', interfacePreference.getSnapshot().locale), (doc, id, matrix, parents) => {
     const layer = doc.nodes[id]
     if (layer?.connector) return snapConnector(doc, layer, parents, 'fit')
     const rotated = Math.abs(matrix[0]) > 1e-9 && Math.abs(matrix[1]) > 1e-9
@@ -469,7 +487,7 @@ const geometryMin = (patch: Partial<DesignNode>): Point => {
 }
 
 export function roundSelectionToPixels(editor: Editor) {
-  applyPixelTransform(editor, '四舍五入到像素', (doc, id, matrix, parents) => {
+  applyPixelTransform(editor, translateProfessional('四舍五入到像素', interfacePreference.getSnapshot().locale), (doc, id, matrix, parents) => {
     const layer = doc.nodes[id]
     if (layer?.connector) return snapConnector(doc, layer, parents, 'round')
     // Authored vector points round in layer space. Scaling the box to round

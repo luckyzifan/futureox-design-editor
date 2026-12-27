@@ -73,6 +73,36 @@ const STYLE_FIELDS: Record<string, { field: string; types: string[] }> = {
 }
 const STROKE_INPUT_SET = new Set(STROKE_INPUTS)
 const INLINE_OVERRIDE_SCALARS = new Set(['name', 'visible', 'opacity', 'fontSize', 'locked'])
+
+function isValidInlineOverrideScalar(key: string, value: unknown): boolean {
+  if (key === 'visible' || key === 'locked') return typeof value === 'boolean'
+  if (key === 'opacity') return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
+  if (key === 'fontSize') return typeof value === 'number' && Number.isFinite(value) && value >= 1 && value <= 4096
+  if (key === 'name') return typeof value === 'string' && value.length <= 4096
+  return false
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
+function isValidOverridePrototypeInteraction(item: unknown): boolean {
+  if (!isPlainRecord(item)) return false
+  if (item.isDeleted === true) return true
+  if (typeof item.trigger === 'string' && Array.isArray(item.actions)) {
+    return item.actions.every(action => isPlainRecord(action) && typeof action.kind === 'string')
+  }
+  const hasEvent = item.event !== undefined
+  const hasActions = item.actions !== undefined
+  if (!hasEvent && !hasActions) return false
+  if (hasEvent && !isPlainRecord(item.event)) return false
+  if (hasActions && (!Array.isArray(item.actions) || !item.actions.every(isPlainRecord))) return false
+  return true
+}
+
+function ownTableLookup<T>(table: Record<string, T>, key: unknown): T | undefined {
+  return typeof key === 'string' && Object.hasOwn(table, key) ? table[key] : undefined
+}
 const BENIGN_OVERRIDE_METADATA_KEYS = new Set([
   'overrideLevel', 'fontVersion', 'textUserLayoutVersion', 'textExplicitLayoutVersion',
   'textBidiVersion', 'detachOpticalSizeFromFontSize', 'autoRename', 'derivedTextData',
@@ -557,7 +587,10 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
       for(const [key,value] of Object.entries(override)) {
         if(hasOverrideStrokePaints && STROKE_INPUT_SET.has(key)) continue
         if(OVERRIDE_SKIP_KEYS.has(key)) continue
-        if(INLINE_OVERRIDE_SCALARS.has(key)) fields[key]=value
+        if(INLINE_OVERRIDE_SCALARS.has(key)) {
+          if (isValidInlineOverrideScalar(key, value)) fields[key] = value
+          else warnings?.add(`FIG 实例覆盖 ${key} 暂不能执行，其余覆盖已保留`)
+        }
         else if(key==='blendMode') {
           const blend = figBlendMode(value)
           if (blend) fields.blend = blend
@@ -586,7 +619,8 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
         }
         else if(key==='booleanOperation' && typeof value==='string') {
           const ops: Record<string, string> = { UNION: 'union', SUBTRACT: 'subtract', INTERSECT: 'intersect', XOR: 'exclude' }
-          if (ops[value] && target?.booleanOperation) fields.booleanOperation = ops[value]
+          const mappedOp = ownTableLookup(ops, value)
+          if (mappedOp && target?.booleanOperation) fields.booleanOperation = mappedOp
           else warnings?.add(`FIG 实例覆盖 booleanOperation=${value} 暂不能执行，其余覆盖已保留`)
         }
         else if(key==='count') {
@@ -678,8 +712,11 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
           else warnings?.add(`FIG 实例覆盖 ${key} 暂不能执行，其余覆盖已保留`)
         }
         else if(key==='prototypeInteractions') {
-          if(Array.isArray(value)) fields.prototypeInteractions = structuredClone(value)
-          else warnings?.add('FIG 实例覆盖 prototypeInteractions 格式无效，已跳过')
+          if(Array.isArray(value) && value.every(isValidOverridePrototypeInteraction)) {
+            fields.prototypeInteractions = structuredClone(value)
+          } else {
+            warnings?.add('FIG 实例覆盖 prototypeInteractions 格式无效，已跳过')
+          }
         }
         else warnings?.add(`FIG 实例覆盖 ${key} 暂不能执行，其余覆盖已保留`)
       }
@@ -1090,13 +1127,15 @@ function applyText(fields: Record<string, unknown>, override: any, target: { tex
     }
   }
   if(override.textAlignHorizontal !== undefined) {
-    const align = { LEFT: 'start', CENTER: 'center', RIGHT: 'end', JUSTIFIED: 'justify' } as Record<string, string>
-    if(align[override.textAlignHorizontal]) { style.align = align[override.textAlignHorizontal] as typeof style.align; changed = true }
+    const align: Record<string, string> = { LEFT: 'start', CENTER: 'center', RIGHT: 'end', JUSTIFIED: 'justify' }
+    const mapped = ownTableLookup(align, override.textAlignHorizontal)
+    if(mapped) { style.align = mapped as typeof style.align; changed = true }
     else warnings?.add('FIG 实例覆盖 textAlignHorizontal 暂不能执行，其余覆盖已保留')
   }
   if(override.textAlignVertical !== undefined) {
-    const align = { TOP: 'top', CENTER: 'center', BOTTOM: 'bottom' } as Record<string, string>
-    if(align[override.textAlignVertical]) { style.verticalAlign = align[override.textAlignVertical] as typeof style.verticalAlign; changed = true }
+    const align: Record<string, string> = { TOP: 'top', CENTER: 'center', BOTTOM: 'bottom' }
+    const mapped = ownTableLookup(align, override.textAlignVertical)
+    if(mapped) { style.verticalAlign = mapped as typeof style.verticalAlign; changed = true }
     else warnings?.add('FIG 实例覆盖 textAlignVertical 暂不能执行，其余覆盖已保留')
   }
   if(override.textAutoResize !== undefined) {
@@ -1211,7 +1250,7 @@ function applyOpenType(style: ReturnType<typeof defaultTextStyle>, override: any
   flag('fontVariantSlashedZero', ['zero'])
   const choice = (key: string, tags: string[], selected: Record<string, string | undefined>) => {
     if(override[key] === undefined) return
-    if(!Object.hasOwn(selected, override[key])) { warnings?.add(`FIG 实例覆盖 ${key} 暂不能执行，其余覆盖已保留`); return }
+    if(typeof override[key] !== 'string' || !Object.hasOwn(selected, override[key])) { warnings?.add(`FIG 实例覆盖 ${key} 暂不能执行，其余覆盖已保留`); return }
     chooseFeature(features, tags, selected[override[key]])
     changed = true
   }
@@ -1223,7 +1262,7 @@ function applyOpenType(style: ReturnType<typeof defaultTextStyle>, override: any
     const selected: Record<string, string[]> = {
       NORMAL: [], SMALL: ['smcp'], ALL_SMALL: ['smcp', 'c2sc'], PETITE: ['pcap'], ALL_PETITE: ['pcap', 'c2pc'], UNICASE: ['unic'], TITLING: ['titl'],
     }
-    const tags = selected[override.fontVariantCaps]
+    const tags = ownTableLookup(selected, override.fontVariantCaps)
     if(!tags) warnings?.add('FIG 实例覆盖 fontVariantCaps 暂不能执行，其余覆盖已保留')
     else { clearFeatures(features, caps); for(const tag of tags) setFeature(features, tag, true); changed = true }
   }
@@ -1313,8 +1352,10 @@ function applyLayout(fields: Record<string, unknown>, override: any, target: any
       for(const key of present) warnings?.add(`FIG 实例覆盖 ${key} 暂不能执行，其余覆盖已保留`)
       return
     }
-    const justify = { MIN: 'start', CENTER: 'unsafe-center', MAX: 'unsafe-end', SPACE_BETWEEN: 'space-between', SPACE_EVENLY: 'space-evenly', SPACE_AROUND: 'space-around' } as Record<string, string>
-    const counterAlign = { MIN: 'start', CENTER: 'unsafe-center', MAX: 'unsafe-end', ...(mode === 'horizontal' ? { BASELINE: 'baseline' } : {}) } as Record<string, string>
+    const justify: Record<string, string> = { MIN: 'start', CENTER: 'unsafe-center', MAX: 'unsafe-end', SPACE_BETWEEN: 'space-between', SPACE_EVENLY: 'space-evenly', SPACE_AROUND: 'space-around' }
+    const counterAlign: Record<string, string> = { MIN: 'start', CENTER: 'unsafe-center', MAX: 'unsafe-end', ...(mode === 'horizontal' ? { BASELINE: 'baseline' } : {}) }
+    const mappedJustify = ownTableLookup(justify, record.stackPrimaryAlignItems)
+    const mappedAlign = ownTableLookup(counterAlign, record.stackCounterAlignItems)
     const layout = {
       ...defaultLayout(),
       ...(target.layout ?? {}),
@@ -1323,11 +1364,11 @@ function applyLayout(fields: Record<string, unknown>, override: any, target: any
       lineGap: Number.isNaN(record.stackCounterSpacing) ? gap : (signedDistance(record, 'stackCounterSpacing', gap ?? 0) ?? gap),
       padding: [vertical, right, bottom, horizontal],
       wrap: record.stackWrap === 'WRAP',
-      justify: justify[record.stackPrimaryAlignItems] ?? 'start',
-      align: counterAlign[record.stackCounterAlignItems] ?? 'start',
+      justify: mappedJustify ?? 'start',
+      align: mappedAlign ?? 'start',
     }
-    if(record.stackPrimaryAlignItems !== undefined && !justify[record.stackPrimaryAlignItems]) warnings?.add('FIG 实例覆盖 stackPrimaryAlignItems 暂不能执行，其余覆盖已保留')
-    if(record.stackCounterAlignItems !== undefined && !counterAlign[record.stackCounterAlignItems]) warnings?.add('FIG 实例覆盖 stackCounterAlignItems 暂不能执行，其余覆盖已保留')
+    if(record.stackPrimaryAlignItems !== undefined && !mappedJustify) warnings?.add('FIG 实例覆盖 stackPrimaryAlignItems 暂不能执行，其余覆盖已保留')
+    if(record.stackCounterAlignItems !== undefined && !mappedAlign) warnings?.add('FIG 实例覆盖 stackCounterAlignItems 暂不能执行，其余覆盖已保留')
     if(record.stackWrap !== undefined && record.stackWrap !== 'WRAP' && record.stackWrap !== 'NO_WRAP') warnings?.add('FIG 实例覆盖 stackWrap 暂不能执行，其余覆盖已保留')
     fields.layout = layout
     const sizing = { ...(target.sizing ?? defaultSizing()) }
@@ -1337,6 +1378,8 @@ function applyLayout(fields: Record<string, unknown>, override: any, target: any
     sizing.width = mode === 'horizontal' ? primary : counter
     sizing.height = mode === 'horizontal' ? counter : primary
     fields.sizing = sizing
+  } else if (override.stackMode === 'NONE' && target.layout && target.layout.mode !== 'none') {
+    fields.layout = { ...defaultLayout(), mode: 'none' }
   }
   const parent = records.get(guid(source.parentIndex?.guid))
   const parentMode = parent?.stackMode
@@ -1344,7 +1387,7 @@ function applyLayout(fields: Record<string, unknown>, override: any, target: any
   const sizing = { ...((fields.sizing as object | undefined) ?? target.sizing ?? defaultSizing()) } as Record<string, unknown>
   let sized = fields.sizing !== undefined
   if(parentMode === 'GRID' && sizing.absolute !== true) {
-    const gridAlign: Record<string, string | null | undefined> = { MIN: 'start', CENTER: 'center', MAX: 'end', STRETCH: 'stretch', AUTO: null }
+    const gridAlign: Record<string, string | null> = { MIN: 'start', CENTER: 'center', MAX: 'end', STRETCH: 'stretch', AUTO: null }
     for(const [field, key, fill] of [
       ['gridChildHorizontalAlign', 'justifySelf', 'width'],
       ['gridChildVerticalAlign', 'alignSelf', 'height'],
@@ -1353,8 +1396,11 @@ function applyLayout(fields: Record<string, unknown>, override: any, target: any
       const value = override[field]
       if(value === 'STRETCH') sizing[fill] = 'fill'
       else if(value === 'AUTO') sizing[key] = null
-      else if(gridAlign[value] === undefined) warnings?.add(`FIG 实例覆盖 ${field} 暂不能执行，其余覆盖已保留`)
-      else sizing[key] = gridAlign[value]
+      else {
+        const mappedGridAlign = ownTableLookup(gridAlign, value)
+        if(mappedGridAlign === undefined) warnings?.add(`FIG 实例覆盖 ${field} 暂不能执行，其余覆盖已保留`)
+        else sizing[key] = mappedGridAlign
+      }
       sized = true
     }
   }
@@ -1366,10 +1412,10 @@ function applyLayout(fields: Record<string, unknown>, override: any, target: any
   }
   if(parentLayout && sizing.absolute !== true) {
     const grow = record.stackChildPrimaryGrow
-    const selfAlign = { MIN: 'start', CENTER: 'center', MAX: 'end', STRETCH: 'stretch' } as Record<string, string>
+    const selfAlign: Record<string, string> = { MIN: 'start', CENTER: 'center', MAX: 'end', STRETCH: 'stretch' }
     const selfField = record.stackChildAlignSelf !== undefined ? 'stackChildAlignSelf' : 'stackCounterAlign'
     const selfValue = record[selfField]
-    const self = typeof selfValue === 'string' && selfValue !== 'AUTO' ? selfAlign[selfValue] : undefined
+    const self = typeof selfValue === 'string' && selfValue !== 'AUTO' ? ownTableLookup(selfAlign, selfValue) : undefined
     if(selfValue !== undefined && selfValue !== 'AUTO' && !self) {
       warnings?.add(`FIG 实例覆盖 ${selfField} 暂不能执行，其余覆盖已保留`)
     }
@@ -1411,8 +1457,8 @@ function applyLayout(fields: Record<string, unknown>, override: any, target: any
   if(sized) fields.sizing = sizing
   if(override.horizontalConstraint !== undefined || override.verticalConstraint !== undefined) {
     const anchors: Record<string, string> = { MIN: 'start', CENTER: 'center', MAX: 'end', STRETCH: 'stretch', SCALE: 'scale' }
-    const horizontal = anchors[record.horizontalConstraint] ?? (record.horizontalConstraint === undefined ? 'start' : undefined)
-    const vertical = anchors[record.verticalConstraint] ?? (record.verticalConstraint === undefined ? 'start' : undefined)
+    const horizontal = record.horizontalConstraint === undefined ? 'start' : ownTableLookup(anchors, record.horizontalConstraint)
+    const vertical = record.verticalConstraint === undefined ? 'start' : ownTableLookup(anchors, record.verticalConstraint)
     if(!horizontal || !vertical) warnings?.add('FIG 实例覆盖约束字段暂不能执行，其余覆盖已保留')
     else fields.constraints = { horizontal, vertical }
   }
@@ -1486,7 +1532,7 @@ function aliasId(value: any, variables: ReturnType<typeof variableCatalog>) {
 }
 
 function consumptionPaths(field: string, fields: Record<string, unknown>, target: { kind?: string; strokes?: unknown[]; layout?: unknown; textStyle?: unknown; sizing?: unknown; variableModes?: Record<string, string> } | undefined) {
-  const direct = BINDING_FIELDS[field]
+  const direct = ownTableLookup(BINDING_FIELDS, field)
   if(direct) return [direct]
   const polygon = target?.kind === 'polygon' || target?.kind === 'star'
   if(field === 'CORNER_RADIUS') {
@@ -1499,7 +1545,8 @@ function consumptionPaths(field: string, fields: Record<string, unknown>, target
     RECTANGLE_BOTTOM_RIGHT_CORNER_RADIUS: 'radii.2',
     RECTANGLE_BOTTOM_LEFT_CORNER_RADIUS: 'radii.3',
   }
-  if(corners[field]) return !target || polygon ? [] : [corners[field]]
+  const cornerPath = ownTableLookup(corners, field)
+  if(cornerPath) return !target || polygon ? [] : [cornerPath]
   if(field === 'STROKE_WEIGHT') {
     const strokes = Array.isArray(fields.strokes) ? fields.strokes : target?.strokes
     const count = Math.min(Array.isArray(strokes) ? strokes.length : 0, 16)
@@ -1511,23 +1558,26 @@ function consumptionPaths(field: string, fields: Record<string, unknown>, target
     BORDER_BOTTOM_WEIGHT: 'strokeWeights.2',
     BORDER_LEFT_WEIGHT: 'strokeWeights.3',
   }
-  if(borders[field]) {
+  const borderPath = ownTableLookup(borders, field)
+  if(borderPath) {
     const strokes = Array.isArray(fields.strokes) ? fields.strokes : target?.strokes
     const count = Array.isArray(strokes) ? strokes.length : 0
-    return target && supportsIndividualStrokes(target as any) && count > 0 ? [borders[field]] : []
+    return target && supportsIndividualStrokes(target as any) && count > 0 ? [borderPath] : []
   }
   const padding: Record<string, string> = {
     STACK_PADDING_TOP: 'layout.padding.0', STACK_PADDING_RIGHT: 'layout.padding.1',
     STACK_PADDING_BOTTOM: 'layout.padding.2', STACK_PADDING_LEFT: 'layout.padding.3',
   }
-  if(padding[field]) return fields.layout || target?.layout ? [padding[field]] : []
+  const paddingPath = ownTableLookup(padding, field)
+  if(paddingPath) return fields.layout || target?.layout ? [paddingPath] : []
   if(field === 'PARAGRAPH_SPACING' || field === 'PARAGRAPH_INDENT') {
     return fields.textStyle || target?.textStyle ? [field === 'PARAGRAPH_SPACING' ? 'textStyle.paragraphSpacing' : 'textStyle.paragraphIndent'] : []
   }
   const sizing: Record<string, string> = {
     MIN_WIDTH: 'sizing.minWidth', MAX_WIDTH: 'sizing.maxWidth', MIN_HEIGHT: 'sizing.minHeight', MAX_HEIGHT: 'sizing.maxHeight',
   }
-  if(sizing[field]) return fields.sizing || target?.sizing ? [sizing[field]] : []
+  const sizingPath = ownTableLookup(sizing, field)
+  if(sizingPath) return fields.sizing || target?.sizing ? [sizingPath] : []
   return undefined
 }
 

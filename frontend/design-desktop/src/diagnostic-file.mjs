@@ -196,14 +196,15 @@ async function acquireLock(directory) {
       const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW || 0)
       const file = await open(lockPath, flags, 0o600)
       heldLocks.add(lockPath)
+      let foldedPending = null
       try {
         try { await file.writeFile(`${process.pid}\n`) } finally { await file.close() }
-        foldPendingCrash(directory)
+        foldedPending = foldPendingCrash(directory)
       } catch (error) {
         try { unlinkSync(lockPath) } finally { heldLocks.delete(lockPath) }
         throw error
       }
-      return () => {
+      const release = () => {
         // Do not yield between draining this process's crash journal and
         // releasing ownership, including when a mutator or disk write failed.
         try { foldPendingCrash(directory) }
@@ -211,6 +212,8 @@ async function acquireLock(directory) {
           try { unlinkSync(lockPath) } finally { heldLocks.delete(lockPath) }
         }
       }
+      release.foldedPending = foldedPending
+      return release
     } catch (error) {
       if (error?.code !== 'EEXIST') throw error
       try {
@@ -268,6 +271,9 @@ function mergePendingCrash(raw, pending) {
     // Only the lock holder removes the journal, after writing this state.
     journal = { schema: 1, records: [], dropped: (current?.dropped ?? 0) + 1 }
   }
+  if (journal.records.length === 0 && journal.dropped === 0) {
+    return JSON.stringify(current ?? journal)
+  }
   return JSON.stringify(mergeDiagnosticStates(current, journal))
 }
 
@@ -277,10 +283,11 @@ function mergePendingCrash(raw, pending) {
 function foldPendingCrash(directory) {
   const journal = path.join(directory, PENDING_FILENAME)
   const pending = readBoundedSync(journal)
-  if (pending === null) return
+  if (pending === null) return null
   const filename = path.join(directory, FILENAME)
   writeReplaceSync(directory, filename, mergePendingCrash(readBoundedSync(filename), pending))
   unlinkSync(journal)
+  return pending
 }
 
 /** Synchronous atomic merge for fatal host crashes (Node exits immediately
@@ -333,8 +340,9 @@ export function diagnosticFileAdapter(directory) {
         await checkOwnerFile(filename)
         const release = await acquireLock(directory)
         try {
+          const payload = release.foldedPending === null ? safe : mergePendingCrash(safe, release.foldedPending)
           await checkOwnerFile(filename)
-          await writeFileAtomic(filename, safe, { mode: 0o600 })
+          await writeFileAtomic(filename, payload, { mode: 0o600 })
         } finally {
           await release()
         }

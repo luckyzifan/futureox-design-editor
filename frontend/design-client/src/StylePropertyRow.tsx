@@ -1,9 +1,11 @@
-import { useEffect, useId, useRef, useState, type DragEvent, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { ChevronRight, ChevronDown, GripVertical, Layers2 } from 'lucide-react'
 import type { Editor } from './engine'
 import { isEffectivelyLocked } from './layer-lock'
+import { isCompositionKey } from './modal-keyboard'
 import type { DesignDocument, DesignNode, Effect } from './model'
 import { commitPendingEdits } from './pending-edits'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import type { StyleField, StyleItem } from './style-stack'
 import { moveEffectRowInSlots, movePaintRow, removeEffectRowById, removePaintRowById } from './paint-row-clipboard'
 
@@ -32,6 +34,7 @@ export type StyleDrag = {
   over: (event: DragEvent) => void
   drop: (event: DragEvent) => void
   end: (event: DragEvent) => void
+  keyDown?: (event: ReactKeyboardEvent<HTMLElement>) => void
 }
 
 export function isDragOutsideBounds(
@@ -78,11 +81,24 @@ export function useSketchStyleReorder(editor: Editor) {
   }, [])
   return (node: DesignNode, field: StyleField, itemId: string, group?: ReorderGroup, beforeEdit?: () => void): StyleDrag => {
     const groupKey = reorderGroupKey(group)
+    const isProtectedTarget = (doc: DesignDocument, pageId: string, targetNodeId: string) => {
+      const parents = editor.parentMap(doc)
+      return isProtectedPage(doc, pageId) ||
+        protectedNodeReason(doc, targetNodeId, createProtectedNodeScope(doc, parents)) !== null
+    }
+    const canMutateTarget = (doc: DesignDocument, pageId: string, targetNodeId: string) =>
+      !editor.readOnly &&
+      !editor.state.busy &&
+      !editor.interactionActive &&
+      editor.state.selection.length === 1 &&
+      editor.state.selection[0] === targetNodeId &&
+      !isEffectivelyLocked(doc, targetNodeId, editor.parentMap(doc)) &&
+      !isProtectedTarget(doc, pageId, targetNodeId)
     const matches = () => {
       const picked = active.current, state = editor.state
       return picked && picked.session === editor.sessionGeneration && picked.document === state.doc &&
         picked.nodeId === node.id && picked.field === field && picked.group === groupKey &&
-        state.selection.length === 1 && state.selection[0] === node.id && !state.busy && !editor.interactionActive
+        canMutateTarget(state.doc, state.page, node.id)
         ? picked : null
     }
     const updateArmedIndicator = (picked: NonNullable<typeof active.current>, point: { x: number; y: number } | null) => {
@@ -95,9 +111,8 @@ export function useSketchStyleReorder(editor: Editor) {
     }
     return {
       start(event) {
-        if (editor.readOnly || !commitPendingEdits(editor) || editor.state.doc.nodes[node.id] !== node || editor.state.busy ||
-            editor.interactionActive || editor.state.selection.length !== 1 || editor.state.selection[0] !== node.id ||
-            isEffectivelyLocked(editor.state.doc, node.id, editor.parentMap())) {
+        if (editor.readOnly || !commitPendingEdits(editor) || editor.state.doc.nodes[node.id] !== node ||
+            !canMutateTarget(editor.state.doc, editor.state.page, node.id)) {
           event.preventDefault()
           return
         }
@@ -113,7 +128,13 @@ export function useSketchStyleReorder(editor: Editor) {
             updateArmedIndicator(picked, picked.lastPoint)
           }
         }
+        const onWindowBlur = () => {
+          const picked = active.current
+          active.current = null
+          picked?.cleanup?.()
+        }
         window.addEventListener('dragover', onWindowDragOver, true)
+        window.addEventListener('blur', onWindowBlur)
         active.current = {
           document: editor.state.doc,
           session: editor.sessionGeneration,
@@ -128,6 +149,7 @@ export function useSketchStyleReorder(editor: Editor) {
           lastPoint: null,
           cleanup: () => {
             window.removeEventListener('dragover', onWindowDragOver, true)
+            window.removeEventListener('blur', onWindowBlur)
             if (rowEl) delete rowEl.dataset.dragDeleteArmed
           },
         }
@@ -155,7 +177,8 @@ export function useSketchStyleReorder(editor: Editor) {
         picked.droppedInside = true
         picked.cleanup?.()
         active.current = null
-        if (picked.itemId === itemId || !commitPendingEdits(editor) || editor.state.doc !== picked.document) return
+        if (picked.itemId === itemId || !commitPendingEdits(editor) || editor.state.doc !== picked.document ||
+            !canMutateTarget(editor.state.doc, editor.state.page, node.id)) return
         beforeEdit?.()
         if (editor.state.doc !== picked.document) return
         editor.updateProperties([node.id], (draft, doc) => {
@@ -190,14 +213,9 @@ export function useSketchStyleReorder(editor: Editor) {
         const rect = picked.inspector?.getBoundingClientRect()
         if (!rect || rect.width <= 0 || rect.height <= 0 || !isDragOutsideBounds(rect, releasePoint)) return
         if (
-          editor.readOnly ||
           picked.session !== editor.sessionGeneration ||
           editor.state.doc !== picked.document ||
-          editor.state.busy ||
-          editor.interactionActive ||
-          editor.state.selection.length !== 1 ||
-          editor.state.selection[0] !== picked.nodeId ||
-          isEffectivelyLocked(editor.state.doc, picked.nodeId, editor.parentMap()) ||
+          !canMutateTarget(editor.state.doc, editor.state.page, picked.nodeId) ||
           !commitPendingEdits(editor) ||
           editor.state.doc !== picked.document
         ) {
@@ -209,6 +227,45 @@ export function useSketchStyleReorder(editor: Editor) {
           if (picked.field === 'effects') removeEffectRowById(draft, picked.itemId)
           else removePaintRowById(draft, picked.field, picked.itemId, doc)
         }, '拖出删除样式')
+      },
+      keyDown(event) {
+        if (event.defaultPrevented || isCompositionKey(event.nativeEvent) ||
+            event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+        const isUp = event.key === 'ArrowUp'
+        const isDown = event.key === 'ArrowDown'
+        const isDelete = event.key === 'Backspace' || event.key === 'Delete'
+        if (!isUp && !isDown && !isDelete) return
+        event.preventDefault()
+        event.stopPropagation()
+        if (!canMutateTarget(editor.state.doc, editor.state.page, node.id) ||
+            !commitPendingEdits(editor) ||
+            !canMutateTarget(editor.state.doc, editor.state.page, node.id)) return
+        const baseDoc = editor.state.doc
+        beforeEdit?.()
+        if (editor.state.doc !== baseDoc) return
+        if (isDelete) {
+          editor.updateProperties([node.id], (draft, doc) => {
+            if (field === 'effects') removeEffectRowById(draft, itemId)
+            else removePaintRowById(draft, field, itemId, doc)
+          }, '删除样式')
+          return
+        }
+        const delta = isUp ? -1 : 1
+        editor.updateProperties([node.id], (draft, doc) => {
+          const list: StyleItem[] = draft[field]
+          const kinds = groupKey ? groupKey.split('\u0000') : undefined
+          const indexes = list.flatMap((entry, index) => kinds === undefined ||
+            ('kind' in entry && kinds.includes(entry.kind)) ? [index] : [])
+          const ordered = indexes.map(index => list[index])
+          const from = ordered.findIndex(entry => entry.id === itemId)
+          const to = from + delta
+          if (from < 0 || to < 0 || to >= ordered.length) return
+          if (field !== 'effects') {
+            movePaintRow(draft, field, indexes[from], indexes[to], doc)
+            return
+          }
+          moveEffectRowInSlots(draft, indexes, from, to)
+        }, '排列样式')
       },
     }
   }
@@ -246,8 +303,8 @@ export function StylePropertyRow({ sketch, figmaFlat, label, effect, check, acti
   </div>
   return <div className="sketch-style-row" onDragOver={drag?.over} onDrop={drag?.drop}>
     <div className="sketch-style-header">
-      {drag && <span draggable className="sketch-style-grip" title={dragLabel} aria-label={dragLabel}
-        role="img" onDragStart={drag.start} onDrag={drag.drag} onDragEnd={drag.end}><GripVertical size={14} aria-hidden /></span>}
+      {drag && <span draggable tabIndex={0} className="sketch-style-grip" title={dragLabel} aria-label={dragLabel}
+        role="button" onDragStart={drag.start} onDrag={drag.drag} onDragEnd={drag.end} onKeyDown={drag.keyDown}><GripVertical size={14} aria-hidden /></span>}
       {check}
       {extra ? <span>{label}</span> : <button type="button" className="sketch-style-disclosure" aria-expanded={open}
         aria-controls={details} onClick={() => setOpen(value => !value)}>

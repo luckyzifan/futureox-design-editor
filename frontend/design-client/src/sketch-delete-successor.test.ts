@@ -44,7 +44,7 @@ function open(document: DesignDocument, mode: 'sketch' | 'figma') {
 
 test('a freeform group lists Card C, Card B, Card A and names the next or previous row', () => {
   const cardC = card('Card C', 16), cardB = card('Card B', 104), cardA = card('Card A', 192)
-  const { document, group } = grouped([cardA, cardB, cardC])
+  const { document, frame, group } = grouped([cardA, cardB, cardC])
   const page = document.pages[0].id
   expect(displayedLayerChildren(group, group.children, true).map(id => document.nodes[id].name))
     .toEqual(['Card C', 'Card B', 'Card A'])
@@ -52,7 +52,8 @@ test('a freeform group lists Card C, Card B, Card A and names the next or previo
   expect(sketchDeleteSuccessor(document, page, [cardC.id])).toEqual([cardB.id])
   expect(sketchDeleteSuccessor(document, page, [cardA.id])).toEqual([cardB.id])
   expect(sketchDeleteSuccessor(document, page, [cardC.id, cardB.id])).toEqual([cardA.id])
-  expect(sketchDeleteSuccessor(document, page, [group.id])).toEqual([])
+  expect(sketchDeleteSuccessor(document, page, [group.id])).toEqual([frame.id])
+  expect(sketchDeleteSuccessor(document, page, [frame.id])).toEqual([])
 })
 
 test('locked and hidden neighbors stay selected, and a stack follows its layer-list flow', () => {

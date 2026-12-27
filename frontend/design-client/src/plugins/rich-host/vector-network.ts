@@ -2,7 +2,6 @@ import { bounds, unionBounds } from '../../commands/affine'
 import { kernelBounds } from '../../kernel/picking'
 import { node, type Bounds, type DesignNode, type Network, type Point } from '../../model'
 import { PluginApiError } from './errors'
-import { finite } from './value-guards'
 import { PLUGIN_LIMITS } from './limits'
 import { utf8ByteLength } from '../../shared/encoding'
 
@@ -14,7 +13,11 @@ const MAX_SEGMENTS = 2048
 const MAX_COORDINATE = 1e7
 
 function validateLoop(loop: number[], segments: readonly Segment[]) {
-  if (!loop.length || new Set(loop).size !== loop.length) return false
+  if (loop.length < 2 || new Set(loop).size !== loop.length) return false
+  for (const index of loop) {
+    const seg = segments[index]
+    if (!seg || seg.start === seg.end) return false
+  }
   const first = segments[loop[0]]
   const closesFrom = (start: number) => {
     let vertex = start
@@ -53,19 +56,12 @@ const VERTEX_HANDLE_MIRRORING: Record<string, 'straight' | 'mirrored' | 'indepen
   NONE: 'straight', ANGLE: 'mirrored', ANGLE_AND_LENGTH: 'mirrored',
 }
 const VERTEX_READ_MIRRORING: Partial<Record<'straight' | 'mirrored' | 'independent' | 'asymmetric', string>> = {
-  straight: 'NONE', mirrored: 'ANGLE', asymmetric: 'ANGLE', independent: 'ANGLE',
+  straight: 'NONE', mirrored: 'ANGLE', asymmetric: 'ANGLE', independent: 'NONE',
 }
-const STROKE_CAPS = new Set(['NONE', 'BUTT', 'ROUND', 'SQUARE', 'ARROW_LINES', 'ARROW_EQUILATERAL', 'TRIANGLE_FILLED', 'REVERSED_TRIANGLE', 'DIAMOND_FILLED', 'CIRCLE_FILLED', 'CIRCLE_OPEN', 'SQUARE_FILLED', 'SQUARE_OPEN'])
-const STROKE_JOINS = new Set(['MITER', 'BEVEL', 'ROUND'])
 
 function vertex(value: unknown, label: string): { point: Point; curveMode?: 'straight' | 'mirrored' | 'independent' | 'asymmetric' } {
-  const fields = objectFields(value, label, ['x', 'y', 'handleMirroring', 'cornerRadius', 'strokeCap', 'strokeJoin'])
+  const fields = objectFields(value, label, ['x', 'y', 'handleMirroring'])
   const local = { x: coordinate(fields.x, `${label}.x`), y: coordinate(fields.y, `${label}.y`) }
-  if (fields.cornerRadius !== undefined) finite(fields.cornerRadius, `${label}.cornerRadius`, 0, 1e7)
-  if (fields.strokeCap !== undefined && (typeof fields.strokeCap !== 'string' || !STROKE_CAPS.has(fields.strokeCap)))
-    throw new PluginApiError('unsupported_api', `${label}.strokeCap is not supported`)
-  if (fields.strokeJoin !== undefined && (typeof fields.strokeJoin !== 'string' || !STROKE_JOINS.has(fields.strokeJoin)))
-    throw new PluginApiError('unsupported_api', `${label}.strokeJoin is not supported`)
   let curveMode
   if (fields.handleMirroring !== undefined) {
     if (typeof fields.handleMirroring !== 'string' || !Object.hasOwn(VERTEX_HANDLE_MIRRORING, fields.handleMirroring))
@@ -168,6 +164,9 @@ export function fitVectorNetwork(value: unknown): FittedVectorNetwork {
     const segment = objectFields(value, 'Vector segment', ['start', 'end', 'tangentStart', 'tangentEnd'])
     const start = graphIndex(segment.start, anchors.length, 'Segment start')
     const end = graphIndex(segment.end, anchors.length, 'Segment end')
+    if (start === end) {
+      throw new PluginApiError('invalid_value', 'Vector segment start and end must reference distinct vertices')
+    }
     links.push({ start, end })
     const from = anchors[start], to = anchors[end]
     const c1 = handle(segment.tangentStart, from, 'tangentStart')

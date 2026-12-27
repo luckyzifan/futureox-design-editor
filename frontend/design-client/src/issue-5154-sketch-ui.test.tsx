@@ -192,7 +192,7 @@ describe('#5154 Sketch context menu commands', () => {
     editors.push(editor)
     const context = { profile: 'sketch-like' as const, platform: 'mac' as const, desktop: true, uiMode: 'sketch' as const }
     const layoutItem = () => canvasContextItems(editor, context, 'sketch', 'empty-canvas')
-      .find(item => item.command === 'toggle-layout-grids')!
+      .find(item => item.command === 'toggle-layout-guides')!
     expect(editor.state.showAuthoredLayout).toBeUndefined()
     expect(layoutItem().checked).toBe(false)
 
@@ -202,7 +202,7 @@ describe('#5154 Sketch context menu commands', () => {
     await act(async () => {
       document.querySelector<HTMLButtonElement>('[data-menu-group="view"]')!.click()
     })
-    expect(document.querySelector('.canvas-context-submenu [data-menu-command="toggle-layout-grids"]')?.getAttribute('aria-checked')).toBe('false')
+    expect(document.querySelector('.canvas-context-submenu [data-menu-command="toggle-layout-guides"]')?.getAttribute('aria-checked')).toBe('false')
 
     await act(async () => { editor.set({ showAuthoredLayout: true }) })
     expect(layoutItem().checked).toBe(true)

@@ -37,7 +37,7 @@ import { sketchLayoutShown } from './sketch-canvas-grids'
 import { COMPONENT_PURPLE, HOVER_BLUE, HOVER_STROKE_PX, KEYBOARD_CURSOR_SIZE_PX, KEYBOARD_CURSOR_STROKE_PX, KEYBOARD_MARQUEE_DASH_PX, KEYBOARD_MARQUEE_FILL, KEYBOARD_SELECTION_PINK, SELECTION_BLUE, selectionStroke, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX, SIZE_PILL_TEXT } from './selection-blue'
 import { componentChromeSelection } from './component-chrome'
 import { componentDragSnapshot, endComponentDrag, moveComponentDrag, subscribeComponentDrag } from './component-drag'
-import { SpatialCanvasControls, spatialPoseAfterDrag, beginSpatialZRotation, type SpatialHandle } from './spatial-canvas-controls'
+import { SpatialCanvasControls, applySpatialKeyboardNudge, spatialPoseAfterDrag, beginSpatialZRotation, type SpatialHandle } from './spatial-canvas-controls'
 import { perspectiveDragSpatial, perspectiveGestureState, spatialSelectionState } from './spatial-canvas-interaction'
 import { publishLiveGeometry as publishGeometry, publishLiveRotation } from './canvas-transform-gestures'
 import { kernelSpatialDocument } from './kernel/picking'
@@ -2178,9 +2178,8 @@ export function Canvas({ editor, checkVisual, pencilDocked = false, vectorToolba
     parentsFor: document => editor.parentMap(document),
   })
   const spatialVanishingPoint = perspectiveFrame && vanishingPointScreen ? {
-    origin: perspectiveFrame.origin,
-    screen: worldToScreen(displayView, vanishingPointScreen),
-    onStart: startPerspectiveGesture,
+    origin: perspectiveFrame.origin, screen: worldToScreen(displayView, vanishingPointScreen), onStart: startPerspectiveGesture,
+    onKeyboardNudge: (delta: { dx: number; dy: number }) => { if (spatialId) applySpatialKeyboardNudge(editor, spatialId, 'vanishingPoint', delta, () => commitPendingEdits(editor)) },
   } : undefined
   // A single two-point line or arrow owns two free endpoint controls in Figma
   // and Sketch. Its collapsed box cannot express a diagonal drag, so the 2D
@@ -6769,13 +6768,12 @@ export function Canvas({ editor, checkVisual, pencilDocked = false, vectorToolba
           chromeCopy={chromeCopy}
           onStart={(e, kind, handle) => start(e, kind, handle)}
         />
-        {(spatialPivot || spatialVanishingPoint) && (cameraFreeFlag
-          ? <g data-canvas-camera-pan="screen"><SpatialCanvasControls pivot={spatialPivot ?? undefined}
-              screen={spatialPivot ? worldToScreen(displayView, spatialPivot) : undefined}
-              zoom={zoom} locale={locale} onStart={startSpatialGesture} vanishingPoint={spatialVanishingPoint} /></g>
-          : <SpatialCanvasControls pivot={spatialPivot ?? undefined}
-              screen={spatialPivot ? worldToScreen(displayView, spatialPivot) : undefined}
-              zoom={zoom} locale={locale} onStart={startSpatialGesture} vanishingPoint={spatialVanishingPoint} />)}
+        {(spatialPivot || spatialVanishingPoint) && (() => {
+          const controls = <SpatialCanvasControls pivot={spatialPivot ?? undefined} screen={spatialPivot ? worldToScreen(displayView, spatialPivot) : undefined}
+            zoom={zoom} locale={locale} onStart={startSpatialGesture} vanishingPoint={spatialVanishingPoint}
+            onKeyboardNudge={(handle, delta) => { if (spatialId) applySpatialKeyboardNudge(editor, spatialId, handle, delta, () => commitPendingEdits(editor)) }} />
+          return cameraFreeFlag ? <g data-canvas-camera-pan="screen">{controls}</g> : controls
+        })()}
         <CanvasVectorAndPenSvg
           panMarker={panMarker}
           displayView={displayView}

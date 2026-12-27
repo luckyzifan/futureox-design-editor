@@ -618,9 +618,19 @@ export function searchProviderPresets(
   const q = query.trim().toLowerCase()
   if (!q) return byCategory
   return byCategory.filter(preset =>
-    [preset.id, preset.name, preset.nameEn, preset.baseUrl, preset.hint, ...(preset.keywords || [])]
-      .filter(Boolean)
-      .some(value => value!.toLowerCase().includes(q)),
+    [
+      preset.id,
+      preset.name,
+      preset.nameEn,
+      preset.baseUrl,
+      preset.hint,
+      preset.hintEn,
+      preset.defaultModel,
+      ...preset.models,
+      ...(preset.keywords || []),
+    ]
+      .filter((value): value is string => Boolean(value))
+      .some(value => value.toLowerCase().includes(q)),
   )
 }
 

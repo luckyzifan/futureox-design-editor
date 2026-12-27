@@ -4,6 +4,7 @@ import { ErrorBoundary } from './ErrorBoundary'
 import { interfacePreference } from './interface-preference'
 import { ensureKernelLayoutEngine, prepareDocumentJsonForEditing } from './kernel/picking'
 import { pageOfNode } from './canvas-navigation'
+import { isCompositionKey, menuOverlayOwnsEscape } from './modal-keyboard'
 import type { DesignDocument } from './model'
 import { translateProfessional } from './professional-dialog-messages'
 import { PrototypePlayer } from './PrototypePlayer'
@@ -38,7 +39,7 @@ export function Preview({ host }: { host: PrototypeWindowBridge }) {
   // PrototypePlayer and falls back to closing the window if unhandled.
   useEffect(() => {
     const closeShortcut = (event: KeyboardEvent) => {
-      if (event.repeat || event.isComposing || event.shiftKey || event.altKey) return
+      if (event.repeat || isCompositionKey(event) || event.shiftKey || event.altKey) return
       const mod = /Mac/.test(navigator.platform) ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
       if (!(mod && event.code === 'KeyW')) return
       event.preventDefault()
@@ -46,8 +47,13 @@ export function Preview({ host }: { host: PrototypeWindowBridge }) {
       void host.close()
     }
     const escapeFallback = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.repeat || event.isComposing || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return
+      if (event.defaultPrevented || event.repeat || isCompositionKey(event) || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return
       if (event.key !== 'Escape') return
+      if (menuOverlayOwnsEscape()) return
+      const nestedDialog = [...document.querySelectorAll('[role="dialog"], [role="alertdialog"]')]
+        .some(element => !element.classList.contains('prototype-player') &&
+          !element.closest('details:not([open]), [hidden], [inert], [aria-hidden="true"]'))
+      if (nestedDialog) return
       // Layered dismissal: the Preview Options disclosure (and any open
       // popover) closes first. The player keeps the current frame, history and
       // its own window close button for the next Escape.
@@ -62,7 +68,7 @@ export function Preview({ host }: { host: PrototypeWindowBridge }) {
       const popover = document.querySelector<HTMLElement>('.prototype-player [popover]:popover-open')
       if (popover) {
         event.preventDefault()
-        try { popover.hidePopover() } catch { /* Older hosts keep the player. */ }
+        try { popover.hidePopover() } catch (error) { void error }
         return
       }
       event.preventDefault()
@@ -160,7 +166,7 @@ export function Preview({ host }: { host: PrototypeWindowBridge }) {
       </button>
     </div>
   )
-  if (!playback) return <progress aria-label="Loading" />
+  if (!playback) return <progress aria-label={translateProfessional('正在载入', activeLocale)} />
   return <>
     {actionError && (
       <div role="alert" data-testid="prototype-window-action-error" className="prototype-window-action-error">

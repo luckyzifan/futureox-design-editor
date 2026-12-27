@@ -87,10 +87,15 @@ function __createSketchRuntime(figma, onApiActivity, meta) {
     return null
   }
   function __makeMSColor(r, g, b, a) {
-    const cr = Math.max(0, Math.min(1, Number(r || 0)))
-    const cg = Math.max(0, Math.min(1, Number(g || 0)))
-    const cb = Math.max(0, Math.min(1, Number(b || 0)))
-    const ca = a === undefined ? 1 : Math.max(0, Math.min(1, Number(a)))
+    const clampChannel = function (value, fallback) {
+      const num = Number(value)
+      if (!Number.isFinite(num)) return num === Infinity ? 1 : num === -Infinity ? 0 : fallback
+      return Math.max(0, Math.min(1, num))
+    }
+    const cr = clampChannel(r, 0)
+    const cg = clampChannel(g, 0)
+    const cb = clampChannel(b, 0)
+    const ca = a === undefined ? 1 : clampChannel(a, 1)
     return {
       r: cr, g: cg, b: cb, a: ca,
       red: function () { return cr },
@@ -793,6 +798,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
             if (!raw || !raw.id || raw.type === 'PAGE' || raw.type === 'DOCUMENT') {
               throw new Error('invalid_value: Sketch layer list requires live layers')
             }
+            detachedLegacyNodes.delete(raw.id)
             host('move', { id: raw.id, parentId: owner.id })
             Array.prototype.push.call(list, layer)
           }
@@ -831,10 +837,12 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       immutableModelObject: function () { return __makeLocalSketchModelObject(node, 'layer') },
       children: function () { return legacyLayer(node).children() },
       parentPage: function () {
+        if (detachedLegacyNodes.has(node.id)) return null
         let cur = node
         let guard = 0
         while (cur && guard++ < 64) {
           if (cur.type === 'PAGE') return legacyLayer(cur)
+          if (detachedLegacyNodes.has(cur.id)) return null
           cur = cur.parent
         }
         return null
@@ -858,7 +866,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       get type() { return 'Page' },
       get name() { return pageNode.name },
       set name(v) { pageNode.name = String(v) },
-      get layers() { return makeLayerList(pageNode, (pageNode.children || []).map(wrapLayer)) },
+      get layers() { return makeLayerList(pageNode, (pageNode.children || []).filter(c => !detachedLegacyNodes.has(c.id)).map(wrapLayer)) },
       set layers(value) {
         __touchApi()
         if (!Array.isArray(value)) throw new TypeError('Page.layers must be an array of layers')
@@ -868,6 +876,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
           if (!raw || typeof raw.id !== 'string' || raw.type === 'PAGE' || raw.type === 'DOCUMENT') {
             throw new TypeError('Page.layers requires live Sketch layers')
           }
+          detachedLegacyNodes.delete(raw.id)
           ids.push(raw.id)
         }
         host('setSketchPageLayers', { id: pageNode.id, ids: ids })
@@ -876,7 +885,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       get selectedLayers() { return makeSelection(pageNode) },
       get canvasLevelFrames() {
         // Reuse the Artboard classification without including nested Artboards in this Page query.
-        return (pageNode.children || []).filter(node => sketchTypeOf(node) === 'Artboard').map(wrapLayer)
+        return (pageNode.children || []).filter(node => !detachedLegacyNodes.has(node.id) && sketchTypeOf(node) === 'Artboard').map(wrapLayer)
       },
       get selected() { return figma.currentPage.id === pageNode.id },
       set selected(v) { if (v) figma.currentPage = pageNode },
@@ -1013,18 +1022,27 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       },
       get sketchObject() { return makeLayerSketchObject(node) },
       immutableModelObject: function () { return __makeLocalSketchModelObject(node, 'layer') },
-      get parent() { return node.parent ? wrapLayer(node.parent) : null },
+      get parent() { return detachedLegacyNodes.has(node.id) ? null : (node.parent ? wrapLayer(node.parent) : null) },
       set parent(p) {
         const target = unwrapParent(p)
-        if (target && typeof target.appendChild === 'function') target.appendChild(node)
+        if (target && typeof target.appendChild === 'function') {
+          detachedLegacyNodes.delete(node.id)
+          target.appendChild(node)
+        }
       },
       getParentArtboard: function () {
+        if (detachedLegacyNodes.has(node.id)) return undefined
         for (let cur = node; cur && cur.type !== 'PAGE' && cur.type !== 'DOCUMENT'; cur = cur.parent) {
+          if (detachedLegacyNodes.has(cur.id)) return undefined
           if (sketchTypeOf(cur) === 'Artboard' || sketchTypeOf(cur) === 'SymbolMaster') return wrapLayer(cur)
         }
       },
       getParentPage: function () {
-        for (let cur = node; cur && cur.type !== 'DOCUMENT'; cur = cur.parent) if (cur.type === 'PAGE') return wrapPage(cur)
+        if (detachedLegacyNodes.has(node.id)) return undefined
+        for (let cur = node; cur && cur.type !== 'DOCUMENT'; cur = cur.parent) {
+          if (cur.type === 'PAGE') return wrapPage(cur)
+          if (detachedLegacyNodes.has(cur.id)) return undefined
+        }
       },
       get index() { return host('readSketchLayerIndex', { id: node.id }) },
       set index(index) { host('setSketchLayerIndex', { id: node.id, index: index }) },
@@ -1032,7 +1050,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       moveToBack: function () { host('moveSketchLayer', { id: node.id, direction: 'back' }); return this },
       moveForward: function () { host('moveSketchLayer', { id: node.id, direction: 'forward' }); return this },
       moveBackward: function () { host('moveSketchLayer', { id: node.id, direction: 'backward' }); return this },
-      get layers() { return makeLayerList(node, Array.isArray(node.children) ? node.children.map(wrapLayer) : []) },
+      get layers() { return makeLayerList(node, Array.isArray(node.children) ? node.children.filter(c => !detachedLegacyNodes.has(c.id)).map(wrapLayer) : []) },
       get fragments() {
         if (node.type !== 'TEXT') return undefined
         return host('readSketchTextFragments', { id: node.id }).map(function (fragment) {
@@ -1675,9 +1693,11 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       // Native parentArtboard() is local to the current authored page and returns
       // the nearest Sketch-classified artboard, not an arbitrary Figma frame.
       parentArtboard: function () {
+        if (detachedLegacyNodes.has(node.id)) return null
         let cur = node.parent
         let guard = 0
         while (cur && cur.type !== 'PAGE' && cur.type !== 'DOCUMENT' && guard++ < 64) {
+          if (detachedLegacyNodes.has(cur.id)) return null
           if (sketchTypeOf(cur) === 'Artboard') return legacyLayer(cur)
           cur = cur.parent
         }
@@ -2324,19 +2344,31 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     return attachCommon(c, opts)
   }
 
-  SymbolMaster.fromArtboard = function (artboard) { __touchApi(); const source = artboard && artboard._figmaNode ? artboard._figmaNode : artboard
-    if (!source || source.type !== 'FRAME' || typeof source.clone !== 'function' || !Array.isArray(source.children)) {
+  SymbolMaster.fromArtboard = function (artboard) {
+    __touchApi()
+    const source = artboard && artboard._figmaNode ? artboard._figmaNode : artboard
+    if (!source || source.removed || detachedLegacyNodes.has(source.id) ||
+        source.type !== 'FRAME' || sketchTypeOf(source) !== 'Artboard' ||
+        typeof source.clone !== 'function' || !Array.isArray(source.children)) {
       throw new Error('invalid_value: SymbolMaster.fromArtboard requires an Artboard')
     }
-    const master = figma.createComponent()
-    master.name = source.name
-    master.x = source.x
-    master.y = source.y
-    master.resize(Math.max(1, source.width), Math.max(1, source.height))
-    master.fills = source.fills
-    const children = source.children.slice()
-    for (let i = 0; i < children.length; i++) master.appendChild(children[i])
-    source.remove()
+    let ownerPage = null
+    for (let cur = source.parent; cur && cur.type !== 'DOCUMENT'; cur = cur.parent) {
+      if (cur.type === 'PAGE') { ownerPage = cur; break }
+    }
+    const prevPage = figma.currentPage
+    let switched = false
+    if (ownerPage && prevPage && ownerPage.id !== prevPage.id) {
+      figma.currentPage = ownerPage
+      switched = true
+    }
+    let master
+    try {
+      master = figma.createComponentFromNode(source)
+    } finally {
+      if (switched) figma.currentPage = prevPage
+    }
+    delete sketchArtboardIds[source.id]
     return wrapLayer(master)
   }
 
@@ -2470,12 +2502,24 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
   const Async = {
     createFiber: function () {
       keepAliveCount += 1
+      let cleaned = false
+      const cleanupCallbacks = []
       return {
         cleanup: function () {
+          if (cleaned) return
+          cleaned = true
           keepAliveCount = Math.max(0, keepAliveCount - 1)
+          const callbacks = cleanupCallbacks.splice(0)
+          let firstError = null
+          for (let i = 0; i < callbacks.length; i++) {
+            try { callbacks[i]() } catch (error) { if (!firstError) firstError = error }
+          }
           flushAndMaybeClose()
+          if (firstError) throw firstError
         },
-        onCleanup: function (_fn) {},
+        onCleanup: function (fn) {
+          if (typeof fn === 'function' && !cleaned) cleanupCallbacks.push(fn)
+        },
       }
     },
     hasActiveFibers: function () { return hasPendingWork() },

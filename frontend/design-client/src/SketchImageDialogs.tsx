@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { SketchListOptionsDialog } from './SketchListOptionsDialog'
+import { useEditorPanelSlice, useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
 import { HostFileInput } from './HostFileInput'
 import { RASTER_MIME_ACCEPT } from './embedded-raster'
 import { imageData } from './image-import'
 import { useInterfacePreferences } from './interface-preference'
-import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { dismissModalBackdrop, modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { isProtectedPage } from './protected-node'
 import {
   analyzeImageSizeReduction,
   applyImageSizeReduction,
@@ -19,9 +22,39 @@ import {
 } from './sketch-image-commands'
 import { formatBytesDecimal } from './shared/format-helpers'
 
+function safeRemoveBgError(
+  result: { status: 'error' | 'unavailable'; code?: string },
+  en: boolean,
+): string {
+  if (result.status === 'unavailable' || result.code === 'IMAGE_SEGMENTATION_UNAVAILABLE') {
+    return en ? 'Local background removal is unavailable on this host.' : '当前设备暂不支持本地背景移除。'
+  }
+  switch (result.code) {
+    case 'NO_IMAGE_FILL':
+      return en ? 'The selected layer has no bitmap image.' : '所选图层没有位图图像。'
+    case 'INVALID_SELECTION':
+      return en ? 'Select unlocked image layers.' : '请选择未锁定的图像图层。'
+    case 'INVALID_HOST_IMAGE':
+      return en ? 'Returned image format is not supported.' : '返回的图像格式不受支持。'
+    case 'STALE_SESSION':
+      return en ? 'Document changed while removing background.' : '移除背景期间文档已变化，未应用更改。'
+    case 'COMMIT_FAILED':
+      return en ? 'Failed to apply background removal result.' : '应用背景移除结果失败。'
+    default:
+      return en ? 'Could not remove background. Please try again.' : '移除背景失败，请稍后重试。'
+  }
+}
+
 export function SketchImageDialogs({ editor }: { editor: Editor }) {
   const { locale } = useInterfacePreferences()
   const en = locale === 'en'
+  const readOnly = useEditorReadOnly(editor)
+  const editorState = useEditorPanelSlice(
+    editor,
+    panel => ({ doc: panel.doc, page: panel.page, busy: panel.busy, interactionActive: editor.interactionActive }),
+  )
+  const reduceProtectedPage = isProtectedPage(editorState.doc, editorState.page)
+  const reduceBlocked = readOnly || reduceProtectedPage || editorState.busy || editorState.interactionActive
 
   // 1. Replace… hidden file picker
   const replaceInput = useRef<HTMLInputElement>(null)
@@ -56,6 +89,8 @@ export function SketchImageDialogs({ editor }: { editor: Editor }) {
       const version = editor.state.version
       const targetNodeIds = req.scope === 'selection' ? [...editor.topSelection()] : undefined
       const request = ++reduceRequest.current
+      reducePointerDismissed.current = false
+      reducePointerDownInside.current = false
       setReduceState({ scope: req.scope, loading: true, doc, epoch, version, targetNodeIds })
       void analyzeImageSizeReduction(doc, targetNodeIds)
         .then(plan => {
@@ -63,15 +98,16 @@ export function SketchImageDialogs({ editor }: { editor: Editor }) {
           setReduceState(prev => (prev ? { ...prev, loading: false, plan } : null))
         })
         .catch(error => {
+          void error
           if (request !== reduceRequest.current) return
-          setReduceState(prev => (prev ? { ...prev, loading: false, error: error instanceof Error ? error.message : String(error) } : null))
+          setReduceState(prev => (prev ? { ...prev, loading: false, error: en ? 'Could not analyze image sizes.' : '无法分析图像大小。' } : null))
         })
     })
     return () => {
       reduceRequest.current += 1
       unsubscribe()
     }
-  }, [editor])
+  }, [editor, en])
 
   // 3. Remove Background Sheet (cancellable progress UI, host-gated)
   const [bgState, setBgState] = useState<{
@@ -87,9 +123,13 @@ export function SketchImageDialogs({ editor }: { editor: Editor }) {
   // works wherever focus sits inside the card, like every other dialog (#3045).
   const reduceDialog = useRef<HTMLDivElement>(null)
   const reduceCancel = useRef<HTMLButtonElement>(null)
+  const reducePointerDismissed = useRef(false)
+  const reducePointerDownInside = useRef(false)
   useModalOwnership(reduceDialog, reduceCancel, undefined, reduceState !== null)
   const bgDialog = useRef<HTMLDivElement>(null)
   const bgClose = useRef<HTMLButtonElement>(null)
+  const bgPointerDismissed = useRef(false)
+  const bgPointerDownInside = useRef(false)
   const closeBackgroundSheet = () => {
     bgAbort.current?.abort()
     setBgState(null)
@@ -101,6 +141,8 @@ export function SketchImageDialogs({ editor }: { editor: Editor }) {
     bgAbort.current?.abort()
     const controller = new AbortController()
     bgAbort.current = controller
+    bgPointerDismissed.current = false
+    bgPointerDownInside.current = false
     setBgState({
       mode: req.mode,
       running: true,
@@ -126,7 +168,7 @@ export function SketchImageDialogs({ editor }: { editor: Editor }) {
       } else if (result.status === 'cancelled') {
         setBgState(null)
       } else {
-        setBgState(prev => (prev ? { ...prev, running: false, progress: 0, error: result.message } : null))
+        setBgState(prev => (prev ? { ...prev, running: false, progress: 0, error: safeRemoveBgError(result, en) } : null))
       }
     })
   }), [editor, en])
@@ -154,16 +196,37 @@ export function SketchImageDialogs({ editor }: { editor: Editor }) {
             if (editor.sessionGeneration !== target.session || editor.state.doc.id !== target.docId) return
             replaceImageLayerSource(editor, target.nodeId, loaded.data)
           } catch (error) {
-            editor.notify(error instanceof Error ? error.message : String(error))
+            void error
+            editor.notify(en ? 'Could not replace image.' : '无法替换图像。')
           }
         }}
       />
 
-      {reduceState && (
+      {reduceState && createPortal(
         <div
           className="modal-backdrop"
           role="presentation"
-          onClick={() => setReduceState(null)}
+          onPointerDown={event => {
+            event.stopPropagation()
+            if (event.target !== event.currentTarget) {
+              reducePointerDownInside.current = true
+              return
+            }
+            reducePointerDownInside.current = false
+            if (reduceState.loading) {
+              event.preventDefault()
+              return
+            }
+            dismissModalBackdrop(event, () => setReduceState(null), reducePointerDismissed, false)
+          }}
+          onClick={event => {
+            event.stopPropagation()
+            if (reducePointerDownInside.current) {
+              reducePointerDownInside.current = false
+              return
+            }
+            dismissModalBackdrop(event, () => setReduceState(null), reducePointerDismissed, reduceState.loading)
+          }}
         >
           <div
             ref={reduceDialog}
@@ -219,16 +282,24 @@ export function SketchImageDialogs({ editor }: { editor: Editor }) {
                 <button
                   type="button"
                   data-testid="sketch-reduce-size-confirm"
+                  disabled={reduceBlocked}
                   onClick={() => {
-                    if (editor.readOnly) {
+                    const plan = reduceState.plan
+                    if (!plan) return
+                    if (editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page)) {
                       setReduceState(null)
-                      editor.notify(en ? 'Read-only document cannot be modified.' : '只读文档无法修改。', { key: 'imageReduceReadOnly' })
+                      editor.notify(
+                        editor.readOnly
+                          ? (en ? 'Read-only document cannot be modified.' : '只读文档无法修改。')
+                          : (en ? 'Protected page cannot be modified.' : '受保护页面无法修改。'),
+                        { key: 'imageReduceReadOnly' },
+                      )
                       return
                     }
-                    const saved = reduceState.plan!.totalSavedBytes
+                    const saved = plan.totalSavedBytes
                     const ok = applyImageSizeReduction(
                       editor,
-                      reduceState.plan!,
+                      plan,
                       reduceState.doc,
                       reduceState.epoch,
                       reduceState.version,
@@ -257,13 +328,35 @@ export function SketchImageDialogs({ editor }: { editor: Editor }) {
               )}
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
 
-      {bgState && (
+      {bgState && createPortal(
         <div
           className="modal-backdrop"
           role="presentation"
+          onPointerDown={event => {
+            event.stopPropagation()
+            if (event.target !== event.currentTarget) {
+              bgPointerDownInside.current = true
+              return
+            }
+            bgPointerDownInside.current = false
+            if (bgState.running) {
+              event.preventDefault()
+              return
+            }
+            dismissModalBackdrop(event, closeBackgroundSheet, bgPointerDismissed, false)
+          }}
+          onClick={event => {
+            event.stopPropagation()
+            if (bgPointerDownInside.current) {
+              bgPointerDownInside.current = false
+              return
+            }
+            dismissModalBackdrop(event, closeBackgroundSheet, bgPointerDismissed, bgState.running)
+          }}
         >
           <div
             ref={bgDialog}
@@ -280,11 +373,20 @@ export function SketchImageDialogs({ editor }: { editor: Editor }) {
             {bgState.running ? (
               <>
                 <p>{bgState.statusText}</p>
-                <progress
+                <div
+                  className="modal-progress-track"
+                  role="progressbar"
+                  data-testid="sketch-remove-bg-progress"
                   aria-label={en ? 'Remove Background progress' : '移除背景进度'}
-                  value={bgState.progress}
-                  max={100}
-                />
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={Math.max(0, Math.min(100, Math.round(bgState.progress)))}
+                >
+                  <div
+                    className="modal-progress-fill"
+                    style={{ width: `${Math.max(0, Math.min(100, bgState.progress))}%` }}
+                  />
+                </div>
               </>
             ) : (
               <p role="alert">{bgState.error}</p>
@@ -300,7 +402,8 @@ export function SketchImageDialogs({ editor }: { editor: Editor }) {
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </>
   )

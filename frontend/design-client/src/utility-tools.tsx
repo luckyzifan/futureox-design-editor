@@ -37,6 +37,7 @@ import { replaceVectorPaths } from './figma-vector-menu'
 import { isSingleContinuousTextPath } from './typography-advanced'
 import { offsetBakeCreatesLayerPreferred } from './offset-path-copy-preference'
 import { linkTextPathToSource, resolveLinkedTextPath } from './text-path-link'
+import { editableOwnsKeyboard, isCompositionKey, modalOwnsKeyboard } from './modal-keyboard'
 
 export const utilityToolNames: Partial<Record<Tool, string>> = {
   multiselect: '多选',
@@ -209,8 +210,9 @@ export function useUtilityTools(
   useEffect(() => {
     const blur = () => cancel()
     const key = (e: KeyboardEvent) => {
-      const editable = (e.target as Element | null)?.closest?.('input,textarea,select,[contenteditable="true"]')
-      if (!editable && selectedMeasure && !drag.current && (e.key === 'Delete' || e.key === 'Backspace')) {
+      if (e.defaultPrevented || isCompositionKey(e)) return
+      const blocked = editableOwnsKeyboard(e.target) || modalOwnsKeyboard(e.target)
+      if (!blocked && selectedMeasure && !drag.current && (e.key === 'Delete' || e.key === 'Backspace')) {
         e.preventDefault()
         e.stopImmediatePropagation()
         const id = selectedMeasure
@@ -218,13 +220,13 @@ export function useUtilityTools(
         changeMeasure(editor, '删除测量线', doc => { removeDevMeasure(doc, id) })
         return
       }
-      if (e.key === 'Escape' && selectedMeasure && !drag.current) {
+      if (!blocked && e.key === 'Escape' && selectedMeasure && !drag.current) {
         e.preventDefault()
         e.stopImmediatePropagation()
         setSelectedMeasure(null)
         return
       }
-      if (e.key === 'Escape' && drag.current) {
+      if (!blocked && e.key === 'Escape' && drag.current) {
         e.preventDefault()
         e.stopImmediatePropagation()
         cancel()

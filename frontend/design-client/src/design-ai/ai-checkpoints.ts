@@ -8,6 +8,9 @@
  * one click. Favorites are persisted locally; nothing leaves this machine.
  */
 import type { Editor } from '../engine'
+import { isProtectedPage } from '../fig-document'
+import { figmaDevMode } from '../figma-dev-mode'
+import { interfacePreference } from '../interface-preference'
 import { validateDocument, type DesignDocument } from '../model'
 import { commitPendingEdits } from '../pending-edits'
 import {
@@ -180,8 +183,10 @@ function normalizeCheckpoint(raw: unknown): AiCheckpoint | null {
   const preview: AiCheckpointPreviewShape[] = Array.isArray(raw.preview)
     ? raw.preview.filter((shape): shape is AiCheckpointPreviewShape => isRecord(shape) &&
       typeof shape.nodeId === 'string' && typeof shape.changeType === 'string' &&
-      typeof shape.x === 'number' && typeof shape.y === 'number' &&
-      typeof shape.width === 'number' && typeof shape.height === 'number')
+      typeof shape.x === 'number' && Number.isFinite(shape.x) &&
+      typeof shape.y === 'number' && Number.isFinite(shape.y) &&
+      typeof shape.width === 'number' && Number.isFinite(shape.width) &&
+      typeof shape.height === 'number' && Number.isFinite(shape.height))
     : []
   const snapshot = isRecord(raw.snapshot) && Array.isArray(raw.snapshot.pages) && isRecord(raw.snapshot.nodes)
     ? raw.snapshot as unknown as DesignDocument
@@ -303,9 +308,16 @@ export function recordAiTurnCheckpoint(input: AiCheckpointRecordInput): AiCheckp
   let merged = [checkpoint, ...existing].filter(item =>
     item.documentId !== checkpoint.documentId || keepIds.has(item.id))
   if (merged.length > MAX_AI_CHECKPOINTS) {
-    const favorites = merged.filter(item => item.favorite)
-    const rest = merged.filter(item => !item.favorite)
-    merged = [...favorites, ...rest].slice(0, MAX_AI_CHECKPOINTS)
+    // Always retain the newly recorded turn checkpoint; evict oldest non-favorites
+    // first, and only evict the oldest favorite if favorites alone fill the cap.
+    const others = merged.filter(item => item.id !== checkpoint.id)
+    const favorites = others
+      .filter(item => item.favorite)
+      .sort((a, b) => b.createdAt - a.createdAt)
+    const rest = others
+      .filter(item => !item.favorite)
+      .sort((a, b) => b.createdAt - a.createdAt)
+    merged = [checkpoint, ...favorites, ...rest].slice(0, MAX_AI_CHECKPOINTS)
   }
   writeStoredCheckpoints(merged)
   notifyChanged()
@@ -347,6 +359,12 @@ export function restoreAiCheckpoint(editor: Editor, checkpoint: AiCheckpoint): A
   }
   if (editor.readOnly) {
     return { ok: false, error: editor.readOnlyMessage || '当前文档处于只读模式，无法回滚检查点' }
+  }
+  if (interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode()) {
+    return { ok: false, error: '开发模式只能查看，不能回滚检查点' }
+  }
+  if (isProtectedPage(editor.state.doc, editor.state.page)) {
+    return { ok: false, error: '当前页面为受保护的外部组件库或内部页，无法回滚检查点' }
   }
   if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) {
     return { ok: false, error: '请先完成当前输入或操作再回滚' }
@@ -429,16 +447,22 @@ export function checkpointPreviewBounds(shapes: readonly AiCheckpointPreviewShap
   let minY = Infinity
   let maxX = -Infinity
   let maxY = -Infinity
+  let found = false
   for (const shape of shapes) {
+    if (!Number.isFinite(shape.x) || !Number.isFinite(shape.y)) continue
+    const w = Number.isFinite(shape.width) ? Math.max(1, shape.width) : 1
+    const h = Number.isFinite(shape.height) ? Math.max(1, shape.height) : 1
     minX = Math.min(minX, shape.x)
     minY = Math.min(minY, shape.y)
-    maxX = Math.max(maxX, shape.x + Math.max(1, shape.width))
-    maxY = Math.max(maxY, shape.y + Math.max(1, shape.height))
+    maxX = Math.max(maxX, shape.x + w)
+    maxY = Math.max(maxY, shape.y + h)
+    found = true
   }
+  if (!found) return { minX: 0, minY: 0, width: 1, height: 1 }
   return {
-    minX: Number.isFinite(minX) ? minX : 0,
-    minY: Number.isFinite(minY) ? minY : 0,
-    width: Math.max(1, (Number.isFinite(maxX) ? maxX : 1) - (Number.isFinite(minX) ? minX : 0)),
-    height: Math.max(1, (Number.isFinite(maxY) ? maxY : 1) - (Number.isFinite(minY) ? minY : 0)),
+    minX,
+    minY,
+    width: Math.max(1, maxX - minX),
+    height: Math.max(1, maxY - minY),
   }
 }

@@ -1,7 +1,7 @@
 // Explicit, user-invoked image jobs. Credentials and provider transport stay in
 // the host; authored layers and history remain owned by the existing Editor.
 import { canonicalBase64DecodedLength } from './canonical-base64.mjs'
-import { probeLocalVisionAvailability, removeBackgroundWithLocalVision } from './vision-bg-remove.mjs'
+import { probeLocalVisionAvailability, removeBackgroundWithLocalVision, validateVisionInputImage } from './vision-bg-remove.mjs'
 
 const ENDPOINT = 'https://ark.cn-beijing.volces.com/api/v3/images/generations'
 export const SEEDREAM_MODELS = Object.freeze({
@@ -209,7 +209,14 @@ export function createDesignAiHost({ fetchImpl = globalThis.fetch, env = process
     },
     configure(value) {
       if (active) return errorResult(fail('DESIGN_AI_BUSY', '请先等待或取消当前生成。'))
-      if (!value || typeof value.apiKey !== 'string' || value.apiKey.length > 512 || /\s/.test(value.apiKey))
+      if (
+        !value ||
+        typeof value !== 'object' ||
+        Array.isArray(value) ||
+        typeof value.apiKey !== 'string' ||
+        value.apiKey.length > 512 ||
+        /[\u0000-\u0020\u007f-\u009f]|[^\u0000-\u00ff]/.test(value.apiKey)
+      )
         return errorResult(invalid('请输入有效的火山方舟 API Key。'))
       sessionKey = value.apiKey
       return this.status()
@@ -246,10 +253,19 @@ export function createDesignAiHost({ fetchImpl = globalThis.fetch, env = process
 
         if (value.mode === 'remove-background') {
           normalizeCount(value.count, true)
+          if (value.model !== undefined && !Object.hasOwn(SEEDREAM_MODELS, value.model)) {
+            throw invalid('图片任务参数无效。')
+          }
+          if (value.size !== undefined && !['1K', '1.5K', '2K'].includes(value.size)) {
+            throw invalid('请选择有效分辨率。')
+          }
+          if (value.prompt !== undefined && (typeof value.prompt !== 'string' || value.prompt.length > 6000)) {
+            throw invalid('请填写设计描述（最多 6000 字符）。')
+          }
           if (!value.image) throw invalid('请先选择需要去除背景的图片。')
-          const validatedImage = inputImage(value.image)
           const useLocal = provider === 'local' || (provider === 'auto' && !key())
           if (useLocal) {
+            validateVisionInputImage(value.image)
             const local = probeLocal()
             if (!local?.available) {
               throw fail(
@@ -259,7 +275,7 @@ export function createDesignAiHost({ fetchImpl = globalThis.fetch, env = process
             }
             job = { id: value.requestId, controller: new AbortController() }; active = job
             const localTimeout = Math.min(timeoutMs, 30_000)
-            const out = await runLocalRemoveBg(validatedImage, {
+            const out = await runLocalRemoveBg(value.image, {
               signal: job.controller.signal,
               timeoutMs: localTimeout,
             })
@@ -284,6 +300,7 @@ export function createDesignAiHost({ fetchImpl = globalThis.fetch, env = process
             }
           }
           if (!key()) throw fail('DESIGN_AI_KEY', '请先连接火山方舟 API Key。')
+          inputImage(value.image)
         } else {
           if (provider === 'local') throw invalid('仅去除背景模式支持本机离线执行。')
           if (!key()) throw fail('DESIGN_AI_KEY', '请先连接火山方舟 API Key。')

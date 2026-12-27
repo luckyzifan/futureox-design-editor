@@ -7,6 +7,7 @@ import { createPortal } from 'react-dom'
 import { Trash2 } from 'lucide-react'
 import { AngleDial } from './AngleDial'
 import { ColorEditSession, type ColorDraft } from './color-edit-session'
+import { useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
 import { PendingEditContext } from './pending-edit-context'
 import { subscribePendingEdits } from './pending-edits'
@@ -53,12 +54,15 @@ import { colorCopyValueFormats, formatColorCopyValue, readLastColorCopyFormat, r
 import { useColorVariableBinding, type ColorVariableBindingTarget } from './color-variable-binding'
 import {
   combineColorAlpha,
+  draftPaintTargetEditable,
   EDITABLE_GRADIENTS,
   gradientKindText,
   gradientPreview,
   inspectorDockLeft,
   isEditableGradient,
+  loosePaintEditBlocked,
   paintByIdInDraft,
+  paintTargetEditBlocked,
   placeColorPopover,
   popoverBlends,
   splitColorAlpha,
@@ -203,13 +207,20 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
   const bindingPath = target.kind === 'solid-fill' ? `fills.${target.fillIndex}.color` : `strokes.${target.strokeIndex}.paint.color`
   const boundVariableId = editor?.state.doc.nodes[target.nodeId]?.bindings?.[bindingPath]
   const boundVariable = boundVariableId ? editor?.state.doc.designSystem?.variables[boundVariableId] : undefined
-  const boundVariableReadOnly = libraryVariableReadOnly(boundVariableId)
+  const readOnly = useEditorReadOnly(editor)
+  const editBlocked = readOnly || paintTargetEditBlocked(editor, target.nodeId)
+  const boundVariableReadOnly = libraryVariableReadOnly(boundVariableId) || editBlocked
+  useEffect(() => {
+    if (!editBlocked) return
+    if (boundDraftRef.current) setBoundDraft(null)
+    if (session?.active) { session.cancel(); closeSession() }
+  }, [editBlocked, session])
   const bindBoundVariable = (variableId: string) => {
-    if (!editor) return
+    if (!editor || paintTargetEditBlocked(editor, target.nodeId)) return
     if (uiMode === 'sketch') rememberColorVariableForNode(editor.state.doc, target.nodeId, variableId)
     const nodeId = target.nodeId
     const result = editor.change('切换颜色变量', document => {
-      if (!document.nodes[nodeId]) return
+      if (!draftPaintTargetEditable(document, nodeId)) return
       executeDesignSystemOperation(document, 'variable.bind', { nodeId, path: bindingPath, variableId }, {
         pageId: editor.state.page,
         selection: editor.state.selection,
@@ -224,12 +235,13 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
   const open = () => {
     rememberPaintChannel(editor, channel)
     if (!editor) { showError('颜色编辑需要有效文档'); return }
+    if (paintTargetEditBlocked(editor, target.nodeId)) return
     if (session?.active) { setSession(null); return }
     if (boundDraft) { setBoundDraft(null); return }
     if (styleBound) { showError(boundCopy); return }
     const next = ColorEditSession.open(editor, target)
     if (next) { clearError(); setSession(next); return }
-    if (boundVariableId && boundVariable && !editor.state.busy && !editor.interactionActive) {
+    if (boundVariableId && boundVariable && !editor.state.busy && !editor.interactionActive && !paintTargetEditBlocked(editor, target.nodeId)) {
       const sourceNode = editor.authoredDocument.nodes[target.nodeId] ?? editor.state.doc.nodes[target.nodeId]
       const sourcePaint = target.kind === 'solid-fill' ? sourceNode?.fills[target.fillIndex] : sourceNode?.strokes[target.strokeIndex]?.paint
       clearError()
@@ -252,6 +264,7 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
   return <>
   <span className="color-input" data-property-preview-trigger>
     <button ref={trigger} type="button" className={opacity ? 'paint-opacity-trigger' : 'color-swatch-trigger'}
+      disabled={editBlocked}
       aria-label={label} aria-haspopup="dialog" aria-expanded={!!session?.active || !!boundDraft}
       aria-description={error ? tr(error) : styleBound ? tr(boundCopy) : undefined}
       title={error ? tr(error) : styleBound ? tr(boundCopy) : undefined}
@@ -276,7 +289,7 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
       onBindVariable={boundVariable ? bindBoundVariable : undefined}
       onKind={onKind ? kindName => {
         const current = boundDraft
-        if (!current) return
+        if (!current || paintTargetEditBlocked(editor, target.nodeId)) return
         const keepOpen = isEditableGradient(kindName) || kindName === 'mesh'
         setBoundDraft(null)
         onKind(kindName, {
@@ -285,17 +298,17 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
           ...(keepOpen ? { keepOpen: true } : {}),
         })
       } : undefined}
-      onVideo={onVideo ? () => { setBoundDraft(null); onVideo() } : undefined}
+      onVideo={onVideo ? () => { if (paintTargetEditBlocked(editor, target.nodeId)) return; setBoundDraft(null); onVideo() } : undefined}
       blend={blend} onBlend={onBlend}
       onBlendHover={hovered => {
-        if (!hovered) { editor.clearTransientPreview(); return }
+        if (!hovered || paintTargetEditBlocked(editor, target.nodeId)) { editor.clearTransientPreview(); return }
         editor.setTransientPreview(draft => {
           const p = targetPaintInDraft(draft, target)
           if (p) p.blend = hovered
         })
       }}
       onPreviewSwatch={hovered => {
-        if (!hovered) { editor.clearTransientPreview(); return }
+        if (!hovered || paintTargetEditBlocked(editor, target.nodeId)) { editor.clearTransientPreview(); return }
         editor.setTransientPreview(draft => {
           const p = targetPaintInDraft(draft, target)
           if (p) {
@@ -307,6 +320,7 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
       onUpdate={patch => { setError(''); setBoundDraft(cur => cur ? { ...cur, ...patch } : cur) }}
       onComposition={() => {}}
       onCommit={patch => {
+        if (paintTargetEditBlocked(editor, target.nodeId)) { setBoundDraft(null); return false }
         const current = boundDraftRef.current ? { ...boundDraftRef.current, ...patch } : null
         const currentValid = !!current && validColor(current.color, managed) && /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(current.opacity.trim()) && Number(current.opacity) >= 0 && Number(current.opacity) <= 100
         if (!current || !currentValid) { setError('请输入有效颜色和 0–100 的填充不透明度'); return false }
@@ -316,6 +330,7 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
         if (!colorChanged) {
           if (Math.abs(nextOpacity - Number(baseline.opacity) / 100) > 1e-6) {
             editor.change('修改颜色不透明度', document => {
+              if (!draftPaintTargetEditable(document, target.nodeId)) return
               const node = document.nodes[target.nodeId]
               const p = target.kind === 'solid-fill' ? node?.fills[target.fillIndex] : node?.strokes[target.strokeIndex]?.paint
               if (p) p.opacity = nextOpacity
@@ -326,6 +341,7 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
         }
         recentColorsStore.record(nextColor)
         editor.change('解绑并修改颜色', document => {
+          if (!draftPaintTargetEditable(document, target.nodeId)) return
           executeDesignSystemOperation(document, 'variable.unbind', { nodeId: target.nodeId, path: bindingPath }, { pageId: editor.state.page, selection: editor.state.selection })
           const node = document.nodes[target.nodeId]
           const p = target.kind === 'solid-fill' ? node?.fills[target.fillIndex] : node?.strokes[target.strokeIndex]?.paint
@@ -336,6 +352,7 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
       }}
       onCancel={() => setBoundDraft(null)}
       onSample={() => {
+        if (paintTargetEditBlocked(editor, target.nodeId)) return
         const priorColor = boundDraft.color
         void requestCanvasColor(editor, undefined, undefined, {
           onPreview: color => setBoundDraft(cur => cur ? { ...cur, color } : cur),
@@ -344,11 +361,14 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
           .catch(reason => { if ((reason as Error).name !== 'AbortError') setError('画布取色失败，请重试') })
       }}
       onScreenSample={supportsScreenEyeDropper() ? () => {
+        if (paintTargetEditBlocked(editor, target.nodeId)) return
         void requestScreenColor().then(res => setBoundDraft(cur => cur ? { ...cur, color: sampledColorValue(res) } : cur))
           .catch(reason => { if ((reason as Error).name !== 'AbortError') setError(String(reason)) })
       } : undefined}
       onDetachVariable={() => {
+        if (paintTargetEditBlocked(editor, target.nodeId)) return
         const result = editor.change('解绑颜色变量', document => {
+          if (!draftPaintTargetEditable(document, target.nodeId)) return
           executeDesignSystemOperation(document, 'variable.unbind', { nodeId: target.nodeId, path: bindingPath }, { pageId: editor.state.page, selection: editor.state.selection })
         })
         if (result.status === 'rejected') {
@@ -358,7 +378,7 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
         setBoundDraft(null)
       }}
       onUpdateVariable={() => {
-        if (boundVariableReadOnly || !boundValid) return
+        if (boundVariableReadOnly || paintTargetEditBlocked(editor, target.nodeId) || !boundValid) return
         const doc = editor.state.doc
         const system = doc.designSystem
         const variable = system?.variables[boundVariableId]
@@ -372,7 +392,7 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
         recentColorsStore.record(nextColor)
         let changed = false
         editor.change('更新颜色变量值', document => {
-          if (boundVariableId.includes('/')) {
+          if (boundVariableId.includes('/') || !draftPaintTargetEditable(document, target.nodeId)) {
             changed = false
             return
           }
@@ -392,9 +412,9 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
       }}
       onRenameVariable={nextName => {
         const trimmed = nextName.trim()
-        if (boundVariableReadOnly || !trimmed) return
+        if (boundVariableReadOnly || paintTargetEditBlocked(editor, target.nodeId) || !trimmed) return
         editor.change('重命名颜色变量', document => {
-          if (boundVariableId.includes('/')) return
+          if (boundVariableId.includes('/') || !draftPaintTargetEditable(document, target.nodeId)) return
           const v = document.designSystem?.variables[boundVariableId]
           if (v) { v.name = trimmed; syncSketchSwatchTables(document) }
         })
@@ -446,9 +466,11 @@ export function LoosePaintColor({ label, color, opacity, hex, kind, paint: paint
 }) {
   const { tr } = usePropertyText()
   const editor = useContext(PendingEditContext)
+  const readOnly = useEditorReadOnly(editor)
+  const editBlocked = readOnly || loosePaintEditBlocked(editor)
   const swatch = useRef<HTMLButtonElement>(null), alpha = useRef<HTMLButtonElement>(null)
   const [initialTab, setInitialTab] = useState<'custom' | 'libraries'>('custom')
-  const [open, setOpen] = useState<null | { focusOpacity: boolean }>(() => (openSignal ? { focusOpacity: false } : null))
+  const [open, setOpen] = useState<null | { focusOpacity: boolean }>(() => (openSignal && !editBlocked ? { focusOpacity: false } : null))
   const [draft, setDraftState] = useState<ColorDraft>({ color, opacity: String(opacity * 100) })
   const draftRef = useRef<ColorDraft>(draft)
   const setDraft = (next: ColorDraft | ((value: ColorDraft) => ColorDraft)) => {
@@ -460,9 +482,13 @@ export function LoosePaintColor({ label, color, opacity, hex, kind, paint: paint
   const opacityNow = useRef(draft.opacity)
   opacityNow.current = draft.opacity
   useEffect(() => {
+    if (editBlocked && open) { editor?.clearTransientPreview(); setOpen(null) }
+  }, [editBlocked, open, editor])
+  useEffect(() => {
     if (open) setDraft(value => ({ ...value, color }))
   }, [color, open])
   const show = (focusOpacity: boolean) => {
+    if (loosePaintEditBlocked(editor)) return
     rememberPaintChannel(editor, channel)
     setDraft({ color, opacity: String(opacity * 100) })
     setError(''); setOpen({ focusOpacity })
@@ -482,26 +508,26 @@ export function LoosePaintColor({ label, color, opacity, hex, kind, paint: paint
   const summarySwatch = paintSummarySwatch(previewPaint, color, editor?.state.doc.colorManagement?.documentSpace)
   const summaryText = paintSummaryLabel(kind, isVideo, hex, tr)
   return <>
-    <button ref={swatch} type="button" className="color-swatch-trigger" aria-label={label} aria-haspopup="dialog" aria-expanded={!!open && !open.focusOpacity}
+    <button ref={swatch} type="button" className="color-swatch-trigger" disabled={editBlocked} aria-label={label} aria-haspopup="dialog" aria-expanded={!!open && !open.focusOpacity}
       data-paint-kind={isVideo ? 'video' : (kind ?? 'solid')}
-      style={{ background: summarySwatch }} onClick={event => { setInitialTab(event.altKey ? 'libraries' : 'custom'); if (open && !open.focusOpacity) setOpen(null); else show(false) }}><span className="sr-only">{label}</span></button>
+      style={{ background: summarySwatch }} onClick={event => { if (editBlocked) return; setInitialTab(event.altKey ? 'libraries' : 'custom'); if (open && !open.focusOpacity) setOpen(null); else show(false) }}><span className="sr-only">{label}</span></button>
     {isSolid && <GamutBadge color={color} />}
     <span className="paint-hex" title={isSolid ? color : summaryText}>{summaryText}</span>
-    <button ref={alpha} type="button" className="paint-opacity-trigger" aria-label={tr('填充不透明度')} aria-haspopup="dialog" aria-expanded={!!open?.focusOpacity}
-      onClick={() => { if (open?.focusOpacity) setOpen(null); else show(true) }}>{Math.round(opacity * 100)}%</button>
-    {open && <MacColorDialog trigger={open.focusOpacity ? alpha : swatch} focusOpacity={open.focusOpacity} preview={false} initialTab={initialTab}
+    <button ref={alpha} type="button" className="paint-opacity-trigger" disabled={editBlocked} aria-label={tr('填充不透明度')} aria-haspopup="dialog" aria-expanded={!!open?.focusOpacity}
+      onClick={() => { if (editBlocked) return; if (open?.focusOpacity) setOpen(null); else show(true) }}>{Math.round(opacity * 100)}%</button>
+    {open && !editBlocked && <MacColorDialog trigger={open.focusOpacity ? alpha : swatch} focusOpacity={open.focusOpacity} preview={false} initialTab={initialTab}
       color={draft.color} opacity={draft.opacity} valid={valid} error={error} kind={kind} isVideo={isVideo}
       imageControls={typeof imageControls === 'function' ? imageControls(() => setOpen(null)) : imageControls}
       leading={leading} blend={blend} onBlend={onBlend}
       onBlendHover={editor && paintValue?.id ? (hovered => {
-        if (!hovered) { editor.clearTransientPreview(); return }
+        if (!hovered || loosePaintEditBlocked(editor)) { editor.clearTransientPreview(); return }
         editor.setTransientPreview(docDraft => {
           const hit = paintByIdInDraft(docDraft, editor.state.selection, paintValue.id)
           if (hit) hit.paint.blend = hovered
         })
       }) : undefined}
       onPreviewSwatch={editor && paintValue?.id ? (hovered => {
-        if (!hovered) { editor.clearTransientPreview(); return }
+        if (!hovered || loosePaintEditBlocked(editor)) { editor.clearTransientPreview(); return }
         editor.setTransientPreview(docDraft => {
           const hit = paintByIdInDraft(docDraft, editor.state.selection, paintValue.id)
           if (hit) {
@@ -513,6 +539,7 @@ export function LoosePaintColor({ label, color, opacity, hex, kind, paint: paint
       onUpdate={patch => { setError(''); setDraft(value => ({ ...value, ...patch })) }}
       onComposition={() => {}}
       onCommit={patch => {
+        if (loosePaintEditBlocked(editor)) { setOpen(null); return false }
         const current = { ...draftRef.current, ...patch }
         if (!validColor(current.color, managed) || !opacityOk(current.opacity)) {
           setError('请输入有效颜色和 0–100 的填充不透明度')
@@ -528,7 +555,7 @@ export function LoosePaintColor({ label, color, opacity, hex, kind, paint: paint
       }}
       onCancel={() => setOpen(null)}
       onSample={() => {
-        if (!editor) return
+        if (!editor || loosePaintEditBlocked(editor)) return
         const priorColor = draft.color
         void requestCanvasColor(editor, undefined, undefined, {
           onPreview: color => setDraft(value => ({ ...value, color })),
@@ -540,6 +567,7 @@ export function LoosePaintColor({ label, color, opacity, hex, kind, paint: paint
         }).catch(reason => { if ((reason as Error).name !== 'AbortError') setError('画布取色失败，请重试') })
       }}
       onScreenSample={supportsScreenEyeDropper() ? () => {
+        if (loosePaintEditBlocked(editor)) return
         void requestScreenColor().then(result => {
           const picked = sampledColorValue(result)
           setDraft(value => ({ ...value, color: picked }))
@@ -547,11 +575,12 @@ export function LoosePaintColor({ label, color, opacity, hex, kind, paint: paint
         }).catch(reason => { if ((reason as Error).name !== 'AbortError') setError(String(reason)) })
       } : undefined}
       onKind={kindName => {
+        if (loosePaintEditBlocked(editor)) { setOpen(null); return }
         const keepOpen = isEditableGradient(kindName) || kindName === 'mesh'
         if (kindName !== 'mesh') setOpen(null)
         onKind?.(kindName, { color: draft.color, opacity: Number(draft.opacity) / 100, ...(keepOpen ? { keepOpen: true } : {}) })
       }}
-      onVideo={onVideo ? () => { setOpen(null); onVideo() } : undefined}
+      onVideo={onVideo ? () => { if (loosePaintEditBlocked(editor)) { setOpen(null); return } setOpen(null); onVideo() } : undefined}
     />}
   </>
 }
@@ -660,9 +689,10 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
   const boundVariableId = fillTarget && bindingPath
     ? session.editor.state.doc.nodes[fillTarget.nodeId]?.bindings?.[bindingPath]
     : undefined
-  const boundVariableReadOnly = libraryVariableReadOnly(boundVariableId)
+  const readOnly = useEditorReadOnly(session.editor)
+  const boundVariableReadOnly = libraryVariableReadOnly(boundVariableId) || readOnly || paintTargetEditBlocked(session.editor, fillTarget?.nodeId)
   const detachVariable = () => {
-    if (!fillTarget || !bindingPath || !boundVariableId || !session.active) return
+    if (!fillTarget || !bindingPath || !boundVariableId || !session.active || paintTargetEditBlocked(session.editor, fillTarget.nodeId)) return
     const editor = session.editor
     const { nodeId } = fillTarget
     const generation = editor.sessionGeneration, { page, selection } = editor.state
@@ -673,7 +703,7 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
     })
   }
   const updateVariableValue = () => {
-    if (!fillTarget || !boundVariableId || !session.active || !session.canCommit || boundVariableReadOnly) return
+    if (!fillTarget || !boundVariableId || !session.active || !session.canCommit || boundVariableReadOnly || paintTargetEditBlocked(session.editor, fillTarget.nodeId)) return
     const editor = session.editor
     const nextColor = session.draft.color
     const doc = editor.state.doc
@@ -693,7 +723,7 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
   }
   const renameVariable = (nextName: string) => {
     const trimmed = nextName.trim()
-    if (!fillTarget || !boundVariableId || !trimmed || !session.active || boundVariableReadOnly) return
+    if (!fillTarget || !boundVariableId || !trimmed || !session.active || boundVariableReadOnly || paintTargetEditBlocked(session.editor, fillTarget.nodeId)) return
     const editor = session.editor
     session.cancel()
     editor.change('重命名颜色变量', document => {
@@ -704,7 +734,7 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
   }
   const previewTargetBlend = (hovered: Blend | null) => {
     if (!fillTarget) return
-    if (!hovered) { session.editor.clearTransientPreview(); return }
+    if (!hovered || paintTargetEditBlocked(session.editor, fillTarget.nodeId)) { session.editor.clearTransientPreview(); return }
     session.editor.setTransientPreview(docDraft => {
       const p = targetPaintInDraft(docDraft, fillTarget)
       if (p) p.blend = hovered
@@ -712,7 +742,7 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
   }
   const previewTargetSwatch = (hovered: string | null) => {
     if (!fillTarget) return
-    if (!hovered) { session.editor.clearTransientPreview(); return }
+    if (!hovered || paintTargetEditBlocked(session.editor, fillTarget.nodeId)) { session.editor.clearTransientPreview(); return }
     session.editor.setTransientPreview(docDraft => {
       const p = targetPaintInDraft(docDraft, fillTarget)
       if (p) {
@@ -725,7 +755,7 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
   }
   const previewTargetVariable = (variableId: string | null) => {
     if (!fillTarget || !bindingPath) return
-    if (!variableId) { session.editor.clearTransientPreview(); return }
+    if (!variableId || paintTargetEditBlocked(session.editor, fillTarget.nodeId)) { session.editor.clearTransientPreview(); return }
     session.editor.setTransientPreview(docDraft => {
       const targetNode = docDraft.nodes[fillTarget.nodeId]
       if (!targetNode || !docDraft.designSystem?.variables[variableId]) return

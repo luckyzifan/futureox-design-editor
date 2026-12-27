@@ -76,6 +76,18 @@ fn sketch_117_preserves_the_complete_legacy_kiwi_message() {
     }
     assert_eq!(nodes[1]["parentIndex"]["position"], "!");
     nodes[1]["parentIndex"]["position"] = json!("p000000");
+    // Only the 30 positive subpixel VECTOR boxes used the old 0.01
+    // normalization floor. Verify the new 1:1 scale before projecting it
+    // back, keeping the complete legacy byte oracle below unchanged.
+    let mut thin = 0;
+    for node in nodes {
+        if node["type"] == "VECTOR" && node["size"]["y"] == json!(1e-6_f32 as f64) {
+            assert_eq!(node["vectorData"]["normalizedSize"], node["size"]);
+            node["vectorData"]["normalizedSize"]["y"] = json!(0.01_f32 as f64);
+            thin += 1;
+        }
+    }
+    assert_eq!(thin, 30);
     let mut legacy =
         include_bytes!("../../../../testing/fixtures/regression/fig-v106-schema-1cf04ce62.bin")
             .to_vec();

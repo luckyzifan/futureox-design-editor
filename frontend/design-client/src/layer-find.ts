@@ -95,7 +95,7 @@ export function layerFindRegexStatus(
   wholeWords: boolean,
   useRegex: boolean,
 ): 'ok' | 'invalid' | 'unsafe' | null {
-  if (!useRegex || !query || !query.trim()) return null
+  if (!useRegex || !query) return null
   if (!findPattern(query, matchCase, wholeWords, true)) return 'invalid'
   return safeRegex(query, { ignoreCase: !matchCase }) ? 'ok' : 'unsafe'
 }
@@ -686,18 +686,45 @@ export type LayerFindReplaceOutcome = {
 
 type LayerFindReplacement = { start: number; end: number; value: string }
 
-function expandRegexReplacement(template: string, hit: PatternHit): string {
-  return template.replace(/\$(?:\$|&|\d{1,2})/g, token => {
-    if (token === '$$') return '$'
-    if (token === '$&') return hit.groups[0]
-    const index = Number(token.slice(1))
-    if (index >= 1 && index < hit.groups.length) return hit.groups[index] ?? ''
-    if (token.length === 3) {
-      const first = Number(token[1])
-      if (first >= 1 && first < hit.groups.length) return (hit.groups[first] ?? '') + token[2]
+function expandRegexReplacement(template: string, hit: PatternHit, maxLength: number): string | null {
+  const tokenRe = /\$(?:\$|&|<([^>]+)>|\d{1,2})/g
+  const namedGroups = hit.groups.groups
+  const parts: string[] = []
+  let outLength = 0
+  let cursor = 0
+  const push = (chunk: string): boolean => {
+    outLength += chunk.length
+    if (outLength > maxLength) return false
+    if (chunk.length) parts.push(chunk)
+    return true
+  }
+  for (let match = tokenRe.exec(template); match; match = tokenRe.exec(template)) {
+    if (match.index > cursor && !push(template.slice(cursor, match.index))) return null
+    const token = match[0]
+    const named = match[1]
+    let resolved = token
+    if (token === '$$') {
+      resolved = '$'
+    } else if (token === '$&') {
+      resolved = hit.groups[0]
+    } else if (named !== undefined) {
+      if (namedGroups !== undefined) {
+        resolved = Object.hasOwn(namedGroups, named) ? (namedGroups[named] ?? '') : ''
+      }
+    } else {
+      const index = Number(token.slice(1))
+      if (index >= 1 && index < hit.groups.length) {
+        resolved = hit.groups[index] ?? ''
+      } else if (token.length === 3) {
+        const first = Number(token[1])
+        if (first >= 1 && first < hit.groups.length) resolved = (hit.groups[first] ?? '') + token[2]
+      }
     }
-    return token
-  })
+    if (!push(resolved)) return null
+    cursor = match.index + token.length
+  }
+  if (cursor < template.length && !push(template.slice(cursor))) return null
+  return parts.join('')
 }
 
 /** Replace with a structured outcome so a rejected transaction keeps its
@@ -724,6 +751,7 @@ export function replaceLayerFindTextDetailed(
   let editable = 0
   let nextOffset: number | undefined
   const minOffset = Math.max(0, Math.floor(fromOffset))
+  const tooLongMessage = `文字不能超过 ${MAX_TEXT_CODE_UNITS} 个 UTF-16 单元`
   for (const id of new Set(targets.map(target => target.id))) {
     const node = before.nodes[id]
     if (!node || !canReplaceLayerFindTarget(before, id, parents, exclusions)) continue
@@ -731,11 +759,23 @@ export function replaceLayerFindTextDetailed(
     const all = patternHits(node.text, pattern, false)
     const selected = mode === 'one' ? all.find(hit => hit.start >= minOffset) : undefined
     const hits = mode === 'one' ? (selected ? [selected] : []) : all
-    const mapped = hits.map(hit => ({
-      start: hit.start,
-      end: hit.end,
-      value: useRegex ? expandRegexReplacement(replacement, hit) : replacement,
-    }))
+    const maxAllowedLength = Math.max(MAX_TEXT_CODE_UNITS, node.text.length)
+    let projectedLength = node.text.length
+    const mapped: LayerFindReplacement[] = []
+    for (const hit of hits) {
+      const removedLen = hit.end - hit.start
+      const budget = maxAllowedLength - (projectedLength - removedLen)
+      if (budget < 0) return { changed: 0, editable, rejection: tooLongMessage }
+      const value = useRegex
+        ? expandRegexReplacement(replacement, hit, budget)
+        : (replacement.length <= budget ? replacement : null)
+      if (value === null) return { changed: 0, editable, rejection: tooLongMessage }
+      projectedLength = projectedLength - removedLen + value.length
+      if (projectedLength > MAX_TEXT_CODE_UNITS && projectedLength > node.text.length) {
+        return { changed: 0, editable, rejection: tooLongMessage }
+      }
+      mapped.push({ start: hit.start, end: hit.end, value })
+    }
     if (!mapped.length) continue
     replacements.set(id, mapped)
     if (mode === 'one' && selected) {

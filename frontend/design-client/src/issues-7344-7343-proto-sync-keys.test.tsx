@@ -488,7 +488,9 @@ describe('#7343 — Extended prototype keys across canvas wire deletion, instanc
       }
     }
 
-    // Outer instance with empty override array [] + direct interaction with F3.
+    // Outer instance with empty override array [] respects the override and fails
+    // closed instead of mutating doc.prototype.interactions (#7949); explicit
+    // event writes still hydrate direct fallback reads cleanly.
     const instEmptyOverride = insertInstance(doc, master.id, doc.pages[0].id, { x: 20, y: 180 }, frameA.id)
     const instEmptyNode = doc.nodes[instEmptyOverride]
     if (instEmptyNode.instance) {
@@ -497,7 +499,9 @@ describe('#7343 — Extended prototype keys across canvas wire deletion, instanc
     doc.prototype.interactions[instEmptyOverride] = [
       { trigger: 'key', key: 'Enter', actions: [{ kind: 'navigate', target: frameB.id, transitionStyle: 'none' }] },
     ]
-    expect(writePrototypeInteractionKey(doc, instEmptyOverride, 0, 'F3')).toBe(true)
+    expect(writePrototypeInteractionKey(doc, instEmptyOverride, 0, 'F3')).toBe(false)
+    expect(doc.prototype.interactions[instEmptyOverride][0].key).toBe('Enter')
+    expect(writePrototypeInteractionKey(doc, instEmptyOverride, 0, 'F3', doc.prototype.interactions[instEmptyOverride][0])).toBe(true)
     expect(effectivePrototypeInteractions(doc, instEmptyOverride)[0].key).toBe('F3')
 
     const ed = new Editor(doc)

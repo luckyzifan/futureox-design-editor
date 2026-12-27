@@ -13,7 +13,9 @@ import { activateDocumentFonts, kernelTextLayout } from './kernel/picking'
 import { container, node, paint, type DesignDocument, type DesignNode, type Matrix, type Network, type Point } from './model'
 import { copyPreservedSketchReplacementMetadata, replaceSlotRoots, slotRootAssignment } from './node-edit-guards'
 import { pathNetwork } from './path-network'
+import { cleanupDeletedNodeMetadata } from './pattern-source-cleanup'
 import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
+import { clearAllPrototypeExtendedKeys, migratePrototypeExtendedKeys } from './prototype-key-bindings'
 import { repeatAfterLocalTransform } from './repeat-transforms'
 import { sketchLayerPreference } from './sketch-layer-preference'
 import { isSketchHotspot } from './sketch-hotspot'
@@ -22,7 +24,7 @@ import { pruneDeletedSliceIncludedLayerIds, remapSliceIncludedLayerIds } from '.
 import { bytesToDataUrl, readBlobBytes } from './shared/encoding'
 import { strokeHasInk } from './stroke-ink'
 import { deleteStyleRefFields, unbindNodePropertiesWhere } from './node-bindings'
-import { TEXT_PATH_SOURCE_BINDING } from './text-path-link'
+import { pruneDeletedTextPathSources, TEXT_PATH_SOURCE_BINDING } from './text-path-link'
 import { clearPrimitiveVectorProperties } from './vector-geometry-bindings'
 
 function hasLockedAncestorOrSelf(editor: Editor): boolean {
@@ -253,8 +255,12 @@ function migrateSingleFlattenedNodeReferences(
   if (draft.prototype?.interactions[oldId]) {
     draft.prototype.interactions[newId] = cloneValue(draft.prototype.interactions[oldId])
     delete draft.prototype.interactions[oldId]
+    migratePrototypeExtendedKeys(draft, oldId, newId)
+  } else {
+    clearAllPrototypeExtendedKeys(draft, oldId)
   }
   remapPasteReplacePrototypeTarget(draft, oldId, newId)
+  pruneDeletedTextPathSources(draft, new Set([oldId]))
   const invSingle = tryInverse(single.transform)
   const basisChange: Matrix = invSingle
     ? multiply(invSingle, bitmap.transform)
@@ -469,15 +475,15 @@ export async function flattenSelectionToBitmap(editor: Editor): Promise<boolean>
       if (at >= 0) list.splice(at, 1)
       collectSubtree(id)
     }
+    const removedSet = new Set(removedIds)
     if (!single) {
-      pruneDeletedSliceIncludedLayerIds(draft, new Set(removedIds), before)
+      pruneDeletedSliceIncludedLayerIds(draft, removedSet, before)
     }
+    pruneDeletedTextPathSources(draft, removedSet)
     for (const id of removedIds) {
       delete draft.nodes[id]
-      const metadata = draft.designSystem?.sketchContainers?.nodeMetadata as
-        Record<string, unknown> | undefined
-      if (metadata && id in metadata) delete metadata[id]
     }
+    cleanupDeletedNodeMetadata(draft, removedSet)
   }, [bitmap.id])
   return result.status === 'committed'
 }

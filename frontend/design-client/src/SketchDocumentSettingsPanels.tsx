@@ -1,12 +1,20 @@
 import { HostFileInput } from './HostFileInput'
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor } from './engine'
 import { useFigmaDevMode } from './figma-dev-mode'
 import { ImportOwner } from './import-ownership'
 import { useInterfacePreferences } from './interface-preference'
+import { isCompositionKey } from './modal-keyboard'
+import { pendingEditsChanged, registerPendingEdit } from './pending-edits'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { installLibrary, uninstallLibrary } from './design-system'
-import { renameSketchDocument, setSketchDocumentType, sketchDocumentType, type SketchDocumentType } from './sketch-document-settings'
+import {
+  isSketchDocumentLibraryDisabled,
+  renameSketchDocument,
+  setSketchDocumentType,
+  sketchDocumentType,
+  type SketchDocumentType,
+} from './sketch-document-settings'
 import {
   markSketchDocumentLibraryEnabled,
   detachAndUninstallLibrary,
@@ -29,38 +37,109 @@ function DocumentNameField({ editor, locale, readOnly }: { editor: Editor; local
   const doc = useSyncExternalStore(editor.subscribe, () => editor.authoredDocument, () => editor.authoredDocument)
   const [name, setName] = useState(doc.name)
   const [error, setError] = useState('')
+  const inputRef = useRef<HTMLInputElement>(null)
+  const nameRef = useRef(doc.name)
+  const docNameRef = useRef(doc.name)
+  const composingRef = useRef(false)
+  const committingRef = useRef(false)
+  const isDirty = useCallback(
+    () => composingRef.current || nameRef.current !== docNameRef.current,
+    [],
+  )
   useEffect(() => {
+    docNameRef.current = doc.name
+    nameRef.current = doc.name
+    composingRef.current = false
     setName(doc.name)
     setError('')
-  }, [doc.id, doc.name])
-  const commit = () => {
+    pendingEditsChanged(editor)
+  }, [doc.id, doc.name, editor])
+  const commit = (): boolean => {
+    if (!isDirty()) return true
+    if (composingRef.current) return false
     if (readOnly || editor.readOnly) {
       setError(en ? 'This document is read-only.' : '当前文档为只读，无法重命名文档。')
-      return
+      return false
     }
-    if (!name.trim()) {
+    const trimmed = nameRef.current.trim()
+    if (!trimmed) {
       setError(en ? 'Document name cannot be empty.' : '文档名称不能为空。')
-      return
+      return false
     }
-    if (!renameSketchDocument(editor, name)) {
+    if (trimmed === docNameRef.current) {
+      nameRef.current = trimmed
+      setName(trimmed)
+      setError('')
+      pendingEditsChanged(editor)
+      return true
+    }
+    committingRef.current = true
+    let renamed = false
+    try {
+      renamed = renameSketchDocument(editor, trimmed)
+    } finally {
+      committingRef.current = false
+    }
+    if (!renamed) {
       setError(en ? 'Could not rename the document.' : '无法重命名文档。')
-      return
+      return false
     }
+    docNameRef.current = trimmed
+    nameRef.current = trimmed
+    setName(trimmed)
     setError('')
+    pendingEditsChanged(editor)
+    return true
   }
+  const commitRef = useRef(commit)
+  commitRef.current = commit
+  useEffect(() => registerPendingEdit(editor, {
+    dirty: () => !committingRef.current && isDirty(),
+    ownsTarget: target => target === inputRef.current,
+    commit: () => commitRef.current(),
+  }), [editor, isDirty])
   return (
-    <form className="dialog-card" onSubmit={event => { event.preventDefault(); commit() }}>
+    <form className="dialog-card" onSubmit={event => { event.preventDefault(); void commit() }}>
       <label className="dialog-row" htmlFor="document-settings-name">
         {en ? 'Document name' : '文档名称'}
       </label>
       <input
+        ref={inputRef}
         id="document-settings-name"
         data-testid="document-settings-name"
         aria-label={en ? 'Document name' : '文档名称'}
         value={name}
         maxLength={200}
         disabled={readOnly || editor.state.busy || editor.interactionActive}
-        onChange={event => { setName(event.currentTarget.value); setError('') }}
+        onChange={event => {
+          const next = event.currentTarget.value
+          nameRef.current = next
+          setName(next)
+          setError('')
+          pendingEditsChanged(editor)
+        }}
+        onCompositionStart={() => {
+          composingRef.current = true
+          pendingEditsChanged(editor)
+        }}
+        onCompositionEnd={event => {
+          composingRef.current = false
+          const next = event.currentTarget.value
+          nameRef.current = next
+          setName(next)
+          pendingEditsChanged(editor)
+        }}
+        onKeyDown={event => {
+          if (composingRef.current || isCompositionKey(event.nativeEvent)) return
+          if (event.key === 'Escape' && isDirty()) {
+            event.preventDefault()
+            event.stopPropagation()
+            nameRef.current = docNameRef.current
+            setName(docNameRef.current)
+            setError('')
+            pendingEditsChanged(editor)
+          }
+        }}
       />
       <div className="dialog-footer-end">
         <button type="submit" className="dialog-btn primary" disabled={readOnly || editor.state.busy || editor.interactionActive || !name.trim() || name.trim() === doc.name}>
@@ -159,7 +238,7 @@ export function SketchDocumentLibraries({ editor }: { editor: Editor }) {
     const onCancel = () => { imports.invalidate(); setBusy(false) }
     input?.addEventListener('cancel', onCancel)
     return () => input?.removeEventListener('cancel', onCancel)
-  })
+  }, [imports])
   const installed = doc.designSystem?.libraries ?? {}
   const entries = useMemo(() => {
     const map = new Map<string, Entry>()
@@ -253,13 +332,13 @@ export function SketchDocumentLibraries({ editor }: { editor: Editor }) {
       }
       return
     }
-    if (!detachAndUninstallLibrary(editor, doc, id, locale)) {
+    if (!detachAndUninstallLibrary(editor, doc, id, locale, {
+      markDocumentDisabled: true,
+      historyLabel: en ? 'Disable Document Library' : '停用文档组件库',
+    })) {
       setError(en ? 'Could not disable the library while it is referenced.' : '组件库仍被引用，无法停用。')
       return
     }
-    editor.change(en ? 'Disable Document Library' : '停用文档组件库', draft => {
-      markSketchDocumentLibraryEnabled(draft, id, false)
-    })
     setNotice(en ? 'Library disabled for this document' : '已为此文档停用组件库')
   }
 
@@ -323,13 +402,14 @@ export function SketchDocumentLibraries({ editor }: { editor: Editor }) {
       {entries.length > 0 && (
         <div className="dialog-list">
           {entries.map(entry => {
+            const enabled = entry.installed && !isSketchDocumentLibraryDisabled(doc, entry.id)
             const canEnable = entry.installed || (!!entry.record && !!sketchLibraryPackage(entry.record.id, entry.record.digest))
             return (
               <label className="check-row sketch-document-library-row" key={entry.id} data-document-library-id={entry.id}>
                 <input
                   type="checkbox"
-                  checked={entry.installed}
-                  disabled={readOnly || busy || editor.state.busy || editor.interactionActive || (!entry.installed && !canEnable)}
+                  checked={enabled}
+                  disabled={readOnly || busy || editor.state.busy || editor.interactionActive || (!enabled && !canEnable)}
                   aria-label={`${en ? 'Enable in this document' : '在此文档中启用'} ${entry.name}`}
                   onChange={event => toggle(entry, event.currentTarget.checked)}
                 />

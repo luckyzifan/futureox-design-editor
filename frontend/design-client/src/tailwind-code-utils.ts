@@ -39,10 +39,10 @@ export function twSpacingValue(px: number): string | undefined {
   // Tailwind v4's dynamic spacing scale is a 0.25rem (4px) grid, with the
   // documented 0.5 step for 2px values.
   if (abs === 0) return '0'
-  if (Math.abs(abs % 2) > 1e-6) return undefined
-  const units = abs / 4
-  if (Math.abs(units * 2 - Math.round(units * 2)) > 1e-6) return undefined
-  return Number.isInteger(units) ? String(units) : units.toFixed(1)
+  const halfUnits = Math.round(abs / 2)
+  if (Math.abs(abs - halfUnits * 2) > 1e-6) return undefined
+  if (halfUnits === 0) return '0'
+  return halfUnits % 2 === 0 ? String(halfUnits / 2) : (halfUnits / 2).toFixed(1)
 }
 
 /** Emit a Tailwind spacing utility when `px` maps to the standard scale, or
@@ -211,10 +211,30 @@ function hex2(value: number): string {
   return byte(value).toString(16).padStart(2, '0')
 }
 
+const CSS_COLOR4_CHANNEL = /^(?:none|[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?(?:%|deg|rad|grad|turn)?)$/i
+const CSS_COLOR4_FN = /^(oklch|oklab|lch|lab)\(\s*([^\s/()]+)\s+([^\s/()]+)\s+([^\s/()]+)(?:\s*\/\s*([^\s/()]+))?\s*\)$/i
+
+function parseCssColor4(color: string): { fn: string; c0: string; c1: string; c2: string; alpha: number } | undefined {
+  const match = CSS_COLOR4_FN.exec(color)
+  if (!match) return undefined
+  const fn = match[1].toLowerCase()
+  const [, , c0, c1, c2, rawAlpha] = match
+  if (!CSS_COLOR4_CHANNEL.test(c0) || !CSS_COLOR4_CHANNEL.test(c1) || !CSS_COLOR4_CHANNEL.test(c2)) {
+    return undefined
+  }
+  const alpha = rawAlpha === undefined
+    ? 1
+    : rawAlpha.endsWith('%')
+      ? Number(rawAlpha.slice(0, -1)) / 100
+      : Number(rawAlpha)
+  if (!Number.isFinite(alpha)) return undefined
+  return { fn, c0, c1, c2, alpha: clamp01(alpha) }
+}
+
 /** Format a paint/element color with compositing opacity into a strict CSS
- * color string (hex when opaque, rgba when translucent). Display-P3 colors
- * keep their authored wide-gamut space and alpha instead of being clipped to
- * an 8-bit sRGB approximation. */
+ * color string (hex when opaque, rgba when translucent). Display-P3 and CSS
+ * Color 4 (`oklch`/`oklab`/`lch`/`lab`) colors keep their authored wide-gamut
+ * space and alpha instead of being clipped or mangled with underscores. */
 export function twFormatCssColor(color: string, opacity = 1): string {
   const trimmed = color.trim()
   const p3 = /^color\(\s*display-p3\s+([\d.eE+-]+%?)\s+([\d.eE+-]+%?)\s+([\d.eE+-]+%?)(?:\s*\/\s*([\d.eE+-]+%?))?\s*\)$/i.exec(trimmed)
@@ -228,8 +248,15 @@ export function twFormatCssColor(color: string, opacity = 1): string {
       return `${body} / ${Math.round(alpha * 1000) / 1000})`
     }
   }
+  const color4 = parseCssColor4(trimmed)
+  if (color4) {
+    const alpha = clamp01(color4.alpha * clamp01(opacity))
+    const body = `${color4.fn}(${color4.c0} ${color4.c1} ${color4.c2}`
+    if (alpha >= 0.999) return `${body})`
+    return `${body} / ${Math.round(alpha * 1000) / 1000})`
+  }
   const rgba = twParseColor(trimmed)
-  if (!rgba) return trimmed.replace(/\s+/g, '_')
+  if (!rgba) return trimmed
   const alpha = clamp01(rgba.a * clamp01(opacity))
   if (alpha >= 0.999) {
     if (/^#[0-9a-f]{6}$/i.test(trimmed)) return trimmed
@@ -249,7 +276,7 @@ export function twFontFamilyToken(family: string): string | undefined {
 }
 
 /** Tailwind arbitrary color utility with complete handling for 3/4/6/8 digit
- * hex, rgb(a), hsl(a), display-p3/srgb, and CSS variables. */
+ * hex, rgb(a), hsl(a), oklch/oklab/lch/lab, display-p3/srgb, and CSS variables. */
 export function twColorUtility(prefix: string, color: string, opacity = 1): string {
   const raw = color.trim()
   const alpha = clamp01(opacity)
@@ -269,6 +296,12 @@ export function twColorUtility(prefix: string, color: string, opacity = 1): stri
       return `${prefix}-[color(${body})]`
     }
   }
+  const color4 = parseCssColor4(raw)
+  if (color4) {
+    const combined = clamp01(color4.alpha * alpha)
+    const base = `${prefix}-[${color4.fn}(${color4.c0}_${color4.c1}_${color4.c2})]`
+    return combined < 0.999 ? `${base}/${Math.round(combined * 100)}` : base
+  }
   const rgba = twParseColor(raw)
   if (rgba) {
     const combined = clamp01(rgba.a * alpha)
@@ -283,7 +316,8 @@ export function twColorUtility(prefix: string, color: string, opacity = 1): stri
     }
     return `${prefix}-[#${hex2(rgba.r)}${hex2(rgba.g)}${hex2(rgba.b)}]`
   }
-  return `${prefix}-[${raw.replace(/\s+/g, '_')}]`
+  const suffix = alpha < 0.999 ? `/${Math.round(alpha * 100)}` : ''
+  return `${prefix}-[${raw.replace(/\s+/g, '_')}]${suffix}`
 }
 
 /** Normalize an authored WEB code-syntax value into a bounded token safe for
@@ -469,32 +503,47 @@ export function twBoundDarkDimension(
   return scaled
 }
 
-/** Compute the union coverage of decorated text runs. A run decoration only
- * belongs on the parent node when every UTF-16 unit of `node.text` is covered;
- * partial rich-text decorations stay on their individual runs because parent
- * CSS text-decoration cannot be cancelled by a child span. */
-function runsCoverAllText(textLength: number, runs: readonly { start: number; end: number }[]): boolean {
-  if (!(textLength > 0) || !runs.length) return false
-  const intervals = runs
-    .map(run => ({ start: Math.max(0, run.start), end: Math.min(textLength, run.end) }))
-    .filter(run => run.end > run.start)
-    .sort((left, right) => left.start - right.start)
-  let covered = 0
-  for (const interval of intervals) {
-    if (interval.start > covered) return false
-    if (interval.end > covered) covered = interval.end
-    if (covered >= textLength) return true
+/** Compute whether every UTF-16 unit of `node.text` effectively carries a
+ * decoration after applying per-run boolean overrides over the base style.
+ * Partial decorations (including runs that explicitly turn off a base
+ * decoration with `false`) stay off the parent because CSS child spans cannot
+ * cancel an inherited parent `text-decoration`. */
+function effectiveWholeTextDecoration(
+  textLength: number,
+  runs: readonly { start: number; end: number; underline?: boolean; strikethrough?: boolean }[],
+  baseEnabled: boolean,
+  prop: 'underline' | 'strikethrough',
+): boolean {
+  if (!(textLength > 0)) return baseEnabled
+  const relevant = runs
+    .map(run => ({
+      start: Math.max(0, Math.min(textLength, run.start)),
+      end: Math.max(0, Math.min(textLength, run.end)),
+      value: run[prop],
+    }))
+    .filter((run): run is { start: number; end: number; value: boolean } =>
+      run.end > run.start && typeof run.value === 'boolean')
+  if (!relevant.length) return baseEnabled
+  const cuts = [...new Set([0, textLength, ...relevant.flatMap(run => [run.start, run.end])])].sort((a, b) => a - b)
+  for (let i = 0; i < cuts.length - 1; i++) {
+    const start = cuts[i]
+    const end = cuts[i + 1]
+    let active = baseEnabled
+    for (const run of relevant) {
+      if (run.start <= start && run.end >= end) active = run.value
+    }
+    if (!active) return false
   }
-  return covered >= textLength
+  return true
 }
 
 export function twTextDecoration(node: DesignNode): { underline: boolean; lineThrough: boolean } {
   const style = node.textStyle as (DesignNode['textStyle'] & { underline?: boolean; strikethrough?: boolean; textDecoration?: string }) | undefined
   const runs = node.textRuns ?? []
   const textLength = typeof node.text === 'string' ? node.text.length : 0
-  const underlineRuns = runs.filter(run => run.underline === true)
-  const lineThroughRuns = runs.filter(run => run.strikethrough === true)
-  const underline = runsCoverAllText(textLength, underlineRuns) || style?.underline === true || /underline/i.test(style?.textDecoration ?? '')
-  const lineThrough = runsCoverAllText(textLength, lineThroughRuns) || style?.strikethrough === true || /line-through/i.test(style?.textDecoration ?? '')
+  const baseUnderline = style?.underline === true || /underline/i.test(style?.textDecoration ?? '')
+  const baseLineThrough = style?.strikethrough === true || /line-through/i.test(style?.textDecoration ?? '')
+  const underline = effectiveWholeTextDecoration(textLength, runs, baseUnderline, 'underline')
+  const lineThrough = effectiveWholeTextDecoration(textLength, runs, baseLineThrough, 'strikethrough')
   return { underline, lineThrough }
 }

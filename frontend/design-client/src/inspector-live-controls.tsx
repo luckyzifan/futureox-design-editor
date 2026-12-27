@@ -261,7 +261,7 @@ export function LiveBlurEffectPanel({
   effectId: string
 }) {
   const liveReadout = useLiveBlur(editor, activeNodeId, page, documentId, effectId)
-  return <BlurEffectPanel {...props} readout={readout ?? liveReadout} />
+  return <BlurEffectPanel {...props} editor={editor} nodeId={activeNodeId} readout={readout ?? liveReadout} />
 }
 
 export function LiveZoomBlurCenterFields({

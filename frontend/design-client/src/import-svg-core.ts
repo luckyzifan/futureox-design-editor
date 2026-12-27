@@ -236,6 +236,9 @@ function futureoxBuiltinMarker(markerEl: Element): StrokeMarker | null {
 function graphemeBoundaries(text: string): Set<number> {
   return graphemeBoundarySet(text)
 }
+const SVG_COORD_LIMIT = 1e7
+const withinSvgCoordLimit = (value: number): boolean => Number.isFinite(value) && Math.abs(value) <= SVG_COORD_LIMIT
+
 const transformArities: Record<string, number[]> = { matrix: [6], translate: [1, 2], scale: [1, 2], rotate: [1, 3], skewX: [1], skewY: [1] }
 export function svgTransform(value: string): Matrix {
   let result = identity(),
@@ -245,7 +248,8 @@ export function svgTransform(value: string): Matrix {
   while (end < source.length) {
     const separator = end ? spaced : leading
     separator.lastIndex = end
-    end += separator.exec(source)![0].length
+    const sepMatch = separator.exec(source)
+    if (sepMatch) end += sepMatch[0].length
     operation.lastIndex = end
     const match = operation.exec(source)
     if (!match) throw new Error('SVG 变换语法无效')
@@ -272,35 +276,72 @@ export function svgTransform(value: string): Matrix {
           translate(-(a[1] || 0), -(a[2] || 0)),
         )
         break
-      case 'skewX':
-        m = [1, 0, Math.tan((a[0] * Math.PI) / 180), 1, 0, 0]
+      case 'skewX': {
+        const shear = Math.tan((a[0] * Math.PI) / 180)
+        if (!withinSvgCoordLimit(shear)) throw localizedRuntimeError('SVG 变换超出有限数值范围')
+        m = [1, 0, shear, 1, 0, 0]
         break
-      case 'skewY':
-        m = [1, Math.tan((a[0] * Math.PI) / 180), 0, 1, 0, 0]
+      }
+      case 'skewY': {
+        const shear = Math.tan((a[0] * Math.PI) / 180)
+        if (!withinSvgCoordLimit(shear)) throw localizedRuntimeError('SVG 变换超出有限数值范围')
+        m = [1, shear, 0, 1, 0, 0]
         break
+      }
       default:
         throw new Error(`不支持的 SVG 变换 ${match[1]}`)
     }
     result = multiply(result, m)
     if (!result.every(Number.isFinite)) throw localizedRuntimeError('SVG 变换超出有限数值范围')
   }
+  if (!result.every(withinSvgCoordLimit)) throw localizedRuntimeError('SVG 变换超出有限数值范围')
   return result
 }
 export type SvgXmlParser = (source: string) => { xml: Document; xmlError: boolean }
 
+const SAFE_SVG_DOCTYPE_RE =
+  /^<!DOCTYPE\s+svg(?:\s+(?:PUBLIC\s+(?:"[^"<>\[\]]*"|'[^'<>\[\]]*')\s+(?:"[^"<>\[\]]*"|'[^'<>\[\]]*')|SYSTEM\s+(?:"[^"<>\[\]]*"|'[^'<>\[\]]*')))?\s*>$/i
+
 function stripSafeSvgDoctype(source: string): string {
-  // Strictly forbid entity/DTD markup declarations to prevent XXE & Billion-Laughs.
-  if (/<!(?:ENTITY|ELEMENT|ATTLIST|NOTATION)\b/i.test(source)) {
-    throw localizedRuntimeError('SVG 大小或声明不受支持')
+  // Inspect only the XML prolog before the root element (outside XML comments)
+  // so comments or <text> bodies mentioning "<!ENTITY" are allowed while DTD
+  // internal subsets and entity declarations fail closed (#7675).
+  let i = 0, out = '', sawDoctype = false
+  const len = source.length
+  const skipWs = () => {
+    const start = i
+    while (i < len && /\s/.test(source[i])) i++
+    out += source.slice(start, i)
   }
-  if (!/<!DOCTYPE\b/i.test(source)) return source
-  const prolog =
-    /^(\s*(?:<\?xml[\s\S]*?\?>\s*)?(?:<!--[\s\S]*?-->\s*)*)<!DOCTYPE\s+svg(?:\s+(?:PUBLIC\s+(?:"[^"<>\[\]]*"|'[^'<>\[\]]*')\s+(?:"[^"<>\[\]]*"|'[^'<>\[\]]*')|SYSTEM\s+(?:"[^"<>\[\]]*"|'[^'<>\[\]]*')))?\s*>/i
-  const match = prolog.exec(source)
-  if (!match) throw localizedRuntimeError('SVG 大小或声明不受支持')
-  const stripped = match[1] + source.slice(match[0].length)
-  if (/<!DOCTYPE\b/i.test(stripped)) throw localizedRuntimeError('SVG 大小或声明不受支持')
-  return stripped
+  skipWs()
+  while (i < len) {
+    if (source.startsWith('<?', i)) {
+      const end = source.indexOf('?>', i + 2)
+      if (end < 0) throw localizedRuntimeError('SVG 大小或声明不受支持')
+      out += source.slice(i, end + 2)
+      i = end + 2
+      skipWs()
+    } else if (source.startsWith('<!--', i)) {
+      const end = source.indexOf('-->', i + 4)
+      if (end < 0) throw localizedRuntimeError('SVG 大小或声明不受支持')
+      out += source.slice(i, end + 3)
+      i = end + 3
+      skipWs()
+    } else if (/^<!DOCTYPE\b/i.test(source.slice(i, i + 12))) {
+      const gt = source.indexOf('>', i)
+      if (sawDoctype || gt < 0 || !SAFE_SVG_DOCTYPE_RE.test(source.slice(i, gt + 1))) {
+        throw localizedRuntimeError('SVG 大小或声明不受支持')
+      }
+      sawDoctype = true
+      i = gt + 1
+      skipWs()
+    } else if (/^<!(?:ENTITY|ELEMENT|ATTLIST|NOTATION)\b/i.test(source.slice(i, i + 12))) {
+      throw localizedRuntimeError('SVG 大小或声明不受支持')
+    } else {
+      break
+    }
+  }
+  return out + source.slice(i)
 }
 
 export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDocument['fonts'], budget: {sourceChars:number;fontBytes:number;strictTree?:boolean} = {sourceChars:16 * 1024 * 1024,fontBytes:4 * 1024 * 1024}, xmlParser?: SvgXmlParser): ImportedDesign {
@@ -415,6 +456,9 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
   const storeNode = (designNode: DesignNode) => {
     if (++designNodeCount > maxDesignNodes)
       throw new Error(`SVG 节点或层级超限：设计图层数 ${designNodeCount} 超过本次会话容量上限 ${maxDesignNodes}`)
+    if (!withinSvgCoordLimit(designNode.width) || !withinSvgCoordLimit(designNode.height) || !designNode.transform.every(withinSvgCoordLimit)) {
+      throw localizedRuntimeError('SVG 变换超出有限数值范围')
+    }
     doc.nodes[designNode.id] = designNode
   }
   fonts = readSvgEmbeddedFonts(root, fonts, budget.fontBytes, true)
@@ -964,6 +1008,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     style: Record<string, string>,
     depth: number,
     parentFontSize: number,
+    wrappedShape = false,
   ) => {
     const elPres = svgPresentation(el, {}, classStyles)
     const maskAttribute = elPres.inline.mask || elPres.fromStylesheet.mask || el.getAttribute('mask'),
@@ -971,7 +1016,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     const maskValue = maskAttribute && !isSvgNone(maskAttribute) ? maskAttribute : null,
       clipValue = clipAttribute && !isSvgNone(clipAttribute) ? clipAttribute : null
     if (!maskValue && !clipValue) return n.id
-    const originalIsGroup = n.kind === 'group'
+    const originalIsGroup = !wrappedShape && n.kind === 'group'
     const applyOne = (targetNode: DesignNode, refValue: string, isClip: boolean): DesignNode => {
       const definition = ref(refValue)
       const definitionType = isClip ? 'clipPath' : 'mask'
@@ -1013,7 +1058,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       if (!isClip && definition.hasAttribute('transform'))
         throw new Error('SVG mask 定义的 transform 暂不能无损导入，请将变换放入其内容组')
       const groupBox =
-        units === 'objectBoundingBox' && isClip && targetNode.kind === 'group'
+        units === 'objectBoundingBox' && isClip && targetNode.kind === 'group' && !(wrappedShape && targetNode === n)
           ? groupObjectBoundingBox(targetNode)
           : null
       const maskSpace: Matrix =
@@ -1141,13 +1186,14 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       return parseSvgPathSubpaths('M' + pts + (t === 'polygon' ? 'Z' : ''))
     }
     if (t === 'rect') {
-      const rx = length(target, 'x', 0, fontSize)
-      const ry = length(target, 'y', 0, fontSize)
+      const rx0 = length(target, 'x', 0, fontSize)
+      const ry0 = length(target, 'y', 0, fontSize)
       const rw = length(target, 'width', 0, fontSize)
       const rh = length(target, 'height', 0, fontSize)
       if (rw <= 0 || rh <= 0) return null
-      const r = length(target, 'rx', length(target, 'ry', 0, fontSize), fontSize)
-      return [rectSubpath(rx, ry, rw, rh, r)]
+      const rawRx = target.hasAttribute('rx') ? Math.max(0, length(target, 'rx', 0, fontSize)) : undefined
+      const rawRy = target.hasAttribute('ry') ? Math.max(0, length(target, 'ry', 0, fontSize)) : undefined
+      return [rectSubpath(rx0, ry0, rw, rh, rawRx ?? rawRy ?? 0, rawRy ?? rawRx ?? 0)]
     }
     if (t === 'circle' || t === 'ellipse') {
       const rx = length(target, t === 'circle' ? 'r' : 'rx', 0, fontSize)
@@ -1252,6 +1298,9 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       ph = parseUserLen(template.attrs.get('height'), 'height', 0)
     }
     if (![px, py, pw, ph].every(Number.isFinite) || pw <= 0 || ph <= 0) return null
+    if (![px, py, pw, ph].every(withinSvgCoordLimit)) {
+      throw new Error('SVG pattern 尺寸超出可编辑范围')
+    }
     const patTransform = svgTransform(template.attrs.get('patternTransform') ?? '')
     const patDet = patTransform[0] * patTransform[3] - patTransform[1] * patTransform[2]
     if (!Number.isFinite(patDet) || Math.abs(patDet) < 1e-12) return null
@@ -1881,6 +1930,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
           n.kind = 'vector'
           n.radii = [0, 0, 0, 0]
           n.network = { vertices, edges, fillRule: 'nonzero' }
+          ;(n as DesignNode & { __svgSubpaths?: SvgSubpath[] }).__svgSubpaths = [rectSubpath(box.x, box.y, n.width, n.height, rx, ry)]
         } else {
           n.radii = [rx, rx, rx, rx]
         }
@@ -2350,9 +2400,13 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
             const tp = chunk.textPath
             const anchorAdjust =
               chunk.anchor === 'center' ? -tp.arcLength * 0.5 : chunk.anchor === 'end' ? -tp.arcLength : 0
+            const tpOffset = tp.startOffset + anchorAdjust
+            if (!withinSvgCoordLimit(tpOffset) || !withinSvgCoordLimit(tp.arcLength)) {
+              throw localizedRuntimeError('SVG 变换超出有限数值范围')
+            }
             target.textPath = {
               network: tp.network,
-              offset: tp.startOffset + anchorAdjust,
+              offset: tpOffset,
               normal: tp.normal,
               reverse: tp.reverse,
             }
@@ -2485,7 +2539,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
           const outNode = wrapTextForPaintOrder(n, singleChunk.baseStyle)
           storeNode(outNode)
           parent.push(outNode.id)
-          return attachMask(el, outNode, parent, singleBox, style, depth, elFontSize)
+          return attachMask(el, outNode, parent, singleBox, style, depth, elFontSize, outNode !== n)
         } else {
           n.kind = 'group'
           n.fills = []
@@ -2846,7 +2900,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
 
     storeNode(wrapper)
     parent.push(wrapper.id)
-    return attachMask(el, wrapper, parent, box, style, depth, elFontSize)
+    return attachMask(el, wrapper, parent, box, style, depth, elFontSize, true)
   }
   frame.name = name
   frame.fills = []
@@ -2864,7 +2918,11 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
   }
   if (vb) {
     const m = svgViewportTransform(vb, frame.width, frame.height, root.getAttribute('preserveAspectRatio'))
-    for (const id of frame.children) doc.nodes[id].transform = multiply(m, doc.nodes[id].transform)
+    for (const id of frame.children) {
+      const nextTransform = multiply(m, doc.nodes[id].transform)
+      if (!nextTransform.every(withinSvgCoordLimit)) throw localizedRuntimeError('SVG 变换超出有限数值范围')
+      doc.nodes[id].transform = nextTransform
+    }
   }
   collapseSvgWrappers(doc, frame.id, collapsibleWrappers, namedInternalUseWrappers)
   const nodes = Object.values(doc.nodes)

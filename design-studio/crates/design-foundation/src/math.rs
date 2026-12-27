@@ -245,10 +245,10 @@ impl Rect {
             .expect("Invalid rectangle bottom edge")
     }
     pub fn checked_right(self) -> Option<i32> {
-        self.x.checked_add(i32::try_from(self.w).ok()?)
+        i32::try_from(i64::from(self.x) + i64::from(self.w)).ok()
     }
     pub fn checked_bottom(self) -> Option<i32> {
-        self.y.checked_add(i32::try_from(self.h).ok()?)
+        i32::try_from(i64::from(self.y) + i64::from(self.h)).ok()
     }
     pub fn checked_intersect(self, b: Self) -> Option<Self> {
         let x = self.x.max(b.x);
@@ -270,6 +270,25 @@ impl Rect {
         self.checked_intersect(b)
             .expect("Invalid rectangle intersection")
     }
+    pub fn checked_union(self, b: Self) -> Option<Self> {
+        if self.empty() {
+            return (b.checked_right().is_some() && b.checked_bottom().is_some()).then_some(b);
+        }
+        if b.empty() {
+            return (self.checked_right().is_some() && self.checked_bottom().is_some())
+                .then_some(self);
+        }
+        let x = self.x.min(b.x);
+        let y = self.y.min(b.y);
+        let right = self.checked_right()?.max(b.checked_right()?);
+        let bottom = self.checked_bottom()?.max(b.checked_bottom()?);
+        Some(Self::new(
+            x,
+            y,
+            u32::try_from(i64::from(right) - i64::from(x)).ok()?,
+            u32::try_from(i64::from(bottom) - i64::from(y)).ok()?,
+        ))
+    }
     pub fn union(self, b: Self) -> Self {
         if self.empty() {
             return b;
@@ -277,21 +296,21 @@ impl Rect {
         if b.empty() {
             return self;
         }
-        let x = self.x.min(b.x);
-        let y = self.y.min(b.y);
-        Self::new(
-            x,
-            y,
-            (self.right().max(b.right()) - x) as u32,
-            (self.bottom().max(b.bottom()) - y) as u32,
-        )
+        self.checked_union(b).expect("Invalid rectangle union")
     }
     pub fn expand(self, n: i32) -> Self {
+        let min = i64::from(i32::MIN);
+        let max = i64::from(i32::MAX);
+        let delta = i64::from(n);
+        let x0 = (i64::from(self.x) - delta).clamp(min, max);
+        let y0 = (i64::from(self.y) - delta).clamp(min, max);
+        let x1 = (i64::from(self.x) + i64::from(self.w) + delta).clamp(min, max);
+        let y1 = (i64::from(self.y) + i64::from(self.h) + delta).clamp(min, max);
         Self::new(
-            self.x - n,
-            self.y - n,
-            (self.w as i32 + 2 * n).max(0) as u32,
-            (self.h as i32 + 2 * n).max(0) as u32,
+            x0 as i32,
+            y0 as i32,
+            (x1 - x0).max(0) as u32,
+            (y1 - y0).max(0) as u32,
         )
     }
     pub fn empty(self) -> bool {
@@ -301,13 +320,24 @@ impl Rect {
         self.w as usize * self.h as usize
     }
     pub fn index(self, x: i32, y: i32) -> Option<usize> {
-        (x >= self.x && x < self.right() && y >= self.y && y < self.bottom())
-            .then(|| (y - self.y) as usize * self.w as usize + (x - self.x) as usize)
+        let right = self.checked_right()?;
+        let bottom = self.checked_bottom()?;
+        if x >= self.x && x < right && y >= self.y && y < bottom {
+            let dy = usize::try_from(y.abs_diff(self.y)).ok()?;
+            let dx = usize::try_from(x.abs_diff(self.x)).ok()?;
+            let stride = usize::try_from(self.w).ok()?;
+            dy.checked_mul(stride)?.checked_add(dx)
+        } else {
+            None
+        }
     }
     pub fn from_points(ps: impl Iterator<Item = Point>) -> Self {
         let mut min = Point::new(f64::INFINITY, f64::INFINITY);
         let mut max = Point::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
         for p in ps {
+            if !p.finite() {
+                return Self::default();
+            }
             min.x = min.x.min(p.x);
             min.y = min.y.min(p.y);
             max.x = max.x.max(p.x);
@@ -330,5 +360,95 @@ impl Rect {
             (max.x.ceil() as i32 - x).max(1) as u32,
             (max.y.ceil() as i32 - y).max(1) as u32,
         )
+    }
+}
+
+#[cfg(test)]
+mod rect_tests {
+    use super::*;
+
+    #[test]
+    fn expand_avoids_i32_overflow_and_preserves_shrink_semantics() {
+        let base = Rect::new(0, 0, 100, 100);
+        let big = base.expand(i32::MAX / 2);
+        assert!(!big.empty());
+        assert_eq!(big.x, -(i32::MAX / 2));
+        assert_eq!(big.y, -(i32::MAX / 2));
+        assert_eq!(big.checked_right(), Some(100 + i32::MAX / 2));
+        assert_eq!(big.checked_bottom(), Some(100 + i32::MAX / 2));
+        assert_eq!(big.checked_intersect(base), Some(base));
+
+        let max_exp = base.expand(i32::MAX);
+        assert!(!max_exp.empty());
+        assert_eq!(max_exp.checked_right(), Some(i32::MAX));
+        assert_eq!(max_exp.checked_bottom(), Some(i32::MAX));
+        assert_eq!(max_exp.checked_intersect(base), Some(base));
+
+        let min_shrink = base.expand(i32::MIN);
+        assert!(min_shrink.empty());
+        assert!(min_shrink.checked_right().is_some());
+        assert!(min_shrink.checked_bottom().is_some());
+
+        assert_eq!(Rect::new(10, 20, 100, 50).expand(-2), Rect::new(12, 22, 96, 46));
+        assert_eq!(Rect::new(10, 20, 10, 10).expand(-20), Rect::new(30, 40, 0, 0));
+    }
+
+    #[test]
+    fn union_handles_wide_valid_i32_spans_without_overflow() {
+        let left = Rect::new(-1_500_000_000, 0, 10, 10);
+        let right = Rect::new(1_500_000_000, 0, 10, 10);
+        assert!(left.checked_right().is_some());
+        assert!(right.checked_right().is_some());
+
+        let u = left.union(right);
+        assert_eq!(u.x, -1_500_000_000);
+        assert_eq!(u.w, 3_000_000_010);
+        assert_eq!(u.checked_right(), Some(1_500_000_010));
+        assert_eq!(u.checked_bottom(), Some(10));
+        assert_eq!(u.checked_intersect(left), Some(left));
+        assert_eq!(u.checked_intersect(right), Some(right));
+        assert_eq!(u.index(-1_500_000_000, 0), Some(0));
+        assert_eq!(u.index(1_500_000_009, 0), Some(3_000_000_009));
+        assert_eq!(u.index(1_500_000_010, 0), None);
+
+        let full_span = Rect::new(i32::MIN, i32::MIN, 1, 1)
+            .checked_union(Rect::new(i32::MAX - 1, i32::MAX - 1, 1, 1))
+            .unwrap();
+        assert_eq!(full_span.w, u32::MAX);
+        assert_eq!(full_span.h, u32::MAX);
+        assert_eq!(full_span.checked_right(), Some(i32::MAX));
+        assert_eq!(full_span.checked_bottom(), Some(i32::MAX));
+    }
+
+    #[test]
+    fn from_points_fails_closed_on_nan_and_infinity() {
+        assert_eq!(
+            Rect::from_points([Point::new(10.0, 20.0), Point::new(f64::NAN, f64::NAN)].into_iter()),
+            Rect::default()
+        );
+        assert_eq!(
+            Rect::from_points([Point::new(10.0, 20.0), Point::new(30.0, f64::NAN)].into_iter()),
+            Rect::default()
+        );
+        assert_eq!(
+            Rect::from_points([Point::new(f64::NAN, 0.0), Point::new(10.0, 20.0)].into_iter()),
+            Rect::default()
+        );
+        assert_eq!(
+            Rect::from_points(
+                [Point::new(10.0, 20.0), Point::new(f64::INFINITY, 20.0)].into_iter()
+            ),
+            Rect::default()
+        );
+        assert_eq!(
+            Rect::from_points(
+                [Point::new(10.0, 20.0), Point::new(10.0, f64::NEG_INFINITY)].into_iter()
+            ),
+            Rect::default()
+        );
+        assert_eq!(
+            Rect::from_points([Point::new(10.0, 20.0)].into_iter()),
+            Rect::new(10, 20, 1, 1)
+        );
     }
 }

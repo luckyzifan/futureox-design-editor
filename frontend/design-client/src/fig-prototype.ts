@@ -9,7 +9,7 @@ import { writePrototypeInteractionKey } from './prototype-key-bindings'
 import { validFlowDescription } from './prototype-flows'
 import type { DeviceFramePresetId } from './prototype-device'
 import { readPrototypeDevicePreset, writePrototypeDeviceOrientation, writePrototypeDevicePreset } from './prototype-presentation'
-import type { ConditionalBranch, Expr } from './prototype-logic'
+import { allActions, type ConditionalBranch, type Expr } from './prototype-logic'
 import { prototypeInteractionNeedsSchema38 } from './schema-features'
 import { utf8ByteLength } from './shared/encoding'
 
@@ -187,11 +187,10 @@ export function assembleFigPrototype(doc: DesignDocument, records: Map<string, u
 } {
   const notes: string[] = []
   const resolve: Resolve = value => {
-    if (typeof value === 'string' && value) {
-      return ids.get(value) ?? (doc.nodes[value] ? value : undefined)
-    }
-    const key = sourceKey(value)
-    return key ? (ids.get(key) ?? (doc.nodes[key] ? key : undefined)) : undefined
+    const key = typeof value === 'string' && value ? value : sourceKey(value)
+    if (!key) return undefined
+    const candidate = ids.get(key) ?? key
+    return Object.hasOwn(doc.nodes, candidate) ? candidate : undefined
   }
   const pageStarts: Start[] = []
   const nodeStarts: Start[] = []
@@ -677,10 +676,11 @@ function playableInteraction(
     result.mediaHitTimeMs = hitMs ?? 0
   }
   if (trigger === 'while-hovering' || trigger === 'while-pressing') {
+    const nestedActions = allActions(mapped.actions)
     const endActions: PrototypeAction[] = []
-    if (mapped.actions.some(action => action.kind === 'overlay')) endActions.push({ kind: 'close-overlay' })
-    if (mapped.actions.some(action => action.kind === 'navigate')) endActions.push({ kind: 'back' })
-    const change = mapped.actions.find(action => action.kind === 'change-to')
+    if (nestedActions.some(action => action.kind === 'overlay')) endActions.push({ kind: 'close-overlay' })
+    if (nestedActions.some(action => action.kind === 'navigate')) endActions.push({ kind: 'back' })
+    const change = nestedActions.find(action => action.kind === 'change-to')
     const originVariant = change ? owningComponentId(ctx, sourceNodeId) : undefined
     if (change && originVariant && originVariant !== change.target) {
       endActions.push({
@@ -881,7 +881,8 @@ function playableAction(
         BOTTOM_RIGHT: 'bottom-right',
       }
       const rawOrigin = frameOverlay.overlayPositionType
-      const origin = rawOrigin && rawOrigin !== 'MANUAL' ? (originMap[rawOrigin] ?? 'center') : 'center'
+      const origin = rawOrigin && rawOrigin !== 'MANUAL' && Object.hasOwn(originMap, rawOrigin)
+        ? originMap[rawOrigin] : 'center'
       const overlayPos: NonNullable<PrototypeAction['overlayPosition']> = {
         origin,
         padding: 0,
@@ -921,7 +922,7 @@ function playableMediaRuntime(
     SKIP_TO: 'seek',
     seek: 'seek',
   }
-  const mediaAction = rawCmd ? mediaActionMap[rawCmd] : undefined
+  const mediaAction = rawCmd && Object.hasOwn(mediaActionMap, rawCmd) ? mediaActionMap[rawCmd] : undefined
   if (rawCmd && !mediaAction) return { reason: '媒体运行时动作暂不支持' }
   const destRef = action.transitionNodeID ?? action.destinationId ?? action.destinationID ?? action.targetNodeId
   let target: string | undefined

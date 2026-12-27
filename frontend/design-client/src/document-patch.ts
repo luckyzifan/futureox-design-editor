@@ -23,8 +23,17 @@ const objectKeys = Object.keys
 const hasOwnProperty = Object.hasOwn
 const isArray = Array.isArray
 const zeroKey = '0'
+const ownNode = (doc: DesignDocument, id: string): DesignNode | undefined =>
+  hasProjectedNode(doc, id) ? projectedNode(doc, id) : undefined
+function setOwnProperty<T extends object>(target: T, key: string, value: unknown): void {
+  if (key === '__proto__') {
+    Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true })
+  } else {
+    ;(target as Record<string, unknown>)[key] = value
+  }
+}
 export function equalValue(a: unknown, b: unknown): boolean {
-  if (a === b) return true
+  if (Object.is(a, b)) return true
   if (
     !a ||
     !b ||
@@ -56,7 +65,7 @@ function equalObject(a: object, b: object): boolean {
           if (!hasOwnProperty(b, i)) return false
           const av = left[i],
             bv = right[i]
-          if (av === bv) continue
+          if (Object.is(av, bv)) continue
           if (
             !av ||
             !bv ||
@@ -80,7 +89,7 @@ function equalObject(a: object, b: object): boolean {
     if (!hasOwnProperty(b, key)) return false
     const av = left[key],
       bv = right[key]
-    if (av === bv) continue
+    if (Object.is(av, bv)) continue
     if (
       !av ||
       !bv ||
@@ -118,7 +127,7 @@ export function shareDocument(before: DesignDocument, candidate: DesignDocument)
     const restore: [string, DesignNode][] = []
     let membershipChanged = false
     for (const id of witnessed) {
-      const a = projectedNode(before, id), b = projectedNode(candidate, id)
+      const a = ownNode(before, id), b = ownNode(candidate, id)
       if (!a || !b) membershipChanged ||= a !== b
       else if (a !== b && equalNodeValue(a, b)) restore.push([id, a])
     }
@@ -144,7 +153,7 @@ export function shareDocument(before: DesignDocument, candidate: DesignDocument)
     let changed = false, restore = false, complete = true
     const updates: [string, DesignNode][] = []
     for (const id of witnessed) {
-      const a = projectedNode(before, id), b = projectedNode(candidate, id)
+      const a = ownNode(before, id), b = ownNode(candidate, id)
       if (a === b) continue
       if (equalNodeValue(a, b)) { restore = true; continue }
       changed = true
@@ -182,10 +191,12 @@ export function shareDocument(before: DesignDocument, candidate: DesignDocument)
     // A complete producer/applied-patch witness proves that all other records
     // are unchanged. Never accept caller selection/draft IDs as that proof.
     for (const id of witnessed) {
-      const same = equalNodeValue(before.nodes[id], candidate.nodes[id])
-      if (same && candidate.nodes[id] !== before.nodes[id]) {
+      const prev = hasOwnProperty(before.nodes, id) ? before.nodes[id] : undefined
+      const next = hasOwnProperty(candidate.nodes, id) ? candidate.nodes[id] : undefined
+      const same = equalNodeValue(prev, next)
+      if (same && next !== prev) {
         if (nodes === candidate.nodes) nodes = { ...nodes }
-        if (before.nodes[id]) nodes[id] = before.nodes[id]
+        if (prev !== undefined) setOwnProperty(nodes, id, prev)
         else delete nodes[id]
       }
       changed ||= !same
@@ -193,10 +204,11 @@ export function shareDocument(before: DesignDocument, candidate: DesignDocument)
   } else {
     changed = documentNodeCount(before.nodes) !== documentNodeCount(candidate.nodes)
     for (const [id, n] of Object.entries(candidate.nodes)) {
-      const same = equalNodeValue(before.nodes[id], n)
-      if(same&&n!==before.nodes[id]){
-        if(nodes===candidate.nodes)nodes={...nodes}
-        nodes[id]=before.nodes[id]
+      const prev = hasOwnProperty(before.nodes, id) ? before.nodes[id] : undefined
+      const same = equalNodeValue(prev, n)
+      if (same && n !== prev) {
+        if (nodes === candidate.nodes) nodes = { ...nodes }
+        setOwnProperty(nodes, id, prev)
       }
       changed ||= !same
     }
@@ -204,14 +216,14 @@ export function shareDocument(before: DesignDocument, candidate: DesignDocument)
   if (!changed) nodes = before.nodes
   let result = nodes === candidate.nodes ? candidate : { ...candidate, nodes }
   for (const key of Object.keys(candidate) as (keyof DesignDocument)[])
-    if (key !== 'nodes' && candidate[key] !== before[key] && equalValue(before[key], candidate[key])) {
+    if (key !== 'nodes' && !Object.is(candidate[key], before[key]) && equalValue(before[key], candidate[key])) {
       if (result === candidate) result = { ...candidate, nodes }
-      Object.assign(result, { [key]: before[key] })
+      setOwnProperty(result, key, before[key])
     }
   // Do not recursively compare every node again after the complete node diff.
   const keys = Object.keys(before) as (keyof DesignDocument)[]
   if (!changed && keys.length === Object.keys(result).length && keys.every(key =>
-    Object.hasOwn(result, key) && before[key] === result[key])) return before
+    Object.hasOwn(result, key) && Object.is(before[key], result[key]))) return before
   if (witnessed) rememberTransition(before, result, [...witnessed])
   else if (result !== candidate) {
     const bulk = bulkTransitions.get(candidate)
@@ -251,7 +263,7 @@ function transitionFlags(before: DesignDocument, after: DesignDocument, ids: rea
   }
   let references = before.animations !== after.animations
   for (const id of ids) {
-    const left = projectedNode(before,id), right = projectedNode(after,id)
+    const left = ownNode(before, id), right = ownNode(after, id)
     if (!left || !right) { structural = true; references = true; continue }
     if (!sameChildList(left.children, right.children)) structural = true
     if (left.autoCorners !== right.autoCorners || left.connector !== right.connector || left.textPath !== right.textPath || left.repeat !== right.repeat ||
@@ -845,8 +857,8 @@ export function peekChangedNodes(before: DesignDocument, after: DesignDocument):
     immutableDocument(before)&&immutableDocument(after)?witnessedIds(before, after) ?? projectedChanges(before, after):undefined
   if (ids) {
     for (const id of ids) {
-      const next = projectedNode(after, id)
-      if (next !== projectedNode(before, id)) nodes[id] = next ?? null
+      const next = ownNode(after, id)
+      if (next !== ownNode(before, id)) nodes[id] = next ?? null
     }
     return nodes
   }
@@ -859,9 +871,10 @@ export function peekChangedNodes(before: DesignDocument, after: DesignDocument):
   for (let i = 0; i < right.length; i++) {
     const id = right[i], next = b[id]
     if (left[i] !== id || !next) aligned = false
-    if (next !== a[id]) nodes[id] = next
+    const prev = hasOwnProperty(a, id) ? a[id] : undefined
+    if (next !== prev) nodes[id] = next
   }
-  if (!aligned) for (const id of left) if (!Object.hasOwn(b, id) || !b[id]) nodes[id] = null
+  if (!aligned) for (const id of left) if (!hasOwnProperty(b, id) || !b[id]) nodes[id] = null
   return nodes
 }
 /** Compute and certify a complete transform-only patch in a single diff.
@@ -885,9 +898,10 @@ function certifyPose(before: DesignDocument, after: DesignDocument, nodes: Docum
   const ids = Object.keys(nodes)
   if (!ids.length || ids.length > 256) return
   for (const id of ids) {
-    const old = projectedNode(before,id), next = nodes[id]
-    // JSON pose receipts cannot preserve signed zero. Use canonical layout.
-    if (!old || !next || !Array.isArray(next.transform) || next.transform.some(value => Object.is(value, -0)))
+    const old = ownNode(before, id), next = nodes[id]
+    // JSON pose receipts cannot preserve signed zero, and transforms must be
+    // valid finite invertible 2D affine matrices before certifying a pose diff.
+    if (!old || !next || !validNodeTransform(next.transform) || next.transform.some(value => Object.is(value, -0)))
       return
     const keys = Object.keys(next) as (keyof DesignNode)[]
     if (keys.length !== Object.keys(old).length || keys.some(key =>
@@ -905,12 +919,17 @@ export function documentPatch(before: DesignDocument, after: DesignDocument): Do
   const ids = tableIdentity(before) === tableIdentity(after) ? new Set<string>() : witnessedIds(before, after) ?? projectedChanges(before, after)
   if (ids) {
     for (const id of ids) {
-      const next = projectedNode(after, id)
-      if (next !== projectedNode(before, id)) nodes[id] = next ?? null
+      const next = ownNode(after, id)
+      if (next !== ownNode(before, id)) nodes[id] = next ?? null
     }
   } else {
-    for (const [id, n] of Object.entries(after.nodes)) if (n !== before.nodes[id]) nodes[id] = n
-    for (const id of Object.keys(before.nodes)) if (!after.nodes[id]) nodes[id] = null
+    for (const [id, n] of Object.entries(after.nodes)) {
+      const prev = hasOwnProperty(before.nodes, id) ? before.nodes[id] : undefined
+      if (n !== prev) nodes[id] = n
+    }
+    for (const id of Object.keys(before.nodes)) {
+      if (!hasOwnProperty(after.nodes, id) || !after.nodes[id]) nodes[id] = null
+    }
     rememberTransition(before, after, Object.keys(nodes))
   }
   // Root fields are small, and include resources, pages and optional extensions.
@@ -967,12 +986,27 @@ export function nodeFromKernel(n: DesignNode): DesignNode {
   return result
 }
 export function applyDocumentPatch(doc: DesignDocument, patch: DocumentPatch): DesignDocument {
+  if (hasOwnProperty(patch.fields, 'id') && patch.fields.id !== doc.id) {
+    throw new Error('编辑操作不能改变文件标识')
+  }
   const ids = Object.keys(patch.nodes)
-  const replacesNodes = Object.hasOwn(patch.fields, 'nodes')
-  const next = { ...doc, nodes: ids.length ? { ...doc.nodes } : doc.nodes }
+  const replacesNodes = hasOwnProperty(patch.fields, 'nodes')
+  if (replacesNodes) {
+    const replacement = patch.fields.nodes
+    if (!replacement || typeof replacement !== 'object' || Array.isArray(replacement)) {
+      throw new Error('无效的节点表补丁')
+    }
+  }
+  const next = { ...doc, nodes: ids.length && !replacesNodes ? { ...doc.nodes } : doc.nodes }
   for (const [key, value] of Object.entries(patch.fields)) {
+    if (key === 'id') continue
+    if (key === 'nodes') {
+      const replacement = value as Record<string, DesignNode>
+      next.nodes = ids.length ? { ...replacement } : replacement
+      continue
+    }
     if (value === null) delete (next as unknown as Record<string, unknown>)[key]
-    else Object.assign(next, { [key]: value })
+    else setOwnProperty(next, key, value)
   }
   let count = ids.length && !replacesNodes ? documentNodeCount(doc.nodes) : 0
   for (let index = 0; index < ids.length; index++) {
@@ -980,12 +1014,10 @@ export function applyDocumentPatch(doc: DesignDocument, patch: DocumentPatch): D
     if (!replacesNodes) {
       const existed = Object.prototype.propertyIsEnumerable.call(doc.nodes, id)
       if (node) {
-        // Assigning a fresh "__proto__" key reaches the inherited setter on
-        // the copied plain table and creates no own enumerable key.
-        if (!existed && id !== '__proto__') count++
+        if (!existed) count++
       } else if (existed) count--
     }
-    if (node) next.nodes[id] = nodeFromKernel(node)
+    if (node) setOwnProperty(next.nodes, id, nodeFromKernel(node))
     else delete next.nodes[id]
   }
   if (ids.length && !replacesNodes) rememberDocumentNodeCount(next.nodes, count)

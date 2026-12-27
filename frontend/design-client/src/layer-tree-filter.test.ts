@@ -90,7 +90,7 @@ function oldFilteredRows(
 
 const imageFill = () => ({
   id: 'image-fill', kind: 'image' as const, color: '#000000', opacity: 1, visible: true, angle: 0,
-  stops: [], image: 'data:image/png;base64,AA==', fit: 'cover' as const, blend: 'normal' as const,
+  stops: [], image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', fit: 'cover' as const, blend: 'normal' as const,
 })
 const hiddenImageFill = () => ({ ...imageFill(), id: 'hidden-image-fill', visible: false })
 const exportSetting = () => ({ id: 'export-1', format: 'png' as const, scale: 1, suffix: '' })

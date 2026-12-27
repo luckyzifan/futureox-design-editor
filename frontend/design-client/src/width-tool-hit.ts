@@ -1,11 +1,19 @@
-import { isEffectivelyLocked } from './layer-lock'
+import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
 import { editableNetwork } from './editable-network'
-import { apply, edgePoints, inverse, multiply, strokeWalks, tryInverse, vertexIndex, worldMatrix } from './geometry'
+import { allParents, apply, edgePoints, multiply, strokeWalks, tryInverse, vertexIndex, worldMatrix } from './geometry'
+import { interfacePreference, type InterfaceLocale } from './interface-preference'
 import { identity, type Bounds, type DesignDocument, type DesignNode, type Matrix, type Point, type Stroke, type WidthPoint } from './model'
 import type { View } from './engine'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { isSketchHotspot } from './sketch-hotspot'
+import { isKnownSketchHotspotNode } from './sketch-node-bindings'
 import { individualStrokeWeights, profileTopology, syncProfileSeamAt } from './stroke-profile'
 import type { StrokeHandle } from './kernel/picking'
+
+const ADJUST_STROKE_WIDTH_LABEL: Record<InterfaceLocale, string> = {
+  'zh-CN': '调整描边宽度',
+  en: 'Adjust stroke width',
+}
 
 export interface WidthStrokePick {
   strokeIndex: number
@@ -73,10 +81,17 @@ export function canEditCanvasWidthStroke(doc: DesignDocument, target: DesignNode
   if (
     target.kind === 'text' ||
     target.kind === 'slice' ||
+    target.locked ||
+    !target.visible ||
     target.instanceOrigin ||
     isSketchHotspot(doc, target) ||
-    isEffectivelyLocked(doc, target.id) ||
     strokeStyleLocksWidth(doc, target)
+  ) return false
+  const parents = allParents(doc)
+  if (
+    isEffectivelyLocked(doc, target.id, parents) ||
+    isEffectivelyHidden(doc, target.id, parents) ||
+    protectedNodeReason(doc, target.id, createProtectedNodeScope(doc, parents)) !== null
   ) return false
   if (target.strokes.length > 0 && !target.strokes.some(s => isEditableWidthStroke(target, s))) return false
   return true
@@ -97,10 +112,21 @@ export function prepareCanvasWidthStrokePick(
     target.kind === 'text' ||
     target.kind === 'slice' ||
     target.locked ||
+    !target.visible ||
     target.instanceOrigin ||
-    (doc ? isSketchHotspot(doc, target) : target.bindings?.sketchSourceHotspot === 'true') ||
     strokeStyleLocksWidth(doc, target)
   ) return null
+  if (doc) {
+    const parents = allParents(doc)
+    if (
+      isSketchHotspot(doc, target) ||
+      isEffectivelyLocked(doc, target.id, parents) ||
+      isEffectivelyHidden(doc, target.id, parents) ||
+      protectedNodeReason(doc, target.id, createProtectedNodeScope(doc, parents)) !== null
+    ) return null
+  } else if (isKnownSketchHotspotNode(target)) {
+    return null
+  }
   const topology = profileTopology(target)
   if (topology.branched) return null
   const preferred = target.strokes[preferredStroke]
@@ -222,14 +248,17 @@ export function remapMovePreviewPatchesForTarget<T extends { transform?: Matrix 
 ): Record<string, T> {
   const { target, moving } = moveTarget
   const targetWorld = doc.nodes[target] ? worldMatrix(doc, target, parents) : identity()
-  const invTarget = inverse(targetWorld)
+  const invTarget = tryInverse(targetWorld)
+  if (!invTarget) return patches
   const live = { ...patches }
   for (const id of moving) {
     const patch = patches[id]
     if (!patch?.transform) continue
     const oldParent = parents.get(id)
     const oldParentWorld = oldParent && doc.nodes[oldParent] ? worldMatrix(doc, oldParent, parents) : identity()
-    live[id] = { ...patch, transform: multiply(invTarget, multiply(oldParentWorld, patch.transform)) }
+    const nextTransform = multiply(invTarget, multiply(oldParentWorld, patch.transform))
+    if (!nextTransform.every(Number.isFinite)) continue
+    live[id] = { ...patch, transform: nextTransform }
   }
   return live
 }
@@ -238,7 +267,9 @@ export function remapMovePreviewPatchesForTarget<T extends { transform?: Matrix 
 export function startCanvasWidthToolDrag(params: {
   editor: {
     sessionGeneration: number
-    state: { doc: DesignDocument; page: string; selection: string[]; widthStroke: number }
+    readOnly?: boolean
+    interactionActive?: boolean
+    state: { doc: DesignDocument; page: string; selection: string[]; widthStroke: number; busy?: boolean }
     select: (ids: string[]) => void
     set: (patch: { widthStroke: number }) => void
     begin: (label: string) => void
@@ -252,7 +283,9 @@ export function startCanvasWidthToolDrag(params: {
   hitId: string | null
 }) {
   const { editor, p, screen, pointerId, capturedView, selectionBox, hitId } = params
+  if (editor.readOnly || editor.interactionActive || editor.state.busy) return null
   const s = editor.state
+  if (isProtectedPage(s.doc, s.page)) return null
   const selectedTarget = s.selection.length === 1 ? s.doc.nodes[s.selection[0]] : null
   const hitTarget = hitId ? s.doc.nodes[hitId] : null
   const candidates: DesignNode[] = []
@@ -285,7 +318,7 @@ export function startCanvasWidthToolDrag(params: {
   if (pick.strokeIndex !== s.widthStroke) editor.set({ widthStroke: pick.strokeIndex })
   const seededNode = structuredClone(candidate)
   seededNode.strokes = pick.strokes
-  editor.begin('调整描边宽度')
+  editor.begin(ADJUST_STROKE_WIDTH_LABEL[interfacePreference.getSnapshot().locale])
   editor.preview({ [candidate.id]: { strokes: pick.strokes } })
   return {
     pointerId,

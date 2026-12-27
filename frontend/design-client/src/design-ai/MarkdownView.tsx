@@ -3,7 +3,7 @@
  * Supports headings, paragraphs, bold/italic/code, fenced code blocks with copy,
  * lists, blockquotes, and clickable canvas node-ID chips.
  */
-import { Fragment, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { Check, Copy, Layers } from 'lucide-react'
 import { useInterfacePreferences, type InterfaceLocale } from '../interface-preference'
 import { findLayerRefBlockIndex, findLayerRefClosers, unescapeLayerLabel } from './layer-references'
@@ -17,11 +17,30 @@ type InlinePart =
 
 function CodeBlock({ lang, code, locale }: { lang: string; code: string; locale: InterfaceLocale }) {
   const [copied, setCopied] = useState(false)
+  const mountedRef = useRef(true)
+  const timerRef = useRef<number | null>(null)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current)
+        timerRef.current = null
+      }
+    }
+  }, [])
   const copy = () => {
     void navigator.clipboard?.writeText(code).then(() => {
+      if (!mountedRef.current) return
       setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
-    }).catch(() => {})
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null
+        if (mountedRef.current) setCopied(false)
+      }, 1500)
+    }).catch(error => {
+      void error
+    })
   }
   const copyLabel = locale === 'en' ? 'Copy code' : '复制代码'
   const buttonText = copied
@@ -54,6 +73,7 @@ export function tokenizeInlineMarkdown(text: string): InlinePart[] {
   let failedBracketUntil = 0
   let hasBacktick = true
   let hasStar = true
+  let nextDoubleStar = text.indexOf('**')
   let nextNl = text.indexOf('\n')
   let plainStart = 0
   let i = 0
@@ -89,15 +109,16 @@ export function tokenizeInlineMarkdown(text: string): InlinePart[] {
       }
     } else if (ch === 42 && hasStar) {
       if (text.charCodeAt(i + 1) === 42) {
-        const close = text.indexOf('*', i + 2)
-        if (close < 0) {
-          hasStar = false
-        } else if (close > i + 2 && text.charCodeAt(close + 1) === 42 && (nextNl < 0 || nextNl > close)) {
+        while (nextDoubleStar >= 0 && nextDoubleStar < i + 2) nextDoubleStar = text.indexOf('**', i + 2)
+        if (nextDoubleStar > i + 2 && (nextNl < 0 || nextNl > nextDoubleStar)) {
           if (i > plainStart) parts.push(text.slice(plainStart, i))
-          parts.push({ kind: 'bold', value: text.slice(i + 2, close) })
-          i = close + 2
+          parts.push({ kind: 'bold', value: text.slice(i + 2, nextDoubleStar) })
+          i = nextDoubleStar + 2
           plainStart = i
           continue
+        }
+        if (nextDoubleStar < 0 && text.indexOf('*', i + 2) < 0) {
+          hasStar = false
         }
       } else {
         const close = text.indexOf('*', i + 1)

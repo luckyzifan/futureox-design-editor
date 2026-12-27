@@ -6,7 +6,10 @@ import { OperationBackend } from './operation-backend.mjs'
 
 export const BRIDGE_PROTOCOL_VERSION = 1
 const DEFAULT_MAX_BYTES = 32 * 1024 * 1024
-const bridgeError = (message, code = 'bridge_unavailable') => Object.assign(new Error(message), { code })
+const MAX_BRIDGE_ERROR_MESSAGE = 1024
+const MAX_BRIDGE_ERROR_CODE = 128
+const bridgeError = (message, code = 'bridge_unavailable', exposeMessage = true) =>
+  Object.assign(new Error(message), { code, ...(exposeMessage ? { exposeMessage: true } : {}) })
 
 /** Restrict the connection to the desktop-owned local IPC endpoint. No URL/TCP support. */
 export async function validateEndpoint(endpoint, platform = process.platform) {
@@ -76,7 +79,10 @@ export class SocketDesignBackend {
     if (this.closed) throw bridgeError('Bridge connection is closed')
     const socket = this.transport.createConnection({ path: this.endpoint })
     this.socket = socket
-    socket.on('data', chunk => this.reader.push(chunk))
+    socket.on('data', chunk => {
+      if (this.closed) return
+      this.reader.push(chunk)
+    })
     socket.on('error', () => this.fail(bridgeError('Could not connect to the enabled desktop bridge')))
     socket.on('end', () => this.fail(bridgeError('Desktop bridge session ended')))
     socket.on('close', () => this.fail(bridgeError('Desktop bridge session closed')))
@@ -147,7 +153,17 @@ export class SocketDesignBackend {
       const cancel = reason => {
         if (!this.pending.has(id)) return
         this.finish(id)
-        if (!this.socket.destroyed) this.socket.write(JSON.stringify({ method: 'cancel', params: { requestId: id } }) + '\n')
+        if (!this.closed && this.socket && !this.socket.destroyed && !this.socket.writableEnded) {
+          const cancelLine = Buffer.from(JSON.stringify({ method: 'cancel', params: { requestId: id } }) + '\n', 'utf8')
+          const cancelQueued = this.socket.writableLength
+          if (Number.isSafeInteger(cancelQueued) && cancelQueued >= 0 && cancelQueued + cancelLine.length <= 40 * 1024 * 1024) {
+            try {
+              this.socket.write(cancelLine, error => { if (error) this.fail(bridgeError('Could not write to desktop bridge')) })
+            } catch {
+              this.fail(bridgeError('Could not write to desktop bridge'))
+            }
+          }
+        }
         reject(reason)
       }
       const onAbort = () => cancel(signal.reason ?? bridgeError('Operation cancelled', 'cancelled'))
@@ -177,7 +193,11 @@ export class SocketDesignBackend {
     if (!pending) return // A cancelled request may have already completed at the editor.
     if ('error' in response) {
       const error = response.error
-      pending.reject(bridgeError(isRecord(error) && typeof error.message === 'string' ? this.redact(error.message) : 'Desktop bridge operation failed', isRecord(error) && typeof error.code === 'string' ? this.redact(error.code) : 'bridge_error'))
+      const rawMessage = isRecord(error) && typeof error.message === 'string' ? this.redact(error.message) : 'Desktop bridge operation failed'
+      const rawCode = isRecord(error) && typeof error.code === 'string' ? this.redact(error.code) : 'bridge_error'
+      const message = rawMessage.length > MAX_BRIDGE_ERROR_MESSAGE ? rawMessage.slice(0, MAX_BRIDGE_ERROR_MESSAGE) : rawMessage
+      const code = rawCode.length > MAX_BRIDGE_ERROR_CODE ? rawCode.slice(0, MAX_BRIDGE_ERROR_CODE) : rawCode
+      pending.reject(bridgeError(message, code, false))
     } else pending.resolve(response.result)
   }
 

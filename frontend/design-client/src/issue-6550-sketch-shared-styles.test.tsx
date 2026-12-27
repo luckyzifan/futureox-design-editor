@@ -108,7 +108,29 @@ describe('#6550 Sketch shared style lock, modal ownership, and Escape hierarchy'
         <SketchMultiLayerStylePicker editor={editor2} nodes={[unlocked, childLocked]} />
       </PendingEditContext.Provider>,
     )
-    // Reset Layer Style must reset unlocked only and leave ancestor-locked childLocked untouched.
+    // #7607 fail-closed: mixed [unlocked, ancestor-locked] disables controls and mutates neither layer.
+    const resetBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Reset Layer Style"]')
+    const updateBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Update Layer Style"]')
+    const createBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Create Layer Style"]')
+    const selectBtn = host.querySelector<HTMLButtonElement>('[data-testid="multi-sketch-layer-style-select"]')
+    expect(resetBtn?.disabled).toBe(true)
+    expect(updateBtn?.disabled).toBe(true)
+    expect(createBtn?.disabled).toBe(true)
+    expect(selectBtn?.disabled).toBe(true)
+    await act(async () => { resetBtn?.click() })
+    expect(editor2.authoredDocument.nodes[unlocked.id].fills[0].color).toBe('#ff0000')
+    expect(editor2.authoredDocument.nodes[childLocked.id].fills[0].color).toBe('#00ff00')
+    expect(editor2.authoredDocument.nodes[childLocked.id].sketchLayerStyleOverridden).toBe(true)
+
+    // Unlocked-only selection still resets/updates/creates while leaving ancestor-locked childLocked untouched.
+    await render(
+      <PendingEditContext.Provider value={editor2}>
+        <SketchMultiLayerStylePicker
+          editor={editor2}
+          nodes={[editor2.state.doc.nodes[unlocked.id]]}
+        />
+      </PendingEditContext.Provider>,
+    )
     await act(async () => {
       host.querySelector<HTMLButtonElement>('button[aria-label="Reset Layer Style"]')?.click()
     })
@@ -122,7 +144,7 @@ describe('#6550 Sketch shared style lock, modal ownership, and Escape hierarchy'
       <PendingEditContext.Provider value={editor2}>
         <SketchMultiLayerStylePicker
           editor={editor2}
-          nodes={[editor2.state.doc.nodes[unlocked.id], editor2.state.doc.nodes[childLocked.id]]}
+          nodes={[editor2.state.doc.nodes[unlocked.id]]}
         />
       </PendingEditContext.Provider>,
     )
@@ -132,12 +154,12 @@ describe('#6550 Sketch shared style lock, modal ownership, and Escape hierarchy'
     expect((editor2.authoredDocument.designSystem?.styles.card.value as { color: string }[])[0].color).toBe('#ff0000')
     expect(editor2.authoredDocument.nodes[childLocked.id].fills[0].color).toBe('#00ff00')
 
-    // Create new style must apply only to unlocked, leaving ancestor-locked childLocked untouched.
+    // Create new style on unlocked selection leaves ancestor-locked childLocked untouched.
     await render(
       <PendingEditContext.Provider value={editor2}>
         <SketchMultiLayerStylePicker
           editor={editor2}
-          nodes={[editor2.state.doc.nodes[unlocked.id], editor2.state.doc.nodes[childLocked.id]]}
+          nodes={[editor2.state.doc.nodes[unlocked.id]]}
         />
       </PendingEditContext.Provider>,
     )

@@ -17,15 +17,17 @@ import { cloneValue } from './draft'
 import type { Editor } from './engine'
 import { insertKeyboardPlacedNode, keyboardPlacedNode, keyboardPlacementPoint } from './keyboard-placement'
 import { allParents, type ParentMap } from './geometry'
+import { isEffectivelyLocked } from './layer-lock'
 import { node, paint, uid, type DesignDocument, type Effect, type Point } from './model'
 import { PendingEditContext } from './pending-edit-context'
 import { commitPendingEdits } from './pending-edits'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason, type ProtectedNodeScope } from './protected-node'
 import { usePropertyText } from './property-interface-messages'
 import { lookupDocumentEditor, rememberDocumentEditor } from './sketch-document-editor'
 import { applyAssetTextStyle, type Typography } from './sketch-shared-style'
 import { applySketchLayerStyle, captureLayerStyle } from './sketch-layer-style'
 import { captureSharedContext, writeSharedStyleContext } from './sketch-shared-context'
-import { captureTextStyle } from './sketch-text-style'
+import { applySketchTextStyle, captureTextStyle } from './sketch-text-style'
 import { clearWholeTextRunColor } from './text'
 import { importSketchLibraryFile } from './sketch-library-operations'
 import { allSketchLibraries, sketchAssetOwner, sketchLibraryDisabledForDocument } from './sketch-library-external'
@@ -215,41 +217,63 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
   const active = sketchComponentCategories.find(([key]) => key === category)!
   const Icon = active[2]
 
-  const canMutate = () => !!activeEditor && !activeEditor.state.busy && !activeEditor.interactionActive && commitPendingEdits(activeEditor)
+  const activeDoc = activeEditor?.state.doc
+  const activePage = activeEditor?.state.page ?? ''
+  const editorReadOnly = !!activeEditor?.readOnly
+  const activePageProtected = !!activeDoc && isProtectedPage(activeDoc, activePage)
+  const editorBusy = !!activeEditor && (activeEditor.state.busy || activeEditor.interactionActive)
+  const isNodeBlocked = (doc: DesignDocument, nodeId: string, parents: ParentMap, scope: ProtectedNodeScope) =>
+    isEffectivelyLocked(doc, nodeId, parents) || protectedNodeReason(doc, nodeId, scope) !== null
+  const canMutate = () =>
+    !!activeEditor && !activeEditor.readOnly && !activeEditor.state.busy && !activeEditor.interactionActive && commitPendingEdits(activeEditor)
+  const canMutateCanvas = () =>
+    canMutate() && !!activeEditor && !isProtectedPage(activeEditor.state.doc, activeEditor.state.page)
   const returnToCanvas = () => {
     onReturnToCanvas?.()
   }
 
+  useEffect(() => {
+    if (editorReadOnly) {
+      setCreatingColor(false)
+      setCreatingAsset(false)
+    }
+  }, [editorReadOnly])
+
   const selectedIds = activeEditor?.state.selection ?? []
-  const selectedTextIds = activeEditor
+  const activeParents = activeEditor && activeDoc ? activeEditor.parentMap(activeDoc) : undefined
+  const activeProtectedScope = activeDoc && activeParents ? createProtectedNodeScope(activeDoc, activeParents) : undefined
+  const selectionBlocked = editorReadOnly || activePageProtected ||
+    !!(activeDoc && activeParents && activeProtectedScope &&
+      selectedIds.some(nodeId => isNodeBlocked(activeDoc, nodeId, activeParents, activeProtectedScope)))
+  const selectedTextIds = activeEditor && !selectionBlocked && activeDoc
+    ? selectedIds.filter(nodeId => activeDoc.nodes[nodeId]?.kind === 'text')
+    : []
+  const selectedStyleTargetIds = activeEditor && !selectionBlocked && activeDoc
     ? selectedIds.filter(nodeId => {
-        const target = activeEditor.state.doc.nodes[nodeId]
-        return target?.kind === 'text' && !target.locked
+        const target = activeDoc.nodes[nodeId]
+        return !!target && target.kind !== 'slice' && !target.instance && !target.instanceOrigin
       })
     : []
-  const selectedStyleTargetIds = activeEditor
+  const selectedColorTargetIds = activeEditor && !selectionBlocked && activeDoc
     ? selectedIds.filter(nodeId => {
-        const target = activeEditor.state.doc.nodes[nodeId]
-        return !!target && target.kind !== 'slice' && !target.locked && !target.instance && !target.instanceOrigin
-      })
-    : []
-  const selectedColorTargetIds = activeEditor
-    ? selectedIds.filter(nodeId => {
-        const target = activeEditor.state.doc.nodes[nodeId]
-        return !!target && target.kind !== 'slice' && !target.locked
+        const target = activeDoc.nodes[nodeId]
+        return !!target && target.kind !== 'slice'
       })
     : []
 
   const applyTextStyle = (styleId: string) => {
-    if (!activeEditor || !selectedTextIds.length || !canMutate()) return
+    if (!activeEditor || !selectedTextIds.length || !canMutateCanvas()) return
     const result = activeEditor.change(en ? 'Apply text style' : '应用文字样式', draft => {
+      if (isProtectedPage(draft, activeEditor.state.page)) return
+      const draftParents = allParents(draft)
+      const draftScope = createProtectedNodeScope(draft, draftParents)
+      if (selectedIds.some(targetId => isNodeBlocked(draft, targetId, draftParents, draftScope))) return
       const style = draft.designSystem?.styles[styleId]
       if (style?.kind !== 'text') return
       for (const targetId of selectedTextIds) {
         const node = draft.nodes[targetId]
-        if (!node || node.kind !== 'text' || node.locked) continue
-        applyAssetTextStyle(draft, node, styleId, style.value as Typography)
-        node.styleRefs = { ...node.styleRefs, textStyle: styleId }
+        if (!node || node.kind !== 'text' || isNodeBlocked(draft, targetId, draftParents, draftScope)) continue
+        applySketchTextStyle(draft, node, styleId, style)
       }
       if (draft.schemaVersion < 4) draft.schemaVersion = 4
     })
@@ -257,10 +281,11 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
   }
 
   const insertTextStyle = (styleId: string) => {
-    if (!activeEditor || !canMutate()) return
+    if (!activeEditor || !canMutateCanvas()) return
     const point = placementPoint(activeEditor)
     const layer = keyboardPlacedNode('text', point, activeEditor.state.snapPixels)
     const result = activeEditor.change(en ? 'Insert text style' : '置入文字样式', draft => {
+      if (isProtectedPage(draft, activeEditor.state.page)) return
       const style = draft.designSystem?.styles[styleId]
       if (style?.kind !== 'text') return
       layer.name = style.name
@@ -277,13 +302,17 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
   }
 
   const applyLayerStyle = (styleId: string) => {
-    if (!activeEditor || !selectedStyleTargetIds.length || !canMutate()) return
+    if (!activeEditor || !selectedStyleTargetIds.length || !canMutateCanvas()) return
     const result = activeEditor.change(en ? 'Apply shared style' : '应用共享样式', draft => {
+      if (isProtectedPage(draft, activeEditor.state.page)) return
+      const draftParents = allParents(draft)
+      const draftScope = createProtectedNodeScope(draft, draftParents)
+      if (selectedIds.some(targetId => isNodeBlocked(draft, targetId, draftParents, draftScope))) return
       const style = draft.designSystem?.styles[styleId]
       if (!style || (style.kind !== 'paint' && style.kind !== 'effect')) return
       for (const targetId of selectedStyleTargetIds) {
         const node = draft.nodes[targetId]
-        if (!node || node.locked || node.instance || node.instanceOrigin) continue
+        if (!node || isNodeBlocked(draft, targetId, draftParents, draftScope) || node.instance || node.instanceOrigin) continue
         if (style.kind === 'paint') applySketchLayerStyle(node, styleId, style, draft)
         else {
           node.effects = cloneValue(style.value as Effect[])
@@ -296,10 +325,11 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
   }
 
   const insertLayerStyle = (styleId: string) => {
-    if (!activeEditor || !canMutate()) return
+    if (!activeEditor || !canMutateCanvas()) return
     const point = placementPoint(activeEditor)
     const layer = keyboardPlacedNode('rectangle', point, activeEditor.state.snapPixels)
     const result = activeEditor.change(en ? 'Insert layer style' : '置入图层样式', draft => {
+      if (isProtectedPage(draft, activeEditor.state.page)) return
       const style = draft.designSystem?.styles[styleId]
       if (!style || (style.kind !== 'paint' && style.kind !== 'effect')) return
       layer.name = style.name
@@ -318,11 +348,15 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
   }
 
   const applyOrInsertColor = (item: Item, forceInsert = false) => {
-    if (!activeEditor || !item.color || !validColor(item.color,!!document.colorManagement) || !canMutate()) return
+    if (!activeEditor || !item.color || !validColor(item.color,!!document.colorManagement) || !canMutateCanvas()) return
     const swatchColor = item.color
     if (!forceInsert && selectedColorTargetIds.length > 0) {
-      activeEditor.updateProperties(selectedColorTargetIds, node => {
-        if (node.kind === 'slice' || node.locked) return
+      activeEditor.updateProperties(selectedColorTargetIds, (node, draft) => {
+        if (isProtectedPage(draft, activeEditor.state.page)) return
+        const draftParents = allParents(draft)
+        const draftScope = createProtectedNodeScope(draft, draftParents)
+        if (selectedIds.some(targetId => isNodeBlocked(draft, targetId, draftParents, draftScope))) return
+        if (node.kind === 'slice' || isNodeBlocked(draft, node.id, draftParents, draftScope)) return
         if (node.fills.length) {
           node.fills[0] = { ...node.fills[0], kind: 'solid', color: swatchColor, visible: true }
           reconcilePaintRowBindings(node, 'fills', 0)
@@ -341,6 +375,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
     layer.fills = [paint(swatchColor)]
     layer.bindings = {'fills.0.color':item.id}
     const result = activeEditor.change(en ? 'Insert color swatch' : '置入颜色色板', draft => {
+      if (isProtectedPage(draft, activeEditor.state.page)) return
       insertKeyboardPlacedNode(draft, activeEditor.state.page, layer)
     }, [layer.id])
     if (result.status === 'committed') {
@@ -350,10 +385,11 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
   }
 
   const insertTemplate = (templateId:string) => {
-    if (activeEditor && canMutate() && placeSketchTemplate(activeEditor,templateId)) returnToCanvas()
+    if (activeEditor && canMutateCanvas() && placeSketchTemplate(activeEditor,templateId)) returnToCanvas()
   }
 
   const openCreateColor = () => {
+    if (editorReadOnly || editorBusy) return
     const firstSelected = activeEditor && selectedColorTargetIds[0] ? activeEditor.state.doc.nodes[selectedColorTargetIds[0]] : undefined
     const solid = firstSelected?.fills.find(fill => fill.visible && fill.kind === 'solid' && /^#[0-9a-f]{6}$/i.test(fill.color))
     setColorValue(solid ? solid.color.toLowerCase() : '#007aff')
@@ -368,17 +404,19 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
         : category === 'graphics' ? (en ? 'New Graphic Template' : '新建图形模板')
           : undefined
   const canCreateNamedAsset = category === 'text' || category === 'layer' || category === 'frames' || category === 'graphics'
+  const assetCreationBlocked = editorReadOnly || editorBusy || activePageProtected
   const openCreateAsset = () => {
-    if (!canCreateNamedAsset) return
+    if (!canCreateNamedAsset || assetCreationBlocked) return
     setCreatingColor(false)
     setAssetName('')
     setCreatingAsset(open => !open)
   }
   const createNamedAsset = (title: string, creatingEditor: Editor): string | null => {
-    if (!title || !canMutate()) return null
+    if (!title || creatingEditor.readOnly || isProtectedPage(creatingEditor.state.doc, creatingEditor.state.page) || !canMutate()) return null
     const id = uid()
     const label = en ? 'Create asset' : '新建资源'
     const result = creatingEditor.change(label, draft => {
+      if (isProtectedPage(draft, creatingEditor.state.page)) return
       const system = (draft.designSystem ??= emptySystem())
       if (category === 'text') {
         const sample = node('text', 0, 0, 160, 24)
@@ -411,7 +449,9 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
 
   const applyLabel = en ? 'Apply' : '应用'
   const insertLabel = tr('插入')
+  const insertBlocked = !!activeEditor && (editorReadOnly || activePageProtected || editorBusy)
   const insert = (item:Item) => {
+    if (insertBlocked) return
     if (category==='symbols') onInsert(item.id)
     else if (category==='text') insertTextStyle(item.id)
     else if (category==='layer') insertLayerStyle(item.id)
@@ -449,7 +489,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
           aria-label={tr('选择组件库文件')} data-testid="sketch-assets-library-input"
           onFiles={async files => {
             const file = files[0]
-            if (!file || !activeEditor) return
+            if (!file || !activeEditor || activeEditor.readOnly) return
             setLibraryBusy(true)
             try {
               const result = await importSketchLibraryFile(activeEditor, file, locale)
@@ -460,9 +500,9 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
               setLibraryBusy(false)
             }
           }} />
-        <button type="button" className="sketch-components-library-import" disabled={!activeEditor || libraryBusy}
+        <button type="button" className="sketch-components-library-import" disabled={!activeEditor || editorReadOnly || libraryBusy}
           title={tr('导入组件库…')} aria-label={tr('导入组件库…')}
-          onClick={() => libraryFileRef.current?.click()}>
+          onClick={() => { if (!editorReadOnly) libraryFileRef.current?.click() }}>
           <LibraryBig size={17} aria-hidden="true" /><span>{tr('导入组件库…')}</span>
         </button>
         <button type="button" className="sketch-components-library-manage"
@@ -471,13 +511,15 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
           {tr('管理组件库…')}
         </button>
         {category === 'color' && activeEditor && (
-          <button ref={newColorButtonRef} type="button" className="asset-new" title={en ? 'New Color Variable' : '新建颜色变量'} aria-expanded={creatingColor}
+          <button ref={newColorButtonRef} type="button" className="asset-new" disabled={editorReadOnly || editorBusy}
+            title={en ? 'New Color Variable' : '新建颜色变量'} aria-expanded={creatingColor}
             aria-label={en ? 'New Color Variable' : '新建颜色变量'} onClick={openCreateColor}>
             <Plus size={19} aria-hidden="true" />
           </button>
         )}
         {canCreateNamedAsset && activeEditor && assetCreateLabel && (
-          <button ref={newAssetButtonRef} type="button" className="asset-new" title={assetCreateLabel}
+          <button ref={newAssetButtonRef} type="button" className="asset-new" disabled={assetCreationBlocked}
+            title={assetCreateLabel}
             aria-expanded={creatingAsset} aria-label={assetCreateLabel} data-testid="sketch-asset-new" onClick={openCreateAsset}>
             <Plus size={19} aria-hidden="true" />
           </button>
@@ -576,6 +618,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
       empty={tr(needle ? '暂无匹配的组件' : '此类别暂无本地资源')} icon={<Icon size={17}/>}
       returnToCanvas={returnToCanvas} insert={insert}
       insertMany={items => {
+        if (insertBlocked) return
         if (category === 'symbols') {
           const ids = items.map(item => item.id)
           if (onInsertMany) onInsertMany(ids)
@@ -598,7 +641,8 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
             })()}>HTML</button>}
           {apply && <button type="button" aria-label={applyLabel+' '+item.name}
             onClick={()=>apply(item)}>{applyLabel}</button>}
-          {(activeEditor || category==='symbols') && <button type="button" aria-label={insertLabel+' '+item.name}
+          {(activeEditor || category==='symbols') && <button type="button" disabled={insertBlocked}
+            aria-label={insertLabel+' '+item.name}
             onClick={()=>insert(item)}>{insertLabel}</button>}
         </span>
       } />

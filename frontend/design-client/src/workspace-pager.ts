@@ -365,7 +365,6 @@ export class WorkspacePager<P = unknown> {
     const swapped = this.swap.get(id)
     if (!swapped) return undefined
     if (expectedRevision !== undefined && swapped.revision !== expectedRevision) {
-      this.deleteSwap(id)
       return undefined
     }
     // Demand page-in from compressed zswap back into a lightweight entry.
@@ -378,7 +377,7 @@ export class WorkspacePager<P = unknown> {
       name: swapped.name,
       hash: swapped.hash,
       updatedAt: swapped.updatedAt,
-      bytes: swapped.compressed.byteLength,
+      bytes: swapped.compressed.byteLength > 0 ? swapped.compressed.byteLength : swapped.uncompressedBytes,
       snapshot: makeSwapText(swapped, () => {
         if (this.swap.get(id) === swapped) this.deleteSwap(id)
       }),

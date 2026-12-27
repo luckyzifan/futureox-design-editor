@@ -4,6 +4,10 @@
  * runs inside the same QuickJS closure as the rest of the Sketch adapter.
  */
 export const SKETCH_STYLE_SOURCE = `
+  function isFiniteStyleNumber(value) {
+    return typeof value === 'number' && Number.isFinite(value)
+  }
+
   function sketchShadowEffect(sh, inner) {
     const sc = parseSketchColor(sh && sh.color || '#00000040')
     return {
@@ -11,11 +15,11 @@ export const SKETCH_STYLE_SOURCE = `
       visible: !sh || sh.enabled !== false,
       color: { r: sc.r, g: sc.g, b: sc.b, a: sc.a },
       offset: {
-        x: sh && typeof sh.x === 'number' ? sh.x : 0,
-        y: sh && typeof sh.y === 'number' ? sh.y : (inner ? 0 : 2),
+        x: sh && isFiniteStyleNumber(sh.x) ? sh.x : 0,
+        y: sh && isFiniteStyleNumber(sh.y) ? sh.y : (inner ? 0 : 2),
       },
-      radius: sh && typeof sh.blur === 'number' ? Math.max(0, sh.blur) : 4,
-      spread: sh && typeof sh.spread === 'number' ? sh.spread : 0,
+      radius: sh && isFiniteStyleNumber(sh.blur) ? Math.max(0, sh.blur) : 4,
+      spread: sh && isFiniteStyleNumber(sh.spread) ? sh.spread : 0,
       blendMode: 'NORMAL',
     }
   }
@@ -26,26 +30,26 @@ export const SKETCH_STYLE_SOURCE = `
     return {
       type: background ? 'BACKGROUND_BLUR' : 'LAYER_BLUR',
       visible: value.enabled !== false,
-      radius: typeof value.radius === 'number' ? Math.max(0, value.radius) : 8,
+      radius: isFiniteStyleNumber(value.radius) ? Math.max(0, value.radius) : 8,
     }
   }
 
   function applyStyleObject(node, styleObj) {
     if (!styleObj || typeof styleObj !== 'object') return
     const size = sketchNodeSize(node)
-    if (typeof styleObj.opacity === 'number') node.opacity = Math.max(0, Math.min(1, styleObj.opacity))
+    if (isFiniteStyleNumber(styleObj.opacity)) node.opacity = Math.max(0, Math.min(1, styleObj.opacity))
     if (styleObj.blendingMode !== undefined) node.blendMode = resolveSketchBlendingMode(styleObj.blendingMode)
     if (Array.isArray(styleObj.fills)) {
       node.fills = styleObj.fills.map(function (fill) { return sketchFillToFigma(fill, size) })
     }
     if (Array.isArray(styleObj.borders)) {
-      const fallbackWeight = typeof node.strokeWeight === 'number' ? node.strokeWeight : 1
+      const fallbackWeight = isFiniteStyleNumber(node.strokeWeight) ? node.strokeWeight : 1
       const positions = []
       let hasPositions = false
       const strokes = styleObj.borders.map(function (b) {
         const fill = sketchFillToFigma(b, size)
-        const thickness = b && typeof b.thickness === 'number' ? b.thickness : fallbackWeight
-        if (typeof thickness === 'number' && Number.isFinite(thickness) && thickness >= 0) fill.strokeWeight = thickness
+        const thickness = b && isFiniteStyleNumber(b.thickness) ? b.thickness : fallbackWeight
+        if (isFiniteStyleNumber(thickness) && thickness >= 0) fill.strokeWeight = thickness
         if (b && typeof b === 'object' && b.position !== undefined) {
           positions.push(b.position)
           hasPositions = true
@@ -84,12 +88,12 @@ export const SKETCH_STYLE_SOURCE = `
     }
     if (node.type === 'TEXT') {
       if (styleObj.textColor) {
-        node.fills = [sketchFillToFigma(styleObj.textColor)]
+        node.fills = [sketchFillToFigma(styleObj.textColor, size)]
       }
-      if (typeof styleObj.fontSize === 'number') {
+      if (isFiniteStyleNumber(styleObj.fontSize)) {
         node.fontSize = Math.max(1, styleObj.fontSize)
       }
-      if (styleObj.kerning === null || typeof styleObj.kerning === 'number') {
+      if (styleObj.kerning === null || isFiniteStyleNumber(styleObj.kerning)) {
         node.letterSpacing = { unit: 'PIXELS', value: styleObj.kerning ?? 0 }
       }
       if (typeof styleObj.fontFamily === 'string' && styleObj.fontFamily.trim()) {
@@ -108,12 +112,16 @@ export const SKETCH_STYLE_SOURCE = `
         else if (t === 'none') node.textCase = 'ORIGINAL'
       }
       const textPatch = {}
-      if (styleObj.fontWeight !== undefined) textPatch.fontWeight = styleObj.fontWeight
-      if (styleObj.lineHeight !== undefined) {
+      if (styleObj.fontWeight !== undefined && (typeof styleObj.fontWeight !== 'number' || Number.isFinite(styleObj.fontWeight))) {
+        textPatch.fontWeight = styleObj.fontWeight
+      }
+      if (styleObj.lineHeight !== undefined && (typeof styleObj.lineHeight !== 'number' || Number.isFinite(styleObj.lineHeight))) {
         textPatch.lineHeight = styleObj.lineHeight
         if (styleObj.__sketchLineHeightUnit === 'MULTIPLIER') textPatch.lineHeightUnit = 'MULTIPLIER'
       }
-      if (styleObj.paragraphSpacing !== undefined) textPatch.paragraphSpacing = styleObj.paragraphSpacing
+      if (styleObj.paragraphSpacing !== undefined && (typeof styleObj.paragraphSpacing !== 'number' || Number.isFinite(styleObj.paragraphSpacing))) {
+        textPatch.paragraphSpacing = styleObj.paragraphSpacing
+      }
       if (styleObj.verticalAlignment !== undefined) textPatch.verticalAlignment = styleObj.verticalAlignment
       if (styleObj.textUnderline !== undefined) textPatch.textUnderline = styleObj.textUnderline
       if (styleObj.textStrikethrough !== undefined) textPatch.textStrikethrough = styleObj.textStrikethrough

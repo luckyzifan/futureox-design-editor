@@ -70,6 +70,18 @@ export function calculateDynamicDensity(
   maxTiles = 256,
   tileSize = TILE_SIDE,
 ): number {
+  if (
+    !viewport ||
+    !Number.isFinite(viewport.width) ||
+    !Number.isFinite(viewport.height) ||
+    viewport.width <= 0 ||
+    viewport.height <= 0
+  ) {
+    throw new Error('Invalid display tile viewport')
+  }
+  if (!Number.isSafeInteger(maxTiles) || maxTiles < 1 || !Number.isFinite(tileSize) || tileSize <= 0) {
+    throw new Error('Invalid display tile budget')
+  }
   if (!Number.isFinite(requestedDensity) || requestedDensity <= 0) return requestedDensity
 
   // Calculate required tiles at requested density
@@ -77,8 +89,7 @@ export function calculateDynamicDensity(
   const rows = Math.ceil(viewport.height * requestedDensity / tileSize)
   const required = columns * rows
 
-  if (!Number.isSafeInteger(maxTiles) || maxTiles < 1 || !Number.isFinite(tileSize) || tileSize <= 0 ||
-      !Number.isFinite(required)) throw new Error('Invalid display tile budget')
+  if (!Number.isFinite(required)) throw new Error('Invalid display tile budget')
   if (required <= maxTiles) return requestedDensity  // Budget sufficient
 
   const ratio = required / maxTiles
@@ -107,7 +118,11 @@ export function exactBucketScale(scale: number): number {
   if (!Number.isFinite(scale) || scale <= 0) return scale
   if (scale <= 0.1) return 0.1
   let bucket = 0.25
-  while (bucket < scale) bucket *= 2
+  while (bucket < scale) {
+    const next = bucket * 2
+    if (!Number.isFinite(next)) return scale
+    bucket = next
+  }
   return bucket
 }
 export function sortTilesByDistance<T>(tiles: readonly T[], distance: (tile: T) => number): T[] {
@@ -197,7 +212,11 @@ export function planTiles(
 export class TileCache<T> {
   private values = new Map<string, { value: T; bytes: number }>()
   bytes = 0
-  constructor(readonly maxBytes = 128 * 1024 * 1024) {}
+  constructor(readonly maxBytes = 128 * 1024 * 1024) {
+    if (typeof maxBytes !== 'number' || !Number.isFinite(maxBytes) || maxBytes < 0) {
+      throw new RangeError('Invalid tile cache maxBytes')
+    }
+  }
   get(key: string) {
     const item = this.values.get(key)
     if (!item) return
@@ -206,6 +225,9 @@ export class TileCache<T> {
     return item.value
   }
   set(key: string, value: T, bytes: number) {
+    if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) {
+      throw new RangeError('Invalid tile cache entry bytes')
+    }
     const old = this.values.get(key)
     if (old) {
       this.bytes -= old.bytes
@@ -213,8 +235,10 @@ export class TileCache<T> {
     }
     if (bytes > this.maxBytes) return
     while (this.bytes + bytes > this.maxBytes && this.values.size) {
-      const [key, item] = this.values.entries().next().value!
-      this.values.delete(key)
+      const oldest = this.values.entries().next().value
+      if (!oldest) break
+      const [evictedKey, item] = oldest
+      this.values.delete(evictedKey)
       this.bytes -= item.bytes
     }
     this.values.set(key, { value, bytes })
@@ -285,6 +309,14 @@ function finishSweep(
   right: number,
   bottom: number,
 ) {
+  if (
+    !(bounds.width > 0 && bounds.height > 0) ||
+    !(right > bounds.x && bottom > bounds.y) ||
+    !Number.isFinite(bounds.x) || !Number.isFinite(bounds.y) ||
+    !Number.isFinite(right) || !Number.isFinite(bottom)
+  ) {
+    return false
+  }
   // Filtering one sorted list preserves the original per-slab stable Y order.
   // Unknown/nonfinite inputs retain the old comparator path.
   const ordered = finiteY
@@ -385,7 +417,8 @@ export function tilesCoverBounds(
     // to contain the entire rectangle before skipping the multi-tile sweep.
     if (x <= bounds.x && xEnd >= right && y <= bounds.y && yEnd >= bottom &&
         right > bounds.x && bottom > bounds.y &&
-        Number.isFinite(right * 2) && Number.isFinite(bounds.x * 2)) return true
+        Number.isFinite(right * 2) && Number.isFinite(bounds.x * 2) &&
+        Number.isFinite(bottom) && Number.isFinite(bounds.y)) return true
     if (count === sweepCapacity) reserveSweep(count + 1, count)
     sweepX[count] = x
     sweepY[count] = y
@@ -418,7 +451,7 @@ export function rectsCoverBounds(
     const y = r.y, yEnd = y + r.height
     if (x <= 0 && xEnd >= right && y <= 0 && yEnd >= bottom &&
         right > 0 && bottom > 0 &&
-        Number.isFinite(right * 2)) return true
+        Number.isFinite(right * 2) && Number.isFinite(bottom)) return true
     if (count === sweepCapacity) reserveSweep(count + 1, count)
     sweepX[count] = x
     sweepY[count] = y

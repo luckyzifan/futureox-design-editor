@@ -173,7 +173,7 @@ export function selectResourceLimits(input: ResourceBudgetInput): ResourceLimits
   const maxMotionBytes = both(64 * MIB, 4, 64, 4 * GIB)
   const maxMotionVideoBytes = both(128 * MIB, 2, 32, 8 * GIB)
   const maxFfmpegOutputBytes = both(64 * MIB, 4, 16, 4 * GIB)
-  const maxSketchLibrarySaveBytes = clamp(32 * MIB, Math.min(D / 16, M / 2), 4 * GIB)
+  const maxSketchLibrarySaveBytes = both(32 * MIB, 2, 16, 4 * GIB)
   const maxDragExportTotalBytes = both(64 * MIB, 8, 128, 1024 * MIB)
   const maxHostFonts = mem(16, 64 * MIB, 256)
   const maxFillsPerLayer = mem(16, 32 * MIB, 512)

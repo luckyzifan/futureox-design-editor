@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AppSelect } from './AppSelect'
 import type { DesignDocument } from './model'
-import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { dismissModalBackdrop, menuOverlayOwnsEscape, modalKeyDown, useModalEscape, useModalOwnership } from './modal-keyboard'
 import { sketchExportNoticeText } from './sketch-export-failure-text'
 import type { InterfaceLocale } from './interface-preference'
 
@@ -41,14 +41,28 @@ function ReviewDialog({ review, en, onRasterSize }: {
   en: boolean
   onRasterSize: (size: number) => void
 }) {
+  const backdrop = useRef<HTMLDivElement>(null)
   const dialog = useRef<HTMLElement>(null)
   const cancel = useRef<HTMLButtonElement>(null)
-  useModalOwnership(dialog, cancel)
+  const pointerDismissed = useRef(false)
+  const close = () => review.finish({ approved: false, meshRasterSize: review.meshRasterSize })
+  useModalOwnership(backdrop, cancel)
+  useModalEscape(true, () => {
+    if (!menuOverlayOwnsEscape()) close()
+  })
   const title = en ? 'Review Sketch export changes' : '检查 Sketch 导出差异'
-  return createPortal(<div className="frame-preset-backdrop" onPointerDown={event => event.stopPropagation()}>
+  return createPortal(<div
+    ref={backdrop}
+    className="frame-preset-backdrop"
+    onPointerDown={event => {
+      event.stopPropagation()
+      dismissModalBackdrop(event, close, pointerDismissed)
+    }}
+    onClick={event => dismissModalBackdrop(event, close, pointerDismissed)}
+  >
     <section ref={dialog} tabIndex={-1} className="frame-preset-panel sketch-replacement-panel"
       role="dialog" aria-modal="true" aria-label={title} data-testid="sketch-export-review"
-      onKeyDown={event => modalKeyDown(event, () => review.finish({ approved: false, meshRasterSize: review.meshRasterSize }))}>
+      onKeyDown={event => modalKeyDown(event, () => { if (!menuOverlayOwnsEscape()) close() })}>
       <header><strong>{title}</strong></header>
       <div className="frame-preset-body">
         {review.messages.length > 0 && <ul aria-label={en ? 'Export compatibility notes' : '导出兼容性说明'}>
@@ -67,8 +81,8 @@ function ReviewDialog({ review, en, onRasterSize }: {
           ? 'The editable source document stays unchanged. Keep the .fd file for full fidelity.'
           : '可编辑源文档保持不变；如需完整编辑能力请同时保留 .fd 文件。'}</p>
         <div className="sketch-dialog-actions">
-          <button ref={cancel} className="dialog-btn" onClick={() => review.finish({ approved: false, meshRasterSize: review.meshRasterSize })}>{en ? 'Cancel' : '取消'}</button>
-          <button className="dialog-btn primary" onClick={() => review.finish({ approved: true, meshRasterSize: review.meshRasterSize })}>{en ? 'Export anyway' : '继续导出'}</button>
+          <button ref={cancel} type="button" className="dialog-btn" onClick={close}>{en ? 'Cancel' : '取消'}</button>
+          <button type="button" className="dialog-btn primary" onClick={() => review.finish({ approved: true, meshRasterSize: review.meshRasterSize })}>{en ? 'Export anyway' : '继续导出'}</button>
         </div>
       </div>
     </section>

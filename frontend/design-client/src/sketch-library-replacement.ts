@@ -19,6 +19,16 @@ import { variantOwner } from './sketch-variants'
 
 type Library = NonNullable<DesignDocument['designSystem']>['libraries'][string]
 type Problem = 'missing'|'ambiguous'|'unavailable'|'incompatible'
+
+function ownLibrary(doc: DesignDocument, id: string): Library | undefined {
+  const libraries = doc.designSystem?.libraries
+  return libraries && Object.hasOwn(libraries, id) ? libraries[id] : undefined
+}
+
+function ownStyle(doc: DesignDocument, id: string | undefined): LayerStyle | undefined {
+  const styles = doc.designSystem?.styles
+  return id && styles && Object.hasOwn(styles, id) ? styles[id] : undefined
+}
 export type LibrarySwapRow = {
   id:string; page:string; from:string; label:string; to?:string; problem?:Problem
   /** Stable remote target ID when the replacement library is installed in the same transaction. */
@@ -120,9 +130,10 @@ function resolveOverrideComponentId(
  * Never attach a missing external dependency by name. */
 export function previewLibrarySwaps(doc:DesignDocument,from:string,to:string,selection?:readonly string[]):LibrarySwapRow[] {
   const libraries=doc.designSystem?.libraries
-  if (!libraries?.[from] || !libraries[to] || from===to) return []
+  const fromLib=ownLibrary(doc,from), toLib=ownLibrary(doc,to)
+  if (!libraries || !fromLib || !toLib || from===to) return []
   const parents=allParents(doc)
-  const a=catalog(doc,libraries[from],parents), b=catalog(doc,libraries[to],parents)
+  const a=catalog(doc,fromLib,parents), b=catalog(doc,toLib,parents)
   const selected=selection && new Set(selection)
   const installed=Object.values(libraries)
   const skippedPages=protectedPageIds(doc)
@@ -288,7 +299,7 @@ function resourceIndex(doc: DesignDocument, library:string) {
     else if (style.kind==='text') add(id,'text',style.name,'text')
   }
   for (const [id,variable] of Object.entries(system.variables)) {
-    const collection = system.collections[variable.collection]
+    const collection = Object.hasOwn(system.collections, variable.collection) ? system.collections[variable.collection] : undefined
     if (!collection) continue
     // Native swatch collections display the library's name. Only the group's
     // path (part of the swatch name) is intrinsic to the color being replaced.
@@ -305,10 +316,9 @@ function resourceIndex(doc: DesignDocument, library:string) {
  * same preview works before the target is embedded in the document. */
 export function previewLibraryResources(doc:DesignDocument, from:string, to:string, kind:LibraryKind,
   selection?:readonly string[], targetPackage?:LibraryPackage):AssetRow[] {
-  const initial=doc.designSystem
-  if (!initial?.libraries[from] || from===to) return []
+  if (!ownLibrary(doc, from) || from===to) return []
   let working=doc
-  const installingTarget=!initial.libraries[to]
+  const installingTarget=!ownLibrary(doc, to)
   if (installingTarget) {
     if (!targetPackage || targetPackage.id.toLowerCase()!==to.toLowerCase() || !targetPackage.document?.id) return []
     working=cloneValue(doc)
@@ -319,7 +329,7 @@ export function previewLibraryResources(doc:DesignDocument, from:string, to:stri
   const rows:AssetRow[] = kind==='symbol'||kind==='all' ? previewLibrarySwaps(working,from,to,selection) : []
   const attachSourceTargets=(list:AssetRow[])=>{
     if (!installingTarget) return list
-    const library=working.designSystem?.libraries[to]
+    const library=ownLibrary(working, to)
     if (!library) return list
     const localToSource=new Map(Object.entries(library.nodeMap).map(([source,local])=>[local,source]))
     for (const row of list) {
@@ -373,8 +383,8 @@ export function previewLibraryResources(doc:DesignDocument, from:string, to:stri
         else if (targets.length>1 || sourceMatches>1) row.problem='ambiguous'
         else if (!targets.length) row.problem='missing'
         else if (type==='layer' && field==='fills') {
-          const oldStyle = working.designSystem?.styles[source]
-          const newStyle = working.designSystem?.styles[targets[0]]
+          const oldStyle = ownStyle(working, source)
+          const newStyle = ownStyle(working, targets[0])
           const ownsStrokes = paintStyleOwnsChannel(oldStyle, 'strokes') || paintStyleOwnsChannel(newStyle, 'strokes')
           const ownsEffects = paintStyleOwnsChannel(oldStyle, 'effects') || paintStyleOwnsChannel(newStyle, 'effects')
           const conflictingBinding = bindingKeys.some(key =>
@@ -495,15 +505,15 @@ function applyReplacementRows(doc: DesignDocument, ordered: readonly AssetRow[],
       }
       if (kind==='text') {
         if (!styleRefs?.textStyle || typeof field!=='string' || !styles) continue
-        syncInstanceOverrideTextStyle(doc,n,overrideKey,styles[styleRefs.textStyle]?.value,styles[to]?.value,{ preserveBindings: true })
+        syncInstanceOverrideTextStyle(doc,n,overrideKey,ownStyle(doc,styleRefs.textStyle)?.value,ownStyle(doc,to)?.value,{ preserveBindings: true })
         styleRefs.textStyle=to
         delete ov.sketchTextStyleOverridden
         continue
       }
       if (kind==='layer' || kind==='effect') {
         if (!styleRefs || typeof field!=='string') continue
-        const oldStyle = styles?.[from]
-        const newStyle = styles?.[to]
+        const oldStyle = ownStyle(doc, from)
+        const newStyle = ownStyle(doc, to)
         ov.styleRefs={...styleRefs,[field]:to}
         if (field==='fills') {
           delete ov.fills
@@ -555,15 +565,15 @@ function applyReplacementRows(doc: DesignDocument, ordered: readonly AssetRow[],
     }
     if (kind==='text') {
       if (!n.styleRefs?.textStyle || typeof field!=='string' || !styles) continue
-      const prevStyle = styles[n.styleRefs.textStyle]
-      const nextStyle = styles[to]
+      const prevStyle = ownStyle(doc, n.styleRefs.textStyle)
+      const nextStyle = ownStyle(doc, to)
       if (prevStyle && nextStyle) inheritSketchTypography(n, prevStyle.value, nextStyle.value, { preserveBindings: true })
       n.styleRefs.textStyle=to
       delete n.sketchTextStyleOverridden
       continue
     }
     if (kind==='effect') {
-      const nextStyle = styles?.[to]
+      const nextStyle = ownStyle(doc, to)
       if (!nextStyle || nextStyle.kind!=='effect') continue
       clearSketchStyleBindings(n, ['effects'])
       n.effects = cloneValue(nextStyle.value as Effect[])
@@ -572,8 +582,8 @@ function applyReplacementRows(doc: DesignDocument, ordered: readonly AssetRow[],
       continue
     }
     if (kind==='layer') {
-      const oldStyle = styles?.[from]
-      const nextStyle = styles?.[to]
+      const oldStyle = ownStyle(doc, from)
+      const nextStyle = ownStyle(doc, to)
       if (!nextStyle) continue
       if (field==='strokes') {
         clearSketchStyleBindings(n, ['strokes'])
@@ -632,11 +642,11 @@ function applyReplacementRows(doc: DesignDocument, ordered: readonly AssetRow[],
 export function replaceLibraryInstances(editor:Editor,base:DesignDocument,from:string,to:string,
   chosen:readonly AssetRow[],selection?:readonly string[],keepSize=true,targetPackage?:LibraryPackage) {
   const {uiMode,locale}=interfacePreference.getSnapshot()
-  if (uiMode!=='sketch' || editor.state.busy || editor.interactionActive || !chosen.length ||
+  if (uiMode!=='sketch' || editor.readOnly || editor.state.busy || editor.interactionActive || !chosen.length ||
       !commitPendingEdits(editor) || editor.authoredDocument!==base ||
       selection && !equalValue(editor.state.selection,selection)) return false
-  if (!base.designSystem?.libraries[from]) return false
-  const installingTarget = !base.designSystem.libraries[to]
+  if (!ownLibrary(base, from)) return false
+  const installingTarget = !ownLibrary(base, to)
   if (installingTarget && (!targetPackage || targetPackage.id.toLowerCase()!==to.toLowerCase())) return false
   const normalize=(row:AssetRow):AssetRow=>installingTarget && row.kind===undefined && row.toSource
     ? {...row, to:row.toSource}
@@ -657,10 +667,10 @@ export function replaceLibraryInstances(editor:Editor,base:DesignDocument,from:s
       if (installingTarget) {
         if (!targetPackage) throw new Error('缺少目标组件库')
         installLibrary(doc, targetPackage)
-        const target=doc.designSystem?.libraries[to]
+        const target=ownLibrary(doc, to)
         for (const row of ordered) {
           if (row.kind===undefined && row.toSource) {
-            const local=target?.nodeMap[row.toSource]
+            const local=target && Object.hasOwn(target.nodeMap, row.toSource) ? target.nodeMap[row.toSource] : undefined
             if (local) row.to=local
           }
         }
@@ -678,7 +688,7 @@ export function replaceLibraryInstances(editor:Editor,base:DesignDocument,from:s
  * remaining reference, and the kernel rematerializes every instance on commit. */
 function clearStaleMaterializedLibraryRefs(doc: DesignDocument, from: string) {
   const system = doc.designSystem
-  const library = system?.libraries[from]
+  const library = ownLibrary(doc, from)
   if (!system || !library) return
   const prefix = `${from}/`
   const libraryNodes = new Set([...Object.values(library.nodeMap), ...library.componentIds])
@@ -741,9 +751,9 @@ function clearStaleMaterializedLibraryRefs(doc: DesignDocument, from: string) {
 export function replaceSingleLibraryWithPackage(editor: Editor, base: DesignDocument, from: string,
   pkg: LibraryPackage, keepSize = true, options?: { kind?: LibraryKind; selection?: readonly string[] }) {
   const { uiMode, locale } = interfacePreference.getSnapshot()
-  if (uiMode !== 'sketch' || editor.state.busy || editor.interactionActive ||
+  if (uiMode !== 'sketch' || editor.readOnly || editor.state.busy || editor.interactionActive ||
       !commitPendingEdits(editor) || editor.authoredDocument !== base ||
-      !base.designSystem?.libraries[from]) return false
+      !ownLibrary(base, from)) return false
   const kind = options?.kind ?? 'all'
   const selection = options?.selection
   const partial = kind !== 'all' || !!selection

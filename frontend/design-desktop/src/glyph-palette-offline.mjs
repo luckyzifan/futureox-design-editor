@@ -26,9 +26,10 @@ function buildOfflineScript(data) {
   return '(function(){' +
     'var offline=' + payload + ';' +
     'var svgs=offline.svgs||{};' +
-    'function makeResponse(ok,status,statusText,text){' +
+    'function makeResponse(ok,status,statusText,text,contentType){' +
+      'var type=contentType||(ok?"image/svg+xml":"text/plain");' +
       'return {ok:ok,status:status,statusText:statusText,' +
-        'headers:{get:function(name){return name&&String(name).toLowerCase()==="content-type"?(ok?"image/svg+xml":"text/plain"):null;}},' +
+        'headers:{get:function(name){return name&&String(name).toLowerCase()==="content-type"?type:null;}},' +
         'json:function(){return Promise.resolve(text?JSON.parse(text):{});},' +
         'text:function(){return Promise.resolve(text||"");}};' +
     '}' +
@@ -41,16 +42,18 @@ function buildOfflineScript(data) {
         'if(url.pathname==="/collection"){' +
           'var prefix=url.searchParams.get("prefix")||"";' +
           'var names=offline.collections&&Object.prototype.hasOwnProperty.call(offline.collections,prefix)?offline.collections[prefix]:null;' +
-          'if(!names)return Promise.resolve(makeResponse(true,200,"OK",JSON.stringify({prefix:prefix,total:0,uncategorized:[],categories:{},hidden:[]})));' +
-          'return Promise.resolve(makeResponse(true,200,"OK",JSON.stringify({prefix:prefix,total:names.length,uncategorized:names,categories:{},hidden:[]})));' +
+          'if(!names)return Promise.resolve(makeResponse(true,200,"OK",JSON.stringify({prefix:prefix,total:0,uncategorized:[],categories:{},hidden:[]}),"application/json"));' +
+          'return Promise.resolve(makeResponse(true,200,"OK",JSON.stringify({prefix:prefix,total:names.length,uncategorized:names,categories:{},hidden:[]}),"application/json"));' +
         '}' +
         'var match=/^\\/([^/]+)\\/([^/]+)\\.svg$/.exec(url.pathname);' +
         'if(match){' +
-          'var key=decodeURIComponent(match[1])+":"+decodeURIComponent(match[2]);' +
-          'if(Object.prototype.hasOwnProperty.call(svgs,key))return Promise.resolve(makeResponse(true,200,"OK",svgs[key]));' +
-          'return Promise.resolve(makeResponse(false,404,"Not Found",""));' +
+          'var key="";' +
+          'try{key=decodeURIComponent(match[1])+":"+decodeURIComponent(match[2]);}' +
+          'catch(error){void error;return Promise.resolve(makeResponse(false,404,"Not Found","","text/plain"));}' +
+          'if(Object.prototype.hasOwnProperty.call(svgs,key))return Promise.resolve(makeResponse(true,200,"OK",svgs[key],"image/svg+xml"));' +
+          'return Promise.resolve(makeResponse(false,404,"Not Found","","text/plain"));' +
         '}' +
-        'return Promise.resolve(makeResponse(false,404,"Not Found",""));' +
+        'return Promise.resolve(makeResponse(false,404,"Not Found","","text/plain"));' +
       '}' +
       'if(url&&(url.protocol==="data:"||url.protocol==="blob:"))return nativeFetch?nativeFetch(input,init):Promise.resolve(makeResponse(false,503,"Offline",""));' +
       'return Promise.resolve(makeResponse(false,503,"Offline",""));' +
@@ -77,6 +80,50 @@ function buildOfflineScript(data) {
   '})();'
 }
 
+function findHtmlStartTagEnd(html, tagName) {
+  const needle = `<${tagName}`
+  let i = 0
+  while (i < html.length) {
+    const lt = html.indexOf('<', i)
+    if (lt < 0) return -1
+    if (html.startsWith('<!--', lt)) {
+      if (html.startsWith('<!-->', lt)) { i = lt + 5; continue }
+      if (html.startsWith('<!--->', lt)) { i = lt + 6; continue }
+      const end = html.indexOf('-->', lt + 4)
+      if (end < 0) return -1
+      i = end + 3
+      continue
+    }
+    if (html.startsWith('<?', lt)) {
+      const end = html.indexOf('>', lt + 2)
+      if (end < 0) return -1
+      i = end + 1
+      continue
+    }
+    if (html.slice(lt, lt + needle.length).toLowerCase() === needle) {
+      const next = html[lt + needle.length]
+      if (next === '>' || next === '/' || /[ \t\r\n\f]/.test(next ?? '')) {
+        let j = lt + needle.length
+        let quote = ''
+        while (j < html.length) {
+          const ch = html[j]
+          if (quote) {
+            if (ch === quote) quote = ''
+          } else if (ch === '"' || ch === "'") {
+            quote = ch
+          } else if (ch === '>') {
+            return j + 1
+          }
+          j += 1
+        }
+        return -1
+      }
+    }
+    i = lt + 1
+  }
+  return -1
+}
+
 export function adaptGlyphPaletteHtml(html, { pluginId = GLYPH_PALETTE_MANIFEST_ID } = {}) {
   if (pluginId !== GLYPH_PALETTE_MANIFEST_ID || typeof html !== 'string') return html
   if (html.includes(GLYPH_PALETTE_OFFLINE_MARKER)) return html
@@ -86,21 +133,19 @@ export function adaptGlyphPaletteHtml(html, { pluginId = GLYPH_PALETTE_MANIFEST_
     .replace(/<script\b[^>]*\bsrc\s*=\s*(?:"https:\/\/code\.iconify\.design\/[^"]*"|'https:\/\/code\.iconify\.design\/[^']*')[^>]*>\s*<\/script\s*>/gi, '')
   const injection = `<style ${GLYPH_PALETTE_OFFLINE_MARKER}-style>iconify-icon{display:inline-block;line-height:0;vertical-align:middle}</style>` +
     `<script ${GLYPH_PALETTE_OFFLINE_MARKER}="1">${buildOfflineScript(OFFLINE_DATA)}</script>`
-  const head = /<head\b[^>]*>/i.exec(output)
-  if (head) {
-    const at = head.index + head[0].length
-    output = output.slice(0, at) + injection + output.slice(at)
+  const headEnd = findHtmlStartTagEnd(output, 'head')
+  if (headEnd >= 0) {
+    output = output.slice(0, headEnd) + injection + output.slice(headEnd)
   } else {
-    const htmlTag = /<html\b[^>]*>/i.exec(output)
-    if (htmlTag) {
-      const at = htmlTag.index + htmlTag[0].length
-      output = output.slice(0, at) + `<head>${injection}</head>` + output.slice(at)
+    const htmlEnd = findHtmlStartTagEnd(output, 'html')
+    if (htmlEnd >= 0) {
+      output = output.slice(0, htmlEnd) + `<head>${injection}</head>` + output.slice(htmlEnd)
     } else {
       output = `<head>${injection}</head>` + output
     }
   }
-  // Keep the adapted resource within the bounded Sketch panel budget.
-  return output.length <= 2 * 1024 * 1024 ? output : html
+  // Keep the adapted resource within the bounded Sketch panel UTF-8 byte budget.
+  return Buffer.byteLength(output, 'utf8') <= 2 * 1024 * 1024 ? output : html
 }
 
 export function adaptGlyphPaletteResourceBytes(pluginId, relativePath, bytes) {

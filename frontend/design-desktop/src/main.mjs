@@ -175,14 +175,14 @@ function notifyLinuxMenuUpdated() {
 function refreshSketchViewMenu() {
   const matched = applySketchMenuState(applicationMenu, {
     sketchView, sketchThumbnailChecked, sketchStackState, sketchSharedStyleState,
-    sketchLibrarySwap, sketchLibraryEdit, sketchFrameOrder, interfaceLocale,
+    sketchLibrarySwap, sketchLibraryEdit, sketchFrameOrder, interfaceLocale, guidesLocked, sketchSmartLayoutPause,
     sketchCapabilities: editorMenuState?.mode === 'sketch' ? editorMenuState.sketchCapabilities : undefined,
   })
   if (matched) notifyLinuxMenuUpdated()
   return matched
 }
 function refreshFigmaViewMenu() {
-  const matched = applyFigmaMenuState(applicationMenu, { figmaView, figmaReview })
+  const matched = applyFigmaMenuState(applicationMenu, { platform: process.platform, figmaView, figmaReview, guidesLocked, figmaPropertyLabels })
   if (matched) notifyLinuxMenuUpdated()
   return matched
 }
@@ -1111,7 +1111,7 @@ register('set-edit-history', value => {
 register('set-interface-mode', value => {
   const update = parseInterfaceModeUpdate(value, {
     ...sketchViewMenuState(), sketchPause: sketchSmartLayoutPause,
-    figmaView, figmaReview, editHistory, shortcutOverrides,
+    figmaView, figmaReview, editHistory, shortcutProfile, shortcutOverrides,
   })
   const modeChanged = update.mode !== interfaceMode
   // Older renderers only send a layout name. Use that layout's default on

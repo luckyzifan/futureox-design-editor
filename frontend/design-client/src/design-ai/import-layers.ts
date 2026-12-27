@@ -1,5 +1,9 @@
 import type { Editor } from '../engine'
 import { captureImageImportAnchor } from '../append-image-files'
+import { isProtectedPage } from '../fig-document'
+import { figmaDevMode } from '../figma-dev-mode'
+import { interfacePreference } from '../interface-preference'
+import { isEffectivelyLocked } from '../layer-lock'
 import { node, paint, type DesignNode, type Point } from '../model'
 import { hasPendingEdits } from '../pending-edits'
 import type { DesignAiLayer, DesignAiResult, DesignAiVariant } from './types'
@@ -37,10 +41,24 @@ export function designAiAnchor(editor: Editor): Point {
   return { x: maxRight + VARIANT_GAP, y: count > 0 ? sumY / count : 0 }
 }
 
+export function designAiWriteBlockReason(editor: Editor): string | undefined {
+  if (editor.readOnly) return editor.readOnlyMessage || '当前文档为只读，无法执行图像写入操作。'
+  if (interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode()) {
+    return '开发模式只能查看，不能修改文档'
+  }
+  const pageId = editor.state.page
+  if (!editor.state.doc.pages.some(item => item.id === pageId) || isProtectedPage(editor.state.doc, pageId)) {
+    return '当前页面为受保护的外部组件库或内部页，无法写入图层。'
+  }
+  return undefined
+}
+
 /** Network replies may finish after editing, navigation, undo or document open. */
 export function captureDesignAiOwner(editor: Editor) {
   const doc = editor.state.doc, page = editor.state.page, revision = editor.state.version, session = editor.sessionGeneration
   return () => {
+    const blocked = designAiWriteBlockReason(editor)
+    if (blocked) throw new Error(blocked)
     if (editor.state.doc !== doc || editor.state.page !== page || editor.state.version !== revision || editor.sessionGeneration !== session)
       throw new Error('生成期间画布已变化。结果已保留，可点击“添加到当前画布”。')
     if (editor.state.busy || editor.interactionActive || hasPendingEdits(editor))
@@ -49,9 +67,10 @@ export function captureDesignAiOwner(editor: Editor) {
 }
 
 export function selectedDesignAiImage(editor: Editor): string | undefined {
+  if (designAiWriteBlockReason(editor)) return
   if (editor.state.selection.length !== 1) return
   const selected = editor.state.doc.nodes[editor.state.selection[0]]
-  if (!selected || selected.locked) return
+  if (!selected || isEffectivelyLocked(editor.state.doc, selected.id)) return
   const images = selected.fills.filter(fill => fill.visible && fill.kind === 'image')
   return images.length === 1 && /^data:image\/(png|jpeg);base64,/.test(images[0].image || '') ? images[0].image : undefined
 }

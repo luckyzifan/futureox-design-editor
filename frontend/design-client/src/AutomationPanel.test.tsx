@@ -29,9 +29,9 @@ afterEach(async()=>{
   await act(async()=>root.unmount());editor.dispose();dom.window.close();vi.restoreAllMocks()
   for(const [key,descriptor] of globals){if(descriptor)Object.defineProperty(globalThis,key,descriptor);else delete (globalThis as Record<string,unknown>)[key]}globals.clear()
 })
-const button=(text:string)=>{const b=[...element.querySelectorAll('button')].find(b=>b.textContent===text);if(!b)throw Error(`Missing ${text}`);return b}
+const button=(text:string)=>{const b=[...document.body.querySelectorAll('button')].find(b=>b.textContent===text);if(!b)throw Error(`Missing ${text}`);return b}
 const click=async(text:string)=>{await act(async()=>button(text).click())}
-const appSelect=(label:string)=>element.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
+const appSelect=(label:string)=>document.body.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
 const chooseAppSelect=async(label:string,value:string)=>{
   await act(async()=>appSelect(label).click())
   const option=document.querySelector<HTMLButtonElement>(`[role="listbox"] [role="option"][data-value="${value}"]`)!
@@ -40,19 +40,20 @@ const chooseAppSelect=async(label:string,value:string)=>{
 }
 describe('automation actual DOM controls (no browser/GPU)',()=>{
   it('opens/closes an accessible dialog without auto-enabling MCP',async()=>{
-    await act(async()=>root.render(<AutomationPanel editor={editor} desktop={undefined}/>));expect(element.querySelector('[role=dialog]')).toBeNull()
-    await click('设计 API');expect(element.querySelector('[role=dialog]')?.getAttribute('aria-label')).toBe('设计 API 与 MCP')
-    expect(element.textContent).toContain('需要 Electron');await click('关闭');expect(element.querySelector('[role=dialog]')).toBeNull()
+    await act(async()=>root.render(<AutomationPanel editor={editor} desktop={undefined}/>));expect(document.body.querySelector('[role=dialog]')).toBeNull()
+    await click('设计 API');expect(document.body.querySelector('[role=dialog]')?.getAttribute('aria-label')).toBe('设计 API 与 MCP')
+    expect(element.querySelector('[role=dialog]')).toBeNull()
+    expect(document.body.textContent).toContain('需要 Electron');await click('关闭');expect(document.body.querySelector('[role=dialog]')).toBeNull()
   })
   it('reads actual structured context and checks/font metadata',async()=>{
     await act(async()=>root.render(<AutomationDialog editor={editor} desktop={undefined} onClose={()=>{}}/>))
-    await click('读取 AI 上下文');expect(element.textContent).toContain('你好 Hello');expect(element.querySelector('[role=alert]')).toBeNull()
-    await click('检查当前页面');expect(element.querySelector('[role=alert]')).toBeNull()
-    await click('检查字体');expect(element.querySelector('[role=alert]')).toBeNull()
+    await click('读取 AI 上下文');expect(document.body.textContent).toContain('你好 Hello');expect(document.body.querySelector('[role=alert]')).toBeNull()
+    await click('检查当前页面');expect(document.body.querySelector('[role=alert]')).toBeNull()
+    await click('检查字体');expect(document.body.querySelector('[role=alert]')).toBeNull()
   })
   it('HTML preview is sandboxed and cannot load remote assets/scripts',async()=>{
     await act(async()=>root.render(<AutomationDialog editor={editor} desktop={undefined} onClose={()=>{}}/>));await click('预览 HTML')
-    const iframe=element.querySelector('iframe')!;expect(iframe).not.toBeNull();expect(iframe.getAttribute('sandbox')).toBe('')
+    const iframe=document.body.querySelector('iframe')!;expect(iframe).not.toBeNull();expect(iframe.getAttribute('sandbox')).toBe('')
     expect(iframe.srcdoc).toContain("default-src 'none'");expect(iframe.srcdoc).toContain('你好 Hello');expect(iframe.srcdoc).toContain('<style>');expect(iframe.srcdoc).toContain('font-size:');expect(iframe.srcdoc.match(/Content-Security-Policy/g)).toHaveLength(1);expect(iframe.srcdoc).not.toContain('href="styles.css"')
   })
   it('connection controls call explicit scoped native gates and unsubscribe',async()=>{
@@ -75,16 +76,16 @@ describe('automation actual DOM controls (no browser/GPU)',()=>{
     expect(appSelect('设置 MCP 权限').dataset.value).toBe('none')
     await chooseAppSelect('工作区 MCP 权限','write')
     await chooseAppSelect('设置 MCP 权限','read')
-    expect(enable).not.toHaveBeenCalled();expect(element.textContent).toContain('未启用')
+    expect(enable).not.toHaveBeenCalled();expect(document.body.textContent).toContain('未启用')
     await click('启用只读');expect(enable).toHaveBeenLastCalledWith({scope:'read',workspaceScope:'write',settingsScope:'read'})
-    expect(element.textContent).toContain('当前文档只读');expect(element.textContent).toContain('工作区读写 · 应用设置只读')
+    expect(document.body.textContent).toContain('当前文档只读');expect(document.body.textContent).toContain('工作区读写 · 应用设置只读')
     await act(async()=>root.render(<div/>));await act(async()=>render())
     expect(appSelect('工作区 MCP 权限').dataset.value).toBe('none')
     expect(appSelect('设置 MCP 权限').dataset.value).toBe('none')
   })
   it('native gate errors show without claiming enabled',async()=>{
     const automation={status:async()=>({enabled:false,connectedClients:0,pendingRequests:0,journal:[]}),onStatus:()=>()=>{},enable:async()=>{throw Error('Permission declined')}}
-    await act(async()=>root.render(<AutomationDialog editor={editor} desktop={{automation} as unknown as DesktopBridge} onClose={()=>{}}/>));await click('启用读写');expect(element.querySelector('[role=alert]')?.textContent).toBe('Permission declined');expect(element.textContent).toContain('未启用')
+    await act(async()=>root.render(<AutomationDialog editor={editor} desktop={{automation} as unknown as DesktopBridge} onClose={()=>{}}/>));await click('启用读写');expect(document.body.querySelector('[role=alert]')?.textContent).toBe('Permission declined');expect(document.body.textContent).toContain('未启用')
   })
   it('ZIP contains real HTML CSS node map and explicit fidelity warnings',()=>{
     const result=exportDesignCode(editor.state.doc),files=unzipSync(codeExportZip(result));expect(strFromU8(files['index.html'])).toContain('你好 Hello');expect(strFromU8(files['styles.css'])).toContain('font-size')
@@ -96,19 +97,19 @@ describe('automation actual DOM controls (no browser/GPU)',()=>{
     vi.spyOn(URL,'revokeObjectURL').mockImplementation(()=>{})
     vi.spyOn(dom.window.HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
     await act(async()=>root.render(<AutomationDialog editor={editor} desktop={undefined} onClose={()=>{}}/>))
-    await click('导出完整 FD');expect(element.querySelector('[role=alert]')).toBeNull();expect(blobs).toHaveLength(1)
+    await click('导出完整 FD');expect(document.body.querySelector('[role=alert]')).toBeNull();expect(blobs).toHaveLength(1)
     const decoded=decodeDocumentBinary(new Uint8Array(await blobs[0].arrayBuffer())) as DesignDocument;expect(decoded.id).toBe(editor.state.doc.id);expect(Object.keys(decoded.nodes)).toEqual(Object.keys(editor.state.doc.nodes))
-    await click('导出 SVG');expect(element.querySelector('[role=alert]')).toBeNull();expect(await blobs[1].text()).toContain('<svg')
-    const before=editor.state.doc,bytes=encodeDocumentBinary(before),input=element.querySelector('input[type=file]')!
+    await click('导出 SVG');expect(document.body.querySelector('[role=alert]')).toBeNull();expect(await blobs[1].text()).toContain('<svg')
+    const before=editor.state.doc,bytes=encodeDocumentBinary(before),input=document.body.querySelector('input[type=file]')!
     Object.defineProperty(input,'files',{configurable:true,value:[{name:'fixture.fd',size:bytes.byteLength,arrayBuffer:async()=>bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength)}]})
     await act(async()=>input.dispatchEvent(new dom.window.Event('change',{bubbles:true})))
-    expect(element.querySelector('[role=alert]')).toBeNull();expect(Object.keys(editor.state.doc.nodes).length).toBeGreaterThan(Object.keys(before.nodes).length)
+    expect(document.body.querySelector('[role=alert]')).toBeNull();expect(Object.keys(editor.state.doc.nodes).length).toBeGreaterThan(Object.keys(before.nodes).length)
     editor.undo();expect(editor.state.doc).toBe(before)
   })
   it('issue #3024: the import file field shows the app trigger, not the browser control',async()=>{
     await act(async()=>root.render(<AutomationDialog editor={editor} desktop={undefined} onClose={()=>{}}/>))
-    const input=()=>element.querySelector<HTMLInputElement>('input[type=file]')!
-    const trigger=()=>element.querySelector<HTMLElement>('.automation-import-trigger')!
+    const input=()=>document.body.querySelector<HTMLInputElement>('input[type=file]')!
+    const trigger=()=>document.body.querySelector<HTMLElement>('.automation-import-trigger')!
     // The browser control ("Choose File" / "No file chosen") is never localised.
     // It stays in the DOM for the picker only.
     expect(input().className).toBe('sr-only')
@@ -117,7 +118,7 @@ describe('automation actual DOM controls (no browser/GPU)',()=>{
     expect(trigger().getAttribute('aria-hidden')).toBe('true')
     // The trigger and the input share one label, so activating the trigger opens the picker.
     expect(trigger().closest('label')).toBe(input().closest('label'))
-    expect(element.querySelectorAll('input[type=file]')).toHaveLength(1)
+    expect(document.body.querySelectorAll('input[type=file]')).toHaveLength(1)
 
     const mode=interfacePreference.getSnapshot().uiMode
     await act(async()=>interfacePreference.set({uiMode:mode,locale:'en'}))
@@ -141,7 +142,7 @@ describe('automation actual DOM controls (no browser/GPU)',()=>{
     vi.spyOn(dom.window.HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
     await act(async()=>root.render(<AutomationDialog editor={editor} desktop={{exportProductFile} as unknown as DesktopBridge} onClose={()=>{}}/>))
     await click('导出完整 FD')
-    expect(element.querySelector('[role=alert]')).toBeNull();expect(blobs).toHaveLength(0);expect(calls.map(call=>call.kind)).toEqual(['fd'])
+    expect(document.body.querySelector('[role=alert]')).toBeNull();expect(blobs).toHaveLength(0);expect(calls.map(call=>call.kind)).toEqual(['fd'])
     expect(calls[0].filename).toBe('design.fd')
     const fd=calls[0].bytes
     expect(validateProductExport('fd',fd).equals(Buffer.from(fd))).toBe(true)
@@ -150,7 +151,7 @@ describe('automation actual DOM controls (no browser/GPU)',()=>{
     const tampered=Uint8Array.from(fd);tampered[tampered.length-1]^=1
     expect(()=>validateProductExport('fd',tampered)).toThrow()
     await click('导出 HTML / 素材 ZIP')
-    expect(element.querySelector('[role=alert]')).toBeNull();expect(blobs).toHaveLength(0);expect(calls[1].kind).toBe('html-zip');expect(calls[1].filename).toBe('design-html.zip')
+    expect(document.body.querySelector('[role=alert]')).toBeNull();expect(blobs).toHaveLength(0);expect(calls[1].kind).toBe('html-zip');expect(calls[1].filename).toBe('design-html.zip')
     const zip=calls[1].bytes
     expect(validateProductExport('html-zip',zip).length).toBe(zip.byteLength)
     const files=unzipSync(zip)
@@ -166,7 +167,7 @@ describe('automation actual DOM controls (no browser/GPU)',()=>{
     const rejected=desktopText['zh-CN'].productExportRejected('html-zip')
     exportProductFile.mockResolvedValueOnce({status:'error',code:'PRODUCT_EXPORT_REJECTED',message:rejected})
     await click('导出 HTML / 素材 ZIP')
-    expect(element.querySelector('[role=alert]')?.textContent).toBe(rejected)
+    expect(document.body.querySelector('[role=alert]')?.textContent).toBe(rejected)
     expect(rejected).not.toContain('.fd')
     expect(desktopText['zh-CN'].rejectedDownload('.zip')).not.toContain('.fd')
     expect(desktopText['zh-CN'].rejectedDownload('.zip')).toContain('.zip')
@@ -180,9 +181,9 @@ describe('automation actual DOM controls (no browser/GPU)',()=>{
     vi.spyOn(dom.window.HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
     await act(async()=>root.render(<AutomationDialog editor={editor} desktop={{} as DesktopBridge} onClose={()=>{}}/>))
     await click('导出完整 FD')
-    expect(blobs).toHaveLength(0);expect(element.querySelector('[role=alert]')?.textContent).toContain('.fd')
+    expect(blobs).toHaveLength(0);expect(document.body.querySelector('[role=alert]')?.textContent).toContain('.fd')
     await click('导出 HTML / 素材 ZIP')
-    const alert=element.querySelector('[role=alert]')?.textContent??''
+    const alert=document.body.querySelector('[role=alert]')?.textContent??''
     expect(blobs).toHaveLength(0);expect(alert).toContain('ZIP');expect(alert).not.toContain('.fd')
   })
 
@@ -202,20 +203,20 @@ describe('automation actual DOM controls (no browser/GPU)',()=>{
     await act(async()=>root.render(<AutomationDialog editor={editor} desktop={undefined} onClose={()=>{}}/>))
     expect(appSelect('HTML 转化范围').dataset.value).toBe('selection')
     await click('预览 HTML')
-    expect(element.querySelector('[role=alert]')).toBeNull()
-    const iframe=element.querySelector('iframe')!
+    expect(document.body.querySelector('[role=alert]')).toBeNull()
+    const iframe=document.body.querySelector('iframe')!
     expect(iframe.srcdoc).toContain('Hero Card')
     expect(iframe.srcdoc).toContain('transform:matrix(1,0,0,1,0,0)')
     expect(iframe.srcdoc).toContain('.design-scene{width:320px;height:200px;')
     await click('导出 HTML / 素材 ZIP')
-    expect(element.querySelector('[role=alert]')).toBeNull();expect(blobs).toHaveLength(1)
+    expect(document.body.querySelector('[role=alert]')).toBeNull();expect(blobs).toHaveLength(1)
     const files=unzipSync(new Uint8Array(await blobs[0].arrayBuffer()))
     expect(strFromU8(files['index.html'])).toContain('Hero Card')
     const manifest=JSON.parse(strFromU8(files['design-manifest.json']))
     expect(Object.keys(manifest.nodeIdMap)).toEqual([card.id,a.id,b.id])
     await chooseAppSelect('HTML 转化范围','page')
     await click('预览 HTML')
-    expect(element.querySelector('[role=alert]')?.textContent).toContain('maxNodes')
+    expect(document.body.querySelector('[role=alert]')?.textContent).toContain('maxNodes')
   })
 
   it('reads and saves SQLite audit preferences only on explicit interaction',async()=>{
@@ -236,11 +237,11 @@ describe('automation actual DOM controls (no browser/GPU)',()=>{
     await click('读取记录设置')
     expect(button('取消当前操作')).toBeTruthy()
     await click('取消当前操作')
-    expect(element.querySelector('[role=alert]')).toBeNull()
-    expect([...element.querySelectorAll('button')].some(b=>b.textContent==='取消当前操作')).toBe(false)
+    expect(document.body.querySelector('[role=alert]')).toBeNull()
+    expect([...document.body.querySelectorAll('button')].some(b=>b.textContent==='取消当前操作')).toBe(false)
     await act(async()=>{release(config);await Promise.resolve()})
-    expect(element.querySelector<HTMLInputElement>('input[type=number]')).toBeNull()
-    expect(element.querySelector('[role=alert]')).toBeNull()
+    expect(document.body.querySelector<HTMLInputElement>('input[role=spinbutton][aria-label="保留天数"]')).toBeNull()
+    expect(document.body.querySelector('[role=alert]')).toBeNull()
   })
 
   it('preview stylesheet cannot terminate its style tag',()=>{const r=exportDesignCode(editor.state.doc);r.css+='\n/* </style><script>bad()</script> */';const html=sandboxedCodePreview(r);expect(html).not.toContain('<script>');expect(html.match(/<\/style>/g)).toHaveLength(1)})
@@ -251,12 +252,12 @@ describe('automation actual DOM controls (no browser/GPU)',()=>{
     vi.spyOn(URL,'revokeObjectURL').mockImplementation(()=>{})
     vi.spyOn(dom.window.HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
     await act(async()=>root.render(<AutomationDialog editor={editor} desktop={undefined} onClose={()=>{}}/>))
-    await click('导出 Sketch');expect(element.querySelector('[role=alert]')).toBeNull();expect(blobs).toHaveLength(1)
-    const bytes=new Uint8Array(await blobs[0].arrayBuffer()),entries=unzipSync(bytes);expect(entries['document.json']).toBeDefined();expect(element.textContent).toContain('lossless')
-    const before=editor.state.doc,input=element.querySelector('input[type=file]')!
+    await click('导出 Sketch');expect(document.body.querySelector('[role=alert]')).toBeNull();expect(blobs).toHaveLength(1)
+    const bytes=new Uint8Array(await blobs[0].arrayBuffer()),entries=unzipSync(bytes);expect(entries['document.json']).toBeDefined();expect(document.body.textContent).toContain('lossless')
+    const before=editor.state.doc,input=document.body.querySelector('input[type=file]')!
     Object.defineProperty(input,'files',{configurable:true,value:[{name:'fixture.sketch',size:bytes.byteLength,arrayBuffer:async()=>bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength)}]})
     await act(async()=>input.dispatchEvent(new dom.window.Event('change',{bubbles:true})))
-    expect(element.querySelector('[role=alert]')).toBeNull();expect(Object.keys(editor.state.doc.nodes).length).toBeGreaterThan(Object.keys(before.nodes).length);expect(element.textContent).toContain('warnings')
+    expect(document.body.querySelector('[role=alert]')).toBeNull();expect(Object.keys(editor.state.doc.nodes).length).toBeGreaterThan(Object.keys(before.nodes).length);expect(document.body.textContent).toContain('warnings')
     editor.undo();expect(editor.state.doc).toBe(before)
   })
 

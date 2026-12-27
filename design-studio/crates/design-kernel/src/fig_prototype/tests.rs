@@ -653,3 +653,343 @@ fn media_hit_media_end_swap_with_and_animation_bridge_roundtrip() {
     let reopened = crate::binfmt::decode(&encoded).unwrap();
     assert_eq!(reopened.prototype, doc.prototype);
 }
+
+#[test]
+fn canvas_device_preset_applies_only_to_top_level_and_section_frames() {
+    let mut doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 39,
+        "id": "d-device-scope",
+        "name": "Device Scope",
+        "pages": [{
+            "id": "fig-0-1",
+            "name": "Page",
+            "background": "#ffffff",
+            "children": ["screen-1", "sec-1"]
+        }],
+        "nodes": {
+            "screen-1": {
+                "id": "screen-1",
+                "kind": "frame",
+                "name": "Screen 1",
+                "width": 162.0,
+                "height": 197.0,
+                "children": ["nested-card"]
+            },
+            "nested-card": {
+                "id": "nested-card",
+                "kind": "frame",
+                "name": "Nested Card",
+                "width": 120.0,
+                "height": 80.0,
+                "children": ["nested-btn"]
+            },
+            "nested-btn": {
+                "id": "nested-btn",
+                "kind": "frame",
+                "name": "Nested Button",
+                "width": 60.0,
+                "height": 28.0
+            },
+            "sec-1": {
+                "id": "sec-1",
+                "kind": "section",
+                "name": "Flow Section",
+                "width": 300.0,
+                "height": 300.0,
+                "children": ["section-screen"]
+            },
+            "section-screen": {
+                "id": "section-screen",
+                "kind": "frame",
+                "name": "Section Screen",
+                "width": 162.0,
+                "height": 197.0,
+                "children": ["section-nested-card"]
+            },
+            "section-nested-card": {
+                "id": "section-nested-card",
+                "kind": "frame",
+                "name": "Section Nested Card",
+                "width": 100.0,
+                "height": 50.0
+            }
+        }
+    }))
+    .unwrap();
+
+    let mut records = BTreeMap::new();
+    records.insert(
+        "fig-0-1".into(),
+        json!({
+            "guid": {"sessionID": 0, "localID": 1},
+            "type": "CANVAS",
+            "prototypeDevice": {
+                "type": "PRESET",
+                "presetIdentifier": "APPLE_WATCH_40MM",
+                "rotation": "CCW_90"
+            }
+        }),
+    );
+
+    install_fig_prototype(&mut doc, &records);
+
+    for top in ["screen-1", "section-screen"] {
+        assert_eq!(
+            doc.nodes[top].bindings.get("prototypeDevicePreset").map(String::as_str),
+            Some("apple-watch-40mm"),
+            "{top} should receive canvas device preset"
+        );
+        assert_eq!(
+            doc.nodes[top]
+                .bindings
+                .get("prototypeDeviceOrientation")
+                .map(String::as_str),
+            Some("landscape"),
+            "{top} should receive canvas device orientation"
+        );
+    }
+    for nested in ["nested-card", "nested-btn", "sec-1", "section-nested-card"] {
+        assert!(
+            !doc.nodes[nested].bindings.contains_key("prototypeDevicePreset"),
+            "{nested} must not inherit canvas prototypeDevicePreset"
+        );
+        assert!(
+            !doc.nodes[nested]
+                .bindings
+                .contains_key("prototypeDeviceOrientation"),
+            "{nested} must not inherit canvas prototypeDeviceOrientation"
+        );
+    }
+}
+
+#[test]
+fn prototype_overrides_resolve_nested_component_key_paths_without_outer_fallback() {
+    let hover_override = json!([{
+        "event": {"interactionType": "ON_HOVER", "interactionMaintained": true},
+        "actions": [{
+            "connectionType": "INTERNAL_NODE",
+            "navigationType": "CHANGE_TO",
+            "transitionNodeID": "btn-hover",
+            "transitionType": "DISSOLVE",
+            "transitionDuration": 0.15
+        }]
+    }]);
+
+    let mut doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 39,
+        "id": "d-override-hover",
+        "name": "Override Hover Target",
+        "pages": [{
+            "id": "page-1",
+            "name": "Page",
+            "background": "#ffffff",
+            "children": ["master-comp", "btn-set", "inst-1", "inst-unmaterialized", "inst-origin"]
+        }],
+        "nodes": {
+            "master-comp": {
+                "id": "master-comp",
+                "kind": "frame",
+                "name": "Card Master",
+                "width": 320.0,
+                "height": 200.0,
+                "component": {"slots": {}, "variants": {}, "properties": {}},
+                "children": ["tmpl-btn", "card-trigger"]
+            },
+            "tmpl-btn": {
+                "id": "tmpl-btn",
+                "kind": "frame",
+                "name": "Button Slot",
+                "width": 100.0,
+                "height": 40.0,
+                "componentKey": "btn-slot",
+                "instance": {"componentId": "btn-default", "overrides": {}}
+            },
+            "card-trigger": {
+                "id": "card-trigger",
+                "kind": "frame",
+                "name": "Card Trigger",
+                "width": 80.0,
+                "height": 30.0,
+                "componentKey": "card-trigger"
+            },
+            "master-comp-hover": {
+                "id": "master-comp-hover",
+                "kind": "frame",
+                "name": "Card Master Hover",
+                "width": 320.0,
+                "height": 200.0,
+                "component": {"slots": {}, "variants": {}, "properties": {}}
+            },
+            "btn-set": {
+                "id": "btn-set",
+                "kind": "frame",
+                "name": "Button Set",
+                "width": 240.0,
+                "height": 80.0,
+                "componentSet": true,
+                "children": ["btn-default", "btn-hover", "btn-alt"]
+            },
+            "btn-default": {
+                "id": "btn-default",
+                "kind": "frame",
+                "name": "State=Default",
+                "width": 100.0,
+                "height": 40.0,
+                "component": {"slots": {}, "variants": {"State": "Default"}, "properties": {}},
+                "children": ["btn-hit-rect"]
+            },
+            "btn-hit-rect": {
+                "id": "btn-hit-rect",
+                "kind": "rectangle",
+                "name": "Hit Rect",
+                "width": 100.0,
+                "height": 40.0,
+                "componentKey": "hit-rect"
+            },
+            "btn-hover": {
+                "id": "btn-hover",
+                "kind": "frame",
+                "name": "State=Hover",
+                "width": 100.0,
+                "height": 40.0,
+                "component": {"slots": {}, "variants": {"State": "Hover"}, "properties": {}}
+            },
+            "btn-alt": {
+                "id": "btn-alt",
+                "kind": "frame",
+                "name": "State=Alt",
+                "width": 100.0,
+                "height": 40.0,
+                "component": {"slots": {}, "variants": {"State": "Alt"}, "properties": {}}
+            },
+            "inst-1": {
+                "id": "inst-1",
+                "kind": "frame",
+                "name": "Card Instance",
+                "width": 320.0,
+                "height": 200.0,
+                "children": ["inst-btn"],
+                "instance": {
+                    "componentId": "master-comp",
+                    "overrides": {
+                        "btn-slot": {"prototypeInteractions": hover_override},
+                        "missing-slot": {"prototypeInteractions": hover_override},
+                        "card-trigger": {
+                            "prototypeInteractions": [{
+                                "event": {"interactionType": "ON_HOVER", "interactionMaintained": true},
+                                "actions": [{
+                                    "connectionType": "INTERNAL_NODE",
+                                    "navigationType": "CHANGE_TO",
+                                    "transitionNodeID": "master-comp-hover",
+                                    "transitionType": "DISSOLVE",
+                                    "transitionDuration": 0.15
+                                }]
+                            }]
+                        }
+                    }
+                }
+            },
+            "inst-btn": {
+                "id": "inst-btn",
+                "kind": "frame",
+                "name": "Button Instance",
+                "width": 100.0,
+                "height": 40.0,
+                "componentKey": "btn-slot",
+                "instance": {"componentId": "btn-default", "overrides": {}}
+            },
+            "inst-unmaterialized": {
+                "id": "inst-unmaterialized",
+                "kind": "frame",
+                "name": "Unmaterialized Card Instance",
+                "width": 320.0,
+                "height": 200.0,
+                "instance": {
+                    "componentId": "master-comp",
+                    "overrides": {
+                        "btn-slot": {"prototypeInteractions": hover_override},
+                        "btn-slot/hit-rect": {"prototypeInteractions": hover_override}
+                    }
+                }
+            },
+            "inst-origin": {
+                "id": "inst-origin",
+                "kind": "frame",
+                "name": "Origin Card Instance",
+                "width": 320.0,
+                "height": 200.0,
+                "children": ["inst-origin__btn-slot"],
+                "instance": {
+                    "componentId": "master-comp",
+                    "overrides": {
+                        "btn-slot": {
+                            "swapComponent": "btn-alt",
+                            "prototypeInteractions": hover_override
+                        }
+                    }
+                }
+            },
+            "inst-origin__btn-slot": {
+                "id": "inst-origin__btn-slot",
+                "kind": "frame",
+                "name": "Materialized Button",
+                "width": 100.0,
+                "height": 40.0,
+                "instanceOrigin": {
+                    "owner": "inst-origin",
+                    "key": "btn-slot",
+                    "source": "tmpl-btn"
+                },
+                "instance": {"componentId": "btn-alt", "overrides": {}}
+            }
+        }
+    }))
+    .unwrap();
+
+    let records = BTreeMap::new();
+    let notes = install_fig_prototype_overrides(&mut doc, &records);
+    assert!(notes.is_empty(), "unexpected override notes: {notes:?}");
+
+    let end_target = |inst_id: &str, path: &str| -> Option<String> {
+        let raw = doc.nodes[inst_id]
+            .instance
+            .as_ref()
+            .unwrap()
+            .overrides
+            .get(path)
+            .and_then(|f| f.get("prototypeInteractions"))
+            .unwrap();
+        let items: Vec<Interaction> = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].trigger, "while-hovering");
+        items[0]
+            .end_actions
+            .as_ref()
+            .and_then(|actions| actions.first())
+            .and_then(|action| action.target.clone())
+    };
+
+    // Materialized nested instance resolves to its own variant ("btn-default"), never outer "master-comp".
+    assert_eq!(end_target("inst-1", "btn-slot").as_deref(), Some("btn-default"));
+    // Unresolved bogus override path fails closed (no end_actions pointing to outer "master-comp").
+    assert_eq!(end_target("inst-1", "missing-slot"), None);
+    // Direct non-instance child inside master-comp still returns to "master-comp".
+    assert_eq!(
+        end_target("inst-1", "card-trigger").as_deref(),
+        Some("master-comp")
+    );
+    // Unmaterialized template walk (both single-segment and multi-segment child inside nested instance).
+    assert_eq!(
+        end_target("inst-unmaterialized", "btn-slot").as_deref(),
+        Some("btn-default")
+    );
+    assert_eq!(
+        end_target("inst-unmaterialized", "btn-slot/hit-rect").as_deref(),
+        Some("btn-default")
+    );
+    // Materialized instance_origin child + swapComponent resolves to swapped variant "btn-alt".
+    assert_eq!(
+        end_target("inst-origin", "btn-slot").as_deref(),
+        Some("btn-alt")
+    );
+}

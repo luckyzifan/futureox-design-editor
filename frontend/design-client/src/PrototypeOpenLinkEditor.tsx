@@ -2,17 +2,31 @@ import { useEffect, useRef, useState } from 'react'
 import { pendingEditsChanged, registerPendingEdit } from './pending-edits'
 import { isSafePrototypeUrl, normalizeSafePrototypeUrl } from './prototype'
 
+type SelectionAwareEditor = {
+  subscribe?: (listener: () => void) => () => void
+  state?: { selection?: readonly string[]; page?: string }
+  sessionGeneration?: number
+}
+
+function editorContextKey(editor: object | undefined): string {
+  const candidate = editor as SelectionAwareEditor | undefined
+  if (!candidate?.state) return ''
+  const selection = Array.isArray(candidate.state.selection) ? candidate.state.selection.join(',') : ''
+  return `${candidate.sessionGeneration ?? 0}\u0000${candidate.state.page ?? ''}\u0000${selection}`
+}
+
 /** Draft-first URL editor: intermediate empty or incomplete text stays local
  * and never reaches the atomic prototype validator. Blur/Enter/pending-edit
  * boundaries commit only a safe external URL; a rejected commit keeps the
  * draft and reports the error. */
-export function PrototypeOpenLinkEditor({ editor, url, openInNewTab, urlLabel, newTabLabel, disabled = false, tr, onCommit, onOpenInNewTabChange }: {
+export function PrototypeOpenLinkEditor({ editor, url, openInNewTab, urlLabel, newTabLabel, disabled = false, resetKey, tr, onCommit, onOpenInNewTabChange }: {
   editor?: object
   url: string | undefined
   openInNewTab: boolean | undefined
   urlLabel: string
   newTabLabel: string
   disabled?: boolean
+  resetKey?: string | number
   tr: (source: string) => string
   /** Returns an error message when the document rejected the commit. */
   onCommit: (url: string) => string | undefined
@@ -23,19 +37,56 @@ export function PrototypeOpenLinkEditor({ editor, url, openInNewTab, urlLabel, n
   const inputRef = useRef<HTMLInputElement>(null)
   const draftRef = useRef(draft)
   const urlRef = useRef(url ?? '')
+  const propUrlRef = useRef(url ?? '')
+  const disabledRef = useRef(disabled)
   const skipBlurCommitRef = useRef(false)
+  const lastEditorKeyRef = useRef(editorContextKey(editor))
   draftRef.current = draft
   urlRef.current = url ?? ''
+  propUrlRef.current = url ?? ''
+  disabledRef.current = disabled
   useEffect(() => {
     const next = url ?? ''
     urlRef.current = next
     draftRef.current = next
+    lastEditorKeyRef.current = editorContextKey(editor)
     setDraft(next)
     setError('')
     if (editor) pendingEditsChanged(editor)
-  }, [editor, url])
+  }, [editor, url, resetKey])
+  useEffect(() => {
+    if (!disabled) return
+    const next = urlRef.current
+    draftRef.current = next
+    setDraft(next)
+    setError('')
+    if (editor) pendingEditsChanged(editor)
+  }, [disabled, editor])
+  useEffect(() => {
+    const candidate = editor as SelectionAwareEditor | undefined
+    if (!candidate || typeof candidate.subscribe !== 'function') return
+    lastEditorKeyRef.current = editorContextKey(editor)
+    return candidate.subscribe(() => {
+      const nextKey = editorContextKey(editor)
+      if (nextKey === lastEditorKeyRef.current) return
+      lastEditorKeyRef.current = nextKey
+      const next = propUrlRef.current
+      urlRef.current = next
+      draftRef.current = next
+      setDraft(next)
+      setError('')
+      pendingEditsChanged(candidate)
+    })
+  }, [editor])
   const commit = (): boolean => {
-    if (disabled) return false
+    if (disabledRef.current) {
+      const next = urlRef.current
+      draftRef.current = next
+      setDraft(next)
+      setError('')
+      if (editor) pendingEditsChanged(editor)
+      return true
+    }
     const normalized = normalizeSafePrototypeUrl(draftRef.current)
     if (!normalized || !isSafePrototypeUrl(normalized)) {
       setError('Invalid external prototype URL or target')
@@ -63,7 +114,7 @@ export function PrototypeOpenLinkEditor({ editor, url, openInNewTab, urlLabel, n
   const commitRef = useRef(commit)
   commitRef.current = commit
   useEffect(() => editor ? registerPendingEdit(editor, {
-    dirty: () => draftRef.current !== urlRef.current,
+    dirty: () => !disabledRef.current && draftRef.current !== urlRef.current,
     ownsTarget: target => target === inputRef.current,
     commit: () => commitRef.current(),
   }) : undefined, [editor])
@@ -79,6 +130,7 @@ export function PrototypeOpenLinkEditor({ editor, url, openInNewTab, urlLabel, n
         value={draft}
         aria-invalid={error ? true : undefined}
         onChange={(ev) => {
+          if (disabled) return
           const next = ev.target.value
           draftRef.current = next
           setDraft(next)
@@ -90,7 +142,7 @@ export function PrototypeOpenLinkEditor({ editor, url, openInNewTab, urlLabel, n
             skipBlurCommitRef.current = false
             return
           }
-          if (draftRef.current === urlRef.current && urlRef.current !== '') return
+          if (disabled || draftRef.current === urlRef.current) return
           commit()
         }}
         onKeyDown={(ev) => {
@@ -118,7 +170,7 @@ export function PrototypeOpenLinkEditor({ editor, url, openInNewTab, urlLabel, n
           data-testid="prototype-open-link-new-tab"
           disabled={disabled}
           checked={openInNewTab !== false}
-          onChange={(ev) => onOpenInNewTabChange(ev.target.checked)}
+          onChange={(ev) => { if (!disabled) onOpenInNewTabChange(ev.target.checked) }}
         />
         {newTabLabel}
       </label>

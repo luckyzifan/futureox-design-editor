@@ -216,7 +216,16 @@ const english: Readonly<Record<string, string>> = Object.freeze({
   "不支持的文件格式；支持 .fd、.sketch、.fig、.svg、.svgz、.pdf、.json 以及 PNG、JPEG、WebP、GIF、TIFF 图片": "Unsupported file format. Supported formats: .fd, .sketch, .fig, .svg, .svgz, .pdf, .json, and PNG, JPEG, WebP, GIF, TIFF images.",
   "四舍五入到像素": "Round to Pixel",
   "贴合像素边界": "Fit Selection to Pixel Bounds",
-  "层叠布局控制所选图层的位置，无法单独对齐到像素": "Stack layout controls the position of selected layers and cannot be individually aligned to pixels."
+  "层叠布局控制所选图层的位置，无法单独对齐到像素": "Stack layout controls the position of selected layers and cannot be individually aligned to pixels.",
+  "当前页面为受保护的只读组件库页面，当前页图层不可修改。": "This page is a protected read-only library page. Layers on this page cannot be modified.",
+  "此历史快照不包含可预览的页面。": "This snapshot has no previewable pages.",
+  "缓入缓出": "Ease In-Out",
+  "缓出": "Ease Out",
+  "缓入": "Ease In",
+  "利落": "Snappy",
+  "过冲": "Overshoot",
+  "柔和": "Gentle",
+  "弹性": "Bouncy"
 })
 const chineseError: Readonly<Record<string, string>> = Object.freeze({
   'Invalid external prototype URL or target': '无效的外部原型链接或目标',

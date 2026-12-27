@@ -296,7 +296,7 @@ export function useModalEscape(active: boolean, close: () => void) {
   const latest = useRef(close)
   latest.current = close
   useEffect(() => {
-    if (!active) return
+    if (!active || typeof window === 'undefined') return
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
       event.preventDefault()
@@ -350,13 +350,23 @@ export function menuOverlayOwnsEscape(): boolean {
     .some(element => !element.closest('details:not([open]), [hidden], [inert], [aria-hidden="true"]'))
 }
 
+function modalElementHidden(element: HTMLElement): boolean {
+  if (element.closest('[hidden], [inert], [aria-hidden="true"]')) return true
+  for (let current: HTMLElement | null = element; current; current = current.parentElement) {
+    if (current.style?.display === 'none') return true
+  }
+  return false
+}
+
 export function modalOwnsKeyboard(target: EventTarget | null) {
   const element = target as HTMLElement | null
   const container = element?.closest?.('[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[aria-haspopup="listbox"][aria-expanded="true"],details[open] .sketch-layer-filter-options')
   const closedDisclosureMenu = container?.getAttribute?.('role') === 'menu' &&
     !!container.closest?.('details:not([open])')
-  return (!!container && !closedDisclosureMenu) ||
-    (typeof document !== 'undefined' && !!document.querySelector('[aria-modal="true"]'))
+  const hasVisibleAriaModal = typeof document !== 'undefined' &&
+    typeof document.querySelectorAll === 'function' &&
+    [...document.querySelectorAll<HTMLElement>('[aria-modal="true"]')].some(el => !modalElementHidden(el))
+  return (!!container && !closedDisclosureMenu) || hasVisibleAriaModal
 }
 
 export function wrapModalTabFocus(

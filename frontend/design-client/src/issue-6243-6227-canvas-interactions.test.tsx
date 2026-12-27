@@ -124,7 +124,7 @@ test('#6227 pointercancel clears smart guides and stops pending edge auto-scroll
 
 test('#6227 Escape cancels image crop drag, clears overlay, and releases pointer capture', async () => {
   const image = node('rectangle', 100, 100, 200, 150)
-  image.fills = [{ ...paint('#ffffff'), kind: 'image', image: 'data:image/png;base64,AA==', fit: 'cover' }]
+  image.fills = [{ ...paint('#ffffff'), kind: 'image', image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', fit: 'cover' }]
   await render([image])
   const { captured, released } = trackCapture()
   await flushFrames()

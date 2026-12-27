@@ -1,8 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { screenToWorld, type CanvasCamera } from './canvas-camera'
 import { useInterfacePreferences } from './interface-preference'
-import { isolateModalBackground } from './modal-keyboard'
+import { isCompositionKey, useModalOwnership, wrapModalTabFocus } from './modal-keyboard'
 import type { Bounds, Point } from './model'
 import type { Editor } from './engine'
 
@@ -18,16 +18,12 @@ export function ExportRegionPicker({ editor, canvas, english, onPick, onCancel }
   const { uiMode } = useInterfacePreferences()
   const overlay = useRef<HTMLDivElement>(null)
   const drag = useRef<Drag | null>(null)
+  const onCancelRef = useRef(onCancel)
+  onCancelRef.current = onCancel
   const [rect, setRect] = useState<Bounds>()
   const [liveRegion, setLiveRegion] = useState<Bounds>()
-  useLayoutEffect(() => {
-    const root = overlay.current
-    if (!root) return
-    const restoreBackground = isolateModalBackground(root)
-    root.focus({ preventScroll: true })
-    return restoreBackground
-  }, [])
-  const cancelDrag = (pointerId?: number) => {
+  useModalOwnership(overlay, overlay)
+  const cancelDrag = useCallback((pointerId?: number) => {
     const current = drag.current
     if (!current || (pointerId !== undefined && current.pointerId !== pointerId)) return
     drag.current = null
@@ -37,7 +33,20 @@ export function ExportRegionPicker({ editor, canvas, english, onPick, onCancel }
     }
     setRect(undefined)
     setLiveRegion(undefined)
-  }
+  }, [])
+  useEffect(() => {
+    const startPage = editor.state.page
+    const startSession = editor.sessionGeneration
+    let cancelled = false
+    return editor.subscribe(() => {
+      if (cancelled) return
+      if (editor.state.page !== startPage || editor.sessionGeneration !== startSession) {
+        cancelled = true
+        cancelDrag()
+        onCancelRef.current()
+      }
+    })
+  }, [editor, cancelDrag])
   useEffect(() => {
     const onBlur = () => cancelDrag()
     window.addEventListener('blur', onBlur)
@@ -45,17 +54,21 @@ export function ExportRegionPicker({ editor, canvas, english, onPick, onCancel }
       window.removeEventListener('blur', onBlur)
       drag.current = null
     }
-  }, [])
+  }, [cancelDrag])
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
-      if(event.key !== 'Escape') return
+      if (event.key !== 'Escape' || event.defaultPrevented || event.repeat || isCompositionKey(event)) return
       event.preventDefault()
       event.stopImmediatePropagation()
-      onCancel()
+      if (drag.current) {
+        cancelDrag()
+        return
+      }
+      onCancelRef.current()
     }
     window.addEventListener('keydown', escape, true)
     return () => window.removeEventListener('keydown', escape, true)
-  }, [onCancel])
+  }, [cancelDrag])
   function point(event: React.PointerEvent<HTMLDivElement>) {
     const box = event.currentTarget.getBoundingClientRect()
     return { x: Math.max(0, Math.min(box.width, event.clientX - box.left)), y: Math.max(0, Math.min(box.height, event.clientY - box.top)) }
@@ -74,6 +87,12 @@ export function ExportRegionPicker({ editor, canvas, english, onPick, onCancel }
     ? `${liveRegion.width} × ${liveRegion.height} px`
     : ''
   return createPortal(<div ref={overlay} tabIndex={-1} role="dialog" aria-modal="true" aria-label={english?'Draw export region':'框选导出区域'} className="export-region-picker" data-ui-mode={uiMode}
+    onKeyDown={event => {
+      if (event.key === 'Tab') {
+        event.stopPropagation()
+        wrapModalTabFocus(event.nativeEvent, overlay.current)
+      }
+    }}
     onWheel={event=>event.stopPropagation()} onClick={event=>event.stopPropagation()} onDoubleClick={event=>event.stopPropagation()}
     onPointerDown={event=>{
       event.stopPropagation()

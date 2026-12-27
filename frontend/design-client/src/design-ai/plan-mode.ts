@@ -9,6 +9,7 @@
  */
 import type { Editor } from '../engine'
 import type { InterfaceLocale } from '../interface-preference'
+import { commitPendingEdits } from '../pending-edits'
 import {
   applyAgentOperations,
   explainApplyFailure,
@@ -17,6 +18,7 @@ import {
 } from './apply-operations'
 import { captureCanvasSnapshot, diffCanvasSnapshots, type DesignChangeItem } from './design-changes'
 import type { TaskPlanState, TaskPlanStep } from './mcp-tool-bridge'
+import { aiWriteBlocked } from './write-access'
 
 export const MAX_PLAN_STEP_TITLE = 500
 export const MAX_PLAN_CONSTRAINTS = 12
@@ -46,6 +48,9 @@ type PlanModeCopy = {
   executionFooter: string
   executedMessage: (title: string, count: number) => string
   blockedMessage: string
+  stalePlanMessage: string
+  readOnlyMessage: string
+  pendingEditMessage: string
 }
 
 const PLAN_MODE_COPY: Readonly<Record<InterfaceLocale, PlanModeCopy>> = {
@@ -60,6 +65,9 @@ const PLAN_MODE_COPY: Readonly<Record<InterfaceLocale, PlanModeCopy>> = {
     executionFooter: '只修改计划涵盖的内容；若某项无法执行，请说明原因，不要部分写入。',
     executedMessage: (title, count) => `已按批准的计划「${title}」执行 ${count} 处画布变更，可用一次撤销恢复。`,
     blockedMessage: '这张计划没有可执行的步骤。',
+    stalePlanMessage: '计划内容已变更，旧的暂存操作已失效，请重新生成计划后再执行。',
+    readOnlyMessage: '当前页面或文档处于只读模式，无法执行计划修改。',
+    pendingEditMessage: '请先完成当前输入或操作，再执行计划修改。',
   },
   en: {
     pendingTitle: 'Pending edit plan',
@@ -72,6 +80,9 @@ const PLAN_MODE_COPY: Readonly<Record<InterfaceLocale, PlanModeCopy>> = {
     executionFooter: 'Edit only what the plan covers; if a step cannot be completed, explain why instead of partially writing.',
     executedMessage: (title, count) => `Executed the approved plan “${title}” (${count} canvas ${count === 1 ? 'change' : 'changes'}); one Undo restores it.`,
     blockedMessage: 'This plan has no executable steps.',
+    stalePlanMessage: 'The plan was modified after its operations were staged; regenerate the plan before executing.',
+    readOnlyMessage: 'This page or document is read-only; the planned edits cannot be applied.',
+    pendingEditMessage: 'Finish the current edit or interaction before executing the plan.',
   },
 }
 
@@ -124,10 +135,22 @@ export async function executeApprovedLocalPlan(
 ): Promise<ApprovedLocalPlanOutcome> {
   const copy = PLAN_MODE_COPY[locale]
   if (!pending.operations.length) return { ok: false, reason: copy.blockedMessage }
+  if (pending.planUpdatedAt !== plan.updatedAt) {
+    return { ok: false, reason: copy.stalePlanMessage }
+  }
+  if (editor.readOnly || aiWriteBlocked(editor)) {
+    return { ok: false, reason: editor.readOnlyMessage || copy.readOnlyMessage }
+  }
+  if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) {
+    return { ok: false, reason: copy.pendingEditMessage }
+  }
+  if (editor.readOnly || aiWriteBlocked(editor)) {
+    return { ok: false, reason: editor.readOnlyMessage || copy.readOnlyMessage }
+  }
   const before = captureCanvasSnapshot(editor)
   const label = plan.title.trim().slice(0, 120) || copy.pendingTitle
   const applied = await applyAgentOperations(editor, pending.operations, label, pending.mutationId, pending.fence)
-  if (!applied.ok) return { ok: false, reason: explainApplyFailure(applied.error) }
+  if (!applied.ok) return { ok: false, reason: explainApplyFailure(applied.error, locale) }
   const diff = diffCanvasSnapshots(before, captureCanvasSnapshot(editor), 'local-rules')
   return { ok: true, diff }
 }

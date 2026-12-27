@@ -260,8 +260,15 @@ test('an explicitly cleared frame selection stays empty across page order and sc
   await act(async () => {
     document.querySelector<HTMLButtonElement>('[data-testid="export-frames-pdf-scope-menu"] [role="option"][data-value="all-pages"]')!.click()
   })
+  // Switching scope selects the eligible frames in the newly chosen scope (#7746).
+  expect(checkedCount()).toBe(3)
+  expect(submit.disabled).toBe(false)
+  expect(dialog.contains(document.activeElement)).toBe(true)
+
+  await act(async () => { findButton('Clear').click() })
   expect(checkedCount()).toBe(0)
   expect(submit.disabled).toBe(true)
+  expect(document.activeElement).toBe(findButton('Select all'))
 
   await act(async () => { findButton('Select all').click() })
   expect(checkedCount()).toBe(3)

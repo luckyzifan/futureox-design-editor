@@ -267,7 +267,7 @@ test('get_selection reads ids and summarizes at most the requested nodes', async
   const selected = ok(await api.callTool('get_selection', {}, {}))
   assert.deepEqual(selected.result.ids, ['a', 'b'])
   assert.deepEqual(selected.result.nodes.map(node => node.id), ['a', 'b'])
-  assert.deepEqual(calls.map(call => call.method), ['selection.get', 'node.get', 'node.get'])
+  assert.deepEqual(calls.map(call => call.method), ['selection.get', 'document.get', 'node.get', 'node.get'])
 })
 
 test('a packaged stdio session assertion must match the authenticated grant', async () => {

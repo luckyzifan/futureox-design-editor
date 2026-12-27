@@ -189,7 +189,7 @@ function tokenParts(name: string, code: LibraryTokenExportErrorCode): string[] {
   const parts = name.split('/')
   if (!parts.length) fail(code, 'name')
   for (const part of parts) {
-    if (!part || part.startsWith('$') || part.includes('{') || part.includes('}') || unsafeKeys.has(part))
+    if (!part || part.startsWith('$') || part.includes('.') || part.includes('{') || part.includes('}') || unsafeKeys.has(part))
       fail(code, name)
   }
   return parts
@@ -550,24 +550,27 @@ function encodeVariables(
           targetVar.hiddenFromPublishing === true ||
           targetCollection?.hiddenFromPublishing === true
         )
+        let resolvedAliasValue: unknown
+        try {
+          const activeModes = { ...system.activeModes, [target.collectionId]: mode }
+          resolvedAliasValue = resolveVariableValue(system, alias, activeModes, new Set<string>([id]), target.collectionId)
+        } catch {
+          fail('variable-alias-invalid', alias)
+        }
         if (exported.has(alias)) {
           type = dtcgTypeForVariable(variable.kind, raw, system, target, mode)
           value = `{variables.${mode}.${targetParts.join('.')}}`
           extensions['com.futureox.alias'] = { variableId: alias, collectionId: targetVar.collection }
         } else if (targetHidden) {
-          let resolved: unknown
-          try {
-            const activeModes = { ...system.activeModes, [target.collectionId]: mode }
-            resolved = resolveVariableValue(system, alias, activeModes, new Set<string>(), target.collectionId)
-          } catch {
-            fail('variable-alias-invalid', alias)
-          }
-          const encoded = encodeVariableLiteral(variable.kind, resolved, managed, variable.name)
+          const encoded = encodeVariableLiteral(variable.kind, resolvedAliasValue, managed, variable.name)
           type = encoded.type
           value = encoded.value
         } else {
-          if (!targetCollection || typeof targetCollection.name !== 'string' || !targetCollection.name ||
-              /[.{}$]/.test(targetCollection.name))
+          if (!targetCollection || typeof targetCollection.name !== 'string' || !targetCollection.name.trim() ||
+              utf8ByteLength(targetCollection.name) > 512 ||
+              targetCollection.name.startsWith('$') ||
+              unsafeKeys.has(targetCollection.name) ||
+              /[./{}$\u0000-\u001f\u007f]/.test(targetCollection.name))
             fail('variable-alias-invalid', alias)
           type = dtcgTypeForVariable(variable.kind, raw, system, target, mode)
           value = `{${targetCollection.name}.${targetParts.join('.')}}`
@@ -994,8 +997,12 @@ function encodeEffect(value: unknown, managed: boolean, code: LibraryTokenExport
   if (value.kind === 'inner-shadow') out.inset = true
   out.visible = value.visible
   out.color = encodeColor(value.color, managed, code, 'effect.color')
-  out.opacity = finite(value.opacity, code, 'effect.opacity')
-  out.blur = dimension(finite(value.radius, code, 'effect.radius'))
+  const effectOpacity = finite(value.opacity, code, 'effect.opacity')
+  if (effectOpacity < 0 || effectOpacity > 1) fail(code, 'effect.opacity')
+  out.opacity = effectOpacity
+  const effectRadius = finite(value.radius, code, 'effect.radius')
+  if (effectRadius < 0 || effectRadius > 1e7) fail(code, 'effect.radius')
+  out.blur = dimension(effectRadius)
   out.offsetX = dimension(finite(value.x, code, 'effect.x'))
   out.offsetY = dimension(finite(value.y, code, 'effect.y'))
   out.spread = dimension(finite(value.spread, code, 'effect.spread'))
@@ -1071,8 +1078,10 @@ function encodeEffect(value: unknown, managed: boolean, code: LibraryTokenExport
   if (value.inactiveGradientBlur !== undefined) {
     if (!isRecord(value.inactiveGradientBlur)) fail(code, 'effect.inactiveGradientBlur')
     checkKeys(value.inactiveGradientBlur, new Set(['baseRadius', 'parameters']), code, 'effect.inactiveGradientBlur')
+    const baseRadius = finite(value.inactiveGradientBlur.baseRadius, code, 'effect.inactiveGradientBlur.baseRadius')
+    if (baseRadius < 0 || baseRadius > 1e7) fail(code, 'effect.inactiveGradientBlur.baseRadius')
     out.inactiveGradientBlur = {
-      baseRadius: finite(value.inactiveGradientBlur.baseRadius, code, 'effect.inactiveGradientBlur.baseRadius'),
+      baseRadius,
       parameters: encodeGradientBlur(value.inactiveGradientBlur.parameters, code),
     }
   }
@@ -1091,17 +1100,27 @@ function encodeGrid(value: unknown, managed: boolean, code: LibraryTokenExportEr
   if (typeof value.visible !== 'boolean') fail(code, 'grid.visible')
   if (value.alignment !== undefined && (typeof value.alignment !== 'string' || !gridAlignments.has(value.alignment)))
     fail(code, 'grid.alignment')
+  const gutter = finite(value.gutter, code, 'grid.gutter')
+  if (gutter < 0 || gutter > 1e7) fail(code, 'grid.gutter')
+  const margin = finite(value.margin, code, 'grid.margin')
+  if (margin < 0 || margin > 1e7) fail(code, 'grid.margin')
+  const gridOpacity = finite(value.opacity, code, 'grid.opacity')
+  if (gridOpacity < 0 || gridOpacity > 1) fail(code, 'grid.opacity')
   const out: Record<string, unknown> = {
     axis: value.axis,
     count: finite(value.count, code, 'grid.count'),
-    gutter: dimension(finite(value.gutter, code, 'grid.gutter')),
-    margin: dimension(finite(value.margin, code, 'grid.margin')),
+    gutter: dimension(gutter),
+    margin: dimension(margin),
     color: encodeColor(value.color, managed, code, 'grid.color'),
     visible: value.visible,
-    opacity: finite(value.opacity, code, 'grid.opacity'),
+    opacity: gridOpacity,
   }
   if (value.alignment !== undefined) out.alignment = value.alignment
-  if (value.sectionSize !== undefined) out.sectionSize = dimension(finite(value.sectionSize, code, 'grid.sectionSize'))
+  if (value.sectionSize !== undefined) {
+    const sectionSize = finite(value.sectionSize, code, 'grid.sectionSize')
+    if (sectionSize < 0.01 || sectionSize > 1e7) fail(code, 'grid.sectionSize')
+    out.sectionSize = dimension(sectionSize)
+  }
   return out
 }
 
@@ -1355,6 +1374,8 @@ function encodeStyleBindings(
   exported: ReadonlyMap<string, string[]>,
   code: LibraryTokenExportErrorCode,
   targetForVariable?: (variableId: string) => ResolvedTarget | undefined,
+  includeHidden = false,
+  collectionIndexForTarget?: (collectionId: string) => number | undefined,
 ) {
   if (bindings === undefined) return undefined
   if (!isRecord(bindings)) fail(code, 'bindings')
@@ -1368,6 +1389,11 @@ function encodeStyleBindings(
     if (typeof variableId !== 'string' || !variableId) fail(code, path)
     const variable = system.variables?.[variableId]
     if (!variable) fail(code, `${path} → ${variableId}`)
+    const targetCollection = system.collections?.[variable.collection]
+    if (!targetCollection) fail(code, `${path} → ${variableId}`)
+    if (!includeHidden && (variable.hiddenFromPublishing === true || targetCollection.hiddenFromPublishing === true)) {
+      continue
+    }
     const parts = exported.get(variableId)
     const entry: Record<string, unknown> = {
       variableId,
@@ -1376,18 +1402,18 @@ function encodeStyleBindings(
     }
     if (parts) {
       const referenceTarget = targetForVariable?.(variableId) ?? target
+      const colIndex = collectionIndexForTarget?.(referenceTarget.collectionId)
+      const refPrefix = colIndex !== undefined ? `collections.${colIndex}.variables` : 'variables'
       const references: Record<string, string> = {}
-      for (const mode of referenceTarget.collection.modes) references[mode] = `{variables.${mode}.${parts.join('.')}}`
+      for (const mode of referenceTarget.collection.modes) references[mode] = `{${refPrefix}.${mode}.${parts.join('.')}}`
       entry.references = references
     } else {
-      const targetCollection = system.collections?.[variable.collection]
-      if (!targetCollection) fail(code, `${path} → ${variableId}`)
       entry.collectionName = targetCollection.name
       entry.external = true
     }
     out[path] = entry
   }
-  return out
+  return Object.keys(out).length ? out : undefined
 }
 
 const styleKeys = new Set(['name', 'kind', 'value', 'strokes', 'effects', 'sketchCorners', 'bindings', 'hiddenFromPublishing'])
@@ -1401,6 +1427,8 @@ function encodeStyles(
   exported: ReadonlyMap<string, string[]>,
   ownership: StyleOwnership,
   targetForVariable?: (variableId: string) => ResolvedTarget | undefined,
+  includeHidden = false,
+  collectionIndexForTarget?: (collectionId: string) => number | undefined,
 ) {
   if (entries.length > MAX_LIBRARY_TOKEN_STYLES) fail('style-limit')
   const managed = !!doc.colorManagement
@@ -1468,6 +1496,8 @@ function encodeStyles(
         exported,
         'style-binding-invalid',
         targetForVariable,
+        includeHidden,
+        collectionIndexForTarget,
       )
       if (bindings) extensions['com.futureox.variableBindings'] = bindings
       token.$extensions = extensions
@@ -1700,12 +1730,15 @@ export function exportDocumentTokens(doc: DesignDocument, options: DocumentToken
   if (!targets.length && !styleEntries.length) fail('collection-missing')
   const mergedExported = new Map<string, string[]>()
   const variableTargets = new Map<string, ResolvedTarget>()
+  const collectionIndexById = new Map<string, number>()
   const collectionEntries: Array<Record<string, unknown>> = []
   const manifestCollections: Array<Record<string, unknown>> = []
   let totalVariables = 0
   for (const target of targets) {
     const entries = listExportVariables(system, target.collectionId, target, includeHidden)
     const variables = encodeVariables(doc, system, target, entries, includeHidden)
+    const collectionIndex = collectionEntries.length
+    collectionIndexById.set(target.collectionId, collectionIndex)
     for (const [id, parts] of variables.exported) {
       const isOwner = system.variables[id]?.collection === target.collectionId
       if (isOwner || !variableTargets.has(id)) {
@@ -1741,6 +1774,8 @@ export function exportDocumentTokens(doc: DesignDocument, options: DocumentToken
     mergedExported,
     ownership,
     variableId => variableTargets.get(variableId),
+    includeHidden,
+    collectionId => collectionIndexById.get(collectionId),
   )
   const source = library ? 'library' : 'document'
   const manifest: Record<string, unknown> = {
@@ -1910,39 +1945,36 @@ function buildCssVariableNameMap(
   return names
 }
 
-function cssLiteral(value: unknown, kind: string): string | undefined {
+function cssLiteral(value: unknown, kind: string, name: string): string {
   if (kind === 'number') {
-    if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
+    if (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) > 1e7) fail('variable-value-invalid', name)
     return String(value === 0 ? 0 : value)
   }
   if (kind === 'timing') {
-    if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1e7) fail('variable-value-invalid', name)
     return `${value === 0 ? 0 : value}ms`
   }
   if (kind === 'boolean') {
-    if (typeof value !== 'boolean') return undefined
+    if (typeof value !== 'boolean') fail('variable-value-invalid', name)
     return value ? 'true' : 'false'
   }
   if (kind === 'string') {
-    if (typeof value !== 'string') return undefined
+    if (typeof value !== 'string' || utf8ByteLength(value) > 100000) fail('variable-value-invalid', name)
     return cssStringLiteral(value)
   }
   if (kind === 'color') {
-    if (typeof value !== 'string') return undefined
+    if (typeof value !== 'string') fail('variable-value-invalid', name)
     const trimmed = value.trim()
     if (validColor(trimmed, true) || CSS_HEX_COLOR_RE.test(trimmed)) return trimmed
     fail('variable-value-invalid', 'color')
   }
   if (kind === 'easing') {
-    if (typeof value !== 'string') return undefined
+    if (typeof value !== 'string') fail('variable-value-invalid', name)
     const trimmed = value.trim()
     if (isPrototypeEasing(trimmed)) return trimmed
     fail('variable-value-invalid', 'easing')
   }
-  if (typeof value === 'number' && Number.isFinite(value)) return String(value === 0 ? 0 : value)
-  if (typeof value === 'boolean') return value ? 'true' : 'false'
-  if (typeof value === 'string') return cssStringLiteral(value)
-  return undefined
+  fail('variable-value-invalid', name)
 }
 
 function cssTokenValue(
@@ -1952,24 +1984,28 @@ function cssTokenValue(
   variable: DesignSystem['variables'][string],
   mode: string,
   cssNames: ReadonlyMap<string, string>,
-) {
+): string {
   const raw = effectiveRawValue(system, target.collectionId, target, id, variable, mode)
-  if (raw === undefined) return undefined
-  if (isRecord(raw) && typeof raw.alias === 'string') {
-    const alias = raw.alias
+  if (raw === undefined) fail('variable-mode-missing', `${variable.name} · ${mode}`)
+  if (isRecord(raw)) {
+    const alias = Object.keys(raw).length === 1 && typeof raw.alias === 'string' ? raw.alias : undefined
+    if (alias === undefined) fail('variable-value-invalid', variable.name)
     const aliasVariable = system.variables?.[alias]
-    const aliasName =
-      cssNames.get(`${target.collectionId}\0${alias}`) ??
-      (aliasVariable ? cssNames.get(`${aliasVariable.collection}\0${alias}`) : undefined)
-    if (aliasName) return `var(${aliasName})`
+    if (!aliasVariable) fail('variable-alias-missing', alias)
+    if (aliasVariable.kind !== variable.kind) fail('variable-alias-kind-mismatch', alias)
     let resolved: unknown
     try {
       const modes = { ...system.activeModes, [target.collectionId]: mode }
-      resolved = resolveVariableValue(system, alias, modes, new Set<string>(), target.collectionId)
+      resolved = resolveVariableValue(system, alias, modes, new Set<string>([id]), target.collectionId)
     } catch {
-      return undefined
+      fail('variable-alias-invalid', alias)
     }
-    return cssLiteral(resolved, aliasVariable?.kind ?? variable.kind)
+    const resolvedCss = cssLiteral(resolved, aliasVariable.kind, variable.name)
+    const aliasName =
+      cssNames.get(`${target.collectionId}\0${alias}`) ??
+      cssNames.get(`${aliasVariable.collection}\0${alias}`)
+    if (aliasName) return `var(${aliasName})`
+    return resolvedCss
   }
   const metadata = readDtcgTokenMetadata(system, id, mode, target.collectionId)
   if (metadata && Object.is(metadata.stored, raw) && metadata.type === 'dimension' && isRecord(metadata.value)) {
@@ -1984,7 +2020,7 @@ function cssTokenValue(
       return `${numeric}${unit}`
     }
   }
-  return cssLiteral(raw, variable.kind)
+  return cssLiteral(raw, variable.kind, variable.name)
 }
 
 function buildDocumentCss(doc: DesignDocument, scope: DocumentTokenScope, header: string): LibraryTokenCssFile {
@@ -2003,11 +2039,10 @@ function buildDocumentCss(doc: DesignDocument, scope: DocumentTokenScope, header
     for (const mode of modes) {
       const declarations: string[] = []
       for (const { id, variable } of entries) {
-        if (!isRecord(variable) || variable.kind === undefined) continue
+        if (!isRecord(variable) || variable.kind === undefined) fail('variable-value-invalid')
         const value = cssTokenValue(system, target, id, variable, mode, cssNames)
-        if (value === undefined) continue
         const name = cssNames.get(`${target.collectionId}\0${id}`)
-        if (!name) continue
+        if (!name) fail('variable-name-invalid', variable.name)
         declarations.push(`  ${name}: ${value};`)
       }
       if (!declarations.length) continue

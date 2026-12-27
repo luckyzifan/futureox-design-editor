@@ -201,7 +201,7 @@ function classifyScriptKey(text) {
     if ((cp >= 0x13a0 && cp <= 0x167f) || (cp >= 0x18b0 && cp <= 0x18ff) || (cp >= 0xab70 && cp <= 0xabbf)) return 'syllabicsCherokee'
     if ((cp >= 0x10300 && cp <= 0x1047f) || (cp >= 0x10800 && cp <= 0x10bff) || (cp >= 0x12000 && cp <= 0x1254f) || (cp >= 0x13000 && cp <= 0x1342f)) return 'historic'
     if ((cp >= 0x0590 && cp <= 0x07bf) || (cp >= 0x08a0 && cp <= 0x08ff) || (cp >= 0xfb1d && cp <= 0xfdff) || (cp >= 0xfe70 && cp <= 0xfefe)) return 'arabicHebrew'
-    if ((cp >= 0x0021 && cp <= 0x058f) || (cp >= 0x10a0 && cp <= 0x10ff) || (cp >= 0x1d00 && cp <= 0x1fff)) return 'european'
+    if ((cp >= 0x0041 && cp <= 0x005a) || (cp >= 0x0061 && cp <= 0x007a) || (cp >= 0x00c0 && cp <= 0x058f) || (cp >= 0x10a0 && cp <= 0x10ff) || (cp >= 0x1d00 && cp <= 0x1fff)) return 'european'
     if ((cp >= 0x1100 && cp <= 0x11ff) || (cp >= 0x3130 && cp <= 0x318f) || (cp >= 0xac00 && cp <= 0xd7ff)) return 'hangul'
     if ((cp >= 0x3040 && cp <= 0x30ff) || (cp >= 0x31f0 && cp <= 0x31ff) || (cp >= 0xff65 && cp <= 0xff9f)) return 'kana'
     if ((cp >= 0x2e80 && cp <= 0x303f) || (cp >= 0x3400 && cp <= 0x9fff) || (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0x20000 && cp <= 0x323af)) return 'cjkHan'
@@ -230,7 +230,7 @@ export function platformFontFallbackSpec({
     const dirs = []
     const seen = new Set()
     const pushDir = candidate => {
-      if (!isRootedWindowsPath(candidate) || dirs.length >= MAX_FALLBACK_DIRS) return
+      if (!isRootedWindowsPath(candidate) || /\p{Cc}/u.test(candidate) || candidate.split(/[\\/]/).includes('..') || dirs.length >= MAX_FALLBACK_DIRS) return
       const cleaned = trimTrailingSlashes(candidate)
       const key = cleaned.toLowerCase()
       if (!seen.has(key)) {
@@ -272,13 +272,13 @@ export function platformFontFallbackSpec({
   if (platform === 'linux') {
     const dirs = ['/usr/share/fonts', '/usr/local/share/fonts']
     const home = typeof env.HOME === 'string' ? env.HOME.replace(/\/+$/, '') : ''
-    if (home.startsWith('/') && !/\p{Cc}/u.test(home)) dirs.push(`${home}/.local/share/fonts`)
+    if (home.startsWith('/') && !/\p{Cc}/u.test(home) && !home.split('/').includes('..')) dirs.push(`${home}/.local/share/fonts`)
     return JSON.stringify({ dirs, families: LINUX_FAMILIES })
   }
   if (platform === 'darwin') {
     const dirs = ['/System/Library/Fonts', '/System/Library/Fonts/Supplemental', '/Library/Fonts']
     const home = typeof env.HOME === 'string' ? env.HOME.replace(/\/+$/, '') : ''
-    if (home.startsWith('/') && !/\p{Cc}/u.test(home)) dirs.push(`${home}/Library/Fonts`)
+    if (home.startsWith('/') && !/\p{Cc}/u.test(home) && !home.split('/').includes('..')) dirs.push(`${home}/Library/Fonts`)
     return JSON.stringify({ dirs, families: MACOS_FAMILIES })
   }
   return undefined

@@ -36,9 +36,9 @@ test('screenshot tool requires document metadata and both preview capabilities a
   assert.equal(value.ok, true)
   assert.equal(value.result.screenshot, false)
   assert.deepEqual(calls, [
-    ['design_node_get', { params: { id: 'exact' }, expectedRevision: 2 }],
-    ['design_document_get', {params:{},expectedRevision:2}],
-    ['design_preview_capture', { params: { pageId: 'second-page', nodeIds: ['exact'], format: 'png', contentsOnly: true, scale: 1, maxDimension: 1024 }, expectedRevision: 2 }],
+    ['design_node_get', { params: { id: 'exact' }, documentId: target.documentId, session: target.session, expectedRevision: 2 }],
+    ['design_document_get', { params: {}, documentId: target.documentId, session: target.session, expectedRevision: 2 }],
+    ['design_preview_capture', { params: { pageId: 'second-page', nodeIds: ['exact'], format: 'png', contentsOnly: true, scale: 1, maxDimension: 1024 }, documentId: target.documentId, session: target.session, expectedRevision: 2 }],
   ])
 })
 test('wrong document/session preflight and stale revisions never publish even a partial PNG', async () => {
@@ -88,15 +88,15 @@ test('screenshot without layerID captures the active page and targetDocumentID d
   assert.equal(value.result.source, 'futureox-cpu-page-preview')
   assert.deepEqual(value.result.nodeIds, ['root-a', 'root-b'])
   assert.deepEqual(calls, [
-    ['design_document_get', {params:{}}],
-    ['design_preview_capture', { params: { format: 'png', contentsOnly: true, scale: 1, maxDimension: 1024 }, expectedRevision:2 }],
+    ['design_document_get', { params: {}, documentId: target.documentId, session: target.session }],
+    ['design_preview_capture', { params: { format: 'png', contentsOnly: true, scale: 1, maxDimension: 1024 }, documentId: target.documentId, session: target.session, expectedRevision: 2 }],
   ])
   const fenced = await setup(native, pagePreview)
   const withRevision = await fenced.facade.callTool('get_screenshot', { targetDocumentID: 'authorized', expectedRevision: 2, expectedSession: 7 })
   assert.equal(withRevision.ok, true)
   assert.deepEqual(fenced.calls, [
-    ['design_document_get', {params:{},expectedRevision:2}],
-    ['design_preview_capture', { params: { format: 'png', contentsOnly: true, scale: 1, maxDimension: 1024 }, expectedRevision: 2 }],
+    ['design_document_get', { params: {}, documentId: target.documentId, session: target.session, expectedRevision: 2 }],
+    ['design_preview_capture', { params: { format: 'png', contentsOnly: true, scale: 1, maxDimension: 1024 }, documentId: target.documentId, session: target.session, expectedRevision: 2 }],
   ])
   const stale = await setup(native, pagePreview).facade.callTool('get_screenshot', { expectedRevision: 1 })
   assert.equal(stale.error.code, 'revision_mismatch')
@@ -122,9 +122,9 @@ test('layer screenshot still accepts an omitted targetDocumentID and rejects inv
   const value = await facade.callTool('get_screenshot', { layerID: 'exact', expectedSession: 7 })
   assert.equal(value.ok, true)
   assert.deepEqual(calls, [
-    ['design_node_get', { params: { id: 'exact' } }],
-    ['design_document_get', {params:{},expectedRevision:2}],
-    ['design_preview_capture', { params: { pageId: 'second-page', nodeIds: ['exact'], format: 'png', contentsOnly: true, scale: 1, maxDimension: 1024 }, expectedRevision: 2 }],
+    ['design_node_get', { params: { id: 'exact' }, documentId: target.documentId, session: target.session }],
+    ['design_document_get', { params: {}, documentId: target.documentId, session: target.session, expectedRevision: 2 }],
+    ['design_preview_capture', { params: { pageId: 'second-page', nodeIds: ['exact'], format: 'png', contentsOnly: true, scale: 1, maxDimension: 1024 }, documentId: target.documentId, session: target.session, expectedRevision: 2 }],
   ])
 })
 

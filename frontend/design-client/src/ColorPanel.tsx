@@ -2,10 +2,12 @@ import { AppSelect } from './AppSelect'
 import { DraftInput } from './DraftInput'
 import { NumberField } from './fields'
 import { useFigmaDevMode } from './figma-dev-mode'
+import { isProtectedPage } from './fig-document'
 import { useInterfacePreferences } from './interface-preference'
 import { fillHeading, useProfessionalDialogText } from './professional-dialog-messages'
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { modalKeyDown } from './modal-keyboard'
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { createPortal } from 'react-dom'
+import { modalKeyDown, primaryBackdropPress, useModalOwnership } from './modal-keyboard'
 import type { Editor } from './engine'
 import type { Paint } from './model'
 import { clearBindingOverride } from './components'
@@ -43,11 +45,16 @@ export function ColorPanel({
   const { uiMode } = useInterfacePreferences()
   const devMode = useFigmaDevMode()
   const en = locale === 'en'
-  const [tab, setTab] = useState<DocumentSettingsTab>(initialTab)
+  const showLibrariesTab = uiMode === 'sketch'
+  const [tab, setTab] = useState<DocumentSettingsTab>(() => (showLibrariesTab || initialTab !== 'libraries' ? initialTab : 'color'))
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? editor.snapshot),
     settings = s.doc.colorManagement
   const readOnly = editor.readOnly || (uiMode === 'figma' && devMode)
-  const readOnlyNotice = tr(editor.readOnlyMessage || '当前文档为只读，无法修改文档设置。')
+  const protectedPage = isProtectedPage(s.doc, s.page)
+  const nodeColorReadOnly = readOnly || protectedPage
+  const readOnlyNotice = readOnly
+    ? tr(editor.readOnlyMessage || '当前文档为只读，无法修改文档设置。')
+    : tr('当前页面为受保护的只读组件库页面，当前页图层不可修改。')
   const selected = s.selection.length === 1 ? s.doc.nodes[s.selection[0]] : undefined
   const paint = selected?.fills[0]
   const gradientFill = isGradientPaint(paint)
@@ -69,30 +76,45 @@ export function ColorPanel({
   const [sdrToneMap, setSdrToneMap] = useState<'clip' | 'reinhard'>('clip')
   const [exportDepth, setExportDepth] = useState<'8' | '16'>('16')
   const [pendingSpace, setPendingSpace] = useState<ColorSpace | null>(null)
+  const idPrefix = useId()
+  const backdrop = useRef<HTMLDivElement>(null)
   const dialog = useRef<HTMLElement>(null)
+  const closeButton = useRef<HTMLButtonElement>(null)
   const spaceSelect = useRef<HTMLButtonElement>(null)
+  const tabRefs = useRef<Partial<Record<DocumentSettingsTab, HTMLButtonElement | null>>>({})
   const extendedColorReset = useRef<(() => void) | null>(null)
   const exportRequest = useRef<ExportRequest | null>(null)
+  const tabs: readonly { id: DocumentSettingsTab; label: string }[] = showLibrariesTab
+    ? [
+        { id: 'general', label: en ? 'General' : '通用' },
+        { id: 'color', label: tr('色彩与 HDR') },
+        { id: 'fonts', label: tr('字体') },
+        { id: 'libraries', label: tr('组件库') },
+      ]
+    : [
+        { id: 'general', label: en ? 'General' : '通用' },
+        { id: 'color', label: tr('色彩与 HDR') },
+        { id: 'fonts', label: tr('字体') },
+      ]
+  const activeTab: DocumentSettingsTab = !showLibrariesTab && tab === 'libraries' ? 'color' : tab
+  const tabId = (key: DocumentSettingsTab) => `${idPrefix}-${key}-tab`
+  const panelId = (key: DocumentSettingsTab) => `${idPrefix}-${key}-panel`
+  useModalOwnership(backdrop, closeButton)
+  useEffect(() => {
+    if (!showLibrariesTab && tab === 'libraries') setTab('color')
+  }, [showLibrariesTab, tab])
   useEffect(() => {
     setError('')
   }, [selected?.id, boundVariableId])
   useEffect(() => {
-    if (readOnly) setPendingSpace(null)
-  }, [readOnly])
+    if (readOnly || busy) setPendingSpace(null)
+  }, [readOnly, busy])
   useLayoutEffect(() => {
-    const previous = document.activeElement
-    dialog.current?.focus()
     return () => {
       if (exportRequest.current) exports.cancel(exportRequest.current)
       exportRequest.current = null
-      if (previous instanceof HTMLElement) previous.focus()
     }
   }, [exports])
-  useLayoutEffect(() => {
-    if (dialog.current && !dialog.current.contains(document.activeElement)) {
-      dialog.current.focus()
-    }
-  }, [Boolean(settings), busy, pendingSpace])
   const change = (
     key: 'referenceWhiteNits' | 'peakLuminanceNits',
     value: number,
@@ -133,6 +155,25 @@ export function ColorPanel({
     if (exportRequest.current) exports.cancel(exportRequest.current)
     exportRequest.current = null
     onClose()
+  }
+  const selectTab = (next: DocumentSettingsTab) => {
+    if (busy) return
+    setPendingSpace(null)
+    setTab(next)
+  }
+  const onTabKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (busy) return
+    let nextIndex: number | null = null
+    if (event.key === 'ArrowRight') nextIndex = (index + 1) % tabs.length
+    else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + tabs.length) % tabs.length
+    else if (event.key === 'Home') nextIndex = 0
+    else if (event.key === 'End') nextIndex = tabs.length - 1
+    if (nextIndex === null) return
+    event.preventDefault()
+    event.stopPropagation()
+    const nextTab = tabs[nextIndex].id
+    selectTab(nextTab)
+    tabRefs.current[nextTab]?.focus({ preventScroll: true })
   }
   async function outputEight() {
     let request: ExportRequest | null = null
@@ -189,8 +230,8 @@ export function ColorPanel({
       }
     }
   }
-  return (
-    <div className="modal-backdrop" onPointerDown={e => { if (e.target === e.currentTarget && !busy) closePanel() }}>
+  const modal = (
+    <div ref={backdrop} className="modal-backdrop" onPointerDown={e => primaryBackdropPress(e, () => { if (!busy) closePanel() })}>
       <section
         ref={dialog}
         role="dialog"
@@ -198,6 +239,12 @@ export function ColorPanel({
         aria-label={tr('文档设置')}
         tabIndex={-1}
         className="remote-modal dialog-structured color-modal"
+        onKeyDownCapture={(e) => {
+          if (busy && e.key === 'Escape' && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
+            e.preventDefault()
+            e.stopPropagation()
+          }
+        }}
         onKeyDown={(e) => modalKeyDown(e, () => {
           if (tab === 'color' && pendingSpace) {
             setPendingSpace(null)
@@ -211,85 +258,86 @@ export function ColorPanel({
           <div className="dialog-header-title">
             <h2>{tr('文档设置')}</h2>
             <div className="dialog-tabs" role="tablist" aria-label={tr('文档设置')}>
-              <button type="button" role="tab" id="document-settings-general-tab"
-                aria-selected={tab === 'general'} aria-controls="document-settings-general-panel"
-                className={tab === 'general' ? 'active' : undefined} onClick={() => { setPendingSpace(null); setTab('general') }}>
-                {en ? 'General' : '通用'}
-              </button>
-              <button type="button" role="tab" id="document-settings-color-tab"
-                aria-selected={tab === 'color'} aria-controls="document-settings-color-panel"
-                className={tab === 'color' ? 'active' : undefined} onClick={() => { setPendingSpace(null); setTab('color') }}>
-                {tr('色彩与 HDR')}
-              </button>
-              <button type="button" role="tab" id="document-settings-fonts-tab"
-                aria-selected={tab === 'fonts'} aria-controls="document-settings-fonts-panel"
-                className={tab === 'fonts' ? 'active' : undefined} onClick={() => { setPendingSpace(null); setTab('fonts') }}>
-                {tr('字体')}
-              </button>
-              <button type="button" role="tab" id="document-settings-libraries-tab"
-                aria-selected={tab === 'libraries'} aria-controls="document-settings-libraries-panel"
-                className={tab === 'libraries' ? 'active' : undefined} onClick={() => { setPendingSpace(null); setTab('libraries') }}>
-                {tr('组件库')}
-              </button>
+              {tabs.map((item, index) => (
+                <button
+                  key={item.id}
+                  ref={el => { tabRefs.current[item.id] = el }}
+                  type="button"
+                  role="tab"
+                  id={tabId(item.id)}
+                  data-tab={item.id}
+                  aria-selected={activeTab === item.id}
+                  aria-controls={panelId(item.id)}
+                  tabIndex={activeTab === item.id ? 0 : -1}
+                  disabled={busy}
+                  className={activeTab === item.id ? 'active' : undefined}
+                  onKeyDown={event => onTabKeyDown(event, index)}
+                  onClick={() => selectTab(item.id)}
+                >
+                  {item.label}
+                </button>
+              ))}
             </div>
           </div>
-          <button type="button" className="dialog-close-btn" aria-label={tr('关闭文档设置')} onClick={closePanel}>
+          <button ref={closeButton} type="button" className="dialog-close-btn" aria-label={tr('关闭文档设置')} disabled={busy} onClick={closePanel}>
             ×
           </button>
         </div>
         <div className="dialog-body">
-          {readOnly && (
+          {(readOnly || protectedPage) && (
             <p role="status" className="dialog-status-note" data-testid="color-panel-readonly-notice">
               {readOnlyNotice}
             </p>
           )}
-          {tab === 'general' ? (
-            <div role="tabpanel" id="document-settings-general-panel" aria-labelledby="document-settings-general-tab">
+          {activeTab === 'general' ? (
+            <div role="tabpanel" id={panelId('general')} aria-labelledby={tabId('general')}>
               <DocumentGeneralSettings editor={editor} />
             </div>
-          ) : tab === 'libraries' ? (
-            <div role="tabpanel" id="document-settings-libraries-panel" aria-labelledby="document-settings-libraries-tab">
+          ) : activeTab === 'libraries' && showLibrariesTab ? (
+            <div role="tabpanel" id={panelId('libraries')} aria-labelledby={tabId('libraries')}>
               <SketchDocumentLibraries editor={editor} />
             </div>
-          ) : tab === 'fonts' ? (
-            <div role="tabpanel" id="document-settings-fonts-panel" aria-labelledby="document-settings-fonts-tab">
+          ) : activeTab === 'fonts' ? (
+            <div role="tabpanel" id={panelId('fonts')} aria-labelledby={tabId('fonts')}>
               {/* No ids prop: follow the live editor selection so Apply to
                   selected text counts the selected text layers (#4727). */}
               <FontManagementPanel editor={editor} />
             </div>
           ) : !settings ? (
-            <div className="dialog-card">
-              <p className="dialog-status-note">
-                {tr('启用后使用线性光混合与渐变，并保留广色域及 HDR 高光。现有重叠、渐变的外观可能改变，可通过撤销恢复。')}
-              </p>
-              <div className="dialog-footer-end">
-                <button
-                  type="button"
-                  className="dialog-btn primary"
-                  disabled={readOnly || busy || s.busy || editor.interactionActive}
-                  onClick={() => {
-                    try {
-                      const result = editor.change('启用色彩管理', (d) => {
-                        d.schemaVersion = Math.max(d.schemaVersion, 3) as 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
-                        d.rasterProfile = 'figma'
-                        d.colorManagement = defaultColorSettings()
-                      })
-                      if (result.status === 'rejected') {
-                        setError(result.message || '无法启用广色域 / HDR')
-                        return
+            <div role="tabpanel" id={panelId('color')} aria-labelledby={tabId('color')}>
+              <div className="dialog-card">
+                <p className="dialog-status-note">
+                  {tr('启用后使用线性光混合与渐变，并保留广色域及 HDR 高光。现有重叠、渐变的外观可能改变，可通过撤销恢复。')}
+                </p>
+                <div className="dialog-footer-end">
+                  <button
+                    type="button"
+                    className="dialog-btn primary"
+                    disabled={readOnly || busy || s.busy || editor.interactionActive}
+                    onClick={() => {
+                      try {
+                        const result = editor.change('启用色彩管理', (d) => {
+                          d.schemaVersion = Math.max(d.schemaVersion, 3) as 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
+                          d.rasterProfile = 'figma'
+                          d.colorManagement = defaultColorSettings()
+                        })
+                        if (result.status === 'rejected') {
+                          setError(result.message || '无法启用广色域 / HDR')
+                          return
+                        }
+                        setError('')
+                      } catch (e) {
+                        setError(String(e))
                       }
-                      setError('')
-                    } catch (e) {
-                      setError(String(e))
-                    }
-                  }}
-                >
-                  {tr('启用广色域 / HDR')}
-                </button>
+                    }}
+                  >
+                    {tr('启用广色域 / HDR')}
+                  </button>
+                </div>
               </div>
             </div>
           ) : (
-            <>
+            <div role="tabpanel" id={panelId('color')} aria-labelledby={tabId('color')}>
               <div className="dialog-card">
                 <strong className="dialog-card-title">{tr('文档色彩空间')}</strong>
                 <div className="dialog-row">
@@ -357,9 +405,10 @@ export function ColorPanel({
                           <button
                             type="button"
                             className="dialog-btn"
-                            disabled={readOnly || busy || s.busy}
+                            disabled={nodeColorReadOnly || busy || s.busy}
                             onMouseDown={(event) => event.preventDefault()}
                             onClick={() => {
+                              if (nodeColorReadOnly || busy) return
                               const result = editor.change('解绑颜色变量', (doc) => {
                                 const target = doc.nodes[selected.id]
                                 if (!target?.bindings?.[boundPath]) return
@@ -378,7 +427,7 @@ export function ColorPanel({
                       )}
                       <DraftInput
                         aria-label={tr('扩展颜色')}
-                        disabled={readOnly || busy || s.busy}
+                        disabled={nodeColorReadOnly || busy || s.busy}
                         value={extendedColorValue}
                         editor={editor}
                         resetRef={extendedColorReset}
@@ -387,8 +436,8 @@ export function ColorPanel({
                           if (event.key === 'Escape') setError('')
                         }}
                         onCommit={(value) => {
-                          if (readOnly || editor.readOnly) {
-                            setError(editor.readOnlyMessage || '当前文档为只读，无法修改文档设置。')
+                          if (nodeColorReadOnly || editor.readOnly) {
+                            setError(readOnlyNotice)
                             return
                           }
                           if (boundVariableName) {
@@ -433,6 +482,7 @@ export function ColorPanel({
                     {tr('导出色深')}{' '}
                     <AppSelect
                       ariaLabel={tr('导出色深')}
+                      disabled={busy}
                       value={exportDepth}
                       options={[
                         { value: '8', label: '8-bit' },
@@ -445,6 +495,7 @@ export function ColorPanel({
                     {tr('SDR 高光映射')}{' '}
                     <AppSelect
                       ariaLabel={tr('SDR 高光映射')}
+                      disabled={busy}
                       value={sdrToneMap}
                       options={[
                         { value: 'clip', label: tr('裁剪到目标范围') },
@@ -495,11 +546,12 @@ export function ColorPanel({
                   </p>
                 </div>
               </details>
-            </>
+            </div>
           )}
           {error && <p role="alert">{tr(error)}</p>}
         </div>
       </section>
     </div>
   )
+  return typeof document !== 'undefined' ? createPortal(modal, document.body) : modal
 }

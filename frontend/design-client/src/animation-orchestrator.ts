@@ -156,7 +156,7 @@ export function createClipBakeSource(isKernelReady: () => boolean): AnimationBak
       if (clip.delayMs !== undefined && (!Number.isFinite(clip.delayMs) || clip.delayMs < 0)) return null
       const tracks: { nodeId: string; keyframeTimesMs: number[] }[] = []
       for (const track of clip.tracks) {
-        const node = doc.nodes[track.nodeId]
+        const node = Object.hasOwn(doc.nodes, track.nodeId) ? doc.nodes[track.nodeId] : undefined
         // The kernel sampler indexes keyframes[0]; an empty or dangling track
         // would fail inside the render worker, so bake rejects it up front.
         if (!node || track.keyframes.length === 0) return null
@@ -167,10 +167,10 @@ export function createClipBakeSource(isKernelReady: () => boolean): AnimationBak
         })
       }
       for (const trim of clip.motion?.pathTrims ?? []) {
-        if (!doc.nodes[trim.nodeId]) return null
+        if (!Object.hasOwn(doc.nodes, trim.nodeId)) return null
       }
       for (const textAnim of clip.motion?.textAnimations ?? []) {
-        if (!doc.nodes[textAnim.nodeId]) return null
+        if (!Object.hasOwn(doc.nodes, textAnim.nodeId)) return null
       }
       return {
         timelineDefId: clip.id,
@@ -403,7 +403,8 @@ export class AnimationPlayback {
     if (!Number.isFinite(timeMs)) return this.terminalTick()
     this.externalControl = true
     this.elapsedMs = Math.max(0, timeMs)
-    return this.frameFromElapsed()
+    const clampedTime = this.computeTimeMs()
+    return this.emit('PLAYING', this.computeProgress(clampedTime), clampedTime, null)
   }
 
   /** PLAYING → SCRUB (external drag takes over the time source). */
@@ -687,13 +688,13 @@ export function startOrchestratedPlayback(
     },
   }
   const gate = resolvePlaybackTrack(doc, input, { ...deps, bakeSource: gateSource })
-  const buildPlayback = (dirtyNodeIds: readonly string[]) => {
-    const clip = doc.animations?.find((c) => c.id === input.clipId)
-    return clip
+  const matchedClip = doc.animations?.find((c) => c.id === input.clipId && c.pageId === input.pageId)
+  const buildPlayback = (dirtyNodeIds: readonly string[]) =>
+    matchedClip
       ? new AnimationPlayback({
-          durationMs: Number.isFinite(clip.durationMs) ? Math.max(0, clip.durationMs) : 0,
-          delayMs: Number.isFinite(clip.delayMs) ? Math.max(0, clip.delayMs) : 0,
-          repeat: clip.repeat,
+          durationMs: Number.isFinite(matchedClip.durationMs) ? Math.max(0, matchedClip.durationMs) : 0,
+          delayMs: Number.isFinite(matchedClip.delayMs) ? Math.max(0, matchedClip.delayMs) : 0,
+          repeat: matchedClip.repeat,
           dirtyNodeIds,
           easingGet: deps.easingGet,
           now: deps.now,
@@ -704,7 +705,6 @@ export function startOrchestratedPlayback(
           debug: deps.debug,
         })
       : null
-  }
   let bake: KernelBakeHandle | null = null
   if (gate.outcome === 'activated') {
     bake = cachedBake ?? null
@@ -720,11 +720,10 @@ export function startOrchestratedPlayback(
         outcome: 'fallback',
         fallbackReason: 'materialization_failed',
       }
-      const fallbackClip = doc.animations?.find((c) => c.id === input.clipId)
       return {
         gate: fallbackGate,
         bake: null,
-        playback: buildPlayback(fallbackClip ? animationNodeIds(fallbackClip) : []),
+        playback: buildPlayback(matchedClip ? animationNodeIds(matchedClip) : []),
         stats,
       }
     }
@@ -737,12 +736,14 @@ export function startOrchestratedPlayback(
         '[animation-orchestrator] jit fallback:',
         gate.fallbackReason ?? 'legacy_required',
       )
+    if (gate.fallbackReason === 'missing_source') {
+      return { gate, bake: null, playback: null, stats }
+    }
   }
-  const clip = doc.animations?.find((c) => c.id === input.clipId)
   return {
     gate,
     bake,
-    playback: buildPlayback(bake ? bake.nodeIds : clip ? animationNodeIds(clip) : []),
+    playback: buildPlayback(bake ? bake.nodeIds : matchedClip ? animationNodeIds(matchedClip) : []),
     stats,
   }
 }

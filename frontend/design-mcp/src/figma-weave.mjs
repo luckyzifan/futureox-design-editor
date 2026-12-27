@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { isRecord } from './framing.mjs'
 import { base64ByteLength } from './base64.mjs'
 import { FILE_KEY_PATTERN, fileKeyForDocument } from './figma-ids.mjs'
-import { inspectMediaDimensions } from './figma-shared.mjs'
+import { inspectMediaDimensions, isValidSvgMarkup } from './figma-shared.mjs'
 import { MAX_DIMENSION, cropRgba, decodeRgbaPng, encodeRgbaPng, resizeRgba } from './figma-png-codec.mjs'
 
 export { decodeRgbaPng, encodeRgbaPng }
@@ -32,18 +32,7 @@ function isValidSvgBytes(bytes) {
   if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.includes(0)) return false
   let text
   try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes) } catch { return false }
-  // Local assets are static artwork. Keep fragment references for gradients,
-  // masks and symbols, but reject executable markup and external resources.
-  let svg = text.trim().replace(/^<\?xml\s+[^?]*\?>\s*/i, '')
-  while (svg.startsWith('<!--')) {
-    const end = svg.indexOf('-->', 4)
-    if (end < 0) return false
-    svg = svg.slice(end + 3).trimStart()
-  }
-  if (!/^<svg(?=[\s/>])/i.test(svg) || !/(?:<\/svg\s*>|\/>)$/i.test(svg)) return false
-  if (/<\?|<!(?:DOCTYPE|ENTITY)|<(?:[\w.-]+:)?(?:script|foreignObject|iframe|object|embed|set|animate\w*)\b|\bon[a-z]+\s*=|javascript\s*:/i.test(svg)) return false
-  if (/\b(?:href|src)\s*=(?!\s*["']#)|@import|url\s*\((?!\s*["']?#)/i.test(svg)) return false
-  return true
+  return isValidSvgMarkup(text)
 }
 
 function awaitWithAbort(promise, signal) {
@@ -563,7 +552,14 @@ export class LocalWeaveRuntime {
       const oldest = this.runs.keys().next().value
       if (oldest === undefined) break
       const entry = this.runs.get(oldest)
-      if (entry?.timer) clearTimeout(entry.timer)
+      if (entry?.timer) {
+        clearTimeout(entry.timer)
+        entry.timer = null
+      }
+      if (entry && entry.status === 'running') {
+        entry.status = 'cancelled'
+        entry.finishedAt = new Date().toISOString()
+      }
       try { entry?.controller?.abort() } catch {}
       this.runs.delete(oldest)
     }
@@ -592,6 +588,9 @@ export class LocalWeaveRuntime {
     const numberOfRuns = args.numberOfRuns === undefined ? 1 : args.numberOfRuns
     if (!Number.isSafeInteger(numberOfRuns) || numberOfRuns < 1 || numberOfRuns > 10) {
       return failEnvelope('weave_run_tool', 'invalid_params', 'numberOfRuns must be an integer from 1 to 10', identity)
+    }
+    if (numberOfRuns > this.maxRuns) {
+      return failEnvelope('weave_run_tool', 'invalid_params', `numberOfRuns (${numberOfRuns}) exceeds maxRuns (${this.maxRuns})`, identity)
     }
     const spec = CATALOG_BY_ID.get(recipeId)
     if (!spec) {
@@ -714,6 +713,19 @@ export class LocalWeaveRuntime {
     if (requestedIds !== null && requestedIds.length === 0) {
       return failEnvelope('weave_cancel_tool_run', 'invalid_params', 'runIds must contain at least 1 item', identity)
     }
+    if (requestedIds && recipeId) {
+      for (const id of requestedIds) {
+        const found = this.runs.get(id)
+        if (found && found.recipeId !== recipeId) {
+          return failEnvelope(
+            'weave_cancel_tool_run',
+            'invalid_params',
+            'Requested run does not match the specified recipeId',
+            identity,
+          )
+        }
+      }
+    }
     const targets = requestedIds
       ? requestedIds.map(id => this.runs.get(id)).filter(Boolean)
       : [...this.runs.values()].filter(run => !recipeId || run.recipeId === recipeId)
@@ -784,16 +796,21 @@ export class LocalWeaveRuntime {
     const predictionId = `weave-pred-${randomUUID()}`
     const spec = CATALOG_BY_ID.get(modelId)
     if (spec) {
-      const outcome = await this.executeProcessor(spec, normalizeInputMap(args.input), runtimeContext)
+      let outcome
+      try {
+        outcome = await this.executeProcessor(spec, normalizeInputMap(args.input), runtimeContext)
+      } catch (error) {
+        outcome = { error: error?.message || 'Local processor failed' }
+      }
       const record = {
         predictionId,
         modelId: spec.id,
-        status: outcome.error ? 'failed' : 'completed',
+        status: outcome?.error ? 'failed' : 'completed',
         isLocalFirst: true,
         requiresRemoteCloudCredits: false,
         creditsCharged: 0,
-        output: outcome.error ? null : outcome.output,
-        ...(outcome.error ? { error: outcome.error } : {}),
+        output: outcome?.error ? null : outcome?.output ?? null,
+        ...(outcome?.error ? { error: outcome.error } : {}),
         createdAt: new Date().toISOString(),
       }
       this.recordPrediction(predictionId, record)
@@ -867,6 +884,9 @@ export class LocalWeaveRuntime {
           cloudCreditsUsed: 0,
           emailSent: false,
         })
+      }
+      if (args.reportType !== undefined && existing.reportType !== reportType) {
+        return failEnvelope('weave_request_report', 'invalid_params', 'Requested reportId does not match the specified reportType', identity)
       }
       return okEnvelope('weave_request_report', identity, { ...existing })
     }

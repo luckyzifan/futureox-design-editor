@@ -594,10 +594,7 @@ export function matchSourceFontsInDocument(doc: DesignDocument, matches: Map<str
   let changed = 0, deferredInherited = 0
   const resolvedNames = new Set<string>()
   const install = (match: { id: string; resource: FontResource }) => {
-    doc.fonts ??= {}
-    const existing = doc.fonts[match.id]
-    if (existing && (existing.data !== match.resource.data || (existing.index || 0) !== (match.resource.index || 0))) throw Error('字体标识冲突，原字体已保留')
-    doc.fonts[match.id] = match.resource
+    doc.fonts = withFontResource(doc.fonts, match.id, match.resource)
     changed++
   }
   for (const target of targets.targets) {
@@ -687,8 +684,10 @@ export type DocumentFontAudit = {
 
 export function base64DecodedByteLength(base64: string): number {
   if (!base64) return 0
-  const len = base64.length
-  const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0
+  const cleaned = base64.replace(/\s+/g, '')
+  const len = cleaned.length
+  if (!len) return 0
+  const padding = cleaned.endsWith('==') ? 2 : cleaned.endsWith('=') ? 1 : 0
   return Math.max(0, Math.floor((len * 3) / 4) - padding)
 }
 
@@ -960,9 +959,49 @@ export function auditDocumentFonts(doc: DesignDocument, localFonts: readonly Fon
 export type EmbeddedFontPruneResult = {
   status: 'committed' | 'unchanged' | 'blocked' | 'rejected'
   removedCount: number
+  embeddedCount?: number
   freedBytes: number
   reassignedLayers: number
   message: string
+}
+
+function isFontReferencedByProtectedAsset(doc: DesignDocument, fontId: string): boolean {
+  const system = doc.designSystem
+  const protectedScope = createProtectedNodeScope(doc)
+  for (const layer of Object.values(doc.nodes)) {
+    if (protectedNodeReason(doc, layer.id, protectedScope) === null) continue
+    if (layer.textStyle?.fontId === fontId) return true
+    if (layer.textStyle?.fallbacks?.includes(fontId)) return true
+    if (layer.textRuns?.some(run => run.fontId === fontId)) return true
+    if (variableReferencesFontId(system, layer.bindings?.['textStyle.fontId'], fontId)) return true
+    if (layer.instance?.overrides) {
+      for (const override of Object.values(layer.instance.overrides)) {
+        const ts = override.textStyle as { fontId?: string; fallbacks?: string[] } | undefined
+        if (ts?.fontId === fontId || ts?.fallbacks?.includes(fontId)) return true
+        const runs = Array.isArray(override.textRuns) ? (override.textRuns as Array<{ fontId?: string }>) : undefined
+        if (runs?.some(run => run?.fontId === fontId)) return true
+        const ovBindings = override.bindings as Record<string, string> | undefined
+        if (variableReferencesFontId(system, ovBindings?.['textStyle.fontId'], fontId)) return true
+      }
+    }
+  }
+  for (const [styleId, style] of Object.entries(system?.styles ?? {})) {
+    if (!isForeignSharedStyle(doc, styleId)) continue
+    if (style.kind !== 'text' || !style.value || typeof style.value !== 'object' || Array.isArray(style.value)) continue
+    const ts = style.value as { fontId?: string; fallbacks?: string[] }
+    if (ts.fontId === fontId || (Array.isArray(ts.fallbacks) && ts.fallbacks.includes(fontId))) return true
+    const fidelity = (system?.sketchContainers?.sharedStyleFidelity as
+      Record<string, { model?: { value?: unknown } }> | undefined)?.[styleId]?.model?.value
+    const fidelityValue = fidelity && typeof fidelity === 'object' && !Array.isArray(fidelity)
+      ? fidelity as { fontId?: string; fallbacks?: string[] }
+      : undefined
+    if (fidelityValue?.fontId === fontId || (Array.isArray(fidelityValue?.fallbacks) && fidelityValue.fallbacks.includes(fontId))) return true
+    if (
+      variableReferencesFontId(system, style.bindings?.['textStyle.fontId'], fontId) ||
+      variableReferencesFontId(system, style.bindings?.fontId, fontId)
+    ) return true
+  }
+  return false
 }
 
 /** Atomically prune all unreferenced embedded font binaries from doc.fonts in one undo step. */
@@ -1047,20 +1086,26 @@ export function unembedFont(editor: Editor, fontId: string): EmbeddedFontPruneRe
   if (!commitPendingEdits(editor)) {
     return { status: 'blocked', removedCount: 0, freedBytes: 0, reassignedLayers: 0, message: editor.state.message }
   }
-  const existing = editor.state.doc.fonts?.[fontId]
+  const fonts = editor.state.doc.fonts
+  const existing = fonts && Object.hasOwn(fonts, fontId) ? fonts[fontId] : undefined
   if (!existing) {
     return { status: 'unchanged', removedCount: 0, freedBytes: 0, reassignedLayers: 0, message: '嵌入字体不存在' }
+  }
+  if (isFontReferencedByProtectedAsset(editor.state.doc, fontId)) {
+    return { status: 'blocked', removedCount: 0, freedBytes: 0, reassignedLayers: 0, message: '外部只读库正在引用该嵌入字体，无法取消嵌入' }
   }
   const freedBytes = base64DecodedByteLength(existing.data)
   const primary = (existing.postscript?.trim() || existing.family?.trim() || fontId).slice(0, 512)
   const family = (existing.family?.trim() || primary).slice(0, 512)
   let reassignedLayers = 0
   const result = editor.change('取消嵌入字体', doc => {
-    if (!doc.fonts?.[fontId]) return
+    if (!doc.fonts || !Object.hasOwn(doc.fonts, fontId)) return
+    const protectedScope = createProtectedNodeScope(doc)
     const system = ensureDesignSystem(doc)
     const records = system.fontSources ??= {}
     addInstalledFontReference(doc, family, primary)
     for (const layer of Object.values(doc.nodes)) {
+      if (protectedNodeReason(doc, layer.id, protectedScope) !== null) continue
       const isHydratedCopy = !!layer.instanceOrigin
       let touched = false
       const boundFontRef = variableReferencesFontId(system, layer.bindings?.['textStyle.fontId'], fontId)
@@ -1185,6 +1230,7 @@ export function unembedFont(editor: Editor, fontId: string): EmbeddedFontPruneRe
       }
     }
     for (const [styleId, style] of Object.entries(system.styles)) {
+      if (isForeignSharedStyle(doc, styleId)) continue
       if (style.kind !== 'text' || !style.value || typeof style.value !== 'object' || Array.isArray(style.value)) continue
       const value = style.value as { fontId?: string; fallbacks?: string[]; variations?: unknown }
       const fidelity = (system.sketchContainers?.sharedStyleFidelity as
@@ -1270,8 +1316,8 @@ export function embedSourceFont(
   if (!commitPendingEdits(editor)) {
     return { status: 'blocked', removedCount: 0, freedBytes: 0, reassignedLayers: 0, message: editor.state.message }
   }
-  if (!sourceName || !fontId || fontId === 'default') {
-    return { status: 'blocked', removedCount: 0, freedBytes: 0, reassignedLayers: 0, message: '字体标识无效' }
+  if (!sourceName || !fontId || fontId === 'default' || fontId === '__proto__' || fontId === 'constructor' || fontId === 'prototype') {
+    return { status: 'blocked', removedCount: 0, embeddedCount: 0, freedBytes: 0, reassignedLayers: 0, message: '字体标识无效' }
   }
   let changed = 0
   const result = editor.change('嵌入字体', doc => {
@@ -1282,7 +1328,8 @@ export function embedSourceFont(
   const freedBytes = base64DecodedByteLength(resource.data)
   return {
     status: result.status === 'committed' ? 'committed' : result.status === 'rejected' ? 'rejected' : 'unchanged',
-    removedCount: result.status === 'committed' ? 1 : 0,
+    removedCount: 0,
+    embeddedCount: result.status === 'committed' ? 1 : 0,
     freedBytes: 0,
     reassignedLayers: result.status === 'committed' ? changed : 0,
     message:
@@ -1302,19 +1349,26 @@ export function removeEmbeddedFont(
   if (!commitPendingEdits(editor)) {
     return { status: 'blocked', removedCount: 0, freedBytes: 0, reassignedLayers: 0, message: editor.state.message }
   }
-  const existing = editor.state.doc.fonts?.[fontId]
+  const fonts = editor.state.doc.fonts
+  const existing = fonts && Object.hasOwn(fonts, fontId) ? fonts[fontId] : undefined
   if (!existing) {
     return { status: 'unchanged', removedCount: 0, freedBytes: 0, reassignedLayers: 0, message: '嵌入字体不存在' }
   }
   if (replacementFontId === fontId) {
     return { status: 'blocked', removedCount: 0, freedBytes: 0, reassignedLayers: 0, message: '替换字体不能与移除的字体相同' }
   }
+  if (isFontReferencedByProtectedAsset(editor.state.doc, fontId)) {
+    return { status: 'blocked', removedCount: 0, freedBytes: 0, reassignedLayers: 0, message: '外部只读库正在引用该嵌入字体，无法移除' }
+  }
   const freedBytes = base64DecodedByteLength(existing.data)
   let reassignedLayers = 0
   const result = editor.change('移除嵌入字体', doc => {
+    if (!doc.fonts || !Object.hasOwn(doc.fonts, fontId)) return
     assertFont(doc, replacementFontId)
+    const protectedScope = createProtectedNodeScope(doc)
     const system = doc.designSystem
     for (const layer of Object.values(doc.nodes)) {
+      if (protectedNodeReason(doc, layer.id, protectedScope) !== null) continue
       const isHydratedCopy = !!layer.instanceOrigin
       let touched = false
       const boundFontRef = variableReferencesFontId(system, layer.bindings?.['textStyle.fontId'], fontId)
@@ -1377,6 +1431,7 @@ export function removeEmbeddedFont(
       if (touched && !isHydratedCopy) reassignedLayers += 1
     }
     for (const [styleId, style] of Object.entries(system?.styles ?? {})) {
+      if (isForeignSharedStyle(doc, styleId)) continue
       if (style.kind !== 'text' || !style.value || typeof style.value !== 'object' || Array.isArray(style.value)) continue
       const ts = style.value as { fontId?: string; fallbacks?: string[]; variations?: unknown }
       const fidelityValue = (system?.sketchContainers?.sharedStyleFidelity as
@@ -1413,9 +1468,10 @@ export function removeEmbeddedFont(
         }
       }
     }
+    const replacementFont = doc.fonts && Object.hasOwn(doc.fonts, replacementFontId) ? doc.fonts[replacementFontId] : undefined
     pruneNonEmbeddedFontReferences(doc, [
       fontId, existing.postscript, existing.family,
-      replacementFontId, doc.fonts?.[replacementFontId]?.postscript, doc.fonts?.[replacementFontId]?.family,
+      replacementFontId, replacementFont?.postscript, replacementFont?.family,
     ])
     if (doc.fonts) {
       const next = { ...doc.fonts }

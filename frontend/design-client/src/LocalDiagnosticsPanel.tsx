@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { localDiagnostics } from './local-diagnostics'
 import { desktopBridge, type DesktopBridge } from './desktop'
 import { AppSelect } from './AppSelect'
@@ -94,11 +94,34 @@ export function diagnosticPersistenceNote(status: string): string {
     : '错误以短延迟批量写入本机日志文件，突然崩溃可能丢失最后一批；清除本机应用数据会删除对应记录。'
 }
 
+const exportErrorMessages: Readonly<Record<string, Readonly<{ en: string; 'zh-CN': string }>>> = {
+  PERMISSION_DENIED: { en: 'Export was denied by host policy.', 'zh-CN': '导出权限被主机策略拒绝。' },
+  QUOTA_EXCEEDED: { en: 'Not enough disk space to export the log.', 'zh-CN': '存储空间不足，无法导出日志。' },
+  ENOSPC: { en: 'Not enough disk space to export the log.', 'zh-CN': '存储空间不足，无法导出日志。' },
+  TIMEOUT: { en: 'Export timed out. Please try again.', 'zh-CN': '导出超时，请稍后重试。' },
+  ABORTED: { en: 'Export cancelled.', 'zh-CN': '已取消导出。' },
+  default: { en: 'Export failed. Please try again.', 'zh-CN': '导出失败，请稍后重试。' },
+}
+
+function localizedExportError(code: string | undefined, locale: 'zh-CN' | 'en'): string {
+  const entry = (code && Object.hasOwn(exportErrorMessages, code) ? exportErrorMessages[code] : undefined) ?? exportErrorMessages.default
+  return entry[locale]
+}
+
 export function LocalDiagnosticsPanel() {
   const { locale, tr } = useProfessionalDialogText()
   const {records, dropped, status} = useSyncExternalStore(localDiagnostics.subscribe, localDiagnostics.snapshot)
   const [exportStatus, setExportStatus] = useState('')
   const [hostExportStatus, setHostExportStatus] = useState('')
+  const [exporting, setExporting] = useState(false)
+  const [hostExporting, setHostExporting] = useState(false)
+  const exportingRef = useRef(false)
+  const hostExportingRef = useRef(false)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   const [hostLog, setHostLog] = useState<HostLogState>({ status: 'hidden', entries: [], dropped: 0 })
   const [query, setQuery] = useState('')
   const [severityFilter, setSeverityFilter] = useState('all')
@@ -161,37 +184,60 @@ export function LocalDiagnosticsPanel() {
     return () => { active = false }
   }, [])
   const exportLogs = async () => {
+    if (exportingRef.current) return
     const exportJSON = diagnosticsBridge()?.exportJSON
     if (exportJSON) {
+      exportingRef.current = true
+      setExporting(true)
       try {
         const result = await exportJSON(localDiagnostics.exportJSON())
+        if (!mountedRef.current) return
         if (result.status === 'ok') setExportStatus(en ? `Exported local log: ${result.displayName ?? 'local-errors.json'}` : `已导出本地日志：${result.displayName ?? 'local-errors.json'}`)
         else if (result.status === 'cancelled') setExportStatus(en ? 'Export cancelled.' : '已取消导出。')
-        else setExportStatus(result.message || (en ? 'Export failed.' : '导出失败。'))
-      } catch {
-        setExportStatus(en ? 'Export failed.' : '导出不可用，请稍后重试。')
+        else setExportStatus(localizedExportError(result.code, locale))
+      } catch (failure) {
+        void failure
+        if (mountedRef.current) setExportStatus(en ? 'Export failed.' : '导出不可用，请稍后重试。')
+      } finally {
+        exportingRef.current = false
+        if (mountedRef.current) setExporting(false)
       }
       return
     }
+    exportingRef.current = true
+    setExporting(true)
     let url: string | undefined
     try {
       url = URL.createObjectURL(new Blob([localDiagnostics.exportJSON()], {type:'application/json'}))
       const link = document.createElement('a'); link.href = url; link.download = 'local-errors.json'; link.click()
-      setExportStatus(en ? 'Local log download requested.' : '已请求下载本地日志。')
-    } catch { setExportStatus(en ? 'Export failed.' : '导出不可用，请稍后重试。') }
-    finally { if (url) { const released = url; setTimeout(() => URL.revokeObjectURL(released), 1000) } }
-  }
-  const exportHostLogs = async () => {
-    const exportHostJSON = diagnosticsBridge()?.exportHostJSON
-    if (!exportHostJSON) return
-    try {
-      const result = await exportHostJSON()
-      if (result.status === 'ok') setHostExportStatus(en ? `Exported host log: ${result.displayName ?? 'host-errors.json'}` : `已导出主机日志：${result.displayName ?? 'host-errors.json'}`)
-      else if (result.status === 'cancelled') setHostExportStatus(en ? 'Export cancelled.' : '已取消导出。')
-      else setHostExportStatus(result.message || (en ? 'Export failed.' : '导出失败。'))
+      if (mountedRef.current) setExportStatus(en ? 'Local log download requested.' : '已请求下载本地日志。')
     } catch (failure) {
       void failure
-      setHostExportStatus(en ? 'Export failed.' : '导出不可用，请稍后重试。')
+      if (mountedRef.current) setExportStatus(en ? 'Export failed.' : '导出不可用，请稍后重试。')
+    } finally {
+      exportingRef.current = false
+      if (mountedRef.current) setExporting(false)
+      if (url) { const released = url; setTimeout(() => URL.revokeObjectURL(released), 1000) }
+    }
+  }
+  const exportHostLogs = async () => {
+    if (hostExportingRef.current) return
+    const exportHostJSON = diagnosticsBridge()?.exportHostJSON
+    if (!exportHostJSON) return
+    hostExportingRef.current = true
+    setHostExporting(true)
+    try {
+      const result = await exportHostJSON()
+      if (!mountedRef.current) return
+      if (result.status === 'ok') setHostExportStatus(en ? `Exported host log: ${result.displayName ?? 'host-errors.json'}` : `已导出主机日志：${result.displayName ?? 'host-errors.json'}`)
+      else if (result.status === 'cancelled') setHostExportStatus(en ? 'Export cancelled.' : '已取消导出。')
+      else setHostExportStatus(localizedExportError(result.code, locale))
+    } catch (failure) {
+      void failure
+      if (mountedRef.current) setHostExportStatus(en ? 'Export failed.' : '导出不可用，请稍后重试。')
+    } finally {
+      hostExportingRef.current = false
+      if (mountedRef.current) setHostExporting(false)
     }
   }
   const hostStatusText = hostLog.status === 'host-disabled' ? '主机策略未启用主机错误日志落盘。'
@@ -200,6 +246,8 @@ export function LocalDiagnosticsPanel() {
     : hostLog.entries.length ? '主机错误日志已读取。' : '尚无主机错误记录。'
   const clearLogs = () => {
     localDiagnostics.clear()
+    setExportStatus('')
+    setHostExportStatus('')
     setQuery('')
     setSeverityFilter('all')
     setComponentFilter('all')
@@ -214,7 +262,7 @@ export function LocalDiagnosticsPanel() {
     <div className="dialog-row">
       <h3>{tr('本地错误日志')}</h3>
       <div className="design-ai-actions">
-        <button type="button" onClick={() => void exportLogs()}>{tr('导出本地错误 JSON')}</button>
+        <button type="button" disabled={exporting} onClick={() => void exportLogs()}>{tr('导出本地错误 JSON')}</button>
         <button type="button" disabled={!records.length && !dropped} onClick={clearLogs}>{tr('清空日志')}</button>
       </div>
     </div>
@@ -242,7 +290,7 @@ export function LocalDiagnosticsPanel() {
       <div className="dialog-row" style={{ marginTop: 12 }}>
         <h3>{tr('主机错误日志')}</h3>
         <div className="design-ai-actions">
-          <button type="button" disabled={hostLog.status !== 'ready'} onClick={() => void exportHostLogs()}>{tr('导出主机错误 JSON')}</button>
+          <button type="button" disabled={hostLog.status !== 'ready' || hostExporting} onClick={() => void exportHostLogs()}>{tr('导出主机错误 JSON')}</button>
         </div>
       </div>
       <p className="settings-help" role="status">{tr(hostStatusText)}{hostLog.status === 'ready' && ` ${en ? `${hostLog.entries.length} kept, ${hostLog.dropped} dropped.` : `已保留 ${hostLog.entries.length} 条，累计淘汰 ${hostLog.dropped} 条。`}`}</p>

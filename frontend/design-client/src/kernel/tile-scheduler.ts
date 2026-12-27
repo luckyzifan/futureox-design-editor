@@ -15,10 +15,11 @@ export type TileBudgetCutoffReason =
 
 export function tileViewportDistance(tile: RasterTile, viewport: ViewportRect): number {
   const scale = tile.zoom
-  const left = (tile.x + 1 - (tile.phaseX || 0)) / scale
-  const top = (tile.y + 1 - (tile.phaseY || 0)) / scale
-  const right = left + (tile.width - 2) / scale
-  const bottom = top + (tile.height - 2) / scale
+  const g = tile.gutter ?? 1
+  const left = (tile.x + g - (tile.phaseX || 0)) / scale
+  const top = (tile.y + g - (tile.phaseY || 0)) / scale
+  const right = left + (tile.width - 2 * g) / scale
+  const bottom = top + (tile.height - 2 * g) / scale
   return Math.hypot(Math.max(viewport.x - right, left - viewport.x - viewport.width, 0),
     Math.max(viewport.y - bottom, top - viewport.y - viewport.height, 0))
 }
@@ -26,12 +27,16 @@ export function tileViewportDistance(tile: RasterTile, viewport: ViewportRect): 
 /** Visible content overlap; gutters cannot buy the on-screen exemption. */
 export function tileOverlapsViewport(tile: RasterTile, viewport: ViewportRect): boolean {
   const scale = tile.zoom,
-    left = viewport.x * scale,
+    g = tile.gutter ?? 1,
+    coreW = tile.width - 2 * g,
+    coreH = tile.height - 2 * g
+  if (!(coreW > 0 && coreH > 0)) return false
+  const left = viewport.x * scale,
     top = viewport.y * scale,
     right = left + viewport.width * scale,
     bottom = top + viewport.height * scale
-  const x = tile.x + 1 - (tile.phaseX || 0), y = tile.y + 1 - (tile.phaseY || 0)
-  return x < right && x + tile.width - 2 > left && y < bottom && y + tile.height - 2 > top
+  const x = tile.x + g - (tile.phaseX || 0), y = tile.y + g - (tile.phaseY || 0)
+  return x < right && x + coreW > left && y < bottom && y + coreH > top
 }
 
 export type PrioritizedTileFill = { onScreen: RasterTile[]; offScreen: RasterTile[] }
@@ -296,6 +301,7 @@ export class TileFillScheduler {
   private visibleIndex = 0
   private offScreenIndex = 0
   private cancelled = false
+  private fillGeneration = 0
   private cancelFrame: (() => void) | undefined
   private settle: (() => void) | undefined
   private abort: ((error: unknown) => void) | undefined
@@ -307,6 +313,17 @@ export class TileFillScheduler {
 
   fill(tiles: RasterTile[]): Promise<void> {
     if (this.cancelled) return Promise.resolve()
+    // Supersede any prior in-flight fill: cancel its pending frame callback and
+    // settle its Promise before installing the replacement queues.
+    const previousCancelFrame = this.cancelFrame
+    this.cancelFrame = undefined
+    previousCancelFrame?.()
+    const previousSettle = this.settle
+    this.settle = undefined
+    this.abort = undefined
+    const generation = ++this.fillGeneration
+    previousSettle?.()
+
     const prioritized = prioritizeTileFill(tiles, this.config.viewport, this.config.focus)
     this.visibleIndex = 0
     this.onScreen = this.config.rankInteractive && prioritized.onScreen.length > 1
@@ -329,7 +346,7 @@ export class TileFillScheduler {
     return new Promise<void>((resolve, reject) => {
       this.settle = resolve
       this.abort = reject
-      void this.tick()
+      void this.tick(generation)
     })
   }
 
@@ -339,12 +356,17 @@ export class TileFillScheduler {
   cancel() {
     if (this.cancelled) return
     this.cancelled = true
+    this.fillGeneration++
     this.onScreen = []
     this.offScreen = []
+    this.visibleIndex = 0
     this.offScreenIndex = 0
     this.cancelFrame?.()
     this.cancelFrame = undefined
-    this.settle?.()
+    const settle = this.settle
+    this.settle = undefined
+    this.abort = undefined
+    settle?.()
   }
 
   recordOffscreenCacheLimitSkips(count: number) {
@@ -354,17 +376,27 @@ export class TileFillScheduler {
     this.config.onCutoff?.('offscreenHitCacheLimit_', this.counters)
   }
 
-  private scheduleNextFrame() {
+  private scheduleNextFrame(generation: number) {
+    if (this.cancelled || generation !== this.fillGeneration) return
     const driver = this.config.driver ?? rafTileFrameDriver
     this.cancelFrame = driver.scheduleFrame(() => {
       this.cancelFrame = undefined
-      void this.tick()
+      void this.tick(generation)
     })
   }
 
-  private async tick(): Promise<void> {
+  private finishFill(generation: number) {
+    if (generation !== this.fillGeneration) return
+    const settle = this.settle
+    this.settle = undefined
+    this.abort = undefined
+    settle?.()
+  }
+
+  private async tick(generation: number): Promise<void> {
+    if (generation !== this.fillGeneration) return
     if (this.cancelled) {
-      this.settle?.()
+      this.finishFill(generation)
       return
     }
     this.budget.beginFrame()
@@ -385,16 +417,17 @@ export class TileFillScheduler {
         this.budget.recordBatch(chunk)
         this.counters.onScreenSubmitted += chunk.length
         await this.config.submit(chunk)
+        if (generation !== this.fillGeneration) return
         this.budget.finishBatch()
-        if (this.cancelled) { this.settle?.(); return }
+        if (this.cancelled) { this.finishFill(generation); return }
         if (this.visibleIndex < this.onScreen.length && !this.budget.permitsMoreWork(this.onScreen[this.visibleIndex])) {
           this.counters.deferredTiles += this.onScreen.length - this.visibleIndex + this.offScreen.length - this.offScreenIndex
-          this.scheduleNextFrame()
+          this.scheduleNextFrame(generation)
           return
         }
       }
       this.onScreen = []
-      while (!this.cancelled && this.offScreenIndex < this.offScreen.length &&
+      while (!this.cancelled && generation === this.fillGeneration && this.offScreenIndex < this.offScreen.length &&
           this.budget.permitsMoreWork(this.offScreen[this.offScreenIndex])) {
         const next = this.offScreen[this.offScreenIndex++]
         if (next.prefetch && this.config.suppressPrefetch?.()) continue
@@ -402,10 +435,12 @@ export class TileFillScheduler {
         this.budget.recordBatch(chunk)
         this.counters.offScreenSubmitted++
         await this.config.submit(chunk)
+        if (generation !== this.fillGeneration) return
         this.budget.finishBatch()
       }
+      if (generation !== this.fillGeneration) return
       if (this.cancelled) {
-        this.settle?.()
+        this.finishFill(generation)
         return
       }
       if (this.offScreenIndex < this.offScreen.length) {
@@ -413,20 +448,27 @@ export class TileFillScheduler {
         this.counters.deferredTiles += this.offScreen.length - this.offScreenIndex
         this.counters.cutoffs.offscreenHitBudget++
         this.config.onCutoff?.('offscreenHitBudget_', this.counters)
-        this.scheduleNextFrame()
+        this.scheduleNextFrame(generation)
       } else {
         this.offScreen = []
         this.offScreenIndex = 0
         this.counters.cutoffs.completedScreenTiles++
         this.config.onCutoff?.('completedScreenTiles_', this.counters)
-        this.settle?.()
+        this.finishFill(generation)
       }
     } catch (error) {
+      if (generation !== this.fillGeneration) return
       this.cancelled = true
       this.onScreen = []
       this.offScreen = []
+      this.visibleIndex = 0
       this.offScreenIndex = 0
-      this.abort?.(error)
+      this.cancelFrame?.()
+      this.cancelFrame = undefined
+      const abort = this.abort
+      this.settle = undefined
+      this.abort = undefined
+      abort?.(error)
     }
   }
 }

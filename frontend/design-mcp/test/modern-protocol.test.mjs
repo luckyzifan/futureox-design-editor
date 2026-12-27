@@ -196,14 +196,14 @@ test('terminal revocation while result is pending prevents late cache recreation
 
 test('known nested capability and Implementation metadata shapes reject before business dispatch', async t => {
   const f = fixture(t)
-  const invalidCaps = [{ extensions: { bad: {} } }, { extensions: { '1bad/name': {} } }, { extensions: { 'a/-bad': {} } }, { elicitation: null }, { roots: [] }, { extensions: [] }, { extensions: { 'example.org/x': true } }, { experimental: { x: 1 } }, { sampling: { tools: null } }]
+  const invalidCaps = [{ extensions: { bad: {} } }, { extensions: { '1bad/name': {} } }, { extensions: { 'a/-bad': {} } }, { extensions: { 'a/': {} } }, { extensions: { 'io.mcp/': {} } }, { elicitation: null }, { roots: [] }, { extensions: [] }, { extensions: { 'example.org/x': true } }, { experimental: { x: 1 } }, { sampling: { tools: null } }]
   let count = 0
   for (const caps of invalidCaps) { f.send(request(++count, 'tools/call', { name: descriptor.name }, meta('bad', caps))); assert.equal((await f.wait(count)).error.code, -32602) }
   for (const fields of [{ icons: null }, { icons: [{ src: 'x', theme: 'neon' }] }, { title: 12 }, { icons: [{ src: 1 }] }]) {
     f.send(request(++count, 'tools/call', { name: descriptor.name }, { ...meta(), [K.clientInfo]: { name: 'bad', version: '1', ...fields } })); assert.equal((await f.wait(count)).error.code, -32602)
   }
   assert.equal(f.counts().catalogCalls, 0); assert.equal(f.counts().toolCalls, 0)
-  f.send(request(++count, 'prompts/list', {}, { [K.version]: V, [K.capabilities]: { 'example.org/future': true, tasks: 'opaque-noncore', roots: { listChanged: 'opaque-in-modern' }, extensions: { 'example.org/x': {}, 'a/': {} } } }))
+  f.send(request(++count, 'prompts/list', {}, { [K.version]: V, [K.capabilities]: { 'example.org/future': true, tasks: 'opaque-noncore', roots: { listChanged: 'opaque-in-modern' }, extensions: { 'example.org/x': {}, 'a/b': {} } } }))
   assert.equal((await f.wait(count)).result.resultType, 'complete') // clientInfo is optional.
 })
 

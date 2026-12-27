@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+
 // Private desktop stdio transport. The per-frame boundary remains independent
 // from the admitted complete request; no MCP transport uses these envelopes.
 export const DOCUMENT_CHUNK_BYTES = 1024 * 1024
@@ -213,10 +215,14 @@ export function *documentWrites(bytes, transferId, frameLimit) {
 }
 export function *documentFrames(bytes, transferId, frameLimit) {
   if (bytes.length <= frameLimit) { yield Buffer.concat([bytes, newline]); return }
+  const id = transferId === undefined ? randomUUID() : transferId
+  if (typeof id !== 'string' || !id || id.length > 128) {
+    throw Error('Invalid desktop document transfer id')
+  }
   // Base64 output is strictly ASCII [A-Za-z0-9+/=], requiring no JSON escaping.
   // Write the small JSON header + base64 bytes directly into the frame Buffer
   // instead of scanning 1.4 MiB of base64 through JSON.stringify per chunk.
-  const idPart = transferId === undefined ? '' : `,"id":${JSON.stringify(transferId)}`
+  const idPart = `,"id":${JSON.stringify(id)}`
   const headPrefix = `{"desktopChunk":{"version":1${idPart},"total":${bytes.length},"offset":`
   for (let offset = 0; offset < bytes.length; offset += DOCUMENT_CHUNK_BYTES) {
     const end = Math.min(bytes.length, offset + DOCUMENT_CHUNK_BYTES)
@@ -244,66 +250,74 @@ export class DocumentFrameAssembler {
   // Expose only complete, validated responses. The codec worker can join the
   // owned chunks without a whole-document allocation on the main thread.
   acceptParts(line) {
-    // Normal JSON is parsed only by the caller. Small reserved envelopes are
-    // detected before attempting to create a document-sized JS object.
-    if (!hasDesktopChunkPrefix(line)) {
-      if (this.active) throw Error('Interrupted desktop document transfer')
-      return { parts: [line], total: line.length }
-    }
-    let chunk, bytes
-    const len = line.length
-    // Fast path for canonical producer chunks ending with `,"data":"<base64>"}}`:
-    // validate base64 directly in the received Buffer and parse only the ~100-byte shell.
-    if (len > 128 && line[len - 1] === 0x7d && line[len - 2] === 0x7d && line[len - 3] === 0x22) {
-      const keyPos = line.indexOf(DATA_KEY_COMMA, 16)
-      if (keyPos > 0) {
-        const dataStart = keyPos + 9
-        const dataEnd = len - 3
-        const decodedLen = canonicalBase64BytesLength(line, dataStart, dataEnd)
-        if (decodedLen >= 1 && decodedLen <= DOCUMENT_CHUNK_BYTES) {
-          const shell = line.toString('utf8', 0, dataStart) + line.toString('utf8', dataEnd)
-          if (shell.indexOf('"data"') === shell.lastIndexOf('"data"')) {
-            const envelope = JSON.parse(shell)
-            const candidate = envelope.desktopChunk
-            if (Object.keys(envelope).length === 1 && candidate && hasExactChunkKeys(candidate) &&
-              candidate.data === '' && candidate.version === 1 &&
-              typeof candidate.id === 'string' && candidate.id && candidate.id.length <= 128 &&
-              Number.isSafeInteger(candidate.total) && candidate.total >= 1 && candidate.total <= this.limit &&
-              Number.isSafeInteger(candidate.offset) && candidate.offset >= 0) {
-              chunk = candidate
-              bytes = Buffer.from(line.toString('latin1', dataStart, dataEnd), 'base64')
-              if (bytes.length !== decodedLen)
-                throw Error('Invalid desktop document chunk encoding')
+    try {
+      // Normal JSON is parsed only by the caller. Small reserved envelopes are
+      // detected before attempting to create a document-sized JS object.
+      if (!hasDesktopChunkPrefix(line)) {
+        if (this.active) throw Error('Interrupted desktop document transfer')
+        if (!Number.isSafeInteger(this.limit) || this.limit < 1 || line.length > this.limit) {
+          throw Error('Desktop document message exceeds transfer limit')
+        }
+        return { parts: [line], total: line.length }
+      }
+      let chunk, bytes
+      const len = line.length
+      // Fast path for canonical producer chunks ending with `,"data":"<base64>"}}`:
+      // validate base64 directly in the received Buffer and parse only the ~100-byte shell.
+      if (len > 128 && line[len - 1] === 0x7d && line[len - 2] === 0x7d && line[len - 3] === 0x22) {
+        const keyPos = line.indexOf(DATA_KEY_COMMA, 16)
+        if (keyPos > 0) {
+          const dataStart = keyPos + 9
+          const dataEnd = len - 3
+          const decodedLen = canonicalBase64BytesLength(line, dataStart, dataEnd)
+          if (decodedLen >= 1 && decodedLen <= DOCUMENT_CHUNK_BYTES) {
+            const shell = line.toString('utf8', 0, dataStart) + line.toString('utf8', dataEnd)
+            if (shell.indexOf('"data"') === shell.lastIndexOf('"data"')) {
+              const envelope = JSON.parse(shell)
+              const candidate = envelope.desktopChunk
+              if (Object.keys(envelope).length === 1 && candidate && hasExactChunkKeys(candidate) &&
+                candidate.data === '' && candidate.version === 1 &&
+                typeof candidate.id === 'string' && candidate.id && candidate.id.length <= 128 &&
+                Number.isSafeInteger(candidate.total) && candidate.total >= 1 && candidate.total <= this.limit &&
+                Number.isSafeInteger(candidate.offset) && candidate.offset >= 0) {
+                chunk = candidate
+                bytes = Buffer.from(line.toString('latin1', dataStart, dataEnd), 'base64')
+                if (bytes.length !== decodedLen)
+                  throw Error('Invalid desktop document chunk encoding')
+              }
             }
           }
         }
       }
+      if (!chunk) {
+        const envelope = JSON.parse(line.toString('utf8'))
+        chunk = envelope.desktopChunk
+        if (Object.keys(envelope).length !== 1 || !chunk || !hasExactChunkKeys(chunk) ||
+          chunk.version !== 1 || typeof chunk.id !== 'string' || !chunk.id || chunk.id.length > 128 ||
+          !Number.isSafeInteger(chunk.total) || chunk.total < 1 || chunk.total > this.limit ||
+          !Number.isSafeInteger(chunk.offset) || chunk.offset < 0 || typeof chunk.data !== 'string' ||
+          chunk.data.length > MAX_CHUNK_BASE64_CHARS) throw Error('Invalid desktop document chunk')
+        const decodedLen = canonicalBase64DecodedLength(chunk.data)
+        if (decodedLen < 1 || decodedLen > DOCUMENT_CHUNK_BYTES)
+          throw Error('Invalid desktop document chunk encoding')
+        bytes = Buffer.from(chunk.data, 'base64')
+        if (bytes.length !== decodedLen)
+          throw Error('Invalid desktop document chunk encoding')
+      }
+      if (!this.active) {
+        if (chunk.offset !== 0) throw Error('Desktop document chunk sequence mismatch')
+        this.active = { id: chunk.id, total: chunk.total, received: 0, parts: [] }
+      }
+      const active = this.active
+      if (chunk.id !== active.id || chunk.total !== active.total || chunk.offset !== active.received || bytes.length > active.total - active.received)
+        throw Error('Desktop document chunk sequence mismatch')
+      active.parts.push(bytes); active.received += bytes.length
+      if (active.received !== active.total) return undefined
+      this.active = undefined
+      return { parts: active.parts, total: active.total }
+    } catch (error) {
+      this.active = undefined
+      throw error
     }
-    if (!chunk) {
-      const envelope = JSON.parse(line.toString('utf8'))
-      chunk = envelope.desktopChunk
-      if (Object.keys(envelope).length !== 1 || !chunk || !hasExactChunkKeys(chunk) ||
-        chunk.version !== 1 || typeof chunk.id !== 'string' || !chunk.id || chunk.id.length > 128 ||
-        !Number.isSafeInteger(chunk.total) || chunk.total < 1 || chunk.total > this.limit ||
-        !Number.isSafeInteger(chunk.offset) || chunk.offset < 0 || typeof chunk.data !== 'string' ||
-        chunk.data.length > MAX_CHUNK_BASE64_CHARS) throw Error('Invalid desktop document chunk')
-      const decodedLen = canonicalBase64DecodedLength(chunk.data)
-      if (decodedLen < 1 || decodedLen > DOCUMENT_CHUNK_BYTES)
-        throw Error('Invalid desktop document chunk encoding')
-      bytes = Buffer.from(chunk.data, 'base64')
-      if (bytes.length !== decodedLen)
-        throw Error('Invalid desktop document chunk encoding')
-    }
-    if (!this.active) {
-      if (chunk.offset !== 0) throw Error('Desktop document chunk sequence mismatch')
-      this.active = { id: chunk.id, total: chunk.total, received: 0, parts: [] }
-    }
-    const active = this.active
-    if (chunk.id !== active.id || chunk.total !== active.total || chunk.offset !== active.received || bytes.length > active.total - active.received)
-      throw Error('Desktop document chunk sequence mismatch')
-    active.parts.push(bytes); active.received += bytes.length
-    if (active.received !== active.total) return undefined
-    this.active = undefined
-    return { parts: active.parts, total: active.total }
   }
 }

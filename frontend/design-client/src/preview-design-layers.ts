@@ -19,6 +19,7 @@ import * as Components from './components'
 import { variantMembers, variantOwner } from './sketch-variants'
 import { effectiveVariableModesForNode, variableValue } from './design-system'
 import type { Editor } from './engine'
+import { isProtectedPage } from './fig-document'
 import { allParents } from './geometry'
 import {
   blank,
@@ -59,12 +60,14 @@ const PREVIEW_LAYER_TEXT = {
     missingFont: (family: string) => `缺少本地字体 ${family}，文字使用默认字体`,
     vectorFallback: '无法解析的矢量路径已回退为矩形',
     truncated: '预览图层超过本地节点上限，已截断',
+    protectedPage: '受保护页面为只读，无法粘贴预览图层',
   },
   en: {
     defaultName: 'Code preview',
     missingFont: (family: string) => `Local font ${family} is unavailable; text uses the default font`,
     vectorFallback: 'Unparseable vector path fell back to a rectangle',
     truncated: 'Preview layers exceeded the local node limit and were truncated',
+    protectedPage: 'Protected pages are read-only and cannot receive pasted preview layers',
   },
 } as const
 
@@ -1154,13 +1157,13 @@ function buildPreviewLayers(
   options: PreviewLayerBuildOptions,
 ): { roots: string[]; report: BuildReport } {
   const locale = options.locale ?? 'zh-CN'
+  if (isProtectedPage(doc, pageId)) throw new Error(PREVIEW_LAYER_TEXT[locale].protectedPage)
   const page = doc.pages.find((entry) => entry.id === pageId)
   if (!page) throw new Error('Target page is missing')
-  const maxNodes = clampNumber(
-    Math.floor(options.maxNodes ?? CODE_PREVIEW_LIMITS.maxNodes),
-    1,
-    CODE_PREVIEW_LIMITS.maxNodes,
-  )
+  const rawMaxNodes = options.maxNodes
+  const maxNodes = typeof rawMaxNodes === 'number' && Number.isFinite(rawMaxNodes)
+    ? clampNumber(Math.floor(rawMaxNodes), 1, CODE_PREVIEW_LIMITS.maxNodes)
+    : CODE_PREVIEW_LIMITS.maxNodes
   const report: BuildReport = {
     layerCount: 0,
     autoLayoutCount: 0,
@@ -1316,8 +1319,12 @@ export function pastePreviewDesignLayers(
   input: PreviewLayerSnapshot | CodePreviewSource,
   options: PastePreviewDesignLayersOptions = {},
 ): PastePreviewDesignLayersReport {
-  const snapshot = 'root' in input ? input : snapshotFromPreviewSource(input)
+  const locale = options.locale ?? 'zh-CN'
   const pageId = editor.state.page
+  if (isProtectedPage(editor.state.doc, pageId)) {
+    throw new Error(PREVIEW_LAYER_TEXT[locale].protectedPage)
+  }
+  const snapshot = 'root' in input ? input : snapshotFromPreviewSource(input)
   let report: BuildReport | undefined
   let rootId = ''
   const result = editor.change('粘贴预览设计图层', (draft) => {

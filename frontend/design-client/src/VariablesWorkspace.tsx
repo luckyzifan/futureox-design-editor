@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as Rea
 import type { Editor } from './engine'
 import { offsetVisualScale } from './floating-panel-position'
 import { useInterfacePreferences } from './interface-preference'
-import { editableOwnsKeyboard } from './modal-keyboard'
+import { editableOwnsKeyboard, isCompositionKey, useModalOwnership, wrapModalTabFocus } from './modal-keyboard'
 import { commitPendingEdits } from './pending-edits'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { VariablesPanel } from './VariablesPanel'
@@ -109,6 +109,8 @@ export function VariablesWorkspace({ editor, floating, onToggleFloating, onClose
   const { locale, tr } = useProfessionalDialogText()
   const { interfaceScale } = useInterfacePreferences()
   const host = useRef<HTMLElement>(null)
+  const initialFocus = useRef<HTMLElement>(null)
+  useModalOwnership(host, initialFocus, undefined, !floating)
   const currentScale = () => offsetVisualScale(host.current)
   // Collections need 640px to keep mode configuration above a visible table;
   // an empty new document starts compact so the empty-state card fills the window.
@@ -155,7 +157,7 @@ export function VariablesWorkspace({ editor, floating, onToggleFloating, onClose
   }
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.repeat || event.isComposing || event.keyCode === 229) return
+      if (event.defaultPrevented || event.key !== 'Escape' || event.repeat || isCompositionKey(event)) return
       if (gesture.current) {
         event.preventDefault()
         event.stopPropagation()
@@ -283,6 +285,7 @@ export function VariablesWorkspace({ editor, floating, onToggleFloating, onClose
     const y = axis === 'width' ? 0 : event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0
     if (!x && !y) {
       if (event.key === 'Escape') {
+        if (event.defaultPrevented || event.repeat || isCompositionKey(event.nativeEvent)) return
         event.preventDefault()
         event.stopPropagation()
         if (gesture.current) {
@@ -304,9 +307,17 @@ export function VariablesWorkspace({ editor, floating, onToggleFloating, onClose
     ? { width: 'Resize variables horizontally', height: 'Resize variables vertically', both: 'Resize variables window' }
     : { width: '调整变量浮窗宽度', height: '调整变量浮窗高度', both: '调整变量浮窗大小' }
   return <section ref={host} id="variables-workspace" className="variables-workspace" role="dialog"
+    tabIndex={-1}
     aria-modal={!floating ? 'true' : undefined}
     data-floating={floating || undefined} aria-label={tr('本地变量')}
-    style={floating ? { left: place.x, top: place.y, width: place.width, height: place.height } : undefined}>
+    style={floating ? { left: place.x, top: place.y, width: place.width, height: place.height } : undefined}
+    onKeyDownCapture={!floating ? event => {
+      if (event.key !== 'Tab' || event.defaultPrevented || isCompositionKey(event.nativeEvent)) return
+      const otherModal = [...document.querySelectorAll('[aria-modal="true"], [role="alertdialog"]')]
+        .some(el => el !== host.current)
+      if (otherModal) return
+      wrapModalTabFocus(event, host.current)
+    } : undefined}>
     <div className="variables-workspace-scroll">
       <VariablesPanel editor={editor} onReturnToCanvas={onClose} floating={floating} toggleFloating={onToggleFloating}
         dragHandle={floating ? {

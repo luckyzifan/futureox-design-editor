@@ -98,9 +98,14 @@ export function translatePenAnchor<T extends PenDraft>(draft: T, vertexId: strin
 }
 
 export function constrainToAngles(origin: Point, point: Point, step = Math.PI / 4): Point {
+  if (!Number.isFinite(origin.x) || !Number.isFinite(origin.y) ||
+      !Number.isFinite(point.x) || !Number.isFinite(point.y)) {
+    return Number.isFinite(origin.x) && Number.isFinite(origin.y) ? { x: origin.x, y: origin.y } : { x: 0, y: 0 }
+  }
+  if (!Number.isFinite(step) || !(step > 0)) return { x: point.x, y: point.y }
   const dx = point.x - origin.x, dy = point.y - origin.y
   const len = Math.hypot(dx, dy)
-  if (len < 1e-9) return { x: point.x, y: point.y }
+  if (len < 1e-9 || !Number.isFinite(len)) return { x: point.x, y: point.y }
   const angle = Math.round(Math.atan2(dy, dx) / step) * step
   return { x: origin.x + Math.cos(angle) * len, y: origin.y + Math.sin(angle) * len }
 }
@@ -216,6 +221,14 @@ export function pruneCurveModes(network: Network) {
   else delete network.curveModes
 }
 
+function pruneFilledFaces(network: Network) {
+  if (!network.filledFaces) return
+  const edgeIds = new Set(network.edges.map(edge => edge.id))
+  const valid = network.filledFaces.filter(face => face.length > 0 && face.every(id => edgeIds.has(id)))
+  if (valid.length) network.filledFaces = valid
+  else delete network.filledFaces
+}
+
 function explicitOppositeControl(network: Network, anchorId: string, edgeId: string, control: 'c1' | 'c2') {
   let opposite: { edgeId: string; control: 'c1' | 'c2'; point: Point } | undefined
   let incident = 0
@@ -236,6 +249,7 @@ function explicitOppositeControl(network: Network, anchorId: string, edgeId: str
  * mirror-angle. Shift is applied by the caller in world space. */
 export function dragBezierHandle(original: Network, edgeId: string, control: 'c1' | 'c2', point: Point, alt: boolean): Network {
   const next = cloneNetwork(original)
+  if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return next
   const edge = next.edges.find(item => item.id === edgeId)
   const source = original.edges.find(item => item.id === edgeId)
   if (!edge || !source) return next
@@ -426,6 +440,9 @@ function isClosedLoop(network: Network): boolean {
 
 /** Place, continue, insert, or Option-delete. Shift is already applied to `point`. */
 export function penPointerDown(draft: PenDraft, point: Point, alt: boolean, hit: number, matrix?: Matrix): { draft: PenDraft; dragVertex: string | null; healed: boolean } {
+  if (!Number.isFinite(point.x) || !Number.isFinite(point.y) || !Number.isFinite(hit) || hit < 0) {
+    return { healed: false, dragVertex: null, draft }
+  }
   const network = cloneNetwork(draft.network)
   const near = nearestVertex(network, point, hit, matrix)
   if (alt && near) {
@@ -526,7 +543,11 @@ export function penPointerDown(draft: PenDraft, point: Point, alt: boolean, hit:
 /** A drag past the threshold sets the forward handle. Alt only breaks the
  * outgoing/incoming mirror; the authored incoming curve is retained. */
 export function penHandleMove<T extends PenDraft>(draft: T, vertexId: string, start: Point, point: Point, alt: boolean, shift: boolean, threshold: number): T {
-  if (distance(point, start) <= threshold) return draft
+  if (!Number.isFinite(start.x) || !Number.isFinite(start.y) ||
+      !Number.isFinite(point.x) || !Number.isFinite(point.y) ||
+      !Number.isFinite(threshold)) return draft
+  const dist = distance(point, start)
+  if (!Number.isFinite(dist) || dist <= threshold) return draft
   const next = structuredClone(draft)
   const vertex = next.network.vertices.find(item => item.id === vertexId)
   if (!vertex) return draft
@@ -574,6 +595,7 @@ export function popPenPoint<T extends PenDraft>(pen: T): T {
     const used = (id: string) => network.edges.some(item => item.from === id || item.to === id)
     if (pen.last && !used(pen.last)) network.vertices = network.vertices.filter(vertex => vertex.id !== pen.last)
     pruneCurveModes(network)
+    pruneFilledFaces(network)
     const first = pen.first && network.vertices.some(vertex => vertex.id === pen.first) ? pen.first : network.vertices[0]?.id || null
     return { ...pen, network, last: network.vertices.some(vertex => vertex.id === edge.from) ? edge.from : null, first, outgoing: undefined, closed: false }
   }
@@ -582,6 +604,7 @@ export function popPenPoint<T extends PenDraft>(pen: T): T {
     network.vertices = network.vertices.filter(vertex => vertex.id !== id)
     network.edges = network.edges.filter(edge => edge.from !== id && edge.to !== id)
     pruneCurveModes(network)
+    pruneFilledFaces(network)
     return { ...pen, network, last: null, first: null, outgoing: undefined, closed: false }
   }
   return { ...pen, network, last: null, first: null, outgoing: undefined, closed: false }

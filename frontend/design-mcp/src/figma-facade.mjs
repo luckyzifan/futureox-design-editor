@@ -214,7 +214,7 @@ export class FigmaFacade {
   }
 
   async callTool(name, args, context = {}) {
-    let toolArgs = args ?? {}
+    let toolArgs = args === undefined ? {} : args
     try {
       if (name === 'create_branch' && isRecord(toolArgs) && Object.hasOwn(toolArgs, 'sessionId')) {
         const problem = connectedSessionIdProblem(toolArgs.sessionId)
@@ -326,10 +326,12 @@ export class FigmaFacade {
       ? docHint
       : (docKey && this.documentCache?.key === docKey ? this.documentCache.document : null)
     const hiddenPages = protectedPageIds(doc, { strict: false }).hidden
-    const pageList = Array.isArray(pages.result?.pages)
-      ? pages.result.pages.filter(page =>
-        page && typeof page.id === 'string' && !hiddenPages.has(page.id) && page.internalOnly !== true)
-      : []
+    const rawPages = Array.isArray(pages.result?.pages) ? pages.result.pages : []
+    for (const page of rawPages) {
+      if (page && typeof page.id === 'string' && page.internalOnly === true) hiddenPages.add(page.id)
+    }
+    const pageList = rawPages.filter(page =>
+      page && typeof page.id === 'string' && !hiddenPages.has(page.id) && page.internalOnly !== true)
     const value = { ok: true, pages: pageList, map: pageIdMap(pageList), hiddenPages, identity: resolvedIdentity }
     if (cacheKey) this.pageCache = { key: cacheKey, value }
     return value
@@ -692,19 +694,69 @@ export class FigmaFacade {
     const selected = await this.call('selection.get', {}, context)
     if (!selected.ok) return selected
     const identity = identityOf(selected)
-    const ids = Array.isArray(selected.result?.ids) ? selected.result.ids : []
+    const docKey = typeof identity.documentId === 'string'
+      ? `${identity.documentId}:${identity.session}:${identity.revision}` : null
+    let doc = docKey && this.documentCache?.key === docKey ? this.documentCache.document : null
+    if (!doc && this.methodNames.has('document.get')) {
+      const readDoc = await this.call('document.get', {}, context, identity)
+      if (!readDoc.ok) {
+        if (readDoc.error?.code === 'stale_revision')
+          return failure('get_selection', 'stale_revision', 'The document changed while reading the selection. Retry get_selection.', identityOf(readDoc), readDoc.error.details)
+        return readDoc
+      }
+      doc = isRecord(readDoc.result) ? readDoc.result : null
+    }
+    const hiddenPages = protectedPageIds(doc, { strict: false }).hidden
+    if (docKey && this.pageCache?.key === docKey && this.pageCache.value?.hiddenPages instanceof Set) {
+      for (const pageId of this.pageCache.value.hiddenPages) hiddenPages.add(pageId)
+    }
+    const selectedPageId = selected.result?.pageId
+    if (typeof selectedPageId === 'string' && hiddenPages.has(selectedPageId)) {
+      return done('get_selection', identity, { pageId: null, ids: [], nodes: [], truncated: false })
+    }
+    const protectedNodeIds = new Set()
+    if (hiddenPages.size > 0 && isRecord(doc) && Array.isArray(doc.pages)) {
+      const docNodes = isRecord(doc.nodes) ? doc.nodes : null
+      for (const page of doc.pages) {
+        if (!isRecord(page) || typeof page.id !== 'string' || !hiddenPages.has(page.id) || !Array.isArray(page.children)) continue
+        const stack = [...page.children]
+        while (stack.length) {
+          const cur = stack.pop()
+          if (typeof cur !== 'string' || protectedNodeIds.has(cur)) continue
+          protectedNodeIds.add(cur)
+          if (docNodes && Object.hasOwn(docNodes, cur) && Array.isArray(docNodes[cur]?.children)) {
+            for (const child of docNodes[cur].children) stack.push(child)
+          }
+        }
+      }
+    }
+    const rawIds = Array.isArray(selected.result?.ids) ? selected.result.ids : []
+    const candidateIds = hiddenPages.size > 0
+      ? rawIds.filter(id => typeof id === 'string' && !hiddenPages.has(id) && !protectedNodeIds.has(id))
+      : rawIds
+    const hiddenDetailIds = new Set()
     const detailed = []
-    for (const id of ids.slice(0, SELECTION_DETAIL)) {
+    for (const id of candidateIds.slice(0, SELECTION_DETAIL)) {
       const node = await this.call('node.get', { id }, context, identity)
       if (!node.ok) {
         if (node.error?.code === 'stale_revision')
           return failure('get_selection', 'stale_revision', 'The document changed while reading the selection. Retry get_selection.', identityOf(node), node.error.details)
         return node
       }
+      const nodePageId = typeof node.result?.pageId === 'string'
+        ? node.result.pageId
+        : (typeof node.result?.node?.pageId === 'string' ? node.result.node.pageId : undefined)
+      if (nodePageId && hiddenPages.has(nodePageId)) {
+        hiddenDetailIds.add(id)
+        continue
+      }
       detailed.push(summarize(node.result))
     }
+    const ids = hiddenDetailIds.size > 0
+      ? candidateIds.filter(id => !hiddenDetailIds.has(id))
+      : candidateIds
     return done('get_selection', identity, {
-      pageId: selected.result?.pageId, ids, nodes: detailed, truncated: ids.length > SELECTION_DETAIL,
+      pageId: selectedPageId, ids, nodes: detailed, truncated: ids.length > SELECTION_DETAIL,
     })
   }
 

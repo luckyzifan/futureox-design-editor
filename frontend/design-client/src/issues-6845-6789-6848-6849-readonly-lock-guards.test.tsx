@@ -365,7 +365,6 @@ describe('#6789 P1: ColorPanel (all 4 tabs), SpecificationDialog, HDR rejection 
     const exportsOwner = new ExportOwner()
     exportsOwner.activate(editor)
 
-    const currentHost = host as HTMLDivElement
     const currentRoot = root as Root
 
     try {
@@ -374,29 +373,29 @@ describe('#6789 P1: ColorPanel (all 4 tabs), SpecificationDialog, HDR rejection 
         currentRoot.render(<ColorPanel editor={editor} onClose={() => {}} exports={exportsOwner} initialTab="color" />)
       })
 
-      // Read-only status banner present, zero alerts initially.
-      expect(currentHost.querySelector('[data-testid="color-panel-readonly-notice"]')?.textContent).toContain('开发模式')
-      expect(currentHost.querySelector('[role="alert"]')).toBeNull()
+      // Read-only status banner present, zero alerts initially (ColorPanel portals to document.body).
+      expect(document.body.querySelector('[data-testid="color-panel-readonly-notice"]')?.textContent).toContain('开发模式')
+      expect(document.body.querySelector('[role="alert"]')).toBeNull()
 
       // Tab 2 (Color & HDR, HDR disabled): "启用广色域 / HDR" button is disabled.
-      const enableHdrBtn = buttonByText(currentHost, '启用广色域 / HDR')
+      const enableHdrBtn = buttonByText(document.body, '启用广色域 / HDR')
       expect(enableHdrBtn).toBeDefined()
       expect(enableHdrBtn?.disabled).toBe(true)
 
       // Tab 1 (General): name input, rename button, and all 3 doc-type radios disabled.
-      const generalTab = currentHost.querySelector<HTMLButtonElement>('#document-settings-general-tab')
+      const generalTab = document.body.querySelector<HTMLButtonElement>('[role="tab"][data-tab="general"]')
       expect(generalTab).not.toBeNull()
       await act(async () => { generalTab?.click() })
-      expect(currentHost.querySelector<HTMLInputElement>('[data-testid="document-settings-name"]')?.disabled).toBe(true)
-      expect(buttonByText(currentHost, '重命名')?.disabled).toBe(true)
-      const radios = [...currentHost.querySelectorAll<HTMLInputElement>('input[name="document-settings-type"]')]
+      expect(document.body.querySelector<HTMLInputElement>('[data-testid="document-settings-name"]')?.disabled).toBe(true)
+      expect(buttonByText(document.body, '重命名')?.disabled).toBe(true)
+      const radios = [...document.body.querySelectorAll<HTMLInputElement>('input[name="document-settings-type"]')]
       expect(radios).toHaveLength(3)
       expect(radios.every(radio => radio.disabled)).toBe(true)
 
       // Tab 3 (Fonts): all write buttons, selects, and checkboxes disabled; search input stays usable.
-      const fontsTab = currentHost.querySelector<HTMLButtonElement>('#document-settings-fonts-tab')
+      const fontsTab = document.body.querySelector<HTMLButtonElement>('[role="tab"][data-tab="fonts"]')
       await act(async () => { fontsTab?.click() })
-      const fontPanel = currentHost.querySelector<HTMLElement>('.font-management-panel')
+      const fontPanel = document.body.querySelector<HTMLElement>('.font-management-panel')
       expect(fontPanel).not.toBeNull()
       const fontButtons = [...(fontPanel?.querySelectorAll<HTMLButtonElement>('button') ?? [])]
       expect(fontButtons.length).toBeGreaterThan(0)
@@ -406,20 +405,12 @@ describe('#6789 P1: ColorPanel (all 4 tabs), SpecificationDialog, HDR rejection 
       expect(fontCheckboxes.every(cb => cb.disabled)).toBe(true)
       expect(fontPanel?.querySelector<HTMLInputElement>('input[aria-label="搜索文档字体"]')?.disabled).toBe(false)
 
-      // Tab 4 (Libraries): Add Local Library button, file input, and all checkboxes disabled.
-      const libsTab = currentHost.querySelector<HTMLButtonElement>('#document-settings-libraries-tab')
-      await act(async () => { libsTab?.click() })
-      const libsPanel = currentHost.querySelector<HTMLElement>('[data-testid="document-libraries-panel"]')
-      expect(libsPanel).not.toBeNull()
-      expect(buttonByText(libsPanel as HTMLElement, '添加本地组件库…')?.disabled).toBe(true)
-      expect(libsPanel?.querySelector<HTMLInputElement>('[data-testid="document-libraries-file-input"]')?.disabled).toBe(true)
-      const libCheckboxes = [...(libsPanel?.querySelectorAll<HTMLInputElement>('input[type="checkbox"]') ?? [])]
-      expect(libCheckboxes.length).toBeGreaterThan(0)
-      expect(libCheckboxes.every(cb => cb.disabled)).toBe(true)
+      // Layout isolation (#7738): Sketch-only Libraries tab is hidden in Figma mode.
+      expect(document.body.querySelector('[role="tab"][data-tab="libraries"]')).toBeNull()
 
       // Tab 2 with Color Management already enabled: color space select, nits inputs, unbind, and extended color disabled;
       // PNG export buttons remain enabled as read-only export actions!
-      const colorTab = currentHost.querySelector<HTMLButtonElement>('#document-settings-color-tab')
+      const colorTab = document.body.querySelector<HTMLButtonElement>('[role="tab"][data-tab="color"]')
       await act(async () => {
         editor.setMutationRestriction(undefined, 'figma-dev')
         const hdrRes = editor.change('enable hdr', d => {
@@ -432,15 +423,31 @@ describe('#6789 P1: ColorPanel (all 4 tabs), SpecificationDialog, HDR rejection 
         colorTab?.click()
         currentRoot.render(<ColorPanel editor={editor} onClose={() => {}} exports={exportsOwner} initialTab="color" />)
       })
-      const spaceTrigger = currentHost.querySelector<HTMLButtonElement>('button[aria-label="默认颜色空间"]')
+      const spaceTrigger = document.body.querySelector<HTMLButtonElement>('button[aria-label="默认颜色空间"]')
       expect(spaceTrigger).not.toBeNull()
       expect(spaceTrigger?.disabled).toBe(true)
-      expect(currentHost.querySelector<HTMLInputElement>('input[aria-label="参考白 nits"]')?.disabled).toBe(true)
-      expect(currentHost.querySelector<HTMLInputElement>('input[aria-label="峰值亮度 nits"]')?.disabled).toBe(true)
-      expect(buttonByText(currentHost, '解除绑定')?.disabled).toBe(true)
-      expect(currentHost.querySelector<HTMLInputElement>('input[aria-label="扩展颜色"]')?.disabled).toBe(true)
+      expect(document.body.querySelector<HTMLInputElement>('input[aria-label="参考白 nits"]')?.disabled).toBe(true)
+      expect(document.body.querySelector<HTMLInputElement>('input[aria-label="峰值亮度 nits"]')?.disabled).toBe(true)
+      expect(buttonByText(document.body, '解除绑定')?.disabled).toBe(true)
+      expect(document.body.querySelector<HTMLInputElement>('input[aria-label="扩展颜色"]')?.disabled).toBe(true)
       // Export 16-bit PNG buttons remain enabled in read-only mode.
-      expect(buttonByText(currentHost, 'Display P3')?.disabled).toBe(false)
+      expect(buttonByText(document.body, 'Display P3')?.disabled).toBe(false)
+
+      // Tab 4 (Libraries, Sketch mode read-only): Add Local Library button, file input, and all checkboxes disabled.
+      await act(async () => {
+        interfacePreference.set({ locale: 'zh-CN', uiMode: 'sketch' })
+        editor.setMutationRestriction('此文件为只读或已锁定，不能修改。', 'file-readonly')
+      })
+      const libsTab = document.body.querySelector<HTMLButtonElement>('[role="tab"][data-tab="libraries"]')
+      expect(libsTab).not.toBeNull()
+      await act(async () => { libsTab?.click() })
+      const libsPanel = document.body.querySelector<HTMLElement>('[data-testid="document-libraries-panel"]')
+      expect(libsPanel).not.toBeNull()
+      expect(buttonByText(libsPanel as HTMLElement, '添加本地组件库…')?.disabled).toBe(true)
+      expect(libsPanel?.querySelector<HTMLInputElement>('[data-testid="document-libraries-file-input"]')?.disabled).toBe(true)
+      const libCheckboxes = [...(libsPanel?.querySelectorAll<HTMLInputElement>('input[type="checkbox"]') ?? [])]
+      expect(libCheckboxes.length).toBeGreaterThan(0)
+      expect(libCheckboxes.every(cb => cb.disabled)).toBe(true)
     } finally {
       exportsOwner.dispose()
     }
@@ -451,14 +458,13 @@ describe('#6789 P1: ColorPanel (all 4 tabs), SpecificationDialog, HDR rejection 
     const editor = makeEditor(doc)
     const exportsOwner = new ExportOwner()
     exportsOwner.activate(editor)
-    const currentHost = host as HTMLDivElement
     const currentRoot = root as Root
 
     try {
       await act(async () => {
         currentRoot.render(<ColorPanel editor={editor} onClose={() => {}} exports={exportsOwner} initialTab="color" />)
       })
-      const enableHdrBtn = buttonByText(currentHost, '启用广色域 / HDR')
+      const enableHdrBtn = buttonByText(document.body, '启用广色域 / HDR')
       expect(enableHdrBtn).toBeDefined()
       expect(enableHdrBtn?.disabled).toBe(false)
 
@@ -466,7 +472,7 @@ describe('#6789 P1: ColorPanel (all 4 tabs), SpecificationDialog, HDR rejection 
       editor.setMutationRestriction('此文件为只读或已锁定，不能修改。', 'file-readonly')
       await act(async () => { enableHdrBtn?.click() })
 
-      const alert = currentHost.querySelector('[role="alert"]')
+      const alert = document.body.querySelector('[role="alert"]')
       expect(alert).not.toBeNull()
       expect(alert?.textContent).toContain('此文件为只读或已锁定')
       expect(editor.state.doc.colorManagement).toBeUndefined()
@@ -503,12 +509,12 @@ describe('#6789 P1: ColorPanel (all 4 tabs), SpecificationDialog, HDR rejection 
       )
     })
 
-    expect(currentHost.querySelector('[data-testid="specification-readonly-notice"]')?.textContent).toContain('view-only')
-    expect(currentHost.querySelector<HTMLInputElement>('input')?.disabled).toBe(true)
-    expect(currentHost.querySelector<HTMLTextAreaElement>('textarea')?.disabled).toBe(true)
-    expect(buttonByText(currentHost, 'Save')?.disabled).toBe(true)
-    expect(buttonByText(currentHost, 'Export Markdown')?.disabled).toBe(false)
-    expect(buttonByText(currentHost, 'Cancel')?.disabled).toBe(false)
+    expect(document.querySelector('[data-testid="specification-readonly-notice"]')?.textContent).toContain('view-only')
+    expect(document.querySelector<HTMLInputElement>('.specification-editor input')?.disabled).toBe(true)
+    expect(document.querySelector<HTMLTextAreaElement>('.specification-editor textarea')?.disabled).toBe(true)
+    expect(buttonByText(document, 'Save')?.disabled).toBe(true)
+    expect(buttonByText(document, 'Export Markdown')?.disabled).toBe(false)
+    expect(buttonByText(document, 'Cancel')?.disabled).toBe(false)
   })
 
   test('App.tsx File menu Color & HDR entry and insertSpecification enforce figmaDev and editor.readOnly', () => {
@@ -566,26 +572,27 @@ describe('#6848 P1: TextLinkDialog / text-create-link and text-case-* read-only 
 
     // Open dialog while writable, type a valid URL, then editor becomes read-only before confirm.
     await act(async () => { requestTextLinkDialog(editor, [txt.id], '') })
-    const dialog = currentHost.querySelector('.text-link-dialog')
+    const dialog = document.querySelector('.text-link-dialog')
     expect(dialog).not.toBeNull()
-    const input = currentHost.querySelector<HTMLInputElement>('.text-link-dialog input')
+    const input = document.querySelector<HTMLInputElement>('.text-link-dialog input')
     expect(input).not.toBeNull()
     await act(async () => { setFieldValue(input as HTMLInputElement, 'https://futureox.design/docs') })
 
-    editor.setMutationRestriction('开发模式只能查看，不能修改文档', 'figma-dev')
-    const confirmBtn = buttonByText(currentHost, '确定')
+    await act(async () => { editor.setMutationRestriction('开发模式只能查看，不能修改文档', 'figma-dev') })
+    const confirmBtn = buttonByText(document, '确定')
+    expect(confirmBtn?.disabled).toBe(true)
     await act(async () => { confirmBtn?.click() })
 
     // Dialog MUST remain open, URL MUST NOT be discarded, and alert MUST be shown!
-    expect(currentHost.querySelector('.text-link-dialog')).not.toBeNull()
-    expect(currentHost.querySelector<HTMLInputElement>('.text-link-dialog input')?.value).toBe('https://futureox.design/docs')
-    expect(currentHost.querySelector('[role="alert"]')?.textContent).toContain('开发模式')
+    expect(document.querySelector('.text-link-dialog')).not.toBeNull()
+    expect(document.querySelector<HTMLInputElement>('.text-link-dialog input')?.value).toBe('https://futureox.design/docs')
+    expect(document.querySelector('.text-link-dialog [role="alert"]')?.textContent).toContain('开发模式')
     expect(editor.state.doc.nodes[txt.id].textRuns).toBeUndefined()
 
     // Once writable again, confirming succeeds and closes the dialog.
-    editor.setMutationRestriction(undefined, 'figma-dev')
-    await act(async () => { buttonByText(currentHost, '确定')?.click() })
-    expect(currentHost.querySelector('.text-link-dialog')).toBeNull()
+    await act(async () => { editor.setMutationRestriction(undefined, 'figma-dev') })
+    await act(async () => { buttonByText(document, '确定')?.click() })
+    expect(document.querySelector('.text-link-dialog')).toBeNull()
     expect(editor.state.doc.nodes[txt.id].textRuns?.[0]?.link).toBe('https://futureox.design/docs')
   })
 
@@ -708,14 +715,30 @@ describe('#6849 P1: tryDeleteActiveMaterialStop & gradient stop ancestor-lock an
     expect(editor.state.sketchFadeEdit).toEqual({ id: child.id, stop: 1 })
     expect(editor.state.version).toBe(versionBefore)
 
-    // 3. Gradient stop deletion rejected cleanly without shifting selectedStop.
+    // 3. Gradient stop editing rejects ancestor-locked targets on entry (#7955)
+    // and rejects stop deletion when locked mid-session without shifting selectedStop.
     beginGradientCanvasEdit(editor, child.id, child.fills[0].id, 1)
+    expect(gradientCanvasEdit()).toBeNull()
+    expect(tryDeleteActiveGradientStop(editor)).toBe(false)
+    expect(tryDeleteActiveMaterialStop(editor)).toBe(false)
+    expect(handleGradientCanvasKey(editor, { key: 'Backspace', shiftKey: false, altKey: false, ctrlKey: false, metaKey: false })).toBe(false)
+    expect(editor.state.doc.nodes[child.id].fills[0].stops).toHaveLength(3)
+    expect(editor.state.version).toBe(versionBefore)
+
+    // Mid-session ancestor lock also preserves stops and selectedStop without swallowing Backspace.
+    const parentId = editor.parentMap().get(child.id)
+    expect(parentId).toBeDefined()
+    if (parentId) editor.change('Unlock parent', d => { d.nodes[parentId].locked = false })
+    beginGradientCanvasEdit(editor, child.id, child.fills[0].id, 1)
+    expect(gradientCanvasEdit()?.selectedStop).toBe(1)
+    if (parentId) editor.change('Relock parent', d => { d.nodes[parentId].locked = true })
+    const relockedVersion = editor.state.version
     expect(tryDeleteActiveGradientStop(editor)).toBe(false)
     expect(tryDeleteActiveMaterialStop(editor)).toBe(false)
     expect(handleGradientCanvasKey(editor, { key: 'Backspace', shiftKey: false, altKey: false, ctrlKey: false, metaKey: false })).toBe(false)
     expect(editor.state.doc.nodes[child.id].fills[0].stops).toHaveLength(3)
     expect(gradientCanvasEdit()?.selectedStop).toBe(1)
-    expect(editor.state.version).toBe(versionBefore)
+    expect(editor.state.version).toBe(relockedVersion)
   })
 
   test('read-only mode blocks blur/fade/gradient stop deletion without swallowing key or shifting focus', () => {
@@ -738,6 +761,15 @@ describe('#6849 P1: tryDeleteActiveMaterialStop & gradient stop ancestor-lock an
     expect(editor.state.doc.nodes[child.id].sketchFade?.stops).toHaveLength(3)
 
     beginGradientCanvasEdit(editor, child.id, child.fills[0].id, 1)
+    expect(gradientCanvasEdit()).toBeNull()
+    expect(tryDeleteActiveGradientStop(editor)).toBe(false)
+    expect(editor.state.doc.nodes[child.id].fills[0].stops).toHaveLength(3)
+
+    // Mid-session read-only restriction also preserves stops and selectedStop without swallowing Backspace.
+    editor.setMutationRestriction(undefined, 'figma-dev')
+    beginGradientCanvasEdit(editor, child.id, child.fills[0].id, 1)
+    expect(gradientCanvasEdit()?.selectedStop).toBe(1)
+    editor.setMutationRestriction('开发模式只能查看，不能修改文档', 'figma-dev')
     expect(tryDeleteActiveGradientStop(editor)).toBe(false)
     expect(gradientCanvasEdit()?.selectedStop).toBe(1)
     expect(editor.state.doc.nodes[child.id].fills[0].stops).toHaveLength(3)

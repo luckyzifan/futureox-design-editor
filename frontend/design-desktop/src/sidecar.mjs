@@ -73,6 +73,7 @@ export class Sidecar extends EventEmitter {
     this.startupDeadline = this.startupTimeoutMs > 0
       ? performance.now() + this.startupTimeoutMs : 0
     this.startupPending = this.startupTimeoutMs > 0
+    this.startupAwaitingReply = this.startupTimeoutMs > 0
     this.maxPendingBytes = maxPendingBytes
     this.transferBudget = transferBudget
     this.transferLeases = new Set()
@@ -226,6 +227,7 @@ export class Sidecar extends EventEmitter {
   applyResponse(response) {
     this.startupDeadline = 0
     this.startupPending = false
+    this.startupAwaitingReply = false
     if (Object.hasOwn(response, 'desktopScheduling')) {
       const event=response.desktopScheduling, pending=this.pending.get(event?.id)
       if(Object.keys(response).length!==1 || !event || Object.keys(event).length!==2 ||
@@ -367,6 +369,10 @@ export class Sidecar extends EventEmitter {
     return this.enqueue(method, id, frame, bytes, { release })
   }
 
+  responseReservation(method) {
+    return responseReservation(method)
+  }
+
   // `frame` is the JSON object without its newline. The caller already counted
   // `wireBytes` with the same admission walk the inline path uses.
   requestFrame(method, id, frame, wireBytes) {
@@ -393,14 +399,15 @@ export class Sidecar extends EventEmitter {
     }
     if (release) this.transferLeases.add(release)
     return new Promise((resolve, reject) => {
-      const startupGrace = this.startupPending ? this.startupTimeoutMs : 0
+      const startupRemaining = this.startupPending && this.startupDeadline > 0
+        ? Math.max(0, this.startupDeadline - performance.now()) : 0
       const timer = setTimeout(() => {
         if (bestEffort) return this.expireControl(pending)
-        if (this.startupPending) return this.expireStartup(pending)
+        if (this.startupPending || this.startupAwaitingReply) return this.expireStartup(pending)
         if (cancellableReads.has(method)) return this.expireRead(pending)
         // A transmitted commit may have reached disk. Never claim rollback or retry it.
         this.fail(failure('BACKEND_TIMEOUT', 'Backend timed out; verify files before retrying'))
-      }, Math.max(this.executionTimeout(method), this.startupDeadline - performance.now(), startupGrace))
+      }, Math.max(this.executionTimeout(method), startupRemaining))
       const pending = { id, resolve, reject, timer, bytes, release, method, bestEffort, phase:'submitted', sent: false, written: false, completed: false, allQueued: false, outstandingWrites: 0, expired: false }
       this.pendingBytes += bytes
       this.admittedCount++
@@ -420,6 +427,7 @@ export class Sidecar extends EventEmitter {
     pending.expired = true
     clearTimeout(pending.timer)
     this.startupDeadline = 0
+    this.startupPending = false
     this.pending.delete(pending.id)
     if (pending.sent) {
       this.expiredStartupIds.add(pending.id)

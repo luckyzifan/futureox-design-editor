@@ -263,7 +263,7 @@ function figmaDuplicateShift(doc: DesignDocument, index: { ids: string[]; parent
   }))
   const onRow = (node: DesignNode) => {
     const [scaleX, skewY, skewX, scaleY, , y] = node.transform
-    return node.kind === 'frame' && node.visible && skewY === 0 && skewX === 0 && scaleX > 0 && scaleY > 0 && y === box.y
+    return (node.kind === 'frame' || node.kind === 'section') && node.visible && skewY === 0 && skewX === 0 && scaleX > 0 && scaleY > 0 && y === box.y
   }
   let rowWidth = box.width
   // An aligned page row can contain unselected frames to the right.

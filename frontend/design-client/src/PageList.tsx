@@ -1,5 +1,7 @@
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react'
 import { usePanelSnapshotSlice } from './deferred-panel-release'
+import { useEditorReadOnly } from './editor-selectors'
+import { deferBlurForEditableContextMenu } from './EditableContextMenuHost'
 import type { Page } from './model'
 import { useFigmaDevMode } from './figma-dev-mode'
 import { createPortal } from 'react-dom'
@@ -7,7 +9,7 @@ import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, CirclePlus, 
 import type { Editor } from './engine'
 import { type UiMode, useInterfacePreferences, useInterfaceText } from './interface-preference'
 import { commitPendingEdits } from './pending-edits'
-import { editableOwnsKeyboard, modalKeyDown } from './modal-keyboard'
+import { editableOwnsKeyboard, isCompositionKey, modalKeyDown } from './modal-keyboard'
 import { duplicatePagesAtomic, removePagesAtomic } from './page-batch-commands'
 import { canDeletePage, realPages, userPages, pageDivider } from './fig-document'
 import { requestAgentTarget } from './design-ai/target-event'
@@ -64,6 +66,7 @@ export const PageList = memo(function PageList({ editor, onRename, layerDropPage
       prev.doc.designSystem?.sketchContainers?.figDocument === next.doc.designSystem?.sketchContainers?.figDocument &&
       prev.doc.designSystem?.sketchContainers?.sketchAuxiliaryPages === next.doc.designSystem?.sketchContainers?.sketchAuxiliaryPages,
   )
+  const readOnly = useEditorReadOnly(editor)
   const doc = state.doc
   const figDocument = doc.designSystem?.sketchContainers?.figDocument
   const auxiliaryPages = doc.designSystem?.sketchContainers?.sketchAuxiliaryPages
@@ -83,6 +86,7 @@ export const PageList = memo(function PageList({ editor, onRename, layerDropPage
       visiblePages={visiblePages}
       activePage={state.page}
       busy={state.busy}
+      readOnly={readOnly}
       sessionGeneration={editor.sessionGeneration}
       onRename={onRename}
       layerDropPage={layerDropPage}
@@ -101,6 +105,7 @@ const PageListView = memo(function PageListView({
   visiblePages,
   activePage,
   busy,
+  readOnly,
   sessionGeneration,
   onRename,
   layerDropPage,
@@ -117,6 +122,7 @@ const PageListView = memo(function PageListView({
   /** Reactive panel/gesture busy snapshot; DOM disabled state follows this
    * value instead of reading transient editor state during a local rerender. */
   busy: boolean
+  readOnly: boolean
   sessionGeneration: number
   onRename: (id: string) => void
   layerDropPage?: string
@@ -127,7 +133,9 @@ const PageListView = memo(function PageListView({
 }) {
   const text = useInterfaceText()
   const { locale, uiMode, interfaceScale } = useInterfacePreferences()
+  const en = locale === 'en'
   const devLock = useFigmaDevMode() && uiMode === 'figma'
+  const locked = devLock || readOnly
   const listId = useId()
   const pageMenuId = useId()
   const [collapsed, setCollapsed] = useState<Record<UiMode, boolean>>(() => ({ figma: !defaultExpanded, sketch: false }))
@@ -256,16 +264,27 @@ const PageListView = memo(function PageListView({
       setCompactOpen(false)
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
+      if (event.key !== 'Escape' || event.defaultPrevented || isCompositionKey(event)) return
       event.preventDefault(); event.stopPropagation()
       setCompactOpen(false)
       compactTrigger.current?.focus({ preventScroll: true })
     }
+    const onDismiss = () => setCompactOpen(false)
+    const onScroll = (event: Event) => {
+      if (compactMenu.current && event.target instanceof Node && compactMenu.current.contains(event.target)) return
+      setCompactOpen(false)
+    }
     document.addEventListener('pointerdown', onPointerDown, true)
     window.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('blur', onDismiss)
+    window.addEventListener('resize', onDismiss)
+    document.addEventListener('scroll', onScroll, true)
     return () => {
       document.removeEventListener('pointerdown', onPointerDown, true)
       window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('blur', onDismiss)
+      window.removeEventListener('resize', onDismiss)
+      document.removeEventListener('scroll', onScroll, true)
     }
   }, [uiMode, open, compactOpen])
   useEffect(() => {
@@ -276,8 +295,24 @@ const PageListView = memo(function PageListView({
   }, [activePage, docId, sessionGeneration])
   useLayoutEffect(() => {
     if (!compactOpen) return
-    const selected = compactMenu.current?.querySelector<HTMLElement>('[role="option"][aria-selected="true"]')
-      ?? compactMenu.current?.querySelector<HTMLElement>('[role="option"]')
+    const menuEl = compactMenu.current
+    const trigger = compactTrigger.current
+    if (menuEl && trigger) {
+      const scale = bodyPortalScale()
+      const box = trigger.getBoundingClientRect()
+      const width = Math.max(180, Math.round((box.width > 0 ? box.width : 200) / scale))
+      const next = clampAnchoredMenu(box, { width: width * scale, height: 190 * scale }, { prefer: 'below' })
+      const room = Math.max(80, Math.floor((window.innerHeight - next.top - 8) / scale))
+      menuEl.style.position = 'fixed'
+      menuEl.style.left = `${next.left}px`
+      menuEl.style.top = `${next.top}px`
+      menuEl.style.right = 'auto'
+      menuEl.style.width = `${width}px`
+      menuEl.style.maxHeight = `${Math.min(190, room)}px`
+      menuEl.style.zIndex = '940'
+    }
+    const selected = menuEl?.querySelector<HTMLElement>('[role="option"][aria-selected="true"]')
+      ?? menuEl?.querySelector<HTMLElement>('[role="option"]')
     selected?.focus({ preventScroll: true })
   }, [compactOpen])
   useEffect(() => {
@@ -333,6 +368,8 @@ const PageListView = memo(function PageListView({
       queueMicrotask(() => focusPageRowButton(active.id))
     }
   }
+  const commitInlineRenameRef = useRef(commitInlineRename)
+  commitInlineRenameRef.current = commitInlineRename
   const handleRowRenameShortcut = (event: ReactKeyboardEvent, pageId: string): boolean => {
     void onRename
     if (event.repeat || event.nativeEvent.isComposing || event.keyCode === 229 || editableOwnsKeyboard(event.target)) return false
@@ -386,8 +423,7 @@ const PageListView = memo(function PageListView({
           }
         }}
         onBlur={event => {
-          const nextFocus = event.relatedTarget as HTMLElement | null
-          if (nextFocus?.closest?.('.editable-context-menu')) return
+          if (deferBlurForEditableContextMenu(event, () => commitInlineRenameRef.current(false))) return
           commitInlineRename(false)
         }}
       />
@@ -418,12 +454,14 @@ const PageListView = memo(function PageListView({
       const native = desktopBridge()?.clipboard
       if (native) {
         const result = await native.write({ text: link })
-        if (result.status !== 'ok') throw new Error(result.status === 'cancelled' ? '复制已取消' : result.message)
+        if (result.status === 'cancelled') return
+        if (result.status !== 'ok') throw new Error('clipboard-write-failed')
       } else if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(link)
-      else throw new Error('系统剪贴板不可用')
-      editor.notify(locale === 'en' ? 'Page link copied' : '已复制页面链接')
+      else throw new Error('clipboard-unavailable')
+      editor.notify(en ? 'Page link copied' : '已复制页面链接')
     } catch (error) {
-      editor.notify(error instanceof Error ? error.message : String(error))
+      void error
+      editor.notify(en ? 'Could not copy page link.' : '无法复制页面链接。')
     }
   }
   const current = allPages.find(page => page.id === activePage)
@@ -457,12 +495,9 @@ const PageListView = memo(function PageListView({
       anchorPage.current = id
       setSelectedPages(new Set([id]))
       if (failure && editor.state.messageSerial === serial) {
-        const page = editor.state.doc.pages.find(item => item.id === id)
-        const name = page?.name || id
-        const detail = failure instanceof Error ? failure.message : String(failure)
-        editor.notify(locale === 'en'
-          ? `Page “${name}” switched, but updating the workspace failed: ${detail}. Try again if the view looks stale.`
-          : `页面「${name}」已切换，但刷新视图失败：${detail}。如画面未更新，请重试。`)
+        editor.notify(en
+          ? 'Page switched, but updating the workspace failed. Try again if the view looks stale.'
+          : '页面已切换，但刷新视图失败。如画面未更新，请重试。')
       }
       return true
     }
@@ -473,12 +508,9 @@ const PageListView = memo(function PageListView({
     anchorPage.current = active
     setSelectedPages(new Set([active]))
     if (editor.state.messageSerial === serial) {
-      const page = editor.state.doc.pages.find(item => item.id === id)
-      const name = page?.name || id
-      const detail = failure instanceof Error ? failure.message : failure ? String(failure) : ''
-      editor.notify(locale === 'en'
-        ? `Could not switch to page “${name}”${detail ? `: ${detail}` : ''}. The current page was kept; finish the current input or operation and try again.`
-        : `无法切换到页面「${name}」${detail ? `：${detail}` : ''}。已保留当前页面，请完成当前输入或操作后重试。`)
+      editor.notify(en
+        ? 'Could not switch page. The current page was kept; finish the current input or operation and try again.'
+        : '无法切换页面。已保留当前页面，请完成当前输入或操作后重试。')
     }
     return false
   }
@@ -548,17 +580,17 @@ const PageListView = memo(function PageListView({
           if (open && filterOpen) { setFilterOpen(false); setSearch('') }
           else { setCollapsed(value => ({ ...value, [uiMode]: false })); setFilterOpen(true) }
         }}><Search size={16} /></button>
-      <button type="button" className="pages-divider-add" data-testid="add-page-divider" hidden={uiMode === 'sketch'} disabled={devLock || busy} title={locale === 'en' ? 'Add page divider (---)' : '添加页面分隔线 (---)'} aria-label={locale === 'en' ? 'Add page divider' : '添加页面分隔线'} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); editor.addPage({ divider: true }) } }}>―</button>
+      <button type="button" className="pages-divider-add" data-testid="add-page-divider" hidden={uiMode === 'sketch'} disabled={locked || busy} title={en ? 'Add page divider (---)' : '添加页面分隔线 (---)'} aria-label={en ? 'Add page divider' : '添加页面分隔线'} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); editor.addPage({ divider: true }) } }}>―</button>
       {uiMode === 'sketch' && <button type="button" className="sketch-pages-toggle" data-testid="sketch-pages-toggle"
         title={open ? text.collapsePages : text.expandPages}
-        aria-label={locale === 'en' ? (open ? 'Collapse page list' : 'Expand page list') : (open ? '折叠页面列表' : '展开页面列表')}
+        aria-label={en ? (open ? 'Collapse page list' : 'Expand page list') : (open ? '折叠页面列表' : '展开页面列表')}
         aria-expanded={open} aria-controls={listId}
         onClick={() => { setCompactOpen(false); setCollapsed(value => ({ ...value, sketch: open })) }}>
         {open ? <ChevronsDownUp size={16} /> : <ChevronsUpDown size={16} />}
       </button>}
-      <button type="button" disabled={devLock || busy} title={text.addPage} aria-label={text.addPage} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); editor.addPage() } }}>{uiMode === 'sketch' ? <CirclePlus size={16}/> : <Plus size={16} />}</button>
+      <button type="button" disabled={locked || busy} title={text.addPage} aria-label={text.addPage} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); editor.addPage() } }}>{uiMode === 'sketch' ? <CirclePlus size={16}/> : <Plus size={16} />}</button>
     </div>
-    {uiMode === 'sketch' && !open && compactOpen && <div ref={compactMenu} className="sketch-pages-compact-menu" role="listbox"
+    {uiMode === 'sketch' && !open && compactOpen && createPortal(<div ref={compactMenu} className="sketch-pages-compact-menu" data-ui-mode={uiMode} role="listbox"
       aria-label={text.pageList}
       onKeyDown={event => {
         if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return
@@ -582,20 +614,21 @@ const PageListView = memo(function PageListView({
             }}>
             <span>{page.name}</span>
           </button>)}
-    </div>}
+    </div>, document.body)}
     <div id={listId} className="page-list-body" hidden={!open} style={{ height: effectivePaneHeight }}>
     {uiMode === 'figma' && filterOpen && <label className="layer-search page-search"><Search size={14} /><input ref={filterInput}
       aria-label={text.searchPages} placeholder={text.searchPagesPlaceholder} value={search}
       onChange={event => { if (commitPendingEdits(editor)) setSearch(event.target.value) }}
       onKeyDown={event => {
-        if (event.key !== 'Escape') return
+        if (event.key !== 'Escape' || event.defaultPrevented || isCompositionKey(event.nativeEvent)) return
         event.stopPropagation(); setFilterOpen(false); setSearch(''); filterToggle.current?.focus()
       }} /></label>}
     <nav ref={list} className="pages" aria-label={text.pageList}>
       {pages.map(page => {
-        if (pageDivider(page)) return <div className="page-row page-divider-row" key={page.id} draggable={!devLock} data-page-divider={page.id} data-testid="page-divider-row"
+        if (pageDivider(page)) return <div className="page-row page-divider-row" key={page.id} draggable={!locked && !busy && renamingPage?.id !== page.id} data-page-divider={page.id} data-testid="page-divider-row"
           data-page-drop={pageDrop?.id === page.id ? pageDrop.after ? 'after' : 'before' : undefined}
           onContextMenu={event => {
+            if (renamingPage?.id === page.id || (event.target as { closest?: (selector: string) => unknown } | null)?.closest?.('input, textarea, [contenteditable="true"]')) return
             event.preventDefault()
             event.stopPropagation()
             openRowContextMenu(page.id, event.currentTarget, 'button.page-divider', { x: event.clientX, y: event.clientY })
@@ -637,12 +670,13 @@ const PageListView = memo(function PageListView({
         </div>
         const selectedPage = selectedPages.has(page.id)
         const isRenamingRow = renamingPage?.id === page.id
-        return <div className={`page-row${selectedPage ? ' selected' : ''}${isRenamingRow ? ' renaming' : ''}`} key={page.id} draggable={!isRenamingRow} data-layer-drop-page={page.id}
+        return <div className={`page-row${selectedPage ? ' selected' : ''}${isRenamingRow ? ' renaming' : ''}`} key={page.id} draggable={!locked && !busy && !isRenamingRow} data-layer-drop-page={page.id}
           data-page-selected={selectedPage || undefined}
           data-page-drop={pageDrop?.id === page.id ? pageDrop.after ? 'after' : 'before' : undefined}
           data-layer-drop-target={layerDropPage === page.id || undefined}
           onMouseOver={() => { if (!dragging.current) setHoverPage(page.id) }} onMouseLeave={() => setHoverPage(current => current === page.id ? null : current)}
           onContextMenu={event => {
+            if (isRenamingRow || (event.target as { closest?: (selector: string) => unknown } | null)?.closest?.('input, textarea, [contenteditable="true"]')) return
             event.preventDefault()
             event.stopPropagation()
             openRowContextMenu(page.id, event.currentTarget, 'button.page', { x: event.clientX, y: event.clientY })
@@ -683,7 +717,7 @@ const PageListView = memo(function PageListView({
               <span className="page-name" title={page.name}>{page.name}</span>{activePage === page.id && <span className="page-dot" />}
             </button>
           )}
-          <button type="button" className={`page-ai${hoverPage === page.id ? ' visible' : ''}`} tabIndex={0} aria-label={`${locale === 'en' ? 'Edit with AI' : '用 AI 修改'} ${page.name}`} onMouseDown={event => event.stopPropagation()} onClick={event => {
+          <button type="button" className={`page-ai${hoverPage === page.id ? ' visible' : ''}`} tabIndex={0} disabled={locked || busy} aria-label={`${en ? 'Edit with AI' : '用 AI 修改'} ${page.name}`} onMouseDown={event => event.stopPropagation()} onClick={event => {
             event.stopPropagation()
             if (!canMutatePages() || !commitPendingEdits(editor)) return
             const previousPageId = activePage

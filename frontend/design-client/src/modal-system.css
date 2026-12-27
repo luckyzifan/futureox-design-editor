@@ -50,6 +50,8 @@ body[data-ui-mode="figma"] :is(
   --workspace-selected: #e5f4ff;
   --workspace-selected-ink: #1e1e1e;
   --workspace-danger: #d92d20;
+  --export-checker-a: #eceff3;
+  --export-checker-b: #ffffff;
   --workspace-shadow: 0 12px 32px rgba(15, 23, 42, 0.14), 0 1px 3px rgba(15, 23, 42, 0.08);
 }
 
@@ -105,6 +107,8 @@ body[data-ui-mode="figma"] :is(
   --workspace-selected: rgba(12, 140, 233, 0.28);
   --workspace-selected-ink: #ffffff;
   --workspace-danger: #f0655c;
+  --export-checker-a: #2f3036;
+  --export-checker-b: #242428;
   --workspace-shadow: 0 12px 32px rgba(0, 0, 0, 0.4), 0 1px 3px rgba(0, 0, 0, 0.3);
   --text-muted: #b3b3b3;
   --muted: #b3b3b3;
@@ -171,6 +175,8 @@ body[data-ui-mode="figma"] :is(
   --workspace-selected: #ececfe;
   --workspace-selected-ink: #4143d3;
   --workspace-danger: #c92a2a;
+  --export-checker-a: #eceff3;
+  --export-checker-b: #ffffff;
   --workspace-shadow: 0 14px 36px rgba(15, 23, 42, 0.16), 0 1px 3px rgba(15, 23, 42, 0.08);
 }
 
@@ -219,6 +225,8 @@ body[data-ui-mode="figma"] :is(
   --workspace-selected: #383842;
   --workspace-selected-ink: #ffffff;
   --workspace-danger: #f0655c;
+  --export-checker-a: #2f3036;
+  --export-checker-b: #242428;
   --workspace-shadow: 0 16px 40px rgba(0, 0, 0, 0.52), 0 1px 3px rgba(0, 0, 0, 0.36);
 }
 
@@ -1304,6 +1312,21 @@ fieldset.dialog-card > legend + * {
   accent-color: var(--workspace-accent, #0d99ff);
 }
 
+.modal-card .modal-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--workspace-border, #e3e6ee);
+  overflow: hidden;
+}
+
+.modal-card .modal-progress-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--workspace-accent, #0d99ff);
+  transition: width 120ms ease;
+}
+
 .modal-card > .modal-actions {
   display: flex;
   align-items: center;
@@ -1558,6 +1581,10 @@ fieldset.dialog-card > legend + * {
   object-fit: contain;
   border-radius: 4px;
   background: transparent;
+}
+
+.export-asset-preview-card {
+  background: repeating-conic-gradient(var(--export-checker-a, #eceff3) 0% 25%, var(--export-checker-b, #ffffff) 0% 50%) 0 / 12px 12px;
 }
 
 .export-preview-checkerboard {

@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import { dispatchEditorCommand, type EditorCommand } from './editor-commands'
+import { useEditorReadOnly } from './editor-selectors'
 import { isChromeCommand, runChromeCommand } from './chrome-commands'
 import { canvasMenuItems, lockedSelectionIds } from './canvas-menu-model'
 import { selectionCommandAdmission } from './commands/selection-command'
@@ -18,6 +19,7 @@ import { FIGMA_PREFERENCE_ITEMS, figmaPreferenceMeta } from './figma-preferences
 import { FIGMA_MAIN_MENU_SECTIONS, type FigmaMainMenuCommand } from './figma-main-menu-catalog'
 import { guidesLockedPreference } from './guides-preferences'
 import { realPages } from './fig-document'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { componentSourceId } from './component-navigation'
 import {
   canConvertSlotToFrame,
@@ -62,7 +64,7 @@ const VIEW_ALWAYS_ENABLED = new Set<string>([
   'show-prototype-panel', 'toggle-variables-panel', 'toggle-left-sidebar', 'toggle-right-inspector',
   'toggle-overview', 'toggle-ui', 'minimize-ui', 'toggle-dev-mode', 'toggle-memory-usage',
   'zoom-in', 'zoom-out', 'zoom-100', 'open-layer-find', 'find-next', 'find-previous',
-  'toggle-spell-check', 'accessibility-settings', 'set-tool-eyedropper',
+  'toggle-spell-check', 'accessibility-settings',
 ])
 
 const COPY_SELECTION_COMMANDS = new Set<string>([
@@ -113,7 +115,8 @@ export function FigmaMainMenuSections({
   const prefs = useInterfacePreferences()
   const guidesLocked = useSyncExternalStore(guidesLockedPreference.subscribe, guidesLockedPreference.getSnapshot)
   const figmaDev = useFigmaDevMode()
-  const readOnly = editor.readOnly || (prefs.uiMode === 'figma' && figmaDev)
+  const editorReadOnly = useEditorReadOnly(editor)
+  const readOnly = editorReadOnly || (prefs.uiMode === 'figma' && figmaDev)
   const doc = state.doc
   const selection = state.selection
   const nodes = selection.map(id => doc.nodes[id]).filter(Boolean)
@@ -125,14 +128,20 @@ export function FigmaMainMenuSections({
     return !!item?.visible && (item.kind === 'frame' || item.kind === 'section')
   })
   const blocked = state.busy || editor.interactionActive
-  const mutable = !blocked && !readOnly && nodes.length > 0 && lockedSelectionIds(editor).length === 0
+  const parents = editor.parentMap(doc)
+  const protectedPage = isProtectedPage(doc, state.page)
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  const hasProtectedSelection = selection.some(id => protectedNodeReason(doc, id, protectedScope) !== null)
+  const canMutatePage = !blocked && !readOnly && !protectedPage
+  const mutable = canMutatePage && nodes.length > 0 && lockedSelectionIds(editor).length === 0 && !hasProtectedSelection
   const menu = new Map(canvasMenuItems(editor, shortcutContext).map(item => [item.command, item]))
   const autoLayoutActive = menu.has('remove-auto-layout')
 
   const disableFor = (command: FigmaMainMenuCommand): boolean => {
     if (blocked) return true
     if (VIEW_ALWAYS_ENABLED.has(command)) return false
-    if (command === 'find-and-replace') return readOnly
+    if (command === 'set-tool-eyedropper') return !canMutatePage
+    if (command === 'find-and-replace') return !canMutatePage
     if (command === 'check-designs' || command === 'select-all' || command === 'zoom-fit') return !page?.children.length
     if (command === 'zoom-selection') return selection.length === 0
     if (command === 'zoom-previous-frame' || command === 'zoom-next-frame') return !hasFrame
@@ -144,9 +153,9 @@ export function FigmaMainMenuSections({
     }
     if (command === 'undo') return readOnly || !editor.canUndo
     if (command === 'redo') return readOnly || !editor.canRedo
-    if (command === 'paste' || command === 'paste-in-place' || command === 'paste-properties') return readOnly
-    if (command === 'paste-over-selection' || command === 'paste-to-replace') return readOnly || selection.length === 0
-    if (command === 'reverse-order') return readOnly || !canReverseSelectionPath(editor)
+    if (command === 'paste' || command === 'paste-in-place' || command === 'paste-properties') return !canMutatePage
+    if (command === 'paste-over-selection' || command === 'paste-to-replace') return !mutable
+    if (command === 'reverse-order') return !mutable || !canReverseSelectionPath(editor)
     if (TEXT_MUTATE_COMMANDS.has(command)) return !mutable || !nodes.some(node => node.kind === 'text')
     if (command === 'toggle-lock') {
       const item = menu.get('lock-selection') ?? menu.get('unlock-selection')
@@ -156,21 +165,21 @@ export function FigmaMainMenuSections({
       const item = menu.get('hide-selection') ?? menu.get('show-selection')
       return !item || !!item.disabled
     }
-    if (command === 'ungroup') return !mutable || !selectionCommandAdmission(doc, selection, 'unwrap', editor.parentMap()).ok
+    if (command === 'ungroup') return !mutable || !selectionCommandAdmission(doc, selection, 'unwrap', parents).ok
     if (command === 'auto-layout') {
       const item = menu.get('auto-layout')
       return item ? !!item.disabled : (autoLayoutActive ? true : !mutable)
     }
-    if (command === 'convert-to-slot') return blocked || readOnly || !canConvertToSlot(doc, editor.topSelection(), editor.parentMap()).ok
-    if (command === 'convert-slot-to-frame') return blocked || readOnly || !canConvertSlotToFrame(doc, editor.topSelection(), editor.parentMap()).ok
-    if (command === 'wrap-in-new-slot') return blocked || readOnly || !canWrapInNewSlot(doc, editor.topSelection(), editor.parentMap()).ok
-    if (command === 'reset-slot') return blocked || readOnly || !canResetSlot(doc, selection, editor.parentMap()).ok
-    if (command === 'go-to-main-component') return blocked || selection.length !== 1 || !componentSourceId(doc, selection[0], editor.parentMap())
-    if (command === 'push-instance-changes') return blocked || readOnly || !canPushChangesToMainComponent(doc, selection, editor.parentMap()).ok
-    if (command === 'restore-main-component') return blocked || readOnly || !canRestoreMainComponent(doc, selection, editor.parentMap()).ok
-    if (command === 'suggest-auto-layout') return blocked || readOnly || !canSuggestAutoLayout(doc, editor.topSelection(), editor.parentMap()).ok
-    if (command === 'remove-all-auto-layout') return blocked || readOnly || !canRemoveAllAutoLayout(doc, editor.topSelection(), editor.parentMap()).ok
-    if (command === 'delete-contents') return blocked || readOnly || !canDeleteContents(doc, editor.topSelection(), editor.parentMap()).ok
+    if (command === 'convert-to-slot') return !canMutatePage || hasProtectedSelection || !canConvertToSlot(doc, editor.topSelection(), parents).ok
+    if (command === 'convert-slot-to-frame') return !canMutatePage || hasProtectedSelection || !canConvertSlotToFrame(doc, editor.topSelection(), parents).ok
+    if (command === 'wrap-in-new-slot') return !canMutatePage || hasProtectedSelection || !canWrapInNewSlot(doc, editor.topSelection(), parents).ok
+    if (command === 'reset-slot') return !canMutatePage || hasProtectedSelection || !canResetSlot(doc, selection, parents).ok
+    if (command === 'go-to-main-component') return blocked || selection.length !== 1 || !componentSourceId(doc, selection[0], parents)
+    if (command === 'push-instance-changes') return !canMutatePage || hasProtectedSelection || !canPushChangesToMainComponent(doc, selection, parents).ok
+    if (command === 'restore-main-component') return !canMutatePage || hasProtectedSelection || !canRestoreMainComponent(doc, selection, parents).ok
+    if (command === 'suggest-auto-layout') return !canMutatePage || hasProtectedSelection || !canSuggestAutoLayout(doc, editor.topSelection(), parents).ok
+    if (command === 'remove-all-auto-layout') return !canMutatePage || hasProtectedSelection || !canRemoveAllAutoLayout(doc, editor.topSelection(), parents).ok
+    if (command === 'delete-contents') return !canMutatePage || hasProtectedSelection || !canDeleteContents(doc, editor.topSelection(), parents).ok
     if (command === 'remove-auto-layout' || command === 'group' || command === 'frame-selection') {
       const item = menu.get(command)
       return item ? !!item.disabled : !mutable
@@ -178,9 +187,9 @@ export function FigmaMainMenuSections({
     if (COPY_SELECTION_COMMANDS.has(command)) return selection.length === 0
     if (MULTI_SELECTION_COMMANDS.has(command)) return !mutable || nodes.length < 2
     if (MUTATE_SELECTION_COMMANDS.has(command)) {
+      if (!mutable) return true
       const item = menu.get(command as EditorCommand)
-      if (item) return !!item.disabled
-      return !mutable
+      return item ? !!item.disabled : false
     }
     const item = menu.get(command as EditorCommand)
     return item ? !!item.disabled : true
@@ -211,16 +220,17 @@ export function FigmaMainMenuSections({
 
   const runCommand = (command: FigmaMainMenuCommand) => {
     if (command === 'open-layer-find') { requestLayerFind(null, 'find'); return }
-    if (command === 'find-and-replace') { requestLayerFind(null, readOnly ? 'find' : 'replace'); return }
+    if (command === 'find-and-replace') { requestLayerFind(null, readOnly || protectedPage ? 'find' : 'replace'); return }
     if (command === 'find-next') { requestLayerFindStep(1); return }
     if (command === 'find-previous') { requestLayerFindStep(-1); return }
     if (command === 'toggle-variables-panel') { requestOpenPanel('toggle-variables'); return }
     if (command === 'toggle-memory-usage') { requestOpenPanel('memory-usage'); return }
-    if (command === 'toggle-dev-mode') { setFigmaDevMode(!figmaDev); return }
+    if (command === 'toggle-dev-mode') { if (!commitPendingEdits(editor)) return; setFigmaDevMode(!figmaDev); return }
     if (command === 'figma-show-annotations') { interfacePreference.set({ figmaAnnotations: !prefs.figmaAnnotations }); return }
     if (command === 'toggle-property-labels') { interfacePreference.set({ figmaPropertyLabels: !prefs.figmaPropertyLabels }); return }
     if (command === 'accessibility-settings') { requestSettingsSection('accessibility'); openSettings(); return }
     if (isChromeCommand(command)) { runChromeCommand(command); return }
+    if (!commitPendingEdits(editor)) return
     void dispatchEditorCommand(editor, command as EditorCommand)
   }
 
@@ -277,8 +287,8 @@ export function FigmaMainMenuSections({
             <span>{item.label[locale]}</span>
           </button>
         ))}
-        <button type="button" data-menu-command="open-settings" onClick={() => { close(); openSettings() }}>{copy.openSettings}</button>
-        {openShortcuts && <button type="button" data-menu-command="open-shortcuts" onClick={() => { close(); openShortcuts() }}>{copy.keyboardShortcuts}</button>}
+        <button type="button" role="menuitem" data-menu-command="open-settings" onClick={() => { close(); openSettings() }}>{copy.openSettings}</button>
+        {openShortcuts && <button type="button" role="menuitem" data-menu-command="open-shortcuts" onClick={() => { close(); openShortcuts() }}>{copy.keyboardShortcuts}</button>}
       </div>
     </details>
   </>

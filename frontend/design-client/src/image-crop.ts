@@ -172,7 +172,8 @@ export function panImageTransform(
   width: number,
   height: number,
 ): Matrix {
-  if (!(width > 0) || !(height > 0) || !Number.isFinite(dx) || !Number.isFinite(dy)) return transform
+  if (!isFiniteMatrix(transform)) throw new Error('图片变换矩阵无效')
+  if (!Number.isFinite(width) || !Number.isFinite(height) || !(width > 0) || !(height > 0) || !Number.isFinite(dx) || !Number.isFinite(dy)) return transform
   const pixels = imagePixelMatrix(transform, width, height)
   pixels[4] += dx
   pixels[5] += dy
@@ -191,7 +192,8 @@ export function rotateImageTransform(
   clockwise = true,
   fit: Paint['fit'] = 'cover',
 ): Matrix {
-  if (!Number.isFinite(width) || !Number.isFinite(height) || !(width > 0) || !(height > 0) || !isFiniteMatrix(transform)) {
+  if (!isFiniteMatrix(transform)) throw new Error('图片变换矩阵无效')
+  if (!Number.isFinite(width) || !Number.isFinite(height) || !(width > 0) || !(height > 0)) {
     return transform
   }
   if (fit === 'stretch') {
@@ -264,7 +266,8 @@ export function flipImageTransform(
   height: number,
   axis: 'horizontal' | 'vertical',
 ): Matrix {
-  if (!(width > 0) || !(height > 0)) return transform
+  if (!isFiniteMatrix(transform)) throw new Error('图片变换矩阵无效')
+  if (!Number.isFinite(width) || !Number.isFinite(height) || !(width > 0) || !(height > 0)) return transform
   const mirror: Matrix = axis === 'horizontal'
     ? [-1, 0, 0, 1, width, 0]
     : [1, 0, 0, -1, 0, height]
@@ -334,7 +337,8 @@ export function resizeImageTransform(
   height: number,
   lockAspect: boolean,
 ): Matrix {
-  if (!(width > 0) || !(height > 0) || !Number.isFinite(dx) || !Number.isFinite(dy)) return transform
+  if (!isFiniteMatrix(transform)) throw new Error('图片变换矩阵无效')
+  if (!Object.hasOwn(HANDLE_EDGE, handle) || !Number.isFinite(width) || !Number.isFinite(height) || !(width > 0) || !(height > 0) || !Number.isFinite(dx) || !Number.isFinite(dy)) return transform
   const pixels = imagePixelMatrix(transform, width, height)
   const spec = HANDLE_EDGE[handle]
   const anchorU = spec.u === -1 ? 1 : 0
@@ -590,6 +594,7 @@ export function dataUrlImageSize(data: string): { width: number; height: number 
       let at = 2
       let orientation: number | undefined
       for (;;) {
+        if (at >= b.length || b[at] !== 0xff) return done()
         while (at < b.length && b[at] === 0xff) at++
         if (at >= b.length) return done()
         const marker = b[at++]

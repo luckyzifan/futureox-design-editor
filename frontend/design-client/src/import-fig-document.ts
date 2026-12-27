@@ -70,12 +70,20 @@ function textStyleOf(record: FigRecord, warnings: Warnings) {
   const fontSize = typeof record.fontSize === 'number' && Number.isFinite(record.fontSize) && record.fontSize > 0
     ? Math.max(1, Math.min(4096, record.fontSize))
     : 16
+  const paragraphSpacing = typeof record.paragraphSpacing === 'number' && Number.isFinite(record.paragraphSpacing) &&
+    record.paragraphSpacing >= 0 && record.paragraphSpacing <= 10000
+    ? record.paragraphSpacing
+    : 0
+  const paragraphIndent = typeof record.paragraphIndent === 'number' && Number.isFinite(record.paragraphIndent) &&
+    record.paragraphIndent >= 0 && record.paragraphIndent <= 10000
+    ? record.paragraphIndent
+    : 0
   const style: TextStyle & { fontSize?: number } = {
     ...defaultTextStyle(),
     fontSize,
     wrap: record.textAutoResize !== 'WIDTH_AND_HEIGHT',
-    paragraphSpacing: record.paragraphSpacing || 0,
-    paragraphIndent: record.paragraphIndent || 0,
+    paragraphSpacing,
+    paragraphIndent,
     ...(Number.isFinite(record.listSpacing) && record.listSpacing >= 0 && record.listSpacing <= 10000
       ? { listSpacing: record.listSpacing } : {}),
     align: record.textAlignHorizontal === 'CENTER' ? 'center' as const
@@ -104,8 +112,13 @@ function textStyleOf(record: FigRecord, warnings: Warnings) {
     style.lineHeight = Math.max(0.1, Math.min(10, record.lineHeight.value))
     style.lineBoxBaseline = 'figma-pixel-leading'
   }
-  if (record.letterSpacing?.units === 'PIXELS') style.letterSpacing = record.letterSpacing.value
-  if (record.letterSpacing?.units === 'PERCENT') style.letterSpacing = record.letterSpacing.value * fontSize / 100
+  if (record.letterSpacing?.units === 'PIXELS' && typeof record.letterSpacing.value === 'number' && Number.isFinite(record.letterSpacing.value)) {
+    style.letterSpacing = Math.max(-1000, Math.min(1000, record.letterSpacing.value))
+  }
+  if (record.letterSpacing?.units === 'PERCENT' && typeof record.letterSpacing.value === 'number' && Number.isFinite(record.letterSpacing.value)) {
+    const scaled = record.letterSpacing.value * fontSize / 100
+    if (Number.isFinite(scaled)) style.letterSpacing = Math.max(-1000, Math.min(1000, scaled))
+  }
   const textCase = figTextCase(record.textCase)
   if (textCase && textCase !== 'original') style.textCase = textCase
   applyFigTextLayout(style, record, warnings)
@@ -252,10 +265,16 @@ export function applyFigDocumentSemantics(
       }
       return {}
     }
+    const expectedStyleKind = (field: 'fills' | 'strokes' | 'textStyle' | 'effects' | 'layoutGrids') =>
+      field === 'fills' || field === 'strokes' ? 'paint'
+        : field === 'textStyle' ? 'text'
+          : field === 'effects' ? 'effect'
+            : 'grid'
     const use = (field: 'fills' | 'strokes' | 'textStyle' | 'effects' | 'layoutGrids', legacy: string, modern: string) => {
       const resolved = resolveStyleRef(legacy, modern)
       if (!resolved.raw) return
-      if (resolved.id && styles[resolved.id]) node.styleRefs = { ...node.styleRefs, [field]: resolved.id }
+      const targetStyle = resolved.id && Object.hasOwn(styles, resolved.id) ? styles[resolved.id] : undefined
+      if (resolved.id && targetStyle?.kind === expectedStyleKind(field)) node.styleRefs = { ...node.styleRefs, [field]: resolved.id }
       else warnings.add(`FIG ${node.name || node.id}: unresolved shared style ${resolved.raw}`)
     }
     use('fills', 'inheritFillStyleID', 'styleIdForFill')
@@ -265,7 +284,8 @@ export function applyFigDocumentSemantics(
       use('strokes', 'inheritStrokeStyleID', 'styleIdForStrokeFill')
     } else if (record.inheritFillStyleIDForStroke) {
       const strokeStyleId = ids.get(guid(record.inheritFillStyleIDForStroke))
-      if (strokeStyleId && styles[strokeStyleId]) {
+      const strokeStyle = strokeStyleId && Object.hasOwn(styles, strokeStyleId) ? styles[strokeStyleId] : undefined
+      if (strokeStyleId && strokeStyle?.kind === 'paint') {
         node.styleRefs = { ...node.styleRefs, strokes: strokeStyleId }
       } else {
         const metadata = (system(doc).sketchContainers!.nodeMetadata ??= {}) as FigRecord
@@ -614,7 +634,7 @@ export function figVariableScopes(record: FigRecord, kind: string): string[] | u
     if (!allowed.has(name) || scopes.includes(name)) continue
     scopes.push(name)
   }
-  if (!scopes.length) return raw.length ? undefined : []
+  if (!scopes.length) return []
   return scopesForKind(kind).filter(scope => scopes.includes(scope))
 }
 
@@ -1123,13 +1143,75 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
     systemDoc.sketchContainers.figDocument = receipt
   }
   const knownIds = new Set(Object.keys(systemDoc.variables))
-  const linked = (value: unknown, field = ''): Array<[string, string]> => {
+  const BOUND_VARIABLE_FIELD_MAP: Readonly<Record<string, string>> = {
+    width: 'WIDTH',
+    height: 'HEIGHT',
+    opacity: 'OPACITY',
+    visible: 'VISIBLE',
+    characters: 'CHARACTERS',
+    text: 'TEXT_DATA',
+    fontSize: 'FONT_SIZE',
+    fontFamily: 'FONT_FAMILY',
+    fontWeight: 'FONT_WEIGHT',
+    lineHeight: 'LINE_HEIGHT',
+    letterSpacing: 'LETTER_SPACING',
+    paragraphSpacing: 'PARAGRAPH_SPACING',
+    paragraphIndent: 'PARAGRAPH_INDENT',
+    itemSpacing: 'ITEM_SPACING',
+    counterAxisSpacing: 'STACK_COUNTER_SPACING',
+    paddingTop: 'STACK_PADDING_TOP',
+    paddingRight: 'STACK_PADDING_RIGHT',
+    paddingBottom: 'STACK_PADDING_BOTTOM',
+    paddingLeft: 'STACK_PADDING_LEFT',
+    minWidth: 'MIN_WIDTH',
+    maxWidth: 'MAX_WIDTH',
+    minHeight: 'MIN_HEIGHT',
+    maxHeight: 'MAX_HEIGHT',
+    strokeWeight: 'STROKE_WEIGHT',
+    strokeTopWeight: 'BORDER_TOP_WEIGHT',
+    strokeRightWeight: 'BORDER_RIGHT_WEIGHT',
+    strokeBottomWeight: 'BORDER_BOTTOM_WEIGHT',
+    strokeLeftWeight: 'BORDER_LEFT_WEIGHT',
+    cornerRadius: 'CORNER_RADIUS',
+    topLeftRadius: 'RECTANGLE_TOP_LEFT_CORNER_RADIUS',
+    topRightRadius: 'RECTANGLE_TOP_RIGHT_CORNER_RADIUS',
+    bottomRightRadius: 'RECTANGLE_BOTTOM_RIGHT_CORNER_RADIUS',
+    bottomLeftRadius: 'RECTANGLE_BOTTOM_LEFT_CORNER_RADIUS',
+  }
+  const linked = (value: unknown, field = '', index?: number): Array<{ field: string; id: string; index?: number }> => {
     if (!value || typeof value !== 'object') return []
     if ('sessionID' in value && 'localID' in value) {
       const id = guidText(value)
-      return field && knownIds.has(id) ? [[field, id]] : []
+      return field && knownIds.has(id) ? [{ field, id, index }] : []
     }
-    return Object.entries(value).flatMap(([key, child]) => linked(child, field || key))
+    if (Array.isArray(value)) {
+      return value.flatMap((child, idx) => linked(child, field, idx))
+    }
+    return Object.entries(value).flatMap(([key, child]) => linked(child, field || key, index))
+  }
+  const boundVariablePaths = (field: string, node: DesignNode, index?: number): string[] | undefined => {
+    if (field === 'fills') {
+      return index !== undefined && index >= 0 && index < Math.min(node.fills.length, 16)
+        ? [`fills.${index}.color`]
+        : undefined
+    }
+    if (field === 'strokes') {
+      return index !== undefined && index >= 0 && index < Math.min(node.strokes.length, 16)
+        ? [`strokes.${index}.paint.color`]
+        : undefined
+    }
+    if (!Object.hasOwn(BOUND_VARIABLE_FIELD_MAP, field)) return undefined
+    const paths = nodeVariablePaths(BOUND_VARIABLE_FIELD_MAP[field], node)
+    if (!paths?.length) return undefined
+    if (paths.some((p) => p.startsWith('strokeWeights.'))) {
+      const canBind = (node.kind === 'rectangle' || node.kind === 'frame' || node.kind === 'section') &&
+        !node.network && (node.strokes.length > 0 || node.strokeWeights !== undefined)
+      if (!canBind) return undefined
+    }
+    if (paths.some((p) => (p.startsWith('layout.') && !node.layout) || (p.startsWith('textStyle.') && !node.textStyle) || (p.startsWith('sizing.') && !node.sizing))) {
+      return undefined
+    }
+    return paths
   }
   const metadata = systemDoc.sketchContainers?.nodeMetadata as FigRecord | undefined
   if (metadata && knownIds.size) {
@@ -1138,7 +1220,15 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
       if (!raw) continue
       let parsed: unknown
       try { parsed = JSON.parse(raw) } catch { continue }
-      for (const [field, id] of linked(parsed)) node.bindings = { ...node.bindings, [field]: id }
+      for (const { field, id, index } of linked(parsed)) {
+        const variable = Object.hasOwn(systemDoc.variables, id) ? systemDoc.variables[id] : undefined
+        if (!variable) continue
+        const paths = boundVariablePaths(field, node, index)
+        if (!paths || paths.some((p) => !figBindingAccepts(p, variable.kind))) continue
+        for (const path of paths) {
+          if (!node.bindings?.[path]) node.bindings = { ...node.bindings, [path]: id }
+        }
+      }
     }
   }
   let unresolvedModes = false

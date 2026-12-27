@@ -171,10 +171,14 @@ export function resizeCropBounds(
   nodeHeight: number,
   minSize = 4,
 ): Bounds {
-  const nw = Math.max(minSize, nodeWidth)
-  const nh = Math.max(minSize, nodeHeight)
-  const minW = Math.min(minSize, nw)
-  const minH = Math.min(minSize, nh)
+  if (![start.x, start.y, start.width, start.height, dx, dy, nodeWidth, nodeHeight, minSize].every(Number.isFinite)) {
+    return { x: start.x, y: start.y, width: start.width, height: start.height }
+  }
+  const safeMin = Math.max(0, minSize)
+  const nw = Math.max(safeMin, nodeWidth)
+  const nh = Math.max(safeMin, nodeHeight)
+  const minW = Math.min(safeMin, nw)
+  const minH = Math.min(safeMin, nh)
   if (handle === 'move') {
     const w = Math.max(minW, Math.min(nw, start.width))
     const h = Math.max(minH, Math.min(nh, start.height))
@@ -331,14 +335,26 @@ function sameTransform(a: Matrix | undefined, b: Matrix) {
 /** Live-update one image fill's transform. The node frame stays unchanged. */
 export function previewImageCrop(editor: Editor, nodeId: string, paintId: string, transform: Matrix): boolean {
   if (!transform.every(Number.isFinite)) return false
+  const preDoc = editor.state.doc
+  const preNode = preDoc.nodes[nodeId]
+  if (!preNode || editor.readOnly || isEffectivelyLocked(preDoc, nodeId, editor.parentMap(preDoc))) return false
+  const preFill = preNode.fills.find(fill => fill.id === paintId && fill.kind === 'image' && fill.image)
+  if (!preFill) return false
+  const wasOwned = cropEditOwned
   if (!beginImageCropEdit(editor)) return false
   const baseDoc = cropEditBaseDoc ?? editor.state.doc
   const currentDoc = editor.state.doc
   const node = currentDoc.nodes[nodeId]
   const baseNode = baseDoc.nodes[nodeId] ?? node
-  if (!node || editor.readOnly || isEffectivelyLocked(currentDoc, nodeId, editor.parentMap(currentDoc))) return false
+  if (!node || editor.readOnly || isEffectivelyLocked(currentDoc, nodeId, editor.parentMap(currentDoc))) {
+    if (!wasOwned) cancelImageCropEdit(editor)
+    return false
+  }
   const current = node.fills.find(fill => fill.id === paintId && fill.kind === 'image' && fill.image)
-  if (!current) return false
+  if (!current) {
+    if (!wasOwned) cancelImageCropEdit(editor)
+    return false
+  }
   if (!current.tile && sameTransform(current.transform, transform)) return true
   let found = false
   const fills = node.fills.map(fill => {
@@ -348,7 +364,10 @@ export function previewImageCrop(editor: Editor, nodeId: string, paintId: string
     delete next.tile
     return next
   })
-  if (!found) return false
+  if (!found) {
+    if (!wasOwned) cancelImageCropEdit(editor)
+    return false
+  }
   const patches: Record<string, Partial<DesignNode>> = { [nodeId]: { fills } }
   if (baseNode?.styleRefs?.fills) {
     const detachedNode = cloneValue(baseNode)
@@ -381,7 +400,9 @@ export function previewImageCrop(editor: Editor, nodeId: string, paintId: string
       sketchLayerStyleOverridden: undefined,
     }
   }
-  return editor.preview(patches)
+  const ok = editor.preview(patches)
+  if (!ok && !wasOwned) cancelImageCropEdit(editor)
+  return ok
 }
 
 /** Commit the crop transaction as one history entry. */

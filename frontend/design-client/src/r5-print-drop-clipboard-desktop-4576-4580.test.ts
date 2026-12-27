@@ -54,7 +54,7 @@ describe('PR 3 regressions (#4576, #4577, #4578, #4580)', () => {
       editor,
       files,
       { x: 120, y: 120 },
-      async () => ({ uri: 'data:image/png;base64,iVBORw0KGgo=', width: 200, height: 100 }),
+      async () => ({ uri: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', width: 200, height: 100 }),
     )
     expect(result.status).toBe('committed')
     expect(editor.state.doc.nodes[frame.id].children.length).toBe(3)

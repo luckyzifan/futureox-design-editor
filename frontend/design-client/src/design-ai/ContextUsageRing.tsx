@@ -16,6 +16,7 @@ import type { LlmMessage, StreamUsage } from './agent-loop'
 import { placeFixedPopoverAboveAnchor } from './ModelPickerPopover'
 import { findModelMeta, formatTokenCount } from './provider-presets'
 import { useAgentText } from './agent-english'
+import { isCompositionKey, menuOverlayOwnsEscape } from '../modal-keyboard'
 
 const R = 9
 const C = 2 * Math.PI * R
@@ -118,20 +119,24 @@ export function ContextUsageRing({
       if (wrapRef.current?.contains(target) || tipRef.current?.contains(target)) return
       closeNow(false)
     }
+    const onBlur = () => closeNow(false)
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (e.defaultPrevented || isCompositionKey(e) || menuOverlayOwnsEscape()) return
         e.preventDefault()
         e.stopPropagation()
         closeNow(true)
       }
     }
     window.addEventListener('resize', onResize)
+    window.addEventListener('blur', onBlur)
     document.addEventListener('scroll', onScroll, true)
     document.addEventListener('pointerdown', onDown, true)
     document.addEventListener('mousedown', onDown, true)
     document.addEventListener('keydown', onKey, true)
     return () => {
       window.removeEventListener('resize', onResize)
+      window.removeEventListener('blur', onBlur)
       document.removeEventListener('scroll', onScroll, true)
       document.removeEventListener('pointerdown', onDown, true)
       document.removeEventListener('mousedown', onDown, true)
@@ -184,7 +189,7 @@ export function ContextUsageRing({
       }}
       onMouseLeave={scheduleClose}
       onKeyDown={e => {
-        if (open && e.key === 'Escape') {
+        if (open && e.key === 'Escape' && !e.defaultPrevented && !isCompositionKey(e.nativeEvent) && !menuOverlayOwnsEscape()) {
           e.preventDefault()
           e.stopPropagation()
           closeNow(true)
@@ -245,7 +250,7 @@ export function ContextUsageRing({
           onMouseEnter={cancelScheduledClose}
           onMouseLeave={scheduleClose}
           onKeyDown={e => {
-            if (e.key === 'Escape') {
+            if (e.key === 'Escape' && !e.defaultPrevented && !isCompositionKey(e.nativeEvent) && !menuOverlayOwnsEscape()) {
               e.preventDefault()
               e.stopPropagation()
               closeNow(true)

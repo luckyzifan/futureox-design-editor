@@ -260,18 +260,15 @@ test('probe output keeps only known, bounded, content-free fields', () => {
   assert.equal(displayProbeReport([]), undefined)
   // A report with no recognized field is empty, not a fabricated capability.
   assert.equal(displayProbeReport({ schema: 1, supported: true, platform: 'windows' }), undefined)
-  // Extra fields are discarded, never forwarded.
-  assert.deepEqual(displayProbeReport({ ...validProbeReport, monitorPath: '\\\\?\\DISPLAY#ABC', extra: 1 }), {
-    hdrSupported: true,
-    hdrEnabled: false,
-    bitsPerChannel: 10,
-    sdrWhiteNits: 203,
-    iccSha256: 'b'.repeat(64),
-  })
-  // Out-of-range values are dropped individually.
-  assert.deepEqual(
+  // Unknown, contradictory, or out-of-range fields fail closed (#7864).
+  assert.equal(displayProbeReport({ ...validProbeReport, monitorPath: '\\\\?\\DISPLAY#ABC', extra: 1 }), undefined)
+  assert.equal(
     displayProbeReport({ schema: 1, supported: true, bitsPerChannel: 65, sdrWhiteNits: 0, hdrEnabled: true }),
-    { hdrEnabled: true },
+    undefined,
+  )
+  assert.equal(
+    displayProbeReport({ schema: 1, supported: true, hdrSupported: false, hdrEnabled: true }),
+    undefined,
   )
 })
 

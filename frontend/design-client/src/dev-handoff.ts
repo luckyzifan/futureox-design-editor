@@ -56,8 +56,10 @@ const SHARED_STYLE_FIELDS = new Set<string>(['fills', 'strokes', 'textStyle', 'e
 export function devTokenRows(document: DesignDocument, node: DesignNode): DevTokenRow[] {
   const rows: DevTokenRow[] = []
   const seenPaths = new Set<string>()
+  const variables = document.designSystem?.variables
+  const styles = document.designSystem?.styles
   for (const [path, variableId] of Object.entries(node.bindings || {})) {
-    const variable = document.designSystem?.variables[variableId]
+    const variable = variables && Object.hasOwn(variables, variableId) ? variables[variableId] : undefined
     if (!variable) continue
     seenPaths.add(path)
     rows.push({
@@ -71,7 +73,7 @@ export function devTokenRows(document: DesignDocument, node: DesignNode): DevTok
   for (const [path, styleId] of Object.entries(node.styleRefs || {})) {
     if (path === 'fills' && node.sketchLayerStyleOverridden === true) continue
     if (path === 'textStyle' && node.sketchTextStyleOverridden === true) continue
-    const style = document.designSystem?.styles[styleId]
+    const style = styles && Object.hasOwn(styles, styleId) ? styles[styleId] : undefined
     if (!style) continue
     rows.push({ path, name: style.name })
     const styleBindings = SHARED_STYLE_FIELDS.has(path)
@@ -79,7 +81,7 @@ export function devTokenRows(document: DesignDocument, node: DesignNode): DevTok
       : (style.bindings || {})
     for (const [bindingPath, variableId] of Object.entries(styleBindings)) {
       if (seenPaths.has(bindingPath)) continue
-      const variable = document.designSystem?.variables[variableId]
+      const variable = variables && Object.hasOwn(variables, variableId) ? variables[variableId] : undefined
       if (!variable) continue
       seenPaths.add(bindingPath)
       rows.push({
@@ -127,8 +129,26 @@ function sourceLiteral(text: string, syntax: 'swiftui' | 'compose'): string {
 
 type SolidRgba = { r: number; g: number; b: number; a: number; p3: boolean }
 
+function parseSolidAlpha(raw: string | undefined): number | undefined {
+  if (raw === undefined) return 1
+  const trimmed = raw.trim()
+  const value = trimmed.endsWith('%') ? Number(trimmed.slice(0, -1)) / 100 : Number(trimmed)
+  return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : undefined
+}
+
+function parseSolidHue(token: string): number {
+  const lower = token.trim().toLowerCase()
+  if (lower.endsWith('deg')) return Number(lower.slice(0, -3))
+  if (lower.endsWith('rad')) return (Number(lower.slice(0, -3)) * 180) / Math.PI
+  if (lower.endsWith('grad')) return Number(lower.slice(0, -4)) * 0.9
+  if (lower.endsWith('turn')) return Number(lower.slice(0, -4)) * 360
+  return Number(lower)
+}
+
 function parseSolid(color: string): SolidRgba | undefined {
-  const hex = /^#([0-9a-f]{3,8})$/i.exec(color)
+  const trimmed = color.trim()
+  if (trimmed.toLowerCase() === 'transparent') return { r: 0, g: 0, b: 0, a: 0, p3: false }
+  const hex = /^#([0-9a-f]{3,8})$/i.exec(trimmed)
   if (hex) {
     const digits = hex[1]
     if (![3, 4, 6, 8].includes(digits.length)) return undefined
@@ -139,14 +159,64 @@ function parseSolid(color: string): SolidRgba | undefined {
       : digits.length === 8 ? expand(digits.slice(6, 8)) : 1
     return { r: channels[0], g: channels[1], b: channels[2], a: alpha, p3: false }
   }
-  const p3 = /^color\(\s*display-p3\s+/i.test(color)
-  if (!p3 && !/^color\(\s*srgb\s+/i.test(color)) return undefined
-  const body = color.slice(color.indexOf('(') + 1, -1).replaceAll('/', ' ').trim().split(/\s+/)
+  const rgbMatch = /^rgba?\(\s*([^)]+)\)$/i.exec(trimmed)
+  if (rgbMatch) {
+    const [rgbPart, slashAlpha, extra] = rgbMatch[1].split('/')
+    if (extra !== undefined) return undefined
+    const parts = rgbPart.includes(',')
+      ? (slashAlpha !== undefined ? [] : rgbPart.split(',').map(p => p.trim()))
+      : rgbPart.trim().split(/\s+/).filter(Boolean)
+    if (parts.length !== 3 && !(rgbPart.includes(',') && parts.length === 4)) return undefined
+    const channels = parts.slice(0, 3).map(token => {
+      if (!token) return Number.NaN
+      return token.endsWith('%') ? Number(token.slice(0, -1)) / 100 : Number(token) / 255
+    })
+    const alpha = parseSolidAlpha(slashAlpha ?? parts[3])
+    if (alpha === undefined || !channels.every(Number.isFinite)) return undefined
+    return {
+      r: Math.max(0, Math.min(1, channels[0])),
+      g: Math.max(0, Math.min(1, channels[1])),
+      b: Math.max(0, Math.min(1, channels[2])),
+      a: alpha,
+      p3: false,
+    }
+  }
+  const hslMatch = /^hsla?\(\s*([^)]+)\)$/i.exec(trimmed)
+  if (hslMatch) {
+    const [hslPart, slashAlpha, extra] = hslMatch[1].split('/')
+    if (extra !== undefined) return undefined
+    const parts = hslPart.includes(',')
+      ? (slashAlpha !== undefined ? [] : hslPart.split(',').map(p => p.trim()))
+      : hslPart.trim().split(/\s+/).filter(Boolean)
+    if (parts.length !== 3 && !(hslPart.includes(',') && parts.length === 4)) return undefined
+    const hRaw = parseSolidHue(parts[0])
+    const s = parts[1].endsWith('%') ? Number(parts[1].slice(0, -1)) / 100 : Number(parts[1])
+    const l = parts[2].endsWith('%') ? Number(parts[2].slice(0, -1)) / 100 : Number(parts[2])
+    const alpha = parseSolidAlpha(slashAlpha ?? parts[3])
+    if (alpha === undefined || !Number.isFinite(hRaw) || !Number.isFinite(s) || !Number.isFinite(l)) return undefined
+    const h = ((hRaw % 360) + 360) % 360
+    const sat = Math.max(0, Math.min(1, s))
+    const lit = Math.max(0, Math.min(1, l))
+    const c = (1 - Math.abs(2 * lit - 1)) * sat
+    const x = c * (1 - Math.abs(((h / 60) % 2) - 1))
+    const m = lit - c / 2
+    const [r1, g1, b1] =
+      h < 60 ? [c, x, 0] :
+      h < 120 ? [x, c, 0] :
+      h < 180 ? [0, c, x] :
+      h < 240 ? [0, x, c] :
+      h < 300 ? [x, 0, c] : [c, 0, x]
+    return { r: r1 + m, g: g1 + m, b: b1 + m, a: alpha, p3: false }
+  }
+  const p3 = /^color\(\s*display-p3\s+/i.test(trimmed)
+  if (!p3 && !/^color\(\s*srgb\s+/i.test(trimmed)) return undefined
+  if (!trimmed.endsWith(')')) return undefined
+  const body = trimmed.slice(trimmed.indexOf('(') + 1, -1).replaceAll('/', ' ').trim().split(/\s+/)
   if (body.length < 4) return undefined
-  const values = body.slice(1, 4).map(Number)
-  const alpha = body[4] === undefined ? 1 : Number(body[4])
-  if (![...values, alpha].every(value => Number.isFinite(value))) return undefined
-  return { r: values[0], g: values[1], b: values[2], a: Math.max(0, Math.min(1, alpha)), p3 }
+  const values = body.slice(1, 4).map(token => (token.endsWith('%') ? Number(token.slice(0, -1)) / 100 : Number(token)))
+  const alpha = parseSolidAlpha(body[4])
+  if (alpha === undefined || !values.every(Number.isFinite)) return undefined
+  return { r: values[0], g: values[1], b: values[2], a: alpha, p3 }
 }
 
 function swiftColor(color: SolidRgba, opacity = 1) {
@@ -489,7 +559,10 @@ function swiftSnippet(document: DesignDocument, node: DesignNode, unit: DevUnit 
     if (node.textStyle?.letterSpacing) lines.push(`    .tracking(${num(convert(node.textStyle.letterSpacing * units.style))})`)
     if (node.textStyle?.align === 'center') lines.push('    .multilineTextAlignment(.center)')
     else if (node.textStyle?.align === 'end') lines.push('    .multilineTextAlignment(.trailing)')
-    if (node.textStyle?.maxLines && node.textStyle.maxLines < Number.MAX_SAFE_INTEGER) lines.push(`    .lineLimit(${node.textStyle.maxLines})`)
+    const maxLines = node.textStyle?.maxLines
+    if (typeof maxLines === 'number' && Number.isSafeInteger(maxLines) && maxLines >= 1 && maxLines < Number.MAX_SAFE_INTEGER) {
+      lines.push(`    .lineLimit(${maxLines})`)
+    }
     if (paddingLine) lines.push(paddingLine)
     lines.push(frameLine)
   } else if (container) {
@@ -766,7 +839,7 @@ function composeSnippet(document: DesignDocument, node: DesignNode, unit: DevUni
       isItalicText(node) ? 'fontStyle = FontStyle.Italic' : '',
       node.textStyle?.letterSpacing ? `letterSpacing = ${num(convert(node.textStyle.letterSpacing * units.style))}.sp` : '',
       node.textStyle?.align === 'center' ? 'textAlign = TextAlign.Center' : node.textStyle?.align === 'end' ? 'textAlign = TextAlign.End' : '',
-      node.textStyle?.maxLines && node.textStyle.maxLines < Number.MAX_SAFE_INTEGER ? `maxLines = ${node.textStyle.maxLines}` : '',
+      typeof node.textStyle?.maxLines === 'number' && Number.isSafeInteger(node.textStyle.maxLines) && node.textStyle.maxLines >= 1 && node.textStyle.maxLines < Number.MAX_SAFE_INTEGER ? `maxLines = ${node.textStyle.maxLines}` : '',
       fillArg,
     ].filter(Boolean)
     return `// ${layerName(node.name)}${note}${textStrokeNote}\nText(\n    text = ${body},\n    fontSize = ${num(convert(node.fontSize * units.style))}.sp${style.length ? `,\n    ${style.join(',\n    ')}` : ''},\n    modifier = Modifier\n        .${modifiers.join('\n        .')}${padding}\n)`

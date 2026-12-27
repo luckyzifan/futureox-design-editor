@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { AppSelect } from './AppSelect'
 import {
   CUBIC_BEZIER_PRESETS,
@@ -9,8 +9,29 @@ import {
   type Easing,
   type NamedEasing,
 } from './animation'
+import type { Editor } from './engine'
+import { isCompositionKey } from './modal-keyboard'
+import { PendingEditContext } from './pending-edit-context'
+import { pendingEditsChanged, registerPendingEdit } from './pending-edits'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { useInterfacePreferences } from './interface-preference'
+
+const CUBIC_Y_MIN = -10
+const CUBIC_Y_MAX = 10
+
+const CUBIC_PRESET_LABELS: Readonly<Record<string, string>> = {
+  'ease-in-out': '缓入缓出',
+  'ease-out': '缓出',
+  'ease-in': '缓入',
+  snappy: '利落',
+  overshoot: '过冲',
+}
+
+const SPRING_PRESET_LABELS: Readonly<Record<string, string>> = {
+  gentle: '柔和',
+  bouncy: '弹性',
+  snappy: '利落',
+}
 
 function clampRange(value: number, min: number, max: number, fallback: number): number {
   const n = Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback
@@ -23,9 +44,9 @@ export function clampEasing(easing: Easing): Easing {
     return {
       kind: 'cubic',
       x1: clampRange(easing.x1, 0, 1, 0.42),
-      y1: clampRange(easing.y1, -10, 10, 0),
+      y1: clampRange(easing.y1, CUBIC_Y_MIN, CUBIC_Y_MAX, 0),
       x2: clampRange(easing.x2, 0, 1, 0.58),
-      y2: clampRange(easing.y2, -10, 10, 1),
+      y2: clampRange(easing.y2, CUBIC_Y_MIN, CUBIC_Y_MAX, 1),
     }
   }
   if (easing.kind === 'spring') {
@@ -66,50 +87,150 @@ function EasingNumberInput({
   value,
   min,
   max,
+  disabled,
+  editor,
+  en,
   onCommit,
+  onAlert,
 }: {
   label: string
   value: number
   min: number
   max: number
+  disabled?: boolean
+  editor?: Editor | null
+  en: boolean
   onCommit: (next: number) => void
+  onAlert: (message: string) => void
 }) {
   const [draft, setDraft] = useState<string | null>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
+  const draftRef = useRef<string | null>(null)
+  const valueRef = useRef(value)
+  valueRef.current = value
+  const composingRef = useRef(false)
+  const committingRef = useRef(false)
   const displayed = draft ?? String(value)
-  const parsedDraft = draft !== null && draft.trim() !== '' ? Number(draft) : Number.NaN
+  const trimmedDraft = draft !== null ? draft.trim() : ''
+  const parsedDraft = draft !== null && trimmedDraft !== '' ? Number(trimmedDraft) : Number.NaN
   const invalid = draft !== null && (!Number.isFinite(parsedDraft) || parsedDraft < min || parsedDraft > max)
+  const isDirty = useCallback(
+    () => !disabled && (composingRef.current || (draftRef.current !== null && draftRef.current !== String(valueRef.current))),
+    [disabled],
+  )
 
-  const commit = (raw: string) => {
+  useEffect(() => {
+    if (disabled && draftRef.current !== null) {
+      draftRef.current = null
+      composingRef.current = false
+      setDraft(null)
+      if (editor) pendingEditsChanged(editor)
+    }
+  }, [disabled, editor])
+
+  const commit = (raw: string): boolean => {
+    if (disabled) {
+      draftRef.current = null
+      setDraft(null)
+      if (editor) pendingEditsChanged(editor)
+      return true
+    }
+    if (composingRef.current) return false
     const trimmed = raw.trim()
+    draftRef.current = null
     setDraft(null)
-    if (!trimmed) return
+    if (editor) pendingEditsChanged(editor)
+    if (!trimmed) {
+      onAlert('')
+      return true
+    }
     const parsed = Number(trimmed)
-    if (!Number.isFinite(parsed)) return
+    if (!Number.isFinite(parsed)) {
+      onAlert(en ? `${label} must be a valid number between ${min} and ${max}.` : `${label}必须是 ${min} 至 ${max} 之间的有效数值。`)
+      return true
+    }
     const clamped = clampRange(parsed, min, max, value)
-    if (clamped !== value) onCommit(clamped)
+    if (parsed < min || parsed > max) {
+      onAlert(en
+        ? `${label} must be between ${min} and ${max}; clamped to ${clamped}.`
+        : `${label}超出范围（${min} 至 ${max}），已调整为 ${clamped}。`)
+    } else {
+      onAlert('')
+    }
+    if (clamped !== value) {
+      committingRef.current = true
+      try {
+        onCommit(clamped)
+      } finally {
+        committingRef.current = false
+      }
+    }
+    return true
   }
+  const commitRef = useRef(() => (draftRef.current === null ? true : commit(draftRef.current)))
+  commitRef.current = () => (draftRef.current === null ? true : commit(draftRef.current))
+
+  useEffect(() => editor ? registerPendingEdit(editor, {
+    dirty: () => !committingRef.current && isDirty(),
+    ownsTarget: target => target === inputRef.current,
+    revertOnBlur: true,
+    commit: () => commitRef.current(),
+  }) : undefined, [editor, isDirty])
 
   return (
     <label>
       {label}
       <input
+        ref={inputRef}
         type="text"
         inputMode="decimal"
         aria-label={label}
         aria-invalid={invalid || undefined}
+        disabled={disabled}
         value={displayed}
-        onChange={(e) => setDraft(e.currentTarget.value)}
+        onChange={(e) => {
+          if (disabled) return
+          const next = e.currentTarget.value
+          draftRef.current = next
+          setDraft(next)
+          const trimmed = next.trim()
+          if (trimmed && trimmed !== '-' && trimmed !== '.' && trimmed !== '-.') {
+            const parsed = Number(trimmed)
+            if (!Number.isFinite(parsed) || parsed < min || parsed > max) {
+              onAlert(en ? `${label} must be between ${min} and ${max}.` : `${label}需在 ${min} 至 ${max} 之间。`)
+            } else {
+              onAlert('')
+            }
+          } else {
+            onAlert('')
+          }
+          if (editor) pendingEditsChanged(editor)
+        }}
+        onCompositionStart={() => {
+          composingRef.current = true
+          if (editor) pendingEditsChanged(editor)
+        }}
+        onCompositionEnd={(e) => {
+          composingRef.current = false
+          draftRef.current = e.currentTarget.value
+          setDraft(e.currentTarget.value)
+          if (editor) pendingEditsChanged(editor)
+        }}
         onBlur={(e) => {
-          if (draft !== null) commit(e.currentTarget.value)
+          if (draftRef.current !== null) void commit(e.currentTarget.value)
         }}
         onKeyDown={(e) => {
+          if (composingRef.current || isCompositionKey(e.nativeEvent)) return
           if (e.key === 'Enter') {
             e.preventDefault()
-            commit(e.currentTarget.value)
+            void commit(e.currentTarget.value)
           } else if (e.key === 'Escape') {
             e.preventDefault()
             e.stopPropagation()
+            draftRef.current = null
             setDraft(null)
+            onAlert('')
+            if (editor) pendingEditsChanged(editor)
           }
         }}
       />
@@ -121,16 +242,27 @@ export function EasingControls({
   value,
   onChange,
   durationMs = 1000,
+  disabled = false,
+  readOnly = false,
+  editor: explicitEditor,
 }: {
   value: Easing
   onChange: (value: Easing) => void
   durationMs?: number
+  disabled?: boolean
+  readOnly?: boolean
+  editor?: Editor
 }) {
-  const { tr } = useProfessionalDialogText()
+  const { locale, tr } = useProfessionalDialogText()
   const { uiMode } = useInterfacePreferences()
+  const inheritedEditor = useContext(PendingEditContext)
+  const editor = explicitEditor ?? inheritedEditor
+  const en = locale === 'en'
+  const isDisabled = Boolean(disabled || readOnly)
   const svgRef = useRef<SVGSVGElement>(null)
   const dragRef = useRef<DragState | null>(null)
   const [preview, setPreview] = useState<Easing | null>(null)
+  const [validationAlert, setValidationAlert] = useState('')
   const active = preview ?? value
 
   const curvePoints = useMemo(
@@ -175,12 +307,13 @@ export function EasingControls({
     const x = Math.round(Math.min(1, Math.max(0, (localX - CURVE_PAD_X) / PLOT_W)) * 100) / 100
     const span = Math.max(0.001, rangeMax - rangeMin)
     const rawY = rangeMax - ((localY - CURVE_PAD_Y) / PLOT_H) * span
-    const y = Math.round(Math.min(3, Math.max(-2, rawY)) * 100) / 100
+    const y = Math.round(Math.min(CUBIC_Y_MAX, Math.max(CUBIC_Y_MIN, rawY)) * 100) / 100
     return { x, y }
   }
 
   const updateHandle = (handle: 'p1' | 'p2', x: number, y: number) => {
-    if (!isCubic(active)) return
+    if (isDisabled || !isCubic(active)) return
+    setValidationAlert('')
     if (handle === 'p1') onChange({ ...active, x1: x, y1: y })
     else onChange({ ...active, x2: x, y2: y })
   }
@@ -195,17 +328,18 @@ export function EasingControls({
       try { drag.target.releasePointerCapture?.(drag.pointerId) } catch (error) { void error }
     }
     setPreview(null)
-    if (!commit || !isCubic(drag.start) || !isCubic(drag.value)) return
+    if (!commit || isDisabled || !isCubic(drag.start) || !isCubic(drag.value)) return
     const start = drag.start
     const final = drag.value
     if (start.x1 === final.x1 && start.y1 === final.y1 && start.x2 === final.x2 && start.y2 === final.y2) return
+    setValidationAlert('')
     onChange(final)
   }
   const endDragRef = useRef(endDrag)
   endDragRef.current = endDrag
 
   const beginDrag = (handle: 'p1' | 'p2', e: ReactPointerEvent<SVGCircleElement>) => {
-    if (!isCubic(value)) return
+    if (isDisabled || !isCubic(value)) return
     if ((e.button !== undefined && e.button !== 0) || e.isPrimary === false) return
     if (dragRef.current) endDrag(false)
     e.preventDefault?.()
@@ -242,7 +376,7 @@ export function EasingControls({
     if (!dragging || typeof window === 'undefined') return
     const onBlur = () => endDragRef.current(false)
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key !== 'Escape') return
+      if (ev.key !== 'Escape' || ev.defaultPrevented || ev.repeat || isCompositionKey(ev)) return
       ev.preventDefault()
       ev.stopPropagation()
       ev.stopImmediatePropagation?.()
@@ -257,7 +391,11 @@ export function EasingControls({
   }, [dragging])
 
   useEffect(() => {
-    if (!isCubic(value) && dragRef.current) endDragRef.current(false)
+    if ((!isCubic(value) || isDisabled) && dragRef.current) endDragRef.current(false)
+  }, [value.kind, isDisabled])
+
+  useEffect(() => {
+    setValidationAlert('')
   }, [value.kind])
 
   useEffect(() => () => {
@@ -285,12 +423,19 @@ export function EasingControls({
       value={v}
       min={min}
       max={max}
-      onCommit={(next) => onChange(clampEasing({ ...active, [key]: next } as Easing))}
+      disabled={isDisabled}
+      editor={editor}
+      en={en}
+      onAlert={setValidationAlert}
+      onCommit={(next) => {
+        if (isDisabled) return
+        onChange(clampEasing({ ...active, [key]: next } as Easing))
+      }}
     />
   )
 
   return (
-    <div className="animation-easing animation-easing-editor">
+    <div className="animation-easing animation-easing-editor" data-disabled={isDisabled || undefined}>
       <div className="animation-curve-card">
         <svg
           ref={svgRef}
@@ -372,7 +517,8 @@ export function EasingControls({
                 className="animation-curve-handle animation-curve-knob"
                 data-testid="easing-handle-p1"
                 role="slider"
-                tabIndex={0}
+                tabIndex={isDisabled ? -1 : 0}
+                aria-disabled={isDisabled || undefined}
                 aria-label={tr('控制点 P1')}
                 aria-valuetext={`${active.x1}, ${active.y1}`}
                 onPointerDown={(e) => beginDrag('p1', e)}
@@ -384,11 +530,12 @@ export function EasingControls({
                 onPointerCancel={(e) => endDrag(false, e)}
                 onLostPointerCapture={(e) => endDrag(false, e)}
                 onKeyDown={(e) => {
+                  if (isDisabled || isCompositionKey(e.nativeEvent)) return
                   const step = e.shiftKey ? 0.01 : 0.05
                   if (e.key === 'ArrowLeft') { e.preventDefault(); updateHandle('p1', Math.max(0, Math.round((active.x1 - step) * 100) / 100), active.y1) }
                   else if (e.key === 'ArrowRight') { e.preventDefault(); updateHandle('p1', Math.min(1, Math.round((active.x1 + step) * 100) / 100), active.y1) }
-                  else if (e.key === 'ArrowUp') { e.preventDefault(); updateHandle('p1', active.x1, Math.min(3, Math.round((active.y1 + step) * 100) / 100)) }
-                  else if (e.key === 'ArrowDown') { e.preventDefault(); updateHandle('p1', active.x1, Math.max(-2, Math.round((active.y1 - step) * 100) / 100)) }
+                  else if (e.key === 'ArrowUp') { e.preventDefault(); updateHandle('p1', active.x1, Math.min(CUBIC_Y_MAX, Math.round((active.y1 + step) * 100) / 100)) }
+                  else if (e.key === 'ArrowDown') { e.preventDefault(); updateHandle('p1', active.x1, Math.max(CUBIC_Y_MIN, Math.round((active.y1 - step) * 100) / 100)) }
                 }}
               />
               <circle
@@ -399,7 +546,8 @@ export function EasingControls({
                 className="animation-curve-handle animation-curve-knob-secondary"
                 data-testid="easing-handle-p2"
                 role="slider"
-                tabIndex={0}
+                tabIndex={isDisabled ? -1 : 0}
+                aria-disabled={isDisabled || undefined}
                 aria-label={tr('控制点 P2')}
                 aria-valuetext={`${active.x2}, ${active.y2}`}
                 onPointerDown={(e) => beginDrag('p2', e)}
@@ -411,11 +559,12 @@ export function EasingControls({
                 onPointerCancel={(e) => endDrag(false, e)}
                 onLostPointerCapture={(e) => endDrag(false, e)}
                 onKeyDown={(e) => {
+                  if (isDisabled || isCompositionKey(e.nativeEvent)) return
                   const step = e.shiftKey ? 0.01 : 0.05
                   if (e.key === 'ArrowLeft') { e.preventDefault(); updateHandle('p2', Math.max(0, Math.round((active.x2 - step) * 100) / 100), active.y2) }
                   else if (e.key === 'ArrowRight') { e.preventDefault(); updateHandle('p2', Math.min(1, Math.round((active.x2 + step) * 100) / 100), active.y2) }
-                  else if (e.key === 'ArrowUp') { e.preventDefault(); updateHandle('p2', active.x2, Math.min(3, Math.round((active.y2 + step) * 100) / 100)) }
-                  else if (e.key === 'ArrowDown') { e.preventDefault(); updateHandle('p2', active.x2, Math.max(-2, Math.round((active.y2 - step) * 100) / 100)) }
+                  else if (e.key === 'ArrowUp') { e.preventDefault(); updateHandle('p2', active.x2, Math.min(CUBIC_Y_MAX, Math.round((active.y2 + step) * 100) / 100)) }
+                  else if (e.key === 'ArrowDown') { e.preventDefault(); updateHandle('p2', active.x2, Math.max(CUBIC_Y_MIN, Math.round((active.y2 - step) * 100) / 100)) }
                 }}
               />
             </>
@@ -427,7 +576,10 @@ export function EasingControls({
               <button
                 key={preset.id}
                 type="button"
-                onClick={() =>
+                disabled={isDisabled}
+                onClick={() => {
+                  if (isDisabled) return
+                  setValidationAlert('')
                   onChange({
                     kind: 'cubic',
                     x1: preset.x1,
@@ -435,9 +587,9 @@ export function EasingControls({
                     x2: preset.x2,
                     y2: preset.y2,
                   })
-                }
+                }}
               >
-                {preset.label}
+                {tr(CUBIC_PRESET_LABELS[preset.id] ?? preset.label)}
               </button>
             ))}
           </div>
@@ -448,7 +600,10 @@ export function EasingControls({
               <button
                 key={preset.id}
                 type="button"
-                onClick={() =>
+                disabled={isDisabled}
+                onClick={() => {
+                  if (isDisabled) return
+                  setValidationAlert('')
                   onChange({
                     kind: 'spring',
                     mass: preset.mass,
@@ -456,9 +611,9 @@ export function EasingControls({
                     damping: preset.damping,
                     velocity: preset.velocity,
                   })
-                }
+                }}
               >
-                {preset.label}
+                {tr(SPRING_PRESET_LABELS[preset.id] ?? preset.label)}
               </button>
             ))}
           </div>
@@ -469,6 +624,7 @@ export function EasingControls({
           {tr('缓动')}
           <AppSelect
             ariaLabel={tr('动画缓动')}
+            disabled={isDisabled}
             value={active.kind === 'named' ? `named:${active.name}` : active.kind}
             options={[
               { value: 'linear', label: tr('线性') },
@@ -500,6 +656,8 @@ export function EasingControls({
               ].map(([value, label]) => ({ value, label: tr(label), group: uiMode === 'sketch' ? tr('缓动预设') : tr('Figma 缓动预设') })),
             ]}
             onChange={(v) => {
+              if (isDisabled) return
+              setValidationAlert('')
               if (v.startsWith('named:')) {
                 onChange({ kind: 'named', name: v.slice(6) as NamedEasing })
               } else if (v === 'cubic') {
@@ -515,9 +673,9 @@ export function EasingControls({
         {active.kind === 'cubic' && (
           <>
             {field('x1', tr('控制点 X1'), active.x1, 0, 1)}
-            {field('y1', tr('控制点 Y1'), active.y1, -10, 10)}
+            {field('y1', tr('控制点 Y1'), active.y1, CUBIC_Y_MIN, CUBIC_Y_MAX)}
             {field('x2', tr('控制点 X2'), active.x2, 0, 1)}
-            {field('y2', tr('控制点 Y2'), active.y2, -10, 10)}
+            {field('y2', tr('控制点 Y2'), active.y2, CUBIC_Y_MIN, CUBIC_Y_MAX)}
           </>
         )}
         {active.kind === 'spring' && (
@@ -527,6 +685,11 @@ export function EasingControls({
             {field('damping', tr('阻尼'), active.damping, 0, 1e5)}
             {field('velocity', tr('初速度'), active.velocity, -10000, 10000)}
           </>
+        )}
+        {validationAlert && (
+          <p role="alert" className="animation-easing-alert" data-testid="easing-validation-alert">
+            {validationAlert}
+          </p>
         )}
       </div>
     </div>

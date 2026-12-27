@@ -1,5 +1,6 @@
-import { flushSync } from 'react-dom'
+import { createPortal, flushSync } from 'react-dom'
 import { AppSelect } from './AppSelect'
+import { NumberField } from './fields'
 import { HostFileInput } from './HostFileInput'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Editor } from './engine'
@@ -7,12 +8,19 @@ import type { DesktopBridge } from './desktop'
 import { documentCapacity } from './document-capacity'
 import { useInterfacePreferences } from './interface-preference'
 import { automationScopeLabel, automationText } from './automation-interface-messages'
-import { AUTOMATION_RETENTION_MAX, AUTOMATION_RETENTION_MIN, publicAutomationError, validAutomationRetentionDays } from './automation-panel-errors'
+import {
+  AUTOMATION_RETENTION_MAX,
+  AUTOMATION_RETENTION_MIN,
+  publicAuditErrorMessage,
+  publicAutomationError,
+  publicMcpUnavailableMessage,
+  validAutomationRetentionDays,
+} from './automation-panel-errors'
 import { createEditorDesignAutomation } from './automation'
 import { captureDesignPreview, exportDesignCode, exportNativeDocument, exportDesignSvg } from './automation/export'
 import type { AutomationBridgeStatus, AutomationConfig, AutomationAuditRecord } from './automation/bridge'
 import { base64ToBytes, bytesToBase64 } from './shared/encoding'
-import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { dismissModalBackdrop, modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { codeExportZip, codeExportZipAsync, sandboxedCodePreview } from './html-handoff-utils'
 import { InteractiveCodePreview } from './InteractiveCodePreview'
 import { codePreviewSourceFromDesignCode, type CodePreviewSource } from './code-preview-source'
@@ -42,7 +50,7 @@ export function AutomationDialog({editor,desktop,onClose,onHistory,returnFocus}:
   const [filter,setFilter]=useState(''),[result,setResult]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('')
   const [preview,setPreview]=useState<string|null>(null),[html,setHtml]=useState<string|null>(null),[htmlSize,setHtmlSize]=useState<{width:number;height:number}|null>(null),[interactive,setInteractive]=useState<CodePreviewSource|null>(null)
   const [htmlScope,setHtmlScope]=useState<'selection'|'page'>(editor.state.selection.length?'selection':'page')
-  const active=useRef<AbortController|null>(null), mounted=useRef(true), dialogRef=useRef<HTMLElement>(null), closeRef=useRef<HTMLButtonElement>(null)
+  const active=useRef<AbortController|null>(null), mounted=useRef(true), dialogRef=useRef<HTMLElement>(null), closeRef=useRef<HTMLButtonElement>(null), backdropPointerDismissed=useRef(false)
   useModalOwnership(dialogRef, closeRef, returnFocus)
   const bridge=desktop?.automation
   const methods=api.methods().filter(m=>m.name.includes(filter)||m.description.toLowerCase().includes(filter.toLowerCase()))
@@ -123,8 +131,26 @@ export function AutomationDialog({editor,desktop,onClose,onHistory,returnFocus}:
     const value={auditEnabled:config.auditEnabled,retentionDays:config.retentionDays}, channel=bridge
     void task(async signal=>{const next=await channel.configure(value);if(!signal.aborted&&mounted.current)setConfig(next)})
   }
-  return <div className="modal-backdrop" onPointerDown={e=>{if(e.target===e.currentTarget&&!busy)onClose()}}>
-    <section ref={dialogRef} tabIndex={-1} className="remote-modal dialog-structured automation-dialog" role="dialog" aria-modal="true" aria-label={text.title} onKeyDown={e=>modalKeyDown(e, onClose)}>
+  const requestClose=()=>{if(!busy)onClose()}
+  const handleBackdropPointerDownCapture=(e:React.PointerEvent<HTMLDivElement>)=>{
+    if(e.target!==e.currentTarget)return
+    if(busy){
+      e.preventDefault()
+      e.stopPropagation()
+      return
+    }
+    dismissModalBackdrop(e,requestClose,backdropPointerDismissed,false)
+  }
+  const handleBackdropClick=(e:React.MouseEvent<HTMLDivElement>)=>{
+    if(e.target===e.currentTarget&&busy){
+      e.preventDefault()
+      e.stopPropagation()
+      return
+    }
+    dismissModalBackdrop(e,requestClose,backdropPointerDismissed,busy)
+  }
+  const dialog = <div className="modal-backdrop" onPointerDownCapture={handleBackdropPointerDownCapture} onPointerDown={e=>e.stopPropagation()} onClick={handleBackdropClick}>
+    <section ref={dialogRef} tabIndex={-1} className="remote-modal dialog-structured automation-dialog" role="dialog" aria-modal="true" aria-label={text.title} onPointerDown={e=>e.stopPropagation()} onKeyDown={e=>modalKeyDown(e, requestClose)}>
       <header className="dialog-header">
         <div className="dialog-header-title">
           <h2>{text.title}</h2>
@@ -133,12 +159,12 @@ export function AutomationDialog({editor,desktop,onClose,onHistory,returnFocus}:
             {status?.enabled ? (status.scope === 'write' ? text.documentReadWrite : text.documentReadOnly) : text.disabled}
           </span>}
         </div>
-        <button ref={closeRef} autoFocus type="button" className="dialog-close-btn" aria-label={text.closeLabel} onClick={onClose}>{text.close}</button>
+        <button ref={closeRef} autoFocus type="button" className="dialog-close-btn" aria-label={text.closeLabel} disabled={busy} onClick={requestClose}>{text.close}</button>
       </header>
 
       <div className="dialog-body">
         {error && <p role="alert">{error}</p>}
-        {status?.auditError && <p role="alert">{text.auditUnavailable}{status.auditError}</p>}
+        {status?.auditError && <p role="alert">{publicAuditErrorMessage(status.auditError, text)}</p>}
 
         <fieldset className="dialog-card" disabled={busy}>
           <legend>{text.connection}</legend>
@@ -193,9 +219,9 @@ export function AutomationDialog({editor,desktop,onClose,onHistory,returnFocus}:
               <button type="button" disabled={!status?.enabled} onClick={()=>void task(async signal=>{const r=await bridge.copyConnection('stdio');if(!signal.aborted)setResult(r.copied?text.copied:text.notCopied)})}>{text.copyStdio}</button>
             </div>
             {status?.figmaMcp?.url && <p className="dialog-status-note">{text.figmaMcpUrl}{status.figmaMcp.url}{text.figmaMcpUrlRest}</p>}
-            {status?.figmaMcp?.available === false && <p className="dialog-status-note">{text.figmaMcpUnavailable}{status.figmaMcp.reason}</p>}
+            {status?.figmaMcp?.available === false && <p className="dialog-status-note">{publicMcpUnavailableMessage('figma', status.figmaMcp.reason, text)}</p>}
             {status?.sketchMcp?.url && <p className="dialog-status-note">{text.sketchMcpUrl}{status.sketchMcp.url}{text.sketchMcpUrlRest}</p>}
-            {status?.sketchMcp?.available === false && <p className="dialog-status-note">{text.sketchMcpUnavailable}{status.sketchMcp.reason}</p>}
+            {status?.sketchMcp?.available === false && <p className="dialog-status-note">{publicMcpUnavailableMessage('sketch', status.sketchMcp.reason, text)}</p>}
           </> : <p className="dialog-status-note">{text.webOnly}</p>}
         </fieldset>
 
@@ -225,7 +251,7 @@ export function AutomationDialog({editor,desktop,onClose,onHistory,returnFocus}:
             <button type="button" onClick={()=>void task(signal=>{if(signal.aborted)return;const out=exportDesignSvg(editor.state.doc,{pageId:editor.state.page,maxNodes:500});if(signal.aborted)return;download(out.filename,out.content ?? base64ToBytes(out.base64!),out.mimeType);setResult(JSON.stringify(out.warnings,null,2))})}>{text.exportSvg}</button>
             <button type="button" onClick={()=>void task(signal=>exportHtml(false,signal))}>{text.exportHtml}</button>
             <button type="button" onClick={()=>void task(signal=>exportHtml(true,signal))}>{text.previewHtml}</button>
-            <button type="button" data-testid="automation-interactive-preview" title="Point and edit" onClick={()=>void task(()=>{const scopeSelection=htmlScope==='selection';setInteractive(codePreviewSourceFromDesignCode(exportDesignCode(editor.state.doc,{pageId:editor.state.page,nodeIds:scopeSelection?editor.state.selection:undefined,maxNodes:500,localOrigin:scopeSelection})))})}>{text.interactivePreview}</button>
+            <button type="button" data-testid="automation-interactive-preview" title={text.interactivePreview} onClick={()=>void task(()=>{const scopeSelection=htmlScope==='selection';setInteractive(codePreviewSourceFromDesignCode(exportDesignCode(editor.state.doc,{pageId:editor.state.page,nodeIds:scopeSelection?editor.state.selection:undefined,maxNodes:500,localOrigin:scopeSelection})))})}>{text.interactivePreview}</button>
             <button type="button" onClick={()=>void task(signal=>{if(!signal.aborted)saveNative()})}>{text.exportJson}</button>
           </div>
           <label className="dialog-field">
@@ -272,7 +298,9 @@ export function AutomationDialog({editor,desktop,onClose,onHistory,returnFocus}:
               </div>
               {config && <div className="dialog-toolbar">
                 <label style={{display:'inline-flex',alignItems:'center',gap:6,margin:0}}><input type="checkbox" checked={config.auditEnabled} onChange={e=>setConfig({...config,auditEnabled:e.target.checked})}/>{text.recordMetadata}</label>
-                <label style={{display:'inline-flex',alignItems:'center',gap:6,margin:0}}>{text.retentionDays} <input type="number" min={AUTOMATION_RETENTION_MIN} max={AUTOMATION_RETENTION_MAX} step={1} style={{width:72}} value={config.retentionDays} onChange={e=>setConfig({...config,retentionDays:Number(e.target.value)})}/></label>
+                <div style={{display:'inline-flex',alignItems:'center',width:140}}>
+                  <NumberField label={text.retentionDays} value={config.retentionDays} min={AUTOMATION_RETENTION_MIN} max={AUTOMATION_RETENTION_MAX} step={1} unit="number" rejectInvalidOnSubmit disabled={busy} onChange={next=>setConfig({...config,retentionDays:Math.round(next)})}/>
+                </div>
                 <button type="button" className="dialog-btn" onClick={saveAuditPreferences}>{text.saveAuditSettings}</button>
               </div>}
               {!!auditRows.length && <div style={{maxHeight:220,overflow:'auto',border:'1px solid var(--workspace-border)',borderRadius:6}}>
@@ -303,4 +331,5 @@ export function AutomationDialog({editor,desktop,onClose,onHistory,returnFocus}:
       </div>
     </section>
   </div>
+  return typeof document === 'undefined' ? dialog : createPortal(dialog, document.body)
 }

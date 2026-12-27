@@ -5,7 +5,7 @@
  * Adapted from Cookieboty/nomi-ai (`changes-panel-git`, `Tasks`, and
  * `ContextCompaction`, MIT License, Copyright (c) 2026 Cookieboty and contributors).
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import {
   CheckCircle2,
   ChevronRight,
@@ -21,6 +21,9 @@ import {
   XCircle,
 } from 'lucide-react'
 import type { Editor } from '../engine'
+import { useEditorReadOnly } from '../editor-selectors'
+import { isProtectedPage } from '../fig-document'
+import { useFigmaDevMode } from '../figma-dev-mode'
 import type { DesignChangeItem } from './design-changes'
 import type { TaskPlanState, TaskPlanStep } from './mcp-tool-bridge'
 import { MAX_PLAN_CONSTRAINTS, MAX_PLAN_STEPS, MAX_PLAN_STEP_TITLE, finalizeEditedPlan } from './plan-mode'
@@ -29,6 +32,10 @@ import { formatTokenCount } from './provider-presets'
 import { useAgentText } from './agent-english'
 import { useInterfacePreferences, type InterfaceLocale } from '../interface-preference'
 import { AiCheckpointHistoryList } from './AiCheckpointViews'
+
+const noopSubscribe = () => () => {}
+
+type ChangeFilter = 'all' | 'added' | 'modified' | 'deleted'
 
 export function DesignChangesPanel({
   changes,
@@ -52,11 +59,41 @@ export function DesignChangesPanel({
   onClose: () => void
 }) {
   const { tr } = useAgentText()
-  const [filter, setFilter] = useState<'all' | 'added' | 'modified' | 'deleted'>('all')
+  const { uiMode } = useInterfacePreferences()
+  const editorReadOnly = useEditorReadOnly(editor)
+  const devMode = useFigmaDevMode()
+  const pageProtected = useSyncExternalStore(
+    editor ? editor.subscribe : noopSubscribe,
+    () => (editor ? isProtectedPage(editor.state.doc, editor.state.page) : false),
+    () => false,
+  )
+  const mutationsBlocked = Boolean(editor) && (editorReadOnly || pageProtected || (uiMode === 'figma' && devMode))
+  const [filter, setFilter] = useState<ChangeFilter>('all')
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([])
   const added = changes.filter(c => c.changeType === 'added').length
   const modified = changes.filter(c => c.changeType === 'modified').length
   const deleted = changes.filter(c => c.changeType === 'deleted').length
-  const visible = filter === 'all' ? changes : changes.filter(c => c.changeType === filter)
+  const filterTabs: Array<{ id: ChangeFilter; label: string }> = [
+    { id: 'all', label: `${tr('全部')} (${changes.length})` },
+    ...(added > 0 ? [{ id: 'added' as const, label: `${tr('新增')} (${added})` }] : []),
+    ...(modified > 0 ? [{ id: 'modified' as const, label: `${tr('修改')} (${modified})` }] : []),
+    ...(deleted > 0 ? [{ id: 'deleted' as const, label: `${tr('删除')} (${deleted})` }] : []),
+  ]
+  const activeFilter: ChangeFilter = filterTabs.some(tab => tab.id === filter) ? filter : 'all'
+  const visible = activeFilter === 'all' ? changes : changes.filter(c => c.changeType === activeFilter)
+
+  const handleTabKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (!filterTabs.length) return
+    let nextIndex = -1
+    if (event.key === 'ArrowRight') nextIndex = (index + 1) % filterTabs.length
+    else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + filterTabs.length) % filterTabs.length
+    else if (event.key === 'Home') nextIndex = 0
+    else if (event.key === 'End') nextIndex = filterTabs.length - 1
+    if (nextIndex < 0) return
+    event.preventDefault()
+    setFilter(filterTabs[nextIndex].id)
+    tabRefs.current[nextIndex]?.focus()
+  }
 
   return (
     <section className="nomi-changes-drawer" aria-label={tr("AI 画布变更对比")}>
@@ -71,12 +108,24 @@ export function DesignChangesPanel({
           </span>
         </div>
         <div className="nomi-changes-actions">
-          <button type="button" className="nomi-mini-btn" onClick={onUndo} title={tr("撤销上一步画布修改")}>
+          <button
+            type="button"
+            className="nomi-mini-btn"
+            disabled={mutationsBlocked}
+            onClick={() => { if (!mutationsBlocked) onUndo() }}
+            title={tr("撤销上一步画布修改")}
+          >
             <RotateCcw size={11} /> {tr("撤销上步")}
           </button>
           {onRevertTurn && turnCount > 0 && (
-            <button type="button" className="nomi-mini-btn" data-revert-turn onClick={onRevertTurn}
-              title={tr("用一个原子事务还原本轮 AI 对话触碰的全部图层")}>
+            <button
+              type="button"
+              className="nomi-mini-btn"
+              data-revert-turn
+              disabled={mutationsBlocked}
+              onClick={() => { if (!mutationsBlocked) onRevertTurn() }}
+              title={tr("用一个原子事务还原本轮 AI 对话触碰的全部图层")}
+            >
               <RotateCcw size={11} /> {tr("撤销本轮")} ({turnCount})
             </button>
           )}
@@ -91,10 +140,24 @@ export function DesignChangesPanel({
 
       {changes.length > 0 && (
         <div className="nomi-changes-filters" role="tablist" aria-label={tr("按变更类型筛选")}>
-          <button type="button" className={`nomi-mini-btn${filter === 'all' ? ' is-active' : ''}`} onClick={() => setFilter('all')}>{tr("全部")} ({changes.length})</button>
-          {added > 0 && <button type="button" className={`nomi-mini-btn${filter === 'added' ? ' is-active' : ''}`} onClick={() => setFilter('added')}>{tr("新增")} ({added})</button>}
-          {modified > 0 && <button type="button" className={`nomi-mini-btn${filter === 'modified' ? ' is-active' : ''}`} onClick={() => setFilter('modified')}>{tr("修改")} ({modified})</button>}
-          {deleted > 0 && <button type="button" className={`nomi-mini-btn${filter === 'deleted' ? ' is-active' : ''}`} onClick={() => setFilter('deleted')}>{tr("删除")} ({deleted})</button>}
+          {filterTabs.map((tab, index) => {
+            const selected = activeFilter === tab.id
+            return (
+              <button
+                key={tab.id}
+                ref={el => { tabRefs.current[index] = el }}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                tabIndex={selected ? 0 : -1}
+                className={`nomi-mini-btn${selected ? ' is-active' : ''}`}
+                onClick={() => setFilter(tab.id)}
+                onKeyDown={event => handleTabKeyDown(event, index)}
+              >
+                {tab.label}
+              </button>
+            )
+          })}
         </div>
       )}
 
@@ -131,9 +194,10 @@ export function DesignChangesPanel({
                     <button
                       type="button"
                       className="nomi-mini-btn"
+                      disabled={mutationsBlocked}
                       aria-label={`${tr("撤销图层")} ${item.name}`}
                       title={tr("仅还原这一个图层的改动，不影响其他图层")}
-                      onClick={() => onRevertItem(item)}
+                      onClick={() => { if (!mutationsBlocked) onRevertItem(item) }}
                     >
                       <RotateCcw size={10} /> {tr("撤销此图层")}
                     </button>
@@ -193,6 +257,7 @@ type PlanCardCopy = {
   removeConstraint: (index: number) => string
   approve: string
   approving: string
+  approveFailed: string
   emptySteps: string
   emptyConstraints: string
 }
@@ -214,6 +279,7 @@ const PLAN_CARD_COPY: Readonly<Record<InterfaceLocale, PlanCardCopy>> = {
     removeConstraint: index => `删除约束 ${index}`,
     approve: '批准并执行',
     approving: '正在执行…',
+    approveFailed: '执行计划失败，请重试。',
     emptySteps: '暂无步骤，点击「添加步骤」。',
     emptyConstraints: '暂无约束，点击「添加约束」。',
   },
@@ -233,9 +299,17 @@ const PLAN_CARD_COPY: Readonly<Record<InterfaceLocale, PlanCardCopy>> = {
     removeConstraint: index => `Remove constraint ${index}`,
     approve: 'Approve & execute',
     approving: 'Executing…',
+    approveFailed: 'Could not execute the plan. Try again.',
     emptySteps: 'No steps yet — use “Add step”.',
     emptyConstraints: 'No constraints yet — use “Add constraint”.',
   },
+}
+
+const COMPACTION_BAR_COPY: Readonly<Record<InterfaceLocale, (info: ContextCompactionInfo) => string>> = {
+  'zh-CN': info =>
+    `上下文已压缩 · ${info.beforeMessages} → ${info.afterMessages} 条消息 · ${formatTokenCount(info.beforeTokens)} → ${formatTokenCount(info.afterTokens)} tok`,
+  en: info =>
+    `Context compacted · ${info.beforeMessages} → ${info.afterMessages} messages · ${formatTokenCount(info.beforeTokens)} → ${formatTokenCount(info.afterTokens)} tok`,
 }
 
 function stepIcon(status: TaskPlanStep['status']) {
@@ -269,11 +343,27 @@ export function TaskPlanCard({
   const [steps, setSteps] = useState<TaskPlanStep[]>(() => plan.steps.map(step => ({ ...step })))
   const [constraints, setConstraints] = useState<string[]>(() => [...(plan.constraints ?? [])])
   const [submitting, setSubmitting] = useState(false)
+  const [approveError, setApproveError] = useState('')
+  const mountedRef = useRef(true)
+  const syncedVersionRef = useRef(plan.updatedAt)
+  const latestPlanRef = useRef(plan)
+  latestPlanRef.current = plan
+
   useEffect(() => {
-    setTitle(plan.title)
-    setSteps(plan.steps.map(step => ({ ...step })))
-    setConstraints([...(plan.constraints ?? [])])
-  }, [plan.updatedAt, plan.title, plan.steps, plan.constraints])
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+
+  useEffect(() => {
+    if (syncedVersionRef.current === plan.updatedAt) return
+    syncedVersionRef.current = plan.updatedAt
+    const latest = latestPlanRef.current
+    setTitle(latest.title)
+    setSteps(latest.steps.map(step => ({ ...step })))
+    setConstraints([...(latest.constraints ?? [])])
+    setApproveError('')
+  }, [plan.updatedAt])
+
   const displayedSteps = editable ? steps : plan.steps
   const displayedConstraints = editable ? constraints : (plan.constraints ?? [])
   const done = displayedSteps.filter(s => s.status === 'completed').length
@@ -282,13 +372,16 @@ export function TaskPlanCard({
     if (!onApprove || approveDisabled) return
     const next = finalizeEditedPlan(plan, title, steps, constraints)
     if (!next.steps.length) return
+    setApproveError('')
     setSubmitting(true)
     try {
       await onApprove(next)
     } catch (error) {
-      void error
+      if (mountedRef.current) {
+        setApproveError(error instanceof Error && error.message.trim() ? error.message : copy.approveFailed)
+      }
     } finally {
-      setSubmitting(false)
+      if (mountedRef.current) setSubmitting(false)
     }
   }
 
@@ -418,6 +511,9 @@ export function TaskPlanCard({
               )}
             </>
           )}
+          {editable && approveError && (
+            <p role="alert" className="design-agent-failure">{approveError}</p>
+          )}
           {editable && (
             <div className="nomi-task-plan-actions">
               <button
@@ -438,15 +534,13 @@ export function TaskPlanCard({
 }
 
 export function ContextCompactionBar({ info }: { info: ContextCompactionInfo }) {
-  const { tr } = useAgentText()
+  const { locale } = useAgentText()
   const [open, setOpen] = useState(false)
   return (
     <div className="nomi-compact-bar" data-open={open}>
       <button type="button" className="nomi-compact-head" onClick={() => setOpen(v => !v)}>
         <Minimize2 size={12} />
-        <span>
-          上下文已压缩 · {info.beforeMessages} → {info.afterMessages} 条消息 · {formatTokenCount(info.beforeTokens)} → {formatTokenCount(info.afterTokens)} tok
-        </span>
+        <span>{COMPACTION_BAR_COPY[locale](info)}</span>
         <ChevronRight size={12} className="nomi-compact-chevron" />
       </button>
       {open && <pre className="nomi-tool-pre" style={{ marginTop: 6 }}>{info.summary}</pre>}

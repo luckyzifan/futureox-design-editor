@@ -10,7 +10,7 @@ export const PLUGIN_DATA_NAMESPACE = 'design.futureox/plugin-data'
 type Bucket = Record<string, string>
 type ByPlugin = Record<string, Bucket>
 type ByTarget = Record<string, ByPlugin>
-type SharedGroup = { nodes?: Record<string, Bucket>; pages?: Record<string, Bucket>; root?: Bucket }
+type SharedGroup = { nodes?: Record<string, Bucket>; pages?: Record<string, Bucket>; paintStyles?: Record<string, Bucket>; root?: Bucket }
 
 /** Relaunch descriptions are per plugin and per command, like Figma's node buttons. */
 type RelaunchBucket = Record<string, string>
@@ -65,6 +65,16 @@ export type NodeRelaunchAction = {
 
 const UNSAFE = new Set(['__proto__', 'constructor', 'prototype'])
 
+function own<T>(table: Record<string, T> | undefined, key: string): T | undefined {
+  return table && Object.hasOwn(table, key) ? table[key] : undefined
+}
+
+function assertSafeId(id: string, label: string): void {
+  if (!id || UNSAFE.has(id)) {
+    throw new PluginApiError('invalid_value', `Invalid ${label}`)
+  }
+}
+
 function dataKey(value: unknown, label: string): string {
   if (typeof value !== 'string' || !value || value.length > PLUGIN_LIMITS.pluginDataKeyChars || /[\u0000-\u001f]/.test(value) || UNSAFE.has(value))
     throw new PluginApiError('invalid_value', `${label} must be 1–${PLUGIN_LIMITS.pluginDataKeyChars} characters`)
@@ -90,7 +100,7 @@ export function readPluginData(document: DesignDocument): PluginDataStore {
 /** Collects persisted relaunch shortcuts attached to a node (across all plugins) for Inspector UI. */
 export function nodeRelaunchActions(document: DesignDocument, nodeId: string): NodeRelaunchAction[] {
   const store = readPluginDataView(document)
-  const byPlugin = store.relaunch?.nodes?.[nodeId]
+  const byPlugin = own(store.relaunch?.nodes, nodeId)
   if (!byPlugin) return []
   const actions: NodeRelaunchAction[] = []
   for (const [pluginId, commands] of Object.entries(byPlugin)) {
@@ -119,26 +129,27 @@ export function pageRelaunchActions(document: DesignDocument, pageId: string): N
       }
     }
   }
-  collect(store.relaunch?.pages?.[pageId])
+  collect(own(store.relaunch?.pages, pageId))
   collect(store.relaunch?.root)
   return actions
 }
 
 function bucket(store: PluginDataStore, scope: PluginDataScope, id: string, pluginId: string): Bucket {
-  if (scope === 'root') return store.root?.[pluginId] ?? {}
+  if (scope === 'root') return own(store.root, pluginId) ?? {}
   const table = scope === 'paintStyle' ? store.paintStyles : scope === 'page' ? store.pages : store.nodes
-  return table?.[id]?.[pluginId] ?? {}
+  return own(own(table, id), pluginId) ?? {}
 }
 
 function sharedBucket(store: PluginDataStore, scope: PluginDataScope, id: string, namespace: string): Bucket {
-  const group = store.shared?.[namespace]
+  const group = own(store.shared, namespace)
   if (!group) return {}
   if (scope === 'root') return group.root ?? {}
-  return (scope === 'page' ? group.pages : group.nodes)?.[id] ?? {}
+  const table = scope === 'paintStyle' ? group.paintStyles : scope === 'page' ? group.pages : group.nodes
+  return own(table, id) ?? {}
 }
 
 export function pluginDataGet(store: PluginDataStore, scope: PluginDataScope, id: string, pluginId: string, key: unknown): string {
-  return bucket(store, scope, id, pluginId)[dataKey(key, 'plugin data key')] ?? ''
+  return own(bucket(store, scope, id, pluginId), dataKey(key, 'plugin data key')) ?? ''
 }
 
 export function pluginDataKeys(store: PluginDataStore, scope: PluginDataScope, id: string, pluginId: string): string[] {
@@ -146,7 +157,7 @@ export function pluginDataKeys(store: PluginDataStore, scope: PluginDataScope, i
 }
 
 export function sharedPluginDataGet(store: PluginDataStore, scope: PluginDataScope, id: string, namespace: unknown, key: unknown): string {
-  return sharedBucket(store, scope, id, namespaceKey(namespace))[dataKey(key, 'shared plugin data key')] ?? ''
+  return own(sharedBucket(store, scope, id, namespaceKey(namespace)), dataKey(key, 'shared plugin data key')) ?? ''
 }
 
 export function sharedPluginDataKeys(store: PluginDataStore, scope: PluginDataScope, id: string, namespace: unknown): string[] {
@@ -155,9 +166,9 @@ export function sharedPluginDataKeys(store: PluginDataStore, scope: PluginDataSc
 
 function relaunchBucket(store: PluginDataStore, scope: PluginDataScope, id: string, pluginId: string): RelaunchBucket {
   const group = store.relaunch
-  if (!group) return {}
-  if (scope === 'root') return group.root?.[pluginId] ?? {}
-  return (scope === 'page' ? group.pages : group.nodes)?.[id]?.[pluginId] ?? {}
+  if (!group || scope === 'paintStyle') return {}
+  if (scope === 'root') return own(group.root, pluginId) ?? {}
+  return own(own(scope === 'page' ? group.pages : group.nodes, id), pluginId) ?? {}
 }
 
 /** Figma exposes relaunch descriptions as a command → description map on nodes and pages. */
@@ -184,6 +195,10 @@ function relaunchValue(value: unknown): RelaunchBucket {
 }
 
 export function relaunchDataSet(store: PluginDataStore, scope: PluginDataScope, id: string, pluginId: string, value: unknown) {
+  if (scope === 'paintStyle') {
+    throw new PluginApiError('unsupported_api', 'Relaunch data is not supported on paint styles')
+  }
+  assertSafeId(pluginId, 'plugin id')
   const bucket = relaunchValue(value)
   const group = store.relaunch ? structuredClone(store.relaunch) : {}
   if (scope === 'root') {
@@ -192,9 +207,10 @@ export function relaunchDataSet(store: PluginDataStore, scope: PluginDataScope, 
     else delete root[pluginId]
     group.root = Object.keys(root).length ? root : undefined
   } else {
+    assertSafeId(id, 'target id')
     const field = scope === 'page' ? 'pages' : 'nodes'
     const table = { ...group[field] }
-    const target = { ...table[id] }
+    const target = { ...own(table, id) }
     if (Object.keys(bucket).length) target[pluginId] = bucket
     else delete target[pluginId]
     if (Object.keys(target).length) table[id] = target
@@ -205,10 +221,11 @@ export function relaunchDataSet(store: PluginDataStore, scope: PluginDataScope, 
 }
 
 export function styleDescriptionGet(store: PluginDataStore, styleId: string): string {
-  return store.styleDescriptions?.[styleId] ?? ''
+  return own(store.styleDescriptions, styleId) ?? ''
 }
 
 export function styleDescriptionSet(store: PluginDataStore, styleId: string, description: string) {
+  assertSafeId(styleId, 'style id')
   const next = { ...(store.styleDescriptions ?? {}) }
   if (description) next[styleId] = description
   else delete next[styleId]
@@ -216,7 +233,7 @@ export function styleDescriptionSet(store: PluginDataStore, styleId: string, des
 }
 
 export function styleDescriptionDelete(store: PluginDataStore, styleId: string) {
-  if (!store.styleDescriptions?.[styleId]) return
+  if (!own(store.styleDescriptions, styleId)) return
   const next = { ...store.styleDescriptions }
   delete next[styleId]
   store.styleDescriptions = Object.keys(next).length ? next : undefined
@@ -227,11 +244,12 @@ export function gridStyleList(store: PluginDataStore): Array<{ id: string } & St
 }
 
 export function gridStyleGet(store: PluginDataStore, id: string): ({ id: string } & StoredGridStyle) | null {
-  const entry = store.gridStyles?.[id]
+  const entry = own(store.gridStyles, id)
   return entry ? { id, ...structuredClone(entry) } : null
 }
 
 export function gridStyleCreate(store: PluginDataStore, id: string, entry: StoredGridStyle) {
+  assertSafeId(id, 'grid style id')
   const styles = { ...(store.gridStyles ?? {}) }
   if (!Object.prototype.hasOwnProperty.call(styles, id) && Object.keys(styles).length >= PLUGIN_LIMITS.gridStyles) {
     throw new PluginApiError('plugin_limit', `At most ${PLUGIN_LIMITS.gridStyles} grid styles are supported`)
@@ -241,7 +259,7 @@ export function gridStyleCreate(store: PluginDataStore, id: string, entry: Store
 }
 
 export function gridStyleUpdate(store: PluginDataStore, id: string, patch: Partial<StoredGridStyle>) {
-  const existing = store.gridStyles?.[id]
+  const existing = own(store.gridStyles, id)
   if (!existing) throw new PluginApiError('not_found', 'Grid style does not exist')
   store.gridStyles = {
     ...store.gridStyles,
@@ -255,7 +273,7 @@ export function gridStyleUpdate(store: PluginDataStore, id: string, patch: Parti
 }
 
 export function gridStyleDelete(store: PluginDataStore, id: string) {
-  if (!store.gridStyles?.[id]) throw new PluginApiError('not_found', 'Grid style does not exist')
+  if (!own(store.gridStyles, id)) throw new PluginApiError('not_found', 'Grid style does not exist')
   const styles = { ...store.gridStyles }
   delete styles[id]
   store.gridStyles = Object.keys(styles).length ? styles : undefined
@@ -266,26 +284,28 @@ export function gridStyleDelete(store: PluginDataStore, id: string) {
 }
 
 export function nodeGridStyleGet(store: PluginDataStore, nodeId: string): string | null {
-  const styleId = store.nodeGridStyles?.[nodeId]
-  return styleId && store.gridStyles?.[styleId] ? styleId : null
+  const styleId = own(store.nodeGridStyles, nodeId)
+  return styleId && own(store.gridStyles, styleId) ? styleId : null
 }
 
 export function nodeGridStyleSet(store: PluginDataStore, nodeId: string, styleId: string | null) {
+  assertSafeId(nodeId, 'node id')
   const next = { ...(store.nodeGridStyles ?? {}) }
   if (!styleId) {
     delete next[nodeId]
   } else {
-    if (!store.gridStyles?.[styleId]) throw new PluginApiError('not_found', 'Grid style does not exist')
+    if (!own(store.gridStyles, styleId)) throw new PluginApiError('not_found', 'Grid style does not exist')
     next[nodeId] = styleId
   }
   store.nodeGridStyles = Object.keys(next).length ? next : undefined
 }
 
 export function counterAxisSpacingLinked(store: PluginDataStore, nodeId: string): boolean {
-  return store.counterAxisSpacingLinks?.[nodeId] === true
+  return own(store.counterAxisSpacingLinks, nodeId) === true
 }
 
 export function setCounterAxisSpacingLinked(store: PluginDataStore, nodeId: string, linked: boolean) {
+  assertSafeId(nodeId, 'node id')
   const next = { ...(store.counterAxisSpacingLinks ?? {}) }
   if (linked) next[nodeId] = true
   else delete next[nodeId]
@@ -293,19 +313,20 @@ export function setCounterAxisSpacingLinked(store: PluginDataStore, nodeId: stri
 }
 
 export function textStyleMetaGet(store: PluginDataStore, styleId: string): StoredTextStyleMeta | undefined {
-  return store.textStyleMeta?.[styleId]
+  return own(store.textStyleMeta, styleId)
 }
 
 export function textStyleMetaSet(store: PluginDataStore, styleId: string, patch: StoredTextStyleMeta) {
+  assertSafeId(styleId, 'style id')
   const next = { ...(store.textStyleMeta ?? {}) }
-  const merged: StoredTextStyleMeta = { ...(next[styleId] ?? {}), ...patch }
+  const merged: StoredTextStyleMeta = { ...(own(next, styleId) ?? {}), ...patch }
   if (merged.fontSize === undefined && merged.textDecoration === undefined) delete next[styleId]
   else next[styleId] = merged
   store.textStyleMeta = Object.keys(next).length ? next : undefined
 }
 
 export function textStyleMetaDelete(store: PluginDataStore, styleId: string) {
-  if (!store.textStyleMeta?.[styleId]) return
+  if (!own(store.textStyleMeta, styleId)) return
   const next = { ...store.textStyleMeta }
   delete next[styleId]
   store.textStyleMeta = Object.keys(next).length ? next : undefined
@@ -325,8 +346,9 @@ function writeBucket(current: Bucket, key: string, value: string): Bucket | unde
 }
 
 function putPlugin(table: ByTarget, id: string, pluginId: string, key: string, value: string): ByTarget {
-  const next = { ...table, [id]: { ...table[id] } }
-  const written = writeBucket(next[id][pluginId] ?? {}, key, value)
+  assertSafeId(id, 'target id')
+  const next = { ...table, [id]: { ...own(table, id) } }
+  const written = writeBucket(own(next[id], pluginId) ?? {}, key, value)
   if (written) next[id][pluginId] = written
   else delete next[id][pluginId]
   if (!Object.keys(next[id]).length) delete next[id]
@@ -336,12 +358,12 @@ function putPlugin(table: ByTarget, id: string, pluginId: string, key: string, v
 export function pluginDataSet(store: PluginDataStore, scope: PluginDataScope, id: string, pluginId: string, key: unknown, value: unknown) {
   if (typeof value !== 'string') throw new PluginApiError('invalid_value', 'Plugin data values must be strings')
   const name = dataKey(key, 'plugin data key')
-  if (!pluginId || pluginId.length > 128 || /[\u0000-\u001f]/.test(pluginId) || UNSAFE.has(pluginId))
+  if (!pluginId || pluginId.length > 128 || /[\u0000-\u001f\u007f]/.test(pluginId) || UNSAFE.has(pluginId))
     throw new PluginApiError('invalid_value', 'plugin id must be 1–128 characters')
   const plugin = pluginId
   if (scope === 'root') {
     const root = { ...store.root }
-    const written = writeBucket(root[plugin] ?? {}, name, value)
+    const written = writeBucket(own(root, plugin) ?? {}, name, value)
     if (written) root[plugin] = written
     else delete root[plugin]
     store.root = Object.keys(root).length ? root : undefined
@@ -357,21 +379,22 @@ export function sharedPluginDataSet(store: PluginDataStore, scope: PluginDataSco
   const space = namespaceKey(namespace)
   const name = dataKey(key, 'shared plugin data key')
   const shared = { ...store.shared }
-  const group: SharedGroup = { ...shared[space] }
+  const group: SharedGroup = { ...own(shared, space) }
   if (scope === 'root') {
     const written = writeBucket(group.root ?? {}, name, value)
     if (written) group.root = written
     else delete group.root
   } else {
-    const field = scope === 'page' ? 'pages' : 'nodes'
+    assertSafeId(id, 'target id')
+    const field = scope === 'paintStyle' ? 'paintStyles' : scope === 'page' ? 'pages' : 'nodes'
     const table = { ...group[field] }
-    const written = writeBucket(table[id] ?? {}, name, value)
+    const written = writeBucket(own(table, id) ?? {}, name, value)
     if (written) table[id] = written
     else delete table[id]
     if (Object.keys(table).length) group[field] = table
     else delete group[field]
   }
-  if (group.nodes || group.pages || group.root) shared[space] = group
+  if (group.nodes || group.pages || group.paintStyles || group.root) shared[space] = group
   else delete shared[space]
   store.shared = Object.keys(shared).length ? shared : undefined
 }
@@ -396,9 +419,10 @@ export function pluginDataEmpty(store: PluginDataStore) {
 
 function dropMissing(document: DesignDocument, store: PluginDataStore): PluginDataStore {
   const pages = new Set(document.pages.map(page => page.id))
+  const styles = document.designSystem?.styles ?? {}
   const next: PluginDataStore = {}
   if (store.nodes) {
-    const nodes = Object.fromEntries(Object.entries(store.nodes).filter(([id]) => document.nodes[id]))
+    const nodes = Object.fromEntries(Object.entries(store.nodes).filter(([id]) => Object.hasOwn(document.nodes, id)))
     if (Object.keys(nodes).length) next.nodes = nodes
   }
   if (store.pages) {
@@ -411,7 +435,6 @@ function dropMissing(document: DesignDocument, store: PluginDataStore): PluginDa
     if (Object.keys(kept).length) next.pageExportSettings = kept
   }
   if (store.paintStyles) {
-    const styles = document.designSystem?.styles ?? {}
     const kept = Object.fromEntries(Object.entries(store.paintStyles)
       .filter(([id]) => Object.hasOwn(styles, id) && styles[id].kind === 'paint'))
     if (Object.keys(kept).length) next.paintStyles = kept
@@ -420,7 +443,7 @@ function dropMissing(document: DesignDocument, store: PluginDataStore): PluginDa
   if (store.relaunch) {
     const relaunch: RelaunchStore = {}
     if (store.relaunch.nodes) {
-      const nodes = Object.fromEntries(Object.entries(store.relaunch.nodes).filter(([id]) => document.nodes[id]))
+      const nodes = Object.fromEntries(Object.entries(store.relaunch.nodes).filter(([id]) => Object.hasOwn(document.nodes, id)))
       if (Object.keys(nodes).length) relaunch.nodes = nodes
     }
     if (store.relaunch.pages) {
@@ -435,15 +458,20 @@ function dropMissing(document: DesignDocument, store: PluginDataStore): PluginDa
     for (const [space, group] of Object.entries(store.shared)) {
       const kept: SharedGroup = {}
       if (group.nodes) {
-        const nodes = Object.fromEntries(Object.entries(group.nodes).filter(([id]) => document.nodes[id]))
+        const nodes = Object.fromEntries(Object.entries(group.nodes).filter(([id]) => Object.hasOwn(document.nodes, id)))
         if (Object.keys(nodes).length) kept.nodes = nodes
       }
       if (group.pages) {
         const pageBuckets = Object.fromEntries(Object.entries(group.pages).filter(([id]) => pages.has(id)))
         if (Object.keys(pageBuckets).length) kept.pages = pageBuckets
       }
+      if (group.paintStyles) {
+        const paintStyleBuckets = Object.fromEntries(Object.entries(group.paintStyles)
+          .filter(([id]) => Object.hasOwn(styles, id) && styles[id].kind === 'paint'))
+        if (Object.keys(paintStyleBuckets).length) kept.paintStyles = paintStyleBuckets
+      }
       if (group.root && Object.keys(group.root).length) kept.root = group.root
-      if (kept.nodes || kept.pages || kept.root) shared[space] = kept
+      if (kept.nodes || kept.pages || kept.paintStyles || kept.root) shared[space] = kept
     }
     if (Object.keys(shared).length) next.shared = shared
   }
@@ -452,17 +480,17 @@ function dropMissing(document: DesignDocument, store: PluginDataStore): PluginDa
   }
   if (store.layoutGridBindings) {
     const kept = Object.fromEntries(Object.entries(store.layoutGridBindings)
-      .filter(([id, bindings]) => document.nodes[id] && bindings && typeof bindings === 'object' && Object.keys(bindings).length))
+      .filter(([id, bindings]) => Object.hasOwn(document.nodes, id) && bindings && typeof bindings === 'object' && Object.keys(bindings).length))
     if (Object.keys(kept).length) next.layoutGridBindings = kept
   }
   if (store.nodeGridStyles && next.gridStyles) {
+    const gridStyles = next.gridStyles
     const kept = Object.fromEntries(
-      Object.entries(store.nodeGridStyles).filter(([nodeId, styleId]) => document.nodes[nodeId] && next.gridStyles?.[styleId]),
+      Object.entries(store.nodeGridStyles).filter(([nodeId, styleId]) => Object.hasOwn(document.nodes, nodeId) && Object.hasOwn(gridStyles, styleId)),
     )
     if (Object.keys(kept).length) next.nodeGridStyles = kept
   }
   if (store.styleDescriptions) {
-    const styles = document.designSystem?.styles ?? {}
     const kept = Object.fromEntries(
       Object.entries(store.styleDescriptions).filter(([styleId, description]) =>
         Object.hasOwn(styles, styleId) && typeof description === 'string' && description.length > 0 && description.length <= 1000),
@@ -470,14 +498,13 @@ function dropMissing(document: DesignDocument, store: PluginDataStore): PluginDa
     if (Object.keys(kept).length) next.styleDescriptions = kept
   }
   if (store.textStyleMeta) {
-    const styles = document.designSystem?.styles ?? {}
     const kept = Object.fromEntries(
-      Object.entries(store.textStyleMeta).filter(([styleId]) => styles[styleId]?.kind === 'text'),
+      Object.entries(store.textStyleMeta).filter(([styleId]) => Object.hasOwn(styles, styleId) && styles[styleId].kind === 'text'),
     )
     if (Object.keys(kept).length) next.textStyleMeta = kept
   }
   if (store.counterAxisSpacingLinks) {
-    const kept = Object.fromEntries(Object.entries(store.counterAxisSpacingLinks).filter(([id]) => document.nodes[id]))
+    const kept = Object.fromEntries(Object.entries(store.counterAxisSpacingLinks).filter(([id]) => Object.hasOwn(document.nodes, id)))
     if (Object.keys(kept).length) next.counterAxisSpacingLinks = kept
   }
   return next
@@ -516,20 +543,17 @@ export type VariableModeAliases = Map<string, Map<string, string>>
 export function resolveVariableModeAlias(aliases: VariableModeAliases, collectionId: string, rawMode: string): string {
   const map = aliases.get(collectionId)
   if (!map) return rawMode
-  let current = rawMode
-  for (let hop = 0; hop < 64; hop++) {
-    const next = map.get(current)
-    if (!next || next === current) break
-    current = next
-  }
-  return current
+  return map.get(rawMode) ?? rawMode
 }
 
 export function recordVariableModeAlias(aliases: VariableModeAliases, collectionId: string, oldMode: string, newMode: string) {
+  if (oldMode === newMode) return
   let map = aliases.get(collectionId)
   if (!map) { map = new Map(); aliases.set(collectionId, map) }
-  for (const [key, value] of map) {
-    if (value === oldMode) map.set(key, newMode)
+  for (const [key, value] of [...map.entries()]) {
+    if (value !== oldMode) continue
+    if (key === newMode) map.delete(key)
+    else map.set(key, newMode)
   }
-  map.set(oldMode, newMode)
+  if (!map.has(oldMode)) map.set(oldMode, newMode)
 }

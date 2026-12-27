@@ -66,7 +66,7 @@ export function isNativePluginManifestObject(value) {
 export function parseNativePluginManifestValue(value) {
   if (!isNativePluginManifestObject(value)) throw new Error('Invalid native plugin manifest')
   const id = requiredText(value.id, 128, 'id')
-  if (!idPattern.test(id) || reservedKeys.has(id) || id.startsWith('futureox.local.folder:')) {
+  if (!idPattern.test(id) || reservedKeys.has(id) || /^(?:futureox\.local\.folder|local-folder):/i.test(id)) {
     throw new Error('Invalid native plugin id')
   }
   const name = requiredText(value.name, 120, 'name')
@@ -655,6 +655,7 @@ function runChildV2(executable, cwd, env, request, timeoutMs, maxOutputBytes, sp
     let finalResponse = null
     let requestCount = 0
     const seenIds = new Set()
+    const inFlightRequests = new Set()
     let onAbort = null
     const finish = (fn) => {
       if (settled) return
@@ -721,6 +722,12 @@ function runChildV2(executable, cwd, env, request, timeoutMs, maxOutputBytes, sp
         writeLine({ type: 'host-response', id: rawId, ok: false, code, error: messageText })
       }
     }
+    const trackHostRequest = (message) => {
+      const task = handleHostRequest(message).finally(() => {
+        inFlightRequests.delete(task)
+      })
+      inFlightRequests.add(task)
+    }
     const handleLine = (raw) => {
       if (settled) return
       if (!raw.trim()) return
@@ -731,7 +738,11 @@ function runChildV2(executable, cwd, env, request, timeoutMs, maxOutputBytes, sp
         fail('NATIVE_PROTOCOL_ERROR', 'Native plugin response does not match protocol 2')
         return
       }
-      if (message.type === 'host-request') { void handleHostRequest(message); return }
+      if (message.type === 'host-request') {
+        if (finalResponse) { fail('NATIVE_PROTOCOL_ERROR', 'Native plugin sent a host request after result'); return }
+        trackHostRequest(message)
+        return
+      }
       if (message.type === 'result') {
         if (finalResponse) { fail('NATIVE_PROTOCOL_ERROR', 'Native plugin returned more than one result'); return }
         finalBytes += Buffer.byteLength(raw, 'utf8')
@@ -773,7 +784,15 @@ function runChildV2(executable, cwd, env, request, timeoutMs, maxOutputBytes, sp
       if (settled) return
       if (code !== 0) { fail('NATIVE_PLUGIN_FAILED', `Native plugin exited with code ${code ?? 'unknown'}`); return }
       if (!finalResponse) { fail('NATIVE_PROTOCOL_ERROR', 'Native plugin exited without a result'); return }
-      finish(() => resolve({ code, response: finalResponse }))
+      const complete = () => {
+        if (settled) return
+        finish(() => resolve({ code, response: finalResponse }))
+      }
+      if (inFlightRequests.size > 0) {
+        void Promise.allSettled([...inFlightRequests]).then(complete)
+        return
+      }
+      complete()
     })
     child.stdin.on('error', () => {})
     try { child.stdin.write(request + '\n', 'utf8') } catch { fail('NATIVE_PLUGIN_FAILED', 'Native plugin input could not be written') }
@@ -802,7 +821,8 @@ export async function runNativePlugin({
     throw nativePluginError('NATIVE_EXECUTABLE_DENIED', 'Native plugin executable has an invalid size')
   }
   const bytes = Buffer.from(executableBytes)
-  if (typeof executableName !== 'string' || !executableName || executableName !== path.basename(executableName) ||
+  if (typeof executableName !== 'string' || !executableName || executableName === '.' ||
+      executableName !== path.basename(executableName) ||
       executableName.includes('..') || /[\\/\u0000-\u001f\u007f]/.test(executableName)) {
     throw nativePluginError('NATIVE_EXECUTABLE_DENIED', 'Native plugin executable name is invalid')
   }
@@ -831,16 +851,28 @@ export async function runNativePlugin({
   if (Buffer.byteLength(request, 'utf8') > NATIVE_PLUGIN_INPUT_BYTES) {
     throw nativePluginError('NATIVE_INPUT_LIMIT', 'Native plugin input exceeds the host limit')
   }
-  const directory = mkdtempSync(path.join(tmpdir(), 'futureox-native-plugin-'))
+  let directory
+  try {
+    directory = mkdtempSync(path.join(tmpdir(), 'futureox-native-plugin-'))
+  } catch {
+    throw nativePluginError('NATIVE_PLUGIN_FAILED', 'Native plugin staging directory could not be created')
+  }
   try {
     const workDir = path.join(directory, 'work')
-    mkdirSync(workDir, { mode: 0o700 })
-    const executable = path.join(directory, executableName)
-    writeFileSync(executable, bytes, { mode: 0o700, flag: 'wx' })
-    const written = lstatSync(executable)
-    if (!written.isFile() || written.isSymbolicLink() || written.size !== bytes.length ||
-        (process.platform !== 'win32' && (written.mode & 0o111) === 0)) {
-      throw nativePluginError('NATIVE_EXECUTABLE_DENIED', 'Native plugin executable is invalid')
+    const binDir = path.join(directory, 'bin')
+    const executable = path.join(binDir, executableName)
+    try {
+      mkdirSync(workDir, { mode: 0o700 })
+      mkdirSync(binDir, { mode: 0o700 })
+      writeFileSync(executable, bytes, { mode: 0o700, flag: 'wx' })
+      const written = lstatSync(executable)
+      if (!written.isFile() || written.isSymbolicLink() || written.size !== bytes.length ||
+          (process.platform !== 'win32' && (written.mode & 0o111) === 0)) {
+        throw nativePluginError('NATIVE_EXECUTABLE_DENIED', 'Native plugin executable is invalid')
+      }
+    } catch (error) {
+      if (typeof error?.code === 'string' && error.code.startsWith('NATIVE_')) throw error
+      throw nativePluginError('NATIVE_EXECUTABLE_DENIED', 'Native plugin executable could not be staged')
     }
     const environment = cleanNativeEnv(manifest, platformKey, env, protocol)
     if (protocol === NATIVE_PLUGIN_PROTOCOL_V2) {

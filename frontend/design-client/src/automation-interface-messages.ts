@@ -8,6 +8,7 @@ const phrases = {
   closeLabel: ['关闭设计 API 与 MCP', 'Close Design API and MCP'],
   loading: ['正在载入设计 API 与 MCP…', 'Loading Design API and MCP…'],
   loadFailed: ['面板载入失败：', 'Couldn’t load the panel: '],
+  loadFailedDetail: ['请重试或重新打开面板。', 'Try again or reopen the panel.'],
   retry: ['重试', 'Retry'],
   intro: ['当前文档：', 'Current document: '],
   introRest: ['。共享编辑 API 支持原子修改、撤销、版本冲突检查。模型服务需由你的 AI 客户端提供。', '. The shared editing API supports atomic edits, undo and revision checks. Your own AI client supplies the model.'],
@@ -111,6 +112,10 @@ const phrases = {
   result: ['操作结果（最多显示 30,000 字符）', 'Result (at most 30,000 characters)'],
   recent: ['近期执行记录', 'Recent runs'],
   auditUnavailable: ['持久化记录不可用：', 'Saved records are unavailable: '],
+  auditUnavailableGeneric: ['持久化记录暂不可用，请稍后重试。', 'Saved records are temporarily unavailable. Try again later.'],
+  auditQueueFull: ['持久化记录队列已满，部分操作元数据未能写入。', 'The saved record queue is full; some operation metadata was not written.'],
+  mcpStartUnavailable: ['本机服务暂不可用，请稍后重试。', 'The local service is currently unavailable. Try again later.'],
+  mcpSessionChanged: ['会话已切换，本机服务已停止。', 'The session changed, so the local service stopped.'],
 } as const
 
 const catalog = (column: 0 | 1) => Object.fromEntries(Object.entries(phrases).map(([key, pair]) => [key, pair[column]])) as { readonly [K in keyof typeof phrases]: string }

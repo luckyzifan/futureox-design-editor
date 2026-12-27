@@ -2,8 +2,10 @@ import { rebaseNodeAnimations, rebaseNodeLocalGeometryAnimations } from './anima
 import { cloneValue } from './draft'
 import type { CommittedEditReceipt, Editor } from './engine'
 import { apply, inverse, multiply, tryInverse, worldMatrix } from './geometry'
+import { interfacePreference } from './interface-preference'
 import { isEffectivelyLocked } from './layer-lock'
 import type { DesignDocument, DesignNode, Matrix, Point } from './model'
+import { translateProfessional } from './professional-dialog-messages'
 import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import {
   movedQuad, movedQuadCorner, movedQuadEdge, projectUnit, quadAffine, quadTransformPatch,
@@ -217,6 +219,11 @@ export function requestQuadTransform(editor: Editor): boolean {
       const parentMatrix = parent && doc.nodes[parent] ? worldMatrix(doc, parent, parents) : IDENTITY
       const toParent = inverse(parentMatrix)
       const corners = nodeCorners(doc, id, toParent, parents)
+      const e1x = corners[1].x - corners[0].x, e1y = corners[1].y - corners[0].y
+      const e2x = corners[3].x - corners[0].x, e2y = corners[3].y - corners[0].y
+      if (![e1x, e1y, e2x, e2y].every(Number.isFinite) || Math.abs(e1x * e2y - e1y * e2x) <= 1e-7) {
+        return false
+      }
       const initialNode = structuredClone(doc.nodes[id])
       state = {
         id, session: editor.sessionGeneration, document: doc.id, page: editor.state.page,
@@ -244,6 +251,11 @@ export function requestQuadTransform(editor: Editor): boolean {
         }
       })
       const initialCorners = unionQuad(entries)
+      const unionWidth = initialCorners[1].x - initialCorners[0].x
+      const unionHeight = initialCorners[2].y - initialCorners[0].y
+      if (!Number.isFinite(unionWidth) || !Number.isFinite(unionHeight) || !(unionWidth > 1e-6) || !(unionHeight > 1e-6)) {
+        return false
+      }
       state = {
         id: selected[0], session: editor.sessionGeneration, document: doc.id, page: editor.state.page,
         parentMatrix, toParent, corners: initialCorners, initialCorners, entries,
@@ -293,7 +305,7 @@ function quadTransformPatches(current: QuadTransformState, corners: Quad): Recor
   const width = current.initialCorners[1].x - origin.x
   const height = current.initialCorners[2].y - origin.y
   if (!(width > 0) || !(height > 0)) {
-    throw new Error('变换角点无效')
+    throw new Error(translateProfessional('变换角点无效', interfacePreference.getSnapshot().locale))
   }
   const affine = quadAffine(width, height, corners)
   const homography = affine ? null : unitQuadHomography(corners)
@@ -380,8 +392,14 @@ function applyQuadCorners(editor: Editor, current: QuadTransformState, corners: 
     applyingSessionChange = true
     try {
       if (started && !committedReceipt && editor.interactionActive) {
-        editor.cancel()
-        started = false
+        const commitRes = editor.commit()
+        if (commitRes?.status === 'rejected') {
+          state = { ...current, error: commitRes.message || editor.state.message || '当前无法预览变换' }
+          emit()
+          return
+        }
+        const nextCommitReceipt = commitRes ? editor.committedEditReceipt(commitRes) : null
+        if (nextCommitReceipt) committedReceipt = nextCommitReceipt
       }
       if (editor.interactionActive) return
       const res = editor.change(
@@ -394,8 +412,8 @@ function applyQuadCorners(editor: Editor, current: QuadTransformState, corners: 
         undefined,
         committedReceipt ?? false,
       )
-      if (res.status === 'rejected') {
-        state = { ...current, error: res.message || editor.state.message || '当前无法预览变换' }
+      if (!res || res.status === 'rejected') {
+        state = { ...current, error: (res && typeof res === 'object' ? res.message : undefined) || editor.state.message || '当前无法预览变换' }
         emit()
         return
       }
@@ -487,13 +505,14 @@ export function cancelQuadTransform(editor: Editor) {
 export function endQuadTransform(editor: Editor) {
   const current = editableSession(editor)
   if (!current) return
+  if (editor.state.busy) {
+    state = { ...current, error: translateProfessional('当前无法预览变换', interfacePreference.getSnapshot().locale) }
+    emit()
+    return
+  }
   dragging = false
   const receipt = committedReceipt
   const ownsPreview = started && !receipt && editor.interactionActive
-  started = false
-  committedReceipt = null
-  state = null
-  detachEditor()
   if (ownsPreview) {
     const needsPostRebase = current.entries.some(entry => hasTrackedAnimation(editor.state.doc, entry.id))
     if (needsPostRebase) {
@@ -505,15 +524,57 @@ export function endQuadTransform(editor: Editor) {
       }
       if (patches) {
         const finalPatches = patches
-        editor.cancel()
-        editor.change('四角变换', draft => applyQuadDraft(draft, current, finalPatches, false))
-      } else {
-        editor.commit()
+        applyingSessionChange = true
+        let commitRes: ReturnType<Editor['commit']>
+        let commitReceipt: CommittedEditReceipt | null = null
+        try {
+          commitRes = editor.commit()
+          commitReceipt = (commitRes ? editor.committedEditReceipt(commitRes) : null) ?? null
+        } finally {
+          applyingSessionChange = false
+        }
+        if (commitRes?.status === 'rejected') {
+          state = { ...current, error: commitRes.message || editor.state.message || '当前无法预览变换' }
+          emit()
+          return
+        }
+        if (commitRes?.status === 'committed') {
+          applyingSessionChange = true
+          try {
+            editor.change(
+              '四角变换',
+              draft => applyQuadDraft(draft, current, finalPatches, true),
+              undefined,
+              undefined,
+              'user',
+              'other',
+              undefined,
+              commitReceipt ?? true,
+            )
+          } finally {
+            applyingSessionChange = false
+          }
+        }
+        started = false
+        committedReceipt = null
+        state = null
+        detachEditor()
+        emit()
+        return
       }
-    } else {
-      editor.commit()
     }
+    started = false
+    committedReceipt = null
+    state = null
+    detachEditor()
+    editor.commit()
+    emit()
+    return
   }
+  started = false
+  committedReceipt = null
+  state = null
+  detachEditor()
   emit()
 }
 

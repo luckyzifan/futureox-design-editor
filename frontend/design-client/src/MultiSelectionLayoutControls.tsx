@@ -7,9 +7,12 @@ import { DraftInput } from './DraftInput'
 import { NumberField } from './fields'
 import { propertyExpression } from './numeric-expression'
 import type { Editor } from './engine'
+import { allParents } from './geometry'
+import { isEffectivelyLocked } from './layer-lock'
 import {
   defaultSizing, type AutoLayout, type ConstraintAnchor, type DesignDocument, type DesignNode, type Sizing,
 } from './model'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { commonValue } from './selection-properties'
 import { safeAlignment, setAbsolutePositioning, setLayoutProperties } from './layout-properties'
 import { canAutoPinChild, isSketchEdgePinned, nextConstraint, setSketchAxisPin, setSketchEdgePin, syncSketchUnpinnedAxes } from './layout-constraints'
@@ -35,15 +38,24 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
   const { locale, tr } = usePropertyText()
   const doc = editor.state.doc
   const parents = editor.parentMap(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
   const readUnits = propertyUnitReader(doc, parents)
   const ids = nodes.map(node => node.id)
-  const busy = editor.state.busy || editor.interactionActive
+  const anyLocked = nodes.some(node => isEffectivelyLocked(doc, node.id, parents))
+  const anyProtected = isProtectedPage(doc, editor.state.page) ||
+    nodes.some(node => protectedNodeReason(doc, node.id, protectedScope) !== null)
+  const busy = editor.readOnly || editor.state.busy || editor.interactionActive || anyLocked || anyProtected
   const sizing = nodes.map(node => ({ ...defaultSizing(), ...node.sizing }))
   const layouts = nodes.map(node => node.layout)
   const allActive = layouts.every(layout => !!layout && layout.mode !== 'none')
   const commit = (label: string, edit: (target: DesignNode, draft: DesignDocument) => SizingNotice | SizingNotice[] | void) => {
+    if (busy) return
     const notices: SizingNotice[] = []
     editor.updateProperties(ids, (target, draft) => {
+      if (isProtectedPage(draft, editor.state.page)) return
+      const draftParents = allParents(draft)
+      const draftScope = createProtectedNodeScope(draft, draftParents)
+      if (ids.some(id => isEffectivelyLocked(draft, id, draftParents) || protectedNodeReason(draft, id, draftScope) !== null)) return
       const result = edit(target, draft)
       if (result) notices.push(...(Array.isArray(result) ? result : [result]))
     }, label)
@@ -119,7 +131,7 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
     const mixed = native === undefined
     return <label className="number-field mixed-field">
       <span title={label}>{caption}</span>
-      <DraftInput aria-label={label} type="text" inputMode="decimal" value={text}
+      <DraftInput aria-label={label} type="text" inputMode="decimal" disabled={busy} value={text}
         placeholder={mixed ? tr('混合') : '—'}
         validate={value => value.trim() === '' || (Number.isFinite(Number(value)) && Number(value) / scale >= 0.01 && Number(value) / scale <= 1e7)}
         onCommit={value => {
@@ -139,7 +151,7 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
   }
   const constraintsAvailable = nodes.every(node => {
     const parent = parentOf(node)
-    if (!parent || parent.graphic || parent.locked || node.locked) return false
+    if (!parent || parent.graphic || isEffectivelyLocked(doc, parent.id, parents) || isEffectivelyLocked(doc, node.id, parents)) return false
     if (sketch) {
       if (parent.kind !== 'frame' && parent.kind !== 'group') return false
       if (parent.instance || parent.instanceOrigin) return false
@@ -163,7 +175,7 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
   const preserveSpaceNodes = nodes.filter(preserveSpaceItem)
   const preserveSpaceCommon = commonValue(preserveSpaceNodes.map(node => sketchReservesSpace(doc, node)))
   const preserveSpaceDisabled = busy || preserveSpaceNodes.some(node =>
-    !!node.sizing?.absolute || !!node.instanceOrigin || node.locked)
+    !!node.sizing?.absolute || !!node.instanceOrigin || isEffectivelyLocked(doc, node.id, parents))
   const horizontalPadding = commonValue(nodes.flatMap(node => {
     const padding = node.layout?.padding ?? [0, 0, 0, 0]
     const units = readUnits(node.id)
@@ -235,7 +247,7 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
     {(['width', 'height'] as const).map(axis => <Fragment key={axis}>
       <label className="labeled-select figma-sizing-mode-field" data-axis={axis}>
         <span>{axis === 'width' ? 'W' : 'H'}</span>
-        <MenuSelect<string> label={tr(axis === 'width' ? '宽度模式' : '高度模式')} value={modeOf(axis) ?? ''}
+        <MenuSelect<string> label={tr(axis === 'width' ? '宽度模式' : '高度模式')} disabled={busy} value={modeOf(axis) ?? ''}
           options={modeOptions(axis)} onChange={mode => setMode(axis, mode)} />
       </label>
     </Fragment>)}
@@ -329,6 +341,7 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
         {tr('水平对齐')}
         <MenuSelect
           label={tr('水平单元格对齐')}
+          disabled={busy}
           value={gridJustifyCommon ?? ''}
           options={gridAlignOptions(gridJustifyCommon)}
           onChange={justifySelf => setGridCellAlign('horizontal', justifySelf)}
@@ -338,6 +351,7 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
         {tr('垂直对齐')}
         <MenuSelect
           label={tr('垂直单元格对齐')}
+          disabled={busy}
           value={gridAlignCommon ?? ''}
           options={gridAlignOptions(gridAlignCommon)}
           onChange={alignSelf => setGridCellAlign('vertical', alignSelf)}
@@ -349,6 +363,7 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
         <span title={tr('起始列')}>{tr('起始列')}</span>
         <DraftInput
           aria-label={tr('起始列')}
+          disabled={busy}
           type="number"
           min={1}
           max={64}
@@ -364,6 +379,7 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
         <span title={tr('起始行')}>{tr('起始行')}</span>
         <DraftInput
           aria-label={tr('起始行')}
+          disabled={busy}
           type="number"
           min={1}
           max={256}
@@ -376,13 +392,13 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
         />
       </label>
       <MixedNumberField historyLabel="跨列" diagnosticFamily={2} unit="number"
-        label={tr('跨列')} value={gridColumnSpan} min={1} max={64}
+        label={tr('跨列')} disabled={busy} value={gridColumnSpan} min={1} max={64}
         onChange={span => commit('修改网格跨列', (target, draft) => applyNodeSizing(draft, target, {
           columnSpan: Math.max(1, Math.min(64, Math.round(span))),
         }, { figma: !sketch, parentId: parents.get(target.id) }))}
       />
       <MixedNumberField historyLabel="跨行" diagnosticFamily={2} unit="number"
-        label={tr('跨行')} value={gridRowSpan} min={1} max={64}
+        label={tr('跨行')} disabled={busy} value={gridRowSpan} min={1} max={64}
         onChange={span => commit('修改网格跨行', (target, draft) => applyNodeSizing(draft, target, {
           rowSpan: Math.max(1, Math.min(64, Math.round(span))),
         }, { figma: !sketch, parentId: parents.get(target.id) }))}
@@ -400,11 +416,11 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
         checked={ignoreLayout === true} disabled={busy}
         onChange={event => {
           const absolute = event.target.checked
-          editor.updateProperties(ids, (target, draft) => {
+          commit('修改响应式尺寸', (target, draft) => {
             const parent = draft.nodes[parents.get(target.id) ?? '']
             if (!parent?.layout || parent.layout.mode === 'none') return
             setAbsolutePositioning(target, absolute)
-          }, '修改响应式尺寸')
+          })
         }} />
       <span>{tr('忽略自动布局')}</span>
     </label>}
@@ -502,15 +518,15 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
     </details>)}
     {allActive && <>
       <label className="labeled-select">{tr('布局方向')}
-        <MenuSelect<string> label={tr('布局方向')} value={modeCommon ?? ''}
+        <MenuSelect<string> label={tr('布局方向')} disabled={busy} value={modeCommon ?? ''}
           options={[
             ...(modeCommon === undefined ? [{ value: '', label: tr('混合'), disabled: true }] : []),
             { value: 'horizontal', label: tr('横向') },
             { value: 'vertical', label: tr('纵向') },
-            { value: 'grid', label: tr('网格') },
+            ...(!sketch ? [{ value: 'grid', label: tr('网格') }] : []),
           ]}
           onChange={mode => {
-            if (!mode) return
+            if (!mode || (sketch && mode === 'grid')) return
             commit('修改自动布局', (target, draft) => {
               if (target.layout) return applyLayoutMode(target, mode as AutoLayout['mode'], sketch, draft)
             })
@@ -524,10 +540,10 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
             const colMatches = visualColCommon === 'space' ? col === 'center' : visualColCommon === col
             const rowMatches = visualRowCommon === 'space' ? row === 'center' : visualRowCommon === row
             const pressed = colMatches && rowMatches
-            return <button key={`${row}-${col}`} type="button" aria-pressed={pressed}
+            return <button key={`${row}-${col}`} type="button" disabled={busy} aria-pressed={pressed}
               aria-label={`${horizontalLabel} ${verticalLabel}`} onClick={() => setAlignment(row, col)}
               onDoubleClick={event => {
-                if (hasGrid) return
+                if (busy || hasGrid) return
                 event.stopPropagation()
                 commit('修改自动布局', target => {
                   if (!target.layout) return
@@ -544,6 +560,7 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
               diagnosticFamily={2}
               unit="length"
               label={tr('项目间距')}
+              disabled={busy}
               value={gapValue ?? gapValues[0] ?? 0}
               displayText="Auto"
               commitEqualValue
@@ -559,6 +576,7 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
               diagnosticFamily={2}
               unit="length"
               label={tr('项目间距')}
+              disabled={busy}
               value={autoGapSome ? undefined : gapValue}
               bases={gapValues}
               resolveExpression={!hasGrid ? (text, base) => /^(?:auto|自动)$/i.test(text.trim()) ? base : undefined : undefined}
@@ -584,7 +602,7 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
       </div>
       <div className="field-grid">
         <MixedNumberField historyLabel="水平内边距" diagnosticFamily={2} unit="length"
-          label={tr('水平内边距')} value={horizontalPadding} min={0} max={1e5} clampMinimum
+          label={tr('水平内边距')} disabled={busy} value={horizontalPadding} min={0} max={1e5} clampMinimum
           onChange={padding => commit('修改自动布局', target => {
             if (!target.layout) return
             clearNodeBindings(target, ['layout.padding.1', 'layout.padding.3'])
@@ -594,7 +612,7 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
             setLayoutProperties(target, { padding: [top, value, bottom, value] }, sketch)
           })} />
         <MixedNumberField historyLabel="垂直内边距" diagnosticFamily={2} unit="length"
-          label={tr('垂直内边距')} value={verticalPadding} min={0} max={1e5} clampMinimum
+          label={tr('垂直内边距')} disabled={busy} value={verticalPadding} min={0} max={1e5} clampMinimum
           onChange={padding => commit('修改自动布局', target => {
             if (!target.layout) return
             clearNodeBindings(target, ['layout.padding.0', 'layout.padding.2'])
@@ -620,7 +638,7 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
         checked={clipCommon === true} disabled={busy}
         onChange={event => {
           const clip = event.target.checked
-          editor.updateProperties(ids, target => { target.clip = clip }, '裁剪超出内容')
+          commit('裁剪超出内容', target => { target.clip = clip })
         }} />
       <span>{tr('裁剪超出内容')}</span>
     </label>}
@@ -631,9 +649,9 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
         checked={adjustContentCommon === true} disabled={adjustContentDisabled}
         onChange={event => {
           const adjusts = event.target.checked
-          editor.updateProperties(ids, (target, draft) => {
+          commit('调整大小时调整内容', (target, draft) => {
             setSketchFrameAdjustsContent(draft, target, adjusts)
-          }, '调整大小时调整内容')
+          })
         }} />
       <span>{tr('调整大小时调整内容')}</span>
     </label>}

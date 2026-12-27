@@ -7,7 +7,7 @@ import { blank, node, paint } from './model'
 const editors: Editor[] = []
 afterEach(() => editors.splice(0).forEach(editor => editor.dispose()))
 
-const PNG = 'data:image/png;base64,AA=='
+const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
 const decode = async () => ({ uri: PNG, width: 20, height: 10 })
 
 function svg(name: string, size: number) {

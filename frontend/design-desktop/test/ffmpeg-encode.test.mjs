@@ -4,6 +4,7 @@ import { readFile, stat, truncate, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
+import { PNG as png } from './product-export-fixtures.mjs'
 import {
   createVideoEncoder,
   encodeVideoStreaming,
@@ -15,8 +16,8 @@ import {
   VIDEO_LIMITS,
 } from '../src/ffmpeg-encode.mjs'
 
-const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 1, 2, 3])
-const ftyp = Buffer.from([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0, 0, 0, 0, 0x69, 0x73, 0x6f, 0x6d])
+const ffmpegPath = path.resolve('ffmpeg-test-fixture')
+const ftyp = Buffer.from('000000146674797069736f6d0000000069736f6d', 'hex')
 
 test('bundled ffmpeg wins over host env, standard paths, and PATH; packaged apps never search arbitrary PATH', () => {
   const exists = file => file === '/app/bin/ffmpeg' || file === '/opt/homebrew/bin/ffmpeg' || file === '/tmp/untrusted/ffmpeg'
@@ -98,6 +99,32 @@ test('both Windows resolvers prefer a packaged executable and restrict semicolon
   }
 })
 
+test('both Windows resolvers probe only fully qualified drive paths', async () => {
+  for (const resolve of [resolveBundledFfmpegPath, resolveBundledFfmpegPathAsync]) {
+    const probed = []
+    const options = {
+      platform: 'win32', packaged: false, resourcesRoot: '\\\\host\\share',
+      isExecutable: candidate => { probed.push(candidate); return true },
+    }
+    for (const override of ['\\\\host\\share\\ffmpeg.exe', '\\\\?\\C:\\Tools\\ffmpeg.exe', '\\\\.\\C:\\Tools\\ffmpeg.exe', '/Tools/ffmpeg.exe', 'C:ffmpeg.exe']) {
+      assert.deepEqual(await resolve({ ...options, env: { FUTUREOX_FFMPEG_PATH: override } }), { path: null, source: 'missing' })
+    }
+    assert.deepEqual(probed, [])
+    const local = 'D:/Video Tools/ffmpeg.exe'
+    assert.deepEqual(await resolve({ ...options, env: { FUTUREOX_FFMPEG_PATH: local } }), { path: local, source: 'host-env' })
+    assert.deepEqual(probed, [local])
+  }
+})
+
+function mixedWave(sampleBytes) {
+  const wave = Buffer.alloc(sampleBytes + 44)
+  wave.write('RIFF', 0)
+  wave.writeUInt32LE(sampleBytes + 36, 4)
+  Buffer.from('57415645666d7420100000000100020080bb000000ee02000400100064617461', 'hex').copy(wave, 8)
+  wave.writeUInt32LE(sampleBytes, 40)
+  return wave
+}
+
 test('frame limits support up to the memory-derived cap and streaming encode pipes PNGs with bounded memory', async () => {
   const maxFrames = VIDEO_LIMITS.maxFrames
   assert.ok(maxFrames >= 1800)
@@ -121,10 +148,11 @@ test('frame limits support up to the memory-derived cap and streaming encode pip
     return child
   }
   const streamed = await encodeVideoStreaming({
-    ffmpegPath: '/opt/homebrew/bin/ffmpeg',
+    ffmpegPath,
     format: 'mp4',
     fps: 60,
     frames: many,
+    audio: mixedWave(48_000 * 4),
     spawnProcess: mockSpawn,
   })
   assert.equal(streamed.status, 'ok')
@@ -132,6 +160,8 @@ test('frame limits support up to the memory-derived cap and streaming encode pip
   assert.equal(pipedBytes, png.length * many.length)
   assert.ok(spawnedArgs.includes('image2pipe'))
   assert.ok(spawnedArgs.includes('305'))
+  assert.deepEqual(spawnedArgs.filter((_, index) => spawnedArgs[index - 1] === '-protocol_whitelist'), ['pipe', 'file'])
+  assert.equal(spawnedArgs[spawnedArgs.indexOf('-fs') + 1], String(VIDEO_LIMITS.maxOutputBytes))
 })
 
 test('streaming encode settles and releases a backpressured stdin when ffmpeg closes', async () => {
@@ -148,7 +178,7 @@ test('streaming encode settles and releases a backpressured stdin when ffmpeg cl
   }
   await assert.rejects(
     encodeVideoStreaming({
-      ffmpegPath: '/opt/homebrew/bin/ffmpeg',
+      ffmpegPath,
       format: 'mp4',
       fps: 12,
       frames: [png],
@@ -159,11 +189,48 @@ test('streaming encode settles and releases a backpressured stdin when ffmpeg cl
   assert.equal(destroyed, true)
 })
 
+test('streaming handles asynchronous input pipe errors with and without backpressure', async () => {
+  for (const writeAccepted of [true, false]) {
+    let killed = false
+    const spawnProcess = () => {
+      const child = new EventEmitter()
+      child.stdin = new PassThrough()
+      child.stdin.write = () => writeAccepted
+      child.kill = () => {
+        killed = true
+        setImmediate(() => child.emit('close', null))
+      }
+      setImmediate(() => child.stdin.emit('error', Object.assign(new Error('Broken pipe'), { code: 'EPIPE' })))
+      return child
+    }
+    await assert.rejects(encodeVideoStreaming({ ffmpegPath, format: 'mp4', fps: 12, frames: [png], spawnProcess }),
+      { code: 'VIDEO_ENCODE_FAILED' })
+    assert.equal(killed, true)
+  }
+})
+
+test('encoding rejects non-WAVE audio and malformed MP4 output', async () => {
+  const options = { ffmpegPath, format: 'mp4', fps: 12, frames: [png] }
+  const sidecar = { request: () => assert.fail('The sidecar must not receive invalid audio') }
+  const spawnProcess = () => assert.fail('FFmpeg must not start for invalid input')
+  const audio = Buffer.alloc(48)
+  await assert.rejects(encodeVideoWithSidecar({ ...options, audio, sidecar }), { code: 'INVALID_REQUEST' })
+  await assert.rejects(encodeVideoStreaming({ ...options, audio, spawnProcess }), { code: 'INVALID_REQUEST' })
+  for (const timeoutMs of [0, -1, NaN, Infinity, 2_147_483_648]) {
+    await assert.rejects(encodeVideoStreaming({ ...options, timeoutMs, spawnProcess }), { code: 'INVALID_REQUEST' })
+  }
+  for (const output of [Buffer.from('arbitrary text mentioning ftyp'), ftyp.subarray(0, 16)]) {
+    await assert.rejects(encodeVideoWithSidecar({ ...options, sidecar: {
+      request: (_method, { outputPath }) => writeFile(outputPath, output),
+    } }), { code: 'VIDEO_ENCODE_FAILED' })
+  }
+})
+
 test('encode checks the output size before reading it into memory', async () => {
   let sidecarCalled = false
   await assert.rejects(
     encodeVideoWithSidecar({
-      ffmpegPath: '/opt/futureox/ffmpeg',
+      ffmpegPath,
       format: 'mp4',
       fps: 12,
       frames: [png],
@@ -184,13 +251,20 @@ test('encode checks the output size before reading it into memory', async () => 
 test('frame bytes must be bounded PNGs', () => {
   assert.equal(pngFrameBuffers([png]).length, 1)
   assert.throws(() => pngFrameBuffers([Buffer.from('not-png')]), /PNG/)
+  assert.throws(() => pngFrameBuffers([png.subarray(0, 8)]), /PNG/)
+  const wrongChunk = Buffer.from(png)
+  wrongChunk.write('IDAT', 12)
+  assert.throws(() => pngFrameBuffers([wrongChunk]), /PNG/)
+  const zeroWidth = Buffer.from(png)
+  zeroWidth.writeUInt32BE(0, 16)
+  assert.throws(() => pngFrameBuffers([zeroWidth]), /PNG/)
   assert.throws(() => pngFrameBuffers([]), /Frame count/)
 })
 
 test('encode hands the resolved path to Rust and returns container bytes', async () => {
   const seen = []
   const result = await encodeVideoWithSidecar({
-    ffmpegPath: '/opt/futureox/ffmpeg',
+    ffmpegPath,
     format: 'mp4',
     fps: 12,
     frames: [png, png],
@@ -207,7 +281,7 @@ test('encode hands the resolved path to Rust and returns container bytes', async
     },
   })
   assert.equal(seen[0].method, 'video.encode')
-  assert.equal(seen[0].params.ffmpegPath, '/opt/futureox/ffmpeg')
+  assert.equal(seen[0].params.ffmpegPath, ffmpegPath)
   assert.equal(seen[0].params.container, 'mp4')
   assert.equal(seen[0].params.frameCount, 2)
   assert.equal(result.mime, 'video/mp4')
@@ -226,11 +300,11 @@ test('status hides the filesystem path and a second encode is busy', async () =>
         return { bytes: ftyp.length, container: 'mp4' }
       },
     }),
-    resolvePath: () => ({ path: '/secret/bundled/ffmpeg', source: 'bundled' }),
+    resolvePath: () => ({ path: ffmpegPath, source: 'bundled' }),
   })
   const status = encoder.status()
   assert.deepEqual(status, { status: 'ok', available: true, source: 'bundled' })
-  assert.equal(JSON.stringify(status).includes('/secret'), false)
+  assert.equal(Object.hasOwn(status, 'path'), false)
   const first = encoder.encode({ format: 'mp4', fps: 12, frames: [png] })
   const second = await encoder.encode({ format: 'mp4', fps: 12, frames: [png] })
   assert.equal(second.status, 'error')
@@ -243,13 +317,13 @@ test('status hides the filesystem path and a second encode is busy', async () =>
 
 test('#5981: sidecar accepts a >4 MiB mixed WAV within the bounded 600 s stereo PCM budget', async () => {
   // 24 s stereo 48 kHz 16-bit PCM = 4.6 MiB, above the old hardcoded 4 MiB cap.
-  const audio = new Uint8Array(24 * 48_000 * 4 + 44)
+  const audio = mixedWave(24 * 48_000 * 4)
   assert.ok(audio.byteLength > 4 * 1024 * 1024)
   assert.equal(VIDEO_LIMITS.maxAudioBytes, MAX_MIXED_AUDIO_BYTES)
   assert.equal(MAX_MIXED_AUDIO_BYTES, 600 * 48_000 * 4 + 1024)
   let stagedBytes = 0
   const result = await encodeVideoWithSidecar({
-    ffmpegPath: '/opt/futureox/ffmpeg',
+    ffmpegPath,
     format: 'mp4',
     fps: 12,
     frames: [png, png],

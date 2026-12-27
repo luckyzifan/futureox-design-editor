@@ -119,6 +119,10 @@ function matrixWorldScale(wm: Matrix): number {
 
 type NodeEffect = DesignNode['effects'][number]
 
+function finiteOrZero(value: number | undefined): number {
+  return value === undefined ? 0 : (Number.isFinite(value) ? value : Number.NaN)
+}
+
 /** Match Rust's radial Zoom Blur support: max(geometric, legacy 3*amount) + 2. */
 function zoomBlurLocalHalo(node: DesignNode, effect: NodeEffect): number {
   const zoom = effect.zoomBlur
@@ -126,6 +130,13 @@ function zoomBlurLocalHalo(node: DesignNode, effect: NodeEffect): number {
   const amount = zoom.amount ?? 0
   if (!Number.isFinite(amount)) return Number.NaN
   if (!(amount > 0)) return 0
+  if (
+    !Number.isFinite(node.width) ||
+    !Number.isFinite(node.height) ||
+    (zoom.center !== undefined && (!Number.isFinite(zoom.center[0]) || !Number.isFinite(zoom.center[1])))
+  ) {
+    return Number.NaN
+  }
   const near = Math.max(1e-6, Math.min(0.98 ** amount, Math.exp(-amount / 50)))
   const factor = Math.min(16, 1 / near - 1)
   const cx = (zoom.center?.[0] ?? 0.5) * node.width
@@ -144,21 +155,48 @@ function zoomBlurLocalHalo(node: DesignNode, effect: NodeEffect): number {
 function effectMaterialHalo(effect: NodeEffect): number {
   const glass = effect.glass
   if (glass) {
+    if (
+      !Number.isFinite(glass.depth) ||
+      !Number.isFinite(glass.refraction) ||
+      !Number.isFinite(glass.dispersion) ||
+      (glass.bevelSize !== undefined && !Number.isFinite(glass.bevelSize))
+    ) {
+      return Number.NaN
+    }
     const bevel = Math.max(glass.depth, glass.bevelSize ?? 1) *
       (1 + (Math.abs(glass.refraction) + Math.abs(glass.dispersion) * 0.125) * 2)
     if (!effect.sketchBackdrop) return bevel
     const refraction = Math.abs(glass.refraction) * 58.17 + Math.abs(glass.dispersion) * 8
     return Math.max(bevel, refraction)
   }
-  return effect.kind === 'glass' ? Math.abs(effect.amount || 0) * 2 : 0
+  if (effect.kind === 'glass') {
+    const amount = finiteOrZero(effect.amount)
+    return Number.isFinite(amount) ? Math.abs(amount) * 2 : Number.NaN
+  }
+  return 0
 }
 
 function effectLocalHalo(node: DesignNode, effect: NodeEffect): number {
-  const offset = Math.abs(effect.x || 0) + Math.abs(effect.y || 0) + Math.abs(effect.spread || 0)
+  const ox = finiteOrZero(effect.x)
+  const oy = finiteOrZero(effect.y)
+  const spread = finiteOrZero(effect.spread)
+  const offset = Math.abs(ox) + Math.abs(oy) + Math.abs(spread)
+  if (!Number.isFinite(offset)) return Number.NaN
   const material = effectMaterialHalo(effect)
+  if (!Number.isFinite(material)) return Number.NaN
   if (effect.zoomBlur) return zoomBlurLocalHalo(node, effect) + offset + material
-  const blurMult = Math.max(1, effect.gradientBlur?.startCount ?? 1, effect.gradientBlur?.endCount ?? 1)
-  const radius = Math.max(0, effect.radius || 0) * blurMult
+  const startCount = effect.gradientBlur?.startCount
+  const endCount = effect.gradientBlur?.endCount
+  if (
+    (startCount !== undefined && !Number.isFinite(startCount)) ||
+    (endCount !== undefined && !Number.isFinite(endCount))
+  ) {
+    return Number.NaN
+  }
+  const blurMult = Math.max(1, startCount ?? 1, endCount ?? 1)
+  const rawRadius = finiteOrZero(effect.radius)
+  if (!Number.isFinite(rawRadius)) return Number.NaN
+  const radius = Math.max(0, rawRadius) * blurMult
   return radius * 3 + offset + material
 }
 
@@ -172,6 +210,7 @@ function nodeLocalHalo(node: DesignNode): number | null {
   const individualMax = Array.isArray(node.strokeWeights) && supportsIndividualStrokes(node) && node.strokes.some(s => s.visible)
     ? Math.max(0, ...node.strokeWeights)
     : 0
+  if (!Number.isFinite(individualMax) || individualMax < 0) return null
   let strokeHalo = individualMax * 2
   for (const stroke of node.strokes) {
     if (!stroke.visible) continue
@@ -181,11 +220,13 @@ function nodeLocalHalo(node: DesignNode): number | null {
     const width = Math.max(individualMax, maximumStrokeWidth(stroke))
     if (!Number.isFinite(width) || width < 0) return null
     const limit = stroke.miterLimit ?? 4
+    if (!Number.isFinite(limit) || limit < 0) return null
     const miterFactor = stroke.align === 'outside'
       ? (stroke.join === 'miter' ? Math.max(4, limit) : 2)
       : (stroke.join === 'miter' ? Math.max(2, limit / 2) : 2)
     strokeHalo = Math.max(strokeHalo, width * miterFactor)
   }
+  if (!Number.isFinite(strokeHalo) || strokeHalo < 0) return null
 
   let effectHalo = 0
   for (const effect of node.effects) {
@@ -197,7 +238,7 @@ function nodeLocalHalo(node: DesignNode): number | null {
   }
 
   const textHalo = node.kind === 'text'
-    ? Math.max(0, node.fontSize || 0, ...(node.textRuns?.map(run => run.fontSize || 0) ?? [])) * 0.5
+    ? Math.max(0, finiteOrZero(node.fontSize), ...(node.textRuns?.map(run => finiteOrZero(run.fontSize)) ?? [])) * 0.5
     : 0
   if (!Number.isFinite(textHalo) || textHalo < 0) return null
 

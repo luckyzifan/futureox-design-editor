@@ -40,8 +40,24 @@ const PRINT_MARGIN_KEYS = new Set(['top', 'bottom', 'left', 'right'])
 const FORBIDDEN_PRINT_TAG_RE = /<\s*(?:script|iframe|object|embed|applet|base|link)\b|<\s*meta\b[^>]*http-equiv\s*=\s*['"]?\s*refresh\b/i
 const FORBIDDEN_PRINT_SCHEME_RE = /(?:javascript|vbscript)\s*:/i
 const FORBIDDEN_PRINT_ATTR_URL_RE = /\b(?:src|href|action|formaction|poster|data|srcset|xlink:href|cite|background|codebase)\s*=\s*(?:["']\s*(?:https?:|file:|ftp:|\/\/)|(?:https?:|file:|ftp:|\/\/))/i
-const PRINT_RESOURCE_ATTRIBUTE = /^(?:src|href|action|formaction|poster|data|srcset|xlink:href|cite|background|codebase|style)$/
+const PRINT_RESOURCE_ATTRIBUTE = /^(?:src|href|action|formaction|poster|data|srcset|xlink:href|cite|background|codebase|style|ping|srcdoc)$/
 const FORBIDDEN_PRINT_CSS_URL_RE = /url\(\s*['"]?\s*(?:https?:|file:|ftp:|\/\/)/i
+
+function decodePrintCssEscapes(css) {
+  return css
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\\([0-9a-f]{1,6})\s?/gi, (_, hex) => {
+      const code = Number.parseInt(hex, 16)
+      if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff) return '\uFFFD'
+      try { return String.fromCodePoint(code) } catch { return '\uFFFD' }
+    })
+    .replace(/\\([^\n\r\f0-9a-f])/gi, '$1')
+}
+
+function hasForbiddenPrintCss(css) {
+  const decoded = decodePrintCssEscapes(css)
+  return /@import\b/i.test(decoded) || FORBIDDEN_PRINT_CSS_URL_RE.test(decoded) || FORBIDDEN_PRINT_SCHEME_RE.test(decoded)
+}
 
 /** Event handler attributes are only active inside a parsed tag and outside
  * quoted values. Scanning the tag attributes avoids whole-document false
@@ -60,7 +76,8 @@ function hasForbiddenPrintMarkup(html) {
     if (!/[a-z]/i.test(html[cursor] ?? '')) continue
     const tagStart = cursor
     while (cursor < html.length && !/[\s/>]/.test(html[cursor])) cursor++
-    const styleBlock = html.slice(tagStart, cursor).toLowerCase() === 'style' && html[index + 1] !== '/'
+    const tagName = html.slice(tagStart, cursor).toLowerCase()
+    const styleBlock = tagName === 'style' && html[index + 1] !== '/'
     while (cursor < html.length) {
       while (cursor < html.length && /[\s/]/.test(html[cursor])) cursor++
       if (cursor >= html.length || html[cursor] === '>') break
@@ -83,9 +100,16 @@ function hasForbiddenPrintMarkup(html) {
         } else {
           while (cursor < html.length && !/[\s>]/.test(html[cursor])) cursor++
         }
+        const rawValue = html.slice(valueStart, cursor)
         // Raster print resources are self-contained. Encoded attribute values
         // are unnecessary here, but remain valid in titles and alt text.
-        if (PRINT_RESOURCE_ATTRIBUTE.test(name) && html.slice(valueStart, cursor).includes('&')) return true
+        if (name === 'srcdoc') return true
+        if (PRINT_RESOURCE_ATTRIBUTE.test(name) && rawValue.includes('&')) return true
+        if (name === 'style' && hasForbiddenPrintCss(rawValue)) return true
+        if (tagName === 'meta' && name === 'http-equiv') {
+          const unquoted = rawValue.replace(/^["']|["']$/g, '').trim()
+          if (unquoted.includes('&') || /^refresh$/i.test(unquoted)) return true
+        }
       }
       if (hasValue && name.length > 2 && name.startsWith('on')) return true
     }
@@ -93,7 +117,7 @@ function hasForbiddenPrintMarkup(html) {
       const closeStyle = /<\/style\b/ig
       closeStyle.lastIndex = cursor
       const close = closeStyle.exec(html)
-      if (!close || /@import\b/i.test(html.slice(cursor, close.index))) return true
+      if (!close || hasForbiddenPrintCss(html.slice(cursor, close.index))) return true
       cursor = close.index - 1
     }
     index = cursor

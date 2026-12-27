@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { formatForNativePath } from './kernel-admission.mjs'
 import { desktopText } from './native-locale.mjs'
 import { createHostMessageBox } from './dialog-box.mjs'
+import { assertIndependentExport } from './independent-export.mjs'
 import { appendMissingExtension } from './save-filename.mjs'
 const fields = (v, keys) => { if (!v || typeof v !== 'object' || Array.isArray(v) || Object.keys(v).some(k => !keys.includes(k))) throw new Error('Invalid Sketch session arguments'); return v }
 const DEFINITIVELY_ABSENT_SKETCH_RE = /unknown sketch session owner|no active sketch session/i
@@ -38,11 +39,16 @@ export class SketchSessionHost {
     const value = this.#backendEpoch?.()
     return typeof value === 'number' ? value : undefined
   }
+  #clearActive() {
+    if (!this.#active) return
+    this.#active = undefined
+    this.onSource(null)
+  }
   #clearIfSidecarRestarted() {
     if (!this.#active) return false
     const current = this.#readBackendEpoch()
     if (current !== undefined && this.#active.backendEpoch !== undefined && current !== this.#active.backendEpoch) {
-      this.#active = undefined
+      this.#clearActive()
       return true
     }
     return false
@@ -58,8 +64,9 @@ export class SketchSessionHost {
   }
   #check(value, keys) {
     fields(value, keys); fields(value.owner, ['kernel_id', 'document_schema', 'document_id', 'session_epoch'])
+    this.#clearIfSidecarRestarted()
     const active = this.#active
-    if (!active || active.window !== this.currentWindow() || !equalOwner(value.owner, active.status.owner) || value.expectedRevision !== active.status.revision)
+    if (!active || active.window !== this.currentWindow() || active.window.isDestroyed?.() || !equalOwner(value.owner, active.status.owner) || value.expectedRevision !== active.status.revision)
       throw new Error('Inactive, foreign or stale Sketch session')
     return active
   }
@@ -73,13 +80,13 @@ export class SketchSessionHost {
       try { status = admit(await this.request('sketch.session.status', { owner: active.status.owner }), active.status.owner) }
       catch (statusError) {
         if (this.#active === active && (this.#clearIfSidecarRestarted() || isDefinitivelyAbsentSketch(statusError))) {
-          this.#active = undefined
+          this.#clearActive()
         } else {
           throw Object.assign(new Error('Retained Sketch open outcome is still uncertain'), { code: 'SKETCH_OPEN_UNCERTAIN' })
         }
       }
       if (this.#active === active) {
-        if (!status.active) { this.#active = undefined; return { status: 'cancelled' } }
+        if (!status.active) { this.#clearActive(); return { status: 'cancelled' } }
         active.status = status
         return { status: 'ok', ...status, displayName: active.displayName }
       }
@@ -104,18 +111,18 @@ export class SketchSessionHost {
       const rejected = error?.outcomeUnknown !== true &&
         ['SKETCH_SESSION_FAILED', 'SKETCH_ARCHIVE_TOO_LARGE', 'UNKNOWN_METHOD', 'INVALID_REQUEST'].includes(error?.code)
       if (rejected || error?.outcomeUnknown === false || this.#clearIfSidecarRestarted()) {
-        this.#active = undefined
+        this.#clearActive()
         throw error
       }
       try { status = admit(await this.request('sketch.session.status', { owner }), owner) }
       catch (statusError) {
         if (this.#clearIfSidecarRestarted() || isDefinitivelyAbsentSketch(statusError)) {
-          this.#active = undefined
+          this.#clearActive()
           throw error
         }
         throw Object.assign(new Error('Sketch open outcome is uncertain; reopen this dialog to reconcile the retained session, not replay open'), { code: 'SKETCH_OPEN_UNCERTAIN' })
       }
-      if (!status.active) { this.#active = undefined; return { status: 'cancelled' } }
+      if (!status.active) { this.#clearActive(); return { status: 'cancelled' } }
     }
     this.#active.status = status
     this.onSource(file)
@@ -169,10 +176,13 @@ export class SketchSessionHost {
     return { status: 'ok', ...active.status }
   }) }
   async leafFrame(value) {
-    const active = this.#check(value, ['owner', 'expectedRevision', 'layerId'])
+    const keys = ['owner', 'expectedRevision', 'layerId']
+    const active = this.#check(value, keys)
     if (typeof value.layerId !== 'string' || !value.layerId || value.layerId.length > 128) throw new Error('Invalid native layer identity')
     const owner = active.status.owner, revision = value.expectedRevision
-    return { status: 'ok', ...admitSketchLeafFrame(await this.request('sketch.session.leafFrame', value), owner, revision, value.layerId) }
+    const frame = admitSketchLeafFrame(await this.request('sketch.session.leafFrame', value), owner, revision, value.layerId)
+    this.#check(value, keys)
+    return { status: 'ok', ...frame }
   }
   async setLeafFrame(value) { return this.#exclusive(async () => {
     const active = this.#check(value, ['owner', 'expectedRevision', 'layerId', 'x', 'y', 'width', 'height'])
@@ -182,11 +192,13 @@ export class SketchSessionHost {
     return { status: 'ok', ...active.status }
   }) }
   async preview(value) {
-    const active = this.#check(value, ['owner', 'expectedRevision', 'pageId'])
+    const keys = ['owner', 'expectedRevision', 'pageId']
+    const active = this.#check(value, keys)
     if (typeof value.pageId !== 'string' || !value.pageId || value.pageId.length > 128) throw new Error('Invalid native page identity')
     const owner = active.status.owner, revision = value.expectedRevision
-    const result = await this.request('sketch.session.preview', value)
-    return { status: 'ok', ...admitSessionPreview(result, owner, revision, value.pageId) }
+    const result = admitSessionPreview(await this.request('sketch.session.preview', value), owner, revision, value.pageId)
+    this.#check(value, keys)
+    return { status: 'ok', ...result }
   }
   async status(value) { return this.#exclusive(async () => {
     fields(value, ['owner', 'layerOffset'])
@@ -199,12 +211,12 @@ export class SketchSessionHost {
       active.status = admit(await this.request('sketch.session.status', { owner: active.status.owner, ...(layerOffset === undefined ? {} : { layerOffset }) }), active.status.owner)
     } catch (error) {
       if (this.#active === active && (this.#clearIfSidecarRestarted() || isDefinitivelyAbsentSketch(error))) {
-        this.#active = undefined
+        this.#clearActive()
         throw new Error('Inactive Sketch session')
       }
       throw error
     }
-    if (!active.status.active) this.#active = undefined
+    if (!active.status.active) this.#clearActive()
     return { status: 'ok', ...active.status }
   }) }
   async undo(value) { return this.#history(value, false) }
@@ -227,6 +239,9 @@ export class SketchSessionHost {
     if (active.window !== this.currentWindow() || active.window.isDestroyed()) return { status: 'cancelled' }
     const destination = appendMissingExtension(selected.filePath, 'sketch').path
     if (formatForNativePath(destination) !== 'sketch') throw new Error('Choose a new .sketch filename')
+    this.#check(value, ['owner', 'expectedRevision'])
+    await assertIndependentExport(destination, active.sourcePath)
+    this.#check(value, ['owner', 'expectedRevision'])
     const result = await this.request('sketch.session.saveAs', { owner: active.status.owner, expectedRevision: active.status.revision, path: destination })
     active.status = admit(result, active.status.owner)
     if (result.saveWarning !== null && result.saveWarning !== undefined && (typeof result.saveWarning !== 'string' || result.saveWarning.length > 4096)) throw new Error('Invalid save outcome')
@@ -238,7 +253,7 @@ export class SketchSessionHost {
     if (typeof value.discard !== 'boolean') throw new Error('Explicit discard choice required')
     // Reconcile a potentially committed operation whose response was lost, without replaying it.
     const latest = admit(await this.request('sketch.session.status', { owner: active.status.owner }), active.status.owner)
-    if (!latest.active) { this.#active = undefined; return { status: 'ok' } }
+    if (!latest.active) { this.#clearActive(); return { status: 'ok' } }
     if (latest.dirty) {
       if (!value.discard) throw new Error('Unconfirmed Sketch changes retained; save or verify a new copy before closing')
       const text = this.#text()
@@ -262,7 +277,7 @@ export class SketchSessionHost {
     try { return (await this.close({ owner: s.owner, expectedRevision: s.revision, discard: true })).status === 'ok' }
     catch (error) {
       if (this.#clearIfSidecarRestarted() || isDefinitivelyAbsentSketch(error)) {
-        this.#active = undefined
+        this.#clearActive()
         return true
       }
       return false // An uncertain or busy session never silently permits window close.

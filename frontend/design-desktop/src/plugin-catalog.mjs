@@ -220,7 +220,9 @@ export function parseSketchPluginCatalog(json, _source) {
     if (items.length >= PLUGIN_CATALOG_MAX_ITEMS) { truncated = true; break }
     const description = cleanText(raw.description, FIELD_BYTES.description) ?? ''
     const author = cleanText(typeof raw.author === 'string' ? raw.author : raw.author?.name, FIELD_BYTES.author)
-    const version = raw.version === undefined || raw.version === null ? undefined : cleanText(String(raw.version), FIELD_BYTES.version)
+    const version = (typeof raw.version === 'string' || (typeof raw.version === 'number' && Number.isFinite(raw.version)))
+      ? cleanText(raw.version, FIELD_BYTES.version)
+      : undefined
     const updated = cleanText(raw.lastUpdated ?? raw.updated ?? raw.updatedAt ?? raw.date, FIELD_BYTES.updated)
     const license = cleanText(typeof raw.license === 'string' ? raw.license : raw.license?.name, FIELD_BYTES.license)
     const communityUrl = safeHttpUrl(raw.communityUrl ?? raw.community)
@@ -435,6 +437,9 @@ function extractAppcastDownloadUrl(text) {
       if (safe) return safe
     } catch { /* Fall through to XML parsing. */ }
   }
+  // Strip XML comments before scanning for download enclosures so commented-out
+  // or legacy URLs can never take precedence over active entries.
+  const xml = text.replace(/<!--[\s\S]*?(?:-->|$)/g, '')
   const patterns = [
     /<enclosure\b[^>]*?\burl\s*=\s*(?:"([^"]+)"|'([^']+)')/i,
     /<link\b[^>]*?\brel\s*=\s*["']enclosure["'][^>]*?\bhref\s*=\s*(?:"([^"]+)"|'([^']+)')/i,
@@ -443,7 +448,7 @@ function extractAppcastDownloadUrl(text) {
     /<downloadUrl\b[^>]*>\s*([^<]+?)\s*<\/downloadUrl>/i,
   ]
   for (const pattern of patterns) {
-    const match = pattern.exec(text)
+    const match = pattern.exec(xml)
     if (!match) continue
     const safe = safePublicHttpsUrl(decodeXmlEntities(match[1] ?? match[2] ?? match[3] ?? ''))
     if (safe) return safe
@@ -591,6 +596,40 @@ function selectArchiveSourcePath(entries, sourcePath) {
   return selected
 }
 
+const FIGMA_BINARY_ASSET_SUFFIXES = new Set([
+  'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'bmp', 'avif', 'woff', 'woff2', 'ttf', 'otf', 'wasm',
+])
+
+function hasValidFigmaBinaryMagic(suffix, buf) {
+  if (!Buffer.isBuffer(buf)) return false
+  if (suffix === 'png') return buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47 && buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a
+  if (suffix === 'jpg' || suffix === 'jpeg') return buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff
+  if (suffix === 'gif') return buf.length >= 6 && (buf.toString('ascii', 0, 6) === 'GIF87a' || buf.toString('ascii', 0, 6) === 'GIF89a')
+  if (suffix === 'webp') return buf.length >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP'
+  if (suffix === 'avif') return buf.length >= 12 && buf.toString('ascii', 4, 8) === 'ftyp'
+  if (suffix === 'ico') return buf.length >= 4 && buf[0] === 0x00 && buf[1] === 0x00 && buf[2] === 0x01 && buf[3] === 0x00
+  if (suffix === 'bmp') return buf.length >= 2 && buf[0] === 0x42 && buf[1] === 0x4d
+  if (suffix === 'woff') return buf.length >= 4 && buf.toString('ascii', 0, 4) === 'wOFF'
+  if (suffix === 'woff2') return buf.length >= 4 && buf.toString('ascii', 0, 4) === 'wOF2'
+  if (suffix === 'ttf') return buf.length >= 4 && ((buf[0] === 0x00 && buf[1] === 0x01 && buf[2] === 0x00 && buf[3] === 0x00) || buf.toString('ascii', 0, 4) === 'true')
+  if (suffix === 'otf') return buf.length >= 4 && buf.toString('ascii', 0, 4) === 'OTTO'
+  if (suffix === 'wasm') return buf.length >= 8 && buf[0] === 0x00 && buf[1] === 0x61 && buf[2] === 0x73 && buf[3] === 0x6d && buf[4] === 0x01 && buf[5] === 0x00 && buf[6] === 0x00 && buf[7] === 0x00
+  return false
+}
+
+function figmaBinaryAssetPath(rel, buf) {
+  if (typeof rel !== 'string' || rel.length < 1 || rel.length > 180) return null
+  if (rel.includes('\\') || rel.includes('\0') || CONTROL_RE.test(rel) || path.isAbsolute(rel)) return null
+  const parts = rel.split('/').filter(part => part !== '.')
+  if (!parts.length || parts.some(part => !part || part === '..' || part === '__MACOSX' || part.startsWith('._'))) return null
+  const fileName = parts.at(-1)
+  const dot = fileName.lastIndexOf('.')
+  if (dot <= 0) return null
+  const suffix = fileName.slice(dot + 1).toLowerCase()
+  if (!FIGMA_BINARY_ASSET_SUFFIXES.has(suffix) || !hasValidFigmaBinaryMagic(suffix, buf)) return null
+  return parts.join('/')
+}
+
 function prepareArchive(entries, sourcePath) {
   const scoped = selectArchiveSourcePath(entries, sourcePath)
   let manifestPath
@@ -651,8 +690,17 @@ function prepareArchive(entries, sourcePath) {
     const archiveRoot = manifestPath === 'manifest.json' ? '' : manifestPath.slice(0, -'manifest.json'.length)
     files.set('manifest.json', manifestText)
     for (const [fullPath, buf] of scoped) {
-      if (fullPath === manifestPath || !fullPath.startsWith(archiveRoot) || buf.includes(0)) continue
+      if (fullPath === manifestPath || !fullPath.startsWith(archiveRoot)) continue
       const rel = fullPath.slice(archiveRoot.length)
+      if (!parsed.sketch && !parsed.native) {
+        const binaryAsset = figmaBinaryAssetPath(rel, buf)
+        if (binaryAsset) {
+          if (files.has(binaryAsset)) throw catalogError('PLUGIN_CATALOG_ARCHIVE')
+          files.set(binaryAsset, buf)
+          continue
+        }
+      }
+      if (buf.includes(0)) continue
       let normalized
       try {
         normalized = (parsed.sketch ? pluginRelativeParts(rel, false, true) : pluginRelativeParts(rel, true)).join('/')

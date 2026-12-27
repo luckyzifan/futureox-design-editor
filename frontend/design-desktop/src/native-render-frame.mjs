@@ -37,6 +37,9 @@ function copy(parts, start, target) {
   }
   if (written !== targetLen) throw Error('Incomplete native render frame')
 }
+export function readUInt32LE(bytes, offset) {
+  return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(offset, true)
+}
 export function range(parts, start, size) {
   let position = 0
   for (let i = 0; i < parts.length; i++) {
@@ -58,7 +61,7 @@ export class NativeRenderFrame {
     if (!this.expected && this.received >= 12) {
       const header = range(this.parts, 0, 12)
       if (header[0] !== 0x46 || header[1] !== 0x52 || header[2] !== 0x42 || header[3] !== 0x31) throw Error('Invalid native render protocol')
-      const metadata = header.readUInt32LE(4), binary = header.readUInt32LE(8)
+      const metadata = readUInt32LE(header, 4), binary = readUInt32LE(header, 8)
       if (!metadata || metadata > MAX_METADATA_BYTES || binary > MAX_RGBA_BYTES) throw Error('Native render payload exceeds limit')
       this.expected = { metadata, binary, total: 12 + metadata + binary }
     }

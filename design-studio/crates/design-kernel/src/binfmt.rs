@@ -439,7 +439,7 @@ fn write_value<'a>(writer: &mut Writer<'a>, value: &'a Value) -> Result<(), Erro
 }
 
 fn read_str_ref<'a>(reader: &mut Reader<'a>, budget: &mut usize) -> Result<&'a str, Error> {
-    let id = reader.varuint()? as usize;
+    let id = reader.varuint_len()?;
     let text = *reader.strings.get(id).ok_or(Error::Truncated)?;
     *budget = budget
         .checked_sub(text.len())
@@ -2807,5 +2807,56 @@ mod tests {
         );
         let expected_unsorted_doc: Document = serde_json::from_value(unsorted_val).unwrap();
         assert_eq!(decode(&unsorted_bin).unwrap(), expected_unsorted_doc);
+    }
+
+    #[test]
+    fn str_ref_rejects_u32_overflow_index_across_all_decoders() {
+        // Reproduces #7954: replacing string-table ref 0x00 with 5-byte varuint
+        // 0x1_0000_0000 ([0x80, 0x80, 0x80, 0x80, 0x10]) wrapped to index 0 on
+        // 32-bit wasm32 when `read_str_ref` used `varuint()? as usize`.
+        let mut doc = document();
+        doc.nodes.remove("p1");
+        let authored_json = serde_json::to_string(&doc).unwrap();
+        let encoded = encode_authored_json(&authored_json).unwrap();
+        let reader = Reader::new(&encoded).unwrap();
+        let body_start = reader.pos;
+        assert_eq!(encoded[body_start], TAG_OBJECT);
+        // After TAG_OBJECT and the map-len varuint comes the first object key str_ref (0x00).
+        let mut cursor = body_start + 1;
+        while encoded[cursor] & 0x80 != 0 {
+            cursor += 1;
+        }
+        let first_key_ref = cursor + 1;
+        assert_eq!(encoded[first_key_ref], 0x00);
+
+        let mut patched = Vec::with_capacity(encoded.len() + 4);
+        patched.extend_from_slice(&encoded[..first_key_ref]);
+        patched.extend_from_slice(&[0x80, 0x80, 0x80, 0x80, 0x10]); // 0x1_0000_0000
+        patched.extend_from_slice(&encoded[first_key_ref + 1..]);
+        let digest = body_digest(&patched[14..]);
+        patched[6..14].copy_from_slice(&digest[..8]);
+
+        assert!(decode_authored_json(&patched).is_err());
+        assert!(decode_value(&patched).is_err());
+        assert!(decode(&patched).is_err());
+
+        // Also test a string-value ref patched to 0x1_0000_0000 and u64::MAX.
+        for bad_id in [0x1_0000_0000_u64, u64::MAX] {
+            let mut body = Vec::new();
+            body.push(TAG_STR);
+            push_varuint(&mut body, bad_id);
+            let mut payload = Vec::new();
+            payload.extend_from_slice(&MAGIC);
+            payload.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+            payload.extend_from_slice(&[0; 8]);
+            push_varuint(&mut payload, 1); // 1 string in table: ""
+            push_varuint(&mut payload, 0);
+            payload.extend_from_slice(&body);
+            let digest = body_digest(&payload[14..]);
+            payload[6..14].copy_from_slice(&digest[..8]);
+            assert!(decode_authored_json(&payload).is_err());
+            assert!(decode_value(&payload).is_err());
+            assert!(decode(&payload).is_err());
+        }
     }
 }

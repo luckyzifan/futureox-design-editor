@@ -205,16 +205,21 @@ fn is_boundary_before(bytes: &[u8], idx: usize) -> bool {
 }
 
 fn is_uuid_or_hex_id(s: &str) -> bool {
-    // Reject standard UUIDs (8-4-4-4-12) and bare hex hashes
-    if s.len() == 36
-        && s.as_bytes()[8] == b'-'
-        && s.as_bytes()[13] == b'-'
-        && s.as_bytes()[18] == b'-'
-        && s.as_bytes()[23] == b'-'
+    // Reject standard UUIDs (8-4-4-4-12 hex) and bare hex hashes
+    let bytes = s.as_bytes();
+    if bytes.len() == 36
+        && bytes[8] == b'-'
+        && bytes[13] == b'-'
+        && bytes[18] == b'-'
+        && bytes[23] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(i, b)| matches!(i, 8 | 13 | 18 | 23) || b.is_ascii_hexdigit())
     {
         return true;
     }
-    s.len() >= 32 && s.bytes().all(|b| b.is_ascii_hexdigit())
+    bytes.len() >= 32 && bytes.iter().all(u8::is_ascii_hexdigit)
 }
 
 fn shannon_entropy(s: &str) -> f64 {
@@ -412,9 +417,6 @@ fn find_prefix_spans(text: &str, spans: &mut Vec<Span>) {
                         .bytes()
                         .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()))
             {
-                continue;
-            }
-            if is_uuid_or_hex_id(cand) {
                 continue;
             }
             spans.push(Span { start, end, kind });
@@ -1208,5 +1210,63 @@ mod tests {
         assert!(!masked.contains("abcdefghijklmnopqrstuvwxyz"), "{masked}");
         restore_json_value(&mut value, &restore_map);
         assert_eq!(value, original);
+    }
+
+    #[test]
+    fn issue_7954_uuid_exemption_requires_hex_digits_and_never_skips_secrets() {
+        let cfg = PrivacyConfig::default();
+
+        // 36-char API key whose hyphens collide with UUID offsets 8/13/18/23.
+        let key_repro = "sk-proj1-ABCD-EFGH-IJKL-MNOPQRSTUVWX";
+        assert!(!is_uuid_or_hex_id(key_repro));
+        let key_out = mask_text(key_repro, &cfg, &[], 42);
+        assert_eq!(key_out.hits.len(), 1, "{:?}", key_out.hits);
+        assert_eq!(key_out.hits[0].kind, "API_KEY");
+        assert!(!key_out.text.contains(key_repro), "{}", key_out.text);
+        assert_eq!(restore_full(&key_out.text, &key_out.restore_map), key_repro);
+
+        // 36-char Bearer token whose hyphens collide with UUID offsets 8/13/18/23.
+        let bearer_repro = "Authorization: Bearer mysecret-PROD-AUTH-TOKN-XYZ987654321";
+        assert!(!is_uuid_or_hex_id("mysecret-PROD-AUTH-TOKN-XYZ987654321"));
+        let bearer_out = mask_text(bearer_repro, &cfg, &[], 42);
+        assert_eq!(bearer_out.hits.len(), 1, "{:?}", bearer_out.hits);
+        assert_eq!(bearer_out.hits[0].kind, "TOKEN");
+        assert!(
+            !bearer_out.text.contains("mysecret-PROD-AUTH-TOKN-XYZ987654321"),
+            "{}",
+            bearer_out.text
+        );
+        assert_eq!(
+            restore_full(&bearer_out.text, &bearer_out.restore_map),
+            bearer_repro
+        );
+
+        // URL query secret and strict-entropy assignment with UUID-offset hyphens must also redact.
+        let query_repro = "https://api.example.test/v1?api_key=mysecret-PROD-AUTH-TOKN-XYZ987654321";
+        let query_out = mask_text(query_repro, &cfg, &[], 42);
+        assert_eq!(query_out.hits.len(), 1, "{:?}", query_out.hits);
+        assert!(!query_out.text.contains("mysecret-PROD-AUTH-TOKN-XYZ987654321"));
+
+        let mut strict_cfg = PrivacyConfig::default();
+        strict_cfg.strict_entropy = true;
+        let env_repro = "API_KEY=mysecret-PROD-AUTH-TOKN-XYZ987654321";
+        let env_out = mask_text(env_repro, &strict_cfg, &[], 42);
+        assert_eq!(env_out.hits.len(), 1, "{:?}", env_out.hits);
+        assert!(!env_out.text.contains("mysecret-PROD-AUTH-TOKN-XYZ987654321"));
+
+        // Negative controls: real lowercase/uppercase UUIDs and 32/64-char hex hashes stay unmasked.
+        assert!(is_uuid_or_hex_id("550e8400-e29b-41d4-a716-446655440000"));
+        assert!(is_uuid_or_hex_id("550E8400-E29B-41D4-A716-446655440000"));
+        assert!(is_uuid_or_hex_id("0123456789abcdef0123456789abcdef"));
+        assert!(!is_uuid_or_hex_id("1234-678-1234-1234-1234-123456789012"));
+        let uuid_text = "id=550e8400-e29b-41d4-a716-446655440000";
+        let uuid_out = mask_text(uuid_text, &strict_cfg, &[], 42);
+        assert!(uuid_out.hits.is_empty());
+        assert_eq!(uuid_out.text, uuid_text);
+
+        let control_key = "sk-proj-ABCDEFGHIJKLMNOPQRSTUVWX1234";
+        let control_out = mask_text(control_key, &cfg, &[], 42);
+        assert_eq!(control_out.hits.len(), 1);
+        assert_eq!(control_out.hits[0].kind, "API_KEY");
     }
 }

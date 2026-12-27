@@ -8,9 +8,9 @@
  * size-bounded, and unsupported/malformed files fail closed with structured
  * codes instead of being silently dropped.
  */
-import { inflateSync, unzlibSync } from 'fflate'
+import { Inflate, Unzlib } from 'fflate'
 import type { ToolExecutionImage } from './mcp-tool-bridge'
-import { safeTextEnd, truncateText } from './text-bounds'
+import { truncateText } from './text-bounds'
 
 export type PromptAttachmentKind = 'image' | 'pdf' | 'text' | 'json' | 'code' | 'video' | 'audio'
 
@@ -63,7 +63,12 @@ export type AttachmentCounts = {
   images: number
   documents: number
   media: number
+  visualSlots?: number
 }
+
+/** Side-channel map attaching exact visual slot counts (images + video keyframes)
+ * to `countPromptAttachments()` results without adding enumerable keys. */
+const COUNTS_VISUAL_SLOTS = new WeakMap<AttachmentCounts, number>()
 
 export type PromptVideoFrame = {
   timestampSec: number
@@ -147,7 +152,12 @@ const TEXT_MIME_HINT_RE = /^text\/(?!html)/i
 const CODE_MIME_RE = /^(application|text)\/(javascript|typescript|x-typescript|ecmascript|x-javascript|jsx|x-python|python|x-sh|x-shellscript|xml|yaml|toml|sql|graphql)$/i
 
 function cleanName(name: string): string {
-  return String(name || 'attachment').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 180) || 'attachment'
+  return String(name || 'attachment')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .trim()
+    .slice(0, 180) || 'attachment'
 }
 
 export function classifyPromptAttachmentFile(file: { type?: string; name?: string }): PromptAttachmentKind | 'unsupported' {
@@ -177,7 +187,9 @@ export function countPromptAttachments(attachments: readonly PromptAttachment[])
     else if (attachment.kind === 'video' || attachment.kind === 'audio') media += 1
     else documents += 1
   }
-  return { total: attachments.length, images, documents, media }
+  const counts: AttachmentCounts = { total: attachments.length, images, documents, media }
+  COUNTS_VISUAL_SLOTS.set(counts, countVisualAttachmentSlots(attachments))
+  return counts
 }
 
 /** Visual-channel slots used by images and extracted video keyframes (max 4). */
@@ -205,17 +217,23 @@ export type AttachmentAdmission =
 export function admitPromptAttachment(
   kind: PromptAttachmentKind | 'unsupported',
   size: number,
-  existing: AttachmentCounts,
+  existing: AttachmentCounts | readonly PromptAttachment[],
+  visualSlots?: number,
 ): AttachmentAdmission {
   if (kind === 'unsupported') return { ok: false, reason: 'unsupported' }
   if (!Number.isFinite(size) || size < 0 || size > promptAttachmentByteLimit(kind)) {
     return { ok: false, reason: 'too_large' }
   }
-  if (existing.total >= MAX_PROMPT_ATTACHMENTS) return { ok: false, reason: 'overflow' }
-  if (kind === 'image' && existing.images >= MAX_IMAGE_ATTACHMENTS) return { ok: false, reason: 'overflow' }
-  if (kind === 'video' && existing.images >= MAX_IMAGE_ATTACHMENTS) return { ok: false, reason: 'overflow' }
-  if ((kind === 'video' || kind === 'audio') && existing.media >= MAX_MEDIA_ATTACHMENTS) return { ok: false, reason: 'overflow' }
-  if ((kind === 'pdf' || kind === 'text' || kind === 'json' || kind === 'code') && existing.documents >= MAX_DOCUMENT_ATTACHMENTS) {
+  const counts = Array.isArray(existing) ? countPromptAttachments(existing) : (existing as AttachmentCounts)
+  const rawVisualSlots = visualSlots ?? counts.visualSlots ?? COUNTS_VISUAL_SLOTS.get(counts) ?? counts.images
+  const usedVisualSlots = Number.isFinite(rawVisualSlots)
+    ? Math.max(counts.images, rawVisualSlots)
+    : MAX_IMAGE_ATTACHMENTS
+  if (counts.total >= MAX_PROMPT_ATTACHMENTS) return { ok: false, reason: 'overflow' }
+  if (kind === 'image' && usedVisualSlots >= MAX_IMAGE_ATTACHMENTS) return { ok: false, reason: 'overflow' }
+  if (kind === 'video' && usedVisualSlots >= MAX_IMAGE_ATTACHMENTS) return { ok: false, reason: 'overflow' }
+  if ((kind === 'video' || kind === 'audio') && counts.media >= MAX_MEDIA_ATTACHMENTS) return { ok: false, reason: 'overflow' }
+  if ((kind === 'pdf' || kind === 'text' || kind === 'json' || kind === 'code') && counts.documents >= MAX_DOCUMENT_ATTACHMENTS) {
     return { ok: false, reason: 'overflow' }
   }
   return { ok: true }
@@ -298,20 +316,22 @@ export function decodeTextAttachmentBytes(
   bytes: Uint8Array,
   maxChars = MAX_TEXT_ATTACHMENT_CHARS,
 ): { text: string; truncated: boolean } {
-  if (bytes.byteLength > MAX_TEXT_ATTACHMENT_BYTES * 4 + 4) {
+  if (bytes.byteLength > MAX_TEXT_ATTACHMENT_BYTES) {
     throw new PromptAttachmentError('attachment_too_large', 'Text attachment exceeds byte envelope')
   }
-  const probe = bytes.subarray(0, Math.min(bytes.byteLength, 8192))
-  if (probe.includes(0)) throw new PromptAttachmentError('attachment_binary_text', 'Text attachment contains NUL bytes')
+  if (bytes.includes(0)) throw new PromptAttachmentError('attachment_binary_text', 'Text attachment contains NUL bytes')
   let decoded: string
   try {
     decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
   } catch {
     throw new PromptAttachmentError('attachment_binary_text', 'Text attachment is not valid UTF-8')
   }
+  const boundedMaxChars = Number.isFinite(maxChars)
+    ? Math.max(1, Math.min(MAX_TEXT_ATTACHMENT_CHARS, Math.floor(maxChars)))
+    : MAX_TEXT_ATTACHMENT_CHARS
   const text = decoded.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
-  return text.length > maxChars
-    ? { text: truncateText(text, maxChars), truncated: true }
+  return text.length > boundedMaxChars
+    ? { text: truncateText(text, boundedMaxChars), truncated: true }
     : { text, truncated: false }
 }
 
@@ -395,6 +415,93 @@ function decodePdfHex(hex: string): string {
   return decodePdfBytes(codes)
 }
 
+const PDF_STREAM_DECODE_CHUNK_BYTES = 256
+
+class PdfStreamBudgetExceeded extends Error {}
+
+function decompressPdfStreamBounded(
+  input: Uint8Array,
+  mode: 'zlib' | 'raw',
+  maxBytes: number,
+): { ok: true; data: Uint8Array } | { ok: false; exceeded: boolean } {
+  const chunks: Uint8Array[] = []
+  let total = 0
+  const onData = (chunk: Uint8Array) => {
+    total += chunk.byteLength
+    if (total > maxBytes) throw new PdfStreamBudgetExceeded()
+    chunks.push(chunk.slice())
+  }
+  const decompressor = mode === 'zlib' ? new Unzlib(onData) : new Inflate(onData)
+  try {
+    for (let offset = 0; offset < input.byteLength; offset += PDF_STREAM_DECODE_CHUNK_BYTES) {
+      const end = Math.min(input.byteLength, offset + PDF_STREAM_DECODE_CHUNK_BYTES)
+      decompressor.push(input.subarray(offset, end), end === input.byteLength)
+    }
+    if (input.byteLength === 0) decompressor.push(input, true)
+  } catch (error) {
+    return { ok: false, exceeded: error instanceof PdfStreamBudgetExceeded }
+  }
+  const out = new Uint8Array(total)
+  let writeAt = 0
+  for (const chunk of chunks) {
+    out.set(chunk, writeAt)
+    writeAt += chunk.byteLength
+  }
+  return { ok: true, data: out }
+}
+
+/** Strip content stream payloads, comments, and balanced literal strings outside
+ * streams so `/Encrypt` detection only matches real PDF trailer/object dictionaries. */
+function pdfStructureWithoutStreamsOrStrings(raw: string): string {
+  const out: string[] = []
+  let i = 0
+  while (i < raw.length) {
+    if (raw.startsWith('stream', i)) {
+      const prev = i > 0 ? raw[i - 1] : '\n'
+      const after = i + 6
+      const validBoundary = /[\s>\]/)]/.test(prev)
+      if (validBoundary && (raw[after] === '\r' || raw[after] === '\n')) {
+        const bodyStart = after + (raw[after] === '\r' && raw[after + 1] === '\n' ? 2 : 1)
+        const endAt = raw.indexOf('endstream', bodyStart)
+        if (endAt >= 0) {
+          out.push('stream\nendstream')
+          i = endAt + 9
+          continue
+        }
+      }
+    }
+    const ch = raw[i]
+    if (ch === '%') {
+      while (i < raw.length && raw[i] !== '\n' && raw[i] !== '\r') i += 1
+      continue
+    }
+    if (ch === '(') {
+      let depth = 1
+      let j = i + 1
+      const scanLimit = Math.min(raw.length, i + 16_384)
+      while (j < scanLimit && depth > 0) {
+        if (raw[j] === '\\') { j += 2; continue }
+        if (raw[j] === '(') depth += 1
+        else if (raw[j] === ')') depth -= 1
+        j += 1
+      }
+      if (depth === 0) {
+        out.push('()')
+        i = j
+        continue
+      }
+    }
+    out.push(ch)
+    i += 1
+  }
+  return out.join('')
+}
+
+function hasPdfEncryptDictionary(raw: string): boolean {
+  const structure = pdfStructureWithoutStreamsOrStrings(raw)
+  return /\/Encrypt(?:\s+\d+\s+\d+\s+R|\s*<<)/.test(structure)
+}
+
 /** Extract visible text from PDF content streams. This intentionally covers
  * plain text operators (Tj/TJ/'/") in uncompressed or FlateDecode streams and
  * skips encrypted/scanned files fail-closed without pretending to OCR them. */
@@ -406,8 +513,11 @@ export function extractPdfText(bytes: Uint8Array, maxChars = MAX_PDF_TEXT_CHARS)
 } {
   if (!isPdfSignature(bytes)) throw new PromptAttachmentError('attachment_pdf_invalid', 'PDF signature missing')
   if (bytes.byteLength > MAX_PDF_RAW_BYTES) throw new PromptAttachmentError('attachment_too_large', 'PDF exceeds raw scan budget')
+  const boundedMaxChars = Number.isFinite(maxChars)
+    ? Math.max(1, Math.min(MAX_PDF_TEXT_CHARS, Math.floor(maxChars)))
+    : MAX_PDF_TEXT_CHARS
   const raw = bytesToLatin1(bytes)
-  if (/\/Encrypt\b/.test(raw)) {
+  if (hasPdfEncryptDictionary(raw)) {
     throw new PromptAttachmentError('attachment_pdf_encrypted', 'PDF is encrypted')
   }
   const pageCount = Math.max(1, (raw.match(/\/Type\s*\/Page\b(?!s)/g) || []).length)
@@ -439,12 +549,22 @@ export function extractPdfText(bytes: Uint8Array, maxChars = MAX_PDF_TEXT_CHARS)
       continue
     }
     let data = bytes.subarray(start, end)
-    totalStreamBytes += data.byteLength
     if (dictionary.includes('/FlateDecode')) {
-      try {
-        data = unzlibSync(data)
-      } catch {
-        try { data = inflateSync(data) } catch { continue }
+      const remainingBudget = Math.min(MAX_PDF_STREAM_BYTES, Math.max(0, MAX_PDF_RAW_BYTES * 2 - totalStreamBytes))
+      const zlibRes = decompressPdfStreamBounded(data, 'zlib', remainingBudget)
+      if (zlibRes.ok) {
+        data = zlibRes.data
+      } else if (zlibRes.exceeded) {
+        truncated = true
+        continue
+      } else {
+        const rawRes = decompressPdfStreamBounded(data, 'raw', remainingBudget)
+        if (rawRes.ok) {
+          data = rawRes.data
+        } else {
+          if (rawRes.exceeded) truncated = true
+          continue
+        }
       }
     } else if (dictionary.includes('/Filter') && !dictionary.includes('/ASCIIHexDecode') && !dictionary.includes('/ASCII85Decode')) {
       continue
@@ -452,14 +572,19 @@ export function extractPdfText(bytes: Uint8Array, maxChars = MAX_PDF_TEXT_CHARS)
       const text = bytesToLatin1(data).replace(/\s+/g, '').split('>')[0]
       try { data = Uint8Array.from(decodePdfHex(text), ch => ch.charCodeAt(0)) } catch { continue }
     }
-    if (data.byteLength > MAX_PDF_STREAM_BYTES || data.includes(0)) {
+    if (data.byteLength > MAX_PDF_STREAM_BYTES || totalStreamBytes + data.byteLength > MAX_PDF_RAW_BYTES * 2) {
+      truncated = true
+      continue
+    }
+    totalStreamBytes += data.byteLength
+    if (data.includes(0)) {
       const text = bytesToLatin1(data)
       if (!/[()]/.test(text)) continue
     }
     const content = bytesToLatin1(data)
     const text = extractPdfContentText(content)
     if (text) pieces.push(text)
-    if (pieces.join('\n').length >= maxChars) {
+    if (pieces.join('\n').length >= boundedMaxChars) {
       truncated = true
       break
     }
@@ -468,7 +593,7 @@ export function extractPdfText(bytes: Uint8Array, maxChars = MAX_PDF_TEXT_CHARS)
   if (!text) {
     return { text: '', pageCount, truncated, warning: 'no_extractable_text' }
   }
-  if (text.length > maxChars) return { text: truncateText(text, maxChars), pageCount, truncated: true }
+  if (text.length > boundedMaxChars) return { text: truncateText(text, boundedMaxChars), pageCount, truncated: true }
   return { text, pageCount, truncated }
 }
 
@@ -813,8 +938,19 @@ function sanitizeContextText(text: string): string {
   return String(text || '')
     .replace(/\r\n?/g, '\n')
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
-    .replace(/<\/prompt_attachments>/gi, '<\\/prompt_attachments>')
+    .replace(/<\s*\/\s*prompt_attachments\s*>/gi, '<\\/prompt_attachments>')
     .trim()
+}
+
+function codeFenceFor(text: string): string {
+  let longest = 2
+  const matches = text.match(/`+/g)
+  if (matches) {
+    for (const run of matches) {
+      if (run.length > longest) longest = Math.min(32, run.length)
+    }
+  }
+  return '`'.repeat(longest + 1)
 }
 
 /** Serialize non-image prompt attachments into a bounded context block. */
@@ -822,14 +958,42 @@ export function buildAttachmentContext(
   attachments: readonly PromptAttachment[],
   maxChars: number = MAX_ATTACHMENT_CONTEXT_CHARS,
 ): string {
+  const budget = Number.isFinite(maxChars)
+    ? Math.max(1, Math.min(MAX_ATTACHMENT_CONTEXT_CHARS, Math.floor(maxChars)))
+    : MAX_ATTACHMENT_CONTEXT_CHARS
+  const wrapperOverhead = '<prompt_attachments>'.length + '\n</prompt_attachments>'.length
+  const innerBudget = Math.max(1, budget - wrapperOverhead)
   const sections: string[] = []
   let used = 0
   const push = (section: string) => {
-    if (!section || used >= maxChars) return
-    const remaining = maxChars - used
+    if (!section || used >= innerBudget) return
+    const sep = sections.length > 0 ? 1 : 0
+    const remaining = innerBudget - used - sep
+    if (remaining <= 0) return
     const bounded = section.length > remaining ? truncateText(section, remaining) : section
     sections.push(bounded)
-    used += bounded.length
+    used += sep + bounded.length
+  }
+  const pushFenced = (header: string, text: string) => {
+    if (used >= innerBudget) return
+    const sep = sections.length > 0 ? 1 : 0
+    const remaining = innerBudget - used - sep
+    if (remaining <= 0) return
+    const fence = codeFenceFor(text)
+    const prefix = `${header}\n${fence}\n`
+    const suffix = `\n${fence}`
+    if (prefix.length + text.length + suffix.length <= remaining) {
+      push(`${prefix}${text}${suffix}`)
+      return
+    }
+    const bodyRoom = remaining - prefix.length - suffix.length
+    if (bodyRoom > 0) {
+      const safeBody = truncateText(text, bodyRoom)
+      const safeFence = codeFenceFor(safeBody)
+      push(`${header}\n${safeFence}\n${safeBody}\n${safeFence}`)
+      return
+    }
+    push(header)
   }
   for (const attachment of attachments) {
     if (attachment.kind === 'image') continue
@@ -844,7 +1008,7 @@ export function buildAttachmentContext(
       const header = attachment.kind === 'pdf'
         ? `\n### Attached PDF: ${cleanName(attachment.name)} (${attachment.pageCount ?? 1} pages${attachment.truncated ? ', truncated' : ''})`
         : `\n### Attached ${promptAttachmentKindLabel(attachment.kind, 'en')} file: ${cleanName(attachment.name)}${attachment.truncated ? ' (truncated)' : ''}`
-      push(`${header}\n\`\`\`\n${text}\n\`\`\``)
+      pushFenced(header, text)
       continue
     }
     if (attachment.kind === 'video') {
@@ -879,8 +1043,9 @@ export function isSupportedImageAttachmentFile(file: { type?: string; name?: str
 }
 
 export function selectImageAttachmentFiles<T extends { size: number }>(files: readonly T[], existing: number) {
-  const room = Math.max(0, MAX_IMAGE_ATTACHMENTS - existing)
-  const sized = files.filter(file => file.size <= MAX_IMAGE_ATTACHMENT_BYTES)
+  const safeExisting = Number.isFinite(existing) ? Math.max(0, Math.floor(existing)) : MAX_IMAGE_ATTACHMENTS
+  const room = Math.max(0, MAX_IMAGE_ATTACHMENTS - safeExisting)
+  const sized = files.filter(file => Number.isFinite(file.size) && file.size >= 0 && file.size <= MAX_IMAGE_ATTACHMENT_BYTES)
   const accepted = sized.slice(0, room)
   return { accepted, tooLarge: files.length - sized.length, overflow: sized.length - accepted.length }
 }

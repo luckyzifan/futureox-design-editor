@@ -377,7 +377,7 @@ describe('#7151 property-clipboard cross-doc pattern source, repeat.pivot select
     expect(docA.nodes[sameDocTarget.id].fills[0].sourceNodeId).toBe(patSrc.id)
     expect(docA.pages.length).toBe(pagesBefore)
 
-    // Crafted packet referencing missing sourceNodeId fails closed instead of committing a dangling ref.
+    // Crafted packet referencing missing sourceNodeId fails closed at both readProperties (#7751) and pasteProperties.
     const rawObj = JSON.parse(encoded.slice(PROPERTY_PREFIX.length)) as {
       format: string
       version: number
@@ -386,7 +386,12 @@ describe('#7151 property-clipboard cross-doc pattern source, repeat.pivot select
     }
     delete rawObj.document.nodes[patSrc.id]
     rawObj.document.pages[0].children = rawObj.document.pages[0].children.filter(id => id !== patSrc.id)
-    const danglingPacket = readProperties(PROPERTY_PREFIX + JSON.stringify(rawObj))
+    expect(() => readProperties(PROPERTY_PREFIX + JSON.stringify(rawObj))).toThrow(/图层数据无效/)
+    const danglingPacket = {
+      ...pkt,
+      document: rawObj.document,
+      node: rawObj.document.nodes[pkt.node.id],
+    }
     const docD = blank('TargetD')
     docD.schemaVersion = 38
     const dstD = node('rectangle', 0, 0, 40, 40)

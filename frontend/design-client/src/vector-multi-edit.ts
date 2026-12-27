@@ -25,6 +25,7 @@ import { setNodeTransformWithRepeat } from './repeat-transforms'
 import { editableInstancePath } from './sketch-instance-path'
 import { commitSketchEdgeInsert, deleteSketchInteriorAnchor, sketchDeletionLeavesNoEdge } from './sketch-path-commands'
 import { pruneDeletedSliceIncludedLayerIds } from './slice-ref-maintenance'
+import { pruneDeletedTextPathSources } from './text-path-link'
 import { translateVertices } from './utility-tools'
 import { isVectorEditableNode, vectorVertexDegrees } from './vector-editing-depth'
 import { pointNetworkPatch } from './vector-point-corners'
@@ -601,6 +602,7 @@ function cleanupVectorDeletionReferences(beforeDoc: DesignDocument, draft: Desig
   }
   pruneAnimations(draft)
   cleanupDeletedPatternSources(draft, removed)
+  pruneDeletedTextPathSources(draft, removed)
   cleanupDeletedNodeMetadata(draft, removed)
   pruneDevMeasures(draft)
   prunePrototypeReferences(beforeDoc, draft)

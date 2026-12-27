@@ -30,7 +30,7 @@ import {
 } from './dev-codegen-text'
 import { sanitizeDevMobileCodeSyntax } from './dev-codegen-sanitize'
 import { resourceLimits } from './resource-budget'
-import { SWIFTUI_VERTICAL_WRAP } from './dev-codegen-vertical-wrap'
+import { SWIFTUI_HORIZONTAL_WRAP, SWIFTUI_VERTICAL_WRAP } from './dev-codegen-vertical-wrap'
 
 export type DevCodePlatform = 'css' | 'scss' | 'tailwind' | 'react-tailwind' | 'swiftui' | 'compose'
 export type DevCodeUnit = 'px' | 'rem' | 'pt' | 'dp'
@@ -86,6 +86,7 @@ type TraversalContext = {
   count: number
   visited: Set<string>
   usesVerticalWrap?: boolean
+  usesHorizontalWrap?: boolean
 }
 
 type Rgba = { r: number; g: number; b: number; a: number; p3?: boolean }
@@ -101,9 +102,11 @@ function webUnit(unit: DevCodeUnit): DevCodeUnit {
 }
 
 export function formatUnitValue(pxValue: number, unit: DevCodeUnit, scale = 1, remBase = 16): string {
-  const scaled = pxValue * scale
+  const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1
+  const safeRemBase = Number.isFinite(remBase) && remBase > 0 ? remBase : 16
+  const scaled = pxValue * safeScale
   if (!Number.isFinite(scaled)) return unit === 'rem' ? '0rem' : unit === 'pt' ? '0pt' : unit === 'dp' ? '0.dp' : '0px'
-  if (unit === 'rem') return `${round(convertCssLength(scaled, 'rem', Math.max(1, remBase)), 4)}rem`
+  if (unit === 'rem') return `${round(convertCssLength(scaled, 'rem', Math.max(1, safeRemBase)), 4)}rem`
   if (unit === 'pt') return `${round(convertCssLength(scaled, 'pt'), 2)}pt`
   if (unit === 'dp') return `${round(scaled, 2)}.dp`
   return `${round(scaled, 2)}px`
@@ -891,7 +894,7 @@ function tailwindSpatialClasses(node: DesignNode, fmt: (px: number) => string): 
     }
     if (!pose.backfaceVisible) classes.push('backface-hidden')
     if (pose.extrusion && pose.extrusion.depth > 0) {
-      comments.push(`{/* 3D extrusion: depth=${fmt(pose.extrusion.depth)}${pose.extrusion.color ? `, side=${pose.extrusion.color}` : ''}, lighting=${round(pose.extrusion.lighting ?? 0.5, 3)} (stacked geometry or 3D renderer required) */}`)
+      comments.push(`{/* 3D extrusion: depth=${fmt(pose.extrusion.depth)}${pose.extrusion.color ? `, side=${safeComment(pose.extrusion.color)}` : ''}, lighting=${round(pose.extrusion.lighting ?? 0.5, 3)} (stacked geometry or 3D renderer required) */}`)
     }
   }
   if (spatial.perspective && !spatial.perspective.visible) comments.push('{/* Perspective: hidden */}')
@@ -1547,12 +1550,25 @@ function swiftContainerFrameAlignment(
   return hasChildren ? '.topLeading' : undefined
 }
 
+function swiftRelativeRatios(node: DesignNode): { widthRatio?: number; heightRatio?: number } {
+  const sizing = node.sizing
+  if (!sizing) return {}
+  const widthRatio = sizing.width === 'relative' && sizing.widthRatio !== undefined && Number.isFinite(sizing.widthRatio) && sizing.widthRatio > 0
+    ? round(Math.max(0, Math.min(1, sizing.widthRatio)), 4)
+    : undefined
+  const heightRatio = sizing.height === 'relative' && sizing.heightRatio !== undefined && Number.isFinite(sizing.heightRatio) && sizing.heightRatio > 0
+    ? round(Math.max(0, Math.min(1, sizing.heightRatio)), 4)
+    : undefined
+  return { ...(widthRatio !== undefined ? { widthRatio } : {}), ...(heightRatio !== undefined ? { heightRatio } : {}) }
+}
+
 function swiftFrameModifier(node: DesignNode, scale: number, alignment?: string): string | undefined {
   const w = round(node.width * scale, 2)
   const h = round(node.height * scale, 2)
   const sizing = node.sizing
-  const widthMode = sizing?.width
-  const heightMode = sizing?.height
+  const { widthRatio, heightRatio } = swiftRelativeRatios(node)
+  const widthMode = widthRatio !== undefined ? 'relative' : sizing?.width
+  const heightMode = heightRatio !== undefined ? 'relative' : sizing?.height
   const minW = sizing && sizing.minWidth > 0.01 ? round(sizing.minWidth * scale, 2) : undefined
   const maxW = sizing && sizing.maxWidth > 0 && sizing.maxWidth < 1e6 ? round(sizing.maxWidth * scale, 2) : undefined
   const minH = sizing && sizing.minHeight > 0.01 ? round(sizing.minHeight * scale, 2) : undefined
@@ -1562,8 +1578,8 @@ function swiftFrameModifier(node: DesignNode, scale: number, alignment?: string)
   const alignArg = alignment && alignment !== '.center' ? `alignment: ${alignment}` : undefined
   if (!flexible) {
     const fixed: string[] = []
-    if (widthMode !== 'hug') fixed.push(`width: ${w}`)
-    if (heightMode !== 'hug') fixed.push(`height: ${h}`)
+    if (widthMode !== 'hug' && widthMode !== 'relative') fixed.push(`width: ${w}`)
+    if (heightMode !== 'hug' && heightMode !== 'relative') fixed.push(`height: ${h}`)
     if (!fixed.length) return undefined
     if (alignArg) fixed.push(alignArg)
     return `.frame(${fixed.join(', ')})`
@@ -1572,7 +1588,7 @@ function swiftFrameModifier(node: DesignNode, scale: number, alignment?: string)
   if (widthMode === 'fill') {
     if (minW !== undefined) args.push(`minWidth: ${minW}`)
     args.push('maxWidth: .infinity')
-  } else if (widthMode === 'hug') {
+  } else if (widthMode === 'hug' || widthMode === 'relative') {
     if (minW !== undefined) args.push(`minWidth: ${minW}`)
     if (maxW !== undefined) args.push(`maxWidth: ${maxW}`)
   } else if (minW !== undefined || maxW !== undefined) {
@@ -1585,7 +1601,7 @@ function swiftFrameModifier(node: DesignNode, scale: number, alignment?: string)
   if (heightMode === 'fill') {
     if (minH !== undefined) args.push(`minHeight: ${minH}`)
     args.push('maxHeight: .infinity')
-  } else if (heightMode === 'hug') {
+  } else if (heightMode === 'hug' || heightMode === 'relative') {
     if (minH !== undefined) args.push(`minHeight: ${minH}`)
     if (maxH !== undefined) args.push(`maxHeight: ${maxH}`)
   } else if (minH !== undefined || maxH !== undefined) {
@@ -1672,24 +1688,54 @@ function renderSwiftUINode(
 
   if (node.kind === 'text') {
     const segments = resolveCodegenTextRuns(node)
-    if (segments) {
+    const listKind = node.textStyle?.list
+    const family = document.fonts?.[node.textStyle?.fontId ?? 'default']?.family ?? 'System'
+    const fontSize = round(node.fontSize * scale, 2)
+    const weight = node.textStyle?.weight ?? 400
+    const weightMod = weight !== 400 ? `.weight(${swiftFontWeight(weight)})` : ''
+    const baseFontMod = family === 'System'
+      ? `.font(.system(size: ${fontSize})${weightMod})`
+      : `.font(.custom(${escapeStringLiteral(family, false)}, size: ${fontSize})${weightMod})`
+    const decoration = twTextDecoration(node)
+    if (listKind === 'bullet' || listKind === 'ordered') {
+      const paragraphs = node.text.split('\n')
+      const itemGap = round((node.textStyle?.paragraphSpacing && node.textStyle.paragraphSpacing > 0 ? node.textStyle.paragraphSpacing : 4) * scale, 2)
+      const markerGap = round(6 * scale, 2)
+      lines.push(`// List: ${listKind}`)
+      lines.push(`VStack(alignment: .leading, spacing: ${itemGap}) {`)
+      let cursor = 0
+      paragraphs.forEach((itemText, idx) => {
+        const start = cursor
+        const end = start + itemText.length
+        cursor = end + 1
+        const marker = listKind === 'ordered' ? `${idx + 1}.` : '•'
+        lines.push(`  HStack(alignment: .firstTextBaseline, spacing: ${markerGap}) {`)
+        lines.push(`    Text(${escapeStringLiteral(marker, false)})`)
+        const lineSegments = segments && end > start ? sliceCodegenTextSegments(segments, start, end) : undefined
+        if (lineSegments && lineSegments.length) {
+          lines.push('    (')
+          lines.push(...indentLines(swiftTextRunLines(document, node, lineSegments, scale, fill), 3))
+          lines.push('    )')
+        } else {
+          lines.push(`    Text(${escapeStringLiteral(itemText, false)})`)
+          if (node.textStyle?.italic) lines.push('      .italic()')
+          if (decoration.underline) lines.push('      .underline()')
+          if (decoration.lineThrough) lines.push('      .strikethrough()')
+          if (node.textStyle?.letterSpacing) lines.push(`      .tracking(${round(node.textStyle.letterSpacing * scale, 2)})`)
+        }
+        lines.push('  }')
+      })
+      lines.push('}')
+      lines.push(`  ${baseFontMod}`)
+    } else if (segments) {
       if (fillLayers.length > 1) lines.push(`  // Text uses the top fill; ${fillLayers.length - 1} underlying fill(s) omitted`)
       lines.push('(')
       lines.push(...indentLines(swiftTextRunLines(document, node, segments, scale, fill), 1))
       lines.push(')')
     } else {
-      const family = document.fonts?.[node.textStyle?.fontId ?? 'default']?.family ?? 'System'
-      const fontSize = round(node.fontSize * scale, 2)
       lines.push(`Text(${escapeStringLiteral(node.text, false)})`)
-      const weight = node.textStyle?.weight ?? 400
-      const weightMod = weight !== 400 ? `.weight(${swiftFontWeight(weight)})` : ''
-      lines.push(
-        family === 'System'
-          ? `  .font(.system(size: ${fontSize})${weightMod})`
-          : `  .font(.custom(${escapeStringLiteral(family, false)}, size: ${fontSize})${weightMod})`,
-      )
+      lines.push(`  ${baseFontMod}`)
       if (node.textStyle?.italic) lines.push('  .italic()')
-      const decoration = twTextDecoration(node)
       if (decoration.underline) lines.push('  .underline()')
       if (decoration.lineThrough) lines.push('  .strikethrough()')
       if (node.textStyle?.letterSpacing) lines.push(`  .tracking(${round(node.textStyle.letterSpacing * scale, 2)})`)
@@ -1706,10 +1752,13 @@ function renderSwiftUINode(
     else if (node.textStyle?.textCase === 'title' || node.textStyle?.textCase === 'smallCaps' || node.textStyle?.textCase === 'smallCapsForced') {
       lines.push(`  // textCase: ${safeComment(node.textStyle.textCase)} (SwiftUI has no direct textCase equivalent)`)
     }
-    if (node.textStyle?.truncation === 'ending' && node.textStyle.maxLines) {
-      lines.push(`  .lineLimit(${node.textStyle.maxLines})`)
+    if (node.textStyle?.truncation === 'ending') {
+      const limit = node.textStyle.maxLines && Number.isFinite(node.textStyle.maxLines) && node.textStyle.maxLines > 0
+        ? Math.round(node.textStyle.maxLines)
+        : 1
+      lines.push(`  .lineLimit(${limit})`)
     }
-    if (!segments && fill) lines.push(`  .foregroundStyle(${fill})`)
+    if ((listKind === 'bullet' || listKind === 'ordered' || !segments) && fill) lines.push(`  .foregroundStyle(${fill})`)
   } else if (hasAutoLayout && node.layout?.mode === 'grid') {
     const layout = node.layout
     const orderedChildren = reversesLayoutFlow(layout) ? [...flowChildren].reverse() : flowChildren
@@ -1726,8 +1775,12 @@ function renderSwiftUINode(
         for (const child of rowBuf) {
           const rendered = renderSwiftUINode(ctx, child, depth + 1, node)
           const span = Math.round(child.sizing?.columnSpan ?? 1)
+          const rowSpan = Math.round(child.sizing?.rowSpan ?? 1)
           if (span > 1) {
             rendered.push(`  .gridCellColumns(${span})`)
+          }
+          if (rowSpan > 1) {
+            rendered.push(`  // rowSpan: ${rowSpan} (SwiftUI Grid has no native row-span modifier; compose nested rows or custom Layout)`)
           }
           lines.push(...indentLines(rendered, 2))
         }
@@ -1764,9 +1817,14 @@ function renderSwiftUINode(
     const isH = layout.mode === 'horizontal'
     const stack = isH ? 'HStack' : 'VStack'
     const alignment = isH
-      ? (layout.align === 'center' ? '.center' : layout.align === 'end' ? '.bottom' : '.top')
-      : (layout.align === 'center' ? '.center' : layout.align === 'end' ? '.trailing' : '.leading')
-    if (!isH && layout.wrap) {
+      ? (layout.align === 'center' || layout.align === 'unsafe-center' ? '.center'
+        : layout.align === 'end' || layout.align === 'unsafe-end' ? '.bottom' : '.top')
+      : (layout.align === 'center' || layout.align === 'unsafe-center' ? '.center'
+        : layout.align === 'end' || layout.align === 'unsafe-end' ? '.trailing' : '.leading')
+    if (isH && layout.wrap) {
+      ctx.usesHorizontalWrap = true
+      lines.push(`FutureoxHorizontalFlow(columnGap: ${round(layout.gap * scale, 2)}, rowGap: ${round((layout.lineGap ?? layout.gap) * scale, 2)}, itemAlignment: ${escapeStringLiteral(layout.align, false)}, justify: ${escapeStringLiteral(layout.justify, false)}, distributeRows: ${layout.alignContent === 'space-between'}, hugHeight: ${node.sizing?.height === 'hug'}) {`)
+    } else if (!isH && layout.wrap) {
       ctx.usesVerticalWrap = true
       lines.push(`FutureoxVerticalFlow(rowGap: ${round(layout.gap * scale, 2)}, columnGap: ${round((layout.lineGap ?? layout.gap) * scale, 2)}, itemAlignment: ${escapeStringLiteral(layout.align, false)}, justify: ${escapeStringLiteral(layout.justify, false)}, distributeColumns: ${layout.alignContent === 'space-between'}, hugWidth: ${node.sizing?.width === 'hug'}) {`)
     } else lines.push(`${stack}(alignment: ${alignment}, spacing: ${round(layout.gap * scale, 2)}) {`)
@@ -1815,6 +1873,15 @@ function renderSwiftUINode(
     : swiftContainerFrameAlignment(node, hasAutoLayout, children.length > 0)
   const frameModifier = swiftFrameModifier(node, scale, frameAlignment)
   if (frameModifier) lines.push(`  ${frameModifier}`)
+  const relativeRatios = swiftRelativeRatios(node)
+  if (relativeRatios.widthRatio !== undefined) {
+    lines.push(`  // Relative width: ${round(relativeRatios.widthRatio * 100, 2)}% (iOS 17+ .containerRelativeFrame; use GeometryReader on older OS)`)
+    lines.push(`  .containerRelativeFrame(.horizontal) { length, _ in length * ${relativeRatios.widthRatio} }`)
+  }
+  if (relativeRatios.heightRatio !== undefined) {
+    lines.push(`  // Relative height: ${round(relativeRatios.heightRatio * 100, 2)}% (iOS 17+ .containerRelativeFrame; use GeometryReader on older OS)`)
+    lines.push(`  .containerRelativeFrame(.vertical) { length, _ in length * ${relativeRatios.heightRatio} }`)
+  }
 
   // Container background & materials (apply corner shape directly to background
   // when clip is false so rounded unclipped containers do not crop overflow)
@@ -2499,47 +2566,77 @@ function renderComposeNode(
 
   if (node.kind === 'text') {
     const ts = node.textStyle
+    const listKind = ts?.list
     const textComments: string[] = []
     const segments = resolveCodegenTextRuns(node)
     if (fillLayers.length > 1) textComments.push(`// Text uses the top fill; ${fillLayers.length - 1} underlying fill(s) omitted`)
-    const textExpr = segments
-      ? composeAnnotatedTextExpr(document, node, segments, scale, textComments)
-      : composeTextLiteral(node.text, ts?.textCase, textComments)
-    const args: string[] = [
-      `text = ${textExpr}`,
+    const sharedTextArgs: string[] = [
       `fontSize = ${round(node.fontSize * scale, 2)}.sp`,
     ]
     const fontFamilyInfo = composeFontFamilyInfo(document, ts?.fontId)
     if (fontFamilyInfo) {
-      args.push(`fontFamily = ${fontFamilyInfo.expr}`)
+      sharedTextArgs.push(`fontFamily = ${fontFamilyInfo.expr}`)
       if (fontFamilyInfo.comment && !textComments.includes(fontFamilyInfo.comment)) {
         textComments.push(fontFamilyInfo.comment)
       }
     }
     if (fill) {
-      if (fill.isBrush) args.push(`style = TextStyle(brush = ${fill.expr})`)
-      else args.push(`color = ${fill.expr}`)
+      if (fill.isBrush) sharedTextArgs.push(`style = TextStyle(brush = ${fill.expr})`)
+      else sharedTextArgs.push(`color = ${fill.expr}`)
     }
-    if (ts?.weight && ts.weight !== 400) args.push(`fontWeight = FontWeight(${Math.round(ts.weight)})`)
-    if (ts?.italic) args.push('fontStyle = FontStyle.Italic')
+    if (ts?.weight && ts.weight !== 400) sharedTextArgs.push(`fontWeight = FontWeight(${Math.round(ts.weight)})`)
+    if (ts?.italic) sharedTextArgs.push('fontStyle = FontStyle.Italic')
     const decoration = twTextDecoration(node)
     if (decoration.underline || decoration.lineThrough) {
       const values = [decoration.underline ? 'TextDecoration.Underline' : '', decoration.lineThrough ? 'TextDecoration.LineThrough' : ''].filter(Boolean)
-      args.push(`textDecoration = ${values.length > 1 ? `TextDecoration.combine(listOf(${values.join(', ')}))` : values[0]}`)
+      sharedTextArgs.push(`textDecoration = ${values.length > 1 ? `TextDecoration.combine(listOf(${values.join(', ')}))` : values[0]}`)
     }
-    if (ts?.letterSpacing) args.push(`letterSpacing = ${round(ts.letterSpacing * scale, 2)}.sp`)
+    if (ts?.letterSpacing) sharedTextArgs.push(`letterSpacing = ${round(ts.letterSpacing * scale, 2)}.sp`)
     const effectiveLineHeight = resolveEffectiveLineHeightPx(node)
-    if (effectiveLineHeight !== undefined) args.push(`lineHeight = ${round(effectiveLineHeight * scale, 2)}.sp`)
-    if (ts?.align === 'center') args.push('textAlign = TextAlign.Center')
-    else if (ts?.align === 'end') args.push('textAlign = TextAlign.End')
-    else if (ts?.align === 'justify') args.push('textAlign = TextAlign.Justify')
+    if (effectiveLineHeight !== undefined) sharedTextArgs.push(`lineHeight = ${round(effectiveLineHeight * scale, 2)}.sp`)
+    if (ts?.align === 'center') sharedTextArgs.push('textAlign = TextAlign.Center')
+    else if (ts?.align === 'end') sharedTextArgs.push('textAlign = TextAlign.End')
+    else if (ts?.align === 'justify') sharedTextArgs.push('textAlign = TextAlign.Justify')
     if (ts?.truncation === 'ending') {
-      args.push('overflow = TextOverflow.Ellipsis')
-      if (ts.maxLines) args.push(`maxLines = ${ts.maxLines}`)
+      sharedTextArgs.push('overflow = TextOverflow.Ellipsis')
+      const limit = ts.maxLines && Number.isFinite(ts.maxLines) && ts.maxLines > 0
+        ? Math.round(ts.maxLines)
+        : 1
+      sharedTextArgs.push(`maxLines = ${limit}`)
     }
-    args.push(`modifier = ${modChain}`)
-    out.push(...textComments)
-    out.push(`Text(\n  ${args.join(',\n  ')}\n)`)
+    if (listKind === 'bullet' || listKind === 'ordered') {
+      const paragraphs = node.text.split('\n')
+      const itemGap = round((ts?.paragraphSpacing && ts.paragraphSpacing > 0 ? ts.paragraphSpacing : 4) * scale, 2)
+      const markerGap = round(6 * scale, 2)
+      const markerStyleArgs = sharedTextArgs.filter(arg =>
+        arg.startsWith('fontSize =') || arg.startsWith('fontFamily =') || arg.startsWith('color =') || arg.startsWith('style =') || arg.startsWith('fontWeight ='))
+      out.push(...textComments)
+      out.push(`// List: ${listKind}`)
+      out.push(`Column(\n  verticalArrangement = Arrangement.spacedBy(${itemGap}.dp),\n  modifier = ${modChain}\n) {`)
+      let cursor = 0
+      paragraphs.forEach((itemText, idx) => {
+        const start = cursor
+        const end = start + itemText.length
+        cursor = end + 1
+        const marker = listKind === 'ordered' ? `${idx + 1}.` : '•'
+        const lineSegments = segments && end > start ? sliceCodegenTextSegments(segments, start, end) : undefined
+        const itemExpr = lineSegments && lineSegments.length
+          ? composeAnnotatedTextExpr(document, node, lineSegments, scale, textComments)
+          : composeTextLiteral(itemText, ts?.textCase, textComments)
+        out.push(`  Row(horizontalArrangement = Arrangement.spacedBy(${markerGap}.dp)) {`)
+        out.push(`    Text(\n      text = ${escapeStringLiteral(marker, true)},\n      ${markerStyleArgs.join(',\n      ')}\n    )`)
+        out.push(`    Text(\n      text = ${itemExpr},\n      ${sharedTextArgs.join(',\n      ')}\n    )`)
+        out.push('  }')
+      })
+      out.push('}')
+    } else {
+      const textExpr = segments
+        ? composeAnnotatedTextExpr(document, node, segments, scale, textComments)
+        : composeTextLiteral(node.text, ts?.textCase, textComments)
+      const args: string[] = [`text = ${textExpr}`, ...sharedTextArgs, `modifier = ${modChain}`]
+      out.push(...textComments)
+      out.push(`Text(\n  ${args.join(',\n  ')}\n)`)
+    }
   } else if (hasAutoLayout && node.layout?.mode === 'grid') {
     const layout = node.layout
     const orderedChildren = reversesLayoutFlow(layout) ? [...flowChildren].reverse() : flowChildren
@@ -2557,8 +2654,12 @@ function renderComposeNode(
     ]
     for (const child of orderedChildren) {
       const span = Math.max(1, Math.round(child.sizing?.columnSpan ?? 1))
+      const rowSpan = Math.round(child.sizing?.rowSpan ?? 1)
       const itemHead = span > 1 ? `  item(span = { GridItemSpan(${span}) }) {` : '  item {'
       flowLines.push(itemHead)
+      if (rowSpan > 1) {
+        flowLines.push(`    // rowSpan: ${rowSpan} (Compose LazyVerticalGrid has no native row-span modifier)`)
+      }
       flowLines.push(...indentLines(renderComposeNode(ctx, child, depth + 1, node), 2))
       flowLines.push('  }')
     }
@@ -2631,34 +2732,38 @@ function renderComposeNode(
 const CSS_UNIT_CONVERSION_TOKEN = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\*[\s\S]*?\*\/|url\((?:[^()"']+|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')*\)|#\{\$([A-Za-z_\u0080-\uFFFF][\w\u0080-\uFFFF-]*)\}px\b|\$[A-Za-z_\u0080-\uFFFF][\w\u0080-\uFFFF-]*|var\(--[A-Za-z_0-9-]+\)|--[A-Za-z_][\w-]*|(-?\d+(?:\.\d+)?)px\b/gi
 
 function formatScssLengthVar(ident: string, unit: DevCodeUnit, scale: number, remBase: number): string {
+  const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1
+  const safeRemBase = Number.isFinite(remBase) && remBase > 0 ? remBase : 16
   const targetUnit = unit === 'dp' ? 'px' : unit
   if (targetUnit === 'rem') {
-    const base = Math.max(1, remBase)
-    const factor = scale / base
+    const base = Math.max(1, safeRemBase)
+    const factor = safeScale / base
     if (Math.abs(factor - 1) <= 1e-9) return `#{$${ident}}rem`
     const rounded = round(factor, 6)
-    if (Math.abs(rounded * base - scale) <= 1e-9) return `#{$${ident} * ${rounded}}rem`
-    const scaledExpr = Math.abs(scale - 1) <= 1e-9 ? `$${ident}` : `$${ident} * ${round(scale, 4)}`
+    if (Math.abs(rounded * base - safeScale) <= 1e-9) return `#{$${ident} * ${rounded}}rem`
+    const scaledExpr = Math.abs(safeScale - 1) <= 1e-9 ? `$${ident}` : `$${ident} * ${round(safeScale, 4)}`
     return `calc(#{${scaledExpr}}rem / ${round(base, 4)})`
   }
-  const factor = targetUnit === 'pt' ? convertCssLength(scale, 'pt') : scale
+  const factor = targetUnit === 'pt' ? convertCssLength(safeScale, 'pt') : safeScale
   if (Math.abs(factor - 1) <= 1e-9) return `#{$${ident}}${targetUnit}`
   return `#{$${ident} * ${round(factor, 6)}}${targetUnit}`
 }
 
 export function convertCssUnits(css: string, unit: DevCodeUnit, scale: number, remBase: number): string {
-  if (unit === 'px' && scale === 1) return css
+  const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1
+  const safeRemBase = Number.isFinite(remBase) && remBase > 0 ? remBase : 16
+  if (unit === 'px' && safeScale === 1) return css
   // Skip constructs whose `px` text is not a CSS length: SCSS/CSS identifiers
   // ($spacing-16px, --gap-16px), quoted strings, comments and url(...) tokens.
   // Convert SCSS pixel interpolations (`#{$space-md}px`) alongside numeric
   // lengths while leaving unitless variable declarations and uses intact.
   CSS_UNIT_CONVERSION_TOKEN.lastIndex = 0
   return css.replace(CSS_UNIT_CONVERSION_TOKEN, (match, scssVar, raw) => {
-    if (scssVar !== undefined) return formatScssLengthVar(scssVar, unit, scale, remBase)
+    if (scssVar !== undefined) return formatScssLengthVar(scssVar, unit, safeScale, safeRemBase)
     if (raw === undefined) return match
     const n = Number(raw)
     if (!Number.isFinite(n)) return `${raw}px`
-    return formatUnitValue(n, unit, scale, remBase)
+    return formatUnitValue(n, unit, safeScale, safeRemBase)
   })
 }
 
@@ -2682,8 +2787,14 @@ export function generateDevCode(document: DesignDocument, options: DevCodeOption
     .map(id => scaledDocument.nodes[id])
     .filter((node): node is DesignNode => Boolean(node) && node.kind !== 'slice')
   if (!nodes.length) return ''
-  const maxDepth = Math.max(1, Math.min(resourceLimits().maxCodegenDepth, Math.floor(options.maxDepth ?? DEV_CODEGEN_LIMITS.maxDepth)))
-  const maxNodes = Math.max(1, Math.min(resourceLimits().maxCodegenNodes * 4, Math.floor(options.maxNodes ?? DEV_CODEGEN_LIMITS.maxNodes)))
+  const rawMaxDepth = typeof options.maxDepth === 'number' && Number.isFinite(options.maxDepth)
+    ? options.maxDepth
+    : DEV_CODEGEN_LIMITS.maxDepth
+  const rawMaxNodes = typeof options.maxNodes === 'number' && Number.isFinite(options.maxNodes)
+    ? options.maxNodes
+    : DEV_CODEGEN_LIMITS.maxNodes
+  const maxDepth = Math.max(1, Math.min(resourceLimits().maxCodegenDepth, Math.floor(rawMaxDepth)))
+  const maxNodes = Math.max(1, Math.min(resourceLimits().maxCodegenNodes * 4, Math.floor(rawMaxNodes)))
   const ctx: TraversalContext = {
     document: scaledDocument,
     parents,
@@ -2703,7 +2814,11 @@ export function generateDevCode(document: DesignDocument, options: DevCodeOption
   }
   if (options.platform === 'swiftui') {
     const body = nodes.map(n => renderSwiftUINode(ctx, n, 0, undefined).join('\n')).join('\n\n')
-    return ctx.usesVerticalWrap ? body + '\n' + SWIFTUI_VERTICAL_WRAP : body
+    const helpers = [
+      ...(ctx.usesHorizontalWrap ? [SWIFTUI_HORIZONTAL_WRAP] : []),
+      ...(ctx.usesVerticalWrap ? [SWIFTUI_VERTICAL_WRAP] : []),
+    ]
+    return helpers.length ? body + '\n' + helpers.join('\n') : body
   }
   return nodes.map(n => renderComposeNode(ctx, n, 0, undefined).join('\n')).join('\n\n')
 }

@@ -1,7 +1,16 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react'
 import type { Editor } from '../engine'
 import type { DesktopBridge } from '../desktop'
 import { useInterfacePreferences } from '../interface-preference'
+import { isCompositionKey } from '../modal-keyboard'
 import { commitPendingEdits } from '../pending-edits'
 import {
   getAgentDock,
@@ -35,8 +44,31 @@ export function DesignAgentDock({ editor, desktop, onImport, disabled = false }:
   const { locale } = useInterfacePreferences()
   const dock = useSyncExternalStore(subscribeAgentDock, getAgentDock)
   const [bounds, setBounds] = useState<FloatingBounds>(() => defaultBounds())
-  const drag = useRef<{ mode: 'move' | 'resize'; pointer: number; x: number; y: number; bounds: FloatingBounds } | null>(null)
+  const drag = useRef<{
+    mode: 'move' | 'resize'
+    pointer: number
+    x: number
+    y: number
+    bounds: FloatingBounds
+    target: HTMLElement | null
+  } | null>(null)
   const root = useRef<HTMLDivElement>(null)
+
+  const releaseDrag = useCallback((restoreBounds = false) => {
+    const active = drag.current
+    if (!active) return
+    drag.current = null
+    if (active.target) {
+      try {
+        if (typeof active.target.hasPointerCapture === 'function' && active.target.hasPointerCapture(active.pointer)) {
+          active.target.releasePointerCapture(active.pointer)
+        }
+      } catch (error) {
+        void error
+      }
+    }
+    if (restoreBounds) setBounds(active.bounds)
+  }, [])
   useEffect(() => {
     if (disabled) setAgentDockOpen(false)
   }, [disabled])
@@ -67,24 +99,65 @@ export function DesignAgentDock({ editor, desktop, onImport, disabled = false }:
     window.addEventListener('resize', clamp)
     return () => window.removeEventListener('resize', clamp)
   }, [dock.floating])
+  useEffect(() => {
+    if (!dock.floating || !dock.open) {
+      releaseDrag(false)
+      return
+    }
+    const onBlur = () => releaseDrag(false)
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!drag.current || event.key !== 'Escape' || event.defaultPrevented || isCompositionKey(event)) return
+      event.preventDefault()
+      event.stopPropagation()
+      releaseDrag(true)
+    }
+    window.addEventListener('blur', onBlur)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      window.removeEventListener('blur', onBlur)
+      window.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [dock.floating, dock.open, releaseDrag])
   useEffect(() => () => {
-    drag.current = null
-  }, [])
+    releaseDrag(false)
+  }, [releaseDrag])
   const beginDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!dock.floating || event.button !== 0) return
+    if (!dock.floating || event.button !== 0 || event.isPrimary === false) return
     const target = event.target as HTMLElement
     if (target.closest('button, input, textarea, select, a')) return
     if (!target.closest('.design-agent-header')) return
     event.preventDefault()
-    drag.current = { mode: 'move', pointer: event.pointerId, x: event.clientX, y: event.clientY, bounds: { ...bounds } }
-    event.currentTarget.setPointerCapture(event.pointerId)
+    drag.current = {
+      mode: 'move',
+      pointer: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      bounds: { ...bounds },
+      target: event.currentTarget,
+    }
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId)
+    } catch (error) {
+      void error
+    }
   }
   const beginResize = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!dock.floating || event.button !== 0) return
+    if (!dock.floating || event.button !== 0 || event.isPrimary === false) return
     event.preventDefault()
     event.stopPropagation()
-    drag.current = { mode: 'resize', pointer: event.pointerId, x: event.clientX, y: event.clientY, bounds: { ...bounds } }
-    event.currentTarget.setPointerCapture(event.pointerId)
+    drag.current = {
+      mode: 'resize',
+      pointer: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      bounds: { ...bounds },
+      target: event.currentTarget,
+    }
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId)
+    } catch (error) {
+      void error
+    }
   }
   const move = (event: ReactPointerEvent<HTMLDivElement>) => {
     const active = drag.current
@@ -106,7 +179,38 @@ export function DesignAgentDock({ editor, desktop, onImport, disabled = false }:
     }
   }
   const endDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (drag.current?.pointer === event.pointerId) drag.current = null
+    if (drag.current?.pointer === event.pointerId) releaseDrag(false)
+  }
+  const maxResizeWidth = Math.max(320, (typeof window !== 'undefined' ? window.innerWidth : 1280) - bounds.x - 8)
+  const maxResizeHeight = Math.max(360, (typeof window !== 'undefined' ? window.innerHeight : 800) - bounds.y - 8)
+  const onResizeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!dock.floating || isCompositionKey(event.nativeEvent)) return
+    const step = event.shiftKey ? 40 : 16
+    if (event.key === 'ArrowRight') {
+      event.preventDefault()
+      event.stopPropagation()
+      setBounds(current => ({ ...current, width: Math.max(320, Math.min(current.width + step, maxResizeWidth)) }))
+    } else if (event.key === 'ArrowLeft') {
+      event.preventDefault()
+      event.stopPropagation()
+      setBounds(current => ({ ...current, width: Math.max(320, Math.min(current.width - step, maxResizeWidth)) }))
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      event.stopPropagation()
+      setBounds(current => ({ ...current, height: Math.max(360, Math.min(current.height + step, maxResizeHeight)) }))
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      event.stopPropagation()
+      setBounds(current => ({ ...current, height: Math.max(360, Math.min(current.height - step, maxResizeHeight)) }))
+    } else if (event.key === 'Home') {
+      event.preventDefault()
+      event.stopPropagation()
+      setBounds(current => ({ ...current, width: 320, height: 360 }))
+    } else if (event.key === 'End') {
+      event.preventDefault()
+      event.stopPropagation()
+      setBounds(current => ({ ...current, width: maxResizeWidth, height: maxResizeHeight }))
+    }
   }
   return <div
     id="design-agent-dock"
@@ -118,6 +222,7 @@ export function DesignAgentDock({ editor, desktop, onImport, disabled = false }:
     onPointerMove={move}
     onPointerUp={endDrag}
     onPointerCancel={endDrag}
+    onLostPointerCapture={endDrag}
   >
     <DesignAgentPanel
       editor={editor}
@@ -131,6 +236,20 @@ export function DesignAgentDock({ editor, desktop, onImport, disabled = false }:
       onToggleFloating={() => setAgentDockFloating(!dock.floating)}
       onClose={() => setAgentDockOpen(false)}
     />
-    {dock.floating && <div className="nomi-float-resize" role="separator" aria-label={locale === 'en' ? 'Resize assistant window' : '调整助手窗口大小'} onPointerDown={beginResize} />}
+    {dock.floating && (
+      <div
+        className="nomi-float-resize"
+        role="separator"
+        tabIndex={0}
+        aria-label={locale === 'en' ? 'Resize assistant window' : '调整助手窗口大小'}
+        aria-valuemin={320}
+        aria-valuemax={Math.round(maxResizeWidth)}
+        aria-valuenow={Math.round(bounds.width)}
+        aria-valuetext={`${Math.round(bounds.width)} × ${Math.round(bounds.height)}`}
+        onPointerDown={beginResize}
+        onLostPointerCapture={endDrag}
+        onKeyDown={onResizeKeyDown}
+      />
+    )}
   </div>
 }

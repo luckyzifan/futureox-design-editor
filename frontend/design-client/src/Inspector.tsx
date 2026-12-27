@@ -939,6 +939,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
     count: field === 'fills' ? fillRows.length : n[field].length,
     itemId: id,
     selected: paintRow?.field === field && paintRow.id === id,
+    disabled: propertyEditBlocked || layerLocked,
     onSelect: (next: string) => setPaintRow({ field, id: next }),
     onReorder: (from: number, to: number) => rowEdit((node, doc) => {
       if (field === 'effects') moveEffectRow(node, from, to)
@@ -2304,7 +2305,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
           {n.effects.map((fx, i) => <PaintRowShell key={`${uiMode}:${fx.id}`} {...paintRowProps('effects', i, fx.id)}>
           {nativeBlurSettings(fx.kind) || usesSketchRamp(fx) ?
             <LiveBlurEffectPanel editor={editor} activeNodeId={activeNodeId} page={s.page} documentId={s.doc.id} effectId={fx.id}
-              effect={fx} layer={n}
+              effect={fx} layer={n} disabled={propertyEditBlocked}
               label={uiMode === 'sketch' && isMotionZoomBlur(fx.kind) ? '运动和缩放模糊' :
                 uiMode === 'sketch' && fx.kind === 'gaussian-blur' ? effects.blur : effects[fx.kind]}
               sketchModes={usesSketchRamp(fx) || fx.kind === 'gaussian-blur' || (uiMode === 'sketch' && isSketchProgressiveBlur(fx.kind))}
@@ -2538,7 +2539,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
                     },label)}/>
                 })}
               </div>}
-              {fx.kind === 'shader' && fx.shader && <ShaderControls shader={fx.shader} width={Math.min(n.width, 240)} height={Math.min(n.height, 140)}
+              {fx.kind === 'shader' && fx.shader && <ShaderControls editor={editor} disabled={propertyEditBlocked || layerLocked || editor.interactionActive} shader={fx.shader} width={Math.min(n.width, 240)} height={Math.min(n.height, 140)}
                 onChange={next => update(node => { const current = node.effects[i]; if (current) current.shader = next }, '修改着色器效果')} />}
               {fx.zoomBlur && <div className="field-grid effect-fields">
                 <NumberField label={tr('缩放模糊强度')} historyLabel="缩放模糊强度" unit="number" diagnosticFamily={2} min={0} max={1000} value={fx.zoomBlur.amount} onChange={v=>update(n=>{n.effects[i].zoomBlur!.amount=v})}/>

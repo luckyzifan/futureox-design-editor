@@ -88,17 +88,32 @@ export function assembleCpuTilePixels(
     !Number.isSafeInteger(viewportWidth) ||
     !Number.isSafeInteger(viewportHeight) ||
     viewportWidth < 0 ||
-    viewportHeight < 0
+    viewportHeight < 0 ||
+    !Number.isSafeInteger(originX) ||
+    !Number.isSafeInteger(originY)
   ) {
     throw new Error('Invalid viewport dimensions for CPU tile assembly')
   }
   const output = new Uint8Array(viewportWidth * viewportHeight * 4)
   for (const tile of tiles) {
+    if (
+      !Number.isSafeInteger(tile.x) ||
+      !Number.isSafeInteger(tile.y) ||
+      !Number.isSafeInteger(tile.width) ||
+      !Number.isSafeInteger(tile.height) ||
+      tile.width <= 0 ||
+      tile.height <= 0
+    ) {
+      throw new Error('Invalid tile geometry for CPU tile assembly')
+    }
     if (tile.bytes.byteLength !== tile.width * tile.height * 4) {
       throw new Error('CPU tile byte length mismatch during assembly')
     }
     const dx = tile.x - originX
     const dy = tile.y - originY
+    if (!Number.isSafeInteger(dx) || !Number.isSafeInteger(dy)) {
+      throw new Error('Invalid tile offset for CPU tile assembly')
+    }
     const srcStartX = Math.max(0, -dx)
     const srcStartY = Math.max(0, -dy)
     const dstStartX = Math.max(0, dx)
@@ -209,7 +224,13 @@ export class CpuTileWorkerPool {
     createWorker,
     timeoutMs = DEFAULT_TILE_TIMEOUT_MS,
   }: CpuTilePoolOptions) {
-    this.maxWorkers = Math.max(1, Math.min(HARD_MAX_CPU_TILE_WORKERS, Math.floor(maxWorkers)))
+    if (!Number.isSafeInteger(maxWorkers) || maxWorkers < 1) {
+      throw new RangeError('Invalid CPU tile worker pool maxWorkers')
+    }
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+      throw new RangeError('Invalid CPU tile worker pool timeoutMs')
+    }
+    this.maxWorkers = Math.min(HARD_MAX_CPU_TILE_WORKERS, maxWorkers)
     // Pin every pool worker strictly to CPU-only so it never acquires a GPU device.
     this.policy = createRenderPolicy(
       true,
@@ -688,6 +709,9 @@ export class CpuTileWorkerPool {
           .filter(slot => !slot.busy && !slot.pending)
           .slice(0, stagedPoolSize)
       }
+    }
+    if (activeSlots.length === 0) {
+      throw new Error('No CPU tile workers available')
     }
 
     const tileStarted = performance.now()

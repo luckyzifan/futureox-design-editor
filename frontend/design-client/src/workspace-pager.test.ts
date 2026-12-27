@@ -115,8 +115,12 @@ describe('WorkspacePager (Linux-style two-tier RAM + compressed Zswap)', () => {
     })
     pager.put('a', makeEntry('a', json, 1))
     pager.put('b', makeEntry('b', json, 1))
-    // Stale revision check evicts swapped page rather than returning outdated bytes.
+    // Mismatched revision probe returns undefined without destroying the valid
+    // Zswap slot (symmetric with Tier-0 RAM); explicit forget() evicts it (#7949).
     expect(pager.get('a', 2)).toBeUndefined()
+    expect(pager.stats().swapEntries).toBe(1)
+    expect(pager.get('a', 1)?.revision).toBe(1)
+    pager.forget('a')
     expect(pager.stats().swapEntries).toBe(0)
 
     const loneSurrogate = '\uD800' + 'x'.repeat(2048)

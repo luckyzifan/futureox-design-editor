@@ -10,8 +10,10 @@ import { canConvertToHotspot, canSetPrototypeStart, convertSelectionToHotspot, e
   sketchPrimaryInteraction as primaryInteraction, sketchNavigationIndex as navigationIndex, sketchWireSources } from './sketch-prototype-actions'
 import { outerPrototypeFrame } from './prototype-flows'
 import './sketch-prototyping.css'
+import { useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
 import type { DesignDocument, DesignNode } from './model'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason, protectedPageIds } from './protected-node'
 import { assignFixedToViewport, type Interaction, type PrototypeAction, type PrototypeEasing, type PrototypeOverflow, type PrototypeTransitionStyle } from './prototype'
 import { prototypeRecordedKey } from './prototype-triggers'
 import {
@@ -92,7 +94,9 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
 }) {
   const { locale } = usePropertyText()
   const english = locale === 'en'
+  const readOnly = useEditorReadOnly(editor)
   const [activeEvent, setActiveEvent] = useState<{ id: string; index: number } | null>(null)
+  const currentPageId = editor.state.page
   const parents = editor.parentMap(doc)
   const wireSources = sketchWireSources(editor)
   const selectedIds = selection.filter(id => !!doc.nodes[id])
@@ -101,18 +105,50 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
   const layers = nodeIds.map(id => doc.nodes[id]).filter((node): node is DesignNode => !!node)
   const only = layers.length === 1 ? layers[0] : undefined
   const documentOptions = useMemo(() => {
+    const denseParents = editor.parentMap(doc)
+    const protectedPages = protectedPageIds(doc)
+    const protectedScope = createProtectedNodeScope(doc, denseParents)
     const frames: DesignNode[] = []
     const toggleableLayers: DesignNode[] = []
-    for (const node of Object.values(doc.nodes)) {
-      if (node.kind === 'frame') frames.push(node)
-      if (node.kind !== 'slice') toggleableLayers.push(node)
+    const visitedFrames = new Set<string>()
+    const collectFrames = (ids: readonly string[]) => {
+      for (const id of ids) {
+        if (visitedFrames.has(id)) continue
+        visitedFrames.add(id)
+        const node = doc.nodes[id]
+        if (!node) continue
+        if (protectedNodeReason(doc, node.id, protectedScope) !== null) continue
+        if (node.kind === 'frame') frames.push(node)
+        if (node.children.length) collectFrames(node.children)
+      }
     }
-    return { frames, toggleableLayers, frameTargets: sketchFrameTargets(doc), parents: editor.parentMap(doc) }
-  }, [doc, editor])
+    for (const page of doc.pages) {
+      if (protectedPages.has(page.id)) continue
+      collectFrames(page.children)
+    }
+    if (!protectedPages.has(currentPageId)) {
+      const currentPage = doc.pages.find(page => page.id === currentPageId)
+      const visitedToggleable = new Set<string>()
+      const collectToggleable = (ids: readonly string[]) => {
+        for (const id of ids) {
+          if (visitedToggleable.has(id)) continue
+          visitedToggleable.add(id)
+          const node = doc.nodes[id]
+          if (!node) continue
+          if (protectedNodeReason(doc, node.id, protectedScope) !== null) continue
+          if (node.kind !== 'slice') toggleableLayers.push(node)
+          if (node.children.length) collectToggleable(node.children)
+        }
+      }
+      if (currentPage) collectToggleable(currentPage.children)
+    }
+    return { frames, toggleableLayers, frameTargets: sketchFrameTargets(doc), parents: denseParents }
+  }, [doc, editor, currentPageId])
   if (floating && (!layers.length || (!!only && (only.kind === 'section' || only.kind === 'slice')))) {
     if (editor.state.sketchWire) return <section className="sketch-interaction-panel">
       <h3>{english ? 'Navigation' : '导航'}</h3>
-      <SketchSelect aria-label={english ? 'Target' : '目标'} value="" onChange={event => {
+      <SketchSelect aria-label={english ? 'Target' : '目标'} disabled={readOnly || isProtectedPage(doc, currentPageId)} value="" onChange={event => {
+        if (readOnly || editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page)) return
         const target = event.currentTarget.value, ids = sketchWireSources(editor)
         if (target && ids.length) editor.change('连接原型画框', draft =>
           setSketchNavigation(draft, ids, target === previous || target === automatic ? null : target, target === automatic))
@@ -143,7 +179,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
   }
   const anyLocked = nodeIds.some(lockedFor)
   const allEditable = nodeIds.every(id => wireSources.includes(id))
-  const layerLocked = anyLocked || !allEditable
+  const layerLocked = readOnly || isProtectedPage(doc, currentPageId) || anyLocked || !allEditable
   const hotspot = only && isSketchHotspot(doc, only) ? only : undefined
   const allFrames = layers.length > 0 && layers.every(node => node.kind === 'frame')
   const frameIds = allFrames ? nodeIds : []
@@ -220,6 +256,8 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
     const added: { value?: { id: string; index: number } } = {}
     update('添加图层显隐动作', (draft, event, id) => {
       if (!draft.nodes[selected]) return
+      const draftParents = editor.parentMap(draft)
+      if (protectedNodeReason(draft, selected, createProtectedNodeScope(draft, draftParents)) !== null) return
       const interactions = (draft.prototype ??= { interactions: {} }).interactions
       const list = interactions[id] ??= []
       let current = event
@@ -255,6 +293,8 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
     if (!selected) { removeVisibilityTarget(index); return }
     update('修改图层显隐动作', (draft, event) => {
       if (!event || !draft.nodes[selected]) return
+      const draftParents = editor.parentMap(draft)
+      if (protectedNodeReason(draft, selected, createProtectedNodeScope(draft, draftParents)) !== null) return
       const action = event.actions.find((item, position) => position === index && item.kind === 'set-visibility')
       if (action) action.target = selected
     })
@@ -403,13 +443,35 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
         if (draft.nodes[containingFrame].kind === 'frame') break
         containingFrame = draftParents.get(containingFrame)
       }
-      const pageFrames = (draft.pages.find(item => item.id === editor.state.page)?.children ?? [])
-        .map(child => draft.nodes[child])
-        .filter((item): item is NonNullable<typeof item> => !!item && item.kind === 'frame')
-      const allFramesList = Object.values(draft.nodes).filter(item => item.kind === 'frame')
+      const draftProtectedPages = protectedPageIds(draft)
+      const draftScope = createProtectedNodeScope(draft, draftParents)
+      const isValidFrameTarget = (item: DesignNode | undefined): item is DesignNode =>
+        !!item && item.kind === 'frame' && !item.instanceOrigin &&
+        protectedNodeReason(draft, item.id, draftScope) === null
+      const pageFrames = draftProtectedPages.has(editor.state.page)
+        ? []
+        : (draft.pages.find(item => item.id === editor.state.page)?.children ?? [])
+            .map(child => draft.nodes[child])
+            .filter(isValidFrameTarget)
+      const userFramesList: DesignNode[] = []
+      const seenFrames = new Set<string>()
+      const collectUserFrames = (childIds: readonly string[]) => {
+        for (const childId of childIds) {
+          if (seenFrames.has(childId)) continue
+          seenFrames.add(childId)
+          const child = draft.nodes[childId]
+          if (!child) continue
+          if (isValidFrameTarget(child)) userFramesList.push(child)
+          if (child.children.length) collectUserFrames(child.children)
+        }
+      }
+      for (const p of draft.pages) {
+        if (draftProtectedPages.has(p.id)) continue
+        collectUserFrames(p.children)
+      }
       const candidate = pageFrames.find(item => item.id !== id && item.id !== containingFrame)
-        ?? allFramesList.find(item => item.id !== id && item.id !== containingFrame)
-        ?? allFramesList.find(item => item.id !== id)
+        ?? userFramesList.find(item => item.id !== id && item.id !== containingFrame)
+        ?? userFramesList.find(item => item.id !== id)
       list.push({
         trigger,
         actions: candidate ? [{ kind: 'navigate', target: candidate.id, transitionStyle: 'none' }] : [],
@@ -814,6 +876,8 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
             return
           }
           if (!draft.nodes[selected]) return
+          const draftParents = editor.parentMap(draft)
+          if (protectedNodeReason(draft, selected, createProtectedNodeScope(draft, draftParents)) !== null) return
           if (!current) {
             current = { trigger: 'click', actions: [] }
             list.push(current)

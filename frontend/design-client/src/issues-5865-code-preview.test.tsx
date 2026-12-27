@@ -461,15 +461,15 @@ describe('#5865 interactive code preview point and edit', () => {
     await act(async () => {
       root?.render(<AutomationDialog editor={activeEditor} desktop={undefined} onClose={() => {}} />)
     })
-    const previewButton = [...container.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === '预览 HTML')
+    const previewButton = [...document.body.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === '预览 HTML')
     expect(previewButton).toBeTruthy()
     await act(async () => previewButton?.click())
-    await vi.waitFor(() => expect(container.querySelector('iframe[title="HTML 隔离预览"]')?.getAttribute('sandbox')).toBe(''))
-    const interactiveButton = container.querySelector<HTMLButtonElement>('[data-testid="automation-interactive-preview"]')
+    await vi.waitFor(() => expect(document.body.querySelector('iframe[title="HTML 隔离预览"]')?.getAttribute('sandbox')).toBe(''))
+    const interactiveButton = document.body.querySelector<HTMLButtonElement>('[data-testid="automation-interactive-preview"]')
     expect(interactiveButton?.textContent).toBe('点选即改')
     await act(async () => interactiveButton?.click())
-    await vi.waitFor(() => expect(container.querySelector('[data-testid="interactive-code-preview"]')).toBeTruthy())
-    expect(container.querySelector<HTMLIFrameElement>('[data-testid="code-preview-frame"]')?.getAttribute('sandbox')).toBe('allow-scripts')
+    await vi.waitFor(() => expect(document.body.querySelector('[data-testid="interactive-code-preview"]')).toBeTruthy())
+    expect(document.body.querySelector<HTMLIFrameElement>('[data-testid="code-preview-frame"]')?.getAttribute('sandbox')).toBe('allow-scripts')
   })
 
   it('validates postMessage bridge payloads before accepting selection or snapshot state', () => {

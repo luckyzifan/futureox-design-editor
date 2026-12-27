@@ -87,6 +87,26 @@ test('copy and paste offsets a page layer and a sibling by 10, including the cli
   expect(round.transform[4]).toBeCloseTo(40, 8)
   expect(round.transform[5]).toBeCloseTo(50, 8)
 })
+test('Figma duplicates frame 117 as 118 without renumbering its contents', () => {
+  const doc = blank(), frame = node('frame', -410, 358, 1922, 1080), child = node('frame')
+  frame.name = '117'
+  child.name = '900'
+  frame.children = [child.id]
+  doc.nodes = { [frame.id]: frame, [child.id]: child }
+  doc.pages[0].children = [frame.id]
+  const editor = new Editor(doc)
+  editors.push(editor)
+  editor.select([frame.id])
+  editor.duplicate()
+  const copy = editor.state.doc.nodes[editor.state.selection[0]]
+  expect(copy.name).toBe('118')
+  expect(copy.transform.slice(4)).toEqual([1552, 358])
+  expect(editor.state.doc.nodes[copy.children[0]].name).toBe('900')
+  editor.undo()
+  expect(editor.state.doc.pages[0].children).toEqual([frame.id])
+  expect(editor.state.doc.nodes[frame.id].name).toBe('117')
+})
+
 test('Figma Duplicate numbers default siblings per container and preserves authored and descendant names', () => {
   const doc = blank(), frame = node('frame'), first = node('rectangle'), third = node('rectangle')
   const authored = node('rectangle'), buttonText = node('text')

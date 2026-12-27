@@ -146,7 +146,13 @@ export function applyLayoutMode(
 /** Enabling Wrap on a Hug container in Figma pins its main axis to Fixed. */
 export function applyLayoutWrap(node: DesignNode, wrap: boolean, figma = true): SizingNotice | undefined {
   if (!figma) {
-    setLayoutProperties(node, wrap ? { wrap: true } : { wrap: false, alignContent: undefined, sketchWrapAlignment: undefined }, true)
+    const patch: Partial<AutoLayout> = wrap
+      ? {
+          wrap: true,
+          ...(node.layout?.align === 'stretch' ? { align: 'start' } : {}),
+        }
+      : { wrap: false, alignContent: undefined, sketchWrapAlignment: undefined }
+    setLayoutProperties(node, patch, true)
     return undefined
   }
   if (!wrap) {
@@ -276,6 +282,7 @@ export function clearNonLayoutSizing(sizing: DesignNode['sizing']): Sizing | nul
 export function absoluteSizing(sizing: DesignNode['sizing']): Sizing {
   const next = fixedSizing(sizing)
   next.absolute = true
+  clearGridPlacement(next)
   return next
 }
 
@@ -474,12 +481,14 @@ export function reconcileWrappedSizing(
         next.alignSelf = null
         changed = true
       }
-      if (wrapper.sizing?.width === 'hug' && next.width === 'fill') {
+      if (wrapper.sizing?.width === 'hug' && (next.width === 'fill' || next.width === 'relative')) {
         next.width = 'fixed'
+        delete next.widthRatio
         changed = true
       }
-      if (wrapper.sizing?.height === 'hug' && next.height === 'fill') {
+      if (wrapper.sizing?.height === 'hug' && (next.height === 'fill' || next.height === 'relative')) {
         next.height = 'fixed'
+        delete next.heightRatio
         changed = true
       }
       if (changed) child.sizing = next

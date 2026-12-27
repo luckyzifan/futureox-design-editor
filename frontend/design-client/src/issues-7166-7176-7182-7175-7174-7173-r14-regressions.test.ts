@@ -343,14 +343,18 @@ describe('#7182 multi-collection export with extended collections (library-token
 
       const file = exportDocumentTokens(doc)
       const parsed = JSON.parse(file.json) as Record<string, any>
+      const baseIndex = parsed.collections.findIndex((entry: { id: string }) => entry.id === baseId)
+      const extIndex = parsed.collections.findIndex((entry: { id: string }) => entry.id === extId)
+      expect(baseIndex).toBeGreaterThanOrEqual(0)
+      expect(extIndex).toBeGreaterThanOrEqual(0)
       const baseBinding = parsed.styles.paint.Card.Surface.$extensions['com.futureox.variableBindings']['fills.0.color']
       expect(baseBinding).toEqual({
         variableId: 'vBg',
         collectionId: baseId,
         name: 'surface/bg',
         references: {
-          Light: '{variables.Light.surface.bg}',
-          Dark: '{variables.Dark.surface.bg}',
+          Light: `{collections.${baseIndex}.variables.Light.surface.bg}`,
+          Dark: `{collections.${baseIndex}.variables.Dark.surface.bg}`,
         },
       })
       const extBinding = parsed.styles.paint.Button.Brand.$extensions['com.futureox.variableBindings']['fills.0.color']
@@ -359,8 +363,8 @@ describe('#7182 multi-collection export with extended collections (library-token
         collectionId: extId,
         name: 'brand/accent',
         references: {
-          BrandDay: '{variables.BrandDay.brand.accent}',
-          BrandNight: '{variables.BrandNight.brand.accent}',
+          BrandDay: `{collections.${extIndex}.variables.BrandDay.brand.accent}`,
+          BrandNight: `{collections.${extIndex}.variables.BrandNight.brand.accent}`,
         },
       })
     }

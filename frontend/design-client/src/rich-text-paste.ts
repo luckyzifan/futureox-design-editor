@@ -50,7 +50,8 @@ function decodeEntities(value: string): string {
       }
       return String.fromCodePoint(code)
     }
-    return namedEntities[body.toLowerCase()] ?? match
+    const name = body.toLowerCase()
+    return Object.hasOwn(namedEntities, name) ? namedEntities[name] : match
   })
 }
 
@@ -215,7 +216,7 @@ function preservesWhitespaceStyle(style: string): boolean {
 const RAW_IGNORED_TAGS = new Set(['script', 'style', 'title'])
 
 function stripIgnoredHtmlBlocks(input: string): string {
-  const withoutComments = input.replace(/<!--[\s\S]*?-->/g, '')
+  const withoutComments = input.replace(/<!--[\s\S]*?(?:-->|$)/g, '')
   let out = ''
   let cursor = 0
   while (cursor < withoutComments.length) {
@@ -612,7 +613,10 @@ function extractRtfFieldHyperlink(rtf: string, fieldGroupStart: number, encoding
     const name = word[1].toLowerCase(), param = word[2] ? Number(word[2]) : undefined
     i += word[0].length
     if (name === 'u' && param !== undefined) {
-      raw += String.fromCharCode(param < 0 ? param + 65536 : param)
+      const code = param < 0 ? param + 65536 : param
+      if (code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)) {
+        raw += String.fromCodePoint(code)
+      }
     }
   }
   flushHex()
@@ -707,7 +711,14 @@ export function parseRichTextRtf(input: string): ParsedRichText | null {
     if (name === 'uc') { ucSkip = Math.max(0, Math.min(4, param ?? 1)); continue }
     if (name === 'u') {
       const value = param ?? 0
-      append(String.fromCharCode(value < 0 ? value + 65536 : value))
+      const code = value < 0 ? value + 65536 : value
+      if (code > 0 && code <= 0xffff) {
+        append(String.fromCharCode(code))
+      } else if (code > 0xffff && code <= 0x10ffff) {
+        append(String.fromCodePoint(code))
+      } else if (code !== 0) {
+        append('\ufffd')
+      }
       let skipped = 0
       while (i < input.length && skipped < ucSkip) {
         if (input[i] === '\\' && input[i + 1] === "'") { i += 4; skipped++; continue }
@@ -735,9 +746,34 @@ export function parseRichTextRtf(input: string): ParsedRichText | null {
     }
     // Unknown control word: ignore it (and an optional delimiter was consumed by the regex).
   }
-  while (text.endsWith('\n')) text = text.slice(0, -1)
+  // Strip NUL bytes and replace unpaired UTF-16 surrogates with U+FFFD while
+  // keeping valid high+low surrogate pairs (e.g. RTF emoji `\u-10179?\u-8704?`).
+  const nonNul = pieces.filter(piece => piece.text !== '\u0000')
+  const sanitizedPieces: { text: string; style: StyleState }[] = []
+  for (let index = 0; index < nonNul.length; index++) {
+    const piece = nonNul[index]
+    const code = piece.text.charCodeAt(0)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = nonNul[index + 1]
+      const nextCode = next ? next.text.charCodeAt(0) : -1
+      if (next && nextCode >= 0xdc00 && nextCode <= 0xdfff) {
+        sanitizedPieces.push(piece, next)
+        index += 1
+      } else {
+        sanitizedPieces.push({ text: '\ufffd', style: piece.style })
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      sanitizedPieces.push({ text: '\ufffd', style: piece.style })
+    } else {
+      sanitizedPieces.push(piece)
+    }
+  }
+  while (sanitizedPieces.length && sanitizedPieces[sanitizedPieces.length - 1].text === '\n') {
+    sanitizedPieces.pop()
+  }
+  text = sanitizedPieces.map(piece => piece.text).join('')
   if (!text.length) return null
-  return buildParsed(text, pieces.slice(0, text.length))
+  return buildParsed(text, sanitizedPieces)
 }
 
 export function parseClipboardRichText(content: RichClipboardContent | null | undefined): ParsedRichText | null {

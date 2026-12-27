@@ -9,6 +9,10 @@ import { tokenizeTextTerms } from './text-tokenize.mjs'
 const MAX_DOCS = 80
 const MAX_TITLE_CHARS = 120
 const MAX_DOC_CHARS = 200_000
+const MAX_TAGS = 12
+const MAX_TAG_CHARS = 40
+const MAX_TOTAL_TAG_CHARS = 240
+const MAX_LEGACY_TAG_CHARS = 10_000
 const CHUNK_TARGET = 560
 // Search analysis caches tokenized chunks by document object identity. Updates
 // replace doc objects, so changed/removed docs can never reuse stale entries.
@@ -34,7 +38,8 @@ function isValidDoc(doc) {
   if (typeof doc.id !== 'string' || !doc.id.trim()) return false
   if (typeof doc.title !== 'string' || doc.title.length > MAX_TITLE_CHARS || !doc.title.trim()) return false
   if (typeof doc.content !== 'string' || doc.content.length > MAX_DOC_CHARS || !doc.content.trim()) return false
-  if (doc.tags !== undefined && (!Array.isArray(doc.tags) || !doc.tags.every(tag => typeof tag === 'string'))) return false
+  if (doc.tags !== undefined && (!Array.isArray(doc.tags) || doc.tags.length > MAX_TAGS ||
+      !doc.tags.every(tag => typeof tag === 'string' && tag.length <= MAX_LEGACY_TAG_CHARS))) return false
   if (doc.chunks !== undefined && (!Array.isArray(doc.chunks) || !doc.chunks.every(isValidChunk))) return false
   return true
 }
@@ -129,9 +134,32 @@ export function createDesignKnowledgeHost({ storePath } = {}) {
   }
 
   function parseTags(value) {
-    return Array.isArray(value)
-      ? value.map(t => String(t).trim()).filter(Boolean).slice(0, 12)
-      : String(value ?? '').split(/[,，\s]+/).map(t => t.trim()).filter(Boolean).slice(0, 12)
+    if (value === undefined || value === null) return []
+    let rawTags
+    if (Array.isArray(value)) {
+      if (!value.every(t => typeof t === 'string')) {
+        throw Object.assign(new Error('标签必须是文本数组或逗号分隔字符串'), { code: 'KB_INVALID' })
+      }
+      rawTags = value.map(t => t.trim()).filter(Boolean)
+    } else if (typeof value === 'string') {
+      rawTags = value.split(/[,，\s]+/).map(t => t.trim()).filter(Boolean)
+    } else {
+      throw Object.assign(new Error('标签格式不合法'), { code: 'KB_INVALID' })
+    }
+    if (rawTags.length > MAX_TAGS) {
+      throw Object.assign(new Error(`单篇文档最多包含 ${MAX_TAGS} 个标签`), { code: 'KB_INVALID' })
+    }
+    let totalChars = 0
+    for (const tag of rawTags) {
+      if (tag.length > MAX_TAG_CHARS) {
+        throw Object.assign(new Error(`单个标签不能超过 ${MAX_TAG_CHARS} 字符`), { code: 'KB_INVALID' })
+      }
+      totalChars += tag.length
+      if (totalChars > MAX_TOTAL_TAG_CHARS) {
+        throw Object.assign(new Error(`文档标签总长度不能超过 ${MAX_TOTAL_TAG_CHARS} 字符`), { code: 'KB_INVALID' })
+      }
+    }
+    return rawTags
   }
 
   function viewDoc(doc) {
@@ -342,10 +370,10 @@ export function createDesignKnowledgeHost({ storePath } = {}) {
         pruneDocAnalysisCache(state.docs)
         const query = String(value?.query || '').trim()
         const { limit = 5 } = value ?? {}
-        if (!Number.isFinite(limit)) return fail(new Error('检索结果数量不合法'), 'KB_INVALID')
+        if (!Number.isSafeInteger(limit) || limit < 0) return fail(new Error('检索结果数量必须是非负整数'), 'KB_INVALID')
         const enabledDocs = state.docs.filter(d => d.enabled !== false)
-        if (!query || limit <= 0 || !enabledDocs.length) return { status: 'ok', hits: [] }
-        const boundedLimit = Math.min(12, Math.max(1, limit))
+        if (!query || limit === 0 || !enabledDocs.length) return { status: 'ok', hits: [] }
+        const boundedLimit = Math.min(12, limit)
 
         const qTerms = [...new Set(termsOf(query))]
 

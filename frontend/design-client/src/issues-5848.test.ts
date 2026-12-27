@@ -31,7 +31,7 @@ test('#5848 pixel edits without a crop preserve the image fill transform and til
   const imgPaint = {
     ...paint('#ffffff'),
     kind: 'image' as const,
-    image: 'data:image/png;base64,AAAA',
+    image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
     fit: 'cover' as const,
     transform: [0.5, 0, 0, 0.5, 0.25, 0.25] as [number, number, number, number, number, number],
     tile: { mode: 'grid' as const, size: [20, 20] as [number, number], offset: [2, 3] as [number, number] },
@@ -40,10 +40,11 @@ test('#5848 pixel edits without a crop preserve the image fill transform and til
   doc.nodes[rect.id] = rect
   doc.pages[0].children = [rect.id]
   const editor = new Editor(doc)
+  const editedPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
   try {
-    expect(commitEditedBitmapToLayer(editor, { nodeId: rect.id, paintId: imgPaint.id }, 'data:image/png;base64,iVBORw0KGgo=')).toBe(true)
+    expect(commitEditedBitmapToLayer(editor, { nodeId: rect.id, paintId: imgPaint.id }, editedPng)).toBe(true)
     const fill = editor.state.doc.nodes[rect.id].fills[0]
-    expect(fill.image).toBe('data:image/png;base64,iVBORw0KGgo=')
+    expect(fill.image).toBe(editedPng)
     expect(fill.transform).toEqual([0.5, 0, 0, 0.5, 0.25, 0.25])
     expect(fill.tile).toEqual({ mode: 'grid', size: [20, 20], offset: [2, 3] })
   } finally {

@@ -12,6 +12,7 @@ import { uid, type DesignNode, type Matrix, type Network, type Point } from './m
 import { validRotateCopies, type SketchRotateCopiesTarget } from './sketch-rotate-copies'
 import { splitVectorPaths } from './vector-split-paths'
 import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 
 export const VECTOR_EDITABLE_KINDS = new Set<DesignNode['kind']>([
   'vector', 'rectangle', 'line', 'ellipse', 'star', 'polygon',
@@ -19,6 +20,14 @@ export const VECTOR_EDITABLE_KINDS = new Set<DesignNode['kind']>([
 
 export function isVectorEditableNode(node?: DesignNode | null): node is DesignNode {
   return !!node && !node.locked && node.visible !== false && VECTOR_EDITABLE_KINDS.has(node.kind)
+}
+
+function isDirectlyVectorHoverable(node?: DesignNode | null): node is DesignNode {
+  return isVectorEditableNode(node) &&
+    !node.booleanOperation &&
+    !node.instance &&
+    !node.instanceOrigin &&
+    !node.vectorBrush
 }
 
 export function vertexDegree(network: Network, vertexId: string): number {
@@ -120,13 +129,20 @@ export function commitVectorBranch(
   worldPoint: Point,
   sketch: boolean,
 ): boolean {
-  if (editor.state.busy || editor.interactionActive) return false
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return false
+  const initialDoc = editor.state.doc
+  if (isProtectedPage(initialDoc, editor.state.page)) return false
+  const initialParents = editor.parentMap(initialDoc)
+  if (protectedNodeReason(initialDoc, nodeId, createProtectedNodeScope(initialDoc, initialParents)) !== null) return false
   if (!commitPendingEdits(editor)) return false
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return false
   if (editor.state.tool !== 'vector' || editor.state.selection.length !== 1 || editor.state.selection[0] !== nodeId) return false
   const doc = editor.state.doc
+  if (isProtectedPage(doc, editor.state.page)) return false
   const source = doc.nodes[nodeId]
   if (!isVectorEditableNode(source) || isSketchHotspot(doc, source) || !canEnterOutlineEdit(source, doc)) return false
   const parents = editor.parentMap(doc)
+  if (protectedNodeReason(doc, nodeId, createProtectedNodeScope(doc, parents)) !== null) return false
   if (isEffectivelyLocked(doc, nodeId, parents) || isEffectivelyHidden(doc, nodeId, parents)) return false
   let base: Network
   try {
@@ -173,12 +189,15 @@ export function findScissorsAnchor(
   matrixForNode: (id: string) => Matrix | null,
 ): { hit: ScissorsAnchorHit; node: DesignNode; paths: Network[] } | null {
   const { doc, selection, busy } = editor.state
-  if (busy || editor.interactionActive || selection.length !== 1 || !Number.isFinite(zoom) || zoom <= 0) return null
+  if (editor.readOnly || busy || editor.interactionActive || selection.length !== 1 || !Number.isFinite(zoom) || zoom <= 0) return null
+  if (isProtectedPage(doc, editor.state.page)) return null
   const node = doc.nodes[selection[0]]
   if (!isVectorEditableNode(node) || node.kind !== 'vector' || !node.network ||
       node.vectorGeometry || node.vectorBrush || node.dynamicStroke || node.connector ||
-      node.booleanOperation || node.maskChain || node.maskType || node.fills.some(fill => fill.visible)) return null
+      node.booleanOperation || node.instance || node.instanceOrigin || node.maskChain || node.maskType ||
+      node.fills.some(fill => fill.visible && (fill.opacity ?? 1) > 0)) return null
   const parents = editor.parentMap(doc)
+  if (protectedNodeReason(doc, node.id, createProtectedNodeScope(doc, parents)) !== null) return null
   if (isEffectivelyLocked(doc, node.id, parents) || isEffectivelyHidden(doc, node.id, parents)) return null
   const matrix = matrixForNode(node.id)
   if (!matrix?.every(Number.isFinite)) return null
@@ -255,7 +274,7 @@ export function findScissorsHoverSegment(
   worldPoint: Point,
   zoom: number,
 ): ScissorsHoverHit | null {
-  if (!isVectorEditableNode(node) || !matrix.every(Number.isFinite) || !Number.isFinite(zoom) || zoom <= 0) return null
+  if (!isDirectlyVectorHoverable(node) || !matrix.every(Number.isFinite) || !Number.isFinite(zoom) || zoom <= 0) return null
   try {
     const invMatrix = tryInverse(matrix)
     if (!invMatrix) return null
@@ -266,11 +285,13 @@ export function findScissorsHoverSegment(
     const scaleY = Math.hypot(matrix[2], matrix[3])
     if (!(scaleX > 0) || !(scaleY > 0)) return null
     if (cached.bounds) {
-      // Account for matrix scale when comparing local coordinates against world tolerance.
-      const localTol = tol / Math.min(scaleX, scaleY) + 1
+      // Expand local AABB using inverse linear row norms so sheared matrices
+      // never falsely cull valid world-space hits within `tol`.
+      const localTolX = Math.hypot(invMatrix[0], invMatrix[2]) * tol + 1
+      const localTolY = Math.hypot(invMatrix[1], invMatrix[3]) * tol + 1
       if (
-        local.x < cached.bounds.minX - localTol || local.x > cached.bounds.maxX + localTol ||
-        local.y < cached.bounds.minY - localTol || local.y > cached.bounds.maxY + localTol
+        local.x < cached.bounds.minX - localTolX || local.x > cached.bounds.maxX + localTolX ||
+        local.y < cached.bounds.minY - localTolY || local.y > cached.bounds.maxY + localTolY
       ) {
         return null
       }
@@ -334,6 +355,53 @@ export type PaintBucketHover = {
   d: string
 }
 
+function closedFacePathD(network: Network, faceEdgeIds: readonly string[]): string | null {
+  const edgeMap = new Map(network.edges.map(edge => [edge.id, edge]))
+  const faceEdges: Network['edges'][number][] = []
+  for (const id of faceEdgeIds) {
+    const edge = edgeMap.get(id)
+    if (!edge) return null
+    faceEdges.push(edge)
+  }
+  if (!faceEdges.length) return null
+  const vertices = new Map(network.vertices.map(vertex => [vertex.id, vertex]))
+  const unused = faceEdges.slice()
+  const loops: string[] = []
+  while (unused.length > 0) {
+    const first = unused.shift()
+    if (!first) break
+    let reverseFirst = false
+    if (unused.length > 0 && first.from !== first.to) {
+      const next = unused[0]
+      const connectsFromTo = next.from === first.to || next.to === first.to
+      const connectsFromStart = next.from === first.from || next.to === first.from
+      if (!connectsFromTo && connectsFromStart) {
+        reverseFirst = true
+      } else if (!connectsFromTo && !connectsFromStart) {
+        const anyTo = unused.some(edge => edge.from === first.to || edge.to === first.to)
+        const anyFrom = unused.some(edge => edge.from === first.from || edge.to === first.from)
+        if (!anyTo && anyFrom) reverseFirst = true
+      }
+    }
+    const startVertex = reverseFirst ? first.to : first.from
+    let cursor = reverseFirst ? first.from : first.to
+    let segment = edgeD(network, first, reverseFirst, true, vertices)
+    if (!segment) return null
+    while (cursor !== startVertex && unused.length > 0) {
+      const idx = unused.findIndex(edge => edge.from === cursor || edge.to === cursor)
+      if (idx < 0) break
+      const [edge] = unused.splice(idx, 1)
+      const reverse = edge.to === cursor
+      cursor = reverse ? edge.from : edge.to
+      const part = edgeD(network, edge, reverse, false, vertices)
+      if (!part) return null
+      segment += part
+    }
+    loops.push(`${segment}Z`)
+  }
+  return loops.length ? loops.join(' ') : null
+}
+
 /** Highlight the closed face the paint bucket would toggle. The click still
  * goes through the existing region fill. */
 export function findPaintBucketHoverFace(
@@ -342,7 +410,7 @@ export function findPaintBucketHoverFace(
   worldPoint: Point,
   zoom = 1,
 ): PaintBucketHover | null {
-  if (!isVectorEditableNode(node) || !matrix.every(Number.isFinite)) return null
+  if (!isDirectlyVectorHoverable(node) || !matrix.every(Number.isFinite)) return null
   if (['frame', 'section', 'group', 'text', 'slice'].includes(node.kind)) return null
   try {
     const invMatrix = tryInverse(matrix)
@@ -351,12 +419,12 @@ export function findPaintBucketHoverFace(
     const cached = cachedVectorProbe(node)
     if (cached.bounds) {
       const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1
-      const scaleX = Math.hypot(matrix[0], matrix[1]) || 1
-      const scaleY = Math.hypot(matrix[2], matrix[3]) || 1
-      const pad = 2 / (safeZoom * Math.min(scaleX, scaleY))
+      const worldPad = 2 / safeZoom
+      const padX = Math.hypot(invMatrix[0], invMatrix[2]) * worldPad
+      const padY = Math.hypot(invMatrix[1], invMatrix[3]) * worldPad
       if (
-        local.x < cached.bounds.minX - pad || local.x > cached.bounds.maxX + pad ||
-        local.y < cached.bounds.minY - pad || local.y > cached.bounds.maxY + pad
+        local.x < cached.bounds.minX - padX || local.x > cached.bounds.maxX + padX ||
+        local.y < cached.bounds.minY - padY || local.y > cached.bounds.maxY + padY
       ) {
         return null
       }
@@ -367,16 +435,11 @@ export function findPaintBucketHoverFace(
     if (!next?.edges || next.edges.length > 4096) return null
     const face = next.filledFaces?.[0]
     if (!face || face.length === 0 || face.length > 256) return null
-    const edges = new Map(next.edges.map(edge => [edge.id, edge]))
-    const parts: string[] = []
-    for (const id of face) {
-      const edge = edges.get(id)
-      if (!edge) return null
-      parts.push(edgeD(next, edge, false, true))
-    }
-    if (!parts.length) return null
-    return { nodeId: node.id, matrix, d: parts.join(' ') }
-  } catch {
+    const d = closedFacePathD(next, face)
+    if (!d) return null
+    return { nodeId: node.id, matrix, d }
+  } catch (error) {
+    void error
     return null
   }
 }

@@ -488,6 +488,10 @@ export function applySelectionUnwrap(doc: DesignDocument, plan: SelectionUnwrap)
         if (containerNode?.constraints && !child.constraints) {
           child.constraints = { ...containerNode.constraints, referenceWidth: null, referenceHeight: null }
         }
+      } else if (child.sizing?.absolute) {
+        const next = absoluteSizing(child.sizing)
+        clearGridPlacement(next)
+        child.sizing = next
       } else if (singleChild && containerSizing) {
         const canHug = child.kind === 'text' || activeLayout(child)
         const next = { ...defaultSizing(), ...child.sizing }

@@ -1,4 +1,5 @@
 import { desktopText } from './native-locale.mjs'
+import { rm } from 'node:fs/promises'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { record, validHandle } from './security.mjs'
@@ -231,6 +232,14 @@ export function registerExports({ register, fileDialog, cancelled, app, dialog, 
   register('export-drag-start', async value => {
     const params = record(value, ['files', 'iconPng'])
     const text = exportText()
+    const dragWebContents = () => {
+      const win = currentWindow?.()
+      if (!win || win.isDestroyed?.() || !win.webContents || win.webContents.isDestroyed?.()) return null
+      return win.webContents
+    }
+    if (!dragWebContents()) {
+      return { status: 'error', code: 'WINDOW_UNAVAILABLE', message: text.exportSaveRejected }
+    }
     let staged
     let icon
     try {
@@ -242,7 +251,12 @@ export function registerExports({ register, fileDialog, cancelled, app, dialog, 
       }
       throw error
     }
-    const started = startValidatedExportDrag(currentWindow().webContents, staged, icon)
+    const webContents = dragWebContents()
+    if (!webContents) {
+      await rm(staged.batchDir, { recursive: true, force: true }).catch(() => {})
+      return { status: 'error', code: 'WINDOW_UNAVAILABLE', message: text.exportSaveRejected }
+    }
+    const started = startValidatedExportDrag(webContents, staged, icon)
     return { status: 'ok', fileCount: started.fileCount, names: started.names }
   }, false)
   // Multi-asset native Folder export. Strict filename sanitization, bounded

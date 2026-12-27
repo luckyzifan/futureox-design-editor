@@ -1,9 +1,13 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { createPortal } from 'react-dom'
 import { AppSelect } from './AppSelect'
+import { useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
 import { extractTiffPages, type ExtractedTiffPage, type RasterAdmissionColorSettings, type TiffPageInfo } from './image-import'
-import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { dismissModalBackdrop, menuOverlayOwnsEscape, modalKeyDown, useModalEscape, useModalOwnership } from './modal-keyboard'
 import { node, paint, type Point } from './model'
+import { translateProfessional } from './professional-dialog-messages'
+import { isProtectedPage } from './protected-node'
 
 export type MultiPageTiffImportRequest = {
   /** Stable queue identity so a queued picker mounts fresh state for each file (#3403). */
@@ -26,11 +30,22 @@ export function commitExtractedTiffPages(
   options: { anchor: Point; importAs: TiffImportMode; pageId?: string; locale?: 'zh-CN' | 'en' },
 ): string[] {
   if (!extracted.length) return []
-  const en = options.locale === 'en'
+  const locale = options.locale ?? 'zh-CN'
+  const en = locale === 'en'
+  if (editor.readOnly) {
+    throw new Error(
+      editor.readOnlyMessage
+        ? translateProfessional(editor.readOnlyMessage, locale)
+        : (en ? 'This document is read-only and cannot import TIFF pages' : '当前文档为只读，无法导入 TIFF 页面'),
+    )
+  }
   if (editor.interactionActive) throw new Error(en ? 'Finish the current operation before importing images' : '请结束当前操作后导入图片')
   const stem = fileName.replace(/\.[^.]+$/, '') || 'TIFF'
   const pageId = options.pageId ?? editor.state.page
   if (!editor.state.doc.pages.some(page => page.id === pageId)) throw new Error(en ? 'The target page no longer exists' : '目标页面已不存在')
+  if (isProtectedPage(editor.state.doc, pageId)) {
+    throw new Error(en ? 'Protected external library or system pages cannot import TIFF pages' : '受保护的外部组件库或系统页面无法导入 TIFF 页面')
+  }
   const createdIds: string[] = []
   const gap = 24
   const totalWidth = extracted.reduce((sum, p) => sum + p.width, 0) + Math.max(0, extracted.length - 1) * gap
@@ -85,12 +100,25 @@ export function TiffPagePickerDialog({
   onClose: () => void
 }) {
   const en = locale === 'en'
+  const readOnly = useEditorReadOnly(editor)
+  const snapshot = useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? editor.snapshot)
+  const protectedPage = isProtectedPage(snapshot.doc, snapshot.page)
+  const writeBlocked = readOnly || editor.readOnly || protectedPage
+  const writeBlockedMessage = (readOnly || editor.readOnly)
+    ? (editor.readOnlyMessage
+        ? translateProfessional(editor.readOnlyMessage, locale)
+        : (en ? 'This document is read-only and cannot import TIFF pages.' : '当前文档为只读，无法导入 TIFF 页面。'))
+    : protectedPage
+      ? (en ? 'Protected external library or system pages cannot import TIFF pages.' : '受保护的外部组件库或系统页面无法导入 TIFF 页面。')
+      : ''
   const [selected, setSelected] = useState<number[]>(() => request.pages.map(p => p.index))
   const [importAs, setImportAs] = useState<TiffImportMode>('layers')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const backdropRef = useRef<HTMLDivElement>(null)
   const dialogRef = useRef<HTMLDivElement>(null)
   const confirmRef = useRef<HTMLButtonElement>(null)
+  const pointerDismissed = useRef(false)
   const closed = useRef(false)
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
@@ -101,7 +129,10 @@ export function TiffPagePickerDialog({
   }
   const initialSession = useRef(editor.sessionGeneration)
   const initialPage = useRef(editor.state.page)
-  useModalOwnership(dialogRef, confirmRef)
+  useModalOwnership(backdropRef, confirmRef)
+  useModalEscape(!busy, () => {
+    if (!busy && !menuOverlayOwnsEscape()) closeOnce()
+  })
   useEffect(() => {
     const checkContext = () => {
       if (editor.sessionGeneration !== initialSession.current || editor.state.page !== initialPage.current) closeOnce()
@@ -111,12 +142,23 @@ export function TiffPagePickerDialog({
   }, [editor])
 
   const toggle = (index: number) => {
+    if (busy || writeBlocked) return
     setSelected(prev => (prev.includes(index) ? prev.filter(i => i !== index) : [...prev, index].sort((a, b) => a - b)))
   }
 
   const handleImport = async () => {
     if (!selected.length || busy) return
     const session = editor.sessionGeneration, page = editor.state.page
+    if (editor.readOnly || isProtectedPage(editor.state.doc, page)) {
+      setError(
+        editor.readOnly
+          ? (editor.readOnlyMessage
+              ? translateProfessional(editor.readOnlyMessage, locale)
+              : (en ? 'This document is read-only and cannot import TIFF pages.' : '当前文档为只读，无法导入 TIFF 页面。'))
+          : (en ? 'Protected external library or system pages cannot import TIFF pages.' : '受保护的外部组件库或系统页面无法导入 TIFF 页面。'),
+      )
+      return
+    }
     setBusy(true)
     setError('')
     try {
@@ -145,8 +187,20 @@ export function TiffPagePickerDialog({
     }
   }
 
-  return (
-    <div className="dialog-backdrop" role="presentation" onPointerDown={e => { if (e.target === e.currentTarget && !busy) closeOnce() }}>
+  const controlsDisabled = busy || writeBlocked
+  const alertMessage = error || writeBlockedMessage
+
+  const modal = (
+    <div
+      ref={backdropRef}
+      className="modal-backdrop dialog-backdrop"
+      role="presentation"
+      onPointerDown={e => {
+        e.stopPropagation()
+        dismissModalBackdrop(e, closeOnce, pointerDismissed, busy)
+      }}
+      onClick={e => dismissModalBackdrop(e, closeOnce, pointerDismissed, busy)}
+    >
       <div
         ref={dialogRef}
         role="dialog"
@@ -155,7 +209,7 @@ export function TiffPagePickerDialog({
         className="dialog-card tiff-page-picker-dialog"
         data-testid="tiff-page-picker-dialog"
         tabIndex={-1}
-        onKeyDown={event => modalKeyDown(event, () => { if (!busy) closeOnce() })}
+        onKeyDown={event => modalKeyDown(event, () => { if (!busy && !menuOverlayOwnsEscape()) closeOnce() })}
         style={{ width: 420, maxWidth: '92vw', padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}
       >
         <h3 style={{ margin: 0 }}>
@@ -168,10 +222,10 @@ export function TiffPagePickerDialog({
         </p>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', justifyContent: 'space-between' }}>
           <div style={{ display: 'flex', gap: 6 }}>
-            <button type="button" className="text-button" disabled={busy} onClick={() => setSelected(request.pages.map(p => p.index))}>
+            <button type="button" className="text-button" disabled={controlsDisabled} onClick={() => setSelected(request.pages.map(p => p.index))}>
               {en ? 'Select all' : '全选'}
             </button>
-            <button type="button" className="text-button" disabled={busy} onClick={() => setSelected([])}>
+            <button type="button" className="text-button" disabled={controlsDisabled} onClick={() => setSelected([])}>
               {en ? 'Clear' : '取消全选'}
             </button>
           </div>
@@ -180,7 +234,7 @@ export function TiffPagePickerDialog({
             <AppSelect
               ariaLabel={en ? 'Import TIFF pages as' : '导入方式'}
               value={importAs}
-              disabled={busy}
+              disabled={controlsDisabled}
               options={[
                 { value: 'layers', label: en ? 'Image layers' : '图片图层' },
                 { value: 'frames', label: en ? 'Frames (Artboards)' : '独立画框' },
@@ -196,7 +250,7 @@ export function TiffPagePickerDialog({
                 type="checkbox"
                 aria-label={en ? `Page ${page.index + 1} (${page.width} × ${page.height})` : `第 ${page.index + 1} 页（${page.width} × ${page.height}）`}
                 checked={selected.includes(page.index)}
-                disabled={busy}
+                disabled={controlsDisabled}
                 onChange={() => toggle(page.index)}
               />
               <span>
@@ -207,7 +261,7 @@ export function TiffPagePickerDialog({
             </label>
           ))}
         </div>
-        {error && <p role="alert" style={{ margin: 0, color: '#dc2626', fontSize: 12 }}>{error}</p>}
+        {alertMessage && <p role="alert" style={{ margin: 0, color: 'var(--workspace-danger, #dc2626)', fontSize: 12 }}>{alertMessage}</p>}
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
           <button type="button" className="dialog-btn" disabled={busy} onClick={closeOnce}>
             {en ? 'Cancel' : '取消'}
@@ -217,7 +271,7 @@ export function TiffPagePickerDialog({
             type="button"
             className="dialog-btn primary"
             data-testid="tiff-page-picker-confirm"
-            disabled={busy || !selected.length}
+            disabled={controlsDisabled || !selected.length}
             onClick={() => void handleImport()}
           >
             {busy
@@ -230,4 +284,5 @@ export function TiffPagePickerDialog({
       </div>
     </div>
   )
+  return typeof document !== 'undefined' && document.body ? createPortal(modal, document.body) : modal
 }

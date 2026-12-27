@@ -510,23 +510,26 @@ test('#6548 SelectionColorsPanel opacity slider Escape suppresses lingering drag
       </PendingEditContext.Provider>,
     )
   })
-  const slider = host.querySelector<HTMLInputElement>('input.sketch-selection-opacity-slider')
+  const slider = host.querySelector<HTMLElement>('[role="slider"].sketch-selection-opacity-slider')
   expect(slider).not.toBeNull()
+  vi.spyOn(slider!, 'getBoundingClientRect').mockReturnValue({
+    left: 0, top: 0, right: 100, bottom: 18, width: 100, height: 18, x: 0, y: 0, toJSON() {},
+  })
 
   await act(async () => {
-    firePointer(slider as HTMLInputElement, 'pointerdown', 10, 10, 11, 0)
-    setInputValue(slider as HTMLInputElement, '35')
+    firePointer(slider!, 'pointerdown', 75, 10, 11, 0)
+    firePointer(window, 'pointermove', 35, 10, 11, 0)
   })
   expect(editor.interactionActive).toBe(true)
-  await act(async () => { pressKey(slider as HTMLInputElement, { key: 'Escape' }) })
+  await act(async () => { pressKey(slider!, { key: 'Escape' }) })
   expect(editor.interactionActive).toBe(false)
   expect(editor.state.version).toBe(0)
   expect(editor.canUndo).toBe(false)
 
-  // Lingering range moves while pointer 11 is still held must not write undo entries.
+  // Lingering drag moves while pointer 11 is still held must not write undo entries.
   await act(async () => {
-    setInputValue(slider as HTMLInputElement, '36')
-    setInputValue(slider as HTMLInputElement, '37')
+    firePointer(window, 'pointermove', 36, 10, 11, 0)
+    firePointer(window, 'pointermove', 37, 10, 11, 0)
   })
   expect(editor.state.doc.nodes[a.id].fills[0].opacity).toBeCloseTo(1, 3)
   expect(editor.state.doc.nodes[b.id].fills[0].opacity).toBeCloseTo(0.5, 3)
@@ -536,9 +539,9 @@ test('#6548 SelectionColorsPanel opacity slider Escape suppresses lingering drag
   // Releasing pointer 11 allows subsequent drags to commit cleanly.
   await act(async () => { firePointer(window, 'pointerup', 10, 10, 11, 0) })
   await act(async () => {
-    firePointer(slider as HTMLInputElement, 'pointerdown', 10, 10, 12, 0)
-    setInputValue(slider as HTMLInputElement, '55')
-    firePointer(window, 'pointerup', 10, 10, 12, 0)
+    firePointer(slider!, 'pointerdown', 75, 10, 12, 0)
+    firePointer(window, 'pointermove', 55, 10, 12, 0)
+    firePointer(window, 'pointerup', 55, 10, 12, 0)
   })
   expect(editor.state.version).toBe(1)
   expect(editor.state.doc.nodes[a.id].fills[0].opacity).toBeCloseTo(0.8, 3)

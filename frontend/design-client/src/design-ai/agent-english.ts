@@ -101,6 +101,7 @@ export const agentEnglish: Readonly<Record<string, string>> = Object.freeze({
   "已保存本机套餐/预算额度上限。": "Saved the local plan and budget limits.",
   "已清空本地用量账本。": "Cleared the local usage ledger.",
   "外部 MCP 服务器管理": "External MCP servers",
+  "外部 MCP": "External MCP",
   "外部 MCP 服务器列表": "External MCP servers",
   "mcp.json 导入内容": "mcp.json import",
   "已连接": "Connected",

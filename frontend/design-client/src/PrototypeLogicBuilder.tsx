@@ -568,7 +568,10 @@ function Actions({ actions, onChange, doc, variables, candidateTargets, pageId, 
 export function PrototypeLogicBuilder({ doc, event, pageId, ownerId: ownerIdProp, disabled: readOnly = false, onChange }: { doc: DesignDocument; event: Interaction; pageId?: string; ownerId?: string; disabled?: boolean; onChange: (a: PrototypeAction[]) => void }) {
   const { tr, locale } = useProfessionalDialogText()
   const [draft, setDraft] = useState(event.actions), [error, setError] = useState('')
-  useEffect(() => setDraft(event.actions), [event.actions])
+  useEffect(() => {
+    setDraft(event.actions)
+    setError('')
+  }, [event, event.actions, ownerIdProp])
   const ownerId = useMemo(() => {
     if (ownerIdProp) return ownerIdProp
     const direct = Object.entries(doc.prototype?.interactions || {}).find(([, events]) => events.includes(event))?.[0]

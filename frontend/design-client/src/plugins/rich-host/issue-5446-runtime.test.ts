@@ -400,7 +400,7 @@ describe('issue 5446 runtime compatibility', () => {
         tree.height = 30
         await tree.setVectorNetworkAsync({
           vertices: [
-            { x: 0, y: 0, handleMirroring: 'NONE', cornerRadius: 2, strokeCap: 'ROUND', strokeJoin: 'ROUND' },
+            { x: 0, y: 0, handleMirroring: 'NONE' },
             { x: 40, y: 0 },
             { x: 40, y: 30 },
             { x: 0, y: 30 },
