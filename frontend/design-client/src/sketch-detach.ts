@@ -4,11 +4,11 @@ import { cloneValue } from './draft'
 import { detachMissing } from './components'
 import type { Editor } from './engine'
 import { allParents, apply, inverse, multiply, worldMatrix } from './geometry'
-import { interfacePreference } from './interface-preference'
+import { interfacePreference, type InterfaceLocale } from './interface-preference'
 import { clearGridPlacement, clearNonLayoutSizing } from './layout-sizing'
 import type { ComponentInstance, DesignDocument, DesignNode, Matrix } from './model'
-import { isEffectivelyLocked } from './layer-lock'
-import { createProtectedNodeScope, protectedNodeReason, type ProtectedNodeScope } from './protected-node'
+import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason, type ProtectedNodeScope } from './protected-node'
 import { repeatAfterLocalTransform } from './repeat-transforms'
 import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 import { variantMembers } from './sketch-variants'
@@ -70,6 +70,7 @@ function selectedRoots(editor: Editor, ids: readonly string[], mode: SketchDetac
         readSketchNodeBinding(doc,root,'sketchForeignLibraryID') ||
         Object.values(doc.designSystem?.libraries ?? {}).some(lib => lib.componentIds.includes(root.id)))) return
     if (isEffectivelyLocked(doc, id, parents) || isEffectivelyLocked(doc, root.id, parents)) return
+    if (isEffectivelyHidden(doc, id, parents) || isEffectivelyHidden(doc, root.id, parents)) return
     roots.add(root.id)
   }
   const sources = new Set([...roots].filter(id => !!doc.nodes[id]?.component))
@@ -372,11 +373,22 @@ export function bindSketchDetachPrompt(editor:Editor, show:(prompt:SketchDetachP
   return () => { if (prompts.get(editor) === show) prompts.delete(editor) }
 }
 
+const DETACH_HISTORY_LABELS: Record<InterfaceLocale, { contents: string; component: string; instance: string }> = {
+  'zh-CN': { contents: '分离全部内容', component: '分离组件', instance: '分离实例' },
+  en: { contents: 'Detach All Contents', component: 'Detach Component', instance: 'Detach Instance' },
+}
+
+const DETACH_CONFIRM_UNAVAILABLE: Record<InterfaceLocale, string> = {
+  'zh-CN': '无法显示分离确认，请重新选择组件来源。',
+  en: 'The detach confirmation could not be shown. Select the source again.',
+}
+
 /** One history entry for the entire selection, including every placement
  * of a selected local source. Detaching a source keeps the frame in place. */
 export function detachSketchSymbols(editor: Editor, mode: SketchDetachMode, ids = editor.state.selection) {
-  if (interfacePreference.getSnapshot().uiMode !== 'sketch') return
-  const en = interfacePreference.getSnapshot().locale === 'en'
+  const { uiMode, locale } = interfacePreference.getSnapshot()
+  if (uiMode !== 'sketch') return
+  const en = locale === 'en'
   const roots = selectedRoots(editor, ids, mode)
   if (!roots) {
     const { doc, busy } = editor.state
@@ -388,7 +400,7 @@ export function detachSketchSymbols(editor: Editor, mode: SketchDetachMode, ids 
         const selected = doc.nodes[id]
         if (!selected?.component) continue
         if (protectedNodeReason(doc, id, protectedScope) !== null) continue
-        if (isEffectivelyLocked(doc, id, parents)) continue
+        if (isEffectivelyLocked(doc, id, parents) || isEffectivelyHidden(doc, id, parents)) continue
         directSources.add(id)
       }
       if (hasBlockedDependentInstances(doc, directSources, mode === 'contents', parents, protectedScope)) {
@@ -416,7 +428,8 @@ export function detachSketchSymbols(editor: Editor, mode: SketchDetachMode, ids 
       if (n.instance && !n.instanceOrigin && sources.has(n.instance.componentId)) placements.add(n.id)
     if (all) for (const id of sources) addNested(id)
   }
-  const label = all ? '分离全部内容' : sources.size ? '分离组件' : '分离实例'
+  const historyLabels = DETACH_HISTORY_LABELS[locale]
+  const label = all ? historyLabels.contents : sources.size ? historyLabels.component : historyLabels.instance
   const applyDetach = () => editor.change(label, doc => {
     for (const id of placements) detachPlacement(doc, before, id, all, sources)
     // A selected source can also occur inside another master. Its
@@ -438,10 +451,15 @@ export function detachSketchSymbols(editor: Editor, mode: SketchDetachMode, ids 
     }
   }, roots)
   if (!sources.size) return applyDetach()
+  const show = prompts.get(editor)
+  if (!show) {
+    editor.notify(DETACH_CONFIRM_UNAVAILABLE[locale], { key: 'sketchDetachConfirmationUnavailable' })
+    return
+  }
   const { version, page, selection } = editor.state
   const session = editor.sessionGeneration
   const single = sources.size === 1
-  prompts.get(editor)?.({
+  show({
     title: single
       ? (en ? 'Are you sure you want to remove this component source?' : '您确定要移除这个组件来源吗？')
       : (en ? 'Are you sure you want to remove these component sources?' : '您确定要移除这些组件来源吗？'),
@@ -512,11 +530,12 @@ export function sketchDeleteImpact(doc: DesignDocument, roots: readonly string[]
  * native menu all dispatch `delete`, so they share this guard. A selection with
  * no dependent instance keeps the direct delete path. */
 export function deleteSketchSelection(editor: Editor) {
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return
   if (interfacePreference.getSnapshot().uiMode !== 'sketch') { editor.remove(); return }
-  if (editor.readOnly) return
+  const before = editor.state.doc
+  if (isProtectedPage(before, editor.state.page)) return
   const roots = editor.topSelection()
   if (!roots.length) return
-  const before = editor.state.doc
   const impact = sketchDeleteImpact(before, roots)
   if (!impact.sources.length || !impact.instances.length) { editor.remove(); return }
   const { version, page, selection } = editor.state
@@ -548,8 +567,8 @@ export function deleteSketchSelection(editor: Editor) {
     confirm: en ? 'Delete' : '删除',
     remove() {
       const now = editor.state
-      if (editor.readOnly || editor.sessionGeneration !== session || now.version !== version || now.doc !== before ||
-          now.page !== page || now.selection.length !== selection.length ||
+      if (editor.readOnly || now.busy || editor.interactionActive || editor.sessionGeneration !== session || now.version !== version || now.doc !== before ||
+          now.page !== page || isProtectedPage(now.doc, now.page) || now.selection.length !== selection.length ||
           now.selection.some((id, index) => id !== selection[index]) ||
           interfacePreference.getSnapshot().uiMode !== 'sketch') {
         editor.notify(en ? 'The selection changed. Select the source again.' : '选区已变化，请重新选择组件来源。')
@@ -570,9 +589,11 @@ export function deleteSketchSelection(editor: Editor) {
  * would silently detach them, so keep the page (and every dependency) until
  * the user confirms. */
 export function deleteSketchPages(editor: Editor, pageIds: readonly string[], remove: () => void) {
-  if (editor.readOnly) return
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return
   const ids = [...new Set(pageIds)]
+  if (!ids.length) return
   const before = editor.state.doc
+  if (ids.some(id => isProtectedPage(before, id))) return
   const roots = ids.flatMap(id => before.pages.find(page => page.id === id)?.children ?? [])
   const impact = sketchDeleteImpact(before, roots)
   const en = interfacePreference.getSnapshot().locale === 'en'
@@ -612,8 +633,8 @@ export function deleteSketchPages(editor: Editor, pageIds: readonly string[], re
     confirm: en ? 'Delete' : '删除',
     remove() {
       const now = editor.state
-      if (editor.readOnly || editor.sessionGeneration !== session || now.version !== version || now.doc !== before ||
-          now.page !== page || now.selection.length !== selection.length ||
+      if (editor.readOnly || now.busy || editor.interactionActive || editor.sessionGeneration !== session || now.version !== version || now.doc !== before ||
+          now.page !== page || ids.some(id => isProtectedPage(now.doc, id)) || now.selection.length !== selection.length ||
           now.selection.some((id, index) => id !== selection[index]) ||
           interfacePreference.getSnapshot().uiMode !== 'sketch') {
         editor.notify(

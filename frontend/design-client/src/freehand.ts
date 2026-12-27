@@ -110,8 +110,10 @@ function formatFreehandUnit(value: number): string {
 }
 
 function foldAlphaHex(rgbHex: string, alphaHex: string): string {
+  const alphaByte = Number.parseInt(alphaHex, 16)
+  if (alphaByte === 255) return `#${rgbHex.toLowerCase()}`
   const channel = (offset: number) => formatFreehandUnit(Number.parseInt(rgbHex.slice(offset, offset + 2), 16) / 255)
-  const alpha = formatFreehandUnit(Number.parseInt(alphaHex, 16) / 255)
+  const alpha = formatFreehandUnit(alphaByte / 255)
   return `color(srgb ${channel(0)} ${channel(2)} ${channel(4)} / ${alpha})`
 }
 
@@ -138,7 +140,7 @@ export function normalizeFreehandColor(color: string): string | null {
     if (!parsed) return null
     if (
       parsed.space === 'srgb' &&
-      parsed.alpha === undefined &&
+      (parsed.alpha === undefined || Math.abs(parsed.alpha - 1) < 1e-6) &&
       parsed.rgb.every(c => c >= 0 && c <= 1 && Math.abs(c * 255 - Math.round(c * 255)) < 1e-6)
     ) {
       return formatHex([parsed.rgb[0] * 255, parsed.rgb[1] * 255, parsed.rgb[2] * 255])
@@ -309,11 +311,17 @@ function pencilEnds(
   tool: FreehandTool | undefined,
   settings: PencilSettings,
   uiMode?: 'figma' | 'sketch',
-): { cap: 'butt' | 'round' | 'square'; join: 'miter' | 'round' | 'bevel' } | undefined {
+): { cap?: 'butt' | 'round' | 'square'; join?: 'miter' | 'round' | 'bevel' } | undefined {
   if (tool === 'washi-tape') return { cap: 'square', join: 'bevel' }
-  if (tool !== 'pencil') return undefined
-  const sketch = uiMode === 'sketch'
-  return { cap: settings.cap ?? (sketch ? 'butt' : 'round'), join: settings.join ?? (sketch ? 'miter' : 'round') }
+  if (tool === 'pencil') {
+    const sketch = uiMode === 'sketch'
+    return { cap: settings.cap ?? (sketch ? 'butt' : 'round'), join: settings.join ?? (sketch ? 'miter' : 'round') }
+  }
+  if (settings.cap === undefined && settings.join === undefined) return undefined
+  return {
+    ...(settings.cap !== undefined ? { cap: settings.cap } : {}),
+    ...(settings.join !== undefined ? { join: settings.join } : {}),
+  }
 }
 const FREEHAND_DOT_NAMES = {
   en: { pencil: 'Pencil dot', brush: 'Brush dot', marker: 'Marker dot', 'washi-tape': 'Washi tape dot' },
@@ -331,9 +339,10 @@ export function freehandNode(
   zoom: number,
   tool?: FreehandTool,
   uiMode?: 'figma' | 'sketch',
-  locale: InterfaceLocale = 'zh-CN',
+  locale: InterfaceLocale = interfacePreference.getSnapshot().locale,
 ): DesignNode {
   const cap = settings.cap
+  const join = settings.join
   const messages = FREEHAND_MESSAGES[locale]
   // Persisted pencil settings survive document switches. Clamp old tools that
   // still hold 0.25 or 250 into the kernel's supported stroke range instead of
@@ -344,7 +353,8 @@ export function freehandNode(
     !color ||
     !Number.isFinite(settings.smoothing) || settings.smoothing < 0 ||
     !Number.isFinite(zoom) || zoom <= 0 ||
-    (cap !== undefined && cap !== 'butt' && cap !== 'round' && cap !== 'square')
+    (cap !== undefined && cap !== 'butt' && cap !== 'round' && cap !== 'square') ||
+    (join !== undefined && join !== 'miter' && join !== 'round' && join !== 'bevel')
   )
     throw new Error(messages.invalidSettings)
   const pressure = (tool === undefined || tool === 'brush') && settings.pressure
@@ -356,7 +366,11 @@ export function freehandNode(
   const rawOpacity = typeof settings.opacity === 'number' && Number.isFinite(settings.opacity) ? settings.opacity : defaultOpacity
   const opacity = Math.max(0, Math.min(1, rawOpacity))
   if (fitted.dotPressure !== null) {
-    const size = Math.max(0.01, width * fitted.dotPressure * 2)
+    const hasPressure = fitted.dotPressure > 0
+    const effectivePressure = hasPressure ? fitted.dotPressure : 0.05
+    const size = Math.max(hasPressure ? 0.01 : 0.5, width * effectivePressure * 2)
+    const dotOpacity = hasPressure ? opacity : (opacity > 0 ? Math.max(0.05, Math.min(opacity, 0.2)) : 0)
+    const dotEnds = pencilEnds(tool, settings, uiMode)
     if (tool === 'brush' && uiMode !== 'sketch' && isDrawBrushStyle(settings.style)) {
       const span = Math.max(1, size)
       const n = node('vector', fitted.origin.x - span / 2, fitted.origin.y - span / 2, span, span)
@@ -369,15 +383,11 @@ export function freehandNode(
         edges: [{ id: 'e0', from: 'v0', to: 'v1' }],
         fillRule: 'nonzero',
       }
-      n.opacity = fitted.dotPressure === 0 ? 0 : opacity
-      const dotEnds = pencilEnds(tool, settings, uiMode) ?? {
-        ...(cap ? { cap } : {}),
-        ...(settings.join ? { join: settings.join } : {}),
-      }
+      n.opacity = dotOpacity
       n.strokes = [
         {
           ...stroke(color, size),
-          ...dotEnds,
+          ...(dotEnds ?? {}),
           ...(pressure ? { widthProfile: [{ position: 0, left: 1, right: 1 }, { position: 1, left: 1, right: 1 }] } : {}),
         },
       ]
@@ -385,11 +395,12 @@ export function freehandNode(
       n.name = freehandDotName(tool, locale)
       return n
     }
-    const n = node('ellipse', fitted.origin.x - size / 2, fitted.origin.y - size / 2, size, size)
+    const dotKind = dotEnds?.cap === 'square' ? 'rectangle' : 'ellipse'
+    const n = node(dotKind, fitted.origin.x - size / 2, fitted.origin.y - size / 2, size, size)
     n.id = id
     n.name = freehandDotName(tool, locale)
     n.fills = [paint(color)]
-    n.opacity = fitted.dotPressure === 0 ? 0 : opacity
+    n.opacity = dotOpacity
     if (tool === 'washi-tape') n.effects = [{ ...effect('noise'), opacity: 0.12, amount: 0.45 }]
     n.strokes = []
     return n

@@ -1,12 +1,14 @@
 import { current, isDraft } from 'immer'
 import { cloneValue } from './draft'
 import type { Editor } from './engine'
+import type { ParentMap } from './geometry'
 import { defaultTextStyle, type DesignDocument, type DesignNode, type TextListStyle, type TextParagraph, type TextRun, type TextStyle } from './model'
 import { isGraphemeBoundaryAt } from './intl-text'
 import { applyWholeTextStyle, styleTextRange } from './text'
 import type { ShortcutAction } from './shortcut-profiles'
-import { interfacePreference, type UiMode } from './interface-preference'
-import { isEffectivelyLocked } from './layer-lock'
+import { interfacePreference, type InterfaceLocale, type UiMode } from './interface-preference'
+import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason, type ProtectedNodeScope } from './protected-node'
 import { detachSharedStyleFieldInDraft } from './shared-style-apply'
 import { unbindNodeProperties } from './node-bindings'
 
@@ -29,13 +31,56 @@ export function figmaTextCommandRepeats(command: FigmaTextCommand) {
     || command === 'decrease-letter-spacing' || command === 'increase-letter-spacing'
     || command === 'decrease-line-height' || command === 'increase-line-height'
 }
-const labels: Record<FigmaTextCommand, string> = {
-  'decrease-font-size': '调整字号', 'increase-font-size': '调整字号',
-  'decrease-font-weight': '调整字重', 'increase-font-weight': '调整字重',
-  'decrease-letter-spacing': '调整字距', 'increase-letter-spacing': '调整字距',
-  'decrease-line-height': '调整行高', 'increase-line-height': '调整行高',
-  'toggle-text-underline': '下划线', 'text-bullet-list': '项目符号列表', 'text-numbered-list': '编号列表',
-  'text-list-none': '清除列表',
+const COMMAND_LABELS: Record<InterfaceLocale, Record<FigmaTextCommand, string>> = {
+  'zh-CN': {
+    'decrease-font-size': '调整字号', 'increase-font-size': '调整字号',
+    'decrease-font-weight': '调整字重', 'increase-font-weight': '调整字重',
+    'decrease-letter-spacing': '调整字距', 'increase-letter-spacing': '调整字距',
+    'decrease-line-height': '调整行高', 'increase-line-height': '调整行高',
+    'toggle-text-underline': '下划线', 'text-bullet-list': '项目符号列表', 'text-numbered-list': '编号列表',
+    'text-list-none': '清除列表',
+  },
+  en: {
+    'decrease-font-size': 'Adjust Font Size', 'increase-font-size': 'Adjust Font Size',
+    'decrease-font-weight': 'Adjust Font Weight', 'increase-font-weight': 'Adjust Font Weight',
+    'decrease-letter-spacing': 'Adjust Letter Spacing', 'increase-letter-spacing': 'Adjust Letter Spacing',
+    'decrease-line-height': 'Adjust Line Height', 'increase-line-height': 'Adjust Line Height',
+    'toggle-text-underline': 'Toggle Underline', 'text-bullet-list': 'Bulleted List', 'text-numbered-list': 'Numbered List',
+    'text-list-none': 'Clear List',
+  },
+}
+const INDENT_LABELS: Record<InterfaceLocale, { increase: string; decrease: string; list: string }> = {
+  'zh-CN': { increase: '增加缩进', decrease: '减少缩进', list: '调整列表缩进' },
+  en: { increase: 'Increase Indentation', decrease: 'Decrease Indentation', list: 'Adjust List Indentation' },
+}
+function commandLabel(command: FigmaTextCommand): string {
+  return COMMAND_LABELS[interfacePreference.getSnapshot().locale][command]
+}
+function indentLabel(direction: 1 | -1): string {
+  const labels = INDENT_LABELS[interfacePreference.getSnapshot().locale]
+  return direction > 0 ? labels.increase : labels.decrease
+}
+function listIndentLabel(): string {
+  return INDENT_LABELS[interfacePreference.getSnapshot().locale].list
+}
+function normalizeRange(range: readonly [number, number]): readonly [number, number] {
+  return range[0] <= range[1] ? range : [range[1], range[0]]
+}
+function normalizeTextRange(range: 'all' | readonly [number, number]): 'all' | readonly [number, number] {
+  return range === 'all' ? 'all' : normalizeRange(range)
+}
+function canEditTextNode(
+  doc: DesignDocument,
+  pageId: string,
+  id: string,
+  parents: ParentMap,
+  scope: ProtectedNodeScope,
+): boolean {
+  if (isProtectedPage(doc, pageId)) return false
+  const target = doc.nodes[id]
+  if (!target || target.kind !== 'text' || target.locked) return false
+  if (isEffectivelyLocked(doc, id, parents) || isEffectivelyHidden(doc, id, parents)) return false
+  return protectedNodeReason(doc, id, scope) === null
 }
 const roundDesign = (value: number) => Math.round(value * 1e6) / 1e6
 function stepFontSize(size: number, delta: 1 | -1) {
@@ -74,7 +119,8 @@ function ensureStyle(node: DesignNode): TextStyle {
   return node.textStyle
 }
 function coversWholeText(node: DesignNode, range: readonly [number, number]) {
-  return range[0] === 0 && range[1] === node.text.length
+  const [start, end] = normalizeRange(range)
+  return start === 0 && end === node.text.length
 }
 export function paragraphSpans(text: string) {
   const spans: { start: number; end: number }[] = []
@@ -88,7 +134,7 @@ export function paragraphSpans(text: string) {
   return spans
 }
 function paragraphsOverlapping(node: DesignNode, range: readonly [number, number]) {
-  const [start, end] = range
+  const [start, end] = normalizeRange(range)
   const spans = paragraphSpans(node.text)
   if (start === end) {
     const found = [...spans].reverse().find(span => span.start <= start && start <= span.end)
@@ -203,7 +249,8 @@ function setNodeList(node: DesignNode, kind: TextListStyle | 'none') {
   return true
 }
 function setList(node: DesignNode, kind: TextListStyle | 'none', range: 'all' | readonly [number, number]) {
-  const spans = range === 'all' ? paragraphSpans(node.text) : paragraphsOverlapping(node, range)
+  const normalized = normalizeTextRange(range)
+  const spans = normalized === 'all' ? paragraphSpans(node.text) : paragraphsOverlapping(node, normalized)
   if (!spans.length) return false
   if (spans.length === paragraphSpans(node.text).length) return setNodeList(node, kind)
   const remove = kind === 'none' || spans.every(span => listKindAt(node, span.start) === kind)
@@ -230,11 +277,20 @@ function setList(node: DesignNode, kind: TextListStyle | 'none', range: 'all' | 
 export function exitListOnEmptyParagraph(node: DesignNode, offset: number): boolean {
   if (node.kind !== 'text' || node.locked) return false
   const spans = paragraphSpans(node.text)
-  const target = [...spans].reverse().find(span => span.start <= offset && offset <= span.end)
-  if (!target || target.start !== target.end) return false
+  let targetIndex = -1
+  for (let i = spans.length - 1; i >= 0; i--) {
+    if (spans[i].start <= offset && offset <= spans[i].end) {
+      targetIndex = i
+      break
+    }
+  }
+  if (targetIndex < 0) return false
+  const target = spans[targetIndex]
+  if (target.start !== target.end) return false
   const kind = listKindAt(node, target.start)
   if (!kind) return false
   if (spans.length === 1) return clearNodeList(node)
+  let changed = false
   const inheritedList = node.textStyle?.list
   const inheritedLevel = node.textStyle?.listLevel
   if (inheritedList) {
@@ -251,25 +307,37 @@ export function exitListOnEmptyParagraph(node: DesignNode, offset: number): bool
       })
     }
     if (node.textStyle) {
-      pruneIncompatibleListOptions(node.textStyle, undefined)
+      changed = pruneIncompatibleListOptions(node.textStyle, undefined) || changed
     }
   }
-  return true
+  if (listKindAt(node, target.start) !== undefined) {
+    const existing = runAt(node, target.start)?.paragraph
+    const breakSpan = targetIndex + 1 < spans.length
+      ? { start: target.start, end: spans[targetIndex + 1].start }
+      : targetIndex > 0
+        ? { start: spans[targetIndex - 1].end, end: target.start }
+        : null
+    if (breakSpan && breakSpan.start < breakSpan.end) {
+      changed = writeParagraph(node, breakSpan, { ...paragraphBase(node, existing), list: 'none' }) || changed
+    }
+  }
+  return changed && listKindAt(node, target.start) === undefined
 }
 
 export function setTextAlignment(node: DesignNode, align: TextStyle['align'], range: 'all' | readonly [number, number]) {
-  if (range === 'all' || coversWholeText(node, range)) {
+  const normalized = normalizeTextRange(range)
+  if (normalized === 'all' || coversWholeText(node, normalized)) {
     applyWholeTextStyle(node, { align })
     return
   }
-  for (const span of paragraphsOverlapping(node, range)) {
+  for (const span of paragraphsOverlapping(node, normalized)) {
     const previous = runAt(node, span.start)?.paragraph
     writeParagraph(node, span, { ...paragraphBase(node, previous), align })
   }
 }
 export function adjustListIndent(node: DesignNode, range: readonly [number, number], direction: 1 | -1) {
   if (node.kind !== 'text' || node.locked) return false
-  const targets = paragraphsOverlapping(node, range).filter(span => listKindAt(node, span.start))
+  const targets = paragraphsOverlapping(node, normalizeRange(range)).filter(span => listKindAt(node, span.start))
   if (!targets.length) return false
   if (paragraphSpans(node.text).length === 1 && !paragraphOverride(node)) {
     const style = node.textStyle
@@ -295,22 +363,21 @@ export function adjustListIndent(node: DesignNode, range: readonly [number, numb
 const TEXT_INDENT_STEP_PX = 16
 const TEXT_INDENT_MAX_PX = 10000
 
-/** Adjust indentation on a text node: indents/outdents list levels (0..4) for
- * list paragraphs, or adjusts paragraphIndent by ±16px for plain paragraphs. */
-export function adjustTextIndentation(
+function adjustTextIndentationKind(
   node: DesignNode,
   range: 'all' | readonly [number, number],
   direction: 1 | -1,
-): boolean {
+): 'list' | 'paragraph' | false {
   if (node.kind !== 'text' || node.locked) return false
-  const effectiveRange: readonly [number, number] = range === 'all' ? [0, node.text.length] : range
-  const spans = range === 'all' ? paragraphSpans(node.text) : paragraphsOverlapping(node, effectiveRange)
+  const normalized = normalizeTextRange(range)
+  const effectiveRange: readonly [number, number] = normalized === 'all' ? [0, node.text.length] : normalized
+  const spans = normalized === 'all' ? paragraphSpans(node.text) : paragraphsOverlapping(node, effectiveRange)
   if (!spans.length) return false
   if (spans.some(span => listKindAt(node, span.start) !== undefined)) {
-    return adjustListIndent(node, effectiveRange, direction)
+    return adjustListIndent(node, effectiveRange, direction) ? 'list' : false
   }
   const style = ensureStyle(node)
-  if (range === 'all' || coversWholeText(node, effectiveRange) || paragraphSpans(node.text).length <= 1) {
+  if (normalized === 'all' || coversWholeText(node, effectiveRange) || paragraphSpans(node.text).length <= 1) {
     const currentIndent = style.paragraphIndent ?? 0
     const nextIndent = Math.max(0, Math.min(TEXT_INDENT_MAX_PX, Math.round((currentIndent + direction * TEXT_INDENT_STEP_PX) * 100) / 100))
     if (nextIndent === currentIndent) return false
@@ -318,7 +385,7 @@ export function adjustTextIndentation(
     for (const run of node.textRuns ?? []) {
       if (run.paragraph) run.paragraph.indent = nextIndent
     }
-    return true
+    return 'paragraph'
   }
   let changed = false
   for (const span of spans) {
@@ -328,7 +395,17 @@ export function adjustTextIndentation(
     if (nextIndent === base.indent) continue
     changed = writeParagraph(node, span, { ...base, indent: nextIndent }) || changed
   }
-  return changed
+  return changed ? 'paragraph' : false
+}
+
+/** Adjust indentation on a text node: indents/outdents list levels (0..4) for
+ * list paragraphs, or adjusts paragraphIndent by ±16px for plain paragraphs. */
+export function adjustTextIndentation(
+  node: DesignNode,
+  range: 'all' | readonly [number, number],
+  direction: 1 | -1,
+): boolean {
+  return adjustTextIndentationKind(node, range, direction) !== false
 }
 
 export function commitTextIndentation(
@@ -338,19 +415,20 @@ export function commitTextIndentation(
   direction: 1 | -1,
 ): boolean {
   if (editor.readOnly || editor.state.busy || editor.interactionActive) return false
-  const { doc, version } = editor.state
-  const target = doc.nodes[nodeId]
-  if (!target || target.kind !== 'text' || target.locked || isEffectivelyLocked(doc, nodeId, editor.parentMap(doc))) return false
+  const { doc, page, version } = editor.state
+  const parents = editor.parentMap(doc)
+  const scope = createProtectedNodeScope(doc, parents)
+  if (!canEditTextNode(doc, page, nodeId, parents, scope)) return false
   const mode = interfacePreference.getSnapshot().uiMode
-  const label = direction > 0 ? '增加缩进' : '减少缩进'
+  const label = indentLabel(direction)
   editor.update([nodeId], (node, draft) => {
     if (mode === 'figma' && node.styleRefs?.textStyle) {
       const probe = probeTextNodeWithStyle(node, draft)
       if (!adjustTextIndentation(probe, range, direction)) return
       detachSharedStyleFieldInDraft(node, 'textStyle', draft)
     }
-    const changed = adjustTextIndentation(node, range, direction)
-    if (changed) {
+    const kind = adjustTextIndentationKind(node, range, direction)
+    if (kind === 'paragraph') {
       unbindNodeProperties(node, ['textStyle.paragraphIndent'])
     }
   }, label)
@@ -359,23 +437,26 @@ export function commitTextIndentation(
 
 export function applySelectionTextIndentation(editor: Editor, direction: 1 | -1): boolean {
   if (editor.readOnly || editor.state.busy || editor.interactionActive) return false
-  const { doc, selection, version } = editor.state
+  const { doc, page, selection, version } = editor.state
+  if (isProtectedPage(doc, page)) return false
   const parents = editor.parentMap(doc)
+  const scope = createProtectedNodeScope(doc, parents)
   const ids = selection.filter(id => {
     const target = doc.nodes[id]
-    return !!target && target.kind === 'text' && !isEffectivelyLocked(doc, id, parents)
+    return !!target && target.kind === 'text'
   })
   if (!ids.length) return false
+  if (editor.selectionSplitsLocked() || ids.some(id => !canEditTextNode(doc, page, id, parents, scope))) return false
   const mode = interfacePreference.getSnapshot().uiMode
-  const label = direction > 0 ? '增加缩进' : '减少缩进'
+  const label = indentLabel(direction)
   editor.update(ids, (node, draft) => {
     if (mode === 'figma' && node.styleRefs?.textStyle) {
       const probe = probeTextNodeWithStyle(node, draft)
       if (!adjustTextIndentation(probe, 'all', direction)) return
       detachSharedStyleFieldInDraft(node, 'textStyle', draft)
     }
-    const changed = adjustTextIndentation(node, 'all', direction)
-    if (changed) {
+    const kind = adjustTextIndentationKind(node, 'all', direction)
+    if (kind === 'paragraph') {
       unbindNodeProperties(node, ['textStyle.paragraphIndent'])
     }
   }, label)
@@ -431,8 +512,9 @@ function rangeUnderlined(node: DesignNode, start: number, end: number) {
   return false
 }
 function toggleUnderline(node: DesignNode, range: 'all' | readonly [number, number]) {
-  const start = range === 'all' ? 0 : range[0]
-  const end = range === 'all' ? node.text.length : range[1]
+  const normalized = normalizeTextRange(range)
+  const start = normalized === 'all' ? 0 : normalized[0]
+  const end = normalized === 'all' ? node.text.length : normalized[1]
   if (start === end) {
     if (!node.text.length) return false
     const span = caretSpan(node, start)
@@ -462,7 +544,8 @@ function caretSpan(node: DesignNode, offset: number): 'all' | readonly [number, 
   return gapStart < gapEnd ? [gapStart, gapEnd] : 'all'
 }
 function adjustSize(node: DesignNode, delta: 1 | -1, range: 'all' | readonly [number, number]) {
-  if (range === 'all' || coversWholeText(node, range)) {
+  const normalized = normalizeTextRange(range)
+  if (normalized === 'all' || coversWholeText(node, normalized)) {
     let changed = false
     const next = stepFontSize(node.fontSize, delta)
     if (next !== undefined) { node.fontSize = next; changed = true }
@@ -473,7 +556,7 @@ function adjustSize(node: DesignNode, delta: 1 | -1, range: 'all' | readonly [nu
     if (changed) unbindNodeProperties(node, ['fontSize'])
     return changed
   }
-  const [start, end] = range
+  const [start, end] = normalized
   if (start === end) return adjustSize(node, delta, caretSpan(node, start))
   return mapRange(node, start, end, piece => {
     const next = stepFontSize(piece.fontSize, delta)
@@ -481,7 +564,8 @@ function adjustSize(node: DesignNode, delta: 1 | -1, range: 'all' | readonly [nu
   })
 }
 function adjustWeight(node: DesignNode, delta: 1 | -1, range: 'all' | readonly [number, number]) {
-  if (range === 'all' || coversWholeText(node, range)) {
+  const normalized = normalizeTextRange(range)
+  if (normalized === 'all' || coversWholeText(node, normalized)) {
     let changed = false
     const next = stepWeight(node.textStyle?.weight ?? 400, delta)
     if (next !== undefined) { ensureStyle(node).weight = next; changed = true }
@@ -492,7 +576,7 @@ function adjustWeight(node: DesignNode, delta: 1 | -1, range: 'all' | readonly [
     if (changed) unbindNodeProperties(node, ['textStyle.weight'])
     return changed
   }
-  const [start, end] = range
+  const [start, end] = normalized
   if (start === end) return adjustWeight(node, delta, caretSpan(node, start))
   return mapRange(node, start, end, piece => {
     const next = stepWeight(piece.weight, delta)
@@ -500,7 +584,8 @@ function adjustWeight(node: DesignNode, delta: 1 | -1, range: 'all' | readonly [
   })
 }
 function adjustTracking(node: DesignNode, delta: 1 | -1, range: 'all' | readonly [number, number], mode: UiMode) {
-  if (range === 'all' || coversWholeText(node, range)) {
+  const normalized = normalizeTextRange(range)
+  if (normalized === 'all' || coversWholeText(node, normalized)) {
     let changed = false
     const next = stepTracking(node.textStyle?.letterSpacing ?? 0, node.fontSize, delta, mode)
     if (next !== undefined) { ensureStyle(node).letterSpacing = next; changed = true }
@@ -511,7 +596,7 @@ function adjustTracking(node: DesignNode, delta: 1 | -1, range: 'all' | readonly
     if (changed) unbindNodeProperties(node, ['textStyle.letterSpacing'])
     return changed
   }
-  const [start, end] = range
+  const [start, end] = normalized
   if (start === end) return adjustTracking(node, delta, caretSpan(node, start), mode)
   return mapRange(node, start, end, piece => {
     const next = stepTracking(piece.letter, piece.fontSize, delta, mode)
@@ -519,9 +604,15 @@ function adjustTracking(node: DesignNode, delta: 1 | -1, range: 'all' | readonly
   })
 }
 function adjustLine(node: DesignNode, delta: 1 | -1, range: 'all' | readonly [number, number], mode: UiMode = 'figma') {
-  if (range === 'all' || coversWholeText(node, range)) {
+  const normalized = normalizeTextRange(range)
+  if (normalized === 'all' || coversWholeText(node, normalized)) {
     let changed = false
     const savedRunLines = (node.textRuns ?? []).map(run => run.lineHeight)
+    const savedParagraphLineBounds = (node.textRuns ?? []).map(run =>
+      run.paragraph
+        ? { min: run.paragraph.minimumLineHeight, max: run.paragraph.maximumLineHeight }
+        : undefined,
+    )
     const style = node.textStyle
     const pixels = style?.lineHeightPixels
     if (pixels === undefined) {
@@ -541,23 +632,33 @@ function adjustLine(node: DesignNode, delta: 1 | -1, range: 'all' | readonly [nu
     }
     const runs = node.textRuns ?? []
     for (let i = 0; i < runs.length; i++) {
+      const run = runs[i]
+      const savedBounds = savedParagraphLineBounds[i]
+      if (run.paragraph && savedBounds) {
+        if (savedBounds.min === 0) run.paragraph.minimumLineHeight = 0
+        if (savedBounds.max === 0) run.paragraph.maximumLineHeight = 0
+      }
       const prevLine = savedRunLines[i]
       if (prevLine === undefined) continue
-      const run = runs[i]
       const runFontSize = run.fontSize ?? node.fontSize
       const runNext = stepLine(prevLine, runFontSize, delta)
       const effectiveLine = runNext ?? prevLine
       run.lineHeight = effectiveLine
       if (runNext !== undefined) changed = true
       if (run.paragraph) {
-        run.paragraph.minimumLineHeight = run.paragraph.maximumLineHeight =
-          Math.min(10000, Math.max(0, effectiveLine * runFontSize))
+        const pxLine = Math.min(10000, Math.max(0, effectiveLine * runFontSize))
+        if (savedBounds ? savedBounds.min > 0 : run.paragraph.minimumLineHeight > 0) {
+          run.paragraph.minimumLineHeight = pxLine
+        }
+        if (savedBounds ? savedBounds.max > 0 : run.paragraph.maximumLineHeight > 0) {
+          run.paragraph.maximumLineHeight = pxLine
+        }
       }
     }
     if (changed) unbindNodeProperties(node, ['textStyle.lineHeight'])
     return changed
   }
-  const [start, end] = range
+  const [start, end] = normalized
   if (start === end) return adjustLine(node, delta, caretSpan(node, start), mode)
   return mapRange(node, start, end, piece => {
     const next = stepLine(piece.line, piece.fontSize, delta)
@@ -565,14 +666,15 @@ function adjustLine(node: DesignNode, delta: 1 | -1, range: 'all' | readonly [nu
   })
 }
 function applyTextCommand(node: DesignNode, command: FigmaTextCommand, range: 'all' | readonly [number, number], mode: UiMode) {
-  if (command === 'text-bullet-list' || command === 'text-numbered-list') return setList(node, command === 'text-bullet-list' ? 'bullet' : 'ordered', range)
-  if (command === 'text-list-none') return setList(node, 'none', range)
-  if (command === 'toggle-text-underline') return toggleUnderline(node, range)
+  const normalized = normalizeTextRange(range)
+  if (command === 'text-bullet-list' || command === 'text-numbered-list') return setList(node, command === 'text-bullet-list' ? 'bullet' : 'ordered', normalized)
+  if (command === 'text-list-none') return setList(node, 'none', normalized)
+  if (command === 'toggle-text-underline') return toggleUnderline(node, normalized)
   const delta = deltaOf(command)
-  if (command.endsWith('font-size')) return adjustSize(node, delta, range)
-  if (command.endsWith('font-weight')) return adjustWeight(node, delta, range)
-  if (command.includes('letter-spacing')) return adjustTracking(node, delta, range, mode)
-  return adjustLine(node, delta, range, mode)
+  if (command.endsWith('font-size')) return adjustSize(node, delta, normalized)
+  if (command.endsWith('font-weight')) return adjustWeight(node, delta, normalized)
+  if (command.includes('letter-spacing')) return adjustTracking(node, delta, normalized, mode)
+  return adjustLine(node, delta, normalized, mode)
 }
 function probeTextNodeWithStyle(node: DesignNode, draft?: DesignDocument): DesignNode {
   const probe = cloneValue(isDraft(node) ? current(node) : node)
@@ -595,53 +697,62 @@ export function adjustTextNode(
   draft?: DesignDocument,
 ) {
   if (node.kind !== 'text' || node.locked) return false
+  const normalized = normalizeTextRange(range)
   if (mode === 'figma' && node.styleRefs?.textStyle) {
     const probe = probeTextNodeWithStyle(node, draft)
-    if (!applyTextCommand(probe, command, range, mode)) return false
+    if (!applyTextCommand(probe, command, normalized, mode)) return false
     detachSharedStyleFieldInDraft(node, 'textStyle', draft)
   }
-  return applyTextCommand(node, command, range, mode)
+  return applyTextCommand(node, command, normalized, mode)
 }
 function committed(editor: Editor, version: number) {
   return editor.state.version !== version
 }
 export function applyFigmaTextShortcut(editor: Editor, command: FigmaTextCommand) {
-  if (editor.state.busy || editor.interactionActive) return false
-  const doc = editor.state.doc
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return false
+  const { doc, page } = editor.state
+  if (isProtectedPage(doc, page)) return false
   const parents = editor.parentMap(doc)
+  const scope = createProtectedNodeScope(doc, parents)
   const ids = editor.state.selection.filter(id => {
     const node = doc.nodes[id]
     return !!node && node.kind === 'text'
   })
   if (!ids.length) return false
-  if (editor.selectionSplitsLocked() || ids.some(id => isEffectivelyLocked(doc, id, parents))) return false
+  if (editor.selectionSplitsLocked() || ids.some(id => !canEditTextNode(doc, page, id, parents, scope))) return false
   const version = editor.state.version
   const mode = interfacePreference.getSnapshot().uiMode
-  editor.update(ids, (node, draft) => { adjustTextNode(node, command, 'all', mode, draft) }, labels[command])
+  editor.update(ids, (node, draft) => { adjustTextNode(node, command, 'all', mode, draft) }, commandLabel(command))
   return committed(editor, version)
 }
 export function commitFigmaTextCommand(editor: Editor, id: string, command: FigmaTextCommand, range: readonly [number, number]) {
-  const node = editor.state.doc.nodes[id]
-  if (!node || node.kind !== 'text' || node.locked || editor.state.busy || editor.interactionActive) return false
-  if (isEffectivelyLocked(editor.state.doc, id, editor.parentMap())) return false
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return false
+  const { doc, page } = editor.state
+  const parents = editor.parentMap(doc)
+  const scope = createProtectedNodeScope(doc, parents)
+  if (!canEditTextNode(doc, page, id, parents, scope)) return false
   const mode = interfacePreference.getSnapshot().uiMode
   const version = editor.state.version
-  editor.update([id], (currentNode, draft) => { adjustTextNode(currentNode, command, range, mode, draft) }, labels[command])
+  const normalized = normalizeRange(range)
+  editor.update([id], (currentNode, draft) => { adjustTextNode(currentNode, command, normalized, mode, draft) }, commandLabel(command))
   return committed(editor, version)
 }
 export function commitListIndent(editor: Editor, id: string, range: readonly [number, number], direction: 1 | -1) {
-  const node = editor.state.doc.nodes[id]
-  if (!node || node.kind !== 'text' || node.locked || editor.state.busy || editor.interactionActive) return false
-  if (isEffectivelyLocked(editor.state.doc, id, editor.parentMap())) return false
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return false
+  const { doc, page } = editor.state
+  const parents = editor.parentMap(doc)
+  const scope = createProtectedNodeScope(doc, parents)
+  if (!canEditTextNode(doc, page, id, parents, scope)) return false
   const mode = interfacePreference.getSnapshot().uiMode
   const version = editor.state.version
+  const normalized = normalizeRange(range)
   editor.update([id], (currentNode, draft) => {
     if (mode === 'figma' && currentNode.styleRefs?.textStyle) {
       const probe = probeTextNodeWithStyle(currentNode, draft)
-      if (!adjustListIndent(probe, range, direction)) return
+      if (!adjustListIndent(probe, normalized, direction)) return
       detachSharedStyleFieldInDraft(currentNode, 'textStyle', draft)
     }
-    adjustListIndent(currentNode, range, direction)
-  }, '调整列表缩进')
+    adjustListIndent(currentNode, normalized, direction)
+  }, listIndentLabel())
   return committed(editor, version)
 }
