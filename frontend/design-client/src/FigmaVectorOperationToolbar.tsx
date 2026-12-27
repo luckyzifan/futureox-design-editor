@@ -1,6 +1,6 @@
-import { isPlainKey } from './modal-keyboard'
+import { isPlainKey, useModalEscape } from './modal-keyboard'
 import { NumericDraftControl, DraftSlider } from './NumericDraftControl'
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { AppSelect } from './AppSelect'
 import type { CanvasCamera } from './canvas-camera'
 import type { Editor } from './engine'
@@ -20,10 +20,13 @@ import { kernelSvgPaths } from './kernel/picking'
 
 type Preview = { amount: number; join: FigmaOffsetJoin; path?: string; matrix?: string; failed?: true }
 
+const isEnglishLocale = (locale: string | undefined) =>
+  typeof locale === 'string' && /^en(?:[-_]|$)/i.test(locale.trim())
+
 export function FigmaVectorOperationToolbar({ editor, view, locale, focusCanvas }: {
   editor: Editor
   view: CanvasCamera
-  locale: InterfaceLocale
+  locale: InterfaceLocale | (string & {})
   focusCanvas: () => void
 }) {
   const [open, setOpen] = useState<{ id: number; target: FigmaVectorOperationTarget } | null>(null)
@@ -50,16 +53,18 @@ function Operation({ editor, target, view, locale, onClose }: {
   editor: Editor
   target: FigmaVectorOperationTarget
   view: CanvasCamera
-  locale: InterfaceLocale
+  locale: InterfaceLocale | (string & {})
   onClose: () => void
 }) {
   const [raw, setRaw] = useState(String(target.defaultValue))
   const [join, setJoin] = useState<FigmaOffsetJoin>('round')
   const [preview, setPreview] = useState<Preview | null>(null)
   const [failed, setFailed] = useState(false)
+  const busy = useSyncExternalStore(editor.subscribe, () => editor.state.busy || editor.interactionActive)
   const first = useRef<HTMLInputElement>(null)
   const valueId = useId()
-  const label = (zh: string, en: string) => locale === 'en' ? en : zh
+  const en = isEnglishLocale(locale)
+  const label = (zh: string, text: string) => (en ? text : zh)
   const simplify = target.kind === 'simplify'
   const title = simplify ? label('简化矢量', 'Simplify vector') : label('偏移矢量', 'Offset vector')
   const field = simplify ? label('阈值', 'Threshold') : label('距离', 'Amount')
@@ -68,6 +73,7 @@ function Operation({ editor, target, view, locale, onClose }: {
   const extent = simplify ? 100 : Math.max(100, valid ? Math.abs(amount) : 0)
   const previewFailed = preview?.amount === amount && preview.join === join && preview.failed
   useLayoutEffect(() => { first.current?.focus({ preventScroll: true }) }, [])
+  useModalEscape(true, onClose)
   useEffect(() => {
     if (!valid) return
     const frame = requestAnimationFrame(() => {
@@ -109,7 +115,7 @@ function Operation({ editor, target, view, locale, onClose }: {
       }}
       onSubmit={event => {
         event.preventDefault()
-        if (!valid || previewFailed) return
+        if (!valid || previewFailed || busy) return
         try {
           const result = applyFigmaVectorOperation(editor, target, amount, join)
           if (result?.status === 'committed' || result?.status === 'unchanged') { onClose(); return }
@@ -141,7 +147,7 @@ function Operation({ editor, target, view, locale, onClose }: {
       </div>
       <div className="figma-vector-operation-actions">
         <button type="button" onClick={onClose}>{label('取消', 'Cancel')}</button>
-        <button type="submit" disabled={!valid || previewFailed}>{label('完成', 'Done')}</button>
+        <button type="submit" disabled={!valid || previewFailed || busy}>{label('完成', 'Done')}</button>
       </div>
       {(!valid || previewFailed || failed) && <span className="figma-vector-operation-status" role="alert">
         {!valid ? label('请输入有效的参数。', 'Enter a valid amount.')

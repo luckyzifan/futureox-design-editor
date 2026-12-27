@@ -24,6 +24,9 @@ const ROTATE_COPIES_LABEL = {
   'zh-CN': '旋转副本',
 } as const
 
+const resolveLocale = (locale: string | undefined): 'en' | 'zh-CN' =>
+  typeof locale === 'string' && /^en(?:[-_]|$)/i.test(locale.trim()) ? 'en' : 'zh-CN'
+
 /** Native Sketch 2025.1.3 Layer > Path > Rotate Copies asks for a copy count
  * and rotates copies around a center point. The sheet default is 6 copies,
  * producing 7 layers including the original, so the step is 360 / 7. The
@@ -335,7 +338,7 @@ export function applySketchRotateCopies(editor: Editor, target: SketchRotateCopi
   const hasMaskRoot = target.roots.some(id => !!target.document.nodes[id]?.mask)
   // Sketch keeps the original in the resulting selection with its copies.
   const selection: string[] = hasMaskRoot ? [] : [...target.roots]
-  const undoLabel = ROTATE_COPIES_LABEL[interfacePreference.getSnapshot().locale]
+  const undoLabel = ROTATE_COPIES_LABEL[resolveLocale(interfacePreference.getSnapshot().locale)]
   return editor.change(undoLabel, draft => {
     if (!hasMaskRoot) {
       for (let index = 1; index <= copies; index++) {

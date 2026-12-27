@@ -1,9 +1,12 @@
 import type { AnimationClip, AnimationTrack, Easing } from './animation'
 import { cloneValue } from './draft'
+import { allParents } from './geometry'
 import { isEffectivelyLocked } from './layer-lock'
 import type { DesignDocument, DesignNode, Stroke } from './model'
 import type { MotionAudioAsset, MotionAudioTrack } from './motion-audio'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { utf8ByteLength } from './shared/encoding'
+import { hasControlCharacters } from './shared/text'
 import { resourceLimits } from './resource-budget'
 
 export const MOTION_TRACKS_SCHEMA = 40
@@ -46,6 +49,38 @@ export type MotionTracks = {
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v)
+
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(++i)
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true
+    }
+  }
+  return false
+}
+
+const hasInvalidMotionChars = (value: string) => hasControlCharacters(value) || hasLoneSurrogate(value)
+
+function assertWritableMotionTarget(doc: DesignDocument, clip: AnimationClip, nodeId: string) {
+  if (isProtectedPage(doc, clip.pageId)) {
+    throw new Error('受保护页面上的图层不可编辑动效轨道')
+  }
+  const parents = allParents(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  if (protectedNodeReason(doc, nodeId, protectedScope) !== null) {
+    throw new Error('受保护页面或只读库中的图层不可编辑动效轨道')
+  }
+  if (doc.nodes[nodeId]?.instanceOrigin) {
+    throw new Error('组件实例内部生成的图层不可直接编辑动效轨道')
+  }
+  if (isEffectivelyLocked(doc, nodeId, parents)) {
+    throw new Error('动画图层已锁定，请先解锁')
+  }
+}
 
 export function validEasing(easing: unknown): easing is Easing {
   if (!isRecord(easing) || typeof easing.kind !== 'string') return false
@@ -144,11 +179,13 @@ export function sampleEasingValue(easing: Easing | undefined, progress: number, 
 
 export function samplePathTrim(track: PathTrimTrack | undefined, timeMs: number): [number, number] {
   const time = Number.isNaN(timeMs) ? 0 : timeMs
+  const clamp01 = (value: number, fallback: number): number =>
+    Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : fallback
   const sampleAxis = (keys: readonly TrimKeyframe[] | undefined, fallback: number): number => {
     if (!keys?.length) return fallback
-    if (time <= keys[0].timeMs) return keys[0].value
+    if (time <= keys[0].timeMs) return clamp01(keys[0].value, fallback)
     const last = keys[keys.length - 1]
-    if (time >= last.timeMs) return last.value
+    if (time >= last.timeMs) return clamp01(last.value, fallback)
     let lo = 1
     let hi = keys.length - 1
     while (lo < hi) {
@@ -159,7 +196,7 @@ export function samplePathTrim(track: PathTrimTrack | undefined, timeMs: number)
     const a = keys[lo - 1], b = keys[lo]
     const span = b.timeMs - a.timeMs
     const t = span > 0 ? sampleEasingValue(a.easing, (time - a.timeMs) / span, span) : 1
-    return Math.max(0, Math.min(1, a.value + (b.value - a.value) * t))
+    return clamp01(a.value + (b.value - a.value) * t, fallback)
   }
   return [sampleAxis(track?.start, 0), sampleAxis(track?.end, 1)]
 }
@@ -203,7 +240,7 @@ function hasNonCenteredVisibleStroke(strokes: readonly Stroke[]): boolean {
 }
 
 export function setTextAnimation(doc: DesignDocument, clip: AnimationClip, nodeId: string, effects: TextMotionEffect[]) {
-  if (isEffectivelyLocked(doc, nodeId)) throw new Error('动画图层已锁定，请先解锁')
+  assertWritableMotionTarget(doc, clip, nodeId)
   if (doc.nodes[nodeId]?.kind !== 'text') throw new Error('Text animation requires a text layer')
   if (effects.length) validateTextMotionEffects(effects)
   const motion = clip.motion ??= {}
@@ -251,8 +288,9 @@ export function validateMotionTracks(doc: DesignDocument) {
     if (entries.length > 0 && (doc.schemaVersion < MOTION_TRACKS_SCHEMA || entries.length > 64))
       throw new Error('Text animation style budget or schema exceeded')
     for (const [id, style] of entries) {
-      if (!id || utf8ByteLength(id) > 128 || !isRecord(style) ||
-        typeof style.name !== 'string' || !style.name.trim() || style.name.length > 200)
+      if (!id || utf8ByteLength(id) > 128 || hasInvalidMotionChars(id) || !isRecord(style) ||
+        typeof style.name !== 'string' || !style.name.trim() || style.name.length > 200 ||
+        hasInvalidMotionChars(style.name))
         throw new Error('Invalid text animation style identity')
       validateTextMotionEffects(style.effects)
     }
@@ -320,7 +358,7 @@ export function validateMotionTracks(doc: DesignDocument) {
       throw new Error('Motion audio track budget exceeded')
     let clipChars = 0
     for (const [id, asset] of assetEntries) {
-      if (!id || utf8ByteLength(id) > 128 || !isRecord(asset) ||
+      if (!id || utf8ByteLength(id) > 128 || hasInvalidMotionChars(id) || !isRecord(asset) ||
         typeof asset.format !== 'string' || !MOTION_AUDIO_FORMATS.has(asset.format) ||
         typeof asset.data !== 'string' || asset.data.length < 16 || asset.data.length > MAX_MOTION_AUDIO_ASSET_CHARS ||
         asset.data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(asset.data) ||
@@ -337,12 +375,14 @@ export function validateMotionTracks(doc: DesignDocument) {
     const audioIds = new Set<string>()
     const referencedAssets = new Set<string>()
     for (const track of audio) {
-      if (!isRecord(track) || typeof track.id !== 'string' || !track.id || track.id.length > 128 || audioIds.has(track.id) ||
+      if (!isRecord(track) || typeof track.id !== 'string' || !track.id || track.id.length > 128 ||
+        hasInvalidMotionChars(track.id) || audioIds.has(track.id) ||
         typeof track.assetId !== 'string' || !Object.hasOwn(audioAssets, track.assetId))
         throw new Error('Invalid motion audio track')
       audioIds.add(track.id)
       const asset = audioAssets[track.assetId]
       if (typeof track.name !== 'string' || !track.name.trim() || track.name.length > 255 ||
+        hasInvalidMotionChars(track.name) ||
         typeof track.startMs !== 'number' || !Number.isFinite(track.startMs) || track.startMs < 0 ||
         typeof track.offsetMs !== 'number' || !Number.isFinite(track.offsetMs) || track.offsetMs < 0 ||
         typeof track.durationMs !== 'number' || !Number.isFinite(track.durationMs) ||
@@ -388,7 +428,7 @@ export function supportsDrawOn(node: DesignNode | undefined) {
 }
 
 function trimTrack(doc: DesignDocument, clip: AnimationClip, nodeId: string) {
-  if (isEffectivelyLocked(doc, nodeId)) throw new Error('动画图层已锁定，请先解锁')
+  assertWritableMotionTarget(doc, clip, nodeId)
   const keyTrack = clip.tracks.find(candidate => candidate.nodeId === nodeId)
   if (!supportsPathTrim(doc.nodes[nodeId], keyTrack)) throw new Error('Path trim requires a vector path with a centered stroke')
   const motion = clip.motion ??= {}
@@ -417,6 +457,7 @@ export function recordPathTrim(doc: DesignDocument, clip: AnimationClip, nodeId:
 }
 
 export function drawOnPath(doc: DesignDocument, clip: AnimationClip, nodeId: string, easing: Easing) {
+  assertWritableMotionTarget(doc, clip, nodeId)
   if (!supportsDrawOn(doc.nodes[nodeId])) throw new Error('Draw on requires a single open path')
   const track = trimTrack(doc, clip, nodeId)
   delete track.start

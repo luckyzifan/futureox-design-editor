@@ -3,7 +3,11 @@ import { equalValue, peekChangedNodes } from './document-patch'
 import { emptySystem } from './design-system'
 import { sketchPageColor } from './sketch-page-color'
 import { remapInstance } from './components'
+import { interfacePreference } from './interface-preference'
 import { sketchInheritedCopyBindings } from './sketch-node-bindings'
+
+const resolveLocale = (locale: string | undefined): 'en' | 'zh-CN' =>
+  typeof locale === 'string' && /^en(?:[-_]|$)/i.test(locale.trim()) ? 'en' : 'zh-CN'
 
 export type SourceNodeEdit={patch:Record<string,unknown>;geometryScale?:[number,number];variantCatalog?:{properties:string;inactive?:string};exportBindings?:Record<string,string|null>}
 const SOURCE_EXPORT_BINDING_KEYS=['sketchExportFormatFields','sketchTrimTransparentPixels','exportGroupContentsOnly'] as const
@@ -134,7 +138,7 @@ export function sourceSceneEdits(before: DesignDocument, after: DesignDocument) 
     const old=before.nodes[id]
     if (!old?.instance || !node?.instance || old.instanceOrigin || node.instanceOrigin ||
         old.instance.componentId===node.instance.componentId) continue
-    const remapped=remapInstance(before,old.instance,node.instance.componentId,'zh-CN')
+    const remapped=remapInstance(before,old.instance,node.instance.componentId,resolveLocale(interfacePreference.getSnapshot().locale))
     if (!equalValue(remapped,node.instance)) throw Error(structureError)
     swaps.add(id)
   }
@@ -299,7 +303,7 @@ function authoredNodeView(
     if (fills.length !== normalized.fills.length) normalized.fills = fills
     if (!rootOverrides?.clip && normalized.clip === template.clip) normalized.clip = false
     if (!rootOverrides?.smoothing && normalized.smoothing === template.smoothing) normalized.smoothing = 0
-    if (!rootOverrides?.radii) normalized.radii = [0, 0, 0, 0]
+    if (!rootOverrides?.radii && equalValue(normalized.radii, template.radii)) normalized.radii = [0, 0, 0, 0]
     if (!rootOverrides?.strokes && equalValue(normalized.strokes, template.strokes)) normalized.strokes = []
     const metadata = doc.designSystem?.sketchContainers?.nodeMetadata as Metadata | undefined
     if (

@@ -36,7 +36,7 @@ function navigate(event: ReactKeyboardEvent<HTMLDetailsElement>) {
   event.preventDefault()
   event.stopPropagation()
   if (event.key === 'ArrowLeft') {
-    dismiss(group)
+    if (group !== root) dismiss(group)
     return
   }
   if (event.key === 'ArrowRight') {
@@ -74,7 +74,7 @@ const hoverDisclosure = {
 export function SketchFramePicker({ picker, current, locale, className, onSelect }: {
   picker: SketchFrameGroups
   current: string
-  locale: 'zh-CN' | 'en'
+  locale: 'zh-CN' | 'en' | (string & {})
   className?: string
   onSelect: (id: string) => void
 }) {
@@ -102,11 +102,12 @@ export function SketchFramePicker({ picker, current, locale, className, onSelect
       window.removeEventListener('keydown', escape)
     }
   }, [])
-  const en = locale === 'en'
+  const en = typeof locale === 'string' && /^en(?:[-_]|$)/i.test(locale.trim())
   const currentPage = picker.pages[0]
   const otherPages = picker.pages.slice(1)
   const label = en ? 'Preview frame' : '预览画框'
-  const frame = picker.pages.flatMap(group => group.frames).find(node => node.id === current)
+  const frame = picker.starts.find(node => node.id === current) ??
+    picker.pages.flatMap(group => group.frames).find(node => node.id === current)
   const choose = (id: string) => {
     const details = root.current
     if (details) collapse(details)

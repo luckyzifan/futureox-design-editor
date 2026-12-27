@@ -3,8 +3,9 @@ import { cloneValue } from './draft'
 import type { CommittedEditReceipt, Editor } from './engine'
 import { apply, inverse, multiply, tryInverse, worldMatrix } from './geometry'
 import { interfacePreference } from './interface-preference'
-import { isEffectivelyLocked } from './layer-lock'
+import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
 import type { DesignDocument, DesignNode, Matrix, Point } from './model'
+import { commitPendingEdits } from './pending-edits'
 import { translateProfessional } from './professional-dialog-messages'
 import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import {
@@ -41,24 +42,82 @@ export type QuadTransformCornerOptions =
   | boolean
   | { singleCorner?: boolean; metaKey?: boolean; ctrlKey?: boolean }
 
+const QUAD_TRANSFORM_MESSAGES = {
+  en: {
+    undoLabel: 'Quad Transform',
+    invalidCorners: 'Invalid transform corners.',
+    singularProjection: 'Perspective transform produced a singular projection.',
+    unsupportedPerspective: 'This layer cannot preserve a four-corner perspective transform; convert it to a solid straight-edged vector or use an affine transform.',
+    unsupportedPaint: 'Fills or strokes with gradients, images, or textures cannot use a four-corner perspective transform without changing appearance.',
+    previewUnavailable: 'Cannot preview transform right now.',
+  },
+  'zh-CN': {
+    undoLabel: '四角变换',
+    invalidCorners: '变换角点无效',
+    singularProjection: '透视变换出现奇异投影',
+    unsupportedPerspective: '此图层无法保留四角透视变换；请展开为纯色直边矢量，或使用仿射变换',
+    unsupportedPaint: '此填充或描边包含渐变、图片或材质，无法在不改变画面的情况下做四角透视',
+    previewUnavailable: '当前无法预览变换',
+  },
+} as const
+
+const resolveLocale = (locale: string | undefined): 'en' | 'zh-CN' =>
+  typeof locale === 'string' && /^en(?:[-_]|$)/i.test(locale.trim()) ? 'en' : 'zh-CN'
+
+const quadMessages = () => QUAD_TRANSFORM_MESSAGES[resolveLocale(interfacePreference.getSnapshot().locale)]
+
+function localizeQuadError(raw: string | undefined): string {
+  const msgs = quadMessages()
+  if (!raw) return msgs.previewUnavailable
+  const locale = resolveLocale(interfacePreference.getSnapshot().locale)
+  if (locale !== 'en') return raw
+  const zh = QUAD_TRANSFORM_MESSAGES['zh-CN']
+  if (raw === zh.invalidCorners) return msgs.invalidCorners
+  if (raw === zh.singularProjection) return msgs.singularProjection
+  if (raw === zh.unsupportedPerspective) return msgs.unsupportedPerspective
+  if (raw === zh.unsupportedPaint) return msgs.unsupportedPaint
+  if (raw === zh.previewUnavailable) return msgs.previewUnavailable
+  return translateProfessional(raw, locale)
+}
+
+type QuadTransformSession = {
+  state: QuadTransformState
+  dragging: boolean
+  // A Transform session owns one history transaction until Enter/Esc, so a
+  // pointer release alone never commits a transaction Esc can no longer roll back.
+  started: boolean
+  committedReceipt: CommittedEditReceipt | null
+  applyingSessionChange: boolean
+  editorUnsub: (() => void) | null
+}
+
 type Listener = () => void
 const listeners = new Set<Listener>()
-let state: QuadTransformState | null = null
-let dragging = false
-// A Transform session owns one history transaction until Enter/Esc, so a
-// pointer release alone never commits a transaction Esc can no longer roll back.
-let started = false
-let committedReceipt: CommittedEditReceipt | null = null
-let applyingSessionChange = false
-let editorUnsub: (() => void) | null = null
+const sessions = new WeakMap<Editor, QuadTransformSession>()
+const activeEditors: Editor[] = []
 
-function detachEditor() {
-  editorUnsub?.()
-  editorUnsub = null
+function detachSession(editor: Editor, session: QuadTransformSession) {
+  session.editorUnsub?.()
+  session.editorUnsub = null
+  if (sessions.get(editor) === session) sessions.delete(editor)
+  const index = activeEditors.lastIndexOf(editor)
+  if (index >= 0) activeEditors.splice(index, 1)
+}
+
+function setActiveEditor(editor: Editor) {
+  const index = activeEditors.lastIndexOf(editor)
+  if (index >= 0) activeEditors.splice(index, 1)
+  activeEditors.push(editor)
 }
 
 function emit() {
-  for (const listener of [...listeners]) listener()
+  for (const listener of [...listeners]) {
+    try {
+      listener()
+    } catch (error) {
+      void error
+    }
+  }
 }
 
 export function subscribeQuadTransform(listener: Listener) {
@@ -66,20 +125,33 @@ export function subscribeQuadTransform(listener: Listener) {
   return () => listeners.delete(listener)
 }
 
-export function quadTransformSnapshot() {
-  return state
+export function quadTransformSnapshot(editor?: Editor): QuadTransformState | null {
+  if (editor) return sessions.get(editor)?.state ?? null
+  const current = activeEditors[activeEditors.length - 1]
+  return current ? (sessions.get(current)?.state ?? null) : null
 }
 
-function live(editor: Editor) {
-  if (!state || state.session !== editor.sessionGeneration || state.document !== editor.state.doc.id || state.page !== editor.state.page) {
-    state = null
-    dragging = false
-    started = false
-    committedReceipt = null
-    detachEditor()
+function cancelSession(editor: Editor, session: QuadTransformSession, notify: boolean) {
+  session.dragging = false
+  const receipt = session.committedReceipt
+  const ownsPreview = session.started && !receipt && editor.interactionActive
+  session.started = false
+  session.committedReceipt = null
+  detachSession(editor, session)
+  if (receipt) editor.rollbackCommittedEdit(receipt)
+  else if (ownsPreview) editor.cancel()
+  if (notify) emit()
+}
+
+function live(editor: Editor): QuadTransformSession | null {
+  const session = sessions.get(editor)
+  if (!session) return null
+  const current = session.state
+  if (current.session !== editor.sessionGeneration || current.document !== editor.state.doc.id || current.page !== editor.state.page) {
+    cancelSession(editor, session, false)
     return null
   }
-  return state
+  return session
 }
 
 export function isQuadTransformActive(editor: Editor): boolean {
@@ -181,17 +253,21 @@ function normalizePerspectiveAnimationOrientation(
 /** Sketch `Layer > Transform` (⌃⌘T). The handles start at the selected
  * layer(s) authored corners; the first drag begins one isolated history transaction. */
 export function requestQuadTransform(editor: Editor): boolean {
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return false
+  if (!commitPendingEdits(editor)) return false
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return false
   const rawSelected = [...new Set(editor.state.selection)]
-  if (!rawSelected.length || editor.readOnly || editor.state.busy || editor.interactionActive) return false
+  if (!rawSelected.length) return false
   const doc = editor.state.doc
   if (isProtectedPage(doc, editor.state.page)) return false
   const parents = editor.parentMap(doc)
   const protectedScope = createProtectedNodeScope(doc, parents)
-  // Reject missing, protected, or locked explicit targets atomically before deduplicating
+  // Reject missing, hidden, protected, or locked explicit targets atomically before deduplicating
   // so mixed locked+unlocked selections never silently drop the locked layer.
   for (const id of rawSelected) {
     const node = doc.nodes[id]
     if (!node || node.locked || isEffectivelyLocked(doc, id, parents) ||
+        isEffectivelyHidden(doc, id, parents) ||
         protectedNodeReason(doc, id, protectedScope) !== null) return false
   }
   // Deduplicate descendants covered by a selected ancestor so parent+child dual
@@ -200,7 +276,7 @@ export function requestQuadTransform(editor: Editor): boolean {
   if (!selected.length) return false
   for (const id of selected) {
     const node = doc.nodes[id]
-    if (!node || !node.visible || node.kind === 'slice' || node.kind === 'section' ||
+    if (!node || !node.visible || isEffectivelyHidden(doc, id, parents) || node.kind === 'slice' || node.kind === 'section' ||
         node.instanceOrigin || node.locked) return false
     if (isEffectivelyLocked(doc, id, parents) || protectedNodeReason(doc, id, protectedScope) !== null) return false
     if (hasLockedDescendant(doc, id)) return false
@@ -212,6 +288,7 @@ export function requestQuadTransform(editor: Editor): boolean {
   const initialAnimations = selected.some(id => hasTrackedAnimation(doc, id))
     ? cloneValue(doc.animations)
     : undefined
+  let nextState: QuadTransformState
   try {
     if (selected.length === 1) {
       const id = selected[0]
@@ -225,7 +302,7 @@ export function requestQuadTransform(editor: Editor): boolean {
         return false
       }
       const initialNode = structuredClone(doc.nodes[id])
-      state = {
+      nextState = {
         id, session: editor.sessionGeneration, document: doc.id, page: editor.state.page,
         parentMatrix, toParent, corners, initialCorners: corners,
         entries: [{ id, initialNode, corners, fromSession: IDENTITY }],
@@ -256,7 +333,7 @@ export function requestQuadTransform(editor: Editor): boolean {
       if (!Number.isFinite(unionWidth) || !Number.isFinite(unionHeight) || !(unionWidth > 1e-6) || !(unionHeight > 1e-6)) {
         return false
       }
-      state = {
+      nextState = {
         id: selected[0], session: editor.sessionGeneration, document: doc.id, page: editor.state.page,
         parentMatrix, toParent, corners: initialCorners, initialCorners, entries,
         initialNode: entries[0].initialNode,
@@ -267,18 +344,33 @@ export function requestQuadTransform(editor: Editor): boolean {
     void error
     return false
   }
-  dragging = false
-  started = false
-  committedReceipt = null
-  detachEditor()
-  editorUnsub = editor.subscribe(() => {
-    if (!state || applyingSessionChange) { if (!state) detachEditor(); return }
-    const stale = state.session !== editor.sessionGeneration ||
-      state.document !== editor.state.doc.id ||
-      state.page !== editor.state.page ||
-      !state.entries.every(entry => !!editor.state.doc.nodes[entry.id]) ||
-      (committedReceipt !== null && editor.state.version !== committedReceipt.revision)
-    if (stale || (started && !committedReceipt && !editor.interactionActive)) {
+  const previous = sessions.get(editor)
+  if (previous) cancelSession(editor, previous, false)
+  const session: QuadTransformSession = {
+    state: nextState,
+    dragging: false,
+    started: false,
+    committedReceipt: null,
+    applyingSessionChange: false,
+    editorUnsub: null,
+  }
+  sessions.set(editor, session)
+  setActiveEditor(editor)
+  session.editorUnsub = editor.subscribe(() => {
+    if (sessions.get(editor) !== session || session.applyingSessionChange) {
+      if (sessions.get(editor) !== session) {
+        session.editorUnsub?.()
+        session.editorUnsub = null
+      }
+      return
+    }
+    const current = session.state
+    const stale = current.session !== editor.sessionGeneration ||
+      current.document !== editor.state.doc.id ||
+      current.page !== editor.state.page ||
+      !current.entries.every(entry => !!editor.state.doc.nodes[entry.id]) ||
+      (session.committedReceipt !== null && editor.state.version !== session.committedReceipt.revision)
+    if (stale || (session.started && !session.committedReceipt && !editor.interactionActive)) {
       cancelQuadTransform(editor)
     }
   })
@@ -305,17 +397,17 @@ function quadTransformPatches(current: QuadTransformState, corners: Quad): Recor
   const width = current.initialCorners[1].x - origin.x
   const height = current.initialCorners[2].y - origin.y
   if (!(width > 0) || !(height > 0)) {
-    throw new Error(translateProfessional('变换角点无效', interfacePreference.getSnapshot().locale))
+    throw new Error(quadMessages().invalidCorners)
   }
   const affine = quadAffine(width, height, corners)
   const homography = affine ? null : unitQuadHomography(corners)
   if (!affine && !homography) {
-    throw new Error('此图层无法保留四角透视变换；请展开为纯色直边矢量，或使用仿射变换')
+    throw new Error(quadMessages().unsupportedPerspective)
   }
   const mapPoint = (point: Point): Point => {
     const local = { x: point.x - origin.x, y: point.y - origin.y }
     if (affine) return apply(affine, local)
-    if (!homography) throw new Error('此图层无法保留四角透视变换；请展开为纯色直边矢量，或使用仿射变换')
+    if (!homography) throw new Error(quadMessages().unsupportedPerspective)
     return projectUnit(homography, local.x / width, local.y / height)
   }
   const patches: Record<string, Partial<DesignNode>> = {}
@@ -354,16 +446,17 @@ function applyQuadDraft(
   }
 }
 
-function editableSession(editor: Editor) {
-  const current = live(editor)
-  if (current && (editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page))) {
+function editableSession(editor: Editor): QuadTransformSession | null {
+  const session = live(editor)
+  if (session && (editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page))) {
     cancelQuadTransform(editor)
     return null
   }
-  return current
+  return session
 }
 
-function applyQuadCorners(editor: Editor, current: QuadTransformState, corners: Quad) {
+function applyQuadCorners(editor: Editor, session: QuadTransformSession, corners: Quad) {
+  const current = session.state
   if (!current.entries.every(entry => !!editor.state.doc.nodes[entry.id])) return
   // Always recompute homography from the session's initial undistorted geometry
   // so subsequent corner drags never compound distortion (#4944).
@@ -371,7 +464,7 @@ function applyQuadCorners(editor: Editor, current: QuadTransformState, corners: 
   try {
     patches = quadTransformPatches(current, corners)
   } catch (error) {
-    state = { ...current, error: error instanceof Error ? error.message : String(error) }
+    session.state = { ...current, error: localizeQuadError(error instanceof Error ? error.message : String(error)) }
     emit()
     return
   }
@@ -380,79 +473,85 @@ function applyQuadCorners(editor: Editor, current: QuadTransformState, corners: 
   // amendable single history receipt so live preview and Enter commit stay 100%
   // consistent while Esc rolls back atomically via `rollbackCommittedEdit` (#7490).
   const needsAnimatedDocumentEdit =
-    committedReceipt !== null ||
+    session.committedReceipt !== null ||
     current.entries.some(entry => {
       const nextKind = patches[entry.id]?.kind
       return nextKind !== undefined &&
         nextKind !== entry.initialNode.kind &&
         hasTrackedAnimation(editor.state.doc, entry.id)
     })
+  const undoLabel = quadMessages().undoLabel
   if (needsAnimatedDocumentEdit) {
     if (editor.state.busy) return
-    applyingSessionChange = true
+    session.applyingSessionChange = true
     try {
-      if (started && !committedReceipt && editor.interactionActive) {
+      if (session.started && !session.committedReceipt && editor.interactionActive) {
         const commitRes = editor.commit()
         if (commitRes?.status === 'rejected') {
-          state = { ...current, error: commitRes.message || editor.state.message || '当前无法预览变换' }
+          session.state = { ...current, error: localizeQuadError(commitRes.message || editor.state.message) }
           emit()
           return
         }
         const nextCommitReceipt = commitRes ? editor.committedEditReceipt(commitRes) : null
-        if (nextCommitReceipt) committedReceipt = nextCommitReceipt
+        if (nextCommitReceipt) session.committedReceipt = nextCommitReceipt
       }
       if (editor.interactionActive) return
       const res = editor.change(
-        '四角变换',
+        undoLabel,
         draft => applyQuadDraft(draft, current, patches, true),
         undefined,
         undefined,
         'user',
         'other',
         undefined,
-        committedReceipt ?? false,
+        session.committedReceipt ?? false,
       )
       if (!res || res.status === 'rejected') {
-        state = { ...current, error: (res && typeof res === 'object' ? res.message : undefined) || editor.state.message || '当前无法预览变换' }
+        session.state = {
+          ...current,
+          error: localizeQuadError((res && typeof res === 'object' ? res.message : undefined) || editor.state.message),
+        }
         emit()
         return
       }
       const nextReceipt = editor.committedEditReceipt(res)
-      if (nextReceipt) committedReceipt = nextReceipt
-      started = true
-      dragging = true
-      state = { ...current, corners, error: undefined }
+      if (nextReceipt) session.committedReceipt = nextReceipt
+      session.started = true
+      session.dragging = true
+      session.state = { ...current, corners, error: undefined }
       emit()
     } finally {
-      applyingSessionChange = false
+      session.applyingSessionChange = false
     }
     return
   }
-  if (!dragging) {
+  if (!session.dragging) {
     if (editor.state.busy) return
-    if (!started) {
+    if (!session.started) {
       if (editor.interactionActive) return
-      editor.begin('四角变换')
-      started = editor.interactionActive
-      if (!started) return
+      editor.begin(undoLabel)
+      session.started = editor.interactionActive
+      if (!session.started) return
     } else if (!editor.interactionActive) {
       // The transaction disappeared (cancel/undo/session change); never
       // preview a ghost transform against an unowned draft.
-      state = null
-      started = false
-      committedReceipt = null
-      detachEditor()
+      session.started = false
+      session.committedReceipt = null
+      detachSession(editor, session)
       emit()
       return
     }
-    dragging = true
+    session.dragging = true
   }
   if (!editor.preview(patches)) {
-    state = { ...current, error: editor.state.busy ? '当前无法预览变换' : (editor.state.message || '当前无法预览变换') }
+    session.state = {
+      ...current,
+      error: editor.state.busy ? quadMessages().previewUnavailable : localizeQuadError(editor.state.message),
+    }
     emit()
     return
   }
-  state = { ...current, corners, error: undefined }
+  session.state = { ...current, corners, error: undefined }
   emit()
 }
 
@@ -462,87 +561,83 @@ export function moveQuadCorner(
   parentPoint: Point,
   options?: QuadTransformCornerOptions,
 ) {
-  const current = editableSession(editor)
-  if (!current || index < 0 || index > 3 || !Number.isFinite(parentPoint.x) || !Number.isFinite(parentPoint.y)) return
+  const session = editableSession(editor)
+  if (!session || index < 0 || index > 3 || !Number.isFinite(parentPoint.x) || !Number.isFinite(parentPoint.y)) return
   const singleCorner = typeof options === 'boolean'
     ? options
     : !!(options?.singleCorner || options?.metaKey || options?.ctrlKey)
   const corners = singleCorner
-    ? movedQuadCorner(current.corners, index, parentPoint)
-    : movedQuad(current.corners, index, parentPoint)
-  applyQuadCorners(editor, current, corners)
+    ? movedQuadCorner(session.state.corners, index, parentPoint)
+    : movedQuad(session.state.corners, index, parentPoint)
+  applyQuadCorners(editor, session, corners)
 }
 
 export function moveQuadEdge(editor: Editor, index: number, parentPoint: Point) {
-  const current = editableSession(editor)
-  if (!current || index < 0 || index > 3 || !Number.isFinite(parentPoint.x) || !Number.isFinite(parentPoint.y)) return
-  const corners = movedQuadEdge(current.corners, index, parentPoint)
-  applyQuadCorners(editor, current, corners)
+  const session = editableSession(editor)
+  if (!session || index < 0 || index > 3 || !Number.isFinite(parentPoint.x) || !Number.isFinite(parentPoint.y)) return
+  const corners = movedQuadEdge(session.state.corners, index, parentPoint)
+  applyQuadCorners(editor, session, corners)
 }
 
 /** Pointer release ends one drag, but the session transaction stays open so
  * Enter can commit and Esc can roll every drag back. */
 export function finishQuadDrag(editor: Editor) {
-  if (!dragging) return
-  dragging = false
+  const session = sessions.get(editor)
+  if (!session?.dragging) return
+  session.dragging = false
   emit()
 }
 
 export function cancelQuadTransform(editor: Editor) {
-  dragging = false
-  const receipt = committedReceipt
-  const ownsPreview = started && !receipt && editor.interactionActive
-  started = false
-  committedReceipt = null
-  state = null
-  detachEditor()
-  if (receipt) editor.rollbackCommittedEdit(receipt)
-  else if (ownsPreview) editor.cancel()
-  emit()
+  const session = sessions.get(editor)
+  if (!session) return
+  cancelSession(editor, session, true)
 }
 
 /** Finish the visible session on Enter: commit the owned transaction once. */
 export function endQuadTransform(editor: Editor) {
-  const current = editableSession(editor)
-  if (!current) return
+  const session = editableSession(editor)
+  if (!session) return
+  const current = session.state
   if (editor.state.busy) {
-    state = { ...current, error: translateProfessional('当前无法预览变换', interfacePreference.getSnapshot().locale) }
+    session.state = { ...current, error: quadMessages().previewUnavailable }
     emit()
     return
   }
-  dragging = false
-  const receipt = committedReceipt
-  const ownsPreview = started && !receipt && editor.interactionActive
+  session.dragging = false
+  const receipt = session.committedReceipt
+  const ownsPreview = session.started && !receipt && editor.interactionActive
   if (ownsPreview) {
     const needsPostRebase = current.entries.some(entry => hasTrackedAnimation(editor.state.doc, entry.id))
     if (needsPostRebase) {
       let patches: Record<string, Partial<DesignNode>> | undefined
       try {
         patches = quadTransformPatches(current, current.corners)
-      } catch {
+      } catch (error) {
+        void error
         patches = undefined
       }
       if (patches) {
         const finalPatches = patches
-        applyingSessionChange = true
+        session.applyingSessionChange = true
         let commitRes: ReturnType<Editor['commit']>
         let commitReceipt: CommittedEditReceipt | null = null
         try {
           commitRes = editor.commit()
           commitReceipt = (commitRes ? editor.committedEditReceipt(commitRes) : null) ?? null
         } finally {
-          applyingSessionChange = false
+          session.applyingSessionChange = false
         }
         if (commitRes?.status === 'rejected') {
-          state = { ...current, error: commitRes.message || editor.state.message || '当前无法预览变换' }
+          session.state = { ...current, error: localizeQuadError(commitRes.message || editor.state.message) }
           emit()
           return
         }
         if (commitRes?.status === 'committed') {
-          applyingSessionChange = true
+          session.applyingSessionChange = true
           try {
             editor.change(
-              '四角变换',
+              quadMessages().undoLabel,
               draft => applyQuadDraft(draft, current, finalPatches, true),
               undefined,
               undefined,
@@ -552,35 +647,33 @@ export function endQuadTransform(editor: Editor) {
               commitReceipt ?? true,
             )
           } finally {
-            applyingSessionChange = false
+            session.applyingSessionChange = false
           }
         }
-        started = false
-        committedReceipt = null
-        state = null
-        detachEditor()
+        session.started = false
+        session.committedReceipt = null
+        detachSession(editor, session)
         emit()
         return
       }
     }
-    started = false
-    committedReceipt = null
-    state = null
-    detachEditor()
+    session.started = false
+    session.committedReceipt = null
+    detachSession(editor, session)
     editor.commit()
     emit()
     return
   }
-  started = false
-  committedReceipt = null
-  state = null
-  detachEditor()
+  session.started = false
+  session.committedReceipt = null
+  detachSession(editor, session)
   emit()
 }
 
 export function quadTransformWorldPoint(editor: Editor, point: Point): Point {
-  const current = live(editor)
-  if (!current) return point
+  const session = live(editor)
+  if (!session) return point
+  const current = session.state
   return {
     x: current.parentMatrix[0] * point.x + current.parentMatrix[2] * point.y + current.parentMatrix[4],
     y: current.parentMatrix[1] * point.x + current.parentMatrix[3] * point.y + current.parentMatrix[5],

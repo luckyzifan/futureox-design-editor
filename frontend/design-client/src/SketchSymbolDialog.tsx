@@ -6,7 +6,7 @@ import { AppSelect } from './AppSelect'
 import { AppSuggestionInput } from './AppSuggestionInput'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
-import { modalKeyDown, primaryBackdropPress, useModalOwnership } from './modal-keyboard'
+import { modalKeyDown, primaryBackdropPress, useModalEscape, useModalOwnership } from './modal-keyboard'
 import { commitPendingEdits } from './pending-edits'
 import { realPages } from './fig-document'
 import { sketchComponentEntries } from './sketch-variants'
@@ -20,10 +20,11 @@ export function SketchSymbolDialog({ editor, target, onClose }: {
   editor: Editor; target: SketchSymbolTarget; onClose: () => void
 }) {
   const { locale } = useInterfacePreferences()
-  const en = locale === 'en'
+  const en = typeof locale === 'string' && /^en(?:[-_]|$)/i.test(locale.trim())
   const title = en ? 'Create Component' : '创建组件'
   const dialog = useRef<HTMLElement>(null), input = useRef<HTMLInputElement>(null)
   const readOnly = useEditorReadOnly(editor)
+  const busy = useSyncExternalStore(editor.subscribe, () => editor.state.busy || editor.interactionActive)
   const doc = useSyncExternalStore(editor.subscribe, () => editor.authoredDocument)
   const missingTarget = !target.ids.length || target.ids.some(id => !doc.nodes[id])
   const [name, setName] = useState(target.ids.length === 1 ? doc.nodes[target.ids[0]]?.name ?? '' : (en ? 'Component' : '组件'))
@@ -49,6 +50,7 @@ export function SketchSymbolDialog({ editor, target, onClose }: {
   const [error, setError] = useState('')
   const groups = [...new Set(sketchComponentEntries(doc).map(({ name }) => name.split('/').slice(0, -1).join('/')).filter(Boolean))]
   useModalOwnership(dialog, input)
+  useModalEscape(true, onClose)
   const ownsSelection = () => {
     const ids = sketchSymbolSelection(editor)
     return !editor.readOnly && !missingTarget && !editor.state.busy && !editor.interactionActive && editor.state.doc.id === target.documentId &&
@@ -141,7 +143,7 @@ export function SketchSymbolDialog({ editor, target, onClose }: {
           {error && <p role="alert">{error}</p>}
           <div className="sketch-dialog-actions">
             <button type="button" className="dialog-btn" onClick={onClose}>{en ? 'Cancel' : '取消'}</button>
-            <button type="submit" className="dialog-btn primary" disabled={readOnly || missingTarget || (!multiple && !name.trim())}>{en ? 'Create' : '创建'}</button>
+            <button type="submit" className="dialog-btn primary" disabled={readOnly || busy || missingTarget || (!multiple && !name.trim())}>{en ? 'Create' : '创建'}</button>
           </div>
         </form>
       </section>

@@ -9,6 +9,7 @@ import { protectedPageIds } from './fig-document'
 import { interfacePreference } from './interface-preference'
 import { commitPendingEdits } from './pending-edits'
 import { immutableDocument } from './immutable-document'
+import { hasControlCharacters } from './shared/text'
 
 export type ColorChoice = { color: string; opacity: number; variable?: string }
 export type DocumentColorChoice = { key: string; color: string; label: string; variable?: string }
@@ -23,6 +24,22 @@ const FIND_COLOR_MESSAGES = {
     sourceColorChanged: '原始图层颜色已变化',
   },
 } as const
+
+const resolveLocale = (locale: string | undefined): 'en' | 'zh-CN' =>
+  typeof locale === 'string' && /^en(?:[-_]|$)/i.test(locale.trim()) ? 'en' : 'zh-CN'
+
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(++i)
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true
+    }
+  }
+  return false
+}
 
 /** Readable label for a document color choice (#3591, #3593): keep stored
  * colors untouched, but show authored sRGB color(srgb ...) values as hex,
@@ -457,7 +474,11 @@ export function colorPlan(doc:DesignDocument, options:FindColorOptions) {
     if(item.variable && (!system || !variableAcceptsColor(system, item.variable, item.color))) return {changes,skipped}
   }
   const replace={...replacement,color:canonicalReplaceColor(replacement.color,space)}
-  if(options.create!==undefined && (!options.create.trim()||options.create.length>120||replace.variable)) return {changes,skipped}
+  if (
+    options.create !== undefined &&
+    (!options.create.trim() || options.create.length > 120 ||
+      hasControlCharacters(options.create) || hasLoneSurrogate(options.create) || replace.variable)
+  ) return { changes, skipped }
   const makeBinding=!!(replace.variable||options.create)
   const src=rgba(find.color,space), dst=rgba(replace.color,space)
   let projection: ColorPlanProjection
@@ -510,7 +531,7 @@ export function replaceDocumentColors(editor:Editor, snapshot:DesignDocument, op
     fields.set(row.path,row.next)
     byLayer.set(row.id,fields)
   }
-  const messages = FIND_COLOR_MESSAGES[interfacePreference.getSnapshot().locale]
+  const messages = FIND_COLOR_MESSAGES[resolveLocale(interfacePreference.getSnapshot().locale)]
   return editor.change(messages.undoLabel,draft=>{
     const created=options.create && createSketchSwatch(draft,options.create,canonicalReplaceColor(normalizedInput(options.replace.color),draft.colorManagement?.documentSpace ?? 'srgb'))
     for(const [id,fields] of byLayer){
