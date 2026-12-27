@@ -5,6 +5,23 @@ use super::{
 };
 use wgpu::Backends;
 
+// Start with smaller host-visible and device-local blocks. This changes
+// allocator growth only, never the host's admission limit or texture format.
+#[cfg(any(windows, test))]
+pub(super) fn allocation_hints(
+    api: wgpu::Backend,
+    kind: wgpu::DeviceType,
+    vendor: u32,
+) -> wgpu::MemoryHints {
+    match (api, kind, vendor) {
+        (wgpu::Backend::Dx12, wgpu::DeviceType::DiscreteGpu, 0x10de)
+        | (wgpu::Backend::Vulkan, wgpu::DeviceType::IntegratedGpu, _) => {
+            wgpu::MemoryHints::MemoryUsage
+        }
+        _ => wgpu::MemoryHints::default(),
+    }
+}
+
 impl NativeGpu {
     pub async fn new(backends: Backends) -> Result<Self, String> {
         Self::new_with_pipeline_cache(backends, None).await
@@ -340,6 +357,33 @@ fn matching_device(
 mod tests {
     use super::*;
     use wgpu::DeviceType;
+
+    #[test]
+    fn compact_heap_growth_is_limited_to_measured_adapter_classes() {
+        use DeviceType::{Cpu, DiscreteGpu, IntegratedGpu, Other};
+        use wgpu::Backend::{Dx12, Metal, Vulkan};
+        for (backend, kind, vendor) in
+            [(Dx12, DiscreteGpu, 0x10de), (Vulkan, IntegratedGpu, 0x8086)]
+        {
+            assert!(matches!(
+                allocation_hints(backend, kind, vendor),
+                wgpu::MemoryHints::MemoryUsage
+            ));
+        }
+        for (backend, kind, vendor) in [
+            (Vulkan, DiscreteGpu, 0x10de),
+            (Metal, IntegratedGpu, 0x8086),
+            (Dx12, Cpu, 0),
+            (Dx12, Other, 0),
+            (Dx12, DiscreteGpu, 0x1002),
+            (Dx12, IntegratedGpu, 0x8086),
+        ] {
+            assert!(matches!(
+                allocation_hints(backend, kind, vendor),
+                wgpu::MemoryHints::Performance
+            ));
+        }
+    }
 
     #[test]
     fn only_explicit_host_opt_in_persists_windows_vulkan_pipelines() {

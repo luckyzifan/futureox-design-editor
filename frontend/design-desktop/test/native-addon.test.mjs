@@ -70,6 +70,9 @@ function createFakeAddon({ delayMs = 0 } = {}) {
         width: 4,
         height: 4,
         pixelFormat: 'bgra',
+        vendorId: 0x8086,
+        deviceId: 0x46a6,
+        ntHandle: ioSurface,
         ioSurface,
         handleId,
         stats: { frames: 1, backend: 'metal', transport: 'shared-texture', readback_ms: 0 },
@@ -176,9 +179,10 @@ for (const platform of ['win32', 'darwin']) test(`${platform} sharedTexture tran
       sent.push({ frame, importedSharedTexture, meta })
     },
   }
-  const bridge = new NativeAddonRenderBridge(addon, { platform, admission: 'coalesce', sharedTextureApi })
+  const bridge = new NativeAddonRenderBridge(addon, { platform, admission: 'coalesce', sharedTextureApi,
+    windowsDeviceProvider: () => ({ vendorId: 0x8086, deviceId: 0x46a6 }) })
   await bridge.load('{"schemaVersion":1}')
-  const reply = await bridge.frameSharedTexture({ pageId: 'p', width: 4, height: 4 }, 0, 'exact', { id: 'mainFrame' })
+  const reply = await bridge.frameSharedTexture({ pageId: 'p', width: 4, height: 4 }, 0, 'preview', { id: 'mainFrame' })
   assert.equal(reply.transport, 'shared-texture')
   assert.equal(reply.frameId, 1)
   assert.equal(reply.width, 4)
@@ -255,5 +259,48 @@ test('registerNativeRender keeps default-off subprocess fallback and enforces ho
     await stopAddonOnly()
   } finally {
     await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('Windows rejects a missing or mismatched adapter before import and releases the NT handle once', async () => {
+  for (const active of [undefined, { vendorId: 0x8086, deviceId: 1 }, { vendorId: 0x10de, deviceId: 0x46a6 }]) {
+    const addon = createFakeAddon()
+    const bridge = new NativeAddonRenderBridge(addon, {
+      platform: 'win32',
+      sharedTextureApi: { importSharedTexture: assert.fail, sendSharedTexture: assert.fail },
+      windowsDeviceProvider: () => active,
+    })
+    try {
+      await bridge.load('{"schemaVersion":1}')
+      await assert.rejects(bridge.frameSharedTexture({ width: 4, height: 4 }, 0, 'preview', { id: 'frame' }),
+        { code: 'SHARED_TEXTURE_UNSUPPORTED' })
+    } finally {
+      await bridge.stop()
+    }
+    assert.deepEqual(addon.releasedHandles, [[1, 10]])
+  }
+})
+
+test('Windows exact frames retain RGBA8 after the receiver registers and reject explicit shared transport', async () => {
+  const addon = createFakeAddon()
+  const handlers = new Map()
+  const event = { sender: Object.assign(new EventEmitter(), { id: 42 }), senderFrame: { id: 'f' } }
+  const stop = registerNativeRender({ handle: (key, callback) => handlers.set(key, callback) }, {
+    resourcesRoot: tmpdir(),
+    platform: 'win32',
+    env: { CORE_NATIVE_ADDON: '1', CORE_FRAME_TRANSPORT: 'shared-texture', DESIGN_GPU_DIRECT_SURFACE: '1' },
+    nativeAddon: addon,
+    sharedTexture: { importSharedTexture: assert.fail, sendSharedTexture: assert.fail },
+  })
+  try {
+    assert.equal((await handlers.get('native-render:load')(event, '{"id":"doc"}')).ok, true)
+    assert.equal((await handlers.get('native-render:shared-texture-receiver')(event, true)).sharedTextureEnabled, true)
+    const frame = handlers.get('native-render:frame')
+    const options = { pageId: 'p', width: 2, height: 2 }
+    assert.equal((await frame(event, options)).encoding, 'rgba8')
+    assert.equal((await frame(event, options, 0, 'exact', 'shared-texture')).code, 'SHARED_TEXTURE_UNSUPPORTED')
+    assert.equal(addon.calls.some(([method]) => method === 'renderSharedTexture'), false)
+  } finally {
+    await stop()
   }
 })

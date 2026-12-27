@@ -609,13 +609,7 @@ impl NativeGpu {
                 required_features,
                 required_limits,
                 #[cfg(windows)]
-                memory_hints: if info.backend == wgpu::Backend::Vulkan
-                    && info.device_type == wgpu::DeviceType::IntegratedGpu
-                {
-                    wgpu::MemoryHints::MemoryUsage
-                } else {
-                    wgpu::MemoryHints::default()
-                },
+                memory_hints: initialization::allocation_hints(info.backend, info.device_type, info.vendor),
                 ..Default::default()
             })
             .await

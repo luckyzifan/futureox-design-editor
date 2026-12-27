@@ -239,8 +239,7 @@ impl Sources {
         device_type: wgpu::DeviceType,
         compiler: Option<&str>,
     ) -> Result<(), &'static str> {
-        // The measured NVIDIA discrete path can compile this pair in
-        // parallel. Keep the serial Intel program and its cache identity.
+        // Preserve the Intel program and its cache identity.
         if backend == wgpu::Backend::Dx12
             && vendor == 0x10de
             && device_type == wgpu::DeviceType::DiscreteGpu
@@ -287,12 +286,14 @@ impl Sources {
 // Parse a full module only for generic composition or a fused plane entry.
 pub(super) struct Programs {
     sources: Sources,
+    glass_spectrum: bool,
     full: [std::cell::OnceCell<wgpu::ShaderModule>; 2],
 }
 
 impl Programs {
     pub(super) fn new(device: &wgpu::Device, sources: Sources) -> Self {
         let programs = Self {
+            glass_spectrum: cfg!(windows) && sources.float.contains("fn fxcExactGlass("),
             sources,
             full: Default::default(),
         };
@@ -1185,8 +1186,7 @@ impl NativeGpu {
 
     pub(super) fn float_paint_slot(&self, mode: usize, u: &mut [f32; 256]) -> usize {
         let key = self.paint_slot(mode, u);
-        if key == EXACT_ANALYTIC_GLASS && self.programs.sources.float.contains("fn fxcExactGlass(")
-        {
+        if key == EXACT_ANALYTIC_GLASS && self.programs.glass_spectrum {
             if !(0.0..=1.0).contains(&u[40]) {
                 return mode;
             }

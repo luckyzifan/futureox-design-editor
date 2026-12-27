@@ -7,10 +7,10 @@ mod budget;
 mod shared;
 mod startup;
 mod vulkan;
-pub use vulkan::render_instance;
 pub use budget::{BudgetMonitor, Headroom};
 pub use shared::SharedRgba;
 pub use startup::with_vulkan_startup;
+pub use vulkan::render_instance;
 
 /// Pin the OS loader only for a host-requested startup measurement. The
 /// returned guard outlives instance creation. Driver discovery is still done

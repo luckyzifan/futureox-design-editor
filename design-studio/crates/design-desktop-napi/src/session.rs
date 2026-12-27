@@ -62,6 +62,8 @@ pub struct FrameOutput {
 }
 
 pub struct SharedTextureOutput {
+    #[cfg(windows)]
+    pub dxgi_ids: (u32, u32),
     pub width: u32,
     pub height: u32,
     pub pixel_format: &'static str,
@@ -535,6 +537,20 @@ impl WorkerState {
         let scene = engine.compile_gpu(&options).map_err(NapiError::new)?;
         let compile_ms = compile_started.elapsed().as_secs_f64() * 1000.0;
 
+        #[cfg(windows)]
+        if !crate::dxgi_stub::direct_surface_env_enabled()
+            || scene.transparent
+            || scene.float_compositing
+            || scene.color_management.is_some()
+            || scene.presentation.is_some()
+            || (scene.software_raster && scene.resolve.is_some())
+        {
+            return Err(NapiError::with_code(
+                "SHARED_TEXTURE_UNSUPPORTED",
+                "Windows shared textures require an opaque SDR preview",
+            ));
+        }
+
         // Verified against Electron 44.7.0 macOS Metal sharedTexture import:
         // RGBA8Unorm IOSurface (`'RGBA'`, premultiplied) matches `design-gpu`'s
         // native `Rgba8Unorm` output directly, hitting zero-shader
@@ -607,6 +623,11 @@ impl WorkerState {
             "gpu_memory": gpu_memory,
         });
         Ok(SharedTextureOutput {
+            #[cfg(windows)]
+            dxgi_ids: {
+                let info = gpu.device().adapter_info();
+                (info.vendor, info.device)
+            },
             width: presented.width,
             height: presented.height,
             pixel_format: presented.pixel_format,

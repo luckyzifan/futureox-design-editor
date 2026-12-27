@@ -10,7 +10,7 @@ import { electronAppDirectory, electronLaunchArgs } from './lib/electron-app-pat
 import { assertNativeZoomFrame, describeAcceptedZoomFrame, waitForNativeZoomFrame } from './lib/high-zoom-contract.mjs'
 import { nativeEnvironment } from './lib/windows-native-gpu.mjs'
 import { withContinuousGpu } from './lib/windows-gpu-continuity.mjs'
-import { activeWindows, samplePower } from './lib/windows-zoom-samples.mjs'
+import { activeWindows, refreshGaps, samplePower } from './lib/windows-zoom-samples.mjs'
 import { startWheelClock } from './lib/windows-wheel-clock.mjs'
 
 const desktop = electronAppDirectory(import.meta.url)
@@ -30,10 +30,10 @@ function timings(values) {
   const ordered = [...values].sort((a, b) => a - b)
   const n = ordered.length
   return { count: n, medianMs: (ordered[(n - 1) >> 1] + ordered[n >> 1]) / 2,
-    p95Ms: ordered[Math.ceil(n * 0.95) - 1], maxMs: ordered[n - 1] }
+    p95Ms: ordered[Math.ceil(n * 0.95) - 1], p99Ms: ordered[Math.ceil(n * 0.99) - 1], maxMs: ordered[n - 1] }
 }
 
-async function measurePresentation(app, root) {
+async function measurePresentation(app, root, hz) {
   const file = path.join(root, 'presentation.json')
   await app.evaluate(({ contentTracing }, dest) => contentTracing.stopRecording(dest), file)
   assert.ok((await stat(file)).size <= 64 * 1024 ** 2, 'Unexpected trace size')
@@ -48,7 +48,8 @@ async function measurePresentation(app, root) {
     const starts = marks('WindowsZoomStart')
     assert.equal(starts.length, groups)
     const active = activeWindows(times, wheels, starts, marks('WindowsZoomEnd'))
-    return { presented: timings(active.gaps), finalWheelFeedback: timings(active.feedback),
+    return { presented: timings(active.gaps), refreshGaps: refreshGaps(active.gaps, hz),
+      finalWheelFeedback: timings(active.feedback),
       dense: active.dense, delivered: active.delivered, groups }
   }
   assert.equal(wheels.length, 24)
@@ -175,7 +176,7 @@ try {
     } finally {
       power = await stop?.()
     }
-    return { elapsed, power, injection: clock && timings(clock.gaps), ...await measurePresentation(app, scratch.root) }
+    return { elapsed, power, injection: clock && timings(clock.gaps), ...await measurePresentation(app, scratch.root, display.hz) }
   })
   if (keepModifier) await page.keyboard.up('Control')
   assert.equal(errors, 0)

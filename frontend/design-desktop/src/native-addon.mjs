@@ -42,9 +42,32 @@ export function sharedTextureTransportEnabled(env = process.env, platform = proc
   return (platform === 'win32' || platform === 'linux') && env?.DESIGN_GPU_DIRECT_SURFACE === '1'
 }
 
+// Cache the Electron GPU process selection, never data from a frame request.
+// A GPU restart or display switch invalidates the selection.
+let windowsDevice
+function chromiumDevice() {
+  if (!windowsDevice) {
+    const { app } = createRequire(import.meta.url)('electron')
+    const clear = () => {
+      windowsDevice = undefined
+      app.off('gpu-info-update', clear)
+    }
+    app.once('gpu-info-update', clear)
+    windowsDevice = app.getGPUInfo('complete').then(info => {
+      const active = info.gpuDevice?.filter(device => device.active)
+      if (active?.length !== 1) return undefined
+      const [gpu] = active
+      // Vendor/device IDs alone cannot disambiguate two identical boards.
+      const matches = info.gpuDevice.filter(d => d.vendorId === gpu.vendorId && d.deviceId === gpu.deviceId)
+      return matches.length === 1 ? gpu : undefined
+    }, () => { clear() })
+  }
+  return windowsDevice
+}
+
 function buildSharedTextureHandle(platform, rendered) {
   if (platform === 'darwin') return { ioSurface: rendered.ioSurface }
-  if (platform === 'win32') return { ntHandle: rendered.ntHandle ?? rendered.ioSurface }
+  if (platform === 'win32') return { ntHandle: rendered.ntHandle }
   if (platform === 'linux' && rendered.nativePixmap) return { nativePixmap: rendered.nativePixmap }
   throw new NativeRenderBridgeError('SHARED_TEXTURE_UNSUPPORTED', `Unsupported shared texture platform: ${platform}`)
 }
@@ -98,6 +121,7 @@ export class NativeAddonRenderBridge {
       maxDocumentBytes = Math.min(DOCUMENT_BYTE_LIMIT, NATIVE_RENDER_MAX_DOCUMENT_BYTES),
       transferBudget,
       sharedTextureApi,
+      windowsDeviceProvider = chromiumDevice,
       platform = process.platform,
       sharedTextureDrainTimeoutMs = DEFAULT_SHARED_TEXTURE_DRAIN_TIMEOUT_MS,
     } = {},
@@ -122,6 +146,7 @@ export class NativeAddonRenderBridge {
     this.maxDocumentBytes = Math.min(maxDocumentBytes, DOCUMENT_BYTE_LIMIT)
     this.transferBudget = transferBudget
     this.sharedTextureApi = sharedTextureApi
+    this.windowsDeviceProvider = windowsDeviceProvider
     this.platform = platform
     this.sharedTextureDrainTimeoutMs = sharedTextureDrainTimeoutMs
     this.sessionId = undefined
@@ -448,6 +473,15 @@ export class NativeAddonRenderBridge {
         }
         let imported
         try {
+          if (this.platform === 'win32') {
+            const active = await this.windowsDeviceProvider()
+            if (this.closed || this.sessionId !== id) throw this.stoppedError()
+            if (!active?.vendorId || !active.deviceId || active.vendorId !== rendered.vendorId ||
+                active.deviceId !== rendered.deviceId || !Buffer.isBuffer(rendered.ntHandle) ||
+                rendered.ntHandle.length !== 8 || rendered.ntHandle.readBigUInt64LE() === 0n) {
+              throw new NativeRenderBridgeError('SHARED_TEXTURE_UNSUPPORTED', 'Windows display and rendering adapters must match')
+            }
+          }
           imported = this.sharedTextureApi.importSharedTexture({
             textureInfo: {
               pixelFormat: rendered.pixelFormat,

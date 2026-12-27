@@ -40,6 +40,10 @@ impl SharedRgba {
                 Quality: 0,
             },
             Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
+            // Chromium opens the NT handle as an ANGLE D3D11 texture.
+            // Its render-target and shader-resource views must both be legal.
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET
+                | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS,
             ..Default::default()
         };
         // SAFETY: pin the actual rendering device. A default shared heap is
@@ -70,7 +74,9 @@ impl SharedRgba {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         };
         // SAFETY: descriptor exactly matches the fresh resource and device.
