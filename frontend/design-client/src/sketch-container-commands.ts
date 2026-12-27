@@ -36,9 +36,12 @@ export function nextUniqueSketchFrameName(doc: DesignDocument, pageId: string, b
   const page = doc.pages.find(p => p.id === pageId)
   if (!page) return base
   const used = new Set<string>()
+  const seen = new Set<string>()
   const stack = [...page.children]
   while (stack.length) {
-    const id = stack.pop()!
+    const id = stack.pop()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
     const item = doc.nodes[id]
     if (!item) continue
     used.add(item.name)
@@ -59,10 +62,15 @@ function readLayerFlags(doc: DesignDocument, node: DesignNode): Record<string, u
   } catch { /* An invalid source binding cannot be rewritten losslessly. */ }
 }
 
+function isDefaultTypeName(name: string, bases: readonly string[]): boolean {
+  return bases.some(base => name === base || (name.startsWith(`${base} `) && /^\d+$/.test(name.slice(base.length + 1))))
+}
+
 function automaticName(layer: DesignNode, type: ContainerType, flags: Record<string, unknown>) {
   // Custom document names stay meaningful even without a Sketch source flag.
-  return flags.nameIsFixed !== true && (names[type].some(name => name === layer.name) ||
-    type === 'frame' && ['画板', 'Artboard'].includes(layer.name))
+  if (flags.nameIsFixed === true) return false
+  return isDefaultTypeName(layer.name, names[type]) ||
+    (type === 'frame' && isDefaultTypeName(layer.name, ['画板', 'Artboard']))
 }
 
 function clippingCode(source: DesignNode, flags: Record<string, unknown>) {
@@ -93,12 +101,11 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
   if (!ids.length) return
   if (ids.some(id => !!findDeclaredSlot(doc, id, parents))) return
   const en = locale === 'en'
-  // A plain group's fill stack is its tint stack. A frame would silently treat
-  // those paints as its own background, changing the composited result and
-  // losing the Sketch tint semantics. Fail closed until the person removes or
-  // records the tint intent explicitly.
-  if (target !== 'group' && ids.some(id => doc.nodes[id].kind === 'group' &&
-      doc.nodes[id].fills.some(paint => paint.visible && paint.opacity > 0))) {
+  // A plain group's fill stack is its tint stack (including hidden/0-opacity
+  // tints that could later be toggled on). A frame would silently treat those
+  // paints as its own background, changing the composited result and losing the
+  // Sketch tint semantics. Fail closed until the person removes the tint.
+  if (target !== 'group' && ids.some(id => doc.nodes[id].kind === 'group' && doc.nodes[id].fills.length > 0)) {
     editor.notify(en
       ? 'Remove the group tints before converting this group to a frame.'
       : '请先移除编组色调，再将编组转换为画框。')
@@ -137,7 +144,7 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
   // or graphic. In the opposite direction it retains the authored frame, and
   // the layer-list/selection geometry derives its visible bounds from the children.
   const patches = new Map<string, Partial<DesignNode>>()
-  const unboundSizeAxes = new Map<string, ('width' | 'height')[]>()
+  const unboundSizeAxes = new Map<string, string[]>()
   const childAnimRebase = new Map<string, [number, number]>()
   const groupAnimRebase = new Map<string, ContainerAnimationMigration>()
   for (const id of ids) {
@@ -146,9 +153,9 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
     const box = containerContentBounds(doc, id, parents)
     const nextWidth = Math.max(0.01, box.width)
     const nextHeight = Math.max(0.01, box.height)
-    const changedAxes: ('width' | 'height')[] = []
-    if (nextWidth !== n.width) changedAxes.push('width')
-    if (nextHeight !== n.height) changedAxes.push('height')
+    const changedAxes: string[] = []
+    if (nextWidth !== n.width) changedAxes.push('width', 'sizing.minWidth', 'sizing.maxWidth')
+    if (nextHeight !== n.height) changedAxes.push('height', 'sizing.minHeight', 'sizing.maxHeight')
     if (changedAxes.length) unboundSizeAxes.set(id, changedAxes)
     if (box.x !== 0 || box.y !== 0) childAnimRebase.set(id, [-box.x, -box.y])
     groupAnimRebase.set(id, {
@@ -184,7 +191,9 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
     for (const id of ids) {
       const n = draft.nodes[id], source = doc.nodes[id], flags = flagsById.get(id)!
       const code = target === 'section' ? 2 : clippingCode(source, flags)
-      if (automaticName(source, typeOf(source), flags)) n.name = names[target][en ? 1 : 0]
+      if (automaticName(source, typeOf(source), flags)) {
+        n.name = nextUniqueSketchFrameName(draft, page, names[target][en ? 1 : 0])
+      }
       if (removedStacks.has(id)) {
         captureStackPadding(source, flags)
         suspendSketchContainerFit(draft, n, source)
@@ -288,9 +297,30 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
       } else if (target === 'group') flags.groupBehavior = 0
       else {
         delete flags.groupBehavior
-        if (!n.layout && n.bindings) {
+        if (target === 'graphic') {
+          delete n.codeLayer
+          delete n.devStatus
+          delete n.guides
+          delete n.sketchTemplate
+          delete n.layoutGrid
+          delete n.layoutGrids
+          delete n.prototypeOverflow
+          delete n.spatial
+          for (const key of FRAME_OVERLAY_BINDING_KEYS)
+            deleteSketchNodeBinding(draft, n, key)
+          if (n.styleRefs) {
+            delete n.styleRefs.layoutGrids
+            if (!Object.keys(n.styleRefs).length) delete n.styleRefs
+          }
+        }
+        if (n.bindings) {
           for (const key of Object.keys(n.bindings)) {
-            if (key === 'layout' || key.startsWith('layout.')) delete n.bindings[key]
+            if (
+              (target === 'graphic' && key.startsWith('layoutGrids.')) ||
+              (!n.layout && (key === 'layout' || key.startsWith('layout.')))
+            ) {
+              delete n.bindings[key]
+            }
           }
           if (!Object.keys(n.bindings).length) delete n.bindings
         }
@@ -310,7 +340,15 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
       if (hasSketchSmartLayout(doc, source)) rebaseSketchSmartLayout(draft, n)
     }
     if (target === 'section') prunePrototypeReferences(doc, draft, ids)
-    if (target === 'group') {
+    if (target === 'group' || target === 'graphic') {
+      if (target === 'graphic' && draft.prototype) {
+        const demoted = new Set(ids)
+        if (draft.prototype.startNode && demoted.has(draft.prototype.startNode)) delete draft.prototype.startNode
+        if (draft.prototype.flows?.some(flow => demoted.has(flow.startNode))) {
+          draft.prototype.flows = draft.prototype.flows.filter(flow => !demoted.has(flow.startNode))
+          if (!draft.prototype.flows.length) delete draft.prototype.flows
+        }
+      }
       pruneDemotedFrameTargets(draft, ids)
       prunePrototypeReferences(doc, draft)
     }
@@ -361,7 +399,7 @@ export function convertPageGroupsToFrames(editor: Editor): boolean {
     if (!canChangeSketchContainer(doc, n, parentNode, 'frame')) return
     const flags = readLayerFlags(doc, n)
     if (!flags || n.layout?.mode === 'grid' ||
-        n.fills.some(paint => paint.visible && paint.opacity > 0) ||
+        n.fills.length > 0 ||
         (hasSketchSmartLayout(doc, n) && readSketchSmartLayoutDirection(doc, n) === 'none')) return
     flagsById.set(id, flags)
     convertible.push(id)
@@ -440,16 +478,18 @@ export function convertPageGroupsToFrames(editor: Editor): boolean {
           height: nextHeight,
         })
         for (const [child, patch] of Object.entries(rebased)) Object.assign(draft.nodes[child], patch)
-        const changedAxes: ('width' | 'height')[] = []
-        if (nextWidth !== prevWidth) changedAxes.push('width')
-        if (nextHeight !== prevHeight) changedAxes.push('height')
+        const changedAxes: string[] = []
+        if (nextWidth !== prevWidth) changedAxes.push('width', 'sizing.minWidth', 'sizing.maxWidth')
+        if (nextHeight !== prevHeight) changedAxes.push('height', 'sizing.minHeight', 'sizing.maxHeight')
         if (changedAxes.length) unbindNodeBindings(n, changedAxes)
         if (box.x !== 0 || box.y !== 0) {
           rebaseNodeAnimations(draft, n.children, translate(-box.x, -box.y))
         }
       }
       const code = clippingCode(source, flags)
-      if (automaticName(source, 'group', flags)) n.name = names.frame[en ? 1 : 0]
+      if (automaticName(source, 'group', flags)) {
+        n.name = nextUniqueSketchFrameName(draft, page, names.frame[en ? 1 : 0])
+      }
       if (source.layout?.mode === 'horizontal' || source.layout?.mode === 'vertical') {
         captureStackPadding(source, flags)
         suspendSketchContainerFit(draft, n, source)

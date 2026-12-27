@@ -171,7 +171,11 @@ export function animatedWebpFrameCount(data: string): number {
 export function hasKnownStillRasterMagic(data: string): boolean {
   const comma = data.indexOf(',')
   if (comma < 0) return false
-  const head = data.slice(comma + 1, comma + 25).replace(/\s+/g, '')
+  let head = ''
+  for (let i = comma + 1; i < data.length && head.length < 24; i++) {
+    const ch = data[i]
+    if (!/\s/.test(ch)) head += ch
+  }
   const usable = head.length - (head.length % 4)
   if (usable < 4) return false
   try {
@@ -412,8 +416,18 @@ export async function inspectTiffPages(fileOrData: File | string): Promise<TiffP
 export function createTiffRowCascade() {
   let bottom: number | undefined
   return (anchor: { x: number; y: number }, height: number) => {
+    if (!Number.isFinite(height) || height < 0) {
+      throw new Error('无效的 TIFF 页面高度')
+    }
+    if (!Number.isFinite(anchor.x) || !Number.isFinite(anchor.y)) {
+      throw new Error('无效的 TIFF 布局坐标')
+    }
     const y = bottom === undefined ? anchor.y : bottom + 24 + height / 2
-    bottom = y + height / 2
+    const nextBottom = y + height / 2
+    if (!Number.isFinite(y) || !Number.isFinite(nextBottom)) {
+      throw new Error('无效的 TIFF 布局坐标')
+    }
+    bottom = nextBottom
     return { x: anchor.x, y }
   }
 }

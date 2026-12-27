@@ -84,11 +84,18 @@ export function propagateCrossFrameInstanceStates(
   const instanceStates = state.instanceStates
   if (fromFrameId === toFrameId || !instanceStates || !Object.keys(instanceStates).length) return
   if (!doc.nodes[fromFrameId] || !doc.nodes[toFrameId]) return
-  const parents = parentMap(liveDepartingDoc)
-  const fromInstances = collectFrameInstances(liveDepartingDoc, fromFrameId, parents)
-  if (!fromInstances.some(item => Object.hasOwn(instanceStates, item.stateKey))) return
-  const toInstances = collectFrameInstances(doc, toFrameId, parents)
+  const fromParents = parentMap(liveDepartingDoc)
+  const fromInstances = collectFrameInstances(liveDepartingDoc, fromFrameId, fromParents)
+  if (!fromInstances.length) return
+  const toParents = doc === liveDepartingDoc ? fromParents : parentMap(doc)
+  const toInstances = collectFrameInstances(doc, toFrameId, toParents)
   if (!toInstances.length) return
+  if (
+    !fromInstances.some(item => Object.hasOwn(instanceStates, item.stateKey)) &&
+    !toInstances.some(item => Object.hasOwn(instanceStates, item.stateKey))
+  ) {
+    return
+  }
 
   const byPath = new Map<string, InstanceEntry[]>()
   for (const item of fromInstances) {
@@ -111,7 +118,9 @@ export function propagateCrossFrameInstanceStates(
       if (!matched) continue
       consumedSources.add(matched)
       if (Object.hasOwn(instanceStates, matched.stateKey)) {
-        instanceStates[target.stateKey] = matched.variantId
+        instanceStates[target.stateKey] = instanceStates[matched.stateKey]
+      } else {
+        delete instanceStates[target.stateKey]
       }
       continue
     }
@@ -143,16 +152,26 @@ export function propagateCrossFrameInstanceStates(
   for (const [key, sources] of byName) {
     const targets = destinations.get(key)
     if (!targets) continue
-    const spare: InstanceEntry[] = []
+    const spare: Array<{ target: InstanceEntry; matchedUnset: boolean }> = []
     for (const [index, target] of targets.entries()) {
       const source = sources[index]
-      if (source && Object.hasOwn(instanceStates, source.stateKey)) instanceStates[target.stateKey] = source.variantId
-      else spare.push(target)
+      if (source && Object.hasOwn(instanceStates, source.stateKey)) {
+        instanceStates[target.stateKey] = instanceStates[source.stateKey]
+      } else {
+        spare.push({ target, matchedUnset: !!source })
+      }
     }
     let at = 0
     for (let i = targets.length; i < sources.length && at < spare.length; i++) {
       const source = sources[i]
-      if (Object.hasOwn(instanceStates, source.stateKey)) instanceStates[spare[at++].stateKey] = source.variantId
+      if (Object.hasOwn(instanceStates, source.stateKey)) {
+        instanceStates[spare[at++].target.stateKey] = instanceStates[source.stateKey]
+      }
+    }
+    for (let i = at; i < spare.length; i++) {
+      if (spare[i].matchedUnset) {
+        delete instanceStates[spare[i].target.stateKey]
+      }
     }
   }
 }
@@ -165,8 +184,22 @@ export function hasAnyVariantAxisBinding(doc: DesignDocument): boolean {
     for (const path of Object.keys(bindings)) {
       if (variantBindingAxis(path)) return true
     }
+    const overrides = node.instance.overrides
+    if (!overrides) continue
+    for (const fields of Object.values(overrides)) {
+      if (!fields || typeof fields !== 'object' || Array.isArray(fields)) continue
+      const overrideBindings = (fields as { bindings?: unknown }).bindings
+      if (!overrideBindings || typeof overrideBindings !== 'object' || Array.isArray(overrideBindings)) continue
+      for (const [path, varId] of Object.entries(overrideBindings as Record<string, unknown>)) {
+        if (typeof varId === 'string' && variantBindingAxis(path)) return true
+      }
+    }
   }
   return false
+}
+
+function validOverrideDimension(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback
 }
 
 function resolveVariantTargetForInstance(
@@ -182,8 +215,13 @@ function resolveVariantTargetForInstance(
     if (axis) axisEntries.push([axis, varId])
   }
   if (!axisEntries.length) return undefined
+  const source = doc.nodes[node.instance.componentId]
+  if (!source?.component) return undefined
+  const set = variantOwner(doc, source.id)
+  if (!set) return undefined
+  const members = variantMembers(doc, set)
   const modes = effectiveVariantModes(doc, node.id)
-  let currentId = node.instance.componentId
+  const resolvedAxes: Array<{ axis: string; kind: string; value: unknown; axisValues: string[] }> = []
   for (const [axis, varId] of axisEntries) {
     const variable = system.variables[varId]
     if (!variable || !['string', 'number', 'boolean'].includes(variable.kind)) continue
@@ -194,33 +232,47 @@ function resolveVariantTargetForInstance(
       void error
       continue
     }
-    const source = doc.nodes[currentId]
-    if (!source?.component) continue
-    const set = variantOwner(doc, source.id)
-    if (!set) continue
-    const members = variantMembers(doc, set)
     const axisValues = members
       .map(memberId => doc.nodes[memberId]?.component?.variants[axis])
       .filter((candidate): candidate is string => candidate !== undefined)
-    let bestId: string | undefined
-    let bestScore = -1
-    for (const memberId of members) {
-      const comp = doc.nodes[memberId]?.component
-      if (!comp) continue
-      const candidateAxis = comp.variants[axis]
-      if (candidateAxis === undefined || !variantAxisValueMatches(candidateAxis, variable.kind, resolvedValue, axisValues)) continue
-      let score = 0
-      for (const [key, prevVal] of Object.entries(source.component.variants)) {
-        if (key !== axis && comp.variants[key] === prevVal) score += 1
-      }
-      if (score > bestScore) {
-        bestScore = score
-        bestId = memberId
+    resolvedAxes.push({ axis, kind: variable.kind, value: resolvedValue, axisValues })
+  }
+  if (!resolvedAxes.length) return undefined
+  const boundAxisSet = new Set(resolvedAxes.map(entry => entry.axis))
+  let bestId: string | undefined
+  let bestBound = 0
+  let bestUnbound = -1
+  let bestIsCurrent = -1
+  for (const memberId of members) {
+    const comp = doc.nodes[memberId]?.component
+    if (!comp) continue
+    let boundMatches = 0
+    for (const entry of resolvedAxes) {
+      const candidateAxis = comp.variants[entry.axis]
+      if (candidateAxis !== undefined && variantAxisValueMatches(candidateAxis, entry.kind, entry.value, entry.axisValues)) {
+        boundMatches += 1
       }
     }
-    if (bestId) currentId = bestId
+    if (boundMatches === 0) continue
+    let unboundMatches = 0
+    for (const [key, prevVal] of Object.entries(source.component.variants)) {
+      if (!boundAxisSet.has(key) && comp.variants[key] === prevVal) unboundMatches += 1
+    }
+    const isCurrent = memberId === source.id ? 1 : 0
+    if (
+      boundMatches > bestBound ||
+      (boundMatches === bestBound && (
+        unboundMatches > bestUnbound ||
+        (unboundMatches === bestUnbound && isCurrent > bestIsCurrent)
+      ))
+    ) {
+      bestBound = boundMatches
+      bestUnbound = unboundMatches
+      bestIsCurrent = isCurrent
+      bestId = memberId
+    }
   }
-  return currentId !== node.instance.componentId ? currentId : undefined
+  return bestId && bestId !== node.instance.componentId ? bestId : undefined
 }
 
 /** Evaluate `componentVariants.<axis>` string/boolean/number variable bindings
@@ -254,8 +306,8 @@ export function applyRuntimeVariantVariableBindings(
       const remapped = remapInstance(working(), node.instance, targetVariantId)
       out[node.id] = {
         ...node,
-        width: remapped.overrides.$root?.width !== undefined ? Number(remapped.overrides.$root.width) : targetComp.width,
-        height: remapped.overrides.$root?.height !== undefined ? Number(remapped.overrides.$root.height) : targetComp.height,
+        width: validOverrideDimension(remapped.overrides.$root?.width, targetComp.width),
+        height: validOverrideDimension(remapped.overrides.$root?.height, targetComp.height),
         instance: remapped,
       }
       continue
@@ -270,14 +322,54 @@ export function applyRuntimeVariantVariableBindings(
     if (out === nodes) out = { ...nodes }
     const originKey = node.instanceOrigin.key
     const ownerOverrides = structuredClone(owner.instance.overrides)
-    ownerOverrides[originKey] = { ...(ownerOverrides[originKey] ?? {}), swapComponent: targetVariantId }
+    const subOverrides = structuredClone(node.instance.overrides || {})
+    const subPropertyValues = structuredClone(node.instance.propertyValues || {})
+    const ownRootFields = ownerOverrides[originKey]
+    if (ownRootFields && typeof ownRootFields === 'object') {
+      const rootCopy = structuredClone(ownRootFields)
+      delete rootCopy.swapComponent
+      if (rootCopy.propertyValues && typeof rootCopy.propertyValues === 'object' && !Array.isArray(rootCopy.propertyValues)) {
+        Object.assign(subPropertyValues, rootCopy.propertyValues as Record<string, string | boolean>)
+      }
+      delete rootCopy.propertyValues
+      if (Object.keys(rootCopy).length) {
+        subOverrides.$root = { ...(subOverrides.$root || {}), ...rootCopy }
+      }
+    }
+    const subPrefix = `${originKey}/`
+    for (const [ovKey, ovFields] of Object.entries(ownerOverrides)) {
+      if (ovKey.startsWith(subPrefix)) {
+        const rel = ovKey.slice(subPrefix.length)
+        if (rel) subOverrides[rel] = { ...(subOverrides[rel] || {}), ...structuredClone(ovFields) }
+      }
+    }
+    const subSpec: ComponentInstance = {
+      ...node.instance,
+      overrides: subOverrides,
+      propertyValues: subPropertyValues,
+    }
+    const remappedNested = remapInstance(working(), subSpec, targetVariantId)
+    for (const ovKey of Object.keys(ownerOverrides)) {
+      if (ovKey === originKey || ovKey.startsWith(subPrefix)) delete ownerOverrides[ovKey]
+    }
+    for (const [relKey, ovFields] of Object.entries(remappedNested.overrides)) {
+      const fullKey = relKey === '$root' ? originKey : `${originKey}/${relKey}`
+      ownerOverrides[fullKey] = structuredClone(ovFields)
+    }
+    ownerOverrides[originKey] = {
+      ...(ownerOverrides[originKey] ?? {}),
+      swapComponent: targetVariantId,
+      ...(Object.keys(remappedNested.propertyValues || {}).length
+        ? { propertyValues: structuredClone(remappedNested.propertyValues) }
+        : {}),
+    }
     out[owner.id] = { ...owner, instance: { ...owner.instance, overrides: ownerOverrides } }
-    const size = ownerOverrides[originKey]
+    const size = remappedNested.overrides.$root ?? ownerOverrides[originKey]
     out[node.id] = {
       ...node,
-      width: typeof size.width === 'number' ? size.width : targetComp.width,
-      height: typeof size.height === 'number' ? size.height : targetComp.height,
-      instance: { ...node.instance, componentId: targetVariantId },
+      width: validOverrideDimension(size?.width, targetComp.width),
+      height: validOverrideDimension(size?.height, targetComp.height),
+      instance: remappedNested,
     }
   }
   return out
@@ -352,11 +444,14 @@ export function templateSubtreeNode(
     const root = doc.nodes[currentComponent]
     if (!root) return undefined
     let matched: DesignNode | undefined
+    const seen = new Set<string>([currentComponent])
     const search = (nodeId: string) => {
       for (const childId of doc.nodes[nodeId]?.children || []) {
+        if (!childId || seen.has(childId)) continue
+        seen.add(childId)
         const child = doc.nodes[childId]
         if (!child) continue
-        if ((child.componentKey || child.id) === segment) {
+        if (child.componentKey === segment || child.id === segment) {
           matched = child
           return
         }
@@ -462,11 +557,15 @@ export function consumePrototypeModeHandoff(
 ): PrototypeModeHandoff | null {
   const current = pendingHandoff
   if (!current) return null
-  if (Date.now() - current.savedAt > HANDOFF_TTL_MS) {
+  const now = Date.now()
+  if (now < current.savedAt || now - current.savedAt > HANDOFF_TTL_MS) {
     pendingHandoff = null
     return null
   }
-  if (current.docId !== docId) return null
+  if (current.docId !== docId) {
+    pendingHandoff = null
+    return null
+  }
   if ((current.pageId ?? '') !== (pageId ?? '')) return null
   pendingHandoff = null
   return current

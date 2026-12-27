@@ -1,5 +1,6 @@
 import { installLibrary, type LibraryPackage } from './design-system'
 import type { Editor } from './engine'
+import { interfacePreference, type InterfaceLocale } from './interface-preference'
 import { validateDocument, type DesignDocument } from './model'
 import { isSketchDocumentLibraryDisabled } from './sketch-document-settings'
 import {
@@ -51,8 +52,17 @@ type Persisted = { version: 1; libraries: SketchLibraryRecord[] }
 
 type RegistryStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 
-const files = new Map<string, SketchLibrarySource>()
-const retainedPackages = new Map<string, string>()
+type RetainedFileEntry = { idLower: string; source: SketchLibrarySource }
+type RetainedPackageEntry = { idLower: string; packageJson: string }
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const syncLibraryLabels: Record<InterfaceLocale, string> = {
+  en: 'Sync Library',
+  'zh-CN': '同步组件库',
+}
+
+const files = new Map<string, RetainedFileEntry>()
+const retainedPackages = new Map<string, RetainedPackageEntry>()
 const MAX_RETAINED_PACKAGES = 8
 let records: SketchLibraryRecord[] = []
 let snapshot: readonly SketchLibraryRecord[] = []
@@ -70,7 +80,7 @@ function storage(): RegistryStorage | undefined {
 }
 
 export function sketchLibraryKey(id: string, digest: string) {
-  return `${id.toLowerCase()}:${digest}`
+  return `${id.toLowerCase()}\0${digest}`
 }
 
 function normalizeStoredRecord(raw: unknown): SketchLibraryRecord | undefined {
@@ -78,7 +88,7 @@ function normalizeStoredRecord(raw: unknown): SketchLibraryRecord | undefined {
   const value = raw as Partial<SketchLibraryRecord>
   if (
     typeof value.id !== 'string' ||
-    !value.id ||
+    !value.id.trim() ||
     typeof value.name !== 'string' ||
     typeof value.digest !== 'string' ||
     !Number.isSafeInteger(value.version) ||
@@ -98,14 +108,15 @@ function normalizeStoredRecord(raw: unknown): SketchLibraryRecord | undefined {
   if (typeof value.sourceSize === 'number' && Number.isFinite(value.sourceSize)) record.sourceSize = value.sourceSize
   if (typeof value.sourceModified === 'number' && Number.isFinite(value.sourceModified)) record.sourceModified = value.sourceModified
   if (typeof value.sourceHash === 'string') record.sourceHash = value.sourceHash
-  if (typeof value.sourceToken === 'string' && /^[0-9a-f-]{36}$/i.test(value.sourceToken)) record.sourceToken = value.sourceToken
+  if (typeof value.sourceToken === 'string' && UUID_PATTERN.test(value.sourceToken)) record.sourceToken = value.sourceToken
   if (typeof value.workingId === 'string' && value.workingId) record.workingId = value.workingId
   if (typeof value.packageJson === 'string' && value.packageJson.length <= 32 * 1024 * 1024) {
     try {
       const pkg = JSON.parse(value.packageJson) as LibraryPackage
       if (
         pkg?.format === 'forma-library' &&
-        pkg.id === record.id &&
+        typeof pkg.id === 'string' &&
+        pkg.id.toLowerCase() === record.id.toLowerCase() &&
         pkg.digest === record.digest &&
         pkg.version === record.version &&
         typeof pkg.name === 'string'
@@ -219,21 +230,21 @@ function commit() {
 function updateFileMap(id: string, digest: string, source: SketchLibrarySource) {
   const key = sketchLibraryKey(id, digest)
   files.delete(key)
-  if (source.file || source.workingId) files.set(key, { ...source })
+  if (source.file || source.workingId) files.set(key, { idLower: id.toLowerCase(), source: { ...source } })
   let retained = 0
-  for (const value of files.values()) retained += value.file?.size ?? 0
+  for (const value of files.values()) retained += value.source.file?.size ?? 0
   while (files.size > MAX_RETAINED_FILES || (files.size > 1 && retained > MAX_RETAINED_BYTES)) {
     const first = files.keys().next().value
     if (first === undefined) break
     const removed = files.get(first)
-    retained -= removed?.file?.size ?? 0
+    retained -= removed?.source.file?.size ?? 0
     files.delete(first)
   }
 }
 
 export function sketchLibrarySourceFile(id: string, digest: string): SketchLibrarySource | undefined {
   const value = files.get(sketchLibraryKey(id, digest))
-  if (value) return value
+  if (value) return value.source
   load()
   refreshFromStorage()
   const record = records.find(item => item.id.toLowerCase() === id.toLowerCase() && item.digest === digest)
@@ -302,7 +313,7 @@ export type SketchLibraryRegistration = {
 
 function rememberRetainedPackage(id: string, digest: string, packageJson: string | undefined) {
   if (!packageJson) return
-  retainedPackages.set(sketchLibraryKey(id, digest), packageJson)
+  retainedPackages.set(sketchLibraryKey(id, digest), { idLower: id.toLowerCase(), packageJson })
   while (retainedPackages.size > MAX_RETAINED_PACKAGES) {
     const oldest = retainedPackages.keys().next().value
     if (oldest === undefined) break
@@ -310,7 +321,40 @@ function rememberRetainedPackage(id: string, digest: string, packageJson: string
   }
 }
 
+function assertValidLibraryRegistration(input: SketchLibraryRegistration) {
+  if (
+    !input ||
+    typeof input !== 'object' ||
+    typeof input.id !== 'string' ||
+    !input.id.trim() ||
+    typeof input.name !== 'string' ||
+    typeof input.digest !== 'string' ||
+    !input.digest.trim() ||
+    !Number.isSafeInteger(input.version) ||
+    input.version < 1
+  ) {
+    throw new Error('无效的组件库注册信息')
+  }
+  if (input.package !== undefined) {
+    const pkg = input.package
+    if (
+      !pkg ||
+      typeof pkg !== 'object' ||
+      pkg.format !== 'forma-library' ||
+      typeof pkg.id !== 'string' ||
+      pkg.id.toLowerCase() !== input.id.toLowerCase() ||
+      pkg.digest !== input.digest ||
+      pkg.version !== input.version ||
+      typeof pkg.name !== 'string'
+    ) {
+      throw new Error('组件库元数据与包内容不一致')
+    }
+    validateDocument(pkg.document)
+  }
+}
+
 export function registerSketchLibrary(input: SketchLibraryRegistration): SketchLibraryRecord {
+  assertValidLibraryRegistration(input)
   load()
   refreshFromStorage()
   const existing = records.find(record => record.id.toLowerCase() === input.id.toLowerCase())
@@ -321,20 +365,20 @@ export function registerSketchLibrary(input: SketchLibraryRegistration): SketchL
     const updated: SketchLibraryRecord = {
       ...existing,
       enabled: input.enabled ?? existing.enabled,
-      ...(input.workingId ? { workingId: input.workingId } : {}),
       updatedAt: Date.now(),
     }
     updateRecord(updated)
     return updated
   }
   if (existing && !sameRelease) rememberRetainedPackage(existing.id, existing.digest, existing.packageJson)
-  if (input.package) rememberRetainedPackage(input.id, input.digest, JSON.stringify(input.package))
+  if (input.package) rememberRetainedPackage(input.id, input.digest, packageJson)
   if (input.file) {
     updateFileMap(input.id, input.digest, { file: input.file, workingId: input.workingId })
   } else if (input.workingId) {
     updateFileMap(input.id, input.digest, { workingId: input.workingId })
   }
-  const sourceToken = input.sourceToken ?? pickedFileSourceToken(input.file) ?? (sameRelease ? existing?.sourceToken : undefined)
+  const rawToken = input.sourceToken ?? pickedFileSourceToken(input.file) ?? (sameRelease ? existing?.sourceToken : undefined)
+  const sourceToken = typeof rawToken === 'string' && UUID_PATTERN.test(rawToken) ? rawToken : undefined
   const record: SketchLibraryRecord = {
     id: input.id,
     name: input.name,
@@ -372,8 +416,9 @@ export function registerSketchLibrary(input: SketchLibraryRegistration): SketchL
 export function setSketchLibraryWorkingId(id: string, digest: string, workingId: string) {
   load()
   refreshFromStorage()
-  const existing = files.get(sketchLibraryKey(id, digest))
-  if (existing) files.set(sketchLibraryKey(id, digest), { ...existing, workingId })
+  const key = sketchLibraryKey(id, digest)
+  const existing = files.get(key)
+  if (existing) files.set(key, { idLower: existing.idLower, source: { ...existing.source, workingId } })
   else updateFileMap(id, digest, { workingId })
   const record = records.find(item => item.id.toLowerCase() === id.toLowerCase() && item.digest === digest)
   if (!record) return
@@ -386,7 +431,7 @@ export function clearSketchLibraryWorkingId(id: string, digest: string) {
   const key = sketchLibraryKey(id, digest)
   const existing = files.get(key)
   if (existing) {
-    if (existing.file) files.set(key, { file: existing.file })
+    if (existing.source.file) files.set(key, { idLower: existing.idLower, source: { file: existing.source.file } })
     else files.delete(key)
   }
   const record = records.find(item => item.id.toLowerCase() === id.toLowerCase() && item.digest === digest)
@@ -399,8 +444,13 @@ export function setSketchLibraryEnabled(id: string, enabled: boolean) {
   load()
   refreshFromStorage()
   const record = records.find(item => item.id.toLowerCase() === id.toLowerCase())
-  if (!record) return false
-  updateRecord({ ...record, enabled, updatedAt: Date.now() })
+  if (record) {
+    updateRecord({ ...record, enabled, updatedAt: Date.now() })
+    return true
+  }
+  const builtin = builtinSketchLibraryRecord(id)
+  if (!builtin) return false
+  updateRecord({ ...builtin, enabled, updatedAt: Date.now() })
   return true
 }
 
@@ -410,8 +460,11 @@ export function removeSketchLibrary(id: string) {
   const target = id.toLowerCase()
   const before = records.length
   records = records.filter(record => record.id.toLowerCase() !== target)
-  for (const key of [...files.keys()]) {
-    if (key.startsWith(target + ':')) files.delete(key)
+  for (const [key, entry] of [...files.entries()]) {
+    if (entry.idLower === target) files.delete(key)
+  }
+  for (const [key, entry] of [...retainedPackages.entries()]) {
+    if (entry.idLower === target) retainedPackages.delete(key)
   }
   if (records.length !== before) commit()
 }
@@ -436,9 +489,14 @@ export function sketchLibraryUpdates(
   const records = sketchLibraryRecords()
   const current = installed ?? {}
   return records.filter(record => {
+    if (!record.enabled) return false
     const key = Object.keys(current).find(id => id.toLowerCase() === record.id.toLowerCase())
     const library = key ? current[key] : undefined
-    if (library && (library.digest !== record.digest || (library.version ?? 0) < record.version)) return true
+    if (library) {
+      const installedVersion = typeof library.version === 'number' && Number.isFinite(library.version) ? library.version : 0
+      if (record.version > installedVersion) return true
+      if (record.version === installedVersion && library.digest !== record.digest) return true
+    }
     const file = sketchLibrarySourceFile(record.id, record.digest)?.file
     return !!file && sketchLibraryHasUpdate(record, { size: file.size, lastModified: file.lastModified })
   })
@@ -466,17 +524,25 @@ export function sketchLibraryPackage(id: string, digest?: string): LibraryPackag
   const record = records.find(
     item => item.id.toLowerCase() === id.toLowerCase() && (digest === undefined || item.digest === digest),
   )
-  if (record) return recordPackage(record)
-  if (digest) return parseRetainedPackage(id, digest, retainedPackages.get(sketchLibraryKey(id, digest))) ?? builtinSketchLibraryPackage(id, digest)
+  if (record) {
+    const parsed = recordPackage(record)
+    if (parsed) return parsed
+  }
+  if (digest) {
+    const retained = retainedPackages.get(sketchLibraryKey(id, digest))?.packageJson
+    return parseRetainedPackage(id, digest, retained) ?? builtinSketchLibraryPackage(id, digest)
+  }
   return builtinSketchLibraryPackage(id)
 }
 
 /** Make enabled application-level libraries available in a local document.
  * Returns the number of libraries installed into this document. */
 export function applyRegisteredSketchLibraries(editor: Editor) {
+  if (editor.readOnly) return 0
   load()
   refreshFromStorage()
   if (!records.some(record => record.enabled && record.packageJson)) return 0
+  const label = syncLibraryLabels[interfacePreference.getSnapshot().locale]
   let installed = 0
   for (const record of records) {
     if (!record.enabled) continue
@@ -484,12 +550,22 @@ export function applyRegisteredSketchLibraries(editor: Editor) {
     const pkg = recordPackage(record)
     if (!pkg) continue
     const doc = editor.authoredDocument
-    const current = doc.designSystem?.libraries[record.id]
+    const libraries = doc.designSystem?.libraries
+    const currentKey = libraries
+      ? Object.keys(libraries).find(id => id.toLowerCase() === record.id.toLowerCase())
+      : undefined
+    const current = currentKey && libraries ? libraries[currentKey] : undefined
     if (current?.digest === pkg.digest) continue
-    const release = current && current.version >= pkg.version ? { ...pkg, version: current.version + 1 } : pkg
+    const targetId = currentKey ?? pkg.id
+    const aligned = targetId === pkg.id
+      ? pkg
+      : { ...pkg, id: targetId, document: { ...pkg.document, id: targetId } }
+    const release = current && current.version >= aligned.version
+      ? { ...aligned, version: current.version + 1 }
+      : aligned
     const isDesignSnapshot = /\.(fig|fd)$/i.test(record.sourceName ?? '')
     try {
-      const result = editor.change('同步组件库', draft => {
+      const result = editor.change(label, draft => {
         installLibrary(draft, release, isDesignSnapshot)
       })
       if (result.status === 'committed') installed += 1

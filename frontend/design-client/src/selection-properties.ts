@@ -89,16 +89,23 @@ export function selectionMetric(node: DesignNode, field: SelectionMetric, doc?: 
 export function setNodePosition(node: DesignNode, axis: 'x' | 'y', value: number, doc: DesignDocument, resolvedUnits?: PropertyUnits) {
   const units = resolvedUnits ?? propertyUnits(doc, node.id), scale = axis === 'x' ? units.parentX : units.parentY
   if (!Number.isFinite(value) || !Number.isFinite(scale) || scale <= 0) throw new Error('图层位置必须为有限数值')
-  const delta = value / scale - selectionParentBounds(doc, node.id, node.transform)[axis]
-  node.transform[axis === 'x' ? 4 : 5] += delta
+  const index = axis === 'x' ? 4 : 5
+  const currentTranslate = node.transform[index]
+  const origin = selectionParentBounds(doc, node.id, node.transform)[axis]
+  const delta = value / scale - origin
+  const nextTranslate = currentTranslate + delta
+  if (!Number.isFinite(currentTranslate) || !Number.isFinite(delta) || !Number.isFinite(nextTranslate)) {
+    throw new Error('图层位置必须为有限数值')
+  }
+  node.transform[index] = nextTranslate
   if (node.repeat) {
     node.repeat = translateRepeatPivot(node.repeat, axis === 'x' ? delta : 0, axis === 'y' ? delta : 0)
   }
 }
-export function resizeNodeDimension(node: DesignNode, axis: 'width' | 'height', value: number, doc?: DesignDocument, resolvedUnits?: PropertyUnits, anchor: SketchAnchor | Constraints = 0) {
+export function resizeNodeDimension(node: DesignNode, axis: 'width' | 'height', value: number, doc?: DesignDocument, resolvedUnits?: PropertyUnits, anchor: SketchAnchor | Constraints = 0): boolean {
   const nodeUnits = resolvedUnits ?? (doc ? propertyUnits(doc, node.id) : undefined)
   const units = nodeUnits?.[axis] ?? 1
-  if (!Number.isFinite(value) || value <= 0) throw new Error('图层尺寸必须为正数')
+  if (!Number.isFinite(value) || value <= 0 || !Number.isFinite(units) || units <= 0) throw new Error('图层尺寸必须为正数')
   const current = selectionMetric(node, axis, doc, nodeUnits)
   if (current <= 1e-6) {
     // A zero-extent axis (e.g. a horizontal line with height 0) has no valid
@@ -106,7 +113,10 @@ export function resizeNodeDimension(node: DesignNode, axis: 'width' | 'height', 
     // or translation and roll back the whole batch.
     if (node.kind !== 'group' && !node.network && !node.vectorGeometry) {
       const scale = axis === 'width' ? Math.hypot(node.transform[0], node.transform[1]) : Math.hypot(node.transform[2], node.transform[3])
-      if (Number.isFinite(scale) && scale > 0) node[axis] = value / (units * scale)
+      if (!Number.isFinite(scale) || scale <= 0) return false
+      const nextSize = value / (units * scale)
+      if (!Number.isFinite(nextSize) || nextSize <= 0) throw new Error('图层尺寸必须为正数')
+      node[axis] = nextSize
       if (node.sizing || node.kind === 'text') {
         const nextSizing = { ...defaultSizing(), ...node.sizing, [axis]: 'fixed' as const }
         if (axis === 'width') delete nextSizing.widthRatio
@@ -115,8 +125,9 @@ export function resizeNodeDimension(node: DesignNode, axis: 'width' | 'height', 
       }
       if (node.kind === 'text') node.textStyle = { ...defaultTextStyle(), ...node.textStyle, wrap: node.sizing?.width !== 'hug' }
       unbindNodeBindings(node, [axis])
+      return true
     }
-    return
+    return false
   }
   const ratio = value / current
   if (!Number.isFinite(ratio) || ratio <= 0) throw new Error('图层尺寸必须为正数')
@@ -152,8 +163,10 @@ export function resizeNodeDimension(node: DesignNode, axis: 'width' | 'height', 
   // otherwise equal batch edits can incorrectly display as mixed values.
   if (node.kind !== 'group' && !node.network && !node.vectorGeometry) {
     const scale = axis === 'width' ? Math.hypot(node.transform[0], node.transform[1]) : Math.hypot(node.transform[2], node.transform[3])
-    node[axis] = value / (units * scale)
+    const nextSize = value / (units * scale)
+    if (Number.isFinite(nextSize) && nextSize > 0) node[axis] = nextSize
   }
+  return true
 }
 
 export function editableFrameCrop(editor: Editor): string | undefined {

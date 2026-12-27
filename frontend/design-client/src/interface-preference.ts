@@ -196,7 +196,7 @@ export const DEFAULT_SKETCH_PROTOTYPE_COLOR = '#ff8a00'
 export type SketchNewDocumentColorProfile = 'unmanaged' | 'srgb' | 'display-p3'
 export const DEFAULT_SKETCH_NEW_DOCUMENT_COLOR_PROFILE: SketchNewDocumentColorProfile = 'unmanaged'
 const GUIDE_HEX_COLOR = /^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i
-const GUIDE_RGBA_COLOR = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*(0|1|0?\.\d+))?\s*\)$/i
+const GUIDE_RGBA_COLOR = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*(0(?:\.\d+)?|1(?:\.0+)?|\.\d+))?\s*\)$/i
 export function validSketchGuideColor(value: unknown): value is string {
   if (typeof value !== 'string') return false
   const trimmed = value.trim()
@@ -255,8 +255,13 @@ export function panelMinWidth(side: 'left' | 'right', mode: UiMode = 'figma') {
   if (mode === 'sketch') return side === 'left' ? SKETCH_LEFT_PANEL_MIN : SKETCH_RIGHT_PANEL_MIN
   return side === 'left' ? LEFT_PANEL_MIN : RIGHT_PANEL_MIN
 }
+function defaultPanelWidth(side: 'left' | 'right', mode: UiMode): number {
+  if (mode === 'sketch') return side === 'left' ? SKETCH_LAYERS_WIDTH : SKETCH_INSPECTOR_WIDTH
+  return side === 'left' ? FIGMA_LAYERS_WIDTH : FIGMA_INSPECTOR_WIDTH
+}
 export function panelWidth(value: number, side: 'left' | 'right', mode?: UiMode) {
   const resolved = mode ?? interfacePreference.getSnapshot().uiMode
+  if (typeof value !== 'number' || !Number.isFinite(value)) return defaultPanelWidth(side, resolved)
   return Math.round(Math.min(RIGHT_PANEL_MAX, Math.max(panelMinWidth(side, resolved), value)))
 }
 function finiteLeft(value: unknown, fallback: number, mode: UiMode) {
@@ -272,8 +277,7 @@ export function layersWidthsFrom(input: unknown): LayersWidths {
   }
   const legacy = typeof value.leftWidth === 'number' && Number.isFinite(value.leftWidth) ? value.leftWidth : null
   if (legacy === null || legacy === LEGACY_SHARED_LAYERS_WIDTH) return DEFAULT_LAYERS_WIDTHS
-  const chosen = panelWidth(legacy, 'left', value.uiMode === 'sketch' ? 'sketch' : 'figma')
-  return Object.freeze({ figma: chosen, sketch: chosen })
+  return Object.freeze({ figma: panelWidth(legacy, 'left', 'figma'), sketch: panelWidth(legacy, 'left', 'sketch') })
 }
 function readInspectorWidths(value: Record<string, unknown>): InspectorWidths {
   const finiteRight = (width: unknown, mode: UiMode) => typeof width === 'number' && Number.isFinite(width) ? panelWidth(width, 'right', mode) : undefined
@@ -282,9 +286,9 @@ function readInspectorWidths(value: Record<string, unknown>): InspectorWidths {
     const record = raw as Record<string, unknown>
     return Object.freeze({ figma: finiteRight(record.figma, 'figma') ?? FIGMA_INSPECTOR_WIDTH, sketch: finiteRight(record.sketch, 'sketch') ?? SKETCH_INSPECTOR_WIDTH })
   }
-  const legacy = finiteRight(value.rightWidth, value.uiMode === 'sketch' ? 'sketch' : 'figma')
-  if (legacy === undefined || legacy === LEGACY_SHARED_INSPECTOR_WIDTH) return OFFICIAL_INSPECTOR_WIDTHS
-  return Object.freeze({ figma: legacy, sketch: legacy })
+  const legacy = typeof value.rightWidth === 'number' && Number.isFinite(value.rightWidth) ? value.rightWidth : null
+  if (legacy === null || legacy === LEGACY_SHARED_INSPECTOR_WIDTH) return OFFICIAL_INSPECTOR_WIDTHS
+  return Object.freeze({ figma: panelWidth(legacy, 'right', 'figma'), sketch: panelWidth(legacy, 'right', 'sketch') })
 }
 export function createInterfacePreference(
   storage: () => Pick<Storage, 'getItem' | 'setItem'> | undefined,
@@ -387,6 +391,8 @@ export function createInterfacePreference(
       raw = parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : {}
     } catch {
       savedLocale = false
+      snapshot = sanitize({})
+      setRuntimeErrorLocale(snapshot.locale)
       return
     }
     savedLocale = raw.locale === 'en' || raw.locale === 'zh-CN'
@@ -398,61 +404,71 @@ export function createInterfacePreference(
     // A sessionStorage event must not replace an unsaved local preference.
     try { if (event.storageArea && event.storageArea !== storage()) return } catch { return }
     if (event.key === INTERFACE_PREFERENCE_KEY || event.key === null) { read(); listeners.forEach(listener => listener()) } }
+  const apply = (patch: Partial<InterfacePreferences>, nextSavedLocale?: boolean) => {
+    const current = getSnapshot()
+    const nextMode: UiMode = patch.uiMode === 'sketch' ? 'sketch' : patch.uiMode === 'figma' ? 'figma' : current.uiMode
+    const modeChanged = nextMode !== current.uiMode
+    const leftWidths = { figma: current.leftWidths.figma, sketch: current.leftWidths.sketch }
+    if (patch.leftWidths && typeof patch.leftWidths === 'object') {
+      if (typeof patch.leftWidths.figma === 'number' && Number.isFinite(patch.leftWidths.figma)) leftWidths.figma = panelWidth(patch.leftWidths.figma, 'left', 'figma')
+      if (typeof patch.leftWidths.sketch === 'number' && Number.isFinite(patch.leftWidths.sketch)) leftWidths.sketch = panelWidth(patch.leftWidths.sketch, 'left', 'sketch')
+    }
+    if (typeof patch.leftWidth === 'number' && Number.isFinite(patch.leftWidth)) {
+      leftWidths[nextMode] = panelWidth(patch.leftWidth, 'left', nextMode)
+    }
+    const inspectorWidths = { figma: current.inspectorWidths.figma, sketch: current.inspectorWidths.sketch }
+    if (patch.inspectorWidths && typeof patch.inspectorWidths === 'object') {
+      if (typeof patch.inspectorWidths.figma === 'number' && Number.isFinite(patch.inspectorWidths.figma)) inspectorWidths.figma = panelWidth(patch.inspectorWidths.figma, 'right', 'figma')
+      if (typeof patch.inspectorWidths.sketch === 'number' && Number.isFinite(patch.inspectorWidths.sketch)) inspectorWidths.sketch = panelWidth(patch.inspectorWidths.sketch, 'right', 'sketch')
+    }
+    if (typeof patch.rightWidth === 'number' && Number.isFinite(patch.rightWidth)) {
+      inspectorWidths[nextMode] = panelWidth(patch.rightWidth, 'right', nextMode)
+    }
+    const visibility = patch.panelVisibility ?? current.panelVisibility
+    const panelVisibility = { ...visibility, [nextMode]: {
+      leftOpen: patch.leftOpen ?? visibility[nextMode].leftOpen,
+      rightOpen: patch.rightOpen ?? visibility[nextMode].rightOpen,
+    } }
+    const rememberViewportByMode = patch.rememberViewportByMode
+      ? {
+          figma: typeof patch.rememberViewportByMode.figma === 'boolean' ? patch.rememberViewportByMode.figma : current.rememberViewportByMode.figma,
+          sketch: typeof patch.rememberViewportByMode.sketch === 'boolean' ? patch.rememberViewportByMode.sketch : current.rememberViewportByMode.sketch,
+        }
+      : { ...current.rememberViewportByMode }
+    if (typeof patch.rememberViewport === 'boolean' && !patch.rememberViewportByMode) {
+      rememberViewportByMode[nextMode] = patch.rememberViewport
+    }
+    if (nextSavedLocale !== undefined) savedLocale = nextSavedLocale
+    else if (patch.locale === 'en' || patch.locale === 'zh-CN') savedLocale = true
+    const replaceComponents = patch.commandBarReplacesComponents !== undefined
+      ? patch.commandBarReplacesComponents
+      : patch.sketchUseCommandBarReplace
+    const syncedReplace = replaceComponents !== undefined
+      ? { commandBarReplacesComponents: replaceComponents, sketchUseCommandBarReplace: replaceComponents }
+      : {}
+    snapshot = sanitize({ ...current, ...patch, ...syncedReplace, uiMode: nextMode, leftWidths, inspectorWidths, panelVisibility, rememberViewportByMode })
+    setRuntimeErrorLocale(snapshot.locale)
+    if (modeChanged) { setFigmaDevMode(false); setFigmaDrawMode(false) }
+    try { const target = storage(); target?.setItem(INTERFACE_PREFERENCE_KEY, JSON.stringify(snapshot)); persisted = !!target } catch { persisted = false }
+    listeners.forEach(listener => listener()); return persisted
+  }
   return {
     getSnapshot,
     getPersistenceSnapshot: () => { getSnapshot(); return persisted },
     hasSavedLocale: () => { getSnapshot(); return savedLocale },
     set(patch: Partial<InterfacePreferences>) {
-      const current = getSnapshot()
-      const nextMode: UiMode = patch.uiMode === 'sketch' ? 'sketch' : patch.uiMode === 'figma' ? 'figma' : current.uiMode
-      const modeChanged = nextMode !== current.uiMode
-      const leftWidths = { figma: current.leftWidths.figma, sketch: current.leftWidths.sketch }
-      if (patch.leftWidths && typeof patch.leftWidths === 'object') {
-        if (typeof patch.leftWidths.figma === 'number' && Number.isFinite(patch.leftWidths.figma)) leftWidths.figma = panelWidth(patch.leftWidths.figma, 'left', 'figma')
-        if (typeof patch.leftWidths.sketch === 'number' && Number.isFinite(patch.leftWidths.sketch)) leftWidths.sketch = panelWidth(patch.leftWidths.sketch, 'left', 'sketch')
-      }
-      if (typeof patch.leftWidth === 'number' && Number.isFinite(patch.leftWidth)) {
-        const edited: UiMode = patch.leftWidths ? nextMode : current.uiMode
-        leftWidths[edited] = panelWidth(patch.leftWidth, 'left', edited)
-      }
-      const inspectorWidths = patch.inspectorWidths ??
-        (typeof patch.rightWidth === 'number' && Number.isFinite(patch.rightWidth)
-          ? { ...current.inspectorWidths, [nextMode]: patch.rightWidth }
-          : current.inspectorWidths)
-      const visibility = patch.panelVisibility ?? current.panelVisibility
-      const panelVisibility = { ...visibility, [nextMode]: {
-        leftOpen: patch.leftOpen ?? visibility[nextMode].leftOpen,
-        rightOpen: patch.rightOpen ?? visibility[nextMode].rightOpen,
-      } }
-      const rememberViewportByMode = patch.rememberViewportByMode
-        ? {
-            figma: typeof patch.rememberViewportByMode.figma === 'boolean' ? patch.rememberViewportByMode.figma : current.rememberViewportByMode.figma,
-            sketch: typeof patch.rememberViewportByMode.sketch === 'boolean' ? patch.rememberViewportByMode.sketch : current.rememberViewportByMode.sketch,
-          }
-        : { ...current.rememberViewportByMode }
-      if (typeof patch.rememberViewport === 'boolean' && !patch.rememberViewportByMode) {
-        rememberViewportByMode[nextMode] = patch.rememberViewport
-      }
-      if (patch.locale === 'en' || patch.locale === 'zh-CN') savedLocale = true
-      const replaceComponents = patch.commandBarReplacesComponents !== undefined
-        ? patch.commandBarReplacesComponents
-        : patch.sketchUseCommandBarReplace
-      const syncedReplace = replaceComponents !== undefined
-        ? { commandBarReplacesComponents: replaceComponents, sketchUseCommandBarReplace: replaceComponents }
-        : {}
-      snapshot = sanitize({ ...current, ...patch, ...syncedReplace, uiMode: nextMode, leftWidths, inspectorWidths, panelVisibility, rememberViewportByMode })
-      setRuntimeErrorLocale(snapshot.locale)
-      if (modeChanged) { setFigmaDevMode(false); setFigmaDrawMode(false) }
-      try { const target = storage(); target?.setItem(INTERFACE_PREFERENCE_KEY, JSON.stringify(snapshot)); persisted = !!target } catch { persisted = false }
-      listeners.forEach(listener => listener()); return persisted
+      return apply(patch)
     },
     reset(preserve?: Partial<InterfacePreferences>) {
-      if (!preserve) return this.set(DEFAULT_INTERFACE_PREFERENCES)
-      const nextMode: UiMode = preserve.uiMode === 'sketch' ? 'sketch' : 'figma'
-      const rememberViewportByMode = typeof preserve.rememberViewport === 'boolean' && !preserve.rememberViewportByMode
-        ? { ...DEFAULT_REMEMBER_VIEWPORT_BY_MODE, [nextMode]: preserve.rememberViewport }
-        : preserve.rememberViewportByMode ?? DEFAULT_REMEMBER_VIEWPORT_BY_MODE
-      return this.set({ ...DEFAULT_INTERFACE_PREFERENCES, ...preserve, rememberViewportByMode })
+      const { leftWidth: _defaultLeftWidth, rightWidth: _defaultRightWidth, ...baseDefaults } = DEFAULT_INTERFACE_PREFERENCES
+      const hasExplicitLocale = preserve?.locale === 'en' || preserve?.locale === 'zh-CN'
+      const nextMode: UiMode = preserve?.uiMode === 'sketch' ? 'sketch' : 'figma'
+      const rememberViewportByMode = preserve
+        ? (typeof preserve.rememberViewport === 'boolean' && !preserve.rememberViewportByMode
+            ? { ...DEFAULT_REMEMBER_VIEWPORT_BY_MODE, [nextMode]: preserve.rememberViewport }
+            : preserve.rememberViewportByMode ?? DEFAULT_REMEMBER_VIEWPORT_BY_MODE)
+        : DEFAULT_REMEMBER_VIEWPORT_BY_MODE
+      return apply({ ...baseDefaults, ...(preserve ?? {}), rememberViewportByMode }, hasExplicitLocale)
     },
     subscribe(listener: () => void) { getSnapshot(); listeners.add(listener); if (listeners.size === 1 && typeof window !== 'undefined') window.addEventListener('storage', external)
       return () => { listeners.delete(listener); if (!listeners.size && typeof window !== 'undefined') window.removeEventListener('storage', external) } },
