@@ -157,6 +157,13 @@ export function createScssColorSession(
       }
       if (node.variableModes) Object.assign(modes, node.variableModes)
     }
+    if (system) {
+      for (const [cid, selected] of Object.entries(modes)) {
+        if (!Object.hasOwn(system.collections, cid)) continue
+        const col = system.collections[cid]
+        if (!col.modes.includes(selected)) modes[cid] = col.defaultMode
+      }
+    }
     modeCache.set(id, modes)
     return modes
   }
@@ -202,7 +209,10 @@ export function createScssColorSession(
     }
     const startCol = system.collections[resolveCol]
     if (!startCol) return
-    const mode = Object.hasOwn(modes, resolveCol) ? modes[resolveCol] : startCol.defaultMode
+    const requestedMode = Object.hasOwn(modes, resolveCol) ? modes[resolveCol] : undefined
+    const mode = requestedMode !== undefined && startCol.modes.includes(requestedMode)
+      ? requestedMode
+      : startCol.defaultMode
     const key = resolveCol === variable.collection
       ? `${encodeURIComponent(id)}/${encodeURIComponent(mode)}`
       : `${encodeURIComponent(id)}/${encodeURIComponent(resolveCol)}/${encodeURIComponent(mode)}`
@@ -496,29 +506,43 @@ function nestRules(rules: { scss: string; nodeId?: string }[], entries: { node: 
   for (const rule of rules) if (rule.nodeId) nodeRule.set(rule.nodeId, rule.scss)
   const children = new Map<string, string[]>()
   for (const entry of entries) {
-    if (!entry.parentId || !included.has(entry.parentId) || !nodeRule.has(entry.node.id)) continue
+    if (!entry.parentId || !included.has(entry.parentId) || !nodeRule.has(entry.parentId) || !nodeRule.has(entry.node.id)) continue
     const list = children.get(entry.parentId) ?? []
     list.push(entry.node.id)
     children.set(entry.parentId, list)
   }
   const nested = new Set<string>()
   for (const ids of children.values()) for (const id of ids) nested.add(id)
+  const visiting = new Set<string>()
+  const emitted = new Set<string>()
   const emit = (id: string): string => {
+    if (visiting.has(id)) throw new AutomationError('invalid_params', 'SCSS nesting failed: cyclic parent chain')
     const rule = nodeRule.get(id)
     if (!rule) throw new AutomationError('invalid_params', 'SCSS nesting failed')
+    visiting.add(id)
     const kids = children.get(id) ?? []
-    if (!kids.length) return rule
-    const open = rule.indexOf('{')
-    if (open < 0 || !rule.endsWith('}')) throw new AutomationError('invalid_params', 'SCSS nesting failed')
-    const body = rule.slice(open + 1, -1)
-    const nestedKids = kids.map(kid => `@at-root ${emit(kid)}`).join(';')
-    return `${rule.slice(0, open + 1)}${body}${body && nestedKids ? ';' : ''}${nestedKids}}`
+    let result: string
+    if (!kids.length) {
+      result = rule
+    } else {
+      const open = rule.indexOf('{')
+      if (open < 0 || !rule.endsWith('}')) throw new AutomationError('invalid_params', 'SCSS nesting failed')
+      const body = rule.slice(open + 1, -1)
+      const nestedKids = kids.map(kid => `@at-root ${emit(kid)}`).join(';')
+      result = `${rule.slice(0, open + 1)}${body}${body && nestedKids ? ';' : ''}${nestedKids}}`
+    }
+    visiting.delete(id)
+    emitted.add(id)
+    return result
   }
   const out: string[] = []
   for (const rule of rules) {
     if (!rule.nodeId) { out.push(rule.scss); continue }
     if (nested.has(rule.nodeId)) continue
     out.push(emit(rule.nodeId))
+  }
+  if (emitted.size !== nodeRule.size) {
+    throw new AutomationError('invalid_params', 'SCSS nesting failed: cyclic parent chain')
   }
   return { rules: out, nested: nested.size > 0 }
 }

@@ -12,6 +12,7 @@ import type { InterfaceLocale } from '../interface-preference'
 import type { Point } from '../model'
 import { apply, tryInverse, worldMatrix } from '../geometry'
 import { isProtectedPage } from '../fig-document'
+import { isEffectivelyLocked } from '../layer-lock'
 import { openAgentDock } from './design-agent-dock'
 import { findNodePageId } from './design-changes'
 import { formatLayerRef } from './layer-references'
@@ -60,6 +61,7 @@ type AnnotationQueueCopy = {
   sending: string
   needNotes: string
   missingLayers: string
+  lockedLayers: string
   pendingEdit: string
   readOnly: string
   readOnlyBlocked: string
@@ -91,6 +93,7 @@ const ANNOTATION_QUEUE_COPY: Readonly<Record<InterfaceLocale, AnnotationQueueCop
     sending: '正在发送…',
     needNotes: '请先为每条标注填写修改说明。',
     missingLayers: '部分标注的图层已不存在，请删除或重新标注后再发送。',
+    lockedLayers: '部分标注的图层或其父级已锁定，请解锁或删除后再发送。',
     pendingEdit: '请先完成当前编辑，再发送标注队列。',
     readOnly: '当前页面或文档处于只读模式，无法发送标注修改。',
     readOnlyBlocked: '当前文档为只读或处于受保护页面，无法添加或发送标注。',
@@ -120,6 +123,7 @@ const ANNOTATION_QUEUE_COPY: Readonly<Record<InterfaceLocale, AnnotationQueueCop
     sending: 'Sending…',
     needNotes: 'Add a note to every annotation first.',
     missingLayers: 'Some annotated layers no longer exist; delete or re-anchor them before sending.',
+    lockedLayers: 'Some annotated layers or their parents are locked; unlock or remove them before sending.',
     pendingEdit: 'Finish the current edit before sending the annotation queue.',
     readOnly: 'This page or document is read-only; annotation edits cannot be sent.',
     readOnlyBlocked: 'This document or page is read-only; annotations cannot be added or sent.',
@@ -133,16 +137,20 @@ const ANNOTATION_QUEUE_COPY: Readonly<Record<InterfaceLocale, AnnotationQueueCop
   },
 }
 
-export function annotationQueueCopy(locale: InterfaceLocale): AnnotationQueueCopy {
-  return ANNOTATION_QUEUE_COPY[locale]
+function normalizeQueueLocale(locale: InterfaceLocale | string | undefined): InterfaceLocale {
+  return typeof locale === 'string' && /^en(?:[-_]|$)/i.test(locale.trim()) ? 'en' : 'zh-CN'
 }
 
-export function annotationQueueLabel(locale: InterfaceLocale): string {
-  return ANNOTATION_QUEUE_COPY[locale].queueLabel
+export function annotationQueueCopy(locale: InterfaceLocale | string): AnnotationQueueCopy {
+  return ANNOTATION_QUEUE_COPY[normalizeQueueLocale(locale)]
 }
 
-export function annotationQueueActionLabel(locale: InterfaceLocale): string {
-  return ANNOTATION_QUEUE_COPY[locale].actionLabel
+export function annotationQueueLabel(locale: InterfaceLocale | string): string {
+  return annotationQueueCopy(locale).queueLabel
+}
+
+export function annotationQueueActionLabel(locale: InterfaceLocale | string): string {
+  return annotationQueueCopy(locale).actionLabel
 }
 
 const listeners = new Set<() => void>()
@@ -213,8 +221,9 @@ export function addAnnotation(
 ): AiAnnotation | null {
   if (aiWriteBlocked(editor)) return null
   const doc = editor.state.doc
-  const node = doc.nodes[nodeId]
+  const node = Object.hasOwn(doc.nodes, nodeId) ? doc.nodes[nodeId] : undefined
   if (!node) return null
+  if (isEffectivelyLocked(doc, nodeId)) return null
   const pageId = findNodePageId(editor, nodeId) ?? editor.state.page
   if (isProtectedPage(doc, pageId)) return null
   const current = stateForDocument(doc.id)
@@ -250,8 +259,9 @@ export function addAnnotationsForSelection(editor: Editor): { added: number; ski
   for (const id of editor.state.selection) {
     if (seen.has(id)) continue
     seen.add(id)
-    const node = doc.nodes[id]
+    const node = Object.hasOwn(doc.nodes, id) ? doc.nodes[id] : undefined
     if (!node) continue
+    if (isEffectivelyLocked(doc, id)) { skipped += 1; continue }
     const pageId = findNodePageId(editor, id) ?? editor.state.page
     if (isProtectedPage(doc, pageId)) { skipped += 1; continue }
     if (room === 0) { skipped += 1; continue }
@@ -278,6 +288,17 @@ export function addAnnotationsForSelection(editor: Editor): { added: number; ski
 
 export function updateAnnotation(id: string, patch: Partial<Pick<AiAnnotation, 'note' | 'pageId' | 'nodeId' | 'nodeName' | 'position'>>) {
   if (!state.items.some(item => item.id === id)) return
+  let nextPosition: Point | undefined
+  if (patch.position !== undefined) {
+    if (
+      !patch.position ||
+      typeof patch.position.x !== 'number' || !Number.isFinite(patch.position.x) ||
+      typeof patch.position.y !== 'number' || !Number.isFinite(patch.position.y)
+    ) {
+      return
+    }
+    nextPosition = { x: patch.position.x, y: patch.position.y }
+  }
   state = {
     ...state,
     items: state.items.map(item => {
@@ -288,7 +309,7 @@ export function updateAnnotation(id: string, patch: Partial<Pick<AiAnnotation, '
         ...(patch.pageId !== undefined ? { pageId: patch.pageId } : {}),
         ...(patch.nodeId !== undefined ? { nodeId: patch.nodeId } : {}),
         ...(patch.nodeName !== undefined ? { nodeName: patch.nodeName } : {}),
-        ...(patch.position !== undefined ? { position: patch.position } : {}),
+        ...(nextPosition !== undefined ? { position: nextPosition } : {}),
         note,
       }
     }),
@@ -320,8 +341,10 @@ function resolvedPageId(editor: Editor, item: AiAnnotation): string {
 
 export function annotationWorldPoint(editor: Editor, item: AiAnnotation): Point | null {
   const doc = editor.state.doc
-  if (!doc.nodes[item.nodeId]) return null
-  return apply(worldMatrix(doc, item.nodeId), item.position)
+  if (!Object.hasOwn(doc.nodes, item.nodeId)) return null
+  if (!Number.isFinite(item.position.x) || !Number.isFinite(item.position.y)) return null
+  const world = apply(worldMatrix(doc, item.nodeId), item.position)
+  return Number.isFinite(world.x) && Number.isFinite(world.y) ? world : null
 }
 
 export function anchorFromWorldPoint(editor: Editor, nodeId: string, world: Point): Point | null {
@@ -345,19 +368,24 @@ export function locateAnnotation(editor: Editor, item: AiAnnotation): boolean {
   return true
 }
 
-export function annotationQueueIssues(editor: Editor, items: readonly AiAnnotation[], locale: InterfaceLocale): string[] {
+export function annotationQueueIssues(editor: Editor, items: readonly AiAnnotation[], locale: InterfaceLocale | string): string[] {
   const copy = annotationQueueCopy(locale)
   if (items.length === 0) return [copy.empty]
+  const doc = editor.state.doc
   const issues: string[] = []
   if (items.some(item => !item.note.trim())) issues.push(copy.needNotes)
-  if (items.some(item => !editor.state.doc.nodes[item.nodeId])) issues.push(copy.missingLayers)
+  if (items.some(item => !Object.hasOwn(doc.nodes, item.nodeId))) issues.push(copy.missingLayers)
+  if (items.some(item => isProtectedPage(doc, resolvedPageId(editor, item)))) issues.push(copy.readOnlyBlocked)
+  if (items.some(item => Object.hasOwn(doc.nodes, item.nodeId) && isEffectivelyLocked(doc, item.nodeId))) {
+    issues.push(copy.lockedLayers)
+  }
   return issues
 }
 
-export function annotationQueuePrompt(editor: Editor, items: readonly AiAnnotation[], locale: InterfaceLocale): string {
+export function annotationQueuePrompt(editor: Editor, items: readonly AiAnnotation[], locale: InterfaceLocale | string): string {
   const doc = editor.state.doc
   const copy = annotationQueueCopy(locale)
-  const valid = items.filter(item => Boolean(doc.nodes[item.nodeId]))
+  const valid = items.filter(item => Object.hasOwn(doc.nodes, item.nodeId))
   if (valid.length === 0) return ''
   const pageName = (pageId: string) => doc.pages.find(page => page.id === pageId)?.name || pageId
   const lines: string[] = [copy.promptHeader(valid.length)]
@@ -372,7 +400,7 @@ export function annotationQueuePrompt(editor: Editor, items: readonly AiAnnotati
   return lines.join('\n')
 }
 
-export function sendAnnotationQueue(editor: Editor, locale: InterfaceLocale): AnnotationQueueSendResult {
+export function sendAnnotationQueue(editor: Editor, locale: InterfaceLocale | string): AnnotationQueueSendResult {
   const copy = annotationQueueCopy(locale)
   if (editor.readOnly || aiWriteBlocked(editor)) {
     return { sent: false, reason: editor.readOnlyMessage || copy.readOnlyBlocked }
@@ -391,6 +419,8 @@ export function sendAnnotationQueue(editor: Editor, locale: InterfaceLocale): An
   if (editor.state.busy || editor.interactionActive) {
     return { sent: false, reason: copy.pendingEdit }
   }
+  const postCommitIssues = annotationQueueIssues(editor, current.items, locale)
+  if (postCommitIssues.length > 0) return { sent: false, reason: postCommitIssues[0] }
   const prompt = annotationQueuePrompt(editor, current.items, locale)
   const selection = [...new Set(current.items.map(item => item.nodeId))]
   const detail: AgentTargetDetail = {

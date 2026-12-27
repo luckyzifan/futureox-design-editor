@@ -31,9 +31,9 @@ export function figmaGuidSchema(description) {
 }
 
 export function fileKeyForDocument(documentId) {
-  const compact = String(documentId ?? '').replace(/-/g, '')
-  if (FILE_KEY_PATTERN.test(compact)) return compact
-  return createHash('sha256').update(`futureox-file-key\0${String(documentId ?? '')}`).digest('hex')
+  const raw = String(documentId ?? '')
+  if (FILE_KEY_PATTERN.test(raw)) return raw
+  return createHash('sha256').update(`futureox-file-key\0${raw}`).digest('hex')
 }
 
 /** Rewrite URL hyphens (`1-23`, `I1-2;3-4`, `T1-2-3`) to the colon form the rest of the API uses. */
@@ -148,7 +148,14 @@ function tagFor(node) {
 
 function finiteNumber(...candidates) {
   for (const value of candidates) {
-    if (typeof value === 'number' && Number.isFinite(value)) return value
+    if (typeof value === 'number' && Number.isFinite(value)) return Object.is(value, -0) ? 0 : value
+  }
+  return undefined
+}
+
+function nonNegativeFiniteNumber(...candidates) {
+  for (const value of candidates) {
+    if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return Object.is(value, -0) ? 0 : value
   }
   return undefined
 }
@@ -158,8 +165,8 @@ function positionAttrs(node) {
   const bounds = node?.worldBounds && typeof node.worldBounds === 'object' ? node.worldBounds : null
   const x = finiteNumber(node?.x, transform?.[4], bounds?.x)
   const y = finiteNumber(node?.y, transform?.[5], bounds?.y)
-  const width = finiteNumber(node?.width, bounds?.width)
-  const height = finiteNumber(node?.height, bounds?.height)
+  const width = nonNegativeFiniteNumber(node?.width, bounds?.width)
+  const height = nonNegativeFiniteNumber(node?.height, bounds?.height)
   return `${x === undefined ? '' : ` x="${x}"`}${y === undefined ? '' : ` y="${y}"`}${width === undefined ? '' : ` width="${width}"`}${height === undefined ? '' : ` height="${height}"`}`
 }
 
@@ -168,9 +175,15 @@ export function metadataXml(nodes) {
   const list = Array.isArray(nodes) ? nodes : []
   const invalidTree = () => Object.assign(new Error('Invalid node hierarchy in metadata'), { code: 'invalid_document_snapshot' })
   const ids = new Set()
+  const cleanIds = new Set()
+  const escapedIds = new Map()
   for (const node of list) {
     if (typeof node?.id !== 'string' || !node.id || ids.has(node.id)) throw invalidTree()
+    const clean = node.id.replace(XML_ILLEGAL, '')
+    if (!clean || cleanIds.has(clean)) throw invalidTree()
     ids.add(node.id)
+    cleanIds.add(clean)
+    escapedIds.set(node.id, xmlEscape(clean))
   }
   const children = new Map()
   const roots = []
@@ -194,7 +207,7 @@ export function metadataXml(nodes) {
     rendered++
     const tag = tagFor(node)
     const kids = children.get(node.id)
-    const open = `<${tag} id="${xmlEscape(node.id)}" name="${xmlEscape(node.name)}"${positionAttrs(node)}`
+    const open = `<${tag} id="${escapedIds.get(node.id)}" name="${xmlEscape(node.name)}"${positionAttrs(node)}`
     if (!kids) parts.push(open + ' />')
     else {
       parts.push(open + '>')

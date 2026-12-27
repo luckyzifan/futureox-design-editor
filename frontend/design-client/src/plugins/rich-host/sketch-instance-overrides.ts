@@ -26,12 +26,13 @@ export type SketchInstanceOverrideRow = {
 
 /** Resolve the outermost SymbolInstance owning a materialized instance descendant. */
 export function resolveOutermostInstanceOwner(document: DesignDocument, nodeId: string): DesignNode | undefined {
-  let cursor = document.nodes[nodeId]
+  let cursor: DesignNode | undefined = Object.hasOwn(document.nodes, nodeId) ? document.nodes[nodeId] : undefined
   if (!cursor?.instanceOrigin) return undefined
   let guard = 0
   let owner: DesignNode | undefined
   while (cursor?.instanceOrigin && guard++ < 32) {
-    const next = document.nodes[cursor.instanceOrigin.owner]
+    const ownerId: string = cursor.instanceOrigin.owner
+    const next: DesignNode | undefined = Object.hasOwn(document.nodes, ownerId) ? document.nodes[ownerId] : undefined
     if (!next?.instance) return owner
     owner = next
     cursor = next
@@ -136,10 +137,12 @@ function templateNestedSources(
   for (let i = 0; i < parts.length - 1; i++) {
     const seg = parts[i].toLowerCase()
     const stack = [...current.children]
+    const visited = new Set<string>([current.id])
     let matched: DesignNode | undefined
     while (stack.length) {
       const id = stack.pop()
-      if (!id || !Object.hasOwn(document.nodes, id)) continue
+      if (!id || visited.has(id) || !Object.hasOwn(document.nodes, id)) continue
+      visited.add(id)
       const candidate = document.nodes[id]
       if (candidate.id.toLowerCase() === seg || candidate.componentKey?.toLowerCase() === seg) {
         matched = candidate
@@ -283,7 +286,7 @@ export function readSketchSelectedOverrides(document: DesignDocument, selection:
   const cache = new Map<string, SketchInstanceOverrideRow[]>()
   for (const selId of selection) {
     if (out.length >= MAX_INSTANCE_OVERRIDES) break
-    const node = document.nodes[selId]
+    const node = Object.hasOwn(document.nodes, selId) ? document.nodes[selId] : undefined
     if (!node?.instanceOrigin) continue
     const owner = resolveOutermostInstanceOwner(document, selId)
     if (!owner?.instance) continue
@@ -317,12 +320,28 @@ export function readSketchSelectedLayerIds(
   selection: readonly string[],
 ): string[] {
   if (requestedPageId !== activePageId) return []
+  if (!document.pages.some(page => page.id === requestedPageId)) return []
+  const parents = selection.length > 0 ? allParents(document) : undefined
+  const belongsToPage = (nodeId: string): boolean => {
+    if (!parents) return false
+    const seenAncestors = new Set<string>()
+    let cursor: string | undefined = nodeId
+    while (cursor && !seenAncestors.has(cursor)) {
+      seenAncestors.add(cursor)
+      const parentId = parents.get(cursor)
+      if (parentId === requestedPageId) return true
+      if (!parentId || !Object.hasOwn(document.nodes, parentId)) return false
+      cursor = parentId
+    }
+    return false
+  }
   const out: string[] = []
   const seen = new Set<string>()
   for (const selId of selection) {
-    const node = document.nodes[selId]
+    const node = Object.hasOwn(document.nodes, selId) ? document.nodes[selId] : undefined
     if (!node) continue
     const resolvedId = node.instanceOrigin ? (resolveOutermostInstanceOwner(document, selId)?.id ?? selId) : selId
+    if (!Object.hasOwn(document.nodes, resolvedId) || !belongsToPage(resolvedId)) continue
     if (seen.has(resolvedId)) continue
     seen.add(resolvedId)
     out.push(resolvedId)
@@ -393,10 +412,10 @@ export function clearSketchTextOverrideBindings(
   childId: string,
   options?: { preserveSourceTextBinding?: boolean },
 ): void {
-  const child = document.nodes[childId]
+  const child = Object.hasOwn(document.nodes, childId) ? document.nodes[childId] : undefined
   const origin = child?.instanceOrigin
   if (!child || !origin) return
-  const owner = document.nodes[origin.owner]
+  const owner = Object.hasOwn(document.nodes, origin.owner) ? document.nodes[origin.owner] : undefined
   if (!owner?.instance) return
   const key = origin.key
   const props = effectiveComponentProperties(document, owner.instance.componentId)
@@ -556,7 +575,10 @@ export function handleSketchOverrideHostOp(
   if (op === 'writeSketchSourceOverrideEditable') {
     const params = sketchSourceOverrideParams(body)
     const current = listSketchSourceOverrides(view.document, params.id).find(row => row.id === params.overrideId)
-    if (current?.editable === params.editable) return { handled: true, value: null }
+    if (!current) {
+      throw new PluginApiError('not_found', 'Sketch override does not exist on this Symbol Source')
+    }
+    if (current.editable === params.editable) return { handled: true, value: null }
     deps.queueSourceOverride(params)
     return { handled: true, value: null }
   }

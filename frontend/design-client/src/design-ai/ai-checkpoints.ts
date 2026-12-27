@@ -10,14 +10,107 @@
 import type { Editor } from '../engine'
 import { isProtectedPage } from '../fig-document'
 import { figmaDevMode } from '../figma-dev-mode'
-import { interfacePreference } from '../interface-preference'
+import { interfacePreference, type InterfaceLocale } from '../interface-preference'
 import { validateDocument, type DesignDocument } from '../model'
 import { commitPendingEdits } from '../pending-edits'
 import {
+  findNodePageId,
   revertDesignChanges,
   type DesignChangeItem,
   type LayerSnapshot,
 } from './design-changes'
+
+type CheckpointCopy = {
+  wrongDocument: string
+  readOnly: string
+  devMode: string
+  protectedPage: string
+  protectedPageModified: string
+  pendingEdit: string
+  invalidSnapshot: string
+  restoreTitle: string
+  restoreFailed: string
+  noSnapshot: string
+  cannotAdopt: string
+  storageFailed: string
+}
+
+const CHECKPOINT_COPY: Readonly<Record<InterfaceLocale, CheckpointCopy>> = {
+  'zh-CN': {
+    wrongDocument: '检查点不属于当前文档',
+    readOnly: '当前文档处于只读模式，无法回滚检查点',
+    devMode: '开发模式只能查看，不能回滚检查点',
+    protectedPage: '当前页面为受保护的外部组件库或内部页，无法回滚检查点',
+    protectedPageModified: '检查点回滚会修改或删除受保护的外部组件库或内部页，已阻止回滚',
+    pendingEdit: '请先完成当前输入或操作再回滚',
+    invalidSnapshot: '检查点快照数据无效，无法安全回滚',
+    restoreTitle: '回滚 AI 检查点',
+    restoreFailed: '当前编辑无法安全回滚，请先完成编辑后重试',
+    noSnapshot: '该检查点没有可用快照，无法回滚',
+    cannotAdopt: '请先完成当前输入或操作，再回滚 AI 检查点；当前修改已保留',
+    storageFailed: '无法保存 AI 检查点到本地存储，当前存储空间不足或不可用',
+  },
+  en: {
+    wrongDocument: 'This checkpoint does not belong to the current document.',
+    readOnly: 'The current document is read-only; checkpoints cannot be restored.',
+    devMode: 'Dev Mode is view-only; checkpoints cannot be restored.',
+    protectedPage: 'This page is a protected external library or internal page; checkpoints cannot be restored.',
+    protectedPageModified: 'Restoring this checkpoint would modify or remove a protected external library or internal page.',
+    pendingEdit: 'Finish the current input or edit before restoring a checkpoint.',
+    invalidSnapshot: 'The checkpoint snapshot is invalid and cannot be safely restored.',
+    restoreTitle: 'Restore AI checkpoint',
+    restoreFailed: 'Could not safely restore this checkpoint; finish active edits and try again.',
+    noSnapshot: 'This checkpoint has no usable snapshot and cannot be restored.',
+    cannotAdopt: 'Finish the current input or edit before restoring an AI checkpoint; current edits were kept.',
+    storageFailed: 'Could not persist the AI checkpoint to local storage (quota exceeded or storage unavailable).',
+  },
+}
+
+function resolveCheckpointLocale(locale?: InterfaceLocale | string): InterfaceLocale {
+  const raw = locale ?? interfacePreference.getSnapshot().locale
+  return typeof raw === 'string' && /^en(?:[-_]|$)/i.test(raw.trim()) ? 'en' : 'zh-CN'
+}
+
+function checkpointCopy(locale?: InterfaceLocale | string): CheckpointCopy {
+  return CHECKPOINT_COPY[resolveCheckpointLocale(locale)]
+}
+
+function collectPageNodeIds(doc: DesignDocument, pageChildren: readonly string[]): string[] {
+  const out: string[] = []
+  const visited = new Set<string>()
+  const stack = [...pageChildren].reverse()
+  while (stack.length > 0) {
+    const id = stack.pop()
+    if (!id || visited.has(id) || !Object.hasOwn(doc.nodes, id)) continue
+    visited.add(id)
+    out.push(id)
+    const node = doc.nodes[id]
+    for (let i = node.children.length - 1; i >= 0; i -= 1) stack.push(node.children[i])
+  }
+  return out
+}
+
+function protectedPagesDiffer(currentDoc: DesignDocument, targetDoc: DesignDocument): boolean {
+  const currentProtected = currentDoc.pages.filter(page => isProtectedPage(currentDoc, page.id))
+  const targetProtected = targetDoc.pages.filter(page => isProtectedPage(targetDoc, page.id))
+  if (currentProtected.length === 0 && targetProtected.length === 0) return false
+  if (currentProtected.length !== targetProtected.length) return true
+  const targetById = new Map(targetProtected.map(page => [page.id, page]))
+  for (const currentPage of currentProtected) {
+    const targetPage = targetById.get(currentPage.id)
+    if (!targetPage) return true
+    if (JSON.stringify(currentPage) !== JSON.stringify(targetPage)) return true
+    const currentNodeIds = collectPageNodeIds(currentDoc, currentPage.children)
+    const targetNodeIds = collectPageNodeIds(targetDoc, targetPage.children)
+    if (currentNodeIds.length !== targetNodeIds.length) return true
+    for (let i = 0; i < currentNodeIds.length; i += 1) {
+      const nodeId = currentNodeIds[i]
+      if (nodeId !== targetNodeIds[i]) return true
+      if (JSON.stringify(currentDoc.nodes[nodeId]) !== JSON.stringify(targetDoc.nodes[nodeId])) return true
+    }
+  }
+  return false
+}
 
 export const AI_CHECKPOINTS_KEY = 'futureox.design-agent.checkpoints.v1'
 export const AI_CHECKPOINTS_CHANGED = 'futureox-design-ai-checkpoints-changed'
@@ -319,7 +412,9 @@ export function recordAiTurnCheckpoint(input: AiCheckpointRecordInput): AiCheckp
       .sort((a, b) => b.createdAt - a.createdAt)
     merged = [checkpoint, ...favorites, ...rest].slice(0, MAX_AI_CHECKPOINTS)
   }
-  writeStoredCheckpoints(merged)
+  if (!writeStoredCheckpoints(merged)) {
+    throw new Error(checkpointCopy().storageFailed)
+  }
   notifyChanged()
   return checkpoint
 }
@@ -333,7 +428,9 @@ export function setAiCheckpointFavorite(id: string, favorite: boolean): AiCheckp
     return updated
   })
   if (!updated) return undefined
-  writeStoredCheckpoints(next)
+  if (!writeStoredCheckpoints(next)) {
+    throw new Error(checkpointCopy().storageFailed)
+  }
   notifyChanged()
   return updated
 }
@@ -342,7 +439,9 @@ export function clearAiCheckpoints(documentId?: string): number {
   const all = readStoredCheckpoints()
   const next = documentId ? all.filter(item => item.documentId !== documentId) : []
   if (next.length === all.length) return 0
-  writeStoredCheckpoints(next)
+  if (!writeStoredCheckpoints(next)) {
+    throw new Error(checkpointCopy().storageFailed)
+  }
   notifyChanged()
   return all.length - next.length
 }
@@ -353,21 +452,22 @@ export function clearAiCheckpoints(documentId?: string): number {
  * history and respecting all read-only restrictions); falls back to the atomic
  * per-layer revert only when no snapshot was retained.
  */
-export function restoreAiCheckpoint(editor: Editor, checkpoint: AiCheckpoint): AiCheckpointRestoreResult {
+export function restoreAiCheckpoint(editor: Editor, checkpoint: AiCheckpoint, locale?: InterfaceLocale | string): AiCheckpointRestoreResult {
+  const copy = checkpointCopy(locale)
   if (checkpoint.documentId !== editor.state.doc.id) {
-    return { ok: false, error: '检查点不属于当前文档' }
+    return { ok: false, error: copy.wrongDocument }
   }
   if (editor.readOnly) {
-    return { ok: false, error: editor.readOnlyMessage || '当前文档处于只读模式，无法回滚检查点' }
+    return { ok: false, error: editor.readOnlyMessage || copy.readOnly }
   }
   if (interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode()) {
-    return { ok: false, error: '开发模式只能查看，不能回滚检查点' }
+    return { ok: false, error: copy.devMode }
   }
   if (isProtectedPage(editor.state.doc, editor.state.page)) {
-    return { ok: false, error: '当前页面为受保护的外部组件库或内部页，无法回滚检查点' }
+    return { ok: false, error: copy.protectedPage }
   }
   if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) {
-    return { ok: false, error: '请先完成当前输入或操作再回滚' }
+    return { ok: false, error: copy.pendingEdit }
   }
   let ok = false
   if (checkpoint.snapshot) {
@@ -375,13 +475,16 @@ export function restoreAiCheckpoint(editor: Editor, checkpoint: AiCheckpoint): A
     try {
       target = validateDocument(cloneJson(checkpoint.snapshot))
     } catch {
-      return { ok: false, error: '检查点快照数据无效，无法安全回滚' }
+      return { ok: false, error: copy.invalidSnapshot }
     }
     if (target.id !== editor.state.doc.id) {
-      return { ok: false, error: '检查点不属于当前文档' }
+      return { ok: false, error: copy.wrongDocument }
     }
-    const nextSelection = editor.state.selection.filter(id => Boolean(target.nodes[id]))
-    const result = editor.change('回滚 AI 检查点', draft => {
+    if (protectedPagesDiffer(editor.state.doc, target)) {
+      return { ok: false, error: copy.protectedPageModified }
+    }
+    const nextSelection = editor.state.selection.filter(id => Object.hasOwn(target.nodes, id))
+    const result = editor.change(copy.restoreTitle, draft => {
       const record = draft as unknown as Record<string, unknown>
       for (const key of Object.keys(record)) {
         if (!(key in target)) delete record[key]
@@ -389,19 +492,26 @@ export function restoreAiCheckpoint(editor: Editor, checkpoint: AiCheckpoint): A
       Object.assign(record, target)
     }, nextSelection)
     ok = result.status === 'committed' || result.status === 'unchanged'
-    if (!ok) return { ok: false, error: (result.status === 'rejected' && result.message) || '当前编辑无法安全回滚，请先完成编辑后重试' }
+    if (!ok) return { ok: false, error: (result.status === 'rejected' && result.message) || copy.restoreFailed }
     if (!editor.state.doc.pages.some(page => page.id === editor.state.page) && editor.state.doc.pages[0]) {
       editor.set({ page: editor.state.doc.pages[0].id })
     }
   } else {
-    const ids = revertDesignChanges(editor, checkpoint.changes.filter(item => !item.reverted))
+    const pendingChanges = checkpoint.changes.filter(item => !item.reverted)
+    const touchesProtected = pendingChanges.some(item => {
+      const pageId = (Object.hasOwn(editor.state.doc.nodes, item.nodeId) ? findNodePageId(editor, item.nodeId) : undefined) ?? item.pageId
+      return Boolean(pageId && isProtectedPage(editor.state.doc, pageId))
+    })
+    if (touchesProtected) {
+      return { ok: false, error: copy.protectedPageModified }
+    }
+    const ids = revertDesignChanges(editor, pendingChanges)
     ok = ids.length > 0
-    if (!ok) return { ok: false, error: '该检查点没有可用快照，无法回滚' }
+    if (!ok) return { ok: false, error: copy.noSnapshot }
   }
   const all = readStoredCheckpoints()
   const next = all.map(item => item.id === checkpoint.id ? { ...item, restoredAt: Date.now() } : item)
-  writeStoredCheckpoints(next)
-  notifyChanged()
+  if (writeStoredCheckpoints(next)) notifyChanged()
   return { ok: true }
 }
 
@@ -412,9 +522,10 @@ export function rollbackAiCheckpointDocument(
   checkpoint: AiCheckpoint,
   canAdopt: boolean,
   onRestored?: () => void,
+  locale?: InterfaceLocale | string,
 ): AiCheckpointRestoreResult {
-  if (!canAdopt) return { ok: false, error: '请先完成当前输入或操作，再回滚 AI 检查点；当前修改已保留' }
-  const outcome = restoreAiCheckpoint(editor, checkpoint)
+  if (!canAdopt) return { ok: false, error: checkpointCopy(locale).cannotAdopt }
+  const outcome = restoreAiCheckpoint(editor, checkpoint, locale)
   if (outcome.ok) onRestored?.()
   return outcome
 }

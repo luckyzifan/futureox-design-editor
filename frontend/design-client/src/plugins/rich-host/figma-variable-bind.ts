@@ -281,6 +281,22 @@ function aliasId(value: unknown): string | undefined {
   return undefined
 }
 
+function overlaySubtreeIds(collections: Record<string, OverlayCollection>, rootId: string): string[] {
+  if (!Object.hasOwn(collections, rootId)) return []
+  const targets = [rootId]
+  const visited = new Set<string>([rootId])
+  for (let i = 0; i < targets.length; i++) {
+    const parentId = targets[i]
+    for (const [childId, col] of Object.entries(collections)) {
+      if (col.extendsCollectionId === parentId && !visited.has(childId)) {
+        visited.add(childId)
+        targets.push(childId)
+      }
+    }
+  }
+  return targets
+}
+
 function buildOverlaySystem(document: DesignDocument, pending: readonly unknown[] | undefined): OverlaySystem {
   const collections: Record<string, OverlayCollection> = {}
   for (const [id, col] of Object.entries(document.designSystem?.collections ?? {})) {
@@ -305,13 +321,20 @@ function buildOverlaySystem(document: DesignDocument, pending: readonly unknown[
       const modes = Array.isArray(cmd.modes) ? cmd.modes.filter((mode): mode is string => typeof mode === 'string') : []
       collections[cmd.id] = { modes: modes.length ? modes : ['Mode 1'], defaultMode: modes[0] ?? 'Mode 1' }
     } else if (cmd.type === 'collectionAddMode' && typeof cmd.id === 'string' && typeof cmd.mode === 'string') {
-      const col = collections[cmd.id]
-      if (col && !col.modes.includes(cmd.mode)) col.modes.push(cmd.mode)
+      for (const targetId of overlaySubtreeIds(collections, cmd.id)) {
+        const col = collections[targetId]
+        if (col && !col.modes.includes(cmd.mode)) col.modes.push(cmd.mode)
+      }
     } else if (cmd.type === 'collectionRenameMode' && typeof cmd.id === 'string' && typeof cmd.mode === 'string' && typeof cmd.name === 'string') {
-      const col = collections[cmd.id]
-      if (col) {
+      const affected = new Set(overlaySubtreeIds(collections, cmd.id))
+      for (const targetId of affected) {
+        const col = collections[targetId]
+        if (!col) continue
         const index = col.modes.indexOf(cmd.mode)
-        if (index >= 0) col.modes[index] = cmd.name
+        if (index >= 0) {
+          if (!col.modes.includes(cmd.name)) col.modes[index] = cmd.name
+          else col.modes.splice(index, 1)
+        }
         if (col.defaultMode === cmd.mode) col.defaultMode = cmd.name
         if (col.overrides) {
           for (const modeMap of Object.values(col.overrides)) {
@@ -323,14 +346,16 @@ function buildOverlaySystem(document: DesignDocument, pending: readonly unknown[
         }
       }
       for (const variable of Object.values(variables)) {
-        if (variable.collectionId === cmd.id && Object.hasOwn(variable.values, cmd.mode)) {
+        if (affected.has(variable.collectionId) && Object.hasOwn(variable.values, cmd.mode)) {
           variable.values[cmd.name] = variable.values[cmd.mode]
           delete variable.values[cmd.mode]
         }
       }
     } else if (cmd.type === 'collectionRemoveMode' && typeof cmd.id === 'string' && typeof cmd.mode === 'string') {
-      const col = collections[cmd.id]
-      if (col) {
+      const affected = new Set(overlaySubtreeIds(collections, cmd.id))
+      for (const targetId of affected) {
+        const col = collections[targetId]
+        if (!col) continue
         col.modes = col.modes.filter(mode => mode !== cmd.mode)
         if (col.defaultMode === cmd.mode && col.modes.length > 0) {
           col.defaultMode = col.modes[0]
@@ -340,22 +365,12 @@ function buildOverlaySystem(document: DesignDocument, pending: readonly unknown[
         }
       }
       for (const variable of Object.values(variables)) {
-        if (variable.collectionId === cmd.id) delete variable.values[cmd.mode]
-      }
-      for (const childCol of Object.values(collections)) {
-        if (childCol.extendsCollectionId !== cmd.id) continue
-        childCol.modes = childCol.modes.filter(mode => mode !== cmd.mode)
-        if (childCol.defaultMode === cmd.mode && childCol.modes.length > 0) {
-          childCol.defaultMode = childCol.modes[0]
-        }
-        if (childCol.overrides) {
-          for (const modeMap of Object.values(childCol.overrides)) delete modeMap[cmd.mode]
-        }
+        if (affected.has(variable.collectionId)) delete variable.values[cmd.mode]
       }
     } else if (cmd.type === 'variableCreate' && typeof cmd.id === 'string' && typeof cmd.collectionId === 'string' && typeof cmd.kind === 'string') {
       variables[cmd.id] = { collectionId: cmd.collectionId, kind: cmd.kind, values: { ...(record(cmd.values) ?? {}) } }
     } else if (cmd.type === 'variableSet' && typeof cmd.id === 'string' && typeof cmd.mode === 'string') {
-      const variable = variables[cmd.id]
+      const variable = Object.hasOwn(variables, cmd.id) ? variables[cmd.id] : undefined
       if (variable) variable.values[cmd.mode] = cmd.value
     }
   }

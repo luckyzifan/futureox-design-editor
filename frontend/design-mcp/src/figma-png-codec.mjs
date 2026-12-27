@@ -29,15 +29,46 @@ const PNG_DEPTHS = new Map([
   [0, [1, 2, 4, 8, 16]], [2, [8, 16]], [3, [1, 2, 4, 8]], [4, [8, 16]], [6, [8, 16]],
 ])
 
-/** Check the complete IHDR without imposing the local pixel decoder's format limits. */
+const PNG_CHUNK_TYPE_RE = /^[A-Za-z]{4}$/
+const KNOWN_CRITICAL_CHUNKS = new Set(['IHDR', 'PLTE', 'IDAT', 'IEND'])
+
+/** Check complete PNG chunk boundaries and IHDR without imposing the local pixel decoder's format limits. */
 export function validPngHeader(bytes) {
-  if (!Buffer.isBuffer(bytes) || bytes.length < 33 || !bytes.subarray(0, 8).equals(PNG_MAGIC) ||
+  if (!Buffer.isBuffer(bytes) || bytes.length < 57 || !bytes.subarray(0, 8).equals(PNG_MAGIC) ||
       bytes.readUInt32BE(8) !== 13 || !bytes.subarray(12, 16).equals(IHDR_TAG)) return false
   const width = bytes.readUInt32BE(16)
   const height = bytes.readUInt32BE(20)
-  return width > 0 && width <= 0x7fffffff && height > 0 && height <= 0x7fffffff &&
-    PNG_DEPTHS.get(bytes[25])?.includes(bytes[24]) === true && bytes[26] === 0 && bytes[27] === 0 &&
-    bytes[28] <= 1 && (crc32(bytes.subarray(12, 29)) >>> 0) === bytes.readUInt32BE(29)
+  if (!(width > 0 && width <= 0x7fffffff && height > 0 && height <= 0x7fffffff &&
+      PNG_DEPTHS.get(bytes[25])?.includes(bytes[24]) === true && bytes[26] === 0 && bytes[27] === 0 &&
+      bytes[28] <= 1 && (crc32(bytes.subarray(12, 29)) >>> 0) === bytes.readUInt32BE(29))) {
+    return false
+  }
+  let offset = 33
+  let hasIdat = false
+  let idatEnded = false
+  let ended = false
+  while (offset + 12 <= bytes.length) {
+    const length = bytes.readUInt32BE(offset)
+    if (length > 0x7fffffff || offset + 12 + length > bytes.length) return false
+    const type = bytes.toString('latin1', offset + 4, offset + 8)
+    if (!PNG_CHUNK_TYPE_RE.test(type) || type === 'IHDR') return false
+    const expectedCrc = bytes.readUInt32BE(offset + 8 + length)
+    const actualCrc = crc32(bytes.subarray(offset + 4, offset + 8 + length)) >>> 0
+    if (actualCrc !== expectedCrc) return false
+    const isCritical = (bytes[offset + 4] & 0x20) === 0
+    if (isCritical && !KNOWN_CRITICAL_CHUNKS.has(type)) return false
+    if (hasIdat && type !== 'IDAT') idatEnded = true
+    if (type === 'IDAT') {
+      if (idatEnded) return false
+      hasIdat = true
+    } else if (type === 'IEND') {
+      if (length !== 0 || offset + 12 !== bytes.length) return false
+      ended = true
+      break
+    }
+    offset += 12 + length
+  }
+  return ended && hasIdat
 }
 
 /** Write one PNG chunk in place and return the offset just past it. */
@@ -106,6 +137,7 @@ export function decodeRgbaPng(bytes) {
     const length = bytes.readUInt32BE(offset)
     if (offset + 12 + length > bytes.length) throw new Error('Truncated PNG chunk')
     const type = bytes.toString('latin1', offset + 4, offset + 8)
+    if (!PNG_CHUNK_TYPE_RE.test(type)) throw new Error('Invalid PNG chunk type')
     const data = bytes.subarray(offset + 8, offset + 8 + length)
     const expectedCrc = bytes.readUInt32BE(offset + 8 + length)
     const actualCrc = crc32(bytes.subarray(offset + 4, offset + 8 + length)) >>> 0
@@ -115,6 +147,10 @@ export function decodeRgbaPng(bytes) {
     if ((offset === 8) !== (type === 'IHDR')) throw new Error('PNG must start with a single IHDR')
     if (idat.length && type !== 'IDAT') idatEnded = true
     if (type === 'tRNS') throw new Error('Unsupported PNG tRNS transparency')
+    const isCritical = (bytes[offset + 4] & 0x20) === 0
+    if (isCritical && !KNOWN_CRITICAL_CHUNKS.has(type)) {
+      throw new Error(`Unsupported critical PNG chunk ${type}`)
+    }
     if (type === 'IHDR') {
       if (length !== 13) throw new Error('Invalid PNG IHDR chunk length')
       width = data.readUInt32BE(0)

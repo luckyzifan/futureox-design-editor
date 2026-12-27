@@ -40,13 +40,15 @@ export function isAppResource(value) {
   }
 }
 
-const SAFE_SUBRESOURCE_DATA_URL_RE = /^data:(?:image\/(?:png|jpeg|jpg|webp|gif|avif|svg\+xml|x-icon|vnd\.microsoft\.icon)|font\/(?:woff2?|ttf|otf)|application\/(?:font-woff2?|x-font-ttf|x-font-woff|vnd\.ms-fontobject))(?:;[a-z0-9.+-]+(?:=[a-z0-9.+-]+)?)*,/i
+const SAFE_IMAGE_DATA_URL_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif|avif|svg\+xml|x-icon|vnd\.microsoft\.icon)(?:;[a-z0-9.+-]+(?:=[a-z0-9.+-]+)?)*,/i
+const SAFE_FONT_DATA_URL_RE = /^data:(?:font\/(?:woff2?|ttf|otf)|application\/(?:font-woff2?|x-font-ttf|x-font-woff|vnd\.ms-fontobject))(?:;[a-z0-9.+-]+(?:=[a-z0-9.+-]+)?)*,/i
 
-/** Allow only static image/font data: subresources; never HTML, XHTML, JS, or frame navigations. */
+/** Allow only static image/font data: subresources in their matching non-executable resourceType. */
 export function isSafeSubresourceDataUrl(url, resourceType) {
   if (typeof url !== 'string') return false
-  if (resourceType === 'mainFrame' || resourceType === 'subFrame') return false
-  return SAFE_SUBRESOURCE_DATA_URL_RE.test(url)
+  if (resourceType === 'image') return SAFE_IMAGE_DATA_URL_RE.test(url)
+  if (resourceType === 'font') return SAFE_FONT_DATA_URL_RE.test(url)
+  return false
 }
 
 export function assertSender(event, window) {
@@ -126,6 +128,8 @@ export function validHandle(value) {
 
 const FORBIDDEN_EXTERNAL_URL_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/
 const FORBIDDEN_EXTERNAL_URL_WS_RE = /[\u0000-\u0020\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+const ENCODED_CONTROL_CHAR_RE = /%(?:0[0-9a-f]|1[0-9a-f]|7f)/i
 const FORBIDDEN_HOST_CHAR_RE = /[!"#$%&'()*+,/:;<=>?@[\\\]^`{|}~]/
 const IPV4_LABEL_RE = /^(?:0|[1-9]\d{0,2})$/
 const MAILBOX_ATOM_RE = /^[a-z0-9!#$%&'*+/=?^_`{|}~-]+$/i
@@ -157,7 +161,7 @@ function validMailto(rest) {
  * window IPC handlers. Validates the authority or recipients before handing
  * `https:`, `http:`, and `mailto:` URLs to the operating system. */
 export function normalizeSafeExternalUrl(raw) {
-  if (typeof raw !== 'string' || FORBIDDEN_EXTERNAL_URL_RE.test(raw)) return undefined
+  if (typeof raw !== 'string' || FORBIDDEN_EXTERNAL_URL_RE.test(raw) || LONE_SURROGATE_RE.test(raw)) return undefined
   const trimmed = raw.trim()
   if (!trimmed || trimmed.length > 2048 || FORBIDDEN_EXTERNAL_URL_RE.test(trimmed)) return undefined
   const encoded = trimmed.includes(' ') ? trimmed.replaceAll(' ', '%20') : trimmed
@@ -169,6 +173,13 @@ export function normalizeSafeExternalUrl(raw) {
   if (scheme === 'https' || scheme === 'http') {
     if (!rest.startsWith('//')) return undefined
     const afterSlashes = rest.slice(2)
+    if (ENCODED_CONTROL_CHAR_RE.test(afterSlashes)) return undefined
+    try {
+      const decoded = decodeURIComponent(afterSlashes)
+      if (FORBIDDEN_EXTERNAL_URL_RE.test(decoded) || LONE_SURROGATE_RE.test(decoded)) return undefined
+    } catch {
+      return undefined
+    }
     const end = afterSlashes.search(/[/?#]/)
     const authority = end === -1 ? afterSlashes : afterSlashes.slice(0, end)
     if (!authority || authority.includes('@') || authority.includes('\\') || /^\.+$/.test(authority)) return undefined
@@ -322,22 +333,27 @@ const englishMessages = {
   PLUGIN_NETWORK_WILDCARD_UNSUPPORTED: 'This plugin declares wildcard network access allowedDomains ["*"], which is not supported by the local host policy.',
 }
 
-const HOST_PATH_RE = /(?:^|[\s"'(:=\[{,<])(?:\/[^\s"'`<>|:,;)]+\/[^\s"'`<>|:,;)]*|[A-Za-z]:[\\/][^\s"'`<>|:,;)]*|\\\\[^\\\s"'`<>|]+\\[^\s"'`<>|:,;)]*|file:\/\/[^\s"'`<>|]+)/i
+const HOST_PATH_RE = /(?:^|[\s"'(:=\[{,<])(?:\/[^\s"'`<>|:,;)]+\/[^\s"'`<>|:,;)]*|~[\\/][^\s"'`<>|:,;)]*|[A-Za-z]:[\\/][^\s"'`<>|:,;)]*|\\\\[^\\\s"'`<>|]+\\[^\s"'`<>|:,;)]*|file:\/\/[^\s"'`<>|]+)/i
 const OS_ERROR_RE = /\(os error \d+\)|\b(?:ENOENT|EACCES|EPERM|EROFS|ENOSPC|EIO|EISDIR|ENOTDIR|ELOOP|EMFILE|ENFILE|EBUSY|EEXIST|EXDEV|ENAMETOOLONG|ETIMEDOUT)\b|permission denied|no such file or directory/i
+
+function isEnglishLocale(locale) {
+  return typeof locale === 'string' && /^en(?:[-_]|$)/i.test(locale.trim())
+}
 
 export function hasHostPathOrOsError(value) {
   return typeof value === 'string' && (HOST_PATH_RE.test(value) || OS_ERROR_RE.test(value))
 }
 
 function safeLargeDocumentMessage(raw, locale) {
-  const fallback = locale === 'en'
+  const en = isEnglishLocale(locale)
+  const fallback = en
     ? 'Large document operation failed. The original file was not changed.'
     : '大型文档操作失败，原文件保持不变。'
   if (typeof raw !== 'string') return fallback
   const cleaned = raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim()
   if (!cleaned || hasHostPathOrOsError(cleaned)) return fallback
   const bounded = cleaned.slice(0, 240)
-  return locale === 'en' ? `Large document: ${bounded}` : `大型文档：${bounded}`
+  return en ? `Large document: ${bounded}` : `大型文档：${bounded}`
 }
 
 const zhMessages = {
@@ -455,16 +471,17 @@ const zhMessages = {
 }
 
 export function resultError(error, locale = 'zh-CN') {
+  const en = isEnglishLocale(locale)
   const code = typeof error?.code === 'string' ? error.code : 'INVALID_REQUEST'
   const messageKey = code === 'PLUGIN_NETWORK_DENIED' && error?.reason === 'wildcard-unsupported'
     ? 'PLUGIN_NETWORK_WILDCARD_UNSUPPORTED'
     : code
-  const messageTable = locale === 'en' ? englishMessages : zhMessages
+  const messageTable = en ? englishMessages : zhMessages
   const localized = Object.hasOwn(messageTable, messageKey) ? messageTable[messageKey] : undefined
-  const unknownOutcomeMessage = locale === 'en'
+  const unknownOutcomeMessage = en
     ? 'The backend stopped before confirming this change. It may have been applied. Verify the file or session state before trying again.'
     : '后端在确认本次更改前已停止，更改可能已生效。请先核对文件或会话状态后再试。'
-  const genericFallback = locale === 'en'
+  const genericFallback = en
     ? 'The local file operation failed. The current canvas has been preserved.'
     : '本地文件操作失败，当前画布已保留。'
   return {

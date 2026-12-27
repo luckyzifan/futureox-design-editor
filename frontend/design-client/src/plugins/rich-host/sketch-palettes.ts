@@ -78,6 +78,19 @@ function parseHexColor(raw) {
 function normalizeColorName(raw, index) {
   if (raw === null || raw === undefined || raw === '') return 'Color ' + (index + 1);
   if (typeof raw !== 'string') throw new Error('invalid_value: Sketch palette color name must be a string or null');
+  for (var ci = 0; ci < raw.length; ci++) {
+    var code = raw.charCodeAt(ci);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
+      throw new Error('invalid_value: Sketch palette color name contains control characters');
+    }
+    if (code >= 0xd800 && code <= 0xdbff) {
+      var next = ci + 1 < raw.length ? raw.charCodeAt(ci + 1) : 0;
+      if (next < 0xdc00 || next > 0xdfff) throw new Error('invalid_value: Sketch palette color name contains invalid Unicode');
+      ci++;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      throw new Error('invalid_value: Sketch palette color name contains invalid Unicode');
+    }
+  }
   var name = raw.trim();
   if (!name) return 'Color ' + (index + 1);
   if (name.length > ${SKETCH_PALETTE_MAX_NAME_CHARS}) {
@@ -264,6 +277,8 @@ function finiteUnit(value: unknown, label: string): number {
   return value
 }
 
+const UNSAFE_PALETTE_NAME_RE = /[\u0000-\u001f\u007f-\u009f]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+
 export function normalizeSketchPaletteColors(raw: unknown): SketchPaletteColor[] {
   if (!Array.isArray(raw)) throw new PluginApiError('invalid_value', 'Sketch palette colors must be an array')
   if (raw.length > SKETCH_PALETTE_MAX_COLORS) throw new PluginApiError('plugin_limit', 'Sketch palette contains too many colors')
@@ -280,6 +295,9 @@ export function normalizeSketchPaletteColors(raw: unknown): SketchPaletteColor[]
     let name: string | null = null
     if (entry.name !== null && entry.name !== undefined && entry.name !== '') {
       if (typeof entry.name !== 'string') throw new PluginApiError('invalid_value', 'Sketch palette color name must be a string or null')
+      if (UNSAFE_PALETTE_NAME_RE.test(entry.name)) {
+        throw new PluginApiError('invalid_value', 'Sketch palette color name contains control characters or invalid Unicode')
+      }
       const trimmed = entry.name.trim()
       if (!trimmed) name = null
       else if (trimmed.length > SKETCH_PALETTE_MAX_NAME_CHARS) throw new PluginApiError('invalid_value', 'Sketch palette color name is too long')
@@ -310,16 +328,44 @@ function formatPaletteColor(color: SketchPaletteColor): string {
 }
 
 function parsePaletteColorString(value: string): Omit<SketchPaletteColor, 'name'> | null {
-  const hex = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(value)
-  if (hex) {
+  const text = value.trim()
+  const hex3 = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(text)
+  if (hex3) {
     return {
-      red: parseInt(hex[1], 16) / 255,
-      green: parseInt(hex[2], 16) / 255,
-      blue: parseInt(hex[3], 16) / 255,
+      red: parseInt(hex3[1] + hex3[1], 16) / 255,
+      green: parseInt(hex3[2] + hex3[2], 16) / 255,
+      blue: parseInt(hex3[3] + hex3[3], 16) / 255,
       alpha: 1,
     }
   }
-  const match = /^color\(\s*srgb\s+([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)\s+([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)\s+([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(?:\s*\/\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?))?\s*\)$/i.exec(value)
+  const hex4 = /^#([0-9a-f])([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(text)
+  if (hex4) {
+    return {
+      red: parseInt(hex4[1] + hex4[1], 16) / 255,
+      green: parseInt(hex4[2] + hex4[2], 16) / 255,
+      blue: parseInt(hex4[3] + hex4[3], 16) / 255,
+      alpha: parseInt(hex4[4] + hex4[4], 16) / 255,
+    }
+  }
+  const hex6 = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(text)
+  if (hex6) {
+    return {
+      red: parseInt(hex6[1], 16) / 255,
+      green: parseInt(hex6[2], 16) / 255,
+      blue: parseInt(hex6[3], 16) / 255,
+      alpha: 1,
+    }
+  }
+  const hex8 = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(text)
+  if (hex8) {
+    return {
+      red: parseInt(hex8[1], 16) / 255,
+      green: parseInt(hex8[2], 16) / 255,
+      blue: parseInt(hex8[3], 16) / 255,
+      alpha: parseInt(hex8[4], 16) / 255,
+    }
+  }
+  const match = /^color\(\s*srgb\s+([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)\s+([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)\s+([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(?:\s*\/\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?))?\s*\)$/i.exec(text)
   if (!match) return null
   const red = Number(match[1])
   const green = Number(match[2])
@@ -361,24 +407,33 @@ export function readSketchPaletteColors(document: DesignDocument): SketchPalette
   return colors
 }
 
-/** Append local Sketch color swatches. Empty input is a no-op. */
+/** Append local Sketch color swatches atomically. Empty input is a no-op. */
 export function loadSketchPaletteColors(document: DesignDocument, rawColors: unknown): number {
   const colors = normalizeSketchPaletteColors(rawColors)
   if (!colors.length) return 0
-  for (let index = 0; index < colors.length; index++) {
-    const color = colors[index]
+  const prepared = colors.map((color, index) => {
     const name = color.name ?? `Color ${index + 1}`
     const value = formatPaletteColor(color)
     if (!validColor(value, !!document.colorManagement)) {
       throw new PluginApiError('invalid_value', 'Sketch palette color is not valid for this document')
     }
-    try {
-      createSketchSwatch(document, name, value)
-    } catch {
-      throw new PluginApiError('invalid_value', 'Sketch palette color could not be stored as a local swatch')
+    return { name, value }
+  })
+  const prevSystem = document.designSystem === undefined
+    ? undefined
+    : JSON.parse(JSON.stringify(document.designSystem)) as DesignDocument['designSystem']
+  const prevSchemaVersion = document.schemaVersion
+  try {
+    for (const item of prepared) {
+      createSketchSwatch(document, item.name, item.value)
     }
+  } catch {
+    if (prevSystem === undefined) delete document.designSystem
+    else document.designSystem = prevSystem
+    document.schemaVersion = prevSchemaVersion
+    throw new PluginApiError('invalid_value', 'Sketch palette color could not be stored as a local swatch')
   }
-  return colors.length
+  return prepared.length
 }
 
 function containsExactSwatchId(

@@ -39,10 +39,18 @@ export type CameraSample = {
 }
 
 function inwardZoomAnchor(view: CanvasCamera, previous: CanvasCamera) {
+  if (
+    !Number.isFinite(view.zoom) || !Number.isFinite(previous.zoom) ||
+    !(view.zoom > 0) || !(previous.zoom > 0) ||
+    !Number.isFinite(view.x) || !Number.isFinite(view.y) ||
+    !Number.isFinite(previous.x) || !Number.isFinite(previous.y)
+  ) return
   const delta = view.zoom - previous.zoom
   if (!(delta > 0)) return
-  return { x: (previous.x * view.zoom - view.x * previous.zoom) / delta,
-    y: (previous.y * view.zoom - view.y * previous.zoom) / delta }
+  const x = (previous.x * view.zoom - view.x * previous.zoom) / delta
+  const y = (previous.y * view.zoom - view.y * previous.zoom) / delta
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return
+  return { x, y }
 }
 
 /** A retained maximum-zoom window already supplies sharper pixels around this
@@ -119,15 +127,6 @@ export function focusTilesDuringZoom(
   const rawSide = options?.side
   const side = Math.max(64,
     typeof rawSide === 'number' && Number.isFinite(rawSide) ? rawSide : 256)
-  // Radius of the 2×2 focal window in world units (~half of 2 * side device px).
-  const firstZoom = tiles[0]?.zoom ?? 0
-  if (!(firstZoom > 0) || !Number.isFinite(firstZoom)) return []
-  const halfPatchWorld = side / firstZoom
-  const patchLeft = worldX - halfPatchWorld
-  const patchTop = worldY - halfPatchWorld
-  const patchRight = worldX + halfPatchWorld
-  const patchBottom = worldY + halfPatchWorld
-
   const candidates: { tile: RasterTile; distSq: number }[] = []
   const seen = new Set<string>()
   // Allow both halves straddling a 256px internal tile seam to be promoted in
@@ -135,10 +134,13 @@ export function focusTilesDuringZoom(
   // 2-tile focal budget), not only when maxTiles >= 4.
   const offsets = maxTiles >= 2 ? [-side / 2, side / 2] : [0]
   for (const tile of tiles) {
+    if (!(tile.zoom > 0) || !Number.isFinite(tile.zoom)) continue
     const core = tileVisibleWorld(tile, view, size)
     if (!core) continue
-    if (core.x + core.width <= patchLeft || core.x >= patchRight ||
-        core.y + core.height <= patchTop || core.y >= patchBottom) continue
+    // Radius of the 2×2 focal window in world units (~half of 2 * side device px).
+    const halfPatchWorld = side / tile.zoom
+    if (core.x + core.width <= worldX - halfPatchWorld || core.x >= worldX + halfPatchWorld ||
+        core.y + core.height <= worldY - halfPatchWorld || core.y >= worldY + halfPatchWorld) continue
     const gutter = tile.gutter ?? 1
     const coreW = tile.width - 2 * gutter
     const coreH = tile.height - 2 * gutter
@@ -188,10 +190,19 @@ export function retainedPreviewUnderlay(
   base: CameraSample & { textureWidth: number; textureHeight: number },
   next: CameraSample,
 ) {
-  if (!(base.dpr > 0) || base.dpr !== next.dpr) return
-  if (!(base.width > 0) || base.width !== next.width || base.height !== next.height) return
-  if (!(base.view.zoom > 0) || !(next.view.zoom > base.view.zoom)) return
-  if (!(base.textureWidth > 0) || !(base.textureHeight > 0)) return
+  if (!(base.dpr > 0) || !Number.isFinite(base.dpr) || base.dpr !== next.dpr) return
+  if (
+    !(base.width > 0) || !Number.isFinite(base.width) || base.width !== next.width ||
+    !(base.height > 0) || !Number.isFinite(base.height) || base.height !== next.height
+  ) return
+  if (
+    !(base.view.zoom > 0) || !Number.isFinite(base.view.zoom) ||
+    !(next.view.zoom > base.view.zoom) || !Number.isFinite(next.view.zoom)
+  ) return
+  if (
+    !(base.textureWidth > 0) || !Number.isFinite(base.textureWidth) ||
+    !(base.textureHeight > 0) || !Number.isFinite(base.textureHeight)
+  ) return
   const world = (camera: CameraSample) => ({
     x: -camera.view.x / camera.view.zoom,
     y: -camera.view.y / camera.view.zoom,
@@ -209,6 +220,7 @@ export function retainedPreviewUnderlay(
   const u0 = u(nextWorld.x), v0 = v(nextWorld.y)
   const u1 = u(nextWorld.x + nextWorld.w), v1 = v(nextWorld.y + nextWorld.h)
   if (![u0, v0, u1, v1].every(value => Number.isFinite(value) && value >= -1e-6 && value <= 1 + 1e-6)) return
+  if (!(u1 > u0) || !(v1 > v0)) return
   return { u0, v0, u1, v1 }
 }
 

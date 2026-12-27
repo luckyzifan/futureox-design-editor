@@ -7,7 +7,9 @@ const editName = 'edit_comment'
 const deleteName = 'delete_comment'
 const format = 'futureox.sketch-local.comments.v1'
 const limits = { scan: 2000, page: 100, outputBytes: 48 * 1024, text: 10000, messageText: 10000 }
-const validId = value => typeof value === 'string' && value.length > 0 && value.length <= 512
+const validId = value => typeof value === 'string' && value.length > 0 && value.length <= 512 &&
+  !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(value) &&
+  !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(value)
 const counter = value => Number.isSafeInteger(value) && value >= 0
 const finite = value => typeof value === 'number' && Number.isFinite(value)
 const failure = (method, code, message) => ({ ok: false, method, error: { code, message } })
@@ -192,6 +194,7 @@ function reviewThread(review, includeAllMessages) {
 
 function validReview(review) {
   return isRecord(review) && validId(review.id) && validId(review.pageId) &&
+    (review.nodeId === undefined || validId(review.nodeId)) &&
     (review.kind === 'comment' || review.kind === 'annotation') && typeof review.resolved === 'boolean' &&
     isRecord(review.position) && finite(review.position.x) && finite(review.position.y) &&
     Array.isArray(review.messages) && review.messages.length > 0 && review.messages.length <= 1000 &&
@@ -268,9 +271,11 @@ export async function callSketchCommentTool(name, operation, args, context, term
       if (reply?.ok !== true) return { error: nativeFailure(name, reply) }
       if (reply.documentId !== operation.target.documentId || reply.session !== operation.target.session || !counter(reply.revision) ||
           !isRecord(reply.result) || !Array.isArray(reply.result.items) || !counter(reply.result.total) ||
-          !(reply.result.nextOffset === null || (counter(reply.result.nextOffset) &&
-            reply.result.nextOffset > offset && reply.result.nextOffset === offset + reply.result.items.length &&
-            reply.result.nextOffset < reply.result.total))) {
+          !(reply.result.nextOffset === null
+            ? (offset >= reply.result.total ? reply.result.items.length === 0 : offset + reply.result.items.length === reply.result.total)
+            : (counter(reply.result.nextOffset) &&
+              reply.result.nextOffset > offset && reply.result.nextOffset === offset + reply.result.items.length &&
+              reply.result.nextOffset < reply.result.total))) {
         return { error: failure(name, 'invalid_comments_snapshot', 'The native review list is incomplete or not bound to the authorized snapshot.') }
       }
       if (args.expectedRevision !== undefined && reply.revision !== args.expectedRevision) {
@@ -283,6 +288,7 @@ export async function callSketchCommentTool(name, operation, args, context, term
     const needHierarchy = args.frameID !== undefined || args.sectionID !== undefined
     let hiddenPages, pageIds
     let hierarchy
+    let snapshotDoc
     let revision
     {
       const reply = await operation.callTool('design_document_get', {
@@ -304,6 +310,7 @@ export async function callSketchCommentTool(name, operation, args, context, term
       if (!isRecord(doc) || doc.id !== operation.target.documentId || !Array.isArray(doc.pages)) {
         return failure(name, 'invalid_comments_snapshot', 'The local document snapshot for comment filtering is incomplete or malformed.')
       }
+      snapshotDoc = doc
       const hiddenResult = protectedPageIds(doc, { strict: true })
       if (hiddenResult.error) {
         return failure(name, 'invalid_comments_snapshot', hiddenResult.error)
@@ -373,6 +380,37 @@ export async function callSketchCommentTool(name, operation, args, context, term
         return false
       }
       if (id !== undefined && reviews.length > 1) return failure(name, 'invalid_comments_snapshot', 'Ambiguous review identifier.')
+      if (!hierarchy && hiddenPages.size > 0 && reviews.some(review => review.nodeId !== undefined)) {
+        if (isRecord(snapshotDoc?.nodes) && counter(snapshotDoc?.nodeCount)) {
+          hierarchy = commentHierarchy(snapshotDoc, hiddenPages)
+          if (!hierarchy) return failure(name, 'invalid_comments_snapshot', 'The local comment hierarchy is incomplete or inconsistent.')
+        } else {
+          const fullReply = await operation.callTool('design_document_get', {
+            params: { includeNodes: true },
+            documentId: operation.target.documentId,
+            session: operation.target.session,
+            expectedRevision: revision,
+          }, context)
+          context?.signal?.throwIfAborted()
+          terminalSignal?.throwIfAborted()
+          if (fullReply?.ok !== true) return nativeFailure(name, fullReply)
+          if (fullReply.documentId !== operation.target.documentId || fullReply.session !== operation.target.session || !counter(fullReply.revision)) {
+            return failure(name, 'invalid_comments_snapshot', 'The local document snapshot receipt did not match the granted document and session.')
+          }
+          if (fullReply.revision !== revision) {
+            return failure(name, 'revision_mismatch', 'The document changed during the local review scan; retry from a fresh overview.')
+          }
+          const fullDoc = fullReply.result
+          if (!isRecord(fullDoc) || fullDoc.id !== operation.target.documentId || !Array.isArray(fullDoc.pages)) {
+            return failure(name, 'invalid_comments_snapshot', 'The local document snapshot for comment filtering is incomplete or malformed.')
+          }
+          const fullHidden = protectedPageIds(fullDoc, { strict: true })
+          if (fullHidden.error) return failure(name, 'invalid_comments_snapshot', fullHidden.error)
+          hiddenPages = fullHidden.hidden
+          hierarchy = commentHierarchy(fullDoc, hiddenPages)
+          if (!hierarchy) return failure(name, 'invalid_comments_snapshot', 'The local comment hierarchy is incomplete or inconsistent.')
+        }
+      }
       reviews = reviews.filter(review =>
         !hiddenPages.has(review.pageId) &&
         (!hierarchy || review.nodeId === undefined || !Object.hasOwn(hierarchy.nodes, review.nodeId) || hierarchy.pageByNode.has(review.nodeId)) &&

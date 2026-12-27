@@ -746,10 +746,11 @@ test('PNG codec respects typed-array ranges, consecutive IDAT and RGB transparen
   const png = encodeRgbaPng(1, 1, pixels)
   assert.deepEqual(png, encodeRgbaPng(1, 1, Buffer.from(pixels)))
   assert.deepEqual(inspectMediaDimensions(png, 'image/png'), { width: 1, height: 1 })
-  const indexed = Buffer.from(png.subarray(0, 33))
+  const indexed = Buffer.from(png)
   indexed.set([4, 3, 0, 0, 1], 24)
   indexed.writeUInt32BE(crc32(indexed.subarray(12, 29)), 29)
   assert.deepEqual(inspectMediaDimensions(indexed, 'image/png'), { width: 1, height: 1 })
+  assert.deepEqual(inspectMediaDimensions(png.subarray(0, 33), 'image/png'), { width: null, height: null })
   indexed[24] = 16
   indexed.writeUInt32BE(crc32(indexed.subarray(12, 29)), 29)
   assert.deepEqual(inspectMediaDimensions(indexed, 'image/png'), { width: null, height: null })

@@ -18,10 +18,12 @@ const LFH_SIG = 0x04034b50
 const INFLATE_CHUNK_BYTES = 512
 
 const UNSAFE_ZIP_SEGMENTS = new Set(['__proto__', 'prototype', 'constructor'])
+const ZIP_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/
 
 function safeZipPath(name: string): string | null {
+  if (!name || ZIP_CONTROL_CHAR_RE.test(name)) return null
   const path = name.replaceAll('\\', '/').replace(/^\.\//, '')
-  if (!path || path.startsWith('/') || path.includes('\0')) return null
+  if (!path || path.startsWith('/') || path.includes(':')) return null
   const parts = path.split('/')
   if (parts.some(part => !part || part === '.' || part === '..' || UNSAFE_ZIP_SEGMENTS.has(part))) return null
   return parts.join('/')
@@ -111,10 +113,18 @@ export function extractZipBounded(bytes: Uint8Array): Map<string, Uint8Array> {
   }
   const diskNo = view.getUint16(eocdOffset + 4, true)
   const cdDisk = view.getUint16(eocdOffset + 6, true)
+  const diskEntries = view.getUint16(eocdOffset + 8, true)
   const entryCount = view.getUint16(eocdOffset + 10, true)
   const cdSize = view.getUint32(eocdOffset + 12, true)
   const cdOffset = view.getUint32(eocdOffset + 16, true)
-  if (diskNo !== 0 || cdDisk !== 0 || entryCount === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+  if (
+    diskNo !== 0 ||
+    cdDisk !== 0 ||
+    diskEntries !== entryCount ||
+    entryCount === 0xffff ||
+    cdSize === 0xffffffff ||
+    cdOffset === 0xffffffff
+  ) {
     throw new PluginApiError('invalid_plugin', 'Plugin archive format is unsupported')
   }
   if (cdOffset + cdSize > eocdOffset) {
@@ -141,7 +151,8 @@ export function extractZipBounded(bytes: Uint8Array): Map<string, Uint8Array> {
     if (cursor + 46 + nameLen + extraLen + commentLen > cdEnd) {
       throw new PluginApiError('invalid_plugin', 'Plugin archive is not a valid zip')
     }
-    const rawName = strFromU8(bytes.subarray(cursor + 46, cursor + 46 + nameLen))
+    const cdNameBytes = bytes.subarray(cursor + 46, cursor + 46 + nameLen)
+    const rawName = strFromU8(cdNameBytes)
     cursor += 46 + nameLen + extraLen + commentLen
     // Windows archivers use backslash directory separators. Normalize before
     // directory detection and safety checks.
@@ -168,12 +179,23 @@ export function extractZipBounded(bytes: Uint8Array): Map<string, Uint8Array> {
     if (localOffset + 30 > cdOffset || view.getUint32(localOffset, true) !== LFH_SIG) {
       throw new PluginApiError('invalid_plugin', 'Plugin archive is not a valid zip')
     }
+    const lfhFlags = view.getUint16(localOffset + 6, true)
+    const lfhMethod = view.getUint16(localOffset + 8, true)
     const lfhNameLen = view.getUint16(localOffset + 26, true)
     const lfhExtraLen = view.getUint16(localOffset + 28, true)
-    const dataStart = localOffset + 30 + lfhNameLen + lfhExtraLen
+    const lfhNameStart = localOffset + 30
+    const dataStart = lfhNameStart + lfhNameLen + lfhExtraLen
     const dataEnd = dataStart + compSize
     if (dataStart > cdOffset || dataEnd > cdOffset || dataEnd < dataStart) {
       throw new PluginApiError('invalid_plugin', 'Plugin archive is not a valid zip')
+    }
+    if (lfhMethod !== method || lfhFlags !== flags || lfhNameLen !== nameLen) {
+      throw new PluginApiError('invalid_plugin', 'Plugin archive header mismatch')
+    }
+    for (let i = 0; i < nameLen; i++) {
+      if (bytes[lfhNameStart + i] !== cdNameBytes[i]) {
+        throw new PluginApiError('invalid_plugin', 'Plugin archive header mismatch')
+      }
     }
     const remaining = PLUGIN_LIMITS.zipUncompressedBytes - totalUncompressed
     const payload = bytes.subarray(dataStart, dataEnd)
@@ -201,6 +223,9 @@ export function extractZipBounded(bytes: Uint8Array): Map<string, Uint8Array> {
       throw new PluginApiError('plugin_too_large', 'Plugin archive expands too far')
     }
     files.set(path, data)
+  }
+  if (cursor !== cdEnd) {
+    throw new PluginApiError('invalid_plugin', 'Plugin archive is not a valid zip')
   }
   return files
 }
