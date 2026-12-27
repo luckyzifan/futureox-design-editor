@@ -18,7 +18,7 @@ type CoveragePrograms = {
 export function registerCoveragePrograms(owner: CoveragePrograms) {
   const { registry, module, layout, device } = owner
   function registerGroup(group: 'binary' | 'scalar', modes: number[]) {
-    const entries = modes.map(mode => {
+    const register = (mode: number) => {
       const key = `${group}:${mode}`
       registry.register(key, async () => {
         owner.checkOwner()
@@ -32,7 +32,11 @@ export function registerCoveragePrograms(owner: CoveragePrograms) {
         owner[group].set(mode, pipeline)
       }, false)
       return key
-    })
+    }
+    const entries = modes.map(register)
+    // The Windows rectangle mask uses exact scissored white draws. Keep
+    // this descriptor out of the general scalar group and eager builds.
+    if (owner.cold && group === 'scalar') register(12)
     registry.register(group, () => registry.prepare(entries))
   }
   registerGroup('binary', [12, 20])

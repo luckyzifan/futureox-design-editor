@@ -42,8 +42,9 @@ import { ZOOM_MASK_SUMMARY_MODE, ZOOM_MASK_COMPOSITE_MODE, zoomFocusMaskWgsl } f
 import { exactFilterPacketLayout, exactFilterPacketTexels } from './exact-filter-packet-layout'
 import { managedBackgroundEntryPoint, managedBackgroundWgsl } from './managed-background'
 import { translatorSamplingSource, type WgslStageEntry } from './wgsl-specialization'
-import { WINDOWS_IMAGE, windowsPaintModes } from './windows-paint'
-import { checkedShader, windowsCompositor, windowsStages } from './windows-shader-cache'
+import { WINDOWS_IMAGE, WINDOWS_SOLID, windowsPaintModes } from './windows-paint'
+import { checkRectangleMasks, drawWindowsRectangleMask, windowsRectangleMasks, windowsRectangleModes } from './windows-rectangle-masks'
+import { checkedShader, windowsCompositor, windowsSolidStage, windowsStages } from './windows-shader-cache'
 import { RenderBundleCache, decodeFloat16ToFloat32, formatBytesPerPixel, type ManagedLayerFormat, selectManagedLayerFormat } from './render-bundle-cache'
 import { baseCompositorModes, compositorModes, compositorPipelineMode, constantCompositorModes, plainWindowsReadback, SOLID_BIN_DRAW_MODE, windowsConditionalModes, windowsWarmModes } from './compositor-modes'
 import { coldStartProgramsEnabled, trackProgramBuilds } from './program-builds'
@@ -737,6 +738,7 @@ private queuedNativeInteractionPresentation = false
   private copyCornerPipeline?: GPURenderPipeline
   private copyPipeline?: GPURenderPipeline
   private areaPipeline?: GPURenderPipeline
+  private rectangleMasks?: Map<number, Rect>
   private binaryAreaPipeline?: GPURenderPipeline
   private scalarAreaPipeline?: GPURenderPipeline
   private scalarPipelines = new Map<number, GPURenderPipeline>()
@@ -1237,31 +1239,13 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
     register('area', async () => {
       const { module: areaModule, errors } = await checkedShader(this.device, areaShaderWgsl, '', translatorCompact)
       if (errors.length) throw new Error(errors.map((m) => `${m.lineNum}:${m.message}`).join('\n'))
-      const areaJobs: Promise<GPURenderPipeline>[] = [
-        this.device.createRenderPipelineAsync({
-          layout,
-          vertex: { module: areaModule, entryPoint: 'areaQuad' },
-          fragment: {
-            module: areaModule,
-            entryPoint: 'areaFragment',
-            targets: [{ format: this.layerFormat }],
-          },
-          primitive: { topology: 'triangle-list' },
-        }),
-      ]
-      if (this.managed) {
-        areaJobs.push(
-          this.device.createRenderPipelineAsync({
-            layout, vertex: { module: areaModule, entryPoint: 'areaQuad' },
-            fragment: { module: areaModule, entryPoint: 'areaFragment', targets: [{ format: 'rgba8unorm' }] },
-            primitive: { topology: 'triangle-list' },
-          }),
-          this.device.createRenderPipelineAsync({
-            layout, vertex:{module:areaModule,entryPoint:'areaQuad'},
-            fragment:{module:areaModule,entryPoint:'areaFragment',targets:[{format:'r32float'}]},primitive:{topology:'triangle-list'},
-          }),
-        )
-      }
+      const area = (format: GPUTextureFormat) => this.device.createRenderPipelineAsync({
+        layout, vertex: { module: areaModule, entryPoint: 'areaQuad' },
+        fragment: { module: areaModule, entryPoint: 'areaFragment', targets: [{ format }] },
+        primitive: { topology: 'triangle-list' },
+      })
+      const areaJobs = [area(this.layerFormat)]
+      if (this.managed) areaJobs.push(area('rgba8unorm'), area('r32float'))
       const [areaPipe, binaryPipe, scalarPipe] = await Promise.all(areaJobs)
       this.areaPipeline = areaPipe
       if (this.managed) {
@@ -1579,6 +1563,7 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
     })
   }
   async prepareScene(scene: GpuScene, displayOnly = false, gradientFusion?: boolean, readback = false) {
+    this.rectangleMasks = undefined
     this.sparseVertexUpload = this.bankVertices = false
     this.encodedP3 = scene.colorManagement?.compositingSpace === 'display-p3'
     this.solidBinScene = undefined
@@ -1719,11 +1704,17 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     const directReadback = readback && !displayOnly && deferDisplayUpgrades && !this.hdr && !this.displayMath &&
       !this.displayUpgrades && !this.displayUpgradesWanted && plainWindowsReadback(scene)
     const windowsDisplay = deferDisplayUpgrades && (displayOnly || directReadback) && !this.hdr
-    const modes = this.managed ? compositorModes(scene, windowsDisplay, this.compositorEntries?.normalBackdrop && !this.modePipelines.has(25))
+    let modes = this.managed ? compositorModes(scene, windowsDisplay, this.compositorEntries?.normalBackdrop && !this.modePipelines.has(25))
       : new Set([...compositorModes(scene)].filter(mode => mode === 61 || mode === 62))
-    // Filter preparation runs concurrently. Its prefix may become ready only
-    // after this method finishes, so pipeline demand must use requested policy
-    // rather than the other task's transient readiness.
+    if (directReadback && this.displayImageBaseSource && !this.areaPipeline && this.compositorEntries?.splitPaint && required.has('area')) {
+      this.rectangleMasks = windowsRectangleMasks(scene, paths)
+      if (this.rectangleMasks) {
+        required.delete('area')
+        required.add('scalar:12')
+        if (!this.modePipelines.has(WINDOWS_IMAGE)) modes = windowsRectangleModes(scene, modes)
+      }
+    }
+    // Concurrent filter preparation can finish later. Use requested policy, not transient readiness.
     if(this.canvasBlurRequested&&this.managed&&!this.hdr&&!this.displayMath&&
       import.meta.env.VITE_DESIGN_GAUSSIAN_PREFIX==='1'&&[2,4,8].includes(Number(import.meta.env.VITE_DESIGN_GAUSSIAN_REDUCTION))&&
       hasReducedGaussian)modes.add(74)
@@ -1960,14 +1951,16 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         ? (this.exactMotionModule ??= this.device.createShaderModule({code:this.exactMotionSource!,label:'Exact motion sampling and arithmetic'})) : this.compositorModule
       const entryPoint = mode===GRADIENT_PAINT_OVER_MODE?'exactGradientPaintOver':mode===75?'downsample':'fragment'
       const device = this.device
+      const solid = mode === WINDOWS_SOLID ? await windowsSolidStage(device, this.displayImageBaseSource) : undefined
+      if (solid) this.assertPipelinePublicationOwner(device)
       const pipelineLayout = useHardwareLinearResample
         ? device.createPipelineLayout({ bindGroupLayouts: [this.interactiveShaders.ensureHardwareLinearBinding(device, this.dynamicUniformBindings).layout] })
         : (this.basePipelineLayout ??= device.createPipelineLayout({ bindGroupLayouts: [this.layout] }))
       const pipeline = await device.createRenderPipelineAsync({ layout: pipelineLayout,
         vertex: { module, entryPoint: 'quad' },
-        fragment: { ...(module === this.compositorModule
+        fragment: { ...(solid ?? (module === this.compositorModule
           ? this.compositorStage(module, entryPoint, mode===GRADIENT_PAINT_OVER_MODE?undefined:{ COMPOSITOR_MODE: mode })
-          : { module, entryPoint, constants: mode===GRADIENT_PAINT_OVER_MODE||resampling?{}:{ COMPOSITOR_MODE: mode } }),
+          : { module, entryPoint, constants: mode===GRADIENT_PAINT_OVER_MODE||resampling?{}:{ COMPOSITOR_MODE: mode } })),
           targets: [{ format: this.layerFormat }] },
         primitive: { topology: 'triangle-list' } })
       this.assertPipelinePublicationOwner(device)
@@ -2604,6 +2597,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.collectRetiredImageTables(tables)
   }
   begin(vertices: Float32Array, curves = new Float32Array(0)) {
+    if (this.rectangleMasks) checkRectangleMasks(this.rectangleMasks, curves)
     const sparseVertices = this.sparseVertexUpload, bankVertices = this.bankVertices
     this.sparseVertexUpload = this.bankVertices = false
     this.admissionCompletion = undefined
@@ -3678,6 +3672,10 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
   mask(path: PathMesh, target: Texture, sampleIndex?: number, region = path.rect) {
     this.invalidateTextureCertificates(target)
     if (path.area) {
+      if (this.rectangleMasks) {
+        this.triangles += drawWindowsRectangleMask(this, this.rectangleMasks.get(path.area.first), path, target, region)
+        return
+      }
       if (!this.areaPipeline) throw new Error('Coverage program unavailable')
       const u = parameters(region)
       u[16] = 31
@@ -4868,6 +4866,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
    * commands completed (park path) or after device loss (every destroy is then
    * a safe no-op). */
   private releaseFrameResources(recreateEncoder = true) {
+    this.rectangleMasks = undefined
     this.periodicFence = undefined
     this.admissionCompletion = undefined
     this.preparedGeometryOwner = undefined

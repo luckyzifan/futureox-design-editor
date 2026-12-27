@@ -268,6 +268,33 @@ describe('Windows cold-start coverage program demand', () => {
     expect(starts.map(entryOf)).toEqual(expect.arrayContaining([SHADOW, ANALYTIC]))
   })
 
+  test('integer solid readback skips unused builds, then a fractional gradient requires the general pipelines', async () => {
+    const { driver, starts } = await startDriver()
+    const frame = nonemptyScene()
+    const words = new Float32Array(28)
+    words.set([1, 0, 8, 8, 1, 7, 0, 0, 1, 7])
+    frame.curves = words
+    const node = frame.nodes.node!
+    node.fill = { ...node.fill, count: 3, area: { first: 0, count: 7 } }
+    node.fills = [{ kind: 'solid', blend: 'normal' } as typeof node.fills[number]]
+    await driver.prepareScene(frame, false, undefined, true)
+    expect(starts.map(modeOf)).toContain(102)
+    const readback = starts.find(d => modeOf(d) === 102)?.fragment.module
+    expect(readback?.code).not.toMatch(/fn (linearGradient|linearImage|sketchGradientPaint)\(/)
+    expect(starts.filter(d => modeOf(d) !== 102).every(d => d.fragment.module !== readback)).toBe(true)
+    expect(starts.map(modeOf)).not.toContain(100)
+    expect(starts.map(modeOf)).not.toContain(101)
+    expect(starts.map(entryOf)).not.toContain('areaFragment')
+    expect(starts.some(d => modeOf(d) === 12 && hasTarget(d, 'r32float'))).toBe(true)
+    words[15] = 0x3fd0
+    words[12] = 1 // one binary64 bit beyond the exact quarter
+    expect(() => driver.begin(new Float32Array(), words)).toThrow('Rectangle coverage inputs changed')
+    node.fills[0]!.kind = 'linear'
+    await driver.prepareScene(frame, false, undefined, true)
+    expect(starts.map(modeOf)).toEqual(expect.arrayContaining([100, 101]))
+    expect(starts.map(entryOf).filter(e => e === 'areaFragment')).toHaveLength(3)
+  })
+
   test('only a prepared normal backdrop can service a normal draw', () => {
     const u = new Float32Array(256)
     const ready = new Map<number, boolean>()
