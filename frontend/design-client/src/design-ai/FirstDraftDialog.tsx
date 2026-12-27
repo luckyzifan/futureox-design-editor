@@ -6,7 +6,7 @@ import { useFigmaDevMode } from '../figma-dev-mode'
 import { useInterfacePreferences } from '../interface-preference'
 import { aiWriteBlocked } from './write-access'
 import { useEditorReadOnly } from '../editor-selectors'
-import { modalBackdropProps, modalKeyDown, useModalEscape, useModalOwnership } from '../modal-keyboard'
+import { isCompositionKey, modalBackdropProps, modalKeyDown, useModalEscape, useModalOwnership } from '../modal-keyboard'
 import {
   createFirstDraft,
   firstDraftCopy,
@@ -71,7 +71,11 @@ export function FirstDraftDialog({ editor, onClose }: { editor: Editor; onClose(
           <label>
             <span>{copy.subject}</span>
             <input ref={subjectInput} type="text" aria-label={copy.subject} placeholder={copy.subjectPlaceholder}
-              maxLength={120} value={subject} onChange={event => { setSubject(event.target.value); setError('') }} />
+              maxLength={120} value={subject}
+              onChange={event => { setSubject(event.target.value); setError('') }}
+              onKeyDown={event => {
+                if (event.key === 'Enter' && isCompositionKey(event.nativeEvent)) event.preventDefault()
+              }} />
           </label>
           <label>
             <span>{copy.screen}</span>

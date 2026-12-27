@@ -135,7 +135,10 @@ export function AlignmentControls({ editor, compact = false }: { editor: Editor;
       window.removeEventListener('keydown', modifiers, true)
       window.removeEventListener('keyup', modifiers, true)
       window.removeEventListener('blur', blur)
-      hovered.current = null
+      if (hovered.current) {
+        hovered.current = null
+        editor.setLiveArrangement(null)
+      }
     }
   }, [editor, sketch])
   const doc = editor.state.doc

@@ -32,9 +32,10 @@ function referenceMemories(query: string, limit: number) {
   return active
     .map((item: { category: string; content: string; pinned?: boolean }) => {
       const hay = new Set(tokenizeCjk(`${item.category} ${item.content}`))
-      let score = item.pinned ? 1.5 : 0
+      let score = 0
       if (item.content.toLowerCase().includes(clean.toLowerCase())) score += 4
       for (const t of qSet) if (hay.has(t)) score += 1
+      if (score > 0 && item.pinned) score += 1.5
       return { item, score }
     })
     .filter((x: { score: number }) => x.score > 0)

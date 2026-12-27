@@ -1,3 +1,4 @@
+import { useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
 import type { DesignNode } from './model'
 import { interfacePreference } from './interface-preference'
@@ -17,6 +18,7 @@ const fields: Record<string, readonly [string, string]> = {
 
 export function SketchSourceOverrideSettings({ editor, sources }: { editor: Editor; sources: DesignNode[] }) {
   const { locale } = usePropertyText(), en = locale === 'en'
+  const readOnly = useEditorReadOnly(editor)
   const document = editor.state.doc
   const inventories = sources.map(source => sketchSourceOverrideInventory(document, source))
   const first = inventories[0]
@@ -34,7 +36,7 @@ export function SketchSourceOverrideSettings({ editor, sources }: { editor: Edit
   })
   if (!common.length) return null
   const parents = editor.parentMap(document)
-  const disabled = editor.readOnly || editor.state.busy || editor.interactionActive ||
+  const disabled = readOnly || editor.readOnly || editor.state.busy || editor.interactionActive ||
     sources.some(source => isEffectivelyLocked(document, source.id, parents) || isNodeOnProtectedPage(document, source.id, parents))
   const cells = common.flatMap(entry => entry.cells)
   const apply = (enabled: boolean, chosen = common) => {

@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
-import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { modalBackdropProps, modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { smartLayoutDirections, validateSmartLayoutLimits, type SketchSmartLayoutDirection } from './SketchSmartLayoutEditor'
 import { bindSmartLayoutChooser, type SmartLayoutChoice } from './sketch-smart-layout-menu'
 import './frame-presets.css'
@@ -35,10 +35,7 @@ function ChooseDirection({ choice, close }: { choice: SmartLayoutChoice, close()
     : invalid
       ? (en ? 'Enter a non-negative number.' : '请输入非负数值。')
       : ''
-  return createPortal(<div className="frame-preset-backdrop" onPointerDown={event => {
-    event.stopPropagation()
-    if (event.target === event.currentTarget) close()
-  }}>
+  return createPortal(<div className="frame-preset-backdrop" {...modalBackdropProps(close)}>
     <section ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title}
       className="frame-preset-panel sketch-replacement-panel" onKeyDown={event => modalKeyDown(event, close)}>
       <header>

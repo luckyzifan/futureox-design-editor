@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { CornerUpLeft, BookOpen } from 'lucide-react'
+import { boundedErrorCode } from './bounded-error'
 import { jumpToNode } from './canvas-navigation'
 import { desktopBridge } from './desktop'
 import type { DesktopSession } from './desktop-session'
@@ -7,7 +8,7 @@ import { prepareSketchLibrary, publishLibrary, type LibraryPackage } from './des
 import type { Editor } from './engine'
 import { exportSketchInWorker, importFileInWorker } from './import-file-worker'
 import { importStep, type ImportOwner, type ImportRequest } from './import-ownership'
-import { useInterfacePreferences } from './interface-preference'
+import { interfacePreference, useInterfacePreferences, type InterfaceLocale } from './interface-preference'
 import { uid, type DesignDocument } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { resourceLimits } from './resource-budget'
@@ -51,22 +52,79 @@ function locate(editor: Editor, id: string) {
   jumpToNode(editor, id, { width: host?.clientWidth || 800, height: host?.clientHeight || 600 })
 }
 
+class SketchLibraryWorkspaceError extends Error {
+  readonly code: string
+  constructor(code: string, message: string) {
+    super(message)
+    this.code = code
+  }
+}
+
+function sketchLibraryWorkspaceFailureText(cause: unknown, locale: InterfaceLocale): string {
+  const exportText = sketchExportFailureText(cause, locale)
+  if (exportText) return exportText
+  if (cause instanceof SketchLibraryWorkspaceError) return cause.message
+  const en = locale === 'en'
+  switch (boundedErrorCode(cause)) {
+    case 'PERMISSION_DENIED':
+      return en
+        ? 'Permission denied while accessing the library. Check file access and try again.'
+        : '访问组件库时权限不足，请检查文件访问权限后重试。'
+    case 'NOT_FOUND':
+      return en
+        ? 'The library file could not be found. Relocate it and try again.'
+        : '未找到组件库文件，请重新定位后重试。'
+    case 'QUOTA_EXCEEDED':
+      return en
+        ? 'The library exceeds the supported size limit.'
+        : '组件库超出支持的大小限制。'
+    case 'INVALID_DATA':
+      return en
+        ? 'The library file is invalid and could not be processed.'
+        : '组件库文件无效，无法处理。'
+    case 'TIMEOUT':
+      return en
+        ? 'The library operation timed out. Try again.'
+        : '组件库操作超时，请重试。'
+    case 'ABORTED':
+      return en
+        ? 'The library operation was cancelled.'
+        : '组件库操作已取消。'
+    default:
+      return en
+        ? 'Could not complete the library operation. Try again.'
+        : '无法完成组件库操作，请重试。'
+  }
+}
+
 // The existing save sheet owns the destination and overwrite confirmation.
 // Publish the consumer update only on a receipt for this exact Blob download.
-export async function saveSketchLibrary(file: File, signal: AbortSignal) {
+export async function saveSketchLibrary(
+  file: File,
+  signal: AbortSignal,
+  locale: InterfaceLocale = interfacePreference.getSnapshot().locale,
+) {
   const desktop = desktopBridge()
-  if (!desktop?.onSketchDownload || signal.aborted) return false
+  const onSketchDownload = desktop?.onSketchDownload
+  if (!onSketchDownload || signal.aborted) return false
+  const en = locale === 'en'
   const url = URL.createObjectURL(file)
   let stop: (() => void) | undefined
   let timeout: ReturnType<typeof setTimeout> | undefined
   let abort: (() => void) | undefined
   try {
     return await new Promise<boolean>((resolve, reject) => {
-      stop = desktop.onSketchDownload!(state => {
+      stop = onSketchDownload(state => {
         if (state.url === url) resolve(state.completed)
       })
       abort = () => resolve(false)
-      timeout = setTimeout(() => reject(Error('未收到存储结果，组件库未刷新')), 300000)
+      timeout = setTimeout(
+        () => reject(new SketchLibraryWorkspaceError(
+          'TIMEOUT',
+          en ? 'No save confirmation was received. The library was not refreshed.' : '未收到存储结果，组件库未刷新',
+        )),
+        300000,
+      )
       signal.addEventListener('abort', abort, { once: true })
       const a = document.createElement('a')
       a.href = url
@@ -132,7 +190,8 @@ export function useSketchLibraryWorkspace({ editor, session, imports, open, read
       return true
     } catch (cause) {
       if (request.isLatest()) {
-        editor.notify(sketchExportFailureText(cause, locale) ?? String(cause))
+        const message = sketchLibraryWorkspaceFailureText(cause, locale)
+        editor.notify(message, { key: 'sketchExportFailed', error: message })
       }
       return false
     } finally {
@@ -176,7 +235,8 @@ export function useSketchLibraryWorkspace({ editor, session, imports, open, read
           clearSketchLibraryWorkingId(link.library, effectiveDigest)
           workingId = undefined
           if (!sourceFile && !persistedPkg) {
-            throw Error(
+            throw new SketchLibraryWorkspaceError(
+              'NOT_FOUND',
               sketchMode
                 ? (en ? 'The library working copy is missing. Locate the .sketch source file again.' : '组件库工作副本已失效，请重新定位来源文件。')
                 : (en ? 'The library working copy is missing. Relocate the library source file again.' : '组件库工作副本已失效，请重新定位组件库文件。'),
@@ -195,14 +255,14 @@ export function useSketchLibraryWorkspace({ editor, session, imports, open, read
             loaded.package.digest !== effectiveDigest ||
             base !== editor.authoredDocument
           )
-            throw Error(en ? 'The source changed. Install it again.' : '来源组件库已更改，请重新安装。')
+            throw new SketchLibraryWorkspaceError('INVALID_DATA', en ? 'The source changed. Install it again.' : '来源组件库已更改，请重新安装。')
           document = loaded.document
         } else if (persistedPkg) {
           if (base !== editor.authoredDocument)
-            throw Error(en ? 'The source changed. Install it again.' : '来源组件库已更改，请重新安装。')
+            throw new SketchLibraryWorkspaceError('INVALID_DATA', en ? 'The source changed. Install it again.' : '来源组件库已更改，请重新安装。')
           document = persistedPkg.document
         } else {
-          throw Error(en ? 'The library working copy is missing. Relocate the library source file again.' : '组件库工作副本已失效，请重新定位来源文件。')
+          throw new SketchLibraryWorkspaceError('NOT_FOUND', en ? 'The library working copy is missing. Relocate the library source file again.' : '组件库工作副本已失效，请重新定位来源文件。')
         }
         workingId = uid()
         if (!(await open({ ...document, id: workingId }, request))) return
@@ -271,7 +331,7 @@ export function useSketchLibraryWorkspace({ editor, session, imports, open, read
           const consumer = editor.authoredDocument
           const generation = editor.sessionGeneration
           if (consumer.id !== active.origin.id || consumer.designSystem?.libraries[lib.id]?.digest !== lib.digest)
-            throw Error(en ? 'Library saved. Document changed, update skipped.' : '库文件已存储。文档已更改，未更新。')
+            throw new SketchLibraryWorkspaceError('INVALID_DATA', en ? 'Library saved. Document changed, update skipped.' : '库文件已存储。文档已更改，未更新。')
           if (
             !request.isLatest() ||
             editor.sessionGeneration !== generation ||
@@ -304,20 +364,20 @@ export function useSketchLibraryWorkspace({ editor, session, imports, open, read
       if (sourceFile) await importStep(request, () => sourceFile.slice(0, 1).arrayBuffer())
       const bytes = await importStep(request, () => exportSketchInWorker({ ...doc, id: lib.id }, request.signal))
       const libraryLimit = resourceLimits().maxSketchLibrarySaveBytes
-      if (bytes.byteLength > libraryLimit) throw Error(en ? `The library exceeds ${Math.round(libraryLimit / 1024 / 1024)} MB` : `组件库超过 ${Math.round(libraryLimit / 1024 / 1024)} MB`)
+      if (bytes.byteLength > libraryLimit) throw new SketchLibraryWorkspaceError('QUOTA_EXCEEDED', en ? `The library exceeds ${Math.round(libraryLimit / 1024 / 1024)} MB` : `组件库超过 ${Math.round(libraryLimit / 1024 / 1024)} MB`)
       const fileName = lib.file?.name ?? `${doc.name || 'Library'}.sketch`
       const file = new File([new Uint8Array(bytes).buffer], fileName, { type: 'application/zip' })
       const loaded = await importStep(request, () =>
         importFileInWorker(file, doc.name, 'sketch-library', request.signal),
       )
-      if (loaded.document.id !== lib.id) throw Error(en ? 'The library ID changed' : '组件库标识已变化')
-      if (!valid() || !(await saveSketchLibrary(file, request.signal)) || !valid()) return
+      if (loaded.document.id !== lib.id) throw new SketchLibraryWorkspaceError('INVALID_DATA', en ? 'The library ID changed' : '组件库标识已变化')
+      if (!valid() || !(await saveSketchLibrary(file, request.signal, locale)) || !valid()) return
       if (lib.consumerInstalled) {
         if (!(await session.openWorkspace(active.origin.id)) || !request.isLatest()) return
         const consumer = editor.authoredDocument
         const generation = editor.sessionGeneration
         if (consumer.id !== active.origin.id || consumer.designSystem?.libraries[lib.id]?.digest !== lib.digest)
-          throw Error(en ? 'Library saved. Document changed, update skipped.' : '库文件已存储。文档已更改，未更新。')
+          throw new SketchLibraryWorkspaceError('INVALID_DATA', en ? 'Library saved. Document changed, update skipped.' : '库文件已存储。文档已更改，未更新。')
         let release = await prepareSketchLibrary(loaded.document, consumer)
         const nextVersion = Math.max(
           sketchLibraryRecord(lib.id)?.version ?? 1,

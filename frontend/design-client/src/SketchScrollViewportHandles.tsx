@@ -13,10 +13,15 @@ import {
   type SketchScrollViewportHandle, type SketchViewport,
 } from './sketch-prototype-viewport'
 
+type CaptureElement = Element & {
+  setPointerCapture?: (id: number) => void
+  releasePointerCapture?: (id: number) => void
+}
+
 type Press = {
   pointer: number; session: number; page: string; revision: number; frameId: string
   handle: SketchScrollViewportHandle; startX: number; startY: number; startSize: Pick<SketchViewport, 'width' | 'height'>
-  inverse: Matrix; view: CanvasCamera
+  inverse: Matrix; view: CanvasCamera; captureTarget?: CaptureElement
 }
 
 /** Canvas-side viewport resize knobs for a Sketch scroll area. Dragging only
@@ -38,10 +43,36 @@ export function SketchScrollViewportHandles({ editor, view, size, visible, uiMod
     for (const { type, fn } of globalListeners.current) window.removeEventListener(type, fn, true)
     globalListeners.current = []
   }
-  const clear = () => { detachGlobal(); press.current = undefined; setDraft(undefined) }
+  const releaseCapture = (active?: Press) => {
+    const target = active?.captureTarget
+    if (!active || !target) return
+    active.captureTarget = undefined
+    try {
+      target.releasePointerCapture?.(active.pointer)
+    } catch (error) {
+      void error
+    }
+  }
+  const clear = () => {
+    const active = press.current
+    press.current = undefined
+    detachGlobal()
+    releaseCapture(active)
+    setDraft(undefined)
+  }
   useEffect(() => {
     const cancel = (event: KeyboardEvent) => {
-      if (!press.current || event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+      if (
+        !press.current ||
+        event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.shiftKey
+      ) return
       event.preventDefault(); event.stopPropagation()
       clear()
     }
@@ -50,8 +81,10 @@ export function SketchScrollViewportHandles({ editor, view, size, visible, uiMod
     return () => {
       window.removeEventListener('keydown', cancel, true)
       window.removeEventListener('blur', clear)
-      detachGlobal()
+      const active = press.current
       press.current = undefined
+      detachGlobal()
+      releaseCapture(active)
     }
   }, [])
   useEffect(clear, [session, visible, uiMode, readOnly, panel.readOnly, panel.page, panel.doc, panel.selection, panel.tool, view.x, view.y, view.zoom])
@@ -88,15 +121,24 @@ export function SketchScrollViewportHandles({ editor, view, size, visible, uiMod
     ({ ...active.startSize, ...resizeSketchViewport(active.startSize, active.handle, localDelta(active, event)) })
   const start = (event: ReactPointerEvent, handle: SketchScrollViewportHandle) => {
     event.stopPropagation()
-    if (press.current || event.button !== 0 || !commitPendingEdits(editor) || !available()) return
+    if (press.current || event.button !== 0 || event.isPrimary === false || !commitPendingEdits(editor) || !available()) return
     event.preventDefault()
-    press.current = {
+    const target = event.currentTarget as CaptureElement
+    const active: Press = {
       pointer: event.pointerId, session, page: panel.page, revision: editor.state.version, frameId: frame.id,
       handle, startX: event.clientX, startY: event.clientY, startSize: { ...scrollSize },
       inverse: inverseMatrix, view: { ...view },
     }
+    press.current = active
     setDraft({ ...scrollSize })
-    ;(event.currentTarget as Element & { setPointerCapture?: (id: number) => void }).setPointerCapture?.(event.pointerId)
+    try {
+      if (typeof target.setPointerCapture === 'function') {
+        target.setPointerCapture(event.pointerId)
+        active.captureTarget = target
+      }
+    } catch (error) {
+      void error
+    }
     const outside = (event: Event) => !(event.target instanceof Node && container.current?.contains(event.target))
     const onMove: EventListener = event => { if (outside(event)) move(event as unknown as ReactPointerEvent) }
     const onUp: EventListener = event => { if (outside(event)) end(event as unknown as ReactPointerEvent) }
@@ -126,7 +168,7 @@ export function SketchScrollViewportHandles({ editor, view, size, visible, uiMod
       writeSketchViewport(draftDoc, active.frameId, { name: tr('自定义'), width: next.width, height: next.height }))
   }
   const cancel = (event: ReactPointerEvent) => {
-    if (press.current?.pointer !== event.pointerId) return
+    if (!press.current || press.current.pointer !== event.pointerId) return
     event.stopPropagation()
     clear()
   }
@@ -145,7 +187,7 @@ export function SketchScrollViewportHandles({ editor, view, size, visible, uiMod
     data-node-id={frame.id} data-custom-viewport={custom ? 'true' : undefined}
     onPointerDown={event => event.stopPropagation()}
     onPointerMove={move} onPointerUp={end} onPointerCancel={cancel}
-    onLostPointerCaptureCapture={event => { if (press.current?.pointer === event.pointerId) cancel(event) }}>
+    onLostPointerCaptureCapture={event => { if (press.current && press.current.pointer === event.pointerId) cancel(event) }}>
     <svg width={size.width} height={size.height} aria-hidden="true">
       {draft && <polygon data-testid="sketch-scroll-viewport-preview"
         points={corners.map(point => `${point.x},${point.y}`).join(' ')}

@@ -1101,6 +1101,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "零网络沙箱": "Zero-network sandbox",
   "代码图层已更新": "Code layer updated",
   "代码图层执行失败": "Code layer failed",
+  "编辑代码图层": "Edit code layer",
   "添加代码图层": "Add code layer",
   "移除代码图层": "Remove code layer",
   "本地 QuickJS 零网络沙箱预览；无 DOM、网络、存储或宿主函数权限。": "Local zero-network QuickJS sandbox preview; no DOM, network, storage or host function access."

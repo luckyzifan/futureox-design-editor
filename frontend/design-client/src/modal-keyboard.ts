@@ -313,7 +313,7 @@ export function useModalEscape(active: boolean, close: () => void) {
  * the click fallback covers synthetic activation without double-closing a
  * pointer sequence that already dismissed the modal. */
 export function dismissModalBackdrop(
-  event: { type: string; target: EventTarget | null; currentTarget: EventTarget | null; preventDefault(): void; stopPropagation(): void },
+  event: { type: string; target: EventTarget | null; currentTarget: EventTarget | null; button?: number; isPrimary?: boolean; preventDefault(): void; stopPropagation(): void },
   close: () => void,
   pointerDismissed: { current: boolean },
   disabled = false,
@@ -321,6 +321,7 @@ export function dismissModalBackdrop(
   if (disabled || event.target !== event.currentTarget) return
   event.preventDefault()
   event.stopPropagation()
+  if (event.type === 'pointerdown' && ((event.button !== undefined && event.button !== 0) || event.isPrimary === false)) return
   if (event.type === 'click' && pointerDismissed.current) {
     pointerDismissed.current = false
     return

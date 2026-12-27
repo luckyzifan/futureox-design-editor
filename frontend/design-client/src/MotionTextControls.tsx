@@ -93,6 +93,21 @@ export function MotionTextControls({ editor, clip, nodeId, easing }: {
     property: 'opacity', unit: 'character', amount: 0, durationMs: Math.min(280, clip.durationMs),
     staggerMs: 45, reverse: false, exit: false, easing,
   })
+  const targetRef = useRef({ nodeId, clipId: clip.id })
+  const defaultsRef = useRef({ durationMs: clip.durationMs, easing })
+  defaultsRef.current = { durationMs: clip.durationMs, easing }
+  useEffect(() => {
+    if (targetRef.current.nodeId === nodeId && targetRef.current.clipId === clip.id) return
+    targetRef.current = { nodeId, clipId: clip.id }
+    setEditIndex(undefined)
+    setName('')
+    setError('')
+    setEffect({
+      property: 'opacity', unit: 'character', amount: 0,
+      durationMs: Math.min(280, defaultsRef.current.durationMs),
+      staggerMs: 45, reverse: false, exit: false, easing: defaultsRef.current.easing,
+    })
+  }, [nodeId, clip.id])
   useEditorReadOnly(editor)
   const { doc } = editor.state
   const effects = clip.motion?.textAnimations?.find(track => track.nodeId === nodeId)?.effects ?? EMPTY_EFFECTS

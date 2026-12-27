@@ -1,5 +1,5 @@
 import { useEditorReadOnly } from './editor-selectors'
-import { useContext, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useState, type ReactNode } from 'react'
 import { MixedNumberField } from './MixedNumberField'
 import { AppSelect, type AppSelectOption } from './AppSelect'
 import { useInterfacePreferences } from './interface-preference'
@@ -77,7 +77,12 @@ export function SketchBorderControls({ nodes, index, update, scale, widthField, 
   const { tr, locale } = usePropertyText()
   const { uiMode } = useInterfacePreferences()
   const editor = useContext(PendingEditContext)
-  const [expanded, setExpanded] = useState(false)
+  const targetKey = `${index}\0${nodes.map(n => n.id).join('\0')}`
+  const [expandedFor, setExpandedFor] = useState<string | null>(null)
+  const expanded = expandedFor === targetKey
+  useEffect(() => {
+    setExpandedFor(current => (current === targetKey ? current : null))
+  }, [targetKey])
   const readOnly = useEditorReadOnly(editor)
   const doc = editor?.state.doc
   const parents = editor && doc ? editor.parentMap(doc) : undefined
@@ -90,7 +95,7 @@ export function SketchBorderControls({ nodes, index, update, scale, widthField, 
   const hasLockedNode = uiMode === 'sketch' && nodes.some(n =>
     doc && parents && doc.nodes[n.id] ? isEffectivelyLocked(doc, n.id, parents) : !!n.locked,
   )
-  const editBlocked = Boolean(readOnly || editor?.state.busy || hasProtectedNode || hasLockedNode)
+  const editBlocked = Boolean(readOnly || editor?.state.busy || editor?.interactionActive || hasProtectedNode || hasLockedNode)
   const rows = nodes.filter(n => n.strokes[index])
   if (!rows.length) return null
   if (!rows.every(supportsIndividualStrokes)) {
@@ -126,7 +131,7 @@ export function SketchBorderControls({ nodes, index, update, scale, widthField, 
               onChange={next => {
                 if (editBlocked || !next) return
                 const side = next as IndividualStrokeSide
-                setExpanded(side === 'custom')
+                setExpandedFor(side === 'custom' ? targetKey : null)
                 update(n => {
                   const stroke = n.strokes[index]
                   if (!stroke || !supportsIndividualStrokes(n)) return

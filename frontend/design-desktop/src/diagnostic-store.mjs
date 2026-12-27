@@ -118,7 +118,8 @@ export function createDiagnosticStore({
   coalesceAfter = 1,
   coalesceWriteIntervalMs = 30_000,
 } = {}) {
-  let records = [], dropped = 0, status = 'loading', timer, inFlight, dirty = false, loaded = false
+  let records = [], dropped = 0, status = 'loading', timer, coalesceTimer, inFlight, dirty = false, loaded = false
+  let hostDisabled = false, clearedBeforeLoad = false
   let sequence = 0, busyRetries = 0
   let lastCoalesceKey = null, lastCoalesceTime = 0, streakCount = 0, lastCoalesceFlushAt = 0, pendingCoalesce = false
   const maxBusyRetries = 3
@@ -131,29 +132,59 @@ export function createDiagnosticStore({
   const notify = () => { snapshot = {records:records.slice(), dropped, status}; for (const listener of listeners) { try { listener() } catch {} } }
   const trim = () => { if (records.length > DIAGNOSTIC_LIMIT) { dropped = count(dropped + records.length - DIAGNOSTIC_LIMIT); records = records.slice(-DIAGNOSTIC_LIMIT) } }
   const serialize = () => JSON.stringify({schema:1, dropped, records})
+  const clearTimers = () => {
+    if (timer) { clearTimeout(timer); timer = undefined }
+    if (coalesceTimer) { clearTimeout(coalesceTimer); coalesceTimer = undefined }
+  }
   const schedule = () => {
-    if (!loaded || timer || inFlight || !dirty || busyRetries >= maxBusyRetries) return
+    if (hostDisabled || !loaded || timer || inFlight || !dirty || busyRetries >= maxBusyRetries) return
+    if (coalesceTimer) { clearTimeout(coalesceTimer); coalesceTimer = undefined }
     timer = setTimeout(() => { timer = undefined; void flush() }, delay)
     try { timer?.unref?.() } catch {}
   }
+  const scheduleCoalesce = waitMs => {
+    if (hostDisabled || !loaded || timer || coalesceTimer || inFlight || !pendingCoalesce || busyRetries >= maxBusyRetries) return
+    const ms = Number.isFinite(waitMs) && waitMs >= 0 ? waitMs : delay
+    coalesceTimer = setTimeout(() => { coalesceTimer = undefined; void flush() }, ms)
+    try { coalesceTimer?.unref?.() } catch {}
+  }
   const ready = Promise.resolve().then(() => adapter?.read()).then(raw => {
-    if (raw != null) {
+    if (raw != null && !clearedBeforeLoad) {
       const prior = parseDiagnostics(raw)
       const seen = new Set(prior.records.map(row => row.requestId).filter(Boolean))
       records = [...prior.records, ...records.filter(row => !row.requestId || !seen.has(row.requestId))]
       dropped = count(dropped + prior.dropped)
       trim()
     }
-    status = dirty ? 'pending' : adapter ? 'saved' : 'session-only'
+    status = dirty || pendingCoalesce ? 'pending' : adapter ? 'saved' : 'session-only'
   }).catch(error => {
     const code = diagnosticErrorCode(error)
-    status = code === 'PERMISSION_DENIED' ? 'host-disabled' : 'session-only'
-    if (code === 'PERMISSION_DENIED') dirty = false
-  }).finally(() => { loaded = true; notify(); if (dirty) schedule() })
+    if (code === 'PERMISSION_DENIED') {
+      hostDisabled = true
+      status = 'host-disabled'
+      dirty = false
+      pendingCoalesce = false
+      clearTimers()
+    } else {
+      status = 'session-only'
+    }
+  }).finally(() => {
+    loaded = true
+    notify()
+    if (!hostDisabled) {
+      if (dirty) schedule()
+      else if (pendingCoalesce) scheduleCoalesce(Math.max(delay, writeThrottleMs))
+    }
+  })
   async function flush() {
     await ready
-    if (timer) { clearTimeout(timer); timer = undefined }
-    if (inFlight) { await inFlight; if (dirty || pendingCoalesce) return flush(); return }
+    clearTimers()
+    if (hostDisabled) {
+      dirty = false
+      pendingCoalesce = false
+      return
+    }
+    if (inFlight) { await inFlight; if (!hostDisabled && (dirty || pendingCoalesce)) return flush(); return }
     if (!dirty && pendingCoalesce) { dirty = true; pendingCoalesce = false }
     if (!dirty) return
     dirty = false
@@ -165,7 +196,7 @@ export function createDiagnosticStore({
     }).then(() => {
       busyRetries = 0
       lastCoalesceFlushAt = now()
-      status = dirty ? 'pending' : 'saved'
+      status = dirty || pendingCoalesce ? 'pending' : 'saved'
     }).catch(error => {
       // The host owns these structured codes; never retain error messages.
       // BUSY keeps dirty data for a bounded delayed retry or explicit later
@@ -178,11 +209,24 @@ export function createDiagnosticStore({
       } else {
         busyRetries = 0
         dirty = false
-        status = code === 'PERMISSION_DENIED' ? 'host-disabled' : 'session-only'
+        pendingCoalesce = false
+        if (code === 'PERMISSION_DENIED') {
+          hostDisabled = true
+          status = 'host-disabled'
+          clearTimers()
+        } else {
+          status = 'session-only'
+        }
       }
     }).finally(() => { inFlight = undefined; notify() })
     await inFlight
-    if (dirty) schedule()
+    if (!hostDisabled) {
+      if (dirty) schedule()
+      else if (pendingCoalesce) {
+        const elapsed = Math.max(0, now() - lastCoalesceFlushAt)
+        scheduleCoalesce(Math.max(delay, writeThrottleMs - elapsed))
+      }
+    }
   }
   return {
     ready, flush,
@@ -202,11 +246,13 @@ export function createDiagnosticStore({
           if (streakCount > streakAllowance) {
             const nextCount = Math.min((tail.count ?? 1) + 1, DIAGNOSTIC_COUNT_MAX)
             records = [...records.slice(0, -1), { ...tail, count: nextCount }]
-            if (status !== 'host-disabled' && status !== 'session-only') {
-              if (row.time - lastCoalesceFlushAt >= writeThrottleMs) {
+            if (!hostDisabled && status !== 'host-disabled' && status !== 'session-only') {
+              const elapsed = Math.max(0, row.time - lastCoalesceFlushAt)
+              if (elapsed >= writeThrottleMs) {
                 dirty = true; pendingCoalesce = false; busyRetries = 0; status = 'pending'; notify(); schedule()
               } else {
-                pendingCoalesce = true; notify()
+                pendingCoalesce = true; busyRetries = 0; status = 'pending'; notify()
+                scheduleCoalesce(Math.max(delay, writeThrottleMs - elapsed))
               }
             } else {
               notify()
@@ -220,14 +266,22 @@ export function createDiagnosticStore({
           lastCoalesceFlushAt = row.time
         }
       }
-      records = [...records, row]; trim(); dirty = true; pendingCoalesce = false; busyRetries = 0; status = 'pending'; notify(); schedule(); return requestId
+      records = [...records, row]; trim()
+      if (hostDisabled) {
+        dirty = false; pendingCoalesce = false; status = 'host-disabled'; notify(); return requestId
+      }
+      dirty = true; pendingCoalesce = false; busyRetries = 0; status = 'pending'; notify(); schedule(); return requestId
     },
     snapshot: () => snapshot,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener) },
     clear() {
-      records = []; dropped = 0; dirty = true; pendingCoalesce = false; busyRetries = 0
+      records = []; dropped = 0; pendingCoalesce = false; busyRetries = 0
       lastCoalesceKey = null; lastCoalesceTime = 0; streakCount = 0; lastCoalesceFlushAt = 0
-      status = 'pending'; notify(); schedule()
+      if (!loaded) clearedBeforeLoad = true
+      if (hostDisabled) {
+        dirty = false; clearTimers(); status = 'host-disabled'; notify(); return
+      }
+      dirty = true; status = 'pending'; notify(); schedule()
     },
     exportJSON: () => JSON.stringify({schema:1, exportedAt:now(), dropped, records}, null, 2),
   }

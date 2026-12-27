@@ -152,9 +152,17 @@ export function createDesignMemoryHost({ storePath } = {}) {
             const content = String(value.content).trim()
             if (!content || content.length > 800) return fail(new Error('记忆内容需为 1–800 个字符'), 'MEMORY_INVALID')
             if (SECRET_LEAK_RE.test(content)) return fail(new Error('检测到疑似密钥，已拒绝保存'), 'MEMORY_SECRET')
+            if (state.items.some((item, i) => i !== idx && item.content === content)) {
+              return fail(new Error('已存在相同内容的记忆条目'), 'MEMORY_DUPLICATE')
+            }
             updated.content = content
           }
-          if (value?.category !== undefined && CATEGORIES.has(value.category)) updated.category = value.category
+          if (value?.category !== undefined) {
+            if (!CATEGORIES.has(value.category)) {
+              return fail(new Error('无效的记忆分类'), 'MEMORY_INVALID_CATEGORY')
+            }
+            updated.category = value.category
+          }
           if (value?.pinned !== undefined) updated.pinned = Boolean(value.pinned)
           if (value?.enabled !== undefined) updated.enabled = Boolean(value.enabled)
           updated.updatedAt = Date.now()
@@ -205,7 +213,7 @@ export function createDesignMemoryHost({ storePath } = {}) {
         const active = state.items.filter(i => i.enabled !== false)
         if (!query) {
           const ordered = [...active].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt)
-          return { status: 'ok', hits: ordered.slice(0, limit) }
+          return { status: 'ok', hits: ordered.slice(0, limit).map(item => ({ ...item })) }
         }
         const qLower = query.toLowerCase()
         const qTokens = tokenize(query)
@@ -223,7 +231,7 @@ export function createDesignMemoryHost({ storePath } = {}) {
           .filter(x => x.score > 0)
           .sort((a, b) => b.score - a.score)
           .slice(0, limit)
-          .map(x => x.item)
+          .map(x => ({ ...x.item }))
         return { status: 'ok', hits: scored }
       } catch (err) {
         return fail(err)

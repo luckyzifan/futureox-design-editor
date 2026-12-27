@@ -9,9 +9,9 @@ import {
 import { produceDocumentDraft } from '../document-patch'
 import { isProtectedPage, pageDivider } from '../fig-document'
 import { allParents } from '../geometry'
-import { defaultSizing, defaultTextStyle, LAYOUT_GAP_LIMIT, type DesignDocument, type DesignNode, type Paint, type TextStyle } from '../model'
+import { defaultSizing, defaultTextStyle, LAYOUT_GAP_LIMIT, supportsIndividualStrokes, type DesignDocument, type DesignNode, type Paint, type TextStyle } from '../model'
 import { createProtectedNodeScope, protectedNodeReason, type ProtectedNodeScope } from '../protected-node'
-import { NUMBER_BINDING_PATHS, variableVisibleForBinding, type Variable } from '../variable-editing'
+import { bindingKindsForProperty, NUMBER_BINDING_PATHS, variableVisibleForBinding, type Variable } from '../variable-editing'
 import { lintDesignDocument, parseCssColorUnclamped } from './design-linter'
 
 export const MAX_CHECK_LAYERS = 25_000
@@ -535,27 +535,35 @@ export function checkDesigns(doc: DesignDocument, options: DesignCheckOptions): 
   }
   const system = doc.designSystem
   if (!system) return { status: 'ok', rows, scanned: nodes.length, contrastTruncated }
-  const allowed = (id: string) => !libraryFinding(system, options.libraries, libraryForResource(system, id))
-  const variableEntries = Object.entries(system.variables).filter(([id, variable]) =>
+  const activeSystem: DesignSystem = system
+  const allowed = (id: string) => !libraryFinding(activeSystem, options.libraries, libraryForResource(activeSystem, id))
+  const variableEntries = Object.entries(activeSystem.variables).filter(([id, variable]) =>
     (variable.kind === 'number' || variable.kind === 'color') && allowed(id))
-  const textStyles = Object.entries(system.styles).filter(([id, style]) => style.kind === 'text' && allowed(id))
-  const usage = usageOf(doc.nodes), libraries = componentLibraryOwners(system)
-  const localModes = new WeakMap<ModeScope, Map<string, string | number | boolean>>()
+  const textStyles = Object.entries(activeSystem.styles).filter(([id, style]) => style.kind === 'text' && allowed(id))
+  const usage = usageOf(doc.nodes), libraries = componentLibraryOwners(activeSystem)
+  const localModes = new WeakMap<ModeScope, Map<string, string | number | boolean | undefined>>()
   const cached = new WeakMap<ModeScope, Map<string, DesignCheckChoice[]>>()
   const numberIndexes = new WeakMap<ModeScope, Map<string, NumberBucket[]>>()
   const styleChoices = new Map<string, DesignCheckChoice[]>()
-  const detached = system.sketchContainers?.detachedLibraryComponents as Record<string, string> | undefined
+  const detached = activeSystem.sketchContainers?.detachedLibraryComponents as Record<string, string> | undefined
   function rank(candidates: RankedChoice[], field: string) {
     const name = field.split('.').at(-1)!.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(' ')
     const named = (candidate: DesignCheckChoice) => name.every(word => candidate.name.toLowerCase().includes(word)) ? 1 : 0
     return candidates.sort((a, b) => a.distance - b.distance || named(b) - named(a) ||
       (usage.get(b.id) ?? 0) - (usage.get(a.id) ?? 0) || compare(a.name, b.name) || compare(a.id, b.id)).slice(0, choiceLimit)
   }
-  function valueFor(id: string, modes: ModeScope) {
+  function valueFor(id: string, modes: ModeScope): string | number | boolean | undefined {
     let values = localModes.get(modes)
     if (!values) { values = new Map(); localModes.set(modes, values) }
-    if (!values.has(id)) values.set(id, resolveScopedVariableValue(system!, id, modes))
-    return values.get(id)!
+    if (!values.has(id)) {
+      try {
+        values.set(id, resolveScopedVariableValue(activeSystem, id, modes))
+      } catch (error) {
+        void error
+        values.set(id, undefined)
+      }
+    }
+    return values.get(id)
   }
   function numericIndex(field: string, node: DesignNode, modes: ModeScope, explicitFontWeightOnly = false) {
     let indexes = numberIndexes.get(modes)
@@ -609,7 +617,7 @@ export function checkDesigns(doc: DesignDocument, options: DesignCheckOptions): 
         if (!indexed) for (const [id, variable] of variableEntries) {
           if (!correctScope(variable, field, node)) continue
           const value = valueFor(id, modes)
-          if (typeof value === 'boolean') continue
+          if (value === undefined || typeof value === 'boolean') continue
           let distance = Infinity
           if (typeof current === 'number' && typeof value === 'number' && value >= (min ?? -Infinity) && value <= (max ?? Infinity)) {
             if (lineHeight) {
@@ -689,7 +697,22 @@ export function applyDesignCheckFixes(draft: DesignDocument, fixes: readonly Des
     if (row.kind !== 'variable' && !(row.kind === 'style' && row.field === 'textStyle')) {
       throw new Error('Design check suggestion cannot be applied')
     }
-    if (row.kind === 'style' && !Object.hasOwn(system.styles, choice.id)) {
+    if (row.kind === 'variable') {
+      if (!Object.hasOwn(system.variables, choice.id)) {
+        throw new Error('Design check suggestion is no longer available')
+      }
+      const variable = system.variables[choice.id]
+      let kinds: ReturnType<typeof bindingKindsForProperty>
+      try {
+        kinds = bindingKindsForProperty(row.field)
+      } catch (error) {
+        void error
+        throw new Error('Design check suggestion cannot be applied')
+      }
+      if (!kinds.includes(variable.kind as ReturnType<typeof bindingKindsForProperty>[number])) {
+        throw new Error('Design check suggestion cannot be applied')
+      }
+    } else if (!Object.hasOwn(system.styles, choice.id) || system.styles[choice.id].kind !== 'text') {
       throw new Error('Design check suggestion is no longer available')
     }
     for (const nodeId of row.nodeIds) {
@@ -699,6 +722,30 @@ export function applyDesignCheckFixes(draft: DesignDocument, fixes: readonly Des
       }
       const context = contextFor(node)
       if (!context.visible || !context.editable) throw new Error('Design check targets changed')
+      if (row.kind === 'style') {
+        if (node.kind !== 'text') throw new Error('Design check targets changed')
+      } else {
+        const field = row.field
+        if (field.startsWith('layout.') && !node.layout) throw new Error('Design check targets changed')
+        if (field.startsWith('sizing.') && !node.sizing) throw new Error('Design check targets changed')
+        if (/^strokes\.(?:[0-9]|1[0-5])\.(?:width|paint\.color)$/.test(field) && !node.strokes[Number(field.split('.')[1])]) {
+          throw new Error('Design check targets changed')
+        }
+        if (/^strokeWeights\.[0-3]$/.test(field) && !supportsIndividualStrokes(node)) {
+          throw new Error('Design check targets changed')
+        }
+        if ((field === 'text' || field.startsWith('textStyle.')) && node.kind !== 'text') {
+          throw new Error('Design check targets changed')
+        }
+        if (field.startsWith('fills.')) {
+          const index = Number(field.split('.')[1])
+          const styleId = node.styleRefs?.fills
+          if (styleId && !Object.hasOwn(system.styles, styleId)) throw new Error('Design check targets changed')
+          const style = styleId ? system.styles[styleId] : undefined
+          const fills = style?.kind === 'paint' ? style.value : node.fills
+          if (!Array.isArray(fills) || !fills[index]) throw new Error('Design check targets changed')
+        }
+      }
     }
   }
   for (const { row, choice } of fixes) {

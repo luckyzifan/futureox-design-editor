@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { boundedErrorCode } from './bounded-error'
 import type { DesignDocument } from './model'
 import { modalKeyDown, primaryBackdropPress, useModalOwnership } from './modal-keyboard'
 import { variableValue, type LibraryPackage } from './design-system'
@@ -47,6 +48,39 @@ function ChangePreview({ doc, change, side }: { doc?: DesignDocument; change: Sk
       icon={<span aria-hidden="true">{change.kind === 'style' ? 'Aa' : '◇'}</span>}
     />
   )
+}
+
+function libraryUpdateErrorText(reason: unknown, en: boolean): string {
+  switch (boundedErrorCode(reason)) {
+    case 'PERMISSION_DENIED':
+      return en
+        ? 'Permission denied while updating the library. Check file access and try again.'
+        : '更新组件库时权限不足，请检查文件访问权限后重试。'
+    case 'NOT_FOUND':
+      return en
+        ? 'The library source could not be found. Relocate it and try again.'
+        : '未找到组件库源文件，请重新定位后重试。'
+    case 'QUOTA_EXCEEDED':
+      return en
+        ? 'The library update exceeds the supported size limit.'
+        : '组件库更新超出支持的大小限制。'
+    case 'INVALID_DATA':
+      return en
+        ? 'The library package could not be applied because its data is invalid.'
+        : '组件库数据无效，无法应用更新。'
+    case 'TIMEOUT':
+      return en
+        ? 'Updating the library timed out. Try again.'
+        : '更新组件库超时，请重试。'
+    case 'ABORTED':
+      return en
+        ? 'Library update was cancelled.'
+        : '组件库更新已取消。'
+    default:
+      return en
+        ? 'Could not apply library updates. Try again.'
+        : '无法应用组件库更新，请重试。'
+  }
 }
 
 export function SketchLibraryUpdateDialog({
@@ -103,7 +137,7 @@ export function SketchLibraryUpdateDialog({
       const pkg = await buildSketchLibraryUpdatePackage(previous, next, selected)
       if (token === generation.current) await onApply(pkg, selected)
     } catch (reason) {
-      if (token === generation.current) setLocalError(reason instanceof Error ? reason.message : String(reason))
+      if (token === generation.current) setLocalError(libraryUpdateErrorText(reason, en))
     } finally {
       if (token === generation.current) setWorking(false)
     }
