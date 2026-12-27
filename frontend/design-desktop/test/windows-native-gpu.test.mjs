@@ -1,6 +1,24 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { backends, nativeEnvironment, verifyFrame, verifyProcess } from '../scripts/lib/windows-native-gpu.mjs'
+import { withContinuousGpu } from '../scripts/lib/windows-gpu-continuity.mjs'
+
+test('GPU continuity rejects replacement, PID reuse and missing process data without publishing identifiers', async () => {
+  const original = { type: 'GPU', pid: 12, creationTime: 10 }
+  for (const next of [[original], [], [original, original], [{ ...original, pid: 13 }],
+    [{ ...original, creationTime: 20 }], [{ ...original, creationTime: undefined }]]) {
+    let metrics = [original], disposed = false
+    const app = { evaluateHandle(factory) {
+      const check = factory({ app: { getAppMetrics: () => [...metrics, { type: 'Browser' }] } })
+      return { evaluate: fn => fn(check), dispose: () => { disposed = true } }
+    } }
+    const result = withContinuousGpu(app, () => { metrics = next; return { ok: true } })
+    if (next.length === 1 && next[0] === original)
+      assert.deepEqual(await result, { ok: true, sameGpuProcess: true })
+    else await assert.rejects(result, /lost its original GPU process/)
+    assert.ok(disposed)
+  }
+})
 
 const [cpu, fxc, vulkan, dxc, auto] = backends
 const stats = { status: 'ok', elapsedMs: 2000, peakBytes: 268435456, dxcLoaded: true }

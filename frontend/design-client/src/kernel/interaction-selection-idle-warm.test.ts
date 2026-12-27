@@ -187,6 +187,24 @@ test.each([
   } finally { vi.unstubAllGlobals() }
 })
 
+test.each(['effect', 'page', 'active', 'cpu', 'navigate', 'oversized', 'unsettled', 'deselected'] as const)(
+  'Windows magnified text skips speculative work for %s', async reason => {
+    installDesktopBridge('win32')
+    try {
+      const f = fixture('text', { zoom: 4, pageChild: reason === 'page', dpr: reason === 'oversized' ? 7 : 1.5 })
+      if (reason === 'effect') f.leaf.effects = [effect('shadow')]
+      if (reason === 'page') f.leaf.blend = 'multiply'
+      f.prepare(reason === 'unsettled' ? undefined : f.document,
+        { ...f.props, active: reason === 'active', navigating: reason === 'navigate' },
+        f.view, 'analytic', reason === 'cpu' ? 'cpu' : 'webgpu')
+      if (reason === 'deselected') f.prepare(f.document, { ...f.props, selection: [] })
+      // A live gesture may already own a foreground request.
+      const foreground = reason === 'active' ? transport.jobs.length : 0
+      await vi.advanceTimersByTimeAsync(200)
+      expect(transport.jobs).toHaveLength(foreground)
+    } finally { vi.unstubAllGlobals() }
+  })
+
 test.each([
   ['win32', 2, true, 1], ['win32', 2, false, 0], ['darwin', 2, true, 0], ['win32', 7, true, 0],
 ] as const)('Windows blur capture respects host, density and idle ownership (%s, %i, %s)', async (platform, dpr, idle, count) => {

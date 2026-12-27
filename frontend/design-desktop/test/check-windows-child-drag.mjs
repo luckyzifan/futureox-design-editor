@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { assertNativeZoomFrame, describeAcceptedZoomFrame, waitForNativeZoomFrame } from '../scripts/lib/high-zoom-contract.mjs'
 import { childEdits } from './desktop-review/child-edits.mjs'
 import { firstEditorPicture } from '../scripts/lib/windows-interaction.mjs'
+import { withContinuousGpu } from '../scripts/lib/windows-gpu-continuity.mjs'
 import { dismissImportNotice, expand, revealLayer } from './desktop-review/gestures.mjs'
 import { certifiedPixels, exactFrame, importLocal, openBuild, samplePixels, withReviewWindow } from './desktop-review/window.mjs'
 
@@ -23,9 +24,10 @@ const result = await withReviewWindow(await openBuild(root), {
   timeoutMs: full ? 300_000 : 180_000, cpuOnly, closeUnsavedDraft: true, offscreen: true,
 }, async window => {
   if (full) {
-    const { observations } = await childEdits({ ...window, note() {} }, source, 'sketch117', mode)
+    const { observations, sameGpuProcess } = await withContinuousGpu(window.app, () =>
+      childEdits({ ...window, note() {} }, source, 'sketch117', mode))
     assert.equal(observations.length, 5)
-    return { mode, observations }
+    return { mode, observations, sameGpuProcess }
   }
   const { page, expect } = window
   const { canvas } = await importLocal(window, source, '117.sketch', mode)

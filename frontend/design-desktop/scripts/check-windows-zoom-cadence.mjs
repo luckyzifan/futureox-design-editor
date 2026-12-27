@@ -9,6 +9,7 @@ import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import { electronAppDirectory, electronLaunchArgs } from './lib/electron-app-path.mjs'
 import { assertNativeZoomFrame, describeAcceptedZoomFrame, waitForNativeZoomFrame } from './lib/high-zoom-contract.mjs'
 import { nativeEnvironment } from './lib/windows-native-gpu.mjs'
+import { withContinuousGpu } from './lib/windows-gpu-continuity.mjs'
 
 const desktop = electronAppDirectory(import.meta.url)
 const electron = createRequire(path.join(desktop, 'package.json'))('electron')
@@ -87,17 +88,6 @@ try {
   await page.mouse.click(x - 130, y)
   const initial = await waitForNativeZoomFrame(page, { timeoutMs: 180000 })
   assertNativeZoomFrame(initial.current)
-  // A recovered GPU child can still present a valid final frame. Check the
-  // original process lifetime without writing its identifiers to the trace.
-  const continuity = await app.evaluateHandle(({ app }) => {
-    const gpu = () => app.getAppMetrics().filter(entry => entry.type === 'GPU')
-    const start = gpu()
-    return () => {
-      const end = gpu()
-      return start.length === 1 && end.length === 1 && start[0].pid === end[0].pid &&
-        start[0].creationTime === end[0].creationTime
-    }
-  })
   let previous = Number(initial.current.presentation.find(f => f.presentationReady === 'true').cameraZoom)
   await page.mouse.move(x, y)
   async function wheel(delta, hold = keepModifier) {
@@ -130,12 +120,11 @@ try {
   await app.evaluate(({ contentTracing }) => contentTracing.startRecording({
     included_categories: ['viz', 'benchmark'], record_mode: 'record-continuously', trace_buffer_size_in_kb: 12288,
   }))
-  const elapsed = []
-  for (let i = 0; i < 24; i++) elapsed.push(await wheel(Math.floor(i / 4) % 2 ? 34 : -34))
-  const presented = await measurePresentation(app, scratch.root)
-  const sameGpuProcess = await continuity.evaluate(check => check())
-  await continuity.dispose()
-  assert.ok(sameGpuProcess, 'Windows zoom lost its original GPU process')
+  const { elapsed, presented, sameGpuProcess } = await withContinuousGpu(app, async () => {
+    const elapsed = []
+    for (let i = 0; i < 24; i++) elapsed.push(await wheel(Math.floor(i / 4) % 2 ? 34 : -34))
+    return { elapsed, presented: await measurePresentation(app, scratch.root) }
+  })
   if (keepModifier) await page.keyboard.up('Control')
   assert.equal(errors, 0)
   console.log(JSON.stringify({ preference, keepModifier, adapters, display, host, sameGpuProcess, exact: timings(elapsed), presented }))
