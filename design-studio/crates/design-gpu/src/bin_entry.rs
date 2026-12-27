@@ -667,7 +667,14 @@ fn run(a: Args) -> Result<(), String> {
     }
     if let Some(path) = a.linear {
         let values = linear.ok_or("Float output requires a managed document")?;
-        let bytes: Vec<_> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let fallback;
+        let bytes = match futureox_design_kernel::native_accel::f32_le_bytes(&values) {
+            Some(bytes) => bytes,
+            None => {
+                fallback = values.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>();
+                &fallback
+            }
+        };
         std::fs::write(path, bytes).map_err(|e| e.to_string())?;
     }
     println!(

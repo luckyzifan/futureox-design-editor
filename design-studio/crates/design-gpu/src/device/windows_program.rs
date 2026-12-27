@@ -1039,10 +1039,13 @@ impl Sources {
         let shader = specialize(source, mode, slot)?;
         let shader = reachable::paint_source(&shader).unwrap_or(shader);
         #[cfg(windows)]
-        // The four-target fragmentPlanes entry must stay on the wgpu path.
-        let pixel = artifacts
-            .filter(|_| !matches!(target, PaintTarget::Planes))
-            .and_then(|cache| cache.fragment(device, &shader, mode));
+        let pixel = artifacts.and_then(|cache| {
+            cache.fragment(device, &shader, mode, matches!(target, PaintTarget::Planes))
+        });
+        #[cfg(windows)]
+        if pixel.is_some() && let Some(quad) = artifacts.and_then(|cache| cache.quad(device, &shader)) {
+            return Ok((quad, pixel));
+        }
         #[cfg(not(windows))]
         let pixel = None;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {

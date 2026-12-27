@@ -16,10 +16,35 @@ use std::path::Path;
 pub type PipelineCacheFactory =
     fn(&wgpu::Device, &wgpu::AdapterInfo, Option<&[u8]>) -> Option<wgpu::PipelineCache>;
 
+#[cfg(all(windows, test))]
+#[tokio::test]
+#[ignore = "real Windows DX12 adapter and a private host cache directory"]
+async fn dx12_four_target_stages_use_distinct_artifacts() {
+    let gpu = super::NativeGpu::new_for_render_process(wgpu::Backends::DX12)
+        .await
+        .unwrap();
+    let cache = gpu.dx12_artifacts.as_ref().expect("DX12 cache required");
+    let u = [0.0; 256];
+    let slot = gpu.paint_slot(0, &u);
+    for target in [
+        super::windows_program::PaintTarget::Byte,
+        super::windows_program::PaintTarget::Planes,
+    ] {
+        let (_, pixel) = gpu.paint_stages(target, 0, slot).unwrap();
+        assert!(pixel.is_some());
+    }
+    assert!(cache.quad.get().is_some());
+    assert!(gpu.area_fragment(true).is_some());
+    gpu.byte_planes_pipeline(&u).unwrap();
+    gpu.area_planes_pipeline().unwrap();
+    gpu.check_errors().unwrap();
+}
+
 #[cfg(windows)]
 pub(super) struct Dx12Artifacts {
     compiler: futureox_design_native_accel::windows_pipeline::Dx12Fragments,
     disk: PipelineBinaryDiskCache,
+    quad: std::sync::OnceLock<wgpu::ShaderModule>,
     pub(super) area: String,
 }
 
@@ -45,8 +70,29 @@ impl Dx12Artifacts {
         Some(Self {
             compiler,
             disk: PipelineBinaryDiskCache::new(dir),
+            quad: Default::default(),
             area: String::new(),
         })
+    }
+
+    // The pixel module already contains all validated material code. Let
+    // wgpu parse only the identical, binding-free fullscreen triangle once
+    // per device. Any change in the built-in shader keeps the full WGSL path.
+    pub(super) fn quad(&self, device: &wgpu::Device, source: &str) -> Option<wgpu::ShaderModule> {
+        const QUAD: &str = "@vertex fn quad(@builtin(vertex_index) i:u32)->@builtin(position) vec4<f32>{let x=f32((i<<1u)&2u);let y=f32(i&2u);return vec4<f32>(x*2.-1.,1.-y*2.,0.,1.);}";
+        if !source.lines().any(|line| line.trim() == QUAD) {
+            return None;
+        }
+        Some(
+            self.quad
+                .get_or_init(|| {
+                    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("DX12 compositor triangle"),
+                        source: wgpu::ShaderSource::Wgsl(QUAD.into()),
+                    })
+                })
+                .clone(),
+        )
     }
 
     pub(super) fn fragment(
@@ -54,8 +100,15 @@ impl Dx12Artifacts {
         device: &wgpu::Device,
         source: &str,
         mode: usize,
+        planes: bool,
     ) -> Option<wgpu::ShaderModule> {
-        self.get(device, source, Fragment::Paint(mode.try_into().ok()?))
+        let mode = mode.try_into().ok()?;
+        let stage = if planes {
+            Fragment::Planes(mode)
+        } else {
+            Fragment::Paint(mode)
+        };
+        self.get(device, source, stage)
     }
 
     fn get(
@@ -77,10 +130,15 @@ impl Dx12Artifacts {
 }
 
 impl super::NativeGpu {
-    pub(super) fn area_fragment(&self) -> Option<wgpu::ShaderModule> {
+    pub(super) fn area_fragment(&self, _planes: bool) -> Option<wgpu::ShaderModule> {
         #[cfg(windows)]
         if let Some(cache) = &self.dx12_artifacts {
-            return cache.get(&self.device, &cache.area, Fragment::Area);
+            let stage = if _planes {
+                Fragment::AreaPlanes
+            } else {
+                Fragment::Area
+            };
+            return cache.get(&self.device, &cache.area, stage);
         }
         None
     }

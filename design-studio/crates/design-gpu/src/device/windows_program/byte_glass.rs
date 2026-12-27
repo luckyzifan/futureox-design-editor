@@ -47,6 +47,42 @@ pub(super) fn specialize(source: &mut String, captured: bool) -> Result<(), &'st
         return Err(INVALID);
     }
     source.replace_range(start..start + body.len(), "return false;");
+    if source.contains("fn fxcDeviceFourPass(") {
+        compact_fxc(source, captured)?;
+    }
+    Ok(())
+}
+
+// Only FXC and the two host-validated byte-glass slots. Both draw paths
+// upload nine sampler terms at u(63).z. Keep the tap order, and keep the
+// captured FMA distinct from the separately rounded local operations.
+fn compact_fxc(source: &mut String, captured: bool) -> Result<(), &'static str> {
+    super::compact_rounded_vectors(source)?;
+    let (from, expression) = if captured {
+        (
+            "result=vec4<f32>(fmaRN(value.x,weight,result.x),fmaRN(value.y,weight,result.y),fmaRN(value.z,weight,result.z),fmaRN(value.w,weight,result.w));",
+            "fmaRN(value[i],weight,result[i])",
+        )
+    } else {
+        (
+            "result=vec4<f32>(divideRN(result.x,weights),divideRN(result.y,weights),divideRN(result.z,weights),divideRN(result.w,weights));",
+            "divideRN(result[i],weights)",
+        )
+    };
+    let start = body_start(source, "fn analyticGlass(")?;
+    let (body, _) = take_block(&source[start..])?;
+    if body.matches(from).count() != 1 {
+        return Err(INVALID);
+    }
+    let at = start + body.find(from).ok_or(INVALID)?;
+    source.replace_range(
+        at..at + from.len(),
+        &format!(
+            "for(var i=0u;i<min(u32(u(63).z),4u);i++){{
+              result=select(result,vec4<f32>({expression}),vec4<bool>(i==0u,i==1u,i==2u,i==3u));
+            }}"
+        ),
+    );
     Ok(())
 }
 

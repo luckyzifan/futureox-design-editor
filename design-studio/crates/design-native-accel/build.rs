@@ -187,6 +187,11 @@ fn main() {
         }
     }
     if target_env == "msvc" {
+        if target_os == "windows" && target_arch == "x86_64" {
+            // Skip unused inline COMDATs in optimized translation units.
+            // Leave the ISA baseline and FP model unchanged.
+            cpp_build.flag("/Zc:inline");
+        }
         cpp_build
             .flag("/std:c++17")
             .flag("/fp:precise")

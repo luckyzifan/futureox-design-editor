@@ -174,7 +174,11 @@ export class NavigationZoom {
         !this.options.includeTranslation && !this.panning && !this.resumedBeforeQuiet &&
         (this.direction === 'in' || this.direction === 'out') &&
         displayHz !== undefined && displayHz >= 120 && displayHz <= 1000) {
-      quiet = Math.max(64, 12000 / displayHz)
+      // At 200+ Hz accept the twelve-period boundary only after eight
+      // stable callbacks. A stalled renderer or a sparse callback stream
+      // retains the original floor. This only schedules exact repair.
+      const floor = displayHz >= 200 && this.stableFrames >= 8 ? 50 : 64
+      quiet = Math.max(floor, 12000 / displayHz)
     }
     // Only the unfiltered fast path can re-arm after an independent burst.
     // A short resumption still suppresses speculative work until full quiet.

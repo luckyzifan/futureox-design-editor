@@ -20,6 +20,26 @@ test('Windows AC isolated wheel repair observes refresh period and stable frames
   }
 })
 
+test('a fast Windows display also needs sustained stable callbacks for earlier exact repair', () => {
+  for (const [hz, quiet] of [[200, 60], [240, 50], [360, 50]]) {
+    const wheel = begin()
+    for (let i = 1; i < 8; i++)
+      expect(wheel.frame(i * 1000 / hz, hz, undefined, true).active).toBe(true)
+    expect(wheel.frame(quiet - 1, hz, undefined, true).active).toBe(true)
+    expect(wheel.frame(quiet, hz, undefined, true)).toMatchObject({ active: false, view: view(1.1) })
+    for (const onAc of [false, true]) {
+      const sparse = begin()
+      for (let i = 1; i <= (onAc ? 7 : 12); i++)
+        expect(sparse.frame(i * quiet / (onAc ? 7 : 12), hz, undefined, onAc).active).toBe(true)
+    }
+  }
+  const resumed = begin()
+  for (let i = 1; i <= 10; i++) resumed.frame(i * 4, 240, undefined, true)
+  resumed.update(view(0.9), 49)
+  for (let i = 1; i <= 39; i++) expect(resumed.frame(49 + i * 4, 240, undefined, true).active).toBe(true)
+  expect(resumed.frame(209, 240, undefined, true).active).toBe(false)
+})
+
 test('low or unknown Hz, other hosts, filters and panning retain the original guard', () => {
   for (const hz of [undefined, NaN, Infinity, 0, 60, 119, 1001]) {
     const wheel = begin()

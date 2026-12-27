@@ -1,5 +1,8 @@
 //! Minified pixel preview only. Host selects this accelerator at launch.
 //! No driver or CUDA library is needed by a normal desktop or WASM build.
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod windows_avx2;
+
 #[cfg(all(
     feature = "cuda-preview",
     target_arch = "x86_64",
@@ -9,7 +12,7 @@ mod cuda {
     unsafe extern "C" {
         fn futureox_cuda_preview_q12(src: *const u8, dst: *mut u8, count: u32) -> i32;
     }
-    pub(super) fn run(bytes: &mut [u8]) -> Result<(), &'static str> {
+    pub(super) fn convert(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
         if bytes.is_empty() || bytes.len() > 16 * 1024 * 1024 || !bytes.len().is_multiple_of(4) {
             return Err("Invalid CUDA preview size");
         }
@@ -17,10 +20,8 @@ mod cuda {
         result
             .try_reserve_exact(bytes.len())
             .map_err(|_| "CUDA preview allocation failed")?;
-        result.resize(bytes.len(), 0);
-        // SAFETY: count is bounded and both arrays have exactly count * 4
-        // bytes. The stream finishes before the function returns. Never
-        // expose partially copied output after a driver or launch failure.
+        // SAFETY: count is bounded, the input and distinct output capacity
+        // cover count * 4 bytes. The stream finishes before returning.
         let status = unsafe {
             futureox_cuda_preview_q12(
                 bytes.as_ptr(),
@@ -31,8 +32,10 @@ mod cuda {
         if status != 0 {
             return Err("CUDA preview conversion failed");
         }
-        bytes.copy_from_slice(&result);
-        Ok(())
+        // SAFETY: success includes copying every byte back and synchronizing
+        // the stream. Failed or partial copies never publish a length.
+        unsafe { result.set_len(bytes.len()) };
+        Ok(result)
     }
 
     #[test]
@@ -45,8 +48,9 @@ mod cuda {
         }
         let mut reference = src.clone();
         super::scalar(&mut reference);
-        run(&mut src).unwrap();
-        assert!(src == reference);
+        assert!(convert(&src).unwrap() == reference);
+        assert!(convert(&[]).is_err());
+        assert!(convert(&src[..3]).is_err());
     }
 }
 
@@ -68,7 +72,7 @@ fn scalar(bytes: &mut [u8]) {
     }
 }
 
-pub fn resolve(bytes: &mut [u8]) -> Result<(), &'static str> {
+fn cuda_output(bytes: &[u8]) -> Result<Option<Vec<u8>>, &'static str> {
     if !bytes.len().is_multiple_of(4) {
         return Err("Invalid Q12 preview length");
     }
@@ -81,7 +85,7 @@ pub fn resolve(bytes: &mut [u8]) -> Result<(), &'static str> {
                 target_arch = "x86_64",
                 any(target_os = "linux", target_os = "windows")
             ))]
-            return cuda::run(bytes);
+            return cuda::convert(bytes).map(Some);
             #[cfg(not(all(
                 feature = "cuda-preview",
                 target_arch = "x86_64",
@@ -90,6 +94,33 @@ pub fn resolve(bytes: &mut [u8]) -> Result<(), &'static str> {
             return Err("CUDA preview was requested but is unavailable in this build");
         }
     }
+    Ok(None)
+}
+
+/// Reuse the host buffer on CPU, or transfer ownership of the completed
+/// device copy without copying a second time into the input allocation.
+pub fn resolve_owned(mut bytes: Vec<u8>) -> Result<Vec<u8>, &'static str> {
+    if let Some(result) = cuda_output(&bytes)? {
+        return Ok(result);
+    }
+    on_cpu(&mut bytes);
+    Ok(bytes)
+}
+
+pub fn resolve(bytes: &mut [u8]) -> Result<(), &'static str> {
+    if let Some(result) = cuda_output(bytes)? {
+        bytes.copy_from_slice(&result);
+    } else {
+        on_cpu(bytes);
+    }
+    Ok(())
+}
+
+fn on_cpu(bytes: &mut [u8]) {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if windows_avx2::try_resolve(bytes) {
+        return;
+    }
     #[cfg(not(target_arch = "wasm32"))]
     if bytes.len() >= 32 {
         // SAFETY: `bytes.len()` is a multiple of 4 and the native kernel writes
@@ -97,14 +128,40 @@ pub fn resolve(bytes: &mut [u8]) -> Result<(), &'static str> {
         unsafe {
             futureox_cpp_simd_preview_q12_rgba8(bytes.as_mut_ptr(), bytes.len() / 4);
         }
-        return Ok(());
+        return;
     }
     scalar(bytes);
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    #[ignore = "run in a dedicated process with FUTUREOX_CUDA_PREVIEW=1"]
+    fn requested_cuda_is_exact_or_explicitly_unavailable() {
+        assert_eq!(std::env::var("FUTUREOX_CUDA_PREVIEW").as_deref(), Ok("1"));
+        let mut input = vec![0u8; 1048576];
+        for (i, p) in input.chunks_exact_mut(4).enumerate() {
+            p.copy_from_slice(&[i as u8, !(i as u8), 37, (i >> 8) as u8]);
+        }
+        let result = super::resolve_owned(input.clone());
+        #[cfg(feature = "cuda-preview")]
+        {
+            super::scalar(&mut input);
+            assert!(result.unwrap() == input);
+        }
+        #[cfg(not(feature = "cuda-preview"))]
+        {
+            assert_eq!(
+                result.unwrap_err(),
+                "CUDA preview was requested but is unavailable in this build"
+            );
+            let original = input.clone();
+            assert!(super::resolve(&mut input).is_err());
+            assert!(input == original);
+        }
+    }
+
     #[test]
     fn exact_preview_bytes_and_rejected_tail() {
         let mut pixels = [36, 72, 108, 136, 255, 95, 20, 0, 129, 250, 255, 1];
@@ -126,6 +183,11 @@ mod tests {
         let mut expected = all.clone();
         super::scalar(&mut expected);
         let mut actual = all.clone();
+        let ptr = all.as_ptr();
+        let owned = super::resolve_owned(all).unwrap();
+        assert_eq!(ptr, owned.as_ptr());
+        assert!(owned == expected);
+        assert!(super::resolve_owned(vec![0; 3]).is_err());
         super::resolve(&mut actual).unwrap();
         assert_eq!(actual, expected);
 
