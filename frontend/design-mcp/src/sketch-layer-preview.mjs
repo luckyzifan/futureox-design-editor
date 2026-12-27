@@ -12,8 +12,22 @@ const maxPageNodeIds = 256
 // Keep the actual MCP ImageContent plus the metadata/resource envelopes within 256 KiB.
 const maxBase64Length = 192 * 1024
 const prefix = 'data:image/png;base64,'
+function hasLoneSurrogate(value) {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) i += 1
+      else return true
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true
+    }
+  }
+  return false
+}
 const invalid = (code, message) => ({ ok: false, method: tool, error: { code, message } })
-const validId = value => typeof value === 'string' && value.length > 0 && value.length <= 512
+const validId = value => typeof value === 'string' && value.length > 0 && value.length <= 512 &&
+  !/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u.test(value) && !hasLoneSurrogate(value)
 const counter = value => Number.isSafeInteger(value) && value >= 0
 
 export const sketchLayerPreviewTool = {
@@ -65,12 +79,19 @@ function nativeFailure(value, message) {
   return invalid('preview_unavailable', message)
 }
 
+function isValidBase64Syntax(encoded) {
+  if (!encoded.length || encoded.length % 4 !== 0) return false
+  let body = encoded
+  if (body.endsWith('==')) body = body.slice(0, -2)
+  else if (body.endsWith('=')) body = body.slice(0, -1)
+  return body.length > 0 && /^[A-Za-z0-9+/]+$/.test(body)
+}
+
 async function validatedPng(preview) {
   if (typeof preview.dataUrl !== 'string' || !preview.dataUrl.startsWith(prefix)) return false
   const encoded = preview.dataUrl.slice(prefix.length)
-  if (!encoded.length) return false
+  if (!isValidBase64Syntax(encoded)) return false
   if (encoded.length > maxBase64Length) return null
-  if (encoded.length % 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) return false
   const bytes = Buffer.from(encoded, 'base64')
   if (bytes.length !== preview.bytes || bytes.toString('base64') !== encoded || bytes.length < 45 ||
       bytes.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a' || bytes.readUInt32BE(8) !== 13 ||
@@ -128,12 +149,19 @@ async function loadProtectedPages(operation, target, expectedRevision, context, 
     return { error: invalid('revision_mismatch', 'The requested revision is not current.') }
   }
   const doc = reply.result
-  if (!isRecord(doc) || (doc.id !== undefined && doc.id !== target.documentId)) {
+  if (!isRecord(doc) || (doc.id !== undefined && doc.id !== target.documentId) || !Array.isArray(doc.pages)) {
     return { error: invalid('invalid_preview_snapshot', 'The native document metadata for preview is incomplete or malformed.') }
   }
   const hiddenResult = protectedPageIds(doc, { strict: true })
   if (hiddenResult.error) return { error: invalid('invalid_preview_snapshot', hiddenResult.error) }
-  return { hidden: hiddenResult.hidden, revision: reply.revision }
+  const knownPages = new Set()
+  for (const page of doc.pages) {
+    if (!isRecord(page) || !validId(page.id)) {
+      return { error: invalid('invalid_preview_snapshot', 'The native document metadata for preview contains an invalid page identifier.') }
+    }
+    knownPages.add(page.id)
+  }
+  return { hidden: hiddenResult.hidden, knownPages, revision: reply.revision }
 }
 
 export async function readSketchLayerPreview(operation, args, context, terminalSignal) {
@@ -181,13 +209,19 @@ export async function readSketchLayerPreview(operation, args, context, terminalS
     if (protectedMeta.hidden.has(p.pageId)) {
       return invalid('preview_unavailable', 'The active page is a protected page and cannot be previewed.')
     }
+    if (!protectedMeta.knownPages.has(p.pageId)) {
+      return invalid('invalid_preview_snapshot', 'The active page preview referenced an unknown page.')
+    }
+    if (p.nodeIds.length > maxPageNodeIds) {
+      return invalid('preview_limit', 'The active page preview exceeds the local layer identifier limit.')
+    }
     if (p.width > maxSide || p.height > maxSide || p.width * p.height > maxPixels) return invalid('preview_limit', 'The full page preview exceeds the local image dimension limit.')
     const valid = await validatedPng(p)
     check()
     if (valid === null) return invalid('preview_limit', 'The complete PNG cannot fit the local image response budget; no bytes were returned.')
     if (!valid) return invalid('invalid_preview_snapshot', 'The native PNG was incomplete or inconsistent; no bytes were returned.')
     return previewResult(target, capture.revision, p, {
-      pageId: p.pageId, nodeIds: p.nodeIds.slice(0, maxPageNodeIds), resultTarget: 'page', source: 'futureox-cpu-page-preview',
+      pageId: p.pageId, nodeIds: p.nodeIds.slice(), resultTarget: 'page', source: 'futureox-cpu-page-preview',
     })
   }
 
@@ -207,6 +241,9 @@ export async function readSketchLayerPreview(operation, args, context, terminalS
   if (protectedMeta.error) return protectedMeta.error
   if (protectedMeta.hidden.has(layer.pageId)) {
     return invalid('layer_unavailable', 'The exact layer is not available in the authorized document.')
+  }
+  if (!protectedMeta.knownPages.has(layer.pageId)) {
+    return invalid('invalid_preview_snapshot', 'The exact layer read referenced an unknown page.')
   }
   const capture = await operation.callTool(nativePreviewTool, {
     params: { pageId: layer.pageId, nodeIds: [args.layerID],

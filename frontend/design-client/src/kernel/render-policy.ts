@@ -63,7 +63,6 @@ export function allowsResidentSdr(policy: RenderPolicy, backend: RenderBackend =
 export function usesProgressiveNativeRepair(policy: RenderPolicy, backend: RenderBackend,
   flag: unknown, ordinaryNavigation = true): boolean {
   if (flag === '0') return false
-  if (flag === '1') return true
   return ordinaryNavigation && policy.desktopFullMath && policy.desktopDisplay &&
     allowsResidentSdr(policy, backend) && backend === 'webgpu'
 }
@@ -106,7 +105,7 @@ export function usesCanvasDisplayFilters(policy: RenderPolicy, request: DisplayR
  * viewport-tile transport. Explicit reference/settled/export paths stay exact. */
 export function usesTransientDisplayFilters(policy: RenderPolicy, request: DisplayRenderRequest) {
   return !policy.cpuOnly && !policy.desktopFullMath && !policy.hdrCompositing &&
-    request.renderIntent === 'preview' && !request.png && !request.exportFormat && !request.exportRegion && !request.pixelPreview
+    request.renderIntent === 'preview' && !request.png && !request.readback && !request.exportFormat && !request.exportRegion && !request.pixelPreview
 }
 export function createRenderPolicy(cpuOnly: boolean, hdrCompositing = false, imageMips = false, imageAtlas = false,
   desktopFullMath = false, desktopDisplay = false, gpuWorkingBudgetMiB?: number, displayDither = false, gpuAdapterPreference?: GpuAdapterPreference): RenderPolicy {
@@ -169,7 +168,7 @@ export function requiresFloatCompositing(
 
 /** Native GPU arithmetic is a display tier, never an exact-output shortcut. */
 export function usesDisplayArithmetic(policy: RenderPolicy, request: DisplayRenderRequest) {
-  return request.rasterProfile !== 'figmaSoftware' &&
+  return !request.readback && request.rasterProfile !== 'figmaSoftware' &&
     (usesDesktopDisplay(policy, request) || usesCanvasDisplayFilters(policy, request) || usesTransientDisplayFilters(policy, request))
 }
 

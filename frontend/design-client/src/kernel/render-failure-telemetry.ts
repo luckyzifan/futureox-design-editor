@@ -1,7 +1,9 @@
 import { KERNEL_ERROR_CODES } from './error-codes'
+import { MAX_GPU_WORKING_BUDGET_MIB } from './render-policy'
 import { failureAllocationFields, inheritFailureAllocation } from '../../../design-desktop/src/render-failure-allocation.mjs'
 import { textureFailureFields, inheritTextureFailure } from '../../../design-desktop/src/render-texture-failure.mjs'
 import { runtimeConfigurationFields, inheritRuntimeConfiguration } from '../../../design-desktop/src/render-runtime-configuration.mjs'
+const MAX_FAILURE_BUDGET_BYTES = MAX_GPU_WORKING_BUDGET_MIB * 1024 * 1024
 /** Content-free classifications only. Inspect exact known messages/classes, never
  * serialize arbitrary names, messages, stacks, cause chains or document values. */
 export type RenderFailureTag = { failureStage?: number; failureCategory?: number; failureCode?: number; failureOriginCode?: number; failureBuildKind?: number }
@@ -12,6 +14,11 @@ export type RenderFailureTag = { failureStage?: number; failureCategory?: number
 const tags = new WeakMap<object, RenderFailureTag>()
 const known: readonly [string, number, number][] = [
  ["Combined filter dependency halo exceeds 2048 device pixels", 3, 136],
+ ["Compositing memory budget exceeded", 3, 149],
+ ["Combined zoom source dependency halo exceeds 2048 device pixels", 3, 150],
+ ["Zoom source filter halo exceeds 2048 device pixels", 3, 151],
+ ["Frame compositing work budget exceeded", 3, 152],
+ ["Layer surface exceeds 16 million pixels", 3, 153],
  ["画布瓦片预览超时，请重试", 3, 137],
  ["GPU 画布程序准备超时，请重试", 3, 146],
  ["Preparation response exceeds 128 MiB", 3, 147],
@@ -123,25 +130,54 @@ export function markRenderFailure<T>(error: T, input: RenderFailureTag): T {
 /** Allocation-rejection snapshot already owned by this exact Error. Never read
  * renderer-global counters after recovery; never traverse exception causes or
  * invoke a payload getter. Availability=0 is not a claim that usage was zero. */
-function failureBudgetFields(error: unknown): Record<string, number> {
- const missing = { failureBudgetAvailable: 0 }
+type SanitizedBudgetDiagnostic = Readonly<{
+ requestedBytes: number; workingBytes: number; budgetBytes: number
+ width?: number; height?: number; coherent?: boolean
+}>
+function readBudgetDiagnostic(error: unknown): SanitizedBudgetDiagnostic | undefined {
  try {
-  if (!object(error)) return missing
-  const budget = Object.getOwnPropertyDescriptor(error, 'budgetDiagnostic')?.value
-  if (!budget || typeof budget !== 'object') return missing
-  const own = (name: string) => Object.getOwnPropertyDescriptor(budget, name)?.value
+  if (!object(error)) return undefined
+  const descriptor = Object.getOwnPropertyDescriptor(error, 'budgetDiagnostic')
+  if (!descriptor || !('value' in descriptor)) return undefined
+  const budget = descriptor.value
+  if (!budget || typeof budget !== 'object') return undefined
+  const own = (name: string) => {
+   const prop = Object.getOwnPropertyDescriptor(budget, name)
+   return prop && 'value' in prop ? prop.value : undefined
+  }
   const requested = own('requestedBytes'), working = own('workingBytes'), limit = own('budgetBytes')
-  const bytes = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 17179869184
-  if (!bytes(requested) || !bytes(working) || !bytes(limit) || !limit || requested <= limit - working) return missing
-  const out: Record<string, number> = { failureBudgetAvailable: 1, failureRequestedBytes: requested,
-   failureWorkingBytes: working, failureBudgetBytes: limit }
+  const bytes = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= MAX_FAILURE_BUDGET_BYTES
+  if (!bytes(requested) || !bytes(working) || !bytes(limit) || !limit || requested <= limit - working) return undefined
+  const out: { requestedBytes: number; workingBytes: number; budgetBytes: number; width?: number; height?: number; coherent?: boolean } =
+   { requestedBytes: requested, workingBytes: working, budgetBytes: limit }
   const width = own('width'), height = own('height'), coherent = own('coherent')
   if (Number.isSafeInteger(width) && width > 0 && width <= 1e9 && Number.isSafeInteger(height) && height > 0 && height <= 1e9) {
-   out.failureAllocationWidth = width; out.failureAllocationHeight = height
+   out.width = width; out.height = height
   }
-  if (typeof coherent === 'boolean') out.failureCoherent = Number(coherent)
-  return out
- } catch { return missing }
+  if (typeof coherent === 'boolean') out.coherent = coherent
+  return Object.freeze(out)
+ } catch { return undefined }
+}
+function inheritFailureBudget<T>(source: unknown, target: T): T {
+ if (!object(target)) return target
+ try {
+  if (Object.getOwnPropertyDescriptor(target, 'budgetDiagnostic')) return target
+  const budget = readBudgetDiagnostic(source)
+  if (budget) Object.defineProperty(target, 'budgetDiagnostic', { value: budget })
+ } catch { return target }
+ return target
+}
+function failureBudgetFields(error: unknown): Record<string, number> {
+ const missing = { failureBudgetAvailable: 0 }
+ const budget = readBudgetDiagnostic(error)
+ if (!budget) return missing
+ const out: Record<string, number> = { failureBudgetAvailable: 1, failureRequestedBytes: budget.requestedBytes,
+  failureWorkingBytes: budget.workingBytes, failureBudgetBytes: budget.budgetBytes }
+ if (budget.width !== undefined && budget.height !== undefined) {
+  out.failureAllocationWidth = budget.width; out.failureAllocationHeight = budget.height
+ }
+ if (budget.coherent !== undefined) out.failureCoherent = Number(budget.coherent)
+ return out
 }
 export function renderFailureFields(error: unknown): Record<string, number> & { failureCategory: number; failureCode: number; failureStage: number; errorClassCode: number } {
  const tagged = object(error) ? tags.get(error) : undefined
@@ -165,7 +201,7 @@ export function renderFailureFields(error: unknown): Record<string, number> & { 
   failureCode: tagged?.failureCode ?? exact?.failureCode ?? 0, failureStage: tagged?.failureStage ?? 0, errorClassCode }
 }
 export function inheritRenderFailure<T>(source: unknown, target: T): T {
- return markRenderFailure(inheritTextureFailure(source,inheritFailureAllocation(source,inheritRuntimeConfiguration(source,target))),renderFailureFields(source))
+ return markRenderFailure(inheritFailureBudget(source,inheritTextureFailure(source,inheritFailureAllocation(source,inheritRuntimeConfiguration(source,target)))),renderFailureFields(source))
 }
 export function withRenderFailureStage<T>(stage: number, work: () => T): T {
  try {

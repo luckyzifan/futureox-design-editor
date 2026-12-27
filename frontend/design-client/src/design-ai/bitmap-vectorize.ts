@@ -37,17 +37,36 @@ const MAX_COLORS = 8
 const MIN_CONTOUR_AREA = 1.5
 
 const hex = (r: number, g: number, b: number) =>
-  `#${[r, g, b].map(value => Math.max(0, Math.min(255, Math.round(value))).toString(16).padStart(2, '0')).join('')}`
+  `#${[r, g, b].map(value => (Number.isFinite(value) ? Math.max(0, Math.min(255, Math.round(value))) : 0).toString(16).padStart(2, '0')).join('')}`
+
+function readVisiblePixel(data: ArrayLike<number>, offset: number): { r: number; g: number; b: number; weight: number } | null {
+  const r = data[offset]
+  const g = data[offset + 1]
+  const b = data[offset + 2]
+  const a = data[offset + 3]
+  if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b) || !Number.isFinite(a) || a <= 0) {
+    return null
+  }
+  const clamp = (value: number) => Math.max(0, Math.min(255, value))
+  return {
+    r: clamp(r),
+    g: clamp(g),
+    b: clamp(b),
+    weight: clamp(a) / 255,
+  }
+}
 
 function quantizedBuckets(image: VectorizeImage, mode: VectorizeMode) {
   const buckets = new Map<string, Bucket>()
   const { data } = image
-  for (let i = 0; i + 3 < data.length; i += 4) {
-    // Anti-aliased edge pixels weight their colour instead of contributing a
-    // full sample; fully transparent pixels carry no visible material.
-    const weight = data[i + 3] / 255
-    if (weight <= 0) continue
-    const r = data[i], g = data[i + 1], b = data[i + 2]
+  const limit = Math.min(data.length, image.width * image.height * 4)
+  for (let i = 0; i + 3 < limit; i += 4) {
+    // Anti-aliased and semi-transparent pixels weight their colour instead of
+    // contributing a full sample; fully transparent or non-finite pixels carry
+    // no visible material.
+    const sample = readVisiblePixel(data, i)
+    if (!sample) continue
+    const { r, g, b, weight } = sample
     let key: string
     let bucket: Bucket
     let addR = r, addG = g, addB = b
@@ -97,17 +116,19 @@ function nearest(palette: Bucket[], r: number, g: number, b: number, mode: Vecto
 function refinePalette(image: VectorizeImage, palette: Bucket[], mode: VectorizeMode) {
   if (mode !== 'color' || palette.length < 2) return palette
   const { data } = image
+  const limit = Math.min(data.length, image.width * image.height * 4)
   let current = palette
   for (let pass = 0; pass < 2; pass += 1) {
     const sums = current.map(() => ({ r: 0, g: 0, b: 0, count: 0 }))
-    for (let i = 0; i + 3 < data.length; i += 4) {
-      const weight = data[i + 3] / 255
-      if (weight <= 0) continue
-      const index = nearest(current, data[i], data[i + 1], data[i + 2], mode)
+    for (let i = 0; i + 3 < limit; i += 4) {
+      const sample = readVisiblePixel(data, i)
+      if (!sample) continue
+      const { r, g, b, weight } = sample
+      const index = nearest(current, r, g, b, mode)
       const slot = sums[index]
-      slot.r += data[i] * weight
-      slot.g += data[i + 1] * weight
-      slot.b += data[i + 2] * weight
+      slot.r += r * weight
+      slot.g += g * weight
+      slot.b += b * weight
       slot.count += weight
     }
     const next = current.map((bucket, index) => sums[index].count > 0
@@ -118,8 +139,20 @@ function refinePalette(image: VectorizeImage, palette: Bucket[], mode: Vectorize
   return current
 }
 
+function stripClosingDuplicate(points: Array<{ x: number; y: number }>) {
+  if (points.length > 1) {
+    const first = points[0]
+    const last = points[points.length - 1]
+    if (first.x === last.x && first.y === last.y) {
+      return points.slice(0, -1)
+    }
+  }
+  return points
+}
+
 function chaikin(points: Array<{ x: number; y: number }>, iterations: number) {
-  let current = points
+  let current = stripClosingDuplicate(points)
+  if (current.length < 3) return current
   for (let pass = 0; pass < iterations; pass += 1) {
     const next: Array<{ x: number; y: number }> = []
     for (let i = 0; i < current.length; i += 1) {
@@ -166,6 +199,13 @@ function traceMask(mask: Uint8Array, width: number, height: number, tolerance: n
         const next = nextList?.find(item => !used.has(item))
         if (!next) break
         edge = next
+      }
+      if (points.length > 1) {
+        const firstPoint = points[0]
+        const lastPoint = points[points.length - 1]
+        if (firstPoint.x === lastPoint.x && firstPoint.y === lastPoint.y) {
+          points.pop()
+        }
       }
       // Dense pixel staircases (circles, photos, anti-aliased diagonals) get one
       // Chaikin pass before RDP. Rectangles/triangles stay sharp.
@@ -323,8 +363,9 @@ export function vectorizeBitmap(image: VectorizeImage, options: VectorizeOptions
 
   const masks = palette.map(() => new Uint8Array(width * height))
   for (let pixel = 0, offset = 0; pixel < width * height; pixel += 1, offset += 4) {
-    if (image.data[offset + 3] < 128) continue
-    const index = nearest(palette, image.data[offset], image.data[offset + 1], image.data[offset + 2], mode)
+    const sample = readVisiblePixel(image.data, offset)
+    if (!sample) continue
+    const index = nearest(palette, sample.r, sample.g, sample.b, mode)
     masks[index][pixel] = 1
   }
   const groups: VectorizeGroup[] = palette.map((bucket, index) => ({

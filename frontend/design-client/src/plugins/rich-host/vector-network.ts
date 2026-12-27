@@ -53,10 +53,10 @@ function point(value: unknown, label: string): Point {
 }
 
 const VERTEX_HANDLE_MIRRORING: Record<string, 'straight' | 'mirrored' | 'independent' | 'asymmetric'> = {
-  NONE: 'straight', ANGLE: 'mirrored', ANGLE_AND_LENGTH: 'mirrored',
+  NONE: 'straight', ANGLE: 'asymmetric', ANGLE_AND_LENGTH: 'mirrored',
 }
 const VERTEX_READ_MIRRORING: Partial<Record<'straight' | 'mirrored' | 'independent' | 'asymmetric', string>> = {
-  straight: 'NONE', mirrored: 'ANGLE', asymmetric: 'ANGLE', independent: 'NONE',
+  straight: 'NONE', mirrored: 'ANGLE_AND_LENGTH', asymmetric: 'ANGLE', independent: 'NONE',
 }
 
 function vertex(value: unknown, label: string): { point: Point; curveMode?: 'straight' | 'mirrored' | 'independent' | 'asymmetric' } {
@@ -104,6 +104,28 @@ function hasCycle(segments: Segment[], vertexCount: number) {
   return false
 }
 
+function canonicalLoopKey(loop: readonly number[]): string {
+  let minPos = 0
+  for (let i = 1; i < loop.length; i++) {
+    if (loop[i] < loop[minPos]) minPos = i
+  }
+  const n = loop.length
+  const fwd: number[] = new Array(n)
+  const rev: number[] = new Array(n)
+  for (let offset = 0; offset < n; offset++) {
+    fwd[offset] = loop[(minPos + offset) % n]
+    rev[offset] = loop[(minPos - offset + n) % n]
+  }
+  let chosen = fwd
+  for (let i = 0; i < n; i++) {
+    if (fwd[i] !== rev[i]) {
+      chosen = fwd[i] < rev[i] ? fwd : rev
+      break
+    }
+  }
+  return chosen.join(',')
+}
+
 function authorFill(value: unknown, segments: Segment[], vertexCount: number): Pick<Network, 'fillRule' | 'filledFaces'> {
   if (value !== undefined && !Array.isArray(value))
     throw new PluginApiError('invalid_value', 'Vector regions must be an array')
@@ -118,6 +140,7 @@ function authorFill(value: unknown, segments: Segment[], vertexCount: number): P
   for (const { start, end } of segments) { counts[start]++; counts[end]++ }
   let fillRule: 'evenodd' | 'nonzero' | undefined
   const filledFaces: string[][] = []
+  const seenLoops = new Set<string>()
   for (const rawRegion of value) {
     const { windingRule, loops } = objectFields(rawRegion, 'Vector region', ['windingRule', 'loops'])
     if (windingRule !== 'EVENODD' && windingRule !== 'NONZERO')
@@ -126,6 +149,8 @@ function authorFill(value: unknown, segments: Segment[], vertexCount: number): P
     if (fillRule && fillRule !== mappedRule)
       throw new PluginApiError('unsupported_api', 'All vector regions must use the same winding rule')
     fillRule = mappedRule
+    if (mappedRule === 'evenodd' && value.length > 1)
+      throw new PluginApiError('unsupported_api', 'Multiple independent EVENODD vector regions are not supported')
     if (!Array.isArray(loops) || !loops.length || loops.some(loop => !Array.isArray(loop) || !loop.length))
       throw new PluginApiError('invalid_value', 'Vector region requires nonempty loops')
     if (loops.length > 256) throw new PluginApiError('plugin_limit', 'Vector region supports at most 256 loops')
@@ -137,10 +162,11 @@ function authorFill(value: unknown, segments: Segment[], vertexCount: number): P
         throw new PluginApiError('invalid_value', 'Vector region needs an ordered, closed segment loop')
       if (loop.some(index => counts[segments[index].start] !== 2 || counts[segments[index].end] !== 2))
         throw new PluginApiError('unsupported_api', 'A filled vector loop must have no branches')
-      const face = loop.map(index => `e${index}`)
-      if (filledFaces.some(existing => existing.length === face.length && existing.every((id, index) => id === face[index])))
+      const key = canonicalLoopKey(loop)
+      if (seenLoops.has(key))
         throw new PluginApiError('invalid_value', 'Vector region repeats a loop')
-      filledFaces.push(face)
+      seenLoops.add(key)
+      filledFaces.push(loop.map(index => `e${index}`))
     }
   }
   return { fillRule: fillRule ?? 'nonzero', filledFaces }

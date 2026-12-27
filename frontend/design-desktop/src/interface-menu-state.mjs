@@ -1,7 +1,7 @@
 // Pure validation/merge helpers for interface and menu state IPC (#5258).
 // Complete payloads are validated before main.mjs mutates state or rebuilds a
 // menu, so a rejected field can never leave a half-applied layout switch.
-import { isNativeShortcutCombo, isSketchCommandBarShortcut } from './keyboard-shortcuts.mjs'
+import { isNativeShortcutCombo, isSketchCommandBarShortcut, shortcutComboSignature } from './keyboard-shortcuts.mjs'
 import { SKETCH_MENU_CAPABILITIES } from './sketch-menu-gating.mjs'
 
 export const DEFAULT_FIGMA_VIEW = Object.freeze({
@@ -18,8 +18,39 @@ export const DEFAULT_FIGMA_REVIEW = Object.freeze({
   comments: true, annotations: true, maskOutlines: false, frameOutlines: false, showSlices: true,
 })
 
+function hasLoneSurrogate(value) {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) i += 1
+      else return true
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true
+    }
+  }
+  return false
+}
+
+function stripLoneSurrogates(value) {
+  let out = ''
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += value.slice(i, i + 2)
+        i += 1
+      }
+    } else if (code < 0xdc00 || code > 0xdfff) {
+      out += value[i]
+    }
+  }
+  return out
+}
+
 const cleanMenuText = (value, max = 120) => typeof value === 'string' && value.length > 0 && value.length <= max &&
-  !/[\u0000-\u001f\u007f]/.test(value)
+  !/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u.test(value) && !hasLoneSurrogate(value)
 
 function readMenuRecord(value, fields) {
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
@@ -83,6 +114,10 @@ function parseSketchDataSources(value) {
   })
 }
 
+const STACK_ALIGN_VALUES = new Set(['start', 'center', 'end', 'stretch'])
+const STACK_JUSTIFY_VALUES = new Set(['start', 'center', 'end', 'space-between', 'space-evenly', 'space-around'])
+const STACK_WRAP_ALIGN_VALUES = new Set(['start', 'center', 'end', 'space-between', 'space-evenly', 'space-around'])
+
 function parseStack(value) {
   if (value === null) return null
   const flags = ['wrap', 'includeBorders']
@@ -93,7 +128,9 @@ function parseStack(value) {
       ![undefined, 'horizontal', 'vertical'].includes(input.direction) ||
       ![undefined, 'first-on-top', 'last-on-top'].includes(input.layering) ||
       flags.some(key => input[key] !== undefined && typeof input[key] !== 'boolean') ||
-      alignments.some(key => input[key] !== undefined && !cleanMenuText(input[key], 32)))
+      (input.align !== undefined && (typeof input.align !== 'string' || !STACK_ALIGN_VALUES.has(input.align))) ||
+      (input.justify !== undefined && (typeof input.justify !== 'string' || !STACK_JUSTIFY_VALUES.has(input.justify))) ||
+      (input.wrapAlignment !== undefined && (typeof input.wrapAlignment !== 'string' || !STACK_WRAP_ALIGN_VALUES.has(input.wrapAlignment))))
     throw new TypeError('Unsupported Sketch stack state')
   return { ...input }
 }
@@ -219,7 +256,7 @@ export function parseEditHistory(value) {
       (input.undoLabel !== undefined && (typeof input.undoLabel !== 'string' || input.undoLabel.length > 200)) ||
       (input.redoLabel !== undefined && (typeof input.redoLabel !== 'string' || input.redoLabel.length > 200)))
     throw new TypeError('Unsupported edit history state')
-  const label = text => text?.replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu, '') || undefined
+  const label = text => text === undefined ? undefined : (stripLoneSurrogates(text.replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu, '')) || undefined)
   return {
     canUndo: input.canUndo,
     canRedo: input.canRedo,
@@ -238,16 +275,23 @@ export function parseShortcutProfile(value) {
   return value
 }
 
-export function parseShortcutOverrides(value) {
+export function parseShortcutOverrides(value, platform = process.platform) {
   const input = readMenuRecord(value)
   if (!input) throw new TypeError('Unsupported shortcut overrides')
   const entries = Object.entries(input)
   if (entries.length > 128) throw new RangeError('Too many shortcut overrides')
   const next = {}
+  const seenCombos = new Set()
   for (const [command, combo] of entries) {
-    if (Object.hasOwn(Object.prototype, command) || command === 'prototype' ||
-        !/^[a-z][a-z0-9-]{1,64}$/.test(command) || (combo !== null && combo !== '' && !isNativeShortcutCombo(combo))) {
+    if (Object.hasOwn(Object.prototype, command) || command === 'prototype' || command === 'opacity-digit' ||
+        !/^[a-z][a-z0-9-]{1,64}$/.test(command)) {
       throw new TypeError('Invalid shortcut override entry')
+    }
+    if (combo !== null && combo !== '') {
+      if (!isNativeShortcutCombo(combo, platform)) throw new TypeError('Invalid shortcut override entry')
+      const sig = shortcutComboSignature(combo, platform)
+      if (!sig || seenCombos.has(sig)) throw new TypeError('Invalid shortcut override entry')
+      seenCombos.add(sig)
     }
     next[command] = combo ?? ''
   }
@@ -261,6 +305,10 @@ export function parseInterfaceModeUpdate(value, current) {
   }
   const input = readMenuRecord(value, ['mode', 'shortcutProfile', 'shortcutOverrides', 'sketchView', 'sketchPause', 'figmaView', 'figmaReview', 'editHistory'])
   if (!input || (input.mode !== 'figma' && input.mode !== 'sketch'))
+    throw new TypeError('Unsupported interface mode')
+  if (input.mode === 'figma' && (input.sketchView !== undefined || input.sketchPause !== undefined))
+    throw new TypeError('Unsupported interface mode')
+  if (input.mode === 'sketch' && (input.figmaView !== undefined || input.figmaReview !== undefined))
     throw new TypeError('Unsupported interface mode')
   const update = { mode: input.mode, changed: false }
   if (input.shortcutProfile !== undefined) {

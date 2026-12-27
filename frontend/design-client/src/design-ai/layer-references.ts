@@ -5,8 +5,9 @@
  */
 import type { InterfaceLocale, UiMode } from '../interface-preference'
 import type { DesignDocument, DesignNode } from '../model'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from '../protected-node'
 
-export const LAYER_REF_PATTERN = /\[((?:\\.|[^\]\\])*)\]\((layer:[^)\s]+)\)/g
+export const LAYER_REF_PATTERN = /\[((?:\\.|[^[\]\\])*)\]\((layer:[^)\s]+)\)/g
 
 export type LayerRefCloser = {
   closeIdx: number
@@ -59,7 +60,7 @@ export function findLayerRefBlockIndex(text: string, openIdx: number, closer: La
       j += 2
       continue
     }
-    if (ch === 93) return j
+    if (ch === 91 || ch === 93) return j
     j += 1
   }
   return -1
@@ -95,9 +96,15 @@ export function unescapeLayerLabel(raw: string): string {
   return raw.replace(/\\(.)/g, '$1')
 }
 
+function sanitizeLayerRefId(id: string): string {
+  return String(id).replace(/[\s()[\]\u0000-\u001f\u007f\u2028\u2029]+/g, '')
+}
+
 export function formatLayerRef(name: string, id: string): string {
-  const safeName = escapeLayerLabel(name) || id
-  return `[${safeName}](layer:${id})`
+  const safeId = sanitizeLayerRefId(id)
+  if (!safeId) return ''
+  const safeName = escapeLayerLabel(name) || safeId
+  return `[${safeName}](layer:${safeId})`
 }
 
 export function parseLayerRefs(text: string): LayerReferenceMatch[] {
@@ -129,6 +136,11 @@ export function parseLayerRefs(text: string): LayerReferenceMatch[] {
         end: closer.endIdx,
       })
       i = closer.endIdx
+      continue
+    }
+    if (text.charCodeAt(blockedAt) === 91) {
+      failedBracketUntil = blockedAt
+      i = blockedAt
       continue
     }
     failedBracketUntil = blockedAt + 1
@@ -177,7 +189,7 @@ const ZH_RAW_KINDS: Readonly<Record<string, string>> = {
 
 /** Localize a raw model node kind for Chinese chrome (e.g. /page cards). */
 export function localizedLayerKind(kind: string, locale: InterfaceLocale = 'en'): string {
-  if (locale === 'zh-CN') return ZH_RAW_KINDS[kind] ?? kind
+  if (locale === 'zh-CN') return Object.hasOwn(ZH_RAW_KINDS, kind) ? ZH_RAW_KINDS[kind] : kind
   return kind
 }
 
@@ -213,7 +225,11 @@ function englishLayerKindBadge(node: DesignNode, uiMode: UiMode): string {
 
 export function layerKindBadge(node: DesignNode, uiMode: UiMode, locale: InterfaceLocale = 'en'): string {
   const label = englishLayerKindBadge(node, uiMode)
-  if (locale === 'zh-CN') return ZH_KIND_LABELS[label] ?? localizedLayerKind(label.toLowerCase(), locale)
+  if (locale === 'zh-CN') {
+    return Object.hasOwn(ZH_KIND_LABELS, label)
+      ? ZH_KIND_LABELS[label]
+      : localizedLayerKind(label.toLowerCase(), locale)
+  }
   return label
 }
 
@@ -240,7 +256,8 @@ export function listMentionableLayers(
   locale: InterfaceLocale = 'en',
 ): MentionableLayer[] {
   const page = doc.pages.find(p => p.id === pageId)
-  if (!page) return []
+  if (!page || isProtectedPage(doc, pageId)) return []
+  const scope = createProtectedNodeScope(doc)
   const selectedSet = new Set(selection)
   const needle = query.trim().toLocaleLowerCase()
   const out: MentionableLayer[] = []
@@ -250,8 +267,9 @@ export function listMentionableLayers(
     const item = stack.pop()!
     if (seen.has(item.id)) continue
     seen.add(item.id)
-    const node = doc.nodes[item.id]
+    const node = Object.hasOwn(doc.nodes, item.id) ? doc.nodes[item.id] : undefined
     if (!node) continue
+    if (protectedNodeReason(doc, item.id, scope) !== null) continue
     const kindLabel = layerKindBadge(node, uiMode, locale)
     const label = node.name || kindLabel
     if (!needle || label.toLocaleLowerCase().includes(needle) || node.id.toLocaleLowerCase().includes(needle) || kindLabel.toLocaleLowerCase().includes(needle) || node.kind.toLocaleLowerCase().includes(needle)) {
@@ -284,11 +302,14 @@ export function buildLayerContextBlock(
   referencedIds: readonly string[],
   uiMode: UiMode,
 ): string {
+  const scope = createProtectedNodeScope(doc)
   const selectedSet = new Set(selection)
   const orderedIds: string[] = []
   for (const id of [...referencedIds, ...selection]) {
     if (orderedIds.length >= MAX_CONTEXT_LAYERS) break
-    if (doc.nodes[id] && !orderedIds.includes(id)) orderedIds.push(id)
+    if (typeof id !== 'string' || !Object.hasOwn(doc.nodes, id)) continue
+    if (protectedNodeReason(doc, id, scope) !== null) continue
+    if (!orderedIds.includes(id)) orderedIds.push(id)
   }
   const lines: string[] = []
   if (uiMode === 'sketch') {
@@ -299,11 +320,12 @@ export function buildLayerContextBlock(
   if (orderedIds.length > 0) {
     lines.push('[Embedded Layers]')
     for (const id of orderedIds) {
-      const n = doc.nodes[id]
+      const n = Object.hasOwn(doc.nodes, id) ? doc.nodes[id] : undefined
       if (!n) continue
       const kind = layerKindBadge(n, uiMode)
       const rawName = (n.name || kind).replace(/[\r\n\u2028\u2029]+/g, ' ').slice(0, 80)
       const ref = formatLayerRef(rawName, id)
+      if (!ref) continue
       const sel = selectedSet.has(id) ? ' selection=true' : ''
       const dims = `${Math.round(n.width)}x${Math.round(n.height)}`
       lines.push(`- ${ref} kind=${kind} size=${dims}${sel}`)

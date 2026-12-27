@@ -96,16 +96,39 @@ export function figmaColorToDocumentColor(color: unknown, space: FigmaColorSpace
   return `color(display-p3 ${rgb} / ${formatP3Channel(parsed.alpha)})`
 }
 
+const CSS_NUMBER_PATTERN = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i
+
+function parseCssComponent(token: string): number {
+  if (!token) return Number.NaN
+  if (token.endsWith('%')) {
+    const raw = token.slice(0, -1)
+    if (!CSS_NUMBER_PATTERN.test(raw)) return Number.NaN
+    const pct = Number(raw)
+    return Number.isFinite(pct) ? pct / 100 : Number.NaN
+  }
+  if (!CSS_NUMBER_PATTERN.test(token)) return Number.NaN
+  const value = Number(token)
+  return Number.isFinite(value) ? value : Number.NaN
+}
+
+function srgbToTargetSpace(r: number, g: number, b: number, a: number, targetSpace: FigmaColorSpace): FigmaRgb {
+  if (targetSpace === 'display-p3') {
+    const [pr, pg, pb] = convertEncoded([r, g, b], 'srgb', 'display-p3')
+    return { r: clamp01(pr), g: clamp01(pg), b: clamp01(pb), a: clamp01(a) }
+  }
+  return { r: clamp01(r), g: clamp01(g), b: clamp01(b), a: clamp01(a) }
+}
+
 /** Serialize a solid paint color (already mapped in the document space) for a text run. */
 export function figmaTextRunColor(color: string, opacity: number, space: FigmaColorSpace = 'srgb'): string {
+  const alpha = clamp01(opacity)
+  if (alpha === 1) return color
   if (space === 'srgb') {
-    if (opacity === 1) return color
     const { r, g, b } = hexToFigmaColor(color)
-    return `color(srgb ${r} ${g} ${b} / ${opacity})`
+    return `color(srgb ${formatP3Channel(r)} ${formatP3Channel(g)} ${formatP3Channel(b)} / ${formatP3Channel(alpha)})`
   }
-  if (opacity === 1) return color
   const c = hexToFigmaColor(color, 'display-p3')
-  return `color(display-p3 ${formatP3Channel(c.r)} ${formatP3Channel(c.g)} ${formatP3Channel(c.b)} / ${formatP3Channel(opacity)})`
+  return `color(display-p3 ${formatP3Channel(c.r)} ${formatP3Channel(c.g)} ${formatP3Channel(c.b)} / ${formatP3Channel(alpha)})`
 }
 
 export function hexToFigmaColor(color: string, targetSpace: FigmaColorSpace = 'srgb'): FigmaRgb {
@@ -113,33 +136,46 @@ export function hexToFigmaColor(color: string, targetSpace: FigmaColorSpace = 's
   const hex6 = /^#([0-9a-f]{6})$/i.exec(trimmed)
   if (hex6) {
     const value = Number.parseInt(hex6[1], 16)
-    return { r: ((value >> 16) & 255) / 255, g: ((value >> 8) & 255) / 255, b: (value & 255) / 255, a: 1 }
+    return srgbToTargetSpace(((value >> 16) & 255) / 255, ((value >> 8) & 255) / 255, (value & 255) / 255, 1, targetSpace)
   }
   const hex8 = /^#([0-9a-f]{8})$/i.exec(trimmed)
   if (hex8) {
     const value = Number.parseInt(hex8[1].slice(0, 6), 16)
     const alpha = Number.parseInt(hex8[1].slice(6, 8), 16) / 255
-    return { r: ((value >> 16) & 255) / 255, g: ((value >> 8) & 255) / 255, b: (value & 255) / 255, a: alpha }
+    return srgbToTargetSpace(((value >> 16) & 255) / 255, ((value >> 8) & 255) / 255, (value & 255) / 255, alpha, targetSpace)
+  }
+  const hex4 = /^#([0-9a-f]{4})$/i.exec(trimmed)
+  if (hex4) {
+    const h = hex4[1]
+    return srgbToTargetSpace(
+      Number.parseInt(h[0] + h[0], 16) / 255,
+      Number.parseInt(h[1] + h[1], 16) / 255,
+      Number.parseInt(h[2] + h[2], 16) / 255,
+      Number.parseInt(h[3] + h[3], 16) / 255,
+      targetSpace,
+    )
   }
   const hex3 = /^#([0-9a-f]{3})$/i.exec(trimmed)
   if (hex3) {
     const h = hex3[1]
-    return {
-      r: Number.parseInt(h[0] + h[0], 16) / 255,
-      g: Number.parseInt(h[1] + h[1], 16) / 255,
-      b: Number.parseInt(h[2] + h[2], 16) / 255,
-      a: 1,
-    }
+    return srgbToTargetSpace(
+      Number.parseInt(h[0] + h[0], 16) / 255,
+      Number.parseInt(h[1] + h[1], 16) / 255,
+      Number.parseInt(h[2] + h[2], 16) / 255,
+      1,
+      targetSpace,
+    )
   }
   if (trimmed.startsWith('color(') && trimmed.endsWith(')')) {
     const tokens = trimmed.slice(6, -1).replaceAll('/', ' / ').trim().split(/\s+/)
     if (tokens.length === 4 || (tokens.length === 6 && tokens[4] === '/')) {
       const space = tokens[0].toLowerCase()
-      const c0 = Number(tokens[1])
-      const c1 = Number(tokens[2])
-      const c2 = Number(tokens[3])
-      const a = tokens.length === 6 ? clamp01(Number(tokens[5])) : 1
-      if ([c0, c1, c2, a].every(Number.isFinite)) {
+      const c0 = parseCssComponent(tokens[1])
+      const c1 = parseCssComponent(tokens[2])
+      const c2 = parseCssComponent(tokens[3])
+      const rawAlpha = tokens.length === 6 ? parseCssComponent(tokens[5]) : 1
+      if ([c0, c1, c2, rawAlpha].every(Number.isFinite)) {
+        const a = clamp01(rawAlpha)
         if (targetSpace === 'display-p3') {
           if (space === 'srgb') {
             const [r, g, b] = convertEncoded([c0, c1, c2], 'srgb', 'display-p3')

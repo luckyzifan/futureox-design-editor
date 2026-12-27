@@ -429,7 +429,7 @@ describe('issue #5866 editable Plan Mode', () => {
     expect(frame().radii).toEqual([20, 20, 20, 20])
     expect(modeButton()?.textContent).toBe('自动')
     expect(editor.canUndo).toBe(true)
-    expect(document.body.textContent).toContain('已按批准的计划「Hero 调整计划」')
+    expect(document.body.textContent).toContain('已批准以下设计计划，请立即执行：Hero 调整计划')
 
     await act(async () => { editor.undo() })
     expect(frame().fills[0].color).toBe('#2563eb')

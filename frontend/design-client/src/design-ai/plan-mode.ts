@@ -86,12 +86,40 @@ const PLAN_MODE_COPY: Readonly<Record<InterfaceLocale, PlanModeCopy>> = {
   },
 }
 
+export function normalizePlanLocale(locale?: string | null): InterfaceLocale {
+  if (typeof locale === 'string') {
+    const normalized = locale.trim().toLowerCase()
+    if (normalized === 'en' || normalized.startsWith('en-') || normalized.startsWith('en_')) {
+      return 'en'
+    }
+  }
+  return 'zh-CN'
+}
+
+function samePlanSteps(a: readonly TaskPlanStep[], b: readonly TaskPlanStep[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i].id !== b[i].id || a[i].title !== b[i].title || a[i].status !== b[i].status || (a[i].note ?? '') !== (b[i].note ?? '')) {
+      return false
+    }
+  }
+  return true
+}
+
+function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
 export function buildLocalTaskPlan(
   summaryLines: readonly string[],
-  locale: InterfaceLocale,
+  locale: InterfaceLocale | string = 'zh-CN',
   now = Date.now(),
 ): TaskPlanState {
-  const copy = PLAN_MODE_COPY[locale]
+  const copy = PLAN_MODE_COPY[normalizePlanLocale(locale)]
   const steps: TaskPlanStep[] = summaryLines.slice(0, 20).map((title, index) => ({
     id: `local-step-${index + 1}`,
     title: title.slice(0, MAX_PLAN_STEP_TITLE),
@@ -105,25 +133,38 @@ export function buildLocalTaskPlan(
   }
 }
 
-/** Trim author-editable text while preserving the plan identity/statuses. */
+/** Trim author-editable text and advance updatedAt whenever the plan changes
+ * so stale staged local operations cannot be replayed after an edit. */
 export function finalizeEditedPlan(
   plan: TaskPlanState,
   title: string,
   steps: readonly TaskPlanStep[],
   constraints: readonly string[],
+  now = Date.now(),
 ): TaskPlanState {
+  const nextTitle = title.trim().slice(0, 200) || plan.title
+  const nextSteps = steps
+    .map(step => ({ ...step, title: step.title.trim().slice(0, MAX_PLAN_STEP_TITLE) }))
+    .filter(step => step.title.length > 0)
+    .slice(0, MAX_PLAN_STEPS)
+  const nextConstraints = constraints
+    .map(constraint => constraint.trim().slice(0, MAX_PLAN_STEP_TITLE))
+    .filter(Boolean)
+    .slice(0, MAX_PLAN_CONSTRAINTS)
+  const modified = nextTitle !== plan.title
+    || !samePlanSteps(plan.steps, nextSteps)
+    || !sameStringList(plan.constraints ?? [], nextConstraints)
+  const nextUpdatedAt = modified
+    ? (Number.isFinite(plan.updatedAt)
+        ? (Number.isFinite(now) && now > plan.updatedAt ? now : plan.updatedAt + 1)
+        : (Number.isFinite(now) ? now : Date.now()))
+    : plan.updatedAt
   return {
     ...plan,
-    title: title.trim().slice(0, 200) || plan.title,
-    steps: steps
-      .map(step => ({ ...step, title: step.title.trim().slice(0, MAX_PLAN_STEP_TITLE) }))
-      .filter(step => step.title.length > 0)
-      .slice(0, MAX_PLAN_STEPS),
-    constraints: constraints
-      .map(constraint => constraint.trim().slice(0, MAX_PLAN_STEP_TITLE))
-      .filter(Boolean)
-      .slice(0, MAX_PLAN_CONSTRAINTS),
-    updatedAt: plan.updatedAt,
+    title: nextTitle,
+    steps: nextSteps,
+    constraints: nextConstraints,
+    updatedAt: nextUpdatedAt,
   }
 }
 
@@ -131,11 +172,18 @@ export async function executeApprovedLocalPlan(
   editor: Editor,
   pending: PendingLocalPlan,
   plan: TaskPlanState,
-  locale: InterfaceLocale,
+  locale: InterfaceLocale | string = 'zh-CN',
 ): Promise<ApprovedLocalPlanOutcome> {
-  const copy = PLAN_MODE_COPY[locale]
+  const resolvedLocale = normalizePlanLocale(locale)
+  const copy = PLAN_MODE_COPY[resolvedLocale]
   if (!pending.operations.length) return { ok: false, reason: copy.blockedMessage }
-  if (pending.planUpdatedAt !== plan.updatedAt) {
+  const hasExecutableStep = Array.isArray(plan.steps)
+    && plan.steps.some(step => typeof step?.title === 'string' && step.title.trim().length > 0)
+  if (!hasExecutableStep) return { ok: false, reason: copy.blockedMessage }
+  if (!Number.isFinite(pending.planUpdatedAt) || !Number.isFinite(plan.updatedAt) || pending.planUpdatedAt !== plan.updatedAt) {
+    return { ok: false, reason: copy.stalePlanMessage }
+  }
+  if (!pending.pageId || pending.pageId !== editor.state.page) {
     return { ok: false, reason: copy.stalePlanMessage }
   }
   if (editor.readOnly || aiWriteBlocked(editor)) {
@@ -147,16 +195,19 @@ export async function executeApprovedLocalPlan(
   if (editor.readOnly || aiWriteBlocked(editor)) {
     return { ok: false, reason: editor.readOnlyMessage || copy.readOnlyMessage }
   }
+  if (pending.pageId !== editor.state.page) {
+    return { ok: false, reason: copy.stalePlanMessage }
+  }
   const before = captureCanvasSnapshot(editor)
   const label = plan.title.trim().slice(0, 120) || copy.pendingTitle
-  const applied = await applyAgentOperations(editor, pending.operations, label, pending.mutationId, pending.fence)
-  if (!applied.ok) return { ok: false, reason: explainApplyFailure(applied.error, locale) }
+  const applied = await applyAgentOperations(editor, pending.operations, label, pending.mutationId, pending.fence, resolvedLocale)
+  if (!applied.ok) return { ok: false, reason: explainApplyFailure(applied.error, resolvedLocale) }
   const diff = diffCanvasSnapshots(before, captureCanvasSnapshot(editor), 'local-rules')
   return { ok: true, diff }
 }
 
-export function planExecutionPrompt(plan: TaskPlanState, locale: InterfaceLocale): string {
-  const copy = PLAN_MODE_COPY[locale]
+export function planExecutionPrompt(plan: TaskPlanState, locale: InterfaceLocale | string = 'zh-CN'): string {
+  const copy = PLAN_MODE_COPY[normalizePlanLocale(locale)]
   const lines = [copy.executionHeader(plan.title, plan.steps.length)]
   plan.steps.forEach((step, index) => {
     const note = step.note ? ` — ${step.note}` : ''
@@ -171,6 +222,6 @@ export function planExecutionPrompt(plan: TaskPlanState, locale: InterfaceLocale
   return lines.join('\n')
 }
 
-export function planExecutedMessage(plan: TaskPlanState, changeCount: number, locale: InterfaceLocale): string {
-  return PLAN_MODE_COPY[locale].executedMessage(plan.title.trim() || plan.title, changeCount)
+export function planExecutedMessage(plan: TaskPlanState, changeCount: number, locale: InterfaceLocale | string = 'zh-CN'): string {
+  return PLAN_MODE_COPY[normalizePlanLocale(locale)].executedMessage(plan.title.trim() || plan.title, changeCount)
 }
