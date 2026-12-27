@@ -193,8 +193,9 @@ describe('#7547 PropertyVariableSlot, FigmaFontPicker, Editor.setTransientPrevie
     const option = mount.querySelector<HTMLButtonElement>('[role="option"][data-variable-id="var-radius-lg"]')
     expect(option).not.toBeNull()
 
-    // Entering read-only while picker was already open blocks hover preview immediately
-    editor.setMutationRestriction('Dev Mode', 'figma-dev')
+    // Entering read-only while picker was already open closes the picker and blocks hover preview immediately
+    await act(async () => { editor.setMutationRestriction('Dev Mode', 'figma-dev') })
+    expect(mount.querySelector('.property-variable-picker-host')).toBeNull()
     await act(async () => {
       option?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
     })
@@ -202,8 +203,12 @@ describe('#7547 PropertyVariableSlot, FigmaFontPicker, Editor.setTransientPrevie
     expect(editor.state.doc.nodes[rect.id].radii).toEqual([4, 4, 4, 4])
 
     // Bind while writable, then verify bound capsule + unbind button are disabled in read-only
-    editor.setMutationRestriction(undefined, 'figma-dev')
-    await act(async () => option?.click())
+    await act(async () => { editor.setMutationRestriction(undefined, 'figma-dev') })
+    const reopenedApplyBtn = mount.querySelector<HTMLButtonElement>('button[aria-label="Apply corner radius variable"]')
+    expect(reopenedApplyBtn?.disabled).toBe(false)
+    await act(async () => reopenedApplyBtn?.click())
+    const freshOption = mount.querySelector<HTMLButtonElement>('[role="option"][data-variable-id="var-radius-lg"]')
+    await act(async () => freshOption?.click())
     expect(editor.state.doc.nodes[rect.id].bindings?.cornerRadius).toBe('var-radius-lg')
     expect(editor.state.doc.nodes[rect.id].radii).toEqual([32, 32, 32, 32])
 

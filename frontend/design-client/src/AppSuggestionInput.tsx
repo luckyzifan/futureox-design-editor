@@ -259,7 +259,8 @@ export const AppSuggestionInput = forwardRef<HTMLInputElement, AppSuggestionInpu
       onKeyDown?.(event)
       return
     }
-    if (isOpen && navigated && event.key === 'Enter') {
+    const plain = !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
+    if (isOpen && navigated && plain && event.key === 'Enter') {
       const option = shown[active]
       if (option !== undefined) {
         applyValue(option)
@@ -273,7 +274,7 @@ export const AppSuggestionInput = forwardRef<HTMLInputElement, AppSuggestionInpu
         return
       }
     }
-    if (isOpen && event.key === 'Escape') {
+    if (isOpen && plain && event.key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()
       close()
@@ -282,6 +283,11 @@ export const AppSuggestionInput = forwardRef<HTMLInputElement, AppSuggestionInpu
     onKeyDown?.(event)
     if (event.defaultPrevented) return
     if (props.readOnly || props.disabled || !suggestions.length) return
+    if (event.key === 'Tab' && open && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      close()
+      return
+    }
+    if (!plain) return
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       if (!isOpen) openMenu(true)
@@ -303,8 +309,6 @@ export const AppSuggestionInput = forwardRef<HTMLInputElement, AppSuggestionInpu
       setActive(shown.length - 1)
       setNavigated(true)
     } else if (event.key === 'Escape') {
-      close()
-    } else if (event.key === 'Tab' && open) {
       close()
     }
   }

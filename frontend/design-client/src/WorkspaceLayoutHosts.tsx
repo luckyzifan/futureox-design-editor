@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { AnchoredMenu } from './anchored-menu'
-import { dismissModalBackdrop, isCompositionKey, isPlainKey, modalTabStops, useModalOwnership } from './modal-keyboard'
+import { isCompositionKey, isPlainKey, modalTabStops, primaryBackdropPress, useModalOwnership } from './modal-keyboard'
 import type { PropertiesTab } from './prototype-chrome'
 import { useInterfacePreferences } from './interface-preference'
 
@@ -147,6 +147,7 @@ function FileMenuPortal({ anchor, close, children, className }: FileMenuProps & 
       if (event.defaultPrevented || isCompositionKey(event)) return
       const active = document.activeElement as HTMLElement | null
       if (event.key === 'Escape') {
+        if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
         event.preventDefault()
         if (event.repeat) return
         const openGroup = menu && active && menu.contains(active) ? fileMenuOpenGroup(active, menu) : null
@@ -240,8 +241,24 @@ function FileMenuPortal({ anchor, close, children, className }: FileMenuProps & 
   }, [])
   return createPortal(<div ref={layer} className="file-menu-layer" onKeyDown={event => event.stopPropagation()}>
     <div className="menu-scrim"
-      onPointerDown={event => dismissModalBackdrop(event, close, dismissed)}
-      onClick={event => dismissModalBackdrop(event, close, dismissed)}
+      onPointerDownCapture={event => {
+        if (event.target !== event.currentTarget) return
+        primaryBackdropPress(event, () => {
+          dismissed.current = true
+          close()
+        })
+      }}
+      onPointerDown={event => event.stopPropagation()}
+      onClick={event => {
+        if (event.target !== event.currentTarget) return
+        event.preventDefault()
+        event.stopPropagation()
+        if (dismissed.current) {
+          dismissed.current = false
+          return
+        }
+        if (event.button === 0) close()
+      }}
       onContextMenu={event => { event.preventDefault(); event.stopPropagation() }} />
     <AnchoredMenu anchor={anchor} className={`file-menu ${className}`} prefer="below" role="menu" label={anchor?.getAttribute('aria-label') ?? undefined}>{children}</AnchoredMenu>
   </div>, document.body)

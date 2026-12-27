@@ -38,6 +38,18 @@ function pageMap(doc: DesignDocument) {
   return { pageByNode, parents }
 }
 
+function isEffectivelyVisible(doc: DesignDocument, id: string, parents: ReadonlyMap<string, string>): boolean {
+  const seen = new Set<string>()
+  let current: string | undefined = id
+  while (current && !seen.has(current)) {
+    seen.add(current)
+    const node = doc.nodes[current]
+    if (!node || node.visible === false) return false
+    current = parents.get(current)
+  }
+  return true
+}
+
 /** Sketch Frame libraries can ship hand-made thumbnails as Frames named
  * `Previews/<Template_Name>` (underscores stand in for spaces). A child frame
  * of a `Previews` container works as well. */
@@ -50,7 +62,7 @@ export function findSketchTemplatePreviewFrame(
   const names = new Set([previewKey(template.name), previewKey(template.name.split('/').at(-1) ?? template.name)])
   const partial: { id: string; key: string }[] = []
   for (const [id, node] of Object.entries(doc.nodes)) {
-    if (node.kind !== 'frame' || node.instanceOrigin || !node.visible || id === template.id) continue
+    if (node.kind !== 'frame' || node.instanceOrigin || !isEffectivelyVisible(doc, id, parents) || id === template.id) continue
     let tail: string | undefined
     const named = /^previews\s*\/\s*(.+)$/i.exec(node.name.trim())
     if (named) tail = named[1]
@@ -89,6 +101,21 @@ function paintColor(paint: Paint | undefined): string | undefined {
   return stop?.color
 }
 
+function topVisibleFillColor(fills: readonly Paint[]): string | undefined {
+  for (let index = fills.length - 1; index >= 0; index--) {
+    const color = paintColor(fills[index])
+    if (color) return color
+  }
+  return undefined
+}
+
+function topVisibleStroke(strokes: DesignNode['strokes']): DesignNode['strokes'][number] | undefined {
+  for (let index = strokes.length - 1; index >= 0; index--) {
+    if (strokes[index].visible !== false && paintColor(strokes[index].paint)) return strokes[index]
+  }
+  return undefined
+}
+
 /** Deterministic fallback preview when full SVG export is unavailable. */
 function fallbackPreviewSvg(doc: DesignDocument, frame: DesignNode) {
   const width = Math.max(1, frame.width), height = Math.max(1, frame.height)
@@ -98,8 +125,8 @@ function fallbackPreviewSvg(doc: DesignDocument, frame: DesignNode) {
     if (count >= 180 || depth > 12 || !node.visible) return
     const x = ox + node.transform[4], y = oy + node.transform[5]
     const w = node.width, h = node.height
-    const fill = paintColor(node.fills.find(item => item.visible))
-    const stroke = node.strokes.find(item => item.visible)
+    const fill = topVisibleFillColor(node.fills)
+    const stroke = topVisibleStroke(node.strokes)
     const strokeColor = paintColor(stroke?.paint)
     if (node.kind === 'text' && node.text.trim() && w > 0 && h > 0) {
       count += 1
@@ -119,7 +146,7 @@ function fallbackPreviewSvg(doc: DesignDocument, frame: DesignNode) {
     }
   }
   const children = frame.children.map(id => doc.nodes[id]).filter((node): node is DesignNode => !!node)
-  const rootFill = paintColor(frame.fills.find(item => item.visible)) ?? '#ffffff'
+  const rootFill = topVisibleFillColor(frame.fills) ?? '#ffffff'
   shapes.push(`<rect width="${width}" height="${height}" fill="${escapeXml(rootFill)}"/>`)
   for (const child of children) visit(child, 0, 0, 1, false)
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${shapes.join('')}</svg>`

@@ -120,8 +120,13 @@ export function useSourceOpening(bridge:LargeDocumentBridge, generation:number|u
     if(old?.x===viewport.x&&old.y===viewport.y&&old.width===viewport.width&&old.height===viewport.height&&priority.current.viewportDensity===viewportDensity&&priority.current.viewportAnchor?.[0]===anchor?.x&&priority.current.viewportAnchor?.[1]===anchor?.y)return
     priority.current={...priority.current,viewport,viewportDensity,viewportAnchor:anchor?[anchor.x,anchor.y]:undefined};wake.current()
   },[])
-  return {setViewport,view:value?.generation===generation?value?.view:undefined,
-    focus:(pageId?:string,material?:number,opening=false)=>{if(priority.current.material!==material)focusedAt.current=opening?performance.now():-Infinity;priority.current={pageId,material};wake.current()}}
+  const focus=useCallback((pageId?:string,material?:number,opening=false)=>{
+    if(priority.current.material!==material)focusedAt.current=opening?performance.now():-Infinity
+    const pageChanged=priority.current.pageId!==undefined&&pageId!==priority.current.pageId
+    priority.current=pageChanged?{pageId,material}:{...priority.current,pageId,material}
+    wake.current()
+  },[])
+  return {setViewport,view:value?.generation===generation?value?.view:undefined,focus}
 }
 
 const MAX_BASE_THUMB_SIDE = 384

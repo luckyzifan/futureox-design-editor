@@ -1,6 +1,7 @@
 import { ArrowLeftRight, ChevronDown, ChevronRight, Minus, Plus, RotateCw, Trash2, X } from 'lucide-react'
-import { useEffect, useRef, useLayoutEffect, useState } from 'react'
+import { useEffect, useRef, useLayoutEffect, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
+import { useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
 import { insertFadeStop } from './sketch-fade-geometry'
 import { isEffectivelyLocked } from './layer-lock'
@@ -27,18 +28,21 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
   const trigger = useRef<HTMLButtonElement>(null), popup = useRef<HTMLDivElement>(null)
   const [sectionOpen, setSectionOpen] = useState(true)
   const panelDrag = useFloatingPanelOffset('futureox.sketch.floating.fade-panel')
-  const liveDoc = editor.state.doc
+  const readOnly = useEditorReadOnly(editor)
+  const liveDoc = useSyncExternalStore(editor.subscribe, () => editor.state.doc)
+  const livePage = useSyncExternalStore(editor.subscribe, () => editor.state.page)
+  const liveBusy = useSyncExternalStore(editor.subscribe, () => editor.state.busy)
+  const active = useSyncExternalStore(editor.subscribe, () => editor.state.sketchFadeEdit)
   const parents = editor.parentMap(liveDoc)
   const protectedScope = createProtectedNodeScope(liveDoc, parents)
   const isNodeEditBlocked = (target: DesignNode | undefined): boolean => {
     if (!target) return true
-    if (editor.readOnly || editor.state.busy) return true
+    if (readOnly || editor.readOnly || liveBusy) return true
     if (protectedNodeReason(liveDoc, target.id, protectedScope) !== null) return true
-    if (liveDoc.nodes[target.id] && isProtectedPage(liveDoc, editor.state.page)) return true
+    if (liveDoc.nodes[target.id] && isProtectedPage(liveDoc, livePage)) return true
     if (uiMode === 'sketch' && (target.locked || isEffectivelyLocked(liveDoc, target.id, parents))) return true
     return false
   }
-  const active = editor.state.sketchFadeEdit
   const fade = node.sketchFade
   const supported = canUseSketchFade(node)
   const activeNode = active ? liveDoc.nodes[active.id] ?? doc.nodes[active.id] : undefined
@@ -99,7 +103,8 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
           !target.closest('[data-sketch-fade-handles]') && commitPendingEdits(editor)) editor.set({ sketchFadeEdit: undefined })
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.repeat || isCompositionKey(event)) return
+      if (event.key !== 'Escape' || event.defaultPrevented || event.repeat || isCompositionKey(event) ||
+          event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
       if (document.querySelector('[aria-modal="true"]') || menuOverlayOwnsEscape()) return
       event.preventDefault()
       event.stopPropagation()
@@ -187,7 +192,7 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
     data-panel-owner={panelTargetId}
     onKeyDown={event => {
       if (event.defaultPrevented || event.repeat || isCompositionKey(event.nativeEvent)) return
-      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close() }
+      if (event.key === 'Escape' && isPlainKey(event)) { event.preventDefault(); event.stopPropagation(); close() }
       else if (!panelEditBlocked && isPlainKey(event) && (event.key === 'Backspace' || event.key === 'Delete') && event.target instanceof HTMLButtonElement && event.target.classList.contains('gradient-stop-thumb')) {
         event.preventDefault(); event.stopPropagation(); removePanel()
       }
@@ -234,11 +239,20 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
               event.currentTarget.style.left = next * 100 + '%'
             }}
             onPointerUp={event => {
-              if (panelEditBlocked || !event.currentTarget.hasPointerCapture(event.pointerId)) return
+              const captured = event.currentTarget.hasPointerCapture?.(event.pointerId)
+              if (captured) {
+                try { event.currentTarget.releasePointerCapture?.(event.pointerId) } catch (error) { void error }
+              }
+              if (panelEditBlocked || !captured) return
               const position = parseFloat(event.currentTarget.style.left) / 100
               if (Math.abs(position - stop.position) > 1e-7) editPanel(v => { v.stops[index].position = position })
             }}
-            onPointerCancel={event => { event.currentTarget.style.left = stop.position * 100 + '%' }} />)}
+            onPointerCancel={event => {
+              if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+                try { event.currentTarget.releasePointerCapture?.(event.pointerId) } catch (error) { void error }
+              }
+              event.currentTarget.style.left = stop.position * 100 + '%'
+            }} />)}
         </div>
         {button(text('旋转渐隐', 'Rotate fade'), <RotateCw size={14} />, () => !panelEditBlocked && editPanel(v => {
           for (const key of ['from', 'to'] as const) v[key] = [1 - v[key][1], v[key][0]]

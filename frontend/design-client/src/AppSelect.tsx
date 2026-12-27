@@ -15,7 +15,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { menuPlacementScale } from './menu-placement-scale'
-import { isCompositionKey, modalOwnsKeyboard, releaseFocusToCanvas } from './modal-keyboard'
+import { isCompositionKey, isPlainKey, modalOwnsKeyboard, releaseFocusToCanvas } from './modal-keyboard'
 import './app-select.css'
 
 export type AppSelectOption<T extends string = string> = {
@@ -291,6 +291,11 @@ export function AppSelect<T extends string>({
       onDocumentHistory(event.shiftKey)
       return
     }
+    if (event.key === 'Tab' && open && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      close(false)
+      return
+    }
+    if (!isPlainKey(event)) return
     if (!open && (event.key === 'Enter' || (event.key === ' ' && !released.current))) {
       event.preventDefault()
       event.stopPropagation()
@@ -380,7 +385,8 @@ export function AppSelect<T extends string>({
             if (!event.defaultPrevented) handleTriggerKeyDown(event)
             // A host Escape handler may restore canvas focus itself. Close
             // the portal without stealing that focus on the next open.
-            else if (open && event.key === 'Escape' && !event.nativeEvent.isComposing &&
+            else if (open && event.key === 'Escape' && !isCompositionKey(event.nativeEvent) &&
+                !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey &&
                 event.currentTarget.ownerDocument.activeElement !== event.currentTarget) close(false)
           }}
         >
@@ -400,7 +406,7 @@ export function AppSelect<T extends string>({
           style={{ left: placement.left, top: placement.top, width: placement.width, maxHeight: placement.maxHeight, ...menuStyle }}
           onMouseDown={event => { if ((event.target as Element | null)?.closest?.('input,textarea,select')) return; event.preventDefault() }}
           onKeyDown={event => {
-            if (event.defaultPrevented || isCompositionKey(event.nativeEvent) || event.key !== 'Escape') return
+            if (!isPlainKey(event) || event.key !== 'Escape') return
             event.preventDefault()
             event.stopPropagation()
             close(true)

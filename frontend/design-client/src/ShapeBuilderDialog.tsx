@@ -1,6 +1,6 @@
 import { useProfessionalDialogText, shapeRegionLabel, shapeSelectionSummary } from './professional-dialog-messages'
 import { AppSelect } from './AppSelect'
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
 import { bounds, networkD } from './geometry'
@@ -30,10 +30,31 @@ export function ShapeBuilderDialog({ editor, onClose }: { editor: Editor; onClos
   const [hover, setHover] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [mode, setMode] = useState<ShapeBuilderMode>('merge')
+  const [gestureMode, setGestureMode] = useState<ShapeBuilderMode | null>(null)
+  const [altHeld, setAltHeld] = useState(false)
+  const activeMode: ShapeBuilderMode = gestureMode ?? (altHeld ? 'erase' : mode)
   const dragging = useRef<number | null>(null)
   const dialog = useRef<HTMLElement>(null)
   const svg = useRef<SVGSVGElement>(null)
   const lastPointer = useRef<Point | null>(null)
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Alt') setAltHeld(true)
+    }
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key === 'Alt' || !event.altKey) setAltHeld(false)
+    }
+    const onBlur = () => setAltHeld(false)
+    window.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('keyup', onKeyUp, true)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('keyup', onKeyUp, true)
+      window.removeEventListener('blur', onBlur)
+    }
+  }, [])
 
   useLayoutEffect(() => {
     const previous = document.activeElement as HTMLElement | null
@@ -110,13 +131,27 @@ export function ShapeBuilderDialog({ editor, onClose }: { editor: Editor; onClos
   }
 
   const finish = () => {
+    const pointerId = dragging.current
     dragging.current = null
     lastPointer.current = null
+    setGestureMode(null)
+    if (pointerId !== null && svg.current?.hasPointerCapture?.(pointerId)) {
+      try { svg.current.releasePointerCapture(pointerId) } catch (error) { void error }
+    }
   }
 
   useLayoutEffect(() => {
-    if (readOnly) finish()
+    if (readOnly) {
+      finish()
+      setAltHeld(false)
+      setSelected([])
+      setHover(null)
+    }
   }, [readOnly])
+
+  useEffect(() => () => finish(), [])
+
+  const activeSelected = preview.value ? selected : []
 
   const commit = () => {
     if (editor.readOnly || !preview.value) return
@@ -134,9 +169,9 @@ export function ShapeBuilderDialog({ editor, onClose }: { editor: Editor; onClos
     }
     const created: string[] = []
     const result = editor.change(
-      mode === 'merge' ? '形状构建：合并区域' : '形状构建：删除区域',
+      activeMode === 'merge' ? '形状构建：合并区域' : '形状构建：删除区域',
       (draft) => {
-        created.push(...applyShapeBuilder(draft, preview.value!, selected, mode))
+        created.push(...applyShapeBuilder(draft, preview.value!, activeSelected, activeMode))
       },
       created,
     )
@@ -184,12 +219,14 @@ export function ShapeBuilderDialog({ editor, onClose }: { editor: Editor; onClos
               e.preventDefault()
               dragging.current = e.pointerId
               lastPointer.current = null
-              if (e.altKey) setMode('erase')
+              setAltHeld(e.altKey)
+              if (e.altKey) setGestureMode('erase')
               svg.current?.setPointerCapture?.(e.pointerId)
               sweep(e)
             }}
             onPointerMove={(e) => {
               if (dragging.current === e.pointerId && e.isPrimary !== false) {
+                setAltHeld(e.altKey)
                 const samples = e.nativeEvent.getCoalescedEvents?.() || []
                 for (const sample of samples) sweep(sample)
                 if (dragging.current === e.pointerId) sweep(e)
@@ -197,14 +234,12 @@ export function ShapeBuilderDialog({ editor, onClose }: { editor: Editor; onClos
             }}
             onPointerUp={(e) => {
               if (dragging.current !== e.pointerId) return
+              setAltHeld(e.altKey)
               if (e.isPrimary !== false) sweep(e)
               finish()
-              if (svg.current?.hasPointerCapture?.(e.pointerId)) {
-                svg.current.releasePointerCapture(e.pointerId)
-              }
             }}
-            onPointerCancel={e => { if (dragging.current === e.pointerId) finish() }}
-            onLostPointerCapture={e => { if (dragging.current === e.pointerId) finish() }}
+            onPointerCancel={e => { if (dragging.current === e.pointerId) { setAltHeld(false); finish() } }}
+            onLostPointerCapture={e => { if (dragging.current === e.pointerId) { setAltHeld(false); finish() } }}
             onPointerLeave={() => setHover(null)}
           >
             {preview.value?.regions.map((r) => (
@@ -214,12 +249,12 @@ export function ShapeBuilderDialog({ editor, onClose }: { editor: Editor; onClos
                 role="button"
                 tabIndex={0}
                 aria-label={shapeRegionLabel(r.id, locale)}
-                aria-pressed={selected.includes(r.id)}
+                aria-pressed={activeSelected.includes(r.id)}
                 d={networkD(r.network)}
                 fillRule="evenodd"
                 fill={
-                  selected.includes(r.id)
-                    ? mode === 'erase'
+                  activeSelected.includes(r.id)
+                    ? activeMode === 'erase'
                       ? '#fda4af'
                       : '#93c5fd'
                     : hover === r.id
@@ -244,7 +279,7 @@ export function ShapeBuilderDialog({ editor, onClose }: { editor: Editor; onClos
             ))}
           </svg>
           <p role="status">
-            {shapeSelectionSummary(selected.length, preview.value?.regions.length || 0, locale)}
+            {shapeSelectionSummary(activeSelected.length, preview.value?.regions.length || 0, locale)}
           </p>
           {(preview.error || error) && <p role="alert">{tr(preview.error || error)}</p>}
         </div>
@@ -254,19 +289,19 @@ export function ShapeBuilderDialog({ editor, onClose }: { editor: Editor; onClos
               <span>{tr('操作')}</span>
               <AppSelect
                 disabled={readOnly} ariaLabel={tr('操作')}
-                value={mode}
+                value={activeMode}
                 options={[
                   { value: 'merge', label: tr('合并所选区域') },
                   { value: 'erase', label: tr('删除所选区域') },
                 ]}
-                onChange={next => setMode(next as ShapeBuilderMode)}
+                onChange={next => { setGestureMode(null); setMode(next as ShapeBuilderMode) }}
               />
             </label>
             <button type="button" disabled={readOnly} onClick={() => setSelected([])}>{tr('清除选择')}</button>
           </div>
           <div className="dialog-footer-end">
             <button type="button" onClick={onClose}>{tr('取消')}</button>
-            <button type="button" className="primary" disabled={readOnly || !selected.length || !preview.value} onClick={commit}>
+            <button type="button" className="primary" disabled={readOnly || !activeSelected.length || !preview.value} onClick={commit}>
               {tr('应用')}
             </button>
           </div>

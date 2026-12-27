@@ -1,5 +1,6 @@
 import { NumericDraftControl } from './NumericDraftControl'
 import { useInterfaceText } from './interface-preference'
+import { isPlainKey } from './modal-keyboard'
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { nudgePreference, validNudgeSettings } from './nudge-preference'
 
@@ -79,7 +80,7 @@ export function NudgeSettings({ onRegisterGuard }: { onRegisterGuard?: (guard: (
         }}
         onCompositionStart={() => { composing.current = true }} onCompositionEnd={() => { composing.current = false }}
         onBlur={() => { commit(false) }} onKeyDown={event => {
-          if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || composing.current) return
+          if (composing.current || !isPlainKey(event)) return
           if (event.key === 'Enter') { event.preventDefault(); if (!event.repeat) commit(false) }
           if (event.key === 'Escape') {
             const current = draftRef.current

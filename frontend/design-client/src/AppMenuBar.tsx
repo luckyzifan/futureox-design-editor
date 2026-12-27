@@ -173,7 +173,8 @@ export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, on
   useEffect(() => {
     if (!openId && !expanded) return
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+          event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
       event.preventDefault()
       event.stopPropagation()
       close(openId ?? menus[0].id)

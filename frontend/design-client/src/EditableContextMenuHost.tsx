@@ -117,14 +117,17 @@ export function deferBlurForEditableContextMenu(
 function editableTarget(target: EventTarget | null): EditableTarget | null {
   if (!(target instanceof Element)) return null
   if (target.closest('[data-canvas-text-editor]')) return null
-  const element = target.closest('input, textarea, [contenteditable=""], [contenteditable="true"]')
+  const element = target.closest('input, textarea, [contenteditable]')
   if (!element) return null
   if (element instanceof HTMLInputElement) {
     return TEXT_INPUT_TYPES.has((element.type || 'text').toLowerCase()) && !element.disabled ? element : null
   }
   if (element instanceof HTMLTextAreaElement) return element.disabled ? null : element
-  if (element instanceof HTMLElement && (element.isContentEditable ||
-      element.getAttribute('contenteditable') === '' || element.getAttribute('contenteditable') === 'true')) return element
+  if (element instanceof HTMLElement) {
+    const attr = element.getAttribute('contenteditable')?.toLowerCase()
+    if (attr === 'false') return null
+    if (element.isContentEditable || attr === '' || attr === 'true' || attr === 'plaintext-only') return element
+  }
   return null
 }
 

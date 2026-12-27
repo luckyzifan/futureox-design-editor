@@ -1,6 +1,7 @@
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Columns3, Eye, EyeOff, Grid3X3, Minus, Plus, Rows3, X } from 'lucide-react'
 import { ColorInput } from './ColorInput'
+import { useEditorReadOnly } from './editor-selectors'
 import { hasCanvasColorPicker } from './canvas-color-picker'
 import { FigmaLinkedStyleBadge, FigmaSharedStylePicker } from './FigmaSharedStylePicker'
 import { beginSharedStyleEdit, detachEditedSharedStyles } from './inspector-style-edit'
@@ -115,13 +116,16 @@ export function LayoutGuidePanel({ editor, frame, frames, ids, compact = false }
   const firstSignature = targetFrames.length > 1 ? JSON.stringify(firstGrids) : ''
   const mixed = targetFrames.length > 1 && targetFrames.some(item => JSON.stringify(frameGrids(item)) !== firstSignature)
   const grids = mixed ? [] : firstGrids
-  const doc = editor.state.doc
+  const readOnly = useEditorReadOnly(editor)
+  const doc = useSyncExternalStore(editor.subscribe, () => editor.state.doc)
+  const page = useSyncExternalStore(editor.subscribe, () => editor.state.page)
   const parents = editor.parentMap(doc)
   const protectedScope = createProtectedNodeScope(doc, parents)
   const checkedIds = [...new Set([...targetFrames.map(item => item.id), ...ids])]
   const editingDisabled =
+    readOnly ||
     editor.readOnly ||
-    isProtectedPage(doc, editor.state.page) ||
+    isProtectedPage(doc, page) ||
     checkedIds.some(
       id =>
         isEffectivelyLocked(doc, id, parents) ||

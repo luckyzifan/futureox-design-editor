@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
 import type { VariableKind } from './design-system'
 import { interfacePreference, useInterfacePreferences, type UiMode } from './interface-preference'
@@ -116,11 +117,14 @@ export function PropertyVariableSlot({ editor, nodeId, nodeIds, path, additional
   const slotRef = useRef<HTMLDivElement>(null)
   const opener = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
-  const doc = editor.state.doc
+  const readOnly = useEditorReadOnly(editor)
+  const doc = useSyncExternalStore(editor.subscribe, () => editor.state.doc)
+  const page = useSyncExternalStore(editor.subscribe, () => editor.state.page)
+  void page
   const targetIds = nodeIds && nodeIds.length ? nodeIds : [nodeId]
   const targets = targetIds.map(id => doc.nodes[id]).filter((item): item is DesignNode => !!item)
   const node = targets[0]
-  const editBlocked = targetsEditBlocked(editor, targetIds, uiMode)
+  const editBlocked = readOnly || targetsEditBlocked(editor, targetIds, uiMode)
   const pickerOpen = open && !editBlocked
   useEffect(() => {
     if (editBlocked && open) {

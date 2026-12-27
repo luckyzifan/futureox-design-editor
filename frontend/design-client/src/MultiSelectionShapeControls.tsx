@@ -13,8 +13,13 @@ const CORNER_CAPTIONS = ['⌜', '⌝', '⌟', '⌞'] as const
 
 type MultiUpdate = (label: string, change: (node: DesignNode, units: PropertyUnitReader) => void) => void
 
+function canSmoothNode(node: DesignNode, sketch: boolean) {
+  return !sketch || !node.cornerStyles || node.cornerStyles.some(style => style === null)
+}
+
 function setSmoothing(node: DesignNode, value: number, sketch: boolean) {
   if (sketch) {
+    if (!canSmoothNode(node, sketch)) return
     delete node.autoCorners
     if (!node.cornerStyles) delete node.cornerStyle
   }
@@ -66,7 +71,9 @@ export function MultiSelectionCornerControls({
   const styleLabels = locale === 'en'
     ? { auto: 'Auto', rounded: 'Rounded', smooth: 'Smooth', angled: 'Angled', 'inside-square': 'Inside Square', 'inside-arc': 'Inside Arc' }
     : { auto: '自动', rounded: '圆角', smooth: '平滑', angled: '成角度的', 'inside-square': '内直角', 'inside-arc': '内弧' }
+  const smoothingDisabled = sketch && nodes.every(node => !canSmoothNode(node, sketch))
   const smoothingField = <MixedNumberField
+    disabled={smoothingDisabled}
     historyLabel="圆角平滑 %"
     diagnosticFamily={2}
     unit="percent"
@@ -139,6 +146,7 @@ export function MultiSelectionCornerControls({
             update('更改圆角样式', node => {
               delete node.cornerStyles
               if (value === 'auto') {
+                delete node.cornerStyle
                 node.autoCorners = true
                 return
               }

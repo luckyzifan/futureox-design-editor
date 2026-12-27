@@ -7,7 +7,7 @@ import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 import { applyFrameSizePreset, createPresetFrame, filterFramePresets, frameCategories, sketchFrameCategories, useCustomFramePresets, validFrameSize, type FrameCategory } from './frame-presets'
-import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { isPlainKey, modalBackdropProps, modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { AppSelect } from './AppSelect'
 import './frame-presets.css'
 
@@ -48,7 +48,7 @@ export function FramePresetPanel({editor,onClose,intent='create'}:{editor:Editor
   const categories: Record<string, string> = customPresets.length ? { ...baseCategories, custom: sketch ? '自定义' : 'Custom' } : baseCategories
   const activeCategory = Object.hasOwn(categories, category) ? category : 'all'
   const presets = filterFramePresets(query, activeCategory, uiMode)
-  return createPortal(<div className="frame-preset-backdrop" ref={backdrop} onPointerDown={e => {e.stopPropagation(); if(e.target===e.currentTarget) onClose()}} onWheel={e => e.stopPropagation()}>
+  return createPortal(<div className="frame-preset-backdrop" ref={backdrop} {...modalBackdropProps(onClose)} onWheel={e => e.stopPropagation()}>
     <section role="dialog" aria-modal="true" aria-label={title} className="frame-preset-panel" ref={dialog} onKeyDown={e => modalKeyDown(e,onClose)}>
       <header>
         <strong>{title}</strong>
@@ -57,7 +57,7 @@ export function FramePresetPanel({editor,onClose,intent='create'}:{editor:Editor
       <div className="frame-preset-body">
         <div className="frame-preset-toolbar">
           <input ref={search} aria-label={text('搜索画板预设')} placeholder={text('搜索名称或尺寸')} value={query} onChange={e=>setQuery(e.target.value)}
-            onKeyDown={e=>{ if(e.key==='ArrowDown' && presets.length){e.preventDefault(); dialog.current?.querySelector<HTMLButtonElement>('.frame-preset-list button')?.focus()} }}/>
+            onKeyDown={e=>{ if(isPlainKey(e) && e.key==='ArrowDown' && presets.length){const first=dialog.current?.querySelector<HTMLButtonElement>('.frame-preset-list button:not(:disabled)'); if(first){e.preventDefault(); first.focus()}} }}/>
           <AppSelect<FrameCategory | 'custom' | 'all'>
             ariaLabel={text('预设分类')}
             value={activeCategory}

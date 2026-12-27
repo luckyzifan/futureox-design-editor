@@ -52,6 +52,7 @@ function normalizeMatrixZeros(matrix: Matrix): Matrix {
 }
 
 function paintChangesOnMirror(paint: Paint, axis: FlipAxis): boolean {
+  if (paint.kind === 'solid') return false
   if (paint.transform) {
     const next = normalizeMatrixZeros(multiply(mirrorUvMatrix(axis), paint.transform))
     return next.some((value, index) => value !== paint.transform?.[index])
@@ -81,6 +82,7 @@ function paintChangesOnMirror(paint: Paint, axis: FlipAxis): boolean {
 }
 
 function mirrorPaint(paint: Paint, axis: FlipAxis): boolean {
+  if (paint.kind === 'solid') return false
   if (paint.transform) {
     const next = normalizeMatrixZeros(multiply(mirrorUvMatrix(axis), paint.transform))
     const changed = next.some((value, index) => value !== paint.transform?.[index])
@@ -568,7 +570,7 @@ export function mirrorAutoLayoutNode(node: DesignNode, axis: FlipAxis, doc?: Des
       layout.sketchWrapAlignment = layout.sketchWrapAlignment === 'start' ? 'end' : 'start'
     for (const id of node.children) {
       const child = doc?.nodes[id]
-      if (!child?.sizing?.alignSelf) continue
+      if (!child?.sizing?.alignSelf || child.sizing.absolute) continue
       child.sizing = { ...child.sizing, alignSelf: swapStartEnd(child.sizing.alignSelf) as typeof child.sizing.alignSelf }
     }
   }

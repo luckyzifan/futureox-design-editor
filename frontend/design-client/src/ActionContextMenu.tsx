@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { createPortal } from 'react-dom'
 import { clampContextMenu } from './canvas-menu-model'
 import { useInterfacePreferences } from './interface-preference'
+import { isPlainKey } from './modal-keyboard'
 import { useBodyOverlayPresence } from './workspace-body-state'
 
 function hasOpenPopoverHost(returnFocus?: HTMLElement | null): boolean {
@@ -96,13 +97,14 @@ export function ActionContextMenu({ point, label, className, returnFocus, onClos
       event.stopPropagation()
       if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
       if (event.key === 'Escape') {
+        if (!isPlainKey(event)) return
         event.preventDefault()
         restore.current = true
         close.current()
         return
       }
       if (event.key === 'Tab') { close.current(); return }
-      if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
+      if (!isPlainKey(event) || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
       event.preventDefault()
       const items = [...event.currentTarget.querySelectorAll<HTMLElement>('[role^="menuitem"]:not(:disabled)')]
       if (!items.length) return
