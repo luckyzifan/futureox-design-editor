@@ -110,6 +110,7 @@ import { RenderLaneStates, type RenderLaneName } from './render-lane-state'
 import { loadKernelResources } from './kernel-resources'
 import { preparedTileCanFill, preparedTileContinuation } from './prepared-tile-fallback'
 import { reuseExactSceneSources } from './gpu/exact-scene-reuse'
+import { validRepairPlan, visibleCommitTiles } from './windows-commit-tiles'
 import { PrepareAhead } from './prepare-ahead'
 import { fixedSketchMaskWindow } from './interaction-scene-bounds'
 import { withResidentPose } from './gpu/resident-pose-frame'
@@ -2728,7 +2729,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
       // whether the last displayed pose is exactly the patch being committed.
       let paintDamage: PaintDamage | undefined
       let priorRepairOwner: object | undefined
-      let canonicalOpticalDamage = false, filteredEdit = false
+      let canonicalOpticalDamage = false, filteredEdit = false, earlyCommitLeaf = false
       let inverseTileHistory: typeof canonicalTileHistory
 
       let bitmapViewportCommit = false
@@ -2979,6 +2980,8 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
           // An affine edit also needs both expanded stroke outlines.
           const synchronizedPixels=!wasDeferred&&!!actualBefore&&actualBefore===priorAuthoredDocument
           const nativeDamage = damage.analyticDisplayDamage
+          earlyCommitLeaf = requestAnalyticDamage && edited.length === 1 && !!edited[0] && !edited[0].children.length &&
+            (edited[0].kind === 'text' && canonicalOpticalDamage || edited[0].effects.some(fx => fx.visible && fx.kind === 'background-blur'))
           if (canonicalOpticalDamage && requestAnalyticDamage && synchronizedPixels &&
               Array.isArray(nativeDamage?.direct) && Array.isArray(nativeDamage.reads)) {
             paintDamage.nativeDisplay = analyticDisplayDamage(nativeDamage.direct, nativeDamage.reads, renderOptions.view)
@@ -3615,31 +3618,24 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 }
               }
             }
-            if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
-                import.meta.env.VITE_DESIGN_CANONICAL_TILE_POSE_SOURCE !== '0' &&
-                !tileViewport.length && Array.isArray(canonicalRepairTiles) && canonicalRepairTiles.length > 0 && canonicalRepairTiles.length <= 64 &&
+            const repairCandidates = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
+                !tileViewport.length && validRepairPlan(canonicalRepairTiles, renderOptions.view.zoom, tileSide) &&
                 channel === 'canvas' && renderIntent === 'canvas' && backend === 'webgpu' &&
                 renderOptions.rasterProfile === 'analytic' && !request.debug && !request.sourceSnapshot &&
                 !request.readback && !request.png && !exportFormat && !canvasDisplayFilters && !canvasMath &&
                 !canvasImageSource && !canvasMaterialSource && !canvasTentRadius && !renderOptions.pixelPreview &&
-                !renderOptions.grid && !renderOptions.checkerboard && !renderOptions.animation && !executionPolicy.hdrCompositing &&
+                !renderOptions.grid && !renderOptions.checkerboard && !renderOptions.animation && !executionPolicy.hdrCompositing ? canonicalRepairTiles : undefined
+            let inlineDelivered = false
+            if (repairCandidates && import.meta.env.VITE_DESIGN_CANONICAL_TILE_POSE_SOURCE !== '0' &&
                 canonicalTileRepair && canonicalTileRepair.pageId === renderOptions.pageId &&
-                canonicalTileRepair.after === kernel.contentIdentity &&
-                gpu?.driver?.beginViewportRepair && poseSession?.boundedLeaf &&
+                canonicalTileRepair.after === kernel.contentIdentity && gpu?.driver?.beginViewportRepair && poseSession?.boundedLeaf &&
                 poseSession.scene.interactionSelection?.[0] === canonicalTileRepair.node &&
                 canonicalTileRepair.damage.zoom === renderOptions.view.zoom &&
-                canonicalTileRepair.damage.x === renderOptions.view.x &&
-                canonicalTileRepair.damage.y === renderOptions.view.y &&
-                canonicalRepairTiles.every(t =>
-                  [t.x, t.y, t.width, t.height].every(Number.isSafeInteger) &&
-                  t.width >= 1 && t.height >= 1 && t.width <= tileSide && t.height <= tileSide &&
-                  Number.isFinite(t.zoom) && t.zoom === renderOptions.view.zoom &&
-                  [t.phaseX ?? 0, t.phaseY ?? 0].every(p => Number.isFinite(p) && p >= 0 && p < 1) &&
-                  typeof t.key === 'string' && t.key.length <= 256)) {
+                canonicalTileRepair.damage.x === renderOptions.view.x && canonicalTileRepair.damage.y === renderOptions.view.y) {
               const repairPlan = canonicalTileRepair, repairDriver = gpu.driver
-              for (let tileIndex = 0; tileIndex < canonicalRepairTiles.length; tileIndex++) {
+              for (let tileIndex = 0; tileIndex < repairCandidates.length; tileIndex++) {
                 if (admitAction(liveChoice(false)) === 'cancel') throw new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
-                const tile = canonicalRepairTiles[tileIndex]
+                const tile = repairCandidates[tileIndex]
                 const tileOptions = { ...renderOptions, view: { ...renderOptions.view, zoom: tile.zoom } }
                 const crop = { x: tile.x + Math.floor(renderOptions.view.x), y: tile.y + Math.floor(renderOptions.view.y), width: tile.width, height: tile.height }
                 const origin = { x: crop.x, y: crop.y }
@@ -3658,6 +3654,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                     tileOptions.view, crop.width, crop.height, repairRegion, origin, repairParts, true)
                   const id = lease?.finish(pose.id, pose)
                   if (id) {
+                    inlineDelivered = true
                     if (heldCanvasViewport && heldCanvasViewport.commitId === request.id) heldCanvasViewport.published = true
                     terminalDiagnostics.record('cache', { reasonCode: 975, requestId: request.id, tileIndex })
                     self.postMessage({
@@ -3710,10 +3707,16 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
             // One prepare guard shared by every tile of this request: the
             // kernel caches the flattened-geometry phase per camera, so the
             // whole-document walk happens once instead of once per tile.
-            let prepareViewport = tilePrepareViewport(tileViewport, renderOptions.view, requestedPrepareViewport)
+            const earlyTiles = repairCandidates && !inlineDelivered && coldStartProgramsEnabled() && request.documentPatch &&
+              executionPolicy.desktopFullMath && priorRepairOwner && paintDamage && earlyCommitLeaf &&
+              tileOwner && tileOwner.documentId === laneState.synchronizedInteractionDocument?.id && !request.referenceGpu &&
+              !wholeViewportCommit && !coverageTiles && !requestedPrepareViewport && !tileFillPriorities && !renderOptions.exportRegion
+              ? visibleCommitTiles(repairCandidates, paintDamage, renderOptions.view, renderOptions.width, renderOptions.height) : undefined
+            const batchTiles = earlyTiles ?? tileViewport
+            let prepareViewport = tilePrepareViewport(batchTiles, renderOptions.view, requestedPrepareViewport)
             const sharedSourcePrepare=renderOptions.gpuDensePaint===true&&laneState.loadedNodeCount<=32768&&
               !!requestedPrepareViewport&&requestedPrepareViewport.w*requestedPrepareViewport.h<=8_388_608
-            const singleVisibleTile=tileViewport.length===1&&tileViewport[0].prefetch!==true
+            const singleVisibleTile=batchTiles.length===1&&batchTiles[0].prefetch!==true
             const localPrepare=!sharedSourcePrepare&&localDisplayPrepareScope(laneState.loadedNodeCount,renderOptions.view.zoom,displayBackpressure,singleVisibleTile)
             const prepareForTile=(tile:RasterTile)=>tileLocalPrepareViewport(tile,renderOptions.view,prepareViewport,localPrepare)
             let hits = 0, certifiedHits = 0,
@@ -3731,7 +3734,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
             // resource/camera/prepare batch. Never taken from the request or
             // serialized native packet, and never shared with another job.
             const filterBatchLease = {}
-            const order = new FilterTileOrder(tileViewport, tileFillPriorities, {
+            const order = new FilterTileOrder(batchTiles, tileFillPriorities, {
               x: -renderOptions.view.x / renderOptions.view.zoom, y: -renderOptions.view.y / renderOptions.view.zoom,
               width: renderOptions.width / renderOptions.view.zoom, height: renderOptions.height / renderOptions.view.zoom,
             })
@@ -3809,7 +3812,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 // Foreground neighboring crops can share the receiver's
                 // acknowledged curve blocks on the same preparation scope.
                 const reuseTileCurves = kernel.canPrepareConcurrently && !tile.prefetch &&
-                  tileViewport.length > 1 &&
+                  batchTiles.length > 1 &&
                   channel === 'canvas' && backend === 'webgpu' && executionPolicy?.desktopDisplay &&
                   !request.readback && !request.png && !request.referenceGpu && !exportFormat && !renderOptions.exportRegion
                 const ordinary = () => {
@@ -3865,9 +3868,9 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               finally { if (tilePreparation) canvasTilePreparations.delete(tilePreparation) }
               return { bytes, ms: performance.now() - at, tile, packetOptions, demand, parts }
             }
-            try { for (let tileOrderIndex = 0; tileOrderIndex < tileViewport.length; tileOrderIndex++) {
+            try { for (let tileOrderIndex = 0; tileOrderIndex < batchTiles.length; tileOrderIndex++) {
               const tileIndex = order.indexAt(tileOrderIndex)
-              const tile = tileViewport[tileIndex] as RasterTile
+              const tile = batchTiles[tileIndex] as RasterTile
               let undelivered: { bitmap?: ImageBitmap; gpuTile?: number } | undefined
               let nextColumnPlan: { index: number | undefined; changed: boolean; deltaY: number } | undefined
               let repair: ReturnType<NonNullable<Driver['beginViewportRepair']>>
@@ -3942,7 +3945,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               // early and two-ahead calls are skipped when it is allowed.
               const speculate = (position: number) => {
                 const index = order.indexAt(position)
-                const target = index === undefined ? undefined : tileViewport[index] as RasterTile
+                const target = index === undefined ? undefined : batchTiles[index] as RasterTile
                 if (!target || ahead.pendingIndex === index || aheadFar?.pendingIndex === index ||
                     target.prefetch || !current() || !kernel.canPrepareConcurrently ||
                     import.meta.env.VITE_DESIGN_PREPARE_PIPELINE === '0' ||
@@ -4044,7 +4047,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 cameraFallback = preparedChoice === 'cover-gap'
                 // The last neighbour cannot be reordered. Start its one CPU
                 // packet before decode, including when this witness hits.
-                const fixed = !allowFilterOrder || !tileFillPriorities || tileOrderIndex + 2 === tileViewport.length
+                const fixed = !allowFilterOrder || !tileFillPriorities || tileOrderIndex + 2 === batchTiles.length
                 if (parallelTileCompile && !allowFilterOrder || fixed && coldStartProgramsEnabled() &&
                     channel === 'canvas' && renderIntent === 'canvas' && !request.readback && !request.png && !exportFormat &&
                     backend === 'webgpu' && !wantsReference && !executionPolicy.hdrCompositing) speculate(tileOrderIndex + 1)
@@ -4283,7 +4286,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               // current resources merely to restore an obsolete canvas owner.
               // The next queued tile may still be the uncovered pan strip.
               const following = order.indexAt(tileOrderIndex + 1)
-              if (abandonStaleBatch(following === undefined ? undefined : tileViewport[following] as RasterTile))
+              if (abandonStaleBatch(following === undefined ? undefined : batchTiles[following] as RasterTile))
                 throw new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
               selectLane(channel)
               if (settingsJson !== colorKey || preference !== requestPreference || referenceGpu !== wantsReference || solidBatchGpu !== wantsBatch) {
