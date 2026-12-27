@@ -1,6 +1,8 @@
-// Audit the project MIT text, workspace crate metadata, frontend packages,
+// Audit the project AGPL text, workspace crate metadata, frontend packages,
 // and the licenses already written on vendored crates. This does not relicense
 // third-party code or change repository visibility.
+import { createHash } from 'node:crypto'
+import { AGPL_SHA256, LEGACY_LICENSE_PATH, MIT_SHA256, PROJECT_LICENSE } from './lib/project-license.mjs'
 import { isMainScript } from './lib/invoked.mjs'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
@@ -23,7 +25,8 @@ function quotedLicense(root, relative) {
 }
 
 export function inspectLicenseCoverage(root) {
-  const license = readFileSync(path.join(root, 'LICENSE'), 'utf8')
+  const digest = file => createHash('sha256').update(readFileSync(path.join(root, file))).digest('hex')
+  const notice = readFileSync(path.join(root, 'NOTICE'), 'utf8')
   const workspace = readFileSync(path.join(root, 'design-studio/Cargo.toml'), 'utf8')
   const members = (workspace.match(/^members\s*=\s*\[([^\]]+)\]/m)?.[1] ?? '')
     .split(',')
@@ -38,31 +41,36 @@ export function inspectLicenseCoverage(root) {
     package: relative,
     license: JSON.parse(readFileSync(path.join(root, relative), 'utf8')).license ?? null,
   }))
-  const vendors = [
-    { crate: 'vendor/moxcms', license: quotedLicense(root, 'vendor/moxcms/Cargo.toml') },
-    { crate: 'vendor/flo_curves', license: quotedLicense(root, 'vendor/flo_curves/Cargo.toml') },
-    { crate: 'vendor/ttf-parser', license: quotedLicense(root, 'vendor/ttf-parser/Cargo.toml') },
-  ]
+  const upstream = new Map([
+    ['vendor/moxcms', 'BSD-3-Clause OR Apache-2.0'],
+    ['vendor/flo_curves', 'Apache-2.0'],
+    ['vendor/ttf-parser', 'MIT OR Apache-2.0'],
+  ])
+  const vendors = [...upstream.keys()].map(crate => ({
+    crate, license: quotedLicense(root, `${crate}/Cargo.toml`),
+  }))
   const problems = []
-  if (!/^MIT License\r?\n/.test(license)) problems.push('root LICENSE is not the MIT text')
-  if (!license.includes('Copyright (c) 2026 Cookieboty and contributors')) problems.push('root copyright line changed')
-  if (!/^license\s*=\s*"MIT"$/m.test(workspace)) problems.push('workspace license is not MIT')
+  if (digest('LICENSE') !== AGPL_SHA256) problems.push('root LICENSE differs from the GNU AGPL v3 text')
+  if (digest(LEGACY_LICENSE_PATH) !== MIT_SHA256) problems.push('historical MIT notice changed')
+  if (!notice.includes('Copyright (c) 2026 Cookieboty and contributors')) problems.push('project copyright line changed')
+  if (!notice.split(/\r?\n/).includes(`SPDX-License-Identifier: ${PROJECT_LICENSE}`)) problems.push('incorrect project license notice')
+  if (workspace.match(/^license\s*=\s*"([^"]+)"$/m)?.[1] !== PROJECT_LICENSE) problems.push(`workspace license must be ${PROJECT_LICENSE}`)
   if (crates.length !== 20) problems.push(`expected 20 workspace crates, found ${crates.length}`)
   for (const crate of crates) {
-    if (!crate.workspace || crate.license) problems.push(`${crate.crate} must inherit workspace MIT and not set another license`)
+    if (!crate.workspace || crate.license) problems.push(`${crate.crate} must inherit workspace ${PROJECT_LICENSE} and not set another license`)
   }
   for (const item of packages) {
-    if (item.license !== 'MIT') problems.push(`${item.package} license is not MIT`)
+    if (item.license !== PROJECT_LICENSE) problems.push(`${item.package} license must be ${PROJECT_LICENSE}`)
   }
   for (const vendor of vendors) {
-    if (!vendor.license || vendor.license === 'MIT') problems.push(`${vendor.crate} must keep its own non-MIT license`)
+    if (vendor.license !== upstream.get(vendor.crate)) problems.push(`${vendor.crate} must keep its upstream license`)
   }
   return {
     schema: 1,
     issue: 87,
     classification: 'opensource_prep',
     confirmedRuntimeFault: false,
-    projectLicense: 'MIT',
+    projectLicense: PROJECT_LICENSE,
     copyright: 'Copyright (c) 2026 Cookieboty and contributors',
     appliesTo: 'Original Futureox Design code covered by the root LICENSE. Vendored crates, fonts, FFmpeg, and reference assets stay under their own texts.',
     crates,

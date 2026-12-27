@@ -253,7 +253,9 @@ test('staged desktop bundle (--bundle-dir) maps every shipped component 1:1 to i
   const appDir = path.join(tempRoot, 'futureox-desgin.app')
   await mkdir(path.join(appDir, 'Contents/Resources/project-license'), { recursive: true })
   await writeFile(path.join(appDir, 'Contents/Info.plist'), '<plist/>')
-  await copyFile(path.join(repoRoot, 'LICENSE'), path.join(appDir, 'Contents/Resources/project-license/LICENSE'))
+  await mkdir(path.join(appDir, 'Contents/Resources/project-license/LICENSES'), { recursive: true })
+  for (const name of ['LICENSE', 'NOTICE', 'LICENSES/MIT.txt'])
+    await copyFile(path.join(repoRoot, name), path.join(appDir, 'Contents/Resources/project-license', name))
   await writeFile(path.join(appDir, 'Contents/Resources/app.asar'), asarFromFiles([
     { path: 'renderer/index.html', bytes: Buffer.from('<!doctype html>\n') },
   ]))

@@ -12,6 +12,7 @@
 // Historical counts are never substituted for live measurements, and a
 // repository-input scan is never presented as a signed OS release clearance.
 
+import { projectTerms } from './lib/project-license.mjs'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
@@ -40,6 +41,20 @@ const SHIPPED_RUST_CRATES = [
   'futureox-design-agent',
   'design-display-probe',
 ]
+
+function projectAttribution(root) {
+  const file = path.join(root, 'LICENSE')
+  if (!existsSync(file)) return null
+  const terms = projectTerms(sha256File(file).sha256)
+  const notices = []
+  for (const name of terms.paths) {
+    const full = path.join(root, name)
+    if (!existsSync(full)) return null
+    const { sha256, bytes } = sha256File(full)
+    notices.push({ path: name, exists: true, sha256, bytes })
+  }
+  return { license: terms.license, notices }
+}
 
 const LICENSE_FILE_RE = /^(license|licence|copying|notice|unlicense|copyright)(\b|[._-]|$)/i
 const WITHHELD_PUBLIC_PATHS = new Set([
@@ -620,8 +635,7 @@ function scanRustAndVendorComponents(repoRoot, noticesDoc, { useCargoTree = true
 
   const distributedCrates = []
   const devOrUnusedCrates = []
-  const projectLicenseFull = path.join(repoRoot, 'LICENSE')
-  const projectLicenseDigest = existsSync(projectLicenseFull) ? sha256File(projectLicenseFull) : null
+  const project = projectAttribution(repoRoot)
 
   for (const pkg of lockPackages) {
     const isFirstParty = firstPartyNames.has(pkg.name) || pkg.name.startsWith('futureox-design-')
@@ -644,10 +658,8 @@ function scanRustAndVendorComponents(repoRoot, noticesDoc, { useCargoTree = true
     let license = treeCrates?.get(pkg.id)?.license ?? null
 
     if (isFirstParty) {
-      license = 'MIT'
-      if (projectLicenseDigest) {
-        noticeFiles = [{ path: 'LICENSE', exists: true, sha256: projectLicenseDigest.sha256, bytes: projectLicenseDigest.bytes }]
-      }
+      license = project?.license ?? null
+      noticeFiles = project?.notices ?? []
     } else {
       noticeFiles = collectLicenseFilesInDir(repoRoot, cargoNoticeDir)
       if (!noticeFiles.length && isVendored) {
@@ -681,7 +693,7 @@ function scanRustAndVendorComponents(repoRoot, noticesDoc, { useCargoTree = true
       : isMentionedInNotices(noticesDoc, [pkg.name, 'third-party-notices/cargo'])
 
     let status = 'mapped'
-    if (!isFirstParty && noticeFiles.length === 0) {
+    if (noticeFiles.length === 0) {
       status = 'missing_notice'
       failures.push({ kind: 'rust_crate', id: pkg.id, reason: 'missing_notice_file' })
     } else if (!isFirstParty && isVendored && !isMentionedInNotices(noticesDoc, [pkg.name])) {
@@ -983,8 +995,7 @@ function scanFontsAndIcons(repoRoot, noticesDoc, failures, warnings) {
   }
 
   const icons = []
-  const projectLicenseFull = path.join(repoRoot, 'LICENSE')
-  const projectLicenseDigest = existsSync(projectLicenseFull) ? sha256File(projectLicenseFull) : null
+  const project = projectAttribution(repoRoot)
   const desktopPkgPath = path.join(repoRoot, 'frontend/design-desktop/package.json')
   const projectVersion = existsSync(desktopPkgPath) ? (JSON.parse(readFileSync(desktopPkgPath, 'utf8')).version ?? null) : null
   for (const relRoot of ['frontend/design-client/public/branding', 'frontend/design-desktop/assets/branding']) {
@@ -1004,12 +1015,12 @@ function scanFontsAndIcons(repoRoot, noticesDoc, failures, warnings) {
         source: 'docs/BRANDING.md',
         sha256: digest.sha256,
         bytes: digest.bytes,
-        license: 'MIT',
-        noticeFiles: projectLicenseDigest ? [{ path: 'LICENSE', sha256: projectLicenseDigest.sha256, bytes: projectLicenseDigest.bytes, exists: true }] : [],
+        license: project?.license ?? null,
+        noticeFiles: project?.notices ?? [],
         mentionedInThirdPartyNotices: true,
-        status: projectLicenseDigest ? 'mapped' : 'missing_notice',
+        status: project ? 'mapped' : 'missing_notice',
       })
-      if (!projectLicenseDigest) {
+      if (!project) {
         failures.push({ kind: 'icon', id: repoRel, reason: 'missing_project_license' })
       }
     }
@@ -1298,8 +1309,7 @@ export function generateReleaseNoticeManifest({
     if (digest && !knownByHash.has(digest)) knownByHash.set(digest, label)
   }
   if (noticesDocument.sha256) remember(noticesDocument.sha256, noticesDocument.path)
-  const rootLicensePath = path.join(root, 'LICENSE')
-  if (existsSync(rootLicensePath)) remember(sha256File(rootLicensePath).sha256, 'LICENSE')
+  for (const record of projectAttribution(root)?.notices ?? []) remember(record.sha256, record.path)
   for (const item of [...js.distributed, ...js.referenceImplementations, ...rust.distributedCrates, ...rust.vendoredComponents, ...assets.fonts, ...assets.icons]) {
     if (item.sha256) remember(item.sha256, item.id)
     for (const notice of item.noticeFiles ?? []) {

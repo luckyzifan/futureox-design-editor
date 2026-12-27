@@ -4,7 +4,7 @@
   "notices": {
     "project-mit": {
       "license": "MIT",
-      "repoPath": "LICENSE",
+      "repoPath": "LICENSES/MIT.txt",
       "sha256": "93d12ad55771e65d422db6171a02bfbe6e53e1209a6ce790a7f3915f0f31cf29"
     },
     "moxcms-bsd": {

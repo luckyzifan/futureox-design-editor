@@ -1,8 +1,10 @@
 # Third-party notices and release status
 
-Futureox Design's original code is licensed under the MIT License; see
-[LICENSE](LICENSE). This inventory preserves third-party terms; it does not
-relicense third-party work or certify the complete distribution for release.
+Futureox Design is licensed under [GNU AGPL version 3 only](LICENSE)
+(`AGPL-3.0-only`). The [project notice](NOTICE) identifies the
+[previous MIT terms](LICENSES/MIT.txt) for incorporated portions.
+This inventory preserves third-party terms. It does not relicense third-party
+work or certify the complete distribution for release.
 
 Full license texts are shipped in `frontend/design-client/public/licenses/`, copied
 to production renderer `licenses/` by the build. `inventory.json` records installed
@@ -76,7 +78,7 @@ Installed development packages (`vite`, `vitest`, `typescript`, `postcss`, `jsdo
 
 For historical published `v0.0.0.1` installers that predated in-package notice staging, `node frontend/design-desktop/scripts/release-notice-companion.mjs` generates and verifies a detached companion notice set (`index.json` + deduplicated `notices/<sha256>`) bound to the exact installer, ASAR, WASM, and native binary digests. `color_quant` 1.1.0, `fax` 0.2.7, `gif` 0.14.2, `tiff` 0.11.3, and `weezl` 0.1.12 carry their crate-archive license files in `third-party-notices/cargo/`.
 
-The three `public/color-fixtures` images are synthetic output of `design-studio/crates/design-kernel/examples/color_assets.rs`. `PROVENANCE.json` records each file hash. The highlight images are project MIT text. `p3-red-icc.png` also embeds an ICC profile emitted by moxcms 0.9.1, whose BSD-3-Clause and Apache-2.0 texts ship with the package. `canvas-chrome-verify.html` and `sdf-shadow-verify.html` stay in the source tree and are withheld from the package: their shader text is a Figma transcription, and this repository does not have a redistribution license for it. See the release package note.
+The three `public/color-fixtures` images are synthetic output of `design-studio/crates/design-kernel/examples/color_assets.rs`. `PROVENANCE.json` records each file hash. The highlight images retain their [MIT grant](LICENSES/MIT.txt). `p3-red-icc.png` also embeds an ICC profile emitted by moxcms 0.9.1, whose BSD-3-Clause and Apache-2.0 texts ship with the package. `canvas-chrome-verify.html` and `sdf-shadow-verify.html` stay in the source tree and are withheld from the package: their shader text is a Figma transcription, and this repository does not have a redistribution license for it. See the release package note.
 
 Reference fixtures are excluded from production assets, but remain in the source
 repository and tests. Source publication still requires their ownership/permission

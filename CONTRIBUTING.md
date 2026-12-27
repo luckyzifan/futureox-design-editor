@@ -6,6 +6,10 @@ Thank you for helping build Futureox Design. Code, design feedback, reproduction
 
 Keep discussions respectful, specific, and focused on the problem and improvements.
 
+## Contribution license
+
+Submit original changes under [GNU AGPL version 3 only](LICENSE) (`AGPL-3.0-only`). By contributing, you confirm that you have the right to submit the changes under those terms. Identify any separately licensed material and preserve its notices. See [license coverage](docs/LICENSE_COVERAGE.md).
+
 ## Finding a starting point
 
 - Check existing [open issues](https://github.com/luckyzifan/futureox-design-editor/issues) to avoid duplicate reports.

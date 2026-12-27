@@ -1,4 +1,5 @@
 // Generate detached notices for the actual installers described by one published release.
+import { projectTerms } from '../../../scripts/lib/project-license.mjs'
 import { isMainScript } from '../../../scripts/lib/invoked.mjs'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
@@ -201,13 +202,18 @@ function componentSupplement(component, context) {
   if (component.gap === 'electron_runtime_incomplete' && component.kind === 'electron') return electron()
   if (component.gap === 'project_license_not_in_package') {
     const license = source('LICENSE')
+    const terms = projectTerms(license.sha256)
+    const notices = () => terms.paths.map(name => {
+      const file = source(name)
+      return save(file, file.sha256)
+    })
     if (component.kind === 'icon') {
       const input = report.icons.find((icon) => icon.traceable && icon.sha256 === component.sha256)
       if (!input || source(input.path).sha256 !== component.sha256) return
       return {
-        license: input.license,
+        license: terms.license,
         source: input.path,
-        notices: [save(license, license.sha256)],
+        notices: notices(),
         evidence: { sourceCommit: license.revision, assetSha256: component.sha256, provenance: input.source },
       }
     }
@@ -215,13 +221,13 @@ function componentSupplement(component, context) {
     if (
       ['native', 'wasm'].includes(component.kind) &&
       crate?.source === 'path' &&
-      crate.license === 'MIT' &&
+      crate.license === terms.license &&
       report.publishedRuntime.matchedFiles.includes(component.packagePath)
     ) {
       return {
         license: crate.license,
         source: crate.id,
-        notices: [save(license, license.sha256)],
+        notices: notices(),
         evidence: { sourceCommit: license.revision, packageArtifactSha256: component.sha256 },
       }
     }
@@ -360,13 +366,16 @@ export function writePublishedNoticeSet({
         if (f.role === 'verification-page') {
           const pathInSource = 'frontend/design-client/public/' + path.posix.basename(f.path)
           if (existsSync(path.join(sourceRoot, pathInSource)) && source(pathInSource).sha256 === f.sha256) {
-            const license = source('LICENSE')
+            const terms = projectTerms(source('LICENSE').sha256)
             return {
               ...row,
               source: pathInSource,
               sourceCommit: verification.sourceCommit,
-              license: 'MIT',
-              notices: [save(license, license.sha256)],
+              license: terms.license,
+              notices: terms.paths.map(name => {
+                const file = source(name)
+                return save(file, file.sha256)
+              }),
             }
           }
         }

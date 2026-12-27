@@ -3,6 +3,7 @@
 // When an Electron packager directory is supplied, the distributed inventory is
 // read from those bytes. Lockfiles only attribute version, source, and license.
 // A missing signed installer stays not_closed.
+import { projectTerms } from '../../../scripts/lib/project-license.mjs'
 import { isMainScript } from '../../../scripts/lib/invoked.mjs'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
@@ -260,9 +261,15 @@ function isFirstPartyCrate(crate) {
   return crate.name.startsWith('futureox-design-') || crate.name === 'splash-glyph' || crate.name === 'design-display-probe'
 }
 
+function projectAttribution(root) {
+  const license = noticeRecord(root, 'LICENSE')
+  const terms = projectTerms(license.sha256)
+  return { license: terms.license, notices: terms.paths.map(name => name === 'LICENSE' ? license : noticeRecord(root, name)) }
+}
+
 function crateNotices(root, crate) {
   if (isFirstPartyCrate(crate)) {
-    return [noticeRecord(root, 'LICENSE')]
+    return projectAttribution(root).notices
   }
   // The release package copies third-party-notices, not the vendor tree.
   // A version directory is the notice for that version. Identical text in
@@ -581,7 +588,7 @@ function sourceHashes(root) {
 function buildFontsAndPublic(root) {
   const publicDir = path.join(root, 'frontend/design-client/public')
   const expected = sourceHashes(root)
-  const projectLicense = noticeRecord(root, 'LICENSE')
+  const attribution = projectAttribution(root)
   const projectVersion = JSON.parse(readFileSync(path.join(root, 'frontend/design-desktop/package.json'), 'utf8')).version ?? null
   const fonts = []
   const icons = []
@@ -628,8 +635,7 @@ function buildFontsAndPublic(root) {
         version: projectVersion,
         sha256: digest,
         source: 'docs/BRANDING.md',
-        license: 'MIT',
-        notices: [projectLicense],
+        ...attribution,
         distribution: 'renderer_package_input',
         traceable: true,
         thirdParty: false,
@@ -647,15 +653,14 @@ function buildFontsAndPublic(root) {
       version: projectVersion,
       sha256: sha256File(file),
       source: 'docs/BRANDING.md',
-      license: 'MIT',
-      notices: [projectLicense],
+      ...attribution,
       distribution: 'asar_asset_input',
       traceable: true,
       thirdParty: false,
     })
   }
   const licenseInputs = [
-    { path: 'LICENSE', full: path.join(root, 'LICENSE') },
+    ...attribution.notices.map(({path: name}) => ({ path: name, full: path.join(root, name) })),
     { path: 'frontend/design-desktop/third-party-notices/cargo/moxcms/0.8.1/LICENSE.md', full: path.join(root, 'frontend/design-desktop/third-party-notices/cargo/moxcms/0.8.1/LICENSE.md') },
     { path: 'frontend/design-desktop/third-party-notices/cargo/moxcms/0.8.1/LICENSE-APACHE.md', full: path.join(root, 'frontend/design-desktop/third-party-notices/cargo/moxcms/0.8.1/LICENSE-APACHE.md') },
   ].filter(item => existsSync(item.full)).map(item => ({
@@ -965,14 +970,13 @@ export function buildComponentInventory({
   const ffmpeg = buildFfmpeg(root)
   const electronVersion = JSON.parse(readFileSync(path.join(root, 'frontend/design-desktop/package.json'), 'utf8')).devDependencies.electron
   const electronDistReport = hashElectronDist(electronDist)
-  const projectLicense = noticeRecord(root, 'LICENSE')
+  const attribution = projectAttribution(root)
   const hostRoot = path.join(root, 'frontend/design-desktop/src')
   const shipHost = packageSourceFilter(hostRoot)
   const hostFiles = walk(hostRoot).filter(shipHost).map(file => ({
     path: path.relative(root, file).split(path.sep).join('/'),
     sha256: sha256File(file),
-    license: 'MIT',
-    notices: [projectLicense],
+    ...attribution,
     distribution: 'asar_source_input',
     traceable: true,
     thirdParty: false,
@@ -1106,7 +1110,8 @@ export function buildComponentInventory({
           declaredVersusBytes: described.resources.declaredVersusBytes.status,
         }
       : { status: 'not_run', reason: 'no release bundle to map', formalRelease: false, entries: [] },
-    designMcpLicense: projectLicense,
+    designMcpLicense: attribution.notices[0],
+    designMcpNotices: attribution.notices,
     ffmpeg,
     javascript,
     rust,

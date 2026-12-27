@@ -3,8 +3,8 @@
 Reviewed 2026-10-20. This is an engineering inventory, not a legal clearance or
 promise of zero copyright/trademark risk. Noncommercial use does not automatically
 permit copying. No project license was selected by this 2026-10-20 review.
-On 2026-11-09 the repository root has an MIT `LICENSE`; that later choice does
-not reach backward into this review and does not relicense the materials below.
+The project used [MIT](../LICENSES/MIT.txt) on 2026-11-09 and later adopted
+[AGPL-3.0-only](../LICENSE). Neither change grants rights to the materials below.
 See [LICENSE_COVERAGE.md](LICENSE_COVERAGE.md) and
 [PUBLICATION_ASSET_INVENTORY.md](PUBLICATION_ASSET_INVENTORY.md).
 

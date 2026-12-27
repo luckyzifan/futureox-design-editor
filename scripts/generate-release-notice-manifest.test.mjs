@@ -33,7 +33,9 @@ async function createMinimalFixture(t, { includeReleaseDir = true, omitFromNotic
   const iconBytes = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>')
   const serdeLicense = 'Apache-2.0 OR MIT\n'
 
-  await write('LICENSE', 'MIT License\n\nCopyright (c) 2026 Cookieboty and contributors\n')
+  for (const name of ['LICENSE', 'NOTICE', 'LICENSES/MIT.txt']) {
+    await write(name, await readFile(path.join(REPO_ROOT, name)))
+  }
   await write(
     'THIRD_PARTY_NOTICES.md',
     [
@@ -53,7 +55,7 @@ async function createMinimalFixture(t, { includeReleaseDir = true, omitFromNotic
     'frontend/design-client/package.json',
     JSON.stringify({
       name: 'design-client',
-      license: 'MIT',
+      license: 'AGPL-3.0-only',
       dependencies: { react: '19.3.1' },
       devDependencies: { vitest: '5.1.2', vite: '6.0.0' },
     }),
@@ -74,7 +76,7 @@ async function createMinimalFixture(t, { includeReleaseDir = true, omitFromNotic
     JSON.stringify({
       name: 'design-desktop',
       version: '0.1.0',
-      license: 'MIT',
+      license: 'AGPL-3.0-only',
       dependencies: {},
       devDependencies: { electron: '44.7.0' },
     }),
@@ -88,7 +90,7 @@ async function createMinimalFixture(t, { includeReleaseDir = true, omitFromNotic
       },
     }),
   )
-  await write('frontend/design-mcp/package.json', JSON.stringify({ name: 'design-mcp', license: 'MIT', dependencies: {}, devDependencies: {} }))
+  await write('frontend/design-mcp/package.json', JSON.stringify({ name: 'design-mcp', license: 'AGPL-3.0-only', dependencies: {}, devDependencies: {} }))
   await write('frontend/design-client/public/licenses/react-LICENSE.txt', reactLicense)
   const inventoryJson = JSON.stringify({
     packages: [
@@ -209,6 +211,9 @@ test('manifest generator is deterministic, separates distribution vs dev deps, a
   assert.deepEqual(first.developmentOnly.javascript.map(p => p.name), ['electron', 'vite', 'vitest'])
   assert.equal(first.notDistribution.cargoLockTotalPackages, 4)
   assert.deepEqual(first.distribution.rustCrates.map(c => c.name), ['futureox-design-kernel', 'serde', 'vendored-demo'])
+  const kernel = first.distribution.rustCrates.find(c => c.name === 'futureox-design-kernel')
+  assert.equal(kernel.license, 'AGPL-3.0-only')
+  assert.deepEqual(kernel.noticeFiles.map(n=>n.path), ['LICENSE', 'NOTICE', 'LICENSES/MIT.txt'])
   assert.deepEqual(first.developmentOnly.rust.map(c => c.name), ['criterion'])
 
   // Release bundle + ASAR trace checks.
