@@ -1,6 +1,6 @@
 import { allParents, apply, bounds, boxPoints, multiply } from './geometry'
 import { unionBounds } from './commands/affine'
-import type { Bounds, DesignDocument, Matrix } from './model'
+import type { Bounds, DesignDocument, DesignNode, Matrix } from './model'
 import type { PrototypeScrollOffset } from './prototype-history-scroll'
 import { kernelLayout } from './kernel/picking'
 import { endPrototypeMaintainedTrigger, prototypeDocument, prototypeEase, type PrototypeState } from './prototype'
@@ -117,14 +117,21 @@ export function resolveSmartAnimateDragDelta(
     const seen = new Set<string>()
     while (at && at !== stop && sourceDoc.nodes[at] && !seen.has(at)) {
       seen.add(at)
-      const candidate = sourceDoc.nodes[at]
+      const candidate: DesignNode = sourceDoc.nodes[at]
       const origin = candidate.instanceOrigin?.source
       if (origin && fromBoxes.has(origin)) sourceNodeId ??= origin
       // The match map is in variant coordinates. Map the displacement through
       // the live instance and its ancestors up to the displayed screen.
+      const fromStates = targetState.changeToTransition?.fromStates
+      const stateKey = candidate.instanceOrigin
+        ? `${candidate.instanceOrigin.owner}::${candidate.instanceOrigin.key}`
+        : undefined
+      const matchesFromState = !!fromStates && (
+        (Object.hasOwn(fromStates, at) && fromStates[at] === fromRoot) ||
+        (stateKey !== undefined && Object.hasOwn(fromStates, stateKey) && fromStates[stateKey] === fromRoot)
+      )
       if (instanceBasis) instanceBasis = multiply(candidate.transform, instanceBasis)
-      else if (candidate.instance && (candidate.instance.componentId === fromRoot ||
-          targetState.changeToTransition?.fromStates?.[at] === fromRoot)) {
+      else if (candidate.instance && (candidate.instance.componentId === fromRoot || matchesFromState)) {
         instanceBasis = candidate.transform
         sourceNodeId ??= fromRoot
       }
@@ -194,13 +201,25 @@ export function resolveDragScrubDistance(
   viewportWidth: number,
   viewportHeight: number,
 ): number {
-  const viewportFallback = axis === 'y'
-    ? Math.max(80, viewportHeight * 0.7)
-    : Math.max(80, viewportWidth * 0.7)
-  if (!layerDelta || axis === 'free') return viewportFallback
-  const travel = (axis === 'x' ? Math.abs(layerDelta[0]) : Math.abs(layerDelta[1])) * (zoom || 1)
+  const safeWidth = Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 0
+  const safeHeight = Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : 0
+  const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1
+  const axisSpan = axis === 'y'
+    ? safeHeight
+    : axis === 'x'
+      ? safeWidth
+      : (safeWidth || safeHeight)
+  const viewportFallback = Math.max(80, axisSpan * 0.7)
+  if (!layerDelta) return viewportFallback
+  const rawTravel = axis === 'x'
+    ? Math.abs(layerDelta[0])
+    : axis === 'y'
+      ? Math.abs(layerDelta[1])
+      : Math.hypot(layerDelta[0], layerDelta[1])
+  const travel = rawTravel * safeZoom
   if (!Number.isFinite(travel) || travel < 16) return viewportFallback
-  return Math.min(Math.max(24, travel), Math.max(80, (axis === 'y' ? viewportHeight : viewportWidth) * 0.85))
+  const clampedMin = Math.max(24, travel)
+  return axisSpan > 0 ? Math.min(clampedMin, Math.max(80, axisSpan * 0.85)) : clampedMin
 }
 
 export type DragBranchCandidate = {
@@ -220,7 +239,7 @@ export function selectDragBranchCandidate(
   dx: number,
   dy: number,
 ): DragBranchCandidate | undefined {
-  if (!candidates.length) return undefined
+  if (!candidates.length || !Number.isFinite(dx) || !Number.isFinite(dy)) return undefined
   if (candidates.length === 1) return candidates[0]
   const dist = Math.hypot(dx, dy)
   if (!Number.isFinite(dist) || dist <= 0) return undefined
@@ -372,8 +391,11 @@ export function releasePrototypeDragScrub(options: PrototypeDragReleaseOptions) 
     options.lockTransition()
     options.setDragPreview(null)
     options.commitState(committed, scroll)
-    const startP = scrub.progress
-    const duration = committed.transitionMs ?? scrub.targetState.transitionMs ?? 280
+    const startP = Number.isFinite(scrub.progress)
+      ? Math.max(0, Math.min(1, scrub.progress))
+      : 1
+    const rawDuration = committed.transitionMs ?? scrub.targetState.transitionMs ?? 280
+    const duration = Number.isFinite(rawDuration) ? rawDuration : 0
     const style = committed.transitionStyle ?? scrub.targetState.transitionStyle
     if (startP >= 0.99 || !options.canAnimate || duration <= 0 || style === 'none') {
       options.setCancel(null)
@@ -384,9 +406,16 @@ export function releasePrototypeDragScrub(options: PrototypeDragReleaseOptions) 
     const remainingMs = Math.max(80, Math.round(duration * (1 - startP)))
     const easing = committed.transitionEasing ?? scrub.targetState.transitionEasing ?? 'ease-out'
     const springParams = committed.transitionSpringParams ?? scrub.targetState.transitionSpringParams
-    let cancelCommit: () => void = () => {}
-    cancelCommit = startTransitionClock(remainingMs, (t) => {
-      if (!options.isCurrentCancel(cancelCommit)) return
+    let stopClock: () => void = () => {}
+    let cancelled = false
+    const handle = () => {
+      cancelled = true
+      stopClock()
+    }
+    options.setCancel(handle)
+    options.setClockActive(true)
+    stopClock = startTransitionClock(remainingMs, (t) => {
+      if (cancelled || !options.isCurrentCancel(handle)) return
       const eased = prototypeEase(easing, t, springParams, remainingMs)
       options.setProgress(startP + (1 - startP) * eased)
       if (t >= 1) {
@@ -394,7 +423,7 @@ export function releasePrototypeDragScrub(options: PrototypeDragReleaseOptions) 
         options.setClockActive(false)
       }
     })
-    options.setCancel(cancelCommit)
+    if (cancelled) stopClock()
     return
   }
   const base = options.committedState
@@ -406,8 +435,11 @@ export function releasePrototypeDragScrub(options: PrototypeDragReleaseOptions) 
   }
   restored = withoutInFlightTransition(restored)
   if (restored !== base) options.restoreState(restored)
-  const startP = scrub.progress
-  const duration = scrub.targetState.transitionMs ?? 280
+  const startP = Number.isFinite(scrub.progress)
+    ? Math.max(0, Math.min(1, scrub.progress))
+    : 0
+  const rawDuration = scrub.targetState.transitionMs ?? 280
+  const duration = Number.isFinite(rawDuration) ? rawDuration : 0
   if (startP <= 0.01 || !options.canAnimate || duration <= 0 || scrub.targetState.transitionStyle === 'none') {
     options.setCancel(null)
     options.setClockActive(false)
@@ -417,11 +449,18 @@ export function releasePrototypeDragScrub(options: PrototypeDragReleaseOptions) 
     return
   }
   const revertMs = Math.max(120, Math.round(duration * Math.max(0.4, startP)))
-  let cancel: () => void = () => {}
-  cancel = startTransitionClock(revertMs, (t) => {
+  let stopClock: () => void = () => {}
+  let cancelled = false
+  const handle = () => {
+    cancelled = true
+    stopClock()
+  }
+  options.setCancel(handle)
+  options.setClockActive(true)
+  stopClock = startTransitionClock(revertMs, (t) => {
     // A newer navigation cancels the rebound so this stale clock can never
     // pull the preview back to the pre-drag frame.
-    if (!options.isCurrentCancel(cancel)) return
+    if (cancelled || !options.isCurrentCancel(handle)) return
     const eased = prototypeEase('spring', t, undefined, revertMs)
     options.setProgress(Math.max(0, startP * (1 - eased)))
     if (t >= 1) {
@@ -432,5 +471,5 @@ export function releasePrototypeDragScrub(options: PrototypeDragReleaseOptions) 
       options.setProgress(1)
     }
   })
-  options.setCancel(cancel)
+  if (cancelled) stopClock()
 }

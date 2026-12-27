@@ -65,8 +65,16 @@ function cleanName(value: unknown): string | undefined {
   return name
 }
 
+const FORBIDDEN_IDS = new Set(['__proto__', 'constructor', 'prototype'])
+
 function cleanId(value: unknown): string | undefined {
-  return typeof value === 'string' && ID.test(value) ? value : undefined
+  if (typeof value !== 'string' || !ID.test(value)) return undefined
+  if (FORBIDDEN_IDS.has(value) || Object.hasOwn(Object.prototype, value)) return undefined
+  return value
+}
+
+function membershipFolder(membership: Readonly<Record<string, string>>, id: string): string | undefined {
+  return Object.hasOwn(membership, id) ? membership[id] : undefined
 }
 
 /** Corrupt or oversized organization data becomes an empty browser, not a throw. */
@@ -161,11 +169,15 @@ export function loadHomeOrganization(storage: Pick<Storage, 'getItem'> | null | 
   catch { return { folders: [], membership: {}, starred: [] } }
 }
 
-export function saveHomeOrganization(storage: Pick<Storage, 'setItem'>, organization: HomeOrganization, scope?: string | null): boolean {
+export function saveHomeOrganization(storage: Pick<Storage, 'setItem'> | null | undefined, organization: HomeOrganization, scope?: string | null): boolean {
   const key = homeOrganizationStorageKey(scope)
-  if (!key) return false
-  storage.setItem(key, JSON.stringify(parseHomeOrganization(organization)))
-  return true
+  if (!storage || !key) return false
+  try {
+    storage.setItem(key, JSON.stringify(parseHomeOrganization(organization)))
+    return true
+  } catch {
+    return false
+  }
 }
 
 export function createHomeFolder(organization: HomeOrganization, name: string, id: string, parentId?: string | null): HomeOrganization {
@@ -189,13 +201,31 @@ export function renameHomeFolder(organization: HomeOrganization, id: string, nam
 
 /** Deleting a folder returns its designs to Drafts. It does not delete designs. */
 export function deleteHomeFolder(organization: HomeOrganization, id: string): HomeOrganization {
+  const target = organization.folders.find(folder => folder.id === id)
+  const hasChildRef = organization.folders.some(folder => folder.parentId === id)
+  const hasMembershipRef = Object.values(organization.membership).includes(id)
+  const hasPinnedRef = organization.pinnedFolders?.includes(id) ?? false
+  if (!target && !hasChildRef && !hasMembershipRef && !hasPinnedRef) return organization
   const membership: Record<string, string> = {}
   for (const [file, folder] of Object.entries(organization.membership)) if (folder !== id) membership[file] = folder
-  const target = organization.folders.find(folder => folder.id === id)
   const grandparent = target?.parentId
-  const folders = organization.folders.filter(folder => folder.id !== id).map(folder => {
+  const surviving = organization.folders.filter(folder => folder.id !== id)
+  const survivingById = new Map(surviving.map(folder => [folder.id, folder]))
+  const canPromoteTo = (childId: string, candidateParent: string | undefined): candidateParent is string => {
+    if (!candidateParent || candidateParent === id || candidateParent === childId) return false
+    if (!survivingById.has(candidateParent)) return false
+    const visited = new Set<string>([childId])
+    let cursor: string | undefined = candidateParent
+    while (cursor) {
+      if (visited.has(cursor)) return false
+      visited.add(cursor)
+      cursor = survivingById.get(cursor)?.parentId
+    }
+    return true
+  }
+  const folders = surviving.map(folder => {
     if (folder.parentId !== id) return folder
-    if (grandparent && organization.folders.some(item => item.id === grandparent)) return { ...folder, parentId: grandparent }
+    if (canPromoteTo(folder.id, grandparent)) return { ...folder, parentId: grandparent }
     const { parentId: _parentId, ...root } = folder
     return root
   })
@@ -261,7 +291,7 @@ export function restoreHomeFolder(
   for (const [file, folderId] of Object.entries(removedMembership)) {
     if (folderId !== clean) continue
     const cleanFile = cleanId(file)
-    if (!cleanFile || membership[cleanFile]) continue
+    if (!cleanFile || membershipFolder(membership, cleanFile)) continue
     if (Object.keys(membership).length >= MAX_MEMBERSHIPS) break
     membership[cleanFile] = clean
   }
@@ -308,7 +338,7 @@ export function moveHomeEntries(organization: HomeOrganization, ids: readonly st
     const clean = cleanId(id)
     if (!clean) continue
     if (folderId === null) delete membership[clean]
-    else if (Object.keys(membership).length < MAX_MEMBERSHIPS || membership[clean]) membership[clean] = folderId
+    else if (Object.keys(membership).length < MAX_MEMBERSHIPS || membershipFolder(membership, clean)) membership[clean] = folderId
   }
   return { ...organization, membership }
 }
@@ -409,16 +439,24 @@ export function visibleHomeEntries<T extends HomeListEntry>(entries: readonly T[
   const locale = options.locale === 'en' ? 'en' : 'zh-Hans'
   const sorted = sortedHomeVariant(entries, options.sort, direction, locale)
   const starred = options.section === 'starred' ? new Set(options.organization.starred) : undefined
+  const folderIds = options.section === 'projects' && !options.folderId
+    ? new Set(options.organization.folders.map(folder => folder.id))
+    : undefined
   const pinned = new Set(options.pinnedIds ?? options.organization.pinnedDocuments ?? [])
   const visible: T[] = []
   const pinnedVisible: T[] = []
   for (const entry of sorted) {
     if (options.section === 'trash') { if (!entry.deleted) continue }
     else if (entry.deleted || options.section === 'templates' || options.section === 'libraries') continue
-    else if (options.section === 'drafts' && options.organization.membership[entry.id]) continue
+    else if (options.section === 'drafts' && membershipFolder(options.organization.membership, entry.id)) continue
     else if (options.section === 'starred' && !(starred?.has(entry.id) ?? false)) continue
     else if (options.section === 'projects') {
-      if (!options.folderId || options.organization.membership[entry.id] !== options.folderId) continue
+      const assigned = membershipFolder(options.organization.membership, entry.id)
+      if (options.folderId) {
+        if (assigned !== options.folderId) continue
+      } else if (!assigned || !(folderIds?.has(assigned) ?? false)) {
+        continue
+      }
     }
     if (options.format !== 'all' && homeEntryFormat(entry) !== options.format) continue
     if (query && !homeEntryNameLower(entry).includes(query)) continue
@@ -437,8 +475,14 @@ export function nextHomeSelection(selected: readonly string[], orderedIds: reado
     const start = orderedIds.indexOf(anchor)
     const end = orderedIds.indexOf(id)
     const [from, to] = start < end ? [start, end] : [end, start]
-    return { selected: [...new Set([...selected, ...orderedIds.slice(from, to + 1)])], anchor }
+    return { selected: [...new Set(orderedIds.slice(from, to + 1))], anchor }
   }
-  const next = selected.includes(id) ? selected.filter(item => item !== id) : [...selected, id]
-  return { selected: next, anchor: id }
+  const removing = selected.includes(id)
+  const next = removing ? selected.filter(item => item !== id) : [...selected, id]
+  const nextAnchor = next.length === 0
+    ? null
+    : removing
+      ? (anchor === id ? (next[next.length - 1] ?? null) : anchor)
+      : id
+  return { selected: next, anchor: nextAnchor }
 }

@@ -19,10 +19,125 @@ import { variableValue, type LibraryPackage } from './design-system'
 import { validColor } from './color'
 import { registerSketchLibrary, sketchLibrarySourceFile } from './sketch-library-registry'
 import { findComponentPage } from './component-pages'
+import { commitPendingEdits } from './pending-edits'
 
 export type LinkedAsset = { library: string; category: Category; id: string; remote?: string }
 type ForeignStyle = { libraryID: string; remoteStyleID?: string; localSharedStyle?: { do_objectID: string } }
 type ForeignSwatch = { libraryID: string; remoteSwatchID?: string; localSwatch?: { do_objectID: string } }
+
+const SKETCH_UNLINK_MESSAGES = {
+  en: {
+    unlinkAction: 'Unlink from Library',
+    missingLibrary: 'Library not found.',
+    selectComponent: 'Select a component instance.',
+    repairVariantSet: 'Repair the variant set first.',
+    incompleteSource: 'The library source is incomplete.',
+    selectTemplate: 'Select a template.',
+    cannotConvertColor: 'This color variable cannot be converted.',
+    unsupportedResource: 'This resource is not supported.',
+    componentsPage: 'Components',
+    movedToComponents: (name: string) => `"${name}" was moved to the Components page`,
+  },
+  'zh-CN': {
+    unlinkAction: '与组件库取消关联',
+    missingLibrary: '组件库不存在',
+    selectComponent: '请选择组件实例',
+    repairVariantSet: '请先修复变体集',
+    incompleteSource: '组件库来源不完整',
+    selectTemplate: '请选择模板',
+    cannotConvertColor: '无法转换此颜色变量',
+    unsupportedResource: '不支持此资源',
+    componentsPage: '组件',
+    movedToComponents: (name: string) => `“${name}”已移至组件页面`,
+  },
+} as const
+
+type UnlinkMessages = (typeof SKETCH_UNLINK_MESSAGES)[keyof typeof SKETCH_UNLINK_MESSAGES]
+
+function findLibraryRecord(system: DesignDocument['designSystem'], lib: string) {
+  if (!system || !lib) return undefined
+  if (Object.hasOwn(system.libraries, lib)) return { id: lib, record: system.libraries[lib] }
+  const needle = lib.toLowerCase()
+  for (const [id, record] of Object.entries(system.libraries)) {
+    if (id.toLowerCase() === needle) return { id, record }
+  }
+  return undefined
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+function remapPrototypeExpressionVariable(expr: unknown, oldId: string, nextId: string): void {
+  if (!isRecord(expr)) return
+  if (expr.kind === 'variable' && expr.id === oldId) {
+    expr.id = nextId
+    return
+  }
+  if (isRecord(expr.arg)) remapPrototypeExpressionVariable(expr.arg, oldId, nextId)
+  if (isRecord(expr.left)) remapPrototypeExpressionVariable(expr.left, oldId, nextId)
+  if (isRecord(expr.right)) remapPrototypeExpressionVariable(expr.right, oldId, nextId)
+  if (isRecord(expr.cond)) remapPrototypeExpressionVariable(expr.cond, oldId, nextId)
+  if (isRecord(expr.thenExpr)) remapPrototypeExpressionVariable(expr.thenExpr, oldId, nextId)
+  if (isRecord(expr.elseExpr)) remapPrototypeExpressionVariable(expr.elseExpr, oldId, nextId)
+  if (Array.isArray(expr.args)) {
+    for (const arg of expr.args) remapPrototypeExpressionVariable(arg, oldId, nextId)
+  }
+}
+
+function remapPrototypeActionVariable(action: unknown, oldId: string, nextId: string): void {
+  if (!isRecord(action)) return
+  if (action.kind === 'set-variable' && action.targetVariableSetId === undefined && action.target === oldId) {
+    action.target = nextId
+  }
+  for (const field of ['targetVariable', 'transitionDurationVar', 'transitionEasingVar'] as const) {
+    if (action[field] === oldId) action[field] = nextId
+  }
+  if (isRecord(action.targetVariableData) && action.targetVariableData.id === oldId) {
+    action.targetVariableData.id = nextId
+  }
+  if (action.expression !== undefined) remapPrototypeExpressionVariable(action.expression, oldId, nextId)
+  if (action.linkParam !== undefined) remapPrototypeExpressionVariable(action.linkParam, oldId, nextId)
+  if (Array.isArray(action.thenActions)) {
+    for (const child of action.thenActions) remapPrototypeActionVariable(child, oldId, nextId)
+  }
+  if (Array.isArray(action.elseIf)) {
+    for (const branch of action.elseIf) {
+      if (!isRecord(branch)) continue
+      if (branch.condition !== undefined) remapPrototypeExpressionVariable(branch.condition, oldId, nextId)
+      if (Array.isArray(branch.actions)) {
+        for (const child of branch.actions) remapPrototypeActionVariable(child, oldId, nextId)
+      }
+    }
+  }
+  if (Array.isArray(action.elseActions)) {
+    for (const child of action.elseActions) remapPrototypeActionVariable(child, oldId, nextId)
+  }
+}
+
+function remapPrototypeVariableReferences(
+  draft: DesignDocument,
+  installed: ReadonlySet<string>,
+  oldId: string,
+  nextId: string,
+): void {
+  const interactions = draft.prototype?.interactions
+  if (!interactions) return
+  for (const [nodeId, events] of Object.entries(interactions)) {
+    if (installed.has(nodeId) || !Array.isArray(events)) continue
+    for (const event of events) {
+      if (!isRecord(event)) continue
+      if (isRecord(event.condition) && event.condition.variable === oldId) {
+        event.condition.variable = nextId
+      }
+      if (Array.isArray(event.actions)) {
+        for (const action of event.actions) remapPrototypeActionVariable(action, oldId, nextId)
+      }
+      if (Array.isArray(event.endActions)) {
+        for (const action of event.endActions) remapPrototypeActionVariable(action, oldId, nextId)
+      }
+    }
+  }
+}
 
 // The actual source file is supplied by the user, never by file paths embedded
 // in Sketch or FD metadata. The application-level registry keys it by the
@@ -37,22 +152,22 @@ export function registerLibrarySource(
   pkg?: LibraryPackage,
 ) {
   const doc = editor.authoredDocument
-  const library = doc.designSystem?.libraries[lib]
-  if (!library) return
+  const found = findLibraryRecord(doc.designSystem, lib)
+  if (!found) return
   registerSketchLibrary({
-    id: lib,
-    name: library.name,
-    version: library.version,
-    digest: library.digest,
+    id: found.id,
+    name: found.record.name,
+    version: found.record.version,
+    digest: found.record.digest,
     file,
     workingId,
     package: pkg,
   })
 }
 export const librarySource = (editor: Editor, lib: string): LibrarySource | undefined => {
-  const library = editor.authoredDocument.designSystem?.libraries[lib]
-  if (!library) return
-  return sketchLibrarySourceFile(lib, library.digest)
+  const found = findLibraryRecord(editor.authoredDocument.designSystem, lib)
+  if (!found) return
+  return sketchLibrarySourceFile(found.id, found.record.digest)
 }
 
 export function assetLink(doc: DesignDocument, category: Category, id: string): LinkedAsset | undefined {
@@ -179,24 +294,25 @@ export function visitSketchSource(editor: Editor, source: string, instance: stri
 
 /** Keep the exact local IDs, component keys and nested override paths. Moving
  * the whole family also keeps every instance of every variant linked. */
-function unlinkSymbol(draft: DesignDocument, link: LinkedAsset, en: boolean) {
-  const system = draft.designSystem!
+function unlinkSymbol(draft: DesignDocument, link: LinkedAsset, msg: UnlinkMessages) {
+  const system = draft.designSystem
+  if (!system) throw Error(msg.missingLibrary)
   const node = draft.nodes[link.id]
-  if (!node.component) throw Error('请选择组件实例')
+  if (!node?.component) throw Error(msg.selectComponent)
   const family = variantOwner(draft, node.id)
-  if (family && !family.componentSet) throw Error('请先修复变体集')
+  if (family && !family.componentSet) throw Error(msg.repairVariantSet)
   const root = family ?? node
   const parent = allParents(draft).get(root.id)
   const current = draft.pages.find(p => p.id === parent)
-  if (!current) throw Error('组件库来源不完整')
+  if (!current) throw Error(msg.incompleteSource)
   const members = assetTree(draft, root.id)
-  const lib = system.libraries[link.library]
+  const lib = findLibraryRecord(system, link.library)?.record
   const reserved = new Set<string>()
   for (const library of Object.values(system.libraries)) if (library.pageId) reserved.add(library.pageId)
   reserved.add(current.id)
   let destination = findComponentPage(draft, reserved)
   if (!destination) {
-    destination = { id: uid(), name: en ? 'Components' : '组件', background: '#ffffff', children: [] }
+    destination = { id: uid(), name: msg.componentsPage, background: '#ffffff', children: [] }
     draft.pages.push(destination)
   }
   if (lib) {
@@ -221,16 +337,16 @@ function unlinkSymbol(draft: DesignDocument, link: LinkedAsset, en: boolean) {
 
 
 /** Unlink a library template family into an ordinary local template page. */
-function unlinkTemplate(draft: DesignDocument, link: LinkedAsset, en: boolean) {
+function unlinkTemplate(draft: DesignDocument, link: LinkedAsset, msg: UnlinkMessages) {
   const system = draft.designSystem
-  if (!system) throw Error('组件库不存在')
+  if (!system) throw Error(msg.missingLibrary)
   const root = draft.nodes[link.id]
-  if (!root?.sketchTemplate) throw Error('请选择模板')
+  if (!root?.sketchTemplate) throw Error(msg.selectTemplate)
   const members = assetTree(draft, root.id)
   const parent = allParents(draft).get(root.id)
   const current = draft.pages.find(p => p.id === parent)
-  if (!current) throw Error('组件库来源不完整')
-  const lib = system.libraries[link.library]
+  if (!current) throw Error(msg.incompleteSource)
+  const lib = findLibraryRecord(system, link.library)?.record
   if (lib) {
     lib.componentIds = (lib.componentIds ?? []).filter(id => !members[id])
     for (const [remote, local] of Object.entries(lib.nodeMap ?? {})) if (members[local]) delete lib.nodeMap[remote]
@@ -250,7 +366,7 @@ function unlinkTemplate(draft: DesignDocument, link: LinkedAsset, en: boolean) {
   reserved.add(current.id)
   let destination = findComponentPage(draft, reserved)
   if (!destination) {
-    destination = { id: uid(), name: en ? 'Components' : '组件', background: '#ffffff', children: [] }
+    destination = { id: uid(), name: msg.componentsPage, background: '#ffffff', children: [] }
     draft.pages.push(destination)
   }
   current.children = current.children.filter(id => id !== root.id)
@@ -261,17 +377,37 @@ function unlinkTemplate(draft: DesignDocument, link: LinkedAsset, en: boolean) {
 
 export function unlinkAsset(editor: Editor, base: DesignDocument, link: LinkedAsset, updateFrom?: string) {
   if (
+    editor.readOnly ||
     editor.authoredDocument !== base ||
     interfacePreference.getSnapshot().uiMode !== 'sketch' ||
     editor.interactionActive ||
-    editor.state.busy ||
-    assetLink(base, link.category, link.id)?.library !== link.library
+    editor.state.busy
   )
     return
-  const en = interfacePreference.getSnapshot().locale === 'en'
-  const original = updateFrom ? base.nodes[updateFrom] : undefined
+  if (!commitPendingEdits(editor)) return
+  const currentBase = editor.authoredDocument
+  const currentLink = assetLink(currentBase, link.category, link.id)
+  if (
+    editor.readOnly ||
+    currentBase.id !== base.id ||
+    interfacePreference.getSnapshot().uiMode !== 'sketch' ||
+    editor.interactionActive ||
+    editor.state.busy ||
+    !currentLink ||
+    currentLink.library.toLowerCase() !== link.library.toLowerCase()
+  )
+    return
+  const msg = SKETCH_UNLINK_MESSAGES[interfacePreference.getSnapshot().locale]
+  const baseParents = allParents(currentBase)
+  const original = updateFrom ? currentBase.nodes[updateFrom] : undefined
   if (updateFrom) {
-    if (!original || original.locked || original.instance || original.instanceOrigin) return
+    if (
+      !original ||
+      isEffectivelyLocked(currentBase, original.id, baseParents) ||
+      original.instance ||
+      original.instanceOrigin
+    )
+      return
     if (link.category === 'layer') {
       if (
         !original.sketchLayerStyleOverridden ||
@@ -284,7 +420,7 @@ export function unlinkAsset(editor: Editor, base: DesignDocument, link: LinkedAs
       if (
         original.kind !== 'text' ||
         original.styleRefs?.textStyle !== link.id ||
-        !isSketchTextStyleOverridden(base, original)
+        !isSketchTextStyleOverridden(currentBase, original)
       )
         return
     } else {
@@ -292,17 +428,18 @@ export function unlinkAsset(editor: Editor, base: DesignDocument, link: LinkedAs
     }
   }
   let resultId = ''
-  const originalPageId = allParents(base).get(link.id)
-  const result = editor.change('与组件库取消关联', draft => {
+  const originalPageId = baseParents.get(link.id)
+  const result = editor.change(msg.unlinkAction, draft => {
     if (link.category === 'symbols') {
-      resultId = unlinkSymbol(draft, link, en)
+      resultId = unlinkSymbol(draft, link, msg)
       return
     }
     if (link.category === 'frames' || link.category === 'graphics') {
-      resultId = unlinkTemplate(draft, link, en)
+      resultId = unlinkTemplate(draft, link, msg)
       return
     }
-    const s = draft.designSystem!
+    const s = draft.designSystem
+    if (!s) throw Error(msg.missingLibrary)
     const fields = (s.sketchContainers ??= {})
     const key = link.id
     let previousTextStyle: Typography | undefined
@@ -346,7 +483,7 @@ export function unlinkAsset(editor: Editor, base: DesignDocument, link: LinkedAs
         typeof color !== 'string' ||
         !validColor(color, !!draft.colorManagement)
       )
-        throw Error(en ? 'This color variable cannot be converted.' : '无法转换此颜色变量')
+        throw Error(msg.cannotConvertColor)
       const preserveModes = orderedModes.length > 1
       resultId = createSketchSwatch(
         draft,
@@ -396,13 +533,13 @@ export function unlinkAsset(editor: Editor, base: DesignDocument, link: LinkedAs
       }
       const fidelity = fields.sharedStyleFidelity as Record<string, unknown> | undefined
       if (fidelity?.[key]) fidelity[resultId] = cloneValue(fidelity[key])
-    } else throw Error('不支持此资源')
+    } else throw Error(msg.unsupportedResource)
     // Installed definitions remain available to other components belonging
     // to the library. Relink consumers only, including authored overrides.
     const installed = new Set(Object.values(s.libraries).flatMap(l => Object.values(l.nodeMap ?? {})))
     const draftParents = allParents(draft)
     for (const n of Object.values(draft.nodes)) {
-      if (installed.has(n.id) || n.instanceOrigin) continue
+      if (installed.has(n.id) || n.instanceOrigin || isEffectivelyLocked(draft, n.id, draftParents)) continue
       const field = link.category === 'color' ? 'bindings' : 'styleRefs'
       for (const target of [n, ...Object.values(n.instance?.overrides ?? {})]) {
         const refs = target[field] as Record<string, string> | undefined
@@ -410,7 +547,7 @@ export function unlinkAsset(editor: Editor, base: DesignDocument, link: LinkedAs
         for (const path of Object.keys(refs)) {
           if (refs[path] !== key) continue
           refs[path] = resultId
-          if (target === n && field === 'styleRefs' && resultId && !isEffectivelyLocked(draft, n.id, draftParents)) {
+          if (target === n && field === 'styleRefs' && resultId) {
             const style = s.styles[resultId]
             if (path === 'fills' && style?.kind === 'paint' && !n.sketchLayerStyleOverridden)
               applySketchLayerStyle(n, resultId, style, draft)
@@ -428,6 +565,37 @@ export function unlinkAsset(editor: Editor, base: DesignDocument, link: LinkedAs
         }
       }
     }
+    if (link.category === 'color' && resultId) {
+      const sourceLibraryLower = link.library.toLowerCase()
+      for (const [styleId, style] of Object.entries(s.styles)) {
+        if (!style.bindings) continue
+        const styleCategory = style.kind === 'text' ? 'text' : 'layer'
+        if (assetLink(draft, styleCategory, styleId)?.library.toLowerCase() === sourceLibraryLower) continue
+        for (const path of Object.keys(style.bindings)) {
+          if (style.bindings[path] === key) style.bindings[path] = resultId
+        }
+      }
+      for (const [varId, variable] of Object.entries(s.variables)) {
+        if (varId === key || varId === resultId) continue
+        if (assetLink(draft, 'color', varId)?.library.toLowerCase() === sourceLibraryLower) continue
+        for (const [mode, val] of Object.entries(variable.values)) {
+          if (val && typeof val === 'object' && 'alias' in val && val.alias === key) {
+            variable.values[mode] = { alias: resultId }
+          }
+        }
+      }
+      for (const collection of Object.values(s.collections)) {
+        if (!collection.overrides) continue
+        for (const modeMap of Object.values(collection.overrides)) {
+          for (const [mode, val] of Object.entries(modeMap)) {
+            if (val && typeof val === 'object' && 'alias' in val && val.alias === key) {
+              modeMap[mode] = { alias: resultId }
+            }
+          }
+        }
+      }
+      remapPrototypeVariableReferences(draft, installed, key, resultId)
+    }
   })
   if (result.status !== 'committed') return
   if (resultId && (link.category === 'symbols' || link.category === 'frames' || link.category === 'graphics')) {
@@ -437,8 +605,8 @@ export function unlinkAsset(editor: Editor, base: DesignDocument, link: LinkedAs
       const name = current.nodes[resultId]?.name || link.id
       publishSketchUnlinkMove({ documentId: current.id, pageId, nodeId: resultId, name, category: link.category, seq: unlinkMoveSeq++ })
       editor.notify(
-        en ? `"${name}" was moved to the Components page` : `“${name}”已移至组件页面`,
-        { key: 'layersMovedToPage', pageName: en ? 'Components' : '组件', layerName: name, count: 1 },
+        msg.movedToComponents(name),
+        { key: 'layersMovedToPage', pageName: msg.componentsPage, layerName: name, count: 1 },
       )
     }
   }

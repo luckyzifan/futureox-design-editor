@@ -101,13 +101,17 @@ export function setOpenTypeFeature(
     ? new Set(ALL_OPENTYPE_SPECS.filter(s => s.exclusiveGroup === spec.exclusiveGroup).map(s => s.tag))
     : new Set([spec.tag])
 
-  const filtered = (features ?? []).filter(raw => {
-    const parsed = parseFeatureEntry(raw)
-    if (!parsed) return true
-    if (parsed.tag === spec.tag) return false
-    if (nextEnabled && groupTags.has(parsed.tag)) return false
-    return true
-  })
+  const deduped = new Map<string, string>()
+  for (const raw of features ?? []) {
+    const trimmed = raw.trim()
+    const parsed = parseFeatureEntry(trimmed)
+    if (!parsed) continue
+    if (parsed.tag === spec.tag) continue
+    if (nextEnabled && groupTags.has(parsed.tag)) continue
+    if (deduped.has(parsed.tag)) deduped.delete(parsed.tag)
+    deduped.set(parsed.tag, trimmed)
+  }
+  const filtered = [...deduped.values()].slice(0, MAX_OPENTYPE_FEATURES)
 
   if (spec.defaultOn) {
     if (!nextEnabled) {
@@ -164,11 +168,19 @@ const PANEL_TAGS = new Set<string>([
   ...Array.from({ length: 20 }, (_, index) => `ss${String(index + 1).padStart(2, '0')}`),
   ...Array.from({ length: 99 }, (_, index) => `cv${String(index + 1).padStart(2, '0')}`),
 ])
-export function openTypeGroupsForFont(features: readonly { tag: string; uiName?: string }[], locale: 'zh-CN' | 'en' = 'zh-CN'): readonly OpenTypeGroup[] {
+export function openTypeGroupsForFont(features: readonly { tag: string; uiName?: string }[], _locale: 'zh-CN' | 'en' = 'zh-CN'): readonly OpenTypeGroup[] {
   if (!features.length) return OPENTYPE_GROUPS
-  const supported = new Map(features.filter(feature => PANEL_TAGS.has(feature.tag)).map(feature => [feature.tag, feature.uiName]))
-  if (!supported.size) return OPENTYPE_GROUPS
-  const dynamicName = (tag: string): string => supported.get(tag) || ''
+  const supported = new Map<string, string | undefined>()
+  for (const feature of features) {
+    if (!PANEL_TAGS.has(feature.tag)) continue
+    const trimmed = typeof feature.uiName === 'string' ? feature.uiName.trim() : ''
+    const normalized = trimmed || undefined
+    if (!supported.has(feature.tag) || (normalized && !supported.get(feature.tag))) {
+      supported.set(feature.tag, normalized)
+    }
+  }
+  if (!supported.size) return []
+  const dynamicName = (tag: string): string => supported.get(tag) ?? ''
   const makeSpec = (tag: string): OpenTypeFeatureSpec => {
     const existing = STATIC_SPECS.get(tag)
     if (existing) {
@@ -228,11 +240,18 @@ export function isSingleContinuousTextPath(network: Network): boolean {
   return poly.points.length >= 2 && poly.totalLength > 1e-6
 }
 
+const MAX_TEXT_PATH_SUBDIVISIONS = 256
+const isFinitePoint = (point: Point | undefined): point is Point =>
+  !!point && Number.isFinite(point.x) && Number.isFinite(point.y)
+
 export function buildTextPathPolyline(
   network: Network,
   reverse: boolean,
   subdivisions = 24,
 ): TextPathPolyline {
+  const steps = Number.isNaN(subdivisions)
+    ? 24
+    : Math.max(1, Math.min(MAX_TEXT_PATH_SUBDIVISIONS, Math.round(subdivisions)))
   const verts = vertexIndex(network)
   const walks = strokeWalks(network)
   const points: Point[] = []
@@ -247,7 +266,7 @@ export function buildTextPathPolyline(
   for (const { edge, reverse: reversed } of chain) {
     const start = verts.get(reversed ? edge.to : edge.from)
     const end = verts.get(reversed ? edge.from : edge.to)
-    if (!start || !end) return { points: [], distances: [], totalLength: 0, closed: false }
+    if (!isFinitePoint(start) || !isFinitePoint(end)) return { points: [], distances: [], totalLength: 0, closed: false }
     if (!points.length) points.push(start)
     if (!edge.c1 && !edge.c2) {
       if (start.x !== end.x || start.y !== end.y) points.push(end)
@@ -255,13 +274,15 @@ export function buildTextPathPolyline(
     }
     const c1 = (reversed ? edge.c2 : edge.c1) ?? start
     const c2 = (reversed ? edge.c1 : edge.c2) ?? end
-    for (let i = 1; i <= subdivisions; i++) points.push(cubicAt(start, c1, c2, end, i / subdivisions))
+    if (!isFinitePoint(c1) || !isFinitePoint(c2)) return { points: [], distances: [], totalLength: 0, closed: false }
+    for (let i = 1; i <= steps; i++) points.push(cubicAt(start, c1, c2, end, i / steps))
   }
   if (reverse) points.reverse()
   const distances: number[] = points.length ? [0] : []
   let total = 0
   for (let i = 1; i < points.length; i++) {
     total += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y)
+    if (!Number.isFinite(total)) return { points: [], distances: [], totalLength: 0, closed: false }
     distances.push(total)
   }
   return { points, distances, totalLength: total, closed }
@@ -284,7 +305,12 @@ export function sampleTextPathAtDistance(
   reverse: boolean,
   poly = buildTextPathPolyline(network, reverse),
 ): TextPathSample | null {
-  if (poly.points.length < 2 || poly.totalLength <= 1e-6) return null
+  if (
+    poly.points.length < 2 ||
+    poly.distances.length < poly.points.length ||
+    !Number.isFinite(poly.totalLength) ||
+    poly.totalLength <= 1e-6
+  ) return null
   const rawOffset = Number.isFinite(offset) ? offset : 0
   const isClosed =
     poly.closed ??
@@ -298,6 +324,27 @@ export function sampleTextPathAtDistance(
     : Math.max(0, Math.min(poly.totalLength, rawOffset))
   let idx = 0
   while (idx < poly.distances.length - 2 && poly.distances[idx + 1] < clamped) idx++
+  const segLengthAt = (i: number) => {
+    const a = poly.points[i]
+    const b = poly.points[i + 1]
+    if (!isFinitePoint(a) || !isFinitePoint(b)) return 0
+    return Math.hypot(b.x - a.x, b.y - a.y)
+  }
+  let dirIdx = idx
+  if (segLengthAt(dirIdx) <= 1e-9) {
+    let found = -1
+    for (let next = idx + 1; next < poly.points.length - 1; next++) {
+      if (segLengthAt(next) > 1e-9) { found = next; break }
+    }
+    if (found === -1) {
+      for (let prev = idx - 1; prev >= 0; prev--) {
+        if (segLengthAt(prev) > 1e-9) { found = prev; break }
+      }
+    }
+    if (found === -1) return null
+    dirIdx = found
+    if (Math.abs(poly.distances[dirIdx] - clamped) <= 1e-9) idx = dirIdx
+  }
   const d0 = poly.distances[idx]
   const d1 = poly.distances[idx + 1]
   const segLen = Math.max(d1 - d0, 1e-6)
@@ -308,11 +355,14 @@ export function sampleTextPathAtDistance(
     x: p0.x + (p1.x - p0.x) * t,
     y: p0.y + (p1.y - p0.y) * t,
   }
-  const dx = p1.x - p0.x
-  const dy = p1.y - p0.y
-  const len = Math.hypot(dx, dy) || 1
+  const t0 = poly.points[dirIdx]
+  const t1 = poly.points[dirIdx + 1]
+  const dx = t1.x - t0.x
+  const dy = t1.y - t0.y
+  const len = Math.hypot(dx, dy)
+  if (!Number.isFinite(len) || len <= 1e-9) return null
   const tangent: Point = { x: dx / len, y: dy / len }
-  const normalVec: Point = { x: -tangent.y, y: tangent.x }
+  const normalVec: Point = { x: -tangent.y || 0, y: tangent.x || 0 }
   const safeNormal = Number.isFinite(normal) ? normal : 0
   const baselinePoint: Point = {
     x: anchor.x + normalVec.x * safeNormal,
@@ -341,7 +391,12 @@ export function projectPointOntoTextPathPolyline(
   poly: TextPathPolyline,
   localPoint: Point,
 ): { offset: number; normal: number; distance: number } | null {
-  if (poly.points.length < 2 || !Number.isFinite(localPoint.x) || !Number.isFinite(localPoint.y)) {
+  if (
+    poly.points.length < 2 ||
+    poly.distances.length < poly.points.length ||
+    !Number.isFinite(localPoint.x) ||
+    !Number.isFinite(localPoint.y)
+  ) {
     return null
   }
   let bestDist = Infinity
@@ -350,15 +405,16 @@ export function projectPointOntoTextPathPolyline(
   for (let i = 0; i < poly.points.length - 1; i++) {
     const a = poly.points[i]
     const b = poly.points[i + 1]
+    if (!isFinitePoint(a) || !isFinitePoint(b)) continue
     const abx = b.x - a.x
     const aby = b.y - a.y
     const segLenSq = abx * abx + aby * aby
-    if (segLenSq <= 1e-10) continue
+    if (!Number.isFinite(segLenSq) || segLenSq <= 1e-10) continue
     const t = Math.max(0, Math.min(1, ((localPoint.x - a.x) * abx + (localPoint.y - a.y) * aby) / segLenSq))
     const px = a.x + abx * t
     const py = a.y + aby * t
     const dist = Math.hypot(localPoint.x - px, localPoint.y - py)
-    if (dist < bestDist) {
+    if (Number.isFinite(dist) && dist < bestDist) {
       bestDist = dist
       const segLen = Math.sqrt(segLenSq)
       bestOffset = poly.distances[i] + segLen * t
@@ -369,6 +425,7 @@ export function projectPointOntoTextPathPolyline(
       bestNormal = (localPoint.x - px) * nx + (localPoint.y - py) * ny
     }
   }
+  if (!Number.isFinite(bestDist)) return null
   return {
     offset: Math.round(bestOffset * 10) / 10,
     normal: Math.round(bestNormal * 10) / 10,
