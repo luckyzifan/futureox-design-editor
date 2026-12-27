@@ -172,14 +172,18 @@ export function resizeCropBounds(
   nodeHeight: number,
   minSize = 4,
 ): Bounds {
-  if (![start.x, start.y, start.width, start.height, dx, dy, nodeWidth, nodeHeight, minSize].every(Number.isFinite)) {
-    return { x: start.x, y: start.y, width: start.width, height: start.height }
-  }
-  const nw = Math.max(0, nodeWidth)
-  const nh = Math.max(0, nodeHeight)
-  const safeMin = Math.max(0, minSize)
+  const nw = Number.isFinite(nodeWidth) ? Math.max(0, nodeWidth) : 0
+  const nh = Number.isFinite(nodeHeight) ? Math.max(0, nodeHeight) : 0
+  const safeMin = Number.isFinite(minSize) ? Math.max(0, minSize) : 4
   const minW = Math.min(safeMin, nw)
   const minH = Math.min(safeMin, nh)
+  if (![start.x, start.y, start.width, start.height, dx, dy, nodeWidth, nodeHeight, minSize].every(Number.isFinite)) {
+    const width = Number.isFinite(start.width) ? Math.max(minW, Math.min(nw, start.width)) : nw
+    const height = Number.isFinite(start.height) ? Math.max(minH, Math.min(nh, start.height)) : nh
+    const x = Number.isFinite(start.x) ? Math.max(0, Math.min(nw - width, start.x)) : 0
+    const y = Number.isFinite(start.y) ? Math.max(0, Math.min(nh - height, start.y)) : 0
+    return { x, y, width, height }
+  }
   if (handle === 'move') {
     const w = Math.max(minW, Math.min(nw, start.width))
     const h = Math.max(minH, Math.min(nh, start.height))
@@ -356,8 +360,9 @@ export function previewImageCrop(editor: Editor, nodeId: string, paintId: string
   const preDoc = editor.state.doc
   const preNode = preDoc.nodes[nodeId]
   if (!preNode || editor.readOnly || isCropBlocked(preDoc, editor.state.page, nodeId, editor.parentMap(preDoc))) return false
-  const preFill = preNode.fills.find(fill => fill.id === paintId && fill.kind === 'image' && fill.image)
+  const preFill = preNode.fills.find(fill => fill.id === paintId && fill.kind === 'image' && fill.visible && fill.image)
   if (!preFill) return false
+  if (!preFill.tile && sameTransform(preFill.transform, transform)) return true
   const wasOwned = cropEditOwned
   if (!beginImageCropEdit(editor)) return false
   const baseDoc = cropEditBaseDoc ?? editor.state.doc
@@ -368,15 +373,18 @@ export function previewImageCrop(editor: Editor, nodeId: string, paintId: string
     if (!wasOwned) cancelImageCropEdit(editor)
     return false
   }
-  const current = node.fills.find(fill => fill.id === paintId && fill.kind === 'image' && fill.image)
+  const current = node.fills.find(fill => fill.id === paintId && fill.kind === 'image' && fill.visible && fill.image)
   if (!current) {
     if (!wasOwned) cancelImageCropEdit(editor)
     return false
   }
-  if (!current.tile && sameTransform(current.transform, transform)) return true
+  if (!current.tile && sameTransform(current.transform, transform)) {
+    if (!wasOwned) cancelImageCropEdit(editor)
+    return true
+  }
   let found = false
   const fills = node.fills.map(fill => {
-    if (fill.id !== paintId || fill.kind !== 'image' || !fill.image) return fill
+    if (fill.id !== paintId || fill.kind !== 'image' || !fill.visible || !fill.image) return fill
     found = true
     const next: Paint = { ...fill, transform: [...transform] as Matrix }
     delete next.tile
@@ -535,6 +543,26 @@ export function requestPlaceImagePicker() {
   emitPlace()
 }
 
+type PlaceBatchLedger = {
+  editor: Editor
+  originalTotal: number
+  consumed: PlaceImageItem[]
+  lastPreConsumeState: PlaceImageState | null
+}
+let placeBatch: PlaceBatchLedger | null = null
+
+function attachPlaceEditor(editor: Editor) {
+  detachPlaceEditor()
+  placeEditorUnsub = editor.subscribe(() => {
+    if (!placeState.items.length) { detachPlaceEditor(); return }
+    if (!isPlaceQueueCurrent(editor, placeState)) clearPlaceImageQueue()
+  })
+}
+
+function samePlaceItem(a: PlaceImageItem, b: PlaceImageItem): boolean {
+  return a === b || (a.uri === b.uri && a.width === b.width && a.height === b.height && a.name === b.name)
+}
+
 export function enqueuePlaceImages(editor: Editor, items: PlaceImageItem[]) {
   if (!items.length || !items.every(item => !!item.uri && Number.isFinite(item.width) && item.width > 0 &&
     Number.isFinite(item.height) && item.height > 0)) return false
@@ -547,18 +575,25 @@ export function enqueuePlaceImages(editor: Editor, items: PlaceImageItem[]) {
     docId: editor.state.doc.id,
     pageId: editor.state.page,
   }
-  detachPlaceEditor()
-  placeEditorUnsub = editor.subscribe(() => {
-    if (!placeState.items.length) { detachPlaceEditor(); return }
-    if (!isPlaceQueueCurrent(editor, placeState)) clearPlaceImageQueue()
-  })
+  placeBatch = {
+    editor,
+    originalTotal: items.length,
+    consumed: [],
+    lastPreConsumeState: null,
+  }
+  attachPlaceEditor(editor)
   emitPlace()
   return true
 }
 
 export function consumeNextPlaceImage(expected = placeState): PlaceImageItem | null {
   if (expected !== placeState || !placeState.items.length) return null
+  const prevState = placeState
   const [head, ...rest] = placeState.items
+  if (placeBatch) {
+    placeBatch.lastPreConsumeState = prevState
+    placeBatch.consumed.push(head)
+  }
   placeState = rest.length
     ? { ...placeState, items: rest }
     : { ...placeState, items: [], total: 0 }
@@ -570,19 +605,44 @@ export function consumeNextPlaceImage(expected = placeState): PlaceImageItem | n
 /** Undoing a placed layer within an active batch puts its image back at the
  * head of the queue instead of permanently dropping it from the batch. */
 export function restorePlaceImageItem(expected: PlaceImageState, item: PlaceImageItem): boolean {
-  if (expected !== placeState || !placeState.total) return false
-  if (placeState.items.some(queued => queued === item || queued.uri === item.uri)) return false
+  const batch = placeBatch
+  if (!batch) return false
+  if (expected !== placeState && expected !== batch.lastPreConsumeState) return false
+  if (
+    batch.editor.readOnly ||
+    batch.editor.sessionGeneration !== placeState.session ||
+    batch.editor.state.doc.id !== placeState.docId ||
+    batch.editor.state.page !== placeState.pageId
+  ) {
+    placeBatch = null
+    return false
+  }
+  let consumedIdx = -1
+  for (let i = batch.consumed.length - 1; i >= 0; i--) {
+    if (batch.consumed[i] === item) { consumedIdx = i; break }
+  }
+  if (consumedIdx < 0) {
+    for (let i = batch.consumed.length - 1; i >= 0; i--) {
+      if (samePlaceItem(batch.consumed[i], item)) { consumedIdx = i; break }
+    }
+  }
+  if (consumedIdx < 0) return false
+  batch.consumed.splice(consumedIdx, 1)
+  batch.lastPreConsumeState = null
+  const nextItems = [item, ...placeState.items]
   placeState = {
     ...placeState,
-    items: [item, ...placeState.items],
-    total: Math.max(placeState.total, placeState.items.length + 1),
+    items: nextItems,
+    total: Math.max(batch.originalTotal, placeState.total, nextItems.length),
   }
+  if (!placeEditorUnsub) attachPlaceEditor(batch.editor)
   emitPlace()
   return true
 }
 
 export function clearPlaceImageQueue() {
   detachPlaceEditor()
+  placeBatch = null
   if (!placeState.items.length && placeState.total === 0) return
   placeState = { ...placeState, items: [], total: 0 }
   emitPlace()

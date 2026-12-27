@@ -65,6 +65,13 @@ export function validateRepeatDocument(d:DesignDocument) {
   for(const c of n.children)walk(c,nextM,depth+1)
  }
  for(const p of d.pages)for(const id of p.children)walk(id,1,0)
+ const unvisitedRepeat=Object.keys(d.nodes).filter(id=>!seen.has(id)&&d.nodes[id]?.repeat!==undefined)
+ if(unvisitedRepeat.length){
+  const unvisitedChild=new Set<string>()
+  for(const id of Object.keys(d.nodes)){if(seen.has(id))continue;for(const c of d.nodes[id].children)unvisitedChild.add(c)}
+  for(const id of Object.keys(d.nodes)){if(seen.has(id)||unvisitedChild.has(id))continue;if(rawSubtreeHasRepeat(d,id))walk(id,1,0)}
+  for(const id of unvisitedRepeat){if(!seen.has(id))walk(id,1,0)}
+ }
 }
 const recentScenes:DesignDocument[]=[]
 const cache=new WeakMap<DesignDocument,DesignDocument>(),origins=new WeakMap<DesignDocument,Map<string,string>>(),expandedFrom=new WeakMap<DesignDocument,DesignDocument>()
@@ -172,6 +179,11 @@ function collectSubtreeSnap(d: DesignDocument, id: string, out: Record<string, D
 const REPEAT_VARIANT_ERROR: Record<InterfaceLocale, string> = {
   'zh-CN': '组件集变体成员不能直接烘焙重复变换，请先移出组件集或取消重复变换',
   en: 'Variant members inside a component set cannot bake repeat transforms directly.',
+}
+
+const REPEAT_COMPONENT_ERROR: Record<InterfaceLocale, string> = {
+  'zh-CN': '主组件或组件集不能直接烘焙重复变换，请先取消重复变换',
+  en: 'Main components and component sets cannot bake direct repeat transforms.',
 }
 
 const REPEAT_PROTECTED_ERROR: Record<InterfaceLocale, string> = {
@@ -368,7 +380,21 @@ function subtreeHasComponentSetVariantRepeat(
   return n.children.some(childId => subtreeHasComponentSetVariantRepeat(d, childId, seen))
 }
 
-export type BakeRepeatsBlockReason = 'protected' | 'locked' | 'component-set-variant'
+function subtreeHasDirectComponentRepeat(
+  d: DesignDocument,
+  id: string,
+  seen = new Set<string>(),
+): boolean {
+  if (seen.has(id)) return false
+  seen.add(id)
+  const n = d.nodes[id]
+  if (!n || n.instanceOrigin) return false
+  if ((n.component || n.componentSet) && n.repeat !== undefined) return true
+  if (n.instance) return false
+  return n.children.some(childId => subtreeHasDirectComponentRepeat(d, childId, seen))
+}
+
+export type BakeRepeatsBlockReason = 'protected' | 'locked' | 'component-set-variant' | 'component'
 
 export function bakeRepeatsBlockReason(
   d: DesignDocument,
@@ -400,6 +426,13 @@ export function bakeRepeatsBlockReason(
     }
     if (subtreeHasComponentSetVariantRepeat(d, id)) {
       return 'component-set-variant'
+    }
+  }
+  for (const id of uniqueIds) {
+    const n = d.nodes[id]
+    if (!n || n.instanceOrigin) continue
+    if (subtreeHasDirectComponentRepeat(d, id)) {
+      return 'component'
     }
   }
   return null
@@ -735,8 +768,20 @@ export function executeBakeSelectionRepeats(
     editor.notify(message, { key: 'operationFailedCanvasRetained', error: message })
     return { status: 'rejected' as const, revision: editor.state.version, message }
   }
+  if (blocked === 'component') {
+    const message = REPEAT_COMPONENT_ERROR[locale]
+    editor.notify(message, { key: 'operationFailedCanvasRetained', error: message })
+    return { status: 'rejected' as const, revision: editor.state.version, message }
+  }
   const probe = cloneValue(doc)
-  const nextSelection = bakeRepeatsInDocument(probe, ids, uid, locale)
+  let nextSelection: string[]
+  try {
+    nextSelection = bakeRepeatsInDocument(probe, ids, uid, locale)
+  } catch (error) {
+    const message = error instanceof Error && error.message ? error.message : REPEAT_INVALID_PARAMS_ERROR[locale]
+    editor.notify(message, { key: 'operationFailedCanvasRetained', error: message })
+    return { status: 'rejected' as const, revision: editor.state.version, message }
+  }
   if (!nextSelection.length) {
     if (hasBlockedInstanceRepeatTarget(doc, ids)) {
       editor.notify(REPEAT_INSTANCE_ERROR[locale], { key: 'repeatInstanceProtected' })
@@ -746,13 +791,20 @@ export function executeBakeSelectionRepeats(
   }
   const seededIds = Object.keys(probe.nodes).filter(k => !doc.nodes[k])
   let cursor = 0
-  const result = editor.change(
-    REPEAT_BAKE_UNDO_LABEL[locale],
-    draft => {
-      bakeRepeatsInDocument(draft, ids, () => seededIds[cursor++] ?? uid(), locale)
-    },
-    nextSelection,
-  )
+  let result: { status: string; message?: string; revision: number }
+  try {
+    result = editor.change(
+      REPEAT_BAKE_UNDO_LABEL[locale],
+      draft => {
+        bakeRepeatsInDocument(draft, ids, () => seededIds[cursor++] ?? uid(), locale)
+      },
+      nextSelection,
+    )
+  } catch (error) {
+    const message = error instanceof Error && error.message ? error.message : REPEAT_INVALID_PARAMS_ERROR[locale]
+    editor.notify(message, { key: 'operationFailedCanvasRetained', error: message })
+    return { status: 'rejected' as const, revision: editor.state.version, message }
+  }
   if (result.status === 'rejected' && result.message) {
     editor.notify(result.message, { key: 'operationFailedCanvasRetained', error: result.message })
   }

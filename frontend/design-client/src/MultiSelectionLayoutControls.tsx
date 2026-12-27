@@ -169,7 +169,7 @@ export function MultiSelectionConstraintsControls({
   }
   const setEdgeConstraint = (axis: 'horizontal' | 'vertical', edge: 'start' | 'end', shiftKey: boolean) => {
     editConstraints(target => {
-      const current = (axis === 'horizontal' ? horizontalAnchor : verticalAnchor) ?? 'start'
+      const current = target.constraints?.[axis] ?? 'start'
       target.constraints = {
         horizontal: 'start', vertical: 'start', ...target.constraints,
         [axis]: nextConstraint(current, edge, shiftKey),
@@ -232,6 +232,13 @@ export function MultiSelectionConstraintsControls({
         onClick={() => void dispatchEditorCommand(editor, 'auto-pin-selection')}><span aria-hidden="true">A</span></button>
     </div>
   }
+  const allHCenter = nodes.every(node => (node.constraints?.horizontal ?? 'start') === 'center')
+  const someHCenter = nodes.some(node => (node.constraints?.horizontal ?? 'start') === 'center')
+  const allVCenter = nodes.every(node => (node.constraints?.vertical ?? 'start') === 'center')
+  const someVCenter = nodes.some(node => (node.constraints?.vertical ?? 'start') === 'center')
+  const hCenterPressed: boolean | 'mixed' = allHCenter ? true : someHCenter ? 'mixed' : false
+  const vCenterPressed: boolean | 'mixed' = allVCenter ? true : someVCenter ? 'mixed' : false
+  const centerPressed: boolean | 'mixed' = allHCenter && allVCenter ? true : (someHCenter || someVCenter ? 'mixed' : false)
   return <details className="figma-constraints-disclosure" open>
     <summary className="figma-constraints-summary">
       <span>{tr('父画板尺寸约束')}</span>
@@ -245,28 +252,35 @@ export function MultiSelectionConstraintsControls({
           ['right', 'horizontal', 'end', tr('右侧')],
           ['bottom', 'vertical', 'end', tr('底部')],
         ] as const).map(([edge, axis, anchor, label]) => {
-          const current = axis === 'horizontal' ? horizontalAnchor : verticalAnchor
+          const allEdgeActive = nodes.every(node => {
+            const value = node.constraints?.[axis] ?? 'start'
+            return value === anchor || value === 'stretch'
+          })
+          const someEdgeActive = nodes.some(node => {
+            const value = node.constraints?.[axis] ?? 'start'
+            return value === anchor || value === 'stretch'
+          })
+          const pressed: boolean | 'mixed' = allEdgeActive ? true : someEdgeActive ? 'mixed' : false
           return <button key={edge} type="button" className={`constraint-edge edge-${edge}`} aria-label={label}
-            aria-pressed={current === anchor || current === 'stretch'}
+            aria-pressed={pressed}
             title={tr('按住 Shift 同时约束对边')}
             disabled={busy}
             onClick={event => setEdgeConstraint(axis, anchor, event.shiftKey)} />
         })}
         <button type="button" className="constraint-center-axis edge-center-horizontal"
           data-testid="constraint-center-horizontal" aria-label={tr('水平居中')}
-          aria-pressed={horizontalAnchor === 'center'} disabled={busy}
+          aria-pressed={hCenterPressed} disabled={busy}
           onClick={() => editConstraints(target => {
             target.constraints = { vertical: 'start', ...target.constraints, horizontal: 'center' }
           })} />
         <button type="button" className="constraint-center-axis edge-center-vertical"
           data-testid="constraint-center-vertical" aria-label={tr('垂直居中')}
-          aria-pressed={verticalAnchor === 'center'} disabled={busy}
+          aria-pressed={vCenterPressed} disabled={busy}
           onClick={() => editConstraints(target => {
             target.constraints = { horizontal: 'start', ...target.constraints, vertical: 'center' }
           })} />
         <button type="button" className="constraint-edge edge-center" aria-label={tr('居中')}
-          aria-pressed={horizontalAnchor === 'center' && verticalAnchor === 'center' ? true
-            : (horizontalAnchor === 'center' || verticalAnchor === 'center' ? 'mixed' : false)}
+          aria-pressed={centerPressed}
           data-center-horizontal={horizontalAnchor === 'center' ? 'true' : undefined}
           data-center-vertical={verticalAnchor === 'center' ? 'true' : undefined}
           disabled={busy}
@@ -393,7 +407,7 @@ export function MultiSelectionLayoutControls({
     const mixed = native === undefined
     return <label className="number-field mixed-field">
       <span title={label}>{caption}</span>
-      <DraftInput aria-label={label} type="text" inputMode="decimal" disabled={busy} value={text}
+      <DraftInput editor={editor} aria-label={label} type="text" inputMode="decimal" disabled={busy} value={text}
         placeholder={mixed ? tr('混合') : '—'}
         validate={value => value.trim() === '' || (Number.isFinite(Number(value)) && Number(value) / scale >= 0.01 && Number(value) / scale <= 1e7)}
         onCommit={value => {
@@ -543,6 +557,7 @@ export function MultiSelectionLayoutControls({
       <label className="number-field">
         <span title={tr('起始列')}>{tr('起始列')}</span>
         <DraftInput
+          editor={editor}
           aria-label={tr('起始列')}
           disabled={busy}
           type="number"
@@ -559,6 +574,7 @@ export function MultiSelectionLayoutControls({
       <label className="number-field">
         <span title={tr('起始行')}>{tr('起始行')}</span>
         <DraftInput
+          editor={editor}
           aria-label={tr('起始行')}
           disabled={busy}
           type="number"

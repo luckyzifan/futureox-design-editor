@@ -146,6 +146,41 @@ export type AnimationBakeSource = {
  * upstream by the renderer's `prepare_animation` equality check whenever the
  * emitted sample is coalesced (see AnimationPlayback emission rule).
  */
+function resolveClipBakeRoots(doc: DesignDocument, pageId: string, nodeIds: readonly string[]): string[] {
+  const page = doc.pages.find((p) => p.id === pageId)
+  if (!page) return []
+  const rootOf = new Map<string, string>()
+  for (const topId of page.children) {
+    if (!Object.hasOwn(doc.nodes, topId)) continue
+    const stack = [topId]
+    while (stack.length) {
+      const cur = stack.pop()
+      if (cur === undefined || rootOf.has(cur)) continue
+      rootOf.set(cur, topId)
+      const children = doc.nodes[cur]?.children
+      if (children?.length) {
+        for (const childId of children) {
+          if (Object.hasOwn(doc.nodes, childId) && !rootOf.has(childId)) stack.push(childId)
+        }
+      }
+    }
+  }
+  const roots: string[] = []
+  const seen = new Set<string>()
+  for (const nodeId of nodeIds) {
+    const candidate = rootOf.get(nodeId) ?? (Object.hasOwn(doc.nodes, nodeId) ? nodeId : undefined)
+    if (candidate && !seen.has(candidate)) {
+      seen.add(candidate)
+      roots.push(candidate)
+    }
+  }
+  if (roots.length) return roots
+  for (const topId of page.children) {
+    if (Object.hasOwn(doc.nodes, topId)) return [topId]
+  }
+  return []
+}
+
 export function createClipBakeSource(isKernelReady: () => boolean): AnimationBakeSource {
   return {
     available: () => isKernelReady(),
@@ -172,6 +207,28 @@ export function createClipBakeSource(isKernelReady: () => boolean): AnimationBak
       for (const textAnim of clip.motion?.textAnimations ?? []) {
         if (!Object.hasOwn(doc.nodes, textAnim.nodeId)) return null
       }
+      const audioAssets = clip.motion?.audioAssets
+      for (const audio of clip.motion?.audio ?? []) {
+        if (!audio || typeof audio !== 'object') return null
+        if (typeof audio.startMs !== 'number' || !Number.isFinite(audio.startMs) || audio.startMs < 0) return null
+        if (typeof audio.durationMs !== 'number' || !Number.isFinite(audio.durationMs) || audio.durationMs <= 0) return null
+        if (audio.offsetMs !== undefined && (typeof audio.offsetMs !== 'number' || !Number.isFinite(audio.offsetMs) || audio.offsetMs < 0)) return null
+        if (audio.volume !== undefined && (typeof audio.volume !== 'number' || !Number.isFinite(audio.volume) || audio.volume < 0 || audio.volume > 1)) return null
+        const rawAudio = audio as Record<string, unknown>
+        const hasSrc = Object.hasOwn(rawAudio, 'src')
+        const hasAssetId = typeof audio.assetId === 'string' && audio.assetId.trim().length > 0
+        if (hasSrc) {
+          if (typeof rawAudio.src !== 'string' || !rawAudio.src.trim()) return null
+        } else if (!hasAssetId) {
+          return null
+        }
+        if (hasAssetId && audioAssets !== undefined) {
+          const asset = Object.hasOwn(audioAssets, audio.assetId) ? audioAssets[audio.assetId] : undefined
+          if (!asset || typeof asset.data !== 'string' || !asset.data.trim() || !Number.isFinite(asset.durationMs) || asset.durationMs <= 0) {
+            return null
+          }
+        }
+      }
       return {
         timelineDefId: clip.id,
         durationUs: Math.max(0, Math.round(clip.durationMs * 1000)),
@@ -188,10 +245,10 @@ export function createClipBakeSource(isKernelReady: () => boolean): AnimationBak
  * contract, slotted into the wasm `AnimationBakeSession`. Same contract
  * shape, same validation (delegated to the pure-TS source); when the kernel
  * session binding is live, the bake additionally materializes through the
- * kernel — one `bake` of the clip's page pair at the document's revision,
- * the `materializeJitNavigateAnimationNode` analogue — which
- * registers the pair in the kernel's in-flight mutex and warms the plan
- * cache (the cache entry outlives the immediately released guard). A
+ * kernel — one `bake` per top-level clip root node on the page at the
+ * document's revision, the `materializeJitNavigateAnimationNode` analogue —
+ * which registers each root pair in the kernel's in-flight mutex and warms
+ * the plan cache (the cache entry outlives the immediately released guard). A
  * kernel-side failure (e.g. a `BakeConflict` against another live playback)
  * fails the bake so the gate ladder reports `materialization_failed`; when
  * the binding is unavailable the pure-TS handle stands as the fallback.
@@ -203,11 +260,16 @@ export function createKernelClipBakeSource(isKernelReady: () => boolean): Animat
     bake(doc, clipId, pageId) {
       const handle = fallback.bake(doc, clipId, pageId)
       if (!handle) return null
+      const roots = resolveClipBakeRoots(doc, pageId, handle.nodeIds)
+      if (!roots.length) return handle
       const session = createAnimationBakeSession()
       if (!session) return handle
       try {
         const json = serializeDocumentJson(doc)
-        session.bake(json, json, pageId, pageId, kernelBakeRevision(doc))
+        const revision = kernelBakeRevision(doc)
+        for (const rootId of roots) {
+          session.bake(json, json, rootId, rootId, revision)
+        }
       } catch {
         return null
       } finally {
@@ -456,16 +518,18 @@ export class AnimationPlayback {
    * and without terminating loop/alternate playback. */
   endScrub(timeMs?: number, resume = true): boolean {
     if (this.stateValue !== 'SCRUB') return false
-    const targetTime =
+    const rawTime =
       timeMs !== undefined && Number.isFinite(timeMs)
         ? Math.max(0, timeMs)
         : this.options.delayMs + clamp01(this.scrubProgress) * this.options.durationMs
     this.settle = null
     this.lastSettleDurationUs = null
-    this.elapsedMs = targetTime
+    this.elapsedMs = rawTime
+    const clampedTime = this.computeTimeMs()
+    this.elapsedMs = clampedTime
     this.externalControl = !resume
     this.stateValue = 'PLAYING'
-    this.emit('PLAYING', this.computeProgress(targetTime), targetTime, null)
+    this.emit('PLAYING', this.computeProgress(clampedTime), clampedTime, null)
     return true
   }
 
@@ -707,7 +771,7 @@ export function startOrchestratedPlayback(
   const gate = resolvePlaybackTrack(doc, input, { ...deps, bakeSource: gateSource })
   const matchedClip = doc.animations?.find((c) => c.id === input.clipId && c.pageId === input.pageId)
   const buildPlayback = (dirtyNodeIds: readonly string[]) =>
-    matchedClip
+    matchedClip && !(typeof matchedClip.durationMs === 'number' && matchedClip.durationMs < 0)
       ? new AnimationPlayback({
           durationMs: Number.isFinite(matchedClip.durationMs) ? Math.max(0, matchedClip.durationMs) : 0,
           delayMs: Number.isFinite(matchedClip.delayMs) ? Math.max(0, matchedClip.delayMs) : 0,

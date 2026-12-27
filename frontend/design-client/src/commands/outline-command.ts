@@ -278,6 +278,9 @@ function buildGeometryOutlinePlan(
     fill.name = fillLayerName(source.name, locale)
     fill.strokes = []
     delete fill.strokeWeights
+    delete fill.vectorBrush
+    delete fill.dynamicStroke
+    delete fill.pathOffset
     // Outline is a baked geometry conversion, including effective paint.
     delete fill.bindings
     delete fill.styleRefs
@@ -489,6 +492,7 @@ export function applyOutlinePlan(draft: DesignDocument, plan: OutlineBuildPlan):
       delete source.strokeWeights
       if (source.styleRefs?.strokes) {
         delete source.styleRefs.strokes
+        delete source.sketchLayerStyleOverridden
         if (!Object.keys(source.styleRefs).length) delete source.styleRefs
       }
       if (source.bindings) {
@@ -605,11 +609,12 @@ export async function runOutlineCommand(
     }
     if (source.vectorBrush) {
       const paint = source.fills.find(fill => fill.visible)
-      if (!paint || source.vectorBrush.width <= 0) continue
+      const width = source.vectorBrush.width
+      if (!paint || typeof width !== 'number' || !Number.isFinite(width) || width <= 0) continue
       brushOutlines.set(id, {
         id: 'outline-brush',
         paint: cloneValue(paint),
-        width: source.vectorBrush.width,
+        width,
         align: 'center',
         cap: 'round',
         join: 'round',

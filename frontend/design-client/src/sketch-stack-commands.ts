@@ -6,6 +6,7 @@ import type { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import { safeAlignment, setAbsolutePositioning, setLayoutProperties } from './layout-properties'
 import { defaultSizing, type AutoLayout, type DesignDocument, type DesignNode, type Sizing, type StackingOrder } from './model'
+import { commitPendingEdits } from './pending-edits'
 import { createProtectedNodeScope, protectedNodeReason } from './protected-node'
 
 const stackEdits = {
@@ -93,18 +94,21 @@ export function sketchStackMenuState(editor: Editor): SketchStackMenuState {
     !ids.length ||
     lockedSelectionIds(editor).length ||
     ids.some(id => protectedNodeReason(doc, id, protectedScope) !== null) ||
-    !ids.every(id => isStack(doc.nodes[id]) && !doc.nodes[id].instance && !doc.nodes[id].instanceOrigin)
+    !ids.every(id => isStack(doc.nodes[id]) && !doc.nodes[id]?.instance && !doc.nodes[id]?.instanceOrigin)
   ) {
     return { active: false }
   }
   const layouts = ids.map(id => doc.nodes[id].layout!)
+  const wrap = commonValue(layouts.map(layout => !!layout.wrap))
   return {
     active: true,
     direction: commonValue(layouts.map(layout => (layout.mode === 'vertical' ? 'vertical' : 'horizontal'))),
     justify: commonValue(layouts.map(layout => safeAlignment(layout.justify))),
     align: commonValue(layouts.map(layout => safeAlignment(layout.align))),
-    wrap: commonValue(layouts.map(layout => !!layout.wrap)),
-    wrapAlignment: commonValue(layouts.map(layout => layout.alignContent ?? layout.sketchWrapAlignment ?? 'start')),
+    wrap,
+    wrapAlignment: wrap === true
+      ? commonValue(layouts.map(layout => layout.alignContent ?? layout.sketchWrapAlignment ?? 'start'))
+      : undefined,
     includeBorders: commonValue(layouts.map(layout => !!layout.bordersAffectLayout)),
     layering: commonValue(layouts.map(layout => stackOrder(layout))),
   }
@@ -136,6 +140,8 @@ function stackEditLabels() {
 
 export function editSketchStack(editor: Editor, command: SketchStackCommand) {
   if (editor.readOnly || editor.state.busy || editor.interactionActive) return
+  if (!commitPendingEdits(editor)) return
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return
   const labels = stackEditLabels()
   const { doc } = editor.state
   const ids = editor.topSelection()
@@ -144,18 +150,18 @@ export function editSketchStack(editor: Editor, command: SketchStackCommand) {
   if (
     !ids.length ||
     lockedSelectionIds(editor).length ||
-    ids.some(id => doc.nodes[id]?.instanceOrigin || protectedNodeReason(doc, id, protectedScope) !== null)
+    ids.some(id => !doc.nodes[id] || doc.nodes[id].instanceOrigin || protectedNodeReason(doc, id, protectedScope) !== null)
   ) return
   if (command === 'sketch-ignore-stack') {
     if (!ids.every(id => {
       const parentId = parents.get(id)
       return parentId !== undefined && isArrowLayout(doc.nodes[parentId])
     })) return
-    const ignore = ids.some(id => !doc.nodes[id].sizing?.absolute)
+    const ignore = ids.some(id => !doc.nodes[id]?.sizing?.absolute)
     editor.updateProperties(ids, node => setAbsolutePositioning(node, ignore), labels.ignoreStack)
     return
   }
-  if (!ids.every(id => isStack(doc.nodes[id]) && !doc.nodes[id].instance)) return
+  if (!ids.every(id => isStack(doc.nodes[id]) && !doc.nodes[id]?.instance)) return
 
   if (command === 'sketch-stack-wrap') {
     const enable = ids.some(id => !doc.nodes[id].layout?.wrap)
@@ -445,8 +451,10 @@ function gridArrowMove(
 ): { children: string[]; placements?: Map<string, GridPlacementPatch> } | null {
   const layout = parent.layout
   if (!layout || layout.mode !== 'grid') return null
-  const items = parent.children.filter(child => !doc.nodes[child].sizing?.absolute &&
-    (doc.nodes[child].visible || sketchReservesSpace(doc, doc.nodes[child])))
+  const items = parent.children.filter(child => {
+    const childNode = doc.nodes[child]
+    return !!childNode && !childNode.sizing?.absolute && (childNode.visible || sketchReservesSpace(doc, childNode))
+  })
   if (!items.some(child => selected.has(child))) return null
   const reverses = layout.stackingOrder === 'first-on-top' ||
     (layout.stackingOrder === undefined && layout.reverseFlow === true)
@@ -656,6 +664,7 @@ function wrapStackArrowChildren(
  * children in their storage slots. undefined delegates to ordinary movement.
  * Empty plans (including a cross-axis key) must not unpin a stack item. */
 export function sketchStackArrowPlan(editor: Editor, key: string, edge: boolean): SketchStackArrowPlan | undefined {
+  if (key !== 'ArrowLeft' && key !== 'ArrowRight' && key !== 'ArrowUp' && key !== 'ArrowDown') return undefined
   const { doc } = editor.state
   const parents = editor.parentMap()
   const selected = new Set(editor.topSelection())
@@ -692,8 +701,10 @@ export function sketchStackArrowPlan(editor: Editor, key: string, edge: boolean)
       }
       continue
     }
-    const items = parent.children.filter(child => !doc.nodes[child].sizing?.absolute &&
-      (doc.nodes[child].visible || sketchReservesSpace(doc, doc.nodes[child])))
+    const items = parent.children.filter(child => {
+      const childNode = doc.nodes[child]
+      return !!childNode && !childNode.sizing?.absolute && (childNode.visible || sketchReservesSpace(doc, childNode))
+    })
     const slots = new Set(items)
     const visual = displayedLayerChildren(parent, items, true)
     if (horizontal !== (parent.layout.mode === 'horizontal')) {
