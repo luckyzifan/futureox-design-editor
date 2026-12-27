@@ -1,7 +1,9 @@
 import { SketchSelect } from './SketchSelect'
 import { useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
 import { createPresetFrame, filterFramePresets, frameCategories, sketchFrameCategories } from './frame-presets'
+import { isPlainKey } from './modal-keyboard'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { usePropertyText } from './property-interface-messages'
 import { placeSketchTemplate, sketchTemplates } from './sketch-templates'
@@ -13,11 +15,12 @@ import './sketch-variants.css'
 
 
 function TemplateItem({editor,doc,node,swap}:{editor:Editor;doc:import('./model').DesignDocument;node:import('./model').DesignNode;swap:boolean}) {
+  const readOnly = useEditorReadOnly(editor)
   const preview=useMemo(()=>{
     try { return sketchTemplatePreview(doc,node) } catch { return undefined }
   },[doc,node])
   return <button type="button" data-template-source={node.id} data-template-has-preview={preview?'true':undefined}
-    disabled={editor.readOnly} onClick={()=>{ if (!editor.readOnly) placeSketchTemplate(editor,node.id,{swap}) }}>
+    disabled={readOnly} onClick={()=>{ if (!editor.readOnly) placeSketchTemplate(editor,node.id,{swap}) }}>
     {preview && <span className="sketch-template-preview" data-template-preview={node.id} data-template-preview-frame={preview.frameId}>
       <img src={preview.url} alt="" draggable={false}/>
     </span>}
@@ -60,6 +63,7 @@ export function SketchTemplateBrowser({editor,graphic,query='',swap=false,childr
  * keeps its document template-library wrapper; Figma shows the device catalogue. */
 export function SketchFrameTemplates({editor}:{editor:Editor}) {
   const {locale,uiMode,tr}=usePropertyText()
+  const readOnly = useEditorReadOnly(editor)
   const title=tr('画框模板')
   const {tr:category}=useProfessionalDialogText()
   const [query,setQuery]=useState(''), [swap,setSwap]=useState(false)
@@ -77,7 +81,7 @@ export function SketchFrameTemplates({editor}:{editor:Editor}) {
     const matches=presets.filter(p=>p.category===id)
     return matches.length ? [<section key={id} className="sketch-frame-template-list" data-frame-category={id}>
       <h3>{category(label)}</h3>
-      {matches.map(p=><button key={p.id} type="button" disabled={editor.readOnly} onClick={()=>{
+      {matches.map(p=><button key={p.id} type="button" disabled={readOnly} onClick={()=>{
         if (editor.readOnly) return
         const result=createPresetFrame(editor, swap ? {...p,width:p.height,height:p.width} : p)
         if(result.ok)editor.set({tool:'select'})
@@ -91,7 +95,7 @@ export function SketchFrameTemplates({editor}:{editor:Editor}) {
       <div className="sketch-frame-template-tools">
         <input aria-label={en ? 'Search frame presets' : '搜索画框预设'} placeholder={en ? 'Search name or size' : '搜索名称或尺寸'}
           value={query} onChange={event=>setQuery(event.target.value)}
-          onKeyDown={event=>{ if(event.key==='ArrowDown'){const first=event.currentTarget.parentElement?.parentElement?.querySelector<HTMLButtonElement>('.sketch-frame-template-list button'); if(first){event.preventDefault(); first.focus()}} }}/>
+          onKeyDown={event=>{ if(isPlainKey(event) && event.key==='ArrowDown'){const first=event.currentTarget.parentElement?.parentElement?.querySelector<HTMLButtonElement>('.sketch-frame-template-list button:not(:disabled)'); if(first){event.preventDefault(); first.focus()}} }}/>
         <label><input type="checkbox" checked={swap} onChange={event=>setSwap(event.target.checked)}/>{en ? 'Swap orientation' : '交换横竖方向'}</label>
       </div>
       {uiMode === 'sketch'
@@ -100,7 +104,7 @@ export function SketchFrameTemplates({editor}:{editor:Editor}) {
           {lists}
           {figmaTemplates.length > 0 && <section className="sketch-frame-template-list figma-template-library" data-testid="figma-template-browser" data-frame-category="templates">
             <h3>{figmaLabels.library}</h3>
-            {figmaTemplates.map(item => <button key={item.id} type="button" data-figma-template={item.id} disabled={editor.readOnly}
+            {figmaTemplates.map(item => <button key={item.id} type="button" data-figma-template={item.id} disabled={readOnly}
               onClick={() => {
                 if (editor.readOnly) return
                 try {

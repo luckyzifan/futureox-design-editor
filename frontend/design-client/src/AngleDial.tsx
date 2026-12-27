@@ -133,7 +133,8 @@ export function AngleDial({ value, onChange, label, zeroOffsetDeg = 0, size = 24
         if (!begin()) return
         event.currentTarget.focus({ preventScroll: true })
         const onEscape = (key: KeyboardEvent) => {
-          if (key.key !== 'Escape' || key.isComposing || key.keyCode === 229) return
+          if (key.key !== 'Escape' || key.defaultPrevented || key.isComposing || key.keyCode === 229 ||
+              key.ctrlKey || key.metaKey || key.altKey || key.shiftKey) return
           key.preventDefault()
           key.stopPropagation()
           key.stopImmediatePropagation?.()
@@ -160,23 +161,23 @@ export function AngleDial({ value, onChange, label, zeroOffsetDeg = 0, size = 24
         updateFromPointer(event)
       }}
       onPointerMove={event => {
-        if (drag.current?.pointerId !== event.pointerId) return
+        if (!drag.current || drag.current.pointerId !== event.pointerId) return
         event.stopPropagation()
         updateFromPointer(event)
       }}
       onPointerUp={event => {
-        if (drag.current?.pointerId !== event.pointerId) return
+        if (!drag.current || drag.current.pointerId !== event.pointerId) return
         event.stopPropagation()
         finish(disabled || editBlocked(editor) ? 'cancel' : 'commit')
       }}
       onPointerCancel={event => {
-        if (drag.current?.pointerId !== event.pointerId) return
+        if (!drag.current || drag.current.pointerId !== event.pointerId) return
         event.stopPropagation()
         finish('cancel')
       }}
       onLostPointerCapture={event => {
         if (event.currentTarget.hasPointerCapture?.(event.pointerId)) return
-        if (drag.current?.pointerId !== event.pointerId) return
+        if (!drag.current || drag.current.pointerId !== event.pointerId) return
         finish('cancel')
       }}
       onKeyDown={event => {

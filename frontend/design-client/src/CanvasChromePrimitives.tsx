@@ -166,7 +166,10 @@ export function LockedSelectionChrome({ mode, corners, zoom, project, origin, la
   const s = project ? 16 : 16 / zoom
   const pad = project ? 2 : 2 / zoom
   return <g data-testid="canvas-lock-badge" transform={`translate(${at.x + pad} ${at.y - s - pad})`} style={{ cursor: 'pointer' }}
-    onPointerDown={event => { event.stopPropagation(); event.preventDefault(); onUnlock() }}>
+    onPointerDown={event => {
+      if (event.button !== 0 || event.isPrimary === false) return
+      event.stopPropagation(); event.preventDefault(); onUnlock()
+    }}>
     <title>{label}</title>
     <rect width={s} height={s} rx={project ? 3 : 3 / zoom} fill="#ffffff" stroke={SELECTION_BLUE} strokeWidth={project ? 1 : 1 / zoom} />
     <path fill="none" stroke={SELECTION_BLUE} strokeWidth={1.4} strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke"

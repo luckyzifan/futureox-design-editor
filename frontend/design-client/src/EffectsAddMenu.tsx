@@ -38,7 +38,7 @@ export function EffectsAddMenu({ items, onChoose, label, disabled = false }: {
     const escape = (event: KeyboardEvent) => {
       if (event.defaultPrevented || isCompositionKey(event)) return
       if (event.key === 'Tab') { dismiss(); return }
-      if (event.key !== 'Escape') return
+      if (event.key !== 'Escape' || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
       event.preventDefault()
       event.stopPropagation()
       setOpen(false)
@@ -57,10 +57,13 @@ export function EffectsAddMenu({ items, onChoose, label, disabled = false }: {
   useEffect(() => {
     if (!open || disabled) return
     const menu = menuRef.current
-    const options = menu ? [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')] : []
+    if (!menu) return
+    const active = document.activeElement
+    if (active instanceof HTMLButtonElement && menu.contains(active) && !active.disabled) return
+    const options = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')]
     const target = focusEdge.current === 'last' ? options.at(-1) : options[0]
     target?.focus({ preventScroll: true })
-  }, [open, items, disabled])
+  }, [open, disabled])
 
   const menuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (!isPlainKey(event) || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return

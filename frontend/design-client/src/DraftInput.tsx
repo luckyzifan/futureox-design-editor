@@ -2,7 +2,7 @@ import { usePropertyText } from './property-interface-messages'
 import { AppSuggestionInput } from './AppSuggestionInput'
 import { createInputDiagnostics, InputFamily, InputPhase } from './input-diagnostics'
 import { deferBlurForEditableContextMenu } from './EditableContextMenuHost'
-import { isCompositionKey, modalOwnsKeyboard } from './modal-keyboard'
+import { isCompositionKey, isPlainKey, modalOwnsKeyboard } from './modal-keyboard'
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type InputHTMLAttributes, type MutableRefObject } from 'react'
 import type { Editor } from './engine'
 import { PendingEditContext } from './pending-edit-context'
@@ -171,11 +171,11 @@ export function DraftInput({ value, onCommit, validate = () => true, normalize =
         else editor.undo()
         return
       }
-      if (event.key === 'Enter') {
+      if (event.key === 'Enter' && isPlainKey(event)) {
         if (finish(revertOnInvalid)) event.currentTarget.blur()
         else { event.preventDefault(); event.stopPropagation() }
       }
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && isPlainKey(event)) {
         event.preventDefault(); event.stopPropagation(); diagnostic.cancel(); cancelMenuBlur(); revertDraft()
         event.currentTarget.blur()
       }

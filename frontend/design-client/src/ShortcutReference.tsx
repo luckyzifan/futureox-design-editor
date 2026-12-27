@@ -444,7 +444,7 @@ function ShortcutDock() {
       if (!event.repeat) closeShortcutReference()
       return
     }
-    if (event.key !== 'Escape' || menuOverlayOwnsEscape()) return
+    if (!isPlainKey(event) || event.key !== 'Escape' || menuOverlayOwnsEscape()) return
     event.preventDefault()
     if (!event.repeat) {
       if (query) setQuery('')

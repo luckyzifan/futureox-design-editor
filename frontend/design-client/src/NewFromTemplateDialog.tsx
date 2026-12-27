@@ -4,7 +4,7 @@ import { designTemplateSummaries } from './design-templates'
 import { figmaTemplateSectionLabels, figmaTemplateSummaries } from './figma-templates'
 import { homeTemplates } from './home-templates'
 import { useInterfacePreferences } from './interface-preference'
-import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { modalBackdropProps, modalKeyDown, useModalOwnership } from './modal-keyboard'
 import './frame-presets.css'
 import './sketch-variants.css'
 
@@ -50,6 +50,7 @@ export function NewFromTemplateDialog({
     const onKey = (event: KeyboardEvent) => {
       if (event.target !== window && event.target !== document.body) return
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+          event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
           event.repeat || active.current || backdrop.current?.closest('[inert]')) return
       event.preventDefault()
       onClose()
@@ -82,10 +83,7 @@ export function NewFromTemplateDialog({
     </button>
   )
   return createPortal(
-    <div className="frame-preset-backdrop" ref={backdrop} onPointerDown={event => {
-      event.stopPropagation()
-      if (event.target === event.currentTarget) dismiss()
-    }} onWheel={event => event.stopPropagation()}>
+    <div className="frame-preset-backdrop" ref={backdrop} {...modalBackdropProps(dismiss)} onWheel={event => event.stopPropagation()}>
       <section role="dialog" aria-modal="true" aria-label={title} className="frame-preset-panel new-from-template-panel" ref={dialog}
         onKeyDown={event => modalKeyDown(event, dismiss)}>
         <header>

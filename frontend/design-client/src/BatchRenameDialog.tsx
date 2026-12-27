@@ -111,8 +111,13 @@ function RenamePreview({ editor, session }: { editor: Editor; session: BatchRena
       target?.focus({ preventScroll: true })
     }
   }, [])
-  const stale = readOnly || session.stale || !batchRenameIsCurrent(editor, session)
-  const error = stale ? '设计、页面或选区已变化。请关闭后重新打开批量重命名。' : preview.error || failure
+  const stale = session.stale || !batchRenameIsCurrent(editor, session)
+  const disabled = readOnly || stale
+  const error = readOnly
+    ? '当前文档为只读，无法执行批量重命名。'
+    : stale
+      ? '设计、页面或选区已变化。请关闭后重新打开批量重命名。'
+      : preview.error || failure
   const shownError = error ? tr(error) : ''
   const rememberCaret = (field: RenameField) => (event: { currentTarget: HTMLInputElement }) => {
     const input = event.currentTarget
@@ -165,7 +170,14 @@ function RenamePreview({ editor, session }: { editor: Editor; session: BatchRena
   return createPortal(<div ref={backdrop} className="batch-rename-backdrop" onPointerDown={event => primaryBackdropPress(event, close)}
     onPointerUp={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()} onWheel={event => event.stopPropagation()}>
     <section ref={dialog} className="batch-rename-dialog" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} aria-describedby={`${id}-help`} tabIndex={-1}
-      onKeyDown={event => { if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) { event.stopPropagation(); return }; modalKeyDown(event, close) }}>
+      onKeyDown={event => {
+        if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
+          if (event.key === 'Enter') event.preventDefault()
+          event.stopPropagation()
+          return
+        }
+        modalKeyDown(event, close)
+      }}>
       <form onSubmit={event => {
         event.preventDefault()
         const plan = preview.plan
@@ -179,7 +191,7 @@ function RenamePreview({ editor, session }: { editor: Editor; session: BatchRena
         <header><div><h2 id={`${id}-title`}>{tr('批量重命名')}</h2><p id={`${id}-help`}>{batchRenameHelp(session.selection.length, locale, pageScope)}</p></div>
           <button type="button" aria-label={tr('关闭批量重命名')} onClick={close}>×</button></header>
         <div className="batch-rename-content">
-          <fieldset disabled={stale}><legend>{tr('名称规则')}</legend><div className="batch-rename-fields">
+          <fieldset disabled={disabled}><legend>{tr('名称规则')}</legend><div className="batch-rename-fields">
             {pageScope && <label className="batch-rename-field-wide">{tr('过滤')}<input value={filter} maxLength={200}
               placeholder={tr('按现有名称筛选图层')} onChange={event => { setFilter(event.target.value); setFailure('') }} /></label>}
             <label className="batch-rename-field-wide">{tr('重命名为')}<input ref={first} value={renameTo} maxLength={200}
@@ -209,7 +221,7 @@ function RenamePreview({ editor, session }: { editor: Editor; session: BatchRena
           <div className="batch-rename-options">
             <label className="batch-rename-toggle"><input type="checkbox" checked={matchCase} onChange={event => { setMatchCase(event.target.checked); setFailure('') }} />{tr('区分大小写')}</label>
             <label className="batch-rename-toggle"><input type="checkbox" checked={useRegex} onChange={event => { setUseRegex(event.target.checked); setFailure('') }} />{tr('正则表达式')}</label>
-            <label className="batch-rename-toggle">{tr('大小写转换')}<AppSelect<BatchRenameCase> ariaLabel={tr('大小写转换')} disabled={stale} value={caseTransform}
+            <label className="batch-rename-toggle">{tr('大小写转换')}<AppSelect<BatchRenameCase> ariaLabel={tr('大小写转换')} disabled={disabled} value={caseTransform}
               options={[
                 { value: 'original', label: tr('保持原样') },
                 { value: 'uppercase', label: tr('大写') },
@@ -227,13 +239,13 @@ function RenamePreview({ editor, session }: { editor: Editor; session: BatchRena
             <label>{tr('最少位数')}<NumericDraftControl min={0} max={12} value={padding} onValue={value=>{setPadding(value);setFailure('')}} /></label>
           </div>}
           {letterSequence && <div className="batch-rename-fields">
-            <label>{tr('字母方向')}<AppSelect<'asc' | 'desc'> ariaLabel={tr('字母方向')} disabled={stale} value={letterDirection}
+            <label>{tr('字母方向')}<AppSelect<'asc' | 'desc'> ariaLabel={tr('字母方向')} disabled={disabled} value={letterDirection}
               options={[{ value: 'asc', label: 'A–Z' }, { value: 'desc', label: 'Z–A' }]} onChange={next => { setLetterDirection(next); setFailure('') }} /></label>
           </div>}
           {(numbered || letterSequence) && <div className="batch-rename-fields">
             <label>{tr('编号位置')}<AppSelect<'prefix' | 'suffix'>
               ariaLabel={tr('编号位置')}
-              disabled={stale}
+              disabled={disabled}
               value={position}
               options={[
                 { value: 'suffix', label: tr('名称之后') },
@@ -246,10 +258,10 @@ function RenamePreview({ editor, session }: { editor: Editor; session: BatchRena
           <div className="batch-rename-preview-head">
             <h3>{tr('预览')}</h3>
             {preview.plan && <button type="button" className="batch-rename-reverse" data-testid="batch-rename-reverse"
-              aria-label={tr('反转顺序')} title={tr('反转顺序')} disabled={stale || displayedIds.length < 2} onClick={reverseOrder}>{tr('反转顺序')}</button>}
+              aria-label={tr('反转顺序')} title={tr('反转顺序')} disabled={disabled || displayedIds.length < 2} onClick={reverseOrder}>{tr('反转顺序')}</button>}
           </div>
           {preview.plan && <div className="batch-rename-preview"><table><thead><tr><th scope="col">{tr('原名称')}</th><th scope="col">{tr('新名称')}</th></tr></thead>
-            <tbody>{preview.plan.entries.slice(0, 200).map(entry => <tr key={entry.id} data-node-id={entry.id} draggable={!stale}
+            <tbody>{preview.plan.entries.slice(0, 200).map(entry => <tr key={entry.id} data-node-id={entry.id} draggable={!disabled}
               className={entry.from !== entry.to ? 'is-changed' : undefined} title={tr('拖动以调整顺序')}
               onDragStart={event => {
                 draggedId.current = entry.id
@@ -270,7 +282,7 @@ function RenamePreview({ editor, session }: { editor: Editor; session: BatchRena
             {preview.plan.entries.length > 200 && <p>{batchRenameOverflow(preview.plan.entries.length, locale)}</p>}</div>}
         </div>
         <footer><p role={error ? 'alert' : 'status'} aria-live="polite">{shownError || batchRenameStatus(preview.changed, locale)}</p>
-          <div><button type="button" onClick={close}>{tr('取消')}</button><button type="submit" disabled={stale || !!preview.error || !preview.changed}>{tr('应用重命名')}</button></div></footer>
+          <div><button type="button" onClick={close}>{tr('取消')}</button><button type="submit" disabled={disabled || !!preview.error || !preview.changed}>{tr('应用重命名')}</button></div></footer>
       </form>
     </section>
   </div>, document.body)

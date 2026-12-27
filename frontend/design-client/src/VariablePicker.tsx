@@ -1,5 +1,6 @@
 import { SketchSelect } from './SketchSelect'
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { isPlainKey } from './modal-keyboard'
 
 export type VariableChoice = { id: string; name: string; keywords?: string; collectionId: string; collectionName: string }
 
@@ -31,13 +32,14 @@ export function VariablePicker({ variables, selectedId, searchLabel, filterLabel
     )
   }, [variables, collection, query])
   const [active, setActive] = useState(() => Math.max(0, variables.findIndex(variable => variable.id === selectedId)))
+  const effectiveActive = matches.length ? Math.max(0, Math.min(active, matches.length - 1)) : -1
   useLayoutEffect(() => { search.current?.focus() }, [])
   const choose = (index: number) => {
     const item = matches[index]
     if (item) onSelect(item.id)
   }
   return <div className="variable-picker" onKeyDown={event => {
-    if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+    if (!isPlainKey(event)) return
     if ((event.target as Element).closest('select, [role="combobox"], .app-select-menu')) return
     if (event.key === 'Escape') {
       event.preventDefault(); event.stopPropagation(); onCancel(); return
@@ -46,13 +48,14 @@ export function VariablePicker({ variables, selectedId, searchLabel, filterLabel
       event.preventDefault(); event.stopPropagation()
       if (!matches.length) return
       setActive(index => {
-        const next = event.key === 'ArrowDown' ? index + 1 : index - 1
+        const current = Math.max(0, Math.min(index, matches.length - 1))
+        const next = event.key === 'ArrowDown' ? current + 1 : current - 1
         return (next + matches.length) % matches.length
       })
       return
     }
     if (event.key === 'Enter') {
-      event.preventDefault(); event.stopPropagation(); choose(active)
+      event.preventDefault(); event.stopPropagation(); choose(effectiveActive)
     }
   }}>
     <input ref={search} type="search" aria-label={searchLabel} value={query}
@@ -63,7 +66,7 @@ export function VariablePicker({ variables, selectedId, searchLabel, filterLabel
     </SketchSelect>
     <div role="listbox" aria-label={listLabel}>
       {matches.map((variable, index) => <button type="button" role="option" key={variable.id}
-        aria-selected={index === active} data-active={index === active ? 'true' : 'false'}
+        aria-selected={index === effectiveActive} data-active={index === effectiveActive ? 'true' : 'false'}
         data-bound={variable.id === selectedId ? 'true' : undefined} data-variable-id={variable.id}
         onMouseEnter={() => setActive(index)} onClick={() => onSelect(variable.id)}>
         {variable.collectionName} / {variable.name}

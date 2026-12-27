@@ -120,11 +120,16 @@ type UnsupportedFeatureNotice = { feature: string; count?: number; detail?: stri
 
 const UNSUPPORTED_FEATURE = /^(?:FIG [^:]+:\s*)?unsupported_feature:\s*([A-Za-z0-9_.:-]+)(?:\s*\(([\s\S]*)\))?$/
 
+const UNSUPPORTED_FEATURE_COUNT = /(?:^|[\s(,;:])(\d+)\s*(?:(?:layer|paint|node|item|instance|fill|stroke|effect)(?:\(s\)|s)?|omitted|个|处)(?=$|[\s.,;:)])/i
+const UNSUPPORTED_FEATURE_TRAILING_COUNT = /(?:^|[\s(,;:])(\d+)\s*$/
+
 function parseUnsupportedFeature(message: string): UnsupportedFeatureNotice | undefined {
   const match = UNSUPPORTED_FEATURE.exec(message.trim())
   if (!match) return undefined
   const detail = match[2]?.trim()
-  const countMatch = detail ? /(?:^|\D)(\d+)(?:\s|$)/.exec(detail) : null
+  const countMatch = detail
+    ? UNSUPPORTED_FEATURE_COUNT.exec(detail) ?? UNSUPPORTED_FEATURE_TRAILING_COUNT.exec(detail)
+    : null
   const count = countMatch ? Number(countMatch[1]) : undefined
   return { feature: match[1], ...(count !== undefined && Number.isSafeInteger(count) ? { count } : {}), ...(detail ? { detail } : {}) }
 }
@@ -256,7 +261,10 @@ export function ImportNotice({ warnings, droppedOccurrences, onClose }: { warnin
     </div>
     <details open={hasStaleOverrides || warnings.some(w=>w.startsWith('Sketch extended RGB fills')) || undefined}>
       <summary>{tr('查看兼容说明')}</summary>
-      <ul>{warnings.map(message => { const text = tr(importWarningText(message, locale, droppedOccurrences)); return <li key={message}>{isStaleOverrideWarning(message) ? importWarningText(message, locale, droppedOccurrences) : text}</li> })}</ul>
+      <ul>{warnings.map((message, index) => {
+        const rendered = importWarningText(message, locale, droppedOccurrences)
+        return <li key={`${index}-${message}`}>{isStaleOverrideWarning(message) ? rendered : tr(rendered)}</li>
+      })}</ul>
     </details>
   </aside>
 }

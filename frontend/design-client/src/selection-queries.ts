@@ -24,37 +24,66 @@ function hasBinding(bindings: Record<string, string> | undefined, path: string):
 function normalizeColorValue(value: string | undefined): string | undefined {
   return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : value
 }
-// Solid paints retain the settings of their previous paint type for later edits.
+// Paints retain settings of their previous paint type for later edits.
 // Ignore those dormant channels while preserving extension keys in both writers.
 const dormantSolidFields = new Set([
   'angle', 'stops', 'spreadMethod', 'colorInterpolation', 'mesh', 'transform', 'image', 'video',
   'videoSettings', 'fit', 'adjust', 'tile', 'sourceNodeId', 'shader',
 ])
+const dormantGradientFields = new Set([
+  'color', 'mesh', 'image', 'video', 'videoSettings', 'fit', 'adjust', 'tile', 'sourceNodeId', 'shader',
+])
+const dormantMeshFields = new Set([
+  'color', 'angle', 'stops', 'spreadMethod', 'colorInterpolation', 'image', 'video', 'videoSettings',
+  'fit', 'adjust', 'tile', 'sourceNodeId', 'shader',
+])
+const dormantImageFields = new Set([
+  'color', 'angle', 'stops', 'spreadMethod', 'colorInterpolation', 'mesh', 'sourceNodeId', 'shader',
+])
+const dormantPatternFields = new Set([
+  'color', 'angle', 'stops', 'spreadMethod', 'colorInterpolation', 'mesh', 'video', 'videoSettings', 'shader',
+])
+const dormantShaderFields = new Set([
+  'color', 'angle', 'stops', 'spreadMethod', 'colorInterpolation', 'mesh', 'image', 'video',
+  'videoSettings', 'fit', 'adjust', 'tile', 'sourceNodeId',
+])
+function dormantPaintFields(kind: unknown): ReadonlySet<string> | undefined {
+  switch (kind) {
+    case 'solid': return dormantSolidFields
+    case 'linear':
+    case 'radial':
+    case 'angular':
+    case 'diamond': return dormantGradientFields
+    case 'mesh': return dormantMeshFields
+    case 'image': return dormantImageFields
+    case 'pattern': return dormantPatternFields
+    case 'shader': return dormantShaderFields
+    default: return undefined
+  }
+}
 function normalizePaintValue(p: DesignNode['fills'][number], bindings?: Record<string, string>, prefix?: string) {
   const colorBound = !!prefix && hasBinding(bindings, `${prefix}.color`)
   const opacityBound = !!prefix && hasBinding(bindings, `${prefix}.opacity`)
-  if (p.kind === 'solid') {
-    const solid: Record<string, unknown> = Object.fromEntries(Object.entries(p).filter(([key]) => !dormantSolidFields.has(key)))
-    solid.color = colorBound ? undefined : normalizeColorValue(p.color)
-    if (opacityBound) delete solid.opacity
-    return solid
+  const dormant = dormantPaintFields(p.kind)
+  const copy: Record<string, unknown> = Object.fromEntries(
+    Object.entries(p).filter(([key]) => !dormant?.has(key)),
+  )
+  if (!dormant?.has('color')) {
+    copy.color = colorBound ? undefined : normalizeColorValue(p.color)
   }
-  return {
-    ...p,
-    color: colorBound ? undefined : normalizeColorValue(p.color),
-    ...(opacityBound ? { opacity: undefined } : {}),
-    ...(p.stops
-      ? {
-          stops: p.stops.map((stop, index) => ({
-            ...stop,
-            color: prefix && hasBinding(bindings, `${prefix}.stops.${index}.color`)
-              ? undefined
-              : normalizeColorValue(stop.color),
-          })),
-        }
-      : {}),
-    ...(p.mesh ? { mesh: { ...p.mesh, points: p.mesh.points.map(pt => ({ ...pt, color: normalizeColorValue(pt.color) })) } } : {}),
+  if (opacityBound) delete copy.opacity
+  if (!dormant?.has('stops') && p.stops) {
+    copy.stops = p.stops.map((stop, index) => ({
+      ...stop,
+      color: prefix && hasBinding(bindings, `${prefix}.stops.${index}.color`)
+        ? undefined
+        : normalizeColorValue(stop.color),
+    }))
   }
+  if (!dormant?.has('mesh') && p.mesh) {
+    copy.mesh = { ...p.mesh, points: p.mesh.points.map(pt => ({ ...pt, color: normalizeColorValue(pt.color) })) }
+  }
+  return copy
 }
 function normalizeStrokeValue(s: DesignNode['strokes'][number], bindings?: Record<string, string>, prefix?: string) {
   const widthBound = !!prefix && hasBinding(bindings, `${prefix}.width`)
@@ -334,10 +363,11 @@ function writeCanonical(value:unknown,out:string[]):boolean {
 }
 function writePaint(p:Record<string,unknown>,out:string[],bindings?:Record<string,string>,prefix?:string):void {
   if(!isPlainRecord(p))throw LEGACY_KEY
+  const dormant=dormantPaintFields(p.kind)
   out.push('{')
   let first=true
   for(const key of sortedKeys(p)){
-    if(p.kind==='solid' && dormantSolidFields.has(key))continue
+    if(dormant?.has(key))continue
     let value=p[key]
     if(key==='color')value=prefix&&hasBinding(bindings,`${prefix}.color`)?undefined:normalizeColorValue(value as string|undefined)
     else if(key==='opacity'&&prefix&&hasBinding(bindings,`${prefix}.opacity`))value=undefined

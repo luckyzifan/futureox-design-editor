@@ -187,6 +187,10 @@ export function SharedTooltipHost() {
   const show = (element: Element | null, immediate: boolean) => {
     const anchor = eligible(element)
     if (!anchor) return
+    if (!tooltipText(anchor)) {
+      if (hintRef.current?.anchor !== anchor) hide()
+      return
+    }
     if (candidate.current === anchor && (hintRef.current?.anchor === anchor || timer.current !== null)) return
     candidate.current = anchor
     // Warm handoff while a bubble is already mounted.
@@ -200,12 +204,14 @@ export function SharedTooltipHost() {
       if (!anchor) return
       const next = event.relatedTarget
       if (next instanceof Node && anchor.contains(next)) return
-      // Moving to another eligible control schedules that control instead of
-      // flashing the bubble off between adjacent tools.
+      // Moving to another eligible control with tooltip copy preserves warm
+      // handoff when a tip is already open, and keeps the hover delay when cold.
       const target = eligible(next as Element | null)
-      if (target && target !== anchor) {
+      if (target && target !== anchor && tooltipText(target)) {
+        const warm = !!hintRef.current
         clearTimer()
-        present(target, true)
+        candidate.current = target
+        present(target, warm)
         return
       }
       hide()
@@ -228,7 +234,8 @@ export function SharedTooltipHost() {
       hide()
     }
     const key = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && event.keyCode !== 229) hide()
+      if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && event.keyCode !== 229 &&
+          !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) hide()
     }
     const gone = () => hide()
     const dismiss = () => hide()

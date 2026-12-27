@@ -210,6 +210,7 @@ const english: Readonly<Record<string, string>> = Object.freeze({
   "无效的外部原型链接或目标": "Invalid external prototype URL or target",
   "开发模式只能查看，不能修改文档": "Dev Mode is view-only; documents cannot be modified.",
   "当前文档为只读，无法修改文档设置。": "This document is read-only. Document settings cannot be modified.",
+  "当前文档为只读，无法执行批量重命名。": "This document is read-only. Batch rename is unavailable.",
   "无法启用广色域 / HDR": "Could not enable wide color / HDR.",
   "当前文档为只读，无法修改字体设置。": "This document is read-only. Font settings cannot be modified.",
   "当前文档为只读，无法修改组件库设置。": "This document is read-only. Library settings cannot be modified.",

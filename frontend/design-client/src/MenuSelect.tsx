@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent, type MouseEventHandler } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { AnchoredMenu } from './anchored-menu'
-import { isCompositionKey, modalOwnsKeyboard, releaseFocusToCanvas } from './modal-keyboard'
+import { isCompositionKey, isPlainKey, modalOwnsKeyboard, releaseFocusToCanvas } from './modal-keyboard'
 
 export type MenuSelectOption<T extends string = string> = {
   value: T
@@ -117,12 +117,15 @@ export function MenuSelect<T extends string>({
 
   const onMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (disabled || event.defaultPrevented || isCompositionKey(event.nativeEvent)) return
+    if (event.key === 'Tab' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      close(false)
+      return
+    }
+    if (!isPlainKey(event)) return
     if (event.key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()
       close(true)
-    } else if (event.key === 'Tab') {
-      close(false)
     } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       event.stopPropagation()
@@ -157,7 +160,7 @@ export function MenuSelect<T extends string>({
       }}
       onBlur={() => { released.current = false }}
       onKeyDown={event => {
-        if (disabled || event.defaultPrevented || isCompositionKey(event.nativeEvent)) return
+        if (disabled || !isPlainKey(event)) return
         if (!open && (event.key === 'Enter' || (event.key === ' ' && !released.current))) {
           event.preventDefault()
           event.stopPropagation()

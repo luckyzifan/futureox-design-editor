@@ -57,7 +57,8 @@ export function shouldYieldInspectorPopoverEscape(
   event: KeyboardEvent,
   options: { editor?: Editor | null; panel?: HTMLElement | null; ownedMenu?: HTMLElement | null } = {},
 ): boolean {
-  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return true
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+      event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return true
   if (options.ownedMenu || hasBlockingInspectorEscapeOverlay()) return true
   if (options.editor?.interactionActive) return true
   if (options.editor && options.panel && hasPendingEdits(options.editor)) {

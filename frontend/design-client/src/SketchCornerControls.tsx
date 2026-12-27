@@ -1,4 +1,4 @@
-import { isCompositionKey } from './modal-keyboard'
+import { isCompositionKey, isPlainKey } from './modal-keyboard'
 import { prepareRadiusEdit } from './node-binding-cleanup'
 import { Maximize, Settings, SquareRoundCorner } from 'lucide-react'
 import { useRef, useState } from 'react'
@@ -36,6 +36,7 @@ function changeCornerStyle(node: DesignNode, corner: number, next: CornerStyle |
       return
     }
     node.cornerStyles = styles
+    delete node.cornerStyle
     if (styles.every(style => style !== null)) node.smoothing = 0
     return
   }
@@ -65,6 +66,8 @@ function changeCornerStyle(node: DesignNode, corner: number, next: CornerStyle |
     node.smoothing = 0
   } else {
     node.cornerStyles = styles
+    delete node.cornerStyle
+    if (styles.every(style => style !== null)) node.smoothing = 0
   }
 }
 
@@ -119,7 +122,7 @@ function CornerControls({ node, update, unitDescription, unitScale, uniformOnly 
   ]
   return (
     <div className="sketch-corner-controls" data-uniform-only={resultUniformOnly || undefined} onKeyDown={event => {
-      if (event.defaultPrevented || isCompositionKey(event.nativeEvent)) return
+      if (!isPlainKey(event)) return
       if (settings && event.key === 'Escape') {
         event.preventDefault()
         setSettings(false)
@@ -151,6 +154,7 @@ function CornerControls({ node, update, unitDescription, unitScale, uniformOnly 
             update(target => {
               delete target.cornerStyles
               if (next === 'auto') {
+                delete target.cornerStyle
                 target.autoCorners = true
                 return
               }

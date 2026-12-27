@@ -208,7 +208,8 @@ export function MemoryUsageDialog({
     try {
       notifyMemoryReclaim()
       const result = await desktopBridge()?.reclaimMemory?.()
-      if (inFlight.current === request) setStatus(result?.status === 'skipped' ? copy.reclaimFailed : copy.reclaimed)
+      const succeeded = result === undefined || result?.status === 'ok'
+      if (inFlight.current === request) setStatus(succeeded ? copy.reclaimed : copy.reclaimFailed)
     } catch {
       if (inFlight.current === request) setStatus(copy.reclaimFailed)
     } finally {
@@ -262,7 +263,7 @@ export function MemoryUsageDialog({
               <div style={{
                 width: `${Math.max(2, summary.usagePercent)}%`,
                 height: '100%',
-                background: summary.level === 'high' ? '#dc2626' : summary.level === 'elevated' ? '#d97706' : '#0d99ff',
+                background: summary.level === 'high' ? '#dc2626' : summary.level === 'elevated' ? '#d97706' : 'var(--workspace-accent)',
               }} />
             </div>
             <p className="settings-help">{copy.levelAdvice[summary.level]}</p>

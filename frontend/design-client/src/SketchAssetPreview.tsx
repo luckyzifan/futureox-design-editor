@@ -29,6 +29,50 @@ function objectId(value: unknown): string {
   return String(id)
 }
 
+function collectVariableAndCollectionKeys(
+  system: DesignDocument['designSystem'],
+  variableIds: Iterable<string>,
+  collectionIds: Iterable<string>,
+) {
+  const variables: string[] = []
+  const collections: string[] = []
+  const seenVariables = new Set<string>()
+  const seenCollections = new Set<string>()
+  const pendingVariables = [...variableIds]
+  const pendingCollections = [...collectionIds]
+  while (pendingVariables.length || pendingCollections.length) {
+    while (pendingVariables.length) {
+      const variableId = pendingVariables.pop()
+      if (variableId === undefined || seenVariables.has(variableId)) continue
+      seenVariables.add(variableId)
+      const variable = system?.variables[variableId]
+      variables.push(`${variableId}:${variable ? objectId(variable) : ''}`)
+      if (!variable) continue
+      pendingCollections.push(variable.collection)
+      for (const value of Object.values(variable.values ?? {})) {
+        if (value && typeof value === 'object' && 'alias' in value) pendingVariables.push(String(value.alias))
+      }
+    }
+    while (pendingCollections.length) {
+      const collectionId = pendingCollections.pop()
+      if (collectionId === undefined || seenCollections.has(collectionId)) continue
+      seenCollections.add(collectionId)
+      const collection = system?.collections[collectionId]
+      collections.push(`${collectionId}:${collection ? objectId(collection) : ''}:${system?.activeModes?.[collectionId] ?? ''}`)
+      if (!collection) continue
+      if (collection.extendsCollectionId) pendingCollections.push(collection.extendsCollectionId)
+      for (const overrides of Object.values(collection.overrides ?? {})) {
+        for (const value of Object.values(overrides ?? {})) {
+          if (value && typeof value === 'object' && 'alias' in value) pendingVariables.push(String(value.alias))
+        }
+      }
+    }
+  }
+  variables.sort()
+  collections.sort()
+  return { variables, collections }
+}
+
 /** Semantic identity of everything the exported node thumbnail reads. An
  * unrelated document edit keeps the same node/ancestor/style/variable
  * references, so the mounted preview and its object URL survive instead of
@@ -41,10 +85,20 @@ export function assetPreviewKey(doc: DesignDocument, id: string, parents: Readon
   for (let parent = parents.get(id); parent && depth < 128; parent = parents.get(parent), depth++)
     key += `:${parent}:${objectId(doc.nodes[parent])}`
   const system = doc.designSystem
-  type ReferenceRecord = { styleRefs?: Record<string, string>; bindings?: Record<string, string>; variableModes?: Record<string, string> }
+  const nodeMetadata = system?.sketchContainers?.nodeMetadata as Record<string, unknown> | undefined
+  type ReferenceRecord = {
+    styleRefs?: Record<string, string>
+    bindings?: Record<string, string>
+    variableModes?: Record<string, string>
+    fills?: readonly { sourceNodeId?: string }[]
+    strokes?: readonly { paint?: { sourceNodeId?: string } }[]
+    symbolId?: string
+    componentId?: string
+  }
   const styleIds = new Set<string>(), variableIds = new Set<string>(), collectionIds = new Set<string>()
   const pageModes = new Set<object>()
   const seen = new Set<string>()
+  const subnodes: string[] = []
   const collectRecord = (record: ReferenceRecord | undefined) => {
     if (!record) return
     for (const styleId of Object.values(record.styleRefs ?? {})) styleIds.add(styleId)
@@ -54,12 +108,38 @@ export function assetPreviewKey(doc: DesignDocument, id: string, parents: Readon
   const visit = (current: DesignNode, descendants: boolean) => {
     if (seen.has(current.id)) return
     seen.add(current.id)
+    const meta = nodeMetadata?.[current.id]
+    subnodes.push(`${current.id}:${objectId(current)}${meta ? `:${objectId(meta)}` : ''}`)
     collectRecord(current)
-    if (current.instance) for (const override of Object.values(current.instance.overrides ?? {}))
-      collectRecord(override as ReferenceRecord | undefined)
-    if (descendants) for (const childId of current.children) {
-      const child = doc.nodes[childId]
-      if (child) visit(child, true)
+    const paintSources = new Set<string>()
+    for (const fill of current.fills ?? []) if (fill.sourceNodeId) paintSources.add(fill.sourceNodeId)
+    for (const stroke of current.strokes ?? []) if (stroke.paint?.sourceNodeId) paintSources.add(stroke.paint.sourceNodeId)
+    const referencedNodes = new Set<string>()
+    if (current.instance?.componentId) referencedNodes.add(current.instance.componentId)
+    if (current.instanceOrigin?.source) referencedNodes.add(current.instanceOrigin.source)
+    if (current.instance) {
+      for (const rawOverride of Object.values(current.instance.overrides ?? {})) {
+        const override = rawOverride as ReferenceRecord | undefined
+        collectRecord(override)
+        for (const fill of override?.fills ?? []) if (fill.sourceNodeId) paintSources.add(fill.sourceNodeId)
+        for (const stroke of override?.strokes ?? []) if (stroke.paint?.sourceNodeId) paintSources.add(stroke.paint.sourceNodeId)
+        if (typeof override?.componentId === 'string') referencedNodes.add(override.componentId)
+        if (typeof override?.symbolId === 'string') referencedNodes.add(override.symbolId)
+      }
+    }
+    if (descendants) {
+      for (const childId of current.children) {
+        const child = doc.nodes[childId]
+        if (child) visit(child, true)
+      }
+    }
+    for (const refId of [...referencedNodes].sort()) {
+      const target = doc.nodes[refId]
+      if (target) visit(target, true)
+    }
+    for (const sourceId of [...paintSources].sort()) {
+      const target = doc.nodes[sourceId]
+      if (target) visit(target, true)
     }
   }
   visit(node, true)
@@ -79,81 +159,119 @@ export function assetPreviewKey(doc: DesignDocument, id: string, parents: Readon
     styles.push(`${styleId}:${style ? objectId(style) : ''}`)
     if (style) for (const variableId of Object.values(style.bindings ?? {})) variableIds.add(variableId)
   }
-  const variables: string[] = []
-  const collections: string[] = []
-  const seenVariables = new Set<string>(), seenCollections = new Set<string>()
-  const pendingVariables = [...variableIds], pendingCollections = [...collectionIds]
-  while (pendingVariables.length || pendingCollections.length) {
-    while (pendingVariables.length) {
-      const variableId = pendingVariables.pop()!
-      if (seenVariables.has(variableId)) continue
-      seenVariables.add(variableId)
-      const variable = system?.variables[variableId]
-      variables.push(`${variableId}:${variable ? objectId(variable) : ''}`)
-      if (!variable) continue
-      pendingCollections.push(variable.collection)
-      for (const value of Object.values(variable.values ?? {})) {
-        if (value && typeof value === 'object' && 'alias' in value) pendingVariables.push(String(value.alias))
-      }
-    }
-    while (pendingCollections.length) {
-      const collectionId = pendingCollections.pop()!
-      if (seenCollections.has(collectionId)) continue
-      seenCollections.add(collectionId)
-      const collection = system?.collections[collectionId]
-      collections.push(`${collectionId}:${collection ? objectId(collection) : ''}:${system?.activeModes?.[collectionId] ?? ''}`)
-      if (!collection) continue
-      if (collection.extendsCollectionId) pendingCollections.push(collection.extendsCollectionId)
-      for (const overrides of Object.values(collection.overrides ?? {})) {
-        for (const value of Object.values(overrides ?? {})) {
-          if (value && typeof value === 'object' && 'alias' in value) pendingVariables.push(String(value.alias))
-        }
-      }
-    }
-  }
-  variables.sort()
-  collections.sort()
+  const { variables, collections } = collectVariableAndCollectionKeys(system, variableIds, collectionIds)
   const pageModesKey = [...pageModes].map(objectId).join(',')
-  return `${key}:${objectId(doc.colorManagement)}:${objectId(doc.fonts)}:${doc.rasterProfile ?? ''}:${system?.sketchContainers?.sketchDocumentColorSpace ?? ''}:${styles.join(',')}:${variables.join(',')}:${collections.join(',')}:${pageModesKey}`
+  return `${key}:${subnodes.join(',')}:${objectId(doc.colorManagement)}:${objectId(doc.fonts)}:${doc.rasterProfile ?? ''}:${system?.sketchContainers?.sketchDocumentColorSpace ?? ''}:${styles.join(',')}:${variables.join(',')}:${collections.join(',')}:${pageModesKey}`
 }
 
 export function stylePreviewKey(doc: DesignDocument, id: string): string {
-  const style = doc.designSystem?.styles[id]
-  const fidelity = (doc.designSystem?.sketchContainers?.sharedStyleFidelity as Record<string, unknown> | undefined)?.[id]
-  return `style:${id}:${objectId(style)}:${objectId(doc.fonts)}:${objectId(doc.colorManagement)}:${doc.rasterProfile ?? ''}:${objectId(fidelity)}`
+  const system = doc.designSystem
+  const style = system?.styles[id]
+  const containers = system?.sketchContainers
+  const fidelity = (containers?.sharedStyleFidelity as Record<string, unknown> | undefined)?.[id]
+  const fade = (containers?.sharedStyleFades as Record<string, unknown> | undefined)?.[id]
+  const context = (containers?.sharedStyleContext as Record<string, unknown> | undefined)?.[id]
+  const sourceFonts = (containers as Record<string, unknown> | undefined)?.sketchSourceFonts
+  const variableIds = Object.values(style?.bindings ?? {})
+  const { variables, collections } = collectVariableAndCollectionKeys(system, variableIds, [])
+  return `style:${id}:${objectId(style)}:${objectId(doc.fonts)}:${objectId(doc.colorManagement)}:${doc.rasterProfile ?? ''}:${containers?.sketchDocumentColorSpace ?? ''}:${objectId(fidelity)}:${objectId(fade)}:${objectId(context)}:${objectId(sourceFonts)}:${variables.join(',')}:${collections.join(',')}`
 }
 
 export const ASSET_PREVIEW_CACHE_LIMIT = 64
-const previewCache = new Map<string, string>()
+type PreviewCacheEntry = {
+  url: string
+  refs: number
+  evicted: boolean
+  revoked: boolean
+}
+const previewCache = new Map<string, PreviewCacheEntry>()
+const retainedEvicted = new Set<PreviewCacheEntry>()
+
+function revokePreviewEntry(entry: PreviewCacheEntry): void {
+  if (entry.revoked) return
+  entry.revoked = true
+  if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+    URL.revokeObjectURL(entry.url)
+  }
+}
+
+function touchCacheEntry(key: string): PreviewCacheEntry | undefined {
+  const entry = previewCache.get(key)
+  if (!entry) return undefined
+  previewCache.delete(key)
+  previewCache.set(key, entry)
+  return entry
+}
 
 export function cachedAssetPreview(key: string): string | undefined {
-  const url = previewCache.get(key)
-  if (url === undefined) return
-  previewCache.delete(key)
-  previewCache.set(key, url)
-  return url
+  return touchCacheEntry(key)?.url
+}
+
+export function retainAssetPreview(key: string): { url: string; release: () => void } | undefined {
+  const entry = touchCacheEntry(key)
+  if (!entry) return undefined
+  entry.refs += 1
+  let released = false
+  return {
+    url: entry.url,
+    release: () => {
+      if (released) return
+      released = true
+      entry.refs = Math.max(0, entry.refs - 1)
+      if (entry.refs === 0 && entry.evicted) {
+        retainedEvicted.delete(entry)
+        revokePreviewEntry(entry)
+      }
+    },
+  }
 }
 
 export function rememberAssetPreview(key: string, blob: Blob): string | undefined {
-  const existing = cachedAssetPreview(key)
-  if (existing !== undefined) return existing
+  const existing = touchCacheEntry(key)
+  if (existing !== undefined) return existing.url
   if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return undefined
   const url = URL.createObjectURL(blob)
-  previewCache.set(key, url)
+  previewCache.set(key, { url, refs: 0, evicted: false, revoked: false })
   while (previewCache.size > ASSET_PREVIEW_CACHE_LIMIT) {
-    const oldest = previewCache.keys().next().value
-    if (oldest === undefined) break
-    const stale = previewCache.get(oldest)
-    previewCache.delete(oldest)
-    if (stale && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(stale)
+    let victimKey: string | undefined
+    for (const [candidateKey, candidate] of previewCache) {
+      if (candidateKey !== key && candidate.refs === 0) {
+        victimKey = candidateKey
+        break
+      }
+    }
+    if (victimKey === undefined) {
+      for (const candidateKey of previewCache.keys()) {
+        if (candidateKey !== key) {
+          victimKey = candidateKey
+          break
+        }
+      }
+    }
+    if (victimKey === undefined) break
+    const stale = previewCache.get(victimKey)
+    previewCache.delete(victimKey)
+    if (!stale) continue
+    stale.evicted = true
+    if (stale.refs > 0) {
+      retainedEvicted.add(stale)
+    } else {
+      revokePreviewEntry(stale)
+    }
   }
   return url
 }
 
 export function clearAssetPreviewCache(): void {
-  for (const url of previewCache.values())
-    if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url)
+  for (const entry of previewCache.values()) {
+    entry.evicted = true
+    revokePreviewEntry(entry)
+  }
   previewCache.clear()
+  for (const entry of retainedEvicted) {
+    revokePreviewEntry(entry)
+  }
+  retainedEvicted.clear()
 }
 
 const previewWatchers = new Map<Element, () => void>()
@@ -200,18 +318,31 @@ function NodePreview({ doc, id, fallback, previewKey, parents, backdrop }: {
   const key = useMemo(() => previewKey ?? assetPreviewKey(doc, id, parentMap), [doc, id, previewKey, parentMap])
   const [preview, setPreview] = useState<{ key: string; src: string }>()
   useEffect(() => {
-    if (!key || preview?.key === key || !host.current) return
+    if (!key || !host.current) return
     let alive = true
     let reader: FileReader | undefined
+    let release: (() => void) | undefined
     const abort = new AbortController()
-    const cached = cachedAssetPreview(key)
-    if (cached) { setPreview({ key, src: cached }); return }
+    const retained = retainAssetPreview(key)
+    if (retained) {
+      release = retained.release
+      setPreview(current => current?.key === key && current.src === retained.url ? current : { key, src: retained.url })
+      return () => {
+        release?.()
+      }
+    }
+    if (preview?.key === key && preview.src.startsWith('data:')) return
     const render = () => {
       previews = previews
         .then(async () => {
           if (!alive || abort.signal.aborted) return
-          const cached = cachedAssetPreview(key)
-          if (cached) { setPreview({ key, src: cached }); return }
+          const existing = retainAssetPreview(key)
+          if (existing) {
+            release?.()
+            release = existing.release
+            setPreview({ key, src: existing.url })
+            return
+          }
           try {
             const { exportImage, rasterExportBounds } = await import('./export')
             const page = assetPage(doc, id, parentMap)
@@ -223,7 +354,13 @@ function NodePreview({ doc, id, fallback, previewKey, parents, backdrop }: {
             if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
               try {
                 const src = rememberAssetPreview(key, result.blob)
-                if (src) { setPreview({ key, src }); return }
+                if (src) {
+                  const next = retainAssetPreview(key)
+                  release?.()
+                  release = next?.release
+                  setPreview({ key, src: next?.url ?? src })
+                  return
+                }
               } catch (error) { void error }
             }
             await new Promise<void>((resolve, reject) => {
@@ -249,6 +386,7 @@ function NodePreview({ doc, id, fallback, previewKey, parents, backdrop }: {
       stop()
       abort.abort()
       reader?.abort()
+      release?.()
     }
   }, [key])
   return (

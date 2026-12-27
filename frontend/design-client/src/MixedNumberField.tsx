@@ -160,7 +160,8 @@ export function MixedNumberField({ label, value, onChange, disabled = false, min
       const baseList = bases && bases.length ? bases : [0]
       const target = event.currentTarget
       const cancel = (key: KeyboardEvent) => {
-        if (key.key !== 'Escape' || modalOwnsKeyboard(key.target)) return
+        if (key.key !== 'Escape' || key.defaultPrevented || key.isComposing || key.keyCode === 229 ||
+            key.ctrlKey || key.metaKey || key.altKey || key.shiftKey || modalOwnsKeyboard(key.target)) return
         key.preventDefault(); key.stopPropagation(); finishScrubRef.current(true)
       }
       const blur = () => finishScrubRef.current(true)
@@ -173,22 +174,23 @@ export function MixedNumberField({ label, value, onChange, disabled = false, min
       try { target.setPointerCapture?.(event.pointerId) } catch (error) { void error }
     },
     onPointerMove: (event: React.PointerEvent<HTMLSpanElement>) => {
-      if (scrub.current?.pointer !== event.pointerId) return
+      if (!scrub.current || scrub.current.pointer !== event.pointerId) return
       event.preventDefault()
       applyScrub(event)
     },
     onPointerUp: (event: React.PointerEvent<HTMLSpanElement>) => {
-      if (scrub.current?.pointer !== event.pointerId) return
+      if (!scrub.current || scrub.current.pointer !== event.pointerId) return
       finishScrub(false)
     },
-    onPointerCancel: (event: React.PointerEvent<HTMLSpanElement>) => { if (scrub.current?.pointer === event.pointerId) finishScrub(true) },
-    onLostPointerCapture: (event: React.PointerEvent<HTMLSpanElement>) => { if (scrub.current?.pointer === event.pointerId) finishScrub(true) },
+    onPointerCancel: (event: React.PointerEvent<HTMLSpanElement>) => { if (scrub.current && scrub.current.pointer === event.pointerId) finishScrub(true) },
+    onLostPointerCapture: (event: React.PointerEvent<HTMLSpanElement>) => { if (scrub.current && scrub.current.pointer === event.pointerId) finishScrub(true) },
   }
   return <label className="number-field mixed-field"><span className="number-scrub" title={`${label}: ${tr('拖动调整数值')}`} aria-label={{ 'zh-CN': `拖动调整 ${label}`, en: `Drag to adjust ${label}` }[locale]} {...scrubProps}>{shownCaption}{unitDescription && <small title={unitDescription}>＊</small>}</span><DraftInput key="mixed" disabled={disabled} diagnosticFamily={InputFamily.mixed} resetRef={resetDraft} forwardHistoryKeys revertOnBlur
     aria-label={label} aria-description={[tr("所选图层的数值不同；输入数值可同时修改"), unitDescription].filter(Boolean).join("；")} title={unitDescription} value="" placeholder={tr("混合")}
     inputMode="decimal" normalize={(text) => text.trim()} validate={(text) => text === '' || valid(text)}
     onKeyDown={(event) => {
-      if (disabled || event.nativeEvent.isComposing || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return
+      if (disabled || event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 ||
+          event.metaKey || event.ctrlKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return
       event.preventDefault()
       const delta = stepDelta(event.shiftKey, event.altKey)
       const sign = event.key === 'ArrowUp' ? '+' : '-'
