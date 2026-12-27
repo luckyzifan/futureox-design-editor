@@ -332,7 +332,7 @@ describe('library token export styles', () => {
     system.styles['grid-page'] = {
       name: 'Grid/Page', kind: 'grid',
       value: [{
-        ...defaultLayoutGrid(), gutter: 20, margin: 24, alignment: 'stretch', sectionSize: 8,
+        ...defaultLayoutGrid(), axis: 'column', count: 12, gutter: 20, margin: 24, alignment: 'stretch', sectionSize: 8,
       }],
     }
     system.sketchContainers = {

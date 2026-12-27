@@ -95,23 +95,27 @@ function figmaDoc() {
   return doc
 }
 
-test('Sketch shadow grid keeps all five labels in one aligned effect grid with a single percent mark', async () => {
+test('Sketch shadow card uses a compact 2-row layout with all five controls and a single percent mark', async () => {
   interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
   await mountInspector('sketch-shadows')
-  const grid = document.querySelector('.effect-fields')!
-  expect(grid).not.toBeNull()
-  const labels = ['偏移 X', '偏移 Y', '模糊', '扩展', '不透明度 %']
-  for (const label of labels) {
-    const input = grid.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)
+  const section = document.querySelector<HTMLElement>('[data-property-section="shadows"]')!
+  expect(section).not.toBeNull()
+  const colorLine = section.querySelector<HTMLElement>('[data-testid="sketch-shadow-color-line"]')!
+  const metrics = section.querySelector<HTMLElement>('[data-testid="sketch-shadow-metrics"]')!
+  expect(colorLine).not.toBeNull()
+  expect(metrics).not.toBeNull()
+  for (const label of ['偏移 X', '偏移 Y', '模糊', '扩展']) {
+    const input = metrics.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)
     expect(input, label).not.toBeNull()
     expect(input!.closest('.number-field'), label).not.toBeNull()
   }
-  expect(grid.querySelectorAll('.number-field')).toHaveLength(5)
-  // Visible caption drops the duplicated percent; the unit mark renders once.
-  const opacity = grid.querySelector<HTMLInputElement>('input[aria-label="不透明度 %"]')!.closest('.number-field')!
+  expect(metrics.querySelectorAll('.number-field')).toHaveLength(4)
+  // Visible caption drops the duplicated percent; the unit mark renders once on row 1.
+  const opacity = colorLine.querySelector<HTMLInputElement>('input[aria-label="不透明度 %"]')!.closest('.number-field')!
   expect(opacity.querySelector('.number-scrub')!.textContent).toBe('不透明度')
   expect((opacity.textContent!.match(/%/g) ?? []).length).toBe(1)
-  // CSS cascade: one field per row with the value inside the 25px capsule.
+  expect(section.querySelector('[data-testid="sketch-shadow-behind-node-toggle"]')).toBeNull()
+  // CSS cascade: shared effect-fields contract stays intact for non-shadow Sketch effect controls.
   expect(sketchWorkspaceCss).toContain('.properties-content .effect-fields')
   expect(sketchWorkspaceCss).toMatch(/\.properties-content \.effect-fields \{\s*grid-template-columns: minmax\(0, 1fr\);/)
   expect(sketchWorkspaceCss).toMatch(/\.effect-fields \.number-field input \{[^}]*flex: 0 0 4\.5em;/)

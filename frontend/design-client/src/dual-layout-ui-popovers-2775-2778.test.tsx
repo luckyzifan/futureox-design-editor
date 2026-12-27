@@ -464,9 +464,16 @@ describe('#2776 Inspector, Typography, Effects, Multi-Selection, Sidebar & Expor
     expect(afterIds[1]).toBe(sh2.id)
     expect(afterIds[2]).toBe(sh1.id)
 
-    const sketchShadowBlend = shadowsSection.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="效果混合模式"]')
-    expect(sketchShadowBlend).not.toBeNull()
+    // #8192: Sketch shadow blend mode lives inside the shadow color popover footer, not inline.
+    expect(shadowsSection.querySelector('button[role="combobox"][aria-label="效果混合模式"]')).toBeNull()
     expect(shadowsSection.querySelector('select[aria-label="效果混合模式"]')).toBeNull()
+    const shadowSwatch = shadowsSection.querySelector<HTMLButtonElement>('button[aria-label="阴影颜色"]')
+    expect(shadowSwatch).not.toBeNull()
+    await act(async () => shadowSwatch?.click())
+    const colorPopover = document.querySelector<HTMLElement>('.property-color-popover[role="dialog"]')
+    expect(colorPopover).not.toBeNull()
+    const sketchShadowBlend = colorPopover?.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="效果混合模式"]')
+    expect(sketchShadowBlend).not.toBeNull()
     await act(async () => sketchShadowBlend?.click())
     const multiply = document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="效果混合模式"] [role="option"][data-value="multiply"]')
     expect(multiply).not.toBeNull()

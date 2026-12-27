@@ -66,7 +66,7 @@ test('#6138 K scales instance child pathOffset, textPath, vectorBrush and layout
   edges:[{id:'ab',from:'a',to:'b'},{id:'bc',from:'b',to:'c'},{id:'cd',from:'c',to:'d'},{id:'da',from:'d',to:'a'}]}
  const doc=blank('scale instance child placement fields');doc.schemaVersion=43
  const main=node('frame',0,0,120,120);main.fills=[];main.component={variants:{},properties:{}}
- main.layoutGrids=[{...defaultLayoutGrid(),gutter:8,margin:4}]
+ main.layoutGrids=[{...defaultLayoutGrid(),axis:'column',count:12,gutter:8,margin:4,sectionSize:undefined}]
  const offset=node('vector',0,0,20,20);offset.network=structuredClone(square);offset.pathOffset=4
  const text=node('text',0,0,40,20);text.text='Hi';text.fontSize=12
  text.textPath={network:structuredClone(line),offset:5,normal:3,reverse:false}

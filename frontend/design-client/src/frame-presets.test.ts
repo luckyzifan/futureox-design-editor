@@ -8,17 +8,14 @@ test('reference catalogue preserves logical sizes, category and searchable names
   expect(new Set(framePresets.map(p=>p.id)).size).toBe(framePresets.length)
   const counts = Object.fromEntries(Object.keys(frameCategories).map(category =>
     [category, framePresets.filter(preset => preset.category === category).length]))
-  expect(counts).toEqual({ phone: 16, tablet: 5, desktop: 6, presentation: 2, watch: 6, paper: 5, social: 9, plugin: 3, archive: 21 })
+  expect(counts).toEqual({ phone: 12, tablet: 5, desktop: 6, presentation: 2, watch: 6, paper: 5, social: 9, plugin: 3, archive: 21 })
   expect(filterFramePresets('iPhone 13','phone')).toHaveLength(1)
   expect(filterFramePresets('375 812','archive')).toHaveLength(2)
   expect(filterFramePresets('iPhone','desktop')).toEqual([])
   expect(framePresets.find(p=>p.name==='iPhone 13 / 13 Pro')).toMatchObject({category:'archive',width:390,height:844})
-  expect(filterFramePresets('iPhone Duo','phone').map(p => [p.name, p.width, p.height])).toEqual([
-    ['iPhone Duo, Closed', 466, 678], ['iPhone Duo, Open', 951, 669],
-  ])
-  expect(filterFramePresets('iPhone 18','phone').map(p => [p.name, p.width, p.height])).toEqual([
-    ['iPhone 18 Pro', 402, 874], ['iPhone 18 Pro Max', 440, 956],
-  ])
+  expect(filterFramePresets('iPhone Duo','phone')).toEqual([])
+  expect(filterFramePresets('iPhone 18','phone')).toEqual([])
+  expect(framePresets.filter(p => p.category === 'phone')[0]).toMatchObject({ name: 'iPhone 17', width: 402, height: 874 })
   expect(filterFramePresets('A4','paper')).toMatchObject([{width:595,height:842}])
   expect(framePresets.every(p=>validFrameSize(p.width,p.height))).toBe(true)
 })

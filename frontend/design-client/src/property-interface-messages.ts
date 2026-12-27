@@ -302,6 +302,8 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "导出此图层…": "Export this layer…",
   "数量（0 为自动）": "Count (0 for Auto)",
   "区块尺寸": "Section size",
+  "大小": "Size",
+  "阴影颜色值": "Shadow color value",
   "列": "Columns",
   "行": "Rows",
   "方块": "Square grid",

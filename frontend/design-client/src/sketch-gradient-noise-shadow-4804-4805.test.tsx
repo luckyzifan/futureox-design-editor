@@ -115,7 +115,7 @@ function effectsDoc(effects: ReturnType<typeof effect>[]) {
 
 function effectRow(hostElement: HTMLElement, label: string) {
   const row = [...hostElement.querySelectorAll<HTMLElement>('.sketch-style-row')]
-    .find(item => item.querySelector('.sketch-style-disclosure')?.textContent?.includes(label))
+    .find(item => item.dataset.styleLabel === label || item.querySelector('.sketch-style-disclosure')?.textContent?.includes(label))
   expect(row, label).toBeDefined()
   return row!
 }

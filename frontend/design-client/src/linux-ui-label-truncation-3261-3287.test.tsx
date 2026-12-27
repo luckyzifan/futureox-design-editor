@@ -143,7 +143,7 @@ test('#3269 rendered Sketch layout-grid editor uses the single-column field grid
   editor = new Editor(blank('3269 layout grid'))
   const frame = node('frame', 0, 0, 320, 200)
   frame.name = '01_Dashboard'
-  frame.layoutGrids = [{ ...defaultLayoutGrid(), count: 0, sectionSize: 300, opacity: 0.5 }]
+  frame.layoutGrids = [{ ...defaultLayoutGrid(), axis: 'column', count: 0, sectionSize: 300, opacity: 0.5 }]
   editor.state.doc.nodes[frame.id] = frame
   editor.state.doc.pages[0].children = [frame.id]
   editor.select([frame.id])
