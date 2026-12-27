@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { preservesNativePanPhase, canvasLodScale, canvasRasterPlan, canvasRasterPhaseMatches, canvasSamplingDpr, canvasSamplingScale, gestureRasterScale, gestureViewportCapture, motionRasterScale } from './canvas-raster-plan'
-import { displayTileBudget, MAX_DISPLAY_TILE_BYTES, normalizeRasterPhase, planTiles, tilesCoverBounds } from './tile-cache'
+import { calculateDynamicDensity, displayTileBudget, MAX_DISPLAY_TILE_BYTES, normalizeRasterPhase, planTiles, tilesCoverBounds } from './tile-cache'
 import { createRenderPolicy } from './render-policy'
 
 afterEach(() => vi.unstubAllEnvs())
@@ -227,6 +227,37 @@ test('viewport LOD budget depends on screen pixels, not the zoomed document scal
     // A genuinely oversized screen still reduces its fallback density.
     expect(canvasLodScale(zoom, 2, 1920, 1080, 16)).toBe(zoom)
   }
+})
+
+test('#8126 canvasLodScale tolerates hidden 0-area viewports while preserving fail-closed invalid bounds and calculateDynamicDensity', () => {
+  for (const zoom of [.25, 1, 2.5, 16]) {
+    for (const dpr of [1, 1.5, 2]) {
+      expect(() => displayTileBudget(0, 0, dpr, false)).not.toThrow()
+      expect(canvasLodScale(zoom, dpr, 0, 0, 64)).toBe(zoom * dpr)
+      expect(canvasLodScale(zoom, dpr, 0, 900, 64)).toBe(zoom * dpr)
+      expect(canvasLodScale(zoom, dpr, 1440, 0, 64)).toBe(zoom * dpr)
+    }
+  }
+  // Negative, NaN, Infinite dimensions and invalid zoom or tile budgets still fail closed.
+  for (const [zoom, width, height] of [
+    [1, -1, 900],
+    [1, -1, 0],
+    [1, 0, -1],
+    [1, Number.NaN, 0],
+    [1, 0, Number.POSITIVE_INFINITY],
+    [0, 0, 0],
+    [-1, 0, 0],
+    [Number.NaN, 0, 0],
+  ]) {
+    expect(() => canvasLodScale(zoom, 2, width, height, 64)).toThrow('Invalid display tile viewport')
+  }
+  for (const badTiles of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    expect(() => canvasLodScale(1, 2, 0, 0, badTiles)).toThrow('Invalid display tile budget')
+  }
+  // calculateDynamicDensity itself keeps its strict fail-closed positive-viewport contract.
+  expect(() => calculateDynamicDensity(2, { width: 0, height: 0 }, 64)).toThrow('Invalid display tile viewport')
+  expect(() => calculateDynamicDensity(2, { width: 0, height: 900 }, 64)).toThrow('Invalid display tile viewport')
+  expect(() => calculateDynamicDensity(2, { width: 1440, height: 0 }, 64)).toThrow('Invalid display tile viewport')
 })
 
 test('debounced sampling keys retain identical scale bits throughout a moving camera', () => {

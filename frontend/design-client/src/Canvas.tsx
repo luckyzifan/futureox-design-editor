@@ -2293,8 +2293,8 @@ export function Canvas({ editor, checkVisual, pencilDocked = false, vectorToolba
     const invalidateRect = () => { hostRect.current = null }
     const observer = new ResizeObserver(([e]) => {
       hostRect.current = null
-      const width = e.contentRect.width, height = e.contentRect.height
-      setSize(prev => (prev.width === width && prev.height === height ? prev : { width, height }))
+      const width = e?.contentRect.width ?? 0, height = e?.contentRect.height ?? 0
+      if (Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0) setSize(prev => (prev.width === width && prev.height === height ? prev : { width, height }))
     })
     observer.observe(host.current!)
     window.addEventListener('resize', invalidateRect, { passive: true })

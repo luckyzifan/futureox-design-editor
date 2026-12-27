@@ -25,12 +25,13 @@ export function gestureRasterScale(view: CanvasCamera, dpr: number, width: numbe
   if (![view.x, view.y, view.zoom, dpr, width, height].every(Number.isFinite) ||
       view.zoom <= 0 || dpr <= 0 || width < 0 || height < 0) return
   const requested = view.zoom * dpr
+  if (!Number.isFinite(requested) || requested <= 0) return
   const nextRung = Math.round(Math.log2(tileLevel(requested)) * 4) + 1
   const scale = 2 ** (nextRung / 4)
   const ceiling = options.request.rasterProfile === 'figma' ? 64 : 128
   // tileLevel clamps its supported range. Neither end of that clamp may turn
   // headroom into undersampling or many speculative levels at tiny zoom.
-  if (!Number.isFinite(requested) || requested <= 0 || scale > ceiling ||
+  if (scale > ceiling ||
       scale / requested < 2 ** .25 - Number.EPSILON * 8 ||
       scale / requested > Math.SQRT2 + Number.EPSILON * 8) return
   // Keep the original world sample lattice. A captured window may translate
@@ -83,9 +84,10 @@ export function motionRasterScale(view: CanvasCamera, dpr: number, width: number
 /** Reuse a quarter-octave world lattice without undersampling or increasing
  * the current viewport's admission allowance for speculative headroom. */
 export function nativeTileMotionScale(view: CanvasCamera, dpr: number, width: number, height: number) {
-  const requested = view.zoom * dpr, scale = tileLevel(requested)
-  if (!(requested > 0) || !Number.isFinite(requested) || scale < requested ||
-      scale / requested > 2 ** .25 + Number.EPSILON * 8) return requested
+  const requested = view.zoom * dpr
+  if (!(requested > 0) || !Number.isFinite(requested)) return requested
+  const scale = tileLevel(requested)
+  if (scale < requested || scale / requested > 2 ** .25 + Number.EPSILON * 8) return requested
   try {
     return displayTileBudget(width, height, scale / view.zoom, false) === displayTileBudget(width, height, dpr, false)
       ? scale : requested
@@ -93,8 +95,20 @@ export function nativeTileMotionScale(view: CanvasCamera, dpr: number, width: nu
 }
 
 /** Density is device pixels per world unit. The viewport must use world
- * units too, so zoom cancels instead of multiplying memory demand twice. */
+ * units too, so zoom cancels instead of multiplying memory demand twice.
+ * A collapsed 0-area viewport (such as a display:none hidden workspace) needs
+ * zero tiles and retains the requested density without weakening
+ * calculateDynamicDensity's strict positive-viewport contract. */
 export function canvasLodScale(zoom: number, dpr: number, width: number, height: number, maxTiles: number) {
+  if (
+    Number.isFinite(zoom) && zoom > 0 &&
+    Number.isFinite(width) && Number.isFinite(height) &&
+    width >= 0 && height >= 0 && (width === 0 || height === 0)
+  ) {
+    if (!Number.isSafeInteger(maxTiles) || maxTiles < 1)
+      throw new Error('Invalid display tile budget')
+    return zoom * dpr
+  }
   return calculateDynamicDensity(zoom * dpr, { width: width / zoom, height: height / zoom }, maxTiles)
 }
 
