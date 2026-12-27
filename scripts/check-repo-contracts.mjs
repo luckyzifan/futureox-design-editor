@@ -1,3 +1,4 @@
+import { communityBoundary } from './check-community-boundary.mjs'
 import { isMainScript } from './lib/invoked.mjs'
 import { execFileSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
@@ -152,6 +153,8 @@ export function checkRepoContracts(repoRoot) {
   // 6. Tracked build/report artifact hygiene (when inside a git repo).
   const tracked = listTrackedFiles(root)
   if (tracked) {
+    for (const rel of communityBoundary(root))
+      add('community-product-boundary', rel, 'Remove commercial-only content from the public edition')
     for (const rel of tracked) {
       if (/^(?:test-results|playwright-report)\//.test(rel) ||
           /(?:^|\/)(?:target)\//.test(rel) ||

@@ -67,3 +67,5 @@ Rust 修改后，使用 `bun run --cwd frontend/design-client build:kernel:reuse
 - 仓库默认文档为英文，中文文档统一收拢在 `docs/zh/` 下。修改首页时同步维护 [英文](../../README.md)与[简体中文](README.md)的事实、命令、链接和项目阶段。
 - 功能描述区分已有实现、已验证范围和未来计划。不要把局部测试结果写成全应用保证。
 - 截图使用当前应用与原创示例，记录来源；品牌素材沿用[现有标识](../BRANDING.md)。
+
+请阅读[社区版功能边界](COMMUNITY_SCOPE.md)，暂存变更后执行 `node scripts/check-community-boundary.mjs`。请勿提交商业专有代码、密钥或客户数据。
