@@ -113,9 +113,11 @@ const englishToolLabels: Readonly<Record<string, string>> = {
   'set-tool-offset-path': 'Offset path', 'set-tool-bend': 'Bend', 'set-tool-text-path': 'Text on path',
   'set-tool-sites-responsive-set': 'Responsive set',
 }
-/** Official Sketch names that differ from the shared Figma tool catalog. */
+/** Official Sketch 2026 names that differ from the shared Figma tool catalog. */
 const sketchToolLabels: Readonly<Record<string, readonly [string, string]>> = Object.freeze({
   'set-tool-frame': ['画框', 'Frame'],
+  'set-tool-text': ['字符', 'Text'],
+  'set-tool-pen': ['矢量', 'Vector'],
 })
 
 function toolLabelForLocale(locale: InterfaceLocale, zh: string, en: string) {
@@ -133,10 +135,12 @@ export function localizedToolCommands(locale: InterfaceLocale, uiMode: UiMode = 
       : entry.label }
   })
 }
-export function localizedToolLabel(tool: string, locale: InterfaceLocale, fallback?: string): string {
+export function localizedToolLabel(tool: string, locale: InterfaceLocale, fallback?: string, uiMode?: UiMode): string {
   const entry = TOOL_COMMANDS.find(command => command.tool === tool)
   // Crop is an editor utility, not a registered set-tool command. Do not invent one.
   if (tool === 'crop') return locale === 'en' ? 'Crop' : fallback ?? '裁切'
+  const sketchLabel = uiMode === 'sketch' && entry ? sketchToolLabels[entry.id] : undefined
+  if (sketchLabel) return fallback ?? toolLabelForLocale(locale, sketchLabel[0], sketchLabel[1])
   if (locale === 'zh-CN') return fallback ?? entry?.label ?? tool
   return entry ? englishToolLabels[entry.id] ?? tool : tool
 }

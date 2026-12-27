@@ -76,30 +76,30 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-test('#3634 the Figma layer menu starts on its first row, not on an empty separator', async () => {
+test('#3634 the Figma layer menu starts on Copy, not on an empty separator, and moves assistant AI into More', async () => {
   fixture('figma')
   const menu = await openMenu()
   const rows = rowElements(menu)
   expect(rows.length).toBeGreaterThan(0)
   expect(isSeparator(rows[0])).toBe(false)
-  expect(aiIndex(rows)).toBe(0)
-  // The AI block still groups itself from the rows below it.
-  const firstSeparator = rows.findIndex(isSeparator)
-  expect(firstSeparator).toBeGreaterThan(0)
-  expect(rows.slice(0, firstSeparator).every(row => !isSeparator(row) && row.getAttribute('role') === 'menuitem')).toBe(true)
-  expect(rows.slice(0, firstSeparator).some(row => row.dataset.menuCommand?.startsWith('ai-'))).toBe(true)
+  expect(rows[0].dataset.menuCommand).toBe('copy')
+  expect(rows.some((row, i) => isSeparator(row) && isSeparator(rows[i + 1]))).toBe(false)
+  expect(aiIndex(rows)).toBe(-1)
+  expect(menu.querySelector('[data-menu-command="ai-rename-layers"]')).not.toBeNull()
+  await act(async () => menu.querySelector<HTMLButtonElement>('[data-menu-group="more"]')!.click())
+  const more = document.querySelector<HTMLElement>('.canvas-context-submenu')!
+  expect(isSeparator(rowElements(more)[0])).toBe(false)
+  expect(aiIndex(rowElements(more))).toBeGreaterThan(0)
 })
 
-test('#3634 a text layer keeps exactly one separator between the edit-text row and the AI block', async () => {
+test('#3634 a text layer keeps Copy first and emits no leading or stacked separators', async () => {
   fixture('figma', true)
   const menu = await openMenu({ onEditText: () => {} })
   const rows = rowElements(menu)
   expect(rows[0].getAttribute('role')).toBe('menuitem')
-  expect(rows[0].textContent).toContain('编辑文字')
-  expect(aiIndex(rows)).toBe(2)
-  expect(isSeparator(rows[1])).toBe(true)
-  // One separator, not the two stacked lines the leading separator produced.
-  expect(rows.slice(0, aiIndex(rows)).filter(isSeparator)).toHaveLength(1)
+  expect(rows[0].dataset.menuCommand).toBe('copy')
+  expect(rows.some(row => row.textContent?.includes('编辑文字'))).toBe(true)
+  expect(rows.some((row, i) => isSeparator(row) && isSeparator(rows[i + 1]))).toBe(false)
 })
 
 test('#3634 the Sketch layer menu still opens on its first row', async () => {
@@ -114,9 +114,13 @@ function windowsDesktop() {
   return fixture('figma')
 }
 
-test('Windows canvas keeps the layer list menu separate and moves secondary commands into flyouts', async () => {
+test('Windows canvas and layers share the Figma 126 menu and move secondary commands into flyouts', async () => {
   windowsDesktop()
-  expect((await openMenu()).dataset.windowsCanvas).toBeUndefined()
+  const layerMenu = await openMenu()
+  expect(layerMenu.dataset.windowsCanvas).toBeUndefined()
+  expect(layerMenu.dataset.figmaDesktopMenu).toBe('true')
+  expect(rowElements(layerMenu)[0]?.dataset.menuCommand).toBe('copy')
+  expect(layerMenu.querySelector('[data-menu-group="layout-options"]')).not.toBeNull()
   const menu = await openMenu({ origin: 'canvas' })
   expect(menu.dataset.windowsCanvas).toBe('true')
   const rows = rowElements(menu)

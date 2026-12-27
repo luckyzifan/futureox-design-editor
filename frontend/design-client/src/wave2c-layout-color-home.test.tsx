@@ -1035,9 +1035,12 @@ describe('#1927 — Unified 4-state image fill, 7 adjustment sliders in ColorPic
     await act(async () => {
       insertTrigger.click()
     })
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('[data-insert-submenu="libraries"]')!.click()
+    })
 
     const beforeGen = placeImagePickerGeneration()
-    const placeItem = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(b => /批量置入图片|Place images/.test(b.textContent || ''))!
+    const placeItem = [...document.querySelectorAll<HTMLButtonElement>('[data-insert-submenu-panel="libraries"] [role="menuitem"]')].find(b => /批量置入图片|Place images/.test(b.textContent || ''))!
     expect(placeItem).not.toBeNull()
     await act(async () => {
       placeItem.click()

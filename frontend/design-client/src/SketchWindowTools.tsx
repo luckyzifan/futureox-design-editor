@@ -1,12 +1,13 @@
-import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { Fragment, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { HostFileInput } from './HostFileInput'
 import { createPortal } from 'react-dom'
 import { useEditorPanelSlice } from './editor-selectors'
-import { Crop, Frame, PenTool, Play, Plus, Gem, Shapes, PencilRuler, Paintbrush, TextCursor, Type, RotateCw, Scissors, Sparkles, ZoomIn, Database, MoreHorizontal } from 'lucide-react'
+import { ChevronRight, Crop, Frame, PenTool, Play, Plus, Gem, Shapes, PencilRuler, Paintbrush, TextCursor, Type, RotateCw, Scissors, Sparkles, ZoomIn, Database, MoreHorizontal } from 'lucide-react'
 import { ActionContextMenu } from './ActionContextMenu'
 import { clampAnchoredMenu } from './anchored-menu'
 import { getAgentDock, subscribeAgentDock } from './design-ai/design-agent-dock'
 import { SketchIcon } from './SketchIcon'
+import { canDetachSketchSymbols } from './sketch-detach'
 import { canReplaceSketchSelection } from './sketch-replace-selection'
 import { canRotateCopies } from './sketch-rotate-copies'
 import { definitionOwner } from './components'
@@ -37,7 +38,7 @@ import { commitPendingEdits } from './pending-edits'
 import { isCompositionKey } from './modal-keyboard'
 import { editableFrameCrop } from './selection-properties'
 import { sketchTemplateTargetGate } from './sketch-templates'
-import { sketchInsertTools, sketchToolMenu } from './interface-layout'
+import { sketchInsertShapeTools, sketchInsertTools, sketchToolMenu } from './interface-layout'
 import { rememberDocumentEditor } from './sketch-document-editor'
 import { SketchLibraryUpdateNotice } from './SketchLibraryUpdateNotice'
 import { applySketchDataMenu, listSketchDatasets } from './sketch-data'
@@ -159,6 +160,10 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
   }
   const agentDockOpen = useSyncExternalStore(subscribeAgentDock, () => getAgentDock().open, () => getAgentDock().open)
   const [open, setOpen] = useState<Menu | null>(null)
+  const [insertSubmenu, setInsertSubmenu] = useState<{ kind: 'shapes' | 'libraries'; anchor: HTMLButtonElement; focus: boolean } | null>(null)
+  const [insertSubmenuPos, setInsertSubmenuPos] = useState<{ left: number; top: number } | null>(null)
+  const insertSubmenuRef = useRef<HTMLDivElement>(null)
+  const insertSubmenuId = useId()
   const [toolbarMenu, setToolbarMenu] = useState<{ x: number; y: number } | null>(null)
   const [customizeAnchor, setCustomizeAnchor] = useState<{ x: number; y: number } | null>(null)
   const [viewport, setViewport] = useState(() => ({
@@ -212,6 +217,41 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
     toolbarEl.addEventListener('contextmenu', onContextMenu)
     return () => toolbarEl.removeEventListener('contextmenu', onContextMenu)
   }, [])
+  useEffect(() => {
+    if (open !== 'insert') {
+      setInsertSubmenu(null)
+      setInsertSubmenuPos(null)
+    }
+  }, [open])
+  useLayoutEffect(() => {
+    if (open !== 'insert' || !insertSubmenu) {
+      setInsertSubmenuPos(null)
+      return
+    }
+    const place = () => {
+      const panel = insertSubmenuRef.current
+      const anchorRect = insertSubmenu.anchor.getBoundingClientRect()
+      const parentMenu = insertSubmenu.anchor.closest<HTMLElement>('.tool-popover-content')
+      const parentRect = parentMenu?.getBoundingClientRect() ?? anchorRect
+      const width = panel?.offsetWidth || 224
+      const height = panel?.offsetHeight || 280
+      const margin = 8
+      const vw = window.innerWidth || 1280
+      const vh = window.innerHeight || 800
+      const rightLeft = parentRect.right - 1
+      const left = rightLeft + width <= vw - margin
+        ? rightLeft
+        : Math.max(margin, parentRect.left - width + 1)
+      const top = Math.max(margin, Math.min(anchorRect.top - 6, vh - height - margin))
+      setInsertSubmenuPos(prev => prev && prev.left === left && prev.top === top ? prev : { left, top })
+    }
+    place()
+    if (insertSubmenu.focus && insertSubmenuRef.current) {
+      insertSubmenuRef.current.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled),[role="menuitemradio"]:not(:disabled)')?.focus({ preventScroll: true })
+    }
+    window.addEventListener('resize', place)
+    return () => window.removeEventListener('resize', place)
+  }, [open, insertSubmenu])
   useEffect(() => {
     if (!customizeAnchor) return
     const syncViewport = () => {
@@ -322,6 +362,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
     'rotate-copies': canRotateCopies(editor),
     'create-component': mutable && componentAction.enabled && !selectedNodes.some(item =>
       item.kind === 'section' || !!item.instanceOrigin || !!definitionOwner(s.doc, item.id, parents)),
+    'detach-instance': mutable && canDetachSketchSymbols(editor),
     'section-selection': mutable && selectedNodes.length > 0 &&
       selectionCommandAdmission(s.doc, s.selection, 'section-wrap', parents).ok,
   }
@@ -354,7 +395,11 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
   }
   const allowed = (id: EditorCommand) =>
     available[id] ?? zoomAvailability[id] ?? (commands ? commands.has(id) : closedAvailable[id] ?? false)
-  const focusCanvas = () => document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
+  const focusCanvas = () => {
+    const active = document.activeElement as HTMLElement | null
+    if (active?.closest?.('[role="menu"]')) active.blur()
+    document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
+  }
   const invoke = (id: EditorCommand) => { setOpen(null); focusCanvas(); void dispatchEditorCommand(editor, id) }
   const tool = (id: Tool) => { setOpen(null); void activateTool(editor, id); focusCanvas() }
   // Native Sketch arms a shape tool from the Insert/Shape menus; the layer is
@@ -403,16 +448,21 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
   // Secondary commands carry a collapse tier. The toolbar hides tier 3 first
   // and tier 4 last as its own width shrinks; see sketch-workspace.css. Every
   // tiered command also lives in the Insert, Group, Tools or zoom menu.
-  const action = (id: EditorCommand, name: string, icon: ReactNode, tier?: 1 | 2 | 3) =>
-    itemVisible(id) ? <button type="button" aria-label={name} data-tooltip={name} data-toolbar-item-id={id} disabled={!allowed(id)}
+  const action = (id: EditorCommand, name: string, icon: ReactNode, tier?: 1 | 2 | 3, contextActionId?: string) =>
+    itemVisible(id) ? <button type="button" aria-label={name} data-tooltip={name} data-toolbar-item-id={id}
+      data-sketch-context-action={contextActionId} disabled={disabled || !allowed(id)}
       className={tier ? `sketch-secondary-tool sketch-tier-${tier}` : undefined} onClick={() => invoke(id)}>{showIcons && icon}{showLabels && <span className="sketch-toolbar-label">{name}</span>}</button> : null
   const menuAction = (id: EditorCommand, name: string) =>
     <button type="button" role="menuitem" tabIndex={-1} disabled={!allowed(id)} onClick={() => invoke(id)}>{name}</button>
-  const menuTool = (id: Tool) => {
-    const name = id === 'frame' ? label('画框', 'Frame') : localizedToolLabel(id, locale)
+  const closeInsertSubmenuOnHover = (event: React.PointerEvent) => {
+    if (event.pointerType === 'mouse' && insertSubmenu) setInsertSubmenu(null)
+  }
+  const menuTool = (id: Tool, dismissSubmenu = false) => {
+    const name = localizedToolLabel(id, locale, undefined, 'sketch')
     const key = toolShortcutLabel(id, menuShortcutContext)
     return <button type="button" role="menuitemradio" tabIndex={-1} key={id} aria-checked={s.tool === id}
       aria-label={name} aria-keyshortcuts={toolAriaShortcut(id, menuShortcutContext) || undefined}
+      onPointerEnter={dismissSubmenu ? closeInsertSubmenuOnHover : undefined}
       onClick={() => tool(id)}><span>{name}</span>{key ? <kbd>{key}</kbd> : null}</button>
   }
   const roundedRectKey = shortcutLabel('set-tool-rounded-rectangle', menuShortcutContext)
@@ -429,11 +479,13 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
   const commandSearchKey = shortcutLabel('open-command-search', menuShortcutContext)
   const replaceTemplateKey = shortcutLabel('sketch-replace-with-component', menuShortcutContext)
   const agentsKey = shortcutLabel('sketch-toggle-agents', menuShortcutContext)
+  const componentKey = shortcutLabel('open-sketch-components', menuShortcutContext)
+  const interactionKey = shortcutLabel('sketch-create-interaction', menuShortcutContext)
   const insertMenuItems = sketchInsertTools
     .flatMap(id => id === 'rectangle' ? [menuTool(id), roundedRectItem]
       : id === 'ellipse' ? [menuTool(id), triangleItem]
       : [menuTool(id)])
-  const shapeMenuItems = (['rectangle', 'ellipse', 'line', 'arrow', 'polygon', 'star'] as const).flatMap(id =>
+  const shapeMenuItems = sketchInsertShapeTools.flatMap(id =>
     id === 'rectangle' ? [menuTool(id), roundedRectItem]
       : id === 'ellipse' ? [menuTool(id), triangleItem]
       : [menuTool(id)])
@@ -447,6 +499,11 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
   const contextAction = (action: string, name: string, icon: ReactNode, onClick: () => void, active = false, unavailable = false) =>
     <button type="button" aria-label={name} title={name} data-tooltip={name} data-sketch-context-action={action}
       aria-pressed={active || undefined} disabled={disabled || unavailable} onClick={() => { setOpen(null); onClick() }}>{showIcons && icon}{showLabels && <span className="sketch-toolbar-label">{name}</span>}</button>
+  const hasPreviewButton = Boolean(onPreview && visibleGroups.preview && itemVisible('preview'))
+  const showCombineContext = visibleGroups.combine && itemVisible('combine')
+  // Only emit unique contextual actions that are not already represented by
+  // toolbarItemNodes (Edit, Mask, Component) so adjacent groups never duplicate
+  // buttons and every item enforces strict disabled guards (#8087).
   const contextualTools = sketchContext === 'vector'
     ? contextAction('finish-vector', label('完成编辑', 'Done Editing'), <SketchIcon name="edit" />, () => {
         void activateTool(editor, 'select').then(() => {
@@ -455,31 +512,17 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         })
       }, true)
     : sketchContext === 'prototype'
-      ? <>{onPreview && contextAction('preview-prototype', label('预览原型', 'Preview Prototype'), <Play size={16} />,
-          () => onPreview(), false, previewDisabled)}
-        {s.tool === 'hotspot' && contextAction('finish-prototype', label('完成热点', 'Done Hotspot'), <SketchIcon name="edit" />,
-          () => { void activateTool(editor, 'select'); focusCanvas() }, true)}</>
-    : sketchContext === 'text' && node
-      ? contextAction('edit-text', label('编辑文本', 'Edit Text'), <Type size={18} />, () => onEditText(node.id))
-    : sketchContext === 'bitmap'
-      ? contextAction('edit-bitmap', cropFrame ? editLabel : label('编辑位图', 'Edit Bitmap'), cropFrame ? <Crop size={17} /> : <SketchIcon name="edit" />, editBitmap, false, !cropFrame && !canEditBitmap)
-    : sketchContext === 'layer'
-      ? contextAction('edit-layer', editLabel, cropFrame ? <Crop size={17} /> : <SketchIcon name="edit" />, edit)
-    : sketchContext === 'component'
-      ? contextAction('component-action', node?.instance ? label('分离实例', 'Detach Instance') : componentLabel,
-          <SketchIcon name="component" />,
-          () => invoke(node?.instance ? 'detach-instance' : 'create-component'))
-    : sketchContext === 'boolean'
-      ? <>{contextAction('boolean-union', canvasPhrase('union', locale, 'sketch'), <SketchIcon name="union" />, () => invoke('boolean-union'), false)}
-        {contextAction('boolean-subtract', canvasPhrase('subtract', locale, 'sketch'), <SketchIcon name="subtract" />, () => invoke('boolean-subtract'))}
-        {contextAction('mask-selection', label('蒙版', 'Mask'), <SketchIcon name="ellipse" />, () => invoke('mask-selection'), false, !allowed('mask-selection'))}</>
-    : sketchContext === 'multi'
+      ? ((!hasPreviewButton && onPreview) || s.tool === 'hotspot'
+        ? <>{!hasPreviewButton && onPreview && contextAction('preview-prototype', label('预览原型', 'Preview Prototype'), <Play size={16} />,
+            () => onPreview(), false, previewDisabled)}
+          {s.tool === 'hotspot' && contextAction('finish-prototype', label('完成热点', 'Done Hotspot'), <SketchIcon name="edit" />,
+            () => { void activateTool(editor, 'select'); focusCanvas() }, true)}</>
+        : null)
+    : (sketchContext === 'boolean' || sketchContext === 'multi') && showCombineContext
       ? <>{contextAction('boolean-union', canvasPhrase('union', locale, 'sketch'), <SketchIcon name="union" />,
-          () => invoke('boolean-union'), false)}
+          () => invoke('boolean-union'), false, !allowed('boolean-union'))}
         {contextAction('boolean-subtract', canvasPhrase('subtract', locale, 'sketch'), <SketchIcon name="subtract" />,
-          () => invoke('boolean-subtract'), false, !allowed('boolean-subtract'))}
-        {contextAction('mask-selection', label('蒙版', 'Mask'), <SketchIcon name="ellipse" />,
-          () => invoke('mask-selection'), false, !allowed('mask-selection'))}</>
+          () => invoke('boolean-subtract'), false, !allowed('boolean-subtract'))}</>
     : null
   const contextGroups = {
     create: sketchContext === 'idle',
@@ -495,37 +538,118 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
       {showLabels && <span className="sketch-toolbar-label">{commandSearchText[locale].label}</span>}
     </button>
   ) : null
+  const openInsertSubmenu = (kind: 'shapes' | 'libraries', anchor: HTMLButtonElement, focus: boolean) => {
+    setInsertSubmenu(current => current?.kind === kind && !focus ? current : { kind, anchor, focus })
+  }
+  const hasLibraryStylesOrTemplates = Boolean(onInsertTextStyle || onInsertLayerStyle || onInsertFrameTemplate || onInsertGraphicTemplate)
+  const insertSubmenuContent = insertSubmenu?.kind === 'shapes'
+    ? shapeMenuItems
+    : insertSubmenu?.kind === 'libraries'
+      ? <>
+          {onInsertTextStyle && <button type="button" role="menuitem" tabIndex={-1}
+            onClick={() => { setOpen(null); onInsertTextStyle() }}>{label('文字样式…', 'Text Style…')}</button>}
+          {onInsertLayerStyle && <button type="button" role="menuitem" tabIndex={-1}
+            onClick={() => { setOpen(null); onInsertLayerStyle() }}>{label('图层样式…', 'Layer Style…')}</button>}
+          {onInsertFrameTemplate && <button type="button" role="menuitem" tabIndex={-1}
+            onClick={() => { setOpen(null); onInsertFrameTemplate() }}>{label('画框模板…', 'Frame Template…')}</button>}
+          {onInsertGraphicTemplate && <button type="button" role="menuitem" tabIndex={-1}
+            onClick={() => { setOpen(null); onInsertGraphicTemplate() }}>{label('图形模板…', 'Graphic Template…')}</button>}
+          {hasLibraryStylesOrTemplates && <div role="separator" />}
+          <button type="button" role="menuitem" tabIndex={-1} aria-label={label('批量置入图片…', 'Place images…')}
+            onClick={() => { setOpen(null); finishImageCropEdit(editor); requestPlaceImagePicker() }}>
+            <span>{label('批量置入图片…', 'Place images…')}</span>{placeImageKey ? <kbd>{placeImageKey}</kbd> : null}
+          </button>
+          {onDataPopulate && <button type="button" role="menuitem" tabIndex={-1}
+            onClick={() => { setOpen(null); onDataPopulate() }}>{label('数据填充…', 'Data…')}</button>}
+          {listSketchDatasets(s.doc, locale).map(dataset => <button key={dataset.id} type="button" role="menuitem" tabIndex={-1}
+            data-menu-command={`sketch-insert-data:${dataset.id}`}
+            onClick={() => insertDataset(dataset.id, dataset.name)}>
+            {label('数据', 'Data')} · {dataset.name}
+          </button>)}
+          <div role="separator" />
+          <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); onPresets() }}>{text.devicePresets}</button>
+        </>
+      : null
+  // Native macOS Sketch 2026.4.2 compact 5-group, 12-item Insert menu (#8097).
   const insertPopover = menu('insert', label('置入', 'Insert'), <Plus size={18} />, <>
-        {insertMenuItems}
-        {onInsertTextStyle && <button type="button" role="menuitem" tabIndex={-1}
-          onClick={() => { setOpen(null); onInsertTextStyle() }}>{label('文字样式…', 'Text Style…')}</button>}
-        {onInsertLayerStyle && <button type="button" role="menuitem" tabIndex={-1}
-          onClick={() => { setOpen(null); onInsertLayerStyle() }}>{label('图层样式…', 'Layer Style…')}</button>}
-        {onInsertSymbol && <button type="button" role="menuitem" tabIndex={-1}
-          onClick={() => { setOpen(null); onInsertSymbol() }}>{label('组件…', 'Component…')}</button>}
-        {onInsertFrameTemplate && <button type="button" role="menuitem" tabIndex={-1}
-          onClick={() => { setOpen(null); onInsertFrameTemplate() }}>{label('画框模板…', 'Frame Template…')}</button>}
-        {onInsertGraphicTemplate && <button type="button" role="menuitem" tabIndex={-1}
-          onClick={() => { setOpen(null); onInsertGraphicTemplate() }}>{label('图形模板…', 'Graphic Template…')}</button>}
-        <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); void pickImageFiles() }}>{label('图片…', 'Image…')}</button>
-        <button type="button" role="menuitem" tabIndex={-1} aria-label={label('批量置入图片…', 'Place images…')}
-          onClick={() => { setOpen(null); finishImageCropEdit(editor); requestPlaceImagePicker() }}>
-          <span>{label('批量置入图片…', 'Place images…')}</span>{placeImageKey ? <kbd>{placeImageKey}</kbd> : null}
+        {menuTool('frame', true)}
+        {menuTool('graphic', true)}
+        <div role="separator" />
+        {menuTool('section', true)}
+        <div role="separator" />
+        {menuTool('text', true)}
+        <button type="button" role="menuitem" tabIndex={-1} onPointerEnter={closeInsertSubmenuOnHover}
+          onClick={() => { setOpen(null); void pickImageFiles() }}>
+          <span>{label('图像…', 'Image…')}</span>
         </button>
-        {onDataPopulate && <button type="button" role="menuitem" tabIndex={-1}
-          onClick={() => { setOpen(null); onDataPopulate() }}>{label('数据填充…', 'Data…')}</button>}
-        {listSketchDatasets(s.doc, locale).map(dataset => <button key={dataset.id} type="button" role="menuitem" tabIndex={-1}
-          data-menu-command={`sketch-insert-data:${dataset.id}`}
-          onClick={() => insertDataset(dataset.id, dataset.name)}>
-          {label('数据', 'Data')} · {dataset.name}
-        </button>)}
-        <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); onPresets() }}>{text.devicePresets}</button>
+        <button type="button" role="menuitem" tabIndex={-1} onPointerEnter={closeInsertSubmenuOnHover}
+          aria-label={label('组件…', 'Component…')}
+          onClick={() => { setOpen(null); if (onInsertSymbol) onInsertSymbol(); else onSection('assets') }}>
+          <span>{label('组件…', 'Component…')}</span>{componentKey ? <kbd>{componentKey}</kbd> : null}
+        </button>
+        <button type="button" role="menuitem" tabIndex={-1}
+          data-insert-submenu="libraries"
+          aria-haspopup="menu"
+          aria-expanded={insertSubmenu?.kind === 'libraries'}
+          aria-controls={insertSubmenu?.kind === 'libraries' ? insertSubmenuId : undefined}
+          onPointerEnter={event => { if (event.pointerType === 'mouse') openInsertSubmenu('libraries', event.currentTarget, false) }}
+          onClick={event => {
+            event.preventDefault()
+            openInsertSubmenu('libraries', event.currentTarget, true)
+          }}>
+          <span>{label('素材库', 'Libraries')}</span><ChevronRight size={14} aria-hidden="true" />
+        </button>
+        <div role="separator" />
+        <button type="button" role="menuitem" tabIndex={-1}
+          data-insert-submenu="shapes"
+          aria-haspopup="menu"
+          aria-expanded={insertSubmenu?.kind === 'shapes'}
+          aria-controls={insertSubmenu?.kind === 'shapes' ? insertSubmenuId : undefined}
+          onPointerEnter={event => { if (event.pointerType === 'mouse') openInsertSubmenu('shapes', event.currentTarget, false) }}
+          onClick={event => {
+            event.preventDefault()
+            openInsertSubmenu('shapes', event.currentTarget, true)
+          }}>
+          <span>{label('形状', 'Shapes')}</span><ChevronRight size={14} aria-hidden="true" />
+        </button>
+        {menuTool('pen', true)}
+        {menuTool('pencil', true)}
+        <div role="separator" />
+        <button type="button" role="menuitem" tabIndex={-1}
+          data-menu-command="sketch-create-interaction"
+          aria-label={label('交互', 'Interaction')}
+          onPointerEnter={closeInsertSubmenuOnHover}
+          onClick={() => invoke('sketch-create-interaction')}>
+          <span>{label('交互', 'Interaction')}</span>{interactionKey ? <kbd>{interactionKey}</kbd> : null}
+        </button>
+        {menuTool('slice', true)}
       </>, true, 'sketch-insert-tool')
-  const editButton = itemVisible('edit') ? (
-    <button type="button" className="sketch-secondary-tool sketch-tier-4 sketch-edit-tool" data-toolbar-item-id="edit" aria-pressed={!!s.frameCrop || s.tool === 'vector' && node?.kind !== 'text'}
-      aria-label={editLabel} data-tooltip={editLabel} disabled={!canEdit} onClick={edit}>
-      {showIcons && (cropFrame ? <Crop size={17} /> : node?.kind === 'text' ? <TextCursor size={17} /> : <SketchIcon name="edit" />)}
-      {showLabels && <span className="sketch-toolbar-label">{editLabel}</span>}
+  const singleSelectedNode = selectedNodes.length === 1 ? selectedNodes[0] : undefined
+  const activeNode = node ?? singleSelectedNode
+  const isTextContext = sketchContext === 'text' && !!activeNode
+  const isBitmapContext = sketchContext === 'bitmap'
+  const editContextAction = isTextContext ? 'edit-text'
+    : isBitmapContext ? 'edit-bitmap'
+    : sketchContext === 'layer' ? 'edit-layer'
+    : undefined
+  const effectiveEditLabel = isTextContext ? label('编辑文本', 'Edit Text')
+    : isBitmapContext ? (cropFrame ? editLabel : label('编辑位图', 'Edit Bitmap'))
+    : editLabel
+  const editButtonDisabled = disabled || (isBitmapContext
+    ? (s.busy || editor.interactionActive || lockedIds.length > 0 || (!cropFrame && !canEditBitmap))
+    : !canEdit)
+  const editButton = sketchContext !== 'vector' && itemVisible('edit') ? (
+    <button type="button" className="sketch-secondary-tool sketch-tier-4 sketch-edit-tool" data-toolbar-item-id="edit"
+      data-sketch-context-action={editContextAction}
+      aria-pressed={!!s.frameCrop || (s.tool === 'vector' && node?.kind !== 'text')}
+      aria-label={effectiveEditLabel} data-tooltip={effectiveEditLabel} disabled={editButtonDisabled}
+      onClick={() => {
+        if (isBitmapContext) editBitmap()
+        else if (isTextContext && node && canEdit) { setOpen(null); onEditText(node.id) }
+        else edit()
+      }}>
+      {showIcons && (cropFrame ? <Crop size={17} /> : isTextContext ? <Type size={18} /> : activeNode?.kind === 'text' ? <TextCursor size={17} /> : <SketchIcon name="edit" />)}
+      {showLabels && <span className="sketch-toolbar-label">{effectiveEditLabel}</span>}
     </button>
   ) : null
   const groupPopover = menu('group', text.group, <SketchIcon name="group" />, <>
@@ -549,7 +673,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
     {menuAction('zoom-100', label('实际大小', 'Actual Size'))}
   </>, true, 'sketch-tier-3')
   const toolsPopover = menu('tools', label('工具', 'Tools'), <PencilRuler size={17} />, <>
-    {sketchToolMenu.map(menuTool)}
+    {sketchToolMenu.map(id => menuTool(id))}
     <button type="button" role="menuitem" tabIndex={-1} disabled={!canEdit} onClick={edit}>{editLabel}</button>
     {menuAction('bring-forward', label('向前移动', 'Move Forward'))}
     {menuAction('send-backward', label('向后移动', 'Move Backward'))}
@@ -603,6 +727,23 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
       {showLabels && <span className="sketch-toolbar-label">{label('预览', 'Preview')}</span>}
     </button>
   ) : null
+  const componentToolbarCommand: EditorCommand = sketchContext === 'component' && activeNode?.instance ? 'detach-instance' : 'create-component'
+  const componentToolbarLabel = sketchContext === 'component' && activeNode?.instance ? label('分离实例', 'Detach Instance') : componentLabel
+  const componentToolbarButton = itemVisible('create-component') ? (
+    <button
+      type="button"
+      aria-label={componentToolbarLabel}
+      data-tooltip={componentToolbarLabel}
+      data-toolbar-item-id="create-component"
+      data-sketch-context-action={sketchContext === 'component' ? 'component-action' : undefined}
+      disabled={disabled || !allowed(componentToolbarCommand)}
+      className="sketch-secondary-tool sketch-tier-3"
+      onClick={() => invoke(componentToolbarCommand)}
+    >
+      {showIcons && <SketchIcon name="component" />}
+      {showLabels && <span className="sketch-toolbar-label">{componentToolbarLabel}</span>}
+    </button>
+  ) : null
   const toolbarItemNodes: Readonly<Record<string, ReactNode>> = {
     'command-search': commandSearchButton,
     insert: insertPopover,
@@ -618,9 +759,9 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
     group: groupPopover,
     'auto-layout': action('auto-layout', label('层叠', 'Stack'), <SketchIcon name="horizontal" />, 3),
     ungroup: action('ungroup', label('取消编组', 'Ungroup'), <SketchIcon name="ungroup" />, 2),
-    'mask-selection': action('mask-selection', label('蒙版', 'Mask'), <SketchIcon name="ellipse" />, 2),
+    'mask-selection': action('mask-selection', label('蒙版', 'Mask'), <SketchIcon name="ellipse" />, 2, sketchContext === 'boolean' || sketchContext === 'multi' ? 'mask-selection' : undefined),
     'rotate-copies': action('rotate-copies', label('旋转副本', 'Rotate Copies'), <RotateCw size={17} />, 3),
-    'create-component': action('create-component', componentLabel, <SketchIcon name="component" />, 3),
+    'create-component': componentToolbarButton,
     data: dataButton,
     view: viewPopover,
     tools: toolsPopover,
@@ -806,6 +947,64 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
           onClick={() => { setOpen(null); onDataPopulate() }}>{label('数据填充…', 'Data Populate…')}</button>}
       </>, true, 'sketch-toolbar-overflow')}
     </div>
+    {open === 'insert' && insertSubmenu && insertSubmenuContent && typeof document !== 'undefined' && createPortal(
+      <div
+        ref={insertSubmenuRef}
+        id={insertSubmenuId}
+        className="tool-popover-content tool-popover-submenu"
+        data-ui-mode="sketch"
+        data-insert-submenu-panel={insertSubmenu.kind}
+        role="menu"
+        aria-label={insertSubmenu.kind === 'shapes' ? label('形状', 'Shapes') : label('素材库', 'Libraries')}
+        tabIndex={-1}
+        style={{
+          left: insertSubmenuPos?.left ?? -1000,
+          top: insertSubmenuPos?.top ?? -1000,
+          visibility: insertSubmenuPos ? 'visible' : 'hidden',
+        }}
+        onPointerDown={event => event.stopPropagation()}
+        onPointerMove={event => {
+          event.stopPropagation()
+          const button = (event.target as Element).closest<HTMLButtonElement>('[role="menuitem"],[role="menuitemradio"]')
+          if (button && !button.disabled) button.focus({ preventScroll: true })
+        }}
+        onPointerUp={event => event.stopPropagation()}
+        onWheel={event => event.stopPropagation()}
+        onKeyDown={event => {
+          event.stopPropagation()
+          if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+          if (event.key === 'ArrowLeft' || event.key === 'Escape') {
+            event.preventDefault()
+            const anchor = insertSubmenu.anchor
+            setInsertSubmenu(null)
+            anchor.focus({ preventScroll: true })
+            return
+          }
+          if (event.key === 'Tab') {
+            event.preventDefault()
+            setInsertSubmenu(null)
+            setOpen(null)
+            return
+          }
+          const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled),[role="menuitemradio"]:not(:disabled)')]
+          if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+            event.preventDefault()
+            const at = items.indexOf(document.activeElement as HTMLButtonElement)
+            const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 :
+              (Math.max(at, 0) + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length
+            items[next]?.focus({ preventScroll: true })
+            items[next]?.scrollIntoView?.({ block: 'nearest' })
+          } else if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            const active = document.activeElement as HTMLButtonElement
+            if (items.includes(active)) active.click()
+          }
+        }}
+      >
+        {insertSubmenuContent}
+      </div>,
+      document.body,
+    )}
     {toolbarMenu && (
       <ActionContextMenu
         className="sketch-toolbar-context-menu"

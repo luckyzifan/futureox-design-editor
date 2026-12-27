@@ -6,8 +6,9 @@ import { resetInterfaceModeSessions } from './ui-mode-sessions'
 import { LAYOUT_GAP_LIMIT, type AutoLayout } from './model'
 import type { Tool } from './engine'
 
-export const sketchInsertTools = ['frame', 'graphic', 'section', 'slice', 'hotspot', 'rectangle', 'ellipse', 'line',
-  'arrow', 'polygon', 'star', 'pen', 'pencil', 'text'] as const
+export const sketchInsertShapeTools = ['rectangle', 'ellipse', 'line', 'arrow', 'polygon', 'star'] as const
+export const sketchInsertPrimaryTools = ['frame', 'graphic', 'section', 'text', 'pen', 'pencil', 'slice'] as const
+export const sketchInsertTools = ['frame', 'graphic', 'section', 'slice', 'hotspot', ...sketchInsertShapeTools, 'pen', 'pencil', 'text'] as const
 export const sketchToolMenu = ['select', 'marquee', 'hand', 'scale', 'zoom', 'pencil', 'brush', 'eraser', 'comments', 'eyedropper', 'cut', 'offset-path', 'text-path'] as const
 const sketchToolbarTools = new Set<Tool>([...sketchInsertTools, ...sketchToolMenu])
 export function sketchToolbarSupportsTool(tool: Tool) { return sketchToolbarTools.has(tool) }

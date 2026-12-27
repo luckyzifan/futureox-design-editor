@@ -251,7 +251,7 @@ test('#3412 Sketch Insert > Image uses the host picker instead of the hidden fil
   await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="置入"]')!.click())
   const menu = document.querySelector<HTMLElement>('[role="menu"][aria-label="置入"]')!
   expect(menu).toBeTruthy()
-  const imageItem = buttonsIn(menu).find(button => button.textContent === '图片…')!
+  const imageItem = buttonsIn(menu).find(button => button.textContent === '图像…')!
   expect(imageItem).toBeTruthy()
   await act(async () => imageItem.click())
   await settle(() => onImages.mock.calls.length === 1)
@@ -264,7 +264,7 @@ test('#3412 Sketch Insert > Image uses the host picker instead of the hidden fil
   // Browser/no-bridge fallback keeps the hidden input path.
   delete (window as { coreDesktop?: DesktopBridge }).coreDesktop
   await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="置入"]')!.click())
-  const fallbackItem = buttonsIn(document.querySelector<HTMLElement>('[role="menu"][aria-label="置入"]')!).find(button => button.textContent === '图片…')!
+  const fallbackItem = buttonsIn(document.querySelector<HTMLElement>('[role="menu"][aria-label="置入"]')!).find(button => button.textContent === '图像…')!
   await act(async () => fallbackItem.click())
   expect(inputClick).toHaveBeenCalled()
 })

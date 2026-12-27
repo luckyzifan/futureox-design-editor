@@ -59,19 +59,24 @@ async function openMenu(origin: 'canvas' | 'layers' = 'canvas') {
 
 test('#4387 Figma canvas and multi-selection menus include Cut, Duplicate and Delete with shortcuts', async () => {
   const { editor, a, b } = fixture()
+  const openMore = async (menu: HTMLElement) => {
+    await act(async () => { menu.querySelector<HTMLButtonElement>('[data-menu-group="more"]')!.click() })
+    return document.querySelector<HTMLElement>('.canvas-context-submenu')!
+  }
   editor.select([a.id])
   let menu = await openMenu()
+  let more = await openMore(menu)
   for (const [command, label] of [['cut', '剪切'], ['duplicate', '创建副本'], ['delete', '删除']] as const) {
-    const item = menu.querySelector<HTMLButtonElement>(`[data-menu-command="${command}"]`)!
+    const item = more.querySelector<HTMLButtonElement>(`[data-menu-command="${command}"]`)!
     expect(item, command).toBeTruthy()
     expect(item.textContent).toContain(label)
     expect(item.disabled).toBe(false)
     expect(item.querySelector('kbd')?.textContent).toBeTruthy()
   }
-  expect(menu.querySelector('[data-menu-command="cut"] kbd')?.textContent).toBe('⌘X')
-  expect(menu.querySelector('[data-menu-command="duplicate"] kbd')?.textContent).toBe('⌘D')
-  expect(menu.querySelector('[data-menu-command="delete"] kbd')?.textContent).toBe('⌫')
-  await act(async () => { menu.querySelector<HTMLButtonElement>('[data-menu-command="duplicate"]')!.click() })
+  expect(more.querySelector('[data-menu-command="cut"] kbd')?.textContent).toBe('⌘X')
+  expect(more.querySelector('[data-menu-command="duplicate"] kbd')?.textContent).toBe('⌘D')
+  expect(more.querySelector('[data-menu-command="delete"] kbd')?.textContent).toBe('⌫')
+  await act(async () => { more.querySelector<HTMLButtonElement>('[data-menu-command="duplicate"]')!.click() })
   await vi.waitFor(() => expect(Object.keys(editor.state.doc.nodes)).toHaveLength(3))
   expect(editor.state.selection).toHaveLength(1)
   expect(editor.state.selection[0]).not.toBe(a.id)
@@ -80,12 +85,13 @@ test('#4387 Figma canvas and multi-selection menus include Cut, Duplicate and De
 
   await act(async () => { editor.select([a.id, b.id]) })
   menu = await openMenu()
+  more = await openMore(menu)
   for (const command of ['cut', 'duplicate', 'delete'] as const) {
-    const item = menu.querySelector<HTMLButtonElement>(`[data-menu-command="${command}"]`)!
+    const item = more.querySelector<HTMLButtonElement>(`[data-menu-command="${command}"]`)!
     expect(item, command).toBeTruthy()
     expect(item.disabled).toBe(false)
   }
-  await act(async () => { menu.querySelector<HTMLButtonElement>('[data-menu-command="delete"]')!.click() })
+  await act(async () => { more.querySelector<HTMLButtonElement>('[data-menu-command="delete"]')!.click() })
   await vi.waitFor(() => expect(Object.keys(editor.state.doc.nodes)).toHaveLength(0))
   expect(editor.state.doc.pages[0].children).toEqual([])
   await act(async () => { editor.undo() })
@@ -94,8 +100,9 @@ test('#4387 Figma canvas and multi-selection menus include Cut, Duplicate and De
   await act(async () => { editor.update([a.id], { locked: true }, 'lock') })
   await act(async () => { editor.select([a.id]) })
   menu = await openMenu()
+  more = await openMore(menu)
   for (const command of ['cut', 'duplicate', 'delete'] as const)
-    expect(menu.querySelector<HTMLButtonElement>(`[data-menu-command="${command}"]`)?.disabled, command).toBe(true)
+    expect(more.querySelector<HTMLButtonElement>(`[data-menu-command="${command}"]`)?.disabled, command).toBe(true)
 })
 
 test('#4385 Move to page lists only real pages and rejects dividers', async () => {

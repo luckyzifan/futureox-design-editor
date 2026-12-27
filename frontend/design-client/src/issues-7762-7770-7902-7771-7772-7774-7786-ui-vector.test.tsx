@@ -304,9 +304,10 @@ describe('Issue #7762: ViewControls Cmd+K, IME Escape, hidePopover, and Sketch p
     const body = document.body.querySelector<HTMLElement>(':scope > [data-testid="view-menu-body"]')
     expect(body).not.toBeNull()
     expect(body?.dataset.sketchZoomMenu).toBe('true')
-    expect(body?.querySelector('input[role="spinbutton"]')).not.toBeNull()
-    expect(body?.querySelector('.zoom-presets')).not.toBeNull()
-    expect(body?.querySelectorAll('.zoom-presets button').length).toBe(6)
+    // Native Sketch 2026 compact 5-item zoom menu omits spinbutton & 6-grid presets (#8098)
+    expect(body?.querySelector('input[role="spinbutton"]')).toBeNull()
+    expect(body?.querySelector('.zoom-presets')).toBeNull()
+    expect(body?.querySelectorAll(':scope > button').length).toBe(5)
 
     // Repeated Zoom In / Zoom Out clicks stay open for incremental zooming
     const zoomBefore = ed.effectiveView().zoom
