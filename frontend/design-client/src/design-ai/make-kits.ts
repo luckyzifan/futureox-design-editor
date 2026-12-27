@@ -365,70 +365,99 @@ export function normalizeMakeKit(raw: unknown): MakeKit | null {
   if (typeof raw.id !== 'string' || !/^kit-[A-Za-z0-9_-]{4,80}$/.test(raw.id)) return null
   if (typeof raw.name !== 'string' || !raw.name.trim() || raw.name.length > MAKE_KIT_LIMITS.maxName) return null
   if (typeof raw.description !== 'string' || raw.description.length > MAKE_KIT_LIMITS.maxDescription) return null
-  if (typeof raw.enabled !== 'boolean' || typeof raw.createdAt !== 'number' || !Number.isFinite(raw.createdAt)) return null
-  if (typeof raw.updatedAt !== 'number' || !Number.isFinite(raw.updatedAt)) return null
+  if (typeof raw.enabled !== 'boolean') return null
+  if (typeof raw.createdAt !== 'number' || !Number.isFinite(raw.createdAt) || raw.createdAt < 0) return null
+  if (typeof raw.updatedAt !== 'number' || !Number.isFinite(raw.updatedAt) || raw.updatedAt < 0) return null
   if (!isPlainRecord(raw.library)) return null
   const rawLibrary = raw.library
+  if (typeof rawLibrary.sourceDocumentName !== 'string') return null
+  if (typeof rawLibrary.extractedAt !== 'number' || !Number.isFinite(rawLibrary.extractedAt) || rawLibrary.extractedAt < 0) return null
   if (!Array.isArray(rawLibrary.colors) || !Array.isArray(rawLibrary.variables) || !Array.isArray(rawLibrary.styles) ||
       !Array.isArray(rawLibrary.components) || !isPlainRecord(rawLibrary.typography)) return null
   if (rawLibrary.colors.length > MAKE_KIT_LIMITS.maxColors || rawLibrary.variables.length > MAKE_KIT_LIMITS.maxVariables ||
       rawLibrary.styles.length > MAKE_KIT_LIMITS.maxStyles || rawLibrary.components.length > MAKE_KIT_LIMITS.maxLibraryComponents) return null
+  if (!Array.isArray(rawLibrary.typography.fonts) || rawLibrary.typography.fonts.length > 12 ||
+      !rawLibrary.typography.fonts.every(font => typeof font === 'string')) return null
+  if (!Array.isArray(rawLibrary.typography.sizes) || rawLibrary.typography.sizes.length > 16 ||
+      !rawLibrary.typography.sizes.every(size => typeof size === 'number' && Number.isFinite(size) && size > 0 && size < 2000)) return null
+  const colors: MakeKitColor[] = []
+  for (const color of rawLibrary.colors) {
+    if (!isPlainRecord(color) || typeof color.name !== 'string' || !color.name.trim() ||
+        typeof color.value !== 'string' || !color.value.trim()) return null
+    if (color.count !== undefined && (typeof color.count !== 'number' || !Number.isFinite(color.count) || color.count < 0)) return null
+    colors.push({
+      name: color.name,
+      value: color.value,
+      ...(color.count !== undefined ? { count: color.count } : {}),
+    })
+  }
+  const variables: MakeKitVariable[] = []
+  for (const variable of rawLibrary.variables) {
+    if (!isPlainRecord(variable) || typeof variable.name !== 'string' || !variable.name.trim() ||
+        typeof variable.collection !== 'string' || typeof variable.kind !== 'string' || typeof variable.value !== 'string') return null
+    variables.push({ name: variable.name, collection: variable.collection, kind: variable.kind, value: variable.value })
+  }
+  const styles: MakeKitLibrarySnapshot['styles'] = []
+  for (const style of rawLibrary.styles) {
+    if (!isPlainRecord(style) || typeof style.name !== 'string' || !style.name.trim() || typeof style.kind !== 'string') return null
+    styles.push({ name: style.name, kind: style.kind })
+  }
+  const components: MakeKitLibraryComponent[] = []
+  for (const component of rawLibrary.components) {
+    if (!isPlainRecord(component) || typeof component.id !== 'string' || !component.id.trim() ||
+        typeof component.name !== 'string' || typeof component.kind !== 'string' ||
+        (component.role !== 'component' && component.role !== 'component-set' && component.role !== 'instance')) return null
+    components.push({ id: component.id, name: component.name, kind: component.kind, role: component.role })
+  }
   if (!Array.isArray(raw.specs) || raw.specs.length > MAKE_KIT_LIMITS.maxSpecs) return null
   let specChars = 0
+  const specs: MakeKitSpec[] = []
   for (const spec of raw.specs) {
-    if (!isPlainRecord(spec) || typeof spec.id !== 'string' || typeof spec.title !== 'string' || typeof spec.content !== 'string' ||
-        !Array.isArray(spec.tags) || spec.content.length > MAKE_KIT_LIMITS.maxSpecChars || spec.title.length > 160) return null
+    if (!isPlainRecord(spec) || typeof spec.id !== 'string' || !spec.id.trim() || spec.id.length > 80 ||
+        typeof spec.title !== 'string' || !spec.title.trim() || spec.title.length > 160 ||
+        typeof spec.content !== 'string' || spec.content.length > MAKE_KIT_LIMITS.maxSpecChars ||
+        !Array.isArray(spec.tags) || spec.tags.length > 12 ||
+        !spec.tags.every(tag => typeof tag === 'string' && tag.trim().length > 0 && tag.length <= 40)) return null
     specChars += spec.content.length
     if (specChars > MAKE_KIT_LIMITS.maxSpecsTotalChars) return null
+    specs.push({ id: spec.id, title: spec.title, content: spec.content, tags: spec.tags.map(tag => cleanText(tag, 40)) })
   }
   if (raw.codebase !== null && raw.codebase !== undefined) {
-    if (!isPlainRecord(raw.codebase) || !Array.isArray(raw.codebase.components) ||
-        raw.codebase.components.length > MAKE_KIT_LIMITS.maxCodeComponents ||
-        !raw.codebase.components.every(isPlainRecord) ||
-        !Array.isArray(raw.codebase.dependencies) || !Array.isArray(raw.codebase.devDependencies) ||
-        !Array.isArray(raw.codebase.scripts) || !Array.isArray(raw.codebase.tokens) ||
-        !Array.isArray(raw.codebase.codeConnect)) return null
+    const cb = raw.codebase
+    if (!isPlainRecord(cb) || !Array.isArray(cb.components) ||
+        cb.components.length > MAKE_KIT_LIMITS.maxCodeComponents ||
+        !Array.isArray(cb.dependencies) || !Array.isArray(cb.devDependencies) ||
+        !Array.isArray(cb.scripts) || !Array.isArray(cb.tokens) ||
+        !Array.isArray(cb.codeConnect)) return null
+    if (!cb.dependencies.every(dep => isPlainRecord(dep) && typeof dep.name === 'string' && typeof dep.version === 'string')) return null
+    if (!cb.devDependencies.every(dep => isPlainRecord(dep) && typeof dep.name === 'string' && typeof dep.version === 'string')) return null
+    if (!cb.scripts.every(script => isPlainRecord(script) && typeof script.name === 'string' && typeof script.command === 'string')) return null
+    if (!cb.components.every(comp => isPlainRecord(comp) && typeof comp.name === 'string' && typeof comp.path === 'string' &&
+        typeof comp.kind === 'string' && Array.isArray(comp.exports) && comp.exports.every(e => typeof e === 'string') &&
+        Array.isArray(comp.props) && comp.props.every(p => typeof p === 'string') &&
+        (comp.source === undefined || typeof comp.source === 'string'))) return null
+    if (!cb.tokens.every(token => isPlainRecord(token) && typeof token.name === 'string' && typeof token.value === 'string' &&
+        (token.kind === 'color' || token.kind === 'length' || token.kind === 'font' || token.kind === 'other') &&
+        Array.isArray(token.files) && token.files.every(f => typeof f === 'string'))) return null
+    if (!cb.codeConnect.every(link => isPlainRecord(link) && typeof link.componentName === 'string' && typeof link.path === 'string' &&
+        typeof link.nodeId === 'string' && typeof link.label === 'string' && typeof link.source === 'string' &&
+        (link.snippet === undefined || typeof link.snippet === 'string'))) return null
+    for (const metric of [cb.filesScanned, cb.bytesScanned, cb.skipped]) {
+      if (metric !== undefined && (typeof metric !== 'number' || !Number.isFinite(metric) || metric < 0)) return null
+    }
   }
   const library: MakeKitLibrarySnapshot = {
-    sourceDocumentName: typeof rawLibrary.sourceDocumentName === 'string' ? rawLibrary.sourceDocumentName : '',
-    extractedAt: typeof rawLibrary.extractedAt === 'number' && Number.isFinite(rawLibrary.extractedAt) ? rawLibrary.extractedAt : 0,
-    colors: rawLibrary.colors.map(color => ({
-      name: isPlainRecord(color) && typeof color.name === 'string' ? color.name : '',
-      value: isPlainRecord(color) && typeof color.value === 'string' ? color.value : '',
-      ...(isPlainRecord(color) && typeof color.count === 'number' && Number.isFinite(color.count) ? { count: color.count } : {}),
-    })),
-    variables: rawLibrary.variables.map(variable => ({
-      name: isPlainRecord(variable) && typeof variable.name === 'string' ? variable.name : '',
-      collection: isPlainRecord(variable) && typeof variable.collection === 'string' ? variable.collection : '',
-      kind: isPlainRecord(variable) && typeof variable.kind === 'string' ? variable.kind : '',
-      value: isPlainRecord(variable) && typeof variable.value === 'string' ? variable.value : '',
-    })),
-    styles: rawLibrary.styles.map(style => ({
-      name: isPlainRecord(style) && typeof style.name === 'string' ? style.name : '',
-      kind: isPlainRecord(style) && typeof style.kind === 'string' ? style.kind : '',
-    })),
+    sourceDocumentName: rawLibrary.sourceDocumentName,
+    extractedAt: rawLibrary.extractedAt,
+    colors,
+    variables,
+    styles,
     typography: {
-      fonts: Array.isArray(rawLibrary.typography.fonts) ? stringArray(rawLibrary.typography.fonts, 12, 120) : [],
-      sizes: Array.isArray(rawLibrary.typography.sizes)
-        ? rawLibrary.typography.sizes.slice(0, 16).filter(size => typeof size === 'number' && Number.isFinite(size) && size > 0 && size < 2000)
-        : [],
+      fonts: stringArray(rawLibrary.typography.fonts, 12, 120),
+      sizes: rawLibrary.typography.sizes as number[],
     },
-    components: rawLibrary.components.map(component => ({
-      id: isPlainRecord(component) && typeof component.id === 'string' ? component.id : '',
-      name: isPlainRecord(component) && typeof component.name === 'string' ? component.name : '',
-      kind: isPlainRecord(component) && typeof component.kind === 'string' ? component.kind : '',
-      role: isPlainRecord(component) && component.role === 'instance' ? 'instance' : isPlainRecord(component) && component.role === 'component-set' ? 'component-set' : 'component',
-    })),
+    components,
   }
-  const specs: MakeKitSpec[] = raw.specs.map(spec => {
-    const row = spec as Record<string, unknown>
-    return {
-      id: String(row.id),
-      title: String(row.title),
-      content: String(row.content),
-      tags: Array.isArray(row.tags) ? stringArray(row.tags, 12, 40) : [],
-    }
-  })
   let codebase: MakeKitCodebaseSnapshot | null = null
   if (isPlainRecord(raw.codebase)) {
     const rawCodebase = raw.codebase as unknown as MakeKitCodebaseSnapshot
@@ -436,12 +465,12 @@ export function normalizeMakeKit(raw: unknown): MakeKit | null {
       rootName: typeof rawCodebase.rootName === 'string' ? rawCodebase.rootName : 'local-codebase',
       packageName: typeof rawCodebase.packageName === 'string' ? rawCodebase.packageName : '',
       packageVersion: typeof rawCodebase.packageVersion === 'string' ? rawCodebase.packageVersion : '',
-      dependencies: Array.isArray(rawCodebase.dependencies) ? rawCodebase.dependencies : [],
-      devDependencies: Array.isArray(rawCodebase.devDependencies) ? rawCodebase.devDependencies : [],
-      scripts: Array.isArray(rawCodebase.scripts) ? rawCodebase.scripts : [],
+      dependencies: rawCodebase.dependencies,
+      devDependencies: rawCodebase.devDependencies,
+      scripts: rawCodebase.scripts,
       components: rawCodebase.components,
-      tokens: Array.isArray(rawCodebase.tokens) ? rawCodebase.tokens : [],
-      codeConnect: Array.isArray(rawCodebase.codeConnect) ? rawCodebase.codeConnect : [],
+      tokens: rawCodebase.tokens,
+      codeConnect: rawCodebase.codeConnect,
       filesScanned: typeof rawCodebase.filesScanned === 'number' ? rawCodebase.filesScanned : 0,
       bytesScanned: typeof rawCodebase.bytesScanned === 'number' ? rawCodebase.bytesScanned : 0,
       skipped: typeof rawCodebase.skipped === 'number' ? rawCodebase.skipped : 0,
@@ -462,24 +491,32 @@ export function normalizeMakeKit(raw: unknown): MakeKit | null {
   }
 }
 
-function contextSafe(value: string, max: number): string {
-  return truncateText(
-    String(value ?? '')
-      .replace(/\r\n?/g, '\n')
-      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
-      .replace(/<\/make_kits\s*>/gi, '<\\/make_kits>')
-      .trim(),
-    max,
-  )
+const BIDI_CONTROL_RE = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
+const CONTEXT_CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g
+
+function escapeCodeFences(value: string): string {
+  return value.replace(/`{3,}/g, match => '\\`'.repeat(match.length))
+}
+
+function contextSafe(value: string, max: number, escapeFences = true): string {
+  const sanitized = String(value ?? '')
+    .replace(/\r\n?/g, '\n')
+    .replace(BIDI_CONTROL_RE, '')
+    .replace(CONTEXT_CONTROL_RE, ' ')
+    .replace(/<\s*(\/?)\s*make_kits\b/gi, '<\\$1make_kits')
+  const safe = escapeFences ? escapeCodeFences(sanitized) : sanitized
+  return truncateText(safe.trim(), max)
 }
 
 function listPreview(items: string[], maxItems: number, maxChars: number): string {
-  const shown = items.slice(0, maxItems).map(item => truncateText(item, maxChars))
+  const shown = items.slice(0, maxItems).map(item => contextSafe(item, maxChars))
   return items.length > maxItems ? `${shown.join('、')} …(+${items.length - maxItems})` : shown.join('、')
 }
 
 /** Render one bounded Make Kit context block for prompt injection. */
 export function renderMakeKitContext(kit: MakeKit, maxChars: number = 6000): string {
+  const limit = Number.isFinite(maxChars) ? Math.max(0, Math.floor(maxChars)) : 6000
+  if (limit <= 0) return ''
   const lines: string[] = []
   lines.push(`## Make Kit: ${contextSafe(kit.name, 120)}`)
   if (kit.description) lines.push(contextSafe(kit.description, 500))
@@ -497,7 +534,7 @@ export function renderMakeKitContext(kit: MakeKit, maxChars: number = 6000): str
   }
   if (library.typography.fonts.length || library.typography.sizes.length) {
     const parts: string[] = []
-    if (library.typography.fonts.length) parts.push(`fonts: ${library.typography.fonts.join(', ')}`)
+    if (library.typography.fonts.length) parts.push(`fonts: ${library.typography.fonts.map(font => contextSafe(font, 120)).join(', ')}`)
     if (library.typography.sizes.length) parts.push(`sizes: ${library.typography.sizes.map(size => `${size}px`).join(', ')}`)
     libraryParts.push(`Typography: ${parts.join('; ')}`)
   }
@@ -512,7 +549,7 @@ export function renderMakeKitContext(kit: MakeKit, maxChars: number = 6000): str
     lines.push('### Local design specs')
     for (const spec of kit.specs) {
       lines.push(`#### ${contextSafe(spec.title, 160)}`)
-      if (spec.tags.length) lines.push(`Tags: ${spec.tags.join(', ')}`)
+      if (spec.tags.length) lines.push(`Tags: ${spec.tags.map(tag => contextSafe(tag, 40)).join(', ')}`)
       lines.push(contextSafe(spec.content, MAKE_KIT_LIMITS.maxSpecChars))
     }
   }
@@ -526,14 +563,15 @@ export function renderMakeKitContext(kit: MakeKit, maxChars: number = 6000): str
     if (codebase.components.length) {
       lines.push('Components:')
       for (const component of codebase.components.slice(0, 20)) {
-        const props = component.props.length ? ` props: ${component.props.slice(0, 12).join(', ')}` : ''
-        const exportsList = component.exports.length ? ` exports: ${component.exports.slice(0, 8).join(', ')}` : ''
+        const props = component.props.length ? ` props: ${component.props.slice(0, 12).map(prop => contextSafe(prop, 120)).join(', ')}` : ''
+        const exportsList = component.exports.length ? ` exports: ${component.exports.slice(0, 8).map(exp => contextSafe(exp, 120)).join(', ')}` : ''
         lines.push(`- ${contextSafe(component.name, 120)} (${contextSafe(component.path, 160)})${exportsList}${props}`)
       }
       if (codebase.components.length > 20) lines.push(`- …(${codebase.components.length - 20} more components)`)
       const sources = codebase.components.filter(component => component.source).slice(0, 6)
       for (const component of sources) {
-        lines.push(`\`\`\`${contextSafe(component.path, 120)}`)
+        const fenceInfo = contextSafe(component.path, 120).replace(/\n/g, ' ')
+        lines.push(`\`\`\`${fenceInfo}`)
         lines.push(contextSafe(component.source ?? '', 1000))
         lines.push('```')
       }
@@ -549,19 +587,27 @@ export function renderMakeKitContext(kit: MakeKit, maxChars: number = 6000): str
     }
   }
   // Escape the complete block after assembling all fields, including lists,
-  // labels and source snippets, before adding the outer trusted delimiters.
-  return contextSafe(lines.join('\n'), maxChars)
+  // labels and source snippets, while preserving our own trusted code fences.
+  return contextSafe(lines.join('\n'), limit, false)
 }
+
+const MAKE_KITS_OPEN = '<make_kits>\n'
+const MAKE_KITS_CLOSE = '\n</make_kits>'
+const MAKE_KITS_WRAPPER_OVERHEAD = MAKE_KITS_OPEN.length + MAKE_KITS_CLOSE.length
 
 /** Build one bounded prompt context block from attached Make Kits. */
 export function buildMakeKitContext(kits: readonly MakeKit[], maxChars: number = MAKE_KIT_LIMITS.maxContextChars): string {
   const active = kits.filter(kit => kit.enabled).slice(0, MAKE_KIT_LIMITS.maxAttachedKits)
   if (!active.length) return ''
-  const perKit = Math.max(1200, Math.floor(maxChars / active.length) - 80)
+  const limit = Number.isFinite(maxChars) ? Math.floor(maxChars) : MAKE_KIT_LIMITS.maxContextChars
+  const bodyBudget = limit - MAKE_KITS_WRAPPER_OVERHEAD
+  if (bodyBudget <= 0) return ''
+  const perKit = Math.max(1, Math.min(bodyBudget, Math.max(1200, Math.floor(bodyBudget / active.length))))
   const body = active.map(kit => renderMakeKitContext(kit, perKit)).filter(Boolean).join('\n\n')
   if (!body) return ''
-  const bounded = body.length > maxChars - 80 ? truncateText(body, maxChars - 80) : body
-  return `<make_kits>\n${bounded}\n</make_kits>`
+  const bounded = body.length > bodyBudget ? truncateText(body, bodyBudget) : body
+  if (!bounded) return ''
+  return `${MAKE_KITS_OPEN}${bounded}${MAKE_KITS_CLOSE}`
 }
 
 export function buildMakeKitContextForIds(kits: readonly MakeKit[], ids: readonly string[]): string {

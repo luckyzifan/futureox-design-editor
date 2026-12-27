@@ -54,9 +54,10 @@ export const symbolOverrides = {
 export const canReadSymbolOverrides = nativeNames => requiredTools.every(name => nativeNames.has(name))
 
 function boundedImageValue(value) {
-  if (typeof value !== 'string' || !value) return null
-  if (value.startsWith('data:')) return null
-  return value.length <= 512 ? value : null
+  if (typeof value !== 'string' || !value || value.length > 512) return null
+  if (UNSAFE_ID_RE.test(value) || hasLoneSurrogate(value)) return null
+  if (/^\s*(?:data:|file:|\/|[A-Za-z]:[\\/]|\\\\)/i.test(value)) return null
+  return value
 }
 
 const VALID_STYLE_FIELDS = new Set(['fills', 'strokes', 'effects', 'textStyle', 'text'])
@@ -160,14 +161,23 @@ function isBlockedIn(lookup, paths, key) {
   return false
 }
 
-function resolvePropertyOverride(propScopes, kind, pathKey, sourceKey, layerId) {
+function resolvePropertyOverride(propScopes, kind, pathKey, sourceKey, layerId, activeComponentId) {
   for (let i = 0; i < propScopes.length; i++) {
-    const { properties, values, prefix } = propScopes[i]
+    const { properties, values, prefix, componentId } = propScopes[i]
     if (!isRecord(properties) || !isRecord(values)) continue
     for (const [propId, prop] of Object.entries(properties)) {
-      if (!isRecord(prop) || prop.kind !== kind || prop.unbound === true) continue
+      if (!isRecord(prop) || prop.kind !== kind) continue
       if (!Object.hasOwn(values, propId)) continue
-      const targets = [prop.targetKey, ...(Array.isArray(prop.alsoTargets) ? prop.alsoTargets : [])]
+      const variantTargets = isRecord(prop.variantTargets) ? prop.variantTargets : undefined
+      const variantKeys = variantTargets && componentId && Object.hasOwn(variantTargets, componentId) && Array.isArray(variantTargets[componentId]) && variantTargets[componentId].length
+        ? variantTargets[componentId]
+        : (variantTargets && activeComponentId && Object.hasOwn(variantTargets, activeComponentId) && Array.isArray(variantTargets[activeComponentId]) && variantTargets[activeComponentId].length
+          ? variantTargets[activeComponentId]
+          : undefined)
+      if (!variantKeys && prop.unbound === true) continue
+      const targets = variantKeys
+        ? variantKeys
+        : [prop.targetKey, ...(Array.isArray(prop.alsoTargets) ? prop.alsoTargets : [])]
       const matches = targets.some(target => {
         if (typeof target !== 'string' || !target) return false
         if (target === pathKey) return true
@@ -290,7 +300,15 @@ export async function readSymbolOverrides(operation, available, args, context, t
   const { componentId, overrides, propertyValues } = root.instance
   if (!validId(componentId) || !isRecord(overrides)) return invalidSnapshot()
   if (propertyValues !== undefined && !isRecord(propertyValues)) return invalidSnapshot()
-  const rootPropertyValues = isRecord(propertyValues) ? propertyValues : {}
+  const rootOverride = Object.hasOwn(overrides, '$root') ? overrides.$root : undefined
+  if (rootOverride !== undefined && !isRecord(rootOverride)) return invalidSnapshot()
+  if (rootOverride && Object.hasOwn(rootOverride, 'propertyValues') && rootOverride.propertyValues !== undefined && !isRecord(rootOverride.propertyValues)) {
+    return invalidSnapshot()
+  }
+  const rootPropertyValues = {
+    ...(isRecord(propertyValues) ? propertyValues : {}),
+    ...(isRecord(rootOverride?.propertyValues) ? rootOverride.propertyValues : {}),
+  }
 
   const rawNodeMetadata = docSnapshot.value.designSystem?.sketchContainers?.nodeMetadata
   if (rawNodeMetadata !== undefined && rawNodeMetadata !== null && !isRecord(rawNodeMetadata)) return invalidSnapshot()
@@ -341,7 +359,7 @@ export async function readSymbolOverrides(operation, available, args, context, t
     const nextActive = new Set(active)
     nextActive.add(id)
     const propScopes = isRecord(source.component.properties)
-      ? [...parentPropScopes, { properties: source.component.properties, values: instancePropValues, prefix }]
+      ? [...parentPropScopes, { properties: source.component.properties, values: instancePropValues, prefix, componentId: id }]
       : parentPropScopes
     const nextInheritedBlocked = [...inheritedBlocked, blocked]
     const visitLayer = async (
@@ -395,7 +413,7 @@ export async function readSymbolOverrides(operation, available, args, context, t
         if (hasExplicitText) {
           storedText = saved.text
         } else {
-          const propText = resolvePropertyOverride(propScopes, 'text', pathKey, sourceKey, layerId)
+          const propText = resolvePropertyOverride(propScopes, 'text', pathKey, sourceKey, layerId, id)
           if (propText.found) {
             if (typeof propText.value !== 'string') return { error: invalidSnapshot() }
             storedText = propText.value
@@ -406,6 +424,17 @@ export async function readSymbolOverrides(operation, available, args, context, t
           editableInSource: !disabled('stringValue'),
           storedText, storedValue: storedText })
         if (limit) return { error: limit }
+      }
+      if (Object.hasOwn(saved, 'fills') && saved.fills !== undefined) {
+        if (!Array.isArray(saved.fills) || saved.fills.some(fill => !isRecord(fill))) {
+          return { error: invalidSnapshot() }
+        }
+      }
+      if (Object.hasOwn(saved, 'styleRefs') && saved.styleRefs !== undefined && !isRecord(saved.styleRefs)) {
+        return { error: invalidSnapshot() }
+      }
+      if (Object.hasOwn(saved, 'bindings') && saved.bindings !== undefined && !isRecord(saved.bindings)) {
+        return { error: invalidSnapshot() }
       }
       const imageFill = findImageFill(field.fills)
       const storedFills = Object.hasOwn(saved, 'fills') && Array.isArray(saved.fills) ? saved.fills : undefined
@@ -481,7 +510,7 @@ export async function readSymbolOverrides(operation, available, args, context, t
         if (hasExplicitSwap) {
           storedSwap = saved.swapComponent
         } else {
-          const propSwap = resolvePropertyOverride(propScopes, 'instance-swap', pathKey, sourceKey, layerId)
+          const propSwap = resolvePropertyOverride(propScopes, 'instance-swap', pathKey, sourceKey, layerId, id)
           if (propSwap.found && propSwap.value !== undefined && propSwap.value !== null) {
             if (!validId(propSwap.value)) return { error: invalidSnapshot() }
             storedSwap = propSwap.value

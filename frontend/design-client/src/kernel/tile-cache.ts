@@ -61,7 +61,7 @@ export function budgetTileLimit(residentBudgetBytes: number, floatCompositing: b
   if (!Number.isFinite(residentBudgetBytes) || residentBudgetBytes < 0)
     throw new RangeError('Invalid display tile budget')
   const bytesPerPixel = floatCompositing ? 28 : 8
-  return Math.max(16, Math.min(256, Math.floor(residentBudgetBytes / (TILE_SIDE * TILE_SIDE * bytesPerPixel))))
+  return Math.min(256, Math.floor(residentBudgetBytes / (TILE_SIDE * TILE_SIDE * bytesPerPixel)))
 }
 export function tileLevel(zoom: number) {
   if (!Number.isFinite(zoom) || zoom <= 0)
@@ -109,7 +109,7 @@ export function calculateDynamicDensity(
 }
 
 export function lodBucketScale(scale: number): number {
-  if (!Number.isFinite(scale) || scale <= 0) return scale
+  if (!Number.isFinite(scale) || scale <= 0) throw new RangeError('Invalid tile zoom')
   if (scale > 2) return scale
   if (scale > 1) return 1
   if (scale > 0.5) return 0.5
@@ -119,7 +119,7 @@ export function lodBucketScale(scale: number): number {
   return bucket
 }
 export function exactBucketScale(scale: number): number {
-  if (!Number.isFinite(scale) || scale <= 0) return scale
+  if (!Number.isFinite(scale) || scale <= 0) throw new RangeError('Invalid tile zoom')
   if (scale <= 0.1) return 0.1
   let bucket = 0.25
   while (bucket < scale) {
@@ -189,6 +189,7 @@ export function planTiles(
   // progressing even when the apparent tile count is within the budget.
   if (![x0, y0, x1, y1].every(n => Number.isFinite(n) && Math.abs(n) <= 0x7fffffff / TILE_SIDE))
     throw new Error('Tile address exceeds exact coordinate range')
+  if (bounds.width === 0 || bounds.height === 0) return []
   if ((x1 - x0) * (y1 - y0) > Math.min(limit, 65536)) throw new Error('Visible tile budget exceeded')
   const tiles: RasterTile[] = []
   for (let y = y0; y < y1; y++)
@@ -402,21 +403,32 @@ export function tilesCoverBounds(
   bounds: { x: number; y: number; width: number; height: number },
   minZoom = 0,
 ) {
+  if (!Number.isFinite(minZoom) || minZoom < 0) return false
   const right = bounds.x + bounds.width,
     bottom = bounds.y + bounds.height
+  if (
+    !(bounds.width > 0 && bounds.height > 0) ||
+    !(right > bounds.x && bottom > bounds.y) ||
+    !Number.isFinite(bounds.x) || !Number.isFinite(bounds.y) ||
+    !Number.isFinite(right) || !Number.isFinite(bottom)
+  ) return false
   if (sweepCapacity === 0) reserveSweep(INITIAL_SWEEP_CAPACITY, 0)
   let count = 0
   let finiteY = true
   for (let i = 0; i < tiles.length; i++) {
     const t = tiles[i]
-    if (!(t.zoom >= minZoom)) continue
-    const gutter = t.gutter ?? 1, phaseX = t.phaseX || 0, phaseY = t.phaseY || 0
+    if (!Number.isFinite(t.zoom) || !(t.zoom > 0) || !(t.zoom >= minZoom)) continue
+    const gutter = t.gutter ?? 1, phaseX = t.phaseX ?? 0, phaseY = t.phaseY ?? 0
+    if (!Number.isFinite(gutter) || gutter < 0 || !Number.isFinite(phaseX) || !Number.isFinite(phaseY)) continue
+    if (!Number.isFinite(t.x) || !Number.isFinite(t.y) || !Number.isFinite(t.width) || !Number.isFinite(t.height)) continue
+    if (!(t.width - 2 * gutter > 0 && t.height - 2 * gutter > 0)) continue
     const x = (t.x + gutter - phaseX) / t.zoom
     const xEnd = (t.x + t.width - gutter - phaseX) / t.zoom
-    // Touching edges still participate in midpoint rounding in the sweep.
-    if (xEnd < bounds.x || x > right) continue
     const y = (t.y + gutter - phaseY) / t.zoom
     const yEnd = (t.y + t.height - gutter - phaseY) / t.zoom
+    if (!Number.isFinite(x) || !Number.isFinite(xEnd) || !Number.isFinite(y) || !Number.isFinite(yEnd)) continue
+    // Touching edges still participate in midpoint rounding in the sweep.
+    if (xEnd < bounds.x || x > right) continue
     // A retained viewport can cover the new zoom by itself. Require its core
     // to contain the entire rectangle before skipping the multi-tile sweep.
     if (x <= bounds.x && xEnd >= right && y <= bounds.y && yEnd >= bottom &&

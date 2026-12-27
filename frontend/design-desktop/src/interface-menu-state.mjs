@@ -49,7 +49,7 @@ function stripLoneSurrogates(value) {
   return out
 }
 
-const cleanMenuText = (value, max = 120) => typeof value === 'string' && value.length > 0 && value.length <= max &&
+const cleanMenuText = (value, max = 120) => typeof value === 'string' && value.trim().length > 0 && value.length <= max &&
   !/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u.test(value) && !hasLoneSurrogate(value)
 
 function readMenuRecord(value, fields) {
@@ -84,7 +84,8 @@ function parseSketchTextFeatures(value) {
   return items.map(raw => {
     const feature = readMenuRecord(raw, ['tag', 'zh', 'en', 'checked', 'defaultOn'])
     if (!feature ||
-        !/^[A-Za-z0-9_]{1,4}$/.test(feature.tag ?? '') || seen.has(feature.tag) ||
+        typeof feature.tag !== 'string' ||
+        !/^[A-Za-z0-9_]{1,4}$/.test(feature.tag) || seen.has(feature.tag) ||
         !cleanMenuText(feature.zh, 120) || !cleanMenuText(feature.en, 120) ||
         (feature.checked !== undefined && typeof feature.checked !== 'boolean') ||
         (feature.defaultOn !== undefined && typeof feature.defaultOn !== 'boolean'))
@@ -166,11 +167,12 @@ export function parseSketchViewOptions(value, current, platform = process.platfo
   if (!['none', 'available', 'unavailable'].includes(libraryEdit)) throw new TypeError('Unsupported library state')
   const sketchFrameOrder = input.frameOrder === undefined ? 'ltr' : input.frameOrder
   if (!['ltr', 'rtl'].includes(sketchFrameOrder)) throw new TypeError('Unsupported Sketch frame order')
-  const previous = current.sketchView
+  const prevState = current && typeof current === 'object' ? current : {}
+  const previous = prevState.sketchView && typeof prevState.sketchView === 'object' ? prevState.sketchView : {}
   const prototyping = input.prototyping ?? previous.prototyping
-  const sketchThumbnailChecked = input.thumbnail === undefined ? current.sketchThumbnailChecked : input.thumbnail
-  const sketchStackState = input.stack === undefined ? current.sketchStackState : parseStack(input.stack)
-  const sketchSharedStyleState = input.sharedStyle === undefined ? current.sketchSharedStyleState : parseSharedStyle(input.sharedStyle)
+  const sketchThumbnailChecked = input.thumbnail === undefined ? prevState.sketchThumbnailChecked : input.thumbnail
+  const sketchStackState = input.stack === undefined ? prevState.sketchStackState : parseStack(input.stack)
+  const sketchSharedStyleState = input.sharedStyle === undefined ? prevState.sketchSharedStyleState : parseSharedStyle(input.sharedStyle)
   const textFeatures = input.textFeatures === undefined ? previous.textFeatures : parseSketchTextFeatures(input.textFeatures)
   const dataSources = input.dataSources === undefined ? previous.dataSources : parseSketchDataSources(input.dataSources)
   const sketchView = {
@@ -192,16 +194,16 @@ export function parseSketchViewOptions(value, current, platform = process.platfo
     pixelPreview: input.pixelPreview ?? previous.pixelPreview,
   }
   const changed =
-    current.sketchFrameOrder !== sketchFrameOrder ||
-    current.sketchLibraryEdit !== libraryEdit ||
-    current.sketchLibrarySwap !== librarySwap ||
-    current.sketchThumbnailChecked !== sketchThumbnailChecked ||
+    prevState.sketchFrameOrder !== sketchFrameOrder ||
+    prevState.sketchLibraryEdit !== libraryEdit ||
+    prevState.sketchLibrarySwap !== librarySwap ||
+    prevState.sketchThumbnailChecked !== sketchThumbnailChecked ||
     Object.keys(sketchView).some(key =>
       key === 'textFeatures' || key === 'dataSources'
         ? JSON.stringify(sketchView[key] ?? null) !== JSON.stringify(previous[key] ?? null)
         : sketchView[key] !== previous[key]) ||
-    JSON.stringify(current.sketchStackState) !== JSON.stringify(sketchStackState) ||
-    JSON.stringify(current.sketchSharedStyleState) !== JSON.stringify(sketchSharedStyleState)
+    JSON.stringify(prevState.sketchStackState ?? null) !== JSON.stringify(sketchStackState ?? null) ||
+    JSON.stringify(prevState.sketchSharedStyleState ?? null) !== JSON.stringify(sketchSharedStyleState ?? null)
   return {
     changed,
     pixelPreviewSpecified: input.pixelPreview !== undefined,
@@ -256,12 +258,16 @@ export function parseEditHistory(value) {
       (input.undoLabel !== undefined && (typeof input.undoLabel !== 'string' || input.undoLabel.length > 200)) ||
       (input.redoLabel !== undefined && (typeof input.redoLabel !== 'string' || input.redoLabel.length > 200)))
     throw new TypeError('Unsupported edit history state')
-  const label = text => text === undefined ? undefined : (stripLoneSurrogates(text.replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu, '')) || undefined)
+  const label = (enabled, text) => {
+    if (!enabled || text === undefined) return undefined
+    const cleaned = stripLoneSurrogates(text.replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu, '')).trim()
+    return cleaned || undefined
+  }
   return {
     canUndo: input.canUndo,
     canRedo: input.canRedo,
-    undoLabel: label(input.undoLabel),
-    redoLabel: label(input.redoLabel),
+    undoLabel: label(input.canUndo, input.undoLabel),
+    redoLabel: label(input.canRedo, input.redoLabel),
   }
 }
 
@@ -298,10 +304,23 @@ export function parseShortcutOverrides(value, platform = process.platform) {
   return next
 }
 
+function sameShortcutOverrides(left, right) {
+  const a = left && typeof left === 'object' ? left : {}
+  const b = right && typeof right === 'object' ? right : {}
+  const aKeys = Object.keys(a)
+  const bKeys = Object.keys(b)
+  if (aKeys.length !== bKeys.length) return false
+  return aKeys.every(key => Object.hasOwn(b, key) && a[key] === b[key])
+}
+
 export function parseInterfaceModeUpdate(value, current) {
+  const base = current && typeof current === 'object' ? current : {}
+  const currentMode = typeof base.mode === 'string'
+    ? base.mode
+    : (typeof base.interfaceMode === 'string' ? base.interfaceMode : undefined)
   if (typeof value === 'string') {
     if (value !== 'figma' && value !== 'sketch') throw new TypeError('Unsupported interface mode')
-    return { mode: value, changed: false }
+    return { mode: value, changed: currentMode !== undefined && currentMode !== value }
   }
   const input = readMenuRecord(value, ['mode', 'shortcutProfile', 'shortcutOverrides', 'sketchView', 'sketchPause', 'figmaView', 'figmaReview', 'editHistory'])
   if (!input || (input.mode !== 'figma' && input.mode !== 'sketch'))
@@ -310,24 +329,24 @@ export function parseInterfaceModeUpdate(value, current) {
     throw new TypeError('Unsupported interface mode')
   if (input.mode === 'sketch' && (input.figmaView !== undefined || input.figmaReview !== undefined))
     throw new TypeError('Unsupported interface mode')
-  const update = { mode: input.mode, changed: false }
+  const update = { mode: input.mode, changed: currentMode !== undefined && currentMode !== input.mode }
   if (input.shortcutProfile !== undefined) {
     update.shortcutProfile = parseShortcutProfile(input.shortcutProfile)
-    if (update.shortcutProfile !== current?.shortcutProfile) update.changed = true
+    if (update.shortcutProfile !== base.shortcutProfile) update.changed = true
   }
   if (input.shortcutOverrides !== undefined) {
     update.shortcutOverrides = parseShortcutOverrides(input.shortcutOverrides)
-    if (JSON.stringify(update.shortcutOverrides) !== JSON.stringify(current.shortcutOverrides ?? {})) update.changed = true
+    if (!sameShortcutOverrides(update.shortcutOverrides, base.shortcutOverrides)) update.changed = true
   }
   if (input.sketchView !== undefined) {
     const parsed = parseSketchViewOptions(input.sketchView, {
-      sketchView: current.sketchView,
-      sketchThumbnailChecked: current.sketchThumbnailChecked,
-      sketchStackState: current.sketchStackState,
-      sketchSharedStyleState: current.sketchSharedStyleState,
-      sketchFrameOrder: current.sketchFrameOrder,
-      sketchLibrarySwap: current.sketchLibrarySwap,
-      sketchLibraryEdit: current.sketchLibraryEdit,
+      sketchView: base.sketchView,
+      sketchThumbnailChecked: base.sketchThumbnailChecked,
+      sketchStackState: base.sketchStackState,
+      sketchSharedStyleState: base.sketchSharedStyleState,
+      sketchFrameOrder: base.sketchFrameOrder,
+      sketchLibrarySwap: base.sketchLibrarySwap,
+      sketchLibraryEdit: base.sketchLibraryEdit,
     })
     update.sketch = parsed.state
     if (parsed.changed) update.changed = true
@@ -335,22 +354,22 @@ export function parseInterfaceModeUpdate(value, current) {
   if (input.sketchPause !== undefined) {
     const sketchPause = parseSmartLayoutPause(input.sketchPause)
     update.sketchPause = sketchPause
-    if (sketchPause !== current.sketchPause) update.changed = true
+    if (sketchPause !== base.sketchPause) update.changed = true
   }
   if (input.figmaView !== undefined) {
-    const parsed = parseFigmaViewOptions(input.figmaView, current.figmaView)
+    const parsed = parseFigmaViewOptions(input.figmaView, base.figmaView)
     update.figmaView = parsed.state
     if (parsed.changed) update.changed = true
   }
   if (input.figmaReview !== undefined) {
-    const parsed = parseFigmaReviewVisibility(input.figmaReview, current.figmaReview)
+    const parsed = parseFigmaReviewVisibility(input.figmaReview, base.figmaReview)
     update.figmaReview = parsed.state
     if (parsed.changed) update.changed = true
   }
   if (input.editHistory !== undefined) {
     const editHistory = parseEditHistory(input.editHistory)
     update.editHistory = editHistory
-    if (!sameEditHistory(editHistory, current.editHistory)) update.changed = true
+    if (!base.editHistory || !sameEditHistory(editHistory, base.editHistory)) update.changed = true
   }
   return update
 }

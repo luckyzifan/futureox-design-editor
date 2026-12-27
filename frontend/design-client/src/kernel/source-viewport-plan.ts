@@ -88,8 +88,17 @@ export function coveredSourceDetail<T extends RasterTile & {used: number}>(
   cached: Iterable<T>, target: {view: CanvasCamera; width: number; height: number}, previous: RasterTile[], wholeTier=false,
 ): T[] | undefined {
   const {view,width,height}=target
+  if(!Number.isFinite(view.zoom)||!(view.zoom>0)||!Number.isFinite(view.x)||!Number.isFinite(view.y)||
+      !Number.isFinite(width)||!Number.isFinite(height)||!(width>0&&height>0))return
   const visible: T[] = []
   for (const tile of cached) {
+    const g = tile.gutter ?? 1
+    const phaseX = tile.phaseX ?? 0, phaseY = tile.phaseY ?? 0
+    if (!Number.isFinite(tile.zoom) || !(tile.zoom > 0) || !Number.isFinite(g) || g < 0 ||
+        !Number.isFinite(phaseX) || !Number.isFinite(phaseY) ||
+        !Number.isFinite(tile.x) || !Number.isFinite(tile.y) ||
+        !Number.isFinite(tile.width) || !Number.isFinite(tile.height) ||
+        !(tile.width - 2 * g > 0 && tile.height - 2 * g > 0)) continue
     if (tileIntersectsView(tile, view, target)) visible.push(tile)
   }
   if (!visible.length) return
@@ -100,12 +109,23 @@ export function coveredSourceDetail<T extends RasterTile & {used: number}>(
     return tier?.some(t=>sourceTileBringsDetail(t,view,target,previous))?tier:undefined
   }
   if(!visible.some(tile=>sourceTileBringsDetail(tile,view,target,previous)))return
-  // Prefer an already complete finest lattice. A pending overscan tile can
-  // still prevent terminal readiness. The presenter verifies physical cover.
+  // Prefer an already complete single-phase finest lattice (most recently used
+  // phase first) so dual-phase complete tiers never leak coarse or mixed phases.
   const finest=visible[visible.length-1]
-  const tier=visible.filter(t=>t.zoom===finest.zoom)
-  if(tier.length<visible.length && tier.every(t=>(t.phaseX??0)===(finest.phaseX??0)&&(t.phaseY??0)===(finest.phaseY??0)) &&
-      tilesCoverBounds(tier,world))return tier
+  const phaseGroups=new Map<string,{tiles:T[];maxUsed:number}>()
+  for(const tile of visible){
+    if(tile.zoom!==finest.zoom)continue
+    const key=`${tile.phaseX??0}/${tile.phaseY??0}`
+    let group=phaseGroups.get(key)
+    if(!group){group={tiles:[],maxUsed:tile.used};phaseGroups.set(key,group)}
+    group.tiles.push(tile)
+    if(tile.used>group.maxUsed)group.maxUsed=tile.used
+  }
+  const orderedPhases=[...phaseGroups.values()].sort((a,b)=>b.maxUsed-a.maxUsed)
+  for(const group of orderedPhases){
+    if(tilesCoverBounds(group.tiles,world) && group.tiles.some(t=>sourceTileBringsDetail(t,view,target,previous)))
+      return group.tiles
+  }
   return tilesCoverBounds(visible,world)?visible:undefined
 }
 
@@ -163,13 +183,22 @@ export function retainedSourceReturn<T extends RasterTile & {used:number}>(cache
 let detailScratch:RasterTile[]=[]
 let detailScratchBusy=false
 export function sourceTileBringsDetail(tile:RasterTile,view:CanvasCamera,size:{width:number;height:number},resident:Iterable<RasterTile>){
-  const g=tile.gutter??1,tileInv=1/tile.zoom
-  const bx=(tile.x+g-(tile.phaseX??0))*tileInv,by=(tile.y+g-(tile.phaseY??0))*tileInv
+  const g=tile.gutter??1
+  const phaseX=tile.phaseX??0,phaseY=tile.phaseY??0
+  if(!Number.isFinite(tile.zoom)||!(tile.zoom>0)||!Number.isFinite(g)||g<0||
+      !Number.isFinite(phaseX)||!Number.isFinite(phaseY)||
+      !Number.isFinite(tile.x)||!Number.isFinite(tile.y)||
+      !Number.isFinite(tile.width)||!Number.isFinite(tile.height)||
+      !(tile.width-2*g>0&&tile.height-2*g>0)||
+      !Number.isFinite(view.zoom)||!(view.zoom>0)||!Number.isFinite(view.x)||!Number.isFinite(view.y)||
+      !Number.isFinite(size.width)||!Number.isFinite(size.height)||!(size.width>0&&size.height>0))return false
+  const tileInv=1/tile.zoom
+  const bx=(tile.x+g-phaseX)*tileInv,by=(tile.y+g-phaseY)*tileInv
   const viewInv=1/view.zoom
   const x=Math.max(bx,-view.x*viewInv),y=Math.max(by,-view.y*viewInv)
   const right=Math.min(bx+(tile.width-2*g)*tileInv,(size.width-view.x)*viewInv)
   const bottom=Math.min(by+(tile.height-2*g)*tileInv,(size.height-view.y)*viewInv)
-  if(right<=x||bottom<=y)return false
+  if(!Number.isFinite(x)||!Number.isFinite(y)||!Number.isFinite(right)||!Number.isFinite(bottom)||right<=x||bottom<=y)return false
   const bounds={x,y,width:right-x,height:bottom-y}
   if(Array.isArray(resident))return !tilesCoverBounds(resident,bounds,tile.zoom)
   // Preserve iterable order for the sweep while reusing one bounded buffer.
@@ -193,6 +222,8 @@ export function sourceTileBringsDetail(tile:RasterTile,view:CanvasCamera,size:{w
  * Zero-allocation 5-point probe matching the original (.2/.8/.5) lattice. */
 export function visibleSourceDensity(tiles:Iterable<RasterTile>, view:CanvasCamera, size:{width:number;height:number},
   bounds:{x:number;y:number;width:number;height:number}){
+  if(!Number.isFinite(view.zoom)||!(view.zoom>0)||!Number.isFinite(view.x)||!Number.isFinite(view.y)||
+      !Number.isFinite(size.width)||!Number.isFinite(size.height)||!(size.width>0&&size.height>0))return 0
   const left=Math.max(bounds.x,-view.x/view.zoom),top=Math.max(bounds.y,-view.y/view.zoom)
   const right=Math.min(bounds.x+bounds.width,(size.width-view.x)/view.zoom)
   const bottom=Math.min(bounds.y+bounds.height,(size.height-view.y)/view.zoom)
@@ -206,6 +237,7 @@ export function visibleSourceDensity(tiles:Iterable<RasterTile>, view:CanvasCame
   let s0=0,s1=0,s2=0,s3=0,s4=0
   for(const tile of tiles){
     const g=tile.gutter??1,z=tile.zoom,px=tile.phaseX??0,py=tile.phaseY??0
+    if(!Number.isFinite(z)||!(z>0)||!Number.isFinite(g)||g<0||!Number.isFinite(px)||!Number.isFinite(py))continue
     const minX=tile.x+g,maxX=tile.x+tile.width-g,minY=tile.y+g,maxY=tile.y+tile.height-g
     let tx=x0*z+px,ty=y0*z+py
     if(tx>=minX&&tx<maxX&&ty>=minY&&ty<maxY&&z>s0)s0=z

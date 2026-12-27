@@ -13,14 +13,42 @@ export type TileBudgetCutoffReason =
   | 'offscreenHitCacheLimit_'
   | 'completedScreenTiles_'
 
-export function tileViewportDistance(tile: RasterTile, viewport: ViewportRect): number {
+function validViewportRect(viewport: ViewportRect): boolean {
+  return (
+    Number.isFinite(viewport.x) &&
+    Number.isFinite(viewport.y) &&
+    Number.isFinite(viewport.width) &&
+    Number.isFinite(viewport.height) &&
+    viewport.width > 0 &&
+    viewport.height > 0
+  )
+}
+
+function validTileGeometry(tile: RasterTile): { scale: number; g: number; phaseX: number; phaseY: number; coreW: number; coreH: number } | undefined {
   const scale = tile.zoom
-  if (!Number.isFinite(scale) || !(scale > 0)) return Number.MAX_SAFE_INTEGER
+  if (!Number.isFinite(scale) || !(scale > 0)) return undefined
   const g = tile.gutter ?? 1
-  const left = (tile.x + g - (tile.phaseX || 0)) / scale
-  const top = (tile.y + g - (tile.phaseY || 0)) / scale
-  const right = left + (tile.width - 2 * g) / scale
-  const bottom = top + (tile.height - 2 * g) / scale
+  if (!Number.isFinite(g) || g < 0) return undefined
+  const phaseX = tile.phaseX ?? 0
+  const phaseY = tile.phaseY ?? 0
+  if (!Number.isFinite(phaseX) || !Number.isFinite(phaseY)) return undefined
+  if (!Number.isFinite(tile.x) || !Number.isFinite(tile.y) || !Number.isFinite(tile.width) || !Number.isFinite(tile.height)) {
+    return undefined
+  }
+  const coreW = tile.width - 2 * g
+  const coreH = tile.height - 2 * g
+  if (!(coreW > 0 && coreH > 0)) return undefined
+  return { scale, g, phaseX, phaseY, coreW, coreH }
+}
+
+export function tileViewportDistance(tile: RasterTile, viewport: ViewportRect): number {
+  const geom = validTileGeometry(tile)
+  if (!geom || !validViewportRect(viewport)) return Number.MAX_SAFE_INTEGER
+  const { scale, g, phaseX, phaseY, coreW, coreH } = geom
+  const left = (tile.x + g - phaseX) / scale
+  const top = (tile.y + g - phaseY) / scale
+  const right = left + coreW / scale
+  const bottom = top + coreH / scale
   const distance = Math.hypot(Math.max(viewport.x - right, left - viewport.x - viewport.width, 0),
     Math.max(viewport.y - bottom, top - viewport.y - viewport.height, 0))
   return Number.isFinite(distance) ? distance : Number.MAX_SAFE_INTEGER
@@ -28,17 +56,14 @@ export function tileViewportDistance(tile: RasterTile, viewport: ViewportRect): 
 
 /** Visible content overlap; gutters cannot buy the on-screen exemption. */
 export function tileOverlapsViewport(tile: RasterTile, viewport: ViewportRect): boolean {
-  const scale = tile.zoom
-  if (!Number.isFinite(scale) || !(scale > 0)) return false
-  const g = tile.gutter ?? 1,
-    coreW = tile.width - 2 * g,
-    coreH = tile.height - 2 * g
-  if (!(coreW > 0 && coreH > 0)) return false
+  const geom = validTileGeometry(tile)
+  if (!geom || !validViewportRect(viewport)) return false
+  const { scale, g, phaseX, phaseY, coreW, coreH } = geom
   const left = viewport.x * scale,
     top = viewport.y * scale,
     right = left + viewport.width * scale,
     bottom = top + viewport.height * scale
-  const x = tile.x + g - (tile.phaseX || 0), y = tile.y + g - (tile.phaseY || 0)
+  const x = tile.x + g - phaseX, y = tile.y + g - phaseY
   return x < right && x + coreW > left && y < bottom && y + coreH > top
 }
 
@@ -86,10 +111,11 @@ export function prioritizeTileFill(
   viewport: ViewportRect,
   focus?: TileFocusPoint,
 ): PrioritizedTileFill {
-  const centerX = focus && Number.isFinite(focus.x)
+  const hasViewport = validViewportRect(viewport)
+  const centerX = hasViewport && focus && Number.isFinite(focus.x)
     ? Math.max(viewport.x, Math.min(viewport.x + viewport.width, focus.x))
     : viewport.x + viewport.width / 2
-  const centerY = focus && Number.isFinite(focus.y)
+  const centerY = hasViewport && focus && Number.isFinite(focus.y)
     ? Math.max(viewport.y, Math.min(viewport.y + viewport.height, focus.y))
     : viewport.y + viewport.height / 2
   const count = tiles.length
@@ -99,10 +125,11 @@ export function prioritizeTileFill(
   // Each partition uses a different metric. Only compute the one it sorts by.
   for (let index = 0; index < count; index++) {
     const tile = tiles[index]
-    if (!Number.isFinite(tile.zoom) || !(tile.zoom > 0)) continue
+    const geom = validTileGeometry(tile)
+    if (!geom) continue
     if (tile.prefetch !== true && tileOverlapsViewport(tile, viewport)) {
-      const dx = (tile.x + tile.width / 2 - (tile.phaseX || 0)) / tile.zoom - centerX
-      const dy = (tile.y + tile.height / 2 - (tile.phaseY || 0)) / tile.zoom - centerY
+      const dx = (tile.x + tile.width / 2 - geom.phaseX) / geom.scale - centerX
+      const dy = (tile.y + tile.height / 2 - geom.phaseY) / geom.scale - centerY
       const distance = dx * dx + dy * dy
       visibleDistance[index] = distance
       if (visibleCount > 0 && !(visibleDistance[visibleOrder[visibleCount - 1]] <= distance)) visibleSorted = false
@@ -548,8 +575,11 @@ export function createTileSchedulePolicy(values: {
  * host launch pin wins over the derivation for A/B measurement. */
 export function tileFrameTimeBudgetMs(policy?: TileSchedulePolicy): number {
   const fixed = policy?.tileFrameBudgetMs
-  if (typeof fixed === 'number' && Number.isFinite(fixed) && fixed > 0) {
-    return Math.min(MAX_TILE_FRAME_BUDGET_MS, Math.max(MIN_TILE_FRAME_BUDGET_MS, fixed))
+  if (fixed !== undefined) {
+    if (!Number.isSafeInteger(fixed) || fixed < MIN_TILE_FRAME_BUDGET_MS || fixed > MAX_TILE_FRAME_BUDGET_MS) {
+      throw new Error('Invalid tile frame budget; expected an integer from 1 to 34 ms')
+    }
+    return fixed
   }
   const hz = policy?.displayFrequencyHz
   return hz === undefined || !validDisplayFrequencyHz(hz) || hz <= 60

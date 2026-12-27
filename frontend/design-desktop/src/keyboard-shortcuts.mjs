@@ -8,8 +8,14 @@ export function isMappedFigmaKeyboardLayout(value) {
   return MAPPED_FIGMA_KEYBOARD_LAYOUTS.includes(value)
 }
 
+function effectiveShortcutMode(interfaceMode, shortcutProfile) {
+  if (shortcutProfile === 'sketch-like') return 'sketch'
+  if (shortcutProfile === 'figma-like') return 'figma'
+  return interfaceMode
+}
+
 export function nativeSettingsAccelerator(interfaceMode, figmaKeyboardLayout, shortcutProfile) {
-  const figmaShortcuts = shortcutProfile ? shortcutProfile === 'figma-like' : interfaceMode === 'figma'
+  const figmaShortcuts = effectiveShortcutMode(interfaceMode, shortcutProfile) === 'figma'
   return figmaShortcuts && figmaKeyboardLayout === 'de-qwertz' ? undefined : 'CmdOrCtrl+,'
 }
 
@@ -158,11 +164,11 @@ export function acceleratorSignature(accelerator, platform = process.platform) {
     parts = accelerator.split('+')
     key = parts.pop()
   }
-  if (!key) return undefined
+  if (!key || !parts.length) return undefined
   const actual = new Set()
   for (const part of parts) {
     const modifier = electronModifierToActual(part, platform)
-    if (!modifier) return undefined
+    if (!modifier || actual.has(modifier)) return undefined
     actual.add(modifier)
   }
   return signatureFor(actual, electronKeyToCanonical(key))
@@ -303,13 +309,16 @@ function shortcutOverridesAffectRoute(shortcutOverrides, command, input, key, pl
 
 export function nativeShortcutRoute(input, platform, interfaceMode = 'figma', figmaKeyboardLayout = 'us-qwerty', recordingShortcut = false, shortcutOverrides = null, shortcutProfile = undefined) {
   if (recordingShortcut) return { suppressMenu: true, consume: false }
+  const effectiveMode = effectiveShortcutMode(interfaceMode, shortcutProfile)
   const key = String(input.key || '').toLowerCase()
   const composing = input.isComposing || input.keyCode === 229 || key === 'dead' || key === 'process'
   if (composing) return { suppressMenu: true, consume: false }
   const mod = platform === 'darwin' ? input.meta && !input.control : input.control && !input.meta
   // Let the active renderer resolve editing chords in non-Latin layouts on all
-  // platforms before Electron can fire a second, physical-key accelerator.
-  if (mod && !input.alt && /^Key[ACDGNRSVXYZ]$/.test(input.code) &&
+  // platforms before Electron can fire a second, physical-key accelerator
+  // (keeping bare OS Q/W/H chords available to the system menu).
+  const nonLatinCode = input.shift ? /^Key[A-Z]$/ : /^Key[ABCDEFGIJKLMNOPRSTUVXYZ]$/
+  if (mod && !input.alt && nonLatinCode.test(input.code) &&
       /^\p{L}$/u.test(key) && !/\p{Script=Latin}/u.test(key)) {
     return { suppressMenu: input.type !== 'keyUp', consume: false }
   }
@@ -328,7 +337,7 @@ export function nativeShortcutRoute(input, platform, interfaceMode = 'figma', fi
   const rendererDelete = key === 'backspace' || key === 'delete' ||
     input.code === 'Backspace' || input.code === 'Delete'
   if (!mod) {
-    const overrideAffects = shortcutOverridesAffectRoute(shortcutOverrides, undefined, input, key, platform, interfaceMode)
+    const overrideAffects = shortcutOverridesAffectRoute(shortcutOverrides, undefined, input, key, platform, effectiveMode)
     return { suppressMenu: (rendererDelete && input.type !== 'keyUp') || (overrideAffects && input.type !== 'keyUp'), consume: false }
   }
   // Electron does not expose AltGraph here. Let renderer getModifierState make
@@ -346,7 +355,7 @@ export function nativeShortcutRoute(input, platform, interfaceMode = 'figma', fi
   const layoutSelection = (platform === 'darwin' && (
     (!input.alt && input.shift && (key === 'a' || key === 'm')) ||
     (input.alt && !input.shift && input.code === 'KeyA')
-  )) || (interfaceMode === 'sketch' && !input.alt && input.shift && key === 'a')
+  )) || (effectiveMode === 'sketch' && !input.alt && input.shift && key === 'a')
   if (layoutSelection) return { suppressMenu: true, consume: false }
   // German Figma assigns this chord to the renderer's Quick actions route.
   if (!input.alt && !input.shift && key === ',' && !nativeSettingsAccelerator(interfaceMode, figmaKeyboardLayout, shortcutProfile))
@@ -363,7 +372,7 @@ export function nativeShortcutRoute(input, platform, interfaceMode = 'figma', fi
   else command = { __proto__: null, ',': 'settings', '0': 'zoom100', z: 'undo', c: 'copy', x: 'cut', v: 'paste', a: 'select-all', d: 'duplicate', g: 'group' }[key]
   // Honor user shortcut overrides: if the default command was rebound or
   // another command was rebound onto this chord, defer to the renderer (#4983).
-  if (shortcutOverridesAffectRoute(shortcutOverrides, command, input, key, platform, interfaceMode)) {
+  if (shortcutOverridesAffectRoute(shortcutOverrides, command, input, key, platform, effectiveMode)) {
     return { suppressMenu: true, consume: false }
   }
   return { suppressMenu, consume: !!command, command: suppressMenu ? undefined : command }
@@ -372,12 +381,13 @@ export function nativeShortcutRoute(input, platform, interfaceMode = 'figma', fi
  * Windows/Linux move pixel preview to Alt+Shift+P so Ctrl+P stays Print/Preview
  * Prototype; those platforms are renderer-owned and never intercepted here.
  * User overrides always defer to the renderer (#4983, #5438). */
-export function sketchPixelPreviewShortcut(input, interfaceMode, platform = process.platform, shortcutOverrides = null) {
-  if (interfaceMode !== 'sketch' || input.type !== 'keyDown' || input.isAutoRepeat) return false
+export function sketchPixelPreviewShortcut(input, interfaceMode, platform = process.platform, shortcutOverrides = null, shortcutProfile = undefined) {
+  const effectiveMode = effectiveShortcutMode(interfaceMode, shortcutProfile)
+  if (effectiveMode !== 'sketch' || input.type !== 'keyDown' || input.isAutoRepeat) return false
   if (!isMacPlatform(platform)) return false
   const key = String(input.key || '').toLowerCase()
   if (input.isComposing || input.keyCode === 229 || key === 'dead' || key === 'process') return false
-  if (shortcutOverridesAffectRoute(shortcutOverrides, 'toggle-pixel-preview', input, key, platform, interfaceMode)) return false
+  if (shortcutOverridesAffectRoute(shortcutOverrides, 'toggle-pixel-preview', input, key, platform, effectiveMode)) return false
   const pressed = inputComboSignature(input, key, platform)
   return pressed !== undefined && pressed === shortcutComboSignature(pixelPreviewShortcut(platform), platform)
 }
@@ -386,7 +396,7 @@ export function forwardNativeEditorShortcut(event, input, { platform, interfaceM
   setIgnoreMenuShortcuts(route.suppressMenu)
   if (route.consume) event.preventDefault()
   if (route.command) sendCommand(route.command)
-  if (!recordingShortcut && !route.consume && !route.command && sketchPixelPreviewShortcut(input, interfaceMode, platform, shortcutOverrides)) {
+  if (!recordingShortcut && !route.consume && !route.command && sketchPixelPreviewShortcut(input, interfaceMode, platform, shortcutOverrides, shortcutProfile)) {
     event.preventDefault()
     sendCommand('toggle-pixel-preview')
     return true

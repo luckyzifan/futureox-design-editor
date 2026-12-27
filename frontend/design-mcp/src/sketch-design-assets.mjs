@@ -11,10 +11,47 @@ const capabilities = Object.freeze({
   'color-swatch': 'design_document_get',
   'layer-style': 'design_document_get',
 })
-const id = value => typeof value === 'string' && value.length > 0 && value.length <= 512
+const UNSAFE_TEXT_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/
+const FORBIDDEN_IDS = new Set(['__proto__', 'constructor', 'prototype'])
+function hasLoneSurrogate(value) {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) i += 1
+      else return true
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true
+    }
+  }
+  return false
+}
+const id = value =>
+  typeof value === 'string' &&
+  value.length > 0 &&
+  value.length <= 512 &&
+  !UNSAFE_TEXT_RE.test(value) &&
+  !hasLoneSurrogate(value) &&
+  !FORBIDDEN_IDS.has(value)
+const validName = value =>
+  typeof value === 'string' &&
+  !UNSAFE_TEXT_RE.test(value) &&
+  !hasLoneSurrogate(value)
 const wireUuid = value => typeof value === 'string' && value.length === 36 && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value)
 const counter = value => Number.isSafeInteger(value) && value >= 0
 const failure = (code, message) => ({ ok: false, method: name, error: { code, message } })
+
+function nativeAssetFailure(reply) {
+  const code = typeof reply?.error?.code === 'string' ? reply.error.code.toLowerCase() : ''
+  if (code === 'document_mismatch') return failure('document_mismatch', 'The requested document is not granted.')
+  if (['session_mismatch', 'stale_session', 'session_closed'].includes(code)) {
+    return failure('session_mismatch', 'The requested editor session is not granted.')
+  }
+  if (['revision_mismatch', 'revision_conflict', 'stale_revision', 'stale_notification_revision'].includes(code)) {
+    return failure('revision_mismatch', 'The document changed; read the current overview before retrying.')
+  }
+  return failure('assets_unavailable', 'The fenced asset read did not complete. Refresh the document overview before retrying.')
+}
 
 export const sketchAssets = {
   name,
@@ -105,44 +142,77 @@ function collectEditablePageNodes(snapshot, documentId, { protectedPages, foreig
   if (snapshot.nodeCount > limits.nodes) return { ok: false, error: overLimit() }
   const entries = Object.entries(snapshot.nodes)
   if (entries.length > limits.nodes) return { ok: false, error: overLimit() }
-  if (entries.length !== snapshot.nodeCount || entries.some(([key, node]) => !isRecord(node) || key !== node.id)) {
+  if (entries.length !== snapshot.nodeCount || entries.some(([key, node]) => !id(key) || !isRecord(node) || key !== node.id)) {
     return { ok: false, error: invalid() }
   }
   // Exclude entire protected subtrees before visiting editable pages. A
   // duplicate reference on a user page must not reclassify a library variant.
+  const seenPages = new Set()
   const excluded = new Set()
+  const excludedSeeds = []
   const editable = []
   for (const page of snapshot.pages) {
-    if (!isRecord(page) || !id(page.id) || !Array.isArray(page.children)) {
+    if (!isRecord(page) || !id(page.id) || seenPages.has(page.id) || !Array.isArray(page.children)) {
       return { ok: false, error: invalid() }
     }
+    seenPages.add(page.id)
     if (page.internalOnly === true || protectedPages.has(page.id)) {
-      for (const key of page.children) excluded.add(key)
+      for (const key of page.children) excludedSeeds.push(key)
     } else editable.push(page)
   }
-  for (const key of foreignNodes) if (Object.hasOwn(snapshot.nodes, key)) excluded.add(key)
-  for (const key of excluded) {
-    if (!id(key) || !Object.hasOwn(snapshot.nodes, key)) return { ok: false, error: invalid() }
-    const { children } = snapshot.nodes[key]
-    if (children === undefined) continue
-    if (!Array.isArray(children)) return { ok: false, error: invalid() }
-    for (const child of children) excluded.add(child)
+  for (const key of foreignNodes) if (Object.hasOwn(snapshot.nodes, key)) excludedSeeds.push(key)
+  const excludedState = new Map()
+  for (const seed of excludedSeeds) {
+    const stack = [[seed, 0]]
+    while (stack.length) {
+      const frame = stack[stack.length - 1]
+      const nodeId = frame[0]
+      if (frame[1] === 0) {
+        if (!id(nodeId) || !Object.hasOwn(snapshot.nodes, nodeId)) return { ok: false, error: invalid() }
+        const state = excludedState.get(nodeId)
+        if (state === 1) return { ok: false, error: invalid() }
+        if (state === 2) { stack.pop(); continue }
+        excludedState.set(nodeId, 1)
+        excluded.add(nodeId)
+        const { children } = snapshot.nodes[nodeId]
+        if (children !== undefined && !Array.isArray(children)) return { ok: false, error: invalid() }
+        frame[1] = 1
+        if (children) {
+          for (let i = children.length - 1; i >= 0; i -= 1) stack.push([children[i], 0])
+        }
+      } else {
+        excludedState.set(nodeId, 2)
+        stack.pop()
+      }
+    }
   }
 
-  const visited = new Set()
+  const visitState = new Map()
   const localNodes = []
   for (const page of editable) {
-    const stack = [...page.children].reverse()
-    while (stack.length) {
-      const nodeId = stack.pop()
-      if (!id(nodeId) || !Object.hasOwn(snapshot.nodes, nodeId)) return { ok: false, error: invalid() }
-      if (visited.has(nodeId) || excluded.has(nodeId)) continue
-      const node = snapshot.nodes[nodeId]
-      visited.add(nodeId)
-      localNodes.push(node)
-      if (node.children !== undefined) {
-        if (!Array.isArray(node.children)) return { ok: false, error: invalid() }
-        for (let i = node.children.length - 1; i >= 0; i--) stack.push(node.children[i])
+    for (const rootId of page.children) {
+      const stack = [[rootId, 0]]
+      while (stack.length) {
+        const frame = stack[stack.length - 1]
+        const nodeId = frame[0]
+        if (frame[1] === 0) {
+          if (!id(nodeId) || !Object.hasOwn(snapshot.nodes, nodeId)) return { ok: false, error: invalid() }
+          if (excluded.has(nodeId)) { stack.pop(); continue }
+          const state = visitState.get(nodeId)
+          if (state === 1) return { ok: false, error: invalid() }
+          if (state === 2) { stack.pop(); continue }
+          const node = snapshot.nodes[nodeId]
+          visitState.set(nodeId, 1)
+          localNodes.push(node)
+          if (node.children !== undefined && !Array.isArray(node.children)) return { ok: false, error: invalid() }
+          frame[1] = 1
+          if (node.children) {
+            for (let i = node.children.length - 1; i >= 0; i -= 1) stack.push([node.children[i], 0])
+          }
+        } else {
+          visitState.set(nodeId, 2)
+          stack.pop()
+        }
       }
     }
   }
@@ -197,7 +267,7 @@ function collectLocalStyles(snapshot, documentId, allowedKinds, overLimit, inval
       foreign.add(styleKey(key))
     }
   }
-  if (entries.some(([, style]) => !isRecord(style) || !['paint', 'text', 'effect', 'grid'].includes(style.kind))) {
+  if (entries.some(([key, style]) => !id(key) || !isRecord(style) || !['paint', 'text', 'effect', 'grid'].includes(style.kind))) {
     return { ok: false, error: invalid() }
   }
   const rows = entries
@@ -232,7 +302,7 @@ export async function discoverSketchAssets(operation, kinds, args, context, term
     ...(expectedRevision === undefined ? {} : { expectedRevision }) }, context)
   context?.signal?.throwIfAborted()
   terminalSignal?.throwIfAborted()
-  if (reply?.ok !== true) return failure('assets_unavailable', 'The fenced asset read did not complete. Refresh the document overview before retrying.')
+  if (reply?.ok !== true) return nativeAssetFailure(reply)
   if (reply.documentId !== documentId || reply.session !== session || !counter(reply.revision) ||
       (expectedRevision !== undefined && reply.revision !== expectedRevision)) {
     return failure('invalid_assets_snapshot', 'The native receipt does not match the requested document, session, revision, or asset list.')
@@ -298,11 +368,23 @@ export async function discoverSketchAssets(operation, kinds, args, context, term
       // non-namespaced local color variables mapped to a valid Sketch wire UUID
       // (which syncSketchSwatchTables uppercases or assigns for non-UUID local keys).
       for (const [key, wire] of entries) {
-        if (!id(key) || key.includes('/') || !wireUuid(wire) || !Object.hasOwn(system.variables, key)) continue
+        if (!id(key) || !wireUuid(wire)) {
+          return failure('invalid_assets_snapshot', 'The native swatch receipt contains an invalid identifier or wire UUID.')
+        }
+        if (key.includes('/')) continue
         if (foreignSwatchWires.has(key.toUpperCase()) || foreignSwatchWires.has(wire.toUpperCase())) continue
+        if (!Object.hasOwn(system.variables, key)) continue
         const variable = system.variables[key]
-        if (!isRecord(variable) || variable.kind !== 'color') continue
-        if (variable.collection !== undefined && (typeof variable.collection !== 'string' || variable.collection.includes('/'))) continue
+        if (!isRecord(variable)) {
+          return failure('invalid_assets_snapshot', 'The native swatch variable metadata is invalid.')
+        }
+        if (variable.kind !== 'color') continue
+        if (variable.collection !== undefined) {
+          if (typeof variable.collection !== 'string') {
+            return failure('invalid_assets_snapshot', 'The native swatch variable collection is invalid.')
+          }
+          if (variable.collection.includes('/')) continue
+        }
         rows.push({ id: key, name: variable.name })
       }
     }
@@ -325,7 +407,7 @@ export async function discoverSketchAssets(operation, kinds, args, context, term
   if (rows.length > limits.rows) return overLimit()
   const items = [], seen = new Set()
   for (const row of rows) {
-    if (!isRecord(row) || !id(row.id) || typeof row.name !== 'string' || seen.has(row.id) ||
+    if (!isRecord(row) || !id(row.id) || !validName(row.name) || seen.has(row.id) ||
         (isSymbol ? typeof row.componentSet !== 'boolean' : !isTemplate && !isSwatch &&
           (isLayerStyle ? !['paint', 'effect'].includes(row.kind) : row.kind !== 'text'))) {
       return failure('invalid_assets_snapshot', 'The native receipt contains an invalid or duplicate asset.')
