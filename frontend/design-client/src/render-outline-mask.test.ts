@@ -114,3 +114,27 @@ test('the first interaction after a commit can project a cold base without repla
   expect(displayMaskScene(moved)).toEqual(sketchMaskScene(moved))
   expect(scenePoseSource(displayMaskScene(moved))).toBeUndefined()
 })
+
+test('cached mask geometry follows only the moved paint leaf and matches a fresh draw plan', () => {
+  const d = blank(), parent = node('group'), mask = node('rectangle'), child = node('ellipse')
+  mask.mask = true
+  mask.maskType = 'shape'
+  mask.fills = [paint('#101010')]
+  parent.children = [mask.id, child.id]
+  d.nodes = { [parent.id]: parent, [mask.id]: mask, [child.id]: child }
+  d.pages[0].children = [parent.id]
+  const base = captureImmutable(d)!
+  const cached = displayMaskScene(base)
+  for (const angle of [.15, 1.1, 2.9]) {
+    const c = Math.cos(angle), s = Math.sin(angle)
+    for (const target of [child, parent, mask]) {
+      const pose = interactionPatchedDocument(base, { [target.id]: { transform: [c, s, -s, c, 15.3, 42] } })
+      const view = displayMaskScene(pose)
+      expect(view).toEqual(sketchMaskScene(pose))
+      if (target === child) expect(scenePoseSource(view)?.document).toBe(cached)
+      if (target === mask) expect(scenePoseSource(view)).toBeUndefined()
+    }
+  }
+  const bad = interactionPatchedDocument(base, { [child.id]: { transform: [0, 0, 0, 0, 1, 1] } })
+  expect(() => displayMaskScene(bad)).toThrow()
+})

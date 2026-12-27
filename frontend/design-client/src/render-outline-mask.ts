@@ -1,3 +1,4 @@
+import { documentCapacity } from './document-capacity'
 import { captureImmutable, immutableDocument } from './immutable-document'
 import { producePoseDocument } from './pose-document'
 import { poseOrigin } from './kernel/interaction-document-source'
@@ -33,12 +34,30 @@ type DrawChange =
 // Keep the SVG projection separate from authored documents. A stable draw
 // plan can reuse the immutable mask view for an unrelated transform, leaving
 // spatial validation and native rasterization on the usual pose path.
-const maskViews = new WeakMap<DesignDocument, { view: DesignDocument; plan: string }>()
+const maskViews = new WeakMap<DesignDocument, { view: DesignDocument; plan: string; dependencies: ReadonlySet<string>; wireLength: number }>()
 const recentViews: WeakRef<DesignDocument>[] = []
 
 export function displayMaskScene(doc: DesignDocument): DesignDocument {
   if (!immutableDocument(doc) || import.meta.env.VITE_DESIGN_POSE_PATCHES === '0') return sketchMaskScene(doc)
-  return maskViews.get(doc)?.view ?? buildMaskScene(doc, 'display')
+  const cached = maskViews.get(doc)
+  if (cached) return cached.view
+  const pose = poseOrigin(doc)
+  const base = pose && maskViews.get(pose.document)
+  if (pose && base && !('toJSON' in Object.prototype || 'toJSON' in Array.prototype)) {
+    // sketch_masks::resolve_with uses the basis only for a faded mask and
+    // its ancestors. A paint-only leaf cannot change the ordered draw plan.
+    // Allow three UTF-8 bytes per code unit and a whole new matrix field.
+    const ids = Object.keys(pose.transforms)
+    if (ids.length === 1 && base.wireLength * 3 + 256 <= documentCapacity().documentBytes) {
+      const id = ids[0], leaf = pose.document.nodes[id]
+      if (leaf && !leaf.mask && !leaf.children.length && !leaf.booleanOperation &&
+          base.view.nodes[id] === leaf && !base.dependencies.has(id)) {
+        const view = producePoseDocument(base.view, { [id]: { transform: pose.transforms[id] } })
+        if (view) return view
+      }
+    }
+  }
+  return buildMaskScene(doc, 'display')
 }
 
 /** Apply the kernel's draw order to SVG definitions, without round-tripping
@@ -76,7 +95,8 @@ function buildMaskScene(doc: DesignDocument, mode?: 'display' | 'base'): DesignD
       sketchFade:n.mask && n.sketchFade?.enabled ? n.sketchFade : undefined,
     }])),
   }
-  const plan = sketch_mask_draw_plan(JSON.stringify(topology))
+  const wire = JSON.stringify(topology)
+  const plan = sketch_mask_draw_plan(wire)
   const changes: DrawChange[] = JSON.parse(plan)
   const cacheable = mode && immutableDocument(doc) && changes.length > 0 && plan.length <= 65536
   const pose = cacheable && mode === 'display' ? poseOrigin(doc) : undefined
@@ -167,7 +187,12 @@ function buildMaskScene(doc: DesignDocument, mode?: 'display' | 'base'): DesignD
       const oldest = recentViews.length === 2 ? recentViews.shift()?.deref() : undefined
       if (oldest) maskViews.delete(oldest)
       recentViews.push(new WeakRef(doc))
-      maskViews.set(doc, { view, plan })
+      const dependencies = new Set<string>()
+      for (const op of changes) {
+        if ('source' in op) dependencies.add(op.source)
+        if ('paint' in op) dependencies.add(op.paint)
+      }
+      maskViews.set(doc, { view, plan, dependencies, wireLength: wire.length })
       return view
     }
   }
