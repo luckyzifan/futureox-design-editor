@@ -365,19 +365,24 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
             min={0}
             max={100}
             step={1}
+            disabled={allLocked || panelReadOnly || editorReadOnly || editor.readOnly || busy || (interactionActive && sliderDragRef.current?.rowKey !== rowKey)}
             value={Math.round((typeof opacity === 'number' ? opacity : (avgOpacity ?? 0.5)) * 100)}
             restoreOnCancel={false}
             onScrubStart={startSlider => {
               if (panelReadOnly || editor.readOnly || editor.state.busy || editor.interactionActive) return false
               if (!commitPendingEdits(editor)) return false
+              if (panelReadOnly || editor.readOnly || editor.state.busy || editor.interactionActive) return false
               const baseline = captureSelectionColorOpacities(doc, editableGroup, includeGradients)
-              editor.begin(tr('调整选区颜色相对不透明度'))
-              if (!editor.interactionActive) return false
               sliderDragRef.current = {
                 rowKey,
                 startSlider,
                 baseline,
                 session: editor.sessionGeneration,
+              }
+              editor.begin(tr('调整选区颜色相对不透明度'))
+              if (!editor.interactionActive) {
+                sliderDragRef.current = null
+                return false
               }
               return true
             }}
@@ -385,8 +390,8 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
               if (sliderDragRef.current?.rowKey === rowKey) finishSliderDrag(cancelled)
             }}
             onChange={nextVal => {
-              if (!editableIds.length) return
               const activeDrag = sliderDragRef.current?.rowKey === rowKey ? sliderDragRef.current : null
+              if (!editableIds.length || panelReadOnly || editor.readOnly || editor.state.busy || (!activeDrag && editor.interactionActive)) return
               const baseline = activeDrag?.baseline ?? captureSelectionColorOpacities(doc, editableGroup, includeGradients)
               const startSlider = activeDrag?.startSlider ?? Math.round((typeof opacity === 'number' ? opacity : (avgOpacity ?? 0.5)) * 100)
               const delta = (nextVal - startSlider) / 100
@@ -415,19 +420,20 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
           <span aria-hidden="true">%</span>
         </label>}
         <span className={opacity === undefined ? "selection-color-count" : "sr-only selection-color-count"} title={references} aria-label={references}>{uiMode === 'figma' ? count : references}</span>
-        <button type="button" className="selection-color-select" aria-label={tr("选择使用此颜色的图层")} title={tr("选择使用此颜色的图层")}
+        <button type="button" className="selection-color-select" disabled={busy || interactionActive} aria-label={tr("选择使用此颜色的图层")} title={tr("选择使用此颜色的图层")}
           onClick={() => selectLayersUsingColor(editor, group)}>
           <ChevronRight size={14} />
         </button>
         {linked && altDown && hoveredRow === rowKey && editableIds.length > 0 && <button type="button"
           className="selection-color-reset-overrides"
+          disabled={allLocked || busy || interactionActive}
           aria-label={en ? 'Reset Overrides' : '重置覆盖'}
           title={en ? 'Reset Overrides' : '重置覆盖'} onClick={() => {
             if (!editableIds.length || panelReadOnly || editor.readOnly || editor.state.busy || editor.interactionActive) return
             if (!commitPendingEdits(editor)) return
             editor.updateProperties(editableIds, (node, document) => resetSelectionColorOverrides(document, node, editableUses), tr('重置颜色覆盖'))
           }}>{en ? 'Reset Overrides' : '重置覆盖'}</button>}
-        {linked && <button type="button" className="selection-color-convert" disabled={allLocked}
+        {linked && <button type="button" className="selection-color-convert" disabled={allLocked || busy || interactionActive}
           aria-label={tr("转为本地颜色")}
           title={`${tr("转为本地颜色")} · ${tr("保留当前外观；所在填充、描边或效果列表的共享样式将转为本地属性")}`} onClick={() => {
           if (!editableIds.length || panelReadOnly || editor.readOnly || editor.state.busy || editor.interactionActive) return
@@ -446,6 +452,8 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
         parents={parents}
         protectedScope={protectedScope}
         panelReadOnly={panelReadOnly}
+        busy={busy}
+        interactionActive={interactionActive}
         uiMode={uiMode}
         en={en}
         tr={tr}
@@ -464,6 +472,8 @@ function SelectionGradientRow({
   parents,
   protectedScope,
   panelReadOnly,
+  busy,
+  interactionActive,
   uiMode,
   en,
   tr,
@@ -475,6 +485,8 @@ function SelectionGradientRow({
   parents: ParentMap
   protectedScope: ProtectedNodeScope
   panelReadOnly: boolean
+  busy: boolean
+  interactionActive: boolean
   uiMode: 'figma' | 'sketch'
   en: boolean
   tr: (text: string) => string
@@ -547,7 +559,8 @@ function SelectionGradientRow({
       onClick={event => {
         event.preventDefault()
         if (editDisabled || event.currentTarget.matches(':disabled')) return
-        if (editor.interactionActive || !commitPendingEdits(editor)) return
+        if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
+        if (editor.state.busy || editor.interactionActive) return
         setOpen(prev => !prev)
       }}
     />
@@ -568,11 +581,17 @@ function SelectionGradientRow({
     <span className="selection-gradient-label" title={`${kindLabel} · ${gradient.stops.map(stop => stop.color).join(' → ')}`}>{kindLabel}</span>
     <span className="selection-color-count" title={references} aria-label={references}>{uiMode === 'figma' ? count : references}</span>
     <button type="button" className="selection-color-select"
+      disabled={busy || interactionActive}
       aria-label={tr("选择使用此颜色的图层")} title={tr("选择使用此颜色的图层")}
-      onClick={() => { if (commitPendingEdits(editor) && gradientIds.length) editor.select(gradientIds) }}>
+      onClick={() => {
+        if (editor.state.busy || editor.interactionActive) return
+        if (!commitPendingEdits(editor)) return
+        if (editor.state.busy || editor.interactionActive) return
+        if (gradientIds.length) editor.select(gradientIds)
+      }}>
       <ChevronRight size={14} />
     </button>
-    {linked && <button type="button" className="selection-color-convert" disabled={allLocked}
+    {linked && <button type="button" className="selection-color-convert" disabled={allLocked || busy || interactionActive}
       aria-label={tr("转为本地颜色")}
       title={`${tr("转为本地颜色")} · ${tr("保留当前外观；所在填充、描边或效果列表的共享样式将转为本地属性")}`}
       onClick={() => {
@@ -588,7 +607,9 @@ function SelectionGradientRow({
 }
 
 function selectLayersUsingColor(editor: Editor, group: SelectionColor) {
+  if (editor.state.busy || editor.interactionActive) return
   if (!commitPendingEdits(editor)) return
+  if (editor.state.busy || editor.interactionActive) return
   const ids = selectionColorLayerIds(group, editor.state.doc)
   if (ids.length) editor.select(ids)
 }

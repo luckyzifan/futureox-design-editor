@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, Link2, Pencil, RefreshCw, Trash2, Unlink2, X } from 'lucide-react'
+import { useEditorInteractionActive, useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
 import { variableVisibleForBinding } from './variable-editing'
 import {
@@ -17,6 +18,7 @@ import { usePropertyText } from './property-interface-messages'
 import { AppSelect } from './AppSelect'
 import { ColorSwatchPicker } from './ColorInput'
 import { PendingEditContext } from './pending-edit-context'
+import { commitPendingEdits } from './pending-edits'
 import { bodyPortalScale } from './menu-placement-scale'
 import { inspectorDockLeft } from './ColorPickerPopover'
 import { hasControlCharacters } from './shared/text'
@@ -84,6 +86,15 @@ function strokePaletteBindings(current: DesignNode) {
   return Object.keys(out).length ? out : undefined
 }
 
+function layoutGridBindings(current: DesignNode) {
+  if (!current.bindings) return undefined
+  const out: Record<string, string> = {}
+  for (const [path, id] of Object.entries(current.bindings)) {
+    if (path.startsWith('layoutGrids.')) out[path] = id
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
 function captureStyleRecord(field: SharedStyleField, current: DesignNode, name: string): StyleRecord {
   if (field === 'strokes') {
     const bindings = strokePaletteBindings(current)
@@ -120,12 +131,14 @@ function captureStyleRecord(field: SharedStyleField, current: DesignNode, name: 
   }
   if (field === 'layoutGrids') {
     const grids = current.layoutGrids ?? (current.layoutGrid ? [current.layoutGrid] : [])
-    return { name, kind: 'grid', value: jsonClone(grids) }
+    return { name, kind: 'grid', value: jsonClone(grids), ...withBindings }
   }
   return { name, kind: 'effect', value: jsonClone(current.effects), ...withBindings }
 }
 
 export function detachSharedStyleField(editor: Editor, nodeId: string, field: SharedStyleField) {
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return
+  if (!commitPendingEdits(editor)) return
   if (editor.readOnly || editor.state.busy || editor.interactionActive) return
   const doc = editor.state.doc
   const parents = editor.parentMap()
@@ -149,6 +162,17 @@ export function FigmaLinkedStyleBadge({ editor, node, field, onOpen }: {
   onOpen?: () => void
 }) {
   const { locale } = usePropertyText()
+  const editorReadOnly = useEditorReadOnly(editor)
+  const editorInteractionActive = useEditorInteractionActive(editor)
+  const subscribeBusy = useCallback(
+    (listener: () => void) => (typeof editor.subscribe === 'function' ? editor.subscribe(listener) : () => {}),
+    [editor],
+  )
+  const editorBusy = useSyncExternalStore(
+    subscribeBusy,
+    () => Boolean(editor.state?.busy),
+    () => Boolean(editor.state?.busy),
+  )
   const en = locale === 'en'
   const doc = editor.state.doc
   const linkedId = node.styleRefs?.[field]
@@ -156,9 +180,9 @@ export function FigmaLinkedStyleBadge({ editor, node, field, onOpen }: {
   if (!linkedStyle) return null
   const parents = editor.parentMap()
   const scope = createProtectedNodeScope(doc, parents)
-  const locked = editor.readOnly || isProtectedPage(doc, editor.state.page) ||
+  const locked = editorReadOnly || editor.readOnly || isProtectedPage(doc, editor.state.page) ||
     protectedNodeReason(doc, node.id, scope) !== null ||
-    isEffectivelyLocked(doc, node.id, parents) || editor.state.busy || editor.interactionActive
+    isEffectivelyLocked(doc, node.id, parents) || editorBusy || editor.state.busy || editorInteractionActive || editor.interactionActive
   const [zhTitle, enTitle] = fieldLabels[field]
   return (
     <div className="figma-shared-style-pill" data-testid={`linked-style-${field}`} title={linkedStyle.name}>
@@ -193,6 +217,17 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
   showBadge?: boolean
 }) {
   const { locale } = usePropertyText()
+  const editorReadOnly = useEditorReadOnly(editor)
+  const editorInteractionActive = useEditorInteractionActive(editor)
+  const subscribeBusy = useCallback(
+    (listener: () => void) => (typeof editor.subscribe === 'function' ? editor.subscribe(listener) : () => {}),
+    [editor],
+  )
+  const editorBusy = useSyncExternalStore(
+    subscribeBusy,
+    () => Boolean(editor.state?.busy),
+    () => Boolean(editor.state?.busy),
+  )
   const en = locale === 'en'
   const targets = nodes ?? (providedNode ? [providedNode] : [])
   const node = targets[0]
@@ -212,10 +247,14 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
   const parents = editor.parentMap()
   const protectedScope = createProtectedNodeScope(doc, parents)
   const pageProtected = isProtectedPage(doc, editor.state.page)
+  const isReadOnly = editorReadOnly || editor.readOnly
+  const isBusy = editorBusy || editor.state.busy
+  const isInteracting = editorInteractionActive || editor.interactionActive
+  const styleMutationBlocked = isReadOnly || pageProtected || isBusy || isInteracting
   const targetBlocked = (target: DesignNode) =>
     isEffectivelyLocked(doc, target.id, parents) || protectedNodeReason(doc, target.id, protectedScope) !== null
-  const blocked = editor.readOnly || pageProtected || targets.some(targetBlocked)
-  const controlDisabled = editor.state.busy || editor.interactionActive || blocked
+  const blocked = isReadOnly || pageProtected || targets.some(targetBlocked)
+  const controlDisabled = isBusy || isInteracting || blocked
   const styles = doc.designSystem?.styles ?? {}
   const variables = doc.designSystem?.variables ?? {}
   const collections = doc.designSystem?.collections ?? {}
@@ -337,7 +376,9 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
 
   const applyStyle = (styleId: string) => {
     editor.clearTransientPreview()
-    if (controlDisabled || !targetIds.length) return
+    if (controlDisabled || editor.readOnly || editor.state.busy || editor.interactionActive || !targetIds.length) return
+    if (!commitPendingEdits(editor)) return
+    if (editor.readOnly || editor.state.busy || editor.interactionActive) return
     editor.change('应用共享样式', draft => {
       if (isProtectedPage(draft, editor.state.page)) return
       const draftParents = allParents(draft)
@@ -349,7 +390,9 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
   }
 
   const detachStyle = () => {
-    if (controlDisabled || !targetIds.length) return
+    if (controlDisabled || editor.readOnly || editor.state.busy || editor.interactionActive || !targetIds.length) return
+    if (!commitPendingEdits(editor)) return
+    if (editor.readOnly || editor.state.busy || editor.interactionActive) return
     editor.change('解除共享样式', draft => {
       if (isProtectedPage(draft, editor.state.page)) return
       const draftParents = allParents(draft)
@@ -364,12 +407,17 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
   }
 
   const commitRename = (styleId: string) => {
-    if (editor.readOnly || pageProtected || isReadOnlyExternalStyle(editor.state.doc, styleId)) {
+    if (editor.readOnly || editor.state.busy || editor.interactionActive || pageProtected || isReadOnlyExternalStyle(editor.state.doc, styleId)) {
       setRenamingId(null)
       return
     }
     const trimmed = renameDraft.trim()
     if (!trimmed || trimmed.length > 512 || hasControlCharacters(trimmed)) return
+    if (!commitPendingEdits(editor)) return
+    if (editor.readOnly || editor.state.busy || editor.interactionActive) {
+      setRenamingId(null)
+      return
+    }
     editor.change('重命名共享样式', draft => {
       const target = draft.designSystem?.styles[styleId]
       if (target) target.name = trimmed
@@ -378,7 +426,9 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
   }
 
   const updateFromSelection = (styleId: string) => {
-    if (controlDisabled || isReadOnlyExternalStyle(editor.state.doc, styleId) || !canCreateFromNode || !node) return
+    if (controlDisabled || editor.readOnly || editor.state.busy || editor.interactionActive || isReadOnlyExternalStyle(editor.state.doc, styleId) || !canCreateFromNode || !node) return
+    if (!commitPendingEdits(editor)) return
+    if (editor.readOnly || editor.state.busy || editor.interactionActive) return
     editor.clearTransientPreview()
     const current = (editor.authoredDocument ?? editor.state.doc).nodes[node.id]
     if (!current) return
@@ -418,17 +468,21 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
   }
 
   const deleteStyle = (styleId: string) => {
-    if (editor.readOnly || pageProtected || isReadOnlyExternalStyle(editor.state.doc, styleId)) return
+    if (editor.readOnly || editor.state.busy || editor.interactionActive || pageProtected || isReadOnlyExternalStyle(editor.state.doc, styleId)) return
+    if (!commitPendingEdits(editor)) return
+    if (editor.readOnly || editor.state.busy || editor.interactionActive) return
     editor.change('删除共享样式', draft => { deleteSharedStyleInDraft(draft, styleId) })
     if (renamingId === styleId) setRenamingId(null)
   }
 
   const createAndLink = () => {
-    if (controlDisabled || !node || !targetIds.length) return
+    if (controlDisabled || editor.readOnly || editor.state.busy || editor.interactionActive || !node || !targetIds.length) return
     const rawTrimmed = newName.trim()
     if (rawTrimmed && hasControlCharacters(rawTrimmed)) return
     const trimmed = rawTrimmed || `${node.name || 'Style'} ${en ? enTitle.replace(/s$/, '') : zhTitle}`
     if (!canCreateFromNode || trimmed.length > 512 || hasControlCharacters(trimmed)) return
+    if (!commitPendingEdits(editor)) return
+    if (editor.readOnly || editor.state.busy || editor.interactionActive) return
     editor.clearTransientPreview()
     const current = (editor.authoredDocument ?? editor.state.doc).nodes[node.id]
     if (!current) return
@@ -444,14 +498,49 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
       draft.schemaVersion = Math.max(field === 'strokes' || field === 'layoutGrids' ? 12 : 4, draft.schemaVersion) as DesignDocument['schemaVersion']
       // Move captured bindings onto the shared style so future mode or style
       // edits drive this layer, and clear conflicting literal overrides.
-      for (const id of targetIds) applySharedStyleInDraft(draft, id, field, styleId)
+      // When the kernel does not permit style-level bindings on a grid style,
+      // retain the node's layoutGrids.* bindings so creating a grid style
+      // never silently drops live variable links.
+      const sourceGridBindings = field === 'layoutGrids' && !style.bindings ? layoutGridBindings(current) : undefined
+      for (const id of targetIds) {
+        const preserved = field === 'layoutGrids' && !style.bindings
+          ? (draft.nodes[id] ? layoutGridBindings(draft.nodes[id]) : undefined) ?? sourceGridBindings
+          : undefined
+        applySharedStyleInDraft(draft, id, field, styleId)
+        if (preserved && draft.nodes[id]) {
+          draft.nodes[id].bindings = { ...preserved, ...(draft.nodes[id].bindings ?? {}) }
+          const updated = draft.nodes[id]
+          const ownerId = updated.instanceOrigin?.owner ?? (updated.instance && !updated.instanceOrigin ? updated.id : undefined)
+          const owner = ownerId ? draft.nodes[ownerId] : undefined
+          if (owner?.instance) {
+            const key = updated.instanceOrigin?.key ?? '$root'
+            const existing = owner.instance.overrides[key]
+            const existingBindings = existing && typeof existing === 'object' && existing.bindings &&
+              typeof existing.bindings === 'object' && !Array.isArray(existing.bindings)
+              ? existing.bindings as Record<string, string>
+              : {}
+            owner.instance = {
+              ...owner.instance,
+              overrides: {
+                ...owner.instance.overrides,
+                [key]: {
+                  ...(existing && typeof existing === 'object' ? existing : {}),
+                  bindings: { ...preserved, ...existingBindings },
+                } as (typeof owner.instance.overrides)[string],
+              },
+            }
+          }
+        }
+      }
     })
     setNewName('')
     setOpen(false)
   }
 
   const bindStyleVariable = (styleId: string, path: string, varId: string) => {
-    if (editor.readOnly || pageProtected || isReadOnlyExternalStyle(editor.state.doc, styleId)) return
+    if (editor.readOnly || editor.state.busy || editor.interactionActive || pageProtected || isReadOnlyExternalStyle(editor.state.doc, styleId)) return
+    if (!commitPendingEdits(editor)) return
+    if (editor.readOnly || editor.state.busy || editor.interactionActive) return
     editor.change('绑定样式变量', draft => {
       const targetStyle = draft.designSystem?.styles[styleId]
       if (!targetStyle) return
@@ -475,7 +564,15 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
           : <div className="figma-shared-style-pill" data-testid={`linked-style-${field}`} title={linkedStyle.name}>
               <FourDotIcon />
               <span className="figma-shared-style-name" role="button" tabIndex={controlDisabled ? -1 : 0} aria-disabled={controlDisabled || undefined}
-                onClick={controlDisabled ? undefined : () => setOpen(value => !value)}>{linkedStyle.name}</span>
+                title={en ? 'Change style' : '更换样式'}
+                onClick={controlDisabled ? undefined : () => setOpen(value => !value)}
+                onKeyDown={event => {
+                  if (controlDisabled || event.nativeEvent.isComposing || event.keyCode === 229) return
+                  if (event.key !== 'Enter' && event.key !== ' ') return
+                  event.preventDefault()
+                  event.stopPropagation()
+                  setOpen(value => !value)
+                }}>{linkedStyle.name}</span>
               <button type="button" aria-label={en ? `Detach ${enTitle.toLowerCase()}` : `解除${zhTitle}`} title={en ? 'Detach style' : '解除样式'}
                 disabled={controlDisabled} onClick={() => { if (!controlDisabled) detachStyle() }}>
                 <Unlink2 size={11} aria-hidden="true" />
@@ -541,7 +638,8 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
               const isRenaming = renamingId === id
               const slots = styleBindableSlots(style)
               const hasBoundVars = !!style.bindings && Object.keys(style.bindings).length > 0
-              const readOnlyStyle = editor.readOnly || isReadOnlyExternalStyle(doc, id)
+              const readOnlyStyle = isReadOnly || isReadOnlyExternalStyle(doc, id)
+              const styleActionDisabled = readOnlyStyle || styleMutationBlocked
               const editingVars = !readOnlyStyle && editingVarsId === id
               const shortLabel = folder ? style.name.slice(style.name.lastIndexOf('/') + 1).trim() : style.name
               return (
@@ -551,6 +649,7 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
                       <input
                         aria-label={en ? 'Rename style' : '重命名样式'}
                         value={renameDraft}
+                        disabled={styleActionDisabled}
                         maxLength={512}
                         autoFocus
                         onCompositionStart={() => { composingRef.current = true }}
@@ -568,7 +667,7 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
                           }
                         }}
                       />
-                      <button type="button" aria-label={en ? 'Save style name' : '保存样式名称'} onClick={() => commitRename(id)}>
+                      <button type="button" aria-label={en ? 'Save style name' : '保存样式名称'} disabled={styleActionDisabled} onClick={() => commitRename(id)}>
                         <Check size={12} aria-hidden="true" />
                       </button>
                       <button type="button" aria-label={en ? 'Cancel rename' : '取消重命名'} onClick={() => setRenamingId(null)}>
@@ -582,6 +681,7 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
                         role="option"
                         className="figma-shared-style-option"
                         aria-selected={linkedId === id}
+                        disabled={controlDisabled}
                         onMouseEnter={() => previewStyle(id)}
                         onFocus={() => previewStyle(id)}
                         onBlur={() => previewStyle(null)}
@@ -598,8 +698,9 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
                               className="figma-shared-style-color-edit"
                               label={en ? `Edit ${style.name} color` : `编辑 ${style.name} 颜色`}
                               value={style.value[0].color}
+                              disabled={styleActionDisabled}
                               onChange={nextColor => {
-                                if (editor.readOnly || isReadOnlyExternalStyle(editor.state.doc, id)) return
+                                if (editor.readOnly || editor.state.busy || editor.interactionActive || pageProtected || isReadOnlyExternalStyle(editor.state.doc, id)) return
                                 editor.clearTransientPreview()
                                 editor.change('编辑共享颜色样式', draft => {
                                   const targetStyle = draft.designSystem?.styles[id]
@@ -622,6 +723,7 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
                             aria-label={en ? `Bind variables on ${style.name}` : `编辑 ${style.name} 变量绑定`}
                             aria-expanded={editingVars}
                             title={en ? 'Bind variables' : '绑定变量'}
+                            disabled={styleActionDisabled}
                             onClick={() => setEditingVarsId(cur => cur === id ? null : id)}
                           >
                             <Link2 size={11} aria-hidden="true" />
@@ -632,6 +734,7 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
                           data-testid={`shared-style-rename-${id}`}
                           aria-label={en ? `Rename ${style.name}` : `重命名 ${style.name}`}
                           title={en ? 'Rename style' : '重命名样式'}
+                          disabled={styleActionDisabled}
                           onClick={() => { setRenamingId(id); setRenameDraft(style.name) }}
                         >
                           <Pencil size={11} aria-hidden="true" />
@@ -641,7 +744,7 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
                           data-testid={`shared-style-update-${id}`}
                           aria-label={en ? `Update ${style.name} from selection` : `用所选更新 ${style.name}`}
                           title={en ? 'Update from selection' : '用当前图层更新样式'}
-                          disabled={!canCreateFromNode}
+                          disabled={styleActionDisabled || controlDisabled || !canCreateFromNode}
                           onClick={() => updateFromSelection(id)}
                         >
                           <RefreshCw size={11} aria-hidden="true" />
@@ -651,6 +754,7 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
                           data-testid={`shared-style-delete-${id}`}
                           aria-label={en ? `Delete ${style.name}` : `删除 ${style.name}`}
                           title={en ? 'Delete style' : '删除样式'}
+                          disabled={styleActionDisabled}
                           onClick={() => deleteStyle(id)}
                         >
                           <Trash2 size={11} aria-hidden="true" />
@@ -667,6 +771,7 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
                                 <AppSelect
                                   ariaLabel={en ? `${style.name} ${slot.labelEn} variable` : `${style.name} ${slot.labelZh}变量`}
                                   value={bound}
+                                  disabled={styleActionDisabled}
                                   minMenuWidth={180}
                                   options={[
                                     { value: '', label: en ? 'Static value' : '静态值' },
@@ -695,7 +800,7 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
             )}
           </div>
           {anyLinked && (
-            <button type="button" className="text-button" onClick={detachStyle}>
+            <button type="button" className="text-button" disabled={controlDisabled} onClick={detachStyle}>
               {en ? 'Detach style' : '解除共享样式'}
             </button>
           )}
@@ -704,7 +809,7 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
               aria-label={en ? 'New style name' : '新样式名称'}
               placeholder={canCreateFromNode ? (en ? 'New style name…' : '新建共享样式名称…') : (en ? 'Add property first' : '请先添加对应属性')}
               value={newName}
-              disabled={editor.readOnly || !canCreateFromNode}
+              disabled={controlDisabled || !canCreateFromNode}
               maxLength={512}
               onCompositionStart={() => { composingRef.current = true }}
               onCompositionEnd={() => { composingRef.current = false }}
@@ -717,7 +822,7 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
               }}
               onChange={event => setNewName(event.currentTarget.value)}
             />
-            <button type="button" data-testid="shared-style-create-btn" disabled={editor.readOnly || !canCreateFromNode} onClick={createAndLink}>
+            <button type="button" data-testid="shared-style-create-btn" disabled={controlDisabled || !canCreateFromNode} onClick={createAndLink}>
               {en ? 'Create' : '创建'}
             </button>
           </div>

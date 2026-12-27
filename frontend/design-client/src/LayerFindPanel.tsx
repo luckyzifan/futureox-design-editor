@@ -331,9 +331,12 @@ export function LayerFindPanel({
       setMode('find')
       return
     }
+    if (!query || !deferredQuery || editor.state.busy || editor.interactionActive) return
+    if (which === 'one' && !selectedEditable) return
+    if (which === 'all' && editableCount === 0) return
     const selected = selectedIndex >= 0 ? results[selectedIndex] : null
     const targets = which === 'all' ? results : selected?.type === 'text' ? [selected] : []
-    if (!targets.length || editor.state.busy || editor.interactionActive) return
+    if (!targets.length) return
     const next = which === 'one' ? adjacentLayerFindResult(results, selected, 1) : null
     const fromOffset = which === 'one' && selected && replaceCursorRef.current?.nodeId === selected.id
       ? replaceCursorRef.current.offset
@@ -401,7 +404,7 @@ export function LayerFindPanel({
     if (event.target === replaceInput.current && event.key === 'Enter' && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
       event.preventDefault()
       event.stopPropagation()
-      if (!event.repeat) replaceMatches('one')
+      if (!event.repeat && !readOnly && query && selectedEditable && !interactionBlocked) replaceMatches('one')
       return
     }
     if (event.key === 'Enter' || event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -438,9 +441,10 @@ export function LayerFindPanel({
       }
       return
     }
-    if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && (event.code === 'KeyF' || event.key.toLowerCase() === 'f')) {
       event.preventDefault()
       event.stopPropagation()
+      input.current?.focus()
       input.current?.select()
     }
   }}>
@@ -456,19 +460,21 @@ export function LayerFindPanel({
       <input ref={replaceInput} aria-label={text.findReplaceWith} placeholder={text.findReplaceWith} value={replacement}
         onChange={event => setReplacement(event.target.value)} />
     </label>}
-    {(!compact || optionsOpen) && <div className="layer-find-toolbar">
+    {(!compact || optionsOpen || activeMode === 'replace') && <div className="layer-find-toolbar">
       <div role="group" aria-label={text.findModeGroup} className="layer-find-group layer-find-mode-group">
         <button type="button" data-find-mode="find" aria-pressed={activeMode === 'find'} onClick={() => setMode('find')}>{text.findMode}</button>
         <button type="button" data-find-mode="replace" disabled={readOnly} aria-pressed={activeMode === 'replace'} onClick={() => { if (readOnly) return; pendingReplaceFocus.current = true; setMode('replace'); setFilterOpen(false); setTypes(clearNonTextFindTypes); if (activeMode === 'replace') replaceInput.current?.focus() }}>{text.findReplace}</button>
       </div>
-      <div role="group" aria-label={text.findScopeGroup} className="layer-find-group layer-find-scope-group">
-        <button type="button" aria-pressed={scope === 'page'} onClick={() => setScope('page')}>{text.findThisPage}</button>
-        <button type="button" aria-pressed={scope === 'file'} onClick={() => setScope('file')}>{text.findAllPages}</button>
-      </div>
-      <div role="group" aria-label={text.findFilterGroup} className="layer-find-group layer-find-filter-group">
-        <button type="button" aria-expanded={filterOpen} aria-controls="layer-find-types" onClick={() => { setFilterOpen(open => !open); setSettingsOpen(false) }}>{text.findFilterTypes}</button>
-        <button type="button" aria-expanded={settingsOpen} aria-controls="layer-find-settings" onClick={() => { setSettingsOpen(open => !open); setFilterOpen(false) }}>{text.findSettings}</button>
-      </div>
+      {(!compact || optionsOpen) && <>
+        <div role="group" aria-label={text.findScopeGroup} className="layer-find-group layer-find-scope-group">
+          <button type="button" aria-pressed={scope === 'page'} onClick={() => setScope('page')}>{text.findThisPage}</button>
+          <button type="button" aria-pressed={scope === 'file'} onClick={() => setScope('file')}>{text.findAllPages}</button>
+        </div>
+        <div role="group" aria-label={text.findFilterGroup} className="layer-find-group layer-find-filter-group">
+          <button type="button" aria-expanded={filterOpen} aria-controls="layer-find-types" onClick={() => { setFilterOpen(open => !open); setSettingsOpen(false) }}>{text.findFilterTypes}</button>
+          <button type="button" aria-expanded={settingsOpen} aria-controls="layer-find-settings" onClick={() => { setSettingsOpen(open => !open); setFilterOpen(false) }}>{text.findSettings}</button>
+        </div>
+      </>}
     </div>}
     {filterOpen && <div id="layer-find-types" className="layer-find-options">
       {layerFindTypes.map(type => <label key={type}>

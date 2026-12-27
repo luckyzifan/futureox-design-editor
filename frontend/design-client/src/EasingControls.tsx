@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react'
 import { AppSelect } from './AppSelect'
 import {
   CUBIC_BEZIER_PRESETS,
@@ -9,6 +9,7 @@ import {
   type Easing,
   type NamedEasing,
 } from './animation'
+import { useEditorInteractionActive, useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
 import { isCompositionKey } from './modal-keyboard'
 import { PendingEditContext } from './pending-edit-context'
@@ -237,6 +238,7 @@ function EasingNumberInput({
             e.preventDefault()
             void commit(e.currentTarget.value)
           } else if (e.key === 'Escape') {
+            if (draftRef.current === null) return
             e.preventDefault()
             e.stopPropagation()
             draftRef.current = null
@@ -269,8 +271,19 @@ export function EasingControls({
   const { uiMode } = useInterfacePreferences()
   const inheritedEditor = useContext(PendingEditContext)
   const editor = explicitEditor ?? inheritedEditor
+  const editorReadOnly = useEditorReadOnly(editor)
+  const editorInteractionActive = useEditorInteractionActive(editor)
+  const subscribeEditorBusy = useCallback(
+    (listener: () => void) => (editor && typeof editor.subscribe === 'function' ? editor.subscribe(listener) : () => {}),
+    [editor],
+  )
+  const editorBusy = useSyncExternalStore(
+    subscribeEditorBusy,
+    () => Boolean(editor?.state?.busy),
+    () => Boolean(editor?.state?.busy),
+  )
   const en = locale === 'en'
-  const isDisabled = Boolean(disabled || readOnly)
+  const isDisabled = Boolean(disabled || readOnly || editorReadOnly || editor?.readOnly || editorBusy || editorInteractionActive)
   const svgRef = useRef<SVGSVGElement>(null)
   const dragRef = useRef<DragState | null>(null)
   const [preview, setPreview] = useState<Easing | null>(null)
@@ -328,10 +341,15 @@ export function EasingControls({
 
   const updateHandle = (handle: 'p1' | 'p2', x: number, y: number) => {
     if (isDisabled || !isCubic(active)) return
+    const nextX = Object.is(x, -0) ? 0 : x
+    const nextY = Object.is(y, -0) ? 0 : y
+    if (handle === 'p1' ? (active.x1 === nextX && active.y1 === nextY) : (active.x2 === nextX && active.y2 === nextY)) {
+      return
+    }
     if (editor && !commitPendingEdits(editor)) return
     setValidationAlert('')
-    if (handle === 'p1') onChange({ ...active, x1: x, y1: y })
-    else onChange({ ...active, x2: x, y2: y })
+    if (handle === 'p1') onChange({ ...active, x1: nextX, y1: nextY })
+    else onChange({ ...active, x2: nextX, y2: nextY })
   }
 
   const endDrag = (commit: boolean, e?: ReactPointerEvent<SVGElement>) => {
@@ -549,10 +567,10 @@ export function EasingControls({
                 onKeyDown={(e) => {
                   if (isDisabled || isCompositionKey(e.nativeEvent)) return
                   const step = e.shiftKey ? 0.01 : 0.05
-                  if (e.key === 'ArrowLeft') { e.preventDefault(); updateHandle('p1', Math.max(0, Math.round((active.x1 - step) * 100) / 100), active.y1) }
-                  else if (e.key === 'ArrowRight') { e.preventDefault(); updateHandle('p1', Math.min(1, Math.round((active.x1 + step) * 100) / 100), active.y1) }
-                  else if (e.key === 'ArrowUp') { e.preventDefault(); updateHandle('p1', active.x1, Math.min(CUBIC_Y_MAX, Math.round((active.y1 + step) * 100) / 100)) }
-                  else if (e.key === 'ArrowDown') { e.preventDefault(); updateHandle('p1', active.x1, Math.max(CUBIC_Y_MIN, Math.round((active.y1 - step) * 100) / 100)) }
+                  if (e.key === 'ArrowLeft') { e.preventDefault(); e.stopPropagation(); updateHandle('p1', Math.max(0, Math.round((active.x1 - step) * 100) / 100), active.y1) }
+                  else if (e.key === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); updateHandle('p1', Math.min(1, Math.round((active.x1 + step) * 100) / 100), active.y1) }
+                  else if (e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); updateHandle('p1', active.x1, Math.min(CUBIC_Y_MAX, Math.round((active.y1 + step) * 100) / 100)) }
+                  else if (e.key === 'ArrowDown') { e.preventDefault(); e.stopPropagation(); updateHandle('p1', active.x1, Math.max(CUBIC_Y_MIN, Math.round((active.y1 - step) * 100) / 100)) }
                 }}
               />
               <circle
@@ -578,10 +596,10 @@ export function EasingControls({
                 onKeyDown={(e) => {
                   if (isDisabled || isCompositionKey(e.nativeEvent)) return
                   const step = e.shiftKey ? 0.01 : 0.05
-                  if (e.key === 'ArrowLeft') { e.preventDefault(); updateHandle('p2', Math.max(0, Math.round((active.x2 - step) * 100) / 100), active.y2) }
-                  else if (e.key === 'ArrowRight') { e.preventDefault(); updateHandle('p2', Math.min(1, Math.round((active.x2 + step) * 100) / 100), active.y2) }
-                  else if (e.key === 'ArrowUp') { e.preventDefault(); updateHandle('p2', active.x2, Math.min(CUBIC_Y_MAX, Math.round((active.y2 + step) * 100) / 100)) }
-                  else if (e.key === 'ArrowDown') { e.preventDefault(); updateHandle('p2', active.x2, Math.max(CUBIC_Y_MIN, Math.round((active.y2 - step) * 100) / 100)) }
+                  if (e.key === 'ArrowLeft') { e.preventDefault(); e.stopPropagation(); updateHandle('p2', Math.max(0, Math.round((active.x2 - step) * 100) / 100), active.y2) }
+                  else if (e.key === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); updateHandle('p2', Math.min(1, Math.round((active.x2 + step) * 100) / 100), active.y2) }
+                  else if (e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); updateHandle('p2', active.x2, Math.min(CUBIC_Y_MAX, Math.round((active.y2 + step) * 100) / 100)) }
+                  else if (e.key === 'ArrowDown') { e.preventDefault(); e.stopPropagation(); updateHandle('p2', active.x2, Math.max(CUBIC_Y_MIN, Math.round((active.y2 - step) * 100) / 100)) }
                 }}
               />
             </>
