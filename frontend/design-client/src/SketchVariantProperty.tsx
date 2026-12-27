@@ -5,7 +5,7 @@ import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import type { Editor } from './engine'
 import type { DesignDocument, DesignNode } from './model'
 import { useInterfacePreferences } from './interface-preference'
-import { isCompositionKey, modalKeyDown, useBackdropRelease, useModalOwnership } from './modal-keyboard'
+import { isCompositionKey, modalKeyDown, useBackdropRelease, useModalEscape, useModalOwnership } from './modal-keyboard'
 import { commitPendingEdits } from './pending-edits'
 import { interactivePath } from './selection-hierarchy'
 import {
@@ -72,6 +72,9 @@ function PropertyDialog({editor,base,draft,index,setId,value,close}:Session & {
   const [error,setError] = useState('')
   const [focusId,setFocusId] = useState('')
   useModalOwnership(panel,first)
+  useModalEscape(true, close)
+  useSyncExternalStore(editor.subscribe, () => editor.state, () => editor.state)
+  const busyOrInteracting = editor.state.busy || editor.interactionActive
   const backdrop = useBackdropRelease(close)
   const next = editVariantProperty(draft,property)
   const without = removeVariantProperty(draft,index)
@@ -101,6 +104,7 @@ function PropertyDialog({editor,base,draft,index,setId,value,close}:Session & {
     setProperty({...property, values: property.values.filter((_,k) => k !== i)})
   }
   const apply = (change:VariantDraft|undefined) => {
+    if (editor.state.busy || editor.interactionActive) return
     if (change && commitVariantDraft(editor,setId,base,change)) close()
     else setError(label('文档已更改或变体不可编辑。','The document changed or a variant is unavailable.'))
   }
@@ -149,14 +153,14 @@ function PropertyDialog({editor,base,draft,index,setId,value,close}:Session & {
         close()
         if(ids.length) editor.select(ids)
       }}>{label('选择值为“'+value+'”的变体','Select Variants with “'+value+'”')}</button>}
-      {index>=0 && <button type="button" disabled={dirty || !without}
+      {index>=0 && <button type="button" disabled={dirty || !without || busyOrInteracting}
         title={without ? undefined : label('移除后无法区分变体。','This property is required to distinguish variants.')}
         onClick={()=>apply(without)}>{label('移除属性','Remove Property')}</button>}
       {!next && <p role="alert">{label('请使用不重复的有效名称。','Enter unique, valid names.')}</p>}
       {error && <p role="alert">{error}</p>}
       <div className="remote-actions">
         <button type="button" onClick={close}>{label('取消','Cancel')}</button>
-        <button type="button" className="primary" disabled={!next || !dirty}
+        <button type="button" className="primary" disabled={!next || !dirty || busyOrInteracting}
           onClick={()=>apply(next)}>{label('应用','Apply')}</button>
       </div>
     </section>

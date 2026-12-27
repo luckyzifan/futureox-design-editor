@@ -1,6 +1,7 @@
 import type { Bounds, DesignDocument, DesignNode, Matrix, Point } from './model'
 import { intersectBounds, intersects, unionBounds } from './geometry'
 import { apply, multiply } from './commands/affine'
+import { maximumStrokeWidth } from './stroke-profile'
 import { retainedCaptureGeometry } from './retained-board-capture'
 import { concealCanvasFeedback, moveFrameTitleFeedback, restoreCanvasFeedbackTransforms, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
 import {
@@ -42,10 +43,25 @@ function paintPad(node: DesignNode, matrix: Matrix): number {
   const scale = Math.max(Math.hypot(matrix[0], matrix[1]), Math.hypot(matrix[2], matrix[3]))
   if (!(scale > 0) || !Number.isFinite(scale)) return Number.NaN
   let pad = 0
+  const nodeWeightMax = Array.isArray(node.strokeWeights) && node.strokeWeights.length
+    ? Math.max(0, ...node.strokeWeights)
+    : 0
   for (const stroke of node.strokes) {
     if (!stroke.visible) continue
-    const width = stroke.sideWeights ? Math.max(...stroke.sideWeights) : stroke.width
-    if (width * 4 > pad) pad = width * 4
+    const sideMax = stroke.sideWeights?.length ? Math.max(0, ...stroke.sideWeights) : 0
+    const width = Math.max(sideMax, nodeWeightMax, maximumStrokeWidth(stroke))
+    if (!Number.isFinite(width) || width < 0) return Number.NaN
+    const miterLimit = stroke.miterLimit ?? 4
+    if (!Number.isFinite(miterLimit) || miterLimit < 0) return Number.NaN
+    const miterFactor = stroke.join === 'miter'
+      ? (stroke.align === 'outside' ? Math.max(4, miterLimit) : Math.max(4, miterLimit / 2))
+      : 4
+    const hasMarker =
+      (!!stroke.startMarker && stroke.startMarker !== 'none') ||
+      (!!stroke.endMarker && stroke.endMarker !== 'none')
+    const extent = width * (hasMarker ? Math.max(miterFactor, 6) : miterFactor)
+    if (!Number.isFinite(extent)) return Number.NaN
+    if (extent > pad) pad = extent
   }
   for (const effect of node.effects) {
     if (!effect.visible) continue
@@ -76,7 +92,9 @@ function contains(outer: Bounds, inner: Bounds) {
 function geometryIsLocal(node: DesignNode) {
   return !node.mask && !node.booleanOperation && !node.connector && !node.fixedToViewport &&
     !node.sketchFade && !node.repeat && !node.spatial && !node.board && !node.bindings &&
-    !node.styleRefs && !node.instance && !node.effects.some(effect => effect.visible)
+    !node.styleRefs && !node.instance && !node.textPath && !node.pathOffset &&
+    !node.vectorBrush && !node.dynamicStroke && !node.codeLayer &&
+    !node.effects.some(effect => effect.visible)
 }
 
 function flatPlate(node: DesignNode) {
@@ -110,7 +128,7 @@ export function groupDragPreviewPlan(
   }
   for (const entry of entries) {
     const node = document.nodes[entry.id]
-    if (node?.visible && !geometryIsLocal(node)) {
+    if (node?.visible && (!geometryIsLocal(node) || !Number.isFinite(paintPad(node, entry.matrix)))) {
       unresolved.add(entry.id)
       for (const ancestor of entry.ancestors) unresolved.add(ancestor)
     }
@@ -194,15 +212,23 @@ export function groupDragPreviewPlan(
   return { sprites, stationary: [...stationary.values()] }
 }
 
+function pureTranslation(matrix: Matrix): boolean {
+  return matrix.length === 6 && matrix.every(Number.isFinite) &&
+    matrix[0] === 1 && matrix[1] === 0 && matrix[2] === 0 && matrix[3] === 1
+}
+
 export function groupDragFits(plan: GroupDragPreviewPlan, translation: Matrix, margin: number) {
+  if (!Number.isFinite(margin) || margin < 0 || !pureTranslation(translation)) return false
   return plan.sprites.every(({ box, clip }) => {
+    if (!finiteBox(box)) return false
     const source = {
       x: box.x - margin, y: box.y - margin,
       width: box.width + margin * 2, height: box.height + margin * 2,
     }
     const target = { ...source, x: source.x + translation[4], y: source.y + translation[5] }
-    return (!clip || contains(clip, source) && contains(clip, target)) &&
-      plan.stationary.every(bounds => !intersects(source, bounds) && !intersects(target, bounds))
+    if (!finiteBox(source) || !finiteBox(target)) return false
+    return (!clip || (finiteBox(clip) && contains(clip, source) && contains(clip, target))) &&
+      plan.stationary.every(bounds => finiteBox(bounds) && !intersects(source, bounds) && !intersects(target, bounds))
   })
 }
 
@@ -221,6 +247,8 @@ type PixelCrop = { x: number; y: number; width: number; height: number }
 
 export function uniformCropColor(context: Pick<CanvasRenderingContext2D, 'getImageData'>, crop: PixelCrop) {
   const { x, y, width, height } = crop
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height) ||
+    x < 1 || y < 1 || width <= 0 || height <= 0) return
   const top = context.getImageData(x - 1, y - 1, width + 2, 1).data
   const color = top.slice(0, 4)
   if (color[3] !== 255) return
@@ -258,7 +286,7 @@ export function reclaimGroupDragLayer(
     if (existing.holding) { drop(); return 'none' }
     return 'blocked'
   }
-  if (!existing.holding) return 'none'
+  if (!existing.holding) return 'blocked'
   if (gestureFollowCoversIds(existing, ids) && gestureFollowMatchesView(existing, view) && existing.canPlace(matrix, margin)) {
     existing.reclaim?.()
     return 'reclaimed'
@@ -432,7 +460,7 @@ export function mountGroupDragPreview(host: HTMLElement, options: {
       if (!offset) return
       lastDelta = effective
       for (const sprite of placed) sprite.style.transform = `translate(${offset.x}px, ${offset.y}px)`
-      moveFrameTitleFeedback(host, options.ids, { x: worldDelta[4], y: worldDelta[5] }, movedTitles)
+      moveFrameTitleFeedback(host, options.ids, { x: effective[4], y: effective[5] }, movedTitles)
       if (polygon) {
         const camera = followCamera(capturedView)
         polygon.setAttribute('points', options.corners.map(corner => {

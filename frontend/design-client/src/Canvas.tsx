@@ -4385,7 +4385,7 @@ export function Canvas({ editor, checkVisual, pencilDocked = false, vectorToolba
     if (outlines || !host.current || d.groupFollow === null || d.followPlan) return false
     const dpr = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1
     const margin = 2 / (d.view.zoom * dpr)
-    const reused = reclaimGroupDragLayer(gestureFollow.current, d.ids, d.view, matrix, margin, dropGestureFollow)
+    const reused = d.groupFollow === undefined ? reclaimGroupDragLayer(gestureFollow.current, d.ids, d.view, matrix, margin, dropGestureFollow) : 'none'
     if (reused === 'blocked') { d.groupFollow = null; return false }
     if (reused === 'reclaimed' && gestureFollow.current && isGroupDragLayer(gestureFollow.current)) d.groupFollow = gestureFollow.current.plan
     if (!groupDragDeviceOffset(matrix, d.view.zoom, dpr)) { dropGestureFollow(); d.groupFollow = null; return false }

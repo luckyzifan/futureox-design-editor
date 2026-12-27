@@ -75,9 +75,9 @@ describe('Windows media & format parity (#2033, #2035, #2036)', () => {
     expect(overridden.fills[0]?.color).toBe('#2244ff')
     expect(overridden.effects[0]).toMatchObject({ kind: 'shadow', x: 2, y: 6, radius: 6, color: '#102030', opacity: 0.4 })
 
-    // Unsafe CSS and non-class selectors still fail closed with Illustrator guidance.
-    expect(() => importSvg('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><style>@import url(https://evil.example/x.css);</style><rect width="5" height="5"/></svg>')).toThrow(/Illustrator/)
-    expect(() => importSvg('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><style>.a{fill:#fff!important}</style><rect class="a" width="5" height="5"/></svg>')).toThrow(/Illustrator/)
+    // Unsafe CSS and non-class selectors still fail closed with presentation-attribute guidance.
+    expect(() => importSvg('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><style>@import url(https://evil.example/x.css);</style><rect width="5" height="5"/></svg>')).toThrow(/SVG style/)
+    expect(() => importSvg('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><style>.a{fill:#fff!important}</style><rect class="a" width="5" height="5"/></svg>')).toThrow(/SVG style/)
   })
 
   test('#2036 sanitizes Windows reserved device names in export filenames and fails closed in All Assets ZIP', () => {

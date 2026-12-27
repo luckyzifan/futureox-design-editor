@@ -19,6 +19,14 @@ const EXACT_EN: Readonly<Record<string, string>> = Object.freeze({
   'SVG 事件脚本不能导入': 'SVG event scripts cannot be imported.',
   'SVG 链接地址不安全或不支持': 'Unsafe or unsupported SVG link URL.',
   'SVG 变换超出有限数值范围': 'SVG transform exceeds finite numeric bounds.',
+  'SVG style 样式表超过 256 KiB 上限；请改用表现属性重新导出 SVG': 'SVG style stylesheet exceeds the 256 KiB limit. Re-export the SVG using presentation attributes.',
+  'SVG style 包含暂不支持的 CSS 规则或外部引用；请改用表现属性重新导出 SVG': 'SVG style contains unsupported CSS rules or external references. Re-export the SVG using presentation attributes.',
+  'SVG style 语法不受支持；请改用表现属性重新导出 SVG': 'SVG style syntax is not supported. Re-export the SVG using presentation attributes.',
+  'SVG style 规则数量超过 2048 上限；请改用表现属性重新导出 SVG': 'SVG style exceeds the 2048-rule limit. Re-export the SVG using presentation attributes.',
+  'SVG style 仅支持简单标签、类、ID 及后代选择器（如 rect、.cls-1、#hero、svg path）；请改用表现属性重新导出 SVG': 'SVG style only supports simple tag, class, ID, and descendant selectors (such as rect, .cls-1, #hero, svg path). Re-export the SVG using presentation attributes.',
+  'SVG style 声明语法无效；请改用表现属性重新导出 SVG': 'SVG style declaration syntax is invalid. Re-export the SVG using presentation attributes.',
+  'SVG style 未包含可应用的样式规则；请改用表现属性重新导出 SVG': 'SVG style contains no applicable style rules. Re-export the SVG using presentation attributes.',
+  'SVG 根元素 opacity 必须为 0–1': 'SVG root element opacity must be between 0 and 1.',
   '图层嵌套最多支持 64 层；本次操作未应用': 'Layers can be nested at most 64 levels deep; this change was not applied.',
   '图层结构包含无效或重复引用；本次操作未应用': 'Layer hierarchy contains invalid or duplicate references; this change was not applied.',
   '存在未归属页面的图层；本次操作未应用': 'Some layers do not belong to any page; this change was not applied.',
@@ -123,6 +131,22 @@ export function translateRuntimeError(message: string, locale: RuntimeErrorLocal
   if (figMatch) return `Invalid FIG archive: ${translateFigReason(figMatch[1])}`
   const layerMatch = /^图层数据无效(?:：([\s\S]+))?$/.exec(message)
   if (layerMatch) return layerMatch[1] ? `Invalid layer data: ${layerMatch[1]}` : 'Invalid layer data.'
+  const svgPropUnsupported = /^SVG style 属性 ([^\s]+) 暂不支持无损导入；请改用表现属性重新导出 SVG$/.exec(message)
+  if (svgPropUnsupported) {
+    return `SVG style property ${svgPropUnsupported[1]} cannot be imported losslessly. Re-export the SVG using presentation attributes.`
+  }
+  const svgPropValue = /^SVG style 属性 ([^\s]+) 值不受支持；请改用表现属性重新导出 SVG$/.exec(message)
+  if (svgPropValue) {
+    return `SVG style property ${svgPropValue[1]} has an unsupported value. Re-export the SVG using presentation attributes.`
+  }
+  const svgPropLocalUrl = /^SVG style 属性 ([^\s]+) 仅支持本地引用或 none；请改用表现属性重新导出 SVG$/.exec(message)
+  if (svgPropLocalUrl) {
+    return `SVG style property ${svgPropLocalUrl[1]} only supports local references or none. Re-export the SVG using presentation attributes.`
+  }
+  const svgRootUnsupported = /^SVG 根元素 ([^\s]+) 暂不支持无损导入，请先展开；原文件未修改$/.exec(message)
+  if (svgRootUnsupported) {
+    return `SVG root element ${svgRootUnsupported[1]} cannot be imported losslessly; expand it first. The original file was not modified.`
+  }
   return message
 }
 
