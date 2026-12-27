@@ -96,8 +96,14 @@ function adaptVectorKeyframe(
   delete (kf.value as Record<string, unknown>).innerRadius
   kf.value.radii = [0, 0, 0, 0]
   kf.value.smoothing = 0
-  const sx = beforeWidth > 0 && Number.isFinite(kf.value.width) ? kf.value.width / beforeWidth : 1
-  const sy = beforeHeight > 0 && Number.isFinite(kf.value.height) ? kf.value.height / beforeHeight : 1
+  const safeTargetWidth = Number.isFinite(target.width) && target.width > 0
+    ? Math.max(0.01, Math.min(1e7, target.width)) : 0.01
+  const safeTargetHeight = Number.isFinite(target.height) && target.height > 0
+    ? Math.max(0.01, Math.min(1e7, target.height)) : 0.01
+  const validKfWidth = Number.isFinite(kf.value.width) && kf.value.width > 0
+  const validKfHeight = Number.isFinite(kf.value.height) && kf.value.height > 0
+  const sx = Number.isFinite(beforeWidth) && beforeWidth > 0 && validKfWidth ? kf.value.width / beforeWidth : 1
+  const sy = Number.isFinite(beforeHeight) && beforeHeight > 0 && validKfHeight ? kf.value.height / beforeHeight : 1
   if (target.network) {
     kf.value.network = scaledVectorNetwork(target.network, sx > 0 ? sx : 1, sy > 0 ? sy : 1)
   } else {
@@ -110,11 +116,17 @@ function adaptVectorKeyframe(
   ) {
     kf.value.transform = nextTransform
   }
-  if (beforeWidth > 0 && target.width !== beforeWidth) {
-    kf.value.width = Math.max(0.01, Math.min(1e7, kf.value.width * (target.width / beforeWidth)))
+  if (!validKfWidth) {
+    kf.value.width = safeTargetWidth
+  } else if (Number.isFinite(beforeWidth) && beforeWidth > 0 && target.width !== beforeWidth) {
+    const scaledWidth = kf.value.width * (safeTargetWidth / beforeWidth)
+    kf.value.width = Number.isFinite(scaledWidth) ? Math.max(0.01, Math.min(1e7, scaledWidth)) : safeTargetWidth
   }
-  if (beforeHeight > 0 && target.height !== beforeHeight) {
-    kf.value.height = Math.max(0.01, Math.min(1e7, kf.value.height * (target.height / beforeHeight)))
+  if (!validKfHeight) {
+    kf.value.height = safeTargetHeight
+  } else if (Number.isFinite(beforeHeight) && beforeHeight > 0 && target.height !== beforeHeight) {
+    const scaledHeight = kf.value.height * (safeTargetHeight / beforeHeight)
+    kf.value.height = Number.isFinite(scaledHeight) ? Math.max(0.01, Math.min(1e7, scaledHeight)) : safeTargetHeight
   }
 }
 
@@ -148,16 +160,22 @@ function adaptTrackForReplacement(
     }
     if (
       track.properties.size?.length &&
+      Number.isFinite(beforeWidth) &&
       beforeWidth > 0 &&
+      Number.isFinite(beforeHeight) &&
       beforeHeight > 0 &&
       (target.width !== beforeWidth || target.height !== beforeHeight)
     ) {
-      const rx = target.width / beforeWidth
-      const ry = target.height / beforeHeight
+      const safeW = Number.isFinite(target.width) && target.width > 0 ? Math.max(0.01, Math.min(1e7, target.width)) : 0.01
+      const safeH = Number.isFinite(target.height) && target.height > 0 ? Math.max(0.01, Math.min(1e7, target.height)) : 0.01
+      const rx = safeW / beforeWidth
+      const ry = safeH / beforeHeight
       for (const kf of track.properties.size) {
+        const nextW = Number.isFinite(kf.value.width) && kf.value.width > 0 ? kf.value.width * rx : safeW
+        const nextH = Number.isFinite(kf.value.height) && kf.value.height > 0 ? kf.value.height * ry : safeH
         kf.value = {
-          width: Math.max(0.01, Math.min(1e7, kf.value.width * rx)),
-          height: Math.max(0.01, Math.min(1e7, kf.value.height * ry)),
+          width: Number.isFinite(nextW) ? Math.max(0.01, Math.min(1e7, nextW)) : safeW,
+          height: Number.isFinite(nextH) ? Math.max(0.01, Math.min(1e7, nextH)) : safeH,
         }
       }
     }
@@ -358,9 +376,36 @@ export function commitShapeBuilderReplacements(
     }
   }
 
-  // 3. Migrate or detach attached connector endpoints.
+  // 3. Migrate or detach attached connector endpoints. When merging two shapes
+  //    would collapse both ends onto the same replacement node, detach removed
+  //    endpoints to their world anchor coordinates instead of creating a self-loop.
+  const detachConnectorEndpoint = (endpoint: NonNullable<DesignNode['connector']>['from']) => {
+    if (!endpoint.nodeId) return
+    const oldLocal = beforeLocal.get(endpoint.nodeId)
+    const oldWorld = beforeWorld.get(endpoint.nodeId)
+    if (oldLocal && oldWorld && endpoint.anchor) {
+      const point = clampPoint(
+        apply(oldWorld, { x: oldLocal.width * endpoint.anchor.x, y: oldLocal.height * endpoint.anchor.y }),
+      )
+      if (point) endpoint.point = point
+    }
+    delete endpoint.nodeId
+    delete endpoint.anchor
+  }
   for (const candidate of Object.values(doc.nodes)) {
     if (removedSet.has(candidate.id) || !candidate.connector) continue
+    const fromId = candidate.connector.from.nodeId
+    const toId = candidate.connector.to.nodeId
+    const fromRemoved = !!fromId && removedSet.has(fromId)
+    const toRemoved = !!toId && removedSet.has(toId)
+    if (!fromRemoved && !toRemoved) continue
+    const nextFrom = fromRemoved ? successorMap.get(fromId) : fromId
+    const nextTo = toRemoved ? successorMap.get(toId) : toId
+    if (nextFrom && nextTo && nextFrom === nextTo) {
+      if (fromRemoved) detachConnectorEndpoint(candidate.connector.from)
+      if (toRemoved) detachConnectorEndpoint(candidate.connector.to)
+      continue
+    }
     for (const side of ['from', 'to'] as const) {
       const endpoint = candidate.connector[side]
       if (!endpoint.nodeId || !removedSet.has(endpoint.nodeId)) continue
@@ -368,16 +413,7 @@ export function commitShapeBuilderReplacements(
       if (nextId) {
         endpoint.nodeId = nextId
       } else {
-        const oldLocal = beforeLocal.get(endpoint.nodeId)
-        const oldWorld = beforeWorld.get(endpoint.nodeId)
-        if (oldLocal && oldWorld && endpoint.anchor) {
-          const point = clampPoint(
-            apply(oldWorld, { x: oldLocal.width * endpoint.anchor.x, y: oldLocal.height * endpoint.anchor.y }),
-          )
-          if (point) endpoint.point = point
-        }
-        delete endpoint.nodeId
-        delete endpoint.anchor
+        detachConnectorEndpoint(endpoint)
       }
     }
   }

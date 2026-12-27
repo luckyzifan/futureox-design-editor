@@ -45,23 +45,29 @@ export function flatRects(rects: readonly Bounds[]): Float64Array {
   return values
 }
 
+function finiteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
 /** Parse the kernel JSON back into finite numbers, failing closed so a
  * malformed payload can never displace a drag. */
 export function parseSmartSnap(json: string): SmartSnapResult {
-  const parsed = JSON.parse(json) as { dx?: unknown; dy?: unknown; guides?: unknown; targetSpans?: unknown; gaps?: unknown }
+  const raw: unknown = JSON.parse(json)
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return noSnap()
+  const parsed = raw as { dx?: unknown; dy?: unknown; guides?: unknown; targetSpans?: unknown; gaps?: unknown }
   const guide = (value: unknown): SmartGuideSegment | null => {
-    if (!value || typeof value !== 'object') return null
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null
     const g = value as Record<string, unknown>
-    const position = Number(g.position),
-      start = Number(g.start),
-      end = Number(g.end)
     if (g.axis !== 'x' && g.axis !== 'y') return null
-    return [position, start, end].every(Number.isFinite)
+    const position = finiteNumber(g.position),
+      start = finiteNumber(g.start),
+      end = finiteNumber(g.end)
+    return position !== null && start !== null && end !== null
       ? { axis: g.axis, position, start, end }
       : null
   }
-  const dx = Number(parsed.dx),
-    dy = Number(parsed.dy),
+  const dx = finiteNumber(parsed.dx) ?? 0,
+    dy = finiteNumber(parsed.dy) ?? 0,
     list = Array.isArray(parsed.guides) ? parsed.guides : []
   const span = (value: unknown): readonly [number, number] | null => Array.isArray(value) && value.length === 2 &&
     value.every(v => typeof v === 'number' && Number.isFinite(v)) && value[0] <= value[1] ? [value[0],value[1]] : null
@@ -79,8 +85,8 @@ export function parseSmartSnap(json: string): SmartSnapResult {
   }
   const gaps = Array.isArray(parsed.gaps) ? [gapPair(parsed.gaps[0]), gapPair(parsed.gaps[1])] as const : null
   return {
-    dx: Number.isFinite(dx) ? dx : 0,
-    dy: Number.isFinite(dy) ? dy : 0,
+    dx,
+    dy,
     guides: [guide(list[0]), guide(list[1])],
     ...(gaps && (gaps[0] || gaps[1]) ? { gaps: [gaps[0], gaps[1]] as SmartSnapResult['gaps'] } : {}),
     ...(Array.isArray(parsed.targetSpans) ? { targetSpans:[span(parsed.targetSpans[0]),span(parsed.targetSpans[1])] as SmartSnapResult['targetSpans'] } : {}),
@@ -92,29 +98,29 @@ export function parseSmartSnap(json: string): SmartSnapResult {
  * short or non-finite words identically to `parseSmartSnap`. */
 export function decodeSmartSnapPacket(packet: ArrayLike<number>): SmartSnapResult {
   if (!packet || packet.length < 30) return noSnap()
-  const dx = Number(packet[0])
-  const dy = Number(packet[1])
+  const dx = finiteNumber(packet[0]) ?? 0
+  const dy = finiteNumber(packet[1]) ?? 0
   const guideAt = (base: number): SmartGuideSegment | null => {
     const tag = packet[base]
     if (tag !== 1 && tag !== 2) return null
-    const position = Number(packet[base + 1]),
-      start = Number(packet[base + 2]),
-      end = Number(packet[base + 3])
-    return [position, start, end].every(Number.isFinite)
+    const position = finiteNumber(packet[base + 1]),
+      start = finiteNumber(packet[base + 2]),
+      end = finiteNumber(packet[base + 3])
+    return position !== null && start !== null && end !== null
       ? { axis: tag === 1 ? 'x' : 'y', position, start, end }
       : null
   }
   const spanAt = (base: number): readonly [number, number] | null => {
     if (packet[base] !== 1) return null
-    const lo = Number(packet[base + 1]),
-      hi = Number(packet[base + 2])
-    return Number.isFinite(lo) && Number.isFinite(hi) && lo <= hi ? [lo, hi] : null
+    const lo = finiteNumber(packet[base + 1]),
+      hi = finiteNumber(packet[base + 2])
+    return lo !== null && hi !== null && lo <= hi ? [lo, hi] : null
   }
   const gapLineAt = (base: number): SnapGapLine | null => {
-    const start = Number(packet[base]),
-      end = Number(packet[base + 1]),
-      cross = Number(packet[base + 2])
-    return Number.isFinite(end - start) && end > start && Number.isFinite(cross)
+    const start = finiteNumber(packet[base]),
+      end = finiteNumber(packet[base + 1]),
+      cross = finiteNumber(packet[base + 2])
+    return start !== null && end !== null && cross !== null && Number.isFinite(end - start) && end > start
       ? { start, end, cross }
       : null
   }
@@ -127,8 +133,8 @@ export function decodeSmartSnapPacket(packet: ArrayLike<number>): SmartSnapResul
   const g0 = gapPairAt(16),
     g1 = gapPairAt(23)
   return {
-    dx: Number.isFinite(dx) ? dx : 0,
-    dy: Number.isFinite(dy) ? dy : 0,
+    dx,
+    dy,
     guides: [guideAt(2), guideAt(6)],
     ...(g0 || g1 ? { gaps: [g0, g1] as SmartSnapResult['gaps'] } : {}),
     targetSpans: [spanAt(10), spanAt(13)],
@@ -396,6 +402,22 @@ function partitionInfiniteTargets(
   return { finite: finite ?? (siblings as Bounds[]), infinite }
 }
 
+/** The kernel admits `|delta| <= threshold`; canvas snapping is strictly
+ * exclusive, so boundary deltas clear guides, targetSpans, and gaps together. */
+function rejectBoundarySnaps(result: SmartSnapResult, threshold: number): SmartSnapResult {
+  const clearSlot = (slot: 0 | 1) => {
+    result.guides[slot] = null
+    if (slot === 0) result.dx = 0
+    else result.dy = 0
+    if (result.targetSpans) result.targetSpans[slot] = null
+    if (result.gaps) result.gaps[slot] = null
+  }
+  if (Math.abs(result.dx) >= threshold) clearSlot(0)
+  if (Math.abs(result.dy) >= threshold) clearSlot(1)
+  if (result.gaps && !result.gaps[0] && !result.gaps[1]) delete result.gaps
+  return result
+}
+
 /** Kernel smart-guide snapping over world rects: `moving` is the dragged
  * rect, `parent` its immediate container, `siblings` every other snap target
  * on the page (ruler guides and infinite page layout lines join as zero-width/
@@ -422,16 +444,7 @@ export function smartGuidesSnapWorld(
   const result = typeof binarySnap === 'function'
     ? decodeSmartSnapPacket(binarySnap(movingFlat, parentFlat, siblingsFlat, threshold))
     : parseSmartSnap(smart_guides_snap(movingFlat, parentFlat, siblingsFlat, threshold))
-  // The kernel admits |delta| <= threshold; the historical canvas behavior is
-  // strictly exclusive, so boundary deltas snap to nothing.
-  if (result.guides[0] && Math.abs(result.dx) >= threshold) {
-    result.guides[0] = null
-    result.dx = 0
-  }
-  if (result.guides[1] && Math.abs(result.dy) >= threshold) {
-    result.guides[1] = null
-    result.dy = 0
-  }
+  rejectBoundarySnaps(result, threshold)
   return mergeInfiniteGuides(result, moving, threshold, infinite)
 }
 
@@ -492,12 +505,12 @@ export function createSmartGuidesIndex(
   return {
     free: () => index.free(),
     snap: (moving: Bounds, threshold: number): SmartSnapResult => {
+      if (!Number.isFinite(threshold) || threshold <= 0) return noSnap()
       const movingFlat = flatRects([moving])
       const result = typeof indexWithBinary.snap_f64 === 'function'
         ? decodeSmartSnapPacket(indexWithBinary.snap_f64(movingFlat, threshold))
         : parseSmartSnap(index.snap(movingFlat, threshold))
-      if (result.guides[0] && Math.abs(result.dx) >= threshold) { result.guides[0] = null; result.dx = 0 }
-      if (result.guides[1] && Math.abs(result.dy) >= threshold) { result.guides[1] = null; result.dy = 0 }
+      rejectBoundarySnaps(result, threshold)
       return mergeInfiniteGuides(result, moving, threshold, infinite)
     },
   }

@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AppSelect } from './AppSelect'
-import { useEditorPanelSlice, useEditorReadOnly } from './editor-selectors'
+import { useEditorInteractionActive, useEditorPanelSlice, useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
+import { isEffectivelyLocked } from './layer-lock'
 import { formatListMarker, TEXT_LIST_NUMBER_STYLES, type TextListNumberStyle } from './list-options'
 import { dismissModalBackdrop, modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { translateProfessional } from './professional-dialog-messages'
@@ -28,9 +29,10 @@ const LIST_OPTION_ERROR_EN: Readonly<Record<string, string>> = {
 export function SketchListOptionsDialog({ editor }: { editor: Editor }) {
   const { locale, tr } = usePropertyText()
   const readOnly = useEditorReadOnly(editor)
+  const interactionActive = useEditorInteractionActive(editor)
   const editorState = useEditorPanelSlice(
     editor,
-    panel => ({ doc: panel.doc, page: panel.page, busy: panel.busy, interactionActive: editor.interactionActive }),
+    panel => ({ doc: panel.doc, page: panel.page, busy: panel.busy }),
   )
   const [open, setOpen] = useState<{ ids: string[]; session: number; docId: string } | null>(null)
   const [kind, setKind] = useState<SketchListOptionsValue['kind']>('none')
@@ -109,19 +111,35 @@ export function SketchListOptionsDialog({ editor }: { editor: Editor }) {
 
   const staleDoc = editor.sessionGeneration !== open.session || editorState.doc.id !== open.docId
   const onProtectedPage = isProtectedPage(editorState.doc, editorState.page)
-  const hasProtectedTarget = !staleDoc && (() => {
-    const parents = editor.parentMap(editorState.doc)
+  const parents = !staleDoc ? editor.parentMap(editorState.doc) : undefined
+  const hasMissingTarget = !staleDoc && !open.ids.some(id => editorState.doc.nodes[id]?.kind === 'text')
+  const hasProtectedTarget = !staleDoc && !!parents && (() => {
     const scope = createProtectedNodeScope(editorState.doc, parents)
     return open.ids.some(id => editorState.doc.nodes[id] && protectedNodeReason(editorState.doc, id, scope) !== null)
   })()
-  const controlsDisabled = readOnly || onProtectedPage || hasProtectedTarget || editorState.busy || editorState.interactionActive || staleDoc
+  const hasLockedTarget = !staleDoc && !!parents && open.ids.some(id =>
+    editorState.doc.nodes[id] && isEffectivelyLocked(editorState.doc, id, parents),
+  )
+  const controlsDisabled =
+    readOnly ||
+    onProtectedPage ||
+    hasProtectedTarget ||
+    hasLockedTarget ||
+    hasMissingTarget ||
+    editorState.busy ||
+    interactionActive ||
+    staleDoc
   const restrictionError = readOnly
     ? formatError(editor.readOnlyMessage || '当前文档为只读，无法修改列表选项')
     : (onProtectedPage || hasProtectedTarget)
       ? formatError('所选图层位于受保护页面或外部组件库中，无法修改列表选项')
-      : staleDoc
-        ? tr('文档已变化，请关闭后重新打开')
-        : ''
+      : hasLockedTarget
+        ? formatError('所选图层包含已锁定图层，无法修改列表选项')
+        : staleDoc
+          ? tr('文档已变化，请关闭后重新打开')
+          : hasMissingTarget
+            ? formatError('请先选择需要设置列表选项的文字图层')
+            : ''
   const displayError = error || restrictionError
 
   const apply = () => {
@@ -133,8 +151,23 @@ export function SketchListOptionsDialog({ editor }: { editor: Editor }) {
       setError(formatError(editor.readOnlyMessage || '当前文档为只读，无法修改列表选项'))
       return
     }
-    if (isProtectedPage(editor.state.doc, editor.state.page)) {
+    if (editor.state.busy || editor.interactionActive) {
+      setError(formatError('请先结束当前编辑'))
+      return
+    }
+    const liveDoc = editor.state.doc
+    if (isProtectedPage(liveDoc, editor.state.page)) {
       setError(formatError('所选图层位于受保护页面或外部组件库中，无法修改列表选项'))
+      return
+    }
+    const liveParents = editor.parentMap(liveDoc)
+    const liveScope = createProtectedNodeScope(liveDoc, liveParents)
+    if (open.ids.some(id => liveDoc.nodes[id] && protectedNodeReason(liveDoc, id, liveScope) !== null)) {
+      setError(formatError('所选图层位于受保护页面或外部组件库中，无法修改列表选项'))
+      return
+    }
+    if (open.ids.some(id => liveDoc.nodes[id] && isEffectivelyLocked(liveDoc, id, liveParents))) {
+      setError(formatError('所选图层包含已锁定图层，无法修改列表选项'))
       return
     }
     const validation = sketchListOptionsError(value)
@@ -144,8 +177,15 @@ export function SketchListOptionsDialog({ editor }: { editor: Editor }) {
     }
     try {
       const applied = applySketchListOptions(editor, open.ids, value)
-      if (!applied && (editor.readOnly || editor.lastChangeOutcome === 'rejected')) {
-        setError(formatError(editor.readOnlyMessage || '无法修改列表选项'))
+      if (!applied && editor.lastChangeOutcome !== 'unchanged') {
+        const message = editor.readOnly
+          ? (editor.readOnlyMessage || '当前文档为只读，无法修改列表选项')
+          : (editor.state.busy || editor.interactionActive)
+            ? '请先结束当前编辑'
+            : (editor.lastChangeOutcome === 'rejected'
+                ? (editor.readOnlyMessage || '无法修改列表选项')
+                : '无法修改列表选项')
+        setError(formatError(message))
         return
       }
       setOpen(null)

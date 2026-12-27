@@ -253,7 +253,7 @@ test('#6548 Sketch stack linked padding cache also reconciles after Undo', async
   await act(async () => { root?.render(<Harness />) })
   const linkBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Link padding values"]')
   await act(async () => { linkBtn?.click() })
-  expect(editor.state.doc.nodes[stack.id].layout?.padding).toEqual([10, 10, 10, 10])
+  expect(editor.state.doc.nodes[stack.id].layout?.padding).toEqual([20, 20, 20, 20])
   expect(getSketchPaddingState(editor, stack.id, editor.state.doc.nodes[stack.id].layout)).toEqual({
     individual: false,
     link: true,

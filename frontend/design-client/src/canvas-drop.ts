@@ -89,11 +89,11 @@ function insideSiblingMask(doc: DesignDocument, parents: ParentMap, id: string, 
 /** Frame-local geometry handles rotation. The optional gesture index avoids a
  * full scene walk on every pointermove; it never caches camera-space pixels. */
 export function canvasDropFrame(doc: DesignDocument, page: string, roots: readonly string[], point: Point, force = false, index?: CanvasDropIndex,
-  { pruneClippedRoots = false, allowOversize = false, detachedRoot, retainMembership = false, moveStart, sourceDoc, ignoreAutoLayout = false }: { pruneClippedRoots?: boolean; allowOversize?: boolean; detachedRoot?: DesignNode; retainMembership?: boolean; moveStart?: Point; sourceDoc?: DesignDocument; ignoreAutoLayout?: boolean } = {}): string | undefined {
+  { pruneClippedRoots = false, allowOversize = false, detachedRoot, retainMembership = false, moveStart, sourceDoc, ignoreAutoLayout = false, uiMode: explicitUiMode }: { pruneClippedRoots?: boolean; allowOversize?: boolean; detachedRoot?: DesignNode; retainMembership?: boolean; moveStart?: Point; sourceDoc?: DesignDocument; ignoreAutoLayout?: boolean; uiMode?: UiMode } = {}): string | undefined {
   const gesture = index?.document === doc.id && index.page === page ? index : undefined
   const indexed = gesture ?? createCanvasDropIndex(doc, page)
   const moving=new Set(roots),parents=indexed.parents
-  const uiMode = interfacePreference.getSnapshot().uiMode
+  const uiMode = explicitUiMode ?? interfacePreference.getSnapshot().uiMode
   // An unpublished stroke uses page coordinates. Resolve just that root
   // directly so a pointer release never has to copy the document node map.
   const rootNode = (id: string) => detachedRoot?.id === id ? detachedRoot : doc.nodes[id]
@@ -196,6 +196,7 @@ export function canvasDropFrame(doc: DesignDocument, page: string, roots: readon
       if (checkStructure && !canReparentRoots(doc, n.id, roots, parents)) continue
       if (!insideSiblingMask(doc, parents, n.id, point) ||
           entry.ancestors.some(id => !insideSiblingMask(doc, parents, id, point))) continue
+      if (entry.ancestors.some(id => doc.nodes[id]?.clip && !kernelFillWorld(doc.nodes[id], point, worldMatrix(doc, id, parents), 1))) continue
       const { inv } = target
       let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity
       let valid = true
@@ -238,19 +239,32 @@ export function moveStructureChanged(shown: DesignDocument, live: DesignDocument
   }
   return false
 }
-export function containingFrame(doc: DesignDocument,id:string,parents:ParentMap=allParents(doc)):string|undefined {
-  for(let at=parents.get(id);at&&doc.nodes[at];at=parents.get(at))if(['frame','section'].includes(doc.nodes[at].kind))return at
+export function containingFrame(doc: DesignDocument, id: string, parents: ParentMap = allParents(doc)): string | undefined {
+  const visited = new Set<string>([id])
+  for (let at = parents.get(id); at && doc.nodes[at]; at = parents.get(at)) {
+    if (visited.has(at)) return undefined
+    visited.add(at)
+    if (['frame', 'section'].includes(doc.nodes[at].kind)) return at
+  }
+  return undefined
 }
 /** A canvas move edits a member of a group/boolean in that container. Crossing
  * an enclosing frame must not silently extract it and append it above siblings.
  * Explicit forced placement and dragging a whole container still use frame drops. */
-export function canvasMoveKeepsContainer(doc:DesignDocument,id:string,force:boolean,parents:ParentMap):boolean {
-  const parent=doc.nodes[parents.get(id)!]
-  if (!parent || parent.kind==='frame' || parent.kind==='section') return false
+export function canvasMoveKeepsContainer(
+  doc: DesignDocument,
+  id: string,
+  force: boolean,
+  parents: ParentMap,
+  uiMode: UiMode = interfacePreference.getSnapshot().uiMode,
+): boolean {
+  const parentId = parents.get(id)
+  const parent = parentId ? doc.nodes[parentId] : undefined
+  if (!parent || parent.kind === 'frame' || parent.kind === 'section') return false
   if (!force) return true
   // Sketch deep-select (⌘-drag) edits a member in place. Boolean operands and
   // mask-group members cannot be extracted without destroying their container.
-  if (interfacePreference.getSnapshot().uiMode !== 'sketch') return false
+  if (uiMode !== 'sketch') return false
   return !!parent.booleanOperation || !!owningSiblingMask(doc, parent.id, id)
 }
 /** In Figma mode, dragging in-flow children of a stack or grid
@@ -324,6 +338,7 @@ export type InsideParentFrameOptions = {
 export function insideParentFrame(doc: DesignDocument, selection: string | readonly string[], point: Point,
   parents: ParentMap = allParents(doc), options?: InsideParentFrameOptions): boolean {
   const ids = typeof selection === 'string' ? [selection] : selection
+  if (!ids.length) return false
   if (options && !options.duplicating && !options.preserveParent && options.uiMode === 'figma' && options.page && ids.length) {
     const platform = shortcutPlatform()
     if (options.event && !options.moveFromAnywhere && ignoreAutoLayoutDragChord(options.event, platform, options.uiMode)) {
@@ -336,7 +351,7 @@ export function insideParentFrame(doc: DesignDocument, selection: string | reado
     }
     if (force && ids.length === 1 && insideParentFrame(doc, ids, point, parents)) {
       const currentFrame = containingFrame(doc, ids[0], parents)
-      const forcedTarget = canvasDropFrame(doc, options.page, ids, point, true, undefined, { allowOversize: true, retainMembership: true })
+      const forcedTarget = canvasDropFrame(doc, options.page, ids, point, true, undefined, { allowOversize: true, retainMembership: true, uiMode: options.uiMode })
       if (forcedTarget && forcedTarget !== currentFrame) return false
     }
   }
@@ -376,7 +391,11 @@ export function autoLayoutInsertionParent(
     const selected = doc.nodes[selection[0]]
     if (selected && interactivePath(doc, page, selected.id, false, parents).length) {
       const path: string[] = []
-      for (let at: string | undefined = selected.id; at && doc.nodes[at]; at = parents.get(at)) path.push(at)
+      const seen = new Set<string>()
+      for (let at: string | undefined = selected.id; at && doc.nodes[at] && !seen.has(at); at = parents.get(at)) {
+        seen.add(at)
+        path.push(at)
+      }
       if (!path.some(id => doc.nodes[id]?.instance || doc.nodes[id]?.instanceOrigin))
         for (const id of path) {
           const target = eligible(id)
@@ -385,7 +404,9 @@ export function autoLayoutInsertionParent(
     }
   }
   const frame = canvasDropFrame(doc, page, [], point, false, undefined, { pruneClippedRoots: true })
-  for (let at: string | undefined = frame; at && doc.nodes[at]; at = parents.get(at)) {
+  const seenFrame = new Set<string>()
+  for (let at: string | undefined = frame; at && doc.nodes[at] && !seenFrame.has(at); at = parents.get(at)) {
+    seenFrame.add(at)
     const target = eligible(at)
     if (target) return target
   }

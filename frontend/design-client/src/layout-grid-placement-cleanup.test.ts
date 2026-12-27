@@ -119,7 +119,7 @@ test('restoreCanvasDropSizing clears grid placement on a free destination', () =
   expect(restored).not.toHaveProperty('justifySelf')
 })
 
-test('restoreCanvasDropSizing clears stale grid placement without parked sizing on a free destination', () => {
+test('restoreCanvasDropSizing clears stale grid placement and non-layout sizing without parked sizing on a free destination', () => {
   const { doc, grid, child } = gridChildFixture()
   const dropped = structuredClone(doc)
   dropped.nodes[grid.id].children = []
@@ -127,7 +127,8 @@ test('restoreCanvasDropSizing clears stale grid placement without parked sizing 
 
   restoreCanvasDropSizing(dropped, new Map(), [child.id], true)
   const restored = dropped.nodes[child.id].sizing
-  expect(restored?.width).toBe('fill')
+  expect(restored?.width).toBe('fixed')
+  expect(restored?.absolute).toBe(false)
   expect(restored).toMatchObject({ columnSpan: 1, rowSpan: 1 })
   expect(restored).not.toHaveProperty('columnStart')
   expect(restored).not.toHaveProperty('rowStart')

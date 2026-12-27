@@ -1,4 +1,5 @@
 import { cloneValue } from './draft'
+import { interfacePreference, type InterfaceLocale } from './interface-preference'
 import { readSketchNodeBinding } from './sketch-node-bindings'
 import type { Editor } from './engine'
 import { allParents } from './geometry'
@@ -96,11 +97,18 @@ export function applyNodeSizing(
   for (const key of ['alignSelf', 'justifySelf'] as const) {
     if (node.sizing && !Object.hasOwn(node.sizing, key) && !Object.hasOwn(patch, key)) Reflect.deleteProperty(next, key)
   }
+  // Switching to absolute positioning detaches the node from flow/grid tracks:
+  // pin flow-only axes to fixed and clear grid placement consistently with absoluteSizing().
+  if (next.absolute) {
+    if (next.width === 'fill' || next.width === 'relative') next.width = 'fixed'
+    if (next.height === 'fill' || next.height === 'relative') next.height = 'fixed'
+    clearGridPlacement(next)
+  }
   // Any non-relative axis must not keep an orphan ratio that later locks the
   // schema floor, alters Sketch export, or overrides authored sizing (#4620).
   if (next.width !== 'relative') delete next.widthRatio
   if (next.height !== 'relative') delete next.heightRatio
-  if (node.kind === 'text' && patch.width !== undefined && options.wrapText !== false) {
+  if (node.kind === 'text' && (patch.width !== undefined || (next.absolute && node.sizing?.width !== next.width)) && options.wrapText !== false) {
     applyWholeTextStyle(node, { wrap: next.width !== 'hug' })
   }
   node.sizing = next
@@ -181,6 +189,11 @@ export function notifySizingFixed(editor: Editor, notice: SizingNotice | undefin
   })
 }
 
+const RESPONSIVE_SIZING_LABEL: Record<InterfaceLocale, string> = {
+  'zh-CN': '修改响应式尺寸',
+  en: 'Change Responsive Sizing',
+}
+
 /** Canvas Alt/Option+double-click edge/corner Fill for an in-flow child.
  * Setting both width and height from a corner handle commits atomically. */
 export function fillFlowAxes(
@@ -194,10 +207,11 @@ export function fillFlowAxes(
   const patch: Partial<Sizing> = {}
   for (const axis of axes) patch[axis] = 'fill'
   const notices: SizingNotice[] = []
+  const { locale } = interfacePreference.getSnapshot()
   editor.updateProperties([id], (node, doc) => {
     const notice = applyNodeSizing(doc, node, patch, { figma, parentId })
     if (notice) notices.push(notice)
-  }, '修改响应式尺寸')
+  }, RESPONSIVE_SIZING_LABEL[locale])
   notifySizingFixed(editor, notices[0])
 }
 
@@ -334,18 +348,24 @@ export function hoistVariantSetLayoutSizing(
     } else if (parentNode.layout?.mode === 'grid') {
       const flowMembers = members.filter(member => !member.sizing?.absolute)
       if (flowMembers.length > 0) {
-        const maxColSpan = Math.max(1, ...flowMembers.map(member => member.sizing?.columnSpan ?? 1))
-        const maxRowSpan = Math.max(1, ...flowMembers.map(member => member.sizing?.rowSpan ?? 1))
+        const safeSpan = (value: number | undefined): number =>
+          typeof value === 'number' && Number.isFinite(value) ? Math.max(1, Math.floor(value)) : 1
+        const maxColSpan = Math.max(1, ...flowMembers.map(member => safeSpan(member.sizing?.columnSpan)))
+        const maxRowSpan = Math.max(1, ...flowMembers.map(member => safeSpan(member.sizing?.rowSpan)))
         const allFillW = flowMembers.every(member => member.sizing?.width === 'fill')
         const allFillH = flowMembers.every(member => member.sizing?.height === 'fill')
         const single = flowMembers.length === 1 ? flowMembers[0].sizing : undefined
+        const validColStart = typeof single?.columnStart === 'number' && Number.isFinite(single.columnStart) && single.columnStart >= 1
+          ? Math.floor(single.columnStart) : undefined
+        const validRowStart = typeof single?.rowStart === 'number' && Number.isFinite(single.rowStart) && single.rowStart >= 1
+          ? Math.floor(single.rowStart) : undefined
         if (
           allFillW ||
           allFillH ||
           maxColSpan > 1 ||
           maxRowSpan > 1 ||
-          single?.columnStart !== undefined ||
-          single?.rowStart !== undefined ||
+          validColStart !== undefined ||
+          validRowStart !== undefined ||
           single?.alignSelf !== undefined ||
           single?.justifySelf !== undefined
         ) {
@@ -356,8 +376,8 @@ export function hoistVariantSetLayoutSizing(
             columnSpan: maxColSpan,
             rowSpan: maxRowSpan,
           }
-          if (single?.columnStart !== undefined) next.columnStart = single.columnStart
-          if (single?.rowStart !== undefined) next.rowStart = single.rowStart
+          if (validColStart !== undefined) next.columnStart = validColStart
+          if (validRowStart !== undefined) next.rowStart = validRowStart
           if (single?.alignSelf !== undefined) next.alignSelf = single.alignSelf
           if (single?.justifySelf !== undefined) next.justifySelf = single.justifySelf
           set.sizing = next
@@ -515,7 +535,7 @@ export function restoreCanvasDropSizing(
 ) {
   const absoluteIds = absolute ? new Set(placed) : undefined
   const parents = allParents(doc)
-  for (const id of new Set([...restore.keys(), ...(absoluteIds ?? [])])) {
+  for (const id of new Set([...restore.keys(), ...placed])) {
     const node = doc.nodes[id]
     if (!node) continue
     const parent = doc.nodes[parents.get(id) ?? '']
@@ -523,11 +543,17 @@ export function restoreCanvasDropSizing(
     const saved = restore.get(id)
     if (!hasLayout) {
       if (!restore.has(id)) {
-        // A free canvas cannot consume grid child placement; clear any stale
-        // placement even when this layer brought no parked flow sizing.
+        // A free canvas cannot consume flow, absolute, orphan-ratio, or grid
+        // placement sizing; strip incompatible fields even without parked state.
         if (node.sizing) {
-          const cleaned = { ...node.sizing }
-          if (clearGridPlacement(cleaned)) node.sizing = cleaned
+          if (supportsFreeRelativeParent(parent) && (node.sizing.width === 'relative' || node.sizing.height === 'relative')) {
+            const next = relativeSizingForParent(doc, node, parent, node.sizing)
+            clearGridPlacement(next)
+            node.sizing = next
+          } else {
+            const cleaned = clearNonLayoutSizing(node.sizing)
+            if (cleaned) node.sizing = cleaned
+          }
         }
         continue
       }
