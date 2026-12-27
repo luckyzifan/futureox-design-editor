@@ -6,7 +6,7 @@
 /// `#RRGGBB` is opaque. `#RRGGBBAA` is opaque only when the alpha byte is 255.
 /// Any other spelling is not treated as an opaque screenshot source.
 pub fn color_fully_opaque(color: &str, opacity: f64) -> bool {
-    if !opacity.is_finite() || opacity < 1. - 1e-9 {
+    if !opacity.is_finite() || opacity < 1. - 1e-9 || opacity > 1. + 1e-9 {
         return false;
     }
     let digits = match color.strip_prefix('#') {
@@ -89,6 +89,17 @@ fn clip_rect(subject: &[(f64, f64)], rect: (f64, f64, f64, f64)) -> Vec<(f64, f6
     clip_edge(&top, |p| p.1 <= bottom, |a, b| intersect_y(a, b, bottom))
 }
 
+fn valid_rect(rect: (f64, f64, f64, f64)) -> bool {
+    rect.0.is_finite()
+        && rect.1.is_finite()
+        && rect.2.is_finite()
+        && rect.3.is_finite()
+        && rect.2 > 0.
+        && rect.3 > 0.
+        && (rect.0 + rect.2).is_finite()
+        && (rect.1 + rect.3).is_finite()
+}
+
 /// Source pixels that land inside `viewport` after `degrees` around `center`
 /// are exactly `source ∩ inverse(viewport)`. A screenshot crop supplies the
 /// rotation only when it contains that whole set.
@@ -99,7 +110,7 @@ pub fn screenshot_rotation_supplies(
     degrees: f64,
     viewport: (f64, f64, f64, f64),
 ) -> bool {
-    if source.2 <= 0. || source.3 <= 0. || crop.2 <= 0. || crop.3 <= 0. || viewport.2 <= 0. || viewport.3 <= 0. {
+    if !valid_rect(source) || !valid_rect(crop) || !valid_rect(viewport) {
         return false;
     }
     let Some(preimage) = rotate_quad(rect_corners(viewport), center, -degrees) else {
@@ -124,13 +135,19 @@ fn rect_corners(rect: (f64, f64, f64, f64)) -> Quad {
 }
 
 fn rotate_quad(corners: Quad, center: (f64, f64), degrees: f64) -> Option<Quad> {
-    if !center.0.is_finite() || !center.1.is_finite() || !degrees.is_finite()
+    if !center.0.is_finite()
+        || !center.1.is_finite()
+        || !degrees.is_finite()
         || corners.iter().any(|(x, y)| !x.is_finite() || !y.is_finite())
     {
         return None;
     }
     let basis = degrees.to_radians().sin_cos();
-    Some(corners.map(|point| rotate_with_basis(point, center, basis)))
+    let rotated = corners.map(|point| rotate_with_basis(point, center, basis));
+    rotated
+        .iter()
+        .all(|(x, y)| x.is_finite() && y.is_finite())
+        .then_some(rotated)
 }
 
 fn edges_cross(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> bool {
@@ -222,14 +239,14 @@ pub fn rotation_source_preview_allowed_iter(
     others: impl Iterator<Item = (f64, f64, f64, f64)>,
 ) -> bool {
     let paint_opaque = if image {
-        opacity.is_finite() && opacity >= 1. - 1e-9
+        opacity.is_finite() && opacity >= 1. - 1e-9 && opacity <= 1. + 1e-9
     } else {
         color_fully_opaque(color, opacity)
     };
     if backdrop || effects || strokes || !paint_opaque {
         return false;
     }
-    if source.2 <= 0. || source.3 <= 0. {
+    if !valid_rect(source) {
         return false;
     }
     let mut obstacles = others.filter(|other| other.2 > 0. && other.3 > 0.).peekable();
@@ -241,6 +258,9 @@ pub fn rotation_source_preview_allowed_iter(
     let Some(original) = rotate_quad(corners, center, 0.) else { return false };
     let Some(turned) = rotate_quad(corners, center, degrees) else { return false };
     !obstacles.any(|other| {
+        if !valid_rect(other) {
+            return true;
+        }
         let other_corners = rect_corners(other);
         quad_hits_rect(&original, other, &other_corners)
             || quad_hits_rect(&turned, other, &other_corners)
@@ -323,5 +343,41 @@ mod tests {
         assert!(!rotation_source_preview_allowed("#ffffff", 0.4, true, false, false, false, source, center, degrees, &[]));
         // A neighbor in front of the rotated footprint blocks the redraw.
         assert!(!rotation_source_preview_allowed("#ff0000", 1., false, false, false, false, source, center, degrees, &[(40., 40., 20., 20.)]));
+    }
+
+    #[test]
+    fn non_finite_rects_and_out_of_range_opacity_fail_closed() {
+        let valid = (0., 0., 40., 20.);
+        assert!(!color_fully_opaque("#ff0000", 2.0));
+        assert!(!color_fully_opaque("#ff0000", f64::INFINITY));
+        assert!(!color_fully_opaque("#ff0000", f64::NAN));
+        assert!(!rotation_source_preview_allowed(
+            "#ff0000", 2.0, true, false, false, false, valid, (20., 10.), 15., &[],
+        ));
+
+        // screenshot_rotation_supplies must reject NaN/inf source, crop, or viewport.
+        assert!(!screenshot_rotation_supplies(
+            (f64::NAN, 0., f64::NAN, 20.), valid, (20., 10.), 0., valid,
+        ));
+        assert!(!screenshot_rotation_supplies(
+            valid, (0., 0., f64::NAN, 20.), (20., 10.), 0., (500., 500., 20., 20.),
+        ));
+        assert!(!screenshot_rotation_supplies(
+            valid, valid, (20., 10.), 0., (0., 0., f64::NAN, 20.),
+        ));
+
+        // rotation_source_preview_allowed must reject NaN source and non-finite positive-area obstacles.
+        assert!(!rotation_source_preview_allowed(
+            "#ff0000", 1., false, false, false, false,
+            (f64::NAN, f64::NAN, f64::NAN, f64::NAN), (0., 0.), 0., &[],
+        ));
+        assert!(!rotation_source_preview_allowed(
+            "#ff0000", 1., false, false, false, false,
+            valid, (20., 10.), 10., &[(f64::NAN, 0.0, 10.0, 10.0)],
+        ));
+        assert!(!rotation_source_preview_allowed(
+            "#ff0000", 1., false, false, false, false,
+            valid, (20., 10.), 10., &[(0.0, 0.0, f64::INFINITY, 10.0)],
+        ));
     }
 }

@@ -75,6 +75,34 @@ const FLAG_COSTLY_OVERVIEW: u32 = 1 << 24;
 const FLAG_OVERVIEW_IS_COLD: u32 = 1 << 25;
 const FLAG_OUTWARD_KNOWN: u32 = 1 << 27;
 
+const VALID_FLAGS_MASK: u32 = FLAG_MOVING
+    | FLAG_CONTINUOUS
+    | FLAG_ZOOMING_IN
+    | FLAG_PANNED
+    | FLAG_TRANSLATED
+    | FLAG_TRANSLATION_FOLLOW
+    | FLAG_FIRST_NATIVE
+    | FLAG_HAS_STRIP
+    | FLAG_STRIP_CACHED
+    | FLAG_PASTEBOARD
+    | FLAG_CPU_ONLY
+    | FLAG_RESIDENTS_COVER
+    | FLAG_HAS_BACKING
+    | FLAG_OUTWARD_COVER
+    | FLAG_MATERIAL
+    | FLAG_PREFETCH_NOT_READY
+    | FLAG_OVERVIEW_MODE
+    | FLAG_PIPELINE
+    | FLAG_EXACT_LATTICE
+    | FLAG_CAN_BUILD_STRIP
+    | FLAG_STRIP_MEASURED
+    | FLAG_OVERVIEW_SUPPLIED
+    | FLAG_PREFETCH_SUPPLIED
+    | FLAG_OVERVIEW_READY
+    | FLAG_COSTLY_OVERVIEW
+    | FLAG_OVERVIEW_IS_COLD
+    | FLAG_OUTWARD_KNOWN;
+
 const NEED_INPUT: u32 = 1 << 31;
 
 #[derive(Clone, Copy)]
@@ -152,6 +180,22 @@ fn large_source(flags: u32, nodes: u32, width: f64, height: f64) -> bool {
         || (height.is_finite() && height >= 8000.0)
 }
 
+fn stop_empty() -> u32 {
+    pack(
+        GATE_STOP,
+        COHORT_NONE,
+        0,
+        0,
+        TRACE_STOP_EMPTY,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+    )
+}
+
 /// Select the next source-refine task. A word with bit 31 set asks for one
 /// missing fact (kind in bits 5–7) and is not a final schedule.
 pub fn select_packed(
@@ -168,13 +212,31 @@ pub fn select_packed(
     source_width: f64,
     source_height: f64,
 ) -> u32 {
+    // Fail closed on unknown/reserved flag bits or invalid scalar inputs
+    // without setting any resource-release bit.
+    if flags & !VALID_FLAGS_MASK != 0 {
+        return stop_empty();
+    }
+    let Some(exact) = missing_count(exact_missing) else {
+        return stop_empty();
+    };
+    if !raster_scale.is_finite()
+        || raster_scale <= 0.0
+        || !optional_delay_ms.is_finite()
+        || optional_delay_ms < 0.0
+        || !source_width.is_finite()
+        || source_width < 0.0
+        || !source_height.is_finite()
+        || source_height < 0.0
+    {
+        return stop_empty();
+    }
     let moving = flag(flags, FLAG_MOVING);
     let continuous = flag(flags, FLAG_CONTINUOUS);
     let zooming_in = flag(flags, FLAG_ZOOMING_IN);
     let first_native = flag(flags, FLAG_FIRST_NATIVE);
     let has_backing = flag(flags, FLAG_HAS_BACKING);
-    let exact = missing_count(exact_missing);
-    let exact_known_zero = exact == Some(0);
+    let exact_known_zero = exact == 0;
     let quiet = !moving && !continuous && exact_known_zero;
     let bootstrap = !has_backing && !first_native;
     let quiet_allowed = quiet || bootstrap;
@@ -258,7 +320,8 @@ pub fn select_packed(
             return ask(ASK_OVERVIEW_WARM);
         }
     }
-    let overview_count = if flag(flags, FLAG_OVERVIEW_SUPPLIED) {
+    let overview_allowed = cold || warm;
+    let overview_count = if overview_allowed && flag(flags, FLAG_OVERVIEW_SUPPLIED) {
         overview_candidates
     } else {
         0
@@ -324,7 +387,7 @@ pub fn select_packed(
         || optional
         || (flag(flags, FLAG_MATERIAL) && moving && zooming_in && continuous);
     let consumes_cold =
-        flag(flags, FLAG_OVERVIEW_IS_COLD) && overview_count > 0 && cohort == COHORT_OVERVIEW;
+        cold && flag(flags, FLAG_OVERVIEW_IS_COLD) && overview_count > 0 && cohort == COHORT_OVERVIEW;
     pack(
         GATE_SCHEDULE,
         cohort,
@@ -828,5 +891,127 @@ mod tests {
         let word = resolve(inward, false, None, 0, 0);
         assert_eq!(batch(word), 2);
         assert!(word & (1 << 27) != 0);
+    }
+
+    #[test]
+    fn select_packed_fails_closed_on_invalid_scalars_and_unknown_flags() {
+        // Non-positive / non-finite raster_scale must never produce a settled 8-tile batch.
+        for bad_scale in [0.0, -1.0, f64::NEG_INFINITY, f64::INFINITY, f64::NAN] {
+            let mut input = facts();
+            input.flags |= FLAG_OVERVIEW_MODE;
+            input.exact_missing = 4.0;
+            input.raster_scale = bad_scale;
+            let word = resolve(input, false, None, 0, 0);
+            no_release(word);
+            assert_eq!(gate(word), GATE_STOP, "scale={bad_scale}");
+            assert_eq!(cohort(word), COHORT_NONE, "scale={bad_scale}");
+            assert_eq!(batch(word), 0, "scale={bad_scale}");
+        }
+
+        // Non-finite or negative optional_delay_ms must fail closed rather than bypass defer.
+        for bad_delay in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN, -1.0] {
+            let mut input = facts();
+            input.exact_missing = 0.0;
+            input.optional_delay_ms = bad_delay;
+            input.flags |= FLAG_OVERVIEW_READY | FLAG_OVERVIEW_SUPPLIED;
+            input.overview_candidates = 4;
+            let word = resolve(input, false, None, 4, 4);
+            no_release(word);
+            assert_eq!(gate(word), GATE_STOP, "delay={bad_delay}");
+            assert_eq!(cohort(word), COHORT_NONE, "delay={bad_delay}");
+            assert_eq!(batch(word), 0, "delay={bad_delay}");
+        }
+
+        // Invalid exact_missing values must never schedule COHORT_EXACT.
+        for bad_exact in [f64::NAN, -1.0, 0.5, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut input = facts();
+            input.exact_missing = bad_exact;
+            let word = resolve(input, false, None, 0, 0);
+            no_release(word);
+            assert_eq!(gate(word), GATE_STOP, "exact={bad_exact}");
+            assert_eq!(cohort(word), COHORT_NONE, "exact={bad_exact}");
+            assert_eq!(batch(word), 0, "exact={bad_exact}");
+        }
+
+        // Unknown/reserved flag bits fail closed just like admit_packed.
+        for unknown_bit in [1u32 << 26, 1 << 28, 1 << 29, 1 << 30, 1 << 31] {
+            let mut input = facts();
+            input.flags |= unknown_bit;
+            input.exact_missing = 4.0;
+            let word = select_packed(
+                input.flags,
+                input.exact_missing,
+                0,
+                0,
+                0.0,
+                1.0,
+                0,
+                4,
+                1,
+                20,
+                2000.0,
+                2000.0,
+            );
+            no_release(word);
+            assert_eq!(kind(word), None, "bit={unknown_bit:#x}");
+            assert_eq!(gate(word), GATE_STOP, "bit={unknown_bit:#x}");
+            assert_eq!(cohort(word), COHORT_NONE, "bit={unknown_bit:#x}");
+            assert_eq!(batch(word), 0, "bit={unknown_bit:#x}");
+        }
+    }
+
+    #[test]
+    fn moving_costly_overview_never_schedules_overview_even_when_supplied() {
+        let mut input = facts();
+        input.exact_missing = 0.0;
+        input.flags |= FLAG_MOVING
+            | FLAG_COSTLY_OVERVIEW
+            | FLAG_OVERVIEW_SUPPLIED
+            | FLAG_OVERVIEW_READY
+            | FLAG_PREFETCH_SUPPLIED;
+        input.overview_candidates = 6;
+        input.prefetch_missing = 0;
+        let word = select_packed(
+            input.flags,
+            input.exact_missing,
+            input.overview_candidates,
+            input.prefetch_missing,
+            0.0,
+            1.0,
+            4,
+            4,
+            1,
+            4000,
+            12000.0,
+            12000.0,
+        );
+        no_release(word);
+        assert_ne!(cohort(word), COHORT_OVERVIEW);
+        assert_eq!(gate(word), GATE_STOP);
+        assert_eq!(batch(word), 0);
+
+        // Settled with COSTLY_OVERVIEW and no cold eligibility also refuses warm overview.
+        let mut costly_settled = facts();
+        costly_settled.exact_missing = 0.0;
+        costly_settled.flags |=
+            FLAG_COSTLY_OVERVIEW | FLAG_OVERVIEW_SUPPLIED | FLAG_OVERVIEW_READY | FLAG_PREFETCH_SUPPLIED;
+        costly_settled.overview_candidates = 6;
+        costly_settled.cold_budget = 0;
+        let settled_word = select_packed(
+            costly_settled.flags,
+            costly_settled.exact_missing,
+            costly_settled.overview_candidates,
+            0,
+            0.0,
+            1.0,
+            4,
+            4,
+            0,
+            20,
+            2000.0,
+            2000.0,
+        );
+        no_release(settled_word);
+        assert_ne!(cohort(settled_word), COHORT_OVERVIEW);
     }
 }

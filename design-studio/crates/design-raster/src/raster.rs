@@ -20,16 +20,19 @@ impl Mask {
 
     #[inline]
     pub fn row_slice(&self, y: i32, origin_x: i32, len: usize) -> Option<&[f32]> {
-        if len == 0 {
-            return Some(&[]);
-        }
+        let right = self.rect.checked_right()?;
+        let bottom = self.rect.checked_bottom()?;
         let end_x = i64::from(origin_x).checked_add(len as i64)?;
         if y < self.rect.y
-            || y >= self.rect.bottom()
+            || y >= bottom
             || i64::from(origin_x) < i64::from(self.rect.x)
-            || end_x > i64::from(self.rect.right())
+            || i64::from(origin_x) >= i64::from(right)
+            || end_x > i64::from(right)
         {
             return None;
+        }
+        if len == 0 {
+            return Some(&[]);
         }
         let start = self.rect.index(origin_x, y)?;
         self.data.get(start..start + len)
@@ -44,18 +47,31 @@ pub struct SampleMasks {
     data: Arc<Vec<u8>>,
 }
 impl SampleMasks {
+    pub fn try_plane(&self, sample: usize) -> Option<SamplePlane<'_>> {
+        (sample < 4).then_some(SamplePlane {
+            masks: self,
+            sample,
+        })
+    }
     pub fn plane(&self, sample: usize) -> SamplePlane<'_> {
-        assert!(sample < 4);
         SamplePlane {
             masks: self,
             sample,
         }
     }
+    pub fn try_at(&self, sample: usize, x: i32, y: i32) -> Option<f32> {
+        if sample >= 4 {
+            return None;
+        }
+        Some(
+            self.rect
+                .index(x, y)
+                .and_then(|i| self.data.get(i).copied())
+                .map_or(0., |byte| f32::from((byte >> sample) & 1)),
+        )
+    }
     pub fn at(&self, sample: usize, x: i32, y: i32) -> f32 {
-        assert!(sample < 4);
-        self.rect
-            .index(x, y)
-            .map_or(0., |i| f32::from((self.data[i] >> sample) & 1))
+        self.try_at(sample, x, y).unwrap_or(0.)
     }
     pub fn storage_bytes(&self) -> usize {
         self.data.len()
@@ -215,7 +231,10 @@ pub fn rasterize_sample(
     even_odd: bool,
     sample: Option<usize>,
 ) -> Mask {
-    try_rasterize_sample(cs, limit, even_odd, sample).expect("Invalid raster geometry")
+    try_rasterize_sample(cs, limit, even_odd, sample).unwrap_or_else(|_| Mask {
+        rect: Rect::default(),
+        data: Vec::new(),
+    })
 }
 pub fn rasterize_sample_linear(
     cs: &[Contour],
@@ -223,10 +242,16 @@ pub fn rasterize_sample_linear(
     even_odd: bool,
     sample: Option<usize>,
 ) -> Mask {
-    try_rasterize_sample_linear(cs, limit, even_odd, sample).expect("Invalid raster geometry")
+    try_rasterize_sample_linear(cs, limit, even_odd, sample).unwrap_or_else(|_| Mask {
+        rect: Rect::default(),
+        data: Vec::new(),
+    })
 }
 pub fn rasterize(cs: &[Contour], limit: Rect, even_odd: bool) -> Mask {
-    try_rasterize(cs, limit, even_odd).expect("Invalid raster geometry")
+    try_rasterize(cs, limit, even_odd).unwrap_or_else(|_| Mask {
+        rect: Rect::default(),
+        data: Vec::new(),
+    })
 }
 pub fn try_rasterize_sample(
     cs: &[Contour],
@@ -428,91 +453,87 @@ impl RasterWorkspace {
         }
         if let Some(bounds) = crate::coverage::rectangle(cs) {
             let [x0, y0, x1, y1] = bounds;
-            let y_lo = rect.y.max(y0.floor() as i32);
-            let y_hi = rect.bottom().min(y1.ceil() as i32);
-            let x_lo = rect.x.max(x0.floor() as i32);
-            let x_hi = rect.right().min(x1.ceil() as i32);
-            // rectangle_pixel is 1 exactly when the pixel square sits inside the edges.
-            let full_y0 = y0.ceil() as i32;
-            let full_y1 = (y1 - 1.).floor() as i32;
-            let full_x0 = x0.ceil() as i32;
-            let full_x1 = (x1 - 1.).floor() as i32;
+            let rect_x = i64::from(rect.x);
+            let rect_y = i64::from(rect.y);
+            let rect_right = rect_x + i64::from(rect.w);
+            let rect_bottom = rect_y + i64::from(rect.h);
+            let y_lo = y0.floor().clamp(rect_y as f64, rect_bottom as f64) as i64;
+            let y_hi = y1.ceil().clamp(rect_y as f64, rect_bottom as f64) as i64;
+            let x_lo = x0.floor().clamp(rect_x as f64, rect_right as f64) as i64;
+            let x_hi = x1.ceil().clamp(rect_x as f64, rect_right as f64) as i64;
+            // rectangle_pixel is 1 exactly when the pixel square sits inside the edges:
+            // [x, x + 1] ⊆ [x0, x1] ⇔ x >= ceil(x0) && x < floor(x1).
+            let full_y0 = y0.ceil().clamp(rect_y as f64, rect_bottom as f64) as i64;
+            let full_y1_excl = y1.floor().clamp(rect_y as f64, rect_bottom as f64) as i64;
+            let full_x0 = x0.ceil().clamp(rect_x as f64, rect_right as f64) as i64;
+            let full_x1_excl = x1.floor().clamp(rect_x as f64, rect_right as f64) as i64;
             for y in y_lo..y_hi {
                 checkpoint()?;
-                let row = (y - rect.y) as usize * rect.w as usize;
-                let inside_y = y >= full_y0 && y <= full_y1;
-                let ix0 = if inside_y { x_lo.max(full_x0) } else { x_hi };
-                let ix1 = if inside_y {
-                    (x_hi - 1).min(full_x1)
+                let row = (y - rect_y) as usize * rect.w as usize;
+                if y >= full_y0 && y < full_y1_excl && full_x0 < full_x1_excl {
+                    let mid_lo = full_x0.clamp(x_lo, x_hi);
+                    let mid_hi = full_x1_excl.clamp(mid_lo, x_hi);
+                    for x in x_lo..mid_lo {
+                        let i = row + (x - rect_x) as usize;
+                        mask.data[i] =
+                            crate::coverage::rectangle_pixel(bounds, x as f64, y as f64) as f32;
+                    }
+                    if mid_lo < mid_hi {
+                        let i0 = row + (mid_lo - rect_x) as usize;
+                        mask.data[i0..i0 + (mid_hi - mid_lo) as usize].fill(1.);
+                    }
+                    for x in mid_hi..x_hi {
+                        let i = row + (x - rect_x) as usize;
+                        mask.data[i] =
+                            crate::coverage::rectangle_pixel(bounds, x as f64, y as f64) as f32;
+                    }
                 } else {
-                    x_lo - 1
-                };
-                for x in x_lo..ix0.max(x_lo).min(x_hi) {
-                    let i = row + (x - rect.x) as usize;
-                    mask.data[i] =
-                        crate::coverage::rectangle_pixel(bounds, x as f64, y as f64) as f32;
-                }
-                if ix1 >= ix0 && ix0 >= x_lo && ix1 < x_hi {
-                    let i0 = row + (ix0 - rect.x) as usize;
-                    mask.data[i0..i0 + (ix1 - ix0 + 1) as usize].fill(1.);
-                }
-                for x in (ix1 + 1).max(x_lo)..x_hi {
-                    let i = row + (x - rect.x) as usize;
-                    mask.data[i] =
-                        crate::coverage::rectangle_pixel(bounds, x as f64, y as f64) as f32;
+                    for x in x_lo..x_hi {
+                        let i = row + (x - rect_x) as usize;
+                        mask.data[i] =
+                            crate::coverage::rectangle_pixel(bounds, x as f64, y as f64) as f32;
+                    }
                 }
             }
             return Ok(mask);
         }
         let width = rect.w as usize;
+        let rect_x = i64::from(rect.x);
+        let rect_right = rect_x + i64::from(rect.w);
         let mut dirty_min = usize::MAX;
         let mut dirty_max = 0usize;
         self.area_spans(cs, rect, even_odd, |row, left, right| {
             let row_base = (row / 8) as usize * width;
-            let x_min = rect.x;
-            let x_max = rect.right();
-            let mut start = left.floor() as i32;
-            let mut end = right.ceil() as i32;
-            if start < x_min {
-                start = x_min;
-            }
-            if end > x_max {
-                end = x_max;
-            }
+            let start = left.floor().clamp(rect_x as f64, rect_right as f64) as i64;
+            let end = right.ceil().clamp(rect_x as f64, rect_right as f64) as i64;
             if start < end {
-                let s_idx = row_base + (start - rect.x) as usize;
-                let e_idx = row_base + (end - rect.x) as usize;
+                let s_idx = row_base + (start - rect_x) as usize;
+                let e_idx = row_base + (end - rect_x) as usize;
                 dirty_min = dirty_min.min(s_idx);
                 dirty_max = dirty_max.max(e_idx);
             }
             // A pixel square is covered exactly when left <= px and px + 1 <= right.
-            let mut full_lo = left.ceil() as i32;
-            let mut full_hi = (right - 1.).floor() as i32;
-            if full_lo < x_min {
-                full_lo = x_min;
-            }
-            if full_hi >= x_max {
-                full_hi = x_max - 1;
-            }
+            let full_lo = left.ceil().clamp(start as f64, end as f64) as i64;
+            let full_hi_excl = right.floor().clamp(full_lo as f64, end as f64) as i64;
             let mut px = start;
             while px < end && px < full_lo {
                 let coverage =
-                    (right.min(f64::from(px) + 1.) - left.max(f64::from(px))).max(0.) / 8.;
-                mask.data[row_base + (px - rect.x) as usize] += coverage as f32;
+                    (right.min(px as f64 + 1.) - left.max(px as f64)).max(0.) / 8.;
+                mask.data[row_base + (px - rect_x) as usize] += coverage as f32;
                 px += 1;
             }
-            if full_lo <= full_hi && full_lo < end && full_hi >= start {
-                let i0 = row_base + (full_lo - rect.x) as usize;
-                let count = (full_hi - full_lo + 1) as usize;
+            if full_lo < full_hi_excl {
+                let i0 = row_base + (full_lo - rect_x) as usize;
+                let count = (full_hi_excl - full_lo) as usize;
                 for sample in &mut mask.data[i0..i0 + count] {
                     *sample += 0.125;
                 }
-                px = full_hi + 1;
+                px = full_hi_excl;
             }
             while px < end {
                 let coverage =
-                    (right.min(f64::from(px) + 1.) - left.max(f64::from(px))).max(0.) / 8.;
-                mask.data[row_base + (px - rect.x) as usize] += coverage as f32;
+                    (right.min(px as f64 + 1.) - left.max(px as f64)).max(0.) / 8.;
+                mask.data[row_base + (px - rect_x) as usize] += coverage as f32;
                 px += 1;
             }
             Ok(true)
@@ -804,5 +825,60 @@ mod coverage_quantize_tests {
                 "{value:?}"
             );
         }
+    }
+
+    #[test]
+    fn area_rectangle_extreme_coords_mask_row_slice_and_safe_sample_queries_do_not_panic() {
+        use super::*;
+        // Partial vertical coverage row with x0 = i32::MIN and extreme min bound must not underflow.
+        let x0 = f64::from(i32::MIN);
+        let contour = Contour {
+            closed: true,
+            points: vec![
+                Point::new(x0, 0.25),
+                Point::new(4.0, 0.25),
+                Point::new(4.0, 0.75),
+                Point::new(x0, 0.75),
+            ],
+        };
+        let limit = Rect::new(0, 0, 4, 1);
+        let mask = try_rasterize(&[contour], limit, false).expect("extreme-left rectangle");
+        assert_eq!(mask.rect, limit);
+        for x in 0..4 {
+            assert!((mask.data[x] - 0.5).abs() < 1e-6, "x={x} val={}", mask.data[x]);
+        }
+
+        // Mask::row_slice with len == 0 still checks bounds inside self.rect, including at i32::MIN.
+        let min_mask = Mask {
+            rect: Rect::new(i32::MIN, 0, 4, 1),
+            data: vec![0.5; 4],
+        };
+        assert_eq!(min_mask.row_slice(999_999, 999_999, 0), None);
+        assert_eq!(min_mask.row_slice(0, i32::MIN + 4, 0), None);
+        assert_eq!(min_mask.row_slice(0, i32::MIN, 0), Some(&[][..]));
+        assert_eq!(min_mask.row_slice(0, i32::MIN, 4), Some(&[0.5; 4][..]));
+
+        // SampleMasks::at / plane and try_at / try_plane fail closed without panicking.
+        let samples = RasterWorkspace::default()
+            .samples(&[], Rect::new(0, 0, 2, 2), false)
+            .unwrap();
+        assert_eq!(samples.at(4, 0, 0), 0.0);
+        assert_eq!(samples.try_at(4, 0, 0), None);
+        assert!(samples.try_plane(4).is_none());
+        assert_eq!(samples.plane(4).at(0, 0), 0.0);
+        assert!(samples.try_plane(0).is_some());
+
+        // Public rasterize fails closed to empty Mask on non-finite contours without panicking.
+        let bad = Contour {
+            closed: true,
+            points: vec![
+                Point::new(f64::NAN, 0.),
+                Point::new(10., 0.),
+                Point::new(10., 10.),
+            ],
+        };
+        assert!(try_rasterize(&[bad.clone()], Rect::new(0, 0, 10, 10), false).is_err());
+        let empty = rasterize(&[bad], Rect::new(0, 0, 10, 10), false);
+        assert!(empty.rect.empty() && empty.data.is_empty());
     }
 }

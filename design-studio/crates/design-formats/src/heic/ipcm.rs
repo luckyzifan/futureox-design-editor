@@ -44,12 +44,9 @@ pub fn decode_ipcm(bytes: &[u8]) -> Result<DecodedHeic, String> {
     {
         return Err("HEIC image dimensions exceed the supported 8192px / 16M pixel budget".into());
     }
-    let icc = find_box(&ipco_children, b"colr").and_then(|colr| {
-        if colr.len() > 4 && (&colr[0..4] == b"prof" || &colr[0..4] == b"rICC") {
-            Some(colr[4..].to_vec())
-        } else {
-            None
-        }
+    let icc = ipco_children.iter().find_map(|(kind, colr)| {
+        (kind == b"colr" && colr.len() > 4 && (&colr[0..4] == b"prof" || &colr[0..4] == b"rICC"))
+            .then(|| colr[4..].to_vec())
     });
     let mdat = find_box(&top, b"mdat").ok_or("HEIC file is missing mdat box")?;
     let nals = parse_length_prefixed_nals(mdat)?;
@@ -155,7 +152,11 @@ fn unescape_rbsp(ebsp: &[u8]) -> Result<Cow<'_, [u8]>, String> {
             continue;
         }
         out.push(byte);
-        zeros = if byte == 0 { zeros + 1 } else { 0 };
+        zeros = if byte == 0 {
+            zeros.saturating_add(1).min(2)
+        } else {
+            0
+        };
         i += 1;
     }
     Ok(Cow::Owned(out))
@@ -461,26 +462,38 @@ impl BitWriter {
         self.write(u32::from(value), 1);
     }
 
-    pub fn write_ue(&mut self, value: u32) {
-        let code = u64::from(value) + 1;
+    fn write_ue_u64(&mut self, value: u64) {
+        let code = value.checked_add(1).expect("exp-golomb code overflow");
         let zeros = 63 - code.leading_zeros();
-        if zeros > 0 {
-            self.write(0, zeros);
+        let mut remaining_zeros = zeros;
+        while remaining_zeros > 0 {
+            let chunk = remaining_zeros.min(32);
+            self.write(0, chunk);
+            remaining_zeros -= chunk;
         }
         let width = zeros + 1;
-        assert!(width <= 32, "exp-golomb {value} is wider than 32 bits");
-        self.write(code as u32, width);
+        if width <= 32 {
+            self.write(code as u32, width);
+        } else {
+            let high_bits = width - 32;
+            self.write((code >> 32) as u32, high_bits);
+            self.write(code as u32, 32);
+        }
+    }
+
+    pub fn write_ue(&mut self, value: u32) {
+        self.write_ue_u64(u64::from(value));
     }
 
     pub fn write_se(&mut self, value: i32) {
         let mapped = if value > 0 {
-            (value as u32) * 2 - 1
+            u64::from(value as u32) * 2 - 1
         } else if value < 0 {
-            value.unsigned_abs() * 2
+            u64::from(value.unsigned_abs()) * 2
         } else {
             0
         };
-        self.write_ue(mapped);
+        self.write_ue_u64(mapped);
     }
 
     pub fn write_bytes(&mut self, data: &[u8]) {
@@ -590,3 +603,132 @@ const LPS_NEXT: [u8; 64] = [
     21, 22, 22, 23, 24, 24, 25, 26, 26, 27, 27, 28, 29, 29, 30, 30, 30, 31, 32, 32, 33, 33, 33, 34,
     34, 35, 35, 35, 36, 36, 36, 37, 37, 37, 38, 38, 63,
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read_ue_from_bits(bytes: &[u8], bit_offset: usize) -> u64 {
+        let bit_at = |idx: usize| -> u64 {
+            let byte = bytes[idx / 8];
+            u64::from((byte >> (7 - (idx % 8))) & 1)
+        };
+        let mut pos = bit_offset;
+        let mut zeros = 0u32;
+        while bit_at(pos) == 0 {
+            zeros += 1;
+            pos += 1;
+        }
+        let mut code = 0u64;
+        for _ in 0..=zeros {
+            code = (code << 1) | bit_at(pos);
+            pos += 1;
+        }
+        code - 1
+    }
+
+    fn decode_se(code_num: u64) -> i64 {
+        if code_num == 0 {
+            0
+        } else if code_num % 2 == 1 {
+            ((code_num + 1) / 2) as i64
+        } else {
+            -((code_num / 2) as i64)
+        }
+    }
+
+    #[test]
+    fn bit_writer_write_se_and_write_ue_handle_extremes_without_overflow() {
+        for pad in 0..8u32 {
+            for value in [i32::MIN, i32::MIN + 1, -1, 0, 1, i32::MAX - 1, i32::MAX] {
+                let mut writer = BitWriter::with_capacity(16);
+                if pad > 0 {
+                    writer.write((1u32 << pad) - 1, pad);
+                }
+                writer.write_se(value);
+                writer.byte_alignment();
+                let bytes = writer.into_bytes();
+                let decoded = decode_se(read_ue_from_bits(&bytes, pad as usize));
+                assert_eq!(decoded, i64::from(value), "pad={pad} value={value}");
+            }
+            for value in [0u32, 1, 255, u32::MAX - 1, u32::MAX] {
+                let mut writer = BitWriter::with_capacity(16);
+                if pad > 0 {
+                    writer.write((1u32 << pad) - 1, pad);
+                }
+                writer.write_ue(value);
+                writer.byte_alignment();
+                let bytes = writer.into_bytes();
+                let decoded = read_ue_from_bits(&bytes, pad as usize);
+                assert_eq!(decoded, u64::from(value), "pad={pad} value={value}");
+            }
+        }
+        let mut w_min = BitWriter::with_capacity(16);
+        w_min.write_se(i32::MIN);
+        w_min.byte_alignment();
+        let mut w_zero = BitWriter::with_capacity(16);
+        w_zero.write_se(0);
+        w_zero.byte_alignment();
+        assert_ne!(w_min.into_bytes(), w_zero.into_bytes());
+    }
+
+    #[test]
+    fn unescape_rbsp_handles_long_zero_runs_without_u8_overflow() {
+        let mut ebsp = vec![19u8 << 1, 1];
+        ebsp.extend([0u8, 0, 3, 1]);
+        ebsp.extend(std::iter::repeat_n(0u8, 300));
+        ebsp.extend([3u8, 0xaa]);
+        let rbsp = unescape_rbsp(&ebsp).expect("long zero run must not overflow");
+        assert_eq!(&rbsp[..3], &[0, 0, 1]);
+        assert_eq!(rbsp.len(), 3 + 300 + 1);
+        assert_eq!(*rbsp.last().unwrap(), 0xaa);
+    }
+
+    #[cfg(feature = "heic-export")]
+    #[test]
+    fn decode_ipcm_preserves_icc_when_nclx_colr_precedes_prof_colr() {
+        let mut icc = vec![0u8; 128];
+        icc[16..20].copy_from_slice(b"RGB ");
+        icc[36..40].copy_from_slice(b"acsp");
+        icc[64..72].copy_from_slice(b"TEST-ICC");
+        let rgba = [255u8, 64, 32, 255, 16, 128, 200, 180, 10, 20, 30, 255, 40, 50, 60, 255];
+        let encoded = super::super::encode(&rgba, 2, 2, &icc, 1).expect("encode heic");
+
+        // Build a valid `nclx` colr box (19 bytes: 4 len + 4 "colr" + 4 "nclx" + 7 payload)
+        // and inject it right before the existing `prof` colr box inside `ipco`, updating
+        // enclosing box sizes (`ipco`, `iprp`, `meta`).
+        let mut nclx = Vec::new();
+        nclx.extend_from_slice(&19u32.to_be_bytes());
+        nclx.extend_from_slice(b"colr");
+        nclx.extend_from_slice(b"nclx");
+        nclx.extend_from_slice(&[0, 1, 0, 13, 0, 0, 0x80]);
+
+        let prof_pos = encoded
+            .windows(8)
+            .position(|w| w == b"colrprof")
+            .expect("encoded colr prof box")
+            - 4;
+        let mut dual = Vec::with_capacity(encoded.len() + nclx.len());
+        dual.extend_from_slice(&encoded[..prof_pos]);
+        dual.extend_from_slice(&nclx);
+        dual.extend_from_slice(&encoded[prof_pos..]);
+
+        // Patch sizes of enclosing `meta`, `iprp`, and `ipco` boxes by +nclx.len().
+        let delta = nclx.len() as u32;
+        for kind in [b"meta", b"iprp", b"ipco"] {
+            let pos = dual
+                .windows(4)
+                .position(|w| w == kind)
+                .expect("enclosing box")
+                - 4;
+            let old = u32::from_be_bytes(dual[pos..pos + 4].try_into().unwrap());
+            dual[pos..pos + 4].copy_from_slice(&(old + delta).to_be_bytes());
+        }
+
+        let decoded = decode_ipcm(&dual).expect("decode dual colr heic");
+        assert_eq!(decoded.width, 2);
+        assert_eq!(decoded.height, 2);
+        assert_eq!(decoded.rgba, rgba);
+        assert_eq!(decoded.icc.as_deref(), Some(icc.as_slice()));
+    }
+}

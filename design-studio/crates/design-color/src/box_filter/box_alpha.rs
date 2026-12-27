@@ -439,9 +439,11 @@ fn horizontal_unit_alpha_band(
             skip,
             |at, value| {
                 dest_line[at] = value;
-                row[at].0[3] = value;
             },
         )?;
+        for (px, &val) in row.iter_mut().zip(&dest_line) {
+            px.0[3] = val;
+        }
         prev_skip = Some(skip);
     }
     Ok(())
@@ -476,16 +478,8 @@ fn vertical_unit_alpha_band(
         );
         let mut prev_skip: Option<Option<(i32, i32)>> = None;
         for c in 0..count {
-            if c > 0
-                && let Err(error) = check_unit_alpha_cancel(band.cancel, caller)
-            {
-                futureox_design_native_accel::transpose_scatter_row_slices_alpha(
-                    &dest_lines,
-                    c,
-                    rows,
-                    base,
-                );
-                return Err(error);
+            if c > 0 {
+                check_unit_alpha_cancel(band.cancel, caller)?;
             }
             let line = (start + base + c) as i32;
             let skip = scanline_core_skip(band.rect, band.solid_core, false, line, length as i32);
@@ -494,22 +488,11 @@ fn vertical_unit_alpha_band(
             {
                 continue;
             }
-            let result = {
-                let source = &source_lines[c * length..(c + 1) * length];
-                let dest = &mut dest_lines[c * length..(c + 1) * length];
-                filter_unit_alpha_line(source, band.r, band.kernel, &mut taps, skip, |at, value| {
-                    dest[at] = value;
-                })
-            };
-            if let Err(error) = result {
-                futureox_design_native_accel::transpose_scatter_row_slices_alpha(
-                    &dest_lines,
-                    c,
-                    rows,
-                    base,
-                );
-                return Err(error);
-            }
+            let source = &source_lines[c * length..(c + 1) * length];
+            let dest = &mut dest_lines[c * length..(c + 1) * length];
+            filter_unit_alpha_line(source, band.r, band.kernel, &mut taps, skip, |at, value| {
+                dest[at] = value;
+            })?;
             prev_skip = Some(skip);
         }
         futureox_design_native_accel::transpose_scatter_row_slices_alpha(
@@ -582,8 +565,12 @@ pub(super) fn box_pass_unit_alpha(
     solid_core: Option<Rect>,
 ) -> Result<(), String> {
     let rect = input.rect;
-    if r <= 0 {
+    if r <= 0 || rect.empty() {
         return Ok(());
+    }
+    // Fail closed and atomically before mutating any pixels if any alpha sample is non-finite.
+    if input.pixels.iter().any(|p| !p.0[3].is_finite()) {
+        return Err("Non-finite filter sample".into());
     }
     let (lines, len) = if horizontal {
         (rect.h as i32, rect.w as i32)
@@ -658,13 +645,21 @@ pub(super) fn box_pass_unit_alpha(
     };
     let width = rect.w as usize;
     if horizontal {
-        let mut dest_row = vec![0_f32; len as usize];
+        let row_bytes = (len as usize).saturating_mul(std::mem::size_of::<f32>());
+        let mut _dest_row_allocation = None;
+        let mut dest_row = if scratch_admitted(input, row_bytes) {
+            _dest_row_allocation = input.reserve_scratch::<f32>(len as usize)?;
+            vec![0_f32; len as usize]
+        } else {
+            Vec::new()
+        };
         let mut prev_skip: Option<Option<(i32, i32)>> = None;
         for line in 0..lines {
             crate::render_cancellation::checkpoint()?;
             let skip = scanline_core_skip(rect, solid_core, true, line, len);
             let row = line as usize * width;
-            if prev_skip == Some(skip)
+            if !dest_row.is_empty()
+                && prev_skip == Some(skip)
                 && same_unit_alpha_row(
                     &input.pixels[row..row + len as usize],
                     &source_lines[..len as usize],
@@ -690,17 +685,32 @@ pub(super) fn box_pass_unit_alpha(
                     source_lines[at] = input.pixels[row + at].0[3];
                 }
             }
-            filter_unit_alpha_line(
-                &source_lines[..len as usize],
-                r,
-                &kernel,
-                &mut taps,
-                skip,
-                |at, value| {
-                    dest_row[at] = value;
-                    input.pixels[row + at].0[3] = value;
-                },
-            )?;
+            if dest_row.is_empty() {
+                filter_unit_alpha_line(
+                    &source_lines[..len as usize],
+                    r,
+                    &kernel,
+                    &mut taps,
+                    skip,
+                    |at, value| {
+                        input.pixels[row + at].0[3] = value;
+                    },
+                )?;
+            } else {
+                filter_unit_alpha_line(
+                    &source_lines[..len as usize],
+                    r,
+                    &kernel,
+                    &mut taps,
+                    skip,
+                    |at, value| {
+                        dest_row[at] = value;
+                    },
+                )?;
+                for at in 0..len as usize {
+                    input.pixels[row + at].0[3] = dest_row[at];
+                }
+            }
             prev_skip = Some(skip);
         }
         return Ok(());
@@ -742,10 +752,7 @@ pub(super) fn box_pass_unit_alpha(
         let mut prev_skip: Option<Option<(i32, i32)>> = None;
         for c in 0..count {
             if c > 0 {
-                if let Err(error) = crate::render_cancellation::checkpoint() {
-                    scatter_unit_alpha_block(input, width, base, c, height, &dest_lines);
-                    return Err(error);
-                }
+                crate::render_cancellation::checkpoint()?;
             }
             let line = (base + c) as i32;
             let skip = scanline_core_skip(rect, solid_core, false, line, len);
@@ -754,17 +761,11 @@ pub(super) fn box_pass_unit_alpha(
             {
                 continue;
             }
-            let result = {
-                let source = &source_lines[c * height..(c + 1) * height];
-                let dest = &mut dest_lines[c * height..(c + 1) * height];
-                filter_unit_alpha_line(source, r, &kernel, &mut taps, skip, |at, value| {
-                    dest[at] = value;
-                })
-            };
-            if let Err(error) = result {
-                scatter_unit_alpha_block(input, width, base, c, height, &dest_lines);
-                return Err(error);
-            }
+            let source = &source_lines[c * height..(c + 1) * height];
+            let dest = &mut dest_lines[c * height..(c + 1) * height];
+            filter_unit_alpha_line(source, r, &kernel, &mut taps, skip, |at, value| {
+                dest[at] = value;
+            })?;
             prev_skip = Some(skip);
         }
         scatter_unit_alpha_block(input, width, base, count, height, &dest_lines);
@@ -858,6 +859,74 @@ mod tests {
                         "skip ref len={len} radius={radius} skip=({x0},{x1}) idx={i}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn serial_horizontal_unit_alpha_charges_dest_row_to_budget() {
+        let rect = crate::math::Rect::new(0, 0, 64, 4);
+        let radius = 3;
+        let surface_bytes = rect.pixels() * std::mem::size_of::<crate::blend::Pixel>();
+        let taps_bytes = (2 * radius as usize + 1) * std::mem::size_of::<f32>();
+        let one_row_bytes = rect.w as usize * std::mem::size_of::<f32>();
+
+        // Insufficient room for taps + source_lines must fail closed.
+        let too_small = crate::memory::Budget::new(surface_bytes + taps_bytes + one_row_bytes - 1);
+        let mut s_small = crate::blend::Surface::new_in(rect, &too_small).unwrap();
+        for (i, p) in s_small.pixels.iter_mut().enumerate() {
+            *p = crate::blend::Pixel([0., 0., 0., ((i * 17) % 256) as f32 / 255.]);
+        }
+        assert!(super::box_pass_unit_alpha(&mut s_small, radius, true, None).is_err());
+        assert_eq!(too_small.usage().live_bytes, surface_bytes);
+
+        // Room for taps + source_lines only falls back to streaming without allocating dest_row.
+        let tight = crate::memory::Budget::new(surface_bytes + taps_bytes + one_row_bytes);
+        let mut s_tight = crate::blend::Surface::new_in(rect, &tight).unwrap();
+        s_tight.pixels.copy_from_slice(&s_small.pixels);
+        super::box_pass_unit_alpha(&mut s_tight, radius, true, None).unwrap();
+        assert_eq!(
+            tight.usage().peak_bytes,
+            surface_bytes + taps_bytes + one_row_bytes
+        );
+        assert_eq!(tight.usage().live_bytes, surface_bytes);
+
+        // Room for taps + source_lines + dest_row reserves and accounts both row buffers.
+        let exact = crate::memory::Budget::new(surface_bytes + taps_bytes + 2 * one_row_bytes);
+        let mut s_exact = crate::blend::Surface::new_in(rect, &exact).unwrap();
+        s_exact.pixels.copy_from_slice(&s_small.pixels);
+        super::box_pass_unit_alpha(&mut s_exact, radius, true, None).unwrap();
+        assert_eq!(
+            exact.usage().peak_bytes,
+            surface_bytes + taps_bytes + 2 * one_row_bytes
+        );
+        assert_eq!(exact.usage().live_bytes, surface_bytes);
+        for (a, b) in s_tight.pixels.iter().zip(&s_exact.pixels) {
+            assert_eq!(a.0[3].to_bits(), b.0[3].to_bits());
+        }
+    }
+
+    #[test]
+    fn unit_alpha_vertical_and_horizontal_error_leaves_surface_unmutated() {
+        for (w, h, bad_col) in [(6u32, 6u32, 3usize), (12, 6, 10)] {
+            for horizontal in [false, true] {
+                let rect = crate::math::Rect::new(0, 0, w, h);
+                let mut surface = crate::blend::Surface::new(rect).unwrap();
+                for (i, p) in surface.pixels.iter_mut().enumerate() {
+                    *p = crate::blend::Pixel([0.2, 0.3, 0.4, ((i * 29 + 5) % 251) as f32 / 255.]);
+                }
+                surface.pixels[2 * w as usize + bad_col].0[3] = f32::NAN;
+                let before: Vec<[u32; 4]> =
+                    surface.pixels.iter().map(|p| p.0.map(f32::to_bits)).collect();
+
+                let err = super::box_pass_unit_alpha(&mut surface, 2, horizontal, None);
+                assert!(err.is_err(), "w={w} h={h} horizontal={horizontal}");
+                let after: Vec<[u32; 4]> =
+                    surface.pixels.iter().map(|p| p.0.map(f32::to_bits)).collect();
+                assert_eq!(
+                    after, before,
+                    "failed pass must not partially mutate surface pixels (w={w} h={h} horizontal={horizontal})"
+                );
             }
         }
     }

@@ -185,13 +185,33 @@ fn valid_list(list: &str, level: Option<u8>, allow_none: bool) -> bool {
 }
 
 fn valid_list_metadata(
+    list: &str,
+    allow_inherit: bool,
     list_start_offset: Option<u32>,
     is_first_line_of_list: Option<bool>,
     checklist_checked: Option<bool>,
 ) -> bool {
-    list_start_offset.is_none_or(|offset| (1..=100_000).contains(&offset))
-        && is_first_line_of_list.is_none_or(|value| value || !value)
-        && checklist_checked.is_none_or(|value| value || !value)
+    if !list_start_offset.is_none_or(|offset| (1..=100_000).contains(&offset)) {
+        return false;
+    }
+    match list {
+        "" if allow_inherit => !(list_start_offset.is_some() && checklist_checked.is_some()),
+        "" | "none" => {
+            list_start_offset.is_none()
+                && is_first_line_of_list.is_none()
+                && checklist_checked.is_none()
+        }
+        "ordered" => checklist_checked.is_none(),
+        "checklist" => {
+            list_start_offset.is_none() && (allow_inherit || is_first_line_of_list.is_none())
+        }
+        "bullet" => {
+            list_start_offset.is_none()
+                && checklist_checked.is_none()
+                && (allow_inherit || is_first_line_of_list.is_none())
+        }
+        _ => false,
+    }
 }
 
 impl Default for TextStyle {
@@ -301,6 +321,8 @@ impl TextParagraph {
                 && self.minimum_line_height > self.maximum_line_height)
             || !valid_list(&self.list, self.list_level, true)
             || !valid_list_metadata(
+                &self.list,
+                true,
                 self.list_start_offset,
                 self.is_first_line_of_list,
                 self.checklist_checked,
@@ -392,8 +414,25 @@ impl SketchSourceNames {
 pub const SKETCH_UI_TEXT_ID: &str = "\0sketch-ui-han-text";
 pub const SKETCH_UI_DISPLAY_ID: &str = "\0sketch-ui-han-display";
 
+fn is_host_font_id(id: &str) -> bool {
+    let Some(rest) = id.strip_prefix("\0host:") else {
+        return false;
+    };
+    let Some((hex, index)) = rest.split_once('-') else {
+        return false;
+    };
+    hex.len() == 64
+        && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && !index.is_empty()
+        && index.bytes().all(|b| b.is_ascii_digit())
+        && index.parse::<u32>().is_ok()
+}
+
 pub fn valid_font_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 128 && !matches!(id, SKETCH_UI_TEXT_ID | SKETCH_UI_DISPLAY_ID)
+    !id.is_empty()
+        && id.len() <= 128
+        && !matches!(id, SKETCH_UI_TEXT_ID | SKETCH_UI_DISPLAY_ID)
+        && (!id.chars().any(char::is_control) || is_host_font_id(id))
 }
 
 impl TextStyle {
@@ -474,6 +513,8 @@ impl TextStyle {
                 && self.list != "bullet"
                 && self.list != "ordered")
             || !valid_list_metadata(
+                &self.list,
+                false,
                 self.list_start_offset,
                 self.is_first_line_of_list,
                 self.checklist_checked,
@@ -489,7 +530,9 @@ impl TextStyle {
 fn read_run_variations<'de, D: serde::Deserializer<'de>>(
     input: D,
 ) -> Result<Option<Vec<TextVariation>>, D::Error> {
-    let axes = Vec::<TextVariation>::deserialize(input)?;
+    let Some(axes) = Option::<Vec<TextVariation>>::deserialize(input)? else {
+        return Ok(None);
+    };
     if !valid_run_variations(&axes) {
         return Err(serde::de::Error::custom(
             "Invalid font variations in text range",
@@ -515,4 +558,98 @@ pub fn valid_run_variations(axes: &[TextVariation]) -> bool {
 pub struct TextSize {
     pub width: f64,
     pub height: f64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_run_variations_accepts_explicit_null_and_rejects_invalid_axes() {
+        let with_null: TextRun =
+            serde_json::from_str(r#"{"start":0,"end":4,"fontSize":null,"variations":null}"#)
+                .expect("explicit null variations must deserialize to None");
+        assert_eq!(with_null.font_size, None);
+        assert_eq!(with_null.variations, None);
+
+        let with_axes: TextRun = serde_json::from_str(
+            r#"{"start":0,"end":4,"variations":[{"tag":"wdth","value":75.0}]}"#,
+        )
+        .expect("valid axis must deserialize");
+        assert_eq!(with_axes.variations.as_ref().map(Vec::len), Some(1));
+
+        let reserved_wght = serde_json::from_str::<TextRun>(
+            r#"{"start":0,"end":4,"variations":[{"tag":"wght","value":500.0}]}"#,
+        );
+        assert!(reserved_wght.is_err());
+    }
+
+    #[test]
+    fn valid_font_id_rejects_nul_and_control_characters() {
+        assert!(valid_font_id("default"));
+        assert!(valid_font_id("Inter-Regular"));
+        assert!(!valid_font_id(""));
+        assert!(!valid_font_id("\0"));
+        assert!(!valid_font_id("\0evil\n"));
+        assert!(!valid_font_id("\0host:not-a-digest"));
+        assert!(!valid_font_id("font\tid"));
+        assert!(!valid_font_id("font\x7fid"));
+        assert!(!valid_font_id(SKETCH_UI_TEXT_ID));
+        assert!(!valid_font_id(SKETCH_UI_DISPLAY_ID));
+        assert!(valid_font_id(&format!("\0host:{}-0", "a".repeat(64))));
+
+        let mut style = TextStyle::default();
+        style.font_id = "\0evil\n".into();
+        assert!(style.validate().is_err());
+    }
+
+    #[test]
+    fn list_metadata_is_bound_to_list_kind() {
+        let mut plain = TextStyle::default();
+        plain.list_start_offset = Some(7);
+        assert!(plain.validate().is_err());
+
+        let mut plain_checked = TextStyle::default();
+        plain_checked.checklist_checked = Some(true);
+        assert!(plain_checked.validate().is_err());
+
+        let mut plain_first = TextStyle::default();
+        plain_first.is_first_line_of_list = Some(true);
+        assert!(plain_first.validate().is_err());
+
+        let mut ordered = TextStyle::default();
+        ordered.list = "ordered".into();
+        ordered.list_start_offset = Some(7);
+        ordered.is_first_line_of_list = Some(true);
+        assert!(ordered.validate().is_ok());
+        ordered.checklist_checked = Some(true);
+        assert!(ordered.validate().is_err());
+
+        let mut checklist = TextStyle::default();
+        checklist.list = "checklist".into();
+        checklist.checklist_checked = Some(true);
+        assert!(checklist.validate().is_ok());
+        checklist.list_start_offset = Some(3);
+        assert!(checklist.validate().is_err());
+
+        let mut bullet = TextStyle::default();
+        bullet.list = "bullet".into();
+        assert!(bullet.validate().is_ok());
+        bullet.checklist_checked = Some(false);
+        assert!(bullet.validate().is_err());
+
+        let mut para_none = TextParagraph::default();
+        para_none.list = "none".into();
+        para_none.list_start_offset = Some(2);
+        assert!(para_none.validate().is_err());
+
+        let mut para_inherit_conflict = TextParagraph::default();
+        para_inherit_conflict.list_start_offset = Some(2);
+        para_inherit_conflict.checklist_checked = Some(true);
+        assert!(para_inherit_conflict.validate().is_err());
+
+        let mut para_inherit_ok = TextParagraph::default();
+        para_inherit_ok.checklist_checked = Some(true);
+        assert!(para_inherit_ok.validate().is_ok());
+    }
 }

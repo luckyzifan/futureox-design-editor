@@ -62,6 +62,15 @@ impl DirtyRects {
         if rect.2 <= 0 || rect.3 <= 0 {
             return;
         }
+        let rect = (
+            rect.0,
+            rect.1,
+            rect.0.saturating_add(rect.2).saturating_sub(rect.0),
+            rect.1.saturating_add(rect.3).saturating_sub(rect.1),
+        );
+        if rect.2 <= 0 || rect.3 <= 0 {
+            return;
+        }
         if self.rects.iter().any(|r| covers(*r, rect)) {
             return;
         }
@@ -85,24 +94,25 @@ impl DirtyRects {
     /// Bounding union of the damage, for diagnostics.
     pub fn union_device_rects(&self) -> Option<(i64, i64, i64, i64)> {
         let first = *self.rects.first()?;
-        let mut bounds = first;
+        let mut x0 = first.0;
+        let mut y0 = first.1;
+        let mut x1 = first.0.saturating_add(first.2);
+        let mut y1 = first.1.saturating_add(first.3);
         for rect in &self.rects[1..] {
-            let x1 = (bounds.0 + bounds.2).max(rect.0 + rect.2);
-            let y1 = (bounds.1 + bounds.3).max(rect.1 + rect.3);
-            bounds.0 = bounds.0.min(rect.0);
-            bounds.1 = bounds.1.min(rect.1);
-            bounds.2 = x1 - bounds.0;
-            bounds.3 = y1 - bounds.1;
+            x0 = x0.min(rect.0);
+            y0 = y0.min(rect.1);
+            x1 = x1.max(rect.0.saturating_add(rect.2));
+            y1 = y1.max(rect.1.saturating_add(rect.3));
         }
-        Some(bounds)
+        Some((x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)))
     }
 }
 
 fn covers(outer: (i64, i64, i64, i64), inner: (i64, i64, i64, i64)) -> bool {
     outer.0 <= inner.0
         && outer.1 <= inner.1
-        && outer.0 + outer.2 >= inner.0 + inner.2
-        && outer.1 + outer.3 >= inner.1 + inner.3
+        && outer.0.saturating_add(outer.2) >= inner.0.saturating_add(inner.2)
+        && outer.1.saturating_add(outer.3) >= inner.1.saturating_add(inner.3)
 }
 
 /// Subtract `hole` from `rect`, appending the remainder pieces.
@@ -111,26 +121,40 @@ fn subtract_rect(
     hole: (i64, i64, i64, i64),
     out: &mut Vec<(i64, i64, i64, i64)>,
 ) {
+    let rect_right = rect.0.saturating_add(rect.2);
+    let rect_bottom = rect.1.saturating_add(rect.3);
+    let hole_right = hole.0.saturating_add(hole.2);
+    let hole_bottom = hole.1.saturating_add(hole.3);
     let left = hole.0.max(rect.0);
     let top = hole.1.max(rect.1);
-    let right = (hole.0 + hole.2).min(rect.0 + rect.2);
-    let bottom = (hole.1 + hole.3).min(rect.1 + rect.3);
+    let right = hole_right.min(rect_right);
+    let bottom = hole_bottom.min(rect_bottom);
     if left >= right || top >= bottom {
         out.push(rect);
         return;
     }
     // Top band, bottom band, then left/right bands of the middle stripe.
     if rect.1 < top {
-        out.push((rect.0, rect.1, rect.2, top - rect.1));
+        out.push((rect.0, rect.1, rect.2, top.saturating_sub(rect.1)));
     }
-    if bottom < rect.1 + rect.3 {
-        out.push((rect.0, bottom, rect.2, rect.1 + rect.3 - bottom));
+    if bottom < rect_bottom {
+        out.push((rect.0, bottom, rect.2, rect_bottom.saturating_sub(bottom)));
     }
     if rect.0 < left {
-        out.push((rect.0, top, left - rect.0, bottom - top));
+        out.push((
+            rect.0,
+            top,
+            left.saturating_sub(rect.0),
+            bottom.saturating_sub(top),
+        ));
     }
-    if right < rect.0 + rect.2 {
-        out.push((right, top, rect.0 + rect.2 - right, bottom - top));
+    if right < rect_right {
+        out.push((
+            right,
+            top,
+            rect_right.saturating_sub(right),
+            bottom.saturating_sub(top),
+        ));
     }
 }
 
@@ -153,6 +177,14 @@ pub struct TileMipLevel {
 }
 
 impl TileMipLevel {
+    pub fn try_new(scale: f64) -> Result<Self, String> {
+        let side = f64::from(crate::tile_stack::TILE_SIZE) / scale;
+        if !scale.is_finite() || scale <= 0.0 || !side.is_finite() || side <= 0.0 {
+            return Err("Invalid tile mip scale".into());
+        }
+        Ok(Self::new(scale))
+    }
+
     pub fn new(scale: f64) -> Self {
         TileMipLevel {
             scale,
@@ -163,6 +195,14 @@ impl TileMipLevel {
             epoch: 0,
             sequence: 0,
         }
+    }
+
+    fn has_valid_scale(&self) -> bool {
+        if !self.scale.is_finite() || self.scale <= 0.0 {
+            return false;
+        }
+        let tile = f64::from(crate::tile_stack::TILE_SIZE) / self.scale;
+        tile.is_finite() && tile > 0.0
     }
 
     pub fn scale(&self) -> f64 {
@@ -208,13 +248,16 @@ impl TileMipLevel {
 
     /// World rectangle covered by a tile address at this level's scale.
     pub fn tile_world_rect(&self, address: [i32; 2]) -> [f64; 4] {
+        if !self.has_valid_scale() {
+            return [0., 0., 0., 0.];
+        }
         let tile = f64::from(crate::tile_stack::TILE_SIZE) / self.scale;
-        [
-            address[0] as f64 * tile,
-            address[1] as f64 * tile,
-            tile,
-            tile,
-        ]
+        let x = address[0] as f64 * tile;
+        let y = address[1] as f64 * tile;
+        if !x.is_finite() || !y.is_finite() {
+            return [0., 0., 0., 0.];
+        }
+        [x, y, tile, tile]
     }
 
     /// Device-pixel rectangle of a tile at this level's scale.
@@ -231,6 +274,9 @@ impl TileMipLevel {
     /// Addresses covering a world viewport at this level's scale
     /// (`raster_addresses`, world-anchored so pans re-identify tiles).
     pub fn addresses_for_world(&self, world: [f64; 4]) -> Result<Vec<[i32; 2]>, String> {
+        if !self.has_valid_scale() {
+            return Err("Invalid tile mip scale".into());
+        }
         raster_addresses(world, self.scale, LEVEL_TILE_LIMIT, [0., 0.])
     }
 
@@ -238,6 +284,9 @@ impl TileMipLevel {
     /// device pixels. `None` when it cannot be bounded (the caller must then
     /// treat every tile as touched).
     fn world_device_rect(&self, world: [f64; 4]) -> Option<(i64, i64, i64, i64)> {
+        if !self.has_valid_scale() {
+            return None;
+        }
         let values = [
             (world[0] * self.scale).floor(),
             (world[1] * self.scale).floor(),
@@ -396,8 +445,16 @@ impl TileMipLevel {
             }
             let x0 = rect.0.div_euclid(side);
             let y0 = rect.1.div_euclid(side);
-            let x1 = (rect.0 + rect.2 - 1).div_euclid(side);
-            let y1 = (rect.1 + rect.3 - 1).div_euclid(side);
+            let x1 = rect
+                .0
+                .saturating_add(rect.2)
+                .saturating_sub(1)
+                .div_euclid(side);
+            let y1 = rect
+                .1
+                .saturating_add(rect.3)
+                .saturating_sub(1)
+                .div_euclid(side);
             for y in y0..=y1 {
                 let Ok(ty) = i32::try_from(y) else { continue };
                 for x in x0..=x1 {
@@ -409,7 +466,7 @@ impl TileMipLevel {
         addresses
     }
 
-    /// Count visible addresses already holding content at (at least)
+    /// Count visible addresses already holding complete content at (at least)
     /// `content_revision`.
     pub(crate) fn count_existing_tiles_for_addresses(
         &self,
@@ -422,6 +479,7 @@ impl TileMipLevel {
                 self.tiles
                     .get(*address)
                     .is_some_and(|t| t.content_revision >= content_revision)
+                    && self.tile_is_complete(address)
             })
             .count()
     }
@@ -444,12 +502,20 @@ impl TileMipLevel {
     }
 
     /// Store a freshly rasterised tile and `subtractDirtyRect:` its extent.
+    /// Ignores stale commits that would regress a resident tile to an older revision.
     pub fn commit_tile(
         &mut self,
         address: [i32; 2],
         surface: RasterSurface,
         content_revision: u64,
     ) {
+        if self
+            .tiles
+            .get(&address)
+            .is_some_and(|entry| content_revision < entry.content_revision)
+        {
+            return;
+        }
         let device = self.tile_device_rect(address);
         self.insert_tile(address, surface, content_revision);
         self.dirty.subtract(device);
@@ -490,13 +556,16 @@ impl TileMipLevel {
         let painted = (tile.0 + local.0, tile.1 + local.1, local.2, local.3);
         let whole_tile = local.0 == 0 && local.1 == 0 && local.2 >= tile.2 && local.3 >= tile.3;
         if self.tiles.contains_key(&address) {
-            if !whole_tile {
-                let revision = self.tiles[&address].content_revision;
-                if revision < content_revision {
-                    return Err(format!(
-                        "Tile {address:?} had stale content {revision} and cannot take a partial paint for {content_revision}"
-                    ));
-                }
+            let revision = self.tiles[&address].content_revision;
+            if content_revision < revision {
+                return Err(format!(
+                    "Tile {address:?} already has newer content {revision} and cannot regress to {content_revision}"
+                ));
+            }
+            if !whole_tile && revision < content_revision {
+                return Err(format!(
+                    "Tile {address:?} had stale content {revision} and cannot take a partial paint for {content_revision}"
+                ));
             }
             let entry = self.tiles.get_mut(&address).expect("checked resident");
             entry.surface.replace_region(
@@ -592,7 +661,24 @@ impl TileMipLevel {
         let Some(previous) = revision.checked_sub(1) else {
             return;
         };
+        if !self.has_valid_scale() {
+            return;
+        }
         let tile_world_side = f64::from(crate::tile_stack::TILE_SIZE) / self.scale;
+        if !tile_world_side.is_finite() || tile_world_side <= 0.0 {
+            return;
+        }
+        // Fail closed: any non-finite, negative-extent, or overflowing damage
+        // rect conservatively treats every tile as damaged.
+        if damage.iter().any(|rect| {
+            !rect.iter().all(|v| v.is_finite())
+                || rect[2] < 0.0
+                || rect[3] < 0.0
+                || !(rect[0] + rect[2]).is_finite()
+                || !(rect[1] + rect[3]).is_finite()
+        }) {
+            return;
+        }
         for entry in self.tiles.values_mut() {
             if entry.content_revision != previous {
                 continue;
@@ -601,10 +687,17 @@ impl TileMipLevel {
                 entry.address[0] as f64 * tile_world_side,
                 entry.address[1] as f64 * tile_world_side,
             );
+            let x1 = x + tile_world_side;
+            let y1 = y + tile_world_side;
+            if ![x, y, x1, y1].iter().all(|v| v.is_finite()) {
+                continue;
+            }
             let touched = damage.iter().any(|rect| {
-                rect[0] < x + tile_world_side
+                rect[2] > 0.0
+                    && rect[3] > 0.0
+                    && rect[0] < x1
                     && x < rect[0] + rect[2]
-                    && rect[1] < y + tile_world_side
+                    && rect[1] < y1
                     && y < rect[1] + rect[3]
             });
             if !touched {
@@ -623,23 +716,26 @@ impl TileMipLevel {
 }
 
 fn intersects(a: (i64, i64, i64, i64), b: (i64, i64, i64, i64)) -> bool {
-    a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3
+    a.0 < b.0.saturating_add(b.2)
+        && b.0 < a.0.saturating_add(a.2)
+        && a.1 < b.1.saturating_add(b.3)
+        && b.1 < a.1.saturating_add(a.3)
 }
 
 fn intersect(a: (i64, i64, i64, i64), b: (i64, i64, i64, i64)) -> Option<(i64, i64, i64, i64)> {
     let x0 = a.0.max(b.0);
     let y0 = a.1.max(b.1);
-    let x1 = (a.0 + a.2).min(b.0 + b.2);
-    let y1 = (a.1 + a.3).min(b.1 + b.3);
-    (x1 > x0 && y1 > y0).then_some((x0, y0, x1 - x0, y1 - y0))
+    let x1 = a.0.saturating_add(a.2).min(b.0.saturating_add(b.2));
+    let y1 = a.1.saturating_add(a.3).min(b.1.saturating_add(b.3));
+    (x1 > x0 && y1 > y0).then_some((x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)))
 }
 
 fn union(a: (i64, i64, i64, i64), b: (i64, i64, i64, i64)) -> (i64, i64, i64, i64) {
     let x0 = a.0.min(b.0);
     let y0 = a.1.min(b.1);
-    let x1 = (a.0 + a.2).max(b.0 + b.2);
-    let y1 = (a.1 + a.3).max(b.1 + b.3);
-    (x0, y0, x1 - x0, y1 - y0)
+    let x1 = a.0.saturating_add(a.2).max(b.0.saturating_add(b.2));
+    let y1 = a.1.saturating_add(a.3).max(b.1.saturating_add(b.3));
+    (x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0))
 }
 
 #[cfg(test)]
@@ -827,5 +923,82 @@ mod tests {
         level.commit_tile([1, 0], surface(1), 3);
         level.retire_tiles_below(2);
         assert_eq!(level.resident_addresses(), vec![[1, 0]]);
+    }
+
+    #[test]
+    fn invalid_scale_and_non_finite_damage_fail_closed() {
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(TileMipLevel::try_new(bad).is_err());
+            let mut lvl = TileMipLevel::new(bad);
+            assert_eq!(lvl.tile_world_rect([0, 0]), [0.0; 4]);
+            assert!(lvl.addresses_for_world([0., 0., 512., 512.]).is_err());
+            lvl.commit_tile([0, 0], surface(1), 1);
+            lvl.restamp_outside_damage(&[[0., 0., 10., 10.]], 2);
+            assert_eq!(
+                lvl.tile(&[0, 0]).unwrap().content_revision,
+                1,
+                "bad scale={bad} must not advance revision"
+            );
+        }
+
+        // NaN damage rect must fail closed (treat all tiles as damaged).
+        let mut lvl = TileMipLevel::try_new(1.0).unwrap();
+        lvl.commit_tile([0, 0], surface(1), 1);
+        lvl.commit_tile([1, 0], surface(1), 1);
+        lvl.restamp_outside_damage(&[[f64::NAN, 0.0, 100.0, 100.0]], 2);
+        assert_eq!(lvl.tile(&[0, 0]).unwrap().content_revision, 1);
+        assert_eq!(lvl.tile(&[1, 0]).unwrap().content_revision, 1);
+    }
+
+    #[test]
+    fn stale_revision_cannot_overwrite_newer_tile_and_partial_tiles_are_not_counted_complete() {
+        let mut lvl = level();
+        lvl.commit_tile([0, 0], surface(9), 5);
+        // Late revision 3 partial paint must be rejected without mutating pixels or revision.
+        let err = lvl.commit_painted_region(
+            [0, 0],
+            None,
+            3,
+            (0, 0, 8, 8),
+            &vec![1u8; 8 * 8 * 4],
+            8 * 4,
+        );
+        assert!(err.is_err());
+        assert_eq!(lvl.tile(&[0, 0]).unwrap().content_revision, 5);
+        assert_eq!(lvl.tile(&[0, 0]).unwrap().surface.bytes()[0], 9);
+
+        // Late revision 3 whole-tile commit must not regress revision 5 either.
+        lvl.commit_tile([0, 0], surface(2), 3);
+        assert_eq!(lvl.tile(&[0, 0]).unwrap().content_revision, 5);
+        assert_eq!(lvl.tile(&[0, 0]).unwrap().surface.bytes()[0], 9);
+
+        // Partially painted tile [1, 0] must not be counted by count_existing_tiles_for_visible_rect.
+        lvl.commit_painted_region(
+            [1, 0],
+            Some(surface(0)),
+            5,
+            (0, 0, 8, 8),
+            &vec![7u8; 8 * 8 * 4],
+            8 * 4,
+        )
+        .unwrap();
+        assert!(!lvl.tile_is_complete(&[1, 0]));
+        assert_eq!(
+            lvl.count_existing_tiles_for_visible_rect([0., 0., 1024., 512.], 5)
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn dirty_rects_handle_near_i64_max_coordinates_without_overflow() {
+        let mut dirty = DirtyRects::default();
+        dirty.add((i64::MAX - 10, 0, 100, 100));
+        dirty.add((i64::MAX - 20, 0, 50, 100));
+        let bounds = dirty.union_device_rects().expect("non-empty dirty union");
+        assert_eq!(bounds, (i64::MAX - 20, 0, 20, 100));
+        dirty.subtract((i64::MAX - 15, 0, 100, 100));
+        let remaining = dirty.union_device_rects().expect("left sliver remains");
+        assert_eq!(remaining, (i64::MAX - 20, 0, 5, 100));
     }
 }

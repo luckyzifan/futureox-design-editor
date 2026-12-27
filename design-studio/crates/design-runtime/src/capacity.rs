@@ -182,7 +182,11 @@ pub fn document_byte_limit() -> usize {
 }
 /// Expanded FD values are separately accounted before allocating references.
 pub fn expanded_value_limit() -> usize {
-    (memory_budget_bytes() / 4) as usize
+    if source_storage_scope() {
+        usize::MAX
+    } else {
+        (memory_budget_bytes() / 4) as usize
+    }
 }
 /// A model node owns considerably more memory than a small JSON field. This is
 /// resource admission, not a product node quota; exact serialized bytes are also checked.
@@ -223,7 +227,7 @@ pub fn document_font_count_limit() -> usize {
     scaled_usize(32, 32 * MIB, 512)
 }
 pub fn document_font_bytes_limit() -> usize {
-    scaled_usize(20 * MIB, 24, 256 * MIB)
+    scaled_usize(20 * MIB, 48, 256 * MIB).min(document_font_total_bytes_limit())
 }
 pub fn document_font_total_bytes_limit() -> usize {
     scaled_usize(24 * MIB, 32, 1024 * MIB)
@@ -232,7 +236,7 @@ pub fn host_font_count_limit() -> usize {
     scaled_usize(16, 64 * MIB, 256)
 }
 pub fn host_font_bytes_limit() -> usize {
-    document_font_bytes_limit()
+    document_font_bytes_limit().min(host_font_total_bytes_limit())
 }
 pub fn host_font_total_bytes_limit() -> usize {
     scaled_usize(64 * MIB, 8, 1024 * MIB)
@@ -306,7 +310,7 @@ pub fn pdf_import_font_limit() -> usize {
     scaled_usize(31, 64 * MIB, 512)
 }
 pub fn pdf_import_font_bytes_limit() -> usize {
-    document_font_bytes_limit()
+    document_font_bytes_limit().min(pdf_import_total_font_bytes_limit())
 }
 pub fn pdf_import_total_font_bytes_limit() -> usize {
     scaled_usize(22 * MIB, 32, 1024 * MIB)
@@ -363,7 +367,10 @@ pub fn delta_head_cache_limit() -> usize {
     scaled_usize(128 * MIB, 8, 1024 * MIB)
 }
 pub fn base64_input_limit(decoded_bytes: usize) -> usize {
-    decoded_bytes.div_ceil(3).saturating_mul(4)
+    decoded_bytes
+        .div_ceil(3)
+        .checked_mul(4)
+        .unwrap_or(usize::MAX & !3)
 }
 pub fn native_source_storage() -> bool {
     source_storage_scope()
@@ -652,8 +659,77 @@ mod tests {
         assert_eq!(pdf_import_font_limit() as u64, read("CAPACITY_LIMIT_FONTS"));
         assert_eq!(gpu_cache_tiles_limit() as u64, read("CAPACITY_LIMIT_TILES"));
         assert!(document_font_total_bytes_limit() >= 24 * 1024 * 1024);
+        assert!(document_font_bytes_limit() <= document_font_total_bytes_limit());
+        assert!(host_font_bytes_limit() <= host_font_total_bytes_limit());
+        assert!(pdf_import_font_bytes_limit() <= pdf_import_total_font_bytes_limit());
         assert!(check_document_bytes(document_byte_limit()).is_ok());
         assert!(check_document_bytes(document_byte_limit() + 1).is_err());
+    }
+
+    #[test]
+    fn single_font_limit_never_exceeds_total_font_limit_across_desktop_budgets() {
+        const CHILD: &str = "CAPACITY_FONT_INVARIANTS_CHILD";
+        const TEST: &str =
+            "capacity::tests::single_font_limit_never_exceeds_total_font_limit_across_desktop_budgets";
+        if std::env::var_os(CHILD).is_none() {
+            for memory in [
+                512 * MIB,
+                768 * MIB,
+                1024 * MIB,
+                2 * GIB,
+                4 * GIB,
+            ] {
+                let output = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", TEST, "--nocapture"])
+                    .env(CHILD, "1")
+                    .env("CORE_DOCUMENT_MEMORY_BYTES", memory.to_string())
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "memory={memory}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            return;
+        }
+        assert!(document_font_bytes_limit() <= document_font_total_bytes_limit());
+        assert!(host_font_bytes_limit() <= host_font_total_bytes_limit());
+        assert!(pdf_import_font_bytes_limit() <= pdf_import_total_font_bytes_limit());
+    }
+
+    #[test]
+    fn expanded_value_limit_honors_source_storage_scope_and_base64_is_four_byte_aligned() {
+        let ordinary_expanded = expanded_value_limit();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            with_source_storage_scope(true, || {
+                assert_eq!(expanded_value_limit(), usize::MAX);
+                with_source_storage_scope(false, || {
+                    assert_eq!(expanded_value_limit(), ordinary_expanded);
+                });
+                assert_eq!(expanded_value_limit(), usize::MAX);
+            });
+            assert_eq!(expanded_value_limit(), ordinary_expanded);
+        }
+
+        for decoded in [
+            0usize,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            (usize::MAX / 4) * 3,
+            (usize::MAX / 4) * 3 + 1,
+            usize::MAX - 1,
+            usize::MAX,
+        ] {
+            let encoded = base64_input_limit(decoded);
+            assert_eq!(encoded % 4, 0, "decoded={decoded} encoded={encoded}");
+        }
+        assert_eq!(base64_input_limit(usize::MAX), usize::MAX & !3);
     }
 
     #[cfg(target_os = "windows")]
