@@ -8,7 +8,8 @@ import { figPresetOmissionMessage } from './file-menu-messages'
 import { sketchCompatibilityFailure, sketchExportBlockedLayers, sketchExportFailureNotice, sketchExportFailureText, sketchExportFallbackKind, sketchExportNoticeText, sketchFontConflict } from './sketch-export-failure-text'
 import { sketchBakedReadyText, sketchDedupedFontsReadyText, sketchExportPathsReadyText, sketchExportReadyBaseText, sketchImageAppearanceReadyText, sketchNoPageRasterizeError, sketchRasterizedPngText } from './sketch-compat-messages'
 import { DEFAULT_SKETCH_MESH_RASTER_SIZE, sketchExportMeshPresent, useSketchExportReview } from './SketchExportReview'
-import { figExportDiscardableRefusal, figExportFailureNotice, figExportFailureText } from './fig-export-failure-text'
+import { figExportDiscardableRefusal, figExportFailureNotice, figExportFailureText, figCompatibilityFailure } from './fig-export-failure-text'
+import { presentExportError } from './export-error-text'
 import { selectionExportTarget } from './export-metadata'
 import { Editor } from './engine'
 import { saveSingleExportBytes } from './export-delivery'
@@ -60,7 +61,14 @@ export function createExportActions({
         : await module.exportImage(request.document, request.page, format, format === 'svg' ? 1 : 2, undefined, request.signal, target)
       if (exports.publish(request, result)) { trace.result(ActionOutcome.observed); editor.notify('导出文件已生成', { key: 'exportFileReady' }) } else trace.result(ActionOutcome.cancelled, ActionReason.superseded)
     } catch (error) { trace.result(ActionOutcome.rejected, ActionReason.validation);
-      if (!request || request.isCurrent()) { desktopPet.event('error'); editor.notify(String(error)) }
+      if (!request || request.isCurrent()) {
+        desktopPet.event('error')
+        const raw = error instanceof Error ? error.message : String(error)
+        editor.notify(presentExportError(raw, zh => zh), {
+          key: 'rasterExportFailed',
+          error: presentExportError(raw, (_zh, en) => en),
+        })
+      }
     } finally { if (request) exports.finish(request) }
     } finally { trace.finish() }
   }
@@ -312,7 +320,7 @@ export function createExportActions({
       if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); notifyExportBusy(); return }
       if (prompt.kind === 'fig') {
         const { bytes, discardedFeatures, fidelityNotes, omittedPresetFormats, affectedLayers } = await exportFigRelaxedInWorker(prompt.document, request.signal, prompt.pageId)
-        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
+        if (!request.isCurrent()) { setExportRefusalChoice(null); trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
         // The strict encoder reports its first refusal. Review the entire
         // compatibility copy before writing, including any additional losses.
         setExportRefusalChoice(null)
@@ -399,10 +407,14 @@ export function createExportActions({
       }
     } catch (error) {
       trace.result(ActionOutcome.rejected, ActionReason.validation)
+      setExportRefusalChoice(null)
       if (!request || request.isCurrent()) {
-        setExportRefusalChoice(null)
-        if (prompt.kind === 'fig') notifyFigExportFailure(error)
-        else if (prompt.fallback === 'rasterize-png') await notifySketchExportFailure(error)
+        if (prompt.kind === 'fig') {
+          desktopPet.event('error')
+          editor.notify(figCompatibilityFailure(error, 'zh-CN'), {
+            key: 'figExportFailed', error: figCompatibilityFailure(error, 'en'),
+          })
+        } else if (prompt.fallback === 'rasterize-png') await notifySketchExportFailure(error)
         else {
           desktopPet.event('error')
           editor.notify(sketchCompatibilityFailure(error, 'zh-CN', prompt.document), {

@@ -15,9 +15,11 @@ fn discard_unresolved_instance_overrides(
     doc: &mut Document,
     discarded: &mut DiscardCollector,
 ) -> bool {
-    let mut to_remove: Vec<(String, Vec<String>)> = Vec::new();
-    {
-        let mut templates = HashMap::new();
+    let mut changed_any = false;
+    // Removing a broken `swapComponent` or unresolved nested swap path changes
+    // how deeper override paths resolve; iterate to a bounded fixed point.
+    for _ in 0..8 {
+        let mut bad_swaps: Vec<(String, Vec<String>)> = Vec::new();
         for (id, node) in doc.nodes.iter() {
             let Some(instance) = node.instance.as_ref() else {
                 continue;
@@ -25,46 +27,155 @@ fn discard_unresolved_instance_overrides(
             if instance.overrides.is_empty() || !doc.nodes.contains_key(&instance.component_id) {
                 continue;
             }
-            let swaps = instance_override_swaps(&instance.overrides);
-            let unresolved: Vec<String> = instance
+            let invalid: Vec<String> = instance
                 .overrides
-                .keys()
-                .filter(|path| {
-                    resolve_override_template_lazy(
-                        doc,
-                        &mut templates,
-                        &instance.component_id,
-                        path,
-                        &swaps,
-                    )
-                    .is_none()
+                .iter()
+                .filter_map(|(path, fields)| {
+                    let value = fields.get("swapComponent")?;
+                    let valid = value
+                        .as_str()
+                        .is_some_and(|target_id| doc.nodes.contains_key(target_id));
+                    (!valid).then(|| path.clone())
                 })
-                .cloned()
                 .collect();
-            if !unresolved.is_empty() {
+            if !invalid.is_empty() {
                 discarded.enter_id(id);
-                discarded.note(
-                    "discarded-unresolved-component-override",
-                    "instance.overrides",
-                );
+                for path in &invalid {
+                    discarded.note(
+                        "discarded-unresolved-component-override",
+                        &format!("instance.overrides.{path}.swapComponent"),
+                    );
+                }
                 discarded.leave();
-                to_remove.push((id.clone(), unresolved));
+                bad_swaps.push((id.clone(), invalid));
             }
         }
+        let mut changed_pass = !bad_swaps.is_empty();
+        for (id, invalid) in bad_swaps {
+            if let Some(instance) = doc
+                .nodes
+                .get_mut(&id)
+                .and_then(|node| node.instance.as_mut())
+            {
+                for path in invalid {
+                    let remove_entry = instance.overrides.get_mut(&path).is_some_and(|fields| {
+                        fields.remove("swapComponent");
+                        fields.is_empty()
+                    });
+                    if remove_entry {
+                        instance.overrides.remove(&path);
+                    }
+                }
+            }
+        }
+
+        let mut to_remove: Vec<(String, Vec<String>)> = Vec::new();
+        {
+            let mut templates = HashMap::new();
+            for (id, node) in doc.nodes.iter() {
+                let Some(instance) = node.instance.as_ref() else {
+                    continue;
+                };
+                if instance.overrides.is_empty() || !doc.nodes.contains_key(&instance.component_id) {
+                    continue;
+                }
+                let swaps = instance_override_swaps(&instance.overrides);
+                let unresolved: Vec<String> = instance
+                    .overrides
+                    .keys()
+                    .filter(|path| {
+                        resolve_override_template_lazy(
+                            doc,
+                            &mut templates,
+                            &instance.component_id,
+                            path,
+                            &swaps,
+                        )
+                        .is_none()
+                    })
+                    .cloned()
+                    .collect();
+                if !unresolved.is_empty() {
+                    discarded.enter_id(id);
+                    discarded.note(
+                        "discarded-unresolved-component-override",
+                        "instance.overrides",
+                    );
+                    discarded.leave();
+                    to_remove.push((id.clone(), unresolved));
+                }
+            }
+        }
+        if !to_remove.is_empty() {
+            changed_pass = true;
+            for (id, unresolved) in to_remove {
+                if let Some(instance) = doc
+                    .nodes
+                    .get_mut(&id)
+                    .and_then(|node| node.instance.as_mut())
+                {
+                    for path in unresolved {
+                        instance.overrides.remove(&path);
+                    }
+                }
+            }
+        }
+        if !changed_pass {
+            break;
+        }
+        changed_any = true;
     }
-    let discarded_overrides = !to_remove.is_empty();
-    for (id, unresolved) in to_remove {
+    changed_any
+}
+
+fn discard_unencodable_slot_contents(doc: &mut Document, discarded: &mut DiscardCollector) {
+    let mut to_remove: Vec<(String, Vec<String>)> = Vec::new();
+    for (id, node) in doc.nodes.iter() {
+        let Some(instance) = node.instance.as_ref() else {
+            continue;
+        };
+        if instance.slot_contents.is_empty() {
+            continue;
+        }
+        let comp = doc
+            .nodes
+            .get(&instance.component_id)
+            .and_then(|master| master.component.as_ref());
+        let bad_slots: Vec<String> = instance
+            .slot_contents
+            .iter()
+            .filter_map(|(slot_id, roots)| {
+                if roots.is_empty() {
+                    return None;
+                }
+                let valid = comp.is_some_and(|comp| comp.slots.contains_key(slot_id))
+                    && roots.iter().all(|root_id| doc.nodes.contains_key(root_id));
+                (!valid).then(|| slot_id.clone())
+            })
+            .collect();
+        if !bad_slots.is_empty() {
+            discarded.enter_id(id);
+            for slot_id in &bad_slots {
+                discarded.note(
+                    "discarded-slot-content",
+                    &format!("instance.slotContents.{slot_id}"),
+                );
+            }
+            discarded.leave();
+            to_remove.push((id.clone(), bad_slots));
+        }
+    }
+    for (id, bad_slots) in to_remove {
         if let Some(instance) = doc
             .nodes
             .get_mut(&id)
             .and_then(|node| node.instance.as_mut())
         {
-            for path in unresolved {
-                instance.overrides.remove(&path);
+            for slot_id in bad_slots {
+                instance.slot_contents.remove(&slot_id);
             }
         }
     }
-    discarded_overrides
 }
 
 fn sanitize_action(
@@ -680,7 +791,11 @@ pub(super) fn discard_fig_compat_features(
     report.leave();
     if !removed_roots.is_empty() {
         remove_node_subtrees(doc, &removed_roots);
+        // Removing connectors/whiteboards inside a component template can leave
+        // instance overrides pointing into the deleted subtree.
+        let _ = discard_unresolved_instance_overrides(doc, &mut report);
     }
+    discard_unencodable_slot_contents(doc, &mut report);
     for node in doc.nodes.values_mut() {
         report.enter_id(&node.id);
         if node.mask

@@ -162,7 +162,7 @@ function figCompatibilityReport(message: Record<string, unknown>) {
       omittedPresetFormats.some(format => typeof format !== 'string' || !/^[A-Z-]{2,12}$/.test(format)))
     throw new Error('FIG 导出兼容报告无效')
   const notes = message.fidelityNotes
-  if (notes !== undefined && (!Array.isArray(notes) || notes.length > 16 ||
+  if (notes !== undefined && (!Array.isArray(notes) || notes.length > 256 ||
       !notes.every(note => typeof note === 'string' && /^[a-z-]{1,96}$/.test(note))))
     throw new Error('FIG 导出兼容报告无效')
   const affected = message.affectedLayers === undefined ? undefined : parseFigExportAffectedLayers(message.affectedLayers)
@@ -279,7 +279,7 @@ export function exportFigRelaxedInWorker(document: DesignDocument, signal?: Abor
     const bytes = exportBytes(message, maxBytes, 'FIG')
     const report = figCompatibilityReport(message)
     const discarded = message.discardedFeatures
-    if (!Array.isArray(discarded) || discarded.length > 16 ||
+    if (!Array.isArray(discarded) || discarded.length > 256 ||
         discarded.some(note => typeof note !== 'string' || !/^[a-z-]{1,96}$/.test(note)))
       throw new Error('FIG 导出丢弃报告无效')
     return { bytes, ...report, discardedFeatures: discarded as string[] }

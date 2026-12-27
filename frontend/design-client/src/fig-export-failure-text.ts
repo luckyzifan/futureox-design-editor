@@ -1,4 +1,5 @@
 import type { InterfaceLocale } from './interface-preference'
+import { bilingual } from './sketch-compat-messages'
 
 type RefusalText = { match: RegExp; zh: (m: RegExpExecArray) => string; en: (m: RegExpExecArray) => string }
 
@@ -230,6 +231,27 @@ function firstRefusalText(entries: readonly RefusalText[], text: string, locale:
     if (match) return (locale === 'en' ? entry.en : entry.zh)(match)
   }
   return undefined
+}
+
+/** Once a `.fig` compatibility export has run, show its actual blocker without
+ * telling the user to click “Discard and continue exporting” again. */
+export function figCompatibilityFailure(error: unknown, locale: InterfaceLocale): string {
+  const raw = errorText(error)
+  const localized = figExportFailureText(error, locale)
+  const stripped = localized
+    ?.replace(/，或选择「丢弃后继续导出」[^。]*。$/, '。')
+    .replace(/；也可以选择「丢弃后继续导出」[^。]*。$/, '。')
+    .replace(/；若界面提供「丢弃后继续导出」[^。]*。$/, '。')
+    .replace(/, or choose “Discard and continue exporting”[^.]*\.$/, '.')
+    .replace(/; you can also choose “Discard and continue exporting”[^.]*\.$/, '.')
+    .replace(/; when offered, choose “Discard and continue exporting”[^.]*\.$/, '.')
+  const missingPath = /FIG cannot locate component override\s+([^\s.;]+(?:\s+[^\s.;]+)*)\.?$/i.exec(raw.trim())?.[1]?.trim()
+  const boundedPath = missingPath ? missingPath.slice(0, 128) : undefined
+  const detail = boundedPath && stripped && !stripped.includes(boundedPath)
+    ? stripped.replace(/[。.]$/, bilingual(locale, `（覆盖路径：${boundedPath}）。`, ` (override path: ${boundedPath}).`))
+    : stripped
+  const reason = detail ?? figExportFailureNotice(error, locale)
+  return bilingual(locale, '兼容副本导出失败，源文档未修改。', 'The compatibility copy failed. Your document is unchanged. ') + reason
 }
 
 /** A native `.fig` export failure must always explain itself, including
