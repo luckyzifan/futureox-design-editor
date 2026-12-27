@@ -182,8 +182,8 @@ test('Windows magnified text leaves the worker available for the next input', as
   } finally { vi.unstubAllGlobals() }
 })
 
-test.each([['win32', false, false], ['win32', true, true], ['darwin', false, true]] as const)(
-  'only Windows Sketch backdrop releases bypass the terminal preview (%s, %s)', async (host, figmaBoardPreview, terminal) => {
+test.each([['win32', false, false], ['win32', true, false], ['darwin', false, true]] as const)(
+  'Windows backdrop releases use canvas tiles in either workspace mode (%s, %s)', async (host, figmaBoardPreview, terminal) => {
     installDesktopBridge(host)
     try {
       const f = fixture('vector', { zoom: 1.35, dpr: 1.5 })
