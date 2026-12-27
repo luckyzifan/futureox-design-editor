@@ -326,6 +326,11 @@ pub(super) fn sources(
             compact_area(&mut area)?;
         }
         compact_filter(&mut filter, fxc)?;
+        // Even on a pixel-cache hit wgpu validates the area module for
+        // its vertex entry. Keep both render targets and skip dead helpers.
+        if fxc {
+            area = reachable::area_source(&area).unwrap_or(area);
+        }
     }
     Ok((sources, area, filter))
 }

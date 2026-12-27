@@ -4,6 +4,31 @@ use wgpu::util::DeviceExt;
 #[tokio::test]
 #[cfg_attr(not(feature = "hardware-tests"), ignore = "requires a real GPU")]
 async fn coverage64_matches_independent_rational_oracle() {
+    check_coverage(None).await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "requires a physical Windows DX12 adapter and an explicit CORE_GPU_PREFERENCE"]
+async fn dx12_coverage64_matches_independent_rational_oracle() {
+    let kind = match std::env::var("CORE_GPU_PREFERENCE").unwrap().as_str() {
+        "discrete" => wgpu::DeviceType::DiscreteGpu,
+        "integrated" => wgpu::DeviceType::IntegratedGpu,
+        _ => panic!("expected discrete or integrated"),
+    };
+    check_coverage(Some(kind)).await;
+}
+
+#[test]
+fn dx12_area_keeps_one_rounding_site_per_width() {
+    let area = futureox_design_gpu::dx12_shader::sources().unwrap().area;
+    let (_, width) = area.split_once("fn cvWidth(").unwrap();
+    let (width, _) = width.split_once("fn cvDifference(").unwrap();
+    assert_eq!(width.matches("cvRound128(").count(), 1);
+    naga::front::wgsl::parse_str(&area).unwrap();
+}
+
+async fn check_coverage(dx12: Option<wgpu::DeviceType>) {
     let corpus: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../testing/fixtures/design/coverage-vectors.json"
     ))
@@ -19,15 +44,17 @@ async fn coverage64_matches_independent_rational_oracle() {
                 .flat_map(|v| (v.as_u64().unwrap() as u32).to_le_bytes())
         })
         .collect();
-    let source = include_str!("../../design-gpu-packet/shaders/vector.wgsl");
-    let first = source.find("fn fixedLinear").unwrap();
-    let start = source.find("fn scaledPositive64").unwrap();
-    let end = source.find("fn paintUV").unwrap();
+    // Use the same assembled helpers as the production area fragment,
+    // stopping before the sampler and the render pass bindings.
+    let area = if dx12.is_some() {
+        futureox_design_gpu::dx12_shader::sources().unwrap().area
+    } else {
+        futureox_design_kernel::gpu::area_shader()
+    };
+    let (coverage, _) = area.split_once("fn cvBits(").unwrap();
     let shader = format!(
-        "{}\n{}\n{}\n{}",
-        &source[..first],
-        &source[start..end],
-        include_str!("../../design-gpu-packet/shaders/coverage64.wgsl"),
+        "{}\n{}",
+        coverage,
         r#"
 @group(0) @binding(0) var<storage,read> inputs:array<u32>;
 @group(0) @binding(1) var<storage,read_write> outputs:array<u32>;
@@ -40,11 +67,24 @@ async fn coverage64_matches_independent_rational_oracle() {
 }
 "#
     );
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::PRIMARY,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
-    });
-    let adapter = instance.request_adapter(&Default::default()).await.unwrap();
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    descriptor.backends = wgpu::Backends::PRIMARY;
+    #[cfg(windows)]
+    if dx12.is_some() {
+        descriptor.backends = wgpu::Backends::DX12;
+        descriptor.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
+    }
+    let instance = wgpu::Instance::new(descriptor);
+    let adapter = if let Some(kind) = dx12 {
+        instance
+            .enumerate_adapters(wgpu::Backends::DX12)
+            .await
+            .into_iter()
+            .find(|adapter| adapter.get_info().device_type == kind)
+            .expect("requested hardware adapter")
+    } else {
+        instance.request_adapter(&Default::default()).await.unwrap()
+    };
     eprintln!("Sampling adapter: {:?}", adapter.get_info());
     let (device, queue) = adapter.request_device(&Default::default()).await.unwrap();
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {

@@ -857,6 +857,31 @@ export function stageSources(source: string, groups: readonly (readonly string[]
   })
 }
 
+/** Apply the native DX12 coverage helpers to the Windows WebGPU area
+ * program. Only replace complete helpers with matching parameter and return
+ * types. An unfamiliar layout keeps the entire original program. */
+export function windowsAreaSource(source: string, overrides: string): string {
+  const expected = ['cvShl128', 'cvAdd128', 'cvSub128', 'cvWidth', 'cvAxis']
+  try {
+    const base = indexFunctions(blank(source))
+    const helpers = indexFunctions(blank(overrides))
+    if (helpers.size !== expected.length) return source
+    const edits = []
+    for (const name of expected) {
+      const from = base.get(name), to = helpers.get(name)
+      if (!from || !to || from.stage || to.stage ||
+          source.slice(from.start, from.bodyOpen) !== overrides.slice(to.start, to.bodyOpen)) return source
+      edits.push({ start: from.start, end: from.bodyClose + 1, text: overrides.slice(to.start, to.bodyClose + 1) })
+    }
+    let result = source
+    for (const edit of edits.sort((a, b) => b.start - a.start))
+      result = result.slice(0, edit.start) + edit.text + result.slice(edit.end)
+    return stageSources(result, [['areaQuad', 'areaFragment']])[0] ?? source
+  } catch {
+    return source
+  }
+}
+
 /** Specialized copies of the requested stage entries, appended to `code`.
  * Each entry binds its pipeline constants and normal `over`; one that depends
  * on neither is left out and resolved to the generic entry with its constants.
