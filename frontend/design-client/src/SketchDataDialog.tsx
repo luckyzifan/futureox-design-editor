@@ -2,9 +2,11 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import { HostFileInput } from './HostFileInput'
 import { createPortal } from 'react-dom'
 import { AppSelect } from './AppSelect'
+import { useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { isProtectedPage } from './protected-node'
 import {
   detachSketchData,
   sketchDataTargets,
@@ -39,7 +41,12 @@ export function SketchDataDialog({
   // wheel view must not re-render the dataset list. doc/selection changes
   // still publish a new snapshot.
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
+  const readOnly = useEditorReadOnly(editor)
+  const interactionActive = useSyncExternalStore(editor.subscribe, () => editor.interactionActive)
   useSyncExternalStore(subscribeSketchDataRegistry, sketchDataRegistrySnapshot, sketchDataRegistrySnapshot)
+  const mutationsBlocked = readOnly || editor.readOnly || isProtectedPage(s.doc, s.page) || s.busy || interactionActive || editor.interactionActive
+  const isMutationBlockedNow = () =>
+    editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page) || editor.state.busy || editor.interactionActive
   const datasets = listSketchDatasets(s.doc, locale)
   const dialog = useRef<HTMLElement>(null)
   const firstControl = useRef<HTMLElement>(null)
@@ -74,11 +81,11 @@ export function SketchDataDialog({
   const boundCount = useMemo(() => sketchDataTargets(editor).length, [editor, s.doc, s.page, s.selection])
 
   const handleMountDataFiles = async (files: File[], folder = false) => {
-    if (!files.length) return
+    if (!files.length || isMutationBlockedNow()) return
     const session = editor.sessionGeneration
     try {
       const mountedList = await mountLocalDataFiles(files)
-      if (editor.sessionGeneration !== session) return
+      if (editor.sessionGeneration !== session || isMutationBlockedNow()) return
       registerLocalSketchDatasets(editor, mountedList)
       const last = mountedList[mountedList.length - 1]
       if (last) setDatasetId(last.id)
@@ -93,13 +100,13 @@ export function SketchDataDialog({
   }
 
   const handleMountImages = async (files: File[], fallbackLabel: string) => {
-    if (!files.length) return
+    if (!files.length || isMutationBlockedNow()) return
     const session = editor.sessionGeneration
     try {
       const firstRel = (files[0] as File & { webkitRelativePath?: string }).webkitRelativePath
       const folderName = firstRel && firstRel.includes('/') ? firstRel.split('/')[0] : fallbackLabel
       const mounted = await mountLocalImageFiles(folderName, Array.from(files))
-      if (editor.sessionGeneration !== session) return
+      if (editor.sessionGeneration !== session || isMutationBlockedNow()) return
       registerLocalSketchDatasets(editor, [mounted])
       setDatasetId(mounted.id)
       setField('')
@@ -111,7 +118,7 @@ export function SketchDataDialog({
   }
 
   const handlePopulate = () => {
-    if (!activeDataset) return
+    if (!activeDataset || isMutationBlockedNow()) return
     try {
       if (overrideChildId) {
         const res = populateSketchDataOverride(editor, overrideChildId, {
@@ -160,6 +167,7 @@ export function SketchDataDialog({
   }
 
   const handleRefresh = () => {
+    if (isMutationBlockedNow()) return
     try {
       const res = refreshSketchData(editor, undefined, undefined, locale)
       setError('')
@@ -174,7 +182,7 @@ export function SketchDataDialog({
       className="frame-preset-backdrop"
       onPointerDown={event => {
         event.stopPropagation()
-        if (event.target === event.currentTarget) onClose()
+        if (event.target === event.currentTarget && event.button === 0 && event.isPrimary !== false) onClose()
       }}
     >
       <section
@@ -206,6 +214,7 @@ export function SketchDataDialog({
               accept=".json,.txt,image/png,image/jpeg,image/webp,image/gif,image/tiff"
               multiple
               hidden
+              disabled={mutationsBlocked}
               onFiles={files => { void handleMountDataFiles(files) }}
             />
             <HostFileInput
@@ -214,6 +223,7 @@ export function SketchDataDialog({
               multiple
               directory
               hidden
+              disabled={mutationsBlocked}
               onFiles={files => { void handleMountDataFiles(files, true) }}
             />
             <HostFileInput
@@ -221,6 +231,7 @@ export function SketchDataDialog({
               accept="image/png,image/jpeg,image/webp,image/gif,image/tiff"
               multiple
               hidden
+              disabled={mutationsBlocked}
               onFiles={files => { void handleMountImages(files, tx('本地图片组', 'Local Images')) }}
             />
             <HostFileInput
@@ -229,18 +240,19 @@ export function SketchDataDialog({
               multiple
               directory
               hidden
+              disabled={mutationsBlocked}
               onFiles={files => { void handleMountImages(files, tx('本地图片目录', 'Image Folder')) }}
             />
-            <button type="button" className="dialog-btn" onClick={() => dataFileInput.current?.click()}>
+            <button type="button" className="dialog-btn" disabled={mutationsBlocked} onClick={() => { if (!isMutationBlockedNow()) dataFileInput.current?.click() }}>
               {tx('挂载 JSON / TXT…', 'Mount JSON / TXT…')}
             </button>
-            <button type="button" className="dialog-btn" onClick={() => dataDirInput.current?.click()}>
+            <button type="button" className="dialog-btn" disabled={mutationsBlocked} onClick={() => { if (!isMutationBlockedNow()) dataDirInput.current?.click() }}>
               {tx('挂载数据目录…', 'Mount Data Folder…')}
             </button>
-            <button type="button" className="dialog-btn" onClick={() => imageFilesInput.current?.click()}>
+            <button type="button" className="dialog-btn" disabled={mutationsBlocked} onClick={() => { if (!isMutationBlockedNow()) imageFilesInput.current?.click() }}>
               {tx('挂载本地图片…', 'Mount Images…')}
             </button>
-            <button type="button" className="dialog-btn" onClick={() => imageDirInput.current?.click()}>
+            <button type="button" className="dialog-btn" disabled={mutationsBlocked} onClick={() => { if (!isMutationBlockedNow()) imageDirInput.current?.click() }}>
               {tx('挂载图片目录…', 'Mount Image Folder…')}
             </button>
           </div>
@@ -303,9 +315,9 @@ export function SketchDataDialog({
               <button
                 type="button"
                 className="dialog-btn"
-                disabled={editor.readOnly || s.busy || editor.interactionActive}
+                disabled={mutationsBlocked}
                 onClick={() => {
-                  if (editor.readOnly || editor.state.busy || editor.interactionActive) return
+                  if (isMutationBlockedNow()) return
                   try {
                     removeSketchDataset(editor, activeDataset.id)
                     setError('')
@@ -371,13 +383,14 @@ export function SketchDataDialog({
             <button
               type="button"
               className="dialog-btn"
-              disabled={boundCount === 0}
+              disabled={boundCount === 0 || mutationsBlocked}
               onClick={handleRefresh}
             >
               {s.selection.length ? tx('一键刷新数据', 'Refresh Data') : tx('刷新当前页数据', 'Refresh Page Data')}
             </button>
-            {s.selection.length > 0 && <button type="button" className="dialog-btn" disabled={!boundCount}
+            {s.selection.length > 0 && <button type="button" className="dialog-btn" disabled={!boundCount || mutationsBlocked}
               onClick={() => {
+                if (isMutationBlockedNow()) return
                 try {
                   const count = detachSketchData(editor)
                   setError('')
@@ -388,7 +401,7 @@ export function SketchDataDialog({
               type="button"
               className="dialog-btn primary"
               data-testid="sketch-data-apply"
-              disabled={!activeDataset}
+              disabled={!activeDataset || mutationsBlocked}
               onClick={handlePopulate}
             >
               {overrideChildId

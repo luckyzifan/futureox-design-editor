@@ -234,7 +234,7 @@ test('#6058 replacement dialog nested instance exposes hide-nested toggle', asyn
       new KeyboardEvent('keydown', { key: 'H', code: 'KeyH', metaKey: true, shiftKey: true, bubbles: true, cancelable: true }),
     )
   })
-  expect(hide.getAttribute('aria-pressed')).toBe('true')
+  expect(hide.getAttribute('aria-checked')).toBe('true')
 })
 
 test('#6058 insertion dialog inserts a layer style and toolbar exposes the action', async () => {

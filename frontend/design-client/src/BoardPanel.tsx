@@ -1,6 +1,8 @@
+import { useSyncExternalStore } from 'react'
 import { AppSelect } from './AppSelect'
 import { DraftInput } from './DraftInput'
 import { TextInput } from './TextEditor'
+import { useEditorPanelSlice, useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { paint, type ConnectorEndpoint, type DesignNode } from './model'
@@ -15,15 +17,22 @@ import { download } from './persistence'
 function ConnectorInspector({ editor, node }: { editor: Editor; node: DesignNode }) {
   const { locale } = useProfessionalDialogText()
   const en = locale === 'en'
+  const readOnly = useEditorReadOnly(editor)
+  const editorSlice = useEditorPanelSlice(editor, state => ({
+    doc: state.doc,
+    page: state.page,
+    busy: state.busy,
+  }))
+  const interactionActive = useSyncExternalStore(editor.subscribe, () => editor.interactionActive)
   const connector = node.connector
   if (!connector) return null
-  const doc = editor.state.doc
-  const page = doc.pages.find(item => item.id === editor.state.page)
+  const doc = editorSlice.doc
+  const page = doc.pages.find(item => item.id === editorSlice.page)
   const parents = editor.parentMap(doc)
   const protectedScope = createProtectedNodeScope(doc, parents)
   const locked = Boolean(
-    editor.readOnly || editor.state.busy ||
-    isProtectedPage(doc, editor.state.page) ||
+    readOnly || editor.readOnly || editorSlice.busy || editor.state.busy || interactionActive || editor.interactionActive ||
+    isProtectedPage(doc, editorSlice.page) ||
     protectedNodeReason(doc, node.id, protectedScope) !== null ||
     isEffectivelyLocked(doc, node.id, parents),
   )
@@ -218,15 +227,22 @@ export function BoardPanel({ editor, node, onEditSpecification }: {
   const { locale, tr } = useProfessionalDialogText()
   const en = locale === 'en'
   const specCopy = specificationText[locale]
+  const readOnly = useEditorReadOnly(editor)
+  const editorSlice = useEditorPanelSlice(editor, state => ({
+    doc: state.doc,
+    page: state.page,
+    busy: state.busy,
+  }))
+  const interactionActive = useSyncExternalStore(editor.subscribe, () => editor.interactionActive)
   const board = node.board
   if (!board && !node.connector) return null
   if (node.connector && !board) return <ConnectorInspector editor={editor} node={node} />
-  const doc = editor.state.doc
+  const doc = editorSlice.doc
   const parents = editor.parentMap(doc)
   const protectedScope = createProtectedNodeScope(doc, parents)
   const locked = Boolean(
-    editor.readOnly || editor.state.busy ||
-    isProtectedPage(doc, editor.state.page) ||
+    readOnly || editor.readOnly || editorSlice.busy || editor.state.busy || interactionActive || editor.interactionActive ||
+    isProtectedPage(doc, editorSlice.page) ||
     protectedNodeReason(doc, node.id, protectedScope) !== null ||
     isEffectivelyLocked(doc, node.id, parents),
   )
@@ -320,10 +336,12 @@ export function BoardPanel({ editor, node, onEditSpecification }: {
                 <button
                   type="button"
                   data-testid="table-add-row"
-                  disabled={locked}
+                  disabled={locked || (board.rows || 3) >= 50 || ((board.rows || 3) + 1) * (board.columns || 3) > 600}
                   onClick={() => {
-                    if (locked) return
-                    try { resizeTable(editor, node.id, (board.rows || 3) + 1, board.columns || 3, locale) }
+                    const currentRows = board.rows || 3
+                    const currentColumns = board.columns || 3
+                    if (locked || currentRows >= 50 || (currentRows + 1) * currentColumns > 600) return
+                    try { resizeTable(editor, node.id, currentRows + 1, currentColumns, locale) }
                     catch (e) { editor.notify(String(e)) }
                   }}
                 >
@@ -332,10 +350,12 @@ export function BoardPanel({ editor, node, onEditSpecification }: {
                 <button
                   type="button"
                   data-testid="table-add-column"
-                  disabled={locked}
+                  disabled={locked || (board.columns || 3) >= 30 || (board.rows || 3) * ((board.columns || 3) + 1) > 600}
                   onClick={() => {
-                    if (locked) return
-                    try { resizeTable(editor, node.id, board.rows || 3, (board.columns || 3) + 1, locale) }
+                    const currentRows = board.rows || 3
+                    const currentColumns = board.columns || 3
+                    if (locked || currentColumns >= 30 || currentRows * (currentColumns + 1) > 600) return
+                    try { resizeTable(editor, node.id, currentRows, currentColumns + 1, locale) }
                     catch (e) { editor.notify(String(e)) }
                   }}
                 >

@@ -1,13 +1,15 @@
 import { BookOpen, FolderOpen, Ellipsis, CircleArrowOutUpRight, RotateCcw, Scaling, Unlink } from 'lucide-react'
 import { HostFileInput } from './HostFileInput'
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import { canDetachSketchSymbols, detachSketchSymbols } from './sketch-detach'
 import { isNodeOnProtectedPage } from './protected-page-guard'
+import { isProtectedPage } from './protected-node'
 import { isEffectivelyLocked } from './layer-lock'
 import { instanceHasChanges } from './components'
 import { ActionContextMenu } from './ActionContextMenu'
 import { desktopBridge } from './desktop'
+import { useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
 import { ImportOwner } from './import-ownership'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
@@ -37,6 +39,14 @@ export function SketchLibraryActions({
   onUnlink?: (id: string) => void
 }) {
   const { locale, uiMode, sketchPreserveInstanceSize } = useInterfacePreferences()
+  const readOnly = useEditorReadOnly(editor)
+  const doc = useSyncExternalStore(editor.subscribe, () => editor.authoredDocument, () => editor.authoredDocument)
+  const page = useSyncExternalStore(editor.subscribe, () => editor.state.page, () => editor.state.page)
+  const busyOrActive = useSyncExternalStore(
+    editor.subscribe,
+    () => editor.state.busy || editor.interactionActive,
+    () => editor.state.busy || editor.interactionActive,
+  )
   const [menu, setMenu] = useState<{ x: number; y: number }>()
   const picker = useRef<HTMLInputElement>(null)
   const [owner] = useState(() => new ImportOwner())
@@ -47,9 +57,25 @@ export function SketchLibraryActions({
   const trigger = useRef<HTMLButtonElement>(null)
   if (uiMode !== 'sketch') return null
   const en = locale === 'en'
-  const doc = editor.authoredDocument
   const link = assetLink(doc, category, id)
   if (!link && !instance) return null
+  const parents = editor.parentMap(doc)
+  const instanceBlocked = !!instance && (
+    isEffectivelyLocked(doc, instance, parents) ||
+    isNodeOnProtectedPage(doc, instance, parents)
+  )
+  const mutationBlocked = Boolean(
+    readOnly || editor.readOnly || busyOrActive || editor.state.busy || editor.interactionActive ||
+    (instance ? instanceBlocked : isProtectedPage(doc, page)),
+  )
+  const isMutationBlockedNow = () => {
+    if (editor.readOnly || editor.state.busy || editor.interactionActive || editor.authoredDocument !== doc) return true
+    if (instance) {
+      const currentParents = editor.parentMap(doc)
+      return isEffectivelyLocked(doc, instance, currentParents) || isNodeOnProtectedPage(doc, instance, currentParents)
+    }
+    return isProtectedPage(doc, editor.state.page)
+  }
   const source = link && librarySource(editor, link.library)
   const missingMaster = !!instance && !doc.nodes[id]?.component
   const missingLibrary = (!!link && !source) || missingMaster
@@ -63,7 +89,7 @@ export function SketchLibraryActions({
   )
   const locateLabel = en ? 'Locate Library…' : '定位组件库文件…'
   async function locate(file: File) {
-    if (!link || editor.state.busy || editor.interactionActive) return
+    if (!link || isMutationBlockedNow()) return
     const request = owner.begin(editor)
     const selection = editor.state.selection.join()
     const session = editor.sessionGeneration
@@ -73,10 +99,8 @@ export function SketchLibraryActions({
       if (!/\.(sketch|fdlib|fig|fd)$/i.test(file.name))
         throw Error(en ? 'Invalid library file' : '组件库文件无效')
       if (
-        editor.authoredDocument !== doc ||
+        isMutationBlockedNow() ||
         editor.state.selection.join() !== selection ||
-        editor.state.busy ||
-        editor.interactionActive ||
         interfacePreference.getSnapshot().uiMode !== 'sketch'
       )
         return
@@ -85,6 +109,7 @@ export function SketchLibraryActions({
         editor.authoredDocument.id !== doc.id ||
         editor.sessionGeneration !== session ||
         editor.state.selection.join() !== selection ||
+        editor.readOnly ||
         editor.state.busy ||
         editor.interactionActive ||
         interfacePreference.getSnapshot().uiMode !== 'sketch'
@@ -118,8 +143,10 @@ export function SketchLibraryActions({
   const canUnlink = link
     ? linkTargetExists || (missingMaster && !!instance)
     : missingMaster && !!instance
+  const canUnlinkNow = canUnlink && !mutationBlocked
   const unlink = () => {
     setMenu(undefined)
+    if (isMutationBlockedNow()) return
     if (!link || !linkTargetExists) {
       if (instance && missingMaster) detachSketchSymbols(editor, 'instance', [instance])
       return
@@ -176,6 +203,7 @@ export function SketchLibraryActions({
         <>
           <HostFileInput
             hidden
+            disabled={mutationBlocked}
             ref={picker}
             aria-label={locateLabel}
             accept=".sketch,.fdlib,.fig,.fd"
@@ -186,16 +214,17 @@ export function SketchLibraryActions({
           />
           <button
             type="button"
+            disabled={mutationBlocked}
             aria-label={locateLabel}
             title={locateLabel}
-            onClick={() => picker.current?.click()}
+            onClick={() => { if (!isMutationBlockedNow()) picker.current?.click() }}
           >
             <FolderOpen size={16} />
           </button>
         </>
       )}
       {canUnlink && (!instance || missingLibrary) && (
-        <button type="button" title={unlinkLabel} aria-label={unlinkLabel} onClick={unlink}>
+        <button type="button" disabled={!canUnlinkNow} title={unlinkLabel} aria-label={unlinkLabel} onClick={unlink}>
           <Unlink size={16} />
         </button>
       )}
@@ -266,7 +295,7 @@ export function SketchLibraryActions({
             {en ? 'Reset Overrides' : '重设覆盖'}
           </button>
           {canUnlink && (
-            <button type="button" role="menuitem" onClick={unlink}>
+            <button type="button" role="menuitem" disabled={!canUnlinkNow} onClick={unlink}>
               {unlinkLabel}
             </button>
           )}

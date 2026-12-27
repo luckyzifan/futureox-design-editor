@@ -14,12 +14,12 @@ export type FigmaConstraintGuideSegment = {
  * parent's local box and transform the endpoints through its world matrix, so
  * rotated parents keep the guides aligned with and inside their own edges. */
 export function figmaConstraintGuideSegments(
-  parent: { width: number; height: number; matrix: Matrix },
+  parent: { x?: number; y?: number; width: number; height: number; matrix: Matrix },
   child: Bounds,
   constraints: Partial<Pick<Constraints, 'horizontal' | 'vertical'>> | undefined,
 ): FigmaConstraintGuideSegment[] {
-  const pMinX = 0, pMaxX = parent.width
-  const pMinY = 0, pMaxY = parent.height
+  const pMinX = parent.x ?? 0, pMaxX = pMinX + parent.width
+  const pMinY = parent.y ?? 0, pMaxY = pMinY + parent.height
   const cMinX = child.x, cMaxX = child.x + child.width
   const cMinY = child.y, cMaxY = child.y + child.height
   const cMidX = (cMinX + cMaxX) / 2, cMidY = (cMinY + cMaxY) / 2

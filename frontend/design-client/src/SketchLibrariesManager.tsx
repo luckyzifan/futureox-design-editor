@@ -1,13 +1,15 @@
 import { ImportOwner } from './import-ownership'
 import { HostFileInput } from './HostFileInput'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { editLibrary, librarySource } from './sketch-library-links'
 import { uninstallLibrary, type LibraryPackage } from './design-system'
-import { useInterfacePreferences } from './interface-preference'
+import { useInterfacePreferences, type InterfaceLocale } from './interface-preference'
 import { desktopBridge } from './desktop'
 import { pickedFileSourceToken } from './host-picked-files'
+import { shortcutPlatform } from './shortcut-profiles'
 import { useSketchLibraryPreferences, writeSketchLibraryPreferences } from './sketch-library-preferences'
 import type { DesignDocument } from './model'
 import { isProtectedPage, pageDivider } from './fig-document'
@@ -49,6 +51,22 @@ type Entry = {
 
 const EMPTY_RECORDS: readonly SketchLibraryRecord[] = []
 
+function revealLibraryLabel(platform: ReturnType<typeof shortcutPlatform>, locale: InterfaceLocale, detailed = false) {
+  if (platform === 'mac') {
+    return detailed
+      ? libraryMessage(locale, '在访达中显示组件库文件', 'Show the library file in Finder')
+      : libraryMessage(locale, '在访达中显示', 'Show in Finder')
+  }
+  if (platform === 'windows') {
+    return detailed
+      ? libraryMessage(locale, '在文件资源管理器中显示组件库文件', 'Show the library file in File Explorer')
+      : libraryMessage(locale, '在文件资源管理器中显示', 'Show in File Explorer')
+  }
+  return detailed
+    ? libraryMessage(locale, '在文件管理器中显示组件库文件', 'Show the library file in File Manager')
+    : libraryMessage(locale, '在文件管理器中显示', 'Show in File Manager')
+}
+
 function LibraryThumbnail({ entry, record }: { entry: Entry; record?: SketchLibraryRecord }) {
   const pkg = record ? sketchLibraryPackage(record.id, record.digest) : undefined
   const document = pkg?.document
@@ -68,8 +86,14 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
   const { uiMode } = useInterfacePreferences()
   const sketchMode = uiMode === 'sketch'
   const doc = useSyncExternalStore(editor.subscribe, () => editor.authoredDocument, () => editor.authoredDocument)
-  const readOnly = useSyncExternalStore(editor.subscribe, () => editor.readOnly, () => editor.readOnly)
+  const readOnly = useEditorReadOnly(editor)
+  const editorBusy = useSyncExternalStore(
+    editor.subscribe,
+    () => editor.state.busy || editor.interactionActive,
+    () => editor.state.busy || editor.interactionActive,
+  )
   const records = useSyncExternalStore(subscribeSketchLibraryRegistry, sketchLibraryRecords, () => EMPTY_RECORDS)
+  const platform = shortcutPlatform()
   const picker = useRef<HTMLInputElement>(null)
   const [imports] = useState(() => new ImportOwner())
   useEffect(() => {
@@ -81,7 +105,7 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
     const onCancel = () => { imports.invalidate(); setBusy(false) }
     input?.addEventListener('cancel', onCancel)
     return () => input?.removeEventListener('cancel', onCancel)
-  })
+  }, [imports])
   const [target, setTarget] = useState<string | 'new'>('new')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -161,8 +185,10 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
   const visibleEntries = preferences.enabledOnly
     ? entries.filter(entry => entry.record?.enabled !== false)
     : entries
+  const actionBlocked = busy || readOnly || editorBusy
+  const isActionBlockedNow = () => busy || readOnly || editor.readOnly || editor.state.busy || editor.interactionActive
   const dropLibraryFile = (file: File | undefined) => {
-    if (!file || busy || readOnly || editor.readOnly) return
+    if (!file || isActionBlockedNow()) return
     imports.invalidate()
     setTarget('new')
     setError('')
@@ -171,7 +197,7 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
   }
 
   const chooseFile = (id: string | 'new') => {
-    if (busy || readOnly || editor.readOnly) return
+    if (isActionBlockedNow()) return
     imports.invalidate()
     setTarget(id)
     setError('')
@@ -180,7 +206,7 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
   }
 
   const importFile = async (file: File, pickedTarget: string | 'new' = target) => {
-    if (readOnly || editor.readOnly) return
+    if (readOnly || editor.readOnly || editor.state.busy || editor.interactionActive) return
     const request = imports.begin(editor)
     setBusy(true)
     setError('')
@@ -233,17 +259,17 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
   }
 
   const toggleEnabled = (entry: Entry, enabled: boolean) => {
-    if (!entry.record || readOnly || editor.readOnly) return
+    if (!entry.record || isActionBlockedNow()) return
     setSketchLibraryEnabled(entry.id, enabled)
     if (enabled) applyRegisteredSketchLibraries(editor)
   }
 
   const uninstall = (entry: Entry) => {
+    if (isActionBlockedNow()) return
     setError('')
     setErrorSource(null)
     setNotice('')
     if (entry.installedDigest) {
-      if (readOnly || editor.readOnly) return
       let done = false
       const library = editor.authoredDocument.designSystem?.libraries[entry.id]
       if (library?.pageId === editor.state.page) {
@@ -287,7 +313,7 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
   }
 
   const openUpdate = (entry: Entry) => {
-    if (readOnly || editor.readOnly) return
+    if (isActionBlockedNow()) return
     const record = entry.record
     if (!record || !entry.installedDigest) return
     const next = sketchLibraryPackage(record.id, record.digest)
@@ -308,7 +334,7 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
   }
 
   const applyUpdate = async (pkg: LibraryPackage) => {
-    if (readOnly || editor.readOnly) return
+    if (isActionBlockedNow()) return
     const pending = pendingUpdate
     if (!pending) return
     const applied = applySketchLibraryUpdatePackage(editor, editor.authoredDocument, pkg, {
@@ -333,7 +359,7 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
     <section className="sketch-libraries-manager" aria-label={tr('组件库')} data-compact={compact || undefined}
       data-testid="sketch-libraries-manager" data-drag-active={!readOnly && dragActive || undefined}
       onDragOver={event => {
-        if (readOnly || editor.readOnly || busy || !event.dataTransfer?.types?.includes('Files')) return
+        if (isActionBlockedNow() || !event.dataTransfer?.types?.includes('Files')) return
         event.preventDefault()
         setDragActive(true)
       }}
@@ -344,19 +370,19 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
       onDrop={event => {
         event.preventDefault()
         setDragActive(false)
-        if (readOnly || editor.readOnly) return
+        if (isActionBlockedNow()) return
         const files = [...(event.dataTransfer?.files ?? [])]
         const file = files.find(item => /\.sketch$/i.test(item.name)) ?? files[0]
         dropLibraryFile(file)
       }}>
       <div className="dialog-toolbar">
-        <button type="button" className="dialog-btn primary" disabled={busy || readOnly} onClick={() => chooseFile('new')}>
+        <button type="button" className="dialog-btn primary" disabled={actionBlocked} onClick={() => chooseFile('new')}>
           {tr('添加组件库…')}
         </button>
         <HostFileInput
           ref={picker}
           hidden
-          disabled={busy || readOnly}
+          disabled={actionBlocked}
           data-testid="sketch-library-file-input"
           accept=".sketch,.fdlib,.fig,.fd"
           aria-label={tr('选择组件库文件')}
@@ -429,7 +455,7 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
                     <input
                       type="checkbox"
                       checked={record.enabled}
-                      disabled={busy || readOnly}
+                      disabled={actionBlocked}
                       aria-label={`${tr('在新建文档中启用')} ${entry.name}`}
                       onChange={event => toggleEnabled(entry, event.currentTarget.checked)}
                     />
@@ -442,7 +468,7 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
                       type="button"
                       className="dialog-btn primary"
                       data-testid={`sketch-library-update-${entry.id}`}
-                      disabled={busy || readOnly || !record || !sketchLibraryPackage(record.id, record.digest)}
+                      disabled={actionBlocked || !record || !sketchLibraryPackage(record.id, record.digest)}
                       onClick={() => openUpdate(entry)}
                     >
                       {tr('更新组件…')}
@@ -457,15 +483,15 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
                       if (!sourceToken) return
                       void desktopBridge()?.revealPickedFile?.({ token: sourceToken })
                     }}
-                    title={libraryMessage(locale, '在访达中显示组件库文件', 'Show the library file in Finder')}
+                    title={revealLibraryLabel(platform, locale, true)}
                   >
-                    {libraryMessage(locale, '在访达中显示', 'Show in Finder')}
+                    {revealLibraryLabel(platform, locale)}
                   </button>
                   <button
                     type="button"
                     className="dialog-btn"
                     data-testid={`sketch-library-relocate-${entry.id}`}
-                    disabled={busy || readOnly}
+                    disabled={actionBlocked}
                     onClick={() => chooseFile(entry.id)}
                     title={tr('重新定位组件库文件…')}
                   >
@@ -475,8 +501,11 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
                     <button
                       type="button"
                       className="dialog-btn"
-                      disabled={busy || !hasEditSource}
-                      onClick={() => editLibrary(editor, { category: 'symbols', library: entry.id, id: '' }, { fromHome: true })}
+                      disabled={actionBlocked || !hasEditSource}
+                      onClick={() => {
+                        if (isActionBlockedNow()) return
+                        editLibrary(editor, { category: 'symbols', library: entry.id, id: '' }, { fromHome: true })
+                      }}
                     >
                       {tr('编辑组件库')}
                     </button>
@@ -485,7 +514,7 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
                     <button
                       type="button"
                       className="dialog-btn"
-                      disabled={busy || readOnly}
+                      disabled={actionBlocked}
                       title={referenced && !sketchMode ? tr('解除当前文档中的引用后卸载组件库') : undefined}
                       onClick={() => uninstall(entry)}
                     >
@@ -493,7 +522,7 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
                     </button>
                   )}
                   {!entry.installedDigest && record && (
-                    <button type="button" className="dialog-btn" disabled={busy} onClick={() => uninstall(entry)}>
+                    <button type="button" className="dialog-btn" disabled={actionBlocked} onClick={() => uninstall(entry)}>
                       {tr('从本机组件库移除')}
                     </button>
                   )}
@@ -501,8 +530,9 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
                     <button
                       type="button"
                       className="dialog-btn"
-                      disabled={busy}
+                      disabled={actionBlocked}
                       onClick={() => {
+                        if (isActionBlockedNow()) return
                         removeSketchLibrary(entry.id)
                         setNotice(tr('已从本机组件库移除'))
                       }}

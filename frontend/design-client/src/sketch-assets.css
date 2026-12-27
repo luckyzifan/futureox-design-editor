@@ -441,7 +441,7 @@
   border: 1px solid var(--workspace-border); border-radius: 6px; background: var(--workspace-field);
   color: var(--workspace-text); font-size: 10.5px; line-height: 1;
   kbd { margin-left: 2px; padding: 1px 3px; border-radius: 3px; background: var(--workspace-hover); font: inherit; font-size: 9.5px; color: var(--workspace-muted); }
-  &[aria-pressed="true"] { border-color: var(--workspace-accent); color: var(--workspace-accent); }
+  &:is([aria-pressed="true"], [aria-checked="true"]) { border-color: var(--workspace-accent); color: var(--workspace-accent); }
 }
 .sketch-asset-picker-guidance {
   display: grid; gap: 6px; padding: 8px; border: 1px solid #d9941c66; border-radius: 8px;

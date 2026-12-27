@@ -83,6 +83,7 @@ export const CanvasHighZoomSelectionChrome = memo(function CanvasHighZoomSelecti
   onStart: (e: React.PointerEvent, kind: Drag['kind'], handle?: number) => void
 }) {
   if (!(zoom > 16 && selectionChromeOn)) return null
+  const isPrimaryPointer = (e: React.PointerEvent) => e.button === 0 && e.isPrimary !== false
   const toScreen = (p: Point): Point => ({ x: p.x * zoom + displayView.x, y: p.y * zoom + displayView.y })
   const outlineCorners = spatialOutline ?? drawnCorners
   const dashedOutline = selectionDash ?? (cropFrame ? '5 3' : undefined)
@@ -162,7 +163,7 @@ export const CanvasHighZoomSelectionChrome = memo(function CanvasHighZoomSelecti
           project={toScreen}
           label={locale === 'en' ? 'Unlock' : '解锁图层'}
           onUnlock={() => {
-            if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
+            if (editor.readOnly || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
             void dispatchEditorCommand(editor, 'unlock-selection')
           }}
         />
@@ -186,6 +187,7 @@ export const CanvasHighZoomSelectionChrome = memo(function CanvasHighZoomSelecti
               pointerEvents="stroke"
               style={{ cursor: h.edgeCursor }}
               onPointerDown={(e) => {
+                if (!isPrimaryPointer(e)) return
                 e.stopPropagation()
                 onStart(e, 'resize', h.index + 4)
               }}
@@ -211,6 +213,7 @@ export const CanvasHighZoomSelectionChrome = memo(function CanvasHighZoomSelecti
               pointerEvents="all"
               style={{ cursor: h.rotateCursor }}
               onPointerDown={(e) => {
+                if (!isPrimaryPointer(e)) return
                 e.stopPropagation()
                 onStart(e, 'rotate', h.index)
               }}
@@ -227,6 +230,7 @@ export const CanvasHighZoomSelectionChrome = memo(function CanvasHighZoomSelecti
           project={toScreen}
           accent={selectionDash || selectionAccent === COMPONENT_PURPLE ? selectionAccent : undefined}
           onResize={(event, index) => {
+            if (!isPrimaryPointer(event)) return
             event.stopPropagation()
             onStart(event, 'resize', index)
           }}
@@ -241,11 +245,19 @@ export const CanvasHighZoomSelectionChrome = memo(function CanvasHighZoomSelecti
               data-testid="rotation-origin"
               style={{ cursor: 'move' }}
               onPointerDown={(e) => {
+                if (!isPrimaryPointer(e)) return
                 e.stopPropagation()
                 onStart(e, 'pivot')
               }}
               onDoubleClick={(e) => {
                 e.stopPropagation()
+                if (
+                  editor.readOnly ||
+                  selectionFeedback.readOnly ||
+                  selectionFeedback.locked ||
+                  editor.state.busy ||
+                  editor.interactionActive
+                ) return
                 setOrigin({ x: 0.5, y: 0.5 }, true)
               }}
             >

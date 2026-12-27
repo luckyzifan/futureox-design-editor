@@ -14,6 +14,7 @@ import { createGlassEffect, glassDepthForDisplay, glassDepthForModel, sketchDept
 import { ColorInput } from './ColorInput'
 import { FontFaceOptions } from './FontFaceOptions'
 import { DraftInput } from './DraftInput'
+import { useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
 import { blendModes, effect, node, paint, stroke, type Blend, type DesignDocument, type DesignNode, type Effect, type Paint, type SketchFade, type Stroke } from './model'
 import { blendModeLabel } from './property-interface-messages'
@@ -63,25 +64,35 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
 }) {
   const t = (zh: string, english: string) => en ? english : zh
   const style = doc.designSystem!.styles[id]
+  const readOnly = useEditorReadOnly(editor)
+  const effectiveDisabled = disabled || readOnly
   const [fontImports] = useState(() => new ImportOwner())
   useEffect(() => { fontImports.activate(); return () => fontImports.dispose() }, [fontImports, editor, id])
-  useEffect(() => { if (disabled) fontImports.invalidate() }, [disabled, fontImports])
+  useEffect(() => { if (effectiveDisabled) fontImports.invalidate() }, [effectiveDisabled, fontImports])
   const update = (patch: (s: LayerStyle, draft: DesignDocument) => void) => {
-    if (editor && !disabled) editAssetStyles(editor, doc, [id], (s, draft) => patch(s, draft))
+    if (!editor || effectiveDisabled || editor.readOnly || editor.state.busy || editor.interactionActive) return
+    editAssetStyles(editor, doc, [id], (s, draft) => patch(s, draft))
   }
   const field = (name: string, value: number, min: number, max: number, write: (value: number) => void, percent = false, className?: string) =>
     <label className={className}><span>{name}</span><DraftInput aria-label={name} editor={editor} inputMode="decimal"
       value={String(+value.toFixed(5)) + (percent ? '%' : '')} onFocus={e => e.target.select()}
-      normalize={raw => percent ? raw.trim().replace(/%$/, '') + '%' : raw.trim()}
+      normalize={raw => percent ? raw.trim().replace(/%$/, '').trim() + '%' : raw.trim()}
       validate={raw => {
-        const value = percent ? raw.slice(0, -1) : raw
-        return value !== '' && Number(value) >= min && Number(value) <= max
+        const trimmed = (percent ? raw.trim().replace(/%$/, '') : raw).trim()
+        if (trimmed === '') return false
+        const parsed = Number(trimmed)
+        return Number.isFinite(parsed) && parsed >= min && parsed <= max
       }}
-      onCommit={raw => write(Number(percent ? raw.slice(0, -1) : raw))} /></label>
+      onCommit={raw => {
+        const trimmed = (percent ? raw.trim().replace(/%$/, '') : raw).trim()
+        if (trimmed === '') return
+        const parsed = Number(trimmed)
+        if (Number.isFinite(parsed) && parsed >= min && parsed <= max) write(parsed)
+      }} /></label>
   const opacity = (value: number, change: (n: number) => void) =>
     field(t('不透明度', 'Opacity'), 100 * value, 0, 100, n => change(n / 100), true)
   const color = (name: string, value: string, write: (s: string) => void) =>
-    <ColorInput label={name} value={value} editableHex onChange={write} />
+    <ColorInput label={name} value={value} editableHex disabled={effectiveDisabled} editor={editor} onChange={write} />
 
   if (style.kind === 'text') {
     const attr = style.value as Typography, size = attr.fontSize ?? 16
@@ -90,7 +101,7 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
     const patch = (edit: Partial<Typography>) => update(s => Object.assign(s.value as Typography, edit))
     const selectFont = async (fontId: string) => {
       fontImports.invalidate()
-      if (!editor || disabled) return
+      if (!editor || effectiveDisabled || editor.readOnly || editor.state.busy || editor.interactionActive) return
       if ((!isBundledTypeface(fontId) && !isBundledCjkTypeface(fontId)) || Object.hasOwn(doc.fonts ?? {}, fontId)) {
         patch({ fontId })
         return
@@ -120,7 +131,7 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
     })
     const auto = t('自动', 'Auto'), ink = attr.color ?? '#000000', space = doc.colorManagement?.documentSpace ?? 'srgb'
     const format = colorFields(ink, space)
-    return <fieldset disabled={disabled} className="asset-style">
+    return <fieldset disabled={effectiveDisabled} className="asset-style">
       <h3>{t('字符', 'Text')}</h3>
       <label className="asset-face">
         <span>{t('字体', 'Font')}</span>
@@ -148,8 +159,21 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
         <label><span>{t('行距', 'Line height')}</span>
           <DraftInput editor={editor} aria-label={t('行距', 'Line height')} onFocus={e => e.target.select()}
             value={automatic ? auto : String(+height.toFixed(5))}
-            validate={raw => raw === auto || Number(raw) === 0 || Number(raw) >= .1 && Number(raw) <= 40960}
-            onCommit={raw => setHeight(raw === auto ? 0 : Number(raw))} />
+            normalize={raw => raw.trim()}
+            validate={raw => {
+              const trimmed = raw.trim()
+              if (trimmed === auto) return true
+              if (trimmed === '') return false
+              const parsed = Number(trimmed)
+              return Number.isFinite(parsed) && (parsed === 0 || (parsed >= .1 && parsed <= 40960))
+            }}
+            onCommit={raw => {
+              const trimmed = raw.trim()
+              if (trimmed === auto) { setHeight(0); return }
+              if (trimmed === '') return
+              const parsed = Number(trimmed)
+              if (Number.isFinite(parsed) && (parsed === 0 || (parsed >= .1 && parsed <= 40960))) setHeight(parsed)
+            }} />
         </label>
         {field(t('段距', 'Paragraph spacing'), attr.paragraphSpacing ?? 0, 0, 10000, paragraphSpacing => patch({ paragraphSpacing }), false, 'asset-style-wide')}
         {field(t('缩进', 'Indent'), attr.paragraphIndent ?? 0, -10000, 10000, paragraphIndent => patch({ paragraphIndent }), false, 'asset-style-wide')}
@@ -281,7 +305,7 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
     ? contextBlends
     : [...contextBlends, activeContextBlend]
   const labelLocale = en ? 'en' : 'zh-CN'
-  return <fieldset disabled={disabled} className="asset-style">
+  return <fieldset disabled={effectiveDisabled} className="asset-style">
     <h3>{t('样式', 'Style')}</h3>
     {style.kind === 'paint' && <>
       {sharedContext && <section aria-label={t('图层不透明度与混合模式', 'Opacity and blend mode')} data-shared-style-section="context">

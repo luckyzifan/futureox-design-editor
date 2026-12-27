@@ -1,6 +1,6 @@
 import { utilityAction, CanvasAction, ActionReason, type UtilityAction } from './canvas-utility-action'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { useEditorPanelSlice } from './editor-selectors'
+import { useEditorPanelSlice, useEditorReadOnly } from './editor-selectors'
 import { unionBounds, type SceneEntry } from './geometry'
 import { useInterfacePreferences } from './interface-preference'
 import type {Editor} from './engine'
@@ -37,6 +37,7 @@ function gapBand(prev: Bounds, next: Bounds, axis: 'x' | 'y', clipOverlap = fals
 function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Editor;view:CanvasCamera;size:CanvasSize;entries?:readonly SceneEntry[];visible:boolean}){
   const { uiMode, locale } = useInterfacePreferences()
   const devInspect = useFigmaDevMode() && uiMode === 'figma'
+  const readOnly = useEditorReadOnly(editor)
   const panel = useEditorPanelSlice(
     editor,
     state => ({
@@ -45,19 +46,25 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
       selection: state.selection,
       tool: state.tool,
       busy: state.busy,
-      readOnly: editor.readOnly,
       session: editor.sessionGeneration,
     }),
   )
   const host=useRef<HTMLDivElement>(null),[marked,setMarked]=useState<string[]>([]),[label,setLabel]=useState<{point:Point;text:string}|null>(null),[hover,setHover]=useState(false),[hoverAxis,setHoverAxis]=useState<'x'|'y'|null>(null)
   const hostRect=useRef<{left:number;top:number}|null>(null)
-  const active=useRef<{action:UtilityAction;pointer:number;session:number;page:string;doc:DesignDocument;model:SmartSelection;view:CanvasCamera;start:Point;axis?:'x'|'y';gapIndex?:number;marked:string[];moved:boolean}|null>(null)
+  const active=useRef<{action:UtilityAction;pointer:number;target:Element|null;session:number;page:string;doc:DesignDocument;model:SmartSelection;view:CanvasCamera;start:Point;axis?:'x'|'y';gapIndex?:number;marked:string[];moved:boolean}|null>(null)
   const hoverBox=useRef<{left:number;top:number;right:number;bottom:number}|null>(null)
   const visibleRef=useRef(visible)
   visibleRef.current=visible
   const selectionKey=panel.selection.join('\n'),page=panel.page,session=editor.sessionGeneration
-  const cancel=()=>{const a=active.current;active.current=null;setLabel(null);if(a?.session===editor.sessionGeneration&&a.page===editor.state.page)editor.cancel();a?.action.cancel()}
-  useEffect(()=>{cancel();setMarked([]);setHover(false);setHoverAxis(null)},[session,page,selectionKey,panel.tool,devInspect])
+  const releaseActiveCapture=(entry: typeof active.current)=>{
+    if(!entry?.target)return
+    try{if(entry.target.hasPointerCapture?.(entry.pointer))entry.target.releasePointerCapture(entry.pointer)}catch(failure){void failure}
+  }
+  const cancel=()=>{const a=active.current;active.current=null;releaseActiveCapture(a);setLabel(null);if(a?.session===editor.sessionGeneration&&a.page===editor.state.page)editor.cancel();a?.action.cancel()}
+  const cancelRef=useRef(cancel)
+  cancelRef.current=cancel
+  useEffect(()=>{cancelRef.current();setMarked([]);setHover(false);setHoverAxis(null)},[session,page,selectionKey,panel.tool,devInspect,readOnly])
+  useEffect(()=>()=>{cancelRef.current()},[])
   // Undo/redo can keep the same selection id while moving the layer back out
   // from under a stationary pointer. Clear the inferred hover handles with
   // the history change instead of leaving stale dots outside the new box.
@@ -154,7 +161,7 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
       bottom: (areaBox.y + areaBox.height) * view.zoom + view.y + pad + extra,
     }
   } else hoverBox.current = null
-  const hasOverlay = !panel.readOnly && !editor.readOnly && !devInspect && (!!model || !!tidyOffer) && panel.tool === 'select'
+  const hasOverlay = !readOnly && !editor.readOnly && !devInspect && (!!model || !!tidyOffer) && panel.tool === 'select'
   useEffect(() => {
     if (!hasOverlay) return
     const canvasEl = host.current?.closest('[data-testid="canvas"]')
@@ -176,14 +183,14 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
   const showTidy = tidyOffer && !active.current
   const point=(e:{clientX:number;clientY:number},camera=view)=>{const b=host.current!.getBoundingClientRect();return screenToWorld(camera,{x:e.clientX-b.left,y:e.clientY-b.top})}
   const begin=(e:React.PointerEvent,axis?:'x'|'y',id?:string,gapIndex?:number)=>{
-    if(!model||e.button!==0)return
+    if(!model||e.button!==0||e.isPrimary===false)return
     const action=utilityAction(editor,CanvasAction.smartSelection);if(editor.readOnly||editor.interactionActive||editor.state.busy){action.block(ActionReason.busy);return}
     e.stopPropagation();e.preventDefault()
     if(!editor.begin(axis?'调整智能选区间距':'重排智能选区')){action.block(ActionReason.locked);return}
-    e.currentTarget.setPointerCapture(e.pointerId)
     const next=id?(e.shiftKey?marked.includes(id)?marked.filter(k=>k!==id):[...marked,id]:marked.includes(id)?marked:[id]):marked
     setMarked(next)
-    active.current={action,pointer:e.pointerId,session,page,doc:editor.state.doc,model,view:{...view},start:point(e),axis,gapIndex,marked:next,moved:false}
+    active.current={action,pointer:e.pointerId,target:e.currentTarget,session,page,doc:editor.state.doc,model,view:{...view},start:point(e),axis,gapIndex,marked:next,moved:false}
+    try{e.currentTarget.setPointerCapture?.(e.pointerId)}catch(failure){void failure}
   }
   const move=(e:React.PointerEvent)=>{
     e.stopPropagation();const a=active.current;if(!a||a.pointer!==e.pointerId||a.session!==editor.sessionGeneration||a.page!==editor.state.page)return
@@ -211,7 +218,7 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
       })))
     }
   }
-  const end=(e:React.PointerEvent)=>{const a=active.current;if(!a||a.pointer!==e.pointerId)return;move(e);active.current=null;setLabel(null);const resolved=a.model.ids.map(id=>editor.state.doc.nodes[id]?.transform);if(a.session===editor.sessionGeneration&&a.page===editor.state.page)editor.commit();a.action.finish(false,{motionObserved:a.moved,resolvedCommittedComparison:JSON.stringify(resolved)===JSON.stringify(a.model.ids.map(id=>editor.state.doc.nodes[id]?.transform))?1:2})}
+  const end=(e:React.PointerEvent)=>{const a=active.current;if(!a||a.pointer!==e.pointerId)return;move(e);active.current=null;releaseActiveCapture(a);setLabel(null);const resolved=a.model.ids.map(id=>editor.state.doc.nodes[id]?.transform);if(a.session===editor.sessionGeneration&&a.page===editor.state.page)editor.commit();a.action.finish(false,{motionObserved:a.moved,resolvedCommittedComparison:JSON.stringify(resolved)===JSON.stringify(a.model.ids.map(id=>editor.state.doc.nodes[id]?.transform))?1:2})}
   const screen=(p:Point)=>({x:p.x*view.zoom+view.x,y:p.y*view.zoom+view.y})
   const tidyCorner = visible && showTidy && areaBox ? screen({ x: areaBox.x + areaBox.width, y: areaBox.y + areaBox.height }) : null
   const tidyLeft = tidyCorner ? Math.max(8, Math.min(tidyCorner.x + 6, Math.max(8, size.width - 36))) : 0
@@ -251,7 +258,11 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
     {tidyCorner && <button type="button" className="canvas-tidy-up" data-testid="canvas-tidy-up"
       aria-label={locale === 'en' ? 'Tidy Up' : '整理对齐'} title={locale === 'en' ? 'Tidy Up' : '整理对齐'}
       style={{ left: 0, top: 0, transform: `translate3d(${tidyLeft}px, ${tidyTop}px, 0)` }}
-      onPointerDown={event => { event.preventDefault(); event.stopPropagation() }}
+      onPointerDown={event => {
+        if (event.button !== 0 || event.isPrimary === false) return
+        event.preventDefault()
+        event.stopPropagation()
+      }}
       onClick={event => { event.stopPropagation(); tidySelection(editor) }}>
       <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
         <rect x="1.5" y="1.5" width="5" height="5" rx="1" fill="none" stroke="currentColor" strokeWidth="1.4"/>

@@ -1,5 +1,5 @@
 import { createPortal } from 'react-dom'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { HostFileInput } from './HostFileInput'
 import { X } from 'lucide-react'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
@@ -19,6 +19,10 @@ export function SketchLibraryLocate({ block, error, busy, onClose, onAttach, onO
   const { locale, tr } = useProfessionalDialogText()
   const [files, setFiles] = useState<File[]>([])
   const [localError, setLocalError] = useState('')
+  useEffect(() => {
+    setFiles([])
+    setLocalError('')
+  }, [block.kind, block.canAttach, error])
   const closeButton = useRef<HTMLButtonElement>(null)
   const owner = useRef<HTMLElement>(null)
   useModalOwnership(owner, closeButton)
@@ -44,7 +48,7 @@ export function SketchLibraryLocate({ block, error, busy, onClose, onAttach, onO
       <p role="alert">{sourceErrorSummary(error, locale)}</p>
       <p>{tr(guidance)}</p>
       {block.canAttach && <label className="sketch-library-file">{tr('定位本地 .sketch 库')}
-        <HostFileInput aria-label={tr('选择本地 Sketch 库')} accept=".sketch,application/zip" multiple disabled={busy}
+        <HostFileInput key={`${block.kind}:${block.canAttach}:${error}`} aria-label={tr('选择本地 Sketch 库')} accept=".sketch,application/zip" multiple disabled={busy}
           onFiles={files => { setFiles(files); setLocalError('') }} />
       </label>}
       {localError && <p role="alert">{tr(localError)}</p>}
