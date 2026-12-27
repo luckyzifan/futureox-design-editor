@@ -1,7 +1,8 @@
 import { assertImportInputBytes } from './import-input-policy'
 import { postPrepared } from './prepared-node-transfer'
 import { injectFigDevMeasures } from './fig-dev-measures'
-import { assertDocumentBytes, pinDocumentCapacity } from './document-capacity'
+import { assertDocumentBytes, assertDocumentJson, pinDocumentCapacity } from './document-capacity'
+import { detachArrayBuffer, replaceRootDocumentId } from './replace-root-document-id'
 import { applyBundledFigFonts, matchBundledImportFonts } from './bundled-import-fonts'
 import { initializeKernelModule, offerKernelModuleShare, validateKernelDocument } from './kernel/module'
 import { KERNEL_MODULE_SHARE_COMMAND } from './kernel/module-sharing'
@@ -101,7 +102,10 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       }
       importStage = 233 // decode
       const [project, ...attached] = buffers
-      const result = parseDocumentJson<{ document: DesignDocument }>(kernel.import_sketch_with_libraries_json(new Uint8Array(project), attached.map(buffer => new Uint8Array(buffer))))
+      const decodedJson = kernel.import_sketch_with_libraries_json(new Uint8Array(project), attached.map(buffer => new Uint8Array(buffer)))
+      for (const buffer of buffers) detachArrayBuffer(buffer)
+      buffers.length = 0
+      const result = parseDocumentJson<{ document: DesignDocument }>(decodedJson)
       prepareSketchLayers(result.document)
       result.document.id = uid()
       result.document.name = event.data.name || result.document.name
@@ -226,7 +230,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       self.postMessage({ bytes, omittedPresetFormats, fidelityNotes, discardedFeatures, affectedLayers }, { transfer: [bytes] })
       return
     }
-    let source: ArrayBuffer
+    let source: ArrayBuffer | undefined
     const { format, name, prepareRuntime } = event.data
     if ('file' in event.data) {
       // Recheck in this realm before allocating. File/Blob is not transferable;
@@ -240,23 +244,35 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       self.postMessage({ kind: 'import-stage', importStage })
     } else source = event.data.bytes
     assertImportInputBytes(source.byteLength)
-    const bytes = new Uint8Array(source)
-    let result: ImportedDesign
+    const releaseSource = () => {
+      detachArrayBuffer(source)
+      source = undefined
+    }
+    let bytes: Uint8Array | undefined = new Uint8Array(source)
+    let result: ImportedDesign | undefined
     let cacheKey: string | undefined
     if (format === 'sketch' || format === 'sketch-library') {
       await initializeKernelModule()
       const { import_sketch_document, import_sketch_library_json } = await import('./generated/design-kernel/design_kernel')
       importStage = 233 // decode
-      result = format === 'sketch-library' ? parseDocumentJson(import_sketch_library_json(bytes)) : hydrateDocumentValue(import_sketch_document(bytes))
-      prepareSketchLayers(result.document)
-      if (format !== 'sketch-library') result.document.id = uid()
-      result.document.name = name || result.document.name
-      await matchBundledImportFonts(result.document)
+      const sketchResult: ImportedDesign = format === 'sketch-library'
+        ? parseDocumentJson(import_sketch_library_json(bytes))
+        : hydrateDocumentValue(import_sketch_document(bytes))
+      bytes = undefined
+      releaseSource()
+      prepareSketchLayers(sketchResult.document)
+      if (format !== 'sketch-library') sketchResult.document.id = uid()
+      sketchResult.document.name = name || sketchResult.document.name
+      await matchBundledImportFonts(sketchResult.document)
+      result = sketchResult
     } else if (format === 'pdf') {
       await initializeKernelModule()
       const { import_pdf_report_json } = await import('./generated/design-kernel/design_kernel')
       importStage = 233 // decode
-      const {document, warnings} = parseDocumentJson(import_pdf_report_json(bytes)) as { document: DesignDocument; warnings: string[] }
+      const pdfJson = import_pdf_report_json(bytes)
+      bytes = undefined
+      releaseSource()
+      const {document, warnings} = parseDocumentJson(pdfJson) as { document: DesignDocument; warnings: string[] }
       document.id = uid()
       // The PDF codec uses local sequential identifiers. Give the imported
       // tree host-independent UUIDs before shared document admission.
@@ -282,30 +298,79 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       cacheKey = key
       importStage = 233 // decode
       const cached = key ? await readFigConversion(key) : undefined
-      if (cached) {
+      if (cached && prepareRuntime) {
         try {
-          result = { document: parseDocumentJson(cached.json), warnings: cached.warnings, droppedOccurrences: cached.droppedOccurrences }
-          const prepared = await prepareResult(result, prepareRuntime!, true)
+          const cachedDoc = parseDocumentJson<DesignDocument>(cached.json)
+          const cachedResult: ImportedDesign = { document: cachedDoc, warnings: cached.warnings, droppedOccurrences: cached.droppedOccurrences }
+          const prepared = await prepareResult(cachedResult, prepareRuntime, true)
+          bytes = undefined
+          releaseSource()
           postPrepared({ ...prepared, figCacheHit: true } satisfies PreparedImportResult, value => ({ prepared: value }))
           return
         } catch { /* A stale or damaged cache falls through to the source. */ }
       }
       const { importFig, retainFigTextBoxes } = await import('./import-fig')
-      const { instanceTextLayouts, ...fig } = importFig(bytes, name)
+      const { instanceTextLayouts, ...fig } = importFig(bytes ?? new Uint8Array(0), name)
+      bytes = undefined
+      releaseSource()
       result = await applyBundledFigFonts(fig, instanceTextLayouts, retainFigTextBoxes)
+    } else if (format === 'fd' && prepareRuntime) {
+      await initializeKernelModule()
+      importStage = 233 // decode
+      assertDocumentBytes(bytes.byteLength)
+      const binary = bytes[0] === 70 && bytes[1] === 88 && bytes[2] === 68 && bytes[3] === 75
+      let json: string
+      if (binary) {
+        const { forma_decode_json } = await import('./generated/design-kernel/design_kernel')
+        json = forma_decode_json(bytes)
+      } else {
+        json = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+      }
+      bytes = undefined
+      releaseSource()
+      assertDocumentJson(json)
+      const rewritten = replaceRootDocumentId(json, undefined, uid())
+      if (rewritten !== undefined) {
+        json = ''
+        const prepared = await prepareJsonResult(rewritten, prepareRuntime)
+        postPrepared(prepared, value => ({ prepared: value }))
+        return
+      }
+      const parsed = parseDocumentJson(json)
+      json = ''
+      result = { document: validateDocument(parsed), warnings: [] }
     } else if (format === 'fd' || format === 'json' || format === 'svg' || format === 'svgz') {
       await initializeKernelModule()
       importStage = 233 // decode
       const { importDesignBytes } = await import('./import-design-bytes')
       result = await importDesignBytes(bytes, format, name, 'file' in event.data ? event.data.file.type : '')
+      bytes = undefined
+      releaseSource()
     } else throw new Error('不支持的导入格式')
     if (prepareRuntime) {
-      const prepared = await prepareResult(result, prepareRuntime, false, format === 'fig')
+      if (!result) throw new Error('不支持的导入格式')
+      const toPrepare = result
+      result = undefined
+      const prepared = await prepareResult(toPrepare, prepareRuntime, false, format === 'fig')
       postPrepared({ ...prepared, ...(cacheKey ? { figCacheKey: cacheKey, figCacheHit: false } : {}) } satisfies PreparedImportResult, value => ({ prepared: value }))
     } else self.postMessage({ result })
   } catch (error) {
     self.postMessage({ importStage, error: error instanceof Error ? error.message : String(error) })
   }
+}
+
+async function prepareJsonResult(source: string, requested: DocumentPreparationRuntime): Promise<PreparedImportResult> {
+  const { documentPreparationBuild, documentPreparationRuntime, sameDocumentPreparationBuild,
+    sameDocumentPreparationRuntime } = await import('./document-preparation-identity')
+  if (!sameDocumentPreparationBuild(documentPreparationBuild(), requested.build)) throw new Error('文档准备构建身份不匹配')
+  const { ensureKernelLayoutEngine, prepareDocumentJsonForEditing } = await import('./kernel/picking')
+  await ensureKernelLayoutEngine()
+  const runtime = documentPreparationRuntime()
+  if (!runtime || !sameDocumentPreparationRuntime(runtime, requested)) throw new Error('文档准备内核资源身份不匹配')
+  let validatedJson: string | undefined
+  const document = prepareDocumentJsonForEditing(source, json => { validatedJson = json })
+  if (validatedJson === undefined) throw new Error('文档准备缺少校验证书')
+  return { document, warnings: [], validatedJson, runtime }
 }
 
 async function prepareResult(result: ImportedDesign, requested: DocumentPreparationRuntime, discArtifact = false, coldFig = false): Promise<PreparedImportResult> {
@@ -317,18 +382,21 @@ async function prepareResult(result: ImportedDesign, requested: DocumentPreparat
   const runtime = documentPreparationRuntime()
   if (!runtime || !sameDocumentPreparationRuntime(runtime, requested)) throw new Error('文档准备内核资源身份不匹配')
   const { createImportedCopy } = await import('./import-identity')
-  const copy = createImportedCopy(result.document)
+  const { warnings, droppedOccurrences } = result
+  let copy: DesignDocument | undefined = createImportedCopy(result.document)
   if (discArtifact) {
     // The cache contains the exact post-layout JSON from this producer.
     // A new document ID still requires fresh TS and kernel admission.
     validateDocument(copy)
     const validatedJson = serializeDocumentJson(copy)
     validateKernelDocument(validatedJson)
-    return { ...result, document: copy, validatedJson, runtime }
+    return { document: copy, warnings, ...(droppedOccurrences !== undefined ? { droppedOccurrences } : {}), validatedJson, runtime }
   }
   let validatedJson: string | undefined
   const capture = (json: string) => { validatedJson = json }
-  const document = coldFig ? await prepareFigForEditing(copy, capture) : prepareDocumentForEditing(copy, capture)
+  const input = copy
+  copy = undefined
+  const document = coldFig ? await prepareFigForEditing(input, capture) : prepareDocumentForEditing(input, capture)
   if (validatedJson === undefined) throw new Error('文档准备缺少校验证书')
-  return { ...result, document, validatedJson, runtime }
+  return { document, warnings, ...(droppedOccurrences !== undefined ? { droppedOccurrences } : {}), validatedJson, runtime }
 }

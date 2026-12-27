@@ -17,6 +17,7 @@ export type PreparedImportFormat = Exclude<WorkerImportFormat, 'sketch-library'>
 export type PreparedImportResult = ImportedDesign & { validatedJson: string; runtime: DocumentPreparationRuntime; figCacheKey?: string; figCacheHit?: boolean }
 
 const IMPORT_WORKER_MIB = 1024 * 1024
+const SPECULATIVE_STAGE_CANVAS_MAX_BYTES = 32 * 1024 * 1024
 const IMPORT_WORKER_BASE_MS = 30_000
 const IMPORT_WORKER_HEAVY_BASE_MS = 120_000
 const IMPORT_WORKER_SCALE_STEP_MS = 10_000
@@ -111,7 +112,8 @@ export function importPreparedDesignInWorker(file: File, format: PreparedImportF
       checkImportWarnings(result, format === 'fig')
       const page = result.document.pages?.[0]
       if (stageCanvas && !signal.aborted && result.document.rasterProfile === 'analytic' &&
-          !result.document.colorManagement && typeof page?.id === 'string' && page.id)
+          !result.document.colorManagement && result.validatedJson.length <= SPECULATIVE_STAGE_CANVAS_MAX_BYTES &&
+          typeof page?.id === 'string' && page.id)
         stageCanvas(result.validatedJson, page.id)
       return result
     }, signal, diagnostic, importWorkerBudgetMs(format, file.size))

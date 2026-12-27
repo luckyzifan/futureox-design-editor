@@ -55,9 +55,12 @@ export function createExportActions({
       const target = request.selection.length
         ? selectionExportTarget(request.document, request.selection, uiMode === 'figma')
         : undefined
+      const activeRequest = request
       const result = format === 'visual-svg'
-        ? await module.exportVisualSvg(request.document, request.page)
-        : await module.exportImage(request.document, request.page, format, format === 'svg' ? 1 : 2, undefined, request.signal, target)
+        ? await module.exportVisualSvg(activeRequest.document, activeRequest.page)
+        : format === 'png' && typeof module.createExportSession === 'function'
+          ? await exports.runWithSession(activeRequest, module.createExportSession, session => session.exportImage(activeRequest.page, 'png', 2, undefined, target))
+          : await module.exportImage(activeRequest.document, activeRequest.page, format, format === 'svg' ? 1 : 2, undefined, activeRequest.signal, target)
       if (exports.publish(request, result)) { trace.result(ActionOutcome.observed); editor.notify('导出文件已生成', { key: 'exportFileReady' }) } else trace.result(ActionOutcome.cancelled, ActionReason.superseded)
     } catch (error) { trace.result(ActionOutcome.rejected, ActionReason.validation);
       if (!request || request.isCurrent()) { desktopPet.event('error'); editor.notify(String(error)) }

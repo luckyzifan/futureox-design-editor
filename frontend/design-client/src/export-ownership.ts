@@ -1,4 +1,6 @@
 import { desktopPet } from './desktop-pet'
+import { immutableDocument } from './immutable-document'
+import { subscribeMemoryReclaim } from './kernel/memory-reclaim-bus'
 import type { DesignDocument } from './model'
 import type { OperationStatus } from './operation-status-messages'
 import { commitPendingEdits } from './pending-edits.ts'
@@ -20,7 +22,15 @@ export type ExportRequest = {
   readonly signal: AbortSignal
   isCurrent(): boolean
 }
-type ActiveRequest = ExportRequest & { key: string; scope: ExportOwnershipScope; controller: AbortController; ownsGeneration(): boolean }
+type ActiveRequest = ExportRequest & {
+  key: string
+  scope: ExportOwnershipScope
+  captured: Identity
+  controller: AbortController
+  ownsGeneration(): boolean
+}
+export type ReusableExportSession = { dispose(): void }
+const EXPORT_SESSION_IDLE_MS = 15_000
 
 function identity(editor: ExportEditor): Identity {
   return { session: editor.sessionGeneration, doc: editor.state.doc, id: editor.state.doc.id,
@@ -72,12 +82,36 @@ export class ExportOwner {
   private preview: { asset: ExportAsset; ownsGeneration(): boolean } | null = null
   private observed: Identity | null = null
   private unsubscribe: (() => void) | null = null
+  private stopMemoryReclaim: (() => void) | null = null
+  private cachedSession: {
+    identity: Identity
+    session: ReusableExportSession
+    idleTimer?: ReturnType<typeof setTimeout>
+    inUse: boolean
+  } | null = null
   private listeners = new Set<() => void>()
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
   getSnapshot = (): ExportAsset | null => this.preview?.ownsGeneration() ? this.preview.asset : null
   private emit() { for (const listener of this.listeners) listener() }
+  private releaseSession() {
+    const previous = this.cachedSession
+    this.cachedSession = null
+    if (!previous) return
+    if (previous.idleTimer !== undefined) clearTimeout(previous.idleTimer)
+    previous.session.dispose()
+  }
+  private armSessionIdleTimer(entry: NonNullable<ExportOwner['cachedSession']>) {
+    if (entry.idleTimer !== undefined) clearTimeout(entry.idleTimer)
+    entry.idleTimer = setTimeout(() => {
+      if (this.cachedSession === entry && !entry.inUse) this.releaseSession()
+    }, EXPORT_SESSION_IDLE_MS)
+    if (typeof entry.idleTimer === 'object' && entry.idleTimer !== null && 'unref' in entry.idleTimer) {
+      ;(entry.idleTimer as { unref?: () => void }).unref?.()
+    }
+  }
   private observe(editor: ExportEditor) {
     const next = identity(editor)
+    if (this.cachedSession && !sameDocument(this.cachedSession.identity, next)) this.releaseSession()
     const changed = this.observed && (
       this.current?.scope === 'document'
         ? !sameDocument(this.observed, next)
@@ -88,13 +122,17 @@ export class ExportOwner {
   }
   activate(editor: ExportEditor) {
     this.unsubscribe?.()
+    this.stopMemoryReclaim?.()
     this.active = true
     this.observe(editor)
     this.unsubscribe = editor.subscribe(() => this.observe(editor))
+    this.stopMemoryReclaim = subscribeMemoryReclaim(() => this.releaseSession())
   }
   dispose() {
     this.active = false
     this.unsubscribe?.(); this.unsubscribe = null
+    this.stopMemoryReclaim?.(); this.stopMemoryReclaim = null
+    this.releaseSession()
     this.close()
   }
   private releasePreview() {
@@ -117,8 +155,12 @@ export class ExportOwner {
     // Even a caller that missed the UI boundary cannot export a live preview.
     if (!this.active || editor.propertyPreviewActive) return null
     if (this.current?.key === key && this.current.isCurrent()) return null
-    // Snapshot before asynchronous import/render. A failed copy adopts nothing.
-    const document = structuredClone(editor.state.doc)
+    // Snapshot before asynchronous import/render. Privately frozen immutable
+    // editor documents are already detached from future mutations, so avoid
+    // cloning hundreds of MiB on every page export while preserving clone
+    // isolation for mutable caller documents.
+    const source = editor.state.doc
+    const document = immutableDocument(source) ? source : structuredClone(source)
     const captured = identity(editor)
     const scope: ExportOwnershipScope = options?.scope ?? 'selection'
     this.close()
@@ -127,11 +169,72 @@ export class ExportOwner {
     const matchesIdentity = (now: Identity) => scope === 'document' ? sameDocument(captured, now) : same(captured, now)
     const ownsGeneration = () => this.active && generation === this.generation && matchesIdentity(identity(editor))
     const request: ActiveRequest = {
-      key, scope, controller, document, page: captured.page, selection: [...editor.state.selection], signal: controller.signal,
+      key, scope, captured, controller, document, page: captured.page, selection: [...editor.state.selection], signal: controller.signal,
       ownsGeneration, isCurrent: () => this.current === request && !controller.signal.aborted && ownsGeneration(),
     }
     this.current = request
     return request
+  }
+  /** Reuse at most one export session across sequential page exports of the
+   * exact same immutable document snapshot, while disposing deterministically
+   * on document edits/switches, abort, error, memory reclaim, or idle timeout. */
+  async runWithSession<TSession extends ReusableExportSession, TResult>(
+    request: ExportRequest,
+    createSession: (document: DesignDocument, signal?: AbortSignal) => TSession,
+    run: (session: TSession) => Promise<TResult>,
+  ): Promise<TResult> {
+    if (request.signal.aborted) throw new Error('已取消导出')
+    const current = this.current === request ? this.current : null
+    if (!current || !this.active || !immutableDocument(request.document)) {
+      const isolated = createSession(request.document, request.signal)
+      try {
+        return await run(isolated)
+      } finally {
+        isolated.dispose()
+      }
+    }
+    const captured = current.captured
+    if (this.cachedSession && !sameDocument(this.cachedSession.identity, captured)) {
+      this.releaseSession()
+    }
+    if (this.cachedSession?.inUse) {
+      const isolated = createSession(request.document, request.signal)
+      try {
+        return await run(isolated)
+      } finally {
+        isolated.dispose()
+      }
+    }
+    let entry = this.cachedSession
+    if (!entry) {
+      entry = { identity: captured, session: createSession(request.document), inUse: false }
+      this.cachedSession = entry
+    }
+    if (entry.idleTimer !== undefined) {
+      clearTimeout(entry.idleTimer)
+      entry.idleTimer = undefined
+    }
+    entry.inUse = true
+    const onAbort = () => {
+      if (this.cachedSession === entry) this.releaseSession()
+    }
+    request.signal.addEventListener('abort', onAbort, { once: true })
+    try {
+      return await run(entry.session as TSession)
+    } catch (error) {
+      if (this.cachedSession === entry) this.releaseSession()
+      throw error
+    } finally {
+      request.signal.removeEventListener('abort', onAbort)
+      if (this.cachedSession === entry) {
+        entry.inUse = false
+        if (this.active && !request.signal.aborted && (!this.observed || sameDocument(entry.identity, this.observed))) {
+          this.armSessionIdleTimer(entry)
+        } else {
+          this.releaseSession()
+        }
+      }
+    }
   }
   publish(request: ExportRequest, result: { blob: Blob; name: string }): boolean {
     if (this.current !== request || !request.isCurrent()) return false

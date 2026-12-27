@@ -152,6 +152,7 @@ import { appendedStrokeScope, documentForSchema, hasAutoCorners, independentPage
 import { equalValue, shareDocument, documentPatch, documentTransitionNodeIds, inheritDocumentTransition, peekChangedNodes, produceDocumentDraft, produceNodeTransformsDraft, producePoseDocument as produceBoundedPose, type EditResult } from './document-patch'
 import { documentCodeBlockIds, documentFreeConnectorIds, documentHasSpatial } from './document-derived'
 import { createEditingHistory, redoHistoryDocument, undoHistoryDocument } from './kernel/graph-history'
+import { parkTabHistory, type TabHistoryEntry } from './tab-history-budget'
 import { ensurePreparedDocument, takePreparedDocument, preparedDocumentEncoding, forgetPreparedDocumentEncoding, validatedPreparedPublication } from './prepared-document'
 import {captureImmutable,captureImmutableTransition,documentNodeValues,immutableDocument,projectedNode,projectedIds,projectedOverlayDocument,tableIdentity} from './immutable-document'
 import {poseDocumentSource,producePoseDocument,retirePoseDocument,scenePoseSource} from './pose-document'
@@ -243,7 +244,7 @@ export class Editor {
   private redoStack: HistoryEntry[] = []
   // Per-tab undo/redo histories. A shared Editor serves every workspace tab;
   // switching tabs must not erase the previous tab's undo stack.
-  private tabHistories = new Map<string, { undo: HistoryEntry[]; redo: HistoryEntry[]; core: ReturnType<typeof createEditingHistory> }>()
+  private tabHistories = new Map<string, TabHistoryEntry<HistoryEntry, ReturnType<typeof createEditingHistory>>>()
   private historyCore: ReturnType<typeof createEditingHistory> | null = null
   private readonly validatedPublications=new WeakSet<DesignDocument>()
   private publicationValid(document:DesignDocument){
@@ -2312,15 +2313,8 @@ export class Editor {
     let cachedCore: ReturnType<typeof createEditingHistory> | undefined
     if (previousId !== doc.id) {
       if (this.historyCore && (this.undoStack.length || this.redoStack.length)) {
-        cachedCore = this.historyCore
-        this.tabHistories.delete(previousId)
-        this.tabHistories.set(previousId, { undo: this.undoStack, redo: this.redoStack, core: cachedCore })
-        while (this.tabHistories.size > 8) {
-          const oldest = this.tabHistories.keys().next().value
-          if (oldest === undefined) break
-          this.tabHistories.get(oldest)?.core.free()
-          this.tabHistories.delete(oldest)
-        }
+        cachedCore = parkTabHistory(this.tabHistories, previousId, { undo: this.undoStack, redo: this.redoStack, core: this.historyCore }, previous.doc)
+        if (!cachedCore) this.historyCore = null
       } else if (this.historyCore) {
         this.historyCore.free()
         this.historyCore = null
