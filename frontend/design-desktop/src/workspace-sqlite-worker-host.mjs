@@ -30,17 +30,25 @@ class WorkspaceSqliteWorker {
       } else pending.resolve(message)
     })
     this.worker.on('error', (error) => {
-      if (!this.closed) this.onWorkerFailure?.({ reason: 'error', code: error?.code })
+      const wasOpen = !this.closed
       this.failAndTerminate(error)
+      if (wasOpen) this.notifyFailure({ reason: 'error', code: error?.code })
     })
     this.worker.on('messageerror', () => {
-      if (!this.closed) this.onWorkerFailure?.({ reason: 'messageerror' })
+      const wasOpen = !this.closed
       this.failAndTerminate(new Error('SQLite worker message deserialization failed'))
+      if (wasOpen) this.notifyFailure({ reason: 'messageerror' })
     })
     this.worker.on('exit', (code) => {
-      if (!this.closed && code !== 0) this.onWorkerFailure?.({ reason: 'abnormal-exit', exitCode: code })
+      const wasOpen = !this.closed
       this.fail(new Error(`SQLite worker exited (${code})`))
+      if (wasOpen && code !== 0) this.notifyFailure({ reason: 'abnormal-exit', exitCode: code })
     })
+  }
+
+  notifyFailure(event) {
+    try { this.onWorkerFailure?.(event) }
+    catch { /* a diagnostic sink must not prevent failing pending requests or crash the host */ }
   }
 
   failAndTerminate(error) {
@@ -92,13 +100,13 @@ class WorkspaceSqliteWorker {
   }
 
   decodeResponse(frame) {
-    // Pooled or sliced views must never expose or detach a sibling's storage.
-    const parts = (Array.isArray(frame) ? frame : [frame]).map(part => {
-      if (part instanceof Uint8Array && part.buffer instanceof ArrayBuffer &&
-          part.byteOffset === 0 && part.byteLength === part.buffer.byteLength) return part
-      return new Uint8Array(part)
-    })
-    return this.call('decode-response', { parts }, parts.map(part => part.buffer))
+    // Copy into private, exact-sized buffers so caller storage is never
+    // detached (preserving retryability) and duplicate buffer references
+    // never throw DataCloneError on transfer.
+    const parts = (Array.isArray(frame) ? frame : [frame]).map(part =>
+      part instanceof ArrayBuffer ? new Uint8Array(part.slice(0)) : new Uint8Array(part))
+    const transfers = Array.from(new Set(parts.map(part => part.buffer)))
+    return this.call('decode-response', { parts }, transfers)
   }
 
   close() {
@@ -109,6 +117,9 @@ class WorkspaceSqliteWorker {
 
 // The thread starts on the first large SQLite payload, not at process import.
 export function createWorkspaceSqliteCodec({ timeoutMs = 60_000, workerUrl, onWorkerFailure } = {}) {
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) {
+    throw new TypeError('Invalid SQLite worker timeout')
+  }
   let worker
   let explicitlyClosed = false
   const current = () => {

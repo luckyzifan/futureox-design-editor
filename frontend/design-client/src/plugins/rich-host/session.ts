@@ -832,12 +832,12 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       syncQueued()
       if (draft && draft.dirty) {
         const label = `Plugin: ${pluginName}`.replace(/[\u0000-\u001f]/g, ' ').slice(0, 200)
-        try {
-          api.pluginDraftCommit(draft, label)
-        } catch (error) {
+        applying += 1
+        try { api.pluginDraftCommit(draft, label) }
+        catch (error) {
           if (error instanceof AutomationError) throw new PluginApiError(error.code, error.message)
           throw error
-        }
+        } finally { applying -= 1 }
         flushes += 1
         resetDraft()
       }

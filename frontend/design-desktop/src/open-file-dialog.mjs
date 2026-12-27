@@ -1,4 +1,20 @@
 import path from 'node:path'
+import { resolveSystemLocale } from './native-locale.mjs'
+
+function resolveOpenDesignTitle(desktopText, getLocale) {
+  if (!desktopText || typeof desktopText !== 'object') return undefined
+  const rawLocale = typeof getLocale === 'function' ? getLocale() : undefined
+  if (typeof rawLocale === 'string' && Object.hasOwn(desktopText, rawLocale)) {
+    return desktopText[rawLocale]?.openDesign
+  }
+  const normalized = resolveSystemLocale(rawLocale)
+  if (Object.hasOwn(desktopText, normalized)) {
+    return desktopText[normalized]?.openDesign
+  }
+  if (Object.hasOwn(desktopText, 'en')) return desktopText.en?.openDesign
+  if (Object.hasOwn(desktopText, 'zh-CN')) return desktopText['zh-CN']?.openDesign
+  return undefined
+}
 
 /** Host-owned multi-select open dialog. Native paths never leave the host; each
  * selected path is read through the same bounded native admission as before and
@@ -21,9 +37,13 @@ export function createOpenFileDialogHandler({
       throw Object.assign(new Error('Invalid native document path'), { code: 'INVALID_PATH' })
     }
     const extension = path.extname(selected).toLowerCase()
-    const raw = extension === '.fd'
-      ? { ...(await readPortableDesign(selected)), kind: 'fd' }
-      : await readNativeImport(selected, { allowAncestorSymlinks: true })
+    let raw
+    if (extension === '.fd') {
+      const portable = await readPortableDesign(selected)
+      raw = portable?.status === 'ok' ? { ...portable, kind: 'fd' } : portable
+    } else {
+      raw = await readNativeImport(selected, { allowAncestorSymlinks: true })
+    }
     if (raw?.status === 'ok' && (raw.kind === 'import' || raw.kind === 'large')) {
       recents.push(raw.resolvedPath ?? selected)
     }
@@ -37,11 +57,13 @@ export function createOpenFileDialogHandler({
   return async (value) => {
     if (value !== undefined) throw new Error('Unexpected arguments')
     const selection = await fileDialog.showOpenDialog(getWindow(), {
-      title: desktopText[getLocale()].openDesign,
+      title: resolveOpenDesignTitle(desktopText, getLocale),
       properties: ['openFile', 'multiSelections'],
       filters: openFileFilters(),
     })
-    if (selection.canceled || !selection.filePaths.length) return cancelled()
+    if (!selection || selection.canceled || !Array.isArray(selection.filePaths) || !selection.filePaths.length) {
+      return cancelled()
+    }
     const results = []
     const recents = []
     const handles = new Set()
@@ -56,8 +78,8 @@ export function createOpenFileDialogHandler({
       for (const file of recents) noteRecent(file)
       committed = true
     } finally {
-      if (!committed) {
-        await Promise.all(Array.from(handles, async handle => releaseGrant(handle)))
+      if (!committed && handles.size && typeof releaseGrant === 'function') {
+        await Promise.allSettled(Array.from(handles, async handle => releaseGrant(handle)))
       }
     }
     if (results.length === 1) return results[0]

@@ -13,11 +13,15 @@ const DEFAULT_MIME_XML_PATH = path.resolve(
   '../assets/linux/futureox-design-mime.xml',
 )
 
+function isSafeAbsolutePath(value) {
+  return typeof value === 'string' && value.length > 0 && !/[\u0000-\u001f\u007f]/.test(value) && path.isAbsolute(value)
+}
+
 export function resolveLinuxMimeDataHome(env = process.env, homeDir = os.homedir()) {
   const xdg = typeof env?.XDG_DATA_HOME === 'string' ? env.XDG_DATA_HOME.trim() : ''
-  if (xdg && path.isAbsolute(xdg)) return xdg
+  if (isSafeAbsolutePath(xdg)) return xdg
   const home = typeof homeDir === 'string' ? homeDir.trim() : ''
-  if (home && path.isAbsolute(home)) return path.join(home, '.local', 'share')
+  if (isSafeAbsolutePath(home)) return path.join(home, '.local', 'share')
   return null
 }
 
@@ -45,7 +49,15 @@ export async function ensureLinuxFdMimeRegistered({
   if (platform !== 'linux') return { registered: false, reason: 'non_linux' }
   const dataHome = resolveLinuxMimeDataHome(env, homeDir)
   if (!dataHome) return { registered: false, reason: 'missing_data_home' }
-  const xml = await readFile(xmlSourcePath, 'utf8')
+  if (typeof xmlSourcePath !== 'string' || !xmlSourcePath.trim() || /[\u0000-\u001f\u007f]/.test(xmlSourcePath)) {
+    return { registered: false, updatedDatabase: false, reason: 'xml_source_unavailable' }
+  }
+  let xml
+  try {
+    xml = await readFile(xmlSourcePath, 'utf8')
+  } catch {
+    return { registered: false, updatedDatabase: false, reason: 'xml_source_unavailable' }
+  }
   const mimeDir = path.join(dataHome, 'mime')
   const packagesDir = path.join(mimeDir, 'packages')
   const targetPath = path.join(packagesDir, FUTUREOX_FD_MIME_FILENAME)
@@ -62,9 +74,13 @@ export async function ensureLinuxFdMimeRegistered({
         return { registered: true, updatedDatabase: false, targetPath }
     } catch { /* Missing or unreadable cache needs a refresh. */ }
   }
-  await mkdir(packagesDir, { recursive: true })
-  if (existing !== xml) {
-    await writeFileAtomic(targetPath, xml)
+  try {
+    await mkdir(packagesDir, { recursive: true })
+    if (existing !== xml) {
+      await writeFileAtomic(targetPath, xml)
+    }
+  } catch {
+    return { registered: false, updatedDatabase: false, reason: 'write_failed' }
   }
   try {
     if (await runUpdateMimeDatabase(mimeDir) === true) return { registered: true, updatedDatabase: true, targetPath }

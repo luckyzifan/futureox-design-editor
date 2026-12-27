@@ -4,6 +4,7 @@ import {openSync,closeSync,readSync,fstatSync} from 'node:fs'
 import {parentPort} from 'node:worker_threads'
 class InvalidSample extends Error {}
 const SPAN_BYTES=64*1024*1024
+const validImageDims=(iw,ih)=>Number.isSafeInteger(iw)&&Number.isSafeInteger(ih)&&iw>0&&ih>0&&Number.isSafeInteger(iw*ih*4)
 // One reusable scanline window for the sequential row reads below. A request
 // reads at most iw*4 bytes through it, so it never grows past the 1 MiB row
 // bound and the transferred reply buffer is always a separate exact allocation.
@@ -27,7 +28,7 @@ function readExact(fd,target,offset,length,at){
 function readSpanSamples(file,iw,ih,src){
  if(src.length!==16)throw new InvalidSample('Invalid sample indices')
  const x=src.readUInt32LE(0),y=src.readUInt32LE(4),w=src.readUInt32LE(8),h=src.readUInt32LE(12)
- if(!w||!h||x>iw||y>ih||w>iw-x||h>ih-y||!Number.isSafeInteger(iw*ih*4)||!Number.isSafeInteger(w*h*4)||w*h*4>SPAN_BYTES)throw new InvalidSample('Invalid sample extent')
+ if(!w||!h||!validImageDims(iw,ih)||x>iw||y>ih||w>iw-x||h>ih-y||!Number.isSafeInteger(w*h*4)||w*h*4>SPAN_BYTES)throw new InvalidSample('Invalid sample extent')
  // Exact unpooled allocation: readExact overwrites every byte or throws.
  const totalBytes=w*h*4
  const data=new Uint8Array(Buffer.allocUnsafeSlow(totalBytes).buffer,0,totalBytes)
@@ -47,7 +48,7 @@ export function readBitmapSamples(file,iw,ih,body,pairs=false,span=false){
  if(span)return readSpanSamples(file,iw,ih,src)
  if(src.length<16||src.length%4||src.length>65544)throw new InvalidSample('Invalid sample indices')
  const w=src.readUInt32LE(0),h=src.readUInt32LE(4)
- if(!w||!h||w*h>524288||src.length!==(2+(pairs?2*w*h:w+h))*4||!Number.isSafeInteger(iw*ih*4)||iw*4>1024*1024)throw new InvalidSample('Invalid sample extent')
+ if(!w||!h||!validImageDims(iw,ih)||w*h>524288||src.length!==(2+(pairs?2*w*h:w+h))*4||iw*4>1024*1024)throw new InvalidSample('Invalid sample extent')
  const read=(i,max)=>{const v=src.readUInt32LE(8+i*4);if(v>=max)throw new InvalidSample('Invalid source coordinate');return v}
  const fd=openSync(file,'r')
  try{

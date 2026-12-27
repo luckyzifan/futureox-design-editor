@@ -8,7 +8,8 @@ export function releaseTransfers(transfers) {
   let fallback
   for (let i = 0; i < transfers.length; i++) {
     const buffer = transfers[i]
-    if (typeof buffer?.transfer === 'function') {
+    if (!(buffer instanceof ArrayBuffer) || buffer.detached) continue
+    if (typeof buffer.transfer === 'function') {
       try {
         buffer.transfer(0)
         continue
@@ -16,18 +17,45 @@ export function releaseTransfers(transfers) {
         // Fall through to detached sink channel.
       }
     }
-    if (buffer instanceof ArrayBuffer) (fallback ??= []).push(buffer)
+    (fallback ??= []).push(buffer)
   }
   if (!fallback) return
+  const seen = new Set()
+  const unique = []
+  for (const buffer of fallback) {
+    if (buffer.detached || seen.has(buffer)) continue
+    seen.add(buffer)
+    unique.push(buffer)
+  }
+  if (!unique.length) return
   const sink = new MessageChannel()
   try {
-    sink.port1.postMessage(null, fallback)
-  } catch {
-    // Peer already received its copy; keep running safely.
+    try {
+      sink.port1.postMessage(null, unique)
+    } catch {
+      // A detached or non-transferable entry must not poison live buffers behind it.
+      for (const buffer of unique) {
+        if (buffer.detached) continue
+        try {
+          sink.port1.postMessage(null, [buffer])
+        } catch {
+          // Already detached or non-transferable; keep reclaiming remaining buffers.
+        }
+      }
+    }
   } finally {
     sink.port1.close()
     sink.port2.close()
   }
+}
+
+function isTransferUnsupportedError(error) {
+  if (error instanceof TypeError) return true
+  if (error && typeof error === 'object') {
+    const { name } = error
+    if (name === 'DataCloneError' || name === 'TypeError' || name === 'NotSupportedError') return true
+  }
+  return false
 }
 
 /** Probe once with a 1-byte buffer whether a utilityProcess parentPort accepts
@@ -38,8 +66,10 @@ function probeUtilityPortMovesBuffers(port) {
     port.postMessage({ transferProbe: true }, [probe.buffer])
     return probe.byteLength === 0
   } catch (error) {
-    if (!(error instanceof TypeError)) throw error
+    if (!isTransferUnsupportedError(error)) throw error
     return false
+  } finally {
+    if (probe.byteLength > 0) releaseTransfers([probe.buffer])
   }
 }
 
@@ -47,11 +77,17 @@ function probeUtilityPortMovesBuffers(port) {
  * `process.parentPort`: moves ArrayBuffers zero-copy whenever supported, and
  * immediately releases cloned slabs when the host port cannot transfer buffers. */
 export function createHostPoster(parentPort, utilityPort) {
-  if (parentPort) {
+  if (parentPort !== null && parentPort !== undefined) {
+    if (typeof parentPort.postMessage !== 'function') {
+      throw new TypeError('Invalid host parentPort')
+    }
     return (message, transfers) => {
       if (transfers?.length) parentPort.postMessage(message, transfers)
       else parentPort.postMessage(message)
     }
+  }
+  if (!utilityPort || typeof utilityPort.postMessage !== 'function') {
+    throw new TypeError('Invalid host utilityPort')
   }
   let probed = false
   let movesBuffers = false
@@ -61,8 +97,9 @@ export function createHostPoster(parentPort, utilityPort) {
       return
     }
     if (!probed) {
+      const supported = probeUtilityPortMovesBuffers(utilityPort)
+      movesBuffers = supported
       probed = true
-      movesBuffers = probeUtilityPortMovesBuffers(utilityPort)
     }
     if (movesBuffers) {
       utilityPort.postMessage(message, transfers)

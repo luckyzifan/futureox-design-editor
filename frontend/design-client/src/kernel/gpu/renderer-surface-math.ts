@@ -115,7 +115,8 @@ export function rotatedLocalCaptureRect(
   output: Rect,
   reach: number,
 ): Rect | null {
-  if (output.w <= 0 || output.h <= 0) return null
+  if (!Number.isFinite(reach) || reach < 0) return null
+  if (!Number.isFinite(output.x) || !Number.isFinite(output.y) || !Number.isFinite(output.w) || !Number.isFinite(output.h) || output.w <= 0 || output.h <= 0) return null
   const [a, b, c, d] = matrix
   const sx = Math.hypot(a, b)
   const sy = Math.hypot(c, d)
@@ -167,46 +168,76 @@ export const CONSTANT_RGBA_F32 = new Float32Array(4)
 export const CONSTANT_RGBA_U32 = new Uint32Array(CONSTANT_RGBA_F32.buffer)
 export const numKey = (value: number) => Object.is(value, -0) ? '-0' : String(value)
 
-const FALLBACK_EXACT_KEY = Symbol('fallback-exact-key')
-const legacyExactKey = (value: unknown) => JSON.stringify(value, (_key, v) => Object.is(v, -0) ? '-0' : v)
-
-/** Project plain JSON-like values first so JSON.stringify can take V8's
- * native fast path (a replacer disables it), while preserving the legacy
- * replacer's -0 => "-0", undefined omission, array null, key order, and
- * toJSON fallback output byte for byte. */
-function projectExactKey(value: unknown, ancestors: Set<object>): unknown {
-  if (typeof value === 'number') return Object.is(value, -0) ? '-0' : value
-  if (value === null || typeof value !== 'object') return value
-  if (typeof (value as { toJSON?: unknown }).toJSON === 'function') return FALLBACK_EXACT_KEY
-  if (ancestors.has(value)) return FALLBACK_EXACT_KEY
+function needsCustomExactKey(value: unknown, ancestors: Set<object>): boolean {
+  if (typeof value === 'number') return Object.is(value, -0)
+  if (value === null || typeof value !== 'object') return false
+  if (typeof (value as { toJSON?: unknown }).toJSON === 'function') return true
+  if (ancestors.has(value)) return true
   ancestors.add(value)
   try {
     if (Array.isArray(value)) {
-      const projected = new Array(value.length)
       for (let i = 0; i < value.length; i++) {
-        const item = projectExactKey(value[i], ancestors)
-        if (item === FALLBACK_EXACT_KEY) return FALLBACK_EXACT_KEY
-        projected[i] = item
+        if (needsCustomExactKey(value[i], ancestors)) return true
       }
-      return projected
+      return false
     }
-    const projected: Record<string, unknown> = {}
     for (const key of Object.keys(value)) {
-      const item = projectExactKey((value as Record<string, unknown>)[key], ancestors)
-      if (item === FALLBACK_EXACT_KEY) return FALLBACK_EXACT_KEY
-      if (item === undefined || typeof item === 'function' || typeof item === 'symbol') continue
-      if (key === '__proto__') Object.defineProperty(projected, key, { value: item, enumerable: true, configurable: true, writable: true })
-      else projected[key] = item
+      if (needsCustomExactKey((value as Record<string, unknown>)[key], ancestors)) return true
     }
-    return projected
+    return false
   } finally {
     ancestors.delete(value)
   }
 }
 
+function serializeExactKey(value: unknown, key: string, ancestors: Set<object>): string | undefined {
+  let current = value
+  if (current !== null && (typeof current === 'object' || typeof current === 'function')) {
+    const toJson = (current as { toJSON?: unknown }).toJSON
+    if (typeof toJson === 'function') current = toJson.call(current, key)
+  }
+  if (current !== null && typeof current === 'object') {
+    if (current instanceof Number || current instanceof String || current instanceof Boolean) {
+      current = current.valueOf()
+    }
+  }
+  if (current === null) return 'null'
+  const kind = typeof current
+  if (kind === 'number') {
+    if (Object.is(current, -0)) return '-0'
+    return Number.isFinite(current as number) ? String(current) : 'null'
+  }
+  if (kind === 'boolean') return current ? 'true' : 'false'
+  if (kind === 'string') return JSON.stringify(current)
+  if (kind === 'undefined' || kind === 'function' || kind === 'symbol') return undefined
+  if (kind === 'bigint') throw new TypeError('Do not know how to serialize a BigInt')
+  const obj = current as object
+  if (ancestors.has(obj)) throw new TypeError('Converting circular structure to JSON')
+  ancestors.add(obj)
+  try {
+    if (Array.isArray(obj)) {
+      const parts = new Array<string>(obj.length)
+      for (let i = 0; i < obj.length; i++) {
+        parts[i] = serializeExactKey(obj[i], String(i), ancestors) ?? 'null'
+      }
+      return `[${parts.join(',')}]`
+    }
+    const parts: string[] = []
+    for (const prop of Object.keys(obj)) {
+      const encoded = serializeExactKey((obj as Record<string, unknown>)[prop], prop, ancestors)
+      if (encoded !== undefined) parts.push(`${JSON.stringify(prop)}:${encoded}`)
+    }
+    return `{${parts.join(',')}}`
+  } finally {
+    ancestors.delete(obj)
+  }
+}
+
+/** Deterministic cache key preserving exact JSON semantics while encoding
+ * numeric `-0` as unquoted `-0` so it never collides with `0` or string `"-0"`. */
 export function exactKeyString(value: unknown): string {
-  const projected = projectExactKey(value, new Set())
-  return projected === FALLBACK_EXACT_KEY ? legacyExactKey(value) : JSON.stringify(projected)
+  if (!needsCustomExactKey(value, new Set())) return JSON.stringify(value)
+  return serializeExactKey(value, '', new Set()) as string
 }
 
 export function materialFieldKey(inputs: unknown[]): string {
@@ -246,8 +277,8 @@ export function sceneRgb(colors: Readonly<Record<string, readonly number[]>> | u
   return parsed
 }
 export const anyOutOfUnitRange = (rgb: readonly number[], alpha: number, opacity: number) => {
-  for (const value of rgb) if (value < 0 || value > 1) return true
-  return alpha < 0 || alpha > 1 || opacity < 0 || opacity > 1
+  for (const value of rgb) if (!(value >= 0 && value <= 1)) return true
+  return !(alpha >= 0 && alpha <= 1) || !(opacity >= 0 && opacity <= 1)
 }
 export const finiteUnitRgb = (rgb: readonly number[]) => {
   for (const value of rgb) {
@@ -294,9 +325,12 @@ export type ManagedImageLoader = ((uri: string, byte?: boolean, level?: number) 
  * selected level always clamps against the same chain the kernel builds. */
 export function mipLevelsFor(dims: [number, number]): number {
   let [w, h] = dims, levels = 1
+  if (!Number.isFinite(w) || !Number.isFinite(h)) return 1
+  w = Math.floor(w)
+  h = Math.floor(h)
   while (w > 1 || h > 1) {
-    w = (w + 1) >> 1
-    h = (h + 1) >> 1
+    w = Math.ceil(w / 2)
+    h = Math.ceil(h / 2)
     levels++
   }
   return levels
@@ -313,6 +347,7 @@ MATERIAL_FIELD_KINDS.set('glass-axes',MATERIAL_FIELD_KINDS.get('glass')!)
 export const SAMPLING_DENSE_PIXEL_LIMIT = 4_194_304
 export const SAMPLING_AXES_SPAN_LIMIT = 2_097_152
 export const samplingFieldOverGuard = (rect: { w: number; h: number }) =>
+  !Number.isFinite(rect.w) || !Number.isFinite(rect.h) || rect.w < 0 || rect.h < 0 ||
   rect.w * rect.h > SAMPLING_DENSE_PIXEL_LIMIT || Math.max(rect.w, rect.h) > SAMPLING_AXES_SPAN_LIMIT
 export const isSamplingFieldOverGuardError = (error: unknown) => {
   // WASM kernel errors surface as plain strings, not Error instances.

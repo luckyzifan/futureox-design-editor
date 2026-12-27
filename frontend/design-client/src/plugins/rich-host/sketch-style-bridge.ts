@@ -1,6 +1,8 @@
 import type { AutomationExtension } from '../../automation'
+import { allParents } from '../../geometry'
 import { isEffectivelyLocked } from '../../layer-lock'
 import { defaultTextStyle, type CornerStyle, type DesignDocument, type DesignNode, type Stroke, type StrokeMarker } from '../../model'
+import { createProtectedNodeScope, protectedNodeReason } from '../../protected-node'
 import { styleTextRange } from '../../text'
 import { PluginApiError } from './errors'
 import type { StrokeStylePrefs } from './figma-session-values'
@@ -135,25 +137,34 @@ function parseSketchTextDecorationFlag(raw: unknown, field: string): boolean {
   throw new PluginApiError('invalid_value', `Unsupported Sketch ${field}: ${String(raw)}`)
 }
 
+function pruneEmptyTextRuns(node: DesignNode) {
+  if (!node.textRuns) return
+  node.textRuns = node.textRuns.filter(run =>
+    Object.keys(run).some(k => k !== 'start' && k !== 'end' && (run as Record<string, unknown>)[k] !== undefined))
+  if (!node.textRuns.length) delete node.textRuns
+}
+
 function applyWholeDecorationFlag(node: DesignNode, flag: 'underline' | 'strikethrough', enabled: boolean) {
   if (!node.text.length) return
   styleTextRange(node, 0, node.text.length, { [flag]: enabled ? true : undefined })
   if (node.textRuns) {
-    node.textRuns = node.textRuns
-      .map(run => {
-        const copy = { ...run }
-        if (!enabled) delete copy[flag]
-        return copy
-      })
-      .filter(run => Object.keys(run).some(k => k !== 'start' && k !== 'end'))
-    if (!node.textRuns.length) delete node.textRuns
+    node.textRuns = node.textRuns.map(run => {
+      const copy = { ...run }
+      if (!enabled) delete copy[flag]
+      return copy
+    })
+    pruneEmptyTextRuns(node)
   }
 }
 
 export function sketchBorderOptionsView(firstStroke: Stroke | undefined, prefs: StrokeStylePrefs | undefined) {
   const cap = firstStroke?.cap ?? prefs?.cap ?? 'butt'
   const join = firstStroke?.join ?? prefs?.join ?? 'miter'
-  const dash = (firstStroke?.dash ?? prefs?.dash ?? '').split(/[\s,]+/).filter(Boolean).map(Number)
+  const dash = (firstStroke?.dash ?? prefs?.dash ?? '')
+    .split(/[\s,]+/)
+    .filter(Boolean)
+    .map(Number)
+    .filter(value => Number.isFinite(value) && value >= 0)
   return {
     lineCapStyle: cap === 'round' ? 'Round' : cap === 'square' ? 'Projecting' : 'Butt',
     lineJoinStyle: join === 'round' ? 'Round' : join === 'bevel' ? 'Bevel' : 'Miter',
@@ -204,6 +215,24 @@ export const sketchStylePatchExtension: AutomationExtension = {
     const action = shortText(params.action, 'action', 40)
     const node = document.nodes[id]
     if (!node) throw new PluginApiError('not_found', 'Layer does not exist')
+    const parents = allParents(document)
+    const protectedReason = protectedNodeReason(document, id, createProtectedNodeScope(document, parents))
+    if (protectedReason === 'library' || protectedReason === 'page') {
+      throw new PluginApiError('protected_page', 'Sketch style mutations cannot modify layers on a protected or read-only page')
+    }
+    if (protectedReason === 'cycle') {
+      throw new PluginApiError('invalid_structure', 'Cyclic layer ancestry')
+    }
+    if (node.instanceOrigin) {
+      throw new PluginApiError('instance_structure', 'Sketch style mutations cannot modify generated Symbol instance children')
+    }
+    for (let cursor = parents.get(id); cursor; cursor = parents.get(cursor)) {
+      const ancestor = document.nodes[cursor]
+      if (!ancestor) break
+      if (ancestor.instance || ancestor.instanceOrigin) {
+        throw new PluginApiError('instance_structure', 'Sketch style mutations cannot modify layers inside a Symbol instance')
+      }
+    }
     if (isEffectivelyLocked(document, id)) throw new PluginApiError('locked_node', 'Layer is locked')
 
     if (action === 'corners') {
@@ -332,6 +361,7 @@ export const sketchStylePatchExtension: AutomationExtension = {
             delete copy.weight
             return copy
           })
+          pruneEmptyTextRuns(node)
         }
       }
       if (patch.lineHeight !== undefined) {
@@ -365,6 +395,7 @@ export const sketchStylePatchExtension: AutomationExtension = {
             }
             return copy
           })
+          pruneEmptyTextRuns(node)
         }
       }
       if (patch.paragraphSpacing !== undefined) {

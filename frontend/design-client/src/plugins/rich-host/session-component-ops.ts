@@ -109,6 +109,19 @@ export function operationsNeedPendingFonts(
   return draftHasPendingTextStyle && ops.some(op => !FONT_VALIDATION_DEFERRED_METHODS.has(op.method))
 }
 
+function resolvePluginVariableValue(
+  system: NonNullable<DesignDocument['designSystem']>,
+  variableId: string,
+  modes: Record<string, string>,
+): string | number | boolean {
+  try {
+    return resolveVariableValue(system, variableId, modes)
+  } catch (error) {
+    void error
+    throw new PluginApiError('invalid_value', 'Variable value could not be resolved')
+  }
+}
+
 export function readComponentPropertiesOp(doc: DesignDocument, body: Record<string, unknown>): Record<string, unknown> {
   const id = shortText(body.id, 'id', 80)
   const instance = doc.nodes[id]
@@ -129,7 +142,7 @@ export function readComponentPropertiesOp(doc: DesignDocument, body: Record<stri
     const variable = variableId && doc.designSystem?.variables[variableId]
     const compatible = variable && ((prop.kind === 'text' && variable.kind === 'string') || (prop.kind === 'boolean' && variable.kind === 'boolean'))
     out[`${prop.name}#${propertyId}`] = compatible && variableId && doc.designSystem ? {
-      type, value: resolveVariableValue(doc.designSystem, variableId, (effectiveModes ??= effectiveVariableModesForNode(doc, id))),
+      type, value: resolvePluginVariableValue(doc.designSystem, variableId, (effectiveModes ??= effectiveVariableModesForNode(doc, id))),
       boundVariables: { value: { type: 'VARIABLE_ALIAS', id: variableId } },
     } : { type, value: literal }
   }
@@ -237,6 +250,7 @@ export function planSetInstancePropertiesOps(doc: DesignDocument, body: Record<s
       if (!Object.hasOwn(variantBindings, path)) continue
       if (nextRootBindings && Object.hasOwn(nextRootBindings, path)) {
         delete nextRootBindings[path]
+        rootBindingsChanged = true
       }
       ops.push({ method: 'variable.unbind', params: { nodeId: id, path } })
     }
@@ -260,7 +274,7 @@ export function planSetInstancePropertiesOps(doc: DesignDocument, body: Record<s
       // Reuse the kernel's authored binding path. Set the current value
       // through the ordinary component op to remove stale child overrides;
       // the separate binding remains live across subsequent mode changes.
-      const valueAtMode = resolveVariableValue(system, variableId, (effectiveModes ??= effectiveVariableModesForNode(doc, id)))
+      const valueAtMode = resolvePluginVariableValue(system, variableId, (effectiveModes ??= effectiveVariableModesForNode(doc, id)))
       ops.push({ method: 'component.setProperty', params: { nodeId: id, propertyId, value: valueAtMode } })
       ops.push({ method: 'variable.bind', params: { nodeId: id, path, variableId } })
       if (nextRootBindings) {

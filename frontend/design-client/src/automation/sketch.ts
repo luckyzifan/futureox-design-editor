@@ -4,10 +4,10 @@ import { export_sketch_report_json, import_sketch_json } from '../generated/desi
 import { kernelModuleReady } from '../kernel/module'
 import { uid, validateDocument, type DesignDocument } from '../model'
 import { emptySystem } from '../design-system'
-import { isProtectedPage } from '../fig-document'
+import { isProtectedPage, userPages } from '../fig-document'
 import { importNativeDocument } from './export'
 import { base64ToBytes, bytesToBase64, canonicalBase64DecodedLength } from '../shared/encoding'
-import { hasControlCharacters } from '../shared/text'
+import { hasControlCharacters, wellFormed } from '../shared/text'
 import { AutomationError, type AutomationContext, type AutomationExtension } from './types'
 import { contextOptions, type DesignAutomationWarning } from './context'
 
@@ -60,7 +60,7 @@ function readArchive(bytes: Uint8Array) {
 function codecWarnings(messages: string[]): DesignAutomationWarning[] {
   return messages.map(message => ({ code: 'SKETCH_CODEC_NOTICE', message }))
 }
-function sourceFontWarnings(document: DesignDocument): DesignAutomationWarning[] {
+export function sourceFontWarnings(document: DesignDocument): DesignAutomationWarning[] {
   const metadata = document.designSystem?.sketchContainers?.nodeMetadata
   if (!metadata || typeof metadata !== 'object') return []
   const names = new Set<string>()
@@ -68,9 +68,22 @@ function sourceFontWarnings(document: DesignDocument): DesignAutomationWarning[]
   for (const entry of Object.values(metadata)) {
     const encoded = entry?.bindings?.sketchSourceFonts
     if (typeof encoded !== 'string') continue
-    const source = JSON.parse(encoded) as { style?: string; fallbacks?: string[]; runs?: Record<string, string> }
-    for (const name of [source.style, ...(source.fallbacks ?? []), ...Object.values(source.runs ?? {})]) {
-      if (!name || names.has(name)) continue
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(encoded)
+    } catch (error) {
+      void error
+      continue
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue
+    const source = parsed as { style?: unknown; fallbacks?: unknown; runs?: unknown }
+    const candidates: unknown[] = [
+      source.style,
+      ...(Array.isArray(source.fallbacks) ? source.fallbacks : []),
+      ...(source.runs && typeof source.runs === 'object' && !Array.isArray(source.runs) ? Object.values(source.runs) : []),
+    ]
+    for (const name of candidates) {
+      if (typeof name !== 'string' || !name || names.has(name)) continue
       if (names.size >= 64 || name.length > 200) { omitted = true; continue }
       names.add(name)
     }
@@ -100,9 +113,10 @@ export function decodeSketchImportCopy(base64: unknown) {
 export function importSketchDocument(document: DesignDocument, params: Record<string, unknown>, context: AutomationContext) {
   if (Object.keys(params).some(key => !['base64', 'name', 'pageId'].includes(key)))
     throw new AutomationError('invalid_params', 'Sketch import accepts base64, optional name and optional pageId only')
-  if (params.name !== undefined && (typeof params.name !== 'string' || !params.name.trim() || params.name.length > 200 || hasControlCharacters(params.name)))
-    throw new AutomationError('invalid_params', 'Sketch name must contain 1–200 characters without control characters')
-  const targetPageId = contextOptions({ pageId: params.pageId }, context.pageId).pageId ?? document.pages[0]?.id
+  if (params.name !== undefined && (typeof params.name !== 'string' || !params.name.trim() || params.name.length > 200 || hasControlCharacters(params.name) || !wellFormed(params.name)))
+    throw new AutomationError('invalid_params', 'Sketch name must contain 1–200 valid Unicode characters without control characters')
+  const explicitPageId = contextOptions({ pageId: params.pageId }, context.pageId).pageId
+  const targetPageId = explicitPageId ?? userPages(document)[0]?.id
   if (targetPageId !== undefined && isProtectedPage(document, targetPageId))
     throw new AutomationError('protected_page', 'Cannot import a Sketch document into a protected or read-only library page')
   const report = readArchive(decodeArchive(params.base64))
@@ -112,7 +126,7 @@ export function importSketchDocument(document: DesignDocument, params: Record<st
   if (params.name !== undefined) report.document.name = params.name as string
   const draft = structuredClone(document)
   const stagedContext = { ...context, createdIds: [] as string[] }
-  const imported = importNativeDocument(draft, { format: 'native-json', document: report.document, pageId: params.pageId }, stagedContext)
+  const imported = importNativeDocument(draft, { format: 'native-json', document: report.document, pageId: targetPageId }, stagedContext)
   // These two source records are node-local and contain no graph references.
   // Preserve exact native rotation/flip fields under the fresh node identity;
   // the shared exporter checks the stored matrix against current authored

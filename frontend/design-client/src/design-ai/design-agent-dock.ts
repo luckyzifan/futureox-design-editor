@@ -17,8 +17,18 @@ let pendingTemplate: { prompt: string; skillName?: string } | null = null
 const listeners = new Set<() => void>()
 const settingsListeners = new Set<() => void>()
 
+function notifyListeners(set: ReadonlySet<() => void>) {
+  for (const listener of [...set]) {
+    try {
+      listener()
+    } catch (error) {
+      void error
+    }
+  }
+}
+
 function emit() {
-  for (const listener of listeners) listener()
+  notifyListeners(listeners)
 }
 
 export function subscribeAgentDock(listener: () => void) {
@@ -46,7 +56,6 @@ export function toggleAgentDock(): boolean {
  * it keeps the conversation already on screen. */
 export function openAgentDock(detail?: AgentTargetDetail) {
   const initial = detail ?? state.initial
-  if (state.open && initial === state.initial) return
   state = { ...state, open: true, initial, focusSerial: state.focusSerial + 1 }
   emit()
 }
@@ -85,7 +94,7 @@ export function resetAgentDockForTests() {
 export function requestAgentSettings(section: AgentSettingsSectionId) {
   pendingSettings = section
   openAgentDock()
-  for (const listener of settingsListeners) listener()
+  notifyListeners(settingsListeners)
 }
 
 /** Panel-side subscription: consume the pending section and surface its modal. */
@@ -104,7 +113,7 @@ export function takePendingAgentSettings(): AgentSettingsSectionId | null {
 export function requestAgentTemplate(prompt: string, skillName?: string) {
   pendingTemplate = { prompt, ...(skillName ? { skillName } : {}) }
   if (!state.open) openAgentDock()
-  for (const listener of settingsListeners) listener()
+  notifyListeners(settingsListeners)
 }
 
 export function takePendingAgentTemplate(): { prompt: string; skillName?: string } | null {
