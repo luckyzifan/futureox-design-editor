@@ -534,7 +534,7 @@ export interface Driver {
   triangles: number
   commandSubmissions?: number
   /** Render-call intent, never a document/scene capability. Omission is exact. */
-  prepareScene?(scene: GpuScene, displayOnly?: boolean, gradientFusion?: boolean): Promise<void>
+  prepareScene?(scene: GpuScene, displayOnly?: boolean, gradientFusion?: boolean, readback?: boolean): Promise<void>
   prepareFilters?(prefixUseful?: boolean): Promise<void>
   /** Before begin, retire pending prior-frame image leases if geometry may
    * replace an in-flight buffer. Caller accounts scratch deltas across await. */

@@ -6,7 +6,9 @@ import { resolvePreviewBytes } from './preview-q12'
 import sampling from './sampling.glsl?raw'
 import { exactFilterGlsl, rationalStubGlsl } from './exact-filter'
 import { webglCompositorModes } from './compositor-modes'
-import { areaShaderGlsl } from './area-shader'
+import { areaShaderGlsl, rectangleAreaGlsl } from './area-shader'
+import { coldStartProgramsEnabled } from './program-builds'
+import { fixedGlFragment, fixedGlMode, integerRectangle, windowsFragment } from './windows-glsl'
 import type { Driver, Texture, PathMesh, Rect, GpuScene } from './types'
 import { parameters, previewUniforms, type PreviewPresentation } from './types'
 import { MAX_SOLID_INSTANCES, SOLID_INSTANCE_FLOATS } from './solid-batch'
@@ -46,9 +48,14 @@ export class WebGlDriver implements Driver {
   private compileMode?: (mode: number) => WebGLProgram
   private compileByteMode?: (mode: number) => WebGLProgram
   private modePrograms = new Map<number, WebGLProgram>()
+  private compileFixed?: (mode: number) => WebGLProgram
+  private fixedPrograms = new Map<number, WebGLProgram>()
   private byteModePrograms = new Map<number, WebGLProgram>()
   private allowedModes = new Set<number>()
   private areaProgram?: WebGLProgram
+  private rectangleProgram?: WebGLProgram
+  private integerRectangleProgram?: WebGLProgram
+  private createRectangle?: (integer: boolean) => WebGLProgram
   private createArea?: () => WebGLProgram
   private filterProgram?: WebGLProgram
   private createFilter?: () => WebGLProgram
@@ -99,7 +106,9 @@ export class WebGlDriver implements Driver {
     readonly displayDither = false,
   ) {
     this.certifiedFilter = managed && certified && import.meta.env.VITE_DESIGN_CERTIFIED_FILTER !== '0'
-    const fragment = vectorFragment.replace(
+    const windows = coldStartProgramsEnabled()
+    const specialize = windows && managed && import.meta.env.VITE_DESIGN_SHADER_SPECIALIZATION !== '0'
+    const fragment = (windows ? windowsFragment(vectorFragment) : vectorFragment).replace(
       'out vec4 color;',
       `const bool BYTE_SURFACE=${!managed};\n` +
         (managed
@@ -171,8 +180,12 @@ export class WebGlDriver implements Driver {
       this.compileMode = (mode) => program(quad, fragment.replace('#version 300 es', `#version 300 es\n#define COMPOSITOR_MODE ${mode}`))
       this.program = this.compileMode(12)
       this.modePrograms.set(12, this.program)
-      this.modePrograms.set(0, this.compileMode(0))
-      this.presentProgram = this.compileMode(14)
+      if (specialize) {
+        this.compileFixed = mode => program(quad, fixedGlFragment(fragment, mode))
+      } else {
+        this.modePrograms.set(0, this.compileMode(0))
+        this.presentProgram = this.compileMode(14)
+      }
     } else {
       // Specialize byte modes lazily on first dispatch instead of compiling
       // the full all-mode uber-shader synchronously during WebGL2 startup.
@@ -183,6 +196,7 @@ export class WebGlDriver implements Driver {
     }
     if (managed) this.createFilter = () => program(quad, exactFilterGlsl(this.certifiedFilter))
     this.createArea = () => program(quad, areaShaderGlsl)
+    if (specialize) this.createRectangle = integer => program(quad, rectangleAreaGlsl(integer))
     this.createMesh = () => program(mesh, white)
     this.createWhite = () => program(quad, white)
     this.createSolid = () =>
@@ -221,9 +235,17 @@ export class WebGlDriver implements Driver {
     this.softwareRaster = !!scene.softwareRaster && !this.managed
     this.allowedModes = webglCompositorModes(scene, this.managed)
   }
-  private compositorProgram(mode: number) {
+  private compositorProgram(mode: number, u?: Float32Array) {
+    if (u && this.compileFixed && (mode === 0 || mode === 14 || this.allowedModes.has(mode)) && fixedGlMode(u) === mode) {
+      let fixed = this.fixedPrograms.get(mode)
+      if (!fixed) {
+        fixed = this.compileFixed(mode)
+        this.fixedPrograms.set(mode, fixed)
+      }
+      return fixed
+    }
     let program = this.modePrograms.get(mode)
-    if (!program && this.allowedModes.has(mode)) {
+    if (!program && (this.allowedModes.has(mode) || (this.compileFixed && (mode === 0 || mode === 14)))) {
       // WebGL compilation is synchronous. Compile only a dispatch mode that
       // this frame actually submits, then retain its identical shader program.
       program = this.compileMode!(mode)
@@ -241,7 +263,11 @@ export class WebGlDriver implements Driver {
     }
     return program ?? this.presentProgram ?? this.program
   }
-  private getAreaProgram() {
+  private getAreaProgram(first: number) {
+    if (this.createRectangle && Number.isSafeInteger(first) && first >= 0 && this.curveWords?.[first * 4] === 1) {
+      if (integerRectangle(this.curveWords, first * 4)) return (this.integerRectangleProgram ??= this.createRectangle(true))
+      return (this.rectangleProgram ??= this.createRectangle(false))
+    }
     return (this.areaProgram ??= this.createArea?.())
   }
   private getMeshProgram() {
@@ -566,7 +592,6 @@ export class WebGlDriver implements Driver {
   }
   mask(path: PathMesh, target: Texture, sampleIndex?: number) {
     if (path.area) {
-      if (!this.getAreaProgram()) throw new Error('Coverage program unavailable')
       const u = parameters(path.rect)
       u[16] = 31
       u[36] = path.area.first
@@ -694,7 +719,7 @@ export class WebGlDriver implements Driver {
     if (inputs.includes(target)) throw new Error('GPU texture feedback loop')
     gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer!)
     gl.viewport(0, 0, target.width, target.height)
-    const program = u[16] === 31 ? this.getAreaProgram() : this.managed && u[16] === 22 ? this.filterProgram : (this.managed || u[16] === 61 || u[16] === 62 || u[16] === 64 || u[16] === 65) ? this.compositorProgram(u[16]) : this.byteProgram(u[16])
+    const program = u[16] === 31 ? this.getAreaProgram(u[36]) : this.managed && u[16] === 22 ? this.filterProgram : (this.managed || u[16] === 61 || u[16] === 62 || u[16] === 64 || u[16] === 65) ? this.compositorProgram(u[16], u) : this.byteProgram(u[16])
     if (!program) throw new Error(`Exact compositor pipeline ${u[16]} not prepared`)
     gl.useProgram(program)
     gl.bindVertexArray(this.quadVao)
@@ -873,7 +898,7 @@ export class WebGlDriver implements Driver {
     u[245] = this.encodedP3 ? 1 : 0
     previewUniforms(u, preview, true)
     if (bytePreview) u[16] = 33
-    const presentProgram = this.managed ? (preview ? this.compositorProgram(u[16]) : this.presentProgram) : this.byteProgram(u[16])
+    const presentProgram = this.managed ? (preview || this.compileFixed ? this.compositorProgram(u[16], u) : this.presentProgram) : this.byteProgram(u[16])
     if (!presentProgram) throw new Error('Exact presentation pipeline not prepared')
     gl.useProgram(presentProgram)
     this.set(u)
@@ -928,8 +953,11 @@ export class WebGlDriver implements Driver {
       this.program,
       this.presentProgram,
       ...this.modePrograms.values(),
+      ...this.fixedPrograms.values(),
       ...this.byteModePrograms.values(),
       this.areaProgram,
+      this.rectangleProgram,
+      this.integerRectangleProgram,
       this.filterProgram,
       this.meshProgram,
       this.whiteProgram,

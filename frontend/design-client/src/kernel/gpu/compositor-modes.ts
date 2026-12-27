@@ -12,6 +12,15 @@ export const baseCompositorModes=[1,2,12,15,19,21,23,24,25,26,27,28,29,30]
 export const windowsConditionalModes = [25, 26, 27, 28, 30, WINDOWS_NORMAL_BACKDROP]
 export const windowsWarmModes = baseCompositorModes.filter(mode => !windowsConditionalModes.includes(mode))
 
+// A readback never batches display solids. Restrict the cold path to scenes
+// that also cannot submit shadow-over or any of the conditional backdrop modes.
+export function plainWindowsReadback(scene: GpuScene) {
+  return import.meta.env.VITE_DESIGN_SHADER_SPECIALIZATION !== '0' && !scene.softwareRaster &&
+    !scene.coherentSamples && !scene.resolve && !scene.presentation && scene.roots.length > 0 &&
+    Object.values(scene.nodes).every(n => !n.effects.length && !n.passthrough &&
+      !n.rotatedBackdropBounds && !n.mask && !n.maskId && !n.maskType)
+}
+
 /** Only a prepared Windows display variant can replace normal backdrop draws.
  * A different blend must still require the original mode, even on a stale plan. */
 export function compositorPipelineMode(u: Float32Array, ready: ReadonlyMap<number, unknown>) {
