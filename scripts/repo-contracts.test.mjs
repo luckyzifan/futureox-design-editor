@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -175,4 +176,23 @@ test('negative control: catches reintroduced collaboration, web server, cursor c
   assert.ok(rules.includes('frontend/design-desktop/src/preload.cjs'))
   assert.ok(rules.includes('frontend/design-desktop/src/main.mjs'))
   assert.ok(rules.includes('frontend/design-client/src/persistence.ts'))
+})
+
+test('publication boundary checks staged bytes, private directories and dependencies, without blocking public protocols',async t=>{
+  const dir = await createTempRepo(t,{
+    'commercial/tools/data.bin':'sample',
+    'src/example.ts':'// SPDX-License-Identifier: LicenseRef-Futureox-'+'Commercial',
+    'package.json':JSON.stringify({dependencies:{['@futureox/design-'+'pro']:'*'}}),
+    'src/open.ts':'// SPDX-License-Identifier: AGPL-3.0-only',
+    'examples/package.json':JSON.stringify({name:'@futureox/design-protocol'}),
+  })
+  const git=(...args)=>execFileSync('git',args,{cwd:dir,stdio:'ignore'})
+  git('init','-q')
+  git('add','.')
+  await writeFile(path.join(dir,'src/example.ts'),'// unrelated local changes')
+  const blocked=()=>checkRepoContracts(dir).violations.filter(v=>v.rule==='community-product-boundary').map(v=>v.file)
+  assert.deepEqual(blocked(),['commercial/tools/data.bin','package.json','src/example.ts'])
+  git('rm','--cached','-r','commercial','package.json')
+  git('add','src/example.ts')
+  assert.deepEqual(blocked(),[])
 })
