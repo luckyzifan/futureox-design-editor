@@ -40,7 +40,16 @@ function Read-DisplayEvents([datetime] $From, [datetime] $Until) {
                         $row.reportCode = $window.code
                         $counts["liveKernel$($window.code)"]++
                     } elseif ($event.Id -eq 153) { $counts.nvidia153++ }
-                    else { $counts.display4101++ }
+                    else {
+                        $counts.display4101++
+                        # On hybrid systems a nearby recovery may be the other GPU.
+                        $row.adapter = switch ($event.Properties[0].Value) {
+                            'nvlddmkm' { 'nvidia' }
+                            'igfxn' { 'intel' }
+                            'igfx' { 'intel' }
+                            default { 'unknown' }
+                        }
+                    }
                     $counts.offsets += [pscustomobject]$row
                 } finally { $event.Dispose() }
             }
