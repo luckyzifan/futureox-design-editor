@@ -771,7 +771,7 @@ impl<'c> Compositor<'_, '_, 'c> {
                         .iter()
                         .any(|r| *r > 0))
             {
-                self.frame.prepare_glass_texture(n, true)?;
+                self.frame.prepare_glass_texture(n, Some((copy, backdrop)))?;
             }
             let raw = self.blur(copy, radius, false)?;
             let mixed = self.gradient_blur(copy, raw, n, fx)?;
