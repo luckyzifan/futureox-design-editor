@@ -75,7 +75,7 @@ import {
   SLASH_COMMANDS,
   type PermissionMode,
 } from './slash-commands'
-import { AGENT_TASK_GROUPS, pageSummaryCard, summarizePage, type AgentTaskGroup } from './agent-tasks'
+import { AGENT_TASK_GROUPS, agentTaskInput, pageSummaryCard, summarizePage, type AgentTaskGroup } from './agent-tasks'
 import { lintDesignDocument } from './design-linter'
 import {
   DEFAULT_CRITIQUE_THRESHOLD,
@@ -1429,7 +1429,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
 
         if (!result.ok && result.error && !result.cancelled) {
           setError(result.error.message)
-          setActor(assistantStatus(result.provider || 'api', result.error))
+          setActor(assistantStatus(result.provider || 'api', result.error, locale))
           setFailurePrompt({ message: text, pageId, selection: requestedSelection.slice(), ...(pendingImages.length ? { images: pendingImages } : {}), ...(pendingAttachments.length ? { attachments: pendingAttachments } : {}), ...(effectiveSkillNote ? { skillNote: effectiveSkillNote } : {}) })
         }
 
@@ -1500,7 +1500,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       if (ticket !== generation.current || localController.signal.aborted) return
       history.current = [...history.current, text].slice(-12)
       if (turn.failure) {
-        setActor(assistantStatus(turn.assistant, turn.failure))
+        setActor(assistantStatus(turn.assistant, turn.failure, locale))
         setError(turn.failure.message)
         setFailurePrompt({ message: text, pageId, selection: requestedSelection.slice(), ...(pendingAttachments.length ? { attachments: pendingAttachments } : {}), ...(effectiveSkillNote ? { skillNote: effectiveSkillNote } : {}) })
         setRows(current => {
@@ -1518,7 +1518,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           const plan = buildLocalTaskPlan(plannedChanges, locale)
           pendingLocalPlanRef.current = { planUpdatedAt: plan.updatedAt, operations: turn.operations, mutationId: turn.mutationId, fence, pageId }
           setTaskPlan(plan)
-          setActor(assistantStatus(turn.assistant, null))
+          setActor(assistantStatus(turn.assistant, null, locale))
           finishLocalRows(turn, [{
             id: `plan-${crypto.randomUUID()}`,
             role: 'plan',
@@ -1530,7 +1530,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           const allowed = await requestLocalWriteConfirmation(plannedChanges, page?.name || pageId)
           if (ticket !== generation.current || localController.signal.aborted) return
           if (!allowed) {
-            setActor(assistantStatus(turn.assistant, null))
+            setActor(assistantStatus(turn.assistant, null, locale))
             setRows(current => {
               const updated = withPromptMeta(rowsFrom(turn, baseRows ?? current))
               const cancelled: Row[] = [
@@ -1565,7 +1565,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         }
       }
       if (ticket !== generation.current || localController.signal.aborted) return
-      setActor(assistantStatus(turn.assistant, null))
+      setActor(assistantStatus(turn.assistant, null, locale))
       setRows(current => {
         const updated = attachCheckpointToRows(withPromptMeta(rowsFrom(turn, baseRows ?? current)), localCheckpointId)
         persistCurrentSession(updated, sessionUsage)
@@ -2219,7 +2219,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                                   : (locale === 'en' ? task.detailEn : task.detail)}
                                 onClick={() => {
                                   if (disabled) return
-                                  void send(task.run.input, target, task.run.kind === 'prompt' ? { selection: contextSelection } : undefined)
+                                  void send(agentTaskInput(task, locale), target, task.run.kind === 'prompt' ? { selection: contextSelection } : undefined)
                                 }}
                               >
                                 <span>{locale === 'en' ? task.labelEn : task.label}</span>

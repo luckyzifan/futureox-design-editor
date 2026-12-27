@@ -9,51 +9,56 @@ import { AutomationError, type AutomationExtension } from './types'
 
 const S = { type: 'string', minLength: 1, maxLength: 256 }
 const MAX_SHADERS = 256
+const MAX_COLLECTED_SHADERS = 4096
 
 type ShaderUseKind = 'fill' | 'effect'
 type ShaderEntry = { shader: ShaderDefinition; kinds: Set<ShaderUseKind>; usageCount: number }
+type ShaderCollector = { entries: Map<string, ShaderEntry>; overflow: boolean }
 
-function addShader(entries: Map<string, ShaderEntry>, shader: unknown, kind: ShaderUseKind) {
+function addShader(collector: ShaderCollector, shader: unknown, kind: ShaderUseKind) {
   if (!shader || typeof shader !== 'object' || shaderError(shader) !== undefined) return
   const def = shader as ShaderDefinition
   const key = `${def.id}\u0000${def.version ?? ''}`
-  let entry = entries.get(key)
+  let entry = collector.entries.get(key)
   if (!entry) {
-    if (entries.size >= MAX_SHADERS) return
+    if (collector.entries.size >= MAX_COLLECTED_SHADERS) {
+      collector.overflow = true
+      return
+    }
     entry = { shader: def, kinds: new Set(), usageCount: 0 }
-    entries.set(key, entry)
+    collector.entries.set(key, entry)
   }
   entry.kinds.add(kind)
   entry.usageCount += 1
 }
 
-function scanPaints(entries: Map<string, ShaderEntry>, paints: unknown, kind: ShaderUseKind) {
+function scanPaints(collector: ShaderCollector, paints: unknown, kind: ShaderUseKind) {
   if (!Array.isArray(paints)) return
   for (const paint of paints) {
     if (!paint || typeof paint !== 'object') continue
     const p = paint as { kind?: unknown; shader?: unknown }
-    if (p.kind === 'shader' && p.shader) addShader(entries, p.shader, kind)
+    if (p.kind === 'shader' && p.shader) addShader(collector, p.shader, kind)
   }
 }
 
-function scanStrokes(entries: Map<string, ShaderEntry>, strokes: unknown) {
+function scanStrokes(collector: ShaderCollector, strokes: unknown) {
   if (!Array.isArray(strokes)) return
   for (const stroke of strokes) {
     if (!stroke || typeof stroke !== 'object') continue
     const paint = (stroke as { paint?: unknown }).paint
     if (paint && typeof paint === 'object') {
       const p = paint as { kind?: unknown; shader?: unknown }
-      if (p.kind === 'shader' && p.shader) addShader(entries, p.shader, 'fill')
+      if (p.kind === 'shader' && p.shader) addShader(collector, p.shader, 'fill')
     }
   }
 }
 
-function scanEffects(entries: Map<string, ShaderEntry>, effects: unknown) {
+function scanEffects(collector: ShaderCollector, effects: unknown) {
   if (!Array.isArray(effects)) return
   for (const effect of effects) {
     if (!effect || typeof effect !== 'object') continue
     const e = effect as { kind?: unknown; shader?: unknown }
-    if (e.kind === 'shader' && e.shader) addShader(entries, e.shader, 'effect')
+    if (e.kind === 'shader' && e.shader) addShader(collector, e.shader, 'effect')
   }
 }
 
@@ -81,13 +86,13 @@ function foreignStyleIds(doc: DesignDocument): Set<string> {
   return excluded
 }
 
-export function collectDocumentShaders(doc: DesignDocument): ShaderEntry[] {
-  const entries = new Map<string, ShaderEntry>()
+function collectDocumentShaderResult(doc: DesignDocument): { entries: ShaderEntry[]; overflow: boolean } {
+  const collector: ShaderCollector = { entries: new Map(), overflow: false }
   const protectedPages = protectedPageIds(doc)
   const visibleNodes = new Set<string>()
   const stack: string[] = []
   for (const page of doc.pages) {
-    if (protectedPages.has(page.id) || (page as { internalOnly?: unknown }).internalOnly === true) continue
+    if (protectedPages.has(page.id)) continue
     for (let i = page.children.length - 1; i >= 0; i -= 1) stack.push(page.children[i])
   }
   while (stack.length > 0) {
@@ -103,38 +108,46 @@ export function collectDocumentShaders(doc: DesignDocument): ShaderEntry[] {
         for (const override of Object.values(node.instance.overrides)) {
           if (!override || typeof override !== 'object') continue
           const fields = override as { fills?: unknown; strokes?: unknown; effects?: unknown }
-          scanPaints(entries, fields.fills, 'fill')
-          scanStrokes(entries, fields.strokes)
-          scanEffects(entries, fields.effects)
+          scanPaints(collector, fields.fills, 'fill')
+          scanStrokes(collector, fields.strokes)
+          scanEffects(collector, fields.effects)
         }
       }
       continue
     }
-    scanPaints(entries, node.fills, 'fill')
-    scanStrokes(entries, node.strokes)
-    scanEffects(entries, node.effects)
+    scanPaints(collector, node.fills, 'fill')
+    scanStrokes(collector, node.strokes)
+    scanEffects(collector, node.effects)
   }
   const excludedStyles = foreignStyleIds(doc)
+  const libraryKeys = new Set(Object.keys(doc.designSystem?.libraries ?? {}).map(key => key.toLowerCase()))
   for (const [styleId, style] of Object.entries(doc.designSystem?.styles ?? {})) {
-    if (styleId.includes('/') || excludedStyles.has(styleId)) continue
-    if (style.kind === 'paint') scanPaints(entries, Array.isArray(style.value) ? style.value : [style.value], 'fill')
-    else if (style.kind === 'effect') scanEffects(entries, Array.isArray(style.value) ? style.value : [style.value])
-    scanStrokes(entries, style.strokes)
-    scanEffects(entries, style.effects)
+    const slash = styleId.indexOf('/')
+    const fromLibrary = slash > 0 && libraryKeys.has(styleId.slice(0, slash).toLowerCase())
+    if (fromLibrary || excludedStyles.has(styleId)) continue
+    if (style.kind === 'paint') scanPaints(collector, Array.isArray(style.value) ? style.value : [style.value], 'fill')
+    else if (style.kind === 'effect') scanEffects(collector, Array.isArray(style.value) ? style.value : [style.value])
+    scanStrokes(collector, style.strokes)
+    scanEffects(collector, style.effects)
   }
   for (const clip of doc.animations ?? []) {
     if (protectedPages.has(clip.pageId)) continue
     for (const track of clip.tracks) {
       if (!visibleNodes.has(track.nodeId)) continue
       for (const keyframe of track.keyframes) {
-        scanPaints(entries, keyframe.value.fills, 'fill')
-        scanStrokes(entries, keyframe.value.strokes)
-        scanEffects(entries, keyframe.value.effects)
+        scanPaints(collector, keyframe.value.fills, 'fill')
+        scanStrokes(collector, keyframe.value.strokes)
+        scanEffects(collector, keyframe.value.effects)
       }
     }
   }
-  return [...entries.values()].sort((a, b) => a.shader.id.localeCompare(b.shader.id) ||
+  const entries = [...collector.entries.values()].sort((a, b) => a.shader.id.localeCompare(b.shader.id) ||
     (a.shader.version ?? '').localeCompare(b.shader.version ?? ''))
+  return { entries, overflow: collector.overflow }
+}
+
+export function collectDocumentShaders(doc: DesignDocument): ShaderEntry[] {
+  return collectDocumentShaderResult(doc).entries
 }
 
 function kindLabel(entry: ShaderEntry): 'fill' | 'effect' | 'mixed' {
@@ -145,7 +158,7 @@ function kindLabel(entry: ShaderEntry): 'fill' | 'effect' | 'mixed' {
 function listShaders(document: DesignDocument, params: Record<string, unknown>) {
   if (params && typeof params === 'object' && Object.keys(params).length > 0)
     throw new AutomationError('invalid_params', 'shader.list takes no parameters')
-  const entries = collectDocumentShaders(document)
+  const { entries, overflow } = collectDocumentShaderResult(document)
   const shaders = entries.slice(0, MAX_SHADERS).map(entry => ({
     id: entry.shader.id,
     name: entry.shader.name,
@@ -160,7 +173,7 @@ function listShaders(document: DesignDocument, params: Record<string, unknown>) 
   return {
     format: 'futureox.local-shaders.v1',
     shaders,
-    truncated: entries.length > MAX_SHADERS,
+    truncated: overflow || entries.length > MAX_SHADERS,
     note: 'Local authored WGSL shader definitions in this open document. Not Figma shader cloud library data.',
   }
 }

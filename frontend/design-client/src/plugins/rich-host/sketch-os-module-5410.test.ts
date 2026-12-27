@@ -164,7 +164,7 @@ describe('#5410 Sketch guest os, querystring, and SVGO About compatibility', () 
       protoValue: 'safe',
       hasOwnProto: true,
       nullPrototype: true,
-      encoded: 'x=a%20b&list=1&list=2&flag=&n=3',
+      encoded: 'x=a%20b&list=1&list=2&flag=true&n=3',
       customSep: { a: '1', b: '2' },
       aliases: true,
       maxKeys: ['a', 'b'],

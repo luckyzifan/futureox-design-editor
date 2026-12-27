@@ -37,11 +37,15 @@ function __createSketchBuffer() {
     const out = []
     for (let i = 0; i < str.length; i++) {
       let cp = str.charCodeAt(i)
-      if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < str.length) {
-        const lo = str.charCodeAt(i + 1)
-        if (lo >= 0xdc00 && lo <= 0xdfff) {
-          cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00)
-          i++
+      if (cp >= 0xd800 && cp <= 0xdbff) {
+        if (i + 1 < str.length) {
+          const lo = str.charCodeAt(i + 1)
+          if (lo >= 0xdc00 && lo <= 0xdfff) {
+            cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00)
+            i++
+          } else {
+            cp = 0xfffd
+          }
         } else {
           cp = 0xfffd
         }
@@ -62,6 +66,47 @@ function __createSketchBuffer() {
     return Uint8Array.from(out)
   }
 
+  function utf8WriteBounded(str, target, offset, maxBytes) {
+    let written = 0
+    for (let i = 0; i < str.length; i++) {
+      let cp = str.charCodeAt(i)
+      if (cp >= 0xd800 && cp <= 0xdbff) {
+        if (i + 1 < str.length) {
+          const lo = str.charCodeAt(i + 1)
+          if (lo >= 0xdc00 && lo <= 0xdfff) {
+            cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00)
+            i++
+          } else {
+            cp = 0xfffd
+          }
+        } else {
+          cp = 0xfffd
+        }
+      } else if (cp >= 0xdc00 && cp <= 0xdfff) {
+        cp = 0xfffd
+      }
+      const need = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4
+      if (written + need > maxBytes) break
+      if (need === 1) {
+        target[offset + written] = cp
+      } else if (need === 2) {
+        target[offset + written] = 0xc0 | (cp >> 6)
+        target[offset + written + 1] = 0x80 | (cp & 0x3f)
+      } else if (need === 3) {
+        target[offset + written] = 0xe0 | (cp >> 12)
+        target[offset + written + 1] = 0x80 | ((cp >> 6) & 0x3f)
+        target[offset + written + 2] = 0x80 | (cp & 0x3f)
+      } else {
+        target[offset + written] = 0xf0 | (cp >> 18)
+        target[offset + written + 1] = 0x80 | ((cp >> 12) & 0x3f)
+        target[offset + written + 2] = 0x80 | ((cp >> 6) & 0x3f)
+        target[offset + written + 3] = 0x80 | (cp & 0x3f)
+      }
+      written += need
+    }
+    return written
+  }
+
   function utf8Decode(bytes, start, end) {
     let out = ''
     let i = start
@@ -69,21 +114,59 @@ function __createSketchBuffer() {
       const b0 = bytes[i++]
       if (b0 < 0x80) {
         out += String.fromCharCode(b0)
-      } else if ((b0 & 0xe0) === 0xc0 && i < end) {
-        const b1 = bytes[i++]
-        out += String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f))
-      } else if ((b0 & 0xf0) === 0xe0 && i + 1 < end) {
-        const b1 = bytes[i++], b2 = bytes[i++]
-        out += String.fromCharCode(((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f))
-      } else if ((b0 & 0xf8) === 0xf0 && i + 2 < end) {
-        const b1 = bytes[i++], b2 = bytes[i++], b3 = bytes[i++]
-        const cp = (((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f)) - 0x10000
-        out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff))
+      } else if (b0 >= 0xc2 && b0 <= 0xdf) {
+        if (i < end && (bytes[i] & 0xc0) === 0x80) {
+          const b1 = bytes[i++]
+          out += String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f))
+        } else {
+          out += '\\uFFFD'
+        }
+      } else if (b0 >= 0xe0 && b0 <= 0xef) {
+        const lower1 = b0 === 0xe0 ? 0xa0 : 0x80
+        const upper1 = b0 === 0xed ? 0x9f : 0xbf
+        if (i < end && bytes[i] >= lower1 && bytes[i] <= upper1) {
+          const b1 = bytes[i++]
+          if (i < end && (bytes[i] & 0xc0) === 0x80) {
+            const b2 = bytes[i++]
+            out += String.fromCharCode(((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f))
+          } else {
+            out += '\\uFFFD'
+          }
+        } else {
+          out += '\\uFFFD'
+        }
+      } else if (b0 >= 0xf0 && b0 <= 0xf4) {
+        const lower1 = b0 === 0xf0 ? 0x90 : 0x80
+        const upper1 = b0 === 0xf4 ? 0x8f : 0xbf
+        if (i < end && bytes[i] >= lower1 && bytes[i] <= upper1) {
+          const b1 = bytes[i++]
+          if (i < end && (bytes[i] & 0xc0) === 0x80) {
+            const b2 = bytes[i++]
+            if (i < end && (bytes[i] & 0xc0) === 0x80) {
+              const b3 = bytes[i++]
+              const cp = (((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f)) - 0x10000
+              out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff))
+            } else {
+              out += '\\uFFFD'
+            }
+          } else {
+            out += '\\uFFFD'
+          }
+        } else {
+          out += '\\uFFFD'
+        }
       } else {
         out += '\\uFFFD'
       }
     }
     return out
+  }
+
+  function assertOffset(buf, offset, byteLength) {
+    if (typeof offset !== 'number' || !Number.isInteger(offset) || offset < 0 || offset + byteLength > buf.length) {
+      throw new RangeError('Attempt to access memory outside buffer bounds')
+    }
+    return offset
   }
 
   function encodeString(str, encoding) {
@@ -300,9 +383,15 @@ function __createSketchBuffer() {
         if (length !== undefined) len = Math.max(0, length | 0)
         if (encoding !== undefined) enc = encoding
       }
-      if (off >= this.length) return 0
-      const encoded = encodeString(String(str), enc)
-      const count = Math.min(encoded.length, len, this.length - off)
+      const encNorm = normalizeEncoding(enc)
+      if (!encNorm) throw new TypeError('Unknown encoding: ' + String(enc))
+      if (off >= this.length || len <= 0) return 0
+      const maxBytes = Math.min(len, this.length - off)
+      const text = String(str)
+      if (encNorm === 'utf8') return utf8WriteBounded(text, this, off, maxBytes)
+      const encoded = encodeString(text, encNorm)
+      let count = Math.min(encoded.length, maxBytes)
+      if (encNorm === 'utf16le') count = count & ~1
       this.set(encoded.subarray(0, count), off)
       return count
     }
@@ -381,28 +470,30 @@ function __createSketchBuffer() {
       return this.indexOf(value, byteOffset, encoding) !== -1
     }
 
-    readUInt8(offset = 0) { return this[offset] }
-    readInt8(offset = 0) { const v = this[offset]; return v & 0x80 ? v - 0x100 : v }
-    readUInt16BE(offset = 0) { return (this[offset] << 8) | this[offset + 1] }
-    readUInt16LE(offset = 0) { return this[offset] | (this[offset + 1] << 8) }
+    readUInt8(offset = 0) { assertOffset(this, offset, 1); return this[offset] }
+    readInt8(offset = 0) { assertOffset(this, offset, 1); const v = this[offset]; return v & 0x80 ? v - 0x100 : v }
+    readUInt16BE(offset = 0) { assertOffset(this, offset, 2); return (this[offset] << 8) | this[offset + 1] }
+    readUInt16LE(offset = 0) { assertOffset(this, offset, 2); return this[offset] | (this[offset + 1] << 8) }
     readInt16BE(offset = 0) { const v = this.readUInt16BE(offset); return v & 0x8000 ? v - 0x10000 : v }
     readInt16LE(offset = 0) { const v = this.readUInt16LE(offset); return v & 0x8000 ? v - 0x10000 : v }
-    readUInt32BE(offset = 0) { return (((this[offset] << 24) | (this[offset + 1] << 16) | (this[offset + 2] << 8) | this[offset + 3]) >>> 0) }
-    readUInt32LE(offset = 0) { return (((this[offset + 3] << 24) | (this[offset + 2] << 16) | (this[offset + 1] << 8) | this[offset]) >>> 0) }
-    readInt32BE(offset = 0) { return (this[offset] << 24) | (this[offset + 1] << 16) | (this[offset + 2] << 8) | this[offset + 3] }
-    readInt32LE(offset = 0) { return (this[offset + 3] << 24) | (this[offset + 2] << 16) | (this[offset + 1] << 8) | this[offset] }
-    writeUInt8(value, offset = 0) { this[offset] = value & 0xff; return offset + 1 }
-    writeInt8(value, offset = 0) { this[offset] = value & 0xff; return offset + 1 }
-    writeUInt16BE(value, offset = 0) { this[offset] = (value >> 8) & 0xff; this[offset + 1] = value & 0xff; return offset + 2 }
-    writeUInt16LE(value, offset = 0) { this[offset] = value & 0xff; this[offset + 1] = (value >> 8) & 0xff; return offset + 2 }
+    readUInt32BE(offset = 0) { assertOffset(this, offset, 4); return (((this[offset] << 24) | (this[offset + 1] << 16) | (this[offset + 2] << 8) | this[offset + 3]) >>> 0) }
+    readUInt32LE(offset = 0) { assertOffset(this, offset, 4); return (((this[offset + 3] << 24) | (this[offset + 2] << 16) | (this[offset + 1] << 8) | this[offset]) >>> 0) }
+    readInt32BE(offset = 0) { assertOffset(this, offset, 4); return (this[offset] << 24) | (this[offset + 1] << 16) | (this[offset + 2] << 8) | this[offset + 3] }
+    readInt32LE(offset = 0) { assertOffset(this, offset, 4); return (this[offset + 3] << 24) | (this[offset + 2] << 16) | (this[offset + 1] << 8) | this[offset] }
+    writeUInt8(value, offset = 0) { assertOffset(this, offset, 1); this[offset] = value & 0xff; return offset + 1 }
+    writeInt8(value, offset = 0) { assertOffset(this, offset, 1); this[offset] = value & 0xff; return offset + 1 }
+    writeUInt16BE(value, offset = 0) { assertOffset(this, offset, 2); this[offset] = (value >> 8) & 0xff; this[offset + 1] = value & 0xff; return offset + 2 }
+    writeUInt16LE(value, offset = 0) { assertOffset(this, offset, 2); this[offset] = value & 0xff; this[offset + 1] = (value >> 8) & 0xff; return offset + 2 }
     writeInt16BE(value, offset = 0) { return this.writeUInt16BE(value, offset) }
     writeInt16LE(value, offset = 0) { return this.writeUInt16LE(value, offset) }
     writeUInt32BE(value, offset = 0) {
+      assertOffset(this, offset, 4)
       this[offset] = (value >>> 24) & 0xff; this[offset + 1] = (value >>> 16) & 0xff
       this[offset + 2] = (value >>> 8) & 0xff; this[offset + 3] = value & 0xff
       return offset + 4
     }
     writeUInt32LE(value, offset = 0) {
+      assertOffset(this, offset, 4)
       this[offset] = value & 0xff; this[offset + 1] = (value >>> 8) & 0xff
       this[offset + 2] = (value >>> 16) & 0xff; this[offset + 3] = (value >>> 24) & 0xff
       return offset + 4

@@ -24,9 +24,21 @@ export function internalPageIds(doc: DesignDocument): string[] {
 }
 
 /** Hidden/system-owned pages backing installed external component libraries,
- * Figma internal-only canvases, or Sketch auxiliary containers (#7296). */
+ * Figma internal-only canvases, read-only pages, or Sketch auxiliary containers (#7296). */
 export function protectedPageIds(doc: DesignDocument): Set<string> {
   const hidden = new Set(internalPageIds(doc))
+  const directInternal = (doc as { internalPages?: unknown }).internalPages
+  if (Array.isArray(directInternal)) {
+    for (const id of directInternal) {
+      if (typeof id === 'string') hidden.add(id)
+    }
+  }
+  for (const page of doc.pages) {
+    const meta = page as { internalOnly?: unknown; readOnly?: unknown; externalLibrary?: unknown }
+    if (meta.internalOnly === true || meta.readOnly === true || meta.externalLibrary === true) {
+      hidden.add(page.id)
+    }
+  }
   for (const library of Object.values(doc.designSystem?.libraries || {}))
     if (library.pageId) hidden.add(library.pageId)
   const auxiliary = doc.designSystem?.sketchContainers?.sketchAuxiliaryPages

@@ -108,6 +108,16 @@ function __createSketchQuerystring() {
     return out
   }
 
+  function stringifyPrimitive(value, encode) {
+    if (typeof value === 'string') return assertBoundedString(encode(value), 'value', MAX_PART_CHARS)
+    if (typeof value === 'boolean') return assertBoundedString(encode(value ? 'true' : 'false'), 'value', MAX_PART_CHARS)
+    if (typeof value === 'number') {
+      return Number.isFinite(value) ? assertBoundedString(encode(String(value)), 'value', MAX_PART_CHARS) : ''
+    }
+    if (typeof value === 'bigint') return assertBoundedString(encode(String(value)), 'value', MAX_PART_CHARS)
+    return ''
+  }
+
   function stringify(raw, sep, eq, options) {
     if (!raw || typeof raw !== 'object') return ''
     let resolveSep = sep
@@ -137,10 +147,7 @@ function __createSketchQuerystring() {
       if (Array.isArray(value)) {
         for (let j = 0; j < value.length; j++) {
           if (count >= maxKeys) throw new Error('plugin_limit: querystring object exceeds host limit')
-          const item = value[j]
-          const valueText = typeof item === 'string' || typeof item === 'number' || typeof item === 'bigint'
-            ? assertBoundedString(encode(String(item)), 'value', MAX_PART_CHARS)
-            : ''
+          const valueText = stringifyPrimitive(value[j], encode)
           const pair = keyText + equal + valueText
           if (out.length + pair.length + (out ? separator.length : 0) > MAX_OUTPUT_CHARS) {
             throw new Error('plugin_limit: querystring output exceeds host limit')
@@ -151,9 +158,7 @@ function __createSketchQuerystring() {
         continue
       }
       if (count >= maxKeys) throw new Error('plugin_limit: querystring object exceeds host limit')
-      const valueText = typeof value === 'string' || typeof value === 'number' || typeof value === 'bigint'
-        ? assertBoundedString(encode(String(value)), 'value', MAX_PART_CHARS)
-        : ''
+      const valueText = stringifyPrimitive(value, encode)
       const pair = keyText + equal + valueText
       if (out.length + pair.length + (out ? separator.length : 0) > MAX_OUTPUT_CHARS) {
         throw new Error('plugin_limit: querystring output exceeds host limit')
@@ -171,7 +176,7 @@ function __createSketchQuerystring() {
   function unescapeString(value) {
     const text = String(value == null ? '' : value)
     assertBoundedString(text, 'input', MAX_INPUT_CHARS)
-    return decodePart(text, null, false)
+    return decodePart(text, null, true)
   }
 
   return Object.freeze({

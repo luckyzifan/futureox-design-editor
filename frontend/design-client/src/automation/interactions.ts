@@ -9,10 +9,13 @@ import { isPrototypeTrigger, normalizePrototypeKey } from '../prototype-triggers
 import { type Interaction, type Prototype, isPrototypeEasing, isSafePrototypeUrl, hasSchemaExtras, PROTOTYPE_TRANSITION_STYLES } from '../prototype'
 import { hasLogic, validateLogicActions } from '../prototype-logic'
 import { prototypeInteractionNeedsSchema38, prototypeNeedsSchema38 } from '../schema-features'
+import { hasControlCharacters, isWellFormedText } from '../shared/text'
 import { AutomationError, type AutomationExtension } from './types'
 
 const str = (v: unknown, name: string, max = 200) => {
-  if (typeof v !== 'string' || !v.trim() || v.length > max) throw new Error(`Invalid ${name}`)
+  if (typeof v !== 'string' || !v.trim() || v.length > max || hasControlCharacters(v) || !isWellFormedText(v)) {
+    throw new Error(`Invalid ${name}`)
+  }
   return v
 }
 const num = (v: unknown, name: string, lo: number, hi: number) => {
@@ -154,6 +157,14 @@ function tool(name:string, description:string, mutates:boolean, properties:Recor
 function reviews(d:DesignDocument,id:unknown) {
   const r=d.reviews?.find(r=>r.id===str(id,'review ID',128));if(!r)throw new Error('Review not found');return r
 }
+function assertClipTracksUnlocked(d: DesignDocument, c: AnimationClip) {
+  const parents = allParents(d)
+  const hasLocked = c.tracks.some(t => isEffectivelyLocked(d, t.nodeId, parents)) ||
+    (c.motion?.pathTrims?.some(t => isEffectivelyLocked(d, t.nodeId, parents)) ?? false) ||
+    (c.motion?.textAnimations?.some(t => isEffectivelyLocked(d, t.nodeId, parents)) ?? false)
+  if (hasLocked) throw new AutomationError('locked_node', '动画图层已锁定，请先解锁')
+}
+
 function editReview(d:DesignDocument,p:Record<string,unknown>) {
   const r=reviews(d,p.id)
   assertEditablePageId(d,r.pageId,'reviews')
@@ -163,29 +174,64 @@ function editReview(d:DesignDocument,p:Record<string,unknown>) {
     const m=r.messages.find(m=>m.id===str(p.messageId,'message ID',128));if(!m)throw new Error('Message not found')
     m.text=str(p.text,'text',10000);return copy(m)
   }
+  if(p.text!==undefined)throw new Error('Supply messageId to edit message text')
   let changed=false
-  if(p.kind!==undefined){if(p.kind!=='comment'&&p.kind!=='annotation')throw new Error('Invalid review kind');r.kind=p.kind;changed=true}
+  let nextKind: LocalReview['kind'] | undefined
+  if(p.kind!==undefined){
+    if(p.kind!=='comment'&&p.kind!=='annotation')throw new Error('Invalid review kind')
+    nextKind=p.kind;changed=true
+  }
+  let hasNodeId=false
+  let nextNodeId: string | undefined
   if(p.nodeId!==undefined){
-    if(p.nodeId===null)delete r.nodeId
-    else {const nodeId=str(p.nodeId,'node ID',128);if(!d.nodes[nodeId]||!members(d,r.pageId).has(nodeId))throw new Error('Node outside page');assertNonVolatileNode(d,nodeId,'review');r.nodeId=nodeId}
+    hasNodeId=true
+    if(p.nodeId!==null){
+      const nodeId=str(p.nodeId,'node ID',128)
+      if(!d.nodes[nodeId]||!members(d,r.pageId).has(nodeId))throw new Error('Node outside page')
+      assertNonVolatileNode(d,nodeId,'review')
+      nextNodeId=nodeId
+    }
     changed=true
   }
+  let hasCategory=false
+  let nextCategory: LocalReview['category'] | undefined
   if(p.category!==undefined){
-    if(p.category===null)delete r.category
-    else if(typeof p.category==='string'){if(!['general','development','interaction','accessibility','content'].includes(p.category))throw new Error('Invalid review category');r.category=p.category as LocalReview['category']}
-    else {const c=obj(p.category),id=str(c.id,'category id',128),label=str(c.label,'category label',128),color=str(c.color,'category color',128);r.category={id,label,color}}
+    hasCategory=true
+    if(p.category!==null){
+      if(typeof p.category==='string'){
+        if(!['general','development','interaction','accessibility','content'].includes(p.category))throw new Error('Invalid review category')
+        nextCategory=p.category as LocalReview['category']
+      } else {
+        const c=obj(p.category),id=str(c.id,'category id',128),label=str(c.label,'category label',128),color=str(c.color,'category color',128)
+        nextCategory={id,label,color}
+      }
+    }
     changed=true
   }
+  const listUpdates: Array<{ key: 'properties' | 'pinnedProperties'; value: string[] | null }> = []
   for(const key of ['properties','pinnedProperties'] as const){
     if(p[key]===undefined)continue
-    if(p[key]===null){delete r[key];changed=true;continue}
-    if(!Array.isArray(p[key])||p[key]!.length>128)throw new Error('Invalid annotation properties')
-    const list=p[key]!.map(v=>str(v,'annotation property',128))
+    if(p[key]===null){listUpdates.push({key,value:null});changed=true;continue}
+    const rawList=p[key]
+    if(!Array.isArray(rawList)||rawList.length>128)throw new Error('Invalid annotation properties')
+    const list=rawList.map(v=>str(v,'annotation property',128))
     if(new Set(list).size!==list.length)throw new Error('Duplicate annotation property')
-    r[key]=list;changed=true
+    listUpdates.push({key,value:list});changed=true
   }
-  if(p.text!==undefined)throw new Error('Supply messageId to edit message text')
   if(!changed)throw new Error('review.edit requires at least one field')
+  if(nextKind!==undefined)r.kind=nextKind
+  if(hasNodeId){
+    if(nextNodeId===undefined)delete r.nodeId
+    else r.nodeId=nextNodeId
+  }
+  if(hasCategory){
+    if(nextCategory===undefined)delete r.category
+    else r.category=nextCategory
+  }
+  for(const {key,value} of listUpdates){
+    if(value===null)delete r[key]
+    else r[key]=value
+  }
   return copy(r)
 }
 const SUPPORTED_PROTOTYPE_ACTIONS = new Set([
@@ -389,20 +435,30 @@ export const interactionExtensions: AutomationExtension[] = [
   tool('animation.update','Update clip timing/name without silently dropping keyframes.',true,{id:S,name:{type:'string',minLength:1,maxLength:200},durationMs:{type:'number',minimum:1,maximum:1e6},delayMs:{type:'number',minimum:0,maximum:1e6},repeat:{enum:['once','loop','alternate']}},['id'],(d,p)=>{
     const c=clip(d,p.id)
     assertEditablePageId(d,c.pageId,'animations')
-    if(p.name!==undefined)c.name=str(p.name,'name')
-    if(p.durationMs!==undefined){const n=num(p.durationMs,'durationMs',1,1e6);if(c.tracks.some(t=>t.keyframes.some(k=>k.timeMs>n)))throw new Error('Duration would discard keyframes');c.durationMs=n}
-    if(p.delayMs!==undefined)c.delayMs=num(p.delayMs,'delayMs',0,1e6)
-    if(p.repeat!==undefined){if(!['once','loop','alternate'].includes(String(p.repeat)))throw new Error('Invalid repeat');c.repeat=p.repeat as AnimationClip['repeat']}
+    assertClipTracksUnlocked(d,c)
+    const nextName=p.name!==undefined?str(p.name,'name'):undefined
+    let nextDuration: number | undefined
+    if(p.durationMs!==undefined){
+      const n=num(p.durationMs,'durationMs',1,1e6)
+      if(c.tracks.some(t=>t.keyframes.some(k=>k.timeMs>n)))throw new Error('Duration would discard keyframes')
+      nextDuration=n
+    }
+    const nextDelay=p.delayMs!==undefined?num(p.delayMs,'delayMs',0,1e6):undefined
+    let nextRepeat: AnimationClip['repeat'] | undefined
+    if(p.repeat!==undefined){
+      if(!['once','loop','alternate'].includes(String(p.repeat)))throw new Error('Invalid repeat')
+      nextRepeat=p.repeat as AnimationClip['repeat']
+    }
+    if(nextName!==undefined)c.name=nextName
+    if(nextDuration!==undefined)c.durationMs=nextDuration
+    if(nextDelay!==undefined)c.delayMs=nextDelay
+    if(nextRepeat!==undefined)c.repeat=nextRepeat
     return copy(c)
   }),
   tool('animation.delete','Delete one authored animation clip.',true,{id:S},['id'],(d,p)=>{
     const c=clip(d,p.id)
     assertEditablePageId(d,c.pageId,'animations')
-    const parents=allParents(d)
-    const hasLocked=c.tracks.some(t=>isEffectivelyLocked(d,t.nodeId,parents))||
-      (c.motion?.pathTrims?.some(t=>isEffectivelyLocked(d,t.nodeId,parents))??false)||
-      (c.motion?.textAnimations?.some(t=>isEffectivelyLocked(d,t.nodeId,parents))??false)
-    if(hasLocked)throw new AutomationError('locked_node','动画图层已锁定，请先解锁')
+    assertClipTracksUnlocked(d,c)
     d.animations=(d.animations??[]).filter(x=>x.id!==c.id)
     return {id:c.id}
   }),

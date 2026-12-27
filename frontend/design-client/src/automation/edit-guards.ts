@@ -159,7 +159,14 @@ function instanceDisablesAllOverrides(doc: DesignDocument, id: string, parents: 
   return false
 }
 
-const DISALLOWED_INSTANCE_ORIGIN_FIELDS = new Set(['locked', 'mask', 'maskType', 'name'])
+const DISALLOWED_INSTANCE_ORIGIN_FIELDS = new Set([
+  'locked', 'mask', 'maskType', 'name',
+  'width', 'height', 'transform', 'clip',
+  'points', 'innerRadius',
+  'layout', 'sizing', 'constraints', 'constrainProportions',
+])
+
+const LAYER_STYLE_PATCH_FIELDS = ['opacity', 'blend', 'radii', 'smoothing', 'cornerRadius', 'fills', 'strokes', 'effects'] as const
 
 export type InstanceOriginEditIntent =
   | { kind: 'node'; patch: Obj }
@@ -220,8 +227,17 @@ export function assertInstanceOriginEditable(
   if (Object.hasOwn(intent.patch, 'visible') && disabled.has('isVisible')) {
     throw new AutomationError('override_disabled', 'Visibility override is disabled on this component instance')
   }
-  if ((Object.hasOwn(intent.patch, 'textStyle') || Object.hasOwn(intent.patch, 'fontSize')) && disabled.has('textStyle')) {
+  if (Object.hasOwn(intent.patch, 'text') && disabled.has('stringValue')) {
+    throw new AutomationError('override_disabled', 'Text override is disabled on this component instance')
+  }
+  if (
+    (Object.hasOwn(intent.patch, 'textStyle') || Object.hasOwn(intent.patch, 'fontSize')) &&
+    (disabled.has('textStyle') || disabled.has('stringValue'))
+  ) {
     throw new AutomationError('override_disabled', 'Text style override is disabled on this component instance')
+  }
+  if (LAYER_STYLE_PATCH_FIELDS.some(field => Object.hasOwn(intent.patch, field)) && disabled.has('layerStyle')) {
+    throw new AutomationError('override_disabled', 'Layer style override is disabled on this component instance')
   }
 }
 

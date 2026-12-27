@@ -48,11 +48,14 @@ export function rasterParams(input: Record<string, unknown>) {
 export async function captureRaster(document: DesignDocument, input: Record<string, unknown>, signal: AbortSignal) {
   const options = rasterParams(input)
   signal.throwIfAborted()
-  const requestedPageId = options.pageId ?? document.pages[0]?.id
+  const hiddenPages = hiddenOrProtectedPageIds(document)
+  const requestedPageId = options.pageId ?? document.pages.find(p => !hiddenPages.has(p.id))?.id
   if (!requestedPageId || !document.pages.some(p => p.id === requestedPageId)) {
+    if (options.pageId === undefined && document.pages.length > 0) {
+      throw new AutomationError('protected_page', 'Cannot export raster from a protected, internal, or read-only library page')
+    }
     throw new AutomationError('invalid_params', 'Raster page does not exist')
   }
-  const hiddenPages = hiddenOrProtectedPageIds(document)
   if (hiddenPages.has(requestedPageId)) {
     throw new AutomationError('protected_page', 'Cannot export raster from a protected, internal, or read-only library page')
   }
@@ -65,7 +68,7 @@ export async function captureRaster(document: DesignDocument, input: Record<stri
   }
   await ensureKernelLayoutEngine()
   signal.throwIfAborted()
-  const doc = kernelExportLayout(document, options.pageId), pageId = options.pageId ?? doc.pages[0]?.id
+  const doc = kernelExportLayout(document, requestedPageId), pageId = requestedPageId
   if (!doc.pages.some(p => p.id === pageId)) throw new AutomationError('invalid_params', 'Raster page does not exist')
   if (hiddenOrProtectedPageIds(doc).has(pageId)) {
     throw new AutomationError('protected_page', 'Cannot export raster from a protected, internal, or read-only library page')
