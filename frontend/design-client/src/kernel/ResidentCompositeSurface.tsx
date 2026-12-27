@@ -1,3 +1,4 @@
+import { queuePanReceipt, type PanDelivery, type PanReceipt } from './native-pan-delivery'
 import { canRevealAcceptedBitmap } from './native-resident-return'
 import { motionChromeSupported, nativeZoomSupplies, previewDetailCovers } from './native-motion-projection'
 import { packResidentItems } from './gpu/resident-frame-transport'
@@ -134,7 +135,7 @@ export function ResidentCompositeSurface(props: {
   const deferredZoomSubmission = useRef(false)
   const deferredPanBacking = useRef(false)
   const lastPublishedProjection = useRef<{ backing: ResidentAcknowledgement; x: number; y: number; zoom: number } | undefined>(undefined)
-  const panDelivery = useRef<{projectedOnly:boolean; handle:number; client:KernelClient; frame:ResidentAcknowledgement; source?:PresentedFrame; device?:ViewportPreviewDevice}|undefined>(undefined)
+  const panDelivery = useRef<PanDelivery | undefined>(undefined)
   const presentation = useLazyRef(() => new ResidentPresentation())
   const actualPresentation=useRef<ResidentAcknowledgement|undefined>(undefined)
   const acceptedChrome=useRef<{source:PresentedFrame;actual:ResidentAcknowledgement;client:KernelClient}|undefined>(undefined)
@@ -212,20 +213,24 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
   const publishCameraFrame = (frame: ResidentAcknowledgement,source?: PresentedFrame,device?: ViewportPreviewDevice, projectedOnly=false) => {
     const p=latest.current
     if (import.meta.env.VITE_DESIGN_PAN_COALESCE_ACK !== '0' && p.panGestureActive && !frame.interaction && source) {
-      const existing=panDelivery.current
+      const existing = panDelivery.current
       if (existing) {
-        // A real worker receipt in this batch must still run the full
-        // tile/device handoff, even if a later pose supersedes its view.
-        existing.projectedOnly &&= projectedOnly
-        Object.assign(existing,{client:p.client,frame,source,device})
+        queuePanReceipt(existing, {client:p.client,frame,source,device,projectedOnly})
         return
       }
       const handle=requestAnimationFrame(()=>{
-        const delivered=panDelivery.current,next=latest.current
+        const batch=panDelivery.current
         panDelivery.current=undefined
-        const owner=delivered?.source
-        if (delivered?.client===next.client && owner && next.panGestureActive && owner.document===next.sourceDocument &&
-            owner.pageId===next.pageId && owner.epoch===next.presentation?.epoch) next.onPresented?.(delivered.frame,owner,delivered.device,delivered.projectedOnly)
+        const deliver = (receipt: PanReceipt) => {
+          const next = latest.current, owner = receipt.source
+          if (receipt.client === next.client && next.panGestureActive && owner.document === next.sourceDocument &&
+              owner.pageId === next.pageId && owner.epoch === next.presentation?.epoch)
+            next.onPresented?.(receipt.frame,owner,receipt.device,receipt.projectedOnly)
+        }
+        if (batch) {
+          deliver(batch)
+          if (batch.projection && attached.current && !panDelivery.current) deliver(batch.projection)
+        }
       })
       panDelivery.current={handle,client:p.client,frame,source,device,projectedOnly}
       return

@@ -4545,13 +4545,12 @@ export function ProgressiveSurfaceImpl(
           interaction={navigationZoom.active ? undefined : props.interaction?{...props.interaction,navigating:cameraMoving}:undefined} pageId={pageId} rasterProfile={rasterProfile} backend={backend}
           settledDocument={fullPlanReady ? doc : undefined} onReveal={complete && fullPlanReady ? props.onPresentation : undefined}
           onPresented={(frame,source,device?: ViewportPreviewDevice,projectedOnly=false)=>{
-            if (projectedOnly && source?.preview && frame.preview && !frame.interaction && source.document === doc &&
-                source.pageId === pageId && source.epoch === (props.presentationEpoch ?? 0) && !props.commandCamera &&
-                !renderDiagnostics.recording && !presentationWaiters.current.length && !nativeNavigationHandoff.current &&
-                nativeProjectionCovers(tilesHost.current,frame.view)) {
-              // Immutable camera samples cannot install tiles or retire a device.
-              acknowledged.current = {...frame, ids:new Set(frame.ids)}
-              props.onPresentation?.(source)
+            if (projectedOnly) {
+              // The CSS layer can update chrome, never the last GPU receipt.
+              // A late pose must not replace the accepted bitmap on release.
+              if (source?.preview && frame.preview && !frame.interaction && source.document === doc &&
+                  source.pageId === pageId && source.epoch === (props.presentationEpoch ?? 0) && !props.commandCamera &&
+                  nativeProjectionCovers(tilesHost.current,frame.view)) props.onPresentation?.(source)
               return
             }
             observeBacking(source)

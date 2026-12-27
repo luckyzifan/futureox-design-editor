@@ -138,6 +138,7 @@ import React, { lazy, memo, Suspense, useCallback, useEffect, useImperativeHandl
 import type { Editor, EditorState, Tool, View } from './engine'
 import { offerLocalPngDrop } from './plugins/local-png-drop'
 import { KernelSurface, type PresentedFrame } from './kernel/Surface'
+import { offerNativeInputFrame } from './native-input-frame'
 import { listenForCapturedPan, alreadyPanned } from './native-pan-input'
 import { PAN_RERENDER_MARGIN_PX, PanStableFrames, cameraStageWriter, cameraSample, stageHasCamera, projectedPanSnapshot, isZoomWithinCameraFreeBudget } from './canvas-camera-free'
 import { isOptInFlagEnabled } from './kernel/render-flag-policy'
@@ -572,18 +573,17 @@ export function Canvas({ editor, checkVisual, pencilDocked = false, vectorToolba
     }
   })
   const vectorPlacementPoint = (point: Point) => uiMode === 'figma' && editor.state.snapPixels ? kernelSnapPoint(point) : point
-  // Coalesced camera writes live on the editor (see Editor.setViewCoalesced)
-  // so every entry point — wheel, zoom buttons, commands — observes
-  // one consistent pending camera. Gestures flush synchronously on completion.
+  // The editor owns the pending camera. Gestures flush it synchronously on release.
   const flushView = () => {
     editor.flushPendingView()
   }
   const discardPendingView = () => {
     editor.discardPendingView()
   }
-  const scheduleView = (next: View) => {
-    // A same-zoom pan commit renders nothing in the camera-free shell, so it
-    // needs no synchronous React flush; the parked zoom before it still does.
+  const scheduleView = (next: View, nativeInput = false) => {
+    const prior = editor.effectiveView()
+    if (nativeInput && nativeCamera && cameraFreeActiveRef.current && editor.cameraCommitPending() && !editor.isCommandView(prior))
+      offerNativeInputFrame(editor.state.view, prior, next, currentTileSchedulePolicy().displayFrequencyHz, () => stageHasCamera(stage.current, prior))
     scheduleCanvasView(editor, next, flushSync, import.meta.env.VITE_DESIGN_LEADING_PAN_INPUT !== '0',
       cameraFreeActiveRef.current ? run => run() : flushSync)
   }
@@ -3338,7 +3338,7 @@ export function Canvas({ editor, checkVisual, pencilDocked = false, vectorToolba
       if (nativeSource && next.zoom !== v.zoom) sourceWheel.current = {token:nativeSource.token, view:next}
       wheelModifiers.acceptZoom(e, next, !pinch && !drag.current && next.zoom !== v.zoom)
       recordNavigationInput(editor, e, wheelSize, next, pinch)
-      scheduleView(next)
+      scheduleView(next, e.isTrusted && !pinch && !drag.current && (e.ctrlKey || e.metaKey))
     }
     el.addEventListener('wheel', wheel, { passive: false })
     const modifiers = (e: KeyboardEvent) => wheelModifiers.record(e)
@@ -4856,7 +4856,7 @@ export function Canvas({ editor, checkVisual, pencilDocked = false, vectorToolba
       const dx = now.x - d.screen.x, dy = now.y - d.screen.y
       const next = { ...d.view, x: d.view.x + dx, y: d.view.y + dy }
       recordNavigationInput(editor, { deltaX: -dx, deltaY: -dy, deltaMode: 0 }, size, next, false)
-      scheduleView(next)
+      scheduleView(next, nativeCamera && e.isTrusted && dispatchCapturedPan(d, e, editor, desktopBridge()?.platform))
       return
     }
     if (d.kind === 'crop' && d.node) {
