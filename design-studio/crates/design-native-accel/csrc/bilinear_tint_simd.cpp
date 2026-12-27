@@ -112,7 +112,12 @@ inline float round_ties_even_unit255(float scaled) noexcept {
 inline float quantize_rgba8_scalar(float v) noexcept {
     const float cv = clamp_unit_preserve_nan(v);
     if (!(cv == cv)) {
+#if defined(_WIN32)
+        // Pixel::rgba8_quantized sanitizes NaN only at this boundary.
+        return 0.0f;
+#else
         return cv;
+#endif
     }
     return round_ties_even_unit255(cv * 255.0f) / 255.0f;
 }
@@ -429,8 +434,13 @@ void apply_tint_sse41(
         // Keep alpha channel identical to `da` bit-for-bit.
         tinted = _mm_blend_ps(tinted, p, 0x8);
         if (quantize_rgba8 != 0) {
-            // Preserve `-0.0f` and NaN identically to Rust `f32::clamp(0.0, 1.0)`.
+#if defined(_WIN32)
+            // Ordered >= keeps signed zero. Negative and unordered lanes
+            // become +0, matching Pixel::rgba8_quantized's sanitize_unit.
+            const __m128 ge0 = _mm_and_ps(tinted, _mm_cmpge_ps(tinted, vzero));
+#else
             const __m128 ge0 = _mm_blendv_ps(tinted, vzero, _mm_cmplt_ps(tinted, vzero));
+#endif
             const __m128 clamped = _mm_blendv_ps(ge0, vone, _mm_cmpgt_ps(ge0, vone));
             const __m128 rounded = _mm_round_ps(
                 _mm_mul_ps(clamped, v255),
@@ -748,7 +758,11 @@ extern "C" int futureox_cpp_simd_apply_tint_f32x4(
         }
         tinted = vsetq_lane_f32(vgetq_lane_f32(p, 3), tinted, 3);
         if (quantize_rgba8 != 0) {
+#if defined(_WIN32)
+            const float32x4_t ge0 = vbslq_f32(vcgeq_f32(tinted, vzero), tinted, vzero);
+#else
             const float32x4_t ge0 = vbslq_f32(vcltq_f32(tinted, vzero), vzero, tinted);
+#endif
             const float32x4_t clamped = vbslq_f32(vcgtq_f32(ge0, vone), vone, ge0);
             const float32x4_t rounded = vrndnq_f32(vmulq_f32(clamped, v255));
             tinted = unorm255(rounded);
