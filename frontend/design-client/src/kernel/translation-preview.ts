@@ -1,4 +1,4 @@
-import { documentTransition, sameTopologyTransition } from '../document-patch'
+import { documentTransition, equalValue, sameTopologyTransition } from '../document-patch'
 import { documentNodeValues, immutableDocument, projectedNode } from '../immutable-document'
 import { hasInertSettledReferences } from '../local-edit-proof'
 import { needsMaskIntervalsInDocument } from '../mask-crop'
@@ -137,6 +137,40 @@ function allowsHugLeafText(node: DesignNode): boolean {
     node.sizing?.width !== 'relative' && node.sizing?.height !== 'relative'
 }
 
+/** Rust layout::resolve keeps a matching imported text box verbatim. A
+ * rotation can reuse that local size only when there is no resize or anchor
+ * shift to apply. Keep the ordinary exact solve for edited text and flows. */
+function retainedLineBox(doc: DesignDocument, chain: readonly string[]): boolean {
+  if (!immutableDocument(doc)) return false
+  const node = doc.nodes[chain[0]], size = node.sizing
+  if (size?.width !== 'hug' || size.height !== 'hug' || node.textStyle?.wrap !== false ||
+      node.textStyle.writingMode === 'vertical' || node.mask || !node.text ||
+      !(node.width >= size.minWidth && node.width <= size.maxWidth &&
+        node.height >= size.minHeight && node.height <= size.maxHeight)) return false
+  const c = node.constraints
+  if (c && (c.horizontal !== 'scale' || c.vertical !== 'scale' || c.frameScoped ||
+      c.unclampedWidth != null || c.unclampedHeight != null)) return false
+  for (const id of chain) {
+    const part = doc.nodes[id]
+    if (part.graphic || part.spatial || part.board || part.instance || part.booleanOperation ||
+        part.mask || part.pathOffset || Object.keys(part.bindings ?? {}).length ||
+        Object.keys(part.variableModes ?? {}).length || Object.keys(part.styleRefs ?? {}).length) return false
+  }
+  const boxes = doc.designSystem?.sketchContainers?.textSourceLayouts as
+    Record<string, { format?: string; width: number; height: number; signature?: unknown }> | undefined
+  const box = boxes && Object.hasOwn(boxes, node.id) ? boxes[node.id] : undefined
+  return !!box && (box.format === undefined || box.format === 'fig') &&
+    box.width === node.width && box.height === node.height && equalValue(box.signature, {
+      text: node.text, fontSize: node.fontSize, textStyle: node.textStyle, textRuns: node.textRuns, sizing: size,
+    })
+}
+
+function unitRotation(matrix: readonly number[]) {
+  if (!Array.isArray(matrix) || matrix.length !== 6) return false
+  const [a, b, c, d] = matrix
+  return Math.abs(a - d) < 1e-10 && Math.abs(b + c) < 1e-10 && Math.abs(a * a + b * b - 1) < 1e-10
+}
+
 /** Internal immutable pointer-transaction plan. Topology/dependency admission
  * is done once; each pose still evaluates the exact constraint fixed point.
  * The Editor owns its base and revokes it on content/font/transaction changes. */
@@ -145,6 +179,7 @@ export class TranslationPreviewPlan {
   private valid=true
   private hasHugLeafText=false
   private hasHugWidthLeafText=false
+  private retainsLineBox=false
   private readonly purpose:'pixels'|'document-pose'
   private readonly topology: PoseTopology
   readonly booleanRoots = new Set<string>()
@@ -176,6 +211,8 @@ export class TranslationPreviewPlan {
         if(n.variableModes&&Object.keys(n.variableModes).length)inheritedModes={...inheritedModes,...n.variableModes}
       }
       if(booleanRoot)this.booleanRoots.add(booleanRoot)
+      if (this.valid && this.hasHugWidthLeafText && ids.length === 1 && unitRotation(base.nodes[id].transform))
+        this.retainsLineBox = retainedLineBox(base, chain)
     }
   }
   accepts(patches:Readonly<Record<string,Partial<DesignNode>>>){
@@ -185,12 +222,15 @@ export class TranslationPreviewPlan {
    * still requires fresh native device coverage; it never admits bitmap or
    * translation-only geometry reuse. Constraints use the same exact solver. */
   acceptsAffine(patches:Readonly<Record<string,Partial<DesignNode>>>){
-    return this.acceptsTransform(patches,!this.hasHugWidthLeafText&&(this.purpose==='document-pose'||!this.hasHugLeafText))
+    const next = this.retainsLineBox && patches[this.ids[0]]?.transform
+    const affine = this.hasHugWidthLeafText ? !!next && unitRotation(next)
+      : this.purpose === 'document-pose' || !this.hasHugLeafText
+    return this.acceptsTransform(patches, affine)
   }
   private acceptsTransform(patches:Readonly<Record<string,Partial<DesignNode>>>,affine:boolean){
     if(!this.valid||Object.keys(patches).length!==this.ids.length)return false
     for(const id of this.ids){const before=this.base.nodes[id],patch=patches[id],m=patch?.transform
-      if(!before||!m||Object.keys(patch).some(key=>key!=='transform')||m.length!==6||m.some(v=>!Number.isFinite(v)||Math.abs(v)>1e7)||!affine&&m.slice(0,4).some((v,i)=>!Object.is(v,before.transform[i])))return false
+      if(!before||!Array.isArray(m)||Object.keys(patch).some(key=>key!=='transform')||m.length!==6||m.some(v=>!Number.isFinite(v)||Math.abs(v)>1e7)||!affine&&m.slice(0,4).some((v,i)=>!Object.is(v,before.transform[i])))return false
       let at:string|undefined=id
       while(at){
         const source=this.base.nodes[at],parentId=this.topology.nodeParent(at)

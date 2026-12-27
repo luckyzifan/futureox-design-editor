@@ -9,42 +9,6 @@ fn body(source: &str, name: &str) -> Result<std::ops::Range<usize>, &'static str
     Ok(start..start + take_block(tail)?.0.len())
 }
 
-pub(super) fn export_step(source: &mut String) -> Result<(), &'static str> {
-    let range = body(source, "fn figmaExportStep(")?;
-    let code = source[range.clone()].split_whitespace().collect::<String>();
-    if !source.contains("const BYTE_SURFACE:bool=true;")
-        || !source.contains("figmaDevicePair(sourceD,p,u(1)),false);")
-        || code
-            != concat!(
-                "if(software){returnsoftwareBlendBytes(previous,softwareEncodeBytes(source),softwareEncodeByte(weight));}",
-                "letdst:vec4<f32>=figmaExactByteValue(previous);",
-                "letvalue:vec4<f32>=clamp(vec4<f32>(constantColorBlendRN(source.x,dst.x,weight),",
-                "constantColorBlendRN(source.y,dst.y,weight),constantColorBlendRN(source.z,dst.z,weight),",
-                "constantColorBlendRN(source.w,dst.w,weight)),vec4<f32>(0),vec4<f32>(1));",
-                "returnvec4<u32>(figmaEncodeUnorm8(value.x),figmaEncodeUnorm8(value.y),",
-                "figmaEncodeUnorm8(value.z),figmaEncodeUnorm8(value.w));"
-            )
-    {
-        return Err(INVALID);
-    }
-    // All callers upload termCount=9. Each scalar reads the previous pass's
-    // *encoded* byte. The four passes and their weight bits stay in order.
-    let begin = source[range.clone()].find("let dst:").ok_or(INVALID)?;
-    source.replace_range(
-        range.start + begin..range.end,
-        "
- let dst=figmaExactByteValue(previous);
- var encoded=vec4<u32>(0u);
- for(var i=0u;i<min(u32(u(63).z),4u);i++){
-  let value=clamp(constantColorBlendRN(source[i],dst[i],weight),0.,1.);
-  encoded=select(encoded,vec4<u32>(figmaEncodeUnorm8(value)),vec4<bool>(i==0u,i==1u,i==2u,i==3u));
- }
- return encoded;
-",
-    );
-    Ok(())
-}
-
 #[cfg(windows)]
 pub(super) fn byte_optics(source: &mut String, captured: bool) -> Result<(), &'static str> {
     if !captured {
