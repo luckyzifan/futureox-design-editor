@@ -10,6 +10,8 @@ mod byte_glass;
 mod dx12_resolve;
 #[cfg(any(windows, test))]
 mod fxc_byte;
+#[cfg(windows)]
+mod fxc_linear;
 mod reachable;
 
 const FIRST_EXTRA: usize = MAX_FLOAT_PAINT_MODE + 1;
@@ -37,8 +39,10 @@ const BYTE_GRADIENT: usize = NORMAL_REPLACE + 1;
 const BYTE_GRADIENT_MASKED: usize = BYTE_GRADIENT + 1;
 const LOCAL_BYTE_GLASS: usize = BYTE_GRADIENT_MASKED + 1;
 const CAPTURED_BYTE_GLASS: usize = LOCAL_BYTE_GLASS + 1;
+const FXC_LINEAR: usize = CAPTURED_BYTE_GLASS + 1;
+const FXC_LINEAR_MASKED: usize = FXC_LINEAR + 1;
 pub(super) const SLOTS: usize = if cfg!(windows) {
-    CAPTURED_BYTE_GLASS + 1
+    FXC_LINEAR_MASKED + 1
 } else {
     DEVICE_RESOLVE + 1
 };
@@ -555,8 +559,10 @@ fn dispatch(
         out.push_str("){");
         if condition == "u(60).x>0.5" {
             dispatch(block, mode, slot, out)?;
-        } else if matches!(slot, BYTE_GRADIENT | BYTE_GRADIENT_MASKED)
-            && condition == "mode==2||mode==16"
+        } else if matches!(
+            slot,
+            BYTE_GRADIENT | BYTE_GRADIENT_MASKED | FXC_LINEAR | FXC_LINEAR_MASKED
+        ) && condition == "mode==2||mode==16"
         {
             byte_gradient_body(block, out)?;
         } else if matches!(slot, GRADIENT | GRADIENT_MASKED) && condition == "mode==2||mode==16" {
@@ -671,6 +677,10 @@ fn specialize(source: &str, mode: usize, slot: usize) -> Result<String, &'static
     }
     out.push('}');
     out.push_str(after);
+    #[cfg(windows)]
+    if matches!(slot, FXC_LINEAR | FXC_LINEAR_MASKED) {
+        fxc_linear::restrict(&mut out, mode, slot)?;
+    }
     #[cfg(windows)]
     if matches!(slot, LOCAL_BYTE_GLASS | CAPTURED_BYTE_GLASS) {
         if mode != 34 {
@@ -1036,7 +1046,10 @@ pub(super) enum PaintTarget {
 
 impl NativeGpu {
     pub(super) fn paint_slot(&self, mode: usize, u: &[f32; 256]) -> usize {
-        if cfg!(windows) { slot(mode, u) } else { mode }
+        let key = if cfg!(windows) { slot(mode, u) } else { mode };
+        #[cfg(windows)]
+        let key = fxc_linear::key(key, u[28], self.description.shader_compiler.as_deref());
+        key
     }
 
     pub(super) fn float_paint_slot(&self, mode: usize, u: &mut [f32; 256]) -> usize {

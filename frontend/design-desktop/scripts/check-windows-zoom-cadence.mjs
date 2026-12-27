@@ -87,6 +87,17 @@ try {
   await page.mouse.click(x - 130, y)
   const initial = await waitForNativeZoomFrame(page, { timeoutMs: 180000 })
   assertNativeZoomFrame(initial.current)
+  // A recovered GPU child can still present a valid final frame. Check the
+  // original process lifetime without writing its identifiers to the trace.
+  const continuity = await app.evaluateHandle(({ app }) => {
+    const gpu = () => app.getAppMetrics().filter(entry => entry.type === 'GPU')
+    const start = gpu()
+    return () => {
+      const end = gpu()
+      return start.length === 1 && end.length === 1 && start[0].pid === end[0].pid &&
+        start[0].creationTime === end[0].creationTime
+    }
+  })
   let previous = Number(initial.current.presentation.find(f => f.presentationReady === 'true').cameraZoom)
   await page.mouse.move(x, y)
   async function wheel(delta, hold = keepModifier) {
@@ -122,9 +133,12 @@ try {
   const elapsed = []
   for (let i = 0; i < 24; i++) elapsed.push(await wheel(Math.floor(i / 4) % 2 ? 34 : -34))
   const presented = await measurePresentation(app, scratch.root)
+  const sameGpuProcess = await continuity.evaluate(check => check())
+  await continuity.dispose()
+  assert.ok(sameGpuProcess, 'Windows zoom lost its original GPU process')
   if (keepModifier) await page.keyboard.up('Control')
   assert.equal(errors, 0)
-  console.log(JSON.stringify({ preference, keepModifier, adapters, display, host, exact: timings(elapsed), presented }))
+  console.log(JSON.stringify({ preference, keepModifier, adapters, display, host, sameGpuProcess, exact: timings(elapsed), presented }))
 } catch (error) {
   priorError = error
   throw error

@@ -173,6 +173,21 @@ function installDesktopBridge(platform: string) {
 }
 
 test.each([
+  ['win32', 4, true, 1], ['win32', 1, true, 0], ['win32', 4, false, 0], ['darwin', 4, true, 0],
+] as const)('magnified text prepares once in an idle Windows viewport (%s, %i, %s)', async (platform, zoom, idle, count) => {
+  installDesktopBridge(platform)
+  try {
+    const f = fixture('text', { zoom, dpr: 1.5, allowIdleWarm: idle })
+    f.prepare(f.document)
+    await vi.advanceTimersByTimeAsync(1)
+    f.prepare(f.document)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(transport.jobs).toHaveLength(count)
+    expect(f.owner.control.isActive()).toBe(false)
+  } finally { vi.unstubAllGlobals() }
+})
+
+test.each([
   ['win32', 2, true, 1], ['win32', 2, false, 0], ['darwin', 2, true, 0], ['win32', 7, true, 0],
 ] as const)('Windows blur capture respects host, density and idle ownership (%s, %i, %s)', async (platform, dpr, idle, count) => {
   installDesktopBridge(platform)

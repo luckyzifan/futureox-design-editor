@@ -975,7 +975,9 @@ export class InteractionRenderer {
     // cancellation, including a gesture that arrives before the timer.
     const windowsSelection = this.allowIdleWarm && this.profile === 'analytic' && viewport && resident &&
       !resident.affine && resident.plan.ids.length === 1 && !props?.navigating &&
-      selected && (selected.children.length > 0 || selected.effects.some(effect => effect.visible &&
+      selected && (selected.children.length > 0 ||
+        selected.kind === 'text' && viewport.view.zoom >= 2 && resident.shortTravelBounds?.has(selected.id) &&
+        !selected.effects.some(effect => effect.visible) || selected.effects.some(effect => effect.visible &&
         (effect.kind === 'background-blur' || effect.kind === 'gaussian-blur'))) &&
       viewport.width * viewport.height * viewport.dpr ** 2 <= 4_194_304 &&
       desktopBridge()?.platform === 'win32' && this.settledViewportMatches(resident.plan.document, viewport.view)
