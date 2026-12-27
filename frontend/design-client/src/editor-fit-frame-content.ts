@@ -133,13 +133,13 @@ export function executeFitFrameContent(
     }, '调整尺寸以适应内容')
     return
   }
-  const stack = frame.layout?.mode === 'horizontal' || frame.layout?.mode === 'vertical'
+  const autoLayout = frame.layout?.mode === 'horizontal' || frame.layout?.mode === 'vertical' || frame.layout?.mode === 'grid'
   for (const axis of axes) {
-    sizing[axis] = stack ? 'hug' : 'fixed'
+    sizing[axis] = autoLayout ? 'hug' : 'fixed'
     if (axis === 'width') delete sizing.widthRatio
     else delete sizing.heightRatio
   }
-  if (stack) {
+  if (autoLayout) {
     const hasBoundAxis = axes.some(axis => Boolean(frame.bindings?.[axis]))
     if (axes.every(axis => frame.sizing?.[axis] === 'hug') && !hasBoundAxis) return
     editor.change('调整尺寸以适应内容', draft => {

@@ -32,6 +32,7 @@ const messagesByLocale = {
     tooMany: `一次覆盖粘贴最多支持 ${MAX_TARGETS} 个目标`,
     invalidSelection: '粘贴目标包含隐藏、锁定或无效图层',
     instance: '不能向组件实例内部粘贴新结构',
+    invalidDestination: '无法将所选内容粘贴到目标容器中（存在组件循环或容器不支持该图层类型）',
     tooLarge: `覆盖粘贴展开内容超过 ${Math.round(MAX_BYTES / 1024 / 1024)} MiB，请减少目标或剪贴板内容`,
     invalidPacket: '不支持的图层剪贴板',
     invalidRoot: '剪贴板根图层无效',
@@ -51,6 +52,7 @@ const messagesByLocale = {
     tooMany: `Select at most ${MAX_TARGETS} layers to paste over.`,
     invalidSelection: 'The selection contains hidden, locked or invalid layers.',
     instance: 'Cannot paste a new structure inside a component instance.',
+    invalidDestination: 'Cannot paste the clipboard contents into the selected destination container.',
     tooLarge: `Pasted content exceeds ${Math.round(MAX_BYTES / 1024 / 1024)} MiB. Copy or select fewer layers.`,
     invalidPacket: 'Unsupported layer clipboard data.',
     invalidRoot: 'Invalid clipboard root layer.',
@@ -161,11 +163,12 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
     let value
     try { value = JSON.parse(serialized) } catch { throw invalidPacket() }
     if (value?.format !== 'forma-nodes' || value.version !== 1 || !Array.isArray(value.roots) || !value.roots.length || value.roots.some((id: unknown) => typeof id !== 'string')) throw invalidPacket()
-    source = prepareDocumentForEditing(value.document)
+    try { source = prepareDocumentForEditing(value.document) } catch { throw invalidPacket() }
     roots = [...new Set(value.roots as string[])]
-    if (roots.some(id => !source.pages.some(page => page.children.includes(id)))) throw pasteError(messages.invalidRoot)
+    if (roots.some(id => !source.nodes[id] || !source.pages.some(page => page.children.includes(id)))) throw pasteError(messages.invalidRoot)
   }
   const nodes = session?.nodes ?? source.nodes
+  if (roots.some(id => !nodes[id])) throw pasteError(messages.invalidRoot)
   if (roots.some(id => nodes[id].mask)) throw pasteError(messages.mask)
   const copied: DesignNode[] = [], masters: DesignNode[] = []
   const definitionChildren = new Set<string>()
@@ -219,7 +222,8 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
         dependencies.nodeIds.set(root, id)
       }
       page.children.push(...roots.filter(root => !definitions.has(root)).map(id => ids.get(id)!))
-      const targetSemantics = targetIndex === 0 || !semantics.prototype?.startNode
+      const keepStartNode = targetIndex === 0 && !before.prototype?.startNode
+      const targetSemantics = keepStartNode || !semantics.prototype?.startNode
         ? semantics
         : { ...semantics, prototype: { ...(semantics.prototype.flows?.length ? { flows: semantics.prototype.flows } : {}), interactions: semantics.prototype.interactions } }
       const semanticRoots = applyClipboardSemantics(d, source, roots, dependencies.nodeIds, dependencies.designSystem,
@@ -231,7 +235,7 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
       const targetNode = before.nodes[target]
       const draftParents = allParents(d)
       let pasteIntoFrame = _profile === 'figma-like' &&
-        targetNode.kind === 'frame' && !targetNode.instance && !targetNode.instanceOrigin &&
+        (targetNode.kind === 'frame' || targetNode.kind === 'section') && !targetNode.instance && !targetNode.instanceOrigin &&
         !targetNode.component && !targetNode.componentSet && !targetNode.locked
       const targetParent = parents.get(target) ?? pageId
       const canPasteInto = (dest: string) =>
@@ -242,8 +246,7 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
           pasteIntoFrame = false
           destination = targetParent
         } else {
-          pasteIntoFrame = false
-          destination = pageId
+          throw pasteError(messages.invalidDestination)
         }
       }
       const parent = before.nodes[destination]

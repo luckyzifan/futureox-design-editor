@@ -30,6 +30,7 @@ export type CanvasHandleTap = {
   tool: Tool
   handle: number | string
   screen: Point
+  timeStamp?: number
   alt: boolean
   mod?: boolean
   paired: boolean

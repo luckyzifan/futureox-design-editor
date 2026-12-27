@@ -185,7 +185,7 @@ export function instanceHasLayout(doc: DesignDocument, frame: DesignNode): boole
 }
 
 export function canFitFrameContents(doc: DesignDocument, frame: DesignNode, sketch = false): boolean {
-  if (frame.locked || frame.instanceOrigin || frame.layout?.mode === 'grid') return false
+  if (frame.locked || frame.instanceOrigin) return false
   if (protectedNodeReason(doc, frame.id, createProtectedNodeScope(doc)) !== null) return false
   if (frame.instance) {
     if (!instanceHasLayout(doc, frame)) return false
@@ -198,13 +198,13 @@ export function canFitFrameContents(doc: DesignDocument, frame: DesignNode, sket
   // Text hug is a Figma text property too, not a Sketch-only fit.
   if (frame.kind === 'text') return !frame.textPath
   if (frame.kind !== 'frame' && !(sketch && frame.kind === 'section')) return false
-  const stack = frame.layout?.mode === 'horizontal' || frame.layout?.mode === 'vertical'
+  const autoLayout = frame.layout?.mode === 'horizontal' || frame.layout?.mode === 'vertical' || frame.layout?.mode === 'grid'
   // Explicit Windows Resize to fit crops a free frame once. Edge double-click
   // still requires auto layout (see canvas-handle-double-click).
-  if (!sketch && !stack && !frame.graphic && desktopBridge()?.platform !== 'win32') return false
+  if (!sketch && !autoLayout && !frame.graphic && desktopBridge()?.platform !== 'win32') return false
   return frame.children.some(id => {
     const child = doc.nodes[id]
-    return child?.visible && (!stack || !child.sizing?.absolute)
+    return child?.visible && (!autoLayout || !child.sizing?.absolute)
   })
 }
 
