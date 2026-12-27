@@ -64,10 +64,20 @@ afterEach(async () => {
   interfacePreference.reset()
 })
 
-test('3070 the Sketch selection menu exposes the same AI rows as the Figma menu', async () => {
+async function openSketchMore(menu: HTMLElement) {
+  const moreTrigger = menu.querySelector<HTMLButtonElement>('[data-menu-group="more"]')!
+  expect(moreTrigger).not.toBeNull()
+  await act(async () => { moreTrigger.click() })
+  return document.querySelector<HTMLElement>('.canvas-context-submenu')!
+}
+
+test('3070 / #8136 the Sketch selection menu folds the AI rows into More rather than hijacking the top hot zone', async () => {
   fixture('sketch')
   const menu = await openMenu()
-  const ids = aiRows(menu).map(row => row.dataset.menuCommand)
+  // #8136: AI actions must not hijack the top of the Sketch context menu.
+  expect(aiRows(menu)).toHaveLength(0)
+  const more = await openSketchMore(menu)
+  const ids = aiRows(more).map(row => row.dataset.menuCommand)
   for (const id of ['ai-open-assistant', 'ai-rename-layers', 'ai-rewrite-text',
     'ai-shorten-text', 'ai-translate-text', 'ai-make-prototype'])
     expect(ids).toContain(id)
@@ -76,18 +86,19 @@ test('3070 the Sketch selection menu exposes the same AI rows as the Figma menu'
   for (const id of ids) expect(searchable.has(id!)).toBe(true)
 
   // All four text/frame actions admit this selection.
-  for (const row of aiRows(menu)) expect([row.disabled, row.title]).toEqual([false, ''])
+  for (const row of aiRows(more)) expect([row.disabled, row.title]).toEqual([false, ''])
 })
 
-test('3070 Sketch AI rows dispatch the existing assistant commands', async () => {
+test('3070 Sketch AI rows inside More dispatch the existing assistant commands', async () => {
   fixture('sketch')
   const menu = await openMenu()
+  const more = await openSketchMore(menu)
   const received: Array<Record<string, unknown>> = []
   const listener = (event: Event) => received.push((event as CustomEvent).detail)
   window.addEventListener(AGENT_TARGET_EVENT, listener)
   try {
     await act(async () => {
-      aiRows(menu).find(row => row.dataset.menuCommand === 'ai-rename-layers')!.click()
+      aiRows(more).find(row => row.dataset.menuCommand === 'ai-rename-layers')!.click()
       await Promise.resolve()
     })
     expect(received).toHaveLength(1)
@@ -99,8 +110,9 @@ test('3070 Sketch AI rows dispatch the existing assistant commands', async () =>
   }
 
   const reopened = await openMenu()
+  const reopenedMore = await openSketchMore(reopened)
   await act(async () => {
-    aiRows(reopened).find(row => row.dataset.menuCommand === 'ai-open-assistant')!.click()
+    aiRows(reopenedMore).find(row => row.dataset.menuCommand === 'ai-open-assistant')!.click()
     await Promise.resolve()
   })
   expect(getAgentDock().open).toBe(true)

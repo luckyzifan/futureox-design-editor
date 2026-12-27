@@ -145,8 +145,10 @@ test('the Sketch blank canvas opens View and Command Bar and restores canvas foc
   expect(document.querySelector('.editor-workspace')?.classList.contains('ui-minimized')).toBe(false)
 
   await openBlankMenu()
-  await act(async () => [...menu().querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent === '命令栏…')!.click())
+  expect([...menu().querySelectorAll<HTMLButtonElement>('button')].some(item => item.textContent?.includes('命令栏'))).toBe(false)
+  await key(menu(), 'Escape')
   expect(menu()).toBeNull()
+  await key(canvas, 'k', { code: 'KeyK', metaKey: true })
   const search = document.querySelector<HTMLInputElement>('.command-search-dialog input[role="combobox"]')!
   expect(document.activeElement).toBe(search)
   await key(search, 'Escape')
@@ -208,7 +210,7 @@ test('sketch layout opens command search from Mod+K without editing, and keeps t
   expect(document.activeElement).toBe(canvas)
   await act(async () => { applyInterfaceLayout('figma') })
   await key(canvas, 's')
-  expect(editor!.state.tool).toBe('slice')
+  expect(editor!.state.tool).toBe('sticky')
   expect(editor!.state.doc).toBe(before)
   expect(document.querySelector('.command-search-dialog input[role="combobox"]')).toBeNull()
   expect(document.querySelector('[aria-label="排列与编辑"]')).not.toBeNull()

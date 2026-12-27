@@ -171,12 +171,13 @@ test('Windows Resize to fit keeps children in place in a rotated free frame and 
   expect(world()).toEqual(initial)
 })
 
-test('Windows empty canvas puts view actions first and keeps secondary view commands accessible', async () => {
+test('Windows empty canvas keeps the compact pure-local Figma menu without comments or widgets (#8153)', async () => {
   windowsDesktop().select([])
   const menu = await openMenu({ origin: 'empty-canvas', onToggleUi: () => {} })
   expect(rowElements(menu).flatMap(row => row.dataset.menuCommand ?? [])).toEqual([
-    'paste-here', 'toggle-ui', 'figma-show-comments', 'open-command-search',
+    'paste-here', 'toggle-ui', 'open-command-search',
   ])
-  await act(async () => menu.querySelector<HTMLButtonElement>('[data-menu-group="more"]')!.click())
-  expect(document.querySelector('.canvas-context-submenu [data-menu-command="toggle-rulers"]')).not.toBeNull()
+  expect(menu.querySelector('[data-plugin-picker]')).not.toBeNull()
+  expect(menu.querySelector('[data-menu-command="figma-show-comments"]')).toBeNull()
+  expect(menu.querySelector('[data-menu-group="widgets"]')).toBeNull()
 })

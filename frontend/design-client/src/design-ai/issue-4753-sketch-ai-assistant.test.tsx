@@ -176,7 +176,10 @@ test('#4753 local-mode right-click AI rename refuses truthfully, opens no gatewa
         <DesignAgentDock editor={editor} desktop={localDesktop(turns)} />
       </>,
     )
-    const rename = document.querySelector<HTMLButtonElement>('[data-menu-command="ai-rename-layers"]')
+    const more = document.querySelector<HTMLButtonElement>('[data-menu-group="more"]')
+    expect(more).not.toBeNull()
+    await act(async () => { more!.click() })
+    const rename = document.querySelector<HTMLButtonElement>('.canvas-context-submenu [data-menu-command="ai-rename-layers"]')
     expect(rename).not.toBeNull()
     expect(rename!.disabled).toBe(false)
     await act(async () => {

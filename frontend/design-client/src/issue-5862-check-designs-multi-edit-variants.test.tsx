@@ -162,18 +162,20 @@ test('#5862 Check designs main menu supports empty selection scanning the curren
   }
 })
 
-test('#5862 Check designs appears in the Figma app menu bar model and empty-canvas context menu', () => {
+test('#5862 Check designs appears in the Figma app menu bar model and selection context menu while keeping empty-canvas lean (#8153)', () => {
   const menus = buildAppMenuBarModel('figma')
   const object = menus.find(menu => menu.id === 'object')!
   const commands = object.items.flatMap(item => item.type === 'command' ? [item.command] : [])
   expect(commands).toContain('check-designs')
   expect(commands).toContain('toggle-multi-edit-variants')
 
-  const { doc } = componentSetFixture()
+  const { doc, set } = componentSetFixture()
   const editor = makeEditor(doc)
-  editor.select([])
-  expect(canvasContextItems(editor, figmaMac, 'figma', 'empty-canvas').find(item => item.command === 'check-designs'))
+  editor.select([set.id])
+  expect(canvasContextItems(editor, figmaMac, 'figma', 'canvas').find(item => item.command === 'check-designs'))
     .toMatchObject({ label: 'Check designs', disabled: false })
+  editor.select([])
+  expect(canvasContextItems(editor, figmaMac, 'figma', 'empty-canvas').find(item => item.command === 'check-designs')).toBeUndefined()
   expect(canvasMenuItems(editor, figmaMac).find(item => item.command === 'check-designs')).toBeUndefined()
 })
 

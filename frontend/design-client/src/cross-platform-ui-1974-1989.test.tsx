@@ -75,19 +75,21 @@ test('context menus unify Figma dark surface, use menuitemcheckbox for checkable
   expect(canvasMenu.getAttribute('data-ui-mode')).toBe('figma')
   expect(tabMenu.getAttribute('data-ui-mode')).toBe('figma')
 
-  const rulersRow = canvasMenu.querySelector<HTMLButtonElement>('[data-menu-command="toggle-rulers"]')!
   const pasteRow = canvasMenu.querySelector<HTMLButtonElement>('[data-menu-command="paste-here"]')!
-  expect(rulersRow.getAttribute('role')).toBe('menuitemcheckbox')
-  expect(rulersRow.getAttribute('aria-checked')).toBe('false')
+  const toggleUiRow = canvasMenu.querySelector<HTMLButtonElement>('[data-menu-command="toggle-ui"]')!
+  const actionsRow = canvasMenu.querySelector<HTMLButtonElement>('[data-menu-command="open-command-search"]')!
   expect(pasteRow.getAttribute('role')).toBe('menuitem')
+  expect(toggleUiRow.querySelector('kbd')?.textContent).toBeTruthy()
+  expect(actionsRow.querySelector('kbd')?.textContent).toBeTruthy()
+  expect(canvasMenu.querySelector('[data-menu-command="figma-show-comments"]')).toBeNull()
+  expect(canvasMenu.querySelector('[data-menu-group="widgets"]')).toBeNull()
 
-  // ArrowDown navigates across both menuitem and menuitemcheckbox rows.
+  // ArrowDown navigates across empty-canvas menu items cleanly.
   pasteRow.focus()
   await act(async () => {
     canvasMenu.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
-    canvasMenu.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
   })
-  expect(document.activeElement?.getAttribute('role')).toBe('menuitemcheckbox')
+  expect(document.activeElement).toBe(toggleUiRow)
 
   const pageRow = document.querySelector<HTMLElement>('.page-row')!
   await act(async () => {
@@ -99,13 +101,16 @@ test('context menus unify Figma dark surface, use menuitemcheckbox for checkable
   const sketchLabels = [...canvasMenu.querySelectorAll<HTMLButtonElement>('button')].map(
     btn => btn.querySelector('.context-label')?.textContent?.trim() ?? btn.getAttribute('aria-label') ?? btn.textContent?.trim(),
   )
-  expect(sketchLabels).toContain('Insert Frame')
-  expect(sketchLabels).toContain('Command Bar…')
+  expect(sketchLabels).toEqual(['Paste', 'Select All', 'Actual Size', 'Fit Canvas', 'View'])
+  expect(canvasMenu.querySelector('[data-menu-section="zoom"]')?.textContent).toBe('Zoom')
+  expect(sketchLabels).not.toContain('Data')
+  expect(sketchLabels).not.toContain('Insert Frame')
+  expect(sketchLabels).not.toContain('Command Bar…')
   expect(sketchLabels).not.toContain('Insert Artboard')
   expect(sketchLabels).not.toContain('Show/Hide UI')
   await act(async () => canvasMenu.querySelector<HTMLButtonElement>('[data-menu-group="view"]')!.click())
   const sketchView = document.querySelector('.canvas-context-submenu[aria-label="View"]')!
-  expect(sketchView.querySelector('[aria-label="Show Rulers"]')).not.toBeNull()
+  expect(sketchView.querySelector('[aria-label="Show Rulers"]')?.getAttribute('role')).toBe('menuitemcheckbox')
   expect(sketchView.querySelector('[aria-label="Show Interface"]')?.getAttribute('role')).toBe('menuitemcheckbox')
 })
 
