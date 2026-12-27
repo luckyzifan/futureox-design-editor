@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, test } from 'vitest'
 import vectorWgsl from '../../../../../design-studio/crates/design-gpu-packet/shaders/vector.wgsl?raw'
-import { areaShaderWgsl } from './area-shader'
+import { areaProgram, areaShaderWgsl } from './area-shader'
 import { analyticSolidBatchWgsl, sampledSolidBatchWgsl } from './compositor-solid-shaders'
 
 describe('shader module isolation and dead-prototype removal', () => {
@@ -55,6 +55,16 @@ describe('shader module isolation and dead-prototype removal', () => {
 
     expect(areaShaderWgsl).toContain('fn sampleCoverage(')
     expect(areaShaderWgsl).toContain('fn areaCoverage(')
+  })
+
+  test('Windows area specialization cannot change the full program or its negative control', () => {
+    expect(areaProgram(false)).toBe(areaShaderWgsl)
+    const compact = areaProgram(true)
+    expect(compact).not.toBe(areaShaderWgsl)
+    expect(compact).toContain('fn areaFragment(')
+    expect(compact).not.toContain('fn cvDifference(')
+    expect(areaProgram(true)).toBe(compact)
+    expect(areaProgram(false)).toBe(areaShaderWgsl)
   })
 
   test('unwired broken prototype GPU files stay removed', () => {

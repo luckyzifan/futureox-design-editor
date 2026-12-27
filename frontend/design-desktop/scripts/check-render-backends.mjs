@@ -17,7 +17,8 @@ const repeatPan = process.argv.includes('--repeat-pan')
 if (repeatPan && !interaction) throw Error('--repeat-pan requires --windows-interaction')
 if (interaction && process.platform !== 'win32') throw Error('Windows desktop required')
 const samplers = process.argv.includes('--check-windows-samplers')
-const preference = interaction || (process.platform === 'win32' && samplers)
+const area = process.argv.includes('--check-windows-area')
+const preference = interaction || (process.platform === 'win32' && (samplers || area))
   ? process.env.FUTUREOX_TEST_GPU_PREFERENCE : undefined
 if (preference !== undefined && !['discrete', 'integrated'].includes(preference))
   throw Error('Windows test requires a discrete or integrated GPU preference')
@@ -115,6 +116,10 @@ async function check(backend) {
       const probe = preference && {
         powerPreference: preference === 'integrated' ? 'low-power' : 'high-performance',
         vendor: adapter.vendor, architecture: adapter.architecture,
+      }
+      if (area || samplers) {
+        const { checkWindowsArea } = await import('./lib/check-windows-area.mjs')
+        console.log('Windows area readback', await checkWindowsArea(page, probe))
       }
       if (samplers) {
         const { checkWindowsSamplers } = await import('./lib/check-windows-samplers.mjs')

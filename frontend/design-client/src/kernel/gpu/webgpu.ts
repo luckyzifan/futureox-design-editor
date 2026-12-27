@@ -80,7 +80,7 @@ import { gradientWindowSource } from './gradient-window-source'
 import { gradientPhaseFieldLayout, gradientPhaseSource } from './gradient-phase-field'
 import { isDisplayBudgetError } from './display-budget'
 import byteSamplingShader from '../../../../../design-studio/crates/design-gpu-packet/shaders/byte-sampling.wgsl?raw'
-import { areaShaderWgsl } from './area-shader'
+import { areaProgram } from './area-shader'
 import { sampleOnlyAreaShaderWgsl } from './sample-only-area-shader'
 import { SampleOnlyAreaPrograms } from './sample-only-area-programs'
 import { opaqueSolidShader } from './opaque-solid-shader'
@@ -1237,7 +1237,7 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
     if (this.managed) this.modePipelines.set(12, this.paintPipeline)
     })
     register('area', async () => {
-      const { module: areaModule, errors } = await checkedShader(this.device, areaShaderWgsl, '', translatorCompact)
+      const { module: areaModule, errors } = await checkedShader(this.device, areaProgram(translatorCompact), '', translatorCompact)
       if (errors.length) throw new Error(errors.map((m) => `${m.lineNum}:${m.message}`).join('\n'))
       const area = (format: GPUTextureFormat) => this.device.createRenderPipelineAsync({
         layout, vertex: { module: areaModule, entryPoint: 'areaQuad' },
