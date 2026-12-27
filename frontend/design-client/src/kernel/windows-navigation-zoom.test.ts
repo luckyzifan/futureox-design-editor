@@ -88,3 +88,22 @@ test('a second packet, direction change or short resume cancels early repair', (
     }
   }
 })
+
+test('a new held high-refresh burst needs a full regular window after an independent gap', () => {
+  for (const gap of [35, 47.99, 48, 60]) {
+    const wheel = begin()
+    for (let i = 1; i <= 8; i++) wheel.update(view(1.1 + i / 100), i * 5)
+    wheel.frame(46, 240, 240, true)
+    expect(wheel.frame(66, 240, 240, true).active).toBe(false)
+    const start = 40 + gap
+    for (let i = 0; i <= 8; i++) {
+      wheel.update(view(1.17 - i / 100), start + i * 5)
+      expect(wheel.denseWheelReady(240)).toBe(gap >= 48 && i === 8)
+    }
+    for (const hz of [undefined, 0, 144, 199, NaN, Infinity, 1001]) expect(wheel.denseWheelReady(hz)).toBe(false)
+    const hz = wheel.denseWheelReady(240) ? 240 : undefined
+    expect(wheel.frame(start + 45, 240, hz, true).active).toBe(true)
+    expect(wheel.frame(start + 65, 240, hz, true).active).toBe(gap < 48)
+    expect(wheel.frame(start + 200, 240, hz, true)).toMatchObject({ active: false, view: view(1.17 - 8 / 100) })
+  }
+})

@@ -142,8 +142,12 @@ export class NavigationZoom {
     if (!this.options.sampleOnFrame && this.active && this.shouldSample(now)) return this.publish(true, now)
     return this.sample
   }
-  denseWheelReady() {
-    return this.options.adaptiveQuiet === true && !this.held && !this.resumedBeforeQuiet &&
+  denseWheelReady(resumeHz?: number) {
+    // A new physical wheel burst may use the existing re-arm rule in
+    // frame(). Keep a shorter resume guarded even after the window rolls.
+    const independent = resumeHz !== undefined && resumeHz >= 200 && resumeHz <= 1000 &&
+      !this.options.includeTranslation && !this.panning && this.resumeGap >= 48
+    return this.options.adaptiveQuiet === true && !this.held && (!this.resumedBeforeQuiet || independent) &&
       this.intervals.length === CADENCE_REQUIRED_INTERVALS && this.intervals.every(dt => dt > 0 && dt <= 12)
   }
   frame(now: number, displayHz?: number, settleHz?: number, windowsOnAc = false, discrete = false): NavigationZoomSample {

@@ -1,6 +1,7 @@
 //! Serialize driver discovery and device opening across render processes in
 //! this Windows session. The Vulkan loader can visit the Intel ICD even
-//! when a discrete adapter is requested. Do not serialize frame submission.
+//! when a discrete adapter is requested. Integrated DX12 uses this same lock
+//! to avoid overlapping that discovery. Do not serialize frame submission.
 use std::time::Instant;
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT},

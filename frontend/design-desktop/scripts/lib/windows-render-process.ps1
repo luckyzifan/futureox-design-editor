@@ -50,6 +50,10 @@ try {
     }
     $stderr = $errors.GetAwaiter().GetResult()
     $stats = @{ status = $status; elapsedMs = $timer.ElapsedMilliseconds; peakBytes = $peak; dxcLoaded = $loaded }
+    if ($env:FUTUREOX_WINDOWS_STARTUP_GUARD -eq '1') {
+        $markers = @($stderr -split '\r?\n' | Where-Object { $_ -cmatch '^FUTUREOX_INTEL_VK_(OPEN|CLOSED)$' })
+        $stats.intelStartup = ($markers -join ',') -ceq 'FUTUREOX_INTEL_VK_OPEN,FUTUREOX_INTEL_VK_CLOSED'
+    }
     if ($status -ne 'ok') {
         $stats.exitCode = $child.ExitCode
         $stats.stage = 'unknown'

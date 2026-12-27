@@ -555,15 +555,32 @@ fn windows_shaders_validate_for_both_compilers_and_byte_and_float_surfaces() {
         let baseline = programs.float.clone();
         use wgpu::{Backend::{Dx12, Vulkan}, DeviceType::{DiscreteGpu, IntegratedGpu}};
         for (api, vendor, class) in [
-            (Dx12, 0x8086, IntegratedGpu),
+            (Dx12, 0x8086, DiscreteGpu),
             (Dx12, 0x10de, IntegratedGpu),
             (Dx12, 0x1002, DiscreteGpu),
             (Vulkan, 0x10de, DiscreteGpu),
+            (Vulkan, 0x8086, IntegratedGpu),
         ] {
             programs.specialize_dxc(api, vendor, class, Some(compiler)).unwrap();
             assert!(programs.float == baseline);
         }
+        let (mut intel, _, _) = sources(true, Some(compiler), false).unwrap();
+        intel.specialize_dxc(Dx12, 0x8086, IntegratedGpu, Some(compiler)).unwrap();
         programs.specialize_dxc(Dx12, 0x10de, DiscreteGpu, Some(compiler)).unwrap();
+        if compiler == "dynamic-dxc" {
+            // Keep the native short accumulator even on a cache miss.
+            assert!(intel.float.contains("if(wordLimit==19u&&termCount==9u){"));
+            assert!(intel.float != baseline);
+            assert!(intel.float.contains("return fxcBackdrop(p);"));
+            assert!(intel.float.contains("fn fxcExactGlass("));
+            for (mode, key) in [(26, 26), (8, EXACT_TEXTURE_NORMAL), (34, EXACT_ANALYTIC_GLASS)] {
+                let shader = specialize(&intel.float, mode, key).unwrap();
+                let compact = reachable::paint_source(&shader).unwrap();
+                validate(&compact);
+            }
+        } else {
+            assert!(intel.float == baseline);
+        }
         assert_eq!(programs.float == baseline, compiler == "fxc");
         assert!(programs.float.contains("return fxcBackdrop(p);"));
         assert!(programs.float.contains("let value=mulRN(a[lane],b[lane]);"));

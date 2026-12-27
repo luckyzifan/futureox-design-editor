@@ -2,7 +2,7 @@ import {clampCanvasZoom,wheelCamera,wheelDeltaPixels,zoomAt,type CanvasCamera,ty
 import type {Point} from './model'
 
 type ModifierTiming = { down?: number; completed?: { down: number; up: number } }
-type WheelEnd = { released: boolean }
+type WheelEnd = { state: 'held' | 'released' | 'retired' }
 const wheelEnds = new WeakMap<CanvasCamera, WheelEnd>()
 
 /** Only the last accepted camera of the physical key gesture can settle
@@ -11,8 +11,11 @@ export function transferWheelEnd(from: CanvasCamera, to: CanvasCamera) {
   const end = wheelEnds.get(from)
   if (end && from.zoom === to.zoom && from.x === to.x && from.y === to.y) wheelEnds.set(to, end)
 }
+export function heldWheelZoom(view: CanvasCamera) {
+  return wheelEnds.get(view)?.state === 'held'
+}
 export function releasedWheelZoom(view: CanvasCamera) {
-  return wheelEnds.get(view)?.released === true
+  return wheelEnds.get(view)?.state === 'released'
 }
 
 /** Chromium can dispatch an older wheel event after the physical key release.
@@ -23,14 +26,14 @@ export class WheelModifierHistory {
   private latest?: WheelEnd
 
   acceptZoom(event: Pick<WheelEvent, 'ctrlKey' | 'metaKey' | 'timeStamp'>, camera: CanvasCamera, zoomed: boolean) {
-    this.latest = undefined
+    this.retireWheel()
     wheelEnds.delete(camera)
     const physical = this.at(event.timeStamp)
     if (!zoomed || !(event.ctrlKey && physical.ctrl || event.metaKey && physical.meta)) return
     // A wheel packet may have been queued just before a physical key-up.
-    const end = { released: this.ctrl.down === undefined && this.meta.down === undefined }
+    const end: WheelEnd = { state: this.ctrl.down === undefined && this.meta.down === undefined ? 'released' : 'held' }
     wheelEnds.set(camera, end)
-    if (!end.released) this.latest = end
+    if (end.state === 'held') this.latest = end
   }
 
   record(event: Pick<KeyboardEvent, 'ctrlKey' | 'metaKey' | 'timeStamp'>) {
@@ -44,7 +47,7 @@ export class WheelModifierHistory {
     update(this.ctrl, event.ctrlKey)
     update(this.meta, event.metaKey)
     if (!event.ctrlKey && !event.metaKey && this.latest) {
-      this.latest.released = true
+      this.latest.state = 'released'
       this.latest = undefined
     }
   }
@@ -58,8 +61,13 @@ export class WheelModifierHistory {
     return { ctrl: held(this.ctrl), meta: held(this.meta) }
   }
 
-  reset() {
+  private retireWheel() {
+    if (this.latest) this.latest.state = 'retired'
     this.latest = undefined
+  }
+
+  reset() {
+    this.retireWheel()
     this.ctrl = {}
     this.meta = {}
   }

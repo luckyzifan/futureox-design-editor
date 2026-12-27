@@ -14,7 +14,7 @@ test('a completed WASM job alone can return its allocation to native Cargo', asy
 test('active cadence excludes idle windows and counts coalesced input', () => {
   const first = Array.from({ length:9 }, (_,i) => 10 + i * 5000)
   const result = activeWindows([1000, 7000, 41000, 201000, 205000], [...first, 200001, 204000], [0, 200000], [50000, 210000])
-  assert.deepEqual(result, { gaps:[6,34,4], feedback:[0.99,1], dense:1, delivered:11 })
+  assert.deepEqual(result, { gaps:[6,34,4], feedback:[0.99,1], firstFeedback:[0.99,0.999], dense:1, delivered:11 })
   assert.throws(() => activeWindows([1,2], [3], [0], [4]), /Insufficient/)
 })
 

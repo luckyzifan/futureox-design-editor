@@ -104,7 +104,22 @@ impl NativeGpu {
             std::env::var_os("FUTUREOX_DX12_COMPILER").is_some(),
         );
         #[cfg(windows)]
-        if try_vulkan && let Some((id, instance, trace)) = automatic_vulkan(gpu_preference) {
+        let pinned_vk = explicit_vulkan_hint(_render_process, backends, gpu_preference);
+        #[cfg(windows)]
+        if (try_vulkan || pinned_vk)
+            && let Some(id) = lightweight_preference(gpu_preference)
+        {
+            // Parent protocol markers bracket only the first Intel device
+            // open. End the interval before fallback or any document read.
+            let _opening = (try_vulkan
+                && id.vendor == 0x8086
+                && gpu_preference == super::GpuPreference::Integrated
+                && std::env::var("FUTUREOX_WINDOWS_STARTUP_GUARD").as_deref() == Ok("1"))
+            .then(|| {
+                eprintln!("FUTUREOX_INTEL_VK_OPEN");
+                IntelOpening
+            });
+            let (instance, trace) = preferred_vulkan(&id);
             // No DX12 device, compiler or driver state on the successful path.
             if let Some(adapter) = matching_vulkan(&instance, &id).await {
                 let request = trace.as_ref().map(|_| std::time::Instant::now());
@@ -117,6 +132,9 @@ impl NativeGpu {
                         }
                         return Ok(gpu);
                     }
+                    // An explicit request never switches APIs or retries a
+                    // failing device. A missing match still uses full discovery.
+                    Err(error) if pinned_vk => return Err(error),
                     Err(_) => {
                         eprintln!("Native Vulkan initialization failed, retrying DX12");
                         try_vulkan = false;
@@ -124,7 +142,21 @@ impl NativeGpu {
                 }
             }
         }
+        #[cfg(windows)]
+        let timing = (_render_process && backends.contains(Backends::DX12) && tracing_enabled())
+            .then(std::time::Instant::now);
+        // A host compiler override pins DX12 first. Opening all Vulkan
+        // ICDs as well can enter an unrelated driver under load. Keep the
+        // original Vulkan fallback only if DX12 exposes no suitable adapter.
+        #[cfg(windows)]
+        let deferred_vk = _render_process && backends == Backends::PRIMARY && !try_vulkan;
+        #[cfg(windows)]
+        if deferred_vk {
+            descriptor.backends = Backends::DX12;
+        }
         let instance = wgpu::Instance::new(descriptor);
+        #[cfg(windows)]
+        let discovery = timing.map(|_| std::time::Instant::now());
         #[cfg(windows)]
         if backends.intersects(Backends::DX12 | Backends::VULKAN) {
             // Preserve the DXGI preference order. With explicit Vulkan a
@@ -133,7 +165,16 @@ impl NativeGpu {
                 if !backends.contains(api) {
                     continue;
                 }
-                let selected = instance
+                let fallback;
+                let active = if deferred_vk && api == Backends::VULKAN {
+                    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+                    desc.backends = api;
+                    fallback = wgpu::Instance::new(desc);
+                    &fallback
+                } else {
+                    &instance
+                };
+                let selected = active
                     .enumerate_adapters(api)
                     .await
                     .into_iter()
@@ -160,7 +201,18 @@ impl NativeGpu {
                         Err(_) => eprintln!("Native Vulkan initialization failed, retrying DX12"),
                     }
                 }
-                return create(preferred).await;
+                let request = timing.map(|_| std::time::Instant::now());
+                let gpu = create(preferred).await?;
+                if api == Backends::DX12
+                    && let (Some(start), Some(discovery), Some(request), Some(journal)) =
+                        (timing, discovery, request, gpu.compile_journal.as_ref())
+                {
+                    journal.record("dx12_instance", discovery - start);
+                    journal.record("dx12_enumerate", request - discovery);
+                    journal.record("dx12_device_programs", request.elapsed());
+                    journal.arm_first_submit(start, wgpu::Backend::Dx12);
+                }
+                return Ok(gpu);
             }
             return Err("No compatible native GPU adapter (software adapter rejected)".into());
         }
@@ -187,6 +239,13 @@ fn sidecar_cache_enabled(backend: wgpu::Backend, opt_in: impl FnOnce() -> Option
 }
 
 #[cfg(windows)]
+fn tracing_enabled() -> bool {
+    std::env::var("FUTUREOX_WINDOWS_STARTUP_TIMINGS").as_deref() == Ok("1")
+        && std::env::var_os("FUTUREOX_PIPELINE_CACHE_DIR")
+            .is_some_and(|p| std::path::Path::new(&p).is_absolute())
+}
+
+#[cfg(windows)]
 struct Startup {
     start: std::time::Instant,
     instance: std::time::Instant,
@@ -204,18 +263,23 @@ impl Startup {
         journal.record("vk_instance", self.enumerate - self.instance);
         journal.record("vk_match", request - self.enumerate);
         journal.record("vk_device_programs", request.elapsed());
-        journal.arm_first_submit(self.start);
+        journal.arm_first_submit(self.start, wgpu::Backend::Vulkan);
     }
 }
 
 #[cfg(windows)]
-fn automatic_vulkan(
-    preference: super::GpuPreference,
-) -> Option<(Hardware, wgpu::Instance, Option<Startup>)> {
-    let id = lightweight_preference(preference)?;
-    let tracing = std::env::var("FUTUREOX_WINDOWS_STARTUP_TIMINGS").as_deref() == Ok("1")
-        && std::env::var_os("FUTUREOX_PIPELINE_CACHE_DIR")
-            .is_some_and(|p| std::path::Path::new(&p).is_absolute());
+struct IntelOpening;
+
+#[cfg(windows)]
+impl Drop for IntelOpening {
+    fn drop(&mut self) {
+        eprintln!("FUTUREOX_INTEL_VK_CLOSED");
+    }
+}
+
+#[cfg(windows)]
+fn preferred_vulkan(id: &Hardware) -> (wgpu::Instance, Option<Startup>) {
+    let tracing = tracing_enabled();
     let start = tracing.then(std::time::Instant::now);
     let loader =
         start.and_then(|_| futureox_design_native_accel::windows_adapter::measure_vulkan_loader());
@@ -232,7 +296,7 @@ fn automatic_vulkan(
         enumerate: std::time::Instant::now(),
         loader: loader.is_some(),
     });
-    Some((id, vk, trace))
+    (vk, trace)
 }
 
 #[cfg(windows)]
@@ -282,6 +346,15 @@ fn compatible_rank(
     super::native_required_limits(limits)
         .check_limits(limits)
         .then_some(rank)
+}
+
+#[cfg(any(windows, test))]
+fn explicit_vulkan_hint(
+    render_process: bool,
+    backends: Backends,
+    preference: super::GpuPreference,
+) -> bool {
+    render_process && backends == Backends::VULKAN && preference != super::GpuPreference::Auto
 }
 
 #[cfg(any(windows, test))]
@@ -505,6 +578,19 @@ mod tests {
         assert!(!is_first_choice(&gpu(), Discrete));
         assert!(!is_first_choice(&d, Integrated));
         assert!(!is_first_choice(&i, Discrete));
+    }
+
+    #[test]
+    fn only_explicit_host_preferences_can_narrow_vulkan_discovery() {
+        use super::super::GpuPreference::*;
+        for p in [Discrete, Integrated] {
+            assert!(explicit_vulkan_hint(true, Backends::VULKAN, p));
+            assert!(!explicit_vulkan_hint(false, Backends::VULKAN, p));
+            for api in [Backends::DX12, Backends::PRIMARY, Backends::empty()] {
+                assert!(!explicit_vulkan_hint(true, api, p));
+            }
+        }
+        assert!(!explicit_vulkan_hint(true, Backends::VULKAN, Auto));
     }
 
     #[test]
