@@ -26,6 +26,7 @@ fn all_features(spatial_3d: bool) -> ExportSchemaFeatures {
         handle_mirroring: true,
         futureox_effect_kind: true,
         effect_material_bindings: true,
+        boolean_stroke_operands: true,
         futureox_stroke_cap: true,
         sketch_semantics: true,
         frame_overlay: true,
@@ -297,6 +298,7 @@ fn local_variables_and_styles_use_figma_desktop_field_ids() {
     assert_eq!(ordinal("NodeChange", "futureoxAutoLineHeight"), 708);
     assert_eq!(ordinal("NodeChange", "futureoxCompoundEvenodd"), 709);
     assert_eq!(ordinal("NodeChange", "futureoxStrokeCap"), 710);
+    assert_eq!(ordinal("NodeChange", "futureoxBooleanStrokeOperands"), 713);
     assert_eq!(ordinal("NodeChange", "textWritingMode"), 703);
     assert_eq!(ordinal("Paint", "interpolationColorSpace"), 41);
     assert_eq!(ordinal("TextLineData", "sourceDirectionality"), 9);

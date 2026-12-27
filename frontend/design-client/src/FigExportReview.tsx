@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { figFontCopy } from './fig-font-copy'
+import type { DesignDocument } from './model'
 import { pageOfNode } from './canvas-navigation'
 import { dispatchEditorCommand } from './editor-commands'
 import type { Editor } from './engine'
@@ -75,7 +77,8 @@ const warnings = {
   'export-preset-options-not-expressible-in-fig': ['部分导出预设选项无法在 FIG 中保留。', 'Some export preset options cannot be preserved in FIG.'],
 } as const
 
-type Review = { messages: string[]; affected: readonly FigExportAffectedLayer[]; editor?: Editor; finish: (accepted: boolean) => void }
+type Choice = boolean | 'substitute'
+type Review = { messages: string[]; affected: readonly FigExportAffectedLayer[]; editor?: Editor; fonts?: boolean; finish: (accepted: Choice) => void }
 
 export function locateFigExportAffectedLayer(editor: Editor, target: FigExportAffectedLayer): boolean {
   if (!target.nodeId || editor.interactionActive || editor.state.busy) return false
@@ -113,7 +116,8 @@ function ReviewDialog({ review, en }: { review: Review; en: boolean }) {
   const close = () => review.finish(false)
   useModalOwnership(backdrop, cancel)
   useModalEscape(true, close)
-  const title = en ? 'Review FIG export changes' : '检查 FIG 导出差异'
+  const title = review.fonts ? (en ? 'Fonts for the FIG copy' : 'FIG 副本字体')
+    : en ? 'Review FIG export changes' : '检查 FIG 导出差异'
   const heading = en ? 'Affected objects' : '受影响对象'
   return createPortal(<div
     ref={backdrop}
@@ -151,7 +155,12 @@ function ReviewDialog({ review, en }: { review: Review; en: boolean }) {
         </>}
         <div className="sketch-dialog-actions">
           <button ref={cancel} type="button" className="dialog-btn" onClick={close}>{en ? 'Cancel' : '取消'}</button>
-          <button type="button" className="dialog-btn primary" onClick={() => review.finish(true)}>{en ? 'Export anyway' : '继续导出'}</button>
+          {review.fonts && <button type="button" className="dialog-btn" onClick={() => review.finish('substitute')}>
+            {en ? 'Use substitute fonts' : '使用兼容字体'}
+          </button>}
+          <button type="button" className="dialog-btn primary" onClick={() => review.finish(true)}>
+            {review.fonts ? (en ? 'Keep original fonts' : '保留原字体') : (en ? 'Export anyway' : '继续导出')}
+          </button>
         </div>
       </div>
     </section>
@@ -175,19 +184,34 @@ export function useFigExportReview(locale: string, editor?: Editor) {
       .filter(entry => entry.noteCode !== 'text-paragraph-line-height-reexpressed-as-segment-line-height')
       .slice(0, 256)
     if (!messages.size && !rows.length) return true
-    return new Promise<boolean>(resolve => {
+    return present([...messages], rows, signal, false).then(choice => choice === true)
+  }
+  async function chooseFonts(doc: DesignDocument, signal: AbortSignal, pageId?: string) {
+    if (signal.aborted || pending.current) return
+    const copy = figFontCopy(doc, pageId)
+    if (!copy) return doc
+    const note = en
+      ? `Fonts in ${copy.count} text layers could not be matched. You can keep the originals or substitute fonts in the copy only. Line breaks may change.`
+      : `有 ${copy.count} 个文本图层的字体未匹配。可保留原字体，也可仅在副本中替换字体，换行可能变化。`
+    const fit = en ? `Adjust the font size of ${copy.fitted} constrained headings to keep them on one line.`
+      : `兼容副本会缩小 ${copy.fitted} 个限宽标题的字号，保持单行显示。`
+    const choice = await present([note, ...copy.pairs, ...(copy.fitted ? [fit] : [])], [], signal, true)
+    return choice === 'substitute' ? copy.document : choice ? doc : undefined
+  }
+  function present(messages: string[], affected: Review['affected'], signal: AbortSignal, fonts: boolean) {
+    return new Promise<Choice>(resolve => {
       const abort = () => finish(false)
-      function finish(accepted: boolean) {
+      function finish(accepted: Choice) {
         if (pending.current?.finish !== finish) return
         signal.removeEventListener('abort', abort)
         pending.current = undefined
         setReview(undefined)
-        resolve(accepted && !signal.aborted)
+        resolve(signal.aborted ? false : accepted)
       }
-      pending.current = { messages: [...messages], affected: rows, editor, finish }
+      pending.current = { messages, affected, fonts, editor, finish }
       signal.addEventListener('abort', abort, { once: true })
       setReview(pending.current)
     })
   }
-  return { approve, dialog: review && <ReviewDialog review={review} en={en} /> }
+  return { approve, chooseFonts, dialog: review && <ReviewDialog review={review} en={en} /> }
 }

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="../../LICENSE"><img src="https://img.shields.io/badge/license-MIT-3459D4?style=flat-square" alt="License: MIT" /></a>
+  <a href="../../LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-3459D4?style=flat-square" alt="AGPL-3.0-only" /></a>
   <a href="ROADMAP.md"><img src="https://img.shields.io/badge/stage-Developer%20Alpha-D9A441?style=flat-square" alt="阶段：开发者 Alpha" /></a>
   <a href="../../rust-toolchain.toml"><img src="https://img.shields.io/badge/core-Rust-242938?style=flat-square" alt="核心：Rust" /></a>
   <a href="../../design-studio/crates/design-native-accel/build.rs"><img src="https://img.shields.io/badge/native-C11%20%2F%20C%2B%2B17%20SIMD-27665A?style=flat-square" alt="原生加速使用 C11 与 C++17" /></a>
@@ -196,6 +196,8 @@ testing/                            测试命令与回归夹具
 
 ## 许可证
 
-项目自有代码采用 [MIT License](../../LICENSE)。依赖、字体、素材和工具保留各自的许可证，见[第三方声明](../../THIRD_PARTY_NOTICES.md)。
+Futureox Design 采用 [GNU Affero 通用公共许可证第 3 版](../../LICENSE)，仅适用第 3 版（`AGPL-3.0-only`）。详见[项目声明](../../NOTICE)和[许可范围](../LICENSE_COVERAGE.md)。
+
+此前以 MIT 发布的版本保留[原有授权](../../LICENSES/MIT.txt)。依赖和单独授权的资源保留各自的许可，见[第三方声明](../../THIRD_PARTY_NOTICES.md)。
 
 Copyright (c) 2026 Cookieboty and contributors

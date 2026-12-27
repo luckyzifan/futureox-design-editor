@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3459D4?style=flat-square" alt="License: MIT" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-3459D4?style=flat-square" alt="AGPL-3.0-only" /></a>
   <a href="docs/ROADMAP.md"><img src="https://img.shields.io/badge/stage-Developer%20Alpha-D9A441?style=flat-square" alt="Stage: Developer Alpha" /></a>
   <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/core-Rust-242938?style=flat-square" alt="Core: Rust" /></a>
   <a href="design-studio/crates/design-native-accel/build.rs"><img src="https://img.shields.io/badge/native-C11%20%2F%20C%2B%2B17%20SIMD-27665A?style=flat-square" alt="Native acceleration in C11 and C++17" /></a>
@@ -206,6 +206,8 @@ Thanks also to everyone who reports issues, joins discussions, and tests, and to
 
 ## License
 
-The project's original code is under the [MIT License](LICENSE). Dependencies, fonts, assets, and tools keep their own licenses. See [third-party notices](THIRD_PARTY_NOTICES.md).
+Futureox Design is licensed under the [GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`). See the [project notice](NOTICE) and [license coverage](docs/LICENSE_COVERAGE.md).
+
+Earlier MIT releases retain their [original terms](LICENSES/MIT.txt). Dependencies and separately licensed resources keep their own terms. See [third-party notices](THIRD_PARTY_NOTICES.md).
 
 Copyright (c) 2026 Cookieboty and contributors

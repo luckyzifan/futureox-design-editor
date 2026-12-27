@@ -39,7 +39,7 @@ import { componentChromeSelection } from './component-chrome'
 import { componentDragSnapshot, endComponentDrag, moveComponentDrag, subscribeComponentDrag } from './component-drag'
 import { SpatialCanvasControls, applySpatialKeyboardNudge, spatialPoseAfterDrag, beginSpatialZRotation, type SpatialHandle } from './spatial-canvas-controls'
 import { perspectiveDragSpatial, perspectiveGestureState, spatialSelectionState } from './spatial-canvas-interaction'
-import { publishLiveGeometry as publishGeometry, publishLiveRotation } from './canvas-transform-gestures'
+import { publishLiveGeometry as publishGeometry, publishLiveRotation, rotationReadout } from './canvas-transform-gestures'
 import { kernelSpatialDocument } from './kernel/picking'
 import { rotationChromeHeldToTexture, rotationDocumentChromeSuppressed, rotationPresentationMatchesSource, rotationStartMemberCorners, rotationStartOutline } from './selection-chrome-pose'
 import { cpuGestureChromeHoldsLiveDocument, type CpuGestureChromeHold } from './cpu-gesture-chrome'
@@ -91,7 +91,7 @@ import { cancelToolActivation } from './tool-activation'
 import { selectionHandles, selectionRotateHandleAtPoint, selectionRotation, smallSelectionInterior } from './selection-handles'
 import { sketchStrokeBodyMove } from './canvas-selection-boundary'
 import { LINE_ENDPOINT_CURSOR, lineEndpointDragPatch, lineEndpointHit, lineEndpointVertices } from './line-endpoint-handles'
-import { figmaRotationDegrees, formatFigmaAngle, panelRotationAfterDrag, panelRotationDragSample } from './rotation-field'
+import { figmaRotationDegrees, panelRotationAfterDrag } from './rotation-field'
 import { scaleSubtreePatches, selectionScaleFrame } from './selection-scale'
 import { CanvasLayoutHandles } from './CanvasLayoutHandles'
 import { CanvasSmartSelection } from './CanvasSmartSelection'
@@ -4186,7 +4186,7 @@ export function Canvas({ editor, checkVisual, pencilDocked = false, vectorToolba
     }
   }
   function gestureVisualMatrix(d: Drag, e: { shiftKey: boolean; altKey: boolean; ctrlKey: boolean }, p: Point, screen: Point): {
-    matrix: Matrix; guides: MoveGuides; degrees?: number; resizeArgs?: Parameters<typeof resizeInBasis>
+    matrix: Matrix; guides: MoveGuides; degrees?: number; rotationText?: Record<string, string>; resizeArgs?: Parameters<typeof resizeInBasis>
     snapChanged?: boolean; constraintEnabled?: boolean; constraintChanged?: boolean; intentResolvedComparison?: 1 | 2
   } | null {
     if (d.kind === 'rotate') {
@@ -4205,15 +4205,9 @@ export function Canvas({ editor, checkVisual, pencilDocked = false, vectorToolba
       const rotation = selectionRotation(center, d.start, p, d.initialRotation ?? 0, e.shiftKey && !snapLocal)
       let matrix = rotation.matrix
       if (snapLocal) matrix = snapLocalClockwise(parent, worldStart, matrix, center, single)
-      const samples = d.ids.flatMap(id => {
-        const owner = d.parentMatrices?.[id], base = d.matrices[id]
-        const sample = owner && base ? panelRotationDragSample(id, owner, base, matrix, uiMode) : null
-        return sample ? [sample] : []
-      })
-      const shared = (key: 'clockwise' | 'panel') => samples.length === d.ids.length &&
-        samples.every(sample => Math.abs(sample[key] - samples[0][key]) < 1e-4) ? samples[0][key] : undefined
-      const cwDegrees = shared('clockwise') ?? rotation.degrees
-      return { matrix, guides: {}, degrees: shared('panel') ?? panelRotationAfterDrag(cwDegrees, uiMode, matrix, parent, worldStart, single) }
+      const sample = rotationReadout(d, matrix, uiMode)
+      const degrees = sample.panel ?? panelRotationAfterDrag(sample.clockwise ?? rotation.degrees, uiMode, matrix, parent, worldStart, single)
+      return { matrix, guides: {}, degrees, rotationText: sample.textById }
     }
     if (d.kind === 'resize' || d.kind === 'scale') {
       const args = resizeGestureArgs(editor, d, e, p)
@@ -4987,7 +4981,8 @@ export function Canvas({ editor, checkVisual, pencilDocked = false, vectorToolba
         constraintChanged: !!visual.constraintChanged, intentResolvedComparison: visual.intentResolvedComparison ?? 1,
       })
     } else if (d.kind === 'rotate' || d.kind === 'resize' || d.kind === 'scale') {
-      if (d.kind === 'rotate') d.moved = dragThresholdPassed(d.screen, pointerScreen, !!d.moved); const visual = gestureVisualMatrix(d, e, p, pointerScreen)
+      if (d.kind === 'rotate') d.moved = dragThresholdPassed(d.screen, pointerScreen, !!d.moved)
+      const visual = gestureVisualMatrix(d, e, p, pointerScreen)
       if (!visual) return
       const traced = visual.resizeArgs ?? ((d.kind === 'resize' || d.kind === 'scale') ? resizeGestureArgs(editor, d, e, p) : null)
       transform = traced ? resizeWithTrace(d, ...traced) : visual.matrix
@@ -5002,13 +4997,12 @@ export function Canvas({ editor, checkVisual, pencilDocked = false, vectorToolba
       }
       if (d.kind === 'resize' || d.kind === 'scale') moveGuides = visual.guides
       if (d.kind === 'rotate') {
-        d.moved = dragThresholdPassed(d.screen, pointerScreen, !!d.moved)
         d.rotationDegrees = visual.degrees
+        publishLiveRotation(editor, d, transform, uiMode, visual.rotationText)
       }
       // Keep the direction cursor on the captured host for the whole gesture.
       publishGestureCursor(d, transform, p)
     }
-    if (d.kind === 'rotate') publishLiveRotation(editor, d, transform, uiMode)
     if (presented?.computeBackend === 'cpu' && ['move', 'rotate', 'scale', 'resize'].includes(d.kind))
       cpuGestureChrome.current = { session: d.session, page: d.page, selection: [...editor.state.selection] }
     if (d.kind === 'scale' && d.vectorScaleVertices && d.scaleFactor && d.scaleAnchorWorld && d.sourceDocument) {

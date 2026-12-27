@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "issue": 89,
-  "note": "Only these checkout bytes are proposed for publication. Each path has to match testing/fixtures/design/io/provenance.json, including the synthetic-pixel source sentence, and the root LICENSE copyright line. A nearby LICENSE is not a grant. Fidelity exports, user design inputs, and third-party kits are outside this file. On 2026-11-25 filesMustMatch was re-pinned to the current provenance.json and generate.py bytes. Those files now also list red-64x48.tiff and two-frame-64x48.gif; those two listings are not grants. The three image sha256 values are unchanged.",
+  "note": "Only these checkout bytes are proposed for publication. Each path has to match testing/fixtures/design/io/provenance.json, including the synthetic-pixel source sentence, and the archived LICENSES/MIT.txt copyright line. A nearby LICENSE is not a grant. Fidelity exports, user design inputs, and third-party kits are outside this file. On 2026-11-25 filesMustMatch was re-pinned to the current provenance.json and generate.py bytes. Those files now also list red-64x48.tiff and two-frame-64x48.gif; those two listings are not grants. The three image sha256 values are unchanged.",
   "files": [
     {
       "path": "testing/fixtures/design/io/display-p3-mid-icc.png",

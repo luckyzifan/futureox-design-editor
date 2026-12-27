@@ -1,3 +1,4 @@
+import { PROJECT_NOTICES } from '../../../scripts/lib/project-license.mjs'
 import { desktopProductName, PRODUCT_ID } from '../src/app-identity.mjs'
 import { assertCurrentDesktopBuild, BUNDLED_HOST_ENTRIES, desktopPackagingArch } from './build-inputs.mjs'
 import { installSidecarLink } from './install-sidecar.mjs'
@@ -153,6 +154,7 @@ await writeFile(
       name: product,
       productName: packageName,
       version: metadata.version,
+      license: metadata.license,
       description: metadata.description,
       main: 'src/bootstrap.mjs',
       type: 'module',
@@ -173,14 +175,16 @@ const resourceList = writeUnsignedResourceList({ staging, desktop: root, platfor
 if (resourceList.formalRelease !== false || resourceList.signature !== 'not_run') {
   throw new Error('Unsigned packager cannot write a formal release resource list')
 }
-// Ship the project MIT text alongside first-party binaries, host source and icons.
-const repoLicensePath = path.resolve(root, '../..', 'LICENSE')
+// Stage the complete project grant, version selection and inherited notice.
 const projectLicense = path.join(root, 'dist/project-license')
 await rm(projectLicense, { recursive: true, force: true })
-await mkdir(projectLicense, { recursive: true })
-await cp(repoLicensePath, path.join(projectLicense, 'LICENSE'))
-if (hashReadonlyFile(path.join(projectLicense, 'LICENSE')).sha256 !== hashReadonlyFile(repoLicensePath).sha256) {
-  throw new Error('Staged project LICENSE does not match repository LICENSE')
+for (const name of PROJECT_NOTICES) {
+  const source = path.resolve(root, '../..', name)
+  const staged = path.join(projectLicense, name)
+  await mkdir(path.dirname(staged), { recursive: true })
+  await cp(source, staged)
+  if (hashReadonlyFile(staged).sha256 !== hashReadonlyFile(source).sha256)
+    throw new Error(`Staged project ${name} does not match repository ${name}`)
 }
 const multiCallPackaged = Array.isArray(build.nativeFeatures) &&
   build.nativeFeatures.includes('futureox-design-desktop-backend/multi-call')

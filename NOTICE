@@ -1,0 +1,25 @@
+Futureox Design
+Copyright (c) 2026 Cookieboty and contributors
+SPDX-License-Identifier: AGPL-3.0-only
+
+This program is free software. You can redistribute it and/or modify it
+under the terms of the GNU Affero General Public License as published by
+the Free Software Foundation, version 3 only.
+
+This program is distributed in the hope that it will be useful, but
+WITHOUT ANY WARRANTY, without even the implied warranty of MERCHANTABILITY
+or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full terms.
+
+On 2026-12-27, the project changed the license of the combined work from
+MIT to GNU AGPL version 3 only. The historical MIT copyright and permission
+notice for incorporated code is preserved in LICENSES/MIT.txt. Earlier
+MIT-distributed versions retain their license. The MIT notice does not
+offer the current combined work under an alternative license.
+
+Separately licensed dependencies, resources and explicitly licensed
+fixtures retain their own terms. See THIRD_PARTY_NOTICES.md and
+docs/LICENSE_COVERAGE.md in the source distribution.
+
+Project and source: https://github.com/luckyzifan/futureox-design-editor
+For a distributed build, use its matching source revision and build
+scripts. The current default branch can differ from the shipped version.

@@ -364,6 +364,34 @@ fn validate_nested_plan(
     Ok(())
 }
 
+/// A flat imported boolean can have a more precise authored boundary than
+/// rebuilding its operands. Keep the editable children and use the same
+/// validity check as the renderer before writing that boundary back to FIG.
+fn retained_fill(doc: &Document, node: &Node) -> Option<(Vec<u8>, &'static str)> {
+    let source = crate::interop::sketch_binding(doc, node, "figBooleanOutlineKey")?;
+    let geometry = node.vector_geometry.as_ref()?;
+    if node.children.len() > MAX_BOOLEAN_OPERANDS
+        || geometry.fill.is_empty()
+        || geometry.stroke.is_some()
+        || node.strokes.iter().any(|s| s.paint.visible)
+    {
+        return None;
+    }
+    let children = node
+        .children
+        .iter()
+        .map(|id| doc.nodes.get(id))
+        .collect::<Option<Vec<_>>>()?;
+    if children.iter().any(|child| child.instance_origin.is_some())
+        || crate::curve_boolean::fig_outline_key(node, &children).as_deref() != Some(source)
+    {
+        return None;
+    }
+    let (fill, _) = geometry.paths().ok()?;
+    let rule = if geometry.fill_rule == "evenodd" { "ODD" } else { "NONZERO" };
+    Some((super::encode_commands_blob(&fill), rule))
+}
+
 pub(super) fn encode_boolean_header(
     exporter: &mut FigExporter<'_>,
     n: &Node,
@@ -372,6 +400,22 @@ pub(super) fn encode_boolean_header(
     let plan = plan_boolean_export(exporter.doc, n);
     validate_nested_plan(exporter.doc, n, &plan)?;
     write_boolean_op_fields(plan.outer_op, m);
+    if plan.nested_runs.is_empty()
+        && !plan.has_explicit_none_override
+        && Some(plan.outer_op) == n.boolean_operation
+        && let Some((bytes, rule)) = retained_fill(exporter.doc, n)
+    {
+        // On import, a stroked boolean is represented by its already expanded
+        // fill. Remember how to solve its operands if the user edits it later.
+        if crate::interop::sketch_binding(exporter.doc, n, "figBooleanStrokeOperands") == Some("true") {
+            m.insert("futureoxBooleanStrokeOperands".into(), json!(true));
+        }
+        let blob = exporter.push_blob(bytes);
+        m.insert(
+            "fillGeometry".into(),
+            json!([{ "windingRule": rule, "commandsBlob": blob, "styleID": 0 }]),
+        );
+    }
 
     if plan.nested_runs.is_empty() && !plan.has_explicit_none_override {
         match plan.outer_op {

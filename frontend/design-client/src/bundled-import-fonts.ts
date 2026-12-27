@@ -557,6 +557,31 @@ export async function matchBundledImportFonts(document:DesignDocument,read=readB
   return {changed,missing:[...missing],families:[...new Set([...loaded.keys()].map(face=>face.family))],substitutions,digestMismatches}
 }
 
+// A Sketch label remeasured with a Latin-only bundled face can carry a
+// fractional fallback advance in the FIG box. Figma uses a full em per Han
+// ideograph and rounds the single line box up. Never reflow authored FIG
+// boxes, mixed runs, wrapped labels, or an unmatched resource.
+function fitFallbackHanLabels(doc: DesignDocument) {
+  const latin = new Set(bundledImportFonts.filter(face => face.family === 'Barlow').map(fontId))
+  for (const n of Object.values(doc.nodes)) {
+    const s = n.textStyle, limits = n.sizing
+    if (n.kind !== 'text' || n.textPath || n.instanceOrigin || !s || !latin.has(s.fontId) ||
+        !doc.fonts?.[s.fontId] || s.lineBoxBaseline !== 'sketch-font-leading' ||
+        limits?.width !== 'hug' || limits.height !== 'hug' || s.wrap || s.letterSpacing ||
+        s.paragraphIndent || s.fallbacks.length || s.writingMode === 'vertical' ||
+        !s.lineHeightPixels || Math.abs(s.lineHeightPixels - n.height) > 1e-4 ||
+        Number.isInteger(n.width) || !/^[\u4e00-\u9fff]+$/u.test(n.text)) continue
+    const runs = n.textRuns ?? []
+    if (runs.length !== 1 || runs[0].start !== 0 || runs[0].end !== n.text.length ||
+        (runs[0].fontId ?? s.fontId) !== s.fontId || (runs[0].fontSize ?? n.fontSize) !== n.fontSize ||
+        runs[0].lineHeight || runs[0].letterSpacing || runs[0].baselineOffset || runs[0].paragraph?.indent) continue
+    const width = Math.ceil(n.fontSize * n.text.length), height = Math.ceil(s.lineHeightPixels)
+    if (width < limits.minWidth || width > limits.maxWidth || height < limits.minHeight || height > limits.maxHeight) continue
+    n.width = width
+    n.height = height
+  }
+}
+
 /** Shared post-import FIG font matching & warning finalization used by both
  * file import (`import-worker.ts`) and clipboard Figma paste (`editor-commands.ts`). */
 export async function applyBundledFigFonts<T extends { document: DesignDocument; warnings: string[]; droppedOccurrences?: number }>(
@@ -565,7 +590,10 @@ export async function applyBundledFigFonts<T extends { document: DesignDocument;
   retainTextBoxes: (document: DesignDocument) => void,
 ): Promise<T> {
   const fonts = await matchBundledImportFonts(fig.document, undefined, instanceTextLayouts)
-  if (fonts.changed) retainTextBoxes(fig.document)
+  if (fonts.changed) {
+    fitFallbackHanLabels(fig.document)
+    retainTextBoxes(fig.document)
+  }
   const warnings = retainedFontWarnings(fig.warnings, fonts)
   for (const item of fonts.digestMismatches) {
     const message = fontDigestDiagnostic(item.name, item.digest)

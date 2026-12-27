@@ -1,5 +1,7 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { Editor } from './engine'
+import * as dependencies from './scene-dependencies'
+import { pageEditScope } from './page-edit-scope'
 import { blank, node, paint, defaultTextStyle, defaultLayout } from './model'
 import { emptySystem } from './design-system'
 import { prepareDocument } from './prepared-document'
@@ -147,4 +149,26 @@ test('#5275 Sketch rotation on a large shared-raster document stays on the prune
     editor.dispose()
     interfacePreference.reset()
   }
+})
+
+test('a mutable multi-layer preview reuses one parent index across the layout walk', () => {
+  const { doc, root } = largeFixture()
+  const before = structuredClone(kernelLayout(doc))
+  expect(immutableDocument(before)).toBe(false)
+  const nodes = { ...before.nodes }
+  for (const id of root.children.slice(1, 17)) {
+    nodes[id] = { ...nodes[id], text: 'Updated label' }
+  }
+  const next = { ...before, nodes }
+  expect(pageEditScope(before, next)?.layout).toBe(true)
+  const oracle = kernelLayout(next)
+  releaseResidentComponentBase()
+  const indexes = vi.spyOn(dependencies, 'editIndex')
+  const actual = kernelLayout(next, before, true, false, before.pages[0].id)
+  // The scope and layout passes can each need an index. The ancestor walk
+  // must not rebuild it once per node or per level in the draft.
+  const scans = indexes.mock.calls.filter(([doc]) => doc === before).length
+  expect(scans).toBeGreaterThan(0)
+  expect(scans).toBeLessThan(8)
+  for (const id of [root.id, ...root.children]) expect(actual.nodes[id]).toEqual(oracle.nodes[id])
 })

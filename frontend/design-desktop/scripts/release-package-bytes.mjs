@@ -4,6 +4,7 @@
 // actually in the package. A missing signature stays not_run.
 import { closeSync, constants, existsSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync } from 'node:fs'
 import path from 'node:path'
+import { projectTerms } from '../../../scripts/lib/project-license.mjs'
 import { ELECTRON_ATTRIBUTION_FILES, MAC_ELECTRON_NOTICES, hashPackageIdentity, hashReadonlyFile } from './release-package-resources.mjs'
 import { FFMPEG_PACKAGE_NOTICES, requiresBundledFfmpeg } from './ffmpeg-bundle.mjs'
 import { RENDERER_DOCUMENTS } from './package-source.mjs'
@@ -445,10 +446,13 @@ function walkStagedBundle(layout, root) {
   }
 
   addTree(layout.packageDir, '', classifyStagedFile, { skipTopDirs: STAGED_SKIP_DIRS, origin: 'file', allowFrameworkLinks: true })
-  if (!seenPaths.has('project-license/LICENSE') && root && isFile(path.join(root, 'LICENSE'))) {
-    const full = path.join(root, 'LICENSE')
-    files.push(makeFileEntry('project-license/LICENSE', full, { kind: 'notice', role: 'license' }, 'staged-input', full))
-    seenPaths.add('project-license/LICENSE')
+  if (root && isFile(path.join(root, 'LICENSE'))) {
+    for (const name of projectTerms(hashReadonlyFile(path.join(root, 'LICENSE')).sha256).paths) {
+      const full = path.join(root, name), logical = 'project-license/' + name
+      if (seenPaths.has(logical) || !isFile(full)) continue
+      files.push(makeFileEntry(logical, full, { kind: 'notice', role: 'license' }, 'staged-input', full))
+      seenPaths.add(logical)
+    }
   }
   if (![...seenPaths].some(item => item.startsWith('third-party-notices/cargo/')) && root) {
     addTree(path.join(root, 'frontend/design-desktop/third-party-notices/cargo'), 'third-party-notices/cargo', classifyStagedFile, { origin: 'staged-input' })
@@ -740,7 +744,8 @@ function rustNotices(crate, files) {
   for (const expected of crate.notices ?? []) {
     let packaged
     if (project) {
-      packaged = files.find(file => file.path.endsWith('/project-license/LICENSE'))
+      const name = 'project-license/' + expected.path
+      packaged = files.find(file => file.path === name || file.path.endsWith('/' + name))
     } else if (expected.path.includes(marker)) {
       // Match a recorded text by its full crate-relative path. Provenance
       // files share this directory and are independently inventoried.
@@ -778,8 +783,8 @@ function inventoryWasm(files, packages, kernel, projectLicense) {
       name = 'futureox-design-kernel'
       version = kernel?.version ?? null
       source = kernel?.source ?? 'wasm32-unknown-unknown'
-      license = projectLicense ? 'MIT' : null
-      notices = projectLicense ? [noticeRecord(projectLicense)] : []
+      license = projectLicense?.license ?? null
+      notices = projectLicense?.notices ?? []
       gap = projectLicense ? null : 'project_license_not_in_package'
     } else if (QUICKJS_WASM.test(basename)) {
       let matched
@@ -1121,11 +1126,16 @@ export function inventoryFromPackageBytes({
     }
     content.length = writeAt
   }
-  const expectedLicensePath = layout.resourcesPrefix ? `${layout.resourcesPrefix}/project-license/LICENSE` : 'project-license/LICENSE'
-  const packagedProjectLicense = content.find(file => file.path === expectedLicensePath)
   const sourceLicense = path.join(root, 'LICENSE')
-  const projectLicense = packagedProjectLicense && isFile(sourceLicense) && packagedProjectLicense.sha256 === hashReadonlyFile(sourceLicense).sha256
-    ? packagedProjectLicense : null
+  const terms = isFile(sourceLicense) ? projectTerms(hashReadonlyFile(sourceLicense).sha256) : null
+  const projectFiles = (terms?.paths ?? ['LICENSE']).map(name => {
+    const relative = path.posix.join(layout.resourcesPrefix || '', 'project-license', name)
+    const source = path.join(root, name)
+    const file = content.find(file => file.path === relative)
+    return { relative, file, matches: file && isFile(source) && file.sha256 === hashReadonlyFile(source).sha256 }
+  })
+  const projectLicense = terms && projectFiles.every(item => item.matches)
+    ? { license: terms.license, notices: projectFiles.map(item => noticeRecord(item.file)) } : null
   const resourceList = content.find(file => file.role === 'resource-list.json')
   const buildManifest = isStagedBundle ? content.find(file => file.role === 'build-manifest.json') : null
   const declaredList = readJson(resourceList) ?? readJson(buildManifest)
@@ -1142,12 +1152,12 @@ export function inventoryFromPackageBytes({
       name: crateName,
       version: crate?.version ?? null,
       source: crate?.source ?? null,
-      license: projectLicense ? 'MIT' : null,
+      license: projectLicense?.license ?? null,
       packagePath: file.path,
       sha256: file.sha256,
       bytes: file.bytes,
       format: executableFormat(file.prefix()),
-      notices: projectLicense ? [noticeRecord(projectLicense)] : [],
+      notices: projectLicense?.notices ?? [],
       distribution: 'in_release_package',
       traceable: Boolean(projectLicense && crate),
       gap: projectLicense ? (crate ? null : 'native_crate_not_in_graph') : 'project_license_not_in_package',
@@ -1336,8 +1346,8 @@ export function inventoryFromPackageBytes({
     bytes: file.bytes,
     version: projectVersion,
     source: 'docs/BRANDING.md',
-    license: projectLicense ? 'MIT' : null,
-    notices: projectLicense ? [noticeRecord(projectLicense)] : [],
+    license: projectLicense?.license ?? null,
+    notices: projectLicense?.notices ?? [],
     distribution: 'in_release_package',
     thirdParty: false,
     traceable: Boolean(projectLicense),
@@ -1384,7 +1394,9 @@ export function inventoryFromPackageBytes({
   for (const triple of EXPECTED_TRIPLES) if (triple !== host.triple) addGap('platform', triple, 'not_built')
   if (!kernelWasmFiles.length) addGap('wasm', 'futureox-design-kernel', 'wasm_not_in_package')
   for (const item of wasm) addGap('wasm', item.packagePath, item.gap)
-  if (packagedProjectLicense && !projectLicense) addGap('notice', packagedProjectLicense.path, 'project_license_differs_from_source')
+  for (const item of projectFiles) {
+    if (!item.matches) addGap('notice', item.relative, item.file ? 'project_license_differs_from_source' : 'project_license_not_in_package')
+  }
   for (const map of invalidMaps) addGap('javascript', map, 'invalid_bundle_source_map')
   for (const chunk of unavailableMaps) addGap('javascript', chunk, 'bundle_source_map_unavailable')
   const components = [
