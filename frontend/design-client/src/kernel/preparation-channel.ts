@@ -69,8 +69,11 @@ export class PreparationChannel {
         guardedPatchReceiptV1: value?.protocol === 1 && value.guardedPatchReceiptV1 === true,
         nativeSourceSnapshot:value?.protocol===1&&value.nativeSourceSnapshot===true,
         bitmapRotationPatch:value?.protocol===1&&value.bitmapRotationPatch===true }
-    }, () => {
-      if (this.capability === pending) this.capability = undefined
+    }, error => {
+      const message = error instanceof Error ? error.message : String(error)
+      if (!/DERIVATION_UNSUPPORTED|Unknown.*preparation method/i.test(message) && this.capability === pending) {
+        this.capability = undefined
+      }
       return { emptyDeltaDerivation: false, guardedPatchReceiptV1: false, nativeSourceSnapshot:false, bitmapRotationPatch:false }
     })
     this.capability = pending

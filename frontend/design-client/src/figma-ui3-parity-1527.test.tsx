@@ -481,7 +481,7 @@ test('Figma Desktop menu commands execute text styling, view toggles, lock/visib
     await dispatchEditorCommand(editor, 'text-bold')
     expect(editor.state.doc.nodes[t.id].textStyle?.weight).toBe(700)
     await dispatchEditorCommand(editor, 'text-italic')
-    expect(editor.state.doc.nodes[t.id].textRuns?.[0]?.italic).toBe(true)
+    expect(editor.state.doc.nodes[t.id].textStyle?.italic).toBe(true)
     await dispatchEditorCommand(editor, 'text-underline')
     expect(editor.state.doc.nodes[t.id].textRuns?.[0]?.underline).toBe(true)
     await dispatchEditorCommand(editor, 'text-strikethrough')

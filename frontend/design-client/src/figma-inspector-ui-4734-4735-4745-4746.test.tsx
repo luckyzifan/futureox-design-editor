@@ -209,7 +209,7 @@ describe('#4735 Stroke compact row, multi-select size captions and Selection col
     )
     const strokeRow = view.querySelector<HTMLElement>('[data-property-section="stroke"] .paint-color-row[data-inline-solid]')!
     expect(strokeRow.hasAttribute('data-compact-readout')).toBe(true)
-    expect([...strokeRow.children].map(child => child.className)).toEqual(['color-input', 'paint-inline-color', 'paint-inline-alpha'])
+    expect([...strokeRow.children].map(child => child.className)).toEqual(['color-input', 'paint-inline-color', 'paint-inline-alpha', 'paint-options-icon-trigger'])
     expect(strokeRow.querySelector<HTMLInputElement>('.paint-inline-color')!.value).toBe('303344')
     const fillRow = view.querySelector<HTMLElement>('[data-property-section="fill"] .paint-color-row[data-inline-solid]')!
     expect(fillRow.hasAttribute('data-compact-readout')).toBe(true)

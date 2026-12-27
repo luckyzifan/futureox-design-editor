@@ -49,6 +49,7 @@ function makeSharedEffect(kind: EditableEffectKind, id?: string, visible = true)
 
 function sharedStrokeHost(value: Stroke): DesignNode {
   const host = node('frame', 0, 0, 80, 80)
+  host.id = value.id ? `shared-border-${value.id}` : 'shared-border'
   host.strokes = [value]
   return host
 }

@@ -194,7 +194,7 @@ test('#6065 Sketch floating panels drag and stay available across outside intera
   await act(async () => mount.querySelector<HTMLButtonElement>('button[aria-label="颜色"]')!.click())
   const color = document.querySelector<HTMLElement>('.property-color-popover')!
   const beforeLeft = color.style.left
-  const tabs = color.querySelector<HTMLElement>('.property-color-tabs')!
+  const tabs = color.querySelector<HTMLElement>('[data-testid="sketch-color-popover-header"], .property-color-tabs')!
   await act(async () => { tabs.dispatchEvent(pointer(tabs, 'pointerdown', 100, 100)) })
   await act(async () => { tabs.dispatchEvent(pointer(tabs, 'pointermove', 140, 130)) })
   expect(color.style.left).not.toBe(beforeLeft)

@@ -2659,6 +2659,7 @@ test('transparent current-revision viewport replaces old color without drawing b
 })
 
 test.each(['0','1'])('cold resident preview repairs by replacement while exact tiles are incomplete (progressive=%s)', async flag => {
+  Object.assign(worker.policy, { desktopFullMath: true, desktopDisplay: true })
   vi.stubEnv('VITE_DESIGN_PROGRESSIVE_NATIVE_REPAIR',flag)
   vi.stubEnv('VITE_DESIGN_WHOLE_VIEWPORT_REFINE','0')
   vi.stubEnv('VITE_DESIGN_ATOMIC_VIEWPORT_REFINE','0')

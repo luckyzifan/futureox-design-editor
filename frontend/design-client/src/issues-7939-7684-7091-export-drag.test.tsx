@@ -40,6 +40,7 @@ vi.mock('./export', async importOriginal => {
   const actual = await importOriginal<typeof import('./export')>()
   return {
     ...actual,
+    createExportSession: undefined,
     exportImage: mocks.exportImage,
   }
 })
@@ -125,7 +126,7 @@ describe('#7939 FIG compatibility refusal failure does not loop', () => {
       setExportRefusalChoice: setPrompt,
       exportRefusalChoiceBusy: false,
       setExportRefusalChoiceBusy: setBusy,
-      figReview: { approve: vi.fn().mockResolvedValue(true), dialog: undefined },
+      figReview: { approve: vi.fn().mockResolvedValue(true), chooseFonts: vi.fn(async (doc) => doc), dialog: undefined },
       sketchReview: { approve: vi.fn().mockResolvedValue({ approved: true, meshRasterSize: 1024 }), dialog: undefined },
       sketchImageAppearanceBusy: false,
       setSketchImageAppearanceBusy: vi.fn(),
@@ -173,7 +174,7 @@ describe('#7939 FIG compatibility refusal failure does not loop', () => {
       setExportRefusalChoice: setPrompt,
       exportRefusalChoiceBusy: false,
       setExportRefusalChoiceBusy: vi.fn(),
-      figReview: { approve: vi.fn().mockResolvedValue(true), dialog: undefined },
+      figReview: { approve: vi.fn().mockResolvedValue(true), chooseFonts: vi.fn(async (doc) => doc), dialog: undefined },
       sketchReview: { approve: vi.fn().mockResolvedValue({ approved: true, meshRasterSize: 1024 }), dialog: undefined },
       sketchImageAppearanceBusy: false,
       setSketchImageAppearanceBusy: vi.fn(),
@@ -232,7 +233,7 @@ describe('#7684 PNG @2x compositing work budget failure is localized and persist
       setExportRefusalChoice: vi.fn(),
       exportRefusalChoiceBusy: false,
       setExportRefusalChoiceBusy: vi.fn(),
-      figReview: { approve: vi.fn().mockResolvedValue(true), dialog: undefined },
+      figReview: { approve: vi.fn().mockResolvedValue(true), chooseFonts: vi.fn(async (doc) => doc), dialog: undefined },
       sketchReview: { approve: vi.fn().mockResolvedValue({ approved: true, meshRasterSize: 1024 }), dialog: undefined },
       sketchImageAppearanceBusy: false,
       setSketchImageAppearanceBusy: vi.fn(),

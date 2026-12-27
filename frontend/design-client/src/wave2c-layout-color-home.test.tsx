@@ -554,7 +554,7 @@ describe('#2160 & #1891 — Eyedropper live drag/wide-gamut & color picker parit
     })
     expect(inlineChanges.some(([, op]) => op === 0.8)).toBe(true)
 
-    // 3. Figma Page Inspector exposes Color Profile entry when selection is empty
+    // 3. Figma Page Inspector keeps Color Profile out of the default empty-selection stack (#8101)
     const openColors = vi.fn()
     ed.select([])
     await act(async () => {
@@ -564,12 +564,8 @@ describe('#2160 & #1891 — Eyedropper live drag/wide-gamut & color picker parit
         </PendingEditContext.Provider>,
       )
     })
-    const colorProfileSection = mount.querySelector('[data-property-section="color-profile"]')
-    expect(colorProfileSection).not.toBeNull()
-    await act(async () => {
-      colorProfileSection!.querySelector<HTMLButtonElement>('button')!.click()
-    })
-    expect(openColors).toHaveBeenCalledOnce()
+    expect(mount.querySelector('[data-property-section="color-profile"]')).toBeNull()
+    expect(mount.querySelector('[data-property-section="page"]')).not.toBeNull()
   })
 })
 

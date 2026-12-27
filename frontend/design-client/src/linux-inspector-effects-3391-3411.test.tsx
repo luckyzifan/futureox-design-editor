@@ -284,6 +284,9 @@ test('#3397 Sketch blur type uses 图层模糊 / Layer blur everywhere the same 
   editor.select([shape.id])
   const element = mount()
   await renderInspector()
+  const blurTrigger = element.querySelector<HTMLButtonElement>('.blur-settings-trigger')!
+  expect(blurTrigger).not.toBeNull()
+  click(blurTrigger)
   expect(element.querySelector('select[aria-label="模糊类型"]')).toBeNull()
   const type = element.querySelector<HTMLButtonElement>('button[aria-label="模糊类型"]')!
   expect(type).not.toBeNull()
@@ -320,6 +323,9 @@ test('#3397 Sketch blur type uses 图层模糊 / Layer blur everywhere the same 
   editor.select([enShape.id])
   const english = mount()
   await renderInspector()
+  const enBlurTrigger = english.querySelector<HTMLButtonElement>('.blur-settings-trigger')!
+  expect(enBlurTrigger).not.toBeNull()
+  click(enBlurTrigger)
   expect(english.querySelector('select[aria-label="Blur type"]')).toBeNull()
   const enType = english.querySelector<HTMLButtonElement>('button[aria-label="Blur type"]')!
   expect(enType).not.toBeNull()

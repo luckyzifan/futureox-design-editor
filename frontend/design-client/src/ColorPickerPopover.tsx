@@ -1645,6 +1645,9 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
           <button type="button" role="tab" aria-selected={tab === 'custom'} onClick={() => { setStyleName(null); setTab('custom') }}>{tr('自定义')}</button>
           <button type="button" role="tab" aria-selected={tab === 'libraries'} onClick={() => { setVariablesOpen(false); setTab('libraries') }}>{tr('颜色变量')}</button>
         </div>
+        {tab === 'custom' && canBindVariable && <button ref={variableTrigger} type="button" className="property-color-add property-color-variable-trigger"
+          aria-label={tr('变量')} aria-expanded={variablesOpen} title={tr('本地颜色变量')}
+          onClick={() => setVariablesOpen(value => !value)}>{typeIcon('variables')}</button>}
         <button ref={styleTrigger} type="button" className="property-color-add" disabled={!canCreateStyle}
           aria-label={newColorLabel} aria-expanded={canCreateStyle ? namingStyle : undefined}
           title={liveSolidFill ? newColorLabel : localSourceLabel}

@@ -361,7 +361,7 @@ describe('bounded keyboard presets', () => {
       const target = { closest: (query: string) => query.includes(selector) ? {} : null } as unknown as EventTarget
       expect(await dispatchEditorShortcut(editor, key('d', { ctrlKey: true, target }), context)).toBe(false)
     }
-    vi.stubGlobal('document', { activeElement: null, querySelector: () => ({}) })
+    vi.stubGlobal('document', { activeElement: null, querySelector: () => ({}), querySelectorAll: () => [{ closest: () => null, parentElement: null }] })
     expect(await dispatchEditorShortcut(editor, key('d', { ctrlKey: true }), context)).toBe(false)
     vi.unstubAllGlobals(); expect(editor.state.doc).toBe(before)
     await dispatchEditorShortcut(editor, key('d', { ctrlKey: true }), context)

@@ -117,7 +117,11 @@ export function AlignmentControls({ editor, compact = false }: { editor: Editor;
     if (!sketch) { setOptionHeld(false); return }
     const modifiers = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && event.type === 'keydown' && hovered.current && !event.defaultPrevented &&
-          !event.isComposing && event.keyCode !== 229 && !event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey) clear()
+          !event.isComposing && event.keyCode !== 229 && !event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
+        event.preventDefault()
+        clear()
+        return
+      }
       if (event.key !== 'Alt') return
       setOptionHeld(event.altKey)
       const control = hovered.current

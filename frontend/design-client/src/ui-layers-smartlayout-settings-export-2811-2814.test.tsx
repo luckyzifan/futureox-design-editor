@@ -895,7 +895,7 @@ test('#2814.4 ExportLivePreview passes WebP quality, warns on oversized region, 
   interfacePreference.set({ locale: 'en' })
   const onClosePdf = vi.fn()
   await act(async () => root.render(<ExportFramesPdfDialog editor={editor} onClose={onClosePdf} />))
-  const pdfSearch = mount.querySelector<HTMLInputElement>('input[type="search"]')!
+  const pdfSearch = document.body.querySelector<HTMLInputElement>('input[type="search"]')!
   await act(async () => { pdfSearch.focus(); setInputValue(pdfSearch, 'Hero') })
   expect(pdfSearch.value).toBe('Hero')
   await act(async () => {

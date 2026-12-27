@@ -244,10 +244,12 @@ test('#5358 opposite profiles and Figma keyboard layout do not leak across layou
   await dispatchEditorCommand(editor, 'set-tool-graphic')
   expect(editor.state.tool).toBe('select')
 
-  // Sketch ignores the Figma keyboard layout even when a context passes one.
-  const sketchGerman = { ...sketchWithFigma, keyboardLayout: 'de-qwertz' as const }
+  // Sketch's native profile ignores the Figma keyboard layout, while an explicit figma-like profile honors it (#7737).
+  const sketchNativeGerman: ShortcutContext = { profile: 'sketch-like', platform: 'mac', desktop: true, uiMode: 'sketch', keyboardLayout: 'de-qwertz' }
+  const sketchExplicitFigmaGerman: ShortcutContext = { ...sketchWithFigma, keyboardLayout: 'de-qwertz' }
   const figmaGerman = { ...figmaWithSketch, profile: 'figma-like' as const, keyboardLayout: 'de-qwertz' as const }
-  expect(shortcutBindingForCommand(shortcutBindings(sketchGerman), 'select-parent')?.combo).toBe('\\')
+  expect(shortcutBindingForCommand(shortcutBindings(sketchNativeGerman), 'toggle-ui')?.combo).toBe('Mod+.')
+  expect(shortcutBindingForCommand(shortcutBindings(sketchExplicitFigmaGerman), 'select-parent')?.combo).toBe('#')
   expect(shortcutBindingForCommand(shortcutBindings(figmaGerman), 'select-parent')?.combo).toBe('#')
 })
 
