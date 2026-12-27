@@ -70,3 +70,13 @@ test('Sketch sigma is restored only for our tagged uniform FIG layer blur', () =
   expect(mapFigBlurEffect(layer, 'background-blur', [32, 32])).toEqual({})
   expect(mapFigBlurEffect({ ...ramp, ...layer }, 'blur', [32, 32]).gaussianBlur).toBeUndefined()
 })
+
+test('a variance-matched FIG blur restores only the unchanged finite Sketch sigma', () => {
+  const layer = { type: 'FOREGROUND_BLUR', radius: Math.fround(8 * Math.sqrt(6)), futureoxEffectKind: 'gaussian-blur-sigma:8' }
+  expect(mapFigBlurEffect(layer, 'blur', [64, 64])).toEqual({ gaussianBlur: true, radius: 8 })
+  expect(mapFigBlurEffect({ ...layer, radius: 20 }, 'blur', [64, 64])).toEqual({})
+  expect(mapFigBlurEffect(layer, 'background-blur', [64, 64])).toEqual({})
+  for (const invalid of ['NaN', 'inf', '-8', '500', '']) {
+    expect(mapFigBlurEffect({ ...layer, futureoxEffectKind: 'gaussian-blur-sigma:' + invalid }, 'blur', [64, 64])).toEqual({})
+  }
+})

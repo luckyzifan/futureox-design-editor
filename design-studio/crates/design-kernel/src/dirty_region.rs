@@ -1678,34 +1678,21 @@ fn patch_damage_impl(
         .as_ref()
         .unwrap_or(&before_context)
         .including_pages();
-    // This passive leaf writes only through its unchanged coverage mask.
-    // Its upstream sampling halo remains in compilation, and the ordinary
-    // dependency walk still expands damage for later consumers and ancestors.
-    let backdrop_write = if resolved_material && patch.nodes.len() == 1 {
+    let backdrop_write = if patch.nodes.len() == 1 && edited.len() == 1 {
         patch.nodes.first_key_value().and_then(|(id, next)| {
             let old = before.nodes.get(id)?;
-            if !old.children.is_empty()
-                || old.mask
-                || old.passes_backdrop()
-                || !crate::derived_invalidation::sketch_backdrop_ramp_only(old, next.as_ref()?)
-            {
+            if !old.children.is_empty() || old.mask || old.passes_backdrop() {
                 return None;
             }
-            let mut shape = old.clone();
-            shape.effects.clear();
-            let matrix = parent_transform(before, before_map, id)?;
-            subtree_bounds_node_observed(
-                before,
-                id,
-                matrix,
-                fonts,
-                false,
-                false,
-                &mut |_, _| true,
-                Some(&shape),
-                None,
-            )
-            .map(|bounds| (id.as_str(), bounds))
+            let bounds = if resolved_material {
+                if !crate::derived_invalidation::sketch_backdrop_ramp_only(old, next.as_ref()?) {
+                    return None;
+                }
+                [backdrop::leaf_write(before, before_map, id, fonts)?; 2]
+            } else {
+                backdrop::pose_writes(before, after, before_map, after_map, id, fonts)?
+            };
+            Some((id.as_str(), bounds))
         })
     } else {
         None
@@ -1750,7 +1737,7 @@ fn patch_damage_impl(
     PatchDamage {
         translation_only: None,
         full: false,
-        reason: backdrop_write.is_some().then_some("sketch-backdrop-ramp"),
+        reason: (resolved_material && backdrop_write.is_some()).then_some("sketch-backdrop-ramp"),
         bounds,
         rects: Some(region.world_rects),
     }
@@ -3008,7 +2995,7 @@ fn dirty_region_prepared<'a>(
     before_parents: ParentView<'a>,
     after_parents: ParentView<'a>,
     pages: Option<&std::collections::BTreeSet<&'a str>>,
-    backdrop_write: Option<(&str, [f64; 4])>,
+    backdrop_write: Option<(&str, [[f64; 4]; 2])>,
     // A caller's proof that neither revision has a background-blur reader. The
     // propagation would visit every node and collect nothing. It is exact for
     // the validated documents the Engine installs (each node is reachable once,
@@ -3018,8 +3005,8 @@ fn dirty_region_prepared<'a>(
     let mut region = full();
     let mut caches = [BoundsCache::default(), BoundsCache::default()];
     if let Some((id, bounds)) = backdrop_write {
-        for cache in &mut caches {
-            cache.insert(id.into(), Some(bounds));
+        for (cache, output) in caches.iter_mut().zip(bounds) {
+            cache.insert(id.into(), Some(output));
         }
     }
     let mut missing = false;

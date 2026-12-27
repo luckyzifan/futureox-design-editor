@@ -1,7 +1,8 @@
 import {expect,test} from 'vitest'
 import {node,paint,stroke,blank,validateDocument} from './model'
 import {captureImmutable} from './immutable-document'
-import {producePoseDocument, scenePoseSource} from './pose-document'
+import {interactionPatchedDocument} from './kernel/interaction-document-source'
+import {producePoseDocument, retirePoseDocument, scenePoseSource} from './pose-document'
 import {outlineMaskForRendering, displayMaskScene, sketchMaskScene} from './render-outline-mask'
 import {Editor} from './engine'
 test('outline rendering preserves authored values and derives only enabled geometry',()=>{
@@ -94,4 +95,22 @@ test('a displayed mask scene can reuse an unrelated pose but must redraw a moved
   const fresh = displayMaskScene(d)
   d.nodes[top.id].transform[4] += 100
   expect(displayMaskScene(d)).not.toBe(fresh)
+})
+
+test('the first interaction after a commit can project a cold base without replaying history', () => {
+  const d = blank(), mask = node('ellipse'), stripe = node('rectangle'), top = node('rectangle')
+  mask.mask = true
+  mask.maskType = 'shape'
+  top.maskChain = 'break'
+  d.nodes = { [mask.id]: mask, [stripe.id]: stripe, [top.id]: top }
+  d.pages[0].children = [mask.id, stripe.id, top.id]
+  const committed = producePoseDocument(captureImmutable(d)!, { [top.id]: { transform: [1, 0, 0, 1, 32, 0] } })!
+  retirePoseDocument(committed)
+  const pose = interactionPatchedDocument(committed, { [top.id]: { transform: [0, 1, -1, 0, 32, 0] } })
+  const view = displayMaskScene(pose)
+  expect(view).toEqual(sketchMaskScene(pose))
+  expect(scenePoseSource(view)?.document).toBe(displayMaskScene(committed))
+  const moved = interactionPatchedDocument(committed, { [mask.id]: { transform: [1, 0, 0, 1, 30, 2] } })
+  expect(displayMaskScene(moved)).toEqual(sketchMaskScene(moved))
+  expect(scenePoseSource(displayMaskScene(moved))).toBeUndefined()
 })

@@ -369,10 +369,9 @@ export function Canvas({ editor, checkVisual, pencilDocked = false, vectorToolba
   const updateRotationHint = (screen: Point, degrees: number) => {
     const hint = rotationHintRef.current
     if (!hint) return
-    const clamped = clampRotationHintPosition(screen, {
-      width: host.current?.clientWidth || size.width,
-      height: host.current?.clientHeight || size.height,
-    })
+    // ResizeObserver owns the viewport. Reading clientWidth after every
+    // SVG pose write forces layout of the entire preview before paint.
+    const clamped = clampRotationHintPosition(screen, size)
     hint.style.transform = `translate3d(${clamped.x}px, ${clamped.y}px, 0)`
     hint.textContent = formatRotationHint(degrees)
   }
@@ -6284,10 +6283,7 @@ export function Canvas({ editor, checkVisual, pencilDocked = false, vectorToolba
           y: (cursorPoint.current ?? cursor)!.y * zoom + displayView.y,
         } : null)
         if (!rawScreen) return null
-        const pos = clampRotationHintPosition(rawScreen, {
-          width: host.current?.clientWidth || size.width,
-          height: host.current?.clientHeight || size.height,
-        }, { top: (uiMode === 'sketch' ? sketchToolbarBottom(interfaceScale, sketchStatusOffset(host.current)) : 8) + (state.rulers ? SKETCH_RULER_SIZE : 0), bottom: uiMode === 'figma' ? 64 : 8 })
+        const pos = clampRotationHintPosition(rawScreen, size, { top: (uiMode === 'sketch' ? sketchToolbarBottom(interfaceScale, sketchStatusOffset(host.current)) : 8) + (state.rulers ? SKETCH_RULER_SIZE : 0), bottom: uiMode === 'figma' ? 64 : 8 })
         return <div
           ref={rotationHintRef}
           className="canvas-rotation-hint" role="status" data-testid="rotation-feedback"

@@ -561,7 +561,9 @@ export async function matchBundledImportFonts(document:DesignDocument,read=readB
 // fractional fallback advance in the FIG box. Figma uses a full em per Han
 // ideograph and rounds the single line box up. Never reflow authored FIG
 // boxes, mixed runs, wrapped labels, or an unmatched resource.
-function fitFallbackHanLabels(doc: DesignDocument) {
+function fitFallbackHanLabels(doc: DesignDocument, sketch = false) {
+  const sources = doc.designSystem?.sketchContainers?.textSourceLayouts as
+    Record<string, { width: number; height: number; signature: { text: string; fontSize: number }; frame?: object }> | undefined
   const latin = new Set(bundledImportFonts.filter(face => face.family === 'Barlow').map(fontId))
   for (const n of Object.values(doc.nodes)) {
     const s = n.textStyle, limits = n.sizing
@@ -569,17 +571,60 @@ function fitFallbackHanLabels(doc: DesignDocument) {
         !doc.fonts?.[s.fontId] || s.lineBoxBaseline !== 'sketch-font-leading' ||
         limits?.width !== 'hug' || limits.height !== 'hug' || s.wrap || s.letterSpacing ||
         s.paragraphIndent || s.fallbacks.length || s.writingMode === 'vertical' ||
-        !s.lineHeightPixels || Math.abs(s.lineHeightPixels - n.height) > 1e-4 ||
-        Number.isInteger(n.width) || !/^[\u4e00-\u9fff]+$/u.test(n.text)) continue
+        !s.lineHeightPixels || !/^[\u4e00-\u9fff]+$/u.test(n.text)) continue
     const runs = n.textRuns ?? []
     if (runs.length !== 1 || runs[0].start !== 0 || runs[0].end !== n.text.length ||
         (runs[0].fontId ?? s.fontId) !== s.fontId || (runs[0].fontSize ?? n.fontSize) !== n.fontSize ||
         runs[0].lineHeight || runs[0].letterSpacing || runs[0].baselineOffset || runs[0].paragraph?.indent) continue
     const width = Math.ceil(n.fontSize * n.text.length), height = Math.ceil(s.lineHeightPixels)
     if (width < limits.minWidth || width > limits.maxWidth || height < limits.minHeight || height > limits.maxHeight) continue
+    if (sketch) {
+      const source = sources?.[n.id]
+      // Matching the local Latin face invalidates Sketch's original layout
+      // signature. Keep only an authored full-em, single-line box. Retain
+      // the original frame for an unedited Sketch round trip.
+      if (!sources || !source?.frame || source.width !== n.width || source.height !== n.height ||
+          source.signature?.text !== n.text || source.signature.fontSize !== n.fontSize ||
+          n.width !== width || Math.abs(n.height - s.lineHeightPixels) >= 1) continue
+      const signature = structuredClone({ text: n.text, fontSize: n.fontSize, textStyle: s, textRuns: runs, sizing: limits })
+      sources[n.id] = { ...source, height, signature }
+    } else if (Math.abs(s.lineHeightPixels - n.height) > 1e-4 || Number.isInteger(n.width)) continue
     n.width = width
     n.height = height
   }
+}
+
+export async function applyBundledSketchFonts(doc: DesignDocument) {
+  const fonts = await matchBundledImportFonts(doc)
+  if (fonts.changed) fitFallbackHanLabels(doc, true)
+}
+
+// A portable FIG copy can retain the old Sketch weight and paragraph
+// alongside a new, explicit Black face. Match the built-in variable font
+// without embedding it or letting the platform pick an unrelated fallback.
+function matchPortableHeadings(doc: DesignDocument) {
+  let changed = false
+  for (const [id, face] of Object.entries(doc.designSystem?.fontSources ?? {})) {
+    if (face.style !== 'Noto Sans SC Black' || face.digest || face.resolved?.length ||
+        Object.keys(face.runDigests ?? {}).length ||
+        Object.values(face.runs ?? {}).some(name => name !== face.style)) continue
+    const n = doc.nodes[id], s = n?.textStyle, run = n?.textRuns?.[0]
+    if (n?.kind !== 'text' || n.textPath || n.instanceOrigin || s?.fontId !== 'default' ||
+        (s.lineBoxBaseline !== 'sketch-fixed-advance' && !(s.lineBoxBaseline === 'figma-pixel-leading' && s.weight === 900)) ||
+        !s.lineHeightPixels || s.fallbacks.length ||
+        s.italic || s.variations?.length || (s.weight !== 400 && s.weight !== 900) ||
+        s.writingMode === 'vertical' || Math.ceil(s.lineHeightPixels) !== n.height ||
+        !/^(?:[\u4e00-\u9fff]+|[0-9][0-9,]*)$/u.test(n.text) ||
+        !run || n.textRuns?.length !== 1 || run.start !== 0 || run.end !== n.text.length ||
+        (run.fontId ?? s.fontId) !== s.fontId || (run.fontSize ?? n.fontSize) !== n.fontSize ||
+        run.italic || run.weight != null || run.variations?.length || run.baselineOffset || run.lineHeight ||
+        !run.paragraph || run.paragraph.minimumLineHeight !== run.paragraph.maximumLineHeight ||
+        Math.abs(run.paragraph.minimumLineHeight - s.lineHeightPixels) > 1e-4) continue
+    n.textStyle = { ...s, weight: 900, lineBoxBaseline: 'figma-pixel-leading' }
+    face.resolved = [face.style]
+    changed = true
+  }
+  return changed
 }
 
 /** Shared post-import FIG font matching & warning finalization used by both
@@ -589,8 +634,9 @@ export async function applyBundledFigFonts<T extends { document: DesignDocument;
   instanceTextLayouts: readonly FigInstanceTextLayout[] | undefined,
   retainTextBoxes: (document: DesignDocument) => void,
 ): Promise<T> {
+  const headings = matchPortableHeadings(fig.document)
   const fonts = await matchBundledImportFonts(fig.document, undefined, instanceTextLayouts)
-  if (fonts.changed) {
+  if (fonts.changed || headings) {
     fitFallbackHanLabels(fig.document)
     retainTextBoxes(fig.document)
   }

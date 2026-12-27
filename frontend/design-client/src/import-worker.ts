@@ -3,7 +3,7 @@ import { postPrepared } from './prepared-node-transfer'
 import { injectFigDevMeasures } from './fig-dev-measures'
 import { assertDocumentBytes, assertDocumentJson, pinDocumentCapacity } from './document-capacity'
 import { detachArrayBuffer, replaceRootDocumentId } from './replace-root-document-id'
-import { applyBundledFigFonts, matchBundledImportFonts } from './bundled-import-fonts'
+import { applyBundledFigFonts, applyBundledSketchFonts } from './bundled-import-fonts'
 import { initializeKernelModule, offerKernelModuleShare, validateKernelDocument } from './kernel/module'
 import { KERNEL_MODULE_SHARE_COMMAND } from './kernel/module-sharing'
 import { readKernelAsset } from './kernel/initialization'
@@ -109,7 +109,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       prepareSketchLayers(result.document)
       result.document.id = uid()
       result.document.name = event.data.name || result.document.name
-      await matchBundledImportFonts(result.document)
+      await applyBundledSketchFonts(result.document)
       self.postMessage({ result })
       return
     }
@@ -263,7 +263,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       prepareSketchLayers(sketchResult.document)
       if (format !== 'sketch-library') sketchResult.document.id = uid()
       sketchResult.document.name = name || sketchResult.document.name
-      await matchBundledImportFonts(sketchResult.document)
+      await applyBundledSketchFonts(sketchResult.document)
       result = sketchResult
     } else if (format === 'pdf') {
       await initializeKernelModule()

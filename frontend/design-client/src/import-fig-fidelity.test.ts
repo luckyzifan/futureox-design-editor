@@ -1350,17 +1350,17 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
   // (native schema_ordinals asserts both exclusions). The compact schema is
   // now 6292 bytes. Only normalizedSize.y for 30 thin vectors changed
   // in the payload below. The independent schema and blob hashes still hold.
-  // Only the Sketch Gaussian radius and its restore marker changed.
+  // The variance-matched FIG radius and lossless Sketch sigma tag change only the layer effect.
   // The embedded schema and every image/vector blob keep their own oracles.
   const canvas = figArchive(bytes)['canvas.fig']
   expect(createHash('sha256').update(canvas).digest('hex'))
-    .toBe('6fcfb1f7203dfed27f50e99aa9bb72e55af5c0631dd6dc093d88ad1f54e6147c')
+    .toBe('f17346e80a47507f201bc0512ea2fbd57f7394446826ce291cf0f0d6f9adc1c7')
   const schemaLength = new DataView(canvas.buffer, canvas.byteOffset, canvas.byteLength).getUint32(12, true)
   expect(schemaLength).toBe(6292)
   expect(createHash('sha256').update(canvas.slice(16, 16 + schemaLength)).digest('hex'))
     .toBe('043c64f9358f2c0970217c68eb69d198a8c625d021cf6923e42478a0dfcb0a52')
   expect(createHash('sha256').update(canvas.slice(16 + schemaLength)).digest('hex'))
-    .toBe('867abf83cb85a11490b32cac25bf7e4d35be88936fe8f2ec2246019abbae3e0a')
+    .toBe('3eb64b9a7dc529fa54e10907505ace5fa77fc0a9d12a3c9961c9581abf186818')
   const nativeSchema = decodeBinarySchema(inflateSync(canvas.slice(16, 16 + schemaLength)))
   const nativeField = (type: string, name: string) => nativeSchema.definitions.find(d => d.name === type)?.fields.find(f => f.name === name)
   expect(nativeField('TriggerDevice', 'GAMEPAD')).toBeUndefined()
@@ -1448,13 +1448,13 @@ test('117.sketch isolated Image keeps the Gaussian blur and exact pixels on desk
   const bundle = geometryKernel.export_fig_json(JSON.stringify(source))
   const imageEffect = decodeFig(bundle).data.nodeChanges.find((n: { name?: string }) => n.name === 'Image')?.effects[0]
   const sigma = Object.values(source.nodes).find(n => n.name === 'Image')?.effects[0].radius
-  expect(imageEffect).toMatchObject({ type: 'FOREGROUND_BLUR', futureoxEffectKind: 'gaussian-blur-2x' })
-  expect(imageEffect.radius).toBeCloseTo(2 * Number(sigma), 4)
+  expect(imageEffect).toMatchObject({ type: 'FOREGROUND_BLUR', futureoxEffectKind: 'gaussian-blur-sigma:' + sigma })
+  expect(imageEffect.radius).toBeCloseTo(Math.sqrt(6) * Number(sigma), 4)
   const reopened = importFig(bundle).document
   const renderImage = (d: typeof source) => {
     const board = d.pages[0].children.map(id => d.nodes[id]).find(n => n.name === '117')!
     const image = board.children.map(id => d.nodes[id]).find(n => n.name === 'Image')!
-    expect(image.effects[0].kind).toBe('gaussian-blur')
+    expect(image.effects[0]).toMatchObject({ kind: 'gaussian-blur', radius: sigma })
     for (const id of board.children) d.nodes[id].visible = id === image.id
     const engine = new VectorEngine()
     try {

@@ -851,6 +851,42 @@ fn authored_list_spacing_only_separates_neighboring_list_items() {
 }
 
 #[test]
+fn figma_black_heading_retains_one_em_baseline_in_a_fixed_paragraph() {
+    let fonts = fonts();
+    for (size, advance, text) in [(42.33, 50.764, "标题"), (40., 51.52, "12,345")] {
+        let mut n = node(
+            text,
+            serde_json::json!({
+                "lineHeight": advance / size, "lineHeightPixels": advance,
+                "lineBoxBaseline": "figma-pixel-leading", "weight": 900
+            }),
+            200.,
+        );
+        n.font_size = size;
+        n.text_runs = vec![TextRun {
+            start: 0,
+            end: text.encode_utf16().count(),
+            paragraph: Some(TextParagraph {
+                minimum_line_height: advance,
+                maximum_line_height: advance,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }]
+        .into();
+        let layout = fonts.node_layout(&n, Some(n.width)).unwrap();
+        assert_eq!(layout.lines[0].height, advance);
+        assert!(layout.glyphs.iter().all(|g| g.y == size));
+        n.text_runs[0].weight = Some(500.);
+        let regular = fonts.node_layout(&n, Some(n.width)).unwrap();
+        assert!(regular.glyphs[0].y > size);
+        n.text_runs.clear();
+        let plain = fonts.node_layout(&n, Some(n.width)).unwrap();
+        assert!(plain.glyphs[0].y > size);
+    }
+}
+
+#[test]
 fn figma_pixel_line_box_keeps_fractional_half_leading() {
     let fonts = fonts();
     let ordinary = node("H", serde_json::json!({ "lineHeight": 1.05 }), 200.);

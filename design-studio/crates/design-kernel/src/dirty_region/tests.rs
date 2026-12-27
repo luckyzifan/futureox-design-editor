@@ -46,6 +46,34 @@ fn page_shape_uses_exact_bytes_and_bounded_damage_in_both_directions() {
 }
 
 #[test]
+fn passive_sketch_blur_moves_its_coverage_and_still_invalidates_later_readers() {
+    let mut before = document(json!(["a", "b"]));
+    before.nodes.get_mut("a").unwrap().effects = vec![serde_json::from_value(json!({
+        "kind": "background-blur", "radius": 30., "color": "#000000", "sketchBackdrop": true
+    })).unwrap()];
+    let moved = |doc: &Document| {
+        let mut after = doc.clone();
+        after.nodes.get_mut("a").unwrap().transform = Transform([0., 1., -1., 0., 110., 24.]);
+        patch_damage(doc, &after, &patch(doc, &after))
+    };
+    let mut plain = before.clone();
+    plain.nodes.get_mut("a").unwrap().effects.clear();
+    let direct = moved(&before);
+    assert_eq!(direct.bounds, moved(&plain).bounds);
+    assert_eq!(direct.rects, moved(&plain).rects);
+    assert_eq!(direct.bounds, Some([22., 22., 90., 64.]));
+    add_background_blur(&mut before, "reader", 108., 80.);
+    let expanded = moved(&before).bounds.unwrap();
+    assert!(expanded[0] + expanded[2] > 112.);
+    let mut extra = plain.clone();
+    extra.nodes.get_mut("a").unwrap().effects = before.nodes["a"].effects.clone();
+    extra.nodes.get_mut("a").unwrap().effects.push(serde_json::from_value(json!({
+        "kind": "shadow", "radius": 15., "x": 40., "color": "#000000"
+    })).unwrap());
+    assert!(moved(&extra).bounds.unwrap()[2] > 90.);
+}
+
+#[test]
 fn sketch_backdrop_endpoint_motion_dirties_output_but_keeps_downstream_reads() {
     let mut before = document(json!(["a", "b"]));
     before.nodes.get_mut("a").unwrap().effects = vec![serde_json::from_value(json!({

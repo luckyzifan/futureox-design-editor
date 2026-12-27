@@ -85,9 +85,27 @@ pub(super) fn fig_background_progressive(
     }
 }
 
-/// Sketch Gaussian uses sigma directly. FIG layer blur specifies twice
-/// sigma. Above the FIG radius limit keep the legacy lossless representation.
+// Figma layer-blur edge spreads measured at radii 12, 24 and 40 were
+// 4.915, 9.812 and 16.384 px. Match the variance of a tent of radius R
+// (R² / 6) to Sketch's Gaussian. Small filters are pixel-quantized.
+const GAUSSIAN_SIGMA_TAG: &str = "gaussian-blur-sigma:";
+
+fn fig_layer_radius(sigma: f64) -> Option<f64> {
+    let radius = sigma * 6_f64.sqrt();
+    (sigma >= 4. && radius <= 1000.).then_some(radius)
+}
+
 pub(super) fn encode_sketch_gaussian(m: &mut serde_json::Map<String, Value>, sigma: f64) {
+    if let Some(radius) = fig_layer_radius(sigma) {
+        // The native radius is binary32. Keep the exact authoring value
+        // alongside it, valid only until the native radius is edited.
+        m.insert("radius".into(), Value::from(radius));
+        m.insert(
+            "futureoxEffectKind".into(),
+            Value::from(format!("{GAUSSIAN_SIGMA_TAG}{sigma}")),
+        );
+        return;
+    }
     let kind = if sigma <= 500. {
         m.insert("radius".into(), Value::from(2. * sigma.max(0.)));
         "gaussian-blur-2x"
@@ -121,6 +139,16 @@ pub(crate) fn progressive_background_import(
             Ok(FigProgressive::NotProgressive) if layer => {
                 let radius = f64_of(Some(effect), "radius");
                 match str_of(effect, "futureoxEffectKind") {
+                    Some(tag) if tag.len() <= 48 && tag.starts_with(GAUSSIAN_SIGMA_TAG) => {
+                        if let Ok(sigma) = tag[GAUSSIAN_SIGMA_TAG.len()..].parse::<f64>()
+                            && let Some(expected) = fig_layer_radius(sigma)
+                            && (0.0..=1000.0).contains(&radius)
+                            && expected as f32 == radius as f32
+                        {
+                            out.insert("radius".into(), Value::from(sigma));
+                            out.insert("gaussianBlur".into(), Value::Bool(true));
+                        }
+                    }
                     Some("gaussian-blur-2x") if (0.0..=1000.0).contains(&radius) => {
                         out.insert("radius".into(), Value::from(radius * 0.5));
                         out.insert("gaussianBlur".into(), Value::Bool(true));
