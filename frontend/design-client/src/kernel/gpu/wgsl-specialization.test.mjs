@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
-import { compositorSpecialization, specializeWgslEntry, translatorSamplingSource } from './wgsl-specialization.ts'
+import { compositorSpecialization, specializeWgslEntry, translatorSamplingSource, windowsAreaSource } from './wgsl-specialization.ts'
+import { areaCoverageSource, areaEntryPoints } from './area-wgsl.ts'
 import { baseCompositorModes, constantCompositorModes, SKETCH_LAYER_GAUSSIAN_MODE } from './compositor-modes.ts'
 import { scalarCoverageSource } from './scalar-coverage.ts'
 import { hostedByteImageSource, imageCoordinateSource } from './image-coordinate-source.ts'
@@ -9,6 +10,25 @@ import { managedBackgroundEntryPoint, managedBackgroundWgsl } from './managed-ba
 
 const shaderRoot = new URL('../../../../../design-studio/crates/design-gpu-packet/shaders/', import.meta.url)
 const read = name => readFileSync(new URL(name, shaderRoot), 'utf8')
+test('Windows area replaces only known DX12 helpers and retains both sampling paths', () => {
+  const source = areaCoverageSource(read('vector.wgsl'), read('coverage64.wgsl'),
+    read('sample-coverage.wgsl'), read('area.wgsl')) + areaEntryPoints
+  const helpers = read('../../design-gpu/src/dx12/coverage64.wgsl')
+  const result = windowsAreaSource(source, helpers)
+  assert.ok(result.length < source.length)
+  assert.equal(body(result, 'cvWidth').match(/cvRound128\(/g)?.length, 1)
+  assert.equal(body(result, 'cvAxis').match(/cvWidth\(/g)?.length, 1)
+  for (const name of ['areaQuad', 'areaFragment', 'areaCoverage', 'sampleCoverageWithHeader', 'cvProduct', 'cvRound128'])
+    assert.equal(body(result, name), body(source, name))
+  const crlf = text => text.replace(/\r?\n/g, '\r\n')
+  assert.equal(crlf(windowsAreaSource(crlf(source), crlf(helpers))), crlf(result))
+  for (const changed of [helpers.replace('fn cvWidth(', 'fn futureWidth('),
+    helpers.replace('integer:u32', 'integer:i32'), helpers + '\nfn extra(){}', helpers + '\n/* drift */'])
+    assert.equal(windowsAreaSource(source, changed), source)
+  const drift = source.replace('fn areaFragment(', 'fn otherFragment(')
+  assert.equal(windowsAreaSource(drift, helpers), drift)
+})
+
 const normal = { kind: 'argument', fn: 'over', variable: 'mode', value: 0 }
 const mode = value => ({ kind: 'override', name: 'MODE', value })
 // Body of one function of the module, by brace matching.
