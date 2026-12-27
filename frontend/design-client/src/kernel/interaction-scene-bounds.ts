@@ -12,14 +12,21 @@ function someDocumentNode(document: DesignDocument, predicate: (node: DesignNode
   return false
 }
 
+const finiteNonNegative = (value: number | undefined): number =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
+const finiteAbs = (value: number | undefined): number =>
+  typeof value === 'number' && Number.isFinite(value) ? Math.abs(value) : 0
+const effectEnvelopePad = (effect: DesignNode['effects'][number]): number =>
+  finiteNonNegative(effect.radius) * 3 + finiteAbs(effect.x) + finiteAbs(effect.y) + finiteAbs(effect.spread)
+
 /** Keep the existing world-space effect/stroke envelope exactly. Grouping
  * changes only membership lookup, never the arithmetic or union order. */
 function paddedBounds(document: DesignDocument, entry: SceneEntry, omitOwnEffects=false): Bounds {
   const node = projectedNode(document, entry.id)
-  const scale = Math.max(Math.hypot(entry.matrix[0], entry.matrix[1]), Math.hypot(entry.matrix[2], entry.matrix[3]))
-  const pad = Math.max(0, ...node.effects.filter(effect => !omitOwnEffects && effect.visible).map(effect =>
-    effect.radius * 3 + Math.abs(effect.x || 0) + Math.abs(effect.y || 0) + Math.abs(effect.spread || 0)),
-  ...node.strokes.filter(stroke => stroke.visible).map(stroke => stroke.width * 4)) * scale
+  const rawScale = Math.max(Math.hypot(entry.matrix[0], entry.matrix[1]), Math.hypot(entry.matrix[2], entry.matrix[3]))
+  const scale = Number.isFinite(rawScale) ? rawScale : 0
+  const pad = Math.max(0, ...node.effects.filter(effect => !omitOwnEffects && effect.visible).map(effectEnvelopePad),
+    ...node.strokes.filter(stroke => stroke.visible).map(stroke => finiteNonNegative(stroke.width) * 4)) * scale
   return { x: entry.bounds.x - pad, y: entry.bounds.y - pad,
     width: entry.bounds.width + pad * 2, height: entry.bounds.height + pad * 2 }
 }
@@ -213,7 +220,9 @@ function finalForegroundBranch(document: DesignDocument, pageId: string,
       const [a,b,c,d] = candidate.matrix
       // Existing radius bounds use max column length. New admission therefore
       // excludes shear, whose spectral scale can exceed that quantity.
-      if (![a,b,c,d].every(Number.isFinite) || a*c+b*d !== 0) return false
+      if (![a,b,c,d].every(Number.isFinite)) return false
+      const col1 = Math.hypot(a, b), col2 = Math.hypot(c, d)
+      if (Math.abs(a * c + b * d) > 1e-6 * col1 * col2) return false
     }
   }
   let branch = entry.id
@@ -327,11 +336,12 @@ export function buildInteractionDependencyScope(document: DesignDocument, pageId
     if (finalForeground && selected.effects.some(effect => effect.visible)) {
       // The selected root's filter also expands descendant stroke support.
       // Unioning individual padded nodes alone cannot account for that sum.
-      const scale = Math.max(Math.hypot(entry.matrix[0], entry.matrix[1]), Math.hypot(entry.matrix[2], entry.matrix[3]))
+      const rawScale = Math.max(Math.hypot(entry.matrix[0], entry.matrix[1]), Math.hypot(entry.matrix[2], entry.matrix[3]))
+      const scale = Number.isFinite(rawScale) ? rawScale : 0
       const effects=selected.effects.filter(effect=>effect.visible)
       const contained = containedLeafEffects(selected, effects)
-      const pad = contained ? 2*effects.length/(zoom*dpr) : Math.max(0, ...effects.map(effect =>
-        effect.radius * 3 + Math.abs(effect.x || 0) + Math.abs(effect.y || 0) + Math.abs(effect.spread || 0))) * scale
+      const safeViewportScale = Number.isFinite(zoom * dpr) ? Math.max(1e-6, zoom * dpr) : 1e-6
+      const pad = contained ? 2*effects.length/safeViewportScale : Math.max(0, ...effects.map(effectEnvelopePad)) * scale
       bounds = { x: bounds.x-pad, y: bounds.y-pad, width: bounds.width+2*pad, height: bounds.height+2*pad }
     }
     scope.rootBounds.set(id, bounds)
@@ -360,7 +370,7 @@ export function buildInteractionDependencyScope(document: DesignDocument, pageId
           !!n.instance||!!n.instanceOrigin||!!n.component||!!n.componentSet||!!n.componentKey||
           Object.keys(n.bindings||{}).length>0||Object.keys(n.variableModes||{}).length>0
       }))continue
-    const b=rootEntry.bounds,edge=2/Math.max(1e-6,zoom*dpr)
+    const b=rootEntry.bounds,edge=2/(Number.isFinite(zoom*dpr)?Math.max(1e-6,zoom*dpr):1e-6)
     scope.rootBounds.set(id,{x:b.x-edge,y:b.y-edge,width:b.width+edge*2,height:b.height+edge*2})
     scope.localizedBounds.add(id);scope.fixedBounds.add(id)
   }

@@ -201,7 +201,7 @@ test('streaming byte validator frames >4 MiB documents without JSON.parse and re
   }
 })
 
-test('multipart codec joins UTF-8 across owned and pooled views without detaching siblings', async () => {
+test('multipart codec joins UTF-8 across owned and pooled views without detaching caller buffers', async () => {
   const codec = createWorkspaceSqliteCodec()
   try {
     const body = { name: '设计', text: 'x'.repeat(40000) }
@@ -211,7 +211,8 @@ test('multipart codec joins UTF-8 across owned and pooled views without detachin
     const rest = new Uint8Array(payload.subarray(cut))
     const { response } = await codec.decodeResponse([start, rest])
     assert.deepEqual(JSON.parse(response.result.documentJson), body)
-    assert.equal(rest.byteLength, 0)
+    // Caller-owned buffers remain intact so retries after worker failure can re-send them.
+    assert.equal(rest.byteLength, payload.length - cut)
     assert.equal(payload.indexOf('设') + 1, cut)
     await assert.rejects(codec.decodeResponse([Buffer.from('{'), Buffer.from('bad')]))
   } finally {

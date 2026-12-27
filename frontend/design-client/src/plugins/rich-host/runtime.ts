@@ -276,6 +276,8 @@ export type PluginHooks = {
   runSketchCommand?: SketchProcessRunner
   /** Optional serializable Sketch action context for an action-launched command. */
   sketchActionContext?: Record<string, unknown>
+  /** Optional host-internal callback fired once a controller is bound before guest evaluation (and with null if released early). */
+  onController?: (controller: PluginController | null) => void
   /** Explicit host dispatch in one local editor session, separate from menu commands. */
   sketchSelection?: { documentId: string; generation: number; pageId: string; oldIds: readonly string[] }
 }
@@ -441,7 +443,12 @@ export class PluginController {
         })
         activeSession = session
         const controller = new PluginController(session, runtime, context, bundle.manifest.codegenPreferences ?? [], bundle.manifest.codegenLanguages.map(language => ({ ...language })), hooks?.fetch, effectiveDomains, hooks?.systemFonts, hooks?.signal, hooks?.onError, hooks?.onPromptInput, parameterDiscovery, bundle.sketchAdapter === true)
-        release = () => { session.abandonTurn(); controller.release() }
+        release = () => {
+          try { hooks?.onController?.(null) } catch (controllerError) { void controllerError }
+          session.abandonTurn()
+          controller.release()
+        }
+        hooks?.onController?.(controller)
         const postMessagePayloadCap = Math.ceil(PLUGIN_LIMITS.messageBytes * 4 / 3) + 65536
         const showUiPayloadCap = offlineCodegenUi
           ? Math.max(PLUGIN_LIMITS.payloadBytes, PLUGIN_LIMITS.codegenUiBytes * 2 + 65536)

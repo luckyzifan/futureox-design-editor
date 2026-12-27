@@ -37,7 +37,7 @@ const paint = obj({
   id: str(), kind: en('solid', 'linear', 'radial', 'image', 'angular', 'diamond', 'mesh', 'pattern', 'shader'), color, opacity: unit, shader: nullable(shaderDefinition),
   visible: bool, angle: num(), stops: describe(array(obj({ offset: unit, color }, ['offset', 'color']), MAX_GRADIENT_STOPS), 'Gradient kinds require at least two stops.'),
   image: describe(nullable(str()), 'PNG/JPEG/WebP base64 data URL; subject to request byte budget.'), fit: en('cover', 'contain', 'stretch'), blend: en(...blendModes), transform: nullable(paintTransform),
-  adjust: describe(obj({ exposure: num(-1, 1), contrast: num(-1, 1), temperature: num(-1, 1), tint: num(-1, 1), highlights: num(-1, 1), shadows: num(-1, 1), color: num(-1, 1), highlightShadowThreshold: unit }), 'Image paints only; missing adjustments use identity defaults.'),
+  adjust: describe(obj({ exposure: num(-1, 1), contrast: num(-1, 1), temperature: num(-1, 1), tint: num(-1, 1), highlights: num(-1, 1), shadows: num(-1, 1), color: num(-1, 1), highlightShadowThreshold: unit, detail: num(-1, 1), vignette: num(-1, 1), brightness: num(-1, 1) }), 'Image paints only; missing adjustments use identity defaults.'),
   tile: describe(obj({
     mode: en('none', 'grid', 'stagger_horizontal', 'stagger_vertical'), size: tuple(num(0), 2), offset: tuple(num(), 2),
     alignment: tuple(en('start', 'center', 'end'), 2), scale: num(Number.MIN_VALUE, 1e6), rotation: num(-1e6, 1e6), spacing: tuple(num(0, 1e7), 2),

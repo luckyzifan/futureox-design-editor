@@ -53,7 +53,7 @@ export function cssLinearGradient(
   stops: readonly GradientStopCss[],
   interpolation?: Paint['colorInterpolation'],
 ): string | undefined {
-  if (!(width > 0) || !(height > 0) || !stops.length) return undefined
+  if (!(width > 0) || !(height > 0) || stops.length < 2) return undefined
   const field = linearField(angle, transform)
   if (!field) return undefined
   const gx = field.gu / width, gy = field.gv / height
@@ -106,7 +106,7 @@ function radialEllipse(transform: Matrix | undefined): string | undefined {
 }
 
 export function cssRadialGradient(stops: readonly GradientStopCss[], transform?: Matrix, interpolation?: Paint['colorInterpolation']): string | undefined {
-  if (!stops.length) return undefined
+  if (stops.length < 2) return undefined
   const shape = radialEllipse(transform)
   if (!shape) return undefined
   const ordered = [...stops].sort((left, right) => left.offset - right.offset)

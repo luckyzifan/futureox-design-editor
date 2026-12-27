@@ -142,6 +142,15 @@ function count(value: number) {
   return value > 0xffffffff ? 0xffffffff : value
 }
 
+function sanitizeExactMissing(value: number) {
+  if (!Number.isSafeInteger(value) || value < 0) return Number.NaN
+  return value > 0xffffffff ? 0xffffffff : value
+}
+
+function sanitizeDelayMs(value: number) {
+  return Number.isFinite(value) && value > 0 ? value : 0
+}
+
 function pack(input: RefineFacts) {
   return bit(input.moving, MOVING)
     | bit(input.continuousZoom, CONTINUOUS)
@@ -177,10 +186,10 @@ function callSelect(input: RefineFacts) {
   scheduleCalls += 1
   return zoom_refine_select(
     pack(input) >>> 0,
-    input.exactMissing,
+    sanitizeExactMissing(input.exactMissing),
     count(input.overviewCandidates) >>> 0,
     count(input.prefetchMissing) >>> 0,
-    input.optionalDelayMs,
+    sanitizeDelayMs(input.optionalDelayMs),
     input.rasterScale,
     count(input.shownCount) >>> 0,
     count(input.tileCount) >>> 0,
@@ -224,7 +233,7 @@ export function scheduleZoomRefine(input: RefineFacts, hooks: RefineHooks): Refi
   for (let hop = 0; hop < 6; hop++) {
     const word = callSelect(facts)
     if (((word >>> 31) & 1) === 0) {
-      const schedule = unpack(word, facts.optionalDelayMs)
+      const schedule = unpack(word, sanitizeDelayMs(facts.optionalDelayMs))
       // Continuous outward zoom (including rapid inward -> outward reversal)
       // advances camera.zoom on every wheel tick and schedules a single exact
       // tile (batchLimit === 1). Keep preparation bounded to that batch tile
@@ -312,7 +321,7 @@ export function admitPreparedTile(flags: number, reversal?: PreparedTileReversal
 
 export function admitAction(word: number, reversal?: PreparedTileReversal): 'continue' | 'cancel' | 'cover-gap' {
   const action = word & 3
-  if (action === 0) return reversal && isReversedOutOfBandDensity(reversal) ? 'cancel' : 'continue'
+  if (action === 0) return 'continue'
   if (action === 1) return 'cancel'
   if (action === 2) return reversal && isReversedOutOfBandDensity(reversal) ? 'cancel' : 'cover-gap'
   throw Error('缩放精修调度无效')

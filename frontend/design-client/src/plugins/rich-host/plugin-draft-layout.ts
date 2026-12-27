@@ -67,7 +67,10 @@ export function createPluginLayoutTracker() {
     beforeDoc: DesignDocument,
     afterDoc: DesignDocument,
   ) {
+    dirtyParents = null
+    afterParents = null
     if (!operationsMayNeedLayout(operations)) return
+    try {
     for (let index = 0; index < operations.length; index++) {
       const operation = operations[index]
       // Metadata-only font family writes must not poison dirtyAll in a mixed batch.
@@ -151,6 +154,10 @@ export function createPluginLayoutTracker() {
       // host extensions may reflow arbitrary nodes; resolve fail-closed.
       needsLayout = true
       dirtyAll = true
+    }
+    } finally {
+      dirtyParents = null
+      afterParents = null
     }
   }
 

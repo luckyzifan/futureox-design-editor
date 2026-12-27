@@ -3760,7 +3760,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
             let preparationWaitMs = 0, overlappedPreparations = 0
             const cancelOversampledTile = displayBackpressure && renderIntent === 'canvas' && !!tileOwner &&
               !!displayCanvas && !request.referenceGpu && !cameraDependent && !renderOptions.animation && backend === 'webgpu'
-            const tileFence = (enforceFill: boolean, allowGapFill = false, canFillGap = false, reversal?: PreparedTileReversal) => admitAction(liveChoice(enforceFill, allowGapFill, canFillGap, reversal), reversal)
+            const tileFence = (enforceFill: boolean, allowGapFill = false, canFillGap = false, reversal?: PreparedTileReversal) => admitAction(liveChoice(enforceFill, allowGapFill, canFillGap, reversal))
             const current = () => tileFence(channel === 'canvas') !== 'cancel'
             // A pan bumps the fill generation before the queued edge tiles
             // compile. Abort and a new document still stop the batch. A tile

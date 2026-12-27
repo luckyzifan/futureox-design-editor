@@ -5,7 +5,7 @@ import { openPlugin, type PluginController, type PluginHooks } from './runtime'
 
 export type SketchSelectionListenerStopReason = 'user' | 'document_changed' | 'error' | 'dispose'
 
-export type SketchSelectionListenerOptions = Omit<PluginHooks, 'command' | 'parameters' | 'mode' | 'sketchSelection' | 'sketchActionContext'> & {
+export type SketchSelectionListenerOptions = Omit<PluginHooks, 'command' | 'parameters' | 'mode' | 'sketchSelection' | 'sketchActionContext' | 'onController'> & {
   onStop?: (reason: SketchSelectionListenerStopReason) => void
   onEventCompleted?: (info: { oldIds: readonly string[]; newIds: readonly string[]; notifications: readonly string[] }) => void
 }
@@ -109,6 +109,13 @@ export function createSketchSelectionListener(
       controller = await openPlugin(editor, bundle, {
         ...options,
         signal: abort.signal,
+        onController: activeController => {
+          if (active && token === listenerGeneration) {
+            currentController = activeController
+          } else if (activeController) {
+            try { activeController.close() } catch (closeError) { void closeError }
+          }
+        },
         onNotify: message => {
           if (isCurrentScope(token, event.pageId)) options.onNotify?.(message)
         },
@@ -180,6 +187,9 @@ export function createSketchSelectionListener(
     }
     if (options.signal?.aborted) {
       throw new PluginApiError('editor_mode_changed', 'Selection listener was aborted before starting')
+    }
+    if (options.isModeCurrent && !options.isModeCurrent()) {
+      throw new PluginApiError('editor_mode_changed', 'The editor mode is not current for this Sketch selection listener')
     }
     active = true
     listenerGeneration += 1
