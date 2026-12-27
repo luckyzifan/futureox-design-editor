@@ -24,8 +24,11 @@ impl Point {
         self + (b - self) * t
     }
     pub fn normal(self) -> Self {
+        if !self.finite() {
+            return Self::default();
+        }
         let l = self.length();
-        if l < 1e-15 {
+        if !l.is_finite() || l < 1e-15 {
             Self::default()
         } else {
             Self::new(-self.y / l, self.x / l)
@@ -82,18 +85,25 @@ impl Transform {
     }
     pub fn inverse(self) -> Result<Self, String> {
         let m = self.0;
+        if m.iter().any(|v| !v.is_finite()) {
+            return Err("Singular transform".into());
+        }
         let d = m[0] * m[3] - m[1] * m[2];
         if !d.is_finite() || d.abs() < 1e-12 {
             return Err("Singular transform".into());
         }
-        Ok(Self([
+        let inv = Self([
             m[3] / d,
             -m[1] / d,
             -m[2] / d,
             m[0] / d,
             (m[2] * m[5] - m[3] * m[4]) / d,
             (m[1] * m[4] - m[0] * m[5]) / d,
-        ]))
+        ]);
+        if inv.0.iter().any(|v| !v.is_finite()) {
+            return Err("Singular transform".into());
+        }
+        Ok(inv)
     }
     /// Recover a CPU device-to-local inverse after composition shrinks the
     /// determinant below the authored-transform threshold. `samples` encloses
@@ -205,24 +215,49 @@ impl Transform {
     }
     pub fn max_scale(self) -> f64 {
         let [a, b, c, d, _, _] = self.0;
+        if !a.is_finite() || !b.is_finite() || !c.is_finite() || !d.is_finite() {
+            return 0.;
+        }
+        let m = a.abs().max(b.abs()).max(c.abs()).max(d.abs());
+        if m == 0. {
+            return 0.;
+        }
+        let (a, b, c, d) = (a / m, b / m, c / m, d / m);
         let s = a * a + b * b + c * c + d * d;
         let det = a * d - b * c;
-        ((s + (s * s - 4. * det * det).max(0.).sqrt()) * 0.5).sqrt()
+        let scale = m * ((s + (s * s - 4. * det * det).max(0.).sqrt()) * 0.5).sqrt();
+        if scale.is_finite() { scale } else { f64::MAX }
     }
     /// Canvas-space shadow offset. Figma/Sketch keep the light direction in
     /// world space, so rotation and flips must not rotate or mirror it. The
-    /// unrotated axis-aligned case keeps the historical projection exactly.
+    /// unrotated axis-aligned case keeps the historical projection consistently
+    /// across horizontal and vertical flips.
     pub fn shadow_offset(self, x: f64, y: f64) -> Point {
         let [a, b, c, d, _, _] = self.0;
-        if b == 0. && c == 0. && a > 0. && d > 0. {
-            return Point::new(a * x, d * y);
+        if !x.is_finite()
+            || !y.is_finite()
+            || !a.is_finite()
+            || !b.is_finite()
+            || !c.is_finite()
+            || !d.is_finite()
+        {
+            return Point::default();
         }
-        let determinant = a * d - b * c;
-        let scale = determinant.abs().sqrt();
+        if b == 0. && c == 0. && a != 0. && d != 0. {
+            let p = Point::new(a.abs() * x, d.abs() * y);
+            return if p.finite() { p } else { Point::default() };
+        }
+        let m = a.abs().max(b.abs()).max(c.abs()).max(d.abs());
+        if m == 0. {
+            return Point::default();
+        }
+        let determinant = (a / m) * (d / m) - (b / m) * (c / m);
+        let scale = m * determinant.abs().sqrt();
         if !scale.is_finite() || scale == 0. {
             Point::default()
         } else {
-            Point::new(x * scale, y * scale)
+            let p = Point::new(x * scale, y * scale);
+            if p.finite() { p } else { Point::default() }
         }
     }
 }
@@ -290,12 +325,6 @@ impl Rect {
         ))
     }
     pub fn union(self, b: Self) -> Self {
-        if self.empty() {
-            return b;
-        }
-        if b.empty() {
-            return self;
-        }
         self.checked_union(b).expect("Invalid rectangle union")
     }
     pub fn expand(self, n: i32) -> Self {
@@ -450,5 +479,61 @@ mod rect_tests {
             Rect::from_points([Point::new(10.0, 20.0)].into_iter()),
             Rect::new(10, 20, 1, 1)
         );
+    }
+
+    #[test]
+    fn issue_8211_nonfinite_transforms_flips_max_scale_point_normal_and_rect_union() {
+        // 1. Transform::inverse fails closed on NaN entries and overflowing translation.
+        assert!(Transform([1., 0., 0., 1., f64::NAN, 0.]).inverse().is_err());
+        assert!(Transform([1e-6, 0., 0., 1e-6, 1e305, 0.]).inverse().is_err());
+        assert!(Transform([2., 0., 0., 4., 10., -20.]).inverse().is_ok());
+
+        // 2. Transform::shadow_offset is symmetric across flips and rejects NaN.
+        assert_eq!(
+            Transform([2., 0., 0., 8., 0., 0.]).shadow_offset(10., 10.),
+            Point::new(20., 80.)
+        );
+        assert_eq!(
+            Transform([-2., 0., 0., 8., 0., 0.]).shadow_offset(10., 10.),
+            Point::new(20., 80.)
+        );
+        assert_eq!(
+            Transform([2., 0., 0., -8., 0., 0.]).shadow_offset(10., 10.),
+            Point::new(20., 80.)
+        );
+        assert_eq!(
+            Transform([-2., 0., 0., -8., 0., 0.]).shadow_offset(10., 10.),
+            Point::new(20., 80.)
+        );
+        assert_eq!(
+            Transform([2., 0., 0., 8., 0., 0.]).shadow_offset(f64::NAN, 10.),
+            Point::default()
+        );
+        assert_eq!(
+            Transform([f64::NAN, 0., 0., 8., 0., 0.]).shadow_offset(10., 10.),
+            Point::default()
+        );
+
+        // 3. Transform::max_scale avoids overflow on 1e200 and returns finite on NaN.
+        let big_scale = Transform([1e200, 0., 0., 1e200, 0., 0.]).max_scale();
+        assert!(big_scale.is_finite() && (big_scale - 1e200).abs() <= 1e188);
+        let tiny_scale = Transform([1e-200, 0., 0., 1e-200, 0., 0.]).max_scale();
+        assert!(tiny_scale.is_finite() && (tiny_scale - 1e-200).abs() <= 1e-212);
+        assert_eq!(Transform([f64::NAN, 0., 0., 1., 0., 0.]).max_scale(), 0.);
+
+        // 4. Point::normal fails closed on NaN/Inf.
+        assert_eq!(Point::new(f64::NAN, 1.0).normal(), Point::default());
+        assert_eq!(Point::new(f64::INFINITY, 1.0).normal(), Point::default());
+        assert_eq!(Point::new(0.0, 2.0).normal(), Point::new(-1.0, 0.0));
+
+        // 5. Rect::union agrees with checked_union even when one operand is empty.
+        let empty = Rect::new(0, 0, 0, 0);
+        let invalid = Rect::new(i32::MAX, 0, 10, 10);
+        assert_eq!(empty.checked_union(invalid), None);
+        assert!(std::panic::catch_unwind(|| empty.union(invalid)).is_err());
+        assert!(std::panic::catch_unwind(|| invalid.union(empty)).is_err());
+        let valid = Rect::new(10, 20, 30, 40);
+        assert_eq!(empty.union(valid), valid);
+        assert_eq!(valid.union(empty), valid);
     }
 }

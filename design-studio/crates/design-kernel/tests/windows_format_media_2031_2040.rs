@@ -84,10 +84,10 @@ fn issue_2038_sketch_archive_deflates_large_json_and_classifies_zip64_distinctly
     let roundtripped = sketch::Document::from_sketch(&resaved).expect("re-open resaved sketch");
     assert_eq!(roundtripped.pages().len(), 1);
 
-    // 2. ZIP64 EOCD / locator must report Unsupported instead of NotAZip.
+    // 2. Malformed ZIP64 EOCD / locator (20 bytes before EOCD) must report Unsupported instead of NotAZip.
     let mut zip64 = vec![0u8; 64];
     zip64[0..4].copy_from_slice(b"PK\x06\x06");
-    zip64[32..36].copy_from_slice(b"PK\x06\x07");
+    zip64[22..26].copy_from_slice(b"PK\x06\x07");
     zip64[42..46].copy_from_slice(b"PK\x05\x06");
     let sketch_err = sketch::Document::from_sketch(&zip64).expect_err("ZIP64 sketch must fail");
     assert!(

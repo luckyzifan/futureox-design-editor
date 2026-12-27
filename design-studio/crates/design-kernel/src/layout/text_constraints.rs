@@ -1,4 +1,39 @@
-use super::{Anchor, Constraints, Node};
+use super::{Anchor, Constraints, Document, Node};
+
+/// Sketch symbol instances reflow text inside resized boxes instead of scaling
+/// font metrics (matching `components::scale_unpinned_sketch_subtree` and
+/// preventing Sketch -> FD reopen drift when Smart Layout or parent containers
+/// resize an instance between passes, #8005). Direct Figma/frame Scale
+/// constraints on non-instance layers still scale text metrics (#5584).
+pub(super) fn allows_text_constraint_scale(doc: &Document, node: &Node) -> bool {
+    let Some(origin) = node.instance_origin.as_deref() else {
+        return true;
+    };
+    if let Some(owner) = doc.nodes.get(&origin.owner) {
+        if crate::interop::sketch_binding(doc, owner, "instanceOf").is_some() {
+            return false;
+        }
+        if let Some(comp_id) = owner.instance.as_deref().map(|i| i.component_id.as_str())
+            && let Some(master) = doc.nodes.get(comp_id)
+            && crate::interop::sketch_binding(doc, master, "symbolID").is_some()
+        {
+            return false;
+        }
+    }
+    if let Some(source) = doc.nodes.get(&origin.source)
+        && (crate::interop::sketch_binding(doc, source, crate::sketch_keys::LEGACY_CONSTRAINTS)
+            .is_some()
+            || crate::interop::sketch_binding(
+                doc,
+                source,
+                crate::interop::SKETCH_FIXED_UNPINNED_AXES,
+            )
+            .is_some())
+    {
+        return false;
+    }
+    true
+}
 
 /// Figma Scale constraints scale text content with its box. A proportional
 /// parent resize produces one exact factor; if both axes scale by different

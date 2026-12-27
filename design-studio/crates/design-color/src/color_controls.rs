@@ -56,7 +56,7 @@ impl ColorControls {
         self.matrix_with_luma([0.2125, 0.7154, 0.0721])
     }
     fn matrix_with_luma(&self, luma: [f32; 3]) -> [f32; 12] {
-        if self.is_identity() {
+        if !self.validate() || self.is_identity() {
             return [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
         }
         let saturation = self.saturation as f32;
@@ -98,6 +98,9 @@ impl ColorControls {
     pub fn uniforms(&self, managed: bool, encoded_p3: bool) -> [f32; 40] {
         let mut result = [0_f32; 40];
         result[..12].copy_from_slice(&self.matrix());
+        if !self.validate() {
+            return result;
+        }
         let Some(space) = self.space.filter(|_| managed) else {
             return result;
         };
@@ -133,7 +136,11 @@ impl ColorControls {
         result
     }
     fn uses_sketch_glass_tone(&self, sketch_glass: bool) -> bool {
-        sketch_glass && !self.is_identity() && self.contrast == 1. && self.hue == 0.
+        sketch_glass
+            && self.validate()
+            && !self.is_identity()
+            && self.contrast == 1.
+            && self.hue == 0.
     }
     fn sketch_glass_adjustment(&self) -> ([f32; 12], f32) {
         // Sketch 2026.4.2 custom glass clamps half of the authored brightness
@@ -206,6 +213,9 @@ impl ColorControls {
         settings: Option<ColorSettings>,
         sketch_glass: bool,
     ) {
+        if !self.validate() {
+            return;
+        }
         if !self.uses_sketch_glass_tone(sketch_glass) {
             return self.apply(surface, settings);
         }
@@ -214,7 +224,11 @@ impl ColorControls {
         }
         let (matrix, brightness) = self.sketch_glass_adjustment();
         let conversion = settings.and_then(|settings| {
-            let target_space = self.space.unwrap_or(settings.document_space);
+            let target_space = self.space.unwrap_or(if settings.uses_encoded_p3() {
+                ColorSpace::DisplayP3
+            } else {
+                ColorSpace::Srgb
+            });
             (settings.compositing_space != Some(target_space)).then(|| {
                 (
                     settings.prepare_from_working(target_space),
@@ -228,11 +242,24 @@ impl ColorControls {
                 if !alpha.is_finite() || alpha == 0. {
                     continue;
                 }
-                let mut straight =
-                    from_working.apply([0, 1, 2].map(|i| f64::from(pixel.0[i]) / f64::from(alpha)));
+                if alpha < 0. {
+                    *pixel = Pixel([0., 0., 0., 0.]);
+                    continue;
+                }
+                let mut straight = from_working.apply([0, 1, 2].map(|i| {
+                    let c = f64::from(pixel.0[i]) / f64::from(alpha);
+                    if c.is_nan() { 0. } else { c }
+                }));
                 if brightness != 0. {
                     for channel in &mut straight {
-                        *channel = (*channel + f64::from(brightness)).clamp(0., 1.);
+                        let v = *channel + f64::from(brightness);
+                        *channel = if v.is_nan() { 0. } else { v.clamp(0., 1.) };
+                    }
+                } else {
+                    for channel in &mut straight {
+                        if channel.is_nan() {
+                            *channel = 0.;
+                        }
                     }
                 }
                 let encoded = apply_matrix(
@@ -244,7 +271,14 @@ impl ColorControls {
                     ]),
                     &matrix,
                 );
-                let clamped = [0, 1, 2].map(|i| f64::from(encoded.0[i].clamp(0., 1.)));
+                let clamped = [0, 1, 2].map(|i| {
+                    let v = encoded.0[i];
+                    if v.is_nan() {
+                        0.
+                    } else {
+                        f64::from(v.clamp(0., 1.))
+                    }
+                });
                 let output = to_working.apply(clamped);
                 let out_alpha = alpha.clamp(0., 1.);
                 *pixel = Pixel([
@@ -261,23 +295,63 @@ impl ColorControls {
             if !alpha.is_finite() || alpha == 0. {
                 continue;
             }
+            if alpha < 0. {
+                *pixel = Pixel([0., 0., 0., 0.]);
+                continue;
+            }
+            let out_alpha = alpha.min(1.);
+            let mut working = if alpha > 1. {
+                Pixel([
+                    if pixel.0[0].is_nan() {
+                        0.
+                    } else {
+                        pixel.0[0] / alpha
+                    },
+                    if pixel.0[1].is_nan() {
+                        0.
+                    } else {
+                        pixel.0[1] / alpha
+                    },
+                    if pixel.0[2].is_nan() {
+                        0.
+                    } else {
+                        pixel.0[2] / alpha
+                    },
+                    1.,
+                ])
+            } else {
+                Pixel([
+                    if pixel.0[0].is_nan() { 0. } else { pixel.0[0] },
+                    if pixel.0[1].is_nan() { 0. } else { pixel.0[1] },
+                    if pixel.0[2].is_nan() { 0. } else { pixel.0[2] },
+                    out_alpha,
+                ])
+            };
             if brightness != 0. {
-                let offset = brightness * alpha;
-                for channel in &mut pixel.0[..3] {
-                    *channel = (*channel + offset).clamp(0., alpha.max(0.));
+                let offset = brightness * out_alpha;
+                for channel in &mut working.0[..3] {
+                    let v = *channel + offset;
+                    *channel = if v.is_nan() {
+                        0.
+                    } else {
+                        v.clamp(0., out_alpha)
+                    };
                 }
             }
-            let mut adjusted = apply_matrix(*pixel, &matrix);
-            let alpha = alpha.clamp(0., 1.);
+            let mut adjusted = apply_matrix(working, &matrix);
             for channel in &mut adjusted.0[..3] {
-                *channel = channel.clamp(0., alpha);
+                *channel = if channel.is_nan() {
+                    0.
+                } else {
+                    channel.clamp(0., out_alpha)
+                };
             }
-            adjusted.0[3] = alpha;
+            adjusted.0[3] = out_alpha;
             *pixel = adjusted;
         }
     }
     pub fn apply(&self, surface: &mut Surface, settings: Option<ColorSettings>) {
-        if self.is_identity() {
+        if !self.validate() || self.is_identity() {
             return;
         }
         let matrix = self.matrix();
@@ -321,15 +395,22 @@ impl ColorControls {
 
 pub fn apply_matrix(pixel: Pixel, matrix: &[f32; 12]) -> Pixel {
     let p = pixel.0;
-    if p[3] == 0. {
+    if !p[3].is_finite() || p[3] == 0. || matrix.iter().any(|c| !c.is_finite()) {
         return pixel;
     }
+    let term = |val: f32, coeff: f32| {
+        if coeff == 0. && !val.is_finite() {
+            0.
+        } else {
+            val * coeff
+        }
+    };
     Pixel(std::array::from_fn(|i| {
         if i == 3 {
             p[3]
         } else {
             let row = &matrix[i * 4..i * 4 + 4];
-            ((p[0] * row[0] + p[1] * row[1]) + p[2] * row[2]) + p[3] * row[3]
+            ((term(p[0], row[0]) + term(p[1], row[1])) + term(p[2], row[2])) + term(p[3], row[3])
         }
     }))
 }
@@ -536,5 +617,124 @@ mod tests {
         surface.pixels[0] = hdr;
         adjusted.apply_backdrop(&mut surface, None, true);
         assert!(surface.pixels[0].0[..3].iter().all(|c| (0.0..=1.0).contains(c)));
+    }
+
+    #[test]
+    fn issue_8211_cpu_gpu_p3_backdrop_parity_clamped_alpha_validation_and_nan_isolation() {
+        // 1. CPU apply_backdrop matches GPU backdrop_uniforms when space == None,
+        //    managed == true, encoded_p3 == false, document_space == DisplayP3.
+        let control = ColorControls {
+            space: None,
+            brightness: 0.2,
+            contrast: 1.0,
+            saturation: 1.25,
+            hue: 0.0,
+        };
+        let p3_linear_settings = ColorSettings {
+            document_space: ColorSpace::DisplayP3,
+            compositing_space: None,
+            ..ColorSettings::default()
+        };
+        let srgb_linear_settings = ColorSettings::default();
+        let u = control.backdrop_uniforms(true, false, true);
+        assert_eq!(u[12], 1.0);
+        assert_eq!(u[13], 0.0);
+        // GPU pre/post matrices are identity (sRGB working), so CPU must also adjust in sRGB.
+        assert!((u[16] - 1.0).abs() < 1e-6 && (u[20] - 0.0).abs() < 1e-6);
+
+        let sample = Pixel([0.8, 0.15, 0.1, 1.0]);
+        let mut p3_surface = Surface::new(crate::math::Rect::new(0, 0, 1, 1)).unwrap();
+        p3_surface.pixels[0] = sample;
+        control.apply_backdrop(&mut p3_surface, Some(p3_linear_settings), true);
+
+        let mut srgb_surface = Surface::new(crate::math::Rect::new(0, 0, 1, 1)).unwrap();
+        srgb_surface.pixels[0] = sample;
+        control.apply_backdrop(&mut srgb_surface, Some(srgb_linear_settings), true);
+
+        for c in 0..4 {
+            assert_eq!(
+                p3_surface.pixels[0].0[c].to_bits(),
+                srgb_surface.pixels[0].0[c].to_bits(),
+                "channel {c} diverged between DisplayP3 linear-sRGB doc and GPU sRGB uniforms"
+            );
+        }
+
+        // Encoded P3 compositing still operates directly in encoded Display P3.
+        let encoded_p3_settings = ColorSettings {
+            document_space: ColorSpace::DisplayP3,
+            compositing_space: Some(ColorSpace::DisplayP3),
+            ..ColorSettings::default()
+        };
+        assert_eq!(control.backdrop_uniforms(true, true, true)[12], 0.0);
+        let mut enc_p3_surface = Surface::new(crate::math::Rect::new(0, 0, 1, 1)).unwrap();
+        enc_p3_surface.pixels[0] = sample;
+        control.apply_backdrop(&mut enc_p3_surface, Some(encoded_p3_settings), true);
+        let mut unmanaged_surface = Surface::new(crate::math::Rect::new(0, 0, 1, 1)).unwrap();
+        unmanaged_surface.pixels[0] = sample;
+        control.apply_backdrop(&mut unmanaged_surface, None, true);
+        for c in 0..4 {
+            assert_eq!(
+                enc_p3_surface.pixels[0].0[c].to_bits(),
+                unmanaged_surface.pixels[0].0[c].to_bits(),
+            );
+        }
+
+        // 2. Un-clamped alpha > 1.0 evaluates straight color consistently on non-converted path,
+        //    and NaN RGB channels never survive apply_backdrop.
+        let brightness_only = ColorControls {
+            brightness: 0.2,
+            ..Default::default()
+        };
+        let mut unconv = Surface::new(crate::math::Rect::new(0, 0, 2, 1)).unwrap();
+        unconv.pixels[0] = Pixel([0.4, 0.4, 0.4, 2.0]);
+        unconv.pixels[1] = Pixel([f32::NAN, 0.5, 0.25, 1.0]);
+        brightness_only.apply_backdrop(&mut unconv, None, true);
+        assert!(
+            (unconv.pixels[0].0[0] - 0.3).abs() < 1e-6,
+            "got {:?}",
+            unconv.pixels[0]
+        );
+        assert_eq!(unconv.pixels[0].0[3], 1.0);
+        assert!(unconv.pixels[1].0.iter().all(|c| c.is_finite()));
+        assert!((unconv.pixels[1].0[0] - 0.1).abs() < 1e-6);
+
+        let mut conv = Surface::new(crate::math::Rect::new(0, 0, 2, 1)).unwrap();
+        conv.pixels[0] = Pixel([0.4, 0.4, 0.4, 2.0]);
+        conv.pixels[1] = Pixel([f32::NAN, 0.5, 0.25, 1.0]);
+        brightness_only.apply_backdrop(&mut conv, Some(srgb_linear_settings), true);
+        assert!(conv.pixels[1].0.iter().all(|c| c.is_finite()));
+
+        // 3. Invalid controls (brightness: NaN) are rejected by validate() in uniforms/apply/backdrop.
+        let invalid = ColorControls {
+            brightness: f64::NAN,
+            ..Default::default()
+        };
+        assert!(!invalid.validate());
+        let u_bad = invalid.uniforms(true, false);
+        assert!(u_bad.iter().all(|v| v.is_finite()));
+        assert_eq!(&u_bad[..12], &[1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.]);
+        let ub_bad = invalid.backdrop_uniforms(true, false, true);
+        assert!(ub_bad.iter().all(|v| v.is_finite()));
+        assert_eq!(ub_bad[14], 0.0);
+
+        let mut surf_bad = Surface::new(crate::math::Rect::new(0, 0, 1, 1)).unwrap();
+        surf_bad.pixels[0] = sample;
+        invalid.apply(&mut surf_bad, None);
+        assert_eq!(surf_bad.pixels[0], sample);
+        invalid.apply_backdrop(&mut surf_bad, Some(srgb_linear_settings), true);
+        assert_eq!(surf_bad.pixels[0], sample);
+
+        // 4. apply_matrix isolates NaN alpha and does not poison sibling channels on 0.0 * NaN.
+        let id_mat = ColorControls::default().matrix();
+        let nan_alpha = Pixel([0.5, 0.25, 0.75, f32::NAN]);
+        let out_nan_a = apply_matrix(nan_alpha, &id_mat);
+        assert_eq!(out_nan_a.0[..3], [0.5, 0.25, 0.75]);
+        assert!(out_nan_a.0[3].is_nan());
+
+        let nan_r = Pixel([f32::NAN, 0.5, 0.25, 1.0]);
+        let out_nan_r = apply_matrix(nan_r, &id_mat);
+        assert_eq!(out_nan_r.0[1], 0.5);
+        assert_eq!(out_nan_r.0[2], 0.25);
+        assert_eq!(out_nan_r.0[3], 1.0);
     }
 }

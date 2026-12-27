@@ -21,7 +21,10 @@ use axis::*;
 use graphic_resize::{graphic_member_ids, resize_graphic_member};
 use grid_solver::*;
 use relative::fit_relative_line;
-use text_constraints::{scale_text_for_constraint, scaled_source_text_box, text_constraint_scale};
+use text_constraints::{
+    allows_text_constraint_scale, scale_text_for_constraint, scaled_source_text_box,
+    text_constraint_scale,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -1995,11 +1998,9 @@ fn constrain_transparent_group_members(
         let vertical = ConstraintOpcode::from_anchor(1, c.vertical);
         let ref_w = c.reference_width.unwrap_or(frame_w);
         let ref_h = c.reference_height.unwrap_or(frame_h);
+        let scale_text = child_ref.kind == "text" && allows_text_constraint_scale(doc, child_ref);
         let n = doc.nodes.get_mut(child_id).unwrap();
-        if n.kind == "text"
-            && let Some((factor, rx, ry)) =
-                text_constraint_scale(&c, ref_w, ref_h, frame_w, frame_h)
-        {
+        if scale_text && let Some((factor, rx, ry)) = text_constraint_scale(&c, ref_w, ref_h, frame_w, frame_h) {
             scale_text_for_constraint(n, factor, rx, ry);
         }
         if is_quarter_turn(n.transform) {
@@ -2288,6 +2289,7 @@ fn constrain(
         } else {
             rigid_pin_frame(doc, child_ref)
         };
+        let scale_text = child_ref.kind == "text" && allows_text_constraint_scale(doc, child_ref);
         let n = doc.nodes.get_mut(&id).unwrap();
         let [relative_width, relative_height] = if relative_in_frame {
             let s = n.sizing_ref();
@@ -2311,9 +2313,7 @@ fn constrain(
                 let resized_y = (ref_h - h).abs() > 1e-9;
                 let horizontal = ConstraintOpcode::from_anchor(0, c.horizontal);
                 let vertical = ConstraintOpcode::from_anchor(1, c.vertical);
-                if n.kind == "text"
-                    && let Some((factor, rx, ry)) = text_constraint_scale(&c, ref_w, ref_h, w, h)
-                {
+                if scale_text && let Some((factor, rx, ry)) = text_constraint_scale(&c, ref_w, ref_h, w, h) {
                     scale_text_for_constraint(n, factor, rx, ry);
                 }
                 let s_bounds = n.sizing_value();
@@ -2951,12 +2951,9 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
         {
             return Ok(());
         }
+        let scaled_text = cur.kind == "text" && (graphic_members.contains(id) || (allows_text_constraint_scale(doc, cur) && cur.constraints.as_ref().is_some_and(|c| c.horizontal == Anchor::Scale || c.vertical == Anchor::Scale)));
         let n = doc.nodes.get_mut(id).expect("layout node");
         resize(n, n.width, n.height);
-        let scaled_text = n.kind == "text"
-            && (graphic_members.contains(id) || n.constraints
-                .as_ref()
-                .is_some_and(|c| c.horizontal == Anchor::Scale || c.vertical == Anchor::Scale));
         if !retains_text_box(&source_text_boxes, id, n)
             && !scaled_text
             && size_text_cached(n, fonts, &mut text_measure_cache)?

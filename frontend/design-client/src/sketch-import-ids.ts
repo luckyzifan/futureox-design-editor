@@ -103,6 +103,13 @@ export function prepareSketchLayers(doc: DesignDocument) {
       if (typeof containers.sketchCurrentPageId === 'string') {
         containers.sketchCurrentPageId = mappedPage(containers.sketchCurrentPageId)
       }
+      const figDoc = containers.figDocument
+      if (figDoc && typeof figDoc === 'object' && !Array.isArray(figDoc)) {
+        const record = figDoc as Record<string, unknown>
+        if (Array.isArray(record.internalPages)) {
+          record.internalPages = record.internalPages.map(id => typeof id === 'string' ? mappedPage(id) : id)
+        }
+      }
       for (const table of [containers.sketchPageMetadata, containers.sketchAuxiliaryPages]) {
         if (table && typeof table === 'object' && !Array.isArray(table)) {
           rekey(table as Record<string, unknown>, pageRemap, 'Sketch 页面标识重复')

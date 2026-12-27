@@ -1,13 +1,105 @@
-use super::override_path::{instance_override_swaps, resolve_override_template_cached};
+use super::override_path::{resolve_instance_swaps, resolve_override_template_cached};
 use super::{
     BTreeMap, Error, FigExporter, Map, Node, OVERRIDE_CORNER_KEYS, Value, attach_effect_bindings,
     attach_paint_bindings, color_json, encode_commands_blob, encode_network_blob, guid_json,
     override_bindings_attached, parse_color_rgba, path_to_stroke_network,
 };
+use crate::components::PropertyKind;
 use crate::prototype::Interaction;
 use serde_json::json;
 
 impl<'a> FigExporter<'a> {
+    fn prop_def_json(&self, p_gid: (u32, u32), prop: &crate::components::Property, value: &Value) -> Value {
+        let (ptype, init) = match prop.kind {
+            PropertyKind::Boolean => ("BOOL", json!({ "boolValue": value.as_bool().unwrap_or(true) })),
+            PropertyKind::Text => ("TEXT", json!({ "textValue": { "characters": value.as_str().unwrap_or("") } })),
+            PropertyKind::InstanceSwap => {
+                let target_gid = value
+                    .as_str()
+                    .and_then(|tid| self.node_guids.get(tid).copied())
+                    .unwrap_or((u32::MAX, u32::MAX));
+                ("INSTANCE_SWAP", json!({ "guidValue": guid_json(target_gid) }))
+            }
+        };
+        json!({
+            "id": guid_json(p_gid),
+            "name": prop.name,
+            "type": ptype,
+            "initialValue": init,
+        })
+    }
+
+    pub(super) fn encode_component_prop_defs(
+        &self,
+        node_id: &str,
+        comp: &crate::components::Component,
+        parent_node: Option<&Node>,
+    ) -> Vec<Value> {
+        let parent_set = parent_node.filter(|p| p.component_set);
+        let mut defs = Vec::new();
+        if let Some(set_node) = parent_set {
+            // Emit variant-level componentPropDefs whenever a variant has a
+            // distinct per-variant default value from its owning component set
+            // so reopen does not collapse variants onto one set default (#7938).
+            for (prop_id, set_prop) in &set_node.component_set_properties {
+                let variant_val = set_prop
+                    .variant_values
+                    .get(node_id)
+                    .or_else(|| comp.properties.get(prop_id).map(|p| &p.default_value));
+                if let Some(val) = variant_val
+                    && val != &set_prop.default_value
+                    && let Some(&p_gid) = self.prop_guids.get(&(node_id.to_string(), prop_id.clone()))
+                {
+                    defs.push(self.prop_def_json(p_gid, set_prop, val));
+                }
+            }
+        }
+        for (prop_id, prop) in &comp.properties {
+            if parent_set.is_some_and(|p| p.component_set_properties.contains_key(prop_id.as_str()))
+            {
+                continue;
+            }
+            let p_gid = self.prop_guids[&(node_id.to_string(), prop_id.clone())];
+            defs.push(self.prop_def_json(p_gid, prop, &prop.default_value));
+        }
+        for (slot_id, slot) in &comp.slots {
+            let s_gid = self.slot_guids[&(node_id.to_string(), slot_id.clone())];
+            defs.push(json!({
+                "id": guid_json(s_gid),
+                "name": slot.name,
+                "type": "SLOT",
+            }));
+        }
+        defs
+    }
+
+    fn effective_props_clone(&self, comp_id: &str) -> Option<BTreeMap<String, crate::components::Property>> {
+        match self.component_properties.get(comp_id) {
+            Some(Some(properties)) => Some(properties.clone()),
+            _ => self
+                .doc
+                .nodes
+                .get(comp_id)
+                .and_then(|n| n.component.as_ref())
+                .map(|c| c.properties.to_map()),
+        }
+    }
+
+    pub(super) fn instance_swaps(
+        &self,
+        comp_id: &str,
+        property_values: &BTreeMap<String, Value>,
+        overrides: &crate::components::Overrides,
+    ) -> BTreeMap<String, String> {
+        resolve_instance_swaps(
+            self.doc,
+            &self.component_templates,
+            comp_id,
+            property_values,
+            overrides,
+            |cid| self.effective_props_clone(cid),
+        )
+    }
     pub(super) fn resolve_override_guid_path(
         &self,
         root_comp_id: &str,
@@ -46,7 +138,7 @@ impl<'a> FigExporter<'a> {
         if inst.property_values.is_empty() {
             return;
         }
-        let swaps = instance_override_swaps(export_overrides);
+        let swaps = self.instance_swaps(&inst.component_id, &inst.property_values, export_overrides);
         let effective_comp = swaps
             .get("$root")
             .map(String::as_str)
@@ -170,11 +262,12 @@ impl<'a> FigExporter<'a> {
     pub(super) fn encode_instance_overrides(
         &mut self,
         comp_id: &str,
+        property_values: &BTreeMap<String, Value>,
         overrides: &crate::components::Overrides,
         instance_parent: Option<&Node>,
         instance_id: &str,
     ) -> Result<Vec<Value>, Error> {
-        let swaps = instance_override_swaps(overrides);
+        let swaps = self.instance_swaps(comp_id, property_values, overrides);
         let mut out = Vec::new();
         for (path, fields) in overrides {
             let (guids, target) = self
@@ -597,8 +690,11 @@ impl<'a> FigExporter<'a> {
                 let mut target_text = Map::new();
                 self.encode_text_fields(scratch, &mut scratch_text)?;
                 self.encode_text_fields(target, &mut target_text)?;
+                let force_text_data =
+                    fields.contains_key("text") || fields.contains_key("textRuns");
                 for (key, value) in &scratch_text {
-                    if target_text.get(key) != Some(value) {
+                    if (force_text_data && key == "textData") || target_text.get(key) != Some(value)
+                    {
                         ov.insert(key.clone(), value.clone());
                     }
                 }

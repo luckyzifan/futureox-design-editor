@@ -11,6 +11,69 @@ pub struct DisplayText {
     pub ends: Vec<usize>,
 }
 
+/// Append the Unicode Standard `Titlecase_Mapping` (`UnicodeData.txt` +
+/// `SpecialCasing.txt`) of `c` into `output` and return the UTF-16 code unit
+/// length appended. Differs from `char::to_uppercase` for the 135 code points
+/// whose titlecase form is distinct (digraphs, ligatures, Georgian Mkhedruli,
+/// and Greek polytonic ypogegrammeni/prosgegrammeni).
+fn push_titlecase(c: char, output: &mut String) -> usize {
+    let mapped: Option<&str> = match c {
+        '\u{00DF}' => Some("Ss"),
+        '\u{01C4}'..='\u{01C6}' => Some("\u{01C5}"),
+        '\u{01C7}'..='\u{01C9}' => Some("\u{01C8}"),
+        '\u{01CA}'..='\u{01CC}' => Some("\u{01CB}"),
+        '\u{01F1}'..='\u{01F3}' => Some("\u{01F2}"),
+        '\u{0587}' => Some("\u{0535}\u{0582}"),
+        '\u{10D0}'..='\u{10FA}'
+        | '\u{10FD}'..='\u{10FF}'
+        | '\u{1F88}'..='\u{1F8F}'
+        | '\u{1F98}'..='\u{1F9F}'
+        | '\u{1FA8}'..='\u{1FAF}' => {
+            output.push(c);
+            return c.len_utf16();
+        }
+        '\u{1F80}'..='\u{1F87}' | '\u{1F90}'..='\u{1F97}' | '\u{1FA0}'..='\u{1FA7}' => {
+            let titled = char::from_u32(c as u32 + 8).unwrap_or(c);
+            output.push(titled);
+            return titled.len_utf16();
+        }
+        '\u{1FB2}' => Some("\u{1FBA}\u{0345}"),
+        '\u{1FB3}' | '\u{1FBC}' => Some("\u{1FBC}"),
+        '\u{1FB4}' => Some("\u{0386}\u{0345}"),
+        '\u{1FB7}' => Some("\u{0391}\u{0342}\u{0345}"),
+        '\u{1FC2}' => Some("\u{1FCA}\u{0345}"),
+        '\u{1FC3}' | '\u{1FCC}' => Some("\u{1FCC}"),
+        '\u{1FC4}' => Some("\u{0389}\u{0345}"),
+        '\u{1FC7}' => Some("\u{0397}\u{0342}\u{0345}"),
+        '\u{1FF2}' => Some("\u{1FFA}\u{0345}"),
+        '\u{1FF3}' | '\u{1FFC}' => Some("\u{1FFC}"),
+        '\u{1FF4}' => Some("\u{038F}\u{0345}"),
+        '\u{1FF7}' => Some("\u{03A9}\u{0342}\u{0345}"),
+        '\u{FB00}' => Some("Ff"),
+        '\u{FB01}' => Some("Fi"),
+        '\u{FB02}' => Some("Fl"),
+        '\u{FB03}' => Some("Ffi"),
+        '\u{FB04}' => Some("Ffl"),
+        '\u{FB05}' | '\u{FB06}' => Some("St"),
+        '\u{FB13}' => Some("\u{0544}\u{0576}"),
+        '\u{FB14}' => Some("\u{0544}\u{0565}"),
+        '\u{FB15}' => Some("\u{0544}\u{056B}"),
+        '\u{FB16}' => Some("\u{054E}\u{0576}"),
+        '\u{FB17}' => Some("\u{0544}\u{056D}"),
+        _ => None,
+    };
+    if let Some(s) = mapped {
+        output.push_str(s);
+        return s.encode_utf16().count();
+    }
+    let mut length = 0usize;
+    for upper in c.to_uppercase() {
+        output.push(upper);
+        length += upper.len_utf16();
+    }
+    length
+}
+
 pub fn display_text(text: &str, case: TextCase, runs: &[TextRun]) -> DisplayText {
     let utf16_len = text.encode_utf16().count();
     let mut output = String::new();
@@ -125,10 +188,7 @@ pub fn display_text(text: &str, case: TextCase, runs: &[TextRun]) -> DisplayText
                         }
                     }
                     TextCase::Title if c.is_alphanumeric() => {
-                        for upper in c.to_uppercase() {
-                            output.push(upper);
-                            length += upper.len_utf16();
-                        }
+                        length = push_titlecase(c, &mut output);
                         for _ in 0..lower_count {
                             lowered.next();
                         }
@@ -222,7 +282,11 @@ mod tests {
                     TextCase::Upper => c.to_uppercase().collect(),
                     TextCase::Lower => lower_piece,
                     TextCase::Title if seen_alnum => lower_piece,
-                    TextCase::Title if c.is_alphanumeric() => c.to_uppercase().collect(),
+                    TextCase::Title if c.is_alphanumeric() => {
+                        let mut s = String::new();
+                        push_titlecase(c, &mut s);
+                        s
+                    }
                     TextCase::Title => c.to_string(),
                     TextCase::SmallCaps | TextCase::SmallCapsForced => c.to_string(),
                 };
@@ -522,5 +586,33 @@ mod tests {
             ],
         );
         assert_eq!(unsorted.text, "abCDE");
+    }
+
+    #[test]
+    fn issue_8211_unicode_titlecase_digraphs_ligatures_and_scripts() {
+        // Digraphs, German sharp-s, Latin ligatures, Armenian ligature, Greek ypogegrammeni, Georgian.
+        assert_eq!(display_text("ǆungla", TextCase::Title, &[]).text, "ǅungla");
+        assert_eq!(display_text("Ǆungla", TextCase::Title, &[]).text, "ǅungla");
+        assert_eq!(display_text("ǉubav", TextCase::Title, &[]).text, "ǈubav");
+        assert_eq!(display_text("ǌiva", TextCase::Title, &[]).text, "ǋiva");
+        assert_eq!(display_text("ǳ", TextCase::Title, &[]).text, "ǲ");
+        assert_eq!(display_text("ßa", TextCase::Title, &[]).text, "Ssa");
+        assert_eq!(display_text("ﬃce", TextCase::Title, &[]).text, "Ffice");
+        assert_eq!(display_text("ﬁle", TextCase::Title, &[]).text, "File");
+        assert_eq!(display_text("ﬅop", TextCase::Title, &[]).text, "Stop");
+        assert_eq!(display_text("և", TextCase::Title, &[]).text, "\u{0535}\u{0582}");
+        assert_eq!(display_text("ᾀ", TextCase::Title, &[]).text, "ᾈ");
+        assert_eq!(display_text("ა", TextCase::Title, &[]).text, "ა");
+
+        // Negative control: TextCase::Upper still produces full uppercase.
+        assert_eq!(display_text("ǆungla", TextCase::Upper, &[]).text, "ǄUNGLA");
+        assert_eq!(display_text("ßa", TextCase::Upper, &[]).text, "SSA");
+        assert_eq!(display_text("ﬃce", TextCase::Upper, &[]).text, "FFICE");
+
+        // UTF-16 offset mapping stays exact across expanding titlecase ligatures.
+        let ffi = display_text("ﬃce", TextCase::Title, &[]);
+        assert_eq!(ffi.text, "Ffice");
+        assert_eq!(ffi.starts, vec![0, 0, 0, 1, 2, 3]);
+        assert_eq!(ffi.ends, vec![0, 1, 1, 1, 2, 3]);
     }
 }

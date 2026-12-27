@@ -114,3 +114,36 @@ test('#7766 rejects duplicate, empty, control-char, or prototype-key Sketch page
   ]
   expect(() => prepareSketchLayers(dup)).toThrow(/页面数据无效/)
 })
+
+test('#7671 prepareSketchLayers remaps figDocument.internalPages when non-UUID page IDs are normalized', () => {
+  const doc = blank('FIG Internal Page Sketch Roundtrip')
+  doc.schemaVersion = 4
+  const visiblePageId = 'fig-0-1'
+  const internalPageId = 'fig-0-2'
+  doc.pages = [
+    { ...doc.pages[0], id: visiblePageId, name: 'Main Page', children: [] },
+    { ...doc.pages[0], id: internalPageId, name: 'Internal Only Canvas', children: [] },
+  ]
+  doc.designSystem = {
+    collections: {},
+    variables: {},
+    activeModes: {},
+    styles: {},
+    libraries: {},
+    sketchContainers: {
+      figDocument: {
+        source: 'figma',
+        internalPages: [internalPageId],
+      },
+    },
+  }
+
+  prepareSketchLayers(doc)
+  expect(isDocumentUuid(doc.pages[0].id)).toBe(true)
+  expect(isDocumentUuid(doc.pages[1].id)).toBe(true)
+  const figDoc = doc.designSystem.sketchContainers?.figDocument as { source?: string; internalPages?: string[] }
+  expect(figDoc.source).toBe('figma')
+  expect(figDoc.internalPages).toEqual([doc.pages[1].id])
+  expect(figDoc.internalPages).not.toContain(internalPageId)
+  validateDocument(doc)
+})

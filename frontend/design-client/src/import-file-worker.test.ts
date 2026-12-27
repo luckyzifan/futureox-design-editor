@@ -523,3 +523,54 @@ test('#7939 exportFigRelaxedInWorker accepts >16 fidelityNotes and discardedFeat
   expect(result.fidelityNotes).toEqual(notes)
   expect(result.discardedFeatures).toEqual(discarded)
 })
+
+test('#7734 FIG worker accepts camelCase and digit-bearing kernel report slugs and rejects malformed ones', async () => {
+  installWorker()
+  const strictNotes = [
+    'baselineOffset-retained-for-futureox',
+    'pathOffset-retained-for-futureox',
+    'stackingOrder-retained-for-futureox',
+    'reverseFlow-retained-for-futureox',
+    'relativeSizing-retained-for-futureox',
+    'display-p3-compositing-space-not-expressible-in-fig',
+  ]
+  const strictPending = exportFigInWorker(blank('Strict camelCase & P3 notes'))
+  ImportWorker.instances[0].reply({
+    bytes: new ArrayBuffer(8),
+    omittedPresetFormats: ['JP2', 'PDF-VECTOR'],
+    fidelityNotes: strictNotes,
+  })
+  expect(await strictPending).toMatchObject({
+    omittedPresetFormats: ['JP2', 'PDF-VECTOR'],
+    fidelityNotes: strictNotes,
+  })
+
+  const relaxedPending = exportFigRelaxedInWorker(blank('Relaxed P3 discarded'))
+  ImportWorker.instances[1].reply({
+    bytes: new ArrayBuffer(8),
+    omittedPresetFormats: ['MP4'],
+    fidelityNotes: ['baselineOffset-retained-for-futureox'],
+    discardedFeatures: ['discarded-display-p3-compositing-space'],
+  })
+  expect(await relaxedPending).toMatchObject({
+    omittedPresetFormats: ['MP4'],
+    fidelityNotes: ['baselineOffset-retained-for-futureox'],
+    discardedFeatures: ['discarded-display-p3-compositing-space'],
+  })
+
+  // Negative controls: spaces, control characters, lowercase format tokens, or >256 entries fail closed.
+  const badNote = exportFigInWorker(blank('Bad note'))
+  const badNoteExpect = expect(badNote).rejects.toThrow('FIG 导出兼容报告无效')
+  ImportWorker.instances[2].reply({ bytes: new ArrayBuffer(4), omittedPresetFormats: [], fidelityNotes: ['bad note'] })
+  await badNoteExpect
+
+  const badDiscarded = exportFigRelaxedInWorker(blank('Bad discarded'))
+  const badDiscardedExpect = expect(badDiscarded).rejects.toThrow('FIG 导出丢弃报告无效')
+  ImportWorker.instances[3].reply({ bytes: new ArrayBuffer(4), omittedPresetFormats: [], discardedFeatures: ['bad\ndiscarded'] })
+  await badDiscardedExpect
+
+  const badFormat = exportFigInWorker(blank('Bad format'))
+  const badFormatExpect = expect(badFormat).rejects.toThrow('FIG 导出兼容报告无效')
+  ImportWorker.instances[4].reply({ bytes: new ArrayBuffer(4), omittedPresetFormats: ['bad fmt'] })
+  await badFormatExpect
+})

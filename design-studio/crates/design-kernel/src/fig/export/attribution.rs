@@ -62,9 +62,19 @@ impl AffectedNote {
         node_id: &str,
         node_name: &str,
     ) -> Self {
+        let note_code = bounded(note, NOTE_CAP);
+        let property = bounded(property, PROPERTY_CAP);
         Self {
-            note_code: bounded(note, NOTE_CAP),
-            property: bounded(property, PROPERTY_CAP),
+            note_code: if note_code.is_empty() {
+                "unknown-note".into()
+            } else {
+                note_code
+            },
+            property: if property.is_empty() {
+                "document".into()
+            } else {
+                property
+            },
             page_id: bounded(page_id, ID_CAP),
             page_name: bounded(page_name, NAME_CAP),
             node_id: bounded(node_id, ID_CAP),

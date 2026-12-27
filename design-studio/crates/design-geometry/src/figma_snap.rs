@@ -86,19 +86,42 @@ pub fn nearest_in_window(sorted: &[SnapTarget], x: f64, r: f64) -> Option<SnapHi
 }
 
 pub fn gap_target(edge_a: f64, edge_b: f64) -> f64 {
-    (edge_a + edge_b) * GAP_MIDPOINT_FACTOR
+    if !edge_a.is_finite() || !edge_b.is_finite() {
+        return 0.;
+    }
+    let diff = edge_b - edge_a;
+    if diff.is_finite() {
+        edge_a + diff * GAP_MIDPOINT_FACTOR
+    } else {
+        edge_a * GAP_MIDPOINT_FACTOR + edge_b * GAP_MIDPOINT_FACTOR
+    }
 }
 
 pub fn gap_width_key(width: f64) -> i64 {
-    ((width as f32) * GAP_MILLIPIXEL_SCALE) as i64
+    if !width.is_finite() {
+        return i64::MIN;
+    }
+    let scaled = width * f64::from(GAP_MILLIPIXEL_SCALE);
+    if !scaled.is_finite() || scaled <= (i64::MIN as f64) || scaled >= (i64::MAX as f64) {
+        return i64::MIN;
+    }
+    scaled as i64
 }
 
 pub fn gap_passes_gate(gap_start: f64, threshold: f64) -> bool {
-    gap_start + GAP_DEGENERATE_EPSILON > threshold
+    if !gap_start.is_finite() || !threshold.is_finite() {
+        return false;
+    }
+    let shifted = gap_start + GAP_DEGENERATE_EPSILON;
+    shifted.is_finite() && shifted > threshold
 }
 
 pub fn margin_target_promoted(content_offset: f64, padding: f32) -> bool {
-    content_offset > f64::from(padding) * MARGIN_PROMOTION_FACTOR
+    if !content_offset.is_finite() || !padding.is_finite() || padding < 0. || content_offset < 0. {
+        return false;
+    }
+    let threshold = f64::from(padding) * MARGIN_PROMOTION_FACTOR;
+    threshold.is_finite() && content_offset > threshold
 }
 
 pub fn dot_grid_point_rejected(dx: f64, dy: f64, scale: f64) -> bool {
@@ -111,7 +134,11 @@ pub fn dot_grid_point_rejected(dx: f64, dy: f64, scale: f64) -> bool {
 }
 
 pub fn quantize_biased(w0: f64, w1: f64) -> f64 {
-    (w0 + w1 + DOT_GRID_ROUNDING_BIAS).floor()
+    if !w0.is_finite() || !w1.is_finite() {
+        return 0.;
+    }
+    let sum = w0 + w1 + DOT_GRID_ROUNDING_BIAS;
+    if sum.is_finite() { sum.floor() } else { 0. }
 }
 
 pub fn default_grid_steps() -> (f32, f32) {
@@ -341,5 +368,39 @@ mod tests {
         assert!(dot_grid_point_rejected(0., 0., f64::INFINITY));
         assert!(dot_grid_point_rejected(f64::INFINITY, 0., f64::INFINITY));
         assert!(dot_grid_point_rejected(0., 0., -1.));
+    }
+
+    #[test]
+    fn issue_8211_figma_snap_overflow_nan_and_negative_padding_guards() {
+        // 1. gap_target avoids overflow on huge coordinates and fails closed on non-finite inputs.
+        assert_eq!(gap_target(1e308, 1e308), 1e308);
+        assert_eq!(gap_target(-1e308, 1e308), 0.);
+        assert_eq!(gap_target(f64::NAN, 10.), 0.);
+        assert_eq!(gap_target(f64::INFINITY, 10.), 0.);
+
+        // 2. gap_width_key never collides NaN with 0.0 and never saturates 1e39 to i64::MAX.
+        assert_eq!(gap_width_key(0.), 0);
+        assert_eq!(gap_width_key(f64::NAN), i64::MIN);
+        assert_ne!(gap_width_key(f64::NAN), gap_width_key(0.));
+        assert_eq!(gap_width_key(1e39), i64::MIN);
+        assert_ne!(gap_width_key(1e39), i64::MAX);
+        assert_eq!(gap_width_key(f64::INFINITY), i64::MIN);
+
+        // 3. gap_passes_gate fails closed on non-finite bounds.
+        assert!(!gap_passes_gate(f64::INFINITY, 10.));
+        assert!(!gap_passes_gate(10., f64::NEG_INFINITY));
+        assert!(!gap_passes_gate(f64::NAN, 10.));
+
+        // 4. margin_target_promoted rejects negative padding/offset and non-finite inputs.
+        assert!(!margin_target_promoted(1., -10.));
+        assert!(!margin_target_promoted(-1., 10.));
+        assert!(!margin_target_promoted(f64::INFINITY, 10.));
+        assert!(!margin_target_promoted(10., f32::NEG_INFINITY));
+        assert!(!margin_target_promoted(f64::NAN, 10.));
+
+        // 5. quantize_biased fails closed on non-finite inputs and overflow.
+        assert_eq!(quantize_biased(f64::NAN, 1.), 0.);
+        assert_eq!(quantize_biased(f64::INFINITY, 1.), 0.);
+        assert_eq!(quantize_biased(f64::MAX, f64::MAX), 0.);
     }
 }

@@ -1911,15 +1911,32 @@ pub(super) fn import_sketch_parts_with_role(
     }
 
     let mut sketch_datasets = imported_sketch_datasets;
+    let mut font_sources = BTreeMap::new();
+    foreign_sets::restore_kernel_roundtrip_metadata(
+        document,
+        &doc.pages,
+        &importer.nodes,
+        &importer.uuids,
+        &mut sketch_containers,
+        &mut font_sources,
+    );
     if let Some(font_metadata) = doc.design_system.take() {
         sketch_datasets.extend(font_metadata.sketch_datasets.clone());
         sketch_containers.extend(font_metadata.sketch_containers);
+        for (id, source) in font_metadata.font_sources {
+            font_sources.entry(id).or_insert(source);
+        }
     }
-    if !styles.is_empty() || !sketch_containers.is_empty() || !sketch_datasets.is_empty() {
+    if !styles.is_empty()
+        || !sketch_containers.is_empty()
+        || !sketch_datasets.is_empty()
+        || !font_sources.is_empty()
+    {
         doc.design_system = Some(crate::design_system::DesignSystem {
             styles,
             sketch_containers,
             sketch_datasets,
+            font_sources,
             ..Default::default()
         });
     }
