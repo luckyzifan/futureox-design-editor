@@ -140,9 +140,34 @@ export function PrintDialog({
     setNumericDrafts(pageSetupNumericDrafts(next))
   }, [])
   const updateSetup = useCallback((patch: Partial<PageSetupConfig>) => {
-    applySetup(normalizePageSetup({ ...setup, ...patch }))
+    const next = normalizePageSetup({ ...setup, ...patch })
+    const nextDrafts = pageSetupNumericDrafts(next)
+    const touchedKeys = new Set<string>()
+    if ('customWidthMm' in patch || ('paperSize' in patch && patch.paperSize !== setup.paperSize)) touchedKeys.add('customWidthMm')
+    if ('customHeightMm' in patch || ('paperSize' in patch && patch.paperSize !== setup.paperSize)) touchedKeys.add('customHeightMm')
+    if ('scalePercent' in patch || ('scaleMode' in patch && patch.scaleMode !== setup.scaleMode)) touchedKeys.add('scalePercent')
+    if ('marginsMm' in patch || ('marginPreset' in patch && patch.marginPreset !== setup.marginPreset)) {
+      touchedKeys.add('margin-top')
+      touchedKeys.add('margin-right')
+      touchedKeys.add('margin-bottom')
+      touchedKeys.add('margin-left')
+    }
+    if (next.customWidthMm !== setup.customWidthMm) touchedKeys.add('customWidthMm')
+    if (next.customHeightMm !== setup.customHeightMm) touchedKeys.add('customHeightMm')
+    if (next.scalePercent !== setup.scalePercent) touchedKeys.add('scalePercent')
+    for (const edge of ['top', 'right', 'bottom', 'left'] as const) {
+      if (next.marginsMm[edge] !== setup.marginsMm[edge]) touchedKeys.add(`margin-${edge}`)
+    }
+    setSetup(next)
+    if (touchedKeys.size > 0) {
+      setNumericDrafts(prev => {
+        const updated = { ...prev }
+        for (const key of touchedKeys) updated[key] = nextDrafts[key]
+        return updated
+      })
+    }
     setStatus('')
-  }, [applySetup, setup])
+  }, [setup])
   const collectDraftSetup = (): PageSetupConfig => {
     const valueOf = (key: string, fallback: number) => {
       const draft = numericDrafts[key]
@@ -171,19 +196,27 @@ export function PrintDialog({
   }
 
   const commitNumericDraft = (
-    _key: string,
+    key: string,
     raw: string,
     apply: (value: number, current: PageSetupConfig) => Partial<PageSetupConfig>,
-    _read: (next: PageSetupConfig) => number,
+    read: (next: PageSetupConfig) => number,
   ) => {
     const trimmed = raw.trim()
     const value = trimmed === '' ? NaN : Number(trimmed)
     if (!Number.isFinite(value)) {
-      setNumericDrafts(pageSetupNumericDrafts(setup))
+      setNumericDrafts(prev => ({ ...prev, [key]: String(read(setup)) }))
       return
     }
     const next = normalizePageSetup({ ...setup, ...apply(value, setup) })
-    applySetup(next)
+    const nextDrafts = pageSetupNumericDrafts(next)
+    setSetup(next)
+    setNumericDrafts(prev => {
+      const updated = { ...prev, [key]: nextDrafts[key] ?? String(read(next)) }
+      for (const edge of ['top', 'right', 'bottom', 'left'] as const) {
+        if (next.marginsMm[edge] !== setup.marginsMm[edge]) updated[`margin-${edge}`] = nextDrafts[`margin-${edge}`]
+      }
+      return updated
+    })
     setStatus('')
   }
   const numericKeyDown = (commit: (raw: string) => void) => (event: ReactKeyboardEvent<HTMLInputElement>) => {
@@ -471,7 +504,7 @@ export function PrintDialog({
       className="modal-backdrop"
       onPointerDown={event => {
         event.stopPropagation()
-        if (event.target === event.currentTarget) closeDialog()
+        if (event.target === event.currentTarget && event.button === 0 && event.isPrimary !== false) closeDialog()
       }}
     >
       <section

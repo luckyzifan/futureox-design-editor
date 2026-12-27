@@ -3,6 +3,7 @@ import { BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronsDownUp, Chevr
 import type { DesktopSession } from './desktop-session'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import type { Editor } from './engine'
+import { useEditorReadOnly } from './editor-selectors'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import { editableOwnsKeyboard, modalOwnsKeyboard } from './modal-keyboard'
 import { paintRowOwnsKeyboard } from './paint-row-keyboard'
@@ -125,6 +126,16 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
   titleBar?: boolean
 }) {
   const tabs = useSyncExternalStore(session.subscribeTabs, session.tabsSnapshot)
+  const editorReadOnly = useEditorReadOnly(editor)
+  const subscribeEditorGuard = useMemo(
+    () => (editor?.subscribe ? editor.subscribe : () => () => {}),
+    [editor],
+  )
+  useSyncExternalStore(
+    subscribeEditorGuard,
+    () => (editor ? `${editor.state.busy ? 1 : 0}:${editor.interactionActive ? 1 : 0}` : ''),
+    () => '',
+  )
   const { locale } = useInterfacePreferences()
   const en = locale === 'en'
   const [busy, setBusy] = useState(false)
@@ -204,17 +215,21 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
       setCompactOpen(false)
     }
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return
       if (event.key !== 'Escape') return
       event.preventDefault()
       event.stopPropagation()
       setCompactOpen(false)
       compactTrigger.current?.focus({ preventScroll: true })
     }
+    const onBlur = () => setCompactOpen(false)
     document.addEventListener('pointerdown', onPointerDown, true)
     window.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('blur', onBlur)
     return () => {
       document.removeEventListener('pointerdown', onPointerDown, true)
       window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('blur', onBlur)
     }
   }, [sidebar, expanded, compactOpen])
   useEffect(() => {
@@ -246,12 +261,17 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
   useEffect(() => {
     if (pendingRename.current === activeId) {
       pendingRename.current = null
-      if (editor && !editor.state.busy && !editor.interactionActive && commitPendingEdits(editor)) rename(activeId)
+      if (editor && !editor.readOnly && !editor.state.busy && !editor.interactionActive && commitPendingEdits(editor)) rename(activeId)
       else rename(undefined)
       return
     }
     rename(undefined)
   }, [activeId, editor])
+  useEffect(() => {
+    if (!editorReadOnly) return
+    pendingRename.current = null
+    rename(undefined)
+  }, [editorReadOnly])
   const drag = useRef<string | null>(null)
   // Each layout keeps its own order. Reordering the Sketch document list does not rearrange Figma's tab strip.
   const orders = sidebar ? sketchOrders : figmaOrders
@@ -470,7 +490,7 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
   const menuSource = menuTab ? session.sourceNameFor?.(menuTab.id) : undefined
   function beginRename(id: string) {
     setMenu(null)
-    if (!editor || busyRef.current || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
+    if (!editor || editor.readOnly || busyRef.current || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
     if (id === activeId) { rename(id); return }
     pendingRename.current = id
     void activateDocument(id).then(ok => { if (!ok) pendingRename.current = null })
@@ -551,12 +571,13 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
   }
   async function revertToSaved(id: string) {
     setMenu(null)
-    if (busyRef.current) return
+    if (busyRef.current || editor?.readOnly || editor?.state.busy || editor?.interactionActive) return
     await open(async () => {
       if (id !== activeId) {
         const switched = await switchToTab(id)
         if (!switched) return false
       }
+      if (editor?.readOnly || editor?.state.busy || editor?.interactionActive) return false
       return session.revert()
     })
   }
@@ -601,6 +622,7 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
         title={activeCompactTab ? tabTooltip(activeCompactTab, !!activeCompactTab.dirty) : undefined}
         onClick={() => setCompactOpen(value => !value)}
         onKeyDown={event => {
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return
           if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Enter' && event.key !== ' ') return
           event.preventDefault(); event.stopPropagation()
           setCompactOpen(true)
@@ -611,6 +633,7 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
       </button>
       {compactOpen && <div ref={compactMenu} className="sketch-document-compact-menu" role="listbox" aria-label={docsLabel}
         onKeyDown={event => {
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return
           if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return
           const options = [...(compactMenu.current?.querySelectorAll<HTMLElement>('[role="option"]:not(:disabled)') ?? [])]
           if (!options.length) return
@@ -678,7 +701,7 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
       hidden={sidebar && !expanded}>
       {shown.map(tab => {
         const selected = tab.id === activeId && !newDocumentTab?.selected && !homeSelected
-        const canRename = selected && !!editor && !editor.state.busy && !editor.interactionActive && !busy
+        const canRename = selected && !!editor && !editorReadOnly && !editor.readOnly && !editor.state.busy && !editor.interactionActive && !busy
         const meta = tabMetadata(tab)
         const TabKindIcon = tabKindIcon(meta.kind)
         return <div key={tab.id} className={selected ? 'workspace-tab active' : 'workspace-tab'}
@@ -726,7 +749,7 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
             orders.set(session, ids)
             setOrder(ids)
           }}>
-          {editor && selected && renaming === tab.id
+          {editor && !editorReadOnly && !editor.readOnly && selected && renaming === tab.id
             ? <span className="sketch-document-rename"
                 onBlur={(event) => {
                   const finishRename = () => { if (commitPendingEdits(editor)) rename(undefined) }
@@ -796,12 +819,13 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
       {closedTabs.length > 0 && <button type="button" role="menuitem" data-menu-command="reopen-closed-tab" disabled={busy}
         onClick={() => { setMenu(null); void reopenClosedTab() }}>{en ? 'Reopen closed tab' : '重新打开已关闭标签页'}</button>}
       <button type="button" role="menuitem" data-menu-command="rename-tab"
-        disabled={!editor || busy || editor.state.busy || editor.interactionActive}
+        disabled={!editor || editorReadOnly || editor.readOnly || busy || editor.state.busy || editor.interactionActive}
         onClick={() => beginRename(menuTab.id)}>{en ? 'Rename' : '重命名'}</button>
       <button type="button" role="menuitem" data-menu-command="duplicate-document"
         disabled={!editor || busy || editor.state.busy || editor.interactionActive}
         onClick={() => void duplicateTab(menuTab.id)}>{en ? 'Duplicate document' : '复制文档'}</button>
-      {menuSource && <button type="button" role="menuitem" data-menu-command="revert-source" disabled={busy}
+      {menuSource && <button type="button" role="menuitem" data-menu-command="revert-source"
+        disabled={busy || editorReadOnly || !!editor?.readOnly || !!editor?.state.busy || !!editor?.interactionActive}
         onClick={() => void revertToSaved(menuTab.id)}>{en ? 'Revert to Saved' : '恢复到上次保存的版本'}</button>}
       {menuSource && <button type="button" role="menuitem" data-menu-command="reveal-source" disabled={busy}
         onClick={() => void revealSource(menuTab.id)}>{revealSourceLabel(shortcutPlatform(), en)}</button>}

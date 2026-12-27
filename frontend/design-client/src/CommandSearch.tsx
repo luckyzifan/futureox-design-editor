@@ -10,8 +10,9 @@ import { closeCommandSearch, commandSearchInitialQuery, commandSearchReplacement
 import { desktopBridge } from './desktop'
 import { acceptedDeclaredPlugins, PLUGIN_HOST_EDITOR_TYPES, pluginMatchesLayout, type DeclaredPlugin } from './plugins/catalog'
 import type { Editor } from './engine'
+import { useEditorReadOnly } from './editor-selectors'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
-import { useModalOwnership, wrapModalTabFocus } from './modal-keyboard'
+import { useModalEscape, useModalOwnership, wrapModalTabFocus } from './modal-keyboard'
 import { hasPendingEdits } from './pending-edits'
 import { beginComponentDrag, endComponentDrag } from './component-drag'
 import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
@@ -84,13 +85,14 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
     const off = host?.onChanged?.(refresh)
     return () => { alive = false; off?.() }
   }, [inserting, uiMode])
+  const readOnly = useEditorReadOnly(editor)
   const revision = useSyncExternalStore(editor.subscribe, () => [
     editor.sessionGeneration, editor.state.version, editor.state.selection.join('\n'), editor.state.tool, editor.state.page,
-    editor.state.busy, editor.interactionActive, editor.canUndo, editor.canRedo,
+    editor.state.busy, editor.interactionActive, editor.canUndo, editor.canRedo, editor.readOnly,
   ].join('|'), () => '')
   const context = useMemo(() => ({ profile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, figmaDraw: uiMode === 'figma' && figmaDraw, figmaDev: uiMode === 'figma' && figmaDev, profileExplicit: profileMode !== 'follow-layout' }), [profile, profileMode, uiMode, figmaDraw, figmaDev])
   const entries = useMemo(() => inserting ? quickInsertEntries(editor, locale) : commandSearchEntries(editor, context, locale, { plugins }),
-    [editor, context, locale, revision, inserting, plugins, sketchCommandBarHideNested])
+    [editor, context, locale, revision, readOnly, inserting, plugins, sketchCommandBarHideNested])
   const hideDisabledInFigma = uiMode === 'figma' && !inserting && !query.trim()
   const showTabs = !inserting && uiMode === 'figma'
   const visiblePool = useMemo(() => hideDisabledInFigma ? entries.filter(entry => !entry.disabled) : entries, [entries, hideDisabledInFigma])
@@ -133,7 +135,15 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
     const next = position < 0 ? 0 : (position + direction + enabledIndices.length) % enabledIndices.length
     setActive(enabledIndices[next])
   }
+  const closeFilter = () => {
+    setFilterOpen(false)
+    input.current?.focus()
+  }
   useModalOwnership(dialog, input, commandSearchReturnTarget())
+  useModalEscape(true, () => {
+    if (filterOpen) closeFilter()
+    else closeCommandSearch()
+  })
   useEffect(() => {
     if (!filterOpen) return
     filterMenu.current?.querySelector<HTMLButtonElement>('button')?.focus()
@@ -143,13 +153,14 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
       if (filterMenu.current?.contains(target) || filterTrigger.current?.contains(target)) return
       setFilterOpen(false)
     }
+    const onBlur = () => setFilterOpen(false)
     document.addEventListener('pointerdown', onPointerDown, true)
-    return () => document.removeEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('blur', onBlur)
+    }
   }, [filterOpen])
-  const closeFilter = () => {
-    setFilterOpen(false)
-    input.current?.focus()
-  }
   const chooseGroup = (next: string | null) => {
     // Switching a group narrows the same query; it never discards typed words.
     setGroup(next); setActive(0); closeFilter()
@@ -185,13 +196,19 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
   const swapModifier = (event: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) =>
     inserting && !event.metaKey && !event.shiftKey &&
     (context.platform === 'mac' ? event.altKey && !event.ctrlKey : event.ctrlKey && !event.altKey)
-  return <div className="command-search-backdrop" data-ui-mode={uiMode} onPointerDown={event => {
-    if (event.target !== event.currentTarget) return
-    event.preventDefault()
-    // A backdrop click dismisses only the innermost layer.
-    if (filterOpen) closeFilter()
-    else closeCommandSearch()
-  }}>
+  return <div className="command-search-backdrop" data-ui-mode={uiMode}
+    onPointerDownCapture={event => {
+      if (event.target !== event.currentTarget) return
+      event.stopPropagation()
+      event.preventDefault()
+      if (event.button !== 0 || event.isPrimary === false) return
+      // A backdrop click dismisses only the innermost layer.
+      if (filterOpen) closeFilter()
+      else closeCommandSearch()
+    }}
+    onPointerDown={event => {
+      event.stopPropagation()
+    }}>
     <section ref={dialog} className="command-search-dialog" data-ui-mode={uiMode} data-command-group={group ?? undefined}
       data-has-preview={uiMode === 'sketch' && selected?.asset ? 'true' : undefined}
       role="dialog" aria-modal="true" aria-labelledby={`${listId}-title`} tabIndex={-1}
@@ -294,6 +311,7 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
           return
         }
         if (event.key === 'Home' || event.key === 'End') {
+          if (event.target === input.current || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return
           event.preventDefault()
           moveActive(event.key === 'Home' ? 'home' : 'end')
           return
@@ -322,6 +340,7 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
       </header>
       {!inserting && filterOpen && <div ref={filterMenu} className="command-search-filter-menu" role="menu" aria-label={text.resultGroup}
         onKeyDown={event => {
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return
           if (event.key !== 'Escape') return
           event.preventDefault(); event.stopPropagation(); closeFilter()
         }}>
@@ -499,6 +518,13 @@ function CommandSearchOptions({ listId, label, doc, editor, query, entries, acti
   onHover(event: ReactMouseEvent<HTMLButtonElement>, entryIndex: number): void
 }) {
   const listRef = useRef<HTMLDivElement>(null)
+  const draggingComponentRef = useRef(false)
+  useEffect(() => () => {
+    if (draggingComponentRef.current) {
+      draggingComponentRef.current = false
+      endComponentDrag()
+    }
+  }, [])
   const [scrollTop, setScrollTop] = useState(0)
   const [viewport, setViewport] = useState(360)
   const virtualized = entries.length > COMMAND_VIRTUALIZE_AFTER
@@ -586,10 +612,16 @@ function CommandSearchOptions({ listId, label, doc, editor, query, entries, acti
           onDragStart={event => {
             if (entry.action.kind !== 'insert-component' || !event.dataTransfer) return
             beginComponentDrag(editor, entry.action.id)
+            draggingComponentRef.current = true
             event.dataTransfer.setData('application/x-forma-component', entry.action.id)
             event.dataTransfer.effectAllowed = 'copy'
           }}
-          onDragEnd={() => { if (entry.action.kind === 'insert-component') endComponentDrag() }}
+          onDragEnd={() => {
+            if (entry.action.kind === 'insert-component') {
+              draggingComponentRef.current = false
+              endComponentDrag()
+            }
+          }}
           onClick={event => onActivate(entry, event)}
           style={virtualized ? { height: rowHeight(entry) } : undefined}>
           <CommandSearchThumb doc={doc} entry={entry} />

@@ -1,6 +1,7 @@
 import { SketchSelect } from './SketchSelect'
 import { ChevronDown, ChevronRight, ChevronUp, Minus, Plus, RotateCcw, Trash2 } from 'lucide-react'
 import { Fragment, type ReactNode } from 'react'
+import { isProtectedPage } from './fig-document'
 import { isEffectivelyLocked } from './layer-lock'
 import { sketchInspectorCollapseStore, useSketchInspectorCollapseMap } from './sketch-inspector-collapse'
 import { AppSelect } from './AppSelect'
@@ -379,6 +380,7 @@ export function SketchStyleSections({
   }
 
   const addBlurKind = (kind: typeof SKETCH_BLUR_ADD_KINDS[number]) => {
+    if (editor.readOnly || layerLocked || isProtectedPage(doc, pageId ?? editor.state.page) || editor.state.busy || editor.interactionActive) return
     if (n.effects.length >= resourceLimits().maxEffectsPerLayer || !canAddSketchEffect(kind, n.effects, n)) return
     const added = kind === 'glass' ? createGlassEffect('sketch') : effect(kind)
     if (kind === 'background-blur') added.sketchBackdrop = true
@@ -393,6 +395,7 @@ export function SketchStyleSections({
         document.schemaVersion = 18
       target.effects.push(added)
     }, '添加效果')
+    if (!editor.state.doc.nodes[n.id]?.effects.some(item => item.id === added.id)) return
     if (added.glass) setGlassToOpen(added.id)
     else if (nativeBlurSettings(kind)) setBlurToOpen(added.id)
   }
@@ -709,8 +712,9 @@ export function SketchStyleSections({
                 ]}
                 onChange={value => {
                   if (value === 'fade') {
+                    if (editor.readOnly || layerLocked || isProtectedPage(doc, pageId ?? editor.state.page) || editor.state.busy || editor.interactionActive) return
                     update(target => { target.sketchFade = defaultSketchFade() }, '添加渐隐')
-                    editor.set({ sketchFadeEdit: { id: n.id, stop: 0 } })
+                    if (editor.state.doc.nodes[n.id]?.sketchFade) editor.set({ sketchFadeEdit: { id: n.id, stop: 0 } })
                   } else if (value === 'tint') {
                     addTint()
                   } else if (value) {

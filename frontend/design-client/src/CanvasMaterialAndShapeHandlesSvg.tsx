@@ -25,6 +25,7 @@ import {
 import { shapeParameters, type Drag, type GradientStopKeyboardTarget } from './canvas-types'
 import { concentricParentRadius } from './concentric-parent'
 import type { Editor, EditorState } from './engine'
+import { useEditorReadOnly } from './editor-selectors'
 import { apply, inverse, matrixString, regularShapeCountHandlePoint, type ParentMap } from './geometry'
 import { gradientCanvasEditing, selectGradientCanvasMeshPoint, selectGradientCanvasStop, type gradientCanvasEdit } from './gradient-canvas-edit'
 import { reconcilePaintRowBindings } from './paint-row-clipboard'
@@ -102,6 +103,9 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
 }) {
   const ox = origin?.x ?? 0, oy = origin?.y ?? 0
   const displayMatrix = (m: Matrix) => rebaseMatrix(m, ox, oy)
+  const readOnly = useEditorReadOnly(editor)
+  const editBlocked = () => readOnly || editor.readOnly || state.busy || editor.state.busy || editor.interactionActive
+  const canSelectHandle = (event: React.PointerEvent) => event.button === 0 && event.isPrimary !== false && !editBlocked()
   // One parent index per render, however many layers draw the guide; the editor
   // keeps it with the published snapshot.
   let chromeParents: ParentMap | undefined
@@ -320,14 +324,21 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
                 ? worldPoint({ x: blurCenter.x + blurAcross.x, y: blurCenter.y + blurAcross.y })
                 : { x: a.x, y: a.y }
               const addStop = (event: React.PointerEvent<SVGLineElement>) => {
-                if (event.button !== 0 || editor.interactionActive) return
+                if (event.button !== 0 || event.isPrimary === false || editBlocked() || !selected[0] || blurEffectIndex === undefined) return
                 event.stopPropagation()
-                const local = apply(inverse(selected[0].matrix), world(event))
+                let inv: Matrix
+                try {
+                  inv = inverse(selected[0].matrix)
+                } catch {
+                  return
+                }
+                const local = apply(inv, world(event))
+                if (!Number.isFinite(local.x) || !Number.isFinite(local.y)) return
                 let index: number | undefined
                 editor.updateProperties(
                   [n.id],
                   (node) => {
-                    const current = node.effects[blurEffectIndex!]
+                    const current = node.effects[blurEffectIndex]
                     const ramp = current?.gradientBlur
                     if (current?.id === activeBlur.id && ramp?.sketch)
                       index = insertBlurStop(ramp.sketch.stops, blurStopOffset(ramp, local))
@@ -400,7 +411,7 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
                         strokeWidth={1 / zoom}
                         style={{ cursor: 'move' }}
                         onPointerDown={(event) => {
-                          onSelectBlurStop?.(index)
+                          if (canSelectHandle(event)) onSelectBlurStop?.(index)
                           beginMaterial(event, 'blurStop', blurEffectIndex, '调整模糊停靠点')
                           const active = ownedParameterDrag(event)
                           if (active) active.blurStop = index
@@ -422,8 +433,10 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
                       strokeWidth={1 / zoom}
                       style={{ cursor: 'crosshair' }}
                       onPointerDown={(event) => {
-                        const edge = stops?.findIndex((stop) => stop.offset === (endpoint === 'start' ? 0 : 1)) ?? -1
-                        if (edge >= 0) onSelectBlurStop?.(edge)
+                        if (canSelectHandle(event)) {
+                          const edge = stops?.findIndex((stop) => stop.offset === (endpoint === 'start' ? 0 : 1)) ?? -1
+                          if (edge >= 0) onSelectBlurStop?.(edge)
+                        }
                         beginMaterial(event, 'blurEndpoint', blurEffectIndex, '调整模糊端点')
                         const active = ownedParameterDrag(event)
                         if (active) active.blurEndpoint = endpoint
@@ -500,6 +513,7 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
                       ? undefined
                       : (event) => {
                           event.stopPropagation()
+                          if (event.button !== 0 || editBlocked()) return
                           const single = event.metaKey || event.ctrlKey
                           toggleSketchCornerMaxRadius(editor, [n.id], single ? (index as CornerIndex) : undefined)
                         }
@@ -574,7 +588,7 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
                       data-selected={gradientEdit?.selectedMeshPoint === index || undefined}
                       style={{ cursor: 'move' }}
                       onPointerDown={(event) => {
-                        selectGradientCanvasMeshPoint(index)
+                        if (canSelectHandle(event)) selectGradientCanvasMeshPoint(index)
                         beginMaterial(event, 'meshPoint', index, '调整网格渐变', gradient.index, undefined, gradient.channel)
                       }}
                     >
@@ -598,9 +612,16 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
               return points.length ? `M ${points.map(point => `${point.x} ${point.y}`).join(' L ')} Z` : ''
             })() : null
             const addStop = (event: React.PointerEvent<SVGElement>) => {
-              if (event.button !== 0 || editor.interactionActive) return
+              if (event.button !== 0 || event.isPrimary === false || editBlocked() || !chromeSelected[0]) return
               event.stopPropagation()
-              const local = apply(inverse(chromeSelected[0].matrix), world(event))
+              let inv: Matrix
+              try {
+                inv = inverse(chromeSelected[0].matrix)
+              } catch {
+                return
+              }
+              const local = apply(inv, world(event))
+              if (!Number.isFinite(local.x) || !Number.isFinite(local.y)) return
               const offset = gradientOffsetAtLocal(
                 n.width, n.height, gradient.paint.angle, gradient.paint.kind, gradient.paint.transform, local,
               )
@@ -710,7 +731,7 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
                       strokeWidth={1 / zoom}
                       style={{ cursor: 'pointer' }}
                       onPointerDown={(event) => {
-                        selectGradientCanvasStop(stopIndex)
+                        if (canSelectHandle(event)) selectGradientCanvasStop(stopIndex)
                         beginMaterial(event, 'gradientStop', undefined, '调整渐变色标', gradient.index, stopIndex, gradient.channel)
                       }}
                     >
@@ -842,6 +863,7 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
                       ? undefined
                       : (event) => {
                           event.stopPropagation()
+                          if (event.button !== 0 || editBlocked()) return
                           const single = event.metaKey || event.ctrlKey
                           toggleSketchCornerMaxRadius(editor, cornerIds, single ? (index as CornerIndex) : undefined)
                         }

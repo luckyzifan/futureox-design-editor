@@ -371,10 +371,10 @@ export function MeshGradientEditor({
   const occupied = () => editingBlocked() || !!editorRef.current?.interactionActive || !!draggingRef.current
   // A numeric scrub already owns an editor transaction. Typed values and
   // button commands must never join a different tool's transaction.
-  const numberEdit = (apply: (value: number) => void) => ({
+  const numberEdit = (apply: (value: number, fromScrub?: boolean) => void) => ({
     disabled: blocked,
-    onChange: (value: number) => { if (!occupied()) apply(value) },
-    onScrubChange: (value: number) => { if (!editingBlocked() && !draggingRef.current) apply(value) },
+    onChange: (value: number) => { if (!occupied()) apply(value, false) },
+    onScrubChange: (value: number) => { if (!editingBlocked() && !draggingRef.current) apply(value, true) },
   })
 
   const patchPoint = (source: MeshGradient, index: number, patch: Partial<MeshGradient['points'][number]>): MeshGradient => ({
@@ -382,8 +382,8 @@ export function MeshGradientEditor({
     points: source.points.map((pt, i) => (i === index ? { ...pt, ...patch } : pt)),
   })
 
-  const updatePoint = (index: number, patch: Partial<MeshGradient['points'][number]>) => {
-    if (editingBlocked()) return
+  const updatePoint = (index: number, patch: Partial<MeshGradient['points'][number]>, allowActiveInteraction = false) => {
+    if (allowActiveInteraction ? (editingBlocked() || !!draggingRef.current) : occupied()) return
     setChosenPreset(null)
     onChange(patchPoint(mesh, index, patch))
   }
@@ -710,21 +710,21 @@ export function MeshGradientEditor({
           value={Math.round(activePoint.x * 1000) / 10}
           min={MESH_COORDINATE_MIN * 100}
           max={MESH_COORDINATE_MAX * 100}
-          {...numberEdit(v => updatePoint(activeIdx, { x: Math.round(v * 10) / 1000 }))}
+          {...numberEdit((v, fromScrub) => updatePoint(activeIdx, { x: Math.round(v * 10) / 1000 }, fromScrub))}
         />
         <NumberField
           label={tr('顶点 Y %')}
           value={Math.round(activePoint.y * 1000) / 10}
           min={MESH_COORDINATE_MIN * 100}
           max={MESH_COORDINATE_MAX * 100}
-          {...numberEdit(v => updatePoint(activeIdx, { y: Math.round(v * 10) / 1000 }))}
+          {...numberEdit((v, fromScrub) => updatePoint(activeIdx, { y: Math.round(v * 10) / 1000 }, fromScrub))}
         />
         <NumberField
           label={tr('顶点不透明度 %')}
           value={Math.round((activePoint.opacity ?? 1) * 100)}
           min={0}
           max={100}
-          {...numberEdit(v => updatePoint(activeIdx, { opacity: Math.max(0, Math.min(1, v / 100)) }))}
+          {...numberEdit((v, fromScrub) => updatePoint(activeIdx, { opacity: Math.max(0, Math.min(1, v / 100)) }, fromScrub))}
         />
       </div>
     </div>

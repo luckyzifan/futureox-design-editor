@@ -4,7 +4,7 @@ import { editableOwnsKeyboard, modalOwnsKeyboard } from './modal-keyboard'
 import { useSyncExternalStore, useCallback, useEffect, useRef, useState } from 'react'
 import { cloneValue } from './draft'
 import type { Editor } from './engine'
-import { allParents, networkD } from './geometry'
+import { networkD } from './geometry'
 import type { DesignDocument, Point } from './model'
 import {
   shapeRegionLabel,
@@ -61,6 +61,11 @@ export function ShapeBuilderCanvasOverlay(props: ShapeBuilderCanvasProps) {
 function EditableShapeBuilder({ editor, view, size, spaceHeld = false, transport }: ShapeBuilderCanvasProps) {
   const { tr, locale } = useProfessionalDialogText()
   const en = locale === 'en'
+  const editorBusy = useSyncExternalStore(
+    editor.subscribe,
+    () => editor.state.busy || editor.interactionActive,
+    () => false,
+  )
   const svgRef = useRef<SVGSVGElement>(null)
   const sessionRef = useRef<ReturnType<typeof createShapeBuilderSession> | null>(null)
   if (!sessionRef.current) {
@@ -236,7 +241,7 @@ function EditableShapeBuilder({ editor, view, size, spaceHeld = false, transport
   }, [])
 
   const undoSessionStep = useCallback(() => {
-    if (sessionStepsRef.current <= 0 || !editor.canUndo) return
+    if (editor.readOnly || editor.interactionActive || editor.state.busy || sessionStepsRef.current <= 0 || !editor.canUndo) return
     sessionRef.current?.cancel()
     cancelActiveSweep()
     setHoverId(null)
@@ -257,7 +262,7 @@ function EditableShapeBuilder({ editor, view, size, spaceHeld = false, transport
   }, [editor, cancelActiveSweep])
 
   const redoSessionStep = useCallback(() => {
-    if (sessionRedoRef.current <= 0 || !editor.canRedo) return
+    if (editor.readOnly || editor.interactionActive || editor.state.busy || sessionRedoRef.current <= 0 || !editor.canRedo) return
     sessionRef.current?.cancel()
     cancelActiveSweep()
     setHoverId(null)
@@ -278,6 +283,7 @@ function EditableShapeBuilder({ editor, view, size, spaceHeld = false, transport
   }, [editor, cancelActiveSweep])
 
   const exitKeepWork = useCallback(() => {
+    if (editor.interactionActive || editor.state.busy) return
     sessionRef.current?.cancel()
     cancelActiveSweep()
     setHoverId(null)
@@ -285,6 +291,7 @@ function EditableShapeBuilder({ editor, view, size, spaceHeld = false, transport
   }, [editor, cancelActiveSweep])
 
   const revertAndExit = useCallback(() => {
+    if (editor.readOnly || editor.interactionActive || editor.state.busy) return
     sessionRef.current?.cancel()
     cancelActiveSweep()
     setHoverId(null)
@@ -310,6 +317,7 @@ function EditableShapeBuilder({ editor, view, size, spaceHeld = false, transport
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || editor.readOnly ||
+          editor.interactionActive || editor.state.busy ||
           editableOwnsKeyboard(e.target) || modalOwnsKeyboard(e.target)) return
       if (e.key === 'Alt') {
         setAltHeld(true)
@@ -459,23 +467,8 @@ function EditableShapeBuilder({ editor, view, size, spaceHeld = false, transport
         setError('请先结束当前编辑再应用形状构建')
         return
       }
-      const parents = allParents(beforeDoc)
-      const parent = parents.get(beforeIds[0])
-      const originSiblings = parent
-        ? (beforeDoc.nodes[parent]?.children ||
-            beforeDoc.pages.find((p) => p.id === parent)?.children)
-        : undefined
-      if (!parent || !originSiblings) {
-        clearComputing()
-        setError('形状构建需要同一容器中的图层')
-        return
-      }
-      const orderedOriginIds = [...beforeIds].sort(
-        (a, b) => originSiblings.indexOf(a) - originSiblings.indexOf(b),
-      )
-      const insertAt = Math.min(...orderedOriginIds.map((id) => originSiblings.indexOf(id)))
-      const finalNodes = applied.ids.map((id) => cloneValue(applied.doc.nodes[id])).filter(Boolean)
-      const targetSchema = applied.doc.schemaVersion
+      const nextDoc = cloneValue(applied.doc)
+      const finalIds = applied.ids.filter((id) => !!nextDoc.nodes[id])
       const label = mode === 'erase' ? '形状构建：删除区域' : '形状构建：合并区域'
 
       committingRef.current = true
@@ -484,24 +477,16 @@ function EditableShapeBuilder({ editor, view, size, spaceHeld = false, transport
         result = editor.change(
           label,
           (draft) => {
-            if (targetSchema > draft.schemaVersion) {
-              draft.schemaVersion = targetSchema
+            const targetRecord = draft as unknown as Record<string, unknown>
+            const sourceRecord = nextDoc as unknown as Record<string, unknown>
+            for (const key of Object.keys(targetRecord)) {
+              if (!Object.prototype.hasOwnProperty.call(sourceRecord, key)) {
+                delete targetRecord[key]
+              }
             }
-            const siblings =
-              draft.nodes[parent]?.children ||
-              draft.pages.find((p) => p.id === parent)?.children
-            if (!siblings) return
-            const keep = siblings.filter((id) => !orderedOriginIds.includes(id))
-            keep.splice(
-              Math.max(0, Math.min(insertAt, keep.length)),
-              0,
-              ...finalNodes.map((n) => n.id),
-            )
-            siblings.splice(0, siblings.length, ...keep)
-            for (const id of orderedOriginIds) delete draft.nodes[id]
-            for (const n of finalNodes) draft.nodes[n.id] = n
+            Object.assign(targetRecord, sourceRecord)
           },
-          finalNodes.map((n) => n.id),
+          finalIds,
         )
       } finally {
         committingRef.current = false
@@ -545,7 +530,7 @@ function EditableShapeBuilder({ editor, view, size, spaceHeld = false, transport
         height={size.height > 0 ? size.height : '100%'}
         aria-label={tr('可选择的形状区域')}
         onPointerDown={(e) => {
-          if (editor.readOnly || spaceHeld || computingRef.current || draggingRef.current || e.button !== 0 || !previewRef.current) return
+          if (editor.readOnly || editor.interactionActive || editor.state.busy || spaceHeld || computingRef.current || draggingRef.current || e.button !== 0 || e.isPrimary === false || !previewRef.current) return
           e.stopPropagation()
           e.preventDefault()
           const mode: ShapeBuilderMode = e.altKey ? 'erase' : 'merge'
@@ -707,7 +692,7 @@ function EditableShapeBuilder({ editor, view, size, spaceHeld = false, transport
         <button
           type="button"
           data-testid="shape-builder-cancel"
-          disabled={computing}
+          disabled={computing || editorBusy}
           onClick={revertAndExit}
         >
           {sessionSteps > 0 ? (en ? 'Revert' : '撤销修改') : tr('取消')}
@@ -716,7 +701,7 @@ function EditableShapeBuilder({ editor, view, size, spaceHeld = false, transport
           type="button"
           data-testid="shape-builder-commit"
           data-primary="true"
-          disabled={computing}
+          disabled={computing || editorBusy}
           onClick={exitKeepWork}
         >
           {tr('完成')} (Enter / Esc)

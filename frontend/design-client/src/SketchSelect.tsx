@@ -128,6 +128,8 @@ export function SketchSelect({
     onChange?.(event)
   }
   return <AppSelect
+    id={id}
+    name={name}
     className={className}
     ariaLabel={ariaLabel ?? title ?? name ?? ''}
     value={stringValue}

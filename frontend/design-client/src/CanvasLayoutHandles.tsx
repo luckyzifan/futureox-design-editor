@@ -50,7 +50,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
   const selectedGridChild = !!(id && n && !n.sizing?.absolute && gridParent?.layout?.mode === 'grid' && !gridParent.instanceOrigin && !gridParent.instance)
   const cancel=()=>{const a=active.current;const gd=activeGridDrag.current;const sd=activeGridSpanDrag.current;active.current=null;activeGridDrag.current=null;activeGridSpanDrag.current=null;setFeedback(null);setGridReadout(null);if((a&&a.session===editor.sessionGeneration&&a.page===editor.state.page)||(gd&&gd.session===editor.sessionGeneration&&gd.page===editor.state.page)||(sd&&sd.session===editor.sessionGeneration&&sd.page===editor.state.page))editor.cancel();a?.action.cancel()}
   useEffect(()=>{cancel();setInput(null);setHoverKey(null);setHoverDividerKey(null);setHoverEmptyCell(null)},[editor.sessionGeneration,panel.page,id,panel.tool,uiMode,devInspect,readOnly,panel.readOnly])
-  useEffect(()=>{const key=(e:KeyboardEvent)=>{if(!e.defaultPrevented&&!e.isComposing&&e.keyCode!==229&&e.key==='Escape'&&(active.current||activeGridDrag.current||activeGridSpanDrag.current||input)){e.preventDefault();e.stopImmediatePropagation();cancel();setInput(null)}};const blur=()=>{cancel();setHoverKey(null);setHoverDividerKey(null);setHoverEmptyCell(null)};window.addEventListener('keydown',key,true);window.addEventListener('blur',blur);return()=>{window.removeEventListener('keydown',key,true);window.removeEventListener('blur',blur)}},[editor,input])
+  useEffect(()=>{const key=(e:KeyboardEvent)=>{if(!e.defaultPrevented&&!e.isComposing&&e.keyCode!==229&&e.key==='Escape'&&(active.current||activeGridDrag.current||activeGridSpanDrag.current||input)){e.preventDefault();e.stopImmediatePropagation();cancel();setInput(null)}};const blur=()=>{cancel();setInput(null);setHoverKey(null);setHoverDividerKey(null);setHoverEmptyCell(null)};window.addEventListener('keydown',key,true);window.addEventListener('blur',blur);return()=>{window.removeEventListener('keydown',key,true);window.removeEventListener('blur',blur)}},[editor,input])
   useEffect(()=>{
     if(!input)return
     const outside=(e:PointerEvent)=>{
@@ -117,7 +117,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
           onPointerEnter={() => setHoverEmptyCell({ col: cell.col, row: cell.row })}
           onPointerLeave={() => setHoverEmptyCell(cur => cur?.col === cell.col && cur?.row === cell.row ? null : cur)}
           onPointerDown={e => {
-            if (e.button !== 0) return
+            if (e.button !== 0 || e.isPrimary === false || editor.readOnly || editor.interactionActive || editor.state.busy) return
             e.stopPropagation()
             const snapped: Sizing = {
               ...defaultSizing(),
@@ -143,14 +143,14 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
     })
   }
   const adjustChildGridSpan = (axis: 'col' | 'row', delta: 1 | -1) => {
-    if (!id || !childGridGeometry?.parentOverlay) return
+    if (!id || !childGridGeometry?.parentOverlay || editor.readOnly || editor.interactionActive || editor.state.busy) return
     const current = editor.state.doc.nodes[id]?.sizing
     const overlay = childGridGeometry.parentOverlay
     const maxSpan = axis === 'col' ? overlay.columns : Math.max(overlay.rows, 8)
     editor.update([id], { sizing: updateGridChildSpan(current, axis, delta, maxSpan) }, axis === 'col' ? '调整网格跨列' : '调整网格跨行')
   }
   const startGridSpanDrag = (e: React.PointerEvent, axis: 'col' | 'row') => {
-    if (!selectedGridChild || !childGridGeometry?.parentOverlay || !id || !n || !visible || n.locked || editor.readOnly || e.button !== 0 || editor.interactionActive || editor.state.busy) return
+    if (!selectedGridChild || !childGridGeometry?.parentOverlay || !id || !n || !visible || n.locked || editor.readOnly || e.button !== 0 || e.isPrimary === false || editor.interactionActive || editor.state.busy) return
     let inverseParent: Matrix
     try {
       inverseParent = inverse(childGridGeometry.parentMatrix)
@@ -264,6 +264,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
             onPointerDown={(e) => startGridSpanDrag(e, 'col')}
             onClick={() => { if (colSpan < maxCols && !shouldSuppressClick()) adjustChildGridSpan('col', 1) }}
             onKeyDown={(e) => {
+              if (e.defaultPrevented || e.nativeEvent.isComposing || e.keyCode === 229 || e.metaKey || e.ctrlKey || e.altKey) return
               if (e.key === 'ArrowLeft') { e.preventDefault(); adjustChildGridSpan('col', -1) }
               else if (e.key === 'ArrowRight') { e.preventDefault(); if (colSpan < maxCols) adjustChildGridSpan('col', 1) }
             }}
@@ -301,6 +302,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
             onPointerDown={(e) => startGridSpanDrag(e, 'row')}
             onClick={() => { if (rowSpan < maxRows && !shouldSuppressClick()) adjustChildGridSpan('row', 1) }}
             onKeyDown={(e) => {
+              if (e.defaultPrevented || e.nativeEvent.isComposing || e.keyCode === 229 || e.metaKey || e.ctrlKey || e.altKey) return
               if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') { e.preventDefault(); adjustChildGridSpan('row', -1) }
               else if (e.key === 'ArrowDown' || e.key === 'ArrowRight') { e.preventDefault(); adjustChildGridSpan('row', 1) }
             }}
@@ -366,7 +368,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
   const inputMin = inputProperty ? layoutGapMinimum(nodeLayout.mode, inputProperty, uiMode) : 0
   const point=(e:{clientX:number;clientY:number},camera=view)=>{const b=host.current!.getBoundingClientRect();return screenToWorld(camera,{x:e.clientX-b.left,y:e.clientY-b.top})}
   const start=(e:React.PointerEvent,h:LayoutHandle)=>{
-    if(e.button!==0)return
+    if(e.button!==0||e.isPrimary===false)return
     const action=utilityAction(editor,CanvasAction.layoutHandle);if(!visible||n.locked||editor.readOnly||editor.interactionActive||editor.state.busy){action.block(ActionReason.busy);return}
     let inv: Matrix
     let startPoint: Point
@@ -385,7 +387,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
     active.current={action,pointer:e.pointerId,session:editor.sessionGeneration,page:editor.state.page,id:nodeId,handle:h,layout:structuredClone(nodeLayout),bindings:n.bindings,inverse:inv,view:{...view},start:startPoint,moved:false}
   }
   const startGridDivider = (e: React.PointerEvent, divider: GridTrackDivider) => {
-    if (!layoutGeometry.grid || editor.readOnly || e.button !== 0 || editor.interactionActive || editor.state.busy) return
+    if (!layoutGeometry.grid || editor.readOnly || e.button !== 0 || e.isPrimary === false || editor.interactionActive || editor.state.busy) return
     let inv: Matrix
     let startPoint: Point
     try {
@@ -424,7 +426,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
   }
   const resetGridDividerPair = (divider: GridTrackDivider) => {
     const grid = layoutGeometry.grid
-    if (!grid) return
+    if (!grid || editor.readOnly || editor.interactionActive || editor.state.busy) return
     const tracksKey = divider.axis === 'col' ? 'gridColumns' : 'gridRows'
     const count = divider.axis === 'col' ? grid.columns : grid.rows
     const existing = nodeLayout[tracksKey]
@@ -620,9 +622,14 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
       const rowAnchor = { x: bottomLeft.x + 4, y: bottomLeft.y + 8 }
       const defaultCol = { mode: 'flex' as const, value: 1 }
       const defaultRow = nodeLayout.fillRows ? { mode: 'flex' as const, value: 1 } : { mode: 'hug' as const }
-      const updateGrid = (layout: AutoLayout, label: string) => editor.update([nodeId], { layout }, label)
-      const editGridTrack = (axis: 'col' | 'row', op: 'insert' | 'remove', index: number, label: string) =>
+      const updateGrid = (layout: AutoLayout, label: string) => {
+        if (editor.readOnly || editor.interactionActive || editor.state.busy) return
+        editor.update([nodeId], { layout }, label)
+      }
+      const editGridTrack = (axis: 'col' | 'row', op: 'insert' | 'remove', index: number, label: string) => {
+        if (editor.readOnly || editor.interactionActive || editor.state.busy) return
         editor.change(label, draft => { applyGridTrackEdit(draft, nodeId, axis, op, index, grid.rows) })
+      }
       return (
         <>
           <div

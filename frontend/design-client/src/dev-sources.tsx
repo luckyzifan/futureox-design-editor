@@ -1,4 +1,7 @@
+import { useSyncExternalStore } from 'react'
 import { assetLink } from './sketch-library-links'
+import { commitPendingEdits } from './pending-edits'
+import { owningPageId } from './protected-page-guard'
 import { readSketchNodeBinding } from './sketch-node-bindings'
 import { isSketchTextStyleOverridden } from './sketch-text-style'
 import { variantMembers, variantOwner } from './sketch-variants'
@@ -16,16 +19,27 @@ export function DevComponentSources({ editor, document, node, parents, en, onCop
   en: boolean
   onCopy: CopyPlain
 }) {
+  const navBusy = useSyncExternalStore(
+    editor.subscribe ?? (() => () => {}),
+    () => !!(editor.state?.busy || editor.interactionActive),
+    () => false,
+  )
   const sourceId = componentSourceId(document, node.id, parents)
   const sourceNode = sourceId ? document.nodes[sourceId] : undefined
   const targetId = sourceId ?? (node.component ? node.id : undefined)
   const family = targetId ? variantOwner(document, targetId, parents) : undefined
   const members = family?.componentSet ? variantMembers(document, family) : []
   if (!sourceNode && !node.component && !node.componentSet && !family) return null
-  const linked = sourceId ? assetLink(document, 'symbols', sourceId) : undefined
-  const symbolId = sourceNode?.id ?? ''
-  const libraryByMembership = Object.entries(document.designSystem?.libraries ?? {})
-    .find(([, library]) => library.componentIds.includes(symbolId) || Object.values(library.nodeMap).includes(symbolId))?.[0]
+  const symbolId = sourceNode?.id ?? targetId ?? family?.id ?? (node.componentSet ? node.id : '')
+  const linked = symbolId ? assetLink(document, 'symbols', symbolId) : undefined
+  const symbolPageId = symbolId ? owningPageId(document, symbolId, parents) : undefined
+  const libraryByMembership = symbolId
+    ? Object.entries(document.designSystem?.libraries ?? {}).find(([, library]) =>
+        (Array.isArray(library.componentIds) && library.componentIds.includes(symbolId)) ||
+        Object.values(library.nodeMap ?? {}).includes(symbolId) ||
+        (!!symbolPageId && library.pageId === symbolPageId),
+      )?.[0]
+    : undefined
   const libraryId = linked?.library ?? readSketchNodeBinding(document, sourceNode ?? node, 'sketchForeignLibraryID') ?? libraryByMembership
   const libraryName = libraryId
     ? document.designSystem?.libraries[libraryId]?.name ?? libraryId
@@ -53,7 +67,12 @@ export function DevComponentSources({ editor, document, node, parents, en, onCop
         <dd>{libraryName}</dd>
       </div>
     </dl>
-    {sourceNode && <button type="button" data-testid="dev-go-to-main" onClick={() => editor.goToMain(node.id)}>
+    {sourceNode && <button type="button" data-testid="dev-go-to-main"
+      disabled={navBusy}
+      onClick={() => {
+        if (editor.state?.busy || editor.interactionActive || !commitPendingEdits(editor)) return
+        editor.goToMain(node.id)
+      }}>
       {en ? 'Go to main component' : '跳转母版'}
     </button>}
     {(variants.length > 0 || ownVariants.length > 0) && <div data-testid="dev-variant-values">

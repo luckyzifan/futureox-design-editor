@@ -53,7 +53,7 @@ function firePointer(
   type: string,
   x: number,
   y: number,
-  options: { button?: number; buttons?: number; pointerId?: number; altKey?: boolean; shiftKey?: boolean } = {},
+  options: { button?: number; buttons?: number; pointerId?: number; isPrimary?: boolean; altKey?: boolean; shiftKey?: boolean } = {},
 ) {
   const event = new dom.window.MouseEvent(type, {
     bubbles: true,
@@ -67,7 +67,7 @@ function firePointer(
   })
   Object.defineProperties(event, {
     pointerId: { value: options.pointerId ?? 1 },
-    isPrimary: { value: (options.pointerId ?? 1) === 1 },
+    isPrimary: { value: options.isPrimary ?? true },
     pointerType: { value: 'mouse' },
   })
   target.dispatchEvent(event)
@@ -287,9 +287,9 @@ describe('#6522 Defect 2: ShapeBuilderCanvasOverlay pointerId/button, blur/Space
     // Secondary button (right click up with same pointerId=1, button=2) and second touch (pointerId=2, button=0)
     // MUST NOT end or commit the active sweep!
     await act(async () => {
-      firePointer(svg, 'pointerdown', 125, 50, { pointerId: 2, button: 0 })
-      firePointer(svg, 'pointermove', 125, 50, { pointerId: 2, button: 0 })
-      firePointer(svg, 'pointerup', 125, 50, { pointerId: 2, button: 0 })
+      firePointer(svg, 'pointerdown', 125, 50, { pointerId: 2, button: 0, isPrimary: false })
+      firePointer(svg, 'pointermove', 125, 50, { pointerId: 2, button: 0, isPrimary: false })
+      firePointer(svg, 'pointerup', 125, 50, { pointerId: 2, button: 0, isPrimary: false })
       firePointer(svg, 'pointerup', 25, 50, { pointerId: 1, button: 2 })
     })
     await flushMicrotasks()
