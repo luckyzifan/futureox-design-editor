@@ -436,9 +436,9 @@ export function SketchStyleSections({
     }, historyLabel)
   }
 
-  const primaryBlur = blurs[0]?.fx
   const blurLabel = (kind: Effect['kind']) =>
-    isMotionZoomBlur(kind) ? '运动和缩放模糊' :
+    kind === 'motion-blur' ? '运动模糊' :
+    kind === 'zoom-blur' ? '缩放模糊' :
     kind === 'gaussian-blur' || kind === 'blur' ? '图层模糊' :
     kind === 'background-blur' ? '背景模糊' : '玻璃'
 
@@ -483,8 +483,7 @@ export function SketchStyleSections({
               </button>
             }
           />
-          {openSections.tints && (
-            tintEntries.length ? tintEntries.map((tint, i) => (
+          {openSections.tints && tintEntries.length > 0 && tintEntries.map((tint, i) => (
               <StylePropertyRow
                 key={tint.id}
                 sketch
@@ -580,8 +579,8 @@ export function SketchStyleSections({
                   </label>
                 </div>
               </StylePropertyRow>
-            )) : <p className="muted">{en ? 'No tints' : '无色调'}</p>
-          )}
+            ))
+          }
         </section>
       )}
 
@@ -596,22 +595,22 @@ export function SketchStyleSections({
               aria-label={removeStacks ? (en ? 'Remove all shadows' : '移除全部阴影') : (en ? 'Add shadow' : '添加阴影')}
               title={removeStacks ? (en ? 'Remove all shadows' : '移除全部阴影') : (en ? 'Add shadow' : '添加阴影')}
               disabled={removeStacks ? !shadows.length : n.effects.length >= resourceLimits().maxEffectsPerLayer}
-              onClick={() => update(target => {
-                if (removeStacks) filterEffectRows(target, item => item.kind !== 'shadow')
-                else if (target.effects.length < resourceLimits().maxEffectsPerLayer) {
-                  target.effects.push({ ...effect('shadow'), shadowKnockout: true, sketchShadowOffset: true })
-                }
-              }, removeStacks ? '移除全部阴影' : '添加阴影')}
+              onClick={() => {
+                update(target => {
+                  if (removeStacks) filterEffectRows(target, item => item.kind !== 'shadow')
+                  else if (target.effects.length < resourceLimits().maxEffectsPerLayer) {
+                    target.effects.push({ ...effect('shadow'), shadowKnockout: true, sketchShadowOffset: true })
+                  }
+                }, removeStacks ? '移除全部阴影' : '添加阴影')
+                if (!removeStacks) sketchInspectorCollapseStore.setOpen('shadows', true)
+              }}
             >
               {removeStacks ? <Minus size={15} /> : <Plus size={15} />}
             </button>
             {cleanupDisabledEffectsButton(fx => fx.kind === 'shadow')}
           </>}
         />
-        {openSections.shadows && (
-          shadows.length ? renderShadowRows(shadows, en ? 'Shadow' : '阴影')
-            : <p className="muted">{en ? 'No shadows' : '无阴影'}</p>
-        )}
+        {openSections.shadows && shadows.length > 0 && renderShadowRows(shadows, en ? 'Shadow' : '阴影')}
       </section>
 
       <section data-property-section="inner-shadows" aria-label={en ? 'Inner Shadows' : '内阴影'}>
@@ -625,51 +624,29 @@ export function SketchStyleSections({
               aria-label={removeStacks ? (en ? 'Remove all inner shadows' : '移除全部内阴影') : (en ? 'Add inner shadow' : '添加内阴影')}
               title={removeStacks ? (en ? 'Remove all inner shadows' : '移除全部内阴影') : (en ? 'Add inner shadow' : '添加内阴影')}
               disabled={removeStacks ? !innerShadows.length : n.effects.length >= resourceLimits().maxEffectsPerLayer}
-              onClick={() => update(target => {
-                if (removeStacks) filterEffectRows(target, item => item.kind !== 'inner-shadow')
-                else if (target.effects.length < resourceLimits().maxEffectsPerLayer) target.effects.push(effect('inner-shadow'))
-              }, removeStacks ? '移除全部内阴影' : '添加内阴影')}
+              onClick={() => {
+                update(target => {
+                  if (removeStacks) filterEffectRows(target, item => item.kind !== 'inner-shadow')
+                  else if (target.effects.length < resourceLimits().maxEffectsPerLayer) target.effects.push(effect('inner-shadow'))
+                }, removeStacks ? '移除全部内阴影' : '添加内阴影')
+                if (!removeStacks) sketchInspectorCollapseStore.setOpen('innerShadows', true)
+              }}
             >
               {removeStacks ? <Minus size={15} /> : <Plus size={15} />}
             </button>
             {cleanupDisabledEffectsButton(fx => fx.kind === 'inner-shadow')}
           </>}
         />
-        {openSections.innerShadows && (
-          innerShadows.length ? renderShadowRows(innerShadows, en ? 'Inner Shadow' : '内阴影')
-            : <p className="muted">{en ? 'No inner shadows' : '无内阴影'}</p>
-        )}
+        {openSections.innerShadows && innerShadows.length > 0 && renderShadowRows(innerShadows, en ? 'Inner Shadow' : '内阴影')}
       </section>
 
-      <SketchFadeSection editor={editor} doc={doc} node={n} update={update} />
+      <SketchFadeSection editor={editor} doc={doc} node={n} update={update} hideWhenEmpty />
 
-      <section data-property-section="blur" aria-label={en ? 'Blur' : '模糊'}>
+      <section data-property-section="blur" aria-label={en ? 'Effects' : '效果'}>
         <CollapsibleHeader
           open={openSections.blur}
           onToggle={() => toggleSection('blur')}
-          title={en ? 'Blur' : '模糊'}
-          leading={
-            <input
-              type="checkbox"
-              role="switch"
-              className="sketch-style-check"
-              aria-label={en ? 'Enable blur' : '启用模糊'}
-              checked={!!primaryBlur?.visible}
-              disabled={!primaryBlur && n.effects.length >= resourceLimits().maxEffectsPerLayer}
-              onChange={event => {
-                const checked = event.currentTarget.checked
-                if (!primaryBlur) {
-                  if (checked) addBlurKind('gaussian-blur')
-                  return
-                }
-                if (!checked) onEditBlur?.(null)
-                update(target => {
-                  const current = target.effects.find(item => item.id === primaryBlur.id)
-                  if (current) current.visible = checked
-                }, '切换模糊可见性')
-              }}
-            />
-          }
+          title={en ? 'Effects' : '效果'}
           trailing={removeStacks ? (
             <button
               type="button"
@@ -687,6 +664,7 @@ export function SketchStyleSections({
             </button>
           ) : (
             <>
+              {cleanupDisabledEffectsButton(fx => SKETCH_BLUR_FAMILY.has(fx.kind))}
               <AppSelect
                 ariaLabel={tr('添加效果')}
                 value=""
@@ -702,6 +680,21 @@ export function SketchStyleSections({
                     label: tr(kind === 'motion-blur' ? '运动和缩放模糊' : kind === 'gaussian-blur' ? '图层模糊' : kind === 'background-blur' ? '背景模糊' : '玻璃'),
                     disabled: !canAddSketchEffect(kind, n.effects, n),
                   })),
+                  {
+                    value: 'noise',
+                    label: tr('噪声'),
+                    disabled: n.effects.length >= resourceLimits().maxEffectsPerLayer,
+                  },
+                  {
+                    value: 'texture',
+                    label: tr('纹理'),
+                    disabled: n.effects.length >= resourceLimits().maxEffectsPerLayer,
+                  },
+                  {
+                    value: 'color-controls',
+                    label: en ? 'Color Adjust' : '色彩调整',
+                    disabled: !!colorAdjust || n.effects.length >= resourceLimits().maxEffectsPerLayer,
+                  },
                   ...(supportsTints ? [{
                     value: 'tint',
                     label: en ? 'Tint' : '色调',
@@ -715,55 +708,43 @@ export function SketchStyleSections({
                     if (editor.readOnly || layerLocked || isProtectedPage(doc, pageId ?? editor.state.page) || editor.state.busy || editor.interactionActive) return
                     update(target => { target.sketchFade = defaultSketchFade() }, '添加渐隐')
                     if (editor.state.doc.nodes[n.id]?.sketchFade) editor.set({ sketchFadeEdit: { id: n.id, stop: 0 } })
+                  } else if (value === 'noise' || value === 'texture') {
+                    if (editor.readOnly || layerLocked || isProtectedPage(doc, pageId ?? editor.state.page) || editor.state.busy || editor.interactionActive) return
+                    update(target => {
+                      if (target.effects.length < resourceLimits().maxEffectsPerLayer) target.effects.push(effect(value))
+                    }, '添加效果')
+                    sketchInspectorCollapseStore.setOpen('noiseTexture', true)
+                  } else if (value === 'color-controls') {
+                    if (editor.readOnly || layerLocked || isProtectedPage(doc, pageId ?? editor.state.page) || editor.state.busy || editor.interactionActive) return
+                    update((target, document) => {
+                      if (target.effects.some(item => item.kind === 'color-controls') || target.effects.length >= resourceLimits().maxEffectsPerLayer) return
+                      const added = effect('color-controls')
+                      added.colorControls = {
+                        ...defaultColorControls(),
+                        space: document.colorManagement?.documentSpace === 'display-p3' ? 'display-p3' : 'srgb',
+                      }
+                      prependEffectRow(target, added)
+                      if (document.schemaVersion < 17) document.schemaVersion = 17
+                    }, '切换色彩调整')
+                    sketchInspectorCollapseStore.setOpen('colorAdjust', true)
                   } else if (value === 'tint') {
                     addTint()
                   } else if (value) {
+                    sketchInspectorCollapseStore.setOpen('blur', true)
                     addBlurKind(value as typeof SKETCH_BLUR_ADD_KINDS[number])
                   }
                 }}
               />
-              {cleanupDisabledEffectsButton(fx => SKETCH_BLUR_FAMILY.has(fx.kind))}
             </>
           )}
         />
-        {openSections.blur && (
-          blurs.length ? blurs.map(({ fx, index }, ordinal) => {
+        {openSections.blur && blurs.length > 0 && blurs.map(({ fx, index }, ordinal) => {
             const drag = !layerLocked
               ? reorder(n, 'effects', fx.id, Array.from(SKETCH_BLUR_FAMILY), () => onEditBlur?.(null))
               : undefined
             const dragLabel = en ? 'Drag to reorder blur' : '拖动排列模糊'
             return (
             <div key={fx.id} className="sketch-blur-entry">
-              {fx.kind !== 'glass' && (
-                <label className="labeled-select">
-                  {en ? 'Blur type' : '模糊类型'}
-                  <AppSelect<SketchBlurType>
-                    ariaLabel={en ? 'Blur type' : '模糊类型'}
-                    value={(fx.kind === 'blur' ? 'gaussian-blur' : fx.kind) as SketchBlurType}
-                    options={([
-                      { value: 'gaussian-blur', label: en ? 'Layer blur' : '图层模糊' },
-                      { value: 'motion-blur', label: en ? 'Motion Blur' : '动感模糊' },
-                      { value: 'zoom-blur', label: en ? 'Zoom Blur' : '缩放模糊' },
-                      { value: 'background-blur', label: en ? 'Background Blur' : '背景模糊' },
-                    ] as const).map(option => ({
-                      ...option,
-                      disabled: option.value !== fx.kind &&
-                        !canAddSketchEffect(option.value, n.effects, n),
-                    }))}
-                    onChange={nextKind => {
-                      onEditBlur?.(null)
-                      update((target, document) => {
-                        const current = applyBlurEffectEdit(target, fx.id, item => switchSketchBlurKind(item, nextKind))
-                        if (!current) return
-                        if ((current.kind === 'gaussian-blur' || current.kind === 'motion-blur') && document.schemaVersion < 18)
-                          document.schemaVersion = 18
-                        if (current.kind === 'zoom-blur' && document.schemaVersion < 19)
-                          document.schemaVersion = 19
-                      }, '切换模糊类型')
-                    }}
-                  />
-                </label>
-              )}
               {nativeBlurSettings(fx.kind) || usesSketchRamp(fx) || fx.kind === 'blur' ? (
                 <LiveBlurEffectPanel
                   key={`sketch:${fx.id}`}
@@ -778,6 +759,31 @@ export function SketchStyleSections({
                   layer={n}
                   label={blurLabel(fx.kind)}
                   sketchModes={usesSketchRamp(fx) || isSketchProgressiveBlur(fx.kind) || fx.kind === 'blur'}
+                  sketchBlurType={{
+                    ariaLabel: en ? 'Blur type' : '模糊类型',
+                    value: (fx.kind === 'blur' ? 'gaussian-blur' : fx.kind) as SketchBlurType,
+                    options: ([
+                      { value: 'gaussian-blur', label: en ? 'Layer blur' : '图层模糊' },
+                      { value: 'motion-blur', label: en ? 'Motion Blur' : '动感模糊' },
+                      { value: 'zoom-blur', label: en ? 'Zoom Blur' : '缩放模糊' },
+                      { value: 'background-blur', label: en ? 'Background Blur' : '背景模糊' },
+                    ] as const).map(option => ({
+                      ...option,
+                      disabled: option.value !== fx.kind &&
+                        !canAddSketchEffect(option.value, n.effects, n),
+                    })),
+                    onChange: nextKind => {
+                      update((target, document) => {
+                        const current = applyBlurEffectEdit(target, fx.id, item => switchSketchBlurKind(item, nextKind))
+                        if (!current) return
+                        if ((current.kind === 'gaussian-blur' || current.kind === 'motion-blur') && document.schemaVersion < 18)
+                          document.schemaVersion = 18
+                        if (current.kind === 'zoom-blur' && document.schemaVersion < 19)
+                          document.schemaVersion = 19
+                      }, '切换模糊类型')
+                    },
+                  }}
+                  leadingCheck={effectCheck(fx, en ? 'Blur' : '模糊', ordinal + 1)}
                   blurStopIndex={blurEffectIndex === index ? blurStopIndex : undefined}
                   onSelectBlurStop={blurEffectIndex === index ? onSelectBlurStop : undefined}
                   styleScale={units.style}
@@ -795,7 +801,7 @@ export function SketchStyleSections({
                     if ((current.kind === 'gaussian-blur' || current.kind === 'motion-blur') && document.schemaVersion < 18) document.schemaVersion = 18
                     if (current.kind === 'zoom-blur' && document.schemaVersion < 19) document.schemaVersion = 19
                   }, label)}
-                  actions={effectRowActions(index, false, en ? 'Blur' : '模糊', ordinal + 1, blurs.map(entry => entry.fx.id))}
+                  actions={effectRowActions(index, true, en ? 'Blur' : '模糊', ordinal + 1, blurs.map(entry => entry.fx.id))}
                   drag={drag}
                   dragLabel={dragLabel}
                   fillNotice={backdropFillNotice(fx)}
@@ -833,11 +839,11 @@ export function SketchStyleSections({
               )}
             </div>
             )
-          }) : <p className="muted">{en ? 'No blur' : '无模糊'}</p>
-        )}
+          })
+        }
       </section>
 
-      <section data-property-section="noise-texture" aria-label={en ? 'Noise & Texture' : '噪声与纹理'}>
+      {noiseAndTexture.length > 0 && <section data-property-section="noise-texture" aria-label={en ? 'Noise & Texture' : '噪声与纹理'}>
         <CollapsibleHeader
           open={openSections.noiseTexture}
           onToggle={() => toggleSection('noiseTexture')}
@@ -878,7 +884,7 @@ export function SketchStyleSections({
             </>
           )}
         />
-        {openSections.noiseTexture && (noiseAndTexture.length > 0 ? (() => {
+        {openSections.noiseTexture && (() => {
           const ntGroupIds = noiseAndTexture.map(entry => entry.fx.id)
           return noiseAndTexture.map(({ fx, index }, ordinal) => {
             const kindLabel = fx.kind === 'noise' ? tr('噪声') : tr('纹理')
@@ -1139,10 +1145,10 @@ export function SketchStyleSections({
               </StylePropertyRow>
             )
           })
-        })() : <p className="muted">{en ? 'No noise or texture' : '无噪声或纹理'}</p>)}
-      </section>
+        })()}
+      </section>}
 
-      <section data-property-section="color-adjust" aria-label={en ? 'Color Adjust' : '色彩调整'}>
+      {colorAdjust && <section data-property-section="color-adjust" aria-label={en ? 'Color Adjust' : '色彩调整'}>
         <CollapsibleHeader
           open={openSections.colorAdjust}
           onToggle={() => toggleSection('colorAdjust')}
@@ -1280,7 +1286,7 @@ export function SketchStyleSections({
             />
           </div>
         )}
-      </section>
+      </section>}
     </>
   )
 }

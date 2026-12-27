@@ -291,10 +291,10 @@ test('#2811.4 PageList default Sketch height, Figma search minimum height, and d
   await act(async () => { searchBtn.click() })
   expect(parseInt(mount.querySelector<HTMLElement>('.page-list-body')!.style.height, 10)).toBeGreaterThanOrEqual(108)
 
-  // Delete page via menu restores focus to a surviving page button rather than BODY.
+  // Delete page via context menu restores focus to a surviving page button rather than BODY.
   vi.spyOn(window, 'confirm').mockReturnValue(true)
-  const optsBtn = mount.querySelector<HTMLButtonElement>('.page-options')!
-  await act(async () => { optsBtn.click() })
+  const row = mount.querySelector<HTMLElement>('.page-row')!
+  await act(async () => { row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 })) })
   const deleteItem = document.body.querySelector<HTMLButtonElement>('[data-page-menu-action="delete"]')!
   await act(async () => {
     deleteItem.click()

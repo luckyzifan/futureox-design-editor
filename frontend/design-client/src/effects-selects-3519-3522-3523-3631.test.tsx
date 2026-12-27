@@ -130,6 +130,9 @@ test('#3519 Sketch blur add menu is an app listbox and adds the selected effect'
     ['motion-blur', '运动和缩放模糊'],
     ['background-blur', '背景模糊'],
     ['glass', '玻璃'],
+    ['noise', '噪声'],
+    ['texture', '纹理'],
+    ['color-controls', '色彩调整'],
   ])
   expect(menu.querySelector('[role="option"][data-value=""]')?.getAttribute('aria-selected')).toBe('true')
 
@@ -176,6 +179,12 @@ test('#3519 Sketch blur add menu is an app listbox and adds the selected effect'
 test('#3522 Sketch noise and texture add menu is an app listbox and adds both effects', async () => {
   const shape = node('rectangle', 0, 0, 120, 80)
   const { editor: ed, host } = await mountInspector(shape)
+  // On-demand (#8137): empty shape omits placeholder Noise & Texture section until added via Effects +.
+  expect(host.querySelector('[data-property-section="noise-texture"]')).toBeNull()
+  const effectsSection = host.querySelector('[data-property-section="blur"]')!
+  await choose(appTrigger(effectsSection, '添加效果'), 'noise')
+  expect(ed.state.doc.nodes[shape.id].effects.map(fx => fx.kind)).toEqual(['noise'])
+
   expect(document.querySelector('select[aria-label="添加噪声或纹理"]')).toBeNull()
   const section = host.querySelector('[data-property-section="noise-texture"]')!
   const trigger = () => appTrigger(section, '添加噪声或纹理')
@@ -186,24 +195,21 @@ test('#3522 Sketch noise and texture add menu is an app listbox and adds both ef
   expect(optionPairs(menu)).toEqual([['', '＋ 添加'], ['noise', '噪声'], ['texture', '纹理']])
   expect(menu.querySelector('[role="option"][data-value=""]')?.getAttribute('aria-selected')).toBe('true')
 
+  const versionBeforeEscape = ed.state.version
   const escaped = await pressEscape(section, '添加噪声或纹理')
   expect(document.querySelector('[role="listbox"][aria-label="添加噪声或纹理"]')).toBeNull()
   expect(document.activeElement).toBe(escaped)
-  expect(ed.state.doc.nodes[shape.id].effects).toHaveLength(0)
-  expect(ed.state.version).toBe(0)
+  expect(ed.state.doc.nodes[shape.id].effects).toHaveLength(1)
+  expect(ed.state.version).toBe(versionBeforeEscape)
 
   const second = trigger()
   await openSelect(second)
   await act(async () => { second.click() })
   expect(document.querySelector('[role="listbox"][aria-label="添加噪声或纹理"]')).toBeNull()
-  expect(ed.state.doc.nodes[shape.id].effects).toHaveLength(0)
-  expect(ed.state.version).toBe(0)
+  expect(ed.state.doc.nodes[shape.id].effects).toHaveLength(1)
+  expect(ed.state.version).toBe(versionBeforeEscape)
 
-  await choose(trigger(), 'noise')
-  expect(ed.state.doc.nodes[shape.id].effects.map(fx => fx.kind)).toEqual(['noise'])
   expect(host.querySelector('[data-property-section="noise-texture"]')?.textContent).not.toContain('无噪声或纹理')
-  expect(trigger().textContent).toContain('＋ 添加')
-
   await choose(trigger(), 'texture')
   expect(ed.state.doc.nodes[shape.id].effects.map(fx => fx.kind)).toEqual(['noise', 'texture'])
   expect(trigger().textContent).toContain('＋ 添加')
@@ -211,8 +217,8 @@ test('#3522 Sketch noise and texture add menu is an app listbox and adds both ef
 
 test('#3522 Sketch noise and texture add menu stays disabled at the trusted resource effect cap', async () => {
   const shape = node('rectangle', 0, 0, 120, 80)
-  const cap=resourceLimits().maxEffectsPerLayer
-  shape.effects = Array.from({ length: cap }, () => effect('shadow'))
+  const cap = resourceLimits().maxEffectsPerLayer
+  shape.effects = [effect('noise'), ...Array.from({ length: cap - 1 }, () => effect('shadow'))]
   const { host } = await mountInspector(shape)
   const trigger = appTrigger(host.querySelector('[data-property-section="noise-texture"]')!, '添加噪声或纹理')
   expect(trigger.disabled).toBe(true)
@@ -238,13 +244,17 @@ test('#3523 / #6064 Sketch hides Figma-only perspective creation for frames', as
   expect(ed.state.version).toBe(0)
 })
 
-test('#3631 Sketch blur type dropdown is an app listbox and switches the blur kind', async () => {
+test('#3631 Sketch blur type dropdown lives in the blur popover header as an app listbox and switches the blur kind', async () => {
   const shape = node('rectangle', 0, 0, 120, 80)
   shape.effects = [effect('gaussian-blur')]
   const { editor: ed, host } = await mountInspector(shape)
   expect(document.querySelector('select[aria-label="模糊类型"]')).toBeNull()
   const entry = host.querySelector('.sketch-blur-entry')!
-  const trigger = () => appTrigger(entry, '模糊类型')
+  // #8137: no duplicate inline blur-type dropdown above the trigger row.
+  expect(entry.querySelector('button[role="combobox"][aria-label="模糊类型"]')).toBeNull()
+  await act(async () => { entry.querySelector<HTMLButtonElement>('.blur-settings-trigger')!.click() })
+  const popover = entry.querySelector<HTMLElement>('.blur-settings-popover')!
+  const trigger = () => appTrigger(popover, '模糊类型')
   expect(trigger().textContent).toContain('图层模糊')
 
   const first = trigger()
@@ -257,7 +267,7 @@ test('#3631 Sketch blur type dropdown is an app listbox and switches the blur ki
   ])
   expect(menu.querySelector('[role="option"][data-value="gaussian-blur"]')?.getAttribute('aria-selected')).toBe('true')
 
-  const escaped = await pressEscape(entry, '模糊类型')
+  const escaped = await pressEscape(popover, '模糊类型')
   expect(document.querySelector('[role="listbox"][aria-label="模糊类型"]')).toBeNull()
   expect(document.activeElement).toBe(escaped)
   expect(ed.state.doc.nodes[shape.id].effects[0].kind).toBe('gaussian-blur')
@@ -278,7 +288,7 @@ test('#3631 Sketch blur type dropdown is an app listbox and switches the blur ki
 
 test('#3519 #3522 #3523 #3631 en locale keeps English labels for the Sketch effects listboxes', async () => {
   const shape = node('rectangle', 0, 0, 120, 80)
-  shape.effects = [effect('gaussian-blur')]
+  shape.effects = [effect('gaussian-blur'), effect('noise')]
   const { host } = await mountInspector(shape, 'en')
   expect(document.querySelector('select[aria-label="Add effect"]')).toBeNull()
   expect(document.querySelector('select[aria-label="Blur type"]')).toBeNull()
@@ -295,12 +305,17 @@ test('#3519 #3522 #3523 #3631 en locale keeps English labels for the Sketch effe
     ['motion-blur', 'Motion & Zoom Blur'],
     ['background-blur', 'Background blur'],
     ['glass', 'Glass'],
+    ['noise', 'Noise'],
+    ['texture', 'Texture'],
+    ['color-controls', 'Color Adjust'],
   ])
   await pressEscape(blurSection, 'Add effect')
   expect(document.querySelector('[role="listbox"][aria-label="Add effect"]')).toBeNull()
 
   const entry = host.querySelector('.sketch-blur-entry')!
-  const typeTrigger = appTrigger(entry, 'Blur type')
+  await act(async () => { entry.querySelector<HTMLButtonElement>('.blur-settings-trigger')!.click() })
+  const popover = entry.querySelector<HTMLElement>('.blur-settings-popover')!
+  const typeTrigger = appTrigger(popover, 'Blur type')
   expect(typeTrigger.textContent).toContain('Layer blur')
   const typeMenu = await openSelect(typeTrigger)
   expect(optionPairs(typeMenu)).toEqual([
@@ -309,7 +324,7 @@ test('#3519 #3522 #3523 #3631 en locale keeps English labels for the Sketch effe
     ['zoom-blur', 'Zoom Blur'],
     ['background-blur', 'Background Blur'],
   ])
-  await pressEscape(entry, 'Blur type')
+  await pressEscape(popover, 'Blur type')
   expect(document.querySelector('[role="listbox"][aria-label="Blur type"]')).toBeNull()
 
   const noiseSection = host.querySelector('[data-property-section="noise-texture"]')!

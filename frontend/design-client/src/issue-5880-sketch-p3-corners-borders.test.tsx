@@ -107,15 +107,19 @@ test('ColorPanel Assign/Convert sets Display P3 compositingSpace and 8-bit PNG f
   await mount(<ColorPanel editor={editor} onClose={() => {}} exports={owner} />)
   const spaceSelect = document.body.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="默认颜色空间"]')!
   await pickOption(spaceSelect, '默认颜色空间', 'display-p3')
+  // Sketch #8138 uses Assign/Convert radio sheet + Apply Color Mode button (Assign selected by default).
   await act(async () => {
-    [...document.body.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '指定')!.click()
+    document.body.querySelector<HTMLButtonElement>('[data-testid="sketch-apply-color-mode"]')!.click()
   })
   expect(editor.state.doc.colorManagement).toMatchObject({
     documentSpace: 'display-p3', compositingSpace: 'display-p3',
   })
   await pickOption(spaceSelect, '默认颜色空间', 'srgb')
   await act(async () => {
-    [...document.body.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '转换')!.click()
+    document.body.querySelector<HTMLInputElement>('.color-space-radio input[value="convert"]')!.click()
+  })
+  await act(async () => {
+    document.body.querySelector<HTMLButtonElement>('[data-testid="sketch-apply-color-mode"]')!.click()
   })
   expect(editor.state.doc.colorManagement?.documentSpace).toBe('srgb')
   expect(editor.state.doc.colorManagement?.compositingSpace).toBeUndefined()

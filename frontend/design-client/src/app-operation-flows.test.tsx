@@ -299,7 +299,7 @@ test('Sketch swaps document and layer inspectors across selections and uses the 
   })
   expect(space.dataset.value).toBe('display-p3')
   expect(instance.authoredDocument.colorManagement?.documentSpace).toBe('srgb')
-  await act(async () => [...dialog.querySelectorAll('button')].find(button => button.textContent === '指定')!.click())
+  await act(async () => dialog.querySelector<HTMLButtonElement>('[data-testid="sketch-apply-color-mode"]')!.click())
   await act(async () => dialog.querySelector<HTMLButtonElement>('.dialog-close-btn')!.click())
   expect(profile()?.textContent).toContain('Display P3')
   expect(instance.authoredDocument.colorManagement?.documentSpace).toBe('display-p3')

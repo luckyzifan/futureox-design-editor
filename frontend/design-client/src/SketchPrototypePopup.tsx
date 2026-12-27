@@ -60,7 +60,7 @@ export function SketchPrototypePopup({ editor, armed, english, preview, playStar
     <header {...panelDrag.dragHandleProps}>
       {visible && <button type="button" data-testid="overlay-back" aria-label={english ? 'Back' : '返回'}
         onClick={() => { if (commitPendingEdits(editor)) setOptions(undefined) }}><ChevronLeft size={15} /></button>}
-      {visible && <strong>{english ? 'Overlay Options' : '覆盖层选项'}</strong>}
+      <strong>{visible ? (english ? 'Overlay Options' : '覆盖层选项') : title}</strong>
       {visible && source && frame && flowOverrides && <>
         <button type="button" data-testid="overlay-reset-overrides" disabled={!sourceEditable}
           title={english ? 'Reset overlay position' : '重置覆盖层位置'}

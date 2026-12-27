@@ -3549,3 +3549,10 @@ body > .tool-popover-content[data-ui-mode="figma"] svg {
   width: 100%;
   min-width: 0;
 }
+
+/* #8135: Figma page context menu dark group separators. */
+.page-menu[data-ui-mode="figma"] .page-menu-separator {
+  height: 1px;
+  margin: 4px 0;
+  background: #383838;
+}

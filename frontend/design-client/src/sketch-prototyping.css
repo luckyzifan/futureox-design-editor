@@ -540,3 +540,14 @@
   border-bottom: 1.5px solid #595bff; border-radius: 0;
 }
 .sketch-scroll-viewport-handle:focus-visible { outline: 2px solid var(--workspace-accent, #0d99ff); outline-offset: 1px; }
+
+/* #8138: keep Prototyping / Overlay Options title aligned left and preview trigger right. */
+.sketch-prototype-popup > header > [data-testid="overlay-back"] {
+  margin-right: 0;
+}
+.sketch-prototype-popup > header > strong {
+  margin-right: auto;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--workspace-text);
+}

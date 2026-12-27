@@ -76,6 +76,7 @@ export function ColorPanel({
   const [sdrToneMap, setSdrToneMap] = useState<'clip' | 'reinhard'>('clip')
   const [exportDepth, setExportDepth] = useState<'8' | '16'>('16')
   const [pendingSpace, setPendingSpace] = useState<ColorSpace | null>(null)
+  const [profileMode, setProfileMode] = useState<'assign' | 'convert'>('assign')
   const idPrefix = useId()
   const backdrop = useRef<HTMLDivElement>(null)
   const dialog = useRef<HTMLElement>(null)
@@ -130,10 +131,11 @@ export function ColorPanel({
       setError(String(e))
     }
   }
-  const canConvert = (next: ColorSpace) => {
-    const current = settings?.documentSpace
-    return !!current && current !== next && (current === 'srgb' || current === 'display-p3') && (next === 'srgb' || next === 'display-p3')
-  }
+  const currentSpace: ColorSpace = settings?.documentSpace ?? 'srgb'
+  const canConvert = (next: ColorSpace) =>
+    currentSpace !== next &&
+    (currentSpace === 'srgb' || currentSpace === 'display-p3') &&
+    (next === 'srgb' || next === 'display-p3')
   const applySpace = (next: ColorSpace, mode: 'assign' | 'convert') => {
     try {
       const result = editor.change(mode === 'convert' ? '转换文档色彩空间' : '指定文档色彩空间', (d) => {
@@ -141,11 +143,13 @@ export function ColorPanel({
         if ((current === 'srgb' || current === 'display-p3') && (next === 'srgb' || next === 'display-p3')) {
           rewriteDocumentColorsForSpace(d, current as PickerSpace, next, mode === 'convert' ? 'convert' : 'assign')
         }
+        if (!d.colorManagement && d.rasterProfile === 'analytic') d.rasterProfile = 'figma'
         d.colorManagement = withDocumentSpace(d.colorManagement, next)
         d.schemaVersion = Math.max(d.schemaVersion, 3) as 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
       })
       if (result.status === 'rejected') { setError(result.message); return }
       setPendingSpace(null)
+      setProfileMode('assign')
       setError('')
     } catch (e) {
       setError(String(e))
@@ -303,39 +307,6 @@ export function ColorPanel({
                   selected text counts the selected text layers (#4727). */}
               <FontManagementPanel editor={editor} />
             </div>
-          ) : !settings ? (
-            <div role="tabpanel" id={panelId('color')} aria-labelledby={tabId('color')}>
-              <div className="dialog-card">
-                <p className="dialog-status-note">
-                  {tr('启用后使用线性光混合与渐变，并保留广色域及 HDR 高光。现有重叠、渐变的外观可能改变，可通过撤销恢复。')}
-                </p>
-                <div className="dialog-footer-end">
-                  <button
-                    type="button"
-                    className="dialog-btn primary"
-                    disabled={readOnly || busy || s.busy || editor.interactionActive}
-                    onClick={() => {
-                      try {
-                        const result = editor.change('启用色彩管理', (d) => {
-                          d.schemaVersion = Math.max(d.schemaVersion, 3) as 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
-                          d.rasterProfile = 'figma'
-                          d.colorManagement = defaultColorSettings()
-                        })
-                        if (result.status === 'rejected') {
-                          setError(result.message || '无法启用广色域 / HDR')
-                          return
-                        }
-                        setError('')
-                      } catch (e) {
-                        setError(String(e))
-                      }
-                    }}
-                  >
-                    {tr('启用广色域 / HDR')}
-                  </button>
-                </div>
-              </div>
-            </div>
           ) : (
             <div role="tabpanel" id={panelId('color')} aria-labelledby={tabId('color')}>
               <div className="dialog-card">
@@ -347,48 +318,152 @@ export function ColorPanel({
                       triggerRef={spaceSelect}
                       ariaLabel={tr('默认颜色空间')}
                       disabled={readOnly || busy || s.busy || editor.interactionActive}
-                      value={pendingSpace ?? settings.documentSpace}
+                      value={pendingSpace ?? currentSpace}
                       options={colorSpaces.map((space) => ({ value: space, label: colorSpaceName(space) }))}
                       onChange={(nextValue) => {
                         if (readOnly) return
                         const next = nextValue as ColorSpace
                         if (!colorSpaces.includes(next)) return
-                        setPendingSpace(next === settings.documentSpace ? null : next)
+                        setProfileMode('assign')
+                        setPendingSpace(next === currentSpace ? null : next)
                       }}
                     />
                   </label>
+                  {uiMode === 'sketch' && !pendingSpace && (currentSpace === 'srgb' || currentSpace === 'display-p3') && (
+                    <button
+                      type="button"
+                      className="dialog-btn sketch-profile-quick-switch"
+                      data-testid="sketch-color-profile-quick-switch"
+                      disabled={readOnly || busy || s.busy || editor.interactionActive}
+                      onClick={() => {
+                        setProfileMode('assign')
+                        setPendingSpace(currentSpace === 'display-p3' ? 'srgb' : 'display-p3')
+                      }}
+                    >
+                      {currentSpace === 'display-p3'
+                        ? (en ? 'Change to sRGB' : '更改为 sRGB')
+                        : (en ? 'Change to Display P3' : '更改为 Display P3')}
+                    </button>
+                  )}
                 </div>
-                {pendingSpace && <div className="color-space-choice" role="group" aria-label={tr('更改文档色彩空间')}>
-                  <p>{tr('指定保留颜色数值，外观可能改变。转换会把未标记的 Hex 换算到新的色彩空间，以尽量保持外观。')}</p>
-                  <p>{colorSpaceName(settings.documentSpace)} → {colorSpaceName(pendingSpace)}</p>
-                  {!canConvert(pendingSpace) && <p>{tr('转换仅支持 sRGB 与 Display P3。')}</p>}
-                  <div className="dialog-footer-end">
-                    <button type="button" className="dialog-btn" onClick={() => setPendingSpace(null)}>{tr('取消')}</button>
-                    <button type="button" className="dialog-btn" disabled={readOnly || !canConvert(pendingSpace)} onClick={() => applySpace(pendingSpace, 'convert')}>{tr('转换')}</button>
-                    <button type="button" className="dialog-btn primary" disabled={readOnly} onClick={() => applySpace(pendingSpace, 'assign')}>{tr('指定')}</button>
+                {pendingSpace && (uiMode === 'sketch' ? (
+                  <div className="color-space-choice sketch-color-space-sheet" role="group" aria-label={tr('更改文档色彩空间')}>
+                    <strong className="color-space-choice-title">
+                      {en ? `Change color profile to ${colorSpaceName(pendingSpace)}` : `将颜色配置更改为 ${colorSpaceName(pendingSpace)}`}
+                    </strong>
+                    <p className="color-space-route">{colorSpaceName(currentSpace)} → {colorSpaceName(pendingSpace)}</p>
+                    <div className="color-space-radios" role="radiogroup" aria-label={tr('更改文档色彩空间')}>
+                      <label className="color-space-radio">
+                        <input
+                          type="radio"
+                          name={`${idPrefix}-profile-mode`}
+                          value="assign"
+                          checked={profileMode === 'assign'}
+                          disabled={readOnly}
+                          onChange={() => setProfileMode('assign')}
+                        />
+                        <span>
+                          <strong>{en ? 'Assign' : '分配'}</strong>
+                          <small>{en ? 'Keep color values unchanged; appearance may shift with the gamut.' : '保持颜色数值不变，外观可能随色域改变。'}</small>
+                        </span>
+                      </label>
+                      <label className="color-space-radio">
+                        <input
+                          type="radio"
+                          name={`${idPrefix}-profile-mode`}
+                          value="convert"
+                          checked={profileMode === 'convert'}
+                          disabled={readOnly || !canConvert(pendingSpace)}
+                          onChange={() => setProfileMode('convert')}
+                        />
+                        <span>
+                          <strong>{en ? 'Convert' : '转化'}</strong>
+                          <small>{en ? 'Convert untagged colors to the new profile to preserve visual appearance.' : '将未标记的颜色换算到新的色彩配置，以尽量保持视觉外观。'}</small>
+                        </span>
+                      </label>
+                    </div>
+                    {!canConvert(pendingSpace) && <p>{tr('转换仅支持 sRGB 与 Display P3。')}</p>}
+                    <div className="dialog-footer-end">
+                      <button type="button" className="dialog-btn" onClick={() => setPendingSpace(null)}>{tr('取消')}</button>
+                      <button
+                        type="button"
+                        className="dialog-btn primary"
+                        data-testid="sketch-apply-color-mode"
+                        disabled={readOnly}
+                        onClick={() => applySpace(pendingSpace, canConvert(pendingSpace) ? profileMode : 'assign')}
+                      >
+                        {en ? 'Apply Color Mode' : '应用颜色模式'}
+                      </button>
+                    </div>
                   </div>
-                </div>}
-                <div className="dialog-grid-2">
-                  <NumberField
-                    label={tr('参考白 nits')}
-                    historyLabel="参考白 nits"
-                    disabled={readOnly || busy || s.busy}
-                    value={settings.referenceWhiteNits}
-                    min={1}
-                    max={Math.min(1000, settings.peakLuminanceNits)}
-                    onChange={(v) => change('referenceWhiteNits', v)}
-                  />
-                  <NumberField
-                    label={tr('峰值亮度 nits')}
-                    historyLabel="峰值亮度 nits"
-                    disabled={readOnly || busy || s.busy}
-                    value={settings.peakLuminanceNits}
-                    min={Math.max(2, settings.referenceWhiteNits)}
-                    max={10000}
-                    onChange={(v) => change('peakLuminanceNits', v)}
-                  />
-                </div>
+                ) : (
+                  <div className="color-space-choice" role="group" aria-label={tr('更改文档色彩空间')}>
+                    <p>{tr('指定保留颜色数值，外观可能改变。转换会把未标记的 Hex 换算到新的色彩空间，以尽量保持外观。')}</p>
+                    <p>{colorSpaceName(currentSpace)} → {colorSpaceName(pendingSpace)}</p>
+                    {!canConvert(pendingSpace) && <p>{tr('转换仅支持 sRGB 与 Display P3。')}</p>}
+                    <div className="dialog-footer-end">
+                      <button type="button" className="dialog-btn" onClick={() => setPendingSpace(null)}>{tr('取消')}</button>
+                      <button type="button" className="dialog-btn" disabled={readOnly || !canConvert(pendingSpace)} onClick={() => applySpace(pendingSpace, 'convert')}>{tr('转换')}</button>
+                      <button type="button" className="dialog-btn primary" disabled={readOnly} onClick={() => applySpace(pendingSpace, 'assign')}>{tr('指定')}</button>
+                    </div>
+                  </div>
+                ))}
+                {settings && (
+                  <div className="dialog-grid-2">
+                    <NumberField
+                      label={tr('参考白 nits')}
+                      historyLabel="参考白 nits"
+                      disabled={readOnly || busy || s.busy}
+                      value={settings.referenceWhiteNits}
+                      min={1}
+                      max={Math.min(1000, settings.peakLuminanceNits)}
+                      onChange={(v) => change('referenceWhiteNits', v)}
+                    />
+                    <NumberField
+                      label={tr('峰值亮度 nits')}
+                      historyLabel="峰值亮度 nits"
+                      disabled={readOnly || busy || s.busy}
+                      value={settings.peakLuminanceNits}
+                      min={Math.max(2, settings.referenceWhiteNits)}
+                      max={10000}
+                      onChange={(v) => change('peakLuminanceNits', v)}
+                    />
+                  </div>
+                )}
               </div>
+              {!settings ? (
+                <div className="dialog-card">
+                  <p className="dialog-status-note">
+                    {tr('启用后使用线性光混合与渐变，并保留广色域及 HDR 高光。现有重叠、渐变的外观可能改变，可通过撤销恢复。')}
+                  </p>
+                  <div className="dialog-footer-end">
+                    <button
+                      type="button"
+                      className="dialog-btn primary"
+                      disabled={readOnly || busy || s.busy || editor.interactionActive}
+                      onClick={() => {
+                        try {
+                          const result = editor.change('启用色彩管理', (d) => {
+                            d.schemaVersion = Math.max(d.schemaVersion, 3) as 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
+                            d.rasterProfile = 'figma'
+                            d.colorManagement = defaultColorSettings()
+                          })
+                          if (result.status === 'rejected') {
+                            setError(result.message || '无法启用广色域 / HDR')
+                            return
+                          }
+                          setError('')
+                        } catch (e) {
+                          setError(String(e))
+                        }
+                      }}
+                    >
+                      {tr('启用广色域 / HDR')}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
               <div className="dialog-card">
                 {paint && selected ? (
                   editableColorFill ? (
@@ -546,6 +621,8 @@ export function ColorPanel({
                   </p>
                 </div>
               </details>
+                </>
+              )}
             </div>
           )}
           {error && <p role="alert">{tr(error)}</p>}

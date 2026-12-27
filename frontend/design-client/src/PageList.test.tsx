@@ -79,7 +79,8 @@ test('right-clicking a page row opens the page actions at the pointer', async ()
   expect(menu).toBeTruthy()
   expect(menu!.style.left).toBe('36px')
   expect(menu!.style.top).toBe('72px')
-  expect([...menu!.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(['复制页面', '重命名页面', '添加分隔线', '导出页面…', '页面上移', '页面下移', '删除页面'])
+  expect([...menu!.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(['复制页面', '重命名页面', '页面上移', '页面下移', '删除页面'])
+  expect(menu!.querySelectorAll('[role="menuitem"] svg')).toHaveLength(5)
   const before = editor.state.doc
   await act(async () => { menu!.querySelectorAll<HTMLButtonElement>('button')[0].click() })
   expect(userPages(editor.state.doc)).toHaveLength(3)
@@ -90,18 +91,17 @@ test('right-clicking a page row opens the page actions at the pointer', async ()
   expect(editor.state.doc).toEqual(before)
 })
 
-test('page actions from the options button are capped to the room below the trigger', async () => {
+test('page actions from row context menu are capped to the room below the anchor', async () => {
   const [page] = userPages(editor.state.doc)
   await renderPages()
-  const trigger = document.querySelector<HTMLButtonElement>(`[data-layer-drop-page="${page.id}"] button.page-options`)!
-  trigger.getBoundingClientRect = () => ({
-    left: 100, top: 700, right: 124, bottom: 728, width: 24, height: 28, x: 100, y: 700, toJSON: () => ({}),
-  }) as DOMRect
-  await act(async () => { trigger.click() })
+  const row = document.querySelector<HTMLElement>(`[data-layer-drop-page="${page.id}"]`)!
+  await act(async () => {
+    row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 100, clientY: 700, button: 2 }))
+  })
   const menu = document.querySelector<HTMLElement>('.page-menu')!
-  // jsdom window is 768px tall and the page menu is estimated at 180px tall.
-  expect(menu.style.top).toBe('580px')
-  expect(menu.style.maxHeight).toBe('180px')
+  // jsdom window is 768px tall and the page context menu is estimated at 220px tall.
+  expect(menu.style.top).toBe('540px')
+  expect(menu.style.maxHeight).toBe('220px')
   expect(menu.style.overflowY).toBe('auto')
 })
 
@@ -209,7 +209,8 @@ test('a single Sketch page lists Duplicate then Rename without ineffective moves
   const row = document.querySelector<HTMLElement>(`[data-layer-drop-page="${pages[0].id}"]`)!
   await act(async () => { row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 36, clientY: 72, button: 2 })) })
   const menu = document.querySelector<HTMLElement>('.page-menu')!
-  expect([...menu.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(['复制页面', '重命名页面', '添加分隔线', '导出页面…'])
+  expect([...menu.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(['复制页面', '重命名页面'])
+  expect(menu.querySelectorAll('[role="menuitem"] svg')).toHaveLength(2)
 })
 
 test('deleting the Symbols page asks before detaching cross-page component instances', async () => {
@@ -336,6 +337,7 @@ test('#4385 deleting the last real page is disabled and refused, while a divider
 })
 
 test('#4387 Export page requests page scope without selecting the whole page', async () => {
+  interfacePreference.set({ uiMode: 'figma' })
   const [page] = userPages(editor.state.doc)
   editor.add('rectangle', { x: 0, y: 0, width: 40, height: 30 })
   editor.select([])
@@ -401,30 +403,27 @@ test('keyboard (0,0) contextmenu and Shift+F10 anchor page and divider menus to 
   expect(menu.style.top).toBe('226px')
 })
 
-test('page-options trigger exposes menu ARIA state linked to the page-menu portal (#3098)', async () => {
+test('page rows omit non-native AI pill and options buttons while keeping context menu portal and Escape focus restoration (#8135 / #3098)', async () => {
   const [first, second] = userPages(editor.state.doc)
   await renderPages()
-  const firstTrigger = document.querySelector<HTMLButtonElement>(`[data-layer-drop-page="${first.id}"] button.page-options`)!
-  const secondTrigger = document.querySelector<HTMLButtonElement>(`[data-layer-drop-page="${second.id}"] button.page-options`)!
+  expect(document.querySelector('button.page-ai')).toBeNull()
+  expect(document.querySelector('button.page-options')).toBeNull()
 
-  expect(firstTrigger.getAttribute('aria-haspopup')).toBe('menu')
-  expect(firstTrigger.getAttribute('aria-expanded')).toBe('false')
-  expect(firstTrigger.hasAttribute('aria-controls')).toBe(false)
-  expect(secondTrigger.getAttribute('aria-haspopup')).toBe('menu')
-  expect(secondTrigger.getAttribute('aria-expanded')).toBe('false')
-  expect(secondTrigger.hasAttribute('aria-controls')).toBe(false)
+  const firstButton = document.querySelector<HTMLButtonElement>(`[data-layer-drop-page="${first.id}"] button.page`)!
+  const secondButton = document.querySelector<HTMLButtonElement>(`[data-layer-drop-page="${second.id}"] button.page`)!
+  expect(firstButton).not.toBeNull()
+  expect(secondButton).not.toBeNull()
 
-  await act(async () => { firstTrigger.click() })
+  await act(async () => {
+    firstButton.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true }))
+  })
   const menu = document.querySelector<HTMLElement>('.page-menu')!
   expect(menu.id).toBeTruthy()
-  expect(firstTrigger.getAttribute('aria-expanded')).toBe('true')
-  expect(firstTrigger.getAttribute('aria-controls')).toBe(menu.id)
-  expect(secondTrigger.getAttribute('aria-expanded')).toBe('false')
-  expect(secondTrigger.hasAttribute('aria-controls')).toBe(false)
+  expect(menu.getAttribute('role')).toBe('menu')
 
   await act(async () => { menu.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
-  expect(firstTrigger.getAttribute('aria-expanded')).toBe('false')
-  expect(firstTrigger.hasAttribute('aria-controls')).toBe(false)
+  expect(document.querySelector('.page-menu')).toBeNull()
+  expect(document.activeElement).toBe(firstButton)
 })
 
 test('#5215 a blocked page switch rolls back the row selection, reports a recoverable error, and later switches without losing other pages or undo', async () => {

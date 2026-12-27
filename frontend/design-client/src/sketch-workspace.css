@@ -2164,3 +2164,20 @@ body > .sketch-pages-compact-menu[data-ui-mode="sketch"] .sketch-pages-compact-d
     --sketch-copenhagen-backdrop: none;
   }
 }
+
+/* #8135: reclaim full page-row width and style native Sketch leading icons in page context menu. */
+.editor-shell[data-ui-mode="sketch"] .layers-pages .page {
+  padding: 0 8px;
+}
+.page-menu[data-ui-mode="sketch"] button[role="menuitem"] {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.page-menu[data-ui-mode="sketch"] button[role="menuitem"] svg {
+  flex: none;
+  opacity: 0.78;
+}
+.page-menu[data-ui-mode="sketch"] .page-menu-separator {
+  background: var(--sketch-line, rgba(0, 0, 0, 0.1));
+}
