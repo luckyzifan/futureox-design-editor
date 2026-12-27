@@ -38,7 +38,7 @@ import { previewCameraScaleWithinLimit, previewPlacementIntersects, showRetained
 import { useNavigationZoom } from './use-navigation-zoom'
 import { navigationPreviewContinues, navigationPreviewScheduleKey } from './navigation-preview-schedule'
 import { isOptInFlagEnabled } from './render-flag-policy'
-import { presentKernelStatus } from '../canvas-status-label'
+import { firstFrameFailureText, isDecodedImageBudgetFailure, kernelBudgetFailureText, presentKernelStatus } from '../canvas-status-label'
 import { useInterfacePreferences } from '../interface-preference'
 import { authoredPageDocument } from '../sketch-appearance'
 import { useProfessionalDialogText } from '../professional-dialog-messages'
@@ -142,7 +142,7 @@ export type SurfaceProps = {
   progressiveBlurRepair?: boolean
   progressiveBlurWarm?: KernelOptions['progressiveBlurWarm']
   progressiveBlurDragActive?: boolean
-  onRenderFailure?: () => void
+  onRenderFailure?: (reason?: unknown) => void
   /** Latest input camera; view may be the exact frame currently in flight. */
   requestedView?: KernelOptions['view']
   onPresentation?: (frame: PresentedFrame | null) => void
@@ -755,17 +755,20 @@ export function ReferenceSurface(
             // A first-frame refusal must still settle the opening request.
             // Only describe a retained picture when this viewport has one.
             const retained = hasVisiblePicture.current
+            const firstFrameStatus = isDecodedImageBudgetFailure(displayMessage)
+              ? (kernelBudgetFailureText(displayMessage, 'zh-CN', false) ?? '当前视口超出渲染限制，暂时无法显示画面')
+              : '当前视口超出渲染限制，暂时无法显示画面'
             setSurfaceStatus(current => ({
               scope: requestScope,
-              status: retained ? retainedPreviewStatus(displayMessage) : '当前视口超出渲染限制，暂时无法显示画面',
+              status: retained ? retainedPreviewStatus(displayMessage) : firstFrameStatus,
               detail: retained && current.scope === requestScope ? current.detail : '',
               error: false,
             }))
-            if (!retained) latest.current.onRenderFailure?.()
+            if (!retained) latest.current.onRenderFailure?.(displayMessage)
             continue
           }
           setSurfaceStatus({ scope: requestScope, status: displayMessage, detail: '', error: true })
-          latest.current.onRenderFailure?.()
+          latest.current.onRenderFailure?.(displayMessage)
         }
       } finally {
         bitmap?.close()
@@ -1188,13 +1191,14 @@ export function KernelSurface(props: SurfaceProps) {
     props.grid, props.checkerboard, props.transparent, props.pixelPreview, props.rasterProfile, props.presentationEpoch,
     props.animation, backend, target, dpr, displayCapability])
   const renderView = props.view
-  const [failedPresentation, setFailedPresentation] = useState<{ contract: object; view: SurfaceProps['view'] } | null>(null)
+  const [failedPresentation, setFailedPresentation] = useState<{ contract: object; view: SurfaceProps['view']; reason?: string } | null>(null)
   const latest = useRef({ props, backend, fallback, dpr, target, displayCapability, contract, renderView, presented, referenceFirst, referenceMoves })
   latest.current = { props, backend, fallback, dpr, target, displayCapability, contract, renderView, presented, referenceFirst, referenceMoves }
-  const onRenderFailure = useCallback(() => {
+  const onRenderFailure = useCallback((reason?: unknown) => {
     const current = latest.current
-    setFailedPresentation({ contract: current.contract, view: current.renderView })
-    current.props.onRenderFailure?.()
+    const message = reason instanceof Error ? reason.message : typeof reason === 'string' ? reason : undefined
+    setFailedPresentation({ contract: current.contract, view: current.renderView, ...(message ? { reason: message } : {}) })
+    current.props.onRenderFailure?.(reason)
   }, [])
   const onFallback = useCallback((reason: string) => {
     const current = latest.current
@@ -1386,8 +1390,8 @@ export function KernelSurface(props: SurfaceProps) {
       })}
       {!visualFrame && renderFailed && <div className="kernel-first-frame" role="status" aria-live="polite" aria-atomic="true"
         style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center',
-          pointerEvents: 'none', fontSize: 12, color: '#bd3b54' }}>
-        {tr('画布暂未绘制完成')}
+          pointerEvents: 'none', fontSize: 12, color: '#bd3b54', padding: '0 24px', textAlign: 'center' }}>
+        {(failedPresentation?.reason && firstFrameFailureText(failedPresentation.reason, locale)) || tr('画布暂未绘制完成')}
       </div>}
     </div>
   )

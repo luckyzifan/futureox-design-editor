@@ -81,22 +81,49 @@ export function isDecodedImageBudgetFailure(error: unknown): boolean {
       : typeof error === 'object' && error !== null && typeof (error as { message?: unknown }).message === 'string'
         ? (error as { message: string }).message
         : String(error)
-  return DECODED_IMAGE_BUDGET_FAILURE.test(message)
+  return DECODED_IMAGE_BUDGET_FAILURE.test(stripErrorPrefix(message))
+}
+
+const DECODED_IMAGE_FIRST_FRAME_COPY: Record<InterfaceLocale, string> = {
+  'zh-CN': '源图超出图片解码像素预算，首帧画布无法无损显示（文档已打开，可在图层中隐藏或替换大图后继续编辑）',
+  en: 'A source image exceeds the decoded pixel budget, so the first canvas frame cannot be displayed losslessly (the document is open; hide or replace the oversized image in Layers to continue editing).',
+}
+const COMPOSITING_FIRST_FRAME_COPY: Record<InterfaceLocale, string> = {
+  'zh-CN': '合成内存预算超限，当前视口暂无法显示首帧',
+  en: 'Compositing memory budget exceeded, so the first canvas frame cannot be displayed.',
 }
 
 /** Exact kernel budget refusals, presented in the interface language. The
  * refusal itself stays explicit; only its wording is localized. */
-const KERNEL_BUDGET_FAILURES: ReadonlyArray<readonly [RegExp, string, string]> = [
+const KERNEL_BUDGET_FAILURES: ReadonlyArray<readonly [
+  RegExp,
+  Record<InterfaceLocale, string>,
+  Record<InterfaceLocale, string>,
+]> = [
   [DECODED_IMAGE_BUDGET_FAILURE,
-    '图片解码超出像素预算，当前画面已保留', 'Decoded image budget exceeded. The current picture is retained.'],
+    { 'zh-CN': '图片解码超出像素预算，当前画面已保留', en: 'Decoded image budget exceeded. The current picture is retained.' },
+    DECODED_IMAGE_FIRST_FRAME_COPY],
   [/^Compositing memory budget exceeded$/,
-    '合成内存预算超限，当前画面已保留', 'Compositing memory budget exceeded. The current picture is retained.'],
+    { 'zh-CN': '合成内存预算超限，当前画面已保留', en: 'Compositing memory budget exceeded. The current picture is retained.' },
+    COMPOSITING_FIRST_FRAME_COPY],
 ]
 
 /** Localized wording for an exact kernel budget refusal, or undefined. */
-export function kernelBudgetFailureText(message: string, locale: InterfaceLocale = 'zh-CN'): string | undefined {
-  const match = KERNEL_BUDGET_FAILURES.find(([pattern]) => pattern.test(message))
-  return match ? (locale === 'en' ? match[2] : match[1]) : undefined
+export function kernelBudgetFailureText(
+  message: string,
+  locale: InterfaceLocale = 'zh-CN',
+  retained = true,
+): string | undefined {
+  const stripped = stripErrorPrefix(message)
+  const match = KERNEL_BUDGET_FAILURES.find(([pattern]) => pattern.test(stripped))
+  if (!match) return undefined
+  return retained ? match[1][locale] : match[2][locale]
+}
+
+/** Controlled first-frame explanation when a known kernel budget refusal
+ * prevents the opening picture from rendering while keeping the workspace operable. */
+export function firstFrameFailureText(message: string, locale: InterfaceLocale = 'zh-CN'): string | undefined {
+  return kernelBudgetFailureText(message, locale, false)
 }
 
 /** Short Chinese for raw engine memory and kernel validation strings. A fixed conversion window is not an allocator failure. */
@@ -139,9 +166,9 @@ export function canvasStatusLabel(message: string): string {
 export function presentKernelStatus(
   message: string,
   locale: InterfaceLocale = 'zh-CN',
-  context?: { document?: DesignDocument; pageId?: string },
+  context?: { document?: DesignDocument; pageId?: string; retained?: boolean },
 ): string {
-  const budget = kernelBudgetFailureText(message, locale)
+  const budget = kernelBudgetFailureText(message, locale, context?.retained ?? true)
   if (budget) return budget
   if (isMissingImageAssetFailure(message)) {
     const copy = MISSING_IMAGE_ASSET_COPY[locale]
@@ -155,6 +182,8 @@ export function presentKernelStatus(
   if (labeled === '内存不足，当前画面已保留') return 'Insufficient memory. The current canvas has been retained.'
   if (labeled === '预览已取消') return 'Preview cancelled.'
   if (labeled === '图片解码超出像素预算，当前画面已保留') return 'Decoded image budget exceeded. The current picture is retained.'
+  if (labeled === DECODED_IMAGE_FIRST_FRAME_COPY['zh-CN']) return DECODED_IMAGE_FIRST_FRAME_COPY.en
+  if (labeled === COMPOSITING_FIRST_FRAME_COPY['zh-CN']) return COMPOSITING_FIRST_FRAME_COPY.en
   if (labeled === 'GPU 浮点图片内存预算超限，已保留可用预览') return 'GPU float-image memory budget exceeded. The usable preview is kept.'
   if (labeled === '当前视口超出渲染限制，暂时无法显示画面') return 'Rendering limits prevent this viewport from being displayed.'
   if (labeled === '当前视口精修受限，已保留缓存画面') return 'Viewport detail is limited. The cached picture is kept.'

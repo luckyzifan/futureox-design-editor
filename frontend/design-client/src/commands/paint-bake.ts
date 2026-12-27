@@ -161,12 +161,21 @@ export function bakeStrokesForTarget(
   parents: ParentMap,
   source: Pick<DesignNode, 'id' | 'width' | 'height'>,
   strokes: DesignNode['strokes'],
-  target: PaintTarget,
+  target: PaintTarget & { strokeWeights?: DesignNode['strokeWeights'] },
 ): DesignNode['strokes'] {
+  const sanitize = (stroke: DesignNode['strokes'][number]) => {
+    // A derived vector or boolean target has no node-level `strokeWeights`;
+    // preserving an orphaned `strokeSide` without `sideWeights` fails both TS
+    // and Rust individual-stroke validation (#5008).
+    if (target.strokeWeights === undefined && stroke.sideWeights === undefined && stroke.strokeSide !== undefined) {
+      delete stroke.strokeSide
+    }
+    return stroke
+  }
   const targetToSource = bakedTargetToSource(doc, parent, parents, source.id, target.transform)
-  if (!targetToSource) return cloneValue(strokes)
+  if (!targetToSource) return (cloneValue(strokes) as DesignNode['strokes']).map(sanitize)
   return strokes.map(stroke => {
-    const cloned = cloneValue(stroke)
+    const cloned = sanitize(cloneValue(stroke))
     return { ...cloned, paint: rebasePaintGeometry(cloned.paint, source, target, targetToSource) }
   })
 }

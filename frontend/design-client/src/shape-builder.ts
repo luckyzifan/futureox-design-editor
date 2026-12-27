@@ -393,8 +393,12 @@ function buildReplacements(
       n.strokes = source.strokes.flatMap((st, strokeIdx) => {
         if (sourceHasVisibleFill && expandedStrokes.has(`${style.node}:${strokeIdx}`)) return []
         strokeIndexMap.set(strokeIdx, strokeIndexMap.size)
+        const clonedStroke = cloneValue(st)
+        if (clonedStroke.sideWeights === undefined && clonedStroke.strokeSide !== undefined) {
+          delete clonedStroke.strokeSide
+        }
         return [{
-          ...cloneValue(st),
+          ...clonedStroke,
           paint: remapPaintToTarget(
             st.paint,
             source,
