@@ -805,7 +805,9 @@ pub struct Stroke {
     /// Optional per-border [top, right, bottom, left] thicknesses. Sketch can
     /// give each border its own sides. Figma's layer-wide weights stay on Node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub side_weights: Option<Box<[f64; 4]>>, #[serde(default, skip_serializing_if = "Option::is_none")] pub stroke_side: Option<crate::individual_stroke::StrokeSide>,
+    pub side_weights: Option<Box<[f64; 4]>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke_side: Option<crate::individual_stroke::StrokeSide>,
     #[serde(default, skip_serializing_if = "crate::stroke::Marker::is_none")]
     pub start_marker: crate::stroke::Marker,
     #[serde(default, skip_serializing_if = "crate::stroke::Marker::is_none")]
@@ -1625,9 +1627,18 @@ impl Node {
             || self.mask_chain.is_some()
             || !self.bindings.is_empty()
             || !self.style_refs.is_empty()
-            || self.text_runs.iter().any(|r| r.color.is_some() || r.link.is_some() || r.underline || r.strikethrough)
-            || self.text_style.as_ref().is_some_and(|s| s.paragraph_spacing != 0. || s.paragraph_indent != 0. || s.align == "justify")
-            || self.fills.iter().chain(self.strokes.iter().map(|s| &s.paint)).any(|p| p.transform.is_some() || matches!(p.kind.as_str(), "angular" | "diamond"))
+            || self
+                .text_runs
+                .iter()
+                .any(|r| r.color.is_some() || r.link.is_some() || r.underline || r.strikethrough)
+            || self.text_style.as_ref().is_some_and(|s| {
+                s.paragraph_spacing != 0. || s.paragraph_indent != 0. || s.align == "justify"
+            })
+            || self
+                .fills
+                .iter()
+                .chain(self.strokes.iter().map(|s| &s.paint))
+                .any(|p| p.transform.is_some() || matches!(p.kind.as_str(), "angular" | "diamond"))
     }
     pub fn render_children(&self) -> &[String] {
         if self.boolean_operation.is_some() {
@@ -1645,121 +1656,6 @@ impl Node {
             .any(|paint| paint.visible && paint.opacity > 0.)
     }
 
-    pub(crate) fn knock_out_outer_shadow(&self, effect: &Effect) -> bool {
-        // Sketch draws text's blurred coverage behind a second draw of the
-        // glyphs. The glyph's source-over already covers the shadow at its
-        // edge. Applying shape knockout there a second time thins the glow.
-        if self.paints_text() || effect.kind != "shadow" {
-            return false;
-        }
-        // Sketch renders an outer shadow on a translucent container/symbol
-        // instance behind the translucent composite without knocking out the
-        // shadow interior (#4657). Explicit Figma `showShadowBehindNode: false`
-        // and non-Sketch shadows (`!effect.shadow_knockout`) stay unchanged.
-        if self.opacity < 1.
-            && !self.render_children().is_empty()
-            && effect.shadow_knockout
-            && effect.show_shadow_behind_node.is_none()
-        {
-            return false;
-        }
-        effect.shadow_knockout
-            || (effect.show_shadow_behind_node == Some(false) && (self.has_visible_fill() || crate::glass_shadow::casts_silhouette(self)))
-    }
-    pub(crate) fn effect_paint_offset(&self, effect: &Effect, matrix: Transform) -> Point {
-        effect_paint_offset(matrix, effect)
-    }
-
-    pub(crate) fn has_blended_outer_shadow(&self) -> bool {
-        has_blended_outer_shadow(self.mask, &self.effects)
-    }
-
-    /// Sketch translucent containers/symbol instances with a Sketch outer shadow
-    /// draw that shadow behind the translucent layer rather than compositing
-    /// opaque children over the shadow before applying layer opacity (#4657).
-    pub(crate) fn separates_translucent_container_shadow(&self) -> bool {
-        if self.mask || self.opacity >= 1. || self.render_children().is_empty() {
-            return false;
-        }
-        let mut saw_sketch_shadow = false;
-        let mut saw_any = false;
-        for fx in &self.effects {
-            if !fx.visible {
-                continue;
-            }
-            if fx.kind == "shadow" {
-                saw_any = true;
-                if fx.shadow_knockout && fx.show_shadow_behind_node.is_none() {
-                    saw_sketch_shadow = true;
-                }
-            } else if saw_any
-                && matches!(
-                    fx.kind.as_str(),
-                    "blur" | "gaussian-blur" | "motion-blur" | "zoom-blur"
-                )
-            {
-                return false;
-            }
-        }
-        saw_sketch_shadow
-    }
-
-    pub(crate) fn separates_outer_shadows(&self) -> bool {
-        self.has_blended_outer_shadow() || self.separates_translucent_container_shadow()
-    }
-
-    fn paints_text(&self) -> bool {
-        self.kind == "text" || self.derived_text_paint
-    }
-
-    pub(crate) fn text_shadow_radius(&self, effect: &Effect, scale: f64) -> f64 {
-        let radius = effect.blur_radius() * scale;
-        if self.paints_text()
-            && effect.kind == "shadow"
-            && effect.shadow_knockout
-            && effect.spread == 0.
-            && (3. ..=96.).contains(&radius)
-        {
-            // Native alpha at 1×, 2× and 3× shows a tighter glow outside the
-            // glyphs. Ease in the shoulder as the blur gets wide enough to
-            // resolve it on the device grid.
-            let shoulder = ((radius - 8.) / 7.).clamp(0., 1.);
-            radius * 0.88 + 0.9 * shoulder
-        } else {
-            radius
-        }
-    }
-
-    /// Alpha of a simple, uniformly painted outline, for Sketch's shadow
-    /// silhouette. Complex layers use their rendered alpha as before.
-    pub(crate) fn shadow_paint_alpha(&self) -> f32 {
-        if !self.render_children().is_empty()
-            || self.mask
-            || self.clip
-            || crate::individual_stroke::node_has_visible_stroke(self)
-            || self
-                .effects
-                .iter()
-                .any(|effect| effect.visible && effect.kind != "shadow")
-        {
-            return 1.;
-        }
-        let mut fills = self
-            .fills
-            .iter()
-            .filter(|paint| paint.visible && paint.opacity > 0.);
-        let Some(paint) = fills.next() else {
-            return 1.;
-        };
-        if paint.kind != "solid" || paint.blend != "normal" || fills.next().is_some() {
-            return 1.;
-        }
-        crate::color::parse(&paint.color, crate::color::ColorSpace::Srgb)
-            .ok()
-            .map(|(_, _, alpha)| (alpha * paint.opacity) as f32)
-            .filter(|alpha| *alpha >= 1. / 255.)
-            .unwrap_or(1.)
-    }
     pub(crate) fn is_plain_group_tint_host(&self) -> bool {
         self.kind == "group" && self.boolean_operation.is_none() && self.instance.is_none()
     }
@@ -2384,7 +2280,9 @@ impl Network {
             }
             if closed {
                 stroke.commands.push(Command::Close);
-            } else if self.filled_faces.is_none() && commands_meet_themselves(&stroke.commands[stroke_start..]) {
+            } else if self.filled_faces.is_none()
+                && commands_meet_themselves(&stroke.commands[stroke_start..])
+            {
                 // Sketch stores some filled outlines with isClosed false and a
                 // repeated final anchor. The chain is not a graph cycle, so the
                 // face walk emits no fill, but the outline still encloses ink.
@@ -3626,7 +3524,14 @@ impl Document {
                     }
                 }
                 crate::mesh_gradient::validate_paint_mesh(paint, self.color_management)?;
-                if (paint.kind == "shader") != paint.shader.is_some() || paint.shader.as_deref().is_some_and(|s| s.validate().is_err()) { return Err("Invalid shader paint".into()); }
+                if (paint.kind == "shader") != paint.shader.is_some()
+                    || paint
+                        .shader
+                        .as_deref()
+                        .is_some_and(|s| s.validate().is_err())
+                {
+                    return Err("Invalid shader paint".into());
+                }
                 if paint.adjust.is_some()
                     && (paint.kind != "image"
                         || self.schema_version < 13
@@ -3759,7 +3664,15 @@ impl Document {
             {
                 return Err("Dev status requires schema 37 on an authored frame or section".into());
             }
-            if n.code_layer.is_some() && (self.schema_version < crate::shader::SHADER_CODE_LAYER_SCHEMA || n.kind != "frame" || n.code_layer.as_deref().is_some_and(|layer| layer.validate().is_err())) { return Err("Invalid code layer".into()); }
+            if n.code_layer.is_some()
+                && (self.schema_version < crate::shader::SHADER_CODE_LAYER_SCHEMA
+                    || n.kind != "frame"
+                    || n.code_layer
+                        .as_deref()
+                        .is_some_and(|layer| layer.validate().is_err()))
+            {
+                return Err("Invalid code layer".into());
+            }
             if let Some(binding) = &n.sketch_data {
                 binding.validate(
                     self.schema_version,
@@ -3861,6 +3774,7 @@ impl Document {
 }
 
 mod schema;
+mod shadows;
 
 /// Host-owned encoded data-URI ceiling for document-validated and decoded PNG
 /// fills. Sketch archives admit raw image entries up to the shared archive limit
@@ -4020,7 +3934,10 @@ fn validate_embedded_image_uri(
     color_managed: bool,
     declared_encoded_srgb: bool,
 ) -> Result<(), String> {
-    if uri.starts_with("source-bitmap://") || uri.starts_with("design-app://app/source-image/") || crate::paint::binary_asset_pool::parse_asset_hash_hex(uri).is_ok() {
+    if uri.starts_with("source-bitmap://")
+        || uri.starts_with("design-app://app/source-image/")
+        || crate::paint::binary_asset_pool::parse_asset_hash_hex(uri).is_ok()
+    {
         return Ok(());
     }
     let max_encoded_bytes = embedded_image_uri_limit(uri);

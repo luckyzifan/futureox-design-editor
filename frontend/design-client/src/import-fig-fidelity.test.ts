@@ -1350,17 +1350,18 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
   // (native schema_ordinals asserts both exclusions). The compact schema is
   // now 6292 bytes. Only normalizedSize.y for 30 thin vectors changed
   // in the payload below. The independent schema and blob hashes still hold.
-  // The variance-matched FIG radius and lossless Sketch sigma tag change only the layer effect.
+  // The variance-matched Sketch effects now include seven uniform backdrop
+  // blurs and the knockout text shadow alongside the Gaussian image layer.
   // The embedded schema and every image/vector blob keep their own oracles.
   const canvas = figArchive(bytes)['canvas.fig']
   expect(createHash('sha256').update(canvas).digest('hex'))
-    .toBe('f17346e80a47507f201bc0512ea2fbd57f7394446826ce291cf0f0d6f9adc1c7')
+    .toBe('339a9c79018b839237eb159d3fbb12c4aa6fad16ae42400d26687638a7119085')
   const schemaLength = new DataView(canvas.buffer, canvas.byteOffset, canvas.byteLength).getUint32(12, true)
   expect(schemaLength).toBe(6292)
   expect(createHash('sha256').update(canvas.slice(16, 16 + schemaLength)).digest('hex'))
     .toBe('043c64f9358f2c0970217c68eb69d198a8c625d021cf6923e42478a0dfcb0a52')
   expect(createHash('sha256').update(canvas.slice(16 + schemaLength)).digest('hex'))
-    .toBe('3eb64b9a7dc529fa54e10907505ace5fa77fc0a9d12a3c9961c9581abf186818')
+    .toBe('7922365d91209a164a1cff31772d30658d10f6d7e53d0afae9e90eadf5131dd4')
   const nativeSchema = decodeBinarySchema(inflateSync(canvas.slice(16, 16 + schemaLength)))
   const nativeField = (type: string, name: string) => nativeSchema.definitions.find(d => d.name === type)?.fields.find(f => f.name === name)
   expect(nativeField('TriggerDevice', 'GAMEPAD')).toBeUndefined()
@@ -1440,6 +1441,26 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
   expect(figPixelLines).toEqual(nativePixelLines)
   expect(output.filter((n: { fontName?: { family?: string; style?: string; postscript?: string } }) =>
     n.fontName?.family === 'DINPro' && n.fontName?.style === 'Medium' && n.fontName?.postscript === 'DINPro-Medium')).toHaveLength(45)
+}, 30000)
+
+test('117 Sketch optics match FIG filter variance without changing the editable radii on reopen', () => {
+  const raw = readFileSync(new URL('../../../testing/fixtures/user-regression-20261109/117.sketch', import.meta.url))
+  const doc = parseDocumentJson(import_sketch_json(raw)).document as ReturnType<typeof blank>
+  const bytes = geometryKernel.export_fig_json(JSON.stringify(doc))
+  const records = decodeFig(bytes).data.nodeChanges.flatMap((n: { effects?: unknown[] }) => n.effects ?? [])
+  const source = Object.values(doc.nodes).flatMap(n => n.effects)
+  const restored = Object.values(importFig(bytes).document.nodes).flatMap(n => n.effects)
+  const backdrops = source.filter(f => f.kind === 'background-blur' && f.sketchBackdrop)
+  const title = source.find(f => f.kind === 'shadow' && f.shadowKnockout)!
+  expect(backdrops).toHaveLength(7)
+  const native = records.filter((e: { type: string }) => e.type === 'BACKGROUND_BLUR')
+  expect(native).toHaveLength(7)
+  for (const e of native) expect(e.radius).toBeCloseTo(backdrops[0].radius * Math.sqrt(6), 4)
+  expect(title.radius).toBe(15)
+  expect(records.find((e: { type: string }) => e.type === 'DROP_SHADOW').radius).toBeCloseTo(7.05 * Math.sqrt(6), 4)
+  expect(restored.filter(f => f.kind === 'background-blur' && f.sketchBackdrop).map(f => f.radius))
+    .toEqual(backdrops.map(f => f.radius))
+  expect(restored.find(f => f.kind === 'shadow' && f.shadowKnockout)?.radius).toBe(title.radius)
 }, 30000)
 
 test('117.sketch isolated Image keeps the Gaussian blur and exact pixels on desktop FIG reopen (#3668)', () => {

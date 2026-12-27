@@ -3,9 +3,98 @@ use crate::path::Contour;
 
 pub(super) type StrokeParts = [Vec<[f64; 4]>; 2];
 
-pub(super) struct StrokeFootprint {
+pub(super) struct LeafFootprint {
     pub bounds: [[f64; 4]; 2],
     pub parts: Option<StrokeParts>,
+}
+
+pub(super) fn is_text_paint(node: &super::Node) -> bool {
+    node.kind == "text" || (node.kind == "group" && node.derived_text_paint)
+}
+
+/// A rigidly posed, plain text fill uses the same shaped outline as the
+/// analytic compiler. The layout box can include large unpainted advances.
+/// Never substitute the box for unavailable glyphs or clip overhanging ink.
+pub(super) fn outlined_leaf_pose_bounds(
+    doc: &Document,
+    parents: &crate::render_index::Parents,
+    id: &str,
+    next: Transform,
+    zoom: f64,
+    fonts: &super::Fonts,
+) -> Option<LeafFootprint> {
+    let node = doc.nodes.get(id)?;
+    if !is_text_paint(node) {
+        return outlined_stroke_pose_bounds(doc, parents, id, next, zoom);
+    }
+    if node.text.is_empty()
+        || node.text_path.is_some()
+        || node.blend != "normal"
+        || node.path_offset != 0.
+        || node.vector_brush.is_some()
+        || node.derived_path.is_some()
+        || node.strokes.iter().any(|s| s.visible)
+        || !(0.5..=64.).contains(&zoom)
+    {
+        return None;
+    }
+    // Rich text is materialized as a private group of positioned vector
+    // spans. Use those exact paths (including each local baseline shift).
+    // An authored group cannot assert derived_text_paint on the wire.
+    let mut spans = Vec::new();
+    if node.derived_text_paint {
+        if !(1..=256).contains(&node.children.len()) || node.boolean_operation.is_some() {
+            return None;
+        }
+        for id in &node.children {
+            let child = doc.nodes.get(id)?;
+            if child.kind != "vector"
+                || child.mask
+                || child.clip
+                || !child.children.is_empty()
+                || child.vector_brush.is_some()
+                || child.path_offset != 0.
+                || child.strokes.iter().any(|s| s.visible)
+                || child.effects.iter().any(|e| e.visible)
+                || child.fills.iter().any(|p| p.visible && p.kind != "solid")
+            {
+                return None;
+            }
+            spans.push((child.derived_path.clone()?, child.transform));
+        }
+    } else {
+        spans.push((fonts.node_path_shared(node).ok()?, Transform::default()));
+    }
+    let ancestors: Vec<_> = parents.ancestors(id).collect();
+    let mut matrix = Transform::default();
+    for ancestor in ancestors.into_iter().rev() {
+        matrix = matrix.concat(doc.nodes.get(ancestor)?.transform);
+    }
+    let bounds = |pose| {
+        let world = matrix.concat(pose);
+        let mut rect = EMPTY;
+        // Include the analytic AA fringe, sample neighbours and tile gutter.
+        let pad = 4. / zoom;
+        for (path, offset) in &spans {
+            let b = crate::bounds::path_bounds(path, world.concat(*offset))?;
+            union_box(
+                &mut rect,
+                [
+                    b.x - pad,
+                    b.y - pad,
+                    b.x + b.width + pad,
+                    b.y + b.height + pad,
+                ],
+            );
+        }
+        rect.iter()
+            .all(|v| v.is_finite() && v.abs() * zoom <= 8_000_000.)
+            .then_some(rect)
+    };
+    Some(LeafFootprint {
+        bounds: [bounds(node.transform)?, bounds(next)?],
+        parts: None,
+    })
 }
 
 /// Compute the actual outlined ink with the same device-scale tolerance as
@@ -16,7 +105,7 @@ pub(super) fn outlined_stroke_pose_bounds(
     id: &str,
     next: Transform,
     native_zoom: f64,
-) -> Option<StrokeFootprint> {
+) -> Option<LeafFootprint> {
     let node = doc.nodes.get(id)?;
     let mut strokes = node
         .strokes
@@ -96,7 +185,7 @@ pub(super) fn outlined_stroke_pose_bounds(
     };
     let (old, from) = bounds(node.transform)?;
     let (new, to) = bounds(next)?;
-    Some(StrokeFootprint {
+    Some(LeafFootprint {
         bounds: [old, new],
         parts: from.zip(to).map(|(a, b)| [a, b]),
     })

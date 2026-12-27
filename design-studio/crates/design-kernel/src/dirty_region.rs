@@ -163,7 +163,7 @@ pub(crate) struct AnalyticDisplayDamage {
     #[serde(rename = "repairBlockers", skip_serializing_if = "Option::is_none")]
     repair_blockers: Option<Vec<[f64; 4]>>,
     #[serde(rename = "strokeParts", skip_serializing_if = "Option::is_none")]
-    stroke_parts: Option<outlined_stroke::StrokeParts>,
+    stroke_parts: Option<outlined_leaf::StrokeParts>,
 }
 
 /// Collect stationary readers for a proven pose at the native display scale.
@@ -179,9 +179,10 @@ pub(crate) fn analytic_display_damage(
         return None;
     }
     let selected = doc.nodes.get(moved)?;
-    if selected.kind != "vector"
+    let text = outlined_leaf::is_text_paint(selected);
+    if !(text || selected.kind == "vector")
         || selected.mask
-        || !selected.render_children().is_empty()
+        || (!selected.derived_text_paint && !selected.render_children().is_empty())
         || selected.effects.iter().any(|e| e.visible)
         || parents.ancestors(moved).any(|id| {
             doc.nodes.get(id).is_none_or(|node| {
@@ -194,13 +195,11 @@ pub(crate) fn analytic_display_damage(
     {
         return None;
     }
-    let outlined_stroke = outlined_stroke_pose_bounds(doc, parents, moved, transform, native_zoom);
-    // Linear changes require both outlines at their own device tolerances.
-    // The more general translation envelope is not a certificate for them.
-    if selected.transform.0[..4] != transform.0[..4] && outlined_stroke.is_none() {
+    let outline = outlined_leaf_pose_bounds(doc, parents, moved, transform, native_zoom, fonts);
+    if outline.is_none() && (text || selected.transform.0[..4] != transform.0[..4]) {
         return None;
     }
-    let mut repair_blockers = outlined_stroke.as_ref().map(|_| Vec::new());
+    let mut repair_blockers = outline.as_ref().map(|_| Vec::new());
     let root = parents.ancestors(moved).last().unwrap_or(moved);
     let page = doc
         .pages
@@ -234,12 +233,16 @@ pub(crate) fn analytic_display_damage(
         let local = visible
             .iter()
             .all(|effect| effect.kind == "background-blur");
-        // A pass-through filter can consume the incoming painter even without
-        // an explicit backdrop effect. It has no certificate in this lane.
+        // Reject non-local pass-through filters.
         if doc.node_passes_backdrop(node) && !local {
             return None;
         }
-        if let Some(effect) = node.backdrop_effect() {
+        let backdrop = node.backdrop_effect();
+        // Earlier readers cannot see later glyphs. Without their outlines
+        // we may invalidate whole tiles, but must not scissor or borrow pixels.
+        if text && !painted_move && backdrop.is_some() {
+            repair_blockers = None;
+        } else if let Some(effect) = backdrop {
             let [a, b, c, d, _, _] = matrix.0;
             if !pointwise
                 || !local
@@ -263,8 +266,7 @@ pub(crate) fn analytic_display_damage(
             if !reach.is_finite() || !(0. ..=128.).contains(&reach) || reads.len() >= 12 {
                 return None;
             }
-            // Boolean paint is a resolved outline; render_children() omits
-            // the operands. Bounds use the same fill path as the GPU.
+            // Use the resolved fill, excluding Boolean operands.
             let paths = node.paths().ok()?;
             let b = crate::bounds::path_bounds(&paths.0, matrix)?;
             let bounds = [b.x - 2., b.y - 2., b.width + 4., b.height + 4.];
@@ -274,9 +276,6 @@ pub(crate) fn analytic_display_damage(
             {
                 return None;
             }
-            // Backdrops capture the incoming painter before drawing their
-            // own children. Anything painted before the moving leaf has the
-            // same input in both revisions.
             if painted_move {
                 reads.push(AnalyticBackdropRead { bounds, reach });
             }
@@ -295,7 +294,7 @@ pub(crate) fn analytic_display_damage(
     if !painted_move {
         return None;
     }
-    let direct = outlined_stroke
+    let direct = outline
         .as_ref()
         .map(|stroke| stroke.bounds)
         .or_else(|| resolved_translation_bounds(doc, parents, moved, transform, fonts))?
@@ -304,12 +303,12 @@ pub(crate) fn analytic_display_damage(
         direct,
         reads,
         repair_blockers,
-        stroke_parts: outlined_stroke.and_then(|stroke| stroke.parts),
+        stroke_parts: outline.and_then(|stroke| stroke.parts),
     })
 }
 
-mod outlined_stroke;
-use outlined_stroke::outlined_stroke_pose_bounds;
+mod outlined_leaf;
+use outlined_leaf::outlined_leaf_pose_bounds;
 
 mod parent_map;
 use parent_map::{
@@ -1178,7 +1177,8 @@ pub(crate) fn isolated_page_stroke(
         return false;
     };
     if short.nodes.contains_key(id)
-        || !(isolated_stroke_leaf(stroke) || crate::editing::independent_shape(stroke)) {
+        || !(isolated_stroke_leaf(stroke) || crate::editing::independent_shape(stroke))
+    {
         return false;
     }
     let mut found = false;

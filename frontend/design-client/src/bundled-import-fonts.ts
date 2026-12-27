@@ -578,6 +578,9 @@ function fitFallbackHanLabels(doc: DesignDocument, sketch = false) {
         runs[0].lineHeight || runs[0].letterSpacing || runs[0].baselineOffset || runs[0].paragraph?.indent) continue
     const width = Math.ceil(n.fontSize * n.text.length), height = Math.ceil(s.lineHeightPixels)
     if (width < limits.minWidth || width > limits.maxWidth || height < limits.minHeight || height > limits.maxHeight) continue
+    // Barlow supplies no Han ink. Center the fallback on the same pixel
+    // line as FIG, including on reopen of an already fitted label.
+    const style = { ...s, lineBoxBaseline: 'figma-pixel-leading' as const }
     if (sketch) {
       const source = sources?.[n.id]
       // Matching the local Latin face invalidates Sketch's original layout
@@ -586,9 +589,11 @@ function fitFallbackHanLabels(doc: DesignDocument, sketch = false) {
       if (!sources || !source?.frame || source.width !== n.width || source.height !== n.height ||
           source.signature?.text !== n.text || source.signature.fontSize !== n.fontSize ||
           n.width !== width || Math.abs(n.height - s.lineHeightPixels) >= 1) continue
-      const signature = structuredClone({ text: n.text, fontSize: n.fontSize, textStyle: s, textRuns: runs, sizing: limits })
+      const signature = structuredClone({ text: n.text, fontSize: n.fontSize, textStyle: style, textRuns: runs, sizing: limits })
       sources[n.id] = { ...source, height, signature }
-    } else if (Math.abs(s.lineHeightPixels - n.height) > 1e-4 || Number.isInteger(n.width)) continue
+    } else if ((n.width !== width || n.height !== height) &&
+        (Math.abs(s.lineHeightPixels - n.height) > 1e-4 || Number.isInteger(n.width))) continue
+    n.textStyle = style
     n.width = width
     n.height = height
   }
