@@ -976,9 +976,13 @@ export class InteractionRenderer {
     // Leave the ordinary 150 ms idle window for magnified text. Starting a
     // capture immediately after focus can queue tiles ahead of a quick drag.
     const textLeaf = selected?.kind === 'text' && !selected.children.length && selected.effects.every(effect => !effect.visible)
+    // A magnified Sketch backdrop can finish a clipped standby before input.
+    // Its crop-dependent pixels must not seed a move/rotate/undo sequence.
     const windowsSelection = this.allowIdleWarm && this.profile === 'analytic' && viewport && resident &&
       !resident.affine && resident.plan.ids.length === 1 && !props?.navigating &&
-      selected && (selected.children.length > 0 ||
+      selected && !(props?.figmaBoardPreview === false && viewport.view.zoom >= 2 &&
+        selected.effects.some(effect => effect.visible && effect.kind === 'background-blur')) &&
+      (selected.children.length > 0 ||
         (textLeaf && viewport.view.zoom >= 2 && resident.shortTravelBounds?.has(selected.id)) ||
         selected.effects.some(effect => effect.visible &&
         (effect.kind === 'background-blur' || effect.kind === 'gaussian-blur'))) &&

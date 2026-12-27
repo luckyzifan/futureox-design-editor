@@ -86,7 +86,7 @@ async function gesturePoints(canvas, rotation) {
   }, rotation)
 }
 
-async function exercise({ page, expect, note }, canvas, target) {
+async function exercise({ page, expect, note, settleSelection }, canvas, target) {
   const parent = await expand(page, ...target.path.slice(0, -1))
   const row = await revealLayer(page, target.path.at(-1), { after: parent, level: target.path.length })
   await row.click()
@@ -114,6 +114,9 @@ async function exercise({ page, expect, note }, canvas, target) {
     assert.ok(Number.isFinite(revision), 'CHILD_REVISION_MISSING')
   }
   await nextFrame()
+  // Exercise a completed Windows standby as well as prompt input. Keep the
+  // original pixel checks and measure release only after the gesture.
+  if (process.platform === 'win32' && settleSelection) await new Promise(resolve => setTimeout(resolve, 900))
   const releaseMs = []
   // Windows --full separates observing the edit from waiting for exact GPU
   // pixels. Preserve the original end-to-end clock and all undo checks.

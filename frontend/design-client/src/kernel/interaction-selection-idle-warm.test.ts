@@ -213,6 +213,20 @@ test.each(['effect', 'page', 'active', 'cpu', 'navigate', 'oversized', 'unsettle
   })
 
 test.each([
+  [false, 4, 'background-blur', 0], [false, 1, 'background-blur', 1],
+  [true, 4, 'background-blur', 1], [false, 4, 'gaussian-blur', 1],
+] as const)('Windows blur standby respects Sketch viewport (%s, %i, %s)', async (figmaBoardPreview, zoom, kind, count) => {
+  installDesktopBridge('win32')
+  try {
+    const f = fixture('vector', { zoom, dpr: 1.5 })
+    f.leaf.effects = [effect(kind)]
+    f.prepare(f.document, { ...f.props, figmaBoardPreview })
+    await vi.advanceTimersByTimeAsync(900)
+    expect(transport.jobs).toHaveLength(count)
+  } finally { vi.unstubAllGlobals() }
+})
+
+test.each([
   ['win32', 2, true, 1], ['win32', 2, false, 0], ['darwin', 2, true, 0], ['win32', 7, true, 0],
 ] as const)('Windows blur capture respects host, density and idle ownership (%s, %i, %s)', async (platform, dpr, idle, count) => {
   installDesktopBridge(platform)

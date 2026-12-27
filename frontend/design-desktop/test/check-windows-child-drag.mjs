@@ -16,6 +16,8 @@ const mode = process.argv.includes('--figma') ? 'Figma' : 'Sketch'
 const cpuOnly = process.argv.includes('--cpu-only')
 const backdrop = process.argv.includes('--backdrop')
 const full = process.argv.includes('--full')
+const settleSelection = process.argv.includes('--settle-selection')
+assert.ok(!settleSelection || full, '--settle-selection requires --full')
 const resume = process.argv.includes('--resume')
 assert.ok(!resume || (!full && !cpuOnly), '--resume requires the hardware held-drag check')
 assert.ok(!backdrop || (!cpuOnly && !full && mode === 'Figma'), '--backdrop requires --figma and hardware WebGPU')
@@ -25,7 +27,7 @@ const result = await withReviewWindow(await openBuild(root), {
 }, async window => {
   if (full) {
     const { observations, sameGpuProcess } = await withContinuousGpu(window.app, () =>
-      childEdits({ ...window, note() {} }, source, 'sketch117', mode))
+      childEdits({ ...window, note() {}, settleSelection }, source, 'sketch117', mode))
     assert.equal(observations.length, 5)
     return { mode, observations, sameGpuProcess }
   }
