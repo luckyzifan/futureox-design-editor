@@ -329,7 +329,7 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
             />
           </g>
         )}
-      {pixelGridPath && (!gpuOverlay || presentedGpuPixelGrid === false) && (
+      {pixelGridPath && (!gpuOverlay || presentedGpuPixelGrid === false || import.meta.env.VITE_DESIGN_SHARED_MOTION === '1') && (
         <g
           data-canvas-camera-pan={panMarker}
           data-canvas-pan-ox={ox || undefined}
@@ -344,6 +344,7 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
             strokeWidth={1 / zoom}
             shapeRendering="crispEdges"
             pointerEvents="none"
+            data-native-motion-grid={gpuOverlay && presentedGpuPixelGrid !== false ? '1' : undefined}
             data-testid="pixel-grid"
           />
         </g>

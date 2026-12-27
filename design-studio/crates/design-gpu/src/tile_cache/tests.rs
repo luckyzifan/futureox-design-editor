@@ -1030,3 +1030,92 @@ fn fingerprint_charge_rejects_a_witness_past_the_byte_budget() {
     assert!(!charge_fits(32, 0, 8, 32));
     assert!(fingerprint_charge(usize::MAX, 1).is_none());
 }
+
+#[test]
+fn shared_surface_crops_cover_every_device_pixel_once_and_reject_wrong_geometry() {
+    let side = TILE_SIZE as u32;
+    let mut scene = scene();
+    scene.float_compositing = true;
+    scene.integrated_blur = false;
+    scene.coherent_samples = false;
+    scene.backdrop_samples = false;
+    scene.width = side + 13;
+    scene.height = side + 7;
+    let options = desktop_options(scene.width, scene.height);
+    assert!(
+        surface_partitions(&scene, &options, 512 << 20)
+            .unwrap()
+            .is_none()
+    );
+    scene.curves.resize(MAX_SCENE_CURVE_WORDS + 4, 0.);
+    let plan = surface_partitions(&scene, &options, 512 << 20)
+        .unwrap()
+        .unwrap();
+    assert_eq!(plan.len(), 4);
+    let mut pixels = 0;
+    for (index, (core, guard)) in plan.iter().enumerate() {
+        assert_eq!(core.intersect(*guard), *core);
+        assert!(
+            plan[..index]
+                .iter()
+                .all(|(other, _)| core.intersect(*other).empty())
+        );
+        pixels += core.w * core.h;
+    }
+    assert_eq!(pixels, scene.width * scene.height);
+    assert!(surface_partitions(&scene, &desktop_options(1, 1), 512 << 20).is_err());
+    scene.color_management = Some(Default::default());
+    assert!(
+        surface_partitions(&scene, &options, 512 << 20)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn noise_surface_requires_local_effects_and_bounded_global_phase() {
+    let mut s = scene();
+    s.extent = Rect::new(0, 0, 2300, 2200);
+    let noise =
+        serde_json::from_value(json!({"kind":"noise","visible":true,"color":"#000000"})).unwrap();
+    assert!(!bounded_noise_surface(&s));
+    s.nodes.get_mut("a").unwrap().effects.push(noise);
+    assert!(bounded_noise_surface(&s));
+    let progressive = serde_json::from_value(json!({
+        "kind":"blur","visible":true,"radius":2,"color":"#000000",
+        "gradientBlur":{"start":[0,0],"end":[37.5,31.75],"startCount":0,"endCount":3,"smooth":true}
+    }))
+    .unwrap();
+    s.nodes.get_mut("b").unwrap().effects.push(progressive);
+    assert!(bounded_noise_surface(&s));
+    s.nodes
+        .get_mut("b")
+        .unwrap()
+        .effects
+        .last_mut()
+        .unwrap()
+        .radius = 1024.;
+    assert!(!bounded_noise_surface(&s));
+    s.nodes
+        .get_mut("b")
+        .unwrap()
+        .effects
+        .last_mut()
+        .unwrap()
+        .radius = 2.;
+    s.extent.x = 1_048_576;
+    assert!(!bounded_noise_surface(&s));
+    s.extent.x = 0;
+    let blur = serde_json::from_value(
+        json!({"kind":"background-blur","visible":true,"radius":6,"color":"#000000"}),
+    )
+    .unwrap();
+    s.nodes.get_mut("a").unwrap().effects.push(blur);
+    assert!(!bounded_noise_surface(&s));
+    let groups = tiles_for_side(2300, 2200, 2 * TILE_SIZE as u32);
+    assert_eq!(groups.len(), 9);
+    assert_eq!(
+        groups.iter().map(|t| t.rect.pixels()).sum::<usize>(),
+        2300 * 2200
+    );
+}

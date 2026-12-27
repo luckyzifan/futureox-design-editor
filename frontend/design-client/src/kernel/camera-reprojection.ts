@@ -1,3 +1,5 @@
+import { setStageProjection } from '../canvas-camera-free'
+import { followNativeProjection, nativeZoomSupplies } from './native-motion-projection'
 import { validColor } from '../color'
 import type { CanvasCamera } from '../canvas-camera'
 import { frameTransform, rasterCanvasCssSize } from './presentation'
@@ -86,6 +88,11 @@ export class CameraReprojection {
   private heldRequest?: CanvasCamera
   private heldOutward = false
   private heldCommandJump = false
+  nativeProjected = false
+  hasNativePose(view: CanvasCamera) {
+    return this.nativeProjected && this.pose?.active === true && this.pose.x === view.x &&
+      this.pose.y === view.y && this.pose.zoom === view.zoom
+  }
   get holdingCommandJump() { return this.heldCommandJump }
   private gaps: (HTMLDivElement | undefined)[] = []
   private gapBoxes: ([number, number, number, number] | undefined)[] = []
@@ -159,6 +166,8 @@ export class CameraReprojection {
       const withinStageScaleLimit = view.zoom > 0 && heldZoom <= view.zoom * 16
       const coldOutward = view.zoom < backing.view.zoom && withinStageScaleLimit &&
         (previewCameraScaleWithinLimit(backing.view.zoom, view.zoom) || this.heldOutward) &&
+        !(!commandCamera && import.meta.env.VITE_DESIGN_SHARED_MOTION === '1' &&
+          nativeZoomSupplies(this.host,view,width,height,backing.dpr)) &&
         !this.history.canProject(backing,{view,width,height},bounds)
       const coldCommandJump = withinStageScaleLimit && (commandCamera ||
         (this.heldCommandJump && this.displayedBacking === backing && sameSize &&
@@ -246,7 +255,6 @@ export class CameraReprojection {
       prior.hasUnderlay !== hasUnderlay || prior.scaleOk !== scaleOk || prior.gapColor !== gapColor
     if (changed) {
       if (!prior) this.canvas.style.transformOrigin = '0 0'
-      this.canvas.style.transform = placed && transform ? `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale})` : ''
       if (!prior || prior.active !== active || (prior.scale !== undefined) !== placed) {
         this.canvas.style.visibility = active && !placed ? 'hidden' : ''
         this.canvas.style.imageRendering = placed ? 'auto' : ''
@@ -255,59 +263,96 @@ export class CameraReprojection {
       if (!prior || prior.active !== active || prior.scaleOk !== scaleOk)
         this.canvas.dataset.previewUpscaleRejected = String(active && !scaleOk)
       this.canvas.dataset.projectedCamera = JSON.stringify(shown)
-      // Same-zoom pans expose strips around the accepted canvas. Keep them
-      // out of the picture and let the acknowledged history fill them.
-      // Use fixed per-edge slots (0: left, 1: right, 2: top, 3: bottom) so
-      // empty strips allocate nothing and unchanged axes incur zero DOM writes.
-      const setGap = (i: number, x: number, y: number, w: number, h: number) => {
-        if (w <= 0 || h <= 0) {
-          if (this.gapBoxes[i]) {
-            const existing = this.gaps[i]
-            if (existing) existing.style.display = 'none'
-            this.gapBoxes[i] = undefined
-          }
-          return
-        }
-        let gap = this.gaps[i]
-        if (!gap) {
-          gap = this.gaps[i] = this.host.insertBefore(document.createElement('div'), this.canvas)
-          gap.setAttribute('aria-hidden', 'true')
-          Object.assign(gap.style, { position: 'absolute', pointerEvents: 'none' })
-        }
-        const last = this.gapBoxes[i]
-        if (!last) gap.style.display = 'block'
-        if (last?.[0] !== x) gap.style.left = `${x}px`
-        if (last?.[1] !== y) gap.style.top = `${y}px`
-        if (last?.[2] !== w) gap.style.width = `${w}px`
-        if (last?.[3] !== h) gap.style.height = `${h}px`
-        if (this.gapColors[i] !== gapColor) {
-          gap.style.backgroundColor = gapColor
-          this.gapColors[i] = gapColor
-        }
-        this.gapBoxes[i] = [x, y, w, h]
-      }
-      if (placed && backing && !hasUnderlay && !zoomOutBeyondPreview(backing.view.zoom, view.zoom)) {
-        const left = Math.max(0, Math.min(width, transform.x))
-        const top = Math.max(0, Math.min(height, transform.y))
-        const right = Math.max(left, Math.min(width, transform.x + backing.width * transform.scale))
-        const bottom = Math.max(top, Math.min(height, transform.y + backing.height * transform.scale))
-        setGap(0, 0, 0, left, height)
-        setGap(1, right, 0, width - right, height)
-        setGap(2, left, 0, right - left, top)
-        setGap(3, left, bottom, right - left, height - bottom)
-      } else {
-        for (let i = 0; i < 4; i++) setGap(i, 0, 0, 0, 0)
-      }
       this.pose = { active, tx: transform?.x, ty: transform?.y, scale: transform?.scale,
         width, height, backingWidth: backing?.width, backingHeight: backing?.height,
         x: shown.x, y: shown.y, zoom: shown.zoom, hasUnderlay, scaleOk, gapColor }
     }
-    this.syncStageTransform(placed ? shown : undefined)
+    // The projection may synchronously reveal the resident canvas. During
+    // this call the current update owns the repair, outside it the owner
+    // calls revealMargins before unmasking the compositor (including edits).
+    const wasCovered = !!this.occluded
+    this.occluded = undefined
+    this.nativeProjected = import.meta.env?.VITE_DESIGN_SHARED_MOTION === '1' &&
+      followNativeProjection(this.canvas, placed && allowed ? shown : undefined, this.revealMargins)
     this.displayedView = allowed && backing ? {...view} : undefined
-    // A warm tile can add coverage with the same camera and CSS placement.
-    if (placed && backing) this.history.show(backing, {view, width, height})
-    else this.history.hide()
+    if (this.nativeProjected && backing) {
+      // Retain only the latest pose. The clipped history atlas, gap boxes
+      // and SVG clip paths behind this opaque layer cannot affect the frame.
+      this.occluded = backing
+    } else {
+      if (changed || wasCovered) this.paintBacking(backing)
+      // A warm tile can add coverage with the same camera and CSS placement.
+      if (placed && backing) this.history.show(backing, {view, width, height})
+      else this.history.hide()
+    }
+    this.syncStageTransform(placed ? shown : undefined)
     return { active: placed, changed, view: shown }
+  }
+  private occluded?: ResidentAcknowledgement
+  private revealMargins = () => {
+    const backing = this.occluded
+    if (!backing || !this.pose) return
+    this.occluded = undefined
+    this.nativeProjected = false
+    if (this.canvas.parentElement !== this.host) return
+    this.paintBacking(backing)
+    const {x,y,zoom,width,height} = this.pose
+    this.history.show(backing, {view:{x,y,zoom}, width, height})
+  }
+  private backingTransform() {
+    const pose = this.pose
+    return pose?.scale === undefined ? '' : `translate(${pose.tx}px, ${pose.ty}px) scale(${pose.scale})`
+  }
+  private paintBacking(backing?: ResidentAcknowledgement) {
+    if (!this.pose) return
+    const {width,height,tx=0,ty=0,scale,zoom,hasUnderlay,gapColor} = this.pose
+    // Apply the bitmap and its edge repairs together. When native pixels
+    // cover this pose, changing an invisible compositor transform on every
+    // pointer event only dirties a second layer.
+    this.canvas.style.transform = this.backingTransform()
+    // Same-zoom pans expose strips around the accepted canvas. Keep them
+    // out of the picture and let the acknowledged history fill them.
+    // Use fixed per-edge slots (0: left, 1: right, 2: top, 3: bottom) so
+    // empty strips allocate nothing and unchanged axes incur zero DOM writes.
+    const setGap = (i: number, x: number, y: number, w: number, h: number) => {
+      if (w <= 0 || h <= 0) {
+        if (this.gapBoxes[i]) {
+          const existing = this.gaps[i]
+          if (existing) existing.style.display = 'none'
+          this.gapBoxes[i] = undefined
+        }
+        return
+      }
+      let gap = this.gaps[i]
+      if (!gap) {
+        gap = this.gaps[i] = this.host.insertBefore(document.createElement('div'), this.canvas)
+        gap.setAttribute('aria-hidden', 'true')
+        Object.assign(gap.style, { position: 'absolute', pointerEvents: 'none' })
+      }
+      const last = this.gapBoxes[i]
+      if (!last) gap.style.display = 'block'
+      if (last?.[0] !== x) gap.style.left = `${x}px`
+      if (last?.[1] !== y) gap.style.top = `${y}px`
+      if (last?.[2] !== w) gap.style.width = `${w}px`
+      if (last?.[3] !== h) gap.style.height = `${h}px`
+      if (this.gapColors[i] !== gapColor) {
+        gap.style.backgroundColor = gapColor
+        this.gapColors[i] = gapColor
+      }
+      this.gapBoxes[i] = [x, y, w, h]
+    }
+    if (scale !== undefined && backing && !hasUnderlay && !zoomOutBeyondPreview(backing.view.zoom, zoom)) {
+      const left = Math.max(0, Math.min(width, tx))
+      const top = Math.max(0, Math.min(height, ty))
+      const right = Math.max(left, Math.min(width, tx + backing.width * scale))
+      const bottom = Math.max(top, Math.min(height, ty + backing.height * scale))
+      setGap(0, 0, 0, left, height)
+      setGap(1, right, 0, width - right, height)
+      setGap(2, left, 0, right - left, top)
+      setGap(3, left, bottom, right - left, height - bottom)
+    } else {
+      for (let i = 0; i < 4; i++) setGap(i, 0, 0, 0, 0)
+    }
   }
   private cachedStage: SVGSVGElement | null = null
   private stagePose?: { x: number; y: number; scale: number; css: string }
@@ -318,6 +363,7 @@ export class CameraReprojection {
     if (!stage || !stage.isConnected) {
       const found = this.canvas.closest('[data-testid="canvas"]')?.querySelector('svg.stage')
       stage = found && 'style' in found ? (found as SVGSVGElement) : null
+      if (this.cachedStage && this.cachedStage !== stage) setStageProjection(this.cachedStage, this, false)
       this.cachedStage = stage
       this.stagePose = undefined
     }
@@ -326,19 +372,24 @@ export class CameraReprojection {
     if (style.transformOrigin !== '0px 0px') style.transformOrigin = '0px 0px'
     const chromeZoom = Number(style.getPropertyValue('--canvas-chrome-zoom'))
     const scale = shown && chromeZoom > 0 ? shown.zoom / chromeZoom : 0
+    if (import.meta.env?.VITE_DESIGN_SHARED_MOTION === '1') {
+      if (!shown || !(scale > 0 && scale <= 16)) {
+        if (!setStageProjection(stage,this,false)) return
+      } else if (this.nativeProjected) setStageProjection(stage,this,true)
+    }
     const previous = this.stagePose
     // Input, React and worker acknowledgements can all visit the same pose.
     // CSSOM serializes calc() expressions. Compare the browser's own value,
     // including any outside reset, before building and parsing the CSS again.
     if (shown && previous && previous.scale === scale && previous.x === shown.x &&
         previous.y === shown.y && previous.css === style.transform) return
-    const safeFallback = !shown || !this.displayedBacking || shown.zoom <= this.displayedBacking.view.zoom * 16
-      ? this.canvas.style.transform : ''
     const delta = shown && chromeZoom > 0
       ? (scale > 0 && Number.isFinite(scale) && scale <= 16
           ? `translate(calc(${shown.x}px - var(--canvas-chrome-x) * ${scale}), calc(${shown.y}px - var(--canvas-chrome-y) * ${scale})) scale(${scale})`
           : '')
-      : safeFallback
+      : shown && (!this.displayedBacking || shown.zoom <= this.displayedBacking.view.zoom * 16)
+        ? this.occluded ? this.backingTransform() : this.canvas.style.transform
+        : ''
     if (style.transform !== delta) style.transform = delta
     this.stagePose = shown && scale > 0 && scale <= 16 && style.transform
       ? { x: shown.x, y: shown.y, scale, css: style.transform }
@@ -349,10 +400,16 @@ export class CameraReprojection {
     if (!stage || !stage.isConnected) {
       const found = this.canvas.closest('[data-testid="canvas"]')?.querySelector('svg.stage')
       stage = found && 'style' in found ? (found as SVGSVGElement) : null
+      if (this.cachedStage && this.cachedStage !== stage) setStageProjection(this.cachedStage,this,false)
       this.cachedStage = stage
     }
+    if (stage && !setStageProjection(stage,this,false)) return
     if (stage && stage.style.transform !== '') stage.style.transform = ''
     this.stagePose = undefined
   }
-  dispose() { this.pose = undefined; this.width = undefined; this.height = undefined; this.cachedStage = null; this.history.dispose(); this.cancelZoomJumpTask?.(); this.cancelZoomJumpTask = undefined; clearTimeout(this.zoomTimer);clearTimeout(this.zoomHold);this.zoomTimer=this.zoomHold=undefined;this.zooming=false;this.displayedView=undefined;this.heldRequest=undefined;this.heldOutward=false;this.heldCommandJump=false;this.displayedBacking=undefined;this.lastRawGapBackground=undefined;this.lastValidGapColor='#f5f5f5';this.gaps.forEach(gap => gap?.remove()); this.gaps = []; this.gapBoxes = []; this.gapColors = []; this.canvas.style.transform = ''; this.canvas.style.visibility = ''; this.canvas.style.imageRendering = ''; this.syncStageTransform() }
+  dispose() {
+    this.occluded = undefined
+    this.nativeProjected = false
+    if (import.meta.env?.VITE_DESIGN_SHARED_MOTION === '1') followNativeProjection(this.canvas)
+    this.pose = undefined; this.width = undefined; this.height = undefined; this.history.dispose(); this.cancelZoomJumpTask?.(); this.cancelZoomJumpTask = undefined; clearTimeout(this.zoomTimer);clearTimeout(this.zoomHold);this.zoomTimer=this.zoomHold=undefined;this.zooming=false;this.displayedView=undefined;this.heldRequest=undefined;this.heldOutward=false;this.heldCommandJump=false;this.displayedBacking=undefined;this.lastRawGapBackground=undefined;this.lastValidGapColor='#f5f5f5';this.gaps.forEach(gap => gap?.remove()); this.gaps = []; this.gapBoxes = []; this.gapColors = []; this.canvas.style.transform = ''; this.canvas.style.visibility = ''; this.canvas.style.imageRendering = ''; this.syncStageTransform(); this.cachedStage = null }
 }

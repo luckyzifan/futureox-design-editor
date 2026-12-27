@@ -1,0 +1,28 @@
+/* The immutable motion surface contains only artwork. Reuse the editor's
+   existing title hit targets, typography, section chips and grid geometry.
+   GPU-owned chrome resumes synchronously when the motion layer hides. */
+.canvas [data-native-motion-grid="1"] {
+  display: none;
+}
+.canvas[data-native-motion-active="1"] svg.stage [data-native-motion-grid="1"] {
+  display: inline;
+}
+.canvas[data-native-motion-active="1"] svg.stage [data-frame-title],
+.canvas[data-native-motion-active="1"] svg.stage [data-section-chip] {
+  opacity: 1;
+}
+
+/* Only occlude the matching backing. Keep its layout and GPU ownership
+   intact so a coverage miss or release can reveal it in the same task. */
+.kernel-tiles[data-native-motion-covered="1"] {
+  opacity: 0;
+}
+.canvas[data-native-motion-active="1"] [data-native-motion-staging]:not([hidden]) {
+  will-change: transform;
+}
+
+/* Keep the title/grid SVG on its own compositor layer for the gesture.
+   Its descendants stay in the geometry of the last React render. */
+.canvas[data-native-motion-active="1"] svg.stage {
+  will-change: transform;
+}

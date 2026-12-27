@@ -311,7 +311,7 @@ function onlyHoverChanged(previous: object | undefined, next: object | undefined
  * active: the published pair then changes only when the view-free snapshot or
  * the committed zoom changes, never for a same-zoom pan. Hover paint is
  * subscribed by the overlay leaves instead of republishing the shell. */
-export function createShellSnapshotStore(editor: Editor) {
+export function createShellSnapshotStore(editor: Editor, projectedZoom?: (from: number, view: CanvasCamera) => boolean) {
   const active = { current: false }
   let published: ShellSnapshot | undefined
   let source: ShellSnapshot['state'] | undefined
@@ -320,6 +320,10 @@ export function createShellSnapshotStore(editor: Editor) {
     const zoom = editor.state.view.zoom
     if (published && state === source) {
       if (published.zoom === zoom) return published
+      // A native projection already owns the SVG delta. Content, command
+      // cameras and large jumps must still reach React synchronously.
+      if (active.current && projectedZoom && !editor.isCommandView(editor.state.view) &&
+          projectedZoom(published.zoom, editor.state.view)) return published
       return (published = { state: published.state, zoom })
     }
     if (published && onlyHoverChanged(source, state) && published.zoom === zoom) return published

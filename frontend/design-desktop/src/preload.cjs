@@ -700,6 +700,7 @@ contextBridge.exposeInMainWorld(
       reset: () => ipcRenderer.invoke('native-document:reset'),
     }),
     nativeRender: Object.freeze({
+      motionAvailable: () => ipcRenderer.invoke('native-render:motion-available'),
       load: (value) => ipcRenderer.invoke('native-render:load', value),
       patch: (patchJson) => ipcRenderer.invoke('native-render:patch', patchJson),
       applyInteractionTransforms: (transforms) =>
@@ -733,6 +734,34 @@ contextBridge.exposeInMainWorld(
             width: typeof meta?.width === 'number' && Number.isSafeInteger(meta.width) ? meta.width : 0,
             height: typeof meta?.height === 'number' && Number.isSafeInteger(meta.height) ? meta.height : 0,
             stats: meta?.stats && typeof meta.stats === 'object' && !Array.isArray(meta.stats) ? meta.stats : {},
+            // VideoFrame and the imported surface stay in the isolated world.
+            // Never expose native handles, permit arbitrary selectors or paint
+            // a visible canvas before its correlated reply has arrived.
+            paintMotion: level => {
+              if (level !== undefined && level !== 'detail') return false
+              if (released || !Number.isSafeInteger(meta?.width) || !Number.isSafeInteger(meta?.height) ||
+                  meta.width <= 0 || meta.height <= 0 || meta.width * meta.height > 8388608) return false
+              const nodes = document.querySelectorAll(level === 'detail'
+                ? 'canvas[data-native-motion-staging="2"]' : 'canvas[data-native-motion-staging="1"]')
+              if (nodes.length !== 1 || !nodes[0].hidden) return false
+              const target = nodes[0]
+              const video = imported.getVideoFrame()
+              try {
+                if (video.displayWidth !== meta.width || video.displayHeight !== meta.height) return false
+                if (target.width !== meta.width) target.width = meta.width
+                if (target.height !== meta.height) target.height = meta.height
+                const context = target.getContext('2d')
+                if (!context) return false
+                // A full-size replacement also copies transparent pixels.
+                // Avoid a separate clear of a multi-megapixel staging surface.
+                context.save()
+                try {
+                  context.globalCompositeOperation = 'copy'
+                  context.drawImage(video, 0, 0)
+                } finally { context.restore() }
+                return true
+              } finally { video.close() }
+            },
             getVideoFrame: () => {
               if (released) throw new Error('Shared texture frame already released')
               return imported.getVideoFrame()

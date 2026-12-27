@@ -8,6 +8,7 @@ import { freehandRecipe } from './freehand-placement'; import { resourceLimits }
 import { serializeDocumentJson } from './document-compact-json'
 import { pointNetworkPatch, withEditableCornerSource } from './vector-point-corners'
 import { movePreviewPoseLimit } from './kernel/render-flag-policy'
+import { parkNativeInputFrame, paintNativeInputFrame } from './native-input-frame'
 import { transferNavigationInput } from './kernel/navigation-input'
 import { CpuStage, measureCpuStage } from './cpu-stage-diagnostics'
 import { compiledKernelModule } from './kernel/module'
@@ -1104,8 +1105,9 @@ export class Editor {
     const view = normalized ?? this.effectiveView()
     if (this.temporaryZoom && view.zoom !== 1) return
     if (normalized) transferNavigationInput(this, next, normalized)
+    const parked = import.meta.env?.VITE_DESIGN_SHARED_MOTION === '1' && this.pendingFrame !== null && parkNativeInputFrame(next, this.pendingView, view)
     this.pendingView = view
-    this.publishCamera()
+    if (!parked) this.publishCamera()
     if (this.pendingFrame !== null) return
     const commit=(view:EditorState['view'])=>{
       const session=this.sessionGeneration,doc=this.state.doc,page=this.state.page
@@ -1117,6 +1119,10 @@ export class Editor {
         this.pendingFrame=requestAnimationFrame(flush)
     }
     const flush=()=>{
+      if (import.meta.env?.VITE_DESIGN_SHARED_MOTION === '1' && this.pendingView && paintNativeInputFrame(this.pendingView)) {
+        this.pendingFrame = requestAnimationFrame(flush)
+        return
+      }
       this.pendingFrame = null
       const pending = this.pendingView
       this.pendingView = null
@@ -1129,21 +1135,15 @@ export class Editor {
   cameraCommitPending() { return this.pendingView !== null || this.pendingFrame !== null }
   /** Commit a parked camera write now; returns the committed view. */
   flushPendingView(): EditorState['view'] {
-    if (this.pendingFrame !== null) {
-      cancelAnimationFrame(this.pendingFrame)
-      this.pendingFrame = null
-    }
     const pending = this.pendingView
-    this.pendingView = null
+    this.discardPendingView()
     if (pending) this.setState({ view: pending }, undefined, 'coalesced')
     return this.state.view
   }
   /** Drop a parked write without committing (document/page switch). */
   discardPendingView() {
-    if (this.pendingFrame !== null) {
-      cancelAnimationFrame(this.pendingFrame)
-      this.pendingFrame = null
-    }
+    if (this.pendingFrame !== null) cancelAnimationFrame(this.pendingFrame)
+    this.pendingFrame = null
     this.pendingView = null
   }
   get historyOperationMode(){return this.historyCore?.mode||'uninitialized'}
