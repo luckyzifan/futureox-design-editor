@@ -79,10 +79,10 @@ test('#6038 linked padding shows horizontal placeholder and unpairs on vertical 
   }
   mount(<Harness />)
   act(() => document.querySelector<HTMLButtonElement>('button[aria-label="Link padding values"]')!.click())
-  expect(current.padding).toEqual([10, 10, 10, 10])
-  expect(input('Vertical padding')?.placeholder).toBe('10')
+  expect(current.padding).toEqual([20, 20, 20, 20])
+  expect(input('Vertical padding')?.placeholder).toBe('20')
   typeValue(input('Vertical padding')!, '16')
-  expect(current.padding).toEqual([16, 10, 16, 10])
+  expect(current.padding).toEqual([16, 20, 16, 20])
 })
 
 test('#6038 canvas padding handles follow individual, linked and unpaired modes', () => {

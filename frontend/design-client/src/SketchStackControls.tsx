@@ -1,12 +1,14 @@
 import { SketchSelect } from './SketchSelect'
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import { AlignHorizontalJustifyStart, AlignVerticalJustifyStart, CornerDownLeft, Hexagon, MinusCircle, Square, SquareDashed, X } from 'lucide-react'
 import { SketchIcon } from './SketchIcon'
 import { UnitNumberField } from './UnitNumberField'
+import { useEditorInteractionActive, useEditorReadOnly } from './editor-selectors'
 import { isEffectivelyLocked } from './layer-lock'
 import { stackOrder } from './layer-order'
 import { safeAlignment } from './layout-properties'
+import { isCompositionKey } from './modal-keyboard'
 import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { usePropertyText } from './property-interface-messages'
 import { LAYOUT_GAP_LIMIT, type AutoLayout, type StackingOrder } from './model'
@@ -30,16 +32,25 @@ type Props = {
 export function SketchStackControls({layout,units,suggestions,update,setOrder,remove,editor,nodeId,disabled = false}: Props) {
   const { locale, tr } = usePropertyText()
   const t = (zh: string, en: string) => locale === 'en' ? en : zh
+  const readOnly = useEditorReadOnly(editor)
+  const interactionActive = useEditorInteractionActive(editor)
+  const subscribeEditor = useCallback(
+    (listener: () => void) => (editor && typeof editor.subscribe === 'function' ? editor.subscribe(listener) : () => {}),
+    [editor],
+  )
+  const editorDoc = useSyncExternalStore(subscribeEditor, () => editor?.state.doc, () => editor?.state.doc)
+  const editorPage = useSyncExternalStore(subscribeEditor, () => editor?.state.page, () => editor?.state.page)
+  const editorBusy = useSyncExternalStore(subscribeEditor, () => !!editor?.state.busy, () => !!editor?.state.busy)
   const blocked = (() => {
     if (disabled) return true
     if (!editor) return false
-    if (editor.readOnly || editor.state.busy || editor.interactionActive) return true
-    const doc = editor.state.doc
-    if (isProtectedPage(doc, editor.state.page)) return true
+    if (readOnly || editorBusy || interactionActive) return true
+    if (!editorDoc || !editorPage) return false
+    if (isProtectedPage(editorDoc, editorPage)) return true
     if (!nodeId) return false
-    const parents = editor.parentMap(doc)
-    return isEffectivelyLocked(doc, nodeId, parents) ||
-      protectedNodeReason(doc, nodeId, createProtectedNodeScope(doc, parents)) !== null
+    const parents = editor.parentMap(editorDoc)
+    return isEffectivelyLocked(editorDoc, nodeId, parents) ||
+      protectedNodeReason(editorDoc, nodeId, createProtectedNodeScope(editorDoc, parents)) !== null
   })()
   const safeUpdate = (patch: Partial<AutoLayout>, clearBindings?: readonly string[]) => {
     if (blocked) return
@@ -101,7 +112,7 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
       setOpened(false)
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+      if (event.key !== 'Escape' || event.defaultPrevented || isCompositionKey(event)) return
       // A foreground modal (⌘K, dialogs) owns Escape; never close behind it.
       if (document.querySelector('[aria-modal="true"]')) return
       if (document.querySelector('.property-color-popover, .editable-context-menu, .canvas-context-menu')) return
@@ -203,7 +214,7 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
       </button>
       <label><Axis size={13}/><SketchSelect aria-label={tr('主轴分布')} disabled={blocked} value={safeAlignment(layout.justify)}
         onChange={e=>safeUpdate({justify:e.currentTarget.value as Alignment})}>{options(vertical,true)}</SketchSelect></label>
-      <UnitNumberField label={tr('项目间距')} historyLabel="项目间距" unit="length" diagnosticFamily={2}
+      <UnitNumberField label={tr('项目间距')} historyLabel={tr('项目间距')} unit="length" diagnosticFamily={2}
         unitScale={vertical?units.y:units.x} caption={vertical?'↕':'↔'} value={layout.gap}
         displayText={gapAuto ? 'Auto' : undefined} disabled={blocked || gapAuto}
         min={-LAYOUT_GAP_LIMIT} max={LAYOUT_GAP_LIMIT} onChange={gap=>safeUpdate({gap}, ['layout.gap'])}/>
@@ -216,7 +227,7 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
       {layout.wrap && <>
         <label><CornerDownLeft size={13}/><SketchSelect aria-label={t('换行对齐','Wrap alignment')} disabled={blocked} value={block}
           onChange={e=>safeUpdate({alignContent:undefined,sketchWrapAlignment:e.currentTarget.value as Alignment})}>{options(!vertical,true)}</SketchSelect></label>
-        <UnitNumberField label={tr('换行间距')} historyLabel="换行间距" unit="length" diagnosticFamily={2}
+        <UnitNumberField label={tr('换行间距')} historyLabel={tr('换行间距')} unit="length" diagnosticFamily={2}
           unitScale={vertical?units.x:units.y} caption={vertical?'↔':'↕'} value={layout.lineGap}
           displayText={lineGapAuto ? 'Auto' : undefined} disabled={blocked || lineGapAuto}
           min={-LAYOUT_GAP_LIMIT} max={LAYOUT_GAP_LIMIT} onChange={lineGap=>safeUpdate({lineGap}, ['layout.lineGap'])}/>
@@ -225,7 +236,7 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
     <div className="sketch-stack-padding">
       {(separated ? [3,0,1,2] : [3,0]).map(i=>{
         const label = separated ? ['上内边距','右内边距','下内边距','左内边距'][i] : i ? '水平内边距' : '垂直内边距'
-        return <UnitNumberField label={tr(label)} key={i} historyLabel={label} unit="length" diagnosticFamily={2}
+        return <UnitNumberField label={tr(label)} key={i} historyLabel={tr(label)} unit="length" diagnosticFamily={2}
           unitScale={i%2 ? units.x:units.y} caption={separated ? ['↑','→','↓','←'][i] : i ? '⇥' : '↧'}
           placeholder={!separated && link && i === 0 ? String(layout.padding[3]) : undefined}
           disabled={blocked} value={layout.padding[i]} min={0} max={1e5} onChange={value=>changePadding(i,value)}/>
@@ -239,7 +250,7 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
       <button type="button" title={paddingLink} aria-label={paddingLink} aria-pressed={link} disabled={blocked} onClick={()=>{
         if (blocked) return
         if (link) { setPaddingState({individual, link:false}); return }
-        if (top !== right || top !== bottom || top !== left) safeUpdate({padding:[top,top,top,top]}, ['layout.padding.1', 'layout.padding.2', 'layout.padding.3'])
+        if (top !== left || right !== left || bottom !== left) safeUpdate({padding:[left,left,left,left]}, ['layout.padding.0', 'layout.padding.1', 'layout.padding.2', 'layout.padding.3'])
         setPaddingState({individual:false, link:true})
       }}><Square size={14}/></button>
     </div>

@@ -7,6 +7,7 @@ import { canEnterOutlineEdit } from './figma-basic-ops'
 import { isSketchHotspot } from './sketch-hotspot'
 import { editableNetwork, editablePointNetwork, applyEditableNetwork } from './editable-network'
 import { vector_fill_region_json, vector_tool_json } from './generated/design-kernel/design_kernel'
+import { interfacePreference, type InterfaceLocale } from './interface-preference'
 import { commitPendingEdits } from './pending-edits'
 import { uid, type DesignNode, type Matrix, type Network, type Point } from './model'
 import { validRotateCopies, type SketchRotateCopiesTarget } from './sketch-rotate-copies'
@@ -27,7 +28,10 @@ function isDirectlyVectorHoverable(node?: DesignNode | null): node is DesignNode
     !node.booleanOperation &&
     !node.instance &&
     !node.instanceOrigin &&
-    !node.vectorBrush
+    !node.vectorBrush &&
+    !node.connector &&
+    !node.dynamicStroke &&
+    !node.vectorGeometry
 }
 
 export function vertexDegree(network: Network, vertexId: string): number {
@@ -79,14 +83,23 @@ export function branchEdgeFromVertex(
 ): { network: Network; vertexId: string; edgeId: string } | null {
   if (!Number.isFinite(target.x) || !Number.isFinite(target.y)) return null
   const from = network.vertices.find(vertex => vertex.id === fromId)
-  if (!from) return null
-  if (Math.hypot(target.x - from.x, target.y - from.y) <= 1e-4) return null
-  const next = cloneNetwork(network)
+  if (!from || !Number.isFinite(from.x) || !Number.isFinite(from.y)) return null
+  const dist = Math.hypot(target.x - from.x, target.y - from.y)
+  if (!Number.isFinite(dist) || dist <= 1e-4) return null
   const vertexId = options?.vertexId ?? uid()
   const edgeId = options?.edgeId ?? uid()
+  if (!vertexId || !edgeId) return null
+  if (network.vertices.some(vertex => vertex.id === vertexId)) return null
+  if (network.edges.some(edge => edge.id === edgeId)) return null
+  const next = cloneNetwork(network)
   next.vertices.push({ id: vertexId, x: target.x, y: target.y })
   next.edges.push({ id: edgeId, from: fromId, to: vertexId })
   return { network: next, vertexId, edgeId }
+}
+
+const ADD_VECTOR_ANCHOR_LABEL: Record<InterfaceLocale, string> = {
+  'zh-CN': '添加矢量锚点',
+  en: 'Add Vector Anchor',
 }
 
 const branchArmed = new WeakMap<Editor, boolean>()
@@ -158,9 +171,10 @@ export function commitVectorBranch(
   const branched = branchEdgeFromVertex(base, vertexId, local)
   if (!branched) return false
   const before = editor.state.doc
+  const { locale } = interfacePreference.getSnapshot()
   editor.update([nodeId], draft => {
     applyEditableNetwork(draft, branched.network)
-  }, '添加矢量锚点')
+  }, ADD_VECTOR_ANCHOR_LABEL[locale])
   if (editor.state.doc === before || editor.state.doc.nodes[nodeId]?.network?.edges.length !== branched.network.edges.length) return false
   editor.set({ editingVertex: branched.vertexId, editingVertices: [branched.vertexId] })
   setVectorBranchArmed(editor, false)

@@ -1,6 +1,7 @@
 import { validColor } from './color'
 import { cloneValue } from './draft'
 import { emptySystem, variableValue, type DesignSystem } from './design-system'
+import { interfacePreference, type InterfaceLocale } from './interface-preference'
 import { uid, type DesignDocument } from './model'
 import { normalizedOverrideInteractions, type Interaction, type PrototypeAction } from './prototype'
 import { allActions } from './prototype-logic'
@@ -190,13 +191,45 @@ export function syncSketchSwatchTables(doc: DesignDocument) {
   if (doc.schemaVersion < 4 && local.length) doc.schemaVersion = 4
 }
 
-const UNSAFE_MODE_NAMES = new Set(['__proto__', 'constructor', 'prototype'])
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+const SWATCH_ERRORS: Record<InterfaceLocale, {
+  invalidMode: string
+  inheritedCollection: string
+  invalidVariable: string
+  invalidCollection: string
+}> = {
+  'zh-CN': {
+    invalidMode: '颜色模式无效',
+    inheritedCollection: '扩展变量集合的模式继承自父集合，请在父集合中修改模式',
+    invalidVariable: '颜色变量无效',
+    invalidCollection: '颜色集合无效',
+  },
+  en: {
+    invalidMode: 'Invalid color mode.',
+    inheritedCollection: 'Extended variable collections inherit modes from their parent collection. Edit modes on the parent collection instead.',
+    invalidVariable: 'Invalid color variable.',
+    invalidCollection: 'Invalid color collection.',
+  },
+}
+
+function swatchError(key: keyof (typeof SWATCH_ERRORS)['en']): Error {
+  return new Error(SWATCH_ERRORS[interfacePreference.getSnapshot().locale][key])
+}
 
 function validSketchModeName(mode: string): boolean {
   return !!mode &&
     utf8ByteLength(mode) <= 512 &&
-    !UNSAFE_MODE_NAMES.has(mode) &&
+    !UNSAFE_OBJECT_KEYS.has(mode) &&
     !/[\u0000-\u001f\u007f]/.test(mode)
+}
+
+function validSketchCollectionId(collectionId: string): boolean {
+  return !!collectionId &&
+    utf8ByteLength(collectionId) <= 512 &&
+    !collectionId.includes('/') &&
+    !UNSAFE_OBJECT_KEYS.has(collectionId) &&
+    !/[\u0000-\u001f\u007f]/.test(collectionId)
 }
 
 function isColorAliasCell(value: unknown): value is { alias: string } {
@@ -380,15 +413,19 @@ export function setSketchColorModes(
   defaultMode?: string,
   collectionId: string = SKETCH_COLORS_COLLECTION,
 ) {
-  const cleaned = modes.map(mode => mode.trim()).filter(Boolean)
+  if (!Array.isArray(modes)) throw swatchError('invalidMode')
+  const cleaned = modes.map(mode => (typeof mode === 'string' ? mode.trim() : '')).filter(Boolean)
   if (!cleaned.length || cleaned.length > resourceLimits().maxVariableModes || new Set(cleaned).size !== cleaned.length) {
-    throw new Error('颜色模式无效')
+    throw swatchError('invalidMode')
   }
-  if (cleaned.some(mode => !validSketchModeName(mode))) throw new Error('颜色模式无效')
-  if (!collectionId || collectionId.includes('/')) throw new Error('颜色模式无效')
-  const existingBeforeInit = doc.designSystem?.collections[collectionId]
+  if (cleaned.some(mode => !validSketchModeName(mode))) throw swatchError('invalidMode')
+  if (!validSketchCollectionId(collectionId)) throw swatchError('invalidMode')
+  const existingCollections = doc.designSystem?.collections
+  const existingBeforeInit = existingCollections && Object.hasOwn(existingCollections, collectionId)
+    ? existingCollections[collectionId]
+    : undefined
   if (existingBeforeInit?.extendsCollectionId?.trim()) {
-    throw new Error('扩展变量集合的模式继承自父集合，请在父集合中修改模式')
+    throw swatchError('inheritedCollection')
   }
   const system = (doc.designSystem ??= emptySystem())
   const existing = system.collections[collectionId]
@@ -461,22 +498,45 @@ export function createSketchSwatch(
   options?: CreateSketchSwatchOptions,
 ) {
   name = name.trim()
-  if (!name || name.length > 120 || !validColor(color, !!doc.colorManagement)) throw new Error('颜色变量无效')
-  const system = (doc.designSystem ??= emptySystem())
-  const requestedModes = options?.modes?.length
-    ? [...new Set(options.modes.map(mode => mode.trim()).filter(Boolean))]
+  if (!name || name.length > 120 || !validColor(color, !!doc.colorManagement)) throw swatchError('invalidVariable')
+  const existingCollections = doc.designSystem?.collections
+  const existing = existingCollections && Object.hasOwn(existingCollections, SKETCH_COLORS_COLLECTION)
+    ? existingCollections[SKETCH_COLORS_COLLECTION]
+    : undefined
+  const rawModes = options?.modes
+  if (rawModes !== undefined && !Array.isArray(rawModes)) throw swatchError('invalidMode')
+  const requestedModes = rawModes?.length
+    ? [...new Set(rawModes.map(mode => (typeof mode === 'string' ? mode.trim() : '')).filter(Boolean))]
     : []
-  const existing = system.collections[SKETCH_COLORS_COLLECTION]
-  if (!existing && requestedModes.length) {
-    setSketchColorModes(doc, requestedModes, options?.defaultMode)
+  if (rawModes && rawModes.length > 0 && requestedModes.length === 0) throw swatchError('invalidMode')
+  if (requestedModes.some(mode => !validSketchModeName(mode))) throw swatchError('invalidMode')
+  const modesToApply = !existing && requestedModes.length
+    ? requestedModes
+    : existing && requestedModes.some(mode => !existing.modes.includes(mode))
+      ? [...existing.modes, ...requestedModes.filter(mode => !existing.modes.includes(mode))]
+      : undefined
+  if (modesToApply) {
+    if (
+      !modesToApply.length ||
+      modesToApply.length > resourceLimits().maxVariableModes ||
+      new Set(modesToApply).size !== modesToApply.length ||
+      modesToApply.some(mode => !validSketchModeName(mode))
+    ) {
+      throw swatchError('invalidMode')
+    }
+    if (existing?.extendsCollectionId?.trim()) throw swatchError('inheritedCollection')
+  } else if (existing && !existing.modes.length) {
+    throw swatchError('invalidCollection')
+  }
+  const system = (doc.designSystem ??= emptySystem())
+  if (modesToApply) {
+    setSketchColorModes(doc, modesToApply, !existing ? options?.defaultMode : existing.defaultMode)
   } else if (!existing) {
     system.collections[SKETCH_COLORS_COLLECTION] = { name: 'Colors', modes: [DEFAULT_MODE], defaultMode: DEFAULT_MODE }
     system.activeModes[SKETCH_COLORS_COLLECTION] = DEFAULT_MODE
-  } else if (requestedModes.some(mode => !existing.modes.includes(mode))) {
-    setSketchColorModes(doc, [...existing.modes, ...requestedModes.filter(mode => !existing.modes.includes(mode))], existing.defaultMode)
   }
   const collection = system.collections[SKETCH_COLORS_COLLECTION]
-  if (!collection || !collection.modes.length) throw new Error('颜色集合无效')
+  if (!collection || !collection.modes.length) throw swatchError('invalidCollection')
   const id = uid().toUpperCase()
   const values: Record<string, string> = {}
   for (const mode of collection.modes) {
@@ -506,10 +566,10 @@ export function duplicateSketchSwatch(doc: DesignDocument, sourceId: string, nam
   const system = doc.designSystem
   const source = system?.variables[sourceId]
   if (!system || !source || !isLocalSketchColorVariable(sourceId, source)) {
-    throw new Error('颜色变量无效')
+    throw swatchError('invalidVariable')
   }
   const trimmed = name.trim()
-  if (!trimmed || trimmed.length > 120) throw new Error('颜色变量无效')
+  if (!trimmed || trimmed.length > 120) throw swatchError('invalidVariable')
   const id = uid().toUpperCase()
   const values: DesignSystem['variables'][string]['values'] = {}
   for (const mode of system.collections[source.collection]?.modes ?? Object.keys(source.values)) {

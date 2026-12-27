@@ -85,7 +85,7 @@ export function KeyboardProfileSettings() {
   const platform = shortcutPlatform()
   const context = {
     profile, platform, desktop: !!desktopBridge(), uiMode,
-    ...(uiMode === 'figma' ? { keyboardLayout: figmaKeyboardLayout } : {}),
+    ...(profile === 'figma-like' ? { keyboardLayout: figmaKeyboardLayout } : {}),
     profileExplicit: mode !== 'follow-layout',
   }
   const setSketchCommandBar = (combo: string) => {
@@ -188,6 +188,11 @@ export function KeyboardProfileSettings() {
     if (sketchBar) {
       const combo = recordSketchCommandBar(native, platform)
       if (!combo) { setInvalid(true); return }
+      const conflict = shortcutConflictCommand(combo, 'open-command-search', context)
+      if (conflict && (!conflict.startsWith('boolean-') || Object.hasOwn(effectiveOverrides, conflict))) {
+        setInvalid(true)
+        return
+      }
       setInvalid(false)
       setSketchCommandBar(combo)
       restore.current?.focus()
@@ -233,7 +238,7 @@ export function KeyboardProfileSettings() {
     {decoupled && <small className="keyboard-profile-decoupled" data-testid="shortcut-decoupled-note">
       {local.independent(layoutName, profileName)}
     </small>}
-    {uiMode === 'figma' && <div className="keyboard-layout-setting">
+    {profile === 'figma-like' && <div className="keyboard-layout-setting">
       <label htmlFor={`${id}-layout`}>{local.keyboardLayout}</label>
       <AppSelect<DocumentedFigmaKeyboardLayout>
         id={`${id}-layout`}
@@ -258,7 +263,7 @@ export function KeyboardProfileSettings() {
         onBlur={() => { setRecording(false); setInvalid(false); void desktopBridge()?.setShortcutRecording?.(false) }}
         onKeyDown={event => handleRecordKey(event, 'open-command-search', true)} />
       <button type="button" ref={restore} data-testid="sketch-reset-command-key"
-        onClick={() => setSketchCommandBar(DEFAULT_SKETCH_COMMAND_BAR)}>
+        onClick={() => { setInvalid(false); setSketchCommandBar(DEFAULT_SKETCH_COMMAND_BAR) }}>
         {local.reset}
       </button>
       {invalid && <small role="alert">{local.commandBarInvalid}</small>}

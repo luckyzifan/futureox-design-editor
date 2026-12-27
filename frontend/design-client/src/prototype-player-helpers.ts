@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react'
-import { apply, bounds, boxPoints, multiply, scene, type SceneEntry } from './geometry'
+import { allParents, apply, bounds, boxPoints, multiply, scene, type SceneEntry } from './geometry'
 import { tryInverse } from './commands/affine'
 import type { Bounds, DesignDocument, DesignNode, Matrix, Point } from './model'
 import { nestedPrototypeClip, prototypeClipBox, type nestedPrototypeView } from './prototype-nested-scroll'
@@ -163,9 +163,12 @@ export function stickyAnchorOffset(
   if (!stickySplit) return undefined
   const layer = stickySplit.layers.find(item => item.descendantIds.has(nodeId))
   if (!layer) return undefined
-  const dx = axes.x ? computeStickyScreenTop(layer.naturalX, layer.maxX, scrollPosition.left / zoom) - layer.naturalX : 0
-  const dy = axes.y ? computeStickyScreenTop(layer.naturalY, layer.maxY, scrollPosition.top / zoom) - layer.naturalY : 0
-  return { x: dx, y: dy }
+  if (!Number.isFinite(zoom) || zoom <= 0) return { x: 0, y: 0 }
+  const scrollLeft = Number.isFinite(scrollPosition.left) ? scrollPosition.left : 0
+  const scrollTop = Number.isFinite(scrollPosition.top) ? scrollPosition.top : 0
+  const dx = axes.x ? computeStickyScreenTop(layer.naturalX, layer.maxX, scrollLeft / zoom) - layer.naturalX : 0
+  const dy = axes.y ? computeStickyScreenTop(layer.naturalY, layer.maxY, scrollTop / zoom) - layer.naturalY : 0
+  return { x: Number.isFinite(dx) ? dx : 0, y: Number.isFinite(dy) ? dy : 0 }
 }
 
 export function layoutFigmaOverlayOffset(
@@ -177,22 +180,26 @@ export function layoutFigmaOverlayOffset(
   fixedIds: ReadonlySet<string>,
   resolveAnchor: (id: string) => Bounds | undefined,
 ): Point {
-  const origin = position?.origin || 'center', padding = position?.padding || 0
+  const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1
+  const origin = position?.origin || 'center'
+  const padding = typeof position?.padding === 'number' && Number.isFinite(position.padding) ? position.padding : 0
+  const scrollLeft = Number.isFinite(scrollPosition.left) ? scrollPosition.left : 0
+  const scrollTop = Number.isFinite(scrollPosition.top) ? scrollPosition.top : 0
   const anchor = (position?.triggerId ? resolveAnchor(position.triggerId) : undefined) ??
     (position?.triggerAnchor ? {
       ...position.triggerAnchor,
-      x: position.triggerAnchor.x - (position.triggerId && fixedIds.has(position.triggerId) ? 0 : scrollPosition.left / zoom),
-      y: position.triggerAnchor.y - (position.triggerId && fixedIds.has(position.triggerId) ? 0 : scrollPosition.top / zoom),
+      x: position.triggerAnchor.x - (position.triggerId && fixedIds.has(position.triggerId) ? 0 : scrollLeft / safeZoom),
+      y: position.triggerAnchor.y - (position.triggerId && fixedIds.has(position.triggerId) ? 0 : scrollTop / safeZoom),
     } : undefined)
   const x = origin === 'manual' ? (anchor?.x ?? 0) + (position?.x || 0)
     : origin.endsWith('left') ? padding
-    : origin.endsWith('right') ? viewport.width / zoom - box.width - padding
-    : (viewport.width / zoom - box.width) / 2
+    : origin.endsWith('right') ? viewport.width / safeZoom - box.width - padding
+    : (viewport.width / safeZoom - box.width) / 2
   const y = origin === 'manual' ? (anchor?.y ?? 0) + (position?.y || 0)
     : origin.startsWith('top') ? padding
-    : origin.startsWith('bottom') ? viewport.height / zoom - box.height - padding
-    : (viewport.height / zoom - box.height) / 2
-  return { x, y }
+    : origin.startsWith('bottom') ? viewport.height / safeZoom - box.height - padding
+    : (viewport.height / safeZoom - box.height) / 2
+  return { x: Number.isFinite(x) ? x : 0, y: Number.isFinite(y) ? y : 0 }
 }
 
 export interface TextLinkHotspot {
@@ -216,6 +223,7 @@ function mergedTextLinkSpans(
     if (!run.link) continue
     const safeUrl = normalizeUrl(run.link)
     if (!safeUrl) continue
+    if (!Number.isFinite(run.start) || !Number.isFinite(run.end)) continue
     const start = Math.max(0, Math.min(textLen, Math.floor(run.start)))
     const end = Math.max(start, Math.min(textLen, Math.floor(run.end)))
     if (textLen > 0 && end <= start) continue
@@ -470,6 +478,7 @@ export function collectActiveKeyScope(
 ): Set<string> {
   const activeScope = new Set<string>()
   const walk = (id: string) => {
+    if (activeScope.has(id)) return
     const node = doc.nodes[id]
     if (!node || node.visible === false) return
     activeScope.add(id)
@@ -497,11 +506,33 @@ export type PrototypeStepResolution = {
   historyTransitions?: PrototypeState['historyTransitions']
 }
 
-function lastValidIndex(doc: DesignDocument, list: readonly string[] | undefined, current: string): number {
+function isVisiblePrototypeFrame(
+  doc: DesignDocument,
+  id: string,
+  parents: ReadonlyMap<string, string>,
+): boolean {
+  const node = doc.nodes[id]
+  if (!node || node.visible === false || node.componentSet) return false
+  const seen = new Set<string>([id])
+  for (let cur = parents.get(id); cur && doc.nodes[cur]; cur = parents.get(cur)) {
+    if (seen.has(cur)) return false
+    seen.add(cur)
+    const ancestor = doc.nodes[cur]
+    if (ancestor.visible === false || ancestor.componentSet) return false
+  }
+  return true
+}
+
+function lastValidIndex(
+  doc: DesignDocument,
+  list: readonly string[] | undefined,
+  current: string,
+  parents: ReadonlyMap<string, string>,
+): number {
   if (!list?.length) return -1
   for (let i = list.length - 1; i >= 0; i--) {
     const id = list[i]
-    if (id && id !== current && doc.nodes[id]) return i
+    if (id && id !== current && isVisiblePrototypeFrame(doc, id, parents)) return i
   }
   return -1
 }
@@ -514,7 +545,8 @@ export function resolvePrototypeForwardHistory(
   doc: DesignDocument,
   base: PrototypeState,
 ): PrototypeStepResolution | undefined {
-  const forwardIdx = lastValidIndex(doc, base.forwardHistory, base.current)
+  const parents = allParents(doc)
+  const forwardIdx = lastValidIndex(doc, base.forwardHistory, base.current, parents)
   if (forwardIdx < 0) return undefined
   const targetId = base.forwardHistory?.[forwardIdx]
   if (!targetId) return undefined
@@ -537,8 +569,9 @@ export function resolvePrototypeStep(
   delta: -1 | 1,
   _sketch: boolean,
 ): PrototypeStepResolution | undefined {
+  const parents = allParents(doc)
   if (delta === -1) {
-    const backIdx = lastValidIndex(doc, base.history, base.current)
+    const backIdx = lastValidIndex(doc, base.history, base.current, parents)
     if (backIdx >= 0) {
       const targetId = base.history[backIdx]
       return {
@@ -549,13 +582,15 @@ export function resolvePrototypeStep(
       }
     }
     if (steppableFrames.length > 1 && currentFrameIndex > 0) {
-      const target = steppableFrames[currentFrameIndex - 1]
-      if (target && target.id !== base.current) {
-        return {
-          targetId: target.id,
-          history: [],
-          forwardHistory: [...(base.forwardHistory ?? []), base.current].slice(-256),
-          historyTransitions: undefined,
+      for (let i = currentFrameIndex - 1; i >= 0; i--) {
+        const target = steppableFrames[i]
+        if (target && target.id !== base.current && isVisiblePrototypeFrame(doc, target.id, parents)) {
+          return {
+            targetId: target.id,
+            history: [],
+            forwardHistory: [...(base.forwardHistory ?? []), base.current].slice(-256),
+            historyTransitions: undefined,
+          }
         }
       }
     }
@@ -564,18 +599,21 @@ export function resolvePrototypeStep(
   const forward = resolvePrototypeForwardHistory(doc, base)
   if (forward) return forward
   if (steppableFrames.length <= 1) return undefined
-  const nextIndex = currentFrameIndex < 0 ? 0 : Math.max(0, Math.min(steppableFrames.length - 1, currentFrameIndex + delta))
-  const target = steppableFrames[nextIndex]
-  if (!target || target.id === base.current) return undefined
-  const nextHistory = [...base.history, base.current].slice(-256)
-  return {
-    targetId: target.id,
-    history: nextHistory,
-    forwardHistory: undefined,
-    historyTransitions: base.historyTransitions
-      ? [...base.historyTransitions, { duration: 0 }].slice(-nextHistory.length)
-      : undefined,
+  const startIndex = currentFrameIndex < 0 ? 0 : currentFrameIndex + 1
+  for (let i = startIndex; i < steppableFrames.length; i++) {
+    const target = steppableFrames[i]
+    if (!target || target.id === base.current || !isVisiblePrototypeFrame(doc, target.id, parents)) continue
+    const nextHistory = [...base.history, base.current].slice(-256)
+    return {
+      targetId: target.id,
+      history: nextHistory,
+      forwardHistory: undefined,
+      historyTransitions: base.historyTransitions
+        ? [...base.historyTransitions, { duration: 0 }].slice(-nextHistory.length)
+        : undefined,
+    }
   }
+  return undefined
 }
 
 export function canStepPrototype(
@@ -598,6 +636,6 @@ export function isPrototypeShortcutBlockedTarget(target: EventTarget | null): bo
   const editable = el.closest('[contenteditable]')?.getAttribute('contenteditable')?.toLowerCase()
   if (editable === '' || editable === 'true' || editable === 'plaintext-only') return true
   return !!el.closest(
-    'input,select,textarea,[role="combobox"],[role="listbox"],[role="option"],.prototype-options-menu',
+    'input,select,textarea,[role="textbox"],[role="spinbutton"],[role="combobox"],[role="listbox"],[role="option"],.prototype-options-menu',
   )
 }

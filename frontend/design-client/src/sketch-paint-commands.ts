@@ -206,7 +206,7 @@ function remapNodeBindings(
       }
       if (mapped) next[mapped] = variableId
     }
-    if (promotedRunStroke) {
+    if (promotedRunStroke && !next[`strokes.${promotedRunStroke.index}.paint.color`]) {
       next[`strokes.${promotedRunStroke.index}.paint.color`] = promotedRunStroke.variable
     }
     if (Object.keys(next).length) node.bindings = next
@@ -362,6 +362,14 @@ function swapNodePaints(node: DesignNode, doc?: DesignDocument) {
     }
   }
 
+  if (!promotedRunStroke && uniformRun?.variable && enabledFillIndexes.length > 0) {
+    const firstFillIndex = enabledFillIndexes[0]
+    const firstFillTarget = fillTargets.get(firstFillIndex)
+    if (firstFillTarget?.kind === 'strokes' && !node.bindings?.[`fills.${firstFillIndex}.color`]) {
+      promotedRunStroke = { index: firstFillTarget.index, variable: uniformRun.variable }
+    }
+  }
+
   const hasStrokes = nextStrokes.length > 0
   const hadColoredTextRuns = !!node.textRuns?.some(run => run.color !== undefined)
   remapNodeBindings(node, fillTargets, strokePaintTargets, strokeGeometryTargets, hasStrokes, doc, promotedRunStroke)
@@ -420,7 +428,7 @@ export function swapSelectionPaints(editor: Editor, rejection: string) {
   })
 }
 
-type VisibilityRow = { id: string; visible: boolean }
+type VisibilityRow = { id: string; visible: boolean; paintVisible?: boolean }
 type PaintStack = 'fills' | 'strokes'
 const hiddenPaint = new WeakMap<Editor, {
   session: number
@@ -448,51 +456,78 @@ export function toggleSketchPaintVisibility(editor: Editor, stack: PaintStack) {
     remembered = { session, fills: new Map(), strokes: new Map() }
     hiddenPaint.set(editor, remembered)
   }
-  const editableRows = (node: DesignNode) => {
+  const editableRows = (node: DesignNode): readonly (Paint | Stroke)[] => {
     if (stack === 'fills') {
       if (isPlainSketchGroupTintHost(node)) return []
       return node.fills.filter(row => !isTint(row))
     }
     return node.strokes
   }
+  const rowEffectivelyVisible = (row: Paint | Stroke): boolean =>
+    stack === 'strokes' ? effectiveStrokeVisible(row as Stroke) : row.visible
+  const savedRowEffectivelyVisible = (row: VisibilityRow): boolean =>
+    stack === 'strokes' ? row.visible && row.paintVisible !== false : row.visible
   const targets = topIds.map(id => doc.nodes[id])
     // In Sketch mode both F and B toggle local paint visibility even when linked
     // to a shared layer style; outside Sketch mode a linked stroke style ref stays excluded.
     .filter((node): node is DesignNode => !!node && editableRows(node).length > 0 && (stack === 'fills' || uiMode === 'sketch' || !node.styleRefs?.[stack]))
   if (!targets.length || targets.some(node => isPaintOverrideDisabled(doc, node.id, parents, stack))) return
-  const hide = targets.some(node => editableRows(node).some(row => row.visible))
+  const hide = targets.some(node => editableRows(node).some(rowEffectivelyVisible))
   const changes = new Map<string, VisibilityRow[]>()
   const saved = new Map<string, VisibilityRow[]>()
   for (const node of targets) {
     const rows = editableRows(node)
     if (hide) {
-      saved.set(node.id, rows.map(({ id, visible }) => ({ id, visible })))
-      if (!rows.some(row => row.visible)) continue
+      saved.set(
+        node.id,
+        rows.map(row => stack === 'strokes'
+          ? { id: row.id, visible: row.visible, paintVisible: (row as Stroke).paint.visible }
+          : { id: row.id, visible: row.visible }),
+      )
+      if (!rows.some(rowEffectivelyVisible)) continue
       changes.set(node.id, rows.map(({ id }) => ({ id, visible: false })))
     } else {
       const previous = remembered[stack].get(node.id)
       if (previous && previous.length === rows.length &&
           previous.every(({ id }) => rows.some(row => row.id === id))) {
-        if (previous.some(row => row.visible)) changes.set(node.id, previous)
-      } else if (!rows.some(row => row.visible)) {
-        changes.set(node.id, rows.map(({ id }) => ({ id, visible: true })))
+        if (previous.some(savedRowEffectivelyVisible)) changes.set(node.id, previous)
+      } else if (!rows.some(rowEffectivelyVisible)) {
+        changes.set(
+          node.id,
+          rows.map(({ id }) => stack === 'strokes' ? { id, visible: true, paintVisible: true } : { id, visible: true }),
+        )
       }
     }
   }
   if (!hide && !changes.size) {
     for (const node of targets) {
       const rows = editableRows(node)
-      if (!rows.some(row => row.visible)) changes.set(node.id, rows.map(({ id }) => ({ id, visible: true })))
+      if (!rows.some(rowEffectivelyVisible)) {
+        changes.set(
+          node.id,
+          rows.map(({ id }) => stack === 'strokes' ? { id, visible: true, paintVisible: true } : { id, visible: true }),
+        )
+      }
     }
   }
   if (!changes.size) return
   editor.updateProperties([...changes.keys()], (node, draft) => {
     const next = changes.get(node.id)
     if (!next) return
-    for (const row of node[stack]) {
-      if (stack === 'fills' && isTint(row)) continue
-      const state = next.find(({ id }) => id === row.id)
-      if (state) row.visible = state.visible
+    if (stack === 'fills') {
+      for (const row of node.fills) {
+        if (isTint(row)) continue
+        const state = next.find(({ id }) => id === row.id)
+        if (state) row.visible = state.visible
+      }
+    } else {
+      for (const row of node.strokes) {
+        const state = next.find(({ id }) => id === row.id)
+        if (state) {
+          row.visible = state.visible
+          if (state.paintVisible !== undefined) row.paint.visible = state.paintVisible
+        }
+      }
     }
     if (stack === 'strokes' && uiMode === 'sketch' && node.styleRefs?.strokes && !node.instance && !node.instanceOrigin) {
       delete node.styleRefs.strokes

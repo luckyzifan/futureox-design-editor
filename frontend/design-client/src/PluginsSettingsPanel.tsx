@@ -27,16 +27,24 @@ function readJsonRecord(key: string): Record<string, unknown> {
   }
 }
 
+function normalizeMetadataToken(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : undefined
+}
+
 function readMeta(): Record<string, CatalogMeta> {
   const raw = readJsonRecord(INSTALLED_CATALOG_META_KEY)
   const out: Record<string, CatalogMeta> = {}
   for (const [key, value] of Object.entries(raw)) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) continue
     const entry = value as Record<string, unknown>
+    const version = normalizeMetadataToken(entry.version)
+    const updated = normalizeMetadataToken(entry.updated)
     out[key] = {
       ...(typeof entry.pluginId === 'string' ? { pluginId: entry.pluginId } : {}),
-      ...(typeof entry.version === 'string' ? { version: entry.version } : {}),
-      ...(typeof entry.updated === 'string' ? { updated: entry.updated } : {}),
+      ...(version !== undefined ? { version } : {}),
+      ...(updated !== undefined ? { updated } : {}),
     }
   }
   return out
@@ -50,11 +58,31 @@ function writeJsonRecord(key: string, value: unknown) {
   }
 }
 
+function recordInstalledCatalogPlugin(key: string, name: string, item: PluginCatalogItem) {
+  const latestInstalled = readJsonRecord(INSTALLED_CATALOG_KEY)
+  latestInstalled[key] = name
+  writeJsonRecord(INSTALLED_CATALOG_KEY, latestInstalled)
+
+  const latestMeta = readMeta()
+  const version = normalizeMetadataToken(item.version)
+  const updated = normalizeMetadataToken(item.updated)
+  latestMeta[key] = {
+    pluginId: name,
+    ...(version !== undefined ? { version } : {}),
+    ...(updated !== undefined ? { updated } : {}),
+  }
+  writeJsonRecord(INSTALLED_CATALOG_META_KEY, latestMeta)
+}
+
 function pluginUpdateAvailable(item: PluginCatalogItem, meta: CatalogMeta | undefined) {
   if (!item.downloadable) return false
-  if (meta === undefined) return item.version !== undefined || item.updated !== undefined
-  return (item.version !== undefined && item.version !== meta.version) ||
-    (item.updated !== undefined && item.updated !== meta.updated)
+  const itemVersion = normalizeMetadataToken(item.version)
+  const itemUpdated = normalizeMetadataToken(item.updated)
+  if (meta === undefined) return itemVersion !== undefined || itemUpdated !== undefined
+  const metaVersion = normalizeMetadataToken(meta.version)
+  const metaUpdated = normalizeMetadataToken(meta.updated)
+  return (itemVersion !== undefined && itemVersion !== metaVersion) ||
+    (itemUpdated !== undefined && itemUpdated !== metaUpdated)
 }
 
 export function PluginsSettingsPanel({ editor }: { editor: Editor }) {
@@ -212,9 +240,9 @@ export function PluginsSettingsPanel({ editor }: { editor: Editor }) {
     setError('')
     setStatus(en ? 'Updating plugins…' : '正在更新插件…')
     try {
-      const meta = readMeta()
-      const installed = readJsonRecord(INSTALLED_CATALOG_KEY)
-      const keys = [...new Set([...Object.keys(meta), ...Object.keys(installed)])]
+      const initialMeta = readMeta()
+      const initialInstalled = readJsonRecord(INSTALLED_CATALOG_KEY)
+      const keys = [...new Set([...Object.keys(initialMeta), ...Object.keys(initialInstalled)])]
       const sources = [...new Set(keys.map(key => key.split(':')[0]).filter((source): source is PluginCatalogSource => source === startMode))]
       let updated = 0
       let catalogFailed = false
@@ -229,25 +257,20 @@ export function PluginsSettingsPanel({ editor }: { editor: Editor }) {
         const items = new Map(listed.items.map(item => [`${item.source}:${item.id}`, item]))
         for (const key of keys.filter(value => value.startsWith(`${source}:`))) {
           const item = items.get(key)
-          if (!item || !pluginUpdateAvailable(item, meta[key])) continue
+          const currentMeta = readMeta()[key]
+          if (!item || !pluginUpdateAvailable(item, currentMeta)) continue
           const result = await install({ source, id: item.id })
-          if (!mounted.current) return
           if (result.status !== 'ok') {
+            if (!mounted.current) return
             if (result.status !== 'cancelled') installFailureCount += 1
             continue
           }
           const name = result.pluginId || result.name || item.title || item.id
-          installed[key] = name
-          meta[key] = {
-            pluginId: name,
-            ...(item.version ? { version: item.version } : {}),
-            ...(item.updated ? { updated: item.updated } : {}),
-          }
+          recordInstalledCatalogPlugin(key, name, item)
           updated += 1
+          if (!mounted.current) return
         }
       }
-      writeJsonRecord(INSTALLED_CATALOG_KEY, installed)
-      writeJsonRecord(INSTALLED_CATALOG_META_KEY, meta)
       const totalFailures = (catalogFailed ? 1 : 0) + installFailureCount
       if (mounted.current && uiModeRef.current === startMode) {
         if (totalFailures > 0) {

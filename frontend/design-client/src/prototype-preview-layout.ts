@@ -1,3 +1,4 @@
+import { validColor } from './color'
 import { isSketchFrameFillIncludedInExport } from './export-metadata'
 import { allParents, multiply, scene } from './geometry'
 import type { Bounds, DesignDocument, DesignNode, Matrix } from './model'
@@ -15,6 +16,10 @@ export function nextFigmaScaleMode(current: FigmaScaleMode): FigmaScaleMode {
   return FIGMA_SCALE_CYCLE[(index + 1) % FIGMA_SCALE_CYCLE.length]
 }
 
+function finitePositive(value: number, fallback: number, min = 1): number {
+  return Number.isFinite(value) ? Math.max(min, value) : fallback
+}
+
 export function computeFigmaPreviewMetrics(input: {
   frameWidth: number
   frameHeight: number
@@ -23,10 +28,10 @@ export function computeFigmaPreviewMetrics(input: {
   scaleMode: FigmaScaleMode
   overflow?: DesignNode['prototypeOverflow']
 }): { zoom: number; width: number; height: number; percent: number } {
-  const fw = Math.max(1, input.frameWidth)
-  const fh = Math.max(1, input.frameHeight)
-  const sw = Math.max(1, input.stageWidth)
-  const sh = Math.max(1, input.stageHeight)
+  const fw = finitePositive(input.frameWidth, 1)
+  const fh = finitePositive(input.frameHeight, 1)
+  const sw = finitePositive(input.stageWidth, 1)
+  const sh = finitePositive(input.stageHeight, 1)
 
   let zoom: number
   switch (input.scaleMode) {
@@ -49,7 +54,7 @@ export function computeFigmaPreviewMetrics(input: {
     }
   }
 
-  const clampedZoom = Math.max(0.05, Math.min(8, zoom))
+  const clampedZoom = Number.isFinite(zoom) ? Math.max(0.05, Math.min(8, zoom)) : 1
   const width = Math.max(1, Math.min(Math.floor(sw), Math.floor(fw * clampedZoom + 1e-6)))
   const height = Math.max(1, Math.min(Math.floor(sh), Math.floor(fh * clampedZoom + 1e-6)))
   return { zoom: clampedZoom, width, height, percent: Math.max(1, Math.round(clampedZoom * 100)) }
@@ -111,12 +116,14 @@ export function computeInitialInlineSize(
   windowWidth: number,
   windowHeight: number,
 ): { width: number; height: number } {
-  const fw = Math.max(1, frameWidth)
-  const fh = Math.max(1, frameHeight)
+  const fw = finitePositive(frameWidth, 1)
+  const fh = finitePositive(frameHeight, 1)
+  const safeWindowW = finitePositive(windowWidth, 1280)
+  const safeWindowH = finitePositive(windowHeight, 800)
   const chromeW = 24
   const chromeH = 68
-  const maxW = Math.max(300, Math.min(620, Math.floor(windowWidth - 44)))
-  const maxH = Math.max(240, Math.min(660, Math.floor(windowHeight - 166)))
+  const maxW = Math.max(300, Math.min(620, Math.floor(safeWindowW - 44)))
+  const maxH = Math.max(240, Math.min(660, Math.floor(safeWindowH - 166)))
   const availW = Math.max(240, maxW - chromeW)
   const availH = Math.max(160, maxH - chromeH)
   const aspect = fw / fh
@@ -193,11 +200,12 @@ export type ScaledDeviceMetrics = {
 }
 
 export function scaleDeviceMetrics(device: DeviceFramePreset, zoom: number): ScaledDeviceMetrics {
-  const s = Math.max(0.35, Math.min(1, zoom))
+  const safeZoom = Number.isFinite(zoom) ? zoom : 1
+  const s = Math.max(0.35, Math.min(1, safeZoom))
   return {
-    bezelPx: device.bezelPx ? Math.max(4, Math.round(device.bezelPx * s)) : 0,
-    outerRadius: device.outerRadius ? Math.max(6, Math.round(device.outerRadius * s)) : 0,
-    screenRadius: device.screenRadius ? Math.max(3, Math.round(device.screenRadius * s)) : 0,
+    bezelPx: device.bezelPx && Number.isFinite(device.bezelPx) ? Math.max(4, Math.round(device.bezelPx * s)) : 0,
+    outerRadius: device.outerRadius && Number.isFinite(device.outerRadius) ? Math.max(6, Math.round(device.outerRadius * s)) : 0,
+    screenRadius: device.screenRadius && Number.isFinite(device.screenRadius) ? Math.max(3, Math.round(device.screenRadius * s)) : 0,
     islandWidth: Math.max(32, Math.round(84 * s)),
     islandHeight: Math.max(9, Math.round(22 * s)),
     islandTop: Math.max(4, Math.round(10 * s)),
@@ -208,6 +216,16 @@ export function scaleDeviceMetrics(device: DeviceFramePreset, zoom: number): Sca
     chinHeight: Math.max(6, Math.round(14 * s)),
     chinMarginTop: Math.max(3, Math.round(8 * s)),
   }
+}
+
+function isOpaqueSolidColor(color: unknown): boolean {
+  if (typeof color !== 'string') return false
+  const trimmed = color.trim()
+  if (/^#[0-9a-f]{6}(?:ff)?$/i.test(trimmed)) return true
+  if (/^#[0-9a-f]{3}f?$/i.test(trimmed)) return true
+  if (!trimmed.startsWith('color(') || !trimmed.endsWith(')') || !validColor(trimmed, true)) return false
+  const parts = trimmed.slice(6, -1).replaceAll('/', ' / ').trim().split(/\s+/)
+  return parts.length === 4 || (parts.length === 6 && parts[4] === '/' && Number(parts[5]) >= 1)
 }
 
 export function shouldUseTransparentOverlay(
@@ -227,7 +245,7 @@ export function shouldUseTransparentOverlay(
       fill.kind === 'solid' &&
       fill.visible &&
       fill.opacity === 1 &&
-      fill.color.length === 7 &&
+      isOpaqueSolidColor(fill.color) &&
       (!fill.blend || fill.blend === 'normal'),
     )
   )
@@ -334,6 +352,11 @@ export function orderedSteppablePreviewFrames(
     const targetNode = doc.nodes[targetId]
     if (!targetNode || targetNode.visible === false || targetNode.componentSet) return undefined
     if (targetNode.kind === 'section') return firstPlayableSectionFrame(targetId)
+    const seen = new Set<string>()
+    for (let cur: string | undefined = targetId; cur && doc.nodes[cur]; cur = parents.get(cur)) {
+      if (seen.has(cur)) return undefined
+      seen.add(cur)
+    }
     const outer = outerPrototypeFrame(doc, targetId, parents)
     return outer && allIds.has(outer) ? outer : undefined
   }
@@ -496,21 +519,32 @@ export function resolveInitialFigmaStartNode(
 ): string | undefined {
   const parents = allParents(doc)
   const ownerPage = (id: string) => {
+    const seen = new Set<string>()
     let cur: string | undefined = id
-    while (cur && doc.nodes[cur]) cur = parents.get(cur)
+    while (cur && doc.nodes[cur]) {
+      if (seen.has(cur)) return undefined
+      seen.add(cur)
+      cur = parents.get(cur)
+    }
     return cur
   }
   const isPlayableStart = (id: string): boolean => {
     const target = doc.nodes[id]
     if (!target || target.visible === false || target.componentSet || target.instanceOrigin) return false
+    const seen = new Set<string>([id])
     for (let cur = parents.get(id); cur && doc.nodes[cur]; cur = parents.get(cur)) {
+      if (seen.has(cur)) return false
+      seen.add(cur)
       const ancestor = doc.nodes[cur]
       if (ancestor.visible === false || ancestor.componentSet) return false
     }
     return true
   }
-  if (explicitStart && isPlayableStart(explicitStart)) return explicitStart
-  const selectedFrame = selection.length ? outerPrototypeFrame(doc, selection[0], parents) : undefined
+  if (explicitStart && ownerPage(explicitStart) === pageId && isPlayableStart(explicitStart)) return explicitStart
+  const selectedId = selection[0]
+  const selectedFrame = selectedId && ownerPage(selectedId) === pageId
+    ? outerPrototypeFrame(doc, selectedId, parents)
+    : undefined
   const validSelected = selectedFrame && ownerPage(selectedFrame) === pageId && isPlayableStart(selectedFrame)
     ? selectedFrame : undefined
   const flows = prototypeFlowsOnPage(doc, pageId).filter(flow => isPlayableStart(flow.startNode))
