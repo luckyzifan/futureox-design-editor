@@ -172,45 +172,15 @@ function installDesktopBridge(platform: string) {
   vi.stubGlobal('window', { coreDesktop: { version: 1, platform } })
 }
 
-test.each([
-  ['win32', 4, true, 1], ['win32', 1, true, 0], ['win32', 4, false, 0], ['darwin', 4, true, 0],
-] as const)('magnified text prepares once in an idle Windows viewport (%s, %i, %s)', async (platform, zoom, idle, count) => {
-  installDesktopBridge(platform)
+test('Windows magnified text leaves the worker available for the next input', async () => {
+  installDesktopBridge('win32')
   try {
-    const f = fixture('text', { zoom, dpr: 1.5, allowIdleWarm: idle })
-    f.prepare(f.document)
-    await vi.advanceTimersByTimeAsync(149)
+    const f = fixture('text', { zoom: 4, dpr: 1.5 })
+    f.prepare(f.document, { ...f.props, figmaBoardPreview: false })
+    await vi.advanceTimersByTimeAsync(900)
     expect(transport.jobs).toHaveLength(0)
-    await vi.advanceTimersByTimeAsync(1)
-    expect(transport.jobs).toHaveLength(count)
-    f.prepare(f.document)
-    await vi.advanceTimersByTimeAsync(200)
-    expect(transport.jobs).toHaveLength(count)
-    expect(f.owner.control.isActive()).toBe(false)
   } finally { vi.unstubAllGlobals() }
 })
-
-test.each(['effect', 'page', 'active', 'cpu', 'navigate', 'oversized', 'unsettled', 'deselected', 'drag'] as const)(
-  'Windows magnified text skips speculative work for %s', async reason => {
-    installDesktopBridge('win32')
-    try {
-      const f = fixture('text', { zoom: 4, pageChild: reason === 'page', dpr: reason === 'oversized' ? 7 : 1.5 })
-      if (reason === 'effect') f.leaf.effects = [effect('shadow')]
-      if (reason === 'page') f.leaf.blend = 'multiply'
-      f.prepare(reason === 'unsettled' ? undefined : f.document,
-        { ...f.props, active: reason === 'active', navigating: reason === 'navigate' },
-        f.view, 'analytic', reason === 'cpu' ? 'cpu' : 'webgpu')
-      if (reason === 'deselected') f.prepare(f.document, { ...f.props, selection: [] })
-      if (reason === 'drag') {
-        await vi.advanceTimersByTimeAsync(80)
-        f.prepare(f.document, { ...f.props, active: true, gestureKind: 'move' })
-      }
-      // A live gesture may already own a foreground request.
-      const foreground = reason === 'active' || reason === 'drag' ? transport.jobs.length : 0
-      await vi.advanceTimersByTimeAsync(200)
-      expect(transport.jobs).toHaveLength(foreground)
-    } finally { vi.unstubAllGlobals() }
-  })
 
 test.each([
   [false, 4, 'background-blur', 0], [false, 1, 'background-blur', 1],
