@@ -183,7 +183,8 @@ test('Windows magnified text leaves the worker available for the next input', as
 })
 
 test.each([
-  [false, 4, 'background-blur', 0], [false, 1, 'background-blur', 1],
+  [false, 4, 'background-blur', 0], [false, 1, 'background-blur', 0],
+  [false, 1.34801136363636, 'background-blur', 0], [true, 1, 'background-blur', 1],
   [true, 4, 'background-blur', 1], [false, 4, 'gaussian-blur', 1],
 ] as const)('Windows blur standby respects Sketch viewport (%s, %i, %s)', async (figmaBoardPreview, zoom, kind, count) => {
   installDesktopBridge('win32')

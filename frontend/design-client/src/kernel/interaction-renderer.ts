@@ -973,11 +973,11 @@ export class InteractionRenderer {
     // Prepare the existing exact worker capture once for a selected nested
     // layer on Windows. The ordinary context and viewport guards below own
     // cancellation, including a gesture that arrives before the timer.
-    // A magnified Sketch backdrop can finish a clipped standby before input.
-    // Its crop-dependent pixels must not seed a move/rotate/undo sequence.
+    // Even below 2x a Sketch backdrop can retain a cropped idle capture.
+    // Let the committed canvas own its pixels regardless of input timing.
     const windowsSelection = this.allowIdleWarm && this.profile === 'analytic' && viewport && resident &&
       !resident.affine && resident.plan.ids.length === 1 && !props?.navigating &&
-      selected && !(props?.figmaBoardPreview === false && viewport.view.zoom >= 2 &&
+      selected && !(props?.figmaBoardPreview === false &&
         selected.effects.some(effect => effect.visible && effect.kind === 'background-blur')) &&
       (selected.children.length > 0 || selected.effects.some(effect => effect.visible &&
         (effect.kind === 'background-blur' || effect.kind === 'gaussian-blur'))) &&
