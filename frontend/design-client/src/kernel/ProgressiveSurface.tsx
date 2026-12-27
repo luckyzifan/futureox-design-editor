@@ -697,7 +697,7 @@ export function ProgressiveSurfaceImpl(
   // Both density and coverage are measured in world units. A high zoom alone
   // does not increase the number of device pixels needed to cover the screen.
   const maxTiles = budgetTileLimit(displayBudget, hdrCompositing && !!doc.colorManagement)
-  const lodScale = canvasLodScale(view.zoom, dpr, width, height, maxTiles)
+  const lodScale = props.paused || !(width > 0 && height > 0) ? detailLevel : canvasLodScale(view.zoom, dpr, width, height, maxTiles)
   // The coarse LOD layer quantizes onto its own bucket's pattern period; the
   // effect's render pass and the per-tile underlay key must share one value
   // or the snapshot borrow misses.
