@@ -177,7 +177,7 @@ describe('real Editor automation boundary', () => {
     success(call('node.distribute', { ids: [n.id, second, third], axis: 'x' }))
     expect([n.id, second, third].map(id => editor.state.doc.nodes[id].transform[4])).toEqual([10, 110, 210])
     const beforeNoop = editor.state.doc, revision = editor.state.version
-    expect(success(call('node.distribute', { ids: [n.id, second], axis: 'x' })).noChange).toBe(true)
+    expect(call('node.distribute', { ids: [n.id, second], axis: 'x' })).toMatchObject({ ok: false, error: { code: 'invalid_params' } })
     expect(editor.state.doc).toBe(beforeNoop); expect(editor.state.version).toBe(revision)
   })
   it('commits actual prototype/animation/review extensions atomically and undoes them', () => {

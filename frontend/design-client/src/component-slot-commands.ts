@@ -50,8 +50,8 @@ export type SlotCommandCheck<T = Record<never, never>> =
 const FORBIDDEN_SLOT_KEYS = new Set(['__proto__', 'prototype', 'constructor'])
 const SLOT_BUDGET = 128
 
-const localeText = (locale: InterfaceLocale, zh: string, en: string): string =>
-  ({ 'zh-CN': zh, en })[locale]
+const localeText = (locale: string, zh: string, en: string): string =>
+  typeof locale === 'string' && locale.toLowerCase().startsWith('zh') ? zh : en
 
 function isReadOnlyEditor(editor: Editor): boolean {
   return editor.readOnly || editor.state.busy || editor.interactionActive
@@ -568,7 +568,7 @@ export function resetSelectionSlot(editor: Editor): boolean {
 export function slotCommandReason(
   command: SlotCommandId,
   editor: Editor,
-  locale: InterfaceLocale,
+  locale: InterfaceLocale | (string & {}),
 ): string | undefined {
   if (isReadOnlyEditor(editor)) {
     return editor.readOnly

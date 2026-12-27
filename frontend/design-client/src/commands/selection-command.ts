@@ -34,8 +34,12 @@ function list(doc: DesignDocument, parent: string): readonly string[] {
 }
 interface SelectionIndex { ids: string[]; parents: ParentMap; pageId: string; order: Map<string, number> }
 export function assertUnlocked(doc: DesignDocument, id: string, parents: ParentMap) {
-  for (let at: string | undefined = id; at && doc.nodes[at]; at = parents.get(at))
+  const seen = new Set<string>()
+  for (let at: string | undefined = id; at && doc.nodes[at]; at = parents.get(at)) {
+    if (seen.has(at)) reject('invalid_structure', 'Cyclic layer ancestry')
+    seen.add(at)
     if (doc.nodes[at].locked) reject('locked_node', 'Selection or an affected ancestor/child is locked')
+  }
 }
 type SlotHostOwnership = { ownerId: string; slotId: string; roots: string[] }
 function slotHostOwnership(doc: DesignDocument, hostId: string): SlotHostOwnership | null {
@@ -95,7 +99,13 @@ export function indexSelection(doc: DesignDocument, selected: readonly string[],
     // opt out; every existing structural caller keeps the default guard.
     if (lockIntent === 'structural') assertUnlocked(doc, id, parents)
     let covered = false, at = parents.get(id)
-    while (at && doc.nodes[at]) { if (chosen.has(at)) covered = true; at = parents.get(at) }
+    const seen = new Set<string>([id])
+    while (at && doc.nodes[at]) {
+      if (seen.has(at)) reject('invalid_structure', 'Cyclic layer ancestry')
+      seen.add(at)
+      if (chosen.has(at)) covered = true
+      at = parents.get(at)
+    }
     if (!at || !doc.pages.some(page => page.id === at)) return reject('invalid_structure', 'Selection has no page owner')
     pageIds.add(at); if (!covered) top.push(id)
   }
@@ -115,11 +125,13 @@ export function indexSelection(doc: DesignDocument, selected: readonly string[],
     } else {
       const stack = [...list(doc, pageId)].reverse()
       while (stack.length) {
-        const id = stack.pop()!; order.set(id, order.size)
+        const id = stack.pop()
+        if (id === undefined || order.has(id) || !doc.nodes[id]) continue
+        order.set(id, order.size)
         const children = doc.nodes[id].children
         for (let i = children.length - 1; i >= 0; i--) stack.push(children[i])
       }
-      top.sort((a, b) => order.get(a)! - order.get(b)! || a.localeCompare(b))
+      top.sort((a, b) => (order.get(a) ?? Number.MAX_SAFE_INTEGER) - (order.get(b) ?? Number.MAX_SAFE_INTEGER) || a.localeCompare(b))
     }
   }
   return { ids: top, parents, pageId, order }
@@ -135,7 +147,10 @@ export function lowestCommonParent(doc: DesignDocument, ids: readonly string[], 
   if (!ids.length) return pageId
   const chains = ids.map(id => {
     const chain: string[] = []
+    const seen = new Set<string>([id])
     for (let at = parents.get(id); at; at = parents.get(at)) {
+      if (seen.has(at)) reject('invalid_structure', 'Cyclic layer ancestry')
+      seen.add(at)
       chain.push(at)
       if (at === pageId || !doc.nodes[at]) break
     }
@@ -153,7 +168,14 @@ export function lowestCommonParent(doc: DesignDocument, ids: readonly string[], 
 }
 export function directChildInParent(id: string, targetParent: string, parents: ParentMap): string {
   let at = id
-  while (parents.get(at) && parents.get(at) !== targetParent) at = parents.get(at)!
+  const seen = new Set<string>()
+  while (parents.get(at) && parents.get(at) !== targetParent) {
+    if (seen.has(at)) reject('invalid_structure', 'Cyclic layer ancestry')
+    seen.add(at)
+    const next = parents.get(at)
+    if (!next) break
+    at = next
+  }
   return at
 }
 function assertWrap(doc: DesignDocument, index: SelectionIndex, allowLayoutParent = false, section = false): string {
@@ -176,7 +198,10 @@ function assertWrap(doc: DesignDocument, index: SelectionIndex, allowLayoutParen
   if (section && doc.nodes[targetParent] && (doc.nodes[targetParent].kind !== 'section' || doc.nodes[targetParent].componentSet))
     reject('invalid_parent', 'Sections must be on a page or inside another section')
   if (!section) {
+    const seen = new Set<string>()
     for (let at: string | undefined = targetParent; at && doc.nodes[at]; at = index.parents.get(at)) {
+      if (seen.has(at)) reject('invalid_structure', 'Cyclic layer ancestry')
+      seen.add(at)
       const ancestor = doc.nodes[at]
       if (ancestor.componentSet)
         reject('instance_structure', 'Component sets only contain main components and nested sections')
@@ -200,7 +225,10 @@ function assertWrap(doc: DesignDocument, index: SelectionIndex, allowLayoutParen
     // still changes its flow ownership and stays rejected.
     if (!allowLayoutParent && sourceParent !== targetParent && activeLayout(doc.nodes[sourceParent]))
       reject('unsupported_layout_topology', 'Grouping in auto-layout requires a layout-aware command')
+    const seenAncestors = new Set<string>()
     for (let at: string | undefined = sourceParent; at && at !== targetParent && doc.nodes[at]; at = index.parents.get(at)) {
+      if (seenAncestors.has(at)) reject('invalid_structure', 'Cyclic layer ancestry')
+      seenAncestors.add(at)
       const ancestor = doc.nodes[at]
       if (ancestor.component || ancestor.componentSet || ancestor.instance || ancestor.instanceOrigin)
         reject('instance_structure', 'Component and instance containers require their dedicated structural operations')
@@ -279,21 +307,37 @@ export function assertFreshSelection(doc: DesignDocument, index: SelectionIndex,
   }
   for (const id of index.ids) {
     assertFresh(id)
-    for (let at = index.parents.get(id); at && doc.nodes[at]; at = index.parents.get(at))
+    const seen = new Set<string>([id])
+    for (let at = index.parents.get(id); at && doc.nodes[at]; at = index.parents.get(at)) {
+      if (seen.has(at)) reject('invalid_structure', 'Cyclic layer ancestry')
+      seen.add(at)
       if (derived(doc.nodes[at])) reject('unsupported_derived_batch_geometry', 'Ancestor-derived batch geometry is not proven fresh; commit first, then read and retry the selection command')
+    }
   }
 }
 function geometry(doc: DesignDocument, index: SelectionIndex, state: SelectionGeometryState, basis: Matrix) {
   assertFreshSelection(doc, index, state)
   const world = new Map<string, Matrix>(), measured = new Map<string, Bounds>()
+  const visitingWorld = new Set<string>()
+  const visitingMeasure = new Set<string>()
   const matrix = (id: string): Matrix => {
     const found = world.get(id); if (found) return found
-    const n = doc.nodes[id], value = n ? multiply(matrix(index.parents.get(id)!), n.transform) : identity()
+    if (visitingWorld.has(id)) reject('invalid_structure', 'Cyclic layer ancestry')
+    const n = doc.nodes[id]
+    if (!n) return identity()
+    visitingWorld.add(id)
+    const parentId = index.parents.get(id)
+    const value = multiply(parentId ? matrix(parentId) : identity(), n.transform)
+    visitingWorld.delete(id)
     world.set(id, value); return value
   }
   const measure = (id: string): Bounds => {
     const known = measured.get(id); if (known) return known
-    const n = doc.nodes[id], m = multiply(basis, matrix(id))
+    if (visitingMeasure.has(id)) reject('invalid_structure', 'Cyclic layer ancestry')
+    const n = doc.nodes[id]
+    if (!n) reject('not_found', 'A selected node no longer exists')
+    visitingMeasure.add(id)
+    const m = multiply(basis, matrix(id))
     let result: Bounds
     if (n.kind === 'group' && n.children.length) result = unionBounds(n.children.map(measure))
     else if (n.network || n.vectorGeometry || n.textPath || n.pathOffset || n.vectorBrush || n.booleanOperation) {
@@ -302,16 +346,24 @@ function geometry(doc: DesignDocument, index: SelectionIndex, state: SelectionGe
       const stable = { ...n }
       result = kernelBounds(stable, m) ?? reject('geometry_unavailable', 'Exact selection geometry is unavailable')
     } else result = bounds(boxPoints({ x: 0, y: 0, width: n.width, height: n.height }).map(point => apply(m, point)))
+    visitingMeasure.delete(id)
     if (![result.x, result.y, result.width, result.height].every(Number.isFinite) || result.width < 0 || result.height < 0)
       reject('geometry_unavailable', 'Selection geometry is not finite')
     measured.set(id, result); return result
   }
   return { measure, matrix }
 }
-/** Measure authored descendants in a container's own axes, including nested groups. */
+/** Measure authored descendants in a container's own axes, including nested groups.
+ * Pure read-only geometry query; never triggers structural write-lock guards. */
 export function containerContentBounds(doc: DesignDocument, id: string, parents: ParentMap): Bounds {
-  const index = indexSelection(doc, [id], false, parents)
-  const reader = geometry(doc, index, { fresh: true }, inverse(worldMatrix(doc, id, parents)))
+  if (!Object.hasOwn(doc.nodes, id)) reject('not_found', 'A selected node no longer exists')
+  const seen = new Set<string>()
+  for (let at: string | undefined = id; at && doc.nodes[at]; at = parents.get(at)) {
+    if (seen.has(at)) reject('invalid_structure', 'Cyclic layer ancestry')
+    seen.add(at)
+  }
+  const readonlyIndex: SelectionIndex = { ids: [id], parents, pageId: '', order: new Map() }
+  const reader = geometry(doc, readonlyIndex, { fresh: true }, inverse(worldMatrix(doc, id, parents)))
   return unionBounds(doc.nodes[id].children.map(reader.measure))
 }
 
@@ -320,8 +372,16 @@ export type AlignmentTarget = { kind: 'layer' | 'frame'; id: string }
 export function prepareSelectionArrangement(doc: DesignDocument, selected: readonly string[], axis: 'x' | 'y', mode: ArrangementMode,
   state: SelectionGeometryState, target?: AlignmentTarget, fitPixels = false): SelectionArrangement {
   const index = indexSelection(doc, selected); assertPositionable(doc, index)
-  if (mode === 'distribute' && index.ids.length < 2) reject('invalid_params', 'Distribution requires at least two nodes')
-  if (mode === 'distribute' && index.ids.length === 2) return { ids: index.ids, patches: [] }
+  if (mode === 'distribute' && index.ids.length < 3) reject('invalid_params', 'Distribution requires at least three nodes')
+  if (target !== undefined) {
+    if (target.kind === 'layer') {
+      if (!Object.hasOwn(doc.nodes, target.id) || !index.ids.includes(target.id)) {
+        reject('invalid_params', 'Alignment target layer must be part of the selection')
+      }
+    } else if (target.kind !== 'frame') {
+      reject('invalid_params', 'Unsupported alignment target')
+    }
+  }
   if (!target && mode !== 'distribute' && isMultiFrameSelection(doc, index.ids)) {
     const command: AlignCommand = axis === 'x' ? (mode === 'start' ? 'align-left' : mode === 'center' ? 'align-hcenter' : 'align-right')
       : (mode === 'start' ? 'align-top' : mode === 'center' ? 'align-vcenter' : 'align-bottom')
@@ -332,19 +392,32 @@ export function prepareSelectionArrangement(doc: DesignDocument, selected: reado
   if (single && !parentNode) reject('invalid_parent', 'Single-node alignment requires a finite node parent')
   // Build the parent basis once; the geometry reader independently memoizes
   // world matrices for every measured node and its ancestry.
-  const world = (id: string): Matrix => doc.nodes[id] ? multiply(world(index.parents.get(id)!), doc.nodes[id].transform) : identity()
+  const world = (id: string, seen = new Set<string>()): Matrix => {
+    if (seen.has(id)) reject('invalid_structure', 'Cyclic layer ancestry')
+    const n = doc.nodes[id]
+    if (!n) return identity()
+    seen.add(id)
+    const parentId = index.parents.get(id)
+    return multiply(parentId ? world(parentId, seen) : identity(), n.transform)
+  }
   const alignToFrame = target?.kind === 'frame' && mode !== 'distribute'
-  const frame = alignToFrame ? doc.nodes[target.id] : undefined
-  if (alignToFrame && (!frame || frame.kind !== 'frame' || index.ids.some(id => {
-    for (let at = index.parents.get(id); at && doc.nodes[at]; at = index.parents.get(at)) if (at === frame.id) return false
+  const frameTarget = target?.kind === 'frame' ? doc.nodes[target.id] : undefined
+  if (target?.kind === 'frame' && (!frameTarget || frameTarget.kind !== 'frame' || index.ids.some(id => {
+    const seen = new Set<string>([id])
+    for (let at = index.parents.get(id); at && doc.nodes[at]; at = index.parents.get(at)) {
+      if (seen.has(at)) reject('invalid_structure', 'Cyclic layer ancestry')
+      seen.add(at)
+      if (at === frameTarget.id) return false
+    }
     return true
   }))) reject('invalid_parent', 'The selection must share the alignment frame')
+  const frame = alignToFrame ? frameTarget : undefined
   const frameWorld = frame ? world(frame.id) : undefined
   const basis = frameWorld ? inverse(frameWorld) : single ? inverse(world(parent)) : identity()
   const reader = geometry(doc, index, state, basis)
   const rects = index.ids.map(reader.measure)
   const reference = frame ? { x: 0, y: 0, width: frame.width, height: frame.height } :
-    !single && target?.kind === 'layer' && index.ids.includes(target.id) ? reader.measure(target.id) : undefined
+    !single && target?.kind === 'layer' ? reader.measure(target.id) : undefined
   const parentBounds = single ? reference ?? (parentNode.kind === 'group' ? reader.measure(parent) :
     { x: 0, y: 0, width: parentNode.width, height: parentNode.height }) : undefined
   const plan = planArrangement(CORE_SELECTION_PROFILE, rects, axis, mode, parentBounds, reference, fitPixels)!
@@ -366,7 +439,14 @@ export interface SelectionWrap {
 export function prepareSelectionWrap(doc: DesignDocument, selected: readonly string[], state: SelectionGeometryState, knownIndex?: ReturnType<typeof indexSelection>, placementMode?: { section?: boolean; allowLayoutParent?: boolean; stack?: 'back' | 'front' }): SelectionWrap {
   const index = knownIndex ?? indexSelection(doc, selected)
   const parent = assertWrap(doc, index, placementMode?.allowLayoutParent, placementMode?.section)
-  const world = (id: string): Matrix => doc.nodes[id] ? multiply(world(index.parents.get(id)!), doc.nodes[id].transform) : identity()
+  const world = (id: string, seen = new Set<string>()): Matrix => {
+    if (seen.has(id)) reject('invalid_structure', 'Cyclic layer ancestry')
+    const n = doc.nodes[id]
+    if (!n) return identity()
+    seen.add(id)
+    const parentId = index.parents.get(id)
+    return multiply(parentId ? world(parentId, seen) : identity(), n.transform)
+  }
   const parentWorld = world(parent), reader = geometry(doc, index, state, inverse(parentWorld))
   const box = unionBounds(index.ids.map(reader.measure)), placement = planContainerPlacement(CORE_SELECTION_PROFILE, box, parentWorld), transform = placement.transform
   const childBasis = inverse(multiply(parentWorld, transform))

@@ -65,6 +65,31 @@ interface OutlineBuildPlan {
 
 interface OutlineStyle { source: DesignNode; paint: DesignNode['strokes'][number]['paint'] }
 
+const OUTLINE_MESSAGES = {
+  zh: {
+    kernelNotReady: '几何内核尚未就绪',
+    protectedLayer: '受保护页面或外部组件库图层不能修改',
+    lockedLayer: '所选图层已锁定',
+    noOutlineableStroke: '所选图层没有可轮廓化的描边',
+    computingGeometry: '正在计算几何…',
+    docChanged: '文档已发生变化，请重新执行几何操作',
+    commitLabel: '矢量几何运算',
+  },
+  en: {
+    kernelNotReady: 'Geometry kernel is not ready',
+    protectedLayer: 'Protected pages or external library layers cannot be modified',
+    lockedLayer: 'Selected layers are locked',
+    noOutlineableStroke: 'Selected layers have no strokes to outline',
+    computingGeometry: 'Computing geometry…',
+    docChanged: 'Document changed; please retry the geometry operation',
+    commitLabel: 'Outline Stroke',
+  },
+} as const
+
+function outlineMessages(locale: string) {
+  return locale.toLowerCase().startsWith('zh') ? OUTLINE_MESSAGES.zh : OUTLINE_MESSAGES.en
+}
+
 function structuralSource(source: DesignNode): boolean {
   return ['frame', 'section', 'group'].includes(source.kind) || (!!source.booleanOperation && source.children.length > 0)
 }
@@ -336,7 +361,7 @@ function buildGeometryOutlinePlan(
       group.smoothing = source.smoothing
       if (!primitive && source.kind !== 'text') {
         const paths = kernelSvgPaths(source)
-        if (!paths) throw new Error('几何内核尚未就绪')
+        if (!paths) throw new Error(outlineMessages(locale).kernelNotReady)
         group.network = source.network ? cloneValue(source.network) : pathNetwork(paths.fill)
       }
       group.name = source.name
@@ -432,8 +457,9 @@ export function applyOutlinePlan(draft: DesignDocument, plan: OutlineBuildPlan):
   const nodeParents = beforeSnapshot ? allParents(beforeSnapshot) : allParents(draft)
   const removedIds = new Set<string>()
   const removeTree = (id: string) => {
-    for (const child of [...(draft.nodes[id]?.children ?? [])]) removeTree(child)
+    if (removedIds.has(id)) return
     removedIds.add(id)
+    for (const child of [...(draft.nodes[id]?.children ?? [])]) removeTree(child)
     delete draft.nodes[id]
   }
   for (const mutation of plan.mutations) {
@@ -523,6 +549,7 @@ export async function runOutlineCommand(
   options: { convertPrimitives?: boolean } = {},
 ): Promise<void> {
   if (host.disposed()) return
+  const msg = outlineMessages(interfacePreference.getSnapshot().locale)
   const doc = host.doc()
   const allIds = host.selection()
   if (!allIds.length) return
@@ -530,11 +557,11 @@ export async function runOutlineCommand(
   if (allIds.some(id => !doc.nodes[id] || !parents.get(id))) return
   const protectedScope = createProtectedNodeScope(doc, parents)
   if (isProtectedPage(doc, host.page()) || allIds.some(id => protectedNodeReason(doc, id, protectedScope) !== null)) {
-    host.notify('受保护页面或外部组件库图层不能修改')
+    host.notify(msg.protectedLayer)
     return
   }
   if (allIds.some(id => isEffectivelyLocked(doc, id, parents))) {
-    host.notify('所选图层已锁定')
+    host.notify(msg.lockedLayer)
     return
   }
   const order = new Map<string, number>()
@@ -542,7 +569,7 @@ export async function runOutlineCommand(
   const stack = [...(page?.children ?? [])].reverse()
   while (stack.length) {
     const current = stack.pop()
-    if (current === undefined) break
+    if (current === undefined || order.has(current)) continue
     order.set(current, order.size)
     const children = doc.nodes[current]?.children ?? []
     for (let index = children.length - 1; index >= 0; index--) stack.push(children[index])
@@ -556,6 +583,7 @@ export async function runOutlineCommand(
   const brushOutlines = new Map<string, Stroke>()
   for (const id of ids) {
     const source = doc.nodes[id]
+    if (source.component || source.componentSet || source.instance || source.instanceOrigin) continue
     if (source.kind === 'text') {
       const glyphPlans = allTextPlans.get(id)
       if (!glyphPlans?.length) continue
@@ -568,9 +596,6 @@ export async function runOutlineCommand(
         textPlans.set(id, glyphPlans)
       }
       continue
-    }
-    if (source.kind === 'slice' || source.kind === 'group' || source.kind === 'frame' || source.kind === 'section') {
-      if (source.component || source.componentSet || source.instance || source.instanceOrigin) continue
     }
     const inked = source.strokes.filter(stroke => strokeHasInk(source, stroke))
     if (inked.length) {
@@ -606,13 +631,13 @@ export async function runOutlineCommand(
     }
   }
   if (!styles.length && !textPlans.size) {
-    host.notify('所选图层没有可轮廓化的描边')
+    host.notify(msg.noOutlineableStroke)
     return
   }
   const before = doc
   const epoch = host.epoch()
   const current = () => !host.disposed() && host.epoch() === epoch
-  host.busy('正在计算几何…')
+  host.busy(msg.computingGeometry)
   try {
     if (!current()) return
     let plan: OutlineBuildPlan | null = null
@@ -650,23 +675,23 @@ export async function runOutlineCommand(
         activeIds.push(id)
       }
       if (!current()) return
-      if (host.doc() !== before) throw new Error('文档已发生变化，请重新执行几何操作')
+      if (host.doc() !== before) throw new Error(msg.docChanged)
       const activeStyles = styles.filter(style => activeIds.includes(style.source.id))
       if (!activeStyles.length && !textPlans.size) {
-        host.notify('所选图层没有可轮廓化的描边')
+        host.notify(msg.noOutlineableStroke)
         return
       }
       const results = payloadNodes.length
         ? await host.runGeometry({ operation: 'outline', nodes: payloadNodes })
         : []
       if (!current()) return
-      if (host.doc() !== before) throw new Error('文档已发生变化，请重新执行几何操作')
+      if (host.doc() !== before) throw new Error(msg.docChanged)
       plan = buildGeometryOutlinePlan(doc, ids, parents, results, activeStyles, activeIds, strokedTextPlans)
     }
     if (plan) plan.textPlans = textPlans
     else if (textPlans.size) plan = { mutations: [], additions: [], textPlans, selection: [] }
     if (!plan || (!plan.mutations.length && !plan.textPlans.size)) {
-      host.notify('所选图层没有可轮廓化的描边')
+      host.notify(msg.noOutlineableStroke)
       return
     }
     const planIdsBySource = new Map<string, string[]>()
@@ -679,7 +704,7 @@ export async function runOutlineCommand(
       )
     }
     const selection = ids.flatMap(id => textPlans.has(id) ? [id] : (planIdsBySource.get(id) ?? []))
-    host.commit('矢量几何运算', draft => applyOutlinePlan(draft, plan), selection)
+    host.commit(msg.commitLabel, draft => applyOutlinePlan(draft, plan), selection)
   } catch (error) {
     if (current()) host.notify(error instanceof Error ? error.message : String(error))
   } finally {

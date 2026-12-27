@@ -121,8 +121,8 @@ test('absolute auto-layout child remains alignable', () => {
   const f = childrenFixture('frame'); f.wrapper.layout = { ...defaultLayout(), mode: 'horizontal' }; f.a.sizing = { ...defaultSizing(), absolute: true }
   completeParity(f.doc, [f.a.id], ui => ui.align('x', 'end'), 'node.align', () => ({ ids: [f.a.id], axis: 'x', mode: 'end' }))
 })
-test('two-object distribution is a truthful unchanged result without history', () => {
-  const f = childrenFixture(); completeParity(f.doc, [f.a.id, f.b.id], ui => ui.align('x', 'distribute'), 'node.distribute', () => ({ ids: [f.a.id, f.b.id], axis: 'x' }), false)
+test('two-object distribution rejects consistently with selectionCommandAdmission', () => {
+  const f = childrenFixture(); rejectedParity(f.doc, [f.a.id, f.b.id], ui => ui.align('x', 'distribute'), 'node.distribute', { ids: [f.a.id, f.b.id], axis: 'x' }, 'invalid_params')
 })
 test('equal edge gaps have full parity and fixed outer objects', () => {
   const doc = blank(), a = node('rectangle', 0, 0, 10, 20), b = node('rectangle', 20, 10, 20, 20), c = node('rectangle', 100, 30, 10, 20)

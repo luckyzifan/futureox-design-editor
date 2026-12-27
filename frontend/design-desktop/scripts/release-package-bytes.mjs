@@ -1048,6 +1048,8 @@ export function inventoryFromPackageBytes({
     host = { ...host, target: matches[0] }
   }
   const archives = walked.files.filter(file => file.kind === 'archive')
+  const unpackedBackingPaths = new Set()
+  const archiveUnpackedPrefixes = []
   let openedAppAsar = false
   for (const asarFile of archives) {
     const opened = openAsar(readFileSync(asarFile.full))
@@ -1057,6 +1059,8 @@ export function inventoryFromPackageBytes({
     }
     if (asarFile.role === 'app-asar') openedAppAsar = true
     const asarPrefix = `${asarFile.path}/`
+    const unpackedPrefix = `${asarFile.path}.unpacked/`
+    archiveUnpackedPrefixes.push(unpackedPrefix)
     const unpackedRoot = path.join(path.dirname(asarFile.full), `${path.basename(asarFile.full)}.unpacked`)
     for (const entry of opened.entries) {
       const unpackedFull = entry.unpacked ? path.join(unpackedRoot, entry.path) : null
@@ -1073,14 +1077,19 @@ export function inventoryFromPackageBytes({
         return !value || value.length > limit ? null : value
       }
       let prefix = () => opened.read(entry.path)?.subarray(0, 4) ?? Buffer.alloc(0)
-      if (entry.unpacked && unpackedFull && isFile(unpackedFull)) {
-        const hashed = hashReadonlyFile(unpackedFull)
-        sha = hashed.sha256
-        bytes = hashed.size
+      if (entry.unpacked) {
         origin = 'unpacked'
-        text = (limit = 2_000_000) => hashed.size > limit ? null : readFileSync(unpackedFull, 'utf8')
-        read = (limit = 32_000_000) => hashed.size > limit ? null : readFileSync(unpackedFull)
-        prefix = () => readPrefix(unpackedFull, 4)
+        if (unpackedFull && isFile(unpackedFull)) {
+          const hashed = hashReadonlyFile(unpackedFull)
+          sha = hashed.sha256
+          bytes = hashed.size
+          unpackedBackingPaths.add(`${unpackedPrefix}${entry.path}`)
+          text = (limit = 2_000_000) => hashed.size > limit ? null : readFileSync(unpackedFull, 'utf8')
+          read = (limit = 32_000_000) => hashed.size > limit ? null : readFileSync(unpackedFull)
+          prefix = () => readPrefix(unpackedFull, 4)
+        } else {
+          walked.rejected.push({ path: `${asarPrefix}${entry.path}`, reason: 'missing_unpacked_asar_member' })
+        }
       }
       const classified = classifyApp(entry.path)
       content.push({
@@ -1095,6 +1104,22 @@ export function inventoryFromPackageBytes({
         prefix,
       })
     }
+  }
+  if (archiveUnpackedPrefixes.length) {
+    // Unpacked ASAR members are already inventoried once under their canonical
+    // `*.asar/<member>` path with their on-disk bytes hashed above; reconcile
+    // the raw `*.asar.unpacked/` disk walk so sibling notices/source maps inside
+    // the archive remain paired while any undeclared disk file fails closed.
+    let writeAt = 0
+    for (let index = 0; index < content.length; index += 1) {
+      const file = content[index]
+      if (file.origin === 'file' && archiveUnpackedPrefixes.some(prefix => file.path.startsWith(prefix))) {
+        if (unpackedBackingPaths.has(file.path)) continue
+        walked.rejected.push({ path: file.path, reason: 'undeclared_unpacked_asar_file' })
+      }
+      content[writeAt++] = file
+    }
+    content.length = writeAt
   }
   const expectedLicensePath = layout.resourcesPrefix ? `${layout.resourcesPrefix}/project-license/LICENSE` : 'project-license/LICENSE'
   const packagedProjectLicense = content.find(file => file.path === expectedLicensePath)
@@ -1594,9 +1619,10 @@ export function verifyPackageByteInventory(report, openAsar) {
         opened = isFile(asarPath) ? openAsar(readFileSync(asarPath)) : null
         asarCache.set(asarPath, opened)
       }
-      actual = opened?.entries.find(entry => entry.path === entryPath)?.sha256 ?? null
-      if (opened?.entries.find(entry => entry.path === entryPath)?.unpacked) {
-        const unpacked = path.join(path.dirname(asarPath), 'app.asar.unpacked', entryPath)
+      const asarEntry = opened?.entries.find(entry => entry.path === entryPath)
+      actual = asarEntry?.sha256 ?? null
+      if (asarEntry?.unpacked) {
+        const unpacked = path.join(path.dirname(asarPath), `${path.basename(asarPath)}.unpacked`, entryPath)
         actual = isFile(unpacked) ? hashReadonlyFile(unpacked).sha256 : null
       }
     } else {

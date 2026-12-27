@@ -59,8 +59,18 @@ export const boardToolNamesEn: Record<BoardTool, string> = {
   'sites-responsive-set': 'Responsive set',
 }
 export type BoardTool = keyof typeof boardToolNames
-export function boardToolLabel(tool: BoardTool, locale: 'zh-CN' | 'en' = 'zh-CN'): string {
-  return locale === 'en' ? boardToolNamesEn[tool] : boardToolNames[tool]
+export type BoardLocale = 'zh-CN' | 'en' | (string & {})
+
+function isEnglishLocale(locale: string | undefined): boolean {
+  return typeof locale === 'string' && locale.toLowerCase().startsWith('en')
+}
+
+function finiteOr(value: number, fallback: number): number {
+  return Number.isFinite(value) ? value : fallback
+}
+
+export function boardToolLabel(tool: BoardTool, locale: BoardLocale = 'zh-CN'): string {
+  return isEnglishLocale(locale) ? boardToolNamesEn[tool] : boardToolNames[tool]
 }
 const TABLE_DEFAULT_COL_WIDTH = 160
 const TABLE_DEFAULT_ROW_HEIGHT = 64
@@ -73,8 +83,13 @@ export function codeBlockHeightForText(
   fontSize = 16,
   lineHeight = 1.4,
 ): number {
-  const innerWidth = Math.max(40, width - CODE_BLOCK_PADDING * 2)
-  const charWidth = Math.max(4, fontSize * 0.6)
+  const safeWidth = finiteOr(width, 560)
+  const rawFontSize = finiteOr(fontSize, 16)
+  const safeFontSize = rawFontSize > 0 ? rawFontSize : 16
+  const rawLineHeight = finiteOr(lineHeight, 1.4)
+  const safeLineHeight = rawLineHeight > 0 ? rawLineHeight : 1.4
+  const innerWidth = Math.max(40, safeWidth - CODE_BLOCK_PADDING * 2)
+  const charWidth = Math.max(4, safeFontSize * 0.6)
   const charsPerLine = Math.max(1, Math.floor(innerWidth / charWidth))
   const rawLines = text.split('\n')
   let visualLines = 0
@@ -82,7 +97,7 @@ export function codeBlockHeightForText(
     visualLines += Math.max(1, Math.ceil(Math.max(1, line.length) / charsPerLine))
   }
   const effectiveLines = Math.max(CODE_BLOCK_MIN_LINES, visualLines)
-  const linePx = Math.max(18, Math.ceil(fontSize * lineHeight))
+  const linePx = Math.max(18, Math.ceil(safeFontSize * safeLineHeight))
   return Math.max(120, Math.ceil(effectiveLines * linePx + CODE_BLOCK_PADDING * 2))
 }
 
@@ -114,8 +129,10 @@ export function syncCodeBlockHeight(doc: DesignDocument, rootId: string): boolea
 }
 
 function tableCellInsets(cellWidth: number, cellHeight: number): [number, number] {
-  const insetX = Math.min(16, Math.max(6, Math.floor(cellWidth * 0.1)))
-  const insetY = Math.min(16, Math.max(6, Math.floor(cellHeight * 0.15)))
+  const safeW = finiteOr(cellWidth, TABLE_DEFAULT_COL_WIDTH)
+  const safeH = finiteOr(cellHeight, TABLE_DEFAULT_ROW_HEIGHT)
+  const insetX = Math.min(16, Math.max(6, Math.floor(safeW * 0.1)))
+  const insetY = Math.min(16, Math.max(6, Math.floor(safeH * 0.15)))
   return [insetX, insetY]
 }
 
@@ -144,10 +161,10 @@ function label(text: string, width: number, height: number, size = 20) {
   n.strokes = []
   return n
 }
-function cell(row: number, column: number, width: number, height: number, locale: 'zh-CN' | 'en' = 'zh-CN') {
+function cell(row: number, column: number, width: number, height: number, locale: BoardLocale = 'zh-CN') {
   const frame = node('frame', 0, 0, width, height),
     text = label('', width, height, 16)
-  frame.name = locale === 'en' ? `Cell ${row + 1},${column + 1}` : `单元格 ${row + 1},${column + 1}`
+  frame.name = isEnglishLocale(locale) ? `Cell ${row + 1},${column + 1}` : `单元格 ${row + 1},${column + 1}`
   frame.fills = [paint('#ffffff')]
   frame.strokes = [stroke('#d4d4d4', 1)]
   frame.children = [text.id]
@@ -158,21 +175,26 @@ function cell(row: number, column: number, width: number, height: number, locale
 export function tableGridDimensionsForBox(box: Pick<Bounds, 'width' | 'height'>): { rows: number; columns: number } {
   // Preserve the existing compact three-column grid when its 80 px cells
   // still fit. Wider drags add columns at the normal cell width.
-  const compactColumns = Math.min(3, Math.floor(box.width / 80))
-  const columns = Math.max(1, compactColumns, Math.min(12, Math.round(box.width / TABLE_DEFAULT_COL_WIDTH)))
-  const rows = Math.max(1, Math.min(20, Math.round(Math.max(40, box.height) / TABLE_DEFAULT_ROW_HEIGHT)))
+  const safeW = Math.max(40, finiteOr(box.width, 480))
+  const safeH = Math.max(40, finiteOr(box.height, 192))
+  const compactColumns = Math.min(3, Math.floor(safeW / 80))
+  const columns = Math.max(1, compactColumns, Math.min(12, Math.round(safeW / TABLE_DEFAULT_COL_WIDTH)))
+  const rows = Math.max(1, Math.min(20, Math.round(safeH / TABLE_DEFAULT_ROW_HEIGHT)))
   return { rows, columns }
 }
 /** Whiteboard tools author ordinary editable shapes/text, rendered by the same Rust kernel. */
 export function boardObjects(
   tool: BoardTool,
   box: Bounds,
-  locale: 'zh-CN' | 'en' = 'zh-CN',
+  locale: BoardLocale = 'zh-CN',
   tableDims?: { rows: number; columns: number },
 ): { root: string; nodes: DesignNode[];fonts?:DesignDocument['fonts'] } {
-  const { x, y } = box,
-    width = Math.max(40, box.width),
-    height = Math.max(40, box.height)
+  const [defaultW, defaultH] = boardToolDefaultSize(tool)
+  const x = finiteOr(box.x, 0),
+    y = finiteOr(box.y, 0),
+    width = Math.max(40, finiteOr(box.width, defaultW)),
+    height = Math.max(40, finiteOr(box.height, defaultH))
+  const en = isEnglishLocale(locale)
   const root = node('frame', x, y, width, height),
     nodes = [root]
   root.clip = false
@@ -181,11 +203,11 @@ export function boardObjects(
   if (tool === 'table') {
     const dims = tableDims ?? tableGridDimensionsForBox({ width, height })
     if (!Number.isFinite(dims.rows) || !Number.isFinite(dims.columns))
-      throw new Error(locale !== 'zh-CN' ? 'Table rows and columns must be whole numbers.' : '表格行列必须是有效的整数')
+      throw new Error(en ? 'Table rows and columns must be whole numbers.' : '表格行列必须是有效的整数')
     const rows = Math.round(dims.rows), columns = Math.round(dims.columns)
     if (rows < 1 || columns < 1 || rows > TABLE_MAX_ROWS || columns > TABLE_MAX_COLUMNS ||
         rows * columns > TABLE_MAX_CELLS)
-      throw new Error(locale !== 'zh-CN' ? 'Tables support at most 50 rows, 30 columns, and 600 cells.' : '表格最多50行、30列、600个单元格')
+      throw new Error(en ? 'Tables support at most 50 rows, 30 columns, and 600 cells.' : '表格最多50行、30列、600个单元格')
     const cellW = Math.max(64, width / columns)
     const cellH = Math.max(40, height / rows)
     root.width = cellW * columns
@@ -204,7 +226,7 @@ export function boardObjects(
     root.width = 1280 + 768 + 390 + 96
     root.height = 800
     root.layout = { ...defaultLayout(), mode: 'horizontal', gap: 48, padding: [0, 0, 0, 0] }
-    for (const [name, w] of (locale === 'en'
+    for (const [name, w] of (en
       ? [['Desktop', 1280], ['Tablet', 768], ['Phone', 390]]
       : [['桌面', 1280], ['平板', 768], ['手机', 390]]) as ReadonlyArray<readonly [string, number]>) {
       const f = node('frame', 0, 0, w, 800)
@@ -219,8 +241,8 @@ export function boardObjects(
     root.radii = tool === 'sticky' ? [0, 0, 0, 0] : [8, 8, 8, 8]
     const text = label(
       tool === 'sticky'
-        ? (locale === 'en' ? 'Write a note' : '写下想法')
-        : (locale === 'en' ? '// Write code here' : '// 在这里编写代码'),
+        ? (en ? 'Write a note' : '写下想法')
+        : (en ? '// Write code here' : '// 在这里编写代码'),
       width,
       height,
       tool === 'sticky' ? 24 : 16,
@@ -310,16 +332,19 @@ export function stickyNoteRootForText(doc: DesignDocument, textId: string): Desi
 /** The next FigJam sticky sits immediately to the right of its sibling,
  * inheriting the previous sticky note's width while starting at default height. */
 export function nextStickyNoteBounds(root: DesignNode): Bounds {
+  const x = finiteOr(root.transform[4], 0)
+  const y = finiteOr(root.transform[5], 0)
+  const w = Math.max(40, finiteOr(root.width, stickyNoteDefaultSize.width))
   return {
-    x: root.transform[4] + root.width + stickyNoteNextGap,
-    y: root.transform[5],
-    width: Math.max(40, root.width),
+    x: x + w + stickyNoteNextGap,
+    y,
+    width: w,
     height: stickyNoteDefaultSize.height,
   }
 }
 /** Build the sibling sticky note created by Cmd/Ctrl+Enter, inheriting the
  * previous sticky note's custom fill color and width. */
-export function nextStickyNoteObjects(root: DesignNode, locale: 'zh-CN' | 'en' = 'zh-CN') {
+export function nextStickyNoteObjects(root: DesignNode, locale: BoardLocale = 'zh-CN') {
   const created = boardObjects('sticky', nextStickyNoteBounds(root), locale)
   const nextRoot = created.nodes.find(n => n.id === created.root)
   if (nextRoot) {
@@ -343,7 +368,9 @@ export function boardShortcutContext(tool: string, selection: readonly string[],
   if (!selection.length) return false
   const parents = allParents(doc)
   return selection.every((id) => {
-    for (let at: string | undefined = id; at; at = parents.get(at)) {
+    const seen = new Set<string>()
+    for (let at: string | undefined = id; at && !seen.has(at); at = parents.get(at)) {
+      seen.add(at)
       const node = doc.nodes[at]
       if (!node) return false
       if (node.board) return true
@@ -419,9 +446,10 @@ function droppedTableCells(
   return children.filter(cid => !kept.has(cid))
 }
 
-export function resizeTable(editor: Editor, id: string, rows: number, columns: number, locale: 'zh-CN' | 'en' = 'zh-CN') {
+export function resizeTable(editor: Editor, id: string, rows: number, columns: number, locale: BoardLocale = 'zh-CN') {
+  const en = isEnglishLocale(locale)
   if (!Number.isInteger(rows) || !Number.isInteger(columns))
-    throw new Error(locale !== 'zh-CN' ? 'Table rows and columns must be whole numbers.' : '表格行列必须是整数')
+    throw new Error(en ? 'Table rows and columns must be whole numbers.' : '表格行列必须是整数')
   if (
     rows < 1 ||
     columns < 1 ||
@@ -429,8 +457,8 @@ export function resizeTable(editor: Editor, id: string, rows: number, columns: n
     columns > TABLE_MAX_COLUMNS ||
     rows * columns > TABLE_MAX_CELLS
   )
-    throw new Error(locale !== 'zh-CN' ? 'Tables support at most 50 rows, 30 columns, and 600 cells.' : '表格最多50行、30列、600个单元格')
-  if (editor.readOnly) return
+    throw new Error(en ? 'Tables support at most 50 rows, 30 columns, and 600 cells.' : '表格最多50行、30列、600个单元格')
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return
   const currentDoc = editor.state.doc
   const currentRoot = currentDoc.nodes[id]
   if (!currentRoot || currentRoot.board?.kind !== 'table') return
@@ -441,7 +469,7 @@ export function resizeTable(editor: Editor, id: string, rows: number, columns: n
   const preDropped = droppedTableCells(prePlan.children, prePlan.slotMap, prePlan.oldRows, prePlan.oldCols, rows, columns)
   if (preDropped.some(cid => subtreeHasLockedNode(currentDoc, cid))) return
   editor.change(
-    '修改表格行列',
+    en ? 'Resize Table' : '修改表格行列',
     (doc) => {
       const root = doc.nodes[id]
       if (!root || root.board?.kind !== 'table') return
@@ -549,9 +577,9 @@ export function stepTableCellTextId(
   editor: Editor,
   textNodeId: string,
   delta: 1 | -1,
-  locale: 'zh-CN' | 'en' = 'zh-CN',
+  locale: BoardLocale = 'zh-CN',
 ): string | null {
-  if (editor.readOnly) return null
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return null
   const doc = editor.state.doc
   const ctx = findTableCellContext(doc, textNodeId)
   if (!ctx) return null
@@ -574,26 +602,35 @@ export function stepTableCellTextId(
   return null
 }
 
-export function resizeBoardObjects(source: ReturnType<typeof boardObjects>, box: Bounds, locale: 'zh-CN' | 'en' = 'zh-CN') {
+export function resizeBoardObjects(source: ReturnType<typeof boardObjects>, box: Bounds, locale: BoardLocale = 'zh-CN') {
   const result = {...source,nodes:structuredClone(source.nodes)},
-    root = result.nodes.find((n) => n.id === result.root)!,
-    oldWidth = root.width,
-    oldHeight = root.height
+    root = result.nodes.find((n) => n.id === result.root)!
+  const rawKind = root.board?.kind
+  const toolKind: BoardTool = rawKind && Object.hasOwn(boardToolNames, rawKind) ? rawKind as BoardTool : 'sticky'
+  const [defaultW, defaultH] = boardToolDefaultSize(toolKind)
+  const safeBox: Bounds = {
+    x: finiteOr(box.x, finiteOr(root.transform[4], 0)),
+    y: finiteOr(box.y, finiteOr(root.transform[5], 0)),
+    width: Math.max(40, finiteOr(box.width, finiteOr(root.width, defaultW))),
+    height: Math.max(40, finiteOr(box.height, finiteOr(root.height, defaultH))),
+  }
+  const oldWidth = Number.isFinite(root.width) && root.width > 0 ? root.width : 0
+  const oldHeight = Number.isFinite(root.height) && root.height > 0 ? root.height : 0
   if (root.board?.kind === 'sites-responsive-set') {
-    root.transform = [1, 0, 0, 1, box.x, box.y]
+    root.transform = [1, 0, 0, 1, safeBox.x, safeBox.y]
     return result
   }
   if (root.board?.kind === 'table') {
-    const dims = tableGridDimensionsForBox(box)
-    const rebuilt = boardObjects('table', box, locale, dims)
+    const dims = tableGridDimensionsForBox(safeBox)
+    const rebuilt = boardObjects('table', safeBox, locale, dims)
     const rebuiltRoot = rebuilt.nodes.find(n => n.id === rebuilt.root)!
     rebuiltRoot.id = root.id
     rebuilt.root = root.id
     return rebuilt
   }
-  root.transform = [1, 0, 0, 1, box.x, box.y]
-  root.width = Math.max(40, box.width)
-  root.height = Math.max(40, box.height)
+  root.transform = [1, 0, 0, 1, safeBox.x, safeBox.y]
+  root.width = safeBox.width
+  root.height = safeBox.height
   if (root.board?.kind === 'code-block') {
     const textNode = result.nodes.find(n => n.kind === 'text')
     if (textNode) {
@@ -608,8 +645,8 @@ export function resizeBoardObjects(source: ReturnType<typeof boardObjects>, box:
     return result
   }
   const [insetX, insetY] = tableCellInsets(root.width, root.height)
-  const sx = root.width / oldWidth,
-    sy = root.height / oldHeight
+  const sx = oldWidth > 0 ? root.width / oldWidth : 1,
+    sy = oldHeight > 0 ? root.height / oldHeight : 1
   for (const n of result.nodes) {
     if (n.id === root.id) continue
     if (n.kind === 'text') {
@@ -621,13 +658,21 @@ export function resizeBoardObjects(source: ReturnType<typeof boardObjects>, box:
       }
       continue
     }
-    n.transform[4] *= sx
-    n.transform[5] *= sy
-    n.width = Math.max(1, n.width * sx)
-    n.height = Math.max(1, n.height * sy)
+    const tx = finiteOr(n.transform[4], 0)
+    const ty = finiteOr(n.transform[5], 0)
+    const nw = finiteOr(n.width, root.width)
+    const nh = finiteOr(n.height, root.height)
+    n.transform[4] = oldWidth > 0 ? tx * sx : 0
+    n.transform[5] = oldHeight > 0 ? ty * sy : 0
+    n.width = Math.max(1, oldWidth > 0 ? nw * sx : root.width)
+    n.height = Math.max(1, oldHeight > 0 ? nh * sy : root.height)
     if (n.constraints) {
-      n.constraints.referenceWidth = (n.constraints.referenceWidth || oldWidth) * sx
-      n.constraints.referenceHeight = (n.constraints.referenceHeight || oldHeight) * sy
+      const prevRefW = n.constraints.referenceWidth
+      const prevRefH = n.constraints.referenceHeight
+      const refW = typeof prevRefW === 'number' && Number.isFinite(prevRefW) && prevRefW > 0 ? prevRefW : (oldWidth > 0 ? oldWidth : root.width)
+      const refH = typeof prevRefH === 'number' && Number.isFinite(prevRefH) && prevRefH > 0 ? prevRefH : (oldHeight > 0 ? oldHeight : root.height)
+      n.constraints.referenceWidth = oldWidth > 0 ? refW * sx : root.width
+      n.constraints.referenceHeight = oldHeight > 0 ? refH * sy : root.height
     }
   }
   return result

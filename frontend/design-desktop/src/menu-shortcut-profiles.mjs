@@ -43,7 +43,6 @@ const PATH_COMMANDS = {
   "Edit > Find…": "open-layer-find",
   "Edit > Find Next": "find-next",
   "Edit > Find Previous": "find-previous",
-  "Edit > Paste > Paste Style without Corners": "paste-properties-no-corners",
   "Edit > Pick Color": "set-tool-eyedropper",
   "Edit > Select > Select All Frames and Graphics": "select-all-top-level",
   "Edit > Select > Select All Including Locked and Hidden": "select-all-force",
@@ -414,21 +413,25 @@ function formatAccelerator(combo) {
 }
 
 function resolveCustomOverride(command, shortcutOverrides, platform) {
-  if (!shortcutOverrides || typeof shortcutOverrides !== 'object') return undefined
-  if (!Object.prototype.hasOwnProperty.call(shortcutOverrides, command)) return undefined
+  if (!shortcutOverrides || typeof shortcutOverrides !== 'object') return null
+  if (!Object.hasOwn(shortcutOverrides, command)) return null
   const combo = shortcutOverrides[command]
-  return typeof combo === 'string' ? nativeAcceleratorFromShortcut(combo, platform) : undefined
+  if (combo === null || combo === '') return { clear: true }
+  if (typeof combo !== 'string') return null
+  const accelerator = nativeAcceleratorFromShortcut(combo, platform)
+  return accelerator !== undefined ? { clear: false, accelerator } : null
 }
 
-/** Mutates only existing accelerator-bearing rows; never registers a new native
- * chord for a menu item that intentionally had none. Explicit user overrides
- * always take precedence over decoupled profile defaults (#5845). */
+/** Applies decoupled profile chords to existing accelerator-bearing rows, while
+ * explicit user overrides take precedence — including clearing an existing
+ * accelerator ('' / null) or binding a supported row that had no initial chord. */
 export function applyProfileMenuAccelerators(items, { interfaceMode, shortcutProfile, platform = process.platform, shortcutOverrides = null }) {
   const layout = layoutProfile(interfaceMode)
   const decoupled = Boolean(shortcutProfile && shortcutProfile !== layout)
   const hasOverrides = Boolean(shortcutOverrides && typeof shortcutOverrides === 'object' && Object.keys(shortcutOverrides).length > 0)
   if (!decoupled && !hasOverrides) return items
-  const table = decoupled ? DECOUPLED_COMBOS[`${platform === 'darwin' ? 'mac' : 'other'}:${interfaceMode}`] : null
+  const tableKey = `${platform === 'darwin' ? 'mac' : 'other'}:${interfaceMode}`
+  const table = decoupled && Object.hasOwn(DECOUPLED_COMBOS, tableKey) ? DECOUPLED_COMBOS[tableKey] : null
   const visit = (list, parent) => {
     for (const item of list ?? []) {
       if (!item || typeof item !== 'object') continue
@@ -436,16 +439,22 @@ export function applyProfileMenuAccelerators(items, { interfaceMode, shortcutPro
         visit(item.submenu, parent ? `${parent} > ${item.label}` : String(item.label))
         continue
       }
-      if (typeof item.accelerator !== 'string') continue
       const path = parent ? `${parent} > ${item.label}` : String(item.label)
-      const command = PATH_COMMANDS[path]
+      const command = Object.hasOwn(PATH_COMMANDS, path) ? PATH_COMMANDS[path] : undefined
       if (!command) continue
       const custom = resolveCustomOverride(command, shortcutOverrides, platform)
-      if (custom !== undefined) {
-        item.accelerator = custom
+      if (custom) {
+        if (custom.clear) {
+          delete item.accelerator
+        } else {
+          const hadAccelerator = typeof item.accelerator === 'string'
+          item.accelerator = custom.accelerator
+          if (!hadAccelerator && item.registerAccelerator === undefined) item.registerAccelerator = false
+        }
         continue
       }
-      if (!table || !(command in table)) continue
+      if (typeof item.accelerator !== 'string') continue
+      if (!table || !Object.hasOwn(table, command)) continue
       const combo = table[command]
       if (combo === null) delete item.accelerator
       else item.accelerator = formatAccelerator(combo)
