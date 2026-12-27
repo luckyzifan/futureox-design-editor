@@ -22,7 +22,7 @@ function sameProtectedPages(a: ReadonlySet<string>, b: ReadonlySet<string>): boo
 function ownerPageId(doc: DesignDocument, id: string, parents: ReadonlyMap<string, string>): string | undefined {
   let at: string | undefined = id
   const seen = new Set<string>()
-  while (at !== undefined && doc.nodes[at]) {
+  while (at !== undefined && Object.hasOwn(doc.nodes, at)) {
     if (seen.has(at)) return undefined
     seen.add(at)
     at = parents.get(at)
@@ -50,7 +50,8 @@ function update(before: DesignDocument, doc: DesignDocument, prior: Snapshot, hi
   // enter the same producer diff independently.
   const dirty = new Set<string>(), pending: string[] = []
   for (const id of ids) {
-    const a = before.nodes[id], b = doc.nodes[id]
+    const a = Object.hasOwn(before.nodes, id) ? before.nodes[id] : undefined
+    const b = Object.hasOwn(doc.nodes, id) ? doc.nodes[id] : undefined
     if (!a || !b) return
     if (!prior.ranks.has(id)) {
       if (hiddenPages.size) {
@@ -68,8 +69,12 @@ function update(before: DesignDocument, doc: DesignDocument, prior: Snapshot, hi
     const id = pending.pop()
     if (id === undefined || visited.has(id)) continue
     visited.add(id)
+    const current = Object.hasOwn(doc.nodes, id) ? doc.nodes[id] : undefined
+    if (!current) continue
     dirty.add(id)
-    for (const child of doc.nodes[id].children) pending.push(child)
+    if (Array.isArray(current.children)) {
+      for (const child of current.children) pending.push(child)
+    }
   }
   if (!dirty.size) return prior
   const entries = prior.index.entries.slice(), removed: Row[] = [], added: Row[] = []
@@ -121,7 +126,7 @@ export function regionCandidates(doc: DesignDocument, boxes: readonly Bounds[], 
   const { index, parents } = projection(doc, hiddenPages)
   if (ancestor !== undefined && hiddenPages.size) {
     if (hiddenPages.has(ancestor)) return { nodes: [], parents }
-    if (doc.nodes[ancestor]) {
+    if (Object.hasOwn(doc.nodes, ancestor)) {
       const ancestorPage = ownerPageId(doc, ancestor, parents)
       if (ancestorPage !== undefined && hiddenPages.has(ancestorPage)) return { nodes: [], parents }
     }
@@ -136,8 +141,16 @@ export function regionCandidates(doc: DesignDocument, boxes: readonly Bounds[], 
       }
       if (ancestor !== undefined) {
         let at: string | undefined = id
-        while (at !== undefined && at !== ancestor) at = parents.get(at)
-        if (!at) continue
+        const seen = new Set<string>()
+        while (at !== undefined && at !== ancestor) {
+          if (seen.has(at)) {
+            at = undefined
+            break
+          }
+          seen.add(at)
+          at = parents.get(at)
+        }
+        if (at !== ancestor) continue
       }
       ids.add(id)
     }

@@ -1,7 +1,8 @@
 import { variantActionLabels } from './variant-action-labels'
 import { SketchSelect } from './SketchSelect'
 import { usePropertyText, propertyLayerCount, blendModeLabel, booleanOperationLabel } from './property-interface-messages'
-import { lockedInHierarchy } from './geometry'
+import { lockedInHierarchy, scene, type SceneEntry } from './geometry'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { figmaPositionOffset, sketchFrameDistance } from './sketch-frame-distance'
 import { FontManagementPanel } from './FontManagementPanel'
 import { FigmaFontPicker, useHostLocalFonts, type ResolvedFontSelection } from './FigmaFontPicker'
@@ -21,7 +22,7 @@ import { clearNodeBindings } from './node-binding-cleanup'
 import { MultiSelectionExportPanel } from './MultiSelectionExportPanel'
 import { ScaleInspector } from './ScaleInspector'
 import { AppSelect } from './AppSelect'
-import {smartSelection,smartSpacing} from './smart-selection'
+import { smartSelection, smartSpacing, type SmartSelection } from './smart-selection'
 import { AlignmentControls, FlipControls } from './AlignmentControls'
 import { propertyUnitReader, styleUnitDescription, type PropertyUnitReader } from './property-units'
 import { propertyExpression } from './numeric-expression'
@@ -46,7 +47,7 @@ import { formatAngleDegrees } from './selection-handles'
 import { nodeDegreesForPanelAngle, panelRotationDegrees, nodeFlipVertical } from './rotation-field'
 import { MixedNumberField } from './MixedNumberField'
 import { TextSizingControls } from './TextSizingControls'
-import { MultiSelectionLayoutControls } from './MultiSelectionLayoutControls'
+import { hasMultiSelectionLayoutControls, MultiSelectionConstraintsControls, MultiSelectionLayoutControls } from './MultiSelectionLayoutControls'
 import { LayoutGuidePanel } from './LayoutGuidePanel'
 import { useInterfacePreferences } from './interface-preference'
 import { sketchVariantChoices, toggleVariantValues, variantAxisOrder, variantMembers } from './sketch-variants'
@@ -153,6 +154,85 @@ function SharedTextFontControl({ editor, nodes, sketch }: { editor: Editor; node
 /** Kinds that expose the shared corner-radius field. Hoisted so the selection
  * scan below does not rebuild the list once per selected layer per render. */
 const ROUNDED_RADIUS_KINDS: ReadonlySet<string> = new Set(['rectangle', 'frame', 'section'])
+
+const SKETCH_STYLE_HEADING = { en: 'Style', 'zh-CN': '样式' } as const
+const SKETCH_NODE_KIND_TITLES: Readonly<Record<string, readonly [zh: string, en: string]>> = {
+  slice: ['切片', 'Slice'],
+  frame: ['画框', 'Frame'],
+  section: ['分区', 'Section'],
+  group: ['编组', 'Group'],
+  rectangle: ['矩形', 'Rectangle'],
+  ellipse: ['椭圆', 'Ellipse'],
+  polygon: ['多边形', 'Polygon'],
+  star: ['星形', 'Star'],
+  line: ['直线', 'Line'],
+  vector: ['矢量', 'Vector'],
+  text: ['文字', 'Text'],
+  graphic: ['图形容器', 'Graphic'],
+  connector: ['连接器', 'Connector'],
+  componentSet: ['变体集', 'Variant Set'],
+  component: ['组件', 'Component'],
+  instance: ['实例', 'Instance'],
+  boolean: ['形状结合', 'Combined Shape'],
+}
+
+function sketchMultiNodeTitleKey(node: DesignNode): string {
+  if (node.componentSet) return 'componentSet'
+  if (node.component) return 'component'
+  if (node.instance) return 'instance'
+  if (node.booleanOperation) return 'boolean'
+  if (node.graphic) return 'graphic'
+  if (node.connector) return 'connector'
+  return node.kind
+}
+
+/** Fallback Sketch spacing model for unlocked, freely-positioned multi-selections
+ * (for example two diagonally offset rectangles) that do not form an axis-aligned
+ * row, column, or grid for `smartSelection`, keeping `[↔] [↕]` beside Tidy. */
+function sketchFreeAxisSpacing(
+  doc: DesignDocument,
+  page: string,
+  ids: readonly string[],
+  publishedEntries?: readonly SceneEntry[],
+): SmartSelection | null {
+  if (ids.length < 2 || ids.length > 256 || isProtectedPage(doc, page)) return null
+  const selected = new Set(ids)
+  const entries = (publishedEntries ?? scene(doc, page)).filter(entry => selected.has(entry.id))
+  const protectedScope = createProtectedNodeScope(doc)
+  if (entries.length !== ids.length || entries.some(entry => {
+    const node = doc.nodes[entry.id]
+    const parent = doc.nodes[entry.parent]
+    return !node || entry.locked || entry.ancestors.some(id => selected.has(id)) || node.instanceOrigin ||
+      protectedNodeReason(doc, entry.id, protectedScope) !== null ||
+      (parent?.layout && parent.layout.mode !== 'none' && !node.sizing?.absolute)
+  })) return null
+  const boxes = Object.fromEntries(entries.map(entry => [entry.id, entry.bounds]))
+  const buildAxis = (axis: 'x' | 'y') => {
+    const cross = axis === 'x' ? 'y' : 'x'
+    const length = axis === 'x' ? 'width' : 'height'
+    const sorted = [...ids].sort((a, b) => boxes[a][axis] - boxes[b][axis] || boxes[a][cross] - boxes[b][cross])
+    const tracks = sorted.map(id => ({ ids: [id], bounds: { ...boxes[id] } }))
+    const gaps = tracks.slice(1).map((track, index) =>
+      track.bounds[axis] - tracks[index].bounds[axis] - tracks[index].bounds[length])
+    const even = gaps.length > 0 && gaps.every(value => Math.abs(value - gaps[0]) <= 0.02) ? gaps[0] : null
+    const mean = gaps.length > 0 ? gaps.reduce((sum, value) => sum + value, 0) / gaps.length : 0
+    return { tracks, gaps, gap: even ?? mean, uneven: even === null }
+  }
+  const xAxis = buildAxis('x')
+  const yAxis = buildAxis('y')
+  return {
+    ids: [...ids],
+    boxes,
+    x: xAxis.tracks,
+    y: yAxis.tracks,
+    gapX: xAxis.gap,
+    gapY: yAxis.gap,
+    gapsX: xAxis.gaps,
+    gapsY: yAxis.gaps,
+    allowUnevenLine: true,
+    ...(xAxis.uneven ? { unevenAxis: 'x' as const } : yAxis.uneven ? { unevenAxis: 'y' as const } : {}),
+  }
+}
 
 export const MultiSelectionInspector = memo(function MultiSelectionInspector({ editor, nodes: selectedNodes }: { editor: Editor; nodes: DesignNode[] }) {
   const topSelection = new Set(editor.topSelection(true))
@@ -302,6 +382,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
     return { value, anchor: suffix.anchor }
   }
   const metric = (field: SelectionMetric, input: number | string) => {
+    const beforeVersion = editor.state.version
     update('修改所选图层属性', (node, units, draft, source) => {
       const resolved = field === 'rotation' || field === 'opacity' ? undefined : units(node.id)
       const offset = positionOffset(node, field, source, resolved)
@@ -333,7 +414,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
         if (sketch) applySketchFrameContentPatches(source, draft, node)
       }
     })
-    if (field === 'rotation' && selectionPivot?.visible && anglePivot) repinSelectionPivot(editor, anglePivot)
+    if (field === 'rotation' && selectionPivot?.visible && anglePivot) repinSelectionPivot(editor, anglePivot, editor.state.version !== beforeVersion)
   }
   const anyLocked = useMemo(() => nodes.some(node => isEffectivelyLocked(baseDoc, node.id, parents)), [baseDoc, nodes, parents])
   const allLocked = useMemo(() => nodes.length > 0 && nodes.every(node => isEffectivelyLocked(baseDoc, node.id, parents)), [baseDoc, nodes, parents])
@@ -357,20 +438,31 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
       ? smartSelection(baseDoc, basePage, smartIds, editor.entries(), sketch)
       : null
   }, [anyLocked, baseDoc, basePage, editor, nodes, sketch])
-  const spacingBesideTidy = !!smart && sketch && (smart.x.length === 1 || smart.y.length === 1)
-  const spacingFields = smart && <div className="selection-spacing-fields field-grid">
-    {(['x', 'y'] as const).filter(axis => smart[axis].length > 1).map(axis => {
+  const sketchFallbackSpacing = useMemo(() => {
+    if (!sketch || smart || anyLocked) return null
+    return sketchFreeAxisSpacing(baseDoc, basePage, editor.topSelection(), editor.entries())
+  }, [sketch, smart, anyLocked, baseDoc, basePage, editor, nodes])
+  const spacingModel = smart ?? sketchFallbackSpacing
+  const spacingBesideTidy = sketch && !!spacingModel
+  const spacingFields = spacingModel && <div className="selection-spacing-fields field-grid">
+    {(['x', 'y'] as const).filter(axis => spacingModel[axis].length > 1).map(axis => {
       const label = axis === 'x' ? '水平间距' : '垂直间距'
-      const axisGaps = axis === 'x' ? smart.gapsX : smart.gapsY
-      const axisBases = axisGaps?.length ? axisGaps : [axis === 'x' ? smart.gapX : smart.gapY]
+      const axisGaps = axis === 'x' ? spacingModel.gapsX : spacingModel.gapsY
+      const axisBases = axisGaps?.length ? axisGaps : [axis === 'x' ? spacingModel.gapX : spacingModel.gapY]
+      const axisUneven = axisGaps && axisGaps.length > 1
+        ? !axisGaps.every(value => Math.abs(value - axisGaps[0]) <= 0.02)
+        : spacingModel.unevenAxis === axis
       return <MixedNumberField key={axis} historyLabel={label} unit="length" diagnosticFamily={2}
-        label={tr(label)} caption={axis === 'x' ? '↔' : '↕'} value={smart.unevenAxis === axis ? undefined : axis === 'x' ? smart.gapX : smart.gapY}
+        label={tr(label)} caption={axis === 'x' ? '↔' : '↕'} value={axisUneven ? undefined : axis === 'x' ? spacingModel.gapX : spacingModel.gapY}
         bases={axisBases}
         onChange={value => {
           const doc = editor.state.doc
           const map = editor.parentMap(doc)
           if (editor.state.selection.some(id => isEffectivelyLocked(doc, id, map))) return
-          const current = smartSelection(doc, editor.state.page, editor.topSelection(), editor.entries(), sketch)
+          const topIds = editor.topSelection()
+          const entries = editor.entries()
+          const current = smartSelection(doc, editor.state.page, topIds, entries, sketch)
+            ?? (sketch ? sketchFreeAxisSpacing(doc, editor.state.page, topIds, entries) : null)
           if (!current || current[axis].length < 2) return
           const patches = smartSpacing(doc, current, axis, value)
           editor.change('调整智能选区间距', draft => {
@@ -379,6 +471,13 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
         }} />
     })}
   </div>
+  const sketchHeaderTitle = useMemo(() => {
+    if (!sketch) return ''
+    const commonKind = commonValue(nodes.map(sketchMultiNodeTitleKey))
+    const entry = commonKind ? SKETCH_NODE_KIND_TITLES[commonKind] : undefined
+    return entry ? entry[en ? 1 : 0] : propertyLayerCount(nodes.length, locale)
+  }, [sketch, nodes, en, locale])
+  const showSketchLayoutSection = sketch && hasMultiSelectionLayoutControls(baseDoc, nodes, parents, true)
   const blend = commonValue(nodes.map((node) => node.blend))
   const visible = commonValue(nodes.map((node) => node.visible)), locked = commonValue(nodes.map((node) => node.locked))
   const sketchLocked = sketch && nodes.some(node => lockedInHierarchy(editor.state.doc, node.id, editor.parentMap()))
@@ -650,7 +749,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
     </fieldset>}
     <div className={sketch ? 'panel-tabs' : 'panel-tabs property-selection-context'}>
       {sketch ? <>
-        <span>{propertyLayerCount(nodes.length, locale)}</span>
+        <span>{sketchHeaderTitle}</span>
         <div className="property-context-actions">
           {componentOptionsControl}
           {booleanPopoverControl}
@@ -840,53 +939,86 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
         {position}
         {rotationControls}
         {sketch && <>{dimensions}{primitiveShapeControls}{textSizing}</>}
+        <MultiSelectionConstraintsControls editor={editor} nodes={nodes} sketch={sketch} />
       </section>
       {!sketch && <section className="layout-panel" data-property-section="layout">
         <h3>{tr('布局')}<span className="inspector-heading-actions"><button type="button" disabled={structureDisabled || hasSection}
           aria-label={tr('添加自动布局')} title={tr('添加自动布局')}
           onClick={() => void dispatchEditorCommand(editor, 'auto-layout')}><LayoutTemplate size={16} /></button></span></h3>
-        {dimensions}{primitiveShapeControls}<MultiSelectionLayoutControls editor={editor} nodes={nodes} />{textSizing}
+        {dimensions}{primitiveShapeControls}<MultiSelectionLayoutControls editor={editor} nodes={nodes} includeConstraints={false} />{textSizing}
       </section>}
       </fieldset>
       </fieldset>
       </fieldset>
-      {sketch && <fieldset className="sketch-locked-fieldset" disabled={sketch && anyLocked}>
+      {showSketchLayoutSection && <fieldset className="sketch-locked-fieldset" disabled={sketch && anyLocked}>
         <section data-property-section="layout" className="layout-panel">
           <h3>{tr('布局')}</h3>
-          <MultiSelectionLayoutControls editor={editor} nodes={nodes} sketch />
+          <MultiSelectionLayoutControls editor={editor} nodes={nodes} sketch includeConstraints={false} />
         </section>
       </fieldset>}
       <section data-property-section="appearance">
-        <h3>{tr('外观')}</h3>
+        <h3>{sketch ? SKETCH_STYLE_HEADING[locale] : tr('外观')}</h3>
         <fieldset className="sketch-locked-fieldset" disabled={styleLocked}>
         {!sketch && <LayerVariableModes editor={editor} ids={ids} />}
-        {roundedLayers ? (
-          <MultiSelectionCornerControls
-            nodes={nodes}
-            readUnits={readUnits}
-            sketch={sketch}
-            tr={tr}
-            update={update}
-            leadingField={metricField('opacity', '透明度 %')}
-          />
-        ) : (
-          <div className={sketch ? undefined : 'multi-appearance-row'}>
-            {metricField('opacity', '透明度 %')}
+        {sketch && <SketchMultiLayerStylePicker editor={editor} nodes={nodes} />}
+        {sketch ? <>
+          <div className="sketch-style-mix">
+            <label className="labeled-select">{tr("混合模式")}<AppSelect<NodeBlend | 'mixed'>
+              ariaLabel={tr("混合模式")}
+              value={blend ?? 'mixed'}
+              options={[
+                ...(blend === undefined ? [{ value: 'mixed' as const, label: tr("混合"), disabled: true }] : []),
+                { value: 'pass-through', label: blendModeLabel('pass-through', locale) },
+                ...blendModes.map((value) => ({ value, label: blendModeLabel(value, locale) })),
+              ]}
+              onChange={(value) => {
+                if (value === 'mixed') return
+                update('批量修改混合模式', (node) => { node.blend = value })
+              }}
+            /></label>
+            <div className="sketch-appearance-opacity">{metricField('opacity', '透明度 %')}</div>
           </div>
-        )}
-        <label className="labeled-select">{tr("混合模式")}<AppSelect<NodeBlend | 'mixed'>
-          ariaLabel={tr("混合模式")}
-          value={blend ?? 'mixed'}
-          options={[
-            ...(blend === undefined ? [{ value: 'mixed' as const, label: tr("混合"), disabled: true }] : []),
-            { value: 'pass-through', label: blendModeLabel('pass-through', locale) },
-            ...blendModes.map((value) => ({ value, label: blendModeLabel(value, locale) })),
-          ]}
-          onChange={(value) => {
-            if (value === 'mixed') return
-            update('批量修改混合模式', (node) => { node.blend = value })
-          }}
-        /></label>
+          {roundedLayers && (
+            <div className="sketch-corner-controls">
+              <MultiSelectionCornerControls
+                nodes={nodes}
+                readUnits={readUnits}
+                sketch
+                tr={tr}
+                update={update}
+                leadingField={null}
+              />
+            </div>
+          )}
+        </> : <>
+          {roundedLayers ? (
+            <MultiSelectionCornerControls
+              nodes={nodes}
+              readUnits={readUnits}
+              sketch={false}
+              tr={tr}
+              update={update}
+              leadingField={metricField('opacity', '透明度 %')}
+            />
+          ) : (
+            <div className="multi-appearance-row">
+              {metricField('opacity', '透明度 %')}
+            </div>
+          )}
+          <label className="labeled-select">{tr("混合模式")}<AppSelect<NodeBlend | 'mixed'>
+            ariaLabel={tr("混合模式")}
+            value={blend ?? 'mixed'}
+            options={[
+              ...(blend === undefined ? [{ value: 'mixed' as const, label: tr("混合"), disabled: true }] : []),
+              { value: 'pass-through', label: blendModeLabel('pass-through', locale) },
+              ...blendModes.map((value) => ({ value, label: blendModeLabel(value, locale) })),
+            ]}
+            onChange={(value) => {
+              if (value === 'mixed') return
+              update('批量修改混合模式', (node) => { node.blend = value })
+            }}
+          /></label>
+        </>}
         {fillRuleState.eligibleIds.length > 0 && (
           <label className="labeled-select" data-testid="vector-fill-rule">
             {en ? 'Fill Rule' : '填充规则'}
@@ -930,8 +1062,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
         </div>}
       </section>
       <fieldset className="sketch-locked-fieldset" disabled={styleLocked}>
-      {smart && !spacingBesideTidy && <section><h3>{tr("智能选择")}</h3>{spacingFields}</section>}
-      <SelectionColorsPanel editor={editor} />
+      {spacingModel && !spacingBesideTidy && <section><h3>{tr("智能选择")}</h3>{spacingFields}</section>}
       {!!textNodes.length && <FontManagementPanel editor={editor} ids={textIds} />}
       {!!textNodes.length && <section aria-label={tr("多选文字")}><h3>{tr(sketch ? '字符' : '排版')}{!sketch && <FigmaMultiSharedStylePicker editor={editor} nodes={textNodes} field="textStyle" />}</h3>
         {sketch && <SketchMultiTextStylePicker editor={editor} nodes={textNodes} />}
@@ -1235,9 +1366,9 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
             </button>
           </div>
         </section>}
-      {sketch && <SketchMultiLayerStylePicker editor={editor} nodes={nodes} />}
       {(['fills', 'strokes', 'effects'] as const).map(field => <MultiStylePanel key={field} editor={editor} nodes={nodes}
         field={field} readUnits={readUnits} removeStacks={removeStacks} />)}
+      {!sketch && <SelectionColorsPanel editor={editor} />}
       {!sketch && frameNodes.length > 0 && <LayoutGuidePanel
         key={`${editor.sessionGeneration}:${frameNodes.map(node => node.id).join(',')}`}
         editor={editor} frame={frameNodes[0]} frames={frameNodes} ids={frameNodes.map(node => node.id)} compact />}

@@ -12,7 +12,7 @@ import {
 import type { Editor } from './engine'
 import { isCompositionKey } from './modal-keyboard'
 import { PendingEditContext } from './pending-edit-context'
-import { pendingEditsChanged, registerPendingEdit } from './pending-edits'
+import { commitPendingEdits, pendingEditsChanged, registerPendingEdit } from './pending-edits'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { useInterfacePreferences } from './interface-preference'
 
@@ -118,6 +118,18 @@ function EasingNumberInput({
     () => !disabled && (composingRef.current || (draftRef.current !== null && draftRef.current !== String(valueRef.current))),
     [disabled],
   )
+
+  const prevValueRef = useRef(value)
+  useEffect(() => {
+    if (Object.is(prevValueRef.current, value)) return
+    prevValueRef.current = value
+    if (draftRef.current !== null || composingRef.current) {
+      draftRef.current = null
+      composingRef.current = false
+      setDraft(null)
+      if (editor) pendingEditsChanged(editor)
+    }
+  }, [value, editor])
 
   useEffect(() => {
     if (disabled && draftRef.current !== null) {
@@ -263,17 +275,20 @@ export function EasingControls({
   const dragRef = useRef<DragState | null>(null)
   const [preview, setPreview] = useState<Easing | null>(null)
   const [validationAlert, setValidationAlert] = useState('')
-  const active = preview ?? value
+  const safeValue = useMemo(() => clampEasing(value), [value])
+  const safeDurationMs = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 1000
+  const active = preview ?? safeValue
 
   const curvePoints = useMemo(
-    () => sampleEasingCurvePoints(active, active.kind === 'spring' ? 64 : 48, durationMs),
-    [active, durationMs],
+    () => sampleEasingCurvePoints(active, active.kind === 'spring' ? 64 : 48, safeDurationMs),
+    [active, safeDurationMs],
   )
 
   const computedRange = useMemo(() => {
     let min = 0
     let max = 1
     for (const pt of curvePoints) {
+      if (!Number.isFinite(pt.y)) continue
       if (pt.y < min) min = pt.y
       if (pt.y > max) max = pt.y
     }
@@ -313,6 +328,7 @@ export function EasingControls({
 
   const updateHandle = (handle: 'p1' | 'p2', x: number, y: number) => {
     if (isDisabled || !isCubic(active)) return
+    if (editor && !commitPendingEdits(editor)) return
     setValidationAlert('')
     if (handle === 'p1') onChange({ ...active, x1: x, y1: y })
     else onChange({ ...active, x2: x, y2: y })
@@ -339,13 +355,14 @@ export function EasingControls({
   endDragRef.current = endDrag
 
   const beginDrag = (handle: 'p1' | 'p2', e: ReactPointerEvent<SVGCircleElement>) => {
-    if (isDisabled || !isCubic(value)) return
+    if (isDisabled || !isCubic(safeValue)) return
     if ((e.button !== undefined && e.button !== 0) || e.isPrimary === false) return
+    if (editor && !commitPendingEdits(editor)) return
     if (dragRef.current) endDrag(false)
     e.preventDefault?.()
     e.stopPropagation?.()
     e.currentTarget.setPointerCapture?.(e.pointerId)
-    const start: Easing = { ...value }
+    const start: Easing = { ...safeValue }
     dragRef.current = {
       handle,
       pointerId: e.pointerId,
@@ -579,6 +596,7 @@ export function EasingControls({
                 disabled={isDisabled}
                 onClick={() => {
                   if (isDisabled) return
+                  if (editor && !commitPendingEdits(editor)) return
                   setValidationAlert('')
                   onChange({
                     kind: 'cubic',
@@ -603,6 +621,7 @@ export function EasingControls({
                 disabled={isDisabled}
                 onClick={() => {
                   if (isDisabled) return
+                  if (editor && !commitPendingEdits(editor)) return
                   setValidationAlert('')
                   onChange({
                     kind: 'spring',
@@ -657,6 +676,7 @@ export function EasingControls({
             ]}
             onChange={(v) => {
               if (isDisabled) return
+              if (editor && !commitPendingEdits(editor)) return
               setValidationAlert('')
               if (v.startsWith('named:')) {
                 onChange({ kind: 'named', name: v.slice(6) as NamedEasing })

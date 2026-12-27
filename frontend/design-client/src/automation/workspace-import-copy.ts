@@ -4,6 +4,8 @@ import { decodeSketchImportCopy } from './sketch'
 import { importFileInWorker } from '../import-file-worker'
 import { FIG_WARNINGS_TRUNCATED } from '../import-warnings'
 import { admitDocumentSync } from '../document-admission'
+import { isDocumentUuid } from '../model'
+import { prepareSketchLayers } from '../sketch-import-ids'
 import { base64ToBytes, canonicalBase64DecodedLength, utf8ByteLength } from '../shared/encoding'
 
 // Reserve enough framing space for both the external request and the trusted
@@ -26,6 +28,13 @@ export function prepareWorkspaceImportCopy(params: Record<string, unknown>) {
       if (text.length % 4 !== 0 || /[^A-Za-z0-9+/=]/.test(text) || (paddingAt !== -1 && !['=', '=='].includes(text.slice(paddingAt))) || canonicalBase64DecodedLength(text) === null) throw Error('Invalid archive base64')
     }
     const sketch = params.format === 'sketch' ? decodeSketchImportCopy(text) : undefined
+    if (
+      sketch &&
+      (sketch.document.pages.some(page => !isDocumentUuid(page.id)) ||
+        Object.keys(sketch.document.nodes).some(id => !isDocumentUuid(id)))
+    ) {
+      prepareSketchLayers(sketch.document)
+    }
     const decoded = sketch?.document ?? decodeNativeImportDocument({ format: params.format, ...(params.format === 'fd' ? { base64: text } : { content: text }) })
     // The Sketch codec identity is format-local and is not a valid native UUID.
     // Replace it before shared admission, without remapping any node/container.

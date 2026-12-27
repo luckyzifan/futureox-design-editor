@@ -22,7 +22,7 @@ const PERSISTENT_STATUS_KEYS = new Set<string>([
   'openBlockedActiveOperation', 'imageImportBlockedActiveOperation', 'finishOrCancelDrag',
   'sharedFontStyleNeedsLocalOverride', 'importInputTooLarge', 'importInputInvalid', 'openCanvasBeforeImageImport',
   'exportPreviewGenerating', 'figExportGenerating', 'sketchExportGenerating', 'exportCancelled', 'exportDiscarded', 'exportBusy', 'exportBlocked', 'exportStaleRefusal',
-  'figExportFailed', 'sketchExportFailed',
+  'rasterExportFailed', 'figExportFailed', 'sketchExportFailed',
   'detachTabWindowUnavailable', 'detachTabWindowSaveBlocked', 'detachTabWindowOpenFailed', 'detachTabWindowClosePending', 'detachTabWindowFailed',
   'mergeWindowsUnavailable', 'mergeWindowsBusy', 'mergeWindowsCancelled', 'mergeWindowsFailed', 'mergeWindowsTabsIncomplete',
   'imageImportFailed', 'designImportFailed', 'saveFailedCanvasRetained', 'kernelStartupFailed', 'recoveryFailedAutosavePaused',

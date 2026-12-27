@@ -719,7 +719,7 @@ describe('#7821 FigmaMainMenuSections and AppDesignToolbar readOnly/protected gu
     expect(findBtn(canvasText['zh-CN'].shapeBuilder)?.disabled).toBe(true)
     expect(findBtn(canvasText['zh-CN'].maskGroup)?.disabled).toBe(true)
     expect(findBtn(canvasText['zh-CN'].devicePresets)?.disabled).toBe(true)
-    expect(findBtn('置入图片…')?.disabled).toBe(true)
+    expect(findBtn('置入图片 / 视频…')?.disabled).toBe(true)
     expect(findBtn('置入视频')?.disabled).toBe(true)
 
     // Single selection in readOnly still disables editVector
@@ -736,7 +736,7 @@ describe('#7821 FigmaMainMenuSections and AppDesignToolbar readOnly/protected gu
     expect(findBtn(canvasText['zh-CN'].shapeBuilder)?.disabled).toBe(true)
     expect(findBtn(canvasText['zh-CN'].maskGroup)?.disabled).toBe(true)
     expect(findBtn(canvasText['zh-CN'].devicePresets)?.disabled).toBe(true)
-    expect(findBtn('置入图片…')?.disabled).toBe(true)
+    expect(findBtn('置入图片 / 视频…')?.disabled).toBe(true)
     expect(findBtn('置入视频')?.disabled).toBe(true)
 
     // Place image calls commitPendingEdits and blocks when pending edit fails
@@ -746,7 +746,7 @@ describe('#7821 FigmaMainMenuSections and AppDesignToolbar readOnly/protected gu
     const blockingCommit = vi.fn(() => false)
     const unregister = registerPendingEdit(editEditor, { dirty: () => true, commit: blockingCommit })
     try {
-      const placeBtn = findBtn('置入图片…')
+      const placeBtn = findBtn('置入图片 / 视频…')
       expect(placeBtn?.disabled).toBe(false)
       await act(async () => { placeBtn?.click() })
       expect(blockingCommit).toHaveBeenCalledTimes(1)

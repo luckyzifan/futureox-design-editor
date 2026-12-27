@@ -61,23 +61,34 @@ export class PreparationChannel {
     return this.receipts.get(lane)
   }
   private capabilities() {
-    return this.capability ??= this.request('canvas', 'preparation_capabilities_v1').then(reply => {
+    if (this.capability) return this.capability
+    const pending = this.request('canvas', 'preparation_capabilities_v1').then(reply => {
       const value = reply.value as { protocol?: unknown; emptyDeltaDerivation?: unknown; guardedPatchReceiptV1?: unknown;
         nativeSourceSnapshot?:unknown; bitmapRotationPatch?:unknown } | undefined
       return { emptyDeltaDerivation: value?.protocol === 1 && value.emptyDeltaDerivation === true,
         guardedPatchReceiptV1: value?.protocol === 1 && value.guardedPatchReceiptV1 === true,
         nativeSourceSnapshot:value?.protocol===1&&value.nativeSourceSnapshot===true,
         bitmapRotationPatch:value?.protocol===1&&value.bitmapRotationPatch===true }
-    }, () => ({ emptyDeltaDerivation: false, guardedPatchReceiptV1: false, nativeSourceSnapshot:false, bitmapRotationPatch:false }))
+    }, error => {
+      const message = error instanceof Error ? error.message : String(error)
+      if (!/DERIVATION_UNSUPPORTED|Unknown.*preparation method/i.test(message) && this.capability === pending) {
+        this.capability = undefined
+      }
+      return { emptyDeltaDerivation: false, guardedPatchReceiptV1: false, nativeSourceSnapshot:false, bitmapRotationPatch:false }
+    })
+    this.capability = pending
+    return pending
   }
   supportsDerivation(): Promise<boolean> { return this.capabilities().then(value => value.emptyDeltaDerivation) }
   supportsGuardedPatch(): Promise<boolean> { return this.capabilities().then(value => value.guardedPatchReceiptV1) }
   supportsNativeSource(): Promise<boolean> { return this.capabilities().then(value => value.nativeSourceSnapshot) }
   supportsBitmapRotationPatch(): Promise<boolean> { return this.capabilities().then(value => value.bitmapRotationPatch) }
   private static guardedPatch(job: Pick<Job, 'method' | 'args'>) {
-    if (job.method !== 'apply_document_patch_with_damage' || job.args.length!==2) return false
-    const options = job.args[1] as { bitmapRotation?: boolean; expectedBaseReceipt?: unknown } | undefined
-    return options?.bitmapRotation !== true || Object.hasOwn(options, 'expectedBaseReceipt')
+    if (job.method !== 'apply_document_patch_with_damage' || job.args.length !== 2) return false
+    const options = job.args[1]
+    return !!options && typeof options === 'object' && !Array.isArray(options) &&
+      Object.hasOwn(options, 'expectedBaseReceipt') &&
+      (options as { expectedBaseReceipt?: unknown }).expectedBaseReceipt !== undefined
   }
   nextDerivationOperation() { return ++this.operationSequence }
   private readonly originChannelId = (() => { const words = crypto.getRandomValues(new Uint32Array(2)); return (words[0] & 0xffff) * 0x100000000 + words[1] })()
@@ -104,7 +115,8 @@ export class PreparationChannel {
   }
   constructor(private port: MessagePort, private diagnostics?: Diagnostics, readonly hostFonts = false) {
     const receive=(event:MessageEvent,source:MessagePort)=>{
-      if(source===port && event.data?.terminalPort instanceof MessagePort && !this.terminalPort){
+      if (!event?.data || typeof event.data !== 'object') return
+      if(source===port && event.data.terminalPort instanceof MessagePort && !this.terminalPort){
         const direct:MessagePort=event.data.terminalPort;this.terminalPort=direct
         direct.onmessage=e=>{if(e.data?.terminalReady===true)this.terminalReady=true;else receive(e,direct)}
         const lost=()=>{

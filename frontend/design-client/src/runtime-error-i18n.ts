@@ -132,10 +132,40 @@ function translateFigReason(reason: string): string {
   return reason
 }
 
+const FIG_NONFINITE_SLOT_EN: Readonly<Record<string, string>> = Object.freeze({
+  '顶点坐标': 'vertex coordinate',
+  '边切线控制点': 'edge tangent',
+  'move 命令': 'move command',
+  'line 命令': 'line command',
+  'quad 命令': 'quad command',
+  'cubic 命令': 'cubic command',
+})
+
+function translateFigNonfiniteDetail(detail: string): string {
+  const fullMatch = /^（(.+?)为 (NaN|Infinity)）$/.exec(detail)
+  if (fullMatch) {
+    const slot = Object.hasOwn(FIG_NONFINITE_SLOT_EN, fullMatch[1]) ? FIG_NONFINITE_SLOT_EN[fullMatch[1]] : fullMatch[1]
+    return ` (${fullMatch[2]} in ${slot})`
+  }
+  const valueMatch = /^（坐标值为 (NaN|Infinity)）$/.exec(detail)
+  if (valueMatch) return ` (${valueMatch[1]})`
+  const slotMatch = /^（(.+?)）$/.exec(detail)
+  if (slotMatch) {
+    const slot = Object.hasOwn(FIG_NONFINITE_SLOT_EN, slotMatch[1]) ? FIG_NONFINITE_SLOT_EN[slotMatch[1]] : slotMatch[1]
+    return ` (${slot})`
+  }
+  return ''
+}
+
 export function translateRuntimeError(message: string, locale: RuntimeErrorLocale = activeLocale): string {
   if (locale !== 'en' || typeof message !== 'string' || !message) return message
   const direct = Object.hasOwn(EXACT_EN, message) ? EXACT_EN[message] : undefined
   if (direct) return direct
+  const nonfiniteMatch = /^FIG 几何包含非有限坐标（Nonfinite FIG coordinate）：对象类型 ([A-Z0-9_]+)，字段 ([A-Za-z0-9_.]+)(（[^）]+）)?。为保证几何安全已拒绝导入；请在 Figma 中检查零尺寸或损坏的矢量路径，将其拼合（Flatten）或重新导出为 \.fig 后重试。$/.exec(message)
+  if (nonfiniteMatch) {
+    const detail = nonfiniteMatch[3] ? translateFigNonfiniteDetail(nonfiniteMatch[3]) : ''
+    return `FIG geometry contains a non-finite coordinate (Nonfinite FIG coordinate): object type ${nonfiniteMatch[1]}, field ${nonfiniteMatch[2]}${detail}. Import was rejected to preserve geometry integrity; inspect zero-size or malformed vector paths in Figma, flatten or re-export as .fig, and retry.`
+  }
   const figMatch = /^无效 FIG 归档：([\s\S]+)$/.exec(message)
   if (figMatch) return `Invalid FIG archive: ${translateFigReason(figMatch[1])}`
   const layerMatch = /^图层数据无效(?:：([\s\S]+))?$/.exec(message)

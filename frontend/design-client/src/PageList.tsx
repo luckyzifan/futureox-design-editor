@@ -1,18 +1,17 @@
-import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react'
+import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react'
 import { usePanelSnapshotSlice } from './deferred-panel-release'
 import { useEditorReadOnly } from './editor-selectors'
 import { deferBlurForEditableContextMenu } from './EditableContextMenuHost'
 import type { Page } from './model'
 import { useFigmaDevMode } from './figma-dev-mode'
 import { createPortal } from 'react-dom'
-import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, CirclePlus, MoreHorizontal, Plus, Search } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, CirclePlus, Copy, Pencil, Plus, Search, Trash2 } from 'lucide-react'
 import type { Editor } from './engine'
 import { type UiMode, useInterfacePreferences, useInterfaceText } from './interface-preference'
 import { commitPendingEdits } from './pending-edits'
 import { editableOwnsKeyboard, isCompositionKey, modalKeyDown } from './modal-keyboard'
 import { duplicatePagesAtomic, removePagesAtomic } from './page-batch-commands'
 import { canDeletePage, realPages, userPages, pageDivider } from './fig-document'
-import { requestAgentTarget } from './design-ai/target-event'
 import { deleteSketchPages } from './sketch-detach'
 import { clampAnchoredMenu } from './anchored-menu'
 import { clampContextMenu, wholeRowsHeight } from './canvas-menu-model'
@@ -20,7 +19,7 @@ import { bodyPortalScale } from './menu-placement-scale'
 import { desktopBridge } from './desktop'
 import { dispatchEditorCommand } from './editor-commands'
 import { requestExportSelected } from './export-request'
-import { pageMenuActions, type PageMenuAction } from './page-menu'
+import { pageMenuGroups, type PageMenuAction } from './page-menu'
 
 export type PageLinkResolver = (page: { id: string; name: string; children: string[] }) => string | undefined
 
@@ -158,7 +157,6 @@ const PageListView = memo(function PageListView({
     return () => observer.disconnect()
   }, [])
   const drag = useRef<{ mode: UiMode; pointer: number; y: number; height: number } | null>(null)
-  const [hoverPage, setHoverPage] = useState<string | null>(null)
   const [pageDrop, setPageDrop] = useState<{ id: string; after: boolean } | null>(null)
   const [search, setSearch] = useState('')
   const [filterOpen, setFilterOpen] = useState(false)
@@ -228,11 +226,6 @@ const PageListView = memo(function PageListView({
       window.removeEventListener('resize', reposition); document.removeEventListener('scroll', reposition, true)
     }
   }, [menu])
-  useEffect(() => {
-    const blur = () => setHoverPage(null)
-    window.addEventListener('blur', blur)
-    return () => window.removeEventListener('blur', blur)
-  }, [])
   useEffect(() => { setMenu(null); setRenamingPage(null); dragging.current = null }, [sessionGeneration, docId])
   useEffect(() => {
     setFilterOpen(false)
@@ -240,7 +233,6 @@ const PageListView = memo(function PageListView({
     setMenu(null)
     setRenamingPage(null)
     setCompactOpen(false)
-    setHoverPage(null)
     setPageDrop(null)
     dragging.current = null
   }, [uiMode])
@@ -643,7 +635,6 @@ const PageListView = memo(function PageListView({
           }}
           onDragStart={event => {
             if (!canMutatePages() || !commitPendingEdits(editor) || !canMutatePages()) { event.preventDefault(); return }
-            setHoverPage(null)
             dragging.current = { id: page.id, session: editor.sessionGeneration, document: editor.state.doc.id }
             event.dataTransfer.setData('application/x-forma-page', page.id); event.dataTransfer.effectAllowed = 'move'
           }} onDragEnd={() => { dragging.current = null; setPageDrop(null) }}
@@ -674,7 +665,6 @@ const PageListView = memo(function PageListView({
           data-page-selected={selectedPage || undefined}
           data-page-drop={pageDrop?.id === page.id ? pageDrop.after ? 'after' : 'before' : undefined}
           data-layer-drop-target={layerDropPage === page.id || undefined}
-          onMouseOver={() => { if (!dragging.current) setHoverPage(page.id) }} onMouseLeave={() => setHoverPage(current => current === page.id ? null : current)}
           onContextMenu={event => {
             if (isRenamingRow || (event.target as { closest?: (selector: string) => unknown } | null)?.closest?.('input, textarea, [contenteditable="true"]')) return
             event.preventDefault()
@@ -691,7 +681,6 @@ const PageListView = memo(function PageListView({
           }}
           onDragStart={event => {
             if (isRenamingRow || !canMutatePages() || !commitPendingEdits(editor) || !canMutatePages()) { event.preventDefault(); return }
-            setHoverPage(null)
             dragging.current = { id: page.id, session: editor.sessionGeneration, document: editor.state.doc.id }
             event.dataTransfer.setData('application/x-forma-page', page.id); event.dataTransfer.effectAllowed = 'move'
           }} onDragEnd={() => { dragging.current = null; setPageDrop(null) }}
@@ -717,23 +706,6 @@ const PageListView = memo(function PageListView({
               <span className="page-name" title={page.name}>{page.name}</span>{activePage === page.id && <span className="page-dot" />}
             </button>
           )}
-          <button type="button" className={`page-ai${hoverPage === page.id ? ' visible' : ''}`} tabIndex={0} disabled={locked || busy} aria-label={`${en ? 'Edit with AI' : '用 AI 修改'} ${page.name}`} onMouseDown={event => event.stopPropagation()} onClick={event => {
-            event.stopPropagation()
-            if (!canMutatePages() || !commitPendingEdits(editor)) return
-            const previousPageId = activePage
-            if (previousPageId !== page.id && !switchToPage(page.id)) return
-            requestAgentTarget({ pageId: page.id, previousPageId, prompt: locale === 'en' ? `Refine: edit “${page.name}”` : `细节调整：修改「${page.name}」`, send: false })
-          }}>AI</button>
-          <button type="button" className="page-options" aria-label={`${text.pageActions}${locale === 'en' ? ': ' : '：'}${page.name}`}
-            aria-haspopup="menu" aria-expanded={menu?.id === page.id} aria-controls={menu?.id === page.id ? pageMenuId : undefined}
-            onClick={event => {
-            if (!commitPendingEdits(editor)) return
-            selectForMenu(page.id)
-            const box = event.currentTarget.getBoundingClientRect()
-            const scale = bodyPortalScale()
-            const next = clampAnchoredMenu(box, { width: 180 * scale, height: 180 * scale }, { prefer: 'below' })
-            openMenu(event.currentTarget, { id: page.id, x: next.left, y: next.top })
-          }}><MoreHorizontal size={14} /></button>
         </div>
       })}
       {!pages.length && <p className="muted">{text.noMatchingPages}</p>}
@@ -796,7 +768,7 @@ const PageListView = memo(function PageListView({
         const at = visible.findIndex(page => page.id === menu.id)
         if (at < 0) return null
         const target = visible[at]
-        const items = pageMenuActions(uiMode, at, visible.length, !!pageLink?.(target))
+        const groups = pageMenuGroups(uiMode, at, visible.length, !!pageLink?.(target))
         const real = realPages(editor.state.doc)
         const deleteTargets = new Set(menuTargets.map(page => page.id))
         const label = (action: PageMenuAction) => action === 'copy-link' ? text.copyPageLink
@@ -918,18 +890,29 @@ const PageListView = memo(function PageListView({
         }
         const canMoveUp = visible.some((page, index) => index > 0 && deleteTargets.has(page.id) && !deleteTargets.has(visible[index - 1].id))
         const canMoveDown = visible.some((page, index) => index < visible.length - 1 && deleteTargets.has(page.id) && !deleteTargets.has(visible[index + 1].id))
-        return items.map(item => <button key={item} type="button" role="menuitem"
-          data-page-menu-action={item} data-page-command={item}
-          disabled={
-            (item === 'rename' && (devLock || !canMutatePages() || menuTargets.length !== 1)) ||
-            (item === 'duplicate' && (devLock || !canMutatePages())) ||
-            (item === 'add-divider' && (devLock || !canMutatePages())) ||
-            (item === 'export-page' && (pageDivider(target) || !(target.children.length > 0))) ||
-            (item === 'move-up' && (devLock || !canMutatePages() || !canMoveUp)) ||
-            (item === 'move-down' && (devLock || !canMutatePages() || !canMoveDown)) ||
-            (item === 'move-to-top' && (devLock || !canMutatePages())) ||
-            (item === 'delete' && (devLock || !canMutatePages() || real.every(page => deleteTargets.has(page.id))))
-          } onClick={() => run(item)}>{label(item)}</button>)
+        const sketchIcon = (command: PageMenuAction) => command === 'duplicate' ? <Copy size={13} aria-hidden="true" />
+          : command === 'rename' ? <Pencil size={13} aria-hidden="true" />
+          : command === 'move-up' ? <ArrowUp size={13} aria-hidden="true" />
+          : command === 'move-down' ? <ArrowDown size={13} aria-hidden="true" />
+          : command === 'delete' ? <Trash2 size={13} aria-hidden="true" />
+          : null
+        return groups.map((group, groupIndex) => (
+          <Fragment key={`group-${groupIndex}`}>
+            {groupIndex > 0 && <div className="page-menu-separator" role="separator" />}
+            {group.map(item => <button key={item} type="button" role="menuitem"
+              data-page-menu-action={item} data-page-command={item}
+              disabled={
+                (item === 'rename' && (devLock || !canMutatePages() || menuTargets.length !== 1)) ||
+                (item === 'duplicate' && (devLock || !canMutatePages())) ||
+                (item === 'add-divider' && (devLock || !canMutatePages())) ||
+                (item === 'export-page' && (pageDivider(target) || !(target.children.length > 0))) ||
+                (item === 'move-up' && (devLock || !canMutatePages() || !canMoveUp)) ||
+                (item === 'move-down' && (devLock || !canMutatePages() || !canMoveDown)) ||
+                (item === 'move-to-top' && (devLock || !canMutatePages())) ||
+                (item === 'delete' && (devLock || !canMutatePages() || real.every(page => deleteTargets.has(page.id))))
+              } onClick={() => run(item)}>{uiMode === 'sketch' && sketchIcon(item)}<span>{label(item)}</span></button>)}
+          </Fragment>
+        ))
       })()}
     </div>, document.body)}
   </section>

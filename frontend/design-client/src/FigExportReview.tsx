@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { preserveFigLabelBoxes } from './fig-label-boxes'
 import { figFontCopy } from './fig-font-copy'
 import type { DesignDocument } from './model'
 import { pageOfNode } from './canvas-navigation'
@@ -77,8 +78,8 @@ const warnings = {
   'export-preset-options-not-expressible-in-fig': ['部分导出预设选项无法在 FIG 中保留。', 'Some export preset options cannot be preserved in FIG.'],
 } as const
 
-type Choice = boolean | 'substitute'
-type Review = { messages: string[]; affected: readonly FigExportAffectedLayer[]; editor?: Editor; fonts?: boolean; finish: (accepted: Choice) => void }
+type Choice = boolean | 'substitute' | 'fit-labels'
+type Review = { messages: string[]; affected: readonly FigExportAffectedLayer[]; editor?: Editor; fonts?: boolean; labels?: number; finish: (accepted: Choice) => void }
 
 export function locateFigExportAffectedLayer(editor: Editor, target: FigExportAffectedLayer): boolean {
   if (!target.nodeId || editor.interactionActive || editor.state.busy) return false
@@ -113,6 +114,7 @@ function ReviewDialog({ review, en }: { review: Review; en: boolean }) {
   const dialog = useRef<HTMLElement>(null)
   const cancel = useRef<HTMLButtonElement>(null)
   const pointerDismissed = useRef(false)
+  const [fitLabels, setFitLabels] = useState(true)
   const close = () => review.finish(false)
   useModalOwnership(backdrop, cancel)
   useModalEscape(true, close)
@@ -153,9 +155,14 @@ function ReviewDialog({ review, en }: { review: Review; en: boolean }) {
             })}
           </ul>
         </>}
+        {!!review.labels && <label>
+          <input type="checkbox" checked={fitLabels} onChange={e => setFitLabels(e.target.checked)} />
+          {en ? 'Keep single-line text boxes fixed in the copy. Font size and spacing may shrink.'
+            : '在兼容副本中固定单行文本框尺寸，必要时减小字号或字距。'}
+        </label>}
         <div className="sketch-dialog-actions">
           <button ref={cancel} type="button" className="dialog-btn" onClick={close}>{en ? 'Cancel' : '取消'}</button>
-          {review.fonts && <button type="button" className="dialog-btn" onClick={() => review.finish('substitute')}>
+          {review.fonts && <button type="button" className="dialog-btn" onClick={() => review.finish(review.labels && fitLabels ? 'fit-labels' : 'substitute')}>
             {en ? 'Use substitute fonts' : '使用兼容字体'}
           </button>}
           <button type="button" className="dialog-btn primary" onClick={() => review.finish(true)}>
@@ -195,10 +202,11 @@ export function useFigExportReview(locale: string, editor?: Editor) {
       : `有 ${copy.count} 个文本图层的字体未匹配。可保留原字体，也可仅在副本中替换字体，换行可能变化。`
     const fit = en ? `Adjust the font size of ${copy.fitted} constrained headings to keep them on one line.`
       : `兼容副本会缩小 ${copy.fitted} 个限宽标题的字号，保持单行显示。`
-    const choice = await present([note, ...copy.pairs, ...(copy.fitted ? [fit] : [])], [], signal, true)
+    const choice = await present([note, ...copy.pairs, ...(copy.fitted ? [fit] : [])], [], signal, true, copy.labels.size)
+    if (choice === 'fit-labels') return preserveFigLabelBoxes(copy.document, copy.labels, signal)
     return choice === 'substitute' ? copy.document : choice ? doc : undefined
   }
-  function present(messages: string[], affected: Review['affected'], signal: AbortSignal, fonts: boolean) {
+  function present(messages: string[], affected: Review['affected'], signal: AbortSignal, fonts: boolean, labels = 0) {
     return new Promise<Choice>(resolve => {
       const abort = () => finish(false)
       function finish(accepted: Choice) {
@@ -208,7 +216,7 @@ export function useFigExportReview(locale: string, editor?: Editor) {
         setReview(undefined)
         resolve(signal.aborted ? false : accepted)
       }
-      pending.current = { messages, affected, fonts, editor, finish }
+      pending.current = { messages, affected, fonts, labels, editor, finish }
       signal.addEventListener('abort', abort, { once: true })
       setReview(pending.current)
     })

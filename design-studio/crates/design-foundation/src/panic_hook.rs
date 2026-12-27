@@ -20,17 +20,18 @@ fn classify_text(text: &str) -> &'static str {
         || lower.contains("out of memory")
     {
         "oom"
+    } else if lower.contains("stack") || lower.contains("recursion") {
+        "stack"
     } else if lower.contains("overflow")
         || lower.contains("underflow")
         || lower.contains("divide by zero")
+        || lower.contains("zero divisor")
     {
         "arithmetic"
     } else if lower.contains("poison") {
         "lock_poison"
     } else if lower.contains("already borrowed") || lower.contains("already mutably borrowed") {
         "borrow"
-    } else if lower.contains("stack") || lower.contains("recursion") {
-        "stack"
     } else if lower.contains("unreachable") {
         "unreachable"
     } else if lower.contains("unwrap") || lower.contains("expect") {
@@ -106,6 +107,16 @@ mod tests {
         assert!(!line.contains("node-999"));
 
         assert_eq!(classify_payload(&"attempt to add with overflow"), "arithmetic");
+        assert_eq!(classify_payload(&"attempt to divide by zero"), "arithmetic");
+        assert_eq!(
+            classify_payload(&"attempt to calculate the remainder with a zero divisor"),
+            "arithmetic"
+        );
+        assert_eq!(classify_payload(&"stack overflow"), "stack");
+        assert_eq!(
+            classify_payload(&"thread 'worker' has overflowed its stack"),
+            "stack"
+        );
         assert_eq!(classify_payload(&"capacity overflow"), "oom");
         assert_eq!(classify_payload(&"called `Option::unwrap()` on a `None` value"), "unwrap");
         assert_eq!(classify_payload(&"entered unreachable code"), "unreachable");

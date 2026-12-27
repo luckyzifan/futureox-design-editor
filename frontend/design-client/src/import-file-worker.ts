@@ -17,6 +17,7 @@ export type PreparedImportFormat = Exclude<WorkerImportFormat, 'sketch-library'>
 export type PreparedImportResult = ImportedDesign & { validatedJson: string; runtime: DocumentPreparationRuntime; figCacheKey?: string; figCacheHit?: boolean }
 
 const IMPORT_WORKER_MIB = 1024 * 1024
+const SPECULATIVE_STAGE_CANVAS_MAX_BYTES = 32 * 1024 * 1024
 const IMPORT_WORKER_BASE_MS = 30_000
 const IMPORT_WORKER_HEAVY_BASE_MS = 120_000
 const IMPORT_WORKER_SCALE_STEP_MS = 10_000
@@ -111,7 +112,8 @@ export function importPreparedDesignInWorker(file: File, format: PreparedImportF
       checkImportWarnings(result, format === 'fig')
       const page = result.document.pages?.[0]
       if (stageCanvas && !signal.aborted && result.document.rasterProfile === 'analytic' &&
-          !result.document.colorManagement && typeof page?.id === 'string' && page.id)
+          !result.document.colorManagement && result.validatedJson.length <= SPECULATIVE_STAGE_CANVAS_MAX_BYTES &&
+          typeof page?.id === 'string' && page.id)
         stageCanvas(result.validatedJson, page.id)
       return result
     }, signal, diagnostic, importWorkerBudgetMs(format, file.size))
@@ -162,7 +164,7 @@ function figCompatibilityReport(message: Record<string, unknown>) {
       omittedPresetFormats.some(format => typeof format !== 'string' || !/^[A-Z-]{2,12}$/.test(format)))
     throw new Error('FIG 导出兼容报告无效')
   const notes = message.fidelityNotes
-  if (notes !== undefined && (!Array.isArray(notes) || notes.length > 16 ||
+  if (notes !== undefined && (!Array.isArray(notes) || notes.length > 256 ||
       !notes.every(note => typeof note === 'string' && /^[a-z-]{1,96}$/.test(note))))
     throw new Error('FIG 导出兼容报告无效')
   const affected = message.affectedLayers === undefined ? undefined : parseFigExportAffectedLayers(message.affectedLayers)
@@ -279,7 +281,7 @@ export function exportFigRelaxedInWorker(document: DesignDocument, signal?: Abor
     const bytes = exportBytes(message, maxBytes, 'FIG')
     const report = figCompatibilityReport(message)
     const discarded = message.discardedFeatures
-    if (!Array.isArray(discarded) || discarded.length > 16 ||
+    if (!Array.isArray(discarded) || discarded.length > 256 ||
         discarded.some(note => typeof note !== 'string' || !/^[a-z-]{1,96}$/.test(note)))
       throw new Error('FIG 导出丢弃报告无效')
     return { bytes, ...report, discardedFeatures: discarded as string[] }

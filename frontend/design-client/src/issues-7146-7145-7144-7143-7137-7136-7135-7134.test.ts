@@ -803,7 +803,10 @@ describe('#7136 Sketch Display P3 export bounds, disjoint polygon clip, and SVG 
     const rawDisjoint = { x: 80.857864, y: -55, width: 56.568542, height: 56.568542 }
     const single = sketchClippedSelectionBounds(doc, doc.pages[0].id, { kind: 'selection', nodeIds: [disjoint.id] }, rawDisjoint)
     // Must not fall back to the loose AABB intersection { x: 80.86, y: 0, width: 19.14, height: ... }
-    expect(single.bounds).toEqual(rawDisjoint)
+    // or unclipped raw bounds — a 100% clipped-away layer yields empty clipped bounds (#8143).
+    expect(single.clipped).toBe(true)
+    expect(single.empty).toBe(true)
+    expect(single.bounds).toEqual({ x: 0, y: 0, width: 0, height: 0 })
 
     // In a multi-selection with an inside sibling, the disjoint rotated rect contributes zero phantom area
     const multi = sketchClippedSelectionBounds(doc, doc.pages[0].id, { kind: 'selection', nodeIds: [inside.id, disjoint.id] }, { x: 10, y: -55, width: 130, height: 90 })

@@ -400,11 +400,18 @@ test('English fill, mask, blur, component assets and sketch library chrome follo
     expect(search!.value).toBe('Frame')
     const fillKindTrigger = () => document.querySelector<HTMLButtonElement>('button[aria-label="Fill type"], button[aria-label="填充类型"]')
     const fillKindOptionText = async (value: string) => {
+      const optionsToggle = document.querySelector<HTMLButtonElement>('[data-property-section="fill"] [data-testid="paint-options-toggle"]')
+      let openedPopover = false
+      if (!fillKindTrigger() && optionsToggle) {
+        await act(async () => { optionsToggle.click() })
+        openedPopover = true
+      }
       const trigger = fillKindTrigger()
       if (!trigger) return null
       if (!document.querySelector('.menu-select-menu')) await act(async () => { trigger.click() })
       const text = document.querySelector(`.menu-select-menu [role="option"][data-value="${value}"]`)?.textContent ?? null
       if (document.querySelector('.menu-select-menu')) await act(async () => { trigger.click() })
+      if (openedPopover && optionsToggle) await act(async () => { optionsToggle.click() })
       return text
     }
     expect(await fillKindOptionText('noise-image')).toBe('Noise image preset')
@@ -416,18 +423,11 @@ test('English fill, mask, blur, component assets and sketch library chrome follo
       const addMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="Add effect"]')!
       expect(addMenu.querySelector('[role="option"][data-value="gaussian-blur"]')?.textContent).toBe('Layer blur')
       expect(addMenu.querySelector('[role="option"][data-value="motion-blur"]')?.textContent).toBe('Motion & Zoom Blur')
+      expect(addMenu.querySelector('[role="option"][data-value="color-controls"]')?.textContent).toBe('Color Adjust')
       await act(async () => addEffect.click())
       expect(document.querySelector('[role="listbox"][aria-label="Add effect"]')).toBeNull()
       expect(document.querySelector('select[aria-label="Blur type"]')).toBeNull()
-      const typeTriggers = [...document.querySelectorAll<HTMLButtonElement>('button.app-select-trigger[aria-label="Blur type"]')]
-      expect(typeTriggers).toHaveLength(2)
-      await act(async () => typeTriggers[0].click())
-      const typeMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="Blur type"]')!
-      expect(typeMenu.querySelector('[role="option"][data-value="zoom-blur"]')?.textContent).toBe('Zoom Blur')
-      expect(typeMenu.querySelector('[role="option"][aria-selected="true"]')?.getAttribute('data-value')).toBe('zoom-blur')
-      await act(async () => typeTriggers[0].click())
-      const adjustments = document.querySelector('section[aria-label="Color Adjust"]')
-      expect(adjustments?.querySelector<HTMLInputElement>('input[aria-label="Enable color adjust"]')?.checked).toBe(false)
+      expect(document.querySelector('section[aria-label="Color Adjust"]')).toBeNull()
     } else {
       const addEffect = document.querySelector<HTMLButtonElement>('button.figma-effects-add-trigger[aria-label="Add effect"]')!
       expect(addEffect).not.toBeNull()
@@ -450,17 +450,16 @@ test('English fill, mask, blur, component assets and sketch library chrome follo
       await act(async () => mask.click())
     }
     await expectMaskOutline('Mask type', 'Outline')
-    if (uiMode === 'sketch') {
-      const types = [...document.querySelectorAll<HTMLButtonElement>('button.app-select-trigger[aria-label="Blur type"]')]
-        .map(trigger => trigger.querySelector('.app-select-label')?.textContent)
-      expect(types).toEqual(['Zoom Blur', 'Motion Blur'])
-    }
     const triggers = [...document.querySelectorAll<HTMLButtonElement>('.blur-settings-trigger')]
     expect(triggers).toHaveLength(2)
-    for (const [index, label] of ['Blur', 'Angle'].entries()) {
+    for (const [index, [label, expectedType]] of ([['Blur', 'Zoom Blur'], ['Angle', 'Motion Blur']] as const).entries()) {
       await act(async () => triggers[index].click())
       const panel = document.querySelector<HTMLElement>('.blur-settings-popover:not([hidden])')
       expect(panel?.querySelector(`input[aria-label="${label}"]`)).toBeTruthy()
+      if (uiMode === 'sketch') {
+        const typeTrigger = panel?.querySelector<HTMLButtonElement>('button.app-select-trigger[aria-label="Blur type"]')
+        expect(typeTrigger?.querySelector('.app-select-label')?.textContent).toBe(expectedType)
+      }
       await act(async () => triggers[index].click())
     }
     expect(document.body.textContent).toContain('◇ Create component from selection')
@@ -476,17 +475,20 @@ test('English fill, mask, blur, component assets and sketch library chrome follo
     await expectMaskOutline('蒙版类型', '轮廓')
     if (uiMode === 'sketch') {
       expect(document.querySelector('select[aria-label="模糊类型"]')).toBeNull()
-      const types = [...document.querySelectorAll<HTMLButtonElement>('button.app-select-trigger[aria-label="模糊类型"]')]
-      expect(types.map(trigger => trigger.querySelector('.app-select-label')?.textContent)).toEqual(['缩放模糊', '动感模糊'])
-      const adjustments = document.querySelector('section[aria-label="色彩调整"]')
-      expect(adjustments?.querySelector<HTMLInputElement>('input[aria-label="启用色彩调整"]')?.checked).toBe(false)
+      expect(document.querySelector('section[aria-label="色彩调整"]')).toBeNull()
     }
     const [zoom, motion] = document.querySelectorAll<HTMLButtonElement>('.blur-settings-trigger')
     await act(async () => zoom.click())
     expect(document.querySelector('.blur-settings-popover:not([hidden]) input[aria-label="模糊"]')).not.toBeNull()
+    if (uiMode === 'sketch') {
+      expect(document.querySelector('.blur-settings-popover:not([hidden]) button.app-select-trigger[aria-label="模糊类型"] .app-select-label')?.textContent).toBe('缩放模糊')
+    }
     await act(async () => zoom.click())
     await act(async () => motion.click())
     expect(document.querySelector('.blur-settings-popover:not([hidden]) input[aria-label="角度"]')).not.toBeNull()
+    if (uiMode === 'sketch') {
+      expect(document.querySelector('.blur-settings-popover:not([hidden]) button.app-select-trigger[aria-label="模糊类型"] .app-select-label')?.textContent).toBe('动感模糊')
+    }
     await act(async () => motion.click())
     expect(document.querySelector('input[aria-label="搜索组件"]')).toBe(search)
     expect(document.body.textContent).toContain('◇ 从选择创建组件')

@@ -481,7 +481,7 @@ test('Figma Desktop menu commands execute text styling, view toggles, lock/visib
     await dispatchEditorCommand(editor, 'text-bold')
     expect(editor.state.doc.nodes[t.id].textStyle?.weight).toBe(700)
     await dispatchEditorCommand(editor, 'text-italic')
-    expect(editor.state.doc.nodes[t.id].textRuns?.[0]?.italic).toBe(true)
+    expect(editor.state.doc.nodes[t.id].textStyle?.italic).toBe(true)
     await dispatchEditorCommand(editor, 'text-underline')
     expect(editor.state.doc.nodes[t.id].textRuns?.[0]?.underline).toBe(true)
     await dispatchEditorCommand(editor, 'text-strikethrough')
@@ -561,7 +561,8 @@ test('Figma UI3 compact Inspector eliminates duplicate constraints, flattens Fil
     const strokeItem = strokeSection.querySelector<HTMLElement>('.figma-paint-item')!
     expect(strokeItem).not.toBeNull()
     expect(strokeSection.querySelector('.figma-stroke-primary-grid')).not.toBeNull()
-    expect(strokeSection.querySelector('details.figma-stroke-advanced')).not.toBeNull()
+    expect(strokeSection.querySelector('details.figma-stroke-advanced')).toBeNull()
+    expect(strokeSection.querySelector('[data-testid="figma-stroke-advanced-toggle"]')).not.toBeNull()
     expect(strokeSection.querySelector('.property-title')).toBeNull()
     expect(getComputedStyle(strokeItem).borderTopWidth).toBe('0px')
 

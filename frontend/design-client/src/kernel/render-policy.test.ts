@@ -29,7 +29,7 @@ test('desktop native repair preserves unsupported transports and other navigatio
   assert.equal(usesProgressiveNativeRepair(desktop, 'webgpu', undefined), true)
   assert.equal(usesProgressiveNativeRepair(desktop, 'webgpu', '0'), false)
   assert.equal(usesProgressiveNativeRepair(desktop, 'webgpu', undefined, false), false)
-  assert.equal(usesProgressiveNativeRepair(desktop, 'webgpu', '1', false), true)
+  assert.equal(usesProgressiveNativeRepair(desktop, 'webgpu', '1', false), false)
   for (const backend of ['cpu', 'webgl2', 'auto'] as const)
     assert.equal(usesProgressiveNativeRepair(desktop, backend, undefined), false)
   for (const policy of [hostRenderPolicy(false, false), hostRenderPolicy(true, true),
@@ -128,8 +128,9 @@ const normal = createRenderPolicy(false)
 
 test('native display arithmetic cannot leak into exact, HDR, software or desktop output', () => {
   assert.equal(usesDisplayArithmetic(normal, { renderIntent: 'canvas' }), true)
-  assert.equal(usesDisplayArithmetic(normal, { renderIntent: 'preview', readback: true }), true)
+  assert.equal(usesDisplayArithmetic(normal, { renderIntent: 'preview' }), true)
   for (const request of [{}, { renderIntent: 'settled' }, { renderIntent: 'canvas', readback: true },
+    { renderIntent: 'preview', readback: true },
     { renderIntent: 'preview', png: true }, { renderIntent: 'preview', pixelPreview: 1 },
     { renderIntent: 'preview', exportRegion: {} }, { renderIntent: 'preview', exportFormat: 'pdf' },
     { renderIntent: 'preview', rasterProfile: 'figmaSoftware' }]) assert.equal(usesDisplayArithmetic(normal, request), false)
@@ -137,9 +138,10 @@ test('native display arithmetic cannot leak into exact, HDR, software or desktop
     assert.equal(usesDisplayArithmetic(policy, { renderIntent: 'preview' }), false)
 })
 
-test('byte transport keeps explicitly transient filters while reference/export contracts remain exact', () => {
-  assert.equal(usesTransientDisplayFilters(normal, { renderIntent: 'preview', readback: true }), true)
+test('byte transport keeps explicitly transient filters while reference/export/readback contracts remain exact', () => {
+  assert.equal(usesTransientDisplayFilters(normal, { renderIntent: 'preview' }), true)
   for (const request of [{ renderIntent: 'settled' }, { renderIntent: 'canvas', readback: true },
+    { renderIntent: 'preview', readback: true },
     { renderIntent: 'preview', png: true }, { renderIntent: 'preview', exportFormat: 'pdf' },
     { renderIntent: 'preview', exportRegion: {} }, { renderIntent: 'preview', pixelPreview: 1 }])
     assert.equal(usesTransientDisplayFilters(normal, request), false)

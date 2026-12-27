@@ -153,18 +153,40 @@ function pruneDisclosures(doc: DesignDocument, byLayout: LayerDisclosures['byLay
 }
 
 export type { SketchLayerFilter } from './layer-tree'
-const SKETCH_LAYER_FILTERS: readonly [SketchLayerFilter, string, string][] = [
-  ['frame', '画板', 'Frames'],
-  ['text', '文字', 'Text'],
+const SKETCH_PRIMARY_LAYER_FILTERS: readonly [SketchLayerFilter, string, string][] = [
+  ['text', '字符', 'Text'],
   ['shape', '形状', 'Shapes'],
   ['image', '图像', 'Images'],
+  ['slice', '切片', 'Slices'],
+  ['hotspot', '热点', 'Hotspots'],
+  ['frame', '画框', 'Frames'],
+  ['graphic', '图形', 'Graphics'],
+  ['instance', '实例', 'Instances'],
+]
+const SKETCH_EXTRA_LAYER_FILTERS: readonly [SketchLayerFilter, string, string][] = [
   ['group', '编组', 'Groups'],
   ['symbol', '组件', 'Components'],
   ['prototyping', '原型', 'Prototyping'],
   ['exportable', '可导出', 'Exportable'],
-  ['slice', '切片', 'Slices'],
   ['section', '分区', 'Sections'],
 ]
+function sketchFilterIcon(filter: SketchLayerFilter): ReactNode {
+  switch (filter) {
+    case 'text': return <Type size={13} aria-hidden="true" />
+    case 'shape': return <SketchIcon name="rectangle" size={13} />
+    case 'image': return <ImageIcon size={13} aria-hidden="true" />
+    case 'slice': return <Scissors size={13} aria-hidden="true" />
+    case 'hotspot': return <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.5" /><circle cx="8" cy="8" r="2" fill="currentColor" stroke="none" /></svg>
+    case 'frame': return <SketchIcon name="frame" size={13} />
+    case 'graphic': return <SketchIcon name="graphic" size={13} />
+    case 'instance': return <Diamond size={13} aria-hidden="true" />
+    case 'group': return <Folder size={13} aria-hidden="true" />
+    case 'symbol': return <SketchIcon name="component" size={13} />
+    case 'prototyping': return <ArrowRight size={13} aria-hidden="true" />
+    case 'exportable': return <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M8 2.5v7.5M5.2 5.2 8 2.5l2.8 2.7M3 10.5v2.5h10v-2.5" /></svg>
+    case 'section': return <SquareDashed size={13} aria-hidden="true" />
+  }
+}
 const FIGMA_LAYER_FILTERS: readonly [SketchLayerFilter, string, string][] = [
   ['frame', '画板', 'Frames'],
   ['text', '文字', 'Text'],
@@ -467,6 +489,15 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   const findGeneration = useSyncExternalStore(subscribeLayerFind, layerFindSnapshot)
   const findRefocus = useSyncExternalStore(subscribeLayerFind, layerFindRefocus)
   const findOpen = findGeneration > 0
+  const [findHasResults, setFindHasResults] = useState(false)
+  const [findOptionsOpen, setFindOptionsOpen] = useState(false)
+  useEffect(() => {
+    if (!findOpen) {
+      setFindHasResults(false)
+      setFindOptionsOpen(false)
+    }
+  }, [findOpen])
+  const showLayerTree = !findOpen || (uiMode === 'figma' && !findHasResults)
   useEffect(() => {
     if (findOpen && tab !== 'layers') setTab('layers')
   }, [findOpen, findRefocus, tab, setTab])
@@ -1054,14 +1085,14 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     // Find replaces the tree, so the observed node unmounts and the panel would
     // otherwise keep a zero height forever. Rebind on every remount and ignore
     // zero reads: hidden tabs and unmounting nodes report an empty box.
-    const node = findOpen ? null : list.current
+    const node = showLayerTree ? list.current : null
     if (!node || typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(([entry]) => {
       if (entry.contentRect.height > 0) setHeight(entry.contentRect.height)
     })
     observer.observe(node)
     return () => observer.disconnect()
-  }, [findOpen])
+  }, [showLayerTree])
   const [requestPageName, pageNameDialog] = usePageNameDialog()
   const enLocale = locale === 'en'
   const renameIntendedPage = useCallback(async (pageId: string) => {
@@ -1181,7 +1212,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   }, [rows])
   rowIndexRef.current = rowIndex
   useEffect(() => {
-    if (findOpen) return
+    if (!showLayerTree) return
     const host = list.current
     if (!host) return
     const id = reveal.current
@@ -1197,7 +1228,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     // The list remounts after Find closes. Adopt the fresh element's scroll so
     // the virtual window and the selected row line up again.
     setScroll(host.scrollTop)
-  }, [rows, rowIndex, s.selection, height, rowHeight, revealSerial, findOpen])
+  }, [rows, rowIndex, s.selection, height, rowHeight, revealSerial, showLayerTree])
   scrollMetrics.current = { height, rowHeight, rowCount: rows.length }
   scrollValue.current = scroll
   const { start, end, first: firstVisibleIndex, last: lastVisibleIndex } =
@@ -1764,7 +1795,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       </div>
       <div id={`${tabId}-layers-panel`} role={railNavigation ? 'region' : 'tabpanel'} className="layers-tabpanel" hidden={tab !== 'layers'}
         aria-label={railNavigation || uiMode === 'sketch' ? text.layerTree : undefined} aria-labelledby={railNavigation || uiMode === 'sketch' ? undefined : `${tabId}-layers-tab`}>
-      {uiMode === 'figma' && (findOpen || activeTypeFilters) && <div className="figma-layer-type-filters" data-testid="figma-layer-type-filters" role="group" aria-label={filterLabel}>
+      {uiMode === 'figma' && (activeTypeFilters || (findOpen && findOptionsOpen)) && <div className="figma-layer-type-filters" data-testid="figma-layer-type-filters" role="group" aria-label={filterLabel}>
         {FIGMA_LAYER_FILTERS.map(([key, zh, en]) => (
           <button key={key} type="button" className="figma-layer-filter-chip"
             data-layer-filter={key} aria-pressed={typeFilters.has(key)}
@@ -1784,7 +1815,10 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
           onClick={() => { setTypeFilters(new Set()); setScroll(0); if (list.current) list.current.scrollTop = 0 }}>×</button>}
       </div>}
       {devMode && <ReadyForDevelopment editor={editor} document={s.doc} page={s.page} locale={locale} />}
-      {findOpen ? <LayerFindPanel editor={editor} generation={findGeneration} refocus={findRefocus} externalTypeFilters={uiMode === 'figma' ? typeFilters : undefined} /> : <div
+      {findOpen && <LayerFindPanel editor={editor} generation={findGeneration} refocus={findRefocus}
+        externalTypeFilters={uiMode === 'figma' ? typeFilters : undefined}
+        onActiveSearchChange={setFindHasResults} onOptionsOpenChange={setFindOptionsOpen} />}
+      {showLayerTree && <div
         className="layer-list"
         role="tree" aria-label={text.layerTree} aria-multiselectable="true"
         ref={list}
@@ -2300,7 +2334,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
               <ListFilter size={14} />
             </summary>
             <div className="sketch-layer-filter-options" role="group" aria-label={filterLabel}>
-              {SKETCH_LAYER_FILTERS.map(([key, zh, en]) => <button key={key} type="button" disabled={findOpen}
+              {SKETCH_PRIMARY_LAYER_FILTERS.map(([key, zh, en]) => <button key={key} type="button" disabled={findOpen}
                 className="sketch-layer-filter-pill" data-layer-filter={key} aria-pressed={typeFilters.has(key)}
                 onClick={event => {
                   event.currentTarget.focus({ preventScroll: true })
@@ -2312,7 +2346,21 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                   })
                   setScroll(0)
                   if (list.current) list.current.scrollTop = 0
-                }}>{locale === 'en' ? en : zh}</button>)}
+                }}>{sketchFilterIcon(key)}<span>{({ 'zh-CN': zh, en })[locale]}</span></button>)}
+              <div className="sketch-layer-filter-separator" role="separator" />
+              {SKETCH_EXTRA_LAYER_FILTERS.map(([key, zh, en]) => <button key={key} type="button" disabled={findOpen}
+                className="sketch-layer-filter-pill" data-layer-filter={key} aria-pressed={typeFilters.has(key)}
+                onClick={event => {
+                  event.currentTarget.focus({ preventScroll: true })
+                  setTypeFilters(previous => {
+                    const next = new Set(previous)
+                    if (next.has(key)) next.delete(key)
+                    else next.add(key)
+                    return next
+                  })
+                  setScroll(0)
+                  if (list.current) list.current.scrollTop = 0
+                }}>{sketchFilterIcon(key)}<span>{({ 'zh-CN': zh, en })[locale]}</span></button>)}
             </div>
           </details>
           <input ref={searchField} data-sketch-layer-search="" aria-label={text.searchLayers} aria-keyshortcuts={formatAriaKeyShortcuts('Mod+Alt+F', shortcutPlatform())} placeholder={locale === 'en' ? 'Search layers…' : '搜索图层…'} value={search} disabled={findOpen}

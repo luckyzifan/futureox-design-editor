@@ -171,21 +171,36 @@ test('Sketch Insert pencil starts the same tool and stroke settings as P, then k
   const insertMenu = await openInsert()
   const chinese = itemLabels(insertMenu)
   expect(chinese).toEqual([
-    '画框', '图形', '分区', '切片', '热点', '矩形', '圆角矩形', '椭圆', '三角形', '直线', '箭头', '多边形', '星形', '钢笔', '铅笔', '文本',
-    '图片…', '批量置入图片…', '数据 · 姓名', '数据 · 职位', '数据 · 城市', '数据 · 本地头像', '数据 · 平铺图案', '数据 · 团队成员卡片 (JSON)', '设备与尺寸预设…',
+    '画框', '图形', '分区',
+    '字符', '图像…', '组件…', '素材库',
+    '形状', '矢量', '铅笔',
+    '交互', '切片',
   ])
-  expect(itemShortcut(insertMenu, '画框')).toBe('F / A')
-  expect(itemShortcut(insertMenu, '热点')).toBe('W')
-  expect(itemShortcut(insertMenu, '矩形')).toBe('R')
-  expect(itemShortcut(insertMenu, '圆角矩形')).toBe('U')
-  expect(itemShortcut(insertMenu, '椭圆')).toBe('O')
-  expect(itemShortcut(insertMenu, '三角形')).toBe('')
-  expect(itemShortcut(insertMenu, '直线')).toBe('L')
-  expect(itemShortcut(insertMenu, '箭头')).toBe('⇧L')
-  expect(itemShortcut(insertMenu, '钢笔')).toBe('V')
+  expect(insertMenu.querySelectorAll('[role="separator"]')).toHaveLength(4)
+  expect(itemShortcut(insertMenu, '画框')).toBe('F')
+  expect(itemShortcut(insertMenu, '图形')).toBe('G')
+  expect(itemShortcut(insertMenu, '分区')).toBe('S')
+  expect(itemShortcut(insertMenu, '字符')).toBe('T')
+  expect(itemShortcut(insertMenu, '组件…')).toBe('C')
+  expect(itemShortcut(insertMenu, '矢量')).toBe('V')
   expect(itemShortcut(insertMenu, '铅笔')).toBe('P')
-  expect(itemShortcut(insertMenu, '文本')).toBe('T')
-  expect(itemShortcut(insertMenu, '批量置入图片…')).toBe('⇧⌘K')
+  expect(itemShortcut(insertMenu, '交互')).toBe('I')
+  expect(itemShortcut(insertMenu, '切片')).toBe('E')
+  await act(async () => insertMenu.querySelector<HTMLButtonElement>('[data-insert-submenu="shapes"]')!.click())
+  const shapesSubmenu = document.querySelector<HTMLElement>('[data-insert-submenu-panel="shapes"]')!
+  expect(itemLabels(shapesSubmenu)).toEqual(['矩形', '圆角矩形', '椭圆', '三角形', '直线', '箭头', '多边形', '星形'])
+  expect(itemShortcut(shapesSubmenu, '矩形')).toBe('R')
+  expect(itemShortcut(shapesSubmenu, '圆角矩形')).toBe('U')
+  expect(itemShortcut(shapesSubmenu, '椭圆')).toBe('O')
+  expect(itemShortcut(shapesSubmenu, '三角形')).toBe('')
+  expect(itemShortcut(shapesSubmenu, '直线')).toBe('L')
+  expect(itemShortcut(shapesSubmenu, '箭头')).toBe('⇧L')
+  await act(async () => insertMenu.querySelector<HTMLButtonElement>('[data-insert-submenu="libraries"]')!.click())
+  const librariesSubmenu = document.querySelector<HTMLElement>('[data-insert-submenu-panel="libraries"]')!
+  expect(itemLabels(librariesSubmenu)).toEqual([
+    '批量置入图片…', '数据 · 姓名', '数据 · 职位', '数据 · 城市', '数据 · 本地头像', '数据 · 平铺图案', '数据 · 团队成员卡片 (JSON)', '设备与尺寸预设…',
+  ])
+  expect(itemShortcut(librariesSubmenu, '批量置入图片…')).toBe('⇧⌘K')
   const pencil = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(entry => itemLabel(entry) === '铅笔')!
   expect(pencil.getAttribute('aria-checked')).toBe('false')
   await act(async () => pencil.click())
@@ -258,10 +273,14 @@ test('Sketch Insert pencil starts the same tool and stroke settings as P, then k
   expect(englishMenu).not.toBeNull()
   const english = itemLabels(englishMenu!)
   expect(english).toEqual([
-    'Frame', 'Graphic', 'Section', 'Slice', 'Hotspot', 'Rectangle', 'Rounded Rectangle', 'Ellipse', 'Triangle', 'Line', 'Arrow', 'Polygon', 'Star', 'Pen', 'Pencil', 'Text',
-    'Image…', 'Place images…', 'Data · Names', 'Data · Roles', 'Data · Cities', 'Data · Local Avatars', 'Data · Tile Patterns', 'Data · Team Member Cards (JSON)', 'Device and size presets…',
+    'Frame', 'Graphic', 'Section',
+    'Text', 'Image…', 'Component…', 'Libraries',
+    'Shapes', 'Vector', 'Pencil',
+    'Interaction', 'Slice',
   ])
-  expect(itemShortcut(englishMenu!, 'Place images…')).toBe('⇧⌘K')
+  await act(async () => englishMenu!.querySelector<HTMLButtonElement>('[data-insert-submenu="libraries"]')!.click())
+  const librariesEn = document.querySelector<HTMLElement>('[data-insert-submenu-panel="libraries"]')!
+  expect(itemShortcut(librariesEn, 'Place images…')).toBe('⇧⌘K')
   const pencilEn = [...englishMenu!.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(entry => itemLabel(entry) === 'Pencil')!
   await act(async () => pencilEn.click())
   expect(editor.state.tool).toBe('pencil')

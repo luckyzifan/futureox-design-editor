@@ -299,7 +299,7 @@ test('Sketch swaps document and layer inspectors across selections and uses the 
   })
   expect(space.dataset.value).toBe('display-p3')
   expect(instance.authoredDocument.colorManagement?.documentSpace).toBe('srgb')
-  await act(async () => [...dialog.querySelectorAll('button')].find(button => button.textContent === '指定')!.click())
+  await act(async () => dialog.querySelector<HTMLButtonElement>('[data-testid="sketch-apply-color-mode"]')!.click())
   await act(async () => dialog.querySelector<HTMLButtonElement>('.dialog-close-btn')!.click())
   expect(profile()?.textContent).toContain('Display P3')
   expect(instance.authoredDocument.colorManagement?.documentSpace).toBe('display-p3')
@@ -1480,20 +1480,29 @@ test.each([false, true])('Sketch zooms a nested selection to its top-level frame
   expect(editor!.state.view).toEqual(desktop ? topLevelFit : view)
   if (!desktop) {
     const zoom = document.querySelector<HTMLDetailsElement>('.view-menu')!
-    await act(async () => { zoom.open = true; document.querySelector<HTMLButtonElement>('[data-testid="sketch-zoom-frame"]')!.click() })
+    await act(async () => { zoom.open = true; zoom.dispatchEvent(new Event('toggle')) })
+    await act(async () => { document.querySelector<HTMLButtonElement>('[data-testid="sketch-zoom-frame"]')!.click() })
     expect(editor!.state.view).toEqual(topLevelFit)
   }
   expect(editor!.state.selection).toEqual([child.id])
 
   await act(async () => { editor!.select([frame.id]); editor!.set({ view }); canvas().focus() })
   if (desktop) { await cmd4(); await cmd4() }
-  else await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="sketch-zoom-frame"]')!.click())
+  else {
+    const zoom = document.querySelector<HTMLDetailsElement>('.view-menu')!
+    await act(async () => { zoom.open = true; zoom.dispatchEvent(new Event('toggle')) })
+    await act(async () => { document.querySelector<HTMLButtonElement>('[data-testid="sketch-zoom-frame"]')!.click() })
+  }
   expect(editor!.state.view).toEqual(topLevelFit)
   expect(editor!.state.selection).toEqual([frame.id])
 
   await act(async () => { editor!.select([outside.id]); editor!.set({ view }); canvas().focus() })
   if (desktop) await cmd4()
-  else await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="sketch-zoom-frame"]')!.click())
+  else {
+    const zoom = document.querySelector<HTMLDetailsElement>('.view-menu')!
+    await act(async () => { zoom.open = true; zoom.dispatchEvent(new Event('toggle')) })
+    await act(async () => { document.querySelector<HTMLButtonElement>('[data-testid="sketch-zoom-frame"]')!.click() })
+  }
   expect(editor!.state.view).toEqual(view)
   expect(editor!.authoredDocument).toBe(before)
   expect(editor!.state.version).toBe(revision)
@@ -2185,7 +2194,7 @@ test('Sketch rich-text shortcuts format the selected range and later input at a 
   await act(async () => { editor!.load(doc); editor!.select([text.id]); canvas().focus() })
   const before = editor!.authoredDocument
   await key('i', { code: 'KeyI', metaKey: true })
-  expect(editor!.authoredDocument.nodes[text.id].textRuns).toEqual([{ start: 0, end: 10, italic: true }])
+  expect(editor!.authoredDocument.nodes[text.id].textStyle?.italic).toBe(true)
   await act(async () => editor!.undo())
   expect(editor!.authoredDocument).toEqual(before)
   const enter = async () => {
@@ -2697,8 +2706,7 @@ test('source Sketch prototype tabs and controls stay in sync with the toolbar bu
   designVisible: !!document.querySelector('#design-properties .inspector'),
   tabsVisible: !!designTab() && !!prototypeTab(),
   prototypeVisible: !!panel(),
- }).toEqual({ pressed: 'true', designVisible: false, tabsVisible: true, prototypeVisible: true })
- expect(prototypeTab()?.getAttribute('aria-selected')).toBe('true')
+ }).toEqual({ pressed: 'true', designVisible: false, tabsVisible: false, prototypeVisible: true })
  expect(document.querySelector('#prototype-properties')?.contains(panel()!)).toBe(true)
 
  await pickOption(document.querySelector('.sketch-interaction-panel')!, other.id, '链接到', target.id)
@@ -2712,9 +2720,8 @@ test('source Sketch prototype tabs and controls stay in sync with the toolbar bu
  await act(async () => fixed().click())
  expect(sourceEditor.authoredDocument.nodes[image.id].fixedToViewport).toBe(true)
 
- await act(async () => designTab()!.click())
+ await act(async () => toggle().click())
  expect(toggle().getAttribute('aria-pressed')).toBe('false')
- expect(designTab()?.getAttribute('aria-selected')).toBe('true')
  expect(document.querySelector('#design-properties .inspector')).not.toBeNull()
  expect(panel()).toBeNull()
  await act(async () => toggle().click())
@@ -2756,12 +2763,9 @@ test('layout switch keeps style ownership while Sketch and Figma edit it through
   }
   const rows = () => [...document.querySelectorAll<HTMLElement>('.sketch-style-row')]
   expect(rows()).toHaveLength(4)
-  const disclosure = rows()[0].querySelector<HTMLButtonElement>('[aria-controls]')!
-  await act(async () => disclosure.click())
-  expect(disclosure.getAttribute('aria-expanded')).toBe('false')
-  expect(document.getElementById(disclosure.getAttribute('aria-controls')!)!.hidden).toBe(true)
+  // #8088 renders Sketch Fill/Border/Shadow rows inline as compact single-line rows.
+  expect(rows()[0].classList.contains('sketch-style-row-compact')).toBe(true)
   expect(editorInstance.canUndo).toBe(false)
-  await act(async () => disclosure.click())
 
   for (const [index, field, label] of [[0, 'fills', '填充'], [2, 'strokes', '边框'], [3, 'effects', '阴影']] as const) {
     const checkbox = rows()[index].querySelector<HTMLInputElement>('.sketch-style-check')!
@@ -3144,8 +3148,12 @@ test('Figma Shift+Quote toggles the pixel grid and Sketch uses Control+X instead
     await act(async () => canvas().dispatchEvent(event))
     return event.defaultPrevented
   }
-  // The compact Sketch zoom menu no longer duplicates the View menu.
-  expect(document.querySelector('[data-testid="sketch-zoom-frame"]')).toBeTruthy()
+  // The compact Sketch zoom menu portals into document.body when opened (#8098).
+  const zoomMenu = document.querySelector<HTMLDetailsElement>('.view-menu')!
+  await act(async () => { zoomMenu.open = true; zoomMenu.dispatchEvent(new Event('toggle')) })
+  expect(document.querySelector('[data-testid="sketch-zoom-canvas"]')).toBeTruthy()
+  await act(async () => { zoomMenu.open = false; zoomMenu.dispatchEvent(new Event('toggle')) })
+  await act(async () => canvas().focus())
   expect(await grid()).toBe(true)
   expect(current.state.pixelGrid).toBe(false)
   expect(current.state.snapPixels).toBe(true)
@@ -3349,7 +3357,8 @@ test('Figma Command+K opens Quick Actions without taking keys from Find, text or
     key: 'k', code: 'KeyK', metaKey: true, bubbles: true, cancelable: true,
   })))
   await shortcut(canvas())
-  expect(dock()?.querySelector('h2')?.textContent).toBe('快速操作')
+  expect(dock()?.querySelector('header')).toBeNull()
+  expect(dock()?.getAttribute('aria-label')).toBe('快速操作')
   const search = dock()!.querySelector('input')!
   // Quick Actions now virtualizes the list. Search for the command to mount
   // its actual result before checking that it can be reached.
@@ -3561,7 +3570,7 @@ test('Sketch preview opens the selected frame, supports viewport shortcuts and r
   const before = editor!.authoredDocument
   await key('i', { code: 'KeyI' })
   expect(document.querySelector('.sketch-prototype-popup')).not.toBeNull()
-  expect(document.querySelector('#prototype-properties-tab')?.getAttribute('aria-selected')).toBe('true')
+  expect(document.querySelector('#prototype-properties .sketch-prototype-inspector')).not.toBeNull()
   expect(document.querySelector('.properties-content .inspector')).toBeNull()
   await key('Escape')
   expect(document.querySelector('.sketch-prototype-popup')).toBeNull()

@@ -147,7 +147,11 @@ test('Sketch suggestion terminology stays Stack and the English property text is
 test('Figma stroke options keep 填充类型 and 混合模式 on one line in the paint option grid', async () => {
   interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
   await mountInspector('figma')
-  const options = document.querySelector('[data-property-section="stroke"] .paint-options')!
+  expect(document.querySelector('[data-property-section="stroke"] details.paint-options')).toBeNull()
+  const toggle = document.querySelector<HTMLButtonElement>('[data-property-section="stroke"] [data-testid="paint-options-toggle"]')!
+  expect(toggle).not.toBeNull()
+  await act(async () => toggle.click())
+  const options = document.querySelector('.paint-options.paint-options-popover')!
   expect(options).not.toBeNull()
   const kind = options.querySelector<HTMLButtonElement>('button[aria-label="填充类型"]')!
   const blend = options.querySelector<HTMLButtonElement>('button[aria-label="填充混合模式"]')!

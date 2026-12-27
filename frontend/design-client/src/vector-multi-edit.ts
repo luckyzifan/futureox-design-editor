@@ -14,7 +14,8 @@ import { pruneAnimations } from './animation'
 import { pruneDevMeasures } from './dev-measures'
 import { cleanupDeletedNodeMetadata, cleanupDeletedPatternSources } from './pattern-source-cleanup'
 import { prunePrototypeReferences } from './prototype'
-import { interfacePreference } from './interface-preference'
+import { interfacePreference, type InterfaceLocale } from './interface-preference'
+import { keyboardNudgeActive } from './keyboard-nudge-gesture'
 import { isEffectivelyLocked } from './layer-lock'
 import type { CurveMode, DesignDocument, DesignNode, Matrix, Network, Point } from './model'
 import { unbindNodeBindings } from './node-binding-unbind'
@@ -43,6 +44,18 @@ export {
   selectedVectorVertexEntries,
   vectorVertexKey,
   vertexIdsForNode,
+}
+
+const VECTOR_EDIT_UNDO_LABELS: {
+  deletePoint: Record<InterfaceLocale, string>
+  nudgePoint: Record<InterfaceLocale, string>
+  changeMode: Record<InterfaceLocale, string>
+  retractHandle: Record<InterfaceLocale, string>
+} = {
+  deletePoint: { 'zh-CN': '删除矢量节点', en: 'Delete vector point' },
+  nudgePoint: { 'zh-CN': '微移矢量节点', en: 'Nudge vector point' },
+  changeMode: { 'zh-CN': '修改矢量锚点类型', en: 'Edit corner type' },
+  retractHandle: { 'zh-CN': '收回贝塞尔手柄', en: 'Retract bezier handle' },
 }
 
 export type VectorOverlayEntry = {
@@ -251,11 +264,11 @@ export function collectVectorEditTargets(
   const protectedScope = createProtectedNodeScope(doc, parents)
   const visit = (id: string) => {
     if (seen.has(id)) return
+    seen.add(id)
     const node = doc.nodes[id]
     if (!node || !node.visible || isEffectivelyLocked(doc, id, parents)) return
     if (protectedNodeReason(doc, id, protectedScope) !== null) return
     if (isVectorEditableNode(node) && !node.children.length && canEnterOutlineEdit(node, doc)) {
-      seen.add(id)
       result.push(id)
       return
     }
@@ -417,7 +430,9 @@ export function vectorMarqueeSelection(
 }
 
 export function enterVectorEditForSelection(editor: Editor): boolean {
-  if (editor.readOnly || editor.state.selection.length <= 1) return false
+  if (editor.readOnly || editor.state.busy || editor.interactionActive || editor.state.selection.length <= 1) return false
+  if (!commitPendingEdits(editor)) return false
+  if (editor.readOnly || editor.state.busy || editor.interactionActive || editor.state.selection.length <= 1) return false
   if (isProtectedPage(editor.state.doc, editor.state.page)) return false
   const targets = collectVectorEditTargets(editor.state.doc, editor.state.selection, editor.parentMap())
   if (targets.length <= 1) return false
@@ -540,7 +555,8 @@ export function applySketchAnchorMode(
         if (changeCurveModes(network, targetIds, mode)) updates.push({ id, network })
       }
       if (!updates.length) return
-      editor.change('修改矢量锚点类型', draft => {
+      const label = VECTOR_EDIT_UNDO_LABELS.changeMode[interfacePreference.getSnapshot().locale]
+      editor.change(label, draft => {
         for (const update of updates) {
           const target = draft.nodes[update.id]
           if (target) Object.assign(target, pointNetworkPatch(target, update.network))
@@ -557,7 +573,7 @@ export function applySketchAnchorMode(
     if (!targetIds.length) return
     const network = editablePointNetwork(layer, true)
     if (changeCurveModes(network, targetIds, mode))
-      editor.update([id], node => Object.assign(node, pointNetworkPatch(node, network)), '修改矢量锚点类型')
+      editor.update([id], node => Object.assign(node, pointNetworkPatch(node, network)), VECTOR_EDIT_UNDO_LABELS.changeMode[interfacePreference.getSnapshot().locale])
   } catch (error) {
     const message = String(error)
     editor.notify(message, { key: 'operationFailedCanvasRetained', error: message })
@@ -678,7 +694,8 @@ export function deleteSelectedVectorVertices(
     if (editor.selectionSplitsLocked()) return
     const removedSet = new Set(toRemove)
     const remainingSelection = editor.state.selection.filter(id => !removedSet.has(id))
-    const result = editor.change('删除矢量节点', draft => {
+    const deleteLabel = VECTOR_EDIT_UNDO_LABELS.deletePoint[interfacePreference.getSnapshot().locale]
+    const result = editor.change(deleteLabel, draft => {
       const draftParents = allParents(draft)
       for (const entry of toUpdate) {
         const target = draft.nodes[entry.id]
@@ -691,7 +708,10 @@ export function deleteSelectedVectorVertices(
       const rawMetadata = draft.designSystem?.sketchContainers?.nodeMetadata
       const nodeMetadata = rawMetadata && typeof rawMetadata === 'object' && !Array.isArray(rawMetadata)
         ? (rawMetadata as Record<string, unknown>) : undefined
+      const deleted = new Set<string>()
       const del = (id: string) => {
+        if (deleted.has(id)) return
+        deleted.add(id)
         draft.nodes[id]?.children.forEach(del)
         delete draft.nodes[id]
         if (nodeMetadata && id in nodeMetadata) delete nodeMetadata[id]
@@ -724,6 +744,7 @@ export function deleteSelectedVectorVertices(
     return
   }
   const byNode = new Map(toUpdate.map(entry => [entry.id, entry.vertices]))
+  const deleteLabel = VECTOR_EDIT_UNDO_LABELS.deletePoint[interfacePreference.getSnapshot().locale]
   const result = editor.update(
     toUpdate.map(entry => entry.id),
     (n, draft) => {
@@ -734,7 +755,7 @@ export function deleteSelectedVectorVertices(
       const parentId = parents.get(n.id)
       applyNormalizedVectorNetwork(draft, n, network, parentId ? draft.nodes[parentId] : undefined)
     },
-    '删除矢量节点',
+    deleteLabel,
   )
   if (result?.status !== 'rejected') editor.set({ editingVertex: null, editingVertices: [], editingHandle: null })
 }
@@ -742,7 +763,12 @@ export function deleteSelectedVectorVertices(
 /** Nudge only the layers and vertex IDs actually addressed by the current
  * layer-scoped selection (#6545). */
 export function nudgeSelectedVectorVertices(editor: Editor, dx: number, dy: number, sketch: boolean): void {
-  if (editor.readOnly || selectionHasLockedNode(editor)) return
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return
+  if (editor.readOnly || editor.state.busy || selectionHasLockedNode(editor)) return
+  if (!keyboardNudgeActive(editor)) {
+    if (editor.interactionActive || !commitPendingEdits(editor)) return
+    if (editor.readOnly || editor.state.busy || editor.interactionActive || selectionHasLockedNode(editor)) return
+  }
   const doc = editor.state.doc
   if (isProtectedPage(doc, editor.state.page)) return
   const entries = selectedVectorVertexEntries(editor.state.editingVertices, editor.state.editingVertex)
@@ -757,6 +783,7 @@ export function nudgeSelectedVectorVertices(editor: Editor, dx: number, dy: numb
     if (ids.length) targets.set(id, ids)
   }
   if (!targets.size) return
+  const nudgeLabel = VECTOR_EDIT_UNDO_LABELS.nudgePoint[interfacePreference.getSnapshot().locale]
   editor.update([...targets.keys()], (n, draft) => {
     const inv = safeInverseMatrix(worldMatrix(doc, n.id, parents))
     const ids = targets.get(n.id)
@@ -766,7 +793,7 @@ export function nudgeSelectedVectorVertices(editor: Editor, dx: number, dy: numb
     const moved = translateVertices(base, ids, delta)
     const parentId = parents.get(n.id)
     applyNormalizedVectorNetwork(draft, n, moved, parentId ? draft.nodes[parentId] : undefined)
-  }, '微移矢量节点')
+  }, nudgeLabel)
 }
 
 export function retractSelectedVectorHandle(editor: Editor): boolean {
@@ -804,7 +831,12 @@ export function retractSelectedVectorHandle(editor: Editor): boolean {
     else delete network.curveModes
   }
   const selected = selectedVectorVertexEntries(editor.state.editingVertices, editor.state.editingVertex)
-  const committed = editor.updatePointNetwork(handle.nodeId, network, selected, '收回贝塞尔手柄')
+  const committed = editor.updatePointNetwork(
+    handle.nodeId,
+    network,
+    selected,
+    VECTOR_EDIT_UNDO_LABELS.retractHandle[interfacePreference.getSnapshot().locale],
+  )
   if (committed) editor.set({ editingHandle: null })
   return committed
 }

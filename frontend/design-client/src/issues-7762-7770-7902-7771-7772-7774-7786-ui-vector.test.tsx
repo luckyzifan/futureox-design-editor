@@ -304,9 +304,10 @@ describe('Issue #7762: ViewControls Cmd+K, IME Escape, hidePopover, and Sketch p
     const body = document.body.querySelector<HTMLElement>(':scope > [data-testid="view-menu-body"]')
     expect(body).not.toBeNull()
     expect(body?.dataset.sketchZoomMenu).toBe('true')
-    expect(body?.querySelector('input[role="spinbutton"]')).not.toBeNull()
-    expect(body?.querySelector('.zoom-presets')).not.toBeNull()
-    expect(body?.querySelectorAll('.zoom-presets button').length).toBe(6)
+    // Native Sketch 2026 compact 5-item zoom menu omits spinbutton & 6-grid presets (#8098)
+    expect(body?.querySelector('input[role="spinbutton"]')).toBeNull()
+    expect(body?.querySelector('.zoom-presets')).toBeNull()
+    expect(body?.querySelectorAll(':scope > button').length).toBe(5)
 
     // Repeated Zoom In / Zoom Out clicks stay open for incremental zooming
     const zoomBefore = ed.effectiveView().zoom
@@ -766,7 +767,7 @@ describe('Issue #7771: PageList inline rename contextmenu, readOnly disablement,
     expect(container.querySelector('[data-testid="page-inline-rename-input"]')).toBeNull()
   })
 
-  test('readOnly disables add-page, add-divider, drag reorder, and page-ai buttons reactively', async () => {
+  test('readOnly disables add-page, add-divider, drag reorder, and context menu mutations reactively', async () => {
     interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
     const ed = trackEditor(blank('Page ReadOnly'))
     ed.addPage({ divider: true })
@@ -777,7 +778,12 @@ describe('Issue #7771: PageList inline rename contextmenu, readOnly disablement,
     expect(container.querySelector<HTMLButtonElement>('button[aria-label="添加页面"]')?.disabled).toBe(true)
     expect(container.querySelector<HTMLElement>('[data-testid="page-divider-row"]')?.getAttribute('draggable')).toBe('false')
     expect(container.querySelector<HTMLElement>('.page-row[data-layer-drop-page]')?.getAttribute('draggable')).toBe('false')
-    expect(container.querySelector<HTMLButtonElement>('.page-ai')?.disabled).toBe(true)
+    expect(container.querySelector('.page-ai')).toBeNull()
+    expect(container.querySelector('.page-options')).toBeNull()
+    const row = container.querySelector<HTMLElement>('.page-row[data-layer-drop-page]')!
+    await act(async () => { row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 })) })
+    expect(document.querySelector<HTMLButtonElement>('[data-page-menu-action="rename"]')?.disabled).toBe(true)
+    expect(document.querySelector<HTMLButtonElement>('[data-page-menu-action="duplicate"]')?.disabled).toBe(true)
   })
 
   test('Sketch compact page menu portals to body, dismisses on window blur, and ignores IME Escape; Figma search ignores IME Escape', async () => {

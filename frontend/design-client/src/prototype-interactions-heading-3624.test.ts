@@ -91,7 +91,7 @@ test('#3624 prototype headings ellipsize only the layer name in real Chromium la
     const errors: string[] = []
     page.on('pageerror', error => errors.push(String(error)))
     await page.goto(`${server.resolvedUrls!.local[0]}__prototype-heading-3624`, { waitUntil: 'networkidle' })
-    await page.locator('.embedded-design-tools section > h3').waitFor({ state: 'visible', timeout: 30_000 }).catch(async error => {
+    await page.locator('.embedded-design-tools .prototype-interactions-heading').waitFor({ state: 'visible', timeout: 30_000 }).catch(async error => {
       console.log(`#3624 harness body: ${await page.locator('body').innerText()}`)
       throw error
     })
@@ -101,9 +101,9 @@ test('#3624 prototype headings ellipsize only the layer name in real Chromium la
       await page.evaluate(({ name, locale }) => {
         ;(window as unknown as { __setPrototypeHeading(name: string, locale: string): void }).__setPrototypeHeading(name, locale)
       }, sample)
-      await page.waitForFunction(text => document.querySelector('.embedded-design-tools section > h3')?.textContent === text, expected)
+      await page.waitForFunction(text => document.querySelector('.embedded-design-tools .prototype-interactions-heading')?.textContent === text, expected)
       const metrics = await page.evaluate(({ name, affix }) => {
-        const heading = document.querySelector<HTMLElement>('.embedded-design-tools section > h3')!
+        const heading = document.querySelector<HTMLElement>('.embedded-design-tools .prototype-interactions-heading')!
         const nameElement = heading.querySelector<HTMLElement>('[data-prototype-layer-name]')
         const affixElement = heading.querySelector<HTMLElement>('[data-prototype-heading-affix]')
         const fullText = heading.textContent!

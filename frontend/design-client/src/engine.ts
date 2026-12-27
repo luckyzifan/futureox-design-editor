@@ -71,7 +71,7 @@ import { applyIslandLayout, layoutFlowIsland, sameChildOrder } from './layout-re
 import { gridDragPreview } from './layout-grid-drag'
 import { sameLiveRotation, syncRememberedFlipAxes, type LiveRotation } from './rotation-field'
 import { sameLiveBlur, type LiveBlur } from './live-blur'
-import { isPureRotation, repinSelectionPivot, sameSelectionPivot, selectionPivotForRotation, selectionPivotWorld, type SelectionPivot } from './selection-pivot'
+import { cloneSelectionPivot, isPureRotation, nextSelectionPivotForTransition, repinSelectionPivot, sameSelectionPivot, selectionPivotWorld, type SelectionPivot } from './selection-pivot'
 import { selectedTopLevelFrameId } from './canvas-navigation'
 import { canReparentRoots, pageMoveRoots } from './layer-drop'
 import { isEffectivelyLocked } from './layer-lock'
@@ -152,9 +152,10 @@ import { appendedStrokeScope, documentForSchema, hasAutoCorners, independentPage
 import { equalValue, shareDocument, documentPatch, documentTransitionNodeIds, inheritDocumentTransition, peekChangedNodes, produceDocumentDraft, produceNodeTransformsDraft, producePoseDocument as produceBoundedPose, type EditResult } from './document-patch'
 import { documentCodeBlockIds, documentFreeConnectorIds, documentHasSpatial } from './document-derived'
 import { createEditingHistory, redoHistoryDocument, undoHistoryDocument } from './kernel/graph-history'
+import { parkTabHistory, type TabHistoryEntry } from './tab-history-budget'
 import { ensurePreparedDocument, takePreparedDocument, preparedDocumentEncoding, forgetPreparedDocumentEncoding, validatedPreparedPublication } from './prepared-document'
 import {captureImmutable,captureImmutableTransition,documentNodeValues,immutableDocument,projectedNode,projectedIds,projectedOverlayDocument,tableIdentity} from './immutable-document'
-import {poseDocumentSource,producePoseDocument,retirePoseDocument,scenePoseSource} from './pose-document'
+import {poseDocumentSource,producePoseDocument,retirePoseDocument,scenePoseSource,resolvedTextPose} from './pose-document'
 import { rigidSelectionTranslation, rigidSiblingInterval } from './kernel/rigid-sibling-repair'
 import { overrideFieldSnapshot, changedOverrideFields } from './override-field-snapshot'
 import { disabledOverrideFields } from './disabled-override-fields'
@@ -165,7 +166,7 @@ export type { CommittedEditReceipt } from './engine-types'
 type PointSelection = Pick<EditorState, 'editingVertex' | 'editingVertices'>
 type PointEditHistory = { layer: string; before: PointSelection; after: PointSelection; splitLayers?: string[] }
 type History = { doc: DesignDocument; page: string; selection: string[]; label: string; exemption?: FigmaDevMutationExemption
-  undoSelection?: string[]; pointEdit?: PointEditHistory; afterPage?: string; afterSelection?: string[]; created?: string[] }
+  undoSelection?: string[]; pointEdit?: PointEditHistory; afterPage?: string; afterSelection?: string[]; created?: string[]; pivot?: SelectionPivot | null; afterPivot?: SelectionPivot | null; afterRevision?: number }
 type HistoryEntry = Omit<History, 'doc'>
 export type EditorEditEvent = { documentId: string; session: number; revision: number; source: 'user' | 'automation'; kind: 'edit' | 'undo' | 'redo'; summary: string }
 export class Editor {
@@ -243,7 +244,7 @@ export class Editor {
   private redoStack: HistoryEntry[] = []
   // Per-tab undo/redo histories. A shared Editor serves every workspace tab;
   // switching tabs must not erase the previous tab's undo stack.
-  private tabHistories = new Map<string, { undo: HistoryEntry[]; redo: HistoryEntry[]; core: ReturnType<typeof createEditingHistory> }>()
+  private tabHistories = new Map<string, TabHistoryEntry<HistoryEntry, ReturnType<typeof createEditingHistory>>>()
   private historyCore: ReturnType<typeof createEditingHistory> | null = null
   private readonly validatedPublications=new WeakSet<DesignDocument>()
   private publicationValid(document:DesignDocument){
@@ -708,8 +709,10 @@ export class Editor {
     this.selectionPivotListeners.add(fn)
     return () => { this.selectionPivotListeners.delete(fn) }
   }
-  setSelectionPivot(next: SelectionPivot | null) {
-    if (this.disposed || sameSelectionPivot(this.selectionPivot, next)) return
+  setSelectionPivot(next: SelectionPivot | null, syncHistoryAfter = false) {
+    if (this.disposed) return
+    if (syncHistoryAfter && !this.transaction) { const last = this.undoStack.at(-1); if (last && last.afterRevision === this.state.version) last.afterPivot = cloneSelectionPivot(next) }
+    if (sameSelectionPivot(this.selectionPivot, next)) return
     this.selectionPivot = next
     for (const fn of this.selectionPivotListeners) {
       try { fn() } catch { /* Rotation origin is UI state, not document data. */ }
@@ -851,6 +854,7 @@ export class Editor {
     onSubscriberError?: (error: unknown) => void,
     cameraWrite?: 'command' | 'coalesced',
     continueAfterSubscriberError = false,
+    explicitPivot?: SelectionPivot | null,
   ) {
     let propertyNavigationCurrent: (() => boolean) | undefined
     if (this.transientPreview && !this.transientPreviewWrite) {
@@ -983,9 +987,9 @@ export class Editor {
     if (next.doc !== this.state.doc || next.version !== this.state.version)
       forgetPreparedDocumentEncoding(this.state.doc)
     if (next.doc !== this.state.doc) syncRememberedFlipAxes(this.state.doc, next.doc, documentTransitionNodeIds(this.state.doc, next.doc))
-    const nextPivot = next.doc !== this.state.doc ? selectionPivotForRotation(this, next.doc, next.page, next.selection) : null
+    const pivotTransition = nextSelectionPivotForTransition(this, next.doc, next.page, next.selection, explicitPivot)
     this.state = next
-    if (nextPivot) this.setSelectionPivot(nextPivot)
+    if (pivotTransition.update) this.setSelectionPivot(pivotTransition.pivot)
     if (patch.view !== undefined) {
       this.commandView = cameraWrite === 'command' ? next.view : undefined
       if (!(next.view.x === 40 && next.view.y === 40 && next.view.zoom === 1)) this.initialFitSession = -1
@@ -1028,18 +1032,18 @@ export class Editor {
     finally { this.propertyPreviewWrite = propertyWrite }
     if (deferredFailure) onSubscriberError?.(deferredFailure.error)
   }
-  private publishCommittedState(patch: Partial<EditorState>) {
+  private publishCommittedState(patch: Partial<EditorState>, explicitPivot?: SelectionPivot | null) {
     let failure: { error: unknown } | undefined
-    this.setState(patch, error => { failure = { error } })
+    this.setState(patch, error => { failure = { error } }, undefined, false, explicitPivot)
     return failure
   }
   /** A canvas gesture release. The state it publishes is the one the next
    * panel snapshot is tagged with, so panels that adopt a release late know
    * which snapshot that is without depending on when they read. */
-  private publishCommittedRelease(patch: Partial<EditorState>) {
+  private publishCommittedRelease(patch: Partial<EditorState>, explicitPivot?: SelectionPivot | null) {
     const before = this.state
     let failure: { error: unknown } | undefined
-    this.setState(patch, error => { failure = { error } }, undefined, true)
+    this.setState(patch, error => { failure = { error } }, undefined, true, explicitPivot)
     this.panelReleaseState = this.state !== before ? this.state : undefined
     return failure
   }
@@ -1165,12 +1169,8 @@ export class Editor {
   }
   reclaimInactiveTabHistories() { for (const cached of this.tabHistories.values()) if (cached.core !== this.historyCore) cached.core.free(); this.tabHistories.clear() }
   private history(label: string, exemption?: FigmaDevMutationExemption): History {
-    return {
-      doc: this.state.doc,
-      page: this.state.page,
-      selection: [...this.state.selection],
-      label, ...(exemption ? { exemption } : {}),
-    }
+    return { doc: this.state.doc, page: this.state.page, selection: [...this.state.selection],
+      label, ...(exemption ? { exemption } : {}), pivot: cloneSelectionPivot(this.selectionPivot) }
   }
   private push(h: History, after: DesignDocument, source: EditorEditEvent['source'] = 'user', amendLast: boolean | CommittedEditReceipt = false, admitted = false): EditResult | undefined {
     const keyed = !admitted && source === 'user' && !h.exemption ? withAutoKeyframes(this, h, after) : after
@@ -1199,7 +1199,7 @@ export class Editor {
       label: previous ? previous.label : h.label, pointEdit: previous ? previous.pointEdit : h.pointEdit,
       exemption: previous ? previous.exemption : h.exemption,
       afterPage: this.state.page, afterSelection: [...this.state.selection],
-      created: previous ? previous.created : h.created })
+      created: previous ? previous.created : h.created, pivot: previous ? previous.pivot : h.pivot, afterPivot: cloneSelectionPivot(this.selectionPivot) })
     this.undoStack = result.undoDepth ? this.undoStack.slice(-result.undoDepth) : []
     this.redoStack = []
     const repeat = this.repeatedDuplicate
@@ -1238,7 +1238,7 @@ export class Editor {
       return { status: 'rejected' as const, revision: this.state.version, message: '请先完成颜色输入' }
     }
     const before = this.history(label, exemption)
-    if (historySelection !== undefined) before.selection = [...historySelection]
+    if (historySelection !== undefined) { if (historySelection.length !== before.selection.length || historySelection.some((id, i) => id !== before.selection[i])) before.pivot = null; before.selection = [...historySelection] }
     if (pointEdit) before.pointEdit = pointEdit
     // Rebuild each color draft from the immutable lease base. Reverting an edit
     // also restores text-run colors and instance overrides, with no hidden diff.
@@ -1576,6 +1576,7 @@ export class Editor {
         version: editIdentity.revision,
         message: detached ? `${label}（相关实例已分离）` : label,
       })
+      if (entry && this.undoStack.at(-1) === entry && this.state.version === editIdentity.revision) { entry.afterPivot = cloneSelectionPivot(this.selectionPivot); entry.afterRevision = editIdentity.revision }
       this.operationDiagnostics.finish(operation, 'committed', editIdentity.session, editIdentity.revision, committed.document, committedPage)
       this.publishEdit('edit', label, source, editIdentity)
       if (notificationFailure) reportPostcommitSubscriberError(notificationFailure.error)
@@ -1729,11 +1730,13 @@ export class Editor {
     const editIdentity = { documentId: finalDocument.id, session: owner.session, revision: finalRevision }
     // Closing the picker without an edit still settles the lease, but must not
     // announce a fill/stroke change that never happened (#3408).
+    const entry = changed ? this.undoStack.at(-1) : undefined
     const notificationFailure = this.publishCommittedState({
       doc: finalDocument,
       version: finalRevision,
       ...(changed ? { message: owner.history.label } : {}),
     })
+    if (entry && this.undoStack.at(-1) === entry && this.state.version === finalRevision) { entry.afterPivot = cloneSelectionPivot(this.selectionPivot); entry.afterRevision = finalRevision }
     if (operation !== null) this.operationDiagnostics.finish(operation, changed ? 'committed' : 'unchanged',
       owner.session, owner.revision + Number(changed), finalDocument, owner.history.page)
     if (changed) this.publishEdit('edit', owner.history.label, 'user', editIdentity)
@@ -1849,7 +1852,7 @@ export class Editor {
     if (this.restricted(label)) { this.lastChangeOutcome = 'rejected'; this.notify(this.mutationRestriction || ''); return false }
     this.clearTransientPreview(); if (!this.settleOwnedPropertyPreview('edit')) return false
     if (!this.transaction) {
-      const history = this.history(label); if (undoSelection !== undefined) history.undoSelection = [...undoSelection]
+      const history = this.history(label); if (undoSelection !== undefined) { if (undoSelection.length !== history.selection.length || undoSelection.some((id, i) => id !== history.selection[i])) history.pivot = null; history.undoSelection = [...undoSelection] }
       this.diagnosticOperation = this.operationDiagnostics.begin(this.sessionGeneration, this.state.version, gestureCategory(label), this.state.selection.length)
       this.transaction = history
     }
@@ -1968,11 +1971,11 @@ export class Editor {
       })
       const layoutStarted = performance.now()
       const resolvedLayout = measureCpuStage(CpuStage.previewLayout, () => kernelLayout(visible, this.state.doc, true, paused, this.state.page))
-      const resolved = paused ? rebasePausedSmartLayouts(base, resolvedLayout) : resolvedLayout
+      const resolved = paused ? rebasePausedSmartLayouts(base, resolvedLayout)
+        : previewOwner && !move ? resolvedTextPose(base, resolvedLayout, patches) : resolvedLayout
       this.admitSpatial(resolved)
       const resolvedEpoch=pickingGeometryEpoch()
-      // A failed derived offset must never become the React scene. Scene/hit
-      // queries are synchronous: publishing it first can unmount the editor.
+      // Check derived offsets before synchronous scene queries can observe them.
       measureCpuStage(CpuStage.previewBounds, () => {
         const ids = pageLimitedEditIds(resolved) ?? Object.keys(resolved.nodes)
         for (const id of ids) {
@@ -2010,7 +2013,7 @@ export class Editor {
     this.diagnosticOperation = null; this.transaction = null
     const finish = (outcome: 'committed' | 'unchanged' | 'rejected') => { if (operation !== null) this.operationDiagnostics.finish(operation, outcome, this.sessionGeneration, this.state.version, this.state.doc, this.state.page) }
     if (this.restricted(before.label, before.exemption)) {
-      const message = this.mutationRestriction || ''; this.lastChangeOutcome = 'rejected'; finish('rejected'); this.set({ doc: before.doc, selection: before.selection, message }); return { status: 'rejected' as const, revision: this.state.version, message }
+      const message = this.mutationRestriction || ''; this.lastChangeOutcome = 'rejected'; finish('rejected'); this.setState({ doc: before.doc, selection: before.selection, message }, undefined, undefined, false, before.pivot ?? null); return { status: 'rejected' as const, revision: this.state.version, message }
     }
     let checked:DesignDocument
     try {
@@ -2018,7 +2021,7 @@ export class Editor {
         this.validatePublication(this.state.doc,before.doc,pageEditScope(before.doc,this.state.doc)))
     } catch (error) {
       finish('rejected')
-      this.set({ doc: before.doc, selection: before.selection, message: String(error) })
+      this.setState({ doc: before.doc, selection: before.selection, message: String(error) }, undefined, undefined, false, before.pivot ?? null)
       return
     }
     try {
@@ -2035,14 +2038,15 @@ export class Editor {
         const entry = this.undoStack.at(-1)
         if (entry) this.amendableHistoryEntries.set(receipt, entry)
         const notificationFailure = measureCpuStage(CpuStage.commitPublish, () => this.publishCommittedRelease({ doc: committed.document, version: editIdentity.revision, message: before.label }))
+        if (entry && this.undoStack.at(-1) === entry && this.state.version === editIdentity.revision) { entry.afterPivot = cloneSelectionPivot(this.selectionPivot); entry.afterRevision = editIdentity.revision }
         if (operation !== null) this.operationDiagnostics.finish(operation, 'committed', editIdentity.session, editIdentity.revision, committed.document, committedPage)
         this.publishEdit('edit', before.label, 'user', editIdentity)
         if (notificationFailure ?? previewFailure) reportPostcommitSubscriberError((notificationFailure ?? previewFailure)?.error)
         return result
-      } else { if (doc !== this.state.doc) this.set({ doc }); finish('unchanged') }
+      } else { if (doc !== this.state.doc) this.setState({ doc }, undefined, undefined, false, before.pivot ?? null); else this.setSelectionPivot(before.pivot ?? null); finish('unchanged') }
     } catch (error) {
       finish('rejected')
-      this.set({ doc: before.doc, selection: before.selection, message: String(error) })
+      this.setState({ doc: before.doc, selection: before.selection, message: String(error) }, undefined, undefined, false, before.pivot ?? null)
     }
   }
   cancel() {
@@ -2052,7 +2056,7 @@ export class Editor {
       const h = this.transaction
       if (this.diagnosticOperation !== null) this.operationDiagnostics.finish(this.diagnosticOperation, 'cancelled', this.sessionGeneration, this.state.version)
       this.diagnosticOperation = null; this.transaction = null
-      try { this.set({ doc: h.doc, selection: h.selection }) }
+      try { this.setState({ doc: h.doc, selection: h.selection }, undefined, undefined, false, h.pivot ?? null) }
       finally { if (h.subscriberFailure) reportPostcommitSubscriberError(h.subscriberFailure.error) }
     }
   }
@@ -2119,21 +2123,19 @@ export class Editor {
       return
     }
     this.undoStack.pop()
-    this.redoStack.push({ ...h, afterPage: h.afterPage ?? this.state.page, afterSelection: h.afterSelection ?? [...this.state.selection] })
+    this.redoStack.push({ ...h, afterPage: h.afterPage ?? this.state.page, afterSelection: h.afterSelection ?? [...this.state.selection], afterPivot: h.afterPivot !== undefined ? cloneSelectionPivot(h.afterPivot) : cloneSelectionPivot(this.selectionPivot) })
     retirePoseDocument(doc); renewComponentResolution(doc); activateDocumentFonts(doc)
     const editIdentity = { documentId: doc.id, session: this.sessionGeneration, revision: this.state.version + 1 }
     const result = { status: 'committed' as const, revision: editIdentity.revision }
     this.committedEditReceipts.set(result, Object.freeze({ ...editIdentity, document: doc, pageId: h.page,
       selection: Object.freeze([...h.selection]), canUndo: this.canUndo, canRedo: this.canRedo }))
     const notificationFailure = this.publishCommittedState({
-      page: h.page, selection: h.selection,
-      doc,
-      tool: this.historyTool(source), commentSelection:undefined, commentDraft:undefined,
+      page: h.page, selection: h.selection, doc, tool: this.historyTool(source), commentSelection:undefined, commentDraft:undefined,
       editingVertex: null, editingVertices: [],
       ...(source === 'user' ? this.pointHistoryState(doc, h.page, h.selection, h.pointEdit) : {}),
       version: editIdentity.revision,
       message: `撤销：${h.label}`,
-    })
+    }, h.pivot ?? null)
     this.operationDiagnostics.finish(operation, 'committed', editIdentity.session, editIdentity.revision, doc, h.page)
     this.publishEdit('undo', h.label, source, editIdentity)
     if (notificationFailure) reportPostcommitSubscriberError(notificationFailure.error)
@@ -2152,7 +2154,7 @@ export class Editor {
       page: latest.page, selection: [...latest.selection], doc: rolled.document, tool: this.state.tool,
       commentSelection: undefined, commentDraft: undefined, editingVertex: null, editingVertices: [],
       version: editIdentity.revision, message: '',
-    })
+    }, latest.pivot ?? null)
     this.publishEdit('undo', latest.label, 'user', editIdentity)
     if (notificationFailure) reportPostcommitSubscriberError(notificationFailure.error)
     return true
@@ -2190,7 +2192,7 @@ export class Editor {
       page: entries[0].page, selection: [...entries[0].selection], doc: rolled.document, tool: this.state.tool,
       commentSelection: undefined, commentDraft: undefined, editingVertex: null, editingVertices: [],
       version: editIdentity.revision, message: '',
-    })
+    }, entries[0].pivot ?? null)
     this.publishEdit('undo', entries[entries.length - 1].label, 'user', editIdentity)
     if (notificationFailure) reportPostcommitSubscriberError(notificationFailure.error)
     return true
@@ -2224,21 +2226,19 @@ export class Editor {
     this.redoStack.pop()
     const redoPage = h.afterPage ?? h.page
     const redoSelection = h.pointEdit?.splitLayers ?? h.afterSelection ?? h.selection
-    this.undoStack.push({ ...h, page: h.page, selection: h.selection, afterPage: redoPage, afterSelection: redoSelection })
-    retirePoseDocument(doc); renewComponentResolution(doc); activateDocumentFonts(doc)
     const editIdentity = { documentId: doc.id, session: this.sessionGeneration, revision: this.state.version + 1 }
+    this.undoStack.push({ ...h, page: h.page, selection: h.selection, afterPage: redoPage, afterSelection: redoSelection, afterRevision: editIdentity.revision })
+    retirePoseDocument(doc); renewComponentResolution(doc); activateDocumentFonts(doc)
     const result = { status: 'committed' as const, revision: editIdentity.revision }
     this.committedEditReceipts.set(result, Object.freeze({ ...editIdentity, document: doc, pageId: redoPage,
       selection: Object.freeze([...redoSelection]), canUndo: this.canUndo, canRedo: this.canRedo }))
     const notificationFailure = this.publishCommittedState({
-      page: redoPage, selection: [...redoSelection],
-      doc,
-      tool: this.historyTool(source), commentSelection:undefined, commentDraft:undefined,
+      page: redoPage, selection: [...redoSelection], doc, tool: this.historyTool(source), commentSelection:undefined, commentDraft:undefined,
       editingVertex: null, editingVertices: [],
       ...(source === 'user' ? this.pointHistoryState(doc, redoPage, redoSelection, h.pointEdit, true) : {}),
       version: editIdentity.revision,
       message: `重做：${h.label}`,
-    })
+    }, h.afterPivot ?? null)
     this.operationDiagnostics.finish(operation, 'committed', editIdentity.session, editIdentity.revision, doc, redoPage)
     this.publishEdit('redo', h.label, source, editIdentity)
     if (notificationFailure) reportPostcommitSubscriberError(notificationFailure.error)
@@ -2313,15 +2313,8 @@ export class Editor {
     let cachedCore: ReturnType<typeof createEditingHistory> | undefined
     if (previousId !== doc.id) {
       if (this.historyCore && (this.undoStack.length || this.redoStack.length)) {
-        cachedCore = this.historyCore
-        this.tabHistories.delete(previousId)
-        this.tabHistories.set(previousId, { undo: this.undoStack, redo: this.redoStack, core: cachedCore })
-        while (this.tabHistories.size > 8) {
-          const oldest = this.tabHistories.keys().next().value
-          if (oldest === undefined) break
-          this.tabHistories.get(oldest)?.core.free()
-          this.tabHistories.delete(oldest)
-        }
+        cachedCore = parkTabHistory(this.tabHistories, previousId, { undo: this.undoStack, redo: this.redoStack, core: this.historyCore }, previous.doc)
+        if (!cachedCore) this.historyCore = null
       } else if (this.historyCore) {
         this.historyCore.free()
         this.historyCore = null
@@ -2343,7 +2336,7 @@ export class Editor {
     this.transaction = null
     this.pageViews.clear()
     this.pageSelections.clear()
-    this.set({
+    this.setState({
       doc,
       sketchSmartLayoutPaused: this.pausedSketchTabs.has(doc.id),
       page: targetPage,
@@ -2359,7 +2352,7 @@ export class Editor {
       version: adoptedVersion,
       message: '设计已打开',
       busy: false,
-    })
+    }, undefined, undefined, false, null)
     const restoredPages = tabView ?? (preserveView && previous.doc.id === doc.id ? capturedPrevious : undefined)
     if (restoredPages && this.sessionEpoch === adoptedSession && this.state.doc === doc)
       applyRestoredPageStates({ doc, activePage: this.state.page, sourcePageViews: restoredPages.pageViews, sourcePageSelections: restoredPages.pageSelections, targetPageViews: this.pageViews, targetPageSelections: this.pageSelections, parents: this.parentMap(doc) })
@@ -4835,7 +4828,7 @@ export class Editor {
     const { blocked, patches, flips, targetIds } = planTransformSelection(doc, this.state.page, ids, m, parents)
     if (blocked === 'locked') { this.notify('请先解锁选中的图层及其父级', { key: 'lockedLayerEditBlocked' }); return }
     if (blocked || (!targetIds.length && !flips.size)) return
-    this.change(label, (d) => {
+    const result = this.change(label, (d) => {
       for (const id of targetIds) {
         const target = d.nodes[id]
         if (!target) continue
@@ -4847,7 +4840,7 @@ export class Editor {
         if (target) mirrorFlippedFrameNode(target, axis, d)
       }
     })
-    if (pivotWorld) repinSelectionPivot(this, pivotWorld)
+    if (pivotWorld) repinSelectionPivot(this, pivotWorld, result.status === 'committed')
   }
   selectionAlignmentPlan(axis: 'x' | 'y', mode: 'start' | 'center' | 'end' | 'distribute', toTopLevelFrame = false, fitPixels = false) {
     const { doc, selection, alignmentReference } = this.state

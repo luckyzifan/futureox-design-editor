@@ -125,7 +125,9 @@ function mapFill(value: unknown, images?: Map<string, PluginImage>, colorSpace: 
     const stored = images?.get(hash)
     if (!stored) throw new PluginApiError('invalid_value', 'Unknown image hash. Create the image with figma.createImage first.')
     const made = paint('#ffffff', 'image')
-    const scale = String(fill.scaleMode || 'FILL')
+    if (fill.scaleMode !== undefined && typeof fill.scaleMode !== 'string')
+      throw new PluginApiError('invalid_value', 'fill.scaleMode must be FILL, FIT, CROP, or TILE')
+    const scale = fill.scaleMode ?? 'FILL'
     if (!['FILL', 'FIT', 'CROP', 'TILE'].includes(scale))
       throw new PluginApiError('invalid_value', 'fill.scaleMode must be FILL, FIT, CROP, or TILE')
     made.image = dataUrlForImage(stored.mime, stored.base64)
@@ -168,11 +170,11 @@ function parseGradientTransform(value: unknown): Matrix {
     throw new PluginApiError('invalid_value', 'gradientTransform must be a 2×3 matrix')
   }
   const matrix = [value[0][0], value[1][0], value[0][1], value[1][1], value[0][2], value[1][2]]
-  if (matrix.some(item => typeof item !== 'number' || !Number.isFinite(item))) {
+  if (matrix.some(item => typeof item !== 'number' || !Number.isFinite(item) || Math.abs(item) > 1e100)) {
     throw new PluginApiError('invalid_value', 'gradientTransform must be finite')
   }
   const determinant = matrix[0] * matrix[3] - matrix[1] * matrix[2]
-  if (Math.abs(determinant) < 1e-12) throw new PluginApiError('invalid_value', 'gradientTransform is singular')
+  if (!Number.isFinite(determinant) || Math.abs(determinant) < 1e-12) throw new PluginApiError('invalid_value', 'gradientTransform is singular')
   return matrix as Matrix
 }
 function angleToGradientTransform(angle: number): [[number, number, number], [number, number, number]] {
@@ -246,8 +248,8 @@ export function mapEffects(value: unknown, colorSpace: FigmaColorSpace = 'srgb')
     const visible = effectValue.visible === undefined ? true : boolean(effectValue.visible, 'effect.visible')
     if (effectValue.type === 'DROP_SHADOW' || effectValue.type === 'INNER_SHADOW') {
       const made = effect(effectValue.type === 'DROP_SHADOW' ? 'shadow' : 'inner-shadow')
-      const color = effectValue.color ? figmaColorToOpaqueColor(effectValue.color, colorSpace) : { color: '#000000', alpha: 1 }
-      const offset = effectValue.offset ? record(effectValue.offset, 'effect.offset') : {}
+      const color = effectValue.color !== undefined ? figmaColorToOpaqueColor(effectValue.color, colorSpace) : { color: '#000000', alpha: 1 }
+      const offset = effectValue.offset !== undefined ? record(effectValue.offset, 'effect.offset') : {}
       made.visible = visible
       made.color = color.color
       made.opacity = color.alpha
@@ -256,7 +258,9 @@ export function mapEffects(value: unknown, colorSpace: FigmaColorSpace = 'srgb')
       made.radius = finite(effectValue.radius ?? 0, 'effect.radius', 0, 1000)
       made.spread = finite(effectValue.spread ?? 0, 'effect.spread', -1e7, 1e7)
       if (effectValue.blendMode !== undefined) {
-        const rawBlend = String(effectValue.blendMode)
+        if (typeof effectValue.blendMode !== 'string')
+          throw new PluginApiError('invalid_value', 'effect.blendMode must be a string')
+        const rawBlend = effectValue.blendMode
         const blend = Object.hasOwn(FIGMA_TO_BLEND, rawBlend) ? FIGMA_TO_BLEND[rawBlend] : undefined
         if (!blend) throw new PluginApiError('invalid_value', `effect.blendMode ${rawBlend} is not supported`)
         made.blend = (blend === 'pass-through' ? 'normal' : blend) as Effect['blend']
@@ -275,7 +279,9 @@ export function mapEffects(value: unknown, colorSpace: FigmaColorSpace = 'srgb')
       if (effectValue.type === 'BACKGROUND_BLUR') {
         kind = 'background-blur'
       } else if (effectValue.type === 'PROGRESSIVE_BLUR' && effectValue.blurTarget !== undefined) {
-        const target = String(effectValue.blurTarget)
+        if (typeof effectValue.blurTarget !== 'string')
+          throw new PluginApiError('invalid_value', 'effect.blurTarget must be LAYER or BACKGROUND')
+        const target = effectValue.blurTarget
         if (target === 'BACKGROUND') kind = 'background-blur'
         else if (target !== 'LAYER') throw new PluginApiError('invalid_value', 'effect.blurTarget must be LAYER or BACKGROUND')
       }
@@ -339,7 +345,10 @@ export function mapEffects(value: unknown, colorSpace: FigmaColorSpace = 'srgb')
         glass.bevelSize = finite(effectValue.bevelSize, 'effect.bevelSize', 0.001, 1000)
       }
       if (effectValue.material !== undefined) {
-        const normalized = String(effectValue.material).toLowerCase()
+        if (typeof effectValue.material !== 'string') {
+          throw new PluginApiError('invalid_value', 'effect.material must be clear, tinted, or custom')
+        }
+        const normalized = effectValue.material.toLowerCase()
         if (normalized !== 'clear' && normalized !== 'tinted' && normalized !== 'custom') {
           throw new PluginApiError('invalid_value', 'effect.material must be clear, tinted, or custom')
         }
@@ -362,7 +371,10 @@ export function mapEffects(value: unknown, colorSpace: FigmaColorSpace = 'srgb')
     if (effectValue.type === 'NOISE') {
       const made = effect('noise')
       made.visible = visible
-      const rawType = effectValue.noiseType === undefined ? 'MONOTONE' : String(effectValue.noiseType).toUpperCase()
+      if (effectValue.noiseType !== undefined && typeof effectValue.noiseType !== 'string') {
+        throw new PluginApiError('invalid_value', 'effect.noiseType must be MONOTONE, DUOTONE, or MULTITONE')
+      }
+      const rawType = effectValue.noiseType === undefined ? 'MONOTONE' : effectValue.noiseType.toUpperCase()
       const noiseModes: Record<string, NonNullable<Effect['noise']>['mode']> = {
         MONOTONE: 'monotone',
         DUOTONE: 'duotone',
@@ -381,7 +393,10 @@ export function mapEffects(value: unknown, colorSpace: FigmaColorSpace = 'srgb')
         made.opacity = 1
       }
       if (effectValue.blendMode !== undefined) {
-        const rawBlend = String(effectValue.blendMode)
+        if (typeof effectValue.blendMode !== 'string') {
+          throw new PluginApiError('invalid_value', 'effect.blendMode must be a string')
+        }
+        const rawBlend = effectValue.blendMode
         const blend = Object.hasOwn(FIGMA_TO_BLEND, rawBlend) ? FIGMA_TO_BLEND[rawBlend] : undefined
         if (!blend || !blendModes.includes(blend as NonNullable<Effect['blend']>)) {
           throw new PluginApiError('unsupported_api', `Blend mode ${rawBlend} is not available`)
@@ -413,7 +428,10 @@ export function mapEffects(value: unknown, colorSpace: FigmaColorSpace = 'srgb')
       const clipToShape = effectValue.clipToShape === undefined ? true : boolean(effectValue.clipToShape, 'effect.clipToShape')
       const textureParams: NonNullable<Effect['texture']> = { noiseSize, clipToShape }
       if (effectValue.noise !== undefined) {
-        const style = String(effectValue.noise).toLowerCase()
+        if (typeof effectValue.noise !== 'string') {
+          throw new PluginApiError('invalid_value', 'effect.noise must be figma, gabor, or perlin')
+        }
+        const style = effectValue.noise.toLowerCase()
         if (style !== 'figma' && style !== 'gabor' && style !== 'perlin') {
           throw new PluginApiError('invalid_value', 'effect.noise must be figma, gabor, or perlin')
         }

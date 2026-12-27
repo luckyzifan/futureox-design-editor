@@ -54,6 +54,12 @@ function oldMatchesSketchLayerFilter(doc: DesignDocument, node: DesignNode, filt
       return node.kind === 'slice'
     case 'section':
       return node.kind === 'section'
+    case 'graphic':
+      return !!node.graphic
+    case 'instance':
+      return !!node.instance
+    case 'hotspot':
+      return isSketchHotspot(doc, node)
   }
 }
 
@@ -154,9 +160,10 @@ function richDocument() {
   add('flow-child', 'text', { name: 'Flow Child', text: 'Flow' })
   add('grid-child', 'text', { name: 'Grid Child', text: 'Grid' })
   add('grid-rect', 'rectangle', { name: 'Grid Rect' })
+  add('graphic-layer', 'frame', { name: 'Graphic Layer', graphic: true })
   root.children = [
     'text-alpha', 'rect-beta', 'img-rect', 'img-hidden', 'ellipse', 'polygon', 'star', 'line', 'vector',
-    'bool-rect', 'bool-group', 'group-root', 'component', 'instance', 'component-set', 'hotspot',
+    'bool-rect', 'bool-group', 'group-root', 'component', 'instance', 'component-set', 'graphic-layer', 'hotspot',
     'prototype-node', 'fixed-node', 'export-slice', 'export-rect', 'auto-layout', 'grid-layout', 'missing-child',
   ]
   boolGroup.children = ['bool-nested-text', 'bool-nested-rect', 'missing-child']
@@ -185,7 +192,7 @@ test('all filter combinations, queries, case and flow modes match the old traver
 
 test('moved predicate agrees with the old predicate for every filter and node', () => {
   const doc = richDocument()
-  for (const filter of ALL_FILTERS)
+  for (const filter of [...ALL_FILTERS, 'graphic', 'instance', 'hotspot'] as const)
     for (const node of Object.values(doc.nodes))
       expect(matchesSketchLayerFilter(doc, node, filter)).toBe(oldMatchesSketchLayerFilter(doc, node, filter))
 })

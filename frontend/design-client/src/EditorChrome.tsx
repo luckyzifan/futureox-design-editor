@@ -482,7 +482,8 @@ export function ToolPopover({ label, children, open, onOpenChange, icon, primary
   useEffect(() => {
     if (!open) return
     const outside = (event: PointerEvent) => {
-      if (event.target instanceof Node && !host.current?.contains(event.target) && !menu.current?.contains(event.target)) change.current(false)
+      if (event.target instanceof Node && !host.current?.contains(event.target) && !menu.current?.contains(event.target) &&
+          !(event.target instanceof Element && event.target.closest('.tool-popover-submenu'))) change.current(false)
     }
     const blur = () => change.current(false)
     document.addEventListener('pointerdown', outside, true)
@@ -529,7 +530,15 @@ export function ToolPopover({ label, children, open, onOpenChange, icon, primary
           event.preventDefault()
           const selected = document.activeElement as HTMLButtonElement
           if (enabled.includes(selected)) selected.click()
-        } else if (['ArrowLeft', 'ArrowRight', 'Delete', 'Backspace'].includes(event.key)) event.preventDefault()
+        } else if (event.key === 'ArrowRight') {
+          const selected = document.activeElement as HTMLButtonElement | null
+          if (selected && enabled.includes(selected) && selected.getAttribute('aria-haspopup') === 'menu') {
+            event.preventDefault()
+            selected.click()
+          } else {
+            event.preventDefault()
+          }
+        } else if (['ArrowLeft', 'Delete', 'Backspace'].includes(event.key)) event.preventDefault()
       }}
       onClickCapture={event => {
         const button = (event.target as Element).closest<HTMLButtonElement>('[role="menuitem"],[role="menuitemradio"]')

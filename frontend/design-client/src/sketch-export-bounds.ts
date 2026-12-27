@@ -77,6 +77,16 @@ function growBounds(box: Bounds, margin: number): Bounds {
   }
 }
 
+const MAX_EFFECT_INK_MARGIN = 2048
+
+function finiteNonNeg(value: number | undefined): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
+}
+
+function finiteAbs(value: number | undefined): number {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.abs(value) : 0
+}
+
 function effectInkMargin(effect: DesignNode['effects'][number], node?: DesignNode): number {
   if (!effect.visible) return 0
   if (
@@ -87,19 +97,22 @@ function effectInkMargin(effect: DesignNode['effects'][number], node?: DesignNod
   ) {
     return 0
   }
+  const radius = finiteNonNeg(effect.radius)
   if (effect.kind === 'texture') {
     if (effect.texture?.clipToShape !== false && effect.texture) return 0
-    return effect.texture ? effect.radius * 2 : Math.abs(effect.amount) * 2
+    return Math.min(MAX_EFFECT_INK_MARGIN, effect.texture ? radius * 2 : finiteAbs(effect.amount) * 2)
   }
   if (effect.kind === 'zoom-blur') {
-    const amount = effect.zoomBlur?.amount ?? effect.radius
+    const amount = finiteNonNeg(effect.zoomBlur?.amount ?? effect.radius)
     if (amount <= 0) return 0
     const near = Math.max(1e-6, Math.min(Math.pow(0.98, amount), Math.exp(-amount / 50)))
     const factor = Math.min(16, 1 / near - 1)
     let maxDist = 0
-    if (node) {
-      const cx = (effect.zoomBlur?.center?.[0] ?? 0.5) * node.width
-      const cy = (effect.zoomBlur?.center?.[1] ?? 0.5) * node.height
+    if (node && Number.isFinite(node.width) && Number.isFinite(node.height)) {
+      const rawCx = effect.zoomBlur?.center?.[0]
+      const rawCy = effect.zoomBlur?.center?.[1]
+      const cx = (typeof rawCx === 'number' && Number.isFinite(rawCx) ? rawCx : 0.5) * node.width
+      const cy = (typeof rawCy === 'number' && Number.isFinite(rawCy) ? rawCy : 0.5) * node.height
       maxDist = Math.max(
         Math.hypot(0 - cx, 0 - cy),
         Math.hypot(node.width - cx, 0 - cy),
@@ -107,29 +120,31 @@ function effectInkMargin(effect: DesignNode['effects'][number], node?: DesignNod
         Math.hypot(node.width - cx, node.height - cy),
       )
     }
-    return Math.max(Math.min(2048, maxDist * factor), 3 * amount) + 2
+    return Math.min(MAX_EFFECT_INK_MARGIN, Math.max(maxDist * factor, 3 * amount)) + 2
   }
   if (effect.kind === 'gaussian-blur') {
     if (effect.gradientBlur?.sketch) {
       const strongest = effect.gradientBlur.sketch.stops.reduce(
-        (m, s) => Math.max(m, Math.max(0, Math.min(1, s.strength))),
+        (m, s) => Math.max(m, Number.isFinite(s.strength) ? Math.max(0, Math.min(1, s.strength)) : 0),
         0,
       )
-      return Math.min(2048, effect.radius * strongest * 3 + 2)
+      return Math.min(MAX_EFFECT_INK_MARGIN, radius * strongest * 3 + 2)
     }
-    return effect.radius > 0 ? effect.radius * 3 + 2 : 0
+    return radius > 0 ? Math.min(MAX_EFFECT_INK_MARGIN, radius * 3) + 2 : 0
   }
   if (effect.kind === 'blur') {
     if (effect.gradientBlur && !effect.gradientBlur.sketch) {
-      const peak = Math.max(effect.gradientBlur.startCount, effect.gradientBlur.endCount, 1)
-      return Math.min(2048, effect.radius * peak * 2)
+      const startCount = finiteNonNeg(effect.gradientBlur.startCount)
+      const endCount = finiteNonNeg(effect.gradientBlur.endCount)
+      const peak = Math.max(startCount, endCount, 1)
+      return Math.min(MAX_EFFECT_INK_MARGIN, radius * peak * 2)
     }
-    return effect.radius * 2
+    return Math.min(MAX_EFFECT_INK_MARGIN, radius * 2)
   }
   if (effect.kind === 'motion-blur') {
-    return effect.radius > 0 ? effect.radius * 3 + 2 : 0
+    return radius > 0 ? Math.min(MAX_EFFECT_INK_MARGIN, radius * 3) + 2 : 0
   }
-  return effect.radius * 2 + Math.abs(effect.spread) + Math.abs(effect.x) + Math.abs(effect.y)
+  return Math.min(MAX_EFFECT_INK_MARGIN, radius * 2 + finiteAbs(effect.spread)) + Math.min(4096, finiteAbs(effect.x) + finiteAbs(effect.y))
 }
 
 function strokeInkMargin(node: DesignNode, matrix: Matrix): number {
@@ -160,6 +175,7 @@ function nodeInkBounds(
   cache: Map<string, Bounds>,
   byId: ReadonlyMap<string, SceneEntry>,
   entryBounds?: Bounds,
+  visiting: Set<string> = new Set(),
 ): Bounds {
   const cached = cache.get(node.id)
   if (cached) return cached
@@ -168,6 +184,8 @@ function nodeInkBounds(
   const ownFallback =
     baseBounds ??
     pointBounds(boxPoints({ x: 0, y: 0, width: node.width, height: node.height }).map(point => apply(matrix, point)))
+  if (visiting.has(node.id)) return ownFallback
+  visiting.add(node.id)
   const isPlainGroup = node.kind === 'group' && !node.booleanOperation
   const childParts: Bounds[] = []
   let fallbackMask: Bounds | null = null
@@ -180,7 +198,7 @@ function nodeInkBounds(
       if (isActiveSiblingMask(child)) {
         const childMatrix = childEntry?.matrix ?? multiply(matrix, child.transform)
         const maskBounds = child.visible
-          ? nodeInkBounds(doc, child, childMatrix, cache, byId, childEntry?.bounds)
+          ? nodeInkBounds(doc, child, childMatrix, cache, byId, childEntry?.bounds, visiting)
           : (kernelBounds(child, childMatrix) ??
             pointBounds(
               boxPoints({ x: 0, y: 0, width: child.width, height: child.height }).map(point => apply(childMatrix, point)),
@@ -199,7 +217,7 @@ function nodeInkBounds(
       if (!child.visible || !childEntry) continue
       if (child.maskChain === 'break') activeMask = null
       if (activeMask === 'empty') continue
-      const childBounds = nodeInkBounds(doc, child, childEntry.matrix, cache, byId, childEntry.bounds)
+      const childBounds = nodeInkBounds(doc, child, childEntry.matrix, cache, byId, childEntry.bounds, visiting)
       if (activeMask) {
         const clipped = intersectBounds(childBounds, activeMask)
         if (clipped) childParts.push(clipped)
@@ -208,6 +226,7 @@ function nodeInkBounds(
       }
     }
   }
+  visiting.delete(node.id)
   let value = isPlainGroup
     ? (childParts.length ? unionBounds(childParts) : (fallbackMask ?? ownFallback))
     : ownFallback
@@ -318,8 +337,10 @@ function collectWorldInkPolygons(
   byId: ReadonlyMap<string, SceneEntry>,
   out: Point[][],
   depth = 0,
+  visiting: Set<string> = new Set(),
 ): void {
-  if (depth > 64) return
+  if (depth > 64 || visiting.has(node.id)) return
+  visiting.add(node.id)
   const isPlainGroup = node.kind === 'group' && !node.booleanOperation
   if (!isPlainGroup) {
     const localBox = nodeLocalInkBox(node)
@@ -331,9 +352,10 @@ function collectWorldInkPolygons(
       if (!child || !child.visible) continue
       const childEntry = byId.get(childId)
       const childMatrix = childEntry?.matrix ?? multiply(matrix, child.transform)
-      collectWorldInkPolygons(doc, child, childMatrix, byId, out, depth + 1)
+      collectWorldInkPolygons(doc, child, childMatrix, byId, out, depth + 1, visiting)
     }
   }
+  visiting.delete(node.id)
 }
 
 function clipPolygonHalfPlane(
@@ -424,7 +446,7 @@ export function sketchClippedSelectionBounds(
   target: ExportTarget,
   rawBounds: Bounds,
   byIdInput?: ReadonlyMap<string, SceneEntry>,
-): { bounds: Bounds; clipped: boolean } {
+): { bounds: Bounds; clipped: boolean; empty?: boolean } {
   if (!shouldClipSketchAncestors(doc, target) || target.kind !== 'selection' || target.bounds) {
     return { bounds: rawBounds, clipped: false }
   }
@@ -506,12 +528,15 @@ export function sketchClippedSelectionBounds(
       parts.push(clipped)
     }
   }
-  if (!anyClipped || !parts.length) {
-    return { bounds: rawBounds, clipped: anyClipped }
+  if (!anyClipped) {
+    return { bounds: rawBounds, clipped: false }
+  }
+  if (!parts.length) {
+    return { bounds: { x: 0, y: 0, width: 0, height: 0 }, clipped: true, empty: true }
   }
   const merged = unionBounds(parts)
   if (!(merged.width > 0) || !(merged.height > 0) || !Number.isFinite(merged.width) || !Number.isFinite(merged.height)) {
-    return { bounds: rawBounds, clipped: anyClipped }
+    return { bounds: { x: 0, y: 0, width: 0, height: 0 }, clipped: true, empty: true }
   }
   return { bounds: merged, clipped: true }
 }
@@ -528,15 +553,19 @@ export function isolateSelectionWithAncestorClips(
   if (!page) return { doc, rootIds: [], hasClipShells: false }
 
   const subtreeCache = new Map<string, boolean>()
+  const visitingSelected = new Set<string>()
   const containsSelected = (id: string): boolean => {
     const cached = subtreeCache.get(id)
     if (cached !== undefined) return cached
+    if (visitingSelected.has(id)) return false
     const node = doc.nodes[id]
     if (!node || !node.visible) {
       subtreeCache.set(id, false)
       return false
     }
+    visitingSelected.add(id)
     const found = selectedIds.has(id) || node.children.some(containsSelected)
+    visitingSelected.delete(id)
     subtreeCache.set(id, found)
     return found
   }
@@ -601,57 +630,64 @@ export function isolateSelectionWithAncestorClips(
     }
   }
 
+  const activeVisit = new Set<string>()
   const visit = (id: string, parentMatrix: Matrix, out: string[]) => {
+    if (activeVisit.has(id)) return
     const node = doc.nodes[id]
     if (!node || !node.visible) return
-    const matrix = multiply(parentMatrix, node.transform)
-    if (selectedIds.has(id)) {
-      nextNodes[id] = { ...node, transform: [...matrix] }
-      out.push(id)
-      rootIds.push(id)
-      return
-    }
-    if (isClippingAncestorNode(node) && containsSelected(id)) {
-      const keptChildren: string[] = []
-      visitChildren(node.children, IDENTITY, keptChildren)
-      if (keptChildren.length > 0) {
-        hasClipShells = true
-        nextNodes[id] = {
-          ...node,
-          transform: [...matrix],
-          children: keptChildren,
-          fills: [],
-          strokes: [],
-          effects: [],
-          opacity: 1,
-          blend: 'pass-through',
-          sketchFade: undefined,
-        }
+    activeVisit.add(id)
+    try {
+      const matrix = multiply(parentMatrix, node.transform)
+      if (selectedIds.has(id)) {
+        nextNodes[id] = { ...node, transform: [...matrix] }
         out.push(id)
+        rootIds.push(id)
+        return
       }
-      return
-    }
-    if (containsSelected(id) && siblingMaskPlan(node.children).retainedMasks.size > 0) {
-      const keptChildren: string[] = []
-      visitChildren(node.children, IDENTITY, keptChildren)
-      if (keptChildren.length > 0) {
-        hasClipShells = true
-        nextNodes[id] = {
-          ...node,
-          transform: [...matrix],
-          children: keptChildren,
-          fills: [],
-          strokes: [],
-          effects: [],
-          opacity: 1,
-          blend: 'pass-through',
-          sketchFade: undefined,
+      if (isClippingAncestorNode(node) && containsSelected(id)) {
+        const keptChildren: string[] = []
+        visitChildren(node.children, IDENTITY, keptChildren)
+        if (keptChildren.length > 0) {
+          hasClipShells = true
+          nextNodes[id] = {
+            ...node,
+            transform: [...matrix],
+            children: keptChildren,
+            fills: [],
+            strokes: [],
+            effects: [],
+            opacity: 1,
+            blend: 'pass-through',
+            sketchFade: undefined,
+          }
+          out.push(id)
         }
-        out.push(id)
+        return
       }
-      return
+      if (containsSelected(id) && siblingMaskPlan(node.children).retainedMasks.size > 0) {
+        const keptChildren: string[] = []
+        visitChildren(node.children, IDENTITY, keptChildren)
+        if (keptChildren.length > 0) {
+          hasClipShells = true
+          nextNodes[id] = {
+            ...node,
+            transform: [...matrix],
+            children: keptChildren,
+            fills: [],
+            strokes: [],
+            effects: [],
+            opacity: 1,
+            blend: 'pass-through',
+            sketchFade: undefined,
+          }
+          out.push(id)
+        }
+        return
+      }
+      visitChildren(node.children, matrix, out)
+    } finally {
+      activeVisit.delete(id)
     }
-    visitChildren(node.children, matrix, out)
   }
 
   const pageChildren: string[] = []
@@ -726,7 +762,9 @@ export function sketchScaledRasterBounds(
     return rawBounds
   }
 
-  let box = sketchClippedSelectionBounds(doc, pageId, target, rawBounds, byIdInput).bounds
+  const clipped = sketchClippedSelectionBounds(doc, pageId, target, rawBounds, byIdInput)
+  if (clipped.empty) return clipped.bounds
+  let box = clipped.bounds
   const sibClip = sketchSiblingClip(doc, target)
   if (sibClip && sibClip !== 'complex') {
     const cropped = clippedSiblingBounds(box, sibClip)
@@ -813,7 +851,11 @@ export function sketchSvgSelectionBounds(
     !isSketchExportDocument(doc) ||
     target.kind !== 'selection' ||
     target.nodeIds.length === 0 ||
-    target.bounds
+    target.bounds ||
+    !(box.width > 0) ||
+    !(box.height > 0) ||
+    !Number.isFinite(box.width) ||
+    !Number.isFinite(box.height)
   ) {
     return box
   }

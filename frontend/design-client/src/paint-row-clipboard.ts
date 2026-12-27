@@ -86,19 +86,21 @@ export function copyPaintRow(
 ) {
   const index = context?.index
   const node = context?.node
+  const sourceDocumentId = context?.document?.id
+  const validIndex = typeof index === 'number' && Number.isInteger(index) && index >= 0
   const prefix = `${field}.`
   const bindings: Array<[string, string]> = []
-  if (node?.bindings && typeof index === 'number' && Number.isInteger(index) && index >= 0) {
+  if (sourceDocumentId && node?.bindings && validIndex) {
     for (const [path, varId] of Object.entries(node.bindings)) {
       const parsed = indexedBinding(path, prefix)
       if (parsed && parsed.index === index) bindings.push([parsed.suffix, varId])
     }
   }
-  const nodeReceipts = node?.bindings && typeof index === 'number' && index >= 0
+  const nodeReceipts = sourceDocumentId && node?.bindings && validIndex
     ? captureRowReceipts(node.bindings, field, index)
     : []
-  const metaEntry = node ? nodeMetadataEntry(context?.document, node.id) : undefined
-  const metadataReceipts = metaEntry?.bindings && typeof index === 'number' && index >= 0
+  const metaEntry = sourceDocumentId && node ? nodeMetadataEntry(context?.document, node.id) : undefined
+  const metadataReceipts = metaEntry?.bindings && validIndex
     ? captureRowReceipts(metaEntry.bindings, field, index)
     : []
   const sourcePaint = field === 'fills'
@@ -123,7 +125,7 @@ export function copyPaintRow(
   copied = {
     field,
     value: cloneValue(source),
-    ...(context?.document?.id ? { sourceDocumentId: context.document.id } : {}),
+    ...(sourceDocumentId ? { sourceDocumentId } : {}),
     ...(rasterAsset ? { rasterAsset } : {}),
     ...(bindings.length ? { bindings } : {}),
     ...(nodeReceipts.length ? { nodeReceipts } : {}),
@@ -445,6 +447,8 @@ function remapMetadataStopBindings(
   field: PaintRowField,
   paintIndex: number,
   mapping: Map<number, number>,
+  previousStops?: Paint['stops'],
+  stops?: Paint['stops'],
 ): boolean {
   const slotPrefix = field === 'fills'
     ? `fill.${paintIndex}.stop.`
@@ -464,7 +468,11 @@ function remapMetadataStopBindings(
         break
       }
       const target = mapping.get(old)
-      if (target === undefined) {
+      if (target === undefined || (stops && target >= stops.length)) {
+        changed = true
+        break
+      }
+      if (previousStops && stops && stops[target]?.color !== previousStops[old]?.color) {
         changed = true
         break
       }
@@ -522,6 +530,7 @@ export function reconcilePaintRowBindings(
   previousStops?: Paint['stops'],
   document?: import('./model').DesignDocument,
 ) {
+  if (!Number.isInteger(index) || index < 0) return
   const paint = field === 'fills' ? node.fills[index] : node.strokes[index]?.paint
   if (!paint) return
   const prefix = paintStopPrefix(field, index)
@@ -572,7 +581,7 @@ export function reconcilePaintRowBindings(
     }
   }
   if (node.bindings) {
-    if (mapping) remapMetadataStopBindings(node.bindings, field, index, mapping)
+    if (mapping) remapMetadataStopBindings(node.bindings, field, index, mapping, previousStops, stops)
     stripPaintReceiptBindings(node.bindings, field, index, { dropSolid: !isSolid, dropStops: !gradient })
     if (!Object.keys(node.bindings).length) delete node.bindings
   }
@@ -582,7 +591,7 @@ export function reconcilePaintRowBindings(
     const metaOwner = metadata?.[node.id]
     const entry = metaOwner?.bindings
     if (entry && metaOwner) {
-      if (mapping) remapMetadataStopBindings(entry, field, index, mapping)
+      if (mapping) remapMetadataStopBindings(entry, field, index, mapping, previousStops, stops)
       stripPaintReceiptBindings(entry, field, index, { dropSolid: !isSolid, dropStops: !gradient })
       if (!Object.keys(entry).length) delete metaOwner.bindings
     }
@@ -719,28 +728,25 @@ function restoreCopiedRowBindings(
   source: CopiedRow,
   doc?: DesignDocument,
 ) {
-  const sameDoc = !source.sourceDocumentId || (doc ? doc.id === source.sourceDocumentId : false)
+  const sameDoc = Boolean(source.sourceDocumentId && doc && doc.id === source.sourceDocumentId)
+  if (!sameDoc || !doc) return
   if (source.bindings?.length) {
-    const variables = doc?.designSystem?.variables
+    const variables = doc.designSystem?.variables
     for (const [suffix, varId] of source.bindings) {
-      if (doc) {
-        if (!sameDoc || !variables || !Object.hasOwn(variables, varId)) continue
-      } else if (source.sourceDocumentId) {
-        continue
-      }
+      if (!variables || !Object.hasOwn(variables, varId)) continue
       node.bindings ??= {}
       node.bindings[`${field}.${targetIndex}${suffix}`] = varId
     }
   }
-  if ((field === 'fills' || field === 'strokes') && (!doc || sameDoc)) {
+  if (field === 'fills' || field === 'strokes') {
     const slotPrefix = field === 'fills' ? 'fill.' : 'border.'
-    if (source.nodeReceipts?.length && (!source.sourceDocumentId || sameDoc)) {
+    if (source.nodeReceipts?.length) {
       for (const item of source.nodeReceipts) {
         node.bindings ??= {}
         node.bindings[`${item.receipt}${slotPrefix}${targetIndex}${item.suffix}`] = item.value
       }
     }
-    if (source.metadataReceipts?.length && doc && sameDoc) {
+    if (source.metadataReceipts?.length) {
       const containers = doc.designSystem?.sketchContainers as
         | { nodeMetadata?: Record<string, { bindings?: Record<string, string> }> }
         | undefined
@@ -817,6 +823,7 @@ export function duplicatePaintRow(
   index: number,
   document?: DesignDocument,
 ): number | null {
+  if (!Number.isInteger(index) || index < 0) return null
   if (field === 'fills') {
     const source = node.fills[index]
     if (!source || node.fills.length >= MAX_PAINT_ROWS) return null
@@ -840,7 +847,7 @@ export function movePaintRow(
   to: number,
   document?: DesignDocument,
 ): boolean {
-  if (from === to) return false
+  if (!Number.isInteger(from) || !Number.isInteger(to) || from === to) return false
   const mapIndex = rangeMove(from, to)
   if (field === 'fills') {
     const list = node.fills
@@ -867,6 +874,7 @@ export function removePaintRow(
   index: number,
   document?: DesignDocument,
 ): boolean {
+  if (!Number.isInteger(index)) return false
   const list = node[field]
   if (index < 0 || index >= list.length) return false
   list.splice(index, 1)
@@ -888,6 +896,7 @@ export function removePaintRowById(
 }
 
 export function duplicateEffectRow(node: DesignNode, index: number): number | null {
+  if (!Number.isInteger(index) || index < 0) return null
   const source = node.effects[index]
   if (!source || node.effects.length >= MAX_EFFECT_ROWS) return null
   node.effects.splice(index + 1, 0, { ...cloneValue(source), id: uid() })
@@ -897,20 +906,22 @@ export function duplicateEffectRow(node: DesignNode, index: number): number | nu
 
 /** Swap two actual slots, preserving non-adjacent effects between them. */
 export function swapEffectRows(node: DesignNode, left: number, right: number): boolean {
-  if (left === right || !node.effects[left] || !node.effects[right]) return false
+  if (!Number.isInteger(left) || !Number.isInteger(right) || left === right || !node.effects[left] || !node.effects[right]) return false
   ;[node.effects[left], node.effects[right]] = [node.effects[right], node.effects[left]]
   remapIndexedBindings(node, 'effects', at => at === left ? right : at === right ? left : at)
   return true
 }
 /** Color adjustments precede the existing effect stack. Bindings follow the
  * original effect rows when their index shifts by one. */
-export function prependEffectRow(node: DesignNode, item: DesignNode['effects'][number]) {
+export function prependEffectRow(node: DesignNode, item: DesignNode['effects'][number]): boolean {
+  if (node.effects.length >= MAX_EFFECT_ROWS) return false
   node.effects.unshift(item)
   remapIndexedBindings(node, 'effects', at => at + 1)
+  return true
 }
 
 export function moveEffectRow(node: DesignNode, from: number, to: number): boolean {
-  if (from === to) return false
+  if (!Number.isInteger(from) || !Number.isInteger(to) || from === to) return false
   if (from < 0 || from >= node.effects.length || to < 0 || to >= node.effects.length) return false
   const [item] = node.effects.splice(from, 1)
   node.effects.splice(to, 0, item)
@@ -926,6 +937,7 @@ export function moveEffectRowInSlots(
   from: number,
   to: number,
 ): boolean {
+  if (!Number.isInteger(from) || !Number.isInteger(to)) return false
   const indexes = [...new Set(slots)].filter(index =>
     Number.isInteger(index) && index >= 0 && index < node.effects.length).sort((a, b) => a - b)
   if (from === to || from < 0 || to < 0 || from >= indexes.length || to >= indexes.length) return false
@@ -944,7 +956,7 @@ export function moveEffectRowInSlots(
 }
 
 export function removeEffectRow(node: DesignNode, index: number): boolean {
-  if (index < 0 || index >= node.effects.length) return false
+  if (!Number.isInteger(index) || index < 0 || index >= node.effects.length) return false
   node.effects.splice(index, 1)
   remapIndexedBindings(node, 'effects', at => at === index ? undefined : at > index ? at - 1 : at)
   return true

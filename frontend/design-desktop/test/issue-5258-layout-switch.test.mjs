@@ -202,15 +202,13 @@ test('#5258 combined set-interface-mode applies complete state atomically with o
   try {
     await state.invoke('set-interface-locale', 'en')
     state.menuWrites = 0
-    const combined = {
+    const combinedSketch = {
       mode: 'sketch',
       sketchView: { ...sketchView, prototyping: true, rulers: true, commandBar: 'Mod+Shift+K' },
       sketchPause: true,
-      figmaView: { pixelGrid: true, layoutGrids: true, rulers: true, outlines: true, pixelPreview: true },
-      figmaReview: { comments: false, annotations: false, maskOutlines: true, frameOutlines: true, showSlices: false },
       editHistory: { canUndo: true, canRedo: false, undoLabel: 'Rename', redoLabel: undefined },
     }
-    assert.deepEqual(await state.invoke('set-interface-mode', combined), { status: 'ok' })
+    assert.deepEqual(await state.invoke('set-interface-mode', combinedSketch), { status: 'ok' })
     assert.equal(state.menuWrites, 1, 'one layout switch rebuilds the native menu once')
     const sketchItems = flatten(state.menu.find(item => item.label === 'View').submenu)
     const sketchItem = label => sketchItems.find(item => item.label === label)
@@ -224,15 +222,20 @@ test('#5258 combined set-interface-mode applies complete state atomically with o
     state.menuWrites = 0
     const beforeMenu = state.menu
     const invalid = await state.invoke('set-interface-mode', {
-      mode: 'figma',
+      mode: 'sketch',
       sketchView: { ...sketchView, pixelPreview: 'yes' },
-      figmaView: combined.figmaView,
     })
     assert.equal(invalid.status, 'error')
     assert.equal(state.menuWrites, 0)
     assert.equal(state.menu, beforeMenu)
 
-    assert.deepEqual(await state.invoke('set-interface-mode', { mode: 'figma' }), { status: 'ok' })
+    const combinedFigma = {
+      mode: 'figma',
+      figmaView: { pixelGrid: true, layoutGrids: true, rulers: true, outlines: true, pixelPreview: true },
+      figmaReview: { comments: false, annotations: false, maskOutlines: true, frameOutlines: true, showSlices: false },
+    }
+    assert.deepEqual(await state.invoke('set-interface-mode', combinedFigma), { status: 'ok' })
+    assert.equal(state.menuWrites, 1, 'switching back to figma with combined payload rebuilds once')
     const figmaItems = flatten(state.menu.find(item => item.label === 'View').submenu)
     for (const label of ['Pixel Grid', 'Layout Grids', 'Rulers', 'Show Outlines', 'Show Pixels on Zoom', 'Mask Outlines', 'Frame Outlines'])
       assert.equal(figmaItems.find(item => item.label === label).checked, true, label)

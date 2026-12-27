@@ -7,7 +7,28 @@ const maxNodes = 1024
 const maxRows = 1024
 const maxDepth = 16
 const maxOutputBytes = 48 * 1024
-const validId = value => typeof value === 'string' && value.length > 0 && value.length <= 512
+const UNSAFE_ID_RE = /[\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
+const FORBIDDEN_IDS = new Set(['__proto__', 'constructor', 'prototype'])
+function hasLoneSurrogate(value) {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) i += 1
+      else return true
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true
+    }
+  }
+  return false
+}
+const validId = value =>
+  typeof value === 'string' &&
+  value.length > 0 &&
+  value.length <= 512 &&
+  !UNSAFE_ID_RE.test(value) &&
+  !hasLoneSurrogate(value) &&
+  !FORBIDDEN_IDS.has(value)
 const counter = value => Number.isSafeInteger(value) && value >= 0
 const failure = (code, message) => ({ ok: false, method: name, error: { code, message } })
 const invalidSnapshot = () => failure('invalid_override_snapshot', 'The native instance or template receipt is missing, inconsistent, or not bound to the requested snapshot.')
@@ -206,26 +227,29 @@ export async function readSymbolOverrides(operation, available, args, context, t
   if (hiddenResult.error) return invalidSnapshot()
   const hiddenPages = hiddenResult.hidden
   const notFound = () => failure('not_found', 'The requested instance is not in the granted document.')
+  const pagesList = docSnapshot.value.pages
+  const hasPagesList = Array.isArray(pagesList)
+  const visiblePageIds = new Set()
+  const hiddenRootNodeIds = new Set()
+  if (hasPagesList) {
+    for (const page of pagesList) {
+      if (!isRecord(page) || !validId(page.id)) return invalidSnapshot()
+      if (hiddenPages.has(page.id)) {
+        if (Array.isArray(page.children)) {
+          for (const childId of page.children) if (validId(childId)) hiddenRootNodeIds.add(childId)
+        }
+      } else {
+        visiblePageIds.add(page.id)
+      }
+    }
+  }
   if (instance.value.pageId !== undefined) {
     if (!validId(instance.value.pageId)) return invalidSnapshot()
     if (hiddenPages.has(instance.value.pageId)) return notFound()
+    if (hasPagesList && !visiblePageIds.has(instance.value.pageId)) return notFound()
   }
   if (validId(instance.value.parentId) && hiddenPages.has(instance.value.parentId)) return notFound()
   if (hiddenPages.size > 0 && instance.value.pageId === undefined) {
-    const visiblePageIds = new Set()
-    const hiddenRootNodeIds = new Set()
-    if (Array.isArray(docSnapshot.value.pages)) {
-      for (const page of docSnapshot.value.pages) {
-        if (!isRecord(page) || !validId(page.id)) continue
-        if (hiddenPages.has(page.id)) {
-          if (Array.isArray(page.children)) {
-            for (const childId of page.children) if (validId(childId)) hiddenRootNodeIds.add(childId)
-          }
-        } else {
-          visiblePageIds.add(page.id)
-        }
-      }
-    }
     if (hiddenRootNodeIds.has(args.instanceID)) return notFound()
     let verifiedVisible = false
     let cur = instance.value.parentId
@@ -447,7 +471,10 @@ export async function readSymbolOverrides(operation, available, args, context, t
           editableInSource: !colorDisabled })
         if (limit) return { error: limit }
       }
-      if (isRecord(field.instance) && validId(field.instance.componentId)) {
+      if (field.instance !== undefined && field.instance !== null) {
+        if (!isRecord(field.instance) || !validId(field.instance.componentId)) {
+          return { error: invalidSnapshot() }
+        }
         const hasExplicitSwap = Object.hasOwn(saved, 'swapComponent') && saved.swapComponent !== undefined && saved.swapComponent !== null
         if (hasExplicitSwap && !validId(saved.swapComponent)) return { error: invalidSnapshot() }
         let storedSwap = null

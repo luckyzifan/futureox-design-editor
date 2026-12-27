@@ -59,3 +59,14 @@ test('an ordinary background blur is left unchanged', () => {
   expect(mapped).toEqual({})
   expect(notes).toEqual([])
 })
+
+test('Sketch sigma is restored only for our tagged uniform FIG layer blur', () => {
+  const layer = { type: 'FOREGROUND_BLUR', radius: 18, futureoxEffectKind: 'gaussian-blur-2x' }
+  expect(mapFigBlurEffect(layer, 'blur', [32, 32])).toMatchObject({ gaussianBlur: true, radius: 9 })
+  const legacy = mapFigBlurEffect({ ...layer, futureoxEffectKind: 'gaussian-blur' }, 'blur', [32, 32])
+  expect(legacy.gaussianBlur).toBe(true)
+  expect(legacy.radius).toBeUndefined()
+  expect(mapFigBlurEffect({ ...layer, futureoxEffectKind: undefined }, 'blur', [32, 32])).toEqual({})
+  expect(mapFigBlurEffect(layer, 'background-blur', [32, 32])).toEqual({})
+  expect(mapFigBlurEffect({ ...ramp, ...layer }, 'blur', [32, 32]).gaussianBlur).toBeUndefined()
+})

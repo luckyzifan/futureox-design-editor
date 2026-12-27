@@ -1,4 +1,5 @@
 import type { Editor } from './engine'
+import { interfacePreference, type InterfaceLocale } from './interface-preference'
 import { MAX_TEXT_CODE_UNITS, type DesignDocument, type DesignNode } from './model'
 import { displayedLayerChildren } from './layer-order'
 import { loweredLayerName } from './layer-tree'
@@ -168,7 +169,8 @@ export function layerFindTextExcerpt(
   if (!flat) return undefined
   const spans = layerFindTextSpans(flat, query, matchCase, wholeWords, useRegex)
   if (!spans.length) return undefined
-  const overflow = flat.length - max
+  const maxLen = Number.isFinite(max) ? Math.max(1, Math.floor(max)) : 120
+  const overflow = flat.length - maxLen
   const boundaries = isPrintableAscii(flat) ? null : graphemeBoundarySet(flat)
   const snapDown = (offset: number) => {
     let at = Math.max(0, Math.min(flat.length, Math.floor(offset)))
@@ -183,13 +185,13 @@ export function layerFindTextExcerpt(
     return at
   }
   const desiredStart = overflow > 0
-    ? Math.min(Math.max(0, spans[0][0] - Math.floor((max - (spans[0][1] - spans[0][0])) / 2)), overflow)
+    ? Math.min(Math.max(0, spans[0][0] - Math.floor((maxLen - (spans[0][1] - spans[0][0])) / 2)), overflow)
     : 0
   const start = overflow > 0 ? snapDown(desiredStart) : 0
-  let end = overflow > 0 ? snapDown(Math.min(flat.length, start + max)) : flat.length
+  let end = overflow > 0 ? snapDown(Math.min(flat.length, start + maxLen)) : flat.length
   // Snapping the leading edge left may trim the trailing edge into the first
   // hit. Keep that whole hit when it still fits within the window budget.
-  if (end < spans[0][1] && spans[0][1] - start <= max) end = spans[0][1]
+  if (end < spans[0][1] && spans[0][1] - start <= maxLen) end = spans[0][1]
   if (overflow > 0 && end <= start && start < flat.length) end = snapUp(start + 1)
   const segments: LayerFindExcerptSegment[] = []
   if (start > 0) segments.push({ text: '…', hit: false })
@@ -479,13 +481,15 @@ export function createLayerFindIndex(doc: DesignDocument): LayerFindIndex {
   const state: NonNullable<ReturnType<typeof layerFindShards.get>> = { pages }
   const build = (page: DesignDocument['pages'][number]) => {
     const entries: LayerFindIndexEntry[] = []
+    const seen = new Set<string>()
     const frames: { ids: readonly string[]; index: number }[] = [{ ids: displayedLayerChildren(undefined, page.children), index: 0 }]
     while (frames.length) {
       const frame = frames[frames.length - 1]
       if (frame.index >= frame.ids.length) { frames.pop(); continue }
       const id = frame.ids[frame.index]
       frame.index += 1
-      if (libraryNodes.has(id)) continue
+      if (seen.has(id) || libraryNodes.has(id)) continue
+      seen.add(id)
       const node = doc.nodes[id]
       if (!node) continue
       const name = node.name, lowered = loweredLayerName(node)
@@ -727,6 +731,19 @@ function expandRegexReplacement(template: string, hit: PatternHit, maxLength: nu
   return parts.join('')
 }
 
+const REPLACE_ONE_UNDO_LABEL: Record<InterfaceLocale, string> = {
+  'zh-CN': '替换文字',
+  en: 'Replace Text',
+}
+const REPLACE_ALL_UNDO_LABEL: Record<InterfaceLocale, string> = {
+  'zh-CN': '全部替换文字',
+  en: 'Replace All Text',
+}
+const REPLACE_TOO_LONG_MESSAGE: Record<InterfaceLocale, (limit: number) => string> = {
+  'zh-CN': limit => `文字不能超过 ${limit} 个 UTF-16 单元`,
+  en: limit => `Text cannot exceed ${limit} UTF-16 code units`,
+}
+
 /** Replace with a structured outcome so a rejected transaction keeps its
  * grapheme reason instead of being collapsed into a plain zero count. */
 export function replaceLayerFindTextDetailed(
@@ -750,8 +767,9 @@ export function replaceLayerFindTextDetailed(
   const replacements = new Map<string, LayerFindReplacement[]>()
   let editable = 0
   let nextOffset: number | undefined
-  const minOffset = Math.max(0, Math.floor(fromOffset))
-  const tooLongMessage = `文字不能超过 ${MAX_TEXT_CODE_UNITS} 个 UTF-16 单元`
+  const minOffset = Number.isFinite(fromOffset) ? Math.max(0, Math.floor(fromOffset)) : 0
+  const locale = interfacePreference.getSnapshot().locale
+  const tooLongMessage = REPLACE_TOO_LONG_MESSAGE[locale](MAX_TEXT_CODE_UNITS)
   for (const id of new Set(targets.map(target => target.id))) {
     const node = before.nodes[id]
     if (!node || !canReplaceLayerFindTarget(before, id, parents, exclusions)) continue
@@ -804,7 +822,8 @@ export function replaceLayerFindTextDetailed(
     if (!inheritedFromBatch) directReplacements.set(id, spans)
   }
   if (!directReplacements.size) return { changed: 0, editable }
-  const result = editor.change(mode === 'one' ? '替换文字' : '全部替换文字', draft => {
+  const undoLabel = mode === 'one' ? REPLACE_ONE_UNDO_LABEL[locale] : REPLACE_ALL_UNDO_LABEL[locale]
+  const result = editor.change(undoLabel, draft => {
     for (const [id, spans] of directReplacements) {
       const node = draft.nodes[id]
       const previousText = node.text

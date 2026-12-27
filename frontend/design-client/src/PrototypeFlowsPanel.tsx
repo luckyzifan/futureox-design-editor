@@ -1,6 +1,6 @@
-import { Crosshair, Play, Trash2 } from 'lucide-react'
+import { Crosshair, Play, Trash2, X } from 'lucide-react'
 import { AppSelect } from './AppSelect'
-import { useId, useMemo } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { jumpToNode } from './canvas-navigation'
 import { DraftInput } from './DraftInput'
 import { useEditorReadOnly } from './editor-selectors'
@@ -15,17 +15,32 @@ import {
 } from './prototype-flows'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 
-export function PrototypeFlowsPanel({ editor, doc, pageId, selection, onPreview }: {
+const PROTOTYPE_RUN_TIP_COPY: Readonly<Record<'zh-CN' | 'en', { title: string; body: string; dismiss: string }>> = Object.freeze({
+  'zh-CN': {
+    title: '运行原型',
+    body: '点击右上角顶栏中的 ▶ 按钮即可预览当前页面的原型；选中顶层画板后可添加流程起点。',
+    dismiss: '关闭运行原型提示',
+  },
+  en: {
+    title: 'Running your prototype',
+    body: 'Click ▶ in the top-right bar to preview this page, or select a top-level frame to add a flow starting point.',
+    dismiss: 'Dismiss prototype tip',
+  },
+})
+
+export function PrototypeFlowsPanel({ editor, doc, pageId, selection, onPreview, compactEmpty = false }: {
   editor: Editor
   doc: DesignDocument
   pageId: string
   selection: readonly string[]
   onPreview: (startNode?: string) => void
+  compactEmpty?: boolean
 }) {
   const { locale, tr } = useProfessionalDialogText()
   const en = locale === 'en'
   const title = en ? 'Prototype flows' : '原型流程'
   const id = useId()
+  const [tipDismissed, setTipDismissed] = useState(false)
   const editorReadOnly = useEditorReadOnly(editor)
   const flows = useMemo(() => prototypeFlowsOnPage(doc, pageId), [doc, pageId])
   const parents = editor.parentMap()
@@ -59,7 +74,26 @@ export function PrototypeFlowsPanel({ editor, doc, pageId, selection, onPreview 
     if (readOnly || editor.readOnly || isProtectedPage(editor.state.doc, pageId)) return
     run(next)
   }
-  return <section className="prototype-flows" aria-labelledby={id}>
+  const runTipCard = compactEmpty && flows.length === 0 && !tipDismissed ? (
+    <aside className="prototype-run-tip" data-testid="prototype-run-tip" aria-label={PROTOTYPE_RUN_TIP_COPY[locale].title}>
+      <div className="prototype-run-tip-header">
+        <strong>{PROTOTYPE_RUN_TIP_COPY[locale].title}</strong>
+        <button
+          type="button"
+          className="prototype-run-tip-dismiss"
+          data-testid="prototype-run-tip-dismiss"
+          aria-label={PROTOTYPE_RUN_TIP_COPY[locale].dismiss}
+          onClick={() => setTipDismissed(true)}
+        >
+          <X size={13} aria-hidden="true" />
+        </button>
+      </div>
+      <p>{PROTOTYPE_RUN_TIP_COPY[locale].body}</p>
+    </aside>
+  ) : null
+  if (compactEmpty && flows.length === 0 && !canAdd) return runTipCard
+  return <>
+    <section className="prototype-flows" aria-labelledby={id}>
     <header>
       <h3 id={id}>{title}</h3>
       <button type="button" disabled={!canAdd} onClick={() => runMutation(() => {
@@ -117,8 +151,10 @@ export function PrototypeFlowsPanel({ editor, doc, pageId, selection, onPreview 
       </div>
     </div>
     })}
-    {flows.length === 0 && <button type="button" disabled={!page?.children.length} onClick={() => run(() => onPreview())}>
+    {!compactEmpty && flows.length === 0 && <button type="button" disabled={!page?.children.length} onClick={() => run(() => onPreview())}>
       {tr('播放原型')}
     </button>}
   </section>
+  {runTipCard}
+  </>
 }

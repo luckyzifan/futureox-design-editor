@@ -9,6 +9,27 @@ import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from '
 import { PluginApiError } from './errors'
 
 type AutomationOp = { method: string; params?: Record<string, unknown> }
+const FORBIDDEN_IDS = new Set(['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty'])
+const UNSAFE_ID_RE = /[\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
+
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) i += 1
+      else return true
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true
+    }
+  }
+  return false
+}
+
+function isSafeParentId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 80 &&
+    !FORBIDDEN_IDS.has(value) && !UNSAFE_ID_RE.test(value) && !hasLoneSurrogate(value)
+}
 
 function activeLayout(n: DesignNode | undefined): boolean {
   return !!n?.layout && n.layout.mode !== 'none'
@@ -134,14 +155,23 @@ export const figmaPluginGroupExtension: AutomationExtension = {
     }
 
     const world = new Map<string, Matrix>()
+    const visitingMatrix = new Set<string>()
     const matrixOf = (id: string): Matrix => {
       const hit = world.get(id)
       if (hit) return hit
-      const n = doc.nodes[id]
+      if (visitingMatrix.has(id)) {
+        throw new PluginApiError('invalid_structure', 'Cyclic layer ancestry')
+      }
+      const n = Object.hasOwn(doc.nodes, id) ? doc.nodes[id] : undefined
       const parent = parents.get(id)
-      const m = n ? multiply(parent ? matrixOf(parent) : identity(), n.transform) : identity()
-      world.set(id, m)
-      return m
+      visitingMatrix.add(id)
+      try {
+        const m = n ? multiply(parent ? matrixOf(parent) : identity(), n.transform) : identity()
+        world.set(id, m)
+        return m
+      } finally {
+        visitingMatrix.delete(id)
+      }
     }
     const parentWorld = matrixOf(parentId)
     const basis = tryInverse(parentWorld)
@@ -149,22 +179,31 @@ export const figmaPluginGroupExtension: AutomationExtension = {
       throw new PluginApiError('unsupported_transform', 'Group parent transform is not invertible')
     }
     const measured = new Map<string, Bounds>()
+    const visiting = new Set<string>()
     const measure = (id: string): Bounds => {
       const hit = measured.get(id)
       if (hit) return hit
-      const n = doc.nodes[id]
-      if (!n) throw new PluginApiError('not_found', 'A selected node no longer exists')
-      const m = multiply(basis, matrixOf(id))
-      let rect: Bounds
-      if (n.kind === 'group' && n.children.length) {
-        rect = unionBounds(n.children.map(measure))
-      } else if (n.network || n.vectorGeometry || n.textPath || n.pathOffset || n.vectorBrush || n.booleanOperation) {
-        rect = kernelBounds({ ...n }, m) ?? (() => { throw new PluginApiError('geometry_unavailable', 'Exact selection geometry is unavailable') })()
-      } else {
-        rect = bounds(boxPoints({ x: 0, y: 0, width: n.width, height: n.height }).map(point => apply(m, point)))
+      if (visiting.has(id)) {
+        throw new PluginApiError('invalid_structure', 'Cyclic layer ancestry')
       }
-      measured.set(id, rect)
-      return rect
+      const n = Object.hasOwn(doc.nodes, id) ? doc.nodes[id] : undefined
+      if (!n) throw new PluginApiError('not_found', 'A selected node no longer exists')
+      visiting.add(id)
+      try {
+        const m = multiply(basis, matrixOf(id))
+        let rect: Bounds
+        if (n.kind === 'group' && n.children.length) {
+          rect = unionBounds(n.children.map(measure))
+        } else if (n.network || n.vectorGeometry || n.textPath || n.pathOffset || n.vectorBrush || n.booleanOperation) {
+          rect = kernelBounds({ ...n }, m) ?? (() => { throw new PluginApiError('geometry_unavailable', 'Exact selection geometry is unavailable') })()
+        } else {
+          rect = bounds(boxPoints({ x: 0, y: 0, width: n.width, height: n.height }).map(point => apply(m, point)))
+        }
+        measured.set(id, rect)
+        return rect
+      } finally {
+        visiting.delete(id)
+      }
     }
     const rects = index.ids.map(measure)
     const box = unionBounds(rects)
@@ -273,31 +312,44 @@ export function appendPluginMoveManyOps(
   preserveWorldOverride?: boolean,
 ): string | undefined {
   if (!command.ids.length) return undefined
-  const oldParentId = parentById.get(command.ids[0])
-  const leavingGroup = Boolean(oldParentId && oldParentId !== command.parentId && kindOf(oldParentId) === 'group')
-  const enteringGroup = Boolean(command.parentId !== oldParentId && kindOf(command.parentId) === 'group')
+  const oldParents = command.ids.map(id => parentById.get(id))
+  const anyLeavingGroup = oldParents.some(oldParentId => Boolean(oldParentId && oldParentId !== command.parentId && kindOf(oldParentId) === 'group'))
+  const enteringGroup = oldParents.some(oldParentId => oldParentId !== command.parentId) && kindOf(command.parentId) === 'group'
   for (const id of command.ids) parentById.set(id, command.parentId)
   ops.push({
     method: 'node.move',
     params: {
       ids: [...command.ids],
       parentId: command.parentId,
-      preserveWorld: preserveWorldOverride ?? leavingGroup,
+      preserveWorld: preserveWorldOverride ?? anyLeavingGroup,
     },
   })
   if (enteringGroup) {
     const remaining = ensureGroupChildren(doc, groupRemaining, command.parentId)
     for (const id of command.ids) remaining.add(id)
   }
-  if (leavingGroup && oldParentId) {
-    const remaining = ensureGroupChildren(doc, groupRemaining, oldParentId)
-    for (const id of command.ids) remaining.delete(id)
-    if (remaining.size === 0) {
-      appendEmptyGroupDeletes(ops, doc, parentById, groupRemaining, oldParentId, kindOf)
-      return oldParentId
+  const leftGroups: string[] = []
+  const seenLeftGroups = new Set<string>()
+  for (let i = 0; i < command.ids.length; i++) {
+    const oldParentId = oldParents[i]
+    if (oldParentId && oldParentId !== command.parentId && kindOf(oldParentId) === 'group') {
+      ensureGroupChildren(doc, groupRemaining, oldParentId).delete(command.ids[i])
+      if (!seenLeftGroups.has(oldParentId)) {
+        seenLeftGroups.add(oldParentId)
+        leftGroups.push(oldParentId)
+      }
     }
   }
-  return undefined
+  let removed: string | undefined
+  for (const oldParentId of leftGroups) {
+    if (!parentById.has(oldParentId)) continue
+    const remaining = ensureGroupChildren(doc, groupRemaining, oldParentId)
+    if (remaining.size === 0) {
+      appendEmptyGroupDeletes(ops, doc, parentById, groupRemaining, oldParentId, kindOf)
+      removed ??= oldParentId
+    }
+  }
+  return removed
 }
 
 /**
@@ -376,13 +428,18 @@ export function runFigmaPluginGroupOp(
   },
 ): { id: string } {
   const selected = ctx.ids(body.ids, 'group')
-  const parentId = typeof body.parentId === 'string' && body.parentId && body.parentId.length <= 80 ? body.parentId : (() => { throw new PluginApiError('invalid_value', 'parentId is invalid') })()
+  const parentId = isSafeParentId(body.parentId) ? body.parentId : (() => { throw new PluginApiError('invalid_value', 'parentId is invalid') })()
   const index = body.index
   if (index !== undefined && (typeof index !== 'number' || !Number.isInteger(index) || index < 0))
     throw new PluginApiError('invalid_value', 'index must be a non-negative integer')
   const doc = ctx.doc()
-  const kindOf = (id: string) => doc.nodes[id]?.kind
-  const targetChildren = doc.nodes[parentId]?.children ?? doc.pages.find(page => page.id === parentId)?.children
+  const kindOf = (id: string) => Object.hasOwn(doc.nodes, id) ? doc.nodes[id].kind : undefined
+  const targetParentNode = Object.hasOwn(doc.nodes, parentId) ? doc.nodes[parentId] : undefined
+  const targetPage = doc.pages.find(page => page.id === parentId)
+  if (!targetParentNode && !targetPage) {
+    throw new PluginApiError('not_found', 'Group parent does not exist')
+  }
+  const targetChildren = targetParentNode?.children ?? targetPage?.children
   if (typeof index === 'number' && targetChildren !== undefined && index > targetChildren.length) {
     throw new PluginApiError('invalid_value', 'group index exceeds the current sibling count')
   }
@@ -398,7 +455,7 @@ export function runFigmaPluginGroupOp(
   const emptiedSourceOps = (): AutomationOp[] => {
     const selectedSet = new Set(selected)
     const topSelected = [...selectedSet].filter(id => {
-      for (let at = parentIndex.get(id); at && doc.nodes[at]; at = parentIndex.get(at)) {
+      for (let at = parentIndex.get(id); at && Object.hasOwn(doc.nodes, at); at = parentIndex.get(at)) {
         if (selectedSet.has(at)) return false
       }
       return true

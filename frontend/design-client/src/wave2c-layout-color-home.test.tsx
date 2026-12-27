@@ -554,7 +554,7 @@ describe('#2160 & #1891 — Eyedropper live drag/wide-gamut & color picker parit
     })
     expect(inlineChanges.some(([, op]) => op === 0.8)).toBe(true)
 
-    // 3. Figma Page Inspector exposes Color Profile entry when selection is empty
+    // 3. Figma Page Inspector keeps Color Profile out of the default empty-selection stack (#8101)
     const openColors = vi.fn()
     ed.select([])
     await act(async () => {
@@ -564,12 +564,8 @@ describe('#2160 & #1891 — Eyedropper live drag/wide-gamut & color picker parit
         </PendingEditContext.Provider>,
       )
     })
-    const colorProfileSection = mount.querySelector('[data-property-section="color-profile"]')
-    expect(colorProfileSection).not.toBeNull()
-    await act(async () => {
-      colorProfileSection!.querySelector<HTMLButtonElement>('button')!.click()
-    })
-    expect(openColors).toHaveBeenCalledOnce()
+    expect(mount.querySelector('[data-property-section="color-profile"]')).toBeNull()
+    expect(mount.querySelector('[data-property-section="page"]')).not.toBeNull()
   })
 })
 
@@ -904,6 +900,11 @@ describe('#2161 — LocalHome, SketchComponentsView external libs, Floating C In
       searchToggle.click()
       for (let i = 0; i < 10; i++) await Promise.resolve()
     })
+    expect(mount.querySelector('[data-testid="figma-layer-type-filters"]')).toBeNull()
+    await act(async () => {
+      mount.querySelector<HTMLButtonElement>('.windows-find-bar button[aria-expanded]')!.click()
+      for (let i = 0; i < 10; i++) await Promise.resolve()
+    })
     const filterGroup = mount.querySelector('[data-testid="figma-layer-type-filters"]')!
     expect(filterGroup).not.toBeNull()
     const textChip = filterGroup.querySelector<HTMLButtonElement>('[data-layer-filter="text"]')!
@@ -1035,9 +1036,12 @@ describe('#1927 — Unified 4-state image fill, 7 adjustment sliders in ColorPic
     await act(async () => {
       insertTrigger.click()
     })
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('[data-insert-submenu="libraries"]')!.click()
+    })
 
     const beforeGen = placeImagePickerGeneration()
-    const placeItem = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(b => /批量置入图片|Place images/.test(b.textContent || ''))!
+    const placeItem = [...document.querySelectorAll<HTMLButtonElement>('[data-insert-submenu-panel="libraries"] [role="menuitem"]')].find(b => /批量置入图片|Place images/.test(b.textContent || ''))!
     expect(placeItem).not.toBeNull()
     await act(async () => {
       placeItem.click()

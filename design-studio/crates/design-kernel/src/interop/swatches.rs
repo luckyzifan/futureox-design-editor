@@ -394,7 +394,7 @@ pub(super) fn admit(doc: &mut Document) {
             continue;
         };
         let mut resolved_any_adaptable = false;
-        for (slot, path) in slots(node) {
+        for (slot, path) in slots(node, Some(&system.styles)) {
             let receipt = format!("sketchSwatchID.{slot}");
             let Some(key) = bindings
                 .get(&receipt)
@@ -442,6 +442,9 @@ pub(super) fn admit(doc: &mut Document) {
                     && node.fills[0].kind == "solid"
                     && node.fills[0].color == prev_run_color
                     && !node.bindings.contains_key("fills.0.color")
+                    && (node.sketch_layer_style_overridden || !node.style_refs.contains_key("fills"))
+                    && (node.sketch_text_style_overridden
+                        || !node.style_refs.contains_key("textStyle"))
                 {
                     node.fills[0].color = swatch.to_owned();
                     node.bindings.insert("fills.0.color".into(), key.clone());
@@ -575,7 +578,10 @@ fn paint_slots(
     }
 }
 
-fn slots(node: &Node) -> Vec<(String, String)> {
+fn slots(
+    node: &Node,
+    styles: Option<&BTreeMap<String, crate::design_system::SharedStyle>>,
+) -> Vec<(String, String)> {
     let mut slots = Vec::new();
     if node.sketch_layer_style_overridden || !node.style_refs.contains_key("fills") {
         for (i, paint) in node.fills.iter().enumerate().take(16) {
@@ -587,7 +593,16 @@ fn slots(node: &Node) -> Vec<(String, String)> {
             );
         }
     }
-    if !node.style_refs.contains_key("strokes") {
+    let layer_style_owns_strokes = !node.sketch_layer_style_overridden
+        && node.style_refs.get("fills").is_some_and(|id| {
+            styles
+                .and_then(|map| map.get(id))
+                .is_some_and(|shared| !shared.strokes.is_empty())
+        });
+    if node.instance.is_none()
+        && !node.style_refs.contains_key("strokes")
+        && !layer_style_owns_strokes
+    {
         for (i, stroke) in node.strokes.iter().enumerate().take(16) {
             paint_slots(
                 &mut slots,
@@ -685,7 +700,7 @@ pub(super) fn link_layer(doc: &Document, node: &Node, layer: &mut Map<String, Va
         return;
     };
     let settings = doc.color_management.unwrap_or_default();
-    for (slot, path) in slots(node) {
+    for (slot, path) in slots(node, Some(&system.styles)) {
         let Some(key) = node.bindings.get(&path) else {
             continue;
         };

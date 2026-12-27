@@ -9,7 +9,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { apply, bounds, boxPoints, scene } from './geometry'
 import { geometry_json } from './generated/design-kernel/design_kernel'
-import { blank, node, paint, stroke, uid, type DesignDocument, type DesignNode } from './model'
+import { blank, defaultLayout, node, paint, stroke, uid, type DesignDocument, type DesignNode } from './model'
 import { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import { creationToolStaysArmed, createShapeSeed } from './shape-creation'
@@ -662,6 +662,10 @@ describe('#4648 WCAG contrast backdrop compositing, compact sRGB picker, and sin
         </PendingEditContext.Provider>,
       )
     })
+    expect(document.body.querySelector('.property-color-contrast')).toBeNull()
+    const contrastToggle = document.body.querySelector<HTMLButtonElement>('[data-testid="color-contrast-toggle"]')!
+    expect(contrastToggle.getAttribute('aria-pressed')).toBe('false')
+    await act(async () => { contrastToggle.click() })
     const contrastEl = document.body.querySelector<HTMLElement>('.property-color-contrast')!
     expect(contrastEl).not.toBeNull()
     expect(contrastEl.dataset.grade).toBe('aaa')
@@ -683,6 +687,8 @@ describe('#4648 WCAG contrast backdrop compositing, compact sRGB picker, and sin
         </PendingEditContext.Provider>,
       )
     })
+    const failToggle = document.body.querySelector<HTMLButtonElement>('[data-testid="color-contrast-toggle"]')!
+    await act(async () => { failToggle.click() })
     const failEl = document.body.querySelector<HTMLElement>('.property-color-contrast')!
     expect(failEl.dataset.grade).toBe('fail')
     expect(failEl.textContent).toContain('Below AA')
@@ -750,10 +756,13 @@ describe('#4649 Figma Inspector, Selection colors, Min/Max, Text resizing, Left 
   test('MultiSelectionLayoutControls uses compact Min W / Min H / Max W / Max H captions with full accessible labels', async () => {
     interfacePreference.set({ uiMode: 'figma', locale: 'en' })
     const doc = blank('MinMax')
+    const stack = node('frame', 0, 0, 240, 120)
+    stack.layout = { ...defaultLayout(), mode: 'horizontal', gap: 12 }
     const a = node('rectangle', 0, 0, 80, 40)
     const b = node('rectangle', 100, 0, 80, 40)
-    doc.nodes = { [a.id]: a, [b.id]: b }
-    doc.pages[0].children = [a.id, b.id]
+    stack.children = [a.id, b.id]
+    doc.nodes = { [stack.id]: stack, [a.id]: a, [b.id]: b }
+    doc.pages[0].children = [stack.id]
     const ed = makeEditor(doc)
     ed.select([a.id, b.id])
 
@@ -770,7 +779,7 @@ describe('#4649 Figma Inspector, Selection colors, Min/Max, Text resizing, Left 
     expect(mount.querySelector('input[aria-label="Maximum height"]')).not.toBeNull()
   })
 
-  test('TextSizingControls uses wide figma-text-sizing-field and left sidebar CSS fits Layers/Components + icons cleanly', async () => {
+  test('TextSizingControls uses segmented figma-text-sizing-field and left sidebar CSS fits Layers/Components + icons cleanly', async () => {
     interfacePreference.set({ uiMode: 'figma', locale: 'en' })
     const doc = blank('TextResize')
     const t = node('text', 0, 0, 120, 32); t.text = 'Hello'
@@ -780,10 +789,13 @@ describe('#4649 Figma Inspector, Selection colors, Min/Max, Text resizing, Left 
     await act(async () => {
       root.render(<PendingEditContext.Provider value={ed}><TextSizingControls editor={ed} nodes={[t]} /></PendingEditContext.Provider>)
     })
-    expect(mount.querySelector('.figma-text-sizing-field')).not.toBeNull()
+    const segmented = mount.querySelector('.figma-text-sizing-field.figma-text-sizing-segmented')
+    expect(segmented).not.toBeNull()
+    expect(segmented?.getAttribute('role')).toBe('radiogroup')
+    expect(segmented?.querySelectorAll('button[role="radio"]')).toHaveLength(3)
     const css = readCss('figma-editor-workspace.css')
-    expect(css).toContain('.editor-shell[data-ui-mode="figma"] .inspector .figma-text-sizing-field > .menu-select-trigger')
-    expect(css).toContain('min-width: 112px')
+    expect(css).toContain('.editor-shell[data-ui-mode="figma"] .inspector .figma-text-sizing-segmented > button')
+    expect(css).toContain('grid-template-columns: repeat(3, minmax(0, 1fr))')
     expect(css).toContain('.editor-shell[data-ui-mode="figma"] .layer-heading > .sketch-section-jump')
   })
 

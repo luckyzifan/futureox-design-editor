@@ -50,21 +50,57 @@ impl Reader<'_> {
         self.at = end;
         Ok(u32::from_le_bytes(bytes.try_into().unwrap()))
     }
-    fn scalar(&mut self) -> Result<f64, String> {
+    fn scalar(&mut self, context: &'static str) -> Result<f64, String> {
         let value = f32::from_bits(self.word()?) as f64;
         if !value.is_finite() {
-            Err("Nonfinite FIG coordinate".into())
+            let kind = if value.is_nan() { "NaN" } else { "Infinity" };
+            Err(format!("Nonfinite FIG coordinate ({kind}) in {context}"))
         } else {
             Ok(value)
         }
     }
-    fn point(&mut self, sx: f64, sy: f64) -> Result<Point, String> {
-        let p = Point::new(self.scalar()? * sx, self.scalar()? * sy);
+    fn point(&mut self, sx: f64, sy: f64, context: &'static str) -> Result<Point, String> {
+        let p = Point::new(self.scalar(context)? * sx, self.scalar(context)? * sy);
         if !p.finite() || p.x.abs() > 1e7 || p.y.abs() > 1e7 {
             Err("FIG coordinate exceeds geometry allowance".into())
         } else {
             Ok(p)
         }
+    }
+}
+
+pub(crate) fn is_nonfinite_coordinate_error(err: &str) -> bool {
+    err.starts_with("Nonfinite FIG coordinate")
+}
+
+fn sanitize_fig_object_type(object_type: &str) -> &str {
+    if !object_type.is_empty()
+        && object_type.len() <= 32
+        && object_type
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+    {
+        object_type
+    } else {
+        "UNKNOWN"
+    }
+}
+
+/// Format a strictly content-free, diagnosable refusal for non-finite FIG
+/// coordinates, naming only the schema object type, field, and coordinate kind.
+pub(crate) fn format_nonfinite_error(object_type: &str, field: &str, err: &str) -> String {
+    let safe_type = sanitize_fig_object_type(object_type);
+    let detail = err
+        .strip_prefix("Nonfinite FIG coordinate")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match detail {
+        Some(detail) => format!(
+            "Nonfinite FIG coordinate: objectType={safe_type} field={field} {detail}; re-export or flatten the offending vector in Figma before importing"
+        ),
+        None => format!(
+            "Nonfinite FIG coordinate: objectType={safe_type} field={field}; re-export or flatten the offending vector in Figma before importing"
+        ),
     }
 }
 #[derive(Serialize)]
@@ -1548,7 +1584,7 @@ fn decode_network_geometry(
     let mut region_windings = Vec::with_capacity(nr);
     for i in 0..nv {
         vertex_styles.push(reader.word()?);
-        let p = reader.point(sx, sy)?;
+        let p = reader.point(sx, sy, "vectorNetworkBlob vertex coordinate")?;
         network.vertices.push(Vertex {
             id: indexed_id(b'v', i),
             x: p.x,
@@ -1559,9 +1595,9 @@ fn decode_network_geometry(
     for i in 0..ne {
         let _style = reader.word()?;
         let a = reader.word()? as usize;
-        let ta = reader.point(sx, sy)?;
+        let ta = reader.point(sx, sy, "vectorNetworkBlob edge tangent")?;
         let b = reader.word()? as usize;
-        let tb = reader.point(sx, sy)?;
+        let tb = reader.point(sx, sy, "vectorNetworkBlob edge tangent")?;
         if a >= nv || b >= nv {
             return Err("FIG segment endpoint is missing".into());
         }
@@ -1733,14 +1769,17 @@ pub fn decode_commands(bytes: &[u8]) -> Result<Path, String> {
             }
             1 => {
                 open = true;
-                Command::Move(reader.point(1., 1.)?)
+                Command::Move(reader.point(1., 1., "commandsBlob move command")?)
             }
-            2 if open => Command::Line(reader.point(1., 1.)?),
-            3 if open => Command::Quad(reader.point(1., 1.)?, reader.point(1., 1.)?),
+            2 if open => Command::Line(reader.point(1., 1., "commandsBlob line command")?),
+            3 if open => Command::Quad(
+                reader.point(1., 1., "commandsBlob quad command")?,
+                reader.point(1., 1., "commandsBlob quad command")?,
+            ),
             4 if open => Command::Cubic(
-                reader.point(1., 1.)?,
-                reader.point(1., 1.)?,
-                reader.point(1., 1.)?,
+                reader.point(1., 1., "commandsBlob cubic command")?,
+                reader.point(1., 1., "commandsBlob cubic command")?,
+                reader.point(1., 1., "commandsBlob cubic command")?,
             ),
             _ => return Err("Invalid FIG path opcode or contour sequence".into()),
         };
@@ -1770,13 +1809,16 @@ pub fn decode_fill_commands(bytes: &[u8]) -> Result<Path, String> {
         reader.at += 1;
         let command = match op {
             0 if open => Command::Close,
-            1 => Command::Move(reader.point(1., 1.)?),
-            2 if open => Command::Line(reader.point(1., 1.)?),
-            3 if open => Command::Quad(reader.point(1., 1.)?, reader.point(1., 1.)?),
+            1 => Command::Move(reader.point(1., 1., "commandsBlob move command")?),
+            2 if open => Command::Line(reader.point(1., 1., "commandsBlob line command")?),
+            3 if open => Command::Quad(
+                reader.point(1., 1., "commandsBlob quad command")?,
+                reader.point(1., 1., "commandsBlob quad command")?,
+            ),
             4 if open => Command::Cubic(
-                reader.point(1., 1.)?,
-                reader.point(1., 1.)?,
-                reader.point(1., 1.)?,
+                reader.point(1., 1., "commandsBlob cubic command")?,
+                reader.point(1., 1., "commandsBlob cubic command")?,
+                reader.point(1., 1., "commandsBlob cubic command")?,
             ),
             _ => return Err("Invalid FIG path opcode or contour sequence".into()),
         };

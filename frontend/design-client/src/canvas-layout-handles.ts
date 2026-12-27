@@ -28,43 +28,45 @@ export type GridCellSnapResult={
   empty:boolean
 }
 function clampTrackSize(track:GridTrack,size:number):number{
-  let result=size
-  if(track.min!==undefined)result=Math.max(track.min,result)
-  if(track.max!==undefined)result=Math.min(track.max,result)
+  let result=Number.isFinite(size)?size:0
+  if(track.min!==undefined&&Number.isFinite(track.min))result=Math.max(track.min,result)
+  if(track.max!==undefined&&Number.isFinite(track.max))result=Math.min(track.max,result)
   return result
 }
+const MAX_GRID_COLS=64
+const MAX_GRID_ROWS=256
 function resolveTrackSizes(tracks:readonly GridTrack[]|undefined,count:number,innerSize:number,gap:number):number[]{
-  const n=Math.max(1,count)
+  const n=Math.max(1,Math.min(MAX_GRID_ROWS,Number.isFinite(count)?Math.floor(count):1))
   const list:GridTrack[]=Array.from({length:n},(_,i)=>tracks?.[i]??{mode:'flex',value:1})
-  const totalGap=Math.max(0,n-1)*Math.max(0,gap)
-  const avail=Math.max(0,innerSize-totalGap)
+  const safeGap=Number.isFinite(gap)?Math.max(0,gap):0
+  const safeInner=Number.isFinite(innerSize)?innerSize:0
+  const totalGap=Math.max(0,n-1)*safeGap
+  const avail=Math.max(0,safeInner-totalGap)
   const sizes=new Array<number>(n).fill(0)
   const flexIndices:number[]=[]
   let nonFlexSum=0
   for(let i=0;i<n;i++){
     const t=list[i]
     if(t.mode==='fixed'){
-      const v=clampTrackSize(t,Math.max(0,t.value))
+      const v=clampTrackSize(t,Math.max(0,Number.isFinite(t.value)?t.value:0))
       sizes[i]=v
       nonFlexSum+=v
     }else{
       flexIndices.push(i)
     }
   }
+  const flexWeight=(t:GridTrack)=>t.mode==='flex'?(Number.isFinite(t.value)?Math.max(0.01,t.value):1):1
   let remaining=avail-nonFlexSum
   let active=[...flexIndices]
   while(active.length>0){
-    const weightSum=active.reduce((sum,i)=>{
-      const t=list[i]
-      return sum+(t.mode==='flex'?Math.max(0.01,t.value):1)
-    },0)
+    const weightSum=active.reduce((sum,i)=>sum+flexWeight(list[i]),0)
     if(weightSum<=0)break
     const unit=Math.max(0,remaining)/weightSum
     let violation=0
     let anyViolated=false
     for(const i of active){
       const t=list[i]
-      const w=t.mode==='flex'?Math.max(0.01,t.value):1
+      const w=flexWeight(t)
       const candidate=unit*w
       const clamped=clampTrackSize(t,candidate)
       if(Math.abs(clamped-candidate)>1e-9){
@@ -75,7 +77,7 @@ function resolveTrackSizes(tracks:readonly GridTrack[]|undefined,count:number,in
     if(!anyViolated){
       for(const i of active){
         const t=list[i]
-        const w=t.mode==='flex'?Math.max(0.01,t.value):1
+        const w=flexWeight(t)
         sizes[i]=clampTrackSize(t,unit*w)
       }
       break
@@ -85,7 +87,7 @@ function resolveTrackSizes(tracks:readonly GridTrack[]|undefined,count:number,in
     let froze=false
     for(const i of active){
       const t=list[i]
-      const w=t.mode==='flex'?Math.max(0.01,t.value):1
+      const w=flexWeight(t)
       const candidate=unit*w
       const clamped=clampTrackSize(t,candidate)
       const shouldFreeze=freezeMin?(clamped>candidate+1e-9):(clamped<candidate-1e-9)
@@ -100,14 +102,14 @@ function resolveTrackSizes(tracks:readonly GridTrack[]|undefined,count:number,in
     if(!froze){
       for(const i of active){
         const t=list[i]
-        const w=t.mode==='flex'?Math.max(0.01,t.value):1
+        const w=flexWeight(t)
         sizes[i]=clampTrackSize(t,unit*w)
       }
       break
     }
     active=nextActive
   }
-  return sizes.map(s=>Math.max(1,s))
+  return sizes.map(s=>Math.max(1,Number.isFinite(s)?s:1))
 }
 export function computeGridOccupancy(
   doc:DesignDocument,
@@ -116,7 +118,7 @@ export function computeGridOccupancy(
 ):{occupied:boolean[][];rows:number;cols:number}{
   const n=doc.nodes[id],l=n?.layout
   if(!n||!l||l.mode!=='grid')return {occupied:[],rows:0,cols:0}
-  const cols=Math.max(1,l.columns)
+  const cols=Math.max(1,Math.min(MAX_GRID_COLS,Number.isFinite(l.columns)?Math.floor(l.columns):1))
   const visibleChildren=n.children
     .filter(cid=>cid!==excludeChildId)
     .map(cid=>doc.nodes[cid])
@@ -125,16 +127,19 @@ export function computeGridOccupancy(
   const ordered=reverses?[...visibleChildren].reverse():visibleChildren
   const occupied:boolean[][]=[]
   const ensureRows=(need:number)=>{
-    while(occupied.length<need)occupied.push(new Array<boolean>(cols).fill(false))
+    const capped=Math.min(MAX_GRID_ROWS,Math.max(0,Number.isFinite(need)?Math.floor(need):0))
+    while(occupied.length<capped)occupied.push(new Array<boolean>(cols).fill(false))
   }
   const mark=(row:number,col:number,rowSpan:number,colSpan:number)=>{
-    ensureRows(row+rowSpan)
-    for(let r=row;r<row+rowSpan;r++){
+    if(row<0||row>=MAX_GRID_ROWS)return
+    const rowEnd=Math.min(MAX_GRID_ROWS,row+rowSpan)
+    ensureRows(rowEnd)
+    for(let r=row;r<rowEnd;r++){
       for(let c=col;c<Math.min(cols,col+colSpan);c++)occupied[r][c]=true
     }
   }
   const isFree=(row:number,col:number,rowSpan:number,colSpan:number)=>{
-    if(col+colSpan>cols)return false
+    if(row<0||row>=MAX_GRID_ROWS||row+rowSpan>MAX_GRID_ROWS||col<0||col+colSpan>cols)return false
     ensureRows(row+rowSpan)
     for(let r=row;r<row+rowSpan;r++){
       for(let c=col;c<col+colSpan;c++){
@@ -143,26 +148,28 @@ export function computeGridOccupancy(
     }
     return true
   }
+  const safeSpan=(raw:number|undefined,limit:number)=>Math.max(1,Math.min(limit,typeof raw==='number'&&Number.isFinite(raw)?Math.floor(raw):1))
+  const safeStart=(raw:number,limit:number)=>Math.max(0,Math.min(limit,(Number.isFinite(raw)?Math.floor(raw):1)-1))
   // Exact 3-pass CSS Grid placement matching Rust grid_solver.rs (#4946).
   // Pass 1: definite row + column placement.
   for(const child of ordered){
     const s=child.sizing
     if(s?.columnStart===undefined||s?.rowStart===undefined)continue
-    const span=Math.max(1,Math.min(cols,s.columnSpan??1))
-    const rowSpan=Math.max(1,s.rowSpan??1)
-    const c=Math.max(0,Math.min(cols-span,s.columnStart-1))
-    const r=Math.max(0,s.rowStart-1)
+    const span=safeSpan(s.columnSpan,cols)
+    const rowSpan=safeSpan(s.rowSpan,MAX_GRID_ROWS)
+    const c=safeStart(s.columnStart,cols-span)
+    const r=safeStart(s.rowStart,MAX_GRID_ROWS-1)
     mark(r,c,rowSpan,span)
   }
   // Pass 2: definite row only — never drop when target row is full; spill to next free row.
   for(const child of ordered){
     const s=child.sizing
     if(s?.columnStart!==undefined||s?.rowStart===undefined)continue
-    const span=Math.max(1,Math.min(cols,s.columnSpan??1))
-    const rowSpan=Math.max(1,s.rowSpan??1)
-    let r=Math.max(0,s.rowStart-1)
+    const span=safeSpan(s.columnSpan,cols)
+    const rowSpan=safeSpan(s.rowSpan,MAX_GRID_ROWS)
+    let r=safeStart(s.rowStart,MAX_GRID_ROWS-1)
     let placed=false
-    for(let guard=0;guard<256&&!placed;guard++){
+    for(let guard=0;guard<MAX_GRID_ROWS&&r<MAX_GRID_ROWS&&!placed;guard++){
       for(let c=0;c+span<=cols;c++){
         if(isFree(r,c,rowSpan,span)){mark(r,c,rowSpan,span);placed=true;break}
       }
@@ -174,19 +181,22 @@ export function computeGridOccupancy(
   for(const child of ordered){
     const s=child.sizing
     if(s?.rowStart!==undefined)continue
-    const span=Math.max(1,Math.min(cols,s?.columnSpan??1))
-    const rowSpan=Math.max(1,s?.rowSpan??1)
+    const span=safeSpan(s?.columnSpan,cols)
+    const rowSpan=safeSpan(s?.rowSpan,MAX_GRID_ROWS)
     if(s?.columnStart!==undefined){
-      const c=Math.max(0,Math.min(cols-span,s.columnStart-1))
+      const c=safeStart(s.columnStart,cols-span)
       let r=Math.floor(cursor/cols)+(cursor%cols>c?1:0)
-      while(!isFree(r,c,rowSpan,span)&&r<256)r++
-      mark(r,c,rowSpan,span)
-      cursor=r*cols+c+span
+      while(!isFree(r,c,rowSpan,span)&&r<MAX_GRID_ROWS)r++
+      if(r<MAX_GRID_ROWS){
+        mark(r,c,rowSpan,span)
+        cursor=r*cols+c+span
+      }
       continue
     }
     let guard=0
     while(guard++<4096){
       const r=Math.floor(cursor/cols),c=cursor%cols
+      if(r>=MAX_GRID_ROWS)break
       if(isFree(r,c,rowSpan,span)){
         mark(r,c,rowSpan,span)
         cursor+=span
@@ -195,7 +205,7 @@ export function computeGridOccupancy(
       cursor++
     }
   }
-  const rows=Math.max(1,l.gridRows?.length??0,occupied.length,Math.ceil(Math.max(1,visibleChildren.length)/cols))
+  const rows=Math.min(MAX_GRID_ROWS,Math.max(1,Math.min(MAX_GRID_COLS,l.gridRows?.length??0),occupied.length,Math.ceil(Math.max(1,visibleChildren.length)/cols)))
   ensureRows(rows)
   return {occupied,rows,cols}
 }
@@ -283,17 +293,20 @@ export function snapPointToGridCell(
   worldPoint:Point,
   options?:{excludeChildId?:string;columnSpan?:number;rowSpan?:number},
 ):GridCellSnapResult|null{
+  if(!Number.isFinite(worldPoint.x)||!Number.isFinite(worldPoint.y))return null
   const grid=doc.nodes[gridId]
   if(!grid||grid.layout?.mode!=='grid')return null
   const matrix=worldMatrix(doc,gridId)
   const det=matrix[0]*matrix[3]-matrix[1]*matrix[2]
   if(!Number.isFinite(det)||Math.abs(det)<1e-9)return null
   const local=apply(inverse(matrix),worldPoint)
-  if(local.x<0||local.y<0||local.x>grid.width||local.y>grid.height)return null
+  if(!Number.isFinite(local.x)||!Number.isFinite(local.y)||local.x<0||local.y<0||local.x>grid.width||local.y>grid.height)return null
   const overlay=gridLayoutOverlay(doc,gridId,{excludeChildId:options?.excludeChildId})
   if(!overlay||!overlay.cells.length)return null
-  const colSpan=Math.max(1,Math.min(overlay.columns,options?.columnSpan??1))
-  const rowSpan=Math.max(1,Math.min(overlay.rows,options?.rowSpan??1))
+  const rawColSpan=options?.columnSpan!==undefined&&Number.isFinite(options.columnSpan)?Math.floor(options.columnSpan):1
+  const rawRowSpan=options?.rowSpan!==undefined&&Number.isFinite(options.rowSpan)?Math.floor(options.rowSpan):1
+  const colSpan=Math.max(1,Math.min(overlay.columns,rawColSpan))
+  const rowSpan=Math.max(1,Math.min(overlay.rows,rawRowSpan))
   let bestCol=0
   let bestColDist=Infinity
   for(let c=0;c<overlay.columns;c++){
@@ -348,8 +361,8 @@ export function resizeGridTrack(
     const rawSize=trackSizes[i]
     return {mode:'fixed',value:Math.max(16,Math.round(Number.isFinite(rawSize)?rawSize:100))}
   })
-  const minTrackPx=(t:GridTrack)=>Math.max(16,t.min??16)
-  const maxTrackPx=(t:GridTrack)=>t.max??1e5
+  const minTrackPx=(t:GridTrack)=>Math.max(16,t.min!==undefined&&Number.isFinite(t.min)?t.min:16)
+  const maxTrackPx=(t:GridTrack)=>t.max!==undefined&&Number.isFinite(t.max)?Math.max(16,t.max):1e5
   const step=options?.stepPx&&Number.isFinite(options.stepPx)&&options.stepPx>0?options.stepPx:1
   const snap=(v:number)=>Math.round(v/step)*step
   const hasAdjacent=index+1<count
@@ -357,8 +370,8 @@ export function resizeGridTrack(
   const t1=hasAdjacent?current[index+1]:undefined
   const raw0=trackSizes[index]
   const raw1=hasAdjacent?trackSizes[index+1]:0
-  const s0=Number.isFinite(raw0)?raw0:100
-  const s1=hasAdjacent?(Number.isFinite(raw1)?raw1:100):0
+  const s0=Number.isFinite(raw0)&&raw0>0?raw0:100
+  const s1=hasAdjacent?(Number.isFinite(raw1)&&raw1>0?raw1:100):0
 
   if(options?.preserveFr!==false&&hasAdjacent&&t0.mode==='flex'&&t1?.mode==='flex'){
     const totalPx=Math.max(32,s0+s1)
@@ -368,8 +381,11 @@ export function resizeGridTrack(
     const lo0=Math.min(hi0,Math.max(min0,totalPx-maxTrackPx(t1)))
     const next0Px=Math.max(lo0,Math.min(hi0,s0+deltaPx))
     const next1Px=Math.max(min1,Math.min(maxTrackPx(t1),totalPx-next0Px))
-    const totalFr=t0.value+t1.value
-    const fr0=Math.max(0.01,Math.round(totalFr*(next0Px/(next0Px+next1Px))*100)/100)
+    const v0=Number.isFinite(t0.value)&&t0.value>0?t0.value:1
+    const v1=Number.isFinite(t1.value)&&t1.value>0?t1.value:1
+    const totalFr=v0+v1
+    const denom=Math.max(1,next0Px+next1Px)
+    const fr0=Math.max(0.01,Math.round(totalFr*(next0Px/denom)*100)/100)
     const fr1=Math.max(0.01,Math.round((totalFr-fr0)*100)/100)
     current[index]={...t0,mode:'flex',value:fr0}
     current[index+1]={...t1,mode:'flex',value:fr1}
@@ -429,9 +445,12 @@ export function mutateGridTrackCount(
 }
 export function updateGridChildSpan(sizing:Sizing|undefined,axis:'col'|'row',delta:1|-1,maxSpan:number):Sizing{
   const base={...defaultSizing(),...sizing}
-  const cap=Math.max(1,Math.min(64,maxSpan))
-  if(axis==='col')base.columnSpan=Math.max(1,Math.min(cap,base.columnSpan+delta))
-  else base.rowSpan=Math.max(1,Math.min(cap,base.rowSpan+delta))
+  const safeDelta=delta===1||delta===-1?delta:0
+  const cap=Number.isFinite(maxSpan)?Math.max(1,Math.min(64,Math.floor(maxSpan))):1
+  const curCol=Number.isFinite(base.columnSpan)?Math.floor(base.columnSpan):1
+  const curRow=Number.isFinite(base.rowSpan)?Math.floor(base.rowSpan):1
+  if(axis==='col')base.columnSpan=Math.max(1,Math.min(cap,curCol+safeDelta))
+  else base.rowSpan=Math.max(1,Math.min(cap,curRow+safeDelta))
   return base
 }
 export function setGridChildSpan(sizing:Sizing|undefined,axis:'col'|'row',span:number):Sizing{
@@ -442,8 +461,10 @@ export function setGridChildSpan(sizing:Sizing|undefined,axis:'col'|'row',span:n
   return base
 }
 function gridTrackCount(layout:AutoLayout,axis:'col'|'row',currentRows:number):number{
-  if(axis==='col')return Math.max(1,Math.min(64,Math.max(layout.columns,layout.gridColumns?.length??0)))
-  return Math.max(1,Math.min(64,Math.max(currentRows,layout.gridRows?.length??0)))
+  const safeCols=Number.isFinite(layout.columns)?Math.floor(layout.columns):1
+  const safeRows=Number.isFinite(currentRows)?Math.floor(currentRows):1
+  if(axis==='col')return Math.max(1,Math.min(64,Math.max(safeCols,layout.gridColumns?.length??0)))
+  return Math.max(1,Math.min(64,Math.max(safeRows,layout.gridRows?.length??0)))
 }
 function defaultGridTrack(layout:AutoLayout,axis:'col'|'row'):GridTrack{
   if(axis==='col'||layout.fillRows)return {mode:'flex',value:1}
@@ -464,17 +485,21 @@ export function formatGridTrackPill(track:GridTrack|undefined):string{
   return track.mode==='fixed'?`${rounded}px`:`${rounded}fr`
 }
 export function cycleGridTrack(layout:AutoLayout,axis:'col'|'row',index:number,currentRows:number,trackSizes:readonly number[]=[]):AutoLayout{
+  if(!Number.isInteger(index))return {...layout}
   const count=gridTrackCount(layout,axis,currentRows)
   if(index<0||index>=count)return {...layout}
   const tracks=materializeGridTracks(layout,axis,currentRows)
   const current=tracks[index]
-  const limits={...(current.min!==undefined?{min:current.min}:{}),...(current.max!==undefined?{max:current.max}:{})}
+  const minLimit=current.min!==undefined&&Number.isFinite(current.min)?current.min:undefined
+  const maxLimit=current.max!==undefined&&Number.isFinite(current.max)?current.max:undefined
+  const limits={...(minLimit!==undefined?{min:minLimit}:{}),...(maxLimit!==undefined?{max:maxLimit}:{})}
   if(current.mode==='fixed')tracks[index]={mode:'flex',value:1,...limits}
   else if(current.mode==='flex')tracks[index]={mode:'hug',...limits}
   else {
-    let value=Math.max(16,Math.round(trackSizes[index]??100))
-    if(current.max!==undefined)value=Math.min(value,current.max)
-    if(current.min!==undefined)value=Math.max(value,current.min)
+    const measured=trackSizes[index]
+    let value=Math.max(16,Math.round(typeof measured==='number'&&Number.isFinite(measured)?measured:100))
+    if(maxLimit!==undefined)value=Math.min(value,maxLimit)
+    if(minLimit!==undefined)value=Math.max(value,minLimit)
     tracks[index]={mode:'fixed',value,...limits}
   }
   const next={...layout}
@@ -490,7 +515,7 @@ export function remapGridChildSizingForTrackEdit(
   index:number,
   nextTrackCount:number,
 ):Sizing|undefined{
-  if(!sizing||sizing.absolute)return undefined
+  if(!sizing||sizing.absolute||!Number.isInteger(index)||!Number.isFinite(nextTrackCount))return undefined
   const safeCount=Math.max(1,Math.min(64,Math.round(nextTrackCount)))
   const slot=index+1
   const startKey=axis==='col'?'columnStart':'rowStart'
@@ -536,6 +561,7 @@ export function applyGridTrackEdit(
   index:number,
   currentRows:number,
 ):boolean{
+  if(!Number.isInteger(index))return false
   const target=doc.nodes[gridId]
   const layout=target?.layout
   if(!target||!layout||layout.mode!=='grid')return false
@@ -556,6 +582,7 @@ export function applyGridTrackEdit(
 }
 /** Insert one default track at `index` (0..count), preserving every other track. */
 export function insertGridTrack(layout:AutoLayout,axis:'col'|'row',index:number,currentRows:number):AutoLayout{
+  if(!Number.isInteger(index))return {...layout}
   const count=gridTrackCount(layout,axis,currentRows)
   if(count>=64||index<0||index>count)return {...layout}
   const tracks=materializeGridTracks(layout,axis,currentRows)
@@ -569,6 +596,7 @@ export function insertGridTrack(layout:AutoLayout,axis:'col'|'row',index:number,
 }
 /** Remove the track at `index` while keeping the grid at one or more tracks. */
 export function removeGridTrack(layout:AutoLayout,axis:'col'|'row',index:number,currentRows:number):AutoLayout{
+  if(!Number.isInteger(index))return {...layout}
   const count=gridTrackCount(layout,axis,currentRows)
   if(count<=1||index<0||index>=count)return {...layout}
   const tracks=materializeGridTracks(layout,axis,currentRows)

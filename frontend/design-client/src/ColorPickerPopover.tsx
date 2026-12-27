@@ -52,6 +52,7 @@ import { assetLink, editLibrary } from './sketch-library-links'
 import { rememberColorVariableForNode, rememberLastColorVariable } from './last-color-variable'
 import { colorCopyValueFormats, formatColorCopyValue, readLastColorCopyFormat, rememberColorCopyFormat, writeClipboardText, type ColorCopyValueFormat } from './color-copy-value'
 import { useColorVariableBinding, type ColorVariableBindingTarget } from './color-variable-binding'
+import { ChannelInput, dropperIcon, kindLabel, notationLabel, typeIcon } from './color-picker-controls'
 import {
   combineColorAlpha,
   draftPaintTargetEditable,
@@ -1007,7 +1008,7 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
   const styleNameField = useRef<HTMLInputElement>(null), styleTrigger = useRef<HTMLButtonElement>(null)
   const notationTrigger = useRef<HTMLButtonElement>(null), notationMenu = useRef<HTMLDivElement>(null)
   const [notation, setNotation] = useState<ColorNotation>('HEX')
-  const [contrastEnabled, setContrastEnabled] = useState(() => !isEditableGradient(kind))
+  const [contrastEnabled, setContrastEnabled] = useState(false)
   const [contrastStandard, setContrastStandard] = useState<ContrastStandard>('wcag')
   const [contrastLevel, setContrastLevel] = useState<ContrastLevel>('AA')
   const [contrastCategory, setContrastCategory] = useState<ContrastCategory>('normal')
@@ -1496,7 +1497,11 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
     if (!fixed) return
     update({ color: formatPickerColor(fixed.space, fixed.rgb, depth, fixed.alpha, documentSpace) })
   }
+  const isSketch = uiMode === 'sketch'
   const isMedia = kind === 'image' || kind === 'pattern' || !!isVideo
+  const isGradientKind = !isVideo && (isEditableGradient(kind) || kind === 'mesh')
+  const contrastAvailable = !isSketch && !isMedia && editable && !!parsed && !!backgroundRgb
+  const gradientTitle = en ? 'Gradient' : '渐变'
   const platform = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? 'mac' : 'other'
   const chooseNotation = (next: ColorNotation) => { setCssDraft(null); setHexDraft(null); setNotation(next); setMenu(false) }
   const copyDraftColor = (format: ColorCopyValueFormat) => {
@@ -1620,16 +1625,49 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
       if (activeGesture.current === event.pointerId) activeGesture.current = null
       onGestureEnd?.('cancel', event.pointerId)
     }}>
-    <button type="button" className="property-color-close" aria-label={tr(liveColor ? '关闭颜色编辑' : '取消颜色编辑')}
-      onClick={() => { if (liveColor) onCommit(); else onCancel() }}>×</button>
-    <div className="property-color-tabs" role="tablist" aria-label={tr('颜色来源')} {...panelDrag.dragHandleProps}>
-      <button type="button" role="tab" aria-selected={tab === 'custom'} onClick={() => { setStyleName(null); setTab('custom') }}>{tr('自定义')}</button>
-      <button type="button" role="tab" aria-selected={tab === 'libraries'} onClick={() => { setVariablesOpen(false); setTab('libraries') }}>{uiMode === 'sketch' ? tr('颜色变量') : tr('资料库')}</button>
-    </div>
-    {(tab === 'libraries' || uiMode === 'sketch') && <button ref={styleTrigger} type="button" className="property-color-add" disabled={!canCreateStyle}
-      aria-label={newColorLabel} aria-expanded={canCreateStyle ? namingStyle : undefined}
-      title={liveSolidFill ? newColorLabel : localSourceLabel}
-      onClick={() => setStyleName(value => value === null ? '' : null)}>+</button>}
+    {isSketch ? <>
+      <div className="property-color-sketch-top" data-testid="sketch-color-popover-header" {...panelDrag.dragHandleProps}>
+        {!isMedia && <div className="property-color-droppers">
+          <button type="button" className="property-color-dropper" aria-label={tr('从画布取色')} title={tr('从画布取色')} onClick={() => onSample()}>{dropperIcon()}</button>
+          {onScreenSample && <button type="button" className="property-color-dropper property-color-screen-dropper"
+            aria-label={tr('屏幕取色')} title={tr('跨窗口屏幕取色')} onClick={() => onScreenSample()}>⌖</button>}
+        </div>}
+        {onKind && <div className="property-color-kinds" role="toolbar" aria-label={tr('填充类型')}>
+          <button type="button" title={tr(kindLabel.solid)} aria-label={tr(kindLabel.solid)} aria-pressed={!isVideo && kind === 'solid'} onClick={() => onKind('solid')}>{typeIcon('solid')}</button>
+          <button type="button" title={gradientTitle} aria-label={gradientTitle} aria-pressed={!isVideo && isEditableGradient(kind)} onClick={() => onKind(kind && isEditableGradient(kind) ? kind : 'linear')}>{typeIcon('linear')}</button>
+          <button type="button" title={tr(kindLabel.image)} aria-label={tr(kindLabel.image)} aria-pressed={!isVideo && kind === 'image'} onClick={() => onKind('image')}>{typeIcon('image')}</button>
+        </div>}
+        <button type="button" className="property-color-close" aria-label={tr(liveColor ? '关闭颜色编辑' : '取消颜色编辑')}
+          onClick={() => { if (liveColor) onCommit(); else onCancel() }}>×</button>
+      </div>
+      <div className="property-color-sketch-tabs-row">
+        <div className="property-color-tabs" role="tablist" aria-label={tr('颜色来源')}>
+          <button type="button" role="tab" aria-selected={tab === 'custom'} onClick={() => { setStyleName(null); setTab('custom') }}>{tr('自定义')}</button>
+          <button type="button" role="tab" aria-selected={tab === 'libraries'} onClick={() => { setVariablesOpen(false); setTab('libraries') }}>{tr('颜色变量')}</button>
+        </div>
+        {tab === 'custom' && canBindVariable && <button ref={variableTrigger} type="button" className="property-color-add property-color-variable-trigger"
+          aria-label={tr('变量')} aria-expanded={variablesOpen} title={tr('本地颜色变量')}
+          onClick={() => setVariablesOpen(value => !value)}>{typeIcon('variables')}</button>}
+        <button ref={styleTrigger} type="button" className="property-color-add" disabled={!canCreateStyle}
+          aria-label={newColorLabel} aria-expanded={canCreateStyle ? namingStyle : undefined}
+          title={liveSolidFill ? newColorLabel : localSourceLabel}
+          onClick={() => setStyleName(value => value === null ? '' : null)}>+</button>
+      </div>
+    </> : <>
+      <button type="button" className="property-color-close" aria-label={tr(liveColor ? '关闭颜色编辑' : '取消颜色编辑')}
+        onClick={() => { if (liveColor) onCommit(); else onCancel() }}>×</button>
+      <div className="property-color-tabs" role="tablist" aria-label={tr('颜色来源')} {...panelDrag.dragHandleProps}>
+        <button type="button" role="tab" aria-selected={tab === 'custom'} onClick={() => { setStyleName(null); setTab('custom') }}>{tr('自定义')}</button>
+        <button type="button" role="tab" aria-selected={tab === 'libraries'} onClick={() => { setVariablesOpen(false); setTab('libraries') }}>{tr('资料库')}</button>
+      </div>
+      {tab === 'libraries' ? <button ref={styleTrigger} type="button" className="property-color-add" disabled={!canCreateStyle}
+        aria-label={newColorLabel} aria-expanded={canCreateStyle ? namingStyle : undefined}
+        title={liveSolidFill ? newColorLabel : localSourceLabel}
+        onClick={() => setStyleName(value => value === null ? '' : null)}>+</button>
+        : canBindVariable && <button ref={variableTrigger} type="button" className="property-color-add property-color-variable-trigger"
+          aria-label={tr('变量')} aria-expanded={variablesOpen} title={tr('本地颜色变量')}
+          onClick={() => setVariablesOpen(value => !value)}>{typeIcon('variables')}</button>}
+    </>}
     {(tab === 'libraries' || uiMode === 'sketch') && canCreateStyle && namingStyle && <form
       onKeyDown={event => { if (event.key === 'Enter') event.stopPropagation() }}
       onSubmit={event => { event.preventDefault(); if (validStyleName) onCreateStyle?.(savedName) }}>
@@ -1741,37 +1779,39 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
           onClick={() => { onPreviewSwatch?.(null); update({ color: normalized }) }} style={{ background: swatch }} />
       })}</div> : <p className="muted">{tr('此页还没有纯色')}</p>}
     </div> : <>
-      {(onKind || onBindVariable) && <div className="property-color-kinds" role="toolbar" aria-label={tr('填充类型')}>
+      {!isSketch && (onKind || contrastAvailable || onBlend) && <div className="property-color-kinds" role="toolbar" aria-label={tr('填充类型')}>
         {onKind && <div className="property-color-kind-group" role="group" aria-label={tr('纯色与渐变')}>
-          <button type="button" title={tr(kindLabel.solid)} aria-label={tr(kindLabel.solid)} aria-pressed={!isVideo && kind === 'solid'} onClick={() => onKind?.('solid')}>{typeIcon('solid')}</button>
-          <div className="property-color-kind-gradients" role="group" aria-label={tr('渐变类型')}>
-            {(uiMode === 'sketch' ? ['linear', 'radial', 'angular'] as const : ['linear', 'radial', 'angular', 'diamond'] as const).map(id => <button type="button" key={id} title={tr(kindLabel[id])} aria-label={tr(kindLabel[id])} aria-pressed={!isVideo && kind === id} onClick={() => onKind?.(id)}>{typeIcon(id)}</button>)}
-          </div>
+          <button type="button" title={tr(kindLabel.solid)} aria-label={tr(kindLabel.solid)} aria-pressed={!isVideo && kind === 'solid'} onClick={() => onKind('solid')}>{typeIcon('solid')}</button>
+          <button type="button" title={gradientTitle} aria-label={gradientTitle} aria-pressed={isGradientKind} onClick={() => onKind(kind && (isEditableGradient(kind) || kind === 'mesh') ? kind : 'linear')}>{typeIcon('linear')}</button>
+          <button type="button" title={tr(kindLabel.image)} aria-label={tr(kindLabel.image)} aria-pressed={!isVideo && kind === 'image'} onClick={() => onKind('image')}>{typeIcon('image')}</button>
+          <button type="button" title={tr('视频')} aria-label={tr('视频')} aria-pressed={!!isVideo} disabled={!onVideo || !valid} onClick={onVideo}>{typeIcon('video')}</button>
+          <button type="button" title={tr(kindLabel.pattern)} aria-label={tr(kindLabel.pattern)} aria-pressed={!isVideo && kind === 'pattern'} onClick={() => onKind('pattern')}>{typeIcon('pattern')}</button>
         </div>}
-        {onKind && <div className="property-color-kind-group" role="group" aria-label={tr('媒体与图案')}>
-          {(uiMode === 'sketch' ? ['image'] as const : ['mesh', 'image', 'pattern'] as const).map(id => <button type="button" key={id} title={tr(kindLabel[id])} aria-label={tr(kindLabel[id])} aria-pressed={!isVideo && kind === id} onClick={() => onKind?.(id)}>{typeIcon(id)}</button>)}
-          {uiMode !== 'sketch' && <button type="button" title={tr('视频')} aria-label={tr('视频')} aria-pressed={!!isVideo}
-            disabled={!onVideo || !valid} onClick={onVideo}>{typeIcon('video')}</button>}
+        {(contrastAvailable || onBlend) && <div className="property-color-kind-group property-color-kind-actions" role="group" aria-label={tr('颜色操作')}>
+          {contrastAvailable && <button type="button" className="property-color-contrast-toggle" data-testid="color-contrast-toggle"
+            aria-label={tr('对比度检查')} aria-pressed={contrastEnabled}
+            title={tr(contrastEnabled ? '隐藏对比度检查' : '显示对比度检查')}
+            onClick={() => setContrastEnabled(value => !value)}><span aria-hidden="true">◐</span></button>}
+          {onBlend && <span className="property-color-blend-icon" data-color-popover-blend="icon">
+            <span className="property-color-blend-glyph" aria-hidden="true">{typeIcon('blend')}</span>
+            <AppSelect<Blend>
+              ariaLabel={tr('填充混合模式')}
+              value={blend ?? 'normal'}
+              triggerTestId="color-picker-blend"
+              menuTestId="color-picker-blend-menu"
+              className="property-color-blend-select"
+              triggerClassName="property-color-kind-icon-trigger"
+              options={popoverBlends.map(item => ({ value: item, label: blendModeLabel(item, locale) }))}
+              onOptionHover={onBlendHover}
+              onChange={value => { onBlendHover?.(null); onBlend(value) }}
+            />
+          </span>}
         </div>}
-        <div className="property-color-kind-group property-color-kind-actions" role="group" aria-label={tr('颜色操作')}>
-          <button ref={variableTrigger} type="button" aria-label={tr('变量')} aria-expanded={canBindVariable ? variablesOpen : undefined}
-            disabled={!canBindVariable} title={tr(canBindVariable ? '本地颜色变量' : '变量填色尚未提供')}
-            onClick={() => setVariablesOpen(value => !value)}>{typeIcon('variables')}</button>
-          {onKind && <button type="button" title={tr('去掉填充')} aria-label={tr('去掉填充')} aria-pressed={false} onClick={() => onKind?.('none')}>{typeIcon('none')}</button>}
-        </div>
       </div>}
-      {onBlend && <label className="property-color-blend" data-color-popover-blend="">
-        <span>{tr('混合模式')}</span>
-        <AppSelect<Blend>
-          ariaLabel={tr('填充混合模式')}
-          value={blend ?? 'normal'}
-          triggerTestId="color-picker-blend"
-          menuTestId="color-picker-blend-menu"
-          options={popoverBlends.map(item => ({ value: item, label: blendModeLabel(item, locale) }))}
-          onOptionHover={onBlendHover}
-          onChange={value => { onBlendHover?.(null); onBlend(value) }}
-        />
-      </label>}
+      {onKind && !isVideo && (isSketch ? isEditableGradient(kind) : isGradientKind) && <div className="property-color-gradient-kinds" role="group" aria-label={tr('渐变类型')}>
+        {(isSketch ? ['linear', 'radial', 'angular'] as const : ['linear', 'radial', 'angular', 'diamond', 'mesh'] as const).map(id =>
+          <button type="button" key={id} title={tr(kindLabel[id])} aria-label={tr(kindLabel[id])} aria-pressed={kind === id} onClick={() => onKind(id)}>{typeIcon(id)}</button>)}
+      </div>}
       {kind === 'image' && imageControls}
       {leading}
       {!isMedia && canBindVariable && variablesOpen && (colorVariables.length ?
@@ -1798,58 +1838,48 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
           onSelect={id => { onPreviewVariable?.(null); onBindVariable?.(id) }} onCancel={() => { onPreviewVariable?.(null); setVariablesOpen(false); variableTrigger.current?.focus({ preventScroll: true }) }} />
         </div>
         : <p className="muted">{tr('此文件还没有颜色变量')}</p>)}
-      {!isMedia && editable && parsed && backgroundRgb && <div className="property-color-contrast-tools" data-testid="color-contrast-tools">
+      {contrastAvailable && contrastEnabled && backgroundRgb && <div className="property-color-contrast-tools" data-testid="color-contrast-tools">
         <div className="property-color-contrast-toolbar">
-          <button type="button" className="property-color-contrast-toggle" data-testid="color-contrast-toggle"
-            aria-label={tr('对比度检查')} aria-pressed={contrastEnabled}
-            title={tr(contrastEnabled ? '隐藏对比度检查' : '显示对比度检查')}
-            onClick={() => setContrastEnabled(value => !value)}>
-            <span aria-hidden="true">◐</span><span>{tr('对比度')}</span>
-          </button>
-          {contrastEnabled && <>
-            <button type="button" data-testid="contrast-standard-wcag" aria-pressed={contrastStandard === 'wcag'}
-              onClick={() => setContrastStandard('wcag')}>WCAG 2.1</button>
-            <button type="button" data-testid="contrast-standard-apca" aria-pressed={contrastStandard === 'apca'}
-              onClick={() => setContrastStandard('apca')}>APCA</button>
-          </>}
+          <button type="button" data-testid="contrast-standard-wcag" aria-pressed={contrastStandard === 'wcag'}
+            onClick={() => setContrastStandard('wcag')}>WCAG 2.1</button>
+          <button type="button" data-testid="contrast-standard-apca" aria-pressed={contrastStandard === 'apca'}
+            onClick={() => setContrastStandard('apca')}>APCA</button>
         </div>
-        {contrastEnabled && <>
-          <div className="property-color-contrast-options" role="group" aria-label={tr('对比度标准与类别')}>
-            {(['AA', 'AAA'] as const).map(level => <button type="button" key={level} data-testid={`contrast-level-${level.toLowerCase()}`}
-              aria-pressed={contrastLevel === level} onClick={() => setContrastLevel(level)}>{level}</button>)}
-            {(['normal', 'large', 'graphics'] as const).map(category => <button type="button" key={category}
-              data-testid={`contrast-category-${category}`} data-contrast-category={category}
-              aria-pressed={contrastCategory === category}
-              aria-label={contrastCategoryLabel[category]}
-              onClick={() => setContrastCategory(category)}>{tr({ normal: '文本', large: '大字', graphics: '图形' }[category])}</button>)}
-          </div>
-          <div className="property-color-contrast-result" data-testid="color-contrast-panel">
-            <span className="property-color-contrast-bg" data-testid="color-contrast-background" title={tr('对照背景色')}>
-              <i aria-hidden="true" style={{ background: `rgb(${backgroundRgb.map(c => Math.round(c * 255)).join(' ')})` }} />
-              <code>{formatHex(backgroundRgb.map(c => c * 255) as [number, number, number])}</code>
-            </span>
-            {contrast && <p className="property-color-contrast" data-grade={contrast.gradeToken}>
-              {contrastStandard === 'apca' ? `APCA Lc ${contrast.score.toFixed(0)}` : `${tr('对比度')} ${contrast.ratio.toFixed(2)}`}
-              {' · '}{tr(contrast.grade === '不足' ? '不足' : contrast.grade)}
-              {' · '}{tr('阈值')} {contrast.threshold}
-              {' · '}{tr(backdropInfo?.againstLayer ? '相对背景图层' : '相对页面背景')}
-            </p>}
-            <button type="button" className="property-color-contrast-fix" data-testid="color-contrast-fix"
-              disabled={!contrastMeasurement || contrastMeasurement.passes}
-              onClick={applyContrastFix}>{tr('修复对比度')}</button>
-          </div>
-        </>}
+        <div className="property-color-contrast-options" role="group" aria-label={tr('对比度标准与类别')}>
+          {(['AA', 'AAA'] as const).map(level => <button type="button" key={level} data-testid={`contrast-level-${level.toLowerCase()}`}
+            aria-pressed={contrastLevel === level} onClick={() => setContrastLevel(level)}>{level}</button>)}
+          {(['normal', 'large', 'graphics'] as const).map(category => <button type="button" key={category}
+            data-testid={`contrast-category-${category}`} data-contrast-category={category}
+            aria-pressed={contrastCategory === category}
+            aria-label={contrastCategoryLabel[category]}
+            onClick={() => setContrastCategory(category)}>{tr({ normal: '文本', large: '大字', graphics: '图形' }[category])}</button>)}
+        </div>
+        <div className="property-color-contrast-result" data-testid="color-contrast-panel">
+          <span className="property-color-contrast-bg" data-testid="color-contrast-background" title={tr('对照背景色')}>
+            <i aria-hidden="true" style={{ background: `rgb(${backgroundRgb.map(c => Math.round(c * 255)).join(' ')})` }} />
+            <code>{formatHex(backgroundRgb.map(c => c * 255) as [number, number, number])}</code>
+          </span>
+          {contrast && <p className="property-color-contrast" data-grade={contrast.gradeToken}>
+            {contrastStandard === 'apca' ? `APCA Lc ${contrast.score.toFixed(0)}` : `${tr('对比度')} ${contrast.ratio.toFixed(2)}`}
+            {' · '}{tr(contrast.grade === '不足' ? '不足' : contrast.grade)}
+            {' · '}{tr('阈值')} {contrast.threshold}
+            {' · '}{tr(backdropInfo?.againstLayer ? '相对背景图层' : '相对页面背景')}
+          </p>}
+          <button type="button" className="property-color-contrast-fix" data-testid="color-contrast-fix"
+            disabled={!contrastMeasurement || contrastMeasurement.passes}
+            onClick={applyContrastFix}>{tr('修复对比度')}</button>
+        </div>
       </div>}
       {!isMedia && editable && parsed && <div className="property-color-area" data-color-area role="application" aria-label={tr('饱和度与亮度')}
         style={{ backgroundColor: hueCss(parsed.space, hue), backgroundImage: 'linear-gradient(to top,#000,transparent),linear-gradient(to right,#fff,transparent)' }}
         onPointerDown={event => { if (rangeEvents.onPointerDown(event)) pickArea(event) }}
         onPointerMove={event => { if (event.isPrimary && drag.current?.pointerId === event.pointerId) pickArea(event) }}
         {...{ onPointerUp: rangeEvents.onPointerUp, onPointerCancel: rangeEvents.onPointerCancel, onLostPointerCapture: rangeEvents.onLostPointerCapture }}>
-        {boundary && <svg className="property-color-contrast-line" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><polyline points={boundary} /></svg>}
+        {contrastAvailable && boundary && <svg className="property-color-contrast-line" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><polyline points={boundary} /></svg>}
         {hsb && <i style={{ left: `clamp(8px, ${hsb.s * 100}%, calc(100% - 8px))`, top: `clamp(8px, ${(1 - hsb.b) * 100}%, calc(100% - 8px))`, background: pickerCss(parsed) }} />}
       </div>}
       <div className="property-color-sliders">
-        {!isMedia && <div className="property-color-droppers">
+        {!isMedia && !isSketch && <div className="property-color-droppers">
           <button type="button" className="property-color-dropper" aria-label={tr('从画布取色')} onClick={() => onSample()}>{dropperIcon()}</button>
           {onScreenSample && <button type="button" className="property-color-dropper property-color-screen-dropper"
             aria-label={tr('屏幕取色')} title={tr('跨窗口屏幕取色')} onClick={() => onScreenSample()}>⌖</button>}
@@ -2130,56 +2160,6 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
     </div>}
   </div>, portalContainer ?? document.body)
 }
-
-/** Channel fields keep an editable string draft so Backspace can clear a
- * value and 16-bit decimals survive the first `.` keystroke. Derived values
- * still win whenever the field is not focused (undo/external changes). */
-function ChannelInput({ label, value, onCommit, inputMode, min = 0, max = 360, step = 1 }: {
-  label: string; value: number | string; onCommit: (value: number) => void; inputMode: 'decimal' | 'numeric'
-  min?: number; max?: number; step?: number
-}) {
-  const [draft, setDraft] = useState<string | null>(null)
-  const input = useRef<HTMLInputElement>(null)
-  const text = draft ?? String(value)
-  useEffect(() => {
-    if (document.activeElement !== input.current) setDraft(null)
-  }, [value])
-  return <input ref={input} aria-label={label} inputMode={inputMode} value={text}
-    onChange={event => {
-      const next = event.target.value
-      setDraft(next)
-      if (next.trim() === '') return
-      const parsed = Number(next)
-      if (Number.isFinite(parsed)) onCommit(parsed)
-    }}
-    onBlur={() => setDraft(null)}
-    onKeyDown={event => {
-      if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-      if (event.key === 'Enter') {
-        event.preventDefault()
-        event.stopPropagation()
-        if (draft !== null && draft.trim() !== String(value).trim()) {
-          const parsed = Number(draft.trim())
-          if (draft.trim() !== '' && Number.isFinite(parsed)) onCommit(parsed)
-        }
-        setDraft(null)
-        event.currentTarget.blur()
-        return
-      }
-      if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-        event.preventDefault()
-        event.stopPropagation()
-        const current = Number(text.trim())
-        const base = Number.isFinite(current) ? current : Number(value) || 0
-        const delta = (event.key === 'ArrowUp' ? 1 : -1) * step * (event.shiftKey ? 10 : event.altKey ? 0.1 : 1)
-        const next = Math.max(min, Math.min(max, Math.round((base + delta) * 10000) / 10000))
-        setDraft(String(next))
-        onCommit(next)
-      }
-    }} />
-}
-
-const notationLabel: Record<ColorNotation, string> = { HEX: 'Hex', RGB: 'RGB', CSS: 'CSS', HSL: 'HSL', HSB: 'HSB', OKLCH: 'OKLCH' }
 
 export function GamutBadge({ color }: { color: string }) {
   const { tr } = usePropertyText()
@@ -2961,25 +2941,4 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
     </div>
   </>}
   />
-}
-
-const kindLabel = { solid: '纯色', linear: '线性渐变', radial: '径向渐变', angular: '角度渐变', diamond: '菱形渐变', mesh: '网格渐变', image: '图片', pattern: '图案', shader: '着色器' } as const
-
-function typeIcon(id: string) {
-  const common = { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.2 }
-  if (id === 'solid') return <svg {...common}><rect x="2.5" y="2.5" width="11" height="11" rx="1.5" /></svg>
-  if (id === 'linear') return <svg {...common}><rect x="2.5" y="2.5" width="11" height="11" rx="1.5" /><path d="M4 12 12 4" /></svg>
-  if (id === 'radial') return <svg {...common}><circle cx="8" cy="8" r="5.2" /><circle cx="8" cy="8" r="1.4" fill="currentColor" stroke="none" /></svg>
-  if (id === 'angular') return <svg {...common}><path d="M8 2.8A5.2 5.2 0 1 1 2.8 8" /><path d="M8 8h5.2" /></svg>
-  if (id === 'diamond') return <svg {...common}><path d="M8 2.2 13.8 8 8 13.8 2.2 8Z" /></svg>
-  if (id === 'mesh') return <svg {...common}><rect x="2.5" y="2.5" width="11" height="11" rx="1.5" /><path d="M2.5 8h11M8 2.5v11" /><circle cx="8" cy="8" r="1.3" fill="currentColor" stroke="none" /></svg>
-  if (id === 'image') return <svg {...common}><rect x="2.5" y="3" width="11" height="10" rx="1.5" /><path d="m4 11 2.4-2.4L9 11l1.4-1.4L13 11" /><circle cx="6" cy="6.2" r=".8" fill="currentColor" stroke="none" /></svg>
-  if (id === 'pattern') return <svg {...common}><rect x="2.5" y="2.5" width="4.5" height="4.5" rx=".8" fill="currentColor" stroke="none" /><rect x="9" y="2.5" width="4.5" height="4.5" rx=".8" /><rect x="2.5" y="9" width="4.5" height="4.5" rx=".8" /><rect x="9" y="9" width="4.5" height="4.5" rx=".8" fill="currentColor" stroke="none" /></svg>
-  if (id === 'video') return <svg {...common}><rect x="2.2" y="4" width="8.2" height="8" rx="1.2" /><path d="M10.4 6.5 13.8 5v6l-3.4-1.5Z" /></svg>
-  if (id === 'variables') return <svg {...common}><circle cx="8" cy="8" r="5.2" /><path d="M8 2.8v10.4" /></svg>
-  return <svg {...common}><circle cx="8" cy="8" r="5.2" /><path d="m4.4 11.6 7.2-7.2" /></svg>
-}
-
-function dropperIcon() {
-  return <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.2"><path d="m9.2 2.6 4.2 4.2M8.2 3.6 3.4 8.4a2 2 0 0 0 0 2.8l.4.4-2.2 2.2M6.6 8.8 10.8 4.6" /></svg>
 }

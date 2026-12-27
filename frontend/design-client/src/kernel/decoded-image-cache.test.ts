@@ -195,7 +195,7 @@ test('pressure evicts inactive scopes by global LRU before active scratch or dec
   expect(cache.bytes).toBeLessThanOrEqual(cache.limit)
 })
 
-test('rejected or oversized replacements keep the existing retained entry and bytes', () => {
+test('oversized replacement evicts stale key while malformed replacement keeps existing retained entry', () => {
   const cache = new DecodedImageCache(400)
   const original = image()
   cache.begin('a')
@@ -203,9 +203,11 @@ test('rejected or oversized replacements keep the existing retained entry and by
   expect(cache.bytes).toBe(274)
   const oversized = image(new Uint8Array(new ArrayBuffer(1024), 0, 4))
   expect(cache.set('a', 'f:keep', oversized)).toBe(false)
-  expect(cache.get('a', 'f:keep')).toBe(original)
+  expect(cache.get('a', 'f:keep')).toBeUndefined()
+  expect(cache.bytes).toBe(130)
+  expect(cache.size).toBe(0)
+  expect(cache.set('a', 'f:keep', original)).toBe(true)
   expect(cache.bytes).toBe(274)
-  expect(cache.size).toBe(1)
   expect(cache.set('a', 'f:keep', { width: 1, height: 1, data: new Uint8Array(3) } as any)).toBe(false)
   expect(cache.get('a', 'f:keep')).toBe(original)
   expect(cache.bytes).toBe(274)

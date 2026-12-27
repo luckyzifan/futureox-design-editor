@@ -482,7 +482,7 @@ describe('#5025 Dark mode contrast, modal keyboard hijack, color profile, spec d
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
-  test('Figma page inspector sRGB <-> Display P3 quick toggle is reversible for unmanaged documents', async () => {
+  test('Figma page inspector omits color-profile section (#8101) while Sketch page inspector keeps reversible sRGB <-> Display P3 switch', async () => {
     const doc = blank('Color profile reversible #5025')
     doc.rasterProfile = 'analytic'
     const rect = node('rectangle', 20, 20, 80, 60)
@@ -491,6 +491,7 @@ describe('#5025 Dark mode contrast, modal keyboard hijack, color profile, spec d
     doc.pages[0].children = [rect.id]
     const editor = track(new Editor(doc))
 
+    // #8101: Figma empty Page inspector only keeps Page / Variables / Styles / Export.
     await act(async () =>
       root.render(
         <PendingEditContext.Provider value={editor}>
@@ -498,21 +499,29 @@ describe('#5025 Dark mode contrast, modal keyboard hijack, color profile, spec d
         </PendingEditContext.Provider>,
       ),
     )
+    expect(mount.querySelector('[data-property-section="color-profile"]')).toBeNull()
+    expect(mount.querySelector('[data-testid="document-color-profile-switch"]')).toBeNull()
 
-    const toggle = mount.querySelector<HTMLButtonElement>('[data-testid="document-color-profile-switch"]')
-    expect(toggle).not.toBeNull()
+    // Sketch document inspector still exposes the color profile switch modal.
+    interfacePreference.set({ locale: 'zh-CN', uiMode: 'sketch' })
+    await act(async () =>
+      root.render(
+        <PendingEditContext.Provider value={editor}>
+          <Inspector editor={editor} onOpenDocumentColors={() => {}} />
+        </PendingEditContext.Provider>,
+      ),
+    )
+    const sketchToggle = mount.querySelector<HTMLButtonElement>('[data-testid="sketch-document-color-profile-switch"]')
+    expect(sketchToggle).not.toBeNull()
     expect(editor.state.doc.colorManagement).toBeUndefined()
     expect(editor.state.doc.rasterProfile).toBe('analytic')
 
-    // 1st click: sRGB -> Display P3.
-    await act(async () => toggle?.click())
+    await act(async () => sketchToggle?.click())
+    const confirmAssign = document.querySelector<HTMLButtonElement>('[data-testid="sketch-color-profile-assign"]')
+    expect(confirmAssign).not.toBeNull()
+    await act(async () => confirmAssign?.click())
     expect(editor.state.doc.colorManagement?.documentSpace).toBe('display-p3')
     expect(editor.state.doc.rasterProfile).toBe('figma')
-
-    // 2nd click: Display P3 -> sRGB restores unmanaged sRGB and analytic rasterProfile.
-    await act(async () => toggle?.click())
-    expect(editor.state.doc.colorManagement).toBeUndefined()
-    expect(editor.state.doc.rasterProfile).toBe('analytic')
     expect(editor.state.doc.nodes[rect.id].fills[0].color).toBe('#ff0000')
   })
 

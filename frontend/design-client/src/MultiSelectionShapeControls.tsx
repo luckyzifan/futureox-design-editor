@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react'
+import { Settings } from 'lucide-react'
 import { MixedNumberField } from './MixedNumberField'
 import { AppSelect } from './AppSelect'
 import { usePropertyText } from './property-interface-messages'
@@ -26,9 +27,28 @@ function setSmoothing(node: DesignNode, value: number, sketch: boolean) {
   node.smoothing = Math.max(0, Math.min(1, value / 100))
 }
 
-function SmoothingDisclosure({ active, testId, children }: { active: boolean; testId: string; children: ReactNode }) {
+const SKETCH_CORNER_COPY = {
+  en: { corners: 'Corners', settings: 'Corner settings' },
+  'zh-CN': { corners: '角', settings: '圆角设置' },
+} as const
+
+function SmoothingDisclosure({
+  active,
+  manualOpen,
+  onManualOpenChange,
+  testId,
+  children,
+}: {
+  active: boolean
+  manualOpen?: boolean
+  onManualOpenChange?: (open: boolean) => void
+  testId: string
+  children: ReactNode
+}) {
   const { locale } = usePropertyText()
-  const [manual, setManual] = useState<boolean>()
+  const [localManual, setLocalManual] = useState<boolean>()
+  const manual = onManualOpenChange ? manualOpen : localManual
+  const setManual = onManualOpenChange ?? setLocalManual
   return <details className="layout-options figma-appearance-more" data-testid={testId}
     open={manual ?? active} onToggle={event => {
       if (event.currentTarget.open !== (manual ?? active)) setManual(event.currentTarget.open)
@@ -56,13 +76,21 @@ export function MultiSelectionCornerControls({
   const { locale } = usePropertyText()
   const selectionKey = nodes.map(node => node.id).join(',')
   const [toggleState, setToggleState] = useState<{ key: string; open: boolean } | null>(null)
+  const [smoothingManual, setSmoothingManual] = useState<{ key: string; open: boolean } | null>(null)
+  const [sketchSettingsState, setSketchSettingsState] = useState<{ key: string; open: boolean } | null>(null)
   const cornerRadii = nodes.map(node => node.radii.map(radius => radius * readUnits(node.id).style))
   const uniformCornerRadius = commonValue(cornerRadii.map(values => commonValue(values)))
   const anyNonUniform = nodes.some(node => node.radii.some(radius => radius !== node.radii[0]))
   const automatic = nodes.some(node => !!node.autoCorners)
   const independent = !automatic && (toggleState?.key === selectionKey ? toggleState.open : anyNonUniform)
   const smoothings = nodes.map(node => (node.smoothing ?? 0) * 100)
+  const hasSmoothing = smoothings.some(value => value > 0)
+  const hasCornerStyles = nodes.some(node => !!node.cornerStyles)
   const sharedSmoothing = commonValue(smoothings)
+  const sketchSettingsOpen = sketchSettingsState?.key === selectionKey && sketchSettingsState.open
+  const showSketchSmoothing = hasSmoothing || hasCornerStyles || sketchSettingsOpen
+  const showFigmaSmoothing = hasSmoothing || independent
+  const manualSmoothing = smoothingManual?.key === selectionKey ? smoothingManual.open : undefined
   const cornerOrder = [0, 1, 3, 2] as const
   const styleOf = (node: DesignNode) => node.autoCorners ? 'auto'
     : node.cornerStyles ? 'mixed'
@@ -94,6 +122,20 @@ export function MultiSelectionCornerControls({
 
   return (
     <>
+      {sketch && <div className="sketch-corner-heading">
+        <h4>{SKETCH_CORNER_COPY[locale].corners}</h4>
+        <button
+          type="button"
+          data-testid="multi-sketch-corner-settings"
+          disabled={smoothingDisabled}
+          aria-label={SKETCH_CORNER_COPY[locale].settings}
+          title={SKETCH_CORNER_COPY[locale].settings}
+          aria-expanded={sketchSettingsOpen}
+          onClick={() => setSketchSettingsState({ key: selectionKey, open: !sketchSettingsOpen })}
+        >
+          <Settings size={14} aria-hidden="true" />
+        </button>
+      </div>}
       <div className={sketch ? undefined : 'figma-appearance-row multi-appearance-row'}>
         {leadingField}
         <MixedNumberField
@@ -189,10 +231,15 @@ export function MultiSelectionCornerControls({
           })}
         </div>
       )}
-      {sketch ? <div className="geometry-primitive-smoothing" data-testid="multi-corner-smoothing">
+      {sketch ? (showSketchSmoothing && <div className="geometry-primitive-smoothing" data-testid="multi-corner-smoothing">
         {smoothingField}
-      </div> : <SmoothingDisclosure key={selectionKey} testId="multi-corner-smoothing"
-        active={smoothings.some(value => value > 0)}>{smoothingField}</SmoothingDisclosure>}
+      </div>) : (showFigmaSmoothing && <SmoothingDisclosure
+        key={selectionKey}
+        testId="multi-corner-smoothing"
+        active={hasSmoothing}
+        manualOpen={manualSmoothing}
+        onManualOpenChange={open => setSmoothingManual({ key: selectionKey, open })}
+      >{smoothingField}</SmoothingDisclosure>)}
     </>
   )
 }

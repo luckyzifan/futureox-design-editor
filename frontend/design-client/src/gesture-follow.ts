@@ -148,6 +148,20 @@ function boundsOverlap(a: Bounds, b: Bounds): boolean {
   return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
 }
 
+function containsBounds(outer: Bounds, inner: Bounds): boolean {
+  return outer.x <= inner.x && outer.y <= inner.y &&
+    outer.x + outer.width >= inner.x + inner.width &&
+    outer.y + outer.height >= inner.y + inner.height
+}
+
+function paintsNonUniformBackdrop(node: DesignNode): boolean {
+  if (node.children.length > 0 || node.kind === 'text') return true
+  if (node.strokes.some(stroke => stroke.visible && stroke.width > 0 && stroke.paint.visible && (stroke.paint.opacity ?? 1) > 0)) return true
+  if (node.fills.some(fill => fill.visible && (fill.opacity ?? 1) > 0 && fill.kind !== 'solid')) return true
+  if (node.effects.some(effect => effect.visible)) return true
+  return false
+}
+
 function axisAligned(matrix: Matrix): boolean {
   return Math.abs(matrix[1]) < 1e-6 && Math.abs(matrix[2]) < 1e-6 && matrix[0] > 1e-6 && matrix[3] > 1e-6
 }
@@ -252,6 +266,8 @@ export function cpuLeafTranslationPlan(
     if (!next) return null
     clip = next
   }
+  const hollowStroked = !node.fills.some(fill => fill.visible && (fill.opacity ?? 1) > 0) &&
+    node.strokes.some(stroke => stroke.visible && stroke.width > 0 && stroke.paint.visible && (stroke.paint.opacity ?? 1) > 0)
   const covers: Bounds[] = []
   let cursor = id
   let container = parents.get(id)
@@ -260,6 +276,19 @@ export function cpuLeafTranslationPlan(
     if (!siblings) return null
     const index = siblings.indexOf(cursor)
     if (index < 0) return null
+    // A hollow stroked leaf reveals earlier siblings through its transparent
+    // interior; lifting a rectangular screen crop would carry those underlying
+    // strokes or edges along with the drag and smear them across the hole.
+    if (hollowStroked) {
+      for (const siblingId of siblings.slice(0, index)) {
+        const sibling = document.nodes[siblingId]
+        if (!sibling?.visible) continue
+        const siblingBounds = entries.find(entry => entry.id === siblingId)?.bounds
+        if (!siblingBounds) return null
+        if (!boundsOverlap(siblingBounds, box)) continue
+        if (paintsNonUniformBackdrop(sibling) || !containsBounds(siblingBounds, box)) return null
+      }
+    }
     for (const siblingId of siblings.slice(index + 1)) {
       const sibling = document.nodes[siblingId]
       if (!sibling?.visible) continue

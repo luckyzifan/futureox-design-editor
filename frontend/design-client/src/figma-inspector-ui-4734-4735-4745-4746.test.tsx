@@ -209,7 +209,7 @@ describe('#4735 Stroke compact row, multi-select size captions and Selection col
     )
     const strokeRow = view.querySelector<HTMLElement>('[data-property-section="stroke"] .paint-color-row[data-inline-solid]')!
     expect(strokeRow.hasAttribute('data-compact-readout')).toBe(true)
-    expect([...strokeRow.children].map(child => child.className)).toEqual(['color-input', 'paint-inline-color', 'paint-inline-alpha'])
+    expect([...strokeRow.children].map(child => child.className)).toEqual(['color-input', 'paint-inline-color', 'paint-inline-alpha', 'paint-options-icon-trigger'])
     expect(strokeRow.querySelector<HTMLInputElement>('.paint-inline-color')!.value).toBe('303344')
     const fillRow = view.querySelector<HTMLElement>('[data-property-section="fill"] .paint-color-row[data-inline-solid]')!
     expect(fillRow.hasAttribute('data-compact-readout')).toBe(true)
@@ -237,9 +237,12 @@ describe('#4735 Stroke compact row, multi-select size captions and Selection col
 
   test('multi-select Min/Max captions stay compact with full accessible names and unclipped CSS', async () => {
     const doc = blank('MinMax 4735')
+    const stack = node('frame', 0, 0, 240, 120)
+    stack.layout = { ...defaultLayout(), mode: 'horizontal', gap: 12 }
     const a = rect('A'), b = rect('B')
-    doc.nodes = { [a.id]: a, [b.id]: b }
-    doc.pages[0].children = [a.id, b.id]
+    stack.children = [a.id, b.id]
+    doc.nodes = { [stack.id]: stack, [a.id]: a, [b.id]: b }
+    doc.pages[0].children = [stack.id]
     const ed = makeEditor(doc)
     ed.select([a.id, b.id])
 

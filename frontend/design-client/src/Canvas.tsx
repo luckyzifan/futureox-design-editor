@@ -44,7 +44,7 @@ import { kernelSpatialDocument } from './kernel/picking'
 import { rotationChromeHeldToTexture, rotationDocumentChromeSuppressed, rotationPresentationMatchesSource, rotationStartMemberCorners, rotationStartOutline } from './selection-chrome-pose'
 import { cpuGestureChromeHoldsLiveDocument, type CpuGestureChromeHold } from './cpu-gesture-chrome'
 import { selectionMemberCorners, selectionOutlineMembers, sharedRotationFrame, sketchSelectionParentOutlineVisible } from './selection-outline'
-import { normalizedPivotPoint, selectionPivotWorld, selectionRotationCenterWorld, selectionRotationFrame } from './selection-pivot'
+import { normalizedPivotPoint, repinSelectionPivot, selectionPivotWorld, selectionRotationCenterWorld } from './selection-pivot'
 import { referenceOverlayCamera } from './kernel/reference-zoom-frame'
 import { canvasOverlayCommands, canvasGpuOverlayOwnsUi } from './canvas-overlay-commands'
 import { devUnitPreference, useDevUnit } from './ruler-units'
@@ -1074,7 +1074,7 @@ export function Canvas({ editor, checkVisual, pencilDocked = false, vectorToolba
     editor.setSelectionPivot({ point: { x: point.x, y: point.y }, visible })
   }
   const prevUiMode = useRef(uiMode)
-  useLayoutEffect(() => { editor.setSelectionPivot(null); if (prevUiMode.current !== uiMode) { prevUiMode.current = uiMode; if (editor.state.showOverview) editor.set({ showOverview: false }) } }, [editor, editor.sessionGeneration, state.page, state.selection.join(','), uiMode])
+  useLayoutEffect(() => { if (prevUiMode.current !== uiMode) { prevUiMode.current = uiMode; editor.setSelectionPivot(null); if (editor.state.showOverview) editor.set({ showOverview: false }) } }, [editor, uiMode])
   const pencil = useRef<{
     actionToken?: number
     actionRevision?: number
@@ -2293,8 +2293,8 @@ export function Canvas({ editor, checkVisual, pencilDocked = false, vectorToolba
     const invalidateRect = () => { hostRect.current = null }
     const observer = new ResizeObserver(([e]) => {
       hostRect.current = null
-      const width = e.contentRect.width, height = e.contentRect.height
-      setSize(prev => (prev.width === width && prev.height === height ? prev : { width, height }))
+      const width = e?.contentRect.width ?? 0, height = e?.contentRect.height ?? 0
+      if (Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0) setSize(prev => (prev.width === width && prev.height === height ? prev : { width, height }))
     })
     observer.observe(host.current!)
     window.addEventListener('resize', invalidateRect, { passive: true })
@@ -3880,8 +3880,7 @@ export function Canvas({ editor, checkVisual, pencilDocked = false, vectorToolba
       dragKind = 'create'
       ids = []
       setRubber({ ...p, width: 0, height: 0 })
-    } else if (!kind && s.tool === 'vector' && s.selection.some(id => isVectorEditableNode(s.doc.nodes[id])) &&
-        (vectorMarqueeHeld.current || !displayedHoverHit(p, true))) {
+    } else if (!kind && s.tool === 'vector' && s.selection.some(id => isVectorEditableNode(s.doc.nodes[id]))) {
       dragKind = 'marquee'; ids = []; vectorMarquee = true; setRubber({ ...p, width: 0, height: 0 })
     } else if (!kind && !moveFromAnywhere) {
       const titleId = ['select','multiselect','scale'].includes(s.tool)
@@ -5306,8 +5305,8 @@ export function Canvas({ editor, checkVisual, pencilDocked = false, vectorToolba
           const baked = d.vectorScaleVertices
             ? scaleSelectedVectorVerticesPatches(d.sourceDocument || editor.state.doc, d.originSelection, editor.state.editingVertices, editor.state.editingVertex, d.scaleFactor, d.scaleAnchorWorld, uiMode === 'sketch', d.sourceParents)
             : scaleSubtreePatches(d.sourceDocument || editor.state.doc, d.ids, d.scaleFactor, d.scaleAnchorWorld)
-          editor.preview(baked, undefined)
-          publishGeometry(editor, d, baked)
+          if (!editor.preview(baked, undefined)) editor.cancel()
+          else publishGeometry(editor, d, baked)
         } catch (error) {
           editor.notify(error instanceof Error ? error.message : String(error)); editor.cancel() // #5833: never commit the illegal similarity preview
         }
@@ -5543,7 +5542,7 @@ export function Canvas({ editor, checkVisual, pencilDocked = false, vectorToolba
         if (paint?.stops[index]) setGradientKeyboardTarget({ nodeId: d.node.id, paintId: paint.id,
           index, channel: d.materialChannel ?? 'fill', session: d.session, page: d.page, revision: editor.state.version })
       }
-      if(d.kind==='rotate'&&d.rotationCenter&&origin.visible)setOrigin(normalizedPivotPoint(selectionRotationFrame(editor.state.doc, editor.state.page, editor.topSelection(), editor.parentMap()), d.rotationCenter)) // Only the visible custom origin is re-pinned to its world point (#5378)
+      if(d.kind==='rotate'&&d.rotationCenter&&origin.visible)repinSelectionPivot(editor, d.rotationCenter, committedPointerEdit) // Only the visible custom origin is re-pinned to its world point (#5378, #5833)
       if (notice) editor.notify(notice)
       if (d.kind === 'move' && d.duplicating && d.ids.every(id => editor.state.doc.nodes[id]))
         editor.rememberDuplication(commitResult, d.ids, new Map(d.ids.map(id => [id, d.matrices[id]])))

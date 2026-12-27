@@ -194,6 +194,7 @@ test('#2811.2 LayerFindPanel replace mode keeps type filters accessible, auto-se
   editor.clearSelection()
 
   await act(async () => root.render(<LayerFindPanel editor={editor} generation={1} refocus={0} />))
+  await act(async () => { mount.querySelector<HTMLButtonElement>('.windows-find-bar button[aria-expanded]')!.click() })
   const replaceModeBtn = mount.querySelector<HTMLButtonElement>('[data-find-mode="replace"]')!
   await act(async () => { replaceModeBtn.click() })
 
@@ -290,10 +291,10 @@ test('#2811.4 PageList default Sketch height, Figma search minimum height, and d
   await act(async () => { searchBtn.click() })
   expect(parseInt(mount.querySelector<HTMLElement>('.page-list-body')!.style.height, 10)).toBeGreaterThanOrEqual(108)
 
-  // Delete page via menu restores focus to a surviving page button rather than BODY.
+  // Delete page via context menu restores focus to a surviving page button rather than BODY.
   vi.spyOn(window, 'confirm').mockReturnValue(true)
-  const optsBtn = mount.querySelector<HTMLButtonElement>('.page-options')!
-  await act(async () => { optsBtn.click() })
+  const row = mount.querySelector<HTMLElement>('.page-row')!
+  await act(async () => { row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 })) })
   const deleteItem = document.body.querySelector<HTMLButtonElement>('[data-page-menu-action="delete"]')!
   await act(async () => {
     deleteItem.click()
@@ -894,7 +895,7 @@ test('#2814.4 ExportLivePreview passes WebP quality, warns on oversized region, 
   interfacePreference.set({ locale: 'en' })
   const onClosePdf = vi.fn()
   await act(async () => root.render(<ExportFramesPdfDialog editor={editor} onClose={onClosePdf} />))
-  const pdfSearch = mount.querySelector<HTMLInputElement>('input[type="search"]')!
+  const pdfSearch = document.body.querySelector<HTMLInputElement>('input[type="search"]')!
   await act(async () => { pdfSearch.focus(); setInputValue(pdfSearch, 'Hero') })
   expect(pdfSearch.value).toBe('Hero')
   await act(async () => {

@@ -39,7 +39,7 @@ test('preload passes only supported commands, including Settings, and unsubscrib
 })
 test('native menu Settings remains clickable and leaves German Figma comma available', () => {
   const source=read('../src/app-menu-template.mjs')
-  assert.equal([...source.matchAll(/^\s{8}settingsMenuItem\(\{ platform, interfaceMode, interfaceLocale, figmaKeyboardLayout, sendCommand \}\),$/gm)].length, 2,
+  assert.equal([...source.matchAll(/^\s{8}settingsMenuItem\(\{ platform, interfaceMode, interfaceLocale, figmaKeyboardLayout, shortcutProfile, shortcutOverrides, sendCommand \}\),$/gm)].length, 2,
     'both macOS and Win/Linux Settings menu items must use the shared builder')
   for (const platform of ['darwin', 'win32', 'linux']) {
     for (const [interfaceMode, figmaKeyboardLayout, accelerator] of [

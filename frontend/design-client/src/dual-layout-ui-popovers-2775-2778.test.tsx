@@ -651,7 +651,7 @@ describe('#2777 Click Popovers 1:1 Parity & Zero Native <input type="color">', (
     await act(async () => swatchBtns[0].click())
     expect(document.querySelector('.property-color-popover')).not.toBeNull()
 
-    // ColorPickerPopover in Sketch Solid exposes blend mode + WCAG contrast and omits disabled Video tab.
+    // ColorPickerPopover in Sketch Solid stays compact without Figma's blend row, WCAG contrast panel, or Video tab (#8118).
     await renderNode(
       <PendingEditContext.Provider value={editor}>
         <PaintEditor
@@ -669,10 +669,8 @@ describe('#2777 Click Popovers 1:1 Parity & Zero Native <input type="color">', (
     const pop = document.querySelector('.property-color-popover')!
     expect(pop).not.toBeNull()
     expect(pop.querySelector('select[aria-label="Fill blend mode"]')).toBeNull()
-    const blendTrigger = pop.querySelector<HTMLButtonElement>('button[aria-label="Fill blend mode"]')!
-    expect(blendTrigger).not.toBeNull()
-    expect(blendTrigger.getAttribute('aria-haspopup')).toBe('listbox')
-    expect(pop.querySelector('.property-color-contrast')).not.toBeNull()
+    expect(pop.querySelector('[data-color-popover-blend]')).toBeNull()
+    expect(pop.querySelector('.property-color-contrast')).toBeNull()
     const videoTab = [...pop.querySelectorAll('button')].find(b => b.textContent === 'Video')
     expect(videoTab).toBeUndefined()
 

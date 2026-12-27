@@ -62,12 +62,15 @@ import { shareImportedRasters } from './raster-assets'
 import { applyFigTextLayout, figTextCase, hasFigAutomaticLineHeight, importFigTextExtras, importFigTextLists, importFigTextRuns, type FigInstanceTextLayout } from './import-fig-text'
 import { applyFigFacet, assertFigStructure, figNodeKind, figNote, figPreserveRaw, figShaderEffects, figShaderPaint, importFigPrototype, isFigShaderPaint, parkFigReceipts, type FigReceipts } from './import-fig-nodes'
 import { defaultColorSettings, validColor } from './color'
-import { figImageAdjust, figImageTile, markFigImagePlaceholder, UnreadableFigImage, validateFigImageBytes } from './import-fig-image'
+import { figImageAdjust, figImageTile, markFigImagePlaceholder } from './import-fig-image'
+import { createFigImageStore } from './import-fig-image-budget'
+import { detachStandaloneBuffer } from './replace-root-document-id'
 import { importFigComponents } from './import-fig-components'
 import { figArcData, figBlendMode, figExportSettings, figLayoutGrids, figPrototypeOverflow } from './import-fig-properties'
 import { figStrokeCap, figStrokeJoin, parseFigDash, parseFigDashOffset } from './import-fig-stroke'
 export { figStrokeCap } from './import-fig-stroke'
 import { figBakedGeometry, figMixedVectorRegions } from './import-fig-mixed-regions'
+import { formatNonfiniteFigCoordinateError, isNonfiniteFigCoordinateError } from './import-fig-geometry-error'
 import { boundFigOver64BooleanOperations } from './import-fig-boolean-worksets'
 import { applyFigDocumentSemantics, figGuides, importFigVariableNodes, includeFigRecord, storeFigVariables, type FigPaintSlots } from './import-fig-document'
 import { inverse } from './commands/affine'
@@ -294,7 +297,13 @@ export function decodeFig(bytes: Uint8Array) {
   const schema = inflate(parts[0], 4 * 1024 * 1024)
   preflightSchemaDefinitionCount(schema)
   const data = inflate(parts[1], figArchiveBudget().kiwiData)
-  return { data: decodeKiwi(decodeBinarySchema(schema), data), files }
+  delete files['canvas.fig']
+  detachStandaloneBuffer(canvas, bytes.buffer)
+  const decodedSchema = decodeBinarySchema(schema)
+  detachStandaloneBuffer(schema, bytes.buffer)
+  const decoded = decodeKiwi(decodedSchema, data)
+  detachStandaloneBuffer(data, bytes.buffer)
+  return { data: decoded, files }
 }
 const guid = (g: any) => (typeof g === 'string' ? g : g ? `${g.sessionID}:${g.localID}` : '')
 type FigColorSpace = 'srgb' | 'display-p3'
@@ -933,14 +942,14 @@ export function mapFigBlurEffect(
   kind: string,
   size: [number, number] | undefined,
   note?: (message: string) => void,
-): { radius?: number; gradientBlur?: Effect['gradientBlur'] } {
+): { radius?: number; gaussianBlur?: boolean; gradientBlur?: Effect['gradientBlur'] } {
   if (kind !== 'background-blur' && kind !== 'blur') return {}
   const decision = JSON.parse(fig_progressive_background_json(
     JSON.stringify(effectRecord),
     size && Number.isFinite(size[0]) ? size[0] : Number.NaN,
     size && Number.isFinite(size[1]) ? size[1] : Number.NaN,
     kind,
-  )) as { radius?: number; gradientBlur?: Effect['gradientBlur']; note?: string }
+  )) as { radius?: number; gaussianBlur?: boolean; gradientBlur?: Effect['gradientBlur']; note?: string }
   if (decision.note) note?.(decision.note)
   return decision
 }
@@ -957,6 +966,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   // native derived-text cache to restore the Auto flag.
   const futureoxMeta = (() => {
     const meta = files['meta.json']
+    delete files['meta.json']
     if (!meta || meta.byteLength > 64 * 1024) return undefined
     try {
       const parsed = JSON.parse(new TextDecoder().decode(meta))
@@ -1111,41 +1121,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       : network_geometry_json(input)
     return JSON.parse(encoded) as NonNullable<DesignNode['vectorGeometry']>
   }
-  const imageCache = new WeakMap<Uint8Array, { uri: string; width: number; height: number }>()
-  const imageIndex = new Map<string, Uint8Array>()
-  for (const [entryPath, payload] of Object.entries(files)) {
-    const lower = entryPath.toLowerCase()
-    if (!lower.startsWith('images/')) continue
-    const rest = lower.slice(7)
-    if (!imageIndex.has(lower)) imageIndex.set(lower, payload)
-    if (!imageIndex.has(rest)) imageIndex.set(rest, payload)
-    const stripped = rest.replace(/\.(png|jpe?g|webp|gif|tiff?)$/, '')
-    if (stripped !== rest) {
-      if (!imageIndex.has(`images/${stripped}`)) imageIndex.set(`images/${stripped}`, payload)
-      if (!imageIndex.has(stripped)) imageIndex.set(stripped, payload)
-    }
-  }
-  const findImageBytes = (img: any): Uint8Array | undefined => {
-    if (!img || typeof img !== 'object') return undefined
-    if (img.bytes instanceof Uint8Array && img.bytes.length) return img.bytes
-    if (img.hash) {
-      const hash = Array.from(img.hash, (v: any) => Number(v).toString(16).padStart(2, '0')).join('').toLowerCase()
-      if (hash) {
-        const hit = files[`images/${hash}`] ?? imageIndex.get(hash) ?? imageIndex.get(`images/${hash}`)
-        if (hit) return hit
-      }
-    }
-    for (const refKey of ['dataRef', 'bytesRef'] as const) {
-      const ref = img[refKey]
-      if (typeof ref === 'string' && ref) {
-        const norm = ref.replace(/^\.\//, '').toLowerCase()
-        const hit = files[ref] ?? files[norm] ?? imageIndex.get(norm) ?? imageIndex.get(`images/${norm}`)
-        if (hit) return hit
-      }
-    }
-    if (img.dataBlob !== undefined) return getBlob(img.dataBlob)
-    return undefined
-  }
+  const imageStore = createFigImageStore(files, bytes.buffer, p3, getBlob, bytesData)
   const imageRotationTransform = (rotDeg: number, nodeSize: [number, number] | undefined, fit: Paint['fit'], imgW: number, imgH: number): Matrix | undefined => {
     const theta = (rotDeg * Math.PI) / 180
     const sin = Math.sin(theta)
@@ -1285,27 +1261,13 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       result.transform = inverse(m)
     }
     if (kind === 'image') {
-      const bytes = findImageBytes(p.image) ?? findImageBytes(p.animatedImage)
-      let cached = bytes ? imageCache.get(bytes) : undefined
-      let decodeReason: string | undefined
-      if (bytes && cached === undefined) {
-        try {
-          const validated = validateFigImageBytes(bytes, p3)
-          cached = {
-            uri: `data:${validated.mime};base64,${bytesData(bytes)}`,
-            width: validated.width,
-            height: validated.height,
-          }
-          imageCache.set(bytes, cached)
-        } catch (error) {
-          if (!(error instanceof UnreadableFigImage)) throw error
-          decodeReason = error.reason
-        }
-      }
+      const resolved = imageStore.resolve(p.image, p.animatedImage)
+      const cached = resolved.status === 'ok' ? resolved.image : undefined
+      const decodeReason = resolved.status === 'unreadable' ? resolved.reason : undefined
       if (!cached) {
         if (p.visible === false || (typeof p.opacity === 'number' && p.opacity <= 0)) {
           note?.('missing invisible image fill')
-          warnings.add(bytes
+          warnings.add(resolved.status === 'unreadable'
             ? decodeReason ? `FIG 隐藏图片填充的数据无法解码，已跳过该隐藏填充（${decodeReason}）` : 'FIG 隐藏图片填充的数据无法解码，已跳过该隐藏填充'
             : 'FIG 隐藏图片填充缺少图片资源，已跳过该隐藏填充')
           return undefined
@@ -1313,7 +1275,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
         const meta = p.image && typeof p.image === 'object' ? p.image : p.animatedImage
         const rawName = meta && typeof meta === 'object' ? meta.name : undefined
         const label = (typeof rawName === 'string' ? rawName.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 80) : '') || '未命名图片'
-        warnings.add(bytes
+        warnings.add(resolved.status === 'unreadable'
           ? decodeReason ? `FIG 图片「${label}」无法解码，已用占位填充代替（${decodeReason}）` : `FIG 图片「${label}」无法解码，已用占位填充代替`
           : `FIG 图片「${label}」缺少图片资源，已用占位填充代替`)
         // A missing or corrupt embedded image must not reject the document:
@@ -1642,7 +1604,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     return [{
       // The native archive carries the authored blur kind separately.
       // Keep foreign effects and FIG progressive blur on their normal path.
-      ...effect(kind === 'blur' && x.futureoxEffectKind === 'gaussian-blur' && !progressive?.gradientBlur
+      ...effect(progressive?.gaussianBlur
         ? 'gaussian-blur' : kind),
       color: rgb(x.color, colorSpace),
       opacity: clampedEffectOpacity,
@@ -1955,16 +1917,32 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       catch(error){warnings.add(`FIG 矢量 ${n.name||n.id} 的网络几何未能解码，已保留包围盒：${error instanceof Error?error.message:error}`)}
     }
     if(!mixedRegions&&(r.type==='VECTOR'||r.type==='BRUSH')&&Array.isArray(r.fillGeometry)&&r.fillGeometry.length){
-      const outline = figBakedGeometry(r.fillGeometry, readCommands)
       const source=n.vectorGeometry??(n.network ? sourceGeometry(n.network) : undefined)
-      if(!source&&!r.strokeBrushGuid&&n.strokes.some(s=>s.visible&&s.width>0))throw Error('FIG 仅提供填充轮廓，缺少可精确保留描边的路径')
-      // Ordinary vectors retain their separate edit/stroke path even when the
-      // current file has no stroke paint yet.
-      const strokePath = source && !r.strokeBrushGuid && (r.type === 'VECTOR' || n.strokes.length)
-        ? { stroke: source.stroke ?? source.fill } : {}
-      const cornerSource = r.type === 'VECTOR' && !r.strokeBrushGuid ? n.vectorGeometry?.cornerSource : undefined
-      n.vectorGeometry = { ...outline, ...strokePath, ...(cornerSource ? { cornerSource } : {}) }
-      delete n.network
+      let outline: NonNullable<DesignNode['vectorGeometry']> | undefined
+      try {
+        outline = figBakedGeometry(r.fillGeometry, readCommands)
+      } catch (error) {
+        if (isNonfiniteFigCoordinateError(error)) {
+          if (r.type === 'VECTOR' && !r.strokeBrushGuid && source) {
+            figNote(receipts, n.id, 'fillGeometry=nonfinite-fallback-to-network')
+            warnings.add('部分 FIG 矢量烘焙填充轮廓包含非有限坐标，已回退使用可编辑矢量网络几何')
+          } else {
+            throw formatNonfiniteFigCoordinateError(r.type, 'fillGeometry.commandsBlob', error)
+          }
+        } else {
+          throw error
+        }
+      }
+      if (outline) {
+        if(!source&&!r.strokeBrushGuid&&n.strokes.some(s=>s.visible&&s.width>0))throw Error('FIG 仅提供填充轮廓，缺少可精确保留描边的路径')
+        // Ordinary vectors retain their separate edit/stroke path even when the
+        // current file has no stroke paint yet.
+        const strokePath = source && !r.strokeBrushGuid && (r.type === 'VECTOR' || n.strokes.length)
+          ? { stroke: source.stroke ?? source.fill } : {}
+        const cornerSource = r.type === 'VECTOR' && !r.strokeBrushGuid ? n.vectorGeometry?.cornerSource : undefined
+        n.vectorGeometry = { ...outline, ...strokePath, ...(cornerSource ? { cornerSource } : {}) }
+        delete n.network
+      }
     }
     if (r.type === 'VECTOR' && r.futureoxCutCorners) {
       restoreFigCutCorners(n, r.futureoxCutCorners)
@@ -2847,6 +2825,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       }
     }
   }
+  imageStore.releaseUnreferencedRaw()
   shareImportedRasters(doc, emptySystem)
   const diagnostics = (doc.designSystem?.sketchContainers?.figDocument as { diagnostics?: UnsupportedFeatureDiagnostic[] } | undefined)?.diagnostics
   return {

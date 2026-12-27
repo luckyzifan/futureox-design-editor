@@ -37,6 +37,52 @@ impl<'a> FigExporter<'a> {
         (node.kind == "text").then(|| node.text.clone())
     }
 
+    pub(super) fn merge_property_text_overrides(
+        &self,
+        inst: &crate::components::Instance,
+        component_aliases: &BTreeMap<String, String>,
+        export_overrides: &mut crate::components::Overrides,
+    ) {
+        if inst.property_values.is_empty() {
+            return;
+        }
+        let swaps = instance_override_swaps(export_overrides);
+        let effective_comp = swaps
+            .get("$root")
+            .map(String::as_str)
+            .unwrap_or(inst.component_id.as_str());
+        let Some(Some(properties)) = self.component_properties.get(effective_comp) else {
+            return;
+        };
+        // A generated static child text override would shadow a live
+        // property alias when the imported instance changes mode.
+        let literal_values;
+        let values = if component_aliases.is_empty() {
+            &inst.property_values
+        } else {
+            literal_values = inst
+                .property_values
+                .iter()
+                .filter(|(id, _)| !component_aliases.contains_key(*id))
+                .map(|(id, value)| (id.clone(), value.clone()))
+                .collect();
+            &literal_values
+        };
+        for (path, fields) in crate::components::property_text_export_overrides_with(
+            properties,
+            values,
+            &inst.overrides,
+            |key| self.template_layer_text(effective_comp, key),
+        ) {
+            if self
+                .resolve_override_guid_path(&inst.component_id, &path, &swaps)
+                .is_some()
+            {
+                export_overrides.entry(path).or_default().extend(fields);
+            }
+        }
+    }
+
     /// Build a complete node from the template plus the override's executable
     /// fields. The existing node encoders then serialize exactly the same
     /// Kiwi fields a normal layer would, instead of a second hand-written

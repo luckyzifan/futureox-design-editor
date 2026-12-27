@@ -1,6 +1,6 @@
 // Top-level application menu template assembly (pure platform-parameterized builder).
 import { buildViewMenu, editorMenuCommands, buildFigmaPreferencesSubmenu, buildFigmaSecondaryMenus, buildSketchMenus, buildSketchSelectSubmenu, buildTrailingMenus, editHistoryMenuLabels } from './application-menu.mjs'
-import { crossPlatformAccelerator, nativeMenuShortcut, nativeSettingsAccelerator } from './keyboard-shortcuts.mjs'
+import { crossPlatformAccelerator, nativeMenuShortcut, nativeSettingsAccelerator, resolveNativeAccelerator } from './keyboard-shortcuts.mjs'
 import { validHandle } from './security.mjs'
 import { pendingNativeFileMenuLabel } from './linux-mime.mjs'
 import { localizeNativeMenu } from './native-locale.mjs'
@@ -9,10 +9,21 @@ import { applySketchMenuCapabilities, attachSketchMenuCapabilities } from './ske
 
 /** Settings is routed by the renderer, so the native item is display-only and
  * keeps its accelerator in the right-hand shortcut column (#3323). */
-export function settingsMenuItem({ interfaceMode, figmaKeyboardLayout, sendCommand }) {
+export function settingsMenuItem({ platform, interfaceMode, figmaKeyboardLayout, shortcutProfile, shortcutOverrides = null, sendCommand }) {
+  const effectiveMode = shortcutProfile === 'sketch-like'
+    ? 'sketch'
+    : shortcutProfile === 'figma-like'
+      ? 'figma'
+      : interfaceMode
+  const fallback = nativeSettingsAccelerator(effectiveMode, figmaKeyboardLayout)
+  const accelerator = resolveNativeAccelerator('open-settings', fallback, {
+    platform,
+    shortcutOverrides,
+    aliases: ['settings'],
+  })
   return {
     label: 'Settings… / 设置',
-    accelerator: nativeSettingsAccelerator(interfaceMode, figmaKeyboardLayout),
+    accelerator,
     registerAccelerator: false,
     click: () => sendCommand('settings'),
   }
@@ -37,16 +48,16 @@ export function buildApplicationMenuTemplate({
   shortcutProfile,
   sketchMenu,
   figmaMenu,
-  sketchView,
+  sketchView = {},
   figmaView = {},
-  pendingFiles,
+  pendingFiles = [],
   recentItems = [],
   recentItemLabel = filePath => filePath,
   onOpenRecent = () => {},
   onClearRecent = () => {},
-  editHistory,
+  editHistory = { canUndo: false, canRedo: false },
   sketchLibrarySwap,
-  sketchPrototypeMenu,
+  sketchPrototypeMenu = {},
   sketchLibraryEdit,
   sketchFrameOrder,
   sketchSmartLayoutPause,
@@ -62,10 +73,14 @@ export function buildApplicationMenuTemplate({
   automationMenu,
   sendCommand,
   openFromFileMenu,
-  reportWindowError,
+  reportWindowError = () => {},
   onCloseTab,
   onCloseWindow,
 }) {
+  const safeSketchView = sketchView && typeof sketchView === 'object' ? sketchView : {}
+  const sketchCommandBarAccelerator = typeof safeSketchView.commandBar === 'string' && safeSketchView.commandBar.trim()
+    ? safeSketchView.commandBar.replace('Mod+', 'CmdOrCtrl+')
+    : undefined
   const historyLabels = editHistoryMenuLabels(interfaceLocale, editHistory)
   const template = [
     ...(platform === 'darwin' ? [{
@@ -73,7 +88,7 @@ export function buildApplicationMenuTemplate({
       submenu: [
         { label: 'About Futureox Design', role: 'about' },
         { type: 'separator' },
-        settingsMenuItem({ platform, interfaceMode, interfaceLocale, figmaKeyboardLayout, sendCommand }),
+        settingsMenuItem({ platform, interfaceMode, interfaceLocale, figmaKeyboardLayout, shortcutProfile, shortcutOverrides, sendCommand }),
         ...(figmaMenu ? [{
           label: 'Preferences',
           submenu: buildFigmaPreferencesSubmenu(figmaView, sendCommand),
@@ -165,7 +180,7 @@ export function buildApplicationMenuTemplate({
         ...(interfaceMode === 'sketch' ? [
           { label: 'Reduce File Size…', click: () => sendCommand('sketch-reduce-file-size') },
           { id: 'sketch-view-command-bar', label: 'Command Bar', registerAccelerator: false,
-            accelerator: sketchView.commandBar.replace('Mod+', 'CmdOrCtrl+'), click: () => sendCommand('command-search') },
+            ...(sketchCommandBarAccelerator ? { accelerator: sketchCommandBarAccelerator } : {}), click: () => sendCommand('command-search') },
           ...(sketchMenu ? [
             { label: 'Show or Hide Agents', accelerator: crossPlatformAccelerator('Control+J', 'Control+Alt+J', platform), registerAccelerator: false, click: () => sendCommand('sketch-toggle-agents') },
             { label: 'Start or Resume Session', accelerator: crossPlatformAccelerator('Command+J', 'CmdOrCtrl+J', platform), registerAccelerator: false, click: () => sendCommand('sketch-start-agent-session') },
@@ -191,7 +206,7 @@ export function buildApplicationMenuTemplate({
     },
     { label: 'Edit', submenu: [
       ...(platform !== 'darwin' ? [
-        settingsMenuItem({ platform, interfaceMode, interfaceLocale, figmaKeyboardLayout, sendCommand }),
+        settingsMenuItem({ platform, interfaceMode, interfaceLocale, figmaKeyboardLayout, shortcutProfile, shortcutOverrides, sendCommand }),
         ...(figmaMenu ? [{
           label: 'Preferences',
           submenu: buildFigmaPreferencesSubmenu(figmaView, sendCommand),
@@ -314,7 +329,7 @@ export function buildApplicationMenuTemplate({
         ] },
         { label: 'Select Children', accelerator: 'Enter', registerAccelerator: false, click: () => sendCommand('select-children') },
         { label: 'Select Parent', accelerator: '\\', registerAccelerator: false, click: () => sendCommand('select-parent') },
-      ] : buildSketchSelectSubmenu(sendCommand, sketchView.renameFormat, platform, shortcutOverrides)),
+      ] : buildSketchSelectSubmenu(sendCommand, Boolean(safeSketchView.renameFormat), platform, shortcutOverrides)),
     ] },
     ...(figmaMenu ? [viewMenu] : []),
     ...(sketchMenu ? buildSketchMenus({
@@ -325,7 +340,7 @@ export function buildApplicationMenuTemplate({
       sketchFrameOrder,
       sketchSmartLayoutPause,
       sketchPathAction,
-      sketchView,
+      sketchView: safeSketchView,
       sketchThumbnailChecked,
       sketchStackState,
       sketchSharedStyleState,
@@ -441,23 +456,25 @@ export function buildApplicationMenuTemplate({
  */
 export function linuxCommandMenu({
   platform = 'linux',
-  interfaceMode, interfaceLocale, figmaKeyboardLayout, shortcutProfile, sketchView, figmaView, figmaPropertyLabels,
-  figmaReview, guidesLocked, editHistory, sketchLibrarySwap, sketchPrototypeMenu,
+  interfaceMode, interfaceLocale, figmaKeyboardLayout, shortcutProfile, sketchView = {}, figmaView, figmaPropertyLabels,
+  figmaReview, guidesLocked, editHistory, sketchLibrarySwap, sketchPrototypeMenu = {},
   sketchLibraryEdit, sketchFrameOrder, sketchSmartLayoutPause, sketchPathAction,
   sketchThumbnailChecked, sketchStackState, sketchSharedStyleState, shortcutOverrides = {}, enabled, sketchCapabilities, appearance, autoSave = true, localPlugins = [],
+  reportWindowError = () => {},
 }) {
+  const safeSketchView = sketchView && typeof sketchView === 'object' ? sketchView : {}
   const sketchMenu = interfaceMode === 'sketch', figmaMenu = interfaceMode === 'figma'
   const menuPlatform = platform === 'win32' ? 'win32' : 'linux'
   const appearanceState = appearance === 'light' || appearance === 'dark' ? appearance : 'system'
   let command
   const sendCommand = value => { command = value }
   const viewMenu = buildViewMenu({
-    platform: menuPlatform, guiTest: false, figmaMenu, sketchMenu, sketchView, figmaView,
+    platform: menuPlatform, guiTest: false, figmaMenu, sketchMenu, sketchView: safeSketchView, figmaView,
     figmaPropertyLabels, figmaReview, guidesLocked, appearance: appearanceState, shortcutOverrides, sendCommand,
   })
   const menus = buildApplicationMenuTemplate({
     platform: menuPlatform, interfaceMode, interfaceLocale, figmaKeyboardLayout, shortcutProfile, sketchMenu, figmaMenu,
-    sketchView, figmaView, pendingFiles: [], editHistory, sketchLibrarySwap, sketchPrototypeMenu,
+    sketchView: safeSketchView, figmaView, pendingFiles: [], editHistory, sketchLibrarySwap, sketchPrototypeMenu,
     sketchLibraryEdit, sketchFrameOrder, sketchSmartLayoutPause, sketchPathAction,
     sketchThumbnailChecked, sketchStackState, sketchSharedStyleState, shortcutOverrides, viewMenu, autoSave,
     localPlugins,
@@ -469,6 +486,7 @@ export function linuxCommandMenu({
     },
     automationMenu: { label: 'Automation', submenu: [{ label: 'MCP connection and permissions…', click: () => sendCommand('automation-settings') }] }, sendCommand,
     openFromFileMenu: async () => sendCommand('open'),
+    reportWindowError,
     onCloseTab: () => sendCommand('close-tab'),
     onCloseWindow: () => sendCommand('close-window'),
   })

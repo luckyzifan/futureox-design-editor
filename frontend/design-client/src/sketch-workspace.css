@@ -307,31 +307,33 @@
   .sketch-layer-search .layer-search input { height: 27px; padding-block: 0; font-size: 11px; }
   .sketch-focus-list { display: grid; place-items: center; padding: 0; width: 24px; height: 25px; border-radius: 50%; }
   .sketch-focus-list[aria-pressed=true] { color: var(--workspace-accent); }
-  .sketch-layer-filter-options { top: auto; bottom: calc(100% + 6px); border-radius: 12px; }
+  .sketch-layer-filter-options { top: auto; bottom: calc(100% + 10px); left: 0; right: auto; border-radius: 12px; }
 }
 .editor-shell[data-ui-mode="sketch"] .sketch-design-content,
 .editor-shell[data-ui-mode="sketch"] .properties-content {
   --sketch-row: 25px;
   --sketch-pin: 70px;
   .inspector[data-node-id] .panel-tabs {
-    padding: 4px 16px; min-height: 30px; height: auto; border: 0; color: inherit; font-size: 11px; font-weight: 600;
-    flex-wrap: nowrap; align-items: center; gap: 8px;
+    padding: 4px 14px; min-height: 30px; height: auto; border: 0; color: inherit; font-size: 11px; font-weight: 600;
+    flex-wrap: nowrap; align-items: center; gap: 6px;
   }
-  .inspector[data-node-id] .panel-tabs > :first-child { min-width: 0; flex: 0 1 auto; }
+  .inspector[data-node-id] .panel-tabs > :first-child { flex: 0 0 auto; white-space: nowrap; }
   .inspector[data-node-id] .panel-tabs .property-context-actions {
-    flex-wrap: nowrap; align-items: center; gap: 2px; min-width: 0; max-width: 100%;
+    flex: 0 0 auto; flex-wrap: nowrap; align-items: center; gap: 2px; min-width: 0; max-width: 100%;
   }
-  .inspector[data-node-id] .panel-tabs .property-context-actions > button,
-  .inspector[data-node-id] .panel-tabs .property-context-actions > button.design-status-check {
-    width: auto; height: 20px; min-height: 20px; padding: 0 7px; font-size: 11px; line-height: 1;
+  .inspector[data-node-id] .panel-tabs .property-context-actions > button {
+    width: auto; min-width: 20px; height: 20px; min-height: 20px; padding: 0 4px; font-size: 11px; line-height: 1;
     white-space: nowrap; flex: none; border-radius: 999px;
+  }
+  .inspector[data-node-id] .panel-tabs .property-context-actions > button.design-status-check {
+    padding: 0 7px;
   }
   .inspector .panel-tabs .app-select.sketch-container-type > .app-select-trigger {
     font-size: 11px; line-height: 1.2; min-width: 0; max-width: 100%;
   }
   .inspector .sketch-container-type { width: auto; background: transparent; border: 0; padding: 0; font: inherit; }
   .inspector .inspector-layer-name {
-    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     color: var(--workspace-muted); font-weight: 500;
   }
   /* The layer-type control is an app-owned listbox (#3524): keep the header
@@ -344,7 +346,8 @@
     border: 0; border-radius: 8px; background: var(--workspace-field);
   }
   .sketch-inspector-alignment { padding: 4px 12px; border: 0; }
-  .inspector-scroll > section { border: 0; background: white; margin: 0; padding: 10px 16px 12px; }
+  .inspector-scroll > section,
+  .inspector-scroll > .sketch-locked-fieldset > section { border: 0; background: white; margin: 0; padding: 10px 16px 12px; }
   .inspector h3, .inspector h4 { color: #343436; font-weight: 600; text-transform: none; letter-spacing: 0; }
   .inspector :is(.number-field, .geometry-proportion, .labeled-select select) {
     background: var(--workspace-field); border: 0; border-radius: 8px; height: var(--sketch-row);
@@ -442,7 +445,8 @@
   .inspector .sketch-smart-layout-editor .menu-select-trigger {
     height: var(--sketch-row); padding-block: 0; line-height: calc(var(--sketch-row) - 2px);
   }
-  .inspector-scroll > section:has(.sketch-position-fields) {
+  .inspector-scroll > section:has(.sketch-position-fields),
+  .inspector-scroll > .sketch-locked-fieldset > section:has(.sketch-position-fields) {
     display: grid; grid-template-columns: minmax(0, 1fr) var(--sketch-pin); gap: 10px; align-items: start; padding-top: 6px;
   }
   .sketch-position-fields { display: grid; gap: 10px; min-width: 0; }
@@ -527,6 +531,7 @@
   }
   .inspector .sketch-sizing-modes label.labeled-select select { flex: 1; width: auto; min-width: 0; padding: 0 3px; font-size: 10.5px; line-height: normal; }
   .layout-panel details.layout-options { margin-block: 5px; color: var(--workspace-muted); }
+  .sketch-style-heading { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; }
   .sketch-layer-style { position: relative; }
   .sketch-layer-style > label { font-size: 0; gap: 0; }
   .sketch-layer-style select { border: 0; font-size: 11px; background: var(--workspace-field); height: 35px; border-radius: 12px; }
@@ -555,11 +560,26 @@
   .sketch-appearance-opacity:is(:hover,:focus-within) input[type=range] { opacity: 1; pointer-events: auto; }
   .sketch-appearance-opacity .number-field { width: 100%; }
   .sketch-style-row .sketch-style-header { padding-left: 2px; }
-  .inspector .sketch-style-header .mini-actions {
+  .sketch-style-details-content { display: contents; }
+  .sketch-style-row-compact .sketch-style-compact-line {
+    display: flex; align-items: center; gap: 5px; min-height: 26px; min-width: 0;
+  }
+  .sketch-style-row-compact .sketch-style-compact-content { flex: 1 1 auto; min-width: 0; }
+  .paint-options-icon-trigger {
+    flex: none; display: grid; place-items: center; width: 18px; min-width: 18px; height: 22px; padding: 0;
+    border: 0; border-radius: 5px; background: transparent; color: var(--workspace-muted);
+  }
+  .paint-options-icon-trigger:is(:hover, :focus-visible, [aria-expanded="true"]) {
+    background: var(--workspace-hover); color: var(--workspace-text);
+  }
+  .inspector .sketch-style-header .mini-actions,
+  .inspector .sketch-style-row-compact .mini-actions {
     opacity: 0; pointer-events: none; transition: opacity 120ms ease;
   }
   .inspector .sketch-style-row:is(:hover,:focus-within) .sketch-style-header .mini-actions,
-  .inspector .sketch-style-header .mini-actions:has(:focus-visible) {
+  .inspector .sketch-style-header .mini-actions:has(:focus-visible),
+  .inspector .sketch-style-row-compact:is(:hover,:focus-within) .mini-actions,
+  .inspector .sketch-style-row-compact .mini-actions:has(:focus-visible) {
     opacity: 1; pointer-events: auto;
   }
   .sketch-style-disclosure { border-radius: 4px; transition: color 120ms ease, background-color 120ms ease; }
@@ -1032,7 +1052,7 @@
     background: var(--sketch-panel); color: var(--sketch-ink); border-top-color: var(--sketch-line);
     button:not(.primary) { background: var(--sketch-field); color: var(--sketch-ink); border-color: var(--sketch-line); }
   }
-  :is(.sketch-file-menu, .tool-popover-content, .canvas-context-menu[data-ui-mode="sketch"], .page-menu,
+  :is(.sketch-file-menu, .tool-popover-content[data-ui-mode="sketch"], .canvas-context-menu[data-ui-mode="sketch"], .page-menu,
       .workspace-actions-menu, .editor-shell .view-menu-body, .sketch-fade-popup, .property-color-popover,
       .command-search-dialog, .settings-dialog, .remote-modal, .dialog, .modal-card, .import-notice,
       [role=dialog]:not(.editor-shell)) {
@@ -1261,7 +1281,8 @@
   .sketch-color-adjust-fields input[type=range] { accent-color: var(--workspace-accent); }
   .sketch-design-content .inspector .sketch-color-adjust-fields label,
   .properties-content .inspector .sketch-color-adjust-fields label { display: flex; align-items: center; overflow: hidden; }
-  .inspector-scroll > section:is([data-property-section=shadows], [data-property-section=inner-shadows], [data-property-section=blur]) > p.muted { display: none; }
+  .inspector-scroll > section:is([data-property-section=shadows], [data-property-section=inner-shadows], [data-property-section=blur]) > p.muted,
+  .inspector-scroll > .sketch-locked-fieldset > section:is([data-property-section=shadows], [data-property-section=inner-shadows], [data-property-section=blur]) > p.muted { display: none; }
   .sketch-page-properties h3 button { display: grid; place-items: center; margin-left: auto; }
 }
 .sketch-command-pref { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
@@ -1393,6 +1414,22 @@
     input { width: 100%; min-width: 0; }
   }
 }
+.editor-shell[data-ui-mode=sketch] .properties-workspace .inspector .paint-color-row[data-inline-solid][data-compact-readout] {
+  flex-wrap: nowrap;
+  gap: 4px;
+  .paint-inline-color {
+    order: 0;
+    flex: 1 1 52px;
+    min-width: 48px;
+    padding: 0 5px;
+  }
+  .paint-inline-alpha {
+    order: 0;
+    flex: 0 0 48px;
+    width: 48px;
+    margin-inline-start: 0;
+  }
+}
 
 .editor-shell[data-ui-mode=sketch] .inspector .sketch-point-controls {
   h4 { margin: 12px 0 6px; }
@@ -1413,7 +1450,9 @@
     border: 1px solid currentColor; border-radius: 50%; height: 15px; width: 15px; padding: 1px;
   }
   .sketch-layer-style-actions > button:disabled:not(:first-child) { display: none; }
+  .sketch-layer-style:has(> label .style-icon) > label select,
   .sketch-layer-style:has(.sketch-layer-style-actions) > label select { padding-inline-start: 29px; }
+  .sketch-layer-style:has(> label .style-icon) > label .menu-select-trigger,
   .sketch-layer-style:has(.sketch-layer-style-actions) > label .menu-select-trigger { padding-inline-start: 29px; }
   .sketch-layer-style > label { position: relative; }
   .sketch-layer-style > label .style-icon {
@@ -2115,7 +2154,7 @@ body > .sketch-pages-compact-menu[data-ui-mode="sketch"] .sketch-pages-compact-d
     box-shadow: var(--sketch-copenhagen-shadow);
     box-sizing: border-box;
   }
-  .editor-shell[data-ui-mode="sketch"]:not([data-source-document="true"]) .properties-workspace :is(.sketch-design-content, .inspector, .inspector-scroll > section) {
+  .editor-shell[data-ui-mode="sketch"]:not([data-source-document="true"]) .properties-workspace :is(.sketch-design-content, .inspector, .inspector-scroll > section, .inspector-scroll > .sketch-locked-fieldset > section) {
     background: transparent;
   }
 }
@@ -2124,4 +2163,21 @@ body > .sketch-pages-compact-menu[data-ui-mode="sketch"] .sketch-pages-compact-d
     --sketch-copenhagen-surface: var(--workspace-panel);
     --sketch-copenhagen-backdrop: none;
   }
+}
+
+/* #8135: reclaim full page-row width and style native Sketch leading icons in page context menu. */
+.editor-shell[data-ui-mode="sketch"] .layers-pages .page {
+  padding: 0 8px;
+}
+.page-menu[data-ui-mode="sketch"] button[role="menuitem"] {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.page-menu[data-ui-mode="sketch"] button[role="menuitem"] svg {
+  flex: none;
+  opacity: 0.78;
+}
+.page-menu[data-ui-mode="sketch"] .page-menu-separator {
+  background: var(--sketch-line, rgba(0, 0, 0, 0.1));
 }

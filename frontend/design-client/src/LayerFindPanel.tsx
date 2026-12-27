@@ -1,7 +1,6 @@
 import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useEditorInteractionActive, useEditorPanelSlice, useEditorReadOnly } from './editor-selectors'
 import { Search, SlidersHorizontal, X } from 'lucide-react'
-import { desktopBridge } from './desktop'
 import type { Editor } from './engine'
 import { useInterfacePreferences, useInterfaceText } from './interface-preference'
 import {
@@ -55,11 +54,15 @@ export function LayerFindPanel({
   generation,
   refocus,
   externalTypeFilters,
+  onActiveSearchChange,
+  onOptionsOpenChange,
 }: {
   editor: Editor
   generation: number
   refocus: number
   externalTypeFilters?: ReadonlySet<SketchLayerFilter>
+  onActiveSearchChange?: (active: boolean) => void
+  onOptionsOpenChange?: (open: boolean) => void
 }) {
   const text = useInterfaceText()
   const { locale, uiMode } = useInterfacePreferences()
@@ -89,11 +92,20 @@ export function LayerFindPanel({
   const [wholeWords, setWholeWords] = useState(false)
   const [useRegex, setUseRegex] = useState(false)
   const [types, setTypes] = useState<ReadonlySet<LayerFindType>>(() => new Set())
-  const compact = uiMode === 'figma' && desktopBridge()?.platform === 'win32'
+  const compact = uiMode === 'figma'
   const [optionsOpen, setOptionsOpen] = useState(activeMode === 'replace')
   useEffect(() => {
     if (activeMode === 'replace') setOptionsOpen(true)
   }, [activeMode])
+  const hasActiveSearch = Boolean(query || types.size || externalTypeFilters?.size || activeMode === 'replace')
+  useEffect(() => {
+    onActiveSearchChange?.(hasActiveSearch)
+    return () => { onActiveSearchChange?.(false) }
+  }, [hasActiveSearch, onActiveSearchChange])
+  useEffect(() => {
+    onOptionsOpenChange?.(optionsOpen)
+    return () => { onOptionsOpenChange?.(false) }
+  }, [optionsOpen, onOptionsOpenChange])
   const [filterOpen, setFilterOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [scroll, setScroll] = useState(0)
@@ -377,7 +389,7 @@ export function LayerFindPanel({
         onChange={event => { setQuery(event.target.value); setScroll(0); if (list.current) list.current.scrollTop = 0 }} />
     </label>
   return <div className="layer-find" data-layer-find="open" data-windows-find={compact ? (optionsOpen ? 'expanded' : 'compact') : undefined}
-    data-find-empty={compact && !query && activeMode === 'find' || undefined} onKeyDown={event => {
+    data-find-empty={compact && !hasActiveSearch || undefined} onKeyDown={event => {
     if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.nativeEvent.getModifierState?.('AltGraph')) return
     if (event.key === 'Escape') {
       event.preventDefault()
@@ -490,6 +502,7 @@ export function LayerFindPanel({
               : findReplaceNotices[locale].allLocked)}
       </p>
     )}
+    {(!compact || hasActiveSearch) && <>
     <div className="layer-find-nav">
       <button type="button" aria-label={text.findPrevious} disabled={!results.length || interactionBlocked} onMouseDown={event => event.preventDefault()} onClick={() => move(-1)}>{text.findPrevious}</button>
       <button type="button" aria-label={text.findNext} disabled={!results.length || interactionBlocked} onMouseDown={event => event.preventDefault()} onClick={() => move(1)}>{text.findNext}</button>
@@ -535,5 +548,6 @@ export function LayerFindPanel({
         })}
       </div>
     </div>
+    </>}
   </div>
 }

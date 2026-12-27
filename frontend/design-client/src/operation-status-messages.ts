@@ -9,7 +9,7 @@ export type OperationStatus =
   | { key: 'importedGroupsAppended'; count: number; nodeIds?: string[] }
   | { key: 'mergeWindowsMerged'; count: number }
   | { key: 'layersMovedToPage'; pageName: string; layerName?: string; count: number; pageId?: string; nodeIds?: string[] }
-  | { key: 'imageImportFailed' | 'designImportFailed' | 'saveFailedCanvasRetained' | 'kernelStartupFailed' | 'recoveryFailedAutosavePaused' | 'closeFailedDocumentRetained' | 'workspaceSwitchFailedDocumentRetained' | 'operationFailedCanvasRetained' | 'figExportFailed' | 'sketchExportFailed' | 'sketchExportReadyNotices' | 'detachTabWindowOpenFailed' | 'detachTabWindowFailed' | 'mergeWindowsFailed'; error: string }
+  | { key: 'imageImportFailed' | 'designImportFailed' | 'saveFailedCanvasRetained' | 'kernelStartupFailed' | 'recoveryFailedAutosavePaused' | 'closeFailedDocumentRetained' | 'workspaceSwitchFailedDocumentRetained' | 'operationFailedCanvasRetained' | 'rasterExportFailed' | 'figExportFailed' | 'sketchExportFailed' | 'sketchExportReadyNotices' | 'detachTabWindowOpenFailed' | 'detachTabWindowFailed' | 'mergeWindowsFailed'; error: string }
   | { key: 'toolUnavailable' | 'unknownToolCommand'; commandId: string }
   | { key: 'emptyClipboard' | 'noCommentsToExport' }
   | { key: 'codeCopied'; format: 'tailwind' | 'swiftui' | 'compose' | 'css' | 'css-all' | 'animated-svg' }
@@ -99,7 +99,7 @@ export function operationStatusText(raw: string, presentation: MessagePresentati
     case 'sketchExportGenerating': return 'Generating Sketch compatibility file…'
     case 'sketchExportReadyCompatibility': return 'Sketch compatibility file ready; also keep the .fd file for complete editing information'
     case 'sketchExportReadyStaticGrid': return 'Sketch compatibility file ready. Grid layers were exported at their current positions. Keep the .fd file to edit the grid.'
-    case 'figExportFailed': case 'sketchExportFailed': case 'sketchExportReadyNotices': case 'designImportFailed': return status.error || raw
+    case 'rasterExportFailed': case 'figExportFailed': case 'sketchExportFailed': case 'sketchExportReadyNotices': case 'designImportFailed': return status.error || raw
     case 'exportCancelled': return 'Export cancelled.'
     case 'exportDiscarded': return 'The document or selection changed while the export was running, so this result was discarded and no file was written. Export again.'
     case 'exportBusy': return 'An export is already running. Wait for it to finish before exporting again.'

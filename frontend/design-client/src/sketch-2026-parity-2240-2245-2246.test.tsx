@@ -532,14 +532,18 @@ describe('Issue #2246: Sketch Fade inspector header, ⌘K & shared style Fade/Mo
     }
     await renderInspector()
 
-    // Even before adding sketchFade, top-level Fade section is visible with '+' button!
+    // On-demand (#8137): empty shape omits empty Fade placeholder; adding Fade via Effects + mounts the section with toggle and remove controls.
     const fadeSection = () => document.querySelector<HTMLElement>('[data-property-section="fade"]')
-    expect(fadeSection()).not.toBeNull()
+    expect(fadeSection()).toBeNull()
     expect(editor.state.doc.nodes[rect.id].sketchFade).toBeUndefined()
-    const addFadeBtn = fadeSection()!.querySelector<HTMLButtonElement>('button[aria-label="添加渐隐"]')!
-    expect(addFadeBtn).not.toBeNull()
-    await act(async () => { addFadeBtn.click() })
+    const addEffectTrigger = document.querySelector<HTMLButtonElement>('[data-property-section="blur"] button[aria-label="添加效果"]')!
+    expect(addEffectTrigger).not.toBeNull()
+    await act(async () => { addEffectTrigger.click() })
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="添加效果"] [role="option"][data-value="fade"]')!.click()
+    })
     await renderInspector()
+    expect(fadeSection()).not.toBeNull()
     expect(editor.state.doc.nodes[rect.id].sketchFade?.enabled).toBe(true)
 
     // Toggle Fade enabled checkbox

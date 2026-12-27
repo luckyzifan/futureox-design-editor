@@ -80,8 +80,8 @@ export function resolvePlaybackTrack(
   input: PlaybackGateInput,
   deps: PlaybackGateDeps = {},
 ): PlaybackGateResult {
-  const clip = doc.animations?.find((c) => c.id === input.clipId)
-  if (!clip || clip.pageId !== input.pageId || (clip.tracks.length === 0 && !clipHasMotion(clip)))
+  const clip = doc.animations?.find((c) => c.id === input.clipId && c.pageId === input.pageId)
+  if (!clip || (clip.tracks.length === 0 && !clipHasMotion(clip)))
     return { implementation: 'legacy', outcome: 'fallback', fallbackReason: 'missing_source' }
   if (input.disableJit)
     return { implementation: 'legacy', outcome: 'fallback', fallbackReason: 'jit_disabled' }
@@ -150,8 +150,8 @@ export function createClipBakeSource(isKernelReady: () => boolean): AnimationBak
   return {
     available: () => isKernelReady(),
     bake(doc, clipId, pageId) {
-      const clip = doc.animations?.find((c) => c.id === clipId)
-      if (!clip || clip.pageId !== pageId || (clip.tracks.length === 0 && !clipHasMotion(clip))) return null
+      const clip = doc.animations?.find((c) => c.id === clipId && c.pageId === pageId)
+      if (!clip || (clip.tracks.length === 0 && !clipHasMotion(clip))) return null
       if (!Number.isFinite(clip.durationMs) || clip.durationMs < 0) return null
       if (clip.delayMs !== undefined && (!Number.isFinite(clip.delayMs) || clip.delayMs < 0)) return null
       const tracks: { nodeId: string; keyframeTimesMs: number[] }[] = []
@@ -367,6 +367,7 @@ export class AnimationPlayback {
   start(initialElapsedMs = 0): boolean {
     if (isActiveState(this.stateValue)) return false
     if (!Number.isFinite(initialElapsedMs)) return false
+    this.dirtyTracker.clear()
     this.elapsedMs = Math.max(0, initialElapsedMs)
     this.lastEmittedTimeMs = null
     this.lastProgress = this.computeProgress(this.computeTimeMs())
@@ -429,10 +430,20 @@ export class AnimationPlayback {
     const current = clamp01(this.scrubProgress)
     const target = commitOnFinish ? 1 : 0
     const durationUs = Math.max(1, Math.round(Math.abs(target - current) * this.options.durationMs * 1000))
+    const startTimeMs = this.options.now()
+    if (!Number.isFinite(startTimeMs)) {
+      this.lastSettleDurationUs = durationUs
+      this.settle = null
+      const outcome: PlaybackEndOutcome = commitOnFinish ? 'COMMIT' : 'ABORT'
+      this.stateValue = outcome === 'COMMIT' ? 'COMMITTED' : 'ABORTED'
+      const timeMs = this.options.delayMs + target * this.options.durationMs
+      this.emit(this.stateValue, target, timeMs, outcome)
+      return true
+    }
     this.settle = {
       startProgress: current,
       targetProgress: target,
-      startTimeMs: this.options.now(),
+      startTimeMs,
       durationUs,
       commitOnFinish,
     }
@@ -521,7 +532,13 @@ export class AnimationPlayback {
     const settle = this.settle
     if (!settle) return this.terminalTick()
     const nowMs = this.options.now()
-    if (!Number.isFinite(nowMs)) return this.terminalTick()
+    if (!Number.isFinite(nowMs) || !Number.isFinite(settle.startTimeMs)) {
+      const outcome: PlaybackEndOutcome = settle.commitOnFinish ? 'COMMIT' : 'ABORT'
+      this.stateValue = outcome === 'COMMIT' ? 'COMMITTED' : 'ABORTED'
+      this.settle = null
+      const timeMs = this.options.delayMs + settle.targetProgress * this.options.durationMs
+      return this.emit(this.stateValue, settle.targetProgress, timeMs, outcome)
+    }
     const elapsedUs = (nowMs - settle.startTimeMs) * 1000
     const ratio = clamp01(elapsedUs / Math.max(1, settle.durationUs))
     const progress = clamp01(

@@ -1,7 +1,7 @@
 {
   "version": 2,
   "source": "frontend/design-client/src/kernel/render-failure-telemetry.ts",
-  "sourceSha256": "0473c18e510b55028b25dcd39a85ac76b146fdb7efe5f1e27f575387cf1b9145",
+  "sourceSha256": "79ce30930da74d2a61c39cffa8f98614c2f89efd9015e02c1d90753be5302cac",
   "categories": {
     "0": "unknown",
     "1": "cancellation",
@@ -632,6 +632,31 @@
       "code": 148,
       "category": 3,
       "exactMessage": "Sample interval program budget exceeded"
+    },
+    {
+      "code": 149,
+      "category": 3,
+      "exactMessage": "Compositing memory budget exceeded"
+    },
+    {
+      "code": 150,
+      "category": 3,
+      "exactMessage": "Combined zoom source dependency halo exceeds 2048 device pixels"
+    },
+    {
+      "code": 151,
+      "category": 3,
+      "exactMessage": "Zoom source filter halo exceeds 2048 device pixels"
+    },
+    {
+      "code": 152,
+      "category": 3,
+      "exactMessage": "Frame compositing work budget exceeded"
+    },
+    {
+      "code": 153,
+      "category": 3,
+      "exactMessage": "Layer surface exceeds 16 million pixels"
     }
   ],
   "otherCodes": {

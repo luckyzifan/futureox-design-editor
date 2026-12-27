@@ -40,7 +40,13 @@ const waitAsync = () => (Atomics as unknown as { waitAsync?: WaitAsync }).waitAs
 
 /** Transport only: the preload sends jobs to a host Node worker + Rust child.
  * Browser builds retain their WASM preparation worker. GPU objects stay local. */
-export function connectNativePreparation(bridge: NonNullable<DesktopBridge['preparation']>, port: MessagePort, onFailure?: (error: Error) => void, record?: (fields: Record<string, number>) => void) {
+export function connectNativePreparation(
+  bridge: NonNullable<DesktopBridge['preparation']>,
+  port: MessagePort,
+  onFailure?: (error: Error) => void,
+  record?: (fields: Record<string, number>) => void,
+  options?: { interactivePorts?: boolean },
+) {
   let closed = false
   const active = new Map<number, { cancel: () => void; settle: () => void }>()
   // Armed shared-flag polls re-time themselves on a host power transition;
@@ -57,7 +63,8 @@ export function connectNativePreparation(bridge: NonNullable<DesktopBridge['prep
   let sessionOwner: string | undefined
   session.then(owner => { sessionOwner = owner }, () => {})
   session.catch(failed)
-  if (bridge.terminalPortV1) void session.then(owner => {
+  const interactivePorts = options?.interactivePorts !== false
+  if (interactivePorts && bridge.terminalPortV1) void session.then(owner => {
     if (closed) return
     const direct = new MessageChannel()
     try {
@@ -65,7 +72,7 @@ export function connectNativePreparation(bridge: NonNullable<DesktopBridge['prep
       port.postMessage({ terminalPort:direct.port2 }, [direct.port2])
     } catch { direct.port1.close(); direct.port2.close() }
   }, () => {})
-  if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && bridge.canvasPatchPortV1) void session.then(owner => {
+  if (interactivePorts && import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && bridge.canvasPatchPortV1) void session.then(owner => {
     if (closed) return
     const direct = new MessageChannel()
     try {
@@ -73,7 +80,7 @@ export function connectNativePreparation(bridge: NonNullable<DesktopBridge['prep
       port.postMessage({ canvasPatchPort: direct.port2 }, [direct.port2])
     } catch { direct.port1.close(); direct.port2.close() }
   }, () => {})
-  if (import.meta.env.VITE_DESIGN_CANVAS_COMPILE_PORT !== '0' && bridge.canvasCompilePortV1) void session.then(owner => {
+  if (interactivePorts && import.meta.env.VITE_DESIGN_CANVAS_COMPILE_PORT !== '0' && bridge.canvasCompilePortV1) void session.then(owner => {
     if (closed) return
     const direct = new MessageChannel()
     try {

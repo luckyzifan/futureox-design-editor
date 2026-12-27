@@ -206,7 +206,8 @@ import {
   type LocalRecord,
   type LocalEntry,
 } from './local-store'
-import { reclaimAllKernelMemory, RETAINED_DOCUMENT_RELEASE_MS } from './kernel/client'
+import { RETAINED_DOCUMENT_RELEASE_MS } from './kernel/client'
+import { LARGE_DOCUMENT_RECLAIM_BYTES, reclaimRendererIdleMemory } from './renderer-memory-reclaim'
 import { subscribeDesktopMemoryPressure } from './kernel/memory-pressure'
 import { ensureKernelLayoutEngine, initializePicking, kernelLayoutReady, releaseResidentComponentBase } from './kernel/picking'
 import { warmImportCanvas } from './kernel/import-canvas-warmup'
@@ -682,6 +683,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if(!ready || switching || fileSessionBusy || editor.interactionActive){trace.result(ActionOutcome.blocked, ActionReason.busy);editor.notify('请结束当前操作后打开文件', { key: 'openBlockedActiveOperation' });return false}
     trackImport = true
     setImporting(true)
+    if (mode === 'open' && f.size >= LARGE_DOCUMENT_RECLAIM_BYTES) reclaimRendererIdleMemory(desktopSession)
     reportDesktopProgress(0.15)
     const request = fileImports.begin(editor)
     const openingToken = beginOpening('import')
@@ -2248,16 +2250,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     nativeCommandsReady && !sketchComponentsVisible && !switching && !desktopStatus.busy && !desktopStatus.transitioning,
     nativeCommandsReady)
   useEffect(() => subscribeDesktopMemoryPressure(desktop?.memory, () => {
-    desktopSession?.reclaimInactiveMemory()
-    reclaimAllKernelMemory()
-    releaseResidentComponentBase()
+    reclaimRendererIdleMemory(desktopSession)
   }), [desktop, desktopSession])
   useEffect(() => {
     const command = (name: DesktopCommand) => {
       if (name === 'reclaim-memory') {
-        desktopSession?.reclaimInactiveMemory()
-        reclaimAllKernelMemory()
-        releaseResidentComponentBase()
+        reclaimRendererIdleMemory(desktopSession)
         return
       }
       if (name === 'detach-tab-window') {

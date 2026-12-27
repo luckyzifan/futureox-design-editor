@@ -277,17 +277,19 @@ test('#3489 #3491 Figma line height, vertical align, letter spacing unit and tex
   expect(panel.querySelector('input[aria-label="字间距（%）"]')).not.toBeNull()
   expect(panel.querySelector<HTMLButtonElement>('button[data-testid="letter-spacing-unit"]')!.dataset.value).toBe('percent')
 
-  const textSizing = document.querySelector<HTMLButtonElement>('button[aria-label="文字尺寸模式"]')!
+  const textSizing = document.querySelector<HTMLElement>('[data-testid="figma-text-sizing-segmented"][aria-label="文字尺寸模式"]')!
   expect(textSizing).not.toBeNull()
-  expect(textSizing.closest('label.labeled-select')).not.toBeNull()
-  expect(textSizing.getAttribute('aria-haspopup')).toBe('listbox')
-  click(textSizing)
-  const sizingMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="文字尺寸模式"]')!
-  expect(options(sizingMenu)).toEqual([['width', '自动宽度'], ['height', '自动高度'], ['fixed', '固定尺寸']])
-  click(sizingMenu.querySelector('[role="option"][data-value="height"]')!)
+  expect(textSizing.getAttribute('role')).toBe('radiogroup')
+  const sizingRadios = [...textSizing.querySelectorAll<HTMLButtonElement>('button[role="radio"]')]
+  expect(sizingRadios.map(btn => [btn.dataset.sizingMode, btn.getAttribute('aria-label')])).toEqual([
+    ['width', '自动宽度'],
+    ['height', '自动高度'],
+    ['fixed', '固定尺寸'],
+  ])
+  click(textSizing.querySelector<HTMLButtonElement>('button[data-sizing-mode="height"]')!)
   expect(editor.state.doc.nodes[text.id].sizing).toMatchObject({ width: 'fixed', height: 'hug' })
   expect(editor.state.doc.nodes[text.id].textStyle?.wrap).toBe(true)
-  expect(document.querySelector<HTMLButtonElement>('button[aria-label="文字尺寸模式"]')!.textContent).toBe('自动高度')
+  expect(document.querySelector<HTMLButtonElement>('[data-testid="figma-text-sizing-segmented"] button[data-sizing-mode="height"]')!.getAttribute('aria-checked')).toBe('true')
 })
 
 test('#3490 Figma parent-frame constraint selects are app listboxes and update constraints', async () => {
@@ -456,8 +458,8 @@ test('#3488-#3491 listbox CSS keeps the inspector field rows and app menu chrome
   expect(declarations(styles, '.text-style-panel .menu-select-trigger')).toMatchObject({ 'max-width': '150px' })
   expect(declarations(styles, '.text-style-panel label:not(.labeled-select) > .menu-select-trigger')).toMatchObject({ flex: '0 1 auto' })
   const figma = sheet('./figma-editor-workspace.css')
-  expect(declarations(figma, '.figma-line-height-cell > .menu-select-trigger')).toMatchObject({ flex: '0 0 auto', 'min-width': '76px', height: '28px', gap: '4px' })
-  expect(declarations(figma, '.letter-spacing-field-group > .menu-select-trigger')).toMatchObject({ flex: '0 1 52px', height: '28px' })
+  expect(declarations(figma, '.figma-line-height-cell > .menu-select-trigger')).toMatchObject({ flex: '0 0 auto', 'min-width': '34px', height: '28px', gap: '2px' })
+  expect(declarations(figma, '.letter-spacing-field-group > .menu-select-trigger')).toMatchObject({ flex: '0 0 auto', 'min-width': '30px', height: '28px' })
   expect(declarations(figma, '.figma-type-align-row > .menu-select-trigger')).toMatchObject({ 'min-width': '72px', height: '28px' })
   expect(declarations(figma, '.figma-constraints-selects .menu-select-trigger')).toMatchObject({ width: '100%', 'min-width': '0' })
   expect(declarations(figma, '.editor-shell[data-ui-mode="figma"] .inspector .labeled-select .menu-select-trigger'))

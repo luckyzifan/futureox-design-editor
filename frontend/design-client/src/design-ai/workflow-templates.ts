@@ -86,8 +86,8 @@ export type ApplyWorkflowTemplateResult = {
   error?: WorkflowTemplateErrorCode
 }
 
-export function workflowTemplateErrorMessage(code: WorkflowTemplateErrorCode | string, locale: 'zh-CN' | 'en'): string {
-  const en = locale === 'en'
+export function workflowTemplateErrorMessage(code: WorkflowTemplateErrorCode | string, locale: string): string {
+  const en = typeof locale === 'string' && locale.toLowerCase().startsWith('en')
   if (code === 'EMPTY_NAME') return en ? 'Enter a template name.' : '请填写模板名称。'
   if (code === 'EMPTY_PROMPT') return en ? 'Enter a prompt blueprint.' : '请填写提示词蓝图。'
   if (code === 'BUSY') return en ? 'Finish the current edit or operation first.' : '请先完成当前输入或编辑操作后再试。'
@@ -102,9 +102,12 @@ export function workflowTemplateErrorMessage(code: WorkflowTemplateErrorCode | s
   return en ? 'The template could not be applied to the canvas.' : '无法把模板套用到当前画布。'
 }
 
-export function workflowTemplateApplyBlockCode(editor: Editor): 'READ_ONLY' | 'PROTECTED_PAGE' | null {
+export function workflowTemplateApplyBlockCode(editor: Editor): 'READ_ONLY' | 'PROTECTED_PAGE' | 'BUSY' | null {
   if (editor.readOnly || (interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode())) {
     return 'READ_ONLY'
+  }
+  if (editor.state.busy || editor.interactionActive) {
+    return 'BUSY'
   }
   const pageId = editor.state.page
   if (!editor.state.doc.pages.some(item => item.id === pageId) || isProtectedPage(editor.state.doc, pageId)) {

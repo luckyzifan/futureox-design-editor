@@ -264,7 +264,8 @@ test('#4804 Sketch fill type exposes video and native color popover preserves it
   const videoInput = element.querySelector<HTMLInputElement>('input[aria-label="选择视频"]')
   expect(videoInput).not.toBeNull()
   const pick = vi.spyOn(videoInput!, 'click').mockImplementation(() => {})
-  click(element.querySelector<HTMLButtonElement>('button[aria-label="填充类型"]')!)
+  click(element.querySelector<HTMLButtonElement>('[data-testid="paint-options-toggle"]')!)
+  click(document.querySelector<HTMLButtonElement>('.paint-options-popover button[aria-label="填充类型"]')!)
   const option = document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="填充类型"] [role="option"][data-value="video"]')
   expect(option).not.toBeNull()
   expect(option!.disabled).toBe(false)
@@ -274,7 +275,7 @@ test('#4804 Sketch fill type exposes video and native color popover preserves it
   click(element.querySelector<HTMLButtonElement>('.paint-color-row button[aria-label="颜色"]')!)
   const kinds = [...document.querySelectorAll<HTMLButtonElement>('.property-color-popover .property-color-kinds button')]
   expect(kinds.map(button => button.getAttribute('aria-label'))).toEqual([
-    '纯色', '线性渐变', '径向渐变', '角度渐变', '图片', '变量', '去掉填充',
+    '纯色', '渐变', '图片',
   ])
   expect(kinds.some(button => button.getAttribute('aria-label') === '视频')).toBe(false)
   expect(pick).toHaveBeenCalledOnce()

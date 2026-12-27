@@ -28,13 +28,271 @@ import { clearNodeBindings } from './node-binding-cleanup'
 const packed = ['start', 'center', 'end'] as const
 const alignments = [['start', '起点'], ['center', '居中'], ['end', '终点'], ['stretch', '拉伸']] as const
 const figmaPacked = (value: string) => value === 'center' ? 'unsafe-center' : value === 'end' ? 'unsafe-end' : 'start'
+const SKETCH_PIN_GROUP_LABEL = { en: 'Pinning', 'zh-CN': '固定' } as const
 
 type BoundKey = 'minWidth' | 'minHeight' | 'maxWidth' | 'maxHeight'
+
+function hasCustomSizingBounds(sizing: readonly Sizing[]): boolean {
+  return sizing.some(item =>
+    item.minWidth !== 0.01 || item.minHeight !== 0.01 || item.maxWidth !== 1e7 || item.maxHeight !== 1e7)
+}
+
+function multiLayoutFlags(
+  doc: DesignDocument,
+  nodes: readonly DesignNode[],
+  parents: ReadonlyMap<string, string>,
+  sketch: boolean,
+) {
+  const parentOf = (node: DesignNode) => doc.nodes[parents.get(node.id) ?? '']
+  const flowChild = (node: DesignNode) => {
+    const parent = parentOf(node)
+    return !!parent?.layout && parent.layout.mode !== 'none'
+  }
+  const sizing = nodes.map(node => ({ ...defaultSizing(), ...node.sizing }))
+  const hasAutoLayoutFlow = nodes.some(node => flowChild(node) && !node.sizing?.absolute)
+  const hasSelfAutoLayout = nodes.some(node => !!node.layout && node.layout.mode !== 'none')
+  const hasCustomSizingMode = sizing.some(item => item.width !== 'fixed' || item.height !== 'fixed')
+  const hasCustomBounds = hasCustomSizingBounds(sizing)
+  const showResponsiveSizing = hasAutoLayoutFlow || hasSelfAutoLayout || hasCustomSizingMode || hasCustomBounds
+  const gridChild = nodes.length > 0 && nodes.every(node => !node.sizing?.absolute && parentOf(node)?.layout?.mode === 'grid')
+  const showIgnoreLayout = nodes.some(flowChild)
+  const preserveSpaceNodes = nodes.filter(node => {
+    const parent = parentOf(node)
+    return sketch && !!parent?.layout && parent.layout.mode !== 'none' && parent.layout.mode !== 'grid'
+  })
+  const allActive = nodes.length > 0 && nodes.every(node => !!node.layout && node.layout.mode !== 'none')
+  const allFrames = nodes.length > 0 && nodes.every(node => node.kind === 'frame')
+  const allSketchFrames = sketch && nodes.length > 0 && nodes.every(node => node.kind === 'frame' && !node.graphic)
+  return {
+    parentOf,
+    flowChild,
+    sizing,
+    hasCustomBounds,
+    showResponsiveSizing,
+    gridChild,
+    showIgnoreLayout,
+    preserveSpaceNodes,
+    allActive,
+    allFrames,
+    allSketchFrames,
+  }
+}
+
+export function hasMultiSelectionLayoutControls(
+  doc: DesignDocument,
+  nodes: readonly DesignNode[],
+  parents: ReadonlyMap<string, string>,
+  sketch = false,
+): boolean {
+  if (!nodes.length) return false
+  const flags = multiLayoutFlags(doc, nodes, parents, sketch)
+  return (
+    flags.showResponsiveSizing ||
+    flags.gridChild ||
+    flags.showIgnoreLayout ||
+    flags.preserveSpaceNodes.length > 0 ||
+    flags.allActive ||
+    flags.allFrames ||
+    flags.allSketchFrames
+  )
+}
+
+/** Shared Figma constraints / Sketch pinning controls for multi-selection,
+ * rendered inside the Position section to match Figma 126 & Sketch 2026. */
+export function MultiSelectionConstraintsControls({
+  editor,
+  nodes,
+  sketch = false,
+}: {
+  editor: Editor
+  nodes: DesignNode[]
+  sketch?: boolean
+}) {
+  const { locale, tr } = usePropertyText()
+  const doc = editor.state.doc
+  const parents = editor.parentMap(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  const ids = nodes.map(node => node.id)
+  const anyLocked = nodes.some(node => isEffectivelyLocked(doc, node.id, parents))
+  const anyProtected = isProtectedPage(doc, editor.state.page) ||
+    nodes.some(node => protectedNodeReason(doc, node.id, protectedScope) !== null)
+  const busy = editor.readOnly || editor.state.busy || editor.interactionActive || anyLocked || anyProtected
+  const parentOf = (node: DesignNode) => doc.nodes[parents.get(node.id) ?? '']
+  const constraintsAvailable = nodes.length > 0 && nodes.every(node => {
+    const parent = parentOf(node)
+    if (!parent || parent.graphic || isEffectivelyLocked(doc, parent.id, parents) || isEffectivelyLocked(doc, node.id, parents)) return false
+    if (sketch) {
+      if (parent.kind !== 'frame' && parent.kind !== 'group') return false
+      if (parent.instance || parent.instanceOrigin) return false
+      return !parent.layout || parent.layout.mode === 'none' || !!node.sizing?.absolute
+    }
+    if (parent.kind !== 'frame') return false
+    return !parent.layout || parent.layout.mode === 'none' || !!node.sizing?.absolute
+  })
+  if (!constraintsAvailable) return null
+  const commit = (label: string, edit: (target: DesignNode, draft: DesignDocument) => void) => {
+    if (busy) return
+    editor.updateProperties(ids, (target, draft) => {
+      if (isProtectedPage(draft, editor.state.page)) return
+      const draftParents = allParents(draft)
+      const draftScope = createProtectedNodeScope(draft, draftParents)
+      if (ids.some(id => isEffectivelyLocked(draft, id, draftParents) || protectedNodeReason(draft, id, draftScope) !== null)) return
+      edit(target, draft)
+    }, label)
+  }
+  const parentIds = nodes.map(node => parents.get(node.id))
+  const commonParentId = parentIds.length > 0 && parentIds.every(id => id === parentIds[0]) ? parentIds[0] : undefined
+  const commonParent = commonParentId ? doc.nodes[commonParentId] : undefined
+  const showConstraintBox = !sketch && !!commonParent && commonParent.kind === 'frame' && !commonParent.graphic
+  const horizontalAnchor = commonValue(nodes.map(node => node.constraints?.horizontal ?? 'start'))
+  const verticalAnchor = commonValue(nodes.map(node => node.constraints?.vertical ?? 'start'))
+  const sketchAutoPinAvailable = nodes.some(node => {
+    const parent = parentOf(node)
+    return !!parent && canAutoPinChild(parent, node)
+  })
+  const hAnchorNames = { start: '左侧', center: '居中', end: '右侧', stretch: '左右拉伸', scale: '比例缩放' } as const
+  const vAnchorNames = { start: '顶部', center: '居中', end: '底部', stretch: '上下拉伸', scale: '比例缩放' } as const
+  const hAnchorText = horizontalAnchor ? tr(hAnchorNames[horizontalAnchor]) : tr('混合')
+  const vAnchorText = verticalAnchor ? tr(vAnchorNames[verticalAnchor]) : tr('混合')
+  const editConstraints = (edit: (target: DesignNode, parent: DesignNode | undefined) => void) => {
+    commit('修改约束', (target, draft) => {
+      const parent = draft.nodes[parents.get(target.id) ?? '']
+      edit(target, parent)
+      if (parent) {
+        target.constraints = {
+          horizontal: 'start', vertical: 'start', ...target.constraints,
+          referenceWidth: parent.width, referenceHeight: parent.height,
+        }
+        if (sketch) syncSketchUnpinnedAxes(target)
+      }
+    })
+  }
+  const setEdgeConstraint = (axis: 'horizontal' | 'vertical', edge: 'start' | 'end', shiftKey: boolean) => {
+    editConstraints(target => {
+      const current = (axis === 'horizontal' ? horizontalAnchor : verticalAnchor) ?? 'start'
+      target.constraints = {
+        horizontal: 'start', vertical: 'start', ...target.constraints,
+        [axis]: nextConstraint(current, edge, shiftKey),
+      }
+    })
+  }
+  const constraintSelect = (axis: 'horizontal' | 'vertical', index: number) => {
+    const value = commonValue(nodes.map(node => node.constraints?.[axis] ?? 'start'))
+    const options: MenuSelectOption<ConstraintAnchor | ''>[] = [
+      ...(value === undefined ? [{ value: '' as const, label: tr('混合'), disabled: true }] : []),
+      { value: 'start', label: tr(index ? '顶部' : '左侧') },
+      { value: 'center', label: tr('居中') },
+      { value: 'end', label: tr(index ? '底部' : '右侧') },
+      { value: 'stretch', label: tr(index ? '上下拉伸' : '左右拉伸') },
+      { value: 'scale', label: tr('比例缩放') },
+    ]
+    return <MenuSelect<ConstraintAnchor | ''> label={tr(index ? '垂直约束' : '水平约束')}
+      value={value ?? ''} options={options} disabled={busy}
+      onChange={constraint => {
+        if (!constraint) return
+        editConstraints(target => {
+          target.constraints = {
+            horizontal: 'start', vertical: 'start', ...target.constraints, [axis]: constraint,
+          }
+        })
+      }} />
+  }
+  const constraintSelects = <div className="figma-constraints-selects">
+    {(['horizontal', 'vertical'] as const).map((axis, index) => <Fragment key={axis}>{constraintSelect(axis, index)}</Fragment>)}
+  </div>
+  if (sketch) {
+    return <div className="constraint-box sketch-constraint-box" role="group" aria-label={SKETCH_PIN_GROUP_LABEL[locale]}>
+      {([
+        ['top', 'vertical', 'start', '顶部'],
+        ['left', 'horizontal', 'start', '左侧'],
+        ['right', 'horizontal', 'end', '右侧'],
+        ['bottom', 'vertical', 'end', '底部'],
+      ] as const).map(([edge, axis, anchor, label]) => {
+        const opposite = anchor === 'start' ? 'end' : 'start'
+        const allPinned = nodes.every(node => isSketchEdgePinned(node.constraints?.[axis], anchor))
+        const somePinned = nodes.some(node => isSketchEdgePinned(node.constraints?.[axis], anchor))
+        const allOppositePinned = nodes.every(node => isSketchEdgePinned(node.constraints?.[axis], opposite))
+        const pressed: boolean | 'mixed' = allPinned ? true : somePinned ? 'mixed' : false
+        return <button key={edge} type="button" className={`constraint-edge edge-${edge}`} aria-label={tr(label)}
+          title={tr('按住 Option 修改此轴的固定')}
+          aria-pressed={pressed}
+          disabled={busy}
+          onClick={event => {
+            if (event.altKey) {
+              const targetAnchor: ConstraintAnchor = allPinned ? 'scale' : allOppositePinned ? anchor : 'stretch'
+              commit('修改约束', target => setSketchAxisPin(target, axis, targetAnchor))
+            } else {
+              const targetPinned = !allPinned
+              commit('修改约束', target => setSketchEdgePin(target, axis, anchor, targetPinned))
+            }
+          }} />
+      })}
+      <button type="button" className="constraint-edge edge-center" aria-label={tr('自动固定选区')}
+        title={tr('自动固定选区')} disabled={busy || !sketchAutoPinAvailable}
+        onClick={() => void dispatchEditorCommand(editor, 'auto-pin-selection')}><span aria-hidden="true">A</span></button>
+    </div>
+  }
+  return <details className="figma-constraints-disclosure" open>
+    <summary className="figma-constraints-summary">
+      <span>{tr('父画板尺寸约束')}</span>
+      <span className="figma-constraints-badge">{hAnchorText} · {vAnchorText}</span>
+    </summary>
+    {showConstraintBox ? <div className="figma-constraints-body">
+      <div className="constraint-box" role="group" aria-label={tr('父画板尺寸约束')}>
+        {([
+          ['top', 'vertical', 'start', tr('顶部')],
+          ['left', 'horizontal', 'start', tr('左侧')],
+          ['right', 'horizontal', 'end', tr('右侧')],
+          ['bottom', 'vertical', 'end', tr('底部')],
+        ] as const).map(([edge, axis, anchor, label]) => {
+          const current = axis === 'horizontal' ? horizontalAnchor : verticalAnchor
+          return <button key={edge} type="button" className={`constraint-edge edge-${edge}`} aria-label={label}
+            aria-pressed={current === anchor || current === 'stretch'}
+            title={tr('按住 Shift 同时约束对边')}
+            disabled={busy}
+            onClick={event => setEdgeConstraint(axis, anchor, event.shiftKey)} />
+        })}
+        <button type="button" className="constraint-center-axis edge-center-horizontal"
+          data-testid="constraint-center-horizontal" aria-label={tr('水平居中')}
+          aria-pressed={horizontalAnchor === 'center'} disabled={busy}
+          onClick={() => editConstraints(target => {
+            target.constraints = { vertical: 'start', ...target.constraints, horizontal: 'center' }
+          })} />
+        <button type="button" className="constraint-center-axis edge-center-vertical"
+          data-testid="constraint-center-vertical" aria-label={tr('垂直居中')}
+          aria-pressed={verticalAnchor === 'center'} disabled={busy}
+          onClick={() => editConstraints(target => {
+            target.constraints = { horizontal: 'start', ...target.constraints, vertical: 'center' }
+          })} />
+        <button type="button" className="constraint-edge edge-center" aria-label={tr('居中')}
+          aria-pressed={horizontalAnchor === 'center' && verticalAnchor === 'center' ? true
+            : (horizontalAnchor === 'center' || verticalAnchor === 'center' ? 'mixed' : false)}
+          data-center-horizontal={horizontalAnchor === 'center' ? 'true' : undefined}
+          data-center-vertical={verticalAnchor === 'center' ? 'true' : undefined}
+          disabled={busy}
+          onClick={() => editConstraints(target => {
+            target.constraints = { ...target.constraints, horizontal: 'center', vertical: 'center' }
+          })} />
+      </div>
+      {constraintSelects}
+    </div> : constraintSelects}
+  </details>
+}
 
 /** Figma multi-selection layout controls: bulk sizing/bounds, flow item
  * toggles/constraints and shared Auto Layout container properties. Every
  * change is one editor.updateProperties transaction so undo is atomic. */
-export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: { editor: Editor; nodes: DesignNode[]; sketch?: boolean }) {
+export function MultiSelectionLayoutControls({
+  editor,
+  nodes,
+  sketch = false,
+  includeConstraints = true,
+}: {
+  editor: Editor
+  nodes: DesignNode[]
+  sketch?: boolean
+  includeConstraints?: boolean
+}) {
   const { locale, tr } = usePropertyText()
   const doc = editor.state.doc
   const parents = editor.parentMap(doc)
@@ -45,9 +303,19 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
   const anyProtected = isProtectedPage(doc, editor.state.page) ||
     nodes.some(node => protectedNodeReason(doc, node.id, protectedScope) !== null)
   const busy = editor.readOnly || editor.state.busy || editor.interactionActive || anyLocked || anyProtected
-  const sizing = nodes.map(node => ({ ...defaultSizing(), ...node.sizing }))
-  const layouts = nodes.map(node => node.layout)
-  const allActive = layouts.every(layout => !!layout && layout.mode !== 'none')
+  const {
+    parentOf,
+    flowChild,
+    sizing,
+    hasCustomBounds,
+    showResponsiveSizing,
+    gridChild,
+    showIgnoreLayout,
+    preserveSpaceNodes,
+    allActive,
+    allFrames,
+    allSketchFrames,
+  } = multiLayoutFlags(doc, nodes, parents, sketch)
   const commit = (label: string, edit: (target: DesignNode, draft: DesignDocument) => SizingNotice | SizingNotice[] | void) => {
     if (busy) return
     const notices: SizingNotice[] = []
@@ -61,12 +329,6 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
     }, label)
     notifySizingFixed(editor, notices[0])
   }
-  const parentOf = (node: DesignNode) => doc.nodes[parents.get(node.id) ?? '']
-  const flowChild = (node: DesignNode) => {
-    const parent = parentOf(node)
-    return !!parent?.layout && parent.layout.mode !== 'none'
-  }
-  const gridChild = nodes.every(node => !node.sizing?.absolute && parentOf(node)?.layout?.mode === 'grid')
   const gridJustifyCommon = gridChild ? commonValue(nodes.map(node => node.sizing?.justifySelf ?? 'auto')) : undefined
   const gridAlignCommon = gridChild ? commonValue(nodes.map(node => node.sizing?.alignSelf ?? 'auto')) : undefined
   const gridColumnStarts = nodes.map(node => node.sizing?.columnStart === undefined ? '' : String(node.sizing.columnStart))
@@ -149,30 +411,11 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
         }} />
     </label>
   }
-  const constraintsAvailable = nodes.every(node => {
-    const parent = parentOf(node)
-    if (!parent || parent.graphic || isEffectivelyLocked(doc, parent.id, parents) || isEffectivelyLocked(doc, node.id, parents)) return false
-    if (sketch) {
-      if (parent.kind !== 'frame' && parent.kind !== 'group') return false
-      if (parent.instance || parent.instanceOrigin) return false
-      return !parent.layout || parent.layout.mode === 'none' || !!node.sizing?.absolute
-    }
-    if (parent.kind !== 'frame') return false
-    return !parent.layout || parent.layout.mode === 'none' || !!node.sizing?.absolute
-  })
-  const allFrames = nodes.every(node => node.kind === 'frame')
-  const allSketchFrames = sketch && nodes.length > 0 && nodes.every(node => node.kind === 'frame' && !node.graphic)
   const adjustContentCommon = allSketchFrames
     ? commonValue(nodes.map(node => sketchFrameAdjustsContent(doc, node)))
     : undefined
   const adjustContentDisabled = busy || nodes.some(node => !!node.instance || !!node.instanceOrigin)
   const ignoreLayout = commonValue(nodes.map(node => !!node.sizing?.absolute))
-  const showIgnoreLayout = nodes.some(flowChild)
-  const preserveSpaceItem = (node: DesignNode) => {
-    const parent = parentOf(node)
-    return sketch && !!parent?.layout && parent.layout.mode !== 'none' && parent.layout.mode !== 'grid'
-  }
-  const preserveSpaceNodes = nodes.filter(preserveSpaceItem)
   const preserveSpaceCommon = commonValue(preserveSpaceNodes.map(node => sketchReservesSpace(doc, node)))
   const preserveSpaceDisabled = busy || preserveSpaceNodes.some(node =>
     !!node.sizing?.absolute || !!node.instanceOrigin || isEffectivelyLocked(doc, node.id, parents))
@@ -252,8 +495,6 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
       </label>
     </Fragment>)}
   </div>
-  const hasCustomBounds = sizing.some(item =>
-    item.minWidth !== 0.01 || item.minHeight !== 0.01 || item.maxWidth !== 1e7 || item.maxHeight !== 1e7)
   const sizingBounds = <details className="figma-minmax-disclosure" open={hasCustomBounds || undefined}>
     <summary>{tr('最小 / 最大尺寸')}</summary>
     <div className="field-grid">
@@ -263,66 +504,6 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
       {boundField('maxHeight', tr('最大高度'), locale === 'en' ? 'Max H' : '最大高')}
     </div>
   </details>
-  const parentIds = nodes.map(node => parents.get(node.id))
-  const commonParentId = parentIds.length > 0 && parentIds.every(id => id === parentIds[0]) ? parentIds[0] : undefined
-  const commonParent = commonParentId ? doc.nodes[commonParentId] : undefined
-  const showConstraintBox = !sketch && constraintsAvailable && !!commonParent && commonParent.kind === 'frame' && !commonParent.graphic
-  const horizontalAnchor = commonValue(nodes.map(node => node.constraints?.horizontal ?? 'start'))
-  const verticalAnchor = commonValue(nodes.map(node => node.constraints?.vertical ?? 'start'))
-  const sketchAutoPinAvailable = nodes.some(node => {
-    const parent = parentOf(node)
-    return !!parent && canAutoPinChild(parent, node)
-  })
-  const hAnchorNames = { start: '左侧', center: '居中', end: '右侧', stretch: '左右拉伸', scale: '比例缩放' } as const
-  const vAnchorNames = { start: '顶部', center: '居中', end: '底部', stretch: '上下拉伸', scale: '比例缩放' } as const
-  const hAnchorText = horizontalAnchor ? tr(hAnchorNames[horizontalAnchor]) : tr('混合')
-  const vAnchorText = verticalAnchor ? tr(vAnchorNames[verticalAnchor]) : tr('混合')
-  const editConstraints = (edit: (target: DesignNode, parent: DesignNode | undefined) => void) => {
-    commit('修改约束', (target, draft) => {
-      const parent = draft.nodes[parents.get(target.id) ?? '']
-      edit(target, parent)
-      if (parent) {
-        target.constraints = {
-          horizontal: 'start', vertical: 'start', ...target.constraints,
-          referenceWidth: parent.width, referenceHeight: parent.height,
-        }
-        if (sketch) syncSketchUnpinnedAxes(target)
-      }
-    })
-  }
-  const setEdgeConstraint = (axis: 'horizontal' | 'vertical', edge: 'start' | 'end', shiftKey: boolean) => {
-    editConstraints(target => {
-      const current = (axis === 'horizontal' ? horizontalAnchor : verticalAnchor) ?? 'start'
-      target.constraints = {
-        horizontal: 'start', vertical: 'start', ...target.constraints,
-        [axis]: nextConstraint(current, edge, shiftKey),
-      }
-    })
-  }
-  const constraintSelect = (axis: 'horizontal' | 'vertical', index: number) => {
-    const value = commonValue(nodes.map(node => node.constraints?.[axis] ?? 'start'))
-    const options: MenuSelectOption<ConstraintAnchor | ''>[] = [
-      ...(value === undefined ? [{ value: '' as const, label: tr('混合'), disabled: true }] : []),
-      { value: 'start', label: tr(index ? '顶部' : '左侧') },
-      { value: 'center', label: tr('居中') },
-      { value: 'end', label: tr(index ? '底部' : '右侧') },
-      { value: 'stretch', label: tr(index ? '上下拉伸' : '左右拉伸') },
-      { value: 'scale', label: tr('比例缩放') },
-    ]
-    return <MenuSelect<ConstraintAnchor | ''> label={tr(index ? '垂直约束' : '水平约束')}
-      value={value ?? ''} options={options} disabled={busy}
-      onChange={constraint => {
-        if (!constraint) return
-        editConstraints(target => {
-          target.constraints = {
-            horizontal: 'start', vertical: 'start', ...target.constraints, [axis]: constraint,
-          }
-        })
-      }} />
-  }
-  const constraintSelects = <div className="figma-constraints-selects">
-    {(['horizontal', 'vertical'] as const).map((axis, index) => <Fragment key={axis}>{constraintSelect(axis, index)}</Fragment>)}
-  </div>
   const gridAlignOptions = (value: string | undefined): MenuSelectOption<string>[] => [
     ...(value === undefined ? [{ value: '', label: tr('混合'), disabled: true }] : []),
     { value: 'auto', label: tr('跟随容器') },
@@ -406,8 +587,8 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
     </div>
   </>
   return <>
-    {sizingModes}
-    {sizingBounds}
+    {showResponsiveSizing && sizingModes}
+    {showResponsiveSizing && sizingBounds}
     {gridControls}
     {showIgnoreLayout && <label className="check-row">
       <input type="checkbox" aria-label={tr('忽略自动布局')}
@@ -439,83 +620,7 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
         }} />
       <span>{tr('隐藏时保留空间')}</span>
     </label>}
-    {constraintsAvailable && (sketch ? <>
-      <h4>{tr('父画板尺寸约束')}</h4>
-      <div className="constraint-box sketch-constraint-box" role="group" aria-label={tr('父画板尺寸约束')}>
-        {([
-          ['top', 'vertical', 'start', '顶部'],
-          ['left', 'horizontal', 'start', '左侧'],
-          ['right', 'horizontal', 'end', '右侧'],
-          ['bottom', 'vertical', 'end', '底部'],
-        ] as const).map(([edge, axis, anchor, label]) => {
-          const opposite = anchor === 'start' ? 'end' : 'start'
-          const allPinned = nodes.every(node => isSketchEdgePinned(node.constraints?.[axis], anchor))
-          const somePinned = nodes.some(node => isSketchEdgePinned(node.constraints?.[axis], anchor))
-          const allOppositePinned = nodes.every(node => isSketchEdgePinned(node.constraints?.[axis], opposite))
-          const pressed: boolean | 'mixed' = allPinned ? true : somePinned ? 'mixed' : false
-          return <button key={edge} type="button" className={`constraint-edge edge-${edge}`} aria-label={tr(label)}
-            title={tr('按住 Option 修改此轴的固定')}
-            aria-pressed={pressed}
-            disabled={busy}
-            onClick={event => {
-              if (event.altKey) {
-                const targetAnchor: ConstraintAnchor = allPinned ? 'scale' : allOppositePinned ? anchor : 'stretch'
-                commit('修改约束', target => setSketchAxisPin(target, axis, targetAnchor))
-              } else {
-                const targetPinned = !allPinned
-                commit('修改约束', target => setSketchEdgePin(target, axis, anchor, targetPinned))
-              }
-            }} />
-        })}
-        <button type="button" className="constraint-edge edge-center" aria-label={tr('自动固定选区')}
-          title={tr('自动固定选区')} disabled={busy || !sketchAutoPinAvailable}
-          onClick={() => void dispatchEditorCommand(editor, 'auto-pin-selection')}><span aria-hidden="true">A</span></button>
-      </div>
-    </> : <details className="figma-constraints-disclosure" open>
-      <summary className="figma-constraints-summary">
-        <span>{tr('父画板尺寸约束')}</span>
-        <span className="figma-constraints-badge">{hAnchorText} · {vAnchorText}</span>
-      </summary>
-      {showConstraintBox ? <div className="figma-constraints-body">
-        <div className="constraint-box" role="group" aria-label={tr('父画板尺寸约束')}>
-          {([
-            ['top', 'vertical', 'start', tr('顶部')],
-            ['left', 'horizontal', 'start', tr('左侧')],
-            ['right', 'horizontal', 'end', tr('右侧')],
-            ['bottom', 'vertical', 'end', tr('底部')],
-          ] as const).map(([edge, axis, anchor, label]) => {
-            const current = axis === 'horizontal' ? horizontalAnchor : verticalAnchor
-            return <button key={edge} type="button" className={`constraint-edge edge-${edge}`} aria-label={label}
-              aria-pressed={current === anchor || current === 'stretch'}
-              title={tr('按住 Shift 同时约束对边')}
-              disabled={busy}
-              onClick={event => setEdgeConstraint(axis, anchor, event.shiftKey)} />
-          })}
-          <button type="button" className="constraint-center-axis edge-center-horizontal"
-            data-testid="constraint-center-horizontal" aria-label={tr('水平居中')}
-            aria-pressed={horizontalAnchor === 'center'} disabled={busy}
-            onClick={() => editConstraints(target => {
-              target.constraints = { vertical: 'start', ...target.constraints, horizontal: 'center' }
-            })} />
-          <button type="button" className="constraint-center-axis edge-center-vertical"
-            data-testid="constraint-center-vertical" aria-label={tr('垂直居中')}
-            aria-pressed={verticalAnchor === 'center'} disabled={busy}
-            onClick={() => editConstraints(target => {
-              target.constraints = { horizontal: 'start', ...target.constraints, vertical: 'center' }
-            })} />
-          <button type="button" className="constraint-edge edge-center" aria-label={tr('居中')}
-            aria-pressed={horizontalAnchor === 'center' && verticalAnchor === 'center' ? true
-              : (horizontalAnchor === 'center' || verticalAnchor === 'center' ? 'mixed' : false)}
-            data-center-horizontal={horizontalAnchor === 'center' ? 'true' : undefined}
-            data-center-vertical={verticalAnchor === 'center' ? 'true' : undefined}
-            disabled={busy}
-            onClick={() => editConstraints(target => {
-              target.constraints = { ...target.constraints, horizontal: 'center', vertical: 'center' }
-            })} />
-        </div>
-        {constraintSelects}
-      </div> : constraintSelects}
-    </details>)}
+    {includeConstraints && <MultiSelectionConstraintsControls editor={editor} nodes={nodes} sketch={sketch} />}
     {allActive && <>
       <label className="labeled-select">{tr('布局方向')}
         <MenuSelect<string> label={tr('布局方向')} disabled={busy} value={modeCommon ?? ''}

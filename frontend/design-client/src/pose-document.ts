@@ -1,6 +1,6 @@
 import { movePreviewPoseLimit } from './kernel/render-flag-policy'
 import type { DesignDocument, DesignNode, Matrix } from './model'
-import { produceNodeTransformsDraft } from './document-patch'
+import { equalValue, produceNodeTransformsDraft } from './document-patch'
 import { freezeOwnedDocument, immutableDocument, hasProjectedNode, projectedNode } from './immutable-document'
 
 type PoseSource = { before:WeakRef<DesignDocument>; transforms:Readonly<Record<string,Matrix>> }
@@ -89,4 +89,19 @@ export function scenePoseSource(document: DesignDocument) {
   const transforms = 'transforms' in source ? source.transforms
     : Object.fromEntries(source.ids.map(id => [id, projectedNode(document,id).transform]))
   return { document: before, transforms }
+}
+
+/** Auto-sized text still needs the full layout solve. Only publish the
+ * transform witness if it exactly reproduces that solve, including siblings,
+ * metrics, resources and constraints. Never reuse this decision on another input. */
+export function resolvedTextPose(before: DesignDocument, resolved: DesignDocument,
+  patches: Readonly<Record<string, Partial<DesignNode>>>) {
+  if (import.meta.env.VITE_DESIGN_POSE_PATCHES === '0' || !immutableDocument(before)) return resolved
+  const ids = Object.keys(patches)
+  if (ids.length !== 1) return resolved
+  const node = projectedNode(before, ids[0])
+  if (node?.kind !== 'text' || node.sizing?.width !== 'hug' || node.mask || node.textPath ||
+      node.instanceOrigin || node.children.length || node.spatial || node.repeat) return resolved
+  const pose = producePoseDocument(before, patches)
+  return pose && equalValue(pose, resolved) ? pose : resolved
 }

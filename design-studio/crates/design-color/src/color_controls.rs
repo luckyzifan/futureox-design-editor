@@ -133,7 +133,7 @@ impl ColorControls {
         result
     }
     fn uses_sketch_glass_tone(&self, sketch_glass: bool) -> bool {
-        sketch_glass && self.contrast == 1. && self.hue == 0.
+        sketch_glass && !self.is_identity() && self.contrast == 1. && self.hue == 0.
     }
     fn sketch_glass_adjustment(&self) -> ([f32; 12], f32) {
         // Sketch 2026.4.2 custom glass clamps half of the authored brightness
@@ -225,7 +225,7 @@ impl ColorControls {
         if let Some((from_working, to_working)) = &conversion {
             for pixel in &mut surface.pixels {
                 let alpha = pixel.0[3];
-                if alpha == 0. {
+                if !alpha.is_finite() || alpha == 0. {
                     continue;
                 }
                 let mut straight =
@@ -258,7 +258,7 @@ impl ColorControls {
         }
         for pixel in &mut surface.pixels {
             let alpha = pixel.0[3];
-            if alpha == 0. {
+            if !alpha.is_finite() || alpha == 0. {
                 continue;
             }
             if brightness != 0. {
@@ -299,7 +299,7 @@ impl ColorControls {
         };
         for pixel in &mut surface.pixels {
             let alpha = pixel.0[3];
-            if alpha == 0. {
+            if !alpha.is_finite() || alpha == 0. {
                 continue;
             }
             let input =
@@ -487,5 +487,54 @@ mod tests {
                 );
             }
         }
+    }
+    #[test]
+    fn apply_backdrop_handles_nonfinite_alpha_without_panicking() {
+        let control = ColorControls {
+            brightness: 0.2,
+            contrast: 1.0,
+            saturation: 1.25,
+            hue: 0.0,
+            space: None,
+        };
+        for settings in [None, Some(ColorSettings::default())] {
+            let mut surface = Surface::new(crate::math::Rect::new(0, 0, 4, 1)).unwrap();
+            surface.pixels[0] = Pixel([0.5, 0.25, 0.75, f32::NAN]);
+            surface.pixels[1] = Pixel([0.5, 0.25, 0.75, f32::INFINITY]);
+            surface.pixels[2] = Pixel([0.5, 0.25, 0.75, f32::NEG_INFINITY]);
+            surface.pixels[3] = Pixel([0.4, 0.3, 0.2, 1.0]);
+            control.apply_backdrop(&mut surface, settings, true);
+            assert!(surface.pixels[0].0[3].is_nan());
+            assert!(surface.pixels[1].0[3].is_infinite());
+            assert!(surface.pixels[2].0[3].is_infinite());
+            assert!(surface.pixels[3].0.iter().all(|c| c.is_finite()));
+            assert!((0.0..=1.0).contains(&surface.pixels[3].0[3]));
+        }
+    }
+    #[test]
+    fn identity_sketch_glass_matches_between_cpu_and_gpu_uniforms() {
+        let identity = ColorControls::default();
+        for (managed, encoded_p3) in [(false, false), (true, false), (true, true)] {
+            let u = identity.backdrop_uniforms(managed, encoded_p3, true);
+            assert_eq!(u[14], 0.0, "identity sketch_glass must not enable SDR clamp");
+            assert_eq!(u[15], 0.0);
+        }
+        let hdr = Pixel([1.5, -0.25, 0.5, 1.0]);
+        for settings in [None, Some(ColorSettings::default())] {
+            let mut surface = Surface::new(crate::math::Rect::new(0, 0, 1, 1)).unwrap();
+            surface.pixels[0] = hdr;
+            identity.apply_backdrop(&mut surface, settings, true);
+            assert_eq!(surface.pixels[0], hdr);
+        }
+        // Non-identity Sketch glass still enables SDR clamping on both CPU and GPU uniforms.
+        let adjusted = ColorControls {
+            brightness: 0.1,
+            ..Default::default()
+        };
+        assert_eq!(adjusted.backdrop_uniforms(false, false, true)[14], 1.0);
+        let mut surface = Surface::new(crate::math::Rect::new(0, 0, 1, 1)).unwrap();
+        surface.pixels[0] = hdr;
+        adjusted.apply_backdrop(&mut surface, None, true);
+        assert!(surface.pixels[0].0[..3].iter().all(|c| (0.0..=1.0).contains(c)));
     }
 }

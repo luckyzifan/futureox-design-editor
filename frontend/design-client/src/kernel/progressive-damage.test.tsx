@@ -2659,6 +2659,7 @@ test('transparent current-revision viewport replaces old color without drawing b
 })
 
 test.each(['0','1'])('cold resident preview repairs by replacement while exact tiles are incomplete (progressive=%s)', async flag => {
+  Object.assign(worker.policy, { desktopFullMath: true, desktopDisplay: true })
   vi.stubEnv('VITE_DESIGN_PROGRESSIVE_NATIVE_REPAIR',flag)
   vi.stubEnv('VITE_DESIGN_WHOLE_VIEWPORT_REFINE','0')
   vi.stubEnv('VITE_DESIGN_ATOMIC_VIEWPORT_REFINE','0')
@@ -3614,6 +3615,66 @@ test.each([false, true])('selection arriving before a stroke reuses only the mat
     expect(request.options.tileViewport.length).toBeGreaterThan(0)
     expect(request.options.tileViewport.length).toBeLessThan(seeds.length)
   }
+})
+
+test('#8126 ProgressiveSurface survives 0x0 hidden/paused viewports and restores exact rendering on return', async () => {
+  nativeNavigationHost()
+  worker.dynamicPlan = true
+  const doc = blank('sketch components hide/restore')
+  const rect = makeNode('rectangle', 24, 24, 240, 160)
+  doc.nodes[rect.id] = rect
+  doc.pages[0].children = [rect.id]
+  const view = { x: 0, y: 0, zoom: 1 }
+  const initialSize = { width: 960, height: 640 }
+  const seeds = planTiles({ x: 0, y: 0, ...initialSize }, 2).map((tile, i) => ({ ...tile, gpuTile: 24100 + i }))
+  const h = harness(seeds, doc)
+  const base = { ...initialSize, view, rasterProfile: 'analytic' }
+
+  // 1. Initial visible canvas reaches exact ready state.
+  h.render(base)
+  await flushRasterWork()
+  const initialCompositor = surfaceParts(h.render(base)).compositor
+  initialCompositor.props.onPresented(
+    { ...initialSize, view, dpr: 2, interaction: false, ids: seeds.map(tile => tile.gpuTile) },
+    initialCompositor.props.presentation,
+    { client: worker.clients[0], deviceWorkerScope: 1, deviceIncarnation: 1, deviceOwner: 1 },
+  )
+  expect(surfaceParts(h.render(base)).wrapper.props['data-detail-ready']).toBe('true')
+
+  // 2. Hidden display:none (0x0) + paused, unpaused 0x0, and single-axis collapsed viewports must not throw or dispatch renders.
+  const callsBeforeHide = worker.calls.length
+  for (const collapsed of [
+    { width: 0, height: 0, paused: true },
+    { width: 0, height: 0, paused: false },
+    { width: 0, height: 640, paused: true },
+    { width: 960, height: 0, paused: false },
+  ]) {
+    const rendered = surfaceParts(h.render({ ...base, ...collapsed }))
+    expect(rendered.wrapper.props['data-lod-scale']).toBe(0)
+    await settleRejected()
+  }
+  expect(worker.calls).toHaveLength(callsBeforeHide)
+
+  // 3. Returning to the original positive viewport restores exact detail-ready state cleanly.
+  h.render({ ...base, paused: false })
+  await flushRasterWork()
+  const restoredCompositor = surfaceParts(h.render({ ...base, paused: false })).compositor
+  restoredCompositor.props.onPresented(
+    { ...initialSize, view, dpr: 2, interaction: false, ids: seeds.map(tile => tile.gpuTile) },
+    restoredCompositor.props.presentation,
+    { client: worker.clients[0], deviceWorkerScope: 1, deviceIncarnation: 1, deviceOwner: 1 },
+  )
+  expect(surfaceParts(h.render({ ...base, paused: false })).wrapper.props['data-detail-ready']).toBe('true')
+
+  // 4. Returning after a window resize while hidden re-plans and renders for the new positive viewport.
+  const resized = { width: 1200, height: 760 }
+  const callsBeforeResize = worker.calls.length
+  h.render({ ...base, ...resized, paused: false })
+  await flushRasterWork()
+  expect(worker.calls.length).toBeGreaterThan(callsBeforeResize)
+  const resizeCall = worker.calls[worker.calls.length - 1]
+  expect(resizeCall.options.width).toBe(resized.width * 2)
+  expect(resizeCall.options.height).toBe(resized.height * 2)
 })
 
 function installWebGl() {

@@ -2,6 +2,7 @@ import type { DesignDocument } from '../../model'
 import { validateFdCompatibility } from '../../fd-extensions'
 import type { AutomationExtension } from '../../automation'
 import { PluginApiError } from './errors'
+import { validateLayoutGrids } from './layout-grids'
 import { PLUGIN_LIMITS } from './limits'
 
 /** Inert FD extension. Plugin strings ride the document and undo with the edit that wrote them. */
@@ -64,25 +65,54 @@ export type NodeRelaunchAction = {
 }
 
 const UNSAFE = new Set(['__proto__', 'constructor', 'prototype'])
+const UNSAFE_ID_RE = /[\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
+const ALLOWED_STORE_KEYS = new Set([
+  'nodes', 'pages', 'paintStyles', 'root', 'shared', 'relaunch', 'gridStyles',
+  'nodeGridStyles', 'styleDescriptions', 'textStyleMeta', 'counterAxisSpacingLinks',
+  'pageExportSettings', 'layoutGridBindings',
+])
+const ALLOWED_SHARED_KEYS = new Set(['nodes', 'pages', 'paintStyles', 'root'])
+const ALLOWED_RELAUNCH_KEYS = new Set(['nodes', 'pages', 'root'])
+const ALLOWED_GRID_STYLE_KEYS = new Set(['name', 'description', 'hiddenFromPublishing', 'layoutGrids'])
+const ALLOWED_TEXT_STYLE_META_KEYS = new Set(['fontSize', 'textDecoration'])
+const TEXT_DECORATIONS = new Set(['NONE', 'UNDERLINE', 'STRIKETHROUGH'])
+
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) i += 1
+      else return true
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true
+    }
+  }
+  return false
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
 
 function own<T>(table: Record<string, T> | undefined, key: string): T | undefined {
   return table && Object.hasOwn(table, key) ? table[key] : undefined
 }
 
-function assertSafeId(id: string, label: string): void {
-  if (!id || UNSAFE.has(id)) {
+function assertSafeId(id: string, label: string, max = 128): void {
+  if (typeof id !== 'string' || !id || id.length > max || UNSAFE_ID_RE.test(id) || hasLoneSurrogate(id) || UNSAFE.has(id)) {
     throw new PluginApiError('invalid_value', `Invalid ${label}`)
   }
 }
 
 function dataKey(value: unknown, label: string): string {
-  if (typeof value !== 'string' || !value || value.length > PLUGIN_LIMITS.pluginDataKeyChars || /[\u0000-\u001f]/.test(value) || UNSAFE.has(value))
+  if (typeof value !== 'string' || !value || value.length > PLUGIN_LIMITS.pluginDataKeyChars || UNSAFE_ID_RE.test(value) || hasLoneSurrogate(value) || UNSAFE.has(value))
     throw new PluginApiError('invalid_value', `${label} must be 1–${PLUGIN_LIMITS.pluginDataKeyChars} characters`)
   return value
 }
 
 function namespaceKey(value: unknown): string {
-  if (typeof value !== 'string' || !value || value.length > PLUGIN_LIMITS.pluginDataKeyChars || /[\u0000-\u001f]/.test(value) || UNSAFE.has(value))
+  if (typeof value !== 'string' || !value || value.length > PLUGIN_LIMITS.pluginDataKeyChars || UNSAFE_ID_RE.test(value) || hasLoneSurrogate(value) || UNSAFE.has(value))
     throw new PluginApiError('invalid_value', 'shared plugin data namespace must be 1–100 characters')
   return value
 }
@@ -226,6 +256,9 @@ export function styleDescriptionGet(store: PluginDataStore, styleId: string): st
 
 export function styleDescriptionSet(store: PluginDataStore, styleId: string, description: string) {
   assertSafeId(styleId, 'style id')
+  if (typeof description !== 'string' || description.length > 1000) {
+    throw new PluginApiError('invalid_value', 'style description must be a string of at most 1000 characters')
+  }
   const next = { ...(store.styleDescriptions ?? {}) }
   if (description) next[styleId] = description
   else delete next[styleId]
@@ -316,10 +349,46 @@ export function textStyleMetaGet(store: PluginDataStore, styleId: string): Store
   return own(store.textStyleMeta, styleId)
 }
 
+function validateTextStyleMetaPatch(patch: unknown): StoredTextStyleMeta {
+  if (!isPlainRecord(patch)) {
+    throw new PluginApiError('invalid_value', 'text style metadata must be an object')
+  }
+  for (const key of Object.keys(patch)) {
+    if (!ALLOWED_TEXT_STYLE_META_KEYS.has(key)) {
+      throw new PluginApiError('invalid_value', `Unsupported text style metadata field ${key}`)
+    }
+  }
+  const out: StoredTextStyleMeta = {}
+  if (Object.hasOwn(patch, 'fontSize')) {
+    if (patch.fontSize !== undefined) {
+      if (typeof patch.fontSize !== 'number' || !Number.isFinite(patch.fontSize) || patch.fontSize <= 0 || patch.fontSize > 1e5) {
+        throw new PluginApiError('invalid_value', 'text style fontSize must be a positive finite number')
+      }
+      out.fontSize = patch.fontSize
+    } else {
+      out.fontSize = undefined
+    }
+  }
+  if (Object.hasOwn(patch, 'textDecoration')) {
+    if (patch.textDecoration !== undefined) {
+      if (typeof patch.textDecoration !== 'string' || !TEXT_DECORATIONS.has(patch.textDecoration)) {
+        throw new PluginApiError('invalid_value', 'text style textDecoration must be NONE, UNDERLINE, or STRIKETHROUGH')
+      }
+      out.textDecoration = patch.textDecoration as StoredTextStyleMeta['textDecoration']
+    } else {
+      out.textDecoration = undefined
+    }
+  }
+  return out
+}
+
 export function textStyleMetaSet(store: PluginDataStore, styleId: string, patch: StoredTextStyleMeta) {
   assertSafeId(styleId, 'style id')
+  const validated = validateTextStyleMetaPatch(patch)
   const next = { ...(store.textStyleMeta ?? {}) }
-  const merged: StoredTextStyleMeta = { ...(own(next, styleId) ?? {}), ...patch }
+  const merged: StoredTextStyleMeta = { ...(own(next, styleId) ?? {}), ...validated }
+  if (merged.fontSize === undefined) delete merged.fontSize
+  if (merged.textDecoration === undefined) delete merged.textDecoration
   if (merged.fontSize === undefined && merged.textDecoration === undefined) delete next[styleId]
   else next[styleId] = merged
   store.textStyleMeta = Object.keys(next).length ? next : undefined
@@ -358,8 +427,7 @@ function putPlugin(table: ByTarget, id: string, pluginId: string, key: string, v
 export function pluginDataSet(store: PluginDataStore, scope: PluginDataScope, id: string, pluginId: string, key: unknown, value: unknown) {
   if (typeof value !== 'string') throw new PluginApiError('invalid_value', 'Plugin data values must be strings')
   const name = dataKey(key, 'plugin data key')
-  if (!pluginId || pluginId.length > 128 || /[\u0000-\u001f\u007f]/.test(pluginId) || UNSAFE.has(pluginId))
-    throw new PluginApiError('invalid_value', 'plugin id must be 1–128 characters')
+  assertSafeId(pluginId, 'plugin id', 128)
   const plugin = pluginId
   if (scope === 'root') {
     const root = { ...store.root }
@@ -510,6 +578,252 @@ function dropMissing(document: DesignDocument, store: PluginDataStore): PluginDa
   return next
 }
 
+function validateBucket(raw: unknown, label: string): Bucket {
+  if (!isPlainRecord(raw)) throw new PluginApiError('invalid_value', `${label} bucket must be an object`)
+  const entries = Object.entries(raw)
+  if (entries.length > PLUGIN_LIMITS.pluginDataKeys)
+    throw new PluginApiError('plugin_limit', `A node accepts at most ${PLUGIN_LIMITS.pluginDataKeys} plugin data keys`)
+  const out: Bucket = {}
+  for (const [key, value] of entries) {
+    const safeKey = dataKey(key, label)
+    if (typeof value !== 'string' || value.length > PLUGIN_LIMITS.pluginDataValueChars)
+      throw new PluginApiError('invalid_value', `Plugin data values must be strings of at most ${PLUGIN_LIMITS.pluginDataValueChars} characters`)
+    if (value !== '') out[safeKey] = value
+  }
+  return out
+}
+
+function validateByPlugin(raw: unknown, label: string): ByPlugin {
+  if (!isPlainRecord(raw)) throw new PluginApiError('invalid_value', `${label} table must be an object`)
+  const out: ByPlugin = {}
+  for (const [pluginId, bucketValue] of Object.entries(raw)) {
+    assertSafeId(pluginId, 'plugin id')
+    const validated = validateBucket(bucketValue, label)
+    if (Object.keys(validated).length) out[pluginId] = validated
+  }
+  return out
+}
+
+function validateByTarget(raw: unknown, label: string): ByTarget {
+  if (!isPlainRecord(raw)) throw new PluginApiError('invalid_value', `${label} table must be an object`)
+  const out: ByTarget = {}
+  for (const [targetId, byPluginValue] of Object.entries(raw)) {
+    assertSafeId(targetId, 'target id')
+    const validated = validateByPlugin(byPluginValue, label)
+    if (Object.keys(validated).length) out[targetId] = validated
+  }
+  return out
+}
+
+function validateRelaunchByPlugin(raw: unknown): Record<string, RelaunchBucket> {
+  if (!isPlainRecord(raw)) throw new PluginApiError('invalid_value', 'relaunch plugin map must be an object')
+  const out: Record<string, RelaunchBucket> = {}
+  for (const [pluginId, bucketValue] of Object.entries(raw)) {
+    assertSafeId(pluginId, 'plugin id')
+    const validated = relaunchValue(bucketValue)
+    if (Object.keys(validated).length) out[pluginId] = validated
+  }
+  return out
+}
+
+function validateRelaunchTarget(raw: unknown): RelaunchTarget {
+  if (!isPlainRecord(raw)) throw new PluginApiError('invalid_value', 'relaunch target map must be an object')
+  const out: RelaunchTarget = {}
+  for (const [targetId, byPluginValue] of Object.entries(raw)) {
+    assertSafeId(targetId, 'target id')
+    const validated = validateRelaunchByPlugin(byPluginValue)
+    if (Object.keys(validated).length) out[targetId] = validated
+  }
+  return out
+}
+
+function validateStoredGridStyle(raw: unknown): StoredGridStyle {
+  if (!isPlainRecord(raw)) throw new PluginApiError('invalid_value', 'grid style entry must be an object')
+  for (const key of Object.keys(raw)) {
+    if (!ALLOWED_GRID_STYLE_KEYS.has(key)) {
+      throw new PluginApiError('invalid_value', `Unsupported grid style field ${key}`)
+    }
+  }
+  if (typeof raw.name !== 'string' || raw.name.length > 200 || UNSAFE_ID_RE.test(raw.name) || hasLoneSurrogate(raw.name)) {
+    throw new PluginApiError('invalid_value', 'grid style name must be a string of at most 200 characters')
+  }
+  if (raw.description !== undefined && (typeof raw.description !== 'string' || raw.description.length > 1000)) {
+    throw new PluginApiError('invalid_value', 'grid style description must be a string of at most 1000 characters')
+  }
+  if (raw.hiddenFromPublishing !== undefined && typeof raw.hiddenFromPublishing !== 'boolean') {
+    throw new PluginApiError('invalid_value', 'grid style hiddenFromPublishing must be a boolean')
+  }
+  const layoutGrids = validateLayoutGrids(raw.layoutGrids)
+  return {
+    name: raw.name,
+    ...(raw.description ? { description: raw.description } : {}),
+    ...(raw.hiddenFromPublishing ? { hiddenFromPublishing: true } : {}),
+    layoutGrids,
+  }
+}
+
+function validatePluginDataStore(raw: Record<string, unknown>): PluginDataStore {
+  for (const key of Object.keys(raw)) {
+    if (!ALLOWED_STORE_KEYS.has(key)) {
+      throw new PluginApiError('invalid_value', `Unsupported plugin data field ${key}`)
+    }
+  }
+  const next: PluginDataStore = {}
+  if (raw.nodes !== undefined) {
+    const nodes = validateByTarget(raw.nodes, 'plugin data key')
+    if (Object.keys(nodes).length) next.nodes = nodes
+  }
+  if (raw.pages !== undefined) {
+    const pages = validateByTarget(raw.pages, 'plugin data key')
+    if (Object.keys(pages).length) next.pages = pages
+  }
+  if (raw.paintStyles !== undefined) {
+    const paintStyles = validateByTarget(raw.paintStyles, 'plugin data key')
+    if (Object.keys(paintStyles).length) next.paintStyles = paintStyles
+  }
+  if (raw.root !== undefined) {
+    const root = validateByPlugin(raw.root, 'plugin data key')
+    if (Object.keys(root).length) next.root = root
+  }
+  if (raw.shared !== undefined) {
+    if (!isPlainRecord(raw.shared)) throw new PluginApiError('invalid_value', 'shared plugin data must be an object')
+    const shared: Record<string, SharedGroup> = {}
+    for (const [space, groupRaw] of Object.entries(raw.shared)) {
+      const safeSpace = namespaceKey(space)
+      if (!isPlainRecord(groupRaw)) throw new PluginApiError('invalid_value', 'shared plugin data group must be an object')
+      for (const key of Object.keys(groupRaw)) {
+        if (!ALLOWED_SHARED_KEYS.has(key)) throw new PluginApiError('invalid_value', `Unsupported shared plugin data field ${key}`)
+      }
+      const group: SharedGroup = {}
+      for (const field of ['nodes', 'pages', 'paintStyles'] as const) {
+        if (groupRaw[field] === undefined) continue
+        if (!isPlainRecord(groupRaw[field])) throw new PluginApiError('invalid_value', `shared.${field} must be an object`)
+        const table: Record<string, Bucket> = {}
+        for (const [targetId, bucketValue] of Object.entries(groupRaw[field] as Record<string, unknown>)) {
+          assertSafeId(targetId, 'target id')
+          const validated = validateBucket(bucketValue, 'shared plugin data key')
+          if (Object.keys(validated).length) table[targetId] = validated
+        }
+        if (Object.keys(table).length) group[field] = table
+      }
+      if (groupRaw.root !== undefined) {
+        const root = validateBucket(groupRaw.root, 'shared plugin data key')
+        if (Object.keys(root).length) group.root = root
+      }
+      if (group.nodes || group.pages || group.paintStyles || group.root) shared[safeSpace] = group
+    }
+    if (Object.keys(shared).length) next.shared = shared
+  }
+  if (raw.relaunch !== undefined) {
+    if (!isPlainRecord(raw.relaunch)) throw new PluginApiError('invalid_value', 'relaunch data must be an object')
+    for (const key of Object.keys(raw.relaunch)) {
+      if (!ALLOWED_RELAUNCH_KEYS.has(key)) throw new PluginApiError('invalid_value', `Unsupported relaunch field ${key}`)
+    }
+    const relaunch: RelaunchStore = {}
+    if (raw.relaunch.nodes !== undefined) {
+      const nodes = validateRelaunchTarget(raw.relaunch.nodes)
+      if (Object.keys(nodes).length) relaunch.nodes = nodes
+    }
+    if (raw.relaunch.pages !== undefined) {
+      const pages = validateRelaunchTarget(raw.relaunch.pages)
+      if (Object.keys(pages).length) relaunch.pages = pages
+    }
+    if (raw.relaunch.root !== undefined) {
+      const root = validateRelaunchByPlugin(raw.relaunch.root)
+      if (Object.keys(root).length) relaunch.root = root
+    }
+    if (relaunch.nodes || relaunch.pages || relaunch.root) next.relaunch = relaunch
+  }
+  if (raw.gridStyles !== undefined) {
+    if (!isPlainRecord(raw.gridStyles)) throw new PluginApiError('invalid_value', 'gridStyles must be an object')
+    const entries = Object.entries(raw.gridStyles)
+    if (entries.length > PLUGIN_LIMITS.gridStyles) {
+      throw new PluginApiError('plugin_limit', `At most ${PLUGIN_LIMITS.gridStyles} grid styles are supported`)
+    }
+    const styles: Record<string, StoredGridStyle> = {}
+    for (const [id, entry] of entries) {
+      assertSafeId(id, 'grid style id')
+      styles[id] = validateStoredGridStyle(entry)
+    }
+    if (Object.keys(styles).length) next.gridStyles = styles
+  }
+  if (raw.nodeGridStyles !== undefined) {
+    if (!isPlainRecord(raw.nodeGridStyles)) throw new PluginApiError('invalid_value', 'nodeGridStyles must be an object')
+    const map: Record<string, string> = {}
+    for (const [nodeId, styleId] of Object.entries(raw.nodeGridStyles)) {
+      assertSafeId(nodeId, 'node id')
+      if (typeof styleId !== 'string') throw new PluginApiError('invalid_value', 'Invalid grid style id')
+      assertSafeId(styleId, 'grid style id')
+      map[nodeId] = styleId
+    }
+    if (Object.keys(map).length) next.nodeGridStyles = map
+  }
+  if (raw.styleDescriptions !== undefined) {
+    if (!isPlainRecord(raw.styleDescriptions)) throw new PluginApiError('invalid_value', 'styleDescriptions must be an object')
+    const map: Record<string, string> = {}
+    for (const [styleId, description] of Object.entries(raw.styleDescriptions)) {
+      assertSafeId(styleId, 'style id')
+      if (typeof description !== 'string' || description.length > 1000) {
+        throw new PluginApiError('invalid_value', 'style description must be a string of at most 1000 characters')
+      }
+      if (description) map[styleId] = description
+    }
+    if (Object.keys(map).length) next.styleDescriptions = map
+  }
+  if (raw.textStyleMeta !== undefined) {
+    if (!isPlainRecord(raw.textStyleMeta)) throw new PluginApiError('invalid_value', 'textStyleMeta must be an object')
+    const map: Record<string, StoredTextStyleMeta> = {}
+    for (const [styleId, meta] of Object.entries(raw.textStyleMeta)) {
+      assertSafeId(styleId, 'style id')
+      const validated = validateTextStyleMetaPatch(meta)
+      if (validated.fontSize === undefined) delete validated.fontSize
+      if (validated.textDecoration === undefined) delete validated.textDecoration
+      if (validated.fontSize !== undefined || validated.textDecoration !== undefined) map[styleId] = validated
+    }
+    if (Object.keys(map).length) next.textStyleMeta = map
+  }
+  if (raw.counterAxisSpacingLinks !== undefined) {
+    if (!isPlainRecord(raw.counterAxisSpacingLinks)) throw new PluginApiError('invalid_value', 'counterAxisSpacingLinks must be an object')
+    const map: Record<string, true> = {}
+    for (const [nodeId, linked] of Object.entries(raw.counterAxisSpacingLinks)) {
+      assertSafeId(nodeId, 'node id')
+      if (linked !== true) throw new PluginApiError('invalid_value', 'counterAxisSpacingLinks values must be true')
+      map[nodeId] = true
+    }
+    if (Object.keys(map).length) next.counterAxisSpacingLinks = map
+  }
+  if (raw.pageExportSettings !== undefined) {
+    if (!isPlainRecord(raw.pageExportSettings)) throw new PluginApiError('invalid_value', 'pageExportSettings must be an object')
+    const map: Record<string, unknown[]> = {}
+    for (const [pageId, settings] of Object.entries(raw.pageExportSettings)) {
+      assertSafeId(pageId, 'page id')
+      if (!Array.isArray(settings) || settings.length > 32) {
+        throw new PluginApiError('invalid_value', 'pageExportSettings entries must be arrays of at most 32 items')
+      }
+      map[pageId] = settings
+    }
+    if (Object.keys(map).length) next.pageExportSettings = map
+  }
+  if (raw.layoutGridBindings !== undefined) {
+    if (!isPlainRecord(raw.layoutGridBindings)) throw new PluginApiError('invalid_value', 'layoutGridBindings must be an object')
+    const map: Record<string, Record<string, string>> = {}
+    for (const [nodeId, bindings] of Object.entries(raw.layoutGridBindings)) {
+      assertSafeId(nodeId, 'node id')
+      if (!isPlainRecord(bindings)) throw new PluginApiError('invalid_value', 'layoutGridBindings entries must be objects')
+      const cleanBindings: Record<string, string> = {}
+      for (const [pathKey, varId] of Object.entries(bindings)) {
+        assertSafeId(pathKey, 'layout grid binding key')
+        if (typeof varId !== 'string') throw new PluginApiError('invalid_value', 'layout grid binding value must be a string')
+        assertSafeId(varId, 'layout grid binding variable id')
+        cleanBindings[pathKey] = varId
+      }
+      if (Object.keys(cleanBindings).length) map[nodeId] = cleanBindings
+    }
+    if (Object.keys(map).length) next.layoutGridBindings = map
+  }
+  return next
+}
+
 export const pluginDataExtension: AutomationExtension = {
   name: 'plugin.data.replace',
   description: 'Replace the design.futureox/plugin-data document extension. Used by the local plugin host inside one Editor.change. Not an MCP Figma alias.',
@@ -519,12 +833,13 @@ export const pluginDataExtension: AutomationExtension = {
     properties: { json: { type: 'string', minLength: 2, maxLength: 900_000 } },
   },
   execute(document, params) {
-    let parsed: PluginDataStore
-    try { parsed = JSON.parse(String(params.json)) as PluginDataStore }
+    let parsed: unknown
+    try { parsed = JSON.parse(String(params.json)) }
     catch { throw new PluginApiError('invalid_value', 'Plugin data payload is not JSON') }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+    if (!isPlainRecord(parsed))
       throw new PluginApiError('invalid_value', 'Plugin data payload must be an object')
-    const store = dropMissing(document, parsed)
+    const validated = validatePluginDataStore(parsed)
+    const store = dropMissing(document, validated)
     const current = document.fdCompatibility
       ? structuredClone(document.fdCompatibility)
       : { contractVersion: 1 as const, requiredCapabilities: [] as string[], extensions: {} as Record<string, unknown> }

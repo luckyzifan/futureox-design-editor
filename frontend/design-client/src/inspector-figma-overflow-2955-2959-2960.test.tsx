@@ -182,18 +182,17 @@ test('#2955 Figma typography stacks line height and letter spacing as two unit-o
   expect(unit.closest('.letter-spacing-field-group')).toBe(letterSpacing)
 
   const figmaCss = sheet('./figma-editor-workspace.css')
-  // The generic Figma field grid is two columns (~104px each at the 241px
-  // inspector). Typography metrics need the full width until both blocks have
-  // their own unit select.
+  // #8100: Figma 126 pairs line height and letter spacing side-by-side in 2 columns
+  // with compact inline unit triggers so neither control drops to an orphaned row.
   expect(declarations(figmaCss, '.editor-shell[data-ui-mode="figma"] .inspector .field-grid'))
     .toMatchObject({ 'grid-template-columns': 'repeat(2, minmax(0, 1fr))' })
   expect(declarations(figmaCss, '.editor-shell[data-ui-mode="figma"] .inspector .field-grid.figma-type-metrics'))
-    .toMatchObject({ 'grid-template-columns': 'minmax(0, 1fr)' })
+    .toMatchObject({ 'grid-template-columns': 'repeat(2, minmax(0, 1fr))' })
   // The letter-spacing value and its unit select share one bounded row.
   expect(declarations(figmaCss, '.letter-spacing-field-group'))
     .toMatchObject({ display: 'flex', 'align-items': 'center', 'min-width': '0' })
   expect(declarations(figmaCss, '.letter-spacing-field-group > .number-field'))
-    .toMatchObject({ flex: '1 1 auto', 'min-width': '0' })
+    .toMatchObject({ flex: '1 1 0', 'min-width': '0' })
   expect(declarations(figmaCss, '.letter-spacing-field-group > .menu-select-trigger'))
-    .toMatchObject({ flex: '0 1 52px', height: '28px' })
+    .toMatchObject({ flex: '0 0 auto', 'min-width': '30px', height: '28px' })
 })

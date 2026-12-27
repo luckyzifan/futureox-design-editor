@@ -1,3 +1,4 @@
+import { portableLabelFace } from './fig-label-boxes'
 import { sourceFonts, unmatchedSourceFontRequests } from './font-matching'
 import type { DesignDocument, DesignNode } from './model'
 
@@ -54,6 +55,7 @@ export function figFontCopy(doc: DesignDocument, pageId?: string) {
   const system = doc.designSystem
   if (!system) return
   const overrides: NonNullable<typeof system.fontSources> = {}
+  const labels = new Map<string, string>()
   const pairs = new Set<string>()
   let count = 0, fitted = 0
   let nodes = doc.nodes
@@ -84,6 +86,8 @@ export function figFontCopy(doc: DesignDocument, pageId?: string) {
       if (run && (run.fontId ?? base) === 'default' && !source.runDigests?.[key]) runs[key] = replace(name)
     }
     if (!changed) continue
+    const label = portableLabelFace(node, next.style, next.runs?.[0])
+    if (label && next.style !== source.style) labels.set(node.id, label)
     const heading = fitHeading(node, next)
     if (heading) {
       if (nodes === doc.nodes) nodes = { ...doc.nodes }
@@ -95,7 +99,7 @@ export function figFontCopy(doc: DesignDocument, pageId?: string) {
   }
   if (!count) return
   return {
-    count, fitted, pairs: [...pairs],
+    count, fitted, labels, pairs: [...pairs],
     document: { ...doc, nodes, designSystem: { ...system, fontSources: { ...system.fontSources, ...overrides } } },
   }
 }

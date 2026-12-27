@@ -1619,7 +1619,7 @@ impl<'a> FigExporter<'a> {
                 // Gaussian blur. Carry the authored kind so a reopen keeps the
                 // original pixels instead of silently downgrading the effect.
                 if e.kind == "gaussian-blur" {
-                    m.insert("futureoxEffectKind".into(), json!("gaussian-blur"));
+                    super::encode_sketch_gaussian(&mut m, e.radius);
                 }
             }
             "background-blur" => {
@@ -3233,33 +3233,7 @@ impl<'a> FigExporter<'a> {
                     }
                 }
             }
-            if !inst.property_values.is_empty()
-                && let Some(Some(properties)) =
-                    self.component_properties.get(inst.component_id.as_str())
-            {
-                // A generated static child text override would shadow a live
-                // property alias when the imported instance changes mode.
-                let literal_values;
-                let values = if component_aliases.is_empty() {
-                    &inst.property_values
-                } else {
-                    literal_values = inst
-                        .property_values
-                        .iter()
-                        .filter(|(id, _)| !component_aliases.contains_key(*id))
-                        .map(|(id, value)| (id.clone(), value.clone()))
-                        .collect();
-                    &literal_values
-                };
-                for (path, fields) in crate::components::property_text_export_overrides_with(
-                    properties,
-                    values,
-                    &inst.overrides,
-                    |key| self.template_layer_text(&inst.component_id, key),
-                ) {
-                    export_overrides.entry(path).or_default().extend(fields);
-                }
-            }
+            self.merge_property_text_overrides(inst, &component_aliases, &mut export_overrides);
             let overrides =
                 self.encode_instance_overrides(&inst.component_id, &export_overrides, parent_node, &n.id)?;
             m.insert(

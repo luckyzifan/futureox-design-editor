@@ -95,7 +95,8 @@ test('page resizing, collapse and targeted deletion leave the layer tree availab
   await act(async () => disclosure.click())
   expect(pane.style.height).toBe('225px')
   vi.stubGlobal('confirm', () => true)
-  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label$="Disposable"].page-options')!.click())
+  const disposableRow = [...document.querySelectorAll<HTMLElement>('.page-row')].find(row => row.textContent?.includes('Disposable'))!
+  await act(async () => { disposableRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 })) })
   const deletePage = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(item => item.textContent === '删除页面')!
   await act(async () => deletePage.click())
   expect(editor.state.doc.pages.map(page => page.id)).toEqual([doc.pages[0].id])
@@ -157,7 +158,7 @@ test('a collapsed native-style tree reveals selected ancestors and remembers dis
   expect(filters.open).toBe(false)
   await act(async () => filters.querySelector('summary')!.click())
   expect(filters.open).toBe(true)
-  expect(filters.querySelectorAll('[data-layer-filter]')).toHaveLength(10)
+  expect(filters.querySelectorAll('[data-layer-filter]')).toHaveLength(13)
   await act(async () => interfacePreference.set({ uiMode:'figma' }))
   expect(row(group.id)?.getAttribute('aria-expanded')).toBe('true')
   editor.dispose()

@@ -801,12 +801,12 @@ test('#5151.6 multi-selection Sketch inspector exposes layout/sizing/pin/corner-
   const editor = editorFor(doc)
   editor.select([a.id, b.id])
   const host = mount(<PendingEditContext.Provider value={editor}><MultiSelectionInspector editor={editor} nodes={[editor.state.doc.nodes[a.id], editor.state.doc.nodes[b.id]]} /></PendingEditContext.Provider>)
-  const layout = host.querySelector<HTMLElement>('section[data-property-section="layout"]')!
-  expect(layout).not.toBeNull()
-  expect(layout.querySelector('.figma-sizing-modes')).not.toBeNull()
-  expect(layout.querySelector('.constraint-box.sketch-constraint-box')).not.toBeNull()
-  expect(layout.querySelector('button[aria-label="Auto Pin Selection"]')).not.toBeNull()
-  expect(layout.querySelector('button[aria-label="Horizontal constraints"]')).toBeNull()
+  const position = host.querySelector<HTMLElement>('section[data-property-section="position"]')!
+  expect(position).not.toBeNull()
+  expect(host.querySelector('.figma-sizing-modes')).toBeNull()
+  expect(position.querySelector('.constraint-box.sketch-constraint-box')).not.toBeNull()
+  expect(position.querySelector('button[aria-label="Auto Pin Selection"]')).not.toBeNull()
+  expect(host.querySelector('button[aria-label="Horizontal constraints"]')).toBeNull()
   expect(host.querySelector('button[aria-label="Corner style"]')).not.toBeNull()
 
   editor.select([a.id, b.id])

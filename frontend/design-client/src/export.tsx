@@ -884,6 +884,34 @@ function checkedExportRegion(box: Bounds): Bounds {
   return { ...box }
 }
 
+const EXPORT_SESSION_CACHE_LIMIT = 4
+
+function setBoundedCache<K, V>(cache: Map<K, V>, key: K, value: V, limit = EXPORT_SESSION_CACHE_LIMIT) {
+  if (cache.has(key)) cache.delete(key)
+  cache.set(key, value)
+  while (cache.size > limit) {
+    const oldest = cache.keys().next().value
+    if (oldest === undefined) break
+    cache.delete(oldest)
+  }
+}
+
+function getBoundedCache<K, V>(cache: Map<K, V>, key: K): V | undefined {
+  const hit = cache.get(key)
+  if (hit !== undefined) {
+    cache.delete(key)
+    cache.set(key, hit)
+  }
+  return hit
+}
+
+function ownedUint8Array(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+  if (bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) {
+    return bytes as Uint8Array<ArrayBuffer>
+  }
+  return new Uint8Array(bytes)
+}
+
 function targetBoundsWithCache(
   doc: DesignDocument,
   pageId: string,
@@ -902,10 +930,10 @@ function targetBoundsWithCache(
       pages = new Map()
       sessionScenes.set(doc, pages)
     }
-    index = pages.get(pageId)
+    index = getBoundedCache(pages, pageId)
     if (!index) {
       index = buildPageSceneIndex(doc, pageId)
-      pages.set(pageId, index)
+      setBoundedCache(pages, pageId, index)
     }
   } else if (immutableDocument(doc)) {
     const epoch = pickingGeometryEpoch()
@@ -914,10 +942,10 @@ function targetBoundsWithCache(
       record = { epoch, pages: new Map() }
       immutablePageScenes.set(doc, record)
     }
-    index = record.pages.get(pageId)
+    index = getBoundedCache(record.pages, pageId)
     if (!index) {
       index = buildPageSceneIndex(doc, pageId)
-      record.pages.set(pageId, index)
+      setBoundedCache(record.pages, pageId, index)
     }
   }
   if (index) {
@@ -1563,7 +1591,7 @@ export async function encodePngBytesToAvifBlob(pngBytes: Uint8Array): Promise<Bl
   if (typeof createImageBitmap !== 'function') {
     throw new Error('当前运行环境不支持 AVIF 编码，请导出 PNG 或 WebP')
   }
-  const pngBlob = new Blob([new Uint8Array(pngBytes)], { type: 'image/png' })
+  const pngBlob = new Blob([ownedUint8Array(pngBytes)], { type: 'image/png' })
   const bitmap = await createImageBitmap(pngBlob)
   try {
     let encoded: Blob | null = null
@@ -1655,20 +1683,20 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
   const ensurePrepared = async (pageId?: string) => {
     assertActive()
     const key = pageId ?? ''
-    const cached = prepared.get(key)
+    const cached = getBoundedCache(prepared, key)
     if (cached) return cached
     await ensureKernelLayoutEngine()
     assertActive()
     const source = unwrapExportSource(inputDoc)
     const authored = resolveExportLayout(source, pageId)
     const next = { source, authored, repeatedVisual: hasRepeats(source) }
-    prepared.set(key, next)
+    setBoundedCache(prepared, key, next)
     return next
   }
 
   const ensureKernel = () => {
     assertActive()
-    if (!kernel) kernel = new KernelClient()
+    if (!kernel) kernel = new KernelClient({ cpuOnly: true })
     return kernel
   }
 
@@ -1680,10 +1708,10 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       byKey = new Map()
       axisProjections.set(baseDoc, byKey)
     }
-    let projected = byKey.get(key)
+    let projected = getBoundedCache(byKey, key)
     if (!projected) {
       projected = projectExportAxes(baseDoc, pageId, transform)
-      byKey.set(key, projected)
+      setBoundedCache(byKey, key, projected)
     }
     return projected
   }
@@ -1722,17 +1750,17 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       throw new Error('Figma reference targets require an unmanaged PNG export')
     const targetProfile = figmaTarget === 'browser' ? 'figmaBrowser' : figmaTarget === 'mcp' ? 'figmaMcp' : undefined
     const cacheKey = pageRegion ? undefined : `${isPng ? 1 : 0}:${targetCacheKey(pageId, target)}`
-    let resolved = cacheKey ? rasterTargetCache.get(cacheKey) : undefined
+    let resolved = cacheKey ? getBoundedCache(rasterTargetCache, cacheKey) : undefined
     if (!resolved) {
       const selection = target.kind === 'selection' ? target.nodeIds : []
       const refineInsetStroke = isPng && target.kind === 'selection'
       let materialView: ReturnType<typeof kernelSpatialRasterDocument> | undefined
       if (requiresSpatialRaster(authored, selection)) {
         const materialKey = `${refineInsetStroke ? 1 : 0}:${selection.join('\0')}`
-        materialView = materialCache.get(materialKey)
+        materialView = getBoundedCache(materialCache, materialKey)
         if (!materialView) {
           materialView = kernelSpatialRasterDocument(authored, selection, refineInsetStroke)
-          materialCache.set(materialKey, materialView)
+          setBoundedCache(materialCache, materialKey, materialView)
         }
       }
       const projected = materialView?.geometry ?? kernelSpatialDocument(authored)
@@ -1793,7 +1821,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
         rawBounds,
         explicitSelectionBounds,
       }
-      if (cacheKey) rasterTargetCache.set(cacheKey, resolved)
+      if (cacheKey) setBoundedCache(rasterTargetCache, cacheKey, resolved)
     }
     const { exportDoc, renderInput, resolvedTarget, sliceNodeIds, materialView, spatialProfile, rawBounds, explicitSelectionBounds } = resolved
     const scaleBoxes = scales.map((scale) => {
@@ -1866,8 +1894,8 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       if (result.backend !== 'cpu') throw new Error('PNG 导出必须使用 CPU 内核')
       const extension = format === 'jpeg' ? 'jpg' : clipboardPng ? 'png' : format
       const blob = isAvif
-        ? await encodePngBytesToAvifBlob(new Uint8Array(result.bytes))
-        : new Blob([new Uint8Array(result.bytes)], { type: format === 'pdf' ? 'application/pdf' : `image/${clipboardPng ? 'png' : format}` })
+        ? await encodePngBytesToAvifBlob(ownedUint8Array(result.bytes))
+        : new Blob([ownedUint8Array(result.bytes)], { type: format === 'pdf' ? 'application/pdf' : `image/${clipboardPng ? 'png' : format}` })
       assets.push({
         name: exportFileName(targetName(exportDoc, resolvedTarget), extension, `${colorOutput ? `-${colorOutput.space}` : ''}@${scale}x`),
         blob,

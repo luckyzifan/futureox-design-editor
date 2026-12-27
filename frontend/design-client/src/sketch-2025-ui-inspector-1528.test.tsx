@@ -172,12 +172,16 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
     const itemLabel = (btn: Element) => btn.querySelector('span')?.textContent ?? btn.textContent
     const items = [...insertMenu.querySelectorAll('button')].map(itemLabel)
     expect(items).toContain('分区')
-    expect(items).toContain('圆角矩形')
-    expect(items).toContain('三角形')
+    expect(items).toContain('形状')
+    await act(async () => insertMenu.querySelector<HTMLButtonElement>('[data-insert-submenu="shapes"]')!.click())
+    const shapesSubmenu = document.querySelector<HTMLElement>('[data-insert-submenu-panel="shapes"]')!
+    const shapeItems = [...shapesSubmenu.querySelectorAll('button')].map(itemLabel)
+    expect(shapeItems).toContain('圆角矩形')
+    expect(shapeItems).toContain('三角形')
 
-    // Click Triangle in + Insert menu -> arms the polygon drag tool with a
+    // Click Triangle in + Insert > Shapes submenu -> arms the polygon drag tool with a
     // three-point preset instead of placing a default-size layer.
-    const triBtn = [...insertMenu.querySelectorAll('button')].find(btn => itemLabel(btn) === '三角形')!
+    const triBtn = [...shapesSubmenu.querySelectorAll('button')].find(btn => itemLabel(btn) === '三角形')!
     await act(async () => triBtn.click())
     expect(editor.state.doc.pages[0].children).toHaveLength(1)
     expect(editor.state.tool).toBe('polygon')
@@ -421,13 +425,15 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
     expect(document.querySelectorAll('[role="tablist"]')).toHaveLength(0)
     expect(document.querySelector('.panel-tabs')).toBeNull()
 
-    // 2. Select shape: 4 separate collapsible style sections, hiding Figma-only Noise & Texture.
+    // 2. Select shape: compact 3-header Sketch 2026 layout (shadows, inner-shadows, effects) with on-demand color-adjust / noise-texture (#8137).
     await act(async () => editor.select([card.id]))
     await renderWorkspaceInspector()
     expect(document.querySelector('[data-property-section="effects"]')).toBeNull()
-    for (const section of ['shadows', 'inner-shadows', 'blur', 'color-adjust']) {
+    for (const section of ['shadows', 'inner-shadows', 'blur']) {
       expect(document.querySelector(`[data-property-section="${section}"]`), section).not.toBeNull()
     }
+    expect(document.querySelector('[data-property-section="color-adjust"]')).toBeNull()
+    expect(document.querySelector('[data-property-section="noise-texture"]')).toBeNull()
     expect(document.querySelector('select[aria-label="添加效果"]')).toBeNull()
     const blurAddTrigger = document.querySelector<HTMLButtonElement>('button.app-select-trigger[aria-label="添加效果"]')!
     expect(blurAddTrigger).not.toBeNull()
@@ -436,8 +442,8 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
     expect(blurAddMenu).not.toBeNull()
     const blurOptions = [...blurAddMenu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
       .map(opt => opt.dataset.value)
-    expect(blurOptions).not.toContain('noise')
-    expect(blurOptions).not.toContain('texture')
+    expect(blurOptions).toContain('gaussian-blur')
+    expect(blurOptions).toContain('color-controls')
     await act(async () => blurAddTrigger.click())
     expect(document.querySelector('[role="listbox"][aria-label="添加效果"]')).toBeNull()
 
@@ -447,24 +453,23 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
     await renderWorkspaceInspector()
     expect(editor.state.doc.nodes[card.id].effects.map(e => e.kind)).toEqual(['shadow', 'inner-shadow'])
 
-    // Add Gaussian blur via the single + Add effect picker (no duplicate + button) and switch to Zoom blur.
+    // Add Gaussian blur via Effects + and switch to Zoom blur inside the blur popover header (#8137).
     expect(document.querySelector('button[aria-label="添加模糊"]')).toBeNull()
     await chooseMenu(blurAddTrigger, 'gaussian-blur')
     await renderWorkspaceInspector()
     expect(editor.state.doc.nodes[card.id].effects.at(-1)?.kind).toBe('gaussian-blur')
     expect(document.querySelector('select[aria-label="模糊类型"]')).toBeNull()
-    const blurTypeTrigger = document.querySelector<HTMLButtonElement>('button.app-select-trigger[aria-label="模糊类型"]')!
+    const blurTypeTrigger = document.querySelector<HTMLButtonElement>('.blur-settings-popover button.app-select-trigger[aria-label="模糊类型"]')!
     expect(blurTypeTrigger).not.toBeNull()
     await chooseMenu(blurTypeTrigger, 'zoom-blur')
     await renderWorkspaceInspector()
     expect(editor.state.doc.nodes[card.id].effects.at(-1)?.kind).toBe('zoom-blur')
 
-    // Color Adjust: Hue edited in degrees (90° -> π/2 radians) + Reset button restores identity.
+    // Color Adjust: added on demand via Effects +, Hue edited in degrees (90° -> π/2 radians) + Reset button restores identity.
+    await chooseMenu(document.querySelector<HTMLButtonElement>('button.app-select-trigger[aria-label="添加效果"]')!, 'color-controls')
+    await renderWorkspaceInspector()
     const hueInput = () => document.querySelector<HTMLInputElement>('input[aria-label="色相 °"]')!
-    expect(hueInput()).toBeNull()
-    const adjust = document.querySelector<HTMLButtonElement>('[data-property-section="color-adjust"] .sketch-style-disclosure')!
-    expect(adjust.getAttribute('aria-expanded')).toBe('false')
-    await act(async () => adjust.click())
+    expect(hueInput()).not.toBeNull()
     await commitInput(hueInput(), '90')
     await renderWorkspaceInspector()
     const colorFx = () => editor.state.doc.nodes[card.id].effects.find(e => e.kind === 'color-controls')!
@@ -651,7 +656,9 @@ test('#4742 Sketch inspector uses 画框 and 边框 instead of 画板 and 描边
   expect(document.querySelector('.inspector .sketch-container-type')?.textContent).toContain('画框')
   const strokeSection = document.querySelector('[data-property-section="stroke"]')
   expect(strokeSection?.querySelector('h3')?.textContent).toContain('边框')
-  expect(strokeSection?.textContent).toContain('边框1')
+  // #8088: compact Sketch solid border row omits the redundant header line while preserving 边框1 metadata & switch label.
+  expect(strokeSection?.querySelector('[data-style-label="边框1"]')).not.toBeNull()
+  expect(strokeSection?.querySelector('input[aria-label="启用 边框 1"]')).not.toBeNull()
   expect(strokeSection?.textContent).not.toContain('描边1')
   expect(document.querySelector('button[aria-label="添加边框"]')).not.toBeNull()
 })

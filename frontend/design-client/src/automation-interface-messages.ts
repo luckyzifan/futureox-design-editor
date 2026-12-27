@@ -122,6 +122,12 @@ const catalog = (column: 0 | 1) => Object.fromEntries(Object.entries(phrases).ma
 export const automationText = { 'zh-CN': catalog(0), en: catalog(1) } as const
 export type AutomationText = (typeof automationText)[InterfaceLocale]
 
+export function resolveAutomationText(locale: string | undefined): AutomationText {
+  return typeof locale === 'string' && locale.toLowerCase().startsWith('en')
+    ? automationText.en
+    : automationText['zh-CN']
+}
+
 export function automationScopeLabel(text: AutomationText, scope?: 'read' | 'write') {
   return scope === 'write' ? text.write : scope === 'read' ? text.read : text.unauthorized
 }

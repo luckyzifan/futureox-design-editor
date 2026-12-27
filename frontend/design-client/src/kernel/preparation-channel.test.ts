@@ -216,7 +216,7 @@ test('guarded patch support is separately negotiated and definite CAS rejection 
   expect(client.currentReceipt('canvas')).toBeUndefined()
   await expect(guarded).rejects.toThrow('STALE_BASE'); expect(client.currentReceipt('canvas')).toEqual(receipt)
   guardError = 'PATCH_GUARD_SCHEMA'
-  await expect(client.request('canvas', 'apply_document_patch_with_damage', ['patch', { wrong: true }])).rejects.toThrow('PATCH_GUARD_SCHEMA')
+  await expect(client.request('canvas', 'apply_document_patch_with_damage', ['patch', { expectedBaseReceipt: receipt, wrong: true }])).rejects.toThrow('PATCH_GUARD_SCHEMA')
   expect(client.currentReceipt('canvas')).toEqual(receipt)
   guardError = 'mutation validation failed'
   await expect(client.request('canvas', 'apply_document_patch_with_damage', ['patch', { expectedBaseReceipt: receipt }])).rejects.toThrow('mutation validation failed')

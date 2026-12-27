@@ -382,6 +382,12 @@ describe('#6714 PDF frame export, ExportPresetsManager, ExportRefusalChoiceDialo
     }
     await renderInspector()
 
+    // #8101: Show in exports is collapsed behind the Page background options icon toggle by default.
+    expect(document.querySelector('[data-testid="page-show-in-exports"]')).toBeNull()
+    const optionsToggle = document.querySelector<HTMLButtonElement>('[data-testid="page-bg-options-toggle"]')!
+    expect(optionsToggle).not.toBeNull()
+    await act(async () => { optionsToggle.click() })
+
     const checkbox = () => document.querySelector<HTMLInputElement>('[data-testid="page-show-in-exports"] input[type="checkbox"]')!
     expect(checkbox().checked).toBe(true)
     expect(pageShowsBackgroundInExports(activeEditor.state.doc, doc.pages[0].id)).toBe(true)

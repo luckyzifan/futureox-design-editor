@@ -105,7 +105,9 @@ test('P05 actual SelectionColors explicit local override preserves unrelated var
 })
 test('P06 actual Inspector gradient kind/stops sort positions, enforce two-stop minimum and undo each edit',async()=>{
   const n=node('rectangle');start([n]);await render('inspector');const before=editor.state.doc
-  await choose('填充类型','linear',cards()[0]);const gradient=editor.state.doc;expect(gradient.nodes[n.id].fills[0].kind).toBe('linear');expect(gradient.nodes[n.id].fills[0].stops).toHaveLength(2)
+  expect(cards()[0].querySelector('details.paint-options')).toBeNull()
+  await click(cards()[0].querySelector<HTMLButtonElement>('[data-testid="paint-options-toggle"]')!)
+  await choose('填充类型','linear',document.querySelector('.paint-options-popover')!);const gradient=editor.state.doc;expect(gradient.nodes[n.id].fills[0].kind).toBe('linear');expect(gradient.nodes[n.id].fills[0].stops).toHaveLength(2)
   await click(button('＋ 添加色标',cards()[0]));expect(editor.state.doc.nodes[n.id].fills[0].stops.map(s=>s.offset)).toEqual([0,.5,1]);const added=editor.state.doc
   const fields=cards()[0].querySelectorAll<HTMLInputElement>('input[aria-label="位置 %"]');await enter(fields[1],'75');expect(editor.state.doc.nodes[n.id].fills[0].stops.map(s=>s.offset)).toEqual([0,.75,1]);const moved=editor.state.doc
   await type(field('位置 %',cards()[0]),'NaN');await key(field('位置 %',cards()[0]),'Enter');expect(editor.state.doc).toEqual(moved);await key(field('位置 %',cards()[0]),'Escape')

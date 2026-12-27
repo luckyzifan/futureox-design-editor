@@ -96,8 +96,10 @@ test('find lists the group before the text, filters, and moves selection without
   await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="搜索图层"]')!.click())
   const input = document.querySelector<HTMLInputElement>('.layer-find input')!
   expect(document.activeElement).toBe(input)
-  expect(document.querySelector('[role="tree"]')).toBeNull()
+  // #8120: empty query keeps the layer tree visible beneath the single-row compact find bar.
+  expect(document.querySelector('[role="tree"]')).not.toBeNull()
   await typeQuery('Top Performance')
+  expect(document.querySelector('[role="tree"]')).toBeNull()
   expect(hits().map(hit => hit.dataset.findType)).toEqual(['group', 'text'])
   expect(hits().map(hit => hit.querySelector('.layer-find-kind')!.textContent)).toEqual(['编组', '文本'])
   expect(document.querySelector('.layer-find-page')!.textContent).toBe('此页面')
@@ -111,6 +113,7 @@ test('find lists the group before the text, filters, and moves selection without
   expect(editor.state.selection).toEqual([ids().pageText.id])
   await key(input, 'Enter', { code: 'Enter', shiftKey: true })
   expect(editor.state.selection).toEqual([ids().group.id])
+  await act(async () => document.querySelector<HTMLButtonElement>('.windows-find-bar button[aria-expanded]')!.click())
   await act(async () => button('全部页面').click())
   expect(hits().map(hit => hit.dataset.findType)).toEqual(['group', 'text', 'text'])
   expect([...document.querySelectorAll('.layer-find-page')].map(item => item.textContent)).toEqual(['Meher Admin Dashboard Ui Kit Light', 'Campaigns'])
@@ -159,6 +162,7 @@ test('english labels use the native type names and sketch find stays on its own 
   await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Search layers"]')!.click())
   await typeQuery('Top Performance')
   expect(hits().map(hit => hit.querySelector('.layer-find-kind')!.textContent)).toEqual(['Group', 'Text'])
+  await act(async () => document.querySelector<HTMLButtonElement>('.windows-find-bar button[aria-expanded]')!.click())
   expect(button('This page').getAttribute('aria-pressed')).toBe('true')
   expect(button('All pages')).not.toBeUndefined()
   await act(async () => button('Settings').click())
@@ -239,6 +243,7 @@ test('replace mode edits the selected text and replace-all covers the current re
   const icon = input.parentElement!.querySelector('svg')!
   expect(icon.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   await typeQuery('Top Performance')
+  await act(async () => document.querySelector<HTMLButtonElement>('.windows-find-bar button[aria-expanded]')!.click())
   await act(async () => document.querySelector<HTMLButtonElement>('[data-find-mode="replace"]')!.click())
   expect(hits().map(hit => hit.dataset.findType)).toEqual(['text'])
   await act(async () => button('全部页面').click())
@@ -267,6 +272,7 @@ test('replace mode counts only editable results and disables replacing a locked 
   await renderLayers()
   await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="搜索图层"]')!.click())
   await typeQuery('Top Performance')
+  await act(async () => document.querySelector<HTMLButtonElement>('.windows-find-bar button[aria-expanded]')!.click())
   await act(async () => document.querySelector<HTMLButtonElement>('[data-find-mode="replace"]')!.click())
   await act(async () => button('全部页面').click())
   expect(hits()).toHaveLength(2)
@@ -294,6 +300,7 @@ test('single replace replaces the selected match, jumps to the next match, and k
   await renderLayers()
   await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="搜索图层"]')!.click())
   await typeQuery('Top Performance')
+  await act(async () => document.querySelector<HTMLButtonElement>('.windows-find-bar button[aria-expanded]')!.click())
   await act(async () => document.querySelector<HTMLButtonElement>('[data-find-mode="replace"]')!.click())
   await act(async () => button('全部页面').click())
   expect(hits()).toHaveLength(2)
@@ -328,6 +335,7 @@ test('#4860 replace labels are distinct, whitespace queries are searchable, and 
   await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="搜索图层"]')!.click())
   const search = document.querySelector<HTMLInputElement>('.layer-search input')!
   await typeQuery('foo')
+  await act(async () => document.querySelector<HTMLButtonElement>('.windows-find-bar button[aria-expanded]')!.click())
   await act(async () => document.querySelector<HTMLButtonElement>('[data-find-mode="replace"]')!.click())
   expect(document.querySelectorAll('button').length).toBeGreaterThan(0)
   const replaceButtons = [...document.querySelectorAll<HTMLButtonElement>('button')].filter(item => item.textContent === '替换')
@@ -362,6 +370,7 @@ test('case-insensitive same-text replacement is a no-op, not a locked notice', a
   await renderLayers()
   await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="搜索图层"]')!.click())
   await typeQuery('Top Performance')
+  await act(async () => document.querySelector<HTMLButtonElement>('.windows-find-bar button[aria-expanded]')!.click())
   await act(async () => document.querySelector<HTMLButtonElement>('[data-find-mode="replace"]')!.click())
   const field = document.querySelector<HTMLInputElement>('[aria-label="替换为"]')!
   await act(async () => {
@@ -382,6 +391,7 @@ test('a rejected grapheme batch reports its reason instead of a false "locked" n
   await act(async () => { editor.update([ids().pageText.id], { text: '🇯X🇵' }) })
   await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="搜索图层"]')!.click())
   await typeQuery('X')
+  await act(async () => document.querySelector<HTMLButtonElement>('.windows-find-bar button[aria-expanded]')!.click())
   await act(async () => document.querySelector<HTMLButtonElement>('[data-find-mode="replace"]')!.click())
   expect(hits().map(hit => hit.dataset.findId)).toEqual([ids().pageText.id])
   const before = editor.state.doc

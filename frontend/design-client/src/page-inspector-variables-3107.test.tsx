@@ -175,13 +175,14 @@ describe('Figma empty-selection page inspector (#3107)', () => {
     }
   })
 
-  test('keeps the block and its open button when no variable collection exists', async () => {
+  test('keeps the block and its open button without empty-state boilerplate when no variable collection exists', async () => {
     const { content, onOpen, unmount } = await mountInspector({ mode: 'figma' })
     try {
       const section = content.querySelector<HTMLElement>('[data-property-section="variables"]')
       expect(section).not.toBeNull()
       expect(section!.getAttribute('data-variable-collections')).toBe('0')
-      expect(section!.querySelector('.page-variables-empty')?.textContent).toBe('暂无本地变量')
+      // #8101: Figma 126 omits the redundant "No local variables" paragraph when 0 collections exist.
+      expect(section!.querySelector('.page-variables-empty')).toBeNull()
       const open = section!.querySelector<HTMLButtonElement>('[aria-label="打开本地变量"]')
       expect(open).not.toBeNull()
       // Opening the shared panel is how a designer creates the first collection,

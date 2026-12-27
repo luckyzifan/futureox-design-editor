@@ -46,6 +46,7 @@ import type { DesktopBridge, DesktopDelegatedOpenResult, DesktopFile, DesktopOpe
 import { MAX_WINDOW_MERGE_DOCUMENTS, normalizeWindowSourceBinding, type WorkspaceMergeDocument } from './window-transfer'
 import { notifySaveChanged, runWindowClose, type WindowCloseHost } from './desktop-session-close'
 import { attachPageHideListener, buildPersistedWorkspaceSession, prunePersistedWorkspaceTab, readPersistedWorkspaceSession, resolveRestorableWorkspaceTabs, WorkspaceSessionScopeResolver, writePersistedWorkspaceSession } from './workspace-session-restore'
+import { LARGE_DOCUMENT_RECLAIM_BYTES, reclaimRendererIdleMemory } from './renderer-memory-reclaim'
 const localizedSessionText = (zh: string, en: string) => interfacePreference.getSnapshot().locale === 'en' ? en : zh
 export type LeaveDecision = 'save' | 'discard' | 'cancel'
 export type LeaveReason = 'open' | 'new' | 'recover' | 'revert' | 'history' | 'close' | 'tab'
@@ -1757,25 +1758,26 @@ export class DesktopSession {
   private openFile(read: () => Promise<DesktopResult<DesktopFile>>, hasSelection = false) {
     return this.runOpening('open', async begin => {
       if (hasSelection) begin()
-      const result = await read()
-      if (this.disposed) return false
-      if (result.status === 'cancelled') return false
-      if (result.status !== 'ok') return this.failed(result)
-      const progress = begin()
-      // Validate everything before asking to discard, or touching the active editing session.
-      this.assertFile(result)
-      const decodingGeneration = this.generation
-      let document = await this.parse(result.documentJson)
+      let meta: Omit<DesktopFile, 'documentJson'>, progress: OpeningProgress | undefined, decodingGeneration = 0, parsePromise: Promise<PreparedDocument>
+      {
+        const result = await read()
+        if (this.disposed || result.status === 'cancelled') return false
+        if (result.status !== 'ok') return this.failed(result)
+        progress = begin(); this.assertFile(result); decodingGeneration = this.generation
+        const { documentJson, ...rest } = result; meta = rest; parsePromise = this.parse(documentJson)
+      }
+      const { handle, displayName, sourceKey, readonly, externalLock } = meta
+      let document = await parsePromise
       if(this.disposed||this.generation!==decodingGeneration){this.editor.notify('读取期间设计有新修改，当前画布已保留；请重试', { key: 'readChanged' });return false}
       const approved = await this.leave('open')
       if (!this.authorized(approved)) return false
-      const boundSource = result.sourceKey !== undefined
-        ? [...this.sourceBindings].find(([, binding]) => binding.sourceKey === result.sourceKey || binding.handle === result.handle)
-        : [...this.sourceBindings].find(([id, binding]) => id === document.id || binding.handle === result.handle)
+      const boundSource = sourceKey !== undefined
+        ? [...this.sourceBindings].find(([, binding]) => binding.sourceKey === sourceKey || binding.handle === handle)
+        : [...this.sourceBindings].find(([id, binding]) => id === document.id || binding.handle === handle)
       if (boundSource) {
-        const [boundSourceId, boundBinding] = boundSource; if (result.handle !== boundBinding.handle) void this.bridge.releaseDocument?.({ handle: result.handle, forget: true })
+        const [boundSourceId, boundBinding] = boundSource; if (handle !== boundBinding.handle) void this.bridge.releaseDocument?.({ handle, forget: true })
         if (!(await this.focusSourceTab(boundSourceId))) return false
-        this.applyReadonly(boundSourceId, sourceReadonlyMessage(result.readonly, result.externalLock))
+        this.applyReadonly(boundSourceId, sourceReadonlyMessage(readonly, externalLock))
         return true
       }
       let importedCopy = false
@@ -1791,22 +1793,20 @@ export class DesktopSession {
           return existing.status === 'cancelled' ? false : this.failed(existing)
         }
       }
-      const readonlyMessage = importedCopy ? undefined : sourceReadonlyMessage(result.readonly, result.externalLock)
+      const readonlyMessage = importedCopy ? undefined : sourceReadonlyMessage(readonly, externalLock)
       this.openingPortable = !importedCopy && !this.bridge.source
       this.openingReadonly = readonlyMessage
-      if (importedCopy) void this.bridge.releaseDocument?.({ handle: result.handle })
-      const loaded = this.load(document, (!importedCopy && !this.bridge.source) || !this.supportsWorkspace, result.handle, result.displayName)
+      if (importedCopy) void this.bridge.releaseDocument?.({ handle })
+      const loaded = this.load(document, (!importedCopy && !this.bridge.source) || !this.supportsWorkspace, handle, displayName)
       this.openingPortable = false
       this.openingReadonly = undefined
-      if (!loaded) {
-        return false
-      }
+      if (!loaded) return false
       const adoptedGeneration = this.generation
       const adoptedId = this.currentDocument.id
       progress?.adopted()
       // Publish the validated canvas synchronously before pinning its grant. No awaited gap
       // can authorize discarding a newer edit, and later IPC commands cannot overtake this one.
-      const accepted = await this.bridge.acceptDocument({ handle: result.handle })
+      const accepted = await this.bridge.acceptDocument({ handle })
       if (accepted.status !== 'ok') {
         this.handle = undefined
         this.baselineGeneration = null
@@ -1818,7 +1818,7 @@ export class DesktopSession {
       }
       if (!importedCopy && this.bridge.source) {
         const savedText = this.serializedText ?? (await this.captureSnapshot()).encoding
-        this.bindSource(adoptedId, result.handle, result.displayName, result.sourceKey, readonlyMessage, adoptedGeneration, savedText)
+        this.bindSource(adoptedId, handle, displayName, sourceKey, readonlyMessage, adoptedGeneration, savedText)
       }
       await this.updateRecovery()
       if (this.supportsWorkspace && this.error) return false
@@ -2160,6 +2160,7 @@ export class DesktopSession {
 
   private async parse(input: unknown) {
     const json = nativeDesignJson(input)
+    if (json.length >= LARGE_DOCUMENT_RECLAIM_BYTES) { this.workspacePager.clear(); this.workspacePreviews.clear(); this.visitPreview = undefined; this.releaseInactiveTabMemory(); this.residentEncoder?.releaseRetainedText(); reclaimRendererIdleMemory() }
     // Desktop Home publishes module readiness without eagerly fetching the
     // bundled layout font. Every document admission/layout awaits the shared
     // gate here, including the first workspace/recovery document opened by

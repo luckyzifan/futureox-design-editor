@@ -4,8 +4,10 @@
   z-index: 1300;
   display: flex;
   justify-content: center;
-  align-items: flex-start;
-  padding: 12vh 16px 16px;
+  /* Native Figma 126 Quick Actions floats just above the bottom toolbar
+     without a modal header or dimming scrim. */
+  align-items: flex-end;
+  padding: 16px 16px 76px;
   background: transparent;
 }
 .command-search-backdrop[data-ui-mode="sketch"] {
@@ -43,27 +45,67 @@
 .command-search-dialog[data-has-preview="true"] {
   width: min(780px, 100%);
 }
-.command-search-dialog header {
+.command-search-bar {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 12px 14px 0;
-}
-.command-search-dialog h2 {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-}
-.command-search-dialog header button {
+  padding: 10px 10px 8px 14px;
+  border-bottom: 1px solid var(--workspace-border);
   flex: none;
-  width: 28px;
-  height: 28px;
-  font-size: 18px;
 }
-.command-search-dialog header button:only-of-type { margin-left: auto; }
-.command-search-dialog header .command-search-parent {
+.command-search-dialog[data-ui-mode="figma"] .command-search-bar {
+  border-bottom: 0;
+  padding-bottom: 6px;
+}
+.command-search-icon {
+  flex: none;
+  color: var(--workspace-muted);
+  pointer-events: none;
+}
+.command-search-bar input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+  margin: 0;
+  min-height: 28px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--workspace-text);
+  font-size: 13.5px;
+}
+.command-search-dialog[data-ui-mode="sketch"] .command-search-bar input {
+  font-size: 14px;
+}
+.command-search-bar-actions,
+.command-search-tabs-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.command-search-close {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  display: inline-grid;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--workspace-muted);
+  font-size: 16px;
+  line-height: 1;
+}
+.command-search-close:hover:not(:disabled) {
+  background: var(--workspace-hover);
+  color: var(--workspace-text);
+}
+.command-search-parent {
   width: auto;
   max-width: 150px;
+  height: 26px;
   padding: 0 8px;
   overflow: hidden;
   border: 1px solid var(--workspace-border);
@@ -74,10 +116,10 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.command-search-dialog header .command-search-filter {
+.command-search-filter {
   width: auto;
-  max-width: 190px;
-  margin-left: auto;
+  max-width: 170px;
+  height: 26px;
   padding: 0 9px;
   overflow: hidden;
   border: 1px solid var(--workspace-border);
@@ -88,8 +130,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.command-search-dialog header .command-search-parent:hover:not(:disabled),
-.command-search-dialog header .command-search-filter:hover:not(:disabled) {
+.command-search-parent:hover:not(:disabled),
+.command-search-filter:hover:not(:disabled) {
   background: var(--workspace-hover);
   color: var(--workspace-text);
 }
@@ -97,7 +139,7 @@
   position: absolute;
   z-index: 2;
   top: 46px;
-  right: 14px;
+  right: 12px;
   display: flex;
   flex-direction: column;
   min-width: 150px;
@@ -109,6 +151,9 @@
   border-radius: 9px;
   background: var(--workspace-panel);
   box-shadow: 0 12px 30px #1c191724;
+}
+.command-search-dialog[data-ui-mode="figma"] .command-search-filter-menu {
+  top: 84px;
 }
 .command-search-filter-menu button {
   width: 100%;
@@ -122,20 +167,29 @@
 .command-search-filter-menu button[aria-checked="true"] {
   background: var(--workspace-selected);
 }
+.command-search-tabs-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px 8px;
+  border-bottom: 1px solid var(--workspace-border);
+  flex: none;
+}
 .command-search-tabs {
   display: flex;
   align-items: center;
   gap: 2px;
-  margin: 8px 14px 0;
+  margin: 0;
   padding: 2px;
   border-radius: 8px;
   background: var(--workspace-field);
-  flex: none;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 .command-search-tabs button {
   flex: 1 1 0;
   min-width: 0;
-  height: 28px;
+  height: 26px;
   padding: 0 8px;
   border: 0;
   border-radius: 6px;
@@ -151,16 +205,6 @@
   color: var(--workspace-text);
   font-weight: 600;
   box-shadow: 0 1px 2px #00000014;
-}
-.command-search-dialog input {
-  width: calc(100% - 28px);
-  margin: 10px 14px 8px;
-  min-height: 36px;
-  padding: 6px 10px;
-  border: 1px solid var(--workspace-border);
-  border-radius: 8px;
-  background: var(--workspace-field);
-  color: var(--workspace-text);
 }
 .command-search-section-heading {
   height: 26px;
