@@ -210,7 +210,9 @@ export function useDesktopInterfaceSync(input: DesktopInterfaceSyncInput) {
     if (previous.mode !== uiMode) {
       synced.current = { mode: uiMode, shortcutProfile, sketchKey: sketchViewKey, sketchPause, figmaViewKey, figmaReviewKey, editHistoryKey }
       if (desktop.setInterfaceMode) {
-        send(desktop.setInterfaceMode(uiMode, { shortcutProfile, shortcutOverrides, sketchView, sketchPause, figmaView, figmaReview, editHistory }))
+        send(desktop.setInterfaceMode(uiMode, uiMode === 'sketch'
+          ? { shortcutProfile, shortcutOverrides, sketchView, sketchPause, editHistory }
+          : { shortcutProfile, shortcutOverrides, figmaView, figmaReview, editHistory }))
       } else {
         if (desktop.setEditHistory) send(desktop.setEditHistory(editHistory))
         sendModeState()

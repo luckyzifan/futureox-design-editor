@@ -8,8 +8,9 @@ export function isMappedFigmaKeyboardLayout(value) {
   return MAPPED_FIGMA_KEYBOARD_LAYOUTS.includes(value)
 }
 
-export function nativeSettingsAccelerator(interfaceMode, figmaKeyboardLayout) {
-  return interfaceMode === 'figma' && figmaKeyboardLayout === 'de-qwertz' ? undefined : 'CmdOrCtrl+,'
+export function nativeSettingsAccelerator(interfaceMode, figmaKeyboardLayout, shortcutProfile) {
+  const figmaShortcuts = shortcutProfile ? shortcutProfile === 'figma-like' : interfaceMode === 'figma'
+  return figmaShortcuts && figmaKeyboardLayout === 'de-qwertz' ? undefined : 'CmdOrCtrl+,'
 }
 
 const SKETCH_COMMAND_BAR_KEY = /^(?:[A-Z0-9]|Space|[\/.,\[\]\\'\-=])$/
@@ -42,7 +43,7 @@ export function crossPlatformAccelerator(mac, other, platform = process.platform
   return platform === 'darwin' ? mac : other
 }
 
-const SHORTCUT_MODIFIERS = new Set(['Mod', 'Ctrl', 'Alt', 'Shift', 'Meta'])
+const NATIVE_SHORTCUT_MODIFIER_ORDER = ['Mod', 'Ctrl', 'Meta', 'Alt', 'Shift']
 const SHORTCUT_KEY_PATTERN = /^(?:[A-Z0-9]|Space|Enter|Return|Tab|Backspace|Delete|Escape|Arrow(?:Up|Down|Left|Right)|F(?:[1-9]|1[0-2])|[\/.,\[\]\\;'`\-=])$/
 const ACTUAL_MODIFIER_ORDER = ['Alt', 'Ctrl', 'Meta', 'Shift']
 
@@ -56,8 +57,16 @@ function splitShortcutCombo(combo) {
 export function isNativeShortcutCombo(value, platform = process.platform) {
   if (typeof value !== 'string' || value.length > 64) return false
   const { modifiers, key } = splitShortcutCombo(value)
-  if (!modifiers.length || modifiers.some(part => !SHORTCUT_MODIFIERS.has(part)) ||
-      actualModifiers(modifiers,platform).size !== modifiers.length) return false
+  if (!modifiers.length) return false
+  let lastOrder = -1
+  let hasPrimaryModifier = false
+  for (const part of modifiers) {
+    const order = NATIVE_SHORTCUT_MODIFIER_ORDER.indexOf(part)
+    if (order <= lastOrder) return false
+    lastOrder = order
+    if (part !== 'Shift') hasPrimaryModifier = true
+  }
+  if (!hasPrimaryModifier || actualModifiers(modifiers, platform).size !== modifiers.length) return false
   return SHORTCUT_KEY_PATTERN.test(key)
 }
 
@@ -112,7 +121,7 @@ export function nativeAcceleratorFromShortcut(combo, platform = process.platform
   if (!isNativeShortcutCombo(combo,platform)) return undefined
   const { modifiers, key } = splitShortcutCombo(combo)
   const ordered = []
-  for (const name of ['Mod', 'Ctrl', 'Alt', 'Shift', 'Meta']) {
+  for (const name of NATIVE_SHORTCUT_MODIFIER_ORDER) {
     if (modifiers.includes(name)) ordered.push(electronModifier(name, platform))
   }
   return [...ordered, electronKey(key)].join('+')
@@ -135,10 +144,20 @@ function electronKeyToCanonical(key) {
   return normalizeKey(key)
 }
 
-function acceleratorSignature(accelerator, platform) {
+export function acceleratorSignature(accelerator, platform = process.platform) {
   if (typeof accelerator !== 'string' || !accelerator) return undefined
-  const parts = accelerator.split('+')
-  const key = parts.pop()
+  let parts
+  let key
+  if (accelerator === '+') {
+    parts = []
+    key = '+'
+  } else if (accelerator.endsWith('++')) {
+    parts = accelerator.slice(0, -2).split('+')
+    key = '+'
+  } else {
+    parts = accelerator.split('+')
+    key = parts.pop()
+  }
   if (!key) return undefined
   const actual = new Set()
   for (const part of parts) {
@@ -198,6 +217,7 @@ function nativeCommandIdForOverrides(command) {
   if (command === 'zoomIn') return 'zoom-in'
   if (command === 'zoomOut') return 'zoom-out'
   if (command === 'zoom100') return 'zoom-100'
+  if (command === 'settings') return 'open-settings'
   return command
 }
 
@@ -237,6 +257,7 @@ const DEFAULT_COMMAND_CHORDS = Object.freeze({
   'new': () => 'Mod+N',
   'save': () => 'Mod+S',
   'rename': () => 'Mod+R',
+  'open-settings': () => 'Mod+,',
   'edit-selection': () => 'Mod+Enter',
   'preview-prototype': () => 'Mod+P',
   'sketch-preview': () => 'Mod+P',
@@ -280,7 +301,7 @@ function shortcutOverridesAffectRoute(shortcutOverrides, command, input, key, pl
   return false
 }
 
-export function nativeShortcutRoute(input, platform, interfaceMode = 'figma', figmaKeyboardLayout = 'us-qwerty', recordingShortcut = false, shortcutOverrides = null) {
+export function nativeShortcutRoute(input, platform, interfaceMode = 'figma', figmaKeyboardLayout = 'us-qwerty', recordingShortcut = false, shortcutOverrides = null, shortcutProfile = undefined) {
   if (recordingShortcut) return { suppressMenu: true, consume: false }
   const key = String(input.key || '').toLowerCase()
   const composing = input.isComposing || input.keyCode === 229 || key === 'dead' || key === 'process'
@@ -328,7 +349,7 @@ export function nativeShortcutRoute(input, platform, interfaceMode = 'figma', fi
   )) || (interfaceMode === 'sketch' && !input.alt && input.shift && key === 'a')
   if (layoutSelection) return { suppressMenu: true, consume: false }
   // German Figma assigns this chord to the renderer's Quick actions route.
-  if (!input.alt && !input.shift && key === ',' && !nativeSettingsAccelerator(interfaceMode, figmaKeyboardLayout))
+  if (!input.alt && !input.shift && key === ',' && !nativeSettingsAccelerator(interfaceMode, figmaKeyboardLayout, shortcutProfile))
     return { suppressMenu: true, consume: false }
   const zoom = !input.alt && ['=', '+', '-'].includes(key) && (!input.shift || key === '+')
   const suppressMenu = !!input.isAutoRepeat && !zoom
@@ -354,14 +375,14 @@ export function nativeShortcutRoute(input, platform, interfaceMode = 'figma', fi
 export function sketchPixelPreviewShortcut(input, interfaceMode, platform = process.platform, shortcutOverrides = null) {
   if (interfaceMode !== 'sketch' || input.type !== 'keyDown' || input.isAutoRepeat) return false
   if (!isMacPlatform(platform)) return false
-  if (input.isComposing || input.keyCode === 229) return false
   const key = String(input.key || '').toLowerCase()
+  if (input.isComposing || input.keyCode === 229 || key === 'dead' || key === 'process') return false
   if (shortcutOverridesAffectRoute(shortcutOverrides, 'toggle-pixel-preview', input, key, platform, interfaceMode)) return false
   const pressed = inputComboSignature(input, key, platform)
   return pressed !== undefined && pressed === shortcutComboSignature(pixelPreviewShortcut(platform), platform)
 }
-export function forwardNativeEditorShortcut(event, input, { platform, interfaceMode, figmaKeyboardLayout, recordingShortcut = false, shortcutOverrides = null, sendCommand, setIgnoreMenuShortcuts }) {
-  const route = nativeShortcutRoute(input, platform, interfaceMode, figmaKeyboardLayout, recordingShortcut, shortcutOverrides)
+export function forwardNativeEditorShortcut(event, input, { platform, interfaceMode, figmaKeyboardLayout, shortcutProfile, recordingShortcut = false, shortcutOverrides = null, sendCommand, setIgnoreMenuShortcuts }) {
+  const route = nativeShortcutRoute(input, platform, interfaceMode, figmaKeyboardLayout, recordingShortcut, shortcutOverrides, shortcutProfile)
   setIgnoreMenuShortcuts(route.suppressMenu)
   if (route.consume) event.preventDefault()
   if (route.command) sendCommand(route.command)

@@ -4,6 +4,7 @@ import { BlockList, isIP } from 'node:net'
 import { record } from './security.mjs'
 
 const MAX_BODY_BYTES = 1024 * 1024
+const MAX_RUNTIME_BODY_BYTES = 16 * 1024 * 1024
 const MAX_REDIRECTS = 5
 const RUNTIME_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'])
 const FORBIDDEN_REQ_HEADERS = new Set(['cookie', 'host', 'content-length', 'connection', 'transfer-encoding', 'upgrade'])
@@ -129,7 +130,10 @@ function parseAllowedPattern(domain) {
   if (!match) return null
   const subdomains = Boolean(match[1])
   const host = match[2].toLowerCase()
-  if (isIP(host) || BLOCKED_HOSTNAMES.has(host) || host.endsWith('.localhost')) return null
+  if (host.length > 253 || host.split('.').some(part => !part || part.length > 63 || part.startsWith('-') || part.endsWith('-'))) return null
+  let canonicalHost
+  try { canonicalHost = new URL('https://' + host).hostname } catch { return null }
+  if (canonicalHost !== host || isIP(canonicalHost) || isIP(host) || BLOCKED_HOSTNAMES.has(host) || host.endsWith('.localhost')) return null
   if (subdomains && isPublicSuffixHost(host)) return null
   const pathPrefix = match[3] ? normalizePathPrefix(match[3]) : null
   if (pathPrefix === undefined) return null
@@ -187,6 +191,11 @@ function parseNavigationRule(domain) {
   const host = checkedUrlHostname(url)
   if (!host) return null
   const loopback = host === 'localhost' || host === '127.0.0.1'
+  if (loopback) {
+    const authority = normalized.slice(normalized.indexOf('://') + 3).split('/', 1)[0]
+    const rawHost = authority.split(':', 1)[0].toLowerCase()
+    if (rawHost !== 'localhost' && rawHost !== '127.0.0.1') return null
+  }
   const port = url.port || (url.protocol === 'https:' ? '443' : '80')
   if (!loopback) {
     if (url.protocol !== 'https:' || port !== '443') return null
@@ -208,9 +217,10 @@ function parseNavigationRule(domain) {
 export function createPluginUiNavigationPolicy(domains) {
   let wildcard = false
   const rules = []
-  if (Array.isArray(domains) && domains.length <= 40) {
+  if (domains !== undefined) {
+    if (!Array.isArray(domains) || domains.length > 40 ||
+        domains.some(domain => typeof domain !== 'string' || domain.length > 200)) throw denial()
     for (const domain of domains) {
-      if (typeof domain !== 'string' || domain.length > 200) continue
       if (domain.trim() === '*') {
         wildcard = true
         continue
@@ -288,6 +298,8 @@ const MAX_USER_HEADERS = 20
 // Host-controlled defaults added after caller validation: accept, accept-encoding, origin, content-length.
 const MAX_OUTGOING_HEADERS = MAX_USER_HEADERS + 4
 
+const INVALID_HEADER_VALUE = /[\u0000-\u001f\u007f]|[^\u0000-\u00ff]/
+
 function checkedRequestHeaders(rawHeaders, accept) {
   const headers = Object.create(null)
   let userHeaderCount = 0
@@ -298,13 +310,13 @@ function checkedRequestHeaders(rawHeaders, accept) {
       const key = rawKey.toLowerCase()
       if (!HEADER_NAME.test(rawKey) || FORBIDDEN_UI_HEADERS.has(key) || Object.hasOwn(headers, key) ||
           ['__proto__', 'constructor', 'prototype'].includes(key)) throw denial()
-      if (typeof rawValue !== 'string' || rawValue.length > 4000 || /[\u0000-\u001f\u007f]/.test(rawValue)) throw denial()
+      if (typeof rawValue !== 'string' || rawValue.length > 4000 || INVALID_HEADER_VALUE.test(rawValue)) throw denial()
       headers[key] = rawValue
       userHeaderCount += 1
     }
   }
   const normalizedAccept = headers.accept ?? accept ?? '*/*'
-  if (typeof normalizedAccept !== 'string' || normalizedAccept.length > 240 || /[\u0000-\u001f\u007f]/.test(normalizedAccept)) throw denial()
+  if (typeof normalizedAccept !== 'string' || normalizedAccept.length > 240 || INVALID_HEADER_VALUE.test(normalizedAccept)) throw denial()
   headers.accept = normalizedAccept
   return headers
 }
@@ -374,6 +386,15 @@ function untilAbort(promise, signal) {
   })
 }
 
+function validResponseContentLength(raw, maxBodyBytes) {
+  if (raw === undefined) return true
+  if (typeof raw !== 'string') return false
+  const trimmed = raw.trim()
+  if (!/^[0-9]+$/.test(trimmed)) return false
+  const length = Number(trimmed)
+  return Number.isSafeInteger(length) && length <= maxBodyBytes
+}
+
 function oversizeResponse(maxBodyBytes) {
   return new Error(maxBodyBytes === MAX_BODY_BYTES
     ? 'The plugin UI response exceeded 1 MiB'
@@ -418,7 +439,7 @@ function fetchPublicHttps(request, address, family, signal, open, { requireCors 
         return
       }
       if (status < 200 || status > 599 || redirect || !publicResponse || encoding && encoding !== 'identity' ||
-          Number(response.headers['content-length']) > maxBodyBytes) {
+          !validResponseContentLength(response.headers['content-length'], maxBodyBytes)) {
         response.destroy()
         reject(new Error('The plugin UI response is unavailable under its network policy'))
         return
@@ -523,7 +544,7 @@ export function createPluginRuntimeNetwork({
   timeoutMs = 8000,
   maxRedirects = MAX_REDIRECTS,
 } = {}) {
-  if (!Number.isInteger(maxBodyBytes) || maxBodyBytes < 1 ||
+  if (!Number.isInteger(maxBodyBytes) || maxBodyBytes < 1 || maxBodyBytes > MAX_RUNTIME_BODY_BYTES ||
       !Number.isFinite(timeoutMs) || timeoutMs <= 0 ||
       !Number.isInteger(maxRedirects) || maxRedirects < 0 || maxRedirects > MAX_REDIRECTS) {
     throw new TypeError('Invalid plugin network policy')

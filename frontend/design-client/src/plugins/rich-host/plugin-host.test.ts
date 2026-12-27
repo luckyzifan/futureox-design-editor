@@ -1673,7 +1673,7 @@ describe('Figma plugin host', () => {
       ;(async function () {
         await figma.clientStorage.setAsync('hello', { n: 3 })
         figma.notify('stored')
-        const name = 'emoji-\\ud83d'
+        const name = 'emoji-\\ud83d\\ude00'
         const data = new Uint8Array(120005)
         data[120004] = 77
         await figma.clientStorage.setAsync(name, data)
@@ -2064,7 +2064,7 @@ describe('Figma Plugin API surface', () => {
           await code('gridStyle', function () { return figma.createGridStyle() })
           await code('importStyle', function () { return figma.importStyleByKeyAsync('abc') })
           await code('importComponent', function () { return figma.importComponentByKeyAsync('abc') })
-          await code('annotate', function () { return figma.annotations.addAnnotationCategoryAsync({ label: 'A', color: 'RED' }) })
+          await code('annotate', function () { return figma.annotations.addAnnotationCategoryAsync({ label: 'A', color: '#ff0000' }) })
           await code('teamLibrary', function () { return figma.teamLibrary.getAvailableLibraryVariableCollectionsAsync() })
           console.log('codes')
           const codesJson = JSON.stringify(codes)

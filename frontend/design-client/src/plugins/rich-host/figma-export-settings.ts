@@ -156,7 +156,10 @@ export function parseFigmaExportSettings(value: unknown): ParsedFigmaExportRow[]
 
     let colorProfile: LayerExportFormatOptions['colorProfile'] | undefined
     if (item.colorProfile !== undefined) {
-      const cp = String(item.colorProfile)
+      if (typeof item.colorProfile !== 'string') {
+        throw new PluginApiError('invalid_value', `exportSettings[${index}].colorProfile must be a string`)
+      }
+      const cp = item.colorProfile
       if (cp === 'DOCUMENT' || cp === 'SAME') colorProfile = 'DOCUMENT'
       else if (cp === 'SRGB' || cp === 'DISPLAY_P3') colorProfile = cp
       else throw new PluginApiError('unsupported_api', `exportSettings colorProfile ${cp} is not supported`)
@@ -190,7 +193,10 @@ export function parseFigmaExportSettings(value: unknown): ParsedFigmaExportRow[]
           throw new PluginApiError('unsupported_api', `exportSettings[${index}].constraint.${key} is not supported`)
         }
       }
-      const cType = String(constraint.type)
+      if (typeof constraint.type !== 'string') {
+        throw new PluginApiError('invalid_value', `exportSettings[${index}].constraint.type must be a string`)
+      }
+      const cType = constraint.type
       if (cType === 'SCALE') {
         scale = finite(constraint.value, `exportSettings[${index}].constraint.value`, 0.001, 128)
       } else if (cType === 'WIDTH' || cType === 'HEIGHT') {
@@ -203,6 +209,104 @@ export function parseFigmaExportSettings(value: unknown): ParsedFigmaExportRow[]
       } else {
         throw new PluginApiError('unsupported_api', `exportSettings constraint type ${cType} is not supported`)
       }
+    }
+
+    return {
+      format,
+      scale,
+      suffix,
+      contentsOnly,
+      useAbsoluteBounds,
+      ...(colorProfile !== undefined ? { colorProfile } : {}),
+      ...(svgIncludeId !== undefined ? { svgIncludeId } : {}),
+      ...(svgOutlineText !== undefined ? { svgOutlineText } : {}),
+      ...(svgSimplifyStroke !== undefined ? { svgSimplifyStroke } : {}),
+      ...(size !== undefined ? { size } : {}),
+    }
+  })
+}
+
+const PARSED_ROW_KEYS = new Set([
+  'format', 'scale', 'suffix', 'contentsOnly', 'useAbsoluteBounds',
+  'colorProfile', 'svgIncludeId', 'svgOutlineText', 'svgSimplifyStroke', 'size',
+])
+const PARSED_FORMATS = new Set<ParsedFigmaExportRow['format']>(['png', 'jpeg', 'svg', 'pdf-vector'])
+const PARSED_COLOR_PROFILES = new Set<NonNullable<LayerExportFormatOptions['colorProfile']>>(['DOCUMENT', 'SRGB', 'DISPLAY_P3'])
+
+function validateParsedExportRows(value: unknown): ParsedFigmaExportRow[] {
+  if (!Array.isArray(value)) throw new PluginApiError('invalid_value', 'rows must be an array')
+  if (value.length > resourceLimits().maxNodeExportSettings) {
+    throw new PluginApiError('invalid_value', `exportSettings supports at most ${resourceLimits().maxNodeExportSettings} items`)
+  }
+  return value.map((raw, index) => {
+    const row = record(raw, `rows[${index}]`)
+    for (const key of Object.keys(row)) {
+      if (row[key] === undefined) continue
+      if (!PARSED_ROW_KEYS.has(key)) {
+        throw new PluginApiError('invalid_value', `rows[${index}].${key} is not supported`)
+      }
+    }
+    if (typeof row.format !== 'string' || !PARSED_FORMATS.has(row.format as ParsedFigmaExportRow['format'])) {
+      throw new PluginApiError('invalid_value', `rows[${index}].format is invalid`)
+    }
+    const format = row.format as ParsedFigmaExportRow['format']
+    const suffix = row.suffix === undefined ? '' : row.suffix
+    if (typeof suffix !== 'string' || suffix.length > 80 || exportSuffixHasForbiddenCharacters(suffix)) {
+      throw new PluginApiError('invalid_value', `rows[${index}].suffix is invalid`)
+    }
+    const contentsOnly = row.contentsOnly === undefined ? true : boolean(row.contentsOnly, `rows[${index}].contentsOnly`)
+    const useAbsoluteBounds = row.useAbsoluteBounds === undefined
+      ? false
+      : boolean(row.useAbsoluteBounds, `rows[${index}].useAbsoluteBounds`)
+
+    let colorProfile: LayerExportFormatOptions['colorProfile'] | undefined
+    if (row.colorProfile !== undefined) {
+      if (typeof row.colorProfile !== 'string' || !PARSED_COLOR_PROFILES.has(row.colorProfile as NonNullable<LayerExportFormatOptions['colorProfile']>)) {
+        throw new PluginApiError('invalid_value', `rows[${index}].colorProfile is invalid`)
+      }
+      colorProfile = row.colorProfile as LayerExportFormatOptions['colorProfile']
+    }
+
+    let svgIncludeId: boolean | undefined
+    let svgOutlineText: boolean | undefined
+    let svgSimplifyStroke: boolean | undefined
+    for (const key of ['svgIncludeId', 'svgOutlineText', 'svgSimplifyStroke'] as const) {
+      if (row[key] === undefined) continue
+      if (format !== 'svg') throw new PluginApiError('invalid_value', `rows[${index}].${key} is only valid for svg`)
+    }
+    if (format === 'svg') {
+      if (row.svgIncludeId !== undefined) svgIncludeId = boolean(row.svgIncludeId, `rows[${index}].svgIncludeId`)
+      if (row.svgOutlineText !== undefined) svgOutlineText = boolean(row.svgOutlineText, `rows[${index}].svgOutlineText`)
+      if (row.svgSimplifyStroke !== undefined) svgSimplifyStroke = boolean(row.svgSimplifyStroke, `rows[${index}].svgSimplifyStroke`)
+    }
+
+    let size: SketchExportSize | undefined
+    if (row.size !== undefined) {
+      if (format !== 'png' && format !== 'jpeg') {
+        throw new PluginApiError('invalid_value', `rows[${index}].size is only valid for raster formats`)
+      }
+      const sizeRecord = record(row.size, `rows[${index}].size`)
+      for (const key of Object.keys(sizeRecord)) {
+        if (sizeRecord[key] === undefined) continue
+        if (key !== 'unit' && key !== 'value') {
+          throw new PluginApiError('invalid_value', `rows[${index}].size.${key} is not supported`)
+        }
+      }
+      if (sizeRecord.unit !== 'w' && sizeRecord.unit !== 'h') {
+        throw new PluginApiError('invalid_value', `rows[${index}].size.unit is invalid`)
+      }
+      const px = finite(sizeRecord.value, `rows[${index}].size.value`, 1, 16384)
+      if (!Number.isInteger(px)) {
+        throw new PluginApiError('invalid_value', `rows[${index}].size.value must be an integer`)
+      }
+      size = { unit: sizeRecord.unit, value: px }
+    }
+
+    let scale: number
+    if (size) {
+      scale = row.scale === undefined || row.scale === 0 ? 0 : finite(row.scale, `rows[${index}].scale`, 0.001, 128)
+    } else {
+      scale = finite(row.scale, `rows[${index}].scale`, 0.001, 128)
     }
 
     return {
@@ -234,8 +338,11 @@ export const figmaPluginExportSettingsExtension: AutomationExtension = {
     additionalProperties: false,
   },
   execute(doc: DesignDocument, params: Record<string, unknown>) {
-    const id = String(params.id)
-    const rows = params.rows as ParsedFigmaExportRow[]
+    if (typeof params.id !== 'string' || !params.id.length || params.id.length > 80) {
+      throw new PluginApiError('invalid_value', 'id must be a non-empty string')
+    }
+    const id = params.id
+    const rows = validateParsedExportRows(params.rows)
     if (!Object.hasOwn(doc.nodes, id)) throw new PluginApiError('not_found', 'Node does not exist')
     const target = doc.nodes[id]
     if (!target) throw new PluginApiError('not_found', 'Node does not exist')

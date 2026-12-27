@@ -14,7 +14,16 @@ export type CoverageOwner = {
 }
 
 export function navigationCoverageBounds(view: CanvasCamera, width: number, height: number) {
-  return { x: -view.x / view.zoom, y: -view.y / view.zoom, width: width / view.zoom, height: height / view.zoom }
+  if (!Number.isFinite(view.x) || !Number.isFinite(view.y) || !Number.isFinite(view.zoom) || view.zoom <= 0 ||
+      !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return { x: 0, y: 0, width: 0, height: 0 }
+  }
+  const x = -view.x / view.zoom, y = -view.y / view.zoom
+  const w = width / view.zoom, h = height / view.zoom
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+    return { x: 0, y: 0, width: 0, height: 0 }
+  }
+  return { x, y, width: w, height: h }
 }
 
 function viewportIntersection(
@@ -106,6 +115,8 @@ export function navigationCoverageTiles<T extends CoverageTile>(tiles: Iterable<
 }
 
 export function navigationHasCoverage(tiles: Iterable<RasterTile>, view: CanvasCamera, width: number, height: number, density = 0) {
+  if (!Number.isFinite(view.x) || !Number.isFinite(view.y) || !Number.isFinite(view.zoom) || view.zoom <= 0 ||
+      !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return false
   const list: readonly RasterTile[] = Array.isArray(tiles) ? tiles : [...tiles]
   return tilesCoverBounds(list, navigationCoverageBounds(view, width, height), density)
 }
@@ -221,8 +232,13 @@ export function navigationCoverageFlight<T>(contract: object, generation: number
     get cancellationRequested() { return cancellationRequested },
     coversViewport: (view, width, height) => {
       if (!pending) return false
+      if (!Number.isFinite(view.x) || !Number.isFinite(view.y) || !Number.isFinite(view.zoom) || view.zoom <= 0 ||
+          !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return false
       const target = navigationCoverageBounds(view, width, height)
       const source = pending.bounds
+      if (!Number.isFinite(source.x) || !Number.isFinite(source.y) ||
+          !Number.isFinite(source.width) || !Number.isFinite(source.height) ||
+          source.width <= 0 || source.height <= 0) return false
       return target.width > 0 && target.height > 0 &&
         source.x <= target.x && source.y <= target.y &&
         source.x + source.width >= target.x + target.width &&
@@ -247,7 +263,7 @@ export function navigationCoverageFlight<T>(contract: object, generation: number
     },
     cancelObsoleteZoomOut: (view, width, height, minimumRatio = 1) => {
       const source = pending
-      if (!source || !Number.isFinite(view.zoom) || view.zoom <= 0 || !(view.zoom < source.zoom) ||
+      if (!source || flight.tile !== undefined || !Number.isFinite(view.zoom) || view.zoom <= 0 || !(view.zoom < source.zoom) ||
           !Number.isFinite(minimumRatio) || minimumRatio < 1 || source.zoom < view.zoom * minimumRatio) return false
       const target = navigationCoverageBounds(view, width, height), bounds = source.bounds
       if (!Number.isFinite(target.x) || !Number.isFinite(target.y) ||

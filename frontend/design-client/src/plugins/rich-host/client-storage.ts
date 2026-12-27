@@ -42,6 +42,11 @@ export function bundleStorageScope(bundle: {
 export function clearClientStorage(storage: PluginStorage, storageScope: string): number {
   const existing = clientStorageKeys(storage, storageScope).length
   storage.remove(clientStorageKey(storageScope))
+  const byPlugin = writers.get(storage)
+  if (byPlugin) {
+    byPlugin.get(storageScope)?.clear()
+    byPlugin.delete(storageScope)
+  }
   return existing
 }
 
@@ -99,10 +104,26 @@ export type PluginStorageRequest = (operation: PluginStorageOperation) => Promis
 const BYTE_PARTS = 48
 const BYTE_PART_CHARS = 200_000
 type PendingBytes = { parts: string[]; length: number; rawBytes: number; expected: number }
-const writers = new WeakMap<PluginStorage, ReturnType<typeof createClientStorageWriter>>()
+type ClientStorageWriter = ReturnType<typeof createClientStorageWriter>
+const writers = new WeakMap<PluginStorage, Map<string, ClientStorageWriter>>()
+
+function hasLoneSurrogate(value: string): boolean {
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(index + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) index += 1
+      else return true
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true
+    }
+  }
+  return false
+}
 
 export function storageKey(value: unknown): string {
-  if (typeof value !== 'string' || !value || value.length > PLUGIN_LIMITS.clientStorageKeyChars || /[\u0000-\u001f]/.test(value))
+  if (typeof value !== 'string' || !value || value.length > PLUGIN_LIMITS.clientStorageKeyChars ||
+      /[\u0000-\u001f\u007f]/.test(value) || hasLoneSurrogate(value))
     throw new PluginApiError('invalid_value', `clientStorage key must be 1–${PLUGIN_LIMITS.clientStorageKeyChars} characters`)
   if (value === '__proto__' || value === 'constructor' || value === 'prototype')
     throw new PluginApiError('invalid_value', 'clientStorage key is not allowed')
@@ -116,9 +137,11 @@ export function encodedStorageKey(key: string) {
 }
 
 function decodedStorageKey(key: string) {
+  if (typeof key !== 'string' || !key.length || key.length % 4 !== 0 || !/^[0-9a-fA-F]+$/.test(key))
+    throw new PluginApiError('storage_failed', 'clientStorage key encoding is invalid')
   let result = ''
   for (let index = 0; index < key.length; index += 4) result += String.fromCharCode(Number.parseInt(key.slice(index, index + 4), 16))
-  return result
+  return storageKey(result)
 }
 
 export function pluginStorageResult(operation: PluginStorageOperation, result: unknown) {
@@ -144,24 +167,49 @@ function readItems(storage: PluginStorage, pluginId: string): Record<string, Ent
   return items
 }
 
-function entryBytes(key: string, entry: Entry) {
+function entryBytes(key: string, entry: unknown): number {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry))
+    throw new PluginApiError('storage_failed', 'clientStorage contains a corrupted entry')
+  const record = entry as Record<string, unknown>
   const keyBytes = utf8ByteLength(key)
-  if (entry.t === 'u') return keyBytes
-  if (entry.t === 'b') return keyBytes + entry.n
-  return keyBytes + utf8ByteLength(JSON.stringify(entry.v))
+  if (record.t === 'u') return keyBytes
+  if (record.t === 'b') {
+    if (typeof record.n !== 'number' || !Number.isSafeInteger(record.n) || record.n < 0 ||
+        !Array.isArray(record.parts) || !record.parts.every(part => typeof part === 'string'))
+      throw new PluginApiError('storage_failed', 'clientStorage contains a corrupted byte entry')
+    return keyBytes + record.n
+  }
+  if (record.t === 'j') {
+    let serialized: string | undefined
+    try { serialized = JSON.stringify(record.v) } catch { serialized = undefined }
+    if (typeof serialized !== 'string')
+      throw new PluginApiError('storage_failed', 'clientStorage contains a corrupted JSON entry')
+    return keyBytes + utf8ByteLength(serialized)
+  }
+  throw new PluginApiError('storage_failed', 'clientStorage contains a corrupted entry')
 }
 
-function writeItems(storage: PluginStorage, pluginId: string, items: Record<string, Entry>) {
+function persistItems(storage: PluginStorage, pluginId: string, items: Record<string, Entry>) {
   const keys = Object.keys(items)
-  if (keys.length > PLUGIN_LIMITS.clientStorageKeys)
-    throw new PluginApiError('plugin_limit', `clientStorage accepts at most ${PLUGIN_LIMITS.clientStorageKeys} keys`)
-  let total = 0
-  for (const key of keys) total += entryBytes(key, items[key])
-  if (total > PLUGIN_LIMITS.clientStorageBytes)
-    throw new PluginApiError('plugin_limit', `clientStorage is limited to ${PLUGIN_LIMITS.clientStorageBytes} bytes per plugin`)
   const stored = clientStorageKey(pluginId)
   if (!keys.length) storage.remove(stored)
   else storage.set(stored, JSON.stringify({ __v: 2, items } satisfies Stored))
+}
+
+function writeItems(storage: PluginStorage, pluginId: string, items: Record<string, Entry>, updatedKey?: string) {
+  const keys = Object.keys(items)
+  if (keys.length > PLUGIN_LIMITS.clientStorageKeys)
+    throw new PluginApiError('plugin_limit', `clientStorage accepts at most ${PLUGIN_LIMITS.clientStorageKeys} keys`)
+  if (updatedKey !== undefined && Object.prototype.hasOwnProperty.call(items, updatedKey)) {
+    const updatedBytes = entryBytes(updatedKey, items[updatedKey])
+    if (!(updatedBytes <= PLUGIN_LIMITS.clientStorageBytes))
+      throw new PluginApiError('plugin_limit', `clientStorage is limited to ${PLUGIN_LIMITS.clientStorageBytes} bytes per plugin`)
+  }
+  let total = 0
+  for (const key of keys) total += entryBytes(key, items[key])
+  if (!Number.isSafeInteger(total) || !(total <= PLUGIN_LIMITS.clientStorageBytes))
+    throw new PluginApiError('plugin_limit', `clientStorage is limited to ${PLUGIN_LIMITS.clientStorageBytes} bytes per plugin`)
+  persistItems(storage, pluginId, items)
 }
 
 function invalidBase64(): never {
@@ -184,6 +232,7 @@ export function clientStorageGet(storage: PluginStorage, pluginId: string, key: 
   const name = storageKey(key)
   if (!Object.prototype.hasOwnProperty.call(items, name)) return { found: false, value: null }
   const entry = items[name]
+  entryBytes(name, entry)
   if (entry.t === 'u') return { found: true, kind: 'undefined', value: null }
   if (entry.t === 'b') return { found: true, kind: 'bytes', value: null, parts: entry.parts }
   return { found: true, kind: 'json', value: entry.v }
@@ -195,27 +244,41 @@ export function clientStorageKeys(storage: PluginStorage, pluginId: string): str
 
 export function clientStorageSet(storage: PluginStorage, pluginId: string, key: unknown, write: string | ClientStorageWrite) {
   const name = storageKey(key)
-  const value = storageWriter(storage).prepare(`${pluginId}\0${name}`, write)
+  const writer = storageWriter(storage, pluginId)
+  const value = writer.prepare(name, write)
+  pruneEmptyWriter(storage, pluginId, writer)
   if (!value) return
   const items = readItems(storage, pluginId)
   if (value.kind === 'json') items[name] = { t: 'j', v: JSON.parse(value.json) }
   else if (value.kind === 'undefined') items[name] = { t: 'u' }
   else items[name] = { t: 'b', n: value.rawBytes, parts: value.parts }
-  writeItems(storage, pluginId, items)
+  writeItems(storage, pluginId, items, name)
 }
 
 export function clientStorageDelete(storage: PluginStorage, pluginId: string, key: unknown) {
   const name = storageKey(key)
-  storageWriter(storage).cancel(`${pluginId}\0${name}`)
+  const byPlugin = writers.get(storage)
+  const writer = byPlugin?.get(pluginId)
+  if (writer) {
+    writer.cancel(name)
+    pruneEmptyWriter(storage, pluginId, writer)
+  }
   const items = readItems(storage, pluginId)
+  if (!Object.prototype.hasOwnProperty.call(items, name)) return
   delete items[name]
-  writeItems(storage, pluginId, items)
+  persistItems(storage, pluginId, items)
 }
 
-function storageWriter(storage: PluginStorage) {
-  let writer = writers.get(storage)
-  if (!writer) { writer = createClientStorageWriter(); writers.set(storage, writer) }
+function storageWriter(storage: PluginStorage, pluginId: string) {
+  let byPlugin = writers.get(storage)
+  if (!byPlugin) { byPlugin = new Map(); writers.set(storage, byPlugin) }
+  let writer = byPlugin.get(pluginId)
+  if (!writer) { writer = createClientStorageWriter(); byPlugin.set(pluginId, writer) }
   return writer
+}
+
+function pruneEmptyWriter(storage: PluginStorage, pluginId: string, writer: ClientStorageWriter) {
+  if (!writer.hasPending()) writers.get(storage)?.delete(pluginId)
 }
 
 export function createClientStorageWriter() {
@@ -223,6 +286,7 @@ export function createClientStorageWriter() {
   return {
     clear: () => uploads.clear(),
     cancel: (key: string) => uploads.delete(key),
+    hasPending: () => uploads.size > 0,
     prepare(key: string, write: string | ClientStorageWrite): PluginStoredValue | undefined {
       if (typeof write === 'string') {
         uploads.delete(key)

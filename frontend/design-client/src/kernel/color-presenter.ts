@@ -92,8 +92,8 @@ export class ColorPresenter {
     return json
   }
 
-  private configure() {
-    const toneMapping = this.hdr ? 'extended' : 'standard'
+  private configure(space: 'srgb' | 'display-p3' = this.space, hdr: boolean = this.hdr) {
+    const toneMapping = hdr ? 'extended' : 'standard'
     try {
       this.context.configure({
         device: this.device,
@@ -101,7 +101,7 @@ export class ColorPresenter {
         usage:
           GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC,
         alphaMode: 'premultiplied',
-        colorSpace: this.space,
+        colorSpace: space,
         toneMapping: { mode: toneMapping },
       })
     } catch {
@@ -109,7 +109,7 @@ export class ColorPresenter {
     }
     const mismatch = floatCanvasConfigurationMismatch(
       this.context.getConfiguration(),
-      floatCanvasExpectation(this.space, toneMapping),
+      floatCanvasExpectation(space, toneMapping),
     )
     if (mismatch) throw new FloatDisplayError(`浏览器未接受浮点显示配置（${mismatch}）`, mismatch)
   }
@@ -166,6 +166,8 @@ export class ColorPresenter {
   }
   private prepare(width: number, height: number) {
     if (this.lost || this.disposed) throw new FloatDisplayError('浮点显示设备已关闭', 'device-lost')
+    if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1)
+      throw new Error('浮点显示尺寸无效')
     if (
       width > this.device.limits.maxTextureDimension2D ||
       height > this.device.limits.maxTextureDimension2D
@@ -174,9 +176,9 @@ export class ColorPresenter {
     const display = currentDisplayPresentation(),
       hdr = this.hdrCompositing && display.extendedRange
     if (display.space !== this.space || hdr !== this.hdr) {
+      this.configure(display.space, hdr)
       this.space = display.space
       this.hdr = hdr
-      this.configure()
     }
     if (this.canvas.width !== width) this.canvas.width = width
     if (this.canvas.height !== height) this.canvas.height = height
@@ -272,6 +274,8 @@ export class ColorPresenter {
     this.writeDataset('transport', 'extended-image-bitmap')
   }
   async present(linear: Float32Array, width: number, height: number, settings: ColorSettings) {
+    if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1)
+      throw new Error('浮点显示尺寸无效')
     if (linear.length !== width * height * 4) throw new Error('浮点显示尺寸不匹配')
     this.prepare(width, height)
     this.writeDataset('workingSpace', settings.compositingSpace ?? 'srgb-linear')
@@ -342,6 +346,7 @@ export class ColorPresenter {
     )
     try {
       presenter.configure()
+      presenter.bitmapTransport = this.bitmapTransport
       return presenter
     } catch (error) {
       presenter.dispose()

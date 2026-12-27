@@ -7,22 +7,36 @@ const jsonBytes = value => Buffer.byteLength(JSON.stringify(value))
 const previewMedia = { 'image/png': 'png', 'image/jpeg': 'jpeg', 'image/webp': 'webp', 'application/pdf': 'pdf' }
 const screenshotSummaryFields = new Set(['format', 'mimeType', 'width', 'height', 'scale', 'bytes', 'backend', 'renderer'])
 
-/** Verify magic header bytes without decoding the full multi-megabyte payload. */
+/** Verify magic header bytes and minimum payload envelope without decoding multi-megabyte payloads. */
 function validMediaHeader(mimeType, base64Data) {
-  if (!validBase64(base64Data)) return false
-  const head = Buffer.from(base64Data.slice(0, 16), 'base64')
+  const totalBytes = base64ByteLength(base64Data)
+  if (totalBytes <= 0) return false
+  if (mimeType === 'image/svg+xml') {
+    const sample = Buffer.from(base64Data.slice(0, 512), 'base64').toString('utf8')
+    const trimmed = sample
+      .replace(/^\uFEFF/, '')
+      .replace(/^\s*(?:<\?xml[\s\S]*?\?>\s*)?(?:<!--[\s\S]*?-->\s*)*(?:<!DOCTYPE[\s\S]*?>\s*)*/i, '')
+    return /^<svg(?:\s|>|\/)/i.test(trimmed)
+  }
+  const head = Buffer.from(base64Data.slice(0, 24), 'base64')
   if (mimeType === 'image/png') {
-    return head.length >= 8 && head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47 &&
+    return totalBytes >= 32 && head.length >= 8 &&
+      head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47 &&
       head[4] === 0x0d && head[5] === 0x0a && head[6] === 0x1a && head[7] === 0x0a
   }
   if (mimeType === 'image/jpeg') {
-    return head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff
+    return totalBytes >= 12 && head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff
   }
   if (mimeType === 'image/webp') {
-    return head.length >= 12 && head.toString('ascii', 0, 4) === 'RIFF' && head.toString('ascii', 8, 12) === 'WEBP'
+    return totalBytes >= 16 && head.length >= 12 &&
+      head.toString('ascii', 0, 4) === 'RIFF' && head.toString('ascii', 8, 12) === 'WEBP'
+  }
+  if (mimeType === 'image/gif') {
+    const sig = head.toString('ascii', 0, 6)
+    return totalBytes >= 14 && head.length >= 6 && (sig === 'GIF87a' || sig === 'GIF89a')
   }
   if (mimeType === 'application/pdf') {
-    return head.length >= 5 && head.toString('ascii', 0, 5) === '%PDF-'
+    return totalBytes >= 8 && head.length >= 5 && head.toString('ascii', 0, 5) === '%PDF-'
   }
   return false
 }
@@ -78,6 +92,7 @@ function collectDesignFiles(response, candidates) {
 
 /** Attach actual small preview bytes, never fabricate/re-render. */
 export function previewImage(response, maxBytes = 256 * 1024) {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) return
   const result = response?.result
   const preview = result?.format === 'futureox.design-preview.v1' ? result
     : result?.screenshot?.format === 'futureox.design-preview.v1' ? result.screenshot : null
@@ -119,8 +134,10 @@ export class ArtifactResources {
   // The server must check the final tool response budget before evicting
   // anything. Preparing links alone leaves the shared resource cache untouched.
   prepare(response, { metadataBytes = 128 * 1024 } = {}) {
-    if (response?.ok === true && response.method === 'document.exportFiles' && !isRecord(response.result)) throw unavailable('The design exporter returned invalid data')
-    if (response?.ok === true && response.method === 'clipboard.export' && !isRecord(response.result)) throw unavailable('The clipboard exporter returned invalid result data')
+    if (!Number.isSafeInteger(metadataBytes) || metadataBytes < 1) throw new RangeError('Invalid metadataBytes limit')
+    if (!isRecord(response)) return { value: response, links: [] }
+    if (response.ok === true && response.method === 'document.exportFiles' && !isRecord(response.result)) throw unavailable('The design exporter returned invalid data')
+    if (response.ok === true && response.method === 'clipboard.export' && !isRecord(response.result)) throw unavailable('The clipboard exporter returned invalid result data')
     if (response.ok !== true || !isRecord(response.result)) return { value: response, links: [] }
     const result = response.result, metadata = { ...result }, candidates = []
     if (response.method === 'clipboard.export' && result.format !== 'futureox.design-clipboard.v1') throw unavailable('The clipboard exporter returned an unsupported format')
@@ -182,7 +199,7 @@ export class ArtifactResources {
       metadata.assets = result.assets.map((asset, index) => {
         const extension = Object.hasOwn(extensions, asset?.mimeType) && extensions[asset.mimeType]
         if (!extension || typeof asset.nodeId !== 'string' || !asset.nodeId.length || asset.nodeId.length > idLimit ||
-            !asset.base64 || !validBase64(asset.base64)) throw unavailable('The backend returned invalid batch media')
+            !asset.base64 || !validMediaHeader(asset.mimeType, asset.base64)) throw unavailable('The backend returned invalid batch media')
         const field = `assets[${index}]`
         candidates.push({ field, name: `asset-${index + 1}.${extension}`, mimeType: asset.mimeType, encoding: 'base64', blob: asset.base64 })
         return { nodeId: asset.nodeId, mimeType: asset.mimeType, field }
@@ -272,18 +289,19 @@ export class ArtifactResources {
     }
     metadata.resourceOnly = true
     metadata.resources = prepared.map(({ resource, field, encoding }) => ({ field, encoding, uri: resource.uri, mimeType: resource.mimeType, bytes: resource.size }))
-    if (response.method !== 'document.get' && candidates.some(candidate => candidate.field === '$metadata') && jsonBytes(metadata) > metadataBytes) {
+    if (candidates.some(candidate => candidate.field === '$metadata') && jsonBytes(metadata) > metadataBytes) {
       // Full metadata is already safely stored in $metadata; trim inline kept fields
-      // (starting with nested objects like screenshot/options/bounds/target) so inline
+      // (starting with nested objects like pages/screenshot/options/bounds/target) so inline
       // output stays bounded under metadataBytes as tightly as possible.
-      const dropPriority = ['screenshot', 'options', 'bounds', 'target']
+      const dropPriority = ['pages', 'screenshot', 'options', 'bounds', 'target']
       for (const key of dropPriority) {
         if (jsonBytes(metadata) <= metadataBytes) break
         if (Object.hasOwn(metadata, key)) delete metadata[key]
       }
       if (jsonBytes(metadata) > metadataBytes) {
+        const keepCompactDocId = response.method === 'document.get' && typeof metadata.id === 'string' && Buffer.byteLength(metadata.id) <= 128
         const remaining = Object.keys(metadata)
-          .filter(key => key !== 'resourceOnly' && key !== 'resources')
+          .filter(key => key !== 'resourceOnly' && key !== 'resources' && !(keepCompactDocId && key === 'id'))
           .sort((a, b) => jsonBytes(metadata[b]) - jsonBytes(metadata[a]))
         for (const key of remaining) {
           if (jsonBytes(metadata) <= metadataBytes) break

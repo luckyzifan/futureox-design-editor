@@ -150,11 +150,11 @@ test('#5258 a mode switch sends one consolidated IPC payload instead of four men
   expect(state).toMatchObject({
     sketchPause: null,
     sketchView: { commandBar: 'Mod+K', selection: true, layout: false },
-    figmaView: { pixelGrid: true, layoutGrids: false, rulers: false, outlines: false, pixelPreview: false },
-    figmaReview: { comments: true, annotations: true, maskOutlines: false, frameOutlines: false, showSlices: true },
     editHistory: { canUndo: false, canRedo: false },
     shortcutOverrides: {},
   })
+  expect('figmaView' in state).toBe(false)
+  expect('figmaReview' in state).toBe(false)
   expect(setEditHistory).not.toHaveBeenCalled()
   expect(setSketchViewOptions).not.toHaveBeenCalled()
   expect(setSketchSmartLayoutPause).not.toHaveBeenCalled()

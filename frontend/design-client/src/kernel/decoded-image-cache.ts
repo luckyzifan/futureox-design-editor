@@ -94,11 +94,14 @@ export class DecodedImageCache {
     if (scope !== this.scope || !validDecodedImage(image)) return false
     const bucket = this.active
     if (!bucket) return false
-    // A short typed-array view can retain a much larger allocation.
-    const bytes = image.data.buffer.byteLength + key.length * 2 + 128
-    if (bytes > this.limit - bucket.reserved) return false
     const entries = isScratchKey(key) ? bucket.scratch : bucket.decoded
     const previous = entries.get(key)
+    // A short typed-array view can retain a much larger allocation.
+    const bytes = image.data.buffer.byteLength + key.length * 2 + 128
+    if (bytes > this.limit - bucket.reserved) {
+      if (previous) { entries.delete(key); this.bytes -= previous.bytes }
+      return false
+    }
     if (previous) { entries.delete(key); this.bytes -= previous.bytes }
     while (this.bytes + bytes > this.limit) {
       if (this.evictInactive()) continue
@@ -149,13 +152,9 @@ export class DecodedImageCache {
   private oldestEntry(bucket: ScopeBucket):
     { entries: Map<string, DecodedImageEntry>; key: string; entry: DecodedImageEntry } | undefined {
     const scratch = bucket.scratch.entries().next()
+    if (!scratch.done) return { entries: bucket.scratch, key: scratch.value[0], entry: scratch.value[1] }
     const decoded = bucket.decoded.entries().next()
-    const scratchValue = scratch.done ? undefined : scratch.value
-    const decodedValue = decoded.done ? undefined : decoded.value
-    if (!scratchValue && !decodedValue) return
-    if (scratchValue && (!decodedValue || scratchValue[1].seq <= decodedValue[1].seq))
-      return { entries: bucket.scratch, key: scratchValue[0], entry: scratchValue[1] }
-    if (decodedValue) return { entries: bucket.decoded, key: decodedValue[0], entry: decodedValue[1] }
+    if (!decoded.done) return { entries: bucket.decoded, key: decoded.value[0], entry: decoded.value[1] }
     return
   }
   private evictInactive(): boolean {
@@ -173,13 +172,18 @@ export class DecodedImageCache {
     }
     return false
   }
-  private bucketFrontSeq(bucket: ScopeBucket): number {
+  private bucketPriority(bucket: ScopeBucket): { hasScratch: boolean; seq: number } {
     const scratch = bucket.scratch.entries().next()
+    if (!scratch.done) return { hasScratch: true, seq: scratch.value[1].seq }
     const decoded = bucket.decoded.entries().next()
-    let seq = Infinity
-    if (!scratch.done) seq = scratch.value[1].seq
-    if (!decoded.done && decoded.value[1].seq < seq) seq = decoded.value[1].seq
-    return seq
+    if (!decoded.done) return { hasScratch: false, seq: decoded.value[1].seq }
+    return { hasScratch: false, seq: Infinity }
+  }
+  private bucketBefore(a: ScopeBucket, b: ScopeBucket): boolean {
+    const pa = this.bucketPriority(a)
+    const pb = this.bucketPriority(b)
+    if (pa.hasScratch !== pb.hasScratch) return pa.hasScratch
+    return pa.seq < pb.seq
   }
   private heapPush(bucket: ScopeBucket) {
     if (bucket.heapPos >= 0) return
@@ -217,7 +221,7 @@ export class DecodedImageCache {
     while (index > 0) {
       const parentIndex = (index - 1) >> 1
       const parent = this.heap[parentIndex]
-      if (!parent || this.bucketFrontSeq(parent) <= this.bucketFrontSeq(bucket)) break
+      if (!parent || !this.bucketBefore(bucket, parent)) break
       this.heap[index] = parent
       parent.heapPos = index
       index = parentIndex
@@ -236,12 +240,12 @@ export class DecodedImageCache {
       if (!currentBucket) return
       if (left < length) {
         const leftBucket = this.heap[left]
-        if (leftBucket && this.bucketFrontSeq(leftBucket) < this.bucketFrontSeq(currentBucket)) smallest = left
+        if (leftBucket && this.bucketBefore(leftBucket, currentBucket)) smallest = left
       }
       const smallestBucket = this.heap[smallest]
       if (right < length) {
         const rightBucket = this.heap[right]
-        if (rightBucket && smallestBucket && this.bucketFrontSeq(rightBucket) < this.bucketFrontSeq(smallestBucket)) smallest = right
+        if (rightBucket && smallestBucket && this.bucketBefore(rightBucket, smallestBucket)) smallest = right
       }
       if (smallest === current) return
       const a = this.heap[smallest]
@@ -260,18 +264,19 @@ export type ImageCacheMetadata<Key> = { key: Key; bytes: number; lastUsed: numbe
 /** Metadata only: deciding victims must not retain every decoded pixel buffer. */
 export function imageCacheVictims<Key>(entries: ImageCacheMetadata<Key>[], budget: number): Key[] {
   if (!Number.isSafeInteger(budget) || budget < 0) throw Error('Invalid image store budget')
-  let remaining = 0
+  const budgetBytes = BigInt(budget)
+  let remaining = 0n
   const invalid: Key[] = [], valid: ImageCacheMetadata<Key>[] = []
   for (const entry of entries) {
     if (!Number.isSafeInteger(entry.bytes) || entry.bytes < 0 || !Number.isFinite(entry.lastUsed)) invalid.push(entry.key)
-    else { remaining += entry.bytes; valid.push(entry) }
+    else { remaining += BigInt(entry.bytes); valid.push(entry) }
   }
-  if (remaining <= budget) return invalid
-  const target = Math.floor(budget * 0.75)
+  if (remaining <= budgetBytes) return invalid
+  const target = (budgetBytes * 3n) / 4n
   valid.sort((a, b) => a.lastUsed - b.lastUsed)
   for (const entry of valid) {
     if (remaining <= target) break
-    invalid.push(entry.key); remaining -= entry.bytes
+    invalid.push(entry.key); remaining -= BigInt(entry.bytes)
   }
   return invalid
 }
