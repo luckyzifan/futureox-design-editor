@@ -51,3 +51,20 @@ vec4 cvFetch(uint index){int i=int(uint(u[9].x)+index);ivec2 size=textureSize(so
  if(pixel.x<0||pixel.y<0||pixel.x>=int(u[10].z)||pixel.y>=int(u[10].w)){color=vec4(0.);return;}
  color=vec4(areaCoverage(pixel));
 }`
+
+/** ANGLE lowers the full analytic scanline loop even for the fixed rectangle
+ * program. Keep the exact bounds, endpoint words and product from the generator. */
+export function rectangleAreaGlsl(integer: boolean) {
+  const start = areaShaderGlsl.indexOf('float areaCoverage(ivec2 pixel){')
+  const samples = areaShaderGlsl.indexOf('if(header.x==3.', start)
+  const rect = areaShaderGlsl.indexOf('if(header.x==1.){', samples)
+  const end = areaShaderGlsl.indexOf('return cvProduct(x,y);', rect)
+  const main = areaShaderGlsl.indexOf('void main()', end)
+  if (start < 0 || samples <= start || rect <= samples || end <= rect || main <= end)
+    throw Error('Unexpected area coverage shader')
+  const coverage = integer ? `
+    vec4 xr=cvFetch(1u);vec4 yr=cvFetch(2u);
+    return pixel.x>=int(xr.x)&&pixel.x<int(xr.y)&&pixel.y>=int(yr.x)&&pixel.y<int(yr.y)?1.:0.;`
+    : areaShaderGlsl.slice(rect + 'if(header.x==1.){'.length, end + 'return cvProduct(x,y);'.length)
+  return areaShaderGlsl.slice(0, samples) + coverage + '\n}\n' + areaShaderGlsl.slice(main)
+}

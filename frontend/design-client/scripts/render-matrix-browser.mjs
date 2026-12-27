@@ -15,7 +15,7 @@ export function matrixBuildIdentity() {
   }
 }
 
-export async function withMatrixPage(action, { headless = true, channel = process.env.PLAYWRIGHT_CHROMIUM_CHANNEL } = {}) {
+export async function withMatrixPage(action, { headless = true, channel = process.env.PLAYWRIGHT_CHROMIUM_CHANNEL, windowsPrograms = false } = {}) {
   const root = fileURLToPath(new URL('../', import.meta.url))
   const server = await createServer({
     root,
@@ -27,6 +27,16 @@ export async function withMatrixPage(action, { headless = true, channel = proces
     await server.listen()
     browser = await chromium.launch({ headless, channel, chromiumSandbox: true })
     const page = await browser.newPage()
+    if (windowsPrograms && process.platform === 'win32') {
+      // gpu-check imports the client as a module. Pin the test host before
+      // that first import, just as Electron preload does on Windows.
+      const { selectGpuColdStartPrograms } = await import('../../design-desktop/src/gpu-preference.mjs')
+      await page.addInitScript(enabled => {
+        Object.defineProperty(window, 'coreDesktop', { value: Object.freeze({
+          version: 1, platform: 'win32', renderPolicy: Object.freeze({ cpuOnly: false }), gpuColdStartPrograms: enabled,
+        }) })
+      }, selectGpuColdStartPrograms(undefined))
+    }
     await page.goto(new URL('gpu-check.html', server.resolvedUrls.local[0]).href)
     return await action(page, browser.version())
   } finally {

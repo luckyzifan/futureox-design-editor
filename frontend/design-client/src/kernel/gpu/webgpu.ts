@@ -45,7 +45,7 @@ import { translatorSamplingSource, type WgslStageEntry } from './wgsl-specializa
 import { WINDOWS_IMAGE, windowsPaintModes } from './windows-paint'
 import { checkedShader, windowsCompositor, windowsStages } from './windows-shader-cache'
 import { RenderBundleCache, decodeFloat16ToFloat32, formatBytesPerPixel, type ManagedLayerFormat, selectManagedLayerFormat } from './render-bundle-cache'
-import { baseCompositorModes, compositorModes, compositorPipelineMode, constantCompositorModes, SOLID_BIN_DRAW_MODE, windowsConditionalModes, windowsWarmModes } from './compositor-modes'
+import { baseCompositorModes, compositorModes, compositorPipelineMode, constantCompositorModes, plainWindowsReadback, SOLID_BIN_DRAW_MODE, windowsConditionalModes, windowsWarmModes } from './compositor-modes'
 import { coldStartProgramsEnabled, trackProgramBuilds } from './program-builds'
 import { gaussianReductionWgsl } from './gaussian-reduction'
 import type { ImageAdjust } from '../../model'
@@ -717,10 +717,8 @@ private queuedNativeInteractionPresentation = false
   private byteProgramsStarted = false
   private byteProgramsReady = false
   private byteProgramsForFrame = false
-  // The two programs a displayed frame may run ahead of (see exactShadowOver
-  // and analyticSolidsReady). Nothing requests them before a scene that draws
-  // something is presented; a failed build is kept and fails every later frame
-  // of the device, as a failed compose program does.
+  // A displayed frame may run ahead of shadow-over and analytic solids.
+  // A failed build fails every later frame on the same device.
   private displayUpgradesWanted = false
   private displayUpgrades?: Promise<void>
   private displayUpgradeFailure?: { error: unknown }
@@ -1580,7 +1578,7 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
       this.overPipeline = this.normalPipeline!
     })
   }
-  async prepareScene(scene: GpuScene, displayOnly = false, gradientFusion?: boolean) {
+  async prepareScene(scene: GpuScene, displayOnly = false, gradientFusion?: boolean, readback = false) {
     this.sparseVertexUpload = this.bankVertices = false
     this.encodedP3 = scene.colorManagement?.compositingSpace === 'display-p3'
     this.solidBinScene = undefined
@@ -1718,7 +1716,9 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if (!this.managed) for (const path of paths)
       if (path.count && !path.area && !path.analytic) required.add(`mask:${path.rule}`)
     if (displayOnly && deferDisplayUpgrades && scene.roots?.length) this.displayUpgradesWanted = true
-    const windowsDisplay = deferDisplayUpgrades && displayOnly && !this.hdr
+    const directReadback = readback && !displayOnly && deferDisplayUpgrades && !this.hdr && !this.displayMath &&
+      !this.displayUpgrades && !this.displayUpgradesWanted && plainWindowsReadback(scene)
+    const windowsDisplay = deferDisplayUpgrades && (displayOnly || directReadback) && !this.hdr
     const modes = this.managed ? compositorModes(scene, windowsDisplay, this.compositorEntries?.normalBackdrop && !this.modePipelines.has(25))
       : new Set([...compositorModes(scene)].filter(mode => mode === 61 || mode === 62))
     // Filter preparation runs concurrently. Its prefix may become ready only
@@ -1766,11 +1766,11 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         : undefined,
       displayImageRequested ? this.prepareDisplayImagePipeline() : undefined,
     ])
-    // A program a displayed frame may run ahead of failed to build: nothing
-    // more is drawn with this device. An export or a readback is not a
-    // displayed frame and waits for both programs.
+    // A cold, effect-free readback cannot use the shadow pass or display-only
+    // analytic batches. Still require binary coverage and honor earlier failures.
     if (this.displayUpgradeFailure) throw this.displayUpgradeFailure.error
-    if (!displayOnly && deferDisplayUpgrades) await this.requestDisplayUpgrades()
+    if (directReadback) await this.pipelines.prepare(['binary:12'])
+    else if (!displayOnly && deferDisplayUpgrades) await this.requestDisplayUpgrades()
     this.selectBytePrograms(this.interactiveShaders.byteBoxRequested && !!scene.integratedBlur)
     const modesPrepared = early ? early.then(([result]) => {
       if (result.status === 'rejected') throw result.reason
