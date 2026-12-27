@@ -20,7 +20,7 @@ test('renderer production build keeps Home preload small, splits editor chunks a
   try {
     const { default: configure } = await import('../../design-client/vite.config.ts')
     const config = await configure({ command: 'build', mode: 'production' })
-    await build({
+    const output = await build({
       ...config,
       configFile: false,
       root: client,
@@ -33,6 +33,23 @@ test('renderer production build keeps Home preload small, splits editor chunks a
     const assetNames = await readdir(assets)
     const script = /<script[^>]+src="\.\/assets\/([^"]+\.js)"/.exec(html)?.[1]
     assert.ok(script, 'index.html must reference a relative module entry for the design-app:// protocol')
+    if (process.platform === 'win32') {
+      // A missing preload tag alone doesn't keep a static import off the Home path.
+      const chunks = new Map([output].flat().flatMap(result => result.output)
+        .filter(item => item.type === 'chunk').map(chunk => [chunk.fileName, chunk]))
+      const home = new Set([`assets/${script}`])
+      for (const file of home) {
+        const chunk = chunks.get(file)
+        assert.ok(chunk, `missing startup chunk ${file}`)
+        for (const dep of chunk.imports) if (chunks.has(dep)) home.add(dep)
+      }
+      for (const component of ['CanvasFreehandToolbar.tsx', 'ColorPickerPopover.tsx']) {
+        const owners = [...chunks.values()].filter(chunk =>
+          Object.keys(chunk.modules).some(id => id.replaceAll('\\', '/').endsWith('/' + component)))
+        assert.ok(owners.length, `missing editor component ${component}`)
+        assert.ok(owners.every(chunk => !home.has(chunk.fileName)), `Home eagerly imports ${component}`)
+      }
+    }
     const preloads = [...html.matchAll(/<link rel="modulepreload"[^>]+href="\.\/assets\/([^"]+\.js)"/g)].map(match => match[1])
     const cssLinks = [...html.matchAll(/href="\.\/assets\/([^"]+\.css)"/g)].map(match => match[1])
     assert.ok(preloads.length <= 8, `expected only the large Home chunks preloaded, got ${preloads.length}`)

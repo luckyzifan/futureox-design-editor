@@ -2732,7 +2732,7 @@ async function buildWindow() {
   ownedWindow.on('move', () => constrainEditorWindow(ownedWindow, { fitBounds: false }))
   for (const event of ['unmaximize', 'leave-full-screen'])
     ownedWindow.on(event, () => constrainEditorWindow(ownedWindow))
-  const refresh = windowRefresh = watchWindowDisplayFrequency(ownedWindow, screen, powerMonitor, windowDisplay)
+  const refresh = windowRefresh = watchWindowDisplayFrequency(ownedWindow, screen, powerMonitor, windowDisplay, { onWake: getPowerHost().refresh })
   petHost?.attachEditor(ownedWindow)
   detachMemoryWindow()
   detachMemoryWindow = memoryCleaner.attachWindow(ownedWindow)

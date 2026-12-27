@@ -82,6 +82,17 @@ export default defineConfig(async ({ command }) => {
     cacheDir: fileURLToPath(new URL('./.cache/vite', import.meta.url)),
     define: { __CORE_RENDER_DIAGNOSTIC_BUILD__: JSON.stringify(identity) },
     plugins: [
+      // Only the Home entry imports the inspector pencil before opening a
+      // document. Keep the editor's own toolbar imports synchronous.
+      process.platform === 'win32' && {
+        name: 'futureox-windows-defer-inspector-pencil',
+        apply: 'build' as const,
+        enforce: 'pre' as const,
+        resolveId(source: string, importer?: string) {
+          if (source === './CanvasFreehandToolbar' && importer?.endsWith('/src/App.tsx'))
+            return fileURLToPath(new URL('./src/app-pencil-toolbar.tsx', import.meta.url))
+        },
+      },
       react(),
       dedupeKernelWasmAsset(),
       devKernelWasmFallback(),

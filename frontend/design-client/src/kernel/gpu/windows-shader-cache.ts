@@ -1,7 +1,7 @@
 // Only immutable, built-in WGSL enters these caches. No scene, uniforms,
 // bindings, labels derived from documents or persistent driver blobs.
 import { compositorSpecialization, stageSources, type WgslStageEntry } from './wgsl-specialization'
-import { WINDOWS_FILL, WINDOWS_IMAGE, withWindowsPaint } from './windows-paint'
+import { WINDOWS_FILL, WINDOWS_IMAGE, WINDOWS_SOLID, withWindowsPaint } from './windows-paint'
 import { WINDOWS_NORMAL_BACKDROP, withNormalBackdrop } from './windows-normal-backdrop'
 
 const maxPrograms = 4
@@ -54,6 +54,27 @@ export function windowsCompositor(source: string, requests: readonly WgslStageEn
     recipes.push({ source, signature, program, chars })
   }
   return program
+}
+
+// Keep the readback-only entry out of every interactive startup module.
+export function windowsSolidSource(source: string) {
+  const painted = withWindowsPaint(source, true)
+  if (!painted) throw new Error('Unsupported Windows solid paint source')
+  const constants = { COMPOSITOR_MODE: WINDOWS_SOLID }
+  const program = compositorSpecialization(painted, [{ entryPoint: 'fragment', constants }])
+  const entry = program.entry('fragment', constants)
+  if (entry.constants || entry.entryPoint === 'fragment') throw new Error('Missing Windows solid specialization')
+  const [code] = stageSources(program.code, [[entry.entryPoint]])
+  if (!code) throw new Error('Missing Windows solid stage')
+  return { code, entryPoint: entry.entryPoint }
+}
+
+export async function windowsSolidStage(device: GPUDevice, source?: string) {
+  if (!source) throw new Error('Missing Windows readback source')
+  const { code, entryPoint } = windowsSolidSource(source)
+  const { module, errors } = await checkedShader(device, code, 'Windows solid readback', true)
+  if (errors.length) throw new Error('Windows solid stage compilation failed')
+  return { module, entryPoint }
 }
 
 // Limit the WGSL the Windows translator sees on the cold path.
