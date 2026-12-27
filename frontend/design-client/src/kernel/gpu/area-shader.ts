@@ -6,26 +6,18 @@ import sampleCoverageWgsl from '../../../../../design-studio/crates/design-gpu-p
 import areaWgsl from '../../../../../design-studio/crates/design-gpu-packet/shaders/area.wgsl?raw'
 import areaGlsl from './area.glsl?raw'
 
-export const areaCoverageWgsl =
-  vectorWgsl.slice(0, vectorWgsl.indexOf('fn fixedLinear')) +
-  vectorWgsl.slice(vectorWgsl.indexOf('fn scaledPositive64'), vectorWgsl.indexOf('fn paintUV')) +
-  coverageWgsl +
-  sampleCoverageWgsl +
-  areaWgsl
+import dx12Coverage from '../../../../../design-studio/crates/design-gpu/src/dx12/coverage64.wgsl?raw'
+import { areaCoverageSource, areaEntryPoints } from './area-wgsl'
+import { windowsAreaSource } from './wgsl-specialization'
 
-export const areaShaderWgsl = areaCoverageWgsl + `
-struct AreaParams { values:array<vec4<f32>,64> }
-@group(0) @binding(0) var<uniform> params:AreaParams;
-@group(0) @binding(4) var<storage,read> curves:array<vec4<f32>>;
-fn cvFetch(index:u32)->vec4<f32>{return curves[u32(params.values[9].x)+index];}
-fn cvSampleIndex()->i32{return i32(params.values[9].z);}
-@vertex fn areaQuad(@builtin(vertex_index) i:u32)->@builtin(position) vec4<f32>{let x=f32((i<<1u)&2u);let y=f32((i)&2u);return vec4<f32>(x*2.-1.,1.-y*2.,0.,1.);}
-@fragment fn areaFragment(@builtin(position) p:vec4<f32>)->@location(0) vec4<f32>{
- let pixel=vec2<i32>(floor(p.xy))+vec2<i32>(params.values[10].xy);
- if(any(pixel<vec2<i32>(0))||any(pixel>=vec2<i32>(params.values[10].zw))){return vec4<f32>(0);}
- return vec4<f32>(areaCoverage(pixel));
+export const areaCoverageWgsl = areaCoverageSource(vectorWgsl, coverageWgsl, sampleCoverageWgsl, areaWgsl)
+export const areaShaderWgsl = areaCoverageWgsl + areaEntryPoints
+let compactArea: string | undefined
+
+export function areaProgram(compact: boolean) {
+  if (!compact) return areaShaderWgsl
+  return compactArea ??= windowsAreaSource(areaShaderWgsl, dx12Coverage)
 }
-`
 
 export const areaShaderGlsl =
   `#version 300 es

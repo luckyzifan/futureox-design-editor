@@ -6,6 +6,14 @@ use super::take_block;
 use std::collections::HashMap;
 
 pub(super) fn paint_source(source: &str) -> Option<String> {
+    retain_entries(source, &["quad", "fragment", "fragmentPlanes"])
+}
+
+pub(super) fn area_source(source: &str) -> Option<String> {
+    retain_entries(source, &["areaQuad", "areaFragment", "areaPlanesFragment"])
+}
+
+fn retain_entries(source: &str, entries: &[&str]) -> Option<String> {
     if source.contains("/*") || source.contains("fn\t") {
         return None;
     }
@@ -40,7 +48,7 @@ pub(super) fn paint_source(source: &str) -> Option<String> {
     }
     let mut used = vec![false; functions.len()];
     let mut stack = Vec::new();
-    for entry in ["quad", "fragment", "fragmentPlanes"] {
+    for &entry in entries {
         stack.push(*names.get(entry)?);
     }
     while let Some(index) = stack.pop() {
@@ -71,4 +79,22 @@ pub(super) fn paint_source(source: &str) -> Option<String> {
     }
     result.push_str(&source[cursor..]);
     Some(result)
+}
+
+#[cfg(test)]
+#[test]
+fn area_pruning_keeps_all_stages_and_rejects_unknown_layouts() {
+    let mut full = crate::dx12_shader::sources().unwrap().area;
+    super::compact_area(&mut full).unwrap();
+    let compact = area_source(&full).unwrap();
+    assert!(compact.len() < full.len());
+    assert!(full.contains("fn cvDifference("));
+    assert!(!compact.contains("fn cvDifference("));
+    for stage in ["areaQuad", "areaFragment", "areaPlanesFragment"] {
+        let signature = format!("fn {stage}(");
+        assert!(compact.contains(&signature));
+        assert!(area_source(&full.replace(&signature, "fn unknown(")).is_none());
+    }
+    assert!(area_source(&format!("/* unsupported */{full}")).is_none());
+    super::tests::validate(&compact);
 }
