@@ -30,6 +30,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 - [已发布安装包外部 AI 客户端 MCP 复测记录（#84）](INSTALLED_PACKAGE_MCP_ACCEPTANCE_20261224.zh-CN.md)
 - [Windows 适配 · 精确材质、显存压力和 Vulkan 启动](WINDOWS_NATIVE_P1_20261226.zh-CN.md)
 - [Windows 适配 · 原生双显卡与精确覆盖](WINDOWS_NATIVE_P0_20261226.zh-CN.md)
+- [Windows P4 双显卡、x86/x64 预览与 CUDA 实测](WINDOWS_NATIVE_P4_20261227.zh-CN.md)
 - [Windows P3 双 GPU 验证与性能对照](WINDOWS_NATIVE_P3_20261226.zh-CN.md)
 - [Windows 适配 · FXC 精确舍入、Vulkan 分配与滤镜首次编译](WINDOWS_NATIVE_P2_20261226.zh-CN.md)
 
