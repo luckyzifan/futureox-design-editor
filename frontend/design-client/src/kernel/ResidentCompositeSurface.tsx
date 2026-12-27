@@ -1,5 +1,5 @@
 import { queuePanReceipt, type PanDelivery, type PanReceipt } from './native-pan-delivery'
-import { canRevealAcceptedBitmap } from './native-resident-return'
+import { canRevealAcceptedBitmap, supersededMotionPreview } from './native-resident-return'
 import { motionChromeSupported, nativeZoomSupplies, previewDetailCovers } from './native-motion-projection'
 import { packResidentItems } from './gpu/resident-frame-transport'
 import { residentTileChanges } from './resident-tile-ownership'
@@ -373,6 +373,8 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       ? translation.items(p.view, liveDocument)
       : moving?.items(p.view))
     const projected=projectCamera(),camera=acceptedCamera.current
+    if (camera && projected?.allowed && cameraProjection.current?.nativeProjected &&
+        appliedBitmap.current?.actual === camera.actual) appliedBitmap.current.projected = true
     const nativePan = p.panGestureActive && !!camera && !!projected?.allowed && !moved &&
       !p.overlay?.commands.measurements?.length &&
       camera.source.gpuOverlayIdentity === p.overlay?.uiIdentity &&
@@ -400,7 +402,6 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         !p.commandCamera && !p.terminalQuality && !p.presentation?.animation &&
         camera.source.document === p.sourceDocument && p.presentation?.document === p.sourceDocument &&
         lastSentFrame.current && lastSentFrame.current.reuseSequence === p.reuseSequence) {
-      if (appliedBitmap.current?.actual === camera.actual) appliedBitmap.current.projected = true
       if (p.panGestureActive) deferredPanBacking.current = true
       else deferredZoomSubmission.current = true
       cadence?.cancel()
@@ -867,6 +868,26 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
           // rectangles into pixels that are already available in this image.
           const nav = cameraProjection.current, previous = acceptedCamera.current?.actual, target = latest.current
           const projectionAllowed = canProject(target, acceptedCamera.current)
+          const device = { client: p.client, deviceWorkerScope: stats.deviceWorkerScope as number,
+            deviceIncarnation: stats.deviceIncarnation as number, deviceOwner: stats.deviceOwner as number }
+          const deviceOwner=viewportPreviewDeviceKey(device)?device:undefined
+          const retained = appliedBitmap.current, base = acceptedCamera.current
+          if (bitmap && projectionAllowed && retained?.projected && retained.actual === previous &&
+              base?.device && deviceOwner && base.device.client === deviceOwner.client &&
+              viewportPreviewDeviceKey(base.device) === viewportPreviewDeviceKey(deviceOwner) &&
+              !target.commandCamera && !target.progressiveBlurDragActive && !target.interaction?.active &&
+              retained.sent.reuseSequence === target.reuseSequence && target.presentation && source &&
+              !input?.sequence && motionChromeSupported(target.overlay?.commands) &&
+              supersededMotionPreview(retained.actual,base.source,actual,source,target.presentation,
+                !!nav?.hasNativePose(target.view) && !!(target.zoomInputActive || target.panGestureActive))) {
+            // Deduplicate against the bitmap still on screen, not the
+            // discarded request. A real replacement has its own stage ID.
+            if (actual.presentationId && lastSentFrame.current?.frame.presentationId === actual.presentationId) {
+              lastSentFrame.current = retained.sent
+              lastFrameSignature.current = ''
+            }
+            return
+          }
           if (bitmap && projectionAllowed && nav && previous && actual.preview && target.overview &&
               ((target.view.zoom < previous.view.zoom && !nav.history.canAdvance(previous,actual,target,target.overview)) ||
                 ((!!(target.commandCamera && !target.panGestureActive) || nav.holdingCommandJump) &&
@@ -902,9 +923,6 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
             el.dataset.presentedCamera = JSON.stringify((stats.presented as { view: CanvasCamera }).view)
           // This callback runs in a worker message task. Publish the same
           // camera to SVG chrome and picking before the next browser paint.
-          const device = { client: p.client, deviceWorkerScope: stats.deviceWorkerScope as number,
-            deviceIncarnation: stats.deviceIncarnation as number, deviceOwner: stats.deviceOwner as number }
-          const deviceOwner=viewportPreviewDeviceKey(device)?device:undefined
           if (acceptedCamera.current?.device && deviceOwner &&
               viewportPreviewDeviceKey(acceptedCamera.current.device)!==viewportPreviewDeviceKey(deviceOwner))
             cameraProjection.current?.history.bind(undefined)

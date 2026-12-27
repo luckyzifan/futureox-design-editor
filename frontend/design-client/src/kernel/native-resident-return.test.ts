@@ -2,7 +2,7 @@ import { blank } from '../model'
 import { expect, test } from 'vitest'
 import type { PresentedFrame } from './Surface'
 import type { ResidentFrame } from './gpu/resident-presenter'
-import { canRevealAcceptedBitmap } from './native-resident-return'
+import { canRevealAcceptedBitmap, supersededMotionPreview } from './native-resident-return'
 
 const geometry={width:400,height:300,dpr:2,view:{x:7,y:11,zoom:.375}}
 const ack={...geometry,presentationId:'accepted',ids:[9],interaction:false}
@@ -27,4 +27,20 @@ test('a changed composition or terminal receipt always requires its own handoff'
   for(const change of [{terminalQuality:{}},{items:[]},{items:[{active:true,tile:{...tile,phaseX:.25}}]},
     {items:[{active:true,tile:{...tile,gpuTile:10}}]},{overlay:{guides:[]}},{interaction:true},{zoomSample:true}])
     expect(canRevealAcceptedBitmap(ack,source,shown,{...target,...change} as ResidentFrame,source)).toBe(false)
+})
+
+test('a complete worker bitmap from a preview plan cannot evict the exact native return anchor',()=>{
+  const shifted={...source,view:{...geometry.view,x:34},preview:true}
+  const incoming={...ack,view:shifted.view}
+  expect(supersededMotionPreview(ack,source,incoming,shifted,source,false)).toBe(true)
+  expect(supersededMotionPreview(ack,source,incoming,shifted,shifted,true)).toBe(true)
+  expect(supersededMotionPreview(ack,source,incoming,shifted,shifted,false)).toBe(false)
+  expect(supersededMotionPreview(ack,source,incoming,source,source,true)).toBe(false)
+  for(const change of [{document:{...doc}},{epoch:99},{gpuSelectionIdentity:'selection'},
+    {pixelRatio:1},{managed:true},{interactionDocument:doc},{pageId:'other'}]) {
+    expect(supersededMotionPreview(ack,source,incoming,{...shifted,...change},source,true)).toBe(false)
+    expect(supersededMotionPreview(ack,source,incoming,shifted,{...source,...change},true)).toBe(false)
+  }
+  for(const change of [{preview:true},{panBacking:true},{zoomUnderlay:true},{ids:[]},{interaction:true}])
+    expect(supersededMotionPreview({...ack,...change},source,incoming,shifted,source,true)).toBe(false)
 })
