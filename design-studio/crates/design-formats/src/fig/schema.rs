@@ -56,6 +56,7 @@ struct ExportSchemaFeatures {
     handle_mirroring: bool,
     futureox_effect_kind: bool,
     effect_material_bindings: bool,
+    boolean_stroke_operands: bool,
     futureox_stroke_cap: bool,
     sketch_semantics: bool,
     frame_overlay: bool,
@@ -121,6 +122,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
         handle_mirroring,
         futureox_effect_kind,
         effect_material_bindings,
+        boolean_stroke_operands,
         futureox_stroke_cap,
         sketch_semantics,
         frame_overlay,
@@ -2234,6 +2236,10 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
             .expect("NodeChange schema");
         fields.push(("codeLayer", "string", false));
     }
+    if boolean_stroke_operands {
+        let (_, _, fields) = raw.iter_mut().find(|t| t.0 == "NodeChange").expect("NodeChange schema");
+        fields.push(("futureoxBooleanStrokeOperands", "bool", false));
+    }
     if futureox_stroke_cap {
         // Figma's StrokeCap enum has no Square/Bar endpoint marker values.
         // Keep a valid line cap in strokeCap and archive the exact Futureox
@@ -2537,6 +2543,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                         ("NodeChange", "futureoxAutoLineHeight") => 708,
                         ("NodeChange", "futureoxCompoundEvenodd") => 709,
                         ("NodeChange", "futureoxStrokeCap") => 710,
+                        ("NodeChange", "futureoxBooleanStrokeOperands") => 713,
                         ("GridTrackSize", "futureoxFlexWeight") => 3,
                         ("TextLineData", "sourceDirectionality") => 9,
                         ("TextLineData", "directionality") => 12,
@@ -2881,6 +2888,7 @@ pub fn encode_snapshot(
         {
             features.effect_material_bindings = true;
         }
+        features.boolean_stroke_operands |= n.get("futureoxBooleanStrokeOperands").is_some();
         if n.get("futureoxStrokeCap").is_some() {
             features.futureox_stroke_cap = true;
         }

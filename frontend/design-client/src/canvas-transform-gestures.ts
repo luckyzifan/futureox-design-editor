@@ -1,25 +1,40 @@
 import type { Drag } from './canvas-types'
 import type { Editor } from './engine'
-import { inverse, multiply, worldMatrix } from './geometry'
+import { worldMatrix } from './geometry'
 import type { DesignNode, Matrix } from './model'
-import { formatFigmaAngle, panelRotationDegrees, syncRememberedFlipAxis } from './rotation-field'
+import { formatFigmaAngle, panelRotationDragSample } from './rotation-field'
 
-export function publishLiveRotation(editor: Editor, d: Drag, transform: Matrix, uiMode: 'figma' | 'sketch') {
-  const parents = editor.parentMap()
+// Derive the canvas hint and inspector text from the same pointer sample.
+// Do not keep a cache across gestures, parent changes or modifier changes.
+export function rotationReadout(d: Drag, transform: Matrix, uiMode: 'figma' | 'sketch', editor?: Editor) {
   const textById: Record<string, string> = {}
+  let clockwise: number | undefined, panel: number | undefined
+  let commonClockwise = true, commonPanel = true
   for (const id of d.ids) {
-    const parentId = parents.get(id)
-    const parent = d.parentMatrices?.[id] || (parentId ? worldMatrix(editor.state.doc, parentId, parents) : undefined)
-    if (!parent) continue
-    try {
-      const inverseParent = inverse(parent)
-      const startLocal = multiply(inverseParent, d.matrices[id])
-      const local = multiply(inverseParent, multiply(transform, d.matrices[id]))
-      syncRememberedFlipAxis(id, startLocal, startLocal)
-      syncRememberedFlipAxis(id, startLocal, local)
-      textById[id] = formatFigmaAngle(panelRotationDegrees(local, uiMode, id))
-    } catch { /* A singular parent keeps the previous readout. */ }
+    let parent = d.parentMatrices?.[id]
+    if (!parent && editor) {
+      const parents = editor.parentMap(), parentId = parents.get(id)
+      if (parentId) parent = worldMatrix(editor.state.doc, parentId, parents)
+    }
+    if (!parent && !editor) return { textById: undefined, clockwise: undefined, panel: undefined }
+    const sample = parent && panelRotationDragSample(id, parent, d.matrices[id], transform, uiMode)
+    if (!sample) {
+      commonClockwise = commonPanel = false
+      continue
+    }
+    clockwise ??= sample.clockwise
+    panel ??= sample.panel
+    if (Math.abs(sample.clockwise - clockwise) >= 1e-4) commonClockwise = false
+    if (Math.abs(sample.panel - panel) >= 1e-4) commonPanel = false
+    textById[id] = formatFigmaAngle(sample.panel)
   }
+  return { textById, clockwise: commonClockwise ? clockwise : undefined, panel: commonPanel ? panel : undefined }
+}
+
+export function publishLiveRotation(
+  editor: Editor, d: Drag, transform: Matrix, uiMode: 'figma' | 'sketch',
+  textById = rotationReadout(d, transform, uiMode, editor).textById ?? {},
+) {
   const values = Object.values(textById)
   const shared = values.length > 0 && values.every(value => value === values[0]) ? Number(values[0]) : undefined
   d.rotationDegrees = shared ?? d.rotationDegrees

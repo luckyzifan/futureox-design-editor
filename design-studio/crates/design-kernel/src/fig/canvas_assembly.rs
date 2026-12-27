@@ -1386,6 +1386,9 @@ fn document_from_canvas_inner(
             {
                 node.vector_geometry = Some(geometry.into());
                 if let Some(key) = crate::curve_boolean::fig_outline_key(&node, &children) {
+                    if importer.futureox_generator && record["futureoxBooleanStrokeOperands"] == true {
+                        node.bindings.insert("figBooleanStrokeOperands".into(), "true".into());
+                    }
                     node.bindings.insert("figBooleanOutlineKey".into(), key);
                 } else {
                     node.vector_geometry = None;

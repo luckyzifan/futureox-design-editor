@@ -10,7 +10,7 @@ import { act, type ReactElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'
-import { publishLiveRotation } from './canvas-transform-gestures'
+import { publishLiveRotation, rotationReadout } from './canvas-transform-gestures'
 import type { Drag } from './canvas-types'
 import { localClockwiseAfter, rotateNode, selectionLocalBounds } from './canvas-view'
 import { dispatchEditorCommand } from './editor-commands'
@@ -247,4 +247,23 @@ test('#5378 live angle helpers keep the flip axis of a reflected layer', async (
   publishLiveRotation(editor, d, delta, 'sketch')
   expect(editor.liveRotation?.textById[a.id]).toBe('130')
   expect(d.rotationDegrees).toBe(130)
+  const readout = rotationReadout(d, delta, 'sketch')
+  expect(readout.panel).toBeCloseTo(130, 6)
+  const parents = vi.spyOn(editor, 'parentMap')
+  publishLiveRotation(editor, d, delta, 'sketch', readout.textById)
+  expect(parents).not.toHaveBeenCalled()
+  expect(editor.liveRotation?.textById[a.id]).toBe('130')
+})
+
+test('a rotation sample keeps mixed inspector values separate and skips singular parents', () => {
+  const identity: Matrix = [1, 0, 0, 1, 0, 0]
+  const drag = {
+    ids: ['a', 'b', 'flat'], matrices: { a: identity, b: rotate(45), flat: identity },
+    parentMatrices: { a: identity, b: identity, flat: [0, 0, 0, 0, 0, 0] },
+  } as unknown as Drag
+  const sample = rotationReadout(drag, rotate(10), 'sketch')
+  expect(sample.panel).toBeUndefined()
+  expect(sample.clockwise).toBeUndefined()
+  expect(sample.textById).toEqual({ a: '10', b: '55' })
+  expect(rotationReadout(drag, rotate(35), 'sketch').textById).toEqual({ a: '35', b: '80' })
 })

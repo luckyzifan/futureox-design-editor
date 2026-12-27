@@ -2290,6 +2290,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       if (proof) {
         layer.vectorGeometry = geometry
         delete layer.network
+        if (futureoxArchive && record.futureoxBooleanStrokeOperands === true) source.figBooleanStrokeOperands = 'true'
         source.figBooleanOutlineKey = proof
         receipts.set(layer.id, source)
       }

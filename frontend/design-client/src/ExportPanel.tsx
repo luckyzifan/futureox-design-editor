@@ -762,6 +762,14 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
           label = page.name
           exportDoc=typeof snapshotExportDocument==='function'?snapshotExportDocument(committed.doc):structuredClone(committed.doc)
         }
+        const chosen = await figReview.chooseFonts(exportDoc, controller.signal, kind === 'page' ? committed.page : undefined)
+        if (controller.signal.aborted || request.current !== controller) return
+        if (!chosen) {
+          setStatus(tx('已取消导出', 'Export cancelled'))
+          trace.result(ActionOutcome.cancelled)
+          return
+        }
+        exportDoc = chosen
         refusalChoiceSource = {
           kind: 'fig',
           document: exportDoc,
