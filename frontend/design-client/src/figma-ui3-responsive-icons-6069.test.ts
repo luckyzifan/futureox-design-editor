@@ -305,7 +305,7 @@ test('#6069 Figma UI3 chrome stays responsive and consistent across viewports an
       await page.waitForTimeout(160)
       const title = await readContainerTitle(page)
       expect(title.select, `${viewport.width}x${viewport.height} container title`).not.toBeNull()
-      expect(title.select!.text).toContain('画框')
+      expect(title.select!.text).toContain('画板')
       expect(title.select!.fontSize).toBe('12px')
       expect(Number(title.select!.fontWeight)).toBeGreaterThanOrEqual(600)
       expect(Number(title.select!.fontWeight)).toBeLessThanOrEqual(650)
@@ -362,7 +362,7 @@ test('#6069 Figma UI3 chrome stays responsive and consistent across viewports an
       return select ? { fontSize: getComputedStyle(select).fontSize, fontWeight: getComputedStyle(select).fontWeight, text: select.textContent?.trim() } : null
     })
     expect(scaledTitle).not.toBeNull()
-    expect(scaledTitle!.text).toContain('画框')
+    expect(scaledTitle!.text).toContain('画板')
     expect(scaledTitle!.fontSize).toBe('12px')
     expect(Number(scaledTitle!.fontWeight)).toBeGreaterThanOrEqual(600)
     expect(Number(scaledTitle!.fontWeight)).toBeLessThanOrEqual(650)

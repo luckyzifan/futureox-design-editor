@@ -50,8 +50,12 @@ test('#1458: Chinese Figma inspector localizes blend modes (separating pass-thro
   dispatchEditorCommand(editor, 'boolean-union')
   const container = mountInspector(editor)
 
-  // #3518: the Figma layer blend mode is the in-app AppSelect listbox, not a native <select>.
+  // #3518 + #8128: default blend mode is tucked behind the droplet icon until clicked, then renders AppSelect listbox.
   expect(container.querySelector('select[aria-label="混合模式"]')).toBeNull()
+  expect(container.querySelector('button[aria-label="混合模式"]')).toBeNull()
+  const droplet = container.querySelector<HTMLButtonElement>('[data-testid="appearance-blend-toggle"]')!
+  expect(droplet).toBeTruthy()
+  act(() => { droplet.click() })
   const blendTrigger = container.querySelector<HTMLButtonElement>('button[aria-label="混合模式"]')!
   expect(blendTrigger).toBeTruthy()
   expect(blendTrigger.getAttribute('role')).toBe('combobox')
@@ -186,6 +190,8 @@ test('#1458: multiply blend mode changes composited pixels and MultiStylePanel l
   const editor = new Editor(doc)
   editor.select([top.id])
   const container = mountInspector(editor)
+  const droplet = container.querySelector<HTMLButtonElement>('[data-testid="appearance-blend-toggle"]')!
+  act(() => { droplet.click() })
   const blendTrigger = container.querySelector<HTMLButtonElement>('button[aria-label="混合模式"]')!
   expect(blendTrigger.classList.contains('app-select-trigger')).toBe(true)
   act(() => { blendTrigger.click() })

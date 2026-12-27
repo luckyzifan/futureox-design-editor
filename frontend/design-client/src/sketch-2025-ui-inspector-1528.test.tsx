@@ -593,11 +593,10 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
     const reopenedExportDoc = roundtripFd(editor.state.doc)
     expect(isSketchFrameFillIncludedInExport(reopenedExportDoc, reopenedExportDoc.nodes[artboard.id])).toBe(false)
 
-    // Create Slice from Layer button creates a valid schema-10 slice node and selects it.
+    // #8130: Create Slice from Layer lives inside the compact ≡ Export presets menu in Sketch mode.
     await act(async () => editor.select([chipBg.id]))
     await renderInspector()
-    const createSliceBtn = document.querySelector<HTMLButtonElement>('button[aria-label="创建切片"]')!
-    await act(async () => createSliceBtn.click())
+    await choosePreset('__create_slice__')
     const createdSlice = editor.state.doc.nodes[editor.state.selection[0]]
     expect(createdSlice.kind).toBe('slice')
     expect(createdSlice.width).toBe(120)

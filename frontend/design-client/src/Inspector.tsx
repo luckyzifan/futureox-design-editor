@@ -60,6 +60,8 @@ import { StrokeProfilePanel, syncIndividualStrokeWidth } from './StrokeProfilePa
 import { detachTextPath } from './text-path-link'
 import { FigmaGroupCornerAppearance, FigmaGroupFillsBody, FigmaGroupStrokesBody, FigmaVectorCornerAppearance, figmaGroupAddOrReplaceFill, figmaGroupAddOrReplaceStroke, figmaGroupCornerTargets, figmaGroupEditableDescendants, isPlainFigmaGroup } from './FigmaGroupStyleInspector'
 import { FigmaPageBackgroundSection, FigmaStrokeBlock } from './FigmaInspectorCompactControls'
+import { FigmaContainerTypeMenu } from './FigmaContainerTypeMenu'
+import { SketchBorderSettingsPopover } from './SketchBorderSettingsPopover'
 import { SketchDataDialog } from './SketchDataDialog'
 import { TextStylePanel } from './TextStylePanel'
 import { TextSizingControls } from './TextSizingControls'
@@ -88,7 +90,7 @@ import { LayoutPanel } from './LayoutPanel'
 import { LayoutGuidePanel } from './LayoutGuidePanel'
 import { MultiSelectionInspector } from './MultiSelectionInspector'
 import { hasClosedVectorPath, readVectorFillRule, setSelectionFillRule, type VectorFillRule } from './vector-fill-rule'
-import { convertFigmaContainerType, dispatchEditorCommand } from './editor-commands'
+import { dispatchEditorCommand } from './editor-commands'
 import { desktopBridge } from './desktop'
 import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
 import { useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
@@ -123,7 +125,7 @@ import {
   RotationOriginButton,
 } from './inspector-live-controls'
 import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Plus, Minus, Trash2, ChevronUp, ChevronDown, ChevronRight, Eye, EyeOff, Link2, Unlink2, Minimize2, RotateCw, RotateCcw, Palette, Crosshair, Component as ComponentGlyph, Contrast, Ellipsis, Database } from 'lucide-react'
+import { Plus, Minus, Trash2, ChevronUp, ChevronDown, ChevronRight, Eye, EyeOff, Link2, Unlink2, Minimize2, RotateCw, RotateCcw, Palette, Crosshair, Component as ComponentGlyph, Contrast, Ellipsis, Database, Droplet } from 'lucide-react'
 import type { Editor } from './engine'
 import { VectorBrushPanel } from './VectorBrushPanel'
 import { ShaderControls } from './ShaderControls'
@@ -196,7 +198,10 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
   const removeStacks = useSketchStyleOptions(sketchStyles)
   const reorderSketchStyle = useSketchStyleReorder(editor)
   const [sketchFillOpen, toggleSketchFillOpen] = useSketchInspectorSectionOpen('fill', true)
-  const [sketchStrokeOpen, toggleSketchStrokeOpen] = useSketchInspectorSectionOpen('stroke', true)
+  const [figmaBlendOpen, setFigmaBlendOpen] = useState(false)
+  const [borderSettingsOpen, setBorderSettingsOpen] = useState(false)
+  const [borderSettingsIndex, setBorderSettingsIndex] = useState(0)
+  const borderSettingsTriggerRef = useRef<HTMLButtonElement>(null)
   const shortcutProfile = useShortcutProfile()
   const shortcutProfileMode = useShortcutProfileMode()
   const { locale, tr } = usePropertyText()
@@ -263,6 +268,9 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
     setGlassToOpen(null)
     setProfileSwitch(null)
     setTextDataOpen(false)
+    setFigmaBlendOpen(false)
+    setBorderSettingsOpen(false)
+    setBorderSettingsIndex(0)
   }, [selectionKey, editor.sessionGeneration, uiMode])
   useEffect(() => {
     if (spatialOpen && !n?.spatial?.[spatialOpen]) setSpatialOpen(null)
@@ -324,7 +332,6 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
   }, [ids, s.doc, s.selection, editor])
   if (s.tool === 'frame') return <SketchFrameTemplates editor={editor}/>
   if (sketchStyles && s.tool === 'graphic') return <GraphicTemplatePanel editor={editor} />
-  if (s.tool === 'scale' && uiMode === 'sketch') return <ScaleInspector key={`${editor.sessionGeneration}:${s.page}:${s.selection.join(',')}`} editor={editor} />
   if (ids.length > 1) return <MultiSelectionInspector editor={editor} nodes={selectedNodes} />
   if (!n) {
     const space = s.doc.colorManagement?.documentSpace
@@ -370,6 +377,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
     return (
       <aside className={uiMode === 'figma' ? 'inspector page-inspector' : 'inspector'} data-geometry-mode={uiMode} aria-label={tr('页面')}>
         <div className={uiMode === 'figma' ? 'inspector-scroll' : 'sketch-page-properties'}>
+        {sketchStyles && s.tool === 'scale' && <ScaleInspector embedded key={`${editor.sessionGeneration}:${s.page}:empty`} editor={editor} />}
         {sketchStyles && onOpenDocumentColors && <section data-property-section="document">
           <h3>{tr('文档')}
             <button type="button" title={`${locale === 'en' ? 'Document Settings' : '文档设置'} · ${formatShortcutCombo('Mod+Shift+,', shortcutPlatform())}`}
@@ -1124,23 +1132,12 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
         {uiMode === 'figma' ? <div className="property-selection-title">
           {(n.kind === 'frame' || n.kind === 'group' || n.kind === 'section') &&
             !n.component && !n.componentSet && !n.instance && !n.instanceOrigin && !n.booleanOperation && !dormant && !n.graphic ? (
-            <AppSelect<'frame' | 'group' | 'section'>
-              className="figma-container-type"
-              ariaLabel={locale === 'en' ? 'Container type' : '容器类型'}
-              triggerTestId="figma-container-type-select"
-              menuTestId="figma-container-type-menu"
+            <FigmaContainerTypeMenu
+              editor={editor}
+              doc={s.doc}
+              node={n}
+              parent={constraintParent}
               disabled={s.busy || editor.interactionActive || layerLocked}
-              value={n.kind}
-              options={([['frame', '画框', 'Frame'], ['group', '编组', 'Group'], ['section', '分区', 'Section']] as const)
-                .map(([target, zh, en]) => ({
-                  value: target,
-                  label: locale === 'en' ? en : zh,
-                  disabled: !canChangeSketchContainer(s.doc, n, constraintParent, target),
-                }))}
-              onChange={next => {
-                if (next === n.kind) return
-                convertFigmaContainerType(editor, next)
-              }}
             />
           ) : (
             <h2 title={`${n.name} (${layerKind})`}>{layerKind}</h2>
@@ -1438,7 +1435,9 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
             )
           })())}
         </section>
-        <section data-property-section="layout">
+        {sketchStyles && s.tool === 'scale' ? (
+          <ScaleInspector embedded key={`${editor.sessionGeneration}:${s.page}:${s.selection.join(',')}`} editor={editor} />
+        ) : <section data-property-section="layout">
           <h3 className="layout-section-heading">
             {tr(uiMode === 'figma' && hasAutoLayout ? '自动布局' : '布局')}
             <span className="layout-heading-actions">
@@ -1487,15 +1486,26 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
             geometryLeading={uiMode === 'figma' && n.kind === 'text' && !constraintParent?.graphic ? <TextSizingControls editor={editor} nodes={[n]} disabled={layerLocked || s.busy || editor.interactionActive} /> : undefined}
             geometry={uiMode === 'figma' ? dimensionsRow : undefined}
             geometryExtras={uiMode === 'figma' ? dimensionsExtras : undefined} />}
-        </section>
+        </section>}
         </>}
-        {n.kind!=='slice' && <section data-property-section="appearance">
+        {n.kind!=='slice' && (() => {
+          const isDefaultFigmaBlend = n.blend === 'normal' || n.blend === 'pass-through'
+          const showFigmaBlend = !isDefaultFigmaBlend || figmaBlendOpen
+          return <section data-property-section="appearance">
           {sketchStyles && ids.length === 1 ? (
             <SketchLayerStyle key={n.id} editor={editor} node={n} heading={en ? 'Style' : '样式'} />
           ) : (
             <h3>
               {sketchStyles ? (en ? 'Style' : '样式') : tr("外观")}
               {uiMode === 'figma' && <span className="inspector-heading-actions">
+                <button type="button" className="icon-btn" data-testid="appearance-blend-toggle"
+                  aria-label={tr('图层混合模式')}
+                  title={tr('混合模式')}
+                  aria-expanded={showFigmaBlend}
+                  aria-pressed={showFigmaBlend}
+                  onClick={() => setFigmaBlendOpen(open => !open)}>
+                  <Droplet size={14} aria-hidden="true" />
+                </button>
                 <button type="button" className="icon-btn" data-testid="appearance-visibility-toggle"
                   aria-label={tr(n.visible ? '隐藏图层' : '显示图层')}
                   title={tr(n.visible ? '隐藏图层' : '显示图层')}
@@ -1597,9 +1607,9 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
                   leadingField={opacityControl} unitDescription={styleDescription} unitScale={units.style}
                   uniformOnly={booleanCorners} autoCorners={!!n.autoCorners}
                   smoothingControl={smoothingControl} smoothingActive={roundedCorners && n.smoothing > 0} />
-                <div className="field-grid figma-appearance-pair">
+                {showFigmaBlend && <div className="field-grid figma-appearance-pair">
                   {figmaBlendSelect}
-                </div>
+                </div>}
               </>
             }
             if (uiMode === 'figma' && figmaGroupCorners.length > 0) {
@@ -1615,9 +1625,9 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
                   disabled={propertyEditBlocked || layerLocked}
                   editTargets={editTargets}
                 />
-                <div className="field-grid figma-appearance-pair">
+                {showFigmaBlend && <div className="field-grid figma-appearance-pair">
                   {figmaBlendSelect}
-                </div>
+                </div>}
               </>
             }
             if (uiMode === 'figma' && n.kind === 'vector') {
@@ -1630,16 +1640,16 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
                   disabled={propertyEditBlocked || sketchPropertyLock}
                   update={update}
                 />
-                <div className="field-grid figma-appearance-pair">
+                {showFigmaBlend && <div className="field-grid figma-appearance-pair">
                   {figmaBlendSelect}
-                </div>
+                </div>}
               </>
             }
             if (uiMode === 'figma') {
               return <>
                 <div className="field-grid figma-appearance-pair">
                   {opacityControl}
-                  {figmaBlendSelect}
+                  {showFigmaBlend && figmaBlendSelect}
                 </div>
               </>
             }
@@ -1654,7 +1664,8 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
                   styleDescription={styleDescription} update={update}/>}
             </>
           })()}
-        </section>}
+        </section>
+        })()}
         {sketchStyles && isImageLayer(n) && (
           <section data-property-section="image" data-testid="sketch-image-actions">
             <h3>{locale === 'en' ? 'Image' : '图像'}</h3>
@@ -1989,21 +2000,45 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
         })()}
         {(() => {
           const useFigmaGroupStrokes = uiMode === 'figma' && isPlainFigmaGroup(n) && n.strokes.length === 0 && figmaGroupDescendants.length > 0
+          const activeBorderIndex = paintRow?.field === 'strokes'
+            ? Math.max(0, n.strokes.findIndex(item => item.id === paintRow.id))
+            : Math.min(borderSettingsIndex, Math.max(0, n.strokes.length - 1))
           return <section data-property-section="stroke">
-          <h3 className={sketchStyles ? 'sketch-style-section-heading' : undefined}>{sketchStyles ? (
-            <button type="button" className="sketch-style-disclosure" aria-expanded={sketchStrokeOpen} onClick={toggleSketchStrokeOpen}>
-              {sketchStrokeOpen ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}
-              <span>{tr('边框')}</span>
-            </button>
-          ) : tr('描边')}<span className="inspector-heading-actions">{uiMode === 'figma' && !useFigmaGroupStrokes && <FigmaSharedStylePicker editor={editor} node={n} field="strokes" />}{stackButton('strokes', () => {
-            if (useFigmaGroupStrokes) {
-              figmaGroupAddOrReplaceStroke(editor, s.doc, s.page, figmaGroupDescendants, editTargets)
-              return
-            }
-            update(node => {
-              if (node.strokes.length < resourceLimits().maxStrokesPerLayer) node.strokes.push(uiMode === 'figma' ? figmaDefaultStroke() : sketchDefaultStroke())
-            }, '添加描边')
-          })}{cleanupDisabledButton('strokes')}</span></h3>
+          <h3 className={sketchStyles ? 'sketch-style-section-heading' : undefined}>
+            <span>{tr(sketchStyles ? '边框' : '描边')}</span>
+            <span className="inspector-heading-actions">
+              {uiMode === 'figma' && !useFigmaGroupStrokes && <FigmaSharedStylePicker editor={editor} node={n} field="strokes" />}
+              {sketchStyles && (
+                <button
+                  ref={borderSettingsTriggerRef}
+                  type="button"
+                  className="icon-btn sketch-border-settings-trigger"
+                  data-testid="sketch-border-settings-toggle"
+                  aria-label={tr('边框设置')}
+                  title={tr('边框设置')}
+                  aria-haspopup="dialog"
+                  aria-expanded={borderSettingsOpen}
+                  disabled={!n.strokes.length || propertyEditBlocked || sketchPropertyLock}
+                  onClick={() => {
+                    setBorderSettingsIndex(activeBorderIndex)
+                    setBorderSettingsOpen(open => !open)
+                  }}
+                >
+                  <DocumentSettings size={14} aria-hidden="true" />
+                </button>
+              )}
+              {stackButton('strokes', () => {
+                if (useFigmaGroupStrokes) {
+                  figmaGroupAddOrReplaceStroke(editor, s.doc, s.page, figmaGroupDescendants, editTargets)
+                  return
+                }
+                update(node => {
+                  if (node.strokes.length < resourceLimits().maxStrokesPerLayer) node.strokes.push(uiMode === 'figma' ? figmaDefaultStroke() : sketchDefaultStroke())
+                }, '添加描边')
+              })}
+              {cleanupDisabledButton('strokes')}
+            </span>
+          </h3>
           {useFigmaGroupStrokes && (
             <FigmaGroupStrokesBody
               editor={editor}
@@ -2017,7 +2052,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
             />
           )}
 
-          {(!sketchStyles || sketchStrokeOpen) && n.strokes.map((st, i) => {
+          {n.strokes.map((st, i) => {
             const rawWeightField = (
               <UnitNumberField unitDescription={styleDescription} historyLabel="粗细" diagnosticFamily={2} unit="length" unitScale={units.style}
                 label={tr("粗细")}
@@ -2218,47 +2253,56 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
                 </PaintRowShell>
               )
             }
-            const sketchSolidStroke = sketchStyles && st.paint.kind === 'solid'
-            const strokeExtras = (
-              <>
-                <SketchBorderControls key={n.id} nodes={[n]} index={i} update={update} scale={() => units.style}
-                  widthField={weightField} positionField={alignSelect} description={styleDescription} />
-                {advancedStrokeBody}
-              </>
-            )
             return (
               <PaintRowShell key={st.id} {...paintRowProps('strokes', i, st.id)}>
-              <StylePropertyRow sketch={sketchStyles} sketchCompact={sketchSolidStroke} label={`${tr(uiMode === 'sketch' ? '边框' : '描边')}${i + 1}`}
+              <StylePropertyRow sketch={sketchStyles} sketchCompact={sketchStyles} label={`${tr(uiMode === 'sketch' ? '边框' : '描边')}${i + 1}`}
                 drag={sketchStyles && !sketchPropertyLock ? reorderSketchStyle(n, 'strokes', st.id) : undefined}
                 dragLabel={en ? 'Drag to reorder border' : '拖动排列边框'}
                 blendTooltip={st.paint.blend !== 'normal' ? blendModeLabel(st.paint.blend, locale) : undefined}
-                check={sketchStyles && visibilityCheckbox('strokes', i)} actions={listControls('strokes', i, true)}
-                extra={sketchSolidStroke ? strokeExtras : undefined}>
-                <PaintEditor
-                  editor={editor}
-                  nodeId={n.id}
-                  channel="stroke"
-                  maxImagePixels={s.doc.colorManagement ? 8_388_608 : 16_777_216}
-                  value={st.paint}
-                  target={st.paint.kind === 'solid' ? { kind: 'solid-stroke', nodeId: n.id, strokeId: st.id, strokeIndex: i } : undefined}
-                  onChange={(nextPaint) => {
-                    const strokeId = st.id
-                    update((target, document) => {
-                      const slot = strokeId ? target.strokes.findIndex(item => item.id === strokeId) : i
-                      const idx = slot >= 0 ? slot : i
-                      if (target.strokes[idx]) {
-                        const previousStops = target.strokes[idx].paint.stops
-                        target.strokes[idx].paint = nextPaint
-                        reconcilePaintRowBindings(target, 'strokes', idx, previousStops, document)
-                      }
-                    })
-                  }}
-                />
-                {!sketchSolidStroke && strokeExtras}
+                check={sketchStyles && visibilityCheckbox('strokes', i)} actions={listControls('strokes', i, true)}>
+                <div className="sketch-border-inline-row" data-testid="sketch-border-inline-row">
+                  <PaintEditor
+                    editor={editor}
+                    nodeId={n.id}
+                    channel="stroke"
+                    compactSwatchOnly={sketchStyles}
+                    maxImagePixels={s.doc.colorManagement ? 8_388_608 : 16_777_216}
+                    value={st.paint}
+                    target={st.paint.kind === 'solid' ? { kind: 'solid-stroke', nodeId: n.id, strokeId: st.id, strokeIndex: i } : undefined}
+                    onChange={(nextPaint) => {
+                      const strokeId = st.id
+                      update((target, document) => {
+                        const slot = strokeId ? target.strokes.findIndex(item => item.id === strokeId) : i
+                        const idx = slot >= 0 ? slot : i
+                        if (target.strokes[idx]) {
+                          const previousStops = target.strokes[idx].paint.stops
+                          target.strokes[idx].paint = nextPaint
+                          reconcilePaintRowBindings(target, 'strokes', idx, previousStops, document)
+                        }
+                      })
+                    }}
+                  />
+                  <SketchBorderControls key={n.id} nodes={[n]} index={i} update={update} scale={() => units.style}
+                    widthField={weightField} positionField={alignSelect} description={styleDescription} positionFirst={sketchStyles} />
+                </div>
               </StylePropertyRow>
               </PaintRowShell>
             )
           })}
+          {sketchStyles && borderSettingsOpen && n.strokes.length > 0 && (
+            <SketchBorderSettingsPopover
+              anchor={borderSettingsTriggerRef.current}
+              editor={editor}
+              node={n}
+              strokeIndex={borderSettingsIndex}
+              onSelectIndex={setBorderSettingsIndex}
+              styleScale={units.style}
+              styleDescription={styleDescription}
+              disabled={readOnly || layerLocked || propertyEditBlocked}
+              update={update}
+              onClose={() => setBorderSettingsOpen(false)}
+            />
+          )}
         </section>
         })()}
         {uiMode === 'figma' && n.sketchFade && <SketchFadeSection editor={editor} key={n.id} doc={s.doc} node={n} update={update} />}

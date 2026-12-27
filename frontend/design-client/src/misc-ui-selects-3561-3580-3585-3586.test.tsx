@@ -126,16 +126,28 @@ for (const uiMode of ['figma', 'sketch'] as const) {
     const list = menu('倍率预设')!
     expect(list).not.toBeNull()
     expect(list.className).toContain('app-select-menu')
-    expect(options(list).map(option => [option.value, option.label, option.selected])).toEqual([
-      ['', '预设', 'true'],
-      ['0.5', '0.5x', 'false'],
-      ['0.75', '0.75x', 'false'],
-      ['1', '1x', 'false'],
-      ['1.5', '1.5x', 'false'],
-      ['2', '2x', 'false'],
-      ['3', '3x', 'false'],
-      ['4', '4x', 'false'],
-    ])
+    const expectedPresets = uiMode === 'sketch'
+      ? [
+          ['', '预设', 'true'],
+          ['0.5', '50%', 'false'],
+          ['0.75', '75%', 'false'],
+          ['1', '100%', 'false'],
+          ['1.5', '150%', 'false'],
+          ['2', '200%', 'false'],
+          ['3', '300%', 'false'],
+          ['4', '400%', 'false'],
+        ]
+      : [
+          ['', '预设', 'true'],
+          ['0.5', '0.5x', 'false'],
+          ['0.75', '0.75x', 'false'],
+          ['1', '1x', 'false'],
+          ['1.5', '1.5x', 'false'],
+          ['2', '2x', 'false'],
+          ['3', '3x', 'false'],
+          ['4', '4x', 'false'],
+        ]
+    expect(options(list).map(option => [option.value, option.label, option.selected])).toEqual(expectedPresets)
 
     const before = editor.state.doc
     await press(preset, 'Escape')
@@ -170,9 +182,11 @@ for (const uiMode of ['figma', 'sketch'] as const) {
     expect(english).not.toBeNull()
     expect(triggerLabel(english)).toBe('Preset')
     await act(async () => english.click())
-    expect(options(menu('Scale presets')!).map(option => option.label)).toEqual([
-      'Preset', '0.5x', '0.75x', '1x', '1.5x', '2x', '3x', '4x',
-    ])
+    expect(options(menu('Scale presets')!).map(option => option.label)).toEqual(
+      uiMode === 'sketch'
+        ? ['Preset', '50%', '75%', '100%', '150%', '200%', '300%', '400%']
+        : ['Preset', '0.5x', '0.75x', '1x', '1.5x', '2x', '3x', '4x'],
+    )
     await press(english, 'Escape')
     expect(menu('Scale presets')).toBeNull()
 

@@ -129,7 +129,7 @@ function sampleInspector() {
     exportLabel: exportPanel?.getAttribute('aria-label') ?? '',
     exportTitle: exportPanel?.querySelector('h3')?.textContent?.trim() ?? '',
     exportAction: exportPanel?.querySelector('button[aria-label="Add layer export setting"], button[aria-label="添加图层导出设置"]')?.getAttribute('aria-label') ?? '',
-    sliceAction: exportPanel?.querySelector('.create-slice-button')?.getAttribute('aria-label') ?? '',
+    sliceAction: exportPanel?.querySelector('[data-testid="sketch-export-presets-trigger"]')?.getAttribute('aria-label') ?? '',
     position: [...document.querySelectorAll('h3')].find(element => ['位置', 'Position'].includes(element.textContent?.trim() || ''))?.textContent?.trim() ?? '',
     layout: [...document.querySelectorAll('h3')].find(element => ['布局', 'Layout'].includes(element.textContent?.trim() || ''))?.textContent?.trim() ?? '',
     fill: [...document.querySelectorAll('h3')].some(element => element.textContent?.trim() === '填充' || element.textContent?.trim() === 'Fill')
@@ -243,9 +243,9 @@ test('English home and rectangle sections follow the locale while Chinese and au
     // The inspector hosts Repeat in the Figma-only extra controls.
     const hiddenRepeat = mode === 'sketch' ? {repeatLabel: '', repeatTitle: '', repeatAction: ''} : {}
     const english = { ...englishInspector, ...hiddenRepeat,
-      componentTitle: mode === 'figma' ? 'Create component' : '', componentAction: mode === 'figma' ? 'Create component' : '', sliceAction: mode === 'sketch' ? 'Create Slice' : '', position: mode === 'figma' ? englishInspector.position : '' }
+      componentTitle: mode === 'figma' ? 'Create component' : '', componentAction: mode === 'figma' ? 'Create component' : '', sliceAction: mode === 'sketch' ? 'Export presets' : '', position: mode === 'figma' ? englishInspector.position : '' }
     const chinese = { ...chineseInspector, ...hiddenRepeat,
-      componentTitle: mode === 'figma' ? '创建组件' : '', componentAction: mode === 'figma' ? '创建组件' : '', sliceAction: mode === 'sketch' ? '创建切片' : '', position: mode === 'figma' ? chineseInspector.position : '' }
+      componentTitle: mode === 'figma' ? '创建组件' : '', componentAction: mode === 'figma' ? '创建组件' : '', sliceAction: mode === 'sketch' ? '导出预设' : '', position: mode === 'figma' ? chineseInspector.position : '' }
     for (const hit of diff(inspectorSamples[`${mode}-en`], english)) mismatches.push({ surface: `${mode}-inspector-en`, ...hit })
     for (const hit of diff(inspectorSamples[`${mode}-zh`], chinese)) mismatches.push({ surface: `${mode}-inspector-zh`, ...hit })
     expect(inspectorSamples[`${mode}-en`].nodeName).toBe('Frame A')
@@ -290,7 +290,9 @@ test('English home and rectangle sections follow the locale while Chinese and au
   await showInspector('sketch')
   const sourceId = editor!.state.selection[0]
   const beforeSlice = editor!.state.doc
-  const createSlice = document.querySelector<HTMLButtonElement>('.node-export-panel button[aria-label="创建切片"]')!
+  const exportPresetsTrigger = document.querySelector<HTMLButtonElement>('.node-export-panel [data-testid="sketch-export-presets-trigger"]')!
+  await act(async () => exportPresetsTrigger.click())
+  const createSlice = document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="导出预设"] [role="option"][data-value="__create_slice__"]')!
   await act(async () => createSlice.click())
   const slice = editor!.state.doc.nodes[editor!.state.selection[0]]
   expect(slice.kind).toBe('slice')

@@ -165,25 +165,24 @@ describe('#7628: NodeExportPanel and ExportPresetsManager read-only and protecte
     // Read-only viewing/local export of existing presets stays available.
     expect(exportRunBtn().disabled).toBe(false)
 
-    // Sketch layout in read-only mode disables Create Slice, Include fills, Trim, Manage, and +.
+    // Sketch layout in read-only mode disables the consolidated ≡ presets/manage/slice menu, Include fills, Trim, and +.
     await act(async () => { interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' }) })
     await view.rerender(
       <PendingEditContext.Provider value={editor}>
         <NodeExportPanel editor={editor} node={editor.state.doc.nodes[hero.id]} figmaMode={false} />
       </PendingEditContext.Provider>,
     )
-    const sliceBtn = view.container.querySelector<HTMLButtonElement>('button[aria-label="创建切片"]')!
+    const sketchPresetsTrigger = () => view.container.querySelector<HTMLButtonElement>('[data-testid="sketch-export-presets-trigger"]')!
     const includeFillCb = view.container.querySelector<HTMLInputElement>('input[aria-label="导出中包含背景色"]')!
     const trimCb = view.container.querySelector<HTMLInputElement>('input[aria-label="修剪透明像素"]')!
-    expect(sliceBtn.disabled).toBe(true)
+    expect(sketchPresetsTrigger().disabled).toBe(true)
     expect(includeFillCb.disabled).toBe(true)
     expect(trimCb.disabled).toBe(true)
-    expect(manageBtn().disabled).toBe(true)
     expect(addBtn().disabled).toBe(true)
 
     // Negative control: clearing read-only restores editable state; locking the layer blocks again.
     await act(async () => { editor.setMutationRestriction(undefined) })
-    expect(sliceBtn.disabled).toBe(false)
+    expect(sketchPresetsTrigger().disabled).toBe(false)
     expect(addBtn().disabled).toBe(false)
     await act(async () => {
       editor.change('Lock', d => { d.nodes[hero.id].locked = true })

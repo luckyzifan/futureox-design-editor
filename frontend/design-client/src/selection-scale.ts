@@ -11,8 +11,12 @@ import { TEXT_BASELINE_OFFSET_LIMIT } from './schema-features'
 import { isInheritedInstanceSublayer, owningPageIdForNode } from './slot-content-ancestry'
 
 export function scaleInputFactor(value: string, dimension?: number): number {
-  const factor = dimension === undefined ? numericExpression(value.trim().replace(/x$/i, ''), 1, 'number', true)
-    : numericExpression(value, dimension, 'length', true) / dimension
+  const trimmed = value.trim()
+  const factor = dimension === undefined
+    ? (trimmed.endsWith('%')
+        ? numericExpression(trimmed.slice(0, -1), 100, 'number', true) / 100
+        : numericExpression(trimmed.replace(/x$/i, ''), 1, 'number', true))
+    : numericExpression(trimmed, dimension, 'length', true) / dimension
   if (!Number.isFinite(factor) || factor < .01 || factor > 1e4) throw Error('缩放倍率应在 0.01 到 10000 之间')
   return factor
 }

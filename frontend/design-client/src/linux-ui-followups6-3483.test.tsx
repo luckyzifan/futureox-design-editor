@@ -116,7 +116,8 @@ test('#3483 Sketch inspector export format, presets, blend mode and grid options
     expect(element.querySelector(`select[aria-label="${label}"]`), label).toBeNull()
   }
   expect(trigger('导出格式 1').textContent).toContain('PNG')
-  expect(trigger('导出预设').textContent).toContain('预设…')
+  // #8130: Sketch Export presets trigger is the compact ≡ icon menu button.
+  expect(trigger('导出预设').classList.contains('sketch-export-presets-icon-trigger')).toBe(true)
   expect(trigger('混合模式').textContent).toContain('穿透')
   expect(trigger('网格方向').textContent).toContain('列')
   expect(trigger('网格对齐').textContent).toContain('起点')
@@ -133,17 +134,18 @@ test('#3483 Sketch inspector export format, presets, blend mode and grid options
   expect(editor!.state.doc.nodes[frame.id].exportSettings?.[0]).toMatchObject({ format: 'svg' })
   expect(trigger('导出格式 1').textContent).toContain('SVG')
 
-  // Export presets keep "Presets…" first and still apply presets to the artboard.
+  // #8130: Sketch export presets menu houses presets + Manage presets + Create Slice in one ≡ menu.
   const presets = openMenu('导出预设')
   expect(presets.map(option => [option.dataset.value, option.textContent])).toEqual([
-    ['', '预设…'],
     ['ios', 'iOS (@1x/@2x/@3x)'],
     ['android', 'Android (mdpi–xxxhdpi)'],
     ['web', 'Web (1x/2x WebP+PNG)'],
+    ['__manage_presets__', '管理预设…'],
+    ['__create_slice__', '创建切片'],
   ])
   await pick(presets, 'android')
   expect(editor!.state.doc.nodes[frame.id].exportSettings!.map(item => item.scale)).toEqual([1, 1.5, 2, 3, 4])
-  expect(trigger('导出预设').textContent).toContain('预设…')
+  expect(trigger('导出预设').classList.contains('sketch-export-presets-icon-trigger')).toBe(true)
 
   // Layer blend mode lists pass-through plus every paint blend, including both additive modes.
   const blends = openMenu('混合模式')

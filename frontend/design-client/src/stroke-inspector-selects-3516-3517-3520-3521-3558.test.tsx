@@ -47,7 +47,7 @@ afterEach(async () => {
 })
 
 function trigger(label: string) {
-  return host!.querySelector<HTMLButtonElement>(`button[role="combobox"][aria-label="${label}"]`)
+  return document.body.querySelector<HTMLButtonElement>(`button[role="combobox"][aria-label="${label}"]`)
 }
 
 function menu(label: string) {
@@ -94,6 +94,13 @@ async function renderLine(uiMode: 'figma' | 'sketch', locale: 'zh-CN' | 'en' = '
       <Inspector editor={current} />
     </PendingEditContext.Provider>,
   ))
+  // Open on-demand advanced stroke panel: Figma via inline toggle (#8101), Sketch via ⚙ floating Border Settings popover (#8130).
+  const advToggle = host!.querySelector<HTMLButtonElement>(
+    uiMode === 'sketch' ? '[data-testid="sketch-border-settings-toggle"]' : '[data-testid="figma-stroke-advanced-toggle"]',
+  )
+  if (advToggle && advToggle.getAttribute('aria-expanded') !== 'true') {
+    await act(async () => { advToggle.click() })
+  }
   return { line, editor: current }
 }
 
@@ -105,8 +112,11 @@ for (const uiMode of ['figma', 'sketch'] as const) {
   test(`#3516 #3517 #3520 ${uiMode} stroke inspector selects are app listboxes and update stroke state`, async () => {
     const { line } = await renderLine(uiMode)
     const positionLabel = uiMode === 'sketch' ? '边框位置' : '描边位置'
-    for (const label of [positionLabel, '端点', '连接', '起点箭头', '终点箭头', '宽度轮廓']) {
-      expect(host!.querySelector(`select[aria-label="${label}"]`), `${label} native select`).toBeNull()
+    const listboxLabels = uiMode === 'sketch'
+      ? [positionLabel, '起点箭头', '终点箭头', '宽度轮廓']
+      : [positionLabel, '端点', '连接', '起点箭头', '终点箭头', '宽度轮廓']
+    for (const label of listboxLabels) {
+      expect(document.body.querySelector(`select[aria-label="${label}"]`), `${label} native select`).toBeNull()
       const button = trigger(label)
       expect(button, `${label} trigger`).not.toBeNull()
       expect(button!.getAttribute('aria-haspopup')).toBe('listbox')
@@ -133,31 +143,51 @@ for (const uiMode of ['figma', 'sketch'] as const) {
     await act(async () => { align.button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
     expect(menu(positionLabel)).toBeNull()
 
-    // Cap (#3517): butt / round / square.
-    expect(triggerLabel('端点')).toBe('平头')
-    const cap = await openMenu('端点')
-    expect([...cap.listbox.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(optionRow)).toEqual([
-      ['butt', '平头', 'true'],
-      ['round', '圆头', 'false'],
-      ['square', '方头', 'false'],
-    ])
-    await act(async () => { cap.listbox.querySelector<HTMLButtonElement>('[data-value="round"]')!.click() })
-    expect(layer(line.id).strokes[0].cap).toBe('round')
-    expect(triggerLabel('端点')).toBe('圆头')
+    if (uiMode === 'sketch') {
+      // #8130: Sketch floating Border Settings popover uses 3-icon segmented radiogroups for Cap & Join.
+      const capGroup = document.body.querySelector<HTMLElement>('[data-testid="sketch-border-cap-segmented"]')!
+      expect(capGroup).not.toBeNull()
+      expect([...capGroup.querySelectorAll<HTMLButtonElement>('[role="radio"]')].map(b => [b.dataset.value, b.getAttribute('aria-checked')])).toEqual([
+        ['butt', 'true'],
+        ['round', 'false'],
+        ['square', 'false'],
+      ])
+      await act(async () => { capGroup.querySelector<HTMLButtonElement>('[data-value="round"]')!.click() })
+      expect(layer(line.id).strokes[0].cap).toBe('round')
 
-    // Join (#3517): round / miter / bevel; leaving miter hides the miter limit field.
-    expect(triggerLabel('连接')).toBe('尖角')
-    const join = await openMenu('连接')
-    expect([...join.listbox.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(optionRow)).toEqual([
-      ['round', '圆角连接', 'false'],
-      ['miter', '尖角', 'true'],
-      ['bevel', '斜角', 'false'],
-    ])
-    expect(host!.querySelector('input[aria-label="尖角限制"]')).not.toBeNull()
-    await act(async () => { join.listbox.querySelector<HTMLButtonElement>('[data-value="bevel"]')!.click() })
-    expect(layer(line.id).strokes[0].join).toBe('bevel')
-    expect(triggerLabel('连接')).toBe('斜角')
-    expect(host!.querySelector('input[aria-label="尖角限制"]')).toBeNull()
+      const joinGroup = document.body.querySelector<HTMLElement>('[data-testid="sketch-border-join-segmented"]')!
+      expect(joinGroup).not.toBeNull()
+      expect(document.body.querySelector('input[aria-label="尖角限制"]')).not.toBeNull()
+      await act(async () => { joinGroup.querySelector<HTMLButtonElement>('[data-value="bevel"]')!.click() })
+      expect(layer(line.id).strokes[0].join).toBe('bevel')
+      expect(document.body.querySelector('input[aria-label="尖角限制"]')).toBeNull()
+    } else {
+      // Cap (#3517): butt / round / square.
+      expect(triggerLabel('端点')).toBe('平头')
+      const cap = await openMenu('端点')
+      expect([...cap.listbox.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(optionRow)).toEqual([
+        ['butt', '平头', 'true'],
+        ['round', '圆头', 'false'],
+        ['square', '方头', 'false'],
+      ])
+      await act(async () => { cap.listbox.querySelector<HTMLButtonElement>('[data-value="round"]')!.click() })
+      expect(layer(line.id).strokes[0].cap).toBe('round')
+      expect(triggerLabel('端点')).toBe('圆头')
+
+      // Join (#3517): round / miter / bevel; leaving miter hides the miter limit field.
+      expect(triggerLabel('连接')).toBe('尖角')
+      const join = await openMenu('连接')
+      expect([...join.listbox.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(optionRow)).toEqual([
+        ['round', '圆角连接', 'false'],
+        ['miter', '尖角', 'true'],
+        ['bevel', '斜角', 'false'],
+      ])
+      expect(host!.querySelector('input[aria-label="尖角限制"]')).not.toBeNull()
+      await act(async () => { join.listbox.querySelector<HTMLButtonElement>('[data-value="bevel"]')!.click() })
+      expect(layer(line.id).strokes[0].join).toBe('bevel')
+      expect(triggerLabel('连接')).toBe('斜角')
+      expect(host!.querySelector('input[aria-label="尖角限制"]')).toBeNull()
+    }
 
     // Start / end arrows (#3517): same ordered marker list, independent values.
     const markerOptions = [
@@ -202,7 +232,10 @@ for (const uiMode of ['figma', 'sketch'] as const) {
   test(`#3516 #3517 #3520 ${uiMode} Escape and repeated trigger click dismiss without changing stroke`, async () => {
     const { line } = await renderLine(uiMode)
     const positionLabel = uiMode === 'sketch' ? '边框位置' : '描边位置'
-    for (const label of [positionLabel, '端点', '连接', '起点箭头', '终点箭头', '宽度轮廓']) {
+    const dismissLabels = uiMode === 'sketch'
+      ? [positionLabel, '起点箭头', '终点箭头', '宽度轮廓']
+      : [positionLabel, '端点', '连接', '起点箭头', '终点箭头', '宽度轮廓']
+    for (const label of dismissLabels) {
       const before = JSON.stringify(layer(line.id).strokes[0])
       const { button } = await openMenu(label)
       await act(async () => {

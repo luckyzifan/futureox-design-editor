@@ -2181,3 +2181,158 @@ body > .sketch-pages-compact-menu[data-ui-mode="sketch"] .sketch-pages-compact-d
 .page-menu[data-ui-mode="sketch"] .page-menu-separator {
   background: var(--sketch-line, rgba(0, 0, 0, 0.1));
 }
+
+/* #8130: Sketch 2026 compact 1-row border layout, floating Border Settings popover, and 2-icon Export header. */
+.editor-shell[data-ui-mode="sketch"] .inspector .sketch-border-inline-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  width: 100%;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .sketch-border-inline-row > .paint-editor-swatch-only {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .sketch-border-inline-row > .paint-editor-swatch-only .paint-color-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  min-width: 0;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .sketch-border-inline-row > .paint-editor-swatch-only :is(.color-swatch-trigger, .color-input > button) {
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  min-height: 18px;
+  padding: 0;
+  border-radius: 50%;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .sketch-border-inline-row > .sketch-locked-fieldset {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .sketch-border-settings-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 6px;
+}
+.sketch-border-settings-popover {
+  width: 244px;
+  max-width: calc(100vw - 16px);
+  padding: 10px 12px;
+  box-sizing: border-box;
+}
+.sketch-border-settings-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sketch-border-settings-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.sketch-border-settings-header h4 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+.sketch-border-settings-tabs {
+  display: inline-flex;
+  gap: 2px;
+}
+.sketch-border-settings-tabs > button {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 5px;
+  font-size: 11px;
+}
+.sketch-border-settings-tabs > button[aria-selected="true"] {
+  background: var(--workspace-selected);
+  color: var(--workspace-selected-ink);
+}
+.sketch-border-settings-row {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+.sketch-border-settings-label {
+  font-size: 11px;
+  color: var(--workspace-muted);
+}
+.sketch-border-segmented {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--workspace-field);
+}
+.sketch-border-segmented > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--workspace-muted);
+}
+.sketch-border-segmented > button[aria-checked="true"] {
+  background: var(--workspace-panel);
+  color: var(--workspace-text);
+  box-shadow: 0 1px 2px #00000018;
+}
+.sketch-border-settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.editor-shell[data-ui-mode="sketch"] .node-export-title-actions .menu-select-trigger.sketch-export-presets-icon-trigger {
+  width: 24px;
+  min-width: 24px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+}
+.editor-shell[data-ui-mode="sketch"] .node-export-title-actions .menu-select-trigger.sketch-export-presets-icon-trigger:hover:not(:disabled) {
+  background: var(--workspace-hover);
+}
+
+/* #8163: Sketch 2026 embedded Layout · Scale section fits 262px inspector cleanly. */
+.editor-shell[data-ui-mode="sketch"] .inspector .scale-inspector-embedded {
+  padding: 10px 12px;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .scale-inspector-embedded h3 {
+  font-size: 12px;
+  margin: 0 0 8px;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .scale-inspector input {
+  box-sizing: border-box;
+  height: 26px;
+  padding: 3px 6px;
+  font-size: 11px;
+  border-radius: 6px;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .scale-factor-combo > .scale-factor-preset {
+  flex: 0 0 22px;
+  width: 22px;
+  min-width: 22px;
+}
+.editor-shell[data-ui-mode="sketch"] .inspector .scale-factor-combo > .scale-factor-preset > .app-select-trigger {
+  height: 26px;
+  min-height: 26px;
+}

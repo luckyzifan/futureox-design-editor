@@ -1,5 +1,5 @@
 import { memo, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { ChevronDown, ChevronRight, Folder, LayoutGrid, LibraryBig, List, Search } from 'lucide-react'
+import { BookOpen, ChevronDown, ChevronRight, Folder, LayoutGrid, List, Search } from 'lucide-react'
 import { ActionContextMenu } from './ActionContextMenu'
 import { deferBlurForEditableContextMenu } from './EditableContextMenuHost'
 import type { Editor } from './engine'
@@ -596,33 +596,49 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
     </button>
   )
   const localAssetCount = setCards.length + folders.length + singles.length
+  const hasVisibleAssets = localAssetCount > 0 || matchedLibraryGroups.length > 0
+  const createComponentFromSelection = () => {
+    if (editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page) || editor.state.busy || editor.interactionActive) return
+    void dispatchEditorCommand(editor, 'create-component')
+  }
   return (
     <div className="assets-panel">
       <div className="assets-search">
-        {onOpenLibraries && <Search size={15} aria-hidden="true" />}
-        <input aria-label={tr('搜索组件')} placeholder={tr('搜索本地组件…')} value={search}
-          onChange={event => setSearch(event.currentTarget.value)} />
+        <div className="assets-search-input-wrap">
+          {onOpenLibraries && <Search size={14} className="assets-search-icon" aria-hidden="true" />}
+          <input aria-label={tr('搜索组件')} placeholder={tr('搜索本地组件…')} value={search}
+            onChange={event => setSearch(event.currentTarget.value)} />
+        </div>
         <button type="button" className="icon-btn" data-testid="assets-view-toggle"
           aria-label={({ en: viewMode === 'grid' ? 'Switch to list view' : 'Switch to grid view', 'zh-CN': viewMode === 'grid' ? '切换列表视图' : '切换网格视图' })[locale]}
           aria-pressed={viewMode === 'list'}
           onClick={() => setViewMode(prev => prev === 'grid' ? 'list' : 'grid')}>
           {viewMode === 'grid' ? <List size={14} aria-hidden="true" /> : <LayoutGrid size={14} aria-hidden="true" />}
         </button>
+        {onOpenLibraries && (
+          <button
+            type="button"
+            className="icon-btn assets-libraries-icon-btn"
+            data-testid="assets-libraries-button"
+            aria-label={tr('资源库')}
+            title={tr('资源库')}
+            onClick={onOpenLibraries}
+          >
+            <BookOpen size={14} aria-hidden="true" />
+          </button>
+        )}
       </div>
-      {onOpenLibraries && <button type="button" className="assets-library-entry" onClick={onOpenLibraries}>
-        <LibraryBig size={15} aria-hidden="true" />{locale === 'en' ? 'Libraries' : '资源库'}
-      </button>}
-      <button
-        className="text-button"
-        disabled={!canCreateFromSelection}
-        onClick={() => {
-          if (editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page) || editor.state.busy || editor.interactionActive) return
-          void dispatchEditorCommand(editor, 'create-component')
-        }}
-      >
-        {tr('◇ 从选择创建组件')}
-      </button>
-      {!onOpenLibraries && <p className="muted">{tr('点击插入，或拖入画布')}</p>}
+      {hasVisibleAssets && (
+        <button
+          type="button"
+          className="text-button"
+          disabled={!canCreateFromSelection}
+          onClick={createComponentFromSelection}
+        >
+          {tr('◇ 从选择创建组件')}
+        </button>
+      )}
+      {!onOpenLibraries && hasVisibleAssets && <p className="muted">{tr('点击插入，或拖入画布')}</p>}
       <div className={`assets-collection assets-view-${viewMode}`} data-assets-view={viewMode}>
       {matchedLibraryGroups.map(group => (
         <section key={`library:${group.id}`} className="component-library-group" data-testid="component-library-group" data-library-id={group.id}>
@@ -742,15 +758,10 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
           </button>
         </ActionContextMenu>
       })()}
-      {!localAssetCount && !matchedLibraryGroups.length && <div className="assets-empty">
+      {!hasVisibleAssets && <div className="assets-empty">
         <p className="muted">{tr('暂无匹配的组件')}</p>
         <div className="assets-empty-actions">
-          {onOpenLibraries && <button type="button" onClick={onOpenLibraries}>{locale === 'en' ? 'Browse libraries' : '浏览资源库'}</button>}
-          <button type="button" disabled={!canCreateFromSelection}
-            onClick={() => {
-              if (editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page) || editor.state.busy || editor.interactionActive) return
-              void dispatchEditorCommand(editor, 'create-component')
-            }}>
+          <button type="button" disabled={!canCreateFromSelection} onClick={createComponentFromSelection}>
             {tr('◇ 从选择创建组件')}
           </button>
         </div>

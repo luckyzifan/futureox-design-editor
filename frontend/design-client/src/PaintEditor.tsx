@@ -182,6 +182,7 @@ export function PaintEditor({
   nodeId,
   editor: editorProp,
   disabled = false,
+  compactSwatchOnly = false,
 }: {
   target?: PaintColorTarget
   value: Paint
@@ -191,6 +192,7 @@ export function PaintEditor({
   nodeId?: string
   editor?: Editor | null
   disabled?: boolean
+  compactSwatchOnly?: boolean
 }) {
   const { locale, uiMode, tr } = usePropertyText()
   const file = useRef<HTMLInputElement>(null), videoFile = useRef<HTMLInputElement>(null)
@@ -470,7 +472,7 @@ export function PaintEditor({
     }
   }
   return (
-    <div className="paint-editor" data-non-solid={p.kind !== 'solid' ? 'true' : undefined} onPointerDownCapture={() => {
+    <div className={compactSwatchOnly ? 'paint-editor paint-editor-swatch-only' : 'paint-editor'} data-swatch-only={compactSwatchOnly ? 'true' : undefined} data-non-solid={p.kind !== 'solid' ? 'true' : undefined} onPointerDownCapture={() => {
       if (!nodeId || !editor) return
       if (p.kind === 'linear' || p.kind === 'radial' || p.kind === 'angular' || p.kind === 'diamond' || p.kind === 'mesh')
         beginGradientCanvasEdit(editor, nodeId, p.id)
@@ -480,10 +482,10 @@ export function PaintEditor({
           const selected = files[0]
           if (selected) void importVideo(selected)
         }} />}
-      {videoError && <p role="alert">{tr(videoError)}</p>}
-      {imageError && <p role="alert">{tr(imageError)}</p>}
-      {videoLoading && <p role="status">{tr('正在解码视频首帧')}</p>}
-      <div className="paint-color-row" data-inline-solid={!gradientKind && inlineOpacity || undefined} data-compact-readout={compactInlineReadout ? '' : undefined} data-gradient={!!gradientKind || undefined}
+      {!compactSwatchOnly && videoError && <p role="alert">{tr(videoError)}</p>}
+      {!compactSwatchOnly && imageError && <p role="alert">{tr(imageError)}</p>}
+      {!compactSwatchOnly && videoLoading && <p role="status">{tr('正在解码视频首帧')}</p>}
+      <div className="paint-color-row" data-inline-solid={!compactSwatchOnly && !gradientKind && inlineOpacity || undefined} data-compact-readout={!compactSwatchOnly && compactInlineReadout ? '' : undefined} data-gradient={!!gradientKind || undefined}
         onPointerDownCapture={() => { rememberPaintChannel(editor, channel); rememberGradientStop(editor, null) }}
         onDragOver={event => { if ([...(event.dataTransfer?.types ?? [])].includes('Files')) event.preventDefault() }}
         onDrop={event => { void dropImage(event) }}>
@@ -491,14 +493,16 @@ export function PaintEditor({
           <button ref={gradientTrigger} type="button" className="color-swatch-trigger" aria-label={tr('颜色')} aria-haspopup="dialog"
             aria-expanded={!!gradientPicker && !gradientPicker.focusOpacity} style={{ background: swatch }}
             onClick={() => setGradientPicker(current => current && !current.focusOpacity ? null : { focusOpacity: false })} />
-          <span className="paint-hex paint-gradient-name">{tr(gradientKindText[gradientKind])}</span>
-          <button ref={gradientOpacityTrigger} type="button" className="paint-opacity-trigger" aria-label={tr('填充不透明度')} aria-haspopup="dialog"
-            aria-expanded={!!gradientPicker?.focusOpacity}
-            onClick={() => setGradientPicker(current => current?.focusOpacity ? null : { focusOpacity: true })}>{Math.round(p.opacity * 100)}%</button>
+          {!compactSwatchOnly && <>
+            <span className="paint-hex paint-gradient-name">{tr(gradientKindText[gradientKind])}</span>
+            <button ref={gradientOpacityTrigger} type="button" className="paint-opacity-trigger" aria-label={tr('填充不透明度')} aria-haspopup="dialog"
+              aria-expanded={!!gradientPicker?.focusOpacity}
+              onClick={() => setGradientPicker(current => current?.focusOpacity ? null : { focusOpacity: true })}>{Math.round(p.opacity * 100)}%</button>
+          </>}
         </> : target ? activeTextFill ? <>
           <ColorSwatchPicker label={tr('颜色')} value={activeTextColor} commitPending={false}
             onChange={color => onChange({ ...p, color })} />
-          {inline && <>
+          {!compactSwatchOnly && inline && <>
             <DraftInput className="paint-inline-color"
               aria-label={tr('填充颜色')}
               diagnosticFamily={InputFamily.color}
@@ -524,7 +528,7 @@ export function PaintEditor({
         </> : <>
           <SolidFillColorInput target={target} label={tr('颜色')} value={p.color} kind={p.kind} onKind={changeKind} onVideo={chooseVideo} channel={channel}
             blend={p.blend} onBlend={blend => onChange({ ...p, blend })} />
-          {inline ? <>
+          {compactSwatchOnly ? null : inline ? <>
             <DraftInput className="paint-inline-color"
               aria-label={channel === 'stroke' ? tr(uiMode === 'sketch' ? '边框颜色' : '描边颜色') : tr('填充颜色')}
               diagnosticFamily={InputFamily.color}
@@ -703,7 +707,7 @@ export function PaintEditor({
           })
         } : undefined}
         onChange={onChange} onKind={changeKind} onVideo={chooseVideo} onClose={() => { endGradientCanvasEdit(); setGradientPicker(null) }} />}
-      {p.kind !== 'solid' && (
+      {!compactSwatchOnly && p.kind !== 'solid' && (
         <details>
           <summary>{tr("填充变换 / 图片裁切")}</summary>
           <div className="field-grid">
@@ -725,7 +729,7 @@ export function PaintEditor({
           </div>
         </details>
       )}
-      {p.kind === 'solid' && inline ? (
+      {compactSwatchOnly ? null : p.kind === 'solid' && inline ? (
         optionsPopoverOpen && typeof document !== 'undefined' && createPortal(
           <AnchoredMenu
             anchor={optionsTriggerRef.current}
@@ -744,7 +748,7 @@ export function PaintEditor({
           <summary>{paintOptionsLabel}</summary>{paintOptions}
         </details> : <div className="paint-options">{paintOptions}</div>
       )}
-      {['linear', 'radial', 'angular', 'diamond'].includes(p.kind) && !(figma && gradientPicker) && (
+      {!compactSwatchOnly && ['linear', 'radial', 'angular', 'diamond'].includes(p.kind) && !(figma && gradientPicker) && (
         <>
           {!figma && <label className="labeled-select">{locale === 'en' ? 'Interpolation' : '插值方法'}
             <AppSelect<'classic' | 'oklab' | 'oklch'>

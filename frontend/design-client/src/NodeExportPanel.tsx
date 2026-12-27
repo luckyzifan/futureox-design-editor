@@ -1,5 +1,5 @@
 import { SketchSelect } from './SketchSelect'
-import { TriangleAlert } from 'lucide-react'
+import { Menu, TriangleAlert } from 'lucide-react'
 import { svgGradientOption } from './svg-perceptual'
 import { selectionLocalBounds, selectionParentBounds } from './canvas-view'
 import { desktopPet } from './desktop-pet'
@@ -601,47 +601,71 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
     <div className="section-title">
       <h3>{tr('导出')}</h3>
       <span className="node-export-title-actions">
-        <MenuSelect
-          label={en ? 'Export presets' : '导出预设'}
-          value=""
-          disabled={busy || exportLocked}
-          options={[
-            { value: '', label: en ? 'Presets…' : '预设…' },
-            ...exportPresets.map(preset => ({ value: preset.id, label: preset.name })),
-          ]}
-          onChange={presetId => {
-            if (!canMutateExport() || !presetId || !commitPendingEdits(editor)) return
-            const chosen = exportPresets.find(item => item.id === presetId)
-            if (!chosen) return
-            editor.updateProperties([node.id], (target, doc) => {
-              applyExportPresetToNode(doc, target, chosen)
-            }, '应用导出预设')
-          }}
-        />
-        <button
-          type="button"
-          className="text-button"
-          data-testid="toggle-export-presets-manager"
-          aria-expanded={managePresets}
-          disabled={busy || exportLocked}
-          onClick={() => setManagePresets(value => !value)}
-        >
-          {en ? 'Manage' : '管理预设'}
-        </button>
-        {!figmaMode && node.kind !== 'slice' && (
+        {!figmaMode ? (
+          <MenuSelect
+            label={tr('导出预设')}
+            title={tr('导出预设')}
+            className="sketch-export-presets-icon-trigger"
+            testId="sketch-export-presets-trigger"
+            triggerContent={<Menu size={14} aria-hidden="true" />}
+            value=""
+            disabled={busy || exportLocked}
+            options={[
+              ...exportPresets.map(preset => ({ value: preset.id, label: preset.name })),
+              { value: '__manage_presets__', label: tr('管理预设…') },
+              ...(node.kind !== 'slice' ? [{
+                value: '__create_slice__',
+                label: tr('创建切片'),
+                disabled: slicePlacementBlockedNow,
+              }] : []),
+            ]}
+            onChange={presetId => {
+              if (!presetId) return
+              if (presetId === '__manage_presets__') {
+                setManagePresets(value => !value)
+                return
+              }
+              if (presetId === '__create_slice__') {
+                createSlice()
+                return
+              }
+              if (!canMutateExport() || !commitPendingEdits(editor)) return
+              const chosen = exportPresets.find(item => item.id === presetId)
+              if (!chosen) return
+              editor.updateProperties([node.id], (target, doc) => {
+                applyExportPresetToNode(doc, target, chosen)
+              }, '应用导出预设')
+            }}
+          />
+        ) : <>
+          <MenuSelect
+            label={en ? 'Export presets' : '导出预设'}
+            value=""
+            disabled={busy || exportLocked}
+            options={[
+              { value: '', label: en ? 'Presets…' : '预设…' },
+              ...exportPresets.map(preset => ({ value: preset.id, label: preset.name })),
+            ]}
+            onChange={presetId => {
+              if (!canMutateExport() || !presetId || !commitPendingEdits(editor)) return
+              const chosen = exportPresets.find(item => item.id === presetId)
+              if (!chosen) return
+              editor.updateProperties([node.id], (target, doc) => {
+                applyExportPresetToNode(doc, target, chosen)
+              }, '应用导出预设')
+            }}
+          />
           <button
             type="button"
-            className="text-button create-slice-button"
-            aria-label={en ? 'Create Slice' : '创建切片'}
-            title={slicePlacementBlockedNow
-              ? (en ? 'Slices cannot be placed inside component instances or component sets' : '不能在组件实例或组件集内创建切片')
-              : (en ? 'Create Slice from Layer' : '从图层创建切片')}
-            disabled={busy || exportLocked || slicePlacementBlockedNow}
-            onClick={createSlice}
+            className="text-button"
+            data-testid="toggle-export-presets-manager"
+            aria-expanded={managePresets}
+            disabled={busy || exportLocked}
+            onClick={() => setManagePresets(value => !value)}
           >
-            {en ? 'Slice' : '创建切片'}
+            {en ? 'Manage' : '管理预设'}
           </button>
-        )}
+        </>}
         <button type="button" aria-label={removeFormats ? (en ? 'Remove all export settings' : '移除全部导出设置') : tr('添加图层导出设置')}
           disabled={busy || exportLocked || (removeFormats ? !hasSettings : (node.exportSettings?.length ?? 0) >= resourceLimits().maxNodeExportSettings)}
           onClick={() => {
