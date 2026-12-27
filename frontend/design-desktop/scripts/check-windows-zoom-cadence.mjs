@@ -37,8 +37,17 @@ async function measurePresentation(app, root) {
   assert.ok(frames.length > 24 && new Set(frames.map(e => e.pid)).size === 1)
   const times = [...new Set(frames.map(e => e.ts))].sort((a, b) => a - b)
   const gaps = times.slice(1).map((ts, i) => (ts - times[i]) / 1000)
+  const wheels = events.filter(e => e.name === 'FutureoxWheel' && e.ph === 'I').map(e => e.ts).sort((a,b) => a-b)
+  assert.equal(wheels.length, 24)
+  // Same trace clock. The first Viz feedback after delivery can belong
+  // to an already queued frame. It does not prove which pixels changed.
+  const feedback = wheels.map((ts, i) => {
+    const next = times.find(t => t > ts && t < (wheels[i + 1] ?? Infinity))
+    assert.ok(next, 'No Viz presentation feedback during a wheel interval')
+    return (next - ts) / 1000
+  })
   // Retain idle gaps between ticks. Do not report this as continuous FPS.
-  return timings(gaps)
+  return { presented: timings(gaps), firstFeedback: timings(feedback) }
 }
 
 const scratch = await createTestScratch('win-refresh-')
@@ -117,17 +126,19 @@ try {
     .map(el => el.dataset.gpuAdapter).filter(Boolean))])
   assert.ok(adapters.length && adapters.every(a => !/software|swiftshader|warp/i.test(a)))
   if (!keepModifier) await page.keyboard.up('Control')
+  await page.evaluate(() => window.addEventListener('wheel', () => performance.mark('FutureoxWheel'),
+    { passive: true, capture: true }))
   await app.evaluate(({ contentTracing }) => contentTracing.startRecording({
-    included_categories: ['viz', 'benchmark'], record_mode: 'record-continuously', trace_buffer_size_in_kb: 12288,
+    included_categories: ['viz', 'benchmark', 'blink.user_timing'], record_mode: 'record-continuously', trace_buffer_size_in_kb: 12288,
   }))
-  const { elapsed, presented, sameGpuProcess } = await withContinuousGpu(app, async () => {
+  const { elapsed, presented, firstFeedback, sameGpuProcess } = await withContinuousGpu(app, async () => {
     const elapsed = []
     for (let i = 0; i < 24; i++) elapsed.push(await wheel(Math.floor(i / 4) % 2 ? 34 : -34))
-    return { elapsed, presented: await measurePresentation(app, scratch.root) }
+    return { elapsed, ...await measurePresentation(app, scratch.root) }
   })
   if (keepModifier) await page.keyboard.up('Control')
   assert.equal(errors, 0)
-  console.log(JSON.stringify({ preference, keepModifier, adapters, display, host, sameGpuProcess, exact: timings(elapsed), presented }))
+  console.log(JSON.stringify({ preference, keepModifier, adapters, display, host, sameGpuProcess, exact: timings(elapsed), presented, firstFeedback }))
 } catch (error) {
   priorError = error
   throw error

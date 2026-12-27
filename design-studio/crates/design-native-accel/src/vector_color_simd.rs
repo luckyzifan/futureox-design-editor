@@ -211,6 +211,9 @@ pub fn scalar_f32_straight_rgba8(values: &[f32]) -> Option<Vec<u8>> {
     )
 }
 
+#[cfg(all(windows, any(target_arch = "x86", target_arch = "x86_64")))]
+mod windows_straight;
+
 /// Fused finite check and straight RGBA8 conversion for GPU readback.
 /// Returns `None` when any input value is NaN or infinite.
 #[inline]
@@ -222,25 +225,68 @@ pub fn f32_straight_rgba8(values: &[f32]) -> Option<Vec<u8>> {
             return scalar_f32_straight_rgba8(values);
         }
         let mut out: Vec<u8> = Vec::with_capacity(values.len());
-        // SAFETY: `values` has `values.len()` readable floats and `out` has
-        // `values.len()` spare bytes. The kernel writes exactly that many bytes
-        // when it returns non-zero; on failure the length stays zero.
-        let ok = unsafe {
-            futureox_cpp_simd_f32_straight_rgba8(values.as_ptr(), out.as_mut_ptr(), values.len())
-        };
-        if ok == 0 {
-            return None;
+        #[cfg(windows)]
+        {
+            append_straight_rgba8(values, &mut out)?;
+            return Some(out);
         }
-        // SAFETY: the kernel initialized exactly `values.len()` bytes.
-        unsafe {
-            out.set_len(values.len());
+        #[cfg(not(windows))]
+        {
+            // SAFETY: `values` has `values.len()` readable floats and `out` has
+            // `values.len()` spare bytes. The kernel writes exactly that many bytes
+            // when it returns non-zero; on failure the length stays zero.
+            let ok = unsafe {
+                futureox_cpp_simd_f32_straight_rgba8(
+                    values.as_ptr(),
+                    out.as_mut_ptr(),
+                    values.len(),
+                )
+            };
+            if ok == 0 {
+                return None;
+            }
+            // SAFETY: the kernel initialized exactly `values.len()` bytes.
+            unsafe {
+                out.set_len(values.len());
+            }
+            Some(out)
         }
-        Some(out)
     }
     #[cfg(target_arch = "wasm32")]
     {
         scalar_f32_straight_rgba8(values)
     }
+}
+
+/// Write the final bytes directly into an already reserved Windows readback.
+/// On failure no uninitialized or partially converted bytes become visible.
+#[cfg(windows)]
+pub fn append_straight_rgba8(values: &[f32], out: &mut Vec<u8>) -> Option<()> {
+    let end = out.len().checked_add(values.len())?;
+    out.try_reserve(values.len()).ok()?;
+    let dst = &mut out.spare_capacity_mut()[..values.len()];
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    let used = windows_straight::convert(values, dst)?;
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    let used = 0;
+    if used < values.len() {
+        let tail = &values[used..];
+        // SAFETY: tail and spare capacity have identical lengths. The C++
+        // kernel initializes the full output slice when returning success.
+        if unsafe {
+            futureox_cpp_simd_f32_straight_rgba8(
+                tail.as_ptr(),
+                dst[used..].as_mut_ptr().cast(),
+                tail.len(),
+            )
+        } == 0
+        {
+            return None;
+        }
+    }
+    // SAFETY: the SIMD prefix and any remaining tail are now initialized.
+    unsafe { out.set_len(end) };
+    Some(())
 }
 
 /// Scalar reference for batch 2D affine point transform matching `Transform::point` to 0 ULP.
@@ -491,8 +537,8 @@ pub fn premultiplied_srgb8_batch(src_rgba8: &[u8], dst_f32x4: &mut [f32]) {
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 mod wasm_vector_simd {
     use core::arch::wasm32::{
-        f64x2, f64x2_add, f64x2_extract_lane, f64x2_mul, f64x2_splat, i32x4_all_true, i64x2_shuffle,
-        u32x4_lt, u32x4_splat, v128, v128_and, v128_load, v128_store,
+        f64x2, f64x2_add, f64x2_extract_lane, f64x2_mul, f64x2_splat, i32x4_all_true,
+        i64x2_shuffle, u32x4_lt, u32x4_splat, v128, v128_and, v128_load, v128_store,
     };
 
     pub fn f32_all_finite(values: &[f32]) -> bool {

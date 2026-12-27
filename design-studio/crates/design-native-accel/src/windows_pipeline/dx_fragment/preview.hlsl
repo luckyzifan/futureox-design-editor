@@ -1,0 +1,21 @@
+// Same integer half-up rule as preview_q12. All offsets are within the
+// host-validated 16 MiB UAV. Never read or write row padding.
+RWByteAddressBuffer pixels : register(u0);
+cbuffer Bounds : register(b0) { uint width; uint height; uint stride; }
+uint straight(uint c, uint a) {
+    return (min(c, a) * 255u + (a >> 1)) / max(a, 1u);
+}
+[RootSignature("UAV(u0), RootConstants(num32BitConstants=3,b0)")]
+[numthreads(16,16,1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= width || id.y >= height) return;
+    uint offset = id.y * stride + id.x * 4u;
+    uint p = pixels.Load(offset);
+    uint a = p >> 24;
+    if (a != 255u) {
+        uint r = straight(p & 255u, a);
+        uint g = straight((p >> 8) & 255u, a);
+        uint b = straight((p >> 16) & 255u, a);
+        pixels.Store(offset, r | (g << 8) | (b << 16) | (a << 24));
+    }
+}

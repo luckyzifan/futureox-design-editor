@@ -11,11 +11,12 @@ pub(super) fn validate(shader: &str) {
 }
 
 #[test]
-fn fxc_area_keeps_exact_operations_and_other_backends_keep_their_source() {
+fn dx12_area_shares_only_the_interval_tail_and_keeps_exact_operations() {
     let (_, area, _) = sources(true, Some("fxc"), false).unwrap();
     let (_, dxc, _) = sources(true, Some("dynamic-dxc"), false).unwrap();
     let (_, vk, _) = sources(false, None, false).unwrap();
-    assert_eq!(dxc, crate::dx12_shader::sources().unwrap().area);
+    let original = crate::dx12_shader::sources().unwrap().area;
+    assert_eq!(dxc, area);
     assert_eq!(vk, futureox_design_kernel::gpu::area_shader());
     assert_eq!(area.matches("min(u32(params.values[63].z),").count(), 4);
     let (_, planes) = area.split_once("fn areaPlanesFragment(").unwrap();
@@ -26,9 +27,19 @@ fn fxc_area_keeps_exact_operations_and_other_backends_keep_their_source() {
             .count(),
         1
     );
-    assert!(planes.contains("else{c=vec4<f32>(areaCoverage(pixel));}"));
+    assert!(!planes.contains("areaCoverage("));
+    assert!(planes.contains("else{c=vec4<f32>(intervalCoverage(pixel,header));}"));
+    assert_eq!(area.matches("intervalCoverage(pixel,header)").count(), 2);
+    let (_, interval) = area.split_once("fn intervalCoverage(").unwrap();
     assert!(
-        compact_area(&mut dxc.replace(
+        !take_block(interval.split_once('{').unwrap().1)
+            .unwrap()
+            .0
+            .contains("sampleCoverage")
+    );
+    assert!(compact_area(&mut original.replace("header.x!=2.", "header.x!=3.")).is_err());
+    assert!(
+        compact_area(&mut original.replace(
             "c=sampleCoverage4WithHeader(pixel,header);",
             "c=vec4<f32>(1.);"
         ))
@@ -42,7 +53,7 @@ fn fxc_area_keeps_exact_operations_and_other_backends_keep_their_source() {
     ] {
         assert!(area.contains(operation));
     }
-    assert!(compact_area(&mut dxc.replace("row<8u;", "row<9u;")).is_err());
+    assert!(compact_area(&mut original.replace("row<8u;", "row<9u;")).is_err());
     validate(&area);
 }
 
