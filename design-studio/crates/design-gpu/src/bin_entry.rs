@@ -421,7 +421,41 @@ pub fn launch(argv: impl Iterator<Item = String>) -> Result<(), LaunchError> {
         crate::device::native_surface_budget_bytes(raw.as_ref().map(|v| v.to_str().unwrap_or("")))
             .map_err(LaunchError::Usage)?;
     }
-    run(a).map_err(LaunchError::Failed)
+    let result = run(a);
+    #[cfg(windows)]
+    if let Err(error) = &result
+        && std::env::var("FUTUREOX_WINDOWS_TEST_FAILURE_STAGE").as_deref() == Ok("1")
+    {
+        eprintln!("FUTUREOX_GPU_FAILURE {}", failure_stage(error));
+    }
+    result.map_err(LaunchError::Failed)
+}
+
+#[cfg(any(windows, test))]
+fn failure_stage(error: &str) -> &'static str {
+    for (prefix, stage) in [
+        ("GPU_DEVICE_LOST:", "device"),
+        ("Native GPU initialization", "startup"),
+        ("Native GPU device:", "startup"),
+        ("GPU shader compile budget", "compile"),
+        ("GPU completion:", "completion"),
+        ("GPU mapping callback:", "callback"),
+        ("GPU mapped range:", "mapping"),
+        ("GPU readback:", "mapping"),
+        ("GPU surface budget", "budget"),
+    ] {
+        if error.starts_with(prefix) {
+            return stage;
+        }
+    }
+    "other"
+}
+
+#[test]
+fn windows_failure_tags_never_copy_error_details() {
+    assert_eq!(failure_stage("GPU mapping callback: private"), "callback");
+    assert_eq!(failure_stage("GPU_DEVICE_LOST: private"), "device");
+    assert_eq!(failure_stage("unrecognized\nGPU completion: detail"), "other");
 }
 
 fn run(a: Args) -> Result<(), String> {
@@ -741,7 +775,15 @@ fn start_gpu(backends: Backends) -> Result<Option<PendingGpu>, String> {
     std::thread::Builder::new()
         .name("futureox-gpu-init".into())
         .spawn(move || {
-            let result = poll::block_on(NativeGpu::new_for_render_process(backends));
+            let open = || poll::block_on(NativeGpu::new_for_render_process(backends));
+            #[cfg(windows)]
+            let result = if backends.contains(Backends::VULKAN) {
+                futureox_design_native_accel::windows_adapter::with_vulkan_startup(deadline, open)
+            } else {
+                open()
+            };
+            #[cfg(not(windows))]
+            let result = open();
             let _ = tx.send((std::time::Instant::now(), result));
         })
         .map_err(|error| format!("Could not start GPU initialization: {error}"))?;

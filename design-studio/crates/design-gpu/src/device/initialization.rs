@@ -87,11 +87,19 @@ impl NativeGpu {
             std::env::var_os("FUTUREOX_DX12_COMPILER").is_some(),
         );
         #[cfg(windows)]
-        if try_vulkan && let Some((id, instance)) = automatic_vulkan(gpu_preference) {
+        if try_vulkan && let Some((id, instance, trace)) = automatic_vulkan(gpu_preference) {
             // No DX12 device, compiler or driver state on the successful path.
             if let Some(adapter) = matching_vulkan(&instance, &id).await {
+                let request = trace.as_ref().map(|_| std::time::Instant::now());
                 match create(adapter).await {
-                    Ok(gpu) => return Ok(gpu),
+                    Ok(gpu) => {
+                        if let (Some(trace), Some(request), Some(journal)) =
+                            (trace, request, gpu.compile_journal.as_ref())
+                        {
+                            trace.finish(journal, request);
+                        }
+                        return Ok(gpu);
+                    }
                     Err(_) => {
                         eprintln!("Native Vulkan initialization failed, retrying DX12");
                         try_vulkan = false;
@@ -162,11 +170,53 @@ fn sidecar_cache_enabled(backend: wgpu::Backend, opt_in: impl FnOnce() -> Option
 }
 
 #[cfg(windows)]
-fn automatic_vulkan(preference: super::GpuPreference) -> Option<(Hardware, wgpu::Instance)> {
+struct Startup {
+    start: std::time::Instant,
+    instance: std::time::Instant,
+    enumerate: std::time::Instant,
+    loader: bool,
+}
+
+#[cfg(windows)]
+impl Startup {
+    fn finish(self, journal: &super::PipelineCompileJournal, request: std::time::Instant) {
+        // These values include host work, not hardware timestamp queries.
+        if self.loader {
+            journal.record("vk_loader", self.instance - self.start);
+        }
+        journal.record("vk_instance", self.enumerate - self.instance);
+        journal.record("vk_match", request - self.enumerate);
+        journal.record("vk_device_programs", request.elapsed());
+        journal.arm_first_submit(self.start);
+    }
+}
+
+#[cfg(windows)]
+fn automatic_vulkan(
+    preference: super::GpuPreference,
+) -> Option<(Hardware, wgpu::Instance, Option<Startup>)> {
     let instance = || {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = Backends::VULKAN;
-        wgpu::Instance::new(descriptor)
+        let tracing = std::env::var("FUTUREOX_WINDOWS_STARTUP_TIMINGS").as_deref() == Ok("1")
+            && std::env::var_os("FUTUREOX_PIPELINE_CACHE_DIR")
+                .is_some_and(|p| std::path::Path::new(&p).is_absolute());
+        if !tracing {
+            return (wgpu::Instance::new(descriptor), None);
+        }
+        let start = std::time::Instant::now();
+        let loader = futureox_design_native_accel::windows_adapter::measure_vulkan_loader();
+        let instance = std::time::Instant::now();
+        let vk = wgpu::Instance::new(descriptor);
+        (
+            vk,
+            Some(Startup {
+                start,
+                instance,
+                enumerate: std::time::Instant::now(),
+                loader: loader.is_some(),
+            }),
+        )
     };
     // The independent DXGI identity probe can run while the Vulkan loader
     // starts. Join before selecting an adapter. Preserve the full DX12
@@ -179,13 +229,17 @@ fn automatic_vulkan(preference: super::GpuPreference) -> Option<(Hardware, wgpu:
                 .name("dxgi-preference".into())
                 .spawn_scoped(scope, || lightweight_preference(preference));
             let Ok(probe) = job else {
-                return Some((lightweight_preference(preference)?, instance()));
+                let id = lightweight_preference(preference)?;
+                let (vk, trace) = instance();
+                return Some((id, vk, trace));
             };
-            let vk = instance();
-            Some((probe.join().ok()??, vk))
+            let (vk, trace) = instance();
+            Some((probe.join().ok()??, vk, trace))
         });
     }
-    Some((lightweight_preference(preference)?, instance()))
+    let id = lightweight_preference(preference)?;
+    let (vk, trace) = instance();
+    Some((id, vk, trace))
 }
 
 #[cfg(windows)]

@@ -84,10 +84,10 @@ impl Frame<'_> {
 #[ignore = "private empty cache, FXC sidecar and real Windows DX12 hardware"]
 async fn native_q12_cache_resolves_and_recovers() {
     use super::super::NativeGpu;
-    assert_eq!(
+    assert!(matches!(
         std::env::var("FUTUREOX_DX12_Q12_PREVIEW").as_deref(),
-        Ok("1")
-    );
+        Ok("1" | "graphics")
+    ));
     let (width, height) = (1025, 257);
     let rect = Rect::new(-3, 11, width, height);
     let input: Vec<_> = (0..width * height)

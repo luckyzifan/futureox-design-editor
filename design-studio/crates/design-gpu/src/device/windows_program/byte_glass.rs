@@ -57,6 +57,7 @@ pub(super) fn specialize(source: &mut String, captured: bool) -> Result<(), &'st
 // upload nine sampler terms at u(63).z. Keep the tap order, and keep the
 // captured FMA distinct from the separately rounded local operations.
 fn compact_fxc(source: &mut String, captured: bool) -> Result<(), &'static str> {
+    super::dx12_material::byte_optics(source, captured)?;
     super::fxc_rounded_ops(source)?;
     super::compact_rounded_vectors(source)?;
     let (from, expression) = if captured {

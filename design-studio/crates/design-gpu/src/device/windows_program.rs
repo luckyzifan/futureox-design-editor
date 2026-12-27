@@ -9,6 +9,8 @@ use std::borrow::Cow;
 mod byte_glass;
 mod dx12_resolve;
 #[cfg(any(windows, test))]
+mod dx12_material;
+#[cfg(any(windows, test))]
 mod fxc_byte;
 #[cfg(windows)]
 mod fxc_linear;
@@ -228,9 +230,39 @@ fn scalar_glass_passes(
         })
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 impl Sources {
-    pub(super) fn for_adapter(mut self, info: &wgpu::AdapterInfo) -> Result<Self, &'static str> {
+    fn specialize_dxc(
+        &mut self,
+        backend: wgpu::Backend,
+        vendor: u32,
+        device_type: wgpu::DeviceType,
+        compiler: Option<&str>,
+    ) -> Result<(), &'static str> {
+        // The measured NVIDIA discrete path can compile this pair in
+        // parallel. Keep the serial Intel program and its cache identity.
+        if backend == wgpu::Backend::Dx12
+            && vendor == 0x10de
+            && device_type == wgpu::DeviceType::DiscreteGpu
+            && matches!(compiler, Some("dynamic-dxc" | "static-dxc"))
+        {
+            compact_ray_pair(self.float.to_mut())?;
+            compact_texture(self.float.to_mut())?;
+            // Preserve each scalar rounding operation while sharing the
+            // wide accumulator and per-lane helpers across the four planes.
+            compact_rounded_vectors(self.float.to_mut())?;
+            compact_backdrop(self.float.to_mut())?;
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub(super) fn for_adapter(
+        mut self,
+        info: &wgpu::AdapterInfo,
+        compiler: Option<&str>,
+    ) -> Result<Self, &'static str> {
+        self.specialize_dxc(info.backend, info.vendor, info.device_type, compiler)?;
         if matches!(info.backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12)
             && info.vendor == 0x8086
             && info.device_type == wgpu::DeviceType::IntegratedGpu
@@ -917,6 +949,12 @@ fn fxc_samples(source: &mut String) -> Result<(), &'static str> {
     source.replace_range(start..end, "");
     let start = source.find("part<6u;").ok_or(INVALID)?;
     source.replace_range(start..start + "part<6u;".len(), "part<min(termCount,6u);");
+    compact_division(source)?;
+    compact_root(source)?;
+    compact_backdrop(source)
+}
+
+fn compact_division(source: &mut String) -> Result<(), &'static str> {
     // FXC unrolls both estimate correction ladders before it falls back to
     // exact division / root search. Use the canonical integer algorithms,
     // keeping the trip counts dynamic (19 limbs and 9 terms on the host).
@@ -935,6 +973,10 @@ fn fxc_samples(source: &mut String) -> Result<(), &'static str> {
         start..start + "for(var bit=22;".len(),
         "for(var bit=i32(u(63).w)+3;",
     );
+    Ok(())
+}
+
+fn compact_root(source: &mut String) -> Result<(), &'static str> {
     let first = source.find("fn materialRoot5(").ok_or(INVALID)?;
     let start = first + source[first..].find('{').ok_or(INVALID)? + 1;
     let (body, _) = take_block(&source[start..])?;
@@ -949,7 +991,7 @@ fn fxc_samples(source: &mut String) -> Result<(), &'static str> {
         start + begin..start + body.len(),
         include_str!("../dx12/fxc-root5.wgsl"),
     );
-    compact_backdrop(source)
+    Ok(())
 }
 
 // The first mode-26 branch is inside the exact float dispatch. The byte
@@ -1023,10 +1065,9 @@ fn prepare_glass_spectrum(u: &mut [f32; 256]) {
     u[96] = weights;
 }
 
-// These substitutions only apply to FXC float programs. Retain the original
-// field decoding, same-ray predicate and exact scalar arithmetic. Include
-// both replacements in the source fingerprint used for pipeline caching.
-fn fxc_materials(source: &mut String) -> Result<(), &'static str> {
+// Use one static sampling site in FXC and the discrete NVIDIA DXC float
+// program. Keep the field decoding and the original scalar arithmetic.
+fn compact_texture(source: &mut String) -> Result<(), &'static str> {
     if !source.contains("const BYTE_SURFACE:bool=false;") {
         return Err(INVALID);
     }
@@ -1043,6 +1084,11 @@ fn fxc_materials(source: &mut String) -> Result<(), &'static str> {
         start..start + body.len(),
         include_str!("../dx12/fxc-texture.wgsl"),
     );
+    Ok(())
+}
+
+fn fxc_materials(source: &mut String) -> Result<(), &'static str> {
+    compact_texture(source)?;
     let glass = source.find("fn analyticGlass(").ok_or(INVALID)?;
     let start = glass + source[glass..].find('{').ok_or(INVALID)? + 1;
     let (body, _) = take_block(&source[start..])?;

@@ -50,6 +50,11 @@ impl WindowsWorkspace {
         if bytes.is_empty() || bytes.len() > 16777216 || !bytes.len().is_multiple_of(4) {
             return Err("Invalid CUDA preview size");
         }
+        // An already admitted stream has no work to do for an entirely
+        // opaque plane. Never bypass the initial device and allocation check.
+        if self.0.is_some() && opaque(&bytes) {
+            return Ok(bytes);
+        }
         let count = (bytes.len() / 4) as u32;
         if self.0.as_ref().is_none_or(|a| a.1 < bytes.len()) {
             self.clear();
@@ -66,6 +71,90 @@ impl WindowsWorkspace {
             return Err("CUDA preview conversion failed");
         }
         Ok(bytes)
+    }
+}
+
+fn opaque(bytes: &[u8]) -> bool {
+    // Windows x64 is little-endian. Include the unaligned final pixel.
+    const ALPHA: u64 = 0xff00_0000_ff00_0000;
+    let (pairs, tail) = bytes.as_chunks::<8>();
+    pairs
+        .iter()
+        .all(|p| u64::from_le_bytes(*p) & ALPHA == ALPHA)
+        && (tail.is_empty() || tail[3] == 255)
+}
+
+#[test]
+fn opaque_includes_every_alpha_and_tail() {
+    for count in 1..=35 {
+        let mut pixels = vec![255; count * 4 + 1];
+        let bytes = &mut pixels[1..];
+        for i in 0..count {
+            bytes[i * 4] = 0;
+            assert!(opaque(bytes));
+            bytes[i * 4 + 3] = 254;
+            assert!(!opaque(bytes));
+            bytes[i * 4 + 3] = 255;
+        }
+    }
+}
+
+#[test]
+#[ignore = "Windows x64 CUDA hardware and AVX2; measure transfers including 4K bands"]
+fn measure_preview_crossover() {
+    use super::{futureox_cpp_simd_preview_q12_rgba8, scalar, windows_avx2};
+    use std::time::Instant;
+    let mut gpu = WindowsWorkspace::default();
+    assert!(super::requested());
+    for (width, height) in [
+        (512, 512),
+        (1280, 720),
+        (1920, 1080),
+        (2560, 1440),
+        (2048, 2048),
+        (3840, 2160),
+    ] {
+        for solid in [false, true] {
+            let n = width * height;
+            let input: Vec<_> = (0..n)
+                .flat_map(|p| {
+                    let mut c = (p as u32).wrapping_mul(0x9e37_79b9).to_le_bytes();
+                    if solid {
+                        c[3] = 255;
+                    }
+                    c
+                })
+                .collect();
+            let mut expected = input.clone();
+            scalar(&mut expected);
+            let mut us = [vec![], vec![], vec![]];
+            for round in 0..13 {
+                for path in 0..3 {
+                    let id = (round + path) % 3;
+                    let mut parts: Vec<_> = input.chunks(16 << 20).map(|s| s.to_vec()).collect();
+                    let start = Instant::now();
+                    for part in &mut parts {
+                        match id {
+                            // SAFETY: complete owned 4-byte pixels.
+                            0 => unsafe {
+                                futureox_cpp_simd_preview_q12_rgba8(
+                                    part.as_mut_ptr(),
+                                    part.len() / 4,
+                                )
+                            },
+                            1 => assert!(windows_avx2::try_resolve(part)),
+                            _ => *part = gpu.convert(std::mem::take(part)).unwrap(),
+                        }
+                    }
+                    if round != 0 {
+                        us[id].push(start.elapsed().as_micros());
+                    }
+                    assert!(parts.iter().flatten().eq(expected.iter()));
+                    assert!(gpu.resident_bytes() <= 16 << 20);
+                }
+            }
+            eprintln!("q12 {width} {height} {solid} {us:?}");
+        }
     }
 }
 
