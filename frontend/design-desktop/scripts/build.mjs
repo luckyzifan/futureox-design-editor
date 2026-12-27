@@ -7,7 +7,7 @@ import { assertStaticMsvcCrtFile } from './pe-imports.mjs'
 import { stageCheckedRenderer } from './renderer-staging.mjs'
 import { renderDiagnosticBuildIdentity } from './render-diagnostic-build.mjs'
 import { runBuildCommandAsync } from './lib/run-command.mjs'
-import { windowsCargoJobs } from './lib/windows-cargo-jobs.mjs'
+import { windowsCargoJobs, windowsNativeJobs } from './lib/windows-cargo-jobs.mjs'
 import { constants } from 'node:fs'
 import { mkdir, writeFile, copyFile, mkdtemp, rename, rm, readdir, stat } from 'node:fs/promises'
 import os from 'node:os'
@@ -141,11 +141,11 @@ const cargoProfileFlags =
       ? ['--profile', 'desktop-dev']
       : []
 const splitJobs = Math.max(2, Math.floor((os.availableParallelism?.() ?? os.cpus().length ?? 4) / 2))
-const runNativeCargo = () => {
+const runNativeCargo = (nativeJobs = windowsJobs?.native) => {
   if (reuseNative || verifiedPgo) return Promise.resolve()
   const baseEnv = nativeBuildEnvironment(profile)
   const env = windowsJobs || (parallelCargo && !baseEnv.CARGO_BUILD_JOBS)
-    ? { ...baseEnv, CARGO_BUILD_JOBS: windowsJobs?.native ?? String(splitJobs) }
+    ? { ...baseEnv, CARGO_BUILD_JOBS: nativeJobs ?? String(splitJobs) }
     : baseEnv
   return runBuildCommandAsync(
     'cargo',
@@ -223,11 +223,13 @@ const buildRendererAfterKernel = () =>
   )
 if (parallelCargo && !reuseNative && !verifiedPgo) {
   // With an isolated WASM target dir, WASM + renderer and native Cargo compile concurrently.
+  const kernel = runBuildCommandAsync(bun, kernelBuildArgs, path.join(core, 'frontend/design-client'), { env: kernelEnv })
   await Promise.all([
-    runBuildCommandAsync(bun, kernelBuildArgs, path.join(core, 'frontend/design-client'), { env: kernelEnv })
-      .then(buildRendererAfterKernel),
+    kernel.then(buildRendererAfterKernel),
     runBuildCommandAsync(bun, ['scripts/bundle-host.mjs', `--out-dir=${output}`], desktop),
-    runNativeCargo(),
+    windowsJobs?.parallel && profile === 'desktop-dev'
+      ? windowsNativeJobs(windowsJobs, kernel).then(runNativeCargo)
+      : runNativeCargo(),
   ])
 } else {
   // Host bundling reads neither the generated bindings nor the Cargo target

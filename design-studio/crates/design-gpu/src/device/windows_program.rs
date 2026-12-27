@@ -9,6 +9,8 @@ use std::borrow::Cow;
 mod byte_glass;
 mod dx12_resolve;
 #[cfg(any(windows, test))]
+mod dx12_material;
+#[cfg(any(windows, test))]
 mod fxc_byte;
 #[cfg(windows)]
 mod fxc_linear;
@@ -342,6 +344,11 @@ pub(super) fn sources(
             fxc_materials(sources.float.to_mut())?;
             #[cfg(any(windows, test))]
             fxc_byte::prepare(sources.byte.to_mut())?;
+        } else if dx12 && matches!(compiler, Some("dynamic-dxc" | "static-dxc")) {
+            // Keep one scalar wide sampler and one clipped texture sample
+            // call site. Retain DXC's original rounding and root routines.
+            compact_ray_pair(sources.float.to_mut())?;
+            compact_texture(sources.float.to_mut())?;
         }
         if dx12 {
             compact_area(&mut area)?;
@@ -753,6 +760,10 @@ fn specialize(source: &str, mode: usize, slot: usize) -> Result<String, &'static
             return Err(INVALID);
         }
         out.replace_range(start..out.len() - device.len(), "");
+        #[cfg(any(windows, test))]
+        if out.contains("fn fxcDeviceFourPass(") {
+            dx12_material::export_step(&mut out)?;
+        }
     }
     if mode == 12 || matches!(slot, NORMAL | POINT_NORMAL | POINT_REPLACE | NORMAL_REPLACE) {
         // Background grid and normal source-over never call a blend mode.
@@ -903,6 +914,12 @@ fn fxc_samples(source: &mut String) -> Result<(), &'static str> {
     source.replace_range(start..end, "");
     let start = source.find("part<6u;").ok_or(INVALID)?;
     source.replace_range(start..start + "part<6u;".len(), "part<min(termCount,6u);");
+    compact_division(source)?;
+    compact_root(source)?;
+    compact_backdrop(source)
+}
+
+fn compact_division(source: &mut String) -> Result<(), &'static str> {
     // FXC unrolls both estimate correction ladders before it falls back to
     // exact division / root search. Use the canonical integer algorithms,
     // keeping the trip counts dynamic (19 limbs and 9 terms on the host).
@@ -921,6 +938,10 @@ fn fxc_samples(source: &mut String) -> Result<(), &'static str> {
         start..start + "for(var bit=22;".len(),
         "for(var bit=i32(u(63).w)+3;",
     );
+    Ok(())
+}
+
+fn compact_root(source: &mut String) -> Result<(), &'static str> {
     let first = source.find("fn materialRoot5(").ok_or(INVALID)?;
     let start = first + source[first..].find('{').ok_or(INVALID)? + 1;
     let (body, _) = take_block(&source[start..])?;
@@ -935,7 +956,7 @@ fn fxc_samples(source: &mut String) -> Result<(), &'static str> {
         start + begin..start + body.len(),
         include_str!("../dx12/fxc-root5.wgsl"),
     );
-    compact_backdrop(source)
+    Ok(())
 }
 
 // The first mode-26 branch is inside the exact float dispatch. The byte
@@ -1012,7 +1033,7 @@ fn prepare_glass_spectrum(u: &mut [f32; 256]) {
 // These substitutions only apply to FXC float programs. Retain the original
 // field decoding, same-ray predicate and exact scalar arithmetic. Include
 // both replacements in the source fingerprint used for pipeline caching.
-fn fxc_materials(source: &mut String) -> Result<(), &'static str> {
+fn compact_texture(source: &mut String) -> Result<(), &'static str> {
     if !source.contains("const BYTE_SURFACE:bool=false;") {
         return Err(INVALID);
     }
@@ -1029,6 +1050,11 @@ fn fxc_materials(source: &mut String) -> Result<(), &'static str> {
         start..start + body.len(),
         include_str!("../dx12/fxc-texture.wgsl"),
     );
+    Ok(())
+}
+
+fn fxc_materials(source: &mut String) -> Result<(), &'static str> {
+    compact_texture(source)?;
     let glass = source.find("fn analyticGlass(").ok_or(INVALID)?;
     let start = glass + source[glass..].find('{').ok_or(INVALID)? + 1;
     let (body, _) = take_block(&source[start..])?;

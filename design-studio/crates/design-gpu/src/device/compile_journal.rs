@@ -12,6 +12,8 @@ const MAX_PIPELINE_JOURNAL_BYTES: usize = 64 * 1024;
 pub(super) struct PipelineCompileJournal {
     path: PathBuf,
     dirty: std::cell::Cell<bool>,
+    #[cfg(windows)]
+    startup: std::cell::Cell<Option<std::time::Instant>>,
     entries: std::cell::RefCell<std::collections::BTreeMap<String, u64>>,
 }
 
@@ -21,6 +23,8 @@ impl PipelineCompileJournal {
         Self {
             path,
             dirty: std::cell::Cell::new(false),
+            #[cfg(windows)]
+            startup: Default::default(),
             entries: std::cell::RefCell::new(entries),
         }
     }
@@ -36,6 +40,19 @@ impl PipelineCompileJournal {
         // batches the timing journal once per frame and on device shutdown.
         if !cfg!(windows) {
             self.persist();
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn arm_first_submit(&self, start: std::time::Instant) {
+        self.startup.set(Some(start));
+    }
+
+    #[cfg(windows)]
+    pub(super) fn first_submit(&self, compile: Duration) {
+        if let Some(start) = self.startup.take() {
+            self.record("vk_first_submit", start.elapsed());
+            self.record("vk_lazy_before_submit", compile);
         }
     }
 

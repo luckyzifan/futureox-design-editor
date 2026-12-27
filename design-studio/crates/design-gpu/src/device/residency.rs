@@ -2,6 +2,8 @@
 //! ceiling for a live surface or change formats, sample counts or readback.
 use super::*;
 #[cfg(windows)]
+mod q12;
+#[cfg(windows)]
 use futureox_design_native_accel::windows_adapter::{BudgetMonitor, Headroom};
 
 #[cfg(any(windows, test))]
@@ -60,6 +62,7 @@ struct State {
 
 #[cfg(windows)]
 pub(super) struct Residency {
+    preview_pipeline: std::cell::OnceCell<wgpu::ComputePipeline>,
     pub(super) nvidia_discrete: bool,
     monitor: BudgetMonitor,
     state: std::cell::Cell<State>,
@@ -76,6 +79,7 @@ impl Residency {
                 && info.vendor == 0x10de
                 && info.device_type == wgpu::DeviceType::DiscreteGpu,
             monitor: BudgetMonitor::new(adapter),
+            preview_pipeline: Default::default(),
             state: Default::default(),
             #[cfg(all(feature = "cuda-preview", target_arch = "x86_64"))]
             cuda: Default::default(),

@@ -521,14 +521,16 @@ fn fxc_spectrum_matches_separately_rounded_binary32_taps() {
 
 #[test]
 fn windows_shaders_validate_for_both_compilers_and_byte_and_float_surfaces() {
-    for compiler in ["fxc", "dynamic-dxc"] {
+    let (other,_,_)=sources(false,None,false).unwrap();
+    assert!(!other.float.contains("let lane=select(channel,3u,i==1u);"));
+    for compiler in ["fxc", "dynamic-dxc","static-dxc"] {
         let (programs, area, filter) = sources(true, Some(compiler), false).unwrap();
-        assert_eq!(
-            programs
-                .float
-                .contains("let lane=select(channel,3u,i==1u);"),
-            compiler == "fxc",
-        );
+        assert!(programs.float.contains("let lane=select(channel,3u,i==1u);"));
+        let specialized=specialize(&programs.float,8,EXACT_TEXTURE_NORMAL).unwrap();
+        let compact=reachable::paint_source(&specialized).unwrap();
+        assert_eq!(compact.matches("materialSample(").count(),2);
+        assert_eq!(compact.matches("materialRoot5(").count(),2);
+        assert_eq!(programs.float.contains("fn fxcExactGlass("),compiler=="fxc");
         validate(&area);
         validate(&filter);
         let float = programs.float.replace("\r\n", "\n").replace('\n', "\r\n");

@@ -16,6 +16,7 @@ $start.UseShellExecute = $false
 $start.CreateNoWindow = $true
 $start.RedirectStandardOutput = $true
 $start.RedirectStandardError = $true
+$start.EnvironmentVariables['FUTUREOX_WINDOWS_TEST_FAILURE_STAGE'] = '1'
 $timer = [System.Diagnostics.Stopwatch]::StartNew()
 $child = [System.Diagnostics.Process]::Start($start)
 try {
@@ -44,9 +45,16 @@ try {
     if ($status -eq 'ok') {
         [System.IO.File]::WriteAllText((Join-Path $PWD 'report.json'), $report.GetAwaiter().GetResult())
     }
-    $null = $errors.GetAwaiter().GetResult()
-    @{ status = $status; elapsedMs = $timer.ElapsedMilliseconds; peakBytes = $peak; dxcLoaded = $loaded } |
-        ConvertTo-Json -Compress
+    $stderr = $errors.GetAwaiter().GetResult()
+    $stats = @{ status = $status; elapsedMs = $timer.ElapsedMilliseconds; peakBytes = $peak; dxcLoaded = $loaded }
+    if ($status -ne 'ok') {
+        $stats.exitCode = $child.ExitCode
+        $stats.stage = 'unknown'
+        if ($stderr -cmatch '(?m)^FUTUREOX_GPU_FAILURE (device|startup|compile|completion|callback|mapping|budget|other)\r?$') {
+            $stats.stage = $Matches[1]
+        }
+    }
+    $stats | ConvertTo-Json -Compress
 } finally {
     if (!$child.HasExited) {
         $child.Kill()

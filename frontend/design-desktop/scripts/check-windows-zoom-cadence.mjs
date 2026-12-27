@@ -10,12 +10,16 @@ import { electronAppDirectory, electronLaunchArgs } from './lib/electron-app-pat
 import { assertNativeZoomFrame, describeAcceptedZoomFrame, waitForNativeZoomFrame } from './lib/high-zoom-contract.mjs'
 import { nativeEnvironment } from './lib/windows-native-gpu.mjs'
 import { withContinuousGpu } from './lib/windows-gpu-continuity.mjs'
+import { activeWindows, samplePower } from './lib/windows-zoom-samples.mjs'
 
 const desktop = electronAppDirectory(import.meta.url)
 const electron = createRequire(path.join(desktop, 'package.json'))('electron')
 const { _electron } = createRequire(path.resolve(desktop, '../design-client/package.json'))('@playwright/test')
 const preference = process.env.FUTUREOX_TEST_GPU_PREFERENCE
 const keepModifier = process.env.FUTUREOX_TEST_HOLD_CTRL === '1'
+const burst = process.argv.includes('--continuous')
+const groups = 16
+if (burst) assert.ok(keepModifier, 'Continuous test requires held Ctrl')
 assert.equal(process.platform, 'win32')
 assert.ok(['discrete', 'integrated'].includes(preference))
 await assertCurrentDesktopBuild(desktop)
@@ -38,6 +42,14 @@ async function measurePresentation(app, root) {
   const times = [...new Set(frames.map(e => e.ts))].sort((a, b) => a - b)
   const gaps = times.slice(1).map((ts, i) => (ts - times[i]) / 1000)
   const wheels = events.filter(e => e.name === 'FutureoxWheel' && e.ph === 'I').map(e => e.ts).sort((a,b) => a-b)
+  if (burst) {
+    const marks = name => events.filter(e => e.name === name && e.ph === 'I').map(e => e.ts).sort((a,b) => a-b)
+    const starts = marks('WindowsZoomStart')
+    assert.equal(starts.length, groups)
+    const active = activeWindows(times, wheels, starts, marks('WindowsZoomEnd'))
+    return { presented: timings(active.gaps), finalWheelFeedback: timings(active.feedback),
+      dense: active.dense, delivered: active.delivered, groups }
+  }
   assert.equal(wheels.length, 24)
   // Same trace clock. The first Viz feedback after delivery can belong
   // to an already queued frame. It does not prove which pixels changed.
@@ -99,10 +111,21 @@ try {
   assertNativeZoomFrame(initial.current)
   let previous = Number(initial.current.presentation.find(f => f.presentationReady === 'true').cameraZoom)
   await page.mouse.move(x, y)
-  async function wheel(delta, hold = keepModifier) {
+  async function wheel(delta, hold = keepModifier, continuous = false) {
+    if (continuous) await page.evaluate(() => performance.mark('WindowsZoomStart'))
     const start = performance.now()
     if (!hold) await page.keyboard.down('Control')
-    try { await page.mouse.wheel(0, delta) } finally {
+    try {
+      if (continuous) {
+        const pending = []
+        for (let i = 0; i < 24; i++) {
+          pending.push(page.mouse.wheel(0, delta))
+          await new Promise(resolve => setTimeout(resolve, 5))
+        }
+        await Promise.all(pending)
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+      } else await page.mouse.wheel(0, delta)
+    } finally {
       if (!hold) await page.keyboard.up('Control')
     }
     const changed = await page.waitForFunction(pr => Array.from(document.querySelectorAll('.kernel-presentation'))
@@ -115,7 +138,9 @@ try {
     assertNativeZoomFrame(current, check)
     const detail = describeAcceptedZoomFrame(current)
     assert.ok(detail.presentationBackend === 'gpu' && detail.fallbackPhase === 'none' && !detail.fallbackReason)
-    return Math.round(performance.now() - start)
+    const elapsed = Math.round(performance.now() - start)
+    if (continuous) await page.evaluate(() => performance.mark('WindowsZoomEnd'))
+    return elapsed
   }
   // The release fast path may remove the tile diagnostics immediately.
   // Use the same held warm-up for both trials and verify its adapter
@@ -131,14 +156,24 @@ try {
   await app.evaluate(({ contentTracing }) => contentTracing.startRecording({
     included_categories: ['viz', 'benchmark', 'blink.user_timing'], record_mode: 'record-continuously', trace_buffer_size_in_kb: 12288,
   }))
-  const { elapsed, presented, firstFeedback, sameGpuProcess } = await withContinuousGpu(app, async () => {
+  const { elapsed, ...observations } = await withContinuousGpu(app, async () => {
     const elapsed = []
-    for (let i = 0; i < 24; i++) elapsed.push(await wheel(Math.floor(i / 4) % 2 ? 34 : -34))
-    return { elapsed, ...await measurePresentation(app, scratch.root) }
+    const stop = process.argv.includes('--power') ? samplePower(preference === 'discrete') : undefined
+    let power
+    try {
+      if (burst) {
+        for (let i = 0; i < groups; i++) elapsed.push(await wheel(i % 2 ? 5 : -5, true, true))
+      } else {
+        for (let i = 0; i < 24; i++) elapsed.push(await wheel(Math.floor(i / 4) % 2 ? 34 : -34))
+      }
+    } finally {
+      power = await stop?.()
+    }
+    return { elapsed, power, ...await measurePresentation(app, scratch.root) }
   })
   if (keepModifier) await page.keyboard.up('Control')
   assert.equal(errors, 0)
-  console.log(JSON.stringify({ preference, keepModifier, adapters, display, host, sameGpuProcess, exact: timings(elapsed), presented, firstFeedback }))
+  console.log(JSON.stringify({ preference, keepModifier, adapters, display, host, exact: timings(elapsed), ...observations }))
 } catch (error) {
   priorError = error
   throw error

@@ -5,6 +5,7 @@ use futureox_design_kernel::{
 };
 use serde::Serialize;
 mod compile_journal;
+mod map_completion;
 mod area_variants;
 use compile_journal::{PipelineCompileJournal, pipeline_cache_filename};
 use std::{
@@ -1311,9 +1312,7 @@ impl NativeGpu {
                 timeout: Some(Duration::from_secs(10)),
             })
             .map_err(|e| format!("GPU completion: {e}"))?;
-        rx.recv_timeout(Duration::from_secs(1))
-            .map_err(|e| format!("GPU mapping callback: {e}"))?
-            .map_err(|e| format!("GPU readback: {e}"))?;
+        map_completion::wait(&self.device, &rx, Duration::from_secs(1))?;
         let view = buffer
             .get_mapped_range(0..batch.logical_bytes)
             .map_err(|e| format!("GPU mapped range: {e}"))?;
@@ -2653,10 +2652,11 @@ impl<'a> Frame<'a> {
                 .instance_upload_bytes
                 .set(self.gpu.instance_upload_bytes.get() + uploaded);
         }
-        let submission = self
-            .gpu
-            .queue
-            .submit([self.encoder.take().unwrap().finish()]);
+        let submission = self.gpu.queue.submit([self.encoder.take().unwrap().finish()]);
+        #[cfg(windows)]
+        if let Some(journal) = &self.gpu.compile_journal {
+            journal.first_submit(self.gpu.frame_compile_elapsed.get());
+        }
         self.submissions += 1;
         self.encoder = Some(self.gpu.device.create_command_encoder(&Default::default()));
         self.uniforms.clear();
@@ -3520,13 +3520,8 @@ impl<'a> Frame<'a> {
                     timeout: Some(deadline.saturating_duration_since(Instant::now())),
                 })
                 .map_err(|e| format!("GPU completion: {e}"))?;
-            rx.recv_timeout(
-                deadline
-                    .saturating_duration_since(Instant::now())
-                    .min(Duration::from_secs(1)),
-            )
-            .map_err(|e| format!("GPU mapping callback: {e}"))?
-            .map_err(|e| format!("GPU readback: {e}"))?;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            map_completion::wait(&self.gpu.device, &rx, remaining.min(Duration::from_secs(1)))?;
             let mapped = buffer
                 .get_mapped_range(0..band_bytes)
                 .map_err(|e| format!("GPU mapped range: {e}"))?;
@@ -3695,22 +3690,7 @@ impl<'a> Frame<'a> {
             })
             .map_err(|e| format!("GPU completion: {e}"));
         let consumed = waited.and_then(|_| {
-            let mut received = receiver.recv_timeout(window().min(Duration::from_secs(1)));
-            if received.is_err() {
-                // A backend may defer this submission's mapping callbacks
-                // under a targeted wait; drain the queue once and retry.
-                self.gpu
-                    .device
-                    .poll(wgpu::PollType::Wait {
-                        submission_index: None,
-                        timeout: Some(window()),
-                    })
-                    .map_err(|e| format!("GPU completion: {e}"))?;
-                received = receiver.recv_timeout(window().min(Duration::from_secs(1)));
-            }
-            received
-                .map_err(|e| format!("GPU mapping callback: {e}"))?
-                .map_err(|e| format!("GPU readback: {e}"))?;
+            map_completion::after_targeted_wait(&self.gpu.device, &receiver, deadline)?;
             let mapped = buffer
                 .get_mapped_range(0..band_bytes)
                 .map_err(|e| format!("GPU mapped range: {e}"))?;
