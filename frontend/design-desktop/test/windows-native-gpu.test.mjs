@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import test from 'node:test'
 import { backends, nativeEnvironment, verifyFrame, verifyProcess } from '../scripts/lib/windows-native-gpu.mjs'
 import { withContinuousGpu } from '../scripts/lib/windows-gpu-continuity.mjs'
@@ -6,10 +7,12 @@ import { withContinuousGpu } from '../scripts/lib/windows-gpu-continuity.mjs'
 test('GPU continuity rejects replacement, PID reuse and missing process data without publishing identifiers', async () => {
   const original = { type: 'GPU', pid: 12, creationTime: 10 }
   for (const next of [[original], [], [original, original], [{ ...original, pid: 13 }],
-    [{ ...original, creationTime: 20 }], [{ ...original, creationTime: undefined }]]) {
+    [{ ...original, creationTime: 20 }], [{ ...original, creationTime: undefined }], [{ ...original, pid: undefined }]]) {
     let metrics = [original], disposed = false
     const app = { evaluateHandle(factory) {
-      const check = factory({ app: { getAppMetrics: () => [...metrics, { type: 'Browser' }] } })
+      const check = factory({ app: Object.assign(new EventEmitter(), {
+        getAppMetrics: () => [...metrics, { type: 'Browser' }],
+      }) })
       return { evaluate: fn => fn(check), dispose: () => { disposed = true } }
     } }
     const result = withContinuousGpu(app, () => { metrics = next; return { ok: true } })
@@ -18,6 +21,28 @@ test('GPU continuity rejects replacement, PID reuse and missing process data wit
     else await assert.rejects(result, /lost its original GPU process/)
     assert.ok(disposed)
   }
+})
+
+test('GPU exits during a Windows check are classified even with unchanged metrics and cleanup on failure', async () => {
+  const host = Object.assign(new EventEmitter(), {
+    getAppMetrics: () => [{ type: 'GPU', pid: 14, creationTime: 10 }],
+  })
+  const app = { evaluateHandle(factory) {
+    const check = factory({ app: host })
+    return { evaluate: fn => fn(check), dispose() {} }
+  } }
+  for (const [reason, expected] of [['crashed', 'crashed'], ['oom', 'oom'], ['private detail', 'unknown']]) {
+    await assert.rejects(withContinuousGpu(app, () => {
+      host.emit('child-process-gone', {}, { type: 'GPU', reason })
+      host.emit('child-process-gone', {}, { type: 'GPU', reason: 'killed' })
+    }), { message: `Windows GPU process exited (${expected})` })
+    assert.equal(host.listenerCount('child-process-gone'), 0)
+  }
+  await assert.rejects(withContinuousGpu(app, () => {
+    host.emit('child-process-gone', {}, { type: 'Utility', reason: 'crashed' })
+    throw Error('check failed')
+  }), /check failed/)
+  assert.equal(host.listenerCount('child-process-gone'), 0)
 })
 
 const [cpu, fxc, vulkan, dxc, auto] = backends

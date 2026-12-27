@@ -18,7 +18,7 @@ function Read-DisplayEvents([datetime] $From, [datetime] $Until) {
     $query = [System.Diagnostics.Eventing.Reader.EventLogQuery]::new(
         'System', [System.Diagnostics.Eventing.Reader.PathType]::LogName, $filter)
     $reader = [System.Diagnostics.Eventing.Reader.EventLogReader]::new($query)
-    $counts = @{ nvidia153 = 0; display4101 = 0 }
+    $counts = @{ nvidia153 = 0; display4101 = 0; offsets = @() }
     try {
         while ($counts.nvidia153 + $counts.display4101 -lt 64) {
             $event = $reader.ReadEvent()
@@ -26,6 +26,12 @@ function Read-DisplayEvents([datetime] $From, [datetime] $Until) {
             try {
                 if ($event.Id -eq 153) { $counts.nvidia153++ }
                 else { $counts.display4101++ }
+                # Keep only relative times and fixed event IDs. Compare to the
+                # per-backend windows and the end of the workload, before drain.
+                $counts.offsets += [pscustomobject]@{
+                    id = $event.Id
+                    offsetMs = [long][math]::Floor(($event.TimeCreated.ToUniversalTime() - $From.ToUniversalTime()).TotalMilliseconds)
+                }
             } finally { $event.Dispose() }
         }
     } finally { $reader.Dispose() }
@@ -51,11 +57,13 @@ try {
             $exitCode = $LASTEXITCODE
         }
         'native' {
-            node "$PSScriptRoot/../scripts/check-windows-native-gpu.mjs" --byte-glass
+            $epoch = ([DateTimeOffset]$start).ToUnixTimeMilliseconds()
+            node "$PSScriptRoot/../scripts/check-windows-native-gpu.mjs" --byte-glass "--window-start=$epoch"
             $exitCode = $LASTEXITCODE
         }
     }
 } finally {
+    $finished = [datetime]::UtcNow
     $env:FUTUREOX_TEST_GPU_PREFERENCE = $priorPreference
     $env:FUTUREOX_TEST_HOLD_CTRL = $priorCtrl
     Start-Sleep -Seconds 2
@@ -64,9 +72,11 @@ try {
     [pscustomobject]@{
         scenario = $Scenario
         elapsedMs = [int]($end - $start).TotalMilliseconds
+        workloadMs = [int]($finished - $start).TotalMilliseconds
         exitCode = $exitCode
         nvidia153 = $events.nvidia153
         display4101 = $events.display4101
+        driverEvents = $events.offsets
     } | ConvertTo-Json -Compress
 }
 if ($exitCode -ne 0) { throw 'Windows acceptance scenario failed' }
