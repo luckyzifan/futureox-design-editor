@@ -1,6 +1,7 @@
 //! Display casing preserves authored text and UTF-16 edit identities. Work and
 //! temporary storage are linear in text length plus the number of style runs.
 use crate::text_types::{TextCase, TextRun};
+use std::collections::BinaryHeap;
 use unicode_segmentation::UnicodeSegmentation;
 
 pub struct DisplayText {
@@ -24,13 +25,31 @@ pub fn display_text(text: &str, case: TextCase, runs: &[TextRun]) -> DisplayText
     starts.reserve(utf16_len);
     ends.reserve(utf16_len + 1);
     let mut source = 0;
-    let mut run = 0;
+    // Collect runs that actually specify a `text_case`, preserving original
+    // index so later overlapping runs override earlier ones even when unsorted
+    // or mixed with runs whose `text_case` is `None`.
+    let mut case_runs: Vec<(usize, usize, usize, TextCase)> = runs
+        .iter()
+        .enumerate()
+        .filter_map(|(order, r)| {
+            let tc = r.text_case?;
+            (r.start < r.end && r.start < utf16_len).then_some((
+                r.start,
+                r.end.min(utf16_len),
+                order,
+                tc,
+            ))
+        })
+        .collect();
+    case_runs.sort_by_key(|&(start, _, order, _)| (start, order));
+    let mut next_case = 0usize;
+    let mut active: BinaryHeap<(usize, usize)> = BinaryHeap::new();
     // Whole-string lowercase retains context-sensitive Greek final sigma. Only
     // build it when a Lower/Title run can actually consume its characters.
     let needs_lower = matches!(case, TextCase::Lower | TextCase::Title)
-        || runs
+        || case_runs
             .iter()
-            .any(|r| matches!(r.text_case, Some(TextCase::Lower | TextCase::Title)));
+            .any(|&(_, _, _, tc)| matches!(tc, TextCase::Lower | TextCase::Title));
     let lower = needs_lower.then(|| text.to_lowercase());
     let mut lowered = lower.as_deref().into_iter().flat_map(str::chars);
     // Title casing follows UAX #29 word boundaries across runs: contractions
@@ -39,18 +58,25 @@ pub fn display_text(text: &str, case: TextCase, runs: &[TextRun]) -> DisplayText
     // case consults word boundaries, so avoid Unicode segmentation unless a
     // Title case can actually be selected.
     let title = case == TextCase::Title
-        || runs.iter().any(|r| r.text_case == Some(TextCase::Title));
+        || case_runs.iter().any(|&(_, _, _, tc)| tc == TextCase::Title);
     {
         let mut process_word = |word: &str| {
             let mut seen_alnum = false;
             for c in word.chars() {
-                while run < runs.len() && runs[run].end <= source {
-                    run += 1;
+                while next_case < case_runs.len() && case_runs[next_case].0 <= source {
+                    active.push((case_runs[next_case].2, next_case));
+                    next_case += 1;
                 }
-                let case = runs
-                    .get(run)
-                    .filter(|r| r.start <= source)
-                    .and_then(|r| r.text_case)
+                while let Some(&(_, idx)) = active.peek() {
+                    if case_runs[idx].1 <= source {
+                        active.pop();
+                    } else {
+                        break;
+                    }
+                }
+                let case = active
+                    .peek()
+                    .map(|&(_, idx)| case_runs[idx].3)
                     .unwrap_or(case);
                 // The per-character lowercase count is the number of characters the
                 // original per-character lowering consumed from the whole-string
@@ -118,17 +144,21 @@ pub fn display_text(text: &str, case: TextCase, runs: &[TextRun]) -> DisplayText
                 if c.is_alphanumeric() {
                     seen_alnum = true;
                 }
-                if remap_runs {
-                    positions[source] = starts.len();
-                }
+                let display_start = starts.len();
+                let char_utf16 = c.len_utf16();
                 for _ in 0..length {
                     starts.push(source);
-                    ends.push(source + c.len_utf16());
+                    ends.push(source + char_utf16);
                 }
-                source += c.len_utf16();
+                let next_source = source + char_utf16;
+                let display_end = starts.len();
                 if remap_runs {
-                    positions[source] = starts.len();
+                    positions[source] = display_start;
+                    for slot in &mut positions[source + 1..=next_source] {
+                        *slot = display_end;
+                    }
                 }
+                source = next_source;
             }
         };
         if title {
@@ -144,8 +174,10 @@ pub fn display_text(text: &str, case: TextCase, runs: &[TextRun]) -> DisplayText
         runs.iter()
             .map(|r| {
                 let mut r = r.clone();
-                r.start = positions[r.start];
-                r.end = positions[r.end];
+                let start = positions[r.start.min(utf16_len)];
+                let end = positions[r.end.min(utf16_len)].max(start);
+                r.start = start;
+                r.end = end;
                 r
             })
             .collect()
@@ -168,21 +200,20 @@ mod tests {
         case: TextCase,
         runs: &[TextRun],
     ) -> (String, Vec<TextRun>, Vec<usize>, Vec<usize>) {
+        let utf16_len = text.encode_utf16().count();
         let mut output = String::new();
-        let mut positions = vec![0; text.encode_utf16().count() + 1];
+        let mut positions = vec![0; utf16_len + 1];
         let (mut starts, mut ends) = (Vec::new(), vec![0]);
-        let (mut source, mut run) = (0, 0);
+        let mut source = 0;
         let lower = text.to_lowercase();
         let mut lowered = lower.chars();
         for (_, word) in text.split_word_bound_indices() {
             let mut seen_alnum = false;
             for c in word.chars() {
-                while run < runs.len() && runs[run].end <= source {
-                    run += 1;
-                }
                 let case = runs
-                    .get(run)
-                    .filter(|r| r.start <= source)
+                    .iter()
+                    .rev()
+                    .find(|r| r.start <= source && source < r.end && r.text_case.is_some())
                     .and_then(|r| r.text_case)
                     .unwrap_or(case);
                 let lower_piece: String = lowered.by_ref().take(c.to_lowercase().count()).collect();
@@ -199,14 +230,20 @@ mod tests {
                     seen_alnum = true;
                 }
                 let length = displayed.encode_utf16().count();
-                positions[source] = starts.len();
+                let display_start = starts.len();
+                let char_utf16 = c.len_utf16();
                 for _ in 0..length {
                     starts.push(source);
-                    ends.push(source + c.len_utf16());
+                    ends.push(source + char_utf16);
                 }
                 output.push_str(&displayed);
-                source += c.len_utf16();
-                positions[source] = starts.len();
+                let next_source = source + char_utf16;
+                let display_end = starts.len();
+                positions[source] = display_start;
+                for slot in &mut positions[source + 1..=next_source] {
+                    *slot = display_end;
+                }
+                source = next_source;
             }
         }
         starts.push(source);
@@ -214,8 +251,10 @@ mod tests {
             .iter()
             .map(|r| {
                 let mut r = r.clone();
-                r.start = positions[r.start];
-                r.end = positions[r.end];
+                let start = positions[r.start.min(utf16_len)];
+                let end = positions[r.end.min(utf16_len)].max(start);
+                r.start = start;
+                r.end = end;
                 r
             })
             .collect();
@@ -355,5 +394,133 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn issue_8016_out_of_bounds_surrogate_and_overlapping_unsorted_runs() {
+        // 1. Out-of-bounds and inverted TextRuns never panic and clamp cleanly.
+        let oob = display_text(
+            "abc",
+            TextCase::Original,
+            &[
+                TextRun {
+                    start: 1,
+                    end: 10,
+                    text_case: Some(TextCase::Upper),
+                    ..Default::default()
+                },
+                TextRun {
+                    start: 10,
+                    end: 20,
+                    ..Default::default()
+                },
+                TextRun {
+                    start: 3,
+                    end: 1,
+                    ..Default::default()
+                },
+            ],
+        );
+        assert_eq!(oob.text, "aBC");
+        assert_eq!((oob.runs[0].start, oob.runs[0].end), (1, 3));
+        assert_eq!((oob.runs[1].start, oob.runs[1].end), (3, 3));
+        assert_eq!((oob.runs[2].start, oob.runs[2].end), (3, 3));
+
+        let empty = display_text(
+            "",
+            TextCase::Upper,
+            &[TextRun {
+                start: 0,
+                end: 5,
+                ..Default::default()
+            }],
+        );
+        assert_eq!(empty.text, "");
+        assert_eq!((empty.runs[0].start, empty.runs[0].end), (0, 0));
+
+        // 2. Surrogate-pair interior offset (offset 2 in "a😀b") aligns to char boundary, never 0.
+        let surrogate = display_text(
+            "a😀b",
+            TextCase::Original,
+            &[
+                TextRun {
+                    start: 2,
+                    end: 4,
+                    text_case: Some(TextCase::Upper),
+                    ..Default::default()
+                },
+                TextRun {
+                    start: 0,
+                    end: 2,
+                    ..Default::default()
+                },
+            ],
+        );
+        assert_eq!(surrogate.text, "a😀B");
+        assert_eq!((surrogate.runs[0].start, surrogate.runs[0].end), (3, 4));
+        assert_eq!((surrogate.runs[1].start, surrogate.runs[1].end), (0, 3));
+
+        // 3. Outer style-only run (text_case: None) must not shadow inner text_case run.
+        let nested = display_text(
+            "hello",
+            TextCase::Original,
+            &[
+                TextRun {
+                    start: 0,
+                    end: 5,
+                    font_size: Some(24.0),
+                    text_case: None,
+                    ..Default::default()
+                },
+                TextRun {
+                    start: 1,
+                    end: 4,
+                    text_case: Some(TextCase::Upper),
+                    ..Default::default()
+                },
+            ],
+        );
+        assert_eq!(nested.text, "hELLo");
+
+        // 4. Overlapping text_case runs let the later run win, and unsorted runs still apply.
+        let layered = display_text(
+            "AbCdE",
+            TextCase::Original,
+            &[
+                TextRun {
+                    start: 0,
+                    end: 5,
+                    text_case: Some(TextCase::Lower),
+                    ..Default::default()
+                },
+                TextRun {
+                    start: 1,
+                    end: 4,
+                    text_case: Some(TextCase::Upper),
+                    ..Default::default()
+                },
+            ],
+        );
+        assert_eq!(layered.text, "aBCDe");
+
+        let unsorted = display_text(
+            "AbCdE",
+            TextCase::Original,
+            &[
+                TextRun {
+                    start: 2,
+                    end: 5,
+                    text_case: Some(TextCase::Upper),
+                    ..Default::default()
+                },
+                TextRun {
+                    start: 0,
+                    end: 2,
+                    text_case: Some(TextCase::Lower),
+                    ..Default::default()
+                },
+            ],
+        );
+        assert_eq!(unsorted.text, "abCDE");
     }
 }

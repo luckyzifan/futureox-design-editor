@@ -300,6 +300,64 @@ fn parallel_name_table_reads_match_serial_candidates_bytes_and_hot_reuse() {
 }
 
 #[test]
+fn issue_7990_name_keys_of_file_reads_opentype_format_1_fonts() {
+    let dir = std::env::temp_dir().join(format!(
+        "futureox-format1-font-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let utf16be = |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(u16::to_be_bytes).collect() };
+    let entries = vec![
+        (3, 1, 0x0409, ttf_parser::name_id::FAMILY, utf16be("FutureoxSans")),
+        (3, 1, 0x0409, ttf_parser::name_id::SUBFAMILY, utf16be("Regular")),
+    ];
+    let f0_path = dir.join("format0.ttf");
+    let f1_path = dir.join("format1.ttf");
+    let f1_tags_path = dir.join("format1-tags.ttf");
+    std::fs::write(
+        &f0_path,
+        crate::sfnt::tests::build_minimal_ttf_with_name_table(crate::sfnt::tests::build_name_table(
+            0,
+            &entries,
+            &[],
+        )),
+    )
+    .unwrap();
+    std::fs::write(
+        &f1_path,
+        crate::sfnt::tests::build_minimal_ttf_with_name_table(crate::sfnt::tests::build_name_table(
+            1,
+            &entries,
+            &[],
+        )),
+    )
+    .unwrap();
+    std::fs::write(
+        &f1_tags_path,
+        crate::sfnt::tests::build_minimal_ttf_with_name_table(crate::sfnt::tests::build_name_table(
+            1,
+            &entries,
+            &["en-US", "ja-JP"],
+        )),
+    )
+    .unwrap();
+
+    let expected: BTreeSet<String> = ["futureoxsans", "futureoxsansregular"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let counter = AtomicUsize::new(0);
+    assert_eq!(name_keys_of_file(&f0_path, &counter), expected);
+    assert_eq!(name_keys_of_file(&f1_path, &counter), expected);
+    assert_eq!(name_keys_of_file(&f1_tags_path, &counter), expected);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 #[ignore = "manual host font index benchmark"]
 fn name_table_parallel_cold_and_hot_abba_benchmark() {
     let names = wanted_names();

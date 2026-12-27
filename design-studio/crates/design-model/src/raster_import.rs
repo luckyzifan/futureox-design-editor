@@ -40,7 +40,11 @@ pub fn declared_kind(uri: &str) -> Option<RasterKind> {
     EMBEDDED_IMAGE_PREFIXES
         .iter()
         .zip(KINDS)
-        .find(|(prefix, _)| uri.starts_with(**prefix))
+        .find(|(prefix, _)| {
+            uri.as_bytes()
+                .get(..prefix.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+        })
         .map(|(_, kind)| kind)
 }
 
@@ -152,13 +156,46 @@ fn is_webp(bytes: &[u8]) -> bool {
     bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP"
 }
 
+fn is_hevc_heif_brand(brand: &[u8]) -> bool {
+    matches!(
+        brand,
+        b"heic"
+            | b"heix"
+            | b"hevc"
+            | b"hevx"
+            | b"heim"
+            | b"heis"
+            | b"hevm"
+            | b"hevs"
+            | b"heif"
+    )
+}
+
+fn is_generic_heif_brand(brand: &[u8]) -> bool {
+    matches!(brand, b"mif1" | b"msf1" | b"miaf")
+}
+
+fn is_avif_brand(brand: &[u8]) -> bool {
+    matches!(brand, b"avif" | b"avis")
+}
+
 fn is_heic(bytes: &[u8]) -> bool {
-    bytes.len() >= 12
-        && &bytes[4..8] == b"ftyp"
-        && matches!(
-            &bytes[8..12],
-            b"heic" | b"heif" | b"heix" | b"mif1" | b"msf1" | b"miaf"
-        )
+    if bytes.len() < 16 || &bytes[4..8] != b"ftyp" {
+        return false;
+    }
+    let box_size = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+    if box_size < 16 || box_size > bytes.len() || !box_size.is_multiple_of(4) {
+        return false;
+    }
+    let major = &bytes[8..12];
+    let compat = &bytes[16..box_size];
+    if is_avif_brand(major) || compat.chunks_exact(4).any(is_avif_brand) {
+        return false;
+    }
+    if is_hevc_heif_brand(major) {
+        return true;
+    }
+    is_generic_heif_brand(major) && compat.chunks_exact(4).any(is_hevc_heif_brand)
 }
 
 fn is_gif(bytes: &[u8]) -> bool {
@@ -183,20 +220,12 @@ pub struct TiffPageHeader {
     pub next_ifd_field_offset: usize,
 }
 
-/// Walk every classic TIFF IFD without allocating pixel buffers.
-/// Rejects BigTIFF, cyclic IFDs, oversized directories, and invalid orientation tags.
-pub fn tiff_pages(bytes: &[u8]) -> Result<Vec<TiffPageHeader>, String> {
-    if is_bigtiff(bytes) {
-        return Err("BigTIFF is not a supported single-page TIFF".into());
-    }
-    if !is_classic_tiff(bytes) {
-        return Err("TIFF bytes do not match the declared image type".into());
-    }
-    let endian = if bytes.starts_with(b"II*\x00") {
-        Endian::Little
-    } else {
-        Endian::Big
-    };
+fn parse_tiff_ifd(
+    bytes: &[u8],
+    endian: Endian,
+    offset: usize,
+    index: usize,
+) -> Result<(TiffPageHeader, usize), String> {
     let u16_at = |at: usize| -> Result<u16, String> {
         endian
             .u16(bytes, at)
@@ -219,7 +248,79 @@ pub fn tiff_pages(bytes: &[u8]) -> Result<Vec<TiffPageHeader>, String> {
             _ => Err("Invalid TIFF dimension type".into()),
         }
     };
-    let mut offset = u32_at(4)? as usize;
+    let count = usize::from(u16_at(offset)?);
+    if count > 1024 {
+        return Err("TIFF directory is not a supported single page".into());
+    }
+    let entries = offset
+        .checked_add(2)
+        .and_then(|start| start.checked_add(count.checked_mul(12)?))
+        .ok_or("Truncated TIFF directory")?;
+    let next = u32_at(entries)? as usize;
+    let mut width: Option<u32> = None;
+    let mut height: Option<u32> = None;
+    let mut orientation = None;
+    for entry_index in 0..count {
+        let at = offset + 2 + entry_index * 12;
+        match u16_at(at)? {
+            256 => width = Some(read_dim(at)?),
+            257 => height = Some(read_dim(at)?),
+            274 => {
+                use futureox_design_foundation::tiff;
+                tiff::validate_orientation_type(u16_at(at + 2)?, u32_at(at + 4)?)
+                    .map_err(|e| e.message("TIFF"))?;
+                tiff::record_orientation_value(u16_at(at + 8)?, &mut orientation)
+                    .map_err(|e| e.message("TIFF"))?;
+            }
+            _ => {}
+        }
+    }
+    let (Some(raw_w), Some(raw_h)) = (width, height) else {
+        return Err("TIFF page is missing image dimensions".into());
+    };
+    if raw_w == 0 || raw_h == 0 {
+        return Err("TIFF page has zero dimensions".into());
+    }
+    let resolved_orientation = orientation
+        .and_then(Orientation::from_exif)
+        .unwrap_or(Orientation::NoTransforms);
+    let (w, h) = match resolved_orientation {
+        Orientation::Rotate90
+        | Orientation::Rotate270
+        | Orientation::Rotate90FlipH
+        | Orientation::Rotate270FlipH => (raw_h, raw_w),
+        _ => (raw_w, raw_h),
+    };
+    Ok((
+        TiffPageHeader {
+            index,
+            width: w,
+            height: h,
+            orientation: resolved_orientation,
+            ifd_offset: offset,
+            next_ifd_field_offset: entries,
+        },
+        next,
+    ))
+}
+
+/// Walk every classic TIFF IFD without allocating pixel buffers.
+/// Rejects BigTIFF, cyclic IFDs, oversized directories, and invalid orientation tags.
+pub fn tiff_pages(bytes: &[u8]) -> Result<Vec<TiffPageHeader>, String> {
+    if is_bigtiff(bytes) {
+        return Err("BigTIFF is not a supported single-page TIFF".into());
+    }
+    if !is_classic_tiff(bytes) {
+        return Err("TIFF bytes do not match the declared image type".into());
+    }
+    let endian = if bytes.starts_with(b"II*\x00") {
+        Endian::Little
+    } else {
+        Endian::Big
+    };
+    let mut offset = endian
+        .u32(bytes, 4)
+        .ok_or_else(|| "Truncated TIFF directory".to_string())? as usize;
     if offset < 8 {
         return Err("TIFF image has no readable page".into());
     }
@@ -238,57 +339,8 @@ pub fn tiff_pages(bytes: &[u8]) -> Result<Vec<TiffPageHeader>, String> {
         if offset < 8 || !visited.insert(offset) {
             return Err("Invalid or cyclic TIFF directory offset".into());
         }
-        let count = usize::from(u16_at(offset)?);
-        if count > 1024 {
-            return Err("TIFF directory is not a supported single page".into());
-        }
-        let entries = offset
-            .checked_add(2)
-            .and_then(|start| start.checked_add(count.checked_mul(12)?))
-            .ok_or("Truncated TIFF directory")?;
-        let next = u32_at(entries)? as usize;
-        let mut width: Option<u32> = None;
-        let mut height: Option<u32> = None;
-        let mut orientation = None;
-        for index in 0..count {
-            let at = offset + 2 + index * 12;
-            match u16_at(at)? {
-                256 => width = Some(read_dim(at)?),
-                257 => height = Some(read_dim(at)?),
-                274 => {
-                    use futureox_design_foundation::tiff;
-                    tiff::validate_orientation_type(u16_at(at + 2)?, u32_at(at + 4)?)
-                        .map_err(|e| e.message("TIFF"))?;
-                    tiff::record_orientation_value(u16_at(at + 8)?, &mut orientation)
-                        .map_err(|e| e.message("TIFF"))?;
-                }
-                _ => {}
-            }
-        }
-        let (Some(raw_w), Some(raw_h)) = (width, height) else {
-            return Err("TIFF page is missing image dimensions".into());
-        };
-        if raw_w == 0 || raw_h == 0 {
-            return Err("TIFF page has zero dimensions".into());
-        }
-        let resolved_orientation = orientation
-            .and_then(Orientation::from_exif)
-            .unwrap_or(Orientation::NoTransforms);
-        let (w, h) = match resolved_orientation {
-            Orientation::Rotate90
-            | Orientation::Rotate270
-            | Orientation::Rotate90FlipH
-            | Orientation::Rotate270FlipH => (raw_h, raw_w),
-            _ => (raw_w, raw_h),
-        };
-        pages.push(TiffPageHeader {
-            index: pages.len(),
-            width: w,
-            height: h,
-            orientation: resolved_orientation,
-            ifd_offset: offset,
-            next_ifd_field_offset: entries,
-        });
+        let (page, next) = parse_tiff_ifd(bytes, endian, offset, pages.len())?;
+        pages.push(page);
         offset = next;
     }
     if pages.is_empty() {
@@ -330,9 +382,13 @@ pub fn extract_tiff_single_page_bytes(
     Ok((out, page))
 }
 
-/// Walk only the primary IFD. A non-zero next-IFD pointer is a further page
+/// Walk only the primary IFD, enforcing the same dimension and orientation
+/// checks as [`tiff_pages`]. A non-zero next-IFD pointer is a further page
 /// and is rejected before any pixel buffer is allocated.
 pub fn tiff_single_page(bytes: &[u8]) -> Result<Orientation, String> {
+    if is_bigtiff(bytes) {
+        return Err("BigTIFF is not a supported single-page TIFF".into());
+    }
     if !is_classic_tiff(bytes) {
         return Err("TIFF bytes do not match the declared image type".into());
     }
@@ -341,47 +397,17 @@ pub fn tiff_single_page(bytes: &[u8]) -> Result<Orientation, String> {
     } else {
         Endian::Big
     };
-    let u16_at = |at: usize| -> Result<u16, String> {
-        endian
-            .u16(bytes, at)
-            .ok_or_else(|| "Truncated TIFF directory".into())
-    };
-    let u32_at = |at: usize| -> Result<u32, String> {
-        endian
-            .u32(bytes, at)
-            .ok_or_else(|| "Truncated TIFF directory".into())
-    };
-    let offset = u32_at(4)? as usize;
+    let offset = endian
+        .u32(bytes, 4)
+        .ok_or_else(|| "Truncated TIFF directory".to_string())? as usize;
     if offset < 8 {
         return Err("TIFF image has no readable page".into());
     }
-    let count = usize::from(u16_at(offset)?);
-    if count > 1024 {
-        return Err("TIFF directory is not a supported single page".into());
-    }
-    let entries = offset
-        .checked_add(2)
-        .and_then(|start| start.checked_add(count.checked_mul(12)?))
-        .ok_or("Truncated TIFF directory")?;
-    let next = u32_at(entries)?;
+    let (page, next) = parse_tiff_ifd(bytes, endian, offset, 0)?;
     if next != 0 {
         return Err("Multi-page TIFF is not imported; only a single page is supported".into());
     }
-    let mut orientation = None;
-    for index in 0..count {
-        let at = offset + 2 + index * 12;
-        if u16_at(at)? != 274 {
-            continue;
-        }
-        use futureox_design_foundation::tiff;
-        tiff::validate_orientation_type(u16_at(at + 2)?, u32_at(at + 4)?)
-            .map_err(|e| e.message("TIFF"))?;
-        tiff::record_orientation_value(u16_at(at + 8)?, &mut orientation)
-            .map_err(|e| e.message("TIFF"))?;
-    }
-    Ok(orientation
-        .and_then(Orientation::from_exif)
-        .unwrap_or(Orientation::NoTransforms))
+    Ok(page.orientation)
 }
 
 #[cfg(test)]
@@ -417,5 +443,96 @@ mod tests {
         assert!(admit_declared_bytes(RasterKind::Webp, b"\x00\x00\x00").is_ok());
         assert!(admit_declared_bytes(RasterKind::Gif, b"\x00\x00\x00").is_err());
         assert!(admit_declared_bytes(RasterKind::Tiff, b"\x00\x00\x00").is_err());
+    }
+
+    #[test]
+    fn issue_8016_case_insensitive_data_uri_avif_exclusion_and_tiff_dimensions() {
+        // 1. RFC 2397 ASCII case-insensitive data URI prefix detection.
+        assert_eq!(
+            declared_kind("DATA:IMAGE/PNG;base64,iVBORw0KGgo="),
+            Some(RasterKind::Png)
+        );
+        assert_eq!(
+            declared_kind("data:image/PNG;base64,iVBORw0KGgo="),
+            Some(RasterKind::Png)
+        );
+        assert_eq!(
+            declared_kind("Data:Image/Jpeg;BASE64,/9j/"),
+            Some(RasterKind::Jpeg)
+        );
+        assert_eq!(
+            declared_kind("DATA:IMAGE/HEIC;BASE64,AAAA"),
+            Some(RasterKind::Heic)
+        );
+        assert!(has_embedded_image_prefix("DATA:IMAGE/WEBP;BASE64,UklGRg=="));
+        assert!(!has_embedded_image_prefix("DATA:IMAGE/SVG+XML;BASE64,AA=="));
+
+        // 2. HEIC sniffing rejects AVIF (even with major_brand=mif1) and invalid zero-length/truncated ftyp boxes.
+        let valid_heic_direct = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic";
+        let valid_heic_mif1 = b"\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00mif1heic";
+        let valid_heic_miaf = b"\x00\x00\x00\x18ftypmiaf\x00\x00\x00\x00miafheix";
+        assert_eq!(detected_kind(valid_heic_direct), Some(RasterKind::Heic));
+        assert_eq!(detected_kind(valid_heic_mif1), Some(RasterKind::Heic));
+        assert_eq!(detected_kind(valid_heic_miaf), Some(RasterKind::Heic));
+
+        let avif_mif1 = b"\x00\x00\x00\x1cftypmif1\x00\x00\x00\x00mif1avifmiaf";
+        let avif_direct = b"\x00\x00\x00\x18ftypavif\x00\x00\x00\x00mif1miaf";
+        let generic_mif1_no_hevc = b"\x00\x00\x00\x14ftypmif1\x00\x00\x00\x00miaf";
+        let zero_len_ftyp = b"\x00\x00\x00\x00ftypmif1";
+        let zero_len_ftyp_full = b"\x00\x00\x00\x00ftypheic\x00\x00\x00\x00mif1heic";
+        let truncated_ftyp = b"\x00\x00\x00\x20ftypheic\x00\x00\x00\x00";
+        let unaligned_ftyp = b"\x00\x00\x00\x12ftypheic\x00\x00\x00\x00\x00\x00";
+        for non_heic in [
+            avif_mif1.as_slice(),
+            avif_direct.as_slice(),
+            generic_mif1_no_hevc.as_slice(),
+            zero_len_ftyp.as_slice(),
+            zero_len_ftyp_full.as_slice(),
+            truncated_ftyp.as_slice(),
+            unaligned_ftyp.as_slice(),
+        ] {
+            assert_eq!(detected_kind(non_heic), None, "must not detect as HEIC: {non_heic:?}");
+            assert!(admit_declared_bytes(RasterKind::Heic, non_heic).is_err());
+            assert!(!inspect_container(non_heic).unwrap().heic);
+        }
+
+        // 3. Classic TIFF single-page admission enforces width/height tags identically to tiff_pages.
+        // 0-entry IFD at offset 8 with next=0.
+        let mut zero_entry_tiff = Vec::new();
+        zero_entry_tiff.extend_from_slice(b"II*\x00");
+        zero_entry_tiff.extend_from_slice(&8u32.to_le_bytes());
+        zero_entry_tiff.extend_from_slice(&0u16.to_le_bytes());
+        zero_entry_tiff.extend_from_slice(&0u32.to_le_bytes());
+        assert!(tiff_pages(&zero_entry_tiff).is_err());
+        assert!(tiff_single_page(&zero_entry_tiff).is_err());
+        assert!(inspect_container(&zero_entry_tiff).is_err());
+
+        // Missing height (only width=16 present).
+        let mut missing_height = Vec::new();
+        missing_height.extend_from_slice(b"II*\x00");
+        missing_height.extend_from_slice(&8u32.to_le_bytes());
+        missing_height.extend_from_slice(&1u16.to_le_bytes());
+        missing_height.extend_from_slice(&256u16.to_le_bytes());
+        missing_height.extend_from_slice(&4u16.to_le_bytes());
+        missing_height.extend_from_slice(&1u32.to_le_bytes());
+        missing_height.extend_from_slice(&16u32.to_le_bytes());
+        missing_height.extend_from_slice(&0u32.to_le_bytes());
+        assert!(tiff_pages(&missing_height).is_err());
+        assert!(tiff_single_page(&missing_height).is_err());
+
+        // Valid 16x8 single-page TIFF passes both tiff_pages and tiff_single_page.
+        let mut valid_tiff = Vec::new();
+        valid_tiff.extend_from_slice(b"II*\x00");
+        valid_tiff.extend_from_slice(&8u32.to_le_bytes());
+        valid_tiff.extend_from_slice(&2u16.to_le_bytes());
+        for (tag, val) in [(256u16, 16u32), (257u16, 8u32)] {
+            valid_tiff.extend_from_slice(&tag.to_le_bytes());
+            valid_tiff.extend_from_slice(&4u16.to_le_bytes());
+            valid_tiff.extend_from_slice(&1u32.to_le_bytes());
+            valid_tiff.extend_from_slice(&val.to_le_bytes());
+        }
+        valid_tiff.extend_from_slice(&0u32.to_le_bytes());
+        assert_eq!(tiff_single_page(&valid_tiff).unwrap(), Orientation::NoTransforms);
+        assert_eq!(tiff_pages(&valid_tiff).unwrap().len(), 1);
     }
 }
