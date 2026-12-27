@@ -440,8 +440,10 @@ export class InteractionRenderer {
           // Settling promotes a queued preview into another exact render.
           // Skip it when end() will hand the same input to canvas tiles.
           const id = r.plan.ids[0]
-          if (this.needsCanvasTiles(r, this.latestPatch?.document ?? r.plan.document,
-              this.latestPatch?.patches[id]?.transform)) return
+          // A handoff clears the patch before the resident plan catches up.
+          // The last accepted document still owns the rotated transform.
+          const source = this.latestPatch?.document ?? this.latestCandidate ?? r.plan.document
+          if (this.needsCanvasTiles(r, source, this.latestPatch?.patches[id]?.transform)) return
           if(r.containedForeground&&!exactInnerShadowGesture(r))this.sharedClient?.stopResidentInteraction(r.tiles[0].gpuTile)
           else this.sharedClient?.settleResidentInteraction(r.tiles[0].gpuTile,this.lastInput.sequence)
         }

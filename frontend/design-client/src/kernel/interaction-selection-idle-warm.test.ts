@@ -194,6 +194,25 @@ test.each([false, true])('text translation only queues a terminal pose for axis-
   } finally { vi.unstubAllGlobals() }
 })
 
+test.each([false, true])('release during a text handoff uses the committed transform, rotated %s', async rotated => {
+  installDesktopBridge('win32')
+  try {
+    const f = fixture('text', { zoom: 1.35, dpr: 1.5 })
+    f.prepare(f.document, { ...f.props, active: true })
+    transport.jobs[0].resolve({ gpuTile: 918, residentInteraction: true })
+    await f.flush()
+    expect(f.move()).not.toBeNull()
+    const transform: typeof f.leaf.transform = rotated ? [.8, .6, -.6, .8, 92, 90] : [1, 0, 0, 1, 92, 90]
+    const committed = { ...f.document, nodes: { ...f.document.nodes, [f.leaf.id]: { ...f.leaf, transform } } }
+    // Model a materialized handoff with the worker already active for
+    // the next input but the previous axis-aligned plan still on screen.
+    Object.assign(f.owner, { latestPatch: undefined, latestCandidate: committed, liveAuthored: committed })
+    const before = transport.poses.length
+    f.owner.control.releaseInput?.('move')
+    expect(transport.poses.length - before).toBe(rotated ? 0 : 1)
+  } finally { vi.unstubAllGlobals() }
+})
+
 test('Windows magnified text leaves the worker available for the next input', async () => {
   installDesktopBridge('win32')
   try {
