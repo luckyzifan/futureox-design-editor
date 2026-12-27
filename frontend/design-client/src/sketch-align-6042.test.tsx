@@ -177,6 +177,7 @@ test('Auto Save toggle persists and stops background autosave; restoring default
 })
 
 test('Layers preferences control new style defaults, image fit, Shift proportions and pen endpoint closing', async () => {
+  interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
   const editor = makeEditor()
   const text = node('text', 0, 0, 120, 40)
   text.text = 'Hello'

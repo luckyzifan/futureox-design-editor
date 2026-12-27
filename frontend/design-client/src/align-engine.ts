@@ -4,7 +4,7 @@ import { CORE_SELECTION_PROFILE } from './commands/profiles'
 import type { Bounds, DesignDocument, Matrix, Point } from './model'
 import { identity } from './model'
 import { allParents, multiply, scene, translate, tryInverse, unionBounds, worldMatrix, type SceneEntry } from './geometry'
-import { isEffectivelyLocked } from './layer-lock'
+import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
 import { smartGuidesSnapWorld, type SmartGuideSegment, type SmartSnapResult } from './canvas-smart-guides'
 import { isMultiFrameSelection, multiFrameAlignPatches } from './multi-edit'
 import { expandRepeats, hasRepeats, repeatSourceId } from './repeat-transforms'
@@ -40,19 +40,34 @@ const ALIGN_TARGETS: Record<AlignCommand, { axis: 'x' | 'y'; mode: 'start' | 'ce
 
 const EPS = 1e-9
 
+function isValidBounds(r: Bounds): boolean {
+  return Number.isFinite(r.x) && Number.isFinite(r.y) &&
+    Number.isFinite(r.width) && Number.isFinite(r.height) &&
+    r.width >= 0 && r.height >= 0 &&
+    Number.isFinite(r.x + r.width) && Number.isFinite(r.y + r.height)
+}
+
+function allFiniteDeltas(deltas: readonly Point[]): boolean {
+  return deltas.every((d) => Number.isFinite(d.x) && Number.isFinite(d.y))
+}
+
 /** Per-rect world deltas for one align command. Two or more rects align to
  * their union bounds; a single rect aligns to `container` (the parent bounds).
  * The untouched axis always gets a zero delta. */
 export function alignOffsets(rects: Bounds[], command: AlignCommand, container?: Bounds): Point[] | null {
+  if (!rects.every(isValidBounds) || (container !== undefined && !isValidBounds(container))) return null
   const { axis, mode } = ALIGN_TARGETS[command]
-  return planArrangement(CORE_SELECTION_PROFILE, rects, axis, mode, container)?.offsets ?? null
+  const offsets = planArrangement(CORE_SELECTION_PROFILE, rects, axis, mode, container)?.offsets ?? null
+  return offsets && allFiniteDeltas(offsets) ? offsets : null
 }
 
 /** Equal edge-gap distribution along one axis. The first and last rectangles
  * in geometric order stay fixed, and the common gap can be negative.
  * Deltas follow the input order. */
 export function distributeOffsets(rects: Bounds[], axis: 'x' | 'y'): Point[] | null {
-  return planArrangement(CORE_SELECTION_PROFILE, rects, axis, 'distribute')?.offsets ?? null
+  if (!rects.every(isValidBounds)) return null
+  const offsets = planArrangement(CORE_SELECTION_PROFILE, rects, axis, 'distribute')?.offsets ?? null
+  return offsets && allFiniteDeltas(offsets) ? offsets : null
 }
 
 /** Grid tidy: rows clustered by vertical overlap fill the original selection.
@@ -60,7 +75,7 @@ export function distributeOffsets(rects: Bounds[], axis: 'x' | 'y'): Point[] | n
  * vertical gaps after centering each row. A single row centers every item in
  * its row band, while a single column centers horizontally and distributes vertically. */
 export function tidyOffsets(rects: Bounds[]): Point[] | null {
-  if (rects.length < 2) return null
+  if (rects.length < 2 || !rects.every(isValidBounds)) return null
   const items = rects.map((r, index) => ({ r, index }))
   const rows: { items: typeof items; top: number; bottom: number }[] = []
   const sameRow = (item: typeof items[number], row: (typeof rows)[number]) => {
@@ -85,6 +100,7 @@ export function tidyOffsets(rects: Bounds[]): Point[] | null {
   }
   rows.forEach((row) => row.items.sort((a, b) => a.r.x - b.r.x))
   const bounds = unionBounds(rects)
+  if (!isValidBounds(bounds)) return null
   const deltas: Point[] = rects.map(() => ({ x: 0, y: 0 }))
   if (rows.every((row) => row.items.length === 1)) {
     const rawGapY = (bounds.height - rects.reduce((sum, r) => sum + r.height, 0)) / (rects.length - 1)
@@ -96,7 +112,7 @@ export function tidyOffsets(rects: Bounds[]): Point[] | null {
       deltas[index] = { x: bounds.x + (bounds.width - r.width) / 2 - r.x, y: top - r.y }
       cursor += r.height + gapY
     })
-    return deltas
+    return allFiniteDeltas(deltas) ? deltas : null
   }
   const rowHeights = rows.map((row) => Math.max(...row.items.map(({ r }) => r.height)))
   const rawGapY = rows.length > 1
@@ -135,13 +151,13 @@ export function tidyOffsets(rects: Bounds[]): Point[] | null {
     })
     rowTop += rowHeights[rowIndex] + gapY
   })
-  return deltas
+  return allFiniteDeltas(deltas) ? deltas : null
 }
 
 /** Pack layers flush side-by-side (gap 0) along one axis, preserving the
  * earliest edge in geometric order. Requires at least two layers. */
 export function packOffsets(rects: Bounds[], axis: 'x' | 'y'): Point[] | null {
-  if (rects.length < 2) return null
+  if (rects.length < 2 || !rects.every(isValidBounds)) return null
   const items = rects.map((r, index) => ({ r, index }))
   const startOf = (r: Bounds) => (axis === 'x' ? r.x : r.y)
   const sizeOf = (r: Bounds) => (axis === 'x' ? r.width : r.height)
@@ -153,7 +169,7 @@ export function packOffsets(rects: Bounds[], axis: 'x' | 'y'): Point[] | null {
     deltas[index] = axis === 'x' ? { x: delta, y: 0 } : { x: 0, y: delta }
     cursor += sizeOf(r)
   }
-  return deltas
+  return allFiniteDeltas(deltas) ? deltas : null
 }
 
 /** Equal anchor distribution for left/right/top/bottom edges or centers.
@@ -162,7 +178,7 @@ export function distributeEdgeOffsets(
   rects: Bounds[],
   command: Exclude<DistributeCommand, 'distribute-horizontal' | 'distribute-vertical'>,
 ): Point[] | null {
-  if (rects.length < 3) return null
+  if (rects.length < 3 || !rects.every(isValidBounds)) return null
   const horizontal = command === 'distribute-left' || command === 'distribute-right' || command === 'distribute-horizontal-centers'
   const anchorOf = (r: Bounds) => {
     switch (command) {
@@ -185,7 +201,7 @@ export function distributeEdgeOffsets(
     const delta = target - anchor
     deltas[index] = horizontal ? { x: delta, y: 0 } : { x: 0, y: delta }
   })
-  return deltas
+  return allFiniteDeltas(deltas) ? deltas : null
 }
 
 export function arrangeOffsets(rects: Bounds[], command: ArrangeCommand, container?: Bounds): Point[] | null {
@@ -276,15 +292,13 @@ function spacingSnapAxis(
   // analysis; a captured nullable local is otherwise narrowed to `never` here.
   const candidate: { best?: { delta: number; position: number; start: number; end: number } } = {}
   const consider = (delta: number, position: number, others: AxisInterval[]) => {
-    if (!Number.isFinite(delta) || Math.abs(delta) >= threshold) return
+    if (!Number.isFinite(delta) || !Number.isFinite(position) || Math.abs(delta) >= threshold) return
     const normalized = Math.abs(delta) < EPS ? 0 : delta
     if (candidate.best && Math.abs(normalized) >= Math.abs(candidate.best.delta)) return
-    candidate.best = {
-      delta: normalized,
-      position,
-      start: Math.min(m.crossStart, ...others.map((o) => o.crossStart)),
-      end: Math.max(m.crossEnd, ...others.map((o) => o.crossEnd)),
-    }
+    const start = Math.min(m.crossStart, ...others.map((o) => o.crossStart))
+    const end = Math.max(m.crossEnd, ...others.map((o) => o.crossEnd))
+    if (!Number.isFinite(start) || !Number.isFinite(end)) return
+    candidate.best = { delta: normalized, position, start, end }
   }
   for (const s of list) {
     for (const g of nearbyGaps(m.start - s.end)) {
@@ -296,8 +310,25 @@ function spacingSnapAxis(
   }
   // Bracketed pair: equalize the gap on both sides of the moving rect. Allow
   // slight overlap within `threshold` so tight slots (whose equal gap is
-  // smaller than `threshold`) still snap smoothly from either side; for each
-  // left interval binary-search the right interval nearest the equal-gap midpoint.
+  // smaller than `threshold`) still snap smoothly from either side; require
+  // cross-axis alignment between the two anchors and no obstructing sibling
+  // in the slot between them (#8053).
+  const prefixMaxEnd = new Array<number>(list.length)
+  for (let i = 0; i < list.length; i++) {
+    prefixMaxEnd[i] = i === 0 ? list[i].end : Math.max(prefixMaxEnd[i - 1], list[i].end)
+  }
+  const crossOverlap = (u: AxisInterval, v: AxisInterval) =>
+    u.crossStart < v.crossEnd - EPS && v.crossStart < u.crossEnd - EPS
+  const hasBracketBlocker = (a: AxisInterval, b: AxisInterval) => {
+    const hi = lowerBoundStart(b.start - EPS, 0)
+    for (let k = hi - 1; k >= 0; k--) {
+      if (prefixMaxEnd[k] <= a.end + EPS) break
+      const c = list[k]
+      if (c === a || c === b || c.end <= a.end + EPS) continue
+      if (crossOverlap(c, m) || (crossOverlap(c, a) && crossOverlap(c, b))) return true
+    }
+    return false
+  }
   const left = list.filter((a) => a.end <= m.start + threshold)
   const right = list.filter((b) => b.start >= m.end - threshold)
   const rightStarts = right.map((b) => b.start)
@@ -306,18 +337,19 @@ function spacingSnapAxis(
     const minIndex = lowerBound(rightStarts, minStart)
     if (minIndex >= right.length) continue
     const target = 2 * m.start + size - a.end
-    const pos = Math.max(minIndex, lowerBound(rightStarts, target))
-    const indices: number[] = []
-    for (let offset = -2; offset <= 2; offset++) {
-      const index = pos + offset
-      if (index >= minIndex && index < right.length && !indices.includes(index)) indices.push(index)
-    }
-    indices.sort((x, y) => x - y)
-    for (const index of indices) {
+    const lo = Math.max(minIndex, lowerBound(rightStarts, target - 2 * threshold))
+    const hiBound = target + 2 * threshold
+    for (let index = lo; index < right.length && rightStarts[index] < hiBound; index++) {
       const b = right[index]
+      if (!near(a, b)) continue
       const span = b.start - a.end
       if (span <= size + EPS || m.start < a.end - threshold || m.end > b.start + threshold) continue
-      consider(a.end + (span - size) / 2 - m.start, a.end, [a, b])
+      const delta = a.end + (span - size) / 2 - m.start
+      if (!Number.isFinite(delta) || Math.abs(delta) >= threshold) continue
+      const normalized = Math.abs(delta) < EPS ? 0 : delta
+      if (candidate.best && Math.abs(normalized) >= Math.abs(candidate.best.delta)) continue
+      if (hasBracketBlocker(a, b)) continue
+      consider(delta, a.end, [a, b])
     }
   }
   const best = candidate.best
@@ -332,8 +364,8 @@ const NO_SNAP: SmartSnapResult = { dx: 0, dy: 0, guides: [null, null] }
  * participating rect on the cross axis. Zero-area rects (ruler guides) never
  * contribute spacing values. */
 export function spacingSnap(moving: Bounds, siblings: Bounds[], threshold: number): SmartSnapResult {
-  if (!Number.isFinite(threshold) || threshold <= 0) return NO_SNAP
-  const solid = siblings.filter((s) => s.width > 0 && s.height > 0)
+  if (!Number.isFinite(threshold) || threshold <= 0 || !isValidBounds(moving)) return NO_SNAP
+  const solid = siblings.filter((s) => isValidBounds(s) && s.width > 0 && s.height > 0)
   const x = spacingSnapAxis(moving, solid, 'x', threshold),
     y = spacingSnapAxis(moving, solid, 'y', threshold)
   return { dx: x?.delta ?? 0, dy: y?.delta ?? 0, guides: [x?.guide ?? null, y?.guide ?? null] }
@@ -421,8 +453,11 @@ export function arrangePatches(
   command: ArrangeCommand,
 ): Record<string, { transform: Matrix }> | null {
   if (isProtectedPage(doc, page)) return null
-  const protectedScope = createProtectedNodeScope(doc)
-  if (ids.some(id => Object.hasOwn(doc.nodes, id) && protectedNodeReason(doc, id, protectedScope) !== null)) return null
+  const parents = allParents(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  if (ids.some(id => Object.hasOwn(doc.nodes, id) && (
+    protectedNodeReason(doc, id, protectedScope) !== null || isEffectivelyHidden(doc, id, parents)
+  ))) return null
   const coreManaged = command === 'align-left' || command === 'align-hcenter' || command === 'align-right' ||
     command === 'align-top' || command === 'align-vcenter' || command === 'align-bottom' ||
     command === 'distribute-horizontal' || command === 'distribute-vertical'
@@ -434,7 +469,6 @@ export function arrangePatches(
       const target = command === 'distribute-horizontal' ? { axis: 'x' as const, mode: 'distribute' as const } :
         command === 'distribute-vertical' ? { axis: 'y' as const, mode: 'distribute' as const } : ALIGN_TARGETS[command]
       const plan = prepareSelectionArrangement(doc, ids, target.axis, target.mode, { fresh: true })
-      const parents = allParents(doc)
       if (plan.ids.some(id => { let at: string | undefined = id; while (at && doc.nodes[at]) at = parents.get(at); return at !== page })) return null
       return plan.patches.length ? Object.fromEntries(plan.patches.map(patch => [patch.id, { transform: patch.transform }])) : null
     } catch (error) { if (error instanceof SelectionCommandError) return null; throw error }
@@ -442,13 +476,12 @@ export function arrangePatches(
   const uniqueIds = [...new Set(ids)]
   if (!uniqueIds.length) return null
   const selected = new Set(uniqueIds)
-  const parents = allParents(doc)
   // Validate every explicit target atomically against doc.nodes and parents
-  // (including hidden+locked layers omitted by scene()) before mutating anything.
+  // (including locked or hidden layers omitted by scene()) before mutating anything.
   const topIds = new Set<string>()
   for (const id of uniqueIds) {
     if (!Object.hasOwn(doc.nodes, id)) return null
-    if (isEffectivelyLocked(doc, id, parents)) return null
+    if (isEffectivelyLocked(doc, id, parents) || isEffectivelyHidden(doc, id, parents)) return null
     let covered = false
     let at: string | undefined = parents.get(id)
     const seen = new Set<string>([id])
@@ -474,7 +507,7 @@ export function arrangePatches(
   }
   const entries = scene(doc, page)
   const movable = entries.filter((e) => topIds.has(e.id))
-  if (!movable.length) return null
+  if (!movable.length || movable.length !== topIds.size) return null
   let container: Bounds | undefined
   if (movable.length === 1) {
     const parentId = parents.get(movable[0].id)

@@ -674,9 +674,10 @@ describe('#7137 freehand dot opacity/naming and whiteboard tool insets/guards', 
     const markerCustomPath = freehandNode(uid(), pathSamples, { ...defaultMarker(), opacity: 0.85 }, 1, 'marker', 'figma', 'en')
     expect(markerCustomPath.opacity).toBeCloseTo(0.85, 6)
 
-    // Zero-pressure dot still produces opacity 0
+    // Zero-pressure dot uses a valid minimum visible opacity instead of an invisible ghost layer (#8060)
     const zeroDot = freehandNode(uid(), [{ x: 40, y: 40, pressure: 0 }], { ...defaultBrush(), pressure: true, opacity: 0.8 }, 1, 'brush', 'figma', 'en')
-    expect(zeroDot.opacity).toBe(0)
+    expect(zeroDot.opacity).toBeGreaterThan(0)
+    expect(zeroDot.opacity).toBeLessThanOrEqual(0.8)
   })
 
   test('resizeBoardObjects preserves capped tableCellInsets padding on dragged sticky notes and whiteboard shapes', () => {

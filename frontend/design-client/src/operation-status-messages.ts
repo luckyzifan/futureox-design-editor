@@ -18,7 +18,7 @@ export type OperationStatus =
   | { key: 'figmaPreferenceToggled'; preference: string; labelEn: string; enabled: boolean }
   | { key: 'sketchLibrarySourceUnavailable' | 'sketchLibraryWorkspaceUnavailable' | 'sketchLibraryImported' | 'sketchLibraryUpdated' }
   | { key: 'sketchLibraryImportFailed' | 'sketchLibraryUninstallFailed'; error?: string }
-  | { key: 'sketchPageDeleteConfirmationUnavailable' | 'sketchPageDeleteChanged' | 'sketchPageDependencyChanged' }
+  | { key: 'sketchDetachConfirmationUnavailable' | 'sketchPageDeleteConfirmationUnavailable' | 'sketchPageDeleteChanged' | 'sketchPageDependencyChanged' }
   | { key: 'sketchDataApplied'; inserted: number; populated: number }
   | { key: 'sketchDataFailed'; error: string }
   | { key: 'sizingSetToFixed'; axis: 'width' | 'height'; layerName: string }
@@ -79,6 +79,7 @@ export function operationStatusText(raw: string, presentation: MessagePresentati
     case 'sketchLibraryUpdated': return 'Library updated'
     case 'sketchLibraryImportFailed': return status.error ? `Library import failed: ${status.error}` : 'Library import failed'
     case 'sketchLibraryUninstallFailed': return status.error ? `Library uninstall failed: ${status.error}` : 'Library uninstall failed'
+    case 'sketchDetachConfirmationUnavailable': return 'The detach confirmation could not be shown. Select the source again.'
     case 'sketchPageDeleteConfirmationUnavailable': return 'The delete confirmation could not be shown. Select the page again.'
     case 'sketchPageDeleteChanged': return 'The document changed. Select the page again.'
     case 'sketchPageDependencyChanged': return 'The component dependency changed. Select the page again.'

@@ -31,7 +31,7 @@ const PERSISTENT_STATUS_KEYS = new Set<string>([
   'eyedropperLockedTarget', 'eyedropperUnsupportedTarget', 'saveBlockedObserver',
   'textPathRequiresContinuousPath', 'bitmapEditLayerRequired', 'sketchFitRequiresLayout', 'sketchDataFailed',
   'sketchLibrarySourceUnavailable', 'sketchLibraryWorkspaceUnavailable', 'sketchLibraryImportFailed', 'sketchLibraryUninstallFailed',
-  'sketchPageDeleteConfirmationUnavailable', 'sketchPageDeleteChanged', 'sketchPageDependencyChanged',
+  'sketchDetachConfirmationUnavailable', 'sketchPageDeleteConfirmationUnavailable', 'sketchPageDeleteChanged', 'sketchPageDependencyChanged',
 ])
 
 export const FOOTER_NOTICE_LIFETIME_MS = 4200

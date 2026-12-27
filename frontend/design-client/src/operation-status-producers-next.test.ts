@@ -70,7 +70,7 @@ const sources: Record<OperationStatus['key'], string> = {
  sketchLibrarySourceUnavailable: libraryWorkspace, sketchLibraryWorkspaceUnavailable: libraryWorkspace,
  sketchLibraryImported: libraryOperations, sketchLibraryUpdated: libraryOperations,
  sketchLibraryImportFailed: libraryOperations, sketchLibraryUninstallFailed: libraryOperations,
- sketchPageDeleteConfirmationUnavailable: sketchDetach, sketchPageDeleteChanged: sketchDetach, sketchPageDependencyChanged: sketchDetach,
+ sketchDetachConfirmationUnavailable: sketchDetach, sketchPageDeleteConfirmationUnavailable: sketchDetach, sketchPageDeleteChanged: sketchDetach, sketchPageDependencyChanged: sketchDetach,
  sizingSetToFixed: readFileSync(new URL('./layout-sizing.ts', import.meta.url), 'utf8'),
  pdfFramesExported: readFileSync(new URL('./ExportFramesPdfDialog.tsx', import.meta.url), 'utf8'),
  textPathRequiresContinuousPath: readFileSync(new URL('./utility-tools.tsx', import.meta.url), 'utf8'),

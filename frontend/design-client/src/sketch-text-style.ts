@@ -4,8 +4,8 @@ import { emptySystem, variableValue } from './design-system'
 import { cloneValue } from './draft'
 import type { Editor } from './engine'
 import { allParents } from './geometry'
-import { isEffectivelyLocked } from './layer-lock'
-import { interfacePreference } from './interface-preference'
+import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
+import { interfacePreference, type InterfaceLocale } from './interface-preference'
 import { uid, type DesignDocument, type DesignNode } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
@@ -85,6 +85,39 @@ export function keepSketchTextStyleEdit(doc: DesignDocument, node: DesignNode, b
   if (doc.schemaVersion < 26) doc.schemaVersion = 26
 }
 
+const SKETCH_STYLE_HISTORY_LABELS: Record<InterfaceLocale, {
+  detachText: string
+  resetText: string
+  updateText: string
+  createText: string
+  renameShared: string
+  createLayer: string
+  detachLayer: string
+}> = {
+  'zh-CN': {
+    detachText: '解除字符样式',
+    resetText: '还原字符样式',
+    updateText: '更新字符样式',
+    createText: '保存字符样式',
+    renameShared: '重命名共享样式',
+    createLayer: '保存共享样式',
+    detachLayer: '解除图层样式',
+  },
+  en: {
+    detachText: 'Detach Text Style',
+    resetText: 'Reset Text Style',
+    updateText: 'Update Text Style',
+    createText: 'Save Text Style',
+    renameShared: 'Rename Shared Style',
+    createLayer: 'Save Shared Style',
+    detachLayer: 'Detach Layer Style',
+  },
+}
+
+function sketchStyleHistoryLabels() {
+  return SKETCH_STYLE_HISTORY_LABELS[interfacePreference.getSnapshot().locale]
+}
+
 function mutableSingleSelection(editor: Editor): DesignNode | undefined {
   if (editor.readOnly || editor.state.busy || editor.interactionActive || editor.state.selection.length !== 1) return undefined
   const id = editor.state.selection[0]
@@ -95,7 +128,7 @@ function mutableSingleSelection(editor: Editor): DesignNode | undefined {
   if (!node || node.instance) return undefined
   const parents = editor.parentMap()
   const scope = createProtectedNodeScope(doc, parents)
-  if (isEffectivelyLocked(doc, node.id, parents) || protectedNodeReason(doc, node.id, scope) !== null) return undefined
+  if (isEffectivelyLocked(doc, node.id, parents) || isEffectivelyHidden(doc, node.id, parents) || protectedNodeReason(doc, node.id, scope) !== null) return undefined
   if (isSketchStyleOverrideBlocked(doc, node, parents, node.kind === 'text' ? 'text' : 'layer', scope)) return undefined
   return node
 }
@@ -109,7 +142,7 @@ function canMutateDraftStyleNode(
   if (!node || node.instance || isProtectedPage(draft, pageId)) return false
   const parents = allParents(draft)
   const scope = createProtectedNodeScope(draft, parents)
-  if (isEffectivelyLocked(draft, node.id, parents) || protectedNodeReason(draft, node.id, scope) !== null) return false
+  if (isEffectivelyLocked(draft, node.id, parents) || isEffectivelyHidden(draft, node.id, parents) || protectedNodeReason(draft, node.id, scope) !== null) return false
   return !isSketchStyleOverrideBlocked(draft, node, parents, category, scope)
 }
 
@@ -169,7 +202,7 @@ export function detachSketchTextStyle(editor: Editor): boolean {
   if (!node || !linkedTextStyle(editor.state.doc, node)) return false
   if (!commitPendingEdits(editor)) return false
   const pageId = editor.state.page
-  const res = editor.change('解除字符样式', draft => {
+  const res = editor.change(sketchStyleHistoryLabels().detachText, draft => {
     const selected = draft.nodes[node.id]
     if (!canMutateDraftStyleNode(draft, pageId, selected, 'text') || selected.kind !== 'text' || !selected.styleRefs?.textStyle) return
     if (selected.instanceOrigin) {
@@ -189,7 +222,7 @@ export function resetSketchTextStyle(editor: Editor): boolean {
   if (!node || !linked) return false
   if (!commitPendingEdits(editor)) return false
   const pageId = editor.state.page
-  const res = editor.change('还原字符样式', draft => {
+  const res = editor.change(sketchStyleHistoryLabels().resetText, draft => {
     const selected = draft.nodes[node.id]
     const style = draft.designSystem?.styles[linked.id]
     if (!canMutateDraftStyleNode(draft, pageId, selected, 'text') || selected.kind !== 'text' || style?.kind !== 'text') return
@@ -228,7 +261,7 @@ export function updateSketchTextStyle(editor: Editor, styleId?: string): boolean
   if (hasActiveProtectedStyleConsumer(doc, targetId, 'textStyle', initialScope)) return false
   if (!commitPendingEdits(editor)) return false
   const pageId = editor.state.page
-  const res = editor.change('更新字符样式', draft => {
+  const res = editor.change(sketchStyleHistoryLabels().updateText, draft => {
     const source = draft.nodes[node.id]
     const current = draft.designSystem?.styles[targetId]
     if (!canMutateDraftStyleNode(draft, pageId, source, 'text') || source.kind !== 'text' || current?.kind !== 'text') return
@@ -312,11 +345,11 @@ export function updateSketchTextStyle(editor: Editor, styleId?: string): boolean
 export function createSketchTextStyle(editor: Editor, name: string): string | null {
   const title = name.trim()
   const node = mutableSingleSelection(editor)
-  if (!title || !node || node.kind !== 'text') return null
+  if (!title || title.length > 512 || hasControlCharacters(title) || !node || node.kind !== 'text') return null
   if (!commitPendingEdits(editor)) return null
   let createdId: string | null = null
   const pageId = editor.state.page
-  const res = editor.change('保存字符样式', draft => {
+  const res = editor.change(sketchStyleHistoryLabels().createText, draft => {
     const selected = draft.nodes[node.id]
     if (!canMutateDraftStyleNode(draft, pageId, selected, 'text') || selected.kind !== 'text') return
     const system = (draft.designSystem ??= emptySystem())
@@ -358,6 +391,18 @@ export function selectLayersUsingSharedStyle(
     } else if (layerLink) {
       category = 'layer'
       styleId = layerLink.id
+    } else {
+      const strokeId = first.styleRefs?.strokes
+      const effectId = first.styleRefs?.effects
+      const strokeStyle = strokeId ? doc.designSystem?.styles[strokeId] : undefined
+      const effectStyle = effectId ? doc.designSystem?.styles[effectId] : undefined
+      if (strokeId && strokeStyle && strokeStyle.kind !== 'text') {
+        category = 'layer'
+        styleId = strokeId
+      } else if (effectId && effectStyle && effectStyle.kind !== 'text') {
+        category = 'layer'
+        styleId = effectId
+      }
     }
   }
   if (!styleId || !category) return []
@@ -365,10 +410,10 @@ export function selectLayersUsingSharedStyle(
   const parents = editor.parentMap()
   const matches = Object.values(doc.nodes)
     .filter(n => {
-      if (n.instanceOrigin || pageOfNode(doc, n.id, parents) !== page) return false
+      if (n.instanceOrigin || isEffectivelyHidden(doc, n.id, parents) || pageOfNode(doc, n.id, parents) !== page) return false
       return category === 'text'
         ? n.kind === 'text' && n.styleRefs?.textStyle === styleId
-        : n.styleRefs?.fills === styleId
+        : n.styleRefs?.fills === styleId || n.styleRefs?.strokes === styleId || n.styleRefs?.effects === styleId
     })
     .map(n => n.id)
   if (matches.length) editor.select(matches)
@@ -423,7 +468,7 @@ export function renameSketchSharedStyle(editor: Editor, styleId: string, rawName
   if (!editableAsset(editor.state.doc, category, styleId)) return false
   if (style.name === name) return true
   if (!commitPendingEdits(editor)) return false
-  const result = editor.change('重命名共享样式', draft => {
+  const result = editor.change(sketchStyleHistoryLabels().renameShared, draft => {
     const target = draft.designSystem?.styles[styleId]
     if (target) target.name = name
   })
@@ -479,6 +524,7 @@ export function sketchSharedStyleMenuState(editor: Editor): SketchSharedStyleMen
 }
 
 export function editSketchSharedStyle(editor: Editor, command: SketchSharedStyleCommand): boolean {
+  if (interfacePreference.getSnapshot().uiMode !== 'sketch') return false
   const node = mutableSingleSelection(editor)
   if (!node || node.kind === 'slice') return false
   const doc = editor.state.doc
@@ -492,10 +538,11 @@ export function editSketchSharedStyle(editor: Editor, command: SketchSharedStyle
   switch (command) {
     case 'sketch-style-create': {
       const title = node.name.trim() || (isText ? 'Text Style' : 'Layer Style')
+      if (title.length > 512 || hasControlCharacters(title)) return false
       if (isText) return createSketchTextStyle(editor, title) !== null
       if (!commitPendingEdits(editor)) return false
       const pageId = editor.state.page
-      return editor.change('保存共享样式', draft => {
+      return editor.change(sketchStyleHistoryLabels().createLayer, draft => {
         const selected = draft.nodes[node.id]
         if (!canMutateDraftStyleNode(draft, pageId, selected, 'layer')) return
         const system = (draft.designSystem ??= emptySystem())
@@ -539,7 +586,7 @@ export function editSketchSharedStyle(editor: Editor, command: SketchSharedStyle
       if (!layerLink) return false
       if (!commitPendingEdits(editor)) return false
       const pageId = editor.state.page
-      return editor.change('解除图层样式', draft => {
+      return editor.change(sketchStyleHistoryLabels().detachLayer, draft => {
         const selected = draft.nodes[node.id]
         if (!canMutateDraftStyleNode(draft, pageId, selected, 'layer') || selected.styleRefs?.fills !== layerLink.id) return
         if (selected.instanceOrigin) {

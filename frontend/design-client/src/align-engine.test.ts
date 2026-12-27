@@ -206,9 +206,16 @@ test('#4819 spacingSnap preserves pairwise bracket/gap results and prunes linear
         consider(s.end + g - m.start, s.end, [s])
         consider(s.start - g - size - m.start, s.start, [s])
       }
+      const crossOverlap = (u: typeof m, v: typeof m) => u.crossStart < v.crossEnd - EPS && v.crossStart < u.crossEnd - EPS
       for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
         const a = list[i], b = list[j], span = b.start - a.end
+        if (!near(a, b)) continue
         if (span <= size + EPS || m.start < a.end - threshold || m.end > b.start + threshold) continue
+        const blocked = list.some(c =>
+          c !== a && c !== b && c.end > a.end + EPS && c.start < b.start - EPS &&
+          (crossOverlap(c, m) || (crossOverlap(c, a) && crossOverlap(c, b))),
+        )
+        if (blocked) continue
         consider(a.end + (span - size) / 2 - m.start, a.end, [a, b])
       }
       return best ? { delta: best.delta, guide: { axis, position: best.position, start: best.start, end: best.end } } : null

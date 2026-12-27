@@ -18,16 +18,28 @@ function snap(value: number) {
   return Number.isFinite(value) ? nearestPixel(value) : value
 }
 
+type PointMapper = (x: number, y: number) => Point
+
+const roundPoint: PointMapper = (x, y) => ({ x: snap(x), y: snap(y) })
+
 /** Round authored vector points to whole pixels. Rounding the layer's scale
  * instead would rescale every point proportionally and leave the fraction in
  * the point coordinates; Sketch rounds the points themselves. */
-function snapCurveCommands(commands: readonly CurveCommand[]): { commands: CurveCommand[]; changed: boolean } {
+function snapCurveCommands(
+  commands: readonly CurveCommand[],
+  mapPoint: PointMapper = roundPoint,
+): { commands: CurveCommand[]; changed: boolean } {
   let changed = false
-  const snapAt = (values: number[]) => values.map(value => {
-    const next = snap(value)
-    if (next !== value) changed = true
-    return next
-  })
+  const snapAt = (values: number[]) => {
+    const out = new Array<number>(values.length)
+    for (let i = 0; i + 1 < values.length; i += 2) {
+      const next = mapPoint(values[i], values[i + 1])
+      if (next.x !== values[i] || next.y !== values[i + 1]) changed = true
+      out[i] = next.x
+      out[i + 1] = next.y
+    }
+    return out
+  }
   const out = commands.map((command): CurveCommand => {
     if (command === 'close') return command
     if ('move' in command) return { move: snapAt(command.move) as [number, number] }
@@ -64,12 +76,12 @@ function networkHasSpan(network: Network): boolean {
   return false
 }
 
-function snapNetwork(network: Network): { network: Network; changed: boolean } {
+function snapNetwork(network: Network, mapPoint: PointMapper = roundPoint): { network: Network; changed: boolean } {
   let changed = false
   const point = (value: { x: number; y: number }) => {
-    const x = snap(value.x), y = snap(value.y)
-    if (x !== value.x || y !== value.y) changed = true
-    return { ...value, x, y }
+    const mapped = mapPoint(value.x, value.y)
+    if (mapped.x !== value.x || mapped.y !== value.y) changed = true
+    return { ...value, x: mapped.x, y: mapped.y }
   }
   const next: Network = {
     ...network,
@@ -83,10 +95,13 @@ function snapNetwork(network: Network): { network: Network; changed: boolean } {
   return { network: next, changed }
 }
 
-function snappedCornerSource(source: VectorCornerSource): { source: VectorCornerSource; changed: boolean } {
+function snappedCornerSource(
+  source: VectorCornerSource,
+  mapPoint: PointMapper = roundPoint,
+): { source: VectorCornerSource; changed: boolean } {
   const [sx, sy] = source.scale
   const anchored = cornerAnchorNetwork(source)
-  const snapped = snapNetwork(anchored)
+  const snapped = snapNetwork(anchored, mapPoint)
   if (!snapped.changed) return { source, changed: false }
   if (sx === 1 && sy === 1) {
     return { source: { ...source, network: snapped.network }, changed: true }
@@ -104,10 +119,13 @@ function snappedCornerSource(source: VectorCornerSource): { source: VectorCorner
   return { source: { ...source, network }, changed: true }
 }
 
-function snappedVectorGeometry(geometry: VectorGeometry): { geometry: VectorGeometry; changed: boolean } {
+function snappedVectorGeometry(
+  geometry: VectorGeometry,
+  mapPoint: PointMapper = roundPoint,
+): { geometry: VectorGeometry; changed: boolean } {
   if (geometry.cornerSource) {
-    const snappedSource = snappedCornerSource(geometry.cornerSource)
-    const stroke = geometry.stroke ? snapCurveCommands(geometry.stroke) : undefined
+    const snappedSource = snappedCornerSource(geometry.cornerSource, mapPoint)
+    const stroke = geometry.stroke ? snapCurveCommands(geometry.stroke, mapPoint) : undefined
     if (!snappedSource.changed && !stroke?.changed) return { geometry, changed: false }
     if (snappedSource.changed) {
       try {
@@ -132,25 +150,25 @@ function snappedVectorGeometry(geometry: VectorGeometry): { geometry: VectorGeom
       }
     }
   }
-  const fill = snapCurveCommands(geometry.fill)
-  const stroke = geometry.stroke ? snapCurveCommands(geometry.stroke) : undefined
+  const fill = snapCurveCommands(geometry.fill, mapPoint)
+  const stroke = geometry.stroke ? snapCurveCommands(geometry.stroke, mapPoint) : undefined
   if (!fill.changed && !stroke?.changed) return { geometry, changed: false }
+  const { cornerSource: _droppedCornerSource, ...rest } = geometry
   return {
     changed: true,
     geometry: {
-      ...geometry,
+      ...rest,
       fill: fill.commands,
       ...(stroke ? { stroke: stroke.commands } : {}),
-      ...(geometry.cornerSource ? { cornerSource: geometry.cornerSource } : {}),
     },
   }
 }
 
 /** Points snap in the layer's own coordinate space; the layer origin then
  * snaps in the parent's space, matching Sketch's Round to Pixel. */
-function snapVectorLayer(layer: DesignNode): Partial<DesignNode> | undefined {
-  const geometry = layer.vectorGeometry ? snappedVectorGeometry(layer.vectorGeometry) : undefined
-  const network = layer.network ? snapNetwork(layer.network) : undefined
+function snapVectorLayer(layer: DesignNode, mapPoint: PointMapper = roundPoint): Partial<DesignNode> | undefined {
+  const geometry = layer.vectorGeometry ? snappedVectorGeometry(layer.vectorGeometry, mapPoint) : undefined
+  const network = layer.network ? snapNetwork(layer.network, mapPoint) : undefined
   if (network?.changed && !networkHasSpan(network.network)) return undefined
   if (!geometry?.changed && !network?.changed) return undefined
   return {
@@ -339,26 +357,33 @@ function applyPixelTransform(editor: Editor, label: string,
         const rotated = Math.abs(layer.transform[0]) > 1e-9 && Math.abs(layer.transform[1]) > 1e-9
         base.textPath = alignedTextPath(layer.textPath, sx, sy, !rotated)
       }
-      const parentNode = parent ? doc.nodes[parent] : undefined
-      if (parentNode && layer.sizing) {
-        const nextSizing = { ...defaultSizing(), ...(base.sizing ?? layer.sizing) }
-        let restoredRelative = false
-        for (const axis of axes) {
-          if (layer.sizing[axis] !== 'relative') continue
-          const capacity = relativeBase(doc, parentNode, layer, axis)
-          const dim = (axis === 'width' ? base.width : base.height) ?? layer[axis]
-          const ratio = capacity > 0 && Number.isFinite(capacity) ? dim / capacity : NaN
-          if (Number.isFinite(ratio) && ratio >= 0 && ratio <= 100) {
-            nextSizing[axis] = 'relative'
-            if (axis === 'width') nextSizing.widthRatio = ratio
-            else nextSizing.heightRatio = ratio
-            restoredRelative = true
-          }
-        }
-        if (restoredRelative) base.sizing = nextSizing
-      }
     }
     const merged: Partial<DesignNode> = extra ? { ...base, ...extra } : base
+    const changedDimAxes: ('width' | 'height')[] = [...axes]
+    if (merged.width !== undefined && Math.abs(merged.width - layer.width) > 1e-9 && !changedDimAxes.includes('width')) {
+      changedDimAxes.push('width')
+    }
+    if (merged.height !== undefined && Math.abs(merged.height - layer.height) > 1e-9 && !changedDimAxes.includes('height')) {
+      changedDimAxes.push('height')
+    }
+    const parentNode = parent ? doc.nodes[parent] : undefined
+    if (changedDimAxes.length && parentNode && layer.sizing) {
+      const nextSizing = { ...defaultSizing(), ...(merged.sizing ?? layer.sizing) }
+      let restoredRelative = false
+      for (const axis of changedDimAxes) {
+        if (layer.sizing[axis] !== 'relative') continue
+        const capacity = relativeBase(doc, parentNode, layer, axis)
+        const dim = (axis === 'width' ? merged.width : merged.height) ?? layer[axis]
+        const ratio = capacity > 0 && Number.isFinite(capacity) ? dim / capacity : NaN
+        if (Number.isFinite(ratio) && ratio >= 0 && ratio <= 100) {
+          nextSizing[axis] = 'relative'
+          if (axis === 'width') nextSizing.widthRatio = ratio
+          else nextSizing.heightRatio = ratio
+          restoredRelative = true
+        }
+      }
+      if (restoredRelative) merged.sizing = nextSizing
+    }
     if (layer.repeat && merged.transform) {
       const nextRepeat = repeatAfterLocalTransform(layer.transform, merged.transform, merged.repeat ?? layer.repeat)
       const px = snapExactInteger(nextRepeat.pivot.x)
@@ -369,13 +394,6 @@ function applyPixelTransform(editor: Editor, label: string,
       }
     }
     patches.set(id, merged)
-    const changedDimAxes: ('width' | 'height')[] = [...axes]
-    if (merged.width !== undefined && Math.abs(merged.width - layer.width) > 1e-9 && !changedDimAxes.includes('width')) {
-      changedDimAxes.push('width')
-    }
-    if (merged.height !== undefined && Math.abs(merged.height - layer.height) > 1e-9 && !changedDimAxes.includes('height')) {
-      changedDimAxes.push('height')
-    }
     if (changedDimAxes.length && layer.kind !== 'group') unbindAxes.set(id, changedDimAxes)
   }
   if (patches.size)
@@ -403,6 +421,49 @@ export function fitSelectionToPixelBounds(editor: Editor) {
     const left = stableEdge(box.x), top = stableEdge(box.y)
     const right = stableEdge(box.x + box.width), bottom = stableEdge(box.y + box.height)
     const x = Math.floor(left), y = Math.floor(top), r = Math.ceil(right), b = Math.ceil(bottom)
+    // Fit authored vector layers by aligning vertices directly to whole pixels
+    // rather than applying a fractional matrix scale that re-introduces subpixel
+    // interior coordinates (#8052).
+    if (layer && (layer.vectorGeometry || layer.network)) {
+      const hugWidth = layer.sizing?.width === 'hug'
+      const hugHeight = layer.sizing?.height === 'hug'
+      const swappedAxes = Math.abs(matrix[0]) <= 1e-9 && Math.abs(matrix[1]) > 1e-9
+      const scaleX = Math.hypot(matrix[0], matrix[1])
+      const scaleY = Math.hypot(matrix[2], matrix[3])
+      const unitAxisAligned = !rotated && Math.abs(scaleX - 1) <= 1e-9 && Math.abs(scaleY - 1) <= 1e-9
+      const localBox = selectionLocalBounds(doc, id)
+      let mapPoint: PointMapper = roundPoint
+      if (unitAxisAligned) {
+        const targetLocalW = swappedAxes ? b - y : r - x
+        const targetLocalH = swappedAxes ? r - x : b - y
+        const lsx = !hugWidth && localBox.width > 1e-9 && targetLocalW > 0 ? targetLocalW / localBox.width : 1
+        const lsy = !hugHeight && localBox.height > 1e-9 && targetLocalH > 0 ? targetLocalH / localBox.height : 1
+        const originX = snap(localBox.x)
+        const originY = snap(localBox.y)
+        mapPoint = (px, py) => ({
+          x: snap(originX + (px - localBox.x) * lsx),
+          y: snap(originY + (py - localBox.y) * lsy),
+        })
+      }
+      const geometry = snapVectorLayer(layer, mapPoint)
+      const measuredDoc = geometry ? { ...doc, nodes: { ...doc.nodes, [id]: { ...layer, ...geometry } } } : doc
+      const afterLocal = selectionLocalBounds(measuredDoc, id)
+      const nextWidth = afterLocal.width > 1e-9 ? (snapExactInteger(afterLocal.width) ?? afterLocal.width) : layer.width
+      const nextHeight = afterLocal.height > 1e-9 ? (snapExactInteger(afterLocal.height) ?? afterLocal.height) : layer.height
+      const widthChanged = Math.abs(nextWidth - layer.width) > 1e-9
+      const heightChanged = Math.abs(nextHeight - layer.height) > 1e-9
+      const afterBox = selectionParentBounds(measuredDoc, id, matrix)
+      const dx = x - afterBox.x, dy = y - afterBox.y
+      const moved = Math.abs(dx) > 1e-10 || Math.abs(dy) > 1e-10
+      if (!geometry && !moved && !widthChanged && !heightChanged) return
+      const transform = moved ? multiply([1, 0, 0, 1, dx, dy], matrix) : matrix
+      const patch: Partial<DesignNode> = {
+        ...(geometry ?? {}),
+        ...(widthChanged ? { width: nextWidth } : {}),
+        ...(heightChanged ? { height: nextHeight } : {}),
+      }
+      return Object.keys(patch).length ? { transform, patch } : { transform }
+    }
     if (x === left && y === top && r === right && b === bottom) {
       if (layer?.textPath && !rotated) {
         const snapped = snapNetwork(layer.textPath.network)
