@@ -1,5 +1,5 @@
-// Opt-in Windows hardware test. Trace only the isolated app during 24
-// independent wheels. The Viz feedback clock is distinct from frame readiness.
+// Opt-in Windows hardware test for individual wheels or 240 Hz bursts.
+// The Viz feedback clock is distinct from frame readiness.
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { readFile, stat } from 'node:fs/promises'
@@ -11,6 +11,7 @@ import { assertNativeZoomFrame, describeAcceptedZoomFrame, waitForNativeZoomFram
 import { nativeEnvironment } from './lib/windows-native-gpu.mjs'
 import { withContinuousGpu } from './lib/windows-gpu-continuity.mjs'
 import { activeWindows, samplePower } from './lib/windows-zoom-samples.mjs'
+import { startWheelClock } from './lib/windows-wheel-clock.mjs'
 
 const desktop = electronAppDirectory(import.meta.url)
 const electron = createRequire(path.join(desktop, 'package.json'))('electron')
@@ -63,7 +64,7 @@ async function measurePresentation(app, root) {
 }
 
 const scratch = await createTestScratch('win-refresh-')
-let app, child, priorError
+let app, child, priorError, clock
 try {
   const env = scratch.environment({ ...nativeEnvironment(process.env),
     CORE_RENDER_DIAGNOSTICS: '1', CORE_GPU_PREFERENCE: preference })
@@ -117,12 +118,7 @@ try {
     if (!hold) await page.keyboard.down('Control')
     try {
       if (continuous) {
-        const pending = []
-        for (let i = 0; i < 24; i++) {
-          pending.push(page.mouse.wheel(0, delta))
-          await new Promise(resolve => setTimeout(resolve, 5))
-        }
-        await Promise.all(pending)
+        await clock.burst(() => page.mouse.wheel(0, delta))
         await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
       } else await page.mouse.wheel(0, delta)
     } finally {
@@ -131,11 +127,20 @@ try {
     const changed = await page.waitForFunction(pr => Array.from(document.querySelectorAll('.kernel-presentation'))
       .map(el => Number(el.dataset.requestedCameraZoom))
       .find(z => z > 0 && Math.abs(z - pr) > 1e-7), previous, { timeout: 8000 })
-    previous = await changed.jsonValue()
+    const requested = await changed.jsonValue()
     await changed.dispose()
-    const check = { zoom: previous, zoomTolerance: 1e-6, timeoutMs: 45000 }
+    // A burst can coalesce wheels across several RAFs. A requested zoom
+    // sampled during that transition may never become a displayed frame.
+    // Wait for the final camera to agree with the full-resolution GPU
+    // tiles, then verify that this burst moved it in the expected direction.
+    const check = { zoom: continuous ? undefined : requested, zoomTolerance: 1e-6, timeoutMs: 45000 }
     const { current } = await waitForNativeZoomFrame(page, check)
     assertNativeZoomFrame(current, check)
+    const settled = Number(current.presentation.find(f =>
+      f.presentationReady === 'true' && f.previewActive === 'false')?.cameraZoom)
+    assert.ok((settled - previous) * delta < 0, 'Wheel did not move the settled camera')
+    if (continuous) assertNativeZoomFrame(current, { zoom: settled })
+    previous = settled
     const detail = describeAcceptedZoomFrame(current)
     assert.ok(detail.presentationBackend === 'gpu' && detail.fallbackPhase === 'none' && !detail.fallbackReason)
     const elapsed = Math.round(performance.now() - start)
@@ -153,6 +158,7 @@ try {
   if (!keepModifier) await page.keyboard.up('Control')
   await page.evaluate(() => window.addEventListener('wheel', () => performance.mark('FutureoxWheel'),
     { passive: true, capture: true }))
+  if (burst) clock = await startWheelClock()
   await app.evaluate(({ contentTracing }) => contentTracing.startRecording({
     included_categories: ['viz', 'benchmark', 'blink.user_timing'], record_mode: 'record-continuously', trace_buffer_size_in_kb: 12288,
   }))
@@ -169,7 +175,7 @@ try {
     } finally {
       power = await stop?.()
     }
-    return { elapsed, power, ...await measurePresentation(app, scratch.root) }
+    return { elapsed, power, injection: clock && timings(clock.gaps), ...await measurePresentation(app, scratch.root) }
   })
   if (keepModifier) await page.keyboard.up('Control')
   assert.equal(errors, 0)
@@ -178,6 +184,7 @@ try {
   priorError = error
   throw error
 } finally {
+  await clock?.stop()
   // Only dismiss the unsaved rectangle in the isolated test window.
   const page = app?.windows()[0]
   const discard = page?.locator('[data-desktop-dialog] [aria-labelledby="desktop-unsaved-title"]')
