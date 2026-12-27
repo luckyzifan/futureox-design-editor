@@ -8,6 +8,7 @@ import { exactFilterGlsl, rationalStubGlsl } from './exact-filter'
 import { webglCompositorModes } from './compositor-modes'
 import { areaShaderGlsl, rectangleAreaGlsl } from './area-shader'
 import { coldStartProgramsEnabled } from './program-builds'
+import { windowsByteResolve } from './windows-byte-resolve'
 import { fixedGlFragment, fixedGlMode, integerRectangle, windowsFragment } from './windows-glsl'
 import type { Driver, Texture, PathMesh, Rect, GpuScene } from './types'
 import { parameters, previewUniforms, type PreviewPresentation } from './types'
@@ -108,7 +109,8 @@ export class WebGlDriver implements Driver {
     this.certifiedFilter = managed && certified && import.meta.env.VITE_DESIGN_CERTIFIED_FILTER !== '0'
     const windows = coldStartProgramsEnabled()
     const specialize = windows && managed && import.meta.env.VITE_DESIGN_SHADER_SPECIALIZATION !== '0'
-    const fragment = (windows ? windowsFragment(vectorFragment) : vectorFragment).replace(
+    const vector = windowsByteResolve(vectorFragment, windows, managed)
+    const fragment = (windows ? windowsFragment(vector) : vector).replace(
       'out vec4 color;',
       `const bool BYTE_SURFACE=${!managed};\n` +
         (managed

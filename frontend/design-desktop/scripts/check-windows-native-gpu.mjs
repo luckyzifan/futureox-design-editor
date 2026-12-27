@@ -93,6 +93,13 @@ try {
   await check(scratch, dxc, 'glass-texture', material, 263, 129, 180)
   if (process.argv.includes('--byte-glass')) {
     await check(scratch, dxc, 'byte-glass', byteGlass, 48, 48, 180, true)
+    // Lit translucent rims can exceed alpha on individual device taps.
+    const translucent = structuredClone(byteGlass)
+    const fill = translucent.nodes.bg.fills[0]
+    fill.stops.reverse().forEach((stop, index) => { stop.offset = index / 2 })
+    fill.angle = 172
+    fill.opacity = 0.63
+    await check(scratch, dxc, 'translucent-byte-glass', translucent, 48, 48, 180, true)
   }
 } finally {
   await scratch.remove()
