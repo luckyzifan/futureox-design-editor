@@ -558,8 +558,10 @@ test('a plugin that finishes itself with closePlugin restores the panel load ent
     })
     expect(Object.values(current.state.doc.nodes).some(node => node.name === 'QA closed cleanly')).toBe(true)
     expect(document.querySelector('[role="alert"]')?.textContent ?? '').toBe('')
-    const stop = [...document.querySelectorAll('button')].find(button => button.textContent === 'Stop plugin') as HTMLButtonElement
-    expect(stop.disabled).toBe(true)
+    const stop = [...document.querySelectorAll('button')].find(button => button.textContent === 'Stop plugin')
+    expect(stop).toBeUndefined()
+    expect(document.querySelector('.plugin-panel')?.getAttribute('data-running')).toBe('false')
+    await act(async () => { document.querySelector<HTMLButtonElement>('[data-testid="plugin-dev-tools-toggle"]')?.click() })
     const sample = [...document.querySelectorAll('button')].find(button => button.textContent === 'Run sample plugin') as HTMLButtonElement
     expect(sample?.disabled).toBe(false)
     expect(document.body.textContent).toContain('QA done')

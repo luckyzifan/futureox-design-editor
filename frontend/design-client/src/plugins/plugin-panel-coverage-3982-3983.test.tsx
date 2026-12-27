@@ -38,6 +38,11 @@ afterEach(async () => {
 async function renderPanel(locale: 'zh-CN' | 'en') {
   await act(async () => { interfacePreference.set({ locale }) })
   await act(async () => { root!.render(<PluginPanel editor={{} as Editor} onClose={() => {}} />) })
+  // #8172: internal API coverage matrix is hidden from the default user view until Development is opened.
+  expect(mount!.querySelector('.plugin-coverage-table')).toBeNull()
+  const devToggle = mount!.querySelector<HTMLButtonElement>('[data-testid="plugin-dev-tools-toggle"]')
+  expect(devToggle).toBeTruthy()
+  await act(async () => { devToggle!.click() })
 }
 
 const css = postcss.parse(readFileSync(new FileURL('./plugin-panel.css', import.meta.url), 'utf8'))

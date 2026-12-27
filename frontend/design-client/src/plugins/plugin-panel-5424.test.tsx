@@ -2,7 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import type { DesktopBridge, PluginCatalogItem, PluginCatalogSource } from '../desktop'
+import type { DesktopBridge } from '../desktop'
 import { Editor } from '../engine'
 import { interfacePreference } from '../interface-preference'
 import { blank } from '../model'
@@ -34,14 +34,6 @@ afterEach(async () => {
   document.body.replaceChildren()
   vi.restoreAllMocks()
 })
-
-function catalogItem(overrides: Partial<PluginCatalogItem> & Pick<PluginCatalogItem, 'id' | 'title'>): PluginCatalogItem {
-  return { source: 'figma', description: 'A helpful plugin', downloadable: true, ...overrides }
-}
-
-function okCatalog(source: PluginCatalogSource, items: PluginCatalogItem[]) {
-  return { status: 'ok' as const, source, items, truncated: false, fetchedAt: 1_700_000_000_000 }
-}
 
 function fakeDesktop(plugins: Record<string, unknown>): DesktopBridge {
   return { plugins } as unknown as DesktopBridge
@@ -107,7 +99,7 @@ test('#5424 desktop archive import runs the installed grant and remembers it for
   expect(document.querySelector('[role="status"]')?.textContent).toBe('archive done')
 })
 
-test('#5424 Discover installed state follows disk scans, matches folder-installed names, and never resurrects removed plugins', async () => {
+test('#5424/#8172 local installed state follows disk scans, reconciles legacy storage keys on removal, and keeps Discover offline-hidden', async () => {
   localStorage.setItem(INSTALLED_CATALOG_KEY, JSON.stringify({
     'figma:gone': 'local.gone',
     'figma:keep': 'local.keep',
@@ -133,11 +125,6 @@ test('#5424 Discover installed state follows disk scans, matches folder-installe
       if (index >= 0) installed = installed.filter((_, cursor) => cursor !== index)
       return { status: 'ok' as const, id: 'local.keep', name: 'Keep Disk Name' }
     },
-    catalog: async ({ source }: { source: PluginCatalogSource }) => okCatalog(source, [
-      catalogItem({ id: 'gone', source: 'figma', title: 'Gone Tool' }),
-      catalogItem({ id: 'keep', source: 'figma', title: 'Keep Tool' }),
-      catalogItem({ id: 'folder', source: 'figma', title: 'Folder Installed' }),
-    ]),
     read: async () => ({ status: 'ok' as const, files: {} }),
     openUi: async () => ({ status: 'ok' as const }),
     closeUi: async () => ({ status: 'ok' as const }),
@@ -160,17 +147,8 @@ test('#5424 Discover installed state follows disk scans, matches folder-installe
     expect(removeCalls).toHaveLength(1)
     expect(JSON.parse(localStorage.getItem(INSTALLED_CATALOG_KEY) ?? '{}')).toEqual({})
   })
-  await act(async () => { document.querySelector<HTMLButtonElement>('[data-testid="plugin-tab-discover"]')!.click() })
-  await waitForUi(() => expect(document.body.textContent).toContain('Gone Tool'))
-  const goneButton = document.querySelector<HTMLButtonElement>('[data-testid="plugin-catalog-install-gone"]')!
-  const keepButton = document.querySelector<HTMLButtonElement>('[data-testid="plugin-catalog-install-keep"]')!
-  const folderButton = document.querySelector<HTMLButtonElement>('[data-testid="plugin-catalog-install-folder"]')!
-  expect(goneButton.textContent).toBe('Install')
-  expect(goneButton.disabled).toBe(false)
-  expect(keepButton.textContent).toBe('Install')
-  expect(keepButton.disabled).toBe(false)
-  expect(folderButton.textContent).toBe('Installed')
-  expect(folderButton.disabled).toBe(true)
+  expect(document.querySelector('[data-testid="plugin-tab-discover"]')).toBeNull()
+  expect([...document.querySelectorAll('.plugin-local-list li span')].map(el => el.textContent)).toEqual(['Folder Installed'])
 })
 
 test('#5424 Stop cancels an active native plugin run through the desktop host', async () => {
@@ -219,6 +197,7 @@ test('#5424 Stop cancels an active native plugin run through the desktop host', 
   await waitForUi(() => expect(buttonByText('Stop plugin').disabled).toBe(false))
   await act(async () => { buttonByText('Stop plugin').click() })
   expect(cancelCalls).toEqual([{ grant }])
-  await waitForUi(() => expect(buttonByText('Stop plugin').disabled).toBe(true))
+  await waitForUi(() => expect(document.querySelector('[data-testid="plugin-stop-btn"]')).toBeNull())
+  expect(document.querySelector('.plugin-panel')?.getAttribute('data-running')).toBe('false')
   expect(document.querySelector('[role="alert"]')?.textContent ?? '').toBe('')
 })

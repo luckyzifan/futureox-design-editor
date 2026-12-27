@@ -3,7 +3,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProper
 import { HostFileInput } from './HostFileInput'
 import { createPortal } from 'react-dom'
 import { useEditorPanelSlice, useEditorReadOnly } from './editor-selectors'
-import { ArrowLeft, Check, Maximize2, Minimize2 } from 'lucide-react'
+import { ArrowLeft, Check, Maximize2, Minimize2, PanelLeft, Plus, Upload, X } from 'lucide-react'
 import type { Editor } from './engine'
 import type { DesignDocument } from './model'
 import { desktopBridge } from './desktop'
@@ -293,8 +293,9 @@ function VariableDetails({ editor, id, variable, change, onClose, readOnly }: {
   </section>
 }
 
-export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloating, dragHandle }: {
+export function VariablesPanel({ editor, onClose, onReturnToCanvas, floating, toggleFloating, dragHandle }: {
   editor: Editor
+  onClose?: () => void
   onReturnToCanvas?: () => void
   floating?: boolean
   toggleFloating?: () => void
@@ -317,9 +318,15 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
   const editorReadOnly = useEditorReadOnly(editor)
   const readOnly = editorReadOnly || editor.readOnly || figmaDev
   const system = doc.designSystem || EMPTY
-  const figma = !!onReturnToCanvas
+  const dismiss = onClose ?? onReturnToCanvas
+  const figma = Boolean(dismiss)
+  const isFloating = Boolean(floating)
+  const labels = variablePanelLabels[locale]
   const index = useMemo(() => variableIndex(system, figma), [system, figma])
-  const [selected, setSelected] = useState(''), [newName, setNewName] = useState(''), [newMode, setNewMode] = useState('')
+  const [selected, setSelected] = useState(''), [newMode, setNewMode] = useState('')
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [renamingCollectionId, setRenamingCollectionId] = useState<string | null>(null)
+  const [renamingDraft, setRenamingDraft] = useState('')
   const [query, setQuery] = useState(''), [kind, setKind] = useState('all'), [rowPage, setRowPage] = useState(0), [modePage, setModePage] = useState(0)
   const [copyFrom, setCopyFrom] = useState<string | null>(null), [error, setError] = useState(''), [removal, setRemoval] = useState<Removal | null>(null)
   const [property, setProperty] = useState('fills.0.color'), [bindingQuery, setBindingQuery] = useState('')
@@ -328,6 +335,9 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
   const [statusNotice, setStatusNotice] = useState('')
   const [importDisplayP3, setImportDisplayP3] = useState<NonNullable<ImportVariableModeOptions['displayP3']>>('error')
+  const emptyImportRef = useRef<HTMLInputElement>(null)
+  const inlineRenameInputRef = useRef<HTMLInputElement>(null)
+  const inlineRenameDoneRef = useRef(false)
   useEffect(() => {
     if (!detailsId) return
     const timer = setTimeout(() => {
@@ -480,7 +490,20 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
   const readOnlyRef = useRef(readOnly)
   readOnlyRef.current = readOnly
   useEffect(() => {
-    if (!onReturnToCanvas) return
+    if (!renamingCollectionId) return
+    if (readOnly || !Object.hasOwn(system.collections, renamingCollectionId)) {
+      setRenamingCollectionId(null)
+      return
+    }
+    inlineRenameDoneRef.current = false
+    const input = inlineRenameInputRef.current
+    if (input) {
+      input.focus({ preventScroll: true })
+      input.select?.()
+    }
+  }, [renamingCollectionId, readOnly, system.collections])
+  useEffect(() => {
+    if (!figma) return
     const onWindowKeyDown = (event: KeyboardEvent) => {
       if (readOnlyRef.current) return
       if (event.defaultPrevented || event.key !== 'Enter' || !event.shiftKey || event.metaKey || event.ctrlKey || event.altKey || event.isComposing || event.keyCode === 229) return
@@ -496,17 +519,89 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
     }
     window.addEventListener('keydown', onWindowKeyDown)
     return () => window.removeEventListener('keydown', onWindowKeyDown)
-  }, [onReturnToCanvas])
+  }, [figma])
   const create = (kind: VariableKind) => {
     let id = ''
     if (run('新建变量', draft => { id = createVariable(draft, collectionId, kind, figma, locale) })) revealVariable(id)
   }
-  const createCollection = () => {
-    if (readOnly || (newName && !validVariableName(newName.trim()))) return
+  const nextDefaultCollectionName = () => {
+    const existing = new Set(Object.values(system.collections).map(item => item.name))
+    const base = figma || en ? 'Collection' : '主题'
+    if (!existing.has(base)) return base
+    let suffix = 2
+    while (existing.has(`${base} ${suffix}`)) suffix += 1
+    return `${base} ${suffix}`
+  }
+  const createCollection = (enterInlineRename = true) => {
+    if (readOnly) return
+    const initialName = nextDefaultCollectionName()
     let id = ''
-    if (run('新建变量集合', d => { id = createVariableCollection(d, newName, figma, locale) })) {
-      setSelected(id); setNewName(''); setQuery(''); setRowPage(0); setModePage(0); setRemoval(null)
+    if (run('新建变量集合', d => { id = createVariableCollection(d, initialName, figma, locale) })) {
+      setSelected(id)
+      setQuery('')
+      setRowPage(0)
+      setModePage(0)
+      setRemoval(null)
+      if (enterInlineRename && !sidebarCollapsed) {
+        setRenamingDraft(initialName)
+        setRenamingCollectionId(id)
+      }
     }
+  }
+  const createInitialVariable = () => {
+    if (readOnly) return
+    const initialName = nextDefaultCollectionName()
+    let cid = ''
+    let vid = ''
+    if (run('新建变量', d => {
+      cid = createVariableCollection(d, initialName, figma, locale)
+      vid = createVariable(d, cid, 'color', figma, locale)
+    })) {
+      setSelected(cid)
+      setQuery('')
+      setKind('all')
+      setRowPage(0)
+      setModePage(0)
+      setRemoval(null)
+      setRenamingCollectionId(null)
+      if (vid) setRows({ collection: cid, ids: [vid], anchor: vid })
+    }
+  }
+  const commitInlineCollectionRename = (id: string, draftName: string) => {
+    if (inlineRenameDoneRef.current) return
+    inlineRenameDoneRef.current = true
+    const current = system.collections[id]
+    const trimmed = draftName.trim()
+    setRenamingCollectionId(null)
+    if (!current || readOnly || !trimmed || trimmed === current.name || !validVariableName(trimmed)) return
+    change('重命名变量集合', d => renameVariableCollection(d, id, trimmed))
+  }
+  const handleImportLocalFile = (files: File[], createIfEmpty = false) => {
+    if (readOnly) return
+    const file = files[0]
+    if (!file) return
+    if (file.size > 16 * 1024 * 1024) { setError(tr('模式文件不能超过 16 MB')); return }
+    void file.text().then(text => {
+      if (!collection && createIfEmpty) {
+        const stem = file.name.replace(/\.(?:tokens\.)?json$/i, '').trim()
+        const initialName = stem && validVariableName(stem) ? stem : nextDefaultCollectionName()
+        let createdId = ''
+        if (run('导入变量模式', draft => {
+          createdId = createVariableCollection(draft, initialName, figma, locale)
+          importVariableModeTokens(draft, createdId, text, { displayP3: importDisplayP3 })
+        })) {
+          setSelected(createdId)
+          setQuery('')
+          setRowPage(0)
+          setModePage(0)
+          setRemoval(null)
+          setRenamingCollectionId(null)
+        }
+        return
+      }
+      if (!collectionId) return
+      run('导入变量模式', draft => importVariableModeTokens(draft, collectionId, text, { displayP3: importDisplayP3 }))
+    }).catch(reason => setError(reason instanceof Error ? reason.message : String(reason)))
   }
   const extendCurrentCollection = () => {
     if (!collection) return
@@ -664,11 +759,31 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
   }
   const pageShown = filtered.length ? `${page * VARIABLE_PAGE_SIZE + 1}–${Math.min((page + 1) * VARIABLE_PAGE_SIZE, filtered.length)}` : '0'
   return <div ref={panelRef} className="variables-panel" onKeyDown={event => {
-    if (onReturnToCanvas && !event.metaKey && !event.ctrlKey) event.stopPropagation()
+    if (figma && !event.metaKey && !event.ctrlKey) event.stopPropagation()
     const hasBlockingModal = () =>
       !!contextMenu || !!(removal && removalExists) || !!detailsId ||
       [...document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')]
         .some(el => !panelRef.current || !el.contains(panelRef.current))
+    const lowerKey = event.key.toLowerCase()
+    if (
+      (event.metaKey || event.ctrlKey) &&
+      !event.altKey &&
+      !event.nativeEvent.isComposing &&
+      event.keyCode !== 229 &&
+      !readOnly &&
+      !hasBlockingModal() &&
+      !(event.target as Element).closest('input,textarea,select,[contenteditable=true]') &&
+      (lowerKey === 'z' || (lowerKey === 'y' && event.ctrlKey && !event.metaKey))
+    ) {
+      event.preventDefault()
+      event.stopPropagation()
+      if (lowerKey === 'y' || event.shiftKey) {
+        if (editor.canRedo) navigate(() => editor.redo())
+      } else if (editor.canUndo) {
+        navigate(() => editor.undo())
+      }
+      return
+    }
     if (event.key === 'Enter' && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey &&
         !event.nativeEvent.isComposing && event.keyCode !== 229 && !hasBlockingModal() &&
         !(event.target as Element).closest('input,textarea,select,[contenteditable=true]') &&
@@ -724,10 +839,10 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
       }
       return
     }
-    if (onReturnToCanvas && !event.defaultPrevented) {
+    if (dismiss && !event.defaultPrevented) {
       event.preventDefault()
       event.stopPropagation()
-      navigate(onReturnToCanvas)
+      navigate(dismiss)
     }
     if (event.defaultPrevented) event.stopPropagation()
   }}>
@@ -736,20 +851,49 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
         onPointerDown={dragHandle?.onPointerDown} onPointerMove={dragHandle?.onPointerMove}
         onPointerUp={dragHandle?.onPointerUp} onPointerCancel={dragHandle?.onPointerCancel}
         onLostPointerCapture={dragHandle?.onLostPointerCapture}>
-        {onReturnToCanvas && <button type="button" className="variables-return" autoFocus onClick={() => navigate(onReturnToCanvas)}>
-          <ArrowLeft size={15} aria-hidden="true" />{variablePanelLabels[locale].backToCanvas}
+        <button
+          type="button"
+          className="variables-sidebar-toggle"
+          data-testid="variables-sidebar-toggle"
+          aria-pressed={!sidebarCollapsed}
+          aria-expanded={!sidebarCollapsed}
+          aria-label={sidebarCollapsed ? labels.showCollectionsSidebar : labels.hideCollectionsSidebar}
+          title={sidebarCollapsed ? labels.showCollectionsSidebar : labels.hideCollectionsSidebar}
+          onClick={() => setSidebarCollapsed(collapsed => !collapsed)}
+        >
+          <PanelLeft size={15} aria-hidden="true" />
+        </button>
+        {!isFloating && onReturnToCanvas && <button type="button" className="variables-return" autoFocus onClick={() => navigate(onReturnToCanvas)}>
+          <ArrowLeft size={15} aria-hidden="true" />{labels.backToCanvas}
         </button>}
         <strong>{tr('本地变量')}</strong>
-        {!onReturnToCanvas && <p>{tr('每次修改均可撤销，并随文档保存。名称使用 / 自动分组。')}</p>}
+        {!figma && <p>{tr('每次修改均可撤销，并随文档保存。名称使用 / 自动分组。')}</p>}
       </div>
       <div className="variables-history">
         {toggleFloating && <button type="button" className="variables-size-toggle"
-          aria-label={locale === 'en' ? (floating ? 'Expand variables' : 'Minimize variables') : (floating ? '展开变量工作区' : '缩小变量工作区')}
+          aria-label={floating ? labels.expandVariables : labels.minimizeVariables}
+          title={floating ? labels.expandVariables : labels.minimizeVariables}
           onClick={() => navigate(toggleFloating)}>
           {floating ? <Maximize2 size={15} aria-hidden="true" /> : <Minimize2 size={15} aria-hidden="true" />}
         </button>}
-        <button type="button" disabled={readOnly || !editor.canUndo} onClick={() => navigate(() => editor.undo())}>{tr('撤销')}</button>
-        <button type="button" disabled={readOnly || !editor.canRedo} onClick={() => navigate(() => editor.redo())}>{tr('重做')}</button>
+        {isFloating && dismiss ? (
+          <button
+            type="button"
+            className="variables-close"
+            data-testid="variables-close-btn"
+            autoFocus
+            aria-label={labels.closeVariables}
+            title={labels.closeVariables}
+            onClick={() => navigate(dismiss)}
+          >
+            <X size={15} aria-hidden="true" />
+          </button>
+        ) : (
+          <>
+            <button type="button" disabled={readOnly || !editor.canUndo} onClick={() => navigate(() => editor.undo())}>{tr('撤销')}</button>
+            <button type="button" disabled={readOnly || !editor.canRedo} onClick={() => navigate(() => editor.redo())}>{tr('重做')}</button>
+          </>
+        )}
       </div>
     </div>
     {error && <p className="variables-error" role="alert">{tr(error)}</p>}
@@ -789,17 +933,59 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
         }}>{{ en: 'Unbind & delete', 'zh-CN': '解除引用并删除' }[locale]}</button>
       )}
     </section>}
-    <div className="variables-layout">
-      <aside aria-label={tr('变量集合')}>
-        <div className="variables-create"><input aria-label={tr('集合名称')} placeholder={tr('集合名称')} value={newName} disabled={readOnly} onChange={e => setNewName(e.target.value)}
-          onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); createCollection() } }} />
-          <button type="button" disabled={readOnly || (!!newName && !validVariableName(newName.trim()))} onClick={createCollection}>{tr('新建集合')}</button></div>
+    <div className="variables-layout" data-sidebar-collapsed={sidebarCollapsed || undefined}>
+      {!sidebarCollapsed && <aside aria-label={tr('变量集合')}>
+        <div className="variables-collections-header">
+          <span className="variables-collections-heading">{labels.collectionsHeading}</span>
+          <button
+            type="button"
+            className="variables-create-collection-btn"
+            data-testid="variables-create-collection"
+            disabled={readOnly}
+            aria-label={labels.createCollection}
+            title={labels.createCollection}
+            onClick={() => createCollection(true)}
+          >
+            <Plus size={14} aria-hidden="true" />
+          </button>
+        </div>
         <div className="variables-collections">{Object.entries(system.collections).map(([id, c]) => {
           let count = index.byCollection.get(id)?.length || 0
           if (c.extendsCollectionId) {
             try { count = listEffectiveVariablesForCollection(system, id).length } catch { /* fallback to own count */ }
           }
+          if (renamingCollectionId === id && !readOnly) {
+            return <input
+              key={id}
+              ref={inlineRenameInputRef}
+              type="text"
+              className="variables-collection-inline-rename"
+              data-testid="variables-collection-inline-rename"
+              aria-label={labels.renameCollectionInline}
+              value={renamingDraft}
+              onChange={event => setRenamingDraft(event.currentTarget.value)}
+              onBlur={() => commitInlineCollectionRename(id, renamingDraft)}
+              onKeyDown={event => {
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  commitInlineCollectionRename(id, renamingDraft)
+                } else if (event.key === 'Escape') {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  inlineRenameDoneRef.current = true
+                  setRenamingCollectionId(null)
+                }
+              }}
+            />
+          }
           return <button type="button" key={id} aria-pressed={id === collectionId} data-extends-collection={c.extendsCollectionId || undefined}
+            onDoubleClick={() => {
+              if (readOnly) return
+              setRenamingDraft(c.name)
+              setRenamingCollectionId(id)
+            }}
             onClick={() => navigate(() => { setSelected(id); setRowPage(0); setModePage(0); setCopyFrom(null); setNewMode(''); setContextMenu(null) })}>
             <span>{c.extendsCollectionId ? `↳ ${c.name}` : c.name}</span><small>{count}</small>
           </button>
@@ -815,9 +1001,44 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
             </button>
           ))}
         </div>}
-      </aside>
+      </aside>}
       <div className="variables-main">
-        {!collection ? <div className="variables-empty"><strong>{tr('用变量统一颜色、尺寸与文案')}</strong><p>{tr('新建集合后，可为不同模式设置值，并绑定到图层。')}</p></div> : <>
+        {!collection ? <div className="variables-empty" data-testid="variables-empty-state">
+          <strong>{labels.emptyHeading}</strong>
+          <p>{labels.emptyDescription}</p>
+          <div className="variables-empty-actions">
+            <button
+              type="button"
+              className="variables-empty-primary"
+              data-testid="variables-empty-create"
+              disabled={readOnly}
+              onClick={createInitialVariable}
+            >
+              <Plus size={14} aria-hidden="true" />
+              {labels.emptyCreate}
+            </button>
+            <button
+              type="button"
+              className="variables-empty-import"
+              data-testid="variables-empty-import"
+              disabled={readOnly}
+              onClick={() => emptyImportRef.current?.click()}
+            >
+              <Upload size={14} aria-hidden="true" />
+              {labels.emptyImport}
+            </button>
+            <HostFileInput
+              ref={emptyImportRef}
+              className="sr-only"
+              tabIndex={-1}
+              disabled={readOnly}
+              accept=".json,.tokens.json,application/json"
+              aria-label={labels.emptyImportInput}
+              data-testid="variables-empty-import-input"
+              onFiles={files => handleImportLocalFile(files, true)}
+            />
+          </div>
+        </div> : <>
           <div className="variables-collection-title"><DraftInput key={collectionId} editor={editor} disabled={readOnly} aria-label={tr('重命名集合')} value={collection.name} normalize={value => value.trim()} validate={validVariableName} onCommit={value => change('重命名变量集合', d => renameVariableCollection(d, collectionId, value))} />
             <label className="variables-publish-toggle" title={variablePanelLabels[locale].hideCollectionFromPublishedLibraries}>
               <input type="checkbox" disabled={readOnly} aria-label={locale === 'en' ? `Hide collection ${collection.name} from publishing` : `隐藏集合 ${collection.name} 的发布`} checked={collection.hiddenFromPublishing === true}
@@ -872,13 +1093,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
             />
             <label className="variables-import" aria-disabled={readOnly || undefined}>
               <span className="variables-import-trigger">{tr('导入模式')}</span>
-              <HostFileInput className="sr-only" disabled={readOnly} accept=".json,.tokens.json,application/json" aria-label={tr('导入模式 JSON')} onFiles={files => {
-                if (readOnly) return
-                const file = files[0]
-                if (!file) return
-                if (file.size > 16 * 1024 * 1024) { setError(tr('模式文件不能超过 16 MB')); return }
-                void file.text().then(text => run('导入变量模式', draft => importVariableModeTokens(draft, collectionId, text, { displayP3: importDisplayP3 }))).catch(reason => setError(reason instanceof Error ? reason.message : String(reason)))
-              }} />
+              <HostFileInput className="sr-only" disabled={readOnly} accept=".json,.tokens.json,application/json" aria-label={tr('导入模式 JSON')} onFiles={files => handleImportLocalFile(files, false)} />
             </label>
             <button type="button" disabled={readOnly} onClick={() => requestRemoval({ kind: 'collection', id: collectionId })}>{tr('删除集合')}</button></div>
           {parentCollection && collection.extendsCollectionId && (
@@ -931,7 +1146,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
             <AppSelect ariaLabel={tr('变量类型筛选')} value={kind} options={[{ value: 'all', label: tr('全部类型') }, ...variableKinds.map(kind => ({ value: kind, label: kindName(kind, locale) }))]} onChange={next => navigate(() => { setKind(next); setRowPage(0) })} />
             <span role="status">{variableCountStatus(filtered.length, variables.length, locale)}</span></div>
           <div className="variables-add">
-            {onReturnToCanvas ? <AppSelect value="" disabled={readOnly} ariaLabel={variablePanelLabels[locale].createVariable}
+            {figma ? <AppSelect value="" disabled={readOnly} ariaLabel={variablePanelLabels[locale].createVariable}
               placeholder={locale === 'en' ? '+ Create variable' : '+ 创建变量'}
               options={variableKinds.map(kind => ({ value: kind, label: kindName(kind, locale) }))}
               onChange={next => { if (next) create(next as VariableKind) }} /> : variableKinds.map(kind => <button type="button" disabled={readOnly} key={kind} onClick={() => create(kind)}>+ {kindName(kind, locale)}</button>)}

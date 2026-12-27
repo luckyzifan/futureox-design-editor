@@ -111,7 +111,7 @@ test('#5251 a no-UI plugin calling closePlugin reports its result, updates the d
   expect(state.openUi).toBe(0)
   expect(state.closeUi).toBe(0)
   expect(document.querySelector('[role="alert"]')).toBeNull()
-  expect(button('Stop plugin')?.disabled).toBe(true)
+  expect(button('Stop plugin')).toBeUndefined()
   expect(button('Run')?.disabled).toBe(false)
 
   const close = document.querySelector<HTMLButtonElement>('.plugin-panel .dialog-close-btn')!
@@ -164,7 +164,7 @@ test('#5352 running installed Layout kit opens its plugin window, supports inter
   await act(async () => { onUiMessage?.({ pluginMessage: { type: 'close' } }) })
   await vi.waitFor(() => {
     expect(document.querySelector('[role="status"]')?.textContent).toBe('layout-kit')
-    expect(button('Stop plugin')?.disabled).toBe(true)
+    expect(button('Stop plugin')).toBeUndefined()
   })
   expect(state.closeUi).toBeGreaterThanOrEqual(1)
 
@@ -295,7 +295,7 @@ test('#5251 a no-UI plugin ending without closePlugin shows an explicit finished
     expect(Object.values(editor.state.doc.nodes).some(node => node.name === 'Silent rect')).toBe(true)
   })
   expect(state.closeUi).toBe(0)
-  expect(button('Stop plugin')?.disabled).toBe(true)
+  expect(button('Stop plugin')).toBeUndefined()
   expect(button('Run')?.disabled).toBe(false)
   document.body.focus()
   await act(async () => { pressEscape(document.body) })
@@ -316,7 +316,7 @@ test('#5251 a failed no-UI plugin clears stale status and Escape closes from BOD
   await act(async () => { button('Run')!.click() })
   await vi.waitFor(() => expect(document.querySelector('[role="alert"]')?.textContent).toContain('5251 boom'))
   expect(document.querySelector('[role="status"]')).toBeNull()
-  expect(button('Stop plugin')?.disabled).toBe(true)
+  expect(button('Stop plugin')).toBeUndefined()
   expect(button('Run')?.disabled).toBe(false)
   await act(async () => { pressEscape(document.body) })
   expect(document.querySelector('.plugin-panel')).toBeNull()
@@ -357,7 +357,7 @@ test('#5251 Stop ends a running no-UI plugin, restores row controls, and Escape 
   expect(button('Run')?.disabled).toBe(true)
   expect(state.closeUi).toBe(0)
   await act(async () => { button('Stop plugin')!.click() })
-  expect(button('Stop plugin')?.disabled).toBe(true)
+  expect(button('Stop plugin')).toBeUndefined()
   expect(button('Run')?.disabled).toBe(false)
   expect(document.querySelector('[role="status"]')).toBeNull()
   expect(state.closeUi).toBe(0)

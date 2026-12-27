@@ -158,12 +158,12 @@ test('#6627 defect 2: VariablesPanel enforces Figma Dev Mode read-only lock acro
   const view = await mount(<VariablesPanel editor={editor} onReturnToCanvas={() => {}} />)
 
   // All mutating controls must be disabled in Dev Mode
-  const newCollectionBtn = [...view.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === '新建集合')!
+  const newCollectionBtn = view.querySelector<HTMLButtonElement>('[data-testid="variables-create-collection"]')!
   const deleteCollectionBtn = [...view.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === '删除集合')!
   const deleteVarBtn = view.querySelector<HTMLButtonElement>('button[aria-label="删除变量 Brand"]')!
   const deleteModeBtn = view.querySelector<HTMLButtonElement>('button[aria-label="删除模式 Light"]')!
   const colorInput = view.querySelector<HTMLInputElement>('input[aria-label="Brand Light"]')!
-  const collectionNameInput = view.querySelector<HTMLInputElement>('input[aria-label="集合名称"]')!
+  const collectionRenameInput = view.querySelector<HTMLInputElement>('input[aria-label="重命名集合"]')!
   const hideColCheckbox = view.querySelector<HTMLInputElement>('input[aria-label="隐藏集合 Theme 的发布"]')!
   const createVarBtn = view.querySelector<HTMLButtonElement>('button[aria-label="创建变量"]')!
 
@@ -172,7 +172,7 @@ test('#6627 defect 2: VariablesPanel enforces Figma Dev Mode read-only lock acro
   expect(deleteVarBtn.disabled).toBe(true)
   expect(deleteModeBtn.disabled).toBe(true)
   expect(colorInput.disabled).toBe(true)
-  expect(collectionNameInput.disabled).toBe(true)
+  expect(collectionRenameInput.disabled).toBe(true)
   expect(hideColCheckbox.disabled).toBe(true)
   expect(createVarBtn.disabled).toBe(true)
 

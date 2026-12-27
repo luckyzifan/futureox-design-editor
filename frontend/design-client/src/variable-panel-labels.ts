@@ -32,6 +32,20 @@ const en = {
   displayP3Reject: 'Display P3: Reject (default)',
   displayP3EnableDocument: 'Display P3: Enable document gamut',
   displayP3ConvertSrgb: 'Display P3: Convert to sRGB',
+  closeVariables: 'Close local variables',
+  hideCollectionsSidebar: 'Hide collections sidebar',
+  showCollectionsSidebar: 'Show collections sidebar',
+  collectionsHeading: 'Collections',
+  createCollection: 'Create collection',
+  renameCollectionInline: 'Edit collection name',
+  emptyHeading: 'No variables created in this file',
+  emptyDescription: 'Create a variable collection or import local JSON tokens to manage mode values and bind them to layers.',
+  emptyCreate: 'Create variable',
+  emptyImport: 'Import local variables…',
+  emptyImportInput: 'Import local variables JSON',
+  defaultCollectionBase: 'Collection',
+  expandVariables: 'Expand variables',
+  minimizeVariables: 'Minimize variables',
 }
 
 const zh: typeof en = {
@@ -66,6 +80,20 @@ const zh: typeof en = {
   displayP3Reject: 'Display P3：拒绝（默认）',
   displayP3EnableDocument: 'Display P3：启用文档广色域',
   displayP3ConvertSrgb: 'Display P3：转换为 sRGB',
+  closeVariables: '关闭本地变量',
+  hideCollectionsSidebar: '收起集合侧栏',
+  showCollectionsSidebar: '展开集合侧栏',
+  collectionsHeading: '集合',
+  createCollection: '新建集合',
+  renameCollectionInline: '编辑集合名称',
+  emptyHeading: '此文件中尚未创建变量',
+  emptyDescription: '创建变量集合或导入本地令牌 JSON，即可按模式管理值并绑定到图层。',
+  emptyCreate: '新建变量',
+  emptyImport: '导入本地变量…',
+  emptyImportInput: '导入本地变量 JSON',
+  defaultCollectionBase: '集合',
+  expandVariables: '展开变量工作区',
+  minimizeVariables: '缩小变量工作区',
 }
 
 export const variablePanelLabels: Record<InterfaceLocale, typeof en> = { en, 'zh-CN': zh }

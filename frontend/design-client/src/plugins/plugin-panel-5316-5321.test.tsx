@@ -329,7 +329,7 @@ test('#5316 Bar Chart Sample commits output on a large doc and reports sandbox/c
   await vi.waitFor(() => {
     expect(Object.values(editor.authoredDocument.nodes).filter(item => item.kind === 'frame')).toHaveLength(framesBefore + 1)
     expect(Object.values(editor.authoredDocument.nodes).filter(item => item.kind === 'text')).toHaveLength(textBefore + 9)
-    expect(button('Stop plugin')?.disabled).toBe(true)
+    expect(button('Stop plugin')).toBeUndefined()
     expect(rowButton('Bar Chart Sample', 'Run')?.disabled).toBe(false)
     expect(rowButton('Other Runner', 'Remove')?.disabled).toBe(false)
   })
@@ -341,7 +341,7 @@ test('#5316 Bar Chart Sample commits output on a large doc and reports sandbox/c
   await vi.waitFor(() => expect(state.closed).not.toBeNull())
   await act(async () => { state.closed?.() })
   await vi.waitFor(() => {
-    expect(button('Stop plugin')?.disabled).toBe(true)
+    expect(button('Stop plugin')).toBeUndefined()
     expect(rowButton('Bar Chart Sample', 'Run')?.disabled).toBe(false)
     expect(rowButton('Other Runner', 'Run')?.disabled).toBe(false)
   })
@@ -368,7 +368,7 @@ test('#5316/#5318 Stop, Close, and Escape stay responsive while a font host requ
   expect(button('Stop plugin')?.disabled).toBe(false)
   await click(button('Stop plugin') ?? undefined)
   await vi.waitFor(() => {
-    expect(button('Stop plugin')?.disabled).toBe(true)
+    expect(button('Stop plugin')).toBeUndefined()
     expect(rowButton('Hanging Font Runner', 'Run')?.disabled).toBe(false)
     expect(rowButton('Other Runner', 'Run')?.disabled).toBe(false)
   })
@@ -378,7 +378,7 @@ test('#5316/#5318 Stop, Close, and Escape stay responsive while a font host requ
 
   await click(rowButton('Other Runner', 'Run'))
   await vi.waitFor(() => expect(Object.values(editor.authoredDocument.nodes).some(item => item.name === 'Other ran')).toBe(true))
-  expect(button('Stop plugin')?.disabled).toBe(true)
+  expect(button('Stop plugin')).toBeUndefined()
 
   // Close while a no-prompt run is still pending hides the manager; Escape
   // closes after reopen and Stop still resets it.
@@ -390,7 +390,7 @@ test('#5316/#5318 Stop, Close, and Escape stay responsive while a font host requ
   await click(document.querySelector<HTMLButtonElement>('[data-testid="reopen"]') ?? undefined)
   expect(document.querySelector('.plugin-panel')).toBeTruthy()
   await click(button('Stop plugin') ?? undefined)
-  expect(button('Stop plugin')?.disabled).toBe(true)
+  expect(button('Stop plugin')).toBeUndefined()
   expect(rowButton('Hanging Font Runner', 'Run')?.disabled).toBe(false)
   ;(document.activeElement as HTMLElement | null)?.blur()
   await act(async () => { pressEscape(document.body) })
@@ -428,7 +428,7 @@ test('#5317 Labeled rectangles command Create commits labels and both UI Close a
   await act(async () => { state.message?.({ pluginMessage: { type: 'cancel' } }) })
   await vi.waitFor(() => {
     expect(state.closeUi).toBeGreaterThan(closesBefore)
-    expect(button('Stop plugin')?.disabled).toBe(true)
+    expect(button('Stop plugin')).toBeUndefined()
     expect(rowButton('Labeled rectangles', 'Run')?.disabled).toBe(false)
     expect(rowButton('Other Runner', 'Remove')?.disabled).toBe(false)
   })
@@ -441,7 +441,7 @@ test('#5317 Labeled rectangles command Create commits labels and both UI Close a
   await vi.waitFor(() => expect(state.closed).not.toBeNull())
   await act(async () => { state.closed?.() })
   await vi.waitFor(() => {
-    expect(button('Stop plugin')?.disabled).toBe(true)
+    expect(button('Stop plugin')).toBeUndefined()
     expect(rowButton('Labeled rectangles', 'Run')?.disabled).toBe(false)
     expect(rowButton('Other Runner', 'Run')?.disabled).toBe(false)
   })
@@ -467,7 +467,7 @@ test('#5318 Conditional Plugin finishes and commits all rectangles on a large do
   await vi.waitFor(() => {
     expect(Object.values(editor.authoredDocument.nodes).filter(item => item.kind === 'rectangle')).toHaveLength(before + 5)
     expect(document.querySelector('[role="status"]')?.textContent).toBe('Plugin finished: Conditional Plugin')
-    expect(button('Stop plugin')?.disabled).toBe(true)
+    expect(button('Stop plugin')).toBeUndefined()
     expect(rowButton('Other Runner', 'Run')?.disabled).toBe(false)
   })
   expect(state.openUi).toHaveLength(0)
@@ -495,7 +495,7 @@ test('#5321 Name My Color on a large Sketch doc commits renamed fill and labels,
   await vi.waitFor(() => {
     expect(document.querySelector('[role="status"]')?.textContent).toBe('Color Named')
     expect(editor.authoredDocument.nodes[rect.id].name).toBe('Adobe-6Red')
-    expect(button('Stop plugin')?.disabled).toBe(true)
+    expect(button('Stop plugin')).toBeUndefined()
     expect(button('Run')?.disabled).toBe(false)
   })
   const labels = Object.values(editor.authoredDocument.nodes).filter(item => item.kind === 'text' && (item.name === '#d7373f' || item.name === 'Red'))

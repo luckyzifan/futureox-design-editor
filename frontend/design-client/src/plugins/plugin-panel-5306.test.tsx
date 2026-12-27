@@ -212,7 +212,7 @@ test('#5306 selected fill command runs from the command picker, reports Color Na
   await vi.waitFor(() => {
     expect(document.querySelector('[role="status"]')?.textContent).toBe('Color Named')
     expect(editor.authoredDocument.nodes[rectId].name).toBe('矩形Red')
-    expect(button('Stop plugin')?.disabled).toBe(true)
+    expect(button('Stop plugin')).toBeUndefined()
     expect(button('Run')?.disabled).toBe(false)
   })
   expect(Object.values(editor.authoredDocument.nodes).filter(item => item.kind === 'text')).toHaveLength(2)
@@ -249,7 +249,7 @@ test('#5306 selected fill error resets running state and keeps Close and Escape 
   await act(async () => { fill?.click() })
   await vi.waitFor(() => {
     expect(document.querySelector('[role="alert"]')?.textContent).toContain('Selected layer has no fill color')
-    expect(button('Stop plugin')?.disabled).toBe(true)
+    expect(button('Stop plugin')).toBeUndefined()
     expect(button('Run')?.disabled).toBe(false)
   })
   await act(async () => { document.querySelector<HTMLButtonElement>('.plugin-panel .dialog-close-btn')?.click() })
@@ -278,7 +278,7 @@ test('#5306 Stop, Close, and Escape cancel a running selected-fill command and r
   await runWait()
   await act(async () => { button('Stop plugin')?.click() })
   expect(document.querySelector('[data-testid="plugin-input-prompt"]')).toBeNull()
-  expect(button('Stop plugin')?.disabled).toBe(true)
+  expect(button('Stop plugin')).toBeUndefined()
   expect(button('Run')?.disabled).toBe(false)
   expect(editor.authoredDocument.nodes[rectId].name).toBe('矩形')
 
@@ -287,7 +287,7 @@ test('#5306 Stop, Close, and Escape cancel a running selected-fill command and r
   expect(closed).toBe(1)
   expect(document.querySelector('.plugin-panel')).toBeNull()
   await act(async () => { document.querySelector<HTMLButtonElement>('[data-testid="reopen"]')?.click() })
-  expect(button('Stop plugin')?.disabled).toBe(true)
+  expect(button('Stop plugin')).toBeUndefined()
   expect(button('Run')?.disabled).toBe(false)
   expect(editor.authoredDocument.nodes[rectId].name).toBe('矩形')
 
@@ -298,7 +298,7 @@ test('#5306 Stop, Close, and Escape cancel a running selected-fill command and r
   })
   await vi.waitFor(() => {
     expect(document.querySelector('[data-testid="plugin-input-prompt"]')).toBeNull()
-    expect(button('Stop plugin')?.disabled).toBe(true)
+    expect(button('Stop plugin')).toBeUndefined()
     expect(button('Run')?.disabled).toBe(false)
   }, { timeout: 20_000 })
   document.body.focus()

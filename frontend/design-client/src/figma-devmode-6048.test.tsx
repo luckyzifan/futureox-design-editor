@@ -145,10 +145,12 @@ test('#6048 Dev Mode read-only variables disable write entry points before a cli
   editor = ed
   interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
   await act(async () => root.render(<VariablesPanel editor={ed} />))
-  const input = host.querySelector<HTMLInputElement>('input[aria-label="集合名称"]')!
-  const create = [...host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '新建集合')!
-  expect(input.disabled).toBe(true)
+  const create = host.querySelector<HTMLButtonElement>('[data-testid="variables-create-collection"]')!
+  const emptyCreate = host.querySelector<HTMLButtonElement>('[data-testid="variables-empty-create"]')!
+  const emptyImport = host.querySelector<HTMLButtonElement>('[data-testid="variables-empty-import"]')!
   expect(create.disabled).toBe(true)
+  expect(emptyCreate.disabled).toBe(true)
+  expect(emptyImport.disabled).toBe(true)
   expect(host.querySelector('[role="alert"]')).toBeNull()
   expect(Object.keys(ed.state.doc.designSystem?.collections ?? {})).toHaveLength(0)
 
@@ -160,13 +162,13 @@ test('#6048 Dev Mode read-only variables disable write entry points before a cli
   ed.load(fixture)
   await act(async () => root.render(<VariablesPanel editor={ed} />))
   for (const selector of [
-    'input[aria-label="集合名称"]',
     'input[aria-label="重命名集合"]',
     'input[aria-label="新增模式名称"]',
     'input[aria-label="变量名称"]',
     'input[aria-label="Ink Light"]',
   ]) expect(host.querySelector<HTMLInputElement>(selector)?.disabled, selector).toBe(true)
-  const buttonTexts = ['新建集合', '扩展集合', '删除集合', '添加模式', '删除模式', '+ 颜色', '删除']
+  expect(host.querySelector<HTMLButtonElement>('[data-testid="variables-create-collection"]')?.disabled).toBe(true)
+  const buttonTexts = ['扩展集合', '删除集合', '添加模式', '删除模式', '+ 颜色', '删除']
   for (const label of buttonTexts) {
     const button = [...host.querySelectorAll<HTMLButtonElement>('button')].find(candidate => candidate.textContent?.trim() === label)
     expect(button?.disabled, label).toBe(true)

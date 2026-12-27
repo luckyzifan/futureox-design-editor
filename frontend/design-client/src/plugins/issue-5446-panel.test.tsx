@@ -36,36 +36,23 @@ afterEach(async () => {
   dom.window.close()
 })
 
-test('catalog installed items expose an upgrade entry when catalog version changes', async () => {
-  dom.window.localStorage.setItem('futureox.plugin-catalog.installed.v1', JSON.stringify({ 'figma:figma-1': 'com.example.catalog' }))
-  const installCatalog = vi.fn(async () => ({
-    status: 'ok' as const, source: 'figma' as const, id: 'figma-1', pluginId: 'com.example.catalog', name: 'Catalog Tool',
+test('#5446/#8172 pure-local PluginPanel hides online Discover tab even when host exposes catalog and filters installed local plugins', async () => {
+  const catalog = vi.fn(async ({ source }: { source: 'figma' | 'sketch' }) => ({
+    status: 'ok' as const, source, truncated: false, fetchedAt: 1,
+    items: [{ id: 'figma-1', source, title: 'Catalog Tool', description: 'x', version: '2.0.0', downloadable: true }],
   }))
   const desktop = {
     plugins: {
       list: async () => ({ status: 'ok' as const, plugins: [{ grant: '00000000-0000-4000-8000-000000000001', manifestText: JSON.stringify({ name: 'Catalog Tool', id: 'com.example.catalog', api: '1.0.0', main: 'code.js', editorType: ['figma'] }), name: 'Catalog Tool', displayName: 'Catalog Tool', editorType: ['figma'], capabilities: [] }] }),
-      catalog: async ({ source }: { source: 'figma' | 'sketch' }) => ({
-        status: 'ok' as const, source, truncated: false, fetchedAt: 1,
-        items: [{ id: 'figma-1', source, title: 'Catalog Tool', description: 'x', version: '2.0.0', downloadable: true }],
-      }),
-      installCatalog,
+      catalog,
       onChanged: () => () => {},
     },
   } as unknown as DesktopBridge
   await act(async () => { root.render(<PluginPanel editor={{} as Editor} desktop={desktop} onClose={() => {}} />) })
-  await act(async () => {
-    ;[...document.querySelectorAll('button')].find(button => button.textContent === 'Discover')!.click()
-  })
-  await vi.waitFor(() => {
-    const button = document.querySelector<HTMLButtonElement>('[data-testid="plugin-catalog-install-figma-1"]')
-    expect(button?.textContent).toBe('Update')
-    expect(button?.disabled).toBe(false)
-  })
-  await act(async () => {
-    document.querySelector<HTMLButtonElement>('[data-testid="plugin-catalog-install-figma-1"]')!.click()
-  })
-  await vi.waitFor(() => expect(installCatalog).toHaveBeenCalledWith({ source: 'figma', id: 'figma-1' }))
-  expect(dom.window.localStorage.getItem('futureox.plugin-catalog.installed-meta.v1')).toContain('2.0.0')
+  await vi.waitFor(() => expect(document.body.textContent).toContain('Catalog Tool'))
+  expect(document.querySelector('[data-testid="plugin-tab-discover"]')).toBeNull()
+  expect(catalog).not.toHaveBeenCalled()
+  expect(document.querySelector('[data-testid="plugin-installed-search"]')).toBeTruthy()
 })
 
 test('closing the panel or switching layout cancels an unanswered plugin prompt and clears running state', async () => {
@@ -101,8 +88,9 @@ test('closing the panel or switching layout cancels an unanswered plugin prompt 
   // Reopening must not retain a stuck running state.
   await act(async () => { root.render(<PluginPanel editor={editor} open onClose={() => {}} />) })
   await vi.waitFor(() => {
-    const stop = [...document.querySelectorAll('button')].find(button => button.textContent === 'Stop plugin') as HTMLButtonElement | undefined
-    expect(stop?.disabled).toBe(true)
+    const stop = [...document.querySelectorAll('button')].find(button => button.textContent === 'Stop plugin')
+    expect(stop).toBeUndefined()
+    expect(document.querySelector('.plugin-panel')?.getAttribute('data-running')).toBe('false')
   })
 })
 
@@ -110,6 +98,8 @@ test('Sketch layout hides the Figma sample button and Figma relaunch inspector s
   await act(async () => { interfacePreference.set({ uiMode: 'sketch' }) })
   await act(async () => { root.render(<PluginPanel editor={{} as Editor} desktop={{ plugins: { list: async () => ({ status: 'ok' as const, plugins: [] }) } } as unknown as DesktopBridge} onClose={() => {}} />) })
   await act(async () => { await Promise.resolve() })
+  expect([...document.querySelectorAll('button')].some(button => button.textContent === 'Run sample plugin')).toBe(false)
+  await act(async () => { document.querySelector<HTMLButtonElement>('[data-testid="plugin-dev-tools-toggle"]')?.click() })
   expect([...document.querySelectorAll('button')].some(button => button.textContent === 'Run sample plugin')).toBe(false)
 
   const editor = new (await import('../engine')).Editor(blank('Relaunch layout'))

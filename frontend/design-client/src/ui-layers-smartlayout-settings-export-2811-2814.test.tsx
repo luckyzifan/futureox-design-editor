@@ -636,8 +636,10 @@ test('#2813.3 VariablesWorkspace & VariablesPanel: Esc hierarchy, visible/focuse
   expect(editor.state.doc.designSystem!.variables[vid].scopes).toBeUndefined()
   expect(allScopesBox.checked).toBe(true)
 
-  // Enter submits new collection and new mode inputs.
-  const colInput = mount.querySelector<HTMLInputElement>('.variables-create input')!
+  // Clicking + creates a collection immediately and Enter submits the inline rename input.
+  const createColBtn = mount.querySelector<HTMLButtonElement>('[data-testid="variables-create-collection"]')!
+  await act(async () => { createColBtn.click() })
+  const colInput = mount.querySelector<HTMLInputElement>('[data-testid="variables-collection-inline-rename"]')!
   await act(async () => { setInputValue(colInput, 'Tokens') })
   await act(async () => { colInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
   expect(Object.values(editor.state.doc.designSystem!.collections).some(c => c.name === 'Tokens')).toBe(true)

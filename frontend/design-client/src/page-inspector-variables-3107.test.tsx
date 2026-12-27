@@ -277,9 +277,10 @@ test('the page inspector button opens the existing Variables workspace in the mo
   expect(dialog!.getAttribute('role')).toBe('dialog')
   expect(dialog!.getAttribute('aria-label')).toBe('本地变量')
   expect(dialog!.getAttribute('data-floating')).toBe('true')
-  // Same production surface as the rail entry: the collection sidebar is there.
+  // Same production surface as the rail entry: the collection sidebar and empty-state actions are there.
   expect(dialog!.querySelector('.variables-collections')).not.toBeNull()
-  expect(dialog!.querySelector('[aria-label="集合名称"]')).not.toBeNull()
+  expect(dialog!.querySelector('[data-testid="variables-create-collection"]')).not.toBeNull()
+  expect(dialog!.querySelector('[data-testid="variables-empty-create"]')).not.toBeNull()
   expect(document.querySelector('.workspace-rail button[aria-label="变量"]')?.getAttribute('aria-pressed')).toBe('true')
 
   await act(async () => {

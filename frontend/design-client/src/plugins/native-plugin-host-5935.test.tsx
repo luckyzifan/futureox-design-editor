@@ -196,7 +196,7 @@ test('#5935 stop awaits cancelNative completion before a new native run starts',
   await act(async () => {
     runResolvers[1]!({ status: 'ok', messages: [], result: null })
   })
-  await waitForUi(() => expect(buttonByText('Stop plugin').disabled).toBe(true))
+  await waitForUi(() => expect(document.querySelector('[data-testid="plugin-stop-btn"]')).toBeNull())
 })
 
 test('#5935 web fallback archive input accepts .nativeplugin', async () => {

@@ -205,7 +205,7 @@ test('#5423 launching a multi-command plugin keeps the running plugin until a co
   await vi.waitFor(() => {
     expect(Object.values(editor.state.doc.nodes).some(node => node.name === 'B:two')).toBe(true)
     expect(document.querySelector('[role="status"]')?.textContent).toBe('B done')
-    expect(button('Stop plugin')?.disabled).toBe(true)
+    expect(button('Stop plugin')).toBeUndefined()
   })
   expect(state.closeUi).toBeGreaterThanOrEqual(1)
 })
@@ -270,7 +270,7 @@ test('#5423 a stale launch cannot swallow the newer request and stopping A does 
   await act(async () => { rowButton('Queued B', 'Run')?.click() })
   await vi.waitFor(() => expect(readResolvers.get(queuedGrant)?.length).toBe(2))
   await act(async () => { button('Stop plugin')?.click() })
-  expect(button('Stop plugin')?.disabled).toBe(true)
+  expect(button('Stop plugin')).toBeUndefined()
   await act(async () => {
     readResolvers.get(queuedGrant)?.[1]({ status: 'ok', files: { 'code.js': queuedCode } })
   })

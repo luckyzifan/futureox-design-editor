@@ -75,7 +75,7 @@ test('#5221 failed run keeps the installed row retry and remove controls enabled
   await vi.waitFor(() => expect(document.querySelector('[role="alert"]')?.textContent).toContain('Plugin exceeded 20000 host calls'))
   expect(button('Run')?.disabled).toBe(false)
   expect(button('Remove')?.disabled).toBe(false)
-  expect(button('Stop plugin')?.disabled).toBe(true)
+  expect(button('Stop plugin')).toBeUndefined()
 
   // The failed row can be launched again without reopening the panel.
   await act(async () => { button('Run')?.click() })
@@ -111,5 +111,5 @@ test('#5221 UI open failure stops the run and keeps row controls available', asy
   await vi.waitFor(() => expect(document.querySelector('[role="alert"]')?.textContent).toContain('Plugin exceeded 20000 host calls'))
   expect(button('Run')?.disabled).toBe(false)
   expect(button('Remove')?.disabled).toBe(false)
-  expect(button('Stop plugin')?.disabled).toBe(true)
+  expect(button('Stop plugin')).toBeUndefined()
 })
