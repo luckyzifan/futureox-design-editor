@@ -150,13 +150,14 @@ const labels = {
 } as const
 
 export function sketchComponentActionLabel(action: ReturnType<typeof sketchComponentAction>, locale: string) {
-  return labels[action.kind][locale === 'en' ? 1 : 0]
+  return labels[action.kind][/^en(?:$|[-_])/i.test(locale) ? 1 : 0]
 }
 
 /** Use a shared slash prefix for the component and its remaining path parts
  * for property values. Ambiguous or repeated names get unique placeholders. */
 export function sketchVariantNames(names: string[], english: boolean) {
-  if (!names.length) return { name: english ? 'Component' : '组件', properties: [] }
+  const fallback = english ? 'Component' : '组件'
+  if (!names.length) return { name: fallback, properties: [] }
   const paths = names.map(name => name.split('/').map(piece => piece.trim()))
   let shared = 0
   while (paths[0][shared] && paths.every(path => path[shared] === paths[0][shared])) shared++
@@ -164,8 +165,9 @@ export function sketchVariantNames(names: string[], english: boolean) {
   const distinct = new Set(suffixes.map(path => JSON.stringify(path))).size === names.length
   const usePaths = shared > 0 && distinct && suffixes.every(path =>
     path.length > 0 && path.length === suffixes[0].length && path.every(Boolean))
+  const fallbackPrimary = paths.find(path => path.some(Boolean))?.filter(Boolean).join('/') || fallback
   return {
-    name: shared ? paths[0].slice(0, shared).join('/') : names[0],
+    name: shared ? paths[0].slice(0, shared).join('/') : fallbackPrimary,
     properties: suffixes.map((path, index) =>
       Object.fromEntries((usePaths ? path : [`${english ? 'Value' : '值'} ${index + 1}`]).map((value, axis) => [`${english ? 'Property' : '属性'} ${axis + 1}`, value]))),
   }
@@ -296,32 +298,34 @@ function editableCatalog(doc: DesignDocument, set: DesignNode): Axis[] | null | 
 }
 
 export function renameSketchVariantValue(editor: Editor, setId: string, axis: string, from: string, to: string) {
-  if (editor.readOnly || !commitPendingEdits(editor)) return false
+  if (editor.readOnly || editor.state.busy || !commitPendingEdits(editor)) return false
   const { doc, page } = editor.state, parents = editor.parentMap(), set = doc.nodes[setId]
   const protectedScope = createProtectedNodeScope(doc, parents)
-  if (editor.readOnly || isProtectedPage(doc, page) || !set?.componentSet ||
+  if (editor.readOnly || editor.state.busy || isProtectedPage(doc, page) || !set?.componentSet ||
       protectedNodeReason(doc, setId, protectedScope) !== null ||
       isEffectivelyLocked(doc, setId, parents) ||
       !interactivePath(doc, page, setId, false, parents).length) return false
-  if (!validVariantValue(to) || from === to) return from === to
+  if (!validVariantValue(to)) return false
   const members = variantMembers(doc, set)
+  if (!members.length) return false
   if (members.some(id =>
     protectedNodeReason(doc, id, protectedScope) !== null ||
     isEffectivelyLocked(doc, id, parents) ||
     !interactivePath(doc, page, id, false, parents).length,
   )) return false
   const memberComponents = members.map(id => doc.nodes[id]?.component)
-  if (memberComponents.some(component => !component || !Object.hasOwn(component.variants, axis)) ||
-      memberComponents.some(component => {
-        const value = component?.variants[axis]
-        return value !== from && value === to
-      })) return false
+  if (memberComponents.some(component => !component || !Object.hasOwn(component.variants, axis))) return false
   const catalog = editableCatalog(doc, set)
   if (catalog === null) return false
+  const catalogValues = catalog?.find(entry => entry.name === axis)?.values
   if (catalog) {
-    const values = catalog.find(entry => entry.name === axis)?.values
-    if (!values?.some(value => value.name === from) || values.some(value => value.name === to)) return false
+    if (!catalogValues?.some(value => value.name === from)) return false
+  } else if (!memberComponents.some(component => component?.variants[axis] === from)) {
+    return false
   }
+  if (from === to) return true
+  if (memberComponents.some(component => component?.variants[axis] === to)) return false
+  if (catalogValues?.some(value => value.name === to)) return false
   const result = editor.change(variantLabels[interfacePreference.getSnapshot().locale].rename, draft => {
     const owner = draft.nodes[setId]
     const nextCatalog = catalog?.map(property => {
@@ -343,10 +347,10 @@ export function renameSketchVariantValue(editor: Editor, setId: string, axis: st
 }
 
 export function setSketchVariantValue(editor: Editor, id: string, axis: string, value: string) {
-  if (editor.readOnly || !commitPendingEdits(editor)) return false
+  if (editor.readOnly || editor.state.busy || !commitPendingEdits(editor)) return false
   const { doc, page } = editor.state, parents = editor.parentMap()
   const protectedScope = createProtectedNodeScope(doc, parents)
-  if (editor.readOnly || isProtectedPage(doc, page) ||
+  if (editor.readOnly || editor.state.busy || isProtectedPage(doc, page) ||
       !validVariantValue(value) || !doc.nodes[id]?.component || !Object.hasOwn(doc.nodes[id].component!.variants, axis) ||
       protectedNodeReason(doc, id, protectedScope) !== null ||
       isEffectivelyLocked(doc, id, parents) ||
@@ -383,11 +387,11 @@ export function setSketchVariantValue(editor: Editor, id: string, axis: string, 
 
 /** Rename one axis across all members, keeping order, values and instance IDs. */
 export function renameSketchVariantAxis(editor: Editor, setId: string, axis: string, next: string) {
-  if (editor.readOnly || !commitPendingEdits(editor)) return false
+  if (editor.readOnly || editor.state.busy || !commitPendingEdits(editor)) return false
   const { doc, page } = editor.state, parents = editor.parentMap(), owner = doc.nodes[setId]
   const protectedScope = createProtectedNodeScope(doc, parents)
   const members = owner?.componentSet ? variantMembers(doc, owner) : []
-  if (editor.readOnly || isProtectedPage(doc, page) ||
+  if (editor.readOnly || editor.state.busy || isProtectedPage(doc, page) ||
       !owner?.componentSet || !validVariantAxisName(next) ||
       protectedNodeReason(doc, setId, protectedScope) !== null ||
       isEffectivelyLocked(doc, setId, parents) ||

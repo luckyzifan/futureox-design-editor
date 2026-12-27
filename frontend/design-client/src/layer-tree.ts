@@ -88,12 +88,15 @@ export function layerExpanded(node: DesignNode, depth: number, expansion: LayerE
 
 /** Disclosure expansion stops at hidden branches, which remain individually expandable. */
 export function visibleLayerBranch(doc: DesignDocument, root: string): string[] {
-  const branches: string[] = [], pending = [root]
+  const branches: string[] = [], pending = [root], seen = new Set<string>()
   while (pending.length) {
-    const id = pending.pop()!, node = projectedNode(doc, id)
+    const id = pending.pop()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    const node = projectedNode(doc, id)
     if (!node?.children.length) continue
     branches.push(id)
-    for (const child of node.children) if (projectedNode(doc, child)?.visible) pending.push(child)
+    for (const child of node.children) if (!seen.has(child) && projectedNode(doc, child)?.visible) pending.push(child)
   }
   return branches
 }
@@ -101,7 +104,10 @@ export function visibleLayerBranch(doc: DesignDocument, root: string): string[] 
 export function layerTreeRows(doc: DesignDocument, pageId: string, expansion: LayerExpansion, search: string, figmaFlow = usesFigmaLayerFlow(doc)) {
   const query = search.trim().toLocaleLowerCase(), matches = new Set<string>(), included = new Set<string>()
   const roots = doc.pages.find(page => page.id === pageId)?.children || []
+  const scanned = new Set<string>()
   const scan = (id: string): boolean => {
+    if (!id || scanned.has(id)) return included.has(id)
+    scanned.add(id)
     const node = projectedNode(doc, id)
     if (!node) return false
     let include = loweredLayerName(node).includes(query)
@@ -117,8 +123,11 @@ export function layerTreeRows(doc: DesignDocument, pageId: string, expansion: La
   }
   if (query) roots.forEach(scan)
   const rows: LayerTreeRow[] = []
+  const visited = new Set<string>()
   const visit = (id: string, depth: number) => {
+    if (!id || visited.has(id)) return
     const n = projectedNode(doc, id); if (!n || (query && !included.has(id))) return
+    visited.add(id)
     rows.push({ id, depth, context: !!query && !matches.has(id) })
     if (query || layerExpanded(n, depth, expansion)) {
       const children = n.children
@@ -209,6 +218,7 @@ function* buildSearchIndex(doc: DesignDocument, page: string, figmaFlow: boolean
   const entries: LayerTreeFlatEntry[] = []
   const roots = doc.pages.find(p => p.id === page)?.children || []
   const stack = [{ ids: roots, next: roots.length - 1, step: -1, parent: -1 }]
+  const seen = new Set<string>()
   while (stack.length) {
     const branch = stack[stack.length - 1]
     if (branch.next < 0 || branch.next >= branch.ids.length) {
@@ -217,8 +227,10 @@ function* buildSearchIndex(doc: DesignDocument, page: string, figmaFlow: boolean
     }
     const id = branch.ids[branch.next]
     branch.next += branch.step
+    if (!id || seen.has(id)) continue
     const node = projectedNode(doc, id)
     if (!node) continue
+    seen.add(id)
     const at = entries.length
     entries.push({ id, depth: stack.length - 1, parent: branch.parent, lower: loweredLayerName(node), mask: layerFilterMask(doc, node) })
     if (node.children.length) {
