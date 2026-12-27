@@ -42,13 +42,17 @@ const isRecord = (value: unknown): value is FigRecord =>
 
 const hasControl = (value: string) => /[\u0000-\u001f\u007f-\u009f]/.test(value)
 
+const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
 function retainedIdentifier(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 &&
+    !FORBIDDEN_OBJECT_KEYS.has(value) &&
     utf8ByteLength(value) <= MAX_RETAINED_ID_BYTES && !hasControl(value)
 }
 
 function retainedMode(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 &&
+    !FORBIDDEN_OBJECT_KEYS.has(value) &&
     utf8ByteLength(value) <= MAX_RETAINED_MODE_BYTES && !hasControl(value)
 }
 
@@ -191,13 +195,13 @@ const validInheritance = (system: DesignSystem) => {
 function resolveOverrideValue(
   managed: boolean,
   system: DesignSystem,
-  originToFinalVariable: Map<string, string>,
+  resolveVariableId: (id: string) => string | undefined,
   kind: string,
   value: VariableValue,
 ): VariableValue | undefined {
   if (isAliasValue(value)) {
-    const finalTarget = originToFinalVariable.get(value.alias)
-    const target = finalTarget ? system.variables[finalTarget] : undefined
+    const finalTarget = resolveVariableId(value.alias)
+    const target = finalTarget && Object.hasOwn(system.variables, finalTarget) ? system.variables[finalTarget] : undefined
     return finalTarget && target?.kind === kind ? { alias: finalTarget } : undefined
   }
   if (kind === 'color') return typeof value === 'string' && validColor(value, managed) ? value : undefined
@@ -228,6 +232,9 @@ function remapExpression(map: Map<string, string>, expr: unknown): void {
   if (isRecord(expr.cond)) remapExpression(map, expr.cond)
   if (isRecord(expr.thenExpr)) remapExpression(map, expr.thenExpr)
   if (isRecord(expr.elseExpr)) remapExpression(map, expr.elseExpr)
+  if (Array.isArray(expr.args)) {
+    for (const arg of expr.args) remapExpression(map, arg)
+  }
 }
 
 function remapPrototypeAction(
@@ -251,8 +258,18 @@ function remapPrototypeAction(
     action.targetVariableData.id = remapVariableReference(variables, action.targetVariableData.id)
   }
   if (action.expression !== undefined) remapExpression(variables, action.expression)
+  if (action.linkParam !== undefined) remapExpression(variables, action.linkParam)
   if (Array.isArray(action.thenActions)) {
     for (const child of action.thenActions) remapPrototypeAction(collections, variables, child)
+  }
+  if (Array.isArray(action.elseIf)) {
+    for (const branch of action.elseIf) {
+      if (!isRecord(branch)) continue
+      if (branch.condition !== undefined) remapExpression(variables, branch.condition)
+      if (Array.isArray(branch.actions)) {
+        for (const child of branch.actions) remapPrototypeAction(collections, variables, child)
+      }
+    }
   }
   if (Array.isArray(action.elseActions)) {
     for (const child of action.elseActions) remapPrototypeAction(collections, variables, child)
@@ -325,24 +342,56 @@ export function applyFigVariableCollectionRetention(
     if (mapped !== undefined) originToFinalCollection.set(original, mapped)
   }
 
-  const variableDesired: Array<[string, string]> = []
+  const primaryVariableDesired: Array<[string, string]> = []
   const originToFinalVariable = new Map<string, string>()
   for (const entry of retained.variables) {
     const imported = variableByGuid.get(guidKey(entry.guid)) ?? guidKey(entry.guid)
     if (!existingVariables.has(imported)) continue
     const previous = originToFinalVariable.get(entry.originalId)
     if (previous !== undefined && previous !== imported) continue
-    variableDesired.push([imported, entry.originalId])
+    primaryVariableDesired.push([imported, entry.originalId])
     originToFinalVariable.set(entry.originalId, imported)
   }
-  const importedVariables = new Map(variableDesired)
+  const opacityCompanions: Array<{ id: string; base: string; suffix: string }> = []
   for (const existing of existingVariables) {
     const split = existing.split('#fig-opacity')
-    if (split.length !== 2) continue
-    const original = importedVariables.get(split[0])
-    if (original !== undefined) variableDesired.push([existing, `${original}#fig-opacity${split[1]}`])
+    if (split.length === 2) opacityCompanions.push({ id: existing, base: split[0], suffix: split[1] })
   }
-  const variableRename = resolveRenameMap(existingVariables, variableDesired)
+  let variableRename = resolveRenameMap(existingVariables, primaryVariableDesired)
+  if (opacityCompanions.length) {
+    const activePrimaryDesired = new Map<string, string>(variableRename)
+    for (;;) {
+      const combinedDesired: Array<[string, string]> = [...activePrimaryDesired.entries()]
+      const companionExpected: Array<{ id: string; base: string; target: string }> = []
+      for (const companion of opacityCompanions) {
+        if (activePrimaryDesired.has(companion.id)) continue
+        const primaryFinal = activePrimaryDesired.get(companion.base)
+        if (primaryFinal === undefined || primaryFinal === companion.base) continue
+        const target = `${primaryFinal}#fig-opacity${companion.suffix}`
+        combinedDesired.push([companion.id, target])
+        companionExpected.push({ id: companion.id, base: companion.base, target })
+      }
+      const resolved = resolveRenameMap(existingVariables, combinedDesired)
+      let reverted = false
+      for (const [oldId, wanted] of activePrimaryDesired) {
+        const mapped = resolved.get(oldId)
+        if (mapped !== undefined && mapped !== wanted) {
+          activePrimaryDesired.set(oldId, mapped)
+          reverted = true
+        }
+      }
+      for (const item of companionExpected) {
+        if (resolved.get(item.id) !== item.target && activePrimaryDesired.get(item.base) !== item.base) {
+          activePrimaryDesired.set(item.base, item.base)
+          reverted = true
+        }
+      }
+      if (!reverted) {
+        variableRename = resolved
+        break
+      }
+    }
+  }
   for (const [original, imported] of originToFinalVariable) {
     const mapped = variableRename.get(imported)
     if (mapped !== undefined) originToFinalVariable.set(original, mapped)
@@ -402,11 +451,25 @@ export function applyFigVariableCollectionRetention(
     style.bindings = bindings
   }
 
+  const resolveCollectionId = (id: string): string | undefined => {
+    const fromRetained = originToFinalCollection.get(id)
+    if (fromRetained !== undefined && Object.hasOwn(candidate.collections, fromRetained)) return fromRetained
+    const renamed = collectionRename.get(id)
+    if (renamed !== undefined && Object.hasOwn(candidate.collections, renamed)) return renamed
+    return Object.hasOwn(candidate.collections, id) ? id : undefined
+  }
+  const resolveVariableId = (id: string): string | undefined => {
+    const fromRetained = originToFinalVariable.get(id)
+    if (fromRetained !== undefined && Object.hasOwn(candidate.variables, fromRetained)) return fromRetained
+    const renamed = variableRename.get(id)
+    if (renamed !== undefined && Object.hasOwn(candidate.variables, renamed)) return renamed
+    return Object.hasOwn(candidate.variables, id) ? id : undefined
+  }
+
   for (const entry of retained.collections) {
     const finalId = originToFinalCollection.get(entry.originalId)
-    if (!finalId || !entry.modes) continue
+    if (!finalId || !entry.modes || !Object.hasOwn(candidate.collections, finalId)) continue
     const collection = candidate.collections[finalId]
-    if (!collection) continue
     const modes = entry.modes
     if (modes.length === collection.modes.length &&
         collection.modes.length > 0 &&
@@ -419,11 +482,11 @@ export function applyFigVariableCollectionRetention(
 
   for (const entry of retained.collections) {
     if (!entry.extends) continue
-    const childFinal = originToFinalCollection.get(entry.originalId)
-    const parentFinal = originToFinalCollection.get(entry.extends)
+    const childFinal = resolveCollectionId(entry.originalId)
+    const parentFinal = resolveCollectionId(entry.extends)
     if (!childFinal || !parentFinal || childFinal === parentFinal) continue
     const collection = candidate.collections[childFinal]
-    if (!collection || !candidate.collections[parentFinal]) continue
+    if (!collection || !Object.hasOwn(candidate.collections, parentFinal)) continue
     const previous = collection.extendsCollectionId
     collection.extendsCollectionId = parentFinal
     if (!validInheritance(candidate)) {
@@ -434,7 +497,7 @@ export function applyFigVariableCollectionRetention(
 
   for (const entry of retained.collections) {
     if (!entry.overrides.size) continue
-    const childFinal = originToFinalCollection.get(entry.originalId)
+    const childFinal = resolveCollectionId(entry.originalId)
     if (!childFinal) continue
     let chain: string[]
     try {
@@ -446,8 +509,10 @@ export function applyFigVariableCollectionRetention(
     const ancestors = new Set(chain.slice(1))
     const childModes = candidate.collections[childFinal]?.modes ?? []
     for (const [variableOriginal, modeMap] of entry.overrides) {
-      const variableFinal = originToFinalVariable.get(variableOriginal)
-      const variable = variableFinal ? candidate.variables[variableFinal] : undefined
+      const variableFinal = resolveVariableId(variableOriginal)
+      const variable = variableFinal && Object.hasOwn(candidate.variables, variableFinal)
+        ? candidate.variables[variableFinal]
+        : undefined
       if (!variableFinal || !variable || !ancestors.has(variable.collection)) continue
       const kind = variable.kind
       for (const [mode, retainedValue] of modeMap) {
@@ -455,15 +520,17 @@ export function applyFigVariableCollectionRetention(
         const value = resolveOverrideValue(
           Boolean(doc.colorManagement),
           candidate,
-          originToFinalVariable,
+          resolveVariableId,
           kind,
           retainedValue,
         )
         if (value === undefined) continue
         const collection = candidate.collections[childFinal]
         if (!collection) break
-        const previousModes = collection.overrides?.[variableFinal]
-        const previous = previousModes?.[mode]
+        const previousModes = collection.overrides && Object.hasOwn(collection.overrides, variableFinal)
+          ? collection.overrides[variableFinal]
+          : undefined
+        const previous = previousModes && Object.hasOwn(previousModes, mode) ? previousModes[mode] : undefined
         const hadVariable = Boolean(previousModes)
         collection.overrides ??= {}
         collection.overrides[variableFinal] = { ...(previousModes ?? {}), [mode]: value }
@@ -486,17 +553,19 @@ export function applyFigVariableCollectionRetention(
   }
 
   for (const [collectionOriginal, mode] of retained.activeModes) {
-    const finalId = originToFinalCollection.get(collectionOriginal)
+    const finalId = resolveCollectionId(collectionOriginal)
     if (!finalId) continue
-    if (candidate.collections[finalId]?.modes.includes(mode)) candidate.activeModes[finalId] = mode
+    if (candidate.collections[finalId].modes.includes(mode)) candidate.activeModes[finalId] = mode
   }
 
   if (!validInheritance(candidate)) return
   for (const [collectionId, mode] of Object.entries(candidate.activeModes)) {
-    if (!candidate.collections[collectionId]?.modes.includes(mode)) return
+    if (!Object.hasOwn(candidate.collections, collectionId) || !candidate.collections[collectionId].modes.includes(mode)) return
   }
   for (const variable of Object.values(candidate.variables)) {
-    const collection = candidate.collections[variable.collection]
+    const collection = Object.hasOwn(candidate.collections, variable.collection)
+      ? candidate.collections[variable.collection]
+      : undefined
     if (!collection || collection.modes.length !== Object.keys(variable.values).length) return
   }
 

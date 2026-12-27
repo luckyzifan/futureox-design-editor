@@ -13,7 +13,8 @@ export type OperationStatus =
   | { key: 'toolUnavailable' | 'unknownToolCommand'; commandId: string }
   | { key: 'emptyClipboard' | 'noCommentsToExport' }
   | { key: 'codeCopied'; format: 'tailwind' | 'swiftui' | 'compose' | 'css' | 'css-all' | 'animated-svg' }
-  | { key: 'animatedSvgUnavailable' | 'animatedSvgUnsupportedMotion' | 'cssNoVisibleLayers' }
+  | { key: 'animatedSvgUnavailable' | 'animatedSvgUnsupportedMotion' }
+  | { key: 'cssNoVisibleLayers'; format?: 'css' | 'html' | 'tailwind' | 'swiftui' | 'compose' }
   | { key: 'outlineHiddenLayers' | 'outlineObjectBounds'; enabled: boolean }
   | { key: 'figmaPreferenceToggled'; preference: string; labelEn: string; enabled: boolean }
   | { key: 'sketchLibrarySourceUnavailable' | 'sketchLibraryWorkspaceUnavailable' | 'sketchLibraryImported' | 'sketchLibraryUpdated' }
@@ -68,7 +69,7 @@ export function operationStatusText(raw: string, presentation: MessagePresentati
     case 'prototypeNoFrames': return 'This page has no frames to preview'
     case 'codeCopied': return `Copied ${status.format === 'tailwind' ? 'Tailwind CSS HTML' : status.format === 'swiftui' ? 'SwiftUI code' : status.format === 'css' ? 'CSS code' : status.format === 'css-all' ? 'CSS code (all layers)' : status.format === 'animated-svg' ? 'animated SVG' : 'Jetpack Compose code'}.`
     case 'animatedSvgUnsupportedMotion': return 'SVG SMIL cannot preserve path trims or text animations. Use video export for this selection.'
-    case 'cssNoVisibleLayers': return 'Select a visible layer to copy CSS.'
+    case 'cssNoVisibleLayers': return status.format && status.format !== 'css' ? 'Select a visible layer to copy code.' : 'Select a visible layer to copy CSS.'
     case 'animatedSvgUnavailable': return 'No animation clip found for the selected layer.'
     case 'outlineHiddenLayers': return status.enabled ? 'Outlines include hidden layers.' : 'Outlines exclude hidden layers.'
     case 'outlineObjectBounds': return status.enabled ? 'Outlines include object bounds.' : 'Outlines exclude object bounds.'

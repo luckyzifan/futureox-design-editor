@@ -26,6 +26,11 @@ export function cancelClipboardAsset(editor: Editor) {
 
 const ALL_LAYERS_CSS_MAX_NODES = 500
 
+function visibleSelectionIds(doc: DesignDocument, selection: readonly string[]): string[] {
+  const parents = allParents(doc)
+  return selection.filter(id => !!doc.nodes[id] && !isEffectivelyHidden(doc, id, parents))
+}
+
 function collectSubtreeNodeIds(doc: DesignDocument, roots: readonly string[], limit = ALL_LAYERS_CSS_MAX_NODES): string[] {
   const seen = new Set<string>()
   const parents = allParents(doc)
@@ -58,6 +63,8 @@ const CLIPBOARD_NOTICE = {
     missing: 'No animation clip found for the selected layers.',
     unsupported: 'SVG SMIL cannot preserve path trims or text animations. Use video export for this selection.',
     hidden: 'Select a visible layer to copy CSS.',
+    hiddenCode: 'Select a visible layer to copy code.',
+    unavailable: 'The clipboard is unavailable.',
     cancelled: 'Copy cancelled.',
     changed: 'Copy cancelled because the document or selection changed.',
     oversized: 'The image exceeds the clipboard limit. Export a PNG instead.',
@@ -68,12 +75,45 @@ const CLIPBOARD_NOTICE = {
     missing: '所选图层没有可复制为动态 SVG 的动效片段。',
     unsupported: 'SVG SMIL 无法保留路径修剪或文字动画，请将此选区导出为视频。',
     hidden: '请选择可见图层以复制 CSS。',
+    hiddenCode: '请选择可见图层以复制代码。',
+    unavailable: '无法写入系统剪贴板。',
     cancelled: '复制已取消',
     changed: '复制已取消：文档或选区已变化',
     oversized: '剪贴板图像超过大小限制，请使用 PNG 导出',
     cssAll: (count: number) => `已复制全部 ${count} 个图层的 CSS。`,
   },
 } as const
+
+type ClipboardNotice = (typeof CLIPBOARD_NOTICE)[keyof typeof CLIPBOARD_NOTICE]
+
+async function writeClipboardText(
+  payload: { text: string; svg?: string },
+  en: boolean,
+  notice: ClipboardNotice,
+  isCurrent: () => boolean,
+  throwOnChanged = false,
+): Promise<boolean> {
+  assertClipboardSize(payload.svg ?? payload.text, en)
+  if (!isCurrent()) {
+    if (throwOnChanged) throw new Error(notice.changed)
+    return false
+  }
+  const native = desktopBridge()?.clipboard
+  if (native) {
+    const result = await native.write(payload)
+    if (result.status !== 'ok') {
+      throw new Error(
+        result.status === 'cancelled'
+          ? notice.cancelled
+          : (result.message || notice.unavailable),
+      )
+    }
+  } else {
+    if (!navigator.clipboard?.writeText) throw new Error(notice.unavailable)
+    await navigator.clipboard.writeText(payload.svg ?? payload.text)
+  }
+  return true
+}
 
 export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'css'|'css-all'|'animated-svg'|'html'|'tailwind'|'swiftui'|'compose', signal?: AbortSignal) {
   if (signal?.aborted) return
@@ -94,24 +134,20 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
   if (!request) { signal?.removeEventListener('abort', cancel); cancel(); return }
   try {
     if (format === 'html') {
+      const visibleIds = visibleSelectionIds(request.document, request.selection)
+      if (!visibleIds.length) {
+        editor.notify(notice.hiddenCode, { key: 'cssNoVisibleLayers', format: 'html' })
+        return
+      }
       const [{ exportDesignCode }, { formatHtmlCssSnippet }] = await Promise.all([
         import('./automation/export'),
         import('./html-handoff-utils'),
       ])
       if (!request.isCurrent()) return
-      const scaledDoc = applyAncestorScaleForDevCss(request.document, request.selection, allParents(request.document))
-      const result = exportDesignCode(scaledDoc, { pageId: request.page, nodeIds: [...request.selection], maxNodes: 500 })
+      const scaledDoc = applyAncestorScaleForDevCss(request.document, visibleIds, allParents(request.document))
+      const result = exportDesignCode(scaledDoc, { pageId: request.page, nodeIds: visibleIds, maxNodes: 500 })
       const text = formatHtmlCssSnippet(result)
-      assertClipboardSize(text, en)
-      if (!request.isCurrent()) return
-      const native = desktopBridge()?.clipboard
-      if (native) {
-        const res = await native.write({ text })
-        if (res.status !== 'ok') throw Error(en ? 'The clipboard is unavailable.' : '无法写入系统剪贴板。')
-      } else {
-        if (!navigator.clipboard?.writeText) throw Error(en ? 'The clipboard is unavailable.' : '无法写入系统剪贴板。')
-        await navigator.clipboard.writeText(text)
-      }
+      if (!(await writeClipboardText({ text }, en, notice, () => request.isCurrent()))) return
       if (request.isCurrent()) {
         editor.notify(en ? 'Copied HTML + CSS (approximate Flex/Grid handoff).' : '已复制 HTML + CSS（Flex/Grid 近似语义交付）。')
       }
@@ -122,20 +158,20 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
       if (!current()) return
       const targetIds = format === 'css-all'
         ? collectSubtreeNodeIds(request.document, request.selection)
-        : [...request.selection]
+        : visibleSelectionIds(request.document, request.selection)
+      if (!targetIds.length) {
+        editor.notify(notice.hidden, { key: 'cssNoVisibleLayers' })
+        return
+      }
       let text: string
       let warnings: readonly { code: string }[] = []
       if (format === 'css-all') {
-        if (!targetIds.length) {
-          editor.notify(notice.hidden, { key: 'cssNoVisibleLayers' })
-          return
-        }
         const ids = targetIds
         const parents = allParents(request.document)
         const parts: string[] = []
         for (const id of ids) {
           const scaledDoc = applyAncestorScaleForDevCss(request.document, [id], parents)
-          const single = sketchCssAttributes(scaledDoc, request.page, [id], { includeLayoutDimensions: true })
+          const single = sketchCssAttributes(scaledDoc, request.page, [id], { includeLayoutDimensions: uiMode === 'figma' })
           if (single.text.trim()) parts.push(single.text.trim())
         }
         text = parts.join('\n\n')
@@ -151,16 +187,7 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
         text = single.text
         warnings = single.warnings
       }
-      assertClipboardSize(text, en)
-      if (!current()) return
-      const native = desktopBridge()?.clipboard
-      if (native) {
-        const result = await native.write({ text })
-        if (result.status !== 'ok') throw Error(en ? 'The clipboard is unavailable.' : '无法写入系统剪贴板。')
-      } else {
-        if (!navigator.clipboard?.writeText) throw Error(en ? 'The clipboard is unavailable.' : '无法写入系统剪贴板。')
-        await navigator.clipboard.writeText(text)
-      }
+      if (!(await writeClipboardText({ text }, en, notice, current))) return
       if (current()) {
         if (format === 'css-all') {
           editor.notify(notice.cssAll(targetIds.length), { key: 'codeCopied', format: 'css-all' })
@@ -187,50 +214,37 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
       const { exportAnimationSvgSmil } = await import('./animation-export')
       if (!current()) return
       const svg = exportAnimationSvgSmil(request.document, match.clip).svg
-      assertClipboardSize(svg, en)
-      if (!current()) return
-      const native = desktopBridge()?.clipboard
-      if (native) {
-        const result = await native.write({ svg, text: svg })
-        if (result.status !== 'ok') throw Error(en ? 'The clipboard is unavailable.' : '无法写入系统剪贴板。')
-      } else {
-        if (!navigator.clipboard?.writeText) throw Error(en ? 'The clipboard is unavailable.' : '无法写入系统剪贴板。')
-        await navigator.clipboard.writeText(svg)
-      }
+      if (!(await writeClipboardText({ svg, text: svg }, en, notice, current))) return
       if (current()) editor.notify(notice.copied, { key: 'codeCopied', format: 'animated-svg' })
       return
     }
     if (format === 'tailwind' || format === 'swiftui' || format === 'compose') {
       const current = () => request.isCurrent()
       if (!current()) return
+      const visibleIds = visibleSelectionIds(request.document, request.selection)
+      if (!visibleIds.length) {
+        editor.notify(notice.hiddenCode, { key: 'cssNoVisibleLayers', format })
+        return
+      }
       let text: string
       if (format === 'tailwind') {
         const { exportDesignTailwindHtml } = await import('./tailwind-handoff')
         if (!current()) return
         text = exportDesignTailwindHtml(request.document, {
           pageId: request.page,
-          nodeIds: [...request.selection],
+          nodeIds: visibleIds,
         }).snippet
       } else {
         const { generateDevCode } = await import('./dev-codegen')
         if (!current()) return
         text = generateDevCode(request.document, {
           pageId: request.page,
-          nodeIds: [...request.selection],
+          nodeIds: visibleIds,
           platform: format,
           unit: format === 'swiftui' ? 'pt' : 'dp',
         })
       }
-      assertClipboardSize(text, en)
-      if (!current()) return
-      const native = desktopBridge()?.clipboard
-      if (native) {
-        const result = await native.write({ text })
-        if (result.status !== 'ok') throw Error(en ? 'The clipboard is unavailable.' : '无法写入系统剪贴板。')
-      } else {
-        if (!navigator.clipboard?.writeText) throw Error(en ? 'The clipboard is unavailable.' : '无法写入系统剪贴板。')
-        await navigator.clipboard.writeText(text)
-      }
+      if (!(await writeClipboardText({ text }, en, notice, current))) return
       if (current()) {
         const notices = {
           tailwind: { 'zh-CN': '已复制 Tailwind CSS HTML。', en: 'Copied Tailwind CSS HTML.' },
@@ -275,16 +289,19 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
       ? { svg: await readBlobText(blob, request.signal) }
       : { image: await dataUrl(blob, request.signal) }
     if (!request.isCurrent()) throw new Error(notice.changed)
-    const native=desktopBridge()?.clipboard
-    if(native) {
-      const result=await native.write(payload.svg === undefined ? payload : { svg: payload.svg, text: payload.svg })
-      if(result.status!=='ok') throw new Error(result.status==='cancelled'?notice.cancelled:result.message)
-    } else if (payload.svg !== undefined) {
-      if (!navigator.clipboard?.writeText) throw Error(en ? 'The clipboard is unavailable.' : '无法写入系统剪贴板。')
-      await navigator.clipboard.writeText(payload.svg)
+    if (payload.svg !== undefined) {
+      await writeClipboardText({ svg: payload.svg, text: payload.svg }, en, notice, () => request.isCurrent(), true)
     } else {
-      if(!navigator.clipboard?.write || typeof ClipboardItem==='undefined') throw new Error(en ? 'Image copying is unavailable. Export a PNG instead.' : '当前浏览器不支持图像剪贴板，请使用 PNG 导出')
-      await navigator.clipboard.write([new ClipboardItem({'image/png':blob})])
+      const native = desktopBridge()?.clipboard
+      if (native) {
+        const result = await native.write(payload)
+        if (result.status !== 'ok') {
+          throw new Error(result.status === 'cancelled' ? notice.cancelled : (result.message || notice.unavailable))
+        }
+      } else {
+        if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') throw new Error(en ? 'Image copying is unavailable. Export a PNG instead.' : '当前浏览器不支持图像剪贴板，请使用 PNG 导出')
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
+      }
     }
     if(request.isCurrent()) editor.notify(managedPng
       ? (en ? 'Copied 2× PNG as 8-bit sRGB.' : '已复制 2× PNG（8 位 sRGB）。')
@@ -419,15 +436,15 @@ export async function renderSketchClipboardRepresentations(
 export function cssCopyNotice(codes:string[],en:boolean) {
   const reasons = new Set<string>()
   for (const code of codes) {
-    if (code === 'APPROXIMATE_HTML') continue
-    const category = /GRADIENT|RADIAL/.test(code) ? ['渐变','gradients']
-      : /TEXT|FONT/.test(code) ? ['文字','typography']
-      : /IMAGE|ASSET/.test(code) ? ['图片','images']
-      : /INTERACTION|PROTOTYPE/.test(code) ? ['交互','interactions']
-      : /COLOR/.test(code) ? ['色彩','colors']
-      : /SHAPE|GEOMETRY|MASK|REPEAT|CORNER/.test(code) ? ['图形','geometry']
-      : /STROKE/.test(code) ? ['边框','borders']
-      : /LAYOUT|PARENT/.test(code) ? ['布局','layout'] : ['效果','effects']
+    if (code.toUpperCase() === 'APPROXIMATE_HTML') continue
+    const category = /GRADIENT|RADIAL/i.test(code) ? ['渐变','gradients']
+      : /TEXT|FONT/i.test(code) ? ['文字','typography']
+      : /IMAGE|ASSET/i.test(code) ? ['图片','images']
+      : /INTERACTION|PROTOTYPE/i.test(code) ? ['交互','interactions']
+      : /COLOR/i.test(code) ? ['色彩','colors']
+      : /SHAPE|GEOMETRY|MASK|REPEAT|CORNER/i.test(code) ? ['图形','geometry']
+      : /STROKE/i.test(code) ? ['边框','borders']
+      : /LAYOUT|PARENT/i.test(code) ? ['布局','layout'] : ['效果','effects']
     reasons.add(category[en?1:0])
   }
   if (!reasons.size) return en ? 'Copied CSS attributes. Appearance may differ.' : '已拷贝 CSS 代码。显示效果可能与画布不同。'
