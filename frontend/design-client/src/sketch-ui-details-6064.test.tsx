@@ -237,19 +237,26 @@ test('#6064 page background picker never compares a background with itself or dr
   expect(dialog.textContent).not.toContain('对比度 1.00')
 })
 
-test('#6064 empty asset inspector shows one labeled empty state instead of two unlabeled disabled boxes', async () => {
+test('#6064 / #8173 empty asset inspector preserves structured disabled fields with No selection placeholder and Background select', async () => {
   const doc = blank('Assets empty')
   const editor = makeEditor(doc)
   await act(async () => root.render(<SketchAssetInspector items={[]} doc={doc} editor={editor} en={false}
     title="组件" nameRef={{ current: null }} rename={() => true} describe={() => true} editable={false} finish={() => {}} />))
-  expect(mount.querySelector('.asset-inspector-empty')?.textContent).toBe('未选择资源')
-  expect(mount.querySelectorAll('input, textarea')).toHaveLength(0)
-  expect(mount.textContent).not.toContain('无选择')
+  expect(mount.querySelector('.asset-inspector-empty')).toBeNull()
+  const emptyName = mount.querySelector<HTMLInputElement>('input[aria-label="资源名称"]')!
+  const emptyKeywords = mount.querySelector<HTMLTextAreaElement>('textarea[aria-label="资源关键词"]')!
+  expect(emptyName).not.toBeNull()
+  expect(emptyKeywords).not.toBeNull()
+  expect(emptyName.disabled).toBe(true)
+  expect(emptyKeywords.disabled).toBe(true)
+  expect(emptyName.placeholder).toBe('无选择')
+  expect(emptyKeywords.placeholder).toBe('无选择')
+  expect(mount.querySelector<HTMLButtonElement>('[data-testid="asset-preview-backdrop"]')?.textContent).toContain('应用外观')
   const asset = { id: 'component-1', name: 'Badge' }
   await act(async () => root.render(<SketchAssetInspector items={[asset]} doc={doc} editor={editor} en={false}
     title="组件" nameRef={{ current: null }} rename={() => true} describe={() => true} editable finish={() => {}} />))
   expect(mount.textContent).toContain('资源名称')
   expect(mount.textContent).toContain('资源关键词')
-  expect(mount.querySelector('input[aria-label="资源名称"]')).not.toBeNull()
-  expect(mount.querySelector('textarea[aria-label="资源关键词"]')).not.toBeNull()
+  expect(mount.querySelector<HTMLInputElement>('input[aria-label="资源名称"]')!.disabled).toBe(false)
+  expect(mount.querySelector<HTMLTextAreaElement>('textarea[aria-label="资源关键词"]')!.disabled).toBe(false)
 })

@@ -446,6 +446,10 @@ describe('#2641: Layout Grids, Sketch Grid Settings, Rotate Copies, Slice, Comma
     await act(async () => root.render(<SketchRotateCopiesDialog editor={editor} />))
     await act(async () => { requestRotateCopies(editor) })
 
+    // Center coordinates are collapsed by default in the compact Sketch 2026 HUD (#8171).
+    expect(document.querySelector('input[aria-label="Rotation center X"]')).toBeNull()
+    await act(async () => { document.querySelector<HTMLButtonElement>('[data-testid="rotate-copies-center-toggle"]')!.click() })
+
     const xInput = document.querySelector<HTMLInputElement>('input[aria-label="Rotation center X"]')!
     const yInput = document.querySelector<HTMLInputElement>('input[aria-label="Rotation center Y"]')!
     expect(xInput).not.toBeNull()

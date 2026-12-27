@@ -61,4 +61,154 @@
 .sketch-replacement-panel form label.sketch-insert-hide-toggle { justify-content: flex-start; gap: 8px; }
 .sketch-replacement-panel form input[type="number"] { width: 110px; text-align: right; font-variant-numeric: tabular-nums; }
 .sketch-dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px 8px; padding-top: 6px; border-top: 1px solid var(--workspace-border, #e6e6e6); margin-top: 2px; }
+/* Compact Sketch 2026 floating HUDs (Make Grid / Rotate Copies): ~220px wide,
+   docked clear of the centered selection preview, zero instructional copy,
+   icon-prefixed inputs, and a single full-width Done button (#8171). */
+.rotate-copies-floating-layer.sketch-compact-hud-layer {
+  top: 64px;
+  left: auto;
+  right: calc(var(--workspace-inspector-width, 262px) + 16px);
+  transform: none;
+}
+.frame-preset-panel.sketch-replacement-panel.rotate-copies-floating-hud.sketch-compact-hud {
+  width: 220px;
+  max-width: calc(100vw - 24px);
+}
+.sketch-compact-hud > header {
+  padding: 7px 10px 7px 12px;
+  min-height: 34px;
+}
+.sketch-compact-hud > form {
+  padding: 10px 12px 12px;
+  gap: 8px;
+}
+.sketch-hud-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.sketch-hud-icon-field {
+  display: flex !important;
+  align-items: center;
+  justify-content: flex-start !important;
+  gap: 5px !important;
+  height: 27px;
+  padding: 0 7px;
+  border: 1px solid var(--workspace-border, #d9dce3);
+  border-radius: 7px;
+  background: var(--workspace-field, #f4f5f7);
+  box-sizing: border-box;
+  min-width: 0;
+}
+.sketch-hud-icon-field:focus-within {
+  border-color: var(--workspace-accent, #595bff);
+}
+.sketch-hud-field-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--workspace-muted, #6b7280);
+}
+.sketch-hud-icon-field input {
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0 !important;
+  outline: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  color: var(--workspace-text);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+}
+.sketch-hud-copies-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.sketch-hud-row-label {
+  font-size: 12px;
+  color: var(--workspace-text);
+  white-space: nowrap;
+}
+.sketch-hud-copies-field {
+  width: 96px;
+  flex: none;
+}
+.sketch-hud-status {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--workspace-muted);
+}
+.sketch-hud-alert {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--workspace-danger, #c92a2a);
+}
+.sketch-hud-center-section {
+  display: grid;
+  gap: 6px;
+}
+.sketch-hud-disclosure {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--workspace-muted);
+  font-size: 11px;
+  cursor: pointer;
+  justify-self: start;
+}
+.sketch-hud-disclosure:hover { color: var(--workspace-text); }
+.sketch-hud-disclosure svg { transition: transform 120ms ease; }
+.sketch-hud-disclosure svg.is-open { transform: rotate(90deg); }
+.sketch-hud-center-row {
+  margin: 0;
+  flex-wrap: wrap;
+}
+.sketch-hud-center-row label {
+  display: flex !important;
+  flex-direction: column;
+  align-items: stretch !important;
+  gap: 3px !important;
+  min-width: 72px;
+  font-size: 11px;
+  color: var(--workspace-muted);
+}
+.sketch-hud-center-row input {
+  height: 25px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.sketch-compact-hud .sketch-hud-done-btn {
+  width: 100%;
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--workspace-accent-fill, #595bff);
+  color: #ffffff;
+  font-weight: 600;
+  font-size: 12px;
+  cursor: pointer;
+}
+.sketch-compact-hud .sketch-hud-done-btn:hover:enabled {
+  background: var(--workspace-accent-hover, #484ae6);
+}
+.sketch-compact-hud .sketch-hud-done-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+@media (max-width: 720px) {
+  .rotate-copies-floating-layer.sketch-compact-hud-layer { right: 16px; }
+}
 @media (max-width: 520px) { .frame-preset-custom { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

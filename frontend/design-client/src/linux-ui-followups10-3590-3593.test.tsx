@@ -115,7 +115,7 @@ test('#3591 #3593 repeated labels skip authored suffixes and preserve every dist
   )
 })
 
-test('#3590 #3592 find and replace document color selects use app listboxes with readable labels', async () => {
+test('#3590 #3592 find and replace document color popovers use app listboxes with readable labels', async () => {
   const { doc, layer, duplicate } = makeDoc()
   editor = new Editor(doc)
   const close = vi.fn()
@@ -125,56 +125,49 @@ test('#3590 #3592 find and replace document color selects use app listboxes with
   expect(dialog.className).toContain('sketch-find-color')
   expect(dialog.querySelectorAll('select')).toHaveLength(0)
 
-  const findTrigger = dialog.querySelector<HTMLButtonElement>('[data-testid="sketch-find-document-color"]')!
-  const replaceTrigger = dialog.querySelector<HTMLButtonElement>('[data-testid="sketch-replace-document-color"]')!
-  const findVarTrigger = dialog.querySelector<HTMLButtonElement>('[data-testid="sketch-find-variable"]')!
-  const replaceVarTrigger = dialog.querySelector<HTMLButtonElement>('[data-testid="sketch-replace-variable"]')!
+  const findTrigger = dialog.querySelector<HTMLButtonElement>('[data-testid="sketch-find-color-trigger"]')!
+  const replaceTrigger = dialog.querySelector<HTMLButtonElement>('[data-testid="sketch-replace-color-trigger"]')!
   expect(findTrigger).not.toBeNull()
   expect(replaceTrigger).not.toBeNull()
-  expect(findVarTrigger).not.toBeNull()
-  expect(replaceVarTrigger).not.toBeNull()
-  expect(findTrigger.tagName).toBe('BUTTON')
-  expect(findTrigger.getAttribute('role')).toBe('combobox')
-  expect(findTrigger.getAttribute('aria-haspopup')).toBe('listbox')
-  expect(findTrigger.getAttribute('aria-label')).toBe('查找文档颜色')
-  expect(replaceTrigger.getAttribute('aria-label')).toBe('替换为文档颜色')
-  expect(findVarTrigger.getAttribute('aria-label')).toBe('查找变量')
-  expect(replaceVarTrigger.getAttribute('aria-label')).toBe('替换为变量')
-  expect(findTrigger.textContent).toContain('#000000')
+  expect(findTrigger.dataset.color).toBe('#000000')
+  expect(replaceTrigger.dataset.emptySwatch).toBe('true')
 
   await act(async () => { findTrigger.click() })
   const findMenu = dialog.querySelector<HTMLElement>('[data-testid="sketch-find-document-color-menu"]')!
   expect(findMenu).not.toBeNull()
-  expect(findMenu.className).toContain('app-select-menu')
   expect(findMenu.getAttribute('role')).toBe('listbox')
   expect(dialog.contains(findMenu)).toBe(true)
   const findLabels = [...findMenu.querySelectorAll('[role="option"]')].map(option => option.textContent)
-  expect(findLabels).toEqual(['自定义颜色', ...LABELS])
+  expect(findLabels).toEqual(LABELS.filter(label => label !== 'Brand / Accent'))
   expect(findLabels.some(text => text?.includes('color(srgb'))).toBe(false)
   expect(findMenu.querySelector('[role="option"][aria-selected="true"]')?.textContent).toBe('#000000')
+
+  const variableMenu = dialog.querySelector<HTMLElement>('[data-testid="sketch-find-variable-menu"]')!
+  expect(variableMenu).not.toBeNull()
+  expect([...variableMenu.querySelectorAll('[role="option"]')].map(option => option.textContent))
+    .toEqual(['自定义颜色', 'Brand / Accent'])
 
   const rawOption = [...findMenu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
     .find(option => option.textContent === '#ff3d57')!
   await act(async () => { rawOption.click() })
-  expect(dialog.querySelector('[data-testid="sketch-find-document-color-menu"]')).toBeNull()
-  const findColorInput = dialog.querySelector<HTMLInputElement>('input[aria-label="查找颜色"]')!
-  expect(findColorInput.value).toBe(RAW_RED)
-  expect(findTrigger.textContent).toContain('#ff3d57')
+  expect(dialog.querySelector('[data-testid="sketch-find-color-popover"]')).toBeNull()
+  expect(findTrigger.dataset.color).toBe('#ff3d57')
 
-  // Repeating the trigger closes the app listbox without closing the dialog.
+  // Repeating the trigger closes the popover without closing the dialog.
   await act(async () => { findTrigger.click() })
-  expect(dialog.querySelector('[data-testid="sketch-find-document-color-menu"]')).not.toBeNull()
+  expect(dialog.querySelector('[data-testid="sketch-find-color-popover"]')).not.toBeNull()
+  expect(dialog.querySelector<HTMLInputElement>('input[aria-label="查找颜色"]')!.value).toBe(RAW_RED)
   await act(async () => { findTrigger.click() })
-  expect(dialog.querySelector('[data-testid="sketch-find-document-color-menu"]')).toBeNull()
+  expect(dialog.querySelector('[data-testid="sketch-find-color-popover"]')).toBeNull()
   expect(close).not.toHaveBeenCalled()
 
-  // Escape closes the app listbox only; the dialog stays open.
+  // Escape closes the popover only; the dialog stays open.
   await act(async () => { findTrigger.click() })
-  expect(dialog.querySelector('[data-testid="sketch-find-document-color-menu"]')).not.toBeNull()
+  expect(dialog.querySelector('[data-testid="sketch-find-color-popover"]')).not.toBeNull()
   await act(async () => {
     findTrigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
   })
-  expect(dialog.querySelector('[data-testid="sketch-find-document-color-menu"]')).toBeNull()
+  expect(dialog.querySelector('[data-testid="sketch-find-color-popover"]')).toBeNull()
   expect(dialog.isConnected).toBe(true)
   expect(close).not.toHaveBeenCalled()
 
@@ -183,22 +176,19 @@ test('#3590 #3592 find and replace document color selects use app listboxes with
   expect(replaceMenu).not.toBeNull()
   expect(dialog.contains(replaceMenu)).toBe(true)
   const replaceLabels = [...replaceMenu.querySelectorAll('[role="option"]')].map(option => option.textContent)
-  expect(replaceLabels).toEqual(['自定义颜色', ...LABELS])
+  expect(replaceLabels).toEqual(LABELS.filter(label => label !== 'Brand / Accent'))
   expect(replaceLabels.some(text => text?.includes('color(srgb'))).toBe(false)
   const whiteOption = [...replaceMenu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
     .find(option => option.textContent === '#ffffff')!
   await act(async () => { whiteOption.click() })
-  const replaceColorInput = dialog.querySelector<HTMLInputElement>('input[aria-label="替换为颜色"]')!
-  expect(replaceColorInput.value).toBe('#ffffff')
-  expect(findColorInput.value).toBe(RAW_RED)
-  expect(replaceTrigger.textContent).toContain('#ffffff')
+  expect(replaceTrigger.dataset.color).toBe('#ffffff')
 
   await act(async () => { replaceTrigger.click() })
-  expect(dialog.querySelector('[data-testid="sketch-replace-document-color-menu"]')).not.toBeNull()
+  expect(dialog.querySelector<HTMLInputElement>('input[aria-label="替换为颜色"]')!.value).toBe('#ffffff')
   await act(async () => {
     replaceTrigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
   })
-  expect(dialog.querySelector('[data-testid="sketch-replace-document-color-menu"]')).toBeNull()
+  expect(dialog.querySelector('[data-testid="sketch-replace-color-popover"]')).toBeNull()
   expect(close).not.toHaveBeenCalled()
 
   // Selecting and replacing still updates the stored target values, not the labels.
@@ -211,12 +201,6 @@ test('#3590 #3592 find and replace document color selects use app listboxes with
   expect(close).toHaveBeenCalledTimes(1)
   expect(editor.state.doc.nodes[layer.id].fills[2].color).toBe('#ffffff')
   expect(editor.state.doc.nodes[duplicate.id].fills[0].color).toBe('#ffffff')
-
-  await act(async () => { findVarTrigger.click() })
-  const variableMenu = dialog.querySelector<HTMLElement>('[data-testid="sketch-find-variable-menu"]')!
-  expect(variableMenu.className).toContain('app-select-menu')
-  expect([...variableMenu.querySelectorAll('[role="option"]')].map(option => option.textContent))
-    .toEqual(['自定义颜色', 'Brand / Accent'])
 })
 
 test('#3590 #3592 English find/replace document color and variable labels stay localized', async () => {
@@ -225,18 +209,16 @@ test('#3590 #3592 English find/replace document color and variable labels stay l
   editor = new Editor(doc)
   await render(<SketchFindColor editor={editor} doc={editor.state.doc} close={() => {}} />)
   const dialog = document.body.querySelector<HTMLElement>('[role="dialog"]')!
-  const findTrigger = dialog.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Find document color"]')!
-  const replaceTrigger = dialog.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Replace with document color"]')!
-  const findVarTrigger = dialog.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Find variable"]')!
-  const replaceVarTrigger = dialog.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Replace with variable"]')!
+  const findTrigger = dialog.querySelector<HTMLButtonElement>('[data-testid="sketch-find-color-trigger"]')!
+  const replaceTrigger = dialog.querySelector<HTMLButtonElement>('[data-testid="sketch-replace-color-trigger"]')!
   expect(findTrigger).not.toBeNull()
   expect(replaceTrigger).not.toBeNull()
-  expect(findVarTrigger).not.toBeNull()
-  expect(replaceVarTrigger).not.toBeNull()
   await act(async () => { findTrigger.click() })
-  expect(dialog.querySelector('[role="listbox"] [role="option"]')?.textContent).toBe('Custom color')
-  await act(async () => { findVarTrigger.click() })
+  expect(dialog.querySelector('[role="listbox"][aria-label="Find document color"]')).not.toBeNull()
   expect(dialog.querySelector('[role="listbox"][aria-label="Find variable"] [role="option"]')?.textContent).toBe('Custom Color')
+  await act(async () => { replaceTrigger.click() })
+  expect(dialog.querySelector('[role="listbox"][aria-label="Replace with document color"]')).not.toBeNull()
+  expect(dialog.querySelector('[role="listbox"][aria-label="Replace with variable"] [role="option"]')?.textContent).toBe('Custom Color')
 })
 
 test('#3590 #3592 Sketch find color CSS sizes the app listbox trigger inside the dialog', () => {

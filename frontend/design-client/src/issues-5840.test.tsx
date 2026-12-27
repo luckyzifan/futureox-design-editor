@@ -43,12 +43,12 @@ test('#5840 Make Grid dialog subscribes to canvas preview values before submitti
   Object.defineProperty(ime,'keyCode',{value:229})
   await act(async()=>{inputs()[0].dispatchEvent(ime)})
   expect(dialog.isConnected).toBe(true)
-  expect(inputs().map(input => input.value)).toEqual(['2', '2', '16', '16'])
+  expect(inputs().map(input => input.value)).toEqual(['2', '2', '0', '0'])
 
   await act(async () => {
     expect(adjustMakeGridPreview(editor, { rows: 3, columns: 4, gapX: 5, gapY: 7 })).toBe(true)
   })
-  expect(inputs().map(input => input.value)).toEqual(['3', '4', '5', '7'])
+  expect(inputs().map(input => input.value)).toEqual(['4', '3', '5', '7'])
 
   await act(async () => {
     dialog.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))

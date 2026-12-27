@@ -1,4 +1,5 @@
-import { Orbit, Scan, LayoutGrid, LibraryBig, List, Paintbrush, Plus, Search, SquarePen, Type } from 'lucide-react'
+import { LayoutGrid, LibraryBig, List, Plus, Search } from 'lucide-react'
+import { ActionContextMenu } from './ActionContextMenu'
 import { HostFileInput } from './HostFileInput'
 import { reconcilePaintRowBindings } from './paint-row-clipboard'
 import { useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
@@ -186,6 +187,8 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
   const newAssetButtonRef = useRef<HTMLButtonElement>(null)
   const [handoffNotice, setHandoffNotice] = useState('')
   const libraryFileRef = useRef<HTMLInputElement>(null)
+  const libraryMenuButtonRef = useRef<HTMLButtonElement>(null)
+  const [libraryMenu, setLibraryMenu] = useState<{ x: number; y: number }>()
   const [libraryBusy, setLibraryBusy] = useState(false)
 
   useEffect(() => {
@@ -500,16 +503,62 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
               setLibraryBusy(false)
             }
           }} />
-        <button type="button" className="sketch-components-library-import" disabled={!activeEditor || editorReadOnly || libraryBusy}
-          title={tr('导入组件库…')} aria-label={tr('导入组件库…')}
-          onClick={() => { if (!editorReadOnly) libraryFileRef.current?.click() }}>
-          <LibraryBig size={17} aria-hidden="true" /><span>{tr('导入组件库…')}</span>
+        <button
+          ref={libraryMenuButtonRef}
+          type="button"
+          className="sketch-components-library-menu"
+          data-testid="sketch-components-library-menu"
+          title={en ? 'Library actions' : '组件库操作'}
+          aria-label={en ? 'Library actions' : '组件库操作'}
+          aria-haspopup="menu"
+          aria-expanded={!!libraryMenu}
+          onClick={event => {
+            if (libraryMenu) {
+              setLibraryMenu(undefined)
+              return
+            }
+            const rect = event.currentTarget.getBoundingClientRect()
+            setLibraryMenu({ x: rect.left, y: rect.bottom + 4 })
+          }}
+        >
+          <LibraryBig size={16} aria-hidden="true" />
         </button>
-        <button type="button" className="sketch-components-library-manage"
-          title={tr('管理组件库…')} aria-label={tr('管理组件库…')}
-          onClick={() => onManageLibraries?.()}>
-          {tr('管理组件库…')}
-        </button>
+        {libraryMenu && (
+          <ActionContextMenu
+            label={en ? 'Library actions' : '组件库操作'}
+            point={libraryMenu}
+            returnFocus={libraryMenuButtonRef.current}
+            onClose={() => setLibraryMenu(undefined)}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              className="sketch-components-library-import"
+              data-menu-command="import-library"
+              disabled={!activeEditor || editorReadOnly || libraryBusy}
+              aria-label={tr('导入组件库…')}
+              onClick={() => {
+                setLibraryMenu(undefined)
+                if (!editorReadOnly) libraryFileRef.current?.click()
+              }}
+            >
+              {tr('导入组件库…')}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="sketch-components-library-manage"
+              data-menu-command="manage-libraries"
+              aria-label={tr('管理组件库…')}
+              onClick={() => {
+                setLibraryMenu(undefined)
+                onManageLibraries?.()
+              }}
+            >
+              {tr('管理组件库…')}
+            </button>
+          </ActionContextMenu>
+        )}
         {category === 'color' && activeEditor && (
           <button ref={newColorButtonRef} type="button" className="asset-new" disabled={editorReadOnly || editorBusy}
             title={en ? 'New Color Variable' : '新建颜色变量'} aria-expanded={creatingColor}
@@ -539,7 +588,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
             onChange={next => setViewMode(next)}
           />
         </label>
-        <label className="layer-search">
+        <label className="layer-search" data-has-query={query ? 'true' : undefined}>
           <Search size={14} aria-hidden="true" />
           <input ref={searchField} className="sketch-component-search" aria-label={tr('搜索组件')} placeholder={tr('搜索本地组件…')}
             value={query} onChange={event => setQuery(event.target.value)}
@@ -597,7 +646,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
     <SketchAssetBrowser key={document.id+':'+category} id={id} doc={document} items={items}
       editor={activeEditor ?? undefined} commandRef={commandRef} category={category} en={en}
       initialAssetId={initialAssetId} viewMode={viewMode}
-      sourceFilter={
+      sourceFilter={libraries.length > 0 ? (
         <label className="asset-source-filter" title={en ? 'Component source' : '资源来源'}>
           <AppSelect<SketchComponentsSourceFilter>
             ariaLabel={en ? 'Component source' : '资源来源'}
@@ -613,7 +662,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
             onChange={next => setSourceFilter(next)}
           />
         </label>
-      }
+      ) : undefined}
       title={category === 'layer' && en ? 'Layer styles' : category === 'symbols' && en ? 'Components' : tr(active[1])} needle={needle}
       empty={tr(needle ? '暂无匹配的组件' : '此类别暂无本地资源')} icon={<Icon size={17}/>}
       returnToCanvas={returnToCanvas} insert={insert}

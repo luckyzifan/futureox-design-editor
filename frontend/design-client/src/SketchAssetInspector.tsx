@@ -1,7 +1,7 @@
 import { SketchSelect } from './SketchSelect'
 import { AppSelect } from './AppSelect'
 import { useState, type RefObject } from 'react'
-import { Copy } from 'lucide-react'
+import { Contrast, Copy, Grid2x2, Moon, Sun } from 'lucide-react'
 import { notationChannels } from './color-field'
 import { validColor } from './color'
 import { desktopBridge } from './desktop'
@@ -93,6 +93,8 @@ function shared(values: (string | number)[]) {
   return values.length && values.every(v => v === values[0]) ? String(values[0]) : ''
 }
 
+export type AssetPreviewBackdrop = 'app' | 'light' | 'dark' | 'checker'
+
 export function SketchAssetInspector({
   items,
   doc,
@@ -107,6 +109,8 @@ export function SketchAssetInspector({
   reveal,
   variantPreviewId,
   onVariantPreview,
+  previewBackdrop,
+  onPreviewBackdrop,
   children,
 }: {
   children?: React.ReactNode
@@ -123,10 +127,18 @@ export function SketchAssetInspector({
   reveal?: () => void
   variantPreviewId?: string
   onVariantPreview?: (variantId: string | undefined) => void
+  previewBackdrop?: AssetPreviewBackdrop
+  onPreviewBackdrop?: (backdrop: AssetPreviewBackdrop) => void
 }) {
   const t = (zh: string, english: string) => (en ? english : zh)
   const mixed = t('混合', 'Mixed')
   const none = t('无选择', 'No selection')
+  const [localBackdrop, setLocalBackdrop] = useState<AssetPreviewBackdrop>('app')
+  const activeBackdrop = previewBackdrop ?? localBackdrop
+  const setBackdrop = (next: AssetPreviewBackdrop) => {
+    setLocalBackdrop(next)
+    onPreviewBackdrop?.(next)
+  }
   const [mode, setMode] = useState<'RGB' | 'HSL' | 'HSB'>('RGB')
   const [copy, setCopy] = useState<{ x: number; y: number }>()
   const [variantChoice, setVariantChoice] = useState<{ assetId: string; variantId: string }>()
@@ -216,39 +228,39 @@ export function SketchAssetInspector({
       }
     }}>
       <h3>{title}</h3>
-      {items.length ? <>
-        <label className="asset-field-label">
-          <span>{t('资源名称', 'Asset name')}</span>
-          <AssetField
-            field={nameRef}
-            label={t('资源名称', 'Asset name')}
-            value={shared(items.map(a => leaf(a.name)))}
-            placeholder={mixed}
-            disabled={!effectiveEditable}
-            commit={rename}
-            finish={finish}
-          />
-        </label>
-        <label className="asset-field-label">
-          <span>{t('资源关键词', 'Asset keywords')}</span>
-          <AssetField
-            multiline
-            label={t('资源关键词', 'Asset keywords')}
-            value={shared(hints)}
-            placeholder={
-              hints.some(Boolean)
+      <label className="asset-field-label">
+        <span>{t('资源名称', 'Asset name')}</span>
+        <AssetField
+          field={nameRef}
+          label={t('资源名称', 'Asset name')}
+          value={items.length ? shared(items.map(a => leaf(a.name))) : ''}
+          placeholder={items.length ? mixed : none}
+          disabled={!items.length || !effectiveEditable}
+          commit={rename}
+          finish={finish}
+        />
+      </label>
+      <label className="asset-field-label">
+        <span>{t('资源关键词', 'Asset keywords')}</span>
+        <AssetField
+          multiline
+          label={t('资源关键词', 'Asset keywords')}
+          value={items.length ? shared(hints) : ''}
+          placeholder={
+            !items.length
+              ? none
+              : hints.some(Boolean)
                 ? mixed
                 : t(
                     '添加可用于搜索此资源的其他名称或关键词',
                     'Add alternate names or keywords to search for this asset',
                   )
-            }
-            disabled={!effectiveEditable}
-            commit={describe}
-            finish={finish}
-          />
-        </label>
-      </> : <p className="asset-inspector-empty" role="status">{t('未选择资源', 'No asset selected')}</p>}
+          }
+          disabled={!items.length || !effectiveEditable}
+          commit={describe}
+          finish={finish}
+        />
+      </label>
       {!!items.length && !effectiveEditable && <p>{t('只读资源', 'Read-only asset')}</p>}
       {variantInfo && activeVariantId && singleItem && (
         <section className="asset-variants" data-testid="asset-variant-inspector" data-variant-id={activeVariantId} aria-label={t('变体', 'Variants')}>
@@ -417,6 +429,59 @@ export function SketchAssetInspector({
           </div>
         </>
       )}
+      <div className="asset-inspector-backdrop" data-testid="asset-inspector-backdrop">
+        <span className="asset-inspector-backdrop-label">{t('背景', 'Background')}</span>
+        <AppSelect<AssetPreviewBackdrop>
+          ariaLabel={t('背景', 'Background')}
+          triggerTestId="asset-preview-backdrop"
+          menuTestId="asset-preview-backdrop-menu"
+          minMenuWidth={140}
+          value={activeBackdrop}
+          options={[
+            {
+              value: 'app',
+              label: t('应用外观', 'App Appearance'),
+              triggerLabel: (
+                <span className="asset-backdrop-option">
+                  <Contrast size={13} aria-hidden="true" />
+                  <span>{t('应用外观', 'App Appearance')}</span>
+                </span>
+              ),
+            },
+            {
+              value: 'light',
+              label: t('浅色', 'Light'),
+              triggerLabel: (
+                <span className="asset-backdrop-option">
+                  <Sun size={13} aria-hidden="true" />
+                  <span>{t('浅色', 'Light')}</span>
+                </span>
+              ),
+            },
+            {
+              value: 'dark',
+              label: t('深色', 'Dark'),
+              triggerLabel: (
+                <span className="asset-backdrop-option">
+                  <Moon size={13} aria-hidden="true" />
+                  <span>{t('深色', 'Dark')}</span>
+                </span>
+              ),
+            },
+            {
+              value: 'checker',
+              label: t('透明棋盘格', 'Checkerboard'),
+              triggerLabel: (
+                <span className="asset-backdrop-option">
+                  <Grid2x2 size={13} aria-hidden="true" />
+                  <span>{t('透明棋盘格', 'Checkerboard')}</span>
+                </span>
+              ),
+            },
+          ]}
+          onChange={setBackdrop}
+        />
+      </div>
     </aside>
   )
 }

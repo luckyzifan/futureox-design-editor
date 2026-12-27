@@ -361,33 +361,35 @@ test('#2665-5: Select Same Font/Fill, mesh in Sketch Find Color, and SketchFindC
   })).toBe(true)
   expect(editor.state.doc.nodes[meshRect.id].fills[0].mesh?.points[1].color).toBe('#112233')
 
-  // SketchFindColor UI: semi-transparent layer defaults to 50%, uppercase #FF0000 matches dropdown,
-  // and switching variable replaces stale draft.value.
+  // SketchFindColor UI: semi-transparent layer defaults to 50%, uppercase #FF0000 matches document color,
+  // and switching variable replaces stale draft.value inside the unified swatch popover.
   editor.select([fUpper.id])
   await mount(<SketchFindColor editor={editor} doc={editor.state.doc} close={() => {}} />)
+  const findTrigger = () => document.querySelector<HTMLButtonElement>('[data-testid="sketch-find-color-trigger"]')!
+  const replaceTrigger = () => document.querySelector<HTMLButtonElement>('[data-testid="sketch-replace-color-trigger"]')!
+  await act(async () => { findTrigger().click() })
   const findOpacity = document.querySelector<HTMLInputElement>('input[aria-label="Find opacity"]')!
   expect(findOpacity.value).toBe('50')
+  const findDocList = document.querySelector<HTMLElement>('[data-testid="sketch-find-document-color-menu"]')!
+  expect(findDocList.querySelector('[role="option"][aria-selected="true"]')?.textContent).toBe('#ff0000')
+
+  await act(async () => { replaceTrigger().click() })
   const replaceColorInput = document.querySelector<HTMLInputElement>('input[aria-label="Replace with color"]')!
   await act(async () => {
     setInput(replaceColorInput, '#0000ff')
   })
   const status = document.querySelector<HTMLElement>('[role="status"]')!
   expect(status.textContent).toContain('Change 2 matches')
-  const findDocColor = document.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Find document color"]')!
-  expect(document.querySelector('select[aria-label="Find document color"]')).toBeNull()
-  expect(findDocColor.textContent).toContain('#ff0000')
 
   // Switching Find variable from none -> v2 (#00ff00) -> none must NOT snap back to stale #FF0000.
-  const findVar = () => document.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Find variable"]')!
-  expect(document.querySelector('select[aria-label="Find variable"]')).toBeNull()
-  await act(async () => { findVar().click() })
+  await act(async () => { findTrigger().click() })
   const varMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="Find variable"]')!
   expect(varMenu).not.toBeNull()
   await act(async () => { varMenu.querySelector<HTMLButtonElement>('[data-value="v2"]')!.click() })
-  const findColorInput = document.querySelector<HTMLInputElement>('input[aria-label="Find color"]')!
-  expect(findColorInput.value).toBe('#00ff00')
-  await act(async () => { findVar().click() })
+  await act(async () => { findTrigger().click() })
+  expect(document.querySelector<HTMLInputElement>('input[aria-label="Find color"]')!.value).toBe('#00ff00')
   const reopenVarMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="Find variable"]')!
   await act(async () => { reopenVarMenu.querySelector<HTMLButtonElement>('[data-value=""]')!.click() })
-  expect(findColorInput.value).toBe('#00ff00')
+  await act(async () => { findTrigger().click() })
+  expect(document.querySelector<HTMLInputElement>('input[aria-label="Find color"]')!.value).toBe('#00ff00')
 })

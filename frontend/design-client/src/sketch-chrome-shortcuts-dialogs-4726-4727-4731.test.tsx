@@ -171,33 +171,35 @@ test('#4731b the find/replace opacity input explains non-numeric and out-of-rang
   await render(<SketchFindColor editor={editor} doc={editor.state.doc} close={() => {}} />)
   const dialog = document.body.querySelector<HTMLElement>('[role="dialog"].sketch-find-color')!
   expect(dialog).not.toBeNull()
-  const findOpacity = dialog.querySelector<HTMLInputElement>('input[aria-label="查找不透明度"]')!
-  const replaceOpacity = dialog.querySelector<HTMLInputElement>('input[aria-label="替换为不透明度"]')!
   const replace = [...dialog.querySelectorAll('button')].find(button => button.textContent === '替换')!
   const alerts = () => [...dialog.querySelectorAll('[role="alert"]')].map(item => item.textContent ?? '')
 
   // Negative path: a pasted hex in the percent field stays visible but gains a
   // visible inline reason, aria-invalid and a still-disabled Replace.
-  await type(findOpacity, 'ff3366')
-  expect(findOpacity.getAttribute('aria-invalid')).toBe('true')
+  await act(async () => dialog.querySelector<HTMLButtonElement>('[data-testid="sketch-find-color-trigger"]')!.click())
+  const findOpacity = () => dialog.querySelector<HTMLInputElement>('input[aria-label="查找不透明度"], input[aria-label="Find opacity"]')!
+  await type(findOpacity(), 'ff3366')
+  expect(findOpacity().getAttribute('aria-invalid')).toBe('true')
   expect(alerts().some(text => text.includes('不透明度需为 0 到 100 的数字。'))).toBe(true)
-  expect(dialog.querySelector('[role="status"]')?.textContent).toContain('将更改 0 处，跳过 0 处')
   expect(replace.disabled).toBe(true)
 
   // Out-of-range values are rejected with the same reason.
-  await type(findOpacity, '50')
-  expect(findOpacity.getAttribute('aria-invalid')).toBeNull()
+  await type(findOpacity(), '50')
+  expect(findOpacity().getAttribute('aria-invalid')).toBeNull()
   expect(alerts().some(text => text.includes('不透明度'))).toBe(false)
-  await type(replaceOpacity, '200')
-  expect(replaceOpacity.getAttribute('aria-invalid')).toBe('true')
+  await act(async () => dialog.querySelector<HTMLButtonElement>('[data-testid="sketch-replace-color-trigger"]')!.click())
+  const replaceOpacity = () => dialog.querySelector<HTMLInputElement>('input[aria-label="替换为不透明度"]')!
+  await type(replaceOpacity(), '200')
+  expect(replaceOpacity().getAttribute('aria-invalid')).toBe('true')
   expect(alerts().some(text => text.includes('不透明度需为 0 到 100 的数字。'))).toBe(true)
   expect(replace.disabled).toBe(true)
-  await type(replaceOpacity, '100')
+  await type(replaceOpacity(), '100')
   expect(alerts().some(text => text.includes('不透明度'))).toBe(false)
 
   // English locale gets the same explicit reason.
   await act(async () => interfacePreference.set({ locale: 'en' }))
-  await type(findOpacity, 'ff3366')
+  await act(async () => dialog.querySelector<HTMLButtonElement>('[data-testid="sketch-find-color-trigger"]')!.click())
+  await type(findOpacity(), 'ff3366')
   expect(alerts().some(text => text.includes('Opacity must be a number from 0 to 100.'))).toBe(true)
 })
 
@@ -214,6 +216,7 @@ test('#4860 Enter applies Sketch find and replace color', async () => {
   mount()
   const close = vi.fn()
   await render(<SketchFindColor editor={editor} doc={editor.state.doc} close={close} />)
+  await act(async () => document.body.querySelector<HTMLButtonElement>('[data-testid="sketch-replace-color-trigger"]')!.click())
   const replaceColor = document.body.querySelector<HTMLInputElement>('input[aria-label="替换为颜色"]')!
   await type(replaceColor, '#0000ff')
   const dialog = document.body.querySelector<HTMLElement>('[role="dialog"].sketch-find-color')!

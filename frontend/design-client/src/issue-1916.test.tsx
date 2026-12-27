@@ -123,11 +123,11 @@ test('find and replace lists document colors, and the export dialog shows depth 
     await act(async () => {
       root.render(<SketchFindColor editor={editor} doc={editor.state.doc} close={() => {}} />)
     })
-    const finds = dom.window.document.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="查找文档颜色"]')
+    const finds = dom.window.document.querySelector<HTMLButtonElement>('[data-testid="sketch-find-color-trigger"]')
     expect(finds).toBeTruthy()
-    expect(dom.window.document.querySelector('select[aria-label="查找文档颜色"]')).toBeNull()
+    expect(dom.window.document.querySelector('select')).toBeNull()
     await act(async () => { finds!.click() })
-    const findOptions = [...dom.window.document.querySelectorAll('[role="listbox"] [role="option"]')]
+    const findOptions = [...dom.window.document.querySelectorAll('[data-testid="sketch-find-document-color-menu"] [role="option"]')]
       .map(option => option.textContent)
     expect(findOptions).toContain('#cc2200')
     await act(async () => {

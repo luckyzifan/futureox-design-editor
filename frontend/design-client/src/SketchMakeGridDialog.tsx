@@ -1,7 +1,9 @@
+import { Columns2, MoveHorizontal, MoveVertical, Rows2 } from 'lucide-react'
 import { NumericDraftControl } from './NumericDraftControl'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
+import { useFloatingPanelOffset } from './floating-panel-position'
 import { useInterfacePreferences } from './interface-preference'
 import { menuOverlayOwnsEscape } from './modal-keyboard'
 import { useMakeGridPreview } from './VectorEditOverlay'
@@ -33,14 +35,15 @@ export function SketchMakeGridDialog({ editor }: { editor: Editor }) {
   }} />
 }
 
-/** Sketch Arrange > Make Grid: a non-blocking floating panel over a live canvas
- * preview. Nothing is written to the document until the grid is confirmed, so
- * Esc/Cancel leaves no residue and Create Grid is one undo step. */
+/** Sketch Arrange > Make Grid: a compact ~220px non-blocking floating HUD over
+ * a live canvas preview. Nothing is written to the document until Done is
+ * confirmed, so Close/Esc leaves no residue and Make Grid is one undo step. */
 function GridSettings({ editor, target, onClose }: { editor: Editor; target: MakeGridTarget; onClose: () => void }) {
   const { locale } = useInterfacePreferences()
   const label = (zh: string, en: string) => locale === 'en' ? en : zh
   const title = label('制作网格', 'Make Grid')
   const dialog = useRef<HTMLElement>(null), first = useRef<HTMLInputElement>(null)
+  const panelDrag = useFloatingPanelOffset('futureox.sketch.floating.make-grid')
   useSyncExternalStore(editor.subscribe, editor.snapshot)
   useLayoutEffect(() => {
     const panel = dialog.current
@@ -107,15 +110,33 @@ function GridSettings({ editor, target, onClose }: { editor: Editor; target: Mak
     return () => window.removeEventListener('keydown', onEscape, true)
   }, [onClose])
 
-  return createPortal(<div className="rotate-copies-floating-layer">
-    <section ref={dialog} tabIndex={-1} className="frame-preset-panel sketch-replacement-panel rotate-copies-floating-hud"
-      role="dialog" aria-modal="false" aria-label={title} data-testid="make-grid-dialog" onKeyDown={event => {
+  const gridFields = [
+    ['columns', label('列数', 'Columns'), existing.columns, '1', Columns2],
+    ['rows', label('行数', 'Rows'), existing.rows, '1', Rows2],
+    ['gapX', label('水平间距', 'Horizontal gap'), -1e6, 'any', MoveHorizontal],
+    ['gapY', label('垂直间距', 'Vertical gap'), -1e6, 'any', MoveVertical],
+  ] as const
+
+  return createPortal(<div className="rotate-copies-floating-layer sketch-compact-hud-layer">
+    <section
+      ref={dialog}
+      tabIndex={-1}
+      className="frame-preset-panel sketch-replacement-panel rotate-copies-floating-hud sketch-compact-hud"
+      role="dialog"
+      aria-modal="false"
+      aria-label={title}
+      data-testid="make-grid-dialog"
+      data-panel-offset-x={panelDrag.offset.x || undefined}
+      data-panel-offset-y={panelDrag.offset.y || undefined}
+      style={{ transform: `translate(${panelDrag.offset.x}px, ${panelDrag.offset.y}px)` }}
+      onKeyDown={event => {
         if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
         event.preventDefault()
         event.stopPropagation()
         if (!event.repeat) onClose()
-      }}>
-      <header>
+      }}
+    >
+      <header {...panelDrag.dragHandleProps}>
         <strong>{title}</strong>
         <button type="button" className="dialog-close-btn" aria-label={label('关闭', 'Close')} onClick={onClose}>×</button>
       </header>
@@ -130,29 +151,34 @@ function GridSettings({ editor, target, onClose }: { editor: Editor; target: Mak
           onClose()
         } else setFailure(result?.status === 'rejected' ? result.message : label('无法制作网格。', 'Could not make the grid.'))
       }}>
-        <p className="dialog-status-note">{label('画布上的虚线是网格预览。确认后生成副本，Esc 取消。',
-          'Dashed outlines on the canvas preview the grid. Confirm to create the copies, or press Esc to cancel.')}</p>
-        <div className="dialog-grid-2">
-          {([
-            ['rows', label('行数', 'Rows'), existing.rows, '1'],
-            ['columns', label('列数', 'Columns'), existing.columns, '1'],
-            ['gapX', label('水平间距', 'Horizontal gap'), -1e6, 'any'],
-            ['gapY', label('垂直间距', 'Vertical gap'), -1e6, 'any'],
-          ] as const).map(([key, name, min, step]) => <label key={key} className="dialog-field"><span>{name}</span>
-            <NumericDraftControl ref={key === 'rows' ? first : undefined} min={min}
-              max={step === '1' ? MAX_GRID_CELLS : 1e6} step={step === '1' ? 1 : 0.01}
-              style={{ width: '100%', textAlign: 'left' }}
-              value={fields[key]} disabled={!current} onValue={value => {
-                setFields(previous => ({ ...previous, [key]: value }))
-                setFailure('')
-              }} />
-          </label>)}
+        <div className="sketch-hud-grid-2">
+          {gridFields.map(([key, name, min, step, FieldIcon]) => (
+            <label key={key} className="sketch-hud-icon-field" title={name} data-field={key}>
+              <span className="sketch-hud-field-icon" aria-hidden="true">
+                <FieldIcon size={13} />
+              </span>
+              <NumericDraftControl
+                ref={key === 'columns' ? first : undefined}
+                aria-label={name}
+                min={min}
+                max={step === '1' ? MAX_GRID_CELLS : 1e6}
+                step={step === '1' ? 1 : 0.01}
+                value={fields[key]}
+                disabled={!current}
+                onValue={value => {
+                  setFields(previous => ({ ...previous, [key]: value }))
+                  setFailure('')
+                }}
+              />
+            </label>
+          ))}
         </div>
-        {validation ? <p role="alert">{validation}</p> : <p role="status" className="dialog-status-note">{label(`新增 ${added} 个副本`, `${added} new copies`)}</p>}
-        <div className="sketch-dialog-actions">
-          <button type="button" className="dialog-btn" onClick={onClose}>{label('取消', 'Cancel')}</button>
-          <button type="submit" className="dialog-btn primary" disabled={!current || !valid}>{label('生成网格', 'Create Grid')}</button>
-        </div>
+        {validation
+          ? <p className="sketch-hud-alert" role="alert">{validation}</p>
+          : <p role="status" className="sketch-hud-status">{label(`新增 ${added} 个副本`, `${added} new copies`)}</p>}
+        <button type="submit" className="dialog-btn primary sketch-hud-done-btn" disabled={!current || !valid}>
+          {label('完成', 'Done')}
+        </button>
       </form>
     </section>
   </div>, document.body)

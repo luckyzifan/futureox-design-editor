@@ -110,7 +110,7 @@ test('Settings exposes a Sketch Libraries tab with manager controls and hides it
   expect([...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')].some(tab => tab.textContent === 'Libraries')).toBe(false)
 })
 
-test('Sketch Components view top bar exposes import and manage library entries', async () => {
+test('Sketch Components view secondary library actions menu exposes import and manage library entries', async () => {
   const editor = makeEditor()
   const manage = vi.fn()
   await act(async () => {
@@ -126,11 +126,14 @@ test('Sketch Components view top bar exposes import and manage library entries',
       />,
     )
   })
-  const importButton = host!.querySelector<HTMLButtonElement>('button[aria-label="导入组件库…"]')!
-  const manageButton = host!.querySelector<HTMLButtonElement>('button[aria-label="管理组件库…"]')!
+  expect(host!.querySelector('[data-testid="sketch-assets-library-input"]')).not.toBeNull()
+  const menuTrigger = host!.querySelector<HTMLButtonElement>('[data-testid="sketch-components-library-menu"]')!
+  expect(menuTrigger).not.toBeNull()
+  await act(async () => menuTrigger.click())
+  const importButton = document.querySelector<HTMLButtonElement>('button[role="menuitem"][aria-label="导入组件库…"]')!
+  const manageButton = document.querySelector<HTMLButtonElement>('button[role="menuitem"][aria-label="管理组件库…"]')!
   expect(importButton).not.toBeNull()
   expect(manageButton).not.toBeNull()
-  expect(host!.querySelector('[data-testid="sketch-assets-library-input"]')).not.toBeNull()
   await act(async () => manageButton.click())
   expect(manage).toHaveBeenCalledTimes(1)
 })
