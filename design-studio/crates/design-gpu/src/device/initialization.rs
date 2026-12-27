@@ -5,6 +5,23 @@ use super::{
 };
 use wgpu::Backends;
 
+// Start with smaller host-visible and device-local blocks. This changes
+// allocator growth only, never the host's admission limit or texture format.
+#[cfg(any(windows, test))]
+pub(super) fn allocation_hints(
+    api: wgpu::Backend,
+    kind: wgpu::DeviceType,
+    vendor: u32,
+) -> wgpu::MemoryHints {
+    match (api, kind, vendor) {
+        (wgpu::Backend::Dx12, wgpu::DeviceType::DiscreteGpu, 0x10de)
+        | (wgpu::Backend::Vulkan, wgpu::DeviceType::IntegratedGpu, _) => {
+            wgpu::MemoryHints::MemoryUsage
+        }
+        _ => wgpu::MemoryHints::default(),
+    }
+}
+
 impl NativeGpu {
     pub async fn new(backends: Backends) -> Result<Self, String> {
         Self::new_with_pipeline_cache(backends, None).await
@@ -195,50 +212,26 @@ impl Startup {
 fn automatic_vulkan(
     preference: super::GpuPreference,
 ) -> Option<(Hardware, wgpu::Instance, Option<Startup>)> {
-    let instance = || {
-        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-        descriptor.backends = Backends::VULKAN;
-        let tracing = std::env::var("FUTUREOX_WINDOWS_STARTUP_TIMINGS").as_deref() == Ok("1")
-            && std::env::var_os("FUTUREOX_PIPELINE_CACHE_DIR")
-                .is_some_and(|p| std::path::Path::new(&p).is_absolute());
-        if !tracing {
-            return (wgpu::Instance::new(descriptor), None);
-        }
-        let start = std::time::Instant::now();
-        let loader = futureox_design_native_accel::windows_adapter::measure_vulkan_loader();
-        let instance = std::time::Instant::now();
-        let vk = wgpu::Instance::new(descriptor);
-        (
-            vk,
-            Some(Startup {
-                start,
-                instance,
-                enumerate: std::time::Instant::now(),
-                loader: loader.is_some(),
-            }),
-        )
-    };
-    // The independent DXGI identity probe can run while the Vulkan loader
-    // starts. Join before selecting an adapter. Preserve the full DX12
-    // fallback on a failed identity probe and never overlap two devices.
-    if preference == super::GpuPreference::Discrete
-        && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4)
-    {
-        return std::thread::scope(|scope| {
-            let job = std::thread::Builder::new()
-                .name("dxgi-preference".into())
-                .spawn_scoped(scope, || lightweight_preference(preference));
-            let Ok(probe) = job else {
-                let id = lightweight_preference(preference)?;
-                let (vk, trace) = instance();
-                return Some((id, vk, trace));
-            };
-            let (vk, trace) = instance();
-            Some((probe.join().ok()??, vk, trace))
-        });
-    }
     let id = lightweight_preference(preference)?;
-    let (vk, trace) = instance();
+    let tracing = std::env::var("FUTUREOX_WINDOWS_STARTUP_TIMINGS").as_deref() == Ok("1")
+        && std::env::var_os("FUTUREOX_PIPELINE_CACHE_DIR")
+            .is_some_and(|p| std::path::Path::new(&p).is_absolute());
+    let start = tracing.then(std::time::Instant::now);
+    let loader =
+        start.and_then(|_| futureox_design_native_accel::windows_adapter::measure_vulkan_loader());
+    let instance = tracing.then(std::time::Instant::now);
+    // Rank the DXGI adapter first. Discovery can now skip unrelated ICDs.
+    // The hint is gone before matching or retrying the full backend set.
+    let vk = futureox_design_native_accel::windows_adapter::render_instance(
+        id.vendor,
+        id.kind == wgpu::DeviceType::IntegratedGpu,
+    );
+    let trace = start.zip(instance).map(|(start, instance)| Startup {
+        start,
+        instance,
+        enumerate: std::time::Instant::now(),
+        loader: loader.is_some(),
+    });
     Some((id, vk, trace))
 }
 
@@ -364,6 +357,33 @@ fn matching_device(
 mod tests {
     use super::*;
     use wgpu::DeviceType;
+
+    #[test]
+    fn compact_heap_growth_is_limited_to_measured_adapter_classes() {
+        use DeviceType::{Cpu, DiscreteGpu, IntegratedGpu, Other};
+        use wgpu::Backend::{Dx12, Metal, Vulkan};
+        for (backend, kind, vendor) in
+            [(Dx12, DiscreteGpu, 0x10de), (Vulkan, IntegratedGpu, 0x8086)]
+        {
+            assert!(matches!(
+                allocation_hints(backend, kind, vendor),
+                wgpu::MemoryHints::MemoryUsage
+            ));
+        }
+        for (backend, kind, vendor) in [
+            (Vulkan, DiscreteGpu, 0x10de),
+            (Metal, IntegratedGpu, 0x8086),
+            (Dx12, Cpu, 0),
+            (Dx12, Other, 0),
+            (Dx12, DiscreteGpu, 0x1002),
+            (Dx12, IntegratedGpu, 0x8086),
+        ] {
+            assert!(matches!(
+                allocation_hints(backend, kind, vendor),
+                wgpu::MemoryHints::Performance
+            ));
+        }
+    }
 
     #[test]
     fn only_explicit_host_opt_in_persists_windows_vulkan_pipelines() {

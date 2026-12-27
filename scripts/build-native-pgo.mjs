@@ -158,13 +158,14 @@ export function workload() {
       kind: i % 3 === 0 ? 'ellipse' : 'rectangle',
       width: 27,
       height: 21,
-      cornerRadius: i % 4 === 0 ? 5 : 0,
+      ...(i % 3 !== 0 && i % 4 === 0 ? { radii: [5, 5, 5, 5] } : {}),
       transform: [1, 0, 0, 1, (i % 12) * 25 + 0.25, Math.floor(i / 12) * 19 + 0.125],
       opacity: i % 5 ? 1 : 0.625,
       fills: [
         isGradient
           ? {
               kind: 'linear',
+              color: '#3b82f6',
               stops: [
                 { offset: 0, color: '#3b82f6' },
                 { offset: 1, color: '#9333ea' },
@@ -176,7 +177,7 @@ export function workload() {
     if (isEffect) {
       node.effects = [
         i % 22 === 0
-          ? { kind: 'blur', radius: 6, visible: true }
+          ? { kind: 'blur', radius: 6, color: '#000000', visible: true }
           : { kind: 'shadow', x: 0, y: 3, radius: 8, color: '#000000', opacity: 0.35, visible: true },
       ]
     }
@@ -235,7 +236,8 @@ export function workload() {
   const compId = uuid(400)
   nodes[compId] = {
     id: compId,
-    kind: 'component',
+    kind: 'frame',
+    component: {},
     width: 32,
     height: 22,
     transform: [1, 0, 0, 1, 276, 12],
@@ -244,8 +246,8 @@ export function workload() {
   const instId = uuid(402)
   nodes[instId] = {
     id: instId,
-    kind: 'instance',
-    componentId: compId,
+    kind: 'frame',
+    instance: { componentId: compId },
     width: 32,
     height: 22,
     transform: [1, 0, 0, 1, 276, 44],
@@ -314,7 +316,7 @@ export function exerciseNative(executable, repo, scratch, phase) {
     writeFileSync(input, JSON.stringify({ document, options }))
     const prefix = join(scratch, phase + '-' + i)
     const output = run('render-' + i, ['--role=render', '--backend', 'cpu', '--repeat', '2',
-      '--input', input, '--output', prefix + '.png', '--rgba', prefix + '.rgba'])
+      '--font', join(repo, font), '--input', input, '--output', prefix + '.png', '--rgba', prefix + '.rgba'])
     if (JSON.parse(output).cpu !== true) throw Error('Unexpected training backend')
     for (const ext of ['.png', '.rgba']) {
       const bytes = readFileSync(prefix + ext)

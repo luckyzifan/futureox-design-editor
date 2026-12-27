@@ -239,19 +239,17 @@ impl Sources {
         device_type: wgpu::DeviceType,
         compiler: Option<&str>,
     ) -> Result<(), &'static str> {
-        // The measured NVIDIA discrete path can compile this pair in
-        // parallel. Keep the serial Intel program and its cache identity.
+        // Preserve the Intel program and its cache identity.
         if backend == wgpu::Backend::Dx12
             && vendor == 0x10de
             && device_type == wgpu::DeviceType::DiscreteGpu
             && matches!(compiler, Some("dynamic-dxc" | "static-dxc"))
         {
-            compact_ray_pair(self.float.to_mut())?;
-            compact_texture(self.float.to_mut())?;
-            // Preserve each scalar rounding operation while sharing the
-            // wide accumulator and per-lane helpers across the four planes.
+            // Share the exact single-sampling program with FXC. This also
+            // removes the duplicate glass sampler from DXC's inlined IR.
+            fxc_samples(self.float.to_mut())?;
             compact_rounded_vectors(self.float.to_mut())?;
-            compact_backdrop(self.float.to_mut())?;
+            fxc_materials(self.float.to_mut())?;
         }
         Ok(())
     }
@@ -288,12 +286,14 @@ impl Sources {
 // Parse a full module only for generic composition or a fused plane entry.
 pub(super) struct Programs {
     sources: Sources,
+    glass_spectrum: bool,
     full: [std::cell::OnceCell<wgpu::ShaderModule>; 2],
 }
 
 impl Programs {
     pub(super) fn new(device: &wgpu::Device, sources: Sources) -> Self {
         let programs = Self {
+            glass_spectrum: cfg!(windows) && sources.float.contains("fn fxcExactGlass("),
             sources,
             full: Default::default(),
         };
@@ -1045,14 +1045,18 @@ fn compact_rounded_vectors(source: &mut String) -> Result<(), &'static str> {
     Ok(())
 }
 
-// Only the exact FXC float glass program consumes rows 16..24. Round each
+// The specialized glass programs reserve rows 16..24. Round each
 // product and sum independently, including the eight weights in tap order.
 // The uniform block belongs to one draw, even on a pipeline cache hit.
-fn prepare_glass_spectrum(u: &mut [f32; 256]) {
+fn prepare_glass_spectrum(u: &mut [f32; 256], captured: bool) {
     let dispersion = u[40];
     let mut weights = 0.0_f32;
     for tap in 0..8 {
-        let t = (tap as f32 * 0.14285715_f32) - 0.5;
+        let t = if captured {
+            (tap as f32).mul_add(0.14285715_f32, -0.5)
+        } else {
+            (tap as f32 * 0.14285715_f32) - 0.5
+        };
         let weight = 1. - (t * 2.).abs();
         let row = 64 + tap * 4;
         for channel in 0..3 {
@@ -1166,14 +1170,27 @@ impl NativeGpu {
         key
     }
 
-    pub(super) fn float_paint_slot(&self, mode: usize, u: &mut [f32; 256]) -> usize {
+    pub(super) fn byte_paint_slot(&self, mode: usize, u: &mut [f32; 256]) -> usize {
         let key = self.paint_slot(mode, u);
-        if key == EXACT_ANALYTIC_GLASS && self.description.shader_compiler.as_deref() == Some("fxc")
+        #[cfg(windows)]
+        if matches!(key, LOCAL_BYTE_GLASS | CAPTURED_BYTE_GLASS)
+            && self.description.shader_compiler.as_deref() == Some("fxc")
         {
             if !(0.0..=1.0).contains(&u[40]) {
                 return mode;
             }
-            prepare_glass_spectrum(u);
+            prepare_glass_spectrum(u, key == CAPTURED_BYTE_GLASS);
+        }
+        key
+    }
+
+    pub(super) fn float_paint_slot(&self, mode: usize, u: &mut [f32; 256]) -> usize {
+        let key = self.paint_slot(mode, u);
+        if key == EXACT_ANALYTIC_GLASS && self.programs.glass_spectrum {
+            if !(0.0..=1.0).contains(&u[40]) {
+                return mode;
+            }
+            prepare_glass_spectrum(u, false);
         }
         key
     }

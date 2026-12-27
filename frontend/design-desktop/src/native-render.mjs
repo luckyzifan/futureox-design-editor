@@ -868,9 +868,16 @@ export function registerNativeRender(ipcMain, options) {
     if (transport !== undefined && transport !== 'rgba8' && transport !== 'shared-texture') {
       throw new NativeRenderBridgeError('INVALID_TRANSPORT', 'Unknown native render transport')
     }
-    const useSharedTexture =
+    // The Windows NT-handle producer covers interactive RGBA8 only. Keep
+    // automatic exact frames on the existing readback route even after a
+    // receiver registers. Reject explicit incompatible transfers.
+    const windowsExact = platform === 'win32' && frameIntent !== 'preview'
+    if (windowsExact && transport === 'shared-texture') {
+      throw new NativeRenderBridgeError('SHARED_TEXTURE_UNSUPPORTED', 'Windows shared textures require preview intent')
+    }
+    const useSharedTexture = !windowsExact && (
       transport === 'shared-texture' ||
-      (transport === undefined && Boolean(sharedTextureApi) && sharedTextureReceivers.has(event.sender.id))
+      (transport === undefined && Boolean(sharedTextureApi) && sharedTextureReceivers.has(event.sender.id)))
     if (useSharedTexture) {
       if (!sharedTextureApi || typeof active.frameSharedTexture !== 'function') {
         throw new NativeRenderBridgeError(

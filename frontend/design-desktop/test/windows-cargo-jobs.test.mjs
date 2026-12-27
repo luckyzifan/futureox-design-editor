@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { windowsCargoJobs, windowsNativeJobs } from '../scripts/lib/windows-cargo-jobs.mjs'
-import { activeWindows } from '../scripts/lib/windows-zoom-samples.mjs'
+import { activeWindows, refreshGaps } from '../scripts/lib/windows-zoom-samples.mjs'
 
 test('a completed WASM job alone can return its allocation to native Cargo', async () => {
   const jobs = windowsCargoJobs('7', 20, 64 * 1024 ** 3)
@@ -30,4 +30,13 @@ test('Windows parallel Cargo honors the combined worker budget', () => {
   for (const j of ['1','-20']) assert.deepEqual(split(j), single)
   assert.deepEqual(split(undefined, 3), single)
   for (const j of ['0','bad','2.5']) assert.equal(split(j), undefined)
+})
+
+test('long presentation intervals use measured refresh and exclude exact period boundaries', () => {
+  const dt = 1000 / 240
+  const samples = [dt, 2 * dt, 2 * dt + 0.01, 4 * dt, 4 * dt + 0.01]
+  assert.deepEqual(refreshGaps(samples, 240), { periodMs: dt, overTwoPeriods: 3, overFourPeriods: 1 })
+  assert.equal(refreshGaps(samples, 60).overTwoPeriods, 0)
+  for (const hz of [undefined, 0, NaN, 1001]) assert.equal(refreshGaps(samples, hz), undefined)
+  assert.throws(() => refreshGaps([0], 240))
 })
