@@ -1,18 +1,5 @@
 import type { CanvasCamera } from './canvas-camera'
 import type { Editor } from './engine'
-import { desktopBridge } from './desktop'
-import { currentPowerSnapshot } from './kernel/power-source'
-import { currentTileSchedulePolicy } from './kernel/tile-schedule-source'
-import { heldWheelZoom } from './wheel-camera-gesture'
-
-// Only a physically held modifier can start a leading wheel commit. Keep
-// the same one-slot animation-frame mailbox for every subsequent packet.
-function leadWheel(view: CanvasCamera) {
-  if (import.meta.env.VITE_DESIGN_CAMERA_CADENCE === '0' || !heldWheelZoom(view) ||
-      desktopBridge()?.platform !== 'win32' || currentPowerSnapshot().state !== 'ac') return false
-  const hz = currentTileSchedulePolicy().displayFrequencyHz
-  return hz !== undefined && hz >= 200 && hz <= 1000
-}
 
 /** Publish a parked zoom before a same-zoom pan is folded into that frame.
  *  Wheel input keeps one pending camera. A trackpad pan that arrives before
@@ -42,6 +29,5 @@ export function scheduleCanvasView(
     flushPan(() => { editor.setViewCoalesced(next, leadingPan && next.zoom === editor.effectiveView().zoom) })
     return
   }
-  const leadingZoom = finite && next.zoom !== parked.zoom && !editor.cameraCommitPending() && leadWheel(next)
-  editor.setViewCoalesced(next, leadingZoom || (leadingPan && next.zoom === parked.zoom))
+  editor.setViewCoalesced(next, leadingPan && next.zoom === editor.effectiveView().zoom)
 }
