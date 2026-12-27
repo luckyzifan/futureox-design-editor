@@ -179,15 +179,18 @@ test.each([
   try {
     const f = fixture('text', { zoom, dpr: 1.5, allowIdleWarm: idle })
     f.prepare(f.document)
+    await vi.advanceTimersByTimeAsync(149)
+    expect(transport.jobs).toHaveLength(0)
     await vi.advanceTimersByTimeAsync(1)
+    expect(transport.jobs).toHaveLength(count)
     f.prepare(f.document)
-    await vi.advanceTimersByTimeAsync(1)
+    await vi.advanceTimersByTimeAsync(200)
     expect(transport.jobs).toHaveLength(count)
     expect(f.owner.control.isActive()).toBe(false)
   } finally { vi.unstubAllGlobals() }
 })
 
-test.each(['effect', 'page', 'active', 'cpu', 'navigate', 'oversized', 'unsettled', 'deselected'] as const)(
+test.each(['effect', 'page', 'active', 'cpu', 'navigate', 'oversized', 'unsettled', 'deselected', 'drag'] as const)(
   'Windows magnified text skips speculative work for %s', async reason => {
     installDesktopBridge('win32')
     try {
@@ -198,8 +201,12 @@ test.each(['effect', 'page', 'active', 'cpu', 'navigate', 'oversized', 'unsettle
         { ...f.props, active: reason === 'active', navigating: reason === 'navigate' },
         f.view, 'analytic', reason === 'cpu' ? 'cpu' : 'webgpu')
       if (reason === 'deselected') f.prepare(f.document, { ...f.props, selection: [] })
+      if (reason === 'drag') {
+        await vi.advanceTimersByTimeAsync(80)
+        f.prepare(f.document, { ...f.props, active: true, gestureKind: 'move' })
+      }
       // A live gesture may already own a foreground request.
-      const foreground = reason === 'active' ? transport.jobs.length : 0
+      const foreground = reason === 'active' || reason === 'drag' ? transport.jobs.length : 0
       await vi.advanceTimersByTimeAsync(200)
       expect(transport.jobs).toHaveLength(foreground)
     } finally { vi.unstubAllGlobals() }

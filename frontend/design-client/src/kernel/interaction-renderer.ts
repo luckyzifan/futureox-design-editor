@@ -973,11 +973,14 @@ export class InteractionRenderer {
     // Prepare the existing exact worker capture once for a selected nested
     // layer on Windows. The ordinary context and viewport guards below own
     // cancellation, including a gesture that arrives before the timer.
+    // Leave the ordinary 150 ms idle window for magnified text. Starting a
+    // capture immediately after focus can queue tiles ahead of a quick drag.
+    const textLeaf = selected?.kind === 'text' && !selected.children.length && selected.effects.every(effect => !effect.visible)
     const windowsSelection = this.allowIdleWarm && this.profile === 'analytic' && viewport && resident &&
       !resident.affine && resident.plan.ids.length === 1 && !props?.navigating &&
       selected && (selected.children.length > 0 ||
-        (selected.kind === 'text' && viewport.view.zoom >= 2 && resident.shortTravelBounds?.has(selected.id) &&
-          selected.effects.every(effect => !effect.visible)) || selected.effects.some(effect => effect.visible &&
+        (textLeaf && viewport.view.zoom >= 2 && resident.shortTravelBounds?.has(selected.id)) ||
+        selected.effects.some(effect => effect.visible &&
         (effect.kind === 'background-blur' || effect.kind === 'gaussian-blur'))) &&
       viewport.width * viewport.height * viewport.dpr ** 2 <= 4_194_304 &&
       desktopBridge()?.platform === 'win32' && this.settledViewportMatches(resident.plan.document, viewport.view)
@@ -1018,7 +1021,7 @@ export class InteractionRenderer {
           !((warmClipped || warmAnalytic || warmOverviewLeaf || windowsSelection) && this.settledViewportMatches(context.document, context.view))) return
       this.idleWarmAttempt = context; this.idleWarmCapture = context; this.idleWarmFailed = undefined
       this.renderLive(context.document)
-    }, warmAnalytic || warmOverviewLeaf || windowsSelection ? 0 : 150)
+    }, warmAnalytic || warmOverviewLeaf || (windowsSelection && !textLeaf) ? 0 : 150)
   }
 
   acknowledgeOverview(acknowledged: NonNullable<InteractionRenderer['presentedOverview']>) {
