@@ -1,5 +1,5 @@
-import type { DesignDocument, DesignNode, Matrix, Network } from './model'
-import { apply, inverse, multiply, translate, tryInverse } from './commands/affine'
+import type { CurveCommand, DesignDocument, DesignNode, Matrix, Network, VectorGeometry } from './model'
+import { apply, multiply, tryInverse } from './commands/affine'
 import { rebasePaintGeometry } from './commands/paint-bake'
 import { cloneValue } from './draft'
 import { sampleTrackPose, type AnimationTrack, type Keyframe, type MotionPath } from './animation'
@@ -91,7 +91,7 @@ function rebaseMotionPath(path: MotionPath, rebase: Matrix): MotionPath {
 }
 
 function rebaseTrack(track: AnimationTrack, rebase: Matrix): void {
-  if (isIdentityMatrix(rebase)) return
+  if (!validMatrix(rebase) || isIdentityMatrix(rebase)) return
   const det = rebase[0] * rebase[3] - rebase[1] * rebase[2]
   rebaseKeyframes(track.keyframes, rebase)
   rebaseKeyframes(track.authoredKeyframes, rebase)
@@ -139,6 +139,125 @@ function scaledLocalNetwork(
   }
 }
 
+function scaledLocalVectorGeometry(
+  source: VectorGeometry,
+  fromWidth: number,
+  fromHeight: number,
+  toWidth: number,
+  toHeight: number,
+): VectorGeometry {
+  const cloned = cloneValue(source)
+  const sx = fromWidth > 1e-6 ? toWidth / fromWidth : 1
+  const sy = fromHeight > 1e-6 ? toHeight / fromHeight : 1
+  if (Math.abs(sx - 1) <= 1e-9 && Math.abs(sy - 1) <= 1e-9) return cloned
+  const clampCoord = (value: number, factor: number) => {
+    const scaled = value * factor
+    if (Number.isFinite(scaled) && Math.abs(scaled) <= 1e7) return scaled
+    return Math.max(-1e7, Math.min(1e7, Number.isFinite(scaled) ? scaled : 0))
+  }
+  const scaleCmd = (cmd: CurveCommand): CurveCommand => {
+    if (cmd === 'close') return 'close'
+    if ('move' in cmd) return { move: [clampCoord(cmd.move[0], sx), clampCoord(cmd.move[1], sy)] }
+    if ('line' in cmd) return { line: [clampCoord(cmd.line[0], sx), clampCoord(cmd.line[1], sy)] }
+    if ('quad' in cmd) {
+      const [x1, y1, x2, y2] = cmd.quad
+      return { quad: [clampCoord(x1, sx), clampCoord(y1, sy), clampCoord(x2, sx), clampCoord(y2, sy)] }
+    }
+    const [x1, y1, x2, y2, x3, y3] = cmd.cubic
+    return {
+      cubic: [
+        clampCoord(x1, sx), clampCoord(y1, sy),
+        clampCoord(x2, sx), clampCoord(y2, sy),
+        clampCoord(x3, sx), clampCoord(y3, sy),
+      ],
+    }
+  }
+  const scaleFactor = (value: number, factor: number) => {
+    const scaled = value * factor
+    if (Number.isFinite(scaled) && scaled > 0) return scaled
+    return scaled === 0 || Number.isNaN(scaled) ? Number.MIN_VALUE : Number.MAX_VALUE
+  }
+  return {
+    ...cloned,
+    fill: cloned.fill.map(scaleCmd),
+    ...(cloned.stroke ? { stroke: cloned.stroke.map(scaleCmd) } : {}),
+    ...(cloned.cornerSource
+      ? {
+          cornerSource: {
+            ...cloned.cornerSource,
+            scale: [
+              scaleFactor(cloned.cornerSource.scale[0], sx),
+              scaleFactor(cloned.cornerSource.scale[1], sy),
+            ],
+          },
+        }
+      : {}),
+  }
+}
+
+function rebaseMotionPathForLocalOriginShift(
+  track: AnimationTrack,
+  path: MotionPath,
+  previous: DesignNode,
+  prevW: number,
+  prevH: number,
+  dx: number,
+  dy: number,
+): MotionPath {
+  const count = path.points.length
+  if (!count) return path
+  const baseKeys = track.authoredKeyframes?.length ? track.authoredKeyframes : track.keyframes
+  const firstMs = baseKeys.length ? baseKeys[0].timeMs : 0
+  const lastMs = baseKeys.length ? baseKeys[baseKeys.length - 1].timeMs : 0
+  const spanMs = lastMs - firstMs
+  const cumLens: number[] = [0]
+  for (let i = 1; i < count; i++) {
+    const prevPt = path.points[i - 1]
+    const currPt = path.points[i]
+    cumLens.push(cumLens[i - 1] + Math.hypot(currPt.x - prevPt.x, currPt.y - prevPt.y))
+  }
+  const totalLen = cumLens[count - 1] ?? 0
+  const shiftCoord = (base: number, delta: number) => {
+    const nextVal = base + delta
+    return Number.isFinite(nextVal) && Math.abs(nextVal) <= 1e7 ? nextVal : base
+  }
+  return {
+    ...path,
+    points: path.points.map((pt, index) => {
+      const u = count <= 1 ? 0 : totalLen > 1e-9 ? cumLens[index] / totalLen : index / (count - 1)
+      let poseTransform = previous.transform
+      let poseWidth = previous.width
+      let poseHeight = previous.height
+      if (baseKeys.length) {
+        const sampleTime = index === 0 ? firstMs : index === count - 1 ? lastMs : firstMs + u * spanMs
+        const poseAt = sampleTrackPose(track, sampleTime)
+        poseTransform = poseAt.transform
+        poseWidth = poseAt.width
+        poseHeight = poseAt.height
+      }
+      const pScaleX = prevW > 1e-6 ? poseWidth / prevW : 1
+      const pScaleY = prevH > 1e-6 ? poseHeight / prevH : 1
+      const shiftX = dx * pScaleX
+      const shiftY = dy * pScaleY
+      const ox = poseTransform[0] * shiftX + poseTransform[2] * shiftY
+      const oy = poseTransform[1] * shiftX + poseTransform[3] * shiftY
+      const validDelta = Number.isFinite(ox) && Number.isFinite(oy)
+      const dxWorld = validDelta ? ox : 0
+      const dyWorld = validDelta ? oy : 0
+      return {
+        x: shiftCoord(pt.x, dxWorld),
+        y: shiftCoord(pt.y, dyWorld),
+        ...(pt.inX !== undefined && pt.inY !== undefined
+          ? { inX: shiftCoord(pt.inX, dxWorld), inY: shiftCoord(pt.inY, dyWorld) }
+          : {}),
+        ...(pt.outX !== undefined && pt.outY !== undefined
+          ? { outX: shiftCoord(pt.outX, dxWorld), outY: shiftCoord(pt.outY, dyWorld) }
+          : {}),
+      }
+    }),
+  }
+}
+
 /** Rebase animation tracks when a node keeps its ID but its local geometry
  * origin, bounding box, or primitive-to-vector representation changed in place
  * (e.g. Split Vector piece 0 or Vector Eraser compaction). */
@@ -150,10 +269,18 @@ export function rebaseNodeLocalGeometryAnimations(
 ): void {
   if (!doc.animations?.length) return
   const invPrev = tryInverse(previous.transform)
-  const localShift = invPrev ? multiply(invPrev, next.transform) : ([1, 0, 0, 1, 0, 0] as Matrix)
-  const dx = Number.isFinite(localShift[4]) ? localShift[4] : 0
-  const dy = Number.isFinite(localShift[5]) ? localShift[5] : 0
+  const rawLocalShift = invPrev ? multiply(invPrev, next.transform) : ([1, 0, 0, 1, 0, 0] as Matrix)
+  const localShift: Matrix = validMatrix(rawLocalShift) ? rawLocalShift : [1, 0, 0, 1, 0, 0]
+  const localLinearChanged =
+    Math.abs(localShift[0] - 1) > 1e-9 ||
+    Math.abs(localShift[1]) > 1e-9 ||
+    Math.abs(localShift[2]) > 1e-9 ||
+    Math.abs(localShift[3] - 1) > 1e-9
+  const dx = localShift[4]
+  const dy = localShift[5]
   const originMoved = Math.abs(dx) > 1e-9 || Math.abs(dy) > 1e-9
+  const transformChanged = originMoved || localLinearChanged
+  const localRotDeg = localLinearChanged ? (Math.atan2(localShift[1], localShift[0]) * 180) / Math.PI : 0
   const prevW = previous.width > 1e-6 ? previous.width : 1
   const prevH = previous.height > 1e-6 ? previous.height : 1
   const sx = next.width / prevW
@@ -174,24 +301,24 @@ export function rebaseNodeLocalGeometryAnimations(
       const kfScaleY = prevH > 1e-6 ? oldH / prevH : 1
       const shiftX = dx * kfScaleX
       const shiftY = dy * kfScaleY
-      if (originMoved) {
-        const shifted = multiply(kf.value.transform, translate(shiftX, shiftY))
+      const localStep: Matrix = [localShift[0], localShift[1], localShift[2], localShift[3], shiftX, shiftY]
+      if (transformChanged) {
+        const shifted = multiply(kf.value.transform, localStep)
         if (validMatrix(shifted)) kf.value.transform = shifted
       }
       const nextW = Math.abs(oldW - previous.width) <= 1e-6 ? next.width : Math.max(0.01, oldW * sx)
       const nextH = Math.abs(oldH - previous.height) <= 1e-6 ? next.height : Math.max(0.01, oldH * sy)
-      if (originMoved || Math.abs(nextW - oldW) > 1e-9 || Math.abs(nextH - oldH) > 1e-9) {
-        const targetToSource = translate(shiftX, shiftY)
+      if (transformChanged || Math.abs(nextW - oldW) > 1e-9 || Math.abs(nextH - oldH) > 1e-9) {
         const srcSize = { width: oldW, height: oldH }
         const dstSize = { width: nextW, height: nextH }
         kf.value.fills = kf.value.fills.map(fill => {
-          const mapped = rebasePaintGeometry(cloneValue(fill), srcSize, dstSize, targetToSource)
+          const mapped = rebasePaintGeometry(cloneValue(fill), srcSize, dstSize, localStep)
           if (mapped.transform != null) needsSchema4 = true
           return mapped
         })
         kf.value.strokes = kf.value.strokes.map(stroke => {
           const cloned = cloneValue(stroke)
-          cloned.paint = rebasePaintGeometry(cloned.paint, srcSize, dstSize, targetToSource)
+          cloned.paint = rebasePaintGeometry(cloned.paint, srcSize, dstSize, localStep)
           if (cloned.paint.transform != null) needsSchema4 = true
           return cloned
         })
@@ -208,6 +335,7 @@ export function rebaseNodeLocalGeometryAnimations(
             delete stroke.strokeSide
           }
         }
+        delete kf.value.layoutGap
         delete kf.value.arc
         delete kf.value.cornerRadius
         if (syncNetwork) {
@@ -216,7 +344,7 @@ export function rebaseNodeLocalGeometryAnimations(
             if (next.network.filledFaces !== undefined) needsSchema10 = true
             delete kf.value.vectorGeometry
           } else if (next.vectorGeometry) {
-            kf.value.vectorGeometry = cloneValue(next.vectorGeometry)
+            kf.value.vectorGeometry = scaledLocalVectorGeometry(next.vectorGeometry, next.width, next.height, nextW, nextH)
             needsSchema16 = true
             delete kf.value.network
           }
@@ -234,12 +362,19 @@ export function rebaseNodeLocalGeometryAnimations(
               const poseAt = sampleTrackPose(track, pkf.timeMs)
               const pScaleX = prevW > 1e-6 ? poseAt.width / prevW : 1
               const pScaleY = prevH > 1e-6 ? poseAt.height / prevH : 1
-              const shifted = multiply(poseAt.transform, translate(dx * pScaleX, dy * pScaleY))
-              return Number.isFinite(shifted[4]) && Number.isFinite(shifted[5]) &&
-                Math.abs(shifted[4]) <= 1e7 && Math.abs(shifted[5]) <= 1e7
-                ? { x: shifted[4], y: shifted[5] }
+              const shiftX = dx * pScaleX
+              const shiftY = dy * pScaleY
+              const nextX = pkf.value.x + poseAt.transform[0] * shiftX + poseAt.transform[2] * shiftY
+              const nextY = pkf.value.y + poseAt.transform[1] * shiftX + poseAt.transform[3] * shiftY
+              return Number.isFinite(nextX) && Number.isFinite(nextY) &&
+                Math.abs(nextX) <= 1e7 && Math.abs(nextY) <= 1e7
+                ? { x: nextX, y: nextY }
                 : pkf.value
             })
+          : undefined
+      const nextMotionPath =
+        originMoved && track.motionPath
+          ? rebaseMotionPathForLocalOriginShift(track, track.motionPath, previous, prevW, prevH, dx, dy)
           : undefined
       rebasePoseKeyframes(track.keyframes)
       rebasePoseKeyframes(track.authoredKeyframes)
@@ -247,6 +382,15 @@ export function rebaseNodeLocalGeometryAnimations(
         track.properties.position.forEach((pkf, index) => {
           pkf.value = nextPositions[index]
         })
+      }
+      if (localLinearChanged && Number.isFinite(localRotDeg) && Math.abs(localRotDeg) > 1e-9 && track.properties?.rotation?.length) {
+        for (const rkf of track.properties.rotation) {
+          if (!Number.isFinite(rkf.value)) continue
+          const updated = rkf.value + localRotDeg
+          if (Number.isFinite(updated) && Math.abs(updated) <= 1e7) {
+            rkf.value = Math.abs(updated) <= 1e-12 ? 0 : updated
+          }
+        }
       }
       if (sizeChanged && track.properties?.size?.length) {
         for (const skf of track.properties.size) {
@@ -260,12 +404,20 @@ export function rebaseNodeLocalGeometryAnimations(
           }
         }
       }
-      if (originMoved && track.motionPath) {
-        const ox = previous.transform[0] * dx + previous.transform[2] * dy
-        const oy = previous.transform[1] * dx + previous.transform[3] * dy
-        if (Number.isFinite(ox) && Number.isFinite(oy)) {
-          track.motionPath = rebaseMotionPath(track.motionPath, translate(ox, oy))
+      if (next.kind === 'vector' && kindChanged && track.properties) {
+        if (track.properties.radii) delete track.properties.radii
+        if (track.properties.strokes?.length) {
+          for (const skf of track.properties.strokes) {
+            for (const stroke of skf.value) {
+              delete stroke.sideWeights
+              delete stroke.strokeSide
+            }
+          }
         }
+        if (!Object.keys(track.properties).length) delete track.properties
+      }
+      if (nextMotionPath) {
+        track.motionPath = nextMotionPath
       }
     }
   }
@@ -296,7 +448,7 @@ export function rebaseNodeAnimations(
   nodeIds: readonly string[],
   rebase: Matrix,
 ): void {
-  if (!doc.animations?.length || !nodeIds.length || isIdentityMatrix(rebase)) return
+  if (!doc.animations?.length || !nodeIds.length || !validMatrix(rebase) || isIdentityMatrix(rebase)) return
   const targets = new Set(nodeIds)
   for (const clip of doc.animations) {
     for (const track of clip.tracks) {
@@ -307,10 +459,9 @@ export function rebaseNodeAnimations(
 
 /** Compute `inverse(newParentWorld) × oldParentWorld`, returning null if singular. */
 export function parentRebaseMatrix(oldParentWorld: Matrix, newParentWorld: Matrix): Matrix | null {
-  try {
-    return multiply(inverse(newParentWorld), oldParentWorld)
-  } catch (error) {
-    void error
-    return null
-  }
+  if (!validMatrix(oldParentWorld) || !validMatrix(newParentWorld)) return null
+  const invNew = tryInverse(newParentWorld)
+  if (!invNew) return null
+  const rebase = multiply(invNew, oldParentWorld)
+  return validMatrix(rebase) ? rebase : null
 }

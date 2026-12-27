@@ -4,8 +4,8 @@ import type { CanvasHandleTap, CanvasHandleTapKind, Drag } from './canvas-types'
 import { editablePointNetwork } from './editable-network'
 import { dispatchEditorCommand } from './editor-commands'
 import type { Editor } from './engine'
-import type { UiMode } from './interface-preference'
-import { isEffectivelyLocked } from './layer-lock'
+import { interfacePreference, type UiMode } from './interface-preference'
+import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
 import { fillFlowAxes } from './layout-sizing'
 import type { Point } from './model'
 import { commitPendingEdits } from './pending-edits'
@@ -14,13 +14,35 @@ import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from '
 import { resizeGestureAxes } from './selection-properties'
 import { pointNetworkPatch } from './vector-point-corners'
 
+const MAX_TAP_RELEASE_SLOP = 2
+const MAX_DOUBLE_CLICK_MS = 500
+const MAX_DOUBLE_CLICK_DISTANCE = 6
+
+const handleDoubleClickMessages = {
+  'zh-CN': {
+    toggleAnchorSmoothing: '切换矢量锚点',
+    maxCornerRadius: '最大圆角',
+  },
+  en: {
+    toggleAnchorSmoothing: 'Toggle Vector Anchor',
+    maxCornerRadius: 'Max Corner Radius',
+  },
+} as const
+
+function handleMessages() {
+  return handleDoubleClickMessages[interfacePreference.getSnapshot().locale]
+}
+
 export function toggleFigmaAnchorSmoothing(editor: Editor, nodeId: string, vertexId: string) {
-  if (editor.readOnly) return
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return
+  if (!commitPendingEdits(editor)) return
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return
   const doc = editor.state.doc
+  if (isProtectedPage(doc, editor.state.page)) return
   const target = doc.nodes[nodeId]
   if (!target || target.instanceOrigin || target.instance) return
   const parents = editor.parentMap(doc)
-  if (isEffectivelyLocked(doc, nodeId, parents)) return
+  if (isEffectivelyLocked(doc, nodeId, parents) || isEffectivelyHidden(doc, nodeId, parents)) return
   const protectedScope = createProtectedNodeScope(doc, parents)
   if (protectedNodeReason(doc, nodeId, protectedScope) !== null) return
   editor.update(
@@ -30,7 +52,7 @@ export function toggleFigmaAnchorSmoothing(editor: Editor, nodeId: string, verte
       toggleAnchorSmoothing(network, vertexId)
       if (!node.network) Object.assign(node, pointNetworkPatch(node, network))
     },
-    '切换矢量锚点',
+    handleMessages().toggleAnchorSmoothing,
   )
 }
 
@@ -39,8 +61,11 @@ export function toggleSketchCornerMaxRadius(
   targets: string[],
   cornerIndex?: CornerIndex,
 ) {
-  if (!targets.length || editor.readOnly) return
+  if (!targets.length || editor.readOnly || editor.state.busy || editor.interactionActive) return
+  if (!commitPendingEdits(editor)) return
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return
   const doc = editor.state.doc
+  if (isProtectedPage(doc, editor.state.page)) return
   const parents = editor.parentMap(doc)
   const protectedScope = createProtectedNodeScope(doc, parents)
   if (
@@ -48,6 +73,7 @@ export function toggleSketchCornerMaxRadius(
       (id) =>
         !doc.nodes[id] ||
         isEffectivelyLocked(doc, id, parents) ||
+        isEffectivelyHidden(doc, id, parents) ||
         protectedNodeReason(doc, id, protectedScope) !== null,
     )
   ) {
@@ -56,7 +82,7 @@ export function toggleSketchCornerMaxRadius(
   editor.updateProperties(
     targets,
     (target) => toggleSketchMaxRadius(target, cornerIndex),
-    '最大圆角',
+    handleMessages().maxCornerRadius,
   )
 }
 
@@ -70,14 +96,17 @@ export function recordCanvasHandleTap(
   editor: Editor,
   uiMode: UiMode,
   release: Point,
-  e: { button: number; shiftKey: boolean; altKey: boolean; metaKey: boolean; ctrlKey: boolean },
+  e: { button: number; shiftKey: boolean; altKey: boolean; metaKey: boolean; ctrlKey: boolean; timeStamp?: number },
 ): CanvasHandleTap | null {
   if (
     e.button !== 0 ||
     e.shiftKey ||
     d.sampledMovement ||
-    release.x !== d.screen.x ||
-    release.y !== d.screen.y
+    !Number.isFinite(release.x) ||
+    !Number.isFinite(release.y) ||
+    !Number.isFinite(d.screen.x) ||
+    !Number.isFinite(d.screen.y) ||
+    Math.hypot(release.x - d.screen.x, release.y - d.screen.y) > MAX_TAP_RELEASE_SLOP
   ) {
     return null
   }
@@ -123,6 +152,11 @@ export function recordCanvasHandleTap(
   }
   if (!kind || !id || handle === undefined) return null
   const revision = editor.state.version
+  const tapTime = typeof e.timeStamp === 'number' && Number.isFinite(e.timeStamp) ? e.timeStamp : Date.now()
+  const elapsed = previousTap?.timeStamp !== undefined ? tapTime - previousTap.timeStamp : Number.POSITIVE_INFINITY
+  const distance = previousTap
+    ? Math.hypot(release.x - previousTap.screen.x, release.y - previousTap.screen.y)
+    : Number.POSITIVE_INFINITY
   // Pointer capture retargets click and dblclick to the canvas, so keep
   // the completed handle and its owner from the pointer gesture.
   const paired =
@@ -134,7 +168,10 @@ export function recordCanvasHandleTap(
     !!previousTap.mod === mod &&
     previousTap.session === d.session &&
     previousTap.page === d.page &&
-    previousTap.revision === revision
+    previousTap.revision === revision &&
+    elapsed >= 0 &&
+    elapsed <= MAX_DOUBLE_CLICK_MS &&
+    distance <= MAX_DOUBLE_CLICK_DISTANCE
   return {
     kind,
     id,
@@ -144,6 +181,7 @@ export function recordCanvasHandleTap(
     page: d.page,
     revision,
     screen: release,
+    timeStamp: tapTime,
     alt: e.altKey,
     mod: mod || undefined,
     paired,
@@ -191,16 +229,16 @@ export function handleCanvasHandleDoubleClick({
   }
   // Chromium rounds dblclick coordinates to CSS pixels after the
   // pointer events have reported the fractional handle position.
-  if (Math.abs(tap.screen.x - point.x) >= 1 || Math.abs(tap.screen.y - point.y) >= 1) return false
+  if (Math.hypot(tap.screen.x - point.x, tap.screen.y - point.y) > MAX_TAP_RELEASE_SLOP) return false
 
-  const baseMatch = () =>
+  const sessionMatch = () =>
     !dragActive &&
     !editor.interactionActive &&
     !editor.state.busy &&
     editor.sessionGeneration === tap.session &&
     editor.state.page === tap.page &&
-    editor.state.version === tap.revision &&
     editor.state.tool === tap.tool
+  const baseMatch = () => sessionMatch() && editor.state.version === tap.revision
   if (!baseMatch()) return false
 
   if (tap.kind === 'pivot') {
@@ -210,25 +248,40 @@ export function handleCanvasHandleDoubleClick({
     return true
   }
 
-  const live = editor.state
-  if (editor.readOnly || isProtectedPage(live.doc, live.page)) return false
-  const parents = editor.parentMap(live.doc)
-  const protectedScope = createProtectedNodeScope(live.doc, parents)
+  const readEditableContext = () => {
+    const live = editor.state
+    if (editor.readOnly || isProtectedPage(live.doc, live.page)) return null
+    const parents = editor.parentMap(live.doc)
+    const protectedScope = createProtectedNodeScope(live.doc, parents)
+    return { live, parents, protectedScope }
+  }
+  const initialContext = readEditableContext()
+  if (!initialContext) return false
 
   if (tap.kind === 'vertex') {
-    if (pencilActive || typeof tap.handle !== 'string' || !editor.topSelection().includes(tap.id)) return false
-    const node = live.doc.nodes[tap.id]
-    if (
-      !node ||
-      node.instanceOrigin ||
-      node.instance ||
-      isEffectivelyLocked(live.doc, tap.id, parents) ||
-      protectedNodeReason(live.doc, tap.id, protectedScope) !== null
-    ) {
-      return false
+    const canEditVertex = (ctx: NonNullable<ReturnType<typeof readEditableContext>>) => {
+      if (pencilActive || typeof tap.handle !== 'string' || !editor.topSelection().includes(tap.id)) return false
+      const node = ctx.live.doc.nodes[tap.id]
+      if (
+        !node ||
+        node.instanceOrigin ||
+        node.instance ||
+        isEffectivelyLocked(ctx.live.doc, tap.id, ctx.parents) ||
+        isEffectivelyHidden(ctx.live.doc, tap.id, ctx.parents) ||
+        protectedNodeReason(ctx.live.doc, tap.id, ctx.protectedScope) !== null
+      ) {
+        return false
+      }
+      if (uiMode === 'sketch') {
+        return editor.state.selection.length === 1 && editor.topSelection()[0] === tap.id
+      }
+      return true
     }
+    if (!canEditVertex(initialContext)) return false
+    if (!commitPendingEdits(editor)) return false
+    const settled = sessionMatch() ? readEditableContext() : null
+    if (!settled || !canEditVertex(settled) || typeof tap.handle !== 'string') return false
     if (uiMode === 'sketch') {
-      if (editor.state.selection.length !== 1 || editor.topSelection()[0] !== tap.id) return false
       e.preventDefault()
       editSketchAnchors([tap.handle], undefined, tap.id)
       return true
@@ -239,58 +292,88 @@ export function handleCanvasHandleDoubleClick({
   }
 
   if (tap.kind === 'rectangleCorner') {
-    if (uiMode !== 'sketch' || typeof tap.handle !== 'number') return false
-    const topIds = editor.topSelection(true)
-    if (!topIds.includes(tap.id)) return false
-    if (
-      editor.selectionSplitsLocked() ||
-      topIds.some(
-        (id) =>
-          isEffectivelyLocked(live.doc, id, parents) ||
-          protectedNodeReason(live.doc, id, protectedScope) !== null,
-      )
-    ) {
-      return false
+    const resolveCornerTargets = (ctx: NonNullable<ReturnType<typeof readEditableContext>>): string[] | null => {
+      if (uiMode !== 'sketch' || typeof tap.handle !== 'number') return null
+      const topIds = editor.topSelection(true)
+      if (!topIds.includes(tap.id)) return null
+      if (
+        editor.selectionSplitsLocked() ||
+        topIds.some(
+          (id) =>
+            isEffectivelyLocked(ctx.live.doc, id, ctx.parents) ||
+            isEffectivelyHidden(ctx.live.doc, id, ctx.parents) ||
+            protectedNodeReason(ctx.live.doc, id, ctx.protectedScope) !== null,
+        )
+      ) {
+        return null
+      }
+      const eligible = (id: string) => {
+        const node = ctx.live.doc.nodes[id]
+        return !!node && rectangleCornerTarget(node) && !node.autoCorners
+      }
+      if (!eligible(tap.id)) return null
+      return topIds.length > 1 ? topIds.filter(eligible) : [tap.id]
     }
-    const eligible = (id: string) => {
-      const node = live.doc.nodes[id]
-      return !!node && rectangleCornerTarget(node) && !node.autoCorners
-    }
-    if (!eligible(tap.id)) return false
-    const targets = topIds.length > 1 ? topIds.filter(eligible) : [tap.id]
+    if (!resolveCornerTargets(initialContext)) return false
+    if (!commitPendingEdits(editor)) return false
+    const settled = sessionMatch() ? readEditableContext() : null
+    const targets = settled ? resolveCornerTargets(settled) : null
+    if (!targets || typeof tap.handle !== 'number') return false
     e.preventDefault()
     toggleSketchCornerMaxRadius(editor, targets, mod ? (tap.handle as CornerIndex) : undefined)
     return true
   }
 
   if (typeof tap.handle !== 'number') return false
-  const matchesResize = () =>
-    baseMatch() && editor.state.selection.length === 1 && editor.topSelection()[0] === tap.id
-  if (!matchesResize()) return false
-  const child = live.doc.nodes[tap.id]
-  if (
-    !child ||
-    isEffectivelyLocked(live.doc, tap.id, parents) ||
-    protectedNodeReason(live.doc, tap.id, protectedScope) !== null
-  ) {
-    return false
+  const matchesResizeSelection = () =>
+    sessionMatch() && editor.state.selection.length === 1 && editor.topSelection()[0] === tap.id
+  if (!matchesResizeSelection()) return false
+  const resolveResizableChild = (ctx: NonNullable<ReturnType<typeof readEditableContext>>) => {
+    const child = ctx.live.doc.nodes[tap.id]
+    if (
+      !child ||
+      isEffectivelyLocked(ctx.live.doc, tap.id, ctx.parents) ||
+      isEffectivelyHidden(ctx.live.doc, tap.id, ctx.parents) ||
+      protectedNodeReason(ctx.live.doc, tap.id, ctx.protectedScope) !== null
+    ) {
+      return null
+    }
+    return child
   }
-  const stack = child.layout?.mode === 'horizontal' || child.layout?.mode === 'vertical'
-  if (!(e.altKey || child.kind === 'frame' || child.kind === 'text' || child.kind === 'section')) return false
-  e.preventDefault()
+  const initialChild = resolveResizableChild(initialContext)
+  if (!initialChild) return false
+  if (!(e.altKey || initialChild.kind === 'frame' || initialChild.kind === 'text' || initialChild.kind === 'section')) return false
   const axes = resizeGestureAxes(tap.handle, false)
   if (!e.altKey) {
-    // Figma hugs only auto layout containers and text. A free frame
+    const autoLayout =
+      initialChild.layout?.mode === 'horizontal' ||
+      initialChild.layout?.mode === 'vertical' ||
+      initialChild.layout?.mode === 'grid'
+    // Figma hugs auto layout containers (including grid) and text. A free frame
     // keeps its bounds and never opens the text editor from its edge.
-    if (uiMode === 'figma' && !stack && child.kind !== 'text') return true
+    if (uiMode === 'figma' && !autoLayout && initialChild.kind !== 'text') {
+      e.preventDefault()
+      return true
+    }
+    if (!commitPendingEdits(editor)) return false
+    const settled = matchesResizeSelection() ? readEditableContext() : null
+    const child = settled ? resolveResizableChild(settled) : null
+    if (!child) return false
+    e.preventDefault()
     void dispatchEditorCommand(editor, 'fit-frame-content', { fitAxes: axes })
     return true
   }
-  const parent = live.doc.nodes[editor.parentMap().get(tap.id) ?? '']
+  if (!commitPendingEdits(editor)) return false
+  const settled = matchesResizeSelection() ? readEditableContext() : null
+  const child = settled ? resolveResizableChild(settled) : null
+  if (!settled || !child) return false
+  e.preventDefault()
+  const parentId = settled.parents.get(tap.id)
+  const parent = parentId ? settled.live.doc.nodes[parentId] : undefined
   if (!parent?.layout || !['horizontal', 'vertical', 'grid'].includes(parent.layout.mode) ||
       child.sizing?.absolute) return true
   const neededAxes = axes.filter(axis => child.sizing?.[axis] !== 'fill')
   if (!neededAxes.length) return true
-  if (commitPendingEdits(editor) && matchesResize()) fillFlowAxes(editor, tap.id, parent.id, neededAxes, uiMode === 'figma')
+  fillFlowAxes(editor, tap.id, parent.id, neededAxes, uiMode === 'figma')
   return true
 }

@@ -4,11 +4,27 @@ import { applySharedCorners, type SharedCorners } from './sketch-shared-corners'
 import { clearSketchStyleBindings, clearSketchTextRunFields } from './sketch-style-variable-bindings'
 import { cloneValue } from './draft'
 import { equalValue } from './document-patch'
+import { interfacePreference } from './interface-preference'
 import { paint, uid, type DesignDocument, type DesignNode } from './model'
 
 type Swatch = {do_objectID:string; name:string; value:unknown}
 type ForeignSwatch = {libraryID:string; remoteSwatchID:string; localSwatch:Swatch}
 const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i
+
+const sketchResourceMessagesByLocale = {
+  'zh-CN': {
+    duplicateSwatchId: '组件库色板 ID 不唯一',
+    invalidLocalSwatchId: '组件库本地色板 ID 无效',
+  },
+  en: {
+    duplicateSwatchId: 'Library swatch ID is not unique.',
+    invalidLocalSwatchId: 'Invalid local library swatch ID.',
+  },
+} as const
+
+function sketchResourceMessages() {
+  return sketchResourceMessagesByLocale[interfacePreference.getSnapshot().locale]
+}
 
 /** Local variable keys are namespaced like the library's other dependencies.
  * Sketch layers reference a local swatch UUID. Updates keep that address
@@ -28,12 +44,13 @@ export function installSketchResources(system:DesignSystem, pkg:LibraryPackage) 
   const owned={...target.sketchSwatchVariables as Record<string,string>}
   const entries=[...(target.foreignSwatches ?? []) as ForeignSwatch[]]
   if ((ids && Array.isArray(raw)) || foreignRaw.length) {
+    const messages = sketchResourceMessages()
     const existing=new Map<string,number>()
     for (const [i,entry] of entries.entries()) {
       if (entry.libraryID?.toLowerCase()!==pkg.id.toLowerCase()) continue
       const key=entry.remoteSwatchID?.toUpperCase()
       if (!key) continue
-      if (existing.has(key)) throw new Error('组件库色板 ID 不唯一')
+      if (existing.has(key)) throw new Error(messages.duplicateSwatchId)
       existing.set(key,i)
     }
     for (const swatch of raw ?? []) {
@@ -47,13 +64,14 @@ export function installSketchResources(system:DesignSystem, pkg:LibraryPackage) 
         const index=existing.get(id.toUpperCase())
         const old=index===undefined ? undefined : entries[index]
         const wire=old?.localSwatch?.do_objectID ?? uid().toUpperCase()
-        if (!uuid.test(wire)) throw new Error('组件库本地色板 ID 无效')
+        if (!uuid.test(wire)) throw new Error(messages.invalidLocalSwatchId)
         const record={_class:'MSImmutableForeignSwatch',do_objectID:uid().toUpperCase(),symbolPrivate:false,
           ...old,libraryID:pkg.id.toUpperCase(),remoteSwatchID:id,sourceLibraryName:pkg.name,
           localSwatch:{...structuredClone(swatch),do_objectID:wire}}
+        const targetIndex = index === undefined ? entries.length : index
         if (index===undefined) entries.push(record)
         else entries[index]=record
-        existing.set(id.toUpperCase(), entries.length - 1)
+        existing.set(id.toUpperCase(), targetIndex)
         owned[namespace(key)]=wire
         const collection=system.collections[namespace(incoming.variables[key].collection)]
         if (collection) collection.name=pkg.name
@@ -80,7 +98,7 @@ export function installSketchResources(system:DesignSystem, pkg:LibraryPackage) 
         if (index < 0) index = entries.findIndex(entry => entry.remoteSwatchID?.toUpperCase() === remote.toUpperCase() && !entry.libraryID)
         const old = index >= 0 ? entries[index] : undefined
         const wire = old?.localSwatch?.do_objectID ?? uid().toUpperCase()
-        if (!uuid.test(wire)) throw new Error('组件库本地色板 ID 无效')
+        if (!uuid.test(wire)) throw new Error(messages.invalidLocalSwatchId)
         const record = {
           _class: 'MSImmutableForeignSwatch',
           do_objectID: uid().toUpperCase(),
@@ -196,16 +214,27 @@ export function inheritSketchTypography(n: DesignNode, from:unknown, to:unknown,
   if (before.fontSize !== after.fontSize)
     inheritLibraryTextSize(n, { fontSize: before.fontSize ?? 16 }, after, options)
   if (colorIncluded && after.color && !n.styleRefs?.fills) {
-    const hadFillBinding = hasBindingPrefix('fills')
+    const hadBaseFillBinding = hasBinding('fills') || hasBindingPrefix('fills.0')
     const boundRunColors = new Set<number>()
     for (const index of (n.textRuns ?? []).keys()) {
       if (hasBinding(`textRuns.${index}.color`)) boundRunColors.add(index)
     }
     const base = n.fills[0], previous = before.color ?? base?.color
-    if (!preserveBindings && (forcedColor || hadFillBinding)) {
-      clearSketchStyleBindings(n, ['fills'])
-      n.fills = [paint(after.color)]
-    } else if (!hadFillBinding) {
+    if (!preserveBindings && (forcedColor || hadBaseFillBinding)) {
+      if (n.bindings) {
+        const nextBindings = { ...n.bindings }
+        for (const key of Object.keys(nextBindings)) {
+          if (key === 'fills' || key === 'fills.0' || key.startsWith('fills.0.')) delete nextBindings[key]
+        }
+        if (Object.keys(nextBindings).length) n.bindings = nextBindings
+        else delete n.bindings
+      }
+      if (n.fills.length) {
+        n.fills[0] = base?.kind === 'solid' ? { ...base, color: after.color } : paint(after.color)
+      } else {
+        n.fills = [paint(after.color)]
+      }
+    } else if (!hadBaseFillBinding) {
       if (base?.kind === 'solid' && (forcedColor || base.color === previous)) base.color = after.color
       if (!base) n.fills.push(paint(after.color))
     }
@@ -219,7 +248,15 @@ export function inheritSketchTypography(n: DesignNode, from:unknown, to:unknown,
     before.lineHeightPixels ?? (before.lineHeight ?? 1.35) * (before.fontSize ?? 16)
   const lineHeightChanged = before.lineHeightPixels !== after.lineHeightPixels || before.lineHeightAuto !== after.lineHeightAuto
   if (n.textStyle) {
-    if (lineHeightChanged) n.textStyle.lineHeightAuto = after.lineHeightAuto
+    const inheritedLineHeightAuto = Boolean(n.textStyle.lineHeightAuto) === Boolean(before.lineHeightAuto)
+    const inheritedLineHeightPixels = n.textStyle.lineHeightPixels === before.lineHeightPixels
+    const lineHeightPixelsInherits =
+      !(preserveBindings && hasBinding('textStyle.lineHeightPixels')) &&
+      ((inheritedLineHeightAuto && inheritedLineHeightPixels) || allowBoundOverwrite('textStyle.lineHeightPixels'))
+    if (lineHeightChanged && lineHeightPixelsInherits) {
+      if (after.lineHeightAuto !== undefined) n.textStyle.lineHeightAuto = after.lineHeightAuto
+      else delete n.textStyle.lineHeightAuto
+    }
     if (before.fontId !== after.fontId && after.fontId &&
         (!(preserveBindings && hasBinding('textStyle.fontId')) &&
           (n.textStyle.fontId === (before.fontId ?? 'default') || allowBoundOverwrite('textStyle.fontId')))) {
@@ -258,18 +295,20 @@ export function inheritSketchTypography(n: DesignNode, from:unknown, to:unknown,
       if (!preserveBindings) clearSketchStyleBindings(n, ['textStyle.lineHeight'])
       n.textStyle.lineHeight = after.lineHeight
     }
-    if (before.lineHeightPixels !== after.lineHeightPixels && !(preserveBindings && hasBinding('textStyle.lineHeightPixels'))) {
+    if (before.lineHeightPixels !== after.lineHeightPixels && lineHeightPixelsInherits) {
       if (!preserveBindings) clearSketchStyleBindings(n, ['textStyle.lineHeightPixels'])
       if (after.lineHeightPixels !== undefined) n.textStyle.lineHeightPixels = after.lineHeightPixels
       else delete n.textStyle.lineHeightPixels
     }
     if (before.paragraphSpacing !== after.paragraphSpacing && after.paragraphSpacing !== undefined &&
-        !(preserveBindings && hasBinding('textStyle.paragraphSpacing'))) {
+        (!(preserveBindings && hasBinding('textStyle.paragraphSpacing')) &&
+          ((n.textStyle.paragraphSpacing ?? 0) === (before.paragraphSpacing ?? 0) || allowBoundOverwrite('textStyle.paragraphSpacing')))) {
       if (!preserveBindings) clearSketchStyleBindings(n, ['textStyle.paragraphSpacing'])
       n.textStyle.paragraphSpacing = after.paragraphSpacing
     }
     if (before.paragraphIndent !== after.paragraphIndent && after.paragraphIndent !== undefined &&
-        !(preserveBindings && hasBinding('textStyle.paragraphIndent'))) {
+        (!(preserveBindings && hasBinding('textStyle.paragraphIndent')) &&
+          ((n.textStyle.paragraphIndent ?? 0) === (before.paragraphIndent ?? 0) || allowBoundOverwrite('textStyle.paragraphIndent')))) {
       if (!preserveBindings) clearSketchStyleBindings(n, ['textStyle.paragraphIndent'])
       n.textStyle.paragraphIndent = after.paragraphIndent
     }
@@ -323,15 +362,25 @@ export function inheritSketchTypography(n: DesignNode, from:unknown, to:unknown,
       p.minimumLineHeight = p.maximumLineHeight = after.lineHeightPixels ?? 0
   }
   for (const field of ['underline', 'strikethrough'] as const) {
-    if (before[field] === after[field]) continue
-    const next = after[field] === true
-    if (!preserveBindings) clearedRunFields.add(field)
+    const beforeVal = before[field] === true
+    const afterVal = after[field] === true
+    if (beforeVal === afterVal) continue
     const textLength = typeof n.text === 'string' ? n.text.length : 0
-    if (next && textLength > 0 && !(n.textRuns?.length)) {
+    if (afterVal && textLength > 0 && !(n.textRuns?.length)) {
       n.textRuns = [{ start: 0, end: textLength, [field]: true }]
-    } else for (const run of n.textRuns ?? []) {
-      if (next) run[field] = true
-      else delete run[field]
+      if (!preserveBindings) clearedRunFields.add(field)
+    } else {
+      let modified = false
+      for (const [index, run] of (n.textRuns ?? []).entries()) {
+        const bindingPath = `textRuns.${index}.${field}`
+        if (preserveBindings && hasBinding(bindingPath)) continue
+        const matchesBefore = (run[field] === true) === beforeVal
+        if (!matchesBefore && !allowBoundOverwrite(bindingPath)) continue
+        if (afterVal) run[field] = true
+        else delete run[field]
+        modified = true
+      }
+      if (modified && !preserveBindings) clearedRunFields.add(field)
     }
   }
   if (clearedRunFields.size) clearSketchTextRunFields(n, [...clearedRunFields])
@@ -352,13 +401,17 @@ function resolveInstanceOverrideTarget(doc: DesignDocument, owner: DesignNode, k
     const seg = segments[i]
     const stack = [...comp.children]
     let matched: DesignNode | undefined
+    let matchedById: DesignNode | undefined
     while (stack.length) {
-      const id = stack.pop()!
+      const id = stack.pop()
+      if (!id) continue
       const n = doc.nodes[id]
       if (!n) continue
-      if ((n.componentKey || n.id) === seg) { matched = n; break }
+      if (n.componentKey === seg) { matched = n; break }
+      if (!matchedById && n.id === seg) matchedById = n
       if (!n.instance) for (const child of n.children) stack.push(child)
     }
+    matched ??= matchedById
     if (!matched) return undefined
     if (i === segments.length - 1) return matched
     const prefix = segments.slice(0, i + 1).join('/')
@@ -381,7 +434,7 @@ export function syncInstanceOverrideTextStyle(
   const ov = owner.instance?.overrides[key]
   if (!ov || !from || !to) return
   const base = resolveInstanceOverrideTarget(doc, owner, key)
-  if (base && base.kind !== 'text') return
+  if (!base || base.kind !== 'text') return
   const scratch = {
     kind: 'text' as const,
     text: typeof ov.text === 'string' ? ov.text : typeof base?.text === 'string' ? base.text : '',

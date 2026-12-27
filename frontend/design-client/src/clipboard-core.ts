@@ -74,17 +74,39 @@ function captureSelection(source:DesignDocument,nodeIds:string[]){
         // the instance specification and lifted overrides supply the defaults.
         original.variableModes = cloneValue(source.nodes[origin.source]?.variableModes)
         if (!original.variableModes) delete original.variableModes
-        const outer = source.nodes[origin.owner].instance!
-        for (const [k, v] of Object.entries(outer.overrides))
-          if (k === origin.key || k.startsWith(origin.key + '/'))
-            original.instance.overrides[
-              k === origin.key ? '$root' : k.slice(origin.key.length + 1)
-            ] = {
-              ...original.instance.overrides[
-                k === origin.key ? '$root' : k.slice(origin.key.length + 1)
-              ],
-              ...cloneValue(v),
+        const outer = source.nodes[origin.owner]?.instance
+        if (outer) {
+          for (const [k, v] of Object.entries(outer.overrides)) {
+            if (k === origin.key) {
+              const lifted = cloneValue(v)
+              if (typeof lifted.swapComponent === 'string' && lifted.swapComponent) {
+                original.instance.componentId = lifted.swapComponent
+              }
+              delete lifted.swapComponent
+              if (Object.keys(lifted).length) {
+                original.instance.overrides.$root = {
+                  ...original.instance.overrides.$root,
+                  ...lifted,
+                }
+              }
+            } else if (k.startsWith(origin.key + '/')) {
+              const subKey = k.slice(origin.key.length + 1)
+              original.instance.overrides[subKey] = {
+                ...original.instance.overrides[subKey],
+                ...cloneValue(v),
+              }
             }
+          }
+        }
+        if (original.instance.overrides.$root) {
+          if (typeof original.instance.overrides.$root.swapComponent === 'string' && original.instance.overrides.$root.swapComponent) {
+            original.instance.componentId = original.instance.overrides.$root.swapComponent
+          }
+          delete original.instance.overrides.$root.swapComponent
+          if (!Object.keys(original.instance.overrides.$root).length) {
+            delete original.instance.overrides.$root
+          }
+        }
         delete original.instanceOrigin
         for (const n of byOriginOwner.get(origin.owner) || [])
           if (
@@ -214,10 +236,11 @@ export function parsePortablePacket(source:string){
   // Closed-carrier proof: regenerate ONLY selected + reachable dependencies and
   // reject any additional document data. Generated resource identities alone
   // are reconciled; caller-chosen dictionary/node IDs are never rewritten.
-  const projectedSelection=selectedDocument(document,roots,'剪贴板',MAX_NODE_ROOTS)
+  const projectedSelection=selectedDocument(document,roots,document.name,MAX_NODE_ROOTS)
   bounded(JSON.stringify({format:'forma-nodes',version:1,...projectedSelection}))
   const projected=projectedSelection.document
   projected.id=document.id
+  projected.name=document.name
   if(projected.pages.length!==document.pages.length)throw Error('Clipboard contains unrelated pages')
   const pageIds=new Map(projected.pages.map((page,index)=>[page.id,document.pages[index].id]))
   projected.pages.forEach((page,index)=>{page.id=document.pages[index].id})
@@ -320,12 +343,15 @@ export function planPropertyPaste(snapshot:DesignDocument,serialized:string,targ
       if(seen.has(current))throw Error('Cyclic layer ancestry')
       seen.add(current)
       if(snapshot.nodes[current].locked)throw Error('Locked property target')
+      if(snapshot.nodes[current].visible===false)throw Error('Hidden property target')
       current=parents.get(current)
     }
     const protectedReason=protectedNodeReason(snapshot,id,protectedScope)
     if(protectedReason==='library')throw Error('Read-only library property target')
     if(protectedReason==='page')throw Error('Protected page property target')
     if(protectedReason==='cycle')throw Error('Cyclic layer ancestry')
+    const origin=snapshot.nodes[id].instanceOrigin
+    if(origin&&!snapshot.nodes[origin.owner]?.instance)throw Error('Invalid instance property target')
   }
   const packet=parsePropertyPacket(serialized)
   // Prevent a small packet expanding into an oversized candidate through N targets.
@@ -333,7 +359,14 @@ export function planPropertyPaste(snapshot:DesignDocument,serialized:string,targ
   const candidate=cloneValue(snapshot)
   do{packet.document.id=uid()}while(packet.document.id===candidate.id)
   candidate.schemaVersion=Math.max(candidate.schemaVersion,packet.document.schemaVersion) as DesignDocument['schemaVersion']
-  pasteProperties(candidate,targetIds,packet);validateDocument(candidate)
+  pasteProperties(candidate,targetIds,packet)
+  // Derived instance sublayers persist style edits exclusively through their
+  // host instance overrides; keep the synced sublayer body untouched until
+  // native admission materializes overrides.
+  for(const id of targetIds){
+    if(snapshot.nodes[id]?.instanceOrigin)candidate.nodes[id]=cloneValue(snapshot.nodes[id])
+  }
+  validateDocument(candidate)
   if(encodedBytes(JSON.stringify(candidate))>MAX_PACKET_BYTES)throw Error('Candidate exceeds document budget')
   return {candidate,nativeAdmissionRequired:true as const}
 }
