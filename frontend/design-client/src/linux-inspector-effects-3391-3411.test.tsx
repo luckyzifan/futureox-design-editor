@@ -370,9 +370,9 @@ test('#3405 Figma OpenType feature row splits label and input into separate grid
     .toMatchObject({ flex: '0 0 auto', 'white-space': 'nowrap' })
 })
 
-test('#3407 Figma color popover fill-kind row fits all eleven icons including 去掉填充', async () => {
+test('#3407/#8118 Figma color popover fill-kind row fits single-row primary kinds and Sketch places top kinds above tabs', async () => {
   interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
-  const shape = solidEditor()
+  solidEditor()
   const element = mount()
   await renderInspector()
   const swatch = element.querySelector<HTMLButtonElement>('.paint-color-row button[aria-label="颜色"]')!
@@ -384,25 +384,20 @@ test('#3407 Figma color popover fill-kind row fits all eleven icons including �
   expect(kinds).not.toBeNull()
   const buttons = [...kinds.querySelectorAll<HTMLButtonElement>('button')]
   expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual([
-    '纯色', '线性渐变', '径向渐变', '角度渐变', '菱形渐变', '网格渐变', '图片', '图案', '视频', '变量', '去掉填充',
+    '纯色', '渐变', '图片', '视频', '图案', '对比度检查', '填充混合模式',
   ])
-  const last = buttons.at(-1)!
-  expect(last.getAttribute('aria-label')).toBe('去掉填充')
-  expect(last.querySelector('svg')).not.toBeNull()
+  expect(buttons.every(button => button.querySelector('svg') !== null || button.dataset.testid === 'color-contrast-toggle' || button.dataset.testid === 'color-picker-blend')).toBe(true)
+  expect(kinds.querySelector('.property-color-blend-glyph svg')).not.toBeNull()
   const styles = sheet('./styles.css')
   expect(declarations(styles, '.property-color-kinds'))
-    .toMatchObject({ display: 'grid', 'grid-template-columns': 'repeat(auto-fit, minmax(26px, 1fr))', gap: '2px' })
+    .toMatchObject({ display: 'flex', 'flex-wrap': 'nowrap', gap: '2px' })
   expect(declarations(styles, '.property-color-kinds button'))
-    .toMatchObject({ width: '100%', 'min-width': '0', height: '26px' })
+    .toMatchObject({ width: '24px', 'min-width': '24px', height: '26px' })
   expect(declarations(styles, '.property-color-popover'))
     .toMatchObject({ width: 'min(252px, calc(100vw - 16px))', padding: '10px 8px 12px', 'overflow-x': 'hidden', 'box-sizing': 'border-box' })
-  // #6126: 252px popover - 16px horizontal padding - 2px border = 234px
-  // content; eleven 26px tracks plus ten 2px gaps cannot be squeezed into one
-  // row, so the toolbar wraps instead of shrinking every hit target.
-  expect(11 * 26 + 10 * 2).toBeGreaterThan(252 - 16 - 2)
-  // The last icon still removes the fill instead of being an inert clipped sliver.
-  click(last)
-  expect(editor!.state.doc.nodes[shape.id].fills[0].visible).toBe(false)
+  // #8118: 252px popover - 16px horizontal padding - 2px border = 234px
+  // content; 7 single-row 24px icons plus gaps easily fit on one row without wrapping.
+  expect(7 * 24 + 6 * 2).toBeLessThanOrEqual(252 - 16 - 2)
 
   await teardown()
   interfacePreference.set({ locale: 'zh-CN', uiMode: 'sketch' })
@@ -413,9 +408,9 @@ test('#3407 Figma color popover fill-kind row fits all eleven icons including �
   expect(sketchSwatch).not.toBeNull()
   click(sketchSwatch)
   const sketchButtons = [...document.querySelectorAll<HTMLButtonElement>('.property-color-popover .property-color-kinds button')]
-  // Sketch exposes its seven native controls (#6064). Figma retains all eleven.
+  // Sketch exposes [Solid | Gradient | Image] in the top row above tabs (#8118).
   expect(sketchButtons.map(button => button.getAttribute('aria-label'))).toEqual([
-    '纯色', '线性渐变', '径向渐变', '角度渐变', '图片', '变量', '去掉填充',
+    '纯色', '渐变', '图片',
   ])
 })
 

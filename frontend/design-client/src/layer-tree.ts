@@ -18,9 +18,10 @@ export function loweredLayerName(node: DesignNode): string {
   return lower
 }
 
-export type SketchLayerFilter = 'frame' | 'text' | 'shape' | 'image' | 'group' | 'symbol' | 'prototyping' | 'exportable' | 'slice' | 'section'
+export type SketchLayerFilter = 'frame' | 'text' | 'shape' | 'image' | 'group' | 'symbol' | 'prototyping' | 'exportable' | 'slice' | 'section' | 'graphic' | 'instance' | 'hotspot'
 const LAYER_FILTER_BITS: Record<SketchLayerFilter, number> = {
   frame: 1, text: 2, shape: 4, image: 8, group: 16, symbol: 32, prototyping: 64, exportable: 128, slice: 256, section: 512,
+  graphic: 1024, instance: 2048, hotspot: 4096,
 }
 
 export function isImageLayer(node: DesignNode): boolean {
@@ -60,6 +61,9 @@ function layerFilterMask(doc: DesignDocument, node: DesignNode): number {
   if (isPrototypingLayer(doc, node)) mask |= LAYER_FILTER_BITS.prototyping
   if (node.kind === 'slice') mask |= LAYER_FILTER_BITS.slice
   if (node.kind === 'slice' || (node.exportSettings?.length ?? 0) > 0) mask |= LAYER_FILTER_BITS.exportable
+  if (node.graphic) mask |= LAYER_FILTER_BITS.graphic
+  if (node.instance) mask |= LAYER_FILTER_BITS.instance
+  if (isSketchHotspot(doc, node)) mask |= LAYER_FILTER_BITS.hotspot
   return mask
 }
 

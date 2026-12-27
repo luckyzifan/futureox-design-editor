@@ -291,6 +291,8 @@ test('#5358 Sketch search and filters stay out of the Figma layer tree and provi
   expect(document.querySelector('[data-testid="figma-layer-type-filters"]')).toBeNull()
   const figmaSearch = document.querySelector<HTMLButtonElement>('button[aria-label="搜索图层"]')!
   await act(async () => { figmaSearch.click(); for (let i = 0; i < 10; i++) await Promise.resolve() })
+  expect(document.querySelector('[data-testid="figma-layer-type-filters"]')).toBeNull()
+  await act(async () => { document.querySelector<HTMLButtonElement>('.windows-find-bar button[aria-expanded]')!.click(); for (let i = 0; i < 10; i++) await Promise.resolve() })
   const figmaChips = [...document.querySelectorAll<HTMLButtonElement>('.figma-layer-type-filters [data-layer-filter]')]
   expect(figmaChips).toHaveLength(5)
   expect(figmaChips.every(chip => chip.getAttribute('aria-pressed') === 'false')).toBe(true)
@@ -446,6 +448,7 @@ test('#5849 Layers show zero-match state, Escape clears type filters, and focus 
   expect(document.querySelector('[data-testid="figma-layer-type-filters"]')).toBeNull()
   const figmaSearch = document.querySelector<HTMLButtonElement>('button[aria-label="Search layers"]')!
   await act(async () => { figmaSearch.click(); for (let i = 0; i < 10; i++) await Promise.resolve() })
+  await act(async () => { document.querySelector<HTMLButtonElement>('.windows-find-bar button[aria-expanded]')!.click(); for (let i = 0; i < 10; i++) await Promise.resolve() })
   const textChip = document.querySelector<HTMLButtonElement>('.figma-layer-type-filters [data-layer-filter="text"]')!
   await act(async () => { textChip.click(); for (let i = 0; i < 10; i++) await Promise.resolve() })
   await act(async () => { figmaSearch.click(); for (let i = 0; i < 10; i++) await Promise.resolve() })

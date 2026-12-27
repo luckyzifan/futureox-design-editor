@@ -157,7 +157,7 @@ test('a collapsed native-style tree reveals selected ancestors and remembers dis
   expect(filters.open).toBe(false)
   await act(async () => filters.querySelector('summary')!.click())
   expect(filters.open).toBe(true)
-  expect(filters.querySelectorAll('[data-layer-filter]')).toHaveLength(10)
+  expect(filters.querySelectorAll('[data-layer-filter]')).toHaveLength(13)
   await act(async () => interfacePreference.set({ uiMode:'figma' }))
   expect(row(group.id)?.getAttribute('aria-expanded')).toBe('true')
   editor.dispose()

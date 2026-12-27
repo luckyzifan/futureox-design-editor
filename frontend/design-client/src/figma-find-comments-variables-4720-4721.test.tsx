@@ -114,6 +114,9 @@ test('#4720 find toolbar separates mode, scope and filter groups from replace ac
   const owned = new Editor(blank('Find layout'))
   editor = owned
   const host = await mount(<LayerFindPanel editor={owned} generation={1} refocus={0} />)
+  expect(host.querySelector('.windows-find-bar')).not.toBeNull()
+  expect(host.querySelector('.layer-find-toolbar')).toBeNull()
+  await act(async () => host.querySelector<HTMLButtonElement>('.windows-find-bar button[aria-expanded]')!.click())
   const groups = [...host.querySelectorAll<HTMLElement>('.layer-find-toolbar [role="group"]')]
   expect(groups.map(group => group.getAttribute('aria-label'))).toEqual(['Find mode', 'Search scope', 'Filters and settings'])
   const [modeGroup, scopeGroup, filterGroup] = groups
@@ -135,6 +138,7 @@ test('#4720 find toolbar separates mode, scope and filter groups from replace ac
   await act(async () => root?.unmount())
   interfacePreference.reset()
   const zh = await mount(<LayerFindPanel editor={owned} generation={1} refocus={0} />)
+  await act(async () => zh.querySelector<HTMLButtonElement>('.windows-find-bar button[aria-expanded]')!.click())
   const zhGroups = [...zh.querySelectorAll<HTMLElement>('.layer-find-toolbar [role="group"]')]
   expect(zhGroups.map(group => group.getAttribute('aria-label'))).toEqual(['查找模式', '查找范围', '筛选与设置'])
   expect(groupButtons(zhGroups[0]).map(button => button.textContent)).toEqual(['查找', '查找替换'])

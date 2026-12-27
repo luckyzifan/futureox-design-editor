@@ -307,7 +307,7 @@
   .sketch-layer-search .layer-search input { height: 27px; padding-block: 0; font-size: 11px; }
   .sketch-focus-list { display: grid; place-items: center; padding: 0; width: 24px; height: 25px; border-radius: 50%; }
   .sketch-focus-list[aria-pressed=true] { color: var(--workspace-accent); }
-  .sketch-layer-filter-options { top: auto; bottom: calc(100% + 6px); border-radius: 12px; }
+  .sketch-layer-filter-options { top: auto; bottom: calc(100% + 10px); left: 0; right: auto; border-radius: 12px; }
 }
 .editor-shell[data-ui-mode="sketch"] .sketch-design-content,
 .editor-shell[data-ui-mode="sketch"] .properties-content {
@@ -1032,7 +1032,7 @@
     background: var(--sketch-panel); color: var(--sketch-ink); border-top-color: var(--sketch-line);
     button:not(.primary) { background: var(--sketch-field); color: var(--sketch-ink); border-color: var(--sketch-line); }
   }
-  :is(.sketch-file-menu, .tool-popover-content, .canvas-context-menu[data-ui-mode="sketch"], .page-menu,
+  :is(.sketch-file-menu, .tool-popover-content[data-ui-mode="sketch"], .canvas-context-menu[data-ui-mode="sketch"], .page-menu,
       .workspace-actions-menu, .editor-shell .view-menu-body, .sketch-fade-popup, .property-color-popover,
       .command-search-dialog, .settings-dialog, .remote-modal, .dialog, .modal-card, .import-notice,
       [role=dialog]:not(.editor-shell)) {

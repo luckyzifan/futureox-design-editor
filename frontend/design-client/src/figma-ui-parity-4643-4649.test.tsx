@@ -662,6 +662,10 @@ describe('#4648 WCAG contrast backdrop compositing, compact sRGB picker, and sin
         </PendingEditContext.Provider>,
       )
     })
+    expect(document.body.querySelector('.property-color-contrast')).toBeNull()
+    const contrastToggle = document.body.querySelector<HTMLButtonElement>('[data-testid="color-contrast-toggle"]')!
+    expect(contrastToggle.getAttribute('aria-pressed')).toBe('false')
+    await act(async () => { contrastToggle.click() })
     const contrastEl = document.body.querySelector<HTMLElement>('.property-color-contrast')!
     expect(contrastEl).not.toBeNull()
     expect(contrastEl.dataset.grade).toBe('aaa')
@@ -683,6 +687,8 @@ describe('#4648 WCAG contrast backdrop compositing, compact sRGB picker, and sin
         </PendingEditContext.Provider>,
       )
     })
+    const failToggle = document.body.querySelector<HTMLButtonElement>('[data-testid="color-contrast-toggle"]')!
+    await act(async () => { failToggle.click() })
     const failEl = document.body.querySelector<HTMLElement>('.property-color-contrast')!
     expect(failEl.dataset.grade).toBe('fail')
     expect(failEl.textContent).toContain('Below AA')

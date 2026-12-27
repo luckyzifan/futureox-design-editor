@@ -274,7 +274,7 @@ test('#4804 Sketch fill type exposes video and native color popover preserves it
   click(element.querySelector<HTMLButtonElement>('.paint-color-row button[aria-label="颜色"]')!)
   const kinds = [...document.querySelectorAll<HTMLButtonElement>('.property-color-popover .property-color-kinds button')]
   expect(kinds.map(button => button.getAttribute('aria-label'))).toEqual([
-    '纯色', '线性渐变', '径向渐变', '角度渐变', '图片', '变量', '去掉填充',
+    '纯色', '渐变', '图片',
   ])
   expect(kinds.some(button => button.getAttribute('aria-label') === '视频')).toBe(false)
   expect(pick).toHaveBeenCalledOnce()

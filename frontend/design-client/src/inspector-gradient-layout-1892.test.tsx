@@ -73,7 +73,7 @@ test('switching to a linear gradient keeps the popover open and replaces the sol
   const container = mount(editor)
   await act(async () => button('颜色')!.click())
   expect(document.querySelector('[role="dialog"]')).not.toBeNull()
-  await act(async () => button('线性渐变')!.click())
+  await act(async () => button('渐变')!.click())
   const dialog = document.querySelector<HTMLElement>('[role="dialog"]')
   expect(dialog).not.toBeNull()
   expect(dialog!.querySelector('[data-testid="popover-gradient-stops"]')).not.toBeNull()
@@ -115,6 +115,7 @@ test.each(['figma', 'sketch'] as const)('%s admits gradients from imported solid
     const container = mount(editor)
     host!.dataset.uiMode = uiMode
     await act(async () => container.querySelector<HTMLButtonElement>('.paint-color-row .color-swatch-trigger')!.click())
+    await act(async () => document.querySelector<HTMLButtonElement>('.property-color-popover button[aria-label="渐变"]')?.click())
     for (const [label, kind] of [
       ['线性渐变', 'linear'], ['径向渐变', 'radial'], ['角度渐变', 'angular'], ['菱形渐变', 'diamond'],
     ]) {
