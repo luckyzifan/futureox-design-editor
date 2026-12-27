@@ -1,18 +1,5 @@
 import { expect, test } from 'vitest'
-import { analyticDisplayDamage, disjointNativeRepair, paintDamageIntersects, paintDamageRects, strokeDisplayDamage, tileRepairRects, tileRepairWindow, viewportDamage, type PaintRect } from './paint-damage'
-
-test('canonical packet preparation and presentation use identical tile intersections', () => {
-  const camera = { x: -512, y: 0, zoom: 2 }
-  const project = (...rects: PaintRect[]) => tileRepairWindow({ ...camera, rects }, camera, 512, 512)
-  expect(project([0, 0, 50, 50])).toBeUndefined()
-  expect(project([256, 0, 256, 256])).toBeUndefined()
-  expect(project([256, 0, 2, 2], [510, 254, 2, 2])).toBeUndefined()
-  const part = { x: 0, y: 2, w: 6, h: 8 }
-  expect(project([0, 0, 50, 50], [256, 2, 2, 2])).toEqual({ region: part, parts: [part] })
-  expect(project([256, 2, 2, 2], [266, 2, 2, 2])).toEqual({
-    region: { ...part, w: 26 }, parts: [part, { ...part, x: 18, w: 8 }],
-  })
-})
+import { analyticDisplayDamage, disjointNativeRepair, paintDamageIntersects, paintDamageRects, strokeDisplayDamage, tileRepairRects, viewportDamage, type PaintRect } from './paint-damage'
 
 test('disjoint damage retains tiles in the union gap and invalidates both endpoints',()=>{
   const damage={full:false,bounds:[0,0,1100,100] as [number,number,number,number],rects:[[0,0,100,100],[1000,0,100,100]] as [number,number,number,number][]}

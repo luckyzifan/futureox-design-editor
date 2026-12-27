@@ -154,7 +154,7 @@ async function exercise({ page, expect, note, settleSelection }, canvas, target)
           'finishMs', 'checkpointMs', 'pipelineWallMs', 'preparationWaitMs', 'overlappedPreparations', 'refineMs']) {
           if (frame?.[key] && Number.isFinite(+frame[key])) counters[key] = +frame[key]
         }
-        phases.push({ commitMs: Math.round(committed - start), frameMs: Math.round(ready - committed),
+        phases.push({ action, commitMs: Math.round(committed - start), frameMs: Math.round(ready - committed),
           ...(frame && { retained: frame.retainedCommit === 'true' }), ...counters })
       }
       const after = await observer.evaluate(snapshot => snapshot(true))

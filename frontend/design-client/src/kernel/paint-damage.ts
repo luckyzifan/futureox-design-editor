@@ -95,20 +95,6 @@ export function tileRepairRects(damage: NativeDamage, camera: { x:number; y:numb
   return result
 }
 
-/** Project the same certified repair for inline delivery, queued preparation
- * and consumption. A large or empty intersection needs the ordinary tile. */
-export function tileRepairWindow(damage: NativeDamage, camera: { x:number; y:number; zoom:number },
-  width: number, height: number) {
-  const rects = tileRepairRects(damage, camera, width, height)
-  const region = viewportDamage({ full: false, rects }, camera, width, height)
-  if (!region) return
-  const parts = rects.flatMap(rect => {
-    const part = viewportDamage({ full: false, rects: [rect] }, camera, width, height)
-    return part ? [part] : []
-  })
-  return parts.length ? { region, parts } : undefined
-}
-
 /** Rectangles are the kernel's conservative paint certificate. The legacy
  * union remains a fallback for older kernels, never a replacement for gaps. */
 export function paintDamageRects(damage: PaintDamage): PaintRect[] {

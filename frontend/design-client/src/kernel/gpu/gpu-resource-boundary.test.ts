@@ -615,28 +615,6 @@ async function residentPrefixBoundary(enabled = true) {
   return { boundary, driver, prefix, finish, close }
 }
 
-test.each([false, true])('Windows tile validation and scratch retirement keep both completion gates (%s)', async windows => {
-  const f = await residentPrefixBoundary(false)
-  Object.assign(f.driver, { coldStartPrograms: windows })
-  const checked = vi.spyOn(f.boundary.device, 'popErrorScope')
-  f.boundary.holdWait()
-  f.boundary.rejectScope(true)
-  const pending = f.finish()
-  try {
-    await Promise.resolve()
-    expect(checked).toHaveBeenCalledTimes(windows ? 1 : 0)
-    expect(f.driver.completedResourceEpoch).toBe(0)
-    expect(f.prefix.releaseScratch).not.toHaveBeenCalled()
-  } finally {
-    f.boundary.releaseWait()
-    await expect(pending).rejects.toThrow('Injected validation failure')
-    f.boundary.rejectScope(false)
-    expect(checked).toHaveBeenCalledOnce()
-    checked.mockRestore()
-    await f.close()
-  }
-})
-
 test.each([true, false])('a same-device native pose keeps pending textures until the periodic fence (fixed mask: %s)', async fixedMask => {
   vi.stubEnv('VITE_DESIGN_NATIVE_PIPELINE', '0')
   const f = await residentPrefixBoundary(false)
