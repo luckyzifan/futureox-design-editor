@@ -402,7 +402,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
       outerPrototypeFrame(doc, id, denseParents) === id && wireSources.includes(id)
   }) && (nodeIds.length === 1 ? canSetPrototypeStart(editor) : true)
   const visibilityStartBlocked = nodeIds.length === 1 ? canSetPrototypeStart(editor) : startBlocked
-  const expanded = !inline && !floating || anyEvent || !!hotspot || floating && !!editor.state.sketchWire
+  const expanded = !inline || anyEvent || !!hotspot || floating && !!editor.state.sketchWire
   const showVisibilityActions = singleId
     ? (floating ? singleHasEvent || singleVisibilityActions.length > 0 : expanded)
     : (floating ? visActions.some(Boolean) : expanded)
@@ -915,7 +915,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
     </SketchSelect></label>}
     </>}
     </>}
-    {floating && <h3>{english ? 'Scroll behavior' : '滚动行为'}</h3>}
+    {floating && (fixedNodes.length > 0 || (expanded && actions.some(action => action?.kind === 'navigate'))) && <h3>{english ? 'Scroll behavior' : '滚动行为'}</h3>}
     {expanded && (!floating || actions.some(action => action?.kind === 'navigate')) && <>
     <label>{maintainScrollLabel}<input type="checkbox" role="switch" aria-label={maintainScrollLabel}
       disabled={layerLocked || !allNavigate || floating && !!destination}

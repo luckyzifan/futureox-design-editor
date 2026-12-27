@@ -248,8 +248,10 @@ test('#5150 Color Adjust insertion writes document space and precedes existing s
   doc.pages[0].children = [rect.id]
   const ed = makeEditor(doc)
   await renderInspector(ed, rect.id)
-  const toggle = host!.querySelector<HTMLInputElement>('[data-property-section="color-adjust"] input[role="switch"]')!
-  click(toggle)
+  const addEffect = host!.querySelector<HTMLButtonElement>('[data-property-section="blur"] button[aria-label="添加效果"]')!
+  click(addEffect)
+  const colorAdjustOption = document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="添加效果"] [role="option"][data-value="color-controls"]')
+  click(colorAdjustOption)
   const effects = ed.state.doc.nodes[rect.id].effects
   expect(effects[0].kind).toBe('color-controls')
   expect(effects[0].colorControls?.space).toBe('display-p3')

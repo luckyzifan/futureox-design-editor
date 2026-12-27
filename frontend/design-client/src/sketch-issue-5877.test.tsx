@@ -113,7 +113,8 @@ test('#5877 Option swaps blur and noise headers to one in-place minus and remove
   await act(async () => removeNoise[0].click())
   expect(ed.state.doc.nodes[shape.id].effects.map(fx => fx.kind)).toEqual(['shadow'])
   expect(blurSection().querySelector<HTMLButtonElement>('button[aria-label="移除模糊"]')!.disabled).toBe(true)
-  expect(noiseSection().querySelector<HTMLButtonElement>('button[aria-label="移除噪声与纹理"]')!.disabled).toBe(true)
+  // On-demand (#8137): empty Noise & Texture section unmounts once all noise/texture effects are removed.
+  expect(element.querySelector('[data-property-section="noise-texture"]')).toBeNull()
 })
 
 test('#5877 Tints and Noise/Texture rows expose blend badges and drag grips', async () => {

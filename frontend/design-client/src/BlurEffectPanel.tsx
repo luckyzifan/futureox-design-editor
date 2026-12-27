@@ -1,6 +1,7 @@
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import { ArrowLeftRight, GripVertical, Move, RotateCw, Waves, X } from 'lucide-react'
+import { AppSelect } from './AppSelect'
 import { changeBlurStopRadius, insertBlurStop, isMotionZoomBlur, progressiveExceedsUniformMax, removeBlurStop, setMotionZoomMode, setProgressiveMode, setProgressiveRadius, setSketchBlurMode } from './blur-settings'
 import { useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
@@ -19,6 +20,41 @@ import type { StyleDrag } from './StylePropertyRow'
 
 const NOOP_SUBSCRIBE = () => () => {}
 
+type SketchBlurKindOption = 'gaussian-blur' | 'motion-blur' | 'zoom-blur' | 'background-blur'
+
+export type SketchBlurTypeSelector = {
+  ariaLabel: string
+  value: SketchBlurKindOption
+  options: readonly { value: SketchBlurKindOption; label: string; disabled?: boolean }[]
+  onChange: (value: SketchBlurKindOption) => void
+}
+
+function SketchBlurModeIcon({ mode }: { mode: 'uniform' | 'linear' | 'radial' }) {
+  if (mode === 'uniform') {
+    return (
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <circle cx="8" cy="8" r="5" stroke="currentColor" strokeWidth="1.4" />
+      </svg>
+    )
+  }
+  if (mode === 'linear') {
+    return (
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <rect x="2.5" y="2.5" width="11" height="11" rx="2.5" stroke="currentColor" strokeWidth="1.3" />
+        <line x1="4.5" y1="5.5" x2="11.5" y2="5.5" stroke="currentColor" strokeWidth="1.2" strokeOpacity="0.35" />
+        <line x1="4.5" y1="8" x2="11.5" y2="8" stroke="currentColor" strokeWidth="1.2" strokeOpacity="0.65" />
+        <line x1="4.5" y1="10.5" x2="11.5" y2="10.5" stroke="currentColor" strokeWidth="1.2" />
+      </svg>
+    )
+  }
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeWidth="1.3" />
+      <circle cx="8" cy="8" r="2.2" stroke="currentColor" strokeWidth="1.3" />
+    </svg>
+  )
+}
+
 type Props = {
   effect: Effect
   layer: Pick<DesignNode, 'width' | 'height'>
@@ -27,6 +63,8 @@ type Props = {
   nodeId?: string
   disabled?: boolean
   sketchModes?: boolean
+  sketchBlurType?: SketchBlurTypeSelector
+  leadingCheck?: ReactNode
   blurStopIndex?: number
   onSelectBlurStop?: (index: number) => void
   styleScale: number
@@ -45,7 +83,7 @@ type Props = {
 }
 
 export function BlurEffectPanel({
-  effect, layer, label, editor: editorProp, nodeId, disabled = false, sketchModes, blurStopIndex, onSelectBlurStop, styleScale, coordinateScale, styleDescription, openOnCreate,
+  effect, layer, label, editor: editorProp, nodeId, disabled = false, sketchModes, sketchBlurType, leadingCheck, blurStopIndex, onSelectBlurStop, styleScale, coordinateScale, styleDescription, openOnCreate,
   onOpened, editing, readout, onEdit, onChange, actions, fillNotice, drag, dragLabel,
 }: Props) {
   const { tr, locale } = usePropertyText()
@@ -145,7 +183,7 @@ export function BlurEffectPanel({
     const outside = (event: PointerEvent) => {
       if (!(event.target instanceof Element) ||
           trigger.contains(event.target) || panel.contains(event.target) ||
-          event.target.closest('[data-testid="blur-edit-handles"], .editable-context-menu, .canvas-context-menu')) return
+          event.target.closest('[data-testid="blur-edit-handles"], .app-select-menu, .editable-context-menu, .canvas-context-menu')) return
       close()
     }
     const escape = (event: KeyboardEvent) => {
@@ -196,7 +234,9 @@ export function BlurEffectPanel({
   }
 
   const name = tr(label)
-  const settings = tr(`${label} · 设置`)
+  const rawSettings = `${label} · 设置`
+  const translatedSettings = tr(rawSettings)
+  const settings = translatedSettings === rawSettings && name !== label ? `${name} settings` : translatedSettings
   const radiusField = (label: string, value: number, change: (effect: Effect, value: number) => void, resetValue = 8) =>
     <UnitNumberField label={tr(label)} historyLabel={label} diagnosticFamily={2} unit="length"
       sliderLabel={motion || sketchModes ? '模糊强度滑块' : undefined} sliderResetValue={resetValue * styleScale} unitScale={styleScale} unitDescription={styleDescription} min={0} max={1000} value={value}
@@ -218,6 +258,7 @@ export function BlurEffectPanel({
     <div className="blur-effect-row">
       {drag && <span draggable={!controlsDisabled} tabIndex={controlsDisabled ? -1 : 0} className="sketch-style-grip" title={dragLabel} aria-label={dragLabel}
         role="button" aria-disabled={controlsDisabled || undefined} onDragStart={controlsDisabled ? undefined : drag.start} onDrag={controlsDisabled ? undefined : drag.drag} onDragEnd={drag.end} onKeyDown={controlsDisabled ? undefined : drag.keyDown}><GripVertical size={14} aria-hidden /></span>}
+      {leadingCheck}
       <button type="button" ref={button} className="blur-settings-trigger"
         aria-expanded={open} aria-haspopup="dialog" aria-controls={id} aria-label={settings}
         onClick={() => open ? close() : setOpen(true)}>
@@ -231,22 +272,40 @@ export function BlurEffectPanel({
       role="dialog" aria-label={settings} hidden={!open}>
       {open && <>
       <div className="glass-settings-header">
-        <strong>{name}</strong>
+        {sketchBlurType ? (
+          <AppSelect<SketchBlurKindOption>
+            className="blur-type-select"
+            ariaLabel={sketchBlurType.ariaLabel}
+            disabled={controlsDisabled}
+            value={sketchBlurType.value}
+            options={sketchBlurType.options}
+            onChange={nextKind => {
+              if (controlsDisabled) return
+              sketchBlurType.onChange(nextKind)
+            }}
+          />
+        ) : (
+          <strong>{name}</strong>
+        )}
         <button type="button" aria-label={tr('关闭')} onClick={() => close(true)}><X size={15} /></button>
       </div>
       <div key={presentation} className="blur-settings-body effect-fields">
-        <div className="blur-settings-modes" role="group" aria-label={tr('模糊模式')}>
+        <div className={`blur-settings-modes${!motion && sketchModes ? ' blur-settings-modes-icons' : ''}`} role="group" aria-label={tr('模糊模式')}>
           {motion ? (['motion-blur', 'zoom-blur'] as const).map(kind =>
             <button type="button" key={kind} disabled={controlsDisabled} aria-pressed={effect.kind === kind} onClick={() =>
               commitChange('模糊模式', draft => setMotionZoomMode(draft, kind))}>
               {kind === 'motion-blur' ? tr('运动') : locale === 'en' ? 'Zoom' : '缩放'}
             </button>
-          ) : sketchModes ? (['uniform', 'linear', 'radial'] as const).map(mode =>
-            <button type="button" key={mode} disabled={controlsDisabled} aria-pressed={rampMode === mode} onClick={() =>
-              commitChange('模糊模式', draft => setSketchBlurMode(draft, mode, layer.width, layer.height))}>
-              {tr({ uniform: '均匀', linear: '线性渐进', radial: '径向渐进' }[mode])}
-            </button>
-          ) : ([false, true] as const).map(progressive =>
+          ) : sketchModes ? (['uniform', 'linear', 'radial'] as const).map(mode => {
+            const modeLabel = tr({ uniform: '均匀', linear: '线性渐进', radial: '径向渐进' }[mode])
+            return (
+              <button type="button" key={mode} disabled={controlsDisabled} aria-pressed={rampMode === mode}
+                aria-label={modeLabel} title={modeLabel} data-blur-mode={mode} onClick={() =>
+                  commitChange('模糊模式', draft => setSketchBlurMode(draft, mode, layer.width, layer.height))}>
+                <SketchBlurModeIcon mode={mode} />
+              </button>
+            )
+          }) : ([false, true] as const).map(progressive =>
             <button type="button" key={String(progressive)} aria-pressed={!!gradient === progressive}
               disabled={controlsDisabled || (!progressive && progressiveExceedsUniformMax(effect))}
               onClick={() => commitChange('模糊模式', draft => setProgressiveMode(draft, progressive, layer.width, layer.height))}>

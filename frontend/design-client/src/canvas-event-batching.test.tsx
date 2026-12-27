@@ -423,7 +423,7 @@ test('page creation and menu topology edits are blocked during a live Canvas ges
   await act(async () => click(mount.querySelector('[title="添加页面"]')!))
   expect(editor.state.doc).toBe(pending); expect(editor.interactionActive).toBe(true)
   for (const label of ['复制页面', '页面下移']) {
-    await act(async () => click(mount.querySelector('.page-options')!))
+    await act(async () => mount.querySelector('.page-row')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 })))
     const button = [...document.querySelectorAll('[role="menuitem"]')].find(e => e.textContent === label)!
     await act(async () => click(button)); expect(editor.state.doc).toBe(pending)
   }
@@ -465,7 +465,7 @@ test('actual page delete button checks gesture/busy state before and after confi
   const pages = mount.querySelector('.pages-current')!
   if (pages.getAttribute('aria-expanded') === 'false') await act(async () => click(pages))
   const remove = async () => {
-    await act(async () => click(mount.querySelector('.page-options')!))
+    await act(async () => mount.querySelector('.page-row')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 })))
     const action = [...document.querySelectorAll('[role="menuitem"]')].find(item => item.textContent === '删除页面')
     expect(action).toBeDefined()
     await act(async () => click(action!))

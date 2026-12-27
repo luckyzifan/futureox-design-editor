@@ -21,7 +21,9 @@ export { canUseSketchFade, defaultSketchFade }
 
 type Update = (edit: (node: DesignNode, doc: DesignDocument) => void, label?: string) => void
 
-export function SketchFadeSection({ editor, node, doc, update }: { editor: Editor; node: DesignNode; doc: DesignDocument; update: Update }) {
+export function SketchFadeSection({ editor, node, doc, update, hideWhenEmpty = false }: {
+  editor: Editor; node: DesignNode; doc: DesignDocument; update: Update; hideWhenEmpty?: boolean
+}) {
   const { locale } = usePropertyText()
   const { uiMode } = useInterfacePreferences()
   const text = (zh: string, en: string) => locale === 'en' ? en : zh
@@ -327,6 +329,7 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
     </h3>
   )
   if (!fade) {
+    if (hideWhenEmpty) return <>{portal}</>
     return <section data-property-section="fade" aria-label={title}>
       {header}
       {sectionOpen && <p className="muted">{text('无渐隐', 'No fade')}</p>}

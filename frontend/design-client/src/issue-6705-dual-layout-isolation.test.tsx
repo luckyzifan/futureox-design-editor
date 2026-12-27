@@ -194,8 +194,8 @@ test('#6705.3.1 PageList resets search query, hidden-page filter, and context me
   })
   expect([...document.querySelectorAll('.pages .page-name')].map(el => el.textContent)).toEqual(['Alpha'])
 
-  // Open page options menu.
-  await act(async () => { document.querySelector<HTMLButtonElement>('.page-options')!.click() })
+  // Open page context menu.
+  await act(async () => { document.querySelector<HTMLElement>('.page-row')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 })) })
   expect(document.querySelector('.page-menu[role="menu"]')).not.toBeNull()
 
   // Switch to Sketch: search bar, filter, and menu must all reset so every page is visible.

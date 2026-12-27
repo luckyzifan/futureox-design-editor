@@ -511,13 +511,16 @@ describe('#2385: dual-layout Page context & ... menu parity, local futureox-desi
     expect(copied[0].startsWith('futureox-design://')).toBe(true)
     expect(copied[0]).not.toMatch(/^https?:\/\//i)
 
-    // Middle page via ... options button + End -> Escape returns focus to the ... button
-    const row2Dots = document.querySelector<HTMLButtonElement>(`[data-layer-drop-page="${p2.id}"] button.page-options`)!
-    await act(async () => { row2Dots.click() })
+    // Middle page via Shift+F10 keyboard menu + End -> Escape returns focus to the page button
+    const row2Btn = document.querySelector<HTMLButtonElement>(`[data-layer-drop-page="${p2.id}"] button.page`)!
+    await act(async () => {
+      row2Btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true }))
+    })
     menu = document.querySelector<HTMLElement>('.page-menu')!
     expect([...menu.querySelectorAll('[role="menuitem"]')].map(i => i.textContent)).toEqual([
       'Copy link to page', 'Rename page', 'Duplicate page', 'Add divider', 'Export page…', 'Move up', 'Move down', 'Delete page',
     ])
+    expect(menu.querySelectorAll('[role="separator"]').length).toBeGreaterThanOrEqual(2)
     await act(async () => {
       menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))
     })
@@ -526,7 +529,7 @@ describe('#2385: dual-layout Page context & ... menu parity, local futureox-desi
       menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
     })
     expect(document.querySelector('.page-menu')).toBeNull()
-    expect(document.activeElement).toBe(row2Dots)
+    expect(document.activeElement).toBe(row2Btn)
 
     // Last page (non-active while p1 is active): Move down is replaced by Move to top, moves only p3, and single Undo restores order!
     const beforeOrder = userPages(editor.state.doc).map(p => p.id)
@@ -545,7 +548,7 @@ describe('#2385: dual-layout Page context & ... menu parity, local futureox-desi
     expect(userPages(editor.state.doc).map(p => p.id)).toEqual(beforeOrder)
   })
 
-  it('shows Duplicate, Rename, Add divider and Export on Sketch single-page documents across both right-click and ... button, and restores focus on End + Esc', async () => {
+  it('shows Duplicate and Rename with icons on Sketch single-page documents across right-click and Shift+F10, and restores focus on End + Esc', async () => {
     setupDom()
     interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
     const editor = new Editor(blank('SketchPages'))
@@ -556,29 +559,33 @@ describe('#2385: dual-layout Page context & ... menu parity, local futureox-desi
     })
     const onlyPage = userPages(editor.state.doc)[0]
     const pageBtn = document.querySelector<HTMLButtonElement>(`[data-layer-drop-page="${onlyPage.id}"] button.page`)!
-    const dotsBtn = document.querySelector<HTMLButtonElement>(`[data-layer-drop-page="${onlyPage.id}"] button.page-options`)!
+    expect(document.querySelector(`[data-layer-drop-page="${onlyPage.id}"] button.page-options`)).toBeNull()
 
     // Right-click on single-page Sketch document
     await act(async () => {
       pageBtn.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }))
     })
     let menu = document.querySelector<HTMLElement>('.page-menu')!
-    expect([...menu.querySelectorAll('[role="menuitem"]')].map(i => i.textContent)).toEqual(['复制页面', '重命名页面', '添加分隔线', '导出页面…'])
+    expect([...menu.querySelectorAll('[role="menuitem"]')].map(i => i.textContent)).toEqual(['复制页面', '重命名页面'])
+    expect(menu.querySelectorAll('[role="menuitem"] svg')).toHaveLength(2)
     await act(async () => {
       menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))
       menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
     })
     expect(document.activeElement).toBe(pageBtn)
 
-    // ... options button on single-page Sketch document
-    await act(async () => { dotsBtn.click() })
+    // Shift+F10 keyboard context menu on single-page Sketch document
+    await act(async () => {
+      pageBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true }))
+    })
     menu = document.querySelector<HTMLElement>('.page-menu')!
-    expect([...menu.querySelectorAll('[role="menuitem"]')].map(i => i.textContent)).toEqual(['复制页面', '重命名页面', '添加分隔线', '导出页面…'])
+    expect([...menu.querySelectorAll('[role="menuitem"]')].map(i => i.textContent)).toEqual(['复制页面', '重命名页面'])
+    expect(menu.querySelectorAll('[role="menuitem"] svg')).toHaveLength(2)
     await act(async () => {
       menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))
       menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
     })
-    expect(document.activeElement).toBe(dotsBtn)
+    expect(document.activeElement).toBe(pageBtn)
   })
 })
 
