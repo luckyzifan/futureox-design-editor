@@ -88,6 +88,23 @@ function resolveColor(doc: DesignDocument, id: string): string | undefined {
   }
 }
 
+function nodeGraphMetadata(doc: DesignDocument, ids: readonly string[]) {
+  const system = doc.designSystem
+  const containers = system?.sketchContainers
+  const nodeMetadataTable = containers?.nodeMetadata as Record<string, unknown> | undefined
+  const textSourceLayoutsTable = containers?.textSourceLayouts as Record<string, unknown> | undefined
+  const fontSourcesTable = system?.fontSources as Record<string, unknown> | undefined
+  const nodeMetadata: Record<string, unknown> = {}
+  const textSourceLayouts: Record<string, unknown> = {}
+  const fontSources: Record<string, unknown> = {}
+  for (const id of ids) {
+    if (nodeMetadataTable && Object.hasOwn(nodeMetadataTable, id)) nodeMetadata[id] = nodeMetadataTable[id]
+    if (textSourceLayoutsTable && Object.hasOwn(textSourceLayoutsTable, id)) textSourceLayouts[id] = textSourceLayoutsTable[id]
+    if (fontSourcesTable && Object.hasOwn(fontSourcesTable, id)) fontSources[id] = fontSourcesTable[id]
+  }
+  return { nodeMetadata, textSourceLayouts, fontSources }
+}
+
 /** Compare the resources published by a library document. Stable component
  * keys and authored IDs identify each component, template, style and color. */
 export function sketchLibraryChanges(previous: DesignDocument | undefined, next: DesignDocument): SketchLibraryChange[] {
@@ -99,9 +116,13 @@ export function sketchLibraryChanges(previous: DesignDocument | undefined, next:
 
   for (const [key, oldNode] of oldRoots) {
     const newNode = newRoots.get(key)
-    if (previous) {
+    if (previous && newNode) {
       const before = nodeGraph(previous, oldNode.id)
-      if (newNode && equalValue(before, nodeGraph(next, newNode.id))) continue
+      const after = nodeGraph(next, newNode.id)
+      if (
+        equalValue(before, after) &&
+        equalValue(nodeGraphMetadata(previous, Object.keys(before)), nodeGraphMetadata(next, Object.keys(after)))
+      ) continue
     }
     const template = oldNode.sketchTemplate && !oldNode.component && !oldNode.componentSet
     changes.push({
@@ -207,6 +228,7 @@ export function sketchLibraryChanges(previous: DesignDocument | undefined, next:
       const newCol = newCollections.get(id)
       if (
         newCol &&
+        oldCol.name === newCol.name &&
         equalValue(oldCol.modes, newCol.modes) &&
         oldCol.defaultMode === newCol.defaultMode &&
         oldCol.extendsCollectionId === newCol.extendsCollectionId &&
@@ -520,6 +542,7 @@ export async function buildSketchLibraryUpdatePackage(
       continue
     }
     if (selectedVariableCollections.has(change.id)) {
+      currentCol.name = oldCol.name
       const restoredOverrides = alignOverridesToModes(oldCol.overrides, currentCol.modes, oldCol.defaultMode)
       if (restoredOverrides) currentCol.overrides = restoredOverrides
       else delete currentCol.overrides
@@ -622,7 +645,7 @@ export async function buildSketchLibraryUpdatePackage(
 export type ApplySketchLibraryUpdateOptions = {
   file?: File
   workingId?: string
-  locale?: InterfaceLocale
+  locale?: InterfaceLocale | (string & {})
   designSnapshot?: boolean
 }
 
@@ -634,7 +657,7 @@ export function applySketchLibraryUpdatePackage(
 ): boolean {
   if (editor.readOnly || editor.authoredDocument !== base || editor.state.busy || editor.interactionActive) return false
   const locale = options?.locale ?? 'zh-CN'
-  const en = locale === 'en'
+  const en = typeof locale === 'string' && locale.toLowerCase().startsWith('en')
   const result = editor.change(en ? 'Update Library' : '更新组件库', draft => {
     markSketchDocumentLibraryEnabled(draft, pkg.id)
     installLibrary(draft, pkg, options?.designSnapshot)

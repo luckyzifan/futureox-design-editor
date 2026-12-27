@@ -18,6 +18,7 @@ import { canvasDropFrame } from './canvas-drop'
 import { apply, inverse, worldMatrix, type ParentMap } from './geometry'
 import { isEffectivelyLocked } from './layer-lock'
 import { unbindNodePropertiesWhere } from './node-bindings'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { detachSharedStyleFieldInDraft } from './shared-style-apply'
 
 export type ImageFillMode = 'fill' | 'fit' | 'crop' | 'tile'
@@ -174,9 +175,9 @@ export function resizeCropBounds(
   if (![start.x, start.y, start.width, start.height, dx, dy, nodeWidth, nodeHeight, minSize].every(Number.isFinite)) {
     return { x: start.x, y: start.y, width: start.width, height: start.height }
   }
+  const nw = Math.max(0, nodeWidth)
+  const nh = Math.max(0, nodeHeight)
   const safeMin = Math.max(0, minSize)
-  const nw = Math.max(safeMin, nodeWidth)
-  const nh = Math.max(safeMin, nodeHeight)
   const minW = Math.min(safeMin, nw)
   const minH = Math.min(safeMin, nh)
   if (handle === 'move') {
@@ -186,14 +187,24 @@ export function resizeCropBounds(
     const y = Math.max(0, Math.min(nh - h, start.y + dy))
     return { x, y, width: w, height: h }
   }
-  let left = start.x
-  let top = start.y
-  let right = start.x + start.width
-  let bottom = start.y + start.height
+  let left = Math.max(0, Math.min(nw, start.x))
+  let top = Math.max(0, Math.min(nh, start.y))
+  let right = Math.max(left, Math.min(nw, start.x + start.width))
+  let bottom = Math.max(top, Math.min(nh, start.y + start.height))
   if (handle.includes('w')) left = Math.max(0, Math.min(right - minW, left + dx))
   if (handle.includes('e')) right = Math.min(nw, Math.max(left + minW, right + dx))
   if (handle.includes('n')) top = Math.max(0, Math.min(bottom - minH, top + dy))
   if (handle.includes('s')) bottom = Math.min(nh, Math.max(top + minH, bottom + dy))
+  if (right - left < minW) {
+    if (handle.includes('w') && !handle.includes('e')) left = Math.max(0, right - minW)
+    else right = Math.min(nw, left + minW)
+    if (right - left < minW) left = Math.max(0, right - minW)
+  }
+  if (bottom - top < minH) {
+    if (handle.includes('n') && !handle.includes('s')) top = Math.max(0, bottom - minH)
+    else bottom = Math.min(nh, top + minH)
+    if (bottom - top < minH) top = Math.max(0, bottom - minH)
+  }
   return { x: left, y: top, width: right - left, height: bottom - top }
 }
 
@@ -227,12 +238,19 @@ export function imageCropSnapshot() {
   return activeCropTarget
 }
 
+function isCropBlocked(doc: DesignDocument, pageId: string, nodeId: string, parents: ParentMap): boolean {
+  if (isProtectedPage(doc, pageId)) return true
+  const scope = createProtectedNodeScope(doc, parents)
+  if (protectedNodeReason(doc, nodeId, scope) !== null) return true
+  return isEffectivelyLocked(doc, nodeId, parents)
+}
+
 export function requestImageCrop(editor: Editor, nodeId: string, paintId?: string): boolean {
   const doc = editor.state.doc
   const n = doc.nodes[nodeId]
   // Image fills crop in node-local space; vector networks are equally valid
   // fill hosts once the fill itself is an image.
-  if (!n || editor.readOnly || isEffectivelyLocked(doc, nodeId, editor.parentMap(doc))) return false
+  if (!n || editor.readOnly || isCropBlocked(doc, editor.state.page, nodeId, editor.parentMap(doc))) return false
   const fill = n.fills.find(f => f.kind === 'image' && f.visible && f.image && (paintId === undefined || f.id === paintId))
   if (!fill) return false
   if (!activeCropTarget || activeCropTarget.nodeId !== nodeId || activeCropTarget.paintId !== fill.id) {
@@ -257,7 +275,7 @@ export function requestImageCrop(editor: Editor, nodeId: string, paintId?: strin
       target.docId === s.doc.id &&
       target.pageId === s.page &&
       !editor.readOnly &&
-      !!node && !isEffectivelyLocked(s.doc, target.nodeId, editor.parentMap(s.doc)) &&
+      !!node && !isCropBlocked(s.doc, s.page, target.nodeId, editor.parentMap(s.doc)) &&
       node.fills.some(f => f.id === target.paintId && f.kind === 'image' && f.visible && !!f.image)
     const selectionChanged = !sameSelection(s.selection, cropLastSelection)
     const targetSelected = s.selection.length === 1 && s.selection[0] === target.nodeId
@@ -337,7 +355,7 @@ export function previewImageCrop(editor: Editor, nodeId: string, paintId: string
   if (!transform.every(Number.isFinite)) return false
   const preDoc = editor.state.doc
   const preNode = preDoc.nodes[nodeId]
-  if (!preNode || editor.readOnly || isEffectivelyLocked(preDoc, nodeId, editor.parentMap(preDoc))) return false
+  if (!preNode || editor.readOnly || isCropBlocked(preDoc, editor.state.page, nodeId, editor.parentMap(preDoc))) return false
   const preFill = preNode.fills.find(fill => fill.id === paintId && fill.kind === 'image' && fill.image)
   if (!preFill) return false
   const wasOwned = cropEditOwned
@@ -346,7 +364,7 @@ export function previewImageCrop(editor: Editor, nodeId: string, paintId: string
   const currentDoc = editor.state.doc
   const node = currentDoc.nodes[nodeId]
   const baseNode = baseDoc.nodes[nodeId] ?? node
-  if (!node || editor.readOnly || isEffectivelyLocked(currentDoc, nodeId, editor.parentMap(currentDoc))) {
+  if (!node || editor.readOnly || isCropBlocked(currentDoc, editor.state.page, nodeId, editor.parentMap(currentDoc))) {
     if (!wasOwned) cancelImageCropEdit(editor)
     return false
   }
@@ -662,7 +680,9 @@ export function fillNodeWithPlacedImage(editor: Editor, nodeId: string, item: Pl
   if (editor.readOnly) return false
   const baseDoc = editor.state.doc
   const existing = baseDoc.nodes[nodeId]
-  if (!canFillNodeWithPlacedImage(existing, baseDoc, editor.parentMap(baseDoc))) return false
+  const parents = editor.parentMap(baseDoc)
+  if (isCropBlocked(baseDoc, editor.state.page, nodeId, parents)) return false
+  if (!canFillNodeWithPlacedImage(existing, baseDoc, parents)) return false
   const result = editor.change('置入图片到图层', doc => {
     const n = doc.nodes[nodeId]
     if (!canFillNodeWithPlacedImage(n, doc)) return

@@ -3,6 +3,7 @@ import { displayedLayerChildren, stackOrder } from './layer-order'
 import { applyStackingOrderChange } from './sketch-stack-order'
 import { lockedSelectionIds } from './canvas-menu-model'
 import type { Editor } from './engine'
+import { interfacePreference } from './interface-preference'
 import { safeAlignment, setAbsolutePositioning, setLayoutProperties } from './layout-properties'
 import { defaultSizing, type AutoLayout, type DesignDocument, type DesignNode, type Sizing, type StackingOrder } from './model'
 import { createProtectedNodeScope, protectedNodeReason } from './protected-node'
@@ -109,8 +110,33 @@ export function sketchStackMenuState(editor: Editor): SketchStackMenuState {
   }
 }
 
+const STACK_EDIT_LABELS = {
+  zh: {
+    ignoreStack: '切换忽略层叠',
+    wrap: '切换层叠换行',
+    wrapAlignment: '修改换行对齐',
+    includeBorders: '切换边框计入布局',
+    layering: '修改叠放方式',
+    layout: '修改层叠布局',
+  },
+  en: {
+    ignoreStack: 'Toggle Ignore Stack',
+    wrap: 'Toggle Stack Wrap',
+    wrapAlignment: 'Change Wrap Alignment',
+    includeBorders: 'Toggle Include Borders in Layout',
+    layering: 'Change Stack Layering',
+    layout: 'Edit Stack Layout',
+  },
+} as const
+
+function stackEditLabels() {
+  const locale = interfacePreference.getSnapshot().locale
+  return locale.toLowerCase().startsWith('zh') ? STACK_EDIT_LABELS.zh : STACK_EDIT_LABELS.en
+}
+
 export function editSketchStack(editor: Editor, command: SketchStackCommand) {
   if (editor.readOnly || editor.state.busy || editor.interactionActive) return
+  const labels = stackEditLabels()
   const { doc } = editor.state
   const ids = editor.topSelection()
   const parents = editor.parentMap(doc)
@@ -126,7 +152,7 @@ export function editSketchStack(editor: Editor, command: SketchStackCommand) {
       return parentId !== undefined && isArrowLayout(doc.nodes[parentId])
     })) return
     const ignore = ids.some(id => !doc.nodes[id].sizing?.absolute)
-    editor.updateProperties(ids, node => setAbsolutePositioning(node, ignore), '切换忽略层叠')
+    editor.updateProperties(ids, node => setAbsolutePositioning(node, ignore), labels.ignoreStack)
     return
   }
   if (!ids.every(id => isStack(doc.nodes[id]) && !doc.nodes[id].instance)) return
@@ -146,7 +172,7 @@ export function editSketchStack(editor: Editor, command: SketchStackCommand) {
       } else {
         setLayoutProperties(node, { wrap: false, alignContent: undefined, sketchWrapAlignment: undefined }, true)
       }
-    }, '切换层叠换行')
+    }, labels.wrap)
     return
   }
 
@@ -161,7 +187,7 @@ export function editSketchStack(editor: Editor, command: SketchStackCommand) {
         align: layout.align === 'stretch' ? 'start' : layout.align,
       }, true)
       if (draft.schemaVersion < 38) draft.schemaVersion = 38
-    }, '修改换行对齐')
+    }, labels.wrapAlignment)
     return
   }
 
@@ -170,7 +196,7 @@ export function editSketchStack(editor: Editor, command: SketchStackCommand) {
     editor.updateProperties(ids, (node, draft) => {
       setLayoutProperties(node, { bordersAffectLayout: enable ? true : undefined }, true)
       if (enable && draft.schemaVersion < 30) draft.schemaVersion = 30
-    }, '切换边框计入布局')
+    }, labels.includeBorders)
     return
   }
 
@@ -178,7 +204,7 @@ export function editSketchStack(editor: Editor, command: SketchStackCommand) {
     const order: StackingOrder = command === 'sketch-stack-layering-first' ? 'first-on-top' : 'last-on-top'
     editor.updateProperties(ids, (target, draft) => {
       applyStackingOrderChange(draft, target, order)
-    }, '修改叠放方式')
+    }, labels.layering)
     return
   }
 
@@ -196,7 +222,7 @@ export function editSketchStack(editor: Editor, command: SketchStackCommand) {
       }, true)
       if (node.layout?.sketchWrapAlignment && draft.schemaVersion < 38) draft.schemaVersion = 38
     }
-  }, '修改层叠布局')
+  }, labels.layout)
 }
 
 export type GridPlacementPatch = { columnStart?: number; rowStart?: number }
@@ -212,20 +238,30 @@ type GridCell = {
   colSpan: number
 }
 
+function safeGridInt(value: number | undefined, fallback: number, min: number, max: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  return Math.max(min, Math.min(max, Math.trunc(value)))
+}
+
 function solveGridCells(
   doc: DesignDocument,
   cols: number,
   order: readonly string[],
   overrides?: ReadonlyMap<string, GridPlacementPatch>,
 ): GridCell[] {
+  const safeCols = safeGridInt(cols, 1, 1, 64)
   const placed: Array<GridCell | undefined> = new Array(order.length)
   const occupied: bigint[] = []
   const ensureRows = (end: number) => {
     while (occupied.length < end) occupied.push(0n)
   }
-  const colMask = (col: number, span: number) => ((1n << BigInt(span)) - 1n) << BigInt(col)
+  const colMask = (col: number, span: number) => {
+    const safeCol = safeGridInt(col, 0, 0, safeCols)
+    const safeSpan = safeGridInt(span, 1, 1, safeCols)
+    return ((1n << BigInt(safeSpan)) - 1n) << BigInt(safeCol)
+  }
   const isFree = (row: number, col: number, rows: number, span: number) => {
-    if (col < 0 || col + span > cols) return false
+    if (col < 0 || col + span > safeCols) return false
     const mask = colMask(col, span)
     for (let r = row; r < row + rows; r++) {
       if (((occupied[r] ?? 0n) & mask) !== 0n) return false
@@ -240,10 +276,16 @@ function solveGridCells(
   const placementOf = (id: string) => {
     const s = doc.nodes[id]?.sizing
     const patch = overrides?.get(id)
-    const colSpan = Math.max(1, Math.min(cols, s?.columnSpan ?? 1))
-    const rowSpan = Math.max(1, Math.min(64, s?.rowSpan ?? 1))
-    const columnStart = patch ? patch.columnStart : s?.columnStart
-    const rowStart = patch ? patch.rowStart : s?.rowStart
+    const colSpan = safeGridInt(s?.columnSpan, 1, 1, safeCols)
+    const rowSpan = safeGridInt(s?.rowSpan, 1, 1, 64)
+    const rawColStart = patch ? patch.columnStart : s?.columnStart
+    const rawRowStart = patch ? patch.rowStart : s?.rowStart
+    const columnStart = typeof rawColStart === 'number' && Number.isFinite(rawColStart)
+      ? Math.max(1, Math.trunc(rawColStart))
+      : undefined
+    const rowStart = typeof rawRowStart === 'number' && Number.isFinite(rawRowStart)
+      ? Math.max(1, Math.trunc(rawRowStart))
+      : undefined
     return { colSpan, rowSpan, columnStart, rowStart }
   }
 
@@ -252,7 +294,7 @@ function solveGridCells(
     const { colSpan, rowSpan, columnStart, rowStart } = placementOf(id)
     if (rowStart !== undefined && columnStart !== undefined) {
       const row = Math.max(0, rowStart - 1)
-      const col = Math.min(Math.max(0, columnStart - 1), cols - colSpan)
+      const col = Math.min(Math.max(0, columnStart - 1), safeCols - colSpan)
       mark(row, col, rowSpan, colSpan)
       placed[idx] = { id, row, col, rowSpan, colSpan }
     }
@@ -271,7 +313,7 @@ function solveGridCells(
           break
         }
         col++
-        if (col + colSpan > cols) {
+        if (col + colSpan > safeCols) {
           col = 0
           row++
         }
@@ -284,21 +326,21 @@ function solveGridCells(
     const id = order[idx]
     const { colSpan, rowSpan, columnStart } = placementOf(id)
     if (columnStart !== undefined) {
-      const col = Math.min(Math.max(0, columnStart - 1), cols - colSpan)
-      let row = Math.floor(cursor / cols) + (cursor % cols > col ? 1 : 0)
+      const col = Math.min(Math.max(0, columnStart - 1), safeCols - colSpan)
+      let row = Math.floor(cursor / safeCols) + (cursor % safeCols > col ? 1 : 0)
       while (row + rowSpan <= 256) {
         if (isFree(row, col, rowSpan, colSpan)) {
           mark(row, col, rowSpan, colSpan)
           placed[idx] = { id, row, col, rowSpan, colSpan }
-          cursor = row * cols + col + colSpan
+          cursor = row * safeCols + col + colSpan
           break
         }
         row++
       }
     } else {
-      while (Math.floor(cursor / cols) + rowSpan <= 256) {
-        const row = Math.floor(cursor / cols)
-        const col = cursor % cols
+      while (Math.floor(cursor / safeCols) + rowSpan <= 256) {
+        const row = Math.floor(cursor / safeCols)
+        const col = cursor % safeCols
         if (isFree(row, col, rowSpan, colSpan)) {
           mark(row, col, rowSpan, colSpan)
           placed[idx] = { id, row, col, rowSpan, colSpan }
@@ -409,7 +451,7 @@ function gridArrowMove(
   const reverses = layout.stackingOrder === 'first-on-top' ||
     (layout.stackingOrder === undefined && layout.reverseFlow === true)
   const order = reverses ? [...items].reverse() : [...items]
-  const cols = Math.max(1, Math.min(64, layout.columns))
+  const cols = safeGridInt(layout.columns, 1, 1, 64)
   const dx = key === 'ArrowRight' ? 1 : key === 'ArrowLeft' ? -1 : 0
   const dy = key === 'ArrowDown' ? 1 : key === 'ArrowUp' ? -1 : 0
   if (!dx && !dy) return null
@@ -617,10 +659,11 @@ export function sketchStackArrowPlan(editor: Editor, key: string, edge: boolean)
   const { doc } = editor.state
   const parents = editor.parentMap()
   const selected = new Set(editor.topSelection())
+  if (selected.size === 0) return undefined
   const stacks = new Set<string>()
   for (const id of selected) {
     const parent = parents.get(id)
-    if (!parent || !isArrowLayout(doc.nodes[parent]) || doc.nodes[id].sizing?.absolute) return
+    if (!parent || !doc.nodes[id] || !isArrowLayout(doc.nodes[parent]) || doc.nodes[id].sizing?.absolute) return
     stacks.add(parent)
   }
   const plans: SketchStackArrowPlan = new Map<string, string[]>()

@@ -21,8 +21,12 @@ type CharSet = {
 }
 
 const ALL_BITS = 0xffffffff >>> 0
+const MAX_PATTERN_LENGTH = 1024
+const MAX_GROUP_DEPTH = 32
 const MAX_OPTIONAL_QUANTIFIERS = 12
 const MAX_BACKTRACK_PATHS = 1 << MAX_OPTIONAL_QUANTIFIERS
+const MAX_BRIDGE_BRANCHES = 16
+const MAX_LEADING_PAIRS = 16
 
 function emptyCharSet(): CharSet {
   return { w0: 0, w1: 0, w2: 0, w3: 0, nonAsciiSpace: false, nonAsciiOther: false }
@@ -192,13 +196,32 @@ function readQuantifier(pattern: string, at: number): QuantifierInfo {
     min = 0
     max = 1
   } else if (char === '{') {
-    const match = /^\{(\d+)(?:,(\d*))?\}/.exec(pattern.slice(at))
-    if (match) {
-      end = at + match[0].length
-      min = Number(match[1])
-      max = match[2] === undefined ? min : match[2] === '' ? Infinity : Number(match[2])
-      if (!Number.isFinite(min) || (Number.isFinite(max) && max < min)) {
-        return { quantified: true, repeating: true, nullable: false, optional: false, next: end, invalid: true }
+    let cursor = at + 1
+    const minStart = cursor
+    while (cursor < pattern.length && pattern.charCodeAt(cursor) >= 48 && pattern.charCodeAt(cursor) <= 57) {
+      cursor++
+    }
+    if (cursor > minStart) {
+      let hasComma = false
+      let maxStart = -1
+      let maxEnd = -1
+      const minEnd = cursor
+      if (pattern[cursor] === ',') {
+        hasComma = true
+        cursor++
+        maxStart = cursor
+        while (cursor < pattern.length && pattern.charCodeAt(cursor) >= 48 && pattern.charCodeAt(cursor) <= 57) {
+          cursor++
+        }
+        maxEnd = cursor
+      }
+      if (pattern[cursor] === '}') {
+        end = cursor + 1
+        min = Number(pattern.slice(minStart, minEnd))
+        max = !hasComma ? min : maxEnd === maxStart ? Infinity : Number(pattern.slice(maxStart, maxEnd))
+        if (!Number.isFinite(min) || (Number.isFinite(max) && max < min)) {
+          return { quantified: true, repeating: true, nullable: false, optional: false, next: end, invalid: true }
+        }
       }
     }
   }
@@ -331,6 +354,11 @@ function parseCharacterClass(pattern: string, openIndex: number, ignoreCase = fa
   return null
 }
 
+type LeadingPair = {
+  prefix: CharSet[]
+  repeating: CharSet
+}
+
 type RegexFrame = {
   hasQuantifier: boolean
   alternation: boolean
@@ -341,11 +369,13 @@ type RegexFrame = {
   groupPaths: number
   /** Current branch state. */
   branchNullable: boolean
-  branchLeadingRepeating: CharSet | null
+  branchBridge: CharSet[][] | null
+  branchLeadingPairs: LeadingPair[] | null
   lastRepeating: CharSet | null
   /** Aggregate across completed alternation branches in this group. */
   groupNullable: boolean
-  groupLeading: CharSet | null
+  groupBridge: CharSet[][] | null
+  groupLeadingPairs: LeadingPair[] | null
   groupTrailing: CharSet | null
   allAtoms: CharSet | null
 }
@@ -359,13 +389,44 @@ function createFrame(zeroWidth = false): RegexFrame {
     branchPaths: 1,
     groupPaths: 0,
     branchNullable: true,
-    branchLeadingRepeating: null,
+    branchBridge: [[]],
+    branchLeadingPairs: [],
     lastRepeating: null,
     groupNullable: false,
-    groupLeading: null,
+    groupBridge: [],
+    groupLeadingPairs: [],
     groupTrailing: null,
     allAtoms: null,
   }
+}
+
+function canBridge(repeating: CharSet, branches: readonly CharSet[][] | null, nullable: boolean): boolean {
+  if (nullable || branches === null) return true
+  return branches.some(branch => branch.every(atom => charSetsOverlap(repeating, atom)))
+}
+
+function concatBranches(left: CharSet[][] | null, right: CharSet[][] | null): CharSet[][] | null {
+  if (left === null || right === null) return null
+  const out: CharSet[][] = []
+  for (const a of left) {
+    for (const b of right) {
+      if (out.length >= MAX_BRIDGE_BRANCHES) return null
+      out.push(b.length ? [...a, ...b] : a)
+    }
+  }
+  return out
+}
+
+function mergeBranches(a: CharSet[][] | null, b: CharSet[][] | null): CharSet[][] | null {
+  if (a === null || b === null) return null
+  if (a.length + b.length > MAX_BRIDGE_BRANCHES) return null
+  return [...a, ...b]
+}
+
+function mergeLeadingPairs(a: LeadingPair[] | null, b: LeadingPair[] | null): LeadingPair[] | null {
+  if (a === null || b === null) return null
+  if (a.length + b.length > MAX_LEADING_PAIRS) return null
+  return [...a, ...b]
 }
 
 function multiplyPaths(frame: RegexFrame, factor: number): boolean {
@@ -375,7 +436,8 @@ function multiplyPaths(frame: RegexFrame, factor: number): boolean {
 }
 
 function commitBranch(frame: RegexFrame): boolean {
-  frame.groupLeading = unionCharSets(frame.groupLeading, frame.branchLeadingRepeating)
+  frame.groupLeadingPairs = mergeLeadingPairs(frame.groupLeadingPairs, frame.branchLeadingPairs)
+  frame.groupBridge = mergeBranches(frame.groupBridge, frame.branchBridge)
   frame.groupTrailing = unionCharSets(frame.groupTrailing, frame.lastRepeating)
   frame.groupNullable = frame.groupNullable || frame.branchNullable
   frame.groupPaths += frame.branchPaths
@@ -383,32 +445,71 @@ function commitBranch(frame: RegexFrame): boolean {
 }
 
 type PushedElement = {
-  leadingRepeating: CharSet | null
+  leadingPairs: LeadingPair[] | null
   trailingRepeating: CharSet | null
+  bridgeBranches: CharSet[][] | null
   nullable: boolean
   atoms: CharSet
   quantified: boolean
 }
 
 function pushElement(frame: RegexFrame, el: PushedElement): boolean {
-  if (frame.lastRepeating && el.leadingRepeating && charSetsOverlap(frame.lastRepeating, el.leadingRepeating)) {
-    return false
+  if (frame.lastRepeating) {
+    if (el.leadingPairs === null) return false
+    for (const pair of el.leadingPairs) {
+      if (
+        charSetsOverlap(frame.lastRepeating, pair.repeating) &&
+        pair.prefix.every(atom => charSetsOverlap(frame.lastRepeating as CharSet, atom))
+      ) {
+        return false
+      }
+    }
   }
   frame.hasAtom = true
   if (el.quantified) frame.hasQuantifier = true
   frame.allAtoms = unionCharSets(frame.allAtoms, el.atoms)
-  if (frame.branchNullable) {
-    if (el.leadingRepeating) {
-      frame.branchLeadingRepeating = unionCharSets(frame.branchLeadingRepeating, el.leadingRepeating)
+  if (el.leadingPairs === null) {
+    frame.branchLeadingPairs = null
+  } else if (el.leadingPairs.length > 0 && frame.branchLeadingPairs !== null) {
+    if (frame.branchBridge === null) {
+      frame.branchLeadingPairs = null
+    } else {
+      for (const branch of frame.branchBridge) {
+        for (const pair of el.leadingPairs) {
+          if (frame.branchLeadingPairs.length >= MAX_LEADING_PAIRS) {
+            frame.branchLeadingPairs = null
+            break
+          }
+          frame.branchLeadingPairs.push({
+            prefix: branch.length ? [...branch, ...pair.prefix] : pair.prefix,
+            repeating: pair.repeating,
+          })
+        }
+        if (frame.branchLeadingPairs === null) break
+      }
     }
-    if (!el.nullable) frame.branchNullable = false
   }
-  if (el.nullable) {
+  if (!el.nullable) {
+    frame.branchBridge = concatBranches(frame.branchBridge, el.bridgeBranches)
+    frame.branchNullable = false
+  }
+  if (frame.lastRepeating && canBridge(frame.lastRepeating, el.bridgeBranches, el.nullable)) {
     frame.lastRepeating = unionCharSets(frame.lastRepeating, el.trailingRepeating)
   } else {
     frame.lastRepeating = el.trailingRepeating
   }
   return true
+}
+
+function atomElement(charset: CharSet, q: QuantifierInfo): PushedElement {
+  return {
+    leadingPairs: q.repeating ? [{ prefix: [], repeating: charset }] : [],
+    trailingRepeating: q.repeating ? charset : null,
+    bridgeBranches: q.nullable ? [[]] : [[charset]],
+    nullable: q.nullable,
+    atoms: charset,
+    quantified: q.quantified,
+  }
 }
 
 export type SafeRegexOptions = {
@@ -419,6 +520,7 @@ export type SafeRegexOptions = {
  * replacement syntax cannot express safely. The message never echoes the
  * pattern or the engine error text. */
 export function safeRegex(pattern: string, options?: SafeRegexOptions): boolean {
+  if (pattern.length > MAX_PATTERN_LENGTH) return false
   const ignoreCase = options?.ignoreCase === true
   const root = createFrame(false)
   const frames: RegexFrame[] = [root]
@@ -490,13 +592,7 @@ export function safeRegex(pattern: string, options?: SafeRegexOptions): boolean 
       const q = readQuantifier(pattern, next)
       if (q.invalid) return false
       if (q.optional && (++optionalCount > MAX_OPTIONAL_QUANTIFIERS || !multiplyPaths(current(), 2))) return false
-      const ok = pushElement(current(), {
-        leadingRepeating: q.repeating ? charset : null,
-        trailingRepeating: q.repeating ? charset : null,
-        nullable: q.nullable,
-        atoms: charset,
-        quantified: q.quantified,
-      })
+      const ok = pushElement(current(), atomElement(charset, q))
       if (!ok) return false
       at = q.next
       continue
@@ -508,19 +604,14 @@ export function safeRegex(pattern: string, options?: SafeRegexOptions): boolean 
       const q = readQuantifier(pattern, parsed.next)
       if (q.invalid) return false
       if (q.optional && (++optionalCount > MAX_OPTIONAL_QUANTIFIERS || !multiplyPaths(current(), 2))) return false
-      const ok = pushElement(current(), {
-        leadingRepeating: q.repeating ? parsed.charset : null,
-        trailingRepeating: q.repeating ? parsed.charset : null,
-        nullable: q.nullable,
-        atoms: parsed.charset,
-        quantified: q.quantified,
-      })
+      const ok = pushElement(current(), atomElement(parsed.charset, q))
       if (!ok) return false
       at = q.next
       continue
     }
 
     if (char === '(') {
+      if (frames.length >= MAX_GROUP_DEPTH) return false
       let next = at + 1
       let zeroWidth = false
       if (pattern[next] === '?') {
@@ -577,12 +668,16 @@ export function safeRegex(pattern: string, options?: SafeRegexOptions): boolean 
         continue
       }
       const groupAtoms = frame.allAtoms ?? ANY_SET
-      const leadingRepeating = q.repeating ? groupAtoms : frame.groupLeading
+      const leadingPairs: LeadingPair[] | null = q.repeating
+        ? [{ prefix: [], repeating: groupAtoms }]
+        : frame.groupLeadingPairs
       const trailingRepeating = q.repeating ? groupAtoms : frame.groupTrailing
+      const nullable = q.nullable || frame.groupNullable
       const ok = pushElement(parent, {
-        leadingRepeating,
+        leadingPairs,
         trailingRepeating,
-        nullable: q.nullable || frame.groupNullable,
+        bridgeBranches: nullable ? [[]] : frame.groupBridge,
+        nullable,
         atoms: groupAtoms,
         quantified: q.quantified || frame.hasQuantifier,
       })
@@ -598,7 +693,8 @@ export function safeRegex(pattern: string, options?: SafeRegexOptions): boolean 
       frame.alternation = true
       frame.branchPaths = 1
       frame.branchNullable = true
-      frame.branchLeadingRepeating = null
+      frame.branchBridge = [[]]
+      frame.branchLeadingPairs = []
       frame.lastRepeating = null
       at += 1
       continue
@@ -623,13 +719,7 @@ export function safeRegex(pattern: string, options?: SafeRegexOptions): boolean 
     const q = readQuantifier(pattern, at + step)
     if (q.invalid) return false
     if (q.optional && (++optionalCount > MAX_OPTIONAL_QUANTIFIERS || !multiplyPaths(current(), 2))) return false
-    const ok = pushElement(current(), {
-      leadingRepeating: q.repeating ? charset : null,
-      trailingRepeating: q.repeating ? charset : null,
-      nullable: q.nullable,
-      atoms: charset,
-      quantified: q.quantified,
-    })
+    const ok = pushElement(current(), atomElement(charset, q))
     if (!ok) return false
     at = q.next
   }

@@ -368,7 +368,7 @@ export function flattenEditableNetworks(
       ...(edge.c1 ? { c1: { x: edge.c1.x - box.x, y: edge.c1.y - box.y } } : {}),
       ...(edge.c2 ? { c2: { x: edge.c2.x - box.x, y: edge.c2.y - box.y } } : {}),
     }))),
-    fillRule: sources.length === 1 ? networks[0].fillRule : 'nonzero',
+    fillRule: networks.length > 0 && networks.every(net => net.fillRule === 'evenodd') ? 'evenodd' : 'nonzero',
     ...(networks.some(net => net.curveModes && Object.keys(net.curveModes).length)
       ? { curveModes: Object.assign({}, ...networks.map(net => net.curveModes)) } : {}),
     ...(networks.some(net => net.filledFaces)
@@ -383,8 +383,11 @@ export function flattenEditableNetworks(
   vector.strokes = bakeStrokesForTarget(doc, parent, parents, strokeDonor, strokeDonor.strokes, vector)
   // Bake ancestor group opacity above the flattened layer, anchored at top-most `front`.
   let effectiveOpacity = 1
-  for (let at: string | undefined = front.id; at && at !== parent && doc.nodes[at]; at = parents.get(at))
+  const seenAncestors = new Set<string>()
+  for (let at: string | undefined = front.id; at && at !== parent && doc.nodes[at] && !seenAncestors.has(at); at = parents.get(at)) {
+    seenAncestors.add(at)
     effectiveOpacity *= doc.nodes[at].opacity
+  }
   vector.opacity = effectiveOpacity
   vector.blend = named.blend
   vector.effects = cloneValue(named.effects)
@@ -435,10 +438,14 @@ export async function evaluateBooleanContainer(
   parents: ParentMap,
   runGeometry: GeometryRunner,
   parent?: string,
-  options: { skipLocked?: boolean } = {},
+  options: { skipLocked?: boolean; visited?: Set<string> } = {},
 ): Promise<BooleanEvaluationResult> {
   const parentOp = containerNode.booleanOperation
   if (!parentOp || !containerNode.children.length) return { rings: [], fillRule: 'evenodd' }
+  const visited = options.visited ?? new Set<string>()
+  if (visited.has(containerNode.id)) return { rings: [], fillRule: 'evenodd' }
+  visited.add(containerNode.id)
+  try {
   const maxSources = resourceLimits().maxShapeBuilderSources
   const skipLocked = options.skipLocked === true
   const leaf = (id: string): DesignNode | null => flattenOperandNode(doc, id, parents, parent)
@@ -458,20 +465,26 @@ export async function evaluateBooleanContainer(
   }
 
   const collectGroupLeaves = async (id: string): Promise<DesignNode[]> => {
+    if (visited.has(id)) return []
     const n = doc.nodes[id]
     if (!n || !n.visible || (skipLocked && n.locked) || n.kind === 'slice' || n.instance || n.component || n.componentSet) return []
     if (n.booleanOperation && n.children.length) {
-      const evaluated = await evaluateBooleanContainer(doc, n, parents, runGeometry, parent, options)
+      const evaluated = await evaluateBooleanContainer(doc, n, parents, runGeometry, parent, { ...options, visited })
       return evaluated.rings.length ? [contourVector(evaluated.rings, evaluated.fillRule)] : []
     }
     if ((n.kind === 'group' || n.kind === 'frame' || n.kind === 'section') && n.children.length) {
-      const parts: DesignNode[] = []
-      if ((n.kind === 'frame' || n.kind === 'section') && n.fills.some(fill => fill.visible && fill.opacity > 0)) {
-        const frameLeaf = leaf(id)
-        if (frameLeaf) parts.push(frameLeaf)
+      visited.add(id)
+      try {
+        const parts: DesignNode[] = []
+        if ((n.kind === 'frame' || n.kind === 'section') && n.fills.some(fill => fill.visible && fill.opacity > 0)) {
+          const frameLeaf = leaf(id)
+          if (frameLeaf) parts.push(frameLeaf)
+        }
+        for (const childId of n.children) parts.push(...await collectGroupLeaves(childId))
+        return parts
+      } finally {
+        visited.delete(id)
       }
-      for (const childId of n.children) parts.push(...await collectGroupLeaves(childId))
-      return parts
     }
     const built = leaf(id)
     return built ? [built] : []
@@ -479,12 +492,13 @@ export async function evaluateBooleanContainer(
 
   const entries: EvaluatedChild[] = []
   for (const childId of containerNode.children) {
+    if (visited.has(childId)) continue
     const child = doc.nodes[childId]
     if (!child || !child.visible || (skipLocked && child.locked) || child.kind === 'slice' || child.instance || child.component || child.componentSet) {
       continue
     }
     if (child.booleanOperation && child.children.length) {
-      const evaluated = await evaluateBooleanContainer(doc, child, parents, runGeometry, parent, options)
+      const evaluated = await evaluateBooleanContainer(doc, child, parents, runGeometry, parent, { ...options, visited })
       entries.push({
         rings: evaluated.rings,
         fillRule: evaluated.fillRule,
@@ -610,6 +624,9 @@ export async function evaluateBooleanContainer(
   const finalFillRule: 'nonzero' | 'evenodd' =
     !clippedAny && endedInNone && parentOp === 'compoundNonzero' ? 'nonzero' : 'evenodd'
   return { rings: accRings, fillRule: finalFillRule }
+  } finally {
+    visited.delete(containerNode.id)
+  }
 }
 
 /** Resolve each boolean with its own operation (including per-subpath
@@ -624,22 +641,29 @@ export async function flattenMixedOperands(
   options: { skipLocked?: boolean } = {},
 ): Promise<DesignNode[]> {
   const skipLocked = options.skipLocked === true
+  const visited = new Set<string>()
   const leaf = (id: string): DesignNode | null => flattenOperandNode(doc, id, parents, parent)
   const operands = async (id: string): Promise<DesignNode[]> => {
+    if (visited.has(id)) return []
     const n = doc.nodes[id]
     if (!n || !n.visible || (skipLocked && n.locked) || n.kind === 'slice' || n.instance || n.component || n.componentSet) return []
     if (n.booleanOperation && n.children.length) {
-      const evaluated = await evaluateBooleanContainer(doc, n, parents, runGeometry, parent, options)
+      const evaluated = await evaluateBooleanContainer(doc, n, parents, runGeometry, parent, { ...options, visited })
       return evaluated.rings.length ? [contourVector(evaluated.rings, evaluated.fillRule)] : []
     }
     if ((n.kind === 'group' || n.kind === 'frame' || n.kind === 'section') && n.children.length) {
-      const parts: DesignNode[] = []
-      if ((n.kind === 'frame' || n.kind === 'section') && n.fills.some(fill => fill.visible && fill.opacity > 0)) {
-        const frameLeaf = leaf(id)
-        if (frameLeaf) parts.push(frameLeaf)
+      visited.add(id)
+      try {
+        const parts: DesignNode[] = []
+        if ((n.kind === 'frame' || n.kind === 'section') && n.fills.some(fill => fill.visible && fill.opacity > 0)) {
+          const frameLeaf = leaf(id)
+          if (frameLeaf) parts.push(frameLeaf)
+        }
+        for (const child of n.children) parts.push(...await operands(child))
+        return parts
+      } finally {
+        visited.delete(id)
       }
-      for (const child of n.children) parts.push(...await operands(child))
-      return parts
     }
     const built = leaf(id)
     return built ? [built] : []

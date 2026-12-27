@@ -450,19 +450,49 @@ export function sketchCapabilityForId(id) {
   return undefined
 }
 
+const MAX_CUSTOM_ID_CAPABILITIES = 1024
+const customItemCapabilities = new WeakMap()
+const customIdCapabilities = new Map()
+
+function rememberCustomCapability(item, capability) {
+  customItemCapabilities.set(item, capability)
+  if (typeof item.id === 'string' && capability) {
+    if (customIdCapabilities.has(item.id)) customIdCapabilities.delete(item.id)
+    customIdCapabilities.set(item.id, capability)
+    if (customIdCapabilities.size > MAX_CUSTOM_ID_CAPABILITIES) {
+      const oldest = customIdCapabilities.keys().next().value
+      if (oldest !== undefined) customIdCapabilities.delete(oldest)
+    }
+  }
+}
+
 /** Stamps locale-independent capability IDs onto Sketch menu items before
  * localizeNativeMenu runs so Electron preserves them on MenuItem instances. */
 export function attachSketchMenuCapabilities(template) {
   let seq = 0
+  const visited = new Set()
   const visit = (items, parent) => {
-    for (const item of items ?? []) {
+    if (!Array.isArray(items) || visited.has(items)) return
+    visited.add(items)
+    for (const item of items) {
       if (!item || typeof item !== 'object' || item.type === 'separator') continue
       const path = parent ? `${parent} > ${item.label}` : String(item.label ?? '')
       if (Array.isArray(item.submenu)) {
         visit(item.submenu, path)
         continue
       }
-      if (item.id) continue
+      if (item.id) {
+        if (
+          item.id === 'sketch-edit-source' ||
+          item.id === 'sketch-rename-last-format' ||
+          sketchCapabilityForId(item.id)
+        ) {
+          continue
+        }
+        const capability = capabilityForTemplateItem(item, path)
+        rememberCustomCapability(item, capability ?? null)
+        continue
+      }
       const capability = capabilityForTemplateItem(item, path)
       if (capability) item.id = `${CAP_ID_PREFIX}${capability}:${++seq}`
     }
@@ -471,26 +501,42 @@ export function attachSketchMenuCapabilities(template) {
   return template
 }
 
-const menuIndexCache = new WeakMap()
+function resolveMenuItemCapability(item, path, isSubmenu) {
+  if (item.id === 'sketch-edit-source') {
+    return { item, capability: 'canEditSelection', respectLibraryEdit: true }
+  }
+  if (item.id === 'sketch-rename-last-format') {
+    return { item, capability: 'mutable', requireCurrentEnabled: true }
+  }
+  let capability
+  if (customItemCapabilities.has(item)) {
+    capability = customItemCapabilities.get(item) ?? undefined
+  } else if (typeof item.id === 'string') {
+    capability = sketchCapabilityForId(item.id) ?? customIdCapabilities.get(item.id)
+  }
+  if (!capability && !isSubmenu) {
+    capability = capabilityForTemplateItem(item, path)
+  }
+  return capability ? { item, capability } : null
+}
 
 function indexSketchCapabilityItems(menu) {
-  const cached = menuIndexCache.get(menu)
-  if (cached) return cached
   const entries = []
-  const visit = list => {
-    for (const item of list ?? []) {
-      if (!item || typeof item !== 'object') continue
-      if (item.id) {
-        const capability = sketchCapabilityForId(item.id)
-        if (capability) entries.push({ item, capability })
-        else if (item.id === 'sketch-edit-source') entries.push({ item, capability: 'canEditSelection', respectLibraryEdit: true })
-        else if (item.id === 'sketch-rename-last-format') entries.push({ item, capability: 'mutable', requireCurrentEnabled: true })
-      }
-      if (item.submenu) visit(item.submenu.items ?? item.submenu)
+  const visited = new Set()
+  const visit = (list, parent) => {
+    if (!list || visited.has(list)) return
+    visited.add(list)
+    for (const item of list) {
+      if (!item || typeof item !== 'object' || item.type === 'separator') continue
+      const path = parent ? `${parent} > ${item.label}` : String(item.label ?? '')
+      const sub = item.submenu?.items ?? item.submenu
+      const isSubmenu = Array.isArray(sub)
+      const entry = resolveMenuItemCapability(item, path, isSubmenu)
+      if (entry) entries.push(entry)
+      if (isSubmenu) visit(sub, path)
     }
   }
-  visit(menu.items ?? menu)
-  menuIndexCache.set(menu, entries)
+  visit(menu.items ?? menu, '')
   return entries
 }
 
