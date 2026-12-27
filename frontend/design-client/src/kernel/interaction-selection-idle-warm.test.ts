@@ -182,6 +182,27 @@ test('Windows magnified text leaves the worker available for the next input', as
   } finally { vi.unstubAllGlobals() }
 })
 
+test.each([['win32', false, false], ['win32', true, true], ['darwin', false, true]] as const)(
+  'only Windows Sketch backdrop releases bypass the terminal preview (%s, %s)', async (host, figmaBoardPreview, terminal) => {
+    installDesktopBridge(host)
+    try {
+      const f = fixture('vector', { zoom: 1.35, dpr: 1.5 })
+      f.leaf.effects = [effect('background-blur')]
+      f.prepare(f.document, { ...f.props, active: true, figmaBoardPreview })
+      const job = transport.jobs[0]
+      job.resolve({ gpuTile: 919, residentInteraction: true })
+      await f.flush()
+      expect(f.owner.ready).toBe(true)
+      const transform: typeof f.leaf.transform = [1, 0, 0, 1, 92, 90]
+      const committed = { ...f.document, nodes: { ...f.document.nodes, [f.leaf.id]: { ...f.leaf, transform } } }
+      expect(f.move()).not.toBeNull()
+      const before = transport.poses.length
+      f.owner.control.end(committed)
+      expect(transport.poses.length - before).toBe(terminal ? 1 : 0)
+      expect(transport.jobs).toHaveLength(1)
+    } finally { vi.unstubAllGlobals() }
+  })
+
 test.each([
   [false, 4, 'background-blur', 0], [false, 1, 'background-blur', 0],
   [false, 1.34801136363636, 'background-blur', 0], [true, 1, 'background-blur', 1],

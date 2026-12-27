@@ -689,8 +689,13 @@ export class InteractionRenderer {
         if (offsets) r.offsets = offsets
         const interruptedBitmapMove = !!offsets && !r.affine && this.overviewImagePose(r) &&
           (this.inlineDisabled || this.liveRunning || !!this.livePending)
-        const opticalRelease = !!offsets && this.endedMove && this.usesCanonicalOpticalRelease(r)
-        const retainOpticalPose = opticalRelease && import.meta.env.VITE_DESIGN_CANONICAL_TILE_POSE_SOURCE !== '0' &&
+        // A live pose can use a different filter window from the canvas. A
+        // terminal move or rotation must use the same tile lattice as undo.
+        const backdrop = this.props?.figmaBoardPreview === false && this.profile === 'analytic' &&
+          r.plan.ids.length === 1 && desktopBridge()?.platform === 'win32' &&
+          projectedNode(r.plan.document, r.plan.ids[0])?.effects.some(fx => fx.visible && fx.kind === 'background-blur')
+        const opticalRelease = backdrop || !!offsets && this.endedMove && this.usesCanonicalOpticalRelease(r)
+        const retainOpticalPose = opticalRelease && !backdrop && import.meta.env.VITE_DESIGN_CANONICAL_TILE_POSE_SOURCE !== '0' &&
           import.meta.env.VITE_DESIGN_CANONICAL_TILE_SCISSOR !== '0'
         if((!opticalRelease||retainOpticalPose)&&!interruptedBitmapMove&&(!r.containedForeground||exactInnerShadowGesture(r))&&r.live&&r.active&&(offsets||affine)&&r.workerPoses&&this.sharedClient&&!this.liveRunning&&!this.livePending&&r.tiles[0]?.gpuTile){
           // Finish the gesture through the already compiled pose session.
