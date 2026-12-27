@@ -1,0 +1,40 @@
+name: 商业授权与付费服务 / Commercial licensing and services
+description: 咨询授权、适配、定制开发或技术支持 / Discuss licensing, development, or paid support.
+title: "[商务 / Commercial] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **公开咨询 / Public inquiry**
+
+        请只填写可公开的信息。请勿上传保密设计稿、源代码、密钥、客户资料或个人联系方式。
+
+        Share only public information. Please omit confidential designs, source code, credentials, customer data, and personal contact details.
+
+        普通问题可直接[报告 Bug](https://github.com/luckyzifan/futureox-design-editor/issues/new?template=bug_report.yml) 或[提交功能建议](https://github.com/luckyzifan/futureox-design-editor/issues/new?template=feature_request.yml)。
+
+        You can also [report a bug](https://github.com/luckyzifan/futureox-design-editor/issues/new?template=bug_report.yml) or [suggest a feature](https://github.com/luckyzifan/futureox-design-editor/issues/new?template=feature_request.yml) without requesting paid support.
+  - type: dropdown
+    id: services
+    attributes:
+      label: 需求类型（可多选） / Services requested
+      multiple: true
+      options:
+        - 闭源集成或其他商业授权 / Closed-source integration or alternative licensing
+        - 私有化或内网部署协助 / Private or on-premises deployment support
+        - 设计文件兼容适配与迁移 / Design file compatibility and migration
+        - 功能定制 / Custom feature development
+        - 插件、API 或业务系统集成 / Plugin, API, or business system integration
+        - AI 与 MCP 工作流开发 / AI and MCP automation
+        - 优先修复 Bug / Priority bug fixes
+        - 团队培训 / Team training
+        - 其他 / Other
+    validations:
+      required: true
+  - type: textarea
+    id: request
+    attributes:
+      label: 使用场景与预期结果 / Use case and desired outcome
+      description: 请简述需求。已有公开 Issue 可直接填写编号。 / Briefly describe your needs or reference an existing public issue.
+    validations:
+      required: true

@@ -24,7 +24,8 @@
   <a href="#quick-start">Quick start</a> ·
   <a href="docs/README.md">Docs</a> ·
   <a href="docs/ROADMAP.md">Roadmap</a> ·
-  <a href="CONTRIBUTING.md">Contribute</a>
+  <a href="CONTRIBUTING.md">Contribute</a> ·
+  <a href="#commercial-licensing-and-services">Commercial services</a>
 </p>
 
 <p align="center">
@@ -189,6 +190,14 @@ A useful change can be small: a reproduction, a clearer sentence, a translation,
 - **Ready to change the code?** Read [CONTRIBUTING.md](CONTRIBUTING.md), keep the diff focused, and open a [pull request](https://github.com/luckyzifan/futureox-design-editor/pulls).
 
 Talk through a large feature or an architecture change in an issue first. Rendering work follows [AGENTS.md](AGENTS.md) and the [rendering skill](.agents/skills/futureox-rendering-first/SKILL.md). Real interaction problems come before new art tools.
+
+## Commercial licensing and services
+
+You can use Futureox Design commercially under [AGPL-3.0-only](LICENSE). If you need different terms for a closed-source integration or private deployment, contact us through [GitHub Issues](https://github.com/luckyzifan/futureox-design-editor/issues/new?template=commercial_support.yml) to discuss licensing options.
+
+We also offer paid help with on-premises deployment, design file compatibility and migration, custom features, plugin and API integration, AI and MCP workflows, priority bug fixes, and team training.
+
+Issues are public. Please describe your goals without sharing confidential designs, source code, credentials, or customer data.
 
 ## Contributors
 
