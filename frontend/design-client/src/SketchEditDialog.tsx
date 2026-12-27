@@ -9,6 +9,21 @@ import type { SketchSessionBridge } from './desktop'
 import { SketchEditSession } from './sketch-edit-session'
 import { modalKeyDown, useModalEscape, primaryBackdropPress, useModalOwnership } from './modal-keyboard'
 import { sketchLayerOption, sketchPageOption, sketchSessionLine, useProfessionalDialogText } from './professional-dialog-messages'
+
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0
+      if (next < 0xdc00 || next > 0xdfff) return true
+      i++
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true
+    }
+  }
+  return false
+}
+
 export function SketchEditDialog({ bridge, onClose }: { bridge: SketchSessionBridge; onClose: () => void }) {
   const { locale, tr } = useProfessionalDialogText()
   const [controller] = useState(() => new SketchEditSession(bridge))
@@ -18,6 +33,21 @@ export function SketchEditDialog({ bridge, onClose }: { bridge: SketchSessionBri
   const close = async () => { if (await controller.close()) onClose() }
   useModalEscape(true, () => { if (!state.pending) void close() })
   const s = state.session, blocked = state.pending || state.uncertain
+  const selectedValid = !!(s && selected && s.layers.some(layer => layer.id === selected))
+  const effectiveSelected = selectedValid ? selected : ''
+  const pageIdValid = !!(s && pageId && s.layers.some(layer => layer.depth === 0 && layer.id === pageId))
+  const effectivePageId = pageIdValid ? pageId : ''
+  useEffect(() => {
+    if (selected && !selectedValid) {
+      setSelected('')
+      setName('')
+    }
+  }, [selected, selectedValid])
+  useEffect(() => {
+    if (pageId && !pageIdValid) {
+      setPageId('')
+    }
+  }, [pageId, pageIdValid])
   const offset = s?.layerOffset ?? 0
   const total = s?.layerCount ?? 0
   const [layerDraft, setLayerDraft] = useState<string>()
@@ -33,7 +63,9 @@ export function SketchEditDialog({ bridge, onClose }: { bridge: SketchSessionBri
     setPageId('')
     void controller.refresh(start)
   }
-  const en = locale === 'en'
+  const en = typeof locale === 'string' && locale.toLowerCase().startsWith('en')
+  const normalizedLocale = en ? 'en' : locale
+  const invalidName = !name.trim() || name.length > 200 || /[\u0000-\u001f\u007f-\u009f]/u.test(name) || hasLoneSurrogate(name)
   return <div className="modal-backdrop" data-desktop-dialog="true" onPointerDown={event => primaryBackdropPress(event, () => { if (!state.pending) void close() })}>
     <section ref={dialog} className="remote-modal dialog-structured sketch-preview-dialog sketch-edit-workspace" role="dialog" aria-modal="true" aria-labelledby="sketch-edit-title" tabIndex={-1}
       onKeyDown={event => modalKeyDown(event, () => { if (!state.pending) void close() })}>
@@ -66,13 +98,13 @@ export function SketchEditDialog({ bridge, onClose }: { bridge: SketchSessionBri
                   <span>{tr('原生页 / 图层')}</span>
                   <AppSelect
                     ariaLabel={tr('原生页 / 图层')}
-                    value={selected}
+                    value={effectiveSelected}
                     disabled={blocked}
                     options={[
                       { value: '', label: tr('请选择') },
                       ...s.layers.map(layer => ({
                         value: layer.id,
-                        label: sketchLayerOption(layer.depth, layer.name, layer.id, locale),
+                        label: sketchLayerOption(layer.depth, layer.name, layer.id, normalizedLocale),
                       })),
                     ]}
                     onChange={next => { setSelected(next); setName('') }}
@@ -102,16 +134,16 @@ export function SketchEditDialog({ bridge, onClose }: { bridge: SketchSessionBri
                 <div className="dialog-row">
                   <label className="dialog-field" style={{ flex: 1 }}>
                     <span>{tr('新名称')}</span>
-                    <input value={name} disabled={blocked || !selected} maxLength={200} placeholder={tr('输入新名称，不会自动截断原名')} onChange={e => setName(e.target.value)} />
+                    <input value={name} disabled={blocked || !effectiveSelected} maxLength={200} placeholder={tr('输入新名称，不会自动截断原名')} onChange={e => setName(e.target.value)} />
                     <small className="dialog-status-note">{en ? 'Up to 200 UTF-16 code units; no control characters.' : '最多 200 个 UTF-16 单元；不支持控制字符。'}</small>
                   </label>
-                  <button type="button" className="dialog-btn" style={{ alignSelf: 'flex-end' }} disabled={blocked || !selected || !name.trim() || name.length > 200 || /[\u0000-\u001f\u007f-\u009f]/u.test(name)} onClick={() => void controller.rename(selected, name)}>{tr('重命名')}</button>
+                  <button type="button" className="dialog-btn" style={{ alignSelf: 'flex-end' }} disabled={blocked || !effectiveSelected || invalidName} onClick={() => { if (!blocked && effectiveSelected && !invalidName) void controller.rename(effectiveSelected, name) }}>{tr('重命名')}</button>
                 </div>
               </div>
               {!s.sourceBacked && <>
-              <SketchFrameEditor bridge={bridge} session={s} controller={controller} selected={selected} blocked={blocked} />
-              <SketchLegacyResizeEditor key={`legacy:${JSON.stringify([s.owner, s.revision, selected])}`} controller={controller} selected={selected} blocked={blocked} />
-              <SketchTextOverrideEditor bridge={bridge} session={s} key={`text:${JSON.stringify([s.owner, s.revision, selected])}`} controller={controller} selected={selected} blocked={blocked} />
+              <SketchFrameEditor bridge={bridge} session={s} controller={controller} selected={effectiveSelected} blocked={blocked} />
+              <SketchLegacyResizeEditor key={`legacy:${JSON.stringify([s.owner, s.revision, effectiveSelected])}`} controller={controller} selected={effectiveSelected} blocked={blocked} />
+              <SketchTextOverrideEditor bridge={bridge} session={s} key={`text:${JSON.stringify([s.owner, s.revision, effectiveSelected])}`} controller={controller} selected={effectiveSelected} blocked={blocked} />
               </>}
             </div>
             <div className="sketch-edit-stage">
@@ -125,20 +157,20 @@ export function SketchEditDialog({ bridge, onClose }: { bridge: SketchSessionBri
                     <span>{tr('会话预览页面')}</span>
                     <AppSelect
                       ariaLabel={tr('会话预览页面')}
-                      value={pageId}
-                      disabled={state.pending}
+                      value={effectivePageId}
+                      disabled={blocked}
                       options={[
                         { value: '', label: tr('选择页面') },
                         ...s.layers.filter(layer => layer.depth === 0).map(page => ({
                           value: page.id,
-                          label: sketchPageOption(page.name, page.id, locale),
+                          label: sketchPageOption(page.name, page.id, normalizedLocale),
                         })),
                       ]}
                       onChange={setPageId}
                     />
                   </label>
                 </div>
-                <SketchSessionPreview bridge={bridge} session={s} pageId={pageId} />
+                <SketchSessionPreview bridge={bridge} session={s} pageId={effectivePageId} />
               </div>
               )}
             </div>
@@ -148,8 +180,8 @@ export function SketchEditDialog({ bridge, onClose }: { bridge: SketchSessionBri
           <summary>{tr('会话与限制说明')}</summary>
           <div className="dialog-details-body">
             {s && <>
-              <p>{sketchSessionLine(state.displayName, s.revision, s.dirty ? '有未保存或待核实修改' : s.persistence === 'native-file-saved' ? '已另存为原生文件' : '源文件尚未修改', s.undoCount, s.redoCount, locale)}</p>
-              <p>{tr('内核')} {s.owner.kernel_id} / {s.owner.document_schema} · {locale === 'en' ? 'epoch' : '会话轮次'} {s.owner.session_epoch}</p>
+              <p>{sketchSessionLine(state.displayName, s.revision, s.dirty ? '有未保存或待核实修改' : s.persistence === 'native-file-saved' ? '已另存为原生文件' : '源文件尚未修改', s.undoCount, s.redoCount, normalizedLocale)}</p>
+              <p>{tr('内核')} {s.owner.kernel_id} / {s.owner.document_schema} · {en ? 'epoch' : '会话轮次'} {s.owner.session_epoch}</p>
               <p>{tr('只读快照来自当前未保存会话，按修订更新；不支持的原生内容明确拒绝预览。')}</p>
             </>}
             <p>{tr('现有 Futureox Design 画布及保存目标保持不变。')}</p>
@@ -157,7 +189,7 @@ export function SketchEditDialog({ bridge, onClose }: { bridge: SketchSessionBri
         </details>
       </div>
       <footer className="dialog-footer">
-        <span className="dialog-status-note">{s ? sketchSessionLine(state.displayName, s.revision, s.dirty ? '有未保存或待核实修改' : s.persistence === 'native-file-saved' ? '已另存为原生文件' : '源文件尚未修改', s.undoCount, s.redoCount, locale) : tr('现有 Futureox Design 画布及保存目标保持不变。')}</span>
+        <span className="dialog-status-note">{s ? sketchSessionLine(state.displayName, s.revision, s.dirty ? '有未保存或待核实修改' : s.persistence === 'native-file-saved' ? '已另存为原生文件' : '源文件尚未修改', s.undoCount, s.redoCount, normalizedLocale) : tr('现有 Futureox Design 画布及保存目标保持不变。')}</span>
         <div className="dialog-footer-end">
           <button type="button" disabled={state.pending} onClick={() => void close()}>{tr('关闭 Sketch 会话（有修改时确认放弃）')}</button>
         </div>

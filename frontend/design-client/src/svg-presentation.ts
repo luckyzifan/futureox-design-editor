@@ -1,3 +1,4 @@
+import { localizedRuntimeError } from './runtime-error-i18n.ts'
 import { svgFraction } from './svg-values.ts'
 
 type SvgAttributes = {
@@ -66,10 +67,102 @@ function isValidRenderingHint(prop: string, value: string): boolean {
   return renderingHintValues.get(prop)?.has(lower) ?? false
 }
 const LOCAL_URL_OR_NONE_PROPS = new Set(['clip-path', 'mask', 'filter', 'marker', 'marker-start', 'marker-mid', 'marker-end'])
+const LOCAL_SVG_URL_RE = /^url\(\s*(?:#[^\s)'"]+|'#[^\s'\r\n]+'|"#[^\s"\r\n]+")\s*\)$/i
 const MAX_SVG_STYLE_BYTES = 256 * 1024
 const MAX_SVG_STYLE_RULES = 2048
 const MAX_SELECTOR_CHAIN = 8
 const SIMPLE_SELECTOR_TOKEN = /(?:^[A-Za-z][A-Za-z0-9_-]*|[.#][A-Za-z_-][A-Za-z0-9_-]*)/g
+const utf8Encoder = new TextEncoder()
+
+function utf8ByteCount(text: string): number {
+  return utf8Encoder.encode(text).byteLength
+}
+
+function stripCssComments(source: string): string {
+  let out = ''
+  let i = 0
+  let quote: '"' | "'" | null = null
+  while (i < source.length) {
+    const ch = source[i]
+    if (quote) {
+      out += ch
+      if (ch === '\\' && i + 1 < source.length) {
+        out += source[i + 1]
+        i += 2
+        continue
+      }
+      if (ch === quote) quote = null
+      i++
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      out += ch
+      i++
+      continue
+    }
+    if (ch === '/' && source[i + 1] === '*') {
+      const end = source.indexOf('*/', i + 2)
+      out += ' '
+      if (end < 0) break
+      i = end + 2
+      continue
+    }
+    out += ch
+    i++
+  }
+  return out
+}
+
+function splitCssDeclarations(source: string): string[] {
+  const cleaned = stripCssComments(source)
+  const parts: string[] = []
+  let start = 0
+  let quote: '"' | "'" | null = null
+  let parenDepth = 0
+  for (let i = 0; i < cleaned.length; i++) {
+    const ch = cleaned[i]
+    if (quote) {
+      if (ch === '\\' && i + 1 < cleaned.length) {
+        i++
+        continue
+      }
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      continue
+    }
+    if (ch === '(') {
+      parenDepth++
+      continue
+    }
+    if (ch === ')' && parenDepth > 0) {
+      parenDepth--
+      continue
+    }
+    if (ch === ';' && parenDepth === 0) {
+      parts.push(cleaned.slice(start, i))
+      start = i + 1
+    }
+  }
+  parts.push(cleaned.slice(start))
+  return parts
+}
+
+function hasUnsupportedCssUrl(css: string): boolean {
+  const urlStart = /\burl\s*\(/gi
+  let match: RegExpExecArray | null
+  while ((match = urlStart.exec(css)) !== null) {
+    const close = css.indexOf(')', urlStart.lastIndex)
+    if (close < 0) return true
+    const full = css.slice(match.index, close + 1)
+    if (!LOCAL_SVG_URL_RE.test(full)) return true
+    urlStart.lastIndex = close + 1
+  }
+  return false
+}
 
 export function createSvgStylesheet(): SvgStylesheet {
   return { rules: [], byTag: new Map(), byClass: new Map(), byId: new Map(), totalBytes: 0, totalRules: 0 }
@@ -193,54 +286,57 @@ function matchesAncestorChain(element: SvgAttributes, ancestors: readonly SvgAnc
 
 function validateStylesheetDeclaration(prop: string, value: string): void {
   if (!allowedStylesheetProperties.has(prop) || !value) {
-    throw new Error(`SVG style 属性 ${prop} 暂不支持无损导入；请在 Illustrator 中选择「样式：表现属性」重新导出`)
+    throw localizedRuntimeError(`SVG style 属性 ${prop} 暂不支持无损导入；请改用表现属性重新导出 SVG`)
   }
   const lower = value.trim().toLowerCase()
   if (prop === 'isolation' && lower !== 'auto' && lower !== 'isolate' && lower !== 'inherit') {
-    throw new Error(`SVG style 属性 ${prop} 值不受支持；请在 Illustrator 中选择「样式：表现属性」重新导出`)
+    throw localizedRuntimeError(`SVG style 属性 ${prop} 值不受支持；请改用表现属性重新导出 SVG`)
   }
   if (prop === 'mask-type' && lower !== 'alpha' && lower !== 'luminance' && lower !== 'inherit') {
-    throw new Error(`SVG style 属性 ${prop} 值不受支持；请在 Illustrator 中选择「样式：表现属性」重新导出`)
+    throw localizedRuntimeError(`SVG style 属性 ${prop} 值不受支持；请改用表现属性重新导出 SVG`)
   }
-  if (LOCAL_URL_OR_NONE_PROPS.has(prop) && lower !== 'none' && lower !== 'inherit' && !/^url\(#[^\s)]+\)$/i.test(value.trim())) {
-    throw new Error(`SVG style 属性 ${prop} 仅支持本地引用或 none；请在 Illustrator 中选择「样式：表现属性」重新导出`)
+  if (LOCAL_URL_OR_NONE_PROPS.has(prop) && lower !== 'none' && lower !== 'inherit' && !LOCAL_SVG_URL_RE.test(value.trim())) {
+    throw localizedRuntimeError(`SVG style 属性 ${prop} 仅支持本地引用或 none；请改用表现属性重新导出 SVG`)
   }
   if (prop === 'white-space' && !['normal', 'pre', 'nowrap', 'pre-wrap', 'pre-line', 'inherit'].includes(lower)) {
-    throw new Error(`SVG style 属性 ${prop} 值不受支持；请在 Illustrator 中选择「样式：表现属性」重新导出`)
+    throw localizedRuntimeError(`SVG style 属性 ${prop} 值不受支持；请改用表现属性重新导出 SVG`)
   }
   if (prop === 'overflow' && !['visible', 'hidden', 'scroll', 'auto', 'inherit'].includes(lower)) {
-    throw new Error(`SVG style 属性 ${prop} 值不受支持；请在 Illustrator 中选择「样式：表现属性」重新导出`)
+    throw localizedRuntimeError(`SVG style 属性 ${prop} 值不受支持；请改用表现属性重新导出 SVG`)
   }
   if (prop === 'vector-effect' && !['none', 'non-scaling-stroke', 'inherit'].includes(lower)) {
-    throw new Error(`SVG style 属性 ${prop} 值不受支持；请在 Illustrator 中选择「样式：表现属性」重新导出`)
+    throw localizedRuntimeError(`SVG style 属性 ${prop} 值不受支持；请改用表现属性重新导出 SVG`)
   }
   if (prop === 'paint-order' && lower !== 'normal' && lower !== 'inherit') {
     const tokens = lower.split(/\s+/).filter(Boolean)
     const validTokens = new Set(['fill', 'stroke', 'markers'])
     if (!tokens.length || tokens.length > 3 || new Set(tokens).size !== tokens.length || tokens.some(t => !validTokens.has(t))) {
-      throw new Error(`SVG style 属性 ${prop} 值不受支持；请在 Illustrator 中选择「样式：表现属性」重新导出`)
+      throw localizedRuntimeError(`SVG style 属性 ${prop} 值不受支持；请改用表现属性重新导出 SVG`)
     }
   }
 }
 
-/** Parse a bounded Illustrator/web SVG `<style>` stylesheet supporting class,
- * tag, ID, and simple compound selectors (`.cls-1`, `rect`, `#hero`, `path.cls-1`).
- * Rejects empty sheets, universal/combinator selectors, at-rules, `!important`,
- * external URLs, and non-allowlisted properties fail-closed. */
+/** Parse a bounded SVG `<style>` stylesheet supporting class, tag, ID, and
+ * simple compound/descendant selectors (`.cls-1`, `rect`, `#hero`, `path.cls-1`).
+ * Rejects universal/sibling/pseudo selectors, at-rules, `!important`, external
+ * URLs, and non-allowlisted properties fail-closed without mutating `target`. */
 export function parseSvgStylesheet(css: string, target: SvgStylesheet = createSvgStylesheet(), ignoredHints?: Set<string>): SvgStylesheet {
-  target.totalBytes += css.length
-  if (target.totalBytes > MAX_SVG_STYLE_BYTES) {
-    throw new Error('SVG style 样式表超过 256 KiB 上限；请在 Illustrator 中以「表现属性」重新导出')
+  const nextTotalBytes = target.totalBytes + utf8ByteCount(css)
+  if (nextTotalBytes > MAX_SVG_STYLE_BYTES) {
+    throw localizedRuntimeError('SVG style 样式表超过 256 KiB 上限；请改用表现属性重新导出 SVG')
   }
-  const stripped = css.replace(/\/\*[\s\S]*?\*\//g, '').trim()
+  const stripped = stripCssComments(css).trim()
   if (!stripped) {
+    target.totalBytes = nextTotalBytes
     return target
   }
-  if (/@|!important\b|expression\s*\(|url\s*\(\s*['"]?(?!#)/i.test(stripped)) {
-    throw new Error('SVG style 包含暂不支持的 CSS 规则或外部引用；请在 Illustrator 中选择「样式：表现属性」重新导出')
+  if (/@|!important\b|expression\s*\(/i.test(stripped) || hasUnsupportedCssUrl(stripped)) {
+    throw localizedRuntimeError('SVG style 包含暂不支持的 CSS 规则或外部引用；请改用表现属性重新导出 SVG')
   }
   let cursor = 0
-  let addedRules = 0
+  let nextTotalRules = target.totalRules
+  const pendingRules: SvgStyleRule[] = []
+  const pendingHints = ignoredHints ? new Set<string>() : undefined
   const ruleRe = /([^{}]+)\{([^{}]*)\}/gy
   while (cursor < stripped.length) {
     while (cursor < stripped.length && /\s/.test(stripped[cursor])) cursor++
@@ -248,61 +344,67 @@ export function parseSvgStylesheet(css: string, target: SvgStylesheet = createSv
     ruleRe.lastIndex = cursor
     const match = ruleRe.exec(stripped)
     if (!match) {
-      throw new Error('SVG style 语法不受支持；请在 Illustrator 中选择「样式：表现属性」重新导出')
-    }
-    if (++target.totalRules > MAX_SVG_STYLE_RULES) {
-      throw new Error('SVG style 规则数量超过 2048 上限；请在 Illustrator 中选择「样式：表现属性」重新导出')
+      throw localizedRuntimeError('SVG style 语法不受支持；请改用表现属性重新导出 SVG')
     }
     cursor = ruleRe.lastIndex
     const rawSelectors = match[1].split(',').map(s => s.trim()).filter(Boolean)
     const parsedSelectors = rawSelectors.map(parseSelectorChain)
     if (!rawSelectors.length || parsedSelectors.some(sel => sel === null)) {
-      throw new Error('SVG style 仅支持简单标签、类、ID 及后代选择器（如 rect、.cls-1、#hero、svg path）；请在 Illustrator 中选择「样式：表现属性」重新导出')
+      throw localizedRuntimeError('SVG style 仅支持简单标签、类、ID 及后代选择器（如 rect、.cls-1、#hero、svg path）；请改用表现属性重新导出 SVG')
     }
     const decls: SvgStyle = {}
-    for (const part of match[2].split(';')) {
+    for (const part of splitCssDeclarations(match[2])) {
       const trimmed = part.trim()
       if (!trimmed) continue
       const colon = trimmed.indexOf(':')
       if (colon <= 0) {
-        throw new Error('SVG style 声明语法无效；请在 Illustrator 中选择「样式：表现属性」重新导出')
+        throw localizedRuntimeError('SVG style 声明语法无效；请改用表现属性重新导出 SVG')
       }
       const prop = trimmed.slice(0, colon).trim().toLowerCase()
       const value = trimmed.slice(colon + 1).trim()
-      if (ignoredHints && isValidRenderingHint(prop, value)) { ignoredHints.add(prop); continue }
+      if (pendingHints && isValidRenderingHint(prop, value)) { pendingHints.add(prop); continue }
       validateStylesheetDeclaration(prop, value)
       decls[prop] = value
     }
     for (const parsed of parsedSelectors as Array<{ subject: SvgSimpleSelector; ancestors: SvgAncestorStep[]; specificity: number }>) {
-      const rule: SvgStyleRule = {
+      if (++nextTotalRules > MAX_SVG_STYLE_RULES) {
+        throw localizedRuntimeError('SVG style 规则数量超过 2048 上限；请改用表现属性重新导出 SVG')
+      }
+      pendingRules.push({
         tag: parsed.subject.tag,
         id: parsed.subject.id,
         classes: parsed.subject.classes,
         ...(parsed.ancestors.length ? { ancestors: parsed.ancestors } : {}),
         specificity: parsed.specificity,
-        order: target.rules.length,
+        order: target.rules.length + pendingRules.length,
         declarations: decls,
-      }
-      target.rules.push(rule)
-      addedRules++
-      if (rule.id !== undefined) {
-        const list = target.byId.get(rule.id)
-        if (list) list.push(rule)
-        else target.byId.set(rule.id, [rule])
-      } else if (rule.classes.length > 0) {
-        const key = rule.classes[0]
-        const list = target.byClass.get(key)
-        if (list) list.push(rule)
-        else target.byClass.set(key, [rule])
-      } else if (rule.tag !== undefined) {
-        const list = target.byTag.get(rule.tag)
-        if (list) list.push(rule)
-        else target.byTag.set(rule.tag, [rule])
-      }
+      })
     }
   }
-  if (!addedRules) {
-    throw new Error('SVG style 未包含可应用的样式规则；请在 Illustrator 中选择「样式：表现属性」重新导出')
+  if (!pendingRules.length) {
+    throw localizedRuntimeError('SVG style 未包含可应用的样式规则；请改用表现属性重新导出 SVG')
+  }
+  target.totalBytes = nextTotalBytes
+  target.totalRules = nextTotalRules
+  for (const rule of pendingRules) {
+    target.rules.push(rule)
+    if (rule.id !== undefined) {
+      const list = target.byId.get(rule.id)
+      if (list) list.push(rule)
+      else target.byId.set(rule.id, [rule])
+    } else if (rule.classes.length > 0) {
+      const key = rule.classes[0]
+      const list = target.byClass.get(key)
+      if (list) list.push(rule)
+      else target.byClass.set(key, [rule])
+    } else if (rule.tag !== undefined) {
+      const list = target.byTag.get(rule.tag)
+      if (list) list.push(rule)
+      else target.byTag.set(rule.tag, [rule])
+    }
+  }
+  if (ignoredHints && pendingHints) {
+    for (const hint of pendingHints) ignoredHints.add(hint)
   }
   return target
 }
@@ -354,18 +456,60 @@ function resolveStylesheetProps(
   return resolved
 }
 
+function parseInlineStyle(raw: string): SvgStyle {
+  const inline: SvgStyle = {}
+  const important = new Set<string>()
+  for (const declaration of splitCssDeclarations(raw)) {
+    const at = declaration.indexOf(':')
+    if (at <= 0) continue
+    const prop = declaration.slice(0, at).trim().toLowerCase()
+    if (!prop) continue
+    const rawValue = declaration.slice(at + 1).trim()
+    const isImportant = /\s*!\s*important\s*$/i.test(rawValue)
+    const value = isImportant ? rawValue.replace(/\s*!\s*important\s*$/i, '').trim() : rawValue
+    if (!value) continue
+    if (!isImportant && important.has(prop)) continue
+    if (isImportant) important.add(prop)
+    inline[prop] = value
+  }
+  return inline
+}
+
+function resolveInheritedCompositingProp(
+  element: SvgAttributes,
+  prop: 'display' | 'mix-blend-mode',
+  ownValue: string,
+  inherited: SvgStyle,
+  classStyles: SvgStylesheet | ReadonlyMap<string, SvgStyle> | undefined,
+  explicitParent?: string,
+): string {
+  if (ownValue !== 'inherit') return ownValue
+  const normalizedExplicit = explicitParent?.trim().toLowerCase()
+  if (normalizedExplicit && normalizedExplicit !== 'inherit') return normalizedExplicit
+  const fromInherited = inherited[prop]?.trim().toLowerCase()
+  if (fromInherited && fromInherited !== 'inherit') return fromInherited
+  let cur: SvgAttributes | null | undefined = element.parentElement
+  let steps = 0
+  while (cur && ++steps <= 64) {
+    const parentInline = parseInlineStyle(cur.getAttribute('style') || '')
+    const parentSheet = resolveStylesheetProps(cur, classStyles)
+    const candidate = (parentInline[prop] || parentSheet[prop] || cur.getAttribute(prop) || '').trim().toLowerCase()
+    if (candidate && candidate !== 'inherit') return candidate
+    cur = cur.parentElement
+  }
+  return ''
+}
+
 /** Presentation attributes inherit; opacity/display belong to one compositing node. */
 export function svgPresentation(
   element: SvgAttributes,
   inherited: SvgStyle = {},
   classStyles?: SvgStylesheet | ReadonlyMap<string, SvgStyle>,
   parentOpacity = 1,
+  parentDisplay?: string,
+  parentMixBlendMode?: string,
 ) {
-  const inline = Object.fromEntries((element.getAttribute('style') || '').split(';').flatMap(declaration => {
-    const at = declaration.indexOf(':')
-    if (at < 0) return []
-    return [[declaration.slice(0, at).trim().toLowerCase(), declaration.slice(at + 1).trim()]]
-  }))
+  const inline = parseInlineStyle(element.getAttribute('style') || '')
   const fromStylesheet = resolveStylesheetProps(element, classStyles)
   const style = { ...inherited }
   for (const property of inheritedProperties) {
@@ -378,13 +522,15 @@ export function svgPresentation(
     : rawOpacity.toLowerCase() === 'inherit'
       ? parentOpacity
       : svgFraction(rawOpacity, 'opacity')
+  const rawDisplay = (inline.display || fromStylesheet.display || element.getAttribute('display') || '').trim().toLowerCase()
+  const rawMixBlendMode = (inline['mix-blend-mode'] || fromStylesheet['mix-blend-mode'] || element.getAttribute('mix-blend-mode') || '').trim().toLowerCase()
   return {
     style,
     inline,
     fromStylesheet,
     opacity,
-    display: (inline.display || fromStylesheet.display || element.getAttribute('display') || '').trim().toLowerCase(),
-    mixBlendMode: (inline['mix-blend-mode'] || fromStylesheet['mix-blend-mode'] || element.getAttribute('mix-blend-mode') || '').trim().toLowerCase(),
+    display: resolveInheritedCompositingProp(element, 'display', rawDisplay, inherited, classStyles, parentDisplay),
+    mixBlendMode: resolveInheritedCompositingProp(element, 'mix-blend-mode', rawMixBlendMode, inherited, classStyles, parentMixBlendMode),
   }
 }
 
@@ -402,11 +548,11 @@ export function svgRootPresentation(
     const value = presentation.inline[property] || presentation.fromStylesheet[property] || root.getAttribute(property)
     const normalized = value?.trim().toLowerCase()
     if (normalized && normalized !== 'none' && !(property === 'mix-blend-mode' && normalized === 'normal')) {
-      throw new Error(`SVG 根元素 ${property} 暂不支持无损导入，请先展开；原文件未修改`)
+      throw localizedRuntimeError(`SVG 根元素 ${property} 暂不支持无损导入，请先展开；原文件未修改`)
     }
   }
   if (!Number.isFinite(presentation.opacity) || presentation.opacity < 0 || presentation.opacity > 1) {
-    throw new Error('SVG 根元素 opacity 必须为 0–1')
+    throw localizedRuntimeError('SVG 根元素 opacity 必须为 0–1')
   }
   return presentation
 }

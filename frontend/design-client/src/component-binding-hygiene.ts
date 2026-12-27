@@ -21,6 +21,17 @@ function hiddenOrProtectedPageIds(d: DesignDocument): Set<string> {
 }
 
 const BOX_KINDS = new Set<DesignNode['kind']>(['rectangle', 'frame', 'section'])
+const GRADIENT_PAINT_KINDS = new Set<Paint['kind']>(['linear', 'radial', 'angular', 'diamond'])
+const SHADOW_EFFECT_KINDS = new Set<Effect['kind']>(['shadow', 'inner-shadow'])
+const COLORED_EFFECT_KINDS = new Set<Effect['kind']>(['shadow', 'inner-shadow', 'noise', 'glass'])
+const SWAP_SIZE_BINDING_KEYS = [
+  'width',
+  'height',
+  'sizing.minWidth',
+  'sizing.maxWidth',
+  'sizing.minHeight',
+  'sizing.maxHeight',
+] as const
 const INDEX_RE = /^\d+$/
 
 function plainBindings(value: unknown): Record<string, string> | undefined {
@@ -166,6 +177,9 @@ export function pruneRemovedComponentPropertyReferences(
 
       // 3. `node.instance.overrides[key]` for `$root` and any nested/swapped instances targeting an affected component.
       if (node.instance.overrides) {
+        const swapEntries = Object.entries(node.instance.overrides)
+          .filter(([, raw]) => !!raw && typeof raw === 'object' && typeof (raw as Record<string, unknown>).swapComponent === 'string')
+          .sort(([a], [b]) => b.length - a.length)
         for (const [key, rawFields] of Object.entries(node.instance.overrides)) {
           if (!rawFields || typeof rawFields !== 'object') continue
           const fields = rawFields as Record<string, unknown>
@@ -183,7 +197,16 @@ export function pruneRemovedComponentPropertyReferences(
               targetCompId = descendant.instance.componentId
               sourceNode = d.nodes[descendant.instanceOrigin?.source ?? ''] ?? d.nodes[targetCompId]
             } else {
-              const tpl = componentTemplateKeyNode(d, node.instance.componentId, key)
+              let baseCompId = node.instance.componentId
+              let relKey = key
+              for (const [swapKey, rawSwapFields] of swapEntries) {
+                if (key.startsWith(`${swapKey}/`)) {
+                  baseCompId = (rawSwapFields as Record<string, unknown>).swapComponent as string
+                  relKey = key.slice(swapKey.length + 1)
+                  break
+                }
+              }
+              const tpl = componentTemplateKeyNode(d, baseCompId, relKey)
               if (tpl?.instance) {
                 targetCompId = tpl.instance.componentId
                 sourceNode = tpl
@@ -279,6 +302,7 @@ function bindingValidForTarget(
     const paint = fills[Number(parts[1])]
     if (!paint) return false
     if (parts[2] === 'stops') {
+      if (!GRADIENT_PAINT_KINDS.has(paint.kind)) return false
       if (!INDEX_RE.test(parts[3] ?? '')) return false
       const stopIdx = Number(parts[3])
       return Number.isSafeInteger(stopIdx) && stopIdx < (paint.stops?.length ?? 0)
@@ -292,6 +316,7 @@ function bindingValidForTarget(
     const paint = strokes[Number(parts[1])]?.paint
     if (!paint) return false
     if (parts[2] === 'paint' && parts[3] === 'stops') {
+      if (!GRADIENT_PAINT_KINDS.has(paint.kind)) return false
       if (!INDEX_RE.test(parts[4] ?? '')) return false
       const stopIdx = Number(parts[4])
       return Number.isSafeInteger(stopIdx) && stopIdx < (paint.stops?.length ?? 0)
@@ -304,9 +329,11 @@ function bindingValidForTarget(
     const effects = Array.isArray(overrideFields.effects) ? (overrideFields.effects as Effect[]) : targetNode.effects
     const fx = effects[Number(parts[1])]
     if (!fx) return false
-    if (parts[2] === 'glass') return !!fx.glass
-    if (parts[2] === 'noise' || (parts[2] === 'amount' && fx.kind === 'noise')) return !!fx.noise
-    if (parts[2] === 'texture') return !!fx.texture
+    if (parts[2] === 'glass') return fx.kind === 'glass' && !!fx.glass
+    if (parts[2] === 'noise' || (parts[2] === 'amount' && fx.kind === 'noise')) return fx.kind === 'noise' && !!fx.noise
+    if (parts[2] === 'texture') return fx.kind === 'texture' && !!fx.texture
+    if (parts[2] === 'spread' || parts[2] === 'x' || parts[2] === 'y') return SHADOW_EFFECT_KINDS.has(fx.kind)
+    if (parts[2] === 'color') return COLORED_EFFECT_KINDS.has(fx.kind)
     return true
   }
 
@@ -330,8 +357,8 @@ function bindingValidForTarget(
   }
 
   if (head === 'layout') {
-    const layout = Object.hasOwn(overrideFields, 'layout') ? overrideFields.layout : targetNode.layout
-    return !!layout
+    const layout = (Object.hasOwn(overrideFields, 'layout') ? overrideFields.layout : targetNode.layout) as DesignNode['layout'] | undefined
+    return !!layout && layout.mode !== 'none'
   }
 
   if (head === 'text' || head === 'fontSize' || head === 'textStyle') {
@@ -341,6 +368,29 @@ function bindingValidForTarget(
   if (head === 'strokeWeights') {
     const network = Object.hasOwn(overrideFields, 'network') ? overrideFields.network : targetNode.network
     return BOX_KINDS.has(targetNode.kind) && !network
+  }
+
+  if (head === 'radii') {
+    if (!INDEX_RE.test(parts[1] ?? '')) return false
+    const idx = Number(parts[1])
+    const network = Object.hasOwn(overrideFields, 'network') ? overrideFields.network : targetNode.network
+    return BOX_KINDS.has(targetNode.kind) && !network && Number.isSafeInteger(idx) && idx < 4
+  }
+
+  if (head === 'cornerRadius') {
+    const network = Object.hasOwn(overrideFields, 'network') ? overrideFields.network : targetNode.network
+    if (network) return false
+    if (BOX_KINDS.has(targetNode.kind) || targetNode.kind === 'polygon' || targetNode.kind === 'star') return true
+    if (targetNode.kind === 'ellipse') {
+      const arc = Object.hasOwn(overrideFields, 'arc') ? overrideFields.arc : targetNode.arc
+      return !!arc
+    }
+    return false
+  }
+
+  if (head === 'smoothing') {
+    const network = Object.hasOwn(overrideFields, 'network') ? overrideFields.network : targetNode.network
+    return !network && (BOX_KINDS.has(targetNode.kind) || targetNode.kind === 'polygon' || targetNode.kind === 'star')
   }
 
   return true
@@ -406,35 +456,42 @@ export function pruneRemappedOverrideBindings(
   }
 }
 
-/** Remove `width`/`height` bindings when `swapInstance(..., keepSize = false)`
- * resets an instance back to the replacement component's default dimensions. */
+/** Remove `width`/`height` and `sizing` min/max dimension bindings when
+ * `swapInstance(..., keepSize = false)` resets an instance back to the
+ * replacement component's default dimensions. */
 export function stripSwapSizeBindings(rootFields: Record<string, unknown>, node?: DesignNode): void {
-  const rootBindings = plainBindings(rootFields.bindings)
-  if (rootBindings && (Object.hasOwn(rootBindings, 'width') || Object.hasOwn(rootBindings, 'height'))) {
-    const next = { ...rootBindings }
-    delete next.width
-    delete next.height
-    if (Object.keys(next).length) rootFields.bindings = next
-    else delete rootFields.bindings
+  const strip = (bindings: Record<string, string> | undefined): Record<string, string> | undefined => {
+    if (!bindings || !SWAP_SIZE_BINDING_KEYS.some(key => Object.hasOwn(bindings, key))) return bindings
+    const next = { ...bindings }
+    for (const key of SWAP_SIZE_BINDING_KEYS) delete next[key]
+    return Object.keys(next).length ? next : undefined
   }
-  if (node?.bindings && (Object.hasOwn(node.bindings, 'width') || Object.hasOwn(node.bindings, 'height'))) {
-    const next = { ...node.bindings }
-    delete next.width
-    delete next.height
-    if (Object.keys(next).length) node.bindings = next
-    else delete node.bindings
+  const rootBindings = plainBindings(rootFields.bindings)
+  if (rootBindings) {
+    const next = strip(rootBindings)
+    if (next !== rootBindings) {
+      if (next) rootFields.bindings = next
+      else delete rootFields.bindings
+    }
+  }
+  if (node?.bindings) {
+    const next = strip(node.bindings)
+    if (next !== node.bindings) {
+      if (next) node.bindings = next
+      else delete node.bindings
+    }
   }
 }
 
 /** Detect any component or component-set properties removed between `before`
- * and `d` (via UI, `detachMissing`, or direct edit) and purge orphan instance
- * `propertyValues` and `componentOverrides.<propId>` references. */
+ * and `d` (via UI, `detachMissing`, ungrouping a component set, or direct edit)
+ * and purge orphan instance `propertyValues` and `componentOverrides.<propId>`
+ * references. */
 export function pruneDisappearedComponentProperties(before: DesignDocument, d: DesignDocument): void {
   let parents: ReadonlyMap<string, string> | undefined
   for (const old of Object.values(before.nodes)) {
     const cur = d.nodes[old.id]
-    if (!cur) continue
-    if (old.component && cur.component) {
+    if (cur && old.component && cur.component) {
       for (const propId of Object.keys(old.component.properties)) {
         if (Object.hasOwn(cur.component.properties, propId)) continue
         parents ??= allParents(d)
@@ -443,13 +500,29 @@ export function pruneDisappearedComponentProperties(before: DesignDocument, d: D
         pruneRemovedComponentPropertyReferences(d, new Set([old.id]), propId)
       }
     }
-    if (old.componentSet && old.componentSetProperties && cur.componentSet) {
+    if (old.componentSet && old.componentSetProperties) {
+      const stillActiveSet = !!cur?.componentSet
+      const candidateMembers = new Set<string>([
+        ...variantMembers(before, old),
+        ...(cur ? variantMembers(d, cur) : []),
+      ])
       for (const propId of Object.keys(old.componentSetProperties)) {
-        if (cur.componentSetProperties && Object.hasOwn(cur.componentSetProperties, propId)) continue
-        const members = new Set(
-          variantMembers(d, cur).filter(m => !d.nodes[m]?.component?.properties?.[propId]),
-        )
-        pruneRemovedComponentPropertyReferences(d, members, propId)
+        if (stillActiveSet && cur.componentSetProperties && Object.hasOwn(cur.componentSetProperties, propId)) {
+          continue
+        }
+        parents ??= allParents(d)
+        const members = new Set<string>()
+        for (const memberId of candidateMembers) {
+          if (d.nodes[memberId]?.component?.properties && Object.hasOwn(d.nodes[memberId].component.properties, propId)) {
+            continue
+          }
+          const ownerSet = owningComponentSet(d, memberId, parents)
+          if (ownerSet?.componentSetProperties && Object.hasOwn(ownerSet.componentSetProperties, propId)) {
+            continue
+          }
+          members.add(memberId)
+        }
+        if (members.size) pruneRemovedComponentPropertyReferences(d, members, propId)
       }
     }
   }

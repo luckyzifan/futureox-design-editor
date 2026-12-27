@@ -30,7 +30,8 @@ export function SketchVariableColorInput({ editor: editorProp, nodeId, variableP
   const binding = useColorVariableBinding({ editor: editorProp, nodeId, path: variablePath })
   const editor = binding.editor
   const readOnly = useEditorReadOnly(editor)
-  const editable = useSyncExternalStore(editor?.subscribe ?? subscribeWithoutEditor, binding.canEditTarget) && !readOnly
+  const canEdit = () => binding.canEditTarget() && !(editor?.state.busy || editor?.interactionActive)
+  const editable = useSyncExternalStore(editor?.subscribe ?? subscribeWithoutEditor, canEdit) && !readOnly
   const { tr } = usePropertyText()
   const trigger = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
@@ -74,7 +75,7 @@ export function SketchVariableColorInput({ editor: editorProp, nodeId, variableP
   const opacityOk = (text: string) => /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(text.trim()) && Number(text) >= 0 && Number(text) <= 100
   const valid = validColor(draft.color, managed) && opacityOk(draft.opacity)
   const openDialog = () => {
-    if (!binding.canEditTarget()) return
+    if (!canEdit() || readOnly) return
     setError('')
     const next = { color: value, opacity: hasOpacitySupport ? opacityDraft(opacity) : pickerOpacityPercent(value, documentSpace) }
     baselineRef.current = next
@@ -124,7 +125,7 @@ export function SketchVariableColorInput({ editor: editorProp, nodeId, variableP
       onUpdate={patch => { setError(''); setDraft(cur => ({ ...cur, ...patch })) }}
       onComposition={() => {}}
       onCommit={patch => {
-        if (!binding.canEditTarget()) return false
+        if (!canEdit() || readOnly) return false
         const current = { ...draftRef.current, ...patch }
         if (!validColor(current.color, managed) || !opacityOk(current.opacity)) {
           setError(tr('请输入有效颜色和 0–100 的不透明度'))

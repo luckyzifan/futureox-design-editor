@@ -170,11 +170,16 @@ function clampPanelOffset(panel: HTMLElement, offset: FloatingPanelOffset) {
   return geometry ? clampGeometry(geometry, offset) : boundedOffset(offset)
 }
 
+const DRAG_IGNORE_SELECTOR =
+  'button, input, select, textarea, a, summary, label, [contenteditable]:not([contenteditable="false"]), [role="button"], [role="tab"], [role="switch"], [role="slider"], [role="combobox"], [role="menuitem"], [data-panel-drag-ignore]'
+
 type ActiveDrag = {
   pointer: number
   x: number
   y: number
   origin: FloatingPanelOffset
+  current: FloatingPanelOffset
+  scale: number
   geometry: FloatingPanelGeometry | null
   stop: () => void
   cancel: () => void
@@ -190,8 +195,15 @@ type ActiveDrag = {
 export function useFloatingPanelOffset(key: string, anchorOrAutoDocked?: boolean | { left: number; top: number }) {
   const autoDocked = anchorOrAutoDocked === true
   const anchor = typeof anchorOrAutoDocked === 'object' && anchorOrAutoDocked !== null ? anchorOrAutoDocked : undefined
-  const [offset, setOffset] = useState<FloatingPanelOffset>(() => readFloatingPanelOffset(key))
+  const [state, setState] = useState<{ key: string; offset: FloatingPanelOffset }>(() => ({
+    key,
+    offset: readFloatingPanelOffset(key),
+  }))
+  const keyChanged = state.key !== key
+  const offset = keyChanged ? readFloatingPanelOffset(key) : state.offset
   const [resizeGeneration, setResizeGeneration] = useState(0)
+  const keyRef = useRef(key)
+  keyRef.current = key
   const offsetRef = useRef(offset)
   offsetRef.current = offset
   const hasAnchorRef = useRef(anchor !== undefined)
@@ -225,9 +237,13 @@ export function useFloatingPanelOffset(key: string, anchorOrAutoDocked?: boolean
     const next = geometry ? clampGeometry(geometry, current) : clampPanelOffset(panel, current)
     if (sameOffset(next, current)) return
     offsetRef.current = next
-    setOffset(next)
+    setState({ key, offset: next })
     if (persist) saveFloatingPanelOffset(key, next)
   }, [key, autoDocked])
+
+  // Stop any active drag before switching to a different storage key or unmounting
+  // so the outgoing drag commits to its own key without overwriting the next key.
+  useLayoutEffect(() => () => { drag.current?.stop(); drag.current = null }, [key])
 
   // Keep the initial persisted offset inside the viewport once the panel DOM
   // (and its real size) is available, and re-verify after layout changes such
@@ -235,6 +251,38 @@ export function useFloatingPanelOffset(key: string, anchorOrAutoDocked?: boolean
   // ({0, 0}) docked panel stays owned by its consumer anchor and never invents
   // a synthetic drag offset during viewport resizes.
   useLayoutEffect(() => {
+    if (keyChanged) {
+      lastMeasured.current = null
+      const loaded = offset
+      if (!panelElement) {
+        offsetRef.current = loaded
+        setState({ key, offset: loaded })
+        return
+      }
+      if (sameOffset(loaded, { x: 0, y: 0 })) {
+        offsetRef.current = loaded
+        setState({ key, offset: loaded })
+        return
+      }
+      const geometry = panelGeometry(panelElement, loaded)
+      const next = geometry ? clampGeometry(geometry, loaded) : loaded
+      if (geometry) {
+        lastMeasured.current = {
+          panel: panelElement,
+          offset: next,
+          left: geometry.left + next.x * geometry.scale,
+          top: geometry.top + next.y * geometry.scale,
+          width: geometry.width,
+          height: geometry.height,
+        }
+      }
+      offsetRef.current = next
+      setState({ key, offset: next })
+      if (!sameOffset(next, loaded) || !persistedOffsetMatches(key, next)) {
+        saveFloatingPanelOffset(key, next)
+      }
+      return
+    }
     if (!panelElement || drag.current) return
     const current = offsetRef.current
     if (sameOffset(current, { x: 0, y: 0 })) {
@@ -263,12 +311,12 @@ export function useFloatingPanelOffset(key: string, anchorOrAutoDocked?: boolean
     const next = clampGeometry(geometry, current)
     if (!sameOffset(next, current)) {
       offsetRef.current = next
-      setOffset(next)
+      setState({ key, offset: next })
       saveFloatingPanelOffset(key, next)
     } else if (!persistedOffsetMatches(key, next)) {
       saveFloatingPanelOffset(key, next)
     }
-  }, [panelElement, key, offset.x, offset.y, autoDocked, anchor?.left, anchor?.top, resizeGeneration])
+  }, [panelElement, key, keyChanged, offset.x, offset.y, autoDocked, anchor?.left, anchor?.top, resizeGeneration])
 
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -282,16 +330,31 @@ export function useFloatingPanelOffset(key: string, anchorOrAutoDocked?: boolean
       }
       const panel = panelRef.current ?? resolvePanel(handleRef.current)
       if (!panel) return
-      commitClamped(panel, active?.geometry ?? null, true)
+      if (active) {
+        const fresh = panelGeometry(panel, active.current)
+        if (fresh) {
+          active.geometry = fresh
+          active.scale = fresh.scale
+        }
+        const next = fresh ? clampGeometry(fresh, active.current) : clampPanelOffset(panel, active.current)
+        if (!sameOffset(next, active.current)) {
+          active.current = next
+          offsetRef.current = next
+          setState({ key, offset: next })
+        }
+        return
+      }
+      commitClamped(panel, null, true)
     }
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
-  }, [commitClamped])
+  }, [commitClamped, key])
 
   useLayoutEffect(() => {
     if (typeof window === 'undefined') return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.repeat) return
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat ||
+          event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
       const active = drag.current
       if (!active) return
       event.preventDefault()
@@ -303,25 +366,25 @@ export function useFloatingPanelOffset(key: string, anchorOrAutoDocked?: boolean
     return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [])
 
-  useEffect(() => () => { drag.current?.stop(); drag.current = null }, [key])
-
   const dragHandleProps = {
     ref: handleRefCallback,
     'data-panel-drag-handle': '',
     onPointerDown: (event: ReactPointerEvent<HTMLElement>) => {
-      drag.current?.stop()
       if (event.button !== 0 || event.isPrimary === false) return
-      const target = event.target as Element | null
-      if (target && target !== event.currentTarget &&
-          target.closest('button, input, select, textarea, a, summary, [data-panel-drag-ignore]')) return
+      const target = event.target instanceof Element
+        ? event.target
+        : (event.target as Node | null)?.parentElement ?? null
+      const ignored = target && target !== event.currentTarget ? target.closest(DRAG_IGNORE_SELECTOR) : null
+      if (ignored && event.currentTarget.contains(ignored) && ignored !== event.currentTarget) return
+      drag.current?.stop()
       event.preventDefault()
       event.stopPropagation()
       const pointer = event.pointerId
       const host = event.currentTarget
       const panel = panelElement ?? resolvePanel(host)
       const origin = { ...offsetRef.current }
-      const scale = offsetVisualScale(panel)
-      const geometry = panel ? panelGeometry(panel, origin) : null
+      const initialScale = offsetVisualScale(panel)
+      const initialGeometry = panel ? panelGeometry(panel, origin) : null
       const startX = event.clientX
       const startY = event.clientY
       let record: ActiveDrag | null = null
@@ -347,27 +410,32 @@ export function useFloatingPanelOffset(key: string, anchorOrAutoDocked?: boolean
         if (!record || drag.current !== record || !matchesPointer(raw)) return
         const pointerEvent = raw as PointerEvent
         pointerEvent.preventDefault()
+        const activeScale = record.scale
         const next = {
-          x: origin.x + (pointerEvent.clientX - startX) / scale,
-          y: origin.y + (pointerEvent.clientY - startY) / scale,
+          x: origin.x + (pointerEvent.clientX - startX) / activeScale,
+          y: origin.y + (pointerEvent.clientY - startY) / activeScale,
         }
-        const clamped = geometry ? clampGeometry(geometry, next) : boundedOffset(next)
-        if (sameOffset(clamped, offsetRef.current)) return
+        const clamped = record.geometry ? clampGeometry(record.geometry, next) : boundedOffset(next)
+        if (sameOffset(clamped, record.current)) return
+        record.current = clamped
         offsetRef.current = clamped
-        setOffset(clamped)
+        setState({ key, offset: clamped })
       }
       const stop = () => {
         detach()
+        const finalOffset = record ? record.current : offsetRef.current
         if (record && drag.current === record) drag.current = null
         release()
-        saveFloatingPanelOffset(key, offsetRef.current)
+        saveFloatingPanelOffset(key, finalOffset)
       }
       const cancelDrag = () => {
-        offsetRef.current = origin
-        setOffset(origin)
         detach()
         if (record && drag.current === record) drag.current = null
         release()
+        if (keyRef.current === key) {
+          offsetRef.current = origin
+          setState({ key, offset: origin })
+        }
         saveFloatingPanelOffset(key, origin)
       }
       const up = (raw: Event) => {
@@ -376,7 +444,7 @@ export function useFloatingPanelOffset(key: string, anchorOrAutoDocked?: boolean
       }
       const cancelPointer = (raw: Event) => {
         if (!record || drag.current !== record || !matchesPointer(raw)) return
-        record.stop()
+        record.cancel()
       }
       const onBlur = () => {
         if (!record || drag.current !== record) return
@@ -386,7 +454,17 @@ export function useFloatingPanelOffset(key: string, anchorOrAutoDocked?: boolean
         if (!record || drag.current !== record || !matchesPointer(raw)) return
         record.stop()
       }
-      record = { pointer, x: startX, y: startY, origin, geometry, stop, cancel: cancelDrag }
+      record = {
+        pointer,
+        x: startX,
+        y: startY,
+        origin,
+        current: { ...origin },
+        scale: initialScale,
+        geometry: initialGeometry,
+        stop,
+        cancel: cancelDrag,
+      }
       drag.current = record
       host.setAttribute('data-dragging', 'true')
       host.setPointerCapture?.(pointer)

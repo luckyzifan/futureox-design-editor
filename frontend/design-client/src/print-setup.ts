@@ -3,8 +3,10 @@ import { selectionLocalBounds } from './canvas-view'
 import { selectionExportTarget, type ExportTarget } from './export-metadata'
 import { collectExportablePdfFrames } from './export-frames-pdf'
 import { allParents, apply, bounds, boxPoints, unionBounds, worldMatrix } from './geometry'
+import { isEffectivelyHidden } from './layer-lock'
+import { createProtectedNodeScope, protectedNodeReason } from './protected-node'
 import { escapeHtml } from './shared/format-helpers'
-import type { DesignDocument } from './model'
+import type { Bounds, DesignDocument } from './model'
 
 export type PrintPaperPreset = 'A4' | 'A3' | 'Letter' | 'Legal' | 'Tabloid' | 'custom'
 export type PrintOrientation = 'portrait' | 'landscape'
@@ -202,11 +204,20 @@ export function collectPrintableSheets(
   scope: PrintScope,
   figmaMode = false,
 ): PrintableSheetPlan[] {
-  const activePage = doc.pages.find(p => p.id === pageId) ?? doc.pages[0]
+  const activePage = doc.pages.find(p => p.id === pageId)
   if (!activePage) return []
+  const parents = allParents(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
 
   if (scope === 'selection') {
-    const valid = selection.filter(id => !!doc.nodes[id] && doc.nodes[id].visible)
+    const seen = new Set<string>()
+    const valid = selection.filter(id => {
+      if (seen.has(id)) return false
+      seen.add(id)
+      return !!doc.nodes[id] &&
+        !isEffectivelyHidden(doc, id, parents) &&
+        protectedNodeReason(doc, id, protectedScope) === null
+    })
     if (!valid.length) return []
     const label = valid.length === 1 ? doc.nodes[valid[0]].name : `${activePage.name} (${valid.length})`
     const first = doc.nodes[valid[0]]
@@ -219,7 +230,6 @@ export function collectPrintableSheets(
             : target.bounds)
         : undefined
     if (!selectionBox) {
-      const parents = allParents(doc)
       const boxes = valid.map(id => {
         const local = selectionLocalBounds(doc, id)
         const matrix = worldMatrix(doc, id, parents)
@@ -254,14 +264,41 @@ export function collectPrintableSheets(
     }))
   }
 
+  if (protectedScope.protectedPages.has(activePage.id)) return []
+  const contentBoxes: Bounds[] = []
+  const seen = new Set<string>()
+  const visitVisible = (ids: readonly string[], depth = 0) => {
+    if (depth > 64) return
+    for (const id of ids) {
+      if (seen.has(id)) continue
+      seen.add(id)
+      const current = doc.nodes[id]
+      if (!current || !current.visible) continue
+      if (protectedNodeReason(doc, id, protectedScope) !== null) continue
+      if (current.kind === 'group' && !current.booleanOperation) {
+        visitVisible(current.children, depth + 1)
+        continue
+      }
+      const local = selectionLocalBounds(doc, id)
+      const matrix = worldMatrix(doc, id, parents)
+      const box = bounds(boxPoints(local).map(point => apply(matrix, point)))
+      if (Number.isFinite(box.width) && Number.isFinite(box.height) && (box.width > 0 || box.height > 0)) {
+        contentBoxes.push(box)
+      }
+      if (!current.clip && current.children.length) visitVisible(current.children, depth + 1)
+    }
+  }
+  visitVisible(activePage.children)
+  if (!contentBoxes.length) return []
+  const pageBox = unionBounds(contentBoxes)
   return [{
     id: `page:${activePage.id}`,
     title: activePage.name,
     pageId: activePage.id,
     pageName: activePage.name,
     target: { kind: 'page', padding: 16, includePageBackground: true },
-    width: 1,
-    height: 1,
+    width: Math.max(1, Number.isFinite(pageBox.width) ? pageBox.width : 1),
+    height: Math.max(1, Number.isFinite(pageBox.height) ? pageBox.height : 1),
   }]
 }
 
@@ -284,6 +321,28 @@ function logicalSheetDimensions(sheet: RenderedPrintSheet): { width: number; hei
   }
 }
 
+const SAFE_PRINT_DATA_URL_RE =
+  /^data:image\/(?:png|jpe?g|webp|gif|bmp|avif|tiff|x-icon)(?:;[a-z0-9.+-]+=[a-z0-9.+-]+)*;base64,[A-Za-z0-9+/=]+$/i
+const SAFE_PRINT_BLOB_URL_RE =
+  /^blob:(?:(?:https?|file|app):\/\/|null\/)[^\s"'<>\\]+$/i
+
+function validatePrintableImageSrc(raw: string): string {
+  if (typeof raw !== 'string') throw new Error('Invalid printable sheet image source')
+  const trimmed = raw.trim()
+  if (!trimmed || /[\u0000-\u001f\u007f"'<>]/.test(trimmed)) {
+    throw new Error('Invalid printable sheet image source')
+  }
+  if (SAFE_PRINT_DATA_URL_RE.test(trimmed) || SAFE_PRINT_BLOB_URL_RE.test(trimmed)) {
+    return trimmed
+  }
+  throw new Error('Unsupported printable sheet image source')
+}
+
+function pxToPhysicalMm(px: number, scaleFactor = 1): number {
+  const safePx = Number.isFinite(px) ? Math.max(1, px) : 1
+  return Number((((safePx / 96) * 25.4) * scaleFactor).toFixed(2))
+}
+
 /** Build a static, script-free HTML document framing exact rendered artboard/page
  * sheets with explicit @page rules for Electron webContents.print / printToPDF. */
 export function buildPrintableHtmlDocument(
@@ -291,28 +350,29 @@ export function buildPrintableHtmlDocument(
   setup: PageSetupConfig,
   documentTitle: string,
 ): string {
-  const { widthMm, heightMm } = pageDimensionsMm(setup)
-  const margins = resolvedMarginsMm(setup)
+  const clean = normalizePageSetup(setup)
+  const { widthMm, heightMm } = pageDimensionsMm(clean)
+  const margins = resolvedMarginsMm(clean)
   // Desktop print / printToPDF applies scaleFactor up to 200% (Chromium printToPDF
   // max is 2.0). Never also apply width:scale% in HTML for <=200% (which would
   // square the scale). Only apply residual CSS scaling above 200%, and size
   // actual/custom images using true physical mm from 96 CSS px/in.
-  const pxToMm = (px: number) => Number(((Math.max(1, px) / 96) * 25.4).toFixed(2))
   const residualCssScale =
-    setup.scaleMode === 'custom' && setup.scalePercent > 200 ? setup.scalePercent / 200 : 1
+    clean.scaleMode === 'custom' && clean.scalePercent > 200 ? clean.scalePercent / 200 : 1
 
   const sheetBlocks = sheets
     .map((sheet, index) => {
       const safeTitle = escapeHtml(sheet.title)
+      const safeSrc = escapeHtml(validatePrintableImageSrc(sheet.dataUrl))
       const isLast = index === sheets.length - 1
       const logical = logicalSheetDimensions(sheet)
       const imgStyle =
-        setup.scaleMode === 'fit'
+        clean.scaleMode === 'fit'
           ? 'max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain;'
-          : `max-width:none;width:${(pxToMm(logical.width) * residualCssScale).toFixed(2)}mm;height:${(pxToMm(logical.height) * residualCssScale).toFixed(2)}mm;`
+          : `max-width:none;width:${(pxToPhysicalMm(logical.width) * residualCssScale).toFixed(2)}mm;height:${(pxToPhysicalMm(logical.height) * residualCssScale).toFixed(2)}mm;`
       return `<section class="sheet${isLast ? ' last' : ''}">${
-        setup.showFrameTitles ? `<header class="sheet-title">${safeTitle}</header>` : ''
-      }<div class="sheet-stage"><img src="${sheet.dataUrl}" alt="${safeTitle}" style="${imgStyle}" /></div></section>`
+        clean.showFrameTitles ? `<header class="sheet-title">${safeTitle}</header>` : ''
+      }<div class="sheet-stage"><img src="${safeSrc}" alt="${safeTitle}" style="${imgStyle}" /></div></section>`
     })
     .join('')
 
@@ -324,7 +384,7 @@ export function buildPrintableHtmlDocument(
 <title>${escapeHtml(documentTitle || 'Print')}</title>
 <style>
 @page { size: ${widthMm}mm ${heightMm}mm; margin: ${margins.top}mm ${margins.right}mm ${margins.bottom}mm ${margins.left}mm; }
-html, body { margin: 0; padding: 0; background: ${setup.printBackground ? '#ffffff' : 'transparent'}; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+html, body { margin: 0; padding: 0; background: ${clean.printBackground ? '#ffffff' : 'transparent'}; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
 .sheet { width: 100%; height: 100vh; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: center; page-break-after: always; break-after: page; overflow: hidden; }
 .sheet.last { page-break-after: auto; break-after: auto; }
 .sheet-title { font-size: 11pt; color: #333333; margin: 0 0 4mm; align-self: flex-start; }
@@ -381,6 +441,8 @@ export function runWebPrintFallback(
   setup: PageSetupConfig,
 ): () => void {
   if (typeof document === 'undefined' || typeof window === 'undefined') return () => {}
+  const clean = normalizePageSetup(setup)
+  const validatedSources = sheets.map(sheet => validatePrintableImageSrc(sheet.dataUrl))
   const existing = document.querySelector('[data-print-portal="true"]')
   existing?.remove()
 
@@ -389,32 +451,31 @@ export function runWebPrintFallback(
   container.setAttribute('data-print-portal', 'true')
   container.setAttribute('aria-hidden', 'true')
 
-  const { widthMm, heightMm } = pageDimensionsMm(setup)
-  const margins = resolvedMarginsMm(setup)
+  const { widthMm, heightMm } = pageDimensionsMm(clean)
+  const margins = resolvedMarginsMm(clean)
   const style = document.createElement('style')
   style.textContent = `@media print { @page { size: ${widthMm}mm ${heightMm}mm; margin: ${margins.top}mm ${margins.right}mm ${margins.bottom}mm ${margins.left}mm; } }`
   container.appendChild(style)
 
-  for (const sheet of sheets) {
+  for (let i = 0; i < sheets.length; i++) {
+    const sheet = sheets[i]
     const section = document.createElement('section')
     section.className = 'print-sheet-page'
-    if (setup.showFrameTitles) {
+    if (clean.showFrameTitles) {
       const heading = document.createElement('div')
       heading.className = 'print-sheet-title'
       heading.textContent = sheet.title
       section.appendChild(heading)
     }
     const img = document.createElement('img')
-    img.src = sheet.dataUrl
+    img.src = validatedSources[i]
     img.alt = sheet.title
-    img.className = setup.scaleMode === 'fit' ? 'print-sheet-img-fit' : 'print-sheet-img-scaled'
-    if (setup.scaleMode === 'actual') {
+    img.className = clean.scaleMode === 'fit' ? 'print-sheet-img-fit' : 'print-sheet-img-scaled'
+    if (clean.scaleMode === 'actual' || clean.scaleMode === 'custom') {
       const logical = logicalSheetDimensions(sheet)
-      const pxToMm = (px: number) => Number(((Math.max(1, px) / 96) * 25.4).toFixed(2))
-      img.style.width = `${pxToMm(logical.width).toFixed(2)}mm`
-      img.style.height = `${pxToMm(logical.height).toFixed(2)}mm`
-    } else if (setup.scaleMode === 'custom') {
-      img.style.width = `${setup.scalePercent}%`
+      const scaleFactor = clean.scaleMode === 'custom' ? clean.scalePercent / 100 : 1
+      img.style.width = `${pxToPhysicalMm(logical.width, scaleFactor).toFixed(2)}mm`
+      img.style.height = `${pxToPhysicalMm(logical.height, scaleFactor).toFixed(2)}mm`
     }
     section.appendChild(img)
     container.appendChild(section)
@@ -434,6 +495,9 @@ export function runWebPrintFallback(
   window.addEventListener('afterprint', cleanup)
   try {
     window.print?.()
+  } catch (error) {
+    cleanup()
+    throw error
   } finally {
     // Environments without afterprint (e.g. jsdom) or synchronous print dialogs clean up cleanly.
     if (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent)) {
