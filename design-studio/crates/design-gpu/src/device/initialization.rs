@@ -87,11 +87,8 @@ impl NativeGpu {
             std::env::var_os("FUTUREOX_DX12_COMPILER").is_some(),
         );
         #[cfg(windows)]
-        if try_vulkan && let Some(id) = lightweight_preference(gpu_preference) {
+        if try_vulkan && let Some((id, instance)) = automatic_vulkan(gpu_preference) {
             // No DX12 device, compiler or driver state on the successful path.
-            let mut vk = wgpu::InstanceDescriptor::new_without_display_handle();
-            vk.backends = Backends::VULKAN;
-            let instance = wgpu::Instance::new(vk);
             if let Some(adapter) = matching_vulkan(&instance, &id).await {
                 match create(adapter).await {
                     Ok(gpu) => return Ok(gpu),
@@ -162,6 +159,33 @@ fn sidecar_cache_enabled(backend: wgpu::Backend, opt_in: impl FnOnce() -> Option
         wgpu::Backend::Vulkan => opt_in().as_deref() == Some("1"),
         _ => false,
     }
+}
+
+#[cfg(windows)]
+fn automatic_vulkan(preference: super::GpuPreference) -> Option<(Hardware, wgpu::Instance)> {
+    let instance = || {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = Backends::VULKAN;
+        wgpu::Instance::new(descriptor)
+    };
+    // The independent DXGI identity probe can run while the Vulkan loader
+    // starts. Join before selecting an adapter. Preserve the full DX12
+    // fallback on a failed identity probe and never overlap two devices.
+    if preference == super::GpuPreference::Discrete
+        && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4)
+    {
+        return std::thread::scope(|scope| {
+            let job = std::thread::Builder::new()
+                .name("dxgi-preference".into())
+                .spawn_scoped(scope, || lightweight_preference(preference));
+            let Ok(probe) = job else {
+                return Some((lightweight_preference(preference)?, instance()));
+            };
+            let vk = instance();
+            Some((probe.join().ok()??, vk))
+        });
+    }
+    Some((lightweight_preference(preference)?, instance()))
 }
 
 #[cfg(windows)]

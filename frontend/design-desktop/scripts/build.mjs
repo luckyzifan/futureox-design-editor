@@ -7,6 +7,7 @@ import { assertStaticMsvcCrtFile } from './pe-imports.mjs'
 import { stageCheckedRenderer } from './renderer-staging.mjs'
 import { renderDiagnosticBuildIdentity } from './render-diagnostic-build.mjs'
 import { runBuildCommandAsync } from './lib/run-command.mjs'
+import { windowsCargoJobs } from './lib/windows-cargo-jobs.mjs'
 import { constants } from 'node:fs'
 import { mkdir, writeFile, copyFile, mkdtemp, rename, rm, readdir, stat } from 'node:fs/promises'
 import os from 'node:os'
@@ -29,7 +30,10 @@ const profile = buildProfile(process.argv.slice(2))
 // (opt out via `--separate-binaries` or `FUTUREOX_SEPARATE_BINARIES=1`).
 const separateBinaries = process.argv.includes('--separate-binaries') || process.env.FUTUREOX_SEPARATE_BINARIES === '1'
 const buildNativeAddon = process.argv.includes('--native-addon') || process.env.FUTUREOX_NATIVE_ADDON === '1'
-const parallelCargo = process.argv.includes('--parallel-cargo') || process.env.FUTUREOX_PARALLEL_CARGO === '1'
+const parallelRequested = process.argv.includes('--parallel-cargo') || process.env.FUTUREOX_PARALLEL_CARGO === '1'
+const windowsJobs = process.platform === 'win32' && parallelRequested
+  ? windowsCargoJobs(process.env.CARGO_BUILD_JOBS, os.availableParallelism(), os.freemem()) : undefined
+const parallelCargo = parallelRequested && windowsJobs?.parallel !== false
 const nativeFeatures = desktopNativeFeatures({
   separateBinaries,
   mappedSourceSnapshot: process.argv.includes('--mapped-source-snapshot'),
@@ -140,8 +144,8 @@ const splitJobs = Math.max(2, Math.floor((os.availableParallelism?.() ?? os.cpus
 const runNativeCargo = () => {
   if (reuseNative || verifiedPgo) return Promise.resolve()
   const baseEnv = nativeBuildEnvironment(profile)
-  const env = parallelCargo && !baseEnv.CARGO_BUILD_JOBS
-    ? { ...baseEnv, CARGO_BUILD_JOBS: String(splitJobs) }
+  const env = windowsJobs || (parallelCargo && !baseEnv.CARGO_BUILD_JOBS)
+    ? { ...baseEnv, CARGO_BUILD_JOBS: windowsJobs?.native ?? String(splitJobs) }
     : baseEnv
   return runBuildCommandAsync(
     'cargo',
@@ -189,9 +193,9 @@ const kernelEnv = parallelCargo && !reuseNative && !verifiedPgo
   ? {
       ...process.env,
       FUTUREOX_WASM_CARGO_TARGET_DIR: process.env.FUTUREOX_WASM_CARGO_TARGET_DIR || `${targetRoot}-wasm`,
-      ...(process.env.CARGO_BUILD_JOBS ? {} : { CARGO_BUILD_JOBS: String(splitJobs) }),
+      ...(!windowsJobs && process.env.CARGO_BUILD_JOBS ? {} : { CARGO_BUILD_JOBS: windowsJobs?.wasm ?? String(splitJobs) }),
     }
-  : process.env
+  : windowsJobs?.parallel === false ? { ...process.env, CARGO_BUILD_JOBS: windowsJobs.wasm } : process.env
 const buildRendererAfterKernel = () =>
   renderDiagnosticBuildIdentity(core, 'build', { sources: async () => inputs }).then(renderIdentity =>
     stageCheckedRenderer(
@@ -231,7 +235,7 @@ if (parallelCargo && !reuseNative && !verifiedPgo) {
   // Vite still waits for the current kernel and the two Cargo builds never
   // compete for the shared target lock.
   await Promise.all([
-    runBuildCommandAsync(bun, kernelBuildArgs, path.join(core, 'frontend/design-client')),
+    runBuildCommandAsync(bun, kernelBuildArgs, path.join(core, 'frontend/design-client'), { env: kernelEnv }),
     runBuildCommandAsync(bun, ['scripts/bundle-host.mjs', `--out-dir=${output}`], desktop),
   ])
   await Promise.all([

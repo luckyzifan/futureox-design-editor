@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import { copyFile, mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import test from 'node:test'
@@ -40,13 +41,39 @@ test('Windows registry prewarm isolates binary copies and rejects incompatible w
         await writeFile(path.join(src, 'deps', id + '.rlib'), 'old')
         await writeFile(path.join(src, 'deps', id + '.pdb'), 'skip')
       }
-      const run = cwd => spawnSync(path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
-        ['-NoProfile', '-NonInteractive', '-File', 'scripts/seed-windows-registry.ps1'], { cwd, env, encoding: 'utf8', windowsHide: true })
+      const ps = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe')
+      const args = ['-NoProfile', '-NonInteractive', '-File', 'scripts/seed-windows-registry.ps1']
+      const run = (cwd, ...extra) => spawnSync(ps, [...args, ...extra], { cwd, env, encoding: 'utf8', windowsHide: true, timeout: 20000 })
       assert.notEqual(run(primary).status, 0)
       assert.notEqual(run(linked).status, 0)
       await writeFile(path.join(linked, 'design-studio/Cargo.toml'), 'same')
-      const result = run(linked)
-      assert.equal(result.status, 0, result.stderr)
+      assert.notEqual(run(linked, '-WaitSeconds', '301').status, 0)
+      const holder = spawn(ps, ['-NoProfile', '-NonInteractive', '-Command',
+        "$h=[IO.File]::Open((Join-Path (Get-Location) '.cargo-build-lock'),'Open','Read','None'); try { [Console]::WriteLine('ready'); [Console]::ReadLine() } finally { $h.Dispose() }"],
+      { cwd: src, env, windowsHide: true, timeout: 30000 })
+      let result
+      try {
+        const [chunk] = await once(holder.stdout, 'data', { signal: AbortSignal.timeout(10000) })
+        assert.equal(chunk.toString().trim(), 'ready')
+        for (const params of [[], ['-WaitSeconds', '1']]) {
+          const busy = run(linked, ...params)
+          assert.notEqual(busy.status, 0)
+          assert.match(busy.stderr, /Primary Cargo profile is busy/)
+          await assert.rejects(stat(dest), { code: 'ENOENT' })
+        }
+        const waiter = spawn(ps, [...args, '-WaitSeconds', '12'], { cwd: linked, env, windowsHide: true, timeout: 16000 })
+        let stdout = '', stderr = ''
+        waiter.stdout.on('data', data => { stdout += data })
+        waiter.stderr.on('data', data => { stderr += data })
+        const done = once(waiter, 'close')
+        const release = setTimeout(() => holder.stdin.end('\n'), 1200)
+        const [code] = await done
+        clearTimeout(release)
+        assert.equal(code, 0, stderr)
+        result = { stdout }
+      } finally {
+        if (!holder.stdin.writableEnded) holder.stdin.end('\n')
+      }
       assert.equal(JSON.parse(result.stdout).files, 2)
       assert.deepEqual(await readdir(path.join(dest, 'deps')), [valid + '.rlib'])
       assert.deepEqual(await readdir(path.join(dest, '.fingerprint')), [valid])

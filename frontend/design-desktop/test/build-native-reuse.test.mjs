@@ -84,7 +84,7 @@ test('fast runner calls kernel, typecheck, Vite and host only after renderer edi
   const log = path.join(root, 'commands.log')
   await mkdir(path.join(scripts, 'lib'), { recursive: true })
   await copyFile(new URL('../scripts/build.mjs', import.meta.url), runner)
-  for (const name of ['build-inputs', 'build-native-reuse', 'renderer-staging', 'render-diagnostic-build', 'install-sidecar', 'pe-imports']) {
+  for (const name of ['build-inputs', 'build-native-reuse', 'renderer-staging', 'render-diagnostic-build', 'install-sidecar', 'pe-imports', 'lib/windows-cargo-jobs']) {
     const url = new URL(`../scripts/${name}.mjs`, import.meta.url)
     await writeFile(path.join(scripts, name + '.mjs'), `export * from ${JSON.stringify(url.href)}\n`)
   }

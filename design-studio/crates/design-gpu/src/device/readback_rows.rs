@@ -3,16 +3,20 @@
 use futureox_design_kernel::native_accel;
 
 pub(super) trait Channel: Sized {
+    type Output;
+    const SOURCE_BYTES: usize;
     fn append(
         mapped: &[u8],
         stride: usize,
         row_bytes: usize,
         rows: usize,
-        output: &mut Vec<Self>,
+        output: &mut Vec<Self::Output>,
     ) -> Result<(), String>;
 }
 
 impl Channel for u8 {
+    type Output = u8;
+    const SOURCE_BYTES: usize = 1;
     fn append(
         mapped: &[u8],
         stride: usize,
@@ -27,6 +31,8 @@ impl Channel for u8 {
 
 #[cfg(windows)]
 impl Channel for f32 {
+    type Output = f32;
+    const SOURCE_BYTES: usize = 4;
     fn append(
         mapped: &[u8],
         stride: usize,
@@ -66,6 +72,109 @@ impl Channel for f32 {
     }
 }
 
+#[cfg(windows)]
+struct Display<const STRAIGHT: bool>;
+
+// Only non-managed displays may discard the linear plane. Convert while the
+// band is mapped, so there is no 16-byte/pixel host copy of the full surface.
+#[cfg(windows)]
+impl<const STRAIGHT: bool> Channel for Display<STRAIGHT> {
+    type Output = u8;
+    const SOURCE_BYTES: usize = 4;
+
+    fn append(
+        mapped: &[u8],
+        stride: usize,
+        row_bytes: usize,
+        rows: usize,
+        output: &mut Vec<u8>,
+    ) -> Result<(), String> {
+        if row_bytes == 0
+            || !row_bytes.is_multiple_of(16)
+            || row_bytes > stride
+            || stride.checked_mul(rows) != Some(mapped.len())
+        {
+            return Err("Invalid GPU float display layout".into());
+        }
+        let start = output.len();
+        let mut scratch = Vec::new();
+        let mut convert = |row: &[u8]| -> Result<(), String> {
+            let values = if let Some(values) = native_accel::f32_le_slice(row) {
+                values
+            } else {
+                scratch.clear();
+                f32::append(row, row.len(), row.len(), 1, &mut scratch)?;
+                &scratch
+            };
+            if STRAIGHT {
+                native_accel::vector_color_simd::append_straight_rgba8(values, output)
+                    .ok_or("Non-finite GPU float output or unavailable display buffer")?;
+            } else {
+                if !native_accel::vector_color_simd::f32_all_finite(values) {
+                    return Err("Non-finite GPU float output".into());
+                }
+                let next = output.len();
+                output.resize(next + values.len(), 0);
+                native_accel::premul_f32_to_rgba8(values.as_chunks::<4>().0, &mut output[next..]);
+            }
+            Ok(())
+        };
+        // Prefer one contiguous conversion. Unaligned input uses a single
+        // row of scratch, even if a driver maps a tightly packed band.
+        let result = if row_bytes == stride && native_accel::f32_le_slice(mapped).is_some() {
+            convert(mapped)
+        } else {
+            mapped
+                .chunks_exact(stride)
+                .try_for_each(|row| convert(&row[..row_bytes]))
+        };
+        if result.is_err() {
+            output.truncate(start);
+        }
+        result
+    }
+}
+
+#[cfg(windows)]
+impl super::Frame<'_> {
+    pub(super) fn windows_readback(
+        &mut self,
+        output: super::Surface,
+        region: super::Rect,
+        straight: bool,
+    ) -> Result<Option<(Vec<u8>, Option<Vec<f32>>)>, String> {
+        if self.floating && self.textures[output.id].floating {
+            if straight {
+                return Ok(Some((
+                    self.read_rows::<Display<true>>(output, region)?,
+                    None,
+                )));
+            }
+            if let Some(settings) = self.color {
+                return managed(self.read_rows::<f32>(output, region)?, settings).map(Some);
+            }
+            return Ok(Some((
+                self.read_rows::<Display<false>>(output, region)?,
+                None,
+            )));
+        }
+        if !self.floating
+            && straight
+            && !self.software_straight_resolved
+            && std::env::var("FUTUREOX_DX12_Q12_PREVIEW").as_deref() == Ok("1")
+        {
+            return Ok(Some((self.dx12_preview(output, region)?, None)));
+        }
+        #[cfg(all(feature = "cuda-preview", target_arch = "x86_64"))]
+        if !self.floating && straight && !self.software_straight_resolved {
+            let data = self.read_surface_rect(output, region)?;
+            let bytes = self.gpu.residency.preview(data, &self.gpu.ledger)?;
+            return Ok(Some((bytes, None)));
+        }
+        Ok(None)
+    }
+}
+
 pub(super) fn managed(
     owned: Vec<f32>,
     settings: futureox_design_kernel::color::ColorSettings,
@@ -96,7 +205,7 @@ pub(super) fn managed(
 #[cfg(all(windows, test))]
 mod tests {
     use super::super::{Frame, NativeGpu, Rect};
-    use super::Channel;
+    use super::{Channel, Display};
 
     #[tokio::test]
     #[ignore = "real Windows DX12 and Vulkan adapters"]
@@ -138,6 +247,87 @@ mod tests {
                         futureox_design_kernel::native_accel::f32_le_bytes(&values).unwrap()
                             == bytes
                     );
+                    for straight in [false, true] {
+                        let (direct, linear) = frame
+                            .windows_readback(surface, rect, straight)
+                            .unwrap()
+                            .unwrap();
+                        let (reference, _) = super::super::present_bytes(
+                            bytes.to_vec(),
+                            true,
+                            None,
+                            false,
+                            straight,
+                        )
+                        .unwrap();
+                        assert!(linear.is_none());
+                        assert!(direct == reference);
+                        if pipelined && width > 1000 {
+                            let mut times = [Vec::new(), Vec::new()];
+                            for path in [0, 1, 1, 0, 1, 0, 0, 1] {
+                                let start = std::time::Instant::now();
+                                let result = if path == 0 {
+                                    let raw = frame.read_surface_rect(surface, rect).unwrap();
+                                    super::super::present_bytes(raw, true, None, false, straight)
+                                        .unwrap()
+                                } else {
+                                    frame
+                                        .windows_readback(surface, rect, straight)
+                                        .unwrap()
+                                        .unwrap()
+                                };
+                                times[path].push(start.elapsed().as_micros());
+                                assert!(result.0 == reference && result.1.is_none());
+                            }
+                            eprintln!("float-display {api:?} straight={straight} us {times:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn display_strips_padding_preserves_rounding_and_rejects_partial_bands() {
+        for width in [1usize, 2, 7, 8, 9, 63, 64, 65, 257] {
+            let rgba: Vec<_> = (0..width * 2)
+                .flat_map(|i| {
+                    let c = (i as f32 + 0.5) / 255.;
+                    [c.next_down(), c, c.next_up(), (i % 23) as f32 / 22.]
+                })
+                .flat_map(f32::to_le_bytes)
+                .collect();
+            for offset in 0..4 {
+                let n = width * 16;
+                for stride in [n, n.next_multiple_of(256)] {
+                    let mut rows = vec![0; offset + stride * 2];
+                    rows[offset..offset + n].copy_from_slice(&rgba[..n]);
+                    rows[offset + stride..offset + stride + n].copy_from_slice(&rgba[n..]);
+                    let data = &mut rows[offset..];
+                    for straight in [false, true] {
+                        let convert = if straight {
+                            Display::<true>::append
+                        } else {
+                            Display::<false>::append
+                        };
+                        let mut out = Vec::with_capacity(8 * width + 1);
+                        out.push(91);
+                        let ptr = out.as_ptr();
+                        convert(data, stride, n, 2, &mut out).unwrap();
+                        let (expected, _) =
+                            super::super::present_bytes(rgba.clone(), true, None, false, straight)
+                                .unwrap();
+                        assert_eq!(&out[1..], expected);
+                        assert_eq!(ptr, out.as_ptr());
+                        let last = stride + n - 4;
+                        let saved: [u8; 4] = data[last..last + 4].try_into().unwrap();
+                        data[last..last + 4].copy_from_slice(&f32::INFINITY.to_le_bytes());
+                        out.truncate(1);
+                        assert!(convert(data, stride, n, 2, &mut out).is_err());
+                        assert_eq!(out, [91]);
+                        assert!(convert(data, stride, n - 1, 2, &mut out).is_err());
+                        data[last..last + 4].copy_from_slice(&saved);
+                    }
                 }
             }
         }

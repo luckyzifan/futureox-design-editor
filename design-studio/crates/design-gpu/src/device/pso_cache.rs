@@ -12,6 +12,10 @@ use crate::zero_copy_surface::PipelineBinaryDiskCache;
 use futureox_design_native_accel::windows_pipeline::Fragment;
 use std::path::Path;
 
+#[cfg(windows)]
+#[path = "dx12_preview.rs"]
+mod dx12_preview;
+
 /// Host-supplied audited constructor for `wgpu::PipelineCache`.
 pub type PipelineCacheFactory =
     fn(&wgpu::Device, &wgpu::AdapterInfo, Option<&[u8]>) -> Option<wgpu::PipelineCache>;
@@ -34,9 +38,9 @@ async fn dx12_four_target_stages_use_distinct_artifacts() {
         assert!(pixel.is_some());
     }
     assert!(cache.quad.get().is_some());
-    assert!(gpu.area_fragment(true).is_some());
+    assert!(gpu.area_stages(true, None).unwrap().1.is_some());
     gpu.byte_planes_pipeline(&u).unwrap();
-    gpu.area_planes_pipeline().unwrap();
+    gpu.area_planes_pipeline(None).unwrap();
     gpu.check_errors().unwrap();
 }
 
@@ -44,8 +48,11 @@ async fn dx12_four_target_stages_use_distinct_artifacts() {
 pub(super) struct Dx12Artifacts {
     compiler: futureox_design_native_accel::windows_pipeline::Dx12Fragments,
     disk: PipelineBinaryDiskCache,
+    preview: std::sync::OnceLock<(
+        futureox_design_native_accel::windows_pipeline::Q12Pipeline,
+        bool,
+    )>,
     quad: std::sync::OnceLock<wgpu::ShaderModule>,
-    pub(super) area: String,
 }
 
 #[cfg(windows)]
@@ -69,9 +76,9 @@ impl Dx12Artifacts {
             futureox_design_native_accel::windows_pipeline::Dx12Fragments::new(info, compiler)?;
         Some(Self {
             compiler,
+            preview: Default::default(),
             disk: PipelineBinaryDiskCache::new(dir),
             quad: Default::default(),
-            area: String::new(),
         })
     }
 
@@ -138,17 +145,41 @@ impl Dx12Artifacts {
 }
 
 impl super::NativeGpu {
-    pub(super) fn area_fragment(&self, _planes: bool) -> Option<wgpu::ShaderModule> {
+    pub(super) fn area_stages(
+        &self,
+        _planes: bool,
+        _kind: Option<super::area_variants::Kind>,
+    ) -> Result<(wgpu::ShaderModule, Option<wgpu::ShaderModule>), String> {
         #[cfg(windows)]
-        if let Some(cache) = &self.dx12_artifacts {
+        if let Some(area) = &self.byte_masks.source {
             let stage = if _planes {
                 Fragment::AreaPlanes
             } else {
                 Fragment::Area
             };
-            return cache.get(&self.device, &cache.area, stage).0;
+            let source = _kind
+                .map(|kind| super::area_variants::narrow(area, kind))
+                .transpose()?;
+            if let Some(cache) = &self.dx12_artifacts
+                && let Some(pixel) = cache
+                    .get(&self.device, source.as_deref().unwrap_or(area), stage)
+                    .0
+            {
+                return Ok((self.area_module.0.clone(), Some(pixel)));
+            }
+            // A host without a disk cache gets the same bounded variants
+            // through the ordinary wgpu compiler and validation path.
+            if let Some(source) = source {
+                let module = self
+                    .device
+                    .create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("Windows byte coverage"),
+                        source: wgpu::ShaderSource::Wgsl(source.into()),
+                    });
+                return Ok((module, None));
+            }
         }
-        None
+        Ok((self.area_module.0.clone(), None))
     }
 
     pub(super) fn filter_fragment(&self) -> (Option<wgpu::ShaderModule>, bool) {
