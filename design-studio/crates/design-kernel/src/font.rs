@@ -1444,19 +1444,6 @@ fn cluster_baseline_offset(runs: &[TextRun], cluster: usize) -> f64 {
         .and_then(|run| run.baseline_offset)
         .unwrap_or(0.)
 }
-fn sketch_font_line_box(style: &TextStyle) -> bool {
-    // Sketch leaves an unspecified line box on the font's own metrics.
-    // The editor default 1.35 stays in force once a line height is authored.
-    style.line_height_auto && (style.line_height - 1.35).abs() <= 1e-9
-}
-
-fn sketch_quartz_advances(style: &TextStyle) -> bool {
-    matches!(
-        style.line_box_baseline.as_str(),
-        "nearest-point" | "sketch-font-leading" | "sketch-fixed-advance"
-    ) || sketch_font_line_box(style)
-}
-
 fn uses_figma_line_metrics(style: &TextStyle) -> bool {
     style.writing_mode == "horizontal"
         && matches!(
@@ -4057,7 +4044,13 @@ impl Fonts {
                     // Authored paragraphs stay unrounded. A Sketch fixed line box
                     // (equal minimum and maximum) uses the nearest document point,
                     // which is where native text-preview matrices draw the baseline.
-                    if use_sketch_ascender {
+                    if range.start == 0
+                        && range.end == text.len()
+                        && p.fixed_line_height().is_some()
+                        && self.figma_black_heading(style, metrics, size, text)
+                    {
+                        ascent = size;
+                    } else if use_sketch_ascender {
                         // Sketch leaves the first baseline on the ascender
                         // as the custom line height changes. Old spacing
                         // modes additionally include the font's leading.

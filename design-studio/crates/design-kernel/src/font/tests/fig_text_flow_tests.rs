@@ -239,7 +239,12 @@ fn host_platform_fallbacks_cover_missing_glyphs_without_overriding_primary() {
         "families": ["Noto Sans SC"]
     })
     .to_string();
-    assert_eq!(engine.fonts.install_platform_fallbacks_json(&spec), 1);
+    assert_eq!(
+        engine
+            .fonts
+            .install_platform_fallbacks_with_roots(&spec, Vec::new),
+        1
+    );
 
     let node = engine.doc.as_ref().unwrap().nodes.get("t").unwrap();
     let after = engine.fonts.node_measure(node, None).unwrap();
@@ -328,7 +333,7 @@ fn platform_fallback_declared_order_keeps_later_families_and_skips_bold_only_fac
     })
     .to_string();
     let mut fonts = Fonts::new();
-    let installed = fonts.install_platform_fallbacks_json(&spec);
+    let installed = fonts.install_platform_fallbacks_with_roots(&spec, Vec::new);
     assert_eq!(
         installed, 2,
         "a bold-only family must not consume a slot or register a fallback key"
@@ -833,7 +838,12 @@ fn wasm_platform_payload_reproduces_native_platform_fallback_frames() {
     native
         .load_document(&platform_fallback_document("你"))
         .unwrap();
-    assert_eq!(native.fonts.install_platform_fallbacks_json(&spec), 1);
+    assert_eq!(
+        native
+            .fonts
+            .install_platform_fallbacks_with_roots(&spec, Vec::new),
+        1
+    );
     let report = native.fonts.host_platform_font_payload_json();
     assert_eq!((report.faces, report.dropped), (1, 0));
     let (native_rgba, native_png) = render_pair(&mut native);

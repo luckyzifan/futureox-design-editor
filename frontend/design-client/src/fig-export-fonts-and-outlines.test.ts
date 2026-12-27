@@ -4,7 +4,7 @@ import { preserveFigLabelBoxes } from './fig-label-boxes'
 import { figFontCopy } from './fig-font-copy'
 import { export_fig_json, fig_boolean_outline_key_json } from './generated/design-kernel/design_kernel'
 import { decodeFig, importFig, retainFigTextBoxes } from './import-fig'
-import { applyBundledFigFonts } from './bundled-import-fonts'
+import { applyBundledFigFonts, applyBundledSketchFonts } from './bundled-import-fonts'
 import { blank, defaultSizing, defaultTextStyle, node, paint } from './model'
 
 function label(source: string) {
@@ -72,6 +72,61 @@ test('explicit file identities, resolved fonts and unfamiliar cuts are not subst
   source.resolved = ['DINPro-Regular']
   expect(figFontCopy(d)).toBeUndefined()
   expect(figFontCopy(label('DINPro-Custom').d)).toBeUndefined()
+})
+
+test('matching a Sketch face refreshes only the unchanged full-em fallback signature', async () => {
+  for (const width of [88, 87]) {
+    const { d, n } = label('Barlow-Medium')
+    n.width = width
+    n.height = 26
+    const frame = { width, height: n.height }
+    const record = {
+      ...frame, frame, signature: structuredClone({ text: n.text, textStyle: n.textStyle, fontSize: n.fontSize, textRuns: n.textRuns }),
+    }
+    const layouts = { [n.id]: record }
+    d.designSystem!.sketchContainers = { textSourceLayouts: layouts }
+    await applyBundledSketchFonts(d)
+    const matched = layouts[n.id]
+    expect([n.width, n.height]).toEqual([width, width === 88 ? 27 : 26])
+    expect(matched.frame).toEqual({ width, height: 26 })
+    if (width !== 88) {
+      expect(matched).toBe(record)
+      continue
+    }
+    expect(matched.height).toBe(27)
+    expect(n.textStyle!.fontId).not.toBe('default')
+    expect(matched.signature.textStyle).toEqual(n.textStyle)
+    n.textRuns![0].fontSize = 32
+    expect(matched.signature.textRuns![0].fontSize).toBe(22)
+  }
+})
+
+test('portable Black headings use the explicit FIG face and leave custom runs alone', async () => {
+  const { d, n } = label('Noto Sans SC Black')
+  n.textStyle!.lineBoxBaseline = 'sketch-fixed-advance'
+  n.height = 27
+  n.textRuns![0].paragraph = { align: 'center', minimumLineHeight: 26.4, maximumLineHeight: 26.4, indent: 0, spacing: 0 }
+  const add = (id: string) => {
+    const other = { ...structuredClone(n), id }
+    d.nodes[id] = other
+    d.pages[0].children.push(id)
+    d.designSystem!.fontSources![id] = structuredClone(d.designSystem!.fontSources![n.id])
+    return other
+  }
+  const digest = add('exact'), custom = add('custom'), authored = add('fig'), mixed = add('mixed')
+  d.designSystem!.fontSources![digest.id].digest = 'a'.repeat(40)
+  custom.textRuns![0].weight = 550
+  authored.textStyle!.lineBoxBaseline = 'figma-pixel-leading'
+  mixed.textRuns![0].end = 2
+  mixed.textRuns!.push({ start: 2, end: 4, weight: 300 })
+  const retain = (doc: typeof d) => retainFigTextBoxes(doc)
+  await applyBundledFigFonts({ document: d, warnings: [] }, undefined, retain)
+  expect(n.textStyle).toMatchObject({ fontId: 'default', weight: 900, lineBoxBaseline: 'figma-pixel-leading' })
+  expect(d.designSystem!.fontSources![n.id].resolved).toEqual(['Noto Sans SC Black'])
+  for (const untouched of [digest, custom, authored, mixed]) {
+    expect(untouched.textStyle!.weight).toBe(400)
+    expect(d.designSystem!.fontSources![untouched.id].resolved).toBeUndefined()
+  }
 })
 
 test('only a single-line, unconstrained full-Han Sketch fallback box adopts the FIG advance', async () => {
@@ -175,4 +230,23 @@ test('a single word can shrink in a short fixed caption without changing a parag
   expect((await preserveFigLabelBoxes(wide.document, wide.labels, new AbortController().signal)).nodes[n.id]).toBe(n)
   n.height = 60
   expect(figFontCopy(d)?.labels.size).toBe(0)
+})
+
+test('a portable FIG heading reopens and exports with the same native Black face', async () => {
+  const { d, n } = label('YouSheBiaoTiHei')
+  n.textStyle!.lineBoxBaseline = 'sketch-fixed-advance'
+  n.textStyle!.wrap = true
+  n.width = n.sizing!.maxWidth = 80
+  n.height = 27
+  n.textRuns![0].paragraph = { align: 'center', minimumLineHeight: 26.4, maximumLineHeight: 26.4, spacing: 0, indent: 0 }
+  let doc = figFontCopy(d)!.document
+  for (let cycle = 0; cycle < 2; cycle++) {
+    const bytes = export_fig_json(JSON.stringify(doc))
+    const wire = decodeFig(bytes).data.nodeChanges.find((row: { type: string }) => row.type === 'TEXT')
+    expect(wire.fontName).toMatchObject({ family: 'Noto Sans SC', style: 'Black' })
+    doc = (await applyBundledFigFonts(importFig(bytes), undefined, retainFigTextBoxes)).document
+    const heading = Object.values(doc.nodes).find(layer => layer.kind === 'text')
+    expect(heading?.textStyle).toMatchObject({ weight: 900, lineBoxBaseline: 'figma-pixel-leading' })
+    expect([heading?.width, heading?.height]).toEqual([80, 27])
+  }
 })

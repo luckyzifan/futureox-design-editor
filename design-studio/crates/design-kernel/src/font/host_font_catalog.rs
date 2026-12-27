@@ -821,6 +821,17 @@ impl Fonts {
     /// nothing here is derived from document content.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn install_platform_fallbacks_json(&mut self, spec: &str) -> usize {
+        self.install_platform_fallbacks_with_roots(spec, local_sources::system_roots)
+    }
+
+    // Fixture catalogs can omit system fonts. Production always supplies
+    // the trusted platform roots, independently of the serialized spec.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn install_platform_fallbacks_with_roots(
+        &mut self,
+        spec: &str,
+        system_roots: fn() -> Vec<PathBuf>,
+    ) -> usize {
         let Ok(spec): Result<PlatformFallbackSpec, _> = serde_json::from_str(spec) else {
             return 0;
         };
@@ -857,7 +868,7 @@ impl Fonts {
         // registry directories join the trusted roots here, so a registered
         // fallback family is reachable; the host spec stays the primary
         // source and the total stays capped at eight directories.
-        for root in local_sources::system_roots() {
+        for root in system_roots() {
             if dirs.len() >= 8 {
                 break;
             }
@@ -1129,10 +1140,14 @@ impl Fonts {
                     }) {
                         continue;
                     }
-                    let base = regular
+                    // A bold sibling cannot represent a missing regular
+                    // family, even if it passed the weight threshold alone.
+                    let Some(base) = regular
                         .map(|regular| regular.weight)
                         .or_else(|| self.local.platform_family_primary_weight(name))
-                        .unwrap_or(0);
+                    else {
+                        continue;
+                    };
                     // Bold means meaningfully bolder than the resolved face;
                     // an equal-weight sibling is not worth its transfer cost.
                     if choice.weight < 600 || choice.weight < base.saturating_add(100) {

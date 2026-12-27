@@ -92,6 +92,67 @@ pub(super) fn effect_reach(doc: &Document, node: &Node, matrix: Transform) -> f6
     reach
 }
 
+/// A passive blur samples a halo but writes only inside its own mask.
+/// Preserve the original path, stroke allowance and antialias padding.
+/// Compilation and the downstream reader walk still see the real effects.
+pub(super) fn leaf_write(
+    doc: &Document,
+    parents: ParentView<'_>,
+    id: &str,
+    fonts: Option<&Fonts>,
+) -> Option<[f64; 4]> {
+    let mut shape = doc.nodes.get(id)?.clone();
+    shape.effects.clear();
+    super::subtree_bounds_node_observed(
+        doc,
+        id,
+        super::parent_transform(doc, parents, id)?,
+        fonts,
+        false,
+        false,
+        &mut |_, _| true,
+        Some(&shape),
+        None,
+    )
+}
+
+/// Only a single, unchanged Sketch blur leaf can seed both revisions.
+/// No sibling is allowed to use the reduced bounds as a read footprint.
+pub(super) fn pose_writes(
+    before: &Document,
+    after: &Document,
+    before_map: ParentView<'_>,
+    after_map: ParentView<'_>,
+    id: &str,
+    fonts: Option<&Fonts>,
+) -> Option<[[f64; 4]; 2]> {
+    let old = before.nodes.get(id)?;
+    let effect = old.backdrop_effect()?;
+    if !matches!(old.kind.as_str(), "rectangle" | "ellipse" | "vector")
+        || old.blend != "normal"
+        || old.clip
+        || old.spatial.is_some()
+        || old.boolean_operation.is_some()
+        || old.effects.iter().filter(|e| e.visible).count() != 1
+        || effect.kind != "background-blur"
+        || !effect.sketch_backdrop
+        || effect.gradient_blur.is_some()
+        || effect.glass.is_some()
+    {
+        return None;
+    }
+    let new = after.nodes.get(id)?;
+    let mut expected = old.clone();
+    expected.transform = new.transform;
+    if old.transform == new.transform || &expected != new {
+        return None;
+    }
+    Some([
+        leaf_write(before, before_map, id, fonts)?,
+        leaf_write(after, after_map, id, fonts)?,
+    ])
+}
+
 fn intersect_corners(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
     let hit = [
         a[0].max(b[0]),

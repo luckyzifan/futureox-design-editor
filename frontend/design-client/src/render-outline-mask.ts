@@ -1,5 +1,6 @@
 import { captureImmutable, immutableDocument } from './immutable-document'
-import { producePoseDocument, scenePoseSource } from './pose-document'
+import { producePoseDocument } from './pose-document'
+import { poseOrigin } from './kernel/interaction-document-source'
 import { inverse, multiply } from './geometry'
 import { documentNeedsMaskIntervals } from './mask-crop'
 import {identity, node, type DesignDocument, type DesignNode, type Paint} from './model'
@@ -37,12 +38,16 @@ const recentViews: WeakRef<DesignDocument>[] = []
 
 export function displayMaskScene(doc: DesignDocument): DesignDocument {
   if (!immutableDocument(doc) || import.meta.env.VITE_DESIGN_POSE_PATCHES === '0') return sketchMaskScene(doc)
-  return maskViews.get(doc)?.view ?? sketchMaskScene(doc, true)
+  return maskViews.get(doc)?.view ?? buildMaskScene(doc, 'display')
 }
 
 /** Apply the kernel's draw order to SVG definitions, without round-tripping
  * paths, images, fonts or authored materials through WASM. */
-export function sketchMaskScene(doc: DesignDocument, display = false): DesignDocument {
+export function sketchMaskScene(doc: DesignDocument): DesignDocument {
+  return buildMaskScene(doc)
+}
+
+function buildMaskScene(doc: DesignDocument, mode?: 'display' | 'base'): DesignDocument {
   if (!documentNeedsMaskIntervals(doc)) return doc
   const values = Object.values(doc.nodes)
   // Selection exports retain other nodes in the table but narrow the roots.
@@ -73,9 +78,12 @@ export function sketchMaskScene(doc: DesignDocument, display = false): DesignDoc
   }
   const plan = sketch_mask_draw_plan(JSON.stringify(topology))
   const changes: DrawChange[] = JSON.parse(plan)
-  const cacheable = display && immutableDocument(doc) && changes.length > 0 && plan.length <= 65536
-  const pose = cacheable ? scenePoseSource(doc) : undefined
+  const cacheable = mode && immutableDocument(doc) && changes.length > 0 && plan.length <= 65536
+  const pose = cacheable && mode === 'display' ? poseOrigin(doc) : undefined
   if (pose) {
+    // A prior gesture may have committed before the SVG view rendered.
+    // Materialize that exact immutable base once. Do not walk pose history.
+    if (!maskViews.has(pose.document) && immutableDocument(pose.document)) buildMaskScene(pose.document, 'base')
     const base = maskViews.get(pose.document)
     const ids = Object.keys(pose.transforms)
     const moved = new Set(ids)

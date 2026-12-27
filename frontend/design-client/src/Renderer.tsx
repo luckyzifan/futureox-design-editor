@@ -1,5 +1,6 @@
 import { color_controls_matrix, extract_tiff_page_json } from './generated/design-kernel/design_kernel'
 import {plainGradientBorder, type CompatibleRamp, type CompatibleRamps} from './svg-perceptual'
+import { paperPageProjection } from './paper-page-projection'
 import { expandRepeats } from './repeat-transforms'
 import { EditableSvgText } from './svg-editable-text'
 import { xmlSafeText } from './svg-xml'
@@ -556,10 +557,16 @@ export const SvgShapeSurface = React.memo(function SvgShapeSurface({ n, fonts, t
     </>
   )
 })
-type Props = { doc: DesignDocument; pageId: string; viewport?: Bounds; exportViewport?: Bounds; exporting?: boolean; retainedNodeId?: string; textMode?: 'outlines' | 'editable'; simplifyStroke?: boolean; svgRamps?:CompatibleRamps; transparentPageBackground?: boolean; markExportLayers?: boolean }
-export function Scene({ doc, pageId, viewport, exportViewport, exporting = false, retainedNodeId, textMode = 'outlines', simplifyStroke = true, svgRamps, transparentPageBackground = false, markExportLayers = false }: Props) {
-  const expanded = useMemo(() => expandRepeats(doc), [doc])
-  doc = useMemo(() => exporting ? sketchMaskScene(expanded) : displayMaskScene(expanded), [expanded, exporting])
+type Props = { doc: DesignDocument; pageId: string; viewport?: Bounds; exportViewport?: Bounds; exporting?: boolean; editPreview?: boolean; retainedNodeId?: string; textMode?: 'outlines' | 'editable'; simplifyStroke?: boolean; svgRamps?:CompatibleRamps; transparentPageBackground?: boolean; markExportLayers?: boolean }
+export function Scene({ doc, pageId, viewport, exportViewport, exporting = false, editPreview = false, retainedNodeId, textMode = 'outlines', simplifyStroke = true, svgRamps, transparentPageBackground = false, markExportLayers = false }: Props) {
+  // Screen paper only changes the backdrop color. Build the SVG geometry
+  // from the immutable authored pose so it keeps its spatial validation.
+  const paper = editPreview && paperPageProjection(doc)
+  const source = paper && !paper.nodesProjected && paper.pages === doc.pages && paper.source.nodes === doc.nodes
+    ? paper.source : doc
+  const background = doc.pages.find(p => p.id === pageId)?.background
+  const expanded = useMemo(() => expandRepeats(source), [source])
+  doc = useMemo(() => exporting && !editPreview ? sketchMaskScene(expanded) : displayMaskScene(expanded), [expanded, exporting, editPreview])
   const page = doc.pages.find((p) => p.id === pageId)!
   const definitions = useRef(new Map<string, {node:DesignNode; children:string; mask:DesignNode|undefined; fonts:DesignDocument['fonts']; textMode: 'outlines' | 'editable'; simplifyStroke: boolean; element:React.ReactNode}>())
   const parents = useMemo(() => allParents(doc), [doc])
@@ -660,7 +667,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
             y={-n.height}
             width={n.width * 3}
             height={n.height * 3}
-            fill={transparentPageBackground ? 'transparent' : page.background}
+            fill={transparentPageBackground ? 'transparent' : background}
           />
           <g transform={matrixString(inverse(m))}>
             {page.children.slice(0, i + 1).map((id) => prefix(id, n.id, chain, capture))}

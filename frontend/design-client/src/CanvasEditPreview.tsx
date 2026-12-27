@@ -211,7 +211,7 @@ export const CanvasEditPreview = memo(function CanvasEditPreview({ document, bas
     const dx = foreground && offset ? offset.x * view.zoom : 0
     const dy = foreground && offset ? offset.y * view.zoom : 0
     return <svg width={size.width} height={size.height} style={{ position:'absolute', inset:0, overflow:'visible' }}>
-      <g transform={`translate(${view.x + dx} ${view.y + dy}) scale(${view.zoom})`}><EditScene doc={doc} pageId={pageId} viewport={foreground ? undefined : viewport} exporting/></g>
+      <g transform={`translate(${view.x + dx} ${view.y + dy}) scale(${view.zoom})`}><EditScene doc={doc} pageId={pageId} viewport={foreground ? undefined : viewport} exporting editPreview/></g>
     </svg>
   }
   return <div ref={host} data-testid="canvas-edit-preview" data-active={String(visible && hasContent)} data-can-capture={String(canCapture)} data-layered={String(!!offset)} data-retained-board={String(!!retainedOffset)} aria-hidden="true"
@@ -219,7 +219,7 @@ export const CanvasEditPreview = memo(function CanvasEditPreview({ document, bas
       background: document.pages.find(p => p.id === pageId)?.background || '#ffffff' }}>
     {retainedOffset ? <div ref={retainedHost}/> : svgPlan && warmedBox && document === baseDocument && (retainedSvgReady || !visible) ?
       <svg ref={vectorHost} width={size.width} height={size.height} style={{position:'absolute',inset:0,overflow:'visible'}}>
-        <g transform={`translate(${view.x} ${view.y}) scale(${view.zoom})`}><EditScene doc={baseDocument} pageId={pageId} viewport={warmedBox} retainedNodeId={svgPlan.id} exporting/></g>
+        <g transform={`translate(${view.x} ${view.y}) scale(${view.zoom})`}><EditScene doc={baseDocument} pageId={pageId} viewport={warmedBox} retainedNodeId={svgPlan.id} exporting editPreview/></g>
       </svg> : vectorSupported && visible &&
       (offset ? <>{layer(plan!.background)}{layer(plan!.foreground, true)}</> : layer(document))}
   </div>

@@ -1,5 +1,18 @@
 use super::*;
 
+pub(super) fn sketch_font_line_box(style: &TextStyle) -> bool {
+    // Sketch leaves an unspecified line box on the font's own metrics.
+    // The editor default 1.35 stays in force once a line height is authored.
+    style.line_height_auto && (style.line_height - 1.35).abs() <= 1e-9
+}
+
+pub(super) fn sketch_quartz_advances(style: &TextStyle) -> bool {
+    matches!(
+        style.line_box_baseline.as_str(),
+        "nearest-point" | "sketch-font-leading" | "sketch-fixed-advance"
+    ) || sketch_font_line_box(style)
+}
+
 fn read_be_u16(data: &[u8], offset: usize) -> Option<u16> {
     let bytes = data.get(offset..offset + 2)?;
     Some(u16::from_be_bytes([bytes[0], bytes[1]]))

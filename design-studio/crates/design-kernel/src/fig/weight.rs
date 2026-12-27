@@ -227,7 +227,20 @@ impl WeightSlots {
         // A fallback keeps the source face until the user replaces it.
         // When a resource has been matched, compare its PostScript name.
         let current = |id: &str, original: Option<&str>| {
-            let original = original.filter(|n| source.is_none_or(|s| !s.resolved.contains(*n)));
+            // Resolving an exact built-in face did not replace the native
+            // FIG family. Still require the original face and span receipts.
+            let original = original.filter(|n| {
+                source.is_none_or(|s| !s.resolved.contains(*n))
+                    || (id == "default"
+                        && *n == "Noto Sans SC Black"
+                        && source_matches_retained
+                        && source.is_some_and(|s| s.digest.is_none() && s.run_digests.is_empty())
+                        && node.text_style.as_ref().is_some_and(|style| {
+                            style.weight == 900.
+                                && !style.italic
+                                && style.line_box_baseline == "figma-pixel-leading"
+                        }))
+            });
             if id == "default" {
                 return original.unwrap_or(id).to_owned();
             }

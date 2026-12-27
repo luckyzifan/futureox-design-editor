@@ -1,5 +1,32 @@
 use serde::Serialize;
 
+impl super::Fonts {
+    // Restored Sketch paragraphs in a FIG keep the fixed advance. For an
+    // Noto Sans SC Black heading Figma places the first baseline
+    // one em below the top (including fractional sizes). Centering the
+    // font's hhea bounds here lowers both the outlines and their shadow.
+    pub(super) fn figma_black_heading(
+        &self,
+        style: &super::TextStyle,
+        glyphs: &[super::Glyph],
+        size: f64,
+        text: &str,
+    ) -> bool {
+        self.default_is_noto_sans_sc
+            && self.default_is_variable
+            && style.line_box_baseline == "figma-pixel-leading"
+            && style.writing_mode == "horizontal"
+            && style.font_id == "default"
+            && style.weight == 900.
+            && !glyphs.is_empty()
+            && glyphs.iter().all(|g| {
+                g.font_id == "default" && g.weight == 900. && g.size == size && g.vars.is_empty()
+            })
+            && (text.chars().all(|c| matches!(c, '\u{4e00}'..='\u{9fff}'))
+                || text.bytes().all(|b| b.is_ascii_digit() || b == b','))
+    }
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TextLine {
