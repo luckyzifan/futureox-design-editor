@@ -121,7 +121,9 @@ const sketchBranches = {
 type SketchBranch = keyof typeof sketchBranches
 const windowsClipboard: EditorCommand[] = ['copy', 'paste-here', 'paste-to-replace']
 const windowsStack: EditorCommand[] = ['bring-to-front', 'send-to-back']
-const windowsStructure: EditorCommand[] = ['convert-section', 'section-selection', 'group', 'frame-selection', 'ungroup', 'rename', 'flatten', 'outline-stroke', 'mask-selection']
+const figmaStructureBeforeRename: EditorCommand[] = ['group', 'frame-selection', 'section-selection', 'ungroup', 'convert-section']
+const figmaStructureAfterRename: EditorCommand[] = ['flatten', 'outline-stroke', 'mask-selection']
+const windowsStructure: EditorCommand[] = [...figmaStructureBeforeRename, 'rename', ...figmaStructureAfterRename]
 const windowsLayout: EditorCommand[] = ['auto-layout', 'remove-auto-layout']
 const windowsComponents: EditorCommand[] = ['create-component', 'detach-instance', 'go-to-main-component', 'reset-instance']
 const windowsVisibility: EditorCommand[] = ['show-selection', 'hide-selection', 'lock-selection', 'unlock-selection']
@@ -239,12 +241,13 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   const busyOrActive = state.busy || editor.interactionActive
   const writeBlocked = readOnly || editor.readOnly || pageProtected || busyOrActive
   const openMotion = useContext(OpenSelectionMotion)
-  const windowsDesign = figma && profile === 'figma-like' && desktopBridge()?.platform === 'win32' &&
-    !layerPickerOnly && !vectorTarget && !figmaDevReadOnly
-  const winCanvas = windowsDesign && (empty || origin === 'canvas')
-  const winLayers = windowsDesign && origin === 'layers'
+  const figmaDesktopDesign = figma && !layerPickerOnly && !vectorTarget && !figmaDevReadOnly
+  const isWin32 = desktopBridge()?.platform === 'win32'
+  const winCanvas = figmaDesktopDesign && profile === 'figma-like' && isWin32 && (empty || origin === 'canvas')
+  const figmaSelectionMenu = figmaDesktopDesign && !empty && (origin === 'canvas' || origin === 'layers')
+  const figmaCompactMenu = figmaSelectionMenu || (figmaDesktopDesign && profile === 'figma-like' && isWin32 && empty)
   const shortcutContext = { profile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode,
-    profileExplicit: profileMode !== 'follow-layout', ...(winCanvas ? { keyboardLayout: figmaKeyboardLayout } : {}) }
+    profileExplicit: profileMode !== 'follow-layout', ...(figmaCompactMenu ? { keyboardLayout: figmaKeyboardLayout } : {}) }
   const toggleUiShortcut = shortcutLabel('toggle-ui', shortcutContext) ?? formatShortcutCombo(figma ? 'Mod+\\' : 'Mod+.', shortcutPlatform())
   const primaryBranch = layerPickerOnly ? 'layers' : null
   const flyout = !layerPickerOnly ? branch : null
@@ -266,7 +269,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     geometry: locale === 'en' ? 'Geometry' : '几何',
     view: text.viewMenu,
     widgets: text.widgets,
-    layers: figma || layerPickerOnly ? text.selectLayer : locale === 'en' ? 'Select' : '选择', pages: send ? (locale === 'en' ? 'Send To' : '发送至') : text.moveToPage, plugins: text.plugins, 'copy-as': winCanvas ? (enLocale ? 'Copy/Paste as' : '复制/粘贴为') : text.copyAs, selection: text.selectSame,
+    layers: figma || layerPickerOnly ? text.selectLayer : locale === 'en' ? 'Select' : '选择', pages: send ? (locale === 'en' ? 'Send To' : '发送至') : text.moveToPage, plugins: text.plugins, 'copy-as': figmaCompactMenu ? (enLocale ? 'Copy/Paste as' : '复制/粘贴为') : text.copyAs, selection: text.selectSame,
   }
   const items = layerPickerOnly ? [] : canvasContextItems(editor, shortcutContext, uiMode, origin)
   const parents = editor.parentMap(state.doc), locked = !layerPickerOnly && !!lockedSelectionIds(editor).length
@@ -293,7 +296,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     const size = { width: Math.max(rect.width, menu.scrollWidth * scale), height: Math.max(rect.height, height * scale) }
     const next = clampContextMenu({ x, y }, size, { width: window.innerWidth, height: window.innerHeight })
     setPosition((old) => old.x === next.x && old.y === next.y ? old : next)
-  }, [x, y, primaryBranch, winCanvas, plugins ? pluginRows.length : 0, locale])
+  }, [x, y, primaryBranch, winCanvas, figmaCompactMenu, plugins ? pluginRows.length : 0, locale])
   useLayoutEffect(() => {
     const menu = root.current
     if (menu) (menuButtons(menu)[0] ?? menu).focus({ preventScroll: true })
@@ -489,7 +492,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     return item ? [menuCommand(item)] : []
   })
   function renderBranch(name: MenuBranch) {
-    if ((winCanvas || winLayers) && name === 'layout-options') {
+    if (figmaCompactMenu && name === 'layout-options') {
       const disabled = !canEditMenuSelection(editor)
       return <>
         {menuCommand({ command: 'suggest-auto-layout', group: 'layout',
@@ -505,12 +508,12 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
           disabled: disabled || !selected || !canFitFrameContents(state.doc, selected, false) })}
       </>
     }
-    if (winCanvas && name === 'more') return <>
-      {winExtras.map(menuCommand)}
-      {winExtras.length > 0 && aiSection && <div role="separator" />}
-      {aiSection}
+    if (figmaCompactMenu && name === 'more') return <>
+      {figmaExtras.map(menuCommand)}
+      {figmaExtras.length > 0 && moreAiSection && <div role="separator" />}
+      {moreAiSection}
     </>
-    if (winCanvas && name === 'copy-as') {
+    if (figmaCompactMenu && name === 'copy-as') {
       const link = byCommand.get('copy-link')
       const properties = items.filter(row => row.group === 'copy-as' && propertyKeys.has(row.command))
       return <>
@@ -641,7 +644,32 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   if (selectionNodes.some(node => node.kind === 'frame' || node.kind === 'section')) aiSelectionActions.push('make-prototype')
   const aiImageActions: DesignImageAiMenuAction[] = selectedDesignAiImage(editor)
     ? ['make-image', 'remove-background', 'boost-resolution', 'isolate-object', 'erase-object'] : []
-  const aiSection = !empty && !layerPickerOnly && !figmaDevReadOnly && state.selection.length > 0 && <>
+  const renderAiSelectionButton = (action: SelectionAiAction) => {
+    const reason = selectionAiReason(editor, action, locale)
+    return <button key={action} type="button" role="menuitem" data-menu-command={`ai-${action}`}
+      disabled={busyOrActive || !!reason} title={reason}
+      onClick={() => {
+        if (selectionAiNeedsOptions(action)) setAiOptions(action)
+        else closeForAi(() => { requestSelectionAi(editor, action) })
+      }}>
+      <span className="context-label">{selectionAiLabel(action, locale)}</span>
+    </button>
+  }
+  const hasSelectionAi = !empty && !layerPickerOnly && !figmaDevReadOnly && state.selection.length > 0
+  const aiRenameRow = hasSelectionAi && renderAiSelectionButton('rename-layers')
+  const renderAiImageButtons = () => aiImageActions.map(action => {
+    const reason = imageAiMenuReason(editor, action, locale)
+    return <button key={action} type="button" role="menuitem" data-menu-command={`ai-image-${action}`}
+      disabled={busyOrActive || !!reason} title={reason}
+      onClick={() => closeForAi(() => {
+        void runDesignImageAiMenu(editor, action)
+          .then(result => { if (!result.opened) editor.notify(`已添加 ${result.count} 个 AI 图片图层，可继续编辑或撤销`) })
+          .catch(failure => editor.notify(failure instanceof Error ? failure.message : '图片 AI 操作失败'))
+      })}>
+      <span className="context-label">{designImageAiMenuLabel(action, locale)}</span>
+    </button>
+  })
+  const aiSection = hasSelectionAi && <>
     <button type="button" role="menuitem" data-menu-command="ai-open-assistant"
       disabled={busyOrActive}
       onClick={() => closeForAi(() => { requestOpenDesignAssistant(editor) })}>
@@ -652,47 +680,35 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
       onClick={() => closeForAi(() => { openAnnotationQueue(editor) })}>
       <span className="context-label">{annotationQueueActionLabel(locale)}</span>
     </button>
-    {aiSelectionActions.map(action => {
-      const reason = selectionAiReason(editor, action, locale)
-      return <button key={action} type="button" role="menuitem" data-menu-command={`ai-${action}`}
-        disabled={busyOrActive || !!reason} title={reason}
-        onClick={() => {
-          if (selectionAiNeedsOptions(action)) setAiOptions(action)
-          else closeForAi(() => { requestSelectionAi(editor, action) })
-        }}>
-        <span className="context-label">{selectionAiLabel(action, locale)}</span>
-      </button>
-    })}
-    {aiImageActions.map(action => {
-      const reason = imageAiMenuReason(editor, action, locale)
-      return <button key={action} type="button" role="menuitem" data-menu-command={`ai-image-${action}`}
-        disabled={busyOrActive || !!reason} title={reason}
-        onClick={() => closeForAi(() => {
-          void runDesignImageAiMenu(editor, action)
-            .then(result => { if (!result.opened) editor.notify(`已添加 ${result.count} 个 AI 图片图层，可继续编辑或撤销`) })
-            .catch(failure => editor.notify(failure instanceof Error ? failure.message : '图片 AI 操作失败'))
-        })}>
-        <span className="context-label">{designImageAiMenuLabel(action, locale)}</span>
-      </button>
-    })}
+    {aiSelectionActions.map(renderAiSelectionButton)}
+    {renderAiImageButtons()}
   </>
-  // The AI block used to emit its own leading separator. Nothing is rendered
-  // before it except the text-edit row, which already ends with a separator, so
-  // the leading line only added an empty separator above the menu's first item
-  // "AI Design Assistant…" (#3634) and a second stacked line behind the text-edit row.
-  // The trailing separator still groups the AI block from the rows below it.
-  const aiMenu = figma && aiSection && <>
+  const moreAiSection = hasSelectionAi && <>
+    <button type="button" role="menuitem" data-menu-command="ai-open-assistant"
+      disabled={busyOrActive}
+      onClick={() => closeForAi(() => { requestOpenDesignAssistant(editor) })}>
+      <span className="context-label">{enLocale ? 'AI assistant…' : 'AI 设计助手…'}</span>
+    </button>
+    <button type="button" role="menuitem" data-menu-command="ai-annotation-queue"
+      disabled={busyOrActive}
+      onClick={() => closeForAi(() => { openAnnotationQueue(editor) })}>
+      <span className="context-label">{annotationQueueActionLabel(locale)}</span>
+    </button>
+    {aiSelectionActions.filter(action => action !== 'rename-layers').map(renderAiSelectionButton)}
+    {renderAiImageButtons()}
+  </>
+  const aiMenu = figma && !figmaCompactMenu && aiSection && <>
     {aiSection}
     <div role="separator" />
   </>
-  // Keep the measured Windows canvas order, retaining local-only commands
-  // under More. Use the model's rows for disabled states and custom bindings.
-  const winExtras = winCanvas ? items.filter(item =>
+  // Figma 126 desktop menu order across macOS, Windows, and Linux for both
+  // canvas and layer-tree selections, keeping secondary & AI items under More.
+  const figmaExtras = figmaCompactMenu ? items.filter(item =>
     item.command !== 'move-to-page' && item.group !== 'copy-as' && (item.group !== 'boolean' || !byCommand.has('boolean-union')) && !windowsPrimary.has(item.command)) : []
-  const addMotion = (winLayers || (winCanvas && !empty)) && openMotion && <button type="button" role="menuitem" data-menu-command="add-motion"
+  const addMotion = figmaSelectionMenu && openMotion && <button type="button" role="menuitem" data-menu-command="add-motion"
     disabled={!canEditMenuSelection(editor)}
     onClick={() => action('add-motion')}><span className="context-label">{enLocale ? 'Add motion' : '添加动效'}</span></button>
-  const winMenu = () => <>
+  const figmaMenu = () => <>
     {empty ? <>
       {commandRows(['paste-here'])}
       <div role="separator" />
@@ -719,7 +735,10 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
       <div role="separator" />
       {onEditText && selected?.kind === 'text' && !locked && <button type="button" role="menuitem"
         disabled={writeBlocked} onClick={() => { if (writeBlocked) return; close.current(); onEditText(selected.id) }}>{text.editText}</button>}
-      {commandRows(windowsStructure)}
+      {commandRows(figmaStructureBeforeRename)}
+      {commandRows(['rename'])}
+      {aiRenameRow}
+      {commandRows(figmaStructureAfterRename)}
       {byCommand.has('boolean-union') && branchButton('boolean', busyOrActive)}
       <div role="separator" />
       {commandRows(windowsLayout)}
@@ -729,7 +748,11 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     </>}
     {pluginPicker}
     {branchButton('widgets', !desktopBridge()?.plugins?.list || busyOrActive)}
-    {(winExtras.length > 0 || aiSection) && branchButton('more', busyOrActive)}
+    {(figmaExtras.length > 0 || moreAiSection) && branchButton('more', busyOrActive)}
+    {!empty && origin === 'layers' && layerTreeButtons && <>
+      <div role="separator" />
+      {layerTreeButtons}
+    </>}
     {!empty && <>
       <div role="separator" />
       {commandRows(windowsVisibility)}
@@ -861,13 +884,13 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   const menuLayoutHeight = Math.min(maxHeight ?? Infinity, root.current?.clientHeight || maxHeight || 0)
   return createPortal(<>
     <div ref={root} role="menu" aria-label={primaryBranch ? labels[primaryBranch] : menuLabel} className="canvas-context-menu"
-      data-ui-mode={uiMode} data-windows-canvas={winCanvas || undefined} data-menu-origin={origin} data-vector-context-menu={vectorTarget && vectorNodeTarget ? 'true' : undefined}
+      data-ui-mode={uiMode} data-windows-canvas={winCanvas || undefined} data-figma-desktop-menu={figmaCompactMenu || undefined} data-menu-origin={origin} data-vector-context-menu={vectorTarget && vectorNodeTarget ? 'true' : undefined}
       style={{ left: position.x, top: position.y, maxHeight: maxHeight }} tabIndex={-1}
       onPointerDown={event => event.stopPropagation()} onPointerMove={syncPointerFocus} onPointerUp={event => event.stopPropagation()}
       onPointerLeave={() => onLayerPreview?.(null)} onScroll={() => { updateScrollHints(); if (flyout) closeBranch(false) }}
       onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()} onWheel={event => event.stopPropagation()}
       onContextMenu={event => { event.preventDefault(); event.stopPropagation() }} onKeyDown={event => onMenuKeyDown(event)}>
-      {vectorTarget && vectorNodeTarget ? renderVectorMenu() : primaryBranch ? renderBranch(primaryBranch) : winCanvas ? winMenu() : <>
+      {vectorTarget && vectorNodeTarget ? renderVectorMenu() : primaryBranch ? renderBranch(primaryBranch) : figmaCompactMenu ? figmaMenu() : <>
         {!empty && onEditText && selected?.kind === 'text' && !locked && !figmaDevReadOnly && <>
           <button type="button" role="menuitem" disabled={writeBlocked} onClick={() => { if (writeBlocked) return; close.current(); onEditText(selected.id) }}>{text.editText}</button>
           <div role="separator" />
@@ -899,7 +922,6 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
           {commandRows(['export-selected'])}
         </> : <>{!figma && empty && <>{branchButton('data', busyOrActive)}<div role="separator" /></>}{aiMenu}{visibleItems.map((item, index) => {
           if (empty && !figma && (item.command === 'toggle-grid' || item.command === 'toggle-layout-grids' || item.command === 'toggle-layout-guides')) return null
-          if (winLayers && item.command === 'suggest-auto-layout') return null
           const separator = previousGroup && previousGroup !== item.group
           previousGroup = item.group
           if (empty && !figma && item.command === 'toggle-rulers') return <div key={item.command} role="none">
@@ -912,7 +934,6 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
               {separator && <div role="separator" />}
               {origin === 'layers' && item.group === 'transform' && layerTreeButtons}
               {branchButton(name, busyOrActive)}
-              {winLayers && item.group === 'copy-as' && addMotion}
             </div>
           }
           const pageSlot = figma && !empty && index === moveToPageIndex(commands)
@@ -922,8 +943,6 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
             {pluginSlot && <><div role="separator" />{pluginPicker}</>}
             {separator && <div role="separator" />}
             {item.command === 'move-to-page' ? pagePicker(!!item.disabled) : menuCommand(item)}
-            {winLayers && item.group === 'layout' && !visibleItems.slice(index + 1).some(row =>
-              row.group === 'layout' && row.command !== 'suggest-auto-layout') && branchButton('layout-options', busyOrActive)}
           </div>
         })}{figma && origin === 'layers' && !hasTransformGroup && layerTreeButtons && <><div role="separator" />{layerTreeButtons}</>}</>}
         {figma && !empty && moveToPageIndex(commands) >= commands.length && pluginsMenuIndex(commands) >= commands.length && <>

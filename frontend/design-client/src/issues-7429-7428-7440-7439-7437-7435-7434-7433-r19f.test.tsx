@@ -1253,14 +1253,14 @@ describe('Issue #7433: Sketch toolbar zoom dropdown has Zoom tool (Z) at top and
     expect(openBody?.textContent).not.toContain('显示评论')
     expect(openBody?.textContent).not.toContain('显示布局')
 
-    // Selection-dependent buttons disable cleanly when selection is cleared
+    // Selection-dependent buttons hide cleanly when selection is cleared (#8098 compact 5-item Sketch menu)
     await act(async () => { ed.select([]) })
-    expect(document.querySelector<HTMLButtonElement>('[data-testid="sketch-zoom-selection"]')?.disabled).toBe(true)
-    expect(document.querySelector<HTMLButtonElement>('[data-testid="sketch-zoom-frame"]')?.disabled).toBe(true)
-    expect(document.querySelector<HTMLButtonElement>('[data-testid="sketch-zoom-center"]')?.disabled).toBe(true)
+    expect(document.querySelector<HTMLButtonElement>('[data-testid="sketch-zoom-selection"]')).toBeNull()
+    expect(document.querySelector<HTMLButtonElement>('[data-testid="sketch-zoom-frame"]')).toBeNull()
+    expect(document.querySelector<HTMLButtonElement>('[data-testid="sketch-zoom-center"]')).toBeNull()
 
     // English locale renders official Sketch labels
-    await act(async () => { interfacePreference.set({ locale: 'en' }) })
+    await act(async () => { ed.select([rect.id]); interfacePreference.set({ locale: 'en' }) })
     expect(document.querySelector('[data-testid="sketch-zoom-tool"]')?.textContent).toContain('Zoom')
     expect(document.querySelector('[data-testid="sketch-zoom-actual"]')?.textContent).toContain('Actual Size')
     expect(document.querySelector('[data-testid="sketch-zoom-center"]')?.textContent).toContain('Center Selection')

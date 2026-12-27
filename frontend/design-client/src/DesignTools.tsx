@@ -1,8 +1,10 @@
+import { Plus } from 'lucide-react'
 import { PrototypeLogicBuilder } from './PrototypeLogicBuilder'
 import { PrototypeOpenLinkEditor } from './PrototypeOpenLinkEditor'
 import { AppSelect } from './AppSelect'
 import { DraftInput } from './DraftInput'
 import { MenuSelect } from './MenuSelect'
+import { booleanOperationLabel } from './property-interface-messages'
 import { interactionsHeading, saveStyleButton, useProfessionalDialogText } from './professional-dialog-messages'
 import { hasLogic } from './prototype-logic'
 import { normalizePrototypeKey, prototypeRecordedKey, type PrototypeTrigger } from './prototype-triggers'
@@ -129,6 +131,52 @@ function prototypeFeatureDocument(doc: DesignDocument, nodeId: string, events: I
       interactions: { ...(doc.prototype?.interactions ?? {}), [nodeId]: events },
     },
   }
+}
+
+const PROTOTYPE_NODE_KIND_LABELS: Readonly<Record<string, readonly [string, string]>> = Object.freeze({
+  slice: ['切片', 'Slice'],
+  frame: ['画板', 'Frame'],
+  section: ['分区', 'Section'],
+  group: ['编组', 'Group'],
+  rectangle: ['矩形', 'Rectangle'],
+  ellipse: ['椭圆', 'Ellipse'],
+  polygon: ['多边形', 'Polygon'],
+  star: ['星形', 'Star'],
+  line: ['直线', 'Line'],
+  vector: ['矢量', 'Vector'],
+  text: ['文字', 'Text'],
+  connector: ['连接器', 'Connector'],
+  graphic: ['图形', 'Graphic'],
+  instance: ['实例', 'Instance'],
+  componentSet: ['组件集', 'Component set'],
+  component: ['组件', 'Component'],
+})
+const PROTOTYPE_INSPECTOR_COPY: Readonly<Record<'zh-CN' | 'en', { mixed: string; preferences: string }>> = Object.freeze({
+  'zh-CN': { mixed: '多选', preferences: '偏好设置' },
+  en: { mixed: 'Mixed', preferences: 'Preferences' },
+})
+const PROTOTYPE_LOCALE_INDEX: Readonly<Record<'zh-CN' | 'en', 0 | 1>> = Object.freeze({ 'zh-CN': 0, en: 1 })
+const PROTOTYPE_SKETCH_FRAME_LABEL: Readonly<Record<'zh-CN' | 'en', string>> = Object.freeze({ 'zh-CN': '画框', en: 'Frame' })
+function prototypeSelectionKindLabel(
+  nodes: readonly DesignDocument['nodes'][string][],
+  locale: 'zh-CN' | 'en',
+  uiMode: 'figma' | 'sketch',
+): string {
+  if (nodes.length !== 1) return PROTOTYPE_INSPECTOR_COPY[locale].mixed
+  const target = nodes[0]
+  const localeIndex = PROTOTYPE_LOCALE_INDEX[locale]
+  const pick = (key: string) => {
+    const pair = PROTOTYPE_NODE_KIND_LABELS[key]
+    return pair ? pair[localeIndex] : key
+  }
+  if (uiMode === 'figma' && target.booleanOperation) return booleanOperationLabel(target.booleanOperation, locale, uiMode)
+  if (target.connector) return pick('connector')
+  if (target.graphic) return pick('graphic')
+  if (uiMode === 'figma' && target.instance) return pick('instance')
+  if (uiMode === 'figma' && target.componentSet) return pick('componentSet')
+  if (uiMode === 'figma' && target.component) return pick('component')
+  if (target.kind === 'frame' && uiMode === 'sketch') return PROTOTYPE_SKETCH_FRAME_LABEL[locale]
+  return pick(target.kind)
 }
 
 function styleKindBadgeLabel(kind: string, locale: 'zh-CN' | 'en'): string {
@@ -596,109 +644,130 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
           )}
           {tab === 'prototype' && (
             <section>
-              {selectedNodes.length > 0 && (
+              {selectedNodes.length > 0 && (() => {
+                const selectionKindTitle = prototypeSelectionKindLabel(selectedNodes, locale, uiMode)
+                const preferencesBlock = (showScrollBehavior || allSelectedFrames) && (
+                  <div className="prototype-preferences" data-testid="prototype-preferences">
+                    <h3 className="prototype-section-heading">{PROTOTYPE_INSPECTOR_COPY[locale].preferences}</h3>
+                    {showScrollBehavior && <label className="labeled-select">
+                      {locale === 'en' ? 'Scroll behavior' : '滚动定位'}
+                      <MenuSelect<PrototypeScrollBehavior | 'mixed'>
+                        label={locale === 'en' ? 'Scroll behavior' : '滚动定位'}
+                        testId="prototype-scroll-behavior"
+                        value={scrollBehaviorValue}
+                        disabled={selectedHasLocked}
+                        options={[
+                          ...(scrollBehaviorValue === 'mixed' ? [{ value: 'mixed' as const, label: tr('混合'), disabled: true }] : []),
+                          { value: 'scroll', label: locale === 'en' ? 'Scroll with parent' : '随内容滚动' },
+                          { value: 'fixed', label: locale === 'en' ? 'Fixed' : '固定位置' },
+                          { value: 'sticky', label: locale === 'en' ? 'Sticky' : '吸顶' },
+                        ]}
+                        onChange={behavior => {
+                          if (behavior === 'mixed' || selectedHasLocked || editor.readOnly) return
+                          editor.updateProperties(selectedIds, (layer, draft) => {
+                            if (isProtectedPage(draft, page) || protectedPrototypeSource(draft, layer.id)) return
+                            assignPrototypeScrollBehavior(layer, behavior, draft)
+                          }, '设置滚动定位行为')
+                        }}
+                      />
+                    </label>}
+                    {allSelectedFrames && (
+                      <>
+                        <label className="labeled-select">
+                          {tr('溢出滚动')}
+                          <MenuSelect<PrototypeOverflow | 'mixed'>
+                            label={tr('溢出滚动')}
+                            testId="prototype-overflow-scroll"
+                            value={overflowValue}
+                            disabled={selectedHasLocked}
+                            options={[
+                              ...(overflowValue === 'mixed' ? [{ value: 'mixed' as const, label: tr('混合'), disabled: true }] : []),
+                              { value: 'none', label: tr('不滚动') },
+                              { value: 'horizontal', label: tr('水平滚动') },
+                              { value: 'vertical', label: tr('垂直滚动') },
+                              { value: 'both', label: tr('双向滚动') },
+                            ]}
+                            onChange={overflow => {
+                              if (overflow === 'mixed' || selectedHasLocked || editor.readOnly) return
+                              editor.updateProperties(selectedIds, (frame, draft) => {
+                                if (isProtectedPage(draft, page) || protectedPrototypeSource(draft, frame.id)) return
+                                frame.prototypeOverflow = overflow
+                              }, '设置原型溢出滚动')
+                            }}
+                          />
+                        </label>
+                        <label className="labeled-select">
+                          {locale === 'en' ? 'Device frame' : '演示设备外框'}
+                          <MenuSelect<DeviceFramePresetId | 'mixed'>
+                            label={locale === 'en' ? 'Device frame' : '演示设备外框'}
+                            testId="prototype-device-frame"
+                            value={deviceValue}
+                            disabled={selectedHasLocked}
+                            options={[
+                              ...(deviceValue === 'mixed' ? [{ value: 'mixed' as const, label: tr('混合'), disabled: true }] : []),
+                              { value: 'none', label: locale === 'en' ? 'No device frame' : '无设备外框' },
+                              { value: 'auto', label: locale === 'en' ? 'Auto-fit frame' : '自动匹配画板尺寸' },
+                              ...DEVICE_FRAME_PRESETS.filter(p => p.id !== 'none').map(preset => ({
+                                value: preset.id,
+                                label: locale === 'en' ? preset.en : preset.zh,
+                              })),
+                            ]}
+                            onChange={preset => {
+                              if (preset === 'mixed' || selectedHasLocked || editor.readOnly) return
+                              editor.change('设置演示设备外框', draft => {
+                                const draftParents = allParents(draft)
+                                if (isProtectedPage(draft, page) || selectedIds.some(id => protectedPrototypeSource(draft, id, draftParents))) return
+                                for (const id of selectedIds) {
+                                  const frame = draft.nodes[id]
+                                  if (frame) writePrototypeDevicePreset(draft, frame, preset)
+                                }
+                              })
+                            }}
+                          />
+                        </label>
+                      </>
+                    )}
+                  </div>
+                )
+                return (
                 <>
-                  {allSelectedFrames && (
-                    <>
-                      <label className="labeled-select">
-                        {tr('溢出滚动')}
-                        <MenuSelect<PrototypeOverflow | 'mixed'>
-                          label={tr('溢出滚动')}
-                          testId="prototype-overflow-scroll"
-                          value={overflowValue}
-                          disabled={selectedHasLocked}
-                          options={[
-                            ...(overflowValue === 'mixed' ? [{ value: 'mixed' as const, label: tr('混合'), disabled: true }] : []),
-                            { value: 'none', label: tr('不滚动') },
-                            { value: 'horizontal', label: tr('水平滚动') },
-                            { value: 'vertical', label: tr('垂直滚动') },
-                            { value: 'both', label: tr('双向滚动') },
-                          ]}
-                          onChange={overflow => {
-                            if (overflow === 'mixed' || selectedHasLocked || editor.readOnly) return
-                            editor.updateProperties(selectedIds, (frame, draft) => {
-                              if (isProtectedPage(draft, page) || protectedPrototypeSource(draft, frame.id)) return
-                              frame.prototypeOverflow = overflow
-                            }, '设置原型溢出滚动')
-                          }}
-                        />
-                      </label>
-                      <label className="labeled-select">
-                        {locale === 'en' ? 'Device frame' : '演示设备外框'}
-                        <MenuSelect<DeviceFramePresetId | 'mixed'>
-                          label={locale === 'en' ? 'Device frame' : '演示设备外框'}
-                          testId="prototype-device-frame"
-                          value={deviceValue}
-                          disabled={selectedHasLocked}
-                          options={[
-                            ...(deviceValue === 'mixed' ? [{ value: 'mixed' as const, label: tr('混合'), disabled: true }] : []),
-                            { value: 'none', label: locale === 'en' ? 'No device frame' : '无设备外框' },
-                            { value: 'auto', label: locale === 'en' ? 'Auto-fit frame' : '自动匹配画板尺寸' },
-                            ...DEVICE_FRAME_PRESETS.filter(p => p.id !== 'none').map(preset => ({
-                              value: preset.id,
-                              label: locale === 'en' ? preset.en : preset.zh,
-                            })),
-                          ]}
-                          onChange={preset => {
-                            if (preset === 'mixed' || selectedHasLocked || editor.readOnly) return
-                            editor.change('设置演示设备外框', draft => {
-                              const draftParents = allParents(draft)
-                              if (isProtectedPage(draft, page) || selectedIds.some(id => protectedPrototypeSource(draft, id, draftParents))) return
-                              for (const id of selectedIds) {
-                                const frame = draft.nodes[id]
-                                if (frame) writePrototypeDevicePreset(draft, frame, preset)
-                              }
-                            })
-                          }}
-                        />
-                      </label>
-                    </>
-                  )}
-                  {showScrollBehavior && <label className="labeled-select">
-                    {locale === 'en' ? 'Scroll behavior' : '滚动定位'}
-                    <MenuSelect<PrototypeScrollBehavior | 'mixed'>
-                      label={locale === 'en' ? 'Scroll behavior' : '滚动定位'}
-                      testId="prototype-scroll-behavior"
-                      value={scrollBehaviorValue}
-                      disabled={selectedHasLocked}
-                      options={[
-                        ...(scrollBehaviorValue === 'mixed' ? [{ value: 'mixed' as const, label: tr('混合'), disabled: true }] : []),
-                        { value: 'scroll', label: locale === 'en' ? 'Scroll with parent' : '随内容滚动' },
-                        { value: 'fixed', label: locale === 'en' ? 'Fixed' : '固定位置' },
-                        { value: 'sticky', label: locale === 'en' ? 'Sticky' : '吸顶' },
-                      ]}
-                      onChange={behavior => {
-                        if (behavior === 'mixed' || selectedHasLocked || editor.readOnly) return
-                        editor.updateProperties(selectedIds, (layer, draft) => {
-                          if (isProtectedPage(draft, page) || protectedPrototypeSource(draft, layer.id)) return
-                          assignPrototypeScrollBehavior(layer, behavior, draft)
-                        }, '设置滚动定位行为')
-                      }}
-                    />
-                  </label>}
+                  <h2
+                    className="prototype-selection-heading"
+                    data-testid="prototype-selection-heading"
+                    title={n && selectedNodes.length === 1 ? `${n.name} (${selectionKindTitle})` : selectionKindTitle}
+                  >
+                    {selectionKindTitle}
+                  </h2>
                   {selection.length > 1 ? (
                     <>
-                      <h3 className="prototype-interactions-heading" title={interactionsHeading(`${selectedNodes.length} ${tr('个图层')}`, locale)}>
-                        {locale === 'en' && <span className="prototype-interactions-heading-affix" data-prototype-heading-affix>Interactions for </span>}
-                        <span className="prototype-interactions-heading-name" data-prototype-layer-name>{selectedNodes.length} {tr('个图层')}</span>
-                        {locale !== 'en' && <span className="prototype-interactions-heading-affix" data-prototype-heading-affix> 的交互</span>}
-                      </h3>
-                      <button
-                        type="button"
-                        disabled={selectedHasLocked}
-                        onClick={() =>
-                          editor.change('添加交互', (d) => {
-                            const draftParents = allParents(d)
-                            for (const id of selectedIds) {
-                              if (d.nodes[id]) {
-                                appendDefaultPrototypeInteraction(d, page, id, draftParents)
+                      <div className="prototype-interactions-header" data-testid="prototype-interactions-header">
+                        <h3 className="prototype-interactions-heading" title={interactionsHeading(`${selectedNodes.length} ${tr('个图层')}`, locale)}>
+                          {locale === 'en' && <span className="prototype-interactions-heading-affix" data-prototype-heading-affix>Interactions for </span>}
+                          <span className="prototype-interactions-heading-name" data-prototype-layer-name>{selectedNodes.length} {tr('个图层')}</span>
+                          {locale !== 'en' && <span className="prototype-interactions-heading-affix" data-prototype-heading-affix> 的交互</span>}
+                        </h3>
+                        <button
+                          type="button"
+                          className="prototype-add-interaction-btn"
+                          data-testid="prototype-add-interaction"
+                          aria-label={tr('添加交互')}
+                          title={tr('添加交互')}
+                          disabled={selectedHasLocked}
+                          onClick={() =>
+                            editor.change('添加交互', (d) => {
+                              const draftParents = allParents(d)
+                              for (const id of selectedIds) {
+                                if (d.nodes[id]) {
+                                  appendDefaultPrototypeInteraction(d, page, id, draftParents)
+                                }
                               }
-                            }
-                          })
-                        }
-                      >
-                        {tr('添加交互')}
-                      </button>
+                            })
+                          }
+                        >
+                          <Plus size={14} aria-hidden="true" />
+                          <span className="sr-only">{tr('添加交互')}</span>
+                        </button>
+                      </div>
                       {selectedNodes.map(node => {
                         const list = prototypeCanvasInteractions(doc, node.id, true) || []
                         if (!list.length) return null
@@ -706,25 +775,33 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           <strong>{node.name}</strong> <span>{list.length}</span>
                         </div>
                       })}
+                      {preferencesBlock}
                     </>
                   ) : n && (
                     <>
-                  <h3 className="prototype-interactions-heading" title={interactionsHeading(n.name, locale)}>
-                    {locale === 'en' && <span className="prototype-interactions-heading-affix" data-prototype-heading-affix>Interactions for </span>}
-                    <span className="prototype-interactions-heading-name" data-prototype-layer-name>{n.name}</span>
-                    {locale !== 'en' && <span className="prototype-interactions-heading-affix" data-prototype-heading-affix> 的交互</span>}
-                  </h3>
-                  <button
-                    type="button"
-                    disabled={selectedHasLocked}
-                    onClick={() =>
-                      editor.change('添加交互', (d) => {
-                        appendDefaultPrototypeInteraction(d, page, n.id)
-                      })
-                    }
-                  >
-                    {tr('添加交互')}
-                  </button>
+                  <div className="prototype-interactions-header" data-testid="prototype-interactions-header">
+                    <h3 className="prototype-interactions-heading" title={interactionsHeading(n.name, locale)}>
+                      {locale === 'en' && <span className="prototype-interactions-heading-affix" data-prototype-heading-affix>Interactions for </span>}
+                      <span className="prototype-interactions-heading-name" data-prototype-layer-name>{n.name}</span>
+                      {locale !== 'en' && <span className="prototype-interactions-heading-affix" data-prototype-heading-affix> 的交互</span>}
+                    </h3>
+                    <button
+                      type="button"
+                      className="prototype-add-interaction-btn"
+                      data-testid="prototype-add-interaction"
+                      aria-label={tr('添加交互')}
+                      title={tr('添加交互')}
+                      disabled={selectedHasLocked}
+                      onClick={() =>
+                        editor.change('添加交互', (d) => {
+                          appendDefaultPrototypeInteraction(d, page, n.id)
+                        })
+                      }
+                    >
+                      <Plus size={14} aria-hidden="true" />
+                      <span className="sr-only">{tr('添加交互')}</span>
+                    </button>
+                  </div>
                   {prototypeInteractionList.map((e, i) => (
                     <div className="interaction-card" key={i}>
                       <AppSelect
@@ -1943,11 +2020,14 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                       </button>
                     </div>
                   ))}
+                  {preferencesBlock}
                     </>
                   )}
                 </>
-              )}
+                )
+              })()}
               <PrototypeFlowsPanel editor={editor} doc={doc} pageId={page} selection={selection}
+                compactEmpty={embedded && uiMode === 'figma'}
                 onPreview={startNode => onPresent ? onPresent(startNode) : setPreview({ startNode })} />
             </section>
           )}

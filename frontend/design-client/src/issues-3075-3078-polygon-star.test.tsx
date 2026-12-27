@@ -299,7 +299,10 @@ test('#3078 Sketch Triangle and Rounded Rectangle menu commands arm drag creatio
     await act(async () => mount.querySelector<HTMLButtonElement>('button[aria-label="置入"]')!.click())
     const menu = document.querySelector<HTMLElement>('[role="menu"][aria-label="置入"]')
     expect(menu, name).not.toBeNull()
-    const item = [...menu!.querySelectorAll('button')].find(button => (button.querySelector('span')?.textContent ?? button.textContent) === name)
+    await act(async () => menu!.querySelector<HTMLButtonElement>('[data-insert-submenu="shapes"]')!.click())
+    const shapesSubmenu = document.querySelector<HTMLElement>('[data-insert-submenu-panel="shapes"]')
+    expect(shapesSubmenu, name).not.toBeNull()
+    const item = [...shapesSubmenu!.querySelectorAll('button')].find(button => (button.querySelector('span')?.textContent ?? button.textContent) === name)
     expect(item, name).not.toBeNull()
     await act(async () => item!.click())
   }

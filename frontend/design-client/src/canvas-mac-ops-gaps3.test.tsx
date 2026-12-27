@@ -104,18 +104,28 @@ test.each(['layers', 'inspector', 'canvas'] as const)('Figma %s menu keeps struc
     worldPoint={{ x: 30, y: 40 }} origin={origin} onClose={() => {}}
     onCollapseLayers={origin === 'layers' ? () => {} : undefined} />))
   const ordered = labels()
-  const structure = ['编组', '创建选区画板', '用分区包裹', '解除编组', '重命名', '转换为分区']
+  const structure = origin === 'inspector'
+    ? ['编组', '创建选区画板', '用分区包裹', '解除编组', '重命名', '转换为分区']
+    : ['编组', '创建选区画板', '用分区包裹', '解除编组', '转换为分区', '重命名', 'AI 重命名选中图层', '展平', '轮廓化描边', '用作蒙版']
   const start = ordered.indexOf(structure[0])
   expect(ordered.slice(start, start + structure.length)).toEqual(structure)
   expect(ordered.indexOf('添加自动布局')).toBeGreaterThan(ordered.indexOf('转换为分区'))
-  expect(ordered.indexOf('建议自动布局…')).toBeGreaterThan(ordered.indexOf('添加自动布局'))
-  expect(ordered.indexOf('展平')).toBeGreaterThan(ordered.indexOf('创建组件'))
-  expect(ordered.indexOf('移动到页面')).toBeGreaterThan(ordered.indexOf('垂直翻转'))
-  if (ordered.includes('选择图层')) expect(ordered.indexOf('选择图层')).toBeGreaterThan(ordered.indexOf('垂直翻转'))
+  if (origin === 'inspector') {
+    expect(ordered.indexOf('建议自动布局…')).toBeGreaterThan(ordered.indexOf('添加自动布局'))
+    expect(ordered.indexOf('展平')).toBeGreaterThan(ordered.indexOf('创建组件'))
+    expect(ordered.indexOf('移动到页面')).toBeGreaterThan(ordered.indexOf('垂直翻转'))
+    if (ordered.includes('选择图层')) expect(ordered.indexOf('选择图层')).toBeGreaterThan(ordered.indexOf('垂直翻转'))
+    expect(menuItem('编组').parentElement!.querySelector('[role="separator"]')).toBeTruthy()
+    for (const command of structure.slice(1))
+      expect(menuItem(command).parentElement!.querySelector('[role="separator"]')).toBeNull()
+  } else {
+    expect(ordered[0]).toBe('复制')
+    expect(ordered.indexOf('更多布局选项')).toBeGreaterThan(ordered.indexOf('添加自动布局'))
+    expect(ordered.indexOf('创建组件')).toBeGreaterThan(ordered.indexOf('更多布局选项'))
+    expect(ordered.indexOf('垂直翻转')).toBeGreaterThan(ordered.indexOf('水平翻转'))
+    expect(ordered.indexOf('移动到页面')).toBeGreaterThan(ordered.indexOf('复制/粘贴为'))
+  }
   expect(ordered).not.toContain('旋转 180°')
-  expect(menuItem('编组').parentElement!.querySelector('[role="separator"]')).toBeTruthy()
-  for (const command of structure.slice(1))
-    expect(menuItem(command).parentElement!.querySelector('[role="separator"]')).toBeNull()
 })
 
 test('empty native paste reports feedback without reviving a stale clip; real paste here still undoes once', async () => {
@@ -132,9 +142,12 @@ test('empty native paste reports feedback without reviving a stale clip; real pa
       write: async (value: DesktopClipboard) => { clipboard = value; return { status: 'ok' } },
     },
   } })
-  const choose = async (label: string) => {
+  const choose = async (label: string, inMore = false) => {
     await act(async () => root.render(<CanvasContextMenu editor={editor} x={40} y={40}
       worldPoint={{ x: 300, y: 400 }} onClose={() => root.render(null)} />))
+    if (inMore) {
+      await act(async () => document.querySelector<HTMLButtonElement>('[data-menu-group="more"]')!.click())
+    }
     await act(async () => menuItem(label).click())
   }
   for (const label of ['粘贴替换']) {
@@ -146,7 +159,7 @@ test('empty native paste reports feedback without reviving a stale clip; real pa
     expect(editor.canUndo).toBe(false)
   }
   await choose('复制')
-  await choose('粘贴')
+  await choose('粘贴', true)
   const pasted = editor.state.doc.nodes[editor.state.selection[0]]
   expect(pasted.id).not.toBe(rect.id)
   expect(pasted.transform.slice(4)).toEqual([30, 40])
@@ -271,6 +284,7 @@ test('a layer-row Delete removes the shape and one undo restores it', async () =
   const before = editor.state.doc
   await act(async () => root.render(<CanvasContextMenu editor={editor} x={40} y={40}
     worldPoint={{ x: 30, y: 40 }} origin="layers" onClose={() => root.render(null)} />))
+  await act(async () => { document.querySelector<HTMLButtonElement>('[data-menu-group="more"]')!.click() })
   await act(async () => { menuItem('删除').click(); await Promise.resolve() })
   expect(editor.state.doc.nodes[rect.id]).toBeUndefined()
   expect(editor.canUndo).toBe(true)
@@ -313,14 +327,14 @@ test('the selected rectangle menu follows the Mac order and opens plugins withou
   window.addEventListener(OPEN_PLUGINS_EVENT, hear)
   await act(async () => root.render(<CanvasContextMenu editor={editor} x={40} y={40} worldPoint={{ x: 30, y: 40 }} candidates={[{ id: rect.id, name: rect.name, locked: false }]} onClose={() => {}} />))
   expect(labels()).toEqual([
-    'AI 设计助手…', 'AI 标注队列…', 'AI 重命名选中图层',
-    '复制', '剪切', '粘贴', '粘贴到此处', '粘贴替换', '创建副本', '删除', '覆盖粘贴（保留目标）', '复制／粘贴为',
-    '置于顶层', '向上一层', '向下一层', '置于底层',
-    '编组', '创建选区画板', '用分区包裹', '重命名',
-    '添加自动布局', '创建组件',
-    '展平', '光栅化所选内容', '轮廓化描边', '用作蒙版',
+    '复制', '粘贴到此处', '粘贴替换', '复制/粘贴为',
+    '选择图层', '移动到页面',
+    '置于顶层', '置于底层',
+    '编组', '创建选区画板', '用分区包裹', '重命名', 'AI 重命名选中图层',
+    '展平', '轮廓化描边', '用作蒙版',
+    '添加自动布局', '更多布局选项',
+    '创建组件', '插件', '小组件', '更多',
     '显示/隐藏', '锁定/解锁', '水平翻转', '垂直翻转',
-    '检查设计', '插件', '选择图层', '移动到页面',
   ])
   const outline = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(button => button.getAttribute('aria-label') === '轮廓化描边')
   expect(outline?.disabled).toBe(true)

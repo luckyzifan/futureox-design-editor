@@ -172,12 +172,16 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
     const itemLabel = (btn: Element) => btn.querySelector('span')?.textContent ?? btn.textContent
     const items = [...insertMenu.querySelectorAll('button')].map(itemLabel)
     expect(items).toContain('分区')
-    expect(items).toContain('圆角矩形')
-    expect(items).toContain('三角形')
+    expect(items).toContain('形状')
+    await act(async () => insertMenu.querySelector<HTMLButtonElement>('[data-insert-submenu="shapes"]')!.click())
+    const shapesSubmenu = document.querySelector<HTMLElement>('[data-insert-submenu-panel="shapes"]')!
+    const shapeItems = [...shapesSubmenu.querySelectorAll('button')].map(itemLabel)
+    expect(shapeItems).toContain('圆角矩形')
+    expect(shapeItems).toContain('三角形')
 
-    // Click Triangle in + Insert menu -> arms the polygon drag tool with a
+    // Click Triangle in + Insert > Shapes submenu -> arms the polygon drag tool with a
     // three-point preset instead of placing a default-size layer.
-    const triBtn = [...insertMenu.querySelectorAll('button')].find(btn => itemLabel(btn) === '三角形')!
+    const triBtn = [...shapesSubmenu.querySelectorAll('button')].find(btn => itemLabel(btn) === '三角形')!
     await act(async () => triBtn.click())
     expect(editor.state.doc.pages[0].children).toHaveLength(1)
     expect(editor.state.tool).toBe('polygon')

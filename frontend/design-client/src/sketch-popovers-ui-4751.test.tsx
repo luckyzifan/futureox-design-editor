@@ -112,16 +112,23 @@ test('#4751 Sketch insert and shape popovers share aligned labels and right-alig
     .find(button => button.querySelector('span')?.textContent === label)
   const label = (menu: ParentNode, text: string) => item(menu, text)?.querySelector('span')?.textContent
   const shortcut = (menu: ParentNode, text: string) => item(menu, text)?.querySelector('kbd')?.textContent ?? ''
-  expect(label(insertMenu, '热点')).toBe('热点')
-  expect(insertMenu.textContent).not.toContain('\u4ea4\u4e92')
-  expect(shortcut(insertMenu, '热点')).toBe('W')
-  expect(shortcut(insertMenu, '画框')).toBe('F / A')
-  expect(shortcut(insertMenu, '圆角矩形')).toBe('U')
-  expect(shortcut(insertMenu, '三角形')).toBe('')
-  expect(shortcut(insertMenu, '批量置入图片…')).toBe('⇧⌘K')
-  expect(item(insertMenu, '批量置入图片…')?.textContent).not.toContain('(⇧⌘K)')
+  expect(label(insertMenu, '交互')).toBe('交互')
+  expect(shortcut(insertMenu, '交互')).toBe('I')
+  expect(shortcut(insertMenu, '画框')).toBe('F')
+  expect(shortcut(insertMenu, '组件…')).toBe('C')
+  expect(shortcut(insertMenu, '矢量')).toBe('V')
+  expect(shortcut(insertMenu, '字符')).toBe('T')
+  expect(insertMenu.querySelectorAll('[role="separator"]')).toHaveLength(4)
+  await act(async () => { insertMenu.querySelector<HTMLButtonElement>('[data-insert-submenu="shapes"]')!.click() })
+  const shapesSubmenu = document.body.querySelector<HTMLElement>('[data-insert-submenu-panel="shapes"]')!
+  expect(shortcut(shapesSubmenu, '圆角矩形')).toBe('U')
+  expect(shortcut(shapesSubmenu, '三角形')).toBe('')
+  await act(async () => { insertMenu.querySelector<HTMLButtonElement>('[data-insert-submenu="libraries"]')!.click() })
+  const librariesSubmenu = document.body.querySelector<HTMLElement>('[data-insert-submenu-panel="libraries"]')!
+  expect(shortcut(librariesSubmenu, '批量置入图片…')).toBe('⇧⌘K')
+  expect(item(librariesSubmenu, '批量置入图片…')?.textContent).not.toContain('(⇧⌘K)')
   // All direct menu buttons receive the same leading indicator slot.
-  expect([...insertMenu.children].filter(child => child.tagName === 'BUTTON').length).toBeGreaterThan(10)
+  expect([...insertMenu.children].filter(child => child.tagName === 'BUTTON')).toHaveLength(12)
   await act(async () => { trigger('置入').click() })
   await act(async () => { trigger('形状').click() })
   const shapeMenu = document.body.querySelector<HTMLElement>('[role="menu"][aria-label="形状"]')!

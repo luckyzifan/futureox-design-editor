@@ -191,7 +191,9 @@ test('Figma keeps zoom in the inspector tabs and the hand tool in Move tools, wh
   expect(tools.querySelector('button[aria-label="画框"]')?.classList.contains('sketch-main-tool')).toBe(true)
   await act(async () => insert.click())
   const menu = document.querySelector('[role="menu"][aria-label="置入"]')!
-  const rect = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(item => item.querySelector('span')?.textContent === '矩形')!
+  await act(async () => menu.querySelector<HTMLButtonElement>('[data-insert-submenu="shapes"]')!.click())
+  const shapesSubmenu = document.querySelector('[data-insert-submenu-panel="shapes"]')!
+  const rect = [...shapesSubmenu.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(item => item.querySelector('span')?.textContent === '矩形')!
   await act(async () => rect.click())
   expect(editor?.state.tool).toBe('rectangle')
 

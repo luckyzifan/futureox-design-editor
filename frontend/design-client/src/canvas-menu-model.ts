@@ -555,10 +555,10 @@ function contextPresentation(item: CanvasMenuItem, locale: 'zh-CN' | 'en'): Canv
   }
   return item
 }
-/** A rectangle with no stroke still lists Outline stroke, disabled. */
+/** Selected layers without direct strokes still list Outline stroke, disabled, matching Figma 126. */
 function disabledOutlineItem(editor: Editor, context: ShortcutContext): CanvasMenuItem | null {
   const nodes = editor.state.selection.map(id => editor.state.doc.nodes[id]).filter(Boolean)
-  if (!nodes.length || nodes.some(n => container(n) || n.kind === 'text' || n.kind === 'slice')) return null
+  if (!nodes.length || nodes.some(n => n.kind === 'slice' || n.kind === 'section' || n.componentSet || n.instanceOrigin)) return null
   const locale = interfacePreference.getSnapshot().locale
   return {
     command: 'outline-stroke',

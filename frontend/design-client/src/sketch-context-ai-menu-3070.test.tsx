@@ -109,7 +109,10 @@ test('3070 Sketch AI rows dispatch the existing assistant commands', async () =>
 test('3070 Figma keeps its AI section and Sketch empty-canvas menus stay unchanged', async () => {
   fixture('figma')
   const figmaMenu = await openMenu()
-  expect(aiRows(figmaMenu).map(row => row.dataset.menuCommand)).toContain('ai-open-assistant')
+  expect(aiRows(figmaMenu).map(row => row.dataset.menuCommand)).toContain('ai-rename-layers')
+  await act(async () => { figmaMenu.querySelector<HTMLButtonElement>('[data-menu-group="more"]')!.click() })
+  const moreMenu = document.querySelector<HTMLElement>('.canvas-context-submenu')!
+  expect(aiRows(moreMenu).map(row => row.dataset.menuCommand)).toContain('ai-open-assistant')
 
   // An empty-canvas Sketch right-click has no selection, so no AI rows.
   interfacePreference.set({ uiMode: 'sketch' })

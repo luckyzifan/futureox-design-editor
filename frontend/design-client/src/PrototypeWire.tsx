@@ -360,7 +360,21 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
   const outline = quick ? undefined : preview?.target?.bounds
   const en = locale === 'en'
   const label = en ? 'Connect prototype' : '连接原型'
-  const visibleEdges: readonly WireEdge[] = designWireOnly ? [] : sketch && armed ? [primaryEdge] : WIRE_EDGES
+  const isHovered = !!(
+    (pinnedHoverId && pinnedHoverId === source.id) ||
+    (hoverId && hoverId === source.id) ||
+    press.current?.sourceId === source.id ||
+    choosing?.sourceId === source.id
+  )
+  // Figma 126 (#8090): avoid permanently plastering 4 large '+' handles around
+  // small resting selections (where the bottom handle crowds the dimension pill).
+  // Reveal all 4 edges on hover/active drag/chooser; keep only the primary
+  // connection edge when resting without hover.
+  const visibleEdges: readonly WireEdge[] = designWireOnly
+    ? []
+    : sketch
+      ? (armed ? [primaryEdge] : WIRE_EDGES)
+      : (isHovered ? WIRE_EDGES : [primaryEdge])
   const edgeHandles: { key: string; testId: string; edge: WireEdge; point: Point; isHead: boolean }[] = visibleEdges.map(edge => ({
     key: `edge-${edge}`,
     testId: edge === primaryEdge ? 'prototype-wire-handle' : `prototype-wire-handle-${edge}`,
@@ -410,7 +424,9 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
       </button>
     })}
     {edgeHandles.map(({ key, testId, edge, point: anchor, isHead }) => <button type="button" key={key}
-      data-testid={testId} data-wire-edge={edge} data-node-id={source.id} className="prototype-wire-handle"
+      data-testid={testId} data-wire-edge={edge} data-node-id={source.id}
+      data-wire-idle={!sketch && !isHead && !isHovered ? 'true' : undefined}
+      className="prototype-wire-handle"
       aria-label={isHead ? (en ? 'Edit prototype destination' : '修改原型目标') : label}
       title={isHead ? (en ? 'Drag to change target' : '拖动以修改目标') : label}
       style={{ left: 0, top: 0, transform: `translate3d(${anchor.x}px, ${anchor.y}px, 0) translate(-50%, -50%)` }}

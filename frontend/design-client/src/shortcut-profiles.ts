@@ -499,8 +499,18 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
     // macOS Sketch uses ⌘Y for Create Component. Windows/Linux keep the native
     // Ctrl+Alt+K menu chord (#4752).
     (!sketchModeChrome || binding.command !== 'frame-selection') &&
-    !(useSketchProfile && platform === 'mac' && binding.command === 'create-component'))
+    !(useSketchProfile && platform === 'mac' && binding.command === 'create-component') &&
+    !(platform === 'mac' && ((binding.command === 'zoom-in' && binding.combo === 'Mod++') || (binding.command === 'zoom-out' && binding.combo === 'Mod+-'))))
     .map(binding => ({ ...binding }))
+  // On macOS, native Figma 126 and Sketch 2026 advertise ⌘+ / ⌘- / ⌘0 in menus
+  // while keeping bare +/-/= and Shift+0 active for keyboard triggers (#8098).
+  if (platform === 'mac') {
+    bindings.unshift(
+      { command: 'zoom-in', combo: 'Mod++', repeat: true },
+      { command: 'zoom-out', combo: 'Mod+-', repeat: true },
+      { command: 'zoom-100', combo: 'Mod+0' },
+    )
+  }
   if (useSketchProfile) bindings.push({ command: 'toggle-ui', combo: 'Mod+.', physicalCode: 'Period' })
   if (useSketchProfile) {
     for (const command of ['set-tool-brush', 'set-tool-annotate', 'set-tool-vector-lasso']) tools.delete(command)
@@ -762,7 +772,7 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
       bindings.unshift(
         { command: 'fit-frame-content', combo: 'Mod+Shift+F' },
         { command: 'new-page', combo: 'Mod+Shift+N' },
-        { command: 'zoom-100', combo: 'Mod+0' },
+        ...(platform === 'mac' ? [] : [{ command: 'zoom-100' as const, combo: 'Mod+0' }]),
         { command: 'center-selection', combo: 'Mod+3' },
         { command: 'frame-selection', combo: 'Mod+F' },
       )
@@ -857,7 +867,7 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
       if (binding.command === 'send-to-back') binding.combo = 'Mod+Shift+['
     }
     bindings.unshift({ command: 'bring-to-front', combo: ']' }, { command: 'send-to-back', combo: '[' })
-    if (desktop) bindings.push({ command: 'zoom-100', combo: 'Mod+0' })
+    if (desktop && platform !== 'mac') bindings.push({ command: 'zoom-100', combo: 'Mod+0' })
   }
   // Figma desktop and Sketch both expose Mod+Arrow dimension nudges on every
   // platform (Ctrl+Arrow / Ctrl+Shift+Arrow on Windows and Linux).
@@ -1299,7 +1309,7 @@ const toolCommandIds = new Map<string, string>()
 for (const entry of TOOL_COMMANDS) if (entry.tool && !toolCommandIds.has(entry.tool)) toolCommandIds.set(entry.tool, entry.id)
 export function toolShortcutLabel(tool: string, context: ShortcutContext): string {
   const command = toolCommandIds.get(tool)
-  if (tool === 'frame') {
+  if (tool === 'frame' && context.uiMode !== 'sketch' && context.profile !== 'sketch-like') {
     return (command ? commandIndexFor(shortcutBindings(context)).allByCommand.get(command) ?? [] : [])
       .map(binding => formatShortcutCombo(binding.combo, context.platform)).join(' / ')
   }

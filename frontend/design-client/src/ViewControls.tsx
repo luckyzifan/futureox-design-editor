@@ -201,7 +201,11 @@ export function ViewControls({
   const zoomInKey = shortcutLabel('zoom-in', shortcut)
   const zoomOutKey = shortcutLabel('zoom-out', shortcut)
   const outlinesKey = shortcutLabel('toggle-outlines', shortcut)
+  const rulersKey = shortcutLabel('toggle-rulers', shortcut)
+  const commentsKey = shortcutLabel('figma-show-comments', shortcut) || formatShortcutCombo('Shift+C', shortcut.platform)
+  const annotationsKey = shortcutLabel('set-tool-annotate', shortcut) || formatShortcutCombo('Shift+Y', shortcut.platform)
   const sketchToolbarZoom = sketch && compact
+  const figmaCompactZoom = !sketch && compact
   const guidesLocked = useGuidesLocked()
   const rulerOrigin = useRulerOrigin(editor)
   const menu = useRef<HTMLDetailsElement>(null)
@@ -411,6 +415,104 @@ export function ViewControls({
       {text.fitSelection}{fitSelectionKey && <kbd>{fitSelectionKey}</kbd>}
     </button>}
   </>
+  const figmaPixelPreviewSubmenu = (
+    <div className="pixel-preview-submenu" onBlur={event => {
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setPixelOpen(false)
+    }}>
+      <button type="button" ref={pixelTrigger} aria-haspopup="menu" aria-expanded={pixelOpen}
+        aria-controls={pixelOpen ? pixelId : undefined} onClick={() => { setOutlineOpen(false); setPixelOpen(!pixelOpen) }}
+        onKeyDown={event => {
+          if (event.key !== 'ArrowRight' && event.key !== 'ArrowDown') return
+          event.preventDefault()
+          setOutlineOpen(false)
+          setPixelOpen(true)
+        }}>{text.pixelPreview}{viewState.pixelPreview > 0 && <small className="pixel-preview-badge">{viewState.pixelPreview}×</small>}{pixelPreviewKey && <kbd>{pixelPreviewKey}</kbd>}<ChevronRight size={14} aria-hidden="true" /></button>
+      {pixelOpen && <div ref={pixelList} id={pixelId} popover="manual" role="menu" aria-label={text.pixelPreview}
+        onKeyDown={event => {
+          if (isCompositionKey(event.nativeEvent)) return
+          if (event.key === 'Escape' || event.key === 'ArrowLeft') {
+            event.preventDefault(); event.stopPropagation()
+            pixelTrigger.current?.focus({ preventScroll: true })
+            setPixelOpen(false)
+            return
+          }
+          if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+          event.preventDefault()
+          const choices = Array.from(event.currentTarget.querySelectorAll('button'))
+          const index = choices.findIndex(choice => choice === event.target)
+          const next = event.key === 'Home' ? 0 : event.key === 'End' ? 2 :
+            (index + (event.key === 'ArrowDown' ? 1 : -1) + choices.length) % choices.length
+          choices[next]?.focus()
+        }}>
+        {([0, 1, 2] as const).map(value => <button type="button" key={value} role="menuitemradio" tabIndex={-1}
+          aria-checked={viewState.pixelPreview === value} onClick={() => { preview(value); closeMenu(true) }}>
+          <span className="pixel-preview-check" aria-hidden="true">{viewState.pixelPreview === value && <Check size={13} />}</span>
+          {value === 0 ? label('关闭', 'Disabled') : `${value}×`}
+        </button>)}
+      </div>}
+    </div>
+  )
+  const figmaOutlineSubmenu = outlineAvailable && (
+    <div className="view-outline-submenu" data-testid="view-outline-options" onBlur={event => {
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOutlineOpen(false)
+    }}>
+      <button type="button" ref={outlineTrigger} data-testid="view-outline-trigger" aria-haspopup="menu" aria-expanded={outlineOpen}
+        aria-controls={outlineOpen ? outlineId : undefined}
+        onClick={() => { setPixelOpen(false); setOutlineOpen(!outlineOpen) }}
+        onKeyDown={event => {
+          if (event.key === 'ArrowRight') {
+            event.preventDefault(); event.stopPropagation()
+            setPixelOpen(false)
+            setOutlineOpen(true)
+          } else if (event.key === 'ArrowLeft' && outlineOpen) {
+            event.preventDefault(); event.stopPropagation()
+            setOutlineOpen(false)
+          }
+        }}>
+        <span>{label('轮廓', 'Outlines')}</span>
+        <ChevronRight size={14} aria-hidden="true" />
+      </button>
+      {outlineOpen && <div ref={outlineList} id={outlineId} popover="manual" role="menu"
+        data-testid="view-outline-submenu" aria-label={label('轮廓', 'Outlines')}
+        onKeyDown={event => {
+          if (isCompositionKey(event.nativeEvent)) return
+          if (event.key === 'Escape' || event.key === 'ArrowLeft') {
+            event.preventDefault(); event.stopPropagation()
+            outlineTrigger.current?.focus({ preventScroll: true })
+            setOutlineOpen(false)
+            return
+          }
+          if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+          event.preventDefault(); event.stopPropagation()
+          const choices = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
+          if (!choices.length) return
+          const index = choices.findIndex(choice => choice === event.target)
+          const next = event.key === 'Home' ? 0 : event.key === 'End' ? choices.length - 1 :
+            (index + (event.key === 'ArrowDown' ? 1 : -1) + choices.length) % choices.length
+          choices[next]?.focus({ preventScroll: true })
+        }}>
+        <button type="button" role="menuitemcheckbox" tabIndex={-1} data-testid="view-outline-show"
+          aria-checked={viewState.outlines} disabled={viewState.interactionActive}
+          onClick={() => editor.set({ outlines: !viewState.outlines })}>
+          <span className="view-submenu-check" aria-hidden="true">{viewState.outlines && <Check size={13} />}</span>
+          <span>{label('显示轮廓', 'Show outlines')}</span>
+          {outlinesKey && <kbd>{outlinesKey}</kbd>}
+        </button>
+        <button type="button" role="menuitemcheckbox" tabIndex={-1} data-testid="view-outline-hidden"
+          aria-checked={viewState.outlineHiddenLayers}
+          onClick={() => editor.set({ outlineHiddenLayers: !viewState.outlineHiddenLayers })}>
+          <span className="view-submenu-check" aria-hidden="true">{viewState.outlineHiddenLayers && <Check size={13} />}</span>
+          <span>{label('包含隐藏图层', 'Include hidden layers')}</span>
+        </button>
+        <button type="button" role="menuitemcheckbox" tabIndex={-1} data-testid="view-outline-bounds"
+          aria-checked={viewState.outlineObjectBounds}
+          onClick={() => editor.set({ outlineObjectBounds: !viewState.outlineObjectBounds })}>
+          <span className="view-submenu-check" aria-hidden="true">{viewState.outlineObjectBounds && <Check size={13} />}</span>
+          <span>{label('包含对象边界', 'Include object bounds')}</span>
+        </button>
+      </div>}
+    </div>
+  )
   return (
     <div
       className={`canvas-controls ${compact ? 'compact-controls' : ''}`}
@@ -485,10 +587,6 @@ export function ViewControls({
               <span className="view-submenu-check" aria-hidden="true">{viewState.tool === 'zoom' && <Check size={13} />}</span>
               {label('缩放', 'Zoom')}{zoomToolKey && <kbd>{zoomToolKey}</kbd>}
             </button>
-            <hr className="view-menu-divider" />
-            <ViewZoomNumberField editor={editor} sketch={sketch} active={menuOpen} label={text.zoomRatio} onZoom={zoom} onCloseMenu={closeMenu} />
-            <ViewZoomPresets editor={editor} sketch={sketch} active={menuOpen} locale={locale} zoom50Key={zoom50Key} zoom100Key={zoom100Key} zoom200Key={zoom200Key} onZoom={zoom} onCloseMenu={closeMenu} />
-            <hr className="view-menu-divider" />
             <button type="button" data-testid="sketch-zoom-in" title={text.zoomIn}
               onClick={() => { stepZoom(1) }}>
               {label('放大', 'Zoom In')}{zoomInKey && <kbd>{zoomInKey}</kbd>}
@@ -497,37 +595,91 @@ export function ViewControls({
               onClick={() => { stepZoom(-1) }}>
               {label('缩小', 'Zoom Out')}{zoomOutKey && <kbd>{zoomOutKey}</kbd>}
             </button>
+            <hr className="view-menu-divider" />
             <button type="button" data-testid="sketch-zoom-actual"
               onClick={() => { zoom(1); closeMenu(true) }}>
               {label('实际尺寸', 'Actual Size')}{zoom100Key && <kbd>{zoom100Key}</kbd>}
             </button>
-            <hr className="view-menu-divider" />
             <button type="button" data-testid="sketch-zoom-canvas"
               onClick={() => { fit(); closeMenu(true) }}>
               {label('适应画布', 'Canvas')}{fitAllKey && <kbd>{fitAllKey}</kbd>}
             </button>
-            <button type="button" data-testid="sketch-zoom-selection" disabled={!viewState.hasSelection}
-              onClick={() => { fit(true); closeMenu(true) }}>
-              {label('选中项', 'Selection')}{fitSelectionKey && <kbd>{fitSelectionKey}</kbd>}
-            </button>
-            <button type="button" data-testid="sketch-zoom-frame" disabled={!viewState.hasSelection}
-              onClick={() => {
-                closeMenu(true)
-                void dispatchEditorCommand(editor, 'zoom-top-level-frame')
-              }}>
-              {label('画框', 'Frame')}{topFrameKey && <kbd>{topFrameKey}</kbd>}
-            </button>
-            <button type="button" data-testid="sketch-zoom-center" disabled={!viewState.hasSelection}
-              onClick={() => {
-                closeMenu(true)
-                void dispatchEditorCommand(editor, 'center-selection')
-              }}>
-              {label('居中选中项', 'Center Selection')}{centerKey && <kbd>{centerKey}</kbd>}
-            </button>
+            {viewState.hasSelection && <>
+              <hr className="view-menu-divider" />
+              <button type="button" data-testid="sketch-zoom-selection"
+                onClick={() => { fit(true); closeMenu(true) }}>
+                {label('选中项', 'Selection')}{fitSelectionKey && <kbd>{fitSelectionKey}</kbd>}
+              </button>
+              <button type="button" data-testid="sketch-zoom-frame"
+                onClick={() => {
+                  closeMenu(true)
+                  void dispatchEditorCommand(editor, 'zoom-top-level-frame')
+                }}>
+                {label('画框', 'Frame')}{topFrameKey && <kbd>{topFrameKey}</kbd>}
+              </button>
+              <button type="button" data-testid="sketch-zoom-center"
+                onClick={() => {
+                  closeMenu(true)
+                  void dispatchEditorCommand(editor, 'center-selection')
+                }}>
+                {label('居中选中项', 'Center Selection')}{centerKey && <kbd>{centerKey}</kbd>}
+              </button>
+            </>}
             <div className="menu-scroll-hint" data-direction="bottom" data-testid="view-menu-scroll-bottom" data-visible={menuScroll.bottom || undefined} aria-hidden="true" />
           </div>,
           document.body,
-        )) : (
+        )) : figmaCompactZoom ? (
+        <div ref={menuBody} className="view-menu-body" data-testid="view-menu-body" data-figma-zoom-menu="true" onScroll={updateMenuScroll} role={menuOpen ? 'dialog' : undefined} aria-label={menuOpen ? label('视图菜单', 'View menu') : undefined}>
+          <div className="menu-scroll-hint" data-direction="top" data-testid="view-menu-scroll-top" data-visible={menuScroll.top || undefined} aria-hidden="true" />
+          <ViewZoomNumberField editor={editor} sketch={false} active={menuOpen} label={text.zoomRatio} onZoom={zoom} onCloseMenu={closeMenu} />
+          <button type="button" data-testid="figma-zoom-in" title={text.zoomIn} onClick={() => stepZoom(1)}>
+            {text.zoomIn}{zoomInKey && <kbd>{zoomInKey}</kbd>}
+          </button>
+          <button type="button" data-testid="figma-zoom-out" title={text.zoomOut} onClick={() => stepZoom(-1)}>
+            {text.zoomOut}{zoomOutKey && <kbd>{zoomOutKey}</kbd>}
+          </button>
+          {fitButtons}
+          <ViewZoomPresets editor={editor} sketch={false} active={menuOpen} locale={locale} zoom50Key={zoom50Key} zoom100Key={zoom100Key} zoom200Key={zoom200Key} onZoom={zoom} onCloseMenu={closeMenu} />
+          <hr className="view-menu-divider" />
+          {figmaPixelPreviewSubmenu}
+          <label>
+            <input type="checkbox" checked={viewState.pixelGrid} onChange={(e) => editor.set({ pixelGrid: e.target.checked })} />
+            {text.pixelGrid} <small>{text.pixelGridThreshold}</small>{pixelGridKey && <kbd>{pixelGridKey}</kbd>}
+          </label>
+          <label>
+            <input type="checkbox" checked={viewState.snapPixels} onChange={(e) => editor.set({ snapPixels: e.target.checked })} />
+            {text.snapPixels}{pixelSnapKey && <kbd>{pixelSnapKey}</kbd>}
+          </label>
+          <label>
+            <input type="checkbox" checked={viewState.showAuthoredLayout} onChange={event => editor.set({ showAuthoredLayout: event.target.checked })} />
+            {label('布局参考线', 'Layout guides')}{layoutGuidesKey && <kbd>{layoutGuidesKey}</kbd>}
+          </label>
+          <label>
+            <input type="checkbox" checked={viewState.rulers} onChange={e => editor.set({ rulers: e.target.checked })} />
+            {text.rulers}{rulersKey && <kbd>{rulersKey}</kbd>}
+          </label>
+          {viewState.rulers && (rulerOrigin.x !== 0 || rulerOrigin.y !== 0) && (
+            <button type="button" onClick={() => { resetRulerOrigin(editor); closeMenu() }}>
+              {label('重设标尺原点', 'Reset ruler origin')}
+            </button>
+          )}
+          {figmaOutlineSubmenu}
+          <label>
+            <input type="checkbox" checked={figmaPropertyLabels} onChange={event => interfacePreference.set({ figmaPropertyLabels: event.target.checked })} />
+            {label('属性标签', 'Property labels')}
+          </label>
+          <hr className="view-menu-divider" />
+          <label>
+            <input type="checkbox" checked={preferences.figmaComments} onChange={event => interfacePreference.set({ figmaComments: event.target.checked })} />
+            {label('评论', 'Comments')}<kbd>{commentsKey}</kbd>
+          </label>
+          <label>
+            <input type="checkbox" checked={preferences.figmaAnnotations} onChange={event => interfacePreference.set({ figmaAnnotations: event.target.checked })} />
+            {label('标注', 'Annotations')}<kbd>{annotationsKey}</kbd>
+          </label>
+          <div className="menu-scroll-hint" data-direction="bottom" data-testid="view-menu-scroll-bottom" data-visible={menuScroll.bottom || undefined} aria-hidden="true" />
+        </div>
+        ) : (
         <div ref={menuBody} className="view-menu-body" data-testid="view-menu-body" onScroll={updateMenuScroll} role={menuOpen ? 'dialog' : undefined} aria-label={menuOpen ? label('视图菜单', 'View menu') : undefined}>
           <div className="menu-scroll-hint" data-direction="top" data-testid="view-menu-scroll-top" data-visible={menuScroll.top || undefined} aria-hidden="true" />
           {sketch && zoomSteps}
@@ -588,41 +740,7 @@ export function ViewControls({
               onChange={(next) => preview(Number(next) as 0 | 1 | 2)}
             />
             {pixelPreviewKey && <kbd>{pixelPreviewKey}</kbd>}
-          </label> : <div className="pixel-preview-submenu" onBlur={event => {
-            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setPixelOpen(false)
-          }}>
-            <button type="button" ref={pixelTrigger} aria-haspopup="menu" aria-expanded={pixelOpen}
-              aria-controls={pixelOpen ? pixelId : undefined} onClick={() => { setOutlineOpen(false); setPixelOpen(!pixelOpen) }}
-              onKeyDown={event => {
-                if (event.key !== 'ArrowRight' && event.key !== 'ArrowDown') return
-                event.preventDefault()
-                setOutlineOpen(false)
-                setPixelOpen(true)
-              }}>{text.pixelPreview}{viewState.pixelPreview > 0 && <small className="pixel-preview-badge">{viewState.pixelPreview}×</small>}{pixelPreviewKey && <kbd>{pixelPreviewKey}</kbd>}<ChevronRight size={14} aria-hidden="true" /></button>
-            {pixelOpen && <div ref={pixelList} id={pixelId} popover="manual" role="menu" aria-label={text.pixelPreview}
-              onKeyDown={event => {
-                if (isCompositionKey(event.nativeEvent)) return
-                if (event.key === 'Escape' || event.key === 'ArrowLeft') {
-                  event.preventDefault(); event.stopPropagation()
-                  pixelTrigger.current?.focus({ preventScroll: true })
-                  setPixelOpen(false)
-                  return
-                }
-                if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
-                event.preventDefault()
-                const choices = Array.from(event.currentTarget.querySelectorAll('button'))
-                const index = choices.findIndex(choice => choice === event.target)
-                const next = event.key === 'Home' ? 0 : event.key === 'End' ? 2 :
-                  (index + (event.key === 'ArrowDown' ? 1 : -1) + choices.length) % choices.length
-                choices[next]?.focus()
-              }}>
-              {([0, 1, 2] as const).map(value => <button type="button" key={value} role="menuitemradio" tabIndex={-1}
-                aria-checked={viewState.pixelPreview === value} onClick={() => { preview(value); closeMenu(true) }}>
-                <span className="pixel-preview-check" aria-hidden="true">{viewState.pixelPreview === value && <Check size={13} />}</span>
-                {value === 0 ? label('关闭', 'Disabled') : `${value}×`}
-              </button>)}
-            </div>}
-          </div>}
+          </label> : figmaPixelPreviewSubmenu}
           <label><input type="checkbox" aria-label={text.checkerboard} checked={viewState.checkerboard} onChange={e => editor.set({ checkerboard: e.target.checked })}/>{text.checkerboard}</label>
           <label>
             <input
@@ -705,67 +823,7 @@ export function ViewControls({
               {label('重设标尺原点', 'Reset ruler origin')}
             </button>
           )}
-          {outlineAvailable && (!sketch ? (
-            <div className="view-outline-submenu" data-testid="view-outline-options" onBlur={event => {
-              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOutlineOpen(false)
-            }}>
-              <button type="button" ref={outlineTrigger} data-testid="view-outline-trigger" aria-haspopup="menu" aria-expanded={outlineOpen}
-                aria-controls={outlineOpen ? outlineId : undefined}
-                onClick={() => { setPixelOpen(false); setOutlineOpen(!outlineOpen) }}
-                onKeyDown={event => {
-                  if (event.key === 'ArrowRight') {
-                    event.preventDefault(); event.stopPropagation()
-                    setPixelOpen(false)
-                    setOutlineOpen(true)
-                  } else if (event.key === 'ArrowLeft' && outlineOpen) {
-                    event.preventDefault(); event.stopPropagation()
-                    setOutlineOpen(false)
-                  }
-                }}>
-                <span>{label('轮廓', 'Outlines')}</span>
-                <ChevronRight size={14} aria-hidden="true" />
-              </button>
-              {outlineOpen && <div ref={outlineList} id={outlineId} popover="manual" role="menu"
-                data-testid="view-outline-submenu" aria-label={label('轮廓', 'Outlines')}
-                onKeyDown={event => {
-                  if (isCompositionKey(event.nativeEvent)) return
-                  if (event.key === 'Escape' || event.key === 'ArrowLeft') {
-                    event.preventDefault(); event.stopPropagation()
-                    outlineTrigger.current?.focus({ preventScroll: true })
-                    setOutlineOpen(false)
-                    return
-                  }
-                  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
-                  event.preventDefault(); event.stopPropagation()
-                  const choices = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
-                  if (!choices.length) return
-                  const index = choices.findIndex(choice => choice === event.target)
-                  const next = event.key === 'Home' ? 0 : event.key === 'End' ? choices.length - 1 :
-                    (index + (event.key === 'ArrowDown' ? 1 : -1) + choices.length) % choices.length
-                  choices[next]?.focus({ preventScroll: true })
-                }}>
-                <button type="button" role="menuitemcheckbox" tabIndex={-1} data-testid="view-outline-show"
-                  aria-checked={viewState.outlines} disabled={viewState.interactionActive}
-                  onClick={() => editor.set({ outlines: !viewState.outlines })}>
-                  <span className="view-submenu-check" aria-hidden="true">{viewState.outlines && <Check size={13} />}</span>
-                  <span>{label('显示轮廓', 'Show outlines')}</span>
-                  {outlinesKey && <kbd>{outlinesKey}</kbd>}
-                </button>
-                <button type="button" role="menuitemcheckbox" tabIndex={-1} data-testid="view-outline-hidden"
-                  aria-checked={viewState.outlineHiddenLayers}
-                  onClick={() => editor.set({ outlineHiddenLayers: !viewState.outlineHiddenLayers })}>
-                  <span className="view-submenu-check" aria-hidden="true">{viewState.outlineHiddenLayers && <Check size={13} />}</span>
-                  <span>{label('包含隐藏图层', 'Include hidden layers')}</span>
-                </button>
-                <button type="button" role="menuitemcheckbox" tabIndex={-1} data-testid="view-outline-bounds"
-                  aria-checked={viewState.outlineObjectBounds}
-                  onClick={() => editor.set({ outlineObjectBounds: !viewState.outlineObjectBounds })}>
-                  <span className="view-submenu-check" aria-hidden="true">{viewState.outlineObjectBounds && <Check size={13} />}</span>
-                  <span>{label('包含对象边界', 'Include object bounds')}</span>
-                </button>
-              </div>}
-            </div>
-          ) : (
+          {outlineAvailable && (!sketch ? figmaOutlineSubmenu : (
             <details className="view-outline-options" data-testid="view-outline-options">
               <summary>{label('轮廓', 'Outlines')}</summary>
               <label><input type="checkbox" checked={viewState.outlines} disabled={viewState.interactionActive}
