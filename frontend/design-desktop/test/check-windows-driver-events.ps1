@@ -14,27 +14,39 @@ function Read-DisplayEvents([datetime] $From, [datetime] $Until) {
     $lo = $From.ToUniversalTime().ToString('o')
     $hi = $Until.ToUniversalTime().ToString('o')
     $match = "(Provider[@Name='nvlddmkm'] and EventID=153) or (Provider[@Name='Display'] and EventID=4101)"
-    $filter = "*[System[($match) and TimeCreated[@SystemTime >= '$lo' and @SystemTime <= '$hi']]]"
-    $query = [System.Diagnostics.Eventing.Reader.EventLogQuery]::new(
-        'System', [System.Diagnostics.Eventing.Reader.PathType]::LogName, $filter)
-    $reader = [System.Diagnostics.Eventing.Reader.EventLogReader]::new($query)
-    $counts = @{ nvidia153 = 0; display4101 = 0; offsets = @() }
-    try {
-        while ($counts.nvidia153 + $counts.display4101 -lt 64) {
-            $event = $reader.ReadEvent()
-            if ($null -eq $event) { break }
-            try {
-                if ($event.Id -eq 153) { $counts.nvidia153++ }
-                else { $counts.display4101++ }
-                # Keep only relative times and fixed event IDs. Compare to the
-                # per-backend windows and the end of the workload, before drain.
-                $counts.offsets += [pscustomobject]@{
-                    id = $event.Id
-                    offsetMs = [long][math]::Floor(($event.TimeCreated.ToUniversalTime() - $From.ToUniversalTime()).TotalMilliseconds)
-                }
-            } finally { $event.Dispose() }
-        }
-    } finally { $reader.Dispose() }
+    $time = "TimeCreated[@SystemTime >= '$lo' and @SystemTime <= '$hi']"
+    # WER can publish a report long after a reset. This is a report timestamp,
+    # never a fault timestamp or proof of process attribution.
+    $wer = "Provider[@Name='Windows Error Reporting'] and EventID=1001 and $time"
+    $live = "Data[@Name='EventName']='LiveKernelEvent'"
+    $windows = @(
+        @{ log = 'System'; filter = "*[System[($match) and $time]]" },
+        @{ log = 'Application'; code = 141; filter = "*[System[$wer] and EventData[$live and Data[@Name='P1']='141']]" },
+        @{ log = 'Application'; code = 117; filter = "*[System[$wer] and EventData[$live and Data[@Name='P1']='117']]" }
+    )
+    $counts = @{ nvidia153 = 0; display4101 = 0; liveKernel141 = 0; liveKernel117 = 0; offsets = @() }
+    foreach ($window in $windows) {
+        $query = [System.Diagnostics.Eventing.Reader.EventLogQuery]::new(
+            $window.log, [System.Diagnostics.Eventing.Reader.PathType]::LogName, $window.filter)
+        $reader = [System.Diagnostics.Eventing.Reader.EventLogReader]::new($query)
+        try {
+            while ($counts.offsets.Count -lt 64) {
+                $event = $reader.ReadEvent()
+                if ($null -eq $event) { break }
+                try {
+                    $row = @{ id = $event.Id
+                        offsetMs = [long][math]::Floor(($event.TimeCreated.ToUniversalTime() - $From.ToUniversalTime()).TotalMilliseconds) }
+                    if ($window.code) {
+                        $row.reportCode = $window.code
+                        $counts["liveKernel$($window.code)"]++
+                    } elseif ($event.Id -eq 153) { $counts.nvidia153++ }
+                    else { $counts.display4101++ }
+                    $counts.offsets += [pscustomobject]$row
+                } finally { $event.Dispose() }
+            }
+        } finally { $reader.Dispose() }
+    }
+    $counts.offsets = @($counts.offsets | Sort-Object offsetMs)
     return $counts
 }
 
@@ -76,8 +88,11 @@ try {
         exitCode = $exitCode
         nvidia153 = $events.nvidia153
         display4101 = $events.display4101
+        liveKernel141 = $events.liveKernel141
+        liveKernel117 = $events.liveKernel117
         driverEvents = $events.offsets
     } | ConvertTo-Json -Compress
 }
 if ($exitCode -ne 0) { throw 'Windows acceptance scenario failed' }
 if ($events.nvidia153 -or $events.display4101) { throw 'Concurrent Windows display driver event' }
+if ($events.liveKernel141 -or $events.liveKernel117) { throw 'Concurrent Windows GPU timeout report' }
