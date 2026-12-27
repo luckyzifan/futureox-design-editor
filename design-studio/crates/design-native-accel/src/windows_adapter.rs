@@ -4,7 +4,18 @@ use std::num::NonZeroU64;
 use windows::Win32::Graphics::Dxgi::*;
 
 mod budget;
+mod startup;
 pub use budget::{BudgetMonitor, Headroom};
+pub use startup::with_vulkan_startup;
+
+/// Pin the OS loader only for a host-requested startup measurement. The
+/// returned guard outlives instance creation. Driver discovery is still done
+/// by wgpu, with the ordinary adapter policy and validation.
+pub fn measure_vulkan_loader() -> Option<impl Drop> {
+    use libloading::os::windows::{LOAD_LIBRARY_SEARCH_SYSTEM32, Library};
+    // SAFETY: restrict the fixed loader name and dependencies to System32.
+    unsafe { Library::load_with_flags("vulkan-1.dll", LOAD_LIBRARY_SEARCH_SYSTEM32) }.ok()
+}
 
 pub struct HardwareAdapter {
     pub vendor: u32,

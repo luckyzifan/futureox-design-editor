@@ -161,7 +161,18 @@ impl super::Frame<'_> {
         if !self.floating
             && straight
             && !self.software_straight_resolved
-            && std::env::var("FUTUREOX_DX12_Q12_PREVIEW").as_deref() == Ok("1")
+            && std::env::var("FUTUREOX_WINDOWS_RESIDENT_Q12").as_deref() == Ok("1")
+        {
+            let resolved = self.resident_q12(output)?;
+            return Ok(Some((self.read_surface_rect(resolved, region)?, None)));
+        }
+        if !self.floating
+            && straight
+            && !self.software_straight_resolved
+            && matches!(
+                std::env::var("FUTUREOX_DX12_Q12_PREVIEW").as_deref(),
+                Ok("1" | "graphics")
+            )
         {
             return Ok(Some((self.dx12_preview(output, region)?, None)));
         }

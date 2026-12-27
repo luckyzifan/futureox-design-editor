@@ -1,5 +1,5 @@
-//! Opt-in native compute on the renderer's existing D3D12 queue. Only the
-//! private, bounds-checked storage buffer crosses the HAL boundary.
+//! Opt-in native resolve on the renderer's existing D3D12 queue.
+mod graphics;
 use super::{Compiler, Dx12Fragments, LIMIT, protect};
 use sha2::Digest;
 use std::mem::ManuallyDrop;
@@ -16,6 +16,7 @@ pub struct Q12Pipeline {
     device: ID3D12Device,
     root: ID3D12RootSignature,
     pipeline: ID3D12PipelineState,
+    graphics: bool,
 }
 
 impl Dx12Fragments {
@@ -30,10 +31,29 @@ impl Dx12Fragments {
         if !matches!(self.compiler, Compiler::Fxc) {
             return Err("DX12 preview requires the host FXC compiler");
         }
-        let code = super::compile_fxc(SOURCE, "main", windows::core::s!("cs_5_1"))
-            .ok_or("DX12 preview compilation failed")?;
+        let graphics = std::env::var("FUTUREOX_DX12_Q12_PREVIEW").as_deref() == Ok("graphics");
+        let vertex = if graphics {
+            Some(
+                super::compile_fxc(SOURCE, "previewVertex", windows::core::s!("vs_5_1"))
+                    .ok_or("DX12 preview vertex compilation failed")?,
+            )
+        } else {
+            None
+        };
+        let code = if graphics {
+            super::compile_fxc(SOURCE, "resolve", windows::core::s!("ps_5_1"))
+        } else {
+            super::compile_fxc(SOURCE, "main", windows::core::s!("cs_5_1"))
+        }
+        .ok_or("DX12 preview compilation failed")?;
         let mut hash = self.identity.clone();
-        hash.update(b"native-compute-q12-pso-v1\0");
+        if let Some(vs) = &vertex {
+            hash.update(b"native-graphics-q12-rgba8-pso-v1\0");
+            hash.update((vs.len() as u64).to_le_bytes());
+            hash.update(vs);
+        } else {
+            hash.update(b"native-compute-q12-pso-v1\0");
+        }
         hash.update(&code);
         let key = format!("{:x}", hash.finalize());
         let cached = load(&key).and_then(|blob| protect(&blob, &key, false));
@@ -59,6 +79,9 @@ impl Dx12Fragments {
                 .map_err(|_| "DX12 preview signature rejected")?
         };
         let create = |bytes: &[u8]| {
+            if let Some(vs) = &vertex {
+                return graphics::create(&device, &root, vs, &code, bytes);
+            }
             let mut desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
                 pRootSignature: ManuallyDrop::new(Some(root.clone())),
                 CS: D3D12_SHADER_BYTECODE {
@@ -105,6 +128,7 @@ impl Dx12Fragments {
                 device,
                 root,
                 pipeline,
+                graphics,
             },
             hit,
         ))
@@ -161,18 +185,22 @@ impl Q12Pipeline {
                 | wgpu::BufferUsages::STORAGE,
         });
         let mut copy = device.create_command_encoder(&Default::default());
-        copy.copy_texture_to_buffer(
-            source.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(stride),
-                    rows_per_image: Some(extent.height),
+        if self.graphics {
+            graphics::prepare(&mut copy, source, &buffer)?;
+        } else {
+            copy.copy_texture_to_buffer(
+                source.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(stride),
+                        rows_per_image: Some(extent.height),
+                    },
                 },
-            },
-            extent,
-        );
+                extent,
+            );
+        }
         copy.transition_resources(
             std::iter::once(wgpu::BufferTransition {
                 buffer: &buffer,
@@ -183,10 +211,9 @@ impl Q12Pipeline {
         let mut read = device.create_command_encoder(&Default::default());
         read.copy_buffer_to_buffer(&buffer, 0, output, 0, bytes);
         let read = read.finish();
-        // SAFETY: this application-owned root UAV spans the complete private
-        // buffer. Dispatch handles exactly width * height pixels, excluding
-        // padding. No wgpu resources are accessed through external descriptors.
-        let (allocator, list) = unsafe {
+        // SAFETY: the private root UAV covers the padded plane. The optional
+        // SRV is read-only and transitioned on this queue before the draw.
+        let (allocator, list, views) = unsafe {
             let raw = buffer
                 .as_hal::<Dx12>()
                 .ok_or("DX12 preview storage unavailable")?;
@@ -203,17 +230,33 @@ impl Q12Pipeline {
                     &self.pipeline,
                 )
                 .map_err(|_| "DX12 preview list unavailable")?;
-            list.SetComputeRootSignature(&self.root);
-            list.SetComputeRootUnorderedAccessView(0, raw.raw_resource().GetGPUVirtualAddress());
-            list.SetComputeRoot32BitConstant(1, extent.width, 0);
-            list.SetComputeRoot32BitConstant(1, extent.height, 1);
-            list.SetComputeRoot32BitConstant(1, stride, 2);
-            list.Dispatch(extent.width.div_ceil(16), extent.height.div_ceil(16), 1);
+            let views = if self.graphics {
+                Some(graphics::record(
+                    self,
+                    &list,
+                    source,
+                    raw.raw_resource(),
+                    extent,
+                    stride,
+                )?)
+            } else {
+                list.SetComputeRootSignature(&self.root);
+                list.SetComputeRootUnorderedAccessView(
+                    0,
+                    raw.raw_resource().GetGPUVirtualAddress(),
+                );
+                list.SetComputeRoot32BitConstant(1, extent.width, 0);
+                list.SetComputeRoot32BitConstant(1, extent.height, 1);
+                list.SetComputeRoot32BitConstant(1, stride, 2);
+                list.Dispatch(extent.width.div_ceil(16), extent.height.div_ceil(16), 1);
+                None
+            };
             list.Close().map_err(|_| "DX12 preview recording failed")?;
             (
                 allocator,
                 list.cast::<ID3D12CommandList>()
                     .map_err(|_| "DX12 preview list rejected")?,
+                views,
             )
         };
         queue.submit([copy.finish()]);
@@ -228,6 +271,8 @@ impl Q12Pipeline {
             self.root.clone(),
             self.pipeline.clone(),
             buffer,
+            views,
+            source.clone(),
         );
         queue.on_submitted_work_done(move || drop(keep));
         Ok(submission)

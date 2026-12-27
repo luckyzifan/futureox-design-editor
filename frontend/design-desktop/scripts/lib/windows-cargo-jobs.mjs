@@ -14,3 +14,20 @@ export function windowsCargoJobs(configured, parallelism, freeBytes) {
   const wasm = Math.floor(total / 2)
   return { parallel: true, native: String(total - wasm), wasm: String(wasm) }
 }
+
+// When the WASM stamp or verified cache hits, its half of the jobserver
+// budget would otherwise remain idle for the entire native build. Race a
+// bounded grace period only for explicit parallel Windows dev builds. A
+// running kernel build never lends tokens. Cargo retains its own jobserver.
+export async function windowsNativeJobs(jobs, kernel, delay = 400) {
+  if (!jobs?.parallel) return jobs?.native
+  let timer
+  try {
+    return await Promise.race([
+      kernel.then(() => String(Number(jobs.native) + Number(jobs.wasm))),
+      new Promise(resolve => { timer = setTimeout(() => resolve(jobs.native), delay) }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}

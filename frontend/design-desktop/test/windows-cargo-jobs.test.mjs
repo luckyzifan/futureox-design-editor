@@ -1,6 +1,22 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { windowsCargoJobs } from '../scripts/lib/windows-cargo-jobs.mjs'
+import { windowsCargoJobs, windowsNativeJobs } from '../scripts/lib/windows-cargo-jobs.mjs'
+import { activeWindows } from '../scripts/lib/windows-zoom-samples.mjs'
+
+test('a completed WASM job alone can return its allocation to native Cargo', async () => {
+  const jobs = windowsCargoJobs('7', 20, 64 * 1024 ** 3)
+  assert.equal(await windowsNativeJobs(jobs, Promise.resolve()), '7')
+  assert.equal(await windowsNativeJobs(jobs, new Promise(() => {}), 1), '4')
+  assert.equal(await windowsNativeJobs({ parallel:false, native:'1' }), '1')
+  await assert.rejects(windowsNativeJobs(jobs, Promise.reject(Error('failed'))), /failed/)
+})
+
+test('active cadence excludes idle windows and counts coalesced input', () => {
+  const first = Array.from({ length:9 }, (_,i) => 10 + i * 5000)
+  const result = activeWindows([1000, 7000, 41000, 201000, 205000], [...first, 200001, 204000], [0, 200000], [50000, 210000])
+  assert.deepEqual(result, { gaps:[6,34,4], feedback:[0.99,1], dense:1, delivered:11 })
+  assert.throws(() => activeWindows([1,2], [3], [0], [4]), /Insufficient/)
+})
 
 test('Windows parallel Cargo honors the combined worker budget', () => {
   const gib = 1024 ** 3
