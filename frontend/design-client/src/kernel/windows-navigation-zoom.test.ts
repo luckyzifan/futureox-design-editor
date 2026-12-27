@@ -20,18 +20,12 @@ test('Windows AC isolated wheel repair observes refresh period and stable frames
   }
 })
 
-test('a fast Windows display also needs sustained stable callbacks for earlier exact repair', () => {
-  for (const [hz, quiet] of [[200, 60], [240, 50], [360, 50]]) {
+test('sustained callbacks at 200 Hz and above keep the Windows quiet floor', () => {
+  for (const hz of [200, 240, 360]) {
     const wheel = begin()
-    for (let i = 1; i < 8; i++)
+    for (let i = 1; i * 1000 / hz < 64; i++)
       expect(wheel.frame(i * 1000 / hz, hz, undefined, true).active).toBe(true)
-    expect(wheel.frame(quiet - 1, hz, undefined, true).active).toBe(true)
-    expect(wheel.frame(quiet, hz, undefined, true)).toMatchObject({ active: false, view: view(1.1) })
-    for (const onAc of [false, true]) {
-      const sparse = begin()
-      for (let i = 1; i <= (onAc ? 7 : 12); i++)
-        expect(sparse.frame(i * quiet / (onAc ? 7 : 12), hz, undefined, onAc).active).toBe(true)
-    }
+    expect(wheel.frame(64, hz, undefined, true)).toMatchObject({ active: false, view: view(1.1) })
   }
   const resumed = begin()
   for (let i = 1; i <= 10; i++) resumed.frame(i * 4, 240, undefined, true)

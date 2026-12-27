@@ -1,5 +1,8 @@
-//! Eight Win64 minified-preview pixels per iteration. This operation uses
+//! Eight Windows x86/x64 preview pixels per iteration. This operation uses
 //! integer half-up rounding. Ordinary byte display and HDR use other rules.
+#[cfg(target_arch = "x86")]
+use std::arch::x86::*;
+#[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::*;
 
 // floor((510*c + a)/(2*a)) == floor((255*c + floor(a/2))/a).
@@ -64,12 +67,16 @@ unsafe fn convert(bytes: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     #[test]
-    #[ignore = "manual, alternating Win64 preview measurement"]
+    #[ignore = "manual, alternating Windows x86/x64 preview measurement"]
     fn compare_windows_preview() {
         use super::super::{futureox_cpp_simd_preview_q12_rgba8, scalar};
         use std::time::Instant;
         assert!(crate::CpuFeatures::detect().has(crate::cpu_features::X86_AVX2));
-        let paths = if cfg!(feature = "cuda-preview") { 3 } else { 2 };
+        let paths = if cfg!(all(feature = "cuda-preview", target_arch = "x86_64")) {
+            3
+        } else {
+            2
+        };
         for (count, opaque) in [
             (512 * 512, false),
             (1920 * 1080, false),
@@ -98,7 +105,7 @@ mod tests {
                             futureox_cpp_simd_preview_q12_rgba8(frame.as_mut_ptr(), count as usize)
                         },
                         1 => assert!(super::try_resolve(&mut frame)),
-                        #[cfg(feature = "cuda-preview")]
+                        #[cfg(all(feature = "cuda-preview", target_arch = "x86_64"))]
                         2 => frame = super::super::cuda::convert(&frame).unwrap(),
                         _ => unreachable!(),
                     }

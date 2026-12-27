@@ -1,6 +1,6 @@
 //! Minified pixel preview only. Host selects this accelerator at launch.
 //! No driver or CUDA library is needed by a normal desktop or WASM build.
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(windows, any(target_arch = "x86", target_arch = "x86_64")))]
 mod windows_avx2;
 
 #[cfg(all(
@@ -117,7 +117,7 @@ pub fn resolve(bytes: &mut [u8]) -> Result<(), &'static str> {
 }
 
 fn on_cpu(bytes: &mut [u8]) {
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(all(windows, any(target_arch = "x86", target_arch = "x86_64")))]
     if windows_avx2::try_resolve(bytes) {
         return;
     }
