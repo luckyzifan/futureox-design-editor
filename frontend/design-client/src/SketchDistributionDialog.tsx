@@ -7,7 +7,9 @@ import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { bindSketchDistributionDialog, type SketchDistributionChoice, type SketchDistributionRequest } from './sketch-distribution'
 
 export function SketchDistributionDialog({ editor }: { editor: Editor }) {
+  const { uiMode } = useInterfacePreferences()
   const active = useRef<SketchDistributionRequest | null>(null)
+  const previousMode = useRef(uiMode)
   const [request, setRequest] = useState<SketchDistributionRequest | null>(null)
   useEffect(() => {
     const unbind = bindSketchDistributionDialog(editor, next => {
@@ -21,6 +23,16 @@ export function SketchDistributionDialog({ editor }: { editor: Editor }) {
       active.current = null
     }
   }, [editor])
+  useEffect(() => {
+    const prev = previousMode.current
+    previousMode.current = uiMode
+    if (prev === 'sketch' && uiMode !== 'sketch' && active.current) {
+      const stale = active.current
+      active.current = null
+      setRequest(null)
+      stale.cancel()
+    }
+  }, [uiMode])
   if (!request) return null
   const finish = (choice?: SketchDistributionChoice, remember = false) => {
     if (active.current !== request) return
@@ -56,7 +68,7 @@ function DistributionChoices({ editor, request, finish }: {
 
   return createPortal(<div className="modal-backdrop" onPointerDown={event => {
     event.stopPropagation()
-    if (event.target === event.currentTarget) { event.preventDefault(); close() }
+    if (event.target === event.currentTarget && event.button === 0 && event.isPrimary !== false) { event.preventDefault(); close() }
   }}>
     <section ref={dialog} tabIndex={-1} className="remote-modal dialog-compact-alert" role="dialog" aria-modal="true"
       aria-label={label('分布位置', 'Distribution placement')} aria-describedby={description}

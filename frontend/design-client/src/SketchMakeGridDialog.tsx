@@ -12,13 +12,22 @@ import {
 import './frame-presets.css'
 
 export function SketchMakeGridDialog({ editor }: { editor: Editor }) {
+  const { uiMode } = useInterfacePreferences()
   const [target, setTarget] = useState<MakeGridTarget | null>(null)
-  useEffect(() => bindMakeGridDialog(editor, setTarget), [editor])
   useEffect(() => {
-    if (!target) clearMakeGridPreview(editor)
+    if (uiMode !== 'sketch') {
+      clearMakeGridPreview(editor)
+      setTarget(null)
+      return
+    }
+    return bindMakeGridDialog(editor, setTarget)
+  }, [editor, uiMode])
+  useEffect(() => {
+    if (!target || uiMode !== 'sketch') clearMakeGridPreview(editor)
     return () => clearMakeGridPreview(editor)
-  }, [editor, target])
-  return target && <GridSettings editor={editor} target={target} onClose={() => {
+  }, [editor, target, uiMode])
+  if (uiMode !== 'sketch' || !target) return null
+  return <GridSettings editor={editor} target={target} onClose={() => {
     clearMakeGridPreview(editor)
     setTarget(null)
   }} />
@@ -101,7 +110,7 @@ function GridSettings({ editor, target, onClose }: { editor: Editor; target: Mak
   return createPortal(<div className="rotate-copies-floating-layer">
     <section ref={dialog} tabIndex={-1} className="frame-preset-panel sketch-replacement-panel rotate-copies-floating-hud"
       role="dialog" aria-modal="false" aria-label={title} data-testid="make-grid-dialog" onKeyDown={event => {
-        if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+        if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
         event.preventDefault()
         event.stopPropagation()
         if (!event.repeat) onClose()

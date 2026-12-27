@@ -25,14 +25,22 @@ import './frame-presets.css'
 import { useFloatingPanelOffset } from './floating-panel-position'
 
 export function SketchRotateCopiesDialog({ editor }: { editor: Editor }) {
+  const { uiMode } = useInterfacePreferences()
   const [target, setTarget] = useState<SketchRotateCopiesTarget | null>(null)
-  useEffect(() => bindRotateCopiesDialog(editor, setTarget), [editor])
   useEffect(() => {
-    if (!target) clearRotateCopiesPreview(editor)
+    if (uiMode !== 'sketch') {
+      clearRotateCopiesPreview(editor)
+      setTarget(null)
+      return
+    }
+    return bindRotateCopiesDialog(editor, setTarget)
+  }, [editor, uiMode])
+  useEffect(() => {
+    if (!target || uiMode !== 'sketch') clearRotateCopiesPreview(editor)
     return () => clearRotateCopiesPreview(editor)
-  }, [editor, target])
+  }, [editor, target, uiMode])
   useEffect(() => {
-    if (!target) return
+    if (!target || uiMode !== 'sketch') return
     return editor.subscribe(() => {
       if (rotateCopiesTargetIsCurrent(editor, target)) return
       // Follow a new single valid selection instead of locking the panel to
@@ -40,8 +48,9 @@ export function SketchRotateCopiesDialog({ editor }: { editor: Editor }) {
       const next = rotateCopiesTarget(editor)
       if (next && next.selection.join('\n') !== target.selection.join('\n')) setTarget(next)
     })
-  }, [editor, target])
-  return target && <RotateCopies editor={editor} target={target} onClose={() => {
+  }, [editor, target, uiMode])
+  if (uiMode !== 'sketch' || !target) return null
+  return <RotateCopies editor={editor} target={target} onClose={() => {
     clearRotateCopiesPreview(editor)
     setTarget(null)
   }} />
@@ -133,7 +142,7 @@ function RotateCopies({ editor, target, onClose }: { editor: Editor; target: Ske
       data-panel-offset-x={panelDrag.offset.x || undefined} data-panel-offset-y={panelDrag.offset.y || undefined}
       style={{ transform: `translate(${panelDrag.offset.x}px, ${panelDrag.offset.y}px)` }}
       onKeyDown={event => {
-        if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+        if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
         event.preventDefault()
         event.stopPropagation()
         if (!event.repeat) onClose()
@@ -191,7 +200,8 @@ function RotateCopies({ editor, target, onClose }: { editor: Editor; target: Ske
               }} />
           </label>
           {centerChanged && (
-            <button type="button" className="dialog-btn" onClick={() => {
+            <button type="button" className="dialog-btn" disabled={!current} onClick={() => {
+              if (!current) return
               syncedCenter.current = { x: target.center.x, y: target.center.y }
               lastCenter.current = { target, center: target.center }
               setCenterXRaw(formatCoordinate(target.center.x))

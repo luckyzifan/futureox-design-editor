@@ -1,5 +1,6 @@
 import { SketchSelect } from './SketchSelect'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { useEditorInteractionActive, useEditorPanelSlice, useEditorReadOnly } from './editor-selectors'
 import { supportsIndividualStrokes, type DesignNode, type WidthPoint } from './model'
 import { NumberField } from './fields'
 import { AppSelect } from './AppSelect'
@@ -152,6 +153,11 @@ export function StrokeProfilePanel({
   const { uiMode } = useInterfacePreferences()
   const [customExpandedId, setCustomExpandedId] = useState<string | null>(null)
   const [sideSelection, setSideSelection] = useState<IndividualStrokeSide | null>(null)
+  const editorReadOnly = useEditorReadOnly(editor)
+  const interactionActive = useEditorInteractionActive(editor)
+  const panel = useEditorPanelSlice(editor, state => ({ doc: state.doc, page: state.page, busy: state.busy }))
+  const ownInteractionRef = useRef(false)
+  if (!interactionActive && !editor.interactionActive) ownInteractionRef.current = false
   const s = n.strokes[index],
     ps = s.widthProfile || [],
     topology = profileTopology(n)
@@ -168,23 +174,30 @@ export function StrokeProfilePanel({
   // where value inference alone would expand the four-side grid.
   useEffect(() => { setSideSelection(null); setCustomExpandedId(null) }, [n.id])
   useEffect(() => { setSideSelection(null) }, [effectiveWeights === undefined])
-  const parents = editor.parentMap()
-  const editBlocked = editor.readOnly
-    || isProtectedPage(editor.state.doc, editor.state.page)
-    || protectedNodeReason(editor.state.doc, n.id, createProtectedNodeScope(editor.state.doc, parents)) !== null
-    || (uiMode === 'sketch' && isEffectivelyLocked(editor.state.doc, n.id, parents))
-  const units = canUseIndividual ? propertyUnits(editor.state.doc, n.id, parents) : undefined
+  const parents = editor.parentMap(panel.doc)
+  const baseBlocked = editorReadOnly
+    || editor.readOnly
+    || panel.busy
+    || editor.state.busy
+    || isProtectedPage(panel.doc, panel.page)
+    || protectedNodeReason(panel.doc, n.id, createProtectedNodeScope(panel.doc, parents)) !== null
+    || (uiMode === 'sketch' && isEffectivelyLocked(panel.doc, n.id, parents))
+  const externalInteraction = (interactionActive || editor.interactionActive) && !ownInteractionRef.current
+  const editBlocked = baseBlocked || externalInteraction
+  const toolBlocked = baseBlocked || interactionActive || editor.interactionActive
+  const units = canUseIndividual ? propertyUnits(panel.doc, n.id, parents) : undefined
   const unitScale = units?.style ?? 1
-  const unitDescription = canUseIndividual ? styleUnitDescription(editor.state.doc, [n.id], parents) : undefined
+  const unitDescription = canUseIndividual ? styleUnitDescription(panel.doc, [n.id], parents) : undefined
   const selectSide = (nextSide: IndividualStrokeSide) => {
-    if (editBlocked) return
-    setSideSelection(nextSide)
-    if (nextSide === 'custom') setCustomExpandedId(n.id)
-    else setCustomExpandedId(null)
+    if (toolBlocked) return
+    const prevOutcome = editor.lastChangeOutcome
+    editor.lastChangeOutcome = 'idle'
+    let applied = false
     update((target) => {
       if (!supportsIndividualStrokes(target)) return
       const stroke = target.strokes[index]
       if (!stroke) return
+      applied = true
       const currentWeights = individualStrokeWeights(target, stroke)
       const prevMax = currentWeights ? Math.max(0, ...currentWeights) : 0
       const baseW = prevMax > 0 ? prevMax : (stroke.width ?? 1) || 1
@@ -205,6 +218,13 @@ export function StrokeProfilePanel({
         }
       }
     }, '修改四边描边')
+    const readOutcome = (): Editor['lastChangeOutcome'] => editor.lastChangeOutcome
+    const outcome = readOutcome()
+    if (outcome === 'idle') editor.lastChangeOutcome = prevOutcome
+    if (outcome === 'rejected' || (!applied && outcome !== 'committed' && outcome !== 'unchanged')) return
+    setSideSelection(nextSide)
+    if (nextSide === 'custom') setCustomExpandedId(n.id)
+    else setCustomExpandedId(null)
   }
   const changeSideWeight = (sideIdx: 0 | 1 | 2 | 3, value: number) => {
     if (editBlocked) return
@@ -264,7 +284,18 @@ export function StrokeProfilePanel({
     replace(next.sort((a, b) => a.position - b.position))
   }
   return (
-    <div className="stroke-profile">
+    <div
+      className="stroke-profile"
+      onPointerDownCapture={event => {
+        if (event.button !== 0 || event.isPrimary === false || baseBlocked || editor.interactionActive) return
+        const el = event.target instanceof Element ? event.target : null
+        if (!el?.closest('input[type="range"], .number-scrub, [role="slider"]')) return
+        ownInteractionRef.current = true
+        queueMicrotask(() => {
+          if (!editor.interactionActive) ownInteractionRef.current = false
+        })
+      }}
+    >
       {canUseIndividual && (
         <div className="individual-strokes">
           <label className="labeled-select">
@@ -378,7 +409,7 @@ export function StrokeProfilePanel({
             {tr('位置沿路径长度计算；两侧宽度为基础粗细的一半 × 倍率。')}
             {topology.closed ? tr('闭合接缝两端联动。') : ''}
           </small>
-          <button type="button" disabled={editBlocked} onClick={() => { if (!editBlocked) editor.set({ tool: 'width', widthStroke: index }) }}>
+          <button type="button" disabled={toolBlocked} onClick={() => { if (!toolBlocked && !editor.interactionActive && !editor.state.busy) editor.set({ tool: 'width', widthStroke: index }) }}>
             {tr('在画布调整宽度')}
           </button>
           {ps.map((p, i) => (

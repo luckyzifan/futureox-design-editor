@@ -6,6 +6,18 @@ import { useInterfacePreferences } from './interface-preference'
 import { usePropertyText } from './property-interface-messages'
 import { viewportMaterialsMeetScreenDensity } from './source-opening-preview'
 
+function closeNumber(a: number, b: number) {
+  return Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(a), Math.abs(b))
+}
+
+function sameSourceView(
+  shown: { x: number; y: number; zoom: number } | undefined,
+  view: { x: number; y: number; zoom: number },
+) {
+  return !!shown && shown.zoom > 0 && view.zoom > 0 &&
+    closeNumber(shown.x, view.x) && closeNumber(shown.y, view.y) && closeNumber(shown.zoom, view.zoom)
+}
+
 /** Page chrome for a source overview. A blank document inspector is not a substitute for the page, canvas and picture sections. */
 export function SourcePageInspector({ source, editor }: { source: SourceWorkspace; editor: Editor }) {
   const { tr } = usePropertyText()
@@ -24,7 +36,7 @@ export function SourcePageInspector({ source, editor }: { source: SourceWorkspac
     : undefined)
   const current = source.openingPage ? pages?.find(item => item[0] === source.openingPage) : undefined
   const pageName = current?.[1] || (source.openingPage ? source.openingPage : tr('全部页面'))
-  const materialCount = current?.[2] ?? source.openingPreview?.items.length ?? source.nativeCanvas?.snapshot.roots
+  const materialCount = current?.[2] ?? source.openingPreview?.items.length ?? source.nativeCanvas?.snapshot?.roots
   const status=source.nativeCanvas?.status,shown=status?.view
   const refining = status?.phase === 'loading' || status?.phase === 'refining'
   const nativeKeys = source.nativeCanvas?.snapshot?.materialKeys
@@ -41,8 +53,8 @@ export function SourcePageInspector({ source, editor }: { source: SourceWorkspac
         new Set(nativeKeys),
         source.catalogueItems ?? source.openingPreview.items,
       )
-  const sharp = !source.hideNative&&status?.phase==='ready'&&status.sharp===true&&
-    !!shown&&shown.x===view.x&&shown.y===view.y&&shown.zoom===view.zoom&&hybridSharp
+  const sharp = !source.hideNative && status?.phase === 'ready' && status.sharp === true &&
+    sameSourceView(shown, view) && hybridSharp
   const background = page ? displayColorHex(page.background) || page.background : ''
   return <aside className="inspector source-page-inspector">
     <div className="panel-tabs"><b>{tr('设计')}</b></div>

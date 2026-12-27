@@ -1,4 +1,5 @@
 import { registerPendingEdit, pendingEditsChanged } from './pending-edits'
+import { useEditorInteractionActive, useEditorPanelSlice, useEditorReadOnly } from './editor-selectors'
 import { NumericDraftControl } from './NumericDraftControl'
 import { useEffect, useRef, useState } from 'react'
 import { buildSmartLayoutModelJson } from './sketch-smart-layout-baseline'
@@ -177,6 +178,9 @@ export function SketchSmartLayoutEditor({
 }) {
   const { locale } = usePropertyText()
   const en = locale === 'en'
+  const editorReadOnly = useEditorReadOnly(editor)
+  const interactionActive = useEditorInteractionActive(editor)
+  const busy = useEditorPanelSlice(editor, panel => panel.busy, Object.is)
   const current = supportsSketchSmartLayout(node) ? readSketchSmartLayoutDirection(doc, node) : 'none'
   const limits = supportsSketchSmartLayout(node) ? readSketchSmartLayoutLimits(doc, node) : { minSize: 0, maxSize: 0 }
   const formatLimit = (value: number) => (value > 0 ? String(value) : '')
@@ -193,19 +197,22 @@ export function SketchSmartLayoutEditor({
   const committing = useRef(false)
   const commitPending = useRef<() => boolean>(() => false)
   const limitOwner = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const unregister = registerPendingEdit(editor, {
-      dirty: () => !!pending.current && !committing.current,
-      commit: () => commitPending.current(),
-      ownsTarget: element => !!limitOwner.current?.contains(element),
-    })
-    return () => { pending.current = null; unregister() }
-  }, [editor,node.id,current])
-  if (!supportsSketchSmartLayout(node)) return null
-  const parents = editor.parentMap(doc)
   const targetIds = ids.includes(node.id) ? ids : [node.id, ...ids]
+  const isLiveLocked = () => {
+    const liveDoc = editor.state.doc
+    if (editor.readOnly || isProtectedPage(liveDoc, editor.state.page) || !liveDoc.nodes[node.id]) return true
+    const liveParents = editor.parentMap(liveDoc)
+    const liveScope = createProtectedNodeScope(liveDoc, liveParents)
+    return targetIds.some(
+      id =>
+        isEffectivelyLocked(liveDoc, id, liveParents) ||
+        protectedNodeReason(liveDoc, id, liveScope) !== null,
+    )
+  }
+  const parents = editor.parentMap(doc)
   const protectedScope = createProtectedNodeScope(doc, parents)
   const locked =
+    editorReadOnly ||
     editor.readOnly ||
     isProtectedPage(doc, editor.state.page) ||
     targetIds.some(
@@ -213,6 +220,32 @@ export function SketchSmartLayoutEditor({
         isEffectivelyLocked(doc, id, parents) ||
         protectedNodeReason(doc, id, protectedScope) !== null,
     )
+  const controlsDisabled = locked || busy || interactionActive
+  const liveLockedRef = useRef(isLiveLocked)
+  liveLockedRef.current = isLiveLocked
+  useEffect(() => {
+    const unregister = registerPendingEdit(editor, {
+      dirty: () => {
+        const draft = pending.current
+        if (!draft || committing.current) return false
+        if (draft.session !== editor.sessionGeneration || draft.owner !== node.id || liveLockedRef.current()) {
+          return false
+        }
+        return true
+      },
+      commit: () => commitPending.current(),
+      ownsTarget: element => !!limitOwner.current?.contains(element),
+    })
+    return () => { pending.current = null; unregister() }
+  }, [editor, node.id, current])
+  useEffect(() => {
+    if (!locked || !pending.current) return
+    pending.current = null
+    pendingEditsChanged(editor)
+    setMinDraft(formatLimit(limits.minSize))
+    setMaxDraft(formatLimit(limits.maxSize))
+  }, [locked, editor, limits.minSize, limits.maxSize])
+  if (!supportsSketchSmartLayout(node)) return null
   const label = en ? 'Smart Layout' : '智能布局'
   const minLabel = en ? 'Min Size' : '最小尺寸'
   const maxLabel = en ? 'Max Size' : '最大尺寸'
@@ -222,8 +255,15 @@ export function SketchSmartLayoutEditor({
     : (validation.minInvalid || validation.maxInvalid)
       ? (en ? 'Enter a non-negative number.' : '请输入非负数值。')
       : ''
+  const revertDrafts = () => {
+    const hadPending = !!pending.current
+    pending.current = null
+    if (hadPending) pendingEditsChanged(editor)
+    setMinDraft(formatLimit(limits.minSize))
+    setMaxDraft(formatLimit(limits.maxSize))
+  }
   const changeLimit = (key:'min'|'max', value:string) => {
-    if (locked || editor.readOnly) return
+    if (locked || editor.readOnly || editor.interactionActive || editor.state.busy) return
     const draft = pending.current ?? { min:minDraft, max:maxDraft, session:editor.sessionGeneration, owner:node.id }
     pending.current = {...draft, [key]:value}
     if (key === 'min') setMinDraft(value)
@@ -233,8 +273,12 @@ export function SketchSmartLayoutEditor({
   const commitLimits = () => {
     const draft = pending.current
     if (!draft) return true
-    if (draft.session !== editor.sessionGeneration || draft.owner !== node.id || locked || editor.readOnly ||
-        editor.interactionActive || editor.state.busy || committing.current) return false
+    if (committing.current) return false
+    if (draft.session !== editor.sessionGeneration || draft.owner !== node.id || locked || isLiveLocked()) {
+      revertDrafts()
+      return true
+    }
+    if (editor.interactionActive || editor.state.busy) return false
     const {min:nextMinRaw,max:nextMaxRaw} = draft
     const check = validateSmartLayoutLimits(nextMinRaw, nextMaxRaw)
     if (check.minInvalid || check.maxInvalid) return false
@@ -255,12 +299,6 @@ export function SketchSmartLayoutEditor({
     return true
   }
   commitPending.current = commitLimits
-  const revertDrafts = () => {
-    pending.current = null
-    pendingEditsChanged(editor)
-    setMinDraft(formatLimit(limits.minSize))
-    setMaxDraft(formatLimit(limits.maxSize))
-  }
   return (
     <div className="sketch-smart-layout-editor" data-testid="sketch-smart-layout-editor">
       <label className="labeled-select">
@@ -268,13 +306,18 @@ export function SketchSmartLayoutEditor({
         <MenuSelect<SketchSmartLayoutDirection>
           label={label}
           value={current}
-          disabled={locked}
+          disabled={controlsDisabled}
           options={smartLayoutDirections.map(option => ({
             value: option.id,
             label: en ? option.en : option.zh,
           }))}
           onChange={next => {
-            if (locked || !commitLimits()) return
+            if (locked || editor.readOnly || editor.interactionActive || editor.state.busy) return
+            if (next === 'none') {
+              revertDrafts()
+            } else if (!commitLimits()) {
+              return
+            }
             editor.update(ids, (target, draft) => {
               if (!supportsSketchSmartLayout(target)) return
               applySketchSmartLayoutDirection(draft, target, next)
@@ -292,7 +335,7 @@ export function SketchSmartLayoutEditor({
                 aria-invalid={validation.minInvalid || undefined}
                 data-testid="sketch-smart-layout-min-size"
                 placeholder={en ? 'Auto' : '自动'}
-                disabled={locked}
+                disabled={controlsDisabled}
                 value={minDraft}
                 onFocus={() => { focusedAxis.current = 'min' }}
                 onValue={value => changeLimit('min',value)}
@@ -325,7 +368,7 @@ export function SketchSmartLayoutEditor({
                 aria-invalid={validation.maxInvalid || undefined}
                 data-testid="sketch-smart-layout-max-size"
                 placeholder={en ? 'Auto' : '自动'}
-                disabled={locked}
+                disabled={controlsDisabled}
                 value={maxDraft}
                 onFocus={() => { focusedAxis.current = 'max' }}
                 onValue={value => changeLimit('max',value)}

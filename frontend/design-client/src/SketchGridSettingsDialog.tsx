@@ -338,9 +338,11 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
     } catch { setMessage(t('无法保存默认设置。', 'The default settings could not be saved.')) }
   }
   const center = () => {
+    if (readOnly || blocked()) return
     const committed = commitPendingDrafts()
-    const activeSquare = committed?.square ?? square
-    const activeLayout = committed?.layout ?? layout
+    if (!committed) return
+    const activeSquare = committed.square
+    const activeLayout = committed.layout
     const frameWidth = target.frame?.width
     if (target.frameIds && target.frameIds.length > 1) {
       setCenterEachFrame(true)
@@ -396,7 +398,7 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
         min={min} max={max} step={integer ? 1 : 0.01} />
     </label>
   const check = (label: string, checked: boolean, onChange: (value: boolean) => void) =>
-    <label className="sketch-grid-check"><input type="checkbox" checked={checked} onChange={event => onChange(event.target.checked)} />{label}</label>
+    <label className="sketch-grid-check"><input type="checkbox" disabled={readOnly} checked={checked} onChange={event => { if (!readOnly) onChange(event.target.checked) }} />{label}</label>
   const field = (key: 'totalWidth' | 'offset' | 'columns' | 'gutterWidth' | 'rowHeight' | 'gutterHeight',
     label: string, min: number, max: number, integer = false) =>
     number(key, key, label, min, max, integer)
@@ -419,7 +421,7 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
           <div className="sketch-grid-fields">
             {field('totalWidth', t('总宽度', 'Total width'), 1, 1e6)}
             {field('offset', t('偏移', 'Offset'), -1e7, 1e7)}
-            <button type="button" onClick={center}>{t('居中', 'Center')}</button>
+            <button type="button" disabled={readOnly} onClick={center}>{t('居中', 'Center')}</button>
             {field('columns', t('列数', 'Number of columns'), 1, 64, true)}
             {field('gutterWidth', t('槽宽', 'Gutter width'), 0, 1e5)}
             {number('columnWidth', 'columnWidth', t('列宽', 'Column width'), .01, 1e6)}
@@ -435,17 +437,19 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
           </div>
         </fieldset>
         <fieldset><legend>{t('显示样式', 'Visuals')}</legend>
-          <label className="sketch-grid-check"><input type="radio" name="gridVisuals" value="fill" checked={layout.style === 'fill'} onChange={() => update({ style: 'fill' })} />{t('填充网格', 'Fill grid')}</label>
-          <label className="sketch-grid-check"><input type="radio" name="gridVisuals" value="outline" checked={layout.style === 'outline'} onChange={() => update({ style: 'outline' })} />{t('描边轮廓', 'Stroke outline')}</label>
+          <label className="sketch-grid-check"><input type="radio" name="gridVisuals" value="fill" disabled={readOnly} checked={layout.style === 'fill'} onChange={() => { if (!readOnly) update({ style: 'fill' }) }} />{t('填充网格', 'Fill grid')}</label>
+          <label className="sketch-grid-check"><input type="radio" name="gridVisuals" value="outline" disabled={readOnly} checked={layout.style === 'outline'} onChange={() => { if (!readOnly) update({ style: 'outline' }) }} />{t('描边轮廓', 'Stroke outline')}</label>
         </fieldset>
       </>}
       <fieldset><legend>{t('颜色', 'Colors')}</legend>
         <div className="sketch-grid-fields">{(['light', 'dark'] as const).map(role =>
           <label className="sketch-grid-field" key={role}><span>{role === 'light' ? t('浅色画布', 'Light canvas') : t('深色画布', 'Dark canvas')}</span>
             <ColorSwatchPicker
+              disabled={readOnly}
               label={role === 'light' ? t('浅色画布', 'Light canvas') : t('深色画布', 'Dark canvas')}
               value={palette[role]}
               onChange={value => {
+                if (readOnly) return
                 // The picker emits color(srgb … / a) when opacity is lowered.
                 // Sketch grids store opaque #rrggbb, so normalize instead of
                 // rejecting every value that is not a six-digit hex.

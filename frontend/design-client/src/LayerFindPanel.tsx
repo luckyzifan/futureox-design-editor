@@ -1,5 +1,5 @@
 import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useEditorPanelSlice } from './editor-selectors'
+import { useEditorInteractionActive, useEditorPanelSlice, useEditorReadOnly } from './editor-selectors'
 import { Search, SlidersHorizontal, X } from 'lucide-react'
 import { desktopBridge } from './desktop'
 import type { Editor } from './engine'
@@ -13,7 +13,28 @@ import { closeLayerFind, layerFindMode, layerFindStepSnapshot, subscribeLayerFin
 import { clearLayerFindHighlight, setLayerFindHighlight } from './layer-find-highlight'
 import { useFigmaDevMode } from './figma-dev-mode'
 import { canvasStatusLabel } from './canvas-status-label'
+import { isEffectivelyLocked } from './layer-lock'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { translateProfessional } from './professional-dialog-messages'
+
+const findReplaceNotices = {
+  'zh-CN': {
+    selectedLocked: '所选文字图层已锁定，无法替换。',
+    selectedProtected: '所选文字图层位于受保护或外部组件库页面，无法替换。',
+    selectedNonEditable: '所选文字图层受保护或已禁用文字覆盖，无法替换。',
+    allLocked: '所有匹配文字图层均已锁定。',
+    allProtected: '所有匹配文字图层均位于受保护或外部组件库页面，无法替换。',
+    allLockedOrProtected: '所有匹配文字图层均已锁定或受保护，无法替换。',
+  },
+  en: {
+    selectedLocked: 'Selected text layer is locked and cannot be replaced.',
+    selectedProtected: 'Selected text layer is on a protected or external library page and cannot be replaced.',
+    selectedNonEditable: 'Selected text layer is protected or has text overrides disabled and cannot be replaced.',
+    allLocked: 'All matching text layers are locked.',
+    allProtected: 'All matching text layers are on protected or external library pages.',
+    allLockedOrProtected: 'All matching text layers are locked or protected.',
+  },
+} as const
 
 const typeTextKey = {
   text: 'findTypeText', frame: 'findTypeFrame', group: 'findTypeGroup', component: 'findTypeComponent',
@@ -44,13 +65,16 @@ export function LayerFindPanel({
   const { locale, uiMode } = useInterfacePreferences()
   const en = locale === 'en'
   const figmaDev = useFigmaDevMode() && uiMode === 'figma'
-  const readOnly = editor.readOnly || figmaDev
+  const editorReadOnly = useEditorReadOnly(editor)
+  const interactionActive = useEditorInteractionActive(editor)
+  const readOnly = editorReadOnly || editor.readOnly || figmaDev
   const s = useEditorPanelSlice(editor, panel => ({
     doc: panel.doc,
     page: panel.page,
     selection: panel.selection,
     busy: panel.busy,
   }))
+  const interactionBlocked = s.busy || interactionActive
   const input = useRef<HTMLInputElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const [query, setQuery] = useState('')
@@ -158,16 +182,23 @@ export function LayerFindPanel({
   }, [rows, selectedIndex, height])
   // Only a new search should reposition the selection. Navigating across
   // pages, undoing an edit or revealing a hit must not restart the search.
-  const search = useMemo(() => ({ query: deferredQuery, scope, types, externalTypeFilters, matchCase, wholeWords, useRegex, mode: activeMode }),
-    [deferredQuery, scope, types, externalTypeFilters, matchCase, wholeWords, useRegex, activeMode])
+  const externalTypeFiltersKey = externalTypeFilters?.size ? [...externalTypeFilters].sort().join(',') : ''
+  const search = useMemo(() => ({ query: deferredQuery, scope, types, externalTypeFiltersKey, matchCase, wholeWords, useRegex, mode: activeMode }),
+    [deferredQuery, scope, types, externalTypeFiltersKey, matchCase, wholeWords, useRegex, activeMode])
   const previousSearch = useRef(search)
   useLayoutEffect(() => {
     if (previousSearch.current === search) return
     previousSearch.current = search
-    if (deferredQuery && results.length) locateLayerFindResult(editor, results[0])
+    if (deferredQuery && results.length && !editor.state.busy && !editor.interactionActive) locateLayerFindResult(editor, results[0])
   }, [editor, search, results, deferredQuery])
   const exclusions = useMemo(() => layerFindExclusions(s.doc), [s.doc])
   const parents = useMemo(() => editor.parentMap(s.doc), [editor, s.doc])
+  const protectedScope = useMemo(() => createProtectedNodeScope(s.doc, parents), [s.doc, parents])
+  const isProtectedResult = (result: { id: string; pageId: string }) =>
+    isProtectedPage(s.doc, result.pageId) ||
+    exclusions.hiddenPageIds.has(result.pageId) ||
+    exclusions.readOnlyLibraryNodes.has(result.id) ||
+    protectedNodeReason(s.doc, result.id, protectedScope) !== null
   const selectedResult = selectedIndex >= 0 ? results[selectedIndex] : null
   const selectedEditable = useMemo(
     () => !!selectedResult && canReplaceLayerFindTarget(s.doc, selectedResult.id, parents, exclusions, readOnly),
@@ -177,6 +208,22 @@ export function LayerFindPanel({
     () => activeMode === 'replace' ? results.filter(result => canReplaceLayerFindTarget(s.doc, result.id, parents, exclusions, readOnly)).length : 0,
     [activeMode, results, s.doc, parents, exclusions, readOnly],
   )
+  const protectedSummary = useMemo(() => {
+    if (activeMode !== 'replace' || editableCount > 0 || !results.length) return 'locked' as const
+    let anyProtected = false
+    let allProtected = true
+    let allLocked = true
+    for (const result of results) {
+      const hitProtected = isProtectedResult(result)
+      const hitLocked = isEffectivelyLocked(s.doc, result.id, parents)
+      if (hitProtected) anyProtected = true
+      else allProtected = false
+      if (!hitLocked) allLocked = false
+    }
+    if (allProtected) return 'protected' as const
+    if (anyProtected || !allLocked) return 'mixed' as const
+    return 'locked' as const
+  }, [activeMode, editableCount, results, s.doc, parents, exclusions, protectedScope])
   const [replaceNotice, setReplaceNotice] = useState('')
   const replaceCursorRef = useRef<{ nodeId: string; offset: number } | null>(null)
   const [replaceCursorOffset, setReplaceCursorOffset] = useState<number | null>(null)
@@ -221,7 +268,7 @@ export function LayerFindPanel({
   }, [editor, deferredQuery, results, s.page, matchCase, wholeWords, useRegex, selectedResult?.id, selectedResult?.pageId, currentSpan?.[0], currentSpan?.[1]])
   useEffect(() => () => { clearLayerFindHighlight(editor) }, [editor])
   function move(direction: 1 | -1) {
-    if (!results.length) return
+    if (!results.length || editor.state.busy || editor.interactionActive) return
     if (selectedResult && selectedTextSpans.length > 1 && occurrenceIndex >= 0) {
       const nextOccurrence = occurrenceIndex + direction
       if (nextOccurrence >= 0 && nextOccurrence < selectedTextSpans.length) {
@@ -339,7 +386,7 @@ export function LayerFindPanel({
       closeLayerFind()
       return
     }
-    if (event.target === replaceInput.current && event.key === 'Enter' && !event.shiftKey) {
+    if (event.target === replaceInput.current && event.key === 'Enter' && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
       event.preventDefault()
       event.stopPropagation()
       if (!event.repeat) replaceMatches('one')
@@ -349,6 +396,8 @@ export function LayerFindPanel({
       // Buttons, toggles and result rows keep their native Enter/Space
       // activation. Only the search input maps arrows and Enter navigation.
       if (event.target !== input.current) return
+      if (event.metaKey || event.ctrlKey || event.altKey) return
+      if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && event.shiftKey) return
       event.preventDefault()
       event.stopPropagation()
       move(event.key === 'ArrowUp' || (event.key === 'Enter' && event.shiftKey) ? -1 : 1)
@@ -421,21 +470,29 @@ export function LayerFindPanel({
       <label><input type="checkbox" data-find-option="regex" checked={useRegex} onChange={() => setUseRegex(value => !value)} />{text.findRegex}</label>
     </div>}
     {activeMode === 'replace' && <div className="layer-find-nav" data-find-actions>
-      <button type="button" data-find-action="replace" disabled={readOnly || !query || !selectedEditable || s.busy || editor.interactionActive}
+      <button type="button" data-find-action="replace" disabled={readOnly || !query || !selectedEditable || interactionBlocked}
         onMouseDown={event => event.preventDefault()} onClick={() => replaceMatches('one')}>{text.findReplaceOne}</button>
-      <button type="button" data-find-action="replace-all" disabled={readOnly || !query || editableCount === 0 || s.busy || editor.interactionActive}
+      <button type="button" data-find-action="replace-all" disabled={readOnly || !query || editableCount === 0 || interactionBlocked}
         onMouseDown={event => event.preventDefault()} onClick={() => replaceMatches('all')}>{text.findReplaceAll}</button>
     </div>}
     {activeMode === 'replace' && (replaceNotice || (query && selectedResult && !selectedEditable) || (query && results.length > 0 && editableCount === 0)) && (
       <p className="layer-find-locked-notice" role="status" style={{ margin: '2px 8px', fontSize: 11, color: 'var(--workspace-muted)' }}>
         {replaceNotice || (selectedResult && !selectedEditable
-          ? (en ? 'Selected text layer is locked and cannot be replaced.' : '所选文字图层已锁定，无法替换。')
-          : (en ? 'All matching text layers are locked.' : '所有匹配文字图层均已锁定。'))}
+          ? (isProtectedResult(selectedResult)
+            ? findReplaceNotices[locale].selectedProtected
+            : isEffectivelyLocked(s.doc, selectedResult.id, parents)
+              ? findReplaceNotices[locale].selectedLocked
+              : findReplaceNotices[locale].selectedNonEditable)
+          : protectedSummary === 'protected'
+            ? findReplaceNotices[locale].allProtected
+            : protectedSummary === 'mixed'
+              ? findReplaceNotices[locale].allLockedOrProtected
+              : findReplaceNotices[locale].allLocked)}
       </p>
     )}
     <div className="layer-find-nav">
-      <button type="button" aria-label={text.findPrevious} disabled={!results.length} onMouseDown={event => event.preventDefault()} onClick={() => move(-1)}>{text.findPrevious}</button>
-      <button type="button" aria-label={text.findNext} disabled={!results.length} onMouseDown={event => event.preventDefault()} onClick={() => move(1)}>{text.findNext}</button>
+      <button type="button" aria-label={text.findPrevious} disabled={!results.length || interactionBlocked} onMouseDown={event => event.preventDefault()} onClick={() => move(-1)}>{text.findPrevious}</button>
+      <button type="button" aria-label={text.findNext} disabled={!results.length || interactionBlocked} onMouseDown={event => event.preventDefault()} onClick={() => move(1)}>{text.findNext}</button>
       <span role="status">{regexStatus === 'invalid'
         ? text.findInvalidRegex
         : regexStatus === 'unsafe'
@@ -447,7 +504,7 @@ export function LayerFindPanel({
       </span>
     </div>
     <div className="layer-find-nav layer-find-select-all-nav">
-      <button type="button" data-find-action="select-all" disabled={!results.length || s.busy || editor.interactionActive}
+      <button type="button" data-find-action="select-all" disabled={!results.length || interactionBlocked}
         onMouseDown={event => event.preventDefault()} onClick={selectAllMatches}>{text.findSelectAll}</button>
     </div>
     <div className="layer-list" role="listbox" aria-label={text.findResults} ref={list} onScroll={event => setScroll(event.currentTarget.scrollTop)}>
@@ -466,7 +523,7 @@ export function LayerFindPanel({
           const excerptText = excerpt?.map(segment => segment.text).join('')
           return <button key={row.key} type="button" role="option" className="layer-row" data-find-type={result.type} data-find-id={result.id}
             aria-selected={row.resultIndex === selectedIndex} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: rowHeight, transform: `translate3d(0, ${top}px, 0)` }}
-            onMouseDown={event => event.preventDefault()} onClick={() => locateLayerFindResult(editor, result)}>
+            onMouseDown={event => event.preventDefault()} onClick={() => { if (!editor.state.busy && !editor.interactionActive) locateLayerFindResult(editor, result) }}>
             <span className="layer-find-kind">{text[typeTextKey[result.type]]}</span>
             <span className="layer-name">{result.name}</span>
             {excerpt && excerptText !== result.name && <span className="layer-find-excerpt">

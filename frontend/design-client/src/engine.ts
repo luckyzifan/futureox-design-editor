@@ -1,6 +1,6 @@
 import { structuralEdit, instanceOpacityOnly } from './component-edit-scope'
 import { removeLayers } from './remove-layers'
-import { publishReadOnly, restrictionMessage } from './read-only-observers'
+import { publishInteractionActive, publishReadOnly, restrictionMessage } from './read-only-observers'
 import { GeometryCancelled, applyGeometry, flattenSelection } from './editor-geometry-actions'
 import { materializeGroupContent, applyInferredFrame, applyInferredHierarchyToFrame, autoLayoutWrapperName, type InferredHierarchyNode } from './inferred-frame-layout'
 import { utf8ByteLength } from './shared/encoding'; import { hasControlCharacters } from './shared/text'
@@ -325,7 +325,9 @@ export class Editor {
     }
     return next
   }
-  private transaction: (History & { placement?: CanvasMoveIntent & { document: DesignDocument }; movePreview?: {source:DesignDocument;document:DesignDocument;published:DesignDocument;key:string;parents:ParentMap;epoch:object;translation:TranslationPreviewPlan}; dropIndex?: CanvasDropIndex; placementSizing?: Map<string, DesignNode['sizing']>; flow?: { base: DesignDocument; sizing: Map<string, DesignNode['sizing']> }; previewBase?: DesignDocument; layoutPreview?: boolean; copy?: { document: DesignDocument; roots: string[]; originals: string[]; flowSizing: Map<string, DesignNode['sizing']> }; subscriberFailure?: { error: unknown } }) | null = null
+  private _transaction: (History & { placement?: CanvasMoveIntent & { document: DesignDocument }; movePreview?: {source:DesignDocument;document:DesignDocument;published:DesignDocument;key:string;parents:ParentMap;epoch:object;translation:TranslationPreviewPlan}; dropIndex?: CanvasDropIndex; placementSizing?: Map<string, DesignNode['sizing']>; flow?: { base: DesignDocument; sizing: Map<string, DesignNode['sizing']> }; previewBase?: DesignDocument; layoutPreview?: boolean; copy?: { document: DesignDocument; roots: string[]; originals: string[]; flowSizing: Map<string, DesignNode['sizing']> }; subscriberFailure?: { error: unknown } }) | null = null
+  private get transaction() { return this._transaction }
+  private set transaction(next: Editor['_transaction']) { const was = this._transaction !== null; this._transaction = next; if (was !== (next !== null)) publishInteractionActive(this) }
   private propertyPreview: {
     lease: PropertyPreviewLease; history: History; session: number; revision: number
     targets: readonly PaintColorTarget[]; document: DesignDocument; draft: SolidFillDraft
@@ -334,14 +336,7 @@ export class Editor {
   } | null = null
   // Internal reentrancy guard, not a capability exposed to UI callbacks.
   private propertyPreviewWrite = 0
-  private transientPreview: {
-    base: DesignDocument
-    preview: DesignDocument
-    session: number
-    version: number
-    page: string
-    overPropertyPreview: boolean
-  } | null = null
+  private transientPreview: { base: DesignDocument; preview: DesignDocument; session: number; version: number; page: string; overPropertyPreview: boolean } | null = null
   private transientPreviewWrite = 0
   /** Persistence must use authored state, never an uncommitted property or hover preview. */
   get authoredDocument() {
