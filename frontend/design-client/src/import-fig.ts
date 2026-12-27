@@ -943,7 +943,7 @@ export function mapFigBlurEffect(
   size: [number, number] | undefined,
   note?: (message: string) => void,
 ): { radius?: number; gaussianBlur?: boolean; gradientBlur?: Effect['gradientBlur'] } {
-  if (kind !== 'background-blur' && kind !== 'blur') return {}
+  if (kind !== 'background-blur' && kind !== 'blur' && kind !== 'shadow') return {}
   const decision = JSON.parse(fig_progressive_background_json(
     JSON.stringify(effectRecord),
     size && Number.isFinite(size[0]) ? size[0] : Number.NaN,
@@ -1544,7 +1544,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       if (mappedBlend && mappedBlend !== 'pass-through' && mappedBlend !== 'normal') effectBlend = mappedBlend
       else note?.(`effectBlendMode=${String(x.blendMode)}`)
     }
-    const progressive = kind === 'background-blur' || kind === 'blur'
+    const progressive = kind === 'background-blur' || kind === 'blur' || (kind === 'shadow' && x.futureoxEffectKind !== undefined)
       ? mapFigBlurEffect(x, kind, size, note) : undefined
     let noiseParams: Effect['noise'] | undefined
     let noiseOpacity: number | undefined

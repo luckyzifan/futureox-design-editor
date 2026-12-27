@@ -2963,18 +2963,16 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
         // Native mutation and the ordinary damage calculation still run.
         if (inverseTileHistory && !damage.full && damage.translationOnly) paintDamage.nativeDisplay = inverseTileHistory.damage
         if(channel==='canvas'){
-          // The first two rectangles of a single rigid leaf move cover its
-          // old and new paint. Extra rectangles can contain a backdrop read.
-          // Keep the original tile domains so that those filters see the
-          // same bounds and rounding as a clean viewport of this revision.
+          // Preserve canonical tile domains for backdrop reads. Only narrow
+          // text damage when the kernel proved both exact ink footprints.
           const edited = Object.values(patch.nodes)
           filteredEdit = edited.some(node => node?.effects.some(fx => fx.visible))
           if (import.meta.env.VITE_DESIGN_CANONICAL_OPTICAL_DAMAGE !== '0' &&
-            renderOptions.rasterProfile === 'analytic' && (damage.translationOnly === true ||
-              coldStartProgramsEnabled() && Array.isArray(damage.analyticDisplayDamage?.repairBlockers)) &&
-            !damage.full && (damage.rects?.length ?? 0) > 2 && edited.length === 1 &&
-            edited[0]?.kind === 'vector' && !edited[0].children.length &&
-            edited[0].effects.every(effect => !effect.visible))
+            renderOptions.rasterProfile === 'analytic' && !damage.full && (damage.rects?.length ?? 0) > 2 && edited.length === 1 &&
+            edited[0] && !edited[0].children.length && edited[0].effects.every(effect => !effect.visible) &&
+            (edited[0].kind === 'text' && !!damage.analyticDisplayDamage ||
+              edited[0].kind === 'vector' && (damage.translationOnly === true ||
+                coldStartProgramsEnabled() && Array.isArray(damage.analyticDisplayDamage?.repairBlockers))))
             canonicalOpticalDamage = true
           const offset=actualBefore&&laneState.interactionDocument&&pageTranslationCommit(actualBefore,laneState.interactionDocument,renderOptions.pageId,patch,paintDamage)
           // Display reuse requires synchronized pixels and the native pose proof.

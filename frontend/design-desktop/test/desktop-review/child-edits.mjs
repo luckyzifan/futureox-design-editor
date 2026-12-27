@@ -16,7 +16,7 @@ const targets = {
     { path: ['117', '椭圆 7'], effect: 'background-blur', verifyPixels: process.platform === 'win32' },
     { path: ['117', 'Image'], effect: 'gaussian-blur', image: true },
     { path: ['117', '矩形 5'], effect: 'background-blur' },
-    { path: ['117', '组合 49', '87,859'] },
+    { path: ['117', '组合 49', '87,859'], verifyPixels: process.platform === 'win32' },
   ],
   fig: [
     { path: ['21_404_Error', '404 error', 'Back to Home button', 'Button background'] },

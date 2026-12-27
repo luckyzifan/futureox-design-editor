@@ -94,6 +94,7 @@ test('matching a Sketch face refreshes only the unchanged full-em fallback signa
       continue
     }
     expect(matched.height).toBe(27)
+    expect(n.textStyle!.lineBoxBaseline).toBe('figma-pixel-leading')
     expect(n.textStyle!.fontId).not.toBe('default')
     expect(matched.signature.textStyle).toEqual(n.textStyle)
     n.textRuns![0].fontSize = 32
@@ -138,13 +139,20 @@ test('only a single-line, unconstrained full-Han Sketch fallback box adopts the 
     d.designSystem!.fontSources![id] = structuredClone(d.designSystem!.fontSources![n.id])
     return d.nodes[id]
   }
+  const fitted = add({ width: 88, height: 27 })
+  const differentBox = add({ width: 87, height: 27 })
   const fixed = add({ sizing: defaultSizing() })
   const wrapped = add({ textStyle: { ...n.textStyle!, wrap: true } })
   const mixed = add({ text: '编辑文字A' })
   const limited = add({ sizing: { ...n.sizing!, maxWidth: 85 } })
   const authored = add({ textStyle: { ...n.textStyle!, lineBoxBaseline: 'figma-pixel-leading' } })
   await applyBundledFigFonts({ document: d, warnings: [] }, undefined, retainFigTextBoxes)
-  expect([n.width, n.height]).toEqual([88, 27])
+  for (const item of [n, fitted]) {
+    expect([item.width, item.height]).toEqual([88, 27])
+    expect(item.textStyle!.lineBoxBaseline).toBe('figma-pixel-leading')
+  }
+  for (const item of [fixed, wrapped, mixed, limited, differentBox]) expect(item.textStyle!.lineBoxBaseline).toBe('sketch-font-leading')
+  expect([differentBox.width, differentBox.height]).toEqual([87, 27])
   for (const other of [fixed, wrapped, mixed, limited, authored]) expect([other.width, other.height]).toEqual([84.189, 26.4])
 })
 

@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 mod bindings;
 mod boolean_operands;
+mod effects;
 mod gradients;
 mod grid;
 mod retention;
@@ -32,8 +33,8 @@ pub(crate) use attribution::{export_fig_relaxed_report_owned, export_fig_report_
 mod compat;
 mod easing;
 mod export_settings;
-mod override_styles;
 mod overlay;
+mod override_styles;
 mod overrides;
 mod prototype_encoding;
 mod text_encoding;
@@ -263,13 +264,22 @@ fn size_mode_enum(mode: SizeMode) -> &'static str {
 fn stroke_cap_enum(cap: &str, marker: crate::stroke::Marker) -> Result<&'static str, Error> {
     use crate::stroke::Marker;
     match marker {
-        Marker::None => Ok(match cap { "round" => "ROUND", "square" => "SQUARE", _ => "NONE" }),
+        Marker::None => Ok(match cap {
+            "round" => "ROUND",
+            "square" => "SQUARE",
+            _ => "NONE",
+        }),
         Marker::Arrow => Ok("ARROW_LINES"),
         Marker::Triangle => Ok("ARROW_EQUILATERAL"),
         Marker::Diamond => Ok("DIAMOND_FILLED"),
         Marker::Circle => Ok("CIRCLE_FILLED"),
-        Marker::Square | Marker::Bar | Marker::ReversedTriangle | Marker::OpenCircle | Marker::OpenSquare =>
-            Err(unsupported(format!("FIG export cannot preserve endpoint marker {marker:?}"))),
+        Marker::Square
+        | Marker::Bar
+        | Marker::ReversedTriangle
+        | Marker::OpenCircle
+        | Marker::OpenSquare => Err(unsupported(format!(
+            "FIG export cannot preserve endpoint marker {marker:?}"
+        ))),
     }
 }
 
@@ -526,18 +536,36 @@ fn stroke_align_enum(align: &str) -> &'static str {
 }
 
 fn decode_data_url_image(data_url: &str) -> Result<Vec<u8>, Error> {
-    if let Some(bytes) = super::image_cache::resolve_export_asset(data_url) { return Ok(bytes); }
+    if let Some(bytes) = super::image_cache::resolve_export_asset(data_url) {
+        return Ok(bytes);
+    }
     let payload = data_url
         .split_once(";base64,")
         .map(|(_, b64)| b64)
-        .ok_or_else(|| Error::Unsupported("FIG image export requires a base64 image data URL".into()))?;
+        .ok_or_else(|| {
+            Error::Unsupported("FIG image export requires a base64 image data URL".into())
+        })?;
     crate::data_uri::decode_base64_payload(payload)
         .map_err(|e| Error::Malformed(format!("invalid image base64: {e}")))
 }
 
-fn encode_network_blob(net: &Network, vertex_styles: Option<&[u32]>, include_regions: bool) -> Result<Vec<u8>, Error> {
-    let v_index: HashMap<_, _> = net.vertices.iter().enumerate().map(|(i, v)| (v.id.as_str(), i as u32)).collect();
-    let e_index: HashMap<_, _> = net.edges.iter().enumerate().map(|(i, e)| (e.id.as_str(), i as u32)).collect();
+fn encode_network_blob(
+    net: &Network,
+    vertex_styles: Option<&[u32]>,
+    include_regions: bool,
+) -> Result<Vec<u8>, Error> {
+    let v_index: HashMap<_, _> = net
+        .vertices
+        .iter()
+        .enumerate()
+        .map(|(i, v)| (v.id.as_str(), i as u32))
+        .collect();
+    let e_index: HashMap<_, _> = net
+        .edges
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (e.id.as_str(), i as u32))
+        .collect();
 
     // Build closed region loops if any exist so fill_rule ("evenodd" vs "nonzero") roundtrips faithfully.
     let mut region_loops: Vec<Vec<u32>> = Vec::new();
@@ -576,14 +604,18 @@ fn encode_network_blob(net: &Network, vertex_styles: Option<&[u32]>, include_reg
     }
 
     if include_regions
-        && net.filled_faces.as_ref().is_some_and(|faces| faces.is_empty())
+        && net
+            .filled_faces
+            .as_ref()
+            .is_some_and(|faces| faces.is_empty())
         && !net.edges.is_empty()
     {
         return Err(Error::Unsupported(
             "FIG export cannot preserve a vector network with every fill face cleared".into(),
         ));
     }
-    if include_regions && region_loops.is_empty()
+    if include_regions
+        && region_loops.is_empty()
         && let Some(open) = crate::fig_geometry::open_region_indices(net, &v_index, &e_index)
     {
         region_loops.push(open);
@@ -931,7 +963,9 @@ struct FigExporter<'a> {
 
 const FIDELITY_NOTE_CAP: usize = 256;
 
-fn unsupported(message: String) -> Error { Error::Unsupported(message) }
+fn unsupported(message: String) -> Error {
+    Error::Unsupported(message)
+}
 fn insert_fidelity_note(notes: &mut BTreeSet<String>, note: &str) {
     if notes.len() < FIDELITY_NOTE_CAP {
         notes.insert(note.to_owned());
@@ -1000,7 +1034,11 @@ impl<'a> FigExporter<'a> {
         exp.note_unrepresentable_export_features();
         for node in doc.nodes.values() {
             if crate::interop::sketch_reserves_space(doc, node) {
-                exp.note_fidelity("sketch-stack-preserve-space-when-hidden-not-expressible-in-fig", "layout", Some(&node.id));
+                exp.note_fidelity(
+                    "sketch-stack-preserve-space-when-hidden-not-expressible-in-fig",
+                    "layout",
+                    Some(&node.id),
+                );
             }
         }
         if doc.reviews.iter().any(|review| review.kind == "comment") {
@@ -1288,7 +1326,13 @@ impl<'a> FigExporter<'a> {
         Ok(gid)
     }
 
-    fn encode_paint(&mut self, p: &Paint, bound_var: Option<&str>, note_node: Option<&str>, note_property: &str) -> Result<Value, Error> {
+    fn encode_paint(
+        &mut self,
+        p: &Paint,
+        bound_var: Option<&str>,
+        note_node: Option<&str>,
+        note_property: &str,
+    ) -> Result<Value, Error> {
         if p.video.is_some() {
             return Err(Error::Unsupported(
                 "FIG export cannot preserve a video paint".into(),
@@ -1300,9 +1344,19 @@ impl<'a> FigExporter<'a> {
         m.insert("blendMode".into(), json!(blend_enum(&p.blend)));
         match p.kind.as_str() {
             "shader" => {
-                m.insert("type".into(), json!("SOLID")); let mut rgba = parse_color_rgba(self.doc, &p.color)?; let combined_opacity = (rgba[3] * p.opacity).clamp(0., 1.); rgba[3] = 1.0;
-                m.insert("color".into(), color_json(rgba)); m.insert("opacity".into(), json!(combined_opacity));
-                if let Some(shader) = &p.shader { m.insert("shaderCode".into(), json!(shader.source)); m.insert("shaderData".into(), json!(serde_json::to_string(shader).unwrap_or_default())); }
+                m.insert("type".into(), json!("SOLID"));
+                let mut rgba = parse_color_rgba(self.doc, &p.color)?;
+                let combined_opacity = (rgba[3] * p.opacity).clamp(0., 1.);
+                rgba[3] = 1.0;
+                m.insert("color".into(), color_json(rgba));
+                m.insert("opacity".into(), json!(combined_opacity));
+                if let Some(shader) = &p.shader {
+                    m.insert("shaderCode".into(), json!(shader.source));
+                    m.insert(
+                        "shaderData".into(),
+                        json!(serde_json::to_string(shader).unwrap_or_default()),
+                    );
+                }
             }
             "solid" => {
                 m.insert("type".into(), json!("SOLID"));
@@ -1536,163 +1590,6 @@ impl<'a> FigExporter<'a> {
         Ok(Value::Object(m))
     }
 
-    fn encode_effect(&self, e: &Effect, node_size: Option<[f64; 2]>) -> Result<Value, Error> {
-        if e.inactive_gradient_blur.is_some() {
-            return Err(Error::Unsupported(
-                "FIG export cannot preserve this progressive blur".into(),
-            ));
-        }
-        let mut m = Map::new();
-        m.insert("visible".into(), json!(e.visible));
-        m.insert("radius".into(), json!(e.radius.max(0.)));
-        m.insert("blendMode".into(), json!(blend_enum(e.effective_blend())));
-        let mut color = parse_color_rgba(self.doc, &e.color)?;
-        color[3] *= e.opacity;
-        m.insert("color".into(), color_json(color));
-        if let Some(gb) = &e.gradient_blur {
-            let Some([w, h]) =
-                node_size.filter(|[w, h]| w.is_finite() && h.is_finite() && *w > 0. && *h > 0.)
-            else {
-                return Err(Error::Unsupported(
-                    "FIG export cannot preserve this progressive blur".into(),
-                ));
-            };
-            if !matches!(e.kind.as_str(), "blur" | "background-blur") || gb.sketch.is_some() {
-                return Err(Error::Unsupported(
-                    "FIG export cannot preserve this progressive blur".into(),
-                ));
-            }
-            let scale = e.radius.max(0.);
-            let start_radius = gb.start_count * scale;
-            let end_radius = gb.end_count * scale;
-            let sx = gb.start[0] / w;
-            let sy = gb.start[1] / h;
-            let ex = gb.end[0] / w;
-            let ey = gb.end[1] / h;
-            if ![start_radius, end_radius, sx, sy, ex, ey]
-                .into_iter()
-                .all(f64::is_finite)
-                || start_radius < 0.
-                || end_radius < 0.
-            {
-                return Err(Error::Unsupported(
-                    "FIG export cannot preserve this progressive blur".into(),
-                ));
-            }
-            m.insert(
-                "type".into(),
-                json!(if e.kind == "background-blur" {
-                    "BACKGROUND_BLUR"
-                } else {
-                    "FOREGROUND_BLUR"
-                }),
-            );
-            m.insert("blurOpType".into(), json!("PROGRESSIVE"));
-            m.insert("startRadius".into(), json!(start_radius));
-            m.insert("radius".into(), json!(end_radius));
-            m.insert("startOffset".into(), json!({ "x": sx, "y": sy }));
-            m.insert("endOffset".into(), json!({ "x": ex, "y": ey }));
-            return Ok(Value::Object(m));
-        }
-        match e.kind.as_str() {
-            "shadow" | "inner-shadow" => {
-                m.insert(
-                    "type".into(),
-                    json!(if e.kind == "inner-shadow" {
-                        "INNER_SHADOW"
-                    } else {
-                        "DROP_SHADOW"
-                    }),
-                );
-                m.insert("offset".into(), json!({ "x": e.x, "y": e.y }));
-                m.insert("spread".into(), json!(e.spread));
-                if let Some(behind) = e.show_shadow_behind_node {
-                    m.insert("showShadowBehindNode".into(), json!(behind));
-                } else if e.kind == "shadow" && e.shadow_knockout {
-                    m.insert("showShadowBehindNode".into(), json!(false));
-                }
-            }
-            "blur" | "gaussian-blur" => {
-                m.insert("type".into(), json!("FOREGROUND_BLUR"));
-                // FIG has a single layer blur and reads it back as the kernel
-                // layer blur, which is a different effect from Sketch's
-                // Gaussian blur. Carry the authored kind so a reopen keeps the
-                // original pixels instead of silently downgrading the effect.
-                if e.kind == "gaussian-blur" {
-                    super::encode_sketch_gaussian(&mut m, e.radius);
-                }
-            }
-            "background-blur" => {
-                m.insert("type".into(), json!("BACKGROUND_BLUR"));
-            }
-            "glass" => {
-                m.insert("type".into(), json!("GLASS"));
-                if let Some(g) = &e.glass {
-                    m.insert("refractionIntensity".into(), json!(g.refraction));
-                    m.insert("refractionRadius".into(), json!(g.depth));
-                    m.insert("chromaticAberration".into(), json!(g.dispersion));
-                    m.insert("specularAngle".into(), json!(g.light_angle));
-                    m.insert("specularIntensity".into(), json!(g.light_intensity));
-                    m.insert("bevelSize".into(), json!(g.bevel_size()));
-                    if let Some(splay) = g.splay {
-                        m.insert("reflectionDistance".into(), json!(splay));
-                    }
-                }
-            }
-            "noise" => {
-                m.insert("type".into(), json!("NOISE"));
-                if let Some(n) = &e.noise {
-                    m.insert(
-                        "noiseSize".into(),
-                        json!({ "x": n.noise_size[0], "y": n.noise_size[1] }),
-                    );
-                    m.insert("density".into(), json!(n.density));
-                    m.insert("opacity".into(), json!(e.opacity));
-                    let nt = match n.mode.as_str() {
-                        "duotone" => "DUOTONE",
-                        "multitone" => "MULTITONE",
-                        _ => "MONOTONE",
-                    };
-                    m.insert("noiseType".into(), json!(nt));
-                    if let Some(seed) = n.seed {
-                        m.insert("seed".into(), json!(seed));
-                    }
-                    if let Some(sec) = &n.secondary_color {
-                        m.insert(
-                            "secondaryColor".into(),
-                            color_json(parse_color_rgba(self.doc, sec)?),
-                        );
-                    }
-                }
-            }
-            "shader" => {
-                m.insert("type".into(), json!("GRAIN"));
-                if let Some(shader) = &e.shader {
-                    m.insert("shaderCode".into(), json!(shader.source));
-                    m.insert("shaderData".into(), json!(serde_json::to_string(shader).unwrap_or_default()));
-                }
-            }
-            "texture" => {
-                m.insert("type".into(), json!("GRAIN"));
-                if let Some(t) = &e.texture {
-                    m.insert(
-                        "noiseSize".into(),
-                        json!({ "x": t.noise_size[0], "y": t.noise_size[1] }),
-                    );
-                    m.insert("radius".into(), json!(e.radius.max(0.)));
-                    m.insert("clipToShape".into(), json!(t.clip_to_shape));
-                }
-            }
-            _ => {
-                return Err(Error::Unsupported(format!(
-                    "FIG export cannot preserve {} effect",
-                    e.kind
-                )));
-            }
-        }
-        Ok(Value::Object(m))
-    }
-
     fn prepare_styles(&mut self) -> Result<(), Error> {
         // Copy the document reference out of `self` so the style map can be
         // walked in place while the exporter stays mutably borrowed.
@@ -1860,7 +1757,12 @@ impl<'a> FigExporter<'a> {
                         .bindings
                         .get(&format!("fills.{i}.color"))
                         .map(String::as_str);
-                    let mut encoded = self.encode_paint(fill, bound, None, &format!("designSystem.styles.{id}.value"))?;
+                    let mut encoded = self.encode_paint(
+                        fill,
+                        bound,
+                        None,
+                        &format!("designSystem.styles.{id}.value"),
+                    )?;
                     attach_paint_bindings(
                         self.doc,
                         &style.bindings,
@@ -2255,7 +2157,8 @@ impl<'a> FigExporter<'a> {
                 let mut sp = st.paint.clone();
                 sp.visible = st.visible && sp.visible;
                 let (stroke_node, stroke_property) = note_target.unwrap_or((&n.id, "strokes"));
-                let mut encoded = self.encode_paint(&sp, bound, Some(stroke_node), stroke_property)?;
+                let mut encoded =
+                    self.encode_paint(&sp, bound, Some(stroke_node), stroke_property)?;
                 attach_paint_bindings(
                     self.doc,
                     &n.bindings,
@@ -2441,7 +2344,9 @@ impl<'a> FigExporter<'a> {
         let mut m = Map::new();
         m.insert("guid".into(), guid_json(gid));
         m.insert("phase".into(), json!("CREATED"));
-        if let Some(def_gid) = slot_content_def { slots::mark_slot_content(&mut m, def_gid); }
+        if let Some(def_gid) = slot_content_def {
+            slots::mark_slot_content(&mut m, def_gid);
+        }
         m.insert(
             "parentIndex".into(),
             json!({ "guid": guid_json(effective_parent_guid), "position": position_key(effective_pos_idx) }),
@@ -2586,7 +2491,9 @@ impl<'a> FigExporter<'a> {
             // our native .fig round trip.
             m.insert("devStatus".into(), json!(status.to_ascii_uppercase()));
         }
-        if let Some(layer) = &n.code_layer { m.insert("codeLayer".into(), json!(layer.source)); }
+        if let Some(layer) = &n.code_layer {
+            m.insert("codeLayer".into(), json!(layer.source));
+        }
         if n.mask {
             m.insert("mask".into(), json!(true));
             let mt = match n.mask_type.as_deref() {
@@ -2740,7 +2647,8 @@ impl<'a> FigExporter<'a> {
                     n.smoothing,
                 );
                 let net = path_to_stroke_network(&path);
-                let net_blob_id = self.push_blob(encode_network_blob(&net, None, !path.commands.is_empty())?);
+                let net_blob_id =
+                    self.push_blob(encode_network_blob(&net, None, !path.commands.is_empty())?);
                 m.insert(
                     "vectorData".into(),
                     json!({
@@ -2822,10 +2730,16 @@ impl<'a> FigExporter<'a> {
                 .flatten();
                 let has_fill = !fill_path.commands.is_empty();
                 let (net_blob_id, style_table) = if let Some((net, styles, table)) = editable {
-                    (self.push_blob(encode_network_blob(net, Some(&styles), has_fill)?), Some(table))
+                    (
+                        self.push_blob(encode_network_blob(net, Some(&styles), has_fill)?),
+                        Some(table),
+                    )
                 } else {
                     let net = path_to_stroke_network(&stroke_path);
-                    (self.push_blob(encode_network_blob(&net, None, has_fill)?), None)
+                    (
+                        self.push_blob(encode_network_blob(&net, None, has_fill)?),
+                        None,
+                    )
                 };
                 let mut vector_data = json!({
                     "vectorNetworkBlob": net_blob_id,
@@ -2855,6 +2769,7 @@ impl<'a> FigExporter<'a> {
             let mut effects = Vec::with_capacity(n.effects.len());
             for (i, effect) in n.effects.iter().enumerate() {
                 let mut encoded = self.encode_effect(effect, Some([n.width, n.height]))?;
+                super::encode_sketch_optics(&mut encoded, n, effect);
                 attach_effect_bindings(&n.bindings, i, &self.var_guids, &mut encoded);
                 effects.push(encoded);
             }
@@ -3227,15 +3142,23 @@ impl<'a> FigExporter<'a> {
                             .iter()
                             .any(|fill| fill.id == crate::interop::SKETCH_INSTANCE_TINT)
                         {
-                            self.note_fidelity("sketch-instance-tint-omitted-in-fig", "fills", Some(&n.id));
+                            self.note_fidelity(
+                                "sketch-instance-tint-omitted-in-fig",
+                                "fills",
+                                Some(&n.id),
+                            );
                         }
                         fields.insert("fills".into(), json!(paints));
                     }
                 }
             }
             self.merge_property_text_overrides(inst, &component_aliases, &mut export_overrides);
-            let overrides =
-                self.encode_instance_overrides(&inst.component_id, &export_overrides, parent_node, &n.id)?;
+            let overrides = self.encode_instance_overrides(
+                &inst.component_id,
+                &export_overrides,
+                parent_node,
+                &n.id,
+            )?;
             m.insert(
                 "symbolData".into(),
                 json!({
@@ -3243,7 +3166,9 @@ impl<'a> FigExporter<'a> {
                     "symbolOverrides": overrides,
                 }),
             );
-            if (!inst.property_values.is_empty() || !component_aliases.is_empty() || !inst.slot_contents.is_empty())
+            if (!inst.property_values.is_empty()
+                || !component_aliases.is_empty()
+                || !inst.slot_contents.is_empty())
                 && let Some(comp_node) = self.doc.nodes.get(&inst.component_id)
                 && let Some(comp) = &comp_node.component
             {
@@ -3317,14 +3242,23 @@ impl<'a> FigExporter<'a> {
                 if !assigns.is_empty() {
                     m.insert("componentPropAssignments".into(), Value::Array(assigns));
                 }
-                slots::append_slot_assignments(self, &mut m, &inst.component_id, &inst.slot_contents)?;
+                slots::append_slot_assignments(
+                    self,
+                    &mut m,
+                    &inst.component_id,
+                    &inst.slot_contents,
+                )?;
             }
         }
         // Variable Consumption Map (`bindings`) and explicit collection modes
         self.encode_variable_bindings(n, &mut m);
         self.encode_variable_modes(n, &mut m);
         if has_unrepresentable_paint_binding(n) {
-            self.note_fidelity("paint-variable-binding-not-expressible-in-fig", "bindings", Some(&n.id));
+            self.note_fidelity(
+                "paint-variable-binding-not-expressible-in-fig",
+                "bindings",
+                Some(&n.id),
+            );
         }
         if let Some(derived) = self.overlay_frame_settings.get(node_id) {
             m.extend(derived.clone());
@@ -3359,8 +3293,9 @@ impl<'a> FigExporter<'a> {
         }
         out.push(Value::Object(m));
         // Emit authored children (skipping materialized instance_origin children on INSTANCE nodes).
-        if n.instance.is_some() { slots::encode_instance_slot_children(self, gid, n, out)?; }
-        else if let Some(plan) = boolean_plan.filter(|p| !p.nested_runs.is_empty()) {
+        if n.instance.is_some() {
+            slots::encode_instance_slot_children(self, gid, n, out)?;
+        } else if let Some(plan) = boolean_plan.filter(|p| !p.nested_runs.is_empty()) {
             boolean_operands::encode_nested_boolean_children(self, gid, n, plan, active_comp, out)?;
         } else {
             // Walk the authored child ids in place; a reversed flow only changes
@@ -3434,7 +3369,11 @@ impl<'a> FigExporter<'a> {
                     if let Some(alignment) = l.align_content.or(l.sketch_wrap_alignment)
                         && !super::properties::wrap_line_alignment_representable(l, alignment)
                     {
-                        self.note_fidelity("stack-line-group-alignment-not-expressible-in-fig", "layout", Some(node_id));
+                        self.note_fidelity(
+                            "stack-line-group-alignment-not-expressible-in-fig",
+                            "layout",
+                            Some(node_id),
+                        );
                     }
                     let (primary, counter) = if l.mode == Flow::Horizontal {
                         (s.width, s.height)
@@ -4269,7 +4208,15 @@ fn finish_fig_owned(
     scoped: Document,
     preview_font: Option<&[u8]>,
     needs_validation: bool,
-) -> Result<(Vec<u8>, BTreeSet<String>, BTreeSet<String>, BTreeSet<attribution::AffectedNote>), Error> {
+) -> Result<
+    (
+        Vec<u8>,
+        BTreeSet<String>,
+        BTreeSet<String>,
+        BTreeSet<attribution::AffectedNote>,
+    ),
+    Error,
+> {
     // Finish all authoritative fields and image bytes before handing the
     // disposable, scoped document to the navigation renderer.
     let mut data = encode_canvas_checked(&scoped, needs_validation)?;
@@ -4278,7 +4225,12 @@ fn finish_fig_owned(
     let fidelity_notes = std::mem::take(&mut data.fidelity_notes);
     let fidelity_affected = std::mem::take(&mut data.fidelity_affected);
     let thumbnail = preview_font.and_then(|font| page_thumbnail(scoped, font));
-    Ok((archive_fig(data, thumbnail.as_ref())?, omitted_preset_formats, fidelity_notes, fidelity_affected))
+    Ok((
+        archive_fig(data, thumbnail.as_ref())?,
+        omitted_preset_formats,
+        fidelity_notes,
+        fidelity_affected,
+    ))
 }
 
 mod override_path;
@@ -4302,7 +4254,15 @@ pub(crate) fn export_fig_relaxed_owned(
     doc: Document,
     page_id: Option<&str>,
     preview_font: Option<&[u8]>,
-) -> Result<(Vec<u8>, BTreeSet<String>, BTreeSet<String>, BTreeSet<String>), Error> {
+) -> Result<
+    (
+        Vec<u8>,
+        BTreeSet<String>,
+        BTreeSet<String>,
+        BTreeSet<String>,
+    ),
+    Error,
+> {
     attribution::export_fig_relaxed_report_owned(doc, page_id, preview_font)
         .map(|(bytes, omitted, notes, discarded, _)| (bytes, omitted, notes, discarded))
 }
@@ -4323,8 +4283,7 @@ mod mask_scope;
 use mask_scope::{fig_hidden_sketch_outline, has_active_mask_break};
 
 fn export_checkpoint() -> Result<(), Error> {
-    crate::render_cancellation::checkpoint()
-        .map_err(|_| unsupported("FIG export cancelled".into()))
+    crate::render_cancellation::checkpoint().map_err(|_| unsupported("FIG export cancelled".into()))
 }
 
 fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
