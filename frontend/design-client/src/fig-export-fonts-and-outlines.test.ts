@@ -258,3 +258,48 @@ test('a portable FIG heading reopens and exports with the same native Black face
     expect([heading?.width, heading?.height]).toEqual([80, 27])
   }
 })
+
+test('centered portable captions with a short fixed box keep their original line height and frame', async () => {
+  const { d, n } = label('Noto Sans SC Regular')
+  delete n.sizing
+  n.width = 88
+  n.height = 18
+  n.textStyle!.wrap = true
+  n.textStyle!.verticalAlign = 'center'
+  n.textRuns![0].paragraph = { align: 'start', minimumLineHeight: 26.4, maximumLineHeight: 26.4, indent: 0, spacing: 0 }
+  const add = (id: string) => {
+    const other = { ...structuredClone(n), id }
+    d.nodes[id] = other
+    d.pages[0].children.push(id)
+    d.designSystem!.fontSources![id] = structuredClone(d.designSystem!.fontSources![n.id])
+    return other
+  }
+  const latin = add('latin'), custom = add('custom'), tall = add('tall'), wrapped = add('wrapped'), top = add('top')
+  latin.text = 'TEST'
+  custom.textRuns![0].weight = 550
+  tall.height = 30
+  wrapped.text = '编\n文字'
+  delete top.textStyle!.verticalAlign
+  await applyBundledFigFonts({ document: d, warnings: [] }, undefined, retainFigTextBoxes)
+  for (const changed of [n, latin]) {
+    expect(changed.textStyle).toMatchObject({ fontId: 'default', weight: 400, lineHeightPixels: 26.4, lineBoxBaseline: 'figma-pixel-leading' })
+    expect([changed.width, changed.height]).toEqual([88, 18])
+  }
+  for (const other of [custom, tall, wrapped, top]) expect(other.textStyle!.lineBoxBaseline).toBe('sketch-font-leading')
+})
+
+test('short centered FIG values use Inter leading only after matching the face', async () => {
+  const { d, n } = label('Inter-Regular')
+  delete n.sizing
+  n.height = 18
+  n.text = '9.5%'
+  n.textStyle!.wrap = true
+  n.textStyle!.verticalAlign = 'center'
+  n.textRuns![0].paragraph = { align: 'start', minimumLineHeight: 26.4, maximumLineHeight: 26.4, indent: 0, spacing: 0 }
+  await applyBundledFigFonts({ document: d, warnings: [] }, undefined, retainFigTextBoxes)
+  expect(d.fonts![n.textStyle!.fontId].postscript).toBe('Inter-Regular')
+  expect(n.textStyle!.lineBoxBaseline).toBe('figma-pixel-leading')
+  const before = structuredClone(n)
+  await applyBundledFigFonts({ document: d, warnings: [] }, undefined, retainFigTextBoxes)
+  expect(n).toEqual(before)
+})
