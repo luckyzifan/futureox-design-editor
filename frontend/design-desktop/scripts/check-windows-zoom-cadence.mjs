@@ -49,6 +49,7 @@ async function measurePresentation(app, root, hz) {
     assert.equal(starts.length, groups)
     const active = activeWindows(times, wheels, starts, marks('WindowsZoomEnd'))
     return { presented: timings(active.gaps), refreshGaps: refreshGaps(active.gaps, hz),
+      firstWheelFeedback: timings(active.firstFeedback),
       finalWheelFeedback: timings(active.feedback),
       dense: active.dense, delivered: active.delivered, groups }
   }

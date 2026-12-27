@@ -23,7 +23,8 @@ fn manifest(vendor: u32, integrated: bool, configured: bool) -> Option<&'static 
 }
 
 /// Scope the hint to vkCreateInstance only. Called under the Windows startup
-/// mutex. Library clients and explicit Vulkan requests never enter this path.
+/// mutex. Library clients never enter this path. Explicit Vulkan requires
+/// a host GPU preference and still has to match the preferred hardware.
 pub fn render_instance(vendor: u32, integrated: bool) -> wgpu::Instance {
     let configured = OVERRIDES.iter().any(|key| std::env::var_os(key).is_some());
     let _hint = manifest(vendor, integrated, configured).map(DriverHint::install);

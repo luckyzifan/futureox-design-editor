@@ -13,7 +13,7 @@ pub(super) struct PipelineCompileJournal {
     path: PathBuf,
     dirty: std::cell::Cell<bool>,
     #[cfg(windows)]
-    startup: std::cell::Cell<Option<std::time::Instant>>,
+    startup: std::cell::Cell<Option<(std::time::Instant, wgpu::Backend)>>,
     entries: std::cell::RefCell<std::collections::BTreeMap<String, u64>>,
 }
 
@@ -44,15 +44,20 @@ impl PipelineCompileJournal {
     }
 
     #[cfg(windows)]
-    pub(super) fn arm_first_submit(&self, start: std::time::Instant) {
-        self.startup.set(Some(start));
+    pub(super) fn arm_first_submit(&self, start: std::time::Instant, api: wgpu::Backend) {
+        self.startup.set(Some((start, api)));
     }
 
     #[cfg(windows)]
     pub(super) fn first_submit(&self, compile: Duration) {
-        if let Some(start) = self.startup.take() {
-            self.record("vk_first_submit", start.elapsed());
-            self.record("vk_lazy_before_submit", compile);
+        if let Some((start, api)) = self.startup.take() {
+            let (total, lazy) = match api {
+                wgpu::Backend::Vulkan => ("vk_first_submit", "vk_lazy_before_submit"),
+                wgpu::Backend::Dx12 => ("dx12_first_submit", "dx12_lazy_before_submit"),
+                _ => return,
+            };
+            self.record(total, start.elapsed());
+            self.record(lazy, compile);
         }
     }
 

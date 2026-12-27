@@ -19,7 +19,7 @@ export function refreshGaps(gaps, hz) {
 // timestamp is not a claim that this input has already changed the pixels.
 export function activeWindows(times, wheels, starts, ends) {
   assert.ok(starts.length > 0 && starts.length === ends.length)
-  const gaps = [], feedback = []
+  const gaps = [], feedback = [], firstFeedback = []
   let dense = 0, delivered = 0
   for (let i = 0; i < starts.length; i++) {
     const a = starts[i], b = ends[i]
@@ -38,10 +38,12 @@ export function activeWindows(times, wheels, starts, ends) {
     for (let j = 1; j < frames.length; j++) gaps.push((frames[j] - frames[j-1]) / 1000)
     const after = times.find(t => t > events.at(-1) && t <= b)
     assert.ok(after, 'No presentation after final wheel')
+    const first = times.find(t => t > events[0] && t <= b)
+    firstFeedback.push((first - events[0]) / 1000)
     feedback.push((after - events.at(-1)) / 1000)
   }
   assert.equal(delivered, wheels.length, 'Wheel escaped input window')
-  return { gaps, feedback, dense, delivered }
+  return { gaps, feedback, firstFeedback, dense, delivered }
 }
 
 // Test-only OS counters, bounded to the input loop. Do not emit counter

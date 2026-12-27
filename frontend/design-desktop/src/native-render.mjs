@@ -189,6 +189,7 @@ export class NativeRenderProcess {
     // idle timer resets so cold DX12/FXC compilation is not killed mid-compile,
     // while total wall time remains capped at maxTimeoutMs.
     this.maxTimeoutMs = maxTimeoutMs ?? Math.min(timeoutMs * (platform === 'win32' ? 4 : 2), NATIVE_RENDER_MAX_COMPILE_TIMEOUT_MS)
+    this.openingIntelVulkan = undefined
     this.stderrCarry = ''
     this.panicCode = undefined
     this.onDiagnostic = typeof onDiagnostic === 'function' ? onDiagnostic : undefined
@@ -222,6 +223,8 @@ export class NativeRenderProcess {
     }
     const fontFallbacks = platformFontFallbackSpec({ platform: this.platform })
     const hostPolicyEnv = {
+      ...(this.platform === 'win32' && this.backend === 'auto' && this.gpuPreference === 'integrated'
+        ? { FUTUREOX_WINDOWS_STARTUP_GUARD: '1' } : {}),
       ...(fontFallbacks ? { FUTUREOX_FONT_FALLBACKS: fontFallbacks } : {}),
       ...(this.gpuPreference ? { CORE_GPU_PREFERENCE: this.gpuPreference } : {}),
       ...(this.gpuWorkingBudgetMiB !== undefined ? { CORE_GPU_WORKING_BUDGET_MIB: String(this.gpuWorkingBudgetMiB) } : {}),
@@ -277,6 +280,14 @@ export class NativeRenderProcess {
           ...(this.panicCode ? { panicCode: this.panicCode } : {}),
         },
       )
+      // Only a dead child in the pre-document device-open interval can be
+      // retried. Neither protocol errors nor a driver fault in a frame qualify.
+      if (!this.closed && this.openingIntelVulkan && !signal && !this.panicCode &&
+          (code === -1073741676 || code === 0xc0000094) && this.queueDepth === 1 &&
+          this.pending?.kind === 'loaded' && !this.uploadGate && this.nextId === 2) {
+        this.startupFailure = err
+        err.code = 'NATIVE_RENDER_GPU_STARTUP_DIVIDE'
+      }
       fail(err)
     })
   }
@@ -338,6 +349,11 @@ export class NativeRenderProcess {
     const lines = text.split(/\r?\n/)
     this.stderrCarry = (lines.pop() || '').slice(-256)
     for (const line of lines) {
+      if (this.platform === 'win32' && this.backend === 'auto' && this.gpuPreference === 'integrated') {
+        // Never re-arm after the close marker, even on duplicate lines.
+        if (line === 'FUTUREOX_INTEL_VK_OPEN') this.openingIntelVulkan = this.openingIntelVulkan === undefined
+        if (line === 'FUTUREOX_INTEL_VK_CLOSED') this.openingIntelVulkan = false
+      }
       const panic = parseNativePanicLine(line)
       if (panic) this.panicCode = panic.code
       if (this.pending && line.trimStart().startsWith(NATIVE_PROGRESS_TOKEN)) {
@@ -795,7 +811,7 @@ export function registerNativeRender(ipcMain, options) {
       }
     })
   }
-  const session = () => {
+  const session = (requestedBackend = backend) => {
     const admission = selectNativeRenderAdmission(env.CORE_NATIVE_RENDER_ADMISSION)
     if (loadedAddon) {
       if (!bridge) bridge = new NativeAddonRenderBridge(loadedAddon, {
@@ -811,7 +827,8 @@ export function registerNativeRender(ipcMain, options) {
     }
     if (!binaryPath) throw new NativeRenderBridgeError('NATIVE_RENDER_UNAVAILABLE', 'Native render binary is not installed')
     const { gpuWorkingBudgetMiB } = options
-    if (!bridge) bridge = new NativeRenderProcess(binaryPath, fontPath, backend, {
+    if (!bridge) bridge = new NativeRenderProcess(binaryPath, fontPath, requestedBackend, {
+      platform,
       protocol: env.CORE_NATIVE_RENDER_PROTOCOL,
       frameTransport: env.CORE_FRAME_TRANSPORT,
       spawnProcess: options.spawnProcess,
@@ -838,10 +855,30 @@ export function registerNativeRender(ipcMain, options) {
       }
     })
   }
-  handle('load', async (_event, documentJson) => {
+  handle('load', async (event, documentJson) => {
     if (typeof documentJson !== 'string' || !documentJson) throw new Error('Invalid document')
-    await session().load(documentJson)
-    return {}
+    const active = session()
+    const started = performance.now()
+    try {
+      await active.load(documentJson)
+      return {}
+    } catch (error) {
+      if (!(active instanceof NativeRenderProcess) || !error || active.startupFailure !== error ||
+          active !== bridge || owner !== event.sender.id) throw error
+      // close has already settled all pipes. Do not resurrect an old owner,
+      // extend the original idle deadline, or replay any mutation or frame.
+      await active.stop()
+      const remaining = Math.floor(active.timeoutMs - (performance.now() - started))
+      if (remaining <= 0 || bridge !== active || owner !== event.sender.id || event.sender.isDestroyed?.()) throw error
+      assertSender?.(event)
+      bridge = undefined
+      const next = session('dx12')
+      const timer = setTimeout(() => { void next.stop(new Error('Native render timed out')) }, remaining)
+      try {
+        await next.load(documentJson)
+        return { recovery: 'dx12-after-intel-vulkan-startup' }
+      } finally { clearTimeout(timer) }
+    }
   })
   handle('patch', async (_event, patchJson) => {
     if (typeof patchJson !== 'string' || !patchJson) throw new Error('Invalid document patch')

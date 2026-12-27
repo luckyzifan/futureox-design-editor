@@ -239,7 +239,6 @@ impl Sources {
         device_type: wgpu::DeviceType,
         compiler: Option<&str>,
     ) -> Result<(), &'static str> {
-        // Preserve the Intel program and its cache identity.
         if backend == wgpu::Backend::Dx12
             && vendor == 0x10de
             && device_type == wgpu::DeviceType::DiscreteGpu
@@ -250,6 +249,18 @@ impl Sources {
             fxc_samples(self.float.to_mut())?;
             compact_rounded_vectors(self.float.to_mut())?;
             fxc_materials(self.float.to_mut())?;
+        }
+        if backend == wgpu::Backend::Dx12
+            && vendor == 0x8086
+            && device_type == wgpu::DeviceType::IntegratedGpu
+            && compiler == Some("dynamic-dxc")
+        {
+            // Preserve Intel's short bilinear accumulators, division and root
+            // estimates. Removing their fast paths hurts repeated draws.
+            compact_ray_pair(self.float.to_mut())?;
+            compact_backdrop(self.float.to_mut())?;
+            fxc_materials(self.float.to_mut())?;
+            fxc_rounded_ops(self.float.to_mut())?;
         }
         Ok(())
     }
@@ -1069,7 +1080,7 @@ fn prepare_glass_spectrum(u: &mut [f32; 256], captured: bool) {
     u[96] = weights;
 }
 
-// Use one static sampling site in FXC and the discrete NVIDIA DXC float
+// Use one static sampling site in FXC and the specialized DXC float
 // program. Keep the field decoding and the original scalar arithmetic.
 fn compact_texture(source: &mut String) -> Result<(), &'static str> {
     if !source.contains("const BYTE_SURFACE:bool=false;") {

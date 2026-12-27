@@ -764,6 +764,26 @@ struct PendingGpu {
     deadline: std::time::Instant,
 }
 
+// The integrated DX12 device can also fail to open during concurrent
+// Vulkan discovery. Share the existing session lock and absolute deadline.
+// This covers initialization only, never scene compilation or frame work.
+#[cfg(any(windows, test))]
+fn serialize_driver_open(backends: Backends, preference: Option<&str>) -> bool {
+    backends.contains(Backends::VULKAN)
+        || (backends == Backends::DX12 && preference == Some("integrated"))
+}
+
+#[test]
+fn only_integrated_dx12_joins_vulkan_startup() {
+    assert!(serialize_driver_open(Backends::DX12, Some("integrated")));
+    for preference in [None, Some("auto"), Some("discrete"), Some("invalid")] {
+        assert!(!serialize_driver_open(Backends::DX12, preference));
+        assert!(serialize_driver_open(Backends::VULKAN, preference));
+        assert!(serialize_driver_open(Backends::PRIMARY, preference));
+    }
+    assert!(!serialize_driver_open(Backends::empty(), Some("integrated")));
+}
+
 fn start_gpu(backends: Backends) -> Result<Option<PendingGpu>, String> {
     if backends.is_empty() {
         return Ok(None);
@@ -777,7 +797,10 @@ fn start_gpu(backends: Backends) -> Result<Option<PendingGpu>, String> {
         .spawn(move || {
             let open = || poll::block_on(NativeGpu::new_for_render_process(backends));
             #[cfg(windows)]
-            let result = if backends.contains(Backends::VULKAN) {
+            let result = if serialize_driver_open(
+                backends,
+                std::env::var("CORE_GPU_PREFERENCE").ok().as_deref(),
+            ) {
                 futureox_design_native_accel::windows_adapter::with_vulkan_startup(deadline, open)
             } else {
                 open()
