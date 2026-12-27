@@ -8,7 +8,7 @@ import { normalizedOverrideInteractions, type Interaction, type Prototype, type 
 import type { AnimationClip } from './animation'
 import { MOTION_TRACKS_SCHEMA, supportsPathTrim } from './motion-tracks'
 import { remapPrototypeClipIds } from './prototype-clip-remap'
-import { copyPrototypeExtendedKeys, migratePrototypeExtendedKeys } from './prototype-key-bindings'
+import { copyPrototypeExtendedKeys, migratePrototypeExtendedKeys, resolvePrototypeInteractionKey } from './prototype-key-bindings'
 import { bumpPrototypeSchemaVersion } from './schema-features'
 import { isSketchHotspot } from './sketch-hotspot'
 import { remapDuplicatedSliceIncludedLayerIds } from './slice-export-layers'
@@ -68,6 +68,13 @@ export function remapPasteReplacePrototypeTarget(doc: DesignDocument, oldId: str
   }
 }
 
+function interactionTriggerIdentity(doc: DesignDocument, nodeId: string, event: Interaction, index: number): string {
+  if (event.trigger !== 'key') return event.trigger
+  const resolved = resolvePrototypeInteractionKey(doc, nodeId, event, index)
+  if (resolved) return `key:${resolved}`
+  return `key:${typeof event.key === 'string' ? event.key : ''}`
+}
+
 /** One-to-one Paste to Replace (⇧⌘R) transfers prototype links, connector
  * attachments, animation tracks, pattern paint sources, and mask semantics
  * atomically from `oldId` to `newId` before `oldId` is removed (#6998). */
@@ -87,11 +94,15 @@ export function applyPasteReplaceSemantics(doc: DesignDocument, oldId: string, n
       doc.prototype.interactions[newId] = clonedOld
       migratePrototypeExtendedKeys(doc, oldId, newId)
     } else {
-      const existingTriggers = new Set(existing.map(event => event.trigger))
+      const existingTriggers = new Set(
+        existing.map((event, index) => interactionTriggerIdentity(doc, newId, event, index)),
+      )
       const inherited: Interaction[] = []
       const keptOldIndices: number[] = []
       clonedOld.forEach((event, oldIndex) => {
-        if (!existingTriggers.has(event.trigger)) {
+        const triggerKey = interactionTriggerIdentity(doc, oldId, event, oldIndex)
+        if (!existingTriggers.has(triggerKey)) {
+          existingTriggers.add(triggerKey)
           inherited.push(event)
           keptOldIndices.push(oldIndex)
         }
@@ -196,7 +207,7 @@ export function applyPasteReplaceSemantics(doc: DesignDocument, oldId: string, n
       if (nodeItem) stack.push(...nodeItem.children)
     }
     const parents = allParents(doc)
-    for (let at = parents.get(newId); at && doc.nodes[at]; at = parents.get(at)) blocked.add(at)
+    for (let at = parents.get(newId); at && !blocked.has(at) && doc.nodes[at]; at = parents.get(at)) blocked.add(at)
     for (const candidate of Object.values(doc.nodes)) {
       if (blocked.has(candidate.id)) continue
       remapPatternPaints(candidate.fills)
@@ -308,8 +319,11 @@ function componentDependencies(source: DesignDocument, selected: DesignNode[]) {
   }
   const references = (n: DesignNode) => {
     instanceReferences(source, n).forEach(reference)
-    for (const property of Object.values(n.component?.properties || {}))
-      if (property.kind === 'instance-swap') reference(String(property.defaultValue))
+    for (const property of Object.values(n.component?.properties || {})) {
+      if (property.kind === 'instance-swap' && typeof property.defaultValue === 'string' && property.defaultValue) {
+        reference(property.defaultValue)
+      }
+    }
   }
   selected.forEach(references)
   const visited = new Set<string>()
@@ -431,8 +445,10 @@ export function captureClipboardSemantics(
     ...(clip.motion?.textAnimations?.map(track => track.nodeId) ?? []),
   ]))
   for (const root of roots) {
+    const seen = new Set<string>([root])
     let parent = parents.get(root)
-    while (parent && source.nodes[parent]) {
+    while (parent && !seen.has(parent) && source.nodes[parent]) {
+      seen.add(parent)
       if (!selected.has(parent) && animated.has(parent))
         throw new Error('选中图层位于动画父级内，无法独立保留运动；请连同动画父级一起复制')
       parent = parents.get(parent)
@@ -506,7 +522,14 @@ export function pruneClipboardTargets(semantics: ClipboardSemantics, droppedTarg
     if (!Object.keys(semantics.prototype.interactions).length && !semantics.prototype.startNode && !semantics.prototype.flows?.length)
       semantics.prototype = undefined
   }
-  for (const override of semantics.overrideInteractions) override.events = pruneEvents(override.events)
+  let writeOverride = 0
+  for (const override of semantics.overrideInteractions) {
+    const kept = pruneEvents(override.events)
+    if (!kept.length) continue
+    override.events = kept
+    semantics.overrideInteractions[writeOverride++] = override
+  }
+  semantics.overrideInteractions.length = writeOverride
   for (const id of droppedTargets) semantics.retainedTargets.delete(id)
   semantics.variables.clear()
   semantics.collectionModes.clear()
@@ -653,9 +676,30 @@ export function applyClipboardSemantics(
     wrapper.name = `${local.name} · ${wrapperLabel}`.slice(0, 200)
     wrapper.transform = transform; wrapper.children = [localId]
     wrapper.fills = []; wrapper.strokes = []; wrapper.effects = []; wrapper.blend = 'pass-through'
-    const at = page.children.indexOf(localId)
-    if (at < 0) throw new Error('动画根图层不在粘贴页面中')
-    page.children[at] = wrapper.id
+    let hostChildren: string[] | undefined
+    let at = page.children.indexOf(localId)
+    if (at >= 0) {
+      hostChildren = page.children
+    } else {
+      const visited = new Set<string>()
+      const stack = [...page.children]
+      while (stack.length) {
+        const containerId = stack.pop()
+        if (!containerId || visited.has(containerId)) continue
+        visited.add(containerId)
+        const container = target.nodes[containerId]
+        if (!container) continue
+        const idx = container.children.indexOf(localId)
+        if (idx >= 0) {
+          hostChildren = container.children
+          at = idx
+          break
+        }
+        for (const childId of container.children) stack.push(childId)
+      }
+    }
+    if (!hostChildren || at < 0) throw new Error('动画根图层不在粘贴页面中')
+    hostChildren[at] = wrapper.id
     target.nodes[wrapper.id] = wrapper
     local.transform = cloneValue(source.nodes[root].transform)
     rootIds.set(root, wrapper.id)

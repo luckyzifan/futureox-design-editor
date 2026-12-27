@@ -1,7 +1,7 @@
 import { SketchSelect } from './SketchSelect'
 import { useId, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { Box, Eye, EyeOff, Minus, RotateCcw, Scan, Trash2, X } from 'lucide-react'
-import { useEditorReadOnly } from './editor-selectors'
+import { useEditorInteractionActive, useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
 import { ColorInput } from './ColorInput'
 import { NumberField } from './fields'
@@ -89,9 +89,14 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
 }) {
   const { locale, uiMode } = useInterfacePreferences()
   const readOnly = useEditorReadOnly(editor)
-  const editorBusyOrActive = useSyncExternalStore(editor.subscribe, () => editor.state.busy || editor.interactionActive)
+  const interactionActive = useEditorInteractionActive(editor)
+  const editorBusy = useSyncExternalStore(editor.subscribe, () => editor.state.busy)
+  const ownInteractionRef = useRef(false)
+  if (!interactionActive && !editor.interactionActive) ownInteractionRef.current = false
   const baseDisabled = readOnly || spatialEditBlocked(editor, layer.id, uiMode, true)
-  const disabled = baseDisabled || editorBusyOrActive || editor.interactionActive
+  const externalInteraction = (interactionActive || editor.interactionActive) && !ownInteractionRef.current
+  const fieldDisabled = baseDisabled || editorBusy || externalInteraction
+  const disabled = baseDisabled || editorBusy || interactionActive || editor.interactionActive
   const label = (zh: string, en: string) => locale === 'en' ? en : zh
   const name = kind === 'pose' ? label('3D 变换', '3D transform') : label('透视', 'Perspective')
   const settings = `${name} · ${label('设置', 'Settings')}`
@@ -117,7 +122,7 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
   useLayoutEffect(() => {
     if (!open || !popup.current || !trigger.current) return
     const panel = popup.current, button = trigger.current
-    panel.showPopover?.()
+    try { panel.showPopover?.() } catch (error) { void error }
     const position = () => {
       const box = button.getBoundingClientRect()
       const { scale, toCss, toSizeCss } = inspectorPopoverScale(panel)
@@ -167,12 +172,15 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
       window.removeEventListener('blur', onBlur)
       window.removeEventListener('resize', position)
       window.removeEventListener('scroll', position, true)
-      if (panel.hidePopover && panel.matches(':popover-open')) panel.hidePopover()
+      try {
+        if (panel.hidePopover && typeof panel.matches === 'function' && panel.matches(':popover-open')) panel.hidePopover()
+      } catch (error) { void error }
     }
   }, [open, editor])
   if (!effect) return null
   const change = (history: string, apply: (spatial: SpatialEffects) => void, allowActiveInteraction = false) => {
-    if (spatialEditBlocked(editor, layer.id, uiMode, allowActiveInteraction)) return
+    const allowOwnActive = allowActiveInteraction && ownInteractionRef.current
+    if (spatialEditBlocked(editor, layer.id, uiMode, allowOwnActive)) return
     editor.updateProperties([layer.id], target => {
       if (!target.spatial?.[kind]) return
       apply(target.spatial)
@@ -201,6 +209,16 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
     </div>
     <div ref={popup} id={id} popover="manual" hidden={!open} role="dialog" aria-label={settings}
       className="glass-settings-popover blur-settings-popover"
+      onPointerDownCapture={event => {
+        if (event.button !== 0 || event.isPrimary === false || baseDisabled || editor.state.busy || editor.interactionActive) return
+        const el = event.target instanceof Element ? event.target : null
+        const isAltInputScrub = Boolean(el?.closest('input[role="spinbutton"]') && (event.altKey || event.getModifierState?.('Alt')))
+        if (!el?.closest('input[type="range"], .number-scrub, [role="slider"]') && !isAltInputScrub) return
+        ownInteractionRef.current = true
+        queueMicrotask(() => {
+          if (!editor.interactionActive) ownInteractionRef.current = false
+        })
+      }}
       onKeyDown={event => {
         if (shouldYieldInspectorPopoverEscape(event.nativeEvent, { editor, panel: popup.current })) return
         event.preventDefault(); event.stopPropagation(); close(true)
@@ -246,19 +264,19 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
         </SketchSelect></label>
         {(['X', 'Y'] as const).map((axis, index) => <NumberField key={`origin-${axis}`}
           label={label(`原点 ${axis}`, `Origin ${axis}`)} value={pose.origin[index] * 100} min={0} max={100} unit="percent"
-          disabled={baseDisabled}
+          disabled={fieldDisabled}
           formatValue={value => String(Number(value.toFixed(6)))}
           onChange={value => change('修改 3D 原点', spatial => { if (spatial.pose) spatial.pose.origin[index] = value / 100 })}
           onScrubChange={value => change('修改 3D 原点', spatial => { if (spatial.pose) spatial.pose.origin[index] = value / 100 }, true)} />)}
         {(['X', 'Y', 'Z'] as const).map(axis => <NumberField key={axis} label={label(`${axis} 旋转`, `${axis} rotation`)}
-          value={pose[`rotate${axis}`]} min={-36000} max={36000} unit="angle" disabled={baseDisabled}
+          value={pose[`rotate${axis}`]} min={-36000} max={36000} unit="angle" disabled={fieldDisabled}
           onChange={value => change('修改 3D 旋转', spatial => { if (spatial.pose) spatial.pose[`rotate${axis}`] = value })}
           onScrubChange={value => change('修改 3D 旋转', spatial => { if (spatial.pose) spatial.pose[`rotate${axis}`] = value }, true)} />)}
-        <NumberField label={label('深度', 'Depth')} value={pose.depth} min={-1e6} max={1e6} unit="number" disabled={baseDisabled}
+        <NumberField label={label('深度', 'Depth')} value={pose.depth} min={-1e6} max={1e6} unit="number" disabled={fieldDisabled}
           onChange={value => change('修改 3D 深度', spatial => { if (spatial.pose) spatial.pose.depth = value })}
           onScrubChange={value => change('修改 3D 深度', spatial => { if (spatial.pose) spatial.pose.depth = value }, true)} />
         <div className="spatial-extrusion-controls" data-testid="spatial-extrusion-controls">
-          <NumberField label={label('挤出深度', 'Extrusion depth')} value={pose.extrusion?.depth ?? 0} min={0} max={2000} unit="number" disabled={baseDisabled}
+          <NumberField label={label('挤出深度', 'Extrusion depth')} value={pose.extrusion?.depth ?? 0} min={0} max={2000} unit="number" disabled={fieldDisabled}
             onChange={value => change('修改 3D 挤出深度', spatial => {
               if (!spatial.pose) return
               if (value <= 0) {
@@ -300,7 +318,7 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
                   if (spatial.pose?.extrusion) delete spatial.pose.extrusion.color
                 })}>{label('自动', 'Auto')}</button>}
             </fieldset>
-            <NumberField label={label('光照强度', 'Lighting')} value={(pose.extrusion?.lighting ?? 0.5) * 100} min={0} max={100} unit="percent" disabled={baseDisabled}
+            <NumberField label={label('光照强度', 'Lighting')} value={(pose.extrusion?.lighting ?? 0.5) * 100} min={0} max={100} unit="percent" disabled={fieldDisabled}
               formatValue={value => String(Math.round(value))}
               onChange={value => change('修改 3D 挤出光照', spatial => {
                 if (spatial.pose?.extrusion) spatial.pose.extrusion.lighting = Math.max(0, Math.min(1, value / 100))
@@ -319,7 +337,7 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
         })}><RotateCcw size={13} />{label('重置旋转', 'Reset rotation')}</button>
       </div>}
       {perspective && <div className="blur-settings-body effect-fields spatial-effect-fields">
-        <NumberField label={label('透视距离', 'Distance')} value={perspective.distance} min={1} max={1e7} unit="number" disabled={baseDisabled}
+        <NumberField label={label('透视距离', 'Distance')} value={perspective.distance} min={1} max={1e7} unit="number" disabled={fieldDisabled}
           onChange={value => change('修改透视距离', spatial => { if (spatial.perspective) spatial.perspective.distance = value })}
           onScrubChange={value => change('修改透视距离', spatial => { if (spatial.perspective) spatial.perspective.distance = value }, true)} />
         <label>{label('灭点位置', 'Vanishing point')}<SketchSelect aria-label={label('灭点位置', 'Vanishing point')}
@@ -338,7 +356,7 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
           {originPresets.map(([zh, en, x, y]) => <option key={`${x},${y}`} value={`${x},${y}`}>{label(zh, en)}</option>)}
         </SketchSelect></label>
         {(['X', 'Y'] as const).map((axis, index) => <NumberField key={`persp-origin-${axis}`}
-          label={label(`灭点 ${axis}`, `Vanishing ${axis}`)} value={perspOrigin[index] * 100} min={-200} max={300} unit="percent" disabled={baseDisabled}
+          label={label(`灭点 ${axis}`, `Vanishing ${axis}`)} value={perspOrigin[index] * 100} min={-200} max={300} unit="percent" disabled={fieldDisabled}
           formatValue={value => String(Number(value.toFixed(4)))}
           onChange={value => change('修改透视中心', spatial => {
             if (!spatial.perspective) return
@@ -396,7 +414,7 @@ export function PreserveDepthControl({ editor, layer }: { editor: Editor; layer:
           event.altKey ||
           event.nativeEvent.isComposing ||
           event.nativeEvent.keyCode === 229 ||
-          !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)
+          !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)
         ) return
         event.preventDefault()
         event.stopPropagation()

@@ -132,7 +132,7 @@ export function materializePaintStyleStrokes(target: DesignNode, style: SharedSt
 
 export function compatibleSharedStyle(field: SharedStyleField, style: SharedStyleRecord): boolean {
   if (field === 'fills') {
-    return style.kind === 'paint' && (Array.isArray(style.value) && style.value.length > 0 || !style.strokes?.length)
+    return style.kind === 'paint' && Array.isArray(style.value) && (style.value.length > 0 || !style.strokes?.length)
   }
   if (field === 'strokes') {
     // Figma paint styles carry one palette and can be applied to either a fill
@@ -359,7 +359,7 @@ function materializeStyleOverrideField(
     const overrideRefs = fields.styleRefs && typeof fields.styleRefs === 'object' && !Array.isArray(fields.styleRefs)
       ? fields.styleRefs as Record<string, string>
       : undefined
-    if (patch.color && !overrideRefs?.fills && !Object.hasOwn(fields, 'fills')) {
+    if (patch.color && !overrideRefs?.fills && !base?.styleRefs?.fills && !Object.hasOwn(fields, 'fills')) {
       fields.fills = [paint(patch.color), ...(base?.fills.length ? cloneValue(base.fills.slice(1)) : [])]
       if (fields.bindings && typeof fields.bindings === 'object' && !Array.isArray(fields.bindings)) {
         const existingBindings = fields.bindings as Record<string, string>
@@ -535,7 +535,7 @@ function sharedStyleTargetsField(
   }
   if (field === 'strokes') return path.startsWith('strokes.')
   if (field === 'textStyle') {
-    return path === 'fontSize' || path.startsWith('textStyle.') ||
+    return path === 'opacity' || path === 'fontSize' || path.startsWith('textStyle.') ||
       (!targetHasFillStyle && textStyleIncludesColor(style) && path.startsWith('fills.'))
   }
   if (field === 'effects') return path.startsWith('effects.')
@@ -621,6 +621,7 @@ export function applySharedStyleInDraft(
     delete nextFields.sketchTextStyleOverridden
     changed = true
   }
+  let preservedOverrideBindings: Record<string, string> | undefined
   if (nextFields.bindings && typeof nextFields.bindings === 'object' && !Array.isArray(nextFields.bindings)) {
     const existingBindings = nextFields.bindings as Record<string, string>
     const nextBindings: Record<string, string> = {}
@@ -629,14 +630,16 @@ export function applySharedStyleInDraft(
       if (matches(path)) bindingChanged = true
       else nextBindings[path] = id
     }
+    preservedOverrideBindings = nextBindings
     if (bindingChanged) {
       nextFields.bindings = nextBindings
       changed = true
     }
   }
   if (clearedBindings) {
-    // Suppress the master component's matching binding as well as the local one.
-    nextFields.bindings = { ...(target.bindings || {}) }
+    // Suppress the master component's matching binding while preserving any
+    // unrelated override bindings kept from `existing.bindings`.
+    nextFields.bindings = { ...(target.bindings || {}), ...(preservedOverrideBindings || {}) }
     changed = true
   }
   // Keep the instance override style map in sync so transient hover previews

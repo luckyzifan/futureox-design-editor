@@ -114,6 +114,39 @@ function stripCssComments(source: string): string {
   return out
 }
 
+function stripCssQuotedStrings(source: string): string {
+  let out = ''
+  let i = 0
+  let quote: '"' | "'" | null = null
+  while (i < source.length) {
+    const ch = source[i]
+    if (quote) {
+      if (ch === '\\' && i + 1 < source.length) {
+        out += '  '
+        i += 2
+        continue
+      }
+      if (ch === quote) {
+        quote = null
+        out += ch
+      } else {
+        out += ' '
+      }
+      i++
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      out += ch
+      i++
+      continue
+    }
+    out += ch
+    i++
+  }
+  return out
+}
+
 function splitCssDeclarations(source: string): string[] {
   const cleaned = stripCssComments(source)
   const parts: string[] = []
@@ -262,26 +295,39 @@ function matchesSimpleSelector(element: SvgAttributes, sel: SvgSimpleSelector): 
 }
 
 function matchesAncestorChain(element: SvgAttributes, ancestors: readonly SvgAncestorStep[]): boolean {
-  let cur: SvgAttributes | null | undefined = element
-  let steps = 0
-  for (let idx = ancestors.length - 1; idx >= 0; idx--) {
-    const step = ancestors[idx]
-    if (step.combinator === '>') {
-      cur = cur?.parentElement
-      if (!cur || ++steps > 64 || !matchesSimpleSelector(cur, step.selector)) return false
-    } else {
-      let matched = false
-      while ((cur = cur?.parentElement)) {
-        if (++steps > 64) return false
-        if (matchesSimpleSelector(cur, step.selector)) {
-          matched = true
-          break
-        }
-      }
-      if (!matched) return false
-    }
+  const parents: SvgAttributes[] = []
+  const seen = new Set<SvgAttributes>([element])
+  let cur = element.parentElement
+  while (cur && parents.length < 64 && !seen.has(cur)) {
+    seen.add(cur)
+    parents.push(cur)
+    cur = cur.parentElement
   }
-  return true
+  const failed = new Set<number>()
+  const matchFrom = (parentIndex: number, stepIndex: number): boolean => {
+    if (stepIndex < 0) return true
+    if (parentIndex >= parents.length) return false
+    const memoKey = parentIndex * 16 + stepIndex
+    if (failed.has(memoKey)) return false
+    const step = ancestors[stepIndex]
+    if (step.combinator === '>') {
+      if (matchesSimpleSelector(parents[parentIndex], step.selector) &&
+          matchFrom(parentIndex + 1, stepIndex - 1)) {
+        return true
+      }
+      failed.add(memoKey)
+      return false
+    }
+    for (let at = parentIndex; at < parents.length; at++) {
+      if (matchesSimpleSelector(parents[at], step.selector) &&
+          matchFrom(at + 1, stepIndex - 1)) {
+        return true
+      }
+    }
+    failed.add(memoKey)
+    return false
+  }
+  return matchFrom(0, ancestors.length - 1)
 }
 
 function validateStylesheetDeclaration(prop: string, value: string): void {
@@ -330,7 +376,8 @@ export function parseSvgStylesheet(css: string, target: SvgStylesheet = createSv
     target.totalBytes = nextTotalBytes
     return target
   }
-  if (/@|!important\b|expression\s*\(/i.test(stripped) || hasUnsupportedCssUrl(stripped)) {
+  const unquoted = stripCssQuotedStrings(stripped)
+  if (/@|!important\b|expression\s*\(/i.test(unquoted) || hasUnsupportedCssUrl(stripped)) {
     throw localizedRuntimeError('SVG style 包含暂不支持的 CSS 规则或外部引用；请改用表现属性重新导出 SVG')
   }
   let cursor = 0
@@ -347,9 +394,12 @@ export function parseSvgStylesheet(css: string, target: SvgStylesheet = createSv
       throw localizedRuntimeError('SVG style 语法不受支持；请改用表现属性重新导出 SVG')
     }
     cursor = ruleRe.lastIndex
-    const rawSelectors = match[1].split(',').map(s => s.trim()).filter(Boolean)
+    const rawSelectors = match[1].split(',').map(s => s.trim())
+    if (!rawSelectors.length || rawSelectors.some(sel => !sel)) {
+      throw localizedRuntimeError('SVG style 仅支持简单标签、类、ID 及后代选择器（如 rect、.cls-1、#hero、svg path）；请改用表现属性重新导出 SVG')
+    }
     const parsedSelectors = rawSelectors.map(parseSelectorChain)
-    if (!rawSelectors.length || parsedSelectors.some(sel => sel === null)) {
+    if (parsedSelectors.some(sel => sel === null)) {
       throw localizedRuntimeError('SVG style 仅支持简单标签、类、ID 及后代选择器（如 rect、.cls-1、#hero、svg path）；请改用表现属性重新导出 SVG')
     }
     const decls: SvgStyle = {}
@@ -500,12 +550,32 @@ function resolveInheritedCompositingProp(
   return ''
 }
 
+function resolveInheritedOpacity(
+  element: SvgAttributes,
+  classStyles: SvgStylesheet | ReadonlyMap<string, SvgStyle> | undefined,
+  explicitParentOpacity?: number,
+): number {
+  if (explicitParentOpacity !== undefined) return explicitParentOpacity
+  let cur: SvgAttributes | null | undefined = element.parentElement
+  let steps = 0
+  while (cur && ++steps <= 64) {
+    const parentInline = parseInlineStyle(cur.getAttribute('style') || '')
+    const parentSheet = resolveStylesheetProps(cur, classStyles)
+    const candidate = (parentInline.opacity || parentSheet.opacity || cur.getAttribute('opacity') || '').trim()
+    if (candidate && candidate.toLowerCase() !== 'inherit') {
+      return svgFraction(candidate, 'opacity')
+    }
+    cur = cur.parentElement
+  }
+  return 1
+}
+
 /** Presentation attributes inherit; opacity/display belong to one compositing node. */
 export function svgPresentation(
   element: SvgAttributes,
   inherited: SvgStyle = {},
   classStyles?: SvgStylesheet | ReadonlyMap<string, SvgStyle>,
-  parentOpacity = 1,
+  parentOpacity?: number,
   parentDisplay?: string,
   parentMixBlendMode?: string,
 ) {
@@ -520,7 +590,7 @@ export function svgPresentation(
   const opacity = !rawOpacity
     ? 1
     : rawOpacity.toLowerCase() === 'inherit'
-      ? parentOpacity
+      ? resolveInheritedOpacity(element, classStyles, parentOpacity)
       : svgFraction(rawOpacity, 'opacity')
   const rawDisplay = (inline.display || fromStylesheet.display || element.getAttribute('display') || '').trim().toLowerCase()
   const rawMixBlendMode = (inline['mix-blend-mode'] || fromStylesheet['mix-blend-mode'] || element.getAttribute('mix-blend-mode') || '').trim().toLowerCase()
@@ -546,7 +616,23 @@ export function svgRootPresentation(
   const presentation = svgPresentation(root, { fill: '#000000' }, classStyles)
   for (const property of ['transform', 'filter', 'mask', 'clip-path', 'mix-blend-mode']) {
     const value = presentation.inline[property] || presentation.fromStylesheet[property] || root.getAttribute(property)
-    const normalized = value?.trim().toLowerCase()
+    let normalized = value?.trim().toLowerCase()
+    if (normalized === 'inherit') {
+      let inheritedValue = ''
+      let cur: SvgAttributes | null | undefined = root.parentElement
+      let steps = 0
+      while (cur && ++steps <= 64) {
+        const parentInline = parseInlineStyle(cur.getAttribute('style') || '')
+        const parentSheet = resolveStylesheetProps(cur, classStyles)
+        const candidate = (parentInline[property] || parentSheet[property] || cur.getAttribute(property) || '').trim().toLowerCase()
+        if (candidate && candidate !== 'inherit') {
+          inheritedValue = candidate
+          break
+        }
+        cur = cur.parentElement
+      }
+      normalized = inheritedValue
+    }
     if (normalized && normalized !== 'none' && !(property === 'mix-blend-mode' && normalized === 'normal')) {
       throw localizedRuntimeError(`SVG 根元素 ${property} 暂不支持无损导入，请先展开；原文件未修改`)
     }

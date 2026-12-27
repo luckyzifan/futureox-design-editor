@@ -114,6 +114,9 @@ export function applySketchSmartLayoutDirection(
     value === undefined ? fallback : (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0)
   const minSize = sanitize(limits?.minSize, existingLimits.minSize)
   const maxSize = sanitize(limits?.maxSize, existingLimits.maxSize)
+  if (minSize > 0 && maxSize > 0 && minSize > maxSize) {
+    throw new Error('最小尺寸不能大于最大尺寸')
+  }
   deleteSketchNodeBinding(document, node, 'sketchInferredGroupLayout')
   deleteSketchNodeBinding(document, node, 'sketchSmartLayout')
   const archivePayload = JSON.stringify({
@@ -287,7 +290,9 @@ export function SketchSmartLayoutEditor({
       try {
         editor.update(ids, (target, document) => {
           if (!supportsSketchSmartLayout(target)) throw Error('图层不支持智能布局')
-          applySketchSmartLayoutDirection(document, target, current, { minSize: check.min, maxSize: check.max })
+          const targetDirection = readSketchSmartLayoutDirection(document, target)
+          if (targetDirection === 'none') return
+          applySketchSmartLayoutDirection(document, target, targetDirection, { minSize: check.min, maxSize: check.max })
         }, '修改智能布局')
         if (editor.lastChangeOutcome === 'rejected') return false
       } finally { committing.current = false }
@@ -343,8 +348,7 @@ export function SketchSmartLayoutEditor({
                   focusedAxis.current = null
                   if (commitLimits()) {
                     const parsed = parseSmartLayoutLimitDraft(event.currentTarget.value)
-                    if (parsed.valid && parsed.value > 0) setMinDraft(String(parsed.value))
-                    else if (parsed.valid && event.currentTarget.value.trim() === '') setMinDraft('')
+                    if (parsed.valid) setMinDraft(formatLimit(parsed.value))
                   }
                 }}
                 onKeyDown={event => {
@@ -376,8 +380,7 @@ export function SketchSmartLayoutEditor({
                   focusedAxis.current = null
                   if (commitLimits()) {
                     const parsed = parseSmartLayoutLimitDraft(event.currentTarget.value)
-                    if (parsed.valid && parsed.value > 0) setMaxDraft(String(parsed.value))
-                    else if (parsed.valid && event.currentTarget.value.trim() === '') setMaxDraft('')
+                    if (parsed.valid) setMaxDraft(formatLimit(parsed.value))
                   }
                 }}
                 onKeyDown={event => {

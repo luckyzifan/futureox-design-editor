@@ -23,7 +23,18 @@ import { pixelSnapStep } from './canvas-view'
 import { drawRulerCanvas, formatRulerRangeLabel, rulerTicks, type RulerPalette } from './canvas-ruler'
 import { useFigmaDevMode } from './figma-dev-mode'
 import { nudgePreference } from './nudge-preference'
+import { isEffectivelyLocked } from './layer-lock'
 import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
+
+function guideOwnerEditable(liveDoc: DesignDocument, livePage: string, ownerId: string, editor: Editor): boolean {
+  if (isProtectedPage(liveDoc, livePage)) return false
+  if (ownerId === livePage) return true
+  const ownerNode = liveDoc.nodes[ownerId]
+  if (!ownerNode || ownerNode.instance || ownerNode.instanceOrigin) return false
+  const parents = editor.parentMap(liveDoc)
+  if (isEffectivelyLocked(liveDoc, ownerId, parents)) return false
+  return protectedNodeReason(liveDoc, ownerId, createProtectedNodeScope(liveDoc, parents)) === null
+}
 
 function nearestSketchFrameOrigin(doc: DesignDocument, selection: readonly string[] | undefined, uiMode: string): Point | undefined {
   if (uiMode !== 'sketch' || !selection?.length) return undefined
@@ -132,9 +143,9 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
       if(!selected||!shown||guidesHidden||editingBlocked||(e.target instanceof Element&&e.target.closest('input,textarea,[contenteditable],[role="menu"]')))return
       if(e.key==='Escape'){if(e.metaKey||e.ctrlKey||e.altKey||e.shiftKey)return;e.preventDefault();e.stopImmediatePropagation();cancel();setSelected(null);return}
       if(e.metaKey||e.ctrlKey||e.altKey||editor.state.busy||editor.interactionActive)return
-      if(['Delete','Backspace'].includes(e.key)&&!active.current){if(e.shiftKey||isProtectedPage(editor.state.doc,editor.state.page))return;e.preventDefault();e.stopImmediatePropagation();runUtilityAction(editor,CanvasAction.guide,ActionSource.keyboard,()=>editor.change('删除参考线',d=>{const owner=guideOwner(d,selected.owner);if(owner)owner.guides=owner.guides?.filter(g=>g.id!==selected.id)}));setSelected(null)}
+      if(['Delete','Backspace'].includes(e.key)&&!active.current){if(e.shiftKey||!guideOwnerEditable(editor.state.doc,editor.state.page,selected.owner,editor))return;e.preventDefault();e.stopImmediatePropagation();runUtilityAction(editor,CanvasAction.guide,ActionSource.keyboard,()=>editor.change('删除参考线',d=>{const owner=guideOwner(d,selected.owner);if(owner)owner.guides=owner.guides?.filter(g=>g.id!==selected.id)}));setSelected(null)}
       if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)&&!active.current){
-        if(isProtectedPage(editor.state.doc,editor.state.page))return
+        if(!guideOwnerEditable(editor.state.doc,editor.state.page,selected.owner,editor))return
         const guide=guideOwner(editor.state.doc,selected.owner)?.guides?.find(g=>g.id===selected.id)
         const axis=guide?.axis
         if(guide&&axis){
@@ -244,7 +255,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
       ?current:{owner:g.owner,id:g.guide.id,screen})
   }
   const start=(e:React.PointerEvent,axis:'x'|'y',owner:string,existing?:RulerGuide)=>{
-    if(guidesHidden||readOnly||e.isPrimary===false||isProtectedPage(editor.state.doc,editor.state.page))return
+    if(guidesHidden||readOnly||e.isPrimary===false||!guideOwnerEditable(editor.state.doc,editor.state.page,owner,editor))return
     e.stopPropagation();if(existing&&intercept(e))return
     const action=utilityAction(editor,CanvasAction.guide)
     if(editingBlocked||e.button!==0||editor.state.busy||editor.interactionActive){action.block(ActionReason.busy);return}
@@ -502,10 +513,11 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
     {guideMenu && (() => {
       const targetGuide = guideOwner(doc, guideMenu.owner)?.guides?.find(g => g.id === guideMenu.id)
       if (!targetGuide) return null
+      const menuOwnerEditable = guideOwnerEditable(doc, page, guideMenu.owner, editor)
       const deleteOneGuide = () => {
         const current = guideMenu
         setGuideMenu(null)
-        if (editingBlocked || isProtectedPage(editor.state.doc, current.page) || editor.sessionGeneration !== current.session || editor.state.page !== current.page || editor.state.busy || editor.interactionActive) return
+        if (editingBlocked || !guideOwnerEditable(editor.state.doc, current.page, current.owner, editor) || editor.sessionGeneration !== current.session || editor.state.page !== current.page || editor.state.busy || editor.interactionActive) return
         if (!commitPendingEdits(editor)) return
         runUtilityAction(editor, CanvasAction.guide, ActionSource.menu, () =>
           editor.change('删除参考线', d => {
@@ -518,7 +530,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
       const editGuidePosition = () => {
         const current = guideMenu
         setGuideMenu(null)
-        if (editingBlocked) return
+        if (editingBlocked || !guideOwnerEditable(editor.state.doc, current.page, current.owner, editor)) return
         selectGuide({ owner: current.owner, id: current.id })
         queueMicrotask(() => {
           const input = host.current?.querySelector<HTMLInputElement>('.guide-properties input')
@@ -528,7 +540,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
       }
       return <ActionContextMenu className="guide-line-menu" label={locale === 'en' ? 'Guide actions' : '参考线操作'}
         point={{ x: guideMenu.x, y: guideMenu.y }} returnFocus={host.current} onClose={() => setGuideMenu(null)}>
-        <button type="button" role="menuitem" data-menu-command="edit-guide-position" disabled={editingBlocked} onClick={editGuidePosition}>
+        <button type="button" role="menuitem" data-menu-command="edit-guide-position" disabled={editingBlocked || !menuOwnerEditable} onClick={editGuidePosition}>
           {locale === 'en' ? 'Edit position…' : '编辑位置…'}
         </button>
         <button type="button" role="menuitemcheckbox" data-menu-command="toggle-lock-guides" aria-checked={guidesLocked}
@@ -536,7 +548,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
           {guidesLocked ? (locale === 'en' ? 'Unlock guides' : '解锁参考线') : (locale === 'en' ? 'Lock guides' : '锁定参考线')}
         </button>
         <div role="separator" />
-        <button type="button" role="menuitem" data-menu-command="delete-guide" className="context-danger" disabled={editingBlocked} onClick={deleteOneGuide}>
+        <button type="button" role="menuitem" data-menu-command="delete-guide" className="context-danger" disabled={editingBlocked || !menuOwnerEditable} onClick={deleteOneGuide}>
           {locale === 'en' ? 'Delete guide' : '删除参考线'}
         </button>
       </ActionContextMenu>
@@ -554,7 +566,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
         <button type="button" role="menuitem" disabled={editingBlocked} onClick={()=>addGuideFromMenu('y')}>{tr('添加横向参考线')}</button>
         <button type="button" role="menuitem" disabled={editingBlocked} onClick={()=>addGuideFromMenu('x')}>{tr('添加纵向参考线')}</button>
         <button type="button" role="menuitemcheckbox" aria-checked={guidesLocked} onClick={()=>{guidesLockedPreference.toggle();setRulerMenu(null)}}>{guidesLocked ? '✓ ' : ''}{tr('锁定参考线')}</button>
-        <button type="button" role="menuitem" disabled={editingBlocked||rulerOrigin.x===0&&rulerOrigin.y===0} onClick={()=>{if(editingBlocked)return;resetRulerOrigin(editor);setRulerMenu(null)}}>{tr('重置标尺原点')}</button>
+        <button type="button" role="menuitem" disabled={editingBlocked||pageRulerOrigin.x===0&&pageRulerOrigin.y===0} onClick={()=>{if(editingBlocked)return;resetRulerOrigin(editor);setRulerMenu(null)}}>{tr('重置标尺原点')}</button>
         <div role="group" aria-label={locale==='en'?'Ruler unit':'标尺单位'}>
           {RULER_UNITS.map(unit=><button key={unit} type="button" role="menuitemradio" aria-checked={rulerUnit===unit} onClick={()=>{rulerUnitPreference.set(unit);setRulerMenu(null)}}>{unit}</button>)}
         </div>
@@ -565,12 +577,13 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
       // follow the page ruler's custom world origin.
       const originOffset = selected.owner === page ? (selectedGuide.axis === 'x' ? rulerOrigin.x : rulerOrigin.y) : 0
       const displayedPosition = Number(((selectedGuide.position - originOffset) / pxPerUnit).toFixed(4))
+      const selectedOwnerEditable = guideOwnerEditable(doc, page, selected.owner, editor)
       const externalInteraction = (interactionActive || editor.interactionActive) && !ownGuideFieldRef.current
-      const fieldDisabled = editingBlocked || panel.busy || editor.state.busy || externalInteraction
-      const deleteDisabled = editingBlocked || panel.busy || editor.state.busy || interactionActive || editor.interactionActive
+      const fieldDisabled = editingBlocked || !selectedOwnerEditable || panel.busy || editor.state.busy || externalInteraction
+      const deleteDisabled = editingBlocked || !selectedOwnerEditable || panel.busy || editor.state.busy || interactionActive || editor.interactionActive
       return <div className="guide-properties"
         onPointerDownCapture={e => {
-          if (e.button !== 0 || e.isPrimary === false || editingBlocked || panel.busy || editor.state.busy || editor.interactionActive) return
+          if (e.button !== 0 || e.isPrimary === false || editingBlocked || !selectedOwnerEditable || panel.busy || editor.state.busy || editor.interactionActive) return
           const el = e.target instanceof Element ? e.target : null
           if (!el?.closest('input[type="range"], .number-scrub, [role="slider"]')) return
           ownGuideFieldRef.current = true
@@ -597,13 +610,13 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
             return { value: propertyExpression(raw, original, 'number') }
           }}
           onChange={relativePosition=>{
-            if(editingBlocked||editor.state.busy||(editor.interactionActive&&!ownGuideFieldRef.current)||isProtectedPage(editor.state.doc,editor.state.page))return
+            if(editingBlocked||editor.state.busy||(editor.interactionActive&&!ownGuideFieldRef.current)||!guideOwnerEditable(editor.state.doc,editor.state.page,selected.owner,editor))return
             const nextAbsolute = Number((relativePosition * pxPerUnit + originOffset).toFixed(4))
             if(!Number.isFinite(nextAbsolute)||Math.abs(nextAbsolute)>1e7)return
             runUtilityAction(editor,CanvasAction.guide,ActionSource.properties,()=>editor.change('设置参考线位置',d=>{const g=guideOwner(d,selected.owner)?.guides?.find(g=>g.id===selected.id);if(g)g.position=nextAbsolute}))
           }}
         />
-        <button type="button" disabled={deleteDisabled} onClick={()=>{if(editingBlocked||editor.state.busy||editor.interactionActive||isProtectedPage(editor.state.doc,editor.state.page))return;runUtilityAction(editor,CanvasAction.guide,ActionSource.properties,()=>editor.change('删除参考线',d=>{const o=guideOwner(d,selected.owner);if(o)o.guides=o.guides?.filter(g=>g.id!==selected.id)}));setSelected(null)}}>{tr('删除')}</button>
+        <button type="button" disabled={deleteDisabled} onClick={()=>{if(editingBlocked||editor.state.busy||editor.interactionActive||!guideOwnerEditable(editor.state.doc,editor.state.page,selected.owner,editor))return;runUtilityAction(editor,CanvasAction.guide,ActionSource.properties,()=>editor.change('删除参考线',d=>{const o=guideOwner(d,selected.owner);if(o)o.guides=o.guides?.filter(g=>g.id!==selected.id)}));setSelected(null)}}>{tr('删除')}</button>
       </div>
     })()}
   </div>

@@ -368,7 +368,7 @@ export function requestQuadTransform(editor: Editor): boolean {
     const stale = current.session !== editor.sessionGeneration ||
       current.document !== editor.state.doc.id ||
       current.page !== editor.state.page ||
-      !current.entries.every(entry => !!editor.state.doc.nodes[entry.id]) ||
+      !sessionTargetsEditable(editor, current) ||
       (session.committedReceipt !== null && editor.state.version !== session.committedReceipt.revision)
     if (stale || (session.started && !session.committedReceipt && !editor.interactionActive)) {
       cancelQuadTransform(editor)
@@ -446,9 +446,26 @@ function applyQuadDraft(
   }
 }
 
+function sessionTargetsEditable(editor: Editor, current: QuadTransformState): boolean {
+  const doc = editor.state.doc
+  if (editor.readOnly || isProtectedPage(doc, editor.state.page)) return false
+  const parents = editor.parentMap(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  for (const entry of current.entries) {
+    const node = doc.nodes[entry.id]
+    if (!node || !node.visible || node.locked || isEffectivelyLocked(doc, entry.id, parents) ||
+        isEffectivelyHidden(doc, entry.id, parents) ||
+        protectedNodeReason(doc, entry.id, protectedScope) !== null ||
+        hasLockedDescendant(doc, entry.id)) {
+      return false
+    }
+  }
+  return true
+}
+
 function editableSession(editor: Editor): QuadTransformSession | null {
   const session = live(editor)
-  if (session && (editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page))) {
+  if (session && !sessionTargetsEditable(editor, session.state)) {
     cancelQuadTransform(editor)
     return null
   }
@@ -562,7 +579,7 @@ export function moveQuadCorner(
   options?: QuadTransformCornerOptions,
 ) {
   const session = editableSession(editor)
-  if (!session || index < 0 || index > 3 || !Number.isFinite(parentPoint.x) || !Number.isFinite(parentPoint.y)) return
+  if (!session || !Number.isInteger(index) || index < 0 || index > 3 || !Number.isFinite(parentPoint.x) || !Number.isFinite(parentPoint.y)) return
   const singleCorner = typeof options === 'boolean'
     ? options
     : !!(options?.singleCorner || options?.metaKey || options?.ctrlKey)
@@ -574,7 +591,7 @@ export function moveQuadCorner(
 
 export function moveQuadEdge(editor: Editor, index: number, parentPoint: Point) {
   const session = editableSession(editor)
-  if (!session || index < 0 || index > 3 || !Number.isFinite(parentPoint.x) || !Number.isFinite(parentPoint.y)) return
+  if (!session || !Number.isInteger(index) || index < 0 || index > 3 || !Number.isFinite(parentPoint.x) || !Number.isFinite(parentPoint.y)) return
   const corners = movedQuadEdge(session.state.corners, index, parentPoint)
   applyQuadCorners(editor, session, corners)
 }

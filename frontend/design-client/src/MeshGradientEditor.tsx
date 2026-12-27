@@ -1,7 +1,8 @@
-import { useEditorReadOnly } from './editor-selectors'
+import { useEditorInteractionActive, useEditorReadOnly } from './editor-selectors'
 import { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ColorInput } from './ColorInput'
 import { NumberField } from './fields'
+import { interfacePreference, useInterfacePreferences, type UiMode } from './interface-preference'
 import { isEffectivelyLocked } from './layer-lock'
 import { PendingEditContext } from './pending-edit-context'
 import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
@@ -145,7 +146,11 @@ function applyMeshPreview(draft: DesignDocument, target: MeshPaintTarget, next: 
   stroke.paint.mesh = next
 }
 
-function isMeshEditingBlocked(currentEditor: Editor | null, targetNodeId?: string): boolean {
+function isMeshEditingBlocked(
+  currentEditor: Editor | null,
+  targetNodeId?: string,
+  uiMode: UiMode = interfacePreference.getSnapshot().uiMode,
+): boolean {
   if (!currentEditor) return false
   if (currentEditor.readOnly || currentEditor.state.busy) return true
   const doc = currentEditor.state.doc
@@ -156,7 +161,7 @@ function isMeshEditingBlocked(currentEditor: Editor | null, targetNodeId?: strin
   const scope = createProtectedNodeScope(doc, parents)
   return ids.some(id => {
     if (!doc.nodes[id]) return false
-    return isEffectivelyLocked(doc, id, parents) || protectedNodeReason(doc, id, scope) !== null
+    return (uiMode === 'sketch' && isEffectivelyLocked(doc, id, parents)) || protectedNodeReason(doc, id, scope) !== null
   })
 }
 
@@ -295,6 +300,7 @@ export function MeshGradientEditor({
   paintId?: string
 }) {
   const { tr } = usePropertyText()
+  const { uiMode } = useInterfacePreferences()
   const contextEditor = useContext(PendingEditContext)
   const editor = editorProp ?? contextEditor
   const editorRef = useRef<Editor | null>(editor)
@@ -365,16 +371,24 @@ export function MeshGradientEditor({
   const activePoint = displayMesh.points[activeIdx] ?? { x: 0, y: 0, color: '#4f46e5', opacity: 1 }
   const activePreset = chosenPreset ?? detectPreset(displayMesh, colorSettings)
   const resolvedTargetNodeId = nodeId ?? (editor ? findMeshTarget(editor, mesh, { nodeId, channel, paintId })?.nodeId : undefined)
-  const editingBlocked = () => isMeshEditingBlocked(editorRef.current, resolvedTargetNodeId)
+  const editingBlocked = () => isMeshEditingBlocked(editorRef.current, resolvedTargetNodeId, uiMode)
   useEditorReadOnly(editor)
+  const interactionActive = useEditorInteractionActive(editor)
+  const ownInteractionRef = useRef(false)
+  if (!interactionActive && !editor?.interactionActive) ownInteractionRef.current = false
   const blocked = useSyncExternalStore(editor?.subscribe ?? (() => () => {}), editingBlocked)
+  const externalInteraction = (interactionActive || !!editor?.interactionActive) && !ownInteractionRef.current
+  const fieldBlocked = blocked || externalInteraction
   const occupied = () => editingBlocked() || !!editorRef.current?.interactionActive || !!draggingRef.current
   // A numeric scrub already owns an editor transaction. Typed values and
   // button commands must never join a different tool's transaction.
   const numberEdit = (apply: (value: number, fromScrub?: boolean) => void) => ({
-    disabled: blocked,
+    disabled: fieldBlocked,
     onChange: (value: number) => { if (!occupied()) apply(value, false) },
-    onScrubChange: (value: number) => { if (!editingBlocked() && !draggingRef.current) apply(value, true) },
+    onScrubChange: (value: number) => {
+      const allowOwn = ownInteractionRef.current || !editorRef.current?.interactionActive
+      if (!editingBlocked() && !draggingRef.current && allowOwn) apply(value, true)
+    },
   })
 
   const patchPoint = (source: MeshGradient, index: number, patch: Partial<MeshGradient['points'][number]>): MeshGradient => ({
@@ -383,7 +397,8 @@ export function MeshGradientEditor({
   })
 
   const updatePoint = (index: number, patch: Partial<MeshGradient['points'][number]>, allowActiveInteraction = false) => {
-    if (allowActiveInteraction ? (editingBlocked() || !!draggingRef.current) : occupied()) return
+    const allowOwn = allowActiveInteraction && (ownInteractionRef.current || !editorRef.current?.interactionActive)
+    if (allowOwn ? (editingBlocked() || !!draggingRef.current) : occupied()) return
     setChosenPreset(null)
     onChange(patchPoint(mesh, index, patch))
   }
@@ -405,7 +420,7 @@ export function MeshGradientEditor({
     }
     clearTransientPreview()
     const currentEditor = editorRef.current
-    const blocked = isMeshEditingBlocked(currentEditor, active.target?.nodeId ?? resolvedTargetNodeId)
+    const blocked = isMeshEditingBlocked(currentEditor, active.target?.nodeId ?? resolvedTargetNodeId, uiMode)
     const finalDraft = !blocked && commit && active.moved ? draftRef.current : null
     draftRef.current = null
     setDraftMesh(null)
@@ -431,7 +446,7 @@ export function MeshGradientEditor({
   const moveVertexFromPointer = (index: number, clientX: number, clientY: number) => {
     const target = draggingRef.current?.target
     const currentEditor = editorRef.current
-    if (currentEditor?.interactionActive || isMeshEditingBlocked(currentEditor, target?.nodeId ?? resolvedTargetNodeId)) return
+    if (currentEditor?.interactionActive || isMeshEditingBlocked(currentEditor, target?.nodeId ?? resolvedTargetNodeId, uiMode)) return
     const rect = padRef.current?.getBoundingClientRect()
     if (!rect || rect.width <= 0 || rect.height <= 0) return
     const x = clampMeshCoordinate((clientX - rect.left) / rect.width)
@@ -466,7 +481,20 @@ export function MeshGradientEditor({
   }
 
   return (
-    <div className="mesh-gradient-editor" data-testid="mesh-gradient-editor">
+    <div
+      className="mesh-gradient-editor"
+      data-testid="mesh-gradient-editor"
+      onPointerDownCapture={event => {
+        if (event.button !== 0 || event.isPrimary === false || editingBlocked() || editorRef.current?.interactionActive || draggingRef.current) return
+        const el = event.target instanceof Element ? event.target : null
+        const isAltInputScrub = Boolean(el?.closest('input[role="spinbutton"]') && (event.altKey || event.getModifierState?.('Alt')))
+        if (!el?.closest('input[type="range"], .number-scrub, [role="slider"]') && !isAltInputScrub) return
+        ownInteractionRef.current = true
+        queueMicrotask(() => {
+          if (!editorRef.current?.interactionActive) ownInteractionRef.current = false
+        })
+      }}
+    >
       <div className="field-grid">
         <NumberField
           label={tr('网格行数')}
@@ -475,10 +503,12 @@ export function MeshGradientEditor({
           max={MAX_MESH_AXIS}
           step={1}
           {...numberEdit(rows => {
-            if (editingBlocked()) return
+            if (editingBlocked() || !Number.isFinite(rows)) return
+            const nextRows = Math.max(2, Math.min(MAX_MESH_AXIS, Math.round(rows)))
+            if (nextRows === mesh.rows) return
             selectMeshIndex(0)
             setChosenPreset(null)
-            onChange(resizeMeshGradient(mesh, rows, mesh.columns, colorSettings))
+            onChange(resizeMeshGradient(mesh, nextRows, mesh.columns, colorSettings))
           })}
         />
         <NumberField
@@ -488,10 +518,12 @@ export function MeshGradientEditor({
           max={MAX_MESH_AXIS}
           step={1}
           {...numberEdit(columns => {
-            if (editingBlocked()) return
+            if (editingBlocked() || !Number.isFinite(columns)) return
+            const nextColumns = Math.max(2, Math.min(MAX_MESH_AXIS, Math.round(columns)))
+            if (nextColumns === mesh.columns) return
             selectMeshIndex(0)
             setChosenPreset(null)
-            onChange(resizeMeshGradient(mesh, mesh.rows, columns, colorSettings))
+            onChange(resizeMeshGradient(mesh, mesh.rows, nextColumns, colorSettings))
           })}
         />
       </div>
@@ -649,7 +681,7 @@ export function MeshGradientEditor({
                   clearTransientPreview()
                   selectMeshIndex(index)
                   const target = editor ? findMeshTarget(editor, mesh, { nodeId, channel, paintId }) : null
-                  if (isMeshEditingBlocked(editor, target?.nodeId ?? resolvedTargetNodeId)) return
+                  if (isMeshEditingBlocked(editor, target?.nodeId ?? resolvedTargetNodeId, uiMode)) return
                   draftRef.current = mesh
                   const pointerId = event.pointerId
                   const onWinUp = (e: PointerEvent) => finishDragRef.current(true, e.pointerId)

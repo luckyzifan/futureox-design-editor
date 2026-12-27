@@ -65,13 +65,16 @@ export function cropImageNode(
   rect: Bounds,
   natural?: { width: number; height: number },
 ): CropResult {
+  const xTol = Number.isFinite(rect.width) && rect.width > 0 ? Math.min(1e-9, rect.width * 1e-6) : 0
+  const yTol = Number.isFinite(rect.height) && rect.height > 0 ? Math.min(1e-9, rect.height * 1e-6) : 0
   const inside =
     Number.isFinite(node.width) && Number.isFinite(node.height) &&
     node.width > 0 && node.height > 0 &&
     Number.isFinite(rect.x) && Number.isFinite(rect.y) &&
     Number.isFinite(rect.width) && Number.isFinite(rect.height) &&
-    rect.x >= 0 && rect.y >= 0 && rect.width > 0 && rect.height > 0 &&
-    rect.x + rect.width <= node.width + 1e-9 && rect.y + rect.height <= node.height + 1e-9
+    rect.x >= 0 && rect.y >= 0 && rect.x < node.width && rect.y < node.height &&
+    rect.width > 0 && rect.height > 0 &&
+    rect.x + rect.width <= node.width + xTol && rect.y + rect.height <= node.height + yTol
   if (!inside) throw new Error('裁切区域必须位于图层内部')
   if (!isFiniteMatrix(node.transform)) throw new Error('图层变换矩阵无效')
   if (fill.transform !== undefined && !isFiniteMatrix(fill.transform)) throw new Error('图片变换矩阵无效')
@@ -148,20 +151,34 @@ export function materializedImageTransform(
 /** Composite matrix mapping image-local handle axes through the placed image
  * transform and node world matrix to world axes for cursor selection. */
 export function imageCursorMatrix(world: Matrix, transform: Matrix, width: number, height: number): Matrix {
+  if (!isFiniteMatrix(world)) throw new Error('图层变换矩阵无效')
+  if (!isFiniteMatrix(transform)) throw new Error('图片变换矩阵无效')
+  if (!Number.isFinite(width) || !Number.isFinite(height) || !(width > 0) || !(height > 0)) {
+    throw new Error('裁切区域必须位于图层内部')
+  }
   const pixels = imagePixelMatrix(transform, width, height)
-  return [
+  const result: Matrix = [
     world[0] * pixels[0] + world[2] * pixels[1],
     world[1] * pixels[0] + world[3] * pixels[1],
     world[0] * pixels[2] + world[2] * pixels[3],
     world[1] * pixels[2] + world[3] * pixels[3],
     0, 0,
   ]
+  if (!isFiniteMatrix(result)) throw new Error('图片变换矩阵无效')
+  return result
 }
 
 /** Width and height of the image rectangle in node pixels. */
 export function imageFrameSize(transform: Matrix, width: number, height: number): { width: number; height: number } {
+  if (!isFiniteMatrix(transform)) throw new Error('图片变换矩阵无效')
+  if (!Number.isFinite(width) || !Number.isFinite(height) || !(width > 0) || !(height > 0)) {
+    throw new Error('裁切区域必须位于图层内部')
+  }
   const pixels = imagePixelMatrix(transform, width, height)
-  return { width: Math.hypot(pixels[0], pixels[1]), height: Math.hypot(pixels[2], pixels[3]) }
+  const w = Math.hypot(pixels[0], pixels[1])
+  const h = Math.hypot(pixels[2], pixels[3])
+  if (!Number.isFinite(w) || !Number.isFinite(h)) throw new Error('图片变换矩阵无效')
+  return { width: w, height: h }
 }
 
 /** Pan the image by node-pixel `dx`/`dy` without changing its scale. */
@@ -350,8 +367,12 @@ export function resizeImageTransform(
     const vy = corner.y - anchor.y
     const length2 = vx * vx + vy * vy
     if (!(length2 > 1e-8)) return transform
+    const edgeU = Math.hypot(pixels[0], pixels[1])
+    const edgeV = Math.hypot(pixels[2], pixels[3])
+    const shortEdge = Math.min(edgeU, edgeV)
+    if (!(shortEdge > 1e-8)) return transform
     let scale = ((vx + dx) * vx + (vy + dy) * vy) / length2
-    const minScale = MIN_IMAGE_EDGE / Math.hypot(vx, vy)
+    const minScale = MIN_IMAGE_EDGE / shortEdge
     if (scale < minScale) scale = minScale
     return finiteMatrix(transformFromImagePixels(withColumns(
       anchor,
@@ -632,7 +653,40 @@ export function dataUrlImageSize(data: string): { width: number; height: number 
       const chunk = String.fromCharCode(b[12], b[13], b[14], b[15])
       if (chunk === 'VP8X') {
         if (b.length < 30) return done()
-        return done(valid(1 + b[24] + (b[25] << 8) + (b[26] << 16), 1 + b[27] + (b[28] << 8) + (b[29] << 16)))
+        const vp8xSize = u32le(16)
+        if (vp8xSize < 10) return done()
+        const flags = b[20]
+        const hasExifFlag = (flags & 0x08) !== 0
+        const width = 1 + b[24] + (b[25] << 8) + (b[26] << 16)
+        const height = 1 + b[27] + (b[28] << 8) + (b[29] << 16)
+        const riffEnd = Math.min(b.length, 8 + u32le(4))
+        let at = 20 + vp8xSize + (vp8xSize & 1)
+        let orientation: number | undefined
+        let truncated = false
+        while (at + 8 <= riffEnd) {
+          const sub = String.fromCharCode(b[at], b[at + 1], b[at + 2], b[at + 3])
+          const subSize = u32le(at + 4)
+          const subStart = at + 8
+          const subEnd = subStart + subSize
+          if (subEnd > b.length) {
+            truncated = true
+            break
+          }
+          if (sub === 'EXIF') {
+            const hasExifHeader = subStart + 6 <= subEnd &&
+              b[subStart] === 0x45 && b[subStart + 1] === 0x78 && b[subStart + 2] === 0x69 &&
+              b[subStart + 3] === 0x66 && b[subStart + 4] === 0x00 && b[subStart + 5] === 0x00
+            const tiffStart = hasExifHeader ? subStart + 6 : subStart
+            const parsed = tiffExifOrientation(b, tiffStart, subEnd)
+            if (parsed !== undefined) orientation = parsed
+            break
+          }
+          at = subEnd + (subSize & 1)
+        }
+        if (orientation === undefined && hasExifFlag && !complete && (truncated || at + 8 > b.length)) {
+          return { done: false }
+        }
+        return done(orientation !== undefined && orientation >= 5 ? valid(height, width) : valid(width, height))
       }
       if (chunk === 'VP8L') {
         if (b.length < 25) return done()
