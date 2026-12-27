@@ -183,6 +183,8 @@ testing/                            测试命令与回归夹具
 
 ## 商业授权与付费服务
 
+[社区版功能边界](COMMUNITY_SCOPE.md) · [公共协议与示例](https://github.com/luckyzifan/futureox-design-protocol)
+
 遵守 [AGPL-3.0-only](../../LICENSE) 即可商用 Futureox Design。如需为闭源集成或私有化部署洽谈其他授权条款，请通过 [GitHub Issues](https://github.com/luckyzifan/futureox-design-editor/issues/new?template=commercial_support.yml) 联系我们。
 
 我们也提供内网部署协助、设计文件兼容适配与迁移、功能定制、插件与 API 集成、AI 与 MCP 工作流开发、优先修复 Bug 及团队培训等付费服务。

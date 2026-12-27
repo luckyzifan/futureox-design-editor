@@ -85,6 +85,18 @@ pub(super) fn fig_background_progressive(
     }
 }
 
+/// Sketch Gaussian uses sigma directly. FIG layer blur specifies twice
+/// sigma. Above the FIG radius limit keep the legacy lossless representation.
+pub(super) fn encode_sketch_gaussian(m: &mut serde_json::Map<String, Value>, sigma: f64) {
+    let kind = if sigma <= 500. {
+        m.insert("radius".into(), Value::from(2. * sigma.max(0.)));
+        "gaussian-blur-2x"
+    } else {
+        "gaussian-blur"
+    };
+    m.insert("futureoxEffectKind".into(), Value::from(kind));
+}
+
 /// Editor FIG import calls this through WASM. A missing layer box cannot place
 /// normalized ends, so differing radii stay on the uniform radius and name why.
 pub(crate) fn progressive_background_import(
@@ -106,6 +118,19 @@ pub(crate) fn progressive_background_import(
             }
         };
         match fig_background_progressive(effect, size) {
+            Ok(FigProgressive::NotProgressive) if layer => {
+                let radius = f64_of(Some(effect), "radius");
+                match str_of(effect, "futureoxEffectKind") {
+                    Some("gaussian-blur-2x") if (0.0..=1000.0).contains(&radius) => {
+                        out.insert("radius".into(), Value::from(radius * 0.5));
+                        out.insert("gaussianBlur".into(), Value::Bool(true));
+                    }
+                    Some("gaussian-blur") => {
+                        out.insert("gaussianBlur".into(), Value::Bool(true));
+                    }
+                    _ => {}
+                }
+            }
             Ok(FigProgressive::NotProgressive) => {}
             Ok(FigProgressive::Uniform(radius)) => {
                 out.insert("radius".into(), Value::from(radius));

@@ -50,13 +50,20 @@ export function createPowerHost({ powerMonitor, policy, send }) {
   }
   const onBattery = () => update('battery')
   const onAc = () => update('ac')
+  // A charger can be connected or removed while Windows is asleep. Retain
+  // a known battery cap if the monitor cannot answer immediately after wake.
+  const refresh = () => {
+    if (disposed) return
+    const next = initialPowerState(powerMonitor)
+    if (next !== 'unknown') update(next)
+  }
   const subscribable = typeof powerMonitor?.on === 'function'
   if (subscribable) {
     powerMonitor.on('on-battery', onBattery)
     powerMonitor.on('on-ac', onAc)
   }
   return {
-    snapshot,
+    snapshot, refresh,
     dispose() {
       if (disposed) return
       disposed = true

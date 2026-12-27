@@ -1,5 +1,7 @@
 import { expect, test } from 'vitest'
-import { blank, node, type Matrix } from './model'
+import { resolvedTextPose, scenePoseSource } from './pose-document'
+import { captureImmutable } from './immutable-document'
+import { blank, node, defaultSizing, type Matrix } from './model'
 import { prepareDocument, takePreparedDocument } from './prepared-document'
 import { documentPatch, producePoseDocument } from './document-patch'
 import { compileEditOps } from './kernel/op-sync'
@@ -134,4 +136,26 @@ test('wide 500-node selection poses bypass Immer Proxy and preserve immutable wi
   const diff=documentPatch(owned,moved)
   expect(Object.keys(diff.nodes).length).toBe(500)
   expect(moved.nodes[ids[499]].transform[4]).toBe(499*4+12)
+})
+
+test('rotation publishes an auto-width text pose only after an identical layout solve', () => {
+  const doc = blank(), label = node('text'), sibling = node('rectangle')
+  label.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
+  doc.nodes = { [label.id]: label, [sibling.id]: sibling }
+  doc.pages[0].children = [label.id, sibling.id]
+  const base = captureImmutable(doc)
+  if (!base) throw Error('immutable source required')
+  const transform: Matrix = [0, 1, -1, 0, 35, 70]
+  const patches = { [label.id]: { transform } }
+  const solved = structuredClone(doc)
+  solved.nodes[label.id].transform = [...transform]
+  const published = resolvedTextPose(base, solved, patches)
+  expect(published).toEqual(solved)
+  expect(scenePoseSource(published)?.document).toBe(base)
+  expect(resolvedTextPose(doc, solved, patches)).toBe(solved)
+  for (const target of [label, sibling]) {
+    const changed = structuredClone(solved)
+    changed.nodes[target.id].width++
+    expect(resolvedTextPose(base, changed, patches)).toBe(changed)
+  }
 })

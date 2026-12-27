@@ -1619,7 +1619,7 @@ impl<'a> FigExporter<'a> {
                 // Gaussian blur. Carry the authored kind so a reopen keeps the
                 // original pixels instead of silently downgrading the effect.
                 if e.kind == "gaussian-blur" {
-                    m.insert("futureoxEffectKind".into(), json!("gaussian-blur"));
+                    super::encode_sketch_gaussian(&mut m, e.radius);
                 }
             }
             "background-blur" => {

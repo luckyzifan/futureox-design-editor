@@ -99,13 +99,18 @@ export function selectWindowDisplay(screen, bounds, fallback) {
 
 /** Bind the refresh policy to one window, including moves, topology changes
  * and wake. A newly loaded renderer starts with its launch arguments. */
-export function watchWindowDisplayFrequency(window, screen, powerMonitor, launchDisplay) {
+export function watchWindowDisplayFrequency(window, screen, powerMonitor, launchDisplay, { platform = process.platform, onWake } = {}) {
   const contents = window.webContents
   const layout = ['maximize', 'unmaximize', 'restore', 'focus', 'enter-full-screen', 'leave-full-screen']
   const topology = ['display-added', 'display-removed', 'display-metrics-changed']
   // Preload already has this value. Only a changed match or a fresh load
   // needs another notification, including moves before renderer readiness.
   let last = selectDisplayFrequencyHz(launchDisplay), lastBounds
+  let retry
+  const cancelRetry = () => {
+    if (retry !== undefined) clearTimeout(retry)
+    retry = undefined
+  }
   // A single bounds update can produce both move and resize. Never reuse
   // the match across display changes, reloads, focus changes or wake.
   const update = (geometryOnly) => {
@@ -115,6 +120,17 @@ export function watchWindowDisplayFrequency(window, screen, powerMonitor, launch
         bounds.width === lastBounds.width && bounds.height === lastBounds.height) return
     const hz = selectDisplayFrequencyHz(selectWindowDisplay(screen, bounds))
     lastBounds = hz === undefined ? undefined : { ...bounds }
+    // Windows may resume before display enumeration completes. Recheck
+    // once on losing a known match, even if no later metrics event arrives.
+    if (platform === 'win32') {
+      if (hz !== undefined) cancelRetry()
+      else if (typeof last === 'number' && retry === undefined) {
+        retry = setTimeout(() => {
+          retry = undefined
+          update(false)
+        }, 500)
+      }
+    }
     // No notification is needed for an unknown initial probe. An existing
     // match must still be cleared once if its display becomes unavailable.
     if (hz === last) return
@@ -122,6 +138,11 @@ export function watchWindowDisplayFrequency(window, screen, powerMonitor, launch
     contents.send('design-desktop:display-frequency', hz)
   }
   const publish = () => update(false)
+  const wake = platform === 'win32' ? () => {
+    if (window.isDestroyed() || contents.isDestroyed?.()) return
+    onWake?.()
+    publish()
+  } : publish
   const onBounds = () => update(true)
   const reload = () => {
     last = selectDisplayFrequencyHz(launchDisplay) === undefined ? undefined : null
@@ -131,15 +152,18 @@ export function watchWindowDisplayFrequency(window, screen, powerMonitor, launch
   window.on('resize', onBounds)
   for (const event of layout) window.on(event, publish)
   for (const event of topology) screen.on(event, publish)
-  powerMonitor.on('resume', publish)
+  powerMonitor.on('resume', wake)
+  if (platform === 'win32') powerMonitor.on('unlock-screen', wake)
   contents.on('did-finish-load', reload)
   const detach = () => {
+    cancelRetry()
     window.removeListener('closed', detach)
     window.removeListener('move', onBounds)
     window.removeListener('resize', onBounds)
     for (const event of layout) window.removeListener(event, publish)
     for (const event of topology) screen.removeListener(event, publish)
-    powerMonitor.removeListener('resume', publish)
+    powerMonitor.removeListener('resume', wake)
+    if (platform === 'win32') powerMonitor.removeListener('unlock-screen', wake)
     contents.removeListener('did-finish-load', reload)
   }
   window.once('closed', detach)

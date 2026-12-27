@@ -119,13 +119,18 @@ const result = await withReviewWindow(await openBuild(root), {
   if (resume) {
     // Exercise the isolated Electron window and the application's resume
     // listener. This never suspends Windows or resets a graphics driver.
-    await window.app.evaluate(({ BrowserWindow, powerMonitor }) => {
+    const expectedPower = await window.app.evaluate(({ BrowserWindow, powerMonitor }) => {
       const owned = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().startsWith('design-app:'))
       if (!owned || !powerMonitor.listenerCount('resume')) throw Error('Missing review window or resume listener')
       owned.hide()
       owned.showInactive()
+      // Simulate the last cached state differing from the real power source
+      // at wake, without changing the system's power plan or hardware.
+      powerMonitor.emit(powerMonitor.isOnBatteryPower() ? 'on-ac' : 'on-battery')
       powerMonitor.emit('resume')
+      return powerMonitor.isOnBatteryPower() ? 'battery' : 'ac'
     })
+    assert.equal(await page.evaluate(async () => (await window.coreDesktop.powerState()).state), expectedPower)
     await exactFrame(page, { timeoutMs: 60_000 })
     assert.deepEqual(await certifiedPixels(canvas, page), before, 'Restored pixels differ')
   }

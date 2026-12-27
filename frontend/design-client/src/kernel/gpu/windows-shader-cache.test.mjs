@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { WINDOWS_FILL, WINDOWS_IMAGE, windowsPaintModes } from './windows-paint.ts'
+import { WINDOWS_FILL, WINDOWS_IMAGE, WINDOWS_SOLID, windowsPaintModes } from './windows-paint.ts'
 import { constantCompositorModes, compositorPipelineMode } from './compositor-modes.ts'
 import { scalarCoverageSource } from './scalar-coverage.ts'
 import { compositorSpecialization, stageSources, translatorSamplingSource } from './wgsl-specialization.ts'
-import { checkedShader, windowsCompositor, windowsStages } from './windows-shader-cache.ts'
+import { checkedShader, windowsCompositor, windowsSolidSource, windowsStages } from './windows-shader-cache.ts'
 
 const request = mode => ({ entryPoint: 'fragment', constants: { COMPOSITOR_MODE: mode } })
 const root = new URL('../../../../../design-studio/crates/design-gpu-packet/shaders/', import.meta.url)
@@ -16,6 +16,26 @@ const source = translatorSamplingSource(scalarCoverageSource([
   'fn rationalBlur(point:vec2<f32>,axis:vec2<f32>)->vec4<f32>{return vec4<f32>(0);}',
   read('vector.wgsl'),
 ].join('\n')), true)
+
+test('Windows solid paint preserves the exact kind-zero math and never takes a gradient or bitmap', () => {
+  const entries = windowsCompositor(source, [request(2)], true)
+  const stage = entries.entry('fragment', request(WINDOWS_SOLID).constants)
+  assert.deepEqual(stage.constants, request(WINDOWS_SOLID).constants)
+  assert.doesNotMatch(entries.code, /let mode=102;/)
+  const { code: slice } = windowsSolidSource(source)
+  assert.throws(() => windowsSolidSource(source + '\n// mode==102'), /Unsupported/)
+  assert.match(slice, /paint=mulRN4\(mulRN4\(vec4<f32>\(u\(7\)\.yzw,1\.\),vec4<f32>\(u\(60\)\.y\)\),vec4<f32>\(opacity\)\)/)
+  assert.doesNotMatch(slice, /fn (linearGradient|linearImage|sketchGradientPaint)\(/)
+  const ready = new Map([[WINDOWS_SOLID, {}]])
+  const u = new Float32Array(256)
+  u[16] = 2
+  assert.equal(compositorPipelineMode(u, ready), WINDOWS_SOLID)
+  for (const kind of [1, 2, 3, 4, 5, 0.25, NaN]) {
+    u[28] = kind
+    assert.equal(compositorPipelineMode(u, ready), 2)
+  }
+  assert.equal(windowsCompositor(source + '\n// mode==102', [request(2)], true).splitPaint, false)
+})
 
 test('Windows pairs image and fill builds and switches only after both descriptors publish', () => {
   const stages = [request(2)]

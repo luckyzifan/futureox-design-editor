@@ -65,3 +65,5 @@ In your PR, list passing, failing, skipped, and unrun checks separately with rea
 - English documentation is the default across the repository, and Chinese documentation is consolidated under `docs/zh/`. Keep [README.md](README.md) and [docs/zh/README.md](docs/zh/README.md) aligned on facts, commands, links, and project stage.
 - Separate implemented behavior, verified scope, and future plans; never present local checks as whole-application guarantees.
 - Screenshots should show the current application with original examples and documented provenance, reusing existing brand assets from [BRANDING.md](docs/BRANDING.md).
+
+Review the [community scope](docs/COMMUNITY_SCOPE.md) and run `node scripts/check-community-boundary.mjs` after staging. Never submit proprietary source, keys, or customer data.

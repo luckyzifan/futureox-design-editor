@@ -1,6 +1,8 @@
 import {expect,test} from 'vitest'
 import {node,paint,stroke,blank,validateDocument} from './model'
-import {outlineMaskForRendering} from './render-outline-mask'
+import {captureImmutable} from './immutable-document'
+import {producePoseDocument, scenePoseSource} from './pose-document'
+import {outlineMaskForRendering, displayMaskScene, sketchMaskScene} from './render-outline-mask'
 import {Editor} from './engine'
 test('outline rendering preserves authored values and derives only enabled geometry',()=>{
  const mask=node('rectangle',0,0,40,30);mask.mask=true;mask.maskType='outline';mask.opacity=.2
@@ -67,4 +69,29 @@ test('paint and clip use separate definitions and the same source history after 
     e.undo();expect(render()).toBe(original)
     expect(Object.keys(e.state.doc.nodes).sort()).toEqual(Object.keys(d.nodes).sort())
   } finally {e.dispose()}
+})
+
+test('a displayed mask scene can reuse an unrelated pose but must redraw a moved mask', () => {
+  const d = blank(), mask = node('ellipse'), stripe = node('rectangle'), top = node('rectangle')
+  mask.mask = true
+  mask.maskType = 'shape'
+  mask.fills = [paint('#123456')]
+  top.maskChain = 'break'
+  d.nodes = { [mask.id]: mask, [stripe.id]: stripe, [top.id]: top }
+  d.pages[0].children = [mask.id, stripe.id, top.id]
+  const base = captureImmutable(d)
+  if (!base) throw Error('immutable source required')
+  const view = displayMaskScene(base)
+  expect(view).not.toBe(base)
+  for (const target of [top, mask]) {
+    const pose = producePoseDocument(base, { [target.id]: { transform: [0, 1, -1, 0, 24, 13] } })
+    if (!pose) throw Error('pose required')
+    const result = displayMaskScene(pose)
+    expect(result).toEqual(sketchMaskScene(pose))
+    if (target === top) expect(scenePoseSource(result)?.document).toBe(view)
+    else expect(scenePoseSource(result)).toBeUndefined()
+  }
+  const fresh = displayMaskScene(d)
+  d.nodes[top.id].transform[4] += 100
+  expect(displayMaskScene(d)).not.toBe(fresh)
 })

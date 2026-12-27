@@ -193,6 +193,8 @@ Talk through a large feature or an architecture change in an issue first. Render
 
 ## Commercial licensing and services
 
+[Community edition scope](docs/COMMUNITY_SCOPE.md) · [Public protocols and examples](https://github.com/luckyzifan/futureox-design-protocol)
+
 You can use Futureox Design commercially under [AGPL-3.0-only](LICENSE). If you need different terms for a closed-source integration or private deployment, contact us through [GitHub Issues](https://github.com/luckyzifan/futureox-design-editor/issues/new?template=commercial_support.yml) to discuss licensing options.
 
 We also offer paid help with on-premises deployment, design file compatibility and migration, custom features, plugin and API integration, AI and MCP workflows, priority bug fixes, and team training.

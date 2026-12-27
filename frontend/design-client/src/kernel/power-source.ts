@@ -31,11 +31,17 @@ function start() {
   const bridge = window.coreDesktop
   if (!bridge) return
   try {
+    // Windows can wake between initiating this IPC request and receiving
+    // its reply. Never overwrite a live transition with that older snapshot.
+    let superseded = false
     void Promise.resolve(bridge.powerState?.()).then(
-      value => publish(sanitizePowerSnapshot(value)),
+      value => { if (!superseded) publish(sanitizePowerSnapshot(value)) },
       () => {},
     )
-    bridge.onPowerState?.(value => publish(sanitizePowerSnapshot(value)))
+    bridge.onPowerState?.(value => {
+      if (bridge.platform === 'win32') superseded = true
+      publish(sanitizePowerSnapshot(value))
+    })
   } catch {
     /* A host without the channel keeps the unchanged unknown behavior. */
   }
