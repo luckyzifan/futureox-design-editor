@@ -95,7 +95,10 @@ test('issue #1907 & #1891: Inspector shows open Figma constraint diagram, shadow
     expect(disclosure!.open).toBe(true)
     expect(mount.querySelector('.constraint-box')).not.toBeNull()
 
-    // #1907: Drop shadow exposes effect blend mode and Show behind transparent areas.
+    // #1907 / #8190: Drop shadow opens left settings popover with effect blend mode and Show behind transparent areas.
+    const shadowTrigger = mount.querySelector<HTMLButtonElement>('[data-testid="figma-effect-settings-trigger"]')!
+    expect(shadowTrigger).not.toBeNull()
+    act(() => { shadowTrigger.click() })
     const effectBlend = mount.querySelector<HTMLButtonElement>('button[aria-label="效果混合模式"]')!
     expect(effectBlend).not.toBeNull()
     act(() => { effectBlend.click() })

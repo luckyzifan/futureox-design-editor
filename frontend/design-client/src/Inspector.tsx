@@ -60,6 +60,8 @@ import { StrokeProfilePanel, syncIndividualStrokeWidth } from './StrokeProfilePa
 import { detachTextPath } from './text-path-link'
 import { FigmaGroupCornerAppearance, FigmaGroupFillsBody, FigmaGroupStrokesBody, FigmaVectorCornerAppearance, figmaGroupAddOrReplaceFill, figmaGroupAddOrReplaceStroke, figmaGroupCornerTargets, figmaGroupEditableDescendants, isPlainFigmaGroup } from './FigmaGroupStyleInspector'
 import { FigmaPageBackgroundSection, FigmaStrokeBlock } from './FigmaInspectorCompactControls'
+import { FigmaIndividualStrokesRow, FigmaStrokeSettingsPopover } from './FigmaStrokeSettingsPopover'
+import { FigmaEffectSettingsPopover } from './FigmaEffectSettingsPopover'
 import { SketchDataDialog } from './SketchDataDialog'
 import { TextStylePanel } from './TextStylePanel'
 import { TextSizingControls } from './TextSizingControls'
@@ -130,6 +132,7 @@ import { ShaderControls } from './ShaderControls'
 import { CodeLayerSection } from './CodeLayerPanel'
 import {
   MAX_SHAPE_POINTS,
+  figmaDefaultEffect,
   figmaDefaultStroke,
   supportsIndividualStrokes,
   type DesignDocument,
@@ -251,6 +254,8 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
       listLabel="效果变量" emptyLabel="没有匹配的数值变量">{child}</PropertyVariableSlot>
   )
   const [glassToOpen, setGlassToOpen] = useState<string | null>(null)
+  const [shadowToOpen, setShadowToOpen] = useState<string | null>(null)
+  const [individualStrokeOpenKey, setIndividualStrokeOpenKey] = useState<string | null>(null)
   const [paintRow, setPaintRow] = useState<{ field: StyleField; id: string } | null>(null)
   const selectionKey = ids.join(',')
   useEffect(() => {
@@ -261,6 +266,8 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
     setBlurToOpen(null)
     setSpatialOpen(null)
     setGlassToOpen(null)
+    setShadowToOpen(null)
+    setIndividualStrokeOpenKey(null)
     setProfileSwitch(null)
     setTextDataOpen(false)
   }, [selectionKey, editor.sessionGeneration, uiMode])
@@ -1008,7 +1015,11 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
     const kind = choice as Effect['kind'] | ''
     if (!kind || n.effects.length >= resourceLimits().maxEffectsPerLayer) return
     if (uiMode === 'sketch' && !canAddSketchEffect(kind, n.effects, n)) return
-    const added = kind === 'glass' ? createGlassEffect(uiMode) : effect(kind)
+    const added = kind === 'glass'
+      ? createGlassEffect(uiMode)
+      : uiMode === 'figma'
+        ? figmaDefaultEffect(kind)
+        : effect(kind)
     if (uiMode === 'figma' && kind === 'shadow') added.showShadowBehindNode = false
     if (uiMode === 'sketch' && kind === 'background-blur') added.sketchBackdrop = true
     if (uiMode === 'sketch' && kind === 'shadow') {
@@ -1023,6 +1034,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
     }, '添加效果')
     if (added.glass) setGlassToOpen(added.id)
     else if (nativeBlurSettings(kind)) setBlurToOpen(added.id)
+    else if (uiMode === 'figma' && (kind === 'shadow' || kind === 'inner-shadow')) setShadowToOpen(added.id)
   }
   const effectAddItems = [
     ...(uiMode === 'sketch' ? sketchEffectKinds : figmaEffectKinds).map(kind => ({
@@ -1030,36 +1042,16 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
       label: tr(uiMode === 'sketch' && kind === 'motion-blur' ? '运动和缩放模糊' :
         uiMode === 'sketch' && kind === 'gaussian-blur' ? effects.blur : effects[kind]),
       disabled: uiMode === 'sketch' && !canAddSketchEffect(kind, n.effects, n),
+      separatorBefore: uiMode === 'figma' && kind === 'shader',
     })),
     ...(uiMode === 'sketch' && canUseSketchFade(n) ? [{
       value: 'fade', label: locale === 'en' ? 'Fade' : '渐隐', disabled: !!n.sketchFade,
     }] : []),
     ...(spatialAllowed ? [
-      { value: 'pose', label: locale === 'en' ? '3D transform' : '3D 变换', disabled: !!n.spatial?.pose || ['slice', 'section'].includes(n.kind) },
+      { value: 'pose', label: locale === 'en' ? '3D transform' : '3D 变换', disabled: !!n.spatial?.pose || ['slice', 'section'].includes(n.kind), separatorBefore: true },
       { value: 'perspective', label: locale === 'en' ? 'Perspective' : '透视', disabled: !!n.spatial?.perspective || n.kind !== 'frame' || !!n.graphic },
     ] : []),
   ]
-  const canQuick3D = spatialAllowed && !['slice', 'section'].includes(n.kind)
-  const quick3DButton = canQuick3D ? (
-    <button
-      type="button"
-      className="inspector-3d-quick-btn"
-      data-testid="inspector-3d-quick-entry"
-      aria-pressed={!!n.spatial?.pose}
-      aria-label={locale === 'en' ? '2.5D / 3D Transform' : '2.5D / 3D 变换'}
-      title={locale === 'en' ? '2.5D / 3D Transform' : '2.5D / 3D 变换'}
-      disabled={layerLocked || s.busy || editor.interactionActive}
-      onClick={() => {
-        if (n.spatial?.pose) {
-          setSpatialOpen(current => current === 'pose' ? null : 'pose')
-        } else if (addSpatialEffect(editor, n.id, 'pose')) {
-          setSpatialOpen('pose')
-        }
-      }}
-    >
-      3D
-    </button>
-  ) : null
   const sectionPasteCommands = (section: string | undefined): (SketchSelectivePasteCommand | 'swap-fills-and-strokes' | 'paste-properties' | 'paste-properties-no-corners')[] => {
     switch (section) {
       case 'fill': return ['paste-fills', 'paste-replace-fills', 'paste-image-as-fill', 'swap-fills-and-strokes']
@@ -2157,7 +2149,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
               />
             </>
             if (uiMode === 'figma') {
-              const hasAdvancedStroke = st.join === 'bevel' || st.cap !== 'butt'
+              const hasAdvancedStroke = st.join !== 'miter' || st.cap !== 'butt'
                 || (!!st.startMarker && st.startMarker !== 'none')
                 || (!!st.endMarker && st.endMarker !== 'none')
                 || !!(st.dash && st.dash.length)
@@ -2165,9 +2157,11 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
                 || !!st.centerDashes
                 || (st.miterLimit !== undefined && Math.abs(st.miterLimit - 4) > 1e-4)
                 || !!(st.widthProfile && st.widthProfile.length)
-                || !!n.strokeWeights
-                || !!st.sideWeights
-              const sidesLabel = en ? 'Individual stroke weights' : '独立四边描边'
+                || !!n.dynamicStroke
+              const sidesLabel = tr('独立四边描边')
+              const individualKey = `${n.id}:${st.id}`
+              const hasIndividualWeights = !!n.strokeWeights || !!st.sideWeights
+              const showIndividual = i === 0 && supportsIndividualStrokes(n) && (hasIndividualWeights || individualStrokeOpenKey === individualKey)
               return (
                 <PaintRowShell key={st.id} {...paintRowProps('strokes', i, st.id)}>
                 <FigmaStrokeBlock
@@ -2198,22 +2192,46 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
                   }
                   alignSelect={alignSelect}
                   weightField={weightField}
+                  advancedPopover={
+                    <FigmaStrokeSettingsPopover
+                      editor={editor}
+                      node={n}
+                      stroke={st}
+                      index={i}
+                      unitScale={units.style}
+                      styleDescription={styleDescription}
+                      disabled={propertyEditBlocked || layerLocked}
+                      hasAdvancedStroke={hasAdvancedStroke}
+                      update={update}
+                    />
+                  }
                   individualToggle={i === 0 && supportsIndividualStrokes(n) ? (
                     <button type="button" className="figma-stroke-sides-toggle" data-testid="figma-individual-strokes-toggle"
-                      aria-label={sidesLabel} title={sidesLabel} aria-pressed={!!n.strokeWeights || !!st.sideWeights}
-                      onClick={() => update(target => {
-                        if (target.strokeWeights || target.strokes[0]?.sideWeights) {
-                          delete target.strokeWeights
-                          delete target.strokes[0]?.sideWeights
-                          delete target.strokes[0]?.strokeSide
+                      aria-label={sidesLabel} title={sidesLabel} aria-pressed={showIndividual} aria-expanded={showIndividual}
+                      onClick={() => {
+                        if (hasIndividualWeights) {
+                          setIndividualStrokeOpenKey(null)
+                          update(target => {
+                            delete target.strokeWeights
+                            delete target.strokes[0]?.sideWeights
+                            delete target.strokes[0]?.strokeSide
+                          }, '独立四边描边')
                         } else {
-                          const w = target.strokes[0]?.width ?? 1
-                          target.strokeWeights = [w, w, w, w]
+                          setIndividualStrokeOpenKey(current => current === individualKey ? null : individualKey)
                         }
-                      }, '独立四边描边')}>⊞</button>
+                      }}>⊞</button>
                   ) : undefined}
-                  hasAdvancedStroke={hasAdvancedStroke}
-                  advancedStrokeBody={advancedStrokeBody}
+                  individualControls={showIndividual ? (
+                    <FigmaIndividualStrokesRow
+                      editor={editor}
+                      node={n}
+                      index={i}
+                      unitScale={units.style}
+                      styleDescription={styleDescription}
+                      disabled={propertyEditBlocked || layerLocked}
+                      update={update}
+                    />
+                  ) : undefined}
                 />
                 </PaintRowShell>
               )
@@ -2268,7 +2286,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
           onEditBlur={onEditBlur} backdropFillNotice={backdropFillNotice}
           glassToOpen={glassToOpen} setGlassToOpen={setGlassToOpen}
           blurToOpen={blurToOpen} setBlurToOpen={setBlurToOpen} /> : <section data-property-section="effects">
-          <h3>{tr("效果")}<span className="inspector-heading-actions">{quick3DButton}{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="effects" />}{removeStacks ? stackButton('effects') : uiMode === 'figma'
+          <h3>{tr("效果")}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="effects" />}{removeStacks ? stackButton('effects') : uiMode === 'figma'
             ? <EffectsAddMenu disabled={propertyEditBlocked} items={effectAddItems} onChoose={addEffectChoice} label={tr("添加效果")} />
             : <AppSelect
               ariaLabel={tr("添加效果")}
@@ -2304,6 +2322,21 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
                 if (current.kind === 'zoom-blur' && document.schemaVersion < 19) document.schemaVersion = 19
               }, label)}
               actions={listControls('effects', i)} fillNotice={backdropFillNotice(fx)} /> :
+            uiMode === 'figma' && (fx.kind === 'shadow' || fx.kind === 'inner-shadow') ?
+            <FigmaEffectSettingsPopover
+              editor={editor}
+              node={n}
+              effect={fx}
+              index={i}
+              unitScale={units.style}
+              styleDescription={styleDescription}
+              disabled={propertyEditBlocked || layerLocked}
+              openOnCreate={fx.id === shadowToOpen}
+              onOpened={() => setShadowToOpen(null)}
+              actions={listControls('effects', i, true)}
+              bindEffect={bindEffect}
+              update={update}
+            /> :
             <StylePropertyRow key={fx.id} sketch={sketchStyles} label={tr(effects[fx.kind])} effect
               check={sketchStyles && visibilityCheckbox('effects', i)} actions={listControls('effects', i, true)}
               extra={fx.glass && <GlassEffectPanel effect={fx} editor={editor} nodeId={n.id} effectIndex={i} mode={uiMode} styleScale={units.style}
@@ -2644,7 +2677,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
         </section>}
         {spatialAllowed && (sketchStyles || n.spatial || n.kind === 'frame' && !n.graphic &&
           n.children.some(id => projectedNode(s.doc, id)?.spatial)) && <section data-property-section="spatial-effects">
-          <h3>{locale === 'en' ? 'Transform effects' : '变换效果'}{sketchStyles && <span className="inspector-heading-actions">{quick3DButton}</span>}</h3>
+          <h3>{locale === 'en' ? 'Transform effects' : '变换效果'}</h3>
           {sketchStyles && <AppSelect
             ariaLabel={tr("添加 3D 效果")}
             className="sketch-effects-add-select"

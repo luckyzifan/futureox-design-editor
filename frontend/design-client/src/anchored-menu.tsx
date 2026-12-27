@@ -33,10 +33,11 @@ export function clampAnchoredMenu(
     if (fitsBelow || (!fitsAbove && belowRoom >= aboveRoom)) {
       return { left, top: belowTop, maxHeight: belowRoom / uiScale }
     }
+    const top = Math.max(margin, aboveBottom - Math.min(size.height, aboveRoom))
     return {
       left,
-      top: Math.max(margin, aboveBottom - Math.min(size.height, aboveRoom)),
-      maxHeight: aboveRoom / uiScale,
+      top,
+      maxHeight: Math.max(0, aboveBottom - top) / uiScale,
     }
   }
   const above = anchor.top - size.height - margin

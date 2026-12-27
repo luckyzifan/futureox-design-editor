@@ -88,6 +88,9 @@ async function commitInput(input: HTMLInputElement, value: string) {
 
 test('#5983 Figma single-side top survives width 4 -> 0 -> 6, undo/redo and FD persistence', async () => {
   const shapeId = await renderInspector(fixtureDocument())
+  const individualToggle = host!.querySelector<HTMLButtonElement>('[data-testid="figma-individual-strokes-toggle"]')!
+  expect(individualToggle).not.toBeNull()
+  await act(async () => { individualToggle.click() })
   expect(trigger('四边描边')?.dataset.value).toBe('all')
   await choose('四边描边', 'top')
   expect(editor!.state.doc.nodes[shapeId].strokeWeights).toEqual([4, 0, 0, 0])
@@ -143,6 +146,8 @@ test('#5983 Figma single-side top survives width 4 -> 0 -> 6, undo/redo and FD p
 
 test('#5983 undo after custom -> bottom synchronizes sideSelection to custom', async () => {
   const shapeId = await renderInspector(fixtureDocument())
+  const individualToggle = host!.querySelector<HTMLButtonElement>('[data-testid="figma-individual-strokes-toggle"]')!
+  await act(async () => { individualToggle.click() })
   await choose('四边描边', 'custom')
   expect(editor!.state.doc.nodes[shapeId].strokeWeights).toEqual([4, 4, 4, 4])
   await choose('四边描边', 'bottom')

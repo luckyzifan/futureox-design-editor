@@ -50,6 +50,9 @@ test('inspector toggles corner centering and undo keeps dash, cap and join', asy
   await act(async () => {
     root.render(<PendingEditContext.Provider value={editor}><Inspector editor={editor} /></PendingEditContext.Provider>)
   })
+  const strokeSettingsToggle = mount.querySelector<HTMLButtonElement>('[data-testid="figma-stroke-advanced-toggle"]')
+  expect(strokeSettingsToggle).not.toBeNull()
+  await act(async () => { strokeSettingsToggle!.click() })
   const box = mount.querySelector<HTMLInputElement>('input[aria-label="在拐角居中"]')
   expect(box).not.toBeNull()
   expect(box!.checked).toBe(false)

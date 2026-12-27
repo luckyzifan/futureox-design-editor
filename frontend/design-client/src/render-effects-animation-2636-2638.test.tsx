@@ -294,6 +294,10 @@ describe('#2637 Inspector Figma drop shadow showShadowBehindNode wiring', () => 
       </PendingEditContext.Provider>,
     )
 
+    const shadowTrigger = host.querySelector<HTMLButtonElement>('[data-testid="figma-effect-settings-trigger"]')!
+    expect(shadowTrigger).toBeTruthy()
+    act(() => { shadowTrigger.click() })
+
     const checkbox = host.querySelector<HTMLInputElement>('input[aria-label="透明区域后显示"]')!
     expect(checkbox).toBeTruthy()
     expect(checkbox.checked).toBe(false)

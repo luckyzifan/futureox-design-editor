@@ -256,6 +256,9 @@ test('#1986, #1993, and #1995 Figma inspector CSS unclips Gradient/Position/Opac
       </PendingEditContext.Provider>,
     )
   })
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('[data-testid="figma-effect-settings-trigger"]')?.click()
+  })
   const effectText = document.querySelector('[data-property-section="effects"]')?.textContent ?? ''
   expect(effectText).toContain('Spread')
   expect(effectText).not.toContain('Sprd')

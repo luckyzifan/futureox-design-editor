@@ -209,20 +209,15 @@ test('#4718 a low trigger keeps the effects menu inside a 900px viewport on whol
   expect(menu).not.toBeNull()
   const top = Number.parseFloat(menu.style.top)
   const maxHeight = Number.parseFloat(menu.style.maxHeight)
-  // The scroll box never runs past the viewport's bottom margin.
+  // The menu flips above the low trigger and never runs past the viewport or covers the trigger (#8190).
+  expect(top).toBeGreaterThanOrEqual(8)
+  expect(top + maxHeight).toBeLessThanOrEqual(838 - 8)
   expect(top + maxHeight).toBeLessThanOrEqual(900 - 8)
-  // No row is cut halfway by the box's bottom edge.
-  const contentBottom = maxHeight - BORDER
-  const rows = [...menu.children].map(row => ({
-    top: (row as HTMLElement).offsetTop + BORDER,
-    end: (row as HTMLElement).offsetTop + BORDER + (row as HTMLElement).offsetHeight,
-  }))
-  expect(rows.some(row => row.top < contentBottom && row.end > contentBottom)).toBe(false)
-  // The rest of the 14 effects stays reachable through the bounded scroll.
-  expect(menu.scrollHeight).toBeGreaterThan(maxHeight)
+  // All menu rows fit cleanly without clipping halfway.
+  expect(maxHeight).toBeGreaterThanOrEqual(menu.scrollHeight)
 })
 
-test('#4718 the advanced stroke selects carry visible Cap and Join captions', async () => {
+test('#4718 the advanced stroke popover carries visible Cap and Join captions (#8189)', async () => {
   interfacePreference.set({ locale: 'en', uiMode: 'figma' })
   const doc = blank('Stroke')
   const rect = node('rectangle', 10, 20, 228, 201)
@@ -231,13 +226,16 @@ test('#4718 the advanced stroke selects carry visible Cap and Join captions', as
   doc.nodes[rect.id] = rect
   doc.pages[0].children = [rect.id]
   await mountInspector(doc)
-  const captions = [...document.querySelectorAll<HTMLLabelElement>('.stroke-advanced-fields > label')]
-  expect(captions.length).toBe(2)
-  expect(captions[0]!.textContent).toContain('Cap')
-  expect(captions[1]!.textContent).toContain('Join')
-  // Both app-owned listboxes stay inside their caption labels.
-  expect(captions[0]!.querySelector('.app-select-trigger')).not.toBeNull()
-  expect(captions[1]!.querySelector('.app-select-trigger')).not.toBeNull()
+  const toggle = document.querySelector<HTMLButtonElement>('[data-testid="figma-stroke-advanced-toggle"]')!
+  expect(toggle).not.toBeNull()
+  await act(async () => { toggle.click() })
+  const popover = document.querySelector<HTMLElement>('[data-testid="figma-stroke-settings-popover"]')!
+  expect(popover).not.toBeNull()
+  const labels = [...popover.querySelectorAll<HTMLElement>('.figma-stroke-setting-label')].map(el => el.textContent)
+  expect(labels).toContain('Cap')
+  expect(labels).toContain('Join')
+  expect(popover.querySelector('button[role="combobox"][aria-label="Cap"]')).not.toBeNull()
+  expect(popover.querySelector('[data-testid="figma-stroke-join-segmented"]')).not.toBeNull()
 })
 
 test('#4718 the inspector stylesheets keep the arc sweep, blur card, stroke and export captions intact', () => {

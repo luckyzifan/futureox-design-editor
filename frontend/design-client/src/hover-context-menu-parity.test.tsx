@@ -614,13 +614,15 @@ test('Inspector row right-click menu duplicates/toggles/deletes Fill, Stroke, Ef
   })
   expect(editor.state.doc.nodes[rect.id].exportSettings).toHaveLength(2)
 
-  // 3D quick-entry button adds 2.5D/3D pose transform in one click
-  const quick3d = mount.querySelector<HTMLButtonElement>('[data-testid="inspector-3d-quick-entry"]')!
-  expect(quick3d).toBeTruthy()
-  expect(quick3d.getAttribute('aria-pressed')).toBe('false')
-  await act(async () => quick3d.click())
+  // #8190: Figma Effects header omits the non-native 3D pill; 3D transform lives in the Effects "+" menu.
+  expect(mount.querySelector('[data-testid="inspector-3d-quick-entry"]')).toBeNull()
+  const addEffectsBtn = mount.querySelector<HTMLButtonElement>('button.figma-effects-add-trigger')!
+  expect(addEffectsBtn).toBeTruthy()
+  await act(async () => addEffectsBtn.click())
+  const poseItem = document.querySelector<HTMLButtonElement>('.figma-effects-menu [data-effect-kind="pose"]')!
+  expect(poseItem).toBeTruthy()
+  await act(async () => poseItem.click())
   expect(editor.state.doc.nodes[rect.id].spatial?.pose).toBeTruthy()
-  expect(mount.querySelector<HTMLButtonElement>('[data-testid="inspector-3d-quick-entry"]')?.getAttribute('aria-pressed')).toBe('true')
 })
 
 test('SketchWindowTools right-click opens Customize Toolbar popover and toggles visible toolbar groups', async () => {

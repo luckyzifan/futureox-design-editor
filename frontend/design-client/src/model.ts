@@ -1102,6 +1102,34 @@ export const effect = (kind: Effect['kind']): Effect => ({
     ? { noise: { mode: 'monotone' as const, density: 0.5, noiseSize: [4, 4] as [number, number], seed: 1 } }
     : {}),
 })
+/** Figma 126 default effect presets (Drop/Inner shadow: X=0, Y=4, Blur=4, Spread=0, #000000 25%). */
+export const figmaDefaultEffect = (kind: Effect['kind']): Effect => {
+  const base = effect(kind)
+  if (kind === 'shadow') {
+    return {
+      ...base,
+      x: 0,
+      y: 4,
+      radius: 4,
+      spread: 0,
+      color: '#000000',
+      opacity: 0.25,
+      showShadowBehindNode: false,
+    }
+  }
+  if (kind === 'inner-shadow') {
+    return {
+      ...base,
+      x: 0,
+      y: 4,
+      radius: 4,
+      spread: 0,
+      color: '#000000',
+      opacity: 0.25,
+    }
+  }
+  return base
+}
 export const defaultNodeNames: Readonly<Record<Kind, string>> = {
   slice: '切片',
   frame: '画板',
