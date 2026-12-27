@@ -36,7 +36,7 @@ import { recordRenderProfile } from './render-profile'
 import { connectNativePreparation, sanitizePreparationTransportError } from './native-preparation'
 import { recordLocalError } from '../local-diagnostics'
 import { currentPreparedDocumentJson } from '../prepared-document'
-import { notifyMemoryReclaim } from './memory-reclaim-bus'
+import { notifyMemoryReclaim, subscribeMemoryReclaim } from './memory-reclaim-bus'
 import { figReceipt } from '../fig-document'
 import { interactionDocumentSource, poseOrigin } from './interaction-document-source'
 import { isZoomSourceHaloAdmission } from './zoom-source-preview'
@@ -259,12 +259,14 @@ const gpuClientQueue: GpuPermitWaiter[] = []
 /** Live KernelClient registry. Debug tooling (the GPU memory panel) queries
  * the worker that already owns the GPU device instead of spawning another. */
 const activeClients = new Set<KernelClient>()
+subscribeMemoryReclaim(() => {
+  for (const client of activeClients) client.reclaimMemory()
+})
 export function activeKernelClients(): readonly KernelClient[] {
   return [...activeClients]
 }
 export function reclaimAllKernelMemory(): void {
   notifyMemoryReclaim()
-  for (const client of activeClients) client.reclaimMemory()
 }
 
 /** Byte-level renderer memory fields observed on the most recent successful
@@ -859,6 +861,7 @@ export class KernelClient {
   /** Fallback-mode auxiliary clients only start their worker once a GPU slot
    * is actually granted, so a busy page never pays for a throwaway worker. */
   private readonly deferWorker: boolean
+  private readonly cpuOnly: boolean
   /** Patch-damage sink. Assigned by the surface that owns this client; fires
    * before any tile message of the same request so residents can be evicted
    * before replacements arrive. */
@@ -905,9 +908,11 @@ export class KernelClient {
     resetBackoffBaseMs?: number
     resetBackoffMaxMs?: number
     gpuContention?: 'queue' | 'fallback'
+    cpuOnly?: boolean
   }) {
     this.gpuContention = options?.gpuContention === 'fallback' ? 'fallback' : 'queue'
     this.deferWorker = this.gpuContention === 'fallback'
+    this.cpuOnly = options?.cpuOnly === true
     const finite = (value: number | undefined, fallback: number) => value !== undefined && Number.isFinite(value) ? value : fallback
     this.maxConsecutiveResets = Math.max(1, Math.trunc(finite(options?.maxConsecutiveResets, 5)))
     this.resetWindowMs = Math.max(100, Math.trunc(finite(options?.resetWindowMs, 10_000)))
@@ -966,11 +971,11 @@ export class KernelClient {
           this.serializeNative = undefined
           this.reset(error, 3)
         }
-      }, fields => this.terminalDiagnostics.record('preparation', fields))
+      }, fields => this.terminalDiagnostics.record('preparation', fields), { interactivePorts: !this.cpuOnly })
       this.closeNativePreparation = native.close
       this.serializeNative = native.serialize
       worker.postMessage({ command: 'prepare-port', port: channel.port2, hostFonts: true, documentMemoryBytes: documentCapacity().memoryBytes }, [channel.port2])
-    } else if (allowsResidentSdr(renderExecutionPolicy) &&
+    } else if (!this.cpuOnly && allowsResidentSdr(renderExecutionPolicy) &&
       typeof navigator !== 'undefined' && !!navigator.gpu && import.meta.env.VITE_DESIGN_PREPARATION_WORKER !== '0') {
       const preparation = new Worker(new URL('./preparation-worker.ts', import.meta.url), { type: 'module' })
       this.preparationWorker = preparation

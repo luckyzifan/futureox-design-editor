@@ -17,7 +17,7 @@ export type DocumentPreparationReply = {
 } & ({ document: DesignDocument; validatedJson: string } |
   { error: string; errorName: string; sourceFailure: boolean })
 type Job = {
-  request: DocumentPreparationRequest; signal: AbortSignal; cleanup(): void
+  request: DocumentPreparationRequest; sourceUnits: number; signal: AbortSignal; cleanup(): void
   resolve(value: { document: DesignDocument; validatedJson: string }): void; reject(error: Error): void
 }
 const sourceFailures = new WeakSet<Error>()
@@ -51,13 +51,13 @@ class DocumentPreparationQueue {
       sourceFailures.add(error)
       return Promise.reject(error)
     }
-    const retainedUnits = (this.active?.request.source.length ?? 0) +
-      this.queued.reduce((total, job) => total + job.request.source.length, 0)
+    const retainedUnits = (this.active?.sourceUnits ?? 0) +
+      this.queued.reduce((total, job) => total + job.sourceUnits, 0)
     if (this.queued.length + Number(!!this.active) >= 8 || retainedUnits + source.length > capacity.documentBytes)
       return Promise.reject(new Error('文档准备队列已满；请稍后重试'))
     return new Promise<{ document: DesignDocument; validatedJson: string }>((resolve, reject) => {
       const job: Job = { request: { protocol: 1, id: crypto.randomUUID(), identity: { ...identity }, source, memoryBytes: capacity.memoryBytes, runtime },
-        signal, resolve, reject, cleanup: () => signal.removeEventListener('abort', abort) }
+        sourceUnits: source.length, signal, resolve, reject, cleanup: () => signal.removeEventListener('abort', abort) }
       const abort = () => {
         if (this.active === job) this.finish(job, cancelled())
         else {
@@ -134,6 +134,9 @@ class DocumentPreparationQueue {
       // compiling bytes; an unproven module leaves its own byte path intact.
       postKernelModuleShare(worker, kernelModuleShareDescriptor())
       worker.postMessage(job.request)
+      // Release the main-thread copy once posted to the preparation worker;
+      // queue accounting continues using `job.sourceUnits`.
+      job.request.source = ''
     } catch (error) { this.finish(job, error instanceof Error ? error : new Error(String(error))) }
   }
   private finish(job: Job, error?: Error, value?: { document: DesignDocument; validatedJson: string }) {

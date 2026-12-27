@@ -33,13 +33,16 @@ self.onmessage = async event => {
     // Policy is pinned before either module or layout initialization. No source
     // document field, custom codec or render request can choose this capacity.
     pinDocumentCapacity(request.memoryBytes, 'trusted-document-preparation-bootstrap')
-    try { assertDocumentJson(request.source) } catch (error) { rawSizeFailure = true; throw error }
+    let source = request.source
+    request.source = ''
+    try { assertDocumentJson(source) } catch (error) { rawSizeFailure = true; throw error }
     await ensureKernelLayoutEngine()
     runtime = documentPreparationRuntime()
     if (!sameDocumentPreparationRuntime(runtime, request.runtime))
       throw new Error('文档准备内核资源身份不匹配')
     let validatedJson: string | undefined
-    const document = prepareDocumentJsonForEditing(request.source, json => { validatedJson = json }, attempt)
+    const document = prepareDocumentJsonForEditing(source, json => { validatedJson = json }, attempt)
+    source = ''
     if (validatedJson === undefined) throw new Error('文档准备缺少校验证书')
     postPrepared({ ...envelope, runtime, document, validatedJson } satisfies DocumentPreparationReply, value => value)
   } catch (error) {

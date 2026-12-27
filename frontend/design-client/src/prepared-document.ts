@@ -7,6 +7,7 @@ import {freezeOwnedDocument,freezeTrustedJsonDocumentInTasks,immutableDocument,i
 import { importPreparedDesignInWorker, type PreparedImportFormat } from './import-file-worker'
 import { ImportStage, type ImportDiagnostic } from './import-diagnostics'
 import { writeFigConversion } from './fig-conversion-cache'
+import { replaceRootDocumentId } from './replace-root-document-id'
 
 const owned = new WeakMap<object, { document?: DesignDocument; validatedJson?: string }>()
 const currentEncodings = new WeakMap<DesignDocument, { json: string; current: () => boolean }>()
@@ -161,11 +162,17 @@ export function takePreparedDocument(value: unknown): DesignDocument | undefined
 export function forkPreparedDocument(value: PreparedDocument): PreparedDocument {
   const record = owned.get(value)
   if (!record?.document) throw Error('已准备的文档已被接收')
-  const document = { ...record.document, id: crypto.randomUUID() }
+  const previousId = record.document.id
+  const nextId = crypto.randomUUID()
+  const document = { ...record.document, id: nextId }
+  const validatedJson = record.validatedJson !== undefined
+    ? replaceRootDocumentId(record.validatedJson, previousId, nextId, { canonical: true })
+    : undefined
   record.document = undefined
   record.validatedJson = undefined
-  // The previous certificate contains the old ID; never carry it to the fork.
-  return ownDocument(document)
+  // The previous certificate contains the old ID; carry a rewritten certificate
+  // only when the exact top-level `"id"` token matched `previousId`.
+  return ownDocument(document, validatedJson)
 }
 
 /** Certificate of exact post-layout JSON.stringify bytes, not a structural flag.
