@@ -244,18 +244,17 @@ test('multi-selection inspector keeps the 68px constraint box, collapses bounds 
   expect(ed.state.doc.nodes[b.id].constraints).toMatchObject({ horizontal: 'center', vertical: 'center' })
   expect(disclosure.querySelector('.figma-constraints-badge')?.textContent).toBe('居中 · 居中')
 
-  const minMax = mount!.querySelector<HTMLDetailsElement>('.figma-minmax-disclosure')!
-  expect(minMax).not.toBeNull()
-  expect(minMax.open).toBe(false)
-  const smoothing = mount!.querySelector<HTMLDetailsElement>('[data-testid="multi-corner-smoothing"]')!
-  expect(smoothing).not.toBeNull()
-  expect(smoothing.tagName).toBe('DETAILS')
-  expect(smoothing.open).toBe(false)
-  expect(smoothing.querySelector('summary')?.textContent).toBe('圆角平滑')
+  // #8119: plain non-auto-layout rectangles omit Min/Max and 0% corner smoothing rows by default.
+  expect(mount!.querySelector('.figma-minmax-disclosure')).toBeNull()
+  expect(mount!.querySelector('[data-testid="multi-corner-smoothing"]')).toBeNull()
   await act(async () => {
     ed.updateProperties([a.id], target => { target.smoothing = 0.4 }, '测试平滑')
   })
-  expect(mount!.querySelector<HTMLDetailsElement>('[data-testid="multi-corner-smoothing"]')!.open).toBe(true)
+  const smoothing = mount!.querySelector<HTMLDetailsElement>('[data-testid="multi-corner-smoothing"]')!
+  expect(smoothing).not.toBeNull()
+  expect(smoothing.tagName).toBe('DETAILS')
+  expect(smoothing.open).toBe(true)
+  expect(smoothing.querySelector('summary')?.textContent).toBe('圆角平滑')
 
   const actions = mount!.querySelector<HTMLElement>('.property-context-actions')!
   const visibility = actions.querySelector<HTMLButtonElement>('[data-testid="multi-visibility-toggle"]')!

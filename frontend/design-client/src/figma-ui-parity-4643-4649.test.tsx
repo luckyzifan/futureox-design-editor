@@ -9,7 +9,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { apply, bounds, boxPoints, scene } from './geometry'
 import { geometry_json } from './generated/design-kernel/design_kernel'
-import { blank, node, paint, stroke, uid, type DesignDocument, type DesignNode } from './model'
+import { blank, defaultLayout, node, paint, stroke, uid, type DesignDocument, type DesignNode } from './model'
 import { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import { creationToolStaysArmed, createShapeSeed } from './shape-creation'
@@ -750,10 +750,13 @@ describe('#4649 Figma Inspector, Selection colors, Min/Max, Text resizing, Left 
   test('MultiSelectionLayoutControls uses compact Min W / Min H / Max W / Max H captions with full accessible labels', async () => {
     interfacePreference.set({ uiMode: 'figma', locale: 'en' })
     const doc = blank('MinMax')
+    const stack = node('frame', 0, 0, 240, 120)
+    stack.layout = { ...defaultLayout(), mode: 'horizontal', gap: 12 }
     const a = node('rectangle', 0, 0, 80, 40)
     const b = node('rectangle', 100, 0, 80, 40)
-    doc.nodes = { [a.id]: a, [b.id]: b }
-    doc.pages[0].children = [a.id, b.id]
+    stack.children = [a.id, b.id]
+    doc.nodes = { [stack.id]: stack, [a.id]: a, [b.id]: b }
+    doc.pages[0].children = [stack.id]
     const ed = makeEditor(doc)
     ed.select([a.id, b.id])
 

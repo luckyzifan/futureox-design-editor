@@ -87,7 +87,7 @@ import { openFirstDraft } from './design-ai/first-draft-session'
 import { openLocalComponentSearch } from './design-ai/local-component-search'
 import { componentVisualSearchAliases } from './design-ai/local-visual-search'
 import { pluginMatchesLayout, type DeclaredPlugin } from './plugins/catalog'
-import { replaceSketchSelection, replacementSelection, type SketchReplaceKind } from './sketch-replace-selection'
+import { canReplaceSketchSelection, replaceSketchSelection, replacementSelection, type SketchReplaceKind } from './sketch-replace-selection'
 import { pinyinSearchVariants } from './pinyin-search'
 import { appMenuLabel, buildAppMenuBarModel } from './app-menu-bar'
 import { FIGMA_PREFERENCE_ITEMS } from './figma-preferences'
@@ -197,6 +197,87 @@ export type CommandSearchEntry = {
   asset?: CommandSearchAssetPreview
   action: CommandSearchAction
   order: number
+  /** Layout-specific tie-breaker on empty query after recent usage. */
+  emptyRank?: number
+}
+
+const DEFAULT_EMPTY_RANK = 100
+
+/** Native Figma 126 empty-query ordering: prioritize high-frequency editing,
+ * layout, grouping, alignment, component, and creation commands (after Recents)
+ * rather than letting AI actions or clipboard commands fill the initial viewport. */
+const FIGMA_EMPTY_PRIORITY = new Map<string, number>([
+  'auto-layout',
+  'group',
+  'frame-selection',
+  'create-component',
+  'tidy-selection',
+  'align-x-start',
+  'align-x-center',
+  'align-y-center',
+  'duplicate',
+  'rename',
+  'mask-selection',
+  'flatten',
+  'style-add-fill',
+  'style-add-stroke',
+  'effect-add-drop-shadow',
+  'set-tool-frame',
+  'set-tool-rectangle',
+  'set-tool-text',
+  'set-tool-ellipse',
+  'set-tool-pen',
+  'zoom-selection',
+  'zoom-fit',
+  'panel-variables',
+  'panel-export',
+].map((id, idx) => [id, idx]))
+
+/** Native Sketch 2026 empty-query ordering: prioritize insert, asset, style,
+ * color variable, template, and replace-style flows (after Recents) rather than
+ * filling the first screen with clipboard commands. */
+const SKETCH_EMPTY_PRIORITY = new Map<string, number>([
+  'sketch-show-assets',
+  'create-component',
+  'sketch-insert-text-style',
+  'sketch-insert-layer-style',
+  'panel-variables',
+  'sketch-insert-frame-template',
+  'sketch-insert-graphic-template',
+  'sketch-replace-layer-style',
+  'sketch-replace-text-style',
+  'sketch-replace-with-component',
+  'sketch-replace-graphic-template',
+  'sketch-find-color',
+  'sketch-style-create',
+  'style-add-fill',
+  'style-add-border',
+  'style-add-shadow',
+  'set-tool-frame',
+  'set-tool-rectangle',
+  'set-tool-text',
+  'set-tool-ellipse',
+  'set-tool-pen',
+  'auto-layout',
+  'group',
+  'tidy-selection',
+  'align-x-center',
+  'align-y-center',
+  'rename',
+  'sketch-add-library',
+].map((id, idx) => [id, idx < 11 ? idx : idx + 4]))
+
+function emptyQueryRank(mode: UiMode, id: string, action: CommandSearchAction): number {
+  if (mode === 'sketch') {
+    const direct = SKETCH_EMPTY_PRIORITY.get(id)
+    if (direct !== undefined) return direct
+    if (action.kind === 'insert-component') return 11
+    if (action.kind === 'apply-style') return 12
+    if (action.kind === 'bind-variable') return 13
+    if (action.kind === 'place-template') return 14
+    return DEFAULT_EMPTY_RANK
+  }
+  return FIGMA_EMPTY_PRIORITY.get(id) ?? DEFAULT_EMPTY_RANK
 }
 
 type Spec = { command: EditorCommand; layout?: UiMode; zh: string; en: string; group: string; aliases?: readonly string[] }
@@ -342,6 +423,9 @@ const catalog: readonly Spec[] = [
   { command: 'sketch-style-include-alignment', layout: 'sketch', zh: '包括对齐', en: 'Include Alignment', group: 'style', aliases: ['text style alignment'] },
   { command: 'sketch-style-select-layers', layout: 'sketch', zh: '选择使用此样式的图层', en: 'Select Layers Using Style', group: 'style' },
   { command: 'sketch-style-open-assets', layout: 'sketch', zh: '在资源视图中打开', en: 'Open in Assets View', group: 'style', aliases: ['open in components view'] },
+  { command: 'sketch-replace-layer-style', layout: 'sketch', zh: '替换图层样式…', en: 'Replace Layer Style…', group: 'style', aliases: ['replace layer style', 'replace style', '替换图层样式', '替换样式'] },
+  { command: 'sketch-replace-text-style', layout: 'sketch', zh: '替换文字样式…', en: 'Replace Text Style…', group: 'style', aliases: ['replace text style', 'replace style', '替换文字样式', '替换字符样式', '替换样式'] },
+  { command: 'sketch-replace-with-component', layout: 'sketch', zh: '替换组件…', en: 'Replace Component…', group: 'component', aliases: ['replace component', 'replace symbol', '替换组件', '替换符号'] },
   ...sketchCornerCommandIds.map((command): Spec => ({
     command,
     layout: 'sketch',
@@ -1207,6 +1291,16 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     }
     return undefined
   }
+  if (command === 'sketch-replace-with-component' || command === 'sketch-replace-layer-style' || command === 'sketch-replace-text-style') {
+    const owned = mutable()
+    if (owned) return owned
+    const kind = command === 'sketch-replace-with-component' ? 'component'
+      : command === 'sketch-replace-layer-style' ? 'paint' : 'text'
+    return canReplaceSketchSelection(editor, kind) ? undefined
+      : phrase(locale,
+        kind === 'text' ? '请选择可替换文字样式的文字图层' : kind === 'paint' ? '请选择可替换图层样式的图层' : '请选择可替换为组件的图层',
+        kind === 'text' ? 'Select text layers whose text style can be replaced' : kind === 'paint' ? 'Select layers whose layer style can be replaced' : 'Select layers that can be replaced with a component')
+  }
   if (isSketchCornerCommand(command)) {
     return canEditSketchCorners(editor) ? undefined : phrase(locale, '请选择支持圆角的形状、画框或分区', 'Select unlocked rectangles, frames, or sections')
   }
@@ -1448,7 +1542,8 @@ export function commandSearchEntries(
   const push = (entry: Omit<CommandSearchEntry, 'order' | 'disabled' | 'reason'> & { action: CommandSearchAction; menuDisabled?: boolean }) => {
     const state = availability(editor, entry.action, layoutContext, locale, entry.menuDisabled)
     const menuPath = entry.menuPath ?? (entry.action.kind === 'command' ? menuPaths.get(entry.action.command) : undefined)
-    entries.push({ ...entry, ...state, ...(menuPath ? { menuPath } : {}), order: entries.length })
+    const emptyRank = emptyQueryRank(mode, entry.id, entry.action)
+    entries.push({ ...entry, ...state, ...(menuPath ? { menuPath } : {}), emptyRank, order: entries.length })
   }
   for (const spec of catalog) {
     if (!supportsCatalogCommand(spec.command, mode, layoutContext.profile, layoutContext.figmaDraw === true, layoutContext.figmaDev === true)) continue
@@ -1963,11 +2058,17 @@ export function commandSearchEntries(
   // Both layouts index the document's local components/symbols. Keep the
   // insertion action shared with Quick Insert so both surfaces edit through
   // the same transaction.
-  for (const row of componentSearchRows(editor, locale, mode, entries.length, readOnlyBlock(editor, layoutContext, locale))) entries.push(row)
+  for (const row of componentSearchRows(editor, locale, mode, entries.length, readOnlyBlock(editor, layoutContext, locale))) {
+    entries.push({ ...row, emptyRank: emptyQueryRank(mode, row.id, row.action) })
+  }
   // The Sketch menu and the shared catalog can expose the same visible row
   // (for example Underline on ⌘U). Keep the first presentation only.
   const libraryOffset = entries.length
-  entries.push(...librarySearchRows(editor, locale, layoutContext).map(entry => ({ ...entry, order: libraryOffset + entry.order })))
+  entries.push(...librarySearchRows(editor, locale, layoutContext).map(entry => ({
+    ...entry,
+    emptyRank: emptyQueryRank(mode, entry.id, entry.action),
+    order: libraryOffset + entry.order,
+  })))
   const seenRows = new Set<string>()
   const seenIds = new Set<string>()
   return entries.filter(entry => {
@@ -2133,9 +2234,12 @@ export function filterCommandSearch(entries: readonly CommandSearchEntry[], quer
   const normalized = fold(query)
   if (!normalized) {
     // Recently run rows come first on an empty query; runnable rows always
-    // lead disabled ones and the catalog order breaks remaining ties.
+    // lead disabled ones, then layout-specific high-frequency actions, and the
+    // catalog order breaks remaining ties.
     return [...entries].sort((a, b) => Number(a.disabled) - Number(b.disabled) ||
-      commandRecentRank(a.id) - commandRecentRank(b.id) || a.order - b.order)
+      commandRecentRank(a.id) - commandRecentRank(b.id) ||
+      (a.emptyRank ?? DEFAULT_EMPTY_RANK) - (b.emptyRank ?? DEFAULT_EMPTY_RANK) ||
+      a.order - b.order)
   }
   const tokens = normalized.split(' ').filter(Boolean)
   const compact = normalized.replace(/ /g, '')

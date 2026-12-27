@@ -1,7 +1,8 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { createPortal, flushSync } from 'react-dom'
-import { AlignLeft, Command as CommandGlyph, Component, Copy, Eye, FileText, Layers, LayoutGrid, Orbit, Palette, Puzzle, Shapes, Sparkles, Type, Undo2 } from 'lucide-react'
+import { AlignLeft, Command as CommandGlyph, Component, Copy, Eye, FileText, Layers, LayoutGrid, Orbit, Palette, Puzzle, Search, Shapes, Sparkles, Type, Undo2 } from 'lucide-react'
 import { commandSearchEntries, commandSearchCopy, commandSearchGroupLabel, commandSearchTabForEntry, filterCommandSearch, quickInsertEntries, quickInsertSwapTarget, runCommandSearch, type CommandSearchEntry, type CommandSearchTab } from './command-search'
+import { commandRecentRank } from './command-recent'
 import { SelectionAiOptionsHost } from './design-ai/SelectionAiOptionsDialog'
 import { LocalComponentSearchHost } from './design-ai/LocalComponentSearchDialog'
 import { FirstDraftHost } from './design-ai/FirstDraftDialog'
@@ -24,6 +25,11 @@ import { SketchCategoryGlyph, type SketchComponentCategory } from './sketch-comp
 import { highlightSearchMatch, searchMatchTokens } from './search-highlight'
 import type { DesignDocument } from './model'
 import './command-search.css'
+
+const RECENTS_SECTION_LABELS = {
+  en: 'Recents',
+  'zh-CN': '最近使用',
+} as const
 
 /** Global command search. Query, highlight and focus live in the shell, not the document. */
 export function CommandSearch({ editor }: { editor: Editor }) {
@@ -104,7 +110,7 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
   const results = useMemo(() => {
     if (!showTabs || effectiveGroup) return filtered
     const trimmed = query.trim().toLowerCase()
-    const aiQuery = !trimmed || /(^|\s)ai(\s|$)/.test(trimmed)
+    const aiQuery = /(^|\s)ai(\s|$)/.test(trimmed)
     if (!aiQuery) return filtered
     const aiEntries = filtered.filter(entry => entry.group === 'ai')
     if (!aiEntries.length) return filtered
@@ -211,7 +217,7 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
     }}>
     <section ref={dialog} className="command-search-dialog" data-ui-mode={uiMode} data-command-group={group ?? undefined}
       data-has-preview={uiMode === 'sketch' && selected?.asset ? 'true' : undefined}
-      role="dialog" aria-modal="true" aria-labelledby={`${listId}-title`} tabIndex={-1}
+      role="dialog" aria-modal="true" aria-label={text.title} tabIndex={-1}
       onKeyDown={event => {
         event.stopPropagation()
         if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
@@ -323,21 +329,67 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
           if (!event.repeat) void activate(selected, swapModifier(event))
         }
       }}>
-      <header>
-        <h2 id={`${listId}-title`}>{text.title}</h2>
-        {!inserting && group && <button type="button" className="command-search-parent"
-          tabIndex={figmaSimplifyActionsFocus ? -1 : undefined}
-          aria-label={text.allCommands} title={`${text.allCommands} (${formatShortcutCombo('Mod+ArrowUp', shortcutPlatform())})`}
-          onClick={() => { setGroup(null); setActive(0); closeFilter() }}>
-          ← {text.allCommands}
-        </button>}
-        {!inserting && <button ref={filterTrigger} type="button" className="command-search-filter" aria-haspopup="menu" aria-expanded={filterOpen}
-          tabIndex={figmaSimplifyActionsFocus ? -1 : undefined}
-          aria-label={text.filter} onClick={() => setFilterOpen(open => !open)}>
-          {group ? commandSearchGroupLabel(group, locale) : text.filter}
-        </button>}
-        <button type="button" tabIndex={figmaSimplifyActionsFocus ? -1 : undefined} aria-label={text.close} onClick={() => closeCommandSearch()}>×</button>
-      </header>
+      <div className="command-search-bar">
+        <Search size={15} className="command-search-icon" aria-hidden="true" />
+        <input ref={input} role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls={listId}
+          aria-activedescendant={selected ? `${listId}-${selected.id}` : undefined} aria-label={text.search}
+          placeholder={text.placeholder} value={query} onFocus={() => setFilterOpen(false)}
+          onChange={event => { setQuery(event.target.value); setActive(0) }} />
+        <div className="command-search-bar-actions">
+          {!showTabs && !inserting && group && <button type="button" className="command-search-parent"
+            tabIndex={figmaSimplifyActionsFocus ? -1 : undefined}
+            aria-label={text.allCommands} title={`${text.allCommands} (${formatShortcutCombo('Mod+ArrowUp', shortcutPlatform())})`}
+            onClick={() => { setGroup(null); setActive(0); closeFilter() }}>
+            ← {text.allCommands}
+          </button>}
+          {!showTabs && !inserting && <button ref={filterTrigger} type="button" className="command-search-filter" aria-haspopup="menu" aria-expanded={filterOpen}
+            tabIndex={figmaSimplifyActionsFocus ? -1 : undefined}
+            aria-label={text.filter} onClick={() => setFilterOpen(open => !open)}>
+            {group ? commandSearchGroupLabel(group, locale) : text.filter}
+          </button>}
+          <button type="button" className="command-search-close" tabIndex={figmaSimplifyActionsFocus ? -1 : undefined}
+            aria-label={text.close} title={text.close} onClick={() => closeCommandSearch()}>×</button>
+        </div>
+      </div>
+      {showTabs && <div className="command-search-tabs-bar">
+        <div ref={tabList} className="command-search-tabs" role="tablist" aria-label={text.tabsLabel}
+          onKeyDown={event => {
+            if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+            if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+            if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'Home' && event.key !== 'End') return
+            const targetTab = (event.target as HTMLElement | null)?.closest<HTMLButtonElement>('[role="tab"]')
+            if (!targetTab) return
+            event.preventDefault()
+            event.stopPropagation()
+            const currentValue = targetTab.dataset.commandTab as CommandSearchTab | undefined
+            const currentIndex = Math.max(0, tabs.findIndex(([value]) => value === (currentValue ?? tab)))
+            const nextIndex = event.key === 'Home' ? 0
+              : event.key === 'End' ? tabs.length - 1
+                : event.key === 'ArrowRight' ? (currentIndex + 1) % tabs.length
+                  : (currentIndex - 1 + tabs.length) % tabs.length
+            const nextValue = tabs[nextIndex][0]
+            chooseTab(nextValue)
+            tabList.current?.querySelector<HTMLButtonElement>(`[data-command-tab="${nextValue}"]`)?.focus()
+          }}>
+          {tabs.map(([value, label]) => (
+            <button key={value} type="button" role="tab" data-command-tab={value} aria-selected={tab === value}
+              tabIndex={figmaSimplifyActionsFocus ? -1 : tab === value ? 0 : -1} onClick={() => chooseTab(value)}>{label}</button>
+          ))}
+        </div>
+        <div className="command-search-tabs-actions">
+          {group && <button type="button" className="command-search-parent"
+            tabIndex={figmaSimplifyActionsFocus ? -1 : undefined}
+            aria-label={text.allCommands} title={`${text.allCommands} (${formatShortcutCombo('Mod+ArrowUp', shortcutPlatform())})`}
+            onClick={() => { setGroup(null); setActive(0); closeFilter() }}>
+            ← {text.allCommands}
+          </button>}
+          <button ref={filterTrigger} type="button" className="command-search-filter" aria-haspopup="menu" aria-expanded={filterOpen}
+            tabIndex={figmaSimplifyActionsFocus ? -1 : undefined}
+            aria-label={text.filter} onClick={() => setFilterOpen(open => !open)}>
+            {group ? commandSearchGroupLabel(group, locale) : text.filter}
+          </button>
+        </div>
+      </div>}
       {!inserting && filterOpen && <div ref={filterMenu} className="command-search-filter-menu" role="menu" aria-label={text.resultGroup}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing || event.keyCode === 229) return
@@ -348,34 +400,6 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
         {groups.map(item => <button type="button" role="menuitemradio" key={item} aria-checked={group === item}
           onClick={() => chooseGroup(item)}>{commandSearchGroupLabel(item, locale)}</button>)}
       </div>}
-      {showTabs && <div ref={tabList} className="command-search-tabs" role="tablist" aria-label={text.tabsLabel}
-        onKeyDown={event => {
-          if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-          if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'Home' && event.key !== 'End') return
-          const targetTab = (event.target as HTMLElement | null)?.closest<HTMLButtonElement>('[role="tab"]')
-          if (!targetTab) return
-          event.preventDefault()
-          event.stopPropagation()
-          const currentValue = targetTab.dataset.commandTab as CommandSearchTab | undefined
-          const currentIndex = Math.max(0, tabs.findIndex(([value]) => value === (currentValue ?? tab)))
-          const nextIndex = event.key === 'Home' ? 0
-            : event.key === 'End' ? tabs.length - 1
-              : event.key === 'ArrowRight' ? (currentIndex + 1) % tabs.length
-                : (currentIndex - 1 + tabs.length) % tabs.length
-          const nextValue = tabs[nextIndex][0]
-          chooseTab(nextValue)
-          tabList.current?.querySelector<HTMLButtonElement>(`[data-command-tab="${nextValue}"]`)?.focus()
-        }}>
-        {tabs.map(([value, label]) => (
-          <button key={value} type="button" role="tab" data-command-tab={value} aria-selected={tab === value}
-            tabIndex={figmaSimplifyActionsFocus ? -1 : tab === value ? 0 : -1} onClick={() => chooseTab(value)}>{label}</button>
-        ))}
-      </div>}
-      <input ref={input} role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls={listId}
-        aria-activedescendant={selected ? `${listId}-${selected.id}` : undefined} aria-label={text.search}
-        placeholder={text.placeholder} value={query} onFocus={() => setFilterOpen(false)}
-        onChange={event => { setQuery(event.target.value); setActive(0) }} />
       {results.length ? <div className="command-search-body">
         <CommandSearchOptions
           listId={listId}
@@ -386,6 +410,7 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
           entries={results}
           activeIndex={index}
           aiSectionLabel={showTabs ? text.aiSection : ''}
+          recentsSectionLabel={showTabs && !query.trim() && !effectiveGroup ? RECENTS_SECTION_LABELS[locale] : ''}
           onActivate={(entry, event) => void activate(entry, swapModifier(event))}
           onHover={(event, entryIndex) => {
             const previous = lastPointer.current
@@ -505,7 +530,7 @@ function CommandSearchAssetPreview({ doc, entry, previewLabel, query }: {
   </aside>
 }
 
-function CommandSearchOptions({ listId, label, doc, editor, query, entries, activeIndex, aiSectionLabel, onActivate, onHover }: {
+function CommandSearchOptions({ listId, label, doc, editor, query, entries, activeIndex, aiSectionLabel, recentsSectionLabel, onActivate, onHover }: {
   listId: string
   label: string
   doc: DesignDocument
@@ -514,6 +539,7 @@ function CommandSearchOptions({ listId, label, doc, editor, query, entries, acti
   editor: Editor
   activeIndex: number
   aiSectionLabel: string
+  recentsSectionLabel: string
   onActivate(entry: CommandSearchEntry, event: ReactMouseEvent<HTMLButtonElement>): void
   onHover(event: ReactMouseEvent<HTMLButtonElement>, entryIndex: number): void
 }) {
@@ -528,19 +554,28 @@ function CommandSearchOptions({ listId, label, doc, editor, query, entries, acti
   const [scrollTop, setScrollTop] = useState(0)
   const [viewport, setViewport] = useState(360)
   const virtualized = entries.length > COMMAND_VIRTUALIZE_AFTER
-  const headingAt = (entryIndex: number) =>
-    !!aiSectionLabel && entries[entryIndex]?.group === 'ai' && entries[entryIndex - 1]?.group !== 'ai'
+  const sectionAt = (entryIndex: number): { key: string; label: string } | null => {
+    const entry = entries[entryIndex]
+    if (!entry) return null
+    if (recentsSectionLabel && entryIndex === 0 && !entry.disabled && commandRecentRank(entry.id) < Number.MAX_SAFE_INTEGER) {
+      return { key: 'recents', label: recentsSectionLabel }
+    }
+    if (aiSectionLabel && entry.group === 'ai' && entries[entryIndex - 1]?.group !== 'ai') {
+      return { key: 'ai', label: aiSectionLabel }
+    }
+    return null
+  }
   const offsets = useMemo(() => {
     const next = [0]
     for (let entryIndex = 0; entryIndex < entries.length; entryIndex += 1) {
       const entry = entries[entryIndex]
-      const heading = aiSectionLabel && entry?.group === 'ai' && entries[entryIndex - 1]?.group !== 'ai' ? COMMAND_SECTION_HEIGHT : 0
+      const heading = sectionAt(entryIndex) ? COMMAND_SECTION_HEIGHT : 0
       const base = next[next.length - 1] ?? 0
       next.push(base + heading + rowHeight(entry))
     }
     return next
-  }, [entries, aiSectionLabel])
-  const rowHeightAt = (entryIndex: number) => (headingAt(entryIndex) ? COMMAND_SECTION_HEIGHT : 0) +
+  }, [entries, aiSectionLabel, recentsSectionLabel])
+  const rowHeightAt = (entryIndex: number) => (sectionAt(entryIndex) ? COMMAND_SECTION_HEIGHT : 0) +
     rowHeight(entries[entryIndex])
   useEffect(() => {
     setScrollTop(0)
@@ -600,9 +635,9 @@ function CommandSearchOptions({ listId, label, doc, editor, query, entries, acti
     {entries.slice(start, end).map((entry, localIndex) => {
       const entryIndex = start + localIndex
       const detail = rowHasDetail(entry)
-      const heading = headingAt(entryIndex)
+      const section = sectionAt(entryIndex)
       return <Fragment key={entry.id}>
-        {heading && <div className="command-search-section-heading" role="presentation" data-command-section={entry.group}>{aiSectionLabel}</div>}
+        {section && <div className="command-search-section-heading" role="presentation" data-command-section={section.key}>{section.label}</div>}
         <button type="button" id={`${listId}-${entry.id}`} role="option" tabIndex={-1} data-command-index={entryIndex}
           className="command-search-option" data-command={entry.id} data-command-group={entry.group} aria-selected={entryIndex === activeIndex}
           data-command-menu-path={entry.menuPath?.join(' > ')}
