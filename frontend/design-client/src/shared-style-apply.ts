@@ -2,6 +2,7 @@ import { cloneValue } from './draft'
 import { validColor } from './color'
 import type { DesignSystem } from './design-system'
 import { allParents } from './geometry'
+import { isEffectivelyLocked } from './layer-lock'
 import { defaultTextStyle, paint, stroke, type DesignDocument, type DesignNode } from './model'
 import { clearNodeBindingsMatching } from './node-binding-cleanup'
 import { createProtectedNodeScope, protectedNodeReason } from './protected-node'
@@ -216,9 +217,9 @@ export function detachSharedStyleFieldInDraft(target: DesignNode, field: SharedS
       if (patch.clearLineHeightPixels) delete merged.lineHeightPixels
       target.textStyle = merged
       if (patch.color && !target.styleRefs?.fills) {
-        target.fills = [paint(patch.color)]
+        target.fills = [paint(patch.color), ...target.fills.slice(1)]
         materialized.fills = cloneValue(target.fills)
-        if (clearNodeBindingsMatching(target, path => path.startsWith('fills.'))) {
+        if (clearNodeBindingsMatching(target, path => path === 'fills.0' || path.startsWith('fills.0.'))) {
           bindingsCleared = true
         }
       }
@@ -359,13 +360,13 @@ function materializeStyleOverrideField(
       ? fields.styleRefs as Record<string, string>
       : undefined
     if (patch.color && !overrideRefs?.fills && !Object.hasOwn(fields, 'fills')) {
-      fields.fills = [paint(patch.color)]
+      fields.fills = [paint(patch.color), ...(base?.fills.length ? cloneValue(base.fills.slice(1)) : [])]
       if (fields.bindings && typeof fields.bindings === 'object' && !Array.isArray(fields.bindings)) {
         const existingBindings = fields.bindings as Record<string, string>
         const nextBindings: Record<string, string> = {}
         let stripped = false
         for (const [path, id] of Object.entries(existingBindings)) {
-          if (path.startsWith('fills.')) stripped = true
+          if (path === 'fills.0' || path.startsWith('fills.0.')) stripped = true
           else nextBindings[path] = id
         }
         if (stripped) {
@@ -396,10 +397,12 @@ export function deleteSharedStyleInDraft(doc: DesignDocument, styleId: string): 
   const fields: SharedStyleField[] = ['fills', 'strokes', 'textStyle', 'effects', 'layoutGrids']
   const metadata = system.sketchContainers?.nodeMetadata as
     Record<string, { styleRefs?: Record<string, string> }> | undefined
-  const protectedScope = createProtectedNodeScope(doc, allParents(doc))
-  const isProtected = (nodeId: string) => protectedNodeReason(doc, nodeId, protectedScope) !== null
+  const parents = allParents(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  const isBlocked = (nodeId: string) =>
+    isEffectivelyLocked(doc, nodeId, parents) || protectedNodeReason(doc, nodeId, protectedScope) !== null
   for (const candidate of Object.values(doc.nodes)) {
-    if (!isProtected(candidate.id)) continue
+    if (!isBlocked(candidate.id)) continue
     if (candidate.styleRefs && fields.some(field => candidate.styleRefs?.[field] === styleId)) return false
     const overrides = candidate.instance?.overrides
     if (!overrides) continue
@@ -412,9 +415,22 @@ export function deleteSharedStyleInDraft(doc: DesignDocument, styleId: string): 
       }
     }
   }
+  const masterHadStyle = new Map<string, Set<SharedStyleField>>()
+  for (const candidate of Object.values(doc.nodes)) {
+    if (!candidate.component || !candidate.styleRefs) continue
+    for (const field of fields) {
+      if (candidate.styleRefs[field] !== styleId) continue
+      let set = masterHadStyle.get(candidate.id)
+      if (!set) {
+        set = new Set()
+        masterHadStyle.set(candidate.id, set)
+      }
+      set.add(field)
+    }
+  }
   for (const candidate of Object.values(doc.nodes)) {
     if (candidate.instanceOrigin || candidate.instance || !candidate.styleRefs) continue
-    if (isProtected(candidate.id)) continue
+    if (isBlocked(candidate.id)) continue
     for (const field of fields) {
       if (candidate.styleRefs?.[field] !== styleId) continue
       // An override owns its literals. Only migrate links still referenced
@@ -436,16 +452,36 @@ export function deleteSharedStyleInDraft(doc: DesignDocument, styleId: string): 
     }
   }
   for (const candidate of Object.values(doc.nodes)) {
-    if (isProtected(candidate.id)) continue
+    if (isBlocked(candidate.id)) continue
     if ((candidate.instanceOrigin || candidate.instance) && candidate.styleRefs) {
+      const rootOverride = !candidate.instanceOrigin && candidate.instance
+        ? candidate.instance.overrides.$root as Record<string, unknown> | undefined
+        : undefined
+      const rootOverrideRefs = rootOverride?.styleRefs && typeof rootOverride.styleRefs === 'object' && !Array.isArray(rootOverride.styleRefs)
+        ? rootOverride.styleRefs as Record<string, string>
+        : undefined
       for (const field of fields) {
-        if (candidate.styleRefs?.[field] === styleId) {
-          delete candidate.styleRefs[field]
-          if (field === 'fills') delete candidate.sketchLayerStyleOverridden
-          if (field === 'textStyle') delete candidate.sketchTextStyleOverridden
+        if (candidate.styleRefs?.[field] !== styleId) continue
+        const inheritedFromMaster = !candidate.instanceOrigin &&
+          !!candidate.instance &&
+          !!masterHadStyle.get(candidate.instance.componentId)?.has(field)
+        if (!candidate.instanceOrigin && candidate.instance && rootOverrideRefs?.[field] !== styleId && !inheritedFromMaster) {
+          detachSharedStyleFieldInDraft(candidate, field, doc)
+          const updatedRoot = candidate.instance.overrides.$root as Record<string, unknown> | undefined
+          const updatedRefs = updatedRoot?.styleRefs && typeof updatedRoot.styleRefs === 'object' && !Array.isArray(updatedRoot.styleRefs)
+            ? updatedRoot.styleRefs as Record<string, string>
+            : undefined
+          if (updatedRoot && updatedRefs && !Object.keys(updatedRefs).length) {
+            const master = resolveComponentSource(doc, candidate, '$root')
+            if (!master?.styleRefs || !Object.keys(master.styleRefs).length) delete updatedRoot.styleRefs
+          }
+          continue
         }
+        delete candidate.styleRefs[field]
+        if (field === 'fills') delete candidate.sketchLayerStyleOverridden
+        if (field === 'textStyle') delete candidate.sketchTextStyleOverridden
       }
-      if (!Object.keys(candidate.styleRefs).length) delete candidate.styleRefs
+      if (candidate.styleRefs && !Object.keys(candidate.styleRefs).length) delete candidate.styleRefs
     }
     const overrides = candidate.instance?.overrides
     if (!overrides) continue
@@ -480,22 +516,39 @@ export function deleteSharedStyleInDraft(doc: DesignDocument, styleId: string): 
   return true
 }
 
-function sharedStyleTargetsField(field: SharedStyleField, style: SharedStyleRecord, path: string) {
+function textStyleIncludesColor(style: SharedStyleRecord): boolean {
+  if (style.kind !== 'text' || !style.value || typeof style.value !== 'object') return false
+  const raw = style.value as Record<string, unknown>
+  return raw.includeColor !== false && typeof raw.color === 'string' && raw.color.length > 0 && validColor(raw.color, true)
+}
+
+function sharedStyleTargetsField(
+  field: SharedStyleField,
+  style: SharedStyleRecord,
+  path: string,
+  targetHasFillStyle = false,
+) {
   if (field === 'fills') {
     return path.startsWith('fills.') ||
       (!!style.strokes?.length && path.startsWith('strokes.')) ||
       (!!style.effects?.length && path.startsWith('effects.'))
   }
   if (field === 'strokes') return path.startsWith('strokes.')
-  if (field === 'textStyle') return path === 'fontSize' || path.startsWith('textStyle.')
+  if (field === 'textStyle') {
+    return path === 'fontSize' || path.startsWith('textStyle.') ||
+      (!targetHasFillStyle && textStyleIncludesColor(style) && path.startsWith('fills.'))
+  }
   if (field === 'effects') return path.startsWith('effects.')
   if (field === 'layoutGrids') return path.startsWith('layoutGrids.')
   return false
 }
 
-function sharedStyleClearedFields(field: SharedStyleField, style: SharedStyleRecord) {
+function sharedStyleClearedFields(field: SharedStyleField, style: SharedStyleRecord, targetHasFillStyle = false) {
   const fields: string[] = [field]
-  if (field === 'textStyle') fields.push('fontSize')
+  if (field === 'textStyle') {
+    fields.push('fontSize')
+    if (!targetHasFillStyle && textStyleIncludesColor(style)) fields.push('fills')
+  }
   if (field === 'fills') {
     if (style.strokes?.length) fields.push('strokes')
     if (style.effects?.length) fields.push('effects')
@@ -518,7 +571,21 @@ export function applySharedStyleInDraft(
   if (!target || !style || !compatibleSharedStyle(field, style)) return false
   if (field === 'textStyle' && target.kind !== 'text') return false
   if (field === 'layoutGrids' && !supportsLayoutGridStyle(target)) return false
-  const matches = (path: string) => sharedStyleTargetsField(field, style, path)
+  const parents = allParents(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  if (isEffectivelyLocked(doc, nodeId, parents) || protectedNodeReason(doc, nodeId, protectedScope) !== null) {
+    return false
+  }
+  const ownerId = target.instanceOrigin?.owner ?? (target.instance && !target.instanceOrigin ? target.id : undefined)
+  const key = target.instanceOrigin?.key ?? '$root'
+  const owner = ownerId ? doc.nodes[ownerId] : undefined
+  const existing = owner?.instance?.overrides[key]
+  const existingRefs = existing && typeof existing === 'object' && existing.styleRefs &&
+    typeof existing.styleRefs === 'object' && !Array.isArray(existing.styleRefs)
+    ? existing.styleRefs as Record<string, string>
+    : undefined
+  const targetHasFillStyle = Boolean(target.styleRefs?.fills || existingRefs?.fills)
+  const matches = (path: string) => sharedStyleTargetsField(field, style, path, targetHasFillStyle)
   let clearedBindings = false
   if (target.bindings) {
     const next: Record<string, string> = {}
@@ -536,19 +603,23 @@ export function applySharedStyleInDraft(
   if (field === 'textStyle') delete target.sketchTextStyleOverridden
   if (field === 'layoutGrids') delete target.layoutGrid
 
-  const ownerId = target.instanceOrigin?.owner ?? (target.instance && !target.instanceOrigin ? target.id : undefined)
-  const key = target.instanceOrigin?.key ?? '$root'
-  const owner = ownerId ? doc.nodes[ownerId] : undefined
   if (!ownerId || !owner?.instance) return true
   const overrides = { ...owner.instance.overrides }
-  const existing = overrides[key]
   const nextFields: Record<string, unknown> = existing ? { ...existing } : {}
   let changed = false
-  for (const name of sharedStyleClearedFields(field, style)) {
+  for (const name of sharedStyleClearedFields(field, style, targetHasFillStyle)) {
     if (Object.hasOwn(nextFields, name)) {
       delete nextFields[name]
       changed = true
     }
+  }
+  if (field === 'fills' && Object.hasOwn(nextFields, 'sketchLayerStyleOverridden')) {
+    delete nextFields.sketchLayerStyleOverridden
+    changed = true
+  }
+  if (field === 'textStyle' && Object.hasOwn(nextFields, 'sketchTextStyleOverridden')) {
+    delete nextFields.sketchTextStyleOverridden
+    changed = true
   }
   if (nextFields.bindings && typeof nextFields.bindings === 'object' && !Array.isArray(nextFields.bindings)) {
     const existingBindings = nextFields.bindings as Record<string, string>
@@ -573,7 +644,7 @@ export function applySharedStyleInDraft(
   nextFields.styleRefs = { ...(target.styleRefs || {}) }
   changed = true
   if (changed) {
-    if (Object.keys(nextFields).length) overrides[key] = nextFields as typeof existing
+    if (Object.keys(nextFields).length) overrides[key] = nextFields as (typeof overrides)[string]
     else delete overrides[key]
     doc.nodes[ownerId] = { ...owner, instance: { ...owner.instance, overrides } }
   }

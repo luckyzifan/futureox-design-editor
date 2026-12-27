@@ -17,6 +17,7 @@ export function clampedRectRadii(
   height: number,
   radii: readonly [number, number, number, number],
 ): [number, number, number, number] {
+  if (!Number.isFinite(width) || !Number.isFinite(height)) return [0, 0, 0, 0]
   const raw = [0, 1, 2, 3].map((i) => Math.max(0, Number.isFinite(radii[i]) ? radii[i] : 0))
   const w = Math.max(0.01, width)
   const h = Math.max(0.01, height)
@@ -43,8 +44,8 @@ export function roundedRectCurveCommands(
   height: number,
   radii: readonly [number, number, number, number],
 ): CurveCommand[] {
-  const w = Math.max(0.01, width)
-  const h = Math.max(0.01, height)
+  const w = Number.isFinite(width) ? Math.max(0.01, width) : 0.01
+  const h = Number.isFinite(height) ? Math.max(0.01, height) : 0.01
   const [tl, tr, br, bl] = clampedRectRadii(w, h, radii)
   const k = QUARTER_CIRCLE_KAPPA
   const cmds: CurveCommand[] = []
@@ -95,14 +96,14 @@ export function roundedRectCurveCommands(
 }
 
 export function hasNonTrivialArc(arc: EllipseArc | undefined): arc is EllipseArc {
-  if (!arc) return false
+  if (!arc || !Number.isFinite(arc.startAngle) || !Number.isFinite(arc.sweepAngle)) return false
   const full = Math.abs(arc.sweepAngle) >= Math.PI * 2 - 1e-6
-  return !full || arc.innerRadius > 1e-6
+  return !full || (Number.isFinite(arc.innerRadius) && arc.innerRadius > 1e-6)
 }
 
 export function isFullDonutArc(arc: EllipseArc | undefined): boolean {
-  if (!arc) return false
-  return Math.abs(arc.sweepAngle) >= Math.PI * 2 - 1e-6 && arc.innerRadius > 1e-6
+  if (!arc || !Number.isFinite(arc.startAngle) || !Number.isFinite(arc.sweepAngle)) return false
+  return Math.abs(arc.sweepAngle) >= Math.PI * 2 - 1e-6 && Number.isFinite(arc.innerRadius) && arc.innerRadius > 1e-6
 }
 
 function appendEllipticalArcCubics(
@@ -141,7 +142,11 @@ export function ellipseArcCurveCommands(
   height: number,
   arc: EllipseArc,
 ): CurveCommand[] {
-  if (!Number.isFinite(arc.sweepAngle) || Math.abs(arc.sweepAngle) <= 1e-9) return []
+  if (
+    !Number.isFinite(width) || !Number.isFinite(height) ||
+    !Number.isFinite(arc.startAngle) || !Number.isFinite(arc.sweepAngle) ||
+    Math.abs(arc.sweepAngle) <= 1e-9
+  ) return []
   const cx = Math.max(0.01, width) * 0.5
   const cy = Math.max(0.01, height) * 0.5
   const innerRatio = Math.min(1, Math.max(0, Number.isFinite(arc.innerRadius) ? arc.innerRadius : 0))
@@ -262,9 +267,17 @@ export function regularShapeCornerCommands(
   smoothing: number,
   regularPoints: (w: number, h: number, count: number, inner?: number) => Point[],
 ): { points: Point[]; commands: CurveCommand[]; hasCorner: boolean } {
-  const count = Math.max(3, Math.round(pointsCount ?? (kind === 'star' ? 5 : 3)))
-  const inner = kind === 'star' ? (innerRadius ?? (3 - Math.sqrt(5)) / 2) : undefined
-  const pts = regularPoints(width, height, count, inner)
+  const defaultCount = kind === 'star' ? 5 : 3
+  const count = typeof pointsCount === 'number' && Number.isFinite(pointsCount)
+    ? Math.max(3, Math.round(pointsCount))
+    : defaultCount
+  const defaultInner = (3 - Math.sqrt(5)) / 2
+  const inner = kind === 'star'
+    ? (typeof innerRadius === 'number' && Number.isFinite(innerRadius) ? innerRadius : defaultInner)
+    : undefined
+  const w = Number.isFinite(width) ? Math.max(0.01, width) : 0.01
+  const h = Number.isFinite(height) ? Math.max(0.01, height) : 0.01
+  const pts = regularPoints(w, h, count, inner)
   const hasCorner = Number.isFinite(cornerRadius) && cornerRadius > 1e-6
   return {
     points: pts,
@@ -327,24 +340,25 @@ export function unwrappedTrackRotationAt(track: AnimationTrack, timeMs: number):
   // before easing each segment, matching the Lottie keyframe values.
   const first = keys[0].timeMs
   const last = keys[keys.length - 1].timeMs
-  if (last > first && track.rotationTurns) {
+  if (last > first && typeof track.rotationTurns === 'number' && Number.isFinite(track.rotationTurns) && track.rotationTurns) {
     for (let i = 1; i < keys.length; i++) {
       angles[i] += 360 * track.rotationTurns * ((keys[i].timeMs - first) / (last - first))
     }
   }
-  if (keys.length === 1 || timeMs <= first) return angles[0]
-  if (timeMs >= last) return angles[angles.length - 1]
+  const finiteOrZero = (value: number) => (Number.isFinite(value) ? value : 0)
+  if (keys.length === 1 || !Number.isFinite(timeMs) || timeMs <= first) return finiteOrZero(angles[0])
+  if (timeMs >= last) return finiteOrZero(angles[angles.length - 1])
   for (let i = 0; i < keys.length - 1; i++) {
     const a = keys[i]
     const b = keys[i + 1]
     if (timeMs <= b.timeMs) {
       const span = b.timeMs - a.timeMs
-      if (span <= 0) return angles[i]
+      if (span <= 0) return finiteOrZero(angles[i])
       const eased = sampleEasing(a.easing, (timeMs - a.timeMs) / span, span)
-      return angles[i] + (angles[i + 1] - angles[i]) * eased
+      return finiteOrZero(angles[i] + (angles[i + 1] - angles[i]) * eased)
     }
   }
-  return angles[angles.length - 1]
+  return finiteOrZero(angles[angles.length - 1])
 }
 
 export function renderSmilTextElement(
@@ -354,7 +368,9 @@ export function renderSmilTextElement(
   fmt: (n: number, digits?: number) => string,
   xmlEscape: (text: string) => string,
 ): string {
-  const fontSize = node?.fontSize ?? 16
+  const fontSize = typeof node?.fontSize === 'number' && Number.isFinite(node.fontSize) && node.fontSize > 0
+    ? node.fontSize
+    : 16
   const style = node?.textStyle
   const family =
     (style?.fontId && doc.fonts?.[style.fontId]?.family) ||
@@ -363,8 +379,9 @@ export function renderSmilTextElement(
   const align = style?.align
   const textAnchor = align === 'center' ? 'middle' : align === 'end' ? 'end' : 'start'
   const anchorX = align === 'center' ? initial.width * 0.5 : align === 'end' ? initial.width : 0
-  const lineHeight = style?.lineHeightPixels
-    ?? fontSize * (style?.lineHeight && Number.isFinite(style.lineHeight) && style.lineHeight > 0 ? style.lineHeight : 1.2)
+  const lineHeight = typeof style?.lineHeightPixels === 'number' && Number.isFinite(style.lineHeightPixels) && style.lineHeightPixels > 0
+    ? style.lineHeightPixels
+    : fontSize * (style?.lineHeight && Number.isFinite(style.lineHeight) && style.lineHeight > 0 ? style.lineHeight : 1.2)
   const attrs: string[] = [
     `x="${fmt(anchorX)}"`,
     `y="${fmt(fontSize)}"`,

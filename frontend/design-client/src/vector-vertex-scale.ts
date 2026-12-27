@@ -29,7 +29,9 @@ const scaleMessages = {
     anchor: '缩放锚点无效', extent: '缩放后矢量尺寸超出文档允许范围',
   },
 }
-const messages = () => scaleMessages[interfacePreference.getSnapshot().locale]
+const resolveLocale = (locale: string | undefined): 'en' | 'zh-CN' =>
+  typeof locale === 'string' && /^en(?:[-_]|$)/i.test(locale.trim()) ? 'en' : 'zh-CN'
+const messages = () => scaleMessages[resolveLocale(interfacePreference.getSnapshot().locale)]
 
 export function hasVertexScaleSelection(state: Editor['state']) {
   return !!state.vectorEditLatched && !!(state.editingVertices?.length || state.editingVertex)
@@ -320,6 +322,7 @@ export function scaleSelectedVectorVerticesPatches(
     const inv = safeInverseMatrix(worldMatrix(doc, nodeId, parentMap))
     if (!inv) return {}
     const localPivot = apply(inv, worldPivot)
+    if (!Number.isFinite(localPivot.x) || !Number.isFinite(localPivot.y)) return {}
     let sourceNetwork: Network
     try {
       sourceNetwork = node.network ?? editablePointNetwork(node, sketch)

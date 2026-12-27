@@ -64,44 +64,87 @@ function pinFixedChild(layer: DesignNode, rect: { x: number; y: number; width: n
   const resizedX = Math.abs(viewWidth - frameWidth) > 1e-9
   let dy = 0
   let targetHeight: number | undefined
-  if (vertical === 'scale' && frameHeight > 0) {
-    const ratio = viewHeight / frameHeight
-    dy = area.top * (ratio - 1)
-    targetHeight = rect.height * ratio
-  } else if (vertical === 'end' && (resizedY || area.bottom > view.bottom)) dy = view.bottom - bottomMargin - area.bottom
-  else if (vertical === 'start' && viewHeight < frameHeight && area.top < view.top) dy = view.top + topMargin - area.top
-  else if (vertical === 'center' && (resizedY || area.top < view.top || area.bottom > view.bottom))
-    dy = view.top + (view.bottom - view.top) / 2 - (area.top + area.bottom) / 2
-  else if (vertical === 'stretch' && resizedY) {
-    dy = view.top + topMargin - area.top
-    targetHeight = Math.max(1, view.bottom - bottomMargin - (view.top + topMargin))
-  }
-  else if (area.bottom <= view.top) dy = view.top - area.top
+  if (vertical === 'scale') {
+    if (frameHeight > 0) {
+      const ratio = viewHeight / frameHeight
+      dy = area.top * (ratio - 1)
+      targetHeight = rect.height * ratio
+    }
+  } else if (vertical === 'end') {
+    if (resizedY || area.bottom > view.bottom) dy = view.bottom - bottomMargin - area.bottom
+  } else if (vertical === 'start') {
+    if (viewHeight < frameHeight && area.top < view.top) dy = view.top + topMargin - area.top
+  } else if (vertical === 'center') {
+    if (resizedY || area.top < view.top || area.bottom > view.bottom)
+      dy = view.top + (view.bottom - view.top) / 2 - (area.top + area.bottom) / 2
+  } else if (vertical === 'stretch') {
+    if (resizedY) {
+      dy = view.top + topMargin - area.top
+      targetHeight = Math.max(1, view.bottom - bottomMargin - (view.top + topMargin))
+    }
+  } else if (area.bottom <= view.top) dy = view.top - area.top
   else if (area.top >= view.bottom) dy = view.bottom - bottomMargin - area.bottom
   let dx = 0
   let targetWidth: number | undefined
-  if (horizontal === 'scale' && frameWidth > 0) {
-    const ratio = viewWidth / frameWidth
-    dx = area.left * (ratio - 1)
-    targetWidth = rect.width * ratio
-  } else if (horizontal === 'end' && (resizedX || area.right > view.right)) dx = view.right - rightMargin - area.right
-  else if (horizontal === 'start' && viewWidth < frameWidth && area.left < view.left) dx = view.left + leftMargin - area.left
-  else if (horizontal === 'center' && (resizedX || area.left < view.left || area.right > view.right))
-    dx = view.left + (view.right - view.left) / 2 - (area.left + area.right) / 2
-  else if (horizontal === 'stretch' && resizedX) {
-    dx = view.left + leftMargin - area.left
-    targetWidth = Math.max(1, view.right - rightMargin - (view.left + leftMargin))
-  }
-  else if (area.right <= view.left) dx = view.left - area.left
+  if (horizontal === 'scale') {
+    if (frameWidth > 0) {
+      const ratio = viewWidth / frameWidth
+      dx = area.left * (ratio - 1)
+      targetWidth = rect.width * ratio
+    }
+  } else if (horizontal === 'end') {
+    if (resizedX || area.right > view.right) dx = view.right - rightMargin - area.right
+  } else if (horizontal === 'start') {
+    if (viewWidth < frameWidth && area.left < view.left) dx = view.left + leftMargin - area.left
+  } else if (horizontal === 'center') {
+    if (resizedX || area.left < view.left || area.right > view.right)
+      dx = view.left + (view.right - view.left) / 2 - (area.left + area.right) / 2
+  } else if (horizontal === 'stretch') {
+    if (resizedX) {
+      dx = view.left + leftMargin - area.left
+      targetWidth = Math.max(1, view.right - rightMargin - (view.left + leftMargin))
+    }
+  } else if (area.right <= view.left) dx = view.left - area.left
   else if (area.left >= view.right) dx = view.right - rightMargin - area.right
   return { dx, dy, targetWidth, targetHeight }
 }
 
-// Groups derive their bounds from their children. A group containing only
-// pinned descendants must not contribute its authored box to the scroll range.
-function hasScrollingContent(doc: DesignDocument, layer: DesignNode | undefined): boolean {
-  if (!layer || !layer.visible || layer.fixedToViewport) return false
-  return layer.kind !== 'group' || layer.children.some(id => hasScrollingContent(doc, doc.nodes[id]))
+// Groups derive their bounds from their children. Exclude all fixedToViewport
+// descendants at every depth so pinned layers inside mixed groups never expand
+// the scroll range with phantom blank space.
+function scrollingContentBounds(
+  doc: DesignDocument,
+  id: string,
+  seen: Set<string>,
+): { x: number; y: number; width: number; height: number } | undefined {
+  if (seen.has(id)) return undefined
+  const layer = doc.nodes[id]
+  if (!layer || !layer.visible || layer.fixedToViewport) return undefined
+  if (layer.kind !== 'group' || layer.booleanOperation) {
+    const b = selectionParentBounds(doc, id)
+    return [b.x, b.y, b.width, b.height].every(Number.isFinite) ? b : undefined
+  }
+  seen.add(id)
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  let found = false
+  for (const childId of layer.children) {
+    const childBox = scrollingContentBounds(doc, childId, seen)
+    if (!childBox) continue
+    for (const point of boxPoints(childBox)) {
+      const mapped = apply(layer.transform, point)
+      if (!Number.isFinite(mapped.x) || !Number.isFinite(mapped.y)) continue
+      if (mapped.x < minX) minX = mapped.x
+      if (mapped.y < minY) minY = mapped.y
+      if (mapped.x > maxX) maxX = mapped.x
+      if (mapped.y > maxY) maxY = mapped.y
+      found = true
+    }
+  }
+  seen.delete(id)
+  return found ? { x: minX, y: minY, width: maxX - minX, height: maxY - minY } : undefined
 }
 
 function projectedNodeBounds(doc: DesignDocument, node: DesignNode, matrix: Matrix) {
@@ -117,13 +160,17 @@ function collectNestedStickies(doc: DesignDocument, root: DesignNode): NestedSti
   const stickies: NestedSticky[] = []
   const localBounds = (node: DesignNode, matrix: Matrix) => projectedNodeBounds(doc, node, matrix)
   const collectDescendants = (node: DesignNode, target: Set<string>) => {
+    if (target.has(node.id)) return
     target.add(node.id)
     for (const childId of node.children) {
       const child = doc.nodes[childId]
       if (child) collectDescendants(child, target)
     }
   }
+  const seen = new Set<string>([root.id])
   const visit = (id: string, parentMatrix: Matrix, parentBounds: ReturnType<typeof bounds> | undefined, direct: boolean, ancestors: string[]) => {
+    if (seen.has(id)) return
+    seen.add(id)
     const node = doc.nodes[id]
     if (!node || node.visible === false || node.fixedToViewport === true) return
     const matrix = multiply(parentMatrix, node.transform)
@@ -158,7 +205,10 @@ function collectNestedStickies(doc: DesignDocument, root: DesignNode): NestedSti
 function collectNestedFixed(doc: DesignDocument, root: DesignNode): NestedFixed[] {
   const fixed: NestedFixed[] = []
   const localBounds = (node: DesignNode, matrix: Matrix) => projectedNodeBounds(doc, node, matrix)
+  const seen = new Set<string>([root.id])
   const visit = (id: string, parentMatrix: Matrix, ancestors: string[]) => {
+    if (seen.has(id)) return
+    seen.add(id)
     const node = doc.nodes[id]
     if (!node || node.visible === false) return
     const matrix = multiply(parentMatrix, node.transform)
@@ -171,6 +221,8 @@ function collectNestedFixed(doc: DesignDocument, root: DesignNode): NestedFixed[
     for (const childId of node.children) visit(childId, matrix, nextAncestors)
   }
   for (const childId of root.children) {
+    if (seen.has(childId)) continue
+    seen.add(childId)
     const child = doc.nodes[childId]
     if (!child || child.visible === false || child.fixedToViewport === true) continue
     if (child.kind === 'frame' && child.prototypeOverflow && child.prototypeOverflow !== 'none') continue
@@ -210,28 +262,42 @@ export function nestedPrototypeView(
 ) {
   let nodes = doc.nodes
   const ranges = new Map<string, Range>()
+  const visited = new Set<string>()
+  const validViewport = viewport &&
+    Number.isFinite(viewport.width) && viewport.width > 0 &&
+    Number.isFinite(viewport.height) && viewport.height > 0
+    ? viewport
+    : undefined
   function visit(id: string) {
+    if (visited.has(id)) return
+    visited.add(id)
     const frame = nodes[id]
     if (!frame?.visible) return
     const mode = frame.prototypeOverflow
     if (frame.kind === 'frame' && mode && mode !== 'none') {
-      const override = includeRoot && id === root ? viewport : undefined
-      const viewWidth = Math.max(0.01, override?.width ?? frame.width)
-      const viewHeight = Math.max(0.01, override?.height ?? frame.height)
+      const override = includeRoot && id === root ? validViewport : undefined
+      const frameWidth = Number.isFinite(frame.width) && frame.width > 0 ? frame.width : 0.01
+      const frameHeight = Number.isFinite(frame.height) && frame.height > 0 ? frame.height : 0.01
+      const viewWidth = Math.max(0.01, override?.width ?? frameWidth)
+      const viewHeight = Math.max(0.01, override?.height ?? frameHeight)
       const max = {
-        x: override && mode !== 'vertical' ? Math.max(0, frame.width - viewWidth) : 0,
-        y: override && mode !== 'horizontal' ? Math.max(0, frame.height - viewHeight) : 0,
+        x: override && mode !== 'vertical' ? Math.max(0, frameWidth - viewWidth) : 0,
+        y: override && mode !== 'horizontal' ? Math.max(0, frameHeight - viewHeight) : 0,
       }
       const padding = frame.layout && frame.layout.mode !== 'none' ? frame.layout.padding : undefined
       for (const child of frame.children) {
         const layer = doc.nodes[child]
-        if (!layer || !hasScrollingContent(doc, layer)) continue
+        if (!layer) continue
+        const rect = scrollingContentBounds(doc, child, new Set<string>([id]))
+        if (!rect) continue
         const inset = layer.sizing?.absolute ? undefined : padding
-        const rect = selectionParentBounds(doc, child)
         if (mode !== 'vertical') max.x = Math.max(max.x, rect.x + rect.width + (inset?.[1] ?? 0) - viewWidth)
         if (mode !== 'horizontal') max.y = Math.max(max.y, rect.y + rect.height + (inset?.[2] ?? 0) - viewHeight)
       }
-      const offset = { x: clamp(offsets[id]?.x || 0, 0, max.x), y: clamp(offsets[id]?.y || 0, 0, max.y) }
+      const rawOffset = offsets[id]
+      const rawX = rawOffset && Number.isFinite(rawOffset.x) ? rawOffset.x : 0
+      const rawY = rawOffset && Number.isFinite(rawOffset.y) ? rawOffset.y : 0
+      const offset = { x: clamp(rawX, 0, max.x), y: clamp(rawY, 0, max.y) }
       const horizontal = mode !== 'vertical'
       const vertical = mode !== 'horizontal'
       ranges.set(id, { max, offset, horizontal, vertical, width: viewWidth, height: viewHeight, ...(override ? { viewport: override } : {}) })
@@ -382,6 +448,10 @@ type View = ReturnType<typeof nestedPrototypeView>
 /** Let a wheel or touch gesture bubble outward once the inner frame has
  * reached its edge. Convert screen deltas to the local axes of each layer. */
 export function nestedPrototypeScroll(view: View, entries: readonly SceneEntry[], point: Point, delta: Point, offsets: Offsets) {
+  if (!Number.isFinite(point.x) || !Number.isFinite(point.y) ||
+      !Number.isFinite(delta.x) || !Number.isFinite(delta.y)) {
+    return undefined
+  }
   const table = new Map(entries.map(entry => [entry.id, entry]))
   const inside = (entry: SceneEntry | undefined) => {
     if (!entry) return false
@@ -407,6 +477,7 @@ export function nestedPrototypeScroll(view: View, entries: readonly SceneEntry[]
     parentChain = ancestors
     const rawDx = inv[0] * delta.x + inv[2] * delta.y
     const rawDy = inv[1] * delta.x + inv[3] * delta.y
+    if (!Number.isFinite(rawDx) || !Number.isFinite(rawDy)) continue
     const mode = view.doc.nodes[entry.id].prototypeOverflow
     // A mostly vertical trackpad gesture with a 1px horizontal component must
     // not be swallowed by a horizontal-only carousel (and vice versa); let the
@@ -415,10 +486,13 @@ export function nestedPrototypeScroll(view: View, entries: readonly SceneEntry[]
     if (mode === 'vertical' && Math.abs(rawDx) > Math.abs(rawDy)) continue
     const dx = mode === 'vertical' ? 0 : rawDx
     const dy = mode === 'horizontal' ? 0 : rawDy
-    const old = offsets[entry.id] ?? range.offset
-    const x = clamp(old.x + dx, 0, range.max.x)
-    const y = clamp(old.y + dy, 0, range.max.y)
-    if (x !== old.x || y !== old.y) return { id: entry.id, x, y }
+    const rawOld = offsets[entry.id] ?? range.offset
+    const oldX = rawOld && Number.isFinite(rawOld.x) ? clamp(rawOld.x, 0, range.max.x) : 0
+    const oldY = rawOld && Number.isFinite(rawOld.y) ? clamp(rawOld.y, 0, range.max.y) : 0
+    const x = clamp(oldX + dx, 0, range.max.x)
+    const y = clamp(oldY + dy, 0, range.max.y)
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue
+    if (x !== oldX || y !== oldY) return { id: entry.id, x, y }
     // A scroll area that actually overflows on the requested axis consumes the
     // gesture at its edge: continuing to wheel inside a vertical list must not
     // scroll the parent screen. Non-overflowing containers and cross-axis wheel
@@ -443,10 +517,13 @@ export function prototypeClipBox(
 /** Intersect the hit rectangle with every nested viewport in world space,
  * including rotated and reflected frames, then project into button space. */
 export function nestedPrototypeClip(view: View, table: ReadonlyMap<string, SceneEntry>, entry: SceneEntry, zoom: number) {
+  if (!Number.isFinite(zoom) || zoom <= 0) return 'inset(100%)'
+  if (!Number.isFinite(entry.bounds.x) || !Number.isFinite(entry.bounds.y)) return 'inset(100%)'
   let polygon: Point[] | undefined
   for (const id of entry.ancestors) {
     const range = prototypeClipBox(view.doc, id, view.ranges.get(id))
     if (!range) continue
+    if (!Number.isFinite(range.width) || !Number.isFinite(range.height)) return 'inset(100%)'
     const ancestor = table.get(id)
     if (!ancestor) return 'inset(100%)'
     const matrix = safeInverse(ancestor.matrix)
@@ -470,6 +547,8 @@ export function nestedPrototypeClip(view: View, table: ReadonlyMap<string, Scene
       if (!polygon.length) return 'inset(100%)'
     }
   }
-  return polygon && 'polygon(' + polygon.map(p =>
+  if (!polygon) return undefined
+  if (!polygon.every(p => Number.isFinite(p.x) && Number.isFinite(p.y))) return 'inset(100%)'
+  return 'polygon(' + polygon.map(p =>
     (p.x - entry.bounds.x) * zoom + 'px ' + (p.y - entry.bounds.y) * zoom + 'px').join(',') + ')'
 }

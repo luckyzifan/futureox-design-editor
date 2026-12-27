@@ -350,6 +350,9 @@ const fillLabels = {
   'zh-CN': { both: '调整为填充', width: '宽度调整为填充', height: '高度调整为填充' },
 }
 
+const resolveLocale = (locale: string | undefined): 'en' | 'zh-CN' =>
+  typeof locale === 'string' && /^en(?:[-_]|$)/i.test(locale.trim()) ? 'en' : 'zh-CN'
+
 export function sizeSelectionToFill(
   editor: Editor,
   axes: readonly ('width' | 'height')[] = ['width', 'height'],
@@ -361,7 +364,7 @@ export function sizeSelectionToFill(
   if (!canSizeToFill(doc, ids, parents, editor.readOnly)) return false
   const fillWidth = axes.includes('width')
   const fillHeight = axes.includes('height')
-  const labels = fillLabels[interfacePreference.getSnapshot().locale]
+  const labels = fillLabels[resolveLocale(interfacePreference.getSnapshot().locale)]
   const label = fillWidth && fillHeight ? labels.both : fillWidth ? labels.width : labels.height
 
   const res = editor.change(label, draft => {

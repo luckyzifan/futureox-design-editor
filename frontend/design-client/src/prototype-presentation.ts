@@ -79,8 +79,15 @@ export function writePrototypeScrollBehavior(
  * - While `naturalTop <= scrollTop <= maxTop`, the layer sticks to `0` (top of viewport).
  * - Past `maxTop`, the parent container's bottom edge pushes the layer upward (`maxTop - scrollTop`). */
 export function computeStickyScreenTop(naturalTop: number, maxTop: number, scrollTopWorld: number): number {
-  const effectiveMax = Math.max(naturalTop, maxTop)
-  return Math.max(naturalTop - scrollTopWorld, Math.min(0, effectiveMax - scrollTopWorld))
+  if (!Number.isFinite(naturalTop)) return 0
+  const scroll = Number.isFinite(scrollTopWorld) ? scrollTopWorld : 0
+  const effectiveMax = maxTop === Number.POSITIVE_INFINITY
+    ? Number.POSITIVE_INFINITY
+    : Number.isFinite(maxTop)
+      ? Math.max(naturalTop, maxTop)
+      : naturalTop
+  const top = Math.max(naturalTop - scroll, Math.min(0, effectiveMax - scroll))
+  return Number.isFinite(top) ? top : 0
 }
 
 export type StickyLayerView = {
@@ -110,7 +117,14 @@ export function prototypeStickyViews(
 ): PrototypeStickySplit | null {
   if (!doc.nodes[root]) return null
   const stickyRoots: string[] = []
+  const visited = new Set<string>([root])
+  let hasCycle = false
   const visit = (id: string) => {
+    if (visited.has(id)) {
+      hasCycle = true
+      return
+    }
+    visited.add(id)
     const node = doc.nodes[id]
     if (!node || !node.visible) return
     if (readPrototypeScrollBehavior(doc, node) === 'sticky') {
@@ -121,17 +135,35 @@ export function prototypeStickyViews(
     node.children.forEach(visit)
   }
   doc.nodes[root].children.forEach(visit)
-  if (!stickyRoots.length) return null
+  if (!stickyRoots.length || hasCycle) return null
 
-  const base = prototypeFrameView(doc, root, allowOverflow)
+  // Build an acyclic parent table from page roots before calling scene/prototypeFrameView,
+  // failing closed if the document graph contains any cycle or repeated edge.
+  const parents = new Map<string, string>()
+  const seenGraph = new Set<string>()
+  const walkGraph = (id: string, parentId: string): boolean => {
+    if (seenGraph.has(id)) return false
+    seenGraph.add(id)
+    parents.set(id, parentId)
+    const node = doc.nodes[id]
+    if (!node) return true
+    for (const childId of node.children) {
+      if (!walkGraph(childId, id)) return false
+    }
+    return true
+  }
+  for (const page of doc.pages) {
+    for (const childId of page.children) {
+      if (!walkGraph(childId, page.id)) return null
+    }
+  }
+  if (!parents.has(root)) return null
+
+  const base = prototypeFrameView(doc, root, allowOverflow, parents)
   const entries = scene(doc, base.pageId)
   const entryMap = new Map(entries.map(e => [e.id, e]))
   const rootEntry = entryMap.get(root)
   if (!rootEntry) return null
-
-  const parents = new Map<string, string>()
-  for (const page of doc.pages) for (const id of page.children) parents.set(id, page.id)
-  for (const node of Object.values(doc.nodes)) for (const id of node.children) parents.set(id, node.id)
 
   const mainNodes = { ...baseMain.nodes }
   const allStickyIds = new Set<string>()
@@ -142,6 +174,7 @@ export function prototypeStickyViews(
     if (!entry) continue
     const subtree = new Set<string>()
     const collect = (id: string) => {
+      if (subtree.has(id)) return
       subtree.add(id)
       allStickyIds.add(id)
       doc.nodes[id]?.children.forEach(collect)
@@ -149,7 +182,11 @@ export function prototypeStickyViews(
     collect(topId)
 
     const keep = new Set(subtree)
-    for (let at = parents.get(topId); at; at = parents.get(at)) keep.add(at)
+    const seenAncestors = new Set<string>([topId])
+    for (let at = parents.get(topId); at && !seenAncestors.has(at); at = parents.get(at)) {
+      seenAncestors.add(at)
+      keep.add(at)
+    }
 
     const layerNodes = { ...base.document.nodes }
     for (const id of Object.keys(layerNodes)) {
@@ -268,19 +305,34 @@ export function smartAnimateMatchedLayers(
   if (!from || !to) return { matchedNames: [], onlyInFrom: [], onlyInTo: [] }
   const matchedNames: string[] = []
   const onlyInFrom = new Set<string>(), onlyInTo = new Set<string>()
-  const children = (node: DesignNode) => node.children.flatMap(id => doc.nodes[id] ? [doc.nodes[id]] : [])
+  const seenFrom = new Set<string>([from.id])
+  const seenTo = new Set<string>([to.id])
+  const children = (node: DesignNode, visited: ReadonlySet<string>) => {
+    const out: DesignNode[] = []
+    const localSeen = new Set<string>()
+    for (const id of node.children) {
+      if (visited.has(id) || localSeen.has(id)) continue
+      const child = doc.nodes[id]
+      if (!child) continue
+      localSeen.add(id)
+      out.push(child)
+    }
+    return out
+  }
   const keyFor = (node: DesignNode) => JSON.stringify([node.name, node.kind])
-  const unmatched = (start: DesignNode, names: Set<string>) => {
+  const unmatched = (start: DesignNode, names: Set<string>, visited: Set<string>) => {
     const pending = [start]
     while (pending.length) {
-      const node = pending.pop()!
+      const node = pending.pop()
+      if (!node || visited.has(node.id)) continue
+      visited.add(node.id)
       if (node.name) names.add(node.name)
-      pending.push(...children(node).reverse())
+      pending.push(...children(node, visited).reverse())
     }
   }
   const compare = (oldParent: DesignNode, newParent: DesignNode) => {
-    const prior = children(oldParent)
-    const nextChildren = children(newParent)
+    const prior = children(oldParent, seenFrom)
+    const nextChildren = children(newParent, seenTo)
     const remaining = new Map(nextChildren.map(node => [node.id, node]))
     const matches = new Map<number, DesignNode>()
     const unmatchedOld: number[] = []
@@ -325,13 +377,16 @@ export function smartAnimateMatchedLayers(
       const node = prior[index]
       const matched = matches.get(index)
       if (!matched) {
-        unmatched(node, onlyInFrom)
+        unmatched(node, onlyInFrom, seenFrom)
         continue
       }
+      if (seenFrom.has(node.id) || seenTo.has(matched.id)) continue
+      seenFrom.add(node.id)
+      seenTo.add(matched.id)
       if (node.name) matchedNames.push(node.name)
       compare(node, matched)
     }
-    for (const node of remaining.values()) unmatched(node, onlyInTo)
+    for (const node of remaining.values()) unmatched(node, onlyInTo, seenTo)
   }
   compare(from, to)
   return { matchedNames, onlyInFrom: [...onlyInFrom], onlyInTo: [...onlyInTo] }

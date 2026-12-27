@@ -53,6 +53,11 @@ const RESERVED_IDENTIFIERS = new Set([
   'discard', 'else', 'enable', 'false', 'fn', 'for', 'if', 'let', 'loop', 'override', 'requires',
   'return', 'struct', 'switch', 'true', 'var', 'while', 'futureox',
 ])
+// WGSL reserved words that are also easy to collide with helpers/types.
+const KEYWORDS = new Set([
+  'array', 'bool', 'f16', 'f32', 'i32', 'u32', 'vec2', 'vec3', 'vec4', 'mat2x2', 'mat3x3', 'mat4x4',
+  'fn', 'var', 'let', 'const', 'return', 'if', 'else', 'switch', 'case', 'default', 'struct', 'futureox',
+])
 const UNIFORM_TYPES = new Set<ShaderUniformType>(['float', 'int', 'bool', 'color', 'vec2', 'vec3', 'vec4'])
 const UNIFORM_KEYS = new Set(['key', 'label', 'type', 'value', 'min', 'max', 'step'])
 const SHADER_KEYS = new Set(['id', 'name', 'version', 'language', 'entryPoint', 'source', 'uniforms'])
@@ -146,7 +151,8 @@ export function shaderSourceError(source: unknown, entryPoint = SHADER_ENTRY_DEF
   if (/[^\u0009\u000a\u000d\u0020-\u007e\u0080-\uffff]/.test(stripped)) return '着色器源码包含不允许的字符'
   if (!balancedDelimiters(stripped)) return '着色器源码括号不匹配'
   for (const [pattern, reason] of FORBIDDEN_WGSL) if (pattern.test(stripped)) return `着色器源码不被允许：${reason}`
-  if (typeof entryPoint !== 'string' || !WGSL_IDENTIFIER.test(entryPoint) || RESERVED_IDENTIFIERS.has(entryPoint))
+  if (typeof entryPoint !== 'string' || !WGSL_IDENTIFIER.test(entryPoint) ||
+      RESERVED_IDENTIFIERS.has(entryPoint) || KEYWORDS.has(entryPoint))
     return '着色器入口名称无效'
   const fragments = [...stripped.matchAll(/@\s*fragment\s+fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/g)]
   if (fragments.length !== 1) return '着色器源码必须且只能定义一个 @fragment 函数'
@@ -208,22 +214,25 @@ export function shaderUniformError(uniform: unknown, index: number): string | un
     if ((min !== undefined && (u.value as number) < min) || (max !== undefined && (u.value as number) > max))
       return `着色器参数 ${u.key} 超出范围`
   } else if (type === 'bool') {
+    if (u.min !== undefined || u.max !== undefined || u.step !== undefined) return `着色器参数 ${u.key} 不支持 min/max/step`
     if (typeof u.value !== 'boolean') return `着色器参数 ${u.key} 需要布尔值`
   } else if (type === 'color') {
+    if (u.min !== undefined || u.max !== undefined || u.step !== undefined) return `着色器参数 ${u.key} 不支持 min/max/step`
     if (typeof u.value !== 'string' || !HEX_COLOR.test(u.value)) return `着色器参数 ${u.key} 需要十六进制颜色`
   } else {
+    if (u.min !== undefined || u.max !== undefined || u.step !== undefined) return `着色器参数 ${u.key} 不支持 min/max/step`
     const size = VECTOR_SIZE[type as 'vec2' | 'vec3' | 'vec4']
-    if (!Array.isArray(u.value) || u.value.length !== size || !u.value.every(uniformNumber))
+    if (!Array.isArray(u.value) || u.value.length !== size) {
       return `着色器参数 ${u.key} 需要 ${size} 个有限数值`
+    }
+    for (let i = 0; i < size; i++) {
+      if (!Object.hasOwn(u.value, i) || !uniformNumber(u.value[i])) {
+        return `着色器参数 ${u.key} 需要 ${size} 个有限数值`
+      }
+    }
   }
   return undefined
 }
-
-// WGSL reserved words that are also easy to collide with with helpers/types.
-const KEYWORDS = new Set([
-  'array', 'bool', 'f16', 'f32', 'i32', 'u32', 'vec2', 'vec3', 'vec4', 'mat2x2', 'mat3x3', 'mat4x4',
-  'fn', 'var', 'let', 'const', 'return', 'if', 'else', 'switch', 'case', 'default', 'struct', 'futureox',
-])
 
 export function shaderUniforms(shader: ShaderDefinition): readonly ShaderUniform[] {
   return Array.isArray(shader.uniforms) ? shader.uniforms : []
@@ -241,7 +250,8 @@ export function shaderError(value: unknown): string | undefined {
       s.version.length > SHADER_MAX_VERSION_CHARS || !wellFormed(s.version) || /[\u0000-\u001f\u007f]/.test(s.version)))
     return '着色器版本无效'
   if (s.language !== 'wgsl') return '仅支持 wgsl 着色器语言'
-  if (s.entryPoint !== undefined && (typeof s.entryPoint !== 'string' || !WGSL_IDENTIFIER.test(s.entryPoint)))
+  if (s.entryPoint !== undefined && (typeof s.entryPoint !== 'string' || !WGSL_IDENTIFIER.test(s.entryPoint) ||
+      RESERVED_IDENTIFIERS.has(s.entryPoint) || KEYWORDS.has(s.entryPoint)))
     return '着色器入口名称无效'
   const entry = typeof s.entryPoint === 'string' ? s.entryPoint : SHADER_ENTRY_DEFAULT
   const sourceProblem = shaderSourceError(s.source, entry)
@@ -310,17 +320,23 @@ export function packShaderUniforms(shader: ShaderDefinition, resolution: [number
   data[0] = Number.isFinite(resolution[0]) ? Math.max(1, Math.min(8192, resolution[0])) : 1
   data[1] = Number.isFinite(resolution[1]) ? Math.max(1, Math.min(8192, resolution[1])) : 1
   data[2] = Number.isFinite(time) ? Math.max(0, Math.min(3600, time)) : 0
+  const safeNumber = (value: unknown): number => {
+    const num = Number(value)
+    return Number.isFinite(num) ? Math.max(-SHADER_MAX_NUMBER, Math.min(SHADER_MAX_NUMBER, num)) : 0
+  }
   const uniforms = shaderUniforms(shader)
   for (let i = 0; i < uniforms.length && i < SHADER_MAX_UNIFORMS; i++) {
     const u = uniforms[i], at = 4 + i * 4
-    if (u.type === 'float') data[at] = Number(u.value)
-    else if (u.type === 'int') data[at] = Number(u.value)
+    if (u.type === 'float') data[at] = safeNumber(u.value)
+    else if (u.type === 'int') data[at] = Math.trunc(safeNumber(u.value))
     else if (u.type === 'bool') data[at] = u.value === true ? 1 : 0
     else if (u.type === 'color') {
       const [r, g, b, a] = hexToRgba(String(u.value))
       data[at] = r; data[at + 1] = g; data[at + 2] = b; data[at + 3] = a
     } else if (Array.isArray(u.value)) {
-      for (let c = 0; c < u.value.length && c < 4; c++) data[at + c] = Number(u.value[c]) || 0
+      for (let c = 0; c < u.value.length && c < 4; c++) {
+        data[at + c] = Object.hasOwn(u.value, c) ? safeNumber(u.value[c]) : 0
+      }
     }
   }
   return data

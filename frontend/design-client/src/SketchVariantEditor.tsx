@@ -6,12 +6,15 @@ import type { Editor } from './engine'
 import type { DesignNode, DesignDocument } from './model'
 import { useInterfacePreferences } from './interface-preference'
 import { commitPendingEdits } from './pending-edits'
-import { modalKeyDown, useBackdropRelease, useModalOwnership } from './modal-keyboard'
+import { modalKeyDown, useBackdropRelease, useModalEscape, useModalOwnership } from './modal-keyboard'
 import { canEditVariantSet, readVariantDraft, variantIssues, commitVariantDraft, unusedVariantEntries, newProperty, newValue, editVariantProperty, type VariantDraft } from './sketch-variant-draft'
 import './sketch-variants.css'
 
+const isEnglishLocale = (locale: string | undefined) =>
+  typeof locale === 'string' && /^en(?:[-_]|$)/i.test(locale.trim())
+
 export function SketchVariantEditor({editor,owner}:{editor:Editor;owner:DesignNode}) {
-  const en = useInterfacePreferences().locale === 'en'
+  const en = isEnglishLocale(useInterfacePreferences().locale)
   const [opened,setOpened] = useState<{draft:VariantDraft; base:DesignDocument}|null>(null)
   const readOnly = useEditorReadOnly(editor)
   const editable = useSyncExternalStore(editor.subscribe, () => canEditVariantSet(editor, owner.id)) && !readOnly
@@ -46,11 +49,14 @@ export function EditVariants({editor,base,setId,draft,close,focusCell}:{
   editor:Editor;base:DesignDocument;setId:string;draft:VariantDraft;close:()=>void;focusCell?:[string,number]
 }) {
   const readOnly = useEditorReadOnly(editor)
+  const busy = useSyncExternalStore(editor.subscribe, () => editor.state.busy || editor.interactionActive)
+  const canEdit = useSyncExternalStore(editor.subscribe, () => canEditVariantSet(editor, setId))
   const panel = useRef<HTMLElement>(null), first = useRef<HTMLInputElement>(null)
   const [rows, setRows] = useState(draft.rows)
   const [error, setError] = useState('')
   const { locale } = useInterfacePreferences()
-  const label = (zh:string,en:string) => locale === 'en' ? en : zh
+  const en = isEnglishLocale(locale)
+  const label = (zh: string, text: string) => (en ? text : zh)
   const [properties,setProperties] = useState(draft.properties)
   const [needsProperty,setNeedsProperty] = useState(!!draft.needsProperty)
   const [newName,setNewName] = useState(label('属性 1','Property 1'))
@@ -59,6 +65,7 @@ export function EditVariants({editor,base,setId,draft,close,focusCell}:{
   const {unusedProperties,unusedValues} = unusedVariantEntries({properties,rows})
   const unused = new Set(unusedValues)
   useModalOwnership(panel,first)
+  useModalEscape(true, close)
   const backdrop = useBackdropRelease(close)
   const title = label('编辑变体','Edit variants')
   return createPortal(<div className="modal-backdrop" {...backdrop} onClick={event=>event.stopPropagation()} onDoubleClick={event=>event.stopPropagation()}>
@@ -129,7 +136,7 @@ export function EditVariants({editor,base,setId,draft,close,focusCell}:{
       {error && <p role="alert">{error}</p>}
       <div className="remote-actions">
         <button type="button" onClick={close}>{label('取消','Cancel')}</button>
-        <button type="button" className="primary" disabled={readOnly || !canEditVariantSet(editor, setId) || needsProperty || issues.some(Boolean)} onClick={() => {
+        <button type="button" className="primary" disabled={readOnly || busy || !canEdit || needsProperty || issues.some(Boolean)} onClick={() => {
           if (commitVariantDraft(editor,setId,base,{properties,rows})) close()
           else setError(label('图层已锁定或文档已经更改，请检查后重试。','A layer is locked or the document changed. Check the set and try again.'))
         }}>{label('应用','Apply')}</button>

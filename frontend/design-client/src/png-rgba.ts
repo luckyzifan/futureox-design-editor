@@ -1,9 +1,11 @@
 /** Pure-TS PNG RGBA codec & exact pixel helpers (no Node/Electron imports). */
-import { unzlibSync, zlibSync } from 'fflate'
+import { Unzlib, zlibSync } from 'fflate'
 import { crc32 } from './shared/checksums'
 import { base64ToBytes, bytesToBase64 } from './shared/encoding'
 
 const PNG_SIG = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
+const MAX_PNG_PIXELS = 16_777_216
+const UNZLIB_SLICE_BYTES = 65_536
 
 function readU32BE(bytes: Uint8Array, offset: number): number {
   return ((bytes[offset] << 24) | (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3]) >>> 0
@@ -41,7 +43,11 @@ export function decodePngBytes(bytes: Uint8Array): DecodedRgba | null {
   let height = 0
   let bitDepth = 0
   let colorType = 0
-  let interlace = 0
+  let compression = -1
+  let filterMethod = -1
+  let interlace = -1
+  let seenIhdr = false
+  let seenIend = false
   let palette: Uint8Array | null = null
   let trns: Uint8Array | null = null
   const idatChunks: Uint8Array[] = []
@@ -49,55 +55,87 @@ export function decodePngBytes(bytes: Uint8Array): DecodedRgba | null {
   let pos = 8
   while (pos + 12 <= bytes.length) {
     const len = readU32BE(bytes, pos)
-    const type = String.fromCharCode(bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7])
     const dataStart = pos + 8
     const dataEnd = dataStart + len
-    if (dataEnd + 4 > bytes.length) return null
+    if (len > 0x7fffffff || dataEnd + 4 > bytes.length) return null
+    const expectedCrc = readU32BE(bytes, dataEnd)
+    if (crc32(bytes.subarray(pos + 4, dataEnd)) !== expectedCrc) return null
+    const type = String.fromCharCode(bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7])
     const chunk = bytes.subarray(dataStart, dataEnd)
     if (type === 'IHDR') {
-      if (len < 13) return null
+      if (pos !== 8 || seenIhdr || len !== 13) return null
+      seenIhdr = true
       width = readU32BE(chunk, 0)
       height = readU32BE(chunk, 4)
       bitDepth = chunk[8]
       colorType = chunk[9]
+      compression = chunk[10]
+      filterMethod = chunk[11]
       interlace = chunk[12]
     } else if (type === 'PLTE') {
+      if (!seenIhdr || len === 0 || len % 3 !== 0 || len > 768) return null
       palette = chunk
     } else if (type === 'tRNS') {
+      if (!seenIhdr) return null
       trns = chunk
     } else if (type === 'IDAT') {
+      if (!seenIhdr) return null
       idatChunks.push(chunk)
     } else if (type === 'IEND') {
+      if (!seenIhdr || len !== 0) return null
+      seenIend = true
       break
     }
     pos = dataEnd + 4
   }
 
-  if (!width || !height || width * height > 16_777_216 || bitDepth !== 8 || interlace !== 0 || !idatChunks.length) {
+  if (
+    !seenIhdr || !seenIend ||
+    !width || !height || width > 0x7fffffff || height > 0x7fffffff || width * height > MAX_PNG_PIXELS ||
+    bitDepth !== 8 || compression !== 0 || filterMethod !== 0 || interlace !== 0 || !idatChunks.length
+  ) {
     return null
   }
 
   const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 4 ? 2 : (colorType === 0 || colorType === 3) ? 1 : 0
   if (!bpp) return null
+  if (colorType === 3 && !palette) return null
 
-  const totalIdat = idatChunks.reduce((sum, c) => sum + c.length, 0)
-  const compressed = new Uint8Array(totalIdat)
-  let offset = 0
-  for (const c of idatChunks) {
-    compressed.set(c, offset)
-    offset += c.length
-  }
-
-  let raw: Uint8Array
+  const stride = width * bpp
+  const expectedRawBytes = height * (stride + 1)
+  const raw = new Uint8Array(expectedRawBytes)
+  let rawOffset = 0
+  let overflow = false
+  let completed = false
   try {
-    raw = unzlibSync(compressed)
-  } catch {
+    const inflater = new Unzlib((chunk, final) => {
+      if (overflow) return
+      if (rawOffset + chunk.length > expectedRawBytes) {
+        overflow = true
+        throw new Error('PNG decompressed payload exceeds expected size')
+      }
+      raw.set(chunk, rawOffset)
+      rawOffset += chunk.length
+      if (final) completed = true
+    })
+    for (let i = 0; i < idatChunks.length; i++) {
+      const idat = idatChunks[i]
+      const isLastIdat = i === idatChunks.length - 1
+      if (idat.length === 0) {
+        inflater.push(idat, isLastIdat)
+        continue
+      }
+      for (let off = 0; off < idat.length; off += UNZLIB_SLICE_BYTES) {
+        const end = Math.min(idat.length, off + UNZLIB_SLICE_BYTES)
+        inflater.push(idat.subarray(off, end), isLastIdat && end === idat.length)
+      }
+    }
+  } catch (error) {
+    void error
     return null
   }
 
-  const stride = width * bpp
-  if (raw.length < height * (stride + 1)) return null
-  if (colorType === 3 && !palette) return null
+  if (overflow || !completed || rawOffset !== expectedRawBytes) return null
 
   const rgba = new Uint8Array(width * height * 4)
   if (colorType === 6) {
@@ -232,13 +270,15 @@ export function decodePngBytes(bytes: Uint8Array): DecodedRgba | null {
       }
     } else {
       if (!palette) return null
+      const paletteEntries = Math.floor(palette.length / 3)
       for (let x = 0; x < width; x++) {
         const idx = curr[x]
+        if (idx >= paletteEntries) return null
         const pi = idx * 3
         const di = rowOut + x * 4
-        rgba[di] = palette[pi] ?? 0
-        rgba[di + 1] = palette[pi + 1] ?? 0
-        rgba[di + 2] = palette[pi + 2] ?? 0
+        rgba[di] = palette[pi]
+        rgba[di + 1] = palette[pi + 1]
+        rgba[di + 2] = palette[pi + 2]
         rgba[di + 3] = trns && idx < trns.length ? trns[idx] : 255
       }
     }
@@ -264,6 +304,13 @@ function makePngChunk(type: string, data: Uint8Array): Uint8Array {
 
 /** Exact lossless 8-bit RGBA PNG encoder. */
 export function encodePngBytes(width: number, height: number, rgba: Uint8Array): Uint8Array {
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0 || width * height > MAX_PNG_PIXELS) {
+    throw new RangeError(`Invalid PNG dimensions: ${width}x${height}`)
+  }
+  const expectedBytes = width * height * 4
+  if (!(rgba instanceof Uint8Array) || rgba.length !== expectedBytes) {
+    throw new RangeError(`Invalid RGBA buffer length: expected ${expectedBytes}, got ${rgba?.length ?? 0}`)
+  }
   const stride = width * 4
   const scanlines = new Uint8Array(height * (stride + 1))
   for (let y = 0; y < height; y++) {
@@ -364,6 +411,16 @@ export function trimRgbaTransparency(width: number, height: number, rgba: Uint8A
 
 /** Exact premultiplied-alpha area-box downsampler (avoids dark fringing around transparent edges). */
 export function downsampleRgba(rgba: Uint8Array, srcW: number, srcH: number, dstW: number, dstH: number): Uint8Array {
+  if (!Number.isInteger(srcW) || !Number.isInteger(srcH) || srcW <= 0 || srcH <= 0 || srcW * srcH > MAX_PNG_PIXELS) {
+    throw new RangeError(`Invalid source RGBA dimensions: ${srcW}x${srcH}`)
+  }
+  if (!Number.isInteger(dstW) || !Number.isInteger(dstH) || dstW <= 0 || dstH <= 0 || dstW * dstH > MAX_PNG_PIXELS) {
+    throw new RangeError(`Invalid target RGBA dimensions: ${dstW}x${dstH}`)
+  }
+  const expectedBytes = srcW * srcH * 4
+  if (!(rgba instanceof Uint8Array) || rgba.length !== expectedBytes) {
+    throw new RangeError(`Invalid source RGBA buffer length: expected ${expectedBytes}, got ${rgba?.length ?? 0}`)
+  }
   const out = new Uint8Array(dstW * dstH * 4)
   const scaleX = srcW / dstW
   const scaleY = srcH / dstH
