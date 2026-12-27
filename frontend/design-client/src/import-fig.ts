@@ -933,14 +933,14 @@ export function mapFigBlurEffect(
   kind: string,
   size: [number, number] | undefined,
   note?: (message: string) => void,
-): { radius?: number; gradientBlur?: Effect['gradientBlur'] } {
+): { radius?: number; gaussianBlur?: boolean; gradientBlur?: Effect['gradientBlur'] } {
   if (kind !== 'background-blur' && kind !== 'blur') return {}
   const decision = JSON.parse(fig_progressive_background_json(
     JSON.stringify(effectRecord),
     size && Number.isFinite(size[0]) ? size[0] : Number.NaN,
     size && Number.isFinite(size[1]) ? size[1] : Number.NaN,
     kind,
-  )) as { radius?: number; gradientBlur?: Effect['gradientBlur']; note?: string }
+  )) as { radius?: number; gaussianBlur?: boolean; gradientBlur?: Effect['gradientBlur']; note?: string }
   if (decision.note) note?.(decision.note)
   return decision
 }
@@ -1642,7 +1642,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     return [{
       // The native archive carries the authored blur kind separately.
       // Keep foreign effects and FIG progressive blur on their normal path.
-      ...effect(kind === 'blur' && x.futureoxEffectKind === 'gaussian-blur' && !progressive?.gradientBlur
+      ...effect(progressive?.gaussianBlur
         ? 'gaussian-blur' : kind),
       color: rgb(x.color, colorSpace),
       opacity: clampedEffectOpacity,

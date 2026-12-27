@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest'
 import { emptySystem } from './design-system'
+import { preserveFigLabelBoxes } from './fig-label-boxes'
 import { figFontCopy } from './fig-font-copy'
 import { export_fig_json, fig_boolean_outline_key_json } from './generated/design-kernel/design_kernel'
 import { decodeFig, importFig, retainFigTextBoxes } from './import-fig'
@@ -119,4 +120,59 @@ test.each([false, true])('a verified boolean outline survives reopening and expi
   const changed = decodeFig(export_fig_json(JSON.stringify(first))).data.nodeChanges.find((r: { type: string }) => r.type === 'BOOLEAN_OPERATION')
   expect(changed.fillGeometry).toBeUndefined()
   expect(changed.futureoxBooleanStrokeOperands).toBeUndefined()
+})
+
+test('fixed-copy substitution protects editable single-line boxes without changing the hug option', async () => {
+  const { d, n } = label('DINPro-Medium')
+  n.text = '1234'
+  n.width = 48
+  n.height = 27
+  n.textStyle = { ...defaultTextStyle(), ...n.textStyle, align: 'end', letterSpacing: 2 }
+  const before = JSON.stringify(d)
+  const copy = figFontCopy(d)
+  if (!copy) throw Error('No font substitutions offered')
+  expect(copy.labels.size).toBe(1)
+  const controller = new AbortController()
+  const fixed = await preserveFigLabelBoxes(copy.document, copy.labels, controller.signal)
+  const result = fixed.nodes[n.id]
+  expect(result).toMatchObject({ text: '1234', width: 48, height: 27, transform: n.transform,
+    sizing: { width: 'fixed', height: 'fixed' }, textStyle: { align: 'end', letterSpacing: 0 } })
+  expect(result.fontSize).toBeLessThan(n.fontSize)
+  expect(result.textRuns?.[0].fontSize).toEqual(result.fontSize)
+  expect(copy.document.nodes[n.id].sizing?.width).toBe('hug')
+  expect(JSON.stringify(d)).toEqual(before)
+  const bytes = export_fig_json(JSON.stringify(fixed))
+  const text = decodeFig(bytes).data.nodeChanges.find((r: { type: string }) => r.type === 'TEXT')
+  expect(text).toMatchObject({ textAutoResize: 'NONE', textAlignHorizontal: 'RIGHT', size: { x: 48, y: 27 } })
+  controller.abort()
+  await expect(preserveFigLabelBoxes(copy.document, copy.labels, controller.signal)).rejects.toThrow()
+})
+
+test('multiline labels and ranges with their own metrics retain their sizing', () => {
+  const { d, n } = label('DINPro-Medium')
+  n.text = '1\n23'
+  expect(figFontCopy(d)?.labels.size).toBe(0)
+  n.text = '1234'
+  n.textRuns = [{ start: 0, end: 4, fontSize: 18 }]
+  expect(figFontCopy(d)?.labels.size).toBe(0)
+})
+
+test('a single word can shrink in a short fixed caption without changing a paragraph', async () => {
+  const { d, n } = label('DINPro-Medium')
+  delete n.sizing
+  n.text = 'TEST'
+  n.width = 48
+  n.height = 20
+  n.textStyle = { ...defaultTextStyle(), ...n.textStyle, wrap: true, verticalAlign: 'center' }
+  const copy = figFontCopy(d)!
+  expect(copy.labels.size).toBe(1)
+  const fixed = await preserveFigLabelBoxes(copy.document, copy.labels, new AbortController().signal)
+  expect(fixed.nodes[n.id].fontSize).toBeLessThan(n.fontSize)
+  expect(fixed.nodes[n.id].sizing).toBeUndefined()
+  expect(fixed.nodes[n.id]).toMatchObject({ width: 48, height: 20, transform: n.transform })
+  n.width = 100
+  const wide = figFontCopy(d)!
+  expect((await preserveFigLabelBoxes(wide.document, wide.labels, new AbortController().signal)).nodes[n.id]).toBe(n)
+  n.height = 60
+  expect(figFontCopy(d)?.labels.size).toBe(0)
 })
