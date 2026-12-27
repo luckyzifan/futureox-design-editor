@@ -3,7 +3,7 @@
   "fileLines": {
     "design-studio/crates/design-desktop-backend/src/large_document.rs": 4133,
     "design-studio/crates/design-gpu/src/compositor.rs": 3260,
-    "design-studio/crates/design-gpu/src/device.rs": 4056,
+    "design-studio/crates/design-gpu/src/device.rs": 4007,
     "design-studio/crates/design-kernel/src/dirty_region.rs": 3238,
     "design-studio/crates/design-kernel/src/fig.rs": 3881,
     "design-studio/crates/design-kernel/src/fig/components.rs": 3936,

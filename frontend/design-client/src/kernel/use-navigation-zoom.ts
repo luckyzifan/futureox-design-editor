@@ -74,9 +74,11 @@ export function useNavigationZoom(view: CanvasCamera, identity: string, enabled:
       const hz = paced || early ? currentTileSchedulePolicy().displayFrequencyHz : undefined
       const now = performance.now()
       const ended = adaptiveQuiet && !pointerHeld && releasedWheelZoom(view) ? current.finishWheel(view, now) : undefined
-      const windowsOnAc = !ended && paced && adaptiveQuiet === true && !includeTranslation &&
-        hz !== undefined && hz >= 120 && desktopBridge()?.platform === 'win32' && currentPowerSnapshot().state === 'ac'
-      publish(ended ?? current.frame(now, paced ? hz : undefined, early ? hz : undefined, windowsOnAc))
+      const host = !ended && paced && adaptiveQuiet === true && !includeTranslation &&
+        hz !== undefined && hz >= 120 ? desktopBridge() : undefined
+      const windowsOnAc = host?.platform === 'win32' && currentPowerSnapshot().state === 'ac'
+      const discrete = windowsOnAc && host?.renderPolicy?.gpuAdapterPreference === 'discrete'
+      publish(ended ?? current.frame(now, paced ? hz : undefined, early ? hz : undefined, windowsOnAc, discrete))
       if (current.active) handle = requestAnimationFrame(tick)
     }
     if (enabled && current.active) handle = requestAnimationFrame(tick)

@@ -5,6 +5,7 @@ use futureox_design_kernel::{
 };
 use serde::Serialize;
 mod compile_journal;
+mod area_variants;
 use compile_journal::{PipelineCompileJournal, pipeline_cache_filename};
 use std::{
     borrow::Cow,
@@ -99,6 +100,8 @@ pub struct NativeGpu {
     byte_exact_layout: Option<wgpu::PipelineLayout>,
     area: OnceCell<wgpu::RenderPipeline>,
     byte_area: OnceCell<wgpu::RenderPipeline>,
+    #[cfg(windows)]
+    byte_masks: area_variants::ByteMasks,
     /// Four-plane MRT area mask pipeline (`areaPlanesFragment`), lazily compiled.
     area_planes: OnceCell<wgpu::RenderPipeline>,
     /// Analytic interval module and layout for lazy area / area-planes compilation.
@@ -593,7 +596,7 @@ impl NativeGpu {
             required_features |= wgpu::Features::PIPELINE_CACHE;
         }
         #[cfg(windows)]
-        let mut dx12_artifacts = pso_cache::Dx12Artifacts::open(cache_factory, &info, shader_compiler, adapter_features);
+        let dx12_artifacts = pso_cache::Dx12Artifacts::open(cache_factory, &info, shader_compiler, adapter_features);
         #[cfg(windows)]
         if dx12_artifacts.is_some() {
             required_features |= wgpu::Features::PASSTHROUGH_SHADERS;
@@ -711,10 +714,6 @@ impl NativeGpu {
             label: Some("Analytic interval coverage"),
             source: wgpu::ShaderSource::Wgsl(area_source.as_str().into()),
         });
-        #[cfg(windows)]
-        if let Some(cache) = &mut dx12_artifacts {
-            cache.area = area_source;
-        }
         let buffer_entry = |binding, ty, size, visibility| wgpu::BindGroupLayoutEntry {
             binding,
             visibility,
@@ -1026,6 +1025,8 @@ impl NativeGpu {
             byte_exact_layout,
             area,
             byte_area,
+            #[cfg(windows)]
+            byte_masks: area_variants::ByteMasks::new(lazy_dx12.then_some(area_source)),
             area_planes,
             area_module: area_stage,
             compose,
@@ -1226,65 +1227,12 @@ impl NativeGpu {
         Ok(slot.get_or_init(|| pipeline))
     }
 
-    fn area_pipeline(&self, floating: bool) -> Result<&wgpu::RenderPipeline, String> {
-        let slot = if floating {
-            &self.area
-        } else {
-            &self.byte_area
-        };
-        if let Some(pipeline) = slot.get() {
-            return Ok(pipeline);
-        }
-        let (module, layout) = &self.area_module;
-        let started = self.begin_lazy_compile()?;
-        let pipeline = vector_pipeline_stages(
-            &self.device,
-            module,
-            self.area_fragment(false).as_ref(),
-            layout,
-            VectorPipelineOptions {
-                solid: false,
-                over: false,
-                format: if floating {
-                    wgpu::TextureFormat::Rgba32Float
-                } else {
-                    wgpu::TextureFormat::Rgba8Unorm
-                },
-                area: true,
-                exact_mode: None,
-                cache: self.pso_handle(),
-            },
-        );
-        self.finish_lazy_compile(if floating { "area_float" } else { "area_byte" }, started);
-        self.check_errors()?;
-        Ok(slot.get_or_init(|| pipeline))
-    }
-
-    fn area_planes_pipeline(&self) -> Result<&wgpu::RenderPipeline, String> {
-        if let Some(pipeline) = self.area_planes.get() {
-            return Ok(pipeline);
-        }
-        let (module, layout) = &self.area_module;
-        let started = self.begin_lazy_compile()?;
-        let pipeline = create_planes_entry(
-            &self.device,
-            (module, self.area_fragment(true).as_ref()),
-            layout,
-            "areaQuad",
-            "areaPlanesFragment",
-            false,
-            None,
-            self.pso_handle(),
-        );
-        self.finish_lazy_compile("area_planes_byte", started);
-        self.check_errors()?;
-        Ok(self.area_planes.get_or_init(|| pipeline))
-    }
-
     /// Install a shared ledger (typically `Engine::gpu_memory_ledger()`).
     /// Transfer any existing resident image allocation to the new owner.
     /// The mutable borrow prevents a live Frame from straddling this swap.
     pub fn set_memory_ledger(&mut self, ledger: GpuMemoryLedger) {
+        #[cfg(all(windows, feature = "cuda-preview", target_arch = "x86_64"))]
+        self.residency.release_preview(&self.ledger);
         let bytes = self.image_texture_bytes.get();
         if bytes > 0 {
             self.ledger.free(GpuMemoryCategory::Texture, bytes);
@@ -1296,6 +1244,8 @@ impl NativeGpu {
     /// images and GPU images share this lifetime boundary; evicting only GPU
     /// textures otherwise leaves obsolete CPU images consuming decode budget.
     pub fn clear_image_cache(&mut self) {
+        #[cfg(all(windows, feature = "cuda-preview", target_arch = "x86_64"))]
+        self.residency.release_preview(&self.ledger);
         let bytes = self.image_texture_bytes.replace(0);
         self.image_textures.get_mut().clear();
         self.texture_pool.get_mut().clear();
@@ -1698,6 +1648,8 @@ impl NativeGpu {
 
 impl Drop for NativeGpu {
     fn drop(&mut self) {
+        #[cfg(all(windows, feature = "cuda-preview", target_arch = "x86_64"))]
+        self.residency.release_preview(&self.ledger);
         // Destructor-side ledger hook for device-resident images: they are
         // freed only here or by the Frame::new eviction path, so device drop
         // must clear their texture bytes or the ledger leaks live state.
@@ -2786,7 +2738,7 @@ impl<'a> Frame<'a> {
             return Err("GPU command work budget exceeded".into());
         }
         let pipeline = if u[16] == 31. && u[40] == 0. {
-            self.gpu.area_pipeline(self.floating)?
+            self.gpu.area_pipeline(self.floating, self.byte_mask_kind(u[36]))?
         } else if self.floating && u[16] == 22. {
             self.gpu.float_filter_pipeline()?
         } else if self.floating {
@@ -3115,7 +3067,7 @@ impl<'a> Frame<'a> {
             self.acquire(rect)?,
             self.acquire(rect)?,
         ];
-        let pipeline = self.gpu.area_planes_pipeline()?;
+        let pipeline = self.gpu.area_planes_pipeline(self.byte_mask_kind(first as f32))?;
         let mut u = parameters(rect, &[]);
         u[16] = 31.;
         u[36] = first as f32;
@@ -3437,7 +3389,7 @@ impl<'a> Frame<'a> {
         let floating = self.textures[output.id].floating;
         #[cfg(windows)]
         if floating {
-            return self.read_rows(output, output.rect);
+            return self.read_rows::<f32>(output, output.rect);
         }
         let bytes = self.read_surface_rect(output, output.rect)?;
         Ok(if floating {
@@ -3453,9 +3405,9 @@ impl<'a> Frame<'a> {
     /// The rectangle is clipped to the surface; reading is bounded by the
     /// texture's real allocation, never by assumptions about its origin.
     pub fn read_surface_rect(&mut self, output: Surface, region: Rect) -> Result<Vec<u8>, String> {
-        self.read_rows(output, region)
+        self.read_rows::<u8>(output, region)
     }
-    fn read_rows<T: readback_rows::Channel>(&mut self, output: Surface, region: Rect) -> Result<Vec<T>, String> {
+    fn read_rows<T: readback_rows::Channel>(&mut self, output: Surface, region: Rect) -> Result<Vec<T::Output>, String> {
         self.flush_all_pending();
         let region = region.intersect(output.rect);
         if region.empty() {
@@ -3479,11 +3431,11 @@ impl<'a> Frame<'a> {
         let staging_bytes = u64::from(stride) * u64::from(band_rows);
         let row_bytes = width as usize * bpp as usize;
         let mut rgba = Vec::new();
-        rgba.try_reserve_exact(row_bytes / std::mem::size_of::<T>() * height as usize)
+        rgba.try_reserve_exact(row_bytes / T::SOURCE_BYTES * height as usize)
             .map_err(|_| "Cannot allocate GPU readback output".to_owned())?;
         if self.gpu.pipelined_readback && (!cfg!(windows) || height > band_rows) {
             let readback_started = Instant::now();
-            self.read_bands_pipelined(
+            self.read_bands_pipelined::<T>(
                 output,
                 width,
                 height,
@@ -3609,7 +3561,7 @@ impl<'a> Frame<'a> {
         band_rows: u32,
         staging_bytes: u64,
         row_bytes: usize,
-        rgba: &mut Vec<T>,
+        rgba: &mut Vec<T::Output>,
     ) -> Result<(), String> {
         // Both staging allocations are charged; each RAII guard frees its bytes
         // on every return path and recycles unmapped buffers to the pool.
@@ -3689,7 +3641,7 @@ impl<'a> Frame<'a> {
                     let _ = tx.send(result);
                 });
             if let Some((prev_slot, prev_submission, prev_rx, prev_bytes)) = inflight.take() {
-                self.consume_band(
+                self.consume_band::<T>(
                     &buffers[prev_slot],
                     prev_submission,
                     prev_rx,
@@ -3705,7 +3657,7 @@ impl<'a> Frame<'a> {
             row_offset += rows;
         }
         if let Some((prev_slot, prev_submission, prev_rx, prev_bytes)) = inflight.take() {
-            self.consume_band(
+            self.consume_band::<T>(
                 &buffers[prev_slot],
                 prev_submission,
                 prev_rx,
@@ -3730,7 +3682,7 @@ impl<'a> Frame<'a> {
         row_bytes: usize,
         stride: u32,
         deadline: Instant,
-        rgba: &mut Vec<T>,
+        rgba: &mut Vec<T::Output>,
     ) -> Result<(), String> {
         let buffer = staging.buffer();
         let window = || deadline.saturating_duration_since(Instant::now());
@@ -3910,11 +3862,10 @@ impl<'a> Frame<'a> {
     ) -> Result<RenderedFrame, String> {
         let region = Rect::new(output.rect.x, output.rect.y, width, height);
         #[cfg(windows)]
-        let managed = self.color.filter(|_| self.floating && !straight_bytes && self.textures[output.id].floating)
-            .map(|settings| readback_rows::managed(self.read_rows(output, region)?, settings)).transpose()?;
+        let direct = self.windows_readback(output, region, straight_bytes)?;
         #[cfg(not(windows))]
-        let managed = None;
-        let (rgba, linear) = if let Some(frame) = managed {
+        let direct = None;
+        let (rgba, linear) = if let Some(frame) = direct {
             frame
         } else {
             let rgba = self.read_surface_rect(output, region)?;

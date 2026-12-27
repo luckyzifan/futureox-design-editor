@@ -51,7 +51,7 @@ pub(super) struct Sources {
     pub byte: Cow<'static, str>,
 }
 
-// Overlap cold FXC programs for the same material. On a scalar backdrop
+// Overlap required cold programs for the same material. On a scalar backdrop
 // with at least three logical CPUs the calling thread builds the filter
 // while the two paint workers compile. Never publish before both join.
 impl super::Frame<'_> {
@@ -64,10 +64,28 @@ impl super::Frame<'_> {
             FLOAT_PAINT_OPTIONS, FloatPaintPipelines, VectorPipelineOptions, vector_pipeline_stages,
         };
         let gpu = self.gpu;
+        #[cfg(windows)]
+        // Dynamic DXC in the sidecar creates a private compiler per stage.
+        // Overlap only the two necessary stages on a discrete NVIDIA device.
+        // Leave UMA, the shared wgpu DXC compiler and explicit budgets serial.
+        let parallel = match gpu.description.shader_compiler.as_deref() {
+            Some("fxc") => true,
+            None => gpu.residency.nvidia_discrete,
+            Some("dynamic-dxc") => {
+                gpu.residency.nvidia_discrete
+                    && gpu.dx12_artifacts.is_some()
+                    && !gpu.ledger.needs_free()
+                    && gpu.texture_pool_limit() > 0
+                    && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4)
+            }
+            _ => false,
+        };
+        #[cfg(not(windows))]
+        let parallel = false;
         if !cfg!(windows)
             || !self.floating
             || gpu.compile_budget.is_some()
-            || gpu.description.shader_compiler.as_deref() != Some("fxc")
+            || !parallel
         {
             return Ok(());
         }
@@ -115,17 +133,18 @@ impl super::Frame<'_> {
                 },
             ))
         };
-        let filter = scalar_filter.is_some()
+        let filter = gpu.description.shader_compiler.as_deref() == Some("fxc")
+            && scalar_filter.is_some()
             && gpu.float_filter.get().is_none()
             && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 3);
         let start = gpu.begin_lazy_compile()?;
         let (a, b, c, pending) = std::thread::scope(|scope| -> Result<_, String> {
             let task = std::thread::Builder::new()
-                .name("fxc-texture".into())
+                .name("win-texture".into())
                 .spawn_scoped(scope, || compile(8, EXACT_TEXTURE_NORMAL));
             let optical = filter.then(|| {
                 std::thread::Builder::new()
-                    .name("fxc-glass".into())
+                    .name("win-glass".into())
                     .spawn_scoped(scope, || compile(34, EXACT_ANALYTIC_GLASS))
             });
             let c = filter.then(|| gpu.build_float_filter());
@@ -154,11 +173,11 @@ impl super::Frame<'_> {
                 }
             }
             let a = match optical {
-                Some(Ok(task)) => task.join().map_err(|_| "FXC glass compiler stopped")?,
+                Some(Ok(task)) => task.join().map_err(|_| "Windows glass compiler stopped")?,
                 _ => compile(34, EXACT_ANALYTIC_GLASS),
             };
             let b = match task {
-                Ok(task) => task.join().map_err(|_| "FXC texture compiler stopped")?,
+                Ok(task) => task.join().map_err(|_| "Windows texture compiler stopped")?,
                 Err(_) => compile(8, EXACT_TEXTURE_NORMAL),
             };
             Ok((a?, b?, c, pending))
@@ -323,20 +342,21 @@ pub(super) fn sources(
             fxc_materials(sources.float.to_mut())?;
             #[cfg(any(windows, test))]
             fxc_byte::prepare(sources.byte.to_mut())?;
-            compact_area(&mut area)?;
         }
-        compact_filter(&mut filter, fxc)?;
-        // Even on a pixel-cache hit wgpu validates the area module for
-        // its vertex entry. Keep both render targets and skip dead helpers.
-        if fxc {
+        if dx12 {
+            compact_area(&mut area)?;
+            // Both compilers use the same exact coverage operations. Even
+            // on a pixel cache hit wgpu validates the vertex module, so
+            // keep both render targets and remove only unreachable helpers.
             area = reachable::area_source(&area).unwrap_or(area);
         }
+        compact_filter(&mut filter, fxc)?;
     }
     Ok((sources, area, filter))
 }
 
 // Both native area entry points upload params.values[63].z = 9. Keep
-// the trip counts dynamic so FXC cannot inline four sample classifiers,
+// the trip counts dynamic so FXC and DXC cannot inline four sample classifiers,
 // duplicate the 128-bit endpoint calculation or unroll the eight rows.
 // Reuse the original scalar tests, cvProduct and ordered interval sum.
 fn compact_area(source: &mut String) -> Result<(), &'static str> {
@@ -395,6 +415,30 @@ fn compact_area(source: &mut String) -> Result<(), &'static str> {
     c=select(c,vec4<f32>(value),vec4<bool>(plane==0u,plane==1u,plane==2u,plane==3u));
    }",
     );
+    // The four-target entry has already tested the same header and bounds.
+    // A call back into areaCoverage here would inline the entire classifier
+    // a second time. Share only the exact interval / rectangle tail.
+    let guard = "if(header.x==3.||header.x==4.||header.x==5.){";
+    let fallback = "else{c=vec4<f32>(areaCoverage(pixel));}";
+    let (_, scalar) = source[start..].split_once(guard).ok_or(INVALID)?;
+    let (_, tail) = take_block(scalar)?;
+    if !tail.trim_start().starts_with("if(header.x==1.){") {
+        return Err(INVALID);
+    }
+    let split = source.len() - tail.len();
+    let (_, planes) = source.split_once("fn areaPlanesFragment(").ok_or(INVALID)?;
+    let (_, branch) = planes.split_once(guard).ok_or(INVALID)?;
+    let (_, rest) = take_block(branch)?;
+    let rest = rest.trim_start();
+    if !rest.starts_with(fallback)
+        || !planes.contains("let header:vec4<f32>=cvFetch(0u);")
+        || !planes.contains("if(header.x!=2.&&pixel.x>=0&&pixel.y>=0&&f32(pixel.x)<header.z&&f32(pixel.y)<header.w){")
+    {
+        return Err(INVALID);
+    }
+    let at = source.len() - rest.len();
+    source.replace_range(at..at + fallback.len(), "else{c=vec4<f32>(intervalCoverage(pixel,header));}");
+    source.insert_str(split, "\n return intervalCoverage(pixel,header);\n}\nfn intervalCoverage(pixel:vec2<i32>,header:vec4<f32>)->f32{");
     Ok(())
 }
 
@@ -467,7 +511,7 @@ fn matches_mode(condition: &str, mode: usize) -> bool {
     })
 }
 
-fn take_block(source: &str) -> Result<(&str, &str), &'static str> {
+pub(super) fn take_block(source: &str) -> Result<(&str, &str), &'static str> {
     let mut depth = 1;
     let mut offset = 0;
     for line in source.split_inclusive('\n') {

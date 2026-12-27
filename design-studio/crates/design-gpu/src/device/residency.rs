@@ -60,17 +60,61 @@ struct State {
 
 #[cfg(windows)]
 pub(super) struct Residency {
+    pub(super) nvidia_discrete: bool,
     monitor: BudgetMonitor,
     state: std::cell::Cell<State>,
+    #[cfg(all(feature = "cuda-preview", target_arch = "x86_64"))]
+    cuda: std::cell::RefCell<futureox_design_native_accel::preview_q12::WindowsWorkspace>,
 }
 
 #[cfg(windows)]
 impl Residency {
     pub(super) fn new(adapter: &wgpu::Adapter) -> Self {
+        let info = adapter.get_info();
         Self {
+            nvidia_discrete: matches!(info.backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12)
+                && info.vendor == 0x10de
+                && info.device_type == wgpu::DeviceType::DiscreteGpu,
             monitor: BudgetMonitor::new(adapter),
             state: Default::default(),
+            #[cfg(all(feature = "cuda-preview", target_arch = "x86_64"))]
+            cuda: Default::default(),
         }
+    }
+
+    #[cfg(all(feature = "cuda-preview", target_arch = "x86_64"))]
+    pub(super) fn release_preview(&self, ledger: &GpuMemoryLedger) {
+        let mut workspace = self.cuda.borrow_mut();
+        let held = workspace.resident_bytes();
+        workspace.clear();
+        ledger.free(GpuMemoryCategory::Buffer, held);
+    }
+
+    #[cfg(all(feature = "cuda-preview", target_arch = "x86_64"))]
+    pub(super) fn preview(
+        &self,
+        bytes: Vec<u8>,
+        ledger: &GpuMemoryLedger,
+    ) -> Result<Vec<u8>, &'static str> {
+        let mut workspace = self.cuda.borrow_mut();
+        let growth = workspace.growth(bytes.len());
+        if growth > 0 && ledger.would_exceed(growth) {
+            ledger.note_rejection(growth);
+            return Err("CUDA preview exceeds GPU working budget");
+        }
+        let before = workspace.resident_bytes();
+        let converted = workspace.resolve_owned(bytes);
+        let held = workspace.resident_bytes();
+        if held > before {
+            ledger.alloc(GpuMemoryCategory::Buffer, held - before);
+        } else if held < before {
+            ledger.free(GpuMemoryCategory::Buffer, before - held);
+        }
+        if held > 0 && (ledger.needs_free() || self.state.get().local.level > 0) {
+            workspace.clear();
+            ledger.free(GpuMemoryCategory::Buffer, held);
+        }
+        converted
     }
 
     fn refresh(&self, device: &wgpu::Device) {
@@ -136,6 +180,10 @@ impl NativeGpu {
         let (generation, cap) = {
             self.residency.refresh(&self.device);
             let state = self.residency.state.get();
+            #[cfg(all(feature = "cuda-preview", target_arch = "x86_64"))]
+            if state.local.level > 0 || self.ledger.needs_free() {
+                self.residency.release_preview(&self.ledger);
+            }
             self.texture_pool
                 .borrow_mut()
                 .trim(self.texture_pool_limit());
@@ -170,6 +218,38 @@ impl NativeGpu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(windows, feature = "cuda-preview", target_arch = "x86_64"))]
+    #[tokio::test]
+    #[ignore = "NVIDIA GPU, CUDA preview explicitly requested"]
+    async fn windows_cuda_residency_honors_the_host_ledger() {
+        assert_eq!(std::env::var("FUTUREOX_CUDA_PREVIEW").as_deref(), Ok("1"));
+        let mut gpu = NativeGpu::new(wgpu::Backends::VULKAN).await.unwrap();
+        let ledger = GpuMemoryLedger::new(3 * MIB);
+        gpu.set_memory_ledger(ledger.clone());
+        let pixels = vec![0u8; 2 * MIB as usize];
+        for len in [2 * MIB, MIB] {
+            let data = pixels[..len as usize].to_vec();
+            let output = gpu.residency.preview(data.clone(), &ledger).unwrap();
+            assert!(output == data);
+            assert_eq!(ledger.usage().total_bytes(), 2 * MIB);
+        }
+        assert!(
+            gpu.residency
+                .preview(vec![0; 4 * MIB as usize], &ledger)
+                .is_err()
+        );
+        assert_eq!(ledger.usage().total_bytes(), 2 * MIB);
+        gpu.residency.update(
+            Instant::now(),
+            Headroom {
+                local: Some(0),
+                staging: None,
+            },
+        );
+        gpu.trim_between_frames();
+        assert_eq!(ledger.usage().total_bytes(), 0);
+    }
 
     #[test]
     fn pressure_reclaims_immediately_and_recovers_only_on_consecutive_samples() {

@@ -1,12 +1,12 @@
-//! FXC inlines the polar angle and radial distance arithmetic before
+//! DX12 inlines the polar angle and radial distance arithmetic before
 //! folding the uniform kind. Share the byte gradient program everywhere
-//! except a proven linear draw on the legacy Windows compiler.
+//! except a proven linear draw on a known Windows compiler.
 use super::{
     BYTE_GRADIENT, BYTE_GRADIENT_MASKED, FXC_LINEAR, FXC_LINEAR_MASKED, INVALID, take_block,
 };
 
 pub(super) fn key(slot: usize, kind: f32, compiler: Option<&str>) -> usize {
-    if kind != 1. || compiler != Some("fxc") {
+    if kind != 1. || !matches!(compiler, Some("fxc" | "dynamic-dxc" | "static-dxc")) {
         return slot;
     }
     match slot {
@@ -58,14 +58,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_ordinary_linear_byte_draws_get_private_fxc_keys() {
+    fn only_ordinary_linear_byte_draws_get_private_dx12_keys() {
         let mut u = [0.; 256];
         for (mode, base, linear) in [
             (2, BYTE_GRADIENT, FXC_LINEAR),
             (16, BYTE_GRADIENT_MASKED, FXC_LINEAR_MASKED),
         ] {
             u[28] = 1.;
-            assert_eq!(key(slot(mode, &u), u[28], Some("fxc")), linear);
+            for compiler in ["fxc", "dynamic-dxc", "static-dxc"] {
+                assert_eq!(key(slot(mode, &u), u[28], Some(compiler)), linear);
+            }
             assert!(linear < SLOTS);
             for compiler in [None, Some("dxc")] {
                 assert_eq!(key(slot(mode, &u), u[28], compiler), base);

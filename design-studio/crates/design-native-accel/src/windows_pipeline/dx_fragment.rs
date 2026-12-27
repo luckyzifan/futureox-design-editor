@@ -9,6 +9,8 @@ use wgpu::naga::{self, back::hlsl};
 use windows::Win32::Graphics::Direct3D::{Dxc, Fxc};
 use windows::core::{Interface, PCSTR, PCWSTR};
 
+pub(super) mod preview;
+
 enum Compiler {
     Fxc,
     Dxc(PathBuf),
@@ -145,7 +147,7 @@ impl Dx12Fragments {
                 matches!(self.compiler, Compiler::Dxc(_)),
             )?;
             let code = match &self.compiler {
-                Compiler::Fxc => fxc(&hlsl, &entry)?,
+                Compiler::Fxc => compile_fxc(&hlsl, &entry, windows::core::s!("ps_5_1"))?,
                 Compiler::Dxc(path) => dxc(&hlsl, &entry, path)?,
             };
             if let Some(sealed) = protect(&code, &key, true) {
@@ -261,7 +263,7 @@ fn translate(source: &str, name: &str, mode: Option<u32>, dxc: bool) -> Option<(
     Some((text, name))
 }
 
-fn fxc(source: &str, entry: &str) -> Option<Vec<u8>> {
+fn compile_fxc(source: &str, entry: &str, target: PCSTR) -> Option<Vec<u8>> {
     let name = CString::new(entry).ok()?;
     let mut blob = None;
     // SAFETY: Naga emits a length-delimited UTF-8 source. No file includes,
@@ -274,7 +276,7 @@ fn fxc(source: &str, entry: &str) -> Option<Vec<u8>> {
             None,
             None,
             PCSTR(name.as_ptr().cast()),
-            windows::core::s!("ps_5_1"),
+            target,
             Fxc::D3DCOMPILE_ENABLE_STRICTNESS,
             0,
             &mut blob,

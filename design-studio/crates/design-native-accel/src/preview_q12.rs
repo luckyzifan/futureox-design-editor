@@ -2,6 +2,10 @@
 //! No driver or CUDA library is needed by a normal desktop or WASM build.
 #[cfg(all(windows, any(target_arch = "x86", target_arch = "x86_64")))]
 mod windows_avx2;
+#[cfg(all(windows, target_arch = "x86_64", feature = "cuda-preview"))]
+mod windows_cuda;
+#[cfg(all(windows, target_arch = "x86_64", feature = "cuda-preview"))]
+pub use windows_cuda::WindowsWorkspace;
 
 #[cfg(all(
     feature = "cuda-preview",
@@ -72,14 +76,19 @@ fn scalar(bytes: &mut [u8]) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn requested() -> bool {
+    static CUDA: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CUDA.get_or_init(|| std::env::var("FUTUREOX_CUDA_PREVIEW").as_deref() == Ok("1"))
+}
+
 fn cuda_output(bytes: &[u8]) -> Result<Option<Vec<u8>>, &'static str> {
     if !bytes.len().is_multiple_of(4) {
         return Err("Invalid Q12 preview length");
     }
     #[cfg(not(target_arch = "wasm32"))]
     if (1048576..=16777216).contains(&bytes.len()) {
-        static CUDA: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if *CUDA.get_or_init(|| std::env::var("FUTUREOX_CUDA_PREVIEW").as_deref() == Ok("1")) {
+        if requested() {
             #[cfg(all(
                 feature = "cuda-preview",
                 target_arch = "x86_64",

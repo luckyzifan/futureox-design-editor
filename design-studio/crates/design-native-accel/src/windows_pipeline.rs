@@ -10,6 +10,7 @@ use windows_sys::Win32::Security::Cryptography::{
 const LIMIT: usize = 8 << 20;
 
 mod dx_fragment;
+pub use dx_fragment::preview::{PREVIEW_LIMIT, Q12Pipeline};
 pub use dx_fragment::{Dx12Fragments, Fragment};
 
 // Use current-user DPAPI integrity protection with a different context

@@ -1,8 +1,8 @@
 # Opt-in prewarm for a new, trusted Win64 worktree on a non-CoW volume.
 # Run from the new checkout immediately after prepare-worktree.mjs. The
-# primary checkout must be idle. Never use downloaded or third-party targets.
+# primary profile must be idle during copying. Never use downloaded targets.
 [CmdletBinding()]
-param()
+param([ValidateRange(0, 300)][int]$WaitSeconds = 0)
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT' -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
     throw 'This helper requires Windows x64'
@@ -33,11 +33,14 @@ function Assert-LocalPath([string]$Path) {
 Assert-LocalPath $src
 Assert-LocalPath $target
 if (Test-Path -LiteralPath $dest) { throw 'Destination profile already exists' }
-foreach ($file in '.cargo\config.toml', 'design-studio\Cargo.lock', 'design-studio\Cargo.toml') {
-    $a = [IO.File]::ReadAllText("$primary\$file").Replace([string][char]13, '')
-    $b = [IO.File]::ReadAllText("$root\$file").Replace([string][char]13, '')
-    if ($a -cne $b) { throw 'Workspace build inputs differ' }
+function Assert-CompatibleWorkspace {
+    foreach ($file in '.cargo\config.toml', 'design-studio\Cargo.lock', 'design-studio\Cargo.toml') {
+        $a = [IO.File]::ReadAllText("$primary\$file").Replace([string][char]13, '')
+        $b = [IO.File]::ReadAllText("$root\$file").Replace([string][char]13, '')
+        if ($a -cne $b) { throw 'Workspace build inputs differ' }
+    }
 }
+Assert-CompatibleWorkspace
 
 # Cargo owns freshness checks. Only packages exclusively from registries
 # are eligible. A same-named path or git package excludes the whole name.
@@ -78,11 +81,31 @@ function Copy-RegistryDirectory([string]$Folder, [int]$Depth) {
 
 $handles = @()
 try {
-    # Fail before staging if Cargo has the source profile open. No Cargo
-    # lock, incremental directory, final binary or workspace crate is copied.
-    foreach ($file in '.cargo-lock', '.cargo-artifact-lock', '.cargo-build-lock') {
-        $handles += [IO.File]::Open("$src\$file", 'Open', 'Read', 'None')
+    # Release the whole set before sleeping. Holding even one of these
+    # locks could block the build we are waiting for. Only retry Win32
+    # sharing/lock violations, before creating any staging directory.
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        try {
+            foreach ($file in '.cargo-lock', '.cargo-artifact-lock', '.cargo-build-lock') {
+                Assert-LocalPath "$src\$file"
+                $handles += [IO.File]::Open("$src\$file", 'Open', 'Read', 'None')
+            }
+            break
+        } catch {
+            $cause = $_.Exception.GetBaseException()
+            if ($cause -isnot [IO.IOException] -or ($cause.HResult -band 0xffff) -notin 32,33) { throw }
+            foreach ($handle in $handles) { $handle.Dispose() }
+            $handles = @()
+            $remaining = $WaitSeconds * 1000 - $watch.ElapsedMilliseconds
+            if ($remaining -le 0) { throw 'Primary Cargo profile is busy' }
+            Start-Sleep -Milliseconds ([Math]::Min([long]250, $remaining))
+        }
     }
+    Assert-LocalPath $target
+    if (Test-Path -LiteralPath $dest) { throw 'Destination profile already exists' }
+    Assert-CompatibleWorkspace
+    if ($lock -cne [IO.File]::ReadAllText("$root\design-studio\Cargo.lock")) { throw 'Lockfile changed during prewarm' }
     foreach ($dir in 'deps', 'build', '.fingerprint') { Assert-LocalPath "$src\$dir" }
     $ids = @{}
     foreach ($folder in [IO.Directory]::EnumerateDirectories("$src\.fingerprint")) {
