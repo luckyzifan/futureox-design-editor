@@ -3880,8 +3880,7 @@ export function Canvas({ editor, checkVisual, pencilDocked = false, vectorToolba
       dragKind = 'create'
       ids = []
       setRubber({ ...p, width: 0, height: 0 })
-    } else if (!kind && s.tool === 'vector' && s.selection.some(id => isVectorEditableNode(s.doc.nodes[id])) &&
-        (vectorMarqueeHeld.current || !displayedHoverHit(p, true))) {
+    } else if (!kind && s.tool === 'vector' && s.selection.some(id => isVectorEditableNode(s.doc.nodes[id]))) {
       dragKind = 'marquee'; ids = []; vectorMarquee = true; setRubber({ ...p, width: 0, height: 0 })
     } else if (!kind && !moveFromAnywhere) {
       const titleId = ['select','multiselect','scale'].includes(s.tool)

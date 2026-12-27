@@ -43,7 +43,7 @@ const sources: Record<OperationStatus['key'], string> = {
  diskRestored: desktopSession,
  switchDuringDrag: desktopSession,
  exportPreviewGenerating: exportActions, exportFileReady: exportActions, sketchExportGenerating: exportActions, sketchExportReadyCompatibility: exportActions, sketchExportReadyStaticGrid: exportActions,
- figExportGenerating: exportActions, figExportFailed: exportActions, sketchExportFailed: exportActions, sketchExportReadyNotices: exportActions, exportCancelled: exportActions, exportDiscarded: exportActions, exportBusy: exportActions, exportBlocked: app, exportStaleRefusal: exportActions,
+ rasterExportFailed: exportActions, figExportGenerating: exportActions, figExportFailed: exportActions, sketchExportFailed: exportActions, sketchExportReadyNotices: exportActions, exportCancelled: exportActions, exportDiscarded: exportActions, exportBusy: exportActions, exportBlocked: app, exportStaleRefusal: exportActions,
  openBlockedActiveOperation: app, imageImportBlockedActiveOperation: app, importedGroupsAppended: app, designImportComplete: app,
  detachTabWindowUnavailable: app, detachTabWindowSaveBlocked: app, detachTabWindowOpenFailed: app, detachTabWindowClosePending: app, detachTabWindowFailed: app,
  mergeWindowsUnavailable: app, mergeWindowsBusy: app, mergeWindowsCancelled: app, mergeWindowsFailed: app, mergeWindowsTabsIncomplete: app, mergeWindowsMerged: app,

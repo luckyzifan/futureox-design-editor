@@ -15,6 +15,7 @@ import { CanvasAction, ActionSource, ActionOutcome, ActionReason } from './canva
 import { normalizeMatteHex } from './export-transcode.ts'
 import { supportsArtboardBatchFormat } from './export-panel-scale.ts'
 import { uniqueExportPath } from './export-names.ts'
+import { presentExportError } from './export-error-text.ts'
 import { desktopPet } from './desktop-pet.ts'
 
 function deferred() {
@@ -77,7 +78,7 @@ function harness() {
     const reply = deferred(); calls.push({ name, args, reply }); return reply.promise
   }]))
   const context = vm.createContext({ exports: owner, editor, loadExportModule, commitExportEdits, sdrToneMap: 'clip',
-    beginEditorAction, CanvasAction, ActionSource, ActionOutcome, ActionReason, desktopPet,
+    beginEditorAction, CanvasAction, ActionSource, ActionOutcome, ActionReason, desktopPet, presentExportError,
     request: { current: null }, sketchAppearancePrompt: { current: null }, kind: 'selection', format: 'png', gamut: 'srgb', figmaTarget: 'document',
     producedKey: { current: '' }, jpegQuality: 100, svgScale: '1', precision: '',
     pngDepth: 8, exportArtboards: false, separateArtboardsActive: false, chosenArtboards: null, uiMode: 'figma', locale: 'zh-CN',

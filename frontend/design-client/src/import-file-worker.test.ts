@@ -1,7 +1,7 @@
 import { documentCapacity } from './document-capacity'
 import { afterEach, expect, test, vi } from 'vitest'
 import { blank } from './model'
-import { IMPORT_WORKER_MAX_BUDGET_MS, importWorkerBudgetMs, EXPORT_WORKER_MAX_BUDGET_MS, exportFigInWorker, exportSketchInWorker, exportSketchReportInWorker, exportWorkerBudgetMs, importFileInWorker, importPreparedDesignInWorker, importSketchWithLibraries } from './import-file-worker'
+import { IMPORT_WORKER_MAX_BUDGET_MS, importWorkerBudgetMs, EXPORT_WORKER_MAX_BUDGET_MS, exportFigInWorker, exportFigRelaxedInWorker, exportSketchInWorker, exportSketchReportInWorker, exportWorkerBudgetMs, importFileInWorker, importPreparedDesignInWorker, importSketchWithLibraries } from './import-file-worker'
 import { figExportFailureText } from './fig-export-failure-text'
 import { sketchExportFailureText } from './sketch-export-failure-text'
 import { readDesignFile } from './persistence'
@@ -504,4 +504,22 @@ test.each(['onerror', 'onmessageerror'] as const)('Sketch export %s without a me
   expect(sketchExportFailureText(reason, 'zh-CN')).toContain('无法导出 Sketch')
   expect(sketchExportFailureText(reason, 'en')).toContain('Cannot export Sketch')
   expect(worker.terminate).toHaveBeenCalledOnce()
+})
+
+test('#7939 exportFigRelaxedInWorker accepts >16 fidelityNotes and discardedFeatures up to kernel cap 256', async () => {
+  installWorker()
+  const pending = exportFigRelaxedInWorker(blank('Many compat notes'))
+  const worker = ImportWorker.instances[0]
+  const notes = Array.from({ length: 24 }, (_, idx) => `note-${String.fromCharCode(97 + (idx % 26))}-loss`)
+  const discarded = Array.from({ length: 24 }, (_, idx) => `discarded-${String.fromCharCode(97 + (idx % 26))}-feature`)
+  worker.reply({
+    bytes: new ArrayBuffer(8),
+    omittedPresetFormats: [],
+    fidelityNotes: notes,
+    discardedFeatures: discarded,
+  })
+  const result = await pending
+  expect(result.bytes.byteLength).toBe(8)
+  expect(result.fidelityNotes).toEqual(notes)
+  expect(result.discardedFeatures).toEqual(discarded)
 })

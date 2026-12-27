@@ -47,7 +47,8 @@ import { figPresetOmissionMessage } from './file-menu-messages'
 import { sketchCompatibilityFailure, sketchExportBlockedLayers, sketchExportFailureNotice, sketchExportFailureText, sketchExportFallbackKind, sketchExportNoticeText } from './sketch-export-failure-text'
 import { sketchSelectionDedupedFontsReadyText } from './sketch-compat-messages'
 import { kernelBudgetFailureText } from './canvas-status-label'
-import { figExportDiscardableRefusal, figExportFailureNotice, figExportFailureText } from './fig-export-failure-text'
+import { figCompatibilityFailure, figExportDiscardableRefusal, figExportFailureNotice, figExportFailureText } from './fig-export-failure-text'
+import { presentExportError } from './export-error-text'
 import { supportsAvifEncode } from './export'
 import { isSketchImageAppearanceRefusal, type SketchImageAppearancePrompt } from './sketch-image-appearance-refusal'
 import { ExportRefusalChoiceDialog, type ExportRefusalChoicePrompt } from './ExportRefusalChoiceDialog'
@@ -1246,8 +1247,10 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         const rawMessage = error instanceof Error ? error.message : String(error)
         const kernelLikeSketch = source?.kind === 'sketch' &&
           /unsupported lossless conversion|sketch-refusal|shared Sketch codec|(?:^|[^a-z])Sketch(?:[^a-z]|$)/i.test(rawMessage)
+        const presented = presentExportError(rawMessage, tx)
         setStatus(sketchExportFailureText(error, locale, id => s.doc.nodes[id]?.name) ??
           figExportFailureText(error, locale) ??
+          (presented !== rawMessage ? presented : undefined) ??
           kernelBudgetFailureText(rawMessage, locale) ??
           (kernelLikeSketch ? sketchExportFailureNotice(error, locale) : rawMessage))
       }
@@ -1373,7 +1376,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     } catch (error) {
       if (!current()) return
       setRefusalChoice(null)
-      if (prompt.kind === 'fig') setStatus(figExportFailureText(error, locale) ?? figExportFailureNotice(error, locale))
+      if (prompt.kind === 'fig') setStatus(figCompatibilityFailure(error, locale))
       else if (prompt.fallback === 'rasterize-png') setStatus(sketchExportFailureNotice(error, locale))
       else setStatus(sketchCompatibilityFailure(error, locale, prompt.document))
     } finally {
