@@ -20,11 +20,8 @@ Active operational guides live in [`docs/testing/`](../testing/):
 - Exact commands, inputs, reusable scripts, expected assertions, observed results, and boundaries—listing passed, failed, skipped, and unrun scopes separately.
 - Quality, performance, or release conclusions must state the active thresholds, observed numbers, and rejection conditions. Retain summaries, key metrics, and hashes; clear transient debug outputs after review.
 
-## English Verification Records
+## Verification records
 
-- [2026-12-23 Cross-language FFI slice size, crossover, and concurrency round R11](FFI_SLICE_CROSSOVER_R11_20261223.md)
-- [2026-12-23 Native / architecture performance round R10](NATIVE_ARCH_PERF_R10_20261223.md)
-
-## Historical Chinese Verification Archive
-
-Historical Chinese verification notes (163 records) are archived under [`docs/zh/verification/`](../zh/verification/README.md).
+- [Recent results and referenced guides in Chinese](../zh/verification/README.md)
+- [Earlier English reports at the archived revision](https://github.com/luckyzifan/futureox-design-editor/tree/ccf417636c40628cadc924e285c0638238f54e4f/docs/verification)
+- [Earlier Chinese reports at the archived revision](https://github.com/luckyzifan/futureox-design-editor/tree/ccf417636c40628cadc924e285c0638238f54e4f/docs/zh/verification)
