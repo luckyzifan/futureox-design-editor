@@ -249,6 +249,25 @@ describe('Windows cold-start coverage program demand', () => {
   const conditionalStarts = (starts: Descriptor[]) => starts.map(modeOf)
     .filter(mode => conditional.includes(mode)).sort((a, b) => a - b)
 
+  test('a plain Windows readback requires binary coverage, then a shadow restores the full barrier', async () => {
+    const { driver, starts } = await startDriver()
+    await driver.prepareScene(nonemptyScene(), false, undefined, true)
+    expect(driver.binaryCoveragePipelineReady).toBe(true)
+    expect(starts.map(entryOf)).not.toContain(ANALYTIC)
+    expect(starts.map(entryOf)).not.toContain(SHADOW)
+    expect(conditionalStarts(starts)).toEqual([])
+    await driver.prepareScene(nonemptyScene([{ kind: 'shadow' }]), false, undefined, true)
+    expect(starts.map(entryOf)).toEqual(expect.arrayContaining([SHADOW, ANALYTIC]))
+    expect(conditionalStarts(starts)).toContain(25)
+  })
+
+  test('disabled shader specialization retains the original readback barrier', async () => {
+    vi.stubEnv('VITE_DESIGN_SHADER_SPECIALIZATION', '0')
+    const { driver, starts } = await startDriver()
+    await driver.prepareScene(nonemptyScene(), false, undefined, true)
+    expect(starts.map(entryOf)).toEqual(expect.arrayContaining([SHADOW, ANALYTIC]))
+  })
+
   test('only a prepared normal backdrop can service a normal draw', () => {
     const u = new Float32Array(256)
     const ready = new Map<number, boolean>()

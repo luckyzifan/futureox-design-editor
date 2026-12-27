@@ -5,7 +5,7 @@ import { matrixBuildIdentity, withMatrixPage } from './render-matrix-browser.mjs
 const result = await withMatrixPage(
   async (page, browser) => {
     const measurements = await page.evaluate(async () => {
-      const { KernelClient } = await import('/src/kernel/client.ts')
+      const { KernelClient, gpuColdStartPrograms } = await import('/src/kernel/client.ts')
       const { Editor } = await import('/src/engine.ts')
       const { initializePicking } = await import('/src/kernel/picking.ts')
       const { blank, node, paint } = await import('/src/model.ts')
@@ -169,7 +169,7 @@ const result = await withMatrixPage(
         }
       }
       return {
-        backends,
+        backends, gpuColdStartPrograms,
         adapter: adapter && {
           vendor: adapter.info.vendor,
           architecture: adapter.info.architecture,
@@ -178,9 +178,11 @@ const result = await withMatrixPage(
         },
       }
     })
+    if (process.platform === 'win32' && !measurements.gpuColdStartPrograms)
+      throw Error('Windows device recovery requires the desktop cold-start policy')
     return { ...matrixBuildIdentity(), browser, ...measurements }
   },
-  { headless: false, channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL },
+  { headless: false, channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL, windowsPrograms: true },
 )
 if (process.argv[2]) await writeFile(process.argv[2], JSON.stringify(result, null, 2) + '\n', { flag: 'wx' })
 console.log(JSON.stringify(result))

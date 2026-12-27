@@ -8270,11 +8270,11 @@ export class GpuRenderer {
     this.backdropReads = 0
     this.orderedEffectLayers = 0
     const started = performance.now()
-    // Scene policy is installed synchronously before its async pipeline work.
-    // Filter programs and image uploads can then prepare independently.
-    const preparation = [this.prepareWithFailureOrigin(1, () => this.driver.prepareScene?.(scene, !readback && present, this.gradientFusionActive))]
-    // High density admits colour and alpha. At 800% only shadows qualify.
-    // Proof or scratch rejection still uses the rational box shader.
+    // Install scene policy synchronously before parallel filter and image preparation.
+    const preparation = [this.prepareWithFailureOrigin(1, () => readback && coldStartProgramsEnabled()
+      ? this.driver.prepareScene?.(scene, false, this.gradientFusionActive, true)
+      : this.driver.prepareScene?.(scene, !readback && present, this.gradientFusionActive))]
+    // At 800% only shadows qualify. Failed proofs or scratch admission retain the rational box shader.
     const zoom = scene.view?.zoom ?? 0
     const highZoom = zoom >= 32
     const shadowBoxLowZoom = import.meta.env.VITE_DESIGN_EXACT_SHADOW_BOX_LOW_ZOOM !== '0' && zoom >= 8
