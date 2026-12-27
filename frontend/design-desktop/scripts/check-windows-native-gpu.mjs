@@ -15,6 +15,7 @@ const renderer = path.join(desktop, 'dist/bin/design-render.exe')
 const runner = path.join(desktop, 'scripts/lib/windows-render-process.ps1')
 const sdk = path.join(process.env['ProgramFiles(x86)'] || 'C:/Program Files (x86)', 'Windows Kits/10/bin')
 const mib = 1536
+const epoch = Number(process.argv.find(arg => arg.startsWith('--window-start='))?.split('=')[1])
 const preference = process.env.FUTUREOX_TEST_GPU_PREFERENCE
 if (preference !== undefined && !['integrated', 'discrete'].includes(preference)) {
   throw new Error('FUTUREOX_TEST_GPU_PREFERENCE must be integrated or discrete')
@@ -55,10 +56,14 @@ async function check(scratch, dxc, name, document, width, height, seconds, byteG
     const env = scratch.environment(nativeEnvironment(process.env))
     if (preference && target.api !== 'cpu') env.CORE_GPU_PREFERENCE = preference
     if (target.label === 'dxc') env.FUTUREOX_DX12_COMPILER = 'dxc:' + dxc
+    const started = Date.now()
     const result = spawnSync(path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
       ['-NoProfile', '-NonInteractive', '-File', runner, '-Renderer', renderer, '-Backend', target.api,
         '-LimitSeconds', String(seconds), '-LimitMiB', String(mib)],
       { cwd, env, windowsHide: true, encoding: 'utf8' })
+    if (Number.isSafeInteger(epoch) && epoch > 0) {
+      console.log(JSON.stringify({ name, backend: target.label, startMs: started - epoch, endMs: Date.now() - epoch }))
+    }
     if (result.status !== 0) throw new Error(`${name}/${target.label} Windows process monitor failed`)
     const stats = JSON.parse(result.stdout)
     if (stats.status !== 'ok') console.log(JSON.stringify({ name, backend: target.label, ...stats }))
@@ -93,6 +98,13 @@ try {
   await check(scratch, dxc, 'glass-texture', material, 263, 129, 180)
   if (process.argv.includes('--byte-glass')) {
     await check(scratch, dxc, 'byte-glass', byteGlass, 48, 48, 180, true)
+    // Lit translucent rims can exceed alpha on individual device taps.
+    const translucent = structuredClone(byteGlass)
+    const fill = translucent.nodes.bg.fills[0]
+    fill.stops.reverse().forEach((stop, index) => { stop.offset = index / 2 })
+    fill.angle = 172
+    fill.opacity = 0.63
+    await check(scratch, dxc, 'translucent-byte-glass', translucent, 48, 48, 180, true)
   }
 } finally {
   await scratch.remove()

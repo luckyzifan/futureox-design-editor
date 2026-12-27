@@ -45,6 +45,7 @@ import { translatorSamplingSource, type WgslStageEntry } from './wgsl-specializa
 import { WINDOWS_IMAGE, WINDOWS_SOLID, windowsPaintModes } from './windows-paint'
 import { checkRectangleMasks, drawWindowsRectangleMask, windowsRectangleMasks, windowsRectangleModes } from './windows-rectangle-masks'
 import { checkedShader, windowsCompositor, windowsSolidStage, windowsStages } from './windows-shader-cache'
+import { windowsByteResolve } from './windows-byte-resolve'
 import { RenderBundleCache, decodeFloat16ToFloat32, formatBytesPerPixel, type ManagedLayerFormat, selectManagedLayerFormat } from './render-bundle-cache'
 import { baseCompositorModes, compositorModes, compositorPipelineMode, constantCompositorModes, plainWindowsReadback, SOLID_BIN_DRAW_MODE, windowsConditionalModes, windowsWarmModes } from './compositor-modes'
 import { coldStartProgramsEnabled, trackProgramBuilds } from './program-builds'
@@ -1039,8 +1040,7 @@ private queuedNativeInteractionPresentation = false
           ? samplingShader + '\n' + rationalStubWgsl
           : byteSamplingShader +
             '\nfn rationalBlur(point:vec2<f32>,axis:vec2<f32>)->vec4<f32>{return vec4<f32>(0);}' + '\nfn bsCorner4(a:vec4<f32>,b:vec4<f32>,c:vec4<f32>,d:vec4<f32>)->vec4<f32>{return a;}') +
-        '\n' +
-        vectorShader + (paintEntryPoint === 'managedBackgroundFragment' ? managedBackgroundWgsl : '') + `
+        '\n' + windowsByteResolve(vectorShader, this.coldStartPrograms, this.managed) + (paintEntryPoint === 'managedBackgroundFragment' ? managedBackgroundWgsl : '') + `
 fn p3WorkingToLinearSrgb(value:vec4<f32>)->vec4<f32>{
  if(value.a<=0.){return vec4<f32>(0);}
  let c=value.rgb/value.a;

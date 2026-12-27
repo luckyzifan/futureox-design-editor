@@ -15,6 +15,8 @@ mod fxc_byte;
 #[cfg(windows)]
 mod fxc_linear;
 mod reachable;
+#[cfg(windows)]
+mod resolve_bytes;
 
 const FIRST_EXTRA: usize = MAX_FLOAT_PAINT_MODE + 1;
 const SOLID: usize = FIRST_EXTRA;
@@ -776,6 +778,8 @@ fn specialize(source: &str, mode: usize, slot: usize) -> Result<String, &'static
         byte_glass::specialize(&mut out, slot == CAPTURED_BYTE_GLASS)?;
     }
     if slot == DEVICE_RESOLVE {
+        #[cfg(windows)]
+        resolve_bytes::prepare(&mut out)?;
         let (head, rest) = out.split_once("fn figmaSpatialResolve(").ok_or(INVALID)?;
         let (signature, body) = rest.split_once('{').ok_or(INVALID)?;
         let start = head.len() + "fn figmaSpatialResolve(".len() + signature.len() + 1;
