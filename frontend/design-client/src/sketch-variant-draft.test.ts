@@ -110,6 +110,7 @@ test('matching layers use the parent variant set across subsections only in Sket
 test('editing a property swaps labels by UUID, keeps every linked source and rejects ambiguous removal',()=>{
   const editor=new Editor(source(false))
   const root=id(3), draft=()=>readVariantDraft(editor.authoredDocument,editor.authoredDocument.nodes[root])!
+  interfacePreference.set({uiMode:'sketch'})
   try {
     const property={...newProperty('Theme'),values:[newValue('Dark'),newValue('Light')]}
     const withTheme=editVariantProperty(draft(),property)!
@@ -131,7 +132,7 @@ test('editing a property swaps labels by UUID, keeps every linked source and rej
     editor.undo()
     expect(draft().properties[1]).toEqual(renamed)
     expect(editor.authoredDocument.nodes[id(8)].instance!.componentId).toBe(id(4))
-  } finally {editor.dispose()}
+  } finally {editor.dispose();interfacePreference.reset()}
 })
 
 test.each(['toggle','multi'])('copying a %s variant retains native values until the conflict is resolved',async mode=>{

@@ -2,6 +2,7 @@ import { strokeWalks } from './geometry'
 import { edit_vector_corners_json, edit_vector_corners_per_point_json, vector_geometry_network_json } from './generated/design-kernel/design_kernel'
 import { MAX_SKETCH_RADIUS } from './canvas-material-handles'
 import { unbindNodeBindings } from './node-binding-unbind'
+import { localizedRuntimeError } from './runtime-error-i18n'
 import { clearPrimitiveVectorProperties, primitiveVectorCleanupPatch } from './vector-geometry-bindings'
 import type { DesignNode, Edge, Network, VectorCornerSource, VectorGeometry, Vertex } from './model'
 
@@ -29,7 +30,7 @@ function isClosedStraightContour(network: Network): boolean {
 export function editablePointCorner(node: DesignNode, network: Network, vertexId: string): PointCorner | undefined {
   const vertex = network.vertices.find(point => point.id === vertexId)
   if (!vertex) return
-  if (node.kind === 'rectangle' && !node.network && !node.vectorGeometry && !node.autoCorners) {
+  if (node.kind === 'rectangle' && !node.network && !node.vectorGeometry) {
     const corners = [[0, 0], [node.width, 0], [node.width, node.height], [0, node.height]]
     const index = corners.findIndex(([x, y]) => x === vertex.x && y === vertex.y)
     if (index >= 0) return { kind: 'rectangle', index, radius: node.radii[index], scale: 1 }
@@ -37,11 +38,26 @@ export function editablePointCorner(node: DesignNode, network: Network, vertexId
   }
 
   const existing = node.vectorGeometry?.cornerSource
+  const uniformCornerRadius =
+    (node.kind === 'polygon' || node.kind === 'star') &&
+    !node.network &&
+    !node.vectorGeometry &&
+    typeof node.cornerRadius === 'number' &&
+    Number.isFinite(node.cornerRadius) &&
+    node.cornerRadius > 0
+      ? node.cornerRadius
+      : 0
   if (!existing && (node.vectorBrush || node.dynamicStroke || node.vectorGeometry?.stroke ||
-      node.cornerRadius || node.arc || node.autoCorners || node.radii.some(radius => radius > 0) ||
+      (!uniformCornerRadius && node.cornerRadius) || node.arc || node.autoCorners || node.radii.some(radius => radius > 0) ||
       !isClosedStraightContour(network))) return
+  const initialSmoothing = uniformCornerRadius > 0 && Number.isFinite(node.smoothing) && node.smoothing >= 0 && node.smoothing <= 1
+    ? node.smoothing
+    : 0
   const source: VectorCornerSource = existing ?? {
-    network, radii: network.vertices.map(() => 0), smoothing: 0, scale: [1, 1],
+    network,
+    radii: network.vertices.map(() => uniformCornerRadius),
+    smoothing: initialSmoothing,
+    scale: [1, 1],
   }
   const index = source.network.vertices.findIndex(point => point.id === vertexId)
   if (index >= 0) return { kind: 'contour', index, radius: source.radii[index], scale: Math.min(...source.scale), source }
@@ -99,7 +115,7 @@ export function editVectorCornerSmoothings(geometry: VectorGeometry, values: rea
   const source = geometry.cornerSource
   if (!source) return geometry
   if (!values.length || values.length !== source.radii.length || values.some(v => !Number.isFinite(v) || v < 0 || v > 1))
-    throw Error('矢量圆角平滑度无效')
+    throw localizedRuntimeError('矢量圆角平滑度无效')
   const input = JSON.stringify(geometry), radii = Float64Array.from(source.radii)
   return JSON.parse(values.every(v => v === values[0])
     ? edit_vector_corners_json(input, radii, values[0])
@@ -111,11 +127,12 @@ export function setEditablePointCorner(node: DesignNode, corner: PointCorner, ra
 }
 
 export function setEditablePointCorners(node: DesignNode, corners: readonly PointCorner[], radius: number): void {
-  if (!Number.isFinite(radius) || radius < 0 || radius > 1e7) throw Error('矢量圆角数值无效')
+  if (!Number.isFinite(radius) || radius < 0 || radius > 1e7) throw localizedRuntimeError('矢量圆角数值无效')
   const first = corners[0]
   if (!first) return
-  if (corners.some(corner => corner.kind !== first.kind)) throw Error('所选顶点不属于同一圆角对象')
+  if (corners.some(corner => corner.kind !== first.kind)) throw localizedRuntimeError('所选顶点不属于同一圆角对象')
   if (first.kind === 'rectangle') {
+    delete node.autoCorners
     const unbind: string[] = ['cornerRadius']
     for (const corner of corners) {
       if (corner.kind === 'rectangle') {
@@ -130,7 +147,7 @@ export function setEditablePointCorners(node: DesignNode, corners: readonly Poin
   const radii = [...source.radii]
   let changed = false
   for (const corner of corners) {
-    if (corner.kind !== 'contour' || corner.source.network !== source.network) throw Error('所选顶点不属于同一圆角对象')
+    if (corner.kind !== 'contour' || corner.source.network !== source.network) throw localizedRuntimeError('所选顶点不属于同一圆角对象')
     if (radii[corner.index] === radius) continue
     radii[corner.index] = radius
     changed = true
@@ -145,11 +162,15 @@ export function setEditablePointCorners(node: DesignNode, corners: readonly Poin
 }
 
 export function setEditablePointSmoothings(node: DesignNode, corners: readonly PointCorner[], smoothing: number): void {
-  if (!Number.isFinite(smoothing) || smoothing < 0 || smoothing > 1) throw Error('矢量圆角平滑度无效')
+  if (!Number.isFinite(smoothing) || smoothing < 0 || smoothing > 1) throw localizedRuntimeError('矢量圆角平滑度无效')
   const first = corners[0]
   if (!first) return
-  if (corners.some(corner => corner.kind !== first.kind)) throw Error('所选顶点不属于同一圆角对象')
+  if (corners.some(corner => corner.kind !== first.kind)) throw localizedRuntimeError('所选顶点不属于同一圆角对象')
   if (first.kind === 'rectangle') {
+    if (smoothing > 0) {
+      delete node.cornerStyle
+      delete node.cornerStyles
+    }
     if (node.smoothing !== smoothing) node.smoothing = smoothing
     return
   }
@@ -157,13 +178,16 @@ export function setEditablePointSmoothings(node: DesignNode, corners: readonly P
   const smoothings = effectiveSmoothings(source)
   let changed = false
   for (const corner of corners) {
-    if (corner.kind !== 'contour' || corner.source.network !== source.network) throw Error('所选顶点不属于同一圆角对象')
+    if (corner.kind !== 'contour' || corner.source.network !== source.network) throw localizedRuntimeError('所选顶点不属于同一圆角对象')
     if (smoothings[corner.index] === smoothing) continue
     smoothings[corner.index] = smoothing
     changed = true
   }
-  if (!changed) return
-  const geometry = roundedGeometry(source, source.radii, smoothings)
+  const uniform = smoothings.every(v => v === smoothings[0])
+  if (!changed && !(uniform && source.smoothings !== undefined)) return
+  const geometry = uniform
+    ? roundedGeometry({ ...source, smoothing: smoothings[0] }, source.radii)
+    : roundedGeometry(source, source.radii, smoothings)
   clearPrimitiveVectorProperties(node)
   delete node.network
   node.vectorGeometry = geometry
@@ -174,7 +198,7 @@ export function toggleEditablePointMaxCorners(node: DesignNode, corners: readonl
   if (!first) return
   const allMax = corners.every(corner => corner.radius === MAX_SKETCH_RADIUS)
   if (first.kind === 'rectangle') {
-    if (corners.some(corner => corner.kind !== 'rectangle')) throw Error('所选顶点不属于同一圆角对象')
+    if (corners.some(corner => corner.kind !== 'rectangle')) throw localizedRuntimeError('所选顶点不属于同一圆角对象')
     delete node.autoCorners
     const unbind: string[] = ['cornerRadius']
     for (const corner of corners) {

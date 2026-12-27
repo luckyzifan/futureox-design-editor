@@ -7,6 +7,14 @@ export interface TransformPatch { id: string; transform: Matrix }
 export interface ChildListPlan { profile: CommandProfile; lists: { parent: string; children: string[] }[] }
 /** Wrapping uses the shared parent-local geometry basis and admitted minimum dimensions. */
 export function planContainerPlacement(profile: CommandProfile, box: Bounds, _parentWorld: Matrix) {
+  if (
+    !Number.isFinite(box.x) ||
+    !Number.isFinite(box.y) ||
+    !Number.isFinite(box.width) ||
+    !Number.isFinite(box.height)
+  ) {
+    throw Error('Invalid container placement bounds')
+  }
   return { transform: translate(box.x, box.y), width: Math.max(.01, box.width), height: Math.max(.01, box.height) }
 }
 export function reparentedTransform(parentWorld: Matrix, childWorld: Matrix): Matrix {
@@ -96,9 +104,13 @@ export function setNodeTransformWithRepeat(node: { transform: Matrix; repeat?: R
 
 /** Translate a node in parent coordinates and shift its repeat pivot by the same delta. */
 export function translateNodeWithRepeat(node: { transform: Matrix; repeat?: RepeatTransform }, dx: number, dy: number): void {
+  if (!Number.isFinite(dx) || !Number.isFinite(dy) || (dx === 0 && dy === 0)) return
+  const nextX = node.transform[4] + dx
+  const nextY = node.transform[5] + dy
+  if (!Number.isFinite(nextX) || !Number.isFinite(nextY)) return
   if (node.repeat) node.repeat = translateRepeatPivot(node.repeat, dx, dy)
-  node.transform[4] += dx
-  node.transform[5] += dy
+  node.transform[4] = nextX
+  node.transform[5] = nextY
 }
 
 /** Update a node's repeat pivot when its parent-local transform changes from `before` to `after`. */

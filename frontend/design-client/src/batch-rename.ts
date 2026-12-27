@@ -413,6 +413,6 @@ export function applyBatchRename(
   for (const entry of plan.entries) {
     if (entry.to === entry.from) continue
     document.nodes[entry.id].name = entry.to
-    syncVariantPropertiesFromName(document, entry.id, parents)
+    syncVariantPropertiesFromName(document, entry.id, parents, { batchValidated: true })
   }
 }

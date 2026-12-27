@@ -7,6 +7,7 @@ import { copyPreservedSketchReplacementMetadata } from '../node-edit-guards'
 import { normalizedOverrideInteractions, type Interaction, type PrototypeAction } from '../prototype'
 import { migratePrototypeExtendedKeys } from '../prototype-key-bindings'
 import { remapSliceIncludedLayerIds } from '../slice-ref-maintenance'
+import { TEXT_PATH_SOURCE_BINDING } from '../text-path-link'
 import { tryInverse } from './affine'
 
 const REMAP_ALWAYS_ACTION_KINDS = new Set<PrototypeAction['kind']>(['scroll-to', 'set-visibility', 'media'])
@@ -39,7 +40,15 @@ function remapActionTargets(
         action.target = newId
       }
     }
+    if (action.kind === 'set-variable' && action.targetNodeId === oldId) {
+      action.targetNodeId = newId
+    }
     if (action.thenActions) remapActionTargets(action.thenActions, oldId, newId, allowFrameTargets, allowComponentTargets)
+    if (action.elseIf) {
+      for (const branch of action.elseIf) {
+        remapActionTargets(branch.actions, oldId, newId, allowFrameTargets, allowComponentTargets)
+      }
+    }
     if (action.elseActions) remapActionTargets(action.elseActions, oldId, newId, allowFrameTargets, allowComponentTargets)
   }
 }
@@ -224,11 +233,28 @@ function adaptOutlineKeyframe(
   return false
 }
 
+function remapTextPathSourceBinding(
+  bindings: Record<string, unknown> | undefined,
+  oldId: string,
+  newId: string,
+  canHostTextPathSource: boolean,
+): boolean {
+  if (!bindings || typeof bindings !== 'object' || Array.isArray(bindings)) return false
+  if (!Object.hasOwn(bindings, TEXT_PATH_SOURCE_BINDING) || bindings[TEXT_PATH_SOURCE_BINDING] !== oldId) return false
+  if (canHostTextPathSource) {
+    bindings[TEXT_PATH_SOURCE_BINDING] = newId
+  } else {
+    delete bindings[TEXT_PATH_SOURCE_BINDING]
+  }
+  return true
+}
+
 /** Migrate document-level references (prototype interactions/targets/flows,
- * connector endpoints, reviews, pattern sources, Sketch slice inclusions,
- * Sketch node metadata, and optionally animation tracks) when a single node
- * `oldId` is replaced by a newly created node `newId`. Call after inserting
- * `newId` into `draft.nodes` and before deleting `oldId`. */
+ * connector endpoints, reviews, pattern sources, path-text source links,
+ * Sketch slice inclusions, Sketch node metadata, and optionally animation
+ * tracks) when a single node `oldId` is replaced by a newly created node
+ * `newId`. Call after inserting `newId` into `draft.nodes` and before deleting
+ * `oldId`. */
 export function remapReplacedNodeReferences(
   draft: DesignDocument,
   oldId: string,
@@ -242,6 +268,7 @@ export function remapReplacedNodeReferences(
   const canHostFlowStart = newNode.kind === 'frame' && !newNode.componentSet && !newNode.instanceOrigin
   const allowFrameTargets = sourceNode?.kind !== 'frame' || newNode.kind === 'frame'
   const allowComponentTargets = !!newNode.component
+  const canHostTextPathSource = !['text', 'frame', 'section', 'group', 'slice'].includes(newNode.kind)
 
   if (sourceNode) {
     copyPreservedSketchReplacementMetadata(draft, sourceNode, draft, newNode)
@@ -259,13 +286,27 @@ export function remapReplacedNodeReferences(
         migratePrototypeExtendedKeys(draft, oldId, newId, { existingCount })
       }
     }
-    if (draft.prototype.startNode === oldId && (canHostFlowStart || sourceNode?.kind !== 'frame')) {
-      draft.prototype.startNode = newId
-    }
-    if (draft.prototype.flows && canHostFlowStart) {
-      for (const flow of draft.prototype.flows) {
-        if (flow.startNode === oldId) flow.startNode = newId
+    if (draft.prototype.startNode === oldId) {
+      if (canHostFlowStart || sourceNode?.kind !== 'frame') {
+        draft.prototype.startNode = newId
+      } else {
+        delete draft.prototype.startNode
       }
+    }
+    if (draft.prototype.flows) {
+      if (canHostFlowStart) {
+        const hasNewStart = draft.prototype.flows.some(flow => flow.startNode === newId)
+        if (hasNewStart) {
+          draft.prototype.flows = draft.prototype.flows.filter(flow => flow.startNode !== oldId)
+        } else {
+          for (const flow of draft.prototype.flows) {
+            if (flow.startNode === oldId) flow.startNode = newId
+          }
+        }
+      } else {
+        draft.prototype.flows = draft.prototype.flows.filter(flow => flow.startNode !== oldId)
+      }
+      if (!draft.prototype.flows.length) delete draft.prototype.flows
     }
     for (const events of Object.values(interactions)) {
       remapInteractionList(events, oldId, newId, allowFrameTargets, allowComponentTargets)
@@ -276,6 +317,13 @@ export function remapReplacedNodeReferences(
     if (node.connector) {
       if (node.connector.from.nodeId === oldId) node.connector.from.nodeId = newId
       if (node.connector.to.nodeId === oldId) node.connector.to.nodeId = newId
+    }
+    if (
+      remapTextPathSourceBinding(node.bindings, oldId, newId, canHostTextPathSource) &&
+      node.bindings &&
+      !Object.keys(node.bindings).length
+    ) {
+      delete node.bindings
     }
     remapPatternPaints(node.fills, oldId, newId)
     remapPatternStrokes(node.strokes, oldId, newId)
@@ -288,9 +336,33 @@ export function remapReplacedNodeReferences(
           allowFrameTargets,
           allowComponentTargets,
         )
-        const record = fields as { fills?: unknown; strokes?: unknown }
+        const record = fields as { fills?: unknown; strokes?: unknown; bindings?: Record<string, unknown> }
         remapPatternPaints(record.fills, oldId, newId)
         remapPatternStrokes(record.strokes, oldId, newId)
+        if (
+          remapTextPathSourceBinding(record.bindings, oldId, newId, canHostTextPathSource) &&
+          record.bindings &&
+          !Object.keys(record.bindings).length
+        ) {
+          delete record.bindings
+        }
+      }
+    }
+  }
+
+  const nodeMetadata = draft.designSystem?.sketchContainers?.nodeMetadata as
+    | Record<string, { bindings?: Record<string, unknown> }>
+    | undefined
+  if (nodeMetadata && typeof nodeMetadata === 'object') {
+    for (const [metaId, entry] of Object.entries(nodeMetadata)) {
+      if (!entry || typeof entry !== 'object') continue
+      if (
+        remapTextPathSourceBinding(entry.bindings, oldId, newId, canHostTextPathSource) &&
+        entry.bindings &&
+        !Object.keys(entry.bindings).length
+      ) {
+        delete entry.bindings
+        if (!Object.keys(entry).length) delete nodeMetadata[metaId]
       }
     }
   }

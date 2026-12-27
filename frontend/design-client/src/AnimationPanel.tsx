@@ -1,7 +1,7 @@
 import { changeMotion, motionReadOnly } from './motion-editing'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
-import { modalKeyDown } from './modal-keyboard'
+import { isCompositionKey, modalKeyDown } from './modal-keyboard'
 import type { Editor } from './engine'
 import { isEffectivelyLocked } from './layer-lock'
 import { DraftInput } from './DraftInput'
@@ -314,15 +314,22 @@ export function clampTimelineContextMenuPosition(
   viewportHeight: number,
   margin = 8,
 ): { left: number; top: number } {
-  const maxLeft = Math.max(margin, viewportWidth - menuWidth - margin)
-  const left = x + menuWidth <= viewportWidth - margin
-    ? Math.max(margin, x)
-    : Math.max(margin, Math.min(x - menuWidth, maxLeft))
-  const maxTop = Math.max(margin, viewportHeight - menuHeight - margin)
-  const top = y + menuHeight <= viewportHeight - margin
-    ? Math.max(margin, y)
-    : y - menuHeight >= margin
-      ? y - menuHeight
+  const safeMargin = Number.isFinite(margin) && margin >= 0 ? margin : 8
+  const safeMenuWidth = Number.isFinite(menuWidth) && menuWidth >= 0 ? menuWidth : 0
+  const safeMenuHeight = Number.isFinite(menuHeight) && menuHeight >= 0 ? menuHeight : 0
+  const safeViewportWidth = Number.isFinite(viewportWidth) && viewportWidth >= 0 ? viewportWidth : 0
+  const safeViewportHeight = Number.isFinite(viewportHeight) && viewportHeight >= 0 ? viewportHeight : 0
+  const safeX = Number.isFinite(x) ? x : safeMargin
+  const safeY = Number.isFinite(y) ? y : safeMargin
+  const maxLeft = Math.max(safeMargin, safeViewportWidth - safeMenuWidth - safeMargin)
+  const left = safeX + safeMenuWidth <= safeViewportWidth - safeMargin
+    ? Math.max(safeMargin, safeX)
+    : Math.max(safeMargin, Math.min(safeX - safeMenuWidth, maxLeft))
+  const maxTop = Math.max(safeMargin, safeViewportHeight - safeMenuHeight - safeMargin)
+  const top = safeY + safeMenuHeight <= safeViewportHeight - safeMargin
+    ? Math.max(safeMargin, safeY)
+    : safeY - safeMenuHeight >= safeMargin
+      ? safeY - safeMenuHeight
       : maxTop
   return { left, top }
 }
@@ -437,7 +444,15 @@ export function Timeline({
     if (!gestureActive || typeof window === 'undefined') return
     const onBlur = () => cancelTimelineGestureRef.current(false)
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key !== 'Escape') return
+      if (
+        ev.key !== 'Escape' ||
+        ev.defaultPrevented ||
+        isCompositionKey(ev) ||
+        ev.metaKey ||
+        ev.ctrlKey ||
+        ev.altKey ||
+        ev.shiftKey
+      ) return
       ev.preventDefault()
       ev.stopPropagation()
       ev.stopImmediatePropagation?.()
@@ -477,16 +492,26 @@ export function Timeline({
     }
     const close = () => setContextMenu(null)
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.key !== 'Escape') return
+      if (
+        ev.key !== 'Escape' ||
+        ev.defaultPrevented ||
+        isCompositionKey(ev) ||
+        ev.metaKey ||
+        ev.ctrlKey ||
+        ev.altKey ||
+        ev.shiftKey
+      ) return
       ev.preventDefault()
       ev.stopPropagation()
       ev.stopImmediatePropagation?.()
       setContextMenu(null)
     }
     window.addEventListener('pointerdown', close)
+    window.addEventListener('blur', close)
     window.addEventListener('keydown', onKey, true)
     return () => {
       window.removeEventListener('pointerdown', close)
+      window.removeEventListener('blur', close)
       window.removeEventListener('keydown', onKey, true)
     }
   }, [contextMenu])

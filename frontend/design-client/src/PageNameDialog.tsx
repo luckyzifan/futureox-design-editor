@@ -4,18 +4,19 @@ import { useInterfacePreferences } from './interface-preference'
 import { isCompositionKey, modalBackdropProps, modalKeyDown, useModalEscape, useModalOwnership } from './modal-keyboard'
 import { hasControlCharacters } from './shared/text'
 
-type Request = { value: string; validate?: (name: string) => string | null; resolve: (name: string | null) => void }
+type Request = { id: number; value: string; validate?: (name: string) => string | null; resolve: (name: string | null) => void }
 
 export function usePageNameDialog() {
   const [request, setRequest] = useState<Request | null>(null)
   const pending = useRef<Request | null>(null)
+  const nextId = useRef(0)
   const ask = useCallback((value: string, validate?: (name: string) => string | null) => new Promise<string | null>(resolve => {
     pending.current?.resolve(null)
-    pending.current = { value, validate, resolve }
+    pending.current = { id: ++nextId.current, value, validate, resolve }
     setRequest(pending.current)
   }), [])
   useEffect(() => () => { pending.current?.resolve(null); pending.current = null }, [])
-  const dialog = request && <PageNameDialog value={request.value} validate={request.validate} finish={name => {
+  const dialog = request && <PageNameDialog key={request.id} value={request.value} validate={request.validate} finish={name => {
     if (pending.current !== request) return
     pending.current = null
     setRequest(null)

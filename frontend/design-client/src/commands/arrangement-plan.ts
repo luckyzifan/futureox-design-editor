@@ -46,9 +46,22 @@ function pixelDistribution(order: readonly { r: Bounds; index: number }[], offse
  * end at or before the original maximum end. When those constraints conflict,
  * i.e. equal gaps cannot preserve both boundaries, the legacy trailing-gap
  * layout remains as the documented infeasible-case fallback. */
+function validBounds(bounds: Bounds | undefined): bounds is Bounds {
+  return !!bounds &&
+    Number.isFinite(bounds.x) &&
+    Number.isFinite(bounds.y) &&
+    Number.isFinite(bounds.width) &&
+    Number.isFinite(bounds.height) &&
+    bounds.width >= 0 &&
+    bounds.height >= 0
+}
+
 export function planArrangement(profile: CommandProfile, rects: readonly Bounds[], axis: 'x' | 'y', mode: ArrangementMode,
   parent?: Bounds, reference?: Bounds, fitPixels = false): ArrangementPlan | null {
-  if (!rects.length || (mode === 'distribute' ? rects.length < 3 : rects.length === 1 && !parent)) return null
+  if (!rects.length || (mode === 'distribute' ? rects.length < 3 : rects.length === 1 && !parent && !reference)) return null
+  if (!rects.every(validBounds)) return null
+  if (parent !== undefined && !validBounds(parent)) return null
+  if (reference !== undefined && !validBounds(reference)) return null
   const size = axis === 'x' ? 'width' : 'height'
   const offsets: Point[] = new Array(rects.length)
   const point = (delta: number): Point => axis === 'x' ? { x: delta, y: 0 } : { x: 0, y: delta }
@@ -75,6 +88,7 @@ export function planArrangement(profile: CommandProfile, rects: readonly Bounds[
     // If no equal gap satisfies both boundary constraints, keep the legacy
     // trailing gap rather than inventing a non-equal-gap layout.
     const gap = lower <= upper ? upper : trailingGap
+    if (!Number.isFinite(gap)) return null
     // Only the layer that owns maxEnd stays pinned, and only when this gap is
     // the original trailing gap; an inner owner moves the last layer instead.
     const pinLast = lastOwnsEnd && Math.abs(gap - trailingGap) <= 1e-9
@@ -86,14 +100,17 @@ export function planArrangement(profile: CommandProfile, rects: readonly Bounds[
       offsets[index] = point(at === 0 || (at === order.length - 1 && pinLast) ? 0 : cursor - r[axis])
       cursor += r[size] + gap
     }
+    if (offsets.some(offset => !Number.isFinite(offset.x) || !Number.isFinite(offset.y))) return null
     const pixelOffsets = fitPixels && pinLast ? pixelDistribution(order, offsets, axis, gap < 0) : undefined
     if (pixelOffsets) return { profile, offsets, pixelOffsets }
   } else {
-    const box = reference ?? (rects.length >= 2 ? unionBounds([...rects]) : parent!)
+    const box = reference ?? (rects.length >= 2 ? unionBounds([...rects]) : parent)
+    if (!validBounds(box)) return null
     rects.forEach((r, index) => {
       const target = mode === 'start' ? box[axis] : mode === 'end' ? box[axis] + box[size] - r[size] : box[axis] + (box[size] - r[size]) / 2
       offsets[index] = point(target - r[axis])
     })
+    if (offsets.some(offset => !Number.isFinite(offset.x) || !Number.isFinite(offset.y))) return null
   }
   return { profile, offsets }
 }

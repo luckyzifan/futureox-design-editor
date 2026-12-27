@@ -3,9 +3,10 @@ import { applyLayoutWrap, clearGridPlacement } from '../layout-sizing'
 import { applyMaskGroupWraps, hasDirectMaskChild, hasSketchGroupTint, isMaskGroupContainer, planMaskGroupWraps, type MaskGroupWrapPlan } from '../layout-guard-helpers'
 import { restoreSketchContainerFit } from '../sketch-container-sizing'
 import { isSketchHotspot } from '../sketch-hotspot'
+import { interfacePreference } from '../interface-preference'
 import { allParents } from '../geometry'
 import { defaultLayout, defaultSizing, LAYOUT_GAP_LIMIT, node, type AutoLayout, type DesignDocument, type DesignNode, type Sizing } from '../model'
-import { hasControlCharacters } from '../shared/text'
+import { hasControlCharacters, isWellFormedUtf16 } from '../shared/text'
 import { equalValue } from '../document-patch'
 import { indexSelection, assertUnlocked, assertStructuralParent, SelectionCommandError,
   prepareSelectionWrap, configureSelectionWrapper, applySelectionWrap, type SelectionGeometryState, type SelectionWrap } from './selection-command'
@@ -18,6 +19,10 @@ export interface LayoutAddOptions {
   id?: string
   name?: string
 }
+const DEFAULT_LAYOUT_WRAPPER_NAME = {
+  'zh-CN': { figma: '自动布局', sketch: '层叠' },
+  en: { figma: 'Auto layout', sketch: 'Stack' },
+} as const
 const reject = (code: string, message: string): never => { throw new SelectionCommandError(code, message) }
 const active = (n: DesignNode) => !!n.layout && n.layout.mode !== 'none'
 const NON_GEOMETRY_BINDING_EXACT = new Set([
@@ -187,12 +192,23 @@ export function prepareLayoutAdd(doc: DesignDocument, ids: readonly string[], op
   }
   const wrap = prepareSelectionWrap(doc, index.ids, state, index, { allowLayoutParent: true }), wrapper = node('frame', 0, 0, wrap.width, wrap.height)
   if (options.id !== undefined) {
-    if (!options.id.trim() || options.id.length > 128 || ['__proto__', 'constructor', 'prototype'].includes(options.id)) reject('invalid_params', 'Invalid wrapper identifier')
+    if (
+      !options.id.trim() ||
+      options.id !== options.id.trim() ||
+      options.id.length > 128 ||
+      hasControlCharacters(options.id) ||
+      !isWellFormedUtf16(options.id) ||
+      ['__proto__', 'constructor', 'prototype'].includes(options.id)
+    ) reject('invalid_params', 'Invalid wrapper identifier')
     wrapper.id = options.id
   }
   if (Object.hasOwn(doc.nodes, wrapper.id) || doc.pages.some(p => p.id === wrapper.id)) reject('duplicate_id', 'Wrapper identifier already exists')
-  if (options.name !== undefined && (!options.name.trim() || options.name.length > 200 || hasControlCharacters(options.name))) reject('invalid_params', 'Wrapper name must contain 1–200 characters without control characters')
-  configureSelectionWrapper(wrapper, wrap); wrapper.name = options.name ?? '自动布局'
+  if (
+    options.name !== undefined &&
+    (!options.name.trim() || options.name.length > 200 || hasControlCharacters(options.name) || !isWellFormedUtf16(options.name))
+  ) reject('invalid_params', 'Wrapper name must contain 1–200 characters without control characters')
+  const locale = interfacePreference.getSnapshot().locale
+  configureSelectionWrapper(wrapper, wrap); wrapper.name = options.name ?? DEFAULT_LAYOUT_WRAPPER_NAME[locale][sketch ? 'sketch' : 'figma']
   wrapper.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
   return { pageId: index.pageId, target: wrapper.id, wrapper, wrap, layout, childOrder: storageOrder(childOrder(doc, wrap.ids, options.mode, options.order ?? 'axis')), changed: true, sketch }
 }
