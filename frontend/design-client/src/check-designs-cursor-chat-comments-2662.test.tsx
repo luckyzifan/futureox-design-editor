@@ -256,14 +256,14 @@ describe('#2662 Comments regressions', () => {
     expect(host!.querySelectorAll('[data-testid="review-pins"] [role="button"]')).toHaveLength(1)
   })
 
-  test('Figma Dev Mode blank-canvas menu exposes Show/Hide comments while keeping Paste here disabled', () => {
+  test('Figma Dev Mode blank-canvas menu keeps Paste here disabled and omits non-local comments (#8153)', () => {
     interfacePreference.set({ uiMode: 'figma', locale: 'en' })
     setFigmaDevMode(true)
     const editor = makeEditor(blank('Dev Menu'))
     const items = canvasContextItems(editor, { profile: 'figma-like', platform: 'mac', desktop: true, uiMode: 'figma' }, 'figma', 'empty-canvas')
     const showComments = items.find(i => i.command === 'figma-show-comments')
     const pasteHere = items.find(i => i.command === 'paste-here')
-    expect(showComments?.disabled).toBe(false)
+    expect(showComments).toBeUndefined()
     expect(pasteHere?.disabled).toBe(true)
   })
 })

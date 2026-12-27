@@ -462,7 +462,7 @@ const sketchLabels: Partial<Record<EditorCommand, readonly [string, string]>> = 
   'section-selection': ['编组为分区', 'Group as Section'],
   'sketch-container-section': ['转换为分区', 'Change to Section'],
   'ungroup': ['取消编组', 'Ungroup'],
-  'auto-layout': ['添加层叠布局', 'Add Stack Layout'],
+  'auto-layout': ['层叠', 'Stack'],
   'remove-auto-layout': ['移除层叠布局', 'Remove Stack Layout'],
   'create-component': ['创建组件', 'Create Component'],
   'sketch-replace-with-component': ['替换组件…', 'Replace Component…'],
@@ -502,7 +502,7 @@ function menuShortcut(command: ShortcutAction, context: ShortcutContext, prefer?
   const wanted = formatShortcutCombo(prefer, context.platform)
   return labels.includes(wanted) ? wanted : labels[0]
 }
-/** Blank-canvas rows follow Mac Figma 126 and Sketch 2026: paste, view toggles, zoom, and Sketch insert. */
+/** Blank-canvas rows follow Mac Figma 126 (local-only) and Sketch 2026: paste, selection, zoom, and view. */
 function emptyCanvasMenu(editor: Editor, context: ShortcutContext, uiMode: UiMode): CanvasMenuItem[] {
   const locale = interfacePreference.getSnapshot().locale
   const text = (zh: string, en: string) => locale === 'en' ? en : zh
@@ -517,32 +517,15 @@ function emptyCanvasMenu(editor: Editor, context: ShortcutContext, uiMode: UiMod
   })
   if (uiMode === 'figma') return [
     row('paste-here', '粘贴到此处', 'Paste here', 'clipboard', { disabled: devReadOnly || !pageWritable }),
-    row('select-all', '全选', 'Select all', 'selection', { disabled: !pageChildren }),
-    row('check-designs', '检查设计', 'Check designs', 'component', { disabled: !pageChildren }),
-    row('toggle-rulers', '标尺', 'Rulers', 'view', { checked: !!editor.state.rulers }),
-    row('toggle-layout-grids', '布局参考线', 'Layout guides', 'view', { checked: editor.state.showAuthoredLayout !== false, shortcut: menuShortcut('toggle-layout-guides', context) }),
-    row('toggle-pixel-grid', '像素网格', 'Pixel grid', 'view', { checked: !!editor.state.pixelGrid }),
-    row('toggle-outlines', '轮廓', 'Outlines', 'view', {
-      checked: !!editor.state.outlines,
-      shortcut: menuShortcut('toggle-outlines', context),
-    }),
-    row('toggle-pixel-snapping', '对齐像素网格', 'Snap to pixel grid', 'view', { checked: !!editor.state.snapPixels }),
-    row('figma-show-comments', '显示/隐藏评论', 'Show/Hide comments', 'view', { checked: interfacePreference.getSnapshot().figmaComments }),
-    row('zoom-fit', '缩放至全部', 'Zoom to fit', 'zoom'),
-    row('zoom-100', '缩放至 100%', 'Zoom to 100%', 'zoom'),
   ]
   return [
     row('paste-here', '粘贴', 'Paste', 'clipboard', { disabled: !pageWritable, shortcut: menuShortcut('paste', context) }),
-    row('select-all', '全选', 'Select All', 'selection', { disabled: !pageChildren }),
-    row('zoom-100', '缩放至实际尺寸', 'Actual Size', 'zoom'),
+    row('select-all', '选择全部', 'Select All', 'selection', { disabled: !pageChildren }),
+    row('zoom-100', '实际尺寸', 'Actual Size', 'zoom'),
     row('zoom-fit', '适应画布', 'Fit Canvas', 'zoom'),
     row('toggle-rulers', '显示标尺', 'Show Rulers', 'view', { checked: !!editor.state.rulers }),
     row('toggle-grid', '网格', 'Grid', 'view', { checked: !!editor.state.grid }),
     row('toggle-layout-guides', '布局', 'Layout', 'view', { checked: sketchLayoutShown(editor), shortcut: shortcutLabel('toggle-layout-guides', context) }),
-    row('set-tool-frame', '插入画框', 'Insert Frame', 'insert'),
-    row('set-tool-rectangle', '矩形', 'Rectangle', 'insert'),
-    row('set-tool-ellipse', '椭圆', 'Oval', 'insert'),
-    row('set-tool-text', '文本', 'Text', 'insert'),
   ]
 }
 function contextPresentation(item: CanvasMenuItem, locale: 'zh-CN' | 'en'): CanvasMenuItem {
@@ -602,7 +585,17 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
       add('detach-instance', source ? '分离组件' : '分离实例', source ? 'Detach Component' : 'Detach Instance', mutable, 'component')
       add('sketch-detach-all-contents', '分离全部内容', 'Detach All Contents', mutable, 'component')
     } else available.delete('detach-instance')
-    add('sketch-replace-layer-style', '替换图层样式…', 'Replace Layer Style…', mutable && canReplaceSketchSelection(editor, 'paint'), 'style')
+    const replaceStyleShortcut =
+      shortcutLabel('sketch-replace-layer-style', { ...context, uiMode }) ??
+      shortcutLabel('sketch-replace-with-component', { ...context, uiMode }) ??
+      formatShortcutCombo('Alt+Mod+R', context.platform)
+    available.set('sketch-replace-layer-style', {
+      command: 'sketch-replace-layer-style',
+      group: 'style',
+      label: en ? 'Replace Layer Style…' : '替换图层样式…',
+      shortcut: replaceStyleShortcut,
+      disabled: disabled || !(mutable && canReplaceSketchSelection(editor, 'paint')),
+    })
     add('sketch-replace-with-component', '替换组件…', 'Replace Component…', mutable && canReplaceSketchSelection(editor, 'component'), 'component')
     add('sketch-copy-css', '拷贝 CSS 代码', 'Copy CSS Code', !!selection.length, 'copy-as')
     add('sketch-copy-layer-id', '拷贝图层 ID', 'Copy Layer ID', !!selection.length, 'copy-as')

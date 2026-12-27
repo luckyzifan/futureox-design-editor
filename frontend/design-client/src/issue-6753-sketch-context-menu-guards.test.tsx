@@ -330,20 +330,21 @@ test('6753 defect 3: lock/ancestor-lock, busy gating, Data submenu truthfulness,
   await act(async () => { editor.select([img.id]) })
   expect(imageAiReason(editor, 'en')).toMatch(/locked/i)
 
-  // 5. Empty canvas Data submenu disables Refresh/Disconnect when nothing is bound, and inserts at worldPoint.
+  // 5. Sketch empty-canvas menu omits Data > (#8153), while Data submenu on an unbound canvas selection
+  // disables Refresh/Disconnect and populates the selected text layer truthfully.
   await act(async () => { editor.clearSelection() })
   const emptyMenu = await renderMenu(editor, { origin: 'empty-canvas', worldPoint: { x: 420, y: 310 } })
-  const emptyData = await openSubmenu(emptyMenu, 'data')
-  expect(emptyData.querySelector<HTMLButtonElement>('[data-menu-command="sketch-refresh-data"]')?.disabled).toBe(true)
-  expect(emptyData.querySelector<HTMLButtonElement>('[data-menu-command="sketch-detach-data"]')?.disabled).toBe(true)
-  const namesBtn = emptyData.querySelector<HTMLButtonElement>('[data-menu-command="sketch-data:builtin-names"]')!
+  expect(emptyMenu.querySelector('[data-menu-group="data"]')).toBeNull()
+
+  await act(async () => { editor.select([text.id]) })
+  const textMenu = await renderMenu(editor, { origin: 'canvas' })
+  const textData = await openSubmenu(textMenu, 'data')
+  expect(textData.querySelector<HTMLButtonElement>('[data-menu-command="sketch-refresh-data"]')?.disabled).toBe(true)
+  expect(textData.querySelector<HTMLButtonElement>('[data-menu-command="sketch-detach-data"]')?.disabled).toBe(true)
+  const namesBtn = textData.querySelector<HTMLButtonElement>('[data-menu-command="sketch-data:builtin-names"]')!
   expect(namesBtn.disabled).toBe(false)
   await act(async () => { namesBtn.click() })
-  const insertedId = editor.state.selection[0]
-  const inserted = editor.state.doc.nodes[insertedId]
-  expect(inserted).toBeTruthy()
-  expect(Math.abs((inserted.transform[4] + inserted.width / 2) - 420)).toBeLessThan(1)
-  expect(Math.abs((inserted.transform[5] + inserted.height / 2) - 310)).toBeLessThan(1)
+  expect(editor.state.doc.nodes[text.id].text).not.toBe('Hello world')
 
   // 6. editor.state.busy === true disables Edit text, all AI items, and all Sketch submenu triggers.
   await act(async () => {

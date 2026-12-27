@@ -391,16 +391,17 @@ describe('#7827 CanvasContextMenu, PrototypeInteractionPopover, ShapeBuilderCanv
       .find(btn => btn.textContent === 'Page 2')!
     expect(page2BtnReadOnly.disabled).toBe(true)
 
-    // 3. Sketch Data submenu under readOnly: dataset buttons, refresh, detach all disabled
+    // 3. Sketch Data submenu under readOnly (canvas selection): dataset buttons, refresh, detach all disabled
     await act(async () => {
       interfacePreference.set({ locale: 'en', uiMode: 'sketch' })
+      ed.select([vec.id])
       root.render(
         <CanvasContextMenu
           editor={ed}
           x={100}
           y={100}
           worldPoint={{ x: 10, y: 10 }}
-          origin="empty-canvas"
+          origin="canvas"
           onClose={() => {}}
         />,
       )

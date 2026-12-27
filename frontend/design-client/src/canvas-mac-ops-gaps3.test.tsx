@@ -80,15 +80,17 @@ const menuItem = (label: string) => [...document.querySelectorAll<HTMLButtonElem
   .find(button => button.getAttribute('aria-label') === label || button.textContent === label)!
 
 test.each([
-  ['zh-CN', '快速操作'],
-  ['en', 'Quick actions'],
-] as const)('the Figma empty-canvas menu opens %s quick actions with the matching label', async (locale, label) => {
+  ['zh-CN', '快速操作…'],
+  ['en', 'Actions…'],
+] as const)('the Figma empty-canvas menu opens %s quick actions with the matching label and shortcut (#8153)', async (locale, label) => {
   interfacePreference.set({ locale })
   const close = vi.fn(), before = editor.state.doc
   await act(async () => root.render(<CanvasContextMenu editor={editor} x={40} y={40}
     worldPoint={{ x: 30, y: 40 }} onClose={close} />))
   expect(commandSearchSnapshot()).toBe(0)
-  await act(async () => menuItem(label).click())
+  const trigger = menuItem(label)
+  expect(trigger.querySelector('kbd')?.textContent).toBe('⌘K')
+  await act(async () => trigger.click())
   expect(close).toHaveBeenCalledOnce()
   expect(commandSearchSnapshot()).toBe(1)
   expect(editor.state.doc).toBe(before)
@@ -356,21 +358,22 @@ test('the selected rectangle menu follows the Mac order and opens plugins withou
   window.removeEventListener(OPEN_PLUGINS_EVENT, hear)
 })
 
-test('mounted empty-canvas menus list the Mac Figma and Sketch rows', async () => {
+test('mounted empty-canvas menus list the Mac Figma and Sketch rows (#8153)', async () => {
   const commands = () => [...document.querySelectorAll<HTMLButtonElement>('[data-menu-command]')].map(button => button.getAttribute('data-menu-command'))
   await act(async () => root.render(<CanvasContextMenu editor={editor} x={40} y={40} worldPoint={{ x: 10, y: 10 }} origin="empty-canvas" onToggleUi={() => {}} onClose={() => {}} />))
   expect(document.querySelector('.canvas-context-menu')?.getAttribute('data-menu-origin')).toBe('empty-canvas')
-  expect(commands()).toEqual([
-    'paste-here', 'select-all', 'check-designs', 'toggle-rulers', 'toggle-layout-grids', 'toggle-pixel-grid', 'toggle-outlines', 'toggle-pixel-snapping', 'figma-show-comments', 'zoom-fit', 'zoom-100',
-  ])
-  expect(labels()).toContain('快速操作')
+  expect(commands()).toEqual(['paste-here', 'toggle-ui', 'open-command-search'])
+  expect(document.querySelector('[data-menu-command="toggle-ui"] kbd')?.textContent).toBe('⌘\\')
+  expect(document.querySelector('[data-menu-command="open-command-search"] kbd')?.textContent).toBe('⌘K')
+  expect(labels()).toContain('快速操作…')
   expect(labels()).toContain('插件')
+  expect(document.querySelector('[data-menu-group="widgets"]')).toBeNull()
   await act(async () => { interfacePreference.set({ uiMode: 'sketch' }) })
-  expect(commands()).toEqual([
-    'paste-here', 'select-all', 'zoom-100', 'zoom-fit', 'set-tool-frame', 'set-tool-rectangle', 'set-tool-ellipse', 'set-tool-text',
-  ])
-  expect(labels()).toContain('插入画框')
-  expect(labels()).toContain('命令栏…')
+  expect(commands()).toEqual(['paste-here', 'select-all', 'zoom-100', 'zoom-fit'])
+  expect(document.querySelector('[data-menu-section="zoom"]')?.textContent).toBe('缩放')
+  expect(document.querySelector('[data-menu-group="data"]')).toBeNull()
+  expect(labels()).not.toContain('插入画框')
+  expect(labels()).not.toContain('命令栏…')
   await act(async () => document.querySelector<HTMLButtonElement>('[data-menu-group="view"]')!.click())
   const view = document.querySelector<HTMLElement>('.canvas-context-submenu[aria-label="查看"]')!
   expect([...view.querySelectorAll('[role="menuitemcheckbox"]')].map(item => item.getAttribute('aria-label')))

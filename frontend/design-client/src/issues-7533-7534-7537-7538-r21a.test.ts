@@ -305,7 +305,9 @@ describe('#7537 canvas-menu-model readOnly, protected pages, and instanceOrigin 
 
       const emptyFigma = new Map(canvasContextItems(roEd, macFigma, 'figma', 'empty-canvas').map(i => [i.command, i]))
       expect(emptyFigma.get('paste-here')?.disabled).toBe(true)
-      expect(emptyFigma.get('select-all')?.disabled).toBe(false)
+      const emptySketch = new Map(canvasContextItems(roEd, macSketch, 'sketch', 'empty-canvas').map(i => [i.command, i]))
+      expect(emptySketch.get('paste-here')?.disabled).toBe(true)
+      expect(emptySketch.get('select-all')?.disabled).toBe(false)
 
       const sketchCtx = new Map(canvasContextItems(roEd, macSketch, 'sketch', 'canvas').map(i => [i.command, i]))
       expect(sketchCtx.get('paste')?.disabled).toBe(true)

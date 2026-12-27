@@ -26,7 +26,6 @@ import { desktopBridge } from './desktop'
 import { isProtectedPage, realPages } from './fig-document'
 import { pluginMatchesLayout } from './plugins/catalog'
 import { pluginLaunchGrant, requestOpenPlugins, requestOpenWidgetCatalog } from './plugins/open-plugins'
-import { commandSearchCopy } from './command-search-copy'
 import { requestCommandSearch } from './command-search-session'
 import { designImageAiMenuLabel, imageAiMenuReason, runDesignImageAiMenu, type DesignImageAiMenuAction } from './design-ai/image-ai-actions'
 import { annotationQueueActionLabel, openAnnotationQueue } from './design-ai/annotation-queue'
@@ -43,6 +42,11 @@ import {
   SKETCH_TEXT_SUBMENU_COMMANDS,
   sketchContextLabel,
 } from './sketch-context-menu-items'
+import {
+  contextMenuCopy,
+  renderSketchBranchIcon,
+  renderSketchCommandIcon,
+} from './sketch-context-menu-icons'
 
 export type { CanvasLayerCandidate } from './canvas-layer-candidates'
 export type VectorContextTarget = { nodeId: string; vertexId?: string; edgeId?: string }
@@ -134,6 +138,7 @@ const propertyKeys = new Set<EditorCommand>(['copy-properties', 'paste-propertie
 
 type MenuBranch = SketchBranch | 'layout-options' | 'more' | 'pages' | 'plugins' | 'widgets' | 'copy-as' | 'selection' | 'order' | 'transform' | 'geometry' | 'view'
 const sketchDirect: EditorCommand[] = [
+  'sketch-replace-layer-style',
   'cut', 'copy', 'paste', 'duplicate', 'delete',
   'auto-layout', 'remove-auto-layout',
   'rename', 'lock-selection', 'unlock-selection', 'hide-selection', 'show-selection', 'sketch-ignore-stack', 'sketch-set-thumbnail', 'sketch-toggle-template',
@@ -249,13 +254,15 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   const shortcutContext = { profile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode,
     profileExplicit: profileMode !== 'follow-layout', ...(figmaCompactMenu ? { keyboardLayout: figmaKeyboardLayout } : {}) }
   const toggleUiShortcut = shortcutLabel('toggle-ui', shortcutContext) ?? formatShortcutCombo(figma ? 'Mod+\\' : 'Mod+.', shortcutPlatform())
+  const commandSearchShortcut = shortcutLabel('open-command-search', shortcutContext) ?? formatShortcutCombo('Mod+K', shortcutPlatform())
+  const menuCopy = contextMenuCopy(locale)
   const primaryBranch = layerPickerOnly ? 'layers' : null
   const flyout = !layerPickerOnly ? branch : null
   const plugins = branch?.name === 'plugins'
   const send = !figma && !empty && !layerPickerOnly ? sendSelection(editor) : undefined
   const labels: Record<MenuBranch, string> = {
     'layout-options': enLocale ? 'More layout options' : '更多布局选项',
-    copy: locale === 'en' ? 'Copy as' : '拷贝为', paste: locale === 'en' ? 'Paste special' : '粘贴选项',
+    copy: menuCopy.sketchCopyBranch, paste: menuCopy.sketchPasteBranch,
     group: locale === 'en' ? 'Group' : '编组',
     boolean: figma ? (locale === 'en' ? 'Boolean groups' : '布尔运算') : (locale === 'en' ? 'Combine' : '布尔运算'),
     move: locale === 'en' ? 'Move' : '移动',
@@ -458,7 +465,8 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
         }
       }}
       onClick={event => openBranch(name, event.currentTarget, true)}>
-      <span>{labels[name]}</span><ChevronRight size={14} aria-hidden="true" />
+      {!figma && renderSketchBranchIcon(name)}
+      <span className="context-label">{labels[name]}</span><ChevronRight size={14} aria-hidden="true" className="context-menu-chevron" />
     </button>
   }
   const layerPicker = origin === 'canvas' && visible.length > 0 && <>
@@ -470,6 +478,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   function menuCommand(item: (typeof items)[number]) {
     const role = typeof item.checked === 'boolean' ? 'menuitemcheckbox' : 'menuitem'
     const trailingCheck = item.command === 'sketch-set-thumbnail'
+    const leadingIcon = !figma ? renderSketchCommandIcon(item.command) : null
     return <button type="button" role={role} key={item.command} data-menu-command={item.command} aria-label={item.label}
       aria-checked={item.checked} disabled={item.disabled}
       className={item.danger ? 'context-danger' : undefined}
@@ -481,6 +490,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
         if (!item.disabled) event.currentTarget.focus({ preventScroll: true })
       }}
       onClick={() => action(item.command)}>
+      {leadingIcon}
       <span className="context-label">{typeof item.checked === 'boolean' && !trailingCheck && <Check size={13} aria-hidden="true" style={{ visibility: item.checked ? 'visible' : 'hidden', flex: 'none' }} />}{item.label}</span>
       {trailingCheck && item.checked && <Check size={13} aria-hidden="true" className="context-trailing-check" style={{ flex: 'none' }} />}
       {item.shortcut && <kbd>{item.shortcut}</kbd>}
@@ -609,7 +619,39 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
             close.current()
             queueMicrotask(requestOpenWidgetCatalog)
           }}>{text.manageWidgets}</button>
-        </> : name === 'more' ? items.filter(item => !grouped.has(item.command)).map(menuCommand)
+        </> : name === 'copy' && !figma ? <>
+          {commandRows(['copy'])}
+          {byCommand.has('copy') && <div role="separator" />}
+          {commandRows(sketchBranches.copy)}
+        </> : name === 'paste' && !figma ? <>
+          {commandRows(['paste'])}
+          {byCommand.has('paste') && <div role="separator" />}
+          {commandRows(sketchBranches.paste)}
+        </> : name === 'more' ? (() => {
+          const baseMore = items.filter(item => !grouped.has(item.command))
+          const layerFolded = !figma && origin === 'layers'
+            ? commandRows(['swap-fills-and-strokes', 'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links'])
+            : []
+          const treeFolded = !figma && origin === 'layers' && (onExpandAllLayers || onCollapseOtherLayers) ? <>
+            {onExpandAllLayers && <button type="button" role="menuitem" data-menu-command="expand-all-layers" disabled={busyOrActive}
+              onClick={() => { onExpandAllLayers(); restoreFocus.current = true; close.current() }}>
+              {renderSketchCommandIcon('expand-all-layers')}
+              <span className="context-label">{menuCopy.expandAllLayers}</span>
+            </button>}
+            {onCollapseOtherLayers && <button type="button" role="menuitem" data-menu-command="collapse-other-layers" disabled={busyOrActive}
+              onClick={() => { onCollapseOtherLayers(); restoreFocus.current = true; close.current() }}>
+              {renderSketchCommandIcon('collapse-other-layers')}
+              <span className="context-label">{menuCopy.collapseOtherLayers}</span>
+            </button>}
+          </> : null
+          const hasBeforeAi = baseMore.length > 0 || layerFolded.length > 0 || !!treeFolded
+          return <>
+            {baseMore.map(menuCommand)}
+            {layerFolded.length > 0 && <>{baseMore.length > 0 && <div role="separator" />}{layerFolded}</>}
+            {treeFolded && <>{(baseMore.length > 0 || layerFolded.length > 0) && <div role="separator" />}{treeFolded}</>}
+            {!figma && aiSection && <>{hasBeforeAi && <div role="separator" />}{aiSection}</>}
+          </>
+        })()
           : name in sketchBranches ? commandRows(sketchBranches[name as SketchBranch])
           : items.filter(item => item.group === name).map(menuCommand)}
       {!figma && name === 'layers' && !layerPickerOnly && <>
@@ -861,24 +903,68 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     </>
   }
   const layerTreeButtons = origin === 'layers' && (onCollapseLayers || onExpandAllLayers || onCollapseOtherLayers) && <>
-    {onExpandAllLayers && <button type="button" role="menuitem" data-menu-command="expand-all-layers"
+    {onExpandAllLayers && <button type="button" role="menuitem" data-menu-command="expand-all-layers" disabled={busyOrActive}
       onClick={() => { onExpandAllLayers(); restoreFocus.current = true; close.current() }}>
-      <span className="context-label">{locale === 'en' ? 'Expand all layers' : '展开全部图层'}</span>
+      {!figma && renderSketchCommandIcon('expand-all-layers')}
+      <span className="context-label">{menuCopy.expandAllLayers}</span>
     </button>}
-    {onCollapseOtherLayers && <button type="button" role="menuitem" data-menu-command="collapse-other-layers"
+    {onCollapseOtherLayers && <button type="button" role="menuitem" data-menu-command="collapse-other-layers" disabled={busyOrActive}
       onClick={() => { onCollapseOtherLayers(); restoreFocus.current = true; close.current() }}>
-      <span className="context-label">{locale === 'en' ? 'Collapse other layers' : '折叠其他图层'}</span>
+      {!figma && renderSketchCommandIcon('collapse-other-layers')}
+      <span className="context-label">{menuCopy.collapseOtherLayers}</span>
     </button>}
-    {onCollapseLayers && <button type="button" role="menuitem" data-menu-command="collapse-layers"
+    {onCollapseLayers && <button type="button" role="menuitem" data-menu-command="collapse-layers" disabled={busyOrActive}
       onClick={() => { onCollapseLayers(); restoreFocus.current = true; close.current() }}>
-      <span className="context-label">{locale === 'en' ? 'Collapse layers' : '折叠图层'}</span>
+      {!figma && renderSketchCommandIcon('collapse-layers')}
+      <span className="context-label">{menuCopy.collapseLayers}</span>
       {uiMode === 'sketch'
         ? <kbd>{formatShortcutCombo(shortcutPlatform() === 'mac' ? 'Ctrl+Mod+C' : 'Mod+Alt+Shift+C', shortcutPlatform())}</kbd>
         : <kbd>{formatShortcutCombo('Alt+L', shortcutPlatform())}</kbd>}
     </button>}
   </>
+  const sketchCollapseLayerButton = !figma && origin === 'layers' && onCollapseLayers && (
+    <button type="button" role="menuitem" data-menu-command="collapse-layers" disabled={busyOrActive}
+      onClick={() => { onCollapseLayers(); restoreFocus.current = true; close.current() }}>
+      {renderSketchCommandIcon('collapse-layers')}
+      <span className="context-label">{menuCopy.collapseLayers}</span>
+      <kbd>{formatShortcutCombo(shortcutPlatform() === 'mac' ? 'Ctrl+Mod+C' : 'Mod+Alt+Shift+C', shortcutPlatform())}</kbd>
+    </button>
+  )
+  const renderEmptyCanvasMenu = () => {
+    if (figma) return <>
+      {commandRows(['paste-here'])}
+      {onToggleUi && <>
+        <div role="separator" />
+        <button type="button" role="menuitem" data-menu-command="toggle-ui" aria-label={text.toggleUi}
+          disabled={busyOrActive} onClick={() => { close.current(); onToggleUi() }}>
+          <span className="context-label">{text.toggleUi}</span>
+          <kbd>{toggleUiShortcut}</kbd>
+        </button>
+      </>}
+      <div role="separator" />
+      <button type="button" role="menuitem" data-menu-command="open-command-search" aria-label={menuCopy.figmaActions}
+        disabled={busyOrActive} onClick={() => { close.current(); requestCommandSearch(previousFocus.current) }}>
+        <span className="context-label">{menuCopy.figmaActions}</span>
+        <kbd>{commandSearchShortcut}</kbd>
+      </button>
+      {pluginPicker}
+    </>
+    return <>
+      {commandRows(['paste-here', 'select-all'])}
+      <div role="separator" />
+      <div role="presentation" className="context-menu-section-heading" data-menu-section="zoom">{menuCopy.zoomSection}</div>
+      {commandRows(['zoom-100', 'zoom-fit'])}
+      <div role="separator" />
+      {branchButton('view', busyOrActive || !!byCommand.get('toggle-rulers')?.disabled)}
+    </>
+  }
   let previousGroup = ''
   const moreItems = items.filter(item => !grouped.has(item.command))
+  const sketchLayerMenu = !figma && !empty && state.selection.length > 0 && origin === 'layers'
+  const hasSketchMore = moreItems.length > 0 || !!aiSection ||
+    (sketchLayerMenu && (!!onExpandAllLayers || !!onCollapseOtherLayers ||
+      byCommand.has('swap-fills-and-strokes') || byCommand.has('set-prototype-start') ||
+      byCommand.has('convert-to-hotspot') || byCommand.has('remove-prototype-links')))
   const portalScale = bodyPortalScale()
   const scrollHintWidth = root.current?.offsetWidth || (figma ? 252 : 226)
   const menuLayoutHeight = Math.min(maxHeight ?? Infinity, root.current?.clientHeight || maxHeight || 0)
@@ -890,37 +976,50 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
       onPointerLeave={() => onLayerPreview?.(null)} onScroll={() => { updateScrollHints(); if (flyout) closeBranch(false) }}
       onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()} onWheel={event => event.stopPropagation()}
       onContextMenu={event => { event.preventDefault(); event.stopPropagation() }} onKeyDown={event => onMenuKeyDown(event)}>
-      {vectorTarget && vectorNodeTarget ? renderVectorMenu() : primaryBranch ? renderBranch(primaryBranch) : figmaCompactMenu ? figmaMenu() : <>
+      {vectorTarget && vectorNodeTarget ? renderVectorMenu() : primaryBranch ? renderBranch(primaryBranch) : empty ? renderEmptyCanvasMenu() : figmaCompactMenu ? figmaMenu() : <>
         {!empty && onEditText && selected?.kind === 'text' && !locked && !figmaDevReadOnly && <>
-          <button type="button" role="menuitem" disabled={writeBlocked} onClick={() => { if (writeBlocked) return; close.current(); onEditText(selected.id) }}>{text.editText}</button>
+          <button type="button" role="menuitem" disabled={writeBlocked} onClick={() => { if (writeBlocked) return; close.current(); onEditText(selected.id) }}>
+            {!figma && renderSketchCommandIcon('edit-text')}
+            <span className="context-label">{text.editText}</span>
+          </button>
           <div role="separator" />
         </>}
         {!figma && !empty && state.selection.length > 0 ? <>
-          {aiSection && <>{aiSection}<div role="separator" /></>}
-          {origin === 'canvas' && <>{branchButton('layers', busyOrActive)}<div role="separator" /></>}
-          {commandRows(['cut', 'copy', 'paste', 'duplicate', 'delete'])}
-          {branchButton('copy', busyOrActive)}{branchButton('paste', busyOrActive)}
-          <div role="separator"/>
-          {branchButton('group', busyOrActive)}{byCommand.has('boolean-union') && branchButton('boolean', busyOrActive)}{branchButton('move', busyOrActive)}{branchButton('align', busyOrActive)}{branchButton('transform', busyOrActive)}{branchButton('path', busyOrActive)}
+          {commandRows(['sketch-replace-layer-style'])}
+          {byCommand.has('sketch-replace-layer-style') && <div role="separator" />}
+          {commandRows(['cut'])}
+          {branchButton('copy', busyOrActive)}
+          {branchButton('paste', busyOrActive)}
+          {commandRows(['duplicate'])}
+          <div role="separator" />
+          {branchButton('group', busyOrActive)}
+          {byCommand.has('boolean-union') && branchButton('boolean', busyOrActive)}
+          {branchButton('move', busyOrActive)}
+          {branchButton('align', busyOrActive)}
+          {branchButton('transform', busyOrActive)}
+          {!sketchLayerMenu && branchButton('path', busyOrActive)}
           {byCommand.has('text-align-left') && branchButton('text', busyOrActive)}
-          {byCommand.has('sketch-image-replace') && branchButton('image', busyOrActive)}{branchButton('data', busyOrActive)}
+          {byCommand.has('sketch-image-replace') && branchButton('image', busyOrActive)}
+          {!sketchLayerMenu && branchButton('data', busyOrActive)}
           {commandRows(['auto-layout', 'remove-auto-layout'])}
-          <div role="separator"/>
+          <div role="separator" />
           {commandRows(['rename', 'lock-selection', 'unlock-selection', 'hide-selection', 'show-selection', 'sketch-ignore-stack', 'sketch-set-thumbnail', 'sketch-toggle-template'])}
-          <div role="separator"/>
-          {commandRows(['create-component', 'go-to-main-component', 'reset-instance', 'detach-instance', 'mask-selection', ...SKETCH_MASK_MODE_COMMANDS, 'swap-fills-and-strokes'])}
-          {(byCommand.has('set-prototype-start') || byCommand.has('convert-to-hotspot') || byCommand.has('remove-prototype-links')) && <>
-            <div role="separator"/>
+          <div role="separator" />
+          {commandRows(sketchLayerMenu
+            ? ['create-component', 'go-to-main-component', 'reset-instance', 'detach-instance', 'mask-selection', ...SKETCH_MASK_MODE_COMMANDS]
+            : ['create-component', 'go-to-main-component', 'reset-instance', 'detach-instance', 'mask-selection', ...SKETCH_MASK_MODE_COMMANDS, 'swap-fills-and-strokes'])}
+          {!sketchLayerMenu && (byCommand.has('set-prototype-start') || byCommand.has('convert-to-hotspot') || byCommand.has('remove-prototype-links')) && <>
+            <div role="separator" />
             {commandRows(['set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links'])}
           </>}
-          {origin === 'layers' && layerTreeButtons && <><div role="separator" />{layerTreeButtons}</>}
           <div role="separator" />
-          {origin !== 'canvas' && branchButton('layers', busyOrActive)}
-          {moreItems.length > 0 && branchButton('more', busyOrActive)}
+          {sketchCollapseLayerButton}
+          {!sketchLayerMenu && branchButton('layers', busyOrActive)}
           {pagePicker(!byCommand.get('move-to-page') || !!byCommand.get('move-to-page')?.disabled)}
           {pluginPicker}
-          {commandRows(['export-selected'])}
-        </> : <>{!figma && empty && <>{branchButton('data', busyOrActive)}<div role="separator" /></>}{aiMenu}{visibleItems.map((item, index) => {
+          {hasSketchMore && branchButton('more', busyOrActive)}
+          {commandRows(['delete', 'export-selected'])}
+        </> : <>{aiMenu}{visibleItems.map((item, index) => {
           if (empty && !figma && (item.command === 'toggle-grid' || item.command === 'toggle-layout-grids' || item.command === 'toggle-layout-guides')) return null
           const separator = previousGroup && previousGroup !== item.group
           previousGroup = item.group
@@ -950,15 +1049,6 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
           {pluginPicker}
           {origin === 'canvas' && visible.length > 0 && branchButton('layers', busyOrActive)}
           {pagePicker(writeBlocked || locked || figmaDevReadOnly || realPages(state.doc).length < 2)}
-        </>}
-        {empty && <>
-          <div role="separator" />
-          {figma && onToggleUi && <button type="button" role="menuitem" disabled={busyOrActive} onClick={() => { close.current(); onToggleUi() }}>{text.toggleUi}</button>}
-          <button type="button" role="menuitem" disabled={busyOrActive} onClick={() => { close.current(); requestCommandSearch(previousFocus.current) }}>
-            {figma ? commandSearchCopy(uiMode, locale).label : text.commandBar}
-          </button>
-          {figma && pluginPicker}
-          {figma && branchButton('widgets', !desktopBridge()?.plugins?.list || state.busy || editor.interactionActive || figmaDevReadOnly)}
         </>}
       </>}
     </div>

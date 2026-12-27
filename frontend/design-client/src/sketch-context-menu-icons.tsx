@@ -1,0 +1,165 @@
+import type { ReactNode } from 'react'
+import {
+  AlignLeft,
+  ArrowLeftRight,
+  ArrowUpDown,
+  ArrowUpRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  CircleDot,
+  ClipboardPaste,
+  Copy,
+  CopyPlus,
+  Crosshair,
+  Database,
+  Eye,
+  EyeOff,
+  Frame,
+  Group,
+  Image,
+  Layers,
+  LayoutGrid,
+  LayoutList,
+  ListChecks,
+  Lock,
+  LockOpen,
+  Maximize2,
+  MoreHorizontal,
+  Orbit,
+  Paintbrush,
+  PencilLine,
+  PenTool,
+  Play,
+  Puzzle,
+  RotateCcw,
+  RotateCw,
+  Scan,
+  Scissors,
+  Send,
+  Shapes,
+  Share,
+  SlidersHorizontal,
+  Trash2,
+  Type,
+  Unlink,
+  Unlink2,
+  Wand2,
+  type LucideIcon,
+} from 'lucide-react'
+import type { InterfaceLocale } from './interface-preference'
+
+const ICON_PROPS = {
+  size: 14,
+  strokeWidth: 1.7,
+  'aria-hidden': true as const,
+  className: 'context-menu-icon',
+}
+
+const COMMAND_ICONS: Readonly<Record<string, LucideIcon>> = {
+  'sketch-replace-layer-style': Paintbrush,
+  'sketch-replace-with-component': Orbit,
+  cut: Scissors,
+  copy: Copy,
+  paste: ClipboardPaste,
+  'paste-here': ClipboardPaste,
+  'paste-in-place': ClipboardPaste,
+  'paste-over-selection': ClipboardPaste,
+  'paste-as-rich-text': ClipboardPaste,
+  'paste-properties': Paintbrush,
+  'paste-properties-no-corners': Paintbrush,
+  duplicate: CopyPlus,
+  'duplicate-behind': CopyPlus,
+  'duplicate-without-interactions': CopyPlus,
+  delete: Trash2,
+  'auto-layout': LayoutList,
+  'remove-auto-layout': LayoutList,
+  rename: PencilLine,
+  'lock-selection': Lock,
+  'unlock-selection': LockOpen,
+  'hide-selection': EyeOff,
+  'show-selection': Eye,
+  'sketch-ignore-stack': LayoutGrid,
+  'sketch-set-thumbnail': Image,
+  'sketch-toggle-template': Frame,
+  'create-component': Orbit,
+  'go-to-main-component': ArrowUpRight,
+  'reset-instance': RotateCcw,
+  'detach-instance': Unlink,
+  'sketch-detach-all-contents': Unlink,
+  'mask-selection': CircleDot,
+  'sketch-mask-outline': CircleDot,
+  'sketch-mask-alpha': CircleDot,
+  'mask-image': CircleDot,
+  'ignore-underlying-mask': CircleDot,
+  'swap-fills-and-strokes': ArrowLeftRight,
+  'set-prototype-start': Play,
+  'convert-to-hotspot': Crosshair,
+  'remove-prototype-links': Unlink2,
+  'export-selected': Share,
+  'select-all': ListChecks,
+  'select-all-force': ListChecks,
+  'select-all-top-level': ListChecks,
+  'select-inverse': ListChecks,
+  'select-matching': ListChecks,
+  'zoom-100': Scan,
+  'zoom-fit': Maximize2,
+  'collapse-layers': ChevronsDownUp,
+  'collapse-other-layers': ChevronsDownUp,
+  'expand-all-layers': ChevronsUpDown,
+  'edit-text': Type,
+  'edit-selection': PenTool,
+}
+
+const BRANCH_ICONS: Readonly<Record<string, LucideIcon>> = {
+  copy: Copy,
+  paste: ClipboardPaste,
+  group: Group,
+  boolean: Shapes,
+  move: ArrowUpDown,
+  align: AlignLeft,
+  transform: RotateCw,
+  path: PenTool,
+  text: Type,
+  image: Image,
+  data: Database,
+  layers: Layers,
+  pages: Send,
+  plugins: Puzzle,
+  more: MoreHorizontal,
+  view: SlidersHorizontal,
+}
+
+export function renderSketchCommandIcon(command: string): ReactNode {
+  const Icon = COMMAND_ICONS[command] ?? (command.startsWith('ai-') ? Wand2 : undefined)
+  return Icon ? <Icon {...ICON_PROPS} /> : null
+}
+
+export function renderSketchBranchIcon(branch: string): ReactNode {
+  const Icon = BRANCH_ICONS[branch]
+  return Icon ? <Icon {...ICON_PROPS} /> : null
+}
+
+const CONTEXT_MENU_COPY = {
+  'zh-CN': {
+    sketchCopyBranch: '拷贝',
+    sketchPasteBranch: '粘贴',
+    zoomSection: '缩放',
+    figmaActions: '快速操作…',
+    expandAllLayers: '展开全部图层',
+    collapseOtherLayers: '折叠其他图层',
+    collapseLayers: '折叠图层',
+  },
+  en: {
+    sketchCopyBranch: 'Copy',
+    sketchPasteBranch: 'Paste',
+    zoomSection: 'Zoom',
+    figmaActions: 'Actions…',
+    expandAllLayers: 'Expand all layers',
+    collapseOtherLayers: 'Collapse other layers',
+    collapseLayers: 'Collapse layers',
+  },
+} as const
+
+export function contextMenuCopy(locale: InterfaceLocale) {
+  return CONTEXT_MENU_COPY[locale]
+}
