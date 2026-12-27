@@ -2,17 +2,20 @@
 #include <cuda_runtime.h>
 #include <cstdint>
 
-static __device__ unsigned char straight(unsigned channel, unsigned alpha) {
-    if (alpha == 0) return 0;
-    const unsigned v = (channel * 510u + alpha) / (alpha * 2u);
-    return static_cast<unsigned char>(v > 255u ? 255u : v);
+static __device__ unsigned char straight(unsigned channel, unsigned alpha, unsigned scale) {
+    // Same exact Q24 reciprocal bound as preview_q12/windows_avx2.rs.
+    const unsigned n = min(channel, alpha) * 255u + (alpha >> 1);
+    return static_cast<unsigned char>((n * scale) >> 24);
 }
 
 static __global__ void resolve_q12(uchar4 *pixels, unsigned count) {
     const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= count) return;
     const uchar4 v = pixels[i];
-    pixels[i] = make_uchar4(straight(v.x, v.w), straight(v.y, v.w), straight(v.z, v.w), v.w);
+    if (v.w == 255) return;
+    const unsigned scale = v.w ? ((1u << 24) + v.w - 1u) / v.w : 0;
+    pixels[i] = make_uchar4(straight(v.x, v.w, scale), straight(v.y, v.w, scale),
+                            straight(v.z, v.w, scale), v.w);
 }
 
 extern "C" int futureox_cuda_preview_q12(const uint8_t *src, uint8_t *dst, unsigned count) {

@@ -362,29 +362,9 @@ fn vector_pipeline_stages(
     })
 }
 
-fn create_planes_pipeline(
-    device: &wgpu::Device,
-    module: &wgpu::ShaderModule,
-    layout: &wgpu::PipelineLayout,
-    batch: bool,
-    mode: Option<f64>,
-    cache: Option<&wgpu::PipelineCache>,
-) -> wgpu::RenderPipeline {
-    create_planes_entry(
-        device,
-        module,
-        layout,
-        if batch { "solidQuad" } else { "quad" },
-        if batch { "solidPlanesFragment" } else { "fragmentPlanes" },
-        batch,
-        mode,
-        cache,
-    )
-}
-
 fn create_planes_entry(
     device: &wgpu::Device,
-    module: &wgpu::ShaderModule,
+    modules: (&wgpu::ShaderModule, Option<&wgpu::ShaderModule>),
     layout: &wgpu::PipelineLayout,
     vertex: &str,
     fragment: &str,
@@ -397,7 +377,8 @@ fn create_planes_entry(
         blend: blend.then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
         write_mask: wgpu::ColorWrites::ALL,
     };
-    let constants = mode.map(|mode| [("COMPOSITOR_MODE", mode)]);
+    let (module, pixel) = modules;
+    let constants = mode.filter(|_| pixel.is_none()).map(|mode| [("COMPOSITOR_MODE", mode)]);
     let constants: &[(&str, f64)] = constants.as_ref().map_or(&[], |c| c.as_slice());
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(if blend {
@@ -413,7 +394,7 @@ fn create_planes_entry(
             buffers: &[],
         },
         fragment: Some(wgpu::FragmentState {
-            module,
+            module: pixel.unwrap_or(module),
             entry_point: Some(fragment),
             compilation_options: wgpu::PipelineCompilationOptions {
                 constants,
@@ -441,6 +422,7 @@ const POOLED_FRAME_TEXTURE_BYTES: u64 = 64 * 1024 * 1024;
 mod plane_batch;
 mod pool;
 mod readback_pool;
+mod readback_rows;
 mod residency;
 use plane_batch::{
     PendingPlaneBatch, PendingPlaneDraw, PlanePassSpec, PlaneProgram, PlanePrograms,
@@ -884,7 +866,7 @@ impl NativeGpu {
             ComposePipelines::Generic {
                 paint: pipeline(false, wgpu::TextureFormat::Rgba8Unorm, false, None),
                 over: pipeline(true, wgpu::TextureFormat::Rgba8Unorm, false, None),
-                planes: create_planes_pipeline(&device, programs.full(&device, true), &paint_layout, false, None, pso_handle),
+                planes: create_planes_entry(&device, (programs.full(&device, true), None), &paint_layout, "quad", "fragmentPlanes", false, None, pso_handle),
             }
         };
         let float_filter_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1209,9 +1191,10 @@ impl NativeGpu {
                     return Ok(pipeline);
                 }
                 let started = self.begin_lazy_compile()?;
-                let (module, _) = self.paint_stages(windows_program::PaintTarget::Planes, mode, key)?;
-                let pipeline = create_planes_pipeline(
-                    &self.device, &module, layout, false, Some(mode as f64), self.pso_handle(),
+                let (module, pixel) = self.paint_stages(windows_program::PaintTarget::Planes, mode, key)?;
+                let pipeline = create_planes_entry(
+                    &self.device, (&module, pixel.as_ref()), layout, "quad",
+                    "fragmentPlanes", false, Some(mode as f64), self.pso_handle(),
                 );
                 self.finish_lazy_compile(&format!("byte_planes_{mode}"), started);
                 self.check_errors()?;
@@ -1257,7 +1240,7 @@ impl NativeGpu {
         let pipeline = vector_pipeline_stages(
             &self.device,
             module,
-            self.area_fragment().as_ref(),
+            self.area_fragment(false).as_ref(),
             layout,
             VectorPipelineOptions {
                 solid: false,
@@ -1285,7 +1268,7 @@ impl NativeGpu {
         let started = self.begin_lazy_compile()?;
         let pipeline = create_planes_entry(
             &self.device,
-            module,
+            (module, self.area_fragment(true).as_ref()),
             layout,
             "areaQuad",
             "areaPlanesFragment",
@@ -1460,7 +1443,7 @@ impl NativeGpu {
         }
         let pipeline = create_planes_entry(
             &self.device,
-            self.programs.full(&self.device, true),
+            (self.programs.full(&self.device, true), None),
             &self.plane_layouts[program.input_groups()],
             "quad",
             program.entry(),
@@ -3448,21 +3431,14 @@ impl<'a> Frame<'a> {
         self.draw_calls += 1;
         Ok(out)
     }
-    fn read_surface_bytes(
-        &mut self,
-        output: Surface,
-        width: u32,
-        height: u32,
-    ) -> Result<Vec<u8>, String> {
-        self.read_surface_rect(
-            output,
-            Rect::new(output.rect.x, output.rect.y, width, height),
-        )
-    }
     /// Exact typed readback for the f64 material bridge. Keep the cropped
     /// reader used by the tile compositor as the single copy/mapping path.
     pub fn read_surface(&mut self, output: Surface) -> Result<Vec<f32>, String> {
         let floating = self.textures[output.id].floating;
+        #[cfg(windows)]
+        if floating {
+            return self.read_rows(output, output.rect);
+        }
         let bytes = self.read_surface_rect(output, output.rect)?;
         Ok(if floating {
             bytes
@@ -3477,6 +3453,9 @@ impl<'a> Frame<'a> {
     /// The rectangle is clipped to the surface; reading is bounded by the
     /// texture's real allocation, never by assumptions about its origin.
     pub fn read_surface_rect(&mut self, output: Surface, region: Rect) -> Result<Vec<u8>, String> {
+        self.read_rows(output, region)
+    }
+    fn read_rows<T: readback_rows::Channel>(&mut self, output: Surface, region: Rect) -> Result<Vec<T>, String> {
         self.flush_all_pending();
         let region = region.intersect(output.rect);
         if region.empty() {
@@ -3500,7 +3479,7 @@ impl<'a> Frame<'a> {
         let staging_bytes = u64::from(stride) * u64::from(band_rows);
         let row_bytes = width as usize * bpp as usize;
         let mut rgba = Vec::new();
-        rgba.try_reserve_exact(row_bytes * height as usize)
+        rgba.try_reserve_exact(row_bytes / std::mem::size_of::<T>() * height as usize)
             .map_err(|_| "Cannot allocate GPU readback output".to_owned())?;
         if self.gpu.pipelined_readback && (!cfg!(windows) || height > band_rows) {
             let readback_started = Instant::now();
@@ -3599,7 +3578,7 @@ impl<'a> Frame<'a> {
             let mapped = buffer
                 .get_mapped_range(0..band_bytes)
                 .map_err(|e| format!("GPU mapped range: {e}"))?;
-            futureox_design_kernel::native_accel::append_strided_rows(
+            T::append(
                 &mapped,
                 stride as usize,
                 row_bytes,
@@ -3619,7 +3598,7 @@ impl<'a> Frame<'a> {
     /// stripping and the append order are the serial loop's, so the bytes are
     /// identical; only the placement of the wait changes.
     #[allow(clippy::too_many_arguments)]
-    fn read_bands_pipelined(
+    fn read_bands_pipelined<T: readback_rows::Channel>(
         &mut self,
         output: Surface,
         width: u32,
@@ -3630,7 +3609,7 @@ impl<'a> Frame<'a> {
         band_rows: u32,
         staging_bytes: u64,
         row_bytes: usize,
-        rgba: &mut Vec<u8>,
+        rgba: &mut Vec<T>,
     ) -> Result<(), String> {
         // Both staging allocations are charged; each RAII guard frees its bytes
         // on every return path and recycles unmapped buffers to the pool.
@@ -3742,7 +3721,7 @@ impl<'a> Frame<'a> {
     /// Wait for one submitted band, append its rows in band order and unmap so
     /// the staging buffer can be recorded into again.
     #[allow(clippy::too_many_arguments)]
-    fn consume_band(
+    fn consume_band<T: readback_rows::Channel>(
         &self,
         staging: &PooledReadbackBuffer,
         submission: wgpu::SubmissionIndex,
@@ -3751,7 +3730,7 @@ impl<'a> Frame<'a> {
         row_bytes: usize,
         stride: u32,
         deadline: Instant,
-        rgba: &mut Vec<u8>,
+        rgba: &mut Vec<T>,
     ) -> Result<(), String> {
         let buffer = staging.buffer();
         let window = || deadline.saturating_duration_since(Instant::now());
@@ -3784,7 +3763,7 @@ impl<'a> Frame<'a> {
                 .get_mapped_range(0..band_bytes)
                 .map_err(|e| format!("GPU mapped range: {e}"))?;
             let rows = (band_bytes / u64::from(stride)) as usize;
-            futureox_design_kernel::native_accel::append_strided_rows(
+            T::append(
                 &mapped,
                 stride as usize,
                 row_bytes,
@@ -3929,11 +3908,21 @@ impl<'a> Frame<'a> {
         height: u32,
         straight_bytes: bool,
     ) -> Result<RenderedFrame, String> {
-        let rgba = self.read_surface_bytes(output, width, height)?;
-        let (rgba, linear) = if self.software_straight_resolved && !self.floating {
-            (rgba, None)
+        let region = Rect::new(output.rect.x, output.rect.y, width, height);
+        #[cfg(windows)]
+        let managed = self.color.filter(|_| self.floating && !straight_bytes && self.textures[output.id].floating)
+            .map(|settings| readback_rows::managed(self.read_rows(output, region)?, settings)).transpose()?;
+        #[cfg(not(windows))]
+        let managed = None;
+        let (rgba, linear) = if let Some(frame) = managed {
+            frame
         } else {
-            present_bytes(rgba, self.floating, self.color, self.software_raster, straight_bytes)?
+            let rgba = self.read_surface_rect(output, region)?;
+            if self.software_straight_resolved && !self.floating {
+                (rgba, None)
+            } else {
+                present_bytes(rgba, self.floating, self.color, self.software_raster, straight_bytes)?
+            }
         };
         Ok(RenderedFrame {
             linear,
@@ -4016,7 +4005,7 @@ pub(crate) fn present_bytes(
         if straight_bytes {
             // Minified Q12 uses the CPU preview's integer half-up boundary.
             // Ordinary Metal byte display above has a different tie contract.
-            futureox_design_kernel::native_accel::preview_q12::resolve(&mut rgba)?;
+            rgba = futureox_design_kernel::native_accel::preview_q12::resolve_owned(rgba)?;
         } else {
             for p in rgba.chunks_exact_mut(4) {
                 p.copy_from_slice(&futureox_design_kernel::software_raster::straight_rgba8([
@@ -4048,29 +4037,13 @@ pub(crate) fn present_bytes(
             None => Err("Non-finite GPU float output".into()),
         };
     }
+    if let Some(settings) = color {
+        let owned = borrowed.map(<[f32]>::to_vec).or(parsed).expect("float output");
+        drop(rgba);
+        return readback_rows::managed(owned, settings);
+    }
     if !futureox_design_kernel::native_accel::vector_color_simd::f32_all_finite(values) {
         return Err("Non-finite GPU float output".into());
-    }
-    if let Some(settings) = color {
-        let owned = values.to_vec();
-        if !settings.uses_encoded_p3() {
-            let len = values.len() / 4 * 4;
-            let mut bytes = vec![0_u8; len];
-            futureox_design_kernel::encode_srgb_rgba8_f32(values, &mut bytes);
-            return Ok((bytes, Some(owned)));
-        }
-        let transform = settings.prepare_output(Default::default());
-        let bytes = owned
-            .chunks_exact(4)
-            .flat_map(|p| {
-                transform
-                    .apply(futureox_design_kernel::blend::Pixel([
-                        p[0], p[1], p[2], p[3],
-                    ]))
-                    .map(|v| (v.clamp(0., 1.) * 255.).round_ties_even() as u8)
-            })
-            .collect();
-        return Ok((bytes, Some(owned)));
     }
     let (pixels, remainder) = values.as_chunks::<4>();
     debug_assert!(remainder.is_empty());

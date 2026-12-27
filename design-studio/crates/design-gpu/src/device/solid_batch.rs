@@ -2,7 +2,7 @@
 //! The four-target FXC program alone can take seconds. Float draws never
 //! use these pipelines, even when they contain solid paint operations.
 use super::{
-    NativeGpu, OnceCell, VectorPipelineOptions, create_planes_pipeline, create_vector_pipeline,
+    NativeGpu, OnceCell, VectorPipelineOptions, create_planes_entry, create_vector_pipeline,
 };
 
 #[derive(Clone, Copy)]
@@ -46,7 +46,16 @@ impl Programs {
         cache: Option<&wgpu::PipelineCache>,
     ) -> wgpu::RenderPipeline {
         if matches!(kind, Kind::Planes) {
-            return create_planes_pipeline(device, &self.module, &self.layout, true, None, cache);
+            return create_planes_entry(
+                device,
+                (&self.module, None),
+                &self.layout,
+                "solidQuad",
+                "solidPlanesFragment",
+                true,
+                None,
+                cache,
+            );
         }
         create_vector_pipeline(
             device,

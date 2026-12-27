@@ -425,6 +425,17 @@ fn only_fxc_float_materials_share_the_expensive_exact_calls() {
     assert!(!fxc.float.contains("rgba[i]=bsBilinearWithWeights("));
     let compact =
         |mode, slot| reachable::paint_source(&specialize(&fxc.float, mode, slot).unwrap()).unwrap();
+    #[cfg(windows)]
+    for (key, expression) in [
+        (LOCAL_BYTE_GLASS, "divideRN(result[i],weights)"),
+        (CAPTURED_BYTE_GLASS, "fmaRN(value[i],weight,result[i])"),
+    ] {
+        let shader = specialize(&fxc.byte, 34, key).unwrap();
+        let shader = reachable::paint_source(&shader).unwrap();
+        assert!(shader.contains(expression));
+        assert!(shader.contains("lane<min(u32(u(63).z),4u)"));
+        validate(&shader);
+    }
     let glass = compact(34, EXACT_ANALYTIC_GLASS);
     assert!(glass.contains("fn fxcExactGlass("));
     assert!(glass.contains("let spectrum=u(16u+tap);"));

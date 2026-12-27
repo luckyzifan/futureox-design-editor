@@ -6,7 +6,7 @@ import { compositorSpecialization, translatorSamplingSource } from '../../../des
 import { WINDOWS_FILL, WINDOWS_IMAGE, withWindowsPaint } from '../../../design-client/src/kernel/gpu/windows-paint.ts'
 import { WINDOWS_NORMAL_BACKDROP, withNormalBackdrop } from '../../../design-client/src/kernel/gpu/windows-normal-backdrop.ts'
 
-export async function checkWindowsSamplers(page) {
+export async function checkWindowsSamplers(page, probe) {
   const root = new URL('../../../../design-studio/crates/design-gpu-packet/shaders/', import.meta.url)
   const read = name => readFile(new URL(name, root), 'utf8')
   const source = scalarCoverageSource([
@@ -35,9 +35,11 @@ export async function checkWindowsSamplers(page) {
   // Reverse the order on a fresh device. The driver may retain programs
   // between devices, so timing is informational and never a correctness gate.
   async function compare(programs, backdropEntries, paint = false) {
-    return page.evaluate(async ({ sources, backdropEntries, paint }) => {
-      const adapter = await navigator.gpu?.requestAdapter()
+    return page.evaluate(async ({ sources, backdropEntries, paint, probe }) => {
+      const adapter = await navigator.gpu?.requestAdapter(probe && { powerPreference: probe.powerPreference })
       if (adapter?.info.isFallbackAdapter !== false) throw Error('Hardware WebGPU required')
+      if (probe && (adapter.info.vendor !== probe.vendor || adapter.info.architecture !== probe.architecture))
+        throw Error('Unexpected Windows sampler GPU')
       const device = await adapter.requestDevice()
       const size = { width: 16, height: 4 }
       const format = 'rgba32float'
@@ -154,7 +156,7 @@ export async function checkWindowsSamplers(page) {
       } finally {
         device.destroy()
       }
-    }, { sources: programs, backdropEntries, paint })
+    }, { sources: programs, backdropEntries, paint, probe })
   }
   const forward = await compare([control, optimized])
   const reverse = await compare([optimized, control])

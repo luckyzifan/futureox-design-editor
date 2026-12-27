@@ -1,4 +1,4 @@
-//! Persistent compiled pixel shaders for the single-target Windows DX12 compositor.
+//! Persistent compiled pixel shaders for one- and four-target Windows DX12 passes.
 //! wgpu 30 exposes PIPELINE_CACHE on Vulkan, not on DX12. Only the fixed
 //! Vector inputs layout below can use this path. All other pipelines use
 //! wgpu's compiler and its normal driver-managed PSO cache.
@@ -22,8 +22,10 @@ pub struct Dx12Fragments {
 #[derive(Clone, Copy)]
 pub enum Fragment {
     Paint(u32),
+    Planes(u32),
     Filter,
     Area,
+    AreaPlanes,
 }
 
 // wgpu-hal 30 formats CheckInterfaceSupport(IDXGIDevice) as four WORDs
@@ -110,15 +112,21 @@ impl Dx12Fragments {
             return None;
         }
         let (name, mode) = match stage {
-            Fragment::Paint(mode)
+            Fragment::Paint(mode) | Fragment::Planes(mode)
                 if (source.contains("const BYTE_SURFACE:bool=false;")
                     || source.contains("const BYTE_SURFACE:bool=true;"))
                     && source.contains("override COMPOSITOR_MODE:i32=-1;") =>
             {
-                ("fragment", Some(mode))
+                let name = if matches!(stage, Fragment::Planes(_)) {
+                    "fragmentPlanes"
+                } else {
+                    "fragment"
+                };
+                (name, Some(mode))
             }
             Fragment::Filter if !source.contains("override ") => ("fragment", None),
             Fragment::Area if !source.contains("override ") => ("areaFragment", None),
+            Fragment::AreaPlanes if !source.contains("override ") => ("areaPlanesFragment", None),
             _ => return None,
         };
         let mut hash = self.identity.clone();
