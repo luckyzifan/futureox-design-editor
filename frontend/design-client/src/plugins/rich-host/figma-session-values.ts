@@ -36,9 +36,9 @@ export function toFigmaTextCase(value: TextCase | undefined): string {
 }
 
 export function parseFigmaTextCase(value: unknown): TextCase {
-  const raw = String(value)
-  const mapped = Object.hasOwn(FIGMA_TEXT_CASE_TO_MODEL, raw) ? FIGMA_TEXT_CASE_TO_MODEL[raw] : undefined
-  if (!mapped) throw new PluginApiError('unsupported_api', `textCase ${raw} is not available`)
+  if (typeof value !== 'string') throw new PluginApiError('invalid_value', 'textCase must be a string')
+  const mapped = Object.hasOwn(FIGMA_TEXT_CASE_TO_MODEL, value) ? FIGMA_TEXT_CASE_TO_MODEL[value] : undefined
+  if (!mapped) throw new PluginApiError('unsupported_api', `textCase ${value} is not available`)
   return mapped
 }
 
@@ -86,7 +86,11 @@ export function parseFigmaGridTracks(value: unknown, field: string): GridTrack[]
   if (value.length > 64) throw new PluginApiError('invalid_value', `${field} supports at most 64 tracks`)
   return value.map((entry, index) => {
     const item = record(entry, `${field}[${index}]`)
-    const rawKind = item.type !== undefined ? String(item.type).toUpperCase() : String(item.mode ?? '').toUpperCase()
+    const rawKindSource = item.type !== undefined ? item.type : item.mode
+    if (typeof rawKindSource !== 'string') {
+      throw new PluginApiError('invalid_value', `${field}[${index}] track type must be a string`)
+    }
+    const rawKind = rawKindSource.toUpperCase()
     if (rawKind === 'HUG' || rawKind === 'AUTO') return { mode: 'hug' }
     if (rawKind === 'FIXED') return { mode: 'fixed', value: finite(item.value, `${field}[${index}].value`, 0, 1e5) }
     if (rawKind === 'FLEX') return { mode: 'flex', value: finite(item.value ?? 1, `${field}[${index}].value`, 0.01, 1e5) }
@@ -104,6 +108,9 @@ export function toFigmaGridTracks(tracks: GridTrack[] | undefined): Array<{ type
 }
 
 export function resizeTrackList(existing: GridTrack[] | undefined, count: number): GridTrack[] {
+  if (typeof count !== 'number' || !Number.isInteger(count) || count < 0 || count > 64) {
+    throw new PluginApiError('invalid_value', 'Grid track count must be an integer between 0 and 64')
+  }
   const next = existing ? existing.slice(0, count).map(t => ({ ...t })) : []
   while (next.length < count) next.push({ mode: 'flex', value: 1 })
   return next
@@ -135,12 +142,18 @@ export function solveConstrainedAxis(
 }
 
 export function clampSize(value: number, min: number, max: number) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || !Number.isFinite(min) || !Number.isFinite(max) || min > max) {
+    throw new PluginApiError('invalid_value', 'Size value and bounds must be finite numbers')
+  }
   return Math.min(max, Math.max(min, value))
 }
 
 export function lineHeightOf(value: unknown, fontSize: number): { auto: boolean; multiplier: number; pixels?: number } {
   const spec = record(value, 'lineHeight')
-  const unit = String(spec.unit)
+  if (typeof spec.unit !== 'string') {
+    throw new PluginApiError('invalid_value', 'lineHeight.unit must be a string')
+  }
+  const unit = spec.unit
   if (unit === 'AUTO') return { auto: true, multiplier: 1.35 }
   const amount = finite(spec.value, 'lineHeight.value', 0.1, 10000)
   const multiplier = unit === 'PERCENT' ? amount / 100 : unit === 'PIXELS' ? amount / Math.max(fontSize, 1) : NaN
@@ -173,8 +186,11 @@ export function figmaLineHeight(style: TextStyle | null | undefined) {
 
 export function letterSpacingOf(value: unknown, fontSize: number): number {
   const spec = record(value, 'letterSpacing')
+  if (typeof spec.unit !== 'string') {
+    throw new PluginApiError('invalid_value', 'letterSpacing.unit must be a string')
+  }
   const amount = finite(spec.value, 'letterSpacing.value', -10000, 10000)
-  const unit = String(spec.unit)
+  const unit = spec.unit
   const pixels = unit === 'PIXELS' ? amount : unit === 'PERCENT' ? amount / 100 * fontSize : NaN
   return finite(pixels, 'letterSpacing', -1000, 1000)
 }

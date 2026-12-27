@@ -1,5 +1,8 @@
 import type { CommittedEditReceipt, Editor } from '../engine'
+import { protectedPageIds } from '../fig-document'
 import { node, type DesignDocument, type DesignNode, type Kind, type Paint } from '../model'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from '../protected-node'
+import { isWellFormedText } from '../shared/text'
 
 const READ_LIMIT = 500
 const MAX_TITLE = 200
@@ -88,13 +91,21 @@ export function readNativeDocument(editor: Editor, raw: unknown) {
   const params = raw === undefined || raw === null ? {} : raw
   if (!isRecord(params)) throw new Error('Native plugin document read parameters are invalid')
   const document = editor.authoredDocument
+  const hiddenPages = protectedPageIds(document)
+  const visiblePages = document.pages.filter(item => !hiddenPages.has(item.id))
   const explicitPage = params.pageId !== undefined
   const pageId = explicitPage ? params.pageId : editor.state.page
   if (typeof pageId !== 'string' || !pageId) throw new Error('Native plugin pageId is invalid')
-  const page = document.pages.find(item => item.id === pageId) ?? (explicitPage ? undefined : document.pages[0])
+  const page = explicitPage
+    ? document.pages.find(item => item.id === pageId)
+    : (document.pages.find(item => item.id === pageId && !hiddenPages.has(item.id)) ?? visiblePages[0])
   if (!page) {
     if (explicitPage) throw nativeRpcError('PAGE_NOT_FOUND', 'Native plugin page not found')
+    if (document.pages.length > 0) throw nativeRpcError('PROTECTED_PAGE', 'Native plugin cannot read a protected or read-only page')
     throw new Error('Native plugin document has no page')
+  }
+  if (hiddenPages.has(page.id)) {
+    throw nativeRpcError('PROTECTED_PAGE', 'Native plugin cannot read a protected or read-only page')
   }
   const limit = params.limit === undefined ? 200 : finite(params.limit, 'limit', 1, READ_LIMIT)
   const requested = params.nodeIds
@@ -102,11 +113,14 @@ export function readNativeDocument(editor: Editor, raw: unknown) {
       requested.some(id => typeof id !== 'string' || !id || id.length > 80))) {
     throw new Error('Native plugin nodeIds are invalid')
   }
+  const parents = buildParentMap(document)
+  const scope = createProtectedNodeScope(document, parents)
   const nodes: ReturnType<typeof nodeView>[] = []
   let truncated = false
   if (Array.isArray(requested)) {
     for (const id of requested) {
       if (nodes.length >= limit) { truncated = true; break }
+      if (protectedNodeReason(document, id, scope) !== null) continue
       const entry = nodeView(document, id, null)
       if (entry) nodes.push(entry)
     }
@@ -115,6 +129,7 @@ export function readNativeDocument(editor: Editor, raw: unknown) {
     for (let index = 0; index < queue.length; index++) {
       if (nodes.length >= limit) { truncated = true; break }
       const item = queue[index]
+      if (protectedNodeReason(document, item.id, scope) !== null) continue
       const entry = nodeView(document, item.id, item.parentId)
       if (!entry) continue
       nodes.push(entry)
@@ -125,8 +140,8 @@ export function readNativeDocument(editor: Editor, raw: unknown) {
     id: document.id,
     name: document.name,
     pageId: page.id,
-    pages: document.pages.map(item => ({ id: item.id, name: item.name, childIds: [...item.children] })),
-    selection: [...editor.state.selection],
+    pages: visiblePages.map(item => ({ id: item.id, name: item.name, childIds: [...item.children] })),
+    selection: editor.state.selection.filter(id => protectedNodeReason(document, id, scope) === null),
     nodes,
     truncated,
   }
@@ -145,13 +160,13 @@ function sanitizeChanges(raw: unknown): Record<string, unknown> {
   if (!keys.length || keys.some(key => !UPDATE_KEYS.has(key))) throw new Error('Native plugin node changes are invalid')
   const changes: Record<string, unknown> = {}
   if (Object.hasOwn(raw, 'name')) {
-    if (typeof raw.name !== 'string' || !raw.name.trim() || raw.name.length > MAX_TITLE || /[\u0000-\u001f\u007f]/.test(raw.name)) {
+    if (typeof raw.name !== 'string' || !raw.name.trim() || raw.name.length > MAX_TITLE || /[\u0000-\u001f\u007f]/.test(raw.name) || !isWellFormedText(raw.name)) {
       throw new Error('Native plugin node name is invalid')
     }
     changes.name = raw.name
   }
   if (Object.hasOwn(raw, 'text')) {
-    if (typeof raw.text !== 'string' || raw.text.length > MAX_TEXT) throw new Error('Native plugin node text is invalid')
+    if (typeof raw.text !== 'string' || raw.text.length > MAX_TEXT || !isWellFormedText(raw.text)) throw new Error('Native plugin node text is invalid')
     changes.text = raw.text
   }
   for (const key of ['visible', 'locked']) {
@@ -171,20 +186,42 @@ function sanitizeChanges(raw: unknown): Record<string, unknown> {
 }
 
 function applyNativeDocumentWrite(editor: Editor, raw: unknown): { result: { applied: number; createdIds: string[]; revision: number }; receipt?: CommittedEditReceipt } {
+  if (editor.state.busy) {
+    throw nativeRpcError('EDITOR_BUSY', 'Native plugin cannot write while the editor is busy')
+  }
+  if (editor.interactionActive) {
+    throw nativeRpcError('INTERACTION_ACTIVE', 'Native plugin cannot write during an active interaction')
+  }
   if (!isRecord(raw) || !Array.isArray(raw.operations) || raw.operations.length < 1 || raw.operations.length > 64) {
     throw new Error('Native plugin document write requires 1–64 operations')
   }
   const document = editor.authoredDocument
   const parents = buildParentMap(document)
+  const scope = createProtectedNodeScope(document, parents)
   const planned: PlannedOperation[] = []
   for (const item of raw.operations) {
     if (!isRecord(item) || typeof item.type !== 'string') throw new Error('Native plugin document operation is invalid')
     if (item.type === 'update') {
       if (typeof item.id !== 'string' || !document.nodes[item.id]) throw new Error('Native plugin update target does not exist')
+      const target = document.nodes[item.id]
+      const reason = protectedNodeReason(document, item.id, scope)
+      if (reason === 'library' || reason === 'page') {
+        throw nativeRpcError('PROTECTED_PAGE', 'Native plugin cannot modify a protected or read-only layer')
+      }
+      if (reason === 'cycle') {
+        throw nativeRpcError('INVALID_STRUCTURE', 'Native plugin encountered cyclic layer ancestry')
+      }
+      if (target.instanceOrigin) {
+        throw nativeRpcError('INSTANCE_STRUCTURE', 'Native plugin cannot modify generated instance internals')
+      }
       if (isLockedLayer(document, parents, item.id)) {
         throw nativeRpcError('NATIVE_NODE_LOCKED', 'Native plugin cannot modify a locked layer')
       }
-      planned.push({ type: 'update', id: item.id, changes: sanitizeChanges(item.changes) })
+      const changes = sanitizeChanges(item.changes)
+      if (Object.hasOwn(changes, 'text') && target.kind !== 'text') {
+        throw new Error('Native plugin text can only be set on text nodes')
+      }
+      planned.push({ type: 'update', id: item.id, changes })
     } else if (item.type === 'create') {
       if (typeof item.kind !== 'string' || !CREATE_KINDS.has(item.kind as Kind)) throw new Error('Native plugin create kind is invalid')
       const x = item.x === undefined ? 0 : finite(item.x, 'x', -1e7, 1e7)
@@ -193,24 +230,47 @@ function applyNativeDocumentWrite(editor: Editor, raw: unknown): { result: { app
       const height = item.height === undefined ? 120 : finite(item.height, 'height', 0.01, 1e7)
       const created = node(item.kind as Kind, x, y, width, height)
       if (item.name !== undefined) {
-        if (typeof item.name !== 'string' || !item.name.trim() || item.name.length > MAX_TITLE || /[\u0000-\u001f\u007f]/.test(item.name)) {
+        if (typeof item.name !== 'string' || !item.name.trim() || item.name.length > MAX_TITLE || /[\u0000-\u001f\u007f]/.test(item.name) || !isWellFormedText(item.name)) {
           throw new Error('Native plugin node name is invalid')
         }
         created.name = item.name
       }
       if (item.text !== undefined) {
-        if (typeof item.text !== 'string' || item.text.length > MAX_TEXT) throw new Error('Native plugin node text is invalid')
+        if (typeof item.text !== 'string' || item.text.length > MAX_TEXT || !isWellFormedText(item.text)) throw new Error('Native plugin node text is invalid')
         if (created.kind !== 'text') throw new Error('Native plugin text can only be set on text nodes')
         created.text = item.text
       }
       let parentId: string | null = null
       if (item.parentId !== undefined && item.parentId !== null) {
         if (typeof item.parentId !== 'string') throw new Error('Native plugin parentId is invalid')
-        if (item.parentId !== editor.state.page && !document.nodes[item.parentId]) throw new Error('Native plugin parent does not exist')
-        if (item.parentId !== editor.state.page && isLockedLayer(document, parents, item.parentId)) {
-          throw nativeRpcError('NATIVE_NODE_LOCKED', 'Native plugin cannot create inside a locked layer')
+        if (item.parentId === editor.state.page) {
+          if (isProtectedPage(document, editor.state.page)) {
+            throw nativeRpcError('PROTECTED_PAGE', 'Native plugin cannot create on a protected or read-only page')
+          }
+        } else {
+          const parentNode = document.nodes[item.parentId]
+          if (!parentNode) throw new Error('Native plugin parent does not exist')
+          const reason = protectedNodeReason(document, item.parentId, scope)
+          if (reason === 'library' || reason === 'page') {
+            throw nativeRpcError('PROTECTED_PAGE', 'Native plugin cannot create inside a protected or read-only layer')
+          }
+          if (reason === 'cycle') {
+            throw nativeRpcError('INVALID_STRUCTURE', 'Native plugin encountered cyclic layer ancestry')
+          }
+          if (parentNode.instanceOrigin) {
+            throw nativeRpcError('INSTANCE_STRUCTURE', 'Native plugin cannot create inside generated instance internals')
+          }
+          if (isLockedLayer(document, parents, item.parentId)) {
+            throw nativeRpcError('NATIVE_NODE_LOCKED', 'Native plugin cannot create inside a locked layer')
+          }
         }
         parentId = item.parentId
+      } else {
+        const page = document.pages.find(candidate => candidate.id === editor.state.page) ?? document.pages[0]
+        if (!page) throw new Error('Native plugin document has no page')
+        if (isProtectedPage(document, page.id)) {
+          throw nativeRpcError('PROTECTED_PAGE', 'Native plugin cannot create on a protected or read-only page')
+        }
       }
       planned.push({ type: 'create', node: created, parentId })
     } else {

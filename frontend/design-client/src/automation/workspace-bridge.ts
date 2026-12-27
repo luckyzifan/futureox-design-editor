@@ -56,9 +56,12 @@ export function createWorkspaceAutomationRenderer(editor: Editor, adapter: Works
         ('expectedSettingsRevision' in params && !revision(params.expectedSettingsRevision, 0)) ||
         ('patch' in params && (!plain(params.patch) || !Object.keys(params.patch).length || Object.entries(params.patch).some(([key, value]) =>
           ['snap', 'snapPixels', 'pixelGrid', 'rulers', 'checkerboard', 'grid', 'scrollWheelZoom'].includes(key) ? typeof value !== 'boolean' : key !== 'shortcutProfile' || !['figma-like', 'sketch-like'].includes(value as string))))) throw failure('INVALID_PARAMS', 'Invalid trusted host arguments')
-      const check = (mutates = false) => {
+      const checkActive = () => {
         if (signal.aborted) throw signal.reason ?? failure('CANCELLED', 'The request was cancelled')
         if (!Number.isFinite(payload.deadline) || Date.now() >= payload.deadline) throw failure('TIMEOUT', 'The request expired')
+      }
+      const check = (mutates = false) => {
+        checkActive()
         const state = inspect()
         if (payload.documentId !== state.documentId || payload.session !== state.session) throw failure('STALE_SESSION', 'The editor session changed')
         if (mutates) {
@@ -84,6 +87,7 @@ export function createWorkspaceAutomationRenderer(editor: Editor, adapter: Works
       const result = await adapter.execute(operation.method as WorkspaceAutomationOperation, operation.params,
         { documentId: state.documentId, session: state.session, expectedRevision: state.revision, grantSessionId: payload.sessionId }, signal)
       if (operation.method === 'workspace.open' || operation.method === 'workspace.restore') {
+        checkActive()
         // Navigation commits a new Editor session. Report that new truthful
         // context once; the host revokes this connection after replying.
         const after = inspect()

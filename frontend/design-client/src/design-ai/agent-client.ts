@@ -1,4 +1,5 @@
 import { userPages } from '../fig-document'
+import type { InterfaceLocale } from '../interface-preference'
 import { webPath } from '../web-path'
 import type { DesktopBridge } from '../desktop'
 import type { Editor } from '../engine'
@@ -29,19 +30,53 @@ const AGENT_CONTEXT_GRAPH = 100_000
 
 type IndexedNode = { id: string; parentId: string | null; depth: number; pageId: string }
 
-export function assistantLabel(assistant: string): string {
-  if (assistant === 'local-rules' || assistant === 'grok-local' || assistant === '本机模式' || assistant.includes('fallback-local')) return '本机规则模板'
-  if (assistant.startsWith('ccswitch:')) return 'CC Switch 上游'
-  if (assistant === 'token-plan') return '已配置的 Token plan'
-  if (assistant === 'api') return '已配置的模型'
+const ASSISTANT_COPY: Readonly<Record<InterfaceLocale, {
+  localRules: string
+  ccswitch: string
+  tokenPlan: string
+  api: string
+  failedStatus: string
+  localRulesStatus: string
+  actorStatus: (label: string) => string
+}>> = {
+  'zh-CN': {
+    localRules: '本机规则模板',
+    ccswitch: 'CC Switch 上游',
+    tokenPlan: '已配置的 Token plan',
+    api: '已配置的模型',
+    failedStatus: '任务状态：模型服务失败，画布没有修改。',
+    localRulesStatus: '执行者：本机规则模板。这不是已配置模型的结果。',
+    actorStatus: label => `执行者：${label}`,
+  },
+  en: {
+    localRules: 'Local rule templates',
+    ccswitch: 'CC Switch upstream',
+    tokenPlan: 'Configured Token plan',
+    api: 'Configured model',
+    failedStatus: 'Status: model service failed; canvas was not modified.',
+    localRulesStatus: 'Actor: Local rule templates. This is not output from a configured model.',
+    actorStatus: label => `Actor: ${label}`,
+  },
+}
+
+function isLocalRulesAssistant(assistant: string): boolean {
+  return assistant === 'local-rules' || assistant === 'grok-local' || assistant === '本机模式' || assistant.includes('fallback-local')
+}
+
+export function assistantLabel(assistant: string, locale: InterfaceLocale = 'zh-CN'): string {
+  const copy = ASSISTANT_COPY[locale] ?? ASSISTANT_COPY['zh-CN']
+  if (isLocalRulesAssistant(assistant)) return copy.localRules
+  if (assistant.startsWith('ccswitch:')) return copy.ccswitch
+  if (assistant === 'token-plan') return copy.tokenPlan
+  if (assistant === 'api') return copy.api
   return assistant
 }
 
-export function assistantStatus(assistant: string, failure?: AgentFailure | null): string {
-  if (failure) return '任务状态：模型服务失败，画布没有修改。'
-  const label = assistantLabel(assistant)
-  if (label === '本机规则模板') return '执行者：本机规则模板。这不是已配置模型的结果。'
-  return `执行者：${label}`
+export function assistantStatus(assistant: string, failure?: AgentFailure | null, locale: InterfaceLocale = 'zh-CN'): string {
+  const copy = ASSISTANT_COPY[locale] ?? ASSISTANT_COPY['zh-CN']
+  if (failure) return copy.failedStatus
+  if (isLocalRulesAssistant(assistant)) return copy.localRulesStatus
+  return copy.actorStatus(assistantLabel(assistant, locale))
 }
 
 export function snapshotContext(editor: Editor, targetPageId: string, message = '', selection: readonly string[] = editor.state.selection) {
@@ -50,6 +85,13 @@ export function snapshotContext(editor: Editor, targetPageId: string, message = 
   const targetKnown = pages.some(page => page.id === targetPageId)
   const indexed = targetKnown ? indexPage(doc, targetPageId) : []
   const byId = new Map(indexed.map(item => [item.id, item]))
+  const filteredSelection: string[] = []
+  const seenSelection = new Set<string>()
+  for (const id of selection) {
+    if (!byId.has(id) || seenSelection.has(id)) continue
+    seenSelection.add(id)
+    filteredSelection.push(id)
+  }
   const titles = indexed.filter(item => {
     const node = doc.nodes[item.id]
     return node?.kind === 'text' && node.name.includes('标题')
@@ -71,13 +113,18 @@ export function snapshotContext(editor: Editor, targetPageId: string, message = 
   for (const ref of parseLayerRefs(message)) addWithAncestors(ref.id)
   const requestsTitle = message.includes('标题')
   if (requestsTitle) addTitles()
-  for (const id of selection) addWithAncestors(id)
+  for (const id of filteredSelection) addWithAncestors(id)
   if (!requestsTitle) addTitles()
   for (const item of indexed) {
     if (chosen.size >= AGENT_CONTEXT_NODE_LIMIT) break
     chosen.add(item.id)
   }
-  const nodes = Array.from(chosen, id => nodeSnapshot(doc.nodes[id], byId.get(id)!))
+  const nodes: ReturnType<typeof nodeSnapshot>[] = []
+  for (const id of chosen) {
+    const node = doc.nodes[id]
+    const item = byId.get(id)
+    if (node && item) nodes.push(nodeSnapshot(node, item))
+  }
   if (targetKnown && nodes.length < AGENT_CONTEXT_NODE_LIMIT) {
     for (const page of pages) {
       if (nodes.length >= AGENT_CONTEXT_NODE_LIMIT) break
@@ -98,7 +145,7 @@ export function snapshotContext(editor: Editor, targetPageId: string, message = 
     target_page_id: targetPageId,
     pages: pages.map(page => ({ id: page.id, name: page.name })),
     nodes,
-    selection: [...selection],
+    selection: filteredSelection,
     omissions,
     document_id: doc.id,
     session: editor.sessionGeneration,
@@ -113,11 +160,11 @@ function indexPage(doc: DesignDocument, pageId: string): IndexedNode[] {
   const stack = [...page.children].reverse().map(id => ({ id, parentId: null as string | null, depth: 0 }))
   const seen = new Set<string>()
   while (stack.length && seen.size < AGENT_CONTEXT_GRAPH) {
-    const item = stack.pop()!
-    if (seen.has(item.id)) continue
+    const item = stack.pop()
+    if (!item || seen.has(item.id)) continue
     seen.add(item.id)
     const node = doc.nodes[item.id]
-    if (!node) continue
+    if (!node || node.visible === false) continue
     out.push({ ...item, pageId })
     if (item.depth >= AGENT_CONTEXT_DEPTH) continue
     for (let index = node.children.length - 1; index >= 0; index -= 1) stack.push({ id: node.children[index], parentId: item.id, depth: item.depth + 1 })

@@ -595,7 +595,9 @@ describe('#7540 offline runnable app export and raster export', () => {
       ).rejects.toMatchObject({ code: 'protected_page' })
     }
 
-    // Default/inferred pageId (pages[0]) when pages[0] is protected must also fail closed.
+    // Default/inferred pageId when all pages are protected must fail closed;
+    // when pages[0] is protected and a user page follows, captureRaster selects
+    // the first non-protected user page (matching context.ts, #8015).
     const protectedFirstDoc = structuredClone(f.document)
     protectedFirstDoc.pages = [libPage, ...f.document.pages.filter(p => p.id !== libPage.id)]
     try {
@@ -605,9 +607,15 @@ describe('#7540 offline runnable app export and raster export', () => {
       expect(error).toBeInstanceOf(AutomationError)
       expect((error as AutomationError).code).toBe('protected_page')
     }
+    const protectedOnlyDoc = structuredClone(f.document)
+    protectedOnlyDoc.pages = [libPage]
+    await expect(
+      captureRaster(protectedOnlyDoc, {}, new AbortController().signal),
+    ).rejects.toMatchObject({ code: 'protected_page' })
+    protectedFirstDoc.schemaVersion = 4
     await expect(
       captureRaster(protectedFirstDoc, {}, new AbortController().signal),
-    ).rejects.toMatchObject({ code: 'protected_page' })
+    ).rejects.toMatchObject({ code: 'renderer_unavailable' })
 
     // Passing a protected external library node via nodeIds on a user page also fails closed.
     await expect(

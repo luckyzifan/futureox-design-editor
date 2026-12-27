@@ -8,7 +8,7 @@ import { replaceTextRange, styleTextRange } from '../text'
 import { sourceFonts, storeRemappedSourceFonts } from '../font-matching'
 import { createProtectedNodeScope } from '../protected-node'
 import { AutomationError, type AutomationExtension } from './types'
-import { hasControlCharacters } from '../shared/text'
+import { hasControlCharacters, isWellFormedText } from '../shared/text'
 import {
   assertEditableNode,
   assertInstanceOriginEditable,
@@ -110,8 +110,8 @@ function patchNode(doc: DesignDocument, n: DesignNode, patch: Obj, expected?: Ob
   assertEditableNode(doc, n.id, createProtectedNodeScope(doc, parents))
   unlocked(doc, n, Object.keys(patch).length === 1 && patch.locked === false, parents)
   assertInstanceOriginEditable(doc, n, parents, { kind: 'node', patch })
-  if (Object.hasOwn(patch, 'name') && (typeof patch.name !== 'string' || !patch.name.trim() || hasControlCharacters(patch.name)))
-    err('invalid_params', 'Layer names must be nonempty and must not contain control characters')
+  if (Object.hasOwn(patch, 'name') && (typeof patch.name !== 'string' || !patch.name.trim() || hasControlCharacters(patch.name) || !isWellFormedText(patch.name)))
+    err('invalid_params', 'Layer names must be nonempty, well-formed Unicode, and must not contain control characters')
   expectLeaves(n as unknown as Obj, expected)
   assertUnbound(doc, n, leafEntries(patch).map(([path]) => path))
   if ('points' in patch && !['polygon', 'star'].includes(n.kind)) err('invalid_kind', 'points requires a polygon or star')

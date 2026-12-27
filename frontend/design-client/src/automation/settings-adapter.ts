@@ -10,6 +10,7 @@ import type { WorkspaceAutomationGuard } from './workspace-bridge'
 export type AutomationSettingsValues = CanvasSettings & { scrollWheelZoom: boolean; shortcutProfile: ShortcutProfile }
 export type AutomationSettingsResult = { settingsRevision: number; values: AutomationSettingsValues; persistence: 'available' | 'session-only'; persistenceByGroup: { canvas: 'available' | 'session-only'; keyboard: 'available' | 'session-only'; wheel: 'available' | 'session-only' }; atomicDurability: false }
 const fail = (code: string, message: string): never => { throw Object.assign(new Error(message), { code }) }
+const isPersistenceAvailable = (value: boolean | 'available' | 'session-only'): boolean => value === true || value === 'available'
 const plain = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype
 
 /** Tracks live menu/keyboard/store changes too. Uses the same preference stores as
@@ -55,8 +56,14 @@ export function createAutomationSettingsAdapter(editor: Editor, options: {
   const get = (): AutomationSettingsResult => {
     if (disposed) return fail('SESSION_CLOSED', 'The settings adapter was disposed')
     keyboardProfile = readKeyboard(); refresh()
+    const keyboardAvailable = options.keyboard
+      ? stored(SHORTCUT_PROFILE_KEY, snapshot.shortcutProfile, snapshot.shortcutProfile === 'figma-like')
+      : shortcutPreference.getMode() === 'follow-layout'
+        ? isPersistenceAvailable(interfacePreference.getPersistenceSnapshot())
+        : isPersistenceAvailable(interfacePreference.getPersistenceSnapshot()) &&
+          stored(SHORTCUT_PROFILE_KEY, snapshot.shortcutProfile, false)
     const persistenceByGroup = { canvas: canvas.getPersistenceSnapshot(),
-      keyboard: (options.keyboard ? stored(SHORTCUT_PROFILE_KEY, snapshot.shortcutProfile, snapshot.shortcutProfile === 'figma-like') : interfacePreference.getPersistenceSnapshot()) ? 'available' as const : 'session-only' as const,
+      keyboard: keyboardAvailable ? 'available' as const : 'session-only' as const,
       wheel: stored('forma-scroll-wheel-zoom', String(snapshot.scrollWheelZoom), !snapshot.scrollWheelZoom) ? 'available' as const : 'session-only' as const }
     return { settingsRevision: revision, values: { ...snapshot }, persistence: Object.values(persistenceByGroup).every(value => value === 'available') ? 'available' : 'session-only', persistenceByGroup, atomicDurability: false }
   }
@@ -85,10 +92,46 @@ export function createAutomationSettingsAdapter(editor: Editor, options: {
       if (receipts.size >= 128) fail('RECEIPT_LIMIT', 'Settings receipt store is full; reconnect with fresh native approval before new mutations')
       refresh()
       if (params.expectedSettingsRevision !== revision) return fail('SETTINGS_REVISION_CONFLICT', 'Preferences changed; read them again before updating')
+      check()
       const canvasPatch = Object.fromEntries(Object.entries(patch).filter(([key]) => CANVAS_SETTING_KEYS.includes(key as typeof CANVAS_SETTING_KEYS[number]))) as Partial<CanvasSettings>
+      const hasCanvasPatch = Object.keys(canvasPatch).length > 0
+      const prevCanvas = hasCanvasPatch ? canvas.getSnapshot() : undefined
+      const prevEditorCanvas = hasCanvasPatch
+        ? Object.fromEntries(Object.keys(canvasPatch).map(key => [key, !!editor.state[key as keyof CanvasSettings]])) as Partial<CanvasSettings>
+        : undefined
+      const prevKeyboard = patch.shortcutProfile !== undefined
+        ? (options.keyboard
+          ? { kind: 'injected' as const, profile: keyboard.getSnapshot() }
+          : shortcutPreference.getMode() === 'follow-layout'
+            ? { kind: 'layout' as const, uiMode: interfacePreference.getSnapshot().uiMode }
+            : { kind: 'explicit' as const, mode: shortcutPreference.getMode() })
+        : undefined
+      const prevRevision = revision
+      const prevWheel = patch.scrollWheelZoom !== undefined ? !!editor.state.scrollWheelZoom : undefined
+      const rollback = () => {
+        applying = true
+        try {
+          if (hasCanvasPatch && prevCanvas && prevEditorCanvas) {
+            const restoreCanvas = Object.fromEntries(Object.keys(canvasPatch).map(key => [key, prevCanvas[key as keyof CanvasSettings]])) as Partial<CanvasSettings>
+            canvas.set(restoreCanvas)
+            editor.set(prevEditorCanvas)
+          }
+          if (prevKeyboard) {
+            if (prevKeyboard.kind === 'injected') keyboard.set(prevKeyboard.profile)
+            else if (prevKeyboard.kind === 'layout') applyInterfaceLayout(prevKeyboard.uiMode)
+            else shortcutPreference.setMode(prevKeyboard.mode)
+          }
+          if (prevWheel !== undefined) editor.setScrollWheelZoom(prevWheel)
+        } finally {
+          applying = false
+          keyboardProfile = readKeyboard()
+          snapshot = readValues()
+          revision = prevRevision
+        }
+      }
       applying = true
       try {
-        if (Object.keys(canvasPatch).length) {
+        if (hasCanvasPatch) {
           canvas.set(canvasPatch)
           // Keep the actual editor correct even when a caller has not mounted
           // the normal app-level preference binding yet.
@@ -103,10 +146,18 @@ export function createAutomationSettingsAdapter(editor: Editor, options: {
           else shortcutPreference.setMode(profile)
         }
         if (patch.scrollWheelZoom !== undefined) editor.setScrollWheelZoom(patch.scrollWheelZoom as boolean)
+      } catch (error) {
+        rollback()
+        throw error
       } finally { applying = false; refresh() }
+      try {
+        check()
+      } catch (error) {
+        rollback()
+        throw error
+      }
       const result = get()
       receipts.set(params.mutationId, { fingerprint, result: structuredClone(result) })
-      check()
       return result
     },
     dispose() { disposed = true; subscriptions.forEach(stop => stop()); receipts.clear() },

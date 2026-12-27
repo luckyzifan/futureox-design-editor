@@ -6,6 +6,7 @@
  * falls back to a remote speech service when the local recognizer is absent.
  */
 import type { DesktopBridge, DesktopResult, LocalSpeechToTextStatus } from '../desktop'
+import { truncateText } from './text-bounds'
 
 export type LocalSpeechPolicy = {
   enabled: boolean
@@ -64,22 +65,54 @@ export function localSpeechRecognitionConstructor(): SpeechRecognitionConstructo
   return scope.SpeechRecognition ?? scope.webkitSpeechRecognition ?? null
 }
 
+const POLICY_REASON_COPY: Readonly<Record<'zh-CN' | 'en', Readonly<Record<string, string>>>> = {
+  'zh-CN': {
+    HOST_POLICY_MISSING: '宿主策略未开启本地语音转文字。',
+    HOST_POLICY_DISABLED: '宿主设置中已关闭本地语音转文字。',
+    NO_LOCAL_RECOGNIZER: '当前宿主未提供本地听写引擎。',
+    HOST_POLICY_ENGINE: '宿主语音引擎不在本地允许列表内。',
+    HOST_POLICY_UNAVAILABLE: '无法读取宿主本地语音策略。',
+    HOST_POLICY_DENIED: '宿主拒绝了本地语音转文字请求。',
+    HOST_POLICY_ERROR: '宿主本地语音策略不可用。',
+  },
+  en: {
+    HOST_POLICY_MISSING: 'Local speech-to-text is disabled by host policy.',
+    HOST_POLICY_DISABLED: 'Local speech-to-text is turned off in host settings.',
+    NO_LOCAL_RECOGNIZER: 'No local dictation engine is available in this host.',
+    HOST_POLICY_ENGINE: 'The host speech engine is not supported locally.',
+    HOST_POLICY_UNAVAILABLE: 'Host local speech policy is unavailable.',
+    HOST_POLICY_DENIED: 'Local speech-to-text was denied by the host.',
+    HOST_POLICY_ERROR: 'Host local speech policy returned an error.',
+  },
+}
+
+const SPEECH_FALLBACK_COPY: Readonly<Record<'zh-CN' | 'en', {
+  unavailable: string
+  closed: string
+  running: string
+  stopped: string
+  startFailed: string
+}>> = {
+  'zh-CN': {
+    unavailable: '本地语音转文字当前不可用。',
+    closed: '语音输入已关闭。',
+    running: '语音输入已在进行中。',
+    stopped: '语音输入已停止。',
+    startFailed: '无法启动本地语音听写。',
+  },
+  en: {
+    unavailable: 'Local speech-to-text is unavailable.',
+    closed: 'Dictation is closed.',
+    running: 'Dictation is already running.',
+    stopped: 'Dictation was stopped.',
+    startFailed: 'Local dictation could not start.',
+  },
+}
+
 export function localSpeechPolicyMessage(policy: LocalSpeechPolicy, locale: 'zh-CN' | 'en'): string {
-  const en = locale === 'en'
-  if (policy.reason === 'HOST_POLICY_MISSING') {
-    return en ? 'Local speech-to-text is disabled by host policy.' : '宿主策略未开启本地语音转文字。'
-  }
-  if (policy.reason === 'HOST_POLICY_DISABLED') {
-    return en ? 'Local speech-to-text is turned off in host settings.' : '宿主设置中已关闭本地语音转文字。'
-  }
-  if (policy.reason === 'NO_LOCAL_RECOGNIZER') {
-    return en ? 'No local dictation engine is available in this host.' : '当前宿主未提供本地听写引擎。'
-  }
-  if (policy.reason === 'HOST_POLICY_ENGINE') {
-    return en ? 'The host speech engine is not supported locally.' : '宿主语音引擎不在本地允许列表内。'
-  }
-  if (policy.error) return policy.error
-  return en ? 'Local speech-to-text is unavailable.' : '本地语音转文字当前不可用。'
+  const table = POLICY_REASON_COPY[locale] ?? POLICY_REASON_COPY['zh-CN']
+  if (policy.reason && Object.hasOwn(table, policy.reason)) return table[policy.reason]
+  return (SPEECH_FALLBACK_COPY[locale] ?? SPEECH_FALLBACK_COPY['zh-CN']).unavailable
 }
 
 export async function resolveLocalSpeechPolicy(
@@ -92,12 +125,12 @@ export async function resolveLocalSpeechPolicy(
   try {
     result = await bridge.status()
   } catch (failure) {
+    void failure
     return {
       enabled: false,
       available: false,
       engine: 'system-dictation',
       reason: 'HOST_POLICY_UNAVAILABLE',
-      error: failure instanceof Error ? failure.message : undefined,
     }
   }
   if (result.status !== 'ok') {
@@ -106,7 +139,6 @@ export async function resolveLocalSpeechPolicy(
       available: false,
       engine: 'system-dictation',
       reason: result.status === 'cancelled' ? 'HOST_POLICY_DENIED' : 'HOST_POLICY_ERROR',
-      ...(result.status === 'error' && result.message ? { error: result.message } : {}),
     }
   }
   const engine = typeof result.engine === 'string' && result.engine.trim() ? result.engine.trim() : 'system-dictation'
@@ -132,9 +164,34 @@ export async function resolveLocalSpeechPolicy(
 export function appendSpeechTranscript(current: string, transcript: string): string {
   const clean = transcript.replace(/\s+/g, ' ').trim()
   if (!clean) return current
-  if (!current) return clean.slice(0, 4000)
+  if (!current) return truncateText(clean, 4000)
   const separator = /[\s\n]$/.test(current) ? '' : ' '
-  return `${current}${separator}${clean}`.slice(0, 4000)
+  return truncateText(`${current}${separator}${clean}`, 4000)
+}
+
+const IGNORABLE_REVISION_CHAR = /[\p{P}\p{Z}\s]/u
+
+function finalTranscriptDelta(previous: string, current: string): string {
+  const prev = previous.trim()
+  const next = current.trim()
+  if (!next || next === prev) return ''
+  if (!prev) return next
+  if (next.startsWith(prev)) return next.slice(prev.length).trim()
+  const prevChars = Array.from(prev)
+  const nextChars = Array.from(next)
+  let p = 0
+  let n = 0
+  while (p < prevChars.length && n < nextChars.length) {
+    if (IGNORABLE_REVISION_CHAR.test(prevChars[p])) { p += 1; continue }
+    if (IGNORABLE_REVISION_CHAR.test(nextChars[n])) { n += 1; continue }
+    if (prevChars[p].toLocaleLowerCase() !== nextChars[n].toLocaleLowerCase()) return next
+    p += 1
+    n += 1
+  }
+  while (p < prevChars.length && IGNORABLE_REVISION_CHAR.test(prevChars[p])) p += 1
+  if (p < prevChars.length) return ''
+  while (n < nextChars.length && IGNORABLE_REVISION_CHAR.test(nextChars[n])) n += 1
+  return nextChars.slice(n).join('').trim()
 }
 
 function recognitionErrorMessage(code: string | undefined, locale: 'zh-CN' | 'en'): string {
@@ -163,10 +220,13 @@ export type LocalSpeechControllerOptions = {
 
 export function createLocalSpeechController(options: LocalSpeechControllerOptions) {
   const en = options.locale === 'en'
+  const copy = SPEECH_FALLBACK_COPY[options.locale] ?? SPEECH_FALLBACK_COPY['zh-CN']
   let recognizer: SpeechRecognitionLike | null = null
   let listening = false
+  let starting = false
+  let startToken = 0
   let disposed = false
-  let deliveredFinal = ''
+  let deliveredByIndex = new Map<number, string>()
 
   const emitError = (message: string) => {
     options.onError?.(message)
@@ -178,83 +238,126 @@ export function createLocalSpeechController(options: LocalSpeechControllerOption
     options.onStateChange?.(next)
   }
 
-  async function start(): Promise<{ ok: boolean; error?: string }> {
-    if (disposed) return { ok: false, error: en ? 'Dictation is closed.' : '语音输入已关闭。' }
-    if (listening) return { ok: false, error: en ? 'Dictation is already running.' : '语音输入已在进行中。' }
-    const policy = await resolveLocalSpeechPolicy(options.desktop, Boolean(options.createRecognizer) || Boolean(localSpeechRecognitionConstructor()))
-    if (!policy.enabled || !policy.available) {
-      const message = localSpeechPolicyMessage(policy, options.locale)
-      emitError(message)
-      return { ok: false, error: message }
-    }
-    const next = options.createRecognizer
-      ? options.createRecognizer()
-      : localSpeechRecognitionConstructor()
-        ? new (localSpeechRecognitionConstructor() as SpeechRecognitionConstructor)()
-        : null
-    if (!next) {
-      const policyWithoutEngine: LocalSpeechPolicy = { ...policy, available: false, reason: 'NO_LOCAL_RECOGNIZER' }
-      const message = localSpeechPolicyMessage(policyWithoutEngine, options.locale)
-      emitError(message)
-      return { ok: false, error: message }
-    }
-    recognizer = next
-    deliveredFinal = ''
-    next.lang = en ? 'en-US' : 'zh-CN'
-    next.continuous = false
-    next.interimResults = true
-    next.maxAlternatives = 1
-    next.processLocally = true
-    next.onresult = event => {
-      if (recognizer !== next || disposed) return
-      const results = event.results
-      if (!results) return
-      const finalParts: string[] = []
-      const interimParts: string[] = []
-      for (let index = 0; index < results.length; index += 1) {
-        const result = results[index]
-        if (!result) continue
-        const alternative = result[0] ?? result
-        const transcript = alternative && 'transcript' in alternative && typeof alternative.transcript === 'string' ? alternative.transcript : ''
-        if (!transcript) continue
-        if (result.isFinal) finalParts.push(transcript)
-        else interimParts.push(transcript)
-      }
-      const finalText = finalParts.join(' ').trim()
-      if (finalText && finalText.length > deliveredFinal.length && finalText.startsWith(deliveredFinal)) {
-        const delta = finalText.slice(deliveredFinal.length).trim()
-        deliveredFinal = finalText
-        if (delta) options.onTranscript?.(delta)
-      }
-      options.onInterim?.(interimParts.join(' ').trim())
-    }
-    next.onerror = event => {
-      if (recognizer !== next || disposed) return
-      const message = recognitionErrorMessage(event?.error, options.locale)
-      emitError(message)
-      options.onInterim?.('')
-      setListening(false)
-    }
-    next.onend = () => {
-      if (recognizer !== next) return
-      recognizer = null
-      options.onInterim?.('')
-      setListening(false)
-    }
+  const teardownRecognizer = (active: SpeechRecognitionLike | null) => {
+    if (!active) return
     try {
-      next.start()
-      setListening(true)
-      return { ok: true }
-    } catch (failure) {
-      recognizer = null
-      const message = failure instanceof Error ? failure.message : (en ? 'Local dictation could not start.' : '无法启动本地语音听写。')
-      emitError(message)
-      setListening(false)
-      return { ok: false, error: message }
+      if (typeof active.abort === 'function') active.abort()
+      else active.stop()
+    } catch (error) {
+      void error
+    }
+  }
+
+  async function start(): Promise<{ ok: boolean; error?: string }> {
+    if (disposed) return { ok: false, error: copy.closed }
+    if (listening || starting) return { ok: false, error: copy.running }
+    starting = true
+    const token = ++startToken
+    try {
+      const policy = await resolveLocalSpeechPolicy(
+        options.desktop,
+        Boolean(options.createRecognizer) || Boolean(localSpeechRecognitionConstructor()),
+      )
+      if (disposed || token !== startToken) {
+        return { ok: false, error: disposed ? copy.closed : copy.stopped }
+      }
+      if (!policy.enabled || !policy.available) {
+        const message = localSpeechPolicyMessage(policy, options.locale)
+        emitError(message)
+        return { ok: false, error: message }
+      }
+      const ctor = localSpeechRecognitionConstructor()
+      const next = options.createRecognizer
+        ? options.createRecognizer()
+        : ctor
+          ? new ctor()
+          : null
+      if (!next) {
+        const policyWithoutEngine: LocalSpeechPolicy = { ...policy, available: false, reason: 'NO_LOCAL_RECOGNIZER' }
+        const message = localSpeechPolicyMessage(policyWithoutEngine, options.locale)
+        emitError(message)
+        return { ok: false, error: message }
+      }
+      if (disposed || token !== startToken) {
+        teardownRecognizer(next)
+        return { ok: false, error: disposed ? copy.closed : copy.stopped }
+      }
+      recognizer = next
+      deliveredByIndex = new Map()
+      next.lang = en ? 'en-US' : 'zh-CN'
+      next.continuous = false
+      next.interimResults = true
+      next.maxAlternatives = 1
+      next.processLocally = true
+      next.onresult = event => {
+        if (recognizer !== next || disposed) return
+        const results = event.results
+        if (!results) return
+        const startIndex = typeof event.resultIndex === 'number' && Number.isInteger(event.resultIndex) && event.resultIndex >= 0
+          ? event.resultIndex
+          : 0
+        const finalDeltas: string[] = []
+        const interimParts: string[] = []
+        for (let index = 0; index < results.length; index += 1) {
+          const result = results[index]
+          if (!result) continue
+          const alternative = result[0] ?? result
+          const transcript = alternative && 'transcript' in alternative && typeof alternative.transcript === 'string' ? alternative.transcript : ''
+          if (!transcript) continue
+          if (result.isFinal) {
+            if (index < startIndex) continue
+            const prev = deliveredByIndex.get(index) ?? ''
+            const delta = finalTranscriptDelta(prev, transcript)
+            deliveredByIndex.set(index, transcript.trim())
+            if (delta) finalDeltas.push(delta)
+          } else {
+            interimParts.push(transcript)
+          }
+        }
+        if (finalDeltas.length) {
+          const joined = finalDeltas.join(' ').trim()
+          if (joined) options.onTranscript?.(joined)
+        }
+        options.onInterim?.(interimParts.join(' ').trim())
+      }
+      next.onerror = event => {
+        if (recognizer !== next || disposed) return
+        const message = recognitionErrorMessage(event?.error, options.locale)
+        emitError(message)
+        options.onInterim?.('')
+        setListening(false)
+      }
+      next.onend = () => {
+        if (recognizer !== next) return
+        recognizer = null
+        options.onInterim?.('')
+        setListening(false)
+      }
+      try {
+        next.start()
+        if (disposed || token !== startToken) {
+          if (recognizer === next) recognizer = null
+          teardownRecognizer(next)
+          setListening(false)
+          return { ok: false, error: disposed ? copy.closed : copy.stopped }
+        }
+        if (recognizer === next) setListening(true)
+        return { ok: true }
+      } catch (failure) {
+        void failure
+        if (recognizer === next) recognizer = null
+        emitError(copy.startFailed)
+        setListening(false)
+        return { ok: false, error: copy.startFailed }
+      }
+    } finally {
+      if (token === startToken) starting = false
     }
   }
 
   function stop() {
+    startToken += 1
+    starting = false
     const active = recognizer
     if (!active) {
       setListening(false)
@@ -264,7 +367,7 @@ export function createLocalSpeechController(options: LocalSpeechControllerOption
       active.stop()
     } catch (error) {
       void error
-      active.abort?.()
+      teardownRecognizer(active)
       recognizer = null
       setListening(false)
     }
@@ -273,14 +376,11 @@ export function createLocalSpeechController(options: LocalSpeechControllerOption
   function dispose() {
     if (disposed) return
     disposed = true
+    startToken += 1
+    starting = false
     const active = recognizer
     recognizer = null
-    try {
-      active?.abort?.()
-      active?.stop()
-    } catch (error) {
-      void error
-    }
+    teardownRecognizer(active)
     setListening(false)
   }
 

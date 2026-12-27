@@ -4,7 +4,7 @@ import { kernelLayout, kernelTextLayout } from '../kernel/picking'
 import { validateDocument } from '../model'
 import type { DesignDocument, DesignNode, Paint } from '../model'
 import { AutomationError, type AutomationExtension } from './types'
-import { utf8ByteLength } from '../shared/encoding'
+import { canonicalBase64DecodedLength, utf8ByteLength } from '../shared/encoding'
 import { resourceLimits } from '../resource-budget'
 
 export type DesignAutomationWarning = { code: string; message: string; nodeId?: string }
@@ -97,7 +97,9 @@ export function safeWebUrl(value: string): string | undefined {
   } catch { return }
 }
 export function assetReference(source: string, nodeId: string, paintId: string, identities?: Map<string, string>): AssetReference {
-  const image = /^data:(image\/(?:png|jpeg|webp|gif|avif));base64,[a-z\d+/=\s]+$/i.exec(source)
+  const imageMatch = /^data:(image\/(?:png|jpeg|webp|gif|avif));base64,([a-z\d+/=\s]+)$/i.exec(source)
+  const imagePayload = imageMatch ? imageMatch[2].replace(/\s+/g, '') : ''
+  const image = imageMatch && canonicalBase64DecodedLength(imagePayload) !== null ? imageMatch : null
   const uri = safeWebUrl(source)
   const id = identities?.get(source) ?? `image-${referenceHash(source)}`
   identities?.set(source, id)
@@ -132,14 +134,12 @@ function reachableOnPage(document: DesignDocument, page: DesignDocument['pages']
   return reachable
 }
 
-/** Select in authored child order using the page's validated ownership walk. */
-export function contextEntries(document: DesignDocument, input: ContextOptions = {}) {
-  const options = contextOptions(input as Record<string, unknown>)
+function resolveInspectablePageId(document: DesignDocument, pageId?: string): string {
   const hiddenPages = protectedPageIds(document)
-  const targetPageId = options.pageId ?? document.pages.find(item => !hiddenPages.has(item.id))?.id
+  const targetPageId = pageId ?? document.pages.find(item => !hiddenPages.has(item.id))?.id
   const page = targetPageId === undefined ? undefined : document.pages.find(item => item.id === targetPageId)
   if (!page) {
-    if (options.pageId === undefined && document.pages.length > 0) {
+    if (pageId === undefined && document.pages.length > 0) {
       throw new AutomationError('protected_page', 'Cannot inspect a protected or read-only library page')
     }
     throw new AutomationError('invalid_params', 'Page does not exist')
@@ -147,6 +147,15 @@ export function contextEntries(document: DesignDocument, input: ContextOptions =
   if (hiddenPages.has(page.id)) {
     throw new AutomationError('protected_page', 'Cannot inspect a protected or read-only library page')
   }
+  return page.id
+}
+
+/** Select in authored child order using the page's validated ownership walk. */
+export function contextEntries(document: DesignDocument, input: ContextOptions = {}) {
+  const options = contextOptions(input as Record<string, unknown>)
+  const targetPageId = resolveInspectablePageId(document, options.pageId)
+  const page = document.pages.find(item => item.id === targetPageId)
+  if (!page) throw new AutomationError('invalid_params', 'Page does not exist')
   const reachable = reachableOnPage(document, page)
   const requested = options.nodeIds === undefined ? page.children : [...new Set(options.nodeIds)]
   if (!requested.length && options.nodeIds !== undefined) throw new AutomationError('invalid_params', 'nodeIds must not be empty')
@@ -248,7 +257,7 @@ function tokenContext(document: DesignDocument, entries: ContextEntry[]) {
     const variable = system.variables[queue[i]]
     if (!variable) continue
     collections.add(variable.collection)
-    for (const value of Object.values(variable.values)) if (typeof value === 'object' && !variables.has(value.alias)) {
+    for (const value of Object.values(variable.values)) if (value !== null && typeof value === 'object' && typeof value.alias === 'string' && !variables.has(value.alias)) {
       variables.add(value.alias); queue.push(value.alias)
     }
   }
@@ -304,7 +313,9 @@ export function checkDesign(document: DesignDocument, options: ContextOptions = 
   try { validateDocument(document) } catch (error) {
     return { format: 'futureox.design-check.v1', documentId: document.id, checkedNodes: 0, issues: [{ code: 'INVALID_DOCUMENT', message: error instanceof Error ? error.message : String(error), severity: 'error', certainty: 'structural' }], complete: false }
   }
-  const resolved = kernelLayout(document, immutableDocument(document) ? document : undefined), context = getDesignContext(resolved, options, scope)
+  const parsedOptions = contextOptions(options as Record<string, unknown>)
+  const targetPageId = resolveInspectablePageId(document, parsedOptions.pageId)
+  const resolved = kernelLayout(document, immutableDocument(document) ? document : undefined), context = getDesignContext(resolved, { ...options, pageId: targetPageId }, scope)
   const add = (code: string, message: string, nodeId: string, certainty: 'structural' | 'heuristic', metrics?: Record<string, number>) => {
     issues.push({ code, message, nodeId, certainty, severity: certainty === 'structural' ? 'error' : 'warning', ...(metrics ? { metrics } : {}) })
   }

@@ -62,21 +62,23 @@ export const SKETCH_PATH_SHIM = String.raw`
     return { x: minX, y: minY, width: maxX - minX, height: maxY - minY }
   }
   function __sketchSplitPathContours(contours) {
-    if (!contours.length) return []
-    if (contours.length === 1) return [[contours[0]]]
-    const meta = contours.map(function (contour) {
+    if (!Array.isArray(contours) || !contours.length) return []
+    const valid = contours.filter(function (contour) { return Array.isArray(contour) && contour.length >= 3 })
+    if (!valid.length) return []
+    if (valid.length === 1) return [[valid[0]]]
+    const meta = valid.map(function (contour) {
       const box = __sketchContourBox(contour)
       return { area: Math.abs(__sketchPathArea(contour)), box: box, parent: -1 }
     })
-    for (let i = 0; i < contours.length; i++) {
-      const sample = contours[i][0]
+    for (let i = 0; i < valid.length; i++) {
+      const sample = valid[i][0]
       let best = -1, bestArea = Infinity
-      for (let j = 0; j < contours.length; j++) {
+      for (let j = 0; j < valid.length; j++) {
         if (i === j || meta[j].area <= meta[i].area + 1e-9) continue
         const box = meta[j].box
         if (sample.x < box.x - 1e-7 || sample.x > box.x + box.width + 1e-7 ||
             sample.y < box.y - 1e-7 || sample.y > box.y + box.height + 1e-7) continue
-        if (__sketchPointInContour(sample, contours[j]) && meta[j].area < bestArea) {
+        if (__sketchPointInContour(sample, valid[j]) && meta[j].area < bestArea) {
           best = j
           bestArea = meta[j].area
         }
@@ -84,12 +86,12 @@ export const SKETCH_PATH_SHIM = String.raw`
       meta[i].parent = best
     }
     const groups = new Map()
-    for (let i = 0; i < contours.length; i++) {
+    for (let i = 0; i < valid.length; i++) {
       let root = i
       let guard = 0
-      while (meta[root].parent >= 0 && guard++ <= contours.length) root = meta[root].parent
+      while (meta[root].parent >= 0 && guard++ <= valid.length) root = meta[root].parent
       if (!groups.has(root)) groups.set(root, [])
-      groups.get(root).push(contours[i])
+      groups.get(root).push(valid[i])
     }
     return Array.from(groups.values())
   }
@@ -246,15 +248,16 @@ export const SKETCH_PATH_SHIM = String.raw`
       .filter(function (contour) { return contour.length >= 3 })
     const box = __sketchPathBounds(contours)
     if (!contours.length || !(box.width > 1e-7) || !(box.height > 1e-7)) return null
+    const localContours = __sketchPathTranslate(contours, -box.x, -box.y)
     const vector = figma.createVector()
     vector.fills = []
     vector.strokes = []
-    vector.vectorPaths = [{ windingRule: 'EVENODD', data: __sketchSvgPathData(contours) }]
+    vector.vectorPaths = [{ windingRule: 'EVENODD', data: __sketchSvgPathData(localContours) }]
     if (parentNode && typeof parentNode.appendChild === 'function') {
       parentNode.appendChild(vector)
-      vector.x = box.x
-      vector.y = box.y
     }
+    vector.x = box.x
+    vector.y = box.y
     vector.name = state.name
     if (state.styleSourceId) {
       const source = figma.getNodeById(state.styleSourceId)

@@ -15,10 +15,16 @@ import { userPages } from '../fig-document'
 import type { InterfaceLocale } from '../interface-preference'
 import type { DesignDocument, DesignNode } from '../model'
 import { localizedLayerKind } from './layer-references'
+import { truncateText } from './text-bounds'
 
 export type AgentTaskRun =
   | { kind: 'slash'; input: string }
-  | { kind: 'prompt'; input: string }
+  | { kind: 'prompt'; input: string; inputEn: string }
+
+export function agentTaskInput(task: AgentTask, locale: InterfaceLocale): string {
+  if (task.run.kind === 'prompt' && locale === 'en') return task.run.inputEn
+  return task.run.input
+}
 
 export type AgentTask = {
   id: string
@@ -69,6 +75,7 @@ export const AGENT_TASK_GROUPS: readonly AgentTaskGroup[] = Object.freeze([
         run: {
           kind: 'prompt',
           input: '整理并打磨当前页：对齐图层、统一间距与命名，保持现有外观；先列出计划再修改。',
+          inputEn: 'Tidy and polish the current page: align layers, normalize spacing and naming while preserving the existing look; list the plan before making changes.',
         },
       },
     ],
@@ -87,6 +94,7 @@ export const AGENT_TASK_GROUPS: readonly AgentTaskGroup[] = Object.freeze([
         run: {
           kind: 'prompt',
           input: '一键出图：做一个可编辑的产品落地页，标题、副标题和三个卖点',
+          inputEn: 'Generate an editable product landing page with a headline, subtitle, and three key selling points.',
         },
       },
       {
@@ -99,6 +107,7 @@ export const AGENT_TASK_GROUPS: readonly AgentTaskGroup[] = Object.freeze([
         run: {
           kind: 'prompt',
           input: '基于当前选区提出三种可编辑的改进方案，说明取舍后执行我确认的一种。',
+          inputEn: 'Propose three editable improvements based on the current selection, explain the trade-offs, and apply the one I confirm.',
         },
       },
     ],
@@ -109,6 +118,7 @@ export type PageSummary = {
   pageName: string
   pageCount: number
   topLevel: Array<{ name: string; kind: string; width: number; height: number }>
+  topLevelCount: number
   layers: number
   kinds: Record<string, number>
   textLayers: number
@@ -138,13 +148,13 @@ export function summarizePage(doc: DesignDocument, pageId?: string): PageSummary
       if (seen.has(id)) continue
       seen.add(id)
       const node = doc.nodes[id]
-      if (!node) continue
+      if (!node || node.visible === false) continue
       layers += 1
       kinds[kindLabel(node)] = (kinds[kindLabel(node)] ?? 0) + 1
       if (node.kind === 'text') {
         textLayers += 1
         textCharacters += node.text.length
-        const copy = node.text.replace(/\s+/g, ' ').trim().slice(0, 40)
+        const copy = truncateText(node.text.replace(/\s+/g, ' ').trim(), 40)
         if (copy && textPreview.length < 3) textPreview.push(copy)
       }
       if (node.component) components += 1
@@ -153,19 +163,21 @@ export function summarizePage(doc: DesignDocument, pageId?: string): PageSummary
     }
   }
   if (page) walk(page.children, 0)
-  const topLevel = (page?.children ?? []).slice(0, 12).flatMap(id => {
+  const visibleTopLevel = (page?.children ?? []).flatMap(id => {
     const node = doc.nodes[id]
-    return node ? [{
-      name: node.name || id,
-      kind: kindLabel(node),
-      width: round(node.width),
-      height: round(node.height),
-    }] : []
+    return node && node.visible !== false ? [node] : []
   })
+  const topLevel = visibleTopLevel.slice(0, 12).map(node => ({
+    name: node.name || node.id,
+    kind: kindLabel(node),
+    width: round(node.width),
+    height: round(node.height),
+  }))
   return {
     pageName: page?.name ?? '',
     pageCount: pages.length,
     topLevel,
+    topLevelCount: visibleTopLevel.length,
     layers,
     kinds,
     textLayers,
@@ -184,6 +196,7 @@ export function pageSummaryCard(summary: PageSummary, locale: 'en' | 'zh') {
   const en = locale === 'en'
   const kindLocale = SUMMARY_LOCALES[locale]
   const displayKind = (kind: string) => localizedLayerKind(kind, kindLocale)
+  const topLevelTotal = summary.topLevelCount ?? summary.topLevel.length
   const kindRows = Object.entries(summary.kinds)
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .slice(0, 8)
@@ -195,7 +208,7 @@ export function pageSummaryCard(summary: PageSummary, locale: 'en' | 'zh') {
       ? 'Local inventory of the active page. No design content was sent to a model.'
       : '当前页的本地统计，未向任何模型发送设计内容。',
     metrics: [
-      { label: en ? 'Top-level frames' : '顶层画板', value: String(summary.topLevel.length) },
+      { label: en ? 'Top-level layers' : '顶层图层', value: String(topLevelTotal) },
       { label: en ? 'Layers' : '图层总数', value: String(summary.layers) },
       { label: en ? 'Text layers / characters' : '文字图层 / 字符', value: `${summary.textLayers} / ${summary.textCharacters}` },
       { label: en ? 'Components / instances' : '主组件 / 实例', value: `${summary.components} / ${summary.instances}` },
@@ -211,8 +224,8 @@ export function pageSummaryCard(summary: PageSummary, locale: 'en' | 'zh') {
         badge: displayKind(row.kind),
         detail: `${row.width} × ${row.height}`,
       })),
-      ...(summary.topLevel.length >= 12
-        ? [{ label: en ? '…' : '…', detail: en ? 'First 12 top-level layers' : '仅列出前 12 个顶层图层' }]
+      ...(topLevelTotal > summary.topLevel.length
+        ? [{ label: '…', detail: en ? `First ${summary.topLevel.length} of ${topLevelTotal} top-level layers` : `仅列出前 ${summary.topLevel.length} 个顶层图层（共 ${topLevelTotal} 个）` }]
         : []),
     ],
   }

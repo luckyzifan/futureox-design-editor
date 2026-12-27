@@ -3,6 +3,7 @@
  * component library already present in the document. No model/network call is
  * made and the result commits through one undoable editor transaction. */
 import { aiWriteBlocked } from './write-access'
+import { truncateText } from './text-bounds'
 import { commitPendingEdits } from '../pending-edits'
 import type { Editor } from '../engine'
 import { node, paint, stroke, type DesignDocument, type DesignNode } from '../model'
@@ -175,12 +176,11 @@ function firstSolidColor(doc: DesignDocument, nodeId: string): string | null {
     if (!id || seen.has(id)) continue
     seen.add(id)
     const current = doc.nodes[id]
-    if (!current) continue
+    if (!current || current.visible === false) continue
     for (const fill of current.fills) {
-      if (fill.kind === 'solid') {
-        const color = validHex(fill.color)
-        if (color) return color
-      }
+      if (fill.visible === false || fill.kind !== 'solid') continue
+      const color = validHex(fill.color)
+      if (color) return color
     }
     for (const child of current.children) queue.push(child)
   }
@@ -273,7 +273,7 @@ export function firstDraftCopy(locale: InterfaceLocale) {
 /** Build and commit one editable draft frame. Returns the root frame id, or
  * undefined when the editor is busy or the input is invalid. */
 export function createFirstDraft(editor: Editor, input: FirstDraftInput, locale: InterfaceLocale): string | undefined {
-  const subject = input.subject.trim().slice(0, 120)
+  const subject = truncateText(input.subject.trim(), 120)
   if (!subject || aiWriteBlocked(editor) || editor.state.busy || editor.interactionActive) return undefined
   if (!commitPendingEdits(editor) || aiWriteBlocked(editor) || editor.state.busy || editor.interactionActive) return undefined
   const text = copyFor(locale)
@@ -350,7 +350,7 @@ export function createFirstDraft(editor: Editor, input: FirstDraftInput, locale:
         label(frame, 940, 824, 180, 20, text.componentsTitle, 12, palette.muted, 'Local library label')
         chips.forEach((name, index) => {
           rect(frame, 1120 + index * 78, 814, 72, 28, palette.soft, `Library chip ${index + 1}`, 14)
-          label(frame, 1128 + index * 78, 820, 58, 16, name.slice(0, 10), 10, palette.text, `Library chip label ${index + 1}`)
+          label(frame, 1128 + index * 78, 820, 58, 16, truncateText(name, 10), 10, palette.text, `Library chip label ${index + 1}`)
         })
       }
     } else if (input.screen === 'mobile') {
@@ -395,7 +395,7 @@ export function createFirstDraft(editor: Editor, input: FirstDraftInput, locale:
       label(frame, 928, 318, 240, 26, text.componentsTitle, 18, palette.text, 'List title')
       ;(resolved.componentNames.length ? resolved.componentNames : text.mobileItems).slice(0, 4).forEach((name, index) => {
         rect(frame, 928, 366 + index * 74, 272, 58, palette.soft, `List item ${index + 1}`, 12)
-        label(frame, 946, 384 + index * 74, 220, 22, name.slice(0, 22), 14, palette.text, `List item label ${index + 1}`)
+        label(frame, 946, 384 + index * 74, 220, 22, truncateText(name, 22), 14, palette.text, `List item label ${index + 1}`)
       })
     }
   })
