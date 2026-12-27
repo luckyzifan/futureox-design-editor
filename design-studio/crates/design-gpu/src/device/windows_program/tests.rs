@@ -521,16 +521,29 @@ fn fxc_spectrum_matches_separately_rounded_binary32_taps() {
 
 #[test]
 fn windows_shaders_validate_for_both_compilers_and_byte_and_float_surfaces() {
-    let (other,_,_)=sources(false,None,false).unwrap();
+    let (other, _, _) = sources(false, None, false).unwrap();
     assert!(!other.float.contains("let lane=select(channel,3u,i==1u);"));
-    for compiler in ["fxc", "dynamic-dxc","static-dxc"] {
-        let (programs, area, filter) = sources(true, Some(compiler), false).unwrap();
+    for compiler in ["fxc", "dynamic-dxc", "static-dxc"] {
+        let (mut programs, area, filter) = sources(true, Some(compiler), false).unwrap();
+        let baseline = programs.float.clone();
+        use wgpu::{Backend::{Dx12, Vulkan}, DeviceType::{DiscreteGpu, IntegratedGpu}};
+        for (api, vendor, class) in [
+            (Dx12, 0x8086, IntegratedGpu),
+            (Dx12, 0x10de, IntegratedGpu),
+            (Dx12, 0x1002, DiscreteGpu),
+            (Vulkan, 0x10de, DiscreteGpu),
+        ] {
+            programs.specialize_dxc(api, vendor, class, Some(compiler)).unwrap();
+            assert!(programs.float == baseline);
+        }
+        programs.specialize_dxc(Dx12, 0x10de, DiscreteGpu, Some(compiler)).unwrap();
+        assert_eq!(programs.float == baseline, compiler == "fxc");
         assert!(programs.float.contains("let lane=select(channel,3u,i==1u);"));
-        let specialized=specialize(&programs.float,8,EXACT_TEXTURE_NORMAL).unwrap();
-        let compact=reachable::paint_source(&specialized).unwrap();
-        assert_eq!(compact.matches("materialSample(").count(),2);
-        assert_eq!(compact.matches("materialRoot5(").count(),2);
-        assert_eq!(programs.float.contains("fn fxcExactGlass("),compiler=="fxc");
+        let specialized = specialize(&programs.float, 8, EXACT_TEXTURE_NORMAL).unwrap();
+        let compact = reachable::paint_source(&specialized).unwrap();
+        assert_eq!(compact.matches("materialSample(").count(), 2);
+        assert_eq!(compact.matches("materialRoot5(").count(), 2);
+        assert_eq!(programs.float.contains("fn fxcExactGlass("), compiler == "fxc");
         validate(&area);
         validate(&filter);
         let float = programs.float.replace("\r\n", "\n").replace('\n', "\r\n");

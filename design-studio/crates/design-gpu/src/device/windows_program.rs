@@ -228,9 +228,35 @@ fn scalar_glass_passes(
         })
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 impl Sources {
-    pub(super) fn for_adapter(mut self, info: &wgpu::AdapterInfo) -> Result<Self, &'static str> {
+    fn specialize_dxc(
+        &mut self,
+        backend: wgpu::Backend,
+        vendor: u32,
+        device_type: wgpu::DeviceType,
+        compiler: Option<&str>,
+    ) -> Result<(), &'static str> {
+        // The measured NVIDIA discrete path can compile this pair in
+        // parallel. Keep the serial Intel program and its cache identity.
+        if backend == wgpu::Backend::Dx12
+            && vendor == 0x10de
+            && device_type == wgpu::DeviceType::DiscreteGpu
+            && matches!(compiler, Some("dynamic-dxc" | "static-dxc"))
+        {
+            compact_ray_pair(self.float.to_mut())?;
+            compact_texture(self.float.to_mut())?;
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub(super) fn for_adapter(
+        mut self,
+        info: &wgpu::AdapterInfo,
+        compiler: Option<&str>,
+    ) -> Result<Self, &'static str> {
+        self.specialize_dxc(info.backend, info.vendor, info.device_type, compiler)?;
         if matches!(info.backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12)
             && info.vendor == 0x8086
             && info.device_type == wgpu::DeviceType::IntegratedGpu
@@ -344,11 +370,6 @@ pub(super) fn sources(
             fxc_materials(sources.float.to_mut())?;
             #[cfg(any(windows, test))]
             fxc_byte::prepare(sources.byte.to_mut())?;
-        } else if dx12 && matches!(compiler, Some("dynamic-dxc" | "static-dxc")) {
-            // Keep one scalar wide sampler and one clipped texture sample
-            // call site. Retain DXC's original rounding and root routines.
-            compact_ray_pair(sources.float.to_mut())?;
-            compact_texture(sources.float.to_mut())?;
         }
         if dx12 {
             compact_area(&mut area)?;
@@ -1030,9 +1051,8 @@ fn prepare_glass_spectrum(u: &mut [f32; 256]) {
     u[96] = weights;
 }
 
-// These substitutions only apply to FXC float programs. Retain the original
-// field decoding, same-ray predicate and exact scalar arithmetic. Include
-// both replacements in the source fingerprint used for pipeline caching.
+// Use one static sampling site in FXC and the discrete NVIDIA DXC float
+// program. Keep the field decoding and the original scalar arithmetic.
 fn compact_texture(source: &mut String) -> Result<(), &'static str> {
     if !source.contains("const BYTE_SURFACE:bool=false;") {
         return Err(INVALID);

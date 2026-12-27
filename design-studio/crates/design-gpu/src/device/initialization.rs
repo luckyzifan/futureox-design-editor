@@ -201,15 +201,16 @@ fn automatic_vulkan(
         let tracing = std::env::var("FUTUREOX_WINDOWS_STARTUP_TIMINGS").as_deref() == Ok("1")
             && std::env::var_os("FUTUREOX_PIPELINE_CACHE_DIR")
                 .is_some_and(|p| std::path::Path::new(&p).is_absolute());
+        if !tracing {
+            return (wgpu::Instance::new(descriptor), None);
+        }
         let start = std::time::Instant::now();
-        let loader = tracing
-            .then(futureox_design_native_accel::windows_adapter::measure_vulkan_loader)
-            .flatten();
+        let loader = futureox_design_native_accel::windows_adapter::measure_vulkan_loader();
         let instance = std::time::Instant::now();
         let vk = wgpu::Instance::new(descriptor);
         (
             vk,
-            tracing.then(|| Startup {
+            Some(Startup {
                 start,
                 instance,
                 enumerate: std::time::Instant::now(),
@@ -220,10 +221,8 @@ fn automatic_vulkan(
     // The independent DXGI identity probe can run while the Vulkan loader
     // starts. Join before selecting an adapter. Preserve the full DX12
     // fallback on a failed identity probe and never overlap two devices.
-    if matches!(
-        preference,
-        super::GpuPreference::Discrete | super::GpuPreference::Integrated
-    ) && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4)
+    if preference == super::GpuPreference::Discrete
+        && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4)
     {
         return std::thread::scope(|scope| {
             let job = std::thread::Builder::new()
