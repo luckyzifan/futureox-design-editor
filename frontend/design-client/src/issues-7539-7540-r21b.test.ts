@@ -261,7 +261,6 @@ describe('#7539 removeComponentProperty protects locked and external library ins
 
     const lockedHost = node('frame', 360, 0, 200, 80)
     lockedHost.name = 'LockedContainer'
-    lockedHost.locked = true
 
     doc.nodes = { [master.id]: master, [label.id]: label, [lockedHost.id]: lockedHost }
     mainPage.children = [master.id, lockedHost.id]
@@ -286,6 +285,7 @@ describe('#7539 removeComponentProperty protects locked and external library ins
 
     const ancestorLockedInstId = insertInstance(doc, master.id, mainPage.id, { x: 10, y: 10 }, lockedHost.id)
     doc.nodes[ancestorLockedInstId].instance!.propertyValues.title = 'Ancestor Locked Custom'
+    lockedHost.locked = true
 
     const libInstId = insertInstance(doc, master.id, libPage.id, { x: 0, y: 0 })
     doc.nodes[libInstId].instance!.propertyValues.title = 'Library Custom'
