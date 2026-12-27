@@ -2893,6 +2893,7 @@ pub(super) fn finish_sketch_report(mut document: Document) -> Result<SketchImpor
                 .is_some_and(|layout| layout.mode != crate::layout::Flow::None)
         {
             node.layout = None;
+            node.bindings.retain(|key, _| !key.starts_with("layout."));
             warnings.insert("Sketch: graphic-stack-layout-omitted".into());
         }
     }

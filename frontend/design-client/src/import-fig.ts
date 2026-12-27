@@ -70,6 +70,7 @@ import { figArcData, figBlendMode, figExportSettings, figLayoutGrids, figPrototy
 import { figStrokeCap, figStrokeJoin, parseFigDash, parseFigDashOffset } from './import-fig-stroke'
 export { figStrokeCap } from './import-fig-stroke'
 import { figBakedGeometry, figMixedVectorRegions } from './import-fig-mixed-regions'
+import { formatNonfiniteFigCoordinateError, isNonfiniteFigCoordinateError } from './import-fig-geometry-error'
 import { boundFigOver64BooleanOperations } from './import-fig-boolean-worksets'
 import { applyFigDocumentSemantics, figGuides, importFigVariableNodes, includeFigRecord, storeFigVariables, type FigPaintSlots } from './import-fig-document'
 import { inverse } from './commands/affine'
@@ -1916,16 +1917,32 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       catch(error){warnings.add(`FIG 矢量 ${n.name||n.id} 的网络几何未能解码，已保留包围盒：${error instanceof Error?error.message:error}`)}
     }
     if(!mixedRegions&&(r.type==='VECTOR'||r.type==='BRUSH')&&Array.isArray(r.fillGeometry)&&r.fillGeometry.length){
-      const outline = figBakedGeometry(r.fillGeometry, readCommands)
       const source=n.vectorGeometry??(n.network ? sourceGeometry(n.network) : undefined)
-      if(!source&&!r.strokeBrushGuid&&n.strokes.some(s=>s.visible&&s.width>0))throw Error('FIG 仅提供填充轮廓，缺少可精确保留描边的路径')
-      // Ordinary vectors retain their separate edit/stroke path even when the
-      // current file has no stroke paint yet.
-      const strokePath = source && !r.strokeBrushGuid && (r.type === 'VECTOR' || n.strokes.length)
-        ? { stroke: source.stroke ?? source.fill } : {}
-      const cornerSource = r.type === 'VECTOR' && !r.strokeBrushGuid ? n.vectorGeometry?.cornerSource : undefined
-      n.vectorGeometry = { ...outline, ...strokePath, ...(cornerSource ? { cornerSource } : {}) }
-      delete n.network
+      let outline: NonNullable<DesignNode['vectorGeometry']> | undefined
+      try {
+        outline = figBakedGeometry(r.fillGeometry, readCommands)
+      } catch (error) {
+        if (isNonfiniteFigCoordinateError(error)) {
+          if (r.type === 'VECTOR' && !r.strokeBrushGuid && source) {
+            figNote(receipts, n.id, 'fillGeometry=nonfinite-fallback-to-network')
+            warnings.add('部分 FIG 矢量烘焙填充轮廓包含非有限坐标，已回退使用可编辑矢量网络几何')
+          } else {
+            throw formatNonfiniteFigCoordinateError(r.type, 'fillGeometry.commandsBlob', error)
+          }
+        } else {
+          throw error
+        }
+      }
+      if (outline) {
+        if(!source&&!r.strokeBrushGuid&&n.strokes.some(s=>s.visible&&s.width>0))throw Error('FIG 仅提供填充轮廓，缺少可精确保留描边的路径')
+        // Ordinary vectors retain their separate edit/stroke path even when the
+        // current file has no stroke paint yet.
+        const strokePath = source && !r.strokeBrushGuid && (r.type === 'VECTOR' || n.strokes.length)
+          ? { stroke: source.stroke ?? source.fill } : {}
+        const cornerSource = r.type === 'VECTOR' && !r.strokeBrushGuid ? n.vectorGeometry?.cornerSource : undefined
+        n.vectorGeometry = { ...outline, ...strokePath, ...(cornerSource ? { cornerSource } : {}) }
+        delete n.network
+      }
     }
     if (r.type === 'VECTOR' && r.futureoxCutCorners) {
       restoreFigCutCorners(n, r.futureoxCutCorners)

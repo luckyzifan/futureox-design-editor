@@ -146,6 +146,17 @@ pub(super) fn styled_mixed_vector(
     let decoded = match blob {
         Some(blob) => Some(
             crate::fig_geometry::decode_network_stroke(blob, scale.0, scale.1)
+                .map_err(|err| {
+                    if crate::fig_geometry::is_nonfinite_coordinate_error(&err) {
+                        crate::fig_geometry::format_nonfinite_error(
+                            "VECTOR",
+                            "vectorData.vectorNetworkBlob",
+                            &err,
+                        )
+                    } else {
+                        err
+                    }
+                })
                 .map_err(Error::Malformed)?,
         ),
         None => None,
@@ -165,7 +176,9 @@ pub(super) fn styled_mixed_vector(
         || Error::Unsupported("Mixed FIG baked fill does not match its source region".into());
     for (index, entry) in entries.iter().enumerate() {
         let baked_style = entry["styleID"].as_u64().unwrap_or(0);
-        let (path, rule) = importer.baked_geometry(std::slice::from_ref(entry))?;
+        let (path, rule) = importer
+            .baked_geometry(std::slice::from_ref(entry))
+            .map_err(|err| contextualize_nonfinite_error("VECTOR", "fillGeometry.commandsBlob", err))?;
         let network_style = decoded
             .as_ref()
             .and_then(|d| d.region_styles.get(index).copied().map(u64::from));
@@ -268,4 +281,85 @@ pub(super) fn styled_mixed_vector(
     layer.kind = "group".into();
     layer.fills.clear();
     Ok(Some((layer, children)))
+}
+
+pub(super) fn contextualize_nonfinite_error(
+    object_type: &str,
+    field: &str,
+    err: Error,
+) -> Error {
+    match err {
+        Error::Malformed { 0: msg } if crate::fig_geometry::is_nonfinite_coordinate_error(&msg) => {
+            Err::<(), String>(crate::fig_geometry::format_nonfinite_error(
+                object_type,
+                field,
+                &msg,
+            ))
+            .map_err(Error::Malformed)
+            .unwrap_err()
+        }
+        other => other,
+    }
+}
+
+pub(super) fn apply_vector_fill_geometry(
+    importer: &FigImporter<'_>,
+    fig_type: &str,
+    change: &Value,
+    node: &mut Node,
+    entries: &[Value],
+    untranslated: &mut Vec<String>,
+) -> Result<(), Error> {
+    let (fill, rule) = match importer.baked_geometry(entries) {
+        Ok(baked) => baked,
+        Err(Error::Malformed { 0: msg })
+            if crate::fig_geometry::is_nonfinite_coordinate_error(&msg) =>
+        {
+            if fig_type == "VECTOR"
+                && change.get("strokeBrushGuid").is_none()
+                && (node.vector_geometry.is_some() || node.network.is_some())
+            {
+                node.bindings.remove("figCornerRoundFallback");
+                untranslated.push(
+                    "fillGeometry contained nonfinite coordinates; kept editable vectorNetworkBlob geometry"
+                        .into(),
+                );
+                return Ok(());
+            }
+            return Err(crate::fig_geometry::format_nonfinite_error(
+                fig_type,
+                "fillGeometry.commandsBlob",
+                &msg,
+            ))
+            .map_err(Error::Malformed);
+        }
+        Err(err) => return Err(err),
+    };
+    let corner_fallback = node.bindings.remove("figCornerRoundFallback").is_some();
+    let stroke = if change.get("strokeBrushGuid").is_some()
+        || fig_type == "BRUSH" && node.strokes.is_empty()
+        || corner_fallback
+    {
+        fill.clone()
+    } else if let Some(geometry) = &node.vector_geometry {
+        geometry.paths().map_err(Error::Malformed)?.1
+    } else if let Some(network) = &node.network {
+        network.paths().map_err(Error::Malformed)?.1
+    } else if node.strokes.iter().any(|s| s.visible && s.width > 0.) {
+        return Err("FIG fill outline has no corresponding stroke path".to_string())
+            .map_err(Error::Unsupported);
+    } else {
+        fill.clone()
+    };
+    let mut geometry = crate::vector_geometry::VectorGeometry::from_paths(&fill, &stroke, rule)
+        .map_err(Error::Malformed)?;
+    if fig_type == "VECTOR" && change.get("strokeBrushGuid").is_none() {
+        geometry.corner_source = node
+            .vector_geometry
+            .as_ref()
+            .and_then(|g| g.corner_source.clone());
+    }
+    node.vector_geometry = Some(geometry.into());
+    node.network = None;
+    Ok(())
 }

@@ -127,3 +127,6 @@ mod issue_6673_fig_kiwi_roundtrip;
 
 #[path = "issues_7421_7422_text_lists.rs"]
 mod issues_7421_7422_text_lists;
+
+#[path = "issue_7937_fig_nonfinite.rs"]
+mod issue_7937_fig_nonfinite;

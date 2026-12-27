@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 
+mod sketch_bindings;
 mod variant_bindings;
 pub(crate) mod wire_budget;
 use variant_bindings::{
@@ -1840,7 +1841,7 @@ impl Builder<'_> {
             None => n.variable_modes.clone(),
         };
         let predicted = inherited_modes.with(&predicted_modes);
-        let binding_mask = fields.map(|fields| {
+        let mut binding_mask = fields.map(|fields| {
             crate::design_system::override_binding_mask(
                 n,
                 fields,
@@ -1849,6 +1850,7 @@ impl Builder<'_> {
             )
         });
         apply_fields(n, fields)?;
+        sketch_bindings::reconcile_overridden_bindings(n, fields, &mut binding_mask);
         let modes = inherited_modes.with(&n.variable_modes);
         // Every materialization must resolve in its own effective ancestry,
         // even when its references did not change. Explicit fields/component
@@ -2155,27 +2157,13 @@ impl Builder<'_> {
             merge(&mut overrides, &local);
         }
         merge(&mut overrides, outer);
-        if !placement.bindings.is_empty() {
-            let mut merged = match overrides
-                .get(&root_key)
-                .and_then(|fields| fields.get("bindings"))
-            {
-                Some(Value::Object(map)) => map.clone(),
-                Some(_) => return Err("Invalid instance override".into()),
-                None => template
-                    .bindings
-                    .iter()
-                    .map(|(key, value)| (key.clone(), Value::String(value.clone())))
-                    .collect(),
-            };
-            for (key, value) in &placement.bindings {
-                merged.insert(key.clone(), Value::String(value.clone()));
-            }
-            overrides
-                .entry(root_key.clone())
-                .or_default()
-                .insert("bindings".into(), Value::Object(merged));
-        }
+        sketch_bindings::merge_placement_bindings(
+            self.source,
+            template,
+            placement,
+            &mut overrides,
+            &root_key,
+        )?;
         for (id, roots) in &actual.slot_contents {
             let slot = component.slots.get(id).ok_or("Unknown content slot")?;
             self.slots
@@ -2193,47 +2181,21 @@ impl Builder<'_> {
         let root_overrides = overrides.get(&qualify(prefix, "$root"));
         let modes = self.apply_overrides(&mut n, root_overrides, inherited_modes)?;
         crate::interop::inherit_sketch_layout_receipts(self.source, &[template, placement], &mut n);
-        // The master background is a Sketch artboard color, not symbol content.
-        // Format metadata keeps the include flag off the executable bindings.
-        if crate::interop::sketch_binding(
+        sketch_bindings::strip_excluded_master_background(
             self.source,
             template,
-            "sketchIncludeBackgroundInInstance",
-        ) == Some("false")
-        {
-            if crate::interop::sketch_binding(self.source, template, "sketchSymbolBackground")
-                == Some("true")
-            {
-                n.fills
-                    .retain(|paint| paint.id != crate::interop::SKETCH_SYMBOL_BACKGROUND);
-            } else if !root_overrides.is_some_and(|f| f.contains_key("fills")) {
-                // Sketch 2026 stores symbolMaster backgrounds directly in
-                // style.fills (with hasBackgroundColor omitted/null); exclude
-                // those master background fills on instances when
-                // includeBackgroundColorInInstance is false (#4657).
-                n.fills.clear();
-            }
-        }
+            root_overrides,
+            &mut n,
+        );
         if crate::interop::sketch_binding(self.source, placement, "instanceOf").is_some() {
             if !root_overrides.is_some_and(|f| f.contains_key("fills")) {
-                for paint in &mut n.fills {
-                    if paint.id != crate::interop::SKETCH_SYMBOL_BACKGROUND {
-                        paint.id = crate::interop::SKETCH_MASTER_STYLE_FILL.into();
-                    }
-                }
-                for paint in &placement.fills {
-                    if !matches!(
-                        paint.id.as_str(),
-                        crate::interop::SKETCH_SYMBOL_BACKGROUND
-                            | crate::interop::SKETCH_MASTER_STYLE_FILL
-                    ) {
-                        // Legacy Sketch symbolInstance style.fills carry the
-                        // SKETCH_INSTANCE_TINT id and tint descendants; modern
-                        // Ghent (Sketch 2025/2026) symbolInstance style.fills
-                        // are container background fills painted behind children (#4657).
-                        n.fills.push(paint.clone());
-                    }
-                }
+                sketch_bindings::append_sketch_instance_fills(
+                    &mut n,
+                    placement,
+                    self.source.design_system.as_ref(),
+                    &modes,
+                    self.styles,
+                )?;
             }
             if !root_overrides.is_some_and(|f| f.contains_key("effects")) {
                 n.effects = placement.effects.clone();
