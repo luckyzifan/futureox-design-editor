@@ -10,13 +10,13 @@ function fixture() {
   return { bridge, close: vi.fn() }
 }
 describe('native workspace selection UI boundary', () => {
-  it('stages before closing settings and activating only an opaque capability', async () => {
+  it('stages and activates an opaque capability before closing settings', async () => {
     const { bridge, close } = fixture(), events: string[] = []
     bridge.select.mockImplementation(async () => { events.push('select'); return { status: 'ok', selectionId: 'opaque-only', displayName: 'Project', isDefault: false } })
     close.mockImplementation(() => events.push('close-settings'))
     bridge.activate.mockImplementation(async () => { events.push('activate'); return { status: 'ok', restarting: true } })
     expect(await chooseWorkspaceRoot(bridge, false, close)).toBeUndefined()
-    expect(events).toEqual(['select', 'close-settings', 'activate'])
+    expect(events).toEqual(['select', 'activate', 'close-settings'])
     expect(bridge.activate).toHaveBeenCalledWith({ selectionId: 'opaque-only' })
     expect(bridge.useDefault).not.toHaveBeenCalled()
   })
@@ -34,10 +34,10 @@ describe('native workspace selection UI boundary', () => {
     const { bridge, close } = fixture(); await chooseWorkspaceRoot(bridge, true, close)
     expect(bridge.select).not.toHaveBeenCalled(); expect(bridge.activate).toHaveBeenCalledWith({ selectionId: 'default-capability' })
   })
-  it('returns activation errors without treating acknowledgement as completed restart', async () => {
+  it('returns activation errors without closing settings or treating acknowledgement as completed restart', async () => {
     const { bridge, close } = fixture(); bridge.activate.mockResolvedValue({ status: 'conflict', code: 'windows_open', message: 'Other windows are open' })
     expect(await chooseWorkspaceRoot(bridge, false, close)).toBe('Other windows are open')
-    expect(close).toHaveBeenCalledOnce()
+    expect(close).not.toHaveBeenCalled()
   })
   it('propagates transport rejection without retrying selection', async () => {
     const { bridge, close } = fixture(); bridge.select.mockRejectedValue(new Error('Disconnected'))

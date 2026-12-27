@@ -107,7 +107,7 @@ function ErrorBoundaryFallback({ variant, label, onClose, onRetry, recovering = 
     >
       <strong>{`${displayLabel}${text.panelSuffix}`}</strong>
       <div style={{ display: 'flex', gap: 8 }}>
-        <button type="button" onClick={onRetry}>
+        <button type="button" disabled={recovering} onClick={onRetry}>
           {text.retry}
         </button>
         {onClose && (
@@ -127,6 +127,11 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   state: ErrorBoundaryState = { hasError: false, recovering: false }
   private lastError: Error | null = null
   private mounted = true
+  private activeRecovery: Promise<boolean> | null = null
+
+  componentDidMount() {
+    this.mounted = true
+  }
 
   componentWillUnmount() {
     this.mounted = false
@@ -136,13 +141,41 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     return { hasError: true, recovering: false }
   }
 
+  private runRecovery(
+    recover: (error: Error | null) => Promise<void> | void,
+    error: Error | null,
+  ): Promise<boolean> {
+    if (this.activeRecovery) return this.activeRecovery
+    if (this.mounted) this.setState({ recovering: true })
+    let pending: Promise<void> | void
+    try {
+      pending = recover(error)
+    } catch (recoveryError) {
+      recordLocalError('runtime', recoveryError, 'OPERATION_FAILED')
+      if (this.mounted) this.setState({ recovering: false })
+      return Promise.resolve(false)
+    }
+    const task = Promise.resolve(pending)
+      .then(
+        () => true,
+        recoveryError => {
+          recordLocalError('runtime', recoveryError, 'OPERATION_FAILED')
+          return false
+        },
+      )
+      .finally(() => {
+        if (this.activeRecovery === task) this.activeRecovery = null
+        if (this.mounted) this.setState({ recovering: false })
+      })
+    this.activeRecovery = task
+    return task
+  }
+
   componentDidCatch(error: Error, _info: ErrorInfo) {
     this.lastError = error
     recordLocalError('react', error, 'REACT_ERROR')
     if (this.props.onRecover) {
-      void Promise.resolve(this.props.onRecover(error)).catch(recoveryError => {
-        recordLocalError('runtime', recoveryError, 'OPERATION_FAILED')
-      })
+      void this.runRecovery(this.props.onRecover, error)
     }
   }
 
@@ -154,17 +187,14 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       this.props.onReset?.()
       return
     }
-    if (this.state.recovering) return
-    this.setState({ recovering: true })
+    if (this.state.recovering || this.activeRecovery) return
     const failed = this.lastError
-    void Promise.resolve(recover(failed))
-      .catch(recoveryError => { recordLocalError('runtime', recoveryError, 'OPERATION_FAILED') })
-      .finally(() => {
-        if (!this.mounted) return
-        this.lastError = null
-        this.setState({ hasError: false, recovering: false })
-        this.props.onReset?.()
-      })
+    void this.runRecovery(recover, failed).then(recovered => {
+      if (!this.mounted || !recovered) return
+      this.lastError = null
+      this.setState({ hasError: false, recovering: false })
+      this.props.onReset?.()
+    })
   }
 
   render() {

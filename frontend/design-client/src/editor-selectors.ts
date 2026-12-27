@@ -1,4 +1,4 @@
-import { observeReadOnly } from './read-only-observers'
+import { observeInteractionActive, observeReadOnly } from './read-only-observers'
 import { useCallback, useRef, useSyncExternalStore } from 'react'
 import type { Editor, EditorState } from './engine'
 
@@ -111,5 +111,12 @@ export function useEditorReadOnlyMessage(editor: Editor | null | undefined) {
   const subscribe = useCallback((listener: () => void) =>
     editor ? observeReadOnly(editor, listener) : () => {}, [editor])
   const getSnapshot = () => editor?.readOnlyMessage ?? ''
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+}
+
+export function useEditorInteractionActive(editor: Editor | null | undefined) {
+  const subscribe = useCallback((listener: () => void) =>
+    editor ? observeInteractionActive(editor, listener) : () => {}, [editor])
+  const getSnapshot = () => !!editor?.interactionActive
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }

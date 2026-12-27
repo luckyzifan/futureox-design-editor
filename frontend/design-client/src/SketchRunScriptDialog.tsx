@@ -1,10 +1,11 @@
 import { createPortal } from 'react-dom'
-import { useEditorReadOnly } from './editor-selectors'
+import { useEditorInteractionActive, useEditorPanelSlice, useEditorReadOnly } from './editor-selectors'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor } from './engine'
 import { desktopBridge } from './desktop'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { modalKeyDown, useModalEscape, useModalOwnership } from './modal-keyboard'
+import { isProtectedPage } from './protected-node'
 import { buildSketchPluginBundle, openPlugin, type PluginPromptRequest, type PluginPromptResult } from './plugins/rich-host/index'
 import type { PluginSystemFonts } from './plugins/rich-host/session-jobs'
 import { desktopSystemFontRead } from './plugins/rich-host/system-font-source'
@@ -86,8 +87,11 @@ export function SketchRunScriptDialog({ editor }: { editor: Editor }) {
 function RunScriptDialog({ editor }: { editor: Editor }) {
   const { locale } = useInterfacePreferences()
   const text = copy[locale]
+  const editorState = useEditorPanelSlice(editor, panel => ({ doc: panel.doc, page: panel.page, busy: panel.busy }))
+  const interactionActive = useEditorInteractionActive(editor)
   const [source, setSource] = useState(() => readSketchRunScriptDraft())
   const [busy, setBusy] = useState(false)
+  const runBlocked = busy || editor.readOnly || editorState.busy || interactionActive || isProtectedPage(editorState.doc, editorState.page)
   const [status, setStatus] = useState('')
   const [error, setError] = useState('')
   const [logs, setLogs] = useState<string[]>([])
@@ -172,7 +176,7 @@ function RunScriptDialog({ editor }: { editor: Editor }) {
   }
 
   async function run() {
-    if (busy || editor.readOnly || runAbort.current) return
+    if (busy || editor.readOnly || editor.state.busy || editor.interactionActive || isProtectedPage(editor.state.doc, editor.state.page) || runAbort.current) return
     const generation = editor.sessionGeneration
     if (!source.trim()) {
       setError(text.empty)
@@ -253,12 +257,12 @@ function RunScriptDialog({ editor }: { editor: Editor }) {
 
   return createPortal(<div className="modal-backdrop" data-desktop-dialog="true" onPointerDown={event => {
     event.stopPropagation()
-    if (event.target === event.currentTarget) { event.preventDefault(); close() }
+    if (event.target === event.currentTarget && event.button === 0 && event.isPrimary !== false) { event.preventDefault(); close() }
   }}>
     <section ref={dialog} className="remote-modal dialog-structured" role="dialog" aria-modal="true" aria-label={text.title}
       onKeyDown={event => {
         if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.defaultPrevented) return
-        if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key === 'Enter' && !busy) {
+        if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key === 'Enter' && !runBlocked) {
           event.preventDefault()
           event.stopPropagation()
           void run()
@@ -306,7 +310,7 @@ function RunScriptDialog({ editor }: { editor: Editor }) {
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
           {busy ? <button type="button" data-testid="sketch-run-script-stop" onClick={stop}>{text.stop}</button> : null}
           <button type="button" onClick={close} disabled={busy}>{text.close}</button>
-          <button type="button" data-testid="sketch-run-script-run" onClick={() => void run()} disabled={busy}>
+          <button type="button" data-testid="sketch-run-script-run" onClick={() => void run()} disabled={runBlocked}>
             {busy ? text.running : text.run}
           </button>
         </div>

@@ -225,7 +225,9 @@ const english: Readonly<Record<string, string>> = Object.freeze({
   "利落": "Snappy",
   "过冲": "Overshoot",
   "柔和": "Gentle",
-  "弹性": "Bouncy"
+  "弹性": "Bouncy",
+  "无法切换本地工作区，请重试。": "Could not switch the local workspace. Try again.",
+  "无法渲染透明覆盖层，请重试。": "Could not render the transparent overlay. Try again."
 })
 const chineseError: Readonly<Record<string, string>> = Object.freeze({
   'Invalid external prototype URL or target': '无效的外部原型链接或目标',

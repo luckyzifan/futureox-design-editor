@@ -1,4 +1,6 @@
 import { usePropertyText } from './property-interface-messages'
+import { translateProfessional } from './professional-dialog-messages'
+import { useEditorReadOnly } from './editor-selectors'
 import { desktopBridge } from './desktop'
 import { GamutBadge, InlineColorDialog, SolidFillColorInput } from './ColorPickerPopover'
 import type { PaintColorTarget } from './property-preview'
@@ -53,6 +55,21 @@ function parseCompactSrgbReadout(input: string) {
   }
   return { hex: match[1], opacity }
 }
+const COLOR_SAMPLE_MESSAGES = {
+  'zh-CN': {
+    noScreenDropper: '此环境不支持屏幕吸管',
+    changedDuringSample: '取样期间属性已变化，请重试',
+    invalidSampledColor: '取样颜色无效',
+    sampleFailed: '取样失败，请重试',
+  },
+  en: {
+    noScreenDropper: 'Screen eyedropper is not supported in this environment.',
+    changedDuringSample: 'Property changed while sampling. Try again.',
+    invalidSampledColor: 'Invalid sampled color.',
+    sampleFailed: 'Color sampling failed. Try again.',
+  },
+} as const
+
 export function ColorSwatchPicker({
   value,
   onChange,
@@ -60,6 +77,7 @@ export function ColorSwatchPicker({
   title,
   className,
   disabled,
+  editor: editorProp,
   portalContainer,
   commitPending = true,
   closeSignal,
@@ -73,6 +91,7 @@ export function ColorSwatchPicker({
   title?: string
   className?: string
   disabled?: boolean
+  editor?: Editor | null
   portalContainer?: HTMLElement | null
   commitPending?: boolean
   closeSignal?: number
@@ -84,6 +103,9 @@ export function ColorSwatchPicker({
   const [open, setOpen] = useState(false)
   const [initialTab, setInitialTab] = useState<'custom' | 'libraries'>('custom')
   const lastCloseSignal = useRef(closeSignal)
+  const { editor, diagnostic, applyColor, sample, setError } = useColorSample(value, onChange, editorProp)
+  const editorReadOnly = useEditorReadOnly(commitPending ? editor : null)
+  const effectiveDisabled = !!disabled || editorReadOnly
   useEffect(() => {
     if (closeSignal === lastCloseSignal.current) return
     lastCloseSignal.current = closeSignal
@@ -92,7 +114,12 @@ export function ColorSwatchPicker({
       onOpenChange?.(false)
     }
   }, [closeSignal, open, onOpenChange])
-  const { editor, diagnostic, applyColor, sample, setError } = useColorSample(value, onChange)
+  useEffect(() => {
+    if (effectiveDisabled && open) {
+      setOpen(false)
+      onOpenChange?.(false)
+    }
+  }, [effectiveDisabled, open, onOpenChange])
   const documentSpace = editor?.state.doc.colorManagement?.documentSpace
   const hex = displayColorHex(value)?.toLowerCase() ?? value
   const previewPaint = swatchPaint(value, documentSpace) ?? hex
@@ -111,15 +138,15 @@ export function ColorSwatchPicker({
         aria-label={label}
         title={title ?? label}
         aria-haspopup="dialog"
-        aria-expanded={open}
-        disabled={disabled}
+        aria-expanded={open && !effectiveDisabled}
+        disabled={effectiveDisabled}
         style={{ background: previewPaint }}
         onFocus={() => diagnostic.event(InputPhase.focus)}
         onBlur={() => diagnostic.event(InputPhase.blur)}
         onClick={(e) => {
           e.preventDefault()
-          if (disabled || e.currentTarget.matches(':disabled')) return
-          if (commitPending && editor && (editor.interactionActive || !commitPendingEdits(editor))) return
+          if (effectiveDisabled || e.currentTarget.matches(':disabled')) return
+          if (commitPending && editor && (editor.readOnly || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor))) return
           setError('')
           if (!open) onBeforeOpen?.()
           setInitialTab(e.altKey ? 'libraries' : 'custom')
@@ -128,7 +155,7 @@ export function ColorSwatchPicker({
       >
         <span className="sr-only">{label}</span>
       </button>
-      {open && (
+      {open && !effectiveDisabled && (
         <InlineColorDialog
           trigger={trigger}
           initialTab={initialTab}
@@ -177,8 +204,12 @@ function LegacyColorInput({
   const wideSwatch = useRef<HTMLButtonElement>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [pickerTab, setPickerTab] = useState<'custom' | 'libraries'>('custom')
-  const { editor, diagnostic, applyColor, sample, error, setError } = useColorSample(value, onChange)
-  const resolvedEditor = editorProp ?? editor
+  const { editor: resolvedEditor, diagnostic, applyColor, sample, error, setError } = useColorSample(value, onChange, editorProp)
+  const editorReadOnly = useEditorReadOnly(resolvedEditor)
+  const effectiveDisabled = disabled || editorReadOnly
+  useEffect(() => {
+    if (effectiveDisabled && pickerOpen) setPickerOpen(false)
+  }, [effectiveDisabled, pickerOpen])
   const variableBinding = resolvedEditor && nodeId && variablePath
     ? { editor: resolvedEditor, nodeId, path: variablePath }
     : undefined
@@ -196,17 +227,21 @@ function LegacyColorInput({
   const variableReadout = boundVariable
     ? <span className="color-readout color-readout-variable" data-bound-variable={boundVariableId} title={`${boundVariable.name} · ${value}`}>{boundVariable.name}</span>
     : null
+  const swatchBlocked = () =>
+    effectiveDisabled || !!(resolvedEditor && (resolvedEditor.readOnly || resolvedEditor.state.busy || resolvedEditor.interactionActive || !commitPendingEdits(resolvedEditor)))
   return (
     <span
       className="color-input"
       data-variable-path={variablePath}
       data-bound-variable={boundVariableId}
       onKeyDown={(e) => {
-        if (disabled) return
+        if (effectiveDisabled || resolvedEditor?.readOnly || resolvedEditor?.state.busy || resolvedEditor?.interactionActive) return
+        if (e.defaultPrevented || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 || e.repeat) return
         if (
           e.ctrlKey &&
           !e.metaKey &&
           !e.altKey &&
+          !e.shiftKey &&
           e.key.toLowerCase() === 'c' &&
           /Mac/.test(navigator.platform)
         ) {
@@ -225,13 +260,12 @@ function LegacyColorInput({
             data-color={shown.toLowerCase()}
             aria-label={editableHex ? (en ? `${label} picker` : `${label} 色板`) : label}
             aria-haspopup="dialog"
-            aria-expanded={pickerOpen}
-            disabled={disabled}
+            aria-expanded={pickerOpen && !effectiveDisabled}
+            disabled={effectiveDisabled}
             style={{ background: shown.toLowerCase() }}
             onClick={(e) => {
               e.preventDefault()
-              if (disabled || e.currentTarget.matches(':disabled')) return
-              if (resolvedEditor && (resolvedEditor.interactionActive || !commitPendingEdits(resolvedEditor))) return
+              if (e.currentTarget.matches(':disabled') || swatchBlocked()) return
               setError('')
               setPickerTab(e.altKey ? 'libraries' : 'custom')
               setPickerOpen(open => !open)
@@ -241,14 +275,14 @@ function LegacyColorInput({
           >
             <span className="sr-only">{editableHex ? (en ? `${label} picker` : `${label} 色板`) : label}</span>
           </button>
-          {pickerOpen && <InlineColorDialog trigger={swatch} initialTab={pickerTab} color={shown.toLowerCase()} opacity={opacity} opacityMixed={opacityMixed}
+          {pickerOpen && !effectiveDisabled && <InlineColorDialog trigger={swatch} initialTab={pickerTab} color={shown.toLowerCase()} opacity={opacity} opacityMixed={opacityMixed}
             variableBinding={variableBinding}
             onCommit={(next, nextOpacity) => { setPickerOpen(false); applyColor(/^#[0-9a-f]{6}$/i.test(next) ? next.toLowerCase() : next, nextOpacity) }}
             onCancel={() => setPickerOpen(false)}
             onSample={() => void sample()} />}
           {editableHex ? (
             <DraftInput type="text" aria-label={label} className="color-readout" size={8} spellCheck={false}
-              disabled={disabled}
+              disabled={effectiveDisabled}
               value={shown} diagnosticFamily={InputFamily.color} normalize={normalizeHexEntry}
               validate={next => hexColor.test(next) || !!parseColorInput(next)} onCommit={next => onChange(commitPaintReadout(next, value, documentSpace))} />
           ) : (variableReadout ?? <span className="color-readout">{shown}</span>)}
@@ -262,13 +296,12 @@ function LegacyColorInput({
             data-color={compact.hex.toLowerCase()}
             aria-label={editableHex ? (en ? `${label} picker` : `${label} 色板`) : label}
             aria-haspopup="dialog"
-            aria-expanded={pickerOpen}
-            disabled={disabled}
+            aria-expanded={pickerOpen && !effectiveDisabled}
+            disabled={effectiveDisabled}
             style={{ background: previewPaint ?? compact.hex.toLowerCase() }}
             onClick={(e) => {
               e.preventDefault()
-              if (disabled || e.currentTarget.matches(':disabled')) return
-              if (resolvedEditor && (resolvedEditor.interactionActive || !commitPendingEdits(resolvedEditor))) return
+              if (e.currentTarget.matches(':disabled') || swatchBlocked()) return
               setError('')
               setPickerTab(e.altKey ? 'libraries' : 'custom')
               setPickerOpen(open => !open)
@@ -278,14 +311,14 @@ function LegacyColorInput({
           >
             <span className="sr-only">{editableHex ? (en ? `${label} picker` : `${label} 色板`) : label}</span>
           </button>
-          {pickerOpen && <InlineColorDialog trigger={swatch} initialTab={pickerTab} color={value} opacity={opacity} opacityMixed={opacityMixed}
+          {pickerOpen && !effectiveDisabled && <InlineColorDialog trigger={swatch} initialTab={pickerTab} color={value} opacity={opacity} opacityMixed={opacityMixed}
             variableBinding={variableBinding}
             onCommit={(next, nextOpacity) => { setPickerOpen(false); applyColor(next, nextOpacity) }}
             onCancel={() => setPickerOpen(false)}
             onSample={() => void sample()} />}
           {editableHex ? (
             <DraftInput type="text" aria-label={label} className="color-readout" size={12} spellCheck={false}
-              disabled={disabled}
+              disabled={effectiveDisabled}
               value={compact.text} diagnosticFamily={InputFamily.color}
               normalize={text => text.trim()}
               validate={next => {
@@ -302,27 +335,26 @@ function LegacyColorInput({
         </>
       ) : previewPaint ? (
         <>
-          <button ref={wideSwatch} type="button" className="color-swatch-trigger" data-color={value} aria-haspopup="dialog" aria-expanded={pickerOpen}
+          <button ref={wideSwatch} type="button" className="color-swatch-trigger" data-color={value} aria-haspopup="dialog" aria-expanded={pickerOpen && !effectiveDisabled}
             aria-label={editableHex ? (en ? `${label} picker` : `${label} 色板`) : label}
-            disabled={disabled}
+            disabled={effectiveDisabled}
             style={{ background: previewPaint }}
             onClick={(e) => {
               e.preventDefault()
-              if (disabled || e.currentTarget.matches(':disabled')) return
-              if (resolvedEditor && (resolvedEditor.interactionActive || !commitPendingEdits(resolvedEditor))) return
+              if (e.currentTarget.matches(':disabled') || swatchBlocked()) return
               setError('')
               setPickerTab(e.altKey ? 'libraries' : 'custom')
               setPickerOpen(open => !open)
             }} />
           <GamutBadge color={value} />
-          {pickerOpen && <InlineColorDialog trigger={wideSwatch} initialTab={pickerTab} color={value} opacity={opacity} opacityMixed={opacityMixed}
+          {pickerOpen && !effectiveDisabled && <InlineColorDialog trigger={wideSwatch} initialTab={pickerTab} color={value} opacity={opacity} opacityMixed={opacityMixed}
             variableBinding={variableBinding}
             onCommit={(next, nextOpacity) => { setPickerOpen(false); applyColor(next, nextOpacity) }}
             onCancel={() => setPickerOpen(false)}
             onSample={() => void sample()} />}
           {editableHex ? (
             <DraftInput type="text" aria-label={label} className="color-readout" size={Math.max(8, wideReadout.length + 1)} spellCheck={false}
-              disabled={disabled}
+              disabled={effectiveDisabled}
               value={wideReadout} diagnosticFamily={InputFamily.color}
               normalize={text => commitPaintReadout(text, value, documentSpace)}
               validate={next => validColor(next, true)} onCommit={next => onChange(next)} />
@@ -333,14 +365,14 @@ function LegacyColorInput({
           {/^color\(/i.test(value) && <GamutBadge color={value} />}
           <DraftInput diagnosticFamily={InputFamily.color}
             aria-label={label}
-            disabled={disabled}
+            disabled={effectiveDisabled}
             value={value}
             onCommit={onChange}
             validate={(color) => validColor(color, true)}
           />
         </>
       )}
-      <button type="button" disabled={disabled} aria-label={en ? `Sample ${label}` : `吸取${label}`} title={tr("从画布取样")} onClick={() => { if (!disabled) void sample() }}>
+      <button type="button" disabled={effectiveDisabled} aria-label={en ? `Sample ${label}` : `吸取${label}`} title={tr("从画布取样")} onClick={() => { if (!effectiveDisabled && !(resolvedEditor && (resolvedEditor.readOnly || resolvedEditor.state.busy || resolvedEditor.interactionActive))) void sample() }}>
         <Pipette size={14} />
       </button>
       {error && <span role="alert">{error}</span>}
@@ -350,9 +382,17 @@ function LegacyColorInput({
 
 /** Selection and single-paint pickers must reject samples from a retired
  * document, selection, or unmounted swatch using the same checks. */
-export function useColorSample(value: string, onChange: (color: string, opacity?: number) => void) {
-  const editor = useContext(PendingEditContext),
-    current = useRef({ value, onChange }),
+export function useColorSample(
+  value: string,
+  onChange: (color: string, opacity?: number) => void,
+  editorProp?: Editor | null,
+) {
+  const contextEditor = useContext(PendingEditContext)
+  const editor = editorProp ?? contextEditor
+  const { locale } = usePropertyText()
+  const localeRef = useRef(locale)
+  localeRef.current = locale
+  const current = useRef({ value, onChange }),
     controller = useRef<AbortController | null>(null),
     mounted = useRef(true),
     [error, setError] = useState('')
@@ -373,9 +413,10 @@ export function useColorSample(value: string, onChange: (color: string, opacity?
     }
   }, [])
   async function sample() {
-    if (editor && (editor.interactionActive || !commitPendingEdits(editor))) return
+    if (editor && (editor.readOnly || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor))) return
+    const messages = COLOR_SAMPLE_MESSAGES[localeRef.current]
     if (!editor && typeof (desktopBridge() as { pickScreenColor?: unknown } | null | undefined)?.pickScreenColor !== 'function') {
-      setError('此环境不支持屏幕吸管')
+      setError(messages.noScreenDropper)
       return
     }
     controller.current?.abort()
@@ -389,8 +430,9 @@ export function useColorSample(value: string, onChange: (color: string, opacity?
     diagnostic.start()
     try {
       setError('')
-      const result = editor ? await requestCanvasColor(editor,owner.signal) : await requestScreenColor(owner.signal)
+      const result = editor ? await requestCanvasColor(editor, owner.signal) : await requestScreenColor(owner.signal)
       if (!mounted.current || owner.signal.aborted) { diagnostic.cancel(); return }
+      const currentMessages = COLOR_SAMPLE_MESSAGES[localeRef.current]
       if (
         editor
           ? editor.state.version !== version ||
@@ -399,13 +441,16 @@ export function useColorSample(value: string, onChange: (color: string, opacity?
             editor.state.selection.join(',') !== selection
           : current.current.value !== original
       )
-        throw new Error('取样期间属性已变化，请重试')
+        throw new Error(currentMessages.changedDuringSample)
       const picked = sampledColorValue(result)
-      if (!validColor(picked, !!editor?.state.doc.colorManagement)) throw new Error('取样颜色无效')
+      if (!validColor(picked, !!editor?.state.doc.colorManagement)) throw new Error(currentMessages.invalidSampledColor)
       applyColor(picked)
     } catch (e) {
       if (owner.signal.aborted || (e as Error).name === 'AbortError') diagnostic.cancel(); else { diagnostic.valid(false); diagnostic.finish(false, false) }
-      if (!owner.signal.aborted && (e as Error).name !== 'AbortError' && mounted.current) setError(String(e))
+      if (!owner.signal.aborted && (e as Error).name !== 'AbortError' && mounted.current) {
+        const raw = e instanceof Error ? e.message : String(e)
+        setError(raw ? translateProfessional(raw, localeRef.current) : COLOR_SAMPLE_MESSAGES[localeRef.current].sampleFailed)
+      }
     } finally {
       if (controller.current === owner) controller.current = null
     }

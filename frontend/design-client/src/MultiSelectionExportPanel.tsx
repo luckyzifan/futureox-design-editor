@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEditorInteractionActive, useEditorPanelSlice, useEditorReadOnly } from './editor-selectors'
 import { AppSelect } from './AppSelect'
 import { DraftInput } from './DraftInput'
 import { usePropertyText } from './property-interface-messages'
@@ -54,7 +55,13 @@ export function MultiSelectionExportPanel({ editor, nodes, sketch, removeStacks 
   const en = locale === 'en'
   const exportPresets = useExportPresets()
   const ids = useMemo(() => nodes.map(node => node.id), [nodes])
-  const doc = useSyncExternalStore(editor.subscribe, () => editor.state.doc)
+  const { doc, busy: editorBusy, session } = useEditorPanelSlice(editor, panel => ({
+    doc: panel.doc,
+    busy: panel.busy,
+    session: editor.sessionGeneration,
+  }))
+  const editorReadOnly = useEditorReadOnly(editor)
+  const interactionActive = useEditorInteractionActive(editor)
   const currentNodes = useMemo(() => ids.flatMap(id => {
     const node = doc.nodes[id] ?? nodes.find(item => item.id === id)
     return node ? [node] : []
@@ -70,8 +77,10 @@ export function MultiSelectionExportPanel({ editor, nodes, sketch, removeStacks 
     owner.current.activate(editor)
     return () => { mounted.current = false; owner.current.dispose() }
   }, [editor])
-  useEffect(() => { setStatus(''); setError('') }, [editor.sessionGeneration, doc, ids.join('\n')])
+  const selectionKey = ids.join('\n')
   const managed = !!doc.colorManagement
+  useEffect(() => { setStatus(''); setError('') }, [session, doc, selectionKey])
+  useEffect(() => { setEncoding('') }, [session, doc.id, selectionKey, managed])
   const explicit = managed && currentNodes.some(node => subtreeNeedsExplicitColorEncoding(doc, node.id))
   const selectedEncoding: 'srgb' | 'display-p3' | '' = encoding || (explicit ? '' : managed ? 'srgb' : '')
   const maxSettings = Math.max(0, ...currentNodes.map(node => node.exportSettings?.length ?? 0))
@@ -91,7 +100,7 @@ export function MultiSelectionExportPanel({ editor, nodes, sketch, removeStacks 
     return { index, entries, format, formatMixed, scaleText, suffix, suffixMixed }
   })
   const devMode = useFigmaDevMode()
-  const readOnly = editor.readOnly || (!sketch && devMode)
+  const readOnly = editorReadOnly || editor.readOnly || (!sketch && devMode)
   const anySettings = currentNodes.some(node => (node.exportSettings?.length ?? 0) > 0)
   const missingSettings = currentNodes.some(node => !node.exportSettings?.length)
   const lockParents = useMemo(() => editor.parentMap(doc), [editor, doc])
@@ -108,9 +117,9 @@ export function MultiSelectionExportPanel({ editor, nodes, sketch, removeStacks 
           protectedNodeReason(doc, node.id, protectedScope) === null)
         .map(node => node.id)
   const canEdit = !readOnly && !locked && !protectedSelection && editableIds.length > 0
-  const editDisabled = busy || !canEdit
+  const editDisabled = busy || editorBusy || editor.state.busy || interactionActive || editor.interactionActive || !canEdit
   const liveEditableIds = (): string[] | null => {
-    if (!canEdit || editor.readOnly || (!sketch && figmaDevMode())) return null
+    if (!canEdit || editor.readOnly || editor.state.busy || editor.interactionActive || (!sketch && figmaDevMode())) return null
     const liveDoc = editor.state.doc
     const liveParents = editor.parentMap(liveDoc)
     const liveScope = createProtectedNodeScope(liveDoc, liveParents)
@@ -127,7 +136,7 @@ export function MultiSelectionExportPanel({ editor, nodes, sketch, removeStacks 
   const blockedEmpty = !anySettings
   const blockedMixed = anySettings && missingSettings
   const blockedEncoding = explicit && !selectedEncoding
-  const exportDisabled = busy || editor.state.busy || editor.interactionActive || blockedEmpty || blockedMixed || unsupported || blockedEncoding
+  const exportDisabled = busy || editorBusy || editor.state.busy || interactionActive || editor.interactionActive || blockedEmpty || blockedMixed || unsupported || blockedEncoding
   const trimStates = currentNodes.map(node => sketchTrimsExport(doc, node))
   const trimChecked = trimStates.length > 0 && trimStates.every(Boolean)
   const trimMixed = trimStates.some(Boolean) && !trimChecked
@@ -368,6 +377,7 @@ export function MultiSelectionExportPanel({ editor, nodes, sketch, removeStacks 
       <AppSelect
         ariaLabel={en ? 'Output encoding for selection' : '所选图层导出输出编码'}
         value={selectedEncoding}
+        disabled={busy || editorBusy || interactionActive}
         triggerTestId="multi-export-encoding"
         options={[
           ...(explicit && !encoding ? [{ value: '', label: tr('请选择') }] : []),

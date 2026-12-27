@@ -1,5 +1,6 @@
 import { SketchSelect } from './SketchSelect'
-import { Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEditorInteractionActive, useEditorReadOnly } from './editor-selectors'
 import { SlidersHorizontal, X } from 'lucide-react'
 import { defaultColorControls, type ColorControls, type Effect } from './model'
 import { NumberField } from './fields'
@@ -84,17 +85,28 @@ function findEditableGlassOwnerNodeId(editor: Editor, effectId: string): string 
   return undefined
 }
 
+const noopSubscribe = () => () => {}
+
 /** Both native apps place glass settings in a panel anchored to the effect. */
 export function GlassEffectPanel({ effect: fx, editor: editorProp, nodeId, effectIndex, mode, styleScale, styleDescription, documentSpace, openOnCreate, onOpened, onChange }: Props) {
   const { locale, tr } = usePropertyText()
   const contextEditor = useContext(PendingEditContext)
   const editor = editorProp ?? contextEditor
+  const editorReadOnly = useEditorReadOnly(editor)
+  const interactionActive = useEditorInteractionActive(editor)
+  const editorBusy = useSyncExternalStore(
+    editor ? editor.subscribe : noopSubscribe,
+    () => !!editor?.state.busy,
+    () => false,
+  )
+  const ownInteractionRef = useRef(false)
+  if (!interactionActive && !editor?.interactionActive) ownInteractionRef.current = false
   const ownerNodeId = nodeId ?? (editor ? findEditableGlassOwnerNodeId(editor, fx.id) : undefined)
   const ownerNode = ownerNodeId ? editor?.state.doc.nodes[ownerNodeId] : undefined
   const ownerEffectIndex = effectIndex ?? ownerNode?.effects.findIndex(item => item.id === fx.id) ?? -1
-  const ownerMutationBlocked = (() => {
+  const baseOwnerBlocked = (() => {
     if (!editor) return false
-    if (editor.readOnly) return true
+    if (editorReadOnly || editor.readOnly || editorBusy || editor.state.busy) return true
     const doc = editor.state.doc
     if (isProtectedPage(doc, editor.state.page)) return true
     if (!ownerNodeId) return false
@@ -102,6 +114,8 @@ export function GlassEffectPanel({ effect: fx, editor: editorProp, nodeId, effec
     if (protectedNodeReason(doc, ownerNodeId, createProtectedNodeScope(doc, parents)) !== null) return true
     return mode === 'sketch' && isEffectivelyLocked(doc, ownerNodeId, parents)
   })()
+  const externalInteraction = (interactionActive || !!editor?.interactionActive) && !ownInteractionRef.current
+  const ownerMutationBlocked = baseOwnerBlocked || externalInteraction
   const id = useId(), button = useRef<HTMLButtonElement>(null), popup = useRef<HTMLDivElement>(null)
   const [settingsRevision, setSettingsRevision] = useState(0)
   const [expanded, setExpanded] = useState(false)
@@ -174,10 +188,10 @@ export function GlassEffectPanel({ effect: fx, editor: editorProp, nodeId, effec
     const outside = (event: PointerEvent) => {
       const target = event.target
       if (!(target instanceof Element)) return
-      // Nested color pickers and context menus are portaled to body outside
-      // this popover's DOM subtree; they belong to the same popover chain and
-      // must not dismiss it.
-      if (trigger.contains(target) || panel.contains(target) || target.closest('.property-color-popover, .editable-context-menu, .canvas-context-menu')) return
+      // Nested color pickers, variable popovers, select menus and context menus
+      // are portaled to body outside this popover's DOM subtree; they belong to
+      // the same popover chain and must not dismiss it.
+      if (trigger.contains(target) || panel.contains(target) || target.closest('.property-color-popover, .property-variable-popover, .app-select-menu, .editable-context-menu, .canvas-context-menu')) return
       close()
     }
     const escape = (event: KeyboardEvent) => {
@@ -186,14 +200,17 @@ export function GlassEffectPanel({ effect: fx, editor: editorProp, nodeId, effec
       event.stopPropagation()
       close(panel.contains(document.activeElement))
     }
+    const onBlur = () => close()
     document.addEventListener('pointerdown', outside, true)
     document.addEventListener('keydown', escape)
+    window.addEventListener('blur', onBlur)
     window.addEventListener('resize', place)
     window.addEventListener('scroll', place, true)
     return () => {
       resize?.disconnect()
       document.removeEventListener('pointerdown', outside, true)
       document.removeEventListener('keydown', escape)
+      window.removeEventListener('blur', onBlur)
       window.removeEventListener('resize', place)
       window.removeEventListener('scroll', place, true)
       try {
@@ -285,7 +302,16 @@ export function GlassEffectPanel({ effect: fx, editor: editorProp, nodeId, effec
       <SlidersHorizontal size={15} />
     </button>
     <div ref={popup} id={id} popover="manual" className="glass-settings-popover" data-ui-mode={mode} role="dialog" aria-label={tr('玻璃设置')}
-      hidden={!expanded}>
+      hidden={!expanded}
+      onPointerDownCapture={event => {
+        if (event.button !== 0 || event.isPrimary === false || baseOwnerBlocked || editor?.interactionActive) return
+        const el = event.target instanceof Element ? event.target : null
+        if (!el?.closest('input[type="range"], .number-scrub, [role="slider"]')) return
+        ownInteractionRef.current = true
+        queueMicrotask(() => {
+          if (!editor?.interactionActive) ownInteractionRef.current = false
+        })
+      }}>
       {mounted && <>
       <div className="glass-settings-header">
         <strong>{tr('玻璃')}</strong>

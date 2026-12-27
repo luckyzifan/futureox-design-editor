@@ -55,9 +55,19 @@ export function TransparentOverlay({ doc, pageId, id, box, zoom, onReadyStateCha
         latestRef.current = null
         const generation = generationRef.current
         const client = getSharedOverlayClient()
-        const scale = Math.min(request.zoom * devicePixelRatio, 4096 / Math.max(1, request.box.width, request.box.height))
-        const width = Math.max(1, Math.ceil(request.box.width * scale))
-        const height = Math.max(1, Math.ceil(request.box.height * scale))
+        const safeDpr = typeof devicePixelRatio === 'number' && Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1
+        const safeZoom = Number.isFinite(request.zoom) && request.zoom > 0 ? request.zoom : 1
+        const safeBox: Bounds = {
+          x: Number.isFinite(request.box.x) ? request.box.x : 0,
+          y: Number.isFinite(request.box.y) ? request.box.y : 0,
+          width: Number.isFinite(request.box.width) && request.box.width > 0 ? request.box.width : 1,
+          height: Number.isFinite(request.box.height) && request.box.height > 0 ? request.box.height : 1,
+        }
+        const maxScale = 4096 / Math.max(1, safeBox.width, safeBox.height)
+        const rawScale = Math.min(safeZoom * safeDpr, maxScale)
+        const scale = Number.isFinite(rawScale) && rawScale > 0 ? rawScale : Math.min(1, maxScale)
+        const width = Math.max(1, Math.ceil(safeBox.width * scale))
+        const height = Math.max(1, Math.ceil(safeBox.height * scale))
         const colorOutput = request.doc.colorManagement
           ? { space: request.doc.colorManagement.documentSpace === 'display-p3' ? 'display-p3' as const : 'srgb' as const, toneMap: 'clip' as const }
           : undefined
@@ -66,10 +76,10 @@ export function TransparentOverlay({ doc, pageId, id, box, zoom, onReadyStateCha
             pageId: request.pageId,
             width,
             height,
-            view: { x: -request.box.x * scale, y: -request.box.y * scale, zoom: scale },
+            view: { x: -safeBox.x * scale, y: -safeBox.y * scale, zoom: scale },
             transparent: true,
             grid: false,
-            exportRegion: { bounds: request.box, scale, nodeIds: [request.id] },
+            exportRegion: { bounds: safeBox, scale, nodeIds: [request.id] },
             rasterProfile: request.doc.rasterProfile,
             ...(colorOutput ? { colorOutput } : {}),
           }, true)
@@ -83,7 +93,12 @@ export function TransparentOverlay({ doc, pageId, id, box, zoom, onReadyStateCha
           if (client.fatalError || String(reason).includes('渲染器已关闭')) {
             invalidateSharedOverlayClient(client)
           }
-          if (mountedRef.current && generation === generationRef.current) setError(String(reason))
+          if (mountedRef.current && generation === generationRef.current) {
+            if (urlRef.current) URL.revokeObjectURL(urlRef.current)
+            urlRef.current = undefined
+            setRendered(null)
+            setError('无法渲染透明覆盖层，请重试。')
+          }
         }
       }
     } finally {
@@ -94,6 +109,7 @@ export function TransparentOverlay({ doc, pageId, id, box, zoom, onReadyStateCha
   useEffect(() => {
     mountedRef.current = true
     generationRef.current += 1
+    setError('')
     latestRef.current = { doc, pageId, id, box, zoom }
     void pump()
   }, [doc, pageId, id, box.x, box.y, box.width, box.height, zoom])

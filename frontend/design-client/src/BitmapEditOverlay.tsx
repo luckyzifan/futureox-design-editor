@@ -1,4 +1,4 @@
-import { useEditorReadOnly } from './editor-selectors'
+import { useEditorInteractionActive, useEditorReadOnly } from './editor-selectors'
 import { createPortal } from 'react-dom'
 import { isProtectedPage } from './fig-document'
 import { isNodeOnProtectedPage } from './protected-page-guard'
@@ -43,17 +43,18 @@ type BitmapProps = {
 }
 
 function blockedTarget(editor: Editor, nodeId: string) {
-  const {doc, page} = editor.state
-  if (editor.readOnly || !doc.nodes[nodeId] || isProtectedPage(doc, page)) return true
+  const { doc, page, busy } = editor.state
+  if (editor.readOnly || busy || editor.interactionActive || !doc.nodes[nodeId] || isProtectedPage(doc, page)) return true
   const parents = editor.parentMap(doc)
   return isEffectivelyLocked(doc, nodeId, parents) || isNodeOnProtectedPage(doc, nodeId, parents)
 }
 
 export function BitmapEditOverlay(props: BitmapProps) {
-  const {editor, node} = props
+  const { editor, node } = props
   useEditorReadOnly(editor)
+  useEditorInteractionActive(editor)
   const blocked = useSyncExternalStore(editor.subscribe, () => blockedTarget(editor, node.id))
-  return blocked ? null : <BitmapEditor key={JSON.stringify([editor.sessionGeneration,editor.state.page,node.id,props.paintId])} {...props} />
+  return blocked ? null : <BitmapEditor key={JSON.stringify([editor.sessionGeneration, editor.state.page, node.id, props.paintId])} {...props} />
 }
 
 type BitmapStep = {
@@ -275,7 +276,7 @@ function BitmapEditor({ editor, node, paintId, imageUri, initialBuffer, onClose 
     event.altKey ? 'subtract' : event.shiftKey ? 'add' : 'replace'
 
   const handlePointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    if (pointer.current || event.button !== 0 || !buffer || blockedTarget(editor,node.id)) return
+    if (pointer.current || event.button !== 0 || event.isPrimary === false || !buffer || blockedTarget(editor, node.id)) return
     event.preventDefault()
     event.stopPropagation()
     const pt = canvasPixelPoint(event)
@@ -443,13 +444,13 @@ function BitmapEditor({ editor, node, paintId, imageUri, initialBuffer, onClose 
         const target = event.target as Element | null
         if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
         if (target?.closest?.('.property-color-popover,input,select,textarea')) return
-        if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {
+        if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'z') {
           event.preventDefault()
           event.stopPropagation()
-          if (!event.shiftKey && !discardPrompt) undoStep()
+          if (!event.shiftKey && !event.repeat && !discardPrompt) undoStep()
           return
         }
-        if (event.key === 'Enter' && !target?.closest?.('button,a,[role="button"],[role="slider"]')) {
+        if (event.key === 'Enter' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && !target?.closest?.('button,a,[role="button"],[role="slider"]')) {
           event.preventDefault()
           event.stopPropagation()
           if (!event.repeat && !discardPrompt) handleDone()

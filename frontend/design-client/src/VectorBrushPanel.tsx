@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { useEditorInteractionActive, useEditorPanelSlice, useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { paint, type DesignNode } from './model'
@@ -122,20 +123,40 @@ const EXPAND_LIMIT_MESSAGE: Record<'zh-CN' | 'en', (vertices: number, edges: num
  * selecting a new source replaces that snapshot without losing the guide. */
 export function VectorBrushPanel({ editor, node }: { editor: Editor; node: DesignNode }) {
   const { tr, locale } = useProfessionalDialogText()
-  const [source, setSource] = useState('')
-  const [sourceJson, setSourceJson] = useState('')
+  const editorReadOnly = useEditorReadOnly(editor)
+  const interactionActive = useEditorInteractionActive(editor)
+  const panelState = useEditorPanelSlice(editor, state => ({ doc: state.doc, page: state.page, busy: state.busy }))
+  const ownInteractionRef = useRef(false)
+  if (!interactionActive && !editor.interactionActive) ownInteractionRef.current = false
+  const [sourceState, setSourceState] = useState<{ nodeId: string; value: string }>(() => ({ nodeId: node.id, value: '' }))
+  const [sourceJsonState, setSourceJsonState] = useState<{ nodeId: string; value: string }>(() => ({ nodeId: node.id, value: '' }))
   const [open, setOpen] = useState(false)
   const [errorState, setErrorState] = useState<{ nodeId: string; message: string } | null>(null)
+  useEffect(() => {
+    setSourceState({ nodeId: node.id, value: '' })
+    setSourceJsonState({ nodeId: node.id, value: '' })
+  }, [node.id])
   if (node.kind !== 'vector' || !node.network) return null
-  const doc = editor.state.doc
+  const source = sourceState.nodeId === node.id ? sourceState.value : ''
+  const sourceJson = sourceJsonState.nodeId === node.id ? sourceJsonState.value : ''
+  const setSource = (value: string) => setSourceState({ nodeId: node.id, value })
+  const setSourceJson = (value: string) => setSourceJsonState({ nodeId: node.id, value })
+  const doc = panelState.doc
   const session = editor.sessionGeneration
-  const canEdit = () => {
-    if (editor.readOnly || editor.sessionGeneration !== session || editor.state.doc !== doc || !doc.nodes[node.id]) return false
+  const canEditBase = () => {
+    if (editorReadOnly || editor.readOnly || panelState.busy || editor.state.busy || editor.sessionGeneration !== session || editor.state.doc !== doc || !doc.nodes[node.id]) return false
     const parents = editor.parentMap(doc)
     return !isEffectivelyLocked(doc, node.id, parents) &&
       protectedNodeReason(doc, node.id, createProtectedNodeScope(doc, parents)) === null
   }
-  const disabled = !canEdit()
+  const canEdit = (allowOwnInteraction = false) => {
+    if (!canEditBase()) return false
+    if ((interactionActive || editor.interactionActive) && !(allowOwnInteraction && ownInteractionRef.current)) return false
+    return true
+  }
+  const baseDisabled = !canEditBase()
+  const disabled = !canEdit(true)
+  const actionDisabled = !canEdit(false)
   const brush = node.vectorBrush
   const error = errorState?.nodeId === node.id ? errorState.message : ''
   const formatBrushError = (raw: string) => {
@@ -157,8 +178,8 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
       },
       '修改矢量笔刷',
     )
-  const attempt = (action: () => ReturnType<Editor['updateProperties']> | void) => {
-    if (!canEdit()) return
+  const attempt = (action: () => ReturnType<Editor['updateProperties']> | void, allowOwnInteraction = false) => {
+    if (!canEdit(allowOwnInteraction)) return
     const beforeSerial = editor.state.messageSerial
     setErrorState(null)
     try {
@@ -201,7 +222,19 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
       : []
 
   const panel = (
-    <details className="vector-brush-panel" onToggle={event => setOpen(event.currentTarget.open)}>
+    <details
+      className="vector-brush-panel"
+      onToggle={event => setOpen(event.currentTarget.open)}
+      onPointerDownCapture={event => {
+        if (event.button !== 0 || event.isPrimary === false || baseDisabled || editor.interactionActive) return
+        const el = event.target instanceof Element ? event.target : null
+        if (!el?.closest('input[type="range"], .number-scrub, [role="slider"]')) return
+        ownInteractionRef.current = true
+        queueMicrotask(() => {
+          if (!editor.interactionActive) ownInteractionRef.current = false
+        })
+      }}
+    >
       <summary>
         {tr('矢量笔刷')} {brush ? `· ${brush.mode}` : ''}
         {!!brush?.layers?.length && ` (${tr(`${brush.layers.length}色`)})`}
@@ -212,7 +245,7 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
         )}
       </p>
       <AppSelect
-        disabled={disabled}
+        disabled={actionDisabled}
         ariaLabel={tr('笔刷源图形')}
         value={source}
         minMenuWidth={220}
@@ -226,7 +259,8 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
         onChange={setSource}
       />
       <button
-        disabled={disabled || !source}
+        type="button"
+        disabled={actionDisabled || !source}
         onClick={() =>
           attempt(() => {
             const currentDoc = editor.state.doc
@@ -316,22 +350,23 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
               )
             }
           />
-          <NumberField label={tr('笔刷宽度')} historyLabel="笔刷宽度" unit="length" value={brush.width} min={0.001} max={10000} onChange={width => attempt(() => update({ width }))} />
+          <NumberField disabled={disabled} label={tr('笔刷宽度')} historyLabel="笔刷宽度" unit="length" value={brush.width} min={0.001} max={10000} onChange={width => attempt(() => update({ width }), true)} />
           {brush.mode === 'scatter' && (
             <>
-              <NumberField label={tr('散布间距')} historyLabel="散布间距" value={brush.spacing} min={0.001} max={1e7} onChange={spacing => attempt(() => update({ spacing }))} />
-              <NumberField label={tr('随机种子')} historyLabel="随机种子" value={brush.seed} min={0} max={4294967295} onChange={seed => attempt(() => update({ seed: Math.round(seed) }))} />
-              <NumberField label={tr('旋转角度')} historyLabel="旋转角度" unit="angle" value={(brush.rotation * 180) / Math.PI} min={-360} max={360} onChange={v => attempt(() => update({ rotation: (v * Math.PI) / 180 }))} />
-              <NumberField label={tr('旋转随机范围')} historyLabel="旋转随机范围" unit="angle" value={(brush.rotationVariance * 180) / Math.PI} min={0} max={360} onChange={v => attempt(() => update({ rotationVariance: (v * Math.PI) / 180 }))} />
-              <NumberField label={tr('缩放随机范围 %')} historyLabel="缩放随机范围 %" unit="percent" value={brush.scaleVariance * 100} min={0} max={99} onChange={v => attempt(() => update({ scaleVariance: v / 100 }))} />
-              <NumberField label={tr('法线散布范围')} historyLabel="法线散布范围" value={brush.scatter} min={0} max={10000} onChange={scatter => attempt(() => update({ scatter }))} />
+              <NumberField disabled={disabled} label={tr('散布间距')} historyLabel="散布间距" value={brush.spacing} min={0.001} max={1e7} onChange={spacing => attempt(() => update({ spacing }), true)} />
+              <NumberField disabled={disabled} label={tr('随机种子')} historyLabel="随机种子" value={brush.seed} min={0} max={4294967295} onChange={seed => attempt(() => update({ seed: Math.round(seed) }), true)} />
+              <NumberField disabled={disabled} label={tr('旋转角度')} historyLabel="旋转角度" unit="angle" value={(brush.rotation * 180) / Math.PI} min={-360} max={360} onChange={v => attempt(() => update({ rotation: (v * Math.PI) / 180 }), true)} />
+              <NumberField disabled={disabled} label={tr('旋转随机范围')} historyLabel="旋转随机范围" unit="angle" value={(brush.rotationVariance * 180) / Math.PI} min={0} max={360} onChange={v => attempt(() => update({ rotationVariance: (v * Math.PI) / 180 }), true)} />
+              <NumberField disabled={disabled} label={tr('缩放随机范围 %')} historyLabel="缩放随机范围 %" unit="percent" value={brush.scaleVariance * 100} min={0} max={99} onChange={v => attempt(() => update({ scaleVariance: v / 100 }), true)} />
+              <NumberField disabled={disabled} label={tr('法线散布范围')} historyLabel="法线散布范围" value={brush.scatter} min={0} max={10000} onChange={scatter => attempt(() => update({ scatter }), true)} />
               <label>
-                <input type="checkbox" checked={brush.followTangent} onChange={e => attempt(() => update({ followTangent: e.target.checked }))} />
+                <input type="checkbox" disabled={actionDisabled} checked={brush.followTangent} onChange={e => attempt(() => update({ followTangent: e.target.checked }))} />
                 {tr('跟随路径方向')}
               </label>
             </>
           )}
           <NumberField
+            disabled={disabled}
             label={tr('倾角旋转影响 °')}
             historyLabel="倾角旋转影响 °"
             unit="angle"
@@ -350,10 +385,12 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
                   },
                   '修改笔刷倾角旋转',
                 ),
+                true,
               )
             }
           />
           <NumberField
+            disabled={disabled}
             label={tr('倾角粗细影响 %')}
             historyLabel="倾角粗细影响 %"
             unit="percent"
@@ -372,19 +409,22 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
                   },
                   '修改笔刷倾角粗细',
                 ),
+                true,
               )
             }
           />
           <details>
             <summary>{tr('编辑嵌入源网络')}</summary>
-            <button onClick={() => setSourceJson(JSON.stringify(brush.source, null, 2))}>{tr('载入源数据')}</button>
-            <textarea aria-label={tr('笔刷源网络 JSON')} value={sourceJson} onChange={e => setSourceJson(e.target.value)} />
-            <button onClick={() => attempt(() => update({ source: JSON.parse(sourceJson) }))}>{tr('保存源编辑')}</button>
+            <button type="button" disabled={actionDisabled} onClick={() => setSourceJson(JSON.stringify(brush.source, null, 2))}>{tr('载入源数据')}</button>
+            <textarea disabled={actionDisabled} aria-label={tr('笔刷源网络 JSON')} value={sourceJson} onChange={e => setSourceJson(e.target.value)} />
+            <button type="button" disabled={actionDisabled} onClick={() => attempt(() => update({ source: JSON.parse(sourceJson) }))}>{tr('保存源编辑')}</button>
           </details>
-          <button onClick={() => attempt(() => editor.updateProperties([node.id], n => { delete n.vectorBrush }, '移除矢量笔刷'))}>
+          <button type="button" disabled={actionDisabled} onClick={() => attempt(() => editor.updateProperties([node.id], n => { delete n.vectorBrush }, '移除矢量笔刷'))}>
             {tr('移除笔刷，保留路径')}
           </button>
           <button
+            type="button"
+            disabled={actionDisabled}
             onClick={() =>
               attempt(() => {
                 const paths = kernelSvgPaths(node)

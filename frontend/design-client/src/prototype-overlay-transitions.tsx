@@ -3,7 +3,7 @@
  * Exiting layers stay strictly non-interactive (`pointerEvents: 'none'`,
  * `aria-hidden="true"`, distinct class/testid from active `.prototype-overlay`)
  * so active overlay queries and `#6188` / `#6492` semantics stay 100% intact. */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Bounds, DesignDocument } from './model'
 import { prototypeFrameView, type SketchOverlayMotion } from './prototype'
 import { StillFrame } from './prototype-frame-layers'
@@ -58,20 +58,20 @@ export function useExitingOverlays(options: {
   const serialRef = useRef(0)
   const timersRef = useRef<Map<string, number>>(new Map())
 
-  const removeEntry = (key: string) => {
+  const removeEntry = useCallback((key: string) => {
     const timer = timersRef.current.get(key)
     if (timer !== undefined) {
       clearTimeout(timer)
       timersRef.current.delete(key)
     }
     setExiting(prev => prev.filter(item => item.key !== key))
-  }
+  }, [])
 
-  const clearExiting = () => {
+  const clearExiting = useCallback(() => {
     for (const timer of timersRef.current.values()) clearTimeout(timer)
     timersRef.current.clear()
     setExiting([])
-  }
+  }, [])
 
   useLayoutEffect(() => {
     const prev = prevRef.current
@@ -88,7 +88,7 @@ export function useExitingOverlays(options: {
       if (replacement && replacement.id === prior.id) continue
       if (replacement && replacement.id !== prior.id) {
         const swapMotion = replacement.motion
-        if (!swapMotion || swapMotion.duration <= 0 || swapMotion.style === 'none') continue
+        if (!swapMotion || !Number.isFinite(swapMotion.duration) || swapMotion.duration <= 0 || swapMotion.style === 'none') continue
         const isOutOnly = swapMotion.style.startsWith('move-out-') || swapMotion.style.startsWith('slide-out-')
         serialRef.current += 1
         nextExiting.push({
@@ -112,7 +112,7 @@ export function useExitingOverlays(options: {
       // Overlay closed (popped from stack or dismissed by click-outside / hold end).
       if (closeInstant) continue
       const closeMotion = prior.motion
-      if (!closeMotion || closeMotion.duration <= 0 || closeMotion.style === 'none') continue
+      if (!closeMotion || !Number.isFinite(closeMotion.duration) || closeMotion.duration <= 0 || closeMotion.style === 'none') continue
       serialRef.current += 1
       nextExiting.push({
         key: `exit-close-${prior.id}-${serialRef.current}`,
@@ -134,10 +134,11 @@ export function useExitingOverlays(options: {
     if (!nextExiting.length) return
     setExiting(current => [...current, ...nextExiting])
     for (const entry of nextExiting) {
+      if (!Number.isFinite(entry.motion.duration) || entry.motion.duration <= 0) continue
       const timer = window.setTimeout(() => removeEntry(entry.key), entry.motion.duration + 32)
       timersRef.current.set(entry.key, timer)
     }
-  }, [currentFrame, activeOverlays, closeInstant])
+  }, [currentFrame, activeOverlays, closeInstant, clearExiting, removeEntry])
 
   useEffect(() => () => {
     for (const timer of timersRef.current.values()) clearTimeout(timer)
@@ -158,6 +159,8 @@ export function ExitingOverlayLayer({
 }) {
   const hostRef = useRef<HTMLDivElement>(null)
   const boxRef = useRef<HTMLDivElement>(null)
+  const onDoneRef = useRef(onDone)
+  onDoneRef.current = onDone
   const isolatedDoc = useMemo(() => {
     if (!item.document.nodes[item.id]) return undefined
     try {
@@ -171,7 +174,7 @@ export function ExitingOverlayLayer({
   useLayoutEffect(() => {
     const el = boxRef.current
     const host = hostRef.current
-    if (!el?.animate || !host || !item.motion.duration || item.motion.style === 'none' || reducedMotionRequested()) return
+    if (!el?.animate || !host || !Number.isFinite(item.motion.duration) || item.motion.duration <= 0 || item.motion.style === 'none' || reducedMotionRequested()) return
     const own = el.getBoundingClientRect()
     const view = host.getBoundingClientRect()
     const frames = overlayExitMotionFrames({
@@ -192,12 +195,12 @@ export function ExitingOverlayLayer({
     const backdropAnim = item.mode === 'close' && item.backdrop !== 'transparent' && host.animate
       ? host.animate([{ opacity: 1 }, { opacity: 0 }], { duration: item.motion.duration, fill: 'forwards' })
       : undefined
-    contentAnim.onfinish = () => onDone(item.key)
+    contentAnim.onfinish = () => onDoneRef.current(item.key)
     return () => {
       contentAnim.cancel()
       backdropAnim?.cancel()
     }
-  }, [item.key, item.mode, item.motion.duration, item.motion.easing, item.motion.springParams, item.motion.style, item.backdrop, onDone])
+  }, [item.key, item.mode, item.motion.duration, item.motion.easing, item.motion.springParams, item.motion.style, item.backdrop])
 
   if (!isolatedDoc) return null
   const contentWidth = Math.max(1, Math.floor(item.box.width * zoom + 1e-6))
