@@ -28,7 +28,7 @@ const systemFonts = {
 function bundle(main: string): PluginBundle {
   return {
     manifest: parsePluginManifest({
-      name: 'Issue 5614 synthetic design system', id: 'local.test.5614', api: '1.0.0', main: 'code.js',
+      name: 'Issue 5614 synthetic design system', id: 'local.test.5614', api: '1.0.0', main: 'code.js', ui: 'ui.html',
       editorType: ['figma'], networkAccess: { allowedDomains: ['none'] },
     }),
     main,

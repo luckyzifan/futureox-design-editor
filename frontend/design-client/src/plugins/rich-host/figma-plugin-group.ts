@@ -31,6 +31,10 @@ function isSafeParentId(value: unknown): value is string {
     !FORBIDDEN_IDS.has(value) && !UNSAFE_ID_RE.test(value) && !hasLoneSurrogate(value)
 }
 
+function isSafeGroupId(value: unknown): value is string {
+  return isSafeParentId(value) && !/\s/.test(value)
+}
+
 function activeLayout(n: DesignNode | undefined): boolean {
   return !!n?.layout && n.layout.mode !== 'none'
 }
@@ -61,10 +65,25 @@ export const figmaPluginGroupExtension: AutomationExtension = {
     additionalProperties: false,
   },
   execute(doc: DesignDocument, params: Record<string, unknown>) {
+    if (!Array.isArray(params.ids) || !params.ids.length || !params.ids.every(item => typeof item === 'string')) {
+      throw new PluginApiError('invalid_value', 'ids must be a non-empty array of node ids')
+    }
     const rawIds = params.ids as string[]
-    const parentId = String(params.parentId)
-    const groupId = String(params.id)
-    const requestedIndex = typeof params.index === 'number' ? params.index : undefined
+    if (!isSafeParentId(params.parentId)) {
+      throw new PluginApiError('invalid_value', 'parentId is invalid')
+    }
+    const parentId = params.parentId
+    if (!isSafeGroupId(params.id)) {
+      throw new PluginApiError('invalid_value', 'group id is invalid')
+    }
+    const groupId = params.id
+    let requestedIndex: number | undefined
+    if (params.index !== undefined) {
+      if (typeof params.index !== 'number' || !Number.isInteger(params.index) || params.index < 0) {
+        throw new PluginApiError('invalid_value', 'index must be a non-negative integer')
+      }
+      requestedIndex = params.index
+    }
 
     const parents = allParents(doc)
     const protectedScope = createProtectedNodeScope(doc, parents)
@@ -221,6 +240,9 @@ export const figmaPluginGroupExtension: AutomationExtension = {
         throw new SelectionCommandError('invalid_value', 'group index exceeds the current sibling count')
       }
     }
+    // `applySelectionWrap` splices `group` at `plan.index` in the pre-removal
+    // `targetList` before removing `index.ids`, matching Figma's pre-removal
+    // sibling slot semantics (`figma-group-slot.test.ts` #4554, `runFigmaPluginGroupOp`).
     const slot = requestedIndex !== undefined
       ? requestedIndex
       : Math.min(...index.ids.map(id => {
@@ -396,6 +418,29 @@ export function appendPluginMoveOps(
   return undefined
 }
 
+function pruneDeletedSubtree(
+  parentById: Map<string, string>,
+  groupRemaining: Map<string, Set<string>>,
+  rootId: string,
+): void {
+  const queue = [rootId]
+  const seen = new Set<string>(queue)
+  while (queue.length > 0) {
+    const current = queue.pop()
+    if (!current) continue
+    for (const [childId, ownerId] of parentById) {
+      if (ownerId === current && !seen.has(childId)) {
+        seen.add(childId)
+        queue.push(childId)
+      }
+    }
+  }
+  for (const id of seen) {
+    parentById.delete(id)
+    groupRemaining.delete(id)
+  }
+}
+
 /**
  * Emit `node.delete` for a plugin `remove` command and auto-delete any group
  * that loses its last child, cascading through emptied ancestor groups.
@@ -410,8 +455,7 @@ export function appendPluginRemoveOps(
 ): void {
   const parentId = parentById.get(id)
   ops.push({ method: 'node.delete', params: { ids: [id] } })
-  parentById.delete(id)
-  groupRemaining.delete(id)
+  pruneDeletedSubtree(parentById, groupRemaining, id)
   if (!parentId || kindOf(parentId) !== 'group') return
   const remaining = ensureGroupChildren(doc, groupRemaining, parentId)
   remaining.delete(id)

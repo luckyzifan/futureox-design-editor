@@ -25,6 +25,7 @@ function bundle(main: string): PluginBundle {
       id: 'local.test.figma.component-property-alias-5673',
       api: '1.0.0',
       main: 'code.js',
+      ui: 'ui.html',
       editorType: ['figma'],
       networkAccess: { allowedDomains: ['none'] },
     }),

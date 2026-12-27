@@ -93,7 +93,12 @@ function parseSketchFontWeight(raw: unknown): number {
     if (!Number.isFinite(raw) || raw < 1 || raw > 1000) {
       throw new PluginApiError('invalid_value', 'Sketch text fontWeight must be between 1 and 1000')
     }
-    if (Number.isInteger(raw) && raw >= 1 && raw <= 15) return APPKIT_WEIGHT_TO_CSS[raw] ?? 400
+    if (raw < 100) {
+      if (!Number.isInteger(raw) || raw > 15) {
+        throw new PluginApiError('invalid_value', 'Sketch AppKit fontWeight must be an integer between 1 and 15, or a CSS weight between 100 and 1000')
+      }
+      return APPKIT_WEIGHT_TO_CSS[raw] ?? 400
+    }
     return Math.round(raw)
   }
   if (typeof raw === 'string') {
@@ -157,7 +162,10 @@ function applyWholeDecorationFlag(node: DesignNode, flag: 'underline' | 'striket
   }
 }
 
-export function sketchBorderOptionsView(firstStroke: Stroke | undefined, prefs: StrokeStylePrefs | undefined) {
+export function sketchBorderOptionsView(
+  firstStroke: Stroke | undefined,
+  prefs: (StrokeStylePrefs & { startMarker?: StrokeMarker }) | undefined,
+) {
   const cap = firstStroke?.cap ?? prefs?.cap ?? 'butt'
   const join = firstStroke?.join ?? prefs?.join ?? 'miter'
   const dash = (firstStroke?.dash ?? prefs?.dash ?? '')
@@ -169,7 +177,7 @@ export function sketchBorderOptionsView(firstStroke: Stroke | undefined, prefs: 
     lineCapStyle: cap === 'round' ? 'Round' : cap === 'square' ? 'Projecting' : 'Butt',
     lineJoinStyle: join === 'round' ? 'Round' : join === 'bevel' ? 'Bevel' : 'Miter',
     dashPattern: dash,
-    startArrowhead: strokeMarkerToSketchArrowhead(firstStroke?.startMarker),
+    startArrowhead: strokeMarkerToSketchArrowhead(firstStroke?.startMarker ?? prefs?.startMarker),
     endArrowhead: strokeMarkerToSketchArrowhead(firstStroke?.endMarker ?? prefs?.endMarker),
   }
 }
@@ -213,7 +221,7 @@ export const sketchStylePatchExtension: AutomationExtension = {
   execute(document: DesignDocument, params: Record<string, unknown>) {
     const id = shortText(params.id, 'id', 80)
     const action = shortText(params.action, 'action', 40)
-    const node = document.nodes[id]
+    const node = Object.hasOwn(document.nodes, id) ? document.nodes[id] : undefined
     if (!node) throw new PluginApiError('not_found', 'Layer does not exist')
     const parents = allParents(document)
     const protectedReason = protectedNodeReason(document, id, createProtectedNodeScope(document, parents))
@@ -227,7 +235,7 @@ export const sketchStylePatchExtension: AutomationExtension = {
       throw new PluginApiError('instance_structure', 'Sketch style mutations cannot modify generated Symbol instance children')
     }
     for (let cursor = parents.get(id); cursor; cursor = parents.get(cursor)) {
-      const ancestor = document.nodes[cursor]
+      const ancestor = Object.hasOwn(document.nodes, cursor) ? document.nodes[cursor] : undefined
       if (!ancestor) break
       if (ancestor.instance || ancestor.instanceOrigin) {
         throw new PluginApiError('instance_structure', 'Sketch style mutations cannot modify layers inside a Symbol instance')
@@ -236,40 +244,59 @@ export const sketchStylePatchExtension: AutomationExtension = {
     if (isEffectivelyLocked(document, id)) throw new PluginApiError('locked_node', 'Layer is locked')
 
     if (action === 'corners') {
+      if (!['rectangle', 'frame', 'section'].includes(node.kind)) {
+        throw new PluginApiError('invalid_kind', 'Sketch corners require a rectangle, frame, or section')
+      }
+      let nextRadii: [number, number, number, number] | undefined
       if (params.radii !== undefined) {
         if (!Array.isArray(params.radii) || params.radii.length !== 4) {
           throw new PluginApiError('invalid_value', 'Sketch corners.radii must be four numbers')
         }
-        node.radii = [
+        nextRadii = [
           finite(params.radii[0], 'radii[0]', 0, 1e7),
           finite(params.radii[1], 'radii[1]', 0, 1e7),
           finite(params.radii[2], 'radii[2]', 0, 1e7),
           finite(params.radii[3], 'radii[3]', 0, 1e7),
         ]
       }
-      if (params.smoothing !== undefined) {
-        node.smoothing = finite(params.smoothing, 'corners.smoothing', 0, 1)
-      }
+      const nextSmoothing = params.smoothing !== undefined
+        ? finite(params.smoothing, 'corners.smoothing', 0, 1)
+        : undefined
+      let styleUpdate: { kind: 'special'; cornerStyle: CornerStyle } | { kind: 'smooth' } | { kind: 'rounded' } | undefined
       if (params.style !== undefined) {
         const mapped = shortText(params.style, 'corners.style', 40)
         if (mapped === 'Angled' || mapped === 'InsideSquare' || mapped === 'InsideArc') {
-          if (!['rectangle', 'frame', 'section'].includes(node.kind) || node.network || node.vectorGeometry) {
+          if (node.network || node.vectorGeometry) {
             throw new PluginApiError('invalid_kind', `Sketch corners.style ${mapped} requires a rectangle, frame, or section`)
           }
-          node.cornerStyle = mapped === 'Angled' ? 'angled' : mapped === 'InsideSquare' ? 'inside-square' : 'inside-arc'
+          styleUpdate = {
+            kind: 'special',
+            cornerStyle: mapped === 'Angled' ? 'angled' : mapped === 'InsideSquare' ? 'inside-square' : 'inside-arc',
+          }
+        } else if (mapped === 'Smooth') {
+          styleUpdate = { kind: 'smooth' }
+        } else if (mapped === 'Rounded' || mapped === 'Auto') {
+          styleUpdate = { kind: 'rounded' }
+        } else {
+          throw new PluginApiError('unsupported_api', `Sketch corners.style ${mapped} is not available in this local host`)
+        }
+      }
+      if (nextRadii !== undefined) node.radii = nextRadii
+      if (nextSmoothing !== undefined) node.smoothing = nextSmoothing
+      if (styleUpdate) {
+        if (styleUpdate.kind === 'special') {
+          node.cornerStyle = styleUpdate.cornerStyle
           delete node.cornerStyles
           node.smoothing = 0
           if (document.schemaVersion < 38) document.schemaVersion = 38
-        } else if (mapped === 'Smooth') {
+        } else if (styleUpdate.kind === 'smooth') {
           delete node.cornerStyle
           delete node.cornerStyles
           node.smoothing = node.smoothing > 0 ? node.smoothing : 0.6
-        } else if (mapped === 'Rounded' || mapped === 'Auto') {
+        } else {
           delete node.cornerStyle
           delete node.cornerStyles
           node.smoothing = 0
-        } else {
-          throw new PluginApiError('unsupported_api', `Sketch corners.style ${mapped} is not available in this local host`)
         }
       }
       return { id, cornerStyle: readNodeCornerStyle(node), smoothing: node.smoothing }
@@ -281,17 +308,23 @@ export const sketchStylePatchExtension: AutomationExtension = {
         if (!Number.isInteger(index) || !node.strokes[index]) {
           throw new PluginApiError('invalid_value', 'Sketch border no longer exists')
         }
+        const align = parseSketchBorderPosition(params.position)
         node.strokes = node.strokes.slice()
-        node.strokes[index] = { ...node.strokes[index], align: parseSketchBorderPosition(params.position) }
+        node.strokes[index] = { ...node.strokes[index], align }
         return { id, align: node.strokes[index].align }
       }
       if (!Array.isArray(params.positions)) {
         throw new PluginApiError('invalid_value', 'Sketch border positions must be an array')
       }
+      if (params.positions.length > node.strokes.length) {
+        throw new PluginApiError('invalid_value', 'Sketch border positions exceed existing border count')
+      }
+      const parsedPositions = params.positions.map(pos =>
+        pos === undefined || pos === null ? undefined : parseSketchBorderPosition(pos),
+      )
       node.strokes = node.strokes.map((item, idx) => {
-        const pos = params.positions && Array.isArray(params.positions) ? params.positions[idx] : undefined
-        if (pos === undefined || pos === null) return item
-        return { ...item, align: parseSketchBorderPosition(pos) }
+        const align = parsedPositions[idx]
+        return align === undefined ? item : { ...item, align }
       })
       return { id, count: node.strokes.length }
     }
@@ -342,6 +375,7 @@ export const sketchStylePatchExtension: AutomationExtension = {
           ...(cap !== undefined ? { cap } : {}),
           ...(join !== undefined ? { join } : {}),
           ...(dash !== undefined ? { dash } : {}),
+          ...(startMarker !== undefined ? { startMarker } : {}),
           ...(endMarker !== undefined ? { endMarker } : {}),
         },
       }
@@ -352,17 +386,14 @@ export const sketchStylePatchExtension: AutomationExtension = {
       const patch = record(params.patch, 'textStyle')
       const style = { ...defaultTextStyle(), ...(node.textStyle ?? {}) }
       let changedStyle = false
+      let clearRunWeight = false
+      let updateRunLineHeight = false
+      let updateRunSpacing: number | undefined
+
       if (patch.fontWeight !== undefined) {
         style.weight = parseSketchFontWeight(patch.fontWeight)
         changedStyle = true
-        if (node.textRuns?.length) {
-          node.textRuns = node.textRuns.map(run => {
-            const copy = { ...run }
-            delete copy.weight
-            return copy
-          })
-          pruneEmptyTextRuns(node)
-        }
+        clearRunWeight = true
       }
       if (patch.lineHeight !== undefined) {
         if (patch.lineHeight === null) {
@@ -383,47 +414,72 @@ export const sketchStylePatchExtension: AutomationExtension = {
           }
         }
         changedStyle = true
-        if (node.textRuns?.length) {
-          node.textRuns = node.textRuns.map(run => {
-            const copy = { ...run }
-            delete copy.lineHeight
-            if (copy.paragraph) {
-              const targetPx = style.lineHeightAuto
-                ? 0
-                : style.lineHeightPixels ?? style.lineHeight * (copy.fontSize ?? node.fontSize)
-              copy.paragraph = { ...copy.paragraph, minimumLineHeight: targetPx, maximumLineHeight: targetPx }
-            }
-            return copy
-          })
-          pruneEmptyTextRuns(node)
-        }
+        updateRunLineHeight = true
       }
       if (patch.paragraphSpacing !== undefined) {
         const spacing = finite(patch.paragraphSpacing, 'paragraphSpacing', 0, 10000)
         style.paragraphSpacing = spacing
         changedStyle = true
-        if (spacing > 0 && document.schemaVersion < 4) document.schemaVersion = 4
-        if (node.textRuns?.length) {
-          node.textRuns = node.textRuns.map(run =>
-            run.paragraph ? { ...run, paragraph: { ...run.paragraph, spacing } } : run)
-        }
+        updateRunSpacing = spacing
       }
       if (patch.verticalAlignment !== undefined) {
         style.verticalAlign = parseSketchVerticalAlign(patch.verticalAlignment)
         changedStyle = true
       }
-      if (changedStyle) node.textStyle = style
+      let nextUnderline: boolean | undefined
       if (patch.textUnderline !== undefined) {
-        const enabled = parseSketchTextDecorationFlag(patch.textUnderline, 'textUnderline')
-        applyWholeDecorationFlag(node, 'underline', enabled)
-        if (enabled && document.schemaVersion < 4) document.schemaVersion = 4
+        nextUnderline = parseSketchTextDecorationFlag(patch.textUnderline, 'textUnderline')
+        if (nextUnderline && !node.text.length) {
+          throw new PluginApiError('unsupported_api', 'Sketch textUnderline cannot be enabled on an empty text layer')
+        }
       }
+      let nextStrikethrough: boolean | undefined
       if (patch.textStrikethrough !== undefined) {
-        const enabled = parseSketchTextDecorationFlag(patch.textStrikethrough, 'textStrikethrough')
-        applyWholeDecorationFlag(node, 'strikethrough', enabled)
-        if (enabled && document.schemaVersion < 4) document.schemaVersion = 4
+        nextStrikethrough = parseSketchTextDecorationFlag(patch.textStrikethrough, 'textStrikethrough')
+        if (nextStrikethrough && !node.text.length) {
+          throw new PluginApiError('unsupported_api', 'Sketch textStrikethrough cannot be enabled on an empty text layer')
+        }
       }
       if (patch.enabled !== undefined) boolean(patch.enabled, 'enabled')
+
+      if (changedStyle) node.textStyle = style
+      if (clearRunWeight && node.textRuns?.length) {
+        node.textRuns = node.textRuns.map(run => {
+          const copy = { ...run }
+          delete copy.weight
+          return copy
+        })
+        pruneEmptyTextRuns(node)
+      }
+      if (updateRunLineHeight && node.textRuns?.length) {
+        node.textRuns = node.textRuns.map(run => {
+          const copy = { ...run }
+          delete copy.lineHeight
+          if (copy.paragraph) {
+            const targetPx = style.lineHeightAuto
+              ? 0
+              : style.lineHeightPixels ?? style.lineHeight * (copy.fontSize ?? node.fontSize)
+            copy.paragraph = { ...copy.paragraph, minimumLineHeight: targetPx, maximumLineHeight: targetPx }
+          }
+          return copy
+        })
+        pruneEmptyTextRuns(node)
+      }
+      if (updateRunSpacing !== undefined) {
+        if (updateRunSpacing > 0 && document.schemaVersion < 4) document.schemaVersion = 4
+        if (node.textRuns?.length) {
+          node.textRuns = node.textRuns.map(run =>
+            run.paragraph ? { ...run, paragraph: { ...run.paragraph, spacing: updateRunSpacing } } : run)
+        }
+      }
+      if (nextUnderline !== undefined) {
+        applyWholeDecorationFlag(node, 'underline', nextUnderline)
+        if (nextUnderline && document.schemaVersion < 4) document.schemaVersion = 4
+      }
+      if (nextStrikethrough !== undefined) {
+        applyWholeDecorationFlag(node, 'strikethrough', nextStrikethrough)
+        if (nextStrikethrough && document.schemaVersion < 4) document.schemaVersion = 4
+      }
       return { id }
     }
 

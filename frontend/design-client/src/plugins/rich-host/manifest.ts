@@ -37,6 +37,7 @@ export function pluginEditorType(mode: PluginLaunchMode): PluginEditorType {
   return mode === 'inspect' || mode === 'codegen' ? 'dev' : 'figma'
 }
 const LOCAL_FOLDER_ID_PREFIX = 'futureox.local.folder:'
+const LOCAL_ARCHIVE_ID_PREFIX = 'local.plugin:'
 
 export type PluginCodegenLanguage = { label: string; value: string }
 type PluginCodegenNamedPreference = { propertyName: string; label: string }
@@ -244,23 +245,35 @@ function menuCommands(value: unknown, into: PluginCommand[], depth: number, seen
     if (!item || typeof item !== 'object' || Array.isArray(item))
       throw new PluginApiError('invalid_manifest', 'menu items must be objects')
     const entry = item as Record<string, unknown>
-    if (entry.separator === true) continue
-    if (entry.menu !== undefined) menuCommands(entry.menu, into, depth + 1, seen)
-    if (entry.command !== undefined || (entry.name !== undefined && entry.menu === undefined)) {
-      if (entry.command === undefined) continue
-      const command = text(entry.command, 'command', 80)
-      if (FORBIDDEN_KEYS.has(command))
-        throw new PluginApiError('invalid_manifest', 'menu command cannot be a reserved property name')
-      if (seen.has(command))
-        throw new PluginApiError('invalid_manifest', 'menu must not repeat a command')
-      seen.add(command)
-      into.push({
-        name: text(entry.name, 'menu name', 80),
-        command,
-        ...(entry.parameters === undefined ? {} : { parameters: parameterList(entry.parameters) }),
-        ...(entry.parameterOnly === undefined ? {} : { parameterOnly: boolean(entry.parameterOnly, 'menu parameterOnly') }),
-      })
+    if (entry.separator !== undefined) {
+      const isSeparator = boolean(entry.separator, 'menu separator')
+      if (isSeparator) {
+        if (entry.command !== undefined || entry.menu !== undefined)
+          throw new PluginApiError('invalid_manifest', 'menu separator cannot declare a command or submenu')
+        continue
+      }
     }
+    if (entry.menu !== undefined) {
+      if (entry.command !== undefined)
+        throw new PluginApiError('invalid_manifest', 'menu submenu cannot also declare a command')
+      text(entry.name, 'menu name', 80)
+      menuCommands(entry.menu, into, depth + 1, seen)
+      continue
+    }
+    if (entry.command === undefined)
+      throw new PluginApiError('invalid_manifest', 'menu items must declare a command, submenu, or separator')
+    const command = text(entry.command, 'command', 80)
+    if (FORBIDDEN_KEYS.has(command))
+      throw new PluginApiError('invalid_manifest', 'menu command cannot be a reserved property name')
+    if (seen.has(command))
+      throw new PluginApiError('invalid_manifest', 'menu must not repeat a command')
+    seen.add(command)
+    into.push({
+      name: text(entry.name, 'menu name', 80),
+      command,
+      ...(entry.parameters === undefined ? {} : { parameters: parameterList(entry.parameters) }),
+      ...(entry.parameterOnly === undefined ? {} : { parameterOnly: boolean(entry.parameterOnly, 'menu parameterOnly') }),
+    })
     if (into.length > 40) throw new PluginApiError('invalid_manifest', 'menu can list at most 40 commands')
   }
 }
@@ -308,8 +321,14 @@ function codegenLanguageList(value: unknown, capabilities: string[]): PluginCode
   })
 }
 
-function codegenPreferenceList(value: unknown, codegenLanguages: PluginCodegenLanguage[]): PluginCodegenPreference[] | undefined {
+function codegenPreferenceList(
+  value: unknown,
+  codegenLanguages: PluginCodegenLanguage[],
+  capabilities: string[],
+): PluginCodegenPreference[] | undefined {
   if (value === undefined) return undefined
+  if (!capabilities.includes('codegen'))
+    throw new PluginApiError('invalid_manifest', 'codegenPreferences requires the codegen capability')
   if (!Array.isArray(value) || value.length === 0 || value.length > 16)
     throw new PluginApiError('invalid_manifest', 'codegenPreferences must list 1–16 entries')
   const languages = new Set(codegenLanguages.map(language => language.value))
@@ -343,6 +362,8 @@ function codegenPreferenceList(value: unknown, codegenLanguages: PluginCodegenLa
       }
     }
     const propertyName = text(entry.propertyName, 'codegenPreferences propertyName', 80)
+    if (FORBIDDEN_KEYS.has(propertyName))
+      throw new PluginApiError('invalid_manifest', 'codegenPreferences propertyName cannot be a reserved property name')
     const key = itemType + ':' + propertyName
     // A select and the action that operates on it may use the same name.
     if (seen.has(key)) throw new PluginApiError('invalid_manifest', 'codegenPreferences must not repeat a propertyName within an item type')
@@ -353,6 +374,7 @@ function codegenPreferenceList(value: unknown, codegenLanguages: PluginCodegenLa
     if (!Array.isArray(options) || options.length === 0 || options.length > 32)
       throw new PluginApiError('invalid_manifest', 'select codegenPreferences must list 1–32 options')
     const optionValues = new Set<string>()
+    let defaultCount = 0
     return {
       itemType, propertyName, label, ...(includedLanguages ? { includedLanguages } : {}),
       options: options.map(option => {
@@ -362,10 +384,12 @@ function codegenPreferenceList(value: unknown, codegenLanguages: PluginCodegenLa
         const value = text(choice.value, 'codegenPreferences option value', 80)
         if (optionValues.has(value)) throw new PluginApiError('invalid_manifest', 'codegenPreferences options must not repeat a value')
         optionValues.add(value)
-        const isDefault = choice.isDefault
+        const isDefault = choice.isDefault === undefined ? undefined : boolean(choice.isDefault, 'codegenPreferences option isDefault')
+        if (isDefault === true && ++defaultCount > 1)
+          throw new PluginApiError('invalid_manifest', 'select codegenPreferences may declare at most one default option')
         return {
           label: text(choice.label, 'codegenPreferences option label', 80), value,
-          ...(isDefault === undefined ? {} : { isDefault: boolean(isDefault, 'codegenPreferences option isDefault') }),
+          ...(isDefault === undefined ? {} : { isDefault }),
         }
       }),
     }
@@ -383,6 +407,7 @@ function parameterList(value: unknown): PluginParameter[] {
     const entry = item as Record<string, unknown>
     const name = text(entry.name, 'parameter name', 80)
     const key = text(entry.key, 'parameter key', 80)
+    if (FORBIDDEN_KEYS.has(key)) throw new PluginApiError('invalid_manifest', 'parameter key cannot be a reserved property name')
     if (seen.has(key)) throw new PluginApiError('invalid_manifest', 'parameters must not repeat a key')
     seen.add(key)
     const description = entry.description === undefined ? undefined : text(entry.description, 'parameter description', 500)
@@ -405,11 +430,17 @@ function relaunchButtonList(value: unknown): PluginRelaunchButton[] | undefined 
   if (value === undefined) return undefined
   if (!Array.isArray(value) || value.length > 64)
     throw new PluginApiError('invalid_manifest', 'relaunchButtons must be an array of at most 64 entries')
+  const seen = new Set<string>()
   return value.map(item => {
     if (!item || typeof item !== 'object' || Array.isArray(item))
       throw new PluginApiError('invalid_manifest', 'relaunchButtons entries must be objects')
     const entry = item as Record<string, unknown>
     const command = text(entry.command, 'relaunchButtons command', 80)
+    if (FORBIDDEN_KEYS.has(command))
+      throw new PluginApiError('invalid_manifest', 'relaunchButtons command cannot be a reserved property name')
+    if (seen.has(command))
+      throw new PluginApiError('invalid_manifest', 'relaunchButtons must not repeat a command')
+    seen.add(command)
     const name = text(entry.name, 'relaunchButtons name', 80)
     const multipleSelection = entry.multipleSelection === undefined
       ? undefined
@@ -441,7 +472,7 @@ function namedUiFiles(value: unknown) {
     if (FORBIDDEN_KEYS.has(name))
       throw new PluginApiError('invalid_manifest', 'UI name cannot be a reserved property name')
     if (text(name, 'UI name', 80) !== name) throw new PluginApiError('invalid_manifest', 'UI names must not have surrounding whitespace')
-    return [name, pluginRelativePath(file, '.html')]
+    return [name, defaultUiAssetPath(file)]
   }))
 }
 
@@ -451,14 +482,18 @@ export function parsePluginManifest(value: unknown, { desktopFolder = false, all
     throw new PluginApiError('invalid_manifest', 'manifest.json must be an object')
   const record = value as Record<string, unknown>
   const name = text(record.name, 'name', 80)
-  const id = record.id === undefined || record.id === null || record.id === ''
+  const explicitId = !(record.id === undefined || record.id === null || record.id === '')
+  const id = !explicitId
     ? localArchiveManifestId(record)
     : typeof record.id === 'number' && Number.isSafeInteger(record.id) && record.id > 0
       ? String(record.id) : text(record.id, 'id', 128)
   if (FORBIDDEN_KEYS.has(id))
     throw new PluginApiError('invalid_manifest', 'id cannot be a reserved property name')
-  if (id.startsWith(LOCAL_FOLDER_ID_PREFIX) && (!desktopFolder || !/^[0-9a-f]{64}$/.test(id.slice(LOCAL_FOLDER_ID_PREFIX.length))))
+  const lowerId = id.toLowerCase()
+  if (lowerId.startsWith(LOCAL_FOLDER_ID_PREFIX) && (!desktopFolder || !id.startsWith(LOCAL_FOLDER_ID_PREFIX) || !/^[0-9a-f]{64}$/.test(id.slice(LOCAL_FOLDER_ID_PREFIX.length))))
     throw new PluginApiError('invalid_manifest', 'This plugin id is reserved for an installed local folder')
+  if (explicitId && lowerId.startsWith(LOCAL_ARCHIVE_ID_PREFIX))
+    throw new PluginApiError('invalid_manifest', 'This plugin id is reserved for host-generated local plugins')
   if (record.api !== '1.0.0') throw new PluginApiError('invalid_manifest', 'api must be "1.0.0"')
   const main = pluginEntryPath(record.main)
   const uiFiles = namedUiFiles(record.ui)
@@ -466,7 +501,7 @@ export function parsePluginManifest(value: unknown, { desktopFolder = false, all
   const editorType = record.editorType === undefined ? ['figma'] as PluginEditorType[] : editorTypeList(record.editorType)
   const capabilities = capabilityList(record.capabilities)
   const codegenLanguages = codegenLanguageList(record.codegenLanguages, capabilities)
-  const codegenPreferences = codegenPreferenceList(record.codegenPreferences, codegenLanguages)
+  const codegenPreferences = codegenPreferenceList(record.codegenPreferences, codegenLanguages, capabilities)
   const parameters = parameterList(record.parameters)
   const parameterOnly = record.parameterOnly === undefined ? undefined : boolean(record.parameterOnly, 'parameterOnly')
   const relaunchButtons = relaunchButtonList(record.relaunchButtons)
@@ -491,9 +526,14 @@ export function parsePluginManifest(value: unknown, { desktopFolder = false, all
   const networkIgnored = uiNetworkDomains.length > 0 || devNetworkDomains.length > 0
   let permissionsIgnored: string[] = []
   if (record.permissions !== undefined) {
-    if (!Array.isArray(record.permissions) || record.permissions.some(item => typeof item !== 'string'))
-      throw new PluginApiError('invalid_manifest', 'permissions must be an array of strings')
-    permissionsIgnored = record.permissions
+    if (!Array.isArray(record.permissions) || record.permissions.length > 32 || record.permissions.some(item => typeof item !== 'string'))
+      throw new PluginApiError('invalid_manifest', 'permissions must be an array of at most 32 strings')
+    permissionsIgnored = [...new Set(record.permissions.map(item => {
+      const permission = text(item, 'permissions', 80)
+      if (FORBIDDEN_KEYS.has(permission))
+        throw new PluginApiError('invalid_manifest', 'permissions cannot include a reserved property name')
+      return permission
+    }))]
   }
   const commands: PluginCommand[] = []
   menuCommands(record.menu, commands, 0)
@@ -597,7 +637,13 @@ export function assertPluginBundle(bundle: PluginBundle) {
   if (entries.length !== Object.keys(files).length || entries.some(([name]) => !Object.hasOwn(files, name)))
     throw new PluginApiError('invalid_plugin', 'Plugin UI files must match the manifest')
   if (entries.length === 0) {
-    if (bundle.ui != null) assertPluginSource(bundle.ui, bundle.manifest.ui || 'ui.html', uiLimit)
+    if (bundle.manifest.ui !== null) {
+      if (bundle.ui == null)
+        throw new PluginApiError('invalid_plugin', `Missing plugin UI file ${bundle.manifest.ui}`)
+      assertPluginSource(bundle.ui, bundle.manifest.ui, uiLimit)
+    } else if (bundle.ui != null) {
+      throw new PluginApiError('invalid_plugin', 'Plugin UI source must not be provided when manifest omits ui')
+    }
     return
   }
   if (bundle.ui !== (Object.hasOwn(files, 'main') ? files.main : null))

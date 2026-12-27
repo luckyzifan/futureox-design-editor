@@ -121,10 +121,10 @@ export function parseFigmaExportSettings(value: unknown): ParsedFigmaExportRow[]
   if (value.length > resourceLimits().maxNodeExportSettings) throw new PluginApiError('invalid_value', `exportSettings supports at most ${resourceLimits().maxNodeExportSettings} items`)
   return value.map((raw, index) => {
     const item = record(raw, `exportSettings[${index}]`)
-    const formatRaw = item.format === undefined ? 'PNG' : item.format
-    if (typeof formatRaw !== 'string') {
-      throw new PluginApiError('invalid_value', `exportSettings[${index}].format must be a string`)
+    if (typeof item.format !== 'string') {
+      throw new PluginApiError('invalid_value', `exportSettings[${index}].format is required and must be a string`)
     }
+    const formatRaw = item.format
     const formatUpper = formatRaw.toUpperCase()
     const format: ParsedFigmaExportRow['format'] | null =
       formatUpper === 'PNG' ? 'png'
@@ -304,7 +304,10 @@ function validateParsedExportRows(value: unknown): ParsedFigmaExportRow[] {
 
     let scale: number
     if (size) {
-      scale = row.scale === undefined || row.scale === 0 ? 0 : finite(row.scale, `rows[${index}].scale`, 0.001, 128)
+      if (row.scale !== undefined && row.scale !== 0) {
+        throw new PluginApiError('invalid_value', `rows[${index}] cannot specify both non-zero scale and size`)
+      }
+      scale = 0
     } else {
       scale = finite(row.scale, `rows[${index}].scale`, 0.001, 128)
     }
@@ -328,14 +331,16 @@ export const figmaPluginExportSettingsExtension: AutomationExtension = {
   name: 'plugin.figma.setExportSettings',
   description: 'Replace representable Figma exportSettings presets on an authored layer atomically.',
   mutates: true,
-  inputSchema: {
-    type: 'object',
-    properties: {
-      id: { type: 'string', minLength: 1, maxLength: 80 },
-      rows: { type: 'array', maxItems: 16 },
-    },
-    required: ['id', 'rows'],
-    additionalProperties: false,
+  get inputSchema() {
+    return {
+      type: 'object',
+      properties: {
+        id: { type: 'string', minLength: 1, maxLength: 80 },
+        rows: { type: 'array', maxItems: resourceLimits().maxNodeExportSettings },
+      },
+      required: ['id', 'rows'],
+      additionalProperties: false,
+    }
   },
   execute(doc: DesignDocument, params: Record<string, unknown>) {
     if (typeof params.id !== 'string' || !params.id.length || params.id.length > 80) {
@@ -356,6 +361,15 @@ export const figmaPluginExportSettingsExtension: AutomationExtension = {
     }
     if (protectedReason === 'cycle') {
       throw new PluginApiError('invalid_structure', 'Cyclic layer ancestry')
+    }
+    const seenAncestors = new Set<string>([id])
+    for (let cursor = parents.get(id); cursor && !seenAncestors.has(cursor); cursor = parents.get(cursor)) {
+      seenAncestors.add(cursor)
+      const ancestor = Object.hasOwn(doc.nodes, cursor) ? doc.nodes[cursor] : undefined
+      if (!ancestor) break
+      if (ancestor.instance || ancestor.instanceOrigin) {
+        throw new PluginApiError('instance_structure', 'Cannot modify exportSettings on layers inside a component instance')
+      }
     }
     assertUnlocked(doc, id, parents)
 

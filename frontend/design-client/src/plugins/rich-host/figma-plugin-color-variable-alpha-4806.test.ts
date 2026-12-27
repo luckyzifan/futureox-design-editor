@@ -20,7 +20,7 @@ function makeEditor(document: DesignDocument) {
 function bundle(main: string): PluginBundle {
   return {
     manifest: parsePluginManifest({
-      name: 'Color variable alpha regression', id: 'local.test.figma.color-alpha', api: '1.0.0', main: 'code.js',
+      name: 'Color variable alpha regression', id: 'local.test.figma.color-alpha', api: '1.0.0', main: 'code.js', ui: 'ui.html',
       editorType: ['figma'], networkAccess: { allowedDomains: ['none'] },
     }),
     main,

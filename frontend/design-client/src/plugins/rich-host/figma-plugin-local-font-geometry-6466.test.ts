@@ -10,7 +10,7 @@ const face = { id: 'fixture-inter-medium', family: 'Inter', style: 'Medium', ind
 const systemFonts = { list: async () => [face], read: async () => ({ face, data: font }) }
 function bundle(main: string): PluginBundle {
   return {
-    manifest: parsePluginManifest({ id: 'local.font.geometry.6466', name: 'Pending font geometry', main: 'code.js', api: '1.0.0', editorType: ['figma'] }),
+    manifest: parsePluginManifest({ id: 'local.font.geometry.6466', name: 'Pending font geometry', main: 'code.js', ui: 'ui.html', api: '1.0.0', editorType: ['figma'] }),
     main, ui: '<p>Font geometry</p>',
   }
 }
