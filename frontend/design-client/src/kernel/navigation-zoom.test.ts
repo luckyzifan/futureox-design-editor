@@ -944,21 +944,22 @@ test('a full high-rate wheel window can settle without replay, but not slow, fil
  expect(nav.denseWheelReady()).toBe(false)
 })
 
-test('Windows AC can sample a sustained 240 Hz wheel after four periods with exact repair unchanged', () => {
-  for (const [onAc, hz, filtered, early] of [
-    [true, 240, false, true], [false, 240, false, false], [true, 144, false, false],
-    [true, 240, true, false], [true, 1001, false, false],
+test('Windows AC discrete preference can sample a dense 240 Hz wheel without changing exact repair', () => {
+  for (const [onAc, hz, filtered, discrete, early] of [
+    [true, 240, false, true, true], [false, 240, false, true, false], [true, 144, false, true, false],
+    [true, 240, true, true, false], [true, 1001, false, true, false],
+    [true, 240, false, false, false], [true, 240, false, undefined, false],
   ] as const) {
     const nav = new NavigationZoom(camera(1), { adaptiveQuiet: filtered ? 'filtered' : true })
     const initial = nav.update(camera(1.01), 0)
     for (let i = 1; i <= 8; i++) {
       nav.update(camera(1.01 + i / 100), i * 2)
-      expect(nav.frame(i * 2, hz, undefined, onAc)).toBe(initial)
+      expect(nav.frame(i * 2, hz, undefined, onAc, discrete)).toBe(initial)
     }
-    const sampled = nav.frame(1000 / 60, hz, undefined, onAc)
+    const sampled = nav.frame(1000 / 60, hz, undefined, onAc, discrete)
     expect(sampled === initial).toBe(!early)
     expect(sampled.active).toBe(true)
     if (early) expect(sampled.view).toEqual(camera(1.09))
-    expect(nav.frame(400, hz, undefined, onAc)).toMatchObject({ active: false, view: camera(1.09) })
+    expect(nav.frame(400, hz, undefined, onAc, discrete)).toMatchObject({ active: false, view: camera(1.09) })
   }
 })

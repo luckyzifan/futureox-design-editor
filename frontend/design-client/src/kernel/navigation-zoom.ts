@@ -146,7 +146,7 @@ export class NavigationZoom {
     return this.options.adaptiveQuiet === true && !this.held && !this.resumedBeforeQuiet &&
       this.intervals.length === CADENCE_REQUIRED_INTERVALS && this.intervals.every(dt => dt > 0 && dt <= 12)
   }
-  frame(now: number, displayHz?: number, settleHz?: number, windowsOnAc = false): NavigationZoomSample {
+  frame(now: number, displayHz?: number, settleHz?: number, windowsOnAc = false, discrete = false): NavigationZoomSample {
     if (!this.active) return this.sample
     // Observe stability during the quiet interval, rather than adding another
     // frame after it. A zoom update resets this counter, including reversals.
@@ -228,8 +228,9 @@ export class NavigationZoom {
     // Require actual scale drift so static holds and pans cost nothing.
     // At 240 Hz a 24 ms minimum misses two more display periods. Only
     // advance an unsampled preview after a full same-direction wheel window
-    // on AC. Keep exact repair, release and reversal decisions independent.
-    const denseWindows = windowsOnAc && displayHz !== undefined && displayHz >= 200 &&
+    // on AC with an explicit discrete host preference. Integrated and
+    // unspecified adapters keep the previous cadence, as do ordinary ticks.
+    const denseWindows = windowsOnAc && discrete && displayHz !== undefined && displayHz >= 200 &&
       !this.options.includeTranslation && !this.panning && this.denseWheelReady() &&
       (this.direction === 'in' || this.direction === 'out')
     const pacedZoom = displayHz !== undefined && Number.isFinite(displayHz) && displayHz > 60 && displayHz <= 1000 &&
