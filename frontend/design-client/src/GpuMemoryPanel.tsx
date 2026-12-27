@@ -7,7 +7,7 @@ import {
   type GpuDriverMemoryStats,
   type GpuMemorySnapshot,
 } from './kernel/client'
-import { editableOwnsKeyboard, modalKeyDown, modalOwnsKeyboard } from './modal-keyboard'
+import { editableOwnsKeyboard, menuOverlayOwnsEscape, modalKeyDown, modalOwnsKeyboard } from './modal-keyboard'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import { formatBytesBinary } from './shared/format-helpers'
@@ -188,7 +188,8 @@ export function GpuMemoryPanel() {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229 || event.defaultPrevented || event.repeat) return
-      if (open && event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && !document.querySelector('[aria-modal="true"]')) {
+      if (open && event.key === 'Escape' && !event.defaultPrevented && !event.isComposing &&
+          !document.querySelector('[aria-modal="true"]') && !menuOverlayOwnsEscape()) {
         event.preventDefault()
         event.stopPropagation()
         if (!event.repeat) setOpen(false)
@@ -279,7 +280,10 @@ export function GpuMemoryPanel() {
       role="dialog"
       tabIndex={-1}
       aria-label={tr('GPU 内存调试面板')}
-      onKeyDown={(event) => modalKeyDown(event, () => setOpen(false))}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && menuOverlayOwnsEscape()) return
+        modalKeyDown(event, () => setOpen(false))
+      }}
       style={panelStyle}
     >
       <div style={headingStyle}>

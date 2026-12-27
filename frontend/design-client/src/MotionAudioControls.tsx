@@ -1,8 +1,9 @@
 import { changeMotion, motionReadOnly } from './motion-editing'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { HostFileInput } from './HostFileInput'
 import { createPortal } from 'react-dom'
 import type { AnimationClip } from './animation'
+import { useEditorPanelSlice, useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 import { uid } from './model'
@@ -22,7 +23,15 @@ export function MotionAudioControls({ editor, clip, time }: { editor: Editor; cl
   const volumeScrub = useRef<{ pointerId: number; session: number; editor: Editor; base: number } | null>(null)
   const volumeInput = useRef<HTMLInputElement>(null)
   const lastVolumeCommit = useRef<{ trackId: string; revision: number } | null>(null)
-  const locked = motionReadOnly(editor, clip.pageId)
+  const readOnly = useEditorReadOnly(editor)
+  const panel = useEditorPanelSlice(editor, state => ({
+    doc: state.doc,
+    page: state.page,
+    busy: state.busy,
+  }))
+  const interactionActive = useSyncExternalStore(editor.subscribe, () => editor.interactionActive)
+  const externalInteraction = (interactionActive || editor.interactionActive) && !volumeScrub.current
+  const locked = readOnly || motionReadOnly(editor, clip.pageId, panel.doc) || panel.busy || editor.state.busy || externalInteraction
   const tracks = clip.motion?.audio ?? []
   const active = tracks.find(track => track.id === selected)
   const canSplit = (track: MotionAudioTrack) => time >= track.startMs + 1 && time <= track.startMs + track.durationMs - 1
@@ -100,7 +109,7 @@ export function MotionAudioControls({ editor, clip, time }: { editor: Editor; cl
     setMenu(undefined)
   }
   const add = async (files: File[], position: number) => {
-    if (motionReadOnly(editor, clip.pageId)) return
+    if (motionReadOnly(editor, clip.pageId) || editor.state.busy || editor.interactionActive) return
     if (!files.length || activeImport.current) return
     if (files.length + tracks.length > 32) { setError(en ? 'Choose no more than 32 audio tracks.' : '最多可添加 32 条音频轨道。'); return }
     const stored = (target: AnimationClip) => Object.values(target.motion?.audioAssets ?? {})
@@ -122,7 +131,14 @@ export function MotionAudioControls({ editor, clip, time }: { editor: Editor; cl
         const name = Array.from(baseName).slice(0, 60).join('') || (en ? 'Audio' : '音频')
         incoming.push({ id: uid(), assetId: uid(), asset, name })
       }
-      if (editor.sessionGeneration !== session || editor.state.doc !== owner || editor.state.page !== clip.pageId)
+      if (
+        editor.sessionGeneration !== session ||
+        editor.state.doc !== owner ||
+        editor.state.page !== clip.pageId ||
+        motionReadOnly(editor, clip.pageId) ||
+        editor.state.busy ||
+        editor.interactionActive
+      )
         throw Error('Document changed while opening audio')
       const startMs = Math.max(0, Math.min(clip.durationMs - 1, position))
       const result = edit(en ? 'Add motion audio' : '添加动画音频', clip => {
@@ -141,7 +157,21 @@ export function MotionAudioControls({ editor, clip, time }: { editor: Editor; cl
     } finally { activeImport.current = false; setPending(false) }
   }
   return <fieldset disabled={locked} className="motion-extension motion-audio" data-testid="motion-audio" onKeyDown={event => {
-    if (locked || !event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.code !== 'KeyK' || !active || !canSplit(active)) return
+    if (
+      event.nativeEvent.isComposing ||
+      event.nativeEvent.keyCode === 229 ||
+      locked ||
+      motionReadOnly(editor, clip.pageId) ||
+      editor.state.busy ||
+      editor.interactionActive ||
+      !event.altKey ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.code !== 'KeyK' ||
+      !active ||
+      !canSplit(active)
+    ) return
     event.preventDefault(); event.stopPropagation(); split(active)
   }}>
     <legend>{en ? 'Audio' : '音频'}</legend>
@@ -164,7 +194,7 @@ export function MotionAudioControls({ editor, clip, time }: { editor: Editor; cl
         const box = event.currentTarget.getBoundingClientRect()
         const position = Math.round(clip.durationMs * Math.max(0, Math.min(1, (event.clientX - box.left) / Math.max(1, box.width))))
         dragging.current = undefined
-        if (locked) return
+        if (locked || motionReadOnly(editor, clip.pageId) || editor.state.busy || editor.interactionActive) return
         if (track) update(track, { startMs: Math.min(clip.durationMs - track.durationMs, position) }, en ? 'Move audio' : '移动音频')
         else void add(files, position)
       }}>
@@ -174,6 +204,7 @@ export function MotionAudioControls({ editor, clip, time }: { editor: Editor; cl
           onClick={() => { setSelected(track.id); setMenu(undefined) }}
           onContextMenu={event => {
             event.preventDefault()
+            if (locked) return
             const rect = event.currentTarget.getBoundingClientRect()
             const hasPointer = event.clientX !== 0 || event.clientY !== 0
             setSelected(track.id)
@@ -223,7 +254,8 @@ export function MotionAudioControls({ editor, clip, time }: { editor: Editor; cl
       <button type="button" disabled={locked || !canSplit(active)} data-testid="motion-audio-split" onClick={() => split(active)}>
         {en ? 'Split at playhead' : '在播放头切分'}
       </button>
-      <button type="button" onClick={() => {
+      <button type="button" disabled={locked} onClick={() => {
+        if (locked || motionReadOnly(editor, clip.pageId) || editor.state.busy || editor.interactionActive) return
         edit(en ? 'Remove audio' : '移除音频', clip => {
           const motion = clip.motion!
           motion.audio = motion.audio!.filter(item => item.id !== active.id)
@@ -250,13 +282,19 @@ export function clampMotionAudioMenuPosition(input: {
 }) {
   const margin = 8
   const gap = 6
-  const maxLeft = Math.max(margin, input.viewportWidth - input.menuWidth - margin)
-  const left = Math.max(margin, Math.min(input.anchorX, maxLeft))
-  const fitsBelow = input.anchorY + gap + input.menuHeight <= input.viewportHeight - margin
+  const viewportWidth = Number.isFinite(input.viewportWidth) && input.viewportWidth > 0 ? input.viewportWidth : 1280
+  const viewportHeight = Number.isFinite(input.viewportHeight) && input.viewportHeight > 0 ? input.viewportHeight : 800
+  const menuWidth = Number.isFinite(input.menuWidth) && input.menuWidth > 0 ? input.menuWidth : 0
+  const menuHeight = Number.isFinite(input.menuHeight) && input.menuHeight > 0 ? input.menuHeight : 0
+  const anchorX = Number.isFinite(input.anchorX) ? input.anchorX : margin
+  const anchorY = Number.isFinite(input.anchorY) ? input.anchorY : margin
+  const maxLeft = Math.max(margin, viewportWidth - menuWidth - margin)
+  const left = Math.max(margin, Math.min(anchorX, maxLeft))
+  const fitsBelow = anchorY + gap + menuHeight <= viewportHeight - margin
   const preferredTop = fitsBelow
-    ? input.anchorY + gap
-    : input.anchorY - input.menuHeight - gap
-  const maxTop = Math.max(margin, input.viewportHeight - input.menuHeight - margin)
+    ? anchorY + gap
+    : anchorY - menuHeight - gap
+  const maxTop = Math.max(margin, viewportHeight - menuHeight - margin)
   const top = Math.max(margin, Math.min(preferredTop, maxTop))
   return { left: Math.round(left), top: Math.round(top) }
 }
@@ -303,7 +341,7 @@ function MotionAudioMenu({ active, anchor, en, canSplit, onMute, onSplit, onClos
       if (target && !menuRef.current?.contains(target)) onClose()
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
       event.preventDefault()
       event.stopPropagation()
       onClose()

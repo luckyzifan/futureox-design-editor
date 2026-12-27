@@ -116,8 +116,13 @@ export function SketchAssetPicker({
       if (target.closest('.sketch-asset-picker-filter-menu') || target.closest('[data-testid="sketch-asset-picker-group-filter"]')) return
       setFilterOpen(false)
     }
+    const onBlur = () => setFilterOpen(false)
     document.addEventListener('pointerdown', dismiss, true)
-    return () => document.removeEventListener('pointerdown', dismiss, true)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      document.removeEventListener('pointerdown', dismiss, true)
+      window.removeEventListener('blur', onBlur)
+    }
   }, [filterOpen])
   const searchNeedle = query.trim().toLocaleLowerCase()
   const scoped = candidates.filter(candidate => {
@@ -226,12 +231,13 @@ export function SketchAssetPicker({
       targetElement?.focus()
     }
   }
-  const handleNavigationKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
-    if (filterOpen || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+  const handleNavigationKeyDown = (event: React.KeyboardEvent<HTMLElement>, allowHomeEnd = true) => {
+    if (filterOpen || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 ||
+      event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
     if (event.key === 'ArrowDown') { event.preventDefault(); moveChoice(1) }
     else if (event.key === 'ArrowUp') { event.preventDefault(); moveChoice(-1) }
-    else if (event.key === 'Home') { event.preventDefault(); moveChoice('first') }
-    else if (event.key === 'End') { event.preventDefault(); moveChoice('last') }
+    else if (allowHomeEnd && event.key === 'Home') { event.preventDefault(); moveChoice('first') }
+    else if (allowHomeEnd && event.key === 'End') { event.preventDefault(); moveChoice('last') }
   }
   const toggleFilter = () => setFilterOpen(open => !open)
   const clearFilters = () => {
@@ -252,7 +258,7 @@ export function SketchAssetPicker({
     const key = event.key.toLowerCase()
     const code = event.code
     const matches = (letter: string, keyCode: string) => code === keyCode || key === letter
-    if (mod && !event.altKey && matches('p', 'KeyP') && onPreserveSizeChange) {
+    if (mod && !event.altKey && !event.shiftKey && matches('p', 'KeyP') && onPreserveSizeChange) {
       event.preventDefault()
       event.stopPropagation()
       if (!event.repeat) onPreserveSizeChange(!preserveSize)
@@ -264,7 +270,7 @@ export function SketchAssetPicker({
       if (!event.repeat) onHideNestedChange(!hideNested)
       return
     }
-    if (mod && !event.shiftKey && matches('f', 'KeyF')) {
+    if (mod && !event.shiftKey && !event.altKey && matches('f', 'KeyF')) {
       event.preventDefault()
       event.stopPropagation()
       if (!event.repeat) toggleFilter()
@@ -381,7 +387,6 @@ export function SketchAssetPicker({
       role="switch"
       aria-label={label}
       aria-checked={pressed}
-      aria-pressed={pressed}
       data-testid={testId}
       className="sketch-asset-picker-toggle"
       title={`${label} (${shortcut})`}
@@ -395,7 +400,7 @@ export function SketchAssetPicker({
   return createPortal(
     <div className={floating ? 'frame-preset-backdrop sketch-insert-window-backdrop' : 'frame-preset-backdrop'} onPointerDown={event => {
       event.stopPropagation()
-      if (event.target === event.currentTarget) onClose()
+      if (event.target === event.currentTarget && event.button === 0 && event.isPrimary !== false) onClose()
     }}>
       <section ref={dialog} tabIndex={-1}
         className={[floating ? 'frame-preset-panel sketch-replacement-panel sketch-insert-window' : 'frame-preset-panel sketch-replacement-panel',
@@ -412,7 +417,7 @@ export function SketchAssetPicker({
           <div className="sketch-asset-picker-search-row">
             <input ref={search} type="search" aria-label={searchLabel} placeholder={searchLabel}
               value={query} onChange={event => { setQuery(event.target.value); setChosen(''); setInspected(''); setError('') }}
-              onKeyDown={handleNavigationKeyDown} />
+              onKeyDown={event => handleNavigationKeyDown(event, false)} />
             <button type="button" className="sketch-asset-picker-command" data-testid="sketch-asset-picker-command-bar"
               aria-label={en ? 'Open in Command Bar' : '在命令栏中打开'}
               title={`${en ? 'Open in Command Bar' : '在命令栏中打开'} (${formatShortcutCombo('Mod+K', platform)})`}
@@ -488,7 +493,7 @@ export function SketchAssetPicker({
             </div>
           )}
           {matching.length ? <div className="sketch-asset-picker-body">
-            <ul ref={listRef} className="sketch-asset-picker-list" role="listbox" aria-label={title} onKeyDown={handleNavigationKeyDown}>
+            <ul ref={listRef} className="sketch-asset-picker-list" role="listbox" aria-label={title} onKeyDown={event => handleNavigationKeyDown(event, true)}>
               {rootEntries.map(renderOption)}
               {rootChildren.map(path => renderGroup(path))}
             </ul>

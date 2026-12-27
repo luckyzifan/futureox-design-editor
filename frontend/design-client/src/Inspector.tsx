@@ -1556,7 +1556,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
             </span>
           </h3>
           {sketchStyles && dimensions}
-          {sketchStyles && n.kind === 'text' && !constraintParent?.graphic && <TextSizingControls editor={editor} nodes={[n]} sketch />}
+          {sketchStyles && n.kind === 'text' && !constraintParent?.graphic && <TextSizingControls editor={editor} nodes={[n]} sketch disabled={layerLocked || s.busy || editor.interactionActive} />}
           {uiMode === 'figma' && framePresetButton}
           {n.kind==='slice' && uiMode === 'figma' && dimensions}
           {n.kind==='slice' && constraintFlow && (
@@ -1583,7 +1583,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
             geometry={uiMode === 'figma' ? dimensionsRow : undefined}
             geometryExtras={uiMode === 'figma' ? <>
               {dimensionsExtras}
-              {n.kind === 'text' && !constraintParent?.graphic && <TextSizingControls editor={editor} nodes={[n]} />}
+              {n.kind === 'text' && !constraintParent?.graphic && <TextSizingControls editor={editor} nodes={[n]} disabled={layerLocked || s.busy || editor.interactionActive} />}
             </> : undefined} />}
         </section>
         </>}

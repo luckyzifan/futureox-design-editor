@@ -98,11 +98,11 @@ test('#6515 SketchReplacementDialog hideNested (Cmd+Shift+H) hides nested compon
   const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
   const hideToggle = document.querySelector<HTMLButtonElement>('[data-testid="sketch-asset-picker-hide-nested"]')!
   const submit = document.querySelector<HTMLButtonElement>('[role="dialog"] button[type="submit"]')!
-  expect(hideToggle.getAttribute('aria-pressed')).toBe('false')
+  expect(hideToggle.getAttribute('aria-checked')).toBe('false')
   await act(async () => {
     dispatchKey(dialog, 'H', { code: 'KeyH', metaKey: true, shiftKey: true })
   })
-  expect(hideToggle.getAttribute('aria-pressed')).toBe('true')
+  expect(hideToggle.getAttribute('aria-checked')).toBe('true')
   expect(submit.disabled).toBe(false)
   await act(async () => { submit.click() })
   expect(onClose).toHaveBeenCalledOnce()
@@ -201,6 +201,7 @@ test('#6515 SketchAssetPicker keyboard navigation skips disabled options and cho
     )
   })
   const search = document.querySelector<HTMLInputElement>('[role="dialog"] input[type="search"]')!
+  const listbox = document.querySelector<HTMLElement>('[role="dialog"] [role="listbox"]')!
   const form = document.querySelector<HTMLFormElement>('[role="dialog"] form')!
   const selectedId = () => document.querySelector<HTMLButtonElement>('[role="option"][aria-selected="true"]')?.dataset.value
 
@@ -212,9 +213,9 @@ test('#6515 SketchAssetPicker keyboard navigation skips disabled options and cho
   expect(selectedId()).toBe('e1')
   await act(async () => { dispatchKey(search, 'ArrowUp') })
   expect(selectedId()).toBe('e2')
-  await act(async () => { dispatchKey(search, 'Home') })
+  await act(async () => { dispatchKey(listbox, 'Home') })
   expect(selectedId()).toBe('e1')
-  await act(async () => { dispatchKey(search, 'End') })
+  await act(async () => { dispatchKey(listbox, 'End') })
   expect(selectedId()).toBe('e2')
 
   // Clicking or double-clicking a disabled option never selects or submits it.
@@ -355,14 +356,15 @@ test('#6515 SketchAssetPicker large preview unfreezes on keyboard navigation aft
   await act(async () => { dispatchKey(search, 'ArrowDown') })
   expect(previewId()).toBe('b')
 
-  // Hovering option A then pressing End updates preview immediately to C.
+  // Hovering option A then pressing End in the listbox updates preview immediately to C.
+  const listbox = document.querySelector<HTMLElement>('[role="dialog"] [role="listbox"]')!
   const optionA = document.querySelector<HTMLButtonElement>('[role="option"][data-value="a"]')!
   await act(async () => {
     optionA.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
   })
   expect(previewId()).toBe('a')
-  await act(async () => { dispatchKey(search, 'End') })
+  await act(async () => { dispatchKey(listbox, 'End') })
   expect(previewId()).toBe('c')
-  await act(async () => { dispatchKey(search, 'Home') })
+  await act(async () => { dispatchKey(listbox, 'Home') })
   expect(previewId()).toBe('a')
 })

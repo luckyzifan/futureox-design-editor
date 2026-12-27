@@ -1,7 +1,9 @@
+import { useSyncExternalStore } from 'react'
 import { Clapperboard, CodeXml, Frame, PenLine, Pencil } from 'lucide-react'
 import { PendingEditContext } from './pending-edit-context'
 import { NumberField } from './fields'
 import { ColorSwatchPicker } from './ColorInput'
+import { useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 
@@ -19,7 +21,16 @@ export function FigmaToolbeltMode({ mode, disabled, onChange }: {
   ] as const
   return <div className="figma-toolbelt-mode" role="radiogroup" aria-label={en ? 'Toolbelt Mode' : '工具带模式'}
     onKeyDown={event => {
-      if (event.nativeEvent.isComposing || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
+      if (
+        disabled ||
+        event.defaultPrevented ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.nativeEvent.isComposing ||
+        event.nativeEvent.keyCode === 229 ||
+        !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)
+      ) return
       event.preventDefault()
       event.stopPropagation()
       const step = ['ArrowLeft', 'ArrowUp'].includes(event.key) ? -1 : 1
@@ -32,7 +43,10 @@ export function FigmaToolbeltMode({ mode, disabled, onChange }: {
         data-testid={value === 'dev' ? 'dev-mode-toggle' : undefined}
         aria-keyshortcuts={value === 'dev' ? 'Shift+D' : value === 'draw' ? 'Alt+Shift+D' : undefined}
         data-tooltip={value === 'dev' ? label + ' (Shift+D)' : value === 'draw' ? label + ' (Alt+Shift+D)' : label}
-        disabled={disabled} tabIndex={mode === value ? 0 : -1} onClick={() => onChange((value === 'motion' || value === 'dev') && mode === value ? 'design' : value)}>
+        disabled={disabled} tabIndex={mode === value ? 0 : -1} onClick={() => {
+          if (disabled) return
+          onChange((value === 'motion' || value === 'dev') && mode === value ? 'design' : value)
+        }}>
         <Icon size={16} aria-hidden="true" />
       </button>
     ))}
@@ -42,22 +56,32 @@ export function FigmaToolbeltMode({ mode, disabled, onChange }: {
 export function DrawPencilToolbar({ editor }: { editor: Editor }) {
   const { locale } = useInterfacePreferences()
   const label = (zh: string, en: string) => locale === 'en' ? en : zh
-  const pencil = editor.state.pencil
-  const updateWidth = (width: number) => editor.set({ pencil: { ...editor.state.pencil, width: Math.max(0.5, Math.min(200, width)) } })
+  const readOnly = useEditorReadOnly(editor)
+  const pencil = useSyncExternalStore(editor.subscribe, () => editor.state.pencil)
+  const blocked = readOnly || editor.readOnly
+  const safeWidth = Number.isFinite(pencil.width) ? Math.max(0.5, Math.min(200, pencil.width)) : 3
+  const updateWidth = (width: number) => {
+    if (blocked || editor.readOnly || !Number.isFinite(width)) return
+    editor.set({ pencil: { ...editor.state.pencil, width: Math.max(0.5, Math.min(200, width)) } })
+  }
   return <div className="draw-pencil-tools" role="group" aria-label={label('铅笔工具栏', 'Pencil toolbar')}>
     <Pencil size={16} aria-hidden="true" />
     <label className="draw-pencil-color" title={label('描边颜色', 'Stroke color')}>
       <ColorSwatchPicker
         label={label('描边颜色', 'Stroke color')}
+        disabled={blocked}
         value={/^#[0-9a-f]{6}$/i.test(pencil.color) ? pencil.color : '#000000'}
-        onChange={color => editor.set({ pencil: { ...editor.state.pencil, color } })}
+        onChange={color => {
+          if (blocked || editor.readOnly) return
+          editor.set({ pencil: { ...editor.state.pencil, color } })
+        }}
       />
     </label>
     <PendingEditContext.Provider value={null}>
-      <NumberField label={label('描边粗细', 'Stroke weight')} value={pencil.width} unit="number"
-        min={0.5} max={200} step={0.25} onChange={updateWidth} />
+      <NumberField label={label('描边粗细', 'Stroke weight')} value={safeWidth} unit="number"
+        min={0.5} max={200} step={0.25} disabled={blocked} onChange={updateWidth} />
     </PendingEditContext.Provider>
-    <input type="range" min={0.5} max={200} step={0.25} value={Math.min(200, pencil.width)}
+    <input type="range" min={0.5} max={200} step={0.25} value={safeWidth} disabled={blocked}
       aria-label={label('描边粗细滑块', 'Stroke weight slider')} onChange={event => updateWidth(event.target.valueAsNumber)} />
   </div>
 }

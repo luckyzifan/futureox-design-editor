@@ -18,12 +18,14 @@ import {
 } from './prototype-key-bindings'
 import { playerText } from './prototype-player-text'
 
-const HEX6 = /^#[0-9a-f]{6}$/i
+const HEX6 = /^#?([0-9a-f]{6})$/i
+const HEX3 = /^#?([0-9a-f]{3})$/i
 
 export function normalizeHexBackdropColor(raw: string): string | null {
   const trimmed = raw.trim()
-  if (HEX6.test(trimmed)) return trimmed.toLowerCase()
-  const short = /^#([0-9a-f]{3})$/i.exec(trimmed)
+  const full = HEX6.exec(trimmed)
+  if (full) return `#${full[1]}`.toLowerCase()
+  const short = HEX3.exec(trimmed)
   if (short) {
     const [r, g, b] = short[1]
     return `#${r}${r}${g}${g}${b}${b}`.toLowerCase()
@@ -111,6 +113,15 @@ export function PrototypeStageBackgroundControl({
               const normalized = normalizeHexBackdropColor(raw)
               if (normalized) onChangeCustomColor(normalized)
             }}
+            onKeyDown={event => {
+              if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+              if (event.key === 'Escape') {
+                event.preventDefault()
+                event.stopPropagation()
+                setHexDraft(customStageColor ?? pickerValue)
+                event.currentTarget.blur()
+              }
+            }}
             onBlur={() => setHexDraft(customStageColor ?? pickerValue)}
           />
         </span>
@@ -188,8 +199,9 @@ export function PrototypeKeyModifierChips({
   disabled: boolean
   onChange: (nextKey: string) => void
 }) {
-  const isGamepad = typeof currentKey === 'string' && currentKey.startsWith('Gamepad:')
-  const split = isGamepad ? undefined : splitPrototypeKey(currentKey ?? 'Enter')
+  const effectiveKey = currentKey?.trim() ? currentKey : 'Enter'
+  const isGamepad = effectiveKey.startsWith('Gamepad:')
+  const split = isGamepad ? undefined : splitPrototypeKey(effectiveKey)
   const active = new Set<PrototypeKeyModifier>(split?.modifiers ?? [])
   return (
     <div
@@ -216,7 +228,7 @@ export function PrototypeKeyModifierChips({
               fontWeight: pressed ? 600 : 400,
             }}
             onClick={() => {
-              const next = togglePrototypeKeyModifier(currentKey ?? 'Enter', mod)
+              const next = togglePrototypeKeyModifier(effectiveKey, mod)
               if (next) onChange(next)
             }}
           >
@@ -255,14 +267,14 @@ export function PrototypeLinkConfirmBanner({
         onClick={() => {
           onClear()
           const safe = normalizeSafePrototypeUrl(pendingLink.url)
-          if (!safe) { onError('外部链接仅支持 http、https 或 mailto 协议'); return }
+          if (!safe) { onError(tr('外部链接仅支持 http、https 或 mailto 协议')); return }
           const bridgeOpen = desktopBridge()?.openExternalLink
           if (onOpenExternalLink) {
             onOpenExternalLink({ url: safe, openInNewTab: pendingLink.openInNewTab })
           } else if (bridgeOpen) {
             void bridgeOpen({ url: safe }).then(res => {
-              if (res.status !== 'ok' && res.status !== 'cancelled') onError(res.message)
-            }).catch(err => onError(String(err)))
+              if (res.status !== 'ok' && res.status !== 'cancelled') onError(tr(res.message) || tr('无法打开外部链接'))
+            }).catch(() => onError(tr('无法打开外部链接')))
           } else if (typeof window !== 'undefined' && typeof window.open === 'function') {
             window.open(safe, pendingLink.openInNewTab ? '_blank' : '_self', 'noopener,noreferrer')
           }

@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useRef } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Bounds, DesignDocument, DesignNode, Point } from './model'
 import type { View } from './engine'
 import { scene, SpatialIndex, type SceneEntry } from './geometry'
@@ -72,7 +72,9 @@ function pathsFor(document: DesignDocument, node: DesignNode): OutlinePaths {
 }
 
 function screenPath(source: OutlineScene, entry: SceneEntry, view: View): Path2D {
-  const geometry = pathsFor(source.document, source.document.nodes[entry.id])
+  const node = source.document.nodes[entry.id]
+  if (!node) return new Path2D()
+  const geometry = pathsFor(source.document, node)
   const [a, b, c, d, x, y] = entry.matrix, z = view.zoom
   const matrix = new DOMMatrix([a * z, b * z, c * z, d * z, x * z + view.x, y * z + view.y])
   const path = new Path2D()
@@ -83,14 +85,21 @@ function screenPath(source: OutlineScene, entry: SceneEntry, view: View): Path2D
 
 let hitContext: CanvasRenderingContext2D | null | undefined
 export function outlineHits(source: OutlineScene, point: Point, zoom: number): SceneEntry[] {
+  if (!Number.isFinite(zoom) || zoom <= 0 || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return []
   hitContext ??= document.createElement('canvas').getContext('2d')
   const context = hitContext
   if (!context) return []
   context.lineWidth = 8
   const r = 4 / zoom
+  if (!Number.isFinite(r)) return []
   const view = { x: -point.x * zoom, y: -point.y * zoom, zoom }
   return source.index.query({ x: point.x - r, y: point.y - r, width: r * 2, height: r * 2 })
-    .reverse().filter(entry => context.isPointInStroke(screenPath(source, entry, view), 0, 0))
+    .reverse().filter(entry => !!source.document.nodes[entry.id] && context.isPointInStroke(screenPath(source, entry, view), 0, 0))
+}
+
+function currentDevicePixelRatio(): number {
+  if (typeof window === 'undefined') return 1
+  return Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1
 }
 
 export const CanvasOutlines = memo(function CanvasOutlines({ source, view, size, selected }: {
@@ -101,30 +110,53 @@ export const CanvasOutlines = memo(function CanvasOutlines({ source, view, size,
 }) {
   const ref = useRef<HTMLCanvasElement>(null)
   const { dark } = useSketchAppearance()
+  const [dpr, setDpr] = useState(currentDevicePixelRatio)
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    let media: MediaQueryList | null = null
+    const onChange = () => {
+      const next = currentDevicePixelRatio()
+      setDpr(prev => (prev === next ? prev : next))
+    }
+    try {
+      media = window.matchMedia(`(resolution: ${dpr}dppx)`)
+      media.addEventListener?.('change', onChange)
+    } catch (error) {
+      void error
+    }
+    return () => { media?.removeEventListener?.('change', onChange) }
+  }, [dpr])
   useLayoutEffect(() => {
     const canvas = ref.current, context = canvas?.getContext('2d', { alpha: false })
-    if (!canvas || !context || size.width <= 0 || size.height <= 0) return
-    const dpr = window.devicePixelRatio || 1
-    const width = Math.ceil(size.width * dpr), height = Math.ceil(size.height * dpr)
+    if (!canvas || !context || !Number.isFinite(size.width) || !Number.isFinite(size.height) || size.width <= 0 || size.height <= 0) return
+    const ratio = currentDevicePixelRatio()
+    const width = Math.ceil(size.width * ratio), height = Math.ceil(size.height * ratio)
     if (canvas.width !== width) canvas.width = width
     if (canvas.height !== height) canvas.height = height
     // Screen-space paths keep lines one CSS pixel wide, across zoom and skew.
     const palette = outlinePalette(dark)
-    context.setTransform(dpr, 0, 0, dpr, 0, 0)
+    context.setTransform(ratio, 0, 0, ratio, 0, 0)
     context.fillStyle = palette.background
     context.fillRect(0, 0, size.width, size.height)
     context.lineWidth = 1
     const { x, y, zoom } = view
+    if (!Number.isFinite(zoom) || zoom <= 0 || !Number.isFinite(x) || !Number.isFinite(y)) {
+      canvas.dataset.outlineCount = '0'
+      return
+    }
     const entries = source.index.query({ x: -x / zoom, y: -y / zoom, width: size.width / zoom, height: size.height / zoom })
+    let count = 0
     for (const entry of entries) {
       const node = source.document.nodes[entry.id]
+      if (!node) continue
+      count++
       const highlighted = selected.has(entry.id) || entry.ancestors.some(id => selected.has(id))
       context.strokeStyle = entry.hidden ? palette.hidden :
         node.instance || node.component || node.componentSet || node.instanceOrigin ? palette.component : highlighted ? palette.selected : palette.layer
       context.stroke(screenPath(source, entry, view))
     }
-    canvas.dataset.outlineCount = String(entries.length)
-  }, [source, view.x, view.y, view.zoom, size.width, size.height, selected, dark])
+    canvas.dataset.outlineCount = String(count)
+  }, [source, view.x, view.y, view.zoom, size.width, size.height, selected, dark, dpr])
 
   return <canvas ref={ref} className="canvas-outlines" data-testid="canvas-outlines" aria-hidden="true" />
 })

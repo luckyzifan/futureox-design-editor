@@ -1,6 +1,7 @@
 import { SketchSelect } from './SketchSelect'
 import { useId, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { Box, Eye, EyeOff, Minus, RotateCcw, Scan, Trash2, X } from 'lucide-react'
+import { useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
 import { ColorInput } from './ColorInput'
 import { NumberField } from './fields'
@@ -58,8 +59,9 @@ function spatialEditBlocked(
   editor: Editor,
   layerId: string,
   uiMode = interfacePreference.getSnapshot().uiMode,
+  allowActiveInteraction = false,
 ): boolean {
-  if (editor.readOnly) return true
+  if (editor.readOnly || editor.state.busy || (!allowActiveInteraction && editor.interactionActive)) return true
   const doc = editor.state.doc
   if (isProtectedPage(doc, editor.state.page)) return true
   const parents = editor.parentMap(doc)
@@ -86,7 +88,10 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
   editor: Editor; layer: DesignNode; kind: SpatialKind; open: boolean; onOpen: (open: boolean) => void
 }) {
   const { locale, uiMode } = useInterfacePreferences()
-  const disabled = spatialEditBlocked(editor, layer.id, uiMode)
+  const readOnly = useEditorReadOnly(editor)
+  const editorBusyOrActive = useSyncExternalStore(editor.subscribe, () => editor.state.busy || editor.interactionActive)
+  const baseDisabled = readOnly || spatialEditBlocked(editor, layer.id, uiMode, true)
+  const disabled = baseDisabled || editorBusyOrActive || editor.interactionActive
   const label = (zh: string, en: string) => locale === 'en' ? en : zh
   const name = kind === 'pose' ? label('3D 变换', '3D transform') : label('透视', 'Perspective')
   const settings = `${name} · ${label('设置', 'Settings')}`
@@ -138,11 +143,12 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
     const outside = (event: PointerEvent) => {
       const target = event.target
       if (!(target instanceof Node) || panel.contains(target) || button.contains(target) || ownedMenu()?.contains(target)) return
-      // ColorInput and context menus portal to document.body; selecting inside
+      // ColorInput, AppSelect, and context menus portal to document.body; selecting inside
       // them must keep this settings popover open instead of dismissing it.
-      if ((target as Element | null)?.closest?.('.property-color-popover, .editable-context-menu, .canvas-context-menu')) return
+      if ((target as Element | null)?.closest?.('.property-color-popover, .editable-context-menu, .canvas-context-menu, .app-select-menu')) return
       close()
     }
+    const onBlur = () => close()
     // The manual popover may open while focus stays on its trigger; Escape
     // must work even when the click that opened it left focus outside.
     const escape = (event: KeyboardEvent) => {
@@ -152,19 +158,21 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
     position()
     document.addEventListener('pointerdown', outside, true)
     window.addEventListener('keydown', escape, true)
+    window.addEventListener('blur', onBlur)
     window.addEventListener('resize', position)
     window.addEventListener('scroll', position, true)
     return () => {
       document.removeEventListener('pointerdown', outside, true)
       window.removeEventListener('keydown', escape, true)
+      window.removeEventListener('blur', onBlur)
       window.removeEventListener('resize', position)
       window.removeEventListener('scroll', position, true)
       if (panel.hidePopover && panel.matches(':popover-open')) panel.hidePopover()
     }
   }, [open, editor])
   if (!effect) return null
-  const change = (history: string, apply: (spatial: SpatialEffects) => void) => {
-    if (disabled) return
+  const change = (history: string, apply: (spatial: SpatialEffects) => void, allowActiveInteraction = false) => {
+    if (spatialEditBlocked(editor, layer.id, uiMode, allowActiveInteraction)) return
     editor.updateProperties([layer.id], target => {
       if (!target.spatial?.[kind]) return
       apply(target.spatial)
@@ -238,16 +246,19 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
         </SketchSelect></label>
         {(['X', 'Y'] as const).map((axis, index) => <NumberField key={`origin-${axis}`}
           label={label(`原点 ${axis}`, `Origin ${axis}`)} value={pose.origin[index] * 100} min={0} max={100} unit="percent"
-          disabled={disabled}
+          disabled={baseDisabled}
           formatValue={value => String(Number(value.toFixed(6)))}
-          onChange={value => change('修改 3D 原点', spatial => { if (spatial.pose) spatial.pose.origin[index] = value / 100 })} />)}
+          onChange={value => change('修改 3D 原点', spatial => { if (spatial.pose) spatial.pose.origin[index] = value / 100 })}
+          onScrubChange={value => change('修改 3D 原点', spatial => { if (spatial.pose) spatial.pose.origin[index] = value / 100 }, true)} />)}
         {(['X', 'Y', 'Z'] as const).map(axis => <NumberField key={axis} label={label(`${axis} 旋转`, `${axis} rotation`)}
-          value={pose[`rotate${axis}`]} min={-36000} max={36000} unit="angle" disabled={disabled}
-          onChange={value => change('修改 3D 旋转', spatial => { if (spatial.pose) spatial.pose[`rotate${axis}`] = value })} />)}
-        <NumberField label={label('深度', 'Depth')} value={pose.depth} min={-1e6} max={1e6} unit="number" disabled={disabled}
-          onChange={value => change('修改 3D 深度', spatial => { if (spatial.pose) spatial.pose.depth = value })} />
+          value={pose[`rotate${axis}`]} min={-36000} max={36000} unit="angle" disabled={baseDisabled}
+          onChange={value => change('修改 3D 旋转', spatial => { if (spatial.pose) spatial.pose[`rotate${axis}`] = value })}
+          onScrubChange={value => change('修改 3D 旋转', spatial => { if (spatial.pose) spatial.pose[`rotate${axis}`] = value }, true)} />)}
+        <NumberField label={label('深度', 'Depth')} value={pose.depth} min={-1e6} max={1e6} unit="number" disabled={baseDisabled}
+          onChange={value => change('修改 3D 深度', spatial => { if (spatial.pose) spatial.pose.depth = value })}
+          onScrubChange={value => change('修改 3D 深度', spatial => { if (spatial.pose) spatial.pose.depth = value }, true)} />
         <div className="spatial-extrusion-controls" data-testid="spatial-extrusion-controls">
-          <NumberField label={label('挤出深度', 'Extrusion depth')} value={pose.extrusion?.depth ?? 0} min={0} max={2000} unit="number" disabled={disabled}
+          <NumberField label={label('挤出深度', 'Extrusion depth')} value={pose.extrusion?.depth ?? 0} min={0} max={2000} unit="number" disabled={baseDisabled}
             onChange={value => change('修改 3D 挤出深度', spatial => {
               if (!spatial.pose) return
               if (value <= 0) {
@@ -258,7 +269,18 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
                   depth: value,
                 }
               }
-            })} />
+            })}
+            onScrubChange={value => change('修改 3D 挤出深度', spatial => {
+              if (!spatial.pose) return
+              if (value <= 0) {
+                delete spatial.pose.extrusion
+              } else {
+                spatial.pose.extrusion = {
+                  ...(spatial.pose.extrusion ?? { lighting: 0.5 }),
+                  depth: value,
+                }
+              }
+            }, true)} />
           {(pose.extrusion?.depth ?? 0) > 0 && <>
             <fieldset data-testid="spatial-extrusion-color" disabled={disabled}
               style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, border: 0, margin: 0, padding: 0, minWidth: 0 }}>
@@ -266,6 +288,8 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
                 label={label('侧面颜色', 'Side color')}
                 value={pose.extrusion?.color ?? '#475569'}
                 editableHex
+                disabled={disabled}
+                editor={editor}
                 onChange={color => change('修改 3D 挤出颜色', spatial => {
                   if (spatial.pose?.extrusion) spatial.pose.extrusion.color = color
                 })}
@@ -276,11 +300,14 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
                   if (spatial.pose?.extrusion) delete spatial.pose.extrusion.color
                 })}>{label('自动', 'Auto')}</button>}
             </fieldset>
-            <NumberField label={label('光照强度', 'Lighting')} value={(pose.extrusion?.lighting ?? 0.5) * 100} min={0} max={100} unit="percent" disabled={disabled}
+            <NumberField label={label('光照强度', 'Lighting')} value={(pose.extrusion?.lighting ?? 0.5) * 100} min={0} max={100} unit="percent" disabled={baseDisabled}
               formatValue={value => String(Math.round(value))}
               onChange={value => change('修改 3D 挤出光照', spatial => {
                 if (spatial.pose?.extrusion) spatial.pose.extrusion.lighting = Math.max(0, Math.min(1, value / 100))
-              })} />
+              })}
+              onScrubChange={value => change('修改 3D 挤出光照', spatial => {
+                if (spatial.pose?.extrusion) spatial.pose.extrusion.lighting = Math.max(0, Math.min(1, value / 100))
+              }, true)} />
           </>}
         </div>
         <label><input type="checkbox" disabled={disabled} checked={pose.backfaceVisible} onChange={event => {
@@ -292,8 +319,9 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
         })}><RotateCcw size={13} />{label('重置旋转', 'Reset rotation')}</button>
       </div>}
       {perspective && <div className="blur-settings-body effect-fields spatial-effect-fields">
-        <NumberField label={label('透视距离', 'Distance')} value={perspective.distance} min={1} max={1e7} unit="number" disabled={disabled}
-          onChange={value => change('修改透视距离', spatial => { if (spatial.perspective) spatial.perspective.distance = value })} />
+        <NumberField label={label('透视距离', 'Distance')} value={perspective.distance} min={1} max={1e7} unit="number" disabled={baseDisabled}
+          onChange={value => change('修改透视距离', spatial => { if (spatial.perspective) spatial.perspective.distance = value })}
+          onScrubChange={value => change('修改透视距离', spatial => { if (spatial.perspective) spatial.perspective.distance = value }, true)} />
         <label>{label('灭点位置', 'Vanishing point')}<SketchSelect aria-label={label('灭点位置', 'Vanishing point')}
           disabled={disabled} data-testid="perspective-origin-preset" value={hasPerspOriginPreset ? perspOriginKey : 'custom'}
           onChange={event => {
@@ -310,7 +338,7 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
           {originPresets.map(([zh, en, x, y]) => <option key={`${x},${y}`} value={`${x},${y}`}>{label(zh, en)}</option>)}
         </SketchSelect></label>
         {(['X', 'Y'] as const).map((axis, index) => <NumberField key={`persp-origin-${axis}`}
-          label={label(`灭点 ${axis}`, `Vanishing ${axis}`)} value={perspOrigin[index] * 100} min={-200} max={300} unit="percent" disabled={disabled}
+          label={label(`灭点 ${axis}`, `Vanishing ${axis}`)} value={perspOrigin[index] * 100} min={-200} max={300} unit="percent" disabled={baseDisabled}
           formatValue={value => String(Number(value.toFixed(4)))}
           onChange={value => change('修改透视中心', spatial => {
             if (!spatial.perspective) return
@@ -318,7 +346,14 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
             next[index] = Math.max(-2, Math.min(3, value / 100))
             if (Math.abs(next[0] - 0.5) < 1e-6 && Math.abs(next[1] - 0.5) < 1e-6) delete spatial.perspective.origin
             else spatial.perspective.origin = next
-          })} />)}
+          })}
+          onScrubChange={value => change('修改透视中心', spatial => {
+            if (!spatial.perspective) return
+            const next: [number, number] = [...(spatial.perspective.origin ?? [0.5, 0.5])] as [number, number]
+            next[index] = Math.max(-2, Math.min(3, value / 100))
+            if (Math.abs(next[0] - 0.5) < 1e-6 && Math.abs(next[1] - 0.5) < 1e-6) delete spatial.perspective.origin
+            else spatial.perspective.origin = next
+          }, true)} />)}
         {perspective.origin && <button type="button" disabled={disabled} className="wide-button" data-testid="perspective-origin-reset"
           onClick={() => change('重置透视中心', spatial => { if (spatial.perspective) delete spatial.perspective.origin })}>
           <RotateCcw size={13} />{label('重置灭点', 'Reset vanishing point')}
@@ -331,10 +366,13 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
 export function PreserveDepthControl({ editor, layer }: { editor: Editor; layer: DesignNode }) {
   const { locale, uiMode } = useInterfacePreferences()
   const en = locale === 'en'
-  const disabled = spatialEditBlocked(editor, layer.id, uiMode)
-  const enabled = !!layer.spatial?.preserve3d
+  const readOnly = useEditorReadOnly(editor)
+  const editorBusyOrActive = useSyncExternalStore(editor.subscribe, () => editor.state.busy || editor.interactionActive)
+  const liveSpatial = useSyncExternalStore(editor.subscribe, () => editor.state.doc.nodes[layer.id]?.spatial ?? layer.spatial)
+  const disabled = readOnly || editorBusyOrActive || spatialEditBlocked(editor, layer.id, uiMode)
+  const enabled = !!liveSpatial?.preserve3d
   const setMode = (preserve: boolean) => {
-    if (disabled || preserve === enabled) return
+    if (disabled || spatialEditBlocked(editor, layer.id, uiMode) || preserve === enabled) return
     editor.updateProperties([layer.id], (node, doc) => {
       if (preserve) {
         doc.schemaVersion = Math.max(doc.schemaVersion, 25) as typeof doc.schemaVersion
@@ -350,7 +388,16 @@ export function PreserveDepthControl({ editor, layer }: { editor: Editor; layer:
     <span>{en ? 'Preserve 3D' : '保留 3D'}</span>
     <div className="blur-settings-modes" role="radiogroup" aria-label={en ? 'Preserve 3D' : '保留 3D'}
       onKeyDown={event => {
-        if (disabled || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+        if (
+          disabled ||
+          event.defaultPrevented ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.altKey ||
+          event.nativeEvent.isComposing ||
+          event.nativeEvent.keyCode === 229 ||
+          !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)
+        ) return
         event.preventDefault()
         event.stopPropagation()
         const preserve = event.key === 'Home' ? false : event.key === 'End' ? true : !enabled
@@ -360,7 +407,7 @@ export function PreserveDepthControl({ editor, layer }: { editor: Editor; layer:
       {names.map((name, i) => {
         const selected = enabled === Boolean(i)
         return <button key={i} type="button" role="radio" disabled={disabled} aria-checked={selected}
-          aria-pressed={selected} aria-label={name} title={name} tabIndex={selected ? 0 : -1}
+          aria-label={name} title={name} tabIndex={selected ? 0 : -1}
           onClick={() => setMode(Boolean(i))}>{i ? <Box size={15} aria-hidden /> : <Minus size={15} aria-hidden />}</button>
       })}
     </div>

@@ -5223,7 +5223,7 @@ html[data-reduced-motion=true] .animation-modal * {
   background: var(--workspace-field);
 }
 .blur-settings-modes button { flex: 1; min-height: 24px; border: 1px solid transparent; border-radius: 4px; }
-.blur-settings-modes button[aria-pressed=true] {
+.blur-settings-modes button:is([aria-pressed=true], [aria-checked=true]) {
   color: var(--workspace-text);
   border-color: var(--workspace-border);
   background: var(--workspace-panel);
@@ -5234,7 +5234,7 @@ html[data-reduced-motion=true] .animation-modal * {
 .editor-shell[data-ui-mode=sketch] .blur-settings-popover { border-radius: 14px; }
 .editor-shell[data-ui-mode=sketch] .blur-settings-modes { border-radius: 8px; }
 .editor-shell[data-ui-mode=sketch] .blur-settings-modes button { border-radius: 7px; }
-.editor-shell[data-ui-mode=sketch] .blur-settings-modes button[aria-pressed=true] {
+.editor-shell[data-ui-mode=sketch] .blur-settings-modes button:is([aria-pressed=true], [aria-checked=true]) {
   background: var(--sketch-effect-accent);
   color: #fff;
   border-color: transparent;
@@ -5669,7 +5669,7 @@ html[data-reduced-motion=true] .animation-modal * {
 .component-actions button:hover:not(:disabled),
 .shortcut-reference button:hover:not(:disabled),
 .rich-text-toolbar button:not([aria-pressed="true"]):hover:not(:disabled),
-.blur-settings-modes button:not([aria-pressed="true"]):hover:not(:disabled) {
+.blur-settings-modes button:not([aria-pressed="true"]):not([aria-checked="true"]):hover:not(:disabled) {
   background: color-mix(in srgb, var(--workspace-text) 8%, transparent);
   color: var(--workspace-text);
 }
