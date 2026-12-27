@@ -1,0 +1,122 @@
+import { expect, test } from 'vitest'
+import { emptySystem } from './design-system'
+import { figFontCopy } from './fig-font-copy'
+import { export_fig_json, fig_boolean_outline_key_json } from './generated/design-kernel/design_kernel'
+import { decodeFig, importFig, retainFigTextBoxes } from './import-fig'
+import { applyBundledFigFonts } from './bundled-import-fonts'
+import { blank, defaultSizing, defaultTextStyle, node, paint } from './model'
+
+function label(source: string) {
+  const d = blank('Copy')
+  d.schemaVersion = 44
+  const n = node('text', 0, 0, 84.189, 26.4)
+  n.text = '编辑文字'
+  n.fontSize = 22
+  n.textStyle = { ...defaultTextStyle(), wrap: false, lineBoxBaseline: 'sketch-font-leading', lineHeightPixels: 26.4, lineHeight: 1.2 }
+  n.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
+  n.textRuns = [{ start: 0, end: 4, fontSize: 22 }]
+  d.nodes[n.id] = n
+  d.pages[0].children = [n.id]
+  d.designSystem = { ...emptySystem(), fontSources: { [n.id]: { style: source, runs: { 0: source } } } }
+  return { d, n }
+}
+
+test.each([
+  ['Alibaba PuHuiTi-Bold', 'Noto Sans SC', 'Bold'],
+  ['Alibaba PuHuiTi Medium', 'Noto Sans SC', 'Medium'],
+  ['YouSheBiaoTiHei', 'Noto Sans SC', 'Black'],
+  ['DINPro-Regular', 'Inter', 'Regular'],
+])('export copy replaces unresolved %s and leaves the source untouched', (name, family, style) => {
+  const { d } = label(name)
+  const before = JSON.stringify(d)
+  expect(figFontCopy(d, 'unrelated')).toBeUndefined()
+  const copy = figFontCopy(d, d.pages[0].id)!
+  expect(copy.count).toBe(1)
+  const bytes = export_fig_json(JSON.stringify(copy.document))
+  const text = decodeFig(bytes).data.nodeChanges.find((r: { type: string }) => r.type === 'TEXT')
+  expect(text.fontName).toMatchObject({ family, style })
+  for (const row of text.textData.styleOverrideTable ?? []) {
+    expect(row.fontName ?? text.fontName).toMatchObject({ family, style })
+  }
+  expect(JSON.stringify(d)).toBe(before)
+})
+
+test('the portable copy fits a constrained Han heading without resizing the source or wrapped paragraphs', () => {
+  const { d, n } = label('YouSheBiaoTiHei')
+  n.width = n.sizing!.maxWidth = 80
+  n.height = 27
+  n.textStyle!.wrap = true
+  const copy = figFontCopy(d)!
+  const title = copy.document.nodes[n.id]
+  expect(copy.fitted).toBe(1)
+  expect([title.fontSize, title.textRuns![0].fontSize]).toEqual([20, 20])
+  expect([n.fontSize, n.textRuns![0].fontSize]).toEqual([22, 22])
+  const bytes = export_fig_json(JSON.stringify(copy.document))
+  const text = decodeFig(bytes).data.nodeChanges.find((r: { type: string }) => r.type === 'TEXT')
+  expect(text.fontSize).toBe(20)
+  expect(text.textAutoResize).toBe('WIDTH_AND_HEIGHT')
+  n.height = 54
+  expect(figFontCopy(d)!.fitted).toBe(0)
+})
+
+test('explicit file identities, resolved fonts and unfamiliar cuts are not substituted', () => {
+  const { d, n } = label('DINPro-Regular')
+  const source = d.designSystem!.fontSources![n.id]
+  source.digest = 'a'.repeat(40)
+  source.runDigests = { 0: 'b'.repeat(40) }
+  expect(figFontCopy(d)).toBeUndefined()
+  delete source.runDigests
+  const copy = figFontCopy(d)!.document
+  expect(copy.designSystem!.fontSources![n.id].style).toBe('DINPro-Regular')
+  source.resolved = ['DINPro-Regular']
+  expect(figFontCopy(d)).toBeUndefined()
+  expect(figFontCopy(label('DINPro-Custom').d)).toBeUndefined()
+})
+
+test('only a single-line, unconstrained full-Han Sketch fallback box adopts the FIG advance', async () => {
+  const { d, n } = label('Barlow-Medium')
+  const add = (patch: Partial<typeof n>) => {
+    const id = 'extra-' + d.pages[0].children.length
+    d.nodes[id] = { ...structuredClone(n), ...patch, id }
+    d.pages[0].children.push(id)
+    d.designSystem!.fontSources![id] = structuredClone(d.designSystem!.fontSources![n.id])
+    return d.nodes[id]
+  }
+  const fixed = add({ sizing: defaultSizing() })
+  const wrapped = add({ textStyle: { ...n.textStyle!, wrap: true } })
+  const mixed = add({ text: '编辑文字A' })
+  const limited = add({ sizing: { ...n.sizing!, maxWidth: 85 } })
+  const authored = add({ textStyle: { ...n.textStyle!, lineBoxBaseline: 'figma-pixel-leading' } })
+  await applyBundledFigFonts({ document: d, warnings: [] }, undefined, retainFigTextBoxes)
+  expect([n.width, n.height]).toEqual([88, 27])
+  for (const other of [fixed, wrapped, mixed, limited, authored]) expect([other.width, other.height]).toEqual([84.189, 26.4])
+})
+
+test.each([false, true])('a verified boolean outline survives reopening and expires on an operand edit, stroke operands %s', stroke => {
+  const d = blank('Boolean')
+  d.schemaVersion = 44
+  const parent = node('vector', 0, 0, 30, 20)
+  parent.booleanOperation = 'union'
+  parent.fills = [paint('#123456')]
+  parent.strokes = []
+  parent.vectorGeometry = { fillRule: 'nonzero', fill: [{ move: [0, 0] }, { line: [30, 0] }, { line: [30, 20] }, { line: [0, 20] }, 'close'] }
+  const children = [node('rectangle', 0, 0, 20, 20), node('rectangle', 10, 0, 20, 20)]
+  for (const child of children) d.nodes[child.id] = child
+  parent.children = children.map(child => child.id)
+  d.pages[0].children = [parent.id]
+  d.nodes[parent.id] = parent
+  const key = fig_boolean_outline_key_json(JSON.stringify(parent), JSON.stringify(children))
+  expect(key).toBeTruthy()
+  const bindings = { figBooleanOutlineKey: key, ...(stroke ? { figBooleanStrokeOperands: 'true' } : {}) }
+  d.designSystem = { ...emptySystem(), sketchContainers: { nodeMetadata: { [parent.id]: { bindings } } } }
+  const first = importFig(export_fig_json(JSON.stringify(d))).document
+  const restored = first.nodes[first.pages[0].children[0]]
+  expect(restored.vectorGeometry?.fill).toEqual(parent.vectorGeometry.fill)
+  expect(restored.children).toHaveLength(2)
+  const records = first.designSystem?.sketchContainers?.nodeMetadata as Record<string, { bindings: Record<string, string> }>
+  expect(records[restored.id].bindings.figBooleanStrokeOperands).toBe(stroke ? 'true' : undefined)
+  first.nodes[restored.children[0]].width++
+  const changed = decodeFig(export_fig_json(JSON.stringify(first))).data.nodeChanges.find((r: { type: string }) => r.type === 'BOOLEAN_OPERATION')
+  expect(changed.fillGeometry).toBeUndefined()
+  expect(changed.futureoxBooleanStrokeOperands).toBeUndefined()
+})

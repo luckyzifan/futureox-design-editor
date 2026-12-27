@@ -248,6 +248,7 @@ export function createExportActions({
     )
   }
   async function generateFigExport() {
+    let figDocument: typeof editor.state.doc | undefined
     const trace = beginEditorAction(editor, CanvasAction.export, ActionSource.menu, 315)
     let request: ExportRequest | null = null
     try {
@@ -255,8 +256,10 @@ export function createExportActions({
       request = exports.begin(editor, 'menu:fig', { scope: 'document' })
       if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); notifyExportBusy(); return }
       setMenu(false)
+      figDocument = await figReview.chooseFonts(request.document, request.signal)
+      if (!figDocument || !request.isCurrent()) { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(!figDocument || request.signal.aborted); return }
       editor.notify('正在生成原生 .fig 文件…', { key: 'figExportGenerating' })
-      const { bytes, omittedPresetFormats, fidelityNotes, affectedLayers } = await exportFigInWorker(request.document, request.signal)
+      const { bytes, omittedPresetFormats, fidelityNotes, affectedLayers } = await exportFigInWorker(figDocument, request.signal)
       if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
       if (fidelityNotes?.length) {
         const approved = await figReview.approve(fidelityNotes, request.signal, affectedLayers)
@@ -278,7 +281,7 @@ export function createExportActions({
         desktopPet.event('error')
         const localized = figExportFailureText(error, locale)
         if (figExportDiscardableRefusal(error)) {
-          const document = request?.document ?? editor.state.doc
+          const document = figDocument ?? request?.document ?? editor.state.doc
           setExportRefusalChoice({
             kind: 'fig',
             document,
