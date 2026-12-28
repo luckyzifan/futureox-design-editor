@@ -165,6 +165,55 @@ test('one FIG image entry is Base64-encoded once for repeated fill references', 
   } finally { base64.mockRestore() }
 })
 
+test('#8066 repeated image strokes enter FD once and render the same PNG after reopening', async () => {
+  await initializePicking()
+  const guid = (localID: number) => ({ sessionID: 1, localID })
+  const hash = new Array(20).fill(0x42)
+  const canvas = buildCanvas([
+    { guid: guid(1), type: 'DOCUMENT' },
+    { guid: guid(2), type: 'CANVAS', parentIndex: { guid: guid(1), position: 'a' } },
+    ...Array.from({ length: 9 }, (_, i) => ({
+      guid: guid(3 + i), type: 'RECTANGLE', name: 'Stroke ' + i,
+      parentIndex: { guid: guid(2), position: String.fromCharCode(97 + i) },
+      size: { x: 12 + i, y: 12 + i }, strokeWeight: 2, strokeAlign: 'INSIDE',
+      strokePaints: [{ type: 'IMAGE', visible: true, opacity: 1 - i / 16, image: { hash } }],
+    })),
+  ])
+  // Add a valid ancillary tEXt chunk to a red pixel. Nine uses now exceed
+  // the 8 MiB duplicate threshold without changing any decoded pixels.
+  const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12P4z8AAAAMBAQAY3Y2wAAAAAElFTkSuQmCC', 'base64')
+  const text = Buffer.alloc(768 * 1024 + 12, 65)
+  text.writeUInt32BE(text.length - 12)
+  text.write('tEXtComment\0', 4)
+  text.writeUInt32BE(crc32(text.subarray(4, -4)), text.length - 4)
+  const padded = Buffer.concat([pixel.subarray(0, -12), text, pixel.subarray(-12)])
+  const read = (data: Uint8Array) => importFig(buildStoredZip([
+    { name: 'canvas.fig', data: canvas }, { name: 'images/' + '42'.repeat(20), data },
+  ])).document
+  const imported = read(padded)
+  const refs = Object.values(imported.nodes).map(n => n.strokes[0].paint.image)
+  expect(refs.length).toBe(9)
+  expect(new Set(refs).size).toBe(1)
+  expect(refs[0]?.startsWith('fd-raster:')).toBe(true)
+  expect(imported.designSystem?.rasterAssets?.[refs[0]!] === 'data:image/png;base64,' + padded.toString('base64')).toBe(true)
+  expect(JSON.stringify(imported).length).toBeLessThan(2 * 1024 * 1024)
+  const prepared = prepareDocumentForEditing(createImportedCopy(imported))
+  const reopened = prepareDocumentForEditing(decodeDocumentBinary(encodeDocumentBinary(prepared)))
+  const inline = read(pixel)
+  expect(inline.designSystem?.rasterAssets).toBeUndefined()
+  const engine = new VectorEngine()
+  try {
+    const render = (doc: typeof imported) => {
+      engine.load_document(JSON.stringify(doc))
+      const options = JSON.stringify({ pageId: doc.pages[0].id, width: 48, height: 48,
+        view: { x: 0, y: 0, zoom: 2 }, transparent: true, rasterProfile: 'analytic' })
+      expect(engine.render_rgba(options).some((v, i) => i % 4 === 3 && v > 0)).toBe(true)
+      return engine.render_png(options)
+    }
+    expect(render(reopened)).toEqual(render(prepareDocumentForEditing(createImportedCopy(inline))))
+  } finally { engine.free() }
+}, 30_000)
+
 test('synthetic two-page 23,000-vector .fig imports, edits, undoes, and round-trips .fd (#1339)', async () => {
   await initializePicking()
   const guid = (localID: number) => ({ sessionID: 1, localID })

@@ -147,32 +147,44 @@ export function validateRasterAssets(table: DesignSystem['rasterAssets'], valid:
  * transforms, adjustments, source bytes and per-instance overrides distinct.
  * The same URI can occur in both materialized layers and authored overrides. */
 export function shareImportedRasters(doc: DesignDocument, createSystem: () => DesignSystem) {
-  const byUri = new Map<string, Set<Paint>>()
-  function visit(paints: unknown) {
-    if (!Array.isArray(paints)) return
-    for (const p of paints) {
-      if (p?.kind !== 'image' || p.video || typeof p.image !== 'string' ||
-          p.image.length < 4096 || !p.image.startsWith('data:image/')) continue
-      let refs = byUri.get(p.image)
-      if (!refs) byUri.set(p.image, refs = new Set())
-      refs.add(p)
+  function visitImages(visit: (paint: Paint, uri: string) => void) {
+    function image(paint?: Paint) {
+      if (paint?.kind === 'image' && !paint.video && typeof paint.image === 'string' &&
+          paint.image.length >= 4096 && paint.image.startsWith('data:image/')) visit(paint, paint.image)
+    }
+    function paints(fills: unknown, strokes: unknown) {
+      if (Array.isArray(fills)) for (const paint of fills) image(paint)
+      if (Array.isArray(strokes)) for (const stroke of strokes) image(stroke?.paint)
+    }
+    for (const n of Object.values(doc.nodes)) {
+      paints(n.fills, n.strokes)
+      for (const props of Object.values(n.instance?.overrides ?? {})) paints(props.fills, props.strokes)
+    }
+    for (const style of Object.values(doc.designSystem?.styles ?? {})) {
+      if (style.kind === 'paint') paints(style.value, style.strokes)
     }
   }
-  for (const n of Object.values(doc.nodes)) {
-    visit(n.fills)
-    for (const props of Object.values(n.instance?.overrides ?? {})) visit(props.fills)
-  }
+
+  // JSON writes one copy per occurrence, even for aliased paint objects.
+  // Track each distinct URI once to bound temporary storage.
+  const byUri = new Map<string, string>()
   let repeated = 0
-  for (const [uri, refs] of byUri) repeated += uri.length * (refs.size - 1)
-  // Small documents retain their original representation.
+  visitImages((_, uri) => {
+    if (byUri.has(uri)) repeated += uri.length
+    else byUri.set(uri, '')
+  })
   if (repeated < 8 * 1024 * 1024) return
   const system = doc.designSystem ??= createSystem()
   const table = system.rasterAssets ??= {}
-  for (const [uri, refs] of byUri) {
+  for (const uri of byUri.keys()) {
     const key = RASTER_REF + crypto.randomUUID()
     table[key] = uri
-    for (const p of refs) p.image = key
+    byUri.set(uri, key)
   }
+  visitImages((paint, uri) => {
+    const key = byUri.get(uri)
+    if (key) paint.image = key
+  })
 }
 
 /** Copy every `fd-raster:` entry referenced by `nodes` (and their linked paint

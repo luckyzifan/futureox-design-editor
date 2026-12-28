@@ -114,7 +114,7 @@ test('#5434 menu fig/sketch exports sanitize document names before invoking the 
     setExportRefusalChoice: () => {},
     exportRefusalChoiceBusy: false,
     setExportRefusalChoiceBusy: () => {},
-    figReview: { approve: async () => true } as never,
+    figReview: { approve: async () => true, chooseFonts: async doc => doc, dialog: undefined },
     sketchReview: { approve: async () => ({ approved: true }) } as never,
     sketchImageAppearanceBusy: false,
     setSketchImageAppearanceBusy: () => {},

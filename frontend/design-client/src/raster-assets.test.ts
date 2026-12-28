@@ -3,7 +3,7 @@ import { expect, test } from 'vitest'
 import { blank, node, paint, stroke, validateDocument, type DesignDocument } from './model'
 import { emptySystem, installLibrary } from './design-system'
 import { insertInstance, stampKeys } from './components'
-import { rasterUri, shareImportedRasters } from './raster-assets'
+import { materializeRasterReferences, rasterUri, shareImportedRasters } from './raster-assets'
 import { VectorEngine, export_fig_report_json, export_sketch_json, import_sketch_json } from './generated/design-kernel/design_kernel'
 import { decodeDocumentBinary, encodeDocumentBinary } from './kernel/binfmt'
 import { importFig } from './import-fig'
@@ -77,6 +77,63 @@ test('repeated images share just the URI and keep per-paint settings', () => {
   expect(box.fills[0].image).toMatch(/^fd-raster:/)
   expect(rasterUri(doc,box.fills[1].image!)).toBe(data)
   expect(box.fills.map(p=>p.opacity)).toEqual([1, .5, .25])
+})
+
+test('#8066 count serialized occurrences of a paint shared by multiple layer objects', () => {
+  const doc = blank()
+  const uri = 'data:image/png;base64,' + 'a'.repeat(4 * 1024 * 1024)
+  const shared = { ...paint('#ffffff', 'image'), image: uri }
+  for (let i = 0; i < 3; i++) {
+    const layer = node('rectangle')
+    layer.fills = [shared]
+    doc.nodes[layer.id] = layer
+    doc.pages[0].children.push(layer.id)
+  }
+  shareImportedRasters(doc, emptySystem)
+  expect(shared.image.startsWith('fd-raster:')).toBe(true)
+  expect(rasterUri(doc, shared.image) === uri).toBe(true)
+  expect(Object.keys(doc.designSystem?.rasterAssets ?? {})).toHaveLength(1)
+})
+
+test('#8066 shared styles and instance stroke overrides contribute to the same image threshold', () => {
+  const doc = blank()
+  const layer = node('rectangle')
+  const uri = 'data:image/png;base64,' + 'b'.repeat(4 * 1024 * 1024)
+  const image = (opacity: number) => ({ ...paint('#ffffff', 'image'), image: uri, opacity })
+  const styleFill = image(1)
+  const styleStroke = { ...stroke('#000000', 2), paint: image(.75) }
+  const overrideStroke = { ...stroke('#000000', 3), paint: image(.5) }
+  const poster = { ...image(.25), video: 'data:video/mp4;base64,AAAA' }
+  layer.fills = [poster]
+  layer.instance = { componentId: 'master', propertyValues: {}, overrides: { child: { strokes: [overrideStroke] } } }
+  doc.nodes[layer.id] = layer
+  doc.designSystem = { ...emptySystem(), styles: {
+    border: { kind: 'paint', name: 'Border', value: [styleFill], strokes: [styleStroke] },
+  } }
+  shareImportedRasters(doc, emptySystem)
+  const paints = [styleFill, styleStroke.paint, overrideStroke.paint]
+  expect(paints.every(p => p.image?.startsWith('fd-raster:'))).toBe(true)
+  expect(new Set(paints.map(p => p.image)).size).toBe(1)
+  expect(rasterUri(doc, styleFill.image) === uri).toBe(true)
+  expect(paints.map(p => p.opacity)).toEqual([1, .75, .5])
+  expect([styleStroke.width, overrideStroke.width]).toEqual([2, 3])
+  expect(poster.image === uri).toBe(true)
+  const restored = materializeRasterReferences(doc)
+  const props = restored.nodes[layer.id].instance!.overrides.child
+  expect((props.strokes as typeof overrideStroke[])[0].paint.image === uri).toBe(true)
+  expect(restored.designSystem?.styles.border.strokes?.[0].paint.image === uri).toBe(true)
+})
+
+test('#8066 a single large image and video posters do not trigger sharing', () => {
+  const doc = blank()
+  const layer = node('rectangle')
+  const uri = 'data:image/png;base64,' + 'c'.repeat(9 * 1024 * 1024)
+  layer.strokes = [{ ...stroke(), paint: { ...paint('#ffffff', 'image'), image: uri } }]
+  layer.fills = [{ ...paint('#ffffff', 'image'), image: uri, video: 'data:video/mp4;base64,AAAA' }]
+  doc.nodes[layer.id] = layer
+  shareImportedRasters(doc, emptySystem)
+  expect(doc.designSystem).toBeUndefined()
+  expect(layer.strokes[0].paint.image === uri).toBe(true)
 })
 
 test('library install copies only referenced fd-raster assets from fills, strokes, overrides, style refs and paint styles', () => {
