@@ -1,14 +1,6 @@
-// DRAFT NOT RUN E01-E06. Mounted App export menus and real Editor ownership.
-// Image production is a deferred marker-Blob boundary, NOT pixel/render proof.
-// Original mounted App file harness retained for actual New/leave transitions.
-// Mounted production App file menu -> DesktopSession -> actual
-// pending-input/leave dialog/admission/Editor/WASM. Native dialog/file transport,
-// async codec scheduling and Surface are controlled boundaries, not OS GUI proof.
-// Real FD codec supplies valid/truncated bytes at native transport seam. No large
-// FIG/Sketch fixture copy or claim that a codec test substitutes for menu routing.
-// Mounted production App + Canvas + Inspector and real Editor/WASM. Only the
-// graphics-device and persistence/host boundaries are replaced. Platform names
-// exercise policy branches, not real macOS/Windows/Linux acceptance.
+// Mounted App export menus exercise Editor/WASM transactions in jsdom.
+// A deferred exporter returns a small valid PNG for the preview admission path.
+// Native dialogs, transport and the canvas surface are controlled by this harness.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
 import { act } from 'react'
@@ -16,6 +8,8 @@ import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import App from './App'
 import { Editor } from './engine'
+import { immutableDocument } from './immutable-document'
+import { encodePngBytes } from './png-rgba'
 import { blank, node, type DesignDocument } from './model'
 import { nudgePreference } from './nudge-preference'
 import { shortcutPreference } from './shortcut-preference'
@@ -134,11 +128,25 @@ const exportsHarness=vi.hoisted(()=>({jobs:[] as {kind:string;args:any[];resolve
 vi.mock('./export',async(importOriginal)=>{
  const actual=await importOriginal<typeof import('./export')>()
  const pending=(kind:string,args:any[])=>new Promise((resolve,reject)=>exportsHarness.jobs.push({kind,args,resolve,reject}))
- return {...actual,exportImage:(...args:any[])=>pending('image',args),exportVisualSvg:(...args:any[])=>pending('visual-svg',args),exportRasterBatch:(...args:any[])=>pending('batch',args)}
+ const createExportSession = (doc: DesignDocument, signal?: AbortSignal) => {
+   const controller = new AbortController()
+   return {
+     exportImage: (page: string, format: string, scale: number, color: unknown, target: unknown) =>
+       pending('image', [doc, page, format, scale, color, signal ?? controller.signal, target]),
+     dispose: () => controller.abort(),
+   }
+ }
+ return {...actual,createExportSession,exportImage:(...args:any[])=>pending('image',args),exportVisualSvg:(...args:any[])=>pending('visual-svg',args),exportRasterBatch:(...args:any[])=>pending('batch',args)}
 })
 let created:{url:string;blob:Blob|MediaSource}[]=[],revoked:string[]=[]
 async function tick(){await act(async()=>{for(let i=0;i<30;i++)await Promise.resolve()})}
-async function complete(index:number,name:string){const job=exportsHarness.jobs[index],asset={name,blob:new Blob([JSON.stringify({name,document:job.args[0],page:job.args[1]})],{type:'image/png'}),width:80,height:50,scale:1};await act(async()=>{job.resolve(job.kind==='batch'?[asset]:asset);for(let i=0;i<30;i++)await Promise.resolve()});return asset}
+async function complete(index: number, name: string) {
+  const job = exportsHarness.jobs[index]
+  const png = encodePngBytes(80, 50, new Uint8Array(80 * 50 * 4))
+  const asset = { name, blob: new Blob([new Uint8Array(png)], { type: 'image/png' }), width: 80, height: 50, scale: 1 }
+  await act(async () => { job.resolve(job.kind === 'batch' ? [asset] : asset) })
+  return asset
+}
 function job(index:number){expect(exportsHarness.jobs.length).toBeGreaterThan(index);return exportsHarness.jobs[index]}
 function signal(index:number):AbortSignal{return job(index).args[5]}
 function preview(){return document.querySelector<HTMLImageElement>('img[alt="设计导出预览"]')}
@@ -166,9 +174,9 @@ async function connectRpc(){
  return {async paint(id:string,paintId:string){const state=await call('document.get');expect(state.isError).toBe(false);const s=state.structuredContent;return call('paint.patch',{ids:[id],target:'fill',paintId,patch:{color:'#abcdef'}},{documentId:s.documentId,session:s.session,expectedRevision:s.revision})},async close(){await server.close();input.destroy();output.destroy();diagnostics.destroy();api.dispose()}}
 }
 
-test('E01 actual quick export commits valid draft into detached snapshot and releases current preview without extra history',async()=>{
+test('E01 actual quick export commits valid draft into an isolated snapshot and releases current preview without extra history',async()=>{
  const h=await start(),initialVersion=editor!.state.version;await inputWidth('120');await menu('导出 PNG');await settle(()=>exportsHarness.jobs.length===1);const captured=job(0).args[0] as DesignDocument,committed=editor!.state.doc
- expect(job(0).kind).toBe('image');expect(job(0).args[1]).toBe(editor!.state.page);expect(job(0).args[2]).toBe('png');expect(job(0).args[3]).toBe(2);expect(captured).toEqual(committed);expect(captured).not.toBe(committed);expect(captured.nodes[h.id].width).toBe(120);expect(editor!.state.version).toBe(initialVersion+1);expect(signal(0).aborted).toBe(false)
+ expect(job(0).kind).toBe('image');expect(job(0).args[1]).toBe(editor!.state.page);expect(job(0).args[2]).toBe('png');expect(job(0).args[3]).toBe(2);expect(captured).toEqual(committed);expect(captured === committed).toBe(immutableDocument(committed));expect(captured.nodes[h.id].width).toBe(120);expect(editor!.state.version).toBe(initialVersion+1);expect(signal(0).aborted).toBe(false)
  const asset=await complete(0,'draft-snapshot.png');await settle(()=>!!preview());expect(created).toHaveLength(1);expect(created[0].blob).toBe(asset.blob);expect(preview()!.getAttribute('src')).toBe(created[0].url);expect(link(asset.name)!.getAttribute('href')).toBe(created[0].url);expect(editor!.state.doc).toBe(committed);expect(editor!.state.selection).toEqual([h.id]);await closePreview();expect(revoked).toEqual([created[0].url]);await undo();expect(editor!.state.doc).toEqual(h.before);expect(editor!.canUndo).toBe(false);await redo();expect(editor!.state.doc).toEqual(committed)
 })
 test('E02 actual quick export then Canvas Delete Undo ABA cannot publish retired snapshot or corrupt redo',async()=>{

@@ -11,6 +11,7 @@ import { canvasStatusLabel } from './canvas-status-label'
 import { dismissModalBackdrop, modalKeyDown, useModalEscape, useModalOwnership } from './modal-keyboard'
 import { jumpToNode } from './canvas-navigation'
 import { useNoticeCountdown } from './notice-countdown'
+import type { ExportAsset } from './export-ownership'
 import type { Editor } from './engine'
 
 /** Structured statuses that are errors, refusals, progress or pending choices.
@@ -159,12 +160,18 @@ export const AppStatusFooter = memo(function AppStatusFooter({
   )
 })
 
+const pngPreviewMessages = {
+  checking: '正在检查 PNG 尺寸…',
+  oversize: 'PNG 超过预览上限，可下载完整分辨率的图片。',
+  unavailable: '无法确认 PNG 尺寸，已停止预览。',
+}
+
 export function ExportAssetPreviewModal({
   asset,
   locale,
   onClose,
 }: {
-  asset: { url: string; name: string }
+  asset: ExportAsset
   locale: 'zh-CN' | 'en'
   onClose: () => void
 }) {
@@ -206,13 +213,17 @@ export function ExportAssetPreviewModal({
             ×
           </button>
         </h2>
-        <div className="dialog-card export-asset-preview-card" style={{ padding: 8, marginBottom: 12 }}>
-          <img
-            src={asset.url}
-            alt={translateProfessional('设计导出预览', locale)}
-            style={{ width: '100%', maxHeight: '46vh', objectFit: 'contain', display: 'block' }}
-          />
-        </div>
+        {asset.pngPreview ? (
+          <p role="status">{translateProfessional(pngPreviewMessages[asset.pngPreview], locale)}</p>
+        ) : (
+          <div className="dialog-card export-asset-preview-card" style={{ padding: 8, marginBottom: 12 }}>
+            <img
+              src={asset.url}
+              alt={translateProfessional('设计导出预览', locale)}
+              style={{ width: '100%', maxHeight: '46vh', objectFit: 'contain', display: 'block' }}
+            />
+          </div>
+        )}
         <div className="dialog-footer-end">
           <a
             className="primary dialog-btn"

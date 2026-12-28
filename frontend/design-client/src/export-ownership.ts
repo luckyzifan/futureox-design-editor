@@ -1,3 +1,5 @@
+import { resourceLimits } from './resource-budget'
+import { crc32 } from './shared/checksums'
 import { desktopPet } from './desktop-pet'
 import { immutableDocument } from './immutable-document'
 import { subscribeMemoryReclaim } from './kernel/memory-reclaim-bus'
@@ -13,7 +15,7 @@ type ExportEditor = {
   subscribe(listener: () => void): () => void
 }
 type Identity = { session: number; doc: DesignDocument; id: string; page: string; selection: string; version: number }
-export type ExportAsset = { url: string; name: string }
+export type ExportAsset = { url: string; name: string; pngPreview?: 'checking' | 'oversize' | 'unavailable' }
 export type ExportOwnershipScope = 'selection' | 'document'
 export type ExportRequest = {
   readonly document: DesignDocument
@@ -31,6 +33,23 @@ type ActiveRequest = ExportRequest & {
 }
 export type ReusableExportSession = { dispose(): void }
 const EXPORT_SESSION_IDLE_MS = 15_000
+
+// CSS sizing does not bound Chromium's decoded surface. Inspect only the
+// finished PNG's signature and IHDR, including for trimmed and 16-bit output.
+async function pngPreviewStatus(blob: Blob): Promise<ExportAsset['pngPreview']> {
+  try {
+    const bytes = await blob.slice(0, 33).arrayBuffer()
+    const view = new DataView(bytes)
+    if (bytes.byteLength !== 33 || view.getUint32(0) !== 0x89504e47 || view.getUint32(4) !== 0x0d0a1a0a ||
+        view.getUint32(8) !== 13 || view.getUint32(12) !== 0x49484452 ||
+        crc32(new Uint8Array(bytes, 12, 17)) !== view.getUint32(29)) return 'unavailable'
+    const width = view.getUint32(16), height = view.getUint32(20)
+    if (!width || !height || width > 0x7fffffff || height > 0x7fffffff) return 'unavailable'
+    if (width * height > resourceLimits().maxPreviewPixels) return 'oversize'
+  } catch {
+    return 'unavailable'
+  }
+}
 
 function identity(editor: ExportEditor): Identity {
   return { session: editor.sessionGeneration, doc: editor.state.doc, id: editor.state.doc.id,
@@ -244,8 +263,18 @@ export class ExportOwner {
     if (!request.isCurrent()) { this.urls.revokeObjectURL(url); return false }
     this.releasePreview()
     desktopPet.event('export')
-    this.preview = { asset: { url, name: result.name }, ownsGeneration: current.ownsGeneration }
+    const asset: ExportAsset = { url, name: result.name }
+    const png = result.blob.type === 'image/png' || /\.png$/i.test(result.name)
+    if (png) asset.pngPreview = 'checking'
+    const preview = { asset, ownsGeneration: current.ownsGeneration }
+    this.preview = preview
     this.current = null
+    if (png) void pngPreviewStatus(result.blob).then(status => {
+      if (this.preview !== preview || !preview.ownsGeneration()) return
+      preview.asset = { ...asset, pngPreview: status }
+      if (status === 'oversize' && !this.cachedSession?.inUse) this.releaseSession()
+      this.emit()
+    })
     this.emit()
     return true
   }
