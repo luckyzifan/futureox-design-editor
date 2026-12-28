@@ -185,6 +185,7 @@ test('version history, color, library and batch rename follow the selected langu
   document.body.append(canvas)
   await act(async () => root.render(<BatchRenameDialog editor={editor} />))
   await act(async () => dispatchEditorCommand(editor, 'rename'))
+  await act(async () => { document.querySelector<HTMLButtonElement>('[data-testid="batch-rename-more-toggle"]')!.click() })
   const prefix = [...document.querySelectorAll('label')].find(item => item.firstChild?.textContent === '前缀')!.querySelector('input')!
   await act(async () => {
     prefix.focus()

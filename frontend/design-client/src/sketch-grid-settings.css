@@ -19,14 +19,110 @@
 }
 .sketch-grid-dialog :is(header, footer) { display: flex; align-items: center; gap: 8px; }
 .sketch-grid-dialog header { justify-content: space-between; }
-.sketch-grid-dialog h2 { margin: 0; font-size: 16px; }
-.sketch-grid-dialog .sketch-grid-target { margin: 4px 0 12px; color: var(--workspace-muted); overflow-wrap: anywhere; }
-.sketch-grid-dialog fieldset { margin: 8px 0; padding: 8px; border: 1px solid var(--workspace-border); border-radius: 6px; }
-.sketch-grid-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.sketch-grid-field { display: flex; align-items: center; justify-content: space-between; gap: 5px; min-width: 0; }
-.sketch-grid-field input[type="number"] { width: 5em; text-align: right; }
-.sketch-grid-check { display: inline-flex; align-items: center; gap: 5px; margin-right: 6px; }
-.sketch-grid-dialog :is(button, input[type="number"]) {
+.sketch-grid-dialog h2 { margin: 0; font-size: 14px; font-weight: 600; }
+.sketch-grid-dialog .sketch-grid-target { margin: 4px 0 10px; font-size: 11px; color: var(--workspace-muted); overflow-wrap: anywhere; }
+.sketch-grid-section {
+  padding: 10px 0;
+  border-top: 1px solid var(--workspace-border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sketch-grid-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.sketch-grid-section-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--workspace-text);
+}
+.sketch-grid-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; align-items: center; }
+.sketch-grid-rows-fields { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.sketch-grid-field { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; font-size: 12px; }
+.sketch-grid-field-input { display: inline-flex; align-items: center; gap: 5px; flex: none; }
+.sketch-grid-field input[type="number"],
+.sketch-grid-field input[type="text"] { width: 5.5em; text-align: right; padding: 2px 6px; font-size: 12px; }
+.sketch-grid-unit { font-size: 11px; color: var(--workspace-muted); white-space: nowrap; }
+.sketch-grid-check { display: inline-flex; align-items: center; gap: 5px; margin-right: 6px; font-size: 12px; }
+.sketch-grid-visuals-section,
+.sketch-grid-color-section {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.sketch-grid-visuals-options,
+.sketch-grid-color-swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+}
+.sketch-grid-color-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.sketch-grid-color-option .color-swatch-trigger {
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  min-height: 18px;
+  padding: 0;
+  border-radius: 999px;
+}
+.sketch-grid-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.sketch-grid-switch input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 28px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--workspace-border, #cfd4de);
+  position: relative;
+  margin: 0;
+  flex: none;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+.sketch-grid-switch input[type="checkbox"]::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+  transition: transform 140ms ease;
+}
+.sketch-grid-switch input[type="checkbox"]:checked {
+  background: var(--workspace-accent, #595bff);
+}
+.sketch-grid-switch input[type="checkbox"]:checked::after {
+  transform: translateX(12px);
+}
+.sketch-grid-switch input[type="checkbox"]:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.sketch-grid-default-switch {
+  margin-right: auto;
+  font-weight: 400;
+  color: var(--workspace-text);
+}
+.sketch-grid-dialog :is(button, input[type="number"], input[type="text"]) {
   color: inherit;
   background: var(--workspace-control, var(--workspace-panel));
   border: 1px solid var(--workspace-border);
@@ -40,8 +136,9 @@
   height: auto;
   min-height: 0;
   justify-content: flex-end;
-  margin-top: 13px;
+  margin-top: 8px;
   padding: 12px 0 0;
+  border-top: 1px solid var(--workspace-border);
   background: transparent;
   font-size: 12px;
   color: var(--workspace-text);
@@ -50,7 +147,6 @@
   font-size: 12px;
   padding: 4px 12px;
 }
-.sketch-grid-dialog footer button:first-child { margin-right: auto; }
 .sketch-grid-dialog footer button.primary:not(:disabled),
 .sketch-grid-dialog footer button:last-child:not(:disabled) {
   color: #ffffff;

@@ -107,8 +107,8 @@ function defaultChecked(tasks: readonly AllAssetTask[]): Set<string> {
   return new Set(tasks.filter(task => task.executable).map(task => task.id))
 }
 
-export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose }: {
-  editor: Editor; encode?: AllAssetEncoder; selectionOnly?: boolean; onClose?: () => void
+export function AllAssetsExport({ editor, encode, selectionOnly = false, compactFigma = false, onOpenFullExport, onClose }: {
+  editor: Editor; encode?: AllAssetEncoder; selectionOnly?: boolean; compactFigma?: boolean; onOpenFullExport?: () => void; onClose?: () => void
 }) {
   const { locale, uiMode } = useInterfacePreferences()
   const figmaMode = uiMode === 'figma'
@@ -242,6 +242,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
     if (listRef.current) listRef.current.scrollTop = 0
   }, [planKey, deferredQuery, effectiveFormat, effectiveScale])
   const layerInputs = useRef(new Map<string, HTMLInputElement>())
+  const selectAllInput = useRef<HTMLInputElement>(null)
   const request = useRef<AbortController | null>(null)
   const [links, setLinks] = useState<{ zip: string; files: ReadonlyMap<string, string>; previews: ReadonlyMap<string, string> }>({ zip: '', files: new Map(), previews: new Map() })
   const [saving, setSaving] = useState(false)
@@ -263,6 +264,14 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
     void dispatchEditorCommand(editor, 'center-selection')
     onClose?.()
   }
+  const executableTasks = useMemo(() => plan.tasks.filter(task => task.executable), [plan.tasks])
+  const allExecutableChecked = executableTasks.length > 0 && executableTasks.every(task => checked.has(task.id))
+  const someExecutableChecked = executableTasks.some(task => checked.has(task.id))
+  useEffect(() => {
+    if (selectAllInput.current) {
+      selectAllInput.current.indeterminate = someExecutableChecked && !allExecutableChecked
+    }
+  }, [someExecutableChecked, allExecutableChecked])
   useEffect(() => {
     for (const group of groups) {
       const input = layerInputs.current.get(`${group.pageName}:${group.nodeId}`)
@@ -524,35 +533,8 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
     }
   }
   const retryIds = new Set((currentRun?.items ?? []).filter(item => item.status === 'failed' || item.status === 'cancelled').map(item => item.task.id))
-  return <div className="all-assets-export" role="group" aria-label={selectionOnly ? text('选区导出预设', 'Selection export presets') : text('全部资产', 'All assets')}>
-    {!selectionOnly && <fieldset className="dialog-card" style={{ padding: 6 }} disabled={busy}>
-      <legend className="sr-only" style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' }}>{text('范围', 'Scope')}</legend>
-      <div className="dialog-segmented">
-        <label><input type="radio" name="all-assets-scope" checked={scope === 'page'} onChange={() => { setScope('page'); setRun(null) }} />{text('当前页面', 'Current page')}</label>
-        <label><input type="radio" name="all-assets-scope" checked={scope === 'document'} onChange={() => { setScope('document'); setRun(null) }} />{text('整个文档', 'Entire document')}</label>
-      </div>
-    </fieldset>}
-    <div className="all-assets-filters">
-      <label className="dialog-field"><span>{text('图层', 'Layer')}</span><input placeholder={text('搜索图层或后缀…', 'Search layer or suffix…')} aria-label={selectionOnly ? text('搜索选区资产', 'Search selected assets') : text('搜索全部资产', 'Search all assets')} value={query} disabled={busy} onChange={event => setQuery(event.target.value)} /></label>
-      <div className="dialog-field"><span>{text('格式', 'Format')}</span><AppSelect ariaLabel={text('按格式筛选资产', 'Filter assets by format')} value={effectiveFormat} disabled={busy} minMenuWidth={150} options={[
-        { value: 'all', label: text('全部格式', 'All formats') },
-        ...formats.map(format => ({ value: format, label: formatLabel(format, english, figmaMode) })),
-      ]} onChange={value => setFormatFilter(value)} /></div>
-      <div className="dialog-field"><span>{text('倍率', 'Scale')}</span><AppSelect ariaLabel={text('按倍率筛选资产', 'Filter assets by scale')} value={effectiveScale} disabled={busy} minMenuWidth={120} options={[
-        { value: 'all', label: text('全部倍率', 'All scales') },
-        ...scaleOptions,
-      ]} onChange={value => setScaleFilter(value)} /></div>
-    </div>
-    <div className="dialog-row feature-row" style={{ margin: 0 }}>
-      <div style={{ display: 'flex', gap: 6 }}>
-        <button type="button" className="dialog-btn" disabled={busy || !visible.some(task => task.executable)} onClick={() => toggleIds(visible, true)}>{text('勾选所列', 'Select listed')}</button>
-        <button type="button" className="dialog-btn" disabled={busy || !visible.some(task => checked.has(task.id))} onClick={() => toggleIds(visible, false)}>{text('取消所列', 'Clear listed')}</button>
-      </div>
-      <span className="dialog-badge">{text(`已选 ${checked.size} / ${plan.tasks.length} 项预设`, `${checked.size} of ${plan.tasks.length} presets selected`)}</span>
-    </div>
-    {plan.tasks.length === 0 && <div className="library-empty"><p>{selectionOnly ? text('选区暂无导出预设。', 'The selection has no export presets.') :
-      text('这个范围里还没有图层预设。可改为整个文档，或在右侧导出里为图层添加预设。', 'This scope has no layer presets. Switch to the whole document, or add presets in the inspector.')}</p></div>}
-    {plan.tasks.length > 0 && <div className="all-assets-list" ref={listRef} onScroll={virtualized ? event => setListScrollTop(event.currentTarget.scrollTop) : undefined}>
+  const renderPresetList = () => (
+    <div className={compactFigma ? 'all-assets-list figma-export-compact-list' : 'all-assets-list'} ref={listRef} onScroll={virtualized ? event => setListScrollTop(event.currentTarget.scrollTop) : undefined}>
       {groups.length === 0 && <div className="library-empty"><p role="status">{text('没有匹配的导出预设，请调整搜索或筛选条件。', 'No export presets match the current search or filters.')}</p></div>}
       {virtualized ? (
         <div className="all-assets-virtual-rows" style={{ position: 'relative', height: rows.length * ALL_ASSETS_ROW_HEIGHT, minWidth: 0 }}>
@@ -561,8 +543,8 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
             const style: CSSProperties = { position: 'absolute', top, left: 0, right: 0, height: ALL_ASSETS_ROW_HEIGHT, display: 'flex', alignItems: 'center', minWidth: 0, overflow: 'hidden' }
             if (row.kind === 'layer') {
               const group = row.group
-              const executableTasks = group.tasks.filter(task => task.executable)
-              const selected = executableTasks.filter(task => checked.has(task.id)).length
+              const groupExecutable = group.tasks.filter(task => task.executable)
+              const selected = groupExecutable.filter(task => checked.has(task.id)).length
               const key = `${group.pageName}:${group.nodeId}`
               return <section className="all-assets-layer" key={row.key} style={{ ...style, border: '1px solid var(--workspace-border)', borderRadius: 8, padding: '0 8px', boxSizing: 'border-box' }}>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
@@ -570,8 +552,8 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
                     ref={node => { if (node) layerInputs.current.set(key, node); else layerInputs.current.delete(key) }}
                     type="checkbox"
                     aria-label={text(`选择 ${group.nodeName} 的预设`, `Select presets for ${group.nodeName}`)}
-                    checked={selected === executableTasks.length && executableTasks.length > 0}
-                    disabled={busy || executableTasks.length === 0}
+                    checked={selected === groupExecutable.length && groupExecutable.length > 0}
+                    disabled={busy || groupExecutable.length === 0}
                     onChange={event => toggleIds(group.tasks, event.target.checked)}
                   />
                   <button
@@ -588,7 +570,6 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
                 </label>
               </section>
             }
-            const group = row.group
             const task = row.task
             const imageThumb = links.previews.get(task.id)
             const dims = task.width && task.height ? `${task.width} × ${task.height}` : ''
@@ -613,8 +594,8 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
           })}
         </div>
       ) : groups.map(group => {
-        const executableTasks = group.tasks.filter(task => task.executable)
-        const selected = executableTasks.filter(task => checked.has(task.id)).length
+        const groupExecutable = group.tasks.filter(task => task.executable)
+        const selected = groupExecutable.filter(task => checked.has(task.id)).length
         const key = `${group.pageName}:${group.nodeId}`
         return <section className="all-assets-layer" key={key}>
           <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
@@ -622,8 +603,8 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
               ref={node => { if (node) layerInputs.current.set(key, node); else layerInputs.current.delete(key) }}
               type="checkbox"
               aria-label={text(`选择 ${group.nodeName} 的预设`, `Select presets for ${group.nodeName}`)}
-              checked={selected === executableTasks.length && executableTasks.length > 0}
-              disabled={busy || executableTasks.length === 0}
+              checked={selected === groupExecutable.length && groupExecutable.length > 0}
+              disabled={busy || groupExecutable.length === 0}
               onChange={event => toggleIds(group.tasks, event.target.checked)}
             />
             <button
@@ -660,84 +641,230 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
           })}
         </section>
       })}
-    </div>}
-    {(formats.includes('jpeg') || formats.includes('jpg')) && (
-      <div className="dialog-card" style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: 8 }}>
-        <div className="dialog-row" style={{ gap: 8, alignItems: 'center' }}>
-          <span style={{ fontSize: 12 }}>{text('JPEG 质量', 'JPEG quality')}</span>
-          <DesktopSlider
-            aria-label={text('批量 JPEG 质量', 'Batch JPEG quality')}
-            min={1}
-            max={100}
-            step={1}
-            value={jpegQuality}
-            disabled={busy}
-            style={{ flex: 1 }}
-            onChange={next => setJpegQuality(Math.max(1, Math.min(100, Math.round(next) || 100)))}
-          />
-          <span style={{ fontSize: 12, minWidth: 34, textAlign: 'right' }}>{jpegQuality}%</span>
-        </div>
-        <div className="dialog-row" style={{ gap: 8, alignItems: 'center' }}>
-          <span style={{ fontSize: 12 }}>{text('JPEG 透明底色', 'JPEG matte color')}</span>
-          <ColorSwatchPicker
-            label={text('批量 JPEG 底色', 'Batch JPEG matte color')}
-            value={normalizeMatteHex(jpegMatteColor)}
-            disabled={busy}
-            onChange={value => setJpegMatteColor(normalizeMatteHex(value))}
-          />
-          <span style={{ fontFamily: 'monospace', fontSize: 11 }}>{normalizeMatteHex(jpegMatteColor)}</span>
-        </div>
-      </div>
-    )}
-    {formats.includes('webp') && (
-      <div className="dialog-card" style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: 8 }}>
-        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
-          <input
-            type="checkbox"
-            aria-label={text('批量 WebP 无损编码', 'Batch lossless WebP')}
-            checked={webpLossless}
-            disabled={busy}
-            onChange={event => setWebpLossless(event.target.checked)}
-          />
-          <span>{text('WebP 无损编码', 'Lossless WebP')}</span>
-        </label>
-        {!webpLossless && (
+    </div>
+  )
+  const renderFormatQualityControls = () => (
+    <>
+      {(formats.includes('jpeg') || formats.includes('jpg')) && (
+        <div className="dialog-card" style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: 8 }}>
           <div className="dialog-row" style={{ gap: 8, alignItems: 'center' }}>
-            <span style={{ fontSize: 12 }}>{text('WebP 质量', 'WebP quality')}</span>
+            <span style={{ fontSize: 12 }}>{text('JPEG 质量', 'JPEG quality')}</span>
             <DesktopSlider
-              aria-label={text('批量 WebP 质量', 'Batch WebP quality')}
+              aria-label={text('批量 JPEG 质量', 'Batch JPEG quality')}
               min={1}
-              max={99}
+              max={100}
               step={1}
-              value={webpQuality}
+              value={jpegQuality}
               disabled={busy}
               style={{ flex: 1 }}
-              onChange={next => setWebpQuality(Math.max(1, Math.min(99, Math.round(next) || 90)))}
+              onChange={next => setJpegQuality(Math.max(1, Math.min(100, Math.round(next) || 100)))}
             />
-            <span style={{ fontSize: 12, minWidth: 34, textAlign: 'right' }}>{webpQuality}%</span>
+            <span style={{ fontSize: 12, minWidth: 34, textAlign: 'right' }}>{jpegQuality}%</span>
           </div>
+          <div className="dialog-row" style={{ gap: 8, alignItems: 'center' }}>
+            <span style={{ fontSize: 12 }}>{text('JPEG 透明底色', 'JPEG matte color')}</span>
+            <ColorSwatchPicker
+              label={text('批量 JPEG 底色', 'Batch JPEG matte color')}
+              value={normalizeMatteHex(jpegMatteColor)}
+              disabled={busy}
+              onChange={value => setJpegMatteColor(normalizeMatteHex(value))}
+            />
+            <span style={{ fontFamily: 'monospace', fontSize: 11 }}>{normalizeMatteHex(jpegMatteColor)}</span>
+          </div>
+        </div>
+      )}
+      {formats.includes('webp') && (
+        <div className="dialog-card" style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: 8 }}>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+            <input
+              type="checkbox"
+              aria-label={text('批量 WebP 无损编码', 'Batch lossless WebP')}
+              checked={webpLossless}
+              disabled={busy}
+              onChange={event => setWebpLossless(event.target.checked)}
+            />
+            <span>{text('WebP 无损编码', 'Lossless WebP')}</span>
+          </label>
+          {!webpLossless && (
+            <div className="dialog-row" style={{ gap: 8, alignItems: 'center' }}>
+              <span style={{ fontSize: 12 }}>{text('WebP 质量', 'WebP quality')}</span>
+              <DesktopSlider
+                aria-label={text('批量 WebP 质量', 'Batch WebP quality')}
+                min={1}
+                max={99}
+                step={1}
+                value={webpQuality}
+                disabled={busy}
+                style={{ flex: 1 }}
+                onChange={next => setWebpQuality(Math.max(1, Math.min(99, Math.round(next) || 90)))}
+              />
+              <span style={{ fontSize: 12, minWidth: 34, textAlign: 'right' }}>{webpQuality}%</span>
+            </div>
+          )}
+        </div>
+      )}
+    </>
+  )
+  const renderEncodingRow = () => (
+    <>
+      <div className="dialog-row"><div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', gap: 12 }}><span>{text('输出编码', 'Output encoding')}</span><AppSelect<'srgb' | 'display-p3' | ''> ariaLabel={text('全部资产输出编码', 'All assets output encoding')} value={encodingForRun} disabled={busy} minMenuWidth={110}
+        options={[
+          ...(needsChoice.size > 0 ? [{ value: '' as const, label: text('请选择', 'Choose') }] : []),
+          { value: 'srgb' as const, label: 'sRGB' },
+          { value: 'display-p3' as const, label: 'Display P3' },
+        ]}
+        onChange={next => setEncoding(next)} /></div></div>
+      {waitingForEncoding && <p className="dialog-status-note">{text('有图层含广色域、HDR 或负值分量。请先选择与顶部导出相同的输出编码。', 'Some layers contain wide-gamut, HDR, or negative channels. Choose the same output encoding as the top export first.')}</p>}
+    </>
+  )
+  const renderRunResults = () => (
+    <>
+      {!!currentRun?.items.length && <ul className="all-assets-results dialog-card" style={{ maxHeight: 160, overflow: 'auto' }}>
+        {currentRun.items.map(item => {
+          const itemBytes = item.bytes
+          return <li key={item.task.id} data-status={item.status} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+            <span>{item.task.path} · {statusLabel(item.status, english)}{item.message ? ` · ${present(item.message)}` : ''}</span>
+            {item.status === 'delivered' && (hasNativeSave && itemBytes
+              ? <button type="button" className="dialog-btn" disabled={saving || busy} onClick={() => void saveSingleItem(item.task, itemBytes)}>{text('保存…', 'Save…')} {item.task.path}</button>
+              : links.files.get(item.task.id) && <a href={links.files.get(item.task.id)} download={item.task.path.split('/').at(-1)}>{text('下载', 'Download')} {item.task.path}</a>)}
+          </li>
+        })}
+      </ul>}
+    </>
+  )
+  if (compactFigma) {
+    const statusMessage = progress || (currentRun ? allAssetsStatusText(currentRun, english) : '')
+    return (
+      <div className="all-assets-export figma-export-compact" role="group" aria-label={selectionOnly ? text('选区导出预设', 'Selection export presets') : text('全部资产', 'All assets')}>
+        <div className="figma-export-compact-bar">
+          <label className="figma-export-select-all">
+            <input
+              ref={selectAllInput}
+              type="checkbox"
+              aria-label={text('全选导出预设', 'Select all export presets')}
+              checked={allExecutableChecked}
+              disabled={busy || executableTasks.length === 0}
+              onChange={event => toggleIds(plan.tasks, event.target.checked)}
+            />
+            <span>{text(`已选 ${checked.size} / ${plan.tasks.length}`, `${checked.size} of ${plan.tasks.length} selected`)}</span>
+          </label>
+          <button
+            type="button"
+            className="dialog-btn primary"
+            data-testid="figma-export-primary-btn"
+            disabled={busy || savingDir || !checked.size || waitingForEncoding}
+            onClick={() => {
+              if (desktop?.exportAssetsDirectory) void exportToFolder()
+              else void execute(checked, null)
+            }}
+          >
+            {busy || savingDir ? text('导出中…', 'Exporting…') : text('导出', 'Export')}
+          </button>
+        </div>
+        {plan.tasks.length === 0 ? (
+          <div className="figma-export-empty" data-testid="figma-export-empty-state">
+            <p>{text('所选图层没有导出设置。', 'No selected layers have export settings.')}</p>
+            <p>{text('点击右侧属性面板「导出」区的 + 添加一项。', 'Click + in the export section of the properties panel to add one.')}</p>
+          </div>
+        ) : (
+          <>
+            {waitingForEncoding && renderEncodingRow()}
+            {renderPresetList()}
+            {renderRunResults()}
+            {(statusMessage || busy || revealToken || currentRun?.counts.delivered || retryIds.size > 0) && (
+              <div className="figma-export-compact-status">
+                {statusMessage && <p className="dialog-status-note" role="status" aria-live="polite">{statusMessage}</p>}
+                <div className="figma-export-compact-delivery">
+                  {revealToken && <button type="button" className="dialog-btn" onClick={() => void revealSavedExport(revealToken)}>{text('在文件夹中显示', 'Reveal in folder')}</button>}
+                  {!!currentRun?.counts.delivered && (hasNativeFolder ? (
+                    <button type="button" className="dialog-btn" disabled={savingFolder} onClick={() => void saveFolder()}>
+                      {text(`保存到文件夹…（${currentRun.counts.delivered} 个文件）`, `Save to folder… (${currentRun.counts.delivered} files)`)}
+                    </button>
+                  ) : desktop?.exportAssetFolder && (
+                    <button type="button" className="dialog-btn" disabled={saving} onClick={() => void saveNativeAssets('folder')}>
+                      {text('保存到文件夹…', 'Save to folder…')}
+                    </button>
+                  ))}
+                  {!!currentRun?.counts.delivered && ((desktop?.exportProductFile || hasNativeSave)
+                    ? <button type="button" className="dialog-btn" disabled={saving} onClick={() => void saveNativeAssets('zip')}>{text(`保存 ZIP（${currentRun.counts.delivered} 个文件和清单）`, `Save ZIP (${currentRun.counts.delivered} files and manifest)`)}</button>
+                    : links.zip && <a className="dialog-btn" style={{ textDecoration: 'none' }} href={links.zip} download={`${filenameBase(snap.doc.name)}-assets.zip`}>{text(`下载 ZIP（${currentRun.counts.delivered} 个文件和清单）`, `Download ZIP (${currentRun.counts.delivered} files and manifest)`)}</a>)}
+                  {!!retryIds.size && !busy && <button type="button" className="dialog-btn" onClick={() => void execute(retryIds, currentRun)}>{text('重试失败和已取消项', 'Retry failed and cancelled')}</button>}
+                  {busy && <button type="button" className="dialog-btn" onClick={() => { request.current?.abort(); setProgress(text('已取消导出', 'Export cancelled')) }}>{text('取消导出', 'Cancel export')}</button>}
+                </div>
+              </div>
+            )}
+            <details className="dialog-details figma-export-options-details" data-testid="figma-export-advanced-options">
+              <summary>{text('筛选与导出选项', 'Filters & options')}</summary>
+              <div className="dialog-details-body">
+                {!selectionOnly && (
+                  <div className="dialog-row" style={{ gap: 12, justifyContent: 'flex-start' }}>
+                    <label className="sketch-check-row"><input type="radio" name="all-assets-scope" checked={scope === 'page'} disabled={busy} onChange={() => { setScope('page'); setRun(null) }} />{text('当前页面', 'Current page')}</label>
+                    <label className="sketch-check-row"><input type="radio" name="all-assets-scope" checked={scope === 'document'} disabled={busy} onChange={() => { setScope('document'); setRun(null) }} />{text('整个文档', 'Entire document')}</label>
+                  </div>
+                )}
+                <div className="all-assets-filters">
+                  <label className="dialog-field"><span>{text('图层', 'Layer')}</span><input placeholder={text('搜索图层或后缀…', 'Search layer or suffix…')} aria-label={selectionOnly ? text('搜索选区资产', 'Search selected assets') : text('搜索全部资产', 'Search all assets')} value={query} disabled={busy} onChange={event => setQuery(event.target.value)} /></label>
+                  <div className="dialog-field"><span>{text('格式', 'Format')}</span><AppSelect ariaLabel={text('按格式筛选资产', 'Filter assets by format')} value={effectiveFormat} disabled={busy} minMenuWidth={150} options={[
+                    { value: 'all', label: text('全部格式', 'All formats') },
+                    ...formats.map(format => ({ value: format, label: formatLabel(format, english, figmaMode) })),
+                  ]} onChange={value => setFormatFilter(value)} /></div>
+                  <div className="dialog-field"><span>{text('倍率', 'Scale')}</span><AppSelect ariaLabel={text('按倍率筛选资产', 'Filter assets by scale')} value={effectiveScale} disabled={busy} minMenuWidth={120} options={[
+                    { value: 'all', label: text('全部倍率', 'All scales') },
+                    ...scaleOptions,
+                  ]} onChange={value => setScaleFilter(value)} /></div>
+                </div>
+                <div className="dialog-row" style={{ gap: 6, justifyContent: 'flex-start' }}>
+                  <button type="button" className="dialog-btn" disabled={busy || !visible.some(task => task.executable)} onClick={() => toggleIds(visible, true)}>{text('勾选所列', 'Select listed')}</button>
+                  <button type="button" className="dialog-btn" disabled={busy || !visible.some(task => checked.has(task.id))} onClick={() => toggleIds(visible, false)}>{text('取消所列', 'Clear listed')}</button>
+                </div>
+                {renderFormatQualityControls()}
+                {!waitingForEncoding && renderEncodingRow()}
+                {onOpenFullExport && (
+                  <div className="dialog-row" style={{ justifyContent: 'flex-end' }}>
+                    <button type="button" className="dialog-btn" disabled={busy} onClick={onOpenFullExport}>
+                      {text('常规导出图像选项…', 'Full export options…')}
+                    </button>
+                  </div>
+                )}
+              </div>
+            </details>
+          </>
         )}
       </div>
-    )}
-    <div className="dialog-row"><div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', gap: 12 }}><span>{text('输出编码', 'Output encoding')}</span><AppSelect<'srgb' | 'display-p3' | ''> ariaLabel={text('全部资产输出编码', 'All assets output encoding')} value={encodingForRun} disabled={busy} minMenuWidth={110}
-      options={[
-        ...(needsChoice.size > 0 ? [{ value: '' as const, label: text('请选择', 'Choose') }] : []),
-        { value: 'srgb' as const, label: 'sRGB' },
-        { value: 'display-p3' as const, label: 'Display P3' },
-      ]}
-      onChange={next => setEncoding(next)} /></div></div>
-    {waitingForEncoding && <p className="dialog-status-note">{text('有图层含广色域、HDR 或负值分量。请先选择与顶部导出相同的输出编码。', 'Some layers contain wide-gamut, HDR, or negative channels. Choose the same output encoding as the top export first.')}</p>}
-    {!!currentRun?.items.length && <ul className="all-assets-results dialog-card" style={{ maxHeight: 160, overflow: 'auto' }}>
-      {currentRun.items.map(item => {
-        const itemBytes = item.bytes
-        return <li key={item.task.id} data-status={item.status} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-          <span>{item.task.path} · {statusLabel(item.status, english)}{item.message ? ` · ${present(item.message)}` : ''}</span>
-          {item.status === 'delivered' && (hasNativeSave && itemBytes
-            ? <button type="button" className="dialog-btn" disabled={saving || busy} onClick={() => void saveSingleItem(item.task, itemBytes)}>{text('保存…', 'Save…')} {item.task.path}</button>
-            : links.files.get(item.task.id) && <a href={links.files.get(item.task.id)} download={item.task.path.split('/').at(-1)}>{text('下载', 'Download')} {item.task.path}</a>)}
-        </li>
-      })}
-    </ul>}
+    )
+  }
+  return <div className="all-assets-export" role="group" aria-label={selectionOnly ? text('选区导出预设', 'Selection export presets') : text('全部资产', 'All assets')}>
+    {!selectionOnly && <fieldset className="dialog-card" style={{ padding: 6 }} disabled={busy}>
+      <legend className="sr-only" style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' }}>{text('范围', 'Scope')}</legend>
+      <div className="dialog-segmented">
+        <label><input type="radio" name="all-assets-scope" checked={scope === 'page'} onChange={() => { setScope('page'); setRun(null) }} />{text('当前页面', 'Current page')}</label>
+        <label><input type="radio" name="all-assets-scope" checked={scope === 'document'} onChange={() => { setScope('document'); setRun(null) }} />{text('整个文档', 'Entire document')}</label>
+      </div>
+    </fieldset>}
+    <div className="all-assets-filters">
+      <label className="dialog-field"><span>{text('图层', 'Layer')}</span><input placeholder={text('搜索图层或后缀…', 'Search layer or suffix…')} aria-label={selectionOnly ? text('搜索选区资产', 'Search selected assets') : text('搜索全部资产', 'Search all assets')} value={query} disabled={busy} onChange={event => setQuery(event.target.value)} /></label>
+      <div className="dialog-field"><span>{text('格式', 'Format')}</span><AppSelect ariaLabel={text('按格式筛选资产', 'Filter assets by format')} value={effectiveFormat} disabled={busy} minMenuWidth={150} options={[
+        { value: 'all', label: text('全部格式', 'All formats') },
+        ...formats.map(format => ({ value: format, label: formatLabel(format, english, figmaMode) })),
+      ]} onChange={value => setFormatFilter(value)} /></div>
+      <div className="dialog-field"><span>{text('倍率', 'Scale')}</span><AppSelect ariaLabel={text('按倍率筛选资产', 'Filter assets by scale')} value={effectiveScale} disabled={busy} minMenuWidth={120} options={[
+        { value: 'all', label: text('全部倍率', 'All scales') },
+        ...scaleOptions,
+      ]} onChange={value => setScaleFilter(value)} /></div>
+    </div>
+    <div className="dialog-row feature-row" style={{ margin: 0 }}>
+      <div style={{ display: 'flex', gap: 6 }}>
+        <button type="button" className="dialog-btn" disabled={busy || !visible.some(task => task.executable)} onClick={() => toggleIds(visible, true)}>{text('勾选所列', 'Select listed')}</button>
+        <button type="button" className="dialog-btn" disabled={busy || !visible.some(task => checked.has(task.id))} onClick={() => toggleIds(visible, false)}>{text('取消所列', 'Clear listed')}</button>
+      </div>
+      <span className="dialog-badge">{text(`已选 ${checked.size} / ${plan.tasks.length} 项预设`, `${checked.size} of ${plan.tasks.length} presets selected`)}</span>
+    </div>
+    {plan.tasks.length === 0 && <div className="library-empty"><p>{selectionOnly ? text('选区暂无导出预设。', 'The selection has no export presets.') :
+      text('这个范围里还没有图层预设。可改为整个文档，或在右侧导出里为图层添加预设。', 'This scope has no layer presets. Switch to the whole document, or add presets in the inspector.')}</p></div>}
+    {plan.tasks.length > 0 && renderPresetList()}
+    {renderFormatQualityControls()}
+    {renderEncodingRow()}
+    {renderRunResults()}
     <div className="dialog-row feature-row all-assets-actions">
       <p className="dialog-status-note" role="status" aria-live="polite" style={{ flex: 1 }}>{progress || (currentRun ? allAssetsStatusText(currentRun, english) : '')}</p>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>

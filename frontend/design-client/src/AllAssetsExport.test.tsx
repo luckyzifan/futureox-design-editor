@@ -146,7 +146,7 @@ test('both layouts can filter, uncheck and export the issue presets without touc
       interfacePreference.set({ locale: 'zh-CN', uiMode: mode })
       await act(async () => { root.render(<ExportPanel editor={editor} onClose={closed} initialTarget="assets" />) })
       await vi.waitFor(() => expect(document.querySelector('[aria-label="全部资产"]')).toBeTruthy())
-      expect(document.body.textContent).toContain('已选 4 / 4 项预设')
+      expect(document.body.textContent).toContain(mode === 'figma' ? '已选 4 / 4' : '已选 4 / 4 项预设')
     }
     interfacePreference.set({ locale: 'en', uiMode: 'sketch' })
     await act(async () => {})
@@ -154,6 +154,10 @@ test('both layouts can filter, uncheck and export the issue presets without touc
     expect(document.body.textContent).toContain('4 of 4 presets selected')
     interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
     await act(async () => {})
+    const advancedDetails = document.querySelector<HTMLDetailsElement>('[data-testid="figma-export-advanced-options"]')
+    if (advancedDetails && !advancedDetails.open) {
+      await act(async () => { advancedDetails.open = true })
+    }
     const format = document.querySelector<HTMLButtonElement>('[aria-label="按格式筛选资产"]')!
     const chooseFormat = async (value: string) => {
       await act(async () => { format.click() })
@@ -162,16 +166,16 @@ test('both layouts can filter, uncheck and export the issue presets without touc
     await chooseFormat('svg')
     expect(document.querySelector('[aria-label="矩形 PNG 1x @one"]')).toBeNull()
     expect(document.querySelector('[aria-label="矩形 SVG 1x @vector"]')).toBeTruthy()
-    expect(document.body.textContent).toContain('已选 4 / 4 项预设')
+    expect(document.body.textContent).toContain('已选 4 / 4')
     await chooseFormat('all')
     const box = document.querySelector<HTMLInputElement>('[aria-label="椭圆 PNG 1x @one"]')!
     await act(async () => { box.click() })
-    expect(document.body.textContent).toContain('已选 3 / 4 项预设')
+    expect(document.body.textContent).toContain('已选 3 / 4')
     expect(editor.state.doc).toBe(before)
     expect(editor.state.version).toBe(0)
     expect(editor.canUndo).toBe(false)
     expect(JSON.stringify(editor.state.doc.nodes[rect.id].exportSettings)).toBe(JSON.stringify(rect.exportSettings))
-    await act(async () => { [...document.querySelectorAll('button')].find(button => button.textContent === '导出所选预设')!.click() })
+    await act(async () => { document.querySelector<HTMLButtonElement>('[data-testid="figma-export-primary-btn"]')!.click() })
     await vi.waitFor(() => expect(document.querySelector('[role="status"]')?.textContent).toContain('已导出 3 个文件'), { timeout: 20000 })
     expect(document.body.textContent).not.toContain('已导出 4 个文件')
     expect(editor.state.version).toBe(0)
@@ -185,7 +189,7 @@ test('both layouts can filter, uncheck and export the issue presets without touc
     expect(manifest.complete).toBe(true)
     expect(manifest.counts).toMatchObject({ selected: 3, delivered: 3, failed: 0 })
     expect(manifest.items.map((item: { path: string; nodeId: string }) => item.nodeId).sort()).toEqual([rect.id, rect.id, editor.state.doc.pages[0].children[1]].sort())
-    const dialog = document.querySelector<HTMLElement>('[aria-label="导出图像"]')!
+    const dialog = document.querySelector<HTMLElement>('[aria-label="导出"]')!
     const stops = [...dialog.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), a[href]')]
     expect(stops.length).toBeGreaterThan(4)
     stops.at(-1)!.focus()
@@ -421,7 +425,7 @@ test('#7482 AllAssetsExport lists local component instances inheriting master pr
     interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
     await act(async () => { root.render(<ExportPanel editor={editor} onClose={() => {}} initialTarget="assets" />) })
     await vi.waitFor(() => expect(document.querySelector('[aria-label="全部资产"]')).toBeTruthy())
-    expect(document.body.textContent).toContain('已选 1 / 1 项预设')
+    expect(document.body.textContent).toContain('已选 1 / 1')
     expect(document.body.textContent).toContain('Icon/Home@2x.png')
     expect(document.body.textContent).not.toContain('这个范围里还没有图层预设')
   } finally {

@@ -128,7 +128,7 @@ describe('#6041 Document Settings General and Document Libraries', () => {
     const editor = makeEditor(doc)
     await render(<ColorPanel editor={editor} onClose={() => {}} exports={new ExportOwner()} initialTab="general" />)
     const tabs = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')].map(tab => tab.textContent)
-    expect(tabs).toEqual(['通用', '色彩与 HDR', '字体', '组件库'])
+    expect(tabs).toEqual(['通用', '嵌入的字体', '组件库'])
     const nameInput = document.querySelector<HTMLInputElement>('[data-testid="document-settings-name"]')!
     await setValue(nameInput, 'Renamed Document')
     await act(async () => { document.querySelector<HTMLButtonElement>('form button[type="submit"]')!.click() })

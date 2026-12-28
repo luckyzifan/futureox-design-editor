@@ -425,12 +425,22 @@ describe('#2641: Layout Grids, Sketch Grid Settings, Rotate Copies, Slice, Comma
     await open()
     expect(blockInput().value).toBe('10')
     await act(async () => setInputValue(blockInput(), '8'))
-    await act(async () => btn('设为默认设置').click())
-    expect(blockInput().value).toBe('8')
-    expect(sketchGridDefaults().square.blockSize).toBe(8)
+    const saveDefaultSwitch = document.querySelector<HTMLInputElement>('[data-testid="sketch-grid-save-default"]')!
+    await act(async () => saveDefaultSwitch.click())
+    expect(saveDefaultSwitch.checked).toBe(true)
+    // Canceling discards draft and does not persist defaults (#8167 switch semantics).
     await act(async () => btn('取消').click())
     expect(editor.state.doc).toBe(original)
+    expect(sketchGridDefaults().square.blockSize).toBe(10)
+
     await open()
+    await act(async () => setInputValue(blockInput(), '8'))
+    await act(async () => document.querySelector<HTMLInputElement>('[data-testid="sketch-grid-save-default"]')!.click())
+    await act(async () => btn('确认').click())
+    expect(sketchGridDefaults().square.blockSize).toBe(8)
+    const freshEditor = makeEditor(blank('GridDialog 2641 fresh'))
+    await act(async () => root.render(<SketchGridSettingsDialog available editor={freshEditor} />))
+    await act(async () => expect(requestSketchGridDialog(freshEditor, 'square')).toBe(true))
     expect(blockInput().value).toBe('8')
   })
 

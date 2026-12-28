@@ -1,40 +1,70 @@
 .batch-rename-backdrop { position: fixed; inset: 0; z-index: 1200; display: grid; place-items: center; padding: 20px; background: rgba(15, 23, 42, 0.28); backdrop-filter: blur(6px); overscroll-behavior: contain; }
 .batch-rename-dialog { width: min(560px, 100%); max-height: min(780px, calc(100dvh - 40px)); overflow: hidden; border: 1px solid var(--workspace-border); border-radius: 12px; background: var(--workspace-panel); color: var(--workspace-text); box-shadow: var(--workspace-shadow); font-size: 12px; }
+.batch-rename-dialog.batch-rename-figma { width: min(580px, 100%); }
+.batch-rename-dialog.batch-rename-sketch { width: min(460px, 100%); }
 .batch-rename-dialog form { display: flex; flex-direction: column; max-height: inherit; }
-.batch-rename-dialog header, .batch-rename-dialog footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 16px; flex: none; }
-.batch-rename-dialog header { min-height: 44px; border-bottom: 1px solid var(--workspace-border); }
+.batch-rename-dialog header, .batch-rename-dialog footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 14px; flex: none; }
+.batch-rename-dialog header { min-height: 40px; border-bottom: 1px solid var(--workspace-border); }
 .batch-rename-dialog header > button { flex: none; font-size: 18px; width: 28px; height: 28px; border-radius: 6px; }
 .batch-rename-dialog h2 { margin: 0; font-size: 13px; font-weight: 600; letter-spacing: -0.01em; }
-.batch-rename-dialog h3 { margin: 12px 0 6px; font-size: 11px; font-weight: 600; color: var(--workspace-muted); }
-.batch-rename-dialog p { margin: 2px 0 0; color: var(--workspace-muted); font-size: 11px; line-height: 1.45; }
-.batch-rename-content { overflow: auto; min-height: 0; padding: 14px 16px; overscroll-behavior: contain; }
+.batch-rename-dialog h3 { margin: 0; font-size: 11px; font-weight: 600; color: var(--workspace-muted); }
+.batch-rename-dialog p { margin: 2px 0 0; color: var(--workspace-muted); font-size: 11px; line-height: 1.4; }
+.batch-rename-content { overflow: auto; min-height: 0; padding: 12px 14px; overscroll-behavior: contain; }
+.batch-rename-split-figma { display: grid; grid-template-columns: minmax(180px, 0.9fr) minmax(240px, 1.1fr); gap: 14px; align-items: start; }
+.batch-rename-preview-pane, .batch-rename-controls-pane { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.batch-rename-sketch-body { display: flex; flex-direction: column; gap: 10px; }
 .batch-rename-dialog fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
-.batch-rename-dialog legend { margin-bottom: 8px; font-size: 11px; font-weight: 600; color: var(--workspace-muted); }
+.batch-rename-dialog legend { margin-bottom: 6px; font-size: 11px; font-weight: 600; color: var(--workspace-muted); }
 .batch-rename-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 10px; }
+.batch-rename-figma-fields { grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .batch-rename-fields .batch-rename-field-wide { grid-column: 1 / -1; }
 .batch-rename-fields label { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 11px; color: var(--workspace-muted); }
-.batch-rename-fields input, .batch-rename-fields select { width: 100%; min-height: 30px; padding: 4px 8px; border: 1px solid var(--workspace-border); border-radius: 6px; background: var(--workspace-field); color: var(--workspace-text); font-size: 12px; }
+.batch-rename-fields input, .batch-rename-fields select { width: 100%; min-height: 28px; padding: 3px 8px; border: 1px solid var(--workspace-border); border-radius: 6px; background: var(--workspace-field); color: var(--workspace-text); font-size: 12px; }
 .batch-rename-fields .app-select, .batch-rename-fields .app-select-trigger { width: 100%; }
+.batch-rename-sketch-rows { display: flex; flex-direction: column; gap: 6px; }
+.batch-rename-sketch-row { display: grid; grid-template-columns: 54px minmax(0, 1fr); align-items: center; gap: 8px; font-size: 12px; color: var(--workspace-text); }
+.batch-rename-sketch-row input { width: 100%; min-height: 28px; padding: 3px 8px; border: 1px solid var(--workspace-border); border-radius: 6px; background: var(--workspace-field); color: var(--workspace-text); font-size: 12px; }
+.batch-rename-sketch-match-wrap { display: flex; align-items: center; gap: 6px; }
+.batch-rename-sketch-match-wrap > .batch-rename-sketch-row { flex: 1; min-width: 0; }
+.batch-rename-gear-btn { flex: none; width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--workspace-border); border-radius: 6px; background: var(--workspace-field); color: var(--workspace-muted); cursor: pointer; }
+.batch-rename-gear-btn:hover:not(:disabled), .batch-rename-gear-btn.is-active { border-color: var(--workspace-accent); color: var(--workspace-accent); background: var(--workspace-selected); }
+.batch-rename-match-popover { display: flex; flex-wrap: wrap; gap: 12px; padding: 6px 10px; margin-left: 62px; border: 1px solid var(--workspace-border); border-radius: 6px; background: var(--workspace-field); }
 .batch-rename-tokens { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .batch-rename-tokens button { padding: 3px 8px; min-height: 26px; border: 1px solid var(--workspace-border); border-radius: 6px; background: var(--workspace-field); color: var(--workspace-text); font-size: 11px; cursor: pointer; }
-.batch-rename-tokens button:hover { border-color: var(--workspace-accent); color: var(--workspace-accent); }
-.batch-rename-inline-start { display: flex; align-items: end; gap: 10px; margin-top: 8px; }
-.batch-rename-inline-start label { display: flex; flex-direction: column; gap: 4px; min-width: 110px; font-size: 11px; color: var(--workspace-muted); }
-.batch-rename-inline-start input { width: 100%; min-height: 30px; padding: 4px 8px; border: 1px solid var(--workspace-border); border-radius: 6px; background: var(--workspace-field); color: var(--workspace-text); font-size: 12px; }
-.batch-rename-inline-start p { margin: 0 0 6px; }
-.batch-rename-options { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: 10px; }
-.batch-rename-toggle { display: inline-flex; gap: 8px; align-items: center; margin: 12px 0 8px; font-size: 12px; cursor: pointer; }
-.batch-rename-options .batch-rename-toggle { margin: 0; }
+.batch-rename-tokens button:hover:not(:disabled) { border-color: var(--workspace-accent); color: var(--workspace-accent); }
+.batch-rename-sketch-chips { margin-top: 8px; padding-left: 62px; }
+.batch-rename-token-group { position: relative; }
+.batch-rename-token-chip { display: inline-flex; align-items: center; gap: 4px; }
+.batch-rename-token-chip.is-open { border-color: var(--workspace-accent); color: var(--workspace-accent); background: var(--workspace-selected); }
+.batch-rename-token-menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 20; min-width: 152px; padding: 4px; display: flex; flex-direction: column; gap: 2px; border: 1px solid var(--workspace-border); border-radius: 8px; background: var(--workspace-panel); box-shadow: var(--workspace-shadow); }
+.batch-rename-token-menu button { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; border: 0; background: transparent; padding: 4px 8px; border-radius: 5px; text-align: left; }
+.batch-rename-token-menu button:hover { background: var(--workspace-hover); color: var(--workspace-text); }
+.batch-rename-token-menu code { font-size: 10px; color: var(--workspace-muted); }
+.batch-rename-extra-tokens { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.batch-rename-extra-tokens button { padding: 2px 8px; min-height: 24px; border: 1px solid var(--workspace-border); border-radius: 5px; background: var(--workspace-field); color: var(--workspace-text); font-size: 11px; cursor: pointer; }
+.batch-rename-inline-start { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+.batch-rename-inline-start label { display: inline-flex; align-items: center; gap: 8px; font-size: 11px; color: var(--workspace-muted); }
+.batch-rename-inline-start input { width: 72px; min-height: 26px; padding: 2px 8px; border: 1px solid var(--workspace-border); border-radius: 6px; background: var(--workspace-field); color: var(--workspace-text); font-size: 12px; }
+.batch-rename-inline-start p { margin: 0; }
+.batch-rename-more { margin-top: 8px; border-top: 1px solid var(--workspace-border); padding-top: 8px; }
+.batch-rename-more-toggle { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border: 0; background: transparent; color: var(--workspace-muted); font-size: 11px; font-weight: 500; cursor: pointer; }
+.batch-rename-more-toggle:hover { color: var(--workspace-text); }
+.batch-rename-more-toggle svg { transition: transform 140ms ease; }
+.batch-rename-more-toggle svg.is-open { transform: rotate(180deg); }
+.batch-rename-more-body { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.batch-rename-options { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.batch-rename-toggle { display: inline-flex; gap: 6px; align-items: center; margin: 0; font-size: 12px; cursor: pointer; }
 .batch-rename-toggle input { accent-color: var(--workspace-accent); margin: 0; }
-.batch-rename-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 12px 0 6px; }
-.batch-rename-preview-head h3 { margin: 0; }
-.batch-rename-reverse { padding: 3px 8px; min-height: 26px; border: 1px solid var(--workspace-border); border-radius: 6px; background: var(--workspace-field); color: var(--workspace-text); font-size: 11px; cursor: pointer; }
+.batch-rename-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.batch-rename-reverse { padding: 2px 8px; min-height: 24px; border: 1px solid var(--workspace-border); border-radius: 6px; background: var(--workspace-field); color: var(--workspace-text); font-size: 11px; cursor: pointer; }
 .batch-rename-reverse:disabled { opacity: .5; cursor: default; }
+.batch-rename-sort-header { display: inline-flex; align-items: center; gap: 4px; border: 0; background: transparent; color: inherit; font: inherit; padding: 0; cursor: pointer; }
+.batch-rename-sort-header:disabled { opacity: .5; cursor: default; }
 .batch-rename-preview tbody tr[draggable="true"] { cursor: grab; }
-.batch-rename-options .app-select { min-width: 120px; }
-.batch-rename-preview { min-height: 128px; max-height: 240px; overflow: auto; border: 1px solid var(--workspace-border); border-radius: 8px; }
+.batch-rename-options .app-select { min-width: 116px; }
+.batch-rename-preview { min-height: 128px; max-height: 204px; overflow: auto; border: 1px solid var(--workspace-border); border-radius: 8px; }
 .batch-rename-preview table { width: 100%; table-layout: fixed; border-collapse: collapse; text-align: left; font-size: 12px; }
-.batch-rename-preview th, .batch-rename-preview td { padding: 6px 10px; border-bottom: 1px solid var(--workspace-border); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.batch-rename-preview th, .batch-rename-preview td { padding: 5px 8px; border-bottom: 1px solid var(--workspace-border); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .batch-rename-preview th { position: sticky; top: 0; background: var(--workspace-field); color: var(--workspace-muted); font-size: 11px; font-weight: 600; }
 .batch-rename-preview tr:last-child td { border-bottom: 0; }
 .batch-rename-preview tr.is-changed td:last-child { color: var(--workspace-accent); font-weight: 500; }
@@ -42,6 +72,6 @@
 .batch-rename-dialog footer p { margin: 0; flex: 1; font-size: 11px; }
 .batch-rename-dialog footer [role="alert"] { color: var(--workspace-danger, #c22); }
 .batch-rename-dialog footer > div { display: flex; gap: 8px; flex: none; }
-.batch-rename-dialog footer button { padding: 5px 12px; min-height: 30px; border-radius: 6px; }
+.batch-rename-dialog footer button { padding: 5px 12px; min-height: 28px; border-radius: 6px; }
 .batch-rename-dialog button:focus-visible, .batch-rename-dialog input:focus-visible, .batch-rename-dialog select:focus-visible { outline: 2px solid var(--workspace-accent); outline-offset: 2px; }
-@media (max-width: 540px) { .batch-rename-backdrop { padding: 12px; } .batch-rename-dialog { max-height: calc(100dvh - 24px); } .batch-rename-dialog header, .batch-rename-dialog footer, .batch-rename-content { padding: 12px; } .batch-rename-dialog footer { flex-wrap: wrap; } .batch-rename-dialog footer > div { margin-left: auto; } }
+@media (max-width: 540px) { .batch-rename-backdrop { padding: 12px; } .batch-rename-dialog { max-height: calc(100dvh - 24px); } .batch-rename-split-figma { grid-template-columns: minmax(0, 1fr); } .batch-rename-dialog header, .batch-rename-dialog footer, .batch-rename-content { padding: 10px 12px; } .batch-rename-dialog footer { flex-wrap: wrap; } .batch-rename-dialog footer > div { margin-left: auto; } }

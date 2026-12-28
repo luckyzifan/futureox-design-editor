@@ -402,7 +402,7 @@ test('#4859 SketchGridSettingsDialog keeps sibling column width while total widt
   await act(async () => { expect(requestSketchGridDialog(editor, 'layout')).toBe(true) })
   await setInput(totalWidth(), '1200')
   await act(async () => {
-    [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(button => button.textContent === '应用')?.click()
+    [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(button => button.textContent === '确认')?.click()
   })
   const stored = sketchGridFor(sketchGridMap(editor.state.doc), editor.state.page)?.layout
   expect(stored?.totalWidth).toBe(1200)
@@ -569,10 +569,11 @@ test('#7695 a read-only change disables default and apply actions without closin
   const dialog=document.querySelector<HTMLElement>('[data-testid=sketch-layout-settings]')!
   expect(dialog.querySelector('input[type=number]')).toBeNull()
   await act(async()=>{editor.setMutationRestriction('Viewer')})
+  const saveDefault=dialog.querySelector<HTMLInputElement>('[data-testid=sketch-grid-save-default]')!
   const buttons=dialog.querySelectorAll<HTMLButtonElement>('footer button')
-  expect(buttons[0].disabled).toBe(true)
-  expect(buttons[1].disabled).toBe(false)
-  expect(buttons[2].disabled).toBe(true)
+  expect(saveDefault.disabled).toBe(true)
+  expect(buttons[0].disabled).toBe(false)
+  expect(buttons[1].disabled).toBe(true)
 })
 
 test('#7695 a distribution choice completes exactly one operation',async()=>{

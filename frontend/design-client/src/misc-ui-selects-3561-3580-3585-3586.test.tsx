@@ -204,6 +204,7 @@ for (const uiMode of ['figma', 'sketch'] as const) {
 
     const dialog = document.body.querySelector<HTMLElement>('[role="dialog"]')!
     expect(dialog).not.toBeNull()
+    await act(async () => dialog.querySelector<HTMLButtonElement>('[data-testid="batch-rename-more-toggle"]')!.click())
     const numbered = [...dialog.querySelectorAll<HTMLLabelElement>('.batch-rename-toggle')]
       .find(label => label.textContent === '添加连续编号')!.querySelector<HTMLInputElement>('input')!
     await act(async () => numbered.click())

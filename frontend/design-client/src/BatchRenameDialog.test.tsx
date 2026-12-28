@@ -40,13 +40,25 @@ async function fill(label: string, value: string) {
     element.dispatchEvent(new Event('change', { bubbles: true }))
   })
 }
+const openMore = async () => {
+  const toggleBtn = document.querySelector<HTMLButtonElement>('[data-testid="batch-rename-more-toggle"]')
+  if (toggleBtn && toggleBtn.getAttribute('aria-expanded') !== 'true') {
+    await act(async () => toggleBtn.click())
+  }
+}
+const openMatchOptions = async () => {
+  const gear = document.querySelector<HTMLButtonElement>('[data-testid="batch-rename-match-options-toggle"]')
+  if (gear && gear.getAttribute('aria-expanded') !== 'true') {
+    await act(async () => gear.click())
+  }
+}
 const toggle = (label: string) => [...document.querySelectorAll<HTMLLabelElement>('.batch-rename-dialog .batch-rename-toggle')].find(item => item.textContent === label)!.querySelector<HTMLInputElement>('input')!
 function key(target: HTMLElement, value: string, options: KeyboardEventInit = {}) {
   const event = new KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true, ...options }); target.dispatchEvent(event); return event
 }
 test('real inputs preview every rule and apply exactly one undoable Editor transaction', async () => {
   const before = editor.state.doc, version = editor.state.version
-  await open(); await fill('前缀', 'UI/'); await fill('后缀', '!'); await fill('查找文字', 'Item'); await fill('替换为', 'Card')
+  await open(); await openMore(); await fill('前缀', 'UI/'); await fill('后缀', '!'); await fill('匹配（可选）', 'Item'); await fill('替换为', 'Card')
   await act(async () => toggle('添加连续编号').click())
   await fill('起始编号', '3'); await fill('编号步长', '2'); await fill('最少位数', '3'); await fill('编号分隔符', '-')
   expect([...dialog().querySelectorAll('tbody tr')].map(row => row.textContent)).toEqual(['Item BUI/Card B!-003', 'Item AUI/Card A!-005'])
@@ -58,7 +70,7 @@ test('real inputs preview every rule and apply exactly one undoable Editor trans
 })
 test('cancel and reopen reset drafts, while Escape restores focus, inert and scroll ownership', async () => {
   const before = editor.state.doc; document.body.style.overflow = 'clip'; mount.setAttribute('inert', 'prior')
-  await open(true); await fill('前缀', 'discard ')
+  await open(true); await openMore(); await fill('前缀', 'discard ')
   expect(document.body.style.overflow).toBe('hidden'); expect(canvas.hasAttribute('inert')).toBe(true)
   const close = document.querySelector<HTMLButtonElement>('[aria-label="关闭批量重命名"]')!
   await act(async () => { key(input('重命名为'), 'Tab', { shiftKey: true }) }); expect(document.activeElement).toBe(input('重命名为')) // prior header button remains reachable by native Tab
@@ -67,27 +79,27 @@ test('cancel and reopen reset drafts, while Escape restores focus, inert and scr
   canvas.focus(); expect(document.activeElement).toBe(input('重命名为'))
   await act(async () => { key(input('重命名为'), 'Escape') })
   expect(dialog()).toBeNull(); expect(editor.state.doc).toBe(before); expect(document.body.style.overflow).toBe('clip'); expect(mount.getAttribute('inert')).toBe('prior'); expect(canvas.hasAttribute('inert')).toBe(false); expect(document.activeElement).toBe(canvas)
-  await act(async () => dispatchEditorCommand(editor, 'rename')); expect(input('前缀').value).toBe(''); expect(button('应用重命名').disabled).toBe(true)
+  await act(async () => dispatchEditorCommand(editor, 'rename')); await openMore(); expect(input('前缀').value).toBe(''); expect(button('应用重命名').disabled).toBe(true)
   await act(async () => button('取消').click()); expect(editor.state.doc).toBe(before); expect(editor.canUndo).toBe(false)
 })
 test('selection away and back permanently invalidates the current preview and blocks submit', async () => {
-  await open(); await fill('前缀', 'New '); const before = editor.state.doc
+  await open(); await openMore(); await fill('前缀', 'New '); const before = editor.state.doc
   await act(async () => { editor.select([a]); editor.select([a, b]) })
   expect(batchRenameSnapshot(editor)?.stale).toBe(true); expect(dialog().querySelector('[role="alert"]')?.textContent).toContain('已变化'); expect(button('应用重命名').disabled).toBe(true)
   await act(async () => dialog().querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))
   expect(editor.state.doc).toBe(before); expect(editor.canUndo).toBe(false)
   await act(async () => button('取消').click()); await act(async () => dispatchEditorCommand(editor, 'rename'))
-  expect(batchRenameSnapshot(editor)?.stale).toBe(false); expect(input('前缀').value).toBe('')
+  await openMore(); expect(batchRenameSnapshot(editor)?.stale).toBe(false); expect(input('前缀').value).toBe('')
 })
 test('invalid numbering and oversized results are shown and rejected before mutation', async () => {
-  await open(); await fill('前缀', 'x'.repeat(200))
+  await open(); await openMore(); await fill('前缀', 'x'.repeat(200))
   expect(dialog().querySelector('[role="alert"]')?.textContent).toContain('200'); expect(button('应用重命名').disabled).toBe(true)
   await fill('前缀', 'New '); await act(async () => toggle('添加连续编号').click()); await fill('编号步长', '0')
   expect(dialog().querySelector('[role="alert"]')?.textContent).toContain('编号'); expect(button('应用重命名').disabled).toBe(true)
   await fill('编号步长', '1'); expect(button('应用重命名').disabled).toBe(false); expect(editor.canUndo).toBe(false)
 })
 test('repeated submit cannot create duplicate transactions and reopening reads renamed values', async () => {
-  await open(); await fill('前缀', 'New '); const submit = button('应用重命名'), version = editor.state.version
+  await open(); await openMore(); await fill('前缀', 'New '); const submit = button('应用重命名'), version = editor.state.version
   await act(async () => { submit.click(); submit.click() })
   expect(editor.state.version).toBe(version + 1); expect(editor.state.doc.nodes[a].name).toBe('New Item A')
   await act(async () => dispatchEditorCommand(editor, 'rename'))
@@ -101,22 +113,27 @@ test('unmount dismisses pending request and leaves no inert background', async (
 test('Sketch tokens, case toggle and regex preview fail closed, then record the last format', async () => {
   interfacePreference.set({ uiMode: 'sketch' })
   await open()
-  const token = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('.batch-rename-tokens button')].find(item => item.textContent === label)!
-  await act(async () => token('当前名称').click())
-  expect(input('重命名为').value).toBe('%*')
+  const pickSketchToken = async (group: 'name' | 'sequence' | 'size', label: string) => {
+    await act(async () => document.querySelector<HTMLButtonElement>(`[data-testid="batch-rename-chip-${group}"]`)!.click())
+    const item = [...document.querySelectorAll<HTMLButtonElement>('.batch-rename-token-menu [role="menuitem"]')].find(el => el.firstElementChild?.textContent === label)!
+    await act(async () => item.click())
+  }
+  await pickSketchToken('name', '当前名称')
+  expect(input('重命名').value).toBe('%*')
   expect([...dialog().querySelectorAll('tbody td')].map(cell => cell.textContent)).toEqual(['Item B', 'Item B', 'Item A', 'Item A'])
-  await act(async () => token('升序编号 ↑').click())
-  expect(input('重命名为').value).toBe('%*%n')
+  await pickSketchToken('sequence', '升序编号 ↑')
+  expect(input('重命名').value).toBe('%*%n')
   expect([...dialog().querySelectorAll('tbody td')].map(cell => cell.textContent)).toEqual(['Item B', 'Item B1', 'Item A', 'Item A2'])
-  await fill('重命名为', ''); await fill('前缀', '%nn_'); await fill('查找文字', 'item'); await fill('替换为', 'Card')
+  await openMore(); await openMatchOptions()
+  await fill('重命名', ''); await fill('前缀', '%nn_'); await fill('匹配', 'item'); await fill('替换为', 'Card')
   expect([...dialog().querySelectorAll('tbody tr td:nth-child(2)')].map(cell => cell.textContent)).toEqual(['01_Item B', '02_Item A'])
   await act(async () => toggle('区分大小写').click())
   expect([...dialog().querySelectorAll('tbody tr td:nth-child(2)')].map(cell => cell.textContent)).toEqual(['01_Card B', '02_Card A'])
-  await fill('查找文字', '(')
+  await fill('匹配', '(')
   await act(async () => toggle('正则表达式').click())
   expect(dialog().querySelector('[role="alert"]')?.textContent).toContain('正则表达式')
   expect(button('应用重命名').disabled).toBe(true)
-  await fill('查找文字', 'Item (\\w)'); await fill('替换为', 'Card $1')
+  await fill('匹配', 'Item (\\w)'); await fill('替换为', 'Card $1')
   expect([...dialog().querySelectorAll('tbody tr td:nth-child(2)')].map(cell => cell.textContent)).toEqual(['01_Card B', '02_Card A'])
   await act(async () => button('应用重命名').click())
   expect(editor.state.doc.nodes[b].name).toBe('01_Card B'); expect(editor.state.doc.nodes[a].name).toBe('02_Card A')
@@ -126,9 +143,9 @@ test('Sketch tokens, case toggle and regex preview fail closed, then record the 
 test('#7710 Sketch sequence tokens use the inline start and a host lock blocks an open preview immediately',async()=>{
   interfacePreference.set({uiMode:'sketch'})
   await open()
-  await fill('重命名为','%%n')
+  await fill('重命名','%%n')
   expect(dialog().querySelector('[data-testid=batch-rename-inline-start]')).toBeNull()
-  await fill('重命名为','Layer %nn')
+  await fill('重命名','Layer %nn')
   expect(dialog().querySelector('[data-testid=batch-rename-inline-start]')).not.toBeNull()
   expect(dialog().querySelector('input[type=number]')).toBeNull()
   await fill('起始编号','7')

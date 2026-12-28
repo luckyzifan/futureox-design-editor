@@ -227,7 +227,7 @@ describe('#7844 LayerFindPanel and Sketch dialogs', () => {
 
     const totalWidth = document.querySelector<HTMLInputElement>('input[name="totalWidth"]')!
     const centerBtn = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="sketch-layout-settings"] button')].find(b => b.textContent === 'Center')!
-    const applyBtn = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="sketch-layout-settings"] button')].find(b => b.textContent === 'Apply')!
+    const applyBtn = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="sketch-layout-settings"] button')].find(b => b.textContent === 'OK')!
 
     // Enter invalid totalWidth and click Center: must NOT silently overwrite back to 960 with stuck Apply.disabled.
     await act(async () => { setInputValue(totalWidth, 'abc') })

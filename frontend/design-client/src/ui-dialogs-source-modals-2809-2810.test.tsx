@@ -537,14 +537,16 @@ test('#2810.4 DesktopLeaveDialog, BatchRenameDialog, SketchDistributionDialog CS
   requestBatchRename(editor)
   await act(async () => root.render(<BatchRenameDialog editor={editor} />))
   const dialog = document.body.querySelector<HTMLElement>('.batch-rename-dialog')!
-  const findInput = [...dialog.querySelectorAll('label')].find(l => l.textContent?.includes('Find'))!.querySelector('input')!
+  const findInput = [...dialog.querySelectorAll('label')].find(l => l.textContent?.includes('Match'))!.querySelector('input')!
   const renameToInput = [...dialog.querySelectorAll('label')].find(l => l.textContent?.includes('Rename to'))!.querySelector('input')!
-  const regexBox = [...dialog.querySelectorAll('label')].find(l => l.textContent?.includes('Regular expression'))!.querySelector('input')!
   await act(async () => { findInput.focus() })
   const currentNameToken = [...dialog.querySelectorAll<HTMLButtonElement>('.batch-rename-tokens button')].find(b => b.textContent === 'Current name')!
   expect(currentNameToken.disabled).toBe(true)
   await act(async () => { currentNameToken.click() })
   expect(renameToInput.value).toBe('')
+  const moreToggle = dialog.querySelector<HTMLButtonElement>('[data-testid="batch-rename-more-toggle"]')!
+  await act(async () => { moreToggle.click() })
+  const regexBox = [...dialog.querySelectorAll('label')].find(l => l.textContent?.includes('Regular expression'))!.querySelector('input')!
   await act(async () => {
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
     setter.call(findInput, '(')

@@ -1,4 +1,5 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { MoreHorizontal, Plus, RefreshCw, SlidersHorizontal } from 'lucide-react'
 import { AppSelect } from './AppSelect'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { confirmRestoreBody, diffHeading, formatLocalTimestamp, historyStorageIntro, historyVersionLine, previewPageLabel, readOnlyPreviewTitle, revisionActionLabel, translateChangeKind, translateDiffField, translateGeneratedDiffValue, useProfessionalDialogText } from './professional-dialog-messages'
@@ -131,7 +132,19 @@ export function DocumentHistoryDialog({
     }
     return false
   }
-  useModalOwnership(backdrop, closeButton)
+  const figmaDock = uiMode === 'figma'
+  useModalOwnership(backdrop, closeButton, undefined, !figmaDock)
+  useLayoutEffect(() => {
+    if (!figmaDock) return
+    const active = typeof document !== 'undefined' ? document.activeElement : null
+    const opener = active instanceof HTMLElement && active !== document.body ? active : null
+    closeButton.current?.focus({ preventScroll: true })
+    return () => {
+      if (opener?.isConnected && opener !== document.body && !opener.closest('[inert]')) {
+        opener.focus({ preventScroll: true })
+      }
+    }
+  }, [figmaDock])
   useModalOwnership(confirmation, pendingCancelButton, undefined, pending !== null)
   const dismissRef = useRef(dismiss)
   dismissRef.current = dismiss
@@ -380,61 +393,225 @@ export function DocumentHistoryDialog({
   const diffPageCount = diff ? Math.max(1, Math.ceil(diff.changes.length / DIFF_PAGE_SIZE)) : 1
   const currentDiffPage = Math.min(diffPage, diffPageCount - 1)
 
+  const handleRefresh = () =>
+    void guarded(async () => {
+      await reloadList()
+      session?.clearHistoryConflict?.()
+      setError('')
+      setPreview(null)
+      setDiff(null)
+      setPending(null)
+      setNotice('')
+    })
+
+  const handleToggleCreateMilestone = () => {
+    if (readOnly) return
+    setCreatingMilestone(v => !v)
+    setError('')
+    setNotice('')
+  }
+
+  const closeEntryMenu = (element?: HTMLButtonElement | null) => {
+    const details = element?.closest?.('details')
+    if (details) details.open = false
+  }
+
+  const openEntryPreview = (revision: number) =>
+    void guarded(async () => {
+      const requestDocId = documentId
+      const snapshot = await history.load(requestDocId, revision)
+      if (!mountedRef.current || documentIdRef.current !== requestDocId) return
+      if (!snapshot) throw new Error(`历史版本 r${revision} 已不存在，请刷新列表`)
+      setPreview({ document: snapshot.document, revision })
+    })
+
+  const renderEntryActions = (entry: HistoryEntry, previous: HistoryEntry | undefined, isMilestone: boolean, editingThis: boolean) => (
+    <div className={figmaDock ? 'history-version-actions history-entry-menu' : 'history-version-actions'}>
+      <button
+        type="button"
+        className="dialog-btn"
+        disabled={busy}
+        aria-label={revisionActionLabel('预览版本', entry.revision, locale)}
+        onClick={event => {
+          closeEntryMenu(event?.currentTarget)
+          openEntryPreview(entry.revision)
+        }}
+      >
+        {tr('预览')}
+      </button>
+      <button
+        type="button"
+        className="dialog-btn"
+        disabled={busy || !previous}
+        aria-label={revisionActionLabel('比较版本', entry.revision, locale)}
+        onClick={event => {
+          closeEntryMenu(event?.currentTarget)
+          if (previous) void guarded(() => compareRevisions(previous.revision, entry.revision))
+        }}
+      >
+        {tr('与上一版本比较')}
+      </button>
+      {canLabelRevision && (
+        <button
+          type="button"
+          className="dialog-btn"
+          disabled={busy || readOnly}
+          title={readOnly ? tx('只读模式下不可修改版本备注', 'Editing version notes is unavailable in read-only mode') : undefined}
+          aria-label={tx(`编辑版本 ${entry.revision} 备注`, `Edit note for revision ${entry.revision}`)}
+          onClick={event => {
+            if (readOnly) return
+            closeEntryMenu(event?.currentTarget)
+            if (editingThis) {
+              setEditingRevision(null)
+            } else {
+              setEditingRevision(entry.revision)
+              setEditTitle(entry.milestoneTitle || entry.summary || '')
+              setEditNote(entry.milestoneNote || '')
+            }
+          }}
+        >
+          {isMilestone ? tx('编辑备注', 'Edit note') : tx('命名版本', 'Name')}
+        </button>
+      )}
+      {canDuplicateRevision && (
+        <button
+          type="button"
+          className="dialog-btn"
+          disabled={busy || readOnly}
+          title={readOnly ? tx('只读模式下不可另存副本', 'Saving a copy is unavailable in read-only mode') : undefined}
+          aria-label={tx(`从版本 ${entry.revision} 另存为新设计`, `Save revision ${entry.revision} as copy`)}
+          onClick={event => {
+            if (readOnly) return
+            closeEntryMenu(event?.currentTarget)
+            void guarded(() => saveAsCopy(entry.revision))
+          }}
+        >
+          {tx('另存为新设计', 'Save as copy')}
+        </button>
+      )}
+      <button
+        type="button"
+        className="dialog-btn primary"
+        disabled={busy || pending !== null || entry.revision === headRevision || readOnly}
+        title={entry.revision === headRevision ? tr('已是当前版本') : readOnly ? tx('只读模式下不可恢复历史版本', 'Restoring a version is unavailable in read-only mode') : undefined}
+        aria-label={revisionActionLabel('恢复版本', entry.revision, locale)}
+        onClick={event => {
+          closeEntryMenu(event?.currentTarget)
+          requestRestore(entry.revision)
+        }}
+      >
+        {tr('恢复此版本')}
+      </button>
+    </div>
+  )
+
   return (
-    <div ref={backdrop} className="modal-backdrop" onPointerDown={e => { if (e.target === e.currentTarget) dismiss() }} onKeyDown={event => modalKeyDown(event, () => { if (!cancelInlineForm()) dismiss() })}>
-      <section className="remote-modal dialog-structured workspace-library" data-ui-mode={uiMode} role="dialog" aria-modal="true" aria-label={tr('历史版本')} tabIndex={-1}>
-        <header className="dialog-header">
+    <div
+      ref={backdrop}
+      className={figmaDock ? 'history-dock-host' : 'modal-backdrop'}
+      data-history-dock={figmaDock ? 'figma' : undefined}
+      onPointerDown={figmaDock ? undefined : e => { if (e.target === e.currentTarget) dismiss() }}
+      onKeyDown={event => modalKeyDown(event, () => { if (!cancelInlineForm()) dismiss() })}
+    >
+      <section
+        className={figmaDock ? 'history-dock-panel dialog-structured' : 'remote-modal dialog-structured workspace-library'}
+        data-ui-mode={uiMode}
+        data-history-dock={figmaDock ? 'figma' : undefined}
+        role="dialog"
+        aria-modal={figmaDock ? 'false' : 'true'}
+        aria-label={tr('历史版本')}
+        tabIndex={-1}
+      >
+        <header className={figmaDock ? 'dialog-header history-dock-header' : 'dialog-header'}>
           <div className="dialog-header-title">
             <h2>{tr('历史版本')}</h2>
-            <span className="dialog-badge" title={documentName}>
-              <span className="dialog-badge-text">{documentName}</span>
-            </span>
+            {figmaDock ? (
+              <span className="sr-only" title={documentName}>{documentName}</span>
+            ) : (
+              <span className="dialog-badge" title={documentName}>
+                <span className="dialog-badge-text">{documentName}</span>
+              </span>
+            )}
           </div>
-          {canCreateMilestone && (
-            <button
-              type="button"
-              className="dialog-btn primary"
-              disabled={busy || readOnly}
-              title={readOnly ? tx('只读模式下不可创建版本', 'Creating versions is unavailable in read-only mode') : undefined}
-              onClick={() => {
-                if (readOnly) return
-                setCreatingMilestone(v => !v)
-                setError('')
-                setNotice('')
-              }}
-            >
-              {tx('创建版本…', 'Save named version…')}
-            </button>
+          {figmaDock ? (
+            <div className="history-dock-header-actions">
+              <button
+                type="button"
+                className={milestonesOnly ? 'dialog-icon-btn is-active' : 'dialog-icon-btn'}
+                data-testid="history-dock-filter-btn"
+                aria-pressed={milestonesOnly}
+                aria-label={tx('筛选命名版本', 'Filter named versions')}
+                title={tx('仅显示命名版本', 'Named versions only')}
+                disabled={busy}
+                onClick={() => { setMilestonesOnly(v => !v); setDiff(null) }}
+              >
+                <SlidersHorizontal size={13} aria-hidden="true" />
+              </button>
+              {canCreateMilestone && (
+                <button
+                  type="button"
+                  className={creatingMilestone ? 'dialog-icon-btn is-active' : 'dialog-icon-btn'}
+                  data-testid="history-dock-create-btn"
+                  disabled={busy || readOnly}
+                  title={readOnly ? tx('只读模式下不可创建版本', 'Creating versions is unavailable in read-only mode') : tx('创建版本…', 'Save named version…')}
+                  aria-label={tx('创建版本…', 'Save named version…')}
+                  onClick={handleToggleCreateMilestone}
+                >
+                  <Plus size={14} aria-hidden="true" />
+                  <span className="sr-only">{tx('创建版本…', 'Save named version…')}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="dialog-icon-btn"
+                data-testid="history-dock-refresh-btn"
+                disabled={busy}
+                title={tr('刷新')}
+                aria-label={tr('刷新')}
+                onClick={handleRefresh}
+              >
+                <RefreshCw size={13} aria-hidden="true" />
+                <span className="sr-only">{tr('刷新')}</span>
+              </button>
+              <button ref={closeButton} type="button" className="dialog-close-btn" aria-label={tr('关闭历史版本')} disabled={busy} onClick={dismiss}>
+                ×
+              </button>
+            </div>
+          ) : (
+            <>
+              {canCreateMilestone && (
+                <button
+                  type="button"
+                  className="dialog-btn primary"
+                  disabled={busy || readOnly}
+                  title={readOnly ? tx('只读模式下不可创建版本', 'Creating versions is unavailable in read-only mode') : undefined}
+                  onClick={handleToggleCreateMilestone}
+                >
+                  {tx('创建版本…', 'Save named version…')}
+                </button>
+              )}
+              <button type="button" className="dialog-btn" disabled={busy} onClick={handleRefresh}>
+                {tr('刷新')}
+              </button>
+              <button ref={closeButton} type="button" className="dialog-close-btn" aria-label={tr('关闭历史版本')} disabled={busy} onClick={dismiss}>
+                ×
+              </button>
+            </>
           )}
-          <button
-            type="button"
-            className="dialog-btn"
-            disabled={busy}
-            onClick={() =>
-              void guarded(async () => {
-                await reloadList()
-                session?.clearHistoryConflict?.()
-                setError('')
-                setPreview(null)
-                setDiff(null)
-                setPending(null)
-                setNotice('')
-              })
-            }
-          >
-            {tr('刷新')}
-          </button>
-          <button ref={closeButton} type="button" className="dialog-close-btn" aria-label={tr('关闭历史版本')} disabled={busy} onClick={dismiss}>
-            ×
-          </button>
         </header>
         <div className="dialog-body">
-          <p className="dialog-status-note">
-            {historyStorageIntro(documentName, desktop, locale)}
-            {desktop
-              ? ` ${tx('本地 SQLite 自动保留最近 50 个自动保存版本，并独立保留命名里程碑。', 'Local SQLite retains the latest 50 automatic snapshots while preserving named milestones.')}`
-              : ` ${tr('浏览器本地保留最近 50 个已保存版本。')}`}
-          </p>
+          {figmaDock ? (
+            <p className="dialog-status-note history-dock-hint" title={documentName}>
+              {tx('编辑时按 ⌘ + ⌥ + S 添加到版本历史。', 'Press ⌘ + ⌥ + S to add to version history while editing.')}
+            </p>
+          ) : (
+            <p className="dialog-status-note">
+              {historyStorageIntro(documentName, desktop, locale)}
+              {desktop
+                ? ` ${tx('本地 SQLite 自动保留最近 50 个自动保存版本，并独立保留命名里程碑。', 'Local SQLite retains the latest 50 automatic snapshots while preserving named milestones.')}`
+                : ` ${tr('浏览器本地保留最近 50 个已保存版本。')}`}
+            </p>
+          )}
           {readOnly && <p className="dialog-status-note" role="status" data-history-readonly="true">{tx('当前文件为只读或已锁定，版本历史仅支持查看与预览。', 'This file is read-only or locked; version history is limited to viewing and preview.')}</p>}
           <AiCheckpointHistoryList
             documentId={documentId}
@@ -451,9 +628,10 @@ export function DocumentHistoryDialog({
               onSubmit={e => {
                 e.preventDefault()
                 const cleanTitle = milestoneTitle.trim()
-                if (readOnly || !cleanTitle || !currentDocument || !history.createMilestone) return
+                const createMilestone = history.createMilestone
+                if (readOnly || !cleanTitle || !currentDocument || !createMilestone) return
                 void guarded(async () => {
-                  const created = await history.createMilestone!(currentDocument, headRevision, cleanTitle, milestoneNote.trim() || undefined)
+                  const created = await createMilestone(currentDocument, headRevision, cleanTitle, milestoneNote.trim() || undefined)
                   if (created && typeof created.revision === 'number') updateHeadRevision(created.revision)
                   setMilestoneTitle('')
                   setMilestoneNote('')
@@ -497,8 +675,8 @@ export function DocumentHistoryDialog({
             </form>
           )}
           {page && (
-            <div className="dialog-card" aria-label={tx('任意两版对比', 'Compare any two versions')}>
-              <div className="dialog-row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <div className={figmaDock ? 'history-dock-controls' : 'dialog-card'} aria-label={tx('任意两版对比', 'Compare any two versions')}>
+              <div className={visibleEntries.length >= 2 ? 'dialog-row history-compare-row' : 'history-filter-row'} style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                 {visibleEntries.length >= 2 && (
                   <>
                     <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
@@ -538,13 +716,24 @@ export function DocumentHistoryDialog({
                     )}
                   </>
                 )}
-                <label style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
+                <label
+                  className="sketch-check-row history-named-only-toggle"
+                  style={{
+                    marginLeft: !figmaDock && visibleEntries.length >= 2 ? 'auto' : 0,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'flex-start',
+                    width: 'auto',
+                    gap: 6,
+                    fontSize: 12,
+                  }}
+                >
                   <input
                     type="checkbox"
                     checked={milestonesOnly}
                     onChange={e => { setMilestonesOnly(e.target.checked); setDiff(null) }}
                   />
-                  {tx('仅显示命名版本', 'Named versions only')}
+                  <span>{tx('仅显示命名版本', 'Named versions only')}</span>
                 </label>
               </div>
             </div>
@@ -574,7 +763,7 @@ export function DocumentHistoryDialog({
               </div>
             </div>
           )}
-          <section className={visibleEntries.length ? 'dialog-list remote-list' : 'remote-list'} aria-label={tr('历史版本列表')} aria-hidden={pending !== null || undefined}>
+          <section className={visibleEntries.length ? (figmaDock ? 'dialog-list remote-list history-timeline-list' : 'dialog-list remote-list') : 'remote-list'} aria-label={tr('历史版本列表')} aria-hidden={pending !== null || undefined}>
             {visibleEntries.map((entry) => {
               const previous = previousByRevision.get(entry.revision)
               const isMilestone = Boolean(entry.isMilestone || entry.milestoneTitle)
@@ -586,7 +775,13 @@ export function DocumentHistoryDialog({
                 locale,
               )
               return (
-                <div className="local-file-row history-version-entry" key={entry.revision}>
+                <div className={figmaDock ? 'local-file-row history-version-entry history-timeline-entry' : 'local-file-row history-version-entry'} key={entry.revision}>
+                  {figmaDock && (
+                    <span
+                      className={isMilestone || entry.revision === headRevision ? 'history-timeline-dot is-milestone' : 'history-timeline-dot'}
+                      aria-hidden="true"
+                    />
+                  )}
                   <div className="history-version-main">
                     <div className="history-version-heading">
                       {isMilestone && (
@@ -604,88 +799,29 @@ export function DocumentHistoryDialog({
                       </p>
                     )}
                   </div>
-                  <div className="history-version-actions">
-                  <button
-                    type="button"
-                    className="dialog-btn"
-                    disabled={busy}
-                    aria-label={revisionActionLabel('预览版本', entry.revision, locale)}
-                    onClick={() =>
-                      void guarded(async () => {
-                        const requestDocId = documentId
-                        const snapshot = await history.load(requestDocId, entry.revision)
-                        if (!mountedRef.current || documentIdRef.current !== requestDocId) return
-                        if (!snapshot) throw new Error(`历史版本 r${entry.revision} 已不存在，请刷新列表`)
-                        setPreview({ document: snapshot.document, revision: entry.revision })
-                      })
-                    }
-                  >
-                    {tr('预览')}
-                  </button>
-                  <button
-                    type="button"
-                    className="dialog-btn"
-                    disabled={busy || !previous}
-                    aria-label={revisionActionLabel('比较版本', entry.revision, locale)}
-                    onClick={() => void guarded(() => compareRevisions(previous!.revision, entry.revision))}
-                  >
-                    {tr('与上一版本比较')}
-                  </button>
-                  {canLabelRevision && (
-                    <button
-                      type="button"
-                      className="dialog-btn"
-                      disabled={busy || readOnly}
-                      title={readOnly ? tx('只读模式下不可修改版本备注', 'Editing version notes is unavailable in read-only mode') : undefined}
-                      aria-label={tx(`编辑版本 ${entry.revision} 备注`, `Edit note for revision ${entry.revision}`)}
-                      onClick={() => {
-                        if (readOnly) return
-                        if (editingThis) {
-                          setEditingRevision(null)
-                        } else {
-                          setEditingRevision(entry.revision)
-                          setEditTitle(entry.milestoneTitle || entry.summary || '')
-                          setEditNote(entry.milestoneNote || '')
-                        }
-                      }}
-                    >
-                      {isMilestone ? tx('编辑备注', 'Edit note') : tx('命名版本', 'Name')}
-                    </button>
+                  {figmaDock ? (
+                    <details className="history-entry-more" data-history-entry-menu={entry.revision}>
+                      <summary
+                        className="dialog-icon-btn history-entry-more-trigger"
+                        aria-label={tx(`版本 ${entry.revision} 更多操作`, `More actions for version ${entry.revision}`)}
+                        title={tx('更多操作', 'More actions')}
+                      >
+                        <MoreHorizontal size={14} aria-hidden="true" />
+                      </summary>
+                      {renderEntryActions(entry, previous, isMilestone, editingThis)}
+                    </details>
+                  ) : (
+                    renderEntryActions(entry, previous, isMilestone, editingThis)
                   )}
-                  {canDuplicateRevision && (
-                    <button
-                      type="button"
-                      className="dialog-btn"
-                      disabled={busy || readOnly}
-                      title={readOnly ? tx('只读模式下不可另存副本', 'Saving a copy is unavailable in read-only mode') : undefined}
-                      aria-label={tx(`从版本 ${entry.revision} 另存为新设计`, `Save revision ${entry.revision} as copy`)}
-                      onClick={() => {
-                        if (readOnly) return
-                        void guarded(() => saveAsCopy(entry.revision))
-                      }}
-                    >
-                      {tx('另存为新设计', 'Save as copy')}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="dialog-btn primary"
-                    disabled={busy || pending !== null || entry.revision === headRevision || readOnly}
-                    title={entry.revision === headRevision ? tr('已是当前版本') : readOnly ? tx('只读模式下不可恢复历史版本', 'Restoring a version is unavailable in read-only mode') : undefined}
-                    aria-label={revisionActionLabel('恢复版本', entry.revision, locale)}
-                    onClick={() => requestRestore(entry.revision)}
-                  >
-                    {tr('恢复此版本')}
-                  </button>
-                  </div>
                   {editingThis && !readOnly && (
                     <form
                       style={{ flexBasis: '100%', display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}
                       onSubmit={e => {
                         e.preventDefault()
-                        if (readOnly || !history.labelRevision) return
+                        const labelRevision = history.labelRevision
+                        if (readOnly || !labelRevision) return
                         void guarded(async () => {
-                          await history.labelRevision!(documentId, entry.revision, editTitle.trim(), editNote.trim() || undefined)
+                          await labelRevision(documentId, entry.revision, editTitle.trim(), editNote.trim() || undefined)
                           setEditingRevision(null)
                           await reloadList()
                         })

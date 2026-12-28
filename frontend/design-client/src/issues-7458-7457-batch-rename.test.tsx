@@ -84,6 +84,13 @@ function getTokenButton(labelText: string): HTMLButtonElement {
   return btn
 }
 
+async function openMoreOptions() {
+  const toggle = getDialog().querySelector<HTMLButtonElement>('[data-testid="batch-rename-more-toggle"]')
+  if (toggle && toggle.getAttribute('aria-expanded') !== 'true') {
+    await act(async () => { toggle.click() })
+  }
+}
+
 async function fillInput(input: HTMLInputElement, value: string) {
   await act(async () => {
     input.focus()
@@ -135,7 +142,8 @@ describe('#7458 batch rename with sequence tokens in Replace keeps unmatched lay
       requestBatchRename(editor)
     })
 
-    await fillInput(getFieldInput('查找文字'), 'Card')
+    await openMoreOptions()
+    await fillInput(getFieldInput('匹配（可选）'), 'Card')
     await fillInput(getFieldInput('替换为'), 'Review-$nn')
 
     const inlineStart = getDialog().querySelector<HTMLInputElement>('[data-testid="batch-rename-inline-start"] input')
@@ -209,7 +217,8 @@ describe('#7458 batch rename with sequence tokens in Replace keeps unmatched lay
       requestBatchRename(editor)
     })
 
-    await fillInput(getFieldInput('查找文字'), 'Card')
+    await openMoreOptions()
+    await fillInput(getFieldInput('匹配'), 'Card')
     await fillInput(getFieldInput('替换为'), 'Review-%n-Slot-%n')
     await act(async () => {
       getToggleInput('添加连续编号').click()
@@ -351,7 +360,8 @@ describe('#7458 batch rename with sequence tokens in Replace keeps unmatched lay
     await act(async () => {
       requestBatchRename(editor)
     })
-    await fillInput(getFieldInput('查找文字'), 'Card')
+    await openMoreOptions()
+    await fillInput(getFieldInput('匹配（可选）'), 'Card')
     await fillInput(getFieldInput('替换为'), 'Review-$nn')
     await act(async () => {
       getButton('应用重命名').click()
@@ -375,7 +385,8 @@ describe('#7457 Figma Number ↑ / Number ↓ toolbar buttons insert two-digit $
       requestBatchRename(editor)
     })
 
-    await fillInput(getFieldInput('查找文字'), 'Card')
+    await openMoreOptions()
+    await fillInput(getFieldInput('匹配（可选）'), 'Card')
     const replaceInput = getFieldInput('替换为')
     await fillInput(replaceInput, 'Review-')
 
@@ -454,20 +465,26 @@ describe('#7457 Figma Number ↑ / Number ↓ toolbar buttons insert two-digit $
     })
     expect(renameInput.value).toBe('Slide-$NN')
 
-    // Sketch layout negative control retains single-width %n / %N tokens.
+    // Sketch layout negative control retains single-width %n / %N tokens inside grouped Sequence chip.
     await act(async () => {
       interfacePreference.set({ uiMode: 'sketch', locale: 'en' })
     })
-    await fillInput(renameInput, 'Slide-')
-    await act(async () => {
-      getTokenButton('Number ↑').click()
-    })
-    expect(renameInput.value).toBe('Slide-%n')
+    const sketchRenameInput = getFieldInput('Rename')
+    const pickSketchSequence = async (label: string) => {
+      await act(async () => {
+        getDialog().querySelector<HTMLButtonElement>('[data-testid="batch-rename-chip-sequence"]')?.click()
+      })
+      const item = [...getDialog().querySelectorAll<HTMLButtonElement>('.batch-rename-token-menu [role="menuitem"]')]
+        .find(btn => btn.firstElementChild?.textContent === label)
+      if (!item) throw new Error(`Sketch token menu item not found: ${label}`)
+      await act(async () => { item.click() })
+    }
+    await fillInput(sketchRenameInput, 'Slide-')
+    await pickSketchSequence('Number ↑')
+    expect(sketchRenameInput.value).toBe('Slide-%n')
 
-    await fillInput(renameInput, 'Slide-')
-    await act(async () => {
-      getTokenButton('Number ↓').click()
-    })
-    expect(renameInput.value).toBe('Slide-%N')
+    await fillInput(sketchRenameInput, 'Slide-')
+    await pickSketchSequence('Number ↓')
+    expect(sketchRenameInput.value).toBe('Slide-%N')
   })
 })
