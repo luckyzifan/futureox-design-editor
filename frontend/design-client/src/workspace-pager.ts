@@ -125,6 +125,12 @@ function decodeSwapText(compressed: Uint8Array): DocumentText | Promise<Document
   return { json: strFromU8(inflateSync(compressed)) }
 }
 
+// The swap pool charges the view length. A short subarray must not keep
+// its entire parent allocation alive after the RAM entry has been evicted.
+function compactSwapBytes(bytes: Uint8Array): Uint8Array {
+  return bytes.byteLength === bytes.buffer.byteLength ? bytes : new Uint8Array(bytes)
+}
+
 function makeSwapText(slot: SwapSlot, onCorrupt?: () => void): WorkspacePageText {
   const compressed = slot.compressed
   if (slot.format === 'zlib-passthrough') {
@@ -550,7 +556,7 @@ export class WorkspacePager<P = unknown> {
       name: entry.name,
       hash: entry.hash,
       updatedAt: entry.updatedAt,
-      compressed,
+      compressed: compactSwapBytes(compressed),
       format,
       uncompressedBytes,
     })
@@ -589,7 +595,7 @@ export class WorkspacePager<P = unknown> {
         this.evictions += 1
         return
       }
-      slot.compressed = compressed
+      slot.compressed = compactSwapBytes(compressed)
       this.swapBytesValue += compressed.byteLength
       while (this.swap.size > this.options.swapMaxEntries ||
              this.swapBytesValue > this.options.swapMaxBytes) {

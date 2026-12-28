@@ -2,7 +2,8 @@
  * Small tabs keep fast undo/redo restore across tab switches, while huge
  * documents (e.g. 85–252 MiB FIG/Sketch/FD) free their outgoing WASM Graph
  * immediately instead of pinning two full documents in 32-bit WASM memory. */
-import { documentNodeValues, projectedNodeCount } from './immutable-document'
+import { utf8Bytes } from './document-capacity'
+import { documentNodeValues, immutableDocument, projectedNodeCount } from './immutable-document'
 import type { DesignDocument } from './model'
 import { currentPreparedDocumentJson } from './prepared-document'
 
@@ -30,27 +31,22 @@ export function estimateTabHistoryBytes(
   stopAbove = TAB_HISTORY_MAX_BYTES,
 ): number {
   const prepared = currentPreparedDocumentJson(doc)
-  if (prepared !== undefined) return prepared.length
+  if (prepared !== undefined) return prepared.length > stopAbove ? prepared.length : utf8Bytes(prepared)
   const cached = estimatedBytesCache.get(doc)
   if (cached !== undefined) return cached
   let total = projectedNodeCount(doc) * ESTIMATED_BYTES_PER_NODE
+  if (total > stopAbove) return total
   const rasterAssets = doc.designSystem?.rasterAssets
   if (rasterAssets) {
     for (const uri of Object.values(rasterAssets)) {
       if (typeof uri === 'string') total += uri.length
-      if (total > stopAbove) {
-        estimatedBytesCache.set(doc, total)
-        return total
-      }
+      if (total > stopAbove) return total
     }
   }
   if (doc.fonts) {
     for (const font of Object.values(doc.fonts)) {
       if (typeof font?.data === 'string') total += font.data.length
-      if (total > stopAbove) {
-        estimatedBytesCache.set(doc, total)
-        return total
-      }
+      if (total > stopAbove) return total
     }
   }
   for (const layer of documentNodeValues(doc)) {
@@ -58,10 +54,7 @@ export function estimateTabHistoryBytes(
       for (const fill of layer.fills) {
         if (fill.kind === 'image' && typeof fill.image === 'string' && fill.image.startsWith('data:')) {
           total += fill.image.length
-          if (total > stopAbove) {
-            estimatedBytesCache.set(doc, total)
-            return total
-          }
+          if (total > stopAbove) return total
         }
       }
     }
@@ -69,15 +62,13 @@ export function estimateTabHistoryBytes(
       for (const stroke of layer.strokes) {
         if (stroke.paint?.kind === 'image' && typeof stroke.paint.image === 'string' && stroke.paint.image.startsWith('data:')) {
           total += stroke.paint.image.length
-          if (total > stopAbove) {
-            estimatedBytesCache.set(doc, total)
-            return total
-          }
+          if (total > stopAbove) return total
         }
       }
     }
   }
-  estimatedBytesCache.set(doc, total)
+  // Early exits are only lower bounds for the current caller's limit.
+  if (immutableDocument(doc)) estimatedBytesCache.set(doc, total)
   return total
 }
 

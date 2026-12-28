@@ -22,6 +22,13 @@ export function readOnlyWorkspaceBlob(blob: Blob, swapSource?: WorkspacePageText
 
 export function immutableDocumentMemoryBytes(document: DesignDocument, utf8Limit?: number): number {
   let bytes = Math.max(1024, projectedNodeCount(document) * 512)
+  // Image paints may contain only short fd-raster references.
+  const rasterAssets = document.designSystem?.rasterAssets
+  if (rasterAssets) {
+    for (const uri of Object.values(rasterAssets)) {
+      if (typeof uri === 'string') bytes += uri.length
+    }
+  }
   if (document.fonts) {
     for (const font of Object.values(document.fonts)) {
       if (typeof font?.data === 'string') bytes += font.data.length
@@ -57,6 +64,12 @@ export function compactWorkspaceSize(text: DocumentText, plainBytes: number): nu
   if (bytes < plainBytes && bytes <= WORKSPACE_CACHE_BYTES) return bytes
 }
 
+function snapshotForEncoding(encoding: DocumentText): WorkspacePageText {
+  const text = retainDocumentText(encoding)
+  if (encoding.documentDeflate) return { ...text, swapSource: { kind: 'zlib', bytes: encoding.documentDeflate } }
+  return encoding.json ? { ...text, swapSource: { kind: 'json', json: encoding.json } } : text
+}
+
 export function buildWorkspacePageEntry(
   opened: WorkspaceDocument,
   encoding: DocumentText,
@@ -64,14 +77,9 @@ export function buildWorkspacePageEntry(
   prepared?: ReturnType<typeof retainPreparedDocument>,
   retained?: WorkspacePageText,
 ): WorkspacePageEntry<ReturnType<typeof retainPreparedDocument>> | undefined {
-  const encodedSwapSource: WorkspacePageText['swapSource'] = encoding.documentDeflate
-    ? { kind: 'zlib', bytes: encoding.documentDeflate }
-    : encoding.json
-      ? { kind: 'json', json: encoding.json }
-      : undefined
-  const retainedSnapshot: WorkspacePageText | undefined = retained
-    ? (retained.swapSource || !encodedSwapSource ? retained : { ...retained, swapSource: encodedSwapSource })
-    : undefined
+  // A retained snapshot already owns its representation. Attaching a fresh
+  // JSON swap source would also pin the expanded text of a Blob or page-in.
+  let snapshot: WorkspacePageText = retained ?? snapshotForEncoding(encoding)
   if (prepared && immutableDocument(prepared.document)) {
     const jsonText = prepared.validatedJson ?? (hasMaterializedDocumentJson(encoding) ? (encoding.json || undefined) : undefined)
     const smallTextBudget = WORKSPACE_CACHE_BYTES / WORKSPACE_CACHE_ENTRIES
@@ -87,21 +95,21 @@ export function buildWorkspacePageEntry(
       ? prepared
       : retainImmutableDocument(prepared.document, undefined, modelBytes)
     if (effectivePrepared) {
-      const retainedDeflate = encoding.documentDeflate ? retainDocumentText(encoding) : undefined
-      const deflateBytes = retainedDeflate && retainedDeflate.bytes <= smallTextBudget ? retainedDeflate.bytes : 0
-      const extraJsonBytes = keptJson !== undefined ? keptJson.length * 2 : 0
-      const bytes = modelBytes + extraJsonBytes + deflateBytes
-      if (bytes > 0 && bytes <= WORKSPACE_CACHE_BYTES) {
-        const fallbackSnapshot: WorkspacePageText = {
-          bytes: 0,
-          read: () => encodeDocument(effectivePrepared.document),
-          ...(encodedSwapSource ? { swapSource: encodedSwapSource } : {}),
+      const baseBytes = modelBytes + (keptJson?.length ?? 0) * 2
+      if (baseBytes > 0 && baseBytes <= WORKSPACE_CACHE_BYTES) {
+        let bytes = baseBytes
+        if (keptJson !== undefined && snapshot.swapSource?.kind === 'json' && snapshot.swapSource.json === keptJson) {
+          // Retain the very same string as the prepared document and charge it once.
+          snapshot = snapshotForEncoding({ json: keptJson })
+        } else if (snapshot.bytes > 0 && snapshot.bytes <= WORKSPACE_CACHE_BYTES - baseBytes) {
+          bytes += snapshot.bytes
+        } else {
+          // Keep the model usable without capturing an over-budget source in
+          // either read() or swapSource. Eviction can fall back to SQLite.
+          snapshot = keptJson !== undefined
+            ? retainDocumentText({ json: keptJson })
+            : { bytes: 0, read: () => encodeDocument(effectivePrepared.document) }
         }
-        const snapshot: WorkspacePageText = retainedDeflate && deflateBytes > 0
-          ? { ...retainedDeflate, ...(encodedSwapSource ? { swapSource: encodedSwapSource } : {}) }
-          : keptJson !== undefined
-            ? { bytes: extraJsonBytes, read: () => ({ json: keptJson }), ...(encodedSwapSource ? { swapSource: encodedSwapSource } : {}) }
-            : retainedSnapshot ?? fallbackSnapshot
         return {
           revision: opened.revision,
           name: opened.name,
@@ -115,8 +123,6 @@ export function buildWorkspacePageEntry(
     }
     prepared = undefined
   }
-  let snapshot: WorkspacePageText = retainedSnapshot
-    ?? { ...retainDocumentText(encoding), ...(encodedSwapSource ? { swapSource: encodedSwapSource } : {}) }
   if (snapshot.bytes + (prepared?.bytes || 0) > WORKSPACE_CACHE_BYTES) prepared = undefined
   const compactBytes = !prepared && !retained ? compactWorkspaceSize(encoding, snapshot.bytes) : undefined
   const bytes = (compactBytes ?? snapshot.bytes) + (prepared?.bytes || 0)

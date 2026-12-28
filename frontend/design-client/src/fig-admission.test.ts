@@ -64,7 +64,10 @@ test('workspace model charge equals the exact UTF-8 minimum on both sides of the
   for (const json of ['a'.repeat(600), '图😀'.repeat(12000), 'a'.repeat(600000), '图'.repeat(2_200_000)]) {
     const entry = buildWorkspacePageEntry(head, { json }, async () => ({json}), retainImmutableDocument(doc, json))
     const expected = immutableDocumentMemoryBytes(doc, utf8Bytes(json))
-    expect(entry?.bytes).toBe(expected + (json.length * 2 > 4 * 1024 * 1024 ? 0 : json.length * 2))
+    expect(entry?.prepared?.validatedJson !== undefined).toBe(json.length * 2 <= 4 * 1024 * 1024)
+    expect(entry?.snapshot.swapSource?.kind).toBe('json')
+    expect(entry?.snapshot.bytes).toBe(json.length * 2)
+    expect(entry?.bytes).toBe(expected + json.length * 2)
   }
 })
 
