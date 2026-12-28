@@ -19,6 +19,7 @@ const operations = new Map([
   ['recent-documents-clear', ['warn', 'Could not clear recent documents']],
   ['windows-jump-list', ['warn', 'Could not register Windows Jump List tasks']],
   ['window-open', ['error', 'Could not open desktop window']],
+  ['renderer-recovery', ['error', 'Could not complete renderer recovery']],
   ['window-state-save', ['warn', 'Could not save window preferences']],
   ['command-queue', ['warn', 'Desktop command queue is full. Wait for the editor to finish loading']],
   ['window-state-restore', ['warn', 'Could not restore window preferences']],

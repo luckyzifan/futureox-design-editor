@@ -54,7 +54,7 @@ import { readDesignClipboard, writeDesignClipboard } from './clipboard.mjs'
 import { createScreenColorPicker } from './screen-color-picker.mjs'
 import { createLinuxDialogFacade } from './linux-file-dialog.mjs'
 import { createAppMessageDialog } from './app-message-dialog.mjs'
-import { createHostMessageBox } from './dialog-box.mjs'
+import { createHostMessageBox, createRendererRecoveryPrompt } from './dialog-box.mjs'
 import { registerHostFilePicker } from './host-file-picker.mjs'
 import { createOpenFileDialogHandler } from './open-file-dialog.mjs'
 import { portableSourceKey } from './portable-source-key.mjs'
@@ -345,7 +345,7 @@ if(peerWindowId!==undefined){
 const localChildren=new Set()
 let pendingPeerLaunches = 0
 let window
-let rendererReady = false
+let rendererReady = false, rendererGeneration = 0
 const diagnosticsProfileRoot = peerProfilePath && sharedProfileRoot === peerProfilePath ? primaryUserData : sharedProfileRoot
 const hostDiagnosticEnabled = hostErrorLogEnabled(process.env)
 const hostDiagnostic = createHostDiagnosticLog({
@@ -1490,6 +1490,7 @@ register('diagnostics-host-export', async () => {
 let windowRefresh
 register('renderer-ready', (locale) => {
   if (locale !== undefined && locale !== 'en' && locale !== 'zh-CN') throw new TypeError('Unsupported interface locale')
+  if (!rendererReady) rendererGeneration++
   rendererReady = true
   // Match the visible editor even on a new profile with no saved preference.
   if (locale !== undefined && interfaceLocale !== locale) applyInterfaceLocale(locale)
@@ -2568,10 +2569,14 @@ async function commitWorkspaceSwitch() {
 async function closeFallback(expectedRequestId = closeRequestId, trigger = 'watchdog-timeout') {
   if (!closePending || closeFinalizing || closeAcknowledgedState || closeRequestId !== expectedRequestId || !window || window.isDestroyed()) return
   lifecycleLog('close-fallback', { reason: trigger, dirty, quitRequested })
-  hostDiagnostic.record({ component: 'desktop', code: 'CLOSE_TIMEOUT', severity: 'error' }, { direct: true })
+  const unavailable = trigger === 'renderer-not-ready' || trigger === 'renderer-gone'
+  if (!unavailable) hostDiagnostic.record({ component: 'desktop', code: 'CLOSE_TIMEOUT', severity: 'error' }, { direct: true })
   if (signalTermination.isTerminating()) { closePending = false; closeAcknowledgedState = null; finishApprovedClose(); return }
   const requestId = closeRequestId
   const requestWindow = window
+  // A discard decision for a dead renderer must not carry over to its replacement.
+  const generation = rendererGeneration
+  const stillCurrent = () => !unavailable || generation === rendererGeneration
   // A renderer that failed to load/crashed cannot approve discarding work implicitly.
   const answer = await hostMessageBox(requestWindow, {
     type: 'warning',
@@ -2592,7 +2597,7 @@ async function closeFallback(expectedRequestId = closeRequestId, trigger = 'watc
     return
   closeFinalizing = true
   try {
-    if (answer.response === 1 && await sketchSessions.beforeWindowClose()) {
+    if (answer.response === 1 && stillCurrent() && await sketchSessions.beforeWindowClose() && stillCurrent()) {
       if (!(await commitWorkspaceSwitch())) return
       finishApprovedClose()
     } else {
@@ -2780,8 +2785,15 @@ async function buildWindow() {
   window.webContents.on('will-frame-navigate', (event) => event.preventDefault())
   window.webContents.on('will-redirect', (event) => event.preventDefault())
   window.webContents.on('will-attach-webview', (event) => event.preventDefault())
+  let rendererLoadFailed = false
+  const crashRecovery = createRendererRecoveryPrompt(ownedWindow, {
+    messageBox: hostMessageBox,
+    canRecover: () => window === ownedWindow && !ownedWindow.isDestroyed() && !rendererReady &&
+      !closePending && !closeFinalizing && !quitRequested && !permitClose && !shutdownComplete && !smoke && !inactiveAcceptance && !renderCheck,
+  })
   window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
     if (isMainFrame && !isInPlace) {
+      crashRecovery.invalidate()
       clearEditorMenuState()
       applyWindowProgress(ownedWindow, -1)
       prototypeWindow.close()
@@ -2789,10 +2801,9 @@ async function buildWindow() {
       void automationBridge.close()
     }
   })
-  let crashRecoveryPrompted = false, rendererLoadFailed = false
   attachWindowLifecycleWatchdog(ownedWindow, {
     log: lifecycleLog,
-    onLoadFinished: () => { crashRecoveryPrompted = false; rendererLoadFailed = false },
+    onLoadFinished: () => { crashRecovery.invalidate(); rendererLoadFailed = false },
     onLoadFailed: () => { rendererLoadFailed = true },
     onUnresponsive: {
       isClosePending: () => closePending,
@@ -2803,6 +2814,8 @@ async function buildWindow() {
     },
   })
   window.webContents.on('render-process-gone', (_event, details) => {
+    if (window !== ownedWindow || ownedWindow.isDestroyed()) return
+    if (details?.reason !== 'clean-exit') { rendererReady = false; rendererLoadFailed = true }
     clearEditorMenuState(); applyWindowProgress(ownedWindow, -1); prototypeWindow.close(); assistantWindow.close()
     void automationBridge.close(); pluginHost.clearStorage(); dirty = true
     if (closePending && !closeFinalizing) {
@@ -2810,21 +2823,7 @@ async function buildWindow() {
       void closeFallback(closeRequestId, 'renderer-gone')
       return
     }
-    if (details?.reason === 'clean-exit' || crashRecoveryPrompted || quitRequested || permitClose ||
-        smoke || inactiveAcceptance || renderCheck) return
-    crashRecoveryPrompted = true
-    const text = desktopText[interfaceLocale]
-    const oom = details?.reason === 'oom'
-    void hostMessageBox(window, {
-      type: 'warning', buttons: [text.reload, text.closeWindow], defaultId: 0, cancelId: 1, noLink: true,
-      message: oom ? text.rendererOutOfMemoryMessage : text.rendererCrashedMessage,
-      detail: oom ? text.rendererOutOfMemoryDetail : text.rendererCrashedDetail,
-      title: oom ? text.rendererOutOfMemoryTitle : text.rendererCrashedTitle,
-    }).then(choice => {
-      if (choice.response === 0 && window === ownedWindow && window && !window.isDestroyed()) {
-        window.webContents.reload()
-      }
-    }).catch(() => {})
+    if (details?.reason !== 'clean-exit') void crashRecovery.show(details?.reason, desktopText[interfaceLocale]).catch(() => hostErrors('renderer-recovery'))
   })
   window.once('ready-to-show', () => {
     if (smoke || inactiveAcceptance) return
@@ -2854,6 +2853,7 @@ async function buildWindow() {
     if (window === ownedWindow && !ownedWindow.isDestroyed()) ownedWindow.close()
   }
   window.on('close', (event) => {
+    crashRecovery.invalidate()
     void saveWindowState(ownedWindow)
     if (permitClose) return
     event.preventDefault()

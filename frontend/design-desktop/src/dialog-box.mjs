@@ -45,3 +45,33 @@ export function createHostMessageBox({ appDialog, dialog } = {}) {
     return Promise.resolve({ response: prompt.cancelId ?? prompt.defaultId ?? 0 })
   }
 }
+
+// A prompt belongs to one failed load. Release it before reload() so even a
+// replacement process that exits during startup can offer recovery again.
+export function createRendererRecoveryPrompt(owner, { messageBox, canRecover }) {
+  let pending
+  return {
+    invalidate() { pending = undefined },
+    async show(reason, text) {
+      if (pending || !canRecover()) return
+      const token = Symbol()
+      pending = token
+      const oom = reason === 'oom'
+      try {
+        const choice = await messageBox(owner, {
+          type: 'warning', buttons: [text.reload, text.closeWindow], defaultId: 0, cancelId: 1, noLink: true,
+          message: oom ? text.rendererOutOfMemoryMessage : text.rendererCrashedMessage,
+          detail: oom ? text.rendererOutOfMemoryDetail : text.rendererCrashedDetail,
+          title: oom ? text.rendererOutOfMemoryTitle : text.rendererCrashedTitle,
+        })
+        if (pending !== token || !canRecover()) return
+        pending = undefined
+        if (choice.response === 0) owner.webContents.reload()
+        // Run the normal unsaved-work confirmation, never bypass it on dismissal.
+        else if (choice.response === 1) owner.close()
+      } finally {
+        if (pending === token) pending = undefined
+      }
+    },
+  }
+}

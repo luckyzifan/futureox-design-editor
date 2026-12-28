@@ -2564,11 +2564,14 @@ test('enabled host diagnostics map host warnings to warning, stay owner-only and
     assert.equal((await stat(file)).mode & 0o777, 0o600)
    }
    h.sent = []
+   h.messages.push({ response: 0 })
    h.window.webContents.emit('render-process-gone', {}, { reason: 'oom', exitCode: 9 })
    assert.deepEqual(h.sent.filter(([channel]) => channel === 'design-desktop:diagnostics-record'), [])
    const crashed = await waitForDiagnosticFile(h.root, data => data.records.length >= 2)
    assert.equal(crashed.records.length, 2)
    assert.equal(crashed.records[1].code, 'OUT_OF_MEMORY')
+   h.window.webContents.emit('did-finish-load')
+   await h.invoke('renderer-ready')
    h.electron.app.emit('child-process-gone', {}, { type: 'GPU', reason: 'crashed', exitCode: 1 })
    const pushed = h.sent.filter(([channel]) => channel === 'design-desktop:diagnostics-record')
    assert.equal(pushed.length, 1)
@@ -2725,13 +2728,14 @@ test('render-process-gone offers reload recovery for every crash reason but not 
   const reasons = ['abnormal-exit', 'killed', 'crashed', 'oom', 'launch-failed', 'integrity-failure']
   for (const reason of reasons) {
    h.window.webContents.emit('did-finish-load')
-   h.messages.push({ response: 1 })
+   h.messages.push({ response: 1 }, { response: 0 })
    const before = h.prompts.length
    h.window.webContents.emit('render-process-gone', {}, { reason, exitCode: 1 })
    await new Promise(resolve => setImmediate(resolve))
-   assert.equal(h.prompts.length, before + 1, reason)
-   assert.equal(h.prompts.at(-1).title, reason === 'oom' ? zh.rendererOutOfMemoryTitle : zh.rendererCrashedTitle)
-   assert.deepEqual(h.prompts.at(-1).buttons, [zh.reload, zh.closeWindow])
+   assert.equal(h.prompts.length, before + 2, reason)
+   assert.equal(h.prompts[before].title, reason === 'oom' ? zh.rendererOutOfMemoryTitle : zh.rendererCrashedTitle)
+   assert.deepEqual(h.prompts[before].buttons, [zh.reload, zh.closeWindow])
+   assert.deepEqual(h.prompts[before + 1].buttons, [zh.keepOpen, zh.closeWithoutSaving])
   }
   h.window.webContents.emit('did-finish-load')
   h.messages.push({ response: 0 })
@@ -2747,6 +2751,104 @@ test('render-process-gone offers reload recovery for every crash reason but not 
   assert.equal(h.prompts.length, cleanPrompts)
  } finally { await h.dispose() }
 })
+
+test('#6930 a crash while reloading can retry, without stacking duplicate recovery prompts', async () => {
+  const h = await host()
+  try {
+    const crash = () => h.window.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 5 })
+    h.messages.push({ response: 0 }, { response: 0 })
+    crash()
+    crash()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(h.prompts.length, 1)
+    assert.equal(h.reloadCalls, 1)
+    // The replacement process exits before did-finish-load.
+    crash()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(h.prompts.length, 2)
+    assert.equal(h.reloadCalls, 2)
+    assert.equal(h.closeCalls, 0)
+  } finally { await h.dispose() }
+})
+
+test('#6930 a failed prompt permits retry and records only a fixed operation when logging is enabled', async () => {
+  await withHostErrorLog('1', async () => {
+    const h = await host()
+    try {
+      const crash = () => h.window.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 5 })
+      h.messages.push(Promise.reject(new Error('private document path')))
+      crash()
+      await new Promise(resolve => setImmediate(resolve))
+      const log = await h.invoke('diagnostics-host-read')
+      assert.equal(log.data.includes('private document path'), false)
+      assert.ok(JSON.parse(log.data).entries.some(row => row.operation === 'renderer-recovery'))
+      assert.equal(h.closeCalls, 0)
+      assert.equal(h.reloadCalls ?? 0, 0)
+      h.messages.push({ response: 0 })
+      crash()
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(h.reloadCalls, 1)
+    } finally { await h.dispose() }
+  })
+})
+
+test('#6930 closing a crashed window confirms unsaved work without IPC to the dead renderer', async () => {
+  const h = await host()
+  try {
+    const text = desktopText['zh-CN']
+    h.messages.push({ response: 1 }, { response: 0 })
+    h.window.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 5 })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(h.prompts.length, 2)
+    assert.deepEqual(h.prompts[1].buttons, [text.keepOpen, text.closeWithoutSaving])
+    assert.equal(h.prompts[1].cancelId, 0)
+    assert.equal(h.closeCalls, 1)
+    assert.equal(h.sent.some(([ch]) => ch === 'design-desktop:close-request'), false)
+    assert.equal(h.requests.some(({ method }) => method === 'recovery.remove'), false)
+    h.messages.push({ response: 1 })
+    h.window.close()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(h.closeCalls, 3, 'only explicit discard approves closing')
+    assert.equal(h.prompts.length, 3)
+  } finally { await h.dispose() }
+})
+
+test('#6930 late discard confirmation cannot close an editor that has since recovered', async () => {
+  const h = await host()
+  try {
+    let confirm
+    h.messages.push({ response: 1 }, new Promise(resolve => { confirm = resolve }))
+    h.window.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 5 })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(h.prompts.length, 2)
+    h.window.webContents.emit('did-finish-load')
+    await h.invoke('renderer-ready')
+    confirm({ response: 1 })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(h.closeCalls, 1)
+    h.window.close()
+    assert.equal(h.sent.at(-1)[0], 'design-desktop:close-request')
+  } finally { await h.dispose() }
+})
+
+for (const response of [0, 1]) {
+  test(`#6930 stale recovery response ${response} cannot act on the replacement renderer`, async () => {
+    const h = await host()
+    try {
+      let answer
+      h.messages.push(new Promise(resolve => { answer = resolve }))
+      h.window.webContents.emit('render-process-gone', {}, { reason: 'oom', exitCode: 9 })
+      h.window.webContents.emit('did-finish-load')
+      await h.invoke('renderer-ready')
+      answer({ response })
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(h.reloadCalls ?? 0, 0)
+      assert.equal(h.closeCalls, 0)
+      h.window.close()
+      assert.equal(h.sent.at(-1)[0], 'design-desktop:close-request')
+    } finally { await h.dispose() }
+  })
+}
 
 for (const platform of ['darwin', 'win32', 'linux']) {
   test(`${platform}: New Page menu has no profile-blind accelerator and Shift+Mod+N reaches renderer`, async () => {
