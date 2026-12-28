@@ -56,33 +56,79 @@
   }
 }
 
-/* The Windows Design key reference spans the workspace above the tools.
-   Scroll the tab strip independently at narrow widths and high UI scale. */
-.shortcut-reference[data-windows-design] {
-  width: min(1120px, calc(100% - 24px));
+/* Figma 126 full-width dark (#1e1e1e) bottom-docked keyboard shortcuts bar across macOS/Win/Linux (#8154). */
+.shortcut-reference:is([data-ui-mode="figma"], [data-figma-design], [data-windows-design]) {
+  width: min(1160px, calc(100vw - 24px));
   max-height: min(46vh, 320px);
+  background: #1e1e1e;
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.44);
 }
-.shortcut-reference[data-windows-design] [role="tablist"] {
+.shortcut-reference:is([data-ui-mode="figma"], [data-figma-design], [data-windows-design]) header {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.shortcut-reference:is([data-ui-mode="figma"], [data-figma-design], [data-windows-design]) .shortcut-reference-search {
+  background: #2c2c2c;
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 6px;
+}
+.shortcut-reference:is([data-ui-mode="figma"], [data-figma-design], [data-windows-design]) .shortcut-reference-search::placeholder {
+  color: #a6a6a6;
+}
+.shortcut-reference:is([data-ui-mode="figma"], [data-figma-design], [data-windows-design]) .app-select-trigger {
+  background: #2c2c2c;
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.16);
+}
+.shortcut-reference:is([data-ui-mode="figma"], [data-figma-design], [data-windows-design]) [role="tablist"] {
   overflow-x: auto;
   scrollbar-width: thin;
   gap: 2px;
+  border-bottom-color: rgba(255, 255, 255, 0.12);
 }
-.shortcut-reference[data-windows-design] [role="tab"] {
+.shortcut-reference:is([data-ui-mode="figma"], [data-figma-design], [data-windows-design]) [role="tab"] {
   flex: 1 0 auto;
   white-space: nowrap;
   min-height: 28px;
+  color: #b3b3b3;
 }
-.shortcut-reference[data-windows-design] dl {
+.shortcut-reference:is([data-ui-mode="figma"], [data-figma-design], [data-windows-design]) [role="tab"]:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+.shortcut-reference:is([data-ui-mode="figma"], [data-figma-design], [data-windows-design]) [role="tab"][aria-selected="true"] {
+  background: transparent;
+  color: #0d99ff;
+  font-weight: 600;
+  box-shadow: inset 0 -2px 0 #0d99ff;
+  border-radius: 4px 4px 0 0;
+}
+.shortcut-reference:is([data-ui-mode="figma"], [data-figma-design], [data-windows-design]) dl {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
   gap: 3px 28px;
 }
-.shortcut-reference[data-windows-design] dl > div { min-height: 27px; }
-.shortcut-reference[data-windows-design] kbd {
-  border: 1px solid var(--workspace-border);
-  background: transparent;
+.shortcut-reference:is([data-ui-mode="figma"], [data-figma-design], [data-windows-design]) dl > div { min-height: 27px; }
+.shortcut-reference:is([data-ui-mode="figma"], [data-figma-design], [data-windows-design]) dt { color: #e5e5e5; }
+.shortcut-reference:is([data-ui-mode="figma"], [data-figma-design], [data-windows-design]) kbd {
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: #2c2c2c;
+  color: #ffffff;
   padding: 3px 5px;
 }
-.shortcut-reference[data-windows-design] kbd[data-used="true"] { background: var(--workspace-selected); }
+.shortcut-reference:is([data-ui-mode="figma"], [data-figma-design], [data-windows-design]) kbd[data-used="true"] {
+  background: #0d99ff;
+  border-color: #0d99ff;
+  color: #ffffff;
+}
+.shortcut-reference:is([data-ui-mode="figma"], [data-figma-design], [data-windows-design]) :is(.shortcut-reference-layout-note, .shortcut-reference-empty) {
+  color: #b3b3b3;
+}
+.shortcut-reference:is([data-ui-mode="figma"], [data-figma-design], [data-windows-design]) header > button:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
 
 /* Windows Design menus use a compact primary list and keep extended
    commands in flyouts. Heights are in CSS pixels before interface scaling. */

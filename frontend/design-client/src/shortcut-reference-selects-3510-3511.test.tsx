@@ -86,7 +86,7 @@ test('#3510/#3511 the shortcuts panel has no native select for scheme or keyboar
 
 test('#3510 方案 renders an app listbox with the original options and remaps shortcuts live', async () => {
   const panel = await openPanel()
-  await act(async () => { tab(panel, '编辑与选区')!.click() })
+  await act(async () => { tab(panel, '选择')!.click() })
   expect(panel.querySelector('[data-shortcut-command="keyboard-box-select"]')).not.toBeNull()
 
   const scheme = trigger(panel, '.shortcut-reference-profile', 'shortcut-reference-profile')
@@ -125,6 +125,7 @@ test('#3510 方案 renders an app listbox with the original options and remaps s
   expect(shortcutPreference.getMode()).toBe('follow-layout')
   expect(panel.dataset.shortcutProfile).toBe('figma-like')
   expect(triggerLabel(scheme)).toBe('跟随布局 (Figma)')
+  await act(async () => { tab(panel, '选择')!.click() })
   expect(panel.querySelector('[data-shortcut-command="keyboard-box-select"]')).not.toBeNull()
 })
 
@@ -181,7 +182,7 @@ test('#3511 键盘布局 renders an app listbox with all 15 layouts and remaps c
   expect(interfacePreference.getSnapshot().figmaKeyboardLayout).toBe('de-qwertz')
   expect(triggerLabel(layout)).toBe('Deutsch (QWERTZ)')
 
-  await act(async () => { tab(panel, '编辑与选区')!.click() })
+  await act(async () => { tab(panel, '选择')!.click() })
   expect(panel.querySelector('[data-shortcut-command="select-parent"] kbd')!.textContent).toBe('#')
 })
 

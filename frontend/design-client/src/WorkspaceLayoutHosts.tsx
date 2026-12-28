@@ -1,9 +1,24 @@
-import { useEffect, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react'
+import { createContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { AnchoredMenu } from './anchored-menu'
 import { isCompositionKey, isPlainKey, modalTabStops, primaryBackdropPress, useModalOwnership } from './modal-keyboard'
 import type { PropertiesTab } from './prototype-chrome'
 import { useInterfacePreferences } from './interface-preference'
+
+export type FileMenuSubmenuController = {
+  openAndFocus: (sectionId: string) => void
+  closeSubmenu: () => void
+}
+
+export type FileMenuLayerContextValue = {
+  layer: HTMLDivElement | null
+  controllerRef: MutableRefObject<FileMenuSubmenuController | null>
+}
+
+/** Provides the `.file-menu-layer` DOM host and keyboard submenu controller so
+ * flyout submenus portal outside the root menu scroll box while staying inside
+ * modal ownership without relying on cross-realm CustomEvent globals. */
+export const FileMenuLayerContext = createContext<FileMenuLayerContextValue | null>(null)
 
 type LeftPanel = { panelRef: Ref<HTMLDivElement>; rail: ReactNode; heading?: ReactNode; navigation: ReactNode; resize: ReactNode; children: ReactNode; inactive?: boolean }
 
@@ -131,10 +146,17 @@ function focusFileMenuItem(item: HTMLElement | undefined | null) {
   item.focus({ preventScroll: true })
   item.scrollIntoView?.({ block: 'nearest' })
 }
-function FileMenuPortal({ anchor, close, children, className }: FileMenuProps & { className: string }) {
+function FileMenuPortal({ anchor, close, children, className, uiMode }: FileMenuProps & { className: string; uiMode: 'figma' | 'sketch' }) {
   const layer = useRef<HTMLDivElement>(null), first = useRef<HTMLElement>(null), latestClose = useRef(close)
+  const controllerRef = useRef<FileMenuSubmenuController | null>(null)
+  const [layerNode, setLayerNode] = useState<HTMLDivElement | null>(null)
   const dismissed = useRef(false)
   latestClose.current = close
+  const setLayerRef = useCallback((node: HTMLDivElement | null) => {
+    layer.current = node
+    setLayerNode(node)
+  }, [])
+  const layerContextValue = useMemo<FileMenuLayerContextValue>(() => ({ layer: layerNode, controllerRef }), [layerNode])
   useLayoutEffect(() => {
     const menu = layer.current?.querySelector<HTMLElement>('.file-menu')
     first.current = menu ? modalTabStops(menu)[0] ?? null : null
@@ -144,13 +166,23 @@ function FileMenuPortal({ anchor, close, children, className }: FileMenuProps & 
     const boundary = (raw: Event) => {
       raw.stopImmediatePropagation()
       if (raw.type !== 'keydown') { raw.preventDefault(); return }
-      const event = raw as KeyboardEvent, menu = layer.current?.querySelector<HTMLElement>('.file-menu')
+      const event = raw as KeyboardEvent
+      const layerEl = layer.current
+      const menu = layerEl?.querySelector<HTMLElement>('.file-menu') ?? null
+      const submenu = layerEl?.querySelector<HTMLElement>('[data-figma-submenu-panel]') ?? null
       if (event.defaultPrevented || isCompositionKey(event)) return
       const active = document.activeElement as HTMLElement | null
+      const inSubmenu = !!submenu && !!active && submenu.contains(active)
+      const expandedTrigger = menu?.querySelector<HTMLElement>('[data-figma-submenu-trigger][aria-expanded="true"]') ?? null
       if (event.key === 'Escape') {
         if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
         event.preventDefault()
         if (event.repeat) return
+        if (submenu || expandedTrigger) {
+          controllerRef.current?.closeSubmenu()
+          focusFileMenuItem(expandedTrigger)
+          return
+        }
         const openGroup = menu && active && menu.contains(active) ? fileMenuOpenGroup(active, menu) : null
         if (openGroup) {
           openGroup.open = false
@@ -160,8 +192,9 @@ function FileMenuPortal({ anchor, close, children, className }: FileMenuProps & 
         latestClose.current()
         return
       }
-      const items = menu ? modalTabStops(menu) : []
-      const inside = !!menu && event.target instanceof Node && menu.contains(event.target)
+      const activeScope = inSubmenu && submenu ? submenu : menu
+      const items = activeScope ? modalTabStops(activeScope) : []
+      const inside = !!layerEl && event.target instanceof Node && (!!menu?.contains(event.target) || !!submenu?.contains(event.target))
       if (event.key === 'Tab') {
         event.preventDefault()
         const at = active ? items.indexOf(active) : -1
@@ -172,9 +205,17 @@ function FileMenuPortal({ anchor, close, children, className }: FileMenuProps & 
       if (!inside || !menu) { event.preventDefault(); return }
       if (event.repeat && ['Enter', ' ', 'Escape'].includes(event.key)) { event.preventDefault(); return }
       const targetElement = (event.target instanceof Element ? event.target : active) as Element | null
+      const submenuTrigger = targetElement?.closest<HTMLElement>('[data-figma-submenu-trigger]')
+        ?? active?.closest<HTMLElement>('[data-figma-submenu-trigger]')
+        ?? null
       const summaryGroup = fileMenuSummaryDetails(targetElement, menu) ?? fileMenuSummaryDetails(active, menu)
       if (event.key === 'ArrowRight') {
         event.preventDefault()
+        if (!inSubmenu && submenuTrigger && menu.contains(submenuTrigger)) {
+          const sectionId = submenuTrigger.getAttribute('data-figma-submenu-trigger')
+          if (sectionId) controllerRef.current?.openAndFocus(sectionId)
+          return
+        }
         if (summaryGroup && items.includes(summaryGroup.summary)) {
           summaryGroup.details.open = true
           const firstChild = fileMenuGroupItems(summaryGroup.details)[0]
@@ -191,6 +232,11 @@ function FileMenuPortal({ anchor, close, children, className }: FileMenuProps & 
       }
       if (event.key === 'ArrowLeft') {
         event.preventDefault()
+        if (inSubmenu || expandedTrigger) {
+          controllerRef.current?.closeSubmenu()
+          focusFileMenuItem(expandedTrigger)
+          return
+        }
         const openGroup = fileMenuOpenGroup(active ?? targetElement, menu)
         if (openGroup) {
           openGroup.open = false
@@ -215,6 +261,11 @@ function FileMenuPortal({ anchor, close, children, className }: FileMenuProps & 
         focusFileMenuItem(items[next])
       } else if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault()
+        if (!inSubmenu && submenuTrigger && menu.contains(submenuTrigger)) {
+          const sectionId = submenuTrigger.getAttribute('data-figma-submenu-trigger')
+          if (sectionId) controllerRef.current?.openAndFocus(sectionId)
+          return
+        }
         if (summaryGroup && items.includes(summaryGroup.summary)) {
           if (!summaryGroup.details.open) {
             summaryGroup.details.open = true
@@ -240,7 +291,7 @@ function FileMenuPortal({ anchor, close, children, className }: FileMenuProps & 
       window.removeEventListener('blur', blur)
     }
   }, [])
-  return createPortal(<div ref={layer} className="file-menu-layer" onKeyDown={event => event.stopPropagation()}>
+  return createPortal(<div ref={setLayerRef} className="file-menu-layer" onKeyDown={event => event.stopPropagation()}>
     <div className="menu-scrim"
       onPointerDownCapture={event => {
         if (event.target !== event.currentTarget) return
@@ -261,16 +312,18 @@ function FileMenuPortal({ anchor, close, children, className }: FileMenuProps & 
         if (event.button === 0) close()
       }}
       onContextMenu={event => { event.preventDefault(); event.stopPropagation() }} />
-    <AnchoredMenu anchor={anchor} className={`file-menu ${className}`} prefer="below" role="menu" label={anchor?.getAttribute('aria-label') ?? undefined}>{children}</AnchoredMenu>
+    <FileMenuLayerContext.Provider value={layerContextValue}>
+      <AnchoredMenu anchor={anchor} className={`file-menu ${className}`} dataUiMode={uiMode} prefer="below" role="menu" label={anchor?.getAttribute('aria-label') ?? undefined}>{children}</AnchoredMenu>
+    </FileMenuLayerContext.Provider>
   </div>, document.body)
 }
 
 function FigmaFileMenu(props: FileMenuProps) {
-  return <FileMenuPortal {...props} className="figma-file-menu" />
+  return <FileMenuPortal {...props} className="figma-file-menu" uiMode="figma" />
 }
 
 function SketchFileMenu(props: FileMenuProps) {
-  return <FileMenuPortal {...props} className="sketch-file-menu" />
+  return <FileMenuPortal {...props} className="sketch-file-menu" uiMode="sketch" />
 }
 
 export const workspaceLayoutHosts = {

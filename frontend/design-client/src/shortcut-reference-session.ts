@@ -2,12 +2,17 @@ import type { ShortcutBinding } from './shortcut-profiles'
 
 let opener: HTMLElement | null = null
 let open = false
+let requestedTab: string | null = null
 const listeners = new Set<() => void>()
 let used: ReadonlySet<string> = new Set()
 const usedListeners = new Set<() => void>()
 
-export function requestShortcutReference(target: EventTarget | null) {
-  if (open) return
+export function requestShortcutReference(target: EventTarget | null, initialTab?: string) {
+  requestedTab = initialTab ?? null
+  if (open) {
+    if (initialTab) listeners.forEach(listener => listener())
+    return
+  }
   opener = typeof HTMLElement !== 'undefined' && target instanceof HTMLElement ? target : null
   open = true
   listeners.forEach(listener => listener())
@@ -18,6 +23,7 @@ export function closeShortcutReference(restore = true) {
   const target = opener
   open = false
   opener = null
+  requestedTab = null
   listeners.forEach(listener => listener())
   if (restore) queueMicrotask(() => {
     const canvas = document.querySelector<HTMLElement>('[data-testid="canvas"]')
@@ -27,6 +33,8 @@ export function closeShortcutReference(restore = true) {
 }
 
 export function shortcutReferenceOpen() { return open }
+export function shortcutReferenceRequestedTab() { return requestedTab }
+export function clearShortcutReferenceRequestedTab() { requestedTab = null }
 export function subscribeShortcutReference(listener: () => void) {
   listeners.add(listener)
   return () => { listeners.delete(listener) }

@@ -142,7 +142,7 @@ test('Sketch Settings gates Figma-only accessibility copy and keeps one Appearan
   expect(panel().textContent).toContain('Enhanced contrast')
   expect(panel().querySelector('[data-testid="a11y-ignore-text-shortcuts"]')).toBeNull()
   const canvasTab = [...document.querySelectorAll<HTMLButtonElement>('.settings-dialog [role="tab"]')]
-    .find(tab => tab.textContent === 'Canvas aids')!
+    .find(tab => tab.textContent === 'Canvas')!
   await act(async () => canvasTab.click())
   expect(document.body.querySelector('[data-testid="sketchAppearance"]')).toBeNull()
   expect(document.body.querySelectorAll('[data-testid="settings-general-appearance"]')).toHaveLength(1)

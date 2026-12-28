@@ -632,10 +632,13 @@ test('AssetsPanel strips redundant Component Set prefix and Figma App wires side
   expect(document.querySelector('.editor-header .document-title .ui-collapse-toggle')).toBeNull()
   expect(document.querySelector('.layers-pages')?.getAttribute('data-pages-expanded')).toBe('true')
 
-  // Bottom-right ? button and native Help > Keyboard Shortcuts command toggle ShortcutReference.
+  // Bottom-right ? button opens Figma 126 dark help menu; selecting Keyboard shortcuts opens ShortcutReference (#8154).
   const helpBtn = document.querySelector<HTMLButtonElement>('[data-testid="figma-help-trigger"]')!
   expect(helpBtn).not.toBeNull()
   await act(async () => helpBtn.click())
+  const helpMenu = document.querySelector<HTMLElement>('[data-testid="figma-help-menu"]')!
+  expect(helpMenu).not.toBeNull()
+  await act(async () => helpMenu.querySelector<HTMLButtonElement>('[data-help-action="keyboard-shortcuts"]')!.click())
   expect(document.querySelector('.shortcut-reference')).not.toBeNull()
   await act(async () => sendNativeCommand?.('shortcut-reference'))
   expect(document.querySelector('.shortcut-reference')).toBeNull()

@@ -188,18 +188,6 @@ function CornerControls({ node, update, unitDescription, unitScale, uniformOnly 
           }, '圆角')}
           onChange={v => update(target => { prepareRadiusEdit(target); target.radii = uniformRadii(v / unitScale) }, '圆角')} />}
       </div>
-      <input type="range" className="sketch-corner-slider"
-        aria-label={en ? 'Corner radius slider' : '圆角滑块'}
-        min={0} max={Math.max(100, Math.max(...node.radii) * unitScale * 2)} step={1}
-        value={Math.max(...node.radii) * unitScale}
-        onChange={event => {
-          const next = Math.max(0, Math.min(MAX_SKETCH_RADIUS, Number(event.currentTarget.value) / unitScale))
-          update(target => {
-            prepareRadiusEdit(target)
-            const skipZeros = target.radii.some(r => r !== 0)
-            target.radii = target.radii.map(r => skipZeros && r === 0 ? 0 : next) as DesignNode['radii']
-          }, '圆角滑块')
-        }} />
       {separate && <div className="sketch-corner-values">
         {[0, 1, 3, 2].map(i => (
           <div key={i} onFocusCapture={() => focus(i)} onBlurCapture={() => focus()}

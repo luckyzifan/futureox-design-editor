@@ -580,20 +580,34 @@ describe('#7821 FigmaMainMenuSections and AppDesignToolbar readOnly/protected gu
       />,
     )
     await renderMenu()
+    const openSection = async (id: string) => {
+      const trigger = host.querySelector<HTMLButtonElement>(`[data-figma-submenu-trigger="${id}"]`)!
+      expect(trigger).not.toBeNull()
+      if (trigger.getAttribute('aria-expanded') !== 'true') {
+        await act(async () => { trigger.click() })
+      }
+    }
     const btn = (cmd: string) => host.querySelector<HTMLButtonElement>(`[data-menu-command="${cmd}"]`)
 
-    // Protected external library page disables all mutating commands
-    for (const cmd of [
-      'paste', 'paste-in-place', 'paste-properties', 'text-bold', 'boolean-union',
-      'find-and-replace', 'align-left', 'set-tool-eyedropper', 'cut', 'rotate-180',
-    ]) {
-      expect(btn(cmd)?.disabled, cmd).toBe(true)
+    // Protected external library page disables all mutating commands across flyout submenus
+    for (const [sectionId, cmds] of [
+      ['edit', ['paste', 'paste-in-place', 'paste-properties', 'find-and-replace', 'set-tool-eyedropper', 'cut']],
+      ['text', ['text-bold']],
+      ['object', ['boolean-union', 'rotate-180']],
+      ['arrange', ['align-left']],
+    ] as const) {
+      await openSection(sectionId)
+      for (const cmd of cmds) {
+        expect(btn(cmd)?.disabled, cmd).toBe(true)
+      }
     }
     // Settings / shortcuts items carry role="menuitem"
+    await openSection('preferences')
     expect(btn('open-settings')?.getAttribute('role')).toBe('menuitem')
     expect(btn('open-shortcuts')?.getAttribute('role')).toBe('menuitem')
 
     // Normal page + readOnly / Dev Mode disables set-tool-eyedropper
+    await openSection('edit')
     await act(async () => { editor.set({ page: doc.pages[0].id, selection: [doc.pages[0].children[0]] }) })
     await renderMenu()
     expect(btn('set-tool-eyedropper')?.disabled).toBe(false)

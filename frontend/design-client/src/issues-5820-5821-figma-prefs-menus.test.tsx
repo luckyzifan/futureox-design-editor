@@ -391,25 +391,33 @@ describe('#5820 Figma in-app menu catalog, View/Edit/Text commands, Spell Check 
     )
     await render()
 
-    const prefSection = document.querySelector('[data-figma-menu-section="preferences"]')
-    expect(prefSection).not.toBeNull()
-    const prefCheckboxes = [...(prefSection?.querySelectorAll<HTMLButtonElement>('[role="menuitemcheckbox"]') ?? [])]
+    const openSection = async (id: string) => {
+      const trigger = document.querySelector<HTMLButtonElement>(`[data-figma-submenu-trigger="${id}"]`)!
+      expect(trigger).not.toBeNull()
+      await act(async () => { trigger.click() })
+      const panel = document.querySelector<HTMLElement>(`[data-figma-submenu-panel="${id}"]`)!
+      expect(panel).not.toBeNull()
+      return panel
+    }
+
+    const prefSection = await openSection('preferences')
+    const prefCheckboxes = [...prefSection.querySelectorAll<HTMLButtonElement>('[role="menuitemcheckbox"]')]
     expect(prefCheckboxes.length).toBe(15)
-    const invertBtn = prefSection?.querySelector<HTMLButtonElement>('[data-menu-command="toggle-figma-invert-zoom"]')
+    const invertBtn = prefSection.querySelector<HTMLButtonElement>('[data-menu-command="toggle-figma-invert-zoom"]')
     expect(invertBtn?.getAttribute('aria-checked')).toBe('false')
     await act(async () => { invertBtn?.click() })
     expect(interfacePreference.getSnapshot().figmaInvertZoomDirection).toBe(true)
 
-    const viewSection = document.querySelector('[data-figma-menu-section="view"]')
-    expect(viewSection?.textContent).toContain('Include hidden layers')
-    expect(viewSection?.textContent).toContain('Include object bounds')
-    expect(viewSection?.textContent).toContain('Minimize left navigation bar')
-    expect(viewSection?.textContent).toContain('Memory usage')
+    const viewSection = await openSection('view')
+    expect(viewSection.textContent).toContain('Include hidden layers')
+    expect(viewSection.textContent).toContain('Include object bounds')
+    expect(viewSection.textContent).toContain('Minimize left navigation bar')
+    expect(viewSection.textContent).toContain('Memory usage')
 
-    const textSection = document.querySelector('[data-figma-menu-section="text"]')
-    expect(textSection?.textContent).toContain('Increase indentation')
-    expect(textSection?.textContent).toContain('Decrease indentation')
-    expect(textSection?.textContent).toContain('Spell check')
+    const textSection = await openSection('text')
+    expect(textSection.textContent).toContain('Increase indentation')
+    expect(textSection.textContent).toContain('Decrease indentation')
+    expect(textSection.textContent).toContain('Spell check')
   })
 
   test('⌘K finds and executes #5821 preferences and #5820 View/Edit/Text commands in en and zh-CN', async () => {

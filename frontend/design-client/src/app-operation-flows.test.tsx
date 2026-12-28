@@ -2453,7 +2453,14 @@ test.each([
     expect(save).not.toHaveBeenCalled()
   }
   const menu = document.querySelector<HTMLButtonElement>('[aria-label="文件菜单"]')!
+  const openFigmaFileSubmenu = async () => {
+    if (layout !== 'figma') return
+    const fileTrigger = document.querySelector<HTMLButtonElement>('[data-figma-submenu-trigger="file"]')!
+    expect(fileTrigger).not.toBeNull()
+    await act(async () => fileTrigger.click())
+  }
   await act(async () => menu.click())
+  await openFigmaFileSubmenu()
   const manualSave = button('保存设计文件')
   expect(manualSave).toBeDefined()
   expect(manualSave.textContent).toContain('Ctrl+S')
@@ -2466,21 +2473,23 @@ test.each([
     expect(exportFd).toHaveBeenCalledExactlyOnceWith(editor!.authoredDocument)
   }
   await act(async () => menu.click())
-  expect(button('导出设计副本 (.fd)…')).toBeDefined()
-  expect(button('导出所选图层…')).toBeDefined()
-  expect(button('导出 SVG（保留视觉效果')).toBeDefined()
   if (layout === 'figma') {
-    const groups = [...document.querySelectorAll<HTMLDetailsElement>('.file-menu details.figma-menu-group')]
-    expect(groups.length).toBeGreaterThan(1)
-    expect(groups.every(group => !group.open)).toBe(true)
-    const fileGroup = document.querySelector<HTMLDetailsElement>('details[data-figma-menu-section="file"]')!
-    expect(fileGroup.open).toBe(false)
-    const labels = [...fileGroup.querySelectorAll('button')].map(item => item.textContent?.replace(/\s+/g, ' ').trim() ?? '')
+    expect(document.querySelectorAll('.file-menu details.figma-menu-group')).toHaveLength(0)
+    const triggers = [...document.querySelectorAll<HTMLButtonElement>('.file-menu [data-figma-submenu-trigger]')]
+    expect(triggers.length).toBeGreaterThan(1)
+    expect(triggers.every(trigger => trigger.getAttribute('aria-expanded') === 'false')).toBe(true)
+    await openFigmaFileSubmenu()
+    const filePanel = document.querySelector<HTMLElement>('[data-figma-submenu-panel="file"]')!
+    expect(filePanel).not.toBeNull()
+    const labels = [...filePanel.querySelectorAll('button')].map(item => item.textContent?.replace(/\s+/g, ' ').trim() ?? '')
     expect(labels.filter(label => label === '导出 SVG')).toEqual([])
     expect(labels.some(label => label.includes('显示版本历史'))).toBe(true)
     const saveVersion = labels.find(label => label.includes('保存到版本历史'))
     expect(saveVersion).toContain('Ctrl+Alt+S')
   }
+  expect(button('导出设计副本 (.fd)…')).toBeDefined()
+  expect(button('导出所选图层…')).toBeDefined()
+  expect(button('导出 SVG（保留视觉效果')).toBeDefined()
   const inspect = button('预览原生 Sketch（只读）'), edit = button('编辑原生 Sketch（有限支持）')
   if (layout === 'figma') {
     expect(inspect).toBeUndefined(); expect(edit).toBeUndefined()
@@ -2671,8 +2680,12 @@ test('source workset uses normal App panels and never enters FD recovery or brow
  expect(document.querySelector('.header-right .save-status')).not.toBeNull()
  const menu=document.querySelector<HTMLButtonElement>('[aria-label="文件菜单"]')!
  await act(async()=>menu.click())
+ const fileSubmenuTrigger=document.querySelector<HTMLButtonElement>('[data-figma-submenu-trigger="file"]')
+ if(fileSubmenuTrigger) await act(async()=>fileSubmenuTrigger.click())
  await act(async()=>button('保存修改').click());expect(save).toHaveBeenCalledOnce()
  await act(async()=>menu.click())
+ const fileSubmenuTrigger2=document.querySelector<HTMLButtonElement>('[data-figma-submenu-trigger="file"]')
+ if(fileSubmenuTrigger2) await act(async()=>fileSubmenuTrigger2.click())
  await act(async()=>button('导出完整文件…').click());expect(exportFile).toHaveBeenCalledOnce()
  expect(localStore.SaveCoordinator.prototype.save).not.toHaveBeenCalled()
 })
@@ -3056,9 +3069,19 @@ for (const layout of ['figma', 'sketch'] as const) test(`${layout} file menu own
     expect(current.canUndo).toBe(false)
   }
   await act(async () => opener.click())
-  const settings = [...document.querySelectorAll<HTMLButtonElement>('.file-menu button')].find(item => item.textContent?.includes('设置'))!
-  await act(async () => settings.focus())
-  expect(await press('Enter')).toBe(true)
+  if (layout === 'figma') {
+    const prefsTrigger = document.querySelector<HTMLButtonElement>('[data-figma-submenu-trigger="preferences"]')!
+    await act(async () => prefsTrigger.focus())
+    expect(await press('ArrowRight')).toBe(true)
+    const openSettingsItem = document.querySelector<HTMLButtonElement>('[data-menu-command="open-settings"]')!
+    expect(openSettingsItem).not.toBeNull()
+    await act(async () => openSettingsItem.focus())
+    expect(await press('Enter')).toBe(true)
+  } else {
+    const settings = [...document.querySelectorAll<HTMLButtonElement>('.file-menu button')].find(item => item.textContent?.includes('设置'))!
+    await act(async () => settings.focus())
+    expect(await press('Enter')).toBe(true)
+  }
   expect(document.querySelector('.file-menu')).toBeNull()
   expect(document.querySelector('.settings-dialog')).not.toBeNull()
   await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="关闭设置"]')!.click())
@@ -3181,10 +3204,11 @@ test('Figma shortcut reference stays interactive, reflects used keys and remaps 
   await key('?', { code: 'Slash', ctrlKey: true, shiftKey: true })
   expect(dock()).not.toBeNull()
   expect(dock()!.getAttribute('aria-modal')).toBeNull()
+  // The reference autofocuses its search. Switch to Tools tab in the 14-tab Figma Design drawer (#8154).
+  expect(document.activeElement).toBe(dock()!.querySelector('.shortcut-reference-search'))
+  await act(async () => tab('工具').click())
   const arrow = () => dock()!.querySelector('[data-shortcut-command="set-tool-arrow"] kbd')
   expect(arrow()?.getAttribute('data-used')).toBe('false')
-  // The reference autofocuses its search. Move focus before issuing canvas keys.
-  expect(document.activeElement).toBe(dock()!.querySelector('.shortcut-reference-search'))
   await act(async () => canvas().focus())
   await key('L', { code: 'KeyL', shiftKey: true })
   expect(current.state.tool).toBe('arrow')
@@ -3212,7 +3236,7 @@ test('Figma shortcut reference stays interactive, reflects used keys and remaps 
   await act(async () => reopened.querySelector<HTMLButtonElement>('[role="option"][data-value="de-qwertz"]')!.click())
   expect(interfacePreference.getSnapshot().figmaKeyboardLayout).toBe('de-qwertz')
   expect(document.body.querySelector('[role="listbox"][aria-label="键盘布局"]')).toBeNull()
-  await act(async () => tab('编辑与选区').click())
+  await act(async () => tab('选择').click())
   const parent = () => dock()!.querySelector('[data-shortcut-command="select-parent"] kbd')
   expect(parent()?.textContent).toBe('#')
   await act(async () => canvas().focus())
@@ -3240,14 +3264,14 @@ test('Sketch layout opens the shortcut reference from the canvas and keeps one l
   expect(footer).toBeTruthy()
   expect(footer.textContent).toContain('空格拖动画布 · Esc 选择 · V 钢笔')
   expect(document.body.textContent).not.toContain('空格拖动画布 · H 平移 · V 选择')
-  const trigger = document.querySelector<HTMLButtonElement>('[data-testid="sketch-help-trigger"]')!
-  expect(trigger).not.toBeNull()
+  // Sketch layout does not leak a floating ? button on the canvas (#8154); shortcut reference opens via ⌃⇧?.
+  expect(document.querySelector('[data-testid="sketch-help-trigger"]')).toBeNull()
   const dock = () => document.querySelector<HTMLElement>('.shortcut-reference')
   expect(dock()).toBeNull()
-  await act(async () => trigger.click())
+  await key('?', { code: 'Slash', ctrlKey: true, shiftKey: true })
   expect(dock()).not.toBeNull()
   expect(dock()!.querySelector('[data-shortcut-command="set-tool-pen"] kbd')?.textContent).toBe('V')
-  await act(async () => trigger.click())
+  await key('Escape')
   expect(dock()).toBeNull()
   await act(async () => { current.load(doc); current.select([child.id]); current.set({ tool: 'vector' }) })
   const bars = () => [...document.querySelectorAll('[data-testid="vector-edit-toolbar"]')]
