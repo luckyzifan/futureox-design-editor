@@ -45,7 +45,7 @@ export function connectNativePreparation(
   port: MessagePort,
   onFailure?: (error: Error) => void,
   record?: (fields: Record<string, number>) => void,
-  options?: { interactivePorts?: boolean },
+  options?: { interactivePorts?: boolean; takePagePngSource?: (id: number) => string | undefined },
 ) {
   let closed = false
   const active = new Map<number, { cancel: () => void; settle: () => void }>()
@@ -91,7 +91,7 @@ export function connectNativePreparation(
   port.onmessage = async event => {
     if(event.data?.terminalTransportFailed){failed(Error('Terminal preparation transport closed'));return}
     if (event.data.cancel) { active.get(event.data.cancel)?.cancel(); return }
-    const { id, lane, method, args, diagnostics, cancellable, cancellation } = event.data as { id: number; lane: string; method: PreparationMethod; args: unknown[]; diagnostics?: { originChannelId: number; requestId: number }; cancellable?: boolean; cancellation?: SharedArrayBuffer }
+    const { id, lane, method, args: wireArgs, diagnostics, cancellable, cancellation } = event.data as { id: number; lane: string; method: PreparationMethod; args: unknown[]; diagnostics?: { originChannelId: number; requestId: number }; cancellable?: boolean; cancellation?: SharedArrayBuffer }
     let cancellationPoll: CancellationPoll | undefined
     let owner: string | undefined, cancelled = false, notified = false, settled = false
     const cancellationId = cancellable && (method === 'compile_gpu_packet' || method === 'render_cpu_frame') ? id : undefined
@@ -138,6 +138,18 @@ export function connectNativePreparation(
     try {
       owner = await session
       if (closed) return
+      // Only the private renderer port speaks this reference protocol.
+      // The desktop bridge and the kernel still admit the exact JSON string.
+      let args = wireArgs
+      if (method === 'load_document' && typeof args[0] !== 'string') {
+        const ref = args[0] as { pagePngSource: number; units: number } | null
+        if (lane !== 'canvas' || args.length !== 1 || !ref || Object.keys(ref).length !== 2 ||
+            !Number.isSafeInteger(ref.pagePngSource) || !Number.isSafeInteger(ref.units))
+          throw Error('Invalid page PNG source reference')
+        const source = options?.takePagePngSource?.(ref.pagePngSource)
+        if (source === undefined || source.length !== ref.units) throw Error('Stale page PNG source reference')
+        args = [source]
+      }
       progress(5)
       const poll = () => {
         if (flag && !cancelled && Atomics.load(flag, 0)) {

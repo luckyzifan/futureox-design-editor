@@ -2822,14 +2822,14 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
           const loadAt = performance.now(), forks = kernel.documentForks
           if (!derived && !staged) {
             if (replacedDocumentId !== undefined) {
-              // The new document is already parsed. Drop the outgoing lane's
-              // JS mirrors before the asynchronous native load so both full
-              // payloads are not retained together at the switch peak.
+              // Drop the outgoing JS mirrors before native load to avoid
+              // retaining both complete payloads at the switch peak.
               laneState.loadedDocument = ''
               laneState.loadedLocalFonts = undefined
               laneState.compiledScene = undefined
             }
-            await kernel.load_document(request.document, typeof request.localFonts === 'string' ? request.localFonts : undefined)
+            await kernel.load_document(request.document, typeof request.localFonts === 'string' ? request.localFonts : undefined,
+              request.nativePageSource === true && exportPngBlob === true ? request.id : undefined)
             nativeImageDecoderFork = kernel.lastDocumentLoadWasForked
           }
           loadStage(3, loadAt, { documentFork: kernel.documentForks > forks })

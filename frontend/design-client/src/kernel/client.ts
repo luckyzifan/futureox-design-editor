@@ -1,6 +1,7 @@
 import { omitUnchangedPreviewPages } from '../canvas-preview-document'
 import { MAX_STRETCH_HINT_UNITS } from './render-work-queue'
 import { rgba8ImageData } from './rgba8-image-data'
+import { DIRECT_DOCUMENT_TEXT_UNITS } from '../document-text-transfer'
 import { assertDocumentJson, documentCapacity } from '../document-capacity'
 import { isKernelErrorCode, isPreviewCancelledError, KERNEL_ERROR_CODES } from './error-codes'
 import { markRenderFailure, renderFailureFields } from './render-failure-telemetry'
@@ -892,6 +893,7 @@ export class KernelClient {
       reject: (e: Error) => void
       timer?: ReturnType<typeof setTimeout>
       sourceWork?: boolean
+      pagePngSource?: string
       started: number
       progress?: (tile: TileResult) => void
       preview: boolean
@@ -975,7 +977,16 @@ export class KernelClient {
           this.serializeNative = undefined
           this.reset(error, 3)
         }
-      }, fields => this.terminalDiagnostics.record('preparation', fields), { interactivePorts: !this.cpuOnly })
+      }, fields => this.terminalDiagnostics.record('preparation', fields), {
+        interactivePorts: !this.cpuOnly,
+        takePagePngSource: id => {
+          const pending = this.worker === worker ? this.pending.get(id) : undefined
+          if (!pending) return
+          const source = pending.pagePngSource
+          pending.pagePngSource = undefined
+          return source
+        },
+      })
       this.closeNativePreparation = native.close
       this.serializeNative = native.serialize
       worker.postMessage({ command: 'prepare-port', port: channel.port2, hostFonts: true, documentMemoryBytes: documentCapacity().memoryBytes }, [channel.port2])
@@ -1925,7 +1936,16 @@ export class KernelClient {
           ? '画布预览超时，请重试或切换渲染后端'
           : '导出渲染超时，请重试或检查导出内容'), 1)
       }, 30000)
-      this.pending.set(id, { resolve, reject, timer, sourceWork, started: performance.now(), progress, preview,
+      // The worker needs the full wire for its authored snapshot. When it
+      // asks this same client to load the native CPU scene, consume the
+      // original once instead of cloning the whole document back. Pin at
+      // most one string, bounded by the lifetime of its pending request.
+      const wire = (payload as { document?: string }).document
+      const pagePngSource = this.cpuOnly && this.serializeNative && !this.pending.size && regionExport &&
+        options?.exportPngBlob === true && !options.exportFormat && !options.interactionChannel &&
+        !(payload as { readback?: boolean }).readback && typeof wire === 'string' && wire.length > DIRECT_DOCUMENT_TEXT_UNITS
+        ? wire : undefined
+      this.pending.set(id, { resolve, reject, timer, sourceWork, pagePngSource, started: performance.now(), progress, preview,
         channel: (payload as {channel?:string}).channel === 'interaction' ? 'interaction' : 'canvas' })
       if (signal) {
         const abort = () => {
@@ -1944,7 +1964,8 @@ export class KernelClient {
         if (this.navigationJournal.recording && options?.view) this.navigationJournal.record(1, {
           requestId: id, channel: (payload as {channel?:string}).channel === 'interaction' ? 1 : 0,
           x: options.view?.x, y: options.view?.y, zoom: options.view?.zoom, width: options.width, height: options.height })
-        activeWorker.postMessage({ id, ...payload, executionPolicy: renderExecutionPolicy, ...(gpuColdStartPrograms ? { coldStartPrograms: true } : {}), ...coldStartHoldFields, documentMemoryBytes: documentCapacity().memoryBytes },transfer)
+        activeWorker.postMessage({ id, ...payload, ...(pagePngSource ? { nativePageSource: true } : {}),
+          executionPolicy: renderExecutionPolicy, ...(gpuColdStartPrograms ? { coldStartPrograms: true } : {}), ...coldStartHoldFields, documentMemoryBytes: documentCapacity().memoryBytes },transfer)
         if (this.unsubmittedGpuPermit && this.worker === activeWorker) {
           const { backend, command } = payload as { backend?: string; command?: string }
           if ((backend && backend !== 'cpu') || command === 'lose-device') this.unsubmittedGpuPermit = undefined
