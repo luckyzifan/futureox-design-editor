@@ -10,7 +10,7 @@ const invalid = () => new Error('文档准备分批文本无效')
 
 // A wire with shared raster URIs omitted may have many tiny fragments.
 // Pack across boundaries without first joining a document-sized string.
-export function sendDocumentText(port: MessagePort, parts: string[], complete: () => void) {
+export function sendDocumentText(port: MessagePort, parts: string[], complete: () => void, separateParts = false) {
   const encoder = new TextEncoder()
   let at = 0, index = 0, offset = 0
   port.onmessage = ({ data }) => {
@@ -24,8 +24,12 @@ export function sendDocumentText(port: MessagePort, parts: string[], complete: (
       const part = parts[index]
       const end = Math.min(part.length, offset + chunkUnits - text.length)
       text += part.slice(offset, end)
-      if (end === part.length) { index++; offset = 0 }
-      else offset = end
+      if (end === part.length) {
+        index++; offset = 0
+        // Decode inline images independently so adjacent Unicode text
+        // cannot widen their ASCII backing strings in the receiver.
+        if (separateParts) break
+      } else offset = end
     }
     // Transferring ownership avoids Chromium retaining large serialized
     // strings. UTF-8 would replace a lone surrogate (including half a
@@ -46,18 +50,22 @@ export function sendDocumentText(port: MessagePort, parts: string[], complete: (
 // A leading U+FEFF in any block is part of the original source.
 export function receiveDocumentText(
   port: MessagePort, description: DocumentText, complete: (parts: string[]) => void, fail: (error: Error, overBudget?: true) => void,
+  partition?: { lengths: number[]; validateBlock: (index: number, offset: number, text: string) => void },
 ) {
   const limit = documentCapacity().documentBytes
   const { length, fragments } = description
   if (!Number.isSafeInteger(length) || length > limit ||
       (fragments !== undefined && (!Array.isArray(fragments) || fragments.length < 2))) throw invalid()
-  const lengths = fragments ?? [length]
+  // A local partition keeps every unit. Wire fragments account for ASCII
+  // data omitted and delivered later in the raster table.
+  const lengths = partition?.lengths ?? fragments ?? [length]
   let total = 0
   for (const size of lengths) {
     if (!Number.isSafeInteger(size) || size <= 0) throw invalid()
     total += size
     if (total > length) throw invalid()
   }
+  if (partition && (fragments || total !== length)) throw invalid()
   if (total <= DIRECT_DOCUMENT_TEXT_UNITS || (fragments && total === length)) throw invalid()
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
   const parts: string[] = []
@@ -69,7 +77,7 @@ export function receiveDocumentText(
   port.onmessage = ({ data }) => {
     try {
       const block = data?.text
-      const expected = Math.min(chunkUnits, total - at)
+      const expected = Math.min(chunkUnits, partition ? lengths[parts.length] - part.length : total - at)
       let text: string, bytes: number
       try {
         if (data?.at !== at || Object.keys(data).length !== 2) throw invalid()
@@ -99,6 +107,7 @@ export function receiveDocumentText(
         fail(new Error(`DOCUMENT_RESOURCE_LIMIT: streamed document exceeds the ${limit}-byte allowance`), true)
         return
       }
+      partition?.validateBlock(parts.length, part.length, text)
       for (let offset = 0; offset < text.length;) {
         const end = Math.min(text.length, offset + lengths[parts.length] - part.length)
         part += text.slice(offset, end)

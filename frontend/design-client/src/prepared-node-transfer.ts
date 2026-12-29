@@ -1,3 +1,4 @@
+import { inlineImageReader, planInlineImages, type InlineImage } from './prepared-inline-images'
 import { DIRECT_DOCUMENT_TEXT_UNITS, receiveDocumentText, sendDocumentText, type DocumentText } from './document-text-transfer'
 import { documentCapacity, utf8Bytes } from './document-capacity'
 import { detachArrayBuffer, detachStandaloneBuffer } from './replace-root-document-id'
@@ -25,6 +26,7 @@ type Stream = {
   nodeCount: number; rasterCount?: number; port: MessagePort
   wire?: WireParts
   text?: DocumentText
+  inlineImages?: InlineImage[]
 }
 
 // This is also the upper bound for speculative canvas staging. Keep smaller
@@ -113,6 +115,7 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
   const rasterCount = keys.length
   const total = rasterCount + ids.length
   const rows = Math.min(maxRows, Math.max(32, Math.floor(targetBytes * ids.length / Math.max(1, validatedJson.length - assetBytes))))
+  let inlineRows: Map<string, DesignNode> | undefined
   let offset = 0, rasterAt = 0
   const sendRows = ({ data }: MessageEvent) => {
     const credited = rasterAt
@@ -151,6 +154,9 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
       }
     } else {
       const { block, count } = batch(nodes, ids, offset - rasterCount, rows, mediaBytes)
+      if (inlineRows) {
+        for (const id of Object.keys(block)) block[id] = inlineRows.get(id) ?? block[id]
+      }
       port1.postMessage({ offset, block })
       offset += count
     }
@@ -166,12 +172,15 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
     header.validatedJson = ''
     if (wire && validatedJson.length - assetBytes <= DIRECT_DOCUMENT_TEXT_UNITS) stream.wire = wire
     else {
-      const parts = wire?.parts ?? [validatedJson]
+      const inline = wire ? undefined : planInlineImages(validatedJson, nodes, ids, targetBytes)
+      inlineRows = inline?.rows
+      if (inline) stream.inlineImages = inline.slots
+      const parts = inline?.parts ?? wire?.parts ?? [validatedJson]
       stream.text = { length: validatedJson.length, fragments: wire?.parts.map(part => part.length) }
       sendDocumentText(port1, parts, () => {
         if (total) port1.onmessage = sendRows
         else port1.close()
-      })
+      }, !!inline)
     }
   }
   if (!stream.text) port1.onmessage = sendRows
@@ -220,6 +229,11 @@ export function receivePrepared(
     }
     remainingRasterBytes = wire.length - units
   } else if (!validatedJson || typeof validatedJson !== 'string') throw invalid()
+  let inline: ReturnType<typeof inlineImageReader> | undefined
+  if (stream.inlineImages !== undefined) {
+    if (!text || text.fragments !== undefined || text.length > documentCapacity().documentBytes) throw invalid()
+    inline = inlineImageReader(stream.inlineImages, text.length, nodeCount, targetBytes)
+  }
   let json = wire ? wire.parts[0] : validatedJson
   const nodes: DesignDocument['nodes'] = Object.create(null)
   const rasters: Record<string, string> = Object.create(null)
@@ -338,9 +352,10 @@ export function receivePrepared(
       }
       for (const id of keys) {
         if (Object.hasOwn(nodes, id) || block[id]?.id !== id) throw invalid()
+        inline?.restore(block[id], offset - rasterCount)
         nodes[id] = block[id]
+        offset++
       }
-      offset += keys.length
       if (reading) queued = { block }
       else void consume(block)
     } catch (error) {
@@ -357,13 +372,13 @@ export function receivePrepared(
   }
   if (text) {
     receiveDocumentText(port, text, parts => {
-      json = parts[0]
-      if (parts.length > 1) {
+      json = inline ? inline.assemble(parts) : parts[0]
+      if (!inline && parts.length > 1) {
         wire = { length: text.length, parts }
         remainingRasterBytes = text.length - parts.reduce((sum, part) => sum + part.length, 0)
       }
       startRows()
-    }, fail)
+    }, fail, inline)
   } else startRows()
   return close
 }
