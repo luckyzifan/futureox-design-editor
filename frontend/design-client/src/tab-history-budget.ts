@@ -3,14 +3,14 @@
  * documents (e.g. 85–252 MiB FIG/Sketch/FD) free their outgoing WASM Graph
  * immediately instead of pinning two full documents in 32-bit WASM memory. */
 import { utf8Bytes } from './document-capacity'
-import { documentNodeValues, immutableDocument, projectedNodeCount } from './immutable-document'
+import { immutableDocument } from './immutable-document'
+import { estimateRetainedDocumentBytes } from './retained-document-bytes'
 import type { DesignDocument } from './model'
 import { currentPreparedDocumentJson } from './prepared-document'
 
 export const TAB_HISTORY_MAX_ENTRIES = 8
 export const TAB_HISTORY_MAX_BYTES = 32 * 1024 * 1024
 
-const ESTIMATED_BYTES_PER_NODE = 1500
 const estimatedBytesCache = new WeakMap<DesignDocument, number>()
 
 export interface TabHistoryCoreLike {
@@ -34,39 +34,8 @@ export function estimateTabHistoryBytes(
   if (prepared !== undefined) return prepared.length > stopAbove ? prepared.length : utf8Bytes(prepared)
   const cached = estimatedBytesCache.get(doc)
   if (cached !== undefined) return cached
-  let total = projectedNodeCount(doc) * ESTIMATED_BYTES_PER_NODE
+  const total = estimateRetainedDocumentBytes(doc, 'history', stopAbove)
   if (total > stopAbove) return total
-  const rasterAssets = doc.designSystem?.rasterAssets
-  if (rasterAssets) {
-    for (const uri of Object.values(rasterAssets)) {
-      if (typeof uri === 'string') total += uri.length
-      if (total > stopAbove) return total
-    }
-  }
-  if (doc.fonts) {
-    for (const font of Object.values(doc.fonts)) {
-      if (typeof font?.data === 'string') total += font.data.length
-      if (total > stopAbove) return total
-    }
-  }
-  for (const layer of documentNodeValues(doc)) {
-    if (Array.isArray(layer.fills)) {
-      for (const fill of layer.fills) {
-        if (fill.kind === 'image' && typeof fill.image === 'string' && fill.image.startsWith('data:')) {
-          total += fill.image.length
-          if (total > stopAbove) return total
-        }
-      }
-    }
-    if (Array.isArray(layer.strokes)) {
-      for (const stroke of layer.strokes) {
-        if (stroke.paint?.kind === 'image' && typeof stroke.paint.image === 'string' && stroke.paint.image.startsWith('data:')) {
-          total += stroke.paint.image.length
-          if (total > stopAbove) return total
-        }
-      }
-    }
-  }
   // Early exits are only lower bounds for the current caller's limit.
   if (immutableDocument(doc)) estimatedBytesCache.set(doc, total)
   return total

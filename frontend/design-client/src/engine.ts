@@ -1165,9 +1165,11 @@ export class Editor {
     const cached = this.tabHistories.get(id)
     if (!cached) return
     this.tabHistories.delete(id)
-    if (this.state.doc.id !== id) cached.core.free()
+    if (cached.core !== this.historyCore) cached.core.free()
   }
-  reclaimInactiveTabHistories() { for (const cached of this.tabHistories.values()) if (cached.core !== this.historyCore) cached.core.free(); this.tabHistories.clear() }
+  reclaimInactiveTabHistories(returningId?: string) {
+    for (const id of this.tabHistories.keys()) if (id !== returningId) this.forgetDocumentHistory(id)
+  }
   private history(label: string, exemption?: FigmaDevMutationExemption): History {
     return { doc: this.state.doc, page: this.state.page, selection: [...this.state.selection],
       label, ...(exemption ? { exemption } : {}), pivot: cloneSelectionPivot(this.selectionPivot) }
@@ -2305,11 +2307,11 @@ export class Editor {
     this.preservedViewSession=(preserveView || saved || tabView)?this.sessionEpoch:-1
     this.initialFitSession=-1
     this.geometryJob?.cancel()
-    // Cache the leaving tab's graph history. A shared Editor serves every
-    // workspace tab, so clearing here made a tab switch permanently discard
-    // Undo/Redo. Only workspace tab adoption asks to restore it; file opens,
-    // reverts and recovery deliberately start a fresh history.
+    // The returning history is leaving the inactive budget. Take it out
+    // before parking the old tab so it cannot evict its own undo stack.
     const previousId = previous.doc.id
+    const cachedHistory = this.tabHistories.get(doc.id)
+    if (cachedHistory) this.tabHistories.delete(doc.id)
     let cachedCore: ReturnType<typeof createEditingHistory> | undefined
     if (previousId !== doc.id) {
       if (this.historyCore && (this.undoStack.length || this.redoStack.length)) {
@@ -2323,12 +2325,10 @@ export class Editor {
       this.historyCore.free()
       this.historyCore = null
     }
-    let cachedHistory = restoreHistory ? this.tabHistories.get(doc.id) : undefined
-    if (cachedHistory && !equalValue(cachedHistory.core.document, doc)) { this.tabHistories.delete(doc.id); cachedHistory.core.free(); cachedHistory = undefined }
-    if (cachedHistory) {
-      this.tabHistories.delete(doc.id); this.undoStack = cachedHistory.undo; this.redoStack = cachedHistory.redo; this.historyCore = cachedHistory.core
+    if (restoreHistory && cachedHistory && equalValue(cachedHistory.core.document, doc)) {
+      this.undoStack = cachedHistory.undo; this.redoStack = cachedHistory.redo; this.historyCore = cachedHistory.core
     } else {
-      if (!restoreHistory) { const stale = this.tabHistories.get(doc.id); if (stale) { this.tabHistories.delete(doc.id); if (stale.core !== this.historyCore) stale.core.free() } }
+      if (cachedHistory && cachedHistory.core !== this.historyCore) cachedHistory.core.free()
       if (this.historyCore && this.historyCore !== cachedCore) this.historyCore.free()
       this.undoStack = []; this.redoStack = []
       this.historyCore = null

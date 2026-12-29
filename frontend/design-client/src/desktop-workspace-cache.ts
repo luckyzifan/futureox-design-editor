@@ -1,6 +1,7 @@
 import type { WorkspaceDocument } from './desktop'
 import { utf8Bytes } from './document-capacity'
-import { immutableDocument, documentNodeValues, projectedNodeCount } from './immutable-document'
+import { immutableDocument } from './immutable-document'
+import { estimateRetainedDocumentBytes } from './retained-document-bytes'
 import type { DesignDocument } from './model'
 import { retainImmutableDocument, type retainPreparedDocument } from './prepared-document'
 import { hasMaterializedDocumentJson, retainDocumentText, type DocumentText } from './resident-document-encoder'
@@ -21,36 +22,8 @@ export function readOnlyWorkspaceBlob(blob: Blob, swapSource?: WorkspacePageText
 }
 
 export function immutableDocumentMemoryBytes(document: DesignDocument, utf8Limit?: number): number {
-  let bytes = Math.max(1024, projectedNodeCount(document) * 512)
-  // Image paints may contain only short fd-raster references.
-  const rasterAssets = document.designSystem?.rasterAssets
-  if (rasterAssets) {
-    for (const uri of Object.values(rasterAssets)) {
-      if (typeof uri === 'string') bytes += uri.length
-    }
-  }
-  if (document.fonts) {
-    for (const font of Object.values(document.fonts)) {
-      if (typeof font?.data === 'string') bytes += font.data.length
-    }
-  }
-  const addPaints = (paints: readonly { image?: unknown }[] | undefined) => {
-    if (!Array.isArray(paints)) return
-    for (const paint of paints) {
-      if (typeof paint?.image === 'string') bytes += paint.image.length
-    }
-  }
-  for (const node of documentNodeValues(document)) {
-    addPaints((node as { fills?: readonly { image?: unknown }[] }).fills)
-    const strokes = (node as { strokes?: readonly { paint?: { image?: unknown } }[] }).strokes
-    if (Array.isArray(strokes)) {
-      for (const stroke of strokes) {
-        if (typeof stroke?.paint?.image === 'string') bytes += stroke.paint.image.length
-      }
-    }
-  }
-  if (utf8Limit !== undefined && utf8Limit > 0) return Math.min(bytes, utf8Limit)
-  return bytes
+  const limit = utf8Limit !== undefined && utf8Limit > 0 ? utf8Limit : Infinity
+  return Math.min(limit, estimateRetainedDocumentBytes(document, 'workspace', limit))
 }
 
 export function compactWorkspaceSize(text: DocumentText, plainBytes: number): number | undefined {

@@ -607,7 +607,7 @@ export class DesktopSession {
           documentJson = await materializeDocumentJson(await confirmed.snapshot.read())
           if (this.tabRequest !== request || !this.authorized(approved)) return false
           ;[document, diskPreview] = await Promise.all([
-            this.parse(documentJson),
+            this.parse(documentJson, result),
             this.workspacePreviews.get(result.id)?.revision === result.revision ? undefined : readDesktopWorkspacePreview(result),
           ])
           this.assertWorkspace(document, result, request.id)
@@ -634,7 +634,7 @@ export class DesktopSession {
       }
       if (!document) {
         ;[document, diskPreview] = await Promise.all([
-          this.parse(documentJson ?? ''),
+          this.parse(documentJson ?? '', result),
           this.workspacePreviews.get(result.id)?.revision === result.revision ? undefined : readDesktopWorkspacePreview(result),
         ])
         this.assertWorkspace(document, result, request.id)
@@ -1053,8 +1053,8 @@ export class DesktopSession {
         ? (cached.prepared?.validatedJson ?? '')
         : await materializeDocumentJson(await cached.snapshot.read())
       if (this.tabRequest !== request || !this.authorized(approved)) return false
-      prepared = restored ?? await this.parse(documentJson)
       opened = { id, name: cached.name, revision: cached.revision, hash: cached.hash, updatedAt: cached.updatedAt, deleted: false, documentJson }
+      prepared = restored ?? await this.parse(documentJson, opened)
       this.assertWorkspace(prepared, opened, id)
     } catch (error) {
       if (this.tabRequest !== request || !this.authorized(approved)) return false
@@ -1260,8 +1260,8 @@ export class DesktopSession {
     return true
   }
   /** Release inactive tab WASM histories and full saved-source baselines. */
-  private releaseInactiveTabMemory() {
-    this.editor.reclaimInactiveTabHistories?.()
+  private releaseInactiveTabMemory(returningId?: string) {
+    this.editor.reclaimInactiveTabHistories?.(returningId)
     for (const id of [...this.sourceSavedText.keys()])
       if (id !== this.currentDocument.id) this.sourceSavedText.delete(id)
   }
@@ -2158,15 +2158,16 @@ export class DesktopSession {
     return task
   }
 
-  private async parse(input: unknown) {
+  private async parse(input: unknown, returning?: WorkspaceDocument) {
     const json = nativeDesignJson(input)
-    if (json.length >= LARGE_DOCUMENT_RECLAIM_BYTES) { this.workspacePager.clear(); this.workspacePreviews.clear(); this.visitPreview = undefined; this.releaseInactiveTabMemory(); this.residentEncoder?.releaseRetainedText(); reclaimRendererIdleMemory() }
-    // Desktop Home publishes module readiness without eagerly fetching the
-    // bundled layout font. Every document admission/layout awaits the shared
-    // gate here, including the first workspace/recovery document opened by
-    // start(), before selecting the prepared-document worker runtime. The
-    // installed bundled runtime only exists after that commit, so synchronous
-    // worker-driven tests with an already-installed runtime reject no frame.
+    if (json.length >= LARGE_DOCUMENT_RECLAIM_BYTES) {
+      // Keep only the requested tab's known revision until Editor.load checks exact content.
+      const keep = returning && returning.id === this.tabRequest?.id && this.workspaceHeads.get(returning.id) === returning.revision
+      this.workspacePager.clear(); this.workspacePreviews.clear(); this.visitPreview = undefined
+      this.releaseInactiveTabMemory(keep ? returning.id : undefined)
+      this.residentEncoder?.releaseRetainedText(); reclaimRendererIdleMemory()
+    }
+    // Home loads the bundled layout font lazily. Await it before selecting the worker runtime.
     if (!kernelLayoutReady()) await ensureKernelLayoutEngine()
     const preparationRuntime = documentPreparationRuntime()
     const codec = Object.getOwnPropertyDescriptor(this.bridge, 'documentCodec')?.value as DesktopBridge['documentCodec']

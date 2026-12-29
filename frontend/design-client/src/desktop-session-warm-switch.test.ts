@@ -1,5 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { Editor } from './engine'
+import { LARGE_DOCUMENT_RECLAIM_BYTES } from './renderer-memory-reclaim'
 import { blank, node, type DesignDocument } from './model'
 import type { DesktopBridge, DesktopResult, WorkspaceBridge, WorkspaceDocument, WorkspaceOpened } from './desktop'
 import { DesktopSession } from './desktop-session'
@@ -150,4 +151,48 @@ test('editing via commitDelta keeps warm immutable snapshot so A -> B -> A hits 
   editor.change('Rename Again', draft => { draft.name = 'Project Alpha Third' })
   expect(await session.save()).toBe(true)
   expect(ws.commitDelta).toHaveBeenCalledTimes(2)
+})
+
+test.each(['unchanged', 'changed', 'pressure'])('#8067 returning through a large SQLite read respects %s history', async mode => {
+  const first = blank('First')
+  const second = blank('Second')
+  const row = (doc: DesignDocument, hash: string): WorkspaceOpened => ({
+    id: doc.id, name: doc.name, hash, revision: 1, updatedAt: 1, deleted: false,
+    documentJson: JSON.stringify(prepareDocument(doc).snapshot()),
+  })
+  // Both full reads cross the pre-parse reclaim threshold. The second
+  // document displaces the first from the workspace pager before it parks.
+  const large = (json: string) => json.padEnd(LARGE_DOCUMENT_RECLAIM_BYTES + 1, ' ')
+  const next = row(second, HASH_B1)
+  next.documentJson = large(next.documentJson)
+  const docs = new Map([[first.id, row(first, HASH_A1)], [second.id, next]])
+  const ws = makeWorkspaceBridge(docs)
+  const editor = new Editor(blank())
+  const bridge = { version: 1, workspace: ws.workspace, setDirty: async () => undefined, clearRecovery: async () => ok,
+    writeRecovery: async () => ok } as unknown as DesktopBridge
+  const session = new DesktopSession(bridge, editor, async () => 'save')
+  try {
+    expect(await session.openWorkspaceAndWait(first.id)).toBe(true)
+    editor.change('Rename', draft => { draft.name = 'Edited' })
+    expect(await session.save()).toBe(true)
+    expect(await session.openWorkspaceAndWait(second.id)).toBe(true)
+    const saved = docs.get(first.id)!
+    if (mode === 'changed') {
+      saved.revision++
+      saved.name = 'Other edit'
+      saved.documentJson = JSON.stringify({ ...JSON.parse(saved.documentJson), name: saved.name })
+    }
+    if (mode === 'pressure') session.reclaimInactiveMemory()
+    saved.documentJson = large(saved.documentJson)
+    expect(await session.openWorkspaceAndWait(first.id)).toBe(true)
+    expect(ws.open).toHaveBeenCalledTimes(3)
+    expect(editor.state.doc.name).toBe(saved.name)
+    expect(editor.canUndo).toBe(mode === 'unchanged')
+    if (mode === 'unchanged') {
+      editor.undo()
+      expect(editor.state.doc.name).toBe('First')
+      editor.redo()
+      expect(editor.state.doc.name).toBe('Edited')
+    }
+  } finally { session.dispose(); editor.dispose() }
 })
