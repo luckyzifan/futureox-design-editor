@@ -41,7 +41,10 @@ self.onmessage = async event => {
       const { port, length } = request.sourceStream
       try {
         source = await new Promise<string>((resolve, reject) =>
-          receiveDocumentText(port, { length }, ([text]) => resolve(text), reject))
+          receiveDocumentText(port, { length }, ([text]) => resolve(text), (error, overBudget) => {
+            rawSizeFailure = overBudget === true
+            reject(error)
+          }))
       } finally { port.close() }
     }
     try { assertDocumentJson(source) } catch (error) { rawSizeFailure = true; throw error }

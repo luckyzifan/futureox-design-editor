@@ -1,4 +1,5 @@
-import { documentCapacity } from './document-capacity'
+import { documentCapacity, utf8Bytes } from './document-capacity'
+import { detachStandaloneBuffer } from './replace-root-document-id'
 
 // Below this many UTF-16 code units the existing direct clone can still
 // stage the canvas. Above it, allow one bounded block per receiver credit.
@@ -44,7 +45,7 @@ export function sendDocumentText(port: MessagePort, parts: string[], complete: (
 // Validate transport bounds before decoding, then exact code-unit counts.
 // A leading U+FEFF in any block is part of the original source.
 export function receiveDocumentText(
-  port: MessagePort, description: DocumentText, complete: (parts: string[]) => void, fail: (error: Error) => void,
+  port: MessagePort, description: DocumentText, complete: (parts: string[]) => void, fail: (error: Error, overBudget?: true) => void,
 ) {
   const limit = documentCapacity().documentBytes
   const { length, fragments } = description
@@ -60,20 +61,44 @@ export function receiveDocumentText(
   if (total <= DIRECT_DOCUMENT_TEXT_UNITS || (fragments && total === length)) throw invalid()
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
   const parts: string[] = []
+  // Count at least one byte for each outstanding UTF-16 unit, including
+  // any elided ASCII raster data. Charge only the extra bytes as they arrive.
+  let minimumBytes = length, previousHigh = false
   let at = 0, part = ''
   port.onmessageerror = () => fail(invalid())
   port.onmessage = ({ data }) => {
     try {
-      if (data?.at !== at || Object.keys(data).length !== 2) throw invalid()
+      const block = data?.text
       const expected = Math.min(chunkUnits, total - at)
-      const block = data.text
-      let text: string
-      if (block instanceof Uint8Array) {
-        if (block.byteLength < expected || block.byteLength > 3 * expected) throw invalid()
-        try { text = decoder.decode(block) } catch { throw invalid() }
-      } else if (typeof block === 'string') text = block
-      else throw invalid()
-      if (text.length !== expected) throw invalid()
+      let text: string, bytes: number
+      try {
+        if (data?.at !== at || Object.keys(data).length !== 2) throw invalid()
+        if (block instanceof Uint8Array) {
+          bytes = block.byteLength
+          if (!(block.buffer instanceof ArrayBuffer) || block.buffer.byteLength !== bytes ||
+              bytes < expected || bytes > 3 * expected) throw invalid()
+          try { text = decoder.decode(block) } catch { throw invalid() }
+          if (text.length !== expected) throw invalid()
+        } else if (typeof block === 'string' && block.length === expected) {
+          text = block
+          bytes = utf8Bytes(block)
+        } else throw invalid()
+      } finally {
+        // The decoder is synchronous. Retire the private transfer before
+        // granting another credit or delivering an error to the caller.
+        if (block instanceof Uint8Array) detachStandaloneBuffer(block)
+      }
+      // A pair split across two string blocks costs four UTF-8 bytes,
+      // while each isolated half was counted as a three-byte replacement.
+      const first = text.charCodeAt(0), last = text.charCodeAt(text.length - 1)
+      if (previousHigh && first >= 0xdc00 && first <= 0xdfff) bytes -= 2
+      previousHigh = last >= 0xd800 && last <= 0xdbff
+      minimumBytes += bytes - expected
+      if (minimumBytes > limit) {
+        port.onmessage = port.onmessageerror = null
+        fail(new Error(`DOCUMENT_RESOURCE_LIMIT: streamed document exceeds the ${limit}-byte allowance`), true)
+        return
+      }
       for (let offset = 0; offset < text.length;) {
         const end = Math.min(text.length, offset + lengths[parts.length] - part.length)
         part += text.slice(offset, end)
