@@ -9,7 +9,10 @@ const marker = prefix + 'data:image/'
 // The full JSON already crosses the port in bounded blocks. For compact
 // spellings, send a paint's data only there, never a second time in a row.
 // Search forward only. Escaped or reordered values can keep the normal clone.
-export function planInlineImages(json: string, nodes: DesignDocument['nodes'], ids: string[], threshold: number) {
+export function planInlineImages(source: string[], nodes: DesignDocument['nodes'], ids: string[], threshold: number) {
+  // All node paints are outside designSystem.rasterAssets, so they
+  // occupy one retained fragment. Pick it only on an exact URI match.
+  let fragment = 0, json = source[0]
   const slots: InlineImage[] = []
   const rows = new Map<string, DesignNode>()
   const parts: string[] = []
@@ -23,7 +26,12 @@ export function planInlineImages(json: string, nodes: DesignDocument['nodes'], i
           !isEmbeddedRasterUri(image)) return
       while (cursor < json.length) {
         const key = json.indexOf(marker, cursor)
-        if (key < 0) { cursor = json.length; return }
+        if (key < 0) {
+          if (slots.length || fragment + 1 === source.length) { cursor = json.length; return }
+          json = source[++fragment]
+          cursor = 0
+          continue
+        }
         const start = key + prefix.length
         const end = json.indexOf('"', start)
         if (end < 0) { cursor = json.length; return }
@@ -51,14 +59,18 @@ export function planInlineImages(json: string, nodes: DesignDocument['nodes'], i
   const last = slots.at(-1)
   if (!last) return
   parts.push(json.slice(last.start + last.length))
-  return { slots, rows, parts }
+  const isolated = { start: fragment, end: fragment + parts.length }
+  if (source.length === 1) return { slots, rows, parts, isolated }
+  const pieces = source.slice()
+  pieces.splice(fragment, 1, ...parts)
+  return { slots, rows, parts: pieces, isolated }
 }
 
 const invalid = () => new Error('文档准备分批图片无效')
 
 // Partition the decoded text as it arrives. Slicing a finished multi-byte
 // document would flatten it and retain the entire string behind each image.
-export function inlineImageReader(slots: InlineImage[], length: number, count: number, threshold: number) {
+export function inlineImageReader(slots: InlineImage[], length: number, count: number, threshold: number, fragment: number) {
   if (!Number.isSafeInteger(length) || !Array.isArray(slots) || !slots.length || slots.length > length / threshold) throw invalid()
   const lengths: number[] = []
   let end = 0
@@ -79,7 +91,7 @@ export function inlineImageReader(slots: InlineImage[], length: number, count: n
   const images: string[] = []
   let next = 0, tail = ''
   return {
-    lengths,
+    fragment, lengths,
     // Validate before granting the next credit. Running a regex or indexing
     // the finished parts here would flatten multi-megabyte ropes in V8.
     validateBlock(index: number, offset: number, text: string) {
@@ -94,13 +106,13 @@ export function inlineImageReader(slots: InlineImage[], length: number, count: n
       if (offset + text.length === lengths[index] && tail !== prefix) throw invalid()
     },
     assemble(parts: string[]) {
-      let json = parts[0]
-      for (let i = 1; i < parts.length; i += 2) {
+      let json = parts[fragment]
+      for (let i = fragment + 1; i < fragment + lengths.length; i += 2) {
         const image = parts[i]
         images.push(image)
         json += image + parts[i + 1]
       }
-      return json
+      parts.splice(fragment, lengths.length, json)
     },
     restore(node: DesignNode, ordinal: number) {
       while (next < slots.length && slots[next].row === ordinal) {

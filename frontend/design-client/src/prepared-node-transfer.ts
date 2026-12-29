@@ -27,6 +27,7 @@ type Stream = {
   wire?: WireParts
   text?: DocumentText
   inlineImages?: InlineImage[]
+  inlineFragment?: number
 }
 
 // This is also the upper bound for speculative canvas staging. Keep smaller
@@ -172,15 +173,16 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
     header.validatedJson = ''
     if (wire && validatedJson.length - assetBytes <= DIRECT_DOCUMENT_TEXT_UNITS) stream.wire = wire
     else {
-      const inline = wire ? undefined : planInlineImages(validatedJson, nodes, ids, targetBytes)
+      const source = wire?.parts ?? [validatedJson]
+      const inline = planInlineImages(source, nodes, ids, targetBytes)
       inlineRows = inline?.rows
       if (inline) stream.inlineImages = inline.slots
-      const parts = inline?.parts ?? wire?.parts ?? [validatedJson]
+      if (inline && wire) stream.inlineFragment = inline.isolated.start
       stream.text = { length: validatedJson.length, fragments: wire?.parts.map(part => part.length) }
-      sendDocumentText(port1, parts, () => {
+      sendDocumentText(port1, inline?.parts ?? source, () => {
         if (total) port1.onmessage = sendRows
         else port1.close()
-      }, !!inline)
+      }, inline?.isolated)
     }
   }
   if (!stream.text) port1.onmessage = sendRows
@@ -231,9 +233,17 @@ export function receivePrepared(
   } else if (!validatedJson || typeof validatedJson !== 'string') throw invalid()
   let inline: ReturnType<typeof inlineImageReader> | undefined
   if (stream.inlineImages !== undefined) {
-    if (!text || text.fragments !== undefined || text.length > documentCapacity().documentBytes) throw invalid()
-    inline = inlineImageReader(stream.inlineImages, text.length, nodeCount, targetBytes)
-  }
+    if (!text || text.length > documentCapacity().documentBytes) throw invalid()
+    const fragment = stream.inlineFragment
+    let length = text.length
+    if (text.fragments !== undefined) {
+      if (!Array.isArray(text.fragments) || fragment === undefined || !Number.isSafeInteger(fragment) ||
+          fragment < 0 || fragment >= text.fragments.length) throw invalid()
+      length = text.fragments[fragment]
+      if (length > text.length) throw invalid()
+    } else if (fragment !== undefined) throw invalid()
+    inline = inlineImageReader(stream.inlineImages, length, nodeCount, targetBytes, fragment ?? 0)
+  } else if (stream.inlineFragment !== undefined) throw invalid()
   let json = wire ? wire.parts[0] : validatedJson
   const nodes: DesignDocument['nodes'] = Object.create(null)
   const rasters: Record<string, string> = Object.create(null)
@@ -372,8 +382,9 @@ export function receivePrepared(
   }
   if (text) {
     receiveDocumentText(port, text, parts => {
-      json = inline ? inline.assemble(parts) : parts[0]
-      if (!inline && parts.length > 1) {
+      inline?.assemble(parts)
+      json = parts[0]
+      if (parts.length > 1) {
         wire = { length: text.length, parts }
         remainingRasterBytes = text.length - parts.reduce((sum, part) => sum + part.length, 0)
       }

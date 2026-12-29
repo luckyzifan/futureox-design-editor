@@ -10,7 +10,9 @@ const invalid = () => new Error('文档准备分批文本无效')
 
 // A wire with shared raster URIs omitted may have many tiny fragments.
 // Pack across boundaries without first joining a document-sized string.
-export function sendDocumentText(port: MessagePort, parts: string[], complete: () => void, separateParts = false) {
+export function sendDocumentText(
+  port: MessagePort, parts: string[], complete: () => void, isolated?: { start: number; end: number },
+) {
   const encoder = new TextEncoder()
   let at = 0, index = 0, offset = 0
   port.onmessage = ({ data }) => {
@@ -28,7 +30,7 @@ export function sendDocumentText(port: MessagePort, parts: string[], complete: (
         index++; offset = 0
         // Decode inline images independently so adjacent Unicode text
         // cannot widen their ASCII backing strings in the receiver.
-        if (separateParts) break
+        if (isolated && index >= isolated.start && index <= isolated.end) break
       } else offset = end
     }
     // Transferring ownership avoids Chromium retaining large serialized
@@ -50,7 +52,7 @@ export function sendDocumentText(port: MessagePort, parts: string[], complete: (
 // A leading U+FEFF in any block is part of the original source.
 export function receiveDocumentText(
   port: MessagePort, description: DocumentText, complete: (parts: string[]) => void, fail: (error: Error, overBudget?: true) => void,
-  partition?: { lengths: number[]; validateBlock: (index: number, offset: number, text: string) => void },
+  partition?: { fragment: number; lengths: number[]; validateBlock: (index: number, offset: number, text: string) => void },
 ) {
   const limit = documentCapacity().documentBytes
   const { length, fragments } = description
@@ -58,15 +60,27 @@ export function receiveDocumentText(
       (fragments !== undefined && (!Array.isArray(fragments) || fragments.length < 2))) throw invalid()
   // A local partition keeps every unit. Wire fragments account for ASCII
   // data omitted and delivered later in the raster table.
-  const lengths = partition?.lengths ?? fragments ?? [length]
+  let lengths = fragments ?? [length]
   let total = 0
   for (const size of lengths) {
     if (!Number.isSafeInteger(size) || size <= 0) throw invalid()
     total += size
     if (total > length) throw invalid()
   }
-  if (partition && (fragments || total !== length)) throw invalid()
   if (total <= DIRECT_DOCUMENT_TEXT_UNITS || (fragments && total === length)) throw invalid()
+  // Only the fragment containing the node table needs isolated image
+  // blocks. Pack the other gaps between elided raster values as usual.
+  let start = 0, end = 0
+  if (partition) {
+    const { fragment, lengths: inner } = partition
+    if (!Number.isSafeInteger(fragment) || fragment < 0 || fragment >= lengths.length ||
+        inner.some(n => !Number.isSafeInteger(n) || n <= 0) ||
+        inner.reduce((sum, n) => sum + n, 0) !== lengths[fragment]) throw invalid()
+    for (let i = 0; i < fragment; i++) start += lengths[i]
+    end = start + lengths[fragment]
+    lengths = lengths.slice()
+    lengths.splice(fragment, 1, ...inner)
+  }
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
   const parts: string[] = []
   // Count at least one byte for each outstanding UTF-16 unit, including
@@ -77,7 +91,9 @@ export function receiveDocumentText(
   port.onmessage = ({ data }) => {
     try {
       const block = data?.text
-      const expected = Math.min(chunkUnits, partition ? lengths[parts.length] - part.length : total - at)
+      const local = at >= start && at < end ? partition : undefined
+      const remaining = local ? lengths[parts.length] - part.length : (at < start ? start : total) - at
+      const expected = Math.min(chunkUnits, remaining)
       let text: string, bytes: number
       try {
         if (data?.at !== at || Object.keys(data).length !== 2) throw invalid()
@@ -107,7 +123,7 @@ export function receiveDocumentText(
         fail(new Error(`DOCUMENT_RESOURCE_LIMIT: streamed document exceeds the ${limit}-byte allowance`), true)
         return
       }
-      partition?.validateBlock(parts.length, part.length, text)
+      local?.validateBlock(parts.length - local.fragment, part.length, text)
       for (let offset = 0; offset < text.length;) {
         const end = Math.min(text.length, offset + lengths[parts.length] - part.length)
         part += text.slice(offset, end)
