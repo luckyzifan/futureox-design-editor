@@ -1,5 +1,6 @@
 import { DIRECT_DOCUMENT_TEXT_UNITS, receiveDocumentText, sendDocumentText, type DocumentText } from './document-text-transfer'
-import { documentCapacity } from './document-capacity'
+import { documentCapacity, utf8Bytes } from './document-capacity'
+import { detachArrayBuffer, detachStandaloneBuffer } from './replace-root-document-id'
 import type { DesignDocument, DesignNode, Paint } from './model'
 import { isEmbeddedRasterUri } from './embedded-raster'
 import { freezeTrustedJsonDocumentInTasks, immutableDocument } from './immutable-document'
@@ -131,6 +132,7 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
         // Reuse the buffer returned with each credit. Only a short tail
         // needs a different allocation, so it never carries stale bytes.
         const size = end - rasterAt
+        if (rasterAt && size < targetBytes) detachArrayBuffer(data.buffer)
         const bytes = rasterAt && size === targetBytes ? new Uint8Array(data.buffer) : new Uint8Array(size)
         const { read, written } = rasterEncoder.encodeInto(uri.slice(rasterAt, end), bytes)
         if (read !== size || written !== size) {
@@ -193,13 +195,30 @@ export function receivePrepared(
   if (!Number.isSafeInteger(rasterCount) || rasterCount < 0 || !Number.isSafeInteger(total) || (!total && !text) ||
       (stream.rasterCount === undefined && nodeCount <= maxRows) ||
       (rasterCount && (!assets || typeof assets !== 'object' || Array.isArray(assets) || Object.keys(assets).length))) throw invalid()
+  let remainingRasterBytes = rasterCount ? documentCapacity().documentBytes : 0
   if (text !== undefined) {
     if (wire !== undefined || validatedJson !== '' || !text ||
         (text.fragments !== undefined && text.fragments?.length !== rasterCount + 1)) throw invalid()
   } else if (wire !== undefined) {
     if (validatedJson !== '' || !rasterCount || !wire || !Number.isSafeInteger(wire.length) ||
         wire.length <= SPECULATIVE_STAGE_CANVAS_MAX_BYTES || !Array.isArray(wire.parts) ||
-        wire.parts.length !== rasterCount + 1 || typeof wire.parts[0] !== 'string') throw invalid()
+        wire.parts.length !== rasterCount + 1 || wire.length > remainingRasterBytes) throw invalid()
+    let units = 0
+    for (const part of wire.parts) {
+      if (typeof part !== 'string') throw invalid()
+      units += part.length
+      if (units > DIRECT_DOCUMENT_TEXT_UNITS) throw invalid()
+    }
+    // Each omitted URI is ASCII. Only scan the retained text when three
+    // bytes per UTF-16 unit could exceed the host's document allowance.
+    if (wire.length + 2 * units > remainingRasterBytes) {
+      let bytes = wire.length - units
+      for (const part of wire.parts) {
+        bytes += utf8Bytes(part)
+        if (bytes > remainingRasterBytes) throw invalid()
+      }
+    }
+    remainingRasterBytes = wire.length - units
   } else if (!validatedJson || typeof validatedJson !== 'string') throw invalid()
   let json = wire ? wire.parts[0] : validatedJson
   const nodes: DesignDocument['nodes'] = Object.create(null)
@@ -207,7 +226,6 @@ export function receivePrepared(
   let offset = 0, closed = false, reading = false
   const previous = rasterCount ? previousRasters() : undefined
   let partial: { key: string; length: number; at: number; uri: string } | undefined
-  let remainingRasterBytes = rasterCount ? documentCapacity().documentBytes : 0
   const close = () => {
     closed = true
     partial = undefined
@@ -277,6 +295,7 @@ export function receivePrepared(
         // must match only the payload alphabet of EMBEDDED_RASTER_URI.
         const next = at + piece.length
         if (next < length) port.postMessage({ offset, at: next, buffer: bytes.buffer }, [bytes.buffer])
+        else detachStandaloneBuffer(bytes)
         if (at ? !/^[A-Za-z0-9+/=]+$/.test(piece) : !isEmbeddedRasterUri(piece)) throw invalid()
         // A matching key alone proves nothing. Validate every incoming slice
         // above, and only reuse bytes already matched at the exact offset.
@@ -325,6 +344,8 @@ export function receivePrepared(
       if (reading) queued = { block }
       else void consume(block)
     } catch (error) {
+      const bytes = data?.rasterChunk?.bytes
+      if (bytes instanceof Uint8Array) detachStandaloneBuffer(bytes)
       fail(error instanceof Error ? error : invalid())
     }
   }
@@ -337,7 +358,10 @@ export function receivePrepared(
   if (text) {
     receiveDocumentText(port, text, parts => {
       json = parts[0]
-      if (parts.length > 1) wire = { length: text.length, parts }
+      if (parts.length > 1) {
+        wire = { length: text.length, parts }
+        remainingRasterBytes = text.length - parts.reduce((sum, part) => sum + part.length, 0)
+      }
       startRows()
     }, fail)
   } else startRows()
