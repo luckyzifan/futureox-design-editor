@@ -1,3 +1,4 @@
+import { DIRECT_DOCUMENT_TEXT_UNITS, receiveDocumentText, sendDocumentText, type DocumentText } from './document-text-transfer'
 import type { DesignDocument, DesignNode, Paint } from './model'
 import { isEmbeddedRasterUri } from './embedded-raster'
 import { freezeTrustedJsonDocumentInTasks } from './immutable-document'
@@ -7,11 +8,15 @@ const maxRows = 1024
 const targetBytes = 320 * 1024
 type Prepared = { document: DesignDocument; validatedJson: string }
 type WireParts = { parts: string[]; length: number }
-type Stream = { nodeCount: number; rasterCount?: number; port: MessagePort; wire?: WireParts }
+type Stream = {
+  nodeCount: number; rasterCount?: number; port: MessagePort
+  wire?: WireParts
+  text?: DocumentText
+}
 
 // This is also the upper bound for speculative canvas staging. Keep smaller
 // wires intact so the first canvas can still start before all rows arrive.
-export const SPECULATIVE_STAGE_CANVAS_MAX_BYTES = 32 * 1024 * 1024
+export const SPECULATIVE_STAGE_CANVAS_MAX_BYTES = DIRECT_DOCUMENT_TEXT_UNITS
 
 // Preserve the actual validated text, including whitespace, number spelling
 // and extension fields. Elide only exact, unescaped matches in table order.
@@ -78,7 +83,7 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
   const keys = Object.keys(assets)
   let assetBytes = 0
   for (const key of keys) assetBytes += assets[key].length
-  if (ids.length <= maxRows && assetBytes <= targetBytes) {
+  if (validatedJson.length <= DIRECT_DOCUMENT_TEXT_UNITS && ids.length <= maxRows && assetBytes <= targetBytes) {
     let bytes = assetBytes
     if (validatedJson.length > targetBytes) {
       for (const id of ids) {
@@ -96,7 +101,7 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
   const total = rasterCount + ids.length
   const rows = Math.min(maxRows, Math.max(32, Math.floor(targetBytes * ids.length / Math.max(1, validatedJson.length - assetBytes))))
   let offset = 0
-  port1.onmessage = ({ data }) => {
+  const sendRows = ({ data }: MessageEvent) => {
     if (data !== offset || offset >= total) {
       port1.postMessage(null)
       port1.close()
@@ -116,14 +121,22 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
   const header = { ...result, document: { ...document, nodes: {} } }
   if (rasterCount && designSystem) header.document.designSystem = { ...designSystem, rasterAssets: {} }
   const stream: Stream = { nodeCount: ids.length, rasterCount, port: port2 }
-  if (assetBytes >= 8 * 1024 * 1024 && validatedJson.length > SPECULATIVE_STAGE_CANVAS_MAX_BYTES) {
-    const wire = splitWire(validatedJson, assets, keys)
-    if (wire) {
-      // Empty only inside the private transport header, never a usable wire.
-      stream.wire = wire
-      header.validatedJson = ''
+  if (validatedJson.length > DIRECT_DOCUMENT_TEXT_UNITS) {
+    // Keep the raster elision even if the remaining vector/text wire is
+    // itself too large to clone. No unvalidated header can be staged.
+    const wire = assetBytes >= 8 * 1024 * 1024 ? splitWire(validatedJson, assets, keys) : undefined
+    header.validatedJson = ''
+    if (wire && validatedJson.length - assetBytes <= DIRECT_DOCUMENT_TEXT_UNITS) stream.wire = wire
+    else {
+      const parts = wire?.parts ?? [validatedJson]
+      stream.text = { length: validatedJson.length, fragments: wire?.parts.map(part => part.length) }
+      sendDocumentText(port1, parts, () => {
+        if (total) port1.onmessage = sendRows
+        else port1.close()
+      })
     }
   }
+  if (!stream.text) port1.onmessage = sendRows
   self.postMessage({ kind: 'prepared-rows', header: wrap(header), stream }, { transfer: [port2] })
 }
 
@@ -137,13 +150,17 @@ export function receivePrepared(
   if (!stream || !(stream.port instanceof MessagePort) || !Number.isSafeInteger(stream.nodeCount) ||
       stream.nodeCount < 0 || !document.nodes || Array.isArray(document.nodes) ||
       typeof document.nodes !== 'object' || Object.keys(document.nodes).length) throw invalid()
-  const { port, nodeCount, rasterCount = 0, wire } = stream
+  const { port, nodeCount, rasterCount = 0, text } = stream
+  let wire = stream.wire
   const total = rasterCount + nodeCount
   const assets = document.designSystem?.rasterAssets
-  if (!Number.isSafeInteger(rasterCount) || rasterCount < 0 || !Number.isSafeInteger(total) || total < 1 ||
+  if (!Number.isSafeInteger(rasterCount) || rasterCount < 0 || !Number.isSafeInteger(total) || (!total && !text) ||
       (stream.rasterCount === undefined && nodeCount <= maxRows) ||
       (rasterCount && (!assets || typeof assets !== 'object' || Array.isArray(assets) || Object.keys(assets).length))) throw invalid()
-  if (wire !== undefined) {
+  if (text !== undefined) {
+    if (wire !== undefined || validatedJson !== '' || !text ||
+        (text.fragments !== undefined && text.fragments?.length !== rasterCount + 1)) throw invalid()
+  } else if (wire !== undefined) {
     if (validatedJson !== '' || !rasterCount || !wire || !Number.isSafeInteger(wire.length) ||
         wire.length <= SPECULATIVE_STAGE_CANVAS_MAX_BYTES || !Array.isArray(wire.parts) ||
         wire.parts.length !== rasterCount + 1 || typeof wire.parts[0] !== 'string') throw invalid()
@@ -172,7 +189,7 @@ export function receivePrepared(
       if (!document.designSystem) throw invalid()
       document.designSystem.rasterAssets = Object.setPrototypeOf(rasters, Object.prototype)
     }
-    if (wire) prepared.validatedJson = json
+    if (wire || text) prepared.validatedJson = json
     document.nodes = Object.setPrototypeOf(nodes, Object.prototype)
     close()
     complete()
@@ -195,11 +212,10 @@ export function receivePrepared(
       }
     } catch (error) { fail(error instanceof Error ? error : invalid()) }
   }
-  port.onmessageerror = () => fail(invalid())
-  port.onmessage = ({ data }) => {
+  const receiveRows = ({ data }: MessageEvent) => {
     if (closed) return
     try {
-      if (queued || data?.offset !== offset) throw invalid()
+      if (queued || data?.offset !== offset || Object.hasOwn(data, 'text')) throw invalid()
       const images = offset < rasterCount
       const block = images ? data.rasters : data.block
       if (!block || typeof block !== 'object' || Array.isArray(block) ||
@@ -234,6 +250,18 @@ export function receivePrepared(
       fail(error instanceof Error ? error : invalid())
     }
   }
-  port.postMessage(0)
+  const startRows = () => {
+    if (!total) { publish(); return }
+    port.onmessageerror = () => fail(invalid())
+    port.onmessage = receiveRows
+    port.postMessage(0)
+  }
+  if (text) {
+    receiveDocumentText(port, text, parts => {
+      json = parts[0]
+      if (parts.length > 1) wire = { length: text.length, parts }
+      startRows()
+    }, fail)
+  } else startRows()
   return close
 }

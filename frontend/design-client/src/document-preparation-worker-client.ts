@@ -1,3 +1,4 @@
+import { DIRECT_DOCUMENT_TEXT_UNITS, sendDocumentText } from './document-text-transfer'
 import { documentCapacity } from './document-capacity'
 import { receivePrepared } from './prepared-node-transfer'
 import type { DesignDocument } from './model'
@@ -10,6 +11,7 @@ export type DocumentPreparationIdentity = Readonly<{
   documentId: string; version: number; generation: number; session: number | null
 }>
 export type DocumentPreparationRequest = {
+  sourceStream?: { length: number; port: MessagePort }
   protocol: 1; id: string; identity: DocumentPreparationIdentity; source: string; memoryBytes: number; runtime: DocumentPreparationRuntime
 }
 export type DocumentPreparationReply = {
@@ -37,6 +39,7 @@ class DocumentPreparationQueue {
   private queued: Job[] = []
   private active?: Job
   private worker?: Worker
+  private sourcePort?: MessagePort
   private stopRows?: () => void
   private timer?: ReturnType<typeof setTimeout>
   prepare(source: string, identity: DocumentPreparationIdentity, signal: AbortSignal) {
@@ -133,15 +136,26 @@ class DocumentPreparationQueue {
       // The fresh realm adopts the committed module without fetching or
       // compiling bytes; an unproven module leaves its own byte path intact.
       postKernelModuleShare(worker, kernelModuleShareDescriptor())
-      worker.postMessage(job.request)
-      // Release the main-thread copy once posted to the preparation worker;
-      // queue accounting continues using `job.sourceUnits`.
+      if (job.sourceUnits > DIRECT_DOCUMENT_TEXT_UNITS) {
+        const { port1, port2 } = new MessageChannel()
+        this.sourcePort = port1
+        sendDocumentText(port1, [job.request.source], () => port1.close())
+        const sourceStream = { length: job.sourceUnits, port: port2 }
+        worker.postMessage({ ...job.request, source: '', sourceStream }, [port2])
+      } else worker.postMessage(job.request)
+      // Only the live sender retains the string until the last credit.
+      // The queue keeps accounting for the whole job via sourceUnits.
       job.request.source = ''
     } catch (error) { this.finish(job, error instanceof Error ? error : new Error(String(error))) }
   }
   private finish(job: Job, error?: Error, value?: { document: DesignDocument; validatedJson: string }) {
     if (this.active !== job) return
     clearTimeout(this.timer); this.timer = undefined
+    if (this.sourcePort) {
+      this.sourcePort.onmessage = null
+      this.sourcePort.close()
+      this.sourcePort = undefined
+    }
     this.stopRows?.(); this.stopRows = undefined
     const worker = this.worker; this.worker = undefined; this.active = undefined
     if (worker) { worker.onmessage = null; worker.onerror = null; worker.onmessageerror = null; worker.terminate() }

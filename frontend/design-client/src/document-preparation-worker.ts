@@ -1,3 +1,4 @@
+import { receiveDocumentText } from './document-text-transfer'
 import { assertDocumentJson, pinDocumentCapacity } from './document-capacity'
 import { postPrepared } from './prepared-node-transfer'
 import { consumeDocumentJsonSyntaxFailure } from './document-admission'
@@ -35,6 +36,14 @@ self.onmessage = async event => {
     pinDocumentCapacity(request.memoryBytes, 'trusted-document-preparation-bootstrap')
     let source = request.source
     request.source = ''
+    if (request.sourceStream !== undefined) {
+      if (source || !(request.sourceStream?.port instanceof MessagePort)) throw new Error('文档准备请求无效')
+      const { port, length } = request.sourceStream
+      try {
+        source = await new Promise<string>((resolve, reject) =>
+          receiveDocumentText(port, { length }, ([text]) => resolve(text), reject))
+      } finally { port.close() }
+    }
     try { assertDocumentJson(source) } catch (error) { rawSizeFailure = true; throw error }
     await ensureKernelLayoutEngine()
     runtime = documentPreparationRuntime()
