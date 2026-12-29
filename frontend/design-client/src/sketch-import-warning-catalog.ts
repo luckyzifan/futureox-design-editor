@@ -326,6 +326,10 @@ export const SKETCH_DIAGNOSTIC_CATALOG: Readonly<Record<string, BilingualMessage
     '矩形顶点使用了暂不支持的圆角样式，已按标准圆角显示，原始参数已保留。',
     'A rectangle uses an unsupported vertex corner style and renders with standard rounded corners; original parameters were preserved.',
   ],
+  'network-contours-split-into-layers': [
+    'Sketch 副本将包含多个轮廓或分支的矢量保存为形状组。重新打开后，每个轮廓都是可单独选择和编辑的子图层。如需维持原有图层结构，请保留 .fd 原稿。',
+    'The Sketch copy stores vectors with multiple contours or branches as shape groups. When you reopen it, you can select and edit each contour separately as a child layer. Keep the .fd file for the original layer structure.',
+  ],
   'network-topology-flattened-to-ring': [
     '复杂分支矢量网络在 Sketch 兼容格式中已展平为闭合路径轮廓。',
     'Complex branching vector networks were flattened to ring paths for Sketch compatibility.',

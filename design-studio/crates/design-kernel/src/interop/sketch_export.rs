@@ -5504,10 +5504,6 @@ fn collect_sketch_object_lossy(layer: &Value, notes: &mut BTreeSet<String>) {
     }
 }
 
-fn collect_sketch_export_lossy(layer: &Value, notes: &mut BTreeSet<String>) {
-    layer_tree::collect_sketch_export_lossy(layer, notes);
-}
-
 fn collect_sketch_document_lossy(document: &Value, notes: &mut BTreeSet<String>) {
     collect_sketch_object_lossy(document, notes);
     for pointer in ["/layerStyles/objects", "/layerTextStyles/objects"] {
@@ -5800,9 +5796,11 @@ pub(super) fn encode_sketch(
             "_ref": format!("pages/{}", sketch_id(&page.id))
         }));
         if let Some(notes) = notices.as_deref_mut() {
-            collect_sketch_export_lossy(&page_json, notes);
+            layer_tree::collect_sketch_export_lossy(&page_json, notes);
+            super::sketch_export_compat::collect_sketch_export_affected(
+                doc, &page_json, notes, affected.as_deref_mut(),
+            );
         }
-        if let Some(affected) = affected.as_deref_mut() { super::sketch_export_compat::collect_sketch_export_affected(&page_json, affected); }
         page_entries.push((
             format!("pages/{}.json", sketch_id(&page.id)),
             serde_json::to_vec(&page_json).map_err(|e| Error::Io(e.to_string()))?,

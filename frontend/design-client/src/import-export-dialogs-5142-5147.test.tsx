@@ -190,6 +190,28 @@ async function clickFileMenuItem(triggerLabel: string, itemLabel: string) {
   await act(async () => item?.click())
 }
 
+test('#7595 the Sketch file menu reviews new contour layers before writing a copy', async () => {
+  workerMocks.sketchReport = async () => ({
+    bytes: new Uint8Array([1, 2, 3]), notices: ['Sketch: network-contours-split-into-layers'],
+  })
+  await renderEditor(makeLinuxDesktop())
+  const before = editor?.state.doc
+  for (const label of ['取消', '继续导出']) {
+    await clickFileMenuItem('文件菜单', '导出 Sketch（兼容格式）')
+    const review = await vi.waitFor(() => {
+      const dialog = document.querySelector<HTMLElement>('[data-testid="sketch-export-review"]')
+      expect(dialog?.textContent).toContain('子图层')
+      return dialog!
+    })
+    expect(review.textContent).not.toContain('network-contours')
+    expect(download).not.toHaveBeenCalled()
+    await act(async () => buttonsIn(review).find(button => button.textContent === label)!.click())
+    expect(document.querySelector('[data-testid="sketch-export-review"]')).toBeNull()
+    expect(editor?.state.doc).toBe(before)
+  }
+  expect(download).toHaveBeenCalledOnce()
+})
+
 test('#5142 Sketch layout duplicate Poppins-Regular export offers compatibility continuation, reviews dedupe notice, and exports without mutating source', async () => {
   const conflictMessage = 'unsupported lossless conversion: Conflicting embedded fonts share Sketch PostScript name `Poppins-Regular` [sketch-refusal:font-conflict]'
   const bakedArchive = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x53, 0x4b])

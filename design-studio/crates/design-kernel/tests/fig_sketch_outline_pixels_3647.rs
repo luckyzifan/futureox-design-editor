@@ -225,3 +225,69 @@ fn fig_compound_outline_keeps_pixels_across_sketch_reopen() {
         .count();
     assert_eq!(compounds, 2, "Sketch reopen keeps two compound outlines");
 }
+
+#[test]
+fn sketch_reports_new_contour_children_once_after_fig_fd_roundtrip_7595() {
+    use futureox_design_kernel::{binfmt, interop::export_sketch_report_attributed};
+
+    const NOTE: &str = "network-contours-split-into-layers";
+    let fig = export_fig(&compound_outline_document()).unwrap();
+    let imported = import_fig(&fig).unwrap();
+    let fd = binfmt::encode_authored_json(&serde_json::to_string(&imported).unwrap()).unwrap();
+    let source: Document =
+        serde_json::from_str(&binfmt::decode_authored_json(&fd).unwrap()).unwrap();
+    assert_eq!(source.nodes.len(), 2);
+    assert!(source.nodes.values().all(|layer| layer.children.is_empty()));
+    let (bytes, notes, affected) =
+        export_sketch_report_attributed(&source, Default::default()).unwrap();
+    let report = import_sketch_report(&bytes).unwrap();
+    let reopened = report.document;
+    assert_eq!(reopened.nodes.len(), source.nodes.len() + 4);
+    for layer in source.nodes.values() {
+        let group = reopened
+            .nodes
+            .values()
+            .find(|n| n.name == layer.name)
+            .unwrap();
+        assert_eq!(group.children.len(), 2);
+        for id in &group.children {
+            let path = &reopened.nodes[id];
+            assert_eq!(path.kind, "vector");
+            assert!(path.network.is_some() && path.children.is_empty());
+        }
+    }
+    let warning = format!("Sketch: {NOTE}");
+    assert_eq!(
+        notes.iter().filter(|note| **note == warning).count(),
+        1,
+        "{notes:?}"
+    );
+    assert!(!report.warnings.contains(&warning));
+    let (_, _, baked_notes) =
+        futureox_design_kernel::interop::export_sketch_baked_report(&source, Default::default())
+            .unwrap();
+    assert!(baked_notes.contains(&warning));
+    let mut layers: Vec<_> = affected
+        .iter()
+        .filter(|item| item.note_code == NOTE)
+        .map(|item| (item.node_name.as_str(), item.property.as_str()))
+        .collect();
+    layers.sort();
+    assert_eq!(
+        layers,
+        [
+            ("Circle outline", "network"),
+            ("Rounded rectangle outline", "network")
+        ]
+    );
+
+    // Re-encoding a native shape group must neither add children nor report a new split.
+    let (again, notices) = export_sketch_report(&reopened).unwrap();
+    assert!(!notices.contains(&warning));
+    let twice = import_sketch_report(&again).unwrap().document;
+    assert_eq!(twice.nodes.len(), reopened.nodes.len());
+    assert_eq!(
+        render(&twice, &twice.pages[0].id),
+        render(&reopened, &reopened.pages[0].id)
+    );
+}

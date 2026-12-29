@@ -1198,27 +1198,57 @@ fn sketch_note_property(note: &str) -> &'static str {
     }
 }
 
+const CONTOUR_LAYERS: &str = "Sketch: network-contours-split-into-layers";
+
 fn collect_sketch_layer_affected(
+    doc: &Document,
     root: &Value,
     page_id: &str,
     page_name: &str,
-    out: &mut BTreeSet<SketchExportAffectedLayer>,
+    notices: &mut BTreeSet<String>,
+    mut out: Option<&mut BTreeSet<SketchExportAffectedLayer>>,
 ) {
     let mut stack = vec![root];
     while let Some(layer) = stack.pop() {
-        if out.len() >= SKETCH_AFFECTED_LIMIT {
+        if out.as_ref().is_none_or(|items| items.len() >= SKETCH_AFFECTED_LIMIT)
+            && (notices.contains(CONTOUR_LAYERS)
+                || notices.len() >= super::sketch_symbols::MAX_IMPORT_WARNINGS - 1)
+        {
             return;
         }
-        let node_id = layer
-            .pointer("/userInfo/originalId")
-            .and_then(Value::as_str)
-            .or_else(|| layer.get("do_objectID").and_then(Value::as_str))
-            .unwrap_or("");
-        let node_name = layer.get("name").and_then(Value::as_str).unwrap_or("");
-        if let Some(entries) = layer
-            .pointer("/userInfo/com.futureox.design-kernel/lossy")
-            .and_then(Value::as_array)
+        let children = layer.get("layers").and_then(Value::as_array);
+        // A native shapePath holds one contour. Compare the encoded group with
+        // its authored layer so a subsequent export of those same children
+        // does not prompt again. A hierarchy change is not a lossy path edit.
+        if layer["_class"] == "shapeGroup"
+            && children.is_some_and(|paths| paths.len() > 1)
+            && let Some(id) = layer["userInfo"]["com.futureox.design-kernel"]["originalId"].as_str()
+            && let Some(source) = doc.nodes.get(id)
+            && source.kind == "vector"
+            && source.children.is_empty()
         {
+            if notices.len() < super::sketch_symbols::MAX_IMPORT_WARNINGS - 1
+                && !notices.contains(CONTOUR_LAYERS)
+            {
+                notices.insert(CONTOUR_LAYERS.to_owned());
+            }
+            if let Some(out) = out.as_deref_mut() {
+                insert_sketch_affected(
+                    out, page_id, page_name, id, &source.name, "network", CONTOUR_LAYERS,
+                );
+            }
+        }
+        if let Some(out) = out.as_deref_mut()
+            && let Some(entries) = layer
+                .pointer("/userInfo/com.futureox.design-kernel/lossy")
+                .and_then(Value::as_array)
+        {
+            let node_id = layer
+                .pointer("/userInfo/originalId")
+                .and_then(Value::as_str)
+                .or_else(|| layer.get("do_objectID").and_then(Value::as_str))
+                .unwrap_or("");
+            let node_name = layer.get("name").and_then(Value::as_str).unwrap_or("");
             for note in entries.iter().filter_map(Value::as_str) {
                 insert_sketch_affected(
                     out,
@@ -1231,7 +1261,7 @@ fn collect_sketch_layer_affected(
                 );
             }
         }
-        if let Some(children) = layer.get("layers").and_then(Value::as_array) {
+        if let Some(children) = children {
             for child in children.iter().rev() {
                 stack.push(child);
             }
@@ -1240,8 +1270,10 @@ fn collect_sketch_layer_affected(
 }
 
 pub(super) fn collect_sketch_export_affected(
+    doc: &Document,
     page: &Value,
-    out: &mut BTreeSet<SketchExportAffectedLayer>,
+    notices: &mut BTreeSet<String>,
+    mut out: Option<&mut BTreeSet<SketchExportAffectedLayer>>,
 ) {
     let page_id = page
         .pointer("/userInfo/originalId")
@@ -1251,7 +1283,9 @@ pub(super) fn collect_sketch_export_affected(
     let page_name = page.get("name").and_then(Value::as_str).unwrap_or("");
     if let Some(children) = page.get("layers").and_then(Value::as_array) {
         for child in children {
-            collect_sketch_layer_affected(child, page_id, page_name, out);
+            collect_sketch_layer_affected(
+                doc, child, page_id, page_name, notices, out.as_deref_mut(),
+            );
         }
     }
 }
