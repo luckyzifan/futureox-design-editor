@@ -279,12 +279,13 @@ impl Fonts {
         bytes: Arc<Vec<u8>>,
         index: u32,
     ) -> Result<String, String> {
-        let (is_variable, pingfang, has_color) = {
+        let (is_variable, pingfang, helvetica, has_color) = {
             let parsed = ttf_parser::Face::parse(&bytes, index)
                 .map_err(|_| format!("Font face {index} missing from host font"))?;
             (
                 parsed.is_variable(),
                 is_pingfang_sc(&parsed),
+                is_appkit_helvetica(&parsed),
                 face_has_color_tables(&parsed),
             )
         };
@@ -313,6 +314,7 @@ impl Fonts {
                     source_b64: None,
                     is_variable,
                     is_pingfang_sc: pingfang,
+                    is_appkit_helvetica: helvetica,
                     has_color,
                 },
             );
@@ -1265,6 +1267,7 @@ impl Fonts {
                         source_b64: Some(Arc::clone(&resource.data)),
                         is_variable,
                         is_pingfang_sc: pingfang,
+                        is_appkit_helvetica: false, // Embedded faces keep portable metrics.
                         has_color,
                     }
                 }

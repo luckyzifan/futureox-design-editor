@@ -125,6 +125,7 @@ struct FontData {
     is_variable: bool,
     /// True when the face's PostScript name starts with `"PingFangSC-"`.
     is_pingfang_sc: bool,
+    is_appkit_helvetica: bool,
     /// True when the face exposes color outlines (`COLR`) or supported bitmap
     /// tables (`sbix`, `CBDT`, `EBDT`) that require resolved text expansion.
     has_color: bool,
@@ -142,15 +143,18 @@ impl FontData {
         index: u32,
         source_b64: Option<Arc<str>>,
     ) -> Self {
-        let (is_variable, is_pingfang_sc, has_color) = ttf_parser::Face::parse(&bytes, index)
-            .ok()
-            .map_or((false, false, false), |face| {
-                (
-                    face.is_variable(),
-                    is_pingfang_sc(&face),
-                    face_has_color_tables(&face),
-                )
-            });
+        let (is_variable, is_pingfang_sc, is_appkit_helvetica, has_color) =
+            ttf_parser::Face::parse(&bytes, index)
+                .ok()
+                .map(|face| {
+                    (
+                        face.is_variable(),
+                        is_pingfang_sc(&face),
+                        is_appkit_helvetica(&face),
+                        face_has_color_tables(&face),
+                    )
+                })
+                .unwrap_or_default();
         Self {
             bytes,
             digest,
@@ -158,6 +162,7 @@ impl FontData {
             source_b64,
             is_variable,
             is_pingfang_sc,
+            is_appkit_helvetica,
             has_color,
         }
     }
@@ -4090,11 +4095,8 @@ impl Fonts {
                             height = if rounded > 0. { rounded } else { natural };
                             ascent += (height - natural) / 2.;
                         } else {
-                            // Sketch snaps the ascender and the next line's
-                            // advance independently to whole document points.
-                            ascent = ascent.round_ties_even();
-                            let rounded = natural.round_ties_even();
-                            height = if rounded > 0. { rounded } else { natural };
+                            (ascent, height) =
+                                self.sketch_auto_line_metrics(style, metrics, ascent, natural);
                         }
                     }
                 }

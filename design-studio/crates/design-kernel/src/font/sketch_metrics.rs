@@ -13,6 +13,71 @@ pub(super) fn sketch_quartz_advances(style: &TextStyle) -> bool {
     ) || sketch_font_line_box(style)
 }
 
+// Inspect the selected face in the collection. A host alias can map the
+// requested name to a substitute with different metrics.
+pub(super) fn is_appkit_helvetica(face: &ttf_parser::Face<'_>) -> bool {
+    face.line_gap() == 0
+        && i32::from(face.ascender()) - i32::from(face.descender())
+            == i32::from(face.units_per_em())
+        && matches!(
+            face_name_value(face, &[ttf_parser::name_id::POST_SCRIPT_NAME]).as_deref(),
+            Some(
+                "Helvetica"
+                    | "Helvetica-Bold"
+                    | "Helvetica-Oblique"
+                    | "Helvetica-BoldOblique"
+                    | "Helvetica-Light"
+                    | "Helvetica-LightOblique"
+            )
+        )
+}
+
+impl Fonts {
+    pub(super) fn sketch_auto_line_metrics(
+        &self,
+        style: &TextStyle,
+        glyphs: &[Glyph],
+        ascent: f64,
+        natural: f64,
+    ) -> (f64, f64) {
+        let helvetica = |id: &str| {
+            self.local
+                .faces
+                .get(id)
+                .is_some_and(|f| f.is_appkit_helvetica)
+        };
+        if style.writing_mode == "horizontal"
+            && style.line_box_baseline.is_empty()
+            && glyphs.first().map_or_else(
+                || helvetica(&style.font_id),
+                |first| {
+                    helvetica(&first.font_id)
+                        && glyphs
+                            .iter()
+                            .all(|g| g.font_id == first.font_id || helvetica(&g.font_id))
+                },
+            )
+        {
+            // AppKit gives classic Helvetica synthetic leading even though
+            // its hhea line gap is zero. Snap the top and bottom first,
+            // then put one fifth of that span above the glyphs. At 28 pt
+            // this yields a 28 pt baseline and a 34 pt line advance (#7544).
+            let top = (ascent + 0.5).floor();
+            let span = top - (ascent - natural + 0.5).floor();
+            if span > 0. {
+                let leading = (span / 5.).round();
+                return (top + leading, span + leading);
+            }
+        }
+        // Other Sketch faces snap the baseline and advance independently.
+        let height = natural.round_ties_even();
+        (
+            ascent.round_ties_even(),
+            if height > 0. { height } else { natural },
+        )
+    }
+}
+
 fn read_be_u16(data: &[u8], offset: usize) -> Option<u16> {
     let bytes = data.get(offset..offset + 2)?;
     Some(u16::from_be_bytes([bytes[0], bytes[1]]))
