@@ -24,7 +24,11 @@ test.each([
  {decoded:false,scope:'full',nativeFirst:false},
  {decoded:true,scope:'material',nativeFirst:false},
  {decoded:true,scope:'edited',nativeFirst:false},
-])('first GPU view keeps decoded opening pixels while prioritizing native tiles: %o',async({decoded,scope,nativeFirst})=>{
+ {decoded:true,scope:'material',overview:true,hidden:true,nativeFirst:true},
+ {decoded:true,scope:'material',overview:true,hidden:false,nativeFirst:false},
+ {decoded:false,scope:'material',overview:true,hidden:true,nativeFirst:false},
+ {decoded:true,scope:'material',overview:false,hidden:true,nativeFirst:false},
+])('first GPU view keeps decoded opening pixels while prioritizing native tiles: %o',async({decoded,scope,nativeFirst,overview=false,hidden=false})=>{
  const dom=new JSDOM('<div id="root"></div>')
  for(const name of ['window','document','navigator'])vi.stubGlobal(name,name==='window'?dom.window:dom.window[name])
  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT',true);vi.stubGlobal('requestAnimationFrame',()=>1);vi.stubGlobal('cancelAnimationFrame',()=>{})
@@ -35,7 +39,8 @@ test.each([
   ...(scope==='material'?{materialKeys:['material']}:{}),}
  try{
   calls.requests=0;calls.defer=true;calls.jobs=[];calls.holdAdmission=true
-  await act(async()=>root.render(<NativeSourceSurface source={source} view={{x:61.56815106409152,y:200.0792071595522,zoom:.022235207282568583}} width={803} height={928} underlay={{current:()=>decoded}}/>))
+  await act(async()=>root.render(<NativeSourceSurface source={source} view={{x:61.56815106409152,y:200.0792071595522,zoom:.022235207282568583}} width={803} height={928}
+   hidden={hidden} overviewBoxes={overview?[{...source.bounds,materialKey:'material'}]:undefined} underlay={{current:()=>decoded}}/>))
   // Real source admission outlives the initial quiet-camera timer.
   await act(async()=>{await new Promise(resolve=>setTimeout(resolve,60));calls.admit?.()})
   expect(calls.jobs).toHaveLength(1)

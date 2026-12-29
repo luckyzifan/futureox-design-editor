@@ -755,7 +755,10 @@ export function NativeSourceSurface(props:Props){
         residentsCover=panResidents.length>0&&tilesCoverBounds(panResidents,panWorld)
       }
       const translated=!!backing&&backing.view.zoom===p.view.zoom&&(backing.view.x!==p.view.x||backing.view.y!==p.view.y)
-      const firstNative=!useCpu&&!source.materialKeys&&source.openingMaterial===undefined&&
+      // A hidden overview already has a decoded thumbnail. Its navigation strip
+      // would block the exact material tiles needed to reveal this surface.
+      const hiddenOverview=overviewMode&&p.hidden&&bitmapContext&&!p.panGestureActive
+      const firstNative=!useCpu&&(!source.materialKeys||!!hiddenOverview)&&source.openingMaterial===undefined&&
         source.revision===0&&!backing&&!moving&&!continuousZoom&&!!p.underlay?.current?.(p.view,p.width,p.height,'any')
       const costlyOverview=!!(seededOverview&&projection.history.completeFrame&&nativeTileMs>SOURCE_QUIET_MS)
       const nextOptional=Math.max(optionalNotBefore,source.materialKeys?lastInputAt+200:0,costlyOverview?lastInputAt+Math.min(nativeTileMs,1000):0)

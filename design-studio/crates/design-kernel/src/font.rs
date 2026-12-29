@@ -4052,9 +4052,9 @@ impl Fonts {
                     if range.start == 0
                         && range.end == text.len()
                         && p.fixed_line_height().is_some()
-                        && self.figma_black_heading(style, metrics, size, text)
+                        && self.figma_em_baseline(style, metrics, size, text, height)
                     {
-                        ascent = size;
+                        ascent = size.round();
                     } else if use_sketch_ascender {
                         // Sketch leaves the first baseline on the ascender
                         // as the custom line height changes. Old spacing

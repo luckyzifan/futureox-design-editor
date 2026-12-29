@@ -172,6 +172,47 @@ function installDesktopBridge(platform: string) {
   vi.stubGlobal('window', { coreDesktop: { version: 1, platform } })
 }
 
+test.each([false, true])('text translation only queues a terminal pose for axis-aligned glyphs, rotated %s', async rotated => {
+  installDesktopBridge('win32')
+  try {
+    const f = fixture('text', { zoom: 1.35, dpr: 1.5 })
+    if (rotated) f.leaf.transform = [.8, .6, -.6, .8, 80, 90]
+    f.prepare(f.document, { ...f.props, active: true })
+    transport.jobs[0].resolve({ gpuTile: 917, residentInteraction: true })
+    await f.flush()
+    expect(f.owner.ready).toBe(true)
+    const transform: typeof f.leaf.transform = [...f.leaf.transform]
+    transform[4] += 12
+    const committed = { ...f.document, nodes: { ...f.document.nodes, [f.leaf.id]: { ...f.leaf, transform } } }
+    expect(f.owner.control.apply(f.document, { [f.leaf.id]: { transform } })).not.toBeNull()
+    const before = transport.poses.length
+    f.owner.control.releaseInput?.('move')
+    expect(transport.poses.length - before).toBe(rotated ? 0 : 1)
+    f.owner.control.end(committed)
+    expect(transport.poses.length - before).toBe(rotated ? 0 : 2)
+    expect(transport.jobs).toHaveLength(1)
+  } finally { vi.unstubAllGlobals() }
+})
+
+test.each([false, true])('release during a text handoff uses the committed transform, rotated %s', async rotated => {
+  installDesktopBridge('win32')
+  try {
+    const f = fixture('text', { zoom: 1.35, dpr: 1.5 })
+    f.prepare(f.document, { ...f.props, active: true })
+    transport.jobs[0].resolve({ gpuTile: 918, residentInteraction: true })
+    await f.flush()
+    expect(f.move()).not.toBeNull()
+    const transform: typeof f.leaf.transform = rotated ? [.8, .6, -.6, .8, 92, 90] : [1, 0, 0, 1, 92, 90]
+    const committed = { ...f.document, nodes: { ...f.document.nodes, [f.leaf.id]: { ...f.leaf, transform } } }
+    // Model a materialized handoff with the worker already active for
+    // the next input but the previous axis-aligned plan still on screen.
+    Object.assign(f.owner, { latestPatch: undefined, latestCandidate: committed, liveAuthored: committed })
+    const before = transport.poses.length
+    f.owner.control.releaseInput?.('move')
+    expect(transport.poses.length - before).toBe(rotated ? 0 : 1)
+  } finally { vi.unstubAllGlobals() }
+})
+
 test('Windows magnified text leaves the worker available for the next input', async () => {
   installDesktopBridge('win32')
   try {
@@ -197,8 +238,10 @@ test.each([['win32', false, false], ['win32', true, false], ['darwin', false, tr
       const committed = { ...f.document, nodes: { ...f.document.nodes, [f.leaf.id]: { ...f.leaf, transform } } }
       expect(f.move()).not.toBeNull()
       const before = transport.poses.length
-      f.owner.control.end(committed)
+      f.owner.control.releaseInput?.('move')
       expect(transport.poses.length - before).toBe(terminal ? 1 : 0)
+      f.owner.control.end(committed)
+      expect(transport.poses.length - before).toBe(terminal ? 2 : 0)
       expect(transport.jobs).toHaveLength(1)
     } finally { vi.unstubAllGlobals() }
   })

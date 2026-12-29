@@ -1,6 +1,6 @@
 import { expect, test, vi } from 'vitest'
 import { blank, node, effect } from '../../model'
-import { canCommitResidentFrame, matchesResidentFrame } from './retained-commit'
+import { canCommitResidentFrame, isOffAxisText, matchesResidentFrame } from './retained-commit'
 import type { GpuScene } from './types'
 import type { ResidentFrame } from './resident-presenter'
 function fixture() {
@@ -25,6 +25,17 @@ test('only complete matching native integer poses can become a committed viewpor
  const hole={...frame,items:frame.items.map(item=>({...item,clip:{left:0,top:0,width:5,height:10}}))}
  expect(canCommitResidentFrame(scene,doc,doc,hole,input)).toBe(false)
 })
+test('rotated text and subsequent moves wait for canvas glyph coverage', () => {
+  const text = node('text', 0, 0, 100, 22)
+  const shape = node('rectangle', 0, 0, 20, 20)
+  shape.transform = [0, 1, -1, 0, 2, 3]
+  expect([null, shape, text].some(isOffAxisText)).toBe(false)
+  text.transform = [.8, .6, -.6, .8, 0, 0]
+  expect(isOffAxisText(text)).toBe(true)
+  text.transform = [.8, .6, -.6, .8, 36, 22]
+  expect([shape, text].some(isOffAxisText)).toBe(true)
+})
+
 test('fractional masks and preview-only blur changes keep normal refinement',()=>{
  const {doc,scene,frame,input,n}=fixture()
  scene.nodes[n.id].matrix[4]=2.25

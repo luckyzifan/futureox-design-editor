@@ -1,5 +1,6 @@
 import { desktopBridge } from '../desktop'
 import { KERNEL_ERROR_CODES } from './error-codes'
+import { isOffAxisText } from './gpu/retained-commit'
 import { poseTransformMatches } from './pose-transform-match'
 import { isBitmapPoseLayer, isInnerShadowFill } from './interaction-patch-transforms'
 import { captureFailureCause, observedFailureCause, type FailedCaptureCause } from './pose-failed-cause'
@@ -436,6 +437,13 @@ export class InteractionRenderer {
         if(gesture==='rotate' && !r?.affine)return
         if(r && this.usesCanonicalOpticalRelease(r))return
         if(r?.active&&r.live&&r.workerPoses&&!this.error&&!this.inlineDisabled&&r.tiles[0]?.gpuTile) {
+          // Settling promotes a queued preview into another exact render.
+          // Skip it when end() will hand the same input to canvas tiles.
+          const id = r.plan.ids[0]
+          // A handoff clears the patch before the resident plan catches up.
+          // The last accepted document still owns the rotated transform.
+          const source = this.latestPatch?.document ?? this.latestCandidate ?? r.plan.document
+          if (this.needsCanvasTiles(r, source, this.latestPatch?.patches[id]?.transform)) return
           if(r.containedForeground&&!exactInnerShadowGesture(r))this.sharedClient?.stopResidentInteraction(r.tiles[0].gpuTile)
           else this.sharedClient?.settleResidentInteraction(r.tiles[0].gpuTile,this.lastInput.sequence)
         }
@@ -689,13 +697,9 @@ export class InteractionRenderer {
         if (offsets) r.offsets = offsets
         const interruptedBitmapMove = !!offsets && !r.affine && this.overviewImagePose(r) &&
           (this.inlineDisabled || this.liveRunning || !!this.livePending)
-        // A live pose can use a different filter window from the canvas. A
-        // terminal move or rotation must use the same tile lattice as undo.
-        const backdrop = this.profile === 'analytic' && r.live && r.active && !!(offsets || affine) &&
-          r.plan.ids.length === 1 && desktopBridge()?.platform === 'win32' &&
-          projectedNode(r.plan.document, r.plan.ids[0])?.effects.some(fx => fx.visible && fx.kind === 'background-blur')
-        const opticalRelease = backdrop || !!offsets && this.endedMove && this.usesCanonicalOpticalRelease(r)
-        const retainOpticalPose = opticalRelease && !backdrop && import.meta.env.VITE_DESIGN_CANONICAL_TILE_POSE_SOURCE !== '0' &&
+        const canvasRelease = r.live && r.active && !!(offsets || affine) && this.needsCanvasTiles(r, document)
+        const opticalRelease = canvasRelease || !!offsets && this.endedMove && this.usesCanonicalOpticalRelease(r)
+        const retainOpticalPose = opticalRelease && !canvasRelease && import.meta.env.VITE_DESIGN_CANONICAL_TILE_POSE_SOURCE !== '0' &&
           import.meta.env.VITE_DESIGN_CANONICAL_TILE_SCISSOR !== '0'
         if((!opticalRelease||retainOpticalPose)&&!interruptedBitmapMove&&(!r.containedForeground||exactInnerShadowGesture(r))&&r.live&&r.active&&(offsets||affine)&&r.workerPoses&&this.sharedClient&&!this.liveRunning&&!this.livePending&&r.tiles[0]?.gpuTile){
           // Finish the gesture through the already compiled pose session.
@@ -793,6 +797,18 @@ export class InteractionRenderer {
       !!this.sharedClient && !!viewport && viewport.view.zoom < 1 && resident.scale < 2 &&
       !resident.tiles.length && resident.shortTravelBounds?.has(id) === true && !resident.fixedBounds?.has(id) &&
       this.usesCanonicalOpticalRelease(resident) && this.settledViewportMatches(resident.plan.document, viewport.view)
+  }
+
+  // The preview filter window and glyph coverage can differ from the
+  // canvas lattice used by undo. Test the latest input before commit and
+  // the actual document afterwards, including moves of pre-rotated text.
+  private needsCanvasTiles(r: ResidentInteraction, document: DesignDocument, transform?: Matrix) {
+    if (r.plan.ids.length !== 1) return false
+    const id = r.plan.ids[0], node = projectedNode(document, id)
+    if (isOffAxisText(node && transform ? { kind: node.kind, transform } : node)) return true
+    const original = document === r.plan.document ? node : projectedNode(r.plan.document, id)
+    return this.profile === 'analytic' && desktopBridge()?.platform === 'win32' &&
+      original?.effects.some(fx => fx.visible && fx.kind === 'background-blur')
   }
 
   private usesCanonicalOpticalRelease(resident: ResidentInteraction) {

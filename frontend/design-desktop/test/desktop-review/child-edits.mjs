@@ -16,7 +16,7 @@ const targets = {
     { path: ['117', '椭圆 7'], effect: 'background-blur', verifyPixels: process.platform === 'win32' },
     { path: ['117', 'Image'], effect: 'gaussian-blur', image: true },
     { path: ['117', '矩形 5'], effect: 'background-blur', verifyPixels: process.platform === 'win32' },
-    { path: ['117', '组合 49', '87,859'], verifyPixels: process.platform === 'win32' },
+    { path: ['117', '组合 49', '87,859'], verifyPixels: process.platform === 'win32', compareRelease: true },
   ],
   fig: [
     { path: ['21_404_Error', '404 error', 'Back to Home button', 'Button background'] },
@@ -134,6 +134,9 @@ async function exercise({ page, expect, note, settleSelection }, canvas, target)
       try {
         await page.mouse.move(...to, { steps: 12 })
         assert.ok((await read()).active, 'CHILD_GESTURE_NOT_STARTED')
+        // Let the final interaction raster finish before mouse-up on the
+        // second pass. Keep dwell time outside the measured release window.
+        if (target.hold) await new Promise(resolve => setTimeout(resolve, 550))
       } finally {
         await page.mouse.up()
       }
@@ -162,6 +165,7 @@ async function exercise({ page, expect, note, settleSelection }, canvas, target)
         await expect(canvas.getByTestId('canvas-selection-outline').first()).toBeVisible()
         const frame = await certifiedPixels(canvas, page, original.zoom)
         assert.notEqual(frame.hash, completed.at(-1).hash, 'CHILD_RENDER_ONE_STEP_BEHIND')
+        target.samples?.push({ matrix: after.matrix, frame })
         completed.push(frame)
       }
       assert.ok(after.matrix.every(Number.isFinite), 'CHILD_INVALID_TRANSFORM')
@@ -170,6 +174,10 @@ async function exercise({ page, expect, note, settleSelection }, canvas, target)
       else assert.ok((changed(4) || changed(5)) && ![0, 1, 2, 3].some(changed), 'CHILD_TRANSLATION_MISSING')
     }
     const moved = await certifiedPixels(canvas, page, original.zoom)
+    // Undo visits poses 2, 1 and 0 only. Independently read pose 3 again so
+    // a transient final frame cannot escape the intermediate pixel checks.
+    if (target.verifySteps || target.verifyPixels)
+      assert.deepEqual(moved, completed.at(-1), 'CHILD_FINAL_PIXELS_UNSTABLE')
     assert.notEqual(moved.hash, before.hash, 'CHILD_CONTENT_UNCHANGED')
     for (const index of [2, 1, 0]) {
       note('undo')
@@ -258,6 +266,16 @@ export async function childEdits(window, fixture, kind, mode) {
   await page.keyboard.press('Shift+1')
   await exactFrame(page, { timeoutMs: 60_000 })
   const observations = []
-  for (const target of targets[kind]) observations.push(await exercise(window, canvas, target))
+  for (const target of targets[kind]) {
+    if (target.compareRelease && target.verifyPixels && window.settleSelection) {
+      // A completed preview used to make identical text rotations depend
+      // on the duration of the last pointer hold. Compare content only.
+      const prompt = [], held = []
+      observations.push(await exercise(window, canvas, { ...target, samples: prompt }))
+      await exercise(window, canvas, { ...target, samples: held, hold: true })
+      assert.equal(prompt.length, 3)
+      assert.deepEqual(held, prompt, 'CHILD_RELEASE_TIMING_CHANGED_PIXELS')
+    } else observations.push(await exercise(window, canvas, target))
+  }
   return { observations }
 }
