@@ -1,7 +1,8 @@
 use super::*;
+use crate::sketch_keys::PAGE_METADATA;
 
 pub(super) const SKETCH_USER_JSON_BUDGET: usize = 1_048_576;
-pub(super) const SKETCH_ASSET_IMAGE_BYTES: &str = "sketchAssetImageBytes";
+pub(super) use crate::sketch_keys::ASSET_IMAGE_BYTES as SKETCH_ASSET_IMAGE_BYTES;
 
 pub(super) fn is_asset_image_file_reference(entry: &Value) -> bool {
     entry["_class"] == "MSJSONFileReference" && entry["_ref_class"] == "MSImageData"
@@ -303,7 +304,7 @@ pub(super) fn export_sketch_page_color(
     let stored = doc
         .design_system
         .as_ref()
-        .and_then(|system| system.sketch_containers.get("sketchPageMetadata"))
+        .and_then(|system| system.sketch_containers.get(PAGE_METADATA))
         .and_then(|pages| pages.get(&authored.id))
         .and_then(|page| page.get("canvasColor"));
     // Explicit colors from other layouts and earlier documents remain
@@ -619,7 +620,7 @@ pub(super) fn overlay_sketch_page_metadata(
     let Some(fields) = doc
         .design_system
         .as_ref()
-        .and_then(|system| system.sketch_containers.get("sketchPageMetadata"))
+        .and_then(|system| system.sketch_containers.get(PAGE_METADATA))
         .and_then(|pages| pages.get(page_id))
         .and_then(Value::as_object)
     else {
@@ -1862,7 +1863,7 @@ pub(super) fn import_sketch_parts_with_role(
         );
     }
     if !page_metadata.is_empty() {
-        sketch_containers.insert("sketchPageMetadata".into(), Value::Object(page_metadata));
+        sketch_containers.insert(PAGE_METADATA.into(), Value::Object(page_metadata));
     }
     retain_sketch_document_fields(document, current_page, &mut sketch_containers);
     retain_sketch_user_json(files, &mut sketch_containers);

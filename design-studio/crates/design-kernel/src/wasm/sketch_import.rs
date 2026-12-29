@@ -1,4 +1,4 @@
-use crate::interop;
+use crate::{interop, scene::Node, sketch_keys};
 use js_sys::{Array, Object, Reflect, Uint8Array};
 use wasm_bindgen::prelude::*;
 
@@ -11,22 +11,83 @@ pub(super) fn import_sketch_document_streamed(bytes: &[u8]) -> Result<JsValue, J
     stream_sketch_report(report)
 }
 
+// A single paint can carry a multi-MiB data URI. Leave an empty string in
+// the same slot so serde preserves the key and its order, then install the
+// original string directly before exposing the private report to JavaScript.
+const INLINE_IMAGE_LIMIT: usize = 64 * 1024;
+
+fn set_string(target: &JsValue, key: &str, value: &str) -> Result<(), JsValue> {
+    if !Reflect::set(target, &key.into(), &JsValue::from_str(value))? {
+        return Err(JsValue::from_str("Sketch image could not be installed"));
+    }
+    Ok(())
+}
+
+fn stream_node(mut node: Node) -> Result<JsValue, JsValue> {
+    let mut images = Vec::new();
+    for (index, paint) in node.fills.iter_mut().enumerate() {
+        if let Some(uri) = &mut paint.image
+            && uri.len() >= INLINE_IMAGE_LIMIT
+        {
+            images.push(("fills", index, std::mem::take(uri)));
+        }
+    }
+    for (index, stroke) in node.strokes.iter_mut().enumerate() {
+        if let Some(uri) = &mut stroke.paint.image
+            && uri.len() >= INLINE_IMAGE_LIMIT
+        {
+            images.push(("strokes", index, std::mem::take(uri)));
+        }
+    }
+    let json = serde_json::to_string(&node).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let value = js_sys::JSON::parse(&json)?;
+    for (field, index, image) in images {
+        let list = Reflect::get(&value, &field.into())?;
+        let item = Reflect::get(&list, &JsValue::from_f64(index as f64))?;
+        let paint = if field == "strokes" {
+            Reflect::get(&item, &"paint".into())?
+        } else {
+            item
+        };
+        set_string(&paint, "image", &image)?;
+    }
+    Ok(value)
+}
+
 fn stream_sketch_report(mut report: interop::SketchImportReport) -> Result<JsValue, JsValue> {
     let nodes = std::mem::take(&mut report.document.nodes);
-    let raster_assets = report
-        .document
-        .design_system
-        .as_mut()
-        .map(|system| std::mem::take(&mut system.raster_assets))
-        .unwrap_or_default();
-    let parse = |json: Result<String, serde_json::Error>| {
-        js_sys::JSON::parse(&json.map_err(|e| JsValue::from_str(&e.to_string()))?)
-    };
-    let result = parse(serde_json::to_string(&report))?;
+    let mut raster_assets = Default::default();
+    let mut retained = Vec::new();
+    if let Some(system) = report.document.design_system.as_mut() {
+        raster_assets = std::mem::take(&mut system.raster_assets);
+        // Sketch keeps the original archive members separately from visible
+        // paints. A page need not reference any of these library assets.
+        if let Some(serde_json::Value::Object(images)) = system
+            .sketch_containers
+            .get_mut(sketch_keys::ASSET_IMAGE_BYTES)
+        {
+            for (name, value) in images {
+                if let serde_json::Value::String(data) = value {
+                    retained.push((name.clone(), std::mem::take(data)));
+                }
+            }
+        }
+    }
+    let result = js_sys::JSON::parse(
+        &serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))?,
+    )?;
     let document = Reflect::get(&result, &"document".into())?;
+    if !retained.is_empty() {
+        let system = Reflect::get(&document, &"designSystem".into())?;
+        let containers = Reflect::get(&system, &sketch_keys::CONTAINERS.into())?;
+        let images = Reflect::get(&containers, &sketch_keys::ASSET_IMAGE_BYTES.into())?;
+        for (name, data) in retained {
+            set_string(&images, &name, &data)?;
+        }
+    }
     let entries = Array::new();
     for (id, node) in nodes {
-        let value = parse(serde_json::to_string(&node))?;
+        let value = stream_node(node)?;
         entries.push(&Array::of2(&JsValue::from_str(&id), &value));
     }
     let table = Object::from_entries(&entries)?;
