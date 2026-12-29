@@ -2,7 +2,7 @@ import { isEmbeddedRasterUri } from './embedded-raster'
 import type { DesignDocument, DesignNode, Paint } from './model'
 
 type Field = 'fills' | 'strokes'
-export type InlineImage = { row: number; field: Field; index: number; start: number; length: number }
+export type InlineImage = { row: number; override?: number; field: Field; index: number; start: number; length: number }
 const prefix = '"image":"'
 const marker = prefix + 'data:image/'
 
@@ -17,15 +17,15 @@ export function planInlineImages(source: string[], nodes: DesignDocument['nodes'
   const rows = new Map<string, DesignNode>()
   const parts: string[] = []
   let cursor = 0
+  let pending: { key: number; end: number } | undefined
   for (let row = 0; row < ids.length && cursor < json.length; row++) {
     const id = ids[row], node = nodes[id]
-    let copy: DesignNode | undefined
-    function visit(paint: Paint | undefined, field: Field, index: number) {
+    function visit(paint: Paint | undefined, field: Field, index: number, override?: number) {
       const image = paint?.image
       if (paint?.kind !== 'image' || typeof image !== 'string' || image.length <= threshold ||
           !isEmbeddedRasterUri(image)) return
       while (cursor < json.length) {
-        const key = json.indexOf(marker, cursor)
+        const key = pending?.key ?? json.indexOf(marker, cursor)
         if (key < 0) {
           if (slots.length || fragment + 1 === source.length) { cursor = json.length; return }
           json = source[++fragment]
@@ -33,27 +33,50 @@ export function planInlineImages(source: string[], nodes: DesignDocument['nodes'
           continue
         }
         const start = key + prefix.length
-        const end = json.indexOf('"', start)
+        const end = pending?.end ?? json.indexOf('"', start)
+        pending = undefined
         if (end < 0) { cursor = json.length; return }
         cursor = end + 1
-        if (end - start !== image.length || !json.startsWith(image, start)) continue
+        if (end - start !== image.length || !json.startsWith(image, start)) {
+          // An escaped or reordered override must not consume the next
+          // ordinary paint's span. Leave a large candidate for that row.
+          if (override !== undefined && end - start > threshold) { pending = { key, end }; return }
+          continue
+        }
         const last = slots.at(-1)
         parts.push(json.slice(last ? last.start + last.length : 0, start), image)
-        slots.push({ row, field, index, start, length: image.length })
-        copy ??= { ...node }
-        const placeholder = { ...paint, image: '' }
-        if (field === 'fills') {
-          if (copy.fills === node.fills) copy.fills = node.fills.slice()
-          copy.fills[index] = placeholder
-        } else {
-          if (copy.strokes === node.strokes) copy.strokes = node.strokes.slice()
-          copy.strokes[index] = { ...node.strokes[index], paint: placeholder }
-        }
-        return
+        slots.push({ row, ...(override === undefined ? {} : { override }), field, index, start, length: image.length })
+        return { ...paint, image: '' }
       }
     }
-    node.fills?.forEach((fill, index) => visit(fill, 'fills', index))
-    node.strokes?.forEach((stroke, index) => visit(stroke.paint, 'strokes', index))
+    // Instance fields can include unrelated extension data. Only replace
+    // matched paints, copying each changed array and parent once.
+    function mask(fills: unknown, strokes: unknown, override?: number) {
+      let nextFills: Paint[] | undefined, nextStrokes: DesignNode['strokes'] | undefined
+      if (Array.isArray(fills)) fills.forEach((fill, index) => {
+        const placeholder = visit(fill, 'fills', index, override)
+        if (placeholder) (nextFills ??= fills.slice())[index] = placeholder
+      })
+      if (Array.isArray(strokes)) strokes.forEach((stroke, index) => {
+        const placeholder = visit(stroke?.paint, 'strokes', index, override)
+        if (placeholder) (nextStrokes ??= strokes.slice())[index] = { ...stroke, paint: placeholder }
+      })
+      if (nextFills || nextStrokes) return {
+        ...(nextFills && { fills: nextFills }), ...(nextStrokes && { strokes: nextStrokes }),
+      }
+    }
+    const masked = mask(node.fills, node.strokes)
+    let copy = masked && { ...node, ...masked }
+    const instance = node.instance
+    if (instance?.overrides) {
+      let overrides: typeof instance.overrides | undefined
+      for (const [ordinal, key] of Object.keys(instance.overrides).entries()) {
+        const fields = instance.overrides[key]
+        const changes = mask(fields?.fills, fields?.strokes, ordinal)
+        if (changes) (overrides ??= { ...instance.overrides })[key] = { ...fields, ...changes }
+      }
+      if (overrides) copy = { ...(copy ?? node), instance: { ...instance, overrides } }
+    }
     if (copy) rows.set(id, copy)
   }
   const last = slots.at(-1)
@@ -76,13 +99,18 @@ export function inlineImageReader(slots: InlineImage[], length: number, count: n
   let end = 0
   let previous: InlineImage | undefined
   for (const slot of slots) {
-    if (!slot || Object.keys(slot).length !== 5 || !Number.isSafeInteger(slot.row) || slot.row < 0 || slot.row >= count ||
+    if (!slot || Object.keys(slot).length !== (slot.override === undefined ? 5 : 6) ||
+        (slot.override !== undefined && (!Number.isSafeInteger(slot.override) || slot.override < 0)) ||
+        !Number.isSafeInteger(slot.row) || slot.row < 0 || slot.row >= count ||
         (slot.field !== 'fills' && slot.field !== 'strokes') || !Number.isSafeInteger(slot.index) || slot.index < 0 ||
         !Number.isSafeInteger(slot.start) || slot.start <= end ||
         !Number.isSafeInteger(slot.length) || slot.length <= threshold || slot.start + slot.length >= length) throw invalid()
     if (previous && slot.row < previous.row) throw invalid()
-    if (previous && slot.row === previous.row &&
-        (slot.field === previous.field ? slot.index <= previous.index : slot.field === 'fills')) throw invalid()
+    if (previous && slot.row === previous.row) {
+      const before = previous.override ?? -1, current = slot.override ?? -1
+      if (current < before || (current === before &&
+          (slot.field === previous.field ? slot.index <= previous.index : slot.field === 'fills'))) throw invalid()
+    }
     lengths.push(slot.start - end, slot.length)
     end = slot.start + slot.length
     previous = slot
@@ -115,9 +143,15 @@ export function inlineImageReader(slots: InlineImage[], length: number, count: n
       parts.splice(fragment, lengths.length, json)
     },
     restore(node: DesignNode, ordinal: number) {
+      // Structured clone preserves own-key order. Use an ordinal within
+      // this row so the transport never needs authored property paths.
+      let overrides: Record<string, unknown>[] | undefined
       while (next < slots.length && slots[next].row === ordinal) {
-        const { field, index } = slots[next]
-        const paint = field === 'fills' ? node.fills?.[index] : node.strokes?.[index]?.paint
+        const { field, index, override } = slots[next]
+        if (override !== undefined) overrides ??= Object.values(node.instance?.overrides ?? {})
+        const entries = override === undefined ? node[field] : overrides?.[override]?.[field]
+        if (!Array.isArray(entries)) throw invalid()
+        const paint = field === 'fills' ? entries[index] : entries[index]?.paint
         if (paint?.kind !== 'image' || paint.image !== '' || !images[next]) throw invalid()
         paint.image = images[next++]
       }

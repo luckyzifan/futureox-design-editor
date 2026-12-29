@@ -80,7 +80,7 @@ test.each(['direct', 'escaped'])('#8066 keep authored image data when the wire u
   } finally { stream.port.close() }
 })
 
-test.each(['no text', 'bad range', 'overlap', 'duplicate paint', 'wrong row', 'unknown field', 'bad index'])(
+test.each(['no text', 'bad range', 'overlap', 'duplicate paint', 'wrong row', 'unknown field', 'bad index', 'negative override', 'reversed overrides', 'duplicate override'])(
   '#8066 reject malformed inline image spans before requesting text (%s)', mode => {
     const { port1, port2 } = new MessageChannel()
     const slot = { row: 0, field: 'fills', index: 0, start: 13, length: chunk + 1 }
@@ -92,6 +92,9 @@ test.each(['no text', 'bad range', 'overlap', 'duplicate paint', 'wrong row', 'u
       nodeCount: 1, port: port1, rasterCount: 0,
       text: mode === 'no text' ? undefined : { length: leading.length + 1 },
       inlineImages: mode === 'overlap' ? [slot, slot]
+        : mode === 'negative override' ? [{ ...slot, override: -1 }]
+        : mode === 'reversed overrides' || mode === 'duplicate override'
+          ? [{ ...slot, override: 1 }, { ...slot, start: 2 * chunk, override: mode === 'reversed overrides' ? 0 : 1 }]
         : mode === 'duplicate paint' ? [slot, { ...slot, start: 2 * chunk }] : [slot],
     }
     const header = { document: blank(), validatedJson: mode === 'no text' ? '{}' : '' }
@@ -134,6 +137,82 @@ test('#8067 reject a corrupt continuation before crediting the next text block',
     const error = await new Promise<unknown>(resolve => receivePrepared(stream, header, complete, resolve))
     expect(error).toBeInstanceOf(Error)
     expect(credit).toHaveBeenLastCalledWith({ at: corruptAt })
+    expect(complete).not.toHaveBeenCalled()
+    expect(header.document.nodes).toEqual({})
+    expect(header.validatedJson).toBe('')
+  } finally { stream.port.close() }
+})
+
+function overrideScene() {
+  const { document, first, second } = scene()
+  first.kind = 'frame'
+  const master = node('frame')
+  master.component = { variants: {}, properties: {} }
+  document.nodes[master.id] = master
+  document.pages[0].children.push(master.id)
+  first.instance = {
+    componentId: master.id, propertyValues: {},
+    overrides: {
+      '2': { text: '保留', fills: [image('F', chunk)] },
+      '$root': { fills: [image('G', chunk + 12), image('H', chunk + 18)], strokes: [{ ...stroke(), paint: image('I', chunk + 24) }] },
+      'child/icon': { strokes: [{ ...stroke(), paint: image('J', chunk + 30) }], metadata: { image: 'opaque' } },
+    },
+  }
+  return { document, first, second }
+}
+
+test('#8067 stream large instance override fills and strokes once alongside ordinary paints', async () => {
+  const { document, first, second } = overrideScene()
+  const original = JSON.stringify(document)
+  const json = leading + original
+  const { header, stream } = send(document, json)
+  const lengths: number[] = []
+  stream.port.addEventListener('message', ({ data }: MessageEvent) => {
+    const overrides = data.block?.[first.id]?.instance?.overrides
+    if (!overrides) return
+    for (const fields of Object.values<{ fills?: { image: string }[]; strokes?: { paint: { image: string } }[] }>(overrides)) {
+      for (const fill of fields.fills ?? []) lengths.push(fill.image.length)
+      for (const stroke of fields.strokes ?? []) lengths.push(stroke.paint.image.length)
+    }
+  })
+  try {
+    await new Promise<void>((resolve, reject) => receivePrepared(stream, header, resolve, reject))
+    expect(lengths).toEqual([chunk, 0, 0, 0, 0])
+    expect(header.validatedJson === json).toBe(true)
+    expect(JSON.stringify(header.document) === original).toBe(true)
+    expect(JSON.stringify(document) === original).toBe(true)
+    expect(immutableDocument(header.document.nodes[first.id].instance.overrides.$root.strokes[0].paint)).toBe(true)
+    expect(immutableDocument(header.document.nodes[second.id].fills[0])).toBe(true)
+  } finally { stream.port.close() }
+})
+
+test('#8067 an escaped override cannot hide the following ordinary image from streaming', async () => {
+  const { document, first, second } = overrideScene()
+  const fields = { fills: [image('G', chunk + 12)] }
+  first.instance!.overrides = { $root: fields }
+  const original = JSON.stringify(document)
+  const json = leading + original.replace('image/png;base64,G', 'image\\/png;base64,G')
+  const { header, stream } = send(document, json)
+  try {
+    expect(stream.inlineImages.at(-1).row).toBe(1)
+    await new Promise<void>((resolve, reject) => receivePrepared(stream, header, resolve, reject))
+    expect(header.validatedJson === json).toBe(true)
+    expect(JSON.stringify(header.document) === original).toBe(true)
+    expect(header.document.nodes[second.id].fills[0].image === second.fills[0].image).toBe(true)
+  } finally { stream.port.close() }
+})
+
+test.each(['missing override', 'wrong paint index'])('#8067 reject a %s without publishing partial rows', async mode => {
+  const { document } = overrideScene()
+  const { header, stream } = send(document, leading + JSON.stringify(document))
+  const complete = vi.fn()
+  try {
+    const slot = stream.inlineImages.findLast((s: { override?: number }) => s.override !== undefined)
+    expect(slot).toBeDefined()
+    if (mode === 'missing override') slot.override = 99
+    else slot.index++
+    const error = await new Promise<unknown>(resolve => receivePrepared(stream, header, complete, resolve))
+    expect(error).toBeInstanceOf(Error)
     expect(complete).not.toHaveBeenCalled()
     expect(header.document.nodes).toEqual({})
     expect(header.validatedJson).toBe('')
