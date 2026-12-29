@@ -45,7 +45,7 @@ export function connectNativePreparation(
   port: MessagePort,
   onFailure?: (error: Error) => void,
   record?: (fields: Record<string, number>) => void,
-  options?: { interactivePorts?: boolean; takePagePngSource?: (id: number) => string | undefined },
+  options?: { interactivePorts?: boolean; takeDocumentSource?: (id: number) => string | undefined },
 ) {
   let closed = false
   const active = new Map<number, { cancel: () => void; settle: () => void }>()
@@ -142,12 +142,12 @@ export function connectNativePreparation(
       // The desktop bridge and the kernel still admit the exact JSON string.
       let args = wireArgs
       if (method === 'load_document' && typeof args[0] !== 'string') {
-        const ref = args[0] as { pagePngSource: number; units: number } | null
+        const ref = args[0] as { documentSource: number; units: number } | null
         if (lane !== 'canvas' || args.length !== 1 || !ref || Object.keys(ref).length !== 2 ||
-            !Number.isSafeInteger(ref.pagePngSource) || !Number.isSafeInteger(ref.units))
-          throw Error('Invalid page PNG source reference')
-        const source = options?.takePagePngSource?.(ref.pagePngSource)
-        if (source === undefined || source.length !== ref.units) throw Error('Stale page PNG source reference')
+            !Number.isSafeInteger(ref.documentSource) || !Number.isSafeInteger(ref.units))
+          throw Error('Invalid native document source reference')
+        const source = options?.takeDocumentSource?.(ref.documentSource)
+        if (source === undefined || source.length !== ref.units) throw Error('Stale native document source reference')
         args = [source]
       }
       progress(5)

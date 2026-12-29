@@ -224,7 +224,7 @@ export class RenderKernel {
       if (!isPlatform) this.localFontsInstalled = false
     }
   }
-  async load_document(value: string, localFonts?: Uint8Array | string | null, pagePngSource?: number) {
+  async load_document(value: string, localFonts?: Uint8Array | string | null, documentSource?: number) {
     this.documentLoadForked = false
     this.contentOwner={}; this.revision++; this.pendingMutations++; this.pendingPackets.clear(); this.resources.clear()
     const revision = this.revision, owner = this.contentOwner
@@ -236,8 +236,8 @@ export class RenderKernel {
         const remotePayload = resolvedLocalFonts ?? '[]'
         await this.call<void>('load_document', [value, remotePayload])
         this.remoteLocalFontsInstalled = remotePayload !== '[]' && remotePayload.trim() !== '[]'
-      } else if (pagePngSource !== undefined && this.lane === 'canvas' && this.preparation?.hostFonts) {
-        await this.call<void>('load_document', [{ pagePngSource, units: value.length }])
+      } else if (documentSource !== undefined && this.lane === 'canvas' && this.preparation?.hostFonts) {
+        await this.call<void>('load_document', [{ documentSource, units: value.length }])
       } else {
         await this.call<void>('load_document', [value])
       }

@@ -2829,7 +2829,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
               laneState.compiledScene = undefined
             }
             await kernel.load_document(request.document, typeof request.localFonts === 'string' ? request.localFonts : undefined,
-              request.nativePageSource === true && exportPngBlob === true ? request.id : undefined)
+              request.nativeDocumentSource === true && (exportPngBlob === true || renderIntent === 'canvas' && tileViewport?.length === 0) ? request.id : undefined)
             nativeImageDecoderFork = kernel.lastDocumentLoadWasForked
           }
           loadStage(3, loadAt, { documentFork: kernel.documentForks > forks })

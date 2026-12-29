@@ -664,6 +664,12 @@ export function serializePatchForWorker(
 /** Home may keep the canvas mounted. After this idle, drop retained source copies. */
 export const RETAINED_DOCUMENT_RELEASE_MS = 1500
 
+type SynchronizationInput = {
+  document: DesignDocument
+  acknowledge?: (receipt?: PreparationStateReceiptV1 | null) => void
+  settled?: () => void
+}
+
 export class KernelClient {
   private sourceCanvas = false
   private sourceSnapshotToken?: string
@@ -878,7 +884,7 @@ export class KernelClient {
   private authoredPreparation = new AuthoredPreparationBinding<DesignDocument>()
   // Separate from cancellable presentation promises: accepted mutations still
   // need acknowledgments (and possibly fallback input) after preview cancellation.
-  private synchronizationInputs = new Map<number, { document: DesignDocument; acknowledge?: (receipt?: PreparationStateReceiptV1 | null) => void; settled?: () => void }>()
+  private synchronizationInputs = new Map<number, SynchronizationInput & { nativeSource?: string }>()
   private documentSnapshot?: DesignDocument
   private documentRevision = 0
   private interactionSnapshot?: DesignDocument
@@ -893,7 +899,7 @@ export class KernelClient {
       reject: (e: Error) => void
       timer?: ReturnType<typeof setTimeout>
       sourceWork?: boolean
-      pagePngSource?: string
+      nativeSource?: string
       started: number
       progress?: (tile: TileResult) => void
       preview: boolean
@@ -979,11 +985,13 @@ export class KernelClient {
         }
       }, fields => this.terminalDiagnostics.record('preparation', fields), {
         interactivePorts: !this.cpuOnly,
-        takePagePngSource: id => {
-          const pending = this.worker === worker ? this.pending.get(id) : undefined
-          if (!pending) return
-          const source = pending.pagePngSource
-          pending.pagePngSource = undefined
+        takeDocumentSource: id => {
+          if (this.worker !== worker) return
+          const capture = this.synchronizationInputs.get(id)
+          const owner = capture?.nativeSource !== undefined ? capture : this.pending.get(id)
+          if (!owner) return
+          const source = owner.nativeSource
+          owner.nativeSource = undefined
           return source
         },
       })
@@ -1904,7 +1912,7 @@ export class KernelClient {
     this.cancelPreview('interaction')
     this.worker?.postMessage({ command: 'retire-interaction-document' })
   }
-  private request(payload: object, progress?: (tile: TileResult) => void, transfer:Transferable[]=[], signal?: AbortSignal, synchronize?: { document: DesignDocument; acknowledge?: (receipt?: PreparationStateReceiptV1 | null) => void; settled?: () => void }, diagnosticOperation?: Record<string, number>, rejectSubmission?: () => void): Promise<KernelResult> {
+  private request(payload: object, progress?: (tile: TileResult) => void, transfer:Transferable[]=[], signal?: AbortSignal, synchronize?: SynchronizationInput, diagnosticOperation?: Record<string, number>, rejectSubmission?: () => void): Promise<KernelResult> {
     if (this.disposed) { rejectSubmission?.(); synchronize?.settled?.(); return Promise.reject(new Error('渲染器已关闭')) }
     if (signal?.aborted) { rejectSubmission?.(); synchronize?.settled?.(); return Promise.reject(new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)) }
     if (synchronize && this.synchronizationInputs.size >= 128) { rejectSubmission?.(); synchronize.settled?.(); return Promise.reject(new Error('Document synchronization input budget exceeded')) }
@@ -1936,16 +1944,18 @@ export class KernelClient {
           ? '画布预览超时，请重试或切换渲染后端'
           : '导出渲染超时，请重试或检查导出内容'), 1)
       }, 30000)
-      // The worker needs the full wire for its authored snapshot. When it
-      // asks this same client to load the native CPU scene, consume the
-      // original once instead of cloning the whole document back. Pin at
-      // most one string, bounded by the lifetime of its pending request.
+      // Avoid cloning the full JSON back for native load_document. Pin at most
+      // one source per client. An accepted empty-plan canvas sync outlives
+      // cancelled pixels, so its wire belongs to the mutation until ACK/error
+      // or reset. A page PNG still belongs to the pending export alone.
       const wire = (payload as { document?: string }).document
-      const pagePngSource = this.cpuOnly && this.serializeNative && !this.pending.size && regionExport &&
-        options?.exportPngBlob === true && !options.exportFormat && !options.interactionChannel &&
-        !(payload as { readback?: boolean }).readback && typeof wire === 'string' && wire.length > DIRECT_DOCUMENT_TEXT_UNITS
-        ? wire : undefined
-      this.pending.set(id, { resolve, reject, timer, sourceWork, pagePngSource, started: performance.now(), progress, preview,
+      const source = this.serializeNative && !this.pending.size && this.synchronizationInputs.size === 1 &&
+        typeof wire === 'string' && wire.length > DIRECT_DOCUMENT_TEXT_UNITS ? wire : undefined
+      const capture = this.synchronizationInputs.get(id)
+      if (capture?.settled && options?.renderIntent === 'canvas') capture.nativeSource = source
+      const pageSource = this.cpuOnly && regionExport && options?.exportPngBlob === true &&
+        !options.exportFormat && !options.interactionChannel && !(payload as { readback?: boolean }).readback ? source : undefined
+      this.pending.set(id, { resolve, reject, timer, sourceWork, nativeSource: pageSource, started: performance.now(), progress, preview,
         channel: (payload as {channel?:string}).channel === 'interaction' ? 'interaction' : 'canvas' })
       if (signal) {
         const abort = () => {
@@ -1964,7 +1974,7 @@ export class KernelClient {
         if (this.navigationJournal.recording && options?.view) this.navigationJournal.record(1, {
           requestId: id, channel: (payload as {channel?:string}).channel === 'interaction' ? 1 : 0,
           x: options.view?.x, y: options.view?.y, zoom: options.view?.zoom, width: options.width, height: options.height })
-        activeWorker.postMessage({ id, ...payload, ...(pagePngSource ? { nativePageSource: true } : {}),
+        activeWorker.postMessage({ id, ...payload, ...(pageSource || capture?.nativeSource ? { nativeDocumentSource: true } : {}),
           executionPolicy: renderExecutionPolicy, ...(gpuColdStartPrograms ? { coldStartPrograms: true } : {}), ...coldStartHoldFields, documentMemoryBytes: documentCapacity().memoryBytes },transfer)
         if (this.unsubmittedGpuPermit && this.worker === activeWorker) {
           const { backend, command } = payload as { backend?: string; command?: string }
