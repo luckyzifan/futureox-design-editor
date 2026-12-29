@@ -20,7 +20,7 @@ test('worker credits transfer exact rows in order without exposing a partial doc
     const { header, stream } = structuredClone(reply, options)
     const doc: DesignDocument = header.prepared.document
     expect(doc.nodes).toEqual({})
-    await new Promise<void>((resolve, reject) => receivePrepared(stream, doc, resolve, reject))
+    await new Promise<void>((resolve, reject) => receivePrepared(stream, header.prepared, resolve, reject))
     expect(header.prepared.validatedJson).toBe(validatedJson)
     expect(JSON.stringify(doc)).toBe(validatedJson)
     expect(immutableDocument(doc.nodes['row-2199'])).toBe(true)
@@ -30,7 +30,7 @@ test('worker credits transfer exact rows in order without exposing a partial doc
 test.each(['repeat', 'mismatch', 'cancel'])('rejects or cancels an incomplete row stream (%s)', async mode => {
   const doc = blank(), { port1, port2 } = new MessageChannel()
   const complete = vi.fn(), reject = vi.fn()
-  const close = receivePrepared({ port: port1, nodeCount: 2048 }, doc, complete, reject)
+  const close = receivePrepared({ port: port1, nodeCount: 2048 }, { document: doc, validatedJson: '{}' }, complete, reject)
   const block = { x: { ...node('rectangle'), id: 'x' } }
   try {
     const credit = () => new Promise<number>(resolve => { port2.onmessage = event => resolve(event.data) })

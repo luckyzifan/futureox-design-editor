@@ -109,7 +109,7 @@ class DocumentPreparationQueue {
         if (!split) { this.finish(job, undefined, reply); return }
         worker.onmessage = null
         try {
-          this.stopRows = receivePrepared(event.data.stream, reply.document, () => {
+          this.stopRows = receivePrepared(event.data.stream, reply, () => {
             if (!sameDocumentPreparationRuntime(documentPreparationRuntime(), job.request.runtime))
               this.finish(job, new Error('文档准备内核资源身份不匹配'))
             else this.finish(job, undefined, reply)

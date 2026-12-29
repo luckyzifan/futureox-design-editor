@@ -1,5 +1,5 @@
 import { assertImportInputBytes } from './import-input-policy'
-import { receivePrepared } from './prepared-node-transfer'
+import { receivePrepared, SPECULATIVE_STAGE_CANVAS_MAX_BYTES } from './prepared-node-transfer'
 import { ImportStage, type ImportDiagnostic } from './import-diagnostics'
 import { assertDocumentBytes, documentCapacity, exportDocumentBytes } from './document-capacity'
 import { FIG_WARNING_LIMITS, FIG_WARNINGS_TRUNCATED } from './import-warnings'
@@ -17,7 +17,6 @@ export type PreparedImportFormat = Exclude<WorkerImportFormat, 'sketch-library'>
 export type PreparedImportResult = ImportedDesign & { validatedJson: string; runtime: DocumentPreparationRuntime; figCacheKey?: string; figCacheHit?: boolean }
 
 const IMPORT_WORKER_MIB = 1024 * 1024
-const SPECULATIVE_STAGE_CANVAS_MAX_BYTES = 32 * 1024 * 1024
 const IMPORT_WORKER_BASE_MS = 30_000
 const IMPORT_WORKER_HEAVY_BASE_MS = 120_000
 const IMPORT_WORKER_SCALE_STEP_MS = 10_000
@@ -112,7 +111,8 @@ export function importPreparedDesignInWorker(file: File, format: PreparedImportF
       checkImportWarnings(result, format === 'fig')
       const page = result.document.pages?.[0]
       if (stageCanvas && !signal.aborted && result.document.rasterProfile === 'analytic' &&
-          !result.document.colorManagement && result.validatedJson.length <= SPECULATIVE_STAGE_CANVAS_MAX_BYTES &&
+          !result.document.colorManagement && result.validatedJson.length > 0 &&
+          result.validatedJson.length <= SPECULATIVE_STAGE_CANVAS_MAX_BYTES &&
           typeof page?.id === 'string' && page.id)
         stageCanvas(result.validatedJson, page.id)
       return result
@@ -398,7 +398,7 @@ function runFileWorker<T>(
             throw new Error('文件导入响应无效')
           const result = decode(event.data.header)
           worker.onmessage = null
-          stopRows = receivePrepared(event.data.stream, event.data.header.prepared.document,
+          stopRows = receivePrepared(event.data.stream, event.data.header.prepared,
             () => finish(undefined, result), error => finish(error))
         } else finish(undefined, decode(event.data))
       } catch (error) { finish(error) }
