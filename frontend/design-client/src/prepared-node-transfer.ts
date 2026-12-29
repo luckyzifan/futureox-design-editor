@@ -1,3 +1,4 @@
+import { inlineFontReader, planInlineFonts, type InlineFont } from './prepared-inline-fonts'
 import { inlineImageReader, planInlineImages, type InlineImage } from './prepared-inline-images'
 import { DIRECT_DOCUMENT_TEXT_UNITS, receiveDocumentText, sendDocumentText, type DocumentText } from './document-text-transfer'
 import { documentCapacity, utf8Bytes } from './document-capacity'
@@ -26,6 +27,7 @@ type Stream = {
   nodeCount: number; rasterCount?: number; port: MessagePort
   wire?: WireParts
   text?: DocumentText
+  inlineFonts?: InlineFont[]
   inlineImages?: InlineImage[]
   inlineFragment?: number
 }
@@ -174,6 +176,11 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
     if (wire && validatedJson.length - assetBytes <= DIRECT_DOCUMENT_TEXT_UNITS) stream.wire = wire
     else {
       const source = wire?.parts ?? [validatedJson]
+      const fonts = document.fonts && planInlineFonts(source, document.fonts, targetBytes)
+      if (fonts) {
+        header.document.fonts = fonts.fonts
+        stream.inlineFonts = fonts.slots
+      }
       const inline = planInlineImages(source, nodes, ids, targetBytes)
       inlineRows = inline?.rows
       if (inline) stream.inlineImages = inline.slots
@@ -182,7 +189,7 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
       sendDocumentText(port1, inline?.parts ?? source, () => {
         if (total) port1.onmessage = sendRows
         else port1.close()
-      }, inline?.isolated)
+      }, inline?.isolated, fonts)
     }
   }
   if (!stream.text) port1.onmessage = sendRows
@@ -244,6 +251,7 @@ export function receivePrepared(
     } else if (fragment !== undefined) throw invalid()
     inline = inlineImageReader(stream.inlineImages, length, nodeCount, targetBytes, fragment ?? 0)
   } else if (stream.inlineFragment !== undefined) throw invalid()
+  const fonts = stream.inlineFonts === undefined ? undefined : inlineFontReader(stream.inlineFonts, document.fonts, text, targetBytes)
   let json = wire ? wire.parts[0] : validatedJson
   const nodes: DesignDocument['nodes'] = Object.create(null)
   const rasters: Record<string, string> = Object.create(null)
@@ -271,6 +279,7 @@ export function receivePrepared(
       if (!document.designSystem) throw invalid()
       document.designSystem.rasterAssets = Object.setPrototypeOf(rasters, Object.prototype)
     }
+    if (fonts) document.fonts = fonts.finish()
     if (wire || text) prepared.validatedJson = json
     document.nodes = Object.setPrototypeOf(nodes, Object.prototype)
     lastRasters = rasterCount ? new WeakRef(rasters) : undefined
@@ -389,7 +398,7 @@ export function receivePrepared(
         remainingRasterBytes = text.length - parts.reduce((sum, part) => sum + part.length, 0)
       }
       startRows()
-    }, fail, inline)
+    }, fail, inline, fonts)
   } else startRows()
   return close
 }

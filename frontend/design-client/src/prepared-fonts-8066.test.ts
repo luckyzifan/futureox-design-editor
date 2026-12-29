@@ -1,0 +1,173 @@
+import { afterEach, expect, test, vi } from 'vitest'
+import { emptySystem } from './design-system'
+import { blank, node, paint, type DesignDocument } from './model'
+import { postPrepared, receivePrepared, SPECULATIVE_STAGE_CANVAS_MAX_BYTES } from './prepared-node-transfer'
+import { planInlineFonts } from './prepared-inline-fonts'
+import { installTestGlobals } from './test-dom'
+
+const unit = 512 * 1024
+const prefix = '"data":"'
+const leading = ' '.repeat(SPECULATIVE_STAGE_CANVAS_MAX_BYTES)
+const large = 'A'.repeat(2 * unit - 4) + '/w=='
+const small = 'YWJj'
+
+function send(document: DesignDocument, validatedJson: string) {
+  const postMessage = vi.fn()
+  installTestGlobals({ self: { postMessage } })
+  postPrepared({ document, validatedJson }, value => value)
+  const [message, options] = postMessage.mock.calls[0]
+  return structuredClone(message, options)
+}
+
+function scene() {
+  const doc = blank('字体 📝')
+  doc.fonts = { a: { family: 'Latin', data: small }, b: { family: '繁體', data: large }, c: { family: '日本語', data: 'B'.repeat(unit) } }
+  return doc
+}
+
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
+
+test.each([0, 3])('#8066 font prefixes and closing quotes can cross credit boundaries at offset %i', async offset => {
+  const doc = scene()
+  const original = JSON.stringify(doc)
+  const start = original.indexOf(large)
+  const json = leading + ' '.repeat(unit - start + offset) + original + '\n'
+  const { header, stream } = send(doc, json)
+  try {
+    let received = 0, largest = 0
+    const faces: number[] = []
+    stream.port.addEventListener('message', ({ data }: MessageEvent) => {
+      if (typeof data.font === 'string') faces.push(data.font.length)
+      const text = data.text instanceof Uint8Array ? new TextDecoder().decode(data.text) : data.text
+      largest = Math.max(largest, text?.length ?? 0)
+      received += data.font?.length ?? text?.length ?? 0
+    })
+    expect(header.document.fonts.a.data).toBe(small)
+    expect(header.document.fonts.b.data.length).toBe(0)
+    expect(header.document.fonts.c.data.length).toBe(0)
+    expect(stream.inlineFonts).toEqual([
+      { index: 1, start: leading.length + unit + offset, length: large.length },
+      { index: 2, start: json.indexOf('BBBBBB'), length: unit },
+    ])
+    await new Promise<void>((ok, fail) => receivePrepared(stream, header, ok, fail))
+    expect(received).toBe(json.length)
+    expect(faces).toEqual([large.length, unit])
+    expect(largest).toBeLessThanOrEqual(unit)
+    expect(header.validatedJson === json).toBe(true)
+    expect(JSON.stringify(header.document) === original).toBe(true)
+    expect(JSON.stringify(doc) === original).toBe(true)
+  } finally { stream.port.close() }
+})
+
+test.each(['before', 'between', 'after'])('#8067 restore fonts and isolated paints with shared rasters %s the tables', async order => {
+  const doc = scene()
+  const key = 'fd-raster:00000000-0000-4000-8000-000000000001'
+  const image = 'data:image/png;base64,' + 'D'.repeat(unit)
+  const layer = node('rectangle')
+  layer.fills = [{ ...paint('#ffffff', 'image'), image }]
+  doc.nodes[layer.id] = layer
+  doc.pages[0].children.push(layer.id)
+  doc.designSystem = { ...emptySystem(), rasterAssets: { [key]: 'data:image/png;base64,' + 'A'.repeat(8 * 1024 ** 2) } }
+  const front = order === 'before' ? { designSystem: doc.designSystem }
+    : order === 'between' ? { fonts: doc.fonts, designSystem: doc.designSystem } : {}
+  const json = leading + JSON.stringify(Object.assign(front, doc))
+  const { header, stream } = send(doc, json)
+  try {
+    expect(stream.inlineFonts).toHaveLength(2)
+    expect(stream.inlineImages).toHaveLength(1)
+    expect(stream.text.fragments).toHaveLength(2)
+    await new Promise<void>((ok, fail) => receivePrepared(stream, header, ok, fail))
+    expect(header.validatedJson === json).toBe(true)
+    expect(JSON.stringify(header.document) === JSON.stringify(doc)).toBe(true)
+  } finally { stream.port.close() }
+})
+
+test.each(['direct', 'escaped'])('#8066 preserve the original font in a %s wire', async mode => {
+  const doc = scene()
+  delete doc.fonts!.c
+  const original = JSON.stringify(doc)
+  const json = mode === 'direct' ? original : leading + original.replace('/w==', '\\/w==')
+  const reply = send(doc, json)
+  const { stream } = reply, header = reply.header ?? reply
+  try {
+    expect(stream?.inlineFonts).toBeUndefined()
+    if (stream) await new Promise<void>((ok, fail) => receivePrepared(stream, header, ok, fail))
+    expect(header.document.fonts.b.data === large).toBe(true)
+    expect(header.validatedJson === json).toBe(true)
+  } finally { stream?.port.close() }
+})
+
+test.each(['wrong slot', 'overlap', 'length', 'over cap', 'duplicate', 'extra field'])('#8067 reject %s font metadata before credit', mode => {
+  const { port1, port2 } = new MessageChannel()
+  const doc = scene()
+  doc.fonts!.b.data = doc.fonts!.c.data = ''
+  const item = { index: 1, start: 500, length: unit }
+  const next = { index: 2, start: 2 * unit, length: unit }
+  if (mode === 'wrong slot') item.index = 0
+  if (mode === 'overlap') next.start = unit
+  if (mode === 'length') next.length = leading.length
+  if (mode === 'over cap') next.length = 16 * 1024 ** 2 + 4
+  if (mode === 'duplicate') next.index = 1
+  if (mode === 'extra field') Object.assign(next, { key: 'c' })
+  const stream = { nodeCount: 0, rasterCount: 0, port: port1, text: { length: leading.length + 1 }, inlineFonts: [item, next] }
+  const credit = vi.spyOn(port1, 'postMessage')
+  try {
+    expect(() => receivePrepared(stream, { document: doc, validatedJson: '' }, vi.fn(), vi.fn())).toThrow(/分批/)
+    expect(credit).not.toHaveBeenCalled()
+  } finally { port1.close(); port2.close() }
+})
+
+test.each(['prefix', 'alphabet', 'padding', 'end', 'short', 'wrong packet'])('#8067 malformed streamed font %s cannot publish a partial document', async mode => {
+  const doc = scene()
+  const { header, stream } = send(doc, leading + JSON.stringify(doc))
+  const done = vi.fn()
+  try {
+    expect(stream.inlineFonts).toHaveLength(2)
+    const slot = stream.inlineFonts[1]
+    const at = slot.start + (mode === 'prefix' ? -prefix.length : mode === 'end' ? slot.length : 42)
+    stream.port.addEventListener('message', ({ data }: MessageEvent) => {
+      if (data.at === slot.start && mode === 'short') data.font = data.font.slice(1)
+      if (data.at === slot.start && mode === 'wrong packet') { data.text = data.font; delete data.font }
+      if (typeof data.font === 'string' && data.at === slot.start && (mode === 'padding' || mode === 'alphabet')) {
+        const i = at - data.at
+        data.font = data.font.slice(0, i) + (mode === 'padding' ? '=' : '!') + data.font.slice(i + 1)
+      }
+      if (data.text instanceof Uint8Array && data.at <= at && at < data.at + data.text.length) {
+        const block = new TextDecoder().decode(data.text)
+        data.text[new TextEncoder().encode(block.slice(0, at - data.at)).length] = 33
+      }
+    })
+    const error = await new Promise<unknown>(fail => receivePrepared(stream, header, done, fail))
+    expect(error).toBeInstanceOf(Error)
+    expect(done).not.toHaveBeenCalled()
+    expect(header.document.fonts.b.data).toBe('')
+    expect(header.validatedJson).toBe('')
+  } finally { stream.port.close() }
+})
+
+test('#8067 rejecting a later node cannot expose reconstructed fonts', async () => {
+  const doc = scene()
+  const layer = node('rectangle')
+  doc.nodes[layer.id] = layer
+  doc.pages[0].children.push(layer.id)
+  const { header, stream } = send(doc, leading + JSON.stringify(doc))
+  const complete = vi.fn()
+  try {
+    stream.port.addEventListener('message', ({ data }: MessageEvent) => {
+      if (data.block) data.block[layer.id].id = 'wrong'
+    })
+    const error = await new Promise<unknown>(fail => receivePrepared(stream, header, complete, fail))
+    expect(error).toBeInstanceOf(Error)
+    expect(complete).not.toHaveBeenCalled()
+    expect(header.document.fonts.b.data).toBe('')
+    expect(header.document.nodes).toEqual({})
+    expect(header.validatedJson).toBe('')
+  } finally { stream.port.close() }
+})
+
+test('#8066 preserve fonts outside the credited face range', () => {
+  for (const size of [320 * 1024, 16 * 1024 ** 2 + 4]) {
+    const face = { family: 'Control', data: 'A'.repeat(size) }
+    expect(planInlineFonts([prefix + face.data + '"'], { face }, 320 * 1024)).toBeUndefined()
+  }
+})

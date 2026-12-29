@@ -1,3 +1,4 @@
+import type { InlineFont, inlineFontReader } from './prepared-inline-fonts'
 import { documentCapacity, utf8Bytes } from './document-capacity'
 import { detachStandaloneBuffer } from './replace-root-document-id'
 
@@ -12,19 +13,23 @@ const invalid = () => new Error('文档准备分批文本无效')
 // Pack across boundaries without first joining a document-sized string.
 export function sendDocumentText(
   port: MessagePort, parts: string[], complete: () => void, isolated?: { start: number; end: number },
+  fonts?: { slots: InlineFont[]; payloads: string[] },
 ) {
   const encoder = new TextEncoder()
-  let at = 0, index = 0, offset = 0
+  let at = 0, index = 0, offset = 0, nextFont = 0
   port.onmessage = ({ data }) => {
     if (data?.at !== at) {
       port.postMessage(null)
       port.close()
       return
     }
+    const font = fonts?.slots[nextFont]
+    const face = font?.start === at
+    const limit = face ? font.length : Math.min(chunkUnits, (font?.start ?? Infinity) - at)
     let text = ''
-    while (index < parts.length && text.length < chunkUnits) {
+    while (index < parts.length && text.length < limit) {
       const part = parts[index]
-      const end = Math.min(part.length, offset + chunkUnits - text.length)
+      const end = Math.min(part.length, offset + limit - text.length)
       text += part.slice(offset, end)
       if (end === part.length) {
         index++; offset = 0
@@ -36,7 +41,11 @@ export function sendDocumentText(
     // Transferring ownership avoids Chromium retaining large serialized
     // strings. UTF-8 would replace a lone surrogate (including half a
     // split pair), so use a bounded string clone for those blocks.
-    if ((text as string & { isWellFormed?(): boolean }).isWellFormed?.()) {
+    if (face && fonts) {
+      // Send the already-validated, one-byte face instead of cloning all
+      // fonts in the header or widening it with adjacent Unicode JSON.
+      port.postMessage({ at, font: fonts.payloads[nextFont++] })
+    } else if ((text as string & { isWellFormed?(): boolean }).isWellFormed?.()) {
       const bytes = encoder.encode(text)
       port.postMessage({ at, text: bytes }, [bytes.buffer])
     } else port.postMessage({ at, text })
@@ -53,6 +62,7 @@ export function sendDocumentText(
 export function receiveDocumentText(
   port: MessagePort, description: DocumentText, complete: (parts: string[]) => void, fail: (error: Error, overBudget?: true) => void,
   partition?: { fragment: number; lengths: number[]; validateBlock: (index: number, offset: number, text: string) => void },
+  fonts?: ReturnType<typeof inlineFontReader>,
 ) {
   const limit = documentCapacity().documentBytes
   const { length, fragments } = description
@@ -93,11 +103,18 @@ export function receiveDocumentText(
       const block = data?.text
       const local = at >= start && at < end ? partition : undefined
       const remaining = local ? lengths[parts.length] - part.length : (at < start ? start : total) - at
-      const expected = Math.min(chunkUnits, remaining)
+      const font = fonts?.current()
+      const face = font?.start === at
+      const expected = face ? font.length : Math.min(chunkUnits, remaining, (font?.start ?? Infinity) - at)
+      if (expected <= 0 || expected > remaining) throw invalid()
       let text: string, bytes: number
       try {
         if (data?.at !== at || Object.keys(data).length !== 2) throw invalid()
-        if (block instanceof Uint8Array) {
+        if (face) {
+          if (typeof data.font !== 'string' || data.font.length !== expected) throw invalid()
+          text = data.font
+          bytes = expected // ASCII checked below before any subsequent credit
+        } else if (block instanceof Uint8Array) {
           bytes = block.byteLength
           if (!(block.buffer instanceof ArrayBuffer) || block.buffer.byteLength !== bytes ||
               bytes < expected || bytes > 3 * expected) throw invalid()
@@ -123,6 +140,7 @@ export function receiveDocumentText(
         fail(new Error(`DOCUMENT_RESOURCE_LIMIT: streamed document exceeds the ${limit}-byte allowance`), true)
         return
       }
+      fonts?.read(text, face)
       local?.validateBlock(parts.length - local.fragment, part.length, text)
       for (let offset = 0; offset < text.length;) {
         const end = Math.min(text.length, offset + lengths[parts.length] - part.length)
