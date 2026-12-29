@@ -1,11 +1,23 @@
 import { DIRECT_DOCUMENT_TEXT_UNITS, receiveDocumentText, sendDocumentText, type DocumentText } from './document-text-transfer'
+import { documentCapacity } from './document-capacity'
 import type { DesignDocument, DesignNode, Paint } from './model'
 import { isEmbeddedRasterUri } from './embedded-raster'
-import { freezeTrustedJsonDocumentInTasks } from './immutable-document'
+import { freezeTrustedJsonDocumentInTasks, immutableDocument } from './immutable-document'
 import { isRasterReference } from './raster-assets'
 
 const maxRows = 1024
 const targetBytes = 320 * 1024
+const rasterEncoder = new TextEncoder()
+const rasterDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+// A reopened copy often has the exact same images. Neither a completed
+// transfer nor a new reader should keep a previous raster table alive.
+let lastRasters: WeakRef<Record<string, string>> | undefined
+
+function previousRasters() {
+  const table = lastRasters?.deref()
+  return table && immutableDocument(table) ? lastRasters : undefined
+}
+
 type Prepared = { document: DesignDocument; validatedJson: string }
 type WireParts = { parts: string[]; length: number }
 type Stream = {
@@ -100,17 +112,41 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
   const rasterCount = keys.length
   const total = rasterCount + ids.length
   const rows = Math.min(maxRows, Math.max(32, Math.floor(targetBytes * ids.length / Math.max(1, validatedJson.length - assetBytes))))
-  let offset = 0
+  let offset = 0, rasterAt = 0
   const sendRows = ({ data }: MessageEvent) => {
-    if (data !== offset || offset >= total) {
+    const credited = rasterAt
+      ? data?.offset === offset && data.at === rasterAt && data.buffer instanceof ArrayBuffer && data.buffer.byteLength === targetBytes
+      : data === offset
+    if (!credited || offset >= total) {
       port1.postMessage(null)
       port1.close()
       return
     }
     if (offset < rasterCount) {
-      const { block, count } = batch(assets, keys, offset, maxRows, uri => uri.length)
-      port1.postMessage({ offset, rasters: block })
-      offset += count
+      const key = keys[offset], uri = assets[key]
+      if (uri.length > targetBytes) {
+        // Validated data URIs are ASCII. Transfer only the credited slice,
+        // keeping the same table offset until the last byte of this entry.
+        const end = Math.min(uri.length, rasterAt + targetBytes)
+        // Reuse the buffer returned with each credit. Only a short tail
+        // needs a different allocation, so it never carries stale bytes.
+        const size = end - rasterAt
+        const bytes = rasterAt && size === targetBytes ? new Uint8Array(data.buffer) : new Uint8Array(size)
+        const { read, written } = rasterEncoder.encodeInto(uri.slice(rasterAt, end), bytes)
+        if (read !== size || written !== size) {
+          port1.postMessage(null)
+          port1.close()
+          return
+        }
+        port1.postMessage({ offset, rasterChunk: { key, length: uri.length, at: rasterAt, bytes } }, [bytes.buffer])
+        if (end < uri.length) { rasterAt = end; return }
+        rasterAt = 0
+        offset++
+      } else {
+        const { block, count } = batch(assets, keys, offset, maxRows, uri => uri.length)
+        port1.postMessage({ offset, rasters: block })
+        offset += count
+      }
     } else {
       const { block, count } = batch(nodes, ids, offset - rasterCount, rows, mediaBytes)
       port1.postMessage({ offset, block })
@@ -169,8 +205,12 @@ export function receivePrepared(
   const nodes: DesignDocument['nodes'] = Object.create(null)
   const rasters: Record<string, string> = Object.create(null)
   let offset = 0, closed = false, reading = false
+  const previous = rasterCount ? previousRasters() : undefined
+  let partial: { key: string; length: number; at: number; uri: string } | undefined
+  let remainingRasterBytes = rasterCount ? documentCapacity().documentBytes : 0
   const close = () => {
     closed = true
+    partial = undefined
     port.onmessage = port.onmessageerror = null
     port.close()
   }
@@ -191,6 +231,7 @@ export function receivePrepared(
     }
     if (wire || text) prepared.validatedJson = json
     document.nodes = Object.setPrototypeOf(nodes, Object.prototype)
+    lastRasters = rasterCount ? new WeakRef(rasters) : undefined
     close()
     complete()
   }
@@ -215,17 +256,54 @@ export function receivePrepared(
   const receiveRows = ({ data }: MessageEvent) => {
     if (closed) return
     try {
-      if (queued || data?.offset !== offset || Object.hasOwn(data, 'text')) throw invalid()
+      if (queued || data?.offset !== offset || Object.keys(data).length !== 2) throw invalid()
       const images = offset < rasterCount
-      const block = images ? data.rasters : data.block
-      if (!block || typeof block !== 'object' || Array.isArray(block) ||
-          Object.hasOwn(data, images ? 'block' : 'rasters')) throw invalid()
+      let block = images ? data.rasters : data.block
+      const chunked = Object.hasOwn(data, 'rasterChunk')
+      if (chunked) {
+        const chunk = data.rasterChunk
+        if (!images || !chunk || Object.keys(chunk).length !== 4) throw invalid()
+        const { key, length, at, bytes } = chunk
+        if (typeof key !== 'string' || !isRasterReference(key) || Object.hasOwn(rasters, key) ||
+            !Number.isSafeInteger(length) || length <= targetBytes || length > remainingRasterBytes ||
+            (partial && (partial.key !== key || partial.length !== length)) || at !== (partial?.at ?? 0) ||
+            !(bytes instanceof Uint8Array) || !(bytes.buffer instanceof ArrayBuffer) ||
+            bytes.byteLength !== bytes.buffer.byteLength || bytes.byteLength !== Math.min(targetBytes, length - at)) throw invalid()
+        // A non-ASCII code point would make byte credits diverge from URI offsets.
+        const piece = rasterDecoder.decode(bytes)
+        if (piece.length !== bytes.byteLength) throw invalid()
+        // Let the worker fill the next slice while we validate this one.
+        // The first slice includes the whole MIME prefix. Subsequent slices
+        // must match only the payload alphabet of EMBEDDED_RASTER_URI.
+        const next = at + piece.length
+        if (next < length) port.postMessage({ offset, at: next, buffer: bytes.buffer }, [bytes.buffer])
+        if (at ? !/^[A-Za-z0-9+/=]+$/.test(piece) : !isEmbeddedRasterUri(piece)) throw invalid()
+        // A matching key alone proves nothing. Validate every incoming slice
+        // above, and only reuse bytes already matched at the exact offset.
+        const table = partial ? undefined : previous?.deref()
+        const candidate = table && Object.hasOwn(table, key) ? table[key] : undefined
+        const prefix = partial?.uri ?? (typeof candidate === 'string' && candidate.length === length ? candidate : '')
+        const uri = prefix.length === length && prefix.startsWith(piece, at)
+          ? prefix
+          : (prefix.length === at ? prefix : prefix.slice(0, at)) + piece
+        if (next < length) {
+          partial = { key, length, at: next, uri }
+          return
+        }
+        partial = undefined
+        block = { [key]: uri }
+      } else if (partial) throw invalid()
+      if (!block || typeof block !== 'object' || Array.isArray(block)) throw invalid()
       const keys = Object.keys(block)
       if (!keys.length || keys.length > maxRows || offset + keys.length > (images ? rasterCount : total)) throw invalid()
       if (images) {
+        let blockBytes = 0
         for (const key of keys) {
           const uri = block[key]
-          if (Object.hasOwn(rasters, key) || !isRasterReference(key) || typeof uri !== 'string' || !isEmbeddedRasterUri(uri)) throw invalid()
+          if (Object.hasOwn(rasters, key) || !isRasterReference(key) || typeof uri !== 'string') throw invalid()
+          blockBytes += uri.length
+          remainingRasterBytes -= uri.length
+          if (remainingRasterBytes < 0 || (!chunked && (blockBytes > targetBytes || !isEmbeddedRasterUri(uri)))) throw invalid()
           if (wire) {
             const next = wire.parts[offset + 1]
             if (!wire.parts[offset].endsWith('"' + key + '":"') || typeof next !== 'string' || next[0] !== '"' ||
