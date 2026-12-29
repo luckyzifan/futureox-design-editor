@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { ownedTileBuffer, transferableTileBuffer } from './tile-readback-transfer'
+import { ownedTileBuffer, snapshotPagePng, transferableTileBuffer } from './tile-readback-transfer'
 
 test('fresh tile readbacks transfer their owning buffer without copying', () => {
   const linear = new ArrayBuffer(16)
@@ -55,4 +55,20 @@ test('fresh CPU tile views transfer their exact owner and copy subviews or share
   expect(snapshot).toBeInstanceOf(ArrayBuffer)
   expect([...new Uint8Array(snapshot)]).toEqual([7, 6, 5, 4])
   expect([...new Uint8Array(shared)]).toEqual([9, 8, 7, 6, 5, 4, 3, 2])
+})
+
+test('#8080 a PNG snapshot consumes its fresh buffer but leaves pooled and shared sources untouched', async () => {
+  const fresh = new Uint8Array([1, 2, 3])
+  const blob = snapshotPagePng(fresh)
+  expect(fresh.buffer.byteLength).toBe(0)
+  expect([...new Uint8Array(await blob.arrayBuffer())]).toEqual([1, 2, 3])
+
+  for (const buffer of [new ArrayBuffer(5), new SharedArrayBuffer(5)]) {
+    const all = new Uint8Array(buffer)
+    all.set([0, 1, 2, 3, 4])
+    const snapshot = snapshotPagePng(all.subarray(1, 4))
+    expect([...all]).toEqual([0, 1, 2, 3, 4])
+    all.fill(9)
+    expect([...new Uint8Array(await snapshot.arrayBuffer())]).toEqual([1, 2, 3])
+  }
 })

@@ -1,6 +1,6 @@
 import { viewportCamera, captureRegions } from './gpu/viewport-camera'
 import { serializeDocumentJson } from '../document-compact-json'
-import { ownedTileBuffer, transferableTileBuffer } from './tile-readback-transfer'
+import { ownedTileBuffer, snapshotPagePng, transferableTileBuffer } from './tile-readback-transfer'
 import { rgba8ImageData } from './rgba8-image-data'
 import { desktopClippedViewportReuse, sameBoardViewport } from './clipped-board-drag'
 import { includesKernelErrorCode, isKernelErrorCode, isPreviewCancelledError, KERNEL_ERROR_CODES } from './error-codes'
@@ -4963,7 +4963,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
       // Snapshot in the producing worker. Structured cloning the immutable Blob
       // keeps the full PNG ArrayBuffer out of the editor's heap on each page.
       const pngBlob = exportPngBlob === true && request.png && !request.readback && !exportFormat && renderOptions.exportRegion
-        ? new Blob([ownedTileBuffer(bytes)], { type: 'image/png' }) : undefined
+        ? snapshotPagePng(bytes) : undefined
       if (pngBlob) bytes = new Uint8Array(0) // Keep the byte field for the common KernelResult transport.
       const transfer: Transferable[] = [bytes.buffer]
       if (displayLinear) transfer.push(displayLinear.buffer)

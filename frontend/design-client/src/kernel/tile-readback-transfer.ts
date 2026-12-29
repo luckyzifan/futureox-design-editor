@@ -1,3 +1,5 @@
+import { detachArrayBuffer } from '../replace-root-document-id'
+
 /** Choose the buffer handed to the main-thread transfer for a finished tile.
  * Cached witnesses retain their original CPU payloads across requests, so only
  * retained entries need a defensive copy. A fresh readback is owned by this
@@ -19,4 +21,15 @@ export function ownedTileBuffer(bytes: Uint8Array): ArrayBuffer {
   const buffer = bytes.buffer
   if (buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === buffer.byteLength) return buffer
   return new Uint8Array(bytes).buffer
+}
+
+/** Consume a fresh, transferable page result. Blob snapshots synchronously.
+ * Release our copy before posting the preview, even if that snapshot fails. */
+export function snapshotPagePng(bytes: Uint8Array): Blob {
+  const buffer = ownedTileBuffer(bytes)
+  try {
+    return new Blob([buffer], { type: 'image/png' })
+  } finally {
+    detachArrayBuffer(buffer)
+  }
 }

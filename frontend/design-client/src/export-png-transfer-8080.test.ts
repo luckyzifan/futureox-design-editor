@@ -27,11 +27,16 @@ test('#8080 page PNGs cross the worker boundary as exact Blobs without a second 
   // the worker's actual transfer list. Replay with the byte protocol as oracle.
   type Reply = { backend?: string; pngBlob?: Blob; buffer?: ArrayBuffer }
   const replies: Reply[] = []
+  // Observe the producer's original bytes before cloning a reply. An empty
+  // byte field alone does not release the input copied by the Blob constructor.
+  const snapshots = new WeakMap<Blob, ArrayBuffer>()
+  const remaining: number[] = []
   let bytesOnly = false
   let receive: ((event: { data: Reply }) => void) | undefined
   const scope = {
     onmessage: (_event: { data: unknown }) => {},
     postMessage(data: Reply, options?: StructuredSerializeOptions) {
+      if (data.pngBlob) remaining.push(snapshots.get(data.pngBlob)?.byteLength ?? -1)
       const reply = structuredClone(data, options)
       if (reply.backend) replies.push(reply)
       receive?.({ data: reply })
@@ -40,6 +45,14 @@ test('#8080 page PNGs cross the worker boundary as exact Blobs without a second 
   const Channel = MessageChannel
   installTestGlobals({
     self: scope,
+    Blob: new Proxy(Blob, {
+      construct(target, args) {
+        const blob = Reflect.construct(target, args) as Blob
+        const input = args[0]?.[0]
+        if (input instanceof ArrayBuffer && input.byteLength === blob.size && blob.size > 0) snapshots.set(blob, input)
+        return blob
+      },
+    }),
     MessageChannel: class extends Channel {
       constructor() { super(); channels.push(this) }
     },
@@ -85,8 +98,16 @@ test('#8080 page PNGs cross the worker boundary as exact Blobs without a second 
       }
     }
     // A failed snapshot must reject instead of publishing an empty file.
-    installTestGlobals({ Blob: class { constructor() { throw new RangeError('PNG allocation refused') } } })
+    let refused: ArrayBuffer | undefined
+    installTestGlobals({ Blob: class {
+      constructor(parts: ArrayBuffer[]) {
+        refused = parts[0]
+        throw new RangeError('PNG allocation refused')
+      }
+    } })
     await expect(session.exportImage(doc.pages[0].id, 'png', 2)).rejects.toThrow('PNG allocation refused')
     expect(replies).toHaveLength(52)
+    expect.soft(remaining).toEqual(Array(25).fill(0))
+    expect(refused?.byteLength).toBe(0)
   } finally { session.dispose() }
 }, 30_000)
