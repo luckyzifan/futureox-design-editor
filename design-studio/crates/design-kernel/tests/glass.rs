@@ -702,18 +702,16 @@ fn sketch_glass_2676_refraction_matches_native_sketch_samples() {
         }
     }
     assert!(
-        max <= 24,
+        max <= 20,
         "native Sketch glass sample differs by {max}: {worst:?}"
     );
-    // Remaining #2676 gap: the rounded-corner arc still diverges from native
-    // Sketch's corner refraction direction (5,004 -> 4,940 differing pixels
-    // overall; straight edges and interior are within 13 codes).
+    // This off-axis sample differed by 92 codes with circular normalization.
     let index = (44 * 200 + 55) * 4;
     let corner = (0..4)
         .map(|c| (i32::from(rgba[index + c]) - [216, 78, 112, 255][c]).abs())
         .max()
         .unwrap();
-    assert!(corner <= 96, "corner arc residual grew to {corner}");
+    assert!(corner <= 4, "corner arc residual grew to {corner}");
 }
 
 #[test]
@@ -1007,19 +1005,19 @@ fn sketch_glass_2676_export_backdrop_matches_native_samples_and_controls() {
     let expected_hashes = [
         (
             "analytic",
-            "ffb92b1352ea9b0c4eb791a2c0094db961e61aacef4df52651405b7e5ef0363d",
+            "6992150ada587cc2d60bc8f4c50fe666c2bca086e20956d04ada818d068b0fc8",
         ),
         (
             "figma",
-            "759611a46a2f11cad0d06db386e3a2a477855ff6539a41a53f9badf01c570b92",
+            "ce8286ae31302d0491d210c5a4e9ebe6ca42135acdff7a70a61dbc9dab5b95a4",
         ),
         (
             "figmaSubpixel",
-            "b132a2b79325e369cf2a3e96f792514ecf2bd757ce76eb51dabb81c7a611c801",
+            "1255245cdf3c16b9cd6f0e675071b6b3b9152eefef223267517f326f47fd12b7",
         ),
         (
             "figmaSoftware",
-            "759611a46a2f11cad0d06db386e3a2a477855ff6539a41a53f9badf01c570b92",
+            "ce8286ae31302d0491d210c5a4e9ebe6ca42135acdff7a70a61dbc9dab5b95a4",
         ),
     ];
     let mut rendered = std::collections::BTreeMap::new();
@@ -1046,7 +1044,7 @@ fn sketch_glass_2676_export_backdrop_matches_native_samples_and_controls() {
             }
         }
         assert!(
-            max <= 24,
+            max <= 20,
             "{profile} native Sketch sample differs by {max}: {worst:?}"
         );
         let index = ((44 * 200 + 55) * 4) as usize;
@@ -1054,7 +1052,7 @@ fn sketch_glass_2676_export_backdrop_matches_native_samples_and_controls() {
             .map(|c| (i32::from(rgba[index + c]) - [216, 78, 112, 255][c]).abs())
             .max()
             .unwrap();
-        assert!(corner <= 96, "{profile} corner arc residual {corner}");
+        assert!(corner <= 4, "{profile} corner arc residual {corner}");
         rendered.insert(profile, rgba);
     }
     assert_eq!(rendered["figma"], rendered["figmaSoftware"]);
@@ -1123,22 +1121,8 @@ fn sketch_glass_2676_export_backdrop_matches_native_samples_and_controls() {
         "be41b8a778f263ac2028de54c50cf5ff2741347347bfd3eeb4203f94a1fae6d1"
     );
 
-    // Isolated transparent-glass control group: no page backdrop is embedded,
-    // alpha stays strictly transparent, and the bytes are stable per profile.
-    for (profile, digest) in [
-        (
-            "analytic",
-            "7f5dae0d6326dce36be455d2bcd91608a80404b5cf32a462bd216dee0e9275b4",
-        ),
-        (
-            "figma",
-            "264c9877bc12b9d25b738926b504a6555da43e5bb1de139b95371b857b80574f",
-        ),
-        (
-            "figmaSoftware",
-            "264c9877bc12b9d25b738926b504a6555da43e5bb1de139b95371b857b80574f",
-        ),
-    ] {
+    // Sketch 2026.4.2 emits zero RGBA for the isolated fill-less lens.
+    for profile in ["analytic", "figma", "figmaSubpixel", "figmaSoftware"] {
         let request: RegionRequest = serde_json::from_value(json!({
             "pageId": "p", "bounds": {"x": 48, "y": 39, "width": 104, "height": 62},
             "scale": 1, "nodeIds": ["glass"], "rasterProfile": profile
@@ -1149,10 +1133,8 @@ fn sketch_glass_2676_export_backdrop_matches_native_samples_and_controls() {
         let bytes = engine.render_region_png(&request).unwrap();
         let decoded = image::load_from_memory(&bytes).unwrap().to_rgba8();
         assert_eq!(decoded.dimensions(), (104, 62));
-        assert!(decoded.pixels().all(|pixel| pixel.0[3] < 255));
-        assert_eq!(
-            sha256_hex(decoded.as_raw()),
-            digest,
+        assert!(
+            decoded.as_raw().iter().all(|&byte| byte == 0),
             "{profile} isolated glass"
         );
     }

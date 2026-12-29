@@ -291,6 +291,7 @@ struct Geometry {
     bevel: f64,
     margin: f64,
     sketch: bool,
+    sketch_band: f64,
     light_start: f64,
     bend_radii: Option<[f64; 4]>,
     bend_radius: f64,
@@ -475,10 +476,7 @@ impl Geometry {
             return None;
         }
         let shape = self.shape;
-        let margin = shape.radius.max(glass.depth).max(glass.bevel_size())
-            + glass.depth
-            + glass.bevel_size()
-            + 2.;
+        let margin = self.margin + 1.;
         if shape.size.iter().any(|v| *v <= margin * 2.) {
             return None;
         }
@@ -641,7 +639,23 @@ impl Geometry {
                 radii.map(|r| r.max(min_bend)),
             )
         });
-        let bend_radius = shape.radius.max(depth).max(bevel);
+        // Sketch 2026.4.2 gradient probes at 1x: the deflection falls off
+        // with the shorter side up to 80 points, with a finite minimum
+        // even at zero depth. Native unit depth maps to 16 document units.
+        let short = shape.size[0].min(shape.size[1]);
+        let sketch_band = if sketch {
+            (depth * short.min(80.) / 64.).max(2.25)
+        } else {
+            0.
+        };
+        let bend_radius = if sketch {
+            // The refractive profile rounds off over the width of the band.
+            // Coverage and highlights still follow the authored silhouette.
+            shape.radius.hypot(0.9 * sketch_band).min(short * 0.5)
+        } else {
+            shape.radius.max(depth).max(bevel)
+        };
+        let margin = margin.max(bend_radius.max(1.6 * sketch_band) + 1.);
         Ok(Self {
             shape,
             inverse,
@@ -652,6 +666,7 @@ impl Geometry {
             bevel,
             margin,
             sketch,
+            sketch_band,
             light_start,
             bend_radii,
             bend_radius,
@@ -724,23 +739,21 @@ impl Geometry {
         let depth = self.depth;
         let bevel = self.bevel;
         let (magnitude, light) = if sketch {
-            // Native Sketch custom glass: the refraction band is wider than the
-            // authored depth and the deflection peaks at the edge, then decays
-            // smoothly. Coefficients are calibrated against Sketch 2026.4.1
-            // 1x exports (104x62 rounded lens, depth 4/8/12, refraction
-            // 0.25/0.55/1.0). Official Sketch 2026.4 gives a one-pixel
-            // isotropic rim lift, so light_angle is intentionally unused on
-            // this branch and the editor hides its direction controls.
-            let inside = (-distance - 0.5).max(0.);
-            let width = depth * 1.5 + 1.;
-            let u = inside / width;
-            let magnitude = if u >= 1. {
+            // Fit to native X/Y ramps at depth 0, 4, 8, 12 and 16. Use
+            // the original distance for independently fitted corner arcs.
+            let optical_distance =
+                if self.shape.radii.is_none() && self.bend_radius != self.shape.radius {
+                    self.shape.geometry(centered, self.bend_radius, bevel).0
+                } else {
+                    distance
+                };
+            let u = (-optical_distance - 0.5).max(0.) / self.sketch_band;
+            let magnitude = if u >= 1.6 {
                 0.
             } else {
-                glass.refraction
-                    * 58.17
-                    * (-(2.0815 * u + 5.1511 * u * u - 0.1975 * u * u * u)).exp()
+                glass.refraction * 58.17 * (-u - 2. * u * u).exp()
             };
+            // Native Sketch has a one-pixel isotropic rim.
             let light = if distance > -1. {
                 glass.light_intensity * (32. / 255.)
             } else {
@@ -769,14 +782,13 @@ impl Geometry {
             (magnitude, light)
         };
         let displacement = if sketch {
-            // Native Sketch bends rays toward the lens centre; straight edges
-            // coincide with the boundary normal, corners stay radial.
-            let length = centered[0].hypot(centered[1]);
-            if length > 0. && magnitude != 0. {
-                [
-                    -centered[0] / length * magnitude,
-                    -centered[1] / length * magnitude,
-                ]
+            // Sketch scales each ray component by the corresponding half
+            // extent, not the distance to the centre. Keep partial coverage
+            // at the silhouette within the same source-read bound.
+            if magnitude != 0. {
+                std::array::from_fn(|axis| {
+                    (-2. * centered[axis] / self.shape.size[axis]).clamp(-1., 1.) * magnitude
+                })
             } else {
                 [0.; 2]
             }
@@ -788,7 +800,9 @@ impl Geometry {
             (m[0] * displacement[0] + m[2] * displacement[1]) as f32,
             (m[1] * displacement[0] + m[3] * displacement[1]) as f32,
             light as f32,
-            0.,
+            // Sketch highlights need a backdrop. Figma can illuminate
+            // transparent samples. Keep the constant interior all-zero.
+            if sketch && light > 0. { 1. } else { 0. },
         ]
     }
 }
@@ -924,6 +938,14 @@ fn illuminate(mut pixel: Pixel, light: f32) -> Pixel {
     pixel
 }
 
+fn illuminate_field(pixel: Pixel, params: [f32; 4]) -> Pixel {
+    if params[3] > 0.5 && pixel.0[3] == 0. {
+        pixel
+    } else {
+        illuminate(pixel, params[2])
+    }
+}
+
 fn shade(
     params: [f32; 4],
     dispersion: f32,
@@ -942,7 +964,7 @@ fn shade(
             },
         )
     };
-    illuminate(pixel, params[2])
+    illuminate_field(pixel, params)
 }
 
 #[inline]
@@ -1357,7 +1379,7 @@ pub(crate) fn render_region_with_tint_and_raster(
                         }
                     },
                 );
-                illuminate(pixel, params[2])
+                illuminate_field(pixel, params)
             } else {
                 shade(params, dispersion, false, ray)
             };

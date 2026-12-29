@@ -130,6 +130,7 @@ fn analyticGlass(p:vec2<f32>)->vec4<f32>{
    result=vec4<f32>(divideRN(result.x,weights),divideRN(result.y,weights),divideRN(result.z,weights),divideRN(result.w,weights));
   }
  }
+ if(field.w>0.5&&result.w==0.){field.z=0.;}
  let lift:f32=clamp(field.z,0.,1.);
  var alphaLift:f32=0.;
  if(lift>0.&&result.w<1.){alphaLift=mulRN(addRN(1.,-result.w),lift);}

@@ -1163,6 +1163,7 @@ vec4 analyticGlass(vec2 p){
    result=vec4(divideRN(result.x,weights),divideRN(result.y,weights),divideRN(result.z,weights),divideRN(result.w,weights));
   }
  }
+ if(field.w>0.5&&result.w==0.){field.z=0.;}
  float lift=clamp(field.z,0.,1.);
  float alphaLift=0.;
  if(lift>0.&&result.w<1.){alphaLift=mulRN(addRN(1.,-result.w),lift);}

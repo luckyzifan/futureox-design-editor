@@ -46,6 +46,70 @@ fn analytic_glass_support_is_smaller_without_changing_general_fallbacks() {
 }
 
 #[test]
+fn sketch_glass_samples_follow_both_lens_axes_and_native_depth() {
+    // Sketch 2026.4.2, 1x, r=12, distortion 55%, no blur or dispersion.
+    // A backdrop ramp of 2 red codes per x and 3 green codes per y gives
+    // the two source offsets independently. Allow one pixel for the fit.
+    for (width, height, depth, x, y, dx, dy) in [
+        (104., 62., 8., 26, 0, 15.5, 30.7),
+        (104., 62., 8., 7, 5, 14.5, 14.),
+        (104., 62., 0., 52, 1, 0., 13.),
+        (104., 62., 4., 52, 3, 0., 4.3),
+        (104., 62., 12., 52, 3, 0., 19.),
+        (104., 62., 16., 52, 4, 0., 18.7),
+        (36., 36., 8., 18, 3, 0., 5.7),
+        (84., 84., 8., 42, 3, 0., 18.),
+        (110., 100., 8., 55, 3, 0., 18.3),
+        (124., 48., 8., 62, 3, 0., 10.3),
+    ] {
+        let mut node = lens(depth, 0.55, 0., 0.);
+        let glass = node.effects[0].glass.as_mut().unwrap();
+        glass.material = Some("custom".into());
+        glass.light_intensity = 0.;
+        for (size, x, y, expected) in [
+            ([width, height], x, y, [dx, dy]),
+            ([height, width], y, x, [dy, dx]),
+        ] {
+            let shape = GlassShape {
+                size,
+                radius: 12.,
+                radii: None,
+            };
+            let sample = Rect::new(x, y, 1, 1);
+            let ray = field(sample, shape, Transform::default(), glass, None).unwrap();
+            for axis in 0..2 {
+                assert!(
+                    (ray[axis] - expected[axis]).abs() <= 1.,
+                    "{size:?} depth={depth} ({x},{y}) {ray:?} vs {expected:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn sketch_glass_support_covers_rotated_corner_rays_independent_of_depth() {
+    let mut node = lens(1., 1., 1., 0.);
+    node.radii = [0.; 4];
+    let effect = &mut node.effects[0];
+    effect.sketch_backdrop = true;
+    let glass = effect.glass.as_mut().unwrap();
+    glass.material = Some("custom".into());
+    let shape = GlassShape::from_node(&node).unwrap();
+    let glass = node.effects[0].glass.as_ref().unwrap();
+    let sample = Rect::new(0, 0, 1, 1);
+    assert!(analytic_glass_halo(&node, Transform::default(), sample).is_none());
+    // The top-left corner maps to the first pixel centre. The two local
+    // displacement components project onto one device axis.
+    let c = std::f64::consts::FRAC_1_SQRT_2;
+    let matrix = Transform([c, c, -c, c, 0.5, 0.5]);
+    let ray = field(sample, shape, matrix, glass, None).unwrap();
+    let reach = ray[1] * (1. + glass.chromatic_aberration());
+    assert!(reach > 90.);
+    assert!(halo(&node, matrix) >= reach.ceil() as i32);
+}
+
+#[test]
 fn compiler_only_reduces_managed_integrated_glass_support() {
     let node = lens(8., 0.5, 0.3, 12.);
     for managed in [false, true] {

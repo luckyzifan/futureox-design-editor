@@ -1,11 +1,18 @@
 // Real Rust/WASM CPU rendering evidence for #2676: a Sketch glass layer over a
 // three-colour frame backdrop must stay bounded to the native Sketch samples,
-// keep the no-glass and isolated transparent-glass control groups unchanged,
+// preserve the no-glass control and the empty isolated Sketch export,
 // and keep the software PNG export on the same direct backdrop path.
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { expect, test } from 'vitest'
+import { decodePngRgba8 } from '../scripts/lib/png-rgba'
+import { parseDocumentJson } from './document-compact-json'
 import { decodePngRgba } from './animation-export'
-import { VectorEngine } from './generated/design-kernel/design_kernel'
+import { export_sketch_json, import_sketch_json, VectorEngine } from './generated/design-kernel/design_kernel'
 
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 
@@ -159,10 +166,10 @@ function renderPng(doc: object, request: Record<string, unknown>) {
 
 test('Sketch glass backdrop export profiles match native samples and controls', () => {
   const expected = [
-    ['analytic', 'ffb92b1352ea9b0c4eb791a2c0094db961e61aacef4df52651405b7e5ef0363d'],
-    ['figma', '759611a46a2f11cad0d06db386e3a2a477855ff6539a41a53f9badf01c570b92'],
-    ['figmaSubpixel', 'b132a2b79325e369cf2a3e96f792514ecf2bd757ce76eb51dabb81c7a611c801'],
-    ['figmaSoftware', '759611a46a2f11cad0d06db386e3a2a477855ff6539a41a53f9badf01c570b92'],
+    ['analytic', '6992150ada587cc2d60bc8f4c50fe666c2bca086e20956d04ada818d068b0fc8'],
+    ['figma', 'ce8286ae31302d0491d210c5a4e9ebe6ca42135acdff7a70a61dbc9dab5b95a4'],
+    ['figmaSubpixel', '1255245cdf3c16b9cd6f0e675071b6b3b9152eefef223267517f326f47fd12b7'],
+    ['figmaSoftware', 'ce8286ae31302d0491d210c5a4e9ebe6ca42135acdff7a70a61dbc9dab5b95a4'],
   ] as const
   const rendered = new Map<string, Uint8Array>()
   for (const [profile, digest] of expected) {
@@ -178,7 +185,7 @@ test('Sketch glass backdrop export profiles match native samples and controls', 
       }
       max = Math.max(max, delta)
     }
-    expect(max, `${profile} native sample bound`).toBeLessThanOrEqual(24)
+    expect(max, `${profile} native sample bound`).toBeLessThanOrEqual(20)
     const corner = (44 * 200 + 55) * 4
     let cornerDelta = 0
     for (let channel = 0; channel < 4; channel++) {
@@ -187,7 +194,7 @@ test('Sketch glass backdrop export profiles match native samples and controls', 
         Math.abs(rgba[corner + channel] - [216, 78, 112, 255][channel]),
       )
     }
-    expect(cornerDelta, `${profile} corner bound`).toBeLessThanOrEqual(96)
+    expect(cornerDelta, `${profile} corner bound`).toBeLessThanOrEqual(4)
   }
   expect(rendered.get('figma')).toEqual(rendered.get('figmaSoftware'))
   expect(rendered.get('figma')).not.toEqual(rendered.get('analytic'))
@@ -226,12 +233,7 @@ test('Sketch glass backdrop export profiles match native samples and controls', 
   })
   expect(sha256(decodePngRgba(controlPng).rgba)).toBe(controlDigest)
 
-  const isolatedDigests: Record<string, string> = {
-    analytic: '7f5dae0d6326dce36be455d2bcd91608a80404b5cf32a462bd216dee0e9275b4',
-    figma: '264c9877bc12b9d25b738926b504a6555da43e5bb1de139b95371b857b80574f',
-    figmaSoftware: '264c9877bc12b9d25b738926b504a6555da43e5bb1de139b95371b857b80574f',
-  }
-  for (const [profile, digest] of Object.entries(isolatedDigests)) {
+  for (const profile of rendered.keys()) {
     const bytes = renderPng(document, {
       bounds: { x: 48, y: 39, width: 104, height: 62 },
       nodeIds: ['glass'],
@@ -240,9 +242,66 @@ test('Sketch glass backdrop export profiles match native samples and controls', 
     const image = decodePngRgba(bytes)
     expect(image.width).toBe(104)
     expect(image.height).toBe(62)
-    for (let index = 3; index < image.rgba.length; index += 4) {
-      expect(image.rgba[index]).toBeLessThan(255)
-    }
-    expect(sha256(image.rgba), `${profile} isolated glass`).toBe(digest)
+    expect(image.rgba.every(byte => byte === 0), `${profile} isolated glass`).toBe(true)
   }
 })
+
+// Use a single saved sRGB archive on both sides. A profile digest alone
+// cannot detect a drift from the reference when changing the ray model.
+test.skipIf(!process.env.SKETCHTOOL)('bound the 1× frame error and match isolated glass exactly against Sketch', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'glass-2676-'))
+  try {
+    const file = join(dir, 'glass.sketch')
+    const fixture = structuredClone(document)
+    for (const node of Object.values(fixture.nodes)) Object.assign(node, { name: node.id })
+    const files = unzipSync(export_sketch_json(JSON.stringify(fixture)))
+    const metadata = JSON.parse(strFromU8(files['document.json']))
+    files['document.json'] = strToU8(JSON.stringify({ ...metadata, colorSpace: 1 }))
+    const page = Object.keys(files).find(p => p.startsWith('pages/') && p.endsWith('.json'))!
+    const layers = JSON.parse(strFromU8(files[page])).layers[0].layers
+    const glassId = layers.find((l: { name: string }) => l.name === 'glass').do_objectID
+    const archive = zipSync(files)
+    await writeFile(file, archive)
+    const opened = parseDocumentJson(import_sketch_json(archive)).document
+    const pageId = opened.pages[0].id
+    const frame = opened.pages[0].children[0]
+    const lens = opened.nodes[frame].children.at(-1)
+    expect(opened.nodes[lens].name).toBe('glass')
+    const native = async (name: string, width: number, height: number, id?: string) => {
+      execFileSync(process.env.SKETCHTOOL!, [
+        'export', id ? 'layers' : 'frames', file, '--formats=png', '--scales=1',
+        `--output=${dir}`, ...(id ? [`--items=${id}`] : []),
+      ], { timeout: 15_000 })
+      return decodePngRgba8(await readFile(join(dir, `${name}.png`)), { width, height })
+    }
+    const reference = await native('frame', 200, 140)
+    const transparent = await native('glass', 104, 62, glassId)
+    expect(transparent.every(byte => byte === 0)).toBe(true)
+    for (const rasterProfile of ['analytic', 'figmaSoftware']) {
+      const isolated = renderPng(opened, {
+        pageId, nodeIds: [lens], rasterProfile, bounds: { x: 48, y: 39, width: 104, height: 62 },
+      })
+      expect(Buffer.from(decodePngRgba(isolated).rgba).equals(transparent)).toBe(true)
+      const png = renderPng(opened, { pageId, nodeIds: [frame], rasterProfile })
+      const { rgba } = decodePngRgba(png)
+      expect(rgba.length).toBe(reference.length)
+      let worst = 0
+      let over16 = 0
+      let total = 0
+      for (let i = 0; i < rgba.length; i += 4) {
+        let delta = 0
+        for (let c = 0; c < 4; c++) {
+          delta = Math.max(delta, Math.abs(rgba[i + c] - reference[i + c]))
+        }
+        worst = Math.max(worst, delta)
+        if (delta > 16) over16++
+        total += delta
+      }
+      expect(worst, rasterProfile).toBeLessThanOrEqual(32)
+      expect(over16, rasterProfile).toBeLessThanOrEqual(40)
+      expect(total, rasterProfile).toBeLessThanOrEqual(12000)
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}, 45_000)

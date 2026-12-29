@@ -1261,13 +1261,16 @@ impl Effect {
             // even with zero refraction (lighting/dispersion still use it).
             let bevel_halo = g.depth.max(g.bevel_size())
                 * (1. + (g.refraction.abs() + g.dispersion.abs() * 0.125) * 2.);
-            // Sketch liquid glass refraction reaches `|refraction| * 58.17`
-            // independently of `depth` (optics.rs).
-            if self.sketch_backdrop {
-                let refraction_halo = g.refraction.abs() * 58.17 + g.dispersion.abs() * 8.;
-                return bevel_halo.max(refraction_halo);
-            }
-            return bevel_halo;
+            // Sketch rays reach 58.17 per axis before rotation and dispersion.
+            let reach = g.refraction.abs() * 58.17;
+            return if g.material.is_some() {
+                let spectrum = 1. + f64::from(g.chromatic_aberration());
+                bevel_halo.max(reach * std::f64::consts::SQRT_2 * spectrum)
+            } else if self.sketch_backdrop {
+                bevel_halo.max(reach + g.dispersion.abs() * 8.)
+            } else {
+                bevel_halo
+            };
         }
         if self.texture.is_some() {
             return self.radius * 2.;

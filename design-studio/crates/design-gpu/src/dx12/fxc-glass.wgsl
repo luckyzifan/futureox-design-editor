@@ -30,6 +30,7 @@ for(var tap=0u;tap<select(u32(u(11).w),1u,single);tap++){
 if(!single){
  for(var i=0u;i<lanes;i++){result=select(result,vec4<f32>(divideRN(result[i],weights)),vec4<bool>(i==0u,i==1u,i==2u,i==3u));}
 }
+if(field.w>0.5&&result.w==0.){field.z=0.;}
 let lift=clamp(field.z,0.,1.);
 var alphaLift=0.;
 if(lift>0.&&result.w<1.){alphaLift=mulRN(addRN(1.,-result.w),lift);}

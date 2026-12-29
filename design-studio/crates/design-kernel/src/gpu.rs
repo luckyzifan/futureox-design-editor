@@ -1901,7 +1901,7 @@ fn analytic_glass_halo(n: &Node, m: Transform, region: Rect) -> Option<i32> {
     if visible.next().is_some() || effect.kind != "glass" {
         return None;
     }
-    let glass = effect.glass.as_ref()?;
+    let glass = effect.glass.as_ref().filter(|g| g.material.is_none())?;
     let old = halo(n, m);
     let guarded = region.expand(old);
     // Here global pixel centres and their +/- 1 bilinear neighbours remain

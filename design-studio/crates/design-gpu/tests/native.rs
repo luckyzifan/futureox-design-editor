@@ -118,6 +118,35 @@ async fn byte_glass_single_channel_spectral_sampling_matches_cpu() {
 
 #[tokio::test]
 #[cfg_attr(not(feature = "hardware-tests"), ignore = "requires actual GPU host")]
+async fn sketch_glass_rays_and_empty_backdrop_match_cpu() {
+    let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
+    let mut document = json!({
+        "schemaVersion":38, "id":"glass", "name":"Sketch glass",
+        "pages":[{"id":"p","name":"p","children":["strip","lens"],"background":"#ffffff"}],
+        "nodes":{
+            "strip":rect("strip", 25., 20., "#286ae8"),
+            "lens":{"id":"lens","kind":"rectangle","width":88.,"height":52.,
+                "transform":[1,0,0,1,4.,8.],"radii":[10.,10.,10.,10.],"fills":[],
+                "effects":[{"kind":"glass","color":"#000000","radius":0.,"sketchBackdrop":true,
+                    "glass":{"material":"custom","depth":8.,"refraction":0.55,"dispersion":0.21,
+                        "lightAngle":45.,"lightIntensity":0.5}}]}
+        }
+    });
+    for visible in [true, false] {
+        document["nodes"]["strip"]["visible"] = json!(visible);
+        for profile in ["analytic", "figmaSoftware"] {
+            let opts = serde_json::from_value(json!({
+                "pageId":"p","width":97,"height":73,"transparent":true,
+                "rasterProfile":profile,"view":{"x":0,"y":0,"zoom":1}
+            }))
+            .unwrap();
+            assert_parity(&mut gpu, &document.to_string(), &opts);
+        }
+    }
+}
+
+#[tokio::test]
+#[cfg_attr(not(feature = "hardware-tests"), ignore = "requires actual GPU host")]
 async fn overlapping_glass_reads_the_unpainted_prefix_on_the_device() {
     let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
     let opts: RenderOptions = serde_json::from_value(json!({"pageId":"p","width":80,"height":60,
