@@ -2538,7 +2538,7 @@ self.onmessage = (e) => {
         !request.options?.tileViewport && allowsResidentSdr(executionPolicy) && !request.png &&
         !request.options?.exportFormat && !request.options?.exportRegion && !request.options?.pixelPreview
 const { interactionOwner: _interactionOwner, interactionGeneration: _interactionGeneration, interactionBranch: _interactionBranch, interactionChannel: _interactionChannel, livePreview, sequentialViewport, retainInteractionGraph: _retainInteractionGraph, interactionNative, interactionAffine, interactionClippedBoard, interactionClippedIdleCapture, interactionRetainedBoardStandby, interactionFixedMask, interactionLocalFootprint, interactionLocalIdleCapture, interactionColdBootstrap, interactionFirstMovedCapture, interactionBoundedLeaf, interactionBaseFill, interactionSelection, interactionWindow, interactionWindowFixed, previewTileFallback, tileViewport, canonicalRepairTiles, selectionViewportCommit,
-tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillPriorities, coverageTiles, tileOwner, exportFormat, exportQuality: _exportQuality, renderIntent, zoomFocusCapture, clippedCommitTiles, synchronizeCanvasOnly, wholeViewportCommit, wholeViewportOrigin,
+tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillPriorities, coverageTiles, tileOwner, exportFormat, exportPngBlob, exportQuality: _exportQuality, renderIntent, zoomFocusCapture, clippedCommitTiles, synchronizeCanvasOnly, wholeViewportCommit, wholeViewportOrigin,
         progressiveBlurRepair: _progressiveBlurRepair, progressiveBlurWarm, sdrTilePresentation, ...renderOptions } = request.options
       if (synchronizeCanvasOnly !== undefined &&
           (synchronizeCanvasOnly !== true || channel !== 'canvas' || renderIntent !== 'canvas' ||
@@ -4958,10 +4958,13 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
       }
       // Color encoding above is CPU sRGB SDR (clip). Explicit readback keeps
       // the original float buffer even when GPU presentation is disabled.
-      const displayLinear =
-        request.readback || (executionPolicy.hdrCompositing && allowsColorPresentation(executionPolicy, preference!))
-          ? linear
-          : undefined
+      const displayLinear = request.readback || (executionPolicy.hdrCompositing && allowsColorPresentation(executionPolicy, preference!))
+        ? linear : undefined
+      // Snapshot in the producing worker. Structured cloning the immutable Blob
+      // keeps the full PNG ArrayBuffer out of the editor's heap on each page.
+      const pngBlob = exportPngBlob === true && request.png && !request.readback && !exportFormat && renderOptions.exportRegion
+        ? new Blob([ownedTileBuffer(bytes)], { type: 'image/png' }) : undefined
+      if (pngBlob) bytes = new Uint8Array(0) // Keep the byte field for the common KernelResult transport.
       const transfer: Transferable[] = [bytes.buffer]
       if (displayLinear) transfer.push(displayLinear.buffer)
       self.postMessage(
@@ -4974,11 +4977,9 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
           intermediateFormat: color ? 'rgba32float' : 'rgba8unorm',
           stats: JSON.parse(await kernel.stats()),
           milliseconds: performance.now() - start,
-          backend: 'cpu',
-          drawCalls: 0,
-          triangles: 0,
-          compileMs,
-          renderMs: performance.now() - t,
+          ...(pngBlob ? { pngBlob } : {}),
+          backend: 'cpu', drawCalls: 0, triangles: 0,
+          compileMs, renderMs: performance.now() - t,
           reason: [...failures.values()].join('; '),
         },
         { transfer },

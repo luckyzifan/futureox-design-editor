@@ -372,6 +372,8 @@ export type KernelOptions = {
   checkerboard?: boolean
   exportFormat?: 'jpeg' | 'webp' | 'pdf' | 'tiff' | 'heic' | 'clipboard-png'
   exportQuality?: number
+  /** Request a Blob instead of raw bytes for a finished CPU PNG region. */
+  exportPngBlob?: true
   /** Exact interactive presentation may tile an oversized target without reducing density. */
   livePreview?: boolean
   /** Optional bounded four-sample viewport; unsupported scenes retain tiles. */
@@ -476,6 +478,8 @@ export type KernelResult = {
   materialFieldBuildMs?: number
   materialFieldUploadBytes?: number
   effectLayers?: number
+  /** When present this owns the entire PNG and bytes is empty. */
+  pngBlob?: Blob
   bytes: Uint8Array
   stats: KernelStats
   milliseconds: number

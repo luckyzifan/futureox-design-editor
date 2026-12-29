@@ -1862,6 +1862,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       assertActive()
       const { box: scaleBox, plan } = scaleBoxes[index]
       const isAvif = format === 'avif'
+      const pagePng = format === 'png' && target.kind === 'page'
       const result = await client.render(
         renderInput,
         {
@@ -1882,6 +1883,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
           grid: false,
           rasterProfile: targetProfile ?? spatialProfile,
           colorOutput: wireColorOutput,
+          ...(pagePng ? { exportPngBlob: true as const } : {}),
           ...(isPng || isAvif ? {} : { exportFormat: format }),
           ...(format === 'jpeg' && typeof quality === 'number' && quality < 100
             ? { exportQuality: Math.max(1, Math.min(100, Math.round(quality))) }
@@ -1893,9 +1895,11 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       assertActive()
       if (result.backend !== 'cpu') throw new Error('PNG 导出必须使用 CPU 内核')
       const extension = format === 'jpeg' ? 'jpg' : clipboardPng ? 'png' : format
-      const blob = isAvif
-        ? await encodePngBytesToAvifBlob(ownedUint8Array(result.bytes))
-        : new Blob([ownedUint8Array(result.bytes)], { type: format === 'pdf' ? 'application/pdf' : `image/${clipboardPng ? 'png' : format}` })
+      const blob = pagePng && result.pngBlob
+        ? result.pngBlob
+        : isAvif
+          ? await encodePngBytesToAvifBlob(ownedUint8Array(result.bytes))
+          : new Blob([ownedUint8Array(result.bytes)], { type: format === 'pdf' ? 'application/pdf' : `image/${clipboardPng ? 'png' : format}` })
       assets.push({
         name: exportFileName(targetName(exportDoc, resolvedTarget), extension, `${colorOutput ? `-${colorOutput.space}` : ''}@${scale}x`),
         blob,
