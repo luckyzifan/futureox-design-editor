@@ -105,7 +105,7 @@ export class ExportOwner {
   private cachedSession: {
     identity: Identity
     session: ReusableExportSession
-    idleTimer?: ReturnType<typeof setTimeout>
+    idle?: { timer: ReturnType<typeof setTimeout> }
     inUse: boolean
   } | null = null
   private listeners = new Set<() => void>()
@@ -116,16 +116,18 @@ export class ExportOwner {
     const previous = this.cachedSession
     this.cachedSession = null
     if (!previous) return
-    if (previous.idleTimer !== undefined) clearTimeout(previous.idleTimer)
+    if (previous.idle) clearTimeout(previous.idle.timer)
     previous.session.dispose()
   }
   private armSessionIdleTimer(entry: NonNullable<ExportOwner['cachedSession']>) {
-    if (entry.idleTimer !== undefined) clearTimeout(entry.idleTimer)
-    entry.idleTimer = setTimeout(() => {
-      if (this.cachedSession === entry && !entry.inUse) this.releaseSession()
+    if (entry.idle) clearTimeout(entry.idle.timer)
+    const timer = setTimeout(() => {
+      if (this.cachedSession?.idle === idle) this.releaseSession()
     }, EXPORT_SESSION_IDLE_MS)
-    if (typeof entry.idleTimer === 'object' && entry.idleTimer !== null && 'unref' in entry.idleTimer) {
-      ;(entry.idleTimer as { unref?: () => void }).unref?.()
+    const idle = { timer }
+    entry.idle = idle
+    if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
+      ;(timer as { unref?: () => void }).unref?.()
     }
   }
   private observe(editor: ExportEditor) {
@@ -229,9 +231,9 @@ export class ExportOwner {
       entry = { identity: captured, session: createSession(request.document), inUse: false }
       this.cachedSession = entry
     }
-    if (entry.idleTimer !== undefined) {
-      clearTimeout(entry.idleTimer)
-      entry.idleTimer = undefined
+    if (entry.idle) {
+      clearTimeout(entry.idle.timer)
+      entry.idle = undefined
     }
     entry.inUse = true
     const onAbort = () => {
@@ -266,13 +268,16 @@ export class ExportOwner {
     const asset: ExportAsset = { url, name: result.name }
     const png = result.blob.type === 'image/png' || /\.png$/i.test(result.name)
     if (png) asset.pngPreview = 'checking'
-    const preview = { asset, ownsGeneration: current.ownsGeneration }
-    this.preview = preview
+    this.preview = { asset, ownsGeneration: current.ownsGeneration }
     this.current = null
+    // A close or page switch can precede the header. Retire only this idle
+    // interval, even if a later export has finished on the same worker.
+    const idle = this.cachedSession?.idle
     if (png) void pngPreviewStatus(result.blob).then(status => {
-      if (this.preview !== preview || !preview.ownsGeneration()) return
+      if (status === 'oversize' && idle && this.cachedSession?.idle === idle) this.releaseSession()
+      const preview = this.preview
+      if (preview?.asset !== asset || !preview.ownsGeneration()) return
       preview.asset = { ...asset, pngPreview: status }
-      if (status === 'oversize' && !this.cachedSession?.inUse) this.releaseSession()
       this.emit()
     })
     this.emit()

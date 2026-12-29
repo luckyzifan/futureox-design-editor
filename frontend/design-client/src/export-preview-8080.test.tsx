@@ -133,3 +133,83 @@ test('#8080 a large page releases its idle export worker and the next page can p
   }
   expect(factory).toHaveBeenCalledTimes(2)
 })
+
+async function pendingPageHeader(factory: () => { dispose(): void }, side = 8192) {
+  const bytes = header(side, side)
+  const blob = new Blob([bytes], { type: 'image/png' })
+  let complete!: (bytes: ArrayBuffer) => void
+  const pending = new Promise<ArrayBuffer>(resolve => { complete = resolve })
+  const read = vi.fn(() => pending)
+  vi.spyOn(blob, 'slice').mockReturnValue(Object.assign(new Blob(), { arrayBuffer: read }))
+  await act(async () => {
+    const request = owner.begin(editor, 'menu:png')
+    if (!request) throw Error('missing request')
+    const result = await owner.runWithSession(request, factory, async () => ({ blob, name: 'first.png' }))
+    expect(owner.publish(request, result)).toBe(true)
+  })
+  expect(read).toHaveBeenCalledTimes(1)
+  expect(owner.getSnapshot()?.pngPreview).toBe('checking')
+  return async () => {
+    complete(bytes.buffer)
+    await pending
+    await Promise.resolve() // let the status handler run before the next export settles
+  }
+}
+
+test.each([8192, 32])('#8080 closing before the %i px header arrives retires only oversized idle work', async side => {
+  const dispose = vi.fn()
+  const finish = await pendingPageHeader(() => ({ dispose }), side)
+  await act(async () => document.querySelector('button')?.click())
+  expect(owner.getSnapshot()).toBeNull()
+  expect(dispose).not.toHaveBeenCalled()
+  const update = vi.fn()
+  const unsubscribe = owner.subscribe(update)
+  try {
+    await act(finish)
+    expect(dispose).toHaveBeenCalledTimes(side === 8192 ? 1 : 0)
+    expect(owner.getSnapshot()).toBeNull()
+    expect(update).not.toHaveBeenCalled()
+    expect(urls.revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:original')
+  } finally { unsubscribe() }
+})
+
+test('#8080 changing page before the header arrives releases the original idle worker', async () => {
+  const dispose = vi.fn()
+  const finish = await pendingPageHeader(() => ({ dispose }))
+  await act(async () => owner.activate({ ...editor, state: { ...state, page: 'next' } }))
+  expect(owner.getSnapshot()).toBeNull()
+  expect(dispose).not.toHaveBeenCalled()
+  await act(finish)
+  expect(dispose).toHaveBeenCalledTimes(1)
+  expect(owner.getSnapshot()).toBeNull()
+})
+
+test.each(['active', 'idle', 'replacement'])('#8080 a late oversized header cannot retire the next %s export', async phase => {
+  const dispose = vi.fn()
+  const factory = vi.fn(() => ({ dispose }))
+  const finish = await pendingPageHeader(factory)
+  if (phase === 'replacement') {
+    await act(async () => { owner.dispose(); owner.activate(editor) })
+    expect(dispose).toHaveBeenCalledTimes(1)
+    dispose.mockClear()
+  }
+  await act(async () => {
+    const request = owner.begin(editor, 'menu:png')
+    if (!request) throw Error('missing request')
+    const result = await owner.runWithSession(request, factory, async () => {
+      if (phase === 'active') {
+        await finish()
+        expect(dispose).not.toHaveBeenCalled()
+      }
+      return { name: 'second.png', blob: new Blob([header(32, 32)], { type: 'image/png' }) }
+    })
+    expect(owner.publish(request, result)).toBe(true)
+  })
+  const second = owner.getSnapshot()
+  if (phase !== 'active') await act(finish)
+  expect(factory).toHaveBeenCalledTimes(phase === 'replacement' ? 2 : 1)
+  expect(dispose).not.toHaveBeenCalled()
+  expect(owner.getSnapshot()).toBe(second)
+  expect(document.querySelector('a')?.download).toBe('second.png')
+  expect(document.querySelector('img')).not.toBeNull()
+})
