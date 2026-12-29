@@ -1907,7 +1907,7 @@ pub(crate) fn encode_color_png_with_density(
 pub(crate) fn render_png(engine: &mut Engine, options: &RenderOptions) -> Result<Vec<u8>, String> {
     validate_size(options.width, options.height)?;
     if let Some(settings) = engine.doc.as_ref().and_then(|d| d.color_management) {
-        let pixels = engine.render_linear(options)?;
+        let pixels = engine.render_linear_frame(options, true)?;
         return encode_color_png(
             options.width,
             options.height,
@@ -2088,6 +2088,34 @@ fn render_tiles_16_with_density(
     Ok(output)
 }
 
+pub(crate) fn check_png_work(stats: &Stats) -> Result<(), String> {
+    if stats.allocated_layer_pixels > 2_000_000_000 {
+        return Err("PNG export compositing work budget exceeded".into());
+    }
+    Ok(())
+}
+
+// Retry only the failed output rectangle, preserving the sample phase and
+// odd edge pixels. Cancellation and cumulative work failures are terminal.
+pub(crate) fn split_png_tile(tile: Rect, error: String) -> Result<[Rect; 2], String> {
+    if error != "Compositing memory budget exceeded" || tile.w.max(tile.h) <= 32 {
+        return Err(error);
+    }
+    Ok(if tile.w >= tile.h {
+        let w = tile.w / 2;
+        [
+            Rect::new(tile.x, tile.y, w, tile.h),
+            Rect::new(tile.x + w as i32, tile.y, tile.w - w, tile.h),
+        ]
+    } else {
+        let h = tile.h / 2;
+        [
+            Rect::new(tile.x, tile.y, tile.w, h),
+            Rect::new(tile.x, tile.y + h as i32, tile.w, tile.h - h),
+        ]
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn write_export_tile_16(
     engine: &mut Engine,
@@ -2116,9 +2144,7 @@ fn write_export_tile_16(
         }),
     };
     stats.accumulate(engine.stats());
-    if stats.allocated_layer_pixels > 2_000_000_000 {
-        return Err("PNG export compositing work budget exceeded".into());
-    }
+    check_png_work(stats)?;
     match result {
         Ok(pixels) => {
             for (row, source) in pixels.chunks_exact(tile.w as usize * 8).enumerate() {
@@ -2128,20 +2154,8 @@ fn write_export_tile_16(
                 band[offset..offset + source.len()].copy_from_slice(source);
             }
         }
-        Err(error) if error == "Compositing memory budget exceeded" && tile.w.max(tile.h) > 32 => {
-            let [a, b] = if tile.w >= tile.h {
-                let w = tile.w / 2;
-                [
-                    Rect::new(tile.x, tile.y, w, tile.h),
-                    Rect::new(tile.x + w as i32, tile.y, tile.w - w, tile.h),
-                ]
-            } else {
-                let h = tile.h / 2;
-                [
-                    Rect::new(tile.x, tile.y, tile.w, h),
-                    Rect::new(tile.x, tile.y + h as i32, tile.w, tile.h - h),
-                ]
-            };
+        Err(error) => {
+            let [a, b] = split_png_tile(tile, error)?;
             write_export_tile_16(
                 engine, options, coherent, a, band_y, space, band, stats, padding,
             )?;
@@ -2149,7 +2163,6 @@ fn write_export_tile_16(
                 engine, options, coherent, b, band_y, space, band, stats, padding,
             )?;
         }
-        Err(error) => return Err(error),
     }
     Ok(())
 }
@@ -2179,9 +2192,7 @@ fn write_export_tile(
         ),
     };
     stats.accumulate(engine.stats());
-    if stats.allocated_layer_pixels > 2_000_000_000 {
-        return Err("PNG export compositing work budget exceeded".into());
-    }
+    check_png_work(stats)?;
     match result {
         Ok(pixels) => {
             for (row, source) in pixels.chunks_exact(tile.w as usize * 4).enumerate() {
@@ -2191,26 +2202,11 @@ fn write_export_tile(
                 band[offset..offset + source.len()].copy_from_slice(source);
             }
         }
-        Err(error) if error == "Compositing memory budget exceeded" && tile.w.max(tile.h) > 32 => {
-            // Retry only the failed output rectangle. The global sample phase,
-            // filter support, and per-attempt compositor budget still apply.
-            let [a, b] = if tile.w >= tile.h {
-                let w = tile.w / 2;
-                [
-                    Rect::new(tile.x, tile.y, w, tile.h),
-                    Rect::new(tile.x + w as i32, tile.y, tile.w - w, tile.h),
-                ]
-            } else {
-                let h = tile.h / 2;
-                [
-                    Rect::new(tile.x, tile.y, tile.w, h),
-                    Rect::new(tile.x, tile.y + h as i32, tile.w, tile.h - h),
-                ]
-            };
+        Err(error) => {
+            let [a, b] = split_png_tile(tile, error)?;
             write_export_tile(engine, options, coherent, a, band_y, band, stats, padding)?;
             write_export_tile(engine, options, coherent, b, band_y, band, stats, padding)?;
         }
-        Err(error) => return Err(error),
     }
     Ok(())
 }

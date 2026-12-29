@@ -1397,3 +1397,134 @@ fn deep_nested_regional_planner_matches_full_extent_pixels() {
         assert_eq!(a.rgba8(viewport), b.rgba8(viewport));
     }
 }
+
+#[cfg(all(feature = "document-interop", not(target_arch = "wasm32")))]
+#[test]
+fn managed_fig_png_2x_recovers_a_dense_tile_after_sketch_fd_roundtrip_7685() {
+    use crate::export::{ExportBounds, RegionRequest};
+    use crate::interop::{export_sketch, import_fig, import_sketch_report};
+    // FIG readback requests four correlated planes on a doubled sample grid.
+    // Opacity requires isolation all the way to the innermost painted layer.
+    let mut doc = json!({
+        "schemaVersion": 43, "id": "d", "name": "Nested frames",
+        "colorManagement": {"documentSpace":"display-p3","compositingSpace":"display-p3",
+            "referenceWhiteNits":203,"peakLuminanceNits":1000},
+        "pages": [{"id":"p","name":"p","background":"#ffffff","children":["n0"]}],
+        "nodes": {"n17": {"id":"n17","name":"Ink","kind":"ellipse","width":128,"height":128,
+            "fills":[{"kind":"solid","color":"#157ec2"}]}}
+    });
+    for i in 0..17 {
+        let id = format!("n{i}");
+        doc["nodes"][&id] = json!({
+            "id":id,"name":id,"kind":"frame","width":128,"height":128,
+            "opacity":0.97,"blend":"normal","children":[format!("n{}",i+1)]
+        });
+    }
+    let authored: Document = serde_json::from_value(doc).unwrap();
+    let sketch = import_sketch_report(&export_sketch(&authored).unwrap())
+        .unwrap()
+        .document;
+    let fd = crate::binfmt::decode(&crate::binfmt::encode(&sketch)).unwrap();
+    authored.validate().expect("input");
+    sketch.validate().expect("sketch");
+    fd.validate().expect("fd");
+    let (bytes, discarded) = crate::fig::export_fig_relaxed(&fd, None).unwrap();
+    assert!(discarded.contains("discarded-display-p3-compositing-space"));
+    let fig = import_fig(&bytes).unwrap();
+    assert_eq!(fig.nodes.len(), fd.nodes.len());
+    let region = |doc: &Document| RegionRequest {
+        page_id: doc.pages[0].id.clone(),
+        bounds: ExportBounds {
+            x: 0.,
+            y: 0.,
+            width: 128.,
+            height: 128.,
+        },
+        scale: 2.,
+        node_ids: None,
+        raster_profile: None,
+        color_output: None,
+    };
+    let mut engine = Engine::new();
+    engine.install_document(fd.clone()).unwrap();
+    let mut control = region(&fd);
+    control.scale = 1.;
+    engine.render_region_png(&control).expect("FD at 1x");
+    engine.install_document(fig.clone()).unwrap();
+    let options = engine
+        .parse_options(json!({
+            "pageId":fig.pages[0].id, "width":256,"height":256,"transparent":true,
+            "view":{"x":0,"y":0,"zoom":2}
+        }))
+        .unwrap();
+    assert_eq!(
+        options.raster_profile,
+        crate::fidelity::RasterProfile::Figma
+    );
+    assert_eq!(
+        engine.render_linear(&options).err().as_deref(),
+        Some("Compositing memory budget exceeded")
+    );
+    // Compose an independent reference in strips that do not meet on the retry seam.
+    let mut reference = vec![Pixel::default(); 256 * 256];
+    for (x, width) in [(0, 93), (93, 91), (184, 72)] {
+        let column = engine
+            .linear_rect_pixels(&options, x, 0, width, 256)
+            .unwrap();
+        for (y, row) in column.chunks_exact(width as usize).enumerate() {
+            let offset = y * 256 + x as usize;
+            reference[offset..offset + row.len()].copy_from_slice(row);
+        }
+    }
+    assert!(reference[128 * 256 + 128].0[3] > 0.);
+    assert_eq!(reference[0].0[3], 0.);
+    let request = region(&fig);
+    for depth in [8, 16] {
+        let rejections = engine.compositing_ledger().budget_rejections;
+        let png = engine
+            .render_region_png_with_depth(&request, Some(depth))
+            .expect("managed PNG should retry the failed tile");
+        let expected = crate::export::encode_color_png_with_density(
+            256,
+            256,
+            &reference,
+            fig.color_management.unwrap(),
+            Default::default(),
+            crate::export::png_pixel_dims(2.),
+            depth,
+        )
+        .unwrap();
+        assert!(
+            png == expected,
+            "{depth}-bit PNG differs from the original sample grid"
+        );
+        let ledger = engine.compositing_ledger();
+        assert_eq!(ledger.budget_rejections, rejections + 1);
+        assert!(ledger.scene_peak_bytes <= COMPOSITING_BYTES);
+    }
+    assert_eq!(
+        engine.render_linear(&options).err().as_deref(),
+        Some("Compositing memory budget exceeded")
+    );
+}
+
+#[test]
+fn png_retry_keeps_odd_edges_and_propagates_terminal_failures_7685() {
+    use crate::export::split_png_tile;
+    let memory = "Compositing memory budget exceeded";
+    let tile = Rect::new(37, 61, 35, 41);
+    let [top, bottom] = split_png_tile(tile, memory.into()).unwrap();
+    assert_eq!(top, Rect::new(37, 61, 35, 20));
+    assert_eq!(bottom, Rect::new(37, 81, 35, 21));
+    let [left, right] = split_png_tile(bottom, memory.into()).unwrap();
+    assert_eq!(left, Rect::new(37, 81, 17, 21));
+    assert_eq!(right, Rect::new(54, 81, 18, 21));
+    assert_eq!(split_png_tile(right, memory.into()).unwrap_err(), memory);
+    for error in [
+        "Frame compositing work budget exceeded",
+        "PNG export compositing work budget exceeded",
+        "PREVIEW_CANCELLED",
+    ] {
+        assert_eq!(split_png_tile(tile, error.into()).unwrap_err(), error);
+    }
+}

@@ -3,6 +3,7 @@ import { expect, test } from 'vitest'
 import { defaultColorSettings } from './color'
 import { blank, node, paint, type DesignDocument } from './model'
 import { importFig } from './import-fig'
+import { figExportReviewMessage } from './FigExportReview'
 import {
   VectorEngine, export_fig_json, export_fig_relaxed_report_json, export_fig_report_json,
   export_sketch_report_json, forma_decode_json, forma_encode_json, import_sketch_json,
@@ -43,6 +44,10 @@ test('strict FIG refuses encoded Display P3 and the explicit compatible copy rep
   expect(omitted).toEqual([])
   expect(relaxedNotes).toEqual([warning])
   expect(discarded).toEqual(['discarded-display-p3-compositing-space'])
+  // #7685: this is the pre-write review for the actual relaxed encoder result.
+  expect(figExportReviewMessage(discarded[0], false)).toContain('合成内存')
+  expect(figExportReviewMessage(discarded[0], true)).toContain('compositing memory')
+  expect(figExportReviewMessage('discarded-text-path', true)).not.toContain('compositing memory')
   expect(export_fig_relaxed_report_json(source, doc.pages[0].id)[2]).toEqual([warning])
 
   const implicit = structuredClone(doc)

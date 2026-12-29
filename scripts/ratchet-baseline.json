@@ -15,7 +15,7 @@
     "design-studio/crates/design-kernel/src/layout.rs": 3176,
     "design-studio/crates/design-kernel/src/paint.rs": 3487,
     "design-studio/crates/design-kernel/src/pdf_import.rs": 4688,
-    "design-studio/crates/design-kernel/src/renderer.rs": 8378,
+    "design-studio/crates/design-kernel/src/renderer.rs": 8366,
     "design-studio/crates/design-kernel/src/renderer/painter.rs": 4424,
     "design-studio/crates/design-kernel/src/scene.rs": 4177,
     "design-studio/crates/design-kernel/src/wasm.rs": 3676,

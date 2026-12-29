@@ -22,6 +22,7 @@ use std::{
 mod camera_delta;
 mod exact_rgba;
 mod linear_shadow;
+mod linear_tiles;
 mod painter;
 #[cfg(not(target_arch = "wasm32"))]
 mod source_bands;
@@ -5522,6 +5523,7 @@ impl Engine {
         // The ledger clone shares the budget's usage Arc, so pressure events
         // stay observable even when the render below fails and returns early.
         let ledger_budget = budget.clone();
+        let previous = ledger_budget.usage();
         // Account for pixels that predate this frame alongside its allocations.
         let _resident = if use_pose_prefix {
             let bytes = self.pose_prefix.as_ref().map_or(0, |prefix| prefix.bytes);
@@ -5541,8 +5543,14 @@ impl Engine {
         );
         let ledger_usage = ledger_budget.usage();
         self.scene_peak_bytes = self.scene_peak_bytes.max(ledger_usage.peak_bytes);
-        self.budget_rejections += ledger_usage.rejections;
-        if ledger_usage.rejections > 0 {
+        // PNG subtiles reuse their parent ledger. Painter records its cumulative
+        // total on drop, but frame stats must count each allocation only once.
+        if previous.allocated_surface_pixels != 0 {
+            self.stats.allocated_layer_pixels =
+                ledger_usage.allocated_surface_pixels - previous.allocated_surface_pixels;
+        }
+        self.budget_rejections += ledger_usage.rejections - previous.rejections;
+        if ledger_usage.rejections > previous.rejections {
             self.last_rejection = Some((
                 ledger_usage.last_rejection_requested_bytes,
                 ledger_usage.last_rejection_live_bytes,
@@ -6366,6 +6374,14 @@ impl Engine {
     }
 
     pub fn render_linear(&mut self, options: &RenderOptions) -> Result<Vec<Pixel>, String> {
+        self.render_linear_frame(options, false)
+    }
+
+    pub(crate) fn render_linear_frame(
+        &mut self,
+        options: &RenderOptions,
+        png: bool,
+    ) -> Result<Vec<Pixel>, String> {
         self.prepare_frame(options)?;
         if self.doc.as_ref().and_then(|d| d.color_management).is_none() {
             return Err("Float rendering requires document color management".into());
@@ -6385,38 +6401,7 @@ impl Engine {
                 options.width, options.height
             ));
         }
-        let density = if options.raster_profile.is_export() {
-            2
-        } else {
-            1
-        };
-        let mut pixels = vec![Pixel::default(); options.width as usize * options.height as usize];
-        let mut stats = Stats::default();
-        let tile_side = 512 / density;
-        let mut plan = (!self.display_degrade
-            && (options.width > tile_side || options.height > tile_side))
-            .then(CpuFramePlan::new);
-        for y in (0..options.height).step_by(tile_side as usize) {
-            for x in (0..options.width).step_by(tile_side as usize) {
-                let w = (options.width - x).min(tile_side);
-                let h = (options.height - y).min(tile_side);
-                if x + w == options.width
-                    && y + h == options.height
-                    && let Some(frame) = &mut plan
-                {
-                    frame.last_tile();
-                }
-                let rect = self.linear_rect_pixels_planned(options, x, y, w, h, plan.as_mut())?;
-                stats.accumulate(&self.stats);
-                for (row, chunk) in rect.chunks(w as usize).enumerate() {
-                    let start = (y as usize + row) * options.width as usize + x as usize;
-                    pixels[start..start + w as usize].copy_from_slice(chunk);
-                }
-            }
-        }
-        self.stats = stats;
-
-        Ok(pixels)
+        self.render_linear_tiles(options, png)
     }
 
     /// The linear f32 pixels of one device-pixel rectangle — the shared
@@ -6432,23 +6417,26 @@ impl Engine {
         w: u32,
         h: u32,
     ) -> Result<Vec<Pixel>, String> {
-        self.linear_rect_pixels_planned(options, x, y, w, h, None)
+        self.linear_rect_pixels_planned(
+            options,
+            Rect::new(x as i32, y as i32, w, h),
+            None,
+            Budget::new(COMPOSITING_BYTES),
+        )
     }
     fn linear_rect_pixels_planned(
         &mut self,
         options: &RenderOptions,
-        x: u32,
-        y: u32,
-        w: u32,
-        h: u32,
+        tile: Rect,
         mut plan: Option<&mut CpuFramePlan>,
+        budget: Budget,
     ) -> Result<Vec<Pixel>, String> {
+        let (x, y, w, h) = (tile.x as u32, tile.y as u32, tile.w, tile.h);
         let density = if options.raster_profile.is_export() {
             2
         } else {
             1
         };
-        let tile = Rect::new(x as i32, y as i32, w, h);
         // The original first padding query precedes layout resolution. Never
         // use that provisional document to populate the frame's backdrop list.
         let extra = match plan.as_deref_mut() {
@@ -6480,7 +6468,7 @@ impl Engine {
             coherent,
             viewport,
             ExportPadding::Extra(extra * density as i32),
-            Budget::new(COMPOSITING_BYTES),
+            budget,
             plan,
             false,
         )?;
@@ -6677,7 +6665,7 @@ impl Engine {
         // references and GPU scenes retain their existing phase contract.
         let previous = self.rendering_png_region;
         self.rendering_png_region |= settings.uses_encoded_p3();
-        let pixels = self.render_linear(options);
+        let pixels = self.render_linear_frame(options, true);
         self.rendering_png_region = previous;
         let pixels = pixels?;
         crate::export::encode_color_png_with_density(

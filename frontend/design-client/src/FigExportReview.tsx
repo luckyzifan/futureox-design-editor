@@ -17,7 +17,10 @@ const warnings = {
   'discarded-set-visibility-action': ['兼容副本将移除设置图层可见性的原型动作。', 'The copy will omit prototype actions that change layer visibility.'],
   'discarded-outline-mask-style': ['兼容副本将隐藏轮廓蒙版自身的填充、描边和效果。', 'Fills, strokes and effects on outline masks will be hidden in the copy.'],
   'discarded-unresolved-component-override': ['兼容副本将移除指向不存在图层的组件覆盖。', 'Component overrides whose target layer is missing will be removed from the copy.'],
-  'discarded-display-p3-compositing-space': ['兼容副本将丢弃显式 Display P3 混合空间，重叠半透明图层的混合结果可能改变。', 'The compatibility copy will drop the explicit Display P3 compositing space; blending of overlapping translucent layers may change.'],
+  'discarded-display-p3-compositing-space': [
+    '兼容副本将丢弃显式 Display P3 混合空间，重叠半透明图层的混合结果可能改变。重新打开后，复杂页面以高倍率导出 PNG 时可能超出合成内存上限。请保留 .fd 原稿，必要时分画板导出。',
+    'The copy drops the explicit Display P3 compositing space. Overlapping translucent layers may blend differently. After reopening, exporting a complex page as a high-resolution PNG may exceed the compositing memory limit. Keep the .fd file and export individual frames if needed.',
+  ],
   'discarded-sketch-gradient-interpolation': ['兼容副本将丢弃 Sketch 渐变插值模式，按标准 .fig 渐变导出。', 'The copy will drop the Sketch gradient interpolation mode and export a standard .fig gradient.'],
   'discarded-sketch-fade': ['兼容副本将移除可编辑的 Sketch 渐隐（Fade）效果。', 'The copy will omit editable Sketch Fade effects.'],
   'discarded-sketch-data': ['兼容副本将移除可编辑的 Sketch 数据绑定与数据集。', 'The copy will omit editable Sketch data bindings and datasets.'],
