@@ -9,10 +9,12 @@ import { notifyMemoryReclaim } from './memory-reclaim-bus'
 
 const state = vi.hoisted(() => ({
   dpr: 2,
+  bitmapMounts: 0,
   composites: [] as any[],
   clients: [] as any[],
   publishedSerials: new Set<number>(),
   calls: [] as Array<{
+    readback?: boolean
     document: any
     options: any
     receive?: (tile: any) => void
@@ -46,7 +48,7 @@ vi.mock('./client', () => ({
     render(document: any, options: any, _transparent?: boolean, _backend?: any, _linear?: boolean,
       _export?: boolean, _progress?: any, receive?: (tile: any) => void) {
       return new Promise<any>((resolve, reject) => {
-        state.calls.push({ document, options, receive, resolve, reject })
+        state.calls.push({ document, options, readback: _linear, receive, resolve, reject })
       })
     }
   },
@@ -82,10 +84,20 @@ vi.mock('./ResidentCompositeSurface', () => ({
     return null
   },
 }))
-vi.mock('./TileCompositeSurface', () => ({ TileCompositeSurface: () => null }))
+// Keep the bitmap surface and its real selection preparation. Only the
+// WebGL texture operations are unavailable in jsdom.
+vi.mock('./gpu/tile-compositor', () => ({
+  TileCompositor: class {
+    constructor() { state.bitmapMounts++ }
+    retain() {}
+    draw() { return false }
+    dispose() {}
+  },
+}))
 
 beforeEach(() => {
   state.dpr = 2
+  state.bitmapMounts = 0
   state.composites = []
   state.clients = []
   state.calls = []
@@ -245,3 +257,49 @@ test('switching Project A -> Project B -> Project A reuses native GPU tiles with
     container.remove()
   }
 })
+
+test.each(['resident', 'drag', 'disabled', 'no GPU', 'CPU'])(
+  '#8067 opening a selected layer starts only the chosen compositor (%s)', async mode => {
+    if (mode === 'no GPU') delete (navigator as any).gpu
+    vi.stubEnv('VITE_DESIGN_RESIDENT_DISPLAY', mode === 'disabled' ? '0' : '1')
+    const { ProgressiveSurface } = await import('./ProgressiveSurface')
+    const doc = blank('Reopened FD')
+    const rect = node('rectangle', 12, 10, 64, 32)
+    doc.nodes[rect.id] = rect
+    doc.pages[0].children = [rect.id]
+    freezeOwnedDocument(doc)
+    const interaction = {
+      document: doc, selection: [rect.id], epoch: 1, active: mode === 'drag',
+      gestureKind: mode === 'drag' ? 'move' : undefined,
+      control: { current: null }, onReady: vi.fn(),
+    }
+    const root = createRoot(document.createElement('div'))
+    try {
+      await act(async () => {
+        root.render(<ProgressiveSurface document={doc} pageId={doc.pages[0].id} interaction={interaction}
+          backend={mode === 'CPU' ? 'cpu' : 'webgpu'} presentationEpoch={1} view={{ x: 0, y: 0, zoom: 1 }}
+          width={512} height={512} grid={false} onFallback={() => {}} />)
+      })
+      const captures = state.calls.filter(c => c.options.interactionBranch === 1 && c.readback)
+      if (mode === 'resident' || mode === 'drag') {
+        expect(captures).toHaveLength(0)
+        expect(state.bitmapMounts).toBe(0)
+        expect(state.clients).toHaveLength(1)
+        const surface = state.composites.at(-1)
+        expect(surface.client).toBe(state.clients[0])
+        expect(surface.interaction.document).toBe(doc)
+        expect(surface.interaction.selection).toEqual([rect.id])
+        expect(surface.interaction.active).toBe(interaction.active)
+        expect(surface.interaction.control).toBe(interaction.control)
+      } else {
+        expect(state.composites).toHaveLength(0)
+        expect(state.bitmapMounts).toBe(1)
+        expect(captures).toHaveLength(1)
+        expect(captures[0].document).toBe(doc)
+        expect(interaction.onReady).toHaveBeenCalled()
+      }
+    } finally {
+      await act(async () => root.unmount())
+    }
+  },
+)

@@ -4509,13 +4509,13 @@ export function ProgressiveSurfaceImpl(
         }}
       >
         {singleCanvas ? (() => {
-          const CompositeSurface = residentDisplay && rasterClient ? ResidentCompositeSurface : TileCompositeSurface
-          return <CompositeSurface key={residentDisplay && rasterClient ? 'resident' : 'bitmap'} client={rasterClient!}
-            ariaLabel={english ? 'GPU compositing canvas' : 'GPU 合成画布'}
-          navigationInputOwner={props.navigationInputOwner}
-          subscribeHistoryChanges={props.subscribeHistoryChanges}
-          {...(residentDisplay ? { reuseSequence: previewReuseSequence.current, overviewPresentation,
-            progressiveBlurDragActive: props.progressiveBlurDragActive,
+          // A temporary bitmap compositor can send the full document to a second worker just to warm a selection.
+          if (residentDisplay && !rasterClient) return null
+          const CompositeSurface = residentDisplay ? ResidentCompositeSurface : TileCompositeSurface
+          return <CompositeSurface key={residentDisplay ? 'resident' : 'bitmap'} client={rasterClient!}
+            ariaLabel={english ? 'GPU compositing canvas' : 'GPU 合成画布'} navigationInputOwner={props.navigationInputOwner}
+            subscribeHistoryChanges={props.subscribeHistoryChanges}
+          {...(residentDisplay ? { reuseSequence: previewReuseSequence.current, overviewPresentation, progressiveBlurDragActive: props.progressiveBlurDragActive,
             panGestureActive: props.panGestureActive, livePanCamera: props.livePanCamera } : {})}
           items={compositeItems}
           {...(retainHistoryTiles

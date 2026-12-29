@@ -222,17 +222,21 @@ test('suppressLoadingPlaceholder forwards to ProgressiveSurface and ReferenceSur
   expect(byClass(cpuTree, 'kernel-first-frame')?.props.children).toBe('画布暂未绘制完成')
 })
 
-test('all 4 secondary KernelSurface mounts pass suppressLoadingPlaceholder cleanly', async () => {
+test('secondary KernelSurface mounts suppress the loading placeholder', async () => {
   const { readFileSync } = await import('node:fs')
   for (const rel of [
     '../PrototypePlayer.tsx',
+    '../prototype-frame-layers.tsx',
+    '../PrototypeOverlay.tsx',
     '../AnimationPanel.tsx',
     '../DocumentHistoryDialog.tsx',
     '../SketchDisplayPreview.tsx',
   ]) {
     const source = readFileSync(new URL(rel, import.meta.url), 'utf8')
     const mounts = [...source.matchAll(/<KernelSurface\b[\s\S]*?\/>/g)]
-    expect(mounts.length, `${rel} should mount KernelSurface`).toBeGreaterThan(0)
+    // The player delegates its canvas to the frame layer. Check any direct mounts too.
+    if (rel === '../PrototypePlayer.tsx') expect(source).toMatch(/<PrototypeFrameLayer\b/)
+    else expect(mounts.length, `${rel} should mount KernelSurface`).toBeGreaterThan(0)
     for (const match of mounts) {
       expect(match[0], `${rel} KernelSurface mount must pass suppressLoadingPlaceholder`).toContain('suppressLoadingPlaceholder')
     }
