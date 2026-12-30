@@ -1,5 +1,5 @@
 import { planSketchImages, sketchImageReader, type SketchImages } from './prepared-sketch-images'
-import { inlineFontReader, planInlineFonts, type InlineFont } from './prepared-inline-fonts'
+import { inlineFontReader, MAX_SINGLE_FONT_UNITS, planInlineFonts, type InlineFont } from './prepared-inline-fonts'
 import { inlineImageReader, planInlineImages, reuseInlineImages, type InlineImage } from './prepared-inline-images'
 import { DIRECT_DOCUMENT_TEXT_UNITS, ROW_MEDIA_BYTES as targetBytes, receiveDocumentText, sendDocumentText, type DocumentText } from './document-text-transfer'
 import { documentCapacity, utf8Bytes } from './document-capacity'
@@ -40,7 +40,7 @@ type Stream = {
 }
 
 // This is also the upper bound for speculative canvas staging. Keep smaller
-// wires intact so the first canvas can still start before all rows arrive.
+// wires intact for early canvas staging unless a face requires chunking.
 export const SPECULATIVE_STAGE_CANVAS_MAX_BYTES = DIRECT_DOCUMENT_TEXT_UNITS
 
 // Preserve the actual validated text, including whitespace, number spelling
@@ -111,7 +111,16 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
   const keys = Object.keys(assets)
   let assetBytes = 0
   for (const key of keys) assetBytes += assets[key].length
-  if (validatedJson.length <= DIRECT_DOCUMENT_TEXT_UNITS && ids.length <= maxRows && assetBytes <= targetBytes) {
+  const large = validatedJson.length > DIRECT_DOCUMENT_TEXT_UNITS
+  const wire = large && assetBytes >= 8 * 1024 * 1024 ? splitWire(validatedJson, assets, keys) : undefined
+  const source = wire?.parts ?? [validatedJson]
+  const residual = validatedJson.length - (wire ? assetBytes : 0)
+  // Even a short wire can contain an entire CJK face twice: once in
+  // the font table and once in the JSON. Plan before either clone path.
+  const fontThreshold = residual > DIRECT_DOCUMENT_TEXT_UNITS ? targetBytes : MAX_SINGLE_FONT_UNITS
+  const fonts = document.fonts && residual > fontThreshold
+    ? planInlineFonts(source, document.fonts, fontThreshold) : undefined
+  if (!large && !fonts && ids.length <= maxRows && assetBytes <= targetBytes) {
     let bytes = assetBytes
     if (validatedJson.length > targetBytes) {
       for (const id of ids) {
@@ -175,14 +184,10 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
   const header = { ...result, document: { ...document, nodes: {} } }
   if (rasterCount && designSystem) header.document.designSystem = { ...designSystem, rasterAssets: {} }
   const stream: Stream = { nodeCount: ids.length, rasterCount, port: port2 }
-  if (validatedJson.length > DIRECT_DOCUMENT_TEXT_UNITS) {
-    // Keep the raster elision even if the remaining vector/text wire is
-    // itself too large to clone. No unvalidated header can be staged.
-    const wire = assetBytes >= 8 * 1024 * 1024 ? splitWire(validatedJson, assets, keys) : undefined
+  if (large || fonts) {
     header.validatedJson = ''
-    if (wire && validatedJson.length - assetBytes <= DIRECT_DOCUMENT_TEXT_UNITS) stream.wire = wire
+    if (wire && residual <= DIRECT_DOCUMENT_TEXT_UNITS && !fonts) stream.wire = wire
     else {
-      const source = wire?.parts ?? [validatedJson]
       const system = header.document.designSystem
       const containers = system?.sketchContainers
       const sketch = planSketchImages(source, containers?.sketchAssetImageBytes, targetBytes)
@@ -190,7 +195,6 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
         header.document.designSystem = { ...system, sketchContainers: { ...containers, sketchAssetImageBytes: {} } }
         stream.sketchImages = sketch
       }
-      const fonts = document.fonts && planInlineFonts(source, document.fonts, targetBytes)
       if (fonts) {
         header.document.fonts = fonts.fonts
         stream.inlineFonts = fonts.slots

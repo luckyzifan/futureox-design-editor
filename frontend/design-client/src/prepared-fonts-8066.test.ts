@@ -243,3 +243,66 @@ test.each(['short', 'oversized', 'padding', 'alphabet', 'offset', 'tail', 'quote
     } finally { stream.port.close() }
   },
 )
+
+test.each(['direct', 'rows', 'elided'])('#8067 a large CJK face stays out of the %s header even with a short residual wire', async mode => {
+  const bytes = readFileSync(new FileURL('../public/fonts/NotoSansSC.ttf', import.meta.url))
+  const data = bytes.toString('base64')
+  const doc = blank('字体')
+  const key = 'fd-raster:00000000-0000-4000-8000-000000000001'
+  if (mode !== 'direct') {
+    const uri = 'data:image/png;base64,' + 'D'.repeat((mode === 'elided' ? 20 : 1) * unit)
+    doc.designSystem = { ...emptySystem(), rasterAssets: { [key]: uri } }
+    const layer = node('rectangle')
+    layer.fills = [{ ...paint('#ffffff', 'image'), image: key }]
+    doc.nodes[layer.id] = layer
+    doc.pages[0].children.push(layer.id)
+  }
+  doc.fonts = { face: { family: 'Noto Sans SC', data } }
+  const json = JSON.stringify(doc)
+  expect(json.length > leading.length).toBe(mode === 'elided')
+  const reply = send(doc, json)
+  const { stream } = reply, header = reply.header ?? reply
+  try {
+    expect(header.document.fonts.face.data.length).toBe(0)
+    expect(header.validatedJson.length).toBe(0)
+    expect(stream.wire).toBeUndefined()
+    expect(stream.inlineFonts[0].chunked).toBe(true)
+    expect(!!stream.text.fragments).toBe(mode === 'elided')
+    let received = 0, largest = 0
+    stream.port.addEventListener('message', ({ data }: MessageEvent) => {
+      if (typeof data.font !== 'string') return
+      received += data.font.length
+      largest = Math.max(largest, data.font.length)
+    })
+    await new Promise<void>((ok, fail) => receivePrepared(stream, header, ok, fail))
+    expect(received).toBe(data.length)
+    expect(largest).toBe(unit)
+    expect(header.validatedJson === json).toBe(true)
+    expect(JSON.stringify(header.document) === json).toBe(true)
+    expect(Buffer.from(header.document.fonts.face.data, 'base64').equals(bytes)).toBe(true)
+  } finally { stream?.port.close() }
+})
+
+test('#8067 the exact single-face limit still permits direct canvas staging', () => {
+  const doc = blank()
+  doc.fonts = { a: { family: 'Control', data: 'A'.repeat(16 * 1024 ** 2) } }
+  const json = JSON.stringify(doc)
+  const reply = send(doc, json)
+  try {
+    expect(reply.stream).toBeUndefined()
+    expect(reply.validatedJson === json).toBe(true)
+  } finally { reply.stream?.port.close() }
+})
+
+test.each([false, true])('#8067 a short text stream without a large face is rejected before credit (single face %s)', withFace => {
+  const { port1, port2 } = new MessageChannel()
+  const doc = blank()
+  if (withFace) doc.fonts = { a: { family: 'Control', data: '' } }
+  const stream = { nodeCount: 0, rasterCount: 0, port: port1, text: { length: unit + 1000 },
+    inlineFonts: withFace ? [{ index: 0, start: 500, length: unit }] : undefined }
+  const credit = vi.spyOn(port1, 'postMessage')
+  try {
+    expect(() => receivePrepared(stream, { document: doc, validatedJson: '' }, vi.fn(), vi.fn())).toThrow(/分批文本/)
+    expect(credit).not.toHaveBeenCalled()
+  } finally { port1.close(); port2.close() }
+})

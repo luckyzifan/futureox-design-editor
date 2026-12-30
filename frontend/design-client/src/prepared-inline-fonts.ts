@@ -5,7 +5,7 @@ import type { DocumentText } from './document-text-transfer'
 type Fonts = NonNullable<DesignDocument['fonts']>
 export type InlineFont = { index: number; start: number; length: number; chunked?: true }
 // Larger embedded faces must never be admitted as one credited clone.
-const maxSingleUnits = 16 * 1024 * 1024
+export const MAX_SINGLE_FONT_UNITS = 16 * 1024 * 1024
 const maxFontUnits = () => Math.ceil(resourceLimits().maxDocumentFontBytes / 3) * 4
 const prefix = '"data":"'
 const invalid = () => new Error('文档准备分批字体无效')
@@ -37,7 +37,7 @@ export function planInlineFonts(source: string[], fonts: Fonts, threshold: numbe
       cursor = end + 1
       if (end - start !== data.length || !text.startsWith(data, start)) continue
       const slot: InlineFont = { index, start: base + start, length: data.length }
-      if (data.length > maxSingleUnits) slot.chunked = true
+      if (data.length > MAX_SINGLE_FONT_UNITS) slot.chunked = true
       slots.push(slot)
       payloads.push(data)
       masked ??= { ...fonts }
@@ -57,16 +57,18 @@ export function inlineFontReader(
   if (!text || !fonts || !Array.isArray(slots) || !slots.length || slots.length > text.length / threshold) throw invalid()
   const keys = Object.keys(fonts), limit = maxFontUnits()
   const lengths = text.fragments ?? [text.length]
+  let hasChunkedFace = false
   let fragment = 0, end = lengths[0], previous = -1, last = 0
   for (const slot of slots) {
     if (!slot || !Number.isSafeInteger(slot.length) || slot.length <= threshold || slot.length > limit || slot.length % 4) throw invalid()
-    const chunked = slot.length > maxSingleUnits
+    const chunked = slot.length > MAX_SINGLE_FONT_UNITS
     if (Object.keys(slot).length !== (chunked ? 4 : 3) ||
         slot.chunked !== (chunked ? true : undefined) || !Number.isSafeInteger(slot.index) ||
         slot.index <= previous || slot.index >= keys.length || fonts[keys[slot.index]]?.data !== '' ||
         !Number.isSafeInteger(slot.start) || slot.start - prefix.length < last) throw invalid()
     while (slot.start >= end && fragment + 1 < lengths.length) end += lengths[++fragment]
     if (slot.start - prefix.length < end - lengths[fragment] || slot.start + slot.length >= end) throw invalid()
+    hasChunkedFace ||= chunked
     previous = slot.index
     last = slot.start + slot.length + 1
   }
@@ -74,6 +76,7 @@ export function inlineFontReader(
   const restored = { ...fonts }
   let next = 0, tail = '', closing = false, partial = '', before = ''
   return {
+    hasChunkedFace,
     current: () => slots[next],
     read(block: string, face: boolean, part = ''): { block: string; joined?: string } {
       if (closing && block[0] !== '"') throw invalid()

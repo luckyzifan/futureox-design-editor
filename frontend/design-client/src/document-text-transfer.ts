@@ -113,7 +113,9 @@ export function receiveDocumentText(
     total += size
     if (total > length) throw invalid()
   }
-  if (total <= DIRECT_DOCUMENT_TEXT_UNITS || (fragments && total === length)) throw invalid()
+  // Only a validated multi-credit face needs to stream a short wire.
+  // Ordinary document requests and single-credit faces stay direct.
+  if ((total <= DIRECT_DOCUMENT_TEXT_UNITS && !fonts?.hasChunkedFace) || (fragments && total === length)) throw invalid()
   // Only the fragment containing the node table needs isolated image
   // blocks. Pack the other gaps between elided raster values as usual.
   let start = 0, end = 0
