@@ -304,17 +304,30 @@ export function svgPathMarkerPlacements(subpaths: readonly SvgSubpath[]): Marker
     if (sp.closed && (Math.abs(prev.x - sp.start.x) > 1e-9 || Math.abs(prev.y - sp.start.y) > 1e-9)) {
       segs.push({ from: prev, seg: { kind: 'line', to: sp.start } })
     }
+    const startTangents = segs.map(({ from, seg }) => segmentStartTangent(from, seg))
+    const endTangents = segs.map(({ from, seg }) => segmentEndTangent(from, seg))
+    const nextNonZeroStartTangent = (fromIndex: number): Point | null => {
+      for (let j = fromIndex; j < startTangents.length; j++) {
+        if (startTangents[j]) return startTangents[j]
+      }
+      return null
+    }
+    const prevNonZeroEndTangent = (fromIndex: number): Point | null => {
+      for (let j = fromIndex; j >= 0; j--) {
+        if (endTangents[j]) return endTangents[j]
+      }
+      return null
+    }
     const startIdx = allVerts.length
     allVerts.push({
       x: sp.start.x,
       y: sp.start.y,
       inVec: null,
-      outVec: segmentStartTangent(segs[0].from, segs[0].seg),
+      outVec: nextNonZeroStartTangent(0),
     })
     for (let i = 0; i < segs.length; i++) {
-      const inVec = segmentEndTangent(segs[i].from, segs[i].seg)
-      const nextSeg = i + 1 < segs.length ? segs[i + 1] : null
-      const outVec = nextSeg ? segmentStartTangent(nextSeg.from, nextSeg.seg) : null
+      const inVec = prevNonZeroEndTangent(i)
+      const outVec = i + 1 < segs.length ? nextNonZeroStartTangent(i + 1) : null
       const pt = segs[i].seg.to
       allVerts.push({ x: pt.x, y: pt.y, inVec, outVec })
     }
@@ -423,14 +436,27 @@ export function singleSubpathToNetwork(sp: SvgSubpath): Network {
  * canvas-space shadow offset expected by Futureox's `Transform::shadow_offset`
  * (matching both `shadow` and `inner-shadow` on rotated/flipped layers). */
 export function svgShadowOffsetForCtm(ctm: Matrix, dx: number, dy: number): Point {
+  const safeDx = Number.isFinite(dx) ? dx : 0
+  const safeDy = Number.isFinite(dy) ? dy : 0
   const [a, b, c, d] = ctm
-  if (b === 0 && c === 0 && a > 0 && d > 0) return { x: dx, y: dy }
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(c) || !Number.isFinite(d)) {
+    return { x: 0, y: 0 }
+  }
+  // Exact inverse of Rust `Transform::shadow_offset` (`design-foundation/src/math.rs`):
+  // positive axis-aligned transforms scale `(x, y)` by `(a, d)` directly, whereas
+  // rotated/flipped/skewed transforms scale uniformly by `sqrt(|det|)`.
+  if (b === 0 && c === 0 && a > 0 && d > 0) {
+    return { x: Math.abs(safeDx) < 1e-12 ? 0 : safeDx, y: Math.abs(safeDy) < 1e-12 ? 0 : safeDy }
+  }
   const det = a * d - b * c
   const scale = Number.isFinite(det) ? Math.sqrt(Math.abs(det)) : 0
-  if (!Number.isFinite(scale) || scale < 1e-12) return { x: dx, y: dy }
-  const x = (a * dx + c * dy) / scale
-  const y = (b * dx + d * dy) / scale
-  return { x: Math.abs(x) < 1e-12 ? 0 : x, y: Math.abs(y) < 1e-12 ? 0 : y }
+  if (!Number.isFinite(scale) || scale < 1e-12) return { x: 0, y: 0 }
+  const x = (a * safeDx + c * safeDy) / scale
+  const y = (b * safeDx + d * safeDy) / scale
+  return {
+    x: !Number.isFinite(x) || Math.abs(x) < 1e-12 ? 0 : x,
+    y: !Number.isFinite(y) || Math.abs(y) < 1e-12 ? 0 : y,
+  }
 }
 
 /** Collapse XML whitespace across a `<text>` chunk according to SVG
@@ -674,7 +700,7 @@ export function parseSvgFontWeight(raw: string | undefined, inherited = 400): nu
   if (token === 'lighter') return base < 550 ? 100 : base < 750 ? 400 : 700
   if (/^[+]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(token)) {
     const numeric = Number(token)
-    if (Number.isFinite(numeric) && numeric >= 1) return Math.min(1000, Math.max(1, numeric))
+    if (Number.isFinite(numeric) && numeric >= 1 && numeric <= 1000) return numeric
   }
   return base
 }
@@ -688,6 +714,7 @@ export function parseSvgLetterSpacing(raw: string | undefined, fontSize: number)
   if (!token || token === 'normal') return 0
   const em = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)em$/i.exec(token)
   if (em) {
+    if (!Number.isFinite(fontSize) || fontSize <= 0) return 0
     const value = Number(em[1]) * fontSize
     return Number.isFinite(value) ? Math.max(-1000, Math.min(1000, value)) : 0
   }
@@ -711,11 +738,31 @@ export function parseSvgTextDecoration(raw: string | undefined): { underline: bo
   return { underline: tokens.includes('underline'), strikethrough: tokens.includes('line-through') }
 }
 
+function pngCrc32(bytes: Uint8Array, start: number, end: number): number {
+  let crc = 0xffffffff
+  for (let i = start; i < end; i++) {
+    crc ^= bytes[i]
+    for (let bit = 0; bit < 8; bit++) {
+      crc = (crc & 1) ? ((crc >>> 1) ^ 0xedb88320) : (crc >>> 1)
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0
+}
+
+function isValidPngColorBitDepth(colorType: number, bitDepth: number): boolean {
+  if (colorType === 0) return bitDepth === 1 || bitDepth === 2 || bitDepth === 4 || bitDepth === 8 || bitDepth === 16
+  if (colorType === 2 || colorType === 4 || colorType === 6) return bitDepth === 8 || bitDepth === 16
+  if (colorType === 3) return bitDepth === 1 || bitDepth === 2 || bitDepth === 4 || bitDepth === 8
+  return false
+}
+
+const PNG_IEND_CHUNK = [0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82] as const
+
 export function hasValidEmbeddedRasterHeader(mime: 'png' | 'jpeg' | 'webp' | 'gif', b64: string): boolean {
   if (b64.length < 4 || b64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) return false
   const padding = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0
   const totalBytes = (b64.length / 4) * 3 - padding
-  const headChars = Math.min(b64.length, 36) - (Math.min(b64.length, 36) % 4)
+  const headChars = Math.min(b64.length, 48) - (Math.min(b64.length, 48) % 4)
   if (headChars < 4) return false
   let raw: string
   try {
@@ -726,26 +773,43 @@ export function hasValidEmbeddedRasterHeader(mime: 'png' | 'jpeg' | 'webp' | 'gi
   const bytes = new Uint8Array(raw.length)
   for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i)
   if (mime === 'png') {
-    if (bytes.length < 24) return false
+    // 8-byte signature + 25-byte IHDR + >=12-byte IDAT + 12-byte IEND = 57 bytes minimum.
+    if (bytes.length < 33 || totalBytes < 57) return false
     const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
     for (let i = 0; i < 8; i++) if (bytes[i] !== sig[i]) return false
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
     if (view.getUint32(8, false) !== 13) return false
     if (bytes[12] !== 0x49 || bytes[13] !== 0x48 || bytes[14] !== 0x44 || bytes[15] !== 0x52) return false
     const w = view.getUint32(16, false), h = view.getUint32(20, false)
-    return w >= 1 && h >= 1 && w <= 65536 && h <= 65536
+    if (!(w >= 1 && h >= 1 && w <= 65536 && h <= 65536)) return false
+    const bitDepth = bytes[24], colorType = bytes[25], compression = bytes[26], filter = bytes[27], interlace = bytes[28]
+    if (!isValidPngColorBitDepth(colorType, bitDepth) || compression !== 0 || filter !== 0 || (interlace !== 0 && interlace !== 1)) {
+      return false
+    }
+    if (view.getUint32(29, false) !== pngCrc32(bytes, 12, 29)) return false
+    const tailChars = Math.min(b64.length, 20)
+    const tailStart = b64.length - (tailChars - (tailChars % 4))
+    let tailRaw: string
+    try {
+      tailRaw = atob(b64.slice(tailStart))
+    } catch {
+      return false
+    }
+    if (tailRaw.length < PNG_IEND_CHUNK.length) return false
+    const iendOffset = tailRaw.length - PNG_IEND_CHUNK.length
+    for (let i = 0; i < PNG_IEND_CHUNK.length; i++) {
+      if (tailRaw.charCodeAt(iendOffset + i) !== PNG_IEND_CHUNK[i]) return false
+    }
+    return true
   }
   if (mime === 'jpeg') {
     if (bytes.length < 6 || totalBytes < 12) return false
     if (bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) return false
     const marker = bytes[3]
-    if (marker === 0x00 || marker === 0xff) return false
-    const standalone = marker === 0x01 || (marker >= 0xd0 && marker <= 0xd9)
-    if (!standalone) {
-      const segLen = (bytes[4] << 8) | bytes[5]
-      if (segLen < 2 || 4 + segLen > totalBytes) return false
-    }
-    return true
+    // Reject empty/invalid standalone markers (0x00, TEM 0x01, RST0-7/SOI/EOI 0xD0-0xD9, fill 0xFF).
+    if (marker === 0x00 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd9) || marker === 0xff) return false
+    const segLen = (bytes[4] << 8) | bytes[5]
+    return segLen >= 2 && 4 + segLen < totalBytes
   }
   if (mime === 'webp') {
     if (bytes.length < 20 || totalBytes < 20) return false
@@ -759,17 +823,34 @@ export function hasValidEmbeddedRasterHeader(mime: 'png' | 'jpeg' | 'webp' | 'gi
     const riffSize = view.getUint32(4, true)
     if (riffSize < 12 || 8 + riffSize > totalBytes) return false
     const fourCC = raw.slice(12, 16)
-    if (fourCC !== 'VP8 ' && fourCC !== 'VP8L' && fourCC !== 'VP8X') return false
     const chunkSize = view.getUint32(16, true)
-    return chunkSize >= 1 && 20 + chunkSize <= totalBytes
+    if (12 + chunkSize > riffSize || 20 + chunkSize > totalBytes) return false
+    if (fourCC === 'VP8X') {
+      if (chunkSize !== 10 || bytes.length < 30 || bytes[21] !== 0 || bytes[22] !== 0 || bytes[23] !== 0) return false
+      const w = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16))
+      const h = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16))
+      return w >= 1 && h >= 1 && w <= 65536 && h <= 65536
+    }
+    if (fourCC === 'VP8 ') {
+      if (chunkSize < 10 || bytes.length < 30) return false
+      return bytes[23] === 0x9d && bytes[24] === 0x01 && bytes[25] === 0x2a
+    }
+    if (fourCC === 'VP8L') {
+      return chunkSize >= 5 && bytes.length >= 25 && bytes[20] === 0x2f
+    }
+    return false
   }
   if (mime === 'gif') {
-    if (bytes.length < 10) return false
+    // 6-byte header + 7-byte Logical Screen Descriptor = 13 bytes minimum, plus >= 1 trailer/block byte.
+    if (bytes.length < 13 || totalBytes < 14) return false
     const header = raw.slice(0, 6)
     if (header !== 'GIF87a' && header !== 'GIF89a') return false
     const w = bytes[6] | (bytes[7] << 8)
     const h = bytes[8] | (bytes[9] << 8)
-    return w >= 1 && h >= 1
+    if (w < 1 || h < 1) return false
+    const packed = bytes[10]
+    const gctBytes = (packed & 0x80) ? 3 * (1 << ((packed & 0x07) + 1)) : 0
+    return 13 + gctBytes < totalBytes
   }
   return false
 }

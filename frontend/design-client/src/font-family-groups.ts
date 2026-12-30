@@ -66,6 +66,16 @@ export function normalizeFamilyKey(value: string): string {
   return value.normalize('NFKC').replace(/[\s_-]+/g, '').toLowerCase()
 }
 
+function validFontWeight(value: number | undefined): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 1 && value <= 1000 ? value : undefined
+}
+
+function nonEmptyPostscript(value: string | undefined): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : undefined
+}
+
 const STYLE_TRAILING_TOKENS = [
   'Extra Black Italic', 'Ultra Black Italic', 'Extra Bold Italic', 'Ultra Bold Italic',
   'Semi Bold Italic', 'Demi Bold Italic', 'Extra Light Italic', 'Ultra Light Italic',
@@ -259,7 +269,8 @@ export function buildUnifiedFontFamilies(params: {
     const group = ensureGroup(face.family)
     group.sources.builtin = true
     if (inDoc) group.sources.document = true
-    if (!group.samplePostscript || face.style === 'Regular') group.samplePostscript = face.postscript
+    const facePostscript = nonEmptyPostscript(face.postscript)
+    if (facePostscript && (!group.samplePostscript || face.style === 'Regular')) group.samplePostscript = facePostscript
     const parsed = parseFontStyle(face.style)
     if (face.variable && face.wght) {
       group.variable = true
@@ -342,7 +353,8 @@ export function buildUnifiedFontFamilies(params: {
     const group = ensureGroup(face.family)
     group.sources.builtin = true
     if (inDoc) group.sources.document = true
-    group.samplePostscript ??= face.postscript
+    const cjkPostscript = nonEmptyPostscript(face.postscript)
+    if (!group.samplePostscript && cjkPostscript) group.samplePostscript = cjkPostscript
     group.variable = true
     for (const [weightLabel, weight] of VARIABLE_WEIGHT_PRESETS) {
       group.styles.push({
@@ -367,7 +379,8 @@ export function buildUnifiedFontFamilies(params: {
     }
     const group = ensureGroup(split.family)
     group.sources.document = true
-    group.samplePostscript ??= font.postscript
+    const docPostscript = nonEmptyPostscript(font.postscript)
+    if (!group.samplePostscript && docPostscript) group.samplePostscript = docPostscript
     if (!font.index || font.index === 0) {
       const isRegularUpright = !split.italic && split.weight === 400
       if (!group.previewCssName || isRegularUpright) {
@@ -384,7 +397,7 @@ export function buildUnifiedFontFamilies(params: {
       italic: split.italic,
       source: 'document',
       fontId: id,
-      postscript: font.postscript,
+      postscript: docPostscript,
     }
     if (existingIdx >= 0) {
       group.styles[existingIdx] = styleOption
@@ -415,10 +428,11 @@ export function buildUnifiedFontFamilies(params: {
       localGroups.set(family, group)
     }
     group.sources.local = true
-    group.samplePostscript ??= local.postscript
+    const localPostscript = nonEmptyPostscript(local.postscript)
+    if (!group.samplePostscript && localPostscript) group.samplePostscript = localPostscript
     if (local.variable) group.variable = true
     const parsed = parseFontStyle(local.style || '')
-    const weight = local.weight ?? parsed.weight ?? 400
+    const weight = validFontWeight(local.weight) ?? validFontWeight(parsed.weight) ?? 400
     const italic = local.italic ?? parsed.italic
     const styleLabel = (local.style || '').trim() || 'Regular'
 
@@ -426,7 +440,7 @@ export function buildUnifiedFontFamilies(params: {
     const styleKey = labelKey(styleLabel)
     const duplicate = group.styles.some(
       (s) =>
-        (s.postscript && local.postscript && s.postscript === local.postscript) ||
+        (s.postscript && localPostscript && s.postscript === localPostscript) ||
         (s.italic === italic && labelKey(s.label) === styleKey),
     )
     if (!duplicate) {
@@ -437,14 +451,14 @@ export function buildUnifiedFontFamilies(params: {
         italic,
         source: 'local',
         localFont: local,
-        postscript: local.postscript,
+        postscript: localPostscript,
         variable: local.variable,
       })
     }
 
     // If this local face is variable with a wght axis and only provided 1 style, add standard named weights
     const wghtAxis = local.axes?.find((a) => a.tag === 'wght')
-    if (local.variable && wghtAxis) {
+    if (local.variable && wghtAxis && Number.isFinite(wghtAxis.min) && Number.isFinite(wghtAxis.max)) {
       for (const [presetName, presetWeight] of VARIABLE_WEIGHT_PRESETS) {
         if (presetWeight < wghtAxis.min || presetWeight > wghtAxis.max) continue
         const exists = group.styles.some((s) => s.italic === italic && s.weight === presetWeight)
@@ -456,7 +470,7 @@ export function buildUnifiedFontFamilies(params: {
             italic,
             source: 'local',
             localFont: local,
-            postscript: local.postscript,
+            postscript: localPostscript,
             variable: true,
           })
         }
@@ -540,12 +554,13 @@ export function pickBestStyleInFamily(
   preferredItalic = false,
 ): UnifiedFontStyleOption | undefined {
   if (family.styles.length === 0) return undefined
+  const targetWeight = validFontWeight(preferredWeight) ?? 400
   const ranked = [...family.styles].sort((a, b) => {
     const italicDiffA = a.italic === preferredItalic ? 0 : 1
     const italicDiffB = b.italic === preferredItalic ? 0 : 1
     if (italicDiffA !== italicDiffB) return italicDiffA - italicDiffB
-    const weightDiffA = Math.abs(a.weight - preferredWeight)
-    const weightDiffB = Math.abs(b.weight - preferredWeight)
+    const weightDiffA = Math.abs((validFontWeight(a.weight) ?? 400) - targetWeight)
+    const weightDiffB = Math.abs((validFontWeight(b.weight) ?? 400) - targetWeight)
     if (weightDiffA !== weightDiffB) return weightDiffA - weightDiffB
     const sourceRank = (s: UnifiedFontStyleOption['source']) => (s === 'document' ? 0 : s === 'builtin' ? 1 : 2)
     return sourceRank(a.source) - sourceRank(b.source)
@@ -561,19 +576,23 @@ export function resolveActiveFamilyAndStyle(
   hostFont?: LocalFontItem,
 ): { family: UnifiedFontFamily | undefined; style: UnifiedFontStyleOption | undefined } {
   const effectiveId = fontId || 'default'
+  const safeWeight = validFontWeight(weight) ?? 400
   if (effectiveId === 'default' && hostFont) {
     const wantedKey = normalizeFamilyKey(hostFont.family)
-    const family = families.find((item) => item.key === wantedKey)
+    const family =
+      families.find((item) => item.key === wantedKey) ??
+      families.find((item) => item.aliases.some((alias) => normalizeFamilyKey(alias) === wantedKey))
     if (family) {
+      const hostPostscript = nonEmptyPostscript(hostFont.postscript)
       const exact = family.styles.find(
         (s) =>
           s.localFont?.id === hostFont.id ||
-          (!!hostFont.postscript && s.postscript === hostFont.postscript) ||
+          (!!hostPostscript && s.postscript === hostPostscript) ||
           (!!hostFont.style && normalizeFamilyKey(s.label) === normalizeFamilyKey(hostFont.style)),
       )
       return {
         family,
-        style: exact ?? pickBestStyleInFamily(family, hostFont.weight ?? weight, hostFont.italic ?? italic),
+        style: exact ?? pickBestStyleInFamily(family, validFontWeight(hostFont.weight) ?? safeWeight, hostFont.italic ?? italic),
       }
     }
   }
@@ -584,7 +603,7 @@ export function resolveActiveFamilyAndStyle(
         const italicDiffA = a.italic === italic ? 0 : 1
         const italicDiffB = b.italic === italic ? 0 : 1
         if (italicDiffA !== italicDiffB) return italicDiffA - italicDiffB
-        return Math.abs(a.weight - weight) - Math.abs(b.weight - weight)
+        return Math.abs((validFontWeight(a.weight) ?? 400) - safeWeight) - Math.abs((validFontWeight(b.weight) ?? 400) - safeWeight)
       })[0]
       return { family, style: best }
     }
@@ -598,9 +617,27 @@ const MAX_LIVE_PREVIEW_FACES = 64
 const livePreviewFaces = new Map<string, FontFace | null>()
 const registeredBundledPreviewFamilies = new Set<string>()
 
+function hashFontPreviewId(id: string): string {
+  const seeds = [0x811c9dc5, 0x9e3779b9, 0x85ebca6b, 0xc2b2ae35]
+  return seeds
+    .map((seed, lane) => {
+      let hash = (seed ^ id.length ^ Math.imul(lane + 1, 0x27d4eb2d)) >>> 0
+      for (let i = 0; i < id.length; i++) {
+        hash ^= id.charCodeAt(i)
+        hash = Math.imul(hash, 0x01000193) >>> 0
+      }
+      hash ^= hash >>> 16
+      hash = Math.imul(hash, 0x85ebca6b) >>> 0
+      hash ^= hash >>> 13
+      return hash.toString(16).padStart(8, '0')
+    })
+    .join('')
+}
+
 export function previewCssFamilyForId(id: string): string {
-  const safe = id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48)
-  return `__fd_preview_${safe}`
+  const safe = id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 24)
+  const digest = hashFontPreviewId(id)
+  return `__fd_preview_${safe}_${digest}`
 }
 
 function canRegisterBrowserFontFaces(): boolean {
@@ -700,15 +737,19 @@ export function ensureLiveFontPreviews(
 }
 
 function quoteCssFont(name: string): string {
-  return `"${name.replace(/["\\]/g, '\\$&')}"`
+  const escaped = name
+    .replace(/\u0000/g, '')
+    .replace(/["\\]/g, '\\$&')
+    .replace(/[\u0001-\u001f\u007f-\u009f]/g, (ch) => `\\${ch.charCodeAt(0).toString(16)} `)
+  return `"${escaped}"`
 }
 
 export function familyPreviewCssStack(family: UnifiedFontFamily | undefined): string {
   if (!family) return 'inherit'
   const parts: string[] = []
-  if (family.previewCssName) parts.push(quoteCssFont(family.previewCssName))
-  parts.push(quoteCssFont(family.family))
-  if (family.samplePostscript) parts.push(quoteCssFont(family.samplePostscript))
+  if (family.previewCssName?.trim()) parts.push(quoteCssFont(family.previewCssName))
+  if (family.family.trim()) parts.push(quoteCssFont(family.family))
+  if (family.samplePostscript?.trim()) parts.push(quoteCssFont(family.samplePostscript))
   parts.push('"Noto Sans SC"', 'sans-serif')
   return parts.join(', ')
 }

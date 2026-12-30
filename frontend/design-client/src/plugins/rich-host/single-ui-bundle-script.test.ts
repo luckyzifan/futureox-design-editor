@@ -19,6 +19,7 @@ for(const mode of ['zip','directory'])it('passes a single local .js UI asset as 
 it('keeps other UI formats and named entries on their declared contract',()=>{
  expect(parsePluginManifest({...manifest,ui:'page.html'}).ui).toBe('page.html')
  expect(parsePluginManifest({...manifest,ui:{main:'page.html'}}).uiFiles).toEqual({main:'page.html'})
- expect(()=>parsePluginManifest({...manifest,ui:{main:'panel.js'}})).toThrow(/must end/)
+ expect(parsePluginManifest({...manifest,ui:{main:'panel.js'}}).uiFiles).toEqual({main:'panel.js'})
+ expect(()=>parsePluginManifest({...manifest,ui:{main:'panel.css'}})).toThrow(/must end/)
  expect(()=>parsePluginManifest({...manifest,ui:'panel.css'})).toThrow(/must end/)
 })

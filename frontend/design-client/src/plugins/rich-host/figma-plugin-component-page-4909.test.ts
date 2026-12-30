@@ -227,7 +227,7 @@ describe('Figma Component Page collect on large documents (#4909)', () => {
     let notifications = 0
     const failure = await openPlugin(editor, {
       manifest: parsePluginManifest({
-        name: 'Component Page', id: 'local.test.component-to-page.abort', api: '1.0.0', main: 'code.js', ui: 'ui.html',
+        name: 'Component Page', id: 'local.test.component-to-page.abort', api: '1.0.0', main: 'code.js',
         editorType: ['figma'], networkAccess: { allowedDomains: ['none'] },
       }),
       main: code,

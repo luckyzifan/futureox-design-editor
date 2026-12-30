@@ -26,6 +26,7 @@ function makeBundle(id: string, main: string, manifestExtras: Record<string, unk
       id: `local.test.figma.${id}`,
       api: '1.0.0',
       main: 'code.js',
+      ui: 'ui.html',
       editorType: ['figma'],
       networkAccess: { allowedDomains: ['none'] },
       ...manifestExtras,

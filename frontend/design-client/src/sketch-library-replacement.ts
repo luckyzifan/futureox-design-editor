@@ -316,20 +316,23 @@ function resourceIndex(doc: DesignDocument, library:string) {
  * same preview works before the target is embedded in the document. */
 export function previewLibraryResources(doc:DesignDocument, from:string, to:string, kind:LibraryKind,
   selection?:readonly string[], targetPackage?:LibraryPackage):AssetRow[] {
-  if (!ownLibrary(doc, from) || from===to) return []
+  if (!ownLibrary(doc, from) || from.toLowerCase()===to.toLowerCase()) return []
   let working=doc
   const installingTarget=!ownLibrary(doc, to)
+  let targetId=to
   if (installingTarget) {
     if (!targetPackage || targetPackage.id.toLowerCase()!==to.toLowerCase() || !targetPackage.document?.id) return []
+    targetId=targetPackage.id
+    if (from.toLowerCase()===targetId.toLowerCase()) return []
     working=cloneValue(doc)
     installLibrary(working, targetPackage)
   }
   const s=working.designSystem
   if (!s) return []
-  const rows:AssetRow[] = kind==='symbol'||kind==='all' ? previewLibrarySwaps(working,from,to,selection) : []
+  const rows:AssetRow[] = kind==='symbol'||kind==='all' ? previewLibrarySwaps(working,from,targetId,selection) : []
   const attachSourceTargets=(list:AssetRow[])=>{
     if (!installingTarget) return list
-    const library=ownLibrary(working, to)
+    const library=ownLibrary(working, targetId)
     if (!library) return list
     const localToSource=new Map(Object.entries(library.nodeMap).map(([source,local])=>[local,source]))
     for (const row of list) {
@@ -338,7 +341,7 @@ export function previewLibraryResources(doc:DesignDocument, from:string, to:stri
     return list
   }
   if (kind==='symbol') return attachSourceTargets(rows)
-  const a=resourceIndex(working,from),b=resourceIndex(working,to)
+  const a=resourceIndex(working,from),b=resourceIndex(working,targetId)
   const parent=allParents(working)
   const skippedPages=protectedPageIds(working)
   const libraryNodes=new Set(Object.values(s.libraries).flatMap(lib=>Object.values(lib.nodeMap)))
@@ -379,6 +382,8 @@ export function previewLibraryResources(doc:DesignDocument, from:string, to:stri
         }
         const sourceMatches = a.byPath.get(entry.key)?.length ?? 0
         const bindingKeys = Object.keys(targetRecord.bindings || {})
+        const hasBindingPrefix = (prefix: string) =>
+          bindingKeys.some(key => key === prefix || key.startsWith(`${prefix}.`))
         if (!interactivePath(working,page.id,id,false,parent).length) row.problem='unavailable'
         else if (targets.length>1 || sourceMatches>1) row.problem='ambiguous'
         else if (!targets.length) row.problem='missing'
@@ -387,10 +392,14 @@ export function previewLibraryResources(doc:DesignDocument, from:string, to:stri
           const newStyle = ownStyle(working, targets[0])
           const ownsStrokes = paintStyleOwnsChannel(oldStyle, 'strokes') || paintStyleOwnsChannel(newStyle, 'strokes')
           const ownsEffects = paintStyleOwnsChannel(oldStyle, 'effects') || paintStyleOwnsChannel(newStyle, 'effects')
-          const conflictingBinding = bindingKeys.some(key =>
-            key.startsWith('fills.') ||
-            (ownsStrokes && key.startsWith('strokes.')) ||
-            (ownsEffects && key.startsWith('effects.')))
+          const clearsStrokeWeights = ownsStrokes && !newStyle?.strokes?.length
+          const clearsCorners = overrideKey === undefined && !!newStyle?.sketchCorners?.enabled && (n.kind === 'rectangle' || n.kind === 'frame')
+          const conflictingBinding =
+            hasBindingPrefix('fills') ||
+            (ownsStrokes && hasBindingPrefix('strokes')) ||
+            (clearsStrokeWeights && hasBindingPrefix('strokeWeights')) ||
+            (ownsEffects && hasBindingPrefix('effects')) ||
+            (clearsCorners && (hasBindingPrefix('radii') || hasBindingPrefix('cornerRadius')))
           if (targetRecord.sketchLayerStyleOverridden ||
               (ownsStrokes && targetRecord.styleRefs?.strokes) ||
               (ownsEffects && targetRecord.styleRefs?.effects) ||
@@ -400,10 +409,15 @@ export function previewLibraryResources(doc:DesignDocument, from:string, to:stri
             row.to=targets[0]
           }
         } else if (type==='layer' && field==='strokes') {
-          if (bindingKeys.some(key => key.startsWith('strokes.'))) row.problem='incompatible'
+          const newStyle = ownStyle(working, targets[0])
+          const clearsStrokeWeights = !newStyle?.strokes?.length && (!Array.isArray(newStyle?.value) || !newStyle.value.length)
+          if (hasBindingPrefix('strokes') || (clearsStrokeWeights && hasBindingPrefix('strokeWeights'))) row.problem='incompatible'
+          else row.to=targets[0]
+        } else if (type==='layer' && field==='layoutGrids') {
+          if (hasBindingPrefix('layoutGrids')) row.problem='incompatible'
           else row.to=targets[0]
         } else if (type==='effect' && field==='effects') {
-          if (bindingKeys.some(key => key.startsWith('effects.'))) row.problem='incompatible'
+          if (hasBindingPrefix('effects')) row.problem='incompatible'
           else row.to=targets[0]
         } else if (type==='text' && targetRecord.sketchTextStyleOverridden) {
           row.problem='incompatible'
@@ -645,13 +659,18 @@ export function replaceLibraryInstances(editor:Editor,base:DesignDocument,from:s
   if (uiMode!=='sketch' || editor.readOnly || editor.state.busy || editor.interactionActive || !chosen.length ||
       !commitPendingEdits(editor) || editor.authoredDocument!==base ||
       selection && !equalValue(editor.state.selection,selection)) return false
-  if (!ownLibrary(base, from)) return false
+  if (!ownLibrary(base, from) || from.toLowerCase()===to.toLowerCase()) return false
   const installingTarget = !ownLibrary(base, to)
-  if (installingTarget && (!targetPackage || targetPackage.id.toLowerCase()!==to.toLowerCase())) return false
+  let targetId = to
+  if (installingTarget) {
+    if (!targetPackage || targetPackage.id.toLowerCase()!==to.toLowerCase()) return false
+    targetId = targetPackage.id
+  }
+  if (from.toLowerCase()===targetId.toLowerCase()) return false
   const normalize=(row:AssetRow):AssetRow=>installingTarget && row.kind===undefined && row.toSource
     ? {...row, to:row.toSource}
     : row
-  const allowed=new Map(previewLibraryResources(base,from,to,'all',selection,targetPackage).map(row=>[libraryRowKey(row),normalize(row)]))
+  const allowed=new Map(previewLibraryResources(base,from,targetId,'all',selection,targetPackage).map(row=>[libraryRowKey(row),normalize(row)]))
   const seen=new Set<string>()
   for (const row of chosen) {
     if (!row.to || row.problem || seen.has(libraryRowKey(row)) || !equalValue(normalize(row),allowed.get(libraryRowKey(row)))) return false
@@ -667,7 +686,7 @@ export function replaceLibraryInstances(editor:Editor,base:DesignDocument,from:s
       if (installingTarget) {
         if (!targetPackage) throw new Error('缺少目标组件库')
         installLibrary(doc, targetPackage)
-        const target=ownLibrary(doc, to)
+        const target=ownLibrary(doc, targetId)
         for (const row of ordered) {
           if (row.kind===undefined && row.toSource) {
             const local=target && Object.hasOwn(target.nodeMap, row.toSource) ? target.nodeMap[row.toSource] : undefined

@@ -722,7 +722,7 @@ describe('#7514 Frame size presets and Sketch layoutGrids library replacement', 
     expect(customFramePresets()).toHaveLength(1)
   })
 
-  test('replacing a layoutGrids shared style clears stale layoutGrids.0.count bindings so the new column count takes effect', async () => {
+  test('replacing a layoutGrids shared style reports layoutGrids.0.count bindings as incompatible and replaces cleanly once unbound', async () => {
     interfacePreference.set({ uiMode: 'sketch', locale: 'en' })
     const makeGridLib = async (id: string, name: string, count: number) => {
       const d = blank(name)
@@ -755,6 +755,12 @@ describe('#7514 Frame size presets and Sketch layoutGrids library replacement', 
     consumer.pages[0].children = [frame.id]
 
     const editor = track(new Editor(validateDocument(consumer)))
+    const rows = previewLibraryResources(editor.authoredDocument, GRIDLIB1_ID, GRIDLIB2_ID, 'all', undefined, lib2)
+    expect(rows.find(row => row.field === 'layoutGrids')?.problem).toBe('incompatible')
+    expect(replaceSingleLibraryWithPackage(editor, editor.authoredDocument, GRIDLIB1_ID, lib2)).toBe(false)
+    expect(editor.authoredDocument.nodes[frame.id].bindings?.['layoutGrids.0.count']).toBe('cols12')
+
+    expect(editor.change('Unbind grid count', d => { delete d.nodes[frame.id].bindings }).status).toBe('committed')
     expect(replaceSingleLibraryWithPackage(editor, editor.authoredDocument, GRIDLIB1_ID, lib2)).toBe(true)
     const after = editor.state.doc.nodes[frame.id]
     expect(after.styleRefs?.layoutGrids).toBe(`${GRIDLIB2_ID}/gridMain`)

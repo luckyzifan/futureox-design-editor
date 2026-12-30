@@ -166,7 +166,7 @@ function mapFill(value: unknown, images?: Map<string, PluginImage>, colorSpace: 
   throw new PluginApiError('unsupported_api', `Fill ${String(type)} is not available. SOLID, GRADIENT_LINEAR, GRADIENT_RADIAL, GRADIENT_ANGULAR, GRADIENT_DIAMOND, and IMAGE are supported. The previous paints were left unchanged.`)
 }
 function parseGradientTransform(value: unknown): Matrix {
-  if (!Array.isArray(value) || value.length !== 2 || !Array.isArray(value[0]) || !Array.isArray(value[1]) || value[0].length < 3 || value[1].length < 3) {
+  if (!Array.isArray(value) || value.length !== 2 || !Array.isArray(value[0]) || !Array.isArray(value[1]) || value[0].length !== 3 || value[1].length !== 3) {
     throw new PluginApiError('invalid_value', 'gradientTransform must be a 2×3 matrix')
   }
   const matrix = [value[0][0], value[1][0], value[0][1], value[1][1], value[0][2], value[1][2]]
@@ -397,7 +397,8 @@ export function mapEffects(value: unknown, colorSpace: FigmaColorSpace = 'srgb')
           throw new PluginApiError('invalid_value', 'effect.blendMode must be a string')
         }
         const rawBlend = effectValue.blendMode
-        const blend = Object.hasOwn(FIGMA_TO_BLEND, rawBlend) ? FIGMA_TO_BLEND[rawBlend] : undefined
+        const mappedBlend = Object.hasOwn(FIGMA_TO_BLEND, rawBlend) ? FIGMA_TO_BLEND[rawBlend] : undefined
+        const blend = mappedBlend === 'pass-through' ? 'normal' : mappedBlend
         if (!blend || !blendModes.includes(blend as NonNullable<Effect['blend']>)) {
           throw new PluginApiError('unsupported_api', `Blend mode ${rawBlend} is not available`)
         }
@@ -538,10 +539,16 @@ export function preserveExplicitGradientNoops(value: unknown, mapped: Paint[], p
       const color = a.color as Record<string, unknown> | undefined, want = b.color as Record<string, unknown> | undefined
       if (!color || !want || a.position !== b.position || color.r !== want.r || color.g !== want.g ||
           color.b !== want.b || (color.a ?? 1) !== (want.a ?? 1)) return false
-      if (a.boundVariables === undefined) return true
-      const aliases = a.boundVariables as { color?: { type?: unknown; id?: unknown } } | null
       const alias = bindings?.[`fills.${index}.stops.${i}.color`]
-      return !!alias && aliases?.color?.type === 'VARIABLE_ALIAS' && aliases.color.id === alias
+      const bound = a.boundVariables && typeof a.boundVariables === 'object' && !Array.isArray(a.boundVariables)
+        ? a.boundVariables as Record<string, unknown>
+        : undefined
+      const hasBound = Boolean(bound && Object.keys(bound).length)
+      if (!alias) return !hasBound
+      const colorAlias = bound?.color && typeof bound.color === 'object' && !Array.isArray(bound.color)
+        ? bound.color as { type?: unknown; id?: unknown }
+        : undefined
+      return colorAlias?.type === 'VARIABLE_ALIAS' && colorAlias.id === alias
     })
     return sameStops ? origin : next
   })
@@ -617,10 +624,15 @@ export function toFigmaFills(fills: Paint[], images?: Map<string, PluginImage>, 
       let hash = urls?.get(item.image) ?? null
       if (!hash) {
         const decoded = bytesFromDataUrl(item.image)
-        if (decoded && images && urls) {
+        if (decoded) {
           hash = imageContentId(decoded.bytes)
-          images.set(hash, { mime: decoded.mime, bytes: decoded.bytes, base64: bytesToBase64(decoded.bytes) })
-          urls.set(item.image, hash)
+          if (images && urls) {
+            images.set(hash, { mime: decoded.mime, bytes: decoded.bytes, base64: bytesToBase64(decoded.bytes) })
+            urls.set(item.image, hash)
+          }
+        } else if (/^img:\/\/[^\s\u0000-\u001f\u007f]+$/i.test(item.image)) {
+          hash = imageContentId(new TextEncoder().encode(item.image))
+          urls?.set(item.image, hash)
         }
       }
       const scaleMode = authoredImageMode(item)

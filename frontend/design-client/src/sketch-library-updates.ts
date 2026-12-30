@@ -5,6 +5,7 @@ import { equalValue } from './document-patch'
 import type { Editor } from './engine'
 import type { InterfaceLocale } from './interface-preference'
 import type { DesignDocument, DesignNode } from './model'
+import { commitPendingEdits } from './pending-edits'
 import { copyReferencedRasterAssets } from './raster-assets'
 import { deleteSharedStyleContext, readSharedStyleContext, writeSharedStyleContext } from './sketch-shared-context'
 import { deleteSharedStyleFade, readSharedStyleFade, writeSharedStyleFade } from './sketch-shared-fade'
@@ -51,15 +52,28 @@ function nodeGraph(doc: DesignDocument, rootId: string): NodeGraph {
 }
 
 function nodeRoots(doc: DesignDocument): DesignNode[] {
-  const componentChildren = new Set<string>()
-  for (const node of Object.values(doc.nodes)) {
-    if (node.component || node.componentSet) for (const child of node.children) componentChildren.add(child)
-  }
   const metadata = (doc.designSystem?.sketchContainers?.nodeMetadata ?? {}) as Record<string, { bindings?: Record<string, string> }>
+  const isCandidateRoot = (node: DesignNode) =>
+    !!(
+      node.component ||
+      node.componentSet ||
+      node.sketchTemplate ||
+      (node.kind === 'section' && metadata[node.id]?.bindings?.sketchInactiveVariantSpecs)
+    )
+  const componentDescendants = new Set<string>()
+  for (const node of Object.values(doc.nodes)) {
+    if (!isCandidateRoot(node)) continue
+    const stack = [...node.children]
+    while (stack.length) {
+      const childId = stack.pop()
+      if (!childId || childId === node.id || componentDescendants.has(childId)) continue
+      componentDescendants.add(childId)
+      const child = Object.hasOwn(doc.nodes, childId) ? doc.nodes[childId] : undefined
+      if (child?.children.length) stack.push(...child.children)
+    }
+  }
   return Object.values(doc.nodes).filter(node =>
-    (node.component || node.componentSet || node.sketchTemplate ||
-      (node.kind === 'section' && metadata[node.id]?.bindings?.sketchInactiveVariantSpecs)) &&
-    !node.instanceOrigin && !componentChildren.has(node.id))
+    isCandidateRoot(node) && !node.instanceOrigin && !componentDescendants.has(node.id))
 }
 
 function nodeStableKey(node: DesignNode) {
@@ -656,6 +670,7 @@ export function applySketchLibraryUpdatePackage(
   options?: ApplySketchLibraryUpdateOptions,
 ): boolean {
   if (editor.readOnly || editor.authoredDocument !== base || editor.state.busy || editor.interactionActive) return false
+  if (!commitPendingEdits(editor) || editor.authoredDocument !== base) return false
   const locale = options?.locale ?? 'zh-CN'
   const en = typeof locale === 'string' && locale.toLowerCase().startsWith('en')
   const result = editor.change(en ? 'Update Library' : '更新组件库', draft => {
@@ -700,8 +715,9 @@ export function availableSketchLibraryUpdates(doc: DesignDocument): SketchLibrar
   for (const [id, library] of Object.entries(doc.designSystem?.libraries ?? {})) {
     const record = sketchLibraryRecord(id)
     if (!record || sketchLibraryDisabledForDocument(doc,id) || record.digest === library.digest) continue
+    if (!Number.isFinite(library.version) || !Number.isFinite(record.version) || record.version < library.version) continue
     const next = sketchLibraryPackage(record.id, record.digest)
-    if (!next) continue
+    if (!next || !Number.isFinite(next.version) || next.version <= library.version || next.digest === library.digest) continue
     const previous = sketchLibraryPackage(id, library.digest)?.document
     updates.push({
       id: record.id,

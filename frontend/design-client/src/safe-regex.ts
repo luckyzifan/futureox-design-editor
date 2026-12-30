@@ -24,6 +24,7 @@ const ALL_BITS = 0xffffffff >>> 0
 const MAX_PATTERN_LENGTH = 1024
 const MAX_GROUP_DEPTH = 32
 const MAX_OPTIONAL_QUANTIFIERS = 12
+const MAX_QUANTIFIER_BOUND = 1000
 const MAX_BACKTRACK_PATHS = 1 << MAX_OPTIONAL_QUANTIFIERS
 const MAX_BRIDGE_BRANCHES = 16
 const MAX_LEADING_PAIRS = 16
@@ -218,8 +219,13 @@ function readQuantifier(pattern: string, at: number): QuantifierInfo {
       if (pattern[cursor] === '}') {
         end = cursor + 1
         min = Number(pattern.slice(minStart, minEnd))
-        max = !hasComma ? min : maxEnd === maxStart ? Infinity : Number(pattern.slice(maxStart, maxEnd))
-        if (!Number.isFinite(min) || (Number.isFinite(max) && max < min)) {
+        const maxSpecified = hasComma && maxEnd > maxStart
+        max = !hasComma ? min : maxSpecified ? Number(pattern.slice(maxStart, maxEnd)) : Infinity
+        if (
+          !Number.isSafeInteger(min) ||
+          min > MAX_QUANTIFIER_BOUND ||
+          (maxSpecified && (!Number.isSafeInteger(max) || max < min || max > MAX_QUANTIFIER_BOUND))
+        ) {
           return { quantified: true, repeating: true, nullable: false, optional: false, next: end, invalid: true }
         }
       }
@@ -317,15 +323,14 @@ function parseCharacterClass(pattern: string, openIndex: number, ignoreCase = fa
   if (negated) cursor++
   const set = emptyCharSet()
   let hasUnknown = false
-  let first = true
   while (cursor < pattern.length) {
-    if (pattern[cursor] === ']' && !first) {
+    // ECMAScript RegExp closes `[]` and `[^]` immediately on the first `]`.
+    if (pattern[cursor] === ']') {
       // Fail closed on negated classes containing opaque Unicode properties so
       // we never falsely claim disjointness.
       const finalSet = negated ? (hasUnknown ? ANY_SET : invertCharSet(set)) : (hasUnknown ? ANY_SET : set)
       return { charset: finalSet, next: cursor + 1 }
     }
-    first = false
     const startAtom = readClassAtom(pattern, cursor, ignoreCase)
     if (!startAtom) return null
     cursor = startAtom.next
@@ -453,10 +458,10 @@ type PushedElement = {
   quantified: boolean
 }
 
-function pushElement(frame: RegexFrame, el: PushedElement): boolean {
+function checkAndPropagateLeadingPairs(frame: RegexFrame, leadingPairs: LeadingPair[] | null): boolean {
   if (frame.lastRepeating) {
-    if (el.leadingPairs === null) return false
-    for (const pair of el.leadingPairs) {
+    if (leadingPairs === null) return false
+    for (const pair of leadingPairs) {
       if (
         charSetsOverlap(frame.lastRepeating, pair.repeating) &&
         pair.prefix.every(atom => charSetsOverlap(frame.lastRepeating as CharSet, atom))
@@ -465,17 +470,14 @@ function pushElement(frame: RegexFrame, el: PushedElement): boolean {
       }
     }
   }
-  frame.hasAtom = true
-  if (el.quantified) frame.hasQuantifier = true
-  frame.allAtoms = unionCharSets(frame.allAtoms, el.atoms)
-  if (el.leadingPairs === null) {
+  if (leadingPairs === null) {
     frame.branchLeadingPairs = null
-  } else if (el.leadingPairs.length > 0 && frame.branchLeadingPairs !== null) {
+  } else if (leadingPairs.length > 0 && frame.branchLeadingPairs !== null) {
     if (frame.branchBridge === null) {
       frame.branchLeadingPairs = null
     } else {
       for (const branch of frame.branchBridge) {
-        for (const pair of el.leadingPairs) {
+        for (const pair of leadingPairs) {
           if (frame.branchLeadingPairs.length >= MAX_LEADING_PAIRS) {
             frame.branchLeadingPairs = null
             break
@@ -489,6 +491,14 @@ function pushElement(frame: RegexFrame, el: PushedElement): boolean {
       }
     }
   }
+  return true
+}
+
+function pushElement(frame: RegexFrame, el: PushedElement): boolean {
+  if (!checkAndPropagateLeadingPairs(frame, el.leadingPairs)) return false
+  frame.hasAtom = true
+  if (el.quantified) frame.hasQuantifier = true
+  frame.allAtoms = unionCharSets(frame.allAtoms, el.atoms)
   if (!el.nullable) {
     frame.branchBridge = concatBranches(frame.branchBridge, el.bridgeBranches)
     frame.branchNullable = false
@@ -656,14 +666,19 @@ export function safeRegex(pattern: string, options?: SafeRegexOptions): boolean 
       if (!multiplyPaths(parent, factor)) return false
       if (frame.zeroWidth) {
         // Zero-width lookaheads never wipe out `parent.lastRepeating` (so
-        // `a+(?=a)a+` remains rejected), but propagate inner complexity upward.
+        // `a+(?=a)a+` remains rejected), check inner repeating quantifiers
+        // against `parent.lastRepeating` (so `a+(?=a+b)c` and `.*(?=.*a)b`
+        // are rejected), and propagate inner complexity upward.
+        if (!checkAndPropagateLeadingPairs(parent, frame.groupLeadingPairs)) return false
         if (frame.hasQuantifier) parent.hasQuantifier = true
         if (frame.alternation) parent.alternation = true
         at = q.next
         continue
       }
       if (!frame.hasAtom) {
-        // Empty groups like `(?:)` must not reset `parent.lastRepeating`.
+        // Empty groups like `(?:)` must not reset `parent.lastRepeating`,
+        // while groups wrapping only lookaheads still propagate leading pairs.
+        if (!checkAndPropagateLeadingPairs(parent, frame.groupLeadingPairs)) return false
         at = q.next
         continue
       }
