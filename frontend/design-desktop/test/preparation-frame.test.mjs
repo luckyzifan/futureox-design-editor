@@ -187,10 +187,13 @@ test('FPR1 exact binary replies transfer and detach through a real Node worker',
  const worker=new Worker(`
   const {parentPort,workerData}=require('node:worker_threads');
   import(workerData.module).then(({NativePreparationFrame})=>{
-   for(const [encoding,length] of [['u8',0],['f32',0],['u8',65539],['f32',65540],['u8',4*1024*1024+17]]){
+   for(const [encoding,length,transferId] of [
+    ['u8',0],['f32',0],['u8',65539],['f32',65540],['u8',4*1024*1024+17],
+    ['u8',0,7],['f32',65540,7],['u8',4*1024*1024+17,7],['f32',2*1024*1024+4,7],
+   ]){
     const metadata=Buffer.from(JSON.stringify({id:7,encoding})),header=Buffer.alloc(12);
     header.write('FPR1');header.writeUInt32LE(metadata.length,4);header.writeUInt32LE(length,8);
-    const frame=new NativePreparationFrame();frame.append(header);frame.append(metadata);
+    const frame=new NativePreparationFrame({transferId});frame.append(header);frame.append(metadata);
     for(let start=0;start<length;start+=16381){
      const part=Buffer.alloc(Math.min(16381,length-start));
      for(let i=0;i<part.length;i++)part[i]=((start+i)*31+7)&255;
@@ -209,7 +212,7 @@ test('FPR1 exact binary replies transfer and detach through a real Node worker',
   worker.once('error',reject)
   worker.once('exit',code=>code===0?resolve():reject(Error(`Frame worker exited ${code}`)))
  })
- assert.equal(replies.length,6)
+ assert.equal(replies.length,10)
  assert.deepEqual(replies.pop(),{detached:true})
  for(const {encoding,length,reply} of replies){
   assert.equal(reply.value.constructor,encoding==='u8'?Uint8Array:Float32Array)
@@ -266,4 +269,82 @@ test('FPR1 requires object metadata and never discards untyped binary bytes', ()
     assert.throws(() => decode([encode({ id: 7, encoding }, Buffer.of(1))]), /encoding/)
   }
   assert.deepEqual(decode([encode({ id: 7, encoding: null, value: false })]), { reply: { id: 7, value: false }, transfers: [] })
+})
+
+test('#8080 a single-use PNG reply releases stdout chunks before publishing the exact payload',()=>{
+ const length=4*1024*1024+17, metadata=Buffer.from(JSON.stringify({id:7,encoding:'u8',label:'分块'}))
+ const frame=new NativePreparationFrame({transferId:7})
+ const prefix=Buffer.concat([header(metadata.length,length),metadata])
+ assert.equal(frame.append(prefix.subarray(0,9)),false)
+ // End the first payload chunk inside the same slab as the header and metadata.
+ const initial=Buffer.concat([prefix.subarray(9),Buffer.alloc(1024*1024,0x79)])
+ assert.equal(frame.append(initial),false)
+ assert.equal(frame.parts.length,0)
+ initial.fill(0)
+ assert.throws(()=>frame.decode(7),/Unexpected native preparation frame/)
+ const slab=Buffer.alloc(65536+7)
+ let offset=1024*1024, index=1
+ while(offset<length){
+  const size=Math.min(length-offset,65536)
+  const part=slab.subarray(3,3+size)
+  part.fill(index++)
+  offset+=size
+  assert.equal(frame.append(part),offset===length)
+  assert.equal(frame.parts.length,0)
+  part.fill(0)
+ }
+ assert.throws(()=>frame.decode(8),/sequence mismatch/)
+ const {reply,transfers}=frame.decode(7)
+ assert.equal(reply.label,'分块')
+ assert.equal(reply.value.byteOffset,0)
+ assert.equal(reply.value.buffer.byteLength,length)
+ assert.equal(transfers[0],reply.value.buffer)
+ const moved=structuredClone(reply,{transfer:transfers})
+ assert.equal(reply.value.byteLength,0)
+ assert.equal(moved.value[0],0x79)
+ assert.equal(moved.value[1024*1024-1],0x79)
+ for(let pos=1024*1024,i=1;pos<length;pos+=65536,i++){
+  const part=moved.value.subarray(pos,pos+65536)
+  assert.ok(part.every(byte=>byte===i))
+ }
+ assert.throws(()=>frame.decode(7),/Unexpected native preparation frame/)
+ assert.throws(()=>frame.append(Buffer.of(1)),/Unexpected native preparation frame/)
+})
+
+test('#8080 fragmented f32 frames preserve exact offsets and refuse a surplus before transfer',()=>{
+ const count=262145
+ const source=new Float32Array(count).fill(-0.125)
+ const metadata=Buffer.from(JSON.stringify({id:8,encoding:'f32'}))
+ const frame=new NativePreparationFrame({transferId:8})
+ frame.append(header(metadata.length,source.byteLength))
+ frame.append(metadata)
+ const bytes=new Uint8Array(source.buffer)
+ assert.equal(frame.append(bytes.subarray(0,-3)),false)
+ assert.equal(frame.parts.length,0)
+ const received=frame.received
+ assert.throws(()=>frame.append(bytes.subarray(-4)),/Unexpected native preparation frame/)
+ assert.equal(frame.received,received)
+ assert.equal(frame.append(bytes.subarray(-3)),true)
+ const {reply,transfers}=frame.decode(8)
+ assert.ok(reply.value instanceof Float32Array)
+ assert.deepEqual(reply.value,source)
+ assert.equal(transfers[0].byteLength,source.byteLength)
+ assert.equal(source.byteLength,count*4)
+})
+
+test('#8080 validate sequence, alignment, encoding and UTF-8 before allocating a large transfer',()=>{
+ for(const [text,error] of [
+  ['{"id":9,"encoding":"u8"}',/sequence mismatch/],
+  ['{"id":7,"encoding":"f32"}',/Misaligned/],
+  ['{"id":7,"encoding":"other"}',/Unknown native preparation encoding/],
+  ['{"id":7}',/Missing native preparation encoding/],
+  [Buffer.of(0xff),TypeError],
+ ]){
+  const meta=Buffer.from(text),frame=new NativePreparationFrame({transferId:7})
+  const initial=Buffer.concat([header(meta.length,PREPARATION_BINARY_BYTES-1),meta])
+  assert.equal(frame.append(initial),false)
+  assert.throws(()=>frame.append(Buffer.alloc(1024*1024)),error)
+  assert.equal(frame.received,initial.length)
+  assert.throws(()=>frame.decode(7),/Unexpected native preparation frame/)
+ }
 })

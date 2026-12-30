@@ -45,7 +45,7 @@ let childPanicCode
 child.stderr?.on('data', createNativePanicStderrScanner(({ code }) => { childPanicCode = code }))
 child.stderr?.on('error', () => {})
 const NEWLINE=Buffer.from('\n')
-const queue=[];let queueHead=0,active,queuedBytes=0,frame=new NativePreparationFrame(),stopped=false
+const queue=[];let queueHead=0,active,queuedBytes=0,frame,stopped=false
 const queueSize=()=>queue.length-queueHead
 const onWriteError=error=>{if(error)fail(error)}
 function fail(error){
@@ -63,6 +63,7 @@ function progress(job,boundaryCode){
 function next(){
  if(stopped||active||queueHead>=queue.length)return
  active=queue[queueHead]
+ frame=new NativePreparationFrame({transferId:active.id})
  queue[queueHead++]=undefined
  if(queueHead===queue.length){queue.length=0;queueHead=0}
  progress(active,10)
@@ -93,13 +94,13 @@ child.on('close',(code,signal)=>{if(!stopped){stopped=true;post({fatal:`Native p
 child.stdin.on('error',fail);child.stdout.on('error',fail)
 child.stdout.on('data',part=>{
  try{
-  if(active&&!active.firstByte){active.firstByte=true;progress(active,11)}
-  if(!frame.append(part))return
   if(!active)throw Error('Unexpected native preparation frame')
+  if(!active.firstByte){active.firstByte=true;progress(active,11)}
+  if(!frame.append(part))return
   const {reply,transfers}=frame.decode(active.id)
   post({id:active.id,reply},transfers)
   queuedBytes-=active.bytes.length
-  active=undefined;frame=new NativePreparationFrame();next()
+  active=undefined;frame=undefined;next()
  }catch(error){fail(error)}
 })
 onMessage(message=>{
