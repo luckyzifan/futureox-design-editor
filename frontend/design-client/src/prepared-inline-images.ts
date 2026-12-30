@@ -9,6 +9,8 @@ const marker = prefix + 'data:image/'
 // Two images above half the row budget can never share a batch. On a
 // streamed wire keep those payloads only in the text, isolated from Unicode.
 const threshold = ROW_MEDIA_BYTES / 2
+// V8 may flatten the previous URI on the first startsWith comparison.
+const maxReuseUnits = 8 * 1024 * 1024
 
 // The full JSON already crosses the port in bounded blocks. For compact
 // spellings, send a paint's data only there, never a second time in a row.
@@ -100,7 +102,10 @@ const invalid = () => new Error('文档准备分批图片无效')
 
 // Partition the decoded text as it arrives. Slicing a finished multi-byte
 // document would flatten it and retain the entire string behind each image.
-export function inlineImageReader(slots: InlineImage[], length: number, count: number, fragment: number) {
+export function inlineImageReader(
+  slots: InlineImage[], length: number, count: number, fragment: number,
+  prior?: (ordinal: number) => string | undefined,
+) {
   if (!Number.isSafeInteger(length) || !Array.isArray(slots) || !slots.length || slots.length > length / threshold) throw invalid()
   const lengths: number[] = []
   let end = 0
@@ -124,14 +129,27 @@ export function inlineImageReader(slots: InlineImage[], length: number, count: n
   }
   lengths.push(length - end)
   const images: string[] = []
+  let candidate: string | undefined
   let next = 0, tail = ''
   return {
-    fragment, lengths,
+    fragment, lengths, images,
     // Validate before granting the next credit. Running a regex or indexing
     // the finished parts here would flatten multi-megabyte ropes in V8.
     validateBlock(index: number, offset: number, text: string) {
       if (index % 2) {
         if (offset ? !/^[A-Za-z0-9+/=]+$/.test(text) : !isEmbeddedRasterUri(text)) throw invalid()
+        // Position is only a hint. A reordered or changed paint always
+        // keeps the incoming data unless every validated block matches.
+        if (!offset) {
+          const old = lengths[index] <= maxReuseUnits ? prior?.((index - 1) / 2) : undefined
+          candidate = old?.length === lengths[index] ? old : undefined
+        }
+        if (candidate && !candidate.startsWith(text, offset)) candidate = undefined
+        if (offset + text.length === lengths[index]) {
+          const match = candidate
+          candidate = undefined
+          return match
+        }
         return
       }
       if (index && !offset && text[0] !== '"') throw invalid()

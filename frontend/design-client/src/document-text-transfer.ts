@@ -84,7 +84,10 @@ export function sendDocumentText(
 // A leading U+FEFF in any block is part of the original source.
 export function receiveDocumentText(
   port: MessagePort, description: DocumentText, complete: (parts: string[]) => void, fail: (error: Error, overBudget?: true) => void,
-  partition?: { fragment: number; lengths: number[]; validateBlock: (index: number, offset: number, text: string) => void },
+  partition?: {
+    fragment: number; lengths: number[]
+    validateBlock: (index: number, offset: number, text: string) => string | undefined
+  },
   fonts?: ReturnType<typeof inlineFontReader>,
   append?: (offset: number, block: string, part: string) => string,
 ) {
@@ -174,7 +177,7 @@ export function receiveDocumentText(
         return
       }
       if (fonts) text = fonts.read(text, face)
-      local?.validateBlock(parts.length - local.fragment, part.length, text)
+      const match = local?.validateBlock(parts.length - local.fragment, part.length, text)
       for (let offset = 0; offset < text.length;) {
         const end = Math.min(text.length, offset + lengths[parts.length] - part.length)
         const piece = text.slice(offset, end)
@@ -184,7 +187,13 @@ export function receiveDocumentText(
           if (part.length !== length) throw invalid()
         } else part += piece
         offset = end
-        if (part.length === lengths[parts.length]) { parts.push(part); part = '' }
+        if (part.length === lengths[parts.length]) {
+          // Release the incoming image as soon as the last block matches,
+          // before accumulating the rest of a large document.
+          if (match !== undefined && match.length !== part.length) throw invalid()
+          parts.push(match ?? part)
+          part = ''
+        }
       }
       if (gap && local) {
         fonts?.read(suffix, false)

@@ -17,6 +17,9 @@ const rasterDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 let lastSketchImages: WeakRef<Record<string, string>> | undefined
 let lastRasters: WeakRef<Record<string, string>> | undefined
 let lastRows: WeakRef<DesignDocument['nodes']> | undefined
+// Ordered strings are already owned by the published rows. Index only
+// the last transfer, without pinning its graph or its payloads.
+let lastInline: WeakMap<DesignDocument['nodes'], readonly string[]> | undefined
 let lastFonts: WeakRef<NonNullable<DesignDocument['fonts']>> | undefined
 
 function previousTable<T extends object>(reference?: WeakRef<T>) {
@@ -249,6 +252,7 @@ export function receivePrepared(
     }
     remainingRasterBytes = wire.length - units
   } else if (!validatedJson || typeof validatedJson !== 'string') throw invalid()
+  const previousRows = nodeCount ? previousTable(lastRows) : undefined
   let inline: ReturnType<typeof inlineImageReader> | undefined
   if (stream.inlineImages !== undefined) {
     if (!text || text.length > documentCapacity().documentBytes) throw invalid()
@@ -260,7 +264,10 @@ export function receivePrepared(
       length = text.fragments[fragment]
       if (length > text.length) throw invalid()
     } else if (fragment !== undefined) throw invalid()
-    inline = inlineImageReader(stream.inlineImages, length, nodeCount, fragment ?? 0)
+    inline = inlineImageReader(stream.inlineImages, length, nodeCount, fragment ?? 0, ordinal => {
+      const prior = previousRows?.deref()
+      return prior && lastInline?.get(prior)?.[ordinal]
+    })
   } else if (stream.inlineFragment !== undefined) throw invalid()
   const containers = document.designSystem?.sketchContainers
   const sketch = stream.sketchImages === undefined ? undefined : sketchImageReader(
@@ -274,7 +281,6 @@ export function receivePrepared(
   const rasters: Record<string, string> = Object.create(null)
   let offset = 0, closed = false, reading = false
   const previous = rasterCount ? previousTable(lastRasters) : undefined
-  const previousRows = nodeCount ? previousTable(lastRows) : undefined
   let partial: { key: string; length: number; at: number; uri: string } | undefined
   const close = () => {
     closed = true
@@ -305,6 +311,7 @@ export function receivePrepared(
     lastSketchImages = members && new WeakRef(members)
     lastRasters = rasterCount ? new WeakRef(rasters) : undefined
     lastRows = nodeCount ? new WeakRef(nodes) : undefined
+    lastInline = inline && new WeakMap([[nodes, inline.images]])
     lastFonts = fonts && document.fonts ? new WeakRef(document.fonts) : undefined
     close()
     complete()
