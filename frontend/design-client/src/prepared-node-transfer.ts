@@ -1,5 +1,5 @@
 import { inlineFontReader, planInlineFonts, type InlineFont } from './prepared-inline-fonts'
-import { inlineImageReader, planInlineImages, type InlineImage } from './prepared-inline-images'
+import { inlineImageReader, planInlineImages, reuseInlineImages, type InlineImage } from './prepared-inline-images'
 import { DIRECT_DOCUMENT_TEXT_UNITS, receiveDocumentText, sendDocumentText, type DocumentText } from './document-text-transfer'
 import { documentCapacity, utf8Bytes } from './document-capacity'
 import { detachArrayBuffer, detachStandaloneBuffer } from './replace-root-document-id'
@@ -12,13 +12,14 @@ const maxRows = 1024
 const targetBytes = 320 * 1024
 const rasterEncoder = new TextEncoder()
 const rasterDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
-// A reopened copy often has the exact same images. Neither a completed
-// transfer nor a new reader should keep a previous raster table alive.
+// Remember at most the preceding transfer, never individual rows or paints.
+// A reader must not keep old tables alive or inspect mutable caller data.
 let lastRasters: WeakRef<Record<string, string>> | undefined
+let lastRows: WeakRef<DesignDocument['nodes']> | undefined
 
-function previousRasters() {
-  const table = lastRasters?.deref()
-  return table && immutableDocument(table) ? lastRasters : undefined
+function previousTable<T extends object>(reference?: WeakRef<T>) {
+  const table = reference?.deref()
+  return table && immutableDocument(table) ? reference : undefined
 }
 
 type Prepared = { document: DesignDocument; validatedJson: string }
@@ -256,7 +257,8 @@ export function receivePrepared(
   const nodes: DesignDocument['nodes'] = Object.create(null)
   const rasters: Record<string, string> = Object.create(null)
   let offset = 0, closed = false, reading = false
-  const previous = rasterCount ? previousRasters() : undefined
+  const previous = rasterCount ? previousTable(lastRasters) : undefined
+  const previousRows = nodeCount ? previousTable(lastRows) : undefined
   let partial: { key: string; length: number; at: number; uri: string } | undefined
   const close = () => {
     closed = true
@@ -283,6 +285,7 @@ export function receivePrepared(
     if (wire || text) prepared.validatedJson = json
     document.nodes = Object.setPrototypeOf(nodes, Object.prototype)
     lastRasters = rasterCount ? new WeakRef(rasters) : undefined
+    lastRows = nodeCount ? new WeakRef(nodes) : undefined
     close()
     complete()
   }
@@ -375,9 +378,12 @@ export function receivePrepared(
         else port.postMessage(offset)
         return
       }
+      const prior = previousRows?.deref()
       for (const id of keys) {
         if (Object.hasOwn(nodes, id) || block[id]?.id !== id) throw invalid()
         inline?.restore(block[id], offset - rasterCount)
+        const before = prior && Object.hasOwn(prior, id) ? prior[id] : undefined
+        if (before) reuseInlineImages(block[id], before, targetBytes)
         nodes[id] = block[id]
         offset++
       }

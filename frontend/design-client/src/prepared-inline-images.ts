@@ -158,3 +158,29 @@ export function inlineImageReader(slots: InlineImage[], length: number, count: n
     },
   }
 }
+
+// Reopened FD copies can carry the same inline images outside rasterAssets.
+// Only reuse the string. Paints, overrides and their ownership stay local to
+// each document. Avoid comparing or flattening multi-block image ropes.
+export function reuseInlineImages(row: DesignNode, prior: DesignNode, limit: number) {
+  function match(paint?: Paint, before?: Paint) {
+    const uri = paint?.image
+    if (paint?.kind !== 'image' || typeof uri !== 'string' || uri.length > limit ||
+        !uri.startsWith('data:image/') || before?.kind !== 'image') return
+    if (before.image === uri) paint.image = before.image
+  }
+  function visit(fields: Record<string, unknown>, old: Record<string, unknown>) {
+    const { fills, strokes } = fields
+    if (Array.isArray(fills) && Array.isArray(old.fills)) {
+      for (let i = 0; i < fills.length; i++) match(fills[i], old.fills[i])
+    }
+    if (Array.isArray(strokes) && Array.isArray(old.strokes)) {
+      for (let i = 0; i < strokes.length; i++) match(strokes[i]?.paint, old.strokes[i]?.paint)
+    }
+  }
+  visit(row, prior)
+  const overrides = row.instance?.overrides, previous = prior.instance?.overrides
+  if (overrides && previous) for (const key of Object.keys(overrides)) {
+    if (overrides[key] && Object.hasOwn(previous, key) && previous[key]) visit(overrides[key], previous[key])
+  }
+}
