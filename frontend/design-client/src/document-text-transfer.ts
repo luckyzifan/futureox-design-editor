@@ -1,3 +1,4 @@
+import type { sketchImageReader } from './prepared-sketch-images'
 import type { InlineFont, inlineFontReader } from './prepared-inline-fonts'
 import { documentCapacity, utf8Bytes } from './document-capacity'
 import { detachStandaloneBuffer } from './replace-root-document-id'
@@ -5,6 +6,9 @@ import { detachStandaloneBuffer } from './replace-root-document-id'
 // Below this many UTF-16 code units the existing direct clone can still
 // stage the canvas. Above it, allow one bounded block per receiver credit.
 export const DIRECT_DOCUMENT_TEXT_UNITS = 32 * 1024 * 1024
+// A Sketch archive above half the direct limit would exceed it just
+// by cloning its image table alongside the same bytes in the JSON.
+export const DIRECT_SKETCH_IMAGE_UNITS = DIRECT_DOCUMENT_TEXT_UNITS / 2
 export const ROW_MEDIA_BYTES = 320 * 1024
 export type DocumentText = { length: number; fragments?: number[] }
 const chunkUnits = 512 * 1024
@@ -98,7 +102,7 @@ export function receiveDocumentText(
     validateBlock: (index: number, offset: number, text: string) => string | undefined
   },
   fonts?: ReturnType<typeof inlineFontReader>,
-  append?: (offset: number, block: string, part: string) => string,
+  sketch?: ReturnType<typeof sketchImageReader>,
 ) {
   const limit = documentCapacity().documentBytes
   const { length, fragments } = description
@@ -113,9 +117,11 @@ export function receiveDocumentText(
     total += size
     if (total > length) throw invalid()
   }
-  // Only a validated multi-credit face needs to stream a short wire.
-  // Ordinary document requests and single-credit faces stay direct.
-  if ((total <= DIRECT_DOCUMENT_TEXT_UNITS && !fonts?.hasChunkedFace) || (fragments && total === length)) throw invalid()
+  // Only validated media spans can require a short wire to stream.
+  if (fragments && total === length) throw invalid()
+  if (total <= DIRECT_DOCUMENT_TEXT_UNITS && !fonts?.hasChunkedFace &&
+      (sketch?.imageUnits ?? 0) <= DIRECT_SKETCH_IMAGE_UNITS) throw invalid()
+  const append = sketch?.read
   // Only the fragment containing the node table needs isolated image
   // blocks. Pack the other gaps between elided raster values as usual.
   let start = 0, end = 0

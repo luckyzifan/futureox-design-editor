@@ -1,7 +1,7 @@
 import { planSketchImages, sketchImageReader, type SketchImages } from './prepared-sketch-images'
 import { inlineFontReader, MAX_SINGLE_FONT_UNITS, planInlineFonts, type InlineFont } from './prepared-inline-fonts'
 import { inlineImageReader, planInlineImages, reuseInlineImages, type InlineImage } from './prepared-inline-images'
-import { DIRECT_DOCUMENT_TEXT_UNITS, ROW_MEDIA_BYTES as targetBytes, receiveDocumentText, sendDocumentText, type DocumentText } from './document-text-transfer'
+import { DIRECT_DOCUMENT_TEXT_UNITS, DIRECT_SKETCH_IMAGE_UNITS, ROW_MEDIA_BYTES as targetBytes, receiveDocumentText, sendDocumentText, type DocumentText } from './document-text-transfer'
 import { documentCapacity, utf8Bytes } from './document-capacity'
 import { detachArrayBuffer, detachStandaloneBuffer } from './replace-root-document-id'
 import type { DesignDocument, DesignNode, Paint } from './model'
@@ -120,7 +120,14 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
   const fontThreshold = residual > DIRECT_DOCUMENT_TEXT_UNITS ? targetBytes : MAX_SINGLE_FONT_UNITS
   const fonts = document.fonts && residual > fontThreshold
     ? planInlineFonts(source, document.fonts, fontThreshold) : undefined
-  if (!large && !fonts && ids.length <= maxRows && assetBytes <= targetBytes) {
+  // The aggregate Sketch table can also dominate a short reply, even
+  // after shared rasters have been removed from a much larger document.
+  const containers = designSystem?.sketchContainers
+  const sketchThreshold = residual > DIRECT_DOCUMENT_TEXT_UNITS || fonts ? targetBytes : DIRECT_SKETCH_IMAGE_UNITS
+  const sketch = containers && residual > sketchThreshold
+    ? planSketchImages(source, containers.sketchAssetImageBytes, sketchThreshold) : undefined
+  const streamText = residual > DIRECT_DOCUMENT_TEXT_UNITS || !!fonts || !!sketch
+  if (!large && !streamText && ids.length <= maxRows && assetBytes <= targetBytes) {
     let bytes = assetBytes
     if (validatedJson.length > targetBytes) {
       for (const id of ids) {
@@ -184,13 +191,11 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
   const header = { ...result, document: { ...document, nodes: {} } }
   if (rasterCount && designSystem) header.document.designSystem = { ...designSystem, rasterAssets: {} }
   const stream: Stream = { nodeCount: ids.length, rasterCount, port: port2 }
-  if (large || fonts) {
+  if (wire || streamText) {
     header.validatedJson = ''
-    if (wire && residual <= DIRECT_DOCUMENT_TEXT_UNITS && !fonts) stream.wire = wire
+    if (wire && !streamText) stream.wire = wire
     else {
       const system = header.document.designSystem
-      const containers = system?.sketchContainers
-      const sketch = planSketchImages(source, containers?.sketchAssetImageBytes, targetBytes)
       if (sketch && system && containers) {
         header.document.designSystem = { ...system, sketchContainers: { ...containers, sketchAssetImageBytes: {} } }
         stream.sketchImages = sketch
@@ -441,7 +446,7 @@ export function receivePrepared(
         remainingRasterBytes = text.length - parts.reduce((sum, part) => sum + part.length, 0)
       }
       startRows()
-    }, fail, inline, fonts, sketch?.read)
+    }, fail, inline, fonts, sketch)
   } else startRows()
   return close
 }

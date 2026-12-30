@@ -79,6 +79,7 @@ export function sketchImageReader(
   let before = '', candidate: string | undefined
   const encoder = new TextEncoder(), decoder = new TextDecoder()
   return {
+    imageUnits: bytes,
     read(offset: number, block: string, part = '') {
       if ((!head && index === keys.length) || at >= offset + block.length) return part + block
       if (at < offset) throw invalid()
