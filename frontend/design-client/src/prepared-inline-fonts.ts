@@ -47,7 +47,10 @@ export function planInlineFonts(source: string[], fonts: Fonts, threshold: numbe
 
 // Font offsets cannot span the omitted raster values. Check the face and
 // its placeholder before any credit, and both JSON boundaries on receipt.
-export function inlineFontReader(slots: InlineFont[], fonts: Fonts | undefined, text: DocumentText | undefined, threshold: number) {
+export function inlineFontReader(
+  slots: InlineFont[], fonts: Fonts | undefined, text: DocumentText | undefined, threshold: number,
+  prior?: WeakRef<Fonts>,
+) {
   if (!text || !fonts || !Array.isArray(slots) || !slots.length || slots.length > text.length / threshold) throw invalid()
   const keys = Object.keys(fonts)
   const lengths = text.fragments ?? [text.length]
@@ -72,15 +75,21 @@ export function inlineFontReader(slots: InlineFont[], fonts: Fonts | undefined, 
       closing = face
       if (!face) {
         if (next < slots.length) tail = (tail + block.slice(-prefix.length)).slice(-prefix.length)
-        return
+        return block
       }
       const slot = slots[next++]
       if (tail !== prefix || !slot || block.length !== slot.length || /[^A-Za-z0-9+/=]/.test(block)) throw invalid()
       const pad = block.indexOf('=')
       if (pad >= 0 && (pad < block.length - 2 || !/^=+$/.test(block.slice(pad)))) throw invalid()
       const id = keys[slot.index]
-      restored[id] = { ...restored[id], data: block }
+      // Share only byte-identical data with the preceding frozen catalogue.
+      // Both the reconstructed JSON and the new face must use the same string.
+      const table = prior?.deref()
+      const candidate = table && Object.hasOwn(table, id) ? table[id]?.data : undefined
+      const data = candidate === block ? candidate : block
+      restored[id] = { ...restored[id], data }
       tail = ''
+      return data
     },
     finish() {
       if (closing || next !== slots.length) throw invalid()

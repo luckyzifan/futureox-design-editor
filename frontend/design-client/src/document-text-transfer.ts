@@ -140,7 +140,7 @@ export function receiveDocumentText(
         fail(new Error(`DOCUMENT_RESOURCE_LIMIT: streamed document exceeds the ${limit}-byte allowance`), true)
         return
       }
-      fonts?.read(text, face)
+      if (fonts) text = fonts.read(text, face)
       local?.validateBlock(parts.length - local.fragment, part.length, text)
       for (let offset = 0; offset < text.length;) {
         const end = Math.min(text.length, offset + lengths[parts.length] - part.length)

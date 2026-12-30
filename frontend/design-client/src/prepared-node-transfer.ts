@@ -16,6 +16,7 @@ const rasterDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 // A reader must not keep old tables alive or inspect mutable caller data.
 let lastRasters: WeakRef<Record<string, string>> | undefined
 let lastRows: WeakRef<DesignDocument['nodes']> | undefined
+let lastFonts: WeakRef<NonNullable<DesignDocument['fonts']>> | undefined
 
 function previousTable<T extends object>(reference?: WeakRef<T>) {
   const table = reference?.deref()
@@ -252,7 +253,9 @@ export function receivePrepared(
     } else if (fragment !== undefined) throw invalid()
     inline = inlineImageReader(stream.inlineImages, length, nodeCount, targetBytes, fragment ?? 0)
   } else if (stream.inlineFragment !== undefined) throw invalid()
-  const fonts = stream.inlineFonts === undefined ? undefined : inlineFontReader(stream.inlineFonts, document.fonts, text, targetBytes)
+  const fonts = stream.inlineFonts === undefined ? undefined : inlineFontReader(
+    stream.inlineFonts, document.fonts, text, targetBytes, previousTable(lastFonts),
+  )
   let json = wire ? wire.parts[0] : validatedJson
   const nodes: DesignDocument['nodes'] = Object.create(null)
   const rasters: Record<string, string> = Object.create(null)
@@ -286,6 +289,7 @@ export function receivePrepared(
     document.nodes = Object.setPrototypeOf(nodes, Object.prototype)
     lastRasters = rasterCount ? new WeakRef(rasters) : undefined
     lastRows = nodeCount ? new WeakRef(nodes) : undefined
+    lastFonts = fonts && document.fonts ? new WeakRef(document.fonts) : undefined
     close()
     complete()
   }
