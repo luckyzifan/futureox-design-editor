@@ -1,7 +1,7 @@
 import { planSketchImages, sketchImageReader, type SketchImages } from './prepared-sketch-images'
 import { inlineFontReader, MAX_SINGLE_FONT_UNITS, planInlineFonts, type InlineFont } from './prepared-inline-fonts'
 import { inlineImageReader, planInlineImages, reuseInlineImages, type InlineImage } from './prepared-inline-images'
-import { DIRECT_DOCUMENT_TEXT_UNITS, DIRECT_SKETCH_IMAGE_UNITS, ROW_MEDIA_BYTES as targetBytes, receiveDocumentText, sendDocumentText, type DocumentText } from './document-text-transfer'
+import { DIRECT_DOCUMENT_TEXT_UNITS, DIRECT_IMAGE_UNITS, ROW_MEDIA_BYTES as targetBytes, receiveDocumentText, sendDocumentText, type DocumentText } from './document-text-transfer'
 import { documentCapacity, utf8Bytes } from './document-capacity'
 import { detachArrayBuffer, detachStandaloneBuffer } from './replace-root-document-id'
 import type { DesignDocument, DesignNode, Paint } from './model'
@@ -112,7 +112,8 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
   let assetBytes = 0
   for (const key of keys) assetBytes += assets[key].length
   const large = validatedJson.length > DIRECT_DOCUMENT_TEXT_UNITS
-  const wire = large && assetBytes >= 8 * 1024 * 1024 ? splitWire(validatedJson, assets, keys) : undefined
+  const omitRasters = large ? assetBytes >= 8 * 1024 * 1024 : assetBytes > DIRECT_IMAGE_UNITS
+  const wire = omitRasters ? splitWire(validatedJson, assets, keys) : undefined
   const source = wire?.parts ?? [validatedJson]
   const residual = validatedJson.length - (wire ? assetBytes : 0)
   // Even a short wire can contain an entire CJK face twice: once in
@@ -123,28 +124,34 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
   // The aggregate Sketch table can also dominate a short reply, even
   // after shared rasters have been removed from a much larger document.
   const containers = designSystem?.sketchContainers
-  const sketchThreshold = residual > DIRECT_DOCUMENT_TEXT_UNITS || fonts ? targetBytes : DIRECT_SKETCH_IMAGE_UNITS
+  const sketchThreshold = residual > DIRECT_DOCUMENT_TEXT_UNITS || fonts ? targetBytes : DIRECT_IMAGE_UNITS
   const sketch = containers && residual > sketchThreshold
     ? planSketchImages(source, containers.sketchAssetImageBytes, sketchThreshold) : undefined
-  const streamText = residual > DIRECT_DOCUMENT_TEXT_UNITS || !!fonts || !!sketch
-  if (!large && !streamText && ids.length <= maxRows && assetBytes <= targetBytes) {
-    let bytes = assetBytes
-    if (validatedJson.length > targetBytes) {
-      for (const id of ids) {
-        bytes += mediaBytes(nodes[id])
-        if (bytes > targetBytes) break
-      }
-    }
-    if (bytes <= targetBytes) {
-      self.postMessage(wrap(result))
-      return
+  const needsText = residual > DIRECT_DOCUMENT_TEXT_UNITS || !!fonts || !!sketch
+  const direct = !large && !needsText && ids.length <= maxRows && assetBytes <= targetBytes
+  // Count lengths first. Avoid scanning the JSON for image spans on
+  // large text-only graphs or documents dominated by shared rasters.
+  let rowBytes = 0
+  if (!needsText && (direct || residual > DIRECT_IMAGE_UNITS) && residual > targetBytes) {
+    const cutoff = residual > DIRECT_IMAGE_UNITS ? DIRECT_IMAGE_UNITS : targetBytes
+    for (const id of ids) {
+      rowBytes += mediaBytes(nodes[id])
+      if (rowBytes > cutoff) break
     }
   }
+  if (direct && assetBytes + rowBytes <= targetBytes) {
+    self.postMessage(wrap(result))
+    return
+  }
+  const inline = needsText || rowBytes > DIRECT_IMAGE_UNITS
+    ? planInlineImages(source, nodes, ids, needsText ? 0 : DIRECT_IMAGE_UNITS) : undefined
+  const streamText = needsText || !!inline
+  // Keep only the masked rows in the credit handler after sending text.
+  const inlineRows = inline?.rows
   const { port1, port2 } = new MessageChannel()
   const rasterCount = keys.length
   const total = rasterCount + ids.length
   const rows = Math.min(maxRows, Math.max(32, Math.floor(targetBytes * ids.length / Math.max(1, validatedJson.length - assetBytes))))
-  let inlineRows: Map<string, DesignNode> | undefined
   let offset = 0, rasterAt = 0
   const sendRows = ({ data }: MessageEvent) => {
     const credited = rasterAt
@@ -204,8 +211,6 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
         header.document.fonts = fonts.fonts
         stream.inlineFonts = fonts.slots
       }
-      const inline = planInlineImages(source, nodes, ids)
-      inlineRows = inline?.rows
       if (inline) stream.inlineImages = inline.slots
       if (inline && wire) stream.inlineFragment = inline.isolated.start
       stream.text = { length: validatedJson.length, fragments: wire?.parts.map(part => part.length) }
@@ -242,7 +247,7 @@ export function receivePrepared(
         (text.fragments !== undefined && text.fragments?.length !== rasterCount + 1)) throw invalid()
   } else if (wire !== undefined) {
     if (validatedJson !== '' || !rasterCount || !wire || !Number.isSafeInteger(wire.length) ||
-        wire.length <= SPECULATIVE_STAGE_CANVAS_MAX_BYTES || !Array.isArray(wire.parts) ||
+        !Array.isArray(wire.parts) ||
         wire.parts.length !== rasterCount + 1 || wire.length > remainingRasterBytes) throw invalid()
     let units = 0
     for (const part of wire.parts) {
@@ -250,6 +255,7 @@ export function receivePrepared(
       units += part.length
       if (units > DIRECT_DOCUMENT_TEXT_UNITS) throw invalid()
     }
+    if (wire.length <= DIRECT_DOCUMENT_TEXT_UNITS && wire.length - units <= DIRECT_IMAGE_UNITS) throw invalid()
     // Each omitted URI is ASCII. Only scan the retained text when three
     // bytes per UTF-16 unit could exceed the host's document allowance.
     if (wire.length + 2 * units > remainingRasterBytes) {

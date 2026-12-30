@@ -15,7 +15,7 @@ const maxReuseUnits = 8 * 1024 * 1024
 // The full JSON already crosses the port in bounded blocks. For compact
 // spellings, send a paint's data only there, never a second time in a row.
 // Search forward only. Escaped or reordered values can keep the normal clone.
-export function planInlineImages(source: string[], nodes: DesignDocument['nodes'], ids: string[]) {
+export function planInlineImages(source: string[], nodes: DesignDocument['nodes'], ids: string[], minimumUnits = 0) {
   // All node paints are outside designSystem.rasterAssets, so they
   // occupy one retained fragment. Pick it only on an exact URI match.
   let fragment = 0, json = source[0]
@@ -89,7 +89,8 @@ export function planInlineImages(source: string[], nodes: DesignDocument['nodes'
     if (copy) rows.set(id, copy)
   }
   const last = slots.at(-1)
-  if (!last) return
+  // Count only exact matches, never escaped values or unrelated media.
+  if (!last || (minimumUnits && slots.reduce((sum, slot) => sum + slot.length, 0) <= minimumUnits)) return
   parts.push(json.slice(last.start + last.length))
   const isolated = { start: fragment, end: fragment + parts.length }
   if (source.length === 1) return { slots, rows, parts, isolated }
