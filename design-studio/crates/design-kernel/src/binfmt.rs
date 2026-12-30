@@ -906,43 +906,97 @@ fn decode_typed_from_reader<T: de::DeserializeOwned>(
 // in O(1) memory. Any non-canonical handwritten binary cleanly falls back.
 // ---------------------------------------------------------------------------
 
-struct LimitedJsonVec {
+const INLINE_JSON_BYTES: usize = 4 * 1024 * 1024;
+const BORROW_STRING_BYTES: usize = 64 * 1024;
+
+struct LimitedJsonVec<'a> {
     bytes: Vec<u8>,
+    // The portion of the original byte limit still available for inline
+    // JSON. Deferred bytes have already been charged against it.
     limit: usize,
     exceeded: bool,
+    // Insertion offsets refer only to inline bytes, in emission order.
+    deferred: Vec<(usize, &'a [u8])>,
+    // Nonzero only while deferring large strings.
+    direct_capacity: usize,
 }
 
-impl LimitedJsonVec {
+impl<'a> LimitedJsonVec<'a> {
     fn new(capacity: usize, limit: usize) -> Self {
         Self {
             bytes: Vec::with_capacity(capacity.min(limit)),
             limit,
             exceeded: false,
+            deferred: Vec::new(),
+            direct_capacity: 0,
         }
+    }
+
+    // Keep at most 4 MiB of JSON around borrowed spans. Larger metadata
+    // resumes the ordinary writer with its original capacity estimate.
+    fn materialize(&mut self, additional: usize) {
+        let borrowed: usize = self.deferred.iter().map(|(_, bytes)| bytes.len()).sum();
+        self.limit += borrowed;
+        let len = self.bytes.len() + borrowed;
+        let capacity = if additional == 0 {
+            len
+        } else if len + additional <= self.direct_capacity {
+            self.direct_capacity
+        } else {
+            // The compact file may contain repeated references. Include the
+            // triggering write so it cannot immediately double the output.
+            (len + additional).saturating_add(len / 4).min(self.limit)
+        };
+        self.direct_capacity = 0;
+        if self.deferred.is_empty() {
+            self.bytes.reserve_exact(capacity - self.bytes.len());
+            return;
+        }
+        let mut result = Vec::with_capacity(capacity);
+        let mut start = 0;
+        for (end, raw) in self.deferred.drain(..) {
+            result.extend_from_slice(&self.bytes[start..end]);
+            result.extend_from_slice(raw);
+            start = end;
+        }
+        result.extend_from_slice(&self.bytes[start..]);
+        self.bytes = result;
+    }
+
+    #[inline]
+    fn make_room(&mut self, count: usize) -> std::io::Result<()> {
+        if count > self.limit.saturating_sub(self.bytes.len()) {
+            self.exceeded = true;
+            return Err(std::io::Error::other("JSON byte limit exceeded"));
+        }
+        if self.direct_capacity != 0 && self.bytes.len() + count > INLINE_JSON_BYTES {
+            self.materialize(count);
+        }
+        // Vec doubles on growth. Near the cap reserve only the remaining budget.
+        if self.bytes.len() + count > self.bytes.capacity()
+            && self.bytes.capacity() > self.limit / 2
+        {
+            self.bytes.reserve_exact(self.limit - self.bytes.len());
+        }
+        Ok(())
     }
 
     #[inline]
     fn push_byte(&mut self, b: u8) -> std::io::Result<()> {
-        if self.bytes.len() >= self.limit {
-            self.exceeded = true;
-            return Err(std::io::Error::other("JSON byte limit exceeded"));
-        }
+        self.make_room(1)?;
         self.bytes.push(b);
         Ok(())
     }
 
     #[inline]
     fn push_slice(&mut self, slice: &[u8]) -> std::io::Result<()> {
-        if slice.len() > self.limit.saturating_sub(self.bytes.len()) {
-            self.exceeded = true;
-            return Err(std::io::Error::other("JSON byte limit exceeded"));
-        }
+        self.make_room(slice.len())?;
         self.bytes.extend_from_slice(slice);
         Ok(())
     }
 
     #[inline]
-    fn write_json_str(&mut self, s: &str) -> Result<(), StreamErr> {
+    fn write_json_str(&mut self, s: &'a str) -> Result<(), StreamErr> {
         let raw = s.as_bytes();
         if raw.is_empty() {
             return self
@@ -956,14 +1010,27 @@ impl LimitedJsonVec {
             && crate::native_accel::json_plain_ascii_prefix(raw) == raw.len()
         {
             let needed = raw.len().saturating_add(2);
-            if needed > self.limit.saturating_sub(self.bytes.len()) {
-                self.exceeded = true;
-                return Err(StreamErr::LimitExceeded);
+            if self.direct_capacity != 0
+                && raw.len() >= BORROW_STRING_BYTES
+                && self.bytes.len() <= INLINE_JSON_BYTES - 2
+            {
+                if needed > self.limit.saturating_sub(self.bytes.len()) {
+                    return Err(StreamErr::LimitExceeded);
+                }
+                // Charge each use immediately, including repeated references.
+                self.limit -= raw.len();
+                self.make_room(2).map_err(|_| StreamErr::LimitExceeded)?;
+                self.bytes.push(b'"');
+                self.deferred.push((self.bytes.len(), raw));
+                self.bytes.push(b'"');
+            } else {
+                self.make_room(needed)
+                    .map_err(|_| StreamErr::LimitExceeded)?;
+                self.bytes.reserve(needed);
+                self.bytes.push(b'"');
+                self.bytes.extend_from_slice(raw);
+                self.bytes.push(b'"');
             }
-            self.bytes.reserve(needed);
-            self.bytes.push(b'"');
-            self.bytes.extend_from_slice(raw);
-            self.bytes.push(b'"');
             return Ok(());
         }
         serde_json::to_writer(&mut *self, s).map_err(|e| {
@@ -976,7 +1043,7 @@ impl LimitedJsonVec {
     }
 }
 
-impl std::io::Write for LimitedJsonVec {
+impl std::io::Write for LimitedJsonVec<'_> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         self.push_slice(buf)?;
         Ok(buf.len())
@@ -1051,9 +1118,9 @@ fn skip_bin_value(reader: &mut Reader<'_>, depth: usize, budget: &mut usize) -> 
     }
 }
 
-fn write_bin_as_json(
-    reader: &mut Reader<'_>,
-    out: &mut LimitedJsonVec,
+fn write_bin_as_json<'a>(
+    reader: &mut Reader<'a>,
+    out: &mut LimitedJsonVec<'a>,
     depth: usize,
     budget: &mut usize,
     patch_schema: Option<u32>,
@@ -1849,6 +1916,9 @@ pub fn encode_json_str_validated<E>(
         Err(error) => return Err(on_error(error.to_string())),
     };
     validate(&document)?;
+    // The writer reads the authored tree. Release the typed nodes and
+    // embedded media before allocating the FD string table and payload.
+    drop(document);
     let bytes = match encode_borrowed_json(&borrowed) {
         Ok(bytes) => bytes,
         Err(error) => return Err(on_error(error.to_string())),
@@ -1872,6 +1942,7 @@ pub fn encode_authored_json(json: &str) -> Result<Vec<u8>, String> {
     if version != document.schema_version {
         patch_borrowed_schema_version(&mut borrowed, version);
     }
+    drop(document);
     let bytes = encode_borrowed_json(&borrowed).map_err(|e| e.to_string())?;
     crate::capacity::check_document_bytes(bytes.len())?;
     Ok(bytes)
@@ -1909,13 +1980,24 @@ pub fn decode_to_validated_json_bytes<E>(
     } else {
         None
     };
+    // The second pass reads the original wire bytes. Only the schema
+    // decision needs to survive validation, even for noncanonical files.
+    drop(document);
     let capacity = data
         .len()
         .saturating_add(data.len() / 4)
         .max(128)
         .min(limit);
     reader.pos = body_start;
-    let mut out = LimitedJsonVec::new(capacity, limit);
+    // Large string tables can dominate a file. Defer bulk writes so the
+    // final allocation fits the heap released by the validation pass.
+    let mut out = if data.len() >= 8 * 1024 * 1024 && body_start >= data.len() - data.len() / 4 {
+        let mut out = LimitedJsonVec::new(0, limit);
+        out.direct_capacity = capacity;
+        out
+    } else {
+        LimitedJsonVec::new(capacity, limit)
+    };
     let mut budget = crate::capacity::expanded_value_limit();
     let mut patched_schema = false;
     match write_bin_as_json(
@@ -1930,6 +2012,9 @@ pub fn decode_to_validated_json_bytes<E>(
             if reader.consumed() != data.len() {
                 return Err(on_bin_error(InvalidPayload::TrailingBytes.error()));
             }
+            if !out.deferred.is_empty() {
+                out.materialize(0);
+            }
             Ok(out.bytes)
         }
         Err(StreamErr::LimitExceeded) => Err(on_limit_exceeded()),
@@ -1937,6 +2022,7 @@ pub fn decode_to_validated_json_bytes<E>(
         Ok(()) | Err(StreamErr::Unsorted) => {
             // Non-canonical key order (or absent top-level schemaVersion that
             // must be inserted in sorted position): fall back to BTreeMap.
+            drop(out);
             reader.pos = body_start;
             let mut value =
                 match read_value(&mut reader, 0, &mut crate::capacity::expanded_value_limit()) {
@@ -1996,6 +2082,9 @@ pub(crate) mod test_access {
         reader.f64_vec(count).unwrap()
     }
 }
+
+#[cfg(test)]
+mod media_tests;
 
 #[cfg(test)]
 mod tests {
