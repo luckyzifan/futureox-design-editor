@@ -4,7 +4,7 @@ import { blank, node, paint } from '../../model'
 import { decodeScenePacket, expandPackedU16Curves, expandU16Curves, restoreLaneRanges } from './scene-packet'
 import { FrameResources, equalBytes, frameResource, identicalResource } from './frame-resources'
 import { decodeFrameValue, utf8FatalDecoder } from './frame-wire'
-import { frameValue } from './frame-wire.test-helper'
+import { frameValue, measureWeakRefs } from './frame-wire.test-helper'
 import { inflateScenePacket } from './lz4-block.mjs'
 
 function legacyExpandU16Curves(bytes: Uint8Array, offset: number, words: number) {
@@ -301,13 +301,18 @@ test('shared fatal UTF-8 decoder rejects malformed sequences and recovers cleanl
   expect(inflateScenePacket(new Uint8Array([0x46, 0x47, 0x53, 0x43, 1, 0, 0, 0])).length).toBe(8)
 })
 
-test('decodeScenePacket reuses existing node WeakRefs on hit and preserves hostile __proto__ node bindings safely', () => {
+const png =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jhxsAAAAASUVORK5CYII='
+
+test('decodeScenePacket only allocates image node WeakRefs on cold frames, reuses both node kinds and preserves hostile __proto__ node bindings safely', () => {
   const doc = blank()
   const a = node('rectangle', 0, 0, 40, 30)
   const b = node('ellipse', 50, 10, 28, 28)
-  doc.nodes[a.id] = a
-  doc.nodes[b.id] = b
-  doc.pages[0].children = [a.id, b.id]
+  const c = node('rectangle', 0, 50, 40, 30)
+  const d = node('ellipse', 50, 60, 28, 28)
+  for (const shape of [c, d]) shape.fills = [{ ...paint('#ffffff'), kind: 'image', image: png }]
+  for (const shape of [a, b, c, d]) doc.nodes[shape.id] = shape
+  doc.pages[0].children = [a.id, b.id, c.id, d.id]
 
   const engine = new VectorEngine()
   engine.load_document(JSON.stringify(doc))
@@ -315,35 +320,30 @@ test('decodeScenePacket reuses existing node WeakRefs on hit and preserves hosti
   const store = new FrameResources()
   const options = { pageId: doc.pages[0].id, width: 128, height: 128, view: { x: 0, y: 0, zoom: 1 }, rasterProfile: 'figmaSubpixel' }
 
-  const RealWeakRef = globalThis.WeakRef
-  let weakRefAllocs = 0
-  class CountingWeakRef<T extends WeakKey> extends RealWeakRef<T> {
-    constructor(target: T) {
-      super(target)
-      weakRefAllocs++
-    }
-  }
-  globalThis.WeakRef = CountingWeakRef as typeof WeakRef
   try {
     const lease1 = store.capture()
     const pkt1 = engine.compile_gpu_packet(JSON.stringify({ ...options, frameResources: lease1.acknowledgement }))
-    const scene1 = decodeScenePacket(pkt1, store, lease1)
+    const { result: scene1, count: cold } = measureWeakRefs(() => decodeScenePacket(pkt1, store, lease1))
     lease1.release()
-    expect(weakRefAllocs).toBe(2)
+    expect(cold).toBe(2)
 
-    weakRefAllocs = 0
     const lease2 = store.capture()
+    const cached = [...lease2.entries.values()].filter(entry => entry.kind === 2 && entry.node)
+    expect(cached.map(entry => entry.value.node.id).sort()).toEqual([c.id, d.id].sort())
     // Change camera slightly so packet bytes are new while node resources hit the acknowledged store
     const pkt2 = engine.compile_gpu_packet(
       JSON.stringify({ ...options, width: 132, frameResources: lease2.acknowledgement }),
     )
-    const scene2 = decodeScenePacket(pkt2, store, lease2)
+    const { result: scene2, count: warm } = measureWeakRefs(() => decodeScenePacket(pkt2, store, lease2))
     lease2.release()
-    expect(weakRefAllocs).toBe(0)
+    expect(warm).toBe(0)
     expect(scene2.nodes[a.id]).toBe(scene1.nodes[a.id])
     expect(scene2.nodes[b.id]).toBe(scene1.nodes[b.id])
+    for (const shape of [c, d]) {
+      expect(scene2.nodes[shape.id]).toBe(scene1.nodes[shape.id])
+      expect(scene2.nodes[shape.id].fills[0].image).toBe(png)
+    }
   } finally {
-    globalThis.WeakRef = RealWeakRef
     engine.free()
   }
 
@@ -415,8 +415,6 @@ test('decodeScenePacket reuses existing node WeakRefs on hit and preserves hosti
 test('5000-node WASM FGSC encode and decode preserves exact JSON oracle and measures throughput', () => {
   const doc = blank()
   const rootIds: string[] = []
-  const png =
-    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jhxsAAAAASUVORK5CYII='
   for (let b = 0; b < 25; b++) {
     const board = node('frame', (b % 5) * 600, Math.floor(b / 5) * 260, 580, 240)
     board.clip = true

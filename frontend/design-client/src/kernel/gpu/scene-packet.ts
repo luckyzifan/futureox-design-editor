@@ -264,6 +264,16 @@ export function isImmutablePacketNodeTable(nodes: GpuScene['nodes']): boolean {
   return immutablePacketNodeTables.has(nodes)
 }
 
+// A self-contained node is already owned by its decoded frame resource.
+// Only external image and child-list bindings require a separate object.
+function referencesFrameImage(node: GpuNode) {
+  for (const paint of node.fills) if (paint.image != null) return true
+  for (const stroke of node.strokes) if (stroke.paint.image != null) return true
+  if (node.textureReplay?.paint.image != null) return true
+  if (node.shaderEffects?.length) for (const effect of node.shaderEffects) if (effect.paint.image != null) return true
+  return false
+}
+
 function immutable<T>(value:T):T {
   if(value&&typeof value==='object'&&!Object.isFrozen(value)) {
     if(Array.isArray(value)){for(let i=0;i<value.length;i++)immutable(value[i])}
@@ -372,11 +382,14 @@ export function decodeScenePacket(input:ScenePacket,store?:FrameResources,lease?
       for(const stroke of raw.strokes)if(stroke.paint.image!=null)imageValue(stroke.paint.image)
       if(raw.textureReplay?.paint.image!=null)imageValue(raw.textureReplay.paint.image)
       if(raw.shaderEffects?.length)for(const fx of raw.shaderEffects)if(fx.paint.image!=null)imageValue(fx.paint.image)
-    }else{
+    } else if (childList === undefined && !referencesFrameImage(raw)) {
+      node = immutable(raw)
+    } else {
       const fills=raw.fills.map(image),strokes=raw.strokes.map(s=>({...s,paint:image(s.paint)})),replay=raw.textureReplay&&{...raw.textureReplay,paint:image(raw.textureReplay.paint)}
       const shaderEffects=raw.shaderEffects?.length?raw.shaderEffects.map(fx=>({...fx,paint:image(fx.paint)})):undefined
       node=immutable({...raw,...(childList === undefined ? {} : { children }),fills,strokes,...(replay?{textureReplay:replay}:{}),...(shaderEffects?{shaderEffects}:{})})
-      entry.node=new WeakRef(node)
+      // One-shot packets have no future lease to consume a weak cache hit.
+      if (resourceScope && (entry.cached || (store && lease && entry.size <= store.limit))) entry.node = new WeakRef(node)
     }
     bindSourceIdentity(node,resourceScope,entry.value.sourceIdentity)
     if(id==='__proto__')Object.defineProperty(nodes,id,{value:node,writable:true,enumerable:true,configurable:true})

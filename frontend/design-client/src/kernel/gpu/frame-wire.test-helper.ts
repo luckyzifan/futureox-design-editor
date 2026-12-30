@@ -16,3 +16,22 @@ export function emptyFrame(value=0):Uint8Array {
   ;[0x43534746,1,metadata.length,0,0,plan.length+9].forEach((v,i)=>view.setUint32(i*4,v,true))
   bytes.set(metadata,24);view.setUint32(start,1,true);bytes[start+4]=3;view.setUint32(start+5,plan.length,true);bytes.set(plan,start+9);return bytes
 }
+
+/** Measure only synchronous frame work and restore the constructor even on a decode error. */
+export function measureWeakRefs<T>(run: () => T) {
+  const RealWeakRef = globalThis.WeakRef
+  let weakRefAllocs = 0
+  class CountingWeakRef<T extends WeakKey> extends RealWeakRef<T> {
+    constructor(target: T) {
+      super(target)
+      weakRefAllocs++
+    }
+  }
+  globalThis.WeakRef = CountingWeakRef as typeof WeakRef
+  try {
+    const result = run()
+    return { result, count: weakRefAllocs }
+  } finally {
+    globalThis.WeakRef = RealWeakRef
+  }
+}

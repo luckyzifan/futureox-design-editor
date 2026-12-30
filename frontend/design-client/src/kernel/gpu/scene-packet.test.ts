@@ -1,10 +1,10 @@
 import { expect, test, vi } from 'vitest'
 import { VectorEngine } from '../../generated/design-kernel/design_kernel'
-import { blank, node, paint } from '../../model'
+import { blank, node, paint, stroke } from '../../model'
 import { decodeScenePacket, copyScenePacket, createCurveArenaSlot, scenePacketWitness, CompiledScenePacket } from './scene-packet'
 import { FrameResources, frameResource } from './frame-resources'
 import { decodeFrameValue } from './frame-wire'
-import { emptyFrame, frameValue } from './frame-wire.test-helper'
+import { emptyFrame, frameValue, measureWeakRefs } from './frame-wire.test-helper'
 import {copyWitness} from '../compilation-witness'
 import { sceneIndex, opaqueSolidRuns } from './scene-index'
 import { compositorModes } from './compositor-modes'
@@ -233,4 +233,92 @@ test('WASM packets retain visible image fills and the compositing defaults after
     expect(fills[0]).toMatchObject({ visible: true, opacity: 1, fit: 'cover', blend: 'normal', image: png })
     expect(fills[1]).toMatchObject({ visible: true, opacity: 0.5, fit: 'cover', blend: 'normal', image: png })
   } finally { engine.free() }
+})
+
+test('#6930 a fresh native frame reuses frozen solid resource bodies without per-node weak handles', () => {
+  const doc = blank(), engine = new VectorEngine(), store = new FrameResources()
+  for (let i = 0; i < 256; ++i) {
+    const layer = node(i % 3 ? 'rectangle' : 'ellipse', 4 * (i % 16), 4 * Math.floor(i / 16), 3, 3)
+    if (i % 5 === 0) layer.strokes = [stroke()]
+    doc.nodes[layer.id] = layer
+    doc.pages[0].children.push(layer.id)
+  }
+  const options = { pageId: doc.pages[0].id, width: 64, height: 64, view: { x: 0, y: 0, zoom: 1 } }
+  try {
+    engine.load_document(JSON.stringify(doc))
+    engine.bind_frame_scene_scope('plain')
+    const compile = () => {
+      const lease = store.capture()
+      try { return decodeScenePacket(engine.compile_gpu_packet(JSON.stringify({ ...options, frameResources: lease.acknowledgement })), store, lease) }
+      finally { lease.release() }
+    }
+    const { result: first, count: weak } = measureWeakRefs(compile)
+    const warm = compile()
+    expect(Object.keys(first.nodes).length).toBe(256)
+    expect(weak).toBe(0)
+    const lease = store.capture()
+    try {
+      for (const entry of lease.entries.values()) {
+        if (entry.kind !== 2) continue
+        const raw = entry.value.node
+        expect(entry.node).toBeUndefined()
+        expect(first.nodes[raw.id]).toBe(raw)
+        expect(warm.nodes[raw.id]).toBe(raw)
+        expect(Object.isFrozen(raw) && Object.isFrozen(raw.fills) && Object.isFrozen(raw.fills[0])).toBe(true)
+        if (raw.strokes.length) expect(Object.isFrozen(raw.strokes[0].paint)).toBe(true)
+      }
+      sameScene(first, JSON.parse(engine.compile_gpu(JSON.stringify(options))))
+    } finally { lease.release() }
+  } finally { engine.free() }
+})
+
+test.each(['no store', 'no scope', 'zero budget'])('#6930 a one-use image node needs no cache reference (%s)', mode => {
+  const f = fixture(), store = new FrameResources(mode === 'zero budget' ? 0 : 2 ** 20)
+  const lease = store.capture()
+  try {
+    if (mode !== 'no scope') f.engine.bind_frame_scene_scope('standalone')
+    const packet = f.engine.compile_gpu_packet(JSON.stringify(f.options))
+    const { result: first, count } = measureWeakRefs(() =>
+      mode === 'no store' ? decodeScenePacket(packet) : decodeScenePacket(packet, store, lease))
+    expect(first.nodes[f.shape.id].fills[0].image).toBe(png)
+    expect(Object.isFrozen(first.nodes[f.shape.id].fills[0])).toBe(true)
+    expect(decodeScenePacket(packet)).toBe(first)
+    expect(store.bytes).toBe(0)
+    expect(count).toBe(0)
+  } finally { lease.release(); f.engine.free() }
+})
+
+test.each(['fill', 'stroke', 'replay', 'shader'])('#6930 cached %s images still require the current resource lease', field => {
+  const image = { image: '1' }
+  const input = { id: 'n', children: [], fills: field === 'fill' ? [image] : [],
+    strokes: field === 'stroke' ? [{ paint: image }] : [],
+    ...(field === 'replay' && { textureReplay: { paint: image } }),
+    ...(field === 'shader' && { shaderEffects: [{ index: 0, paint: image }] }),
+  }
+  const meta = frameValue({ version: 8, roots: ['n'], resourceScope: 'dependencies', frameSequence: 1, nodeResources: [['n', 2]], scenePlan: 3 })
+  const bytes = new Uint8Array(Math.ceil((24 + meta.length) / 4) * 4)
+  const view = new DataView(bytes.buffer)
+  ;[0x43534746, 1, meta.length].forEach((value, i) => view.setUint32(4 * i, value, true))
+  bytes.set(meta, 24)
+  const entry = frameResource(2, 2, frameValue({ node: input, sourceIdentity: 7 }))
+  const plan = frameResource(3, 3, frameValue({ version: 1, nodes: ['n'], roots: ['n'], parents: [], rootFor: [['n', 'n']],
+    unknownEffectSubtrees: [], imageUses: [], features: 0 }))
+  const store = new FrameResources(), seed = store.capture()
+  store.commit('dependencies', new Map([[1, frameResource(1, 1, new TextEncoder().encode(png))], [2, entry], [3, plan]]), seed)
+  seed.release()
+  const lease = store.capture()
+  try {
+    const first = decodeScenePacket(bytes, store, lease)
+    const resolved = first.nodes.n
+    expect(resolved).not.toBe(entry.value.node)
+    expect(entry.node?.deref()).toBe(resolved)
+    const value = field === 'fill' ? resolved.fills[0] : field === 'stroke' ? resolved.strokes[0].paint
+      : field === 'replay' ? resolved.textureReplay?.paint : resolved.shaderEffects?.[0].paint
+    expect(value?.image).toBe(png)
+    expect(entry.value.node).toEqual(input)
+    expect(decodeScenePacket(bytes.slice(), store, lease).nodes.n).toBe(resolved)
+    const missing = new Map(lease.entries)
+    missing.delete(1)
+    expect(() => decodeScenePacket(bytes.slice(), undefined, { ...lease, entries: missing })).toThrow('Missing frame resource')
+  } finally { lease.release() }
 })
