@@ -62,7 +62,10 @@ function progress(job,boundaryCode){
 }
 function next(){
  if(stopped||active||queueHead>=queue.length)return
- active=queue[queueHead]
+ // The stream or frame iterator owns the input until the write finishes.
+ // Keep charging its full size while Rust prepares the reply.
+ const {bytes,...job}=queue[queueHead]
+ active={...job,byteLength:bytes.length}
  frame=new NativePreparationFrame({transferId:active.id})
  queue[queueHead++]=undefined
  if(queueHead===queue.length){queue.length=0;queueHead=0}
@@ -70,17 +73,17 @@ function next(){
  const writing=active
  // Ordinary single-frame requests (< 68 MiB) coalesce body + LF via cork/uncork
  // in one writev without burning two setImmediate event-loop turns per frame.
- if(writing.bytes.length<PREPARATION_LINE_BYTES){
+ if(bytes.length<PREPARATION_LINE_BYTES){
   child.stdin.cork?.()
   try{
-   child.stdin.write(writing.bytes,onWriteError)
+   child.stdin.write(bytes,onWriteError)
    child.stdin.write(NEWLINE,onWriteError)
   }finally{child.stdin.uncork?.()}
   writing.sent=true
   if(writing.cancelled)child.stdin.write(JSON.stringify({cancel:writing.id})+'\n')
   return
  }
- const frames=preparationWrites(writing.bytes,String(writing.id))
+ const frames=preparationWrites(bytes,String(writing.id))
  const send=()=>{
   if(stopped||active!==writing)return
   const item=frames.next();if(item.done){writing.sent=true;if(writing.cancelled)child.stdin.write(JSON.stringify({cancel:writing.id})+'\n');return}
@@ -99,7 +102,7 @@ child.stdout.on('data',part=>{
   if(!frame.append(part))return
   const {reply,transfers}=frame.decode(active.id)
   post({id:active.id,reply},transfers)
-  queuedBytes-=active.bytes.length
+  queuedBytes-=active.byteLength
   active=undefined;frame=undefined;next()
  }catch(error){fail(error)}
 })

@@ -47,6 +47,24 @@ export class PreparationAdmission {
  }
 }
 const sharedAdmission=new PreparationAdmission()
+// The pending timer and completion may outlive a full document transfer.
+// Keep their scope separate from the request, posted message and argument graph.
+function preparationCallbacks(owner, {lane,method}, sourceSnapshot, resolve) {
+ const sourceWork=sourceSnapshot||method!=='load_document'&&(owner.sourceLanes?.has(lane)||method==='derive_document_v1'&&owner.sourceLanes?.has('canvas'))
+ // Source scenes and exact region exports are bounded by their respective
+ // native work and allocation limits. Closing the owned session stops its child.
+ const timer=sourceWork||method==='render_region_png'?undefined:setTimeout(()=>owner.close(Error('Native preparation timed out')),120000)
+ const complete=reply=>{
+  if(reply && !reply.error && !Object.hasOwn(reply,'error')){
+   owner.sourceLanes??=new Set()
+   if(sourceSnapshot||method==='derive_document_v1'&&owner.sourceLanes.has('canvas'))owner.sourceLanes.add(lane)
+   else if(method==='load_document'||method==='derive_document_v1'||method==='reset_interaction_document')owner.sourceLanes.delete(lane)
+  }
+  resolve(reply)
+ }
+ return {resolve:complete,timer}
+}
+
 export class NativePreparation {
  loadSourceSnapshot(descriptor){
   const request={lane:'canvas',method:'load_source_snapshot',args:[descriptor]}
@@ -150,22 +168,12 @@ export class NativePreparation {
   this.reservations.add(release)
   this.sequence=id
   return new Promise((resolve,reject)=>{
-   const sourceWork=sourceSnapshot||request.method!=='load_document'&&(this.sourceLanes?.has(request.lane)||request.method==='derive_document_v1'&&this.sourceLanes?.has('canvas'))
-   // Source scenes and exact region exports are bounded by their respective
-   // native work and allocation limits. Closing the owned session stops its child.
-   const timer=sourceWork||request.method==='render_region_png'?undefined:setTimeout(()=>this.close(Error('Native preparation timed out')),120000)
-   const complete=reply=>{
-    if(reply && !reply.error && !Object.hasOwn(reply,'error')){
-     this.sourceLanes??=new Set()
-     if(sourceSnapshot||request.method==='derive_document_v1'&&this.sourceLanes.has('canvas'))this.sourceLanes.add(request.lane)
-     else if(request.method==='load_document'||request.method==='derive_document_v1'||request.method==='reset_interaction_document')this.sourceLanes.delete(request.lane)
-    }
-    resolve(reply)
-   }
-   this.pending.set(id,{resolve:complete,reject,timer,diagnostic,release,method:request.method,cancellationId:request.cancellationId})
+   const pending={...preparationCallbacks(this,message,sourceSnapshot,resolve),reject,diagnostic,release,
+    method:message.method,cancellationId:request.cancellationId}
+   this.pending.set(id,pending)
    if(diagnostic)this.diagnostics.record('preparation',{...diagnostic,phase:5,backendCode:2,boundaryCode:8})
    try{this.worker.postMessage(message)}
-   catch(error){this.pending.delete(id);clearTimeout(timer);this.release(release);reject(error)}
+   catch(error){this.pending.delete(id);clearTimeout(pending.timer);this.release(release);reject(error)}
   })
  }
  cancel(cancellationId){
@@ -420,21 +428,22 @@ export function registerNativePreparation(ipcMain,{resourcesRoot,assertSender,re
   }
   return owner
  }
+ // Awaiting the worker here retains the handler's full input through the reply.
+ const codecValue=reply=>{
+  if(reply.error)throw Error(reply.error)
+  return reply.value
+ }
  for(const [name,method] of [['encode','serialize'],['encode-incremental','serialize_delta'],['decode','parse'],['reset','reset']])ipcMain.handle(`native-document:${name}`,async(event,value)=>{
   assertSender(event)
   const owner=observeOwner(event)
   if(method==='reset'){
    const existing=codecs.get(owner)
    if(!existing||existing.closed)return true
-   const reply=await existing.request({lane:'canvas',method:'reset',args:[]})
-   if(reply.error)throw Error(reply.error)
-   return reply.value
+   return existing.request({lane:'canvas',method:'reset',args:[]}).then(codecValue)
   }
   let codec=codecs.get(owner)
   if(!codec||codec.closed){codec=new NativePreparation(undefined,undefined,true,admission,null,{isPackaged});codecs.set(owner,codec)}
-  const reply=await codec.request({lane:'canvas',method,args:[value]})
-  if(reply.error)throw Error(reply.error)
-  return reply.value
+  return codec.request({lane:'canvas',method,args:[value]}).then(codecValue)
  })
  ipcMain.handle('native-preparation:open',event=>{
   assertSender(event)
@@ -486,8 +495,11 @@ export function registerNativePreparation(ipcMain,{resourcesRoot,assertSender,re
   // The renderer cannot supply a filesystem grant. Bind it only for a CPU
   // render in the original window and discard a reply if its source closed.
   const grant=cpuRenderMethods.has(request?.method)?sourceBitmaps?.(event.sender.id):undefined
-  const reply=await owned.worker.request(request,grant)
-  if(grant && sourceBitmaps?.(event.sender.id)?.owner!==grant.owner)throw Error('Sketch source changed during export')
+  // Only a bitmap grant needs a second ownership check after rendering.
+  const result=owned.worker.request(request,grant)
+  if(!grant)return result
+  const reply=await result
+  if(sourceBitmaps?.(event.sender.id)?.owner!==grant.owner)throw Error('Sketch source changed during export')
   return reply
  })
  ipcMain.handle('native-preparation:close',(event,id)=>{const s=session(event,id);sessions.delete(id);return retireSession(s)})

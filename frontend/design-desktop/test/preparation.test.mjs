@@ -1,6 +1,8 @@
 import './fixtures/pinned-document-allowance.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
 import { inflateSync } from 'node:zlib'
 import { MessageChannel } from 'node:worker_threads'
@@ -125,6 +127,13 @@ test('native document IPC validates the sender and retires codec workers on navi
  }finally{await stop()}
 })
 
+
+for (const stage of ['host', 'codec', 'utility']) {
+  test(`#8080 ${stage} can release document inputs before the native reply`, () => {
+    const probe = fileURLToPath(new URL('./fixtures/preparation-lifetime.mjs', import.meta.url))
+    execFileSync(process.execPath, ['--expose-gc', probe, stage], { timeout: 20000, stdio: 'pipe' })
+  })
+}
 
 test('host admission rejects before posting a clone and releases exactly once after replies or send failure',async()=>{
  const admission=new PreparationAdmission(170),messages=[]
