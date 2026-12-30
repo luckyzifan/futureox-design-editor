@@ -1,6 +1,6 @@
 import type { DesignDocument } from './model'
 import { resourceLimits } from './resource-budget'
-import type { DocumentText } from './document-text-transfer'
+import { DIRECT_DOCUMENT_TEXT_UNITS, type DocumentText } from './document-text-transfer'
 
 type Fonts = NonNullable<DesignDocument['fonts']>
 export type InlineFont = { index: number; start: number; length: number; chunked?: true }
@@ -75,6 +75,7 @@ export function inlineFontReader(
 
   const restored = { ...fonts }
   let next = 0, tail = '', closing = false, partial = '', before = ''
+  let candidate: string | undefined
   return {
     hasChunkedFace,
     current: () => slots[next],
@@ -91,34 +92,39 @@ export function inlineFontReader(
       const remaining = slot.length - partial.length
       const pad = block.indexOf('=')
       if (pad >= 0 && (pad < remaining - 2 || !/^=+$/.test(block.slice(pad)))) throw invalid()
+      const id = keys[slot.index]
+      // startsWith may flatten the old face. Never do that above the
+      // direct wire limit, and never compare a whole new rope at once.
+      if (!partial && slot.length <= DIRECT_DOCUMENT_TEXT_UNITS) {
+        const table = prior?.deref()
+        const old = table && Object.hasOwn(table, id) ? table[id]?.data : undefined
+        if (typeof old === 'string' && old.length === slot.length) candidate = old
+      }
+      if (candidate && !candidate.startsWith(block, partial.length)) candidate = undefined
       if (block.length < remaining && slot.chunked) {
+        // Keep the incoming blocks independent until the final match. A
+        // changed face must not pin its predecessor through prefix slices.
         if (!partial) before = part
         partial += block
         return { block }
       }
       if (block.length !== remaining) throw invalid()
-      const id = keys[slot.index]
       next++
       closing = true
       tail = ''
       if (slot.chunked) {
         const padding = pad < 0 ? 0 : block.length - pad
         if (slot.length / 4 * 3 - padding > resourceLimits().maxDocumentFontBytes) throw invalid()
-        // Join the wire to the same string as the face. Separate ropes
-        // over identical blocks retain two copies once a font is read.
-        const data = partial + block
-        const joined = before + data
-        restored[id] = { ...restored[id], data }
-        before = partial = ''
-        return { block, joined }
       }
-      // Share only byte-identical data with the preceding frozen catalogue.
-      // Both the reconstructed JSON and the new face must use the same string.
-      const table = prior?.deref()
-      const candidate = table && Object.hasOwn(table, id) ? table[id]?.data : undefined
-      const data = candidate === block ? candidate : block
+      // Use one verified string in the model and the wire. Separate
+      // ropes can retain two payloads once the font is read.
+      const data = candidate ?? (partial + block)
+      candidate = undefined
       restored[id] = { ...restored[id], data }
-      return { block: data }
+      if (!slot.chunked) return { block: data }
+      const joined = before + data
+      before = partial = ''
+      return { block, joined }
     },
     finish() {
       if (closing || next !== slots.length) throw invalid()
