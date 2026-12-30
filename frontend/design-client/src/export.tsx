@@ -1638,8 +1638,7 @@ function targetCacheKey(pageId: string, target: ExportTarget): string {
 }
 
 /** Shared export session for multi-task batches (such as All Assets).
- * Runs `ensureKernelLayoutEngine()` + page-scoped `kernelLayout()` at most once
- * per target page for the immutable document snapshot, lazily allocates a single
+ * Caches page-scoped layout while a target page is hot, lazily allocates a single
  * `KernelClient` only if raster rendering is needed, reuses the worker's resident
  * `load_document` snapshot across presets/layers, and deterministically disposes
  * the worker on abort or exit. */
@@ -1648,11 +1647,13 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
   const prepared = new Map<string, { source: DesignDocument; authored: DesignDocument; repeatedVisual: boolean }>()
   let kernel: KernelClient | undefined
   const materialCache = new Map<string, ReturnType<typeof kernelSpatialRasterDocument>>()
+  let materialSource: DesignDocument | undefined
   const axisProjections = new WeakMap<DesignDocument, Map<string, DesignDocument>>()
   const sessionScenes = new WeakMap<DesignDocument, Map<string, PageSceneIndex>>()
   const rasterTargetCache = new Map<
     string,
     {
+      pageId: string
       exportDoc: DesignDocument
       renderInput: DesignDocument
       resolvedTarget: ExportTarget
@@ -1670,6 +1671,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     signal?.removeEventListener('abort', dispose)
     kernel?.dispose()
     kernel = undefined
+    materialSource = undefined
     materialCache.clear()
     rasterTargetCache.clear()
     prepared.clear()
@@ -1734,6 +1736,15 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     if (!scales.length || scales.length > 16 || new Set(scales).size !== scales.length)
       throw new Error('请选择 1–16 个不重复的导出倍率')
     if (pageRegion && target.kind !== 'page') throw new Error('页面区域必须从完整页面内容导出')
+    const pagePng = format === 'png' && target.kind === 'page'
+    if (pagePng && !pageRegion) {
+      // Drop the previous page before solving the next one. Both maps can
+      // retain whole derived documents even when the worker is reused.
+      for (const key of prepared.keys()) if (key !== pageId) prepared.delete(key)
+      for (const [key, plan] of rasterTargetCache) {
+        if (plan.resolvedTarget.kind === 'page' && plan.pageId !== pageId) rasterTargetCache.delete(key)
+      }
+    }
     const { authored: preparedAuthored } = await ensurePrepared(pageId)
     const authored = target.transparentBackground
       ? target.kind === 'selection'
@@ -1755,7 +1766,14 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       const selection = target.kind === 'selection' ? target.nodeIds : []
       const refineInsetStroke = isPng && target.kind === 'selection'
       let materialView: ReturnType<typeof kernelSpatialRasterDocument> | undefined
+      // The same selection can belong to another page layout or a different
+      // frame-fill projection. A material view embeds that entire snapshot.
+      if (materialSource !== authored) {
+        materialCache.clear()
+        materialSource = undefined
+      }
       if (requiresSpatialRaster(authored, selection)) {
+        materialSource = authored
         const materialKey = `${refineInsetStroke ? 1 : 0}:${selection.join('\0')}`
         materialView = getBoundedCache(materialCache, materialKey)
         if (!materialView) {
@@ -1812,6 +1830,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
         }
       }
       resolved = {
+        pageId,
         exportDoc,
         renderInput: finalRenderInput,
         resolvedTarget: finalResolvedTarget,
@@ -1862,7 +1881,6 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       assertActive()
       const { box: scaleBox, plan } = scaleBoxes[index]
       const isAvif = format === 'avif'
-      const pagePng = format === 'png' && target.kind === 'page'
       const result = await client.render(
         renderInput,
         {

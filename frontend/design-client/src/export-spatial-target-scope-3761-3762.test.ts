@@ -5,7 +5,8 @@
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 import { readFile } from 'node:fs/promises'
 import { blank, node, paint, validateDocument, type DesignNode, type Paint } from './model'
-import { exportImage, exportVisualSvg, svgSource, sliceExportTarget } from './export'
+import * as picking from './kernel/picking'
+import { createExportSession, exportImage, exportVisualSvg, svgSource, sliceExportTarget } from './export'
 import { setSliceExportGroupContentsOnly } from './export-metadata'
 import { initializePicking, requiresSpatialRaster, targetRequiresSpatialRaster } from './kernel/picking'
 import type { KernelOptions } from './kernel/client'
@@ -14,6 +15,7 @@ import { VectorEngine } from './generated/design-kernel/design_kernel'
 type Request = {
   id: number
   document?: string
+  documentPatch?: string
   options: KernelOptions
   png: boolean
   backend: string
@@ -34,6 +36,7 @@ class CpuWorker {
       if (this.terminated) return
       try {
         if (request.document) this.engine.load_document(request.document)
+        else if (request.documentPatch) this.engine.apply_document_patch_with_damage(request.documentPatch)
         const bytes = this.engine.render_region_png(
           JSON.stringify({
             pageId: request.options.pageId,
@@ -392,4 +395,98 @@ test('#4447: 3D extrusion forces spatial raster material and exports rendered si
     const asset = await exportImage(doc, doc.pages[0].id, format, 1, undefined, undefined, exportTarget)
     expect(asset.blob.size).toBeGreaterThan(0)
   }
+})
+
+test('#8080 a page PNG session drops the previous layout and render plan but keeps the worker and hot page', async () => {
+  installWorker()
+  const doc = blank('Two pages')
+  doc.pages.push(blank('Page B').pages[0])
+  for (const [i, page] of doc.pages.entries()) {
+    const shape = node('rectangle', 0, 0, 16 + i, 12)
+    shape.fills = [paint(i ? '#0088ff' : '#ff0000')]
+    doc.nodes[shape.id] = shape
+    page.children = [shape.id]
+  }
+  const layout = vi.spyOn(picking, 'kernelExportLayout')
+  const project = vi.spyOn(picking, 'requiresSpatialRaster')
+  const session = createExportSession(doc)
+  const render = async (i: number, scale: number) => {
+    const asset = await session.exportImage(doc.pages[i].id, 'png', scale, undefined, { kind: 'page', padding: 0 })
+    return new Uint8Array(await asset.blob.arrayBuffer())
+  }
+  try {
+    const a = await render(0, 2)
+    const small = await render(0, 1)
+    expect(decodePngRgba(small).width).toBe(16)
+    expect(layout).toHaveBeenCalledTimes(1)
+    expect(project).toHaveBeenCalledTimes(1)
+    const b = await render(1, 2)
+    expect(decodePngRgba(b).width).toBe(34)
+    expect(await render(0, 2)).toEqual(a)
+    expect(layout.mock.calls.map(call => call[1])).toEqual([doc.pages[0].id, doc.pages[1].id, doc.pages[0].id])
+    expect(project).toHaveBeenCalledTimes(3)
+    expect(workers).toHaveLength(1)
+    expect(workers[0].terminated).toBe(false)
+  } finally {
+    session.dispose()
+    layout.mockRestore()
+    project.mockRestore()
+  }
+  expect(workers[0].terminated).toBe(true)
+})
+
+function appendPaintedPage(doc: ReturnType<typeof blank>) {
+  const page = blank('Painted frame').pages[0]
+  doc.pages.push(page)
+  const frame = node('frame', 0, 0, 40, 30)
+  frame.fills = [paint('#ff0000')]
+  const child = node('rectangle', 10, 10, 5, 5)
+  child.fills = [paint('#0000ff')]
+  frame.children = [child.id]
+  doc.nodes[frame.id] = frame
+  doc.nodes[child.id] = child
+  page.children = [frame.id]
+  return { pageId: page.id, frame }
+}
+
+test.each([false, true])('#8080 a warm spatial PNG matches an isolated export after changing frame transparency (first %s)', async first => {
+  installWorker()
+  const { doc } = extrusionScene(true)
+  const { pageId, frame } = appendPaintedPage(doc)
+  expect(requiresSpatialRaster(doc)).toBe(true)
+  const session = createExportSession(doc)
+  try {
+    for (const transparentBackground of [first, !first, first]) {
+      const target = { kind: 'page' as const, padding: 0, transparentBackground }
+      const asset = await session.exportImage(pageId, 'png', 2, undefined, target)
+      const reference = await exportImage(doc, pageId, 'png', 2, undefined, undefined, target)
+      const expected = new Uint8Array(await reference.blob.arrayBuffer())
+      const actual = new Uint8Array(await asset.blob.arrayBuffer())
+      expect(pixelAt(decodePngRgba(expected), 3, 3)).toEqual(transparentBackground ? TRANSPARENT : RED)
+      expect(pixelAt(decodePngRgba(actual), 3, 3)).toEqual(transparentBackground ? TRANSPARENT : RED)
+      expect(actual).toEqual(expected)
+    }
+    expect(frame.fills).toHaveLength(1)
+  } finally { session.dispose() }
+})
+
+test('#8080 consecutive transparent 2x pages use the frame fills from their own projection', async () => {
+  installWorker()
+  const { doc } = extrusionScene(true)
+  const pages = Array.from({ length: 5 }, () => appendPaintedPage(doc))
+  const target = { kind: 'page' as const, padding: 0, transparentBackground: true }
+  const session = createExportSession(doc)
+  try {
+    for (const { pageId } of pages) {
+      const asset = await session.exportImage(pageId, 'png', 2, undefined, target)
+      const reference = await exportImage(doc, pageId, 'png', 2, undefined, undefined, target)
+      const bytes = new Uint8Array(await asset.blob.arrayBuffer())
+      const image = decodePngRgba(bytes)
+      expect(pixelAt(image, 3, 3)).toEqual(TRANSPARENT)
+      expect(pixelAt(image, 24, 24)).toEqual([0, 0, 255, 255])
+      expect(bytes).toEqual(new Uint8Array(await reference.blob.arrayBuffer()))
+    }
+    expect(workers.filter(worker => !worker.terminated)).toHaveLength(1)
+    expect(pages.every(({ frame }) => frame.fills.length === 1)).toBe(true)
+  } finally { session.dispose() }
 })
