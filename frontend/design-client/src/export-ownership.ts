@@ -2,7 +2,7 @@ import { resourceLimits } from './resource-budget'
 import { crc32 } from './shared/checksums'
 import { desktopPet } from './desktop-pet'
 import { immutableDocument } from './immutable-document'
-import { subscribeMemoryReclaim } from './kernel/memory-reclaim-bus'
+import { subscribeIdleExportReclaim, subscribeMemoryReclaim } from './kernel/memory-reclaim-bus'
 import type { DesignDocument } from './model'
 import type { OperationStatus } from './operation-status-messages'
 import { commitPendingEdits } from './pending-edits.ts'
@@ -147,7 +147,11 @@ export class ExportOwner {
     this.active = true
     this.observe(editor)
     this.unsubscribe = editor.subscribe(() => this.observe(editor))
-    this.stopMemoryReclaim = subscribeMemoryReclaim(() => this.releaseSession())
+    const stopAll = subscribeMemoryReclaim(() => this.releaseSession())
+    const stopIdle = subscribeIdleExportReclaim(editor, () => {
+      if (this.cachedSession?.idle) this.releaseSession()
+    })
+    this.stopMemoryReclaim = () => { stopIdle(); stopAll() }
   }
   dispose() {
     this.active = false

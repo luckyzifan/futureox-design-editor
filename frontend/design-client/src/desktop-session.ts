@@ -30,6 +30,7 @@ import { blankForLocale, duplicateName, type DesignDocument } from './model'
 import { consumeDocumentJsonSyntaxFailure } from './document-admission'
 import { consumeDocumentPreparationSourceFailure } from './document-preparation-worker-client'
 import { documentPreparationRuntime } from './document-preparation-identity'
+import { reclaimIdleExports } from './kernel/memory-reclaim-bus'
 import { ensureKernelLayoutEngine, kernelLayoutReady } from './kernel/picking'
 import { BufferedAutosave } from './buffered-autosave'
 import { currentAutoSaveEnabled, currentAutosaveIdleMs } from './saving-preferences'
@@ -2343,7 +2344,6 @@ export class DesktopSession {
     this.publish()
     return true
   }
-
   private async saveCurrent(saveAs = false) {
     if (this.editor.settleOwnedPropertyPreview?.('save') === false) return false
     if (this.editor.interactionActive) { this.editor.notify('请先完成拖动，或按 Esc 取消后保存', { key: 'saveDuringDrag' }); return false }
@@ -2383,6 +2383,7 @@ export class DesktopSession {
       }
       return persisted
     }
+    if (saveAs) reclaimIdleExports(this.editor)
     const { encoding, generation: snapshotGeneration, document } = await this.captureSnapshot()
     if(this.disposed)return false
     const documentDeflate = encoding.documentDeflate

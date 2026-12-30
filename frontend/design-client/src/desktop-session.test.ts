@@ -5,6 +5,8 @@ import { blank, node, type DesignDocument } from './model'
 import { desktopBridge, type DesktopBridge, type DesktopFile, type DesktopResult } from './desktop'
 import { DesktopSession, workspaceTabSwitchPlan, type DesktopStatus, type LeaveDecision } from './desktop-session'
 import * as persistence from './persistence'
+import { freezeOwnedDocument } from './immutable-document'
+import { ExportOwner } from './export-ownership'
 import { registerPendingEdit } from './pending-edits'
 import type { CodecDelta } from './resident-document-encoder'
 import { parseDocumentJson } from './document-compact-json'
@@ -54,6 +56,94 @@ afterEach(() => {
   sessions.splice(0).forEach((session) => { session.dispose() })
   vi.unstubAllGlobals()
   vi.useRealTimers()
+})
+
+describe('#8067/#8080 PNG session lifetime at FD export', () => {
+  function pngOwner(editor: Editor) {
+    expect(freezeOwnedDocument(editor.state.doc)).toBe(true)
+    const dispose = vi.fn()
+    const factory = vi.fn(() => ({ dispose }))
+    const revoke = vi.fn()
+    const owner = new ExportOwner({ createObjectURL: () => 'blob:png', revokeObjectURL: revoke })
+    owner.activate(editor)
+    const render = async (wait?: Promise<void>) => {
+      const request = owner.begin(editor, 'menu:png')!
+      const result = await owner.runWithSession(request, factory, async () => {
+        await wait
+        return { blob: new Blob(['png'], { type: 'image/png' }), name: 'page.png' }
+      })
+      expect(owner.publish(request, result)).toBe(true)
+      owner.finish(request)
+    }
+    return { owner, dispose, factory, revoke, render }
+  }
+
+  test('release the idle PNG worker before encoding the FD copy, preserving the preview and undo on cancel', async () => {
+    const f = fixture()
+    await f.session.start()
+    f.edit('Edited original')
+    const original = f.editor.authoredDocument
+    const png = pngOwner(f.editor)
+    try {
+      const encode = vi.fn(async (doc: DesignDocument) => JSON.stringify(doc))
+      Object.assign(f.bridge, { documentCodec: { encode } })
+      f.bridge.saveDocument.mockResolvedValueOnce(cancelled)
+      await png.render()
+      expect(png.dispose).not.toHaveBeenCalled()
+      expect(await f.session.save(true)).toBe(false)
+      expect(encode).toHaveBeenCalledOnce()
+      expect(png.dispose).toHaveBeenCalledBefore(encode)
+      expect(png.dispose).toHaveBeenCalledOnce()
+      expect(f.bridge.saveDocument.mock.calls[0][0].documentJson).toBe(JSON.stringify(original))
+      expect(f.editor.authoredDocument).toBe(original)
+      expect(f.session.dirty).toBe(true)
+      expect(f.editor.canUndo).toBe(true)
+      expect(png.owner.getSnapshot()?.url).toBe('blob:png')
+      expect(png.revoke).not.toHaveBeenCalled()
+      png.owner.close()
+      await png.render()
+      expect(png.factory).toHaveBeenCalledTimes(2)
+    } finally { png.owner.dispose() }
+  })
+
+  test('a failed worker cleanup neither blocks the next owner nor cancels the FD save', async () => {
+    const f = fixture()
+    await f.session.start()
+    const first = pngOwner(f.editor), second = pngOwner(f.editor)
+    try {
+      await first.render()
+      await second.render()
+      first.dispose.mockImplementationOnce(() => { throw new Error('worker cleanup failed') })
+      expect(await f.session.save(true)).toBe(true)
+      expect(first.dispose).toHaveBeenCalledOnce()
+      expect(second.dispose).toHaveBeenCalledOnce()
+      expect(f.bridge.saveDocument).toHaveBeenCalledOnce()
+    } finally { first.owner.dispose(); second.owner.dispose() }
+  })
+
+  test('a normal save leaves page reuse alone, and Save As affects only idle workers of its own editor', async () => {
+    const f = fixture(), other = fixture()
+    await f.session.start()
+    await other.session.start()
+    const png = pngOwner(f.editor), foreign = pngOwner(other.editor)
+    const wait = deferred<void>()
+    try {
+      await png.render()
+      await foreign.render()
+      expect(await f.session.save()).toBe(true)
+      expect(png.dispose).not.toHaveBeenCalled()
+      const pending = png.render(wait.promise)
+      expect(await f.session.save(true)).toBe(true)
+      expect(png.dispose).not.toHaveBeenCalled()
+      expect(foreign.dispose).not.toHaveBeenCalled()
+      wait.resolve()
+      await pending
+      expect(png.factory).toHaveBeenCalledOnce()
+      expect(await f.session.save(true)).toBe(true)
+      expect(png.dispose).toHaveBeenCalledOnce()
+      expect(foreign.dispose).not.toHaveBeenCalled()
+    } finally { wait.resolve(); png.owner.dispose(); foreign.owner.dispose() }
+  })
 })
 
 describe('source notifications and missing files', () => {
