@@ -1,4 +1,5 @@
 import { CpuStage, measureCpuStage } from '../cpu-stage-diagnostics'
+import { currentSketchStores, retainedSketchBytes } from '../retained-document-bytes'
 import { currentPreparedDocumentJson } from '../prepared-document'
 import { commitPageLeaf } from './page-leaf-commit'
 import { commitRemovedSubtree } from './subtree-commit'
@@ -210,6 +211,20 @@ export function createGraphHistoryState(
     get revision() { return revision },
     get mode() { return mode },
     get frameBytes() { return frameBytes },
+    // Inspect only strongly retained roots when parking, never materialize
+    // undo rows. The active document is already charged by the caller.
+    additionalSketchHistoryBytes(stopAbove: number) {
+      let seen: Set<object> | undefined
+      let bytes = 0
+      for (const stack of [undoSnaps, redoSnaps]) for (const entry of stack) {
+        const system = ('full' in entry ? entry.full : entry.root).designSystem
+        if (!system || system === current.designSystem) continue
+        seen ??= currentSketchStores(current.designSystem)
+        bytes += retainedSketchBytes(system, stopAbove - bytes, seen)
+        if (bytes > stopAbove) return bytes
+      }
+      return bytes
+    },
     /** Attach or clear the only sync-frame subscriber. Passing null restores
      * the local commit path, which does not allocate a transport frame. */
     setSyncFrameConsumer(consumer: SyncFrameConsumer | null) { syncFrames = consumer },

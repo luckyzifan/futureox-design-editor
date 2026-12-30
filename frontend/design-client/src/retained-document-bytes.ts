@@ -1,7 +1,75 @@
+import { utf8Bytes } from './document-capacity'
 import { documentNodeValues, projectedNodeCount } from './immutable-document'
 import type { DesignDocument, Paint } from './model'
 
 const HISTORY_BYTES_PER_NODE = 1500
+
+// Seed the history scan with the active stores, without reading their
+// contents again. A catalog edit can share arrays with an older version.
+export function currentSketchStores(system: DesignDocument['designSystem']) {
+  const seen = new Set<object>()
+  const images = system?.sketchContainers?.sketchAssetImageBytes
+  if (images && typeof images === 'object') seen.add(images)
+  const catalog = system?.sketchDatasets
+  if (catalog) {
+    seen.add(catalog)
+    for (const dataset of Object.values(catalog)) {
+      seen.add(dataset.items)
+      if (dataset.fields) seen.add(dataset.fields)
+      if (dataset.records) seen.add(dataset.records)
+    }
+  }
+  return seen
+}
+
+// Archive members and Sketch Data catalogs survive independently of the
+// visible paints. Measure them without stringifying or decoding their data.
+// During a tab switch, snapshots can share the same table or dataset arrays.
+export function retainedSketchBytes(
+  system: DesignDocument['designSystem'], stopAbove: number, seen?: Set<object>,
+) {
+  let bytes = 0
+  function first(store: object) {
+    if (!seen) return true
+    if (seen.has(store)) return false
+    seen.add(store)
+    return true
+  }
+  const images = system?.sketchContainers?.sketchAssetImageBytes
+  if (images && typeof images === 'object' && !Array.isArray(images) && first(images)) {
+    const members = images as Record<string, unknown>
+    for (const key in members) {
+      if (!Object.hasOwn(members, key)) continue
+      const value = members[key]
+      if (typeof value === 'string') bytes += value.length
+      if (bytes > stopAbove) return bytes
+    }
+  }
+  // Archive data and image items are ASCII. Text and JSON can contain
+  // multibyte values, so use the bounded UTF-8 counter while still in budget.
+  function textBytes(value: string) {
+    return value.length > stopAbove - bytes ? value.length : utf8Bytes(value)
+  }
+  const catalog = system?.sketchDatasets
+  if (catalog && first(catalog)) for (const dataset of Object.values(catalog)) {
+    for (const list of [dataset.items, dataset.fields]) {
+      if (list && first(list)) for (const item of list) {
+        bytes += dataset.kind === 'images' && list === dataset.items ? item.length : textBytes(item)
+        if (bytes > stopAbove) return bytes
+      }
+    }
+    if (dataset.records && first(dataset.records)) for (const record of dataset.records) {
+      for (const key in record) {
+        if (!Object.hasOwn(record, key)) continue
+        bytes += textBytes(key)
+        if (bytes > stopAbove) return bytes
+        bytes += textBytes(record[key])
+        if (bytes > stopAbove) return bytes
+      }
+    }
+  }
+  return bytes
+}
 
 /** A delta save or edit can leave no current JSON to measure. Charge authored
  * media wherever it is stored, without serializing the document or resolving
@@ -30,6 +98,8 @@ export function estimateRetainedDocumentBytes(doc: DesignDocument, owner: 'works
   }
 
   const system = doc.designSystem
+  bytes += retainedSketchBytes(system, stopAbove - bytes)
+  if (bytes > stopAbove) return bytes
   if (system?.rasterAssets) for (const uri of Object.values(system.rasterAssets)) {
     if (typeof uri === 'string') bytes += uri.length
     if (bytes > stopAbove) return bytes
