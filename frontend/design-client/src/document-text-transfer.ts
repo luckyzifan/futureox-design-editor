@@ -10,6 +10,13 @@ export type DocumentText = { length: number; fragments?: number[] }
 const chunkUnits = 512 * 1024
 const invalid = () => new Error('文档准备分批文本无效')
 
+// Derive continuation sizes from the validated span on both peers. The
+// sender cannot request a larger block or move the end of a face.
+function fontCredit(slot: InlineFont | undefined, at: number) {
+  if (!slot || at < slot.start) return 0
+  return slot.chunked ? Math.min(chunkUnits, slot.start + slot.length - at) : slot.length
+}
+
 // A medium ASCII image and the small JSON gap following it can share
 // one credit. Both peers derive the boundary from the validated spans.
 // Never pair a continuation, a partial gap or a credited font.
@@ -33,9 +40,9 @@ export function sendDocumentText(
       return
     }
     const font = fonts?.slots[nextFont]
-    const face = font?.start === at
+    const faceUnits = fontCredit(font, at)
     const untilFont = (font?.start ?? Infinity) - at
-    const limit = face ? font.length : Math.min(chunkUnits, untilFont)
+    const limit = faceUnits || Math.min(chunkUnits, untilFont)
     const gap = isolated && index >= isolated.start && index < isolated.end
       ? pairedGap(index - isolated.start, offset, parts[index].length, parts[index + 1]?.length, untilFont) : 0
     let text = ''
@@ -53,10 +60,12 @@ export function sendDocumentText(
     // Transferring ownership avoids Chromium retaining large serialized
     // strings. UTF-8 would replace a lone surrogate (including half a
     // split pair), so use a bounded string clone for those blocks.
-    if (face && fonts) {
+    if (faceUnits && font && fonts) {
       // Send the already-validated, one-byte face instead of cloning all
       // fonts in the header or widening it with adjacent Unicode JSON.
-      port.postMessage({ at, font: fonts.payloads[nextFont++] })
+      const from = at - font.start
+      port.postMessage({ at, font: fonts.payloads[nextFont].slice(from, from + faceUnits) })
+      if (from + faceUnits === font.length) nextFont++
     } else if (gap) {
       const suffix = parts[index++]
       if ((suffix as string & { isWellFormed?(): boolean }).isWellFormed?.()) {
@@ -131,15 +140,15 @@ export function receiveDocumentText(
       const local = at >= start && at < end ? partition : undefined
       const remaining = local ? lengths[parts.length] - part.length : (at < start ? start : total) - at
       const font = fonts?.current()
-      const face = font?.start === at
+      const faceUnits = fontCredit(font, at)
       const untilFont = (font?.start ?? Infinity) - at
       const gap = local ? pairedGap(parts.length - local.fragment, part.length, remaining, lengths[parts.length + 1], untilFont) : 0
-      const expected = face ? font.length : Math.min(chunkUnits, remaining + gap, untilFont)
+      const expected = faceUnits || Math.min(chunkUnits, remaining + gap, untilFont)
       if (expected <= 0 || expected > remaining + gap) throw invalid()
       let text: string, bytes: number, suffix = ''
       try {
         if (data?.at !== at || Object.keys(data).length !== 2) throw invalid()
-        if (face) {
+        if (faceUnits) {
           if (typeof data.font !== 'string' || data.font.length !== expected) throw invalid()
           text = data.font
           bytes = expected // ASCII checked below before any subsequent credit
@@ -176,7 +185,8 @@ export function receiveDocumentText(
         fail(new Error(`DOCUMENT_RESOURCE_LIMIT: streamed document exceeds the ${limit}-byte allowance`), true)
         return
       }
-      if (fonts) text = fonts.read(text, face)
+      const fontBlock = fonts?.read(text, faceUnits > 0, part)
+      if (fontBlock) text = fontBlock.block
       const match = local?.validateBlock(parts.length - local.fragment, part.length, text)
       for (let offset = 0; offset < text.length;) {
         const end = Math.min(text.length, offset + lengths[parts.length] - part.length)
@@ -186,6 +196,10 @@ export function receiveDocumentText(
           part = append(at + offset, piece, part)
           if (part.length !== length) throw invalid()
         } else part += piece
+        if (fontBlock?.joined !== undefined) {
+          if (fontBlock.joined.length !== part.length) throw invalid()
+          part = fontBlock.joined
+        }
         offset = end
         if (part.length === lengths[parts.length]) {
           // Release the incoming image as soon as the last block matches,

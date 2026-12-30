@@ -1,7 +1,10 @@
+import { readFileSync } from 'node:fs'
+import { URL as FileURL } from 'node:url'
 import { afterEach, expect, test, vi } from 'vitest'
 import { emptySystem } from './design-system'
 import { blank, node, paint, type DesignDocument } from './model'
 import { postPrepared, receivePrepared, SPECULATIVE_STAGE_CANVAS_MAX_BYTES } from './prepared-node-transfer'
+import { resourceLimits } from './resource-budget'
 import { planInlineFonts } from './prepared-inline-fonts'
 import { installTestGlobals } from './test-dom'
 
@@ -97,7 +100,7 @@ test.each(['direct', 'escaped'])('#8066 preserve the original font in a %s wire'
   } finally { stream?.port.close() }
 })
 
-test.each(['wrong slot', 'overlap', 'length', 'over cap', 'duplicate', 'extra field'])('#8067 reject %s font metadata before credit', mode => {
+test.each(['wrong slot', 'overlap', 'length', 'over cap', 'duplicate', 'extra field', 'short chunked', 'host cap'])('#8067 reject %s font metadata before credit', mode => {
   const { port1, port2 } = new MessageChannel()
   const doc = scene()
   doc.fonts!.b.data = doc.fonts!.c.data = ''
@@ -107,9 +110,12 @@ test.each(['wrong slot', 'overlap', 'length', 'over cap', 'duplicate', 'extra fi
   if (mode === 'overlap') next.start = unit
   if (mode === 'length') next.length = leading.length
   if (mode === 'over cap') next.length = 16 * 1024 ** 2 + 4
+  if (mode === 'short chunked') Object.assign(next, { chunked: true })
+  if (mode === 'host cap') Object.assign(next, { length: Math.ceil(resourceLimits().maxDocumentFontBytes / 3) * 4 + 4, chunked: true })
   if (mode === 'duplicate') next.index = 1
   if (mode === 'extra field') Object.assign(next, { key: 'c' })
-  const stream = { nodeCount: 0, rasterCount: 0, port: port1, text: { length: leading.length + 1 }, inlineFonts: [item, next] }
+  const length = mode === 'host cap' ? Math.max(leading.length + 1, next.start + next.length + 100) : leading.length + 1
+  const stream = { nodeCount: 0, rasterCount: 0, port: port1, text: { length }, inlineFonts: [item, next] }
   const credit = vi.spyOn(port1, 'postMessage')
   try {
     expect(() => receivePrepared(stream, { document: doc, validatedJson: '' }, vi.fn(), vi.fn())).toThrow(/分批/)
@@ -165,9 +171,75 @@ test('#8067 rejecting a later node cannot expose reconstructed fonts', async () 
   } finally { stream.port.close() }
 })
 
-test('#8066 preserve fonts outside the credited face range', () => {
-  for (const size of [320 * 1024, 16 * 1024 ** 2 + 4]) {
+test('#8066 small fonts stay direct and oversized fonts never request a whole-face packet', () => {
+  const threshold = 320 * 1024
+  const plan = (size: number) => {
     const face = { family: 'Control', data: 'A'.repeat(size) }
-    expect(planInlineFonts([prefix + face.data + '"'], { face }, 320 * 1024)).toBeUndefined()
+    return planInlineFonts([prefix + face.data + '"'], { face }, threshold)
   }
+  expect(plan(threshold)).toBeUndefined()
+  const limit = 16 * 1024 ** 2
+  expect(plan(limit)?.slots[0]).toEqual({ index: 0, start: prefix.length, length: limit })
+  expect(plan(limit + 4)?.slots[0]).toEqual({ index: 0, start: prefix.length, length: limit + 4, chunked: true })
 })
+
+test('#8067 a large embedded CJK font travels only once and in bounded credits', async () => {
+  const bytes = readFileSync(new FileURL('../public/fonts/NotoSansSC.ttf', import.meta.url))
+  const data = bytes.toString('base64')
+  expect(data.length).toBeGreaterThan(16 * 1024 ** 2)
+  const doc = scene()
+  doc.fonts = {
+    ...doc.fonts, explicit: { family: 'Noto Sans SC', data },
+    following: { family: 'After', data: 'C'.repeat(10 * 1024 ** 2) },
+  }
+  const json = JSON.stringify(doc)
+  const { header, stream } = send(doc, json)
+  try {
+    const start = json.indexOf(data)
+    const packets: number[] = []
+    stream.port.addEventListener('message', ({ data: message }: MessageEvent) => {
+      if (message.at >= start && message.at < start + data.length) packets.push(message.font?.length ?? 0)
+    })
+    const headerBytes = header.document.fonts.explicit.data.length
+    await new Promise<void>((ok, fail) => receivePrepared(stream, header, ok, fail))
+    expect(headerBytes).toBe(0)
+    expect(packets.length).toBe(Math.ceil(data.length / unit))
+    expect(Math.max(...packets)).toBe(unit)
+    expect(packets.reduce((a, b) => a + b, 0)).toBe(data.length)
+    expect(header.validatedJson === json).toBe(true)
+    expect(JSON.stringify(header.document) === json).toBe(true)
+    expect(Buffer.from(header.document.fonts.explicit.data, 'base64').equals(bytes)).toBe(true)
+  } finally { stream.port.close() }
+})
+
+test.each(['short', 'oversized', 'padding', 'alphabet', 'offset', 'tail', 'quote'])(
+  '#8067 reject a bad large font continuation before further credit (%s)', async mode => {
+    const doc = blank()
+    const size = 16 * 1024 ** 2 + 4
+    doc.fonts = { a: { family: 'CJK', data: 'A'.repeat(size - 4) + '/w==' } }
+    const { header, stream } = send(doc, JSON.stringify(doc) + leading)
+    const credit = vi.spyOn(stream.port, 'postMessage')
+    const done = vi.fn()
+    try {
+      const slot = stream.inlineFonts[0]
+      expect(slot.chunked).toBe(true)
+      const at = slot.start + (mode === 'tail' ? size - 4 : mode === 'quote' ? size : unit)
+      stream.port.addEventListener('message', ({ data }: MessageEvent) => {
+        if (data.at !== at) return
+        if (mode === 'short') data.font = data.font.slice(1)
+        if (mode === 'oversized') data.font += 'AAAA'
+        if (mode === 'padding') data.font = data.font.slice(0, -1) + '='
+        if (mode === 'alphabet') data.font = '!' + data.font.slice(1)
+        if (mode === 'offset') data.at--
+        if (mode === 'tail') data.font = 'A=A='
+        if (mode === 'quote') data.text[0] = 33
+      })
+      const error = await new Promise<unknown>(fail => receivePrepared(stream, header, done, fail))
+      expect(error).toBeInstanceOf(Error)
+      expect(credit).toHaveBeenLastCalledWith({ at })
+      expect(done).not.toHaveBeenCalled()
+      expect(header.document.fonts.a.data).toBe('')
+      expect(header.validatedJson).toBe('')
+    } finally { stream.port.close() }
+  },
+)
