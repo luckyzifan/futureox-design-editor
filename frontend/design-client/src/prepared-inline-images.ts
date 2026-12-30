@@ -1,15 +1,19 @@
 import { isEmbeddedRasterUri } from './embedded-raster'
+import { ROW_MEDIA_BYTES } from './document-text-transfer'
 import type { DesignDocument, DesignNode, Paint } from './model'
 
 type Field = 'fills' | 'strokes'
 export type InlineImage = { row: number; override?: number; field: Field; index: number; start: number; length: number }
 const prefix = '"image":"'
 const marker = prefix + 'data:image/'
+// Two images above half the row budget can never share a batch. On a
+// streamed wire keep those payloads only in the text, isolated from Unicode.
+const threshold = ROW_MEDIA_BYTES / 2
 
 // The full JSON already crosses the port in bounded blocks. For compact
 // spellings, send a paint's data only there, never a second time in a row.
 // Search forward only. Escaped or reordered values can keep the normal clone.
-export function planInlineImages(source: string[], nodes: DesignDocument['nodes'], ids: string[], threshold: number) {
+export function planInlineImages(source: string[], nodes: DesignDocument['nodes'], ids: string[]) {
   // All node paints are outside designSystem.rasterAssets, so they
   // occupy one retained fragment. Pick it only on an exact URI match.
   let fragment = 0, json = source[0]
@@ -38,9 +42,12 @@ export function planInlineImages(source: string[], nodes: DesignDocument['nodes'
         if (end < 0) { cursor = json.length; return }
         cursor = end + 1
         if (end - start !== image.length || !json.startsWith(image, start)) {
-          // An escaped or reordered override must not consume the next
-          // ordinary paint's span. Leave a large candidate for that row.
-          if (override !== undefined && end - start > threshold) { pending = { key, end }; return }
+          // An escaped medium image or reordered override must not consume
+          // a later large paint's span. Leave the candidate for that paint.
+          if (end - start > threshold && (override !== undefined || image.length <= ROW_MEDIA_BYTES)) {
+            pending = { key, end }
+            return
+          }
           continue
         }
         const last = slots.at(-1)
@@ -93,7 +100,7 @@ const invalid = () => new Error('文档准备分批图片无效')
 
 // Partition the decoded text as it arrives. Slicing a finished multi-byte
 // document would flatten it and retain the entire string behind each image.
-export function inlineImageReader(slots: InlineImage[], length: number, count: number, threshold: number, fragment: number) {
+export function inlineImageReader(slots: InlineImage[], length: number, count: number, fragment: number) {
   if (!Number.isSafeInteger(length) || !Array.isArray(slots) || !slots.length || slots.length > length / threshold) throw invalid()
   const lengths: number[] = []
   let end = 0

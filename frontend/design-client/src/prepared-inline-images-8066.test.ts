@@ -5,6 +5,7 @@ import { postPrepared, receivePrepared, SPECULATIVE_STAGE_CANVAS_MAX_BYTES } fro
 import { installTestGlobals } from './test-dom'
 
 const chunk = 320 * 1024
+const small = chunk / 2
 const prefix = 'data:image/png;base64,'
 const leading = ' '.repeat(SPECULATIVE_STAGE_CANVAS_MAX_BYTES)
 const image = (letter: string, size: number) => ({
@@ -14,7 +15,7 @@ const image = (letter: string, size: number) => ({
 function scene() {
   const document = blank('Sketch 🖌')
   const first = node('rectangle')
-  first.fills = [image('A', chunk), image('B', chunk + 1), image('C', 3 * chunk)]
+  first.fills = [image('A', small), image('B', chunk + 1), image('C', 3 * chunk)]
   first.strokes = [{ ...stroke(), paint: image('D', 2 * chunk) }]
   const second = node('rectangle')
   second.fills = [image('E', 4 * chunk)]
@@ -52,7 +53,7 @@ test('#8066 reuse exact inline fills and strokes from the streamed JSON before f
   })
   try {
     await new Promise<void>((resolve, reject) => receivePrepared(stream, header, resolve, reject))
-    expect(lengths).toEqual([chunk, 0, 0, 0, 0])
+    expect(lengths).toEqual([small, 0, 0, 0, 0])
     // A slice of a decoded block containing Chinese text can keep an
     // entire ASCII base64 image in two-byte storage in V8.
     for (const { start, length } of stream.inlineImages) {
@@ -64,6 +65,108 @@ test('#8066 reuse exact inline fills and strokes from the streamed JSON before f
     expect(JSON.stringify(document) === original).toBe(true)
     expect(immutableDocument(header.document.nodes[first.id].strokes[0].paint)).toBe(true)
     expect(immutableDocument(header.document.nodes[second.id].fills[0])).toBe(true)
+  } finally { stream.port.close() }
+})
+
+test('#8066 avoid cloning medium images again in the row stream without overpacking remaining media', async () => {
+  const document = blank('图像')
+  const sizes = [small + 1, 192 * 1024, 240 * 1024, chunk]
+  for (let i = 0; i < 160; i++) {
+    const layer = node('rectangle')
+    layer.name = '图片 ' + i
+    const medium = image('B', sizes[i % sizes.length])
+    medium.image = medium.image.slice(0, -4) + String(i).padStart(4, '0')
+    if (i % 2) layer.strokes = [{ ...stroke(), paint: medium }]
+    else layer.fills = [medium]
+    if (i < 6) layer.fills.push(image('A', small))
+    document.nodes[layer.id] = layer
+    document.pages[0].children.push(layer.id)
+  }
+  const original = JSON.stringify(document)
+  const { header, stream } = send(document, original)
+  const batches: number[] = []
+  let packets = 0
+  stream.port.addEventListener('message', ({ data }: MessageEvent) => {
+    packets++
+    if (!data.block) return
+    let bytes = 0
+    for (const row of Object.values<DesignDocument['nodes'][string]>(data.block)) {
+      for (const fill of row.fills) bytes += fill.image?.length ?? 0
+      for (const stroke of row.strokes) bytes += stroke.paint.image?.length ?? 0
+    }
+    batches.push(bytes)
+  })
+  try {
+    await new Promise<void>((resolve, reject) => receivePrepared(stream, header, resolve, reject))
+    expect(batches.reduce((sum, bytes) => sum + bytes, 0)).toBe(6 * small)
+    expect(Math.max(...batches)).toBeLessThanOrEqual(chunk)
+    expect(batches.length).toBeLessThan(16)
+    // A credit can also carry the following short gap. The first few
+    // gaps include ordinary, unslotted fills and must remain separate.
+    expect(packets).toBeLessThan(190)
+    expect(stream.inlineImages).toHaveLength(160)
+    expect(header.validatedJson === original).toBe(true)
+    expect(JSON.stringify(header.document) === original).toBe(true)
+    expect(JSON.stringify(document) === original).toBe(true)
+  } finally { stream.port.close() }
+})
+
+test('#8067 an escaped medium image does not consume later large paints', async () => {
+  const { document, first } = scene()
+  first.fills[0] = image('A', small + 1)
+  const original = JSON.stringify(document)
+  const json = leading + original.replace('image/png;base64,A', 'image\\/png;base64,A')
+  const { header, stream } = send(document, json)
+  try {
+    expect(stream.inlineImages).toHaveLength(4)
+    expect(stream.inlineImages[0].index).toBe(1)
+    await new Promise<void>((resolve, reject) => receivePrepared(stream, header, resolve, reject))
+    expect(header.validatedJson === json).toBe(true)
+    expect(JSON.stringify(header.document) === original).toBe(true)
+  } finally { stream.port.close() }
+})
+
+test('#8067 keep an unpaired surrogate in the gap after a medium image', async () => {
+  const { document, first } = scene()
+  first.fills[0] = Object.assign(image('A', small + 1), { extension: '\ud800' })
+  const original = JSON.stringify(document)
+  const json = leading + original.replace('\\ud800', '\ud800')
+  const { header, stream } = send(document, json)
+  const slot = stream.inlineImages[0]
+  let stringPacket = false
+  stream.port.addEventListener('message', ({ data }: MessageEvent) => {
+    if (data.at === slot.start) stringPacket = typeof data.text === 'string' && data.text.includes('\ud800')
+  })
+  try {
+    await new Promise<void>((resolve, reject) => receivePrepared(stream, header, resolve, reject))
+    expect(stringPacket).toBe(true)
+    expect(header.validatedJson === json).toBe(true)
+    expect(JSON.stringify(header.document) === original).toBe(true)
+  } finally { stream.port.close() }
+})
+
+test.each(['quote', 'image', 'utf8', 'short'])('#8067 a corrupt paired image packet rejects before granting credit (%s)', async mode => {
+  const { document, first } = scene()
+  first.fills[0] = image('A', small + 1)
+  const { header, stream } = send(document, leading + JSON.stringify(document))
+  const slot = stream.inlineImages[0]
+  const credit = vi.spyOn(stream.port, 'postMessage')
+  let paired = false
+  stream.port.addEventListener('message', ({ data }: MessageEvent) => {
+    if (data.at !== slot.start) return
+    paired = data.text.length > slot.length
+    if (mode === 'quote') data.text[slot.length] = 33
+    if (mode === 'image') data.text[slot.length - 1] = 33
+    if (mode === 'utf8') data.text[slot.length + 1] = 255
+    if (mode === 'short') data.text = data.text.slice(0, -1)
+  })
+  try {
+    const error = await new Promise<unknown>(resolve => receivePrepared(stream, header, () => resolve(undefined), resolve))
+    expect(paired).toBe(true)
+    expect(error).toBeInstanceOf(Error)
+    expect(credit).toHaveBeenLastCalledWith({ at: slot.start })
+    expect(header.document.nodes).toEqual({})
+    expect(header.validatedJson).toBe('')
   } finally { stream.port.close() }
 })
 
@@ -153,7 +256,7 @@ function overrideScene() {
   first.instance = {
     componentId: master.id, propertyValues: {},
     overrides: {
-      '2': { text: '保留', fills: [image('F', chunk)] },
+      '2': { text: '保留', fills: [image('F', small)] },
       '$root': { fills: [image('G', chunk + 12), image('H', chunk + 18)], strokes: [{ ...stroke(), paint: image('I', chunk + 24) }] },
       'child/icon': { strokes: [{ ...stroke(), paint: image('J', chunk + 30) }], metadata: { image: 'opaque' } },
     },
@@ -177,7 +280,7 @@ test('#8067 stream large instance override fills and strokes once alongside ordi
   })
   try {
     await new Promise<void>((resolve, reject) => receivePrepared(stream, header, resolve, reject))
-    expect(lengths).toEqual([chunk, 0, 0, 0, 0])
+    expect(lengths).toEqual([small, 0, 0, 0, 0])
     expect(header.validatedJson === json).toBe(true)
     expect(JSON.stringify(header.document) === original).toBe(true)
     expect(JSON.stringify(document) === original).toBe(true)

@@ -5,9 +5,18 @@ import { detachStandaloneBuffer } from './replace-root-document-id'
 // Below this many UTF-16 code units the existing direct clone can still
 // stage the canvas. Above it, allow one bounded block per receiver credit.
 export const DIRECT_DOCUMENT_TEXT_UNITS = 32 * 1024 * 1024
+export const ROW_MEDIA_BYTES = 320 * 1024
 export type DocumentText = { length: number; fragments?: number[] }
 const chunkUnits = 512 * 1024
 const invalid = () => new Error('文档准备分批文本无效')
+
+// A medium ASCII image and the small JSON gap following it can share
+// one credit. Both peers derive the boundary from the validated spans.
+// Never pair a continuation, a partial gap or a credited font.
+function pairedGap(index: number, offset: number, size: number, gap: number, untilFont: number) {
+  return index % 2 === 1 && !offset && size <= ROW_MEDIA_BYTES && gap <= 16 * 1024 &&
+    size + gap <= Math.min(chunkUnits, untilFont) ? gap : 0
+}
 
 // A wire with shared raster URIs omitted may have many tiny fragments.
 // Pack across boundaries without first joining a document-sized string.
@@ -25,7 +34,10 @@ export function sendDocumentText(
     }
     const font = fonts?.slots[nextFont]
     const face = font?.start === at
-    const limit = face ? font.length : Math.min(chunkUnits, (font?.start ?? Infinity) - at)
+    const untilFont = (font?.start ?? Infinity) - at
+    const limit = face ? font.length : Math.min(chunkUnits, untilFont)
+    const gap = isolated && index >= isolated.start && index < isolated.end
+      ? pairedGap(index - isolated.start, offset, parts[index].length, parts[index + 1]?.length, untilFont) : 0
     let text = ''
     while (index < parts.length && text.length < limit) {
       const part = parts[index]
@@ -45,11 +57,22 @@ export function sendDocumentText(
       // Send the already-validated, one-byte face instead of cloning all
       // fonts in the header or widening it with adjacent Unicode JSON.
       port.postMessage({ at, font: fonts.payloads[nextFont++] })
+    } else if (gap) {
+      const suffix = parts[index++]
+      if ((suffix as string & { isWellFormed?(): boolean }).isWellFormed?.()) {
+        // Encode separately: joining first widens the entire ASCII image.
+        const tail = encoder.encode(suffix)
+        const bytes = new Uint8Array(text.length + tail.length)
+        const { read, written } = encoder.encodeInto(text, bytes)
+        if (read !== text.length || written !== text.length) { port.postMessage(null); port.close(); return }
+        bytes.set(tail, text.length)
+        port.postMessage({ at, text: bytes }, [bytes.buffer])
+      } else port.postMessage({ at, text: text + suffix })
     } else if ((text as string & { isWellFormed?(): boolean }).isWellFormed?.()) {
       const bytes = encoder.encode(text)
       port.postMessage({ at, text: bytes }, [bytes.buffer])
     } else port.postMessage({ at, text })
-    at += text.length
+    at += text.length + gap
     if (index === parts.length) {
       port.onmessage = null
       complete()
@@ -105,9 +128,11 @@ export function receiveDocumentText(
       const remaining = local ? lengths[parts.length] - part.length : (at < start ? start : total) - at
       const font = fonts?.current()
       const face = font?.start === at
-      const expected = face ? font.length : Math.min(chunkUnits, remaining, (font?.start ?? Infinity) - at)
-      if (expected <= 0 || expected > remaining) throw invalid()
-      let text: string, bytes: number
+      const untilFont = (font?.start ?? Infinity) - at
+      const gap = local ? pairedGap(parts.length - local.fragment, part.length, remaining, lengths[parts.length + 1], untilFont) : 0
+      const expected = face ? font.length : Math.min(chunkUnits, remaining + gap, untilFont)
+      if (expected <= 0 || expected > remaining + gap) throw invalid()
+      let text: string, bytes: number, suffix = ''
       try {
         if (data?.at !== at || Object.keys(data).length !== 2) throw invalid()
         if (face) {
@@ -118,10 +143,16 @@ export function receiveDocumentText(
           bytes = block.byteLength
           if (!(block.buffer instanceof ArrayBuffer) || block.buffer.byteLength !== bytes ||
               bytes < expected || bytes > 3 * expected) throw invalid()
-          try { text = decoder.decode(block) } catch { throw invalid() }
-          if (text.length !== expected) throw invalid()
+          // Decode at the ASCII byte boundary so Unicode in the gap
+          // cannot widen the image string retained by the paint.
+          try {
+            text = decoder.decode(gap ? block.subarray(0, remaining) : block)
+            if (gap) suffix = decoder.decode(block.subarray(remaining))
+          } catch { throw invalid() }
+          if (text.length !== expected - gap || suffix.length !== gap) throw invalid()
         } else if (typeof block === 'string' && block.length === expected) {
-          text = block
+          text = gap ? block.slice(0, remaining) : block
+          if (gap) suffix = block.slice(remaining)
           bytes = utf8Bytes(block)
         } else throw invalid()
       } finally {
@@ -131,7 +162,8 @@ export function receiveDocumentText(
       }
       // A pair split across two string blocks costs four UTF-8 bytes,
       // while each isolated half was counted as a three-byte replacement.
-      const first = text.charCodeAt(0), last = text.charCodeAt(text.length - 1)
+      const ending = suffix || text
+      const first = text.charCodeAt(0), last = ending.charCodeAt(ending.length - 1)
       if (previousHigh && first >= 0xdc00 && first <= 0xdfff) bytes -= 2
       previousHigh = last >= 0xd800 && last <= 0xdbff
       minimumBytes += bytes - expected
@@ -148,7 +180,12 @@ export function receiveDocumentText(
         offset = end
         if (part.length === lengths[parts.length]) { parts.push(part); part = '' }
       }
-      at += text.length
+      if (gap && local) {
+        fonts?.read(suffix, false)
+        local.validateBlock(parts.length - local.fragment, 0, suffix)
+        parts.push(suffix)
+      }
+      at += expected
       if (at < total) port.postMessage({ at })
       else {
         port.onmessage = port.onmessageerror = null

@@ -1,6 +1,6 @@
 import { inlineFontReader, planInlineFonts, type InlineFont } from './prepared-inline-fonts'
 import { inlineImageReader, planInlineImages, reuseInlineImages, type InlineImage } from './prepared-inline-images'
-import { DIRECT_DOCUMENT_TEXT_UNITS, receiveDocumentText, sendDocumentText, type DocumentText } from './document-text-transfer'
+import { DIRECT_DOCUMENT_TEXT_UNITS, ROW_MEDIA_BYTES as targetBytes, receiveDocumentText, sendDocumentText, type DocumentText } from './document-text-transfer'
 import { documentCapacity, utf8Bytes } from './document-capacity'
 import { detachArrayBuffer, detachStandaloneBuffer } from './replace-root-document-id'
 import type { DesignDocument, DesignNode, Paint } from './model'
@@ -9,7 +9,6 @@ import { freezeTrustedJsonDocumentInTasks, immutableDocument } from './immutable
 import { isRasterReference } from './raster-assets'
 
 const maxRows = 1024
-const targetBytes = 320 * 1024
 const rasterEncoder = new TextEncoder()
 const rasterDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 // Remember at most the preceding transfer, never individual rows or paints.
@@ -75,13 +74,16 @@ function mediaBytes(row: DesignNode) {
   return total
 }
 
-// Keep each authored entry intact. One entry larger than the target always
+// Charge the actual wire entry after masking. A row still over the target
 // travels alone, even when all the other rows in a document are tiny.
-function batch<T>(table: Record<string, T>, ids: string[], start: number, limit: number, size: (entry: T) => number) {
+function batch<T>(
+  table: Record<string, T>, ids: string[], start: number, limit: number, size: (entry: T) => number,
+  masked?: ReadonlyMap<string, T>,
+) {
   const block: Record<string, T> = Object.create(null)
   let bytes = 0, end = start
   while (end < ids.length && end - start < limit) {
-    const id = ids[end], entry = table[id]
+    const id = ids[end], entry = masked?.get(id) ?? table[id]
     const cost = size(entry)
     if (end !== start && bytes + cost > targetBytes) break
     block[id] = entry
@@ -158,10 +160,7 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
         offset += count
       }
     } else {
-      const { block, count } = batch(nodes, ids, offset - rasterCount, rows, mediaBytes)
-      if (inlineRows) {
-        for (const id of Object.keys(block)) block[id] = inlineRows.get(id) ?? block[id]
-      }
+      const { block, count } = batch(nodes, ids, offset - rasterCount, rows, mediaBytes, inlineRows)
       port1.postMessage({ offset, block })
       offset += count
     }
@@ -183,7 +182,7 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
         header.document.fonts = fonts.fonts
         stream.inlineFonts = fonts.slots
       }
-      const inline = planInlineImages(source, nodes, ids, targetBytes)
+      const inline = planInlineImages(source, nodes, ids)
       inlineRows = inline?.rows
       if (inline) stream.inlineImages = inline.slots
       if (inline && wire) stream.inlineFragment = inline.isolated.start
@@ -251,7 +250,7 @@ export function receivePrepared(
       length = text.fragments[fragment]
       if (length > text.length) throw invalid()
     } else if (fragment !== undefined) throw invalid()
-    inline = inlineImageReader(stream.inlineImages, length, nodeCount, targetBytes, fragment ?? 0)
+    inline = inlineImageReader(stream.inlineImages, length, nodeCount, fragment ?? 0)
   } else if (stream.inlineFragment !== undefined) throw invalid()
   const fonts = stream.inlineFonts === undefined ? undefined : inlineFontReader(
     stream.inlineFonts, document.fonts, text, targetBytes, previousTable(lastFonts),
