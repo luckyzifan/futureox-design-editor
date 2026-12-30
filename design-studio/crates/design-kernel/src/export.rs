@@ -119,7 +119,7 @@ fn retained_sketch_png(doc: &crate::scene::Document) -> bool {
         == Some(true)
 }
 
-#[cfg(feature = "document-interop")]
+#[cfg(any(feature = "document-interop", target_arch = "wasm32", test))]
 pub(crate) fn retain_sketch_png(doc: &crate::scene::Document) -> bool {
     is_sketch_export_document(doc)
         || (retained_sketch_png(doc)
