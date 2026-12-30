@@ -1,5 +1,5 @@
 import { CpuStage, measureCpuStage } from '../cpu-stage-diagnostics'
-import { currentSketchStores, retainedSketchBytes } from '../retained-document-bytes'
+import { historyResourceCounter } from '../retained-document-bytes'
 import { currentPreparedDocumentJson } from '../prepared-document'
 import { commitPageLeaf } from './page-leaf-commit'
 import { commitRemovedSubtree } from './subtree-commit'
@@ -213,14 +213,14 @@ export function createGraphHistoryState(
     get frameBytes() { return frameBytes },
     // Inspect only strongly retained roots when parking, never materialize
     // undo rows. The active document is already charged by the caller.
-    additionalSketchHistoryBytes(stopAbove: number) {
-      let seen: Set<object> | undefined
+    additionalHistoryBytes(stopAbove: number) {
+      let count: ReturnType<typeof historyResourceCounter> | undefined
       let bytes = 0
       for (const stack of [undoSnaps, redoSnaps]) for (const entry of stack) {
-        const system = ('full' in entry ? entry.full : entry.root).designSystem
-        if (!system || system === current.designSystem) continue
-        seen ??= currentSketchStores(current.designSystem)
-        bytes += retainedSketchBytes(system, stopAbove - bytes, seen)
+        const root = 'full' in entry ? entry.full : entry.root
+        if (root.fonts === current.fonts && root.designSystem === current.designSystem) continue
+        count ??= historyResourceCounter(current)
+        bytes += count(root, stopAbove - bytes)
         if (bytes > stopAbove) return bytes
       }
       return bytes

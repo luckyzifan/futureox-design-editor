@@ -15,7 +15,7 @@ const estimatedBytesCache = new WeakMap<DesignDocument, number>()
 
 export interface TabHistoryCoreLike {
   free(): void
-  additionalSketchHistoryBytes?(stopAbove: number): number
+  additionalHistoryBytes?(stopAbove: number): number
 }
 
 export interface TabHistoryEntry<THistory, TCore extends TabHistoryCoreLike> {
@@ -54,7 +54,7 @@ export function parkTabHistory<THistory, TCore extends TabHistoryCoreLike>(
   const maxEntries = options?.maxEntries ?? TAB_HISTORY_MAX_ENTRIES
   const maxBytes = options?.maxBytes ?? TAB_HISTORY_MAX_BYTES
   let bytes = estimateTabHistoryBytes(previousDoc, maxBytes)
-  if (bytes <= maxBytes && maxEntries > 0) bytes += entry.core.additionalSketchHistoryBytes?.(maxBytes - bytes) ?? 0
+  if (bytes <= maxBytes && maxEntries > 0) bytes += entry.core.additionalHistoryBytes?.(maxBytes - bytes) ?? 0
   const existing = tabHistories.get(previousId)
   if (existing) {
     tabHistories.delete(previousId)

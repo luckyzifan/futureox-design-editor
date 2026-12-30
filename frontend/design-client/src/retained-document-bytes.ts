@@ -4,6 +4,47 @@ import type { DesignDocument, Paint } from './model'
 
 const HISTORY_BYTES_PER_NODE = 1500
 
+// A new table can keep most entries from the active document or an older
+// snapshot. Compare only versions of the same key, without hashing whole
+// data URIs or base64 faces. The caller shares one counter across both stacks.
+function additionalTableBytes<T>(active: Record<string, T> | undefined, payload: (entry: T) => string | undefined) {
+  const tables = new Set<object>()
+  const versions = new Map<string, string[]>()
+  return (table: Record<string, T> | undefined, stopAbove: number) => {
+    if (!table || table === active || tables.has(table)) return 0
+    tables.add(table)
+    let bytes = 0
+    for (const key in table) {
+      if (!Object.hasOwn(table, key)) continue
+      const data = payload(table[key])
+      if (typeof data !== 'string' || !data.length ||
+          (active && Object.hasOwn(active, key) && payload(active[key]) === data)) continue
+      const known = versions.get(key)
+      if (known?.includes(data)) continue
+      bytes += data.length
+      if (bytes > stopAbove) return bytes
+      if (known) known.push(data)
+      else versions.set(key, [data])
+    }
+    return bytes
+  }
+}
+
+export function historyResourceCounter(current: DesignDocument) {
+  const fonts = additionalTableBytes(current.fonts, face => face?.data)
+  const rasters = additionalTableBytes(current.designSystem?.rasterAssets, uri => uri)
+  let sketch: Set<object> | undefined
+  return (root: Pick<DesignDocument, 'fonts' | 'designSystem'>, stopAbove: number) => {
+    let bytes = fonts(root.fonts, stopAbove)
+    const system = root.designSystem
+    if (bytes > stopAbove || !system || system === current.designSystem) return bytes
+    bytes += rasters(system.rasterAssets, stopAbove - bytes)
+    if (bytes > stopAbove) return bytes
+    sketch ??= currentSketchStores(current.designSystem)
+    return bytes + retainedSketchBytes(system, stopAbove - bytes, sketch)
+  }
+}
+
 // Seed the history scan with the active stores, without reading their
 // contents again. A catalog edit can share arrays with an older version.
 export function currentSketchStores(system: DesignDocument['designSystem']) {
