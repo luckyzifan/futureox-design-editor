@@ -1,3 +1,4 @@
+import { planSketchImages, sketchImageReader, type SketchImages } from './prepared-sketch-images'
 import { inlineFontReader, planInlineFonts, type InlineFont } from './prepared-inline-fonts'
 import { inlineImageReader, planInlineImages, reuseInlineImages, type InlineImage } from './prepared-inline-images'
 import { DIRECT_DOCUMENT_TEXT_UNITS, ROW_MEDIA_BYTES as targetBytes, receiveDocumentText, sendDocumentText, type DocumentText } from './document-text-transfer'
@@ -28,6 +29,7 @@ type Stream = {
   nodeCount: number; rasterCount?: number; port: MessagePort
   wire?: WireParts
   text?: DocumentText
+  sketchImages?: SketchImages
   inlineFonts?: InlineFont[]
   inlineImages?: InlineImage[]
   inlineFragment?: number
@@ -177,6 +179,13 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
     if (wire && validatedJson.length - assetBytes <= DIRECT_DOCUMENT_TEXT_UNITS) stream.wire = wire
     else {
       const source = wire?.parts ?? [validatedJson]
+      const system = header.document.designSystem
+      const containers = system?.sketchContainers
+      const sketch = planSketchImages(source, containers?.sketchAssetImageBytes, targetBytes)
+      if (sketch && system && containers) {
+        header.document.designSystem = { ...system, sketchContainers: { ...containers, sketchAssetImageBytes: {} } }
+        stream.sketchImages = sketch
+      }
       const fonts = document.fonts && planInlineFonts(source, document.fonts, targetBytes)
       if (fonts) {
         header.document.fonts = fonts.fonts
@@ -252,6 +261,10 @@ export function receivePrepared(
     } else if (fragment !== undefined) throw invalid()
     inline = inlineImageReader(stream.inlineImages, length, nodeCount, fragment ?? 0)
   } else if (stream.inlineFragment !== undefined) throw invalid()
+  const containers = document.designSystem?.sketchContainers
+  const sketch = stream.sketchImages === undefined ? undefined : sketchImageReader(
+    stream.sketchImages, containers?.sketchAssetImageBytes, text, targetBytes,
+  )
   const fonts = stream.inlineFonts === undefined ? undefined : inlineFontReader(
     stream.inlineFonts, document.fonts, text, targetBytes, previousTable(lastFonts),
   )
@@ -283,6 +296,7 @@ export function receivePrepared(
       if (!document.designSystem) throw invalid()
       document.designSystem.rasterAssets = Object.setPrototypeOf(rasters, Object.prototype)
     }
+    if (sketch && containers) containers.sketchAssetImageBytes = sketch.finish()
     if (fonts) document.fonts = fonts.finish()
     if (wire || text) prepared.validatedJson = json
     document.nodes = Object.setPrototypeOf(nodes, Object.prototype)
@@ -413,7 +427,7 @@ export function receivePrepared(
         remainingRasterBytes = text.length - parts.reduce((sum, part) => sum + part.length, 0)
       }
       startRows()
-    }, fail, inline, fonts)
+    }, fail, inline, fonts, sketch?.read)
   } else startRows()
   return close
 }

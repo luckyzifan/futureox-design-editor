@@ -5,6 +5,12 @@ import {
   encode_png_rgba, export_sketch_json, import_sketch_document, import_sketch_document_with_options,
   import_sketch_json,
 } from './generated/design-kernel/design_kernel'
+import { hydrateDocumentValue } from './document-compact-json'
+import { prepareDocumentForEditing } from './kernel/picking'
+import { createImportedCopy } from './import-identity'
+import { prepareSketchLayers } from './sketch-import-ids'
+import { postPrepared, receivePrepared, SPECULATIVE_STAGE_CANVAS_MAX_BYTES } from './prepared-node-transfer'
+import { installTestGlobals } from './test-dom'
 
 function png(seed: number) {
   const rgba = new Uint8Array(192 * 160 * 4)
@@ -15,7 +21,7 @@ function png(seed: number) {
   return encode_png_rgba(192, 160, rgba)
 }
 
-function sketch(withImageStroke = true) {
+function sketch(withImageStroke = true, extraAssets = false) {
   const ref = (name: string) => ({ _class: 'MSJSONFileReference', _ref_class: 'MSImageData', _ref: 'images/' + name })
   const fill = { isEnabled: true, fillType: 4, image: ref('large.png'), patternFillType: 1 }
   const page = {
@@ -27,12 +33,15 @@ function sketch(withImageStroke = true) {
         borders: withImageStroke ? [{ ...fill, thickness: 2, position: 0, image: ref('border.png') }] : [] },
     }],
   }
-  const assets = { 'images/库.png': png(3), 'images/second.png': png(4) }
+  const assets = {
+    'images/库.png': png(3), 'images/second.png': png(4),
+    ...(extraAssets ? { 'images/third.png': png(5) } : {}),
+  }
   const bytes = zipSync({
     'meta.json': strToU8(JSON.stringify({ version: 143 })),
     'document.json': strToU8(JSON.stringify({
       _class: 'document', colorSpace: 1, pages: [{ _class: 'MSJSONFileReference', _ref: 'pages/p' }],
-      assets: { images: [ref('second.png'), ref('库.png')] },
+      assets: { images: [ref('second.png'), ref('库.png'), ...(extraAssets ? [ref('third.png')] : [])] },
     })),
     'pages/p.json': strToU8(JSON.stringify(page)),
     'images/large.png': png(1), 'images/border.png': png(2), ...assets,
@@ -88,4 +97,32 @@ test.each(['image', 'images/库.png'])('#8066 failure restoring %s rejects the w
     expect(() => import_sketch_document(bytes)).toThrow(/Sketch image could not be installed/)
   } finally { spy.mockRestore() }
   expect(import_sketch_document(bytes)).toEqual(JSON.parse(import_sketch_json(bytes)))
+})
+
+test('#8066 retained Sketch images travel only in the streamed wire and export unchanged', async () => {
+  const { bytes, assets } = sketch(false, true)
+  const imported = hydrateDocumentValue(import_sketch_document(bytes))
+  prepareSketchLayers(imported.document)
+  let source = ''
+  const document = prepareDocumentForEditing(createImportedCopy(imported.document), json => { source = json })
+  // Legal whitespace forces the streaming path with three real, individually small PNGs.
+  const validatedJson = ' '.repeat(SPECULATIVE_STAGE_CANVAS_MAX_BYTES - 9) + source
+  const postMessage = vi.fn()
+  installTestGlobals({ self: { postMessage } })
+  try { postPrepared({ document, validatedJson }, value => value) }
+  finally { vi.unstubAllGlobals() }
+  const [message, options] = postMessage.mock.calls[0]
+  const { header, stream } = structuredClone(message, options)
+  try {
+    const containers = header.document.designSystem.sketchContainers
+    expect(JSON.stringify(containers.sketchAssetImageBytes).length).toBe(2)
+    expect(Object.keys(document.designSystem!.sketchContainers!.sketchAssetImageBytes as object)).toHaveLength(3)
+    await new Promise<void>((ok, fail) => receivePrepared(stream, header, ok, fail))
+    expect(header.validatedJson === validatedJson).toBe(true)
+    expect(header.document).toEqual(document)
+    const archive = unzipSync(export_sketch_json(JSON.stringify(header.document)))
+    for (const [key, image] of Object.entries(assets)) {
+      expect(Buffer.from(archive[key]).equals(Buffer.from(image))).toBe(true)
+    }
+  } finally { stream.port.close() }
 })

@@ -86,6 +86,7 @@ export function receiveDocumentText(
   port: MessagePort, description: DocumentText, complete: (parts: string[]) => void, fail: (error: Error, overBudget?: true) => void,
   partition?: { fragment: number; lengths: number[]; validateBlock: (index: number, offset: number, text: string) => void },
   fonts?: ReturnType<typeof inlineFontReader>,
+  observe?: (offset: number, block: string) => void,
 ) {
   const limit = documentCapacity().documentBytes
   const { length, fragments } = description
@@ -173,6 +174,7 @@ export function receiveDocumentText(
         return
       }
       if (fonts) text = fonts.read(text, face)
+      observe?.(at, text)
       local?.validateBlock(parts.length - local.fragment, part.length, text)
       for (let offset = 0; offset < text.length;) {
         const end = Math.min(text.length, offset + lengths[parts.length] - part.length)
@@ -182,6 +184,7 @@ export function receiveDocumentText(
       }
       if (gap && local) {
         fonts?.read(suffix, false)
+        observe?.(at + text.length, suffix)
         local.validateBlock(parts.length - local.fragment, 0, suffix)
         parts.push(suffix)
       }
