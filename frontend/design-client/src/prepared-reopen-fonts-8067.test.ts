@@ -54,7 +54,8 @@ function heapSampler() {
 }
 
 const cases = [
-  { mode: 'single-block', size: units, names: ids },
+  { mode: 'short multi-face', size: 6 * 1024 ** 2, names: ids.slice(0, 3) },
+  { mode: 'long multi-face', size: units, names: ids },
   { mode: 'multi-block', size: 17 * 1024 ** 2 + 4, names: ['x', 'y'] },
 ]
 

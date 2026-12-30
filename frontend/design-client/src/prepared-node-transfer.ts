@@ -1,5 +1,5 @@
 import { planSketchImages, sketchImageReader, type SketchImages } from './prepared-sketch-images'
-import { inlineFontReader, MAX_SINGLE_FONT_UNITS, planInlineFonts, type InlineFont } from './prepared-inline-fonts'
+import { inlineFontReader, DIRECT_FONT_UNITS, planInlineFonts, type InlineFont } from './prepared-inline-fonts'
 import { inlineImageReader, planInlineImages, reuseInlineImages, type InlineImage } from './prepared-inline-images'
 import { DIRECT_DOCUMENT_TEXT_UNITS, DIRECT_IMAGE_UNITS, ROW_MEDIA_BYTES as targetBytes, receiveDocumentText, sendDocumentText, type DocumentText } from './document-text-transfer'
 import { documentCapacity, utf8Bytes } from './document-capacity'
@@ -116,11 +116,10 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
   const wire = omitRasters ? splitWire(validatedJson, assets, keys) : undefined
   const source = wire?.parts ?? [validatedJson]
   const residual = validatedJson.length - (wire ? assetBytes : 0)
-  // Even a short wire can contain an entire CJK face twice: once in
-  // the font table and once in the JSON. Plan before either clone path.
-  const fontThreshold = residual > DIRECT_DOCUMENT_TEXT_UNITS ? targetBytes : MAX_SINGLE_FONT_UNITS
-  const fonts = document.fonts && residual > fontThreshold
-    ? planInlineFonts(source, document.fonts, fontThreshold) : undefined
+  // Check the full catalogue before either the direct or compact reply
+  // can duplicate font payloads alongside the validated text.
+  const fonts = document.fonts && residual > DIRECT_FONT_UNITS
+    ? planInlineFonts(source, document.fonts, targetBytes, residual <= DIRECT_DOCUMENT_TEXT_UNITS) : undefined
   // The aggregate Sketch table can also dominate a short reply, even
   // after shared rasters have been removed from a much larger document.
   const containers = designSystem?.sketchContainers

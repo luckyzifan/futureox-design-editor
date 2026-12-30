@@ -306,3 +306,106 @@ test.each([false, true])('#8067 a short text stream without a large face is reje
     expect(credit).not.toHaveBeenCalled()
   } finally { port1.close(); port2.close() }
 })
+
+test.each(['direct', 'rows', 'elided', 'long'])('#8067 chunk a large catalogue of individually smaller faces (%s)', async mode => {
+  const doc = blank('字体目录')
+  const faces = ['notosanstc/NotoSansTC-Variable.ttf', 'notoserif/NotoSerif-Variable.ttf']
+    .map(path => readFileSync(new FileURL('../public/fonts/' + path, import.meta.url)).toString('base64'))
+  // Include a face that fits one credit between two multi-credit faces.
+  const values = [faces[0], 'A'.repeat(unit - 4) + 'AQ==', faces[1]]
+  doc.fonts = Object.fromEntries(values.map((data, i) => ['f' + i, { family: 'Face ' + i, data }]))
+  if (mode === 'rows' || mode === 'elided') {
+    const key = 'fd-raster:00000000-0000-4000-8000-000000000001'
+    const uri = 'data:image/png;base64,' + 'D'.repeat(mode === 'rows' ? unit : 32 * unit)
+    doc.designSystem = { ...emptySystem(), rasterAssets: { [key]: uri } }
+  }
+  const json = (mode === 'long' ? leading : '') + JSON.stringify(doc)
+  const reply = send(doc, json)
+  const { stream } = reply, header = reply.header ?? reply
+  try {
+    expect(Math.max(...values.map(value => value.length))).toBeLessThan(16 * 1024 ** 2)
+    expect(Object.values<{ data: string }>(header.document.fonts).map(face => face.data.length)).toEqual([0, 0, 0])
+    expect(header.validatedJson.length).toBe(0)
+    expect(stream.wire).toBeUndefined()
+    expect(!!stream.text.fragments).toBe(mode === 'elided')
+    const packets: number[] = []
+    stream.port.addEventListener('message', ({ data }: MessageEvent) => {
+      if (typeof data.font === 'string') packets.push(data.font.length)
+    })
+    await new Promise<void>((ok, fail) => receivePrepared(stream, header, ok, fail))
+    expect(Math.max(...packets)).toBe(unit)
+    expect(packets.reduce((n, size) => n + size, 0)).toBe(values.reduce((n, face) => n + face.length, 0))
+    expect(header.validatedJson === json).toBe(true)
+    expect(JSON.stringify(header.document) === JSON.stringify(doc)).toBe(true)
+    expect(doc.fonts!.f0.data === faces[0]).toBe(true)
+  } finally { stream?.port.close() }
+})
+
+test('only matching font spans count toward the direct catalogue limit', () => {
+  const doc = blank()
+  doc.fonts = {
+    a: { family: 'First', data: 'A'.repeat(16 * unit) },
+    b: { family: 'Second', data: 'B'.repeat(16 * unit) },
+  }
+  for (const escaped of [false, true]) {
+    if (escaped) doc.fonts.b.data += '/w=='
+    const json = JSON.stringify(doc).replace('/w==', '\\/w==')
+    const reply = send(doc, json)
+    try {
+      expect(reply.stream).toBeUndefined()
+      expect(reply.validatedJson === json).toBe(true)
+    } finally { reply.stream?.port.close() }
+  }
+})
+
+test('a sender cannot request a whole face from a chunked catalogue', () => {
+  const { port1, port2 } = new MessageChannel()
+  const document = blank()
+  document.fonts = { a: { family: 'One', data: '' }, b: { family: 'Two', data: '' } }
+  const inlineFonts = [
+    { index: 0, start: 120, length: 18 * unit, chunked: true as const },
+    { index: 1, start: 19 * unit, length: 16 * unit },
+  ]
+  const stream = { port: port1, nodeCount: 0, rasterCount: 0, text: { length: 36 * unit }, inlineFonts }
+  const credit = vi.spyOn(port1, 'postMessage')
+  try {
+    expect(() => receivePrepared(stream, { document, validatedJson: '' }, vi.fn(), vi.fn())).toThrow(/分批字体/)
+    expect(credit).not.toHaveBeenCalled()
+  } finally { port1.close(); port2.close() }
+})
+
+test('a corrupt continuation of the second face cannot publish the first face', async () => {
+  const doc = blank()
+  doc.fonts = { a: { family: 'One', data: 'A'.repeat(18 * unit) }, b: { family: 'Two', data: 'B'.repeat(16 * unit) } }
+  const { header, stream } = send(doc, JSON.stringify(doc))
+  const done = vi.fn()
+  try {
+    const at = stream.inlineFonts[1].start + unit
+    const credit = vi.spyOn(stream.port, 'postMessage')
+    stream.port.addEventListener('message', ({ data }: MessageEvent) => {
+      if (data.at === at) data.font = '!' + data.font.slice(1)
+    })
+    const error = await new Promise<Error>(fail => receivePrepared(stream, header, done, fail))
+    expect(error.message).toMatch(/分批字体/)
+    expect(credit).toHaveBeenLastCalledWith({ at })
+    expect(done).not.toHaveBeenCalled()
+    expect(header.document.fonts.a.data).toBe('')
+    expect(header.validatedJson).toBe('')
+  } finally { stream.port.close() }
+})
+
+test('an escaped medium face cannot swallow a later oversized face in a short wire', async () => {
+  const doc = blank()
+  doc.fonts = {
+    a: { family: 'First', data: 'A'.repeat(unit - 4) + '/w==' },
+    b: { family: 'Second', data: 'B'.repeat(33 * unit) },
+  }
+  const json = JSON.stringify(doc).replace('/w==', '\\/w==')
+  const { header, stream } = send(doc, json)
+  try {
+    expect(stream.inlineFonts.map((face: { index: number }) => face.index)).toEqual([1])
+    await new Promise<void>((ok, fail) => receivePrepared(stream, header, ok, fail))
+    expect(header.validatedJson === json).toBe(true)
+    expect(JSON.stringify(header.document) === JSON.stringify(doc)).toBe(true)
+  } finally { stream.port.close() }
+})
