@@ -86,7 +86,7 @@ export function receiveDocumentText(
   port: MessagePort, description: DocumentText, complete: (parts: string[]) => void, fail: (error: Error, overBudget?: true) => void,
   partition?: { fragment: number; lengths: number[]; validateBlock: (index: number, offset: number, text: string) => void },
   fonts?: ReturnType<typeof inlineFontReader>,
-  observe?: (offset: number, block: string) => void,
+  append?: (offset: number, block: string, part: string) => string,
 ) {
   const limit = documentCapacity().documentBytes
   const { length, fragments } = description
@@ -174,19 +174,24 @@ export function receiveDocumentText(
         return
       }
       if (fonts) text = fonts.read(text, face)
-      observe?.(at, text)
       local?.validateBlock(parts.length - local.fragment, part.length, text)
       for (let offset = 0; offset < text.length;) {
         const end = Math.min(text.length, offset + lengths[parts.length] - part.length)
-        part += text.slice(offset, end)
+        const piece = text.slice(offset, end)
+        if (append) {
+          const length = part.length + piece.length
+          part = append(at + offset, piece, part)
+          if (part.length !== length) throw invalid()
+        } else part += piece
         offset = end
         if (part.length === lengths[parts.length]) { parts.push(part); part = '' }
       }
       if (gap && local) {
         fonts?.read(suffix, false)
-        observe?.(at + text.length, suffix)
         local.validateBlock(parts.length - local.fragment, 0, suffix)
-        parts.push(suffix)
+        const tail = append ? append(at + text.length, suffix, '') : suffix
+        if (tail.length !== suffix.length) throw invalid()
+        parts.push(tail)
       }
       at += expected
       if (at < total) port.postMessage({ at })

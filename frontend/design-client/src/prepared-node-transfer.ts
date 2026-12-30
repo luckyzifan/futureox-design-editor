@@ -14,6 +14,7 @@ const rasterEncoder = new TextEncoder()
 const rasterDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 // Remember at most the preceding transfer, never individual rows or paints.
 // A reader must not keep old tables alive or inspect mutable caller data.
+let lastSketchImages: WeakRef<Record<string, string>> | undefined
 let lastRasters: WeakRef<Record<string, string>> | undefined
 let lastRows: WeakRef<DesignDocument['nodes']> | undefined
 let lastFonts: WeakRef<NonNullable<DesignDocument['fonts']>> | undefined
@@ -263,7 +264,7 @@ export function receivePrepared(
   } else if (stream.inlineFragment !== undefined) throw invalid()
   const containers = document.designSystem?.sketchContainers
   const sketch = stream.sketchImages === undefined ? undefined : sketchImageReader(
-    stream.sketchImages, containers?.sketchAssetImageBytes, text, targetBytes,
+    stream.sketchImages, containers?.sketchAssetImageBytes, text, targetBytes, previousTable(lastSketchImages),
   )
   const fonts = stream.inlineFonts === undefined ? undefined : inlineFontReader(
     stream.inlineFonts, document.fonts, text, targetBytes, previousTable(lastFonts),
@@ -296,10 +297,12 @@ export function receivePrepared(
       if (!document.designSystem) throw invalid()
       document.designSystem.rasterAssets = Object.setPrototypeOf(rasters, Object.prototype)
     }
-    if (sketch && containers) containers.sketchAssetImageBytes = sketch.finish()
+    const members = sketch?.finish()
+    if (members && containers) containers.sketchAssetImageBytes = members
     if (fonts) document.fonts = fonts.finish()
     if (wire || text) prepared.validatedJson = json
     document.nodes = Object.setPrototypeOf(nodes, Object.prototype)
+    lastSketchImages = members && new WeakRef(members)
     lastRasters = rasterCount ? new WeakRef(rasters) : undefined
     lastRows = nodeCount ? new WeakRef(nodes) : undefined
     lastFonts = fonts && document.fonts ? new WeakRef(document.fonts) : undefined

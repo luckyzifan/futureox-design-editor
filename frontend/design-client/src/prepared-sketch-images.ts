@@ -3,6 +3,9 @@ import type { DocumentText } from './document-text-transfer'
 // Sketch keeps original archive members independently of paints. The whole
 // compact table lies in one fragment, even when shared rasters are elided.
 export type SketchImages = { fragment: number; start: number; lengths: Record<string, number> }
+// startsWith may flatten the old string. Never flatten an unbounded
+// archive member for a speculative comparison on the UI thread.
+const maxReuseUnits = 8 * 1024 * 1024
 const marker = '"sketchAssetImageBytes":{'
 const invalid = () => new Error('文档准备分批 Sketch 图片无效')
 const table = (value: unknown): value is Record<string, unknown> =>
@@ -52,6 +55,7 @@ export function planSketchImages(source: string[], images: unknown, threshold: n
 // slices of individual decoded blocks, never a slice of a flattened document.
 export function sketchImageReader(
   plan: SketchImages, placeholder: unknown, text: DocumentText | undefined, threshold: number,
+  prior?: WeakRef<Record<string, string>>,
 ) {
   if (!text || !plan || Object.keys(plan).length !== 3 || !table(placeholder) || Object.keys(placeholder).length ||
       !table(plan.lengths) || !Number.isSafeInteger(plan.fragment) || plan.fragment < 0 ||
@@ -72,15 +76,22 @@ export function sketchImageReader(
   let at = plan.start
   for (let i = 0; i < plan.fragment; i++) at += sizes[i]
   let index = 0, head = prefix(keys[0], true), value = '', padding = false
+  let before = '', candidate: string | undefined
+  const encoder = new TextEncoder(), decoder = new TextDecoder()
   return {
-    read(offset: number, block: string) {
+    read(offset: number, block: string, part = '') {
+      if ((!head && index === keys.length) || at >= offset + block.length) return part + block
+      if (at < offset) throw invalid()
+      part += block.slice(0, at - offset)
+      let wide: boolean | undefined
       while (head || index < keys.length) {
         const from = at - offset
-        if (from >= block.length) return
-        if (from < 0) throw invalid()
+        if (from === block.length) return part
         if (head) {
           const count = Math.min(head.length, block.length - from)
-          if (!block.startsWith(head.slice(0, count), from)) throw invalid()
+          const matched = head.slice(0, count)
+          if (!block.startsWith(matched, from)) throw invalid()
+          part += matched
           head = head.slice(count)
           at += count
           continue
@@ -89,15 +100,31 @@ export function sketchImageReader(
         const piece = block.slice(from, from + remaining)
         if (!base64(piece, remaining) || (padding && piece !== '=')) throw invalid()
         padding = piece.endsWith('=')
+        // Rebuild only the current member, keeping its prefix separate.
+        // Both the model and the wire must own the same verified string.
+        if (!value.length) {
+          before = part
+          const table = remaining <= maxReuseUnits ? prior?.deref() : undefined
+          const priorValue = table && Object.hasOwn(table, key) ? table[key] : undefined
+          if (priorValue?.length === remaining) candidate = priorValue
+        }
+        if (candidate && !candidate.startsWith(piece, value.length)) candidate = undefined
         at += piece.length
-        value += piece
+        // A sliced base64 prefix sharing a block with a Unicode name can
+        // widen the whole member when V8 flattens it on reopen. Isolate
+        // only those boundary slices, after validating their ASCII bytes.
+        value += piece.length < plan.lengths[key] && piece.length !== block.length && (wide ??= /[^\x00-\xff]/.test(block))
+          ? decoder.decode(encoder.encode(piece)) : piece
         if (piece.length === remaining) {
-          images[key] = value
-          value = ''
+          images[key] = candidate ?? value
+          part = before + images[key]
+          before = value = ''
+          candidate = undefined
           padding = false
           head = ++index < keys.length ? prefix(keys[index], false) : '"}'
-        }
+        } else part = before + value
       }
+      return part + block.slice(at - offset)
     },
     finish() {
       if (head || index !== keys.length) throw invalid()
