@@ -26,9 +26,8 @@ fn pixel(img: &image::RgbaImage, x: u32, y: u32) -> [u8; 4] {
     img.get_pixel(x, y).0
 }
 
-#[test]
-fn fig_document_region_png_uses_coherent_figma_sampling_for_outside_stroked_status_dots() {
-    let doc = json!({
+fn status_dots() -> serde_json::Value {
+    json!({
         "schemaVersion": 7,
         "id": "doc-status-dots",
         "name": "Header Dots",
@@ -112,8 +111,45 @@ fn fig_document_region_png_uses_coherent_figma_sampling_for_outside_stroked_stat
                 }]
             }
         }
-    });
+    })
+}
 
+#[test]
+fn sketch_fig_reopen_keeps_analytic_png_without_reclassifying_other_fig_files() {
+    use futureox_design_kernel::{fig, scene::Document};
+
+    let mut source = status_dots();
+    source["designSystem"]["sketchContainers"] = json!({"currentPageIndex": 0});
+    let mut doc: Document = serde_json::from_value(source).unwrap();
+    let png = |doc: &Document, raster_profile| {
+        let mut engine = Engine::new();
+        engine.load_document(&serde_json::to_string(doc).unwrap()).unwrap();
+        engine.render_region_png(&RegionRequest {
+            page_id: doc.pages[0].id.clone(),
+            bounds: ExportBounds { x: 100., y: 50., width: 32., height: 24. },
+            scale: 1.,
+            node_ids: None,
+            raster_profile,
+            color_output: None,
+        }).unwrap()
+    };
+    let archive = fig::export_fig(&doc).unwrap();
+    let before = png(&doc, None);
+    for reopened in [
+        fig::import_fig_native(&archive).unwrap(),
+        fig::import_fig_native_pooled(&archive).unwrap().0,
+    ] {
+        assert!(png(&reopened, None) == before);
+        assert!(png(&reopened, Some(RasterProfile::Figma)) != before);
+    }
+    doc.raster_profile = Some(RasterProfile::Figma);
+    let ordinary = fig::import_fig_native(&fig::export_fig(&doc).unwrap()).unwrap();
+    assert!(png(&ordinary, None) == png(&ordinary, Some(RasterProfile::Figma)));
+}
+
+#[test]
+fn fig_document_region_png_uses_coherent_figma_sampling_for_outside_stroked_status_dots() {
+    let doc = status_dots();
     let mut engine = Engine::new();
     engine.load_document(&doc.to_string()).unwrap();
 

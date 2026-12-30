@@ -543,7 +543,7 @@ impl FigExporter<'_> {
         // re-deriving a Figma pixel line box from the same numbers.
         let local_baseline = style.line_box_baseline.is_empty()
             && !style.line_height_auto
-            && style.vertical_align == "bottom";
+            && (style.vertical_align == "bottom" || self.retention.sketch_analytic_png);
         let retained_baseline = if local_baseline {
             Some("futureox-default")
         } else if matches!(
@@ -805,10 +805,12 @@ impl FigExporter<'_> {
                         None => {}
                     }
                     self.retain_paragraph(node_key.as_deref(), n, ri, paragraph, run.line_height);
-                    if paragraph.spacing != 0. {
+                    // An omitted metric inherits the layer value. Keep an explicit
+                    // zero when a paragraph resets a nonzero layer default.
+                    if paragraph.spacing != 0. || style.paragraph_spacing != 0. {
                         entry.insert("paragraphSpacing".into(), json!(paragraph.spacing));
                     }
-                    if paragraph.indent != 0. {
+                    if paragraph.indent != 0. || style.paragraph_indent != 0. {
                         entry.insert("paragraphIndent".into(), json!(paragraph.indent));
                     }
                     // Written only when the paragraph differs from the layer

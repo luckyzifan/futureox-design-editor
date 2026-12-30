@@ -58,9 +58,9 @@ const APP_ICON: &[u8] = include_bytes!(
 );
 
 pub(super) fn archive_fig(
-    files: FigFiles,
+    mut files: FigFiles,
     thumbnail: Option<&PageThumbnail>,
-) -> Result<Vec<u8>, Error> {
+) -> Result<super::FigArchiveReport, Error> {
     let thumbnail_bytes = thumbnail.map_or(APP_ICON, |preview| preview.png.as_slice());
     let (thumbnail_width, thumbnail_height) =
         thumbnail.map_or((32, 32), |preview| (preview.width, preview.height));
@@ -160,6 +160,26 @@ pub(super) fn archive_fig(
         meta_bytes = serde_json::to_vec(&meta).map_err(|e| Error::Io(e.to_string()))?;
     }
 
+    if files.retention.sketch_analytic_png {
+        // Keep the bounded readers' existing metadata intact at the size limit.
+        let with_sampling = if meta_bytes.len() <= 64 * 1024 {
+            meta["futureox_sketch_analytic_png"] = json!(true);
+            Some(serde_json::to_vec(&meta).map_err(|e| Error::Io(e.to_string()))?)
+        } else {
+            None
+        };
+        if let Some(bytes) = with_sampling.filter(|bytes| bytes.len() <= 64 * 1024) {
+            meta_bytes = bytes;
+        } else {
+            let note = "sketch-png-sampling-retention-truncated";
+            super::insert_fidelity_note(&mut files.fidelity_notes, note);
+            super::attribution::insert_affected(
+                &mut files.fidelity_affected,
+                super::attribution::AffectedNote::document(note, "rasterProfile"),
+            );
+        }
+    }
+
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let opts = zip::write::SimpleFileOptions::default();
     zip.start_file("meta.json", opts)
@@ -179,8 +199,9 @@ pub(super) fn archive_fig(
             .map_err(|e| Error::Io(e.to_string()))?;
         std::io::Write::write_all(&mut zip, img_bytes).map_err(|e| Error::Io(e.to_string()))?;
     }
-    Ok(zip
+    let bytes = zip
         .finish()
         .map_err(|e| Error::Io(e.to_string()))?
-        .into_inner())
+        .into_inner();
+    Ok((bytes, files.omitted_preset_formats, files.fidelity_notes, files.fidelity_affected))
 }

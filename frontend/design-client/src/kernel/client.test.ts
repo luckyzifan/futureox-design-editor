@@ -1,3 +1,4 @@
+import { emptySystem } from '../design-system'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { KernelClient, backendPreference } from './client'
 import { blank, type DesignNode } from '../model'
@@ -673,5 +674,25 @@ test('#7755 invalid reset policy cannot bypass the worker reset circuit breaker'
       await expect(pending).rejects.toThrow()
     }
     expect(client.fatalError).toMatchObject({code:'KERNEL_RESET_LOOP'})
+  } finally { client.dispose() }
+})
+
+test.each([
+  [true, undefined, 'analytic'],
+  [true, 'figma', 'figma'],
+  [undefined, undefined, 'figma'],
+  ['true', undefined, 'figma'],
+] as const)('page PNG sampling with retained Sketch flag %s and override %s', async (flag, rasterProfile, expected) => {
+  const client = new KernelClient(), worker = WorkerStub.instances[0], doc = blank()
+  doc.designSystem = { ...emptySystem(), sketchContainers: { figDocument: { source: 'figma', sketchAnalyticPng: flag } } }
+  try {
+    const job = client.render(doc, {
+      pageId: doc.pages[0].id, width: 40, height: 40, view: { x: 0, y: 0, zoom: 2 },
+      grid: false, transparent: true, rasterProfile,
+      exportRegion: { bounds: { x: 0, y: 0, width: 20, height: 20 }, scale: 2 },
+    }, true, 'cpu')
+    worker.reply(0)
+    await job
+    expect(worker.messages[0]).toMatchObject({ options: { rasterProfile: expected } })
   } finally { client.dispose() }
 })

@@ -58,6 +58,7 @@ struct RetainedNodeProperties {
 
 #[derive(Default)]
 pub(crate) struct FigRetention {
+    sketch_analytic_png: bool,
     pub line_box_baselines: BTreeMap<String, String>,
     pub text_weights: BTreeMap<String, Vec<Option<f32>>>,
     pub paragraph_fixed: BTreeMap<String, Vec<(usize, f64, f64, Option<f64>)>>,
@@ -1497,6 +1498,7 @@ fn parse_animations(meta: &Value) -> Vec<crate::animation::Clip> {
 
 pub(crate) fn parse_fig_retention(meta: &Value) -> FigRetention {
     FigRetention {
+        sketch_analytic_png: meta["futureox_sketch_analytic_png"].as_bool() == Some(true),
         line_box_baselines: retained_line_box_baselines(meta),
         text_weights: parse_text_weights(meta),
         paragraph_fixed: parse_paragraphs(meta),
@@ -1516,6 +1518,13 @@ fn node_id(key: &str) -> Option<String> {
 }
 
 pub(crate) fn apply_fig_retention(doc: &mut Document, retention: FigRetention) {
+    if retention.sketch_analytic_png
+        && let Some(receipt) = doc.design_system.as_mut()
+            .and_then(|system| system.sketch_containers.get_mut("figDocument"))
+            .and_then(Value::as_object_mut)
+    {
+        receipt.insert(crate::export::SKETCH_ANALYTIC_PNG_KEY.into(), Value::Bool(true));
+    }
     apply_variable_collections(doc, &retention.variable_collections);
     for (key, baseline) in &retention.line_box_baselines {
         if let Some(node) = node_id(key).and_then(|id| doc.nodes.get_mut(&id))

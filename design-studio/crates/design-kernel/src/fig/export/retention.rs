@@ -11,6 +11,7 @@ const MAX_RETAINED_ANIMATIONS_BYTES: usize = 56 * 1024;
 
 #[derive(Default)]
 pub(super) struct ExportRetention {
+    pub sketch_analytic_png: bool,
     pub text_weights: BTreeMap<String, Vec<Option<f32>>>,
     pub local_auto_line_heights: BTreeMap<String, f64>,
     pub text_paragraph_fixed: BTreeMap<String, (f64, f64, Option<f64>)>,

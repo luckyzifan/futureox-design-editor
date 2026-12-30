@@ -4,6 +4,7 @@ import { hasControlCharacters } from './shared/text'
 /** Inert Figma file receipt. It round-trips through save/open and does not execute variables. */
 export type FigDocumentReceipt = {
   source: 'figma'
+  sketchAnalyticPng?: true
   documentId?: string
   colorProfile?: string
   internalPages?: string[]

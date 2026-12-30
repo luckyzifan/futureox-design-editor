@@ -105,6 +105,28 @@ pub fn region_plan(bounds: ExportBounds, scale: f64) -> Result<RegionPlan, Strin
     })
 }
 
+pub(crate) const SKETCH_ANALYTIC_PNG_KEY: &str = "sketchAnalyticPng";
+
+// Importing a FIG adds a Figma receipt even when its source was a Sketch
+// document. In that case preserve the original automatic PNG sampling only.
+// Explicit profiles, color management and selection clipping stay independent.
+fn retained_sketch_png(doc: &crate::scene::Document) -> bool {
+    doc.design_system
+        .as_ref()
+        .and_then(|system| system.sketch_containers.get("figDocument"))
+        .and_then(|receipt| receipt.get(SKETCH_ANALYTIC_PNG_KEY))
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+}
+
+#[cfg(feature = "document-interop")]
+pub(crate) fn retain_sketch_png(doc: &crate::scene::Document) -> bool {
+    is_sketch_export_document(doc)
+        || (retained_sketch_png(doc)
+            && doc.color_management.is_none()
+            && doc.raster_profile.unwrap_or(RasterProfile::Analytic) == RasterProfile::Analytic)
+}
+
 fn is_figma_export_document(doc: &crate::scene::Document, request: &RegionRequest) -> bool {
     let is_fig = doc
         .design_system
@@ -113,7 +135,7 @@ fn is_figma_export_document(doc: &crate::scene::Document, request: &RegionReques
         .and_then(|v| v.get("source"))
         .and_then(serde_json::Value::as_str)
         == Some("figma");
-    if !is_fig {
+    if !is_fig || retained_sketch_png(doc) {
         return false;
     }
     let metadata = doc

@@ -65,11 +65,12 @@ function figmaExportPngProfile(
     options.exportRegion.bitDepth === 16 ||
     options.rasterProfile ||
     document.colorManagement ||
-    (document.rasterProfile && document.rasterProfile !== 'analytic') ||
-    figReceipt(document)?.source !== 'figma'
+    (document.rasterProfile && document.rasterProfile !== 'analytic')
   ) {
     return undefined
   }
+  const receipt = figReceipt(document)
+  if (receipt?.source !== 'figma' || receipt.sketchAnalyticPng === true) return undefined
   const scale = options.exportRegion.scale
   if (
     !(scale <= 64) ||

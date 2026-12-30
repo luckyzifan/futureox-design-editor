@@ -4192,7 +4192,7 @@ mod page_scope;
 
 /// Encode an authored Futureox [`Document`] into a native `.fig` ZIP archive.
 pub fn export_fig(doc: &Document) -> Result<Vec<u8>, Error> {
-    archive_fig(encode_canvas(doc)?, None)
+    archive_fig(encode_canvas(doc)?, None).map(|report| report.0)
 }
 
 pub(crate) fn export_fig_owned(
@@ -4204,33 +4204,24 @@ pub(crate) fn export_fig_owned(
         .map(|(bytes, omitted, notes, _)| (bytes, omitted, notes))
 }
 
+type FigArchiveReport = (
+    Vec<u8>,
+    BTreeSet<String>,
+    BTreeSet<String>,
+    BTreeSet<attribution::AffectedNote>,
+);
+
 fn finish_fig_owned(
     scoped: Document,
     preview_font: Option<&[u8]>,
     needs_validation: bool,
-) -> Result<
-    (
-        Vec<u8>,
-        BTreeSet<String>,
-        BTreeSet<String>,
-        BTreeSet<attribution::AffectedNote>,
-    ),
-    Error,
-> {
+) -> Result<FigArchiveReport, Error> {
     // Finish all authoritative fields and image bytes before handing the
     // disposable, scoped document to the navigation renderer.
-    let mut data = encode_canvas_checked(&scoped, needs_validation)?;
+    let data = encode_canvas_checked(&scoped, needs_validation)?;
     export_checkpoint()?;
-    let omitted_preset_formats = std::mem::take(&mut data.omitted_preset_formats);
-    let fidelity_notes = std::mem::take(&mut data.fidelity_notes);
-    let fidelity_affected = std::mem::take(&mut data.fidelity_affected);
     let thumbnail = preview_font.and_then(|font| page_thumbnail(scoped, font));
-    Ok((
-        archive_fig(data, thumbnail.as_ref())?,
-        omitted_preset_formats,
-        fidelity_notes,
-        fidelity_affected,
-    ))
+    archive_fig(data, thumbnail.as_ref())
 }
 
 mod override_path;
