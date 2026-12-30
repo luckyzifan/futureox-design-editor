@@ -349,13 +349,19 @@ export function receivePrepared(
       const keys = Object.keys(block)
       if (!keys.length || keys.length > maxRows || offset + keys.length > (images ? rasterCount : total)) throw invalid()
       if (images) {
+        // Single-block images arrive as independent strings on every reopen.
+        // Keep validation and accounting on the incoming bytes. Only an exact
+        // match from the preceding immutable table may supply the storage.
+        const table = chunked ? undefined : previous?.deref()
         let blockBytes = 0
         for (const key of keys) {
-          const uri = block[key]
-          if (Object.hasOwn(rasters, key) || !isRasterReference(key) || typeof uri !== 'string') throw invalid()
-          blockBytes += uri.length
-          remainingRasterBytes -= uri.length
-          if (remainingRasterBytes < 0 || (!chunked && (blockBytes > targetBytes || !isEmbeddedRasterUri(uri)))) throw invalid()
+          const incoming = block[key]
+          if (Object.hasOwn(rasters, key) || !isRasterReference(key) || typeof incoming !== 'string') throw invalid()
+          blockBytes += incoming.length
+          remainingRasterBytes -= incoming.length
+          if (remainingRasterBytes < 0 || (!chunked && (blockBytes > targetBytes || !isEmbeddedRasterUri(incoming)))) throw invalid()
+          const candidate = table && Object.hasOwn(table, key) ? table[key] : undefined
+          const uri = candidate === incoming ? candidate : incoming
           if (wire) {
             const next = wire.parts[offset + 1]
             if (!wire.parts[offset].endsWith('"' + key + '":"') || typeof next !== 'string' || next[0] !== '"' ||

@@ -336,11 +336,14 @@ test('#8067 an invalid middle slice rejects without waiting for the rest of a la
   } finally { close(); port2.close() }
 })
 
-test.each(['same', 'first', 'middle', 'last', 'longer', 'shorter', 'different key', 'mutable'])(
-  '#8067 a reopened raster is always the exact incoming image (%s)', async mode => {
+const reopenModes = ['same', 'first', 'middle', 'last', 'longer', 'shorter', 'different key', 'mutable', 'invalid']
+test.each(reopenModes.flatMap(mode => [180 * 1024, 3 * limit].map(size => ({ mode, size }))))(
+  '#8067 a reopened raster is always the exact incoming image ($mode, $size bytes)', async ({ mode, size }) => {
+    // Cross the direct-clone limit even when both images fit individual blocks.
+    const stable = uri(180 * 1024, 'C')
     async function transfer(id: string, value: string) {
       const source = rows(0)
-      source.designSystem = { ...emptySystem(), rasterAssets: { [id]: value } }
+      source.designSystem = { ...emptySystem(), rasterAssets: { [id]: value, [key(3)]: stable } }
       const { header, stream } = send(source)
       try {
         await new Promise<void>((resolve, reject) => receivePrepared(stream, header.prepared, resolve, reject))
@@ -348,7 +351,7 @@ test.each(['same', 'first', 'middle', 'last', 'longer', 'shorter', 'different ke
         return header.prepared.document.designSystem.rasterAssets as Record<string, string>
       } finally { stream.port.close() }
     }
-    const original = uri(3 * limit)
+    const original = uri(size)
     const table = await transfer(key(1), original)
     if (mode === 'mutable') {
       Object.defineProperty(table, key(1), { get() { throw Error('unexpected read') } })
@@ -356,13 +359,19 @@ test.each(['same', 'first', 'middle', 'last', 'longer', 'shorter', 'different ke
       await freezeTrustedJsonDocumentInTasks(table, () => true)
       expect(immutableDocument(table)).toBe(true)
     }
+    if (mode === 'invalid') {
+      await expect(transfer(key(1), original.slice(0, -1) + '!')).rejects.toThrow('文档准备分批响应无效')
+      expect(table[key(1)] === original).toBe(true)
+      return
+    }
     const id = mode === 'different key' ? key(2) : key(1)
-    const at = mode === 'first' ? 64 : mode === 'middle' ? limit : original.length - 1
+    const at = mode === 'first' ? 64 : mode === 'middle' ? Math.min(limit, size / 2) : original.length - 1
     const value = mode === 'longer' ? original + 'AAAA' : mode === 'shorter' ? original.slice(0, -4)
-      : ['same', 'mutable'].includes(mode) ? original : original.slice(0, at) + 'B' + original.slice(at + 1)
+      : ['same', 'mutable', 'different key'].includes(mode) ? original : original.slice(0, at) + 'B' + original.slice(at + 1)
     const incoming = await transfer(id, value)
     expect(incoming === table).toBe(false)
     expect(incoming[id] === value).toBe(true)
+    expect(incoming[key(3)] === stable).toBe(true)
     if (mode !== 'mutable') expect(table[key(1)] === original).toBe(true)
   },
 )
