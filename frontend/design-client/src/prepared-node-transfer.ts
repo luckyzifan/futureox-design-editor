@@ -17,9 +17,9 @@ const rasterDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 let lastSketchImages: WeakRef<Record<string, string>> | undefined
 let lastRasters: WeakRef<Record<string, string>> | undefined
 let lastRows: WeakRef<DesignDocument['nodes']> | undefined
-// Ordered strings are already owned by the published rows. Index only
-// the last transfer, without pinning its graph or its payloads.
-let lastInline: WeakMap<DesignDocument['nodes'], readonly string[]> | undefined
+// Keep only the published strings and their numeric index, never the
+// reader, its closures or the preceding document.
+let lastInline: WeakMap<DesignDocument['nodes'], ReturnType<typeof inlineImageReader>['reuse']> | undefined
 let lastFonts: WeakRef<NonNullable<DesignDocument['fonts']>> | undefined
 
 function previousTable<T extends object>(reference?: WeakRef<T>) {
@@ -320,9 +320,12 @@ export function receivePrepared(
       length = text.fragments[fragment]
       if (length > text.length) throw invalid()
     } else if (fragment !== undefined) throw invalid()
-    inline = inlineImageReader(stream.inlineImages, length, nodeCount, fragment ?? 0, ordinal => {
+    inline = inlineImageReader(stream.inlineImages, length, nodeCount, fragment ?? 0, (ordinal, hint) => {
       const prior = previousRows?.deref()
-      return prior && lastInline?.get(prior)?.[ordinal]
+      const index = prior && lastInline?.get(prior)
+      if (!index) return
+      const match = index.byHint.get(hint)
+      return index.images[match !== undefined && match >= 0 ? match : ordinal]
     }, sketch?.imageUnits, shared)
   } else if (stream.inlineFragment !== undefined) throw invalid()
   const fonts = stream.inlineFonts === undefined ? undefined : inlineFontReader(
@@ -363,7 +366,7 @@ export function receivePrepared(
     lastSketchImages = members && new WeakRef(members)
     lastRasters = rasterCount ? new WeakRef(rasters) : undefined
     lastRows = nodeCount ? new WeakRef(nodes) : undefined
-    lastInline = inline && new WeakMap([[nodes, inline.images]])
+    lastInline = inline && new WeakMap([[nodes, inline.reuse]])
     lastFonts = fonts && document.fonts ? new WeakRef(document.fonts) : undefined
     close()
     complete()

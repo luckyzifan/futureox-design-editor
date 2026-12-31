@@ -16,6 +16,18 @@ const collectionFloor = ROW_MEDIA_BYTES / 4
 // V8 may flatten the previous URI on the first startsWith comparison.
 const maxReuseUnits = 8 * 1024 * 1024
 
+// FD sorts object keys, so a paint may move to another ordinal on save.
+// Sample the first credit near the URI prefix and beyond common image
+// headers. Numeric hints cannot pin the incoming block. A hit still needs
+// the exact length and a comparison of every byte before publication.
+function imageHint(length: number, first: string) {
+  let hint = length
+  for (const start of [20, 8192]) {
+    for (let i = start; i < start + 8; i++) hint = (Math.imul(31, hint) + first.charCodeAt(i)) | 0
+  }
+  return hint
+}
+
 function collectionUnits(slots: InlineImage[]) {
   let units = 0
   for (const slot of slots) if (slot.length <= threshold) units += slot.length
@@ -164,7 +176,7 @@ const invalid = () => new Error('文档准备分批图片无效')
 // document would flatten it and retain the entire string behind each image.
 export function inlineImageReader(
   slots: InlineImage[], length: number, count: number, fragment: number,
-  prior?: (ordinal: number) => string | undefined, archiveUnits = 0, shared?: SketchImageBlocks,
+  prior?: (ordinal: number, hint: number) => string | undefined, archiveUnits = 0, shared?: SketchImageBlocks,
 ) {
   if (!Number.isSafeInteger(length) || !Array.isArray(slots) || !slots.length || slots.length > length / collectionFloor) throw invalid()
   const lengths: number[] = []
@@ -193,11 +205,12 @@ export function inlineImageReader(
   if (smaller && smaller + archiveUnits <= DIRECT_IMAGE_UNITS) throw invalid()
   lengths.push(length - end)
   const images: string[] = []
+  const byHint = new Map<number, number>()
   let candidate: string | undefined
   let compare: ReturnType<SketchImageBlocks>
   let next = 0, tail = ''
   return {
-    fragment, lengths, images,
+    fragment, lengths, reuse: { images, byHint },
     // Validate before granting the next credit. Running a regex or indexing
     // the finished parts here would flatten multi-megabyte ropes in V8.
     validateBlock(index: number, offset: number, text: string) {
@@ -207,8 +220,15 @@ export function inlineImageReader(
         // keeps the incoming data unless every validated block matches.
         let payload = text
         if (!offset) {
-          const old = lengths[index] <= maxReuseUnits ? prior?.((index - 1) / 2) : undefined
-          candidate = old?.length === lengths[index] ? old : undefined
+          if (lengths[index] <= maxReuseUnits) {
+            const ordinal = (index - 1) / 2
+            const hint = imageHint(lengths[index], text)
+            // An ambiguous hint falls back to transport order. Never scan
+            // other images or compare more than one previous URI.
+            byHint.set(hint, byHint.has(hint) ? -1 : ordinal)
+            const old = prior?.(ordinal, hint)
+            candidate = old?.length === lengths[index] ? old : undefined
+          }
           // Use a constant header. A slice could retain the incoming first
           // block even when all payload bytes have already been received.
           const header = shared && EMBEDDED_RASTER_PREFIXES.find(value => text.startsWith(value))

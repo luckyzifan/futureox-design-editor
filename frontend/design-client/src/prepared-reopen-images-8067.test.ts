@@ -2,7 +2,7 @@ import { setFlagsFromString } from 'node:v8'
 import { runInNewContext } from 'node:vm'
 import { expect, test, vi } from 'vitest'
 import { freezeOwnedDocument, immutableDocument } from './immutable-document'
-import { blank, node, paint, stroke, type DesignNode, type Paint } from './model'
+import { blank, node, paint, stroke, validateDocument, type DesignDocument, type DesignNode, type Paint } from './model'
 import { inlineImageReader } from './prepared-inline-images'
 import { installTestGlobals } from './test-dom'
 import { postPrepared, receivePrepared } from './prepared-node-transfer'
@@ -98,14 +98,18 @@ test('#8067 a previous mutable node table cannot participate in image reuse', as
 // Retain the wire and the published graph for each document. The 34 MiB
 // of image data crosses both the direct-clone and per-row size limits.
 const rows = 17, size = 2 * 1024 * 1024
-async function streamed(name: string, tail: string) {
+async function streamed(name: string, tail: string, reverse = false) {
   const document = blank(name)
   for (let j = 0; j < rows; j++) {
-    const layer = row(j, tail, size)
+    const layer = row(reverse ? rows - 1 - j : j, tail, size)
     layer.name = '图像 ' + j
     document.nodes[layer.id] = layer
     document.pages[0].children.push(layer.id)
   }
+  return transfer(document, rows)
+}
+
+async function transfer(document: DesignDocument, expected: number) {
   type Header = Parameters<typeof receivePrepared>[1]
   let reply!: { header: Header; stream: Parameters<typeof receivePrepared>[0] }
   installTestGlobals({ self: { postMessage(message: typeof reply, options: StructuredSerializeOptions) {
@@ -115,18 +119,18 @@ async function streamed(name: string, tail: string) {
   finally { vi.unstubAllGlobals() }
   const { header, stream } = reply
   try {
-    expect(stream.inlineImages).toHaveLength(rows)
+    expect(stream.inlineImages).toHaveLength(expected)
     await new Promise<void>((ok, fail) => receivePrepared(stream, header, ok, fail))
     return header
   } finally { stream.port.close() }
 }
 
-test('#8067 reopening multi-block paints shares exact image strings across the model and validated text', async () => {
+test.each([false, true])('#8067 reopen multi-block paints in the model and validated text (reverse: %s)', async reverse => {
   const retained = heapSampler()
   const original = await streamed('source', 'AAAA')
   expect(freezeOwnedDocument(original.document)).toBe(true)
   const start = await retained()
-  const copy = await streamed('copy', 'AAAA')
+  const copy = await streamed('copy', 'AAAA', reverse)
   expect(freezeOwnedDocument(copy.document)).toBe(true)
   const reopened = await retained()
   const edited = await streamed('edited', 'AAAB')
@@ -151,6 +155,75 @@ test('#8067 reopening multi-block paints shares exact image strings across the m
   expect(mutable - changed).toBeGreaterThan(rows * size * 0.75)
   expect(changed - reopened).toBeGreaterThan(rows * size * 0.75)
   expect(reopened - start).toBeLessThan(rows * size * 0.2)
+})
+
+test('#8067 FD key sorting keeps embedded PNGs shared after a rename without changing layer order', async () => {
+  const { encodePngFromRgba } = await import('./animation-export')
+  const { encodeDocumentBinary, decodeDocumentBinary } = await import('./kernel/binfmt')
+  const count = 12
+  const document = blank('Photos')
+  document.schemaVersion = 38
+  const pixels = new Uint8Array(544 * 512 * 4)
+  let seed = 8067
+  for (let i = count; i > 0; i--) {
+    const layer = node('rectangle', i * 8, 0, 8, 8)
+    layer.id = '00000000-0000-4000-8000-' + String(i).padStart(12, '0')
+    for (let at = 0; at < pixels.length; at++) {
+      seed = (Math.imul(1664525, seed) + 1013904223) >>> 0
+      pixels[at] = seed >>> 24
+    }
+    const image = 'data:image/png;base64,' + Buffer.from(encodePngFromRgba(pixels, 544, 512)).toString('base64')
+    layer.fills = [{ ...paint('#ffffff', 'image'), image }]
+    document.nodes[layer.id] = layer
+    document.pages[0].children.push(layer.id)
+  }
+  const original = await transfer(validateDocument(document), count)
+  expect(freezeOwnedDocument(original.document)).toBe(true)
+  const ids = Object.keys(original.document.nodes)
+  document.nodes[ids[0]].name = 'Edited'
+  const fd = encodeDocumentBinary(document)
+  const decoded = validateDocument(decodeDocumentBinary(fd))
+  expect(Object.keys(decoded.nodes)).toEqual([...ids].reverse())
+  const retained = heapSampler()
+  const start = await retained()
+  const reopened = await transfer(decoded, count)
+  const delta = (await retained()) - start
+  expect(reopened.document.pages[0].children).toEqual(ids)
+  expect(reopened.document.nodes[ids[0]].name).toBe('Edited')
+  for (const id of ids) {
+    expect(reopened.document.nodes[id].fills[0].image === original.document.nodes[id].fills[0].image).toBe(true)
+  }
+  expect(reopened.validatedJson === JSON.stringify(decoded)).toBe(true)
+  expect(delta).toBeLessThan(fd.length * 0.2)
+})
+
+test('#8067 ambiguous image hints preserve same-position sharing and never substitute a changed tail', async () => {
+  const count = 9
+  const open = async (reverse: boolean) => {
+    const document = blank()
+    for (let i = 0; i < count; i++) {
+      const layer = row(0, String(reverse ? count - 1 - i : i).padStart(4, '0'), size)
+      layer.id = id(i)
+      document.nodes[layer.id] = layer
+      document.pages[0].children.push(layer.id)
+    }
+    const result = await transfer(document, count)
+    expect(freezeOwnedDocument(result.document)).toBe(true)
+    return result
+  }
+  const retained = heapSampler()
+  const original = await open(false)
+  const start = await retained()
+  const copy = await open(false)
+  const reopened = await retained()
+  const changed = await open(true)
+  for (let i = 0; i < count; i++) {
+    const value = (doc: DesignDocument) => doc.nodes[id(i)].fills[0].image!
+    expect(value(original.document) === value(copy.document)).toBe(true)
+    expect(value(changed.document).endsWith(String(count - 1 - i).padStart(4, '0'))).toBe(true)
+  }
+  expect(changed.validatedJson === JSON.stringify(changed.document)).toBe(true)
+  expect(reopened - start).toBeLessThan(count * size * 0.2)
 })
 
 test('#8067 image hints require an exact length and all blocks, including the first and last', () => {
