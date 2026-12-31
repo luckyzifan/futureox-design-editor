@@ -484,8 +484,8 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   // The Sketch footer owns these filters. Keep them for a return to
   // Sketch without hiding Figma rows that have no matching clear control.
   const layerQuery = uiMode === 'sketch' ? deferredSearch : ''
-  const [relatedOnly, setRelatedOnly] = useState(uiMode === 'sketch')
-  useEffect(() => { setRelatedOnly(uiMode === 'sketch') }, [uiMode])
+  const [relatedOnly, setRelatedOnly] = useState(false)
+  useEffect(() => { setRelatedOnly(false) }, [uiMode])
   const findGeneration = useSyncExternalStore(subscribeLayerFind, layerFindSnapshot)
   const findRefocus = useSyncExternalStore(subscribeLayerFind, layerFindRefocus)
   const findOpen = findGeneration > 0

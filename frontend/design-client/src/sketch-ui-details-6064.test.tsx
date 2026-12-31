@@ -102,7 +102,7 @@ test('#6064 Layers section jump renders the in-app combobox and header layer nam
   expect(mount.querySelector('[data-testid="inspector-layer-name"]')?.textContent).toBe('Hero Card')
 })
 
-test('#6064 Sketch Layers Focus Mode defaults on, breadcrumbs select ancestors, and boolean glyphs are distinct', async () => {
+test('#6064 Sketch Layers Focus Mode defaults off (#8129) and toggles on demand, breadcrumbs select ancestors, and boolean glyphs are distinct', async () => {
   const doc = blank('Focus and booleans')
   doc.schemaVersion = 4
   const frame = node('frame', 0, 0, 360, 260)
@@ -126,7 +126,13 @@ test('#6064 Sketch Layers Focus Mode defaults on, breadcrumbs select ancestors, 
   editor.select([child.id])
   await act(async () => root.render(<Layers editor={editor} showPages={false} />))
   const focus = mount.querySelector<HTMLButtonElement>('.sketch-focus-list')!
+  expect(focus.getAttribute('aria-pressed')).toBe('false')
+  expect(mount.querySelector('[data-testid="sketch-focus-status"]')).toBeNull()
+  await act(async () => focus.click())
   expect(focus.getAttribute('aria-pressed')).toBe('true')
+  expect(mount.querySelector('[data-testid="sketch-focus-status"]')).not.toBeNull()
+  await act(async () => focus.click())
+  expect(focus.getAttribute('aria-pressed')).toBe('false')
   const breadcrumb = mount.querySelector<HTMLElement>('[data-testid="sketch-layer-breadcrumb"]')!
   const ancestor = breadcrumb.querySelector<HTMLButtonElement>(`button[data-layer-path-id="${frame.id}"]`)!
   expect(ancestor.tagName).toBe('BUTTON')

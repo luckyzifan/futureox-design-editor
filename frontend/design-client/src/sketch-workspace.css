@@ -329,9 +329,12 @@
     padding: 0 7px;
   }
   .inspector .panel-tabs .app-select.sketch-container-type > .app-select-trigger {
-    font-size: 11px; line-height: 1.2; min-width: 0; max-width: 100%;
+    font-size: 11px; line-height: 1.2; white-space: nowrap; gap: 3px;
   }
-  .inspector .sketch-container-type { width: auto; background: transparent; border: 0; padding: 0; font: inherit; }
+  .inspector .panel-tabs .app-select.sketch-container-type .app-select-label {
+    flex: 0 0 auto; overflow: visible; text-overflow: clip; white-space: nowrap;
+  }
+  .inspector .sketch-container-type { flex: 0 0 auto; width: auto; white-space: nowrap; background: transparent; border: 0; padding: 0; font: inherit; }
   .inspector .inspector-layer-name {
     flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     color: var(--workspace-muted); font-weight: 500;

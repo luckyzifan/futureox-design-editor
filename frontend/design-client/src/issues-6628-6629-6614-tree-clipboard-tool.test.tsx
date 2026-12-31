@@ -242,7 +242,7 @@ describe('#6628 Layer tree drag/drop, search & type filters, Sketch focus mode, 
     expect(editor.state.doc.nodes[frameA.id].children).toEqual([titleA2.id, titleA1.id])
   })
 
-  test('Sketch default focus mode keeps target frames visible mid-drag for cross-frame reparenting', async () => {
+  test('Sketch focus mode (when enabled) keeps target frames visible mid-drag for cross-frame reparenting', async () => {
     interfacePreference.set({ uiMode: 'sketch', locale: 'en' })
     const doc = blank('Sketch focus drag')
     const frameA = node('frame', 0, 0, 160, 120); frameA.name = 'Frame A'
@@ -256,8 +256,13 @@ describe('#6628 Layer tree drag/drop, search & type filters, Sketch focus mode, 
     editor = new Editor(doc)
     await renderLayers(editor)
 
-    // Focus mode defaults to ON in Sketch, and with empty selection both frames are visible.
+    // Focus mode defaults to OFF in Sketch (#8129); enable it explicitly before testing mid-drag visibility.
     const focusBtn = mount!.querySelector<HTMLButtonElement>('.sketch-focus-list')!
+    expect(focusBtn.getAttribute('aria-pressed')).toBe('false')
+    await act(async () => {
+      focusBtn.click()
+      for (let i = 0; i < 4; i++) await Promise.resolve()
+    })
     expect(focusBtn.getAttribute('aria-pressed')).toBe('true')
     const rows = stubVirtualListGeometry(mount!)
     const rectAIdx = rows.findIndex(r => r.dataset.layerId === rectA.id)

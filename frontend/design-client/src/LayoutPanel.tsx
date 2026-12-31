@@ -1,7 +1,7 @@
 import { layoutSuggestionText, layoutSuggestionError } from './layout-suggestion-messages'
 import { bindLayoutSuggestionRequest } from './layout-suggestion-request'
 import { usePropertyText } from './property-interface-messages'
-import { Fragment, type KeyboardEvent, type ReactNode, useEffect, useState } from 'react'
+import { Fragment, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import type { LayoutSuggestionPreview } from './layout-suggestions'
 import { SketchStackControls } from './SketchStackControls'
 import { sketchConstrainSizeText } from './sketch-constrain-size-text'
@@ -124,6 +124,7 @@ export function LayoutPanel({
   geometryLeading,
   geometry,
   geometryExtras,
+  sketchAdjustContent,
 }: {
   editor: Editor
   node: DesignNode
@@ -133,6 +134,7 @@ export function LayoutPanel({
   geometryLeading?: ReactNode
   geometry?: ReactNode
   geometryExtras?: ReactNode
+  sketchAdjustContent?: ReactNode
 }) {
   const { tr, locale } = usePropertyText()
   const figmaPropertyLabels = useInterfacePreferences().figmaPropertyLabels
@@ -184,6 +186,14 @@ export function LayoutPanel({
     (parent?.layout?.mode === 'horizontal' || parent?.layout?.mode === 'vertical'))
   const sketchMode = uiMode === 'sketch'
   const nativeStack = sketchMode && embedded && (layout.mode === 'horizontal' || layout.mode === 'vertical') && active
+  const sketchPlainFrame = sketchMode && embedded && n.kind === 'frame' && !n.graphic && !active && !legacySmartLayout
+  const hasLayoutGrids = !!(n.layoutGrids?.length || n.layoutGrid)
+  const sketchFrameOptionsRef = useRef<HTMLDetailsElement>(null)
+  useEffect(() => {
+    if (sketchPlainFrame && (suggestion?.frameId === n.id || !!suggestionError) && sketchFrameOptionsRef.current) {
+      sketchFrameOptionsRef.current.open = true
+    }
+  }, [sketchPlainFrame, suggestion?.frameId, n.id, suggestionError])
   const stackItem = sketchMode && flow && parent.layout!.mode !== 'grid'
   const justifyValue = (sketchMode ? safeAlignment(layout.justify) : layout.justify) as AutoLayout['justify']
   const alignValue = (sketchMode ? safeAlignment(layout.align) : layout.align) as AutoLayout['align']
@@ -352,6 +362,7 @@ export function LayoutPanel({
     .filter(([, i]) => !sketchMode || (i === 0 ? sizing.width !== 'fixed' : sizing.height !== 'fixed'))
   const hasExistingRelative = sizing.width === 'relative' || sizing.height === 'relative'
   const sketchHasSizingContext = !sketchMode || !embedded || active || flow || frameRelativeItem || constrainAvailable || hasCustomMinMax
+  const sketchPlainFrameDisclosesSizing = sketchPlainFrame && !flow && !constrainAvailable && !hasCustomMinMax
   const showSizingModeFields = !parent?.graphic && sketchHasSizingContext &&
     (n.kind !== 'text' || (!!geometry && (flow || (sketchMode && frameRelativeItem) || (unstackedFrameParent && hasExistingRelative))))
   const sizingModeFields = showSizingModeFields && <>
@@ -560,15 +571,15 @@ export function LayoutPanel({
           </button>
         )}
       </Heading>}
-      {!compact && uiMode !== 'figma' && !nativeStack && suggestions}
+      {!compact && uiMode !== 'figma' && !nativeStack && !sketchPlainFrame && suggestions}
       {suggestionError && <p role="alert">{layoutSuggestionError(suggestionError, locale)}</p>}
       {compact && <div className="layout-field-label">{tr('流向')}</div>}
       {legacySmartLayout && <div className="layout-field-label" data-testid="sketch-legacy-smart-layout">
         {tr(legacySmartLayout.direction)} · {tr("布局锚点")} {tr(legacySmartLayout.anchor)}
       </div>}
-      {uiMode === 'sketch' && ids.length === 1 && !active && !n.graphic &&
+      {uiMode === 'sketch' && ids.length === 1 && !active && !n.graphic && !sketchPlainFrame &&
         <SketchSmartLayoutEditor editor={editor} doc={editor.state.doc} node={n} ids={ids} />}
-      {!nativeStack && container(n) && !figmaSection && <div className="layout-flow" role="radiogroup" aria-label={tr("布局方向")}>
+      {!nativeStack && !sketchPlainFrame && container(n) && !figmaSection && <div className="layout-flow" role="radiogroup" aria-label={tr("布局方向")}>
         {([['none','自由布局',LayoutDashboard],['vertical','纵向布局',Rows3],['horizontal','横向布局',Columns3],['grid','网格布局',Grid2X2]] as const)
           .filter(([mode]) => (allowsGrid || mode !== 'grid') && (!legacySmartLayout || mode !== 'none')).map(([mode,label,Icon]) => {
           const flowMode = active ? layout.mode : legacySmartLayout?.axis ?? 'none'
@@ -885,7 +896,18 @@ export function LayoutPanel({
         <summary>{tr('布局选项')}</summary>
         {sizingControls}
         {(compact || uiMode === 'figma') && suggestions}
-      </details> : <>
+      </details> : sketchPlainFrame ? <>
+        {!sketchPlainFrameDisclosesSizing && sizingControls}
+        <details ref={sketchFrameOptionsRef} className="layout-options" data-testid="sketch-frame-layout-options" key={n.id}>
+          <summary>{tr('布局选项')}</summary>
+          {sketchAdjustContent}
+          {sketchPlainFrameDisclosesSizing && sizingControls}
+          {suggestions}
+          {ids.length === 1 && <SketchSmartLayoutEditor editor={editor} doc={editor.state.doc} node={n} ids={ids} />}
+          {!hasLayoutGrids && <LayoutGuidePanel editor={editor} frame={n} ids={ids} />}
+        </details>
+      </> : <>
+        {!nativeStack && sketchAdjustContent}
         {sizingControls}
         {uiMode === 'figma' && !active && suggestions && (
           <details className="layout-options figma-suggest-disclosure">
@@ -905,6 +927,7 @@ export function LayoutPanel({
           {locale === 'en' ? 'Clip content' : '裁剪内容'}
         </label>
         <SketchStackControls key={n.id} layout={layout} units={units} disabled={blocked} suggestions={<>
+            {sketchAdjustContent}
             {suggestions}
             {n.kind === 'frame' && <LayoutGuidePanel editor={editor} frame={n} ids={ids} />}
           </>}
@@ -1088,7 +1111,7 @@ export function LayoutPanel({
           return <><h4>{tr("父画板尺寸约束")}</h4>{controls}</>
         })()
       )}
-      {n.kind === 'frame' && !nativeStack && !(uiMode === 'figma' && embedded) &&
+      {n.kind === 'frame' && !nativeStack && !(sketchPlainFrame && !hasLayoutGrids) && !(uiMode === 'figma' && embedded) &&
         <LayoutGuidePanel editor={editor} frame={n} ids={ids} />}
     </Tag>
   )
