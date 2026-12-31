@@ -2,6 +2,7 @@
  * variant-binding paths. `.fig` serializes variants as `Key=Value` joined by
  * `, `, so names that cannot be represented without ambiguity fail closed. */
 import { allParents } from './geometry'
+import { isEffectivelyLocked } from './layer-lock'
 import type { DesignDocument, DesignNode } from './model'
 import { localizedRuntimeError } from './runtime-error-i18n'
 import { utf8ByteLength } from './shared/encoding'
@@ -236,6 +237,16 @@ function sameSortedAxes(a: readonly string[], b: readonly string[]): boolean {
 const invalidName = '组件集内的变体名称必须包含有效的“属性=值”组合'
 const axisMismatch = '同一组件集内的所有变体必须使用相同的属性轴，请同时调整该组件集下其他变体的名称'
 const duplicateCombination = '同一组件集内存在重复的变体属性组合，请确保每个变体名称对应唯一组合'
+const lockedLayer = '图层已锁定'
+
+// Locked layers still allow a title-only rename. Compare by axis so a
+// change in spacing or display order leaves the stored properties intact.
+function sameVariantValues(member: DesignNode, next: Record<string, string>): boolean {
+  const current = member.component?.variants ?? {}
+  const axes = Object.keys(next)
+  return axes.length === Object.keys(current).length &&
+    axes.every(axis => Object.hasOwn(current, axis) && current[axis] === next[axis])
+}
 
 /** Keep a Figma variant member's `component.variants` map, instance
  * `componentVariants.*` bindings, and owning component-set axis metadata
@@ -274,6 +285,7 @@ function applyVariantName(
   const nodeId = node.id
   const parsed = parseVariantName(name)
   if (!node.component || !parsed || !validVariantMap(parsed)) return invalidName
+  if (isEffectivelyLocked(doc, nodeId, parents)) return sameVariantValues(node, parsed) ? undefined : lockedLayer
   const previousVariants = node.component.variants || {}
   const { renames, removed } = diffVariantAxes(previousVariants, parsed)
   const prevAxes = Object.keys(previousVariants).sort()
@@ -293,7 +305,7 @@ function applyVariantName(
       JSON.stringify(nextAxes.map(axis => [axis, parsed[axis]])),
     ])
     for (const sibling of siblings) {
-      if (sibling.locked) return '图层已锁定'
+      if (isEffectivelyLocked(doc, sibling.id, parents)) return lockedLayer
       if (!sibling.component) return axisMismatch
       const sibPrev = sibling.component.variants || {}
       const sibNext: Record<string, string> = {}
@@ -374,6 +386,8 @@ export function validateVariantRenameBatch(
         if (!parsed || !validVariantMap(parsed)) {
           throw localizedRuntimeError(invalidName)
         }
+        if (plannedName !== member.name && isEffectivelyLocked(doc, member.id, parents) && !sameVariantValues(member, parsed))
+          throw localizedRuntimeError(lockedLayer)
         variants = parsed
       } else {
         variants = member.component?.variants || {}

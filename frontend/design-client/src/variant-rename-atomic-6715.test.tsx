@@ -2,6 +2,7 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { applyBatchRename, planBatchRename } from './batch-rename'
 import { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import { Layers } from './Layers'
@@ -10,9 +11,9 @@ import { commitCanvasFrameTitleRename } from './page-frame-chrome'
 import { PendingEditContext } from './pending-edit-context'
 import { installTestGlobals } from './test-dom'
 
-function fixture(locked = false) {
+function fixture(locked = false, nested = false) {
   const doc = blank()
-  const set = node('frame', 0, 0, 300, 80)
+  const set = node(nested ? 'section' : 'frame', 0, 0, 300, 80)
   set.componentSet = true
   const first = node('frame', 10, 10, 100, 40)
   const second = node('frame', 130, 10, 100, 40)
@@ -24,10 +25,18 @@ function fixture(locked = false) {
     set.children.push(member.id)
     doc.nodes[member.id] = member
   }
+  const section = node('section', 120, 0, 180, 80)
+  if (nested) {
+    section.locked = locked
+    second.locked = false
+    section.children = [second.id]
+    set.children = [first.id, section.id]
+    doc.nodes[section.id] = section
+  }
   doc.nodes[set.id] = set
   doc.pages[0].children = [set.id]
   editor = new Editor(doc)
-  return { first: first.id, second: second.id }
+  return { first: first.id, second: second.id, section: section.id }
 }
 
 let editor: Editor
@@ -125,4 +134,72 @@ test('#6715 a standalone component still accepts an ordinary layer name', () => 
   commitCanvasFrameTitleRename(editor, frame.id, 'Search', false)
   expect(editor.state.doc.nodes[frame.id].name).toBe('Search')
   expect(editor.state.doc.nodes[frame.id].component?.variants).toEqual({})
+})
+
+test('#6715 a propagated axis rename cannot change a sibling in a locked section', () => {
+  const { first, second } = fixture(true, true)
+  commitCanvasFrameTitleRename(editor, first, 'State=Ready, Size=L', false)
+  expect(editor.lastChangeOutcome).toBe('committed')
+  editor.undo()
+  const { doc, version } = editor.state
+  commitCanvasFrameTitleRename(editor, first, 'Status=Idle, Size=L', false)
+  expect(editor.lastChangeOutcome).toBe('rejected')
+  expect(editor.state.message).toMatch(/locked/i)
+  expect(editor.state.doc).toBe(doc)
+  expect(editor.state.version).toBe(version)
+  expect(editor.canUndo).toBe(false)
+  expect(editor.canRedo).toBe(true)
+  editor.redo()
+  expect(editor.state.doc.nodes[first].component?.variants.State).toBe('Ready')
+  expect(editor.state.doc.nodes[second].name).toBe('State=Busy, Size=L')
+})
+
+test.each([false, true])('#6715 locked variant property edits fail in batch preview (nested %s)', nested => {
+  const { first, second } = fixture(true, nested)
+  const { doc, page } = editor.state
+  expect(() => planBatchRename(doc, page, [first, second], { find: 'State=', replace: 'Status=' })).toThrow(/locked/i)
+  expect(() => planBatchRename(doc, page, [second], { find: 'Busy', replace: 'Away' })).toThrow(/locked/i)
+})
+
+test('#6715 a section locked after preview blocks the entire batch before writing any title', () => {
+  const { first, second, section } = fixture(false, true)
+  const { doc, page } = editor.state
+  const plan = planBatchRename(doc, page, [first, second], { find: 'State=', replace: 'Status=' })
+  const draft = structuredClone(doc)
+  draft.nodes[section].locked = true
+  const before = structuredClone(draft)
+  expect(() => applyBatchRename(draft, plan)).toThrow(/locked/i)
+  expect(draft).toEqual(before)
+})
+
+test('#6715 a title edit cannot change a variant inside a locked section', () => {
+  const { second } = fixture(true, true)
+  const { doc } = editor.state
+  commitCanvasFrameTitleRename(editor, second, 'State=Away, Size=L', false)
+  expect(editor.state.doc).toBe(doc)
+  expect(editor.canUndo).toBe(false)
+})
+
+test('#6715 locked variants permit title formatting without changing property order', () => {
+  const { second } = fixture(true, true)
+  const { doc, page } = editor.state
+  const plan = planBatchRename(doc, page, [second], { renameTo: 'Size=L, State=Busy' })
+  const draft = structuredClone(doc)
+  const variants = draft.nodes[second].component?.variants
+  applyBatchRename(draft, plan)
+  expect(draft.nodes[second].name).toBe('Size=L, State=Busy')
+  expect(draft.nodes[second].component?.variants).toBe(variants)
+  expect(Object.keys(variants ?? {})).toEqual(['State', 'Size'])
+})
+
+test('#6715 a batch can still change an unlocked sibling when the locked variant is unchanged', () => {
+  const { first, second } = fixture(true, true)
+  const { doc, page } = editor.state
+  const plan = planBatchRename(doc, page, [first, second], { find: 'Idle', replace: 'Ready' })
+  editor.change('Rename', draft => applyBatchRename(draft, plan))
+  expect(editor.state.doc.nodes[first].component?.variants.State).toBe('Ready')
+  expect(editor.state.doc.nodes[second].component?.variants.State).toBe('Busy')
+  editor.undo()
+  expect(editor.state.doc.nodes).toEqual(doc.nodes)
+  expect(editor.canUndo).toBe(false)
 })
