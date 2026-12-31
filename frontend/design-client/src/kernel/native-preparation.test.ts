@@ -1,8 +1,17 @@
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { afterEach, expect, test, vi } from 'vitest'
 import { blank } from '../model'
 import { connectNativePreparation } from './native-preparation'
 import { PreparationChannel, type PreparationReply } from './preparation-channel'
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.resetModules() })
+test('pending native replies release renderer inputs without mutating delayed requests (#8067, #8080)', () => {
+  execFileSync(process.execPath, [
+    '--expose-gc', '--import', new URL('../../scripts/node-ts-local-resolver.mjs', import.meta.url).href,
+    fileURLToPath(new URL('../../test-fixtures/native-preparation-lifetime.mjs', import.meta.url)),
+  ], { timeout: 15_000, stdio: 'pipe' })
+})
+
 test('a failed native transport is retired and an explicit render retry reloads the full document', async () => {
   let sequence = 0
   const native = { open: vi.fn(async () => String(++sequence)), close: vi.fn(async () => {}),

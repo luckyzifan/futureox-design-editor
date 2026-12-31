@@ -38,6 +38,18 @@ function exactReply(value: unknown): { value: unknown; transfer: ArrayBuffer[] }
 type WaitAsync = (flag: Int32Array, index: number, expected: number) => { async: false; value: 'not-equal' } | { async: true; value: Promise<'ok' | 'timed-out'> }
 const waitAsync = () => (Atomics as unknown as { waitAsync?: WaitAsync }).waitAsync
 
+type NativeMessage = {
+  id: number
+  lane: string
+  method: PreparationMethod
+  args: unknown[]
+  diagnostics?: { originChannelId: number; requestId: number }
+  cancellable?: boolean
+  cancellation?: SharedArrayBuffer
+  cancel?: number
+  terminalTransportFailed?: boolean
+}
+
 /** Transport only: the preload sends jobs to a host Node worker + Rust child.
  * Browser builds retain their WASM preparation worker. GPU objects stay local. */
 export function connectNativePreparation(
@@ -88,10 +100,26 @@ export function connectNativePreparation(
       port.postMessage({ canvasCompilePort: direct.port2 }, [direct.port2])
     } catch { direct.port1.close(); direct.port2.close() }
   }, () => {})
-  port.onmessage = async event => {
-    if(event.data?.terminalTransportFailed){failed(Error('Terminal preparation transport closed'));return}
+  // Resolve one-shot references in a synchronous frame. A local source
+  // string in the async handler can outlive its block through the next await.
+  const documentArgs = (lane: string, args: unknown[]) => {
+    if (typeof args[0] === 'string') return args
+    const ref = args[0] as { documentSource: number; units: number } | null
+    if (lane !== 'canvas' || args.length !== 1 || !ref || Object.keys(ref).length !== 2 ||
+        !Number.isSafeInteger(ref.documentSource) || !Number.isSafeInteger(ref.units))
+      throw Error('Invalid native document source reference')
+    const source = options?.takeDocumentSource?.(ref.documentSource)
+    if (source === undefined || source.length !== ref.units) throw Error('Stale native document source reference')
+    return [source]
+  }
+  port.onmessage = async (event: MessageEvent<NativeMessage> | null) => {
+    if (!event) return
+    if (event.data?.terminalTransportFailed) { failed(Error('Terminal preparation transport closed')); return }
     if (event.data.cancel) { active.get(event.data.cancel)?.cancel(); return }
-    const { id, lane, method, args: wireArgs, diagnostics, cancellable, cancellation } = event.data as { id: number; lane: string; method: PreparationMethod; args: unknown[]; diagnostics?: { originChannelId: number; requestId: number }; cancellable?: boolean; cancellation?: SharedArrayBuffer }
+    const { id, lane, method, diagnostics, cancellable, cancellation } = event.data
+    let args: unknown[] | undefined = event.data.args
+    // The event also owns the wire args, even after resolving a reference.
+    event = null
     let cancellationPoll: CancellationPoll | undefined
     let owner: string | undefined, cancelled = false, notified = false, settled = false
     const cancellationId = cancellable && (method === 'compile_gpu_packet' || method === 'render_cpu_frame') ? id : undefined
@@ -138,18 +166,7 @@ export function connectNativePreparation(
     try {
       owner = await session
       if (closed) return
-      // Only the private renderer port speaks this reference protocol.
-      // The desktop bridge and the kernel still admit the exact JSON string.
-      let args = wireArgs
-      if (method === 'load_document' && typeof args[0] !== 'string') {
-        const ref = args[0] as { documentSource: number; units: number } | null
-        if (lane !== 'canvas' || args.length !== 1 || !ref || Object.keys(ref).length !== 2 ||
-            !Number.isSafeInteger(ref.documentSource) || !Number.isSafeInteger(ref.units))
-          throw Error('Invalid native document source reference')
-        const source = options?.takeDocumentSource?.(ref.documentSource)
-        if (source === undefined || source.length !== ref.units) throw Error('Stale native document source reference')
-        args = [source]
-      }
+      if (method === 'load_document') args = documentArgs(lane, args)
       progress(5)
       const poll = () => {
         if (flag && !cancelled && Atomics.load(flag, 0)) {
@@ -158,6 +175,9 @@ export function connectNativePreparation(
         }
       }
       const pending = bridge.request(owner, { lane, method, args, ...(cancellationId === undefined ? {} : { cancellationId }), ...(diagnostics ? { diagnostics: { originChannelId: diagnostics.originChannelId, requestId: diagnostics.requestId, preparationId: id } } : {}) })
+      // The IPC call has its own request. Drop the local reference before
+      // suspending on the native job, without mutating the bridge's array.
+      args = undefined
       // The host matches cancels only against already-registered pending jobs,
       // so the request must be issued before any cancel. Everything from the
       // await above to the reply is synchronous: a cancel that arrived while
@@ -228,11 +248,14 @@ export function connectNativePreparation(
       throw failure
     })
     if (closed) throw Error('Native preparation closed')
-    const reply = await bridge.request(owner, { lane: 'canvas', method: 'serialize', args: [value] }).catch(error => {
+    const pending = bridge.request(owner, { lane: 'canvas', method: 'serialize', args: [value] }).catch(error => {
       const failure = sanitizePreparationTransportError(error)
       failed(failure)
       throw failure
     })
+    // As above, keep the pending reply without pinning the document graph.
+    value = undefined
+    const reply = await pending
     if (reply.error) throw Error(reply.error)
     if (typeof reply.value !== 'string') throw Error('Invalid native serialization response')
     return reply.value
