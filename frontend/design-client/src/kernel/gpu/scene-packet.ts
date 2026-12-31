@@ -102,7 +102,8 @@ function unlaneUnplaneInto(src: Uint8Array, dst: Uint8Array) {
 }
 
 export function restoreLaneRanges(bytes: Uint8Array, ranges: ReadonlyArray<readonly [number, number]>): Uint8Array {
-  if (!ranges.length) return bytes
+  if (bytes.byteLength % 2 !== 0) throw Error('Invalid packed curve lane')
+  if (!ranges.length) return bytes.slice()
   let next = 0
   for (let i = 0; i < ranges.length; i++) {
     const [start, len] = ranges[i]
@@ -291,6 +292,12 @@ export interface CurveArenaSlot {
   lengths: number[]
   baseCurves?: Float32Array<ArrayBuffer>
 }
+type ArenaState = {
+  buffer: Uint8Array<ArrayBuffer>
+  totalBytes: number
+  resources: readonly FrameResource[]
+}
+const arenaStates = new WeakMap<CurveArenaSlot, ArenaState>()
 export function createCurveArenaSlot(): CurveArenaSlot {
   return { buffer: new Uint8Array(0), scope: '', nvBytes: 0, ids: [], offsets: [], lengths: [] }
 }
@@ -419,7 +426,8 @@ let geometry: Uint8Array<ArrayBuffer>, curveWords = nc, curveBytes = 0
         start + (nv + words) * 4 > 128 * 1024 * 1024 ||
         !Array.isArray(ids) || !ids.length || ids.length > Math.min(words, 8192))
       throw Error('Invalid frame curve arena')
-    const programs = ids.map((id: number) => resource(id, 4).data)
+    const curveEntries = ids.map((id: number) => resource(id, 4))
+    const programs = curveEntries.map(entry => entry.data)
     curveWords = words
     curveBytes = programs.reduce((sum, program) => sum + program.byteLength, 0)
     if (curveBytes !== curveWords * 4) throw Error('Frame curve length changed')
@@ -427,34 +435,54 @@ let geometry: Uint8Array<ArrayBuffer>, curveWords = nc, curveBytes = 0
     for (const [id, entry] of incoming)
       if (entry.kind === 4 && !curveIds.has(id)) throw Error('Unbound curve program')
     const totalBytes = nv * 4 + curveBytes
-    const useArena = !!arena && totalBytes <= 16 * 1024 * 1024
-    if (useArena) {
-      if (arena!.buffer.byteLength < totalBytes) {
-        // Round up slightly so tiny pose-to-pose curve growth does not reallocate.
-        arena!.buffer = new Uint8Array(Math.min(16 * 1024 * 1024, totalBytes + 65536))
-        arena!.scope = ''
-      }
-      geometry = arena!.buffer.subarray(0, totalBytes)
-      if (nv > 0) geometry.set(bytes.subarray(start, resourceStart))
-      const sameScope = arena!.scope === resourceScope && arena!.nvBytes === nv * 4
-      const prevIds = arena!.ids, prevOffsets = arena!.offsets, prevLengths = arena!.lengths
+    const vertexBytes = bytes.subarray(start, start + nv * 4)
+    if (arena && totalBytes <= 16 * 1024 * 1024) {
+      const state = arenaStates.get(arena)
+      const sameBuffer = state !== undefined && state.buffer === arena.buffer
+      const sameScope = sameBuffer && arena.scope === resourceScope && arena.nvBytes === nv * 4 && state.totalBytes === totalBytes
+      let allIdentical = sameScope &&
+        state.resources.length === curveEntries.length &&
+        arena.ids.length === ids.length &&
+        (nv === 0 || equalBytes(vertexBytes, arena.buffer.subarray(0, nv * 4)))
       const nextIds = new Array<number>(programs.length)
       const nextOffsets = new Array<number>(programs.length)
       const nextLengths = new Array<number>(programs.length)
       let offset = nv * 4
       for (let i = 0; i < programs.length; i++) {
-        const program = programs[i], id = ids[i], len = program.byteLength
-        if (!(sameScope && i < prevIds.length && prevIds[i] === id && prevOffsets[i] === offset && prevLengths[i] === len)) {
-          geometry.set(program, offset)
+        const len = programs[i].byteLength
+        if (allIdentical && state && (
+          state.resources[i] !== curveEntries[i] ||
+          arena.ids[i] !== ids[i] ||
+          arena.offsets[i] !== offset ||
+          arena.lengths[i] !== len
+        )) {
+          allIdentical = false
         }
-        nextIds[i] = id; nextOffsets[i] = offset; nextLengths[i] = len
+        nextIds[i] = ids[i]; nextOffsets[i] = offset; nextLengths[i] = len
         offset += len
       }
-      arena!.scope = resourceScope; arena!.nvBytes = nv * 4
-      arena!.ids = nextIds; arena!.offsets = nextOffsets; arena!.lengths = nextLengths
+      if (allIdentical) {
+        geometry = arena.buffer.subarray(0, totalBytes)
+      } else {
+        // Never mutate an arena buffer already published to a returned or cached scene;
+        // allocate a fresh buffer whenever geometry bytes or leased resources differ.
+        if (sameBuffer || arena.buffer.byteLength < totalBytes) {
+          arena.buffer = new Uint8Array(Math.min(16 * 1024 * 1024, totalBytes + 65536))
+        }
+        geometry = arena.buffer.subarray(0, totalBytes)
+        if (nv > 0) geometry.set(vertexBytes)
+        offset = nv * 4
+        for (let i = 0; i < programs.length; i++) {
+          geometry.set(programs[i], offset)
+          offset += programs[i].byteLength
+        }
+      }
+      arena.scope = resourceScope; arena.nvBytes = nv * 4
+      arena.ids = nextIds; arena.offsets = nextOffsets; arena.lengths = nextLengths
+      arenaStates.set(arena, { buffer: arena.buffer, totalBytes, resources: curveEntries })
     } else {
       geometry = new Uint8Array(totalBytes)
-      geometry.set(bytes.subarray(start, resourceStart))
+      if (nv > 0) geometry.set(vertexBytes)
       let offset = nv * 4
       for (const program of programs) {
         geometry.set(program, offset)

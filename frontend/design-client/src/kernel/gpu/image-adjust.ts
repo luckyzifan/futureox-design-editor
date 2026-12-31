@@ -18,6 +18,9 @@ const CUBE_ROOT_EXP = 1 / 3
 const ANCHOR = 0.75
 
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v)
+const finiteSlider = (v: number) => (Number.isFinite(v) ? v : 0)
+const activeSlider = (v: number) => Number.isFinite(v) && v !== 0
+const MAX_EXPOSURE_EXPONENT = 30
 
 /** Sign-preserving power so extended-range channels stay finite instead of NaN. */
 function signedPow(v: number, exponent: number): number {
@@ -57,7 +60,8 @@ function createAdjustPlan(a: ImageAdjust): AdjustPlan {
   const midpoint = threshold * 100
   const edge0 = midpoint - 30
   const edgeSpan = midpoint + 30 - edge0
-  const contrast = a.contrast
+  const contrast = finiteSlider(a.contrast)
+  const color = finiteSlider(a.color)
   return {
     thresholdPow: Math.pow(threshold, SRGB_GAMMA),
     midpoint,
@@ -65,12 +69,12 @@ function createAdjustPlan(a: ImageAdjust): AdjustPlan {
     edgeSpan,
     contrastNegative: contrast < 0,
     amount: contrast < 0 ? contrast + 1 : contrast,
-    tintOffset: 30 * a.tint,
-    temperatureOffset: 30 * a.temperature,
-    exposure: a.exposure,
-    highlights: a.highlights,
-    shadows: a.shadows,
-    color: Math.max(-1, Math.min(1, a.color)),
+    tintOffset: 30 * finiteSlider(a.tint),
+    temperatureOffset: 30 * finiteSlider(a.temperature),
+    exposure: finiteSlider(a.exposure),
+    highlights: finiteSlider(a.highlights),
+    shadows: finiteSlider(a.shadows),
+    color: Math.max(-1, Math.min(1, color)),
     mBase: 1 / (1 - ANCHOR) - 1,
   }
 }
@@ -129,7 +133,8 @@ function applyCoreScalar(
 
   // exposureAdjust: Reinhard-like around 10^(2j)-1.
   const j = plan.exposure + delta
-  const k = Math.pow(10, 2 * j) - 1
+  const clampedExp = Math.max(-MAX_EXPOSURE_EXPONENT, Math.min(MAX_EXPOSURE_EXPONENT, 2 * j))
+  const k = Math.pow(10, clampedExp) - 1
   const kp1 = k + 1
   if (extended) {
     // Extended-range (wide-gamut/HDR) input keeps linear-light gain instead
@@ -195,21 +200,19 @@ function applyCoreScalar(
   out[2] = b
 }
 
-/** True when the paint carries a non-identity adjustment (renders unchanged
- * otherwise, matching the kernel's `ImageAdjust::is_identity` gate). */
+/** True when the paint carries a finite non-identity adjustment on any
+ * slider consumed by the adjust core (non-finite inputs and carried-only
+ * fields never force a no-op or NaN-poisoning adjust pass). */
 export function imageAdjustActive(a: ImageAdjust | undefined): a is ImageAdjust {
   return (
     !!a &&
-    (a.exposure !== 0 ||
-      a.contrast !== 0 ||
-      a.temperature !== 0 ||
-      a.tint !== 0 ||
-      a.highlights !== 0 ||
-      a.shadows !== 0 ||
-      a.color !== 0 ||
-      !!a.detail ||
-      !!a.vignette ||
-      !!a.brightness)
+    (activeSlider(a.exposure) ||
+      activeSlider(a.contrast) ||
+      activeSlider(a.temperature) ||
+      activeSlider(a.tint) ||
+      activeSlider(a.highlights) ||
+      activeSlider(a.shadows) ||
+      activeSlider(a.color))
   )
 }
 
@@ -339,7 +342,7 @@ export function adjustLinearPremultiplied(
   if (!imageAdjustActive(a)) {
     for (let i = 0; i < values.length; i += 4) {
       const alpha = values[i + 3]
-      if (!(alpha > 0)) continue
+      if (!Number.isFinite(alpha) || !(alpha > 0)) continue
       out[i] = values[i]
       out[i + 1] = values[i + 1]
       out[i + 2] = values[i + 2]
@@ -351,10 +354,11 @@ export function adjustLinearPremultiplied(
   const tmp = [0, 0, 0]
   for (let i = 0; i < values.length; i += 4) {
     const alpha = values[i + 3]
-    if (!(alpha > 0)) continue
+    if (!Number.isFinite(alpha) || !(alpha > 0)) continue
     let c0 = values[i] / alpha
     let c1 = values[i + 1] / alpha
     let c2 = values[i + 2] / alpha
+    if (!Number.isFinite(c0) || !Number.isFinite(c1) || !Number.isFinite(c2)) continue
     const extended = c0 < 0 || c0 > 1 || c1 < 0 || c1 > 1 || c2 < 0 || c2 > 1
     if (!linear) {
       c0 = signedPow(c0, SRGB_GAMMA)

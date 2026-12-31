@@ -76,7 +76,7 @@ function quantizedBuckets(image: VectorizeImage, mode: VectorizeMode) {
       bucket = { r: value, g: value, b: value, count: 0 }
       addR = addG = addB = value
     } else if (mode === 'grayscale') {
-      const l = Math.round((0.2126 * r + 0.7152 * g + 0.0722 * b) / 32) * 32
+      const l = Math.min(255, Math.round((0.2126 * r + 0.7152 * g + 0.0722 * b) / 32) * 32)
       key = `${l}`
       bucket = { r: l, g: l, b: l, count: 0 }
       addR = addG = addB = l
@@ -344,6 +344,9 @@ export function vectorizeBitmap(image: VectorizeImage, options: VectorizeOptions
     throw new Error('位图数据不完整，无法矢量化。')
   }
   const mode = options.mode ?? 'color'
+  if (mode !== 'color' && mode !== 'grayscale' && mode !== 'mono') {
+    throw new RangeError('不支持的矢量化模式。')
+  }
   const rawTolerance = options.tolerance ?? 0.75
   const tolerance = Number.isFinite(rawTolerance) ? Math.max(0, Math.min(8, rawTolerance)) : 0.75
   const width = image.width
@@ -368,16 +371,18 @@ export function vectorizeBitmap(image: VectorizeImage, options: VectorizeOptions
     const index = nearest(palette, sample.r, sample.g, sample.b, mode)
     masks[index][pixel] = 1
   }
-  const groups: VectorizeGroup[] = palette.map((bucket, index) => ({
+  const rawGroups: VectorizeGroup[] = palette.map((bucket, index) => ({
     color: hex(bucket.r, bucket.g, bucket.b),
     count: bucket.count,
     contours: traceMask(masks[index], width, height, tolerance),
-  })).filter(group => group.contours.length > 0)
-  groups.sort((a, b) => b.count - a.count)
-  const paletteOut = palette.map((bucket, index) => ({
-    color: hex(bucket.r, bucket.g, bucket.b),
-    count: bucket.count,
-    pathCount: groups.find(group => group.color === hex(bucket.r, bucket.g, bucket.b))?.contours.length ?? 0,
+  }))
+  const groups: VectorizeGroup[] = rawGroups
+    .filter(group => group.contours.length > 0)
+    .sort((a, b) => b.count - a.count)
+  const paletteOut = rawGroups.map(group => ({
+    color: group.color,
+    count: group.count,
+    pathCount: group.contours.length,
   }))
   const pathCount = groups.reduce((sum, group) => sum + group.contours.length, 0)
   // All loops of one color must share a compound path: even-odd fill

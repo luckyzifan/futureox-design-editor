@@ -265,12 +265,15 @@ function reviewNodes(doc: DesignDocument, { pageId, nodeIds }: DesignCheckOption
   for (const id of nodeIds) {
     if (!Object.hasOwn(doc.nodes, id)) return 'invalid-selection' as const
     const chain: string[] = []
-    let at = id
-    while (doc.nodes[at] && !owners.has(at)) {
+    const visited = new Set<string>()
+    let at: string | undefined = id
+    while (at && Object.hasOwn(doc.nodes, at) && !owners.has(at)) {
+      if (visited.has(at)) return 'invalid-selection' as const
+      visited.add(at)
       chain.push(at)
-      at = parents.get(at)!
+      at = parents.get(at)
     }
-    const owner = owners.get(at) ?? at
+    const owner = at ? (owners.get(at) ?? at) : undefined
     if (owner !== pageId) return 'invalid-selection' as const
     chain.forEach(value => owners.set(value, owner))
   }
@@ -726,7 +729,7 @@ export function applyDesignCheckFixes(draft: DesignDocument, fixes: readonly Des
         if (node.kind !== 'text') throw new Error('Design check targets changed')
       } else {
         const field = row.field
-        if (field.startsWith('layout.') && !node.layout) throw new Error('Design check targets changed')
+        if (field.startsWith('layout.') && (!node.layout || node.layout.mode === 'none')) throw new Error('Design check targets changed')
         if (field.startsWith('sizing.') && !node.sizing) throw new Error('Design check targets changed')
         if (/^strokes\.(?:[0-9]|1[0-5])\.(?:width|paint\.color)$/.test(field) && !node.strokes[Number(field.split('.')[1])]) {
           throw new Error('Design check targets changed')

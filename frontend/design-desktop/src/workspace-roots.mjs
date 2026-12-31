@@ -77,8 +77,19 @@ async function atomicJson(filename, value) {
   } finally { await fd?.close(); await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error }) }
 }
 
+const KNOWN_WORKSPACE_ROOT_CODES = new Set([
+  'BACKEND_TIMEOUT',
+  'WORKSPACE_PROBE_CANCELLED',
+  'EACCES', 'EPERM', 'EROFS',
+  'WORKSPACE_CORRUPT', 'CATALOG_CORRUPT', 'WORKSPACE_UNAVAILABLE', 'CATALOG_UNAVAILABLE',
+  'WORKSPACE_FUTURE_SCHEMA', 'WORKSPACE_MIGRATION', 'WORKSPACE_INVALID',
+  'WORKSPACE_ROOT_PEERS', 'WORKSPACE_ROOT_STALE', 'WORKSPACE_ROOT_RESTART',
+  'WORKSPACE_ROOT_UNAVAILABLE', 'WORKSPACE_ROOT_BUSY', 'WORKSPACE_ROOT_INVALID',
+])
+
 export function workspaceRootError(error, locale = 'zh-CN') {
-  const code = typeof error?.code === 'string' ? error.code : 'WORKSPACE_ROOT_INVALID'
+  const rawCode = typeof error?.code === 'string' ? error.code : 'WORKSPACE_ROOT_INVALID'
+  const code = KNOWN_WORKSPACE_ROOT_CODES.has(rawCode) ? rawCode : 'WORKSPACE_ROOT_INVALID'
   const t = textFor(locale)
   if (code === 'BACKEND_TIMEOUT') return { status: 'error', code, message: t.workspaceErrorTimeout }
   if (code === 'WORKSPACE_PROBE_CANCELLED') return { status: 'error', code, message: t.workspaceErrorCancelled }
@@ -125,6 +136,13 @@ export class WorkspaceRoots {
     // Choosing the original profile itself must reopen legacy data, never nest a new empty database.
     const actualKind = rootPath === this.profileRoot ? 'default' : kind
     const rootIdentity = await directory(rootPath)
+    if (actualKind !== 'default') {
+      for (let dir = rootPath; ; dir = path.dirname(dir)) {
+        if (path.basename(dir) === WORKSPACE_DIRECTORY) throw failure()
+        if (path.dirname(dir) === dir) break
+      }
+      if (await regularFile(path.join(rootPath, MARKER))) throw failure()
+    }
     if (expected && (expected.rootPath !== rootPath || !sameIdentity(expected.rootIdentity, rootIdentity))) throw failure('WORKSPACE_ROOT_STALE')
     const storagePath = actualKind === 'default' ? rootPath : path.join(rootPath, WORKSPACE_DIRECTORY)
     if (actualKind !== 'default') {
@@ -173,12 +191,18 @@ export class WorkspaceRoots {
     const storageIdentity = await directory(resolvedStorage)
     // Only the host's original profile predates markers. Never accept a
     // markerless arbitrary folder as another local window's storage.
-    if (path.basename(resolvedStorage) === WORKSPACE_DIRECTORY) await verifyMarker(resolvedStorage)
-    else if (resolvedStorage !== await realpath(this.primaryProfileRoot)) throw failure()
-    const rootPath = path.basename(resolvedStorage) === WORKSPACE_DIRECTORY ? path.dirname(resolvedStorage) : resolvedStorage
+    let isPrimaryDefault = false
+    if (path.basename(resolvedStorage) === WORKSPACE_DIRECTORY) {
+      await verifyMarker(resolvedStorage)
+    } else {
+      if (resolvedStorage !== await realpath(this.primaryProfileRoot)) throw failure()
+      isPrimaryDefault = true
+    }
+    const rootPath = isPrimaryDefault ? resolvedStorage : path.dirname(resolvedStorage)
     const rootIdentity = await directory(rootPath)
-    const root = { kind: 'peer', rootPath, storagePath: resolvedStorage, rootIdentity, storageIdentity }
+    const root = { kind: isPrimaryDefault ? 'default' : 'peer', rootPath, storagePath: resolvedStorage, rootIdentity, storageIdentity }
     await this.verify(root)
+    this.pending = undefined
     this.current = root
     return root
   }
@@ -187,7 +211,7 @@ export class WorkspaceRoots {
     for (const basename of ['workspace-v1.sqlite3', 'catalog-v1.sqlite3']) {
       const filename = path.join(root.storagePath, basename)
       const stat = await regularFile(filename)
-      if (stat && stat.size) {
+      if (stat) {
         const fd = await open(filename, constants.O_RDONLY | (constants.O_NOFOLLOW || 0))
         let validHeader = false
         try {
@@ -372,8 +396,13 @@ export class WorkspaceRoots {
   async take(selectionId) {
     if (!this.canSwitch()) throw failure('WORKSPACE_ROOT_PEERS')
     const pending = this.pending
+    if (!pending) throw failure('WORKSPACE_ROOT_STALE')
+    if (Date.now() > pending.expires) {
+      this.pending = undefined
+      throw failure('WORKSPACE_ROOT_STALE')
+    }
+    if (typeof selectionId !== 'string' || selectionId !== pending.selectionId) throw failure('WORKSPACE_ROOT_STALE')
     this.pending = undefined
-    if (typeof selectionId !== 'string' || selectionId !== pending?.selectionId || Date.now() > pending.expires) throw failure('WORKSPACE_ROOT_STALE')
     await this.verify(pending.root)
     return pending.root
   }

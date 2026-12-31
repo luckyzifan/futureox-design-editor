@@ -7,6 +7,7 @@ import { materializedImageTransform } from '../image-crop'
 import { interfacePreference } from '../interface-preference'
 import { isEffectivelyLocked } from '../layer-lock'
 import { node, paint, type DesignNode, type Paint, type Point } from '../model'
+import { protectedNodeReason } from '../protected-node'
 import { findNodePageId } from './design-changes'
 import { vectorizeBitmap, type VectorizeMode, type VectorizeResult } from './bitmap-vectorize'
 import { expandedPixelSize, mirrorExpandPixels, type PixelImage } from './image-expand'
@@ -27,8 +28,22 @@ function assertImageWriteAllowed(editor: Editor, pageId: string, source?: Design
   if (!editor.state.doc.pages.some(item => item.id === pageId) || isProtectedPage(editor.state.doc, pageId)) {
     throw new Error('当前页面为受保护的外部组件库或内部页，原图没有改动。')
   }
-  if (source && isEffectivelyLocked(editor.state.doc, source.id)) {
-    throw new Error('选中的图层或父级已锁定，原图没有改动。')
+  if (source) {
+    const live = editor.state.doc.nodes[source.id]
+    if (source.locked || (live && isEffectivelyLocked(editor.state.doc, live.id))) {
+      throw new Error('选中的图层或父级已锁定，原图没有改动。')
+    }
+  }
+}
+
+function assertMutableImageTarget(editor: Editor, pageId: string, source: DesignNode) {
+  assertImageWriteAllowed(editor, pageId, source)
+  const live = editor.state.doc.nodes[source.id]
+  if (source.instanceOrigin || live?.instanceOrigin) {
+    throw new Error('组件实例子图层不能直接修改，原图没有改动。')
+  }
+  if (live && protectedNodeReason(editor.state.doc, live.id) !== null) {
+    throw new Error('当前图层属于受保护的外部组件库或内部页，原图没有改动。')
   }
 }
 
@@ -93,7 +108,7 @@ export type TraceCommit = { frameId: string; pathCount: number; groupCount: numb
  * images inside translated, rotated, or scaled containers never jump away. */
 export function commitTracedImage(editor: Editor, source: DesignNode, result: VectorizeResult): TraceCommit {
   const pageId = findNodePageId(editor, source.id) ?? editor.state.page
-  assertImageWriteAllowed(editor, pageId)
+  assertImageWriteAllowed(editor, pageId, source)
   if (
     !Number.isFinite(source.width) || !Number.isFinite(source.height) || source.width <= 0 || source.height <= 0 ||
     !Number.isFinite(result.width) || !Number.isFinite(result.height) || result.width <= 0 || result.height <= 0
@@ -305,6 +320,7 @@ function detachExpandedImageBindingsAndStyle(target: DesignNode) {
     delete nextRefs.fills
     if (Object.keys(nextRefs).length > 0) target.styleRefs = nextRefs
     else delete target.styleRefs
+    if (target.sketchLayerStyleOverridden) delete target.sketchLayerStyleOverridden
   }
 }
 
@@ -314,7 +330,7 @@ function detachExpandedImageBindingsAndStyle(target: DesignNode) {
  * `tile` and `adjust`; no generative model is called. */
 export async function commitExpandedImageContent(editor: Editor, source: DesignNode, aspect: ExpandAspect) {
   const pageId = findNodePageId(editor, source.id) ?? editor.state.page
-  assertImageWriteAllowed(editor, pageId, source)
+  assertMutableImageTarget(editor, pageId, source)
   const fillIndex = source.fills.findIndex(fill => fill.visible && fill.kind === 'image' && typeof fill.image === 'string')
   if (fillIndex < 0) throw new Error('选中的图层没有可扩展的图片填充。')
   const sourceFill = source.fills[fillIndex]
@@ -338,10 +354,11 @@ export async function commitExpandedImageContent(editor: Editor, source: DesignN
     uri = await encodePixels(expanded)
     capped = pixels.capped
   }
-  assertImageWriteAllowed(editor, pageId, source)
+  assertMutableImageTarget(editor, pageId, source)
   const commit = editor.change(`扩图（${aspect}）`, draft => {
     const target = draft.nodes[source.id]
     if (!target) throw new Error('源图层已不存在。')
+    if (target.instanceOrigin) throw new Error('组件实例子图层不能直接修改，原图没有改动。')
     const fill = target.fills.find(item => item.id === paintId) ?? target.fills.find(item => item.visible && item.kind === 'image')
     if (!fill) throw new Error('源图层的图片填充已不存在。')
     detachExpandedImageBindingsAndStyle(target)
@@ -365,21 +382,21 @@ export async function commitExpandedImageContent(editor: Editor, source: DesignN
 
 export type ExpandAspect = '1:1' | '4:3' | '16:9' | '9:16'
 
+const EXPAND_ASPECT_RATIOS: Readonly<Record<ExpandAspect, number>> = Object.freeze({
+  '1:1': 1,
+  '4:3': 4 / 3,
+  '16:9': 16 / 9,
+  '9:16': 9 / 16,
+})
+
 export function expandedSize(width: number, height: number, aspect: ExpandAspect) {
   if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
     throw new RangeError('图片尺寸无效，无法计算扩图尺寸。')
   }
-  if (typeof aspect !== 'string') {
+  if (typeof aspect !== 'string' || !Object.hasOwn(EXPAND_ASPECT_RATIOS, aspect)) {
     throw new RangeError('扩图比例无效。')
   }
-  const parts = aspect.split(':')
-  if (parts.length !== 2) throw new RangeError('扩图比例无效。')
-  const w = Number(parts[0])
-  const h = Number(parts[1])
-  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
-    throw new RangeError('扩图比例无效。')
-  }
-  const targetRatio = w / h
+  const targetRatio = EXPAND_ASPECT_RATIOS[aspect]
   const sourceRatio = width / height
   const result = targetRatio >= sourceRatio
     ? { width: height * targetRatio, height }
@@ -400,7 +417,7 @@ export function expandAspectFor(width: number, height: number): ExpandAspect {
  * so the original pixels stay visible and the added area is transparent. */
 export function commitExpandedImage(editor: Editor, source: DesignNode, aspect: ExpandAspect) {
   const pageId = findNodePageId(editor, source.id) ?? editor.state.page
-  assertImageWriteAllowed(editor, pageId, source)
+  assertMutableImageTarget(editor, pageId, source)
   const sourceFill = source.fills.find(fill => fill.visible && fill.kind === 'image' && typeof fill.image === 'string')
   if (!sourceFill) throw new Error('选中的图层没有可扩展的图片填充。')
   const paintId = sourceFill.id
@@ -411,6 +428,7 @@ export function commitExpandedImage(editor: Editor, source: DesignNode, aspect: 
   const commit = editor.change(`扩图（${aspect}）`, draft => {
     const target = draft.nodes[source.id]
     if (!target) throw new Error('源图层已不存在。')
+    if (target.instanceOrigin) throw new Error('组件实例子图层不能直接修改，原图没有改动。')
     const fill = target.fills.find(item => item.id === paintId && item.visible && item.kind === 'image')
       ?? target.fills.find(item => item.visible && item.kind === 'image')
     if (!fill) throw new Error('源图层的图片填充已不存在。')

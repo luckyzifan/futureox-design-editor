@@ -13,6 +13,7 @@ import { allParents, type ParentMap } from '../geometry'
 import { immutableDocument } from '../immutable-document'
 import { isEffectivelyLocked } from '../layer-lock'
 import type { DesignNode, DesignDocument } from '../model'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason, type ProtectedNodeScope } from '../protected-node'
 import type { Interaction } from '../prototype'
 import { decomposeLayerMatrix } from '../rotation-field'
 
@@ -166,18 +167,20 @@ function formatLinearMatrix(transform: DesignNode['transform']): string {
 
 export function findNodePageId(editor: Editor, nodeId: string): string | undefined {
   const doc = editor.state.doc
-  const visit = (id: string, pageId: string): boolean => {
-    if (id === nodeId) return true
-    const n = doc.nodes[id]
-    if (!n) return false
-    for (const cid of n.children) {
-      if (visit(cid, pageId)) return true
-    }
-    return false
-  }
+  const visited = new Set<string>()
   for (const page of doc.pages) {
-    for (const rid of page.children) {
-      if (visit(rid, page.id)) return page.id
+    const stack = [...page.children]
+    while (stack.length) {
+      const id = stack.pop()
+      if (!id) continue
+      if (id === nodeId) return page.id
+      if (visited.has(id)) continue
+      visited.add(id)
+      const n = doc.nodes[id]
+      if (!n || !Array.isArray(n.children)) continue
+      for (let i = n.children.length - 1; i >= 0; i -= 1) {
+        stack.push(n.children[i])
+      }
     }
   }
   return undefined
@@ -262,7 +265,10 @@ function recordDisplacedLocations(
   keptIds: ReadonlySet<string>,
   out: Record<string, NodeLocation>,
 ) {
+  const visited = new Set<string>()
   const visit = (id: string) => {
+    if (visited.has(id)) return
+    visited.add(id)
     const node = after.get(id)
     if (!node) return
     for (const childId of node.childIds) {
@@ -447,12 +453,16 @@ export function revertDesignChange(editor: Editor, item: DesignChangeItem): bool
 }
 
 /** One atomic transaction reverts every change of a single AI turn, so the whole
- * batch behaves like one ⌘Z step. Returns the ids that were actually restored. */
+ * batch behaves like one ⌘Z step. Fails closed atomically (zero partial reverts)
+ * if any target is missing, locked, or resides on a protected page/library. */
 export function revertDesignChanges(editor: Editor, items: readonly DesignChangeItem[]): string[] {
   if (editor.readOnly) return []
   const list = items.filter(item => !item.reverted)
   if (!list.length) return []
-  const reverted: string[] = []
+  const doc = editor.state.doc
+  const parents = editor.parentMap(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  const fallbackPageId = editor.state.page
   const added = list.filter(item => item.changeType === 'added')
   const modified = list.filter(item => item.changeType === 'modified')
   const deleted = deletedParentsFirst(list.filter(item => item.changeType === 'deleted'))
@@ -460,6 +470,24 @@ export function revertDesignChanges(editor: Editor, items: readonly DesignChange
   // container that captured them is being removed.
   const preserveIds = new Set(list.filter(item => item.changeType !== 'added').map(item => item.nodeId))
   const pendingRestoreIds = new Set(deleted.map(item => item.nodeId))
+  for (const item of list) {
+    if (item.changeType === 'added') {
+      if (!doc.nodes[item.nodeId] || isRevertTargetBlocked(doc, item, fallbackPageId, protectedScope, preserveIds)) {
+        return []
+      }
+    } else if (item.changeType === 'modified') {
+      if (!item.beforeNode || !doc.nodes[item.nodeId] || isRevertTargetBlocked(doc, item, fallbackPageId, protectedScope, preserveIds)) {
+        return []
+      }
+    } else if (item.changeType === 'deleted') {
+      if (!item.beforeNode || doc.nodes[item.nodeId] || isRevertTargetBlocked(doc, item, fallbackPageId, protectedScope, preserveIds)) {
+        return []
+      }
+    } else {
+      return []
+    }
+  }
+  const reverted: string[] = []
   const result = editor.change(`撤销本轮 AI 修改（${list.length} 项）`, draft => {
     const purgedAddedNodeIds = new Set<string>()
     for (const item of added) {
@@ -468,7 +496,7 @@ export function revertDesignChanges(editor: Editor, items: readonly DesignChange
         continue
       }
       const doomed = draft.nodes[item.nodeId] ? subtreeIds(draft, item.nodeId) : undefined
-      if (restoreAddedNode(draft, item, editor.state.page, preserveIds)) {
+      if (restoreAddedNode(draft, item, fallbackPageId, preserveIds)) {
         reverted.push(item.id)
         if (doomed) {
           for (const id of doomed) {
@@ -478,10 +506,10 @@ export function revertDesignChanges(editor: Editor, items: readonly DesignChange
       }
     }
     for (const item of modified) {
-      if (restoreModifiedNode(draft, item, editor.state.page, preserveIds, pendingRestoreIds)) reverted.push(item.id)
+      if (restoreModifiedNode(draft, item, fallbackPageId, preserveIds, pendingRestoreIds)) reverted.push(item.id)
     }
     for (const item of deleted) {
-      if (restoreDeletedNode(draft, item, editor.state.page, pendingRestoreIds)) reverted.push(item.id)
+      if (restoreDeletedNode(draft, item, fallbackPageId, pendingRestoreIds)) reverted.push(item.id)
     }
   })
   sanitizeSelection(editor)
@@ -493,54 +521,90 @@ function sanitizeSelection(editor: Editor) {
   if (alive.length !== editor.state.selection.length) editor.select(alive)
 }
 
-function isRevertTargetLocked(
+function isLocationProtectedOrLocked(
+  doc: DesignDocument,
+  location: NodeLocation,
+  fallbackPageId: string,
+  scope: ProtectedNodeScope,
+): boolean {
+  if (location.parentId && doc.nodes[location.parentId]) {
+    if (protectedNodeReason(doc, location.parentId, scope) !== null) return true
+    if (isEffectivelyLocked(doc, location.parentId, scope.parents)) return true
+  }
+  if (location.pageId && isProtectedPage(doc, location.pageId)) return true
+  if (!location.parentId && !location.pageId && isProtectedPage(doc, fallbackPageId)) return true
+  return false
+}
+
+function isRevertTargetBlocked(
   doc: DesignDocument,
   item: DesignChangeItem,
-  parents: ParentMap = allParents(doc),
+  fallbackPageId: string,
+  scope: ProtectedNodeScope = createProtectedNodeScope(doc),
   preserveIds: ReadonlySet<string> = new Set(),
 ): boolean {
+  if (isLocationProtectedOrLocked(doc, { pageId: item.pageId, parentId: item.parentId }, fallbackPageId, scope)) {
+    return true
+  }
+  if (item.originalLocations) {
+    for (const [movedId, location] of Object.entries(item.originalLocations)) {
+      if (!doc.nodes[movedId]) continue
+      if (protectedNodeReason(doc, movedId, scope) !== null) return true
+      if (isEffectivelyLocked(doc, movedId, scope.parents)) return true
+      if (isLocationProtectedOrLocked(doc, location, fallbackPageId, scope)) return true
+    }
+  }
   if (item.changeType === 'modified') {
-    if (isEffectivelyLocked(doc, item.nodeId, parents)) return true
-    if (item.parentId && doc.nodes[item.parentId] && isEffectivelyLocked(doc, item.parentId, parents)) return true
+    if (doc.nodes[item.nodeId] && protectedNodeReason(doc, item.nodeId, scope) !== null) return true
+    if (isEffectivelyLocked(doc, item.nodeId, scope.parents)) return true
     return false
   }
   if (item.changeType === 'added') {
-    if (isEffectivelyLocked(doc, item.nodeId, parents)) return true
+    if (doc.nodes[item.nodeId] && protectedNodeReason(doc, item.nodeId, scope) !== null) return true
+    if (isEffectivelyLocked(doc, item.nodeId, scope.parents)) return true
     for (const id of subtreeIds(doc, item.nodeId)) {
       if (id === item.nodeId || preserveIds.has(id) || item.originalLocations?.[id]) continue
-      if (doc.nodes[id]?.locked) return true
+      if (doc.nodes[id] && (doc.nodes[id].locked || protectedNodeReason(doc, id, scope) !== null)) return true
     }
     return false
   }
   if (item.changeType === 'deleted') {
-    if (item.parentId && doc.nodes[item.parentId] && isEffectivelyLocked(doc, item.parentId, parents)) return true
+    const beforeChildren = item.beforeNode?.children ?? []
+    for (const childId of beforeChildren) {
+      if (childId === item.nodeId || !doc.nodes[childId]) continue
+      if (protectedNodeReason(doc, childId, scope) !== null || isEffectivelyLocked(doc, childId, scope.parents)) {
+        return true
+      }
+    }
     return false
   }
-  return false
+  return true
 }
 
 function applyRevert(editor: Editor, item: DesignChangeItem): boolean {
   if (editor.readOnly) return false
   const doc = editor.state.doc
-  const parents = editor.parentMap(doc)
+  const parents: ParentMap = editor.parentMap(doc)
+  const scope = createProtectedNodeScope(doc, parents)
+  const fallbackPageId = editor.state.page
   if (item.changeType === 'modified') {
-    if (!item.beforeNode || !doc.nodes[item.nodeId] || isRevertTargetLocked(doc, item, parents)) return false
+    if (!item.beforeNode || !doc.nodes[item.nodeId] || isRevertTargetBlocked(doc, item, fallbackPageId, scope)) return false
     let ok = false
-    const result = editor.change(`撤销图层修改：${item.name}`, draft => { ok = restoreModifiedNode(draft, item, editor.state.page) })
+    const result = editor.change(`撤销图层修改：${item.name}`, draft => { ok = restoreModifiedNode(draft, item, fallbackPageId) })
     return result.status === 'committed' && ok
   }
 
   if (item.changeType === 'added') {
-    if (!doc.nodes[item.nodeId] || isRevertTargetLocked(doc, item, parents)) return false
+    if (!doc.nodes[item.nodeId] || isRevertTargetBlocked(doc, item, fallbackPageId, scope)) return false
     let ok = false
-    const result = editor.change(`撤销新增图层：${item.name}`, draft => { ok = restoreAddedNode(draft, item, editor.state.page) })
+    const result = editor.change(`撤销新增图层：${item.name}`, draft => { ok = restoreAddedNode(draft, item, fallbackPageId) })
     return result.status === 'committed' && ok
   }
 
   if (item.changeType === 'deleted') {
-    if (!item.beforeNode || doc.nodes[item.nodeId] || isRevertTargetLocked(doc, item, parents)) return false
+    if (!item.beforeNode || doc.nodes[item.nodeId] || isRevertTargetBlocked(doc, item, fallbackPageId, scope)) return false
     let ok = false
-    const result = editor.change(`恢复被删图层：${item.name}`, draft => { ok = restoreDeletedNode(draft, item, editor.state.page) })
+    const result = editor.change(`恢复被删图层：${item.name}`, draft => { ok = restoreDeletedNode(draft, item, fallbackPageId) })
     return result.status === 'committed' && ok
   }
 
@@ -601,10 +665,12 @@ function subtreeIds(draft: DesignDocument, rootId: string): Set<string> {
 
 /** Deletes an AI-created subtree while never touching pre-existing layers that
  * were relocated out first (or are still owned by another revert item). */
-function purgeCreatedSubtree(draft: DesignDocument, id: string) {
+function purgeCreatedSubtree(draft: DesignDocument, id: string, visited = new Set<string>()) {
+  if (visited.has(id)) return
+  visited.add(id)
   const node = draft.nodes[id]
   if (!node) return
-  for (const childId of [...node.children]) purgeCreatedSubtree(draft, childId)
+  for (const childId of [...node.children]) purgeCreatedSubtree(draft, childId, visited)
   delete draft.nodes[id]
 }
 
@@ -631,7 +697,7 @@ function restoreModifiedNode(
   preserveIds: ReadonlySet<string> = new Set(),
   pendingRestoreIds: ReadonlySet<string> = new Set(),
 ): boolean {
-  if (!item.beforeNode || !draft.nodes[item.nodeId] || isRevertTargetLocked(draft, item, allParents(draft), preserveIds)) return false
+  if (!item.beforeNode || !draft.nodes[item.nodeId] || isRevertTargetBlocked(draft, item, fallbackPageId, createProtectedNodeScope(draft, allParents(draft)), preserveIds)) return false
   restoreOriginalLocations(draft, item, fallbackPageId)
   const beforeChildren = item.beforeNode.children.filter(id => id !== item.nodeId)
   const beforeSet = new Set(beforeChildren)
@@ -670,7 +736,7 @@ function restoreAddedNode(
   fallbackPageId: string,
   preserveIds: ReadonlySet<string> = new Set(),
 ): boolean {
-  if (!draft.nodes[item.nodeId] || isRevertTargetLocked(draft, item, allParents(draft), preserveIds)) return false
+  if (!draft.nodes[item.nodeId] || isRevertTargetBlocked(draft, item, fallbackPageId, createProtectedNodeScope(draft, allParents(draft)), preserveIds)) return false
   // Pre-existing layers moved into the AI container go back to their original
   // parent/page before the container itself is removed.
   restoreOriginalLocations(draft, item, fallbackPageId)
@@ -707,7 +773,7 @@ function restoreDeletedNode(
   fallbackPageId: string,
   pendingRestoreIds: ReadonlySet<string> = new Set(),
 ): boolean {
-  if (!item.beforeNode || draft.nodes[item.nodeId] || isRevertTargetLocked(draft, item, allParents(draft))) return false
+  if (!item.beforeNode || draft.nodes[item.nodeId] || isRevertTargetBlocked(draft, item, fallbackPageId, createProtectedNodeScope(draft, allParents(draft)))) return false
   const restored = cloneNode(item.beforeNode)
   const children = restored.children.filter(id => id !== item.nodeId && (!!draft.nodes[id] || pendingRestoreIds.has(id)))
   // Existing children may have been reparented by the AI; reclaim them so the
