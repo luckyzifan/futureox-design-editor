@@ -1,5 +1,5 @@
 import { isEmbeddedRasterUri } from './embedded-raster'
-import { ROW_MEDIA_BYTES } from './document-text-transfer'
+import { DIRECT_IMAGE_UNITS, ROW_MEDIA_BYTES } from './document-text-transfer'
 import type { DesignDocument, DesignNode, Paint } from './model'
 
 type Field = 'fills' | 'strokes'
@@ -9,13 +9,49 @@ const marker = prefix + 'data:image/'
 // Two images above half the row budget can never share a batch. On a
 // streamed wire keep those payloads only in the text, isolated from Unicode.
 const threshold = ROW_MEDIA_BYTES / 2
+// Keep descriptor and credit counts bounded even for thumbnail-heavy files.
+// Four images in this band cannot fit in one ordinary row batch.
+const collectionFloor = ROW_MEDIA_BYTES / 4
 // V8 may flatten the previous URI on the first startsWith comparison.
 const maxReuseUnits = 8 * 1024 * 1024
+
+function collectionUnits(slots: InlineImage[]) {
+  let units = 0
+  for (const slot of slots) if (slot.length <= threshold) units += slot.length
+  return units
+}
+
+export function planInlineImages(source: string[], nodes: DesignDocument['nodes'], ids: string[], minimumUnits = 0) {
+  // Count possible small paints while planning the ordinary transfer. Only
+  // pay for another forward scan if these alone can exceed the direct limit.
+  let possible = 0
+  const ordinary = matchImages(source, nodes, ids, minimumUnits, threshold, size => { possible += size })
+  if (possible <= DIRECT_IMAGE_UNITS) return ordinary
+  const combined = matchImages(source, nodes, ids, minimumUnits, collectionFloor)
+  if (!combined || collectionUnits(combined.slots) <= DIRECT_IMAGE_UNITS) return ordinary
+  // A reordered or escaped small paint can obscure a later large one. Never
+  // put a previously isolated large payload back in a structured clone.
+  if (ordinary) {
+    if (combined.isolated.start !== ordinary.isolated.start) return ordinary
+    let at = 0
+    for (const previous of ordinary.slots) {
+      while (at < combined.slots.length && combined.slots[at].start < previous.start) at++
+      const next = combined.slots[at]
+      if (!next || previous.start !== next.start || previous.row !== next.row ||
+          previous.override !== next.override || previous.field !== next.field || previous.index !== next.index) return ordinary
+      at++
+    }
+  }
+  return combined
+}
 
 // The full JSON already crosses the port in bounded blocks. For compact
 // spellings, send a paint's data only there, never a second time in a row.
 // Search forward only. Escaped or reordered values can keep the normal clone.
-export function planInlineImages(source: string[], nodes: DesignDocument['nodes'], ids: string[], minimumUnits = 0) {
+function matchImages(
+  source: string[], nodes: DesignDocument['nodes'], ids: string[], minimumUnits: number,
+  cutoff: number, skipped?: (size: number) => void,
+) {
   // All node paints are outside designSystem.rasterAssets, so they
   // occupy one retained fragment. Pick it only on an exact URI match.
   let fragment = 0, json = source[0]
@@ -28,8 +64,12 @@ export function planInlineImages(source: string[], nodes: DesignDocument['nodes'
     const id = ids[row], node = nodes[id]
     function visit(paint: Paint | undefined, field: Field, index: number, override?: number) {
       const image = paint?.image
-      if (paint?.kind !== 'image' || typeof image !== 'string' || image.length <= threshold ||
-          !isEmbeddedRasterUri(image)) return
+      if (paint?.kind !== 'image' || typeof image !== 'string' || image.length <= collectionFloor) return
+      if (image.length <= cutoff) {
+        skipped?.(image.length)
+        return
+      }
+      if (!isEmbeddedRasterUri(image)) return
       while (cursor < json.length) {
         const key = pending?.key ?? json.indexOf(marker, cursor)
         if (key < 0) {
@@ -46,7 +86,7 @@ export function planInlineImages(source: string[], nodes: DesignDocument['nodes'
         if (end - start !== image.length || !json.startsWith(image, start)) {
           // An escaped medium image or reordered override must not consume
           // a later large paint's span. Leave the candidate for that paint.
-          if (end - start > threshold && (override !== undefined || image.length <= ROW_MEDIA_BYTES)) {
+          if (end - start > cutoff && (override !== undefined || image.length <= ROW_MEDIA_BYTES)) {
             pending = { key, end }
             return
           }
@@ -107,7 +147,7 @@ export function inlineImageReader(
   slots: InlineImage[], length: number, count: number, fragment: number,
   prior?: (ordinal: number) => string | undefined,
 ) {
-  if (!Number.isSafeInteger(length) || !Array.isArray(slots) || !slots.length || slots.length > length / threshold) throw invalid()
+  if (!Number.isSafeInteger(length) || !Array.isArray(slots) || !slots.length || slots.length > length / collectionFloor) throw invalid()
   const lengths: number[] = []
   let end = 0
   let previous: InlineImage | undefined
@@ -117,7 +157,7 @@ export function inlineImageReader(
         !Number.isSafeInteger(slot.row) || slot.row < 0 || slot.row >= count ||
         (slot.field !== 'fills' && slot.field !== 'strokes') || !Number.isSafeInteger(slot.index) || slot.index < 0 ||
         !Number.isSafeInteger(slot.start) || slot.start <= end ||
-        !Number.isSafeInteger(slot.length) || slot.length <= threshold || slot.start + slot.length >= length) throw invalid()
+        !Number.isSafeInteger(slot.length) || slot.length <= collectionFloor || slot.start + slot.length >= length) throw invalid()
     if (previous && slot.row < previous.row) throw invalid()
     if (previous && slot.row === previous.row) {
       const before = previous.override ?? -1, current = slot.override ?? -1
@@ -128,6 +168,9 @@ export function inlineImageReader(
     end = slot.start + slot.length
     previous = slot
   }
+  // Neither unrelated JSON nor larger paints can justify extra slots.
+  const smaller = collectionUnits(slots)
+  if (smaller && smaller <= DIRECT_IMAGE_UNITS) throw invalid()
   lengths.push(length - end)
   const images: string[] = []
   let candidate: string | undefined
