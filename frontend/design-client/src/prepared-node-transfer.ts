@@ -303,7 +303,8 @@ export function receivePrepared(
     remainingRasterBytes = wire.length - units
   } else if (!validatedJson || typeof validatedJson !== 'string') throw invalid()
   const containers = document.designSystem?.sketchContainers
-  const shared = stream.sketchImages && (stream.inlineImages || rasterCount) ? sketchImageBlocks() : undefined
+  const shared = stream.sketchImages && (stream.inlineImages || rasterCount) ? sketchImageBlocks()
+    : !text && rasterCount && containers?.sketchAssetImageBytes ? sketchImageBlocks(containers.sketchAssetImageBytes) : undefined
   const sketch = stream.sketchImages === undefined ? undefined : sketchImageReader(
     stream.sketchImages, containers?.sketchAssetImageBytes, text, targetBytes, previousTable(lastSketchImages), shared,
   )

@@ -22,8 +22,7 @@ function wire(header: Header, first: boolean) {
   return '\n' + JSON.stringify(first ? { designSystem: doc.designSystem, ...doc } : doc) + ' '
 }
 
-async function receive(first: boolean, different: boolean, raster = false) {
-  const size = raster ? rasterSize : inlineSize
+async function receive(first: boolean, different: boolean, raster = false, size = inlineSize) {
   const data = 'A'.repeat(size - 4) + 'Ag=='
   const row = node('rectangle')
   row.id = 'photo'
@@ -49,9 +48,15 @@ async function receive(first: boolean, different: boolean, raster = false) {
     if (raster) {
       expect(stream.inlineImages).toBeUndefined()
       expect(stream.rasterCount).toBe(1)
-      expect(stream.sketchImages?.fragment).toBe(first ? 0 : 1)
+      if (size === inlineSize) {
+        // Keep the short validated wire available for speculative canvas
+        // staging before the first raster credit, in either table order.
+        expect(stream.text).toBeUndefined()
+        expect(stream.sketchImages).toBeUndefined()
+        expect(header.validatedJson === source.validatedJson).toBe(true)
+      } else expect(stream.sketchImages?.fragment).toBe(first ? 0 : 1)
     } else expect(stream.inlineImages).toHaveLength(1)
-    expect(stream.sketchImages?.lengths[key]).toBe(size)
+    if (!raster || size === rasterSize) expect(stream.sketchImages?.lengths[key]).toBe(size)
     await new Promise<void>((ok, fail) => receivePrepared(stream, header, ok, fail))
     if (raster) {
       // Validate the exact wire before releasing it, as the editor does on
@@ -101,24 +106,44 @@ test.each([true, false])('#8066/#8067 share identical Sketch archive and paint b
   expect(shared - start).toBeLessThan(1.4 * size)
 })
 
-test.each([true, false])('#8066/#8067 share Sketch bytes across raster credits (archive first: %s)', async first => {
-  const retained = heapSampler()
-  const start = await retained()
-  const same = await receive(first, false, true)
-  const shared = await retained()
-  const edit = await receive(first, true, true)
-  const distinct = await retained()
-  // A one-byte edit in the last credit must keep the new tail. All earlier
-  // matching credits can still use blocks owned by the current archive.
-  for (const result of [same, edit]) {
-    const system = result.document.designSystem!
-    const archive = system.sketchContainers!.sketchAssetImageBytes as Record<string, string>
-    const body = 'A'.repeat(rasterSize - 4)
-    expect(archive[key] === body + 'Ag==').toBe(true)
-    expect(system.rasterAssets![ref] === prefix + body + (result === same ? 'Ag==' : 'Aw==')).toBe(true)
+test.each([true, false].flatMap(first => [inlineSize, rasterSize].map(size => ({ first, size }))))(
+  '#8066/#8067 share Sketch bytes across raster credits (archive first: $first, size: $size)', async ({ first, size }) => {
+    const retained = heapSampler()
+    const start = await retained()
+    const same = await receive(first, false, true, size)
+    const shared = await retained()
+    const edit = await receive(first, true, true, size)
+    const distinct = await retained()
+    // A one-byte edit in the last credit must keep the new tail. All earlier
+    // matching credits can still use blocks owned by the current archive.
+    for (const result of [same, edit]) {
+      const system = result.document.designSystem!
+      const archive = system.sketchContainers!.sketchAssetImageBytes as Record<string, string>
+      const body = 'A'.repeat(size - 4)
+      expect(archive[key] === body + 'Ag==').toBe(true)
+      expect(system.rasterAssets![ref] === prefix + body + (result === same ? 'Ag==' : 'Aw==')).toBe(true)
+    }
+    expect(shared - start).toBeLessThan(1.4 * size)
+    expect(distinct - shared).toBeLessThan(1.4 * size)
+  },
+)
+
+test('#8067 direct archive candidates are bounded and never replace a different raster of equal size', () => {
+  const body = 'A'.repeat(128 * 1024)
+  const other = 'B'.repeat(body.length)
+  const direct = sketchImageBlocks({ [key]: body, 'images/other.png': other })
+  const read = () => direct(body.length + prefix.length, prefix, 'raster')!
+  expect(read()(body, true)).toBe(prefix + body)
+  expect(read()(other, true)).toBeUndefined()
+  const mismatch = read()
+  expect(mismatch(body.slice(0, 32768), false)).toBe(prefix + body.slice(0, 32768))
+  expect(mismatch(other.slice(32768), true)).toBeUndefined()
+  for (const value of ['AA==', 'A'.repeat(rasterSize)]) {
+    expect(sketchImageBlocks({ [key]: value })(value.length + prefix.length, prefix, 'raster')).toBeUndefined()
   }
-  expect(shared - start).toBeLessThan(1.4 * rasterSize)
-  expect(distinct - shared).toBeLessThan(1.4 * rasterSize)
+  for (const value of [{ other: body }, { [key]: [body] }, Object.create({ [key]: body })]) {
+    expect(sketchImageBlocks(value)(body.length + prefix.length, prefix, 'raster')).toBeUndefined()
+  }
 })
 
 test('a length hit requires every byte, keeps the receiving MIME type and respects previous-document hits', () => {

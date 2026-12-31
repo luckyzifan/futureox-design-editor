@@ -1,4 +1,4 @@
-import type { DocumentText } from './document-text-transfer'
+import { DIRECT_IMAGE_UNITS, type DocumentText } from './document-text-transfer'
 
 // Sketch keeps original archive members independently of paints. The whole
 // compact table lies in one fragment, even when shared rasters are elided.
@@ -6,6 +6,7 @@ export type SketchImages = { fragment: number; start: number; lengths: Record<st
 // startsWith may flatten the old string. Never flatten an unbounded
 // archive member for a speculative comparison on the UI thread.
 const maxReuseUnits = 8 * 1024 * 1024
+const minSampleUnits = 64 * 1024
 const marker = '"sketchAssetImageBytes":{'
 const invalid = () => new Error('文档准备分批 Sketch 图片无效')
 const table = (value: unknown): value is Record<string, unknown> =>
@@ -54,12 +55,23 @@ export function planSketchImages(source: string[], images: unknown, threshold: n
 // One index per transfer. An original Sketch member and a paint or raster
 // can contain the same base64 with different credit boundaries. Remember
 // one sequence of already-owned blocks per length, never a joined key.
-export function sketchImageBlocks() {
+export function sketchImageBlocks(direct?: unknown) {
   const samples = new Map<number, string[]>()
+  // Short replies already own the original members in the cloned header.
+  // A size hit is only a candidate. The raster reader still verifies every
+  // incoming credit independently, including the final partial block.
+  if (table(direct)) {
+    for (const key in direct) {
+      if (!Object.hasOwn(direct, key) || !member(key)) continue
+      const value = direct[key]
+      if (typeof value === 'string' && value.length >= minSampleUnits && value.length <= DIRECT_IMAGE_UNITS &&
+          !samples.has(value.length)) samples.set(value.length, [value])
+    }
+  }
   return (length: number, header = '', mode: 'whole' | 'raster' = 'whole') => {
     const size = length - header.length
     // Ignore tiny archive entries.
-    if (size < 64 * 1024) return
+    if (size < minSampleUnits) return
     const sample = samples.get(size)
     if (!sample) {
       // Rasters arrive after the text. Never index a second table.
