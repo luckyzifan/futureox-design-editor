@@ -8,7 +8,7 @@ import { kernelBounds } from './kernel/picking'
 import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
 import { canEnterOutlineEdit } from './figma-basic-ops'
 import { commitPendingEdits } from './pending-edits'
-import { node as createNode, type Bounds, type DesignDocument, type DesignNode, type Matrix, type Network, type Point } from './model'
+import { node as createNode, validNodeTransform, type Bounds, type DesignDocument, type DesignNode, type Matrix, type Network, type Point } from './model'
 import { unbindBindingsPatch } from './node-binding-unbind'
 import { unbindNodeProperties } from './node-bindings'
 import { createProtectedNodeScope, protectedNodeReason } from './protected-node'
@@ -17,16 +17,18 @@ import { clamp } from './shared/format-helpers'
 import { safeInverseMatrix } from './canvas-sketch-pen-resume'
 import { isVectorEditableNode } from './vector-editing-depth'
 import { pointNetworkPatch } from './vector-point-corners'
-import { selectedVectorVertexEntries, vertexIdsForNode } from './vector-vertex-key'
+import { parseVectorVertexKey } from './vector-vertex-key'
 
 const scaleMessages = {
   en: {
     scale: 'Scale vector vertices', factor: 'Scale must be between 0.01 and 10000.',
     anchor: 'Invalid scale anchor.', extent: 'The scaled vector exceeds the document size limit.',
+    stale: 'The vector selection has changed. Select the points again.',
   },
   'zh-CN': {
     scale: '等比缩放矢量顶点', factor: '缩放倍率应在 0.01 到 10000 之间',
     anchor: '缩放锚点无效', extent: '缩放后矢量尺寸超出文档允许范围',
+    stale: '矢量选区已变化，请重新选择锚点',
   },
 }
 const resolveLocale = (locale: string | undefined): 'en' | 'zh-CN' =>
@@ -90,7 +92,7 @@ export function selectedVectorScaleFrame(
   sketch = false,
   parents?: ParentMap,
 ): VectorVertexScaleFrame | null {
-  const entries = selectedVectorVertexEntries(editingVertices, editingVertex)
+  const entries = editingVertices?.length ? editingVertices : editingVertex ? [editingVertex] : []
   if (!entries.length || !selection.length) return null
   const parentMap = parents ?? allParents(doc)
   const protectedScope = createProtectedNodeScope(doc, parentMap)
@@ -108,24 +110,38 @@ export function selectedVectorScaleFrame(
   const layerIds: string[] = []
   const verticesByNode = new Map<string, Set<string>>()
 
+  // Resolve scoped keys once per frame. Legacy bare IDs can match several
+  // layers, but each requested ID must still exist on at least one of them.
+  const byOwner = new Map<string, Set<string>>()
+  const legacy = new Map<string, boolean>()
+  for (const entry of entries) {
+    const { nodeId, vertexId } = parseVectorVertexKey(entry)
+    if (!vertexId) return null
+    if (nodeId === undefined) legacy.set(vertexId, false)
+    else {
+      const ids = byOwner.get(nodeId)
+      if (ids) ids.add(vertexId)
+      else byOwner.set(nodeId, new Set([vertexId]))
+    }
+  }
   for (const id of selection) {
     const node = doc.nodes[id]
     if (!isVectorEditableNode(node) || node.children.length) return null
-    const targetIds = vertexIdsForNode(entries, id)
-    if (!targetIds.length) continue
+    const targetIds = byOwner.get(id)
+    if (!targetIds && !legacy.size) continue
     let network: Network
     try {
-      network = editablePointNetwork(node, sketch)
+      network = node.network ?? editablePointNetwork(node, sketch)
     } catch (error) {
       void error
       return null
     }
     const matrix = worldMatrix(doc, id, parentMap)
     if (!matrix.every(Number.isFinite) || !safeInverseMatrix(matrix)) return null
-    const targetSet = new Set(targetIds)
     const matched = new Set<string>()
     for (const vertex of network.vertices) {
-      if (!targetSet.has(vertex.id)) continue
+      if (legacy.has(vertex.id)) legacy.set(vertex.id, true)
+      else if (!targetIds?.has(vertex.id)) continue
       matched.add(vertex.id)
       const world = apply(matrix, vertex)
       if (!Number.isFinite(world.x) || !Number.isFinite(world.y)) return null
@@ -134,6 +150,10 @@ export function selectedVectorScaleFrame(
       if (world.x > maxX) maxX = world.x
       if (world.y > maxY) maxY = world.y
       vertexCount++
+    }
+    if (targetIds) {
+      for (const key of targetIds) if (!matched.has(key)) return null
+      byOwner.delete(id)
     }
     // Only a fully selected segment scales as one curve. Measure its actual
     // extrema in world space, excluding handles on incident unselected edges.
@@ -154,7 +174,8 @@ export function selectedVectorScaleFrame(
     }
   }
 
-  if (vertexCount === 0 || !Number.isFinite(minX) || !Number.isFinite(minY)) return null
+  if (byOwner.size || vertexCount === 0 || !Number.isFinite(minX) || !Number.isFinite(minY)) return null
+  for (const found of legacy.values()) if (!found) return null
   const width = Math.max(0, maxX - minX)
   const height = Math.max(0, maxY - minY)
   const box: Bounds = { x: minX, y: minY, width, height }
@@ -194,15 +215,12 @@ export function scaleNetworkVertices(
   factor: number,
   localPivot: Point,
 ): Network {
-  if (!Number.isFinite(factor) || factor < 0.01 || factor > 1e4) {
-    throw new Error(messages().factor)
-  }
-  if (!Number.isFinite(localPivot.x) || !Number.isFinite(localPivot.y)) {
-    throw new Error(messages().anchor)
-  }
+  validateScale(factor, localPivot)
+  // These coordinates are relative to the old origin. Clipping them before
+  // rebasing can collapse distinct anchors or silently shorten a curve.
   const scalePoint = (point: Point): Point => ({
-    x: clamp(localPivot.x + (point.x - localPivot.x) * factor, -1e7, 1e7),
-    y: clamp(localPivot.y + (point.y - localPivot.y) * factor, -1e7, 1e7),
+    x: localPivot.x + (point.x - localPivot.x) * factor,
+    y: localPivot.y + (point.y - localPivot.y) * factor,
   })
   return {
     ...network,
@@ -227,8 +245,8 @@ export function scaleNetworkVertices(
 function shiftNetworkToOrigin(network: Network, offsetX: number, offsetY: number): Network {
   if (offsetX === 0 && offsetY === 0) return network
   const shift = (point: Point): Point => ({
-    x: clamp(point.x - offsetX, -1e7, 1e7),
-    y: clamp(point.y - offsetY, -1e7, 1e7),
+    x: point.x - offsetX,
+    y: point.y - offsetY,
   })
   return {
     ...network,
@@ -241,12 +259,17 @@ function shiftNetworkToOrigin(network: Network, offsetX: number, offsetY: number
   }
 }
 
+function validPoint(point: Point) {
+  return Math.abs(point.x) <= 1e7 && Math.abs(point.y) <= 1e7
+}
+
 function normalizeScaledNetwork(
   target: DesignNode,
   scaled: Network,
 ): { network: Network; transform: Matrix; width: number; height: number } | null {
   if (!scaled.vertices.length) return null
   let box = bounds(scaled.vertices)
+  if (!(box.width <= 1e7 && box.height <= 1e7)) return null
   if (scaled.edges.some(edge => edge.c1 || edge.c2)) {
     const probe = createNode('vector')
     probe.network = scaled
@@ -256,12 +279,12 @@ function normalizeScaledNetwork(
   if (!Number.isFinite(box.x) || !Number.isFinite(box.y) || !Number.isFinite(box.width) || !Number.isFinite(box.height)) {
     return null
   }
-  if (box.width > 1e7 || box.height > 1e7) {
-    throw new Error(messages().extent)
-  }
-  const normalized = shiftNetworkToOrigin(scaled, box.x, box.y)
+  if (box.width > 1e7 || box.height > 1e7) return null
   const nextTransform = multiply(target.transform, translate(box.x, box.y))
-  if (!nextTransform.every(Number.isFinite)) return null
+  if (!validNodeTransform(nextTransform)) return null
+  const normalized = shiftNetworkToOrigin(scaled, box.x, box.y)
+  if (!normalized.vertices.every(validPoint) ||
+      normalized.edges.some(edge => (edge.c1 && !validPoint(edge.c1)) || (edge.c2 && !validPoint(edge.c2)))) return null
   return {
     network: normalized,
     transform: nextTransform,
@@ -295,6 +318,15 @@ function withScaledCornerRadii(
   }
 }
 
+function validateScale(factor: number, pivot: Point) {
+  if (!Number.isFinite(factor) || factor < 0.01 || factor > 1e4) {
+    throw new Error(messages().factor)
+  }
+  if (!Number.isFinite(pivot.x) || !Number.isFinite(pivot.y)) {
+    throw new Error(messages().anchor)
+  }
+}
+
 /** Build node patches that proportionally scale only the selected vertices/subpaths. */
 export function scaleSelectedVectorVerticesPatches(
   doc: DesignDocument,
@@ -306,15 +338,20 @@ export function scaleSelectedVectorVerticesPatches(
   sketch = false,
   parents?: ParentMap,
 ): Record<string, Partial<DesignNode>> {
-  if (!Number.isFinite(factor) || factor < 0.01 || factor > 1e4) {
-    throw new Error(messages().factor)
-  }
-  if (!Number.isFinite(worldPivot.x) || !Number.isFinite(worldPivot.y)) {
-    throw new Error(messages().anchor)
-  }
+  validateScale(factor, worldPivot)
   const parentMap = parents ?? allParents(doc)
   const frame = selectedVectorScaleFrame(doc, selection, editingVertices, editingVertex, sketch, parentMap)
-  if (!frame) return {}
+  return frame ? patchesForFrame(doc, frame, factor, worldPivot, sketch, parentMap) : {}
+}
+
+function patchesForFrame(
+  doc: DesignDocument,
+  frame: VectorVertexScaleFrame,
+  factor: number,
+  worldPivot: Point,
+  sketch: boolean,
+  parentMap: ParentMap,
+): Record<string, Partial<DesignNode>> {
   const patches: Record<string, Partial<DesignNode>> = {}
   for (const [nodeId, vertexSet] of frame.verticesByNode) {
     const node = doc.nodes[nodeId]
@@ -374,25 +411,18 @@ export function scaleSelectedVectorVertices(
   if (!frame) return false
   const pivot = typeof anchorOrPivot === 'number' ? vectorScaleAnchorPoint(frame, anchorOrPivot) : anchorOrPivot
   try {
+    validateScale(factor, pivot)
     if (factor === 1) return true
-    const patches = scaleSelectedVectorVerticesPatches(
-      doc,
-      selection,
-      editingVertices,
-      editingVertex,
-      factor,
-      pivot,
-      sketch,
-      parents,
-    )
+    const patches = patchesForFrame(doc, frame, factor, pivot, sketch, parents)
     const ids = Object.keys(patches)
-    if (!ids.length) return false
+    if (!ids.length) throw new Error(messages().extent)
     const result = editor.change(messages().scale, draft => {
+      if (editor.state.doc !== doc) throw new Error(messages().stale)
       for (const id of ids) {
         const previous = doc.nodes[id]
         const target = draft.nodes[id]
         const patch = patches[id]
-        if (!previous || !target || !patch) continue
+        if (!previous || !target || !patch) throw new Error(messages().stale)
         Object.assign(target, patch)
         if (Object.hasOwn(target, 'bindings') && target.bindings === undefined) delete target.bindings
         const changedAxes: ('width' | 'height')[] = []
