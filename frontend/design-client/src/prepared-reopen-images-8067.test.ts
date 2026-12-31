@@ -119,7 +119,8 @@ async function transfer(document: DesignDocument, expected: number) {
   finally { vi.unstubAllGlobals() }
   const { header, stream } = reply
   try {
-    expect(stream.inlineImages).toHaveLength(expected)
+    if (expected) expect(stream.inlineImages).toHaveLength(expected)
+    else expect(stream.inlineImages).toBeUndefined()
     await new Promise<void>((ok, fail) => receivePrepared(stream, header, ok, fail))
     return header
   } finally { stream.port.close() }
@@ -246,19 +247,21 @@ test('#8067 image hints require an exact length and all blocks, including the fi
   expect(stream.validateBlock(1, 0, a)).toBeUndefined()
 })
 
-test('#8066/#8067 share repeated inline images in a single FD transfer without a Sketch archive', async () => {
+test.each([
+  { side: 512, count: 16, streamed: true },
+  { side: 120, count: 240, streamed: false },
+])('#8066/#8067 share repeated inline images in a single FD transfer without a Sketch archive (streamed: $streamed)', async ({ side, count, streamed }) => {
   const { encodePngFromRgba } = await import('./animation-export')
   const { encodeDocumentBinary, decodeDocumentBinary } = await import('./kernel/binfmt')
   const document = blank('重复照片')
   document.schemaVersion = 38
-  const pixels = new Uint8Array(512 * 512 * 4)
+  const pixels = new Uint8Array(side * side * 4)
   let seed = 8066
   for (let i = 0; i < pixels.length; i++) {
     seed = (Math.imul(1664525, seed) + 1013904223) >>> 0
     pixels[i] = seed >>> 24
   }
-  const uri = 'data:image/png;base64,' + Buffer.from(encodePngFromRgba(pixels, 512, 512)).toString('base64')
-  const count = 16
+  const uri = 'data:image/png;base64,' + Buffer.from(encodePngFromRgba(pixels, side, side)).toString('base64')
   for (let i = 0; i < count; i++) {
     const layer = node('rectangle', i * 12, 0, 10, 10)
     const value = { ...paint('#ffffff', 'image'), image: uri }
@@ -270,7 +273,13 @@ test('#8066/#8067 share repeated inline images in a single FD transfer without a
   const decoded = validateDocument(decodeDocumentBinary(encodeDocumentBinary(document)))
   const retained = heapSampler()
   const start = await retained()
-  const result = await transfer(decoded, count)
+  const result = await transfer(decoded, streamed ? count : 0)
+  if (!streamed) {
+    // The direct wire has its own storage until the first edit. Measure
+    // only the published rows once that independent copy is released.
+    expect(result.validatedJson === JSON.stringify(decoded)).toBe(true)
+    result.validatedJson = ''
+  }
   const received = await retained()
   const layers = result.document.pages[0].children.map(key => result.document.nodes[key])
   // Image consumers inspect the URI after delivery. Equal payloads must
@@ -282,12 +291,14 @@ test('#8066/#8067 share repeated inline images in a single FD transfer without a
   }
   const inspected = await retained()
   expect(layers[0].fills[0]).not.toBe(layers[2].fills[0])
-  expect(result.validatedJson === JSON.stringify(decoded)).toBe(true)
-  expect(received - start).toBeLessThan(uri.length * 3)
-  expect(inspected - start).toBeLessThan(uri.length * 3)
+  if (streamed) expect(result.validatedJson === JSON.stringify(decoded)).toBe(true)
+  else expect(JSON.stringify(result.document) === JSON.stringify(decoded)).toBe(true)
+  const budget = streamed ? uri.length * 3 : uri.length * count * 0.2
+  expect(received - start).toBeLessThan(budget)
+  expect(inspected - start).toBeLessThan(budget)
 })
 
-test('#8067 repeated images retain each MIME type, override, and late payload edit despite identical hints', async () => {
+test.each([size, 64 * 1024])('#8067 repeated images retain each MIME type, override, and late payload edit despite identical hints (%i)', async size => {
   const document = blank('Independent paints')
   const count = 10
   const data = 'A'.repeat(size - 4)
@@ -305,7 +316,7 @@ test('#8067 repeated images retain each MIME type, override, and late payload ed
     document.nodes[layer.id] = layer
     document.pages[0].children.push(layer.id)
   }
-  const result = await transfer(document, count)
+  const result = await transfer(document, size === 64 * 1024 ? 0 : count)
   for (let i = 0; i < count; i++) {
     expect(image(result.document.nodes[id(i)], i) === originals[i]).toBe(true)
   }

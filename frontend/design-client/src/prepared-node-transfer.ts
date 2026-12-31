@@ -1,6 +1,6 @@
 import { planSketchImages, sketchImageBlocks, sketchImageReader, type SketchImageBlocks, type SketchImages } from './prepared-sketch-images'
 import { inlineFontReader, DIRECT_FONT_UNITS, planInlineFonts, type InlineFont } from './prepared-inline-fonts'
-import { inlineImageReader, planInlineImages, reuseInlineImages, type InlineImage } from './prepared-inline-images'
+import { inlineImageReader, planInlineImages, rowImageReader, type InlineImage } from './prepared-inline-images'
 import { DIRECT_DOCUMENT_TEXT_UNITS, DIRECT_IMAGE_UNITS, ROW_MEDIA_BYTES as targetBytes, receiveDocumentText, sendDocumentText, type DocumentText } from './document-text-transfer'
 import { documentCapacity, utf8Bytes } from './document-capacity'
 import { detachArrayBuffer, detachStandaloneBuffer } from './replace-root-document-id'
@@ -333,12 +333,14 @@ export function receivePrepared(
   )
   let json = wire ? wire.parts[0] : validatedJson
   const nodes: DesignDocument['nodes'] = Object.create(null)
+  const rowImages = rowImageReader(!!inline)
   const rasters: Record<string, string> = Object.create(null)
   let offset = 0, closed = false, reading = false
   const previous = rasterCount ? previousTable(lastRasters) : undefined
   let partial: { key: string; length: number; at: number; uri: string; read?: ReturnType<typeof rasterReader> } | undefined
   const close = () => {
     closed = true
+    rowImages.clear()
     partial = undefined
     port.onmessage = port.onmessageerror = null
     port.close()
@@ -491,7 +493,7 @@ export function receivePrepared(
         if (Object.hasOwn(nodes, id) || block[id]?.id !== id) throw invalid()
         inline?.restore(block[id], offset - rasterCount)
         const before = prior && Object.hasOwn(prior, id) ? prior[id] : undefined
-        if (before) reuseInlineImages(block[id], before, targetBytes)
+        rowImages.reuse(block[id], before)
         nodes[id] = block[id]
         offset++
       }
