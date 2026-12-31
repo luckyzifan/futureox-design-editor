@@ -129,14 +129,20 @@ export function receiveDocumentText(
         inner.reduce((sum, n) => sum + n, 0) !== lengths[fragment]) throw invalid()
     for (let i = 0; i < fragment; i++) start += lengths[i]
     end = start + lengths[fragment]
-    // Only odd spans are validated image payloads. The surrounding JSON
-    // and omitted shared rasters cannot qualify a short text stream.
-    for (let i = 1; i < inner.length; i += 2) inlineUnits += inner[i]
+    // Count only the isolated image payloads. A Sketch table in this
+    // fragment must be disjoint, even before the first credit is issued.
+    let cursor = 0
+    for (let i = 1; i < inner.length; i += 2) {
+      cursor += inner[i - 1]
+      if (sketch?.fragment === fragment && cursor < sketch.end && cursor + inner[i] > sketch.start) throw invalid()
+      cursor += inner[i]
+      inlineUnits += inner[i]
+    }
     lengths = lengths.slice()
     lengths.splice(fragment, 1, ...inner)
   }
   if (total <= DIRECT_DOCUMENT_TEXT_UNITS && !fonts?.hasChunkedFace &&
-      (sketch?.imageUnits ?? 0) <= DIRECT_IMAGE_UNITS && inlineUnits <= DIRECT_IMAGE_UNITS) throw invalid()
+      (sketch?.imageUnits ?? 0) + inlineUnits <= DIRECT_IMAGE_UNITS) throw invalid()
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
   const parts: string[] = []
   // Count at least one byte for each outstanding UTF-16 unit, including

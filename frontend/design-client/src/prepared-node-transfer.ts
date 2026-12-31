@@ -120,16 +120,10 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
   // can duplicate font payloads alongside the validated text.
   const fonts = document.fonts && residual > DIRECT_FONT_UNITS
     ? planInlineFonts(source, document.fonts, targetBytes, residual <= DIRECT_DOCUMENT_TEXT_UNITS) : undefined
-  // The aggregate Sketch table can also dominate a short reply, even
-  // after shared rasters have been removed from a much larger document.
-  const containers = designSystem?.sketchContainers
-  const sketchThreshold = residual > DIRECT_DOCUMENT_TEXT_UNITS || fonts ? targetBytes : DIRECT_IMAGE_UNITS
-  const sketch = containers && residual > sketchThreshold
-    ? planSketchImages(source, containers.sketchAssetImageBytes, sketchThreshold) : undefined
-  const needsText = residual > DIRECT_DOCUMENT_TEXT_UNITS || !!fonts || !!sketch
+  const needsText = residual > DIRECT_DOCUMENT_TEXT_UNITS || !!fonts
   const direct = !large && !needsText && ids.length <= maxRows && assetBytes <= targetBytes
-  // Count lengths first. Avoid scanning the JSON for image spans on
-  // large text-only graphs or documents dominated by shared rasters.
+  // A short Sketch reply can duplicate both archived images in the header
+  // and inline paints in the rows. Use row sizes only to rule out a scan.
   let rowBytes = 0
   if (!needsText && (direct || residual > DIRECT_IMAGE_UNITS) && residual > targetBytes) {
     const cutoff = residual > DIRECT_IMAGE_UNITS ? DIRECT_IMAGE_UNITS : targetBytes
@@ -138,13 +132,22 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
       if (rowBytes > cutoff) break
     }
   }
-  if (direct && assetBytes + rowBytes <= targetBytes) {
+  const containers = designSystem?.sketchContainers
+  const sketchThreshold = needsText ? targetBytes : Math.max(targetBytes, DIRECT_IMAGE_UNITS - rowBytes)
+  const sketch = containers && residual > (needsText ? targetBytes : DIRECT_IMAGE_UNITS)
+    ? planSketchImages(source, containers.sketchAssetImageBytes, sketchThreshold) : undefined
+  // Only exact source matches can contribute to the combined threshold.
+  // References, videos and escaped values in rowBytes cannot qualify it.
+  let archiveUnits = 0
+  if (sketch) for (const key in sketch.lengths) archiveUnits += sketch.lengths[key]
+  const inlineLimit = needsText ? 0 : Math.max(0, DIRECT_IMAGE_UNITS - archiveUnits)
+  const inline = !inlineLimit || rowBytes > inlineLimit
+    ? planInlineImages(source, nodes, ids, inlineLimit) : undefined
+  const streamText = needsText || archiveUnits > DIRECT_IMAGE_UNITS || !!inline
+  if (direct && !streamText && assetBytes + rowBytes <= targetBytes) {
     self.postMessage(wrap(result))
     return
   }
-  const inline = needsText || rowBytes > DIRECT_IMAGE_UNITS
-    ? planInlineImages(source, nodes, ids, needsText ? 0 : DIRECT_IMAGE_UNITS) : undefined
-  const streamText = needsText || !!inline
   // Keep only the masked rows in the credit handler after sending text.
   const inlineRows = inline?.rows
   const { port1, port2 } = new MessageChannel()
