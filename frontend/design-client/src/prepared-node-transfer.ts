@@ -1,4 +1,4 @@
-import { planSketchImages, sketchImageReader, type SketchImages } from './prepared-sketch-images'
+import { planSketchImages, sketchImageBlocks, sketchImageReader, type SketchImages } from './prepared-sketch-images'
 import { inlineFontReader, DIRECT_FONT_UNITS, planInlineFonts, type InlineFont } from './prepared-inline-fonts'
 import { inlineImageReader, planInlineImages, reuseInlineImages, type InlineImage } from './prepared-inline-images'
 import { DIRECT_DOCUMENT_TEXT_UNITS, DIRECT_IMAGE_UNITS, ROW_MEDIA_BYTES as targetBytes, receiveDocumentText, sendDocumentText, type DocumentText } from './document-text-transfer'
@@ -293,8 +293,9 @@ export function receivePrepared(
     remainingRasterBytes = wire.length - units
   } else if (!validatedJson || typeof validatedJson !== 'string') throw invalid()
   const containers = document.designSystem?.sketchContainers
+  const shared = stream.sketchImages && stream.inlineImages ? sketchImageBlocks() : undefined
   const sketch = stream.sketchImages === undefined ? undefined : sketchImageReader(
-    stream.sketchImages, containers?.sketchAssetImageBytes, text, targetBytes, previousTable(lastSketchImages),
+    stream.sketchImages, containers?.sketchAssetImageBytes, text, targetBytes, previousTable(lastSketchImages), shared,
   )
   const previousRows = nodeCount ? previousTable(lastRows) : undefined
   let inline: ReturnType<typeof inlineImageReader> | undefined
@@ -311,7 +312,7 @@ export function receivePrepared(
     inline = inlineImageReader(stream.inlineImages, length, nodeCount, fragment ?? 0, ordinal => {
       const prior = previousRows?.deref()
       return prior && lastInline?.get(prior)?.[ordinal]
-    }, sketch?.imageUnits)
+    }, sketch?.imageUnits, shared)
   } else if (stream.inlineFragment !== undefined) throw invalid()
   const fonts = stream.inlineFonts === undefined ? undefined : inlineFontReader(
     stream.inlineFonts, document.fonts, text, targetBytes, previousTable(lastFonts),

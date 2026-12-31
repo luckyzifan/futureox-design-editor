@@ -1,4 +1,5 @@
-import { isEmbeddedRasterUri } from './embedded-raster'
+import { EMBEDDED_RASTER_PREFIXES, isEmbeddedRasterUri } from './embedded-raster'
+import type { SketchImageBlocks } from './prepared-sketch-images'
 import { DIRECT_IMAGE_UNITS, ROW_MEDIA_BYTES } from './document-text-transfer'
 import type { DesignDocument, DesignNode, Paint } from './model'
 
@@ -163,7 +164,7 @@ const invalid = () => new Error('文档准备分批图片无效')
 // document would flatten it and retain the entire string behind each image.
 export function inlineImageReader(
   slots: InlineImage[], length: number, count: number, fragment: number,
-  prior?: (ordinal: number) => string | undefined, archiveUnits = 0,
+  prior?: (ordinal: number) => string | undefined, archiveUnits = 0, shared?: SketchImageBlocks,
 ) {
   if (!Number.isSafeInteger(length) || !Array.isArray(slots) || !slots.length || slots.length > length / collectionFloor) throw invalid()
   const lengths: number[] = []
@@ -193,6 +194,7 @@ export function inlineImageReader(
   lengths.push(length - end)
   const images: string[] = []
   let candidate: string | undefined
+  let compare: ReturnType<SketchImageBlocks>
   let next = 0, tail = ''
   return {
     fragment, lengths, images,
@@ -203,15 +205,26 @@ export function inlineImageReader(
         if (offset ? !/^[A-Za-z0-9+/=]+$/.test(text) : !isEmbeddedRasterUri(text)) throw invalid()
         // Position is only a hint. A reordered or changed paint always
         // keeps the incoming data unless every validated block matches.
+        let payload = text
         if (!offset) {
           const old = lengths[index] <= maxReuseUnits ? prior?.((index - 1) / 2) : undefined
           candidate = old?.length === lengths[index] ? old : undefined
+          // Use a constant header. A slice could retain the incoming first
+          // block even when all payload bytes have already been received.
+          const header = shared && EMBEDDED_RASTER_PREFIXES.find(value => text.startsWith(value))
+          if (shared && header) {
+            compare = shared(lengths[index], header)
+            payload = text.slice(header.length)
+          }
         }
         if (candidate && !candidate.startsWith(text, offset)) candidate = undefined
-        if (offset + text.length === lengths[index]) {
-          const match = candidate
+        const last = offset + text.length === lengths[index]
+        const match = compare?.(payload, last, candidate)
+        if (last) {
+          const result = candidate ?? match
+          compare = undefined
           candidate = undefined
-          return match
+          return result
         }
         return
       }

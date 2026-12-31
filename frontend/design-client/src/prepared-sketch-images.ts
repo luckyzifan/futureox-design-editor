@@ -51,11 +51,56 @@ export function planSketchImages(source: string[], images: unknown, threshold: n
   }
 }
 
+// One index per transfer. An original Sketch member and an inline paint
+// can contain the same base64 with different credit boundaries. Remember
+// one sequence of already-owned blocks per length, never a joined key.
+export function sketchImageBlocks() {
+  const samples = new Map<number, string[]>()
+  return (length: number, header = '') => {
+    const size = length - header.length
+    // Only streamed paints can participate. Ignore tiny archive entries.
+    if (size < 64 * 1024) return
+    const sample = samples.get(size)
+    if (!sample) {
+      const blocks: string[] = []
+      return (piece: string, last: boolean, prior?: string) => {
+        blocks.push(piece)
+        // A previous-document hit discards these incoming blocks.
+        if (last && !prior) samples.set(size, blocks)
+        return undefined
+      }
+    }
+    let index = 0, offset = 0, matched = true
+    return (piece: string, last: boolean, prior?: string) => {
+      if (!matched || (last && prior)) return
+      for (let at = 0; at < piece.length;) {
+        const block = sample[index]
+        if (!block) { matched = false; return }
+        const count = Math.min(block.length - offset, piece.length - at)
+        if (!block.startsWith(piece.slice(at, at + count), offset)) {
+          matched = false
+          return
+        }
+        at += count
+        offset += count
+        if (offset === block.length) { index++; offset = 0 }
+      }
+      if (!last || index !== sample.length || offset) return
+      // Rebuild a rope only on an exact match. Never flatten an image-sized
+      // string to compare it or slice a prefix off a previous document.
+      let result = header
+      for (const block of sample) result += block
+      return result
+    }
+  }
+}
+export type SketchImageBlocks = ReturnType<typeof sketchImageBlocks>
+
 // Match delimiters and names across arbitrary credit boundaries. Keep only
 // slices of individual decoded blocks, never a slice of a flattened document.
 export function sketchImageReader(
   plan: SketchImages, placeholder: unknown, text: DocumentText | undefined, threshold: number,
-  prior?: WeakRef<Record<string, string>>,
+  prior?: WeakRef<Record<string, string>>, shared?: SketchImageBlocks,
 ) {
   if (!text || !plan || Object.keys(plan).length !== 3 || !table(placeholder) || Object.keys(placeholder).length ||
       !table(plan.lengths) || !Number.isSafeInteger(plan.fragment) || plan.fragment < 0 ||
@@ -77,6 +122,7 @@ export function sketchImageReader(
   for (let i = 0; i < plan.fragment; i++) at += sizes[i]
   let index = 0, head = prefix(keys[0], true), value = '', padding = false
   let before = '', candidate: string | undefined
+  let compare: ReturnType<SketchImageBlocks>
   const encoder = new TextEncoder(), decoder = new TextDecoder()
   return {
     imageUnits: bytes,
@@ -106,6 +152,7 @@ export function sketchImageReader(
         // Both the model and the wire must own the same verified string.
         if (!value.length) {
           before = part
+          compare = shared?.(remaining)
           const table = remaining <= maxReuseUnits ? prior?.deref() : undefined
           const priorValue = table && Object.hasOwn(table, key) ? table[key] : undefined
           if (priorValue?.length === remaining) candidate = priorValue
@@ -115,10 +162,13 @@ export function sketchImageReader(
         // A sliced base64 prefix sharing a block with a Unicode name can
         // widen the whole member when V8 flattens it on reopen. Isolate
         // only those boundary slices, after validating their ASCII bytes.
-        value += piece.length < plan.lengths[key] && piece.length !== block.length && (wide ??= /[^\x00-\xff]/.test(block))
+        const ascii = piece.length < plan.lengths[key] && piece.length !== block.length && (wide ??= /[^\x00-\xff]/.test(block))
           ? decoder.decode(encoder.encode(piece)) : piece
+        value += ascii
+        const match = compare?.(ascii, piece.length === remaining, candidate)
         if (piece.length === remaining) {
-          images[key] = candidate ?? value
+          images[key] = candidate ?? match ?? value
+          compare = undefined
           part = before + images[key]
           before = value = ''
           candidate = undefined
