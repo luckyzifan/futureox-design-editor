@@ -142,7 +142,7 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
   if (sketch) for (const key in sketch.lengths) archiveUnits += sketch.lengths[key]
   const inlineLimit = needsText ? 0 : Math.max(0, DIRECT_IMAGE_UNITS - archiveUnits)
   const inline = !inlineLimit || rowBytes > inlineLimit
-    ? planInlineImages(source, nodes, ids, inlineLimit) : undefined
+    ? planInlineImages(source, nodes, ids, inlineLimit, archiveUnits) : undefined
   const streamText = needsText || archiveUnits > DIRECT_IMAGE_UNITS || !!inline
   if (direct && !streamText && assetBytes + rowBytes <= targetBytes) {
     self.postMessage(wrap(result))
@@ -269,6 +269,10 @@ export function receivePrepared(
     }
     remainingRasterBytes = wire.length - units
   } else if (!validatedJson || typeof validatedJson !== 'string') throw invalid()
+  const containers = document.designSystem?.sketchContainers
+  const sketch = stream.sketchImages === undefined ? undefined : sketchImageReader(
+    stream.sketchImages, containers?.sketchAssetImageBytes, text, targetBytes, previousTable(lastSketchImages),
+  )
   const previousRows = nodeCount ? previousTable(lastRows) : undefined
   let inline: ReturnType<typeof inlineImageReader> | undefined
   if (stream.inlineImages !== undefined) {
@@ -284,12 +288,8 @@ export function receivePrepared(
     inline = inlineImageReader(stream.inlineImages, length, nodeCount, fragment ?? 0, ordinal => {
       const prior = previousRows?.deref()
       return prior && lastInline?.get(prior)?.[ordinal]
-    })
+    }, sketch?.imageUnits)
   } else if (stream.inlineFragment !== undefined) throw invalid()
-  const containers = document.designSystem?.sketchContainers
-  const sketch = stream.sketchImages === undefined ? undefined : sketchImageReader(
-    stream.sketchImages, containers?.sketchAssetImageBytes, text, targetBytes, previousTable(lastSketchImages),
-  )
   const fonts = stream.inlineFonts === undefined ? undefined : inlineFontReader(
     stream.inlineFonts, document.fonts, text, targetBytes, previousTable(lastFonts),
   )

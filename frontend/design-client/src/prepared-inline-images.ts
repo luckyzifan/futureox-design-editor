@@ -21,14 +21,18 @@ function collectionUnits(slots: InlineImage[]) {
   return units
 }
 
-export function planInlineImages(source: string[], nodes: DesignDocument['nodes'], ids: string[], minimumUnits = 0) {
+export function planInlineImages(
+  source: string[], nodes: DesignDocument['nodes'], ids: string[], minimumUnits = 0, archiveUnits = 0,
+) {
   // Count possible small paints while planning the ordinary transfer. Only
-  // pay for another forward scan if these alone can exceed the direct limit.
+  // pay for another scan if they and the matched Sketch archive can
+  // cross the limit. Larger row paints cannot qualify smaller ones.
+  const remaining = Math.max(0, DIRECT_IMAGE_UNITS - archiveUnits)
   let possible = 0
   const ordinary = matchImages(source, nodes, ids, minimumUnits, threshold, size => { possible += size })
-  if (possible <= DIRECT_IMAGE_UNITS) return ordinary
+  if (possible <= remaining) return ordinary
   const combined = matchImages(source, nodes, ids, minimumUnits, collectionFloor)
-  if (!combined || collectionUnits(combined.slots) <= DIRECT_IMAGE_UNITS) return ordinary
+  if (!combined || collectionUnits(combined.slots) <= remaining) return ordinary
   // A reordered or escaped small paint can obscure a later large one. Never
   // put a previously isolated large payload back in a structured clone.
   if (ordinary) {
@@ -159,7 +163,7 @@ const invalid = () => new Error('文档准备分批图片无效')
 // document would flatten it and retain the entire string behind each image.
 export function inlineImageReader(
   slots: InlineImage[], length: number, count: number, fragment: number,
-  prior?: (ordinal: number) => string | undefined,
+  prior?: (ordinal: number) => string | undefined, archiveUnits = 0,
 ) {
   if (!Number.isSafeInteger(length) || !Array.isArray(slots) || !slots.length || slots.length > length / collectionFloor) throw invalid()
   const lengths: number[] = []
@@ -182,9 +186,10 @@ export function inlineImageReader(
     end = slot.start + slot.length
     previous = slot
   }
-  // Neither unrelated JSON nor larger paints can justify extra slots.
+  // Only the checked Sketch table shares this allowance. The text reader
+  // rejects any overlap with its span before granting the first credit.
   const smaller = collectionUnits(slots)
-  if (smaller && smaller <= DIRECT_IMAGE_UNITS) throw invalid()
+  if (smaller && smaller + archiveUnits <= DIRECT_IMAGE_UNITS) throw invalid()
   lengths.push(length - end)
   const images: string[] = []
   let candidate: string | undefined

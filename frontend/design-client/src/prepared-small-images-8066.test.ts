@@ -176,3 +176,90 @@ test('#8067 retain all image slots when large and smaller paints match in order'
   expect(plan?.slots[1].row).toBe(0)
   expect(plan?.slots.at(-1)?.row).toBe(count)
 })
+
+function withArchive(mode: 'above' | 'below' | 'boundary' | 'escaped' | 'fragmented' | 'large') {
+  const layers = count / 2
+  const doc = fixture(layers)
+  const extra = mode === 'large' ? DIRECT_IMAGE_UNITS : mode === 'boundary' ? 0 : mode === 'below' ? -4 : 4
+  const archive = { 'images/照片.png': 'B'.repeat(DIRECT_IMAGE_UNITS - layers * size + extra) }
+  const designSystem = {
+    ...emptySystem(),
+    ...(mode === 'fragmented' && { rasterAssets: {
+      'fd-raster:00000000-0000-4000-8000-000000000001': prefix + 'C'.repeat(DIRECT_IMAGE_UNITS),
+    } }),
+    sketchContainers: { sketchAssetImageBytes: archive },
+  }
+  const { nodes, ...root } = doc
+  const document = mode === 'above' ? { ...doc, designSystem } : { ...root, designSystem, nodes }
+  const json = JSON.stringify(document)
+  return { document, ...send(document, mode === 'escaped' ? json.replace('image/png', 'image\\/png') : json) }
+}
+
+test.each(['above', 'fragmented', 'large'] as const)(
+  '#8066/#8067 count small paints and exact Sketch archive bytes together (%s)', async mode => {
+    const { document, header, stream, validatedJson } = withArchive(mode)
+    try {
+      expect(stream.inlineImages?.length).toBe(count / 2)
+      expect(header.validatedJson.length).toBe(0)
+      expect(Object.keys(header.document.designSystem.sketchContainers.sketchAssetImageBytes)).toEqual([])
+      expect(!!stream.text.fragments).toBe(mode === 'fragmented')
+      let cloned = 0
+      stream.port.addEventListener('message', ({ data: message }: MessageEvent) => {
+        if (message.block) for (const row of Object.values<DesignNode>(message.block)) cloned += data(row).length
+      })
+      await new Promise<void>((ok, fail) => receivePrepared(stream, header, ok, fail))
+      expect(cloned).toBe(0)
+      expect(header.validatedJson === validatedJson).toBe(true)
+      expect(JSON.stringify(header.document) === JSON.stringify(document)).toBe(true)
+      expect(immutableDocument(header.document.nodes[document.pages[0].children[0]])).toBe(true)
+    } finally { stream.port.close() }
+  },
+)
+
+test.each(['below', 'boundary', 'escaped'] as const)(
+  '#8066 only exact small paints above the combined limit change the transfer (%s)', async mode => {
+    const { document, header, stream, validatedJson } = withArchive(mode)
+    try {
+      expect(stream.inlineImages).toBeUndefined()
+      expect(stream.text).toBeUndefined()
+      expect(header.validatedJson === validatedJson).toBe(true)
+      await new Promise<void>((ok, fail) => receivePrepared(stream, header, ok, fail))
+      expect(JSON.stringify(header.document) === JSON.stringify(document)).toBe(true)
+    } finally { stream.port.close() }
+  },
+)
+
+test.each(['boundary', 'overlap'] as const)(
+  '#8067 reject insufficient or overlapping archive credit for small paints before transfer (%s)', mode => {
+    const { header, stream } = withArchive('above')
+    const credit = vi.spyOn(stream.port, 'postMessage')
+    try {
+      expect(stream.sketchImages).toBeDefined()
+      if (mode === 'boundary') stream.sketchImages.lengths['images/照片.png'] -= 4
+      else stream.sketchImages.start = stream.inlineImages[0].start
+      expect(() => receivePrepared(stream, header, vi.fn(), vi.fn())).toThrow(/分批/)
+      expect(credit).not.toHaveBeenCalled()
+    } finally { stream.port.close() }
+  },
+)
+
+test('#8067 corrupt final small paint cannot publish the preceding archive', async () => {
+  const { header, stream } = withArchive('fragmented')
+  try {
+    const slot = stream.inlineImages?.at(-1)
+    expect(slot).toBeDefined()
+    let changed = false
+    const start = stream.text.fragments.slice(0, stream.inlineFragment).reduce((n: number, size: number) => n + size, 0) + slot.start
+    stream.port.addEventListener('message', ({ data }: MessageEvent) => {
+      if (data.at === start && data.text instanceof Uint8Array) {
+        data.text[slot.length - 1] = 33
+        changed = true
+      }
+    })
+    await expect(new Promise<void>((ok, fail) => receivePrepared(stream, header, ok, fail))).rejects.toThrow(/分批图片/)
+    expect(changed).toBe(true)
+    expect(header.validatedJson).toBe('')
+    expect(header.document.nodes).toEqual({})
+    expect(header.document.designSystem.sketchContainers.sketchAssetImageBytes).toEqual({})
+  } finally { stream.port.close() }
+})
