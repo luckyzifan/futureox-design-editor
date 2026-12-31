@@ -157,20 +157,24 @@ test.each([inlineSize, rasterSize])(
   },
 )
 
-test.each([3, 72])('#8067 only the current FD owns the %i shared images after closing the prior tab', async count => {
+const groups = [3, 72].flatMap(count => [false, true].map(equal => ({ count, equal })))
+test.each(groups)('#8067 after tab close the current FD owns $count images (equal lengths: $equal)', async ({ count, equal }) => {
   // Cross the streaming threshold with members below the prior-archive
   // comparison limit. Exercise both individual and multi-block rasters.
   const units = 18 * 1024 * 1024 / count
-  const sizes = Array.from({ length: count }, (_, i) => units + 4 * i)
+  const sizes = Array.from({ length: count }, (_, i) => units + (equal ? 0 : 4 * i))
   const total = sizes.reduce((a, b) => a + b)
   const name = (i: number) => 'images/' + i + '.png'
   const id = (i: number) => ref.slice(0, -2) + String(i + 1).padStart(2, '0')
-  const body = (i: number) => 'ABC'[i % 3].repeat(sizes[i])
+  const body = (i: number) => equal
+    ? 'A'.repeat(4096) + String(i).padStart(4, '0').repeat((units - 4096) / 4)
+    : 'ABC'[i % 3].repeat(sizes[i])
   const open = async () => {
     const document = blank('FD')
+    const entries = sizes.map((_, i) => [id(i), prefix + body(i)])
     document.designSystem = { ...emptySystem(),
       sketchContainers: { sketchAssetImageBytes: Object.fromEntries(sizes.map((_, i) => [name(i), body(i)])) },
-      rasterAssets: Object.fromEntries(sizes.map((_, i) => [id(i), prefix + body(i)])),
+      rasterAssets: Object.fromEntries(equal ? entries.reverse() : entries),
     }
     const validatedJson = JSON.stringify(document)
     const { header, stream } = send({ document, validatedJson })
@@ -205,7 +209,8 @@ test('#8067 direct archive candidates are bounded and never replace a different 
   const direct = sketchImageBlocks({ [key]: body, 'images/other.png': other })
   const read = () => direct(body.length + prefix.length, prefix, 'raster')!
   expect(read()(body, true)).toBe(prefix + body)
-  expect(read()(other, true)).toBeUndefined()
+  expect(read()(other, true)).toBe(prefix + other)
+  expect(read()('C'.repeat(body.length), true)).toBeUndefined()
   const mismatch = read()
   expect(mismatch(body.slice(0, 32768), false)).toBe(prefix + body.slice(0, 32768))
   expect(mismatch(other.slice(32768), true)).toBeUndefined()
@@ -215,6 +220,29 @@ test('#8067 direct archive candidates are bounded and never replace a different 
   for (const value of [{ other: body }, { [key]: [body] }, Object.create({ [key]: body })]) {
     expect(sketchImageBlocks(value)(body.length + prefix.length, prefix, 'raster')).toBeUndefined()
   }
+})
+
+test('#8066 equal-length members split across credits still require a full match, including the tail', () => {
+  const shared = sketchImageBlocks()
+  const size = 128 * 1024
+  const first = 'A'.repeat(size)
+  const second = first.slice(0, 4096) + 'B'.repeat(size - 4096)
+  for (const body of [first, second]) {
+    const remember = shared(size)!
+    for (let i = 0; i < size; i += 4097) {
+      expect(remember(body.slice(i, i + 4097), i + 4097 >= size)).toBeUndefined()
+    }
+  }
+  const read = (mode: 'whole' | 'raster') => shared(size + prefix.length, prefix, mode)!
+  expect(read('whole')(second, true)).toBe(prefix + second)
+  expect(read('raster')(first, true)).toBe(prefix + first)
+  expect(read('raster')(second, true)).toBe(prefix + second)
+  const changed = second.slice(0, -1) + 'C'
+  expect(read('whole')(changed, true)).toBeUndefined()
+  const partial = read('raster')
+  expect(partial(second.slice(0, 65536), false)).toBe(prefix + second.slice(0, 65536))
+  expect(partial(changed.slice(65536), true)).toBeUndefined()
+  expect(read('raster')(second, true)).toBe(prefix + second)
 })
 
 test('a length hit requires every byte, keeps the receiving MIME type and respects previous-document hits', () => {

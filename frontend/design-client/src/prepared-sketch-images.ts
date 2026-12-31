@@ -53,11 +53,33 @@ export function planSketchImages(source: string[], images: unknown, threshold: n
   }
 }
 
-// One index per transfer. An original Sketch member and a paint or raster
-// can contain the same base64 with different credit boundaries. Remember
-// one sequence of already-owned blocks per length, never a joined key.
+// Equal-size assets often share file headers. Pick a short interior hint
+// across block boundaries, never joining or hashing the full image. A hint
+// selects at most one candidate. Every byte still has to match below.
+const hintOffset = 8192
+const hintLength = 8
+function imageHint(blocks: string[]) {
+  let skip = hintOffset, hint = ''
+  for (const block of blocks) {
+    if (skip >= block.length) { skip -= block.length; continue }
+    hint += block.slice(skip, skip + hintLength - hint.length)
+    if (hint.length === hintLength) break
+    skip = 0
+  }
+  return hint
+}
+
+// Index only blocks already owned by this transfer. Most lengths need no
+// secondary index. Even a large group of equal sizes gets one lookup per URI.
 export function sketchImageBlocks(direct?: unknown) {
-  const samples = new Map<number, string[]>()
+  const samples = new Map<number, { first: string[]; variants?: Map<string, string[]> }>()
+  function remember(size: number, blocks: string[]) {
+    const group = samples.get(size)
+    if (!group) { samples.set(size, { first: blocks }); return }
+    const variants = group.variants ??= new Map([[imageHint(group.first), group.first]])
+    const hint = imageHint(blocks)
+    if (!variants.has(hint)) variants.set(hint, blocks)
+  }
   // Short replies already own the original members in the cloned header.
   // A size hit is only a candidate. The raster reader still verifies every
   // incoming credit independently, including the final partial block.
@@ -65,40 +87,43 @@ export function sketchImageBlocks(direct?: unknown) {
     for (const key in direct) {
       if (!Object.hasOwn(direct, key) || !member(key)) continue
       const value = direct[key]
-      if (typeof value === 'string' && value.length >= minSampleUnits && value.length <= DIRECT_IMAGE_UNITS &&
-          !samples.has(value.length)) samples.set(value.length, [value])
+      if (typeof value === 'string' && value.length >= minSampleUnits && value.length <= DIRECT_IMAGE_UNITS)
+        remember(value.length, [value])
     }
   }
   return (length: number, header = '', mode: 'whole' | 'raster' = 'whole') => {
     const size = length - header.length
     // Ignore tiny archive entries.
     if (size < minSampleUnits) return
-    const sample = samples.get(size)
-    if (!sample) {
-      // Rasters arrive after the text. Never index a second table.
-      if (mode === 'raster') return
-      const blocks: string[] = []
-      return (piece: string, last: boolean, prior?: string) => {
-        blocks.push(piece)
-        // Keep the exact member chosen for this document. A reused paint
-        // includes its MIME prefix and cannot stand in for a bare member.
-        if (last && !prior) samples.set(size, blocks)
-        else if (last && !header && prior?.length === size) samples.set(size, [prior])
-        return undefined
-      }
+    const group = samples.get(size)
+    // Rasters arrive after the text. Never index a second table.
+    if (!group && mode === 'raster') return
+    const blocks: string[] | undefined = mode === 'whole' ? [] : undefined
+    let sample: string[] | undefined
+    let index = 0, offset = 0, matched = !!group
+    const miss = (last: boolean): undefined => {
+      matched = false
+      if (last && blocks) remember(size, blocks)
     }
-    let index = 0, offset = 0, matched = true
     return (piece: string, last: boolean, prior?: string) => {
-      if (!matched || (last && prior)) return
+      blocks?.push(piece)
+      if (last && prior) {
+        // A reused paint includes its MIME prefix and cannot stand in for
+        // a bare member. Only index the bytes actually kept by this document.
+        if (!header && prior.length === size) remember(size, [prior])
+        return
+      }
+      if (!sample && group) {
+        // A short first credit can still try the original length candidate.
+        sample = group.variants?.get(piece.slice(hintOffset, hintOffset + hintLength)) ?? group.first
+      }
+      if (!matched || !sample) return miss(last)
       let credit = index || offset ? '' : header
       for (let at = 0; at < piece.length;) {
         const block = sample[index]
-        if (!block) { matched = false; return }
+        if (!block) return miss(last)
         const count = Math.min(block.length - offset, piece.length - at)
-        if (!block.startsWith(piece.slice(at, at + count), offset)) {
-          matched = false
-          return
-        }
+        if (!block.startsWith(piece.slice(at, at + count), offset)) return miss(last)
         // Every verified slice belongs to the current document. Reuse it
         // immediately so a late edit never requires copying the prefix.
         if (mode === 'raster') credit += block.slice(offset, offset + count)
