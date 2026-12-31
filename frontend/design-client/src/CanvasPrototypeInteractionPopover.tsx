@@ -346,6 +346,7 @@ export function CanvasPrototypeInteractionPopover({
   sourceId,
   eventIdx,
   actionIdx,
+  onSelectAction,
   document: documentProp,
   displayView,
   size,
@@ -361,6 +362,7 @@ export function CanvasPrototypeInteractionPopover({
   sourceId: string
   eventIdx: number
   actionIdx: number
+  onSelectAction?: (linkId: string) => void
   document: DesignDocument
   displayView: CanvasCamera
   size: { width: number; height: number }
@@ -376,6 +378,10 @@ export function CanvasPrototypeInteractionPopover({
   const liveInteractions = prototypeCanvasInteractions(document, sourceId, uiMode === 'figma')
   const interaction = liveInteractions?.[eventIdx] ?? interactionProp
   const [activeIdx, setActiveIdx] = useState(actionIdx)
+  const selectAction = (index: number) => {
+    setActiveIdx(index)
+    onSelectAction?.(`${sourceId}:${eventIdx}:${index}`)
+  }
   useEffect(() => { setActiveIdx(actionIdx) }, [sourceId, eventIdx, actionIdx])
   useEffect(() => {
     if (activeIdx >= interaction.actions.length) setActiveIdx(Math.max(0, Math.min(actionIdx, interaction.actions.length - 1)))
@@ -520,7 +526,7 @@ export function CanvasPrototypeInteractionPopover({
     })
     if (result.status === 'committed') {
       bumpRevision(value => value + 1)
-      setActiveIdx(interaction.actions.length)
+      selectAction(interaction.actions.length)
     }
   }
   const replaceActions = (actions: PrototypeAction[]) => {
@@ -602,11 +608,12 @@ export function CanvasPrototypeInteractionPopover({
       const target = event.target
       if (target instanceof Node && root.contains(target)) return
       if (target instanceof Element && target.closest('.app-select-menu')) return
+      if (uiMode === 'figma' && target instanceof Element && target.closest('.prototype-overlay-preview')) return
       onClose()
     }
     window.addEventListener('pointerdown', onPointerDown, true)
     return () => window.removeEventListener('pointerdown', onPointerDown, true)
-  }, [onClose])
+  }, [onClose, uiMode])
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return
@@ -686,7 +693,7 @@ export function CanvasPrototypeInteractionPopover({
         role="tab"
         aria-selected={index === activeIdx}
         aria-label={`${en ? 'Action' : '动作'} ${index + 1}: ${actionLabels[entry.kind]}`}
-        onClick={() => setActiveIdx(index)}
+        onClick={() => selectAction(index)}
       >{`${index + 1}. ${actionLabels[entry.kind]}`}</button>)}
     </div>}
     <div className="prototype-interaction-fields">

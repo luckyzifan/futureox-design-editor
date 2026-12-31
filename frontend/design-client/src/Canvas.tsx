@@ -1512,12 +1512,8 @@ export function Canvas({ editor, checkVisual, pencilDocked = false, vectorToolba
         setSelectedLinkId(null)
       }
     }
-    const onPointerDown = (event: PointerEvent) => {
-      if (!(event.target as Element | null)?.closest?.('[data-testid="prototype-interaction-popover"], .app-select-menu')) setSelectedLinkId(null)
-    }
     window.addEventListener('keydown', onKey, true)
-    window.addEventListener('pointerdown', onPointerDown, true)
-    return () => { window.removeEventListener('keydown', onKey, true); window.removeEventListener('pointerdown', onPointerDown, true) }
+    return () => window.removeEventListener('keydown', onKey, true)
   }, [editor, selectedLinkId, selectedPrototypeInteraction, figmaPrototype])
   const gridFrameId = state.selection.length === 1 && projectedNode(state.doc, state.selection[0])?.kind === 'frame' &&
     projectedNode(state.doc, state.selection[0]).layout?.mode === 'grid' ? state.selection[0] : undefined
@@ -6872,6 +6868,7 @@ export function Canvas({ editor, checkVisual, pencilDocked = false, vectorToolba
           sourceId={selectedPrototypeInteraction.sourceId}
           eventIdx={selectedPrototypeInteraction.eventIdx}
           actionIdx={selectedPrototypeInteraction.actionIdx}
+          onSelectAction={figmaPrototype ? setSelectedLinkId : undefined}
           document={state.doc}
           displayView={display}
           size={size}
@@ -6887,6 +6884,7 @@ export function Canvas({ editor, checkVisual, pencilDocked = false, vectorToolba
             <PrototypeFlowBadges document={state.doc} page={state.page} entries={entries} entryById={entryById}
               view={display} size={size} locale={locale} onPreview={onPreviewFlow} sketch={uiMode === 'sketch'} />}
           <PrototypeWireLive sketch={uiMode === 'sketch'} overlayPreview={sketchPrototype} designWireOnly={sketchDesignWire} editor={editor} entries={entries}
+            selectedLinkId={selectedLinkId}
             entryById={entryById} view={display} locale={locale} hoverSuppressed={hoverSuppressed} hoverOverride={hoverOverride}
             selection={state.selection} sketchWire={!!state.sketchWire}
             onWireLinked={(sourceId, eventIndex, actionIndex) => setSelectedLinkId(`${sourceId}:${eventIndex}:${actionIndex}`)} />

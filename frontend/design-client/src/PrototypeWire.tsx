@@ -2,6 +2,7 @@ import { AppSelect } from './AppSelect'
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import { isProtectedPage } from './protected-node'
 import { SketchCanvasOverlay } from './SketchCanvasOverlay'
+import { FigmaCanvasOverlay } from './FigmaCanvasOverlay'
 import { sketchOverlay } from './sketch-overlay'
 import { jumpToNode } from './canvas-navigation'
 import { activeSketchFrameOrder, autoLinkLabel, isSketchAutoLink, nextSketchFrame } from './sketch-auto-link'
@@ -72,7 +73,8 @@ type WirePress = {
 
 /** The handle owns pointer input until release. The wire and target outline
  * are transient canvas chrome and never enter the rendering document. */
-export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entryById, view, locale, sketch = false, overlayPreview = false, designWireOnly = false, hoverId = null, selection: selectionProp, sketchWire: sketchWireProp, onWireLinked }: {
+export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entryById, view, locale, sketch = false, overlayPreview = false, designWireOnly = false, hoverId = null, selection: selectionProp, sketchWire: sketchWireProp, selectedLinkId, onWireLinked }: {
+  selectedLinkId?: string | null
   overlayPreview?: boolean; sketch?: boolean; designWireOnly?: boolean; editor: Editor; entries: readonly SceneEntry[]; entryById?: ReadonlyMap<string, SceneEntry>
   view: CanvasCamera; locale: string; hoverId?: string | null; selection?: readonly string[]; sketchWire?: boolean
   onWireLinked?: (sourceId: string, eventIndex: number, actionIndex: number) => void
@@ -392,7 +394,10 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
     })
   }
   const choiceOrigin = choosing ? edgeAnchorScreen(view, source.bounds, choosing.edge) : from
+  const overlaySource = !sketch && !designWireOnly && !preview && !choosing && isUsableEntry(selectedId)
   return <div ref={layer} className="prototype-wire-layer" data-wire-source={source.id}>
+    {overlaySource && <FigmaCanvasOverlay editor={editor} source={overlaySource} byId={byId}
+      selectedLinkId={selectedLinkId} view={view} locale={locale} />}
     {sketch && overlayPreview && !armed && !preview && frame && targetId &&
       sketchOverlay(doc, doc.nodes[targetId]) && <SketchCanvasOverlay key={source.id + targetId} editor={editor}
         source={source} frame={frame} target={targetId} view={view} locale={locale} />}

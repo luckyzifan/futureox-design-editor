@@ -413,12 +413,6 @@
 }
 .sketch-overlay-options input[type=color]::-webkit-color-swatch-wrapper { padding: 0; }
 .sketch-overlay-options input[type=color]::-webkit-color-swatch { border: 0; border-radius: 50%; }
-.sketch-canvas-overlay {
-  position: absolute; cursor: grab; opacity: .65; pointer-events: auto;
-  outline: 1px dashed #0d99ff; touch-action: none;
-}
-.sketch-canvas-overlay:active { cursor: grabbing; }
-.sketch-canvas-overlay > img { display: block; pointer-events: none; }
 
 /* #2734 nested preview-frame picker. The current page stays one level deep;
  * other pages expand through their own disclosure so a native select's flat

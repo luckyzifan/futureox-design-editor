@@ -715,6 +715,13 @@ html[data-reduced-motion="true"] .editor-shell[data-layout-transition] .editor-w
 .prototype-flow-start { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 6px; }
 .prototype-flow-actions { display: flex; gap: 4px; }
 .prototype-flow-actions button { display: inline-flex; align-items: center; gap: 4px; }
+.prototype-overlay-preview {
+  position: absolute; cursor: grab; opacity: .65; pointer-events: auto;
+  outline: 1px dashed #0d99ff; touch-action: none;
+}
+.prototype-overlay-preview:active { cursor: grabbing; }
+.prototype-overlay-preview > img { display: block; pointer-events: none; }
+
 .prototype-wire-layer { position: absolute; inset: 0; z-index: 5; pointer-events: none; }
 .prototype-wire-preview { position:absolute; inset:0; width:100%; height:100%; fill:none; stroke:var(--workspace-accent); stroke-width:2px; }
 .prototype-wire-preview polygon { fill: var(--workspace-accent); stroke: none; }
