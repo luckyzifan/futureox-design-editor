@@ -2121,7 +2121,8 @@ body > .sketch-pages-compact-menu[data-ui-mode="sketch"] .sketch-pages-compact-d
   --sketch-copenhagen-shadow: 0 8px 28px rgb(20 20 31 / 10%), 0 1px 3px rgb(20 20 31 / 6%);
   --sketch-copenhagen-backdrop: blur(20px) saturate(1.4);
 }
-:root[data-sketch-appearance="dark"] .editor-shell[data-ui-mode="sketch"]:not([data-source-document="true"]) {
+/* Keep the later reduced-transparency override equally specific in both themes. */
+:where(:root[data-sketch-appearance="dark"]) .editor-shell[data-ui-mode="sketch"]:not([data-source-document="true"]) {
   --sketch-copenhagen-surface: rgb(28 28 31 / 82%);
   --sketch-copenhagen-border: rgb(255 255 255 / 12%);
   --sketch-copenhagen-shadow: 0 10px 32px rgb(0 0 0 / 42%), 0 1px 2px rgb(0 0 0 / 28%);
@@ -2136,7 +2137,6 @@ body > .sketch-pages-compact-menu[data-ui-mode="sketch"] .sketch-pages-compact-d
     border-radius: var(--sketch-copenhagen-radius);
     background: var(--sketch-copenhagen-surface);
     backdrop-filter: var(--sketch-copenhagen-backdrop);
-    -webkit-backdrop-filter: var(--sketch-copenhagen-backdrop);
     border: 1px solid var(--sketch-copenhagen-border);
     box-shadow: var(--sketch-copenhagen-shadow);
     box-sizing: border-box;
@@ -2153,7 +2153,6 @@ body > .sketch-pages-compact-menu[data-ui-mode="sketch"] .sketch-pages-compact-d
     border-radius: var(--sketch-copenhagen-radius);
     background: var(--sketch-copenhagen-surface);
     backdrop-filter: var(--sketch-copenhagen-backdrop);
-    -webkit-backdrop-filter: var(--sketch-copenhagen-backdrop);
     border: 1px solid var(--sketch-copenhagen-border);
     box-shadow: var(--sketch-copenhagen-shadow);
     box-sizing: border-box;

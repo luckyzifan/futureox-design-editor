@@ -4,6 +4,7 @@ import {
   exportPresetsPreference,
   formatExportPresetError,
   MAX_EXPORT_PRESETS,
+  MAX_EXPORT_PRESETS_BYTES,
   MAX_ITEMS_PER_PRESET,
   useDefaultExportPresetId,
   useExportPresets,
@@ -74,6 +75,8 @@ export function ExportPresetsManager({
   const [importText, setImportText] = useState('')
   const [status, setStatus] = useState('')
   const importFileInput = useRef<HTMLInputElement>(null)
+  const importRevision = useRef(0)
+  const pickerRevision = useRef<number | null>(null)
 
   const setItemsDraft = (items: ExportPresetItem[]) => {
     setDraftItems(items)
@@ -121,6 +124,7 @@ export function ExportPresetsManager({
   }
 
   const runImportJson = (raw: string) => {
+    importRevision.current++
     try {
       const { imported, total } = exportPresetsPreference.importJson(raw)
       setImporting(false)
@@ -128,6 +132,35 @@ export function ExportPresetsManager({
       setStatus(tx(`已导入 ${imported} 个预设（共 ${total} 个）`, `Imported ${imported} preset(s) (${total} total).`))
     } catch (error) {
       setStatus(formatExportPresetError(error, locale))
+    }
+  }
+
+  const reportFileError = () => setStatus(tx('无法读取导出预设文件', 'Could not read the export presets file.'))
+
+  // A native change can also arrive directly, without a desktop picker click.
+  const acceptPickerResult = () => {
+    const revision = pickerRevision.current
+    pickerRevision.current = null
+    return revision === null || revision === importRevision.current
+  }
+
+  const importFile = async ([file]: File[]) => {
+    const input = importFileInput.current
+    if (!acceptPickerResult() || !input || !file) return
+    // A reopened panel has a new input. Edits and newer reads supersede this one.
+    const revision = ++importRevision.current
+    const current = () => input === importFileInput.current && revision === importRevision.current
+    if (file.size > MAX_EXPORT_PRESETS_BYTES) {
+      setStatus(formatExportPresetError({ code: 'import-size' }, locale))
+      return
+    }
+    try {
+      const content = await file.text()
+      if (!current()) return
+      setImportText(content)
+      runImportJson(content)
+    } catch {
+      if (current()) reportFileError()
     }
   }
 
@@ -299,26 +332,19 @@ export function ExportPresetsManager({
               rows={4}
               placeholder='[{"name":"Retina","items":[{"scale":2,"suffix":"@2x","format":"png"}]}]'
               value={importText}
-              onChange={event => setImportText(event.target.value)}
+              onChange={event => {
+                importRevision.current++
+                setImportText(event.target.value)
+              }}
             />
           </label>
           <HostFileInput
             ref={importFileInput}
             accept=".json,application/json"
             hidden
-            onFiles={files => {
-              const file = files[0]
-              if (!file) return
-              void file.text().then(
-                content => {
-                  setImportText(content)
-                  runImportJson(content)
-                },
-                error => {
-                  setStatus(formatExportPresetError(error, locale))
-                },
-              )
-            }}
+            onClick={() => { pickerRevision.current = ++importRevision.current }}
+            onFiles={importFile}
+            onPickError={() => { if (acceptPickerResult()) reportFileError() }}
           />
           <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
             <button

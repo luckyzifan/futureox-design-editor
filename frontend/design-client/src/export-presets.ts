@@ -440,7 +440,7 @@ export function createExportPresetsStore(storage: () => PreferenceStorage | unde
       return JSON.stringify(getSnapshot(), null, 2)
     },
     importJson(raw: string): { imported: number; total: number } {
-      if (typeof raw !== 'string' || utf8ByteLength(raw) > MAX_EXPORT_PRESETS_BYTES) {
+      if (typeof raw !== 'string' || raw.length > MAX_EXPORT_PRESETS_BYTES || utf8ByteLength(raw) > MAX_EXPORT_PRESETS_BYTES) {
         throw presetError(RangeError, 'import-size', '导入的预设 JSON 超出大小限制')
       }
       let parsed: unknown
@@ -453,33 +453,28 @@ export function createExportPresetsStore(storage: () => PreferenceStorage | unde
         throw presetError(TypeError, 'import-empty', '预设 JSON 必须为非空数组')
       }
       const current = [...getSnapshot()]
+      if (parsed.length > MAX_EXPORT_PRESETS - current.length) {
+        throw presetError(RangeError, 'max-presets', `最多保存 ${MAX_EXPORT_PRESETS} 个导出预设`)
+      }
       const existingIds = new Set(current.map(p => p.id))
-      let imported = 0
-      let hitMaxPresets = false
+      // Unlike recovery from old storage, an explicit import must succeed in full.
       for (const entry of parsed) {
-        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+          throw presetError(TypeError, 'invalid-item', '导出规则格式无效')
+        }
         const obj = entry as Record<string, unknown>
         const name = normalizePresetName(obj.name)
-        if (!Array.isArray(obj.items) || obj.items.length === 0 || obj.items.length > MAX_ITEMS_PER_PRESET) continue
-        const items = obj.items.map(normalizePresetItem)
-        if (current.length >= MAX_EXPORT_PRESETS) {
-          hitMaxPresets = true
-          break
+        if (!Array.isArray(obj.items) || obj.items.length === 0 || obj.items.length > MAX_ITEMS_PER_PRESET) {
+          throw presetError(RangeError, 'max-items', `每个预设需包含 1–${MAX_ITEMS_PER_PRESET} 条导出规则`)
         }
+        const items = obj.items.map(normalizePresetItem)
         const normalizedId = normalizePresetId(obj.id)
         const id = normalizedId && !existingIds.has(normalizedId) ? normalizedId : uid()
         existingIds.add(id)
         current.push({ id, name, items })
-        imported += 1
-      }
-      if (!imported) {
-        if (hitMaxPresets) {
-          throw presetError(RangeError, 'max-presets', `最多保存 ${MAX_EXPORT_PRESETS} 个导出预设`)
-        }
-        throw presetError(TypeError, 'import-invalid', '未找到有效的导出预设条目')
       }
       commit(current)
-      return { imported, total: current.length }
+      return { imported: parsed.length, total: current.length }
     },
     subscribe(listener: () => void) {
       getSnapshot()
