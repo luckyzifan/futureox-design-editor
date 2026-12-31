@@ -229,8 +229,8 @@ export function serializeDocumentJson(value, validateSize) {
   return encode(value, assertPlainHolderValue, undefined, undefined, false, validateSize)
 }
 
-export function serializeEditorDocument(value) {
-  return encode(value)
+export function serializeEditorDocument(value, validateSize) {
+  return encode(value, undefined, undefined, undefined, false, validateSize)
 }
 
 // Editor-only entry for immutable, keyed pages. Keep the exact same

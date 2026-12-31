@@ -332,6 +332,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       const rewritten = replaceRootDocumentId(json, undefined, uid())
       if (rewritten !== undefined) {
         json = ''
+        importStage = 234 // validate
         const prepared = await prepareJsonResult(rewritten, prepareRuntime)
         postPrepared(prepared, value => ({ prepared: value }))
         return
@@ -351,11 +352,17 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       if (!result) throw new Error('不支持的导入格式')
       const toPrepare = result
       result = undefined
+      importStage = 234 // validate
       const prepared = await prepareResult(toPrepare, prepareRuntime, false, format === 'fig')
       postPrepared({ ...prepared, ...(cacheKey ? { figCacheKey: cacheKey, figCacheHit: false } : {}) } satisfies PreparedImportResult, value => ({ prepared: value }))
     } else self.postMessage({ result })
   } catch (error) {
-    self.postMessage({ importStage, error: error instanceof Error ? error.message : String(error) })
+    const errorName = error instanceof Error ? error.name : undefined
+    self.postMessage({
+      importStage,
+      ...(errorName ? { errorName } : {}),
+      error: error instanceof Error ? error.message : String(error),
+    })
   }
 }
 

@@ -377,8 +377,8 @@ function runFileWorker<T>(
       diagnostic?.stage(ImportStage.worker)
       finish(error)
     }
-    worker.onerror = (event) => failWorker(new Error(event?.message || `${label} 工作进程失败`))
-    worker.onmessageerror = () => failWorker(new Error(`${label} 响应无法读取`))
+    worker.onerror = (event) => failWorker(Object.assign(new Error(event?.message || `${label} 工作进程失败`), { importStage: ImportStage.worker }))
+    worker.onmessageerror = () => failWorker(Object.assign(new Error(`${label} 响应无法读取`), { importStage: ImportStage.worker }))
     worker.onmessage = (event) => {
       if (settled) return
       try {
@@ -390,8 +390,15 @@ function runFileWorker<T>(
           return
         }
         if (typeof event.data?.error === 'string') {
-          if ([ImportStage.read, ImportStage.initialize, ImportStage.decode].includes(event.data.importStage)) diagnostic?.stage(event.data.importStage)
-          throw new Error(event.data.error || '文件导入失败')
+          const workerStage = [ImportStage.read, ImportStage.initialize, ImportStage.decode, ImportStage.validate].includes(event.data.importStage)
+            ? event.data.importStage as number : undefined
+          if (workerStage !== undefined) diagnostic?.stage(workerStage)
+          const workerError = new Error(event.data.error || '文件导入失败')
+          if (workerStage !== undefined) Object.assign(workerError, { importStage: workerStage })
+          if (typeof event.data.errorName === 'string' && /^(?:RangeError|RuntimeError)$/.test(event.data.errorName)) {
+            Object.assign(workerError, { importErrorName: event.data.errorName })
+          }
+          throw workerError
         }
         if (event.data?.kind === 'prepared-rows') {
           if (!payload || typeof payload !== 'object' || !('prepareRuntime' in payload) || !payload.prepareRuntime)

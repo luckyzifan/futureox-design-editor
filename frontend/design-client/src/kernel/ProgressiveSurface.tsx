@@ -2494,10 +2494,10 @@ export function ProgressiveSurfaceImpl(
       }
       // Recovery changes the renderer, not the fact that this GPU request failed.
       // Keep failure observers informed before handing off to the CPU surface.
-      latestContext.current.onRenderFailure?.()
+      latestContext.current.onRenderFailure?.(error)
       if (shouldUseExactCpuFallback(backend, error) && !shouldAllowTransientDeviceRecovery(transientLossRef.current, backend, error))
         props.onFallback(String(error))
-      else setFailure(String(error))
+      else setFailure(error instanceof Error ? error.message : String(error))
     }
     translationCoverage.current = request => {
       const region = request.region
@@ -4710,7 +4710,7 @@ export function ProgressiveSurfaceImpl(
       {!props.paused && !props.statusHidden && (!props.suppressLoadingPlaceholder || failure || retainedStatus) && <div
         className={`kernel-status ${failure ? 'error' : ''}`}
         role="status"
-        title={failure ? presentKernelStatus(failure, locale, { document: props.document, pageId: props.pageId }) : `${english ? 'Canvas detail' : '画布高清显示'}${stats.adapterDescription ? ` · ${stats.adapterDescription}` : ''}`}
+        title={failure ? presentKernelStatus(failure, locale, { document: props.document, pageId: props.pageId, retained: false }) : `${english ? 'Canvas detail' : '画布高清显示'}${stats.adapterDescription ? ` · ${stats.adapterDescription}` : ''}`}
         style={{
           position: 'absolute',
           right: 14,
@@ -4721,7 +4721,7 @@ export function ProgressiveSurfaceImpl(
           zIndex: 4,
         }}
       >
-        {failure ? presentKernelStatus(failure, locale, { document: props.document, pageId: props.pageId }) : retainedStatus ? presentKernelStatus(retainedStatus, locale) : (() => {
+        {failure ? presentKernelStatus(failure, locale, { document: props.document, pageId: props.pageId, retained: false }) : retainedStatus ? presentKernelStatus(retainedStatus, locale) : (() => {
           const backend = stats.actualBackend === 'webgl2' ? 'WebGL 2' : 'WebGPU'
           const phase = props.interaction?.active
             ? (english ? 'Preview' : '编辑预览')

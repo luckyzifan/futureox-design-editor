@@ -435,9 +435,10 @@ export function sourceImagePaint(this: GpuRendererHost, n:GpuNode,p:GpuPaint,def
     // not fit the remaining host budget (or its base exceeds whole-image decode
     // limits), sample the exact visible texels without raising frameBudget.
     // Readback and export keep original full-image admission and the same budget.
+    const basePixelLimit=this.scene.colorManagement?8_388_608:16_777_216
     const classifyDims=(width:number,height:number)=>{
       const [mw,mh]=mipDims(width,height,level),mipBytes=mw*mh*16
-      const baseCannotMip=displayWindow&&level>0&&(width*height>16_777_216||width>limit||height>limit||
+      const baseCannotMip=displayWindow&&level>0&&(width*height>basePixelLimit||width>limit||height>limit||
         (isStreamablePng&&!linearImageDimensionsSupported(width,height)))
       const oversize=baseCannotMip||mipBytes>this.frameBudget||mw>limit||mh>limit||
         (level===0&&displayWindow&&isStreamablePng&&!linearImageDimensionsSupported(width,height))

@@ -1,4 +1,4 @@
-import { assertDocumentJson } from './document-capacity'
+import { assertDocumentJson, assertDocumentSerializationBudget, documentStringLengthLimitError, isSerializationStringLengthError } from './document-capacity'
 import { parseDocumentJson, serializeDocumentJson } from './document-compact-json'
 import { validateDocument, type DesignDocument } from './model'
 import { documentStage, DocumentStage } from './document-lifecycle-diagnostics'
@@ -9,9 +9,18 @@ export function admittedDocumentJson(document: DesignDocument): string | undefin
   return admittedJsonByDocument.get(document)
 }
 
+function serializeAdmittedWire(value: unknown): string {
+  try {
+    return serializeDocumentJson(value, projected => { assertDocumentSerializationBudget(projected) })
+  } catch (error) {
+    if (isSerializationStringLengthError(error)) throw documentStringLengthLimitError()
+    throw error
+  }
+}
+
 function snapshotWire(value: unknown) {
   validateDocument(value)
-  const json = serializeDocumentJson(value)
+  const json = serializeAdmittedWire(value)
   assertDocumentJson(json)
   return json
 }
@@ -174,7 +183,7 @@ export function admitDocumentJsonSync(source: string, syntaxFailureAttempt?: obj
     if ('toJSON' in Object.prototype || 'toJSON' in Array.prototype ||
         Object.getPrototypeOf(Array.prototype) !== Object.prototype) return admitDocumentSync(parsed)
     const document = validateDocument(parsed)
-    const json = serializeDocumentJson(parsed)
+    const json = serializeAdmittedWire(parsed)
     assertDocumentJson(json)
     const snapshot = sourceRoundtripStable(source) || isJsonRoundtripStable(parsed)
       ? document : validateDocument(parseDocumentJson(json))

@@ -1,3 +1,5 @@
+import { KERNEL_ERROR_CODES } from './kernel/error-codes'
+
 /** Resource admission, never document metadata or an automation permission.
  * The 8x reserve is a heuristic, not an application RSS promise.
  * The pinned budget is shared by the main thread, preparation and rendering.
@@ -144,9 +146,116 @@ export function exportDocumentBytes(policy = documentCapacity()) {
 }
 export function assertDocumentBytes(bytes: number, policy = documentCapacity()) {
   if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > policy.documentBytes)
-    throw new Error(`DOCUMENT_RESOURCE_LIMIT: ${bytes} serialized bytes exceed this session's ${policy.documentBytes}-byte document allowance (${policy.memoryBytes}-byte working-memory budget; ${DOCUMENT_REPRESENTATION_RESERVE}x heuristic reserve; ${policy.source})`)
+    throw new Error(`${KERNEL_ERROR_CODES.DOCUMENT_RESOURCE_LIMIT}: ${bytes} serialized bytes exceed this session's ${policy.documentBytes}-byte document allowance (${policy.memoryBytes}-byte working-memory budget; ${DOCUMENT_REPRESENTATION_RESERVE}x heuristic reserve; ${policy.source})`)
 }
 export function assertDocumentJson(source: string) { assertDocumentBytes(utf8Bytes(source)) }
+
+const PLAIN_JSON_ASCII = /^[\x20-\x21\x23-\x5b\x5d-\x7e]*$/
+
+function jsonStringEncodedUtf8Bytes(value: string): number {
+  const len = value.length
+  if (len === 0) return 2
+  if (PLAIN_JSON_ASCII.test(value)) return len + 2
+  let bytes = 2
+  for (let i = 0; i < len; i++) {
+    const unit = value.charCodeAt(i)
+    if (unit === 8 || unit === 9 || unit === 10 || unit === 12 || unit === 13 || unit === 34 || unit === 92) bytes += 2
+    else if (unit < 0x20) bytes += 6
+    else if (unit < 0x80) bytes += 1
+    else if (unit < 0x800) bytes += 2
+    else if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < len) {
+      const next = value.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) { bytes += 4; i++ }
+      else bytes += 6
+    } else if (unit >= 0xd800 && unit <= 0xdfff) bytes += 6
+    else bytes += 3
+  }
+  return bytes
+}
+
+export function isSerializationStringLengthError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false
+  const name = Object.getOwnPropertyDescriptor(error, 'name')?.value ?? (error instanceof Error ? error.name : undefined)
+  const message = Object.getOwnPropertyDescriptor(error, 'message')?.value
+  return (error instanceof RangeError || name === 'RangeError') &&
+    typeof message === 'string' && /^(?:RangeError:\s*)?Invalid string length$/i.test(message)
+}
+
+export function documentStringLengthLimitError(policy = documentCapacity()): Error {
+  return new Error(`${KERNEL_ERROR_CODES.DOCUMENT_RESOURCE_LIMIT}: serialized document exceeds the runtime string length limit (${policy.documentBytes}-byte document allowance; ${policy.memoryBytes}-byte working-memory budget; ${DOCUMENT_REPRESENTATION_RESERVE}x heuristic reserve; ${policy.source})`)
+}
+
+/** Count compact JSON UTF-8 bytes before calling `JSON.stringify` so oversized
+ * in-memory documents (such as expanded Sketch archives) fail closed with
+ * `DOCUMENT_RESOURCE_LIMIT` instead of throwing V8 `RangeError: Invalid string length`.
+ * Returns `undefined` when custom `toJSON`/accessor hooks require deferring to `JSON.stringify`. */
+export function assertDocumentSerializationBudget(value: unknown, policy = documentCapacity()): number | undefined {
+  if ('toJSON' in Object.prototype || 'toJSON' in Array.prototype ||
+      Object.getPrototypeOf(Array.prototype) !== Object.prototype) return undefined
+  const limit = policy.documentBytes
+  // Finish exact byte accounting near the allowance so boundary messages match
+  // `utf8Bytes(JSON.stringify(value))`, but stop promptly on multi-hundred-MiB blowups.
+  const scanCeiling = Math.min(WASM_ADDRESS_BYTES, limit > 0 ? limit * 2 : 0)
+  let bytes = 0
+  const ancestors = new Set<object>()
+  const values: unknown[] = [value]
+  const flags: number[] = [0] // 0 = value, 1 = array element, 2 = container exit
+  while (values.length) {
+    const current = values.pop()
+    const flag = flags.pop() ?? 0
+    if (flag === 2) {
+      if (current && typeof current === 'object') ancestors.delete(current)
+      continue
+    }
+    if (current === null || current === undefined) {
+      if (current === null || flag === 1) bytes += 4
+    } else if (typeof current === 'string') {
+      bytes += jsonStringEncodedUtf8Bytes(current)
+    } else if (typeof current === 'number') {
+      bytes += Number.isFinite(current) ? String(Object.is(current, -0) ? 0 : current).length : 4
+    } else if (typeof current === 'boolean') {
+      bytes += current ? 4 : 5
+    } else if (typeof current === 'function' || typeof current === 'symbol') {
+      if (flag === 1) bytes += 4
+    } else if (typeof current === 'object') {
+      if (ancestors.has(current)) return undefined
+      const toJsonDesc = Object.getOwnPropertyDescriptor(current, 'toJSON')
+      if (toJsonDesc && (toJsonDesc.get || typeof toJsonDesc.value === 'function')) return undefined
+      ancestors.add(current)
+      values.push(current)
+      flags.push(2)
+      bytes += 2
+      if (Array.isArray(current)) {
+        if (current.length > 1) bytes += current.length - 1
+        for (let i = current.length - 1; i >= 0; i--) {
+          values.push(current[i])
+          flags.push(1)
+        }
+      } else {
+        const prototype = Object.getPrototypeOf(current)
+        if (prototype !== Object.prototype && prototype !== null) return undefined
+        let count = 0
+        for (const key in current) {
+          if (!Object.hasOwn(current, key)) continue
+          const desc = Object.getOwnPropertyDescriptor(current, key)
+          if (!desc || desc.get) return undefined
+          const prop = desc.value
+          if (prop === undefined || typeof prop === 'function' || typeof prop === 'symbol') continue
+          count++
+          bytes += jsonStringEncodedUtf8Bytes(key) + 1
+          values.push(prop)
+          flags.push(0)
+        }
+        if (count > 1) bytes += count - 1
+      }
+    }
+    if (bytes > scanCeiling) {
+      assertDocumentBytes(bytes, policy)
+    }
+  }
+  assertDocumentBytes(bytes, policy)
+  return bytes
+}
 export function assertDocumentStructure(nodes: number, pages: number) {
   const policy = documentCapacity()
   if (!Number.isSafeInteger(nodes) || nodes < 0 || !Number.isSafeInteger(pages))

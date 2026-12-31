@@ -11,6 +11,7 @@ import {
   serializeEditorDocument, serializeEditorPart,
 } from '../../design-desktop/src/document-compact-json.mjs'
 
+import { assertDocumentBytes, utf8Bytes } from './document-capacity'
 import { projectionPages } from './immutable-document'
 import type { DesignDocument, DesignNode, Paint } from './model'
 
@@ -33,18 +34,26 @@ function evict(slot: Slot) {
   if (owner) encodedPages.delete(owner)
 }
 
-export function serializeDocumentJson(value: unknown): string {
+export function serializeDocumentJson(value: unknown, validateSize?: (projected: unknown) => void): string {
   const projection = projectionPages(value)
-  if (!projection) return serializeEditorDocument(value)
+  if (!projection) return serializeEditorDocument(value, validateSize)
   const { doc } = projection
   let turnover = scanTurnover
+  let totalBytes = 2 // outer '{}'
+  const checkBudget = (extraBytes: number) => {
+    totalBytes += extraBytes
+    if (validateSize) assertDocumentBytes(totalBytes)
+  }
   const source = doc.designSystem?.sketchContainers?.figDocument
   const fig = !!source && typeof source==='object' && 'source' in source && source.source==='figma'
   const parts: string[] = []
   let fields: Record<string, unknown> = Object.create(null)
   const flush = () => {
     const body = serializeEditorPart(fields,false,fig).slice(1,-1)
-    if (body) parts.push(body)
+    if (body) {
+      checkBudget(utf8Bytes(body) + (parts.length ? 1 : 0))
+      parts.push(body)
+    }
     fields = Object.create(null)
   }
   for (const key in doc) {
@@ -52,6 +61,7 @@ export function serializeDocumentJson(value: unknown): string {
     if (key !== 'nodes') { fields[key] = (doc as RecordValue)[key]; continue }
     flush()
     const members:string[] = []
+    checkBudget('"nodes":{}'.length + (parts.length ? 1 : 0))
     for (const page of projection.pages()) {
       const prior = encodedPages.get(page.token)
       let text: string
@@ -79,7 +89,10 @@ export function serializeDocumentJson(value: unknown): string {
           pageBytes += charge
         }
       }
-      if (text) members.push(text)
+      if (text) {
+        checkBudget(utf8Bytes(text) + (members.length ? 1 : 0))
+        members.push(text)
+      }
     }
     parts.push('"nodes":{' + members.join(',') + '}')
   }

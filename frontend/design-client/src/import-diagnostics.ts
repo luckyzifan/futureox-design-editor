@@ -13,7 +13,13 @@ export function importFailureCode(error: unknown, stage: number): number {
   if (name === 'StaleImageImport' || name === 'AbortError' || message === '导入请求已过期，文件或编辑会话已切换；请重新导入') return ImportFailure.cancelled
   if (message === '请选择 .fd、Sketch、JSON、SVG、FIG 或 PDF 文件') return ImportFailure.unsupportedFormat
   if (importInputStatus(error)) return ImportFailure.size
-  if (message === '文件超过 32 MB' || message === 'SVG 文件超过 48 MiB' || typeof message === 'string' && message.startsWith('DOCUMENT_RESOURCE_LIMIT: ')) return ImportFailure.size
+  if (message === '文件超过 32 MB' || message === 'SVG 文件超过 48 MiB' ||
+      typeof message === 'string' && (message.startsWith('DOCUMENT_RESOURCE_LIMIT: ') || /^(?:RangeError:\s*)?Invalid string length$/i.test(message)))
+    return ImportFailure.size
+  if (typeof message === 'string' && /^(?:Uncaught\s+)?(?:(?:WebAssembly\.)?RuntimeError:\s*)?(?:unreachable|memory access out of bounds)$/.test(message)) {
+    if (stage === ImportStage.decode) return ImportFailure.decode
+    if (stage === ImportStage.worker) return ImportFailure.worker
+  }
   // The owned worker's processing budget differs per format (30 s or 120 s), so
   // classify by label and budget, never by one hard-coded duration.
   if (typeof message === 'string' && /^(FIG|SKETCH|PDF|FD|JSON|SVG|SVGZ) 处理超过 [0-9]{1,4} 秒预算；请拆分文件$/.test(message)) return ImportFailure.timeout

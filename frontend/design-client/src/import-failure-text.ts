@@ -1,10 +1,15 @@
 import type { InterfaceLocale } from './interface-preference'
+import { ImportStage } from './import-diagnostics'
+import { KERNEL_ERROR_CODES } from './kernel/error-codes'
 
 /** Typed failures that cross the import worker or desktop host as one diagnostic string. */
 export type ImportFailureKind =
   | 'sketch-archive-damaged'
   | 'sketch-archive-unsupported'
   | 'sketch-archive-legacy-limit'
+  | 'import-string-length-limit'
+  | 'import-wasm-trap'
+  | 'document-resource-limit'
   | 'pdf-encrypted'
   | 'pdf-invalid'
   | 'raster-high-precision'
@@ -33,6 +38,31 @@ const IMAGE_TOO_LARGE = /^(?:Selected image exceeds the 8 MB import limit|The se
 const UNSUPPORTED_NATIVE_FORMAT = /^(?:Unsupported native file format|Unsupported file format\. Choose a \.fd, \.sketch, \.fig, \.svg, \.pdf, \.json, or image file\.)$/i
 const NATIVE_PATH_INVALID = /^(?:Selected path traverses a symbolic link|Symbolic links and non-regular files are not supported|Hidden files and directories cannot be opened directly|Application profile files cannot be opened directly|Selected file changed during admission|Selected path is not a regular file|Selected file is not readable|The selected file path is invalid or cannot be opened(?:\. The current canvas has been preserved\.)?)$/i
 const FILE_TOO_LARGE = /^(?:Selected file exceeds the current working-memory allowance|This document exceeds the current working-memory allowance(?:\. Stored bytes and the current canvas are preserved\.)?)$/i
+const IMPORT_STRING_LENGTH_LIMIT = /^(?:RangeError:\s*)?Invalid string length$/
+const IMPORT_WASM_TRAP = /^(?:Uncaught\s+)?(?:(?:WebAssembly\.)?RuntimeError:\s*)?(?:unreachable|memory access out of bounds)$/
+const DOCUMENT_RESOURCE_LIMIT_RE = new RegExp(`^${KERNEL_ERROR_CODES.DOCUMENT_RESOURCE_LIMIT}:\\s`)
+
+const IMPORT_STAGE_LABELS: Readonly<Record<number, Record<InterfaceLocale, string>>> = {
+  [ImportStage.read]: { 'zh-CN': '文件读取', en: 'file reading' },
+  [ImportStage.worker]: { 'zh-CN': '独立导入进程', en: 'import worker execution' },
+  [ImportStage.initialize]: { 'zh-CN': '内核初始化', en: 'kernel initialization' },
+  [ImportStage.decode]: { 'zh-CN': '文件解码', en: 'file decoding' },
+  [ImportStage.validate]: { 'zh-CN': '文档准备与校验', en: 'document preparation and validation' },
+}
+const DEFAULT_IMPORT_STAGE_LABEL: Record<InterfaceLocale, string> = {
+  'zh-CN': '导入解码与准备',
+  en: 'import decoding and preparation',
+}
+
+function readImportStageLabel(error: unknown, locale: InterfaceLocale): string {
+  if (error && typeof error === 'object') {
+    const rawStage = Object.getOwnPropertyDescriptor(error, 'importStage')?.value
+    if (typeof rawStage === 'number' && Object.hasOwn(IMPORT_STAGE_LABELS, rawStage)) {
+      return IMPORT_STAGE_LABELS[rawStage][locale]
+    }
+  }
+  return DEFAULT_IMPORT_STAGE_LABEL[locale]
+}
 
 /** Classify only stable kernel/host error surfaces. Arbitrary errors keep
  * their existing handling and are never reworded or interpreted as corruption. */
@@ -58,6 +88,9 @@ export function importFailureKind(error: unknown): ImportFailureKind | undefined
   if (UNSUPPORTED_NATIVE_FORMAT.test(text)) return 'unsupported-native-format'
   if (NATIVE_PATH_INVALID.test(text)) return 'native-path-invalid'
   if (FILE_TOO_LARGE.test(text)) return 'file-too-large'
+  if (IMPORT_STRING_LENGTH_LIMIT.test(text)) return 'import-string-length-limit'
+  if (IMPORT_WASM_TRAP.test(text)) return 'import-wasm-trap'
+  if (DOCUMENT_RESOURCE_LIMIT_RE.test(text)) return 'document-resource-limit'
   return undefined
 }
 
@@ -202,6 +235,36 @@ const messages: Record<ImportFailureKind, Record<InterfaceLocale, { home: string
       canvas: 'Cannot open this path directly (symbolic links, hidden paths, and application profile directories are not allowed). Your current edits are retained.',
     },
   },
+  'import-string-length-limit': {
+    'zh-CN': {
+      home: '导入文件在导入解码与准备阶段超出文本序列化长度限制，未能打开。请拆分文件或压缩内嵌大图后再试；当前工作区保持可用。',
+      canvas: '导入文件在导入解码与准备阶段超出文本序列化长度限制，未能打开。当前画布中的编辑已保留；请拆分文件或压缩内嵌大图后再试。',
+    },
+    en: {
+      home: 'The file exceeded the serialized text length limit during import decoding and preparation and could not be opened. Split the file or reduce embedded large images and try again; your workspace remains available.',
+      canvas: 'The file exceeded the serialized text length limit during import decoding and preparation and could not be opened. Your current edits are retained; split the file or reduce embedded large images and try again.',
+    },
+  },
+  'import-wasm-trap': {
+    'zh-CN': {
+      home: '导入文件在导入解码与准备阶段触发内核内存或执行限制（解析已中止），未能打开。请拆分文件或精简复杂资源后再试；当前工作区保持可用。',
+      canvas: '导入文件在导入解码与准备阶段触发内核内存或执行限制（解析已中止），未能打开。当前画布中的编辑已保留；请拆分文件或精简复杂资源后再试。',
+    },
+    en: {
+      home: 'The file hit a kernel memory or execution limit during import decoding and preparation and could not be opened. Split the file or simplify heavy assets and try again; your workspace remains available.',
+      canvas: 'The file hit a kernel memory or execution limit during import decoding and preparation and could not be opened. Your current edits are retained; split the file or simplify heavy assets and try again.',
+    },
+  },
+  'document-resource-limit': {
+    'zh-CN': {
+      home: '导入文件在导入解码与准备阶段超过当前会话的内存与文档容量上限，未能打开。请拆分文件或精简内嵌资源后再试；当前工作区保持可用。',
+      canvas: '导入文件在导入解码与准备阶段超过当前会话的内存与文档容量上限，未能打开。当前画布中的编辑已保留；请拆分文件或精简内嵌资源后再试。',
+    },
+    en: {
+      home: 'The file exceeded this session\'s memory and document capacity limit during import decoding and preparation and could not be opened. Split the file or reduce embedded assets and try again; your workspace remains available.',
+      canvas: 'The file exceeded this session\'s memory and document capacity limit during import decoding and preparation and could not be opened. Your current edits are retained; split the file or reduce embedded assets and try again.',
+    },
+  },
   'file-too-large': {
     'zh-CN': {
       home: '所选文件超过当前工作内存配额，无法直接打开。',
@@ -214,9 +277,47 @@ const messages: Record<ImportFailureKind, Record<InterfaceLocale, { home: string
   },
 }
 
+const STAGE_AWARE_LIMIT_MESSAGES: Partial<Record<ImportFailureKind, Record<InterfaceLocale, { home: (stage: string) => string; canvas: (stage: string) => string }>>> = {
+  'import-string-length-limit': {
+    'zh-CN': {
+      home: stage => `导入文件在${stage}阶段超出文本序列化长度限制，未能打开。请拆分文件或压缩内嵌大图后再试；当前工作区保持可用。`,
+      canvas: stage => `导入文件在${stage}阶段超出文本序列化长度限制，未能打开。当前画布中的编辑已保留；请拆分文件或压缩内嵌大图后再试。`,
+    },
+    en: {
+      home: stage => `The file exceeded the serialized text length limit during ${stage} and could not be opened. Split the file or reduce embedded large images and try again; your workspace remains available.`,
+      canvas: stage => `The file exceeded the serialized text length limit during ${stage} and could not be opened. Your current edits are retained; split the file or reduce embedded large images and try again.`,
+    },
+  },
+  'import-wasm-trap': {
+    'zh-CN': {
+      home: stage => `导入文件在${stage}阶段触发内核内存或执行限制（解析已中止），未能打开。请拆分文件或精简复杂资源后再试；当前工作区保持可用。`,
+      canvas: stage => `导入文件在${stage}阶段触发内核内存或执行限制（解析已中止），未能打开。当前画布中的编辑已保留；请拆分文件或精简复杂资源后再试。`,
+    },
+    en: {
+      home: stage => `The file hit a kernel memory or execution limit during ${stage} and could not be opened. Split the file or simplify heavy assets and try again; your workspace remains available.`,
+      canvas: stage => `The file hit a kernel memory or execution limit during ${stage} and could not be opened. Your current edits are retained; split the file or simplify heavy assets and try again.`,
+    },
+  },
+  'document-resource-limit': {
+    'zh-CN': {
+      home: stage => `导入文件在${stage}阶段超过当前会话的内存与文档容量上限，未能打开。请拆分文件或精简内嵌资源后再试；当前工作区保持可用。`,
+      canvas: stage => `导入文件在${stage}阶段超过当前会话的内存与文档容量上限，未能打开。当前画布中的编辑已保留；请拆分文件或精简内嵌资源后再试。`,
+    },
+    en: {
+      home: stage => `The file exceeded this session's memory and document capacity limit during ${stage} and could not be opened. Split the file or reduce embedded assets and try again; your workspace remains available.`,
+      canvas: stage => `The file exceeded this session's memory and document capacity limit during ${stage} and could not be opened. Your current edits are retained; split the file or reduce embedded assets and try again.`,
+    },
+  },
+}
+
 /** Localized, content-free guidance for a classified import failure. */
 export function importFailureText(error: unknown, locale: InterfaceLocale, retained: boolean): string | undefined {
   const kind = importFailureKind(error)
   if (!kind) return undefined
+  const staged = STAGE_AWARE_LIMIT_MESSAGES[kind]
+  if (staged) {
+    const stage = readImportStageLabel(error, locale)
+    return staged[locale][retained ? 'canvas' : 'home'](stage)
+  }
   return messages[kind][locale][retained ? 'canvas' : 'home']
 }
