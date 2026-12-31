@@ -245,3 +245,69 @@ test('#8067 image hints require an exact length and all blocks, including the fi
   const stream = inlineImageReader([large], large.length + 15, 1, 0, () => { throw Error('unbounded comparison') })
   expect(stream.validateBlock(1, 0, a)).toBeUndefined()
 })
+
+test('#8066/#8067 share repeated inline images in a single FD transfer without a Sketch archive', async () => {
+  const { encodePngFromRgba } = await import('./animation-export')
+  const { encodeDocumentBinary, decodeDocumentBinary } = await import('./kernel/binfmt')
+  const document = blank('重复照片')
+  document.schemaVersion = 38
+  const pixels = new Uint8Array(512 * 512 * 4)
+  let seed = 8066
+  for (let i = 0; i < pixels.length; i++) {
+    seed = (Math.imul(1664525, seed) + 1013904223) >>> 0
+    pixels[i] = seed >>> 24
+  }
+  const uri = 'data:image/png;base64,' + Buffer.from(encodePngFromRgba(pixels, 512, 512)).toString('base64')
+  const count = 16
+  for (let i = 0; i < count; i++) {
+    const layer = node('rectangle', i * 12, 0, 10, 10)
+    const value = { ...paint('#ffffff', 'image'), image: uri }
+    if (i % 2) layer.strokes = [{ ...stroke(), paint: value }]
+    else layer.fills = [value]
+    document.nodes[layer.id] = layer
+    document.pages[0].children.push(layer.id)
+  }
+  const decoded = validateDocument(decodeDocumentBinary(encodeDocumentBinary(document)))
+  const retained = heapSampler()
+  const start = await retained()
+  const result = await transfer(decoded, count)
+  const received = await retained()
+  const layers = result.document.pages[0].children.map(key => result.document.nodes[key])
+  // Image consumers inspect the URI after delivery. Equal payloads must
+  // not turn into a separate flattened string per paint on first use.
+  for (const [i, layer] of layers.entries()) {
+    expect(immutableDocument(layer)).toBe(true)
+    expect(image(layer, i)?.startsWith('data:image/png;base64,')).toBe(true)
+    expect(image(layer, i) === uri).toBe(true)
+  }
+  const inspected = await retained()
+  expect(layers[0].fills[0]).not.toBe(layers[2].fills[0])
+  expect(result.validatedJson === JSON.stringify(decoded)).toBe(true)
+  expect(received - start).toBeLessThan(uri.length * 3)
+  expect(inspected - start).toBeLessThan(uri.length * 3)
+})
+
+test('#8067 repeated images retain each MIME type, override, and late payload edit despite identical hints', async () => {
+  const document = blank('Independent paints')
+  const count = 10
+  const data = 'A'.repeat(size - 4)
+  const originals = []
+  for (let i = 0; i < count; i++) {
+    const layer = row(i, '', 0)
+    const fields = layer.instance?.overrides.$root ?? layer
+    const value = i % 2 ? (fields.strokes as DesignNode['strokes'])[0].paint : (fields.fills as Paint[])[0]
+    // The MIME type, first block, middle and final bytes must all survive.
+    const mime = i % 3 === 1 ? 'gif' : 'png'
+    const payload = i === 2 ? 'B' + data.slice(1)
+      : i === 3 ? data.slice(0, size / 2) + 'C' + data.slice(size / 2 + 1) : data
+    value.image = 'data:image/' + mime + ';base64,' + payload + (i === 5 ? 'AAAB' : 'AAAA')
+    originals.push(value.image)
+    document.nodes[layer.id] = layer
+    document.pages[0].children.push(layer.id)
+  }
+  const result = await transfer(document, count)
+  for (let i = 0; i < count; i++) {
+    expect(image(result.document.nodes[id(i)], i) === originals[i]).toBe(true)
+  }
+  expect(result.validatedJson === JSON.stringify(document)).toBe(true)
+})

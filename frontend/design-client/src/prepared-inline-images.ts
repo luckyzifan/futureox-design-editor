@@ -1,5 +1,5 @@
 import { EMBEDDED_RASTER_PREFIXES, isEmbeddedRasterUri } from './embedded-raster'
-import type { SketchImageBlocks } from './prepared-sketch-images'
+import { sketchImageBlocks, type SketchImageBlocks } from './prepared-sketch-images'
 import { DIRECT_IMAGE_UNITS, ROW_MEDIA_BYTES } from './document-text-transfer'
 import type { DesignDocument, DesignNode, Paint } from './model'
 
@@ -205,6 +205,9 @@ export function inlineImageReader(
   if (smaller && smaller + archiveUnits <= DIRECT_IMAGE_UNITS) throw invalid()
   lengths.push(length - end)
   const images: string[] = []
+  // Repeated paints in an FD can share bytes even without a Sketch
+  // archive. Keep this index local to the current transfer.
+  const blocks = shared ?? (slots.length > 1 ? sketchImageBlocks() : undefined)
   const byHint = new Map<number, number>()
   let candidate: string | undefined
   let compare: ReturnType<SketchImageBlocks>
@@ -231,9 +234,9 @@ export function inlineImageReader(
           }
           // Use a constant header. A slice could retain the incoming first
           // block even when all payload bytes have already been received.
-          const header = shared && EMBEDDED_RASTER_PREFIXES.find(value => text.startsWith(value))
-          if (shared && header) {
-            compare = shared(lengths[index], header)
+          const header = blocks && EMBEDDED_RASTER_PREFIXES.find(value => text.startsWith(value))
+          if (blocks && header) {
+            compare = blocks(lengths[index], header, 'inline')
             payload = text.slice(header.length)
           }
         }

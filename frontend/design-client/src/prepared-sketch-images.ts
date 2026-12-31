@@ -73,6 +73,20 @@ function imageHint(blocks: string[]) {
 // secondary index. Even a large group of equal sizes gets one lookup per URI.
 export function sketchImageBlocks(direct?: unknown) {
   const samples = new Map<number, { first: string[]; variants?: Map<string, string[]> }>()
+  // Reusing just the payload blocks still creates a fresh concatenated
+  // string per paint. V8 can flatten every copy on first inspection. Share
+  // the complete URI, scoped to this transfer and the exact MIME prefix.
+  const uris = new WeakMap<string[], Map<string, string>>()
+  function inlineUri(blocks: string[], header: string) {
+    let byHeader = uris.get(blocks)
+    if (!byHeader) uris.set(blocks, byHeader = new Map())
+    const existing = byHeader.get(header)
+    if (existing !== undefined) return existing
+    let uri = header
+    for (const block of blocks) uri += block
+    byHeader.set(header, uri)
+    return uri
+  }
   function remember(size: number, blocks: string[]) {
     const group = samples.get(size)
     if (!group) { samples.set(size, { first: blocks }); return }
@@ -91,19 +105,22 @@ export function sketchImageBlocks(direct?: unknown) {
         remember(value.length, [value])
     }
   }
-  return (length: number, header = '', mode: 'whole' | 'raster' = 'whole') => {
+  return (length: number, header = '', mode: 'whole' | 'inline' | 'raster' = 'whole') => {
     const size = length - header.length
     // Ignore tiny archive entries.
     if (size < minSampleUnits) return
     const group = samples.get(size)
     // Rasters arrive after the text. Never index a second table.
     if (!group && mode === 'raster') return
-    const blocks: string[] | undefined = mode === 'whole' ? [] : undefined
+    const blocks: string[] | undefined = mode === 'raster' ? undefined : []
     let sample: string[] | undefined
     let index = 0, offset = 0, matched = !!group
-    const miss = (last: boolean): undefined => {
+    const miss = (last: boolean) => {
       matched = false
-      if (last && blocks) remember(size, blocks)
+      if (!last || !blocks) return
+      remember(size, blocks)
+      // A miss must publish only this image's own incoming bytes.
+      if (mode === 'inline') return inlineUri(blocks, header)
     }
     return (piece: string, last: boolean, prior?: string) => {
       blocks?.push(piece)
@@ -133,6 +150,7 @@ export function sketchImageBlocks(direct?: unknown) {
       }
       if (mode === 'raster') return credit
       if (!last || index !== sample.length || offset) return
+      if (mode === 'inline') return inlineUri(sample, header)
       // Rebuild a rope only on an exact match. Never flatten an image-sized
       // string to compare it or slice a prefix off a previous document.
       let result = header
