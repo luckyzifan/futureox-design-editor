@@ -233,6 +233,10 @@ function sameSortedAxes(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((axis, index) => axis === b[index])
 }
 
+const invalidName = '组件集内的变体名称必须包含有效的“属性=值”组合'
+const axisMismatch = '同一组件集内的所有变体必须使用相同的属性轴，请同时调整该组件集下其他变体的名称'
+const duplicateCombination = '同一组件集内存在重复的变体属性组合，请确保每个变体名称对应唯一组合'
+
 /** Keep a Figma variant member's `component.variants` map, instance
  * `componentVariants.*` bindings, and owning component-set axis metadata
  * synchronized when its layer name is edited into `Axis=Value, ...` syntax (#7301). */
@@ -246,8 +250,30 @@ export function syncVariantPropertiesFromName(
   if (!node?.component) return false
   const ownerSet = ownerComponentSet(doc, nodeId, parents)
   if (!ownerSet) return false
-  const parsed = parseVariantName(node.name)
-  if (!parsed || !validVariantMap(parsed)) return false
+  return applyVariantName(doc, node, ownerSet, parents, node.name, options?.batchValidated) === undefined
+}
+
+/** The layers panel and canvas submit a single editor transaction. Only
+ * publish the title if the component set can adopt the same edit. */
+export function renameLayerInDraft(doc: DesignDocument, node: DesignNode, name: string) {
+  if (node.component) {
+    const parents = allParents(doc)
+    const set = ownerComponentSet(doc, node.id, parents)
+    if (set) {
+      const error = applyVariantName(doc, node, set, parents, name)
+      if (error) throw localizedRuntimeError(error)
+    }
+  }
+  node.name = name
+}
+
+function applyVariantName(
+  doc: DesignDocument, node: DesignNode, ownerSet: DesignNode, parents: ReadonlyMap<string, string>,
+  name: string, batchValidated = false,
+): string | undefined {
+  const nodeId = node.id
+  const parsed = parseVariantName(name)
+  if (!node.component || !parsed || !validVariantMap(parsed)) return invalidName
   const previousVariants = node.component.variants || {}
   const { renames, removed } = diffVariantAxes(previousVariants, parsed)
   const prevAxes = Object.keys(previousVariants).sort()
@@ -259,27 +285,28 @@ export function syncVariantPropertiesFromName(
   const siblings = members.filter(member => member.id !== nodeId)
   const siblingUpdates = new Map<string, Record<string, string>>()
 
-  if (axesChanged && siblings.length > 0 && !options?.batchValidated) {
+  if (axesChanged && siblings.length > 0 && !batchValidated) {
     // Adding a brand-new axis on a single variant cannot invent sibling values;
     // fail closed rather than leaving the component set in an axis-mismatched state.
-    if (addedAxes.length > 0) return false
+    if (addedAxes.length > 0) return axisMismatch
     const seenCombinations = new Set<string>([
       JSON.stringify(nextAxes.map(axis => [axis, parsed[axis]])),
     ])
     for (const sibling of siblings) {
-      if (sibling.locked || !sibling.component) return false
+      if (sibling.locked) return '图层已锁定'
+      if (!sibling.component) return axisMismatch
       const sibPrev = sibling.component.variants || {}
       const sibNext: Record<string, string> = {}
       for (const [axis, value] of Object.entries(sibPrev)) {
         if (removed.has(axis)) continue
         const mapped = renames.get(axis) ?? axis
-        if (Object.hasOwn(sibNext, mapped)) return false
+        if (Object.hasOwn(sibNext, mapped)) return axisMismatch
         sibNext[mapped] = value
       }
       const sibAxes = Object.keys(sibNext).sort()
-      if (!sibAxes.length || !validVariantMap(sibNext) || !sameSortedAxes(sibAxes, nextAxes)) return false
+      if (!sibAxes.length || !validVariantMap(sibNext) || !sameSortedAxes(sibAxes, nextAxes)) return axisMismatch
       const signature = JSON.stringify(nextAxes.map(axis => [axis, sibNext[axis]]))
-      if (seenCombinations.has(signature)) return false
+      if (seenCombinations.has(signature)) return duplicateCombination
       seenCombinations.add(signature)
       siblingUpdates.set(sibling.id, sibNext)
     }
@@ -318,7 +345,6 @@ export function syncVariantPropertiesFromName(
   for (const siblingId of siblingUpdates.keys()) {
     syncVariantNameFromProperties(doc, siblingId, parents)
   }
-  return true
 }
 
 /** Pre-validate component-set variant axis consistency and combination
@@ -346,7 +372,7 @@ export function validateVariantRenameBatch(
       if (plannedName !== undefined) {
         const parsed = parseVariantName(plannedName)
         if (!parsed || !validVariantMap(parsed)) {
-          throw localizedRuntimeError('组件集内的变体名称必须包含有效的“属性=值”组合')
+          throw localizedRuntimeError(invalidName)
         }
         variants = parsed
       } else {
@@ -354,18 +380,18 @@ export function validateVariantRenameBatch(
       }
       const axes = Object.keys(variants).sort()
       if (!axes.length) {
-        throw localizedRuntimeError('组件集内的变体名称必须包含有效的“属性=值”组合')
+        throw localizedRuntimeError(invalidName)
       }
       if (
         expectedAxes &&
         (axes.length !== expectedAxes.length || axes.some((axis, idx) => axis !== expectedAxes?.[idx]))
       ) {
-        throw localizedRuntimeError('同一组件集内的所有变体必须使用相同的属性轴，请同时调整该组件集下其他变体的名称')
+        throw localizedRuntimeError(axisMismatch)
       }
       expectedAxes = axes
       const signature = JSON.stringify(axes.map(axis => [axis, variants[axis]]))
       if (seenCombinations.has(signature)) {
-        throw localizedRuntimeError('同一组件集内存在重复的变体属性组合，请确保每个变体名称对应唯一组合')
+        throw localizedRuntimeError(duplicateCombination)
       }
       seenCombinations.add(signature)
     }

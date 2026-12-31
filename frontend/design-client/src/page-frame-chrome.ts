@@ -5,7 +5,7 @@ import { interfacePreference, type UiMode } from './interface-preference'
 import { COMPONENT_PURPLE, SELECTION_BLUE, SKETCH_SELECTION } from './selection-blue'
 import { hasControlCharacters } from './shared/text'
 import { sketchLayerRenameBlocked } from './sketch-variants'
-import { isInstanceSublayer, syncVariantPropertiesFromName } from './variant-names'
+import { isInstanceSublayer, renameLayerInDraft } from './variant-names'
 
 export const FRAME_TITLE_SIZE = 11
 /** Figma desktop component-set chrome. The container stays this purple when selected. */
@@ -177,10 +177,7 @@ export function commitCanvasFrameTitleRename(editor: Editor, id: string, draft: 
   const live = editor.state.doc.nodes[id]
   const next = draft.trim()
   if (!live || !next || hasControlCharacters(next) || next === live.name) return
-  editor.update([id], (target, doc) => {
-    target.name = next
-    syncVariantPropertiesFromName(doc, id)
-  }, '重命名图层')
+  editor.update([id], (target, doc) => renameLayerInDraft(doc, target, next), '重命名图层')
 }
 
 export function frameChromeLabel(node: DesignNode, selected: boolean, uiMode?: UiMode): FrameChrome {

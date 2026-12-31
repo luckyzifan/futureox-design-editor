@@ -121,7 +121,7 @@ import { useFigmaDevMode } from './figma-dev-mode'
 import { pageOfNode, readyForDevelopment } from './dev-status'
 import { canRenamePageTo } from './fig-document'
 import { hasControlCharacters } from './shared/text'
-import { isInstanceSublayer, syncVariantPropertiesFromName } from './variant-names'
+import { isInstanceSublayer, renameLayerInDraft } from './variant-names'
 import { LayerFindPanel } from './LayerFindPanel'
 import { isProtectedPage } from './protected-node'
 import { closeLayerFind, layerFindRefocus, layerFindReturnTarget, layerFindSnapshot, requestLayerFind, subscribeLayerFind } from './layer-find-session'
@@ -2194,7 +2194,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                     onCommit={(value) => {
                       if (devMode) { setRenaming(null); return }
                       if (!isInstanceSublayer(editor.state.doc, id, editor.parentMap())) {
-                        editor.update([id], (target, draft) => { target.name = value; syncVariantPropertiesFromName(draft, id) }, '重命名图层')
+                        editor.update([id], (target, draft) => renameLayerInDraft(draft, target, value), '重命名图层')
                       }
                       setRenaming(null); restoreFocusAfterRename(id)
                     }} />
