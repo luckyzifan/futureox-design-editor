@@ -6,7 +6,7 @@ import { documentPreparationRuntime, sameDocumentPreparationRuntime, type Docume
 import {freezeOwnedDocument,freezeTrustedJsonDocumentInTasks,immutableDocument,indexPreparedRows} from './immutable-document'
 import { importPreparedDesignInWorker, type PreparedImportFormat } from './import-file-worker'
 import { ImportStage, type ImportDiagnostic } from './import-diagnostics'
-import { writeFigConversion } from './fig-conversion-cache'
+import { deferFigConversion } from './fig-conversion-cache'
 import { replaceRootDocumentId } from './replace-root-document-id'
 
 const owned = new WeakMap<object, { document?: DesignDocument; validatedJson?: string }>()
@@ -77,12 +77,9 @@ export async function prepareDesignInWorker(file: File, format: PreparedImportFo
     diagnostic?.result(result.figCacheHit ? 1 : 0, 1)
   }
   const key = result.figCacheKey
-  const saveConversion = key && !result.figCacheHit ? () => {
-    const write = () => void writeFigConversion(key, { json: result.validatedJson, warnings: result.warnings,
-      droppedOccurrences: result.droppedOccurrences })
-    if (typeof requestIdleCallback === 'function') requestIdleCallback(write, { timeout: 3000 })
-    else setTimeout(write, 500)
-  } : undefined
+  const saveConversion = key && !result.figCacheHit ? deferFigConversion(key, {
+    json: result.validatedJson, warnings: result.warnings, droppedOccurrences: result.droppedOccurrences,
+  }) : undefined
   importedPublications.add(result.document)
   return { prepared: ownDocument(result.document, result.validatedJson), warnings: result.warnings,
     ...(result.droppedOccurrences !== undefined ? { droppedOccurrences: result.droppedOccurrences } : {}), saveConversion }

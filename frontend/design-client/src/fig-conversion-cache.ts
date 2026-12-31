@@ -1,4 +1,5 @@
 import type { DocumentPreparationRuntime } from './document-preparation-identity'
+import { utf8Bytes } from './document-capacity'
 import { kernelResourceSha256 } from './kernel/module'
 import { readStartupArtifact, writeStartupArtifact } from './startup-artifact-cache'
 
@@ -19,6 +20,16 @@ export async function figConversionKey(bytes: Uint8Array, name: string, runtime:
   if (source) return kernelResourceSha256(encoder.encode(JSON.stringify([1, source, name, runtime])))
 }
 
+// Stop consuming output before Response assembles an oversized blob or string.
+function boundedConversion(limit: number) {
+  let bytes = 0
+  return new TransformStream<Uint8Array, Uint8Array>({ transform(chunk, controller) {
+    bytes += chunk.byteLength
+    if (bytes > limit) throw new Error('FIG conversion cache exceeds the byte limit')
+    controller.enqueue(chunk)
+  } })
+}
+
 export async function readFigConversion(key: string): Promise<Conversion | undefined> {
   const record = await readStartupArtifact('fig', key) as CachedConversion | undefined
   if (!(record?.compressed instanceof Blob) || record.compressed.size > COMPRESSED_BYTES ||
@@ -26,25 +37,38 @@ export async function readFigConversion(key: string): Promise<Conversion | undef
       !/^[0-9a-f]{64}$/.test(record.digest)) return
   try {
     if (await conversionDigest(record) !== record.digest) return
-    let bytes = 0
-    const bounded = new TransformStream<Uint8Array, Uint8Array>({ transform(chunk, controller) {
-      bytes += chunk.byteLength
-      if (bytes > CONVERSION_BYTES) throw new Error('FIG conversion cache exceeds the decoded limit')
-      controller.enqueue(chunk)
-    } })
-    const json = await new Response(record.compressed.stream().pipeThrough(new DecompressionStream('gzip')).pipeThrough(bounded)).text()
+    const decoded = record.compressed.stream().pipeThrough(new DecompressionStream('gzip'))
+    const json = await new Response(decoded.pipeThrough(boundedConversion(CONVERSION_BYTES))).text()
     return { json, warnings: record.warnings, droppedOccurrences: record.droppedOccurrences }
   } catch { /* Rebuild from the original FIG on a bad cache payload. */ }
 }
 
-export async function writeFigConversion(key: string, conversion: Conversion) {
+// Check in the worker, before transfer. A miss is still diagnostic evidence
+// even when the renderer must not retain the wire for a deferred write.
+export function figConversionMiss(key: string, json: string) {
+  const fits = json.length <= CONVERSION_BYTES &&
+    (json.length * 3 <= CONVERSION_BYTES || utf8Bytes(json) <= CONVERSION_BYTES)
+  return fits ? { figCacheHit: false, figCacheKey: key } : { figCacheHit: false }
+}
+
+// Capture only the cache payload. Closing over a prepared worker reply here
+// would pin its entire document graph until the idle task gets a turn.
+export function deferFigConversion(key: string, conversion: Conversion) {
+  return () => {
+    const write = () => void writeFigConversion(key, conversion)
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(write, { timeout: 3000 })
+    else setTimeout(write, 500)
+  }
+}
+
+async function writeFigConversion(key: string, conversion: Conversion) {
   if (conversion.json.length > CONVERSION_BYTES) return
-  const { json, ...metadata } = conversion
-  const blob = new Blob([json])
-  if (blob.size > CONVERSION_BYTES) return
   try {
-    const compressed = await new Response(blob.stream().pipeThrough(new CompressionStream('gzip'))).blob()
-    if (compressed.size > COMPRESSED_BYTES) return
+    const { json, ...metadata } = conversion
+    const blob = new Blob([json])
+    if (blob.size > CONVERSION_BYTES) return
+    const stream = blob.stream().pipeThrough(new CompressionStream('gzip'))
+    const compressed = await new Response(stream.pipeThrough(boundedConversion(COMPRESSED_BYTES))).blob()
     const record = { ...metadata, compressed }
     const digest = await conversionDigest(record)
     const bytes = compressed.size + 2 * (JSON.stringify(metadata).length + 128)

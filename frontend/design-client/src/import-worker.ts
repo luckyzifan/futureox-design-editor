@@ -10,7 +10,7 @@ import { readKernelAsset } from './kernel/initialization'
 import type { DocumentPreparationRuntime } from './document-preparation-identity'
 import type { PreparedImportFormat, PreparedImportResult } from './import-file-worker'
 import type { ImportedDesign } from './import-svg'
-import { figConversionKey, readFigConversion } from './fig-conversion-cache'
+import { figConversionKey, figConversionMiss, readFigConversion } from './fig-conversion-cache'
 import { uid, validateDocument, type DesignDocument } from './model'
 import { hydrateDocumentValue, parseDocumentJson, serializeDocumentJson } from './document-compact-json'
 import { nodeFromKernel } from './document-patch'
@@ -352,7 +352,8 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       const toPrepare = result
       result = undefined
       const prepared = await prepareResult(toPrepare, prepareRuntime, false, format === 'fig')
-      postPrepared({ ...prepared, ...(cacheKey ? { figCacheKey: cacheKey, figCacheHit: false } : {}) } satisfies PreparedImportResult, value => ({ prepared: value }))
+      const cache = cacheKey ? figConversionMiss(cacheKey, prepared.validatedJson) : undefined
+      postPrepared({ ...prepared, ...cache } satisfies PreparedImportResult, value => ({ prepared: value }))
     } else self.postMessage({ result })
   } catch (error) {
     self.postMessage({ importStage, error: error instanceof Error ? error.message : String(error) })
