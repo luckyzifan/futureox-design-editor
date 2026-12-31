@@ -1,4 +1,5 @@
 import { CpuStage, measureCpuStage } from '../cpu-stage-diagnostics'
+import { historyMediaCounter } from '../retained-paint-bytes'
 import { historyResourceCounter } from '../retained-document-bytes'
 import { currentPreparedDocumentJson } from '../prepared-document'
 import { commitPageLeaf } from './page-leaf-commit'
@@ -211,16 +212,22 @@ export function createGraphHistoryState(
     get revision() { return revision },
     get mode() { return mode },
     get frameBytes() { return frameBytes },
-    // Inspect only strongly retained roots when parking, never materialize
-    // undo rows. The active document is already charged by the caller.
+    // Only strong history references add to the active document's charge.
     additionalHistoryBytes(stopAbove: number) {
       let count: ReturnType<typeof historyResourceCounter> | undefined
+      let media: ReturnType<typeof historyMediaCounter> | undefined
       let bytes = 0
       for (const stack of [undoSnaps, redoSnaps]) for (const entry of stack) {
         const root = 'full' in entry ? entry.full : entry.root
-        if (root.fonts === current.fonts && root.designSystem === current.designSystem) continue
-        count ??= historyResourceCounter(current)
-        bytes += count(root, stopAbove - bytes)
+        if (root.fonts !== current.fonts || root.designSystem !== current.designSystem) {
+          count ??= historyResourceCounter(current)
+          bytes += count(root, stopAbove - bytes)
+          if (bytes > stopAbove) return bytes
+        }
+        if ('rows' in entry && !entry.rows.size && root.designSystem === current.designSystem &&
+            root.animations === current.animations) continue
+        media ??= historyMediaCounter(current)
+        bytes += media(entry, stopAbove - bytes)
         if (bytes > stopAbove) return bytes
       }
       return bytes
