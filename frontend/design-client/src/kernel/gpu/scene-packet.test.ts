@@ -8,7 +8,7 @@ import { emptyFrame, frameValue, measureWeakRefs } from './frame-wire.test-helpe
 import {copyWitness} from '../compilation-witness'
 import { sceneIndex, opaqueSolidRuns } from './scene-index'
 import { compositorModes } from './compositor-modes'
-const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jhxsAAAAASUVORK5CYII='
+const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAAD0lEQVR4AQEEAPv/AFsYgwHIAPcpj2vxAAAAAElFTkSuQmCC'
 
 test('leased child lists preserve offscreen slots and resolve before reusing materialized nodes', () => {
   const children = ['absent', '__proto__', ...Array.from({ length: 8 }, (_, i) => 'visible' + i)]
@@ -261,7 +261,7 @@ test('#6930 a fresh native frame reuses frozen solid resource bodies without per
       for (const entry of lease.entries.values()) {
         if (entry.kind !== 2) continue
         const raw = entry.value.node
-        expect(entry.node).toBeUndefined()
+        expect(entry.materializedNodes).toBeUndefined()
         expect(first.nodes[raw.id]).toBe(raw)
         expect(warm.nodes[raw.id]).toBe(raw)
         expect(Object.isFrozen(raw) && Object.isFrozen(raw.fills) && Object.isFrozen(raw.fills[0])).toBe(true)
@@ -308,10 +308,17 @@ test.each(['fill', 'stroke', 'replay', 'shader'])('#6930 cached %s images still 
   seed.release()
   const lease = store.capture()
   try {
+    const noPlan = new Map(lease.entries)
+    noPlan.delete(3)
+    const failed = measureWeakRefs(() => {
+      expect(() => decodeScenePacket(bytes.slice(), undefined, { ...lease, entries: noPlan })).toThrow('Missing frame resource')
+    })
+    expect(failed.count).toBe(0)
+    expect(entry.materializedNodes).toBeUndefined()
     const first = decodeScenePacket(bytes, store, lease)
     const resolved = first.nodes.n
     expect(resolved).not.toBe(entry.value.node)
-    expect(entry.node?.deref()).toBe(resolved)
+    expect(entry.materializedNodes?.deref()?.n).toBe(resolved)
     const value = field === 'fill' ? resolved.fills[0] : field === 'stroke' ? resolved.strokes[0].paint
       : field === 'replay' ? resolved.textureReplay?.paint : resolved.shaderEffects?.[0].paint
     expect(value?.image).toBe(png)
@@ -321,4 +328,77 @@ test.each(['fill', 'stroke', 'replay', 'shader'])('#6930 cached %s images still 
     missing.delete(1)
     expect(() => decodeScenePacket(bytes.slice(), undefined, { ...lease, entries: missing })).toThrow('Missing frame resource')
   } finally { lease.release() }
+})
+
+test('#6930 image nodes share one cold handle, survive an expired table and match the Rust scene', () => {
+  const doc = blank(), engine = new VectorEngine(), store = new FrameResources()
+  for (let i = 0; i < 256; i++) {
+    const shape = node('rectangle', 4 * (i % 16), 4 * Math.floor(i / 16), 3, 3)
+    shape.fills = [{ ...paint('#ffffff'), kind: 'image', image: png, opacity: (i % 5 + 1) / 5 }]
+    doc.nodes[shape.id] = shape
+    doc.pages[0].children.push(shape.id)
+  }
+  const options = { pageId: doc.pages[0].id, width: 64, height: 64, view: { x: 0, y: 0, zoom: 1 } }
+  const compile = () => {
+    const lease = store.capture()
+    try {
+      const packet = engine.compile_gpu_packet(JSON.stringify({ ...options, frameResources: lease.acknowledgement }))
+      return measureWeakRefs(() => decodeScenePacket(packet, store, lease))
+    } finally { lease.release() }
+  }
+  try {
+    engine.load_document(JSON.stringify(doc))
+    engine.bind_frame_scene_scope('image-sheet')
+    const cold = compile(), warm = compile()
+    const names = Object.keys(cold.result.nodes)
+    expect(names).toHaveLength(256)
+    expect(cold.count).toBe(1)
+    expect(warm.count).toBe(0)
+    const lease = store.capture()
+    try {
+      const rows = [...lease.entries.values()].filter(entry => entry.kind === 2)
+      expect(rows).toHaveLength(names.length)
+      const table = rows[0].materializedNodes
+      expect(table?.deref()).toBe(cold.result.nodes)
+      expect(Object.isFrozen(cold.result.nodes)).toBe(true)
+      for (const entry of rows) {
+        expect(entry.materializedNodes).toBe(table)
+        const id = entry.value.node.id
+        expect(warm.result.nodes[id]).toBe(cold.result.nodes[id])
+        expect(warm.result.nodes[id].fills[0].image).toBe(png)
+      }
+      if (!table) throw Error('Missing shared frame reference')
+      const expired = vi.spyOn(table, 'deref').mockReturnValue(undefined)
+      try {
+        // A late reply may still use its pinned resources, but it cannot
+        // replace the shared handle of entries that survived invalidation.
+        const oldPacket = engine.compile_gpu_packet(JSON.stringify({ ...options, frameResources: lease.acknowledgement }))
+        store.invalidate()
+        const stale = measureWeakRefs(() => decodeScenePacket(oldPacket, store, lease))
+        expect(stale.result.nodes).toEqual(cold.result.nodes)
+        expect(stale.count).toBe(0)
+        expect(rows.every(entry => entry.materializedNodes === table)).toBe(true)
+        const rebuilt = compile()
+        expect(rebuilt.count).toBe(1)
+        expect(rebuilt.result.nodes[names[0]]).not.toBe(cold.result.nodes[names[0]])
+        expect(compile().count).toBe(0)
+        sameScene(rebuilt.result, JSON.parse(engine.compile_gpu(JSON.stringify(options))))
+        expect(rebuilt.result.nodes).toEqual(cold.result.nodes)
+      } finally { expired.mockRestore() }
+    } finally { lease.release() }
+  } finally { engine.free() }
+})
+
+test.each(['stale', 'released'])('#6930 a %s frame lease cannot publish a new materialization', mode => {
+  const f = fixture(), store = new FrameResources(), lease = store.capture()
+  try {
+    f.engine.bind_frame_scene_scope('skip-unpublished')
+    const packet = f.engine.compile_gpu_packet(JSON.stringify({ ...f.options, frameResources: lease.acknowledgement }))
+    if (mode === 'stale') store.invalidate()
+    else lease.release()
+    const { result, count } = measureWeakRefs(() => decodeScenePacket(packet, store, lease))
+    expect(result.nodes[f.shape.id].fills[0].image).toBe(png)
+    expect(store.bytes).toBe(0)
+    expect(count).toBe(0)
+  } finally { lease.release(); f.engine.free() }
 })

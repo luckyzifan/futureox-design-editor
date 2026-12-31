@@ -302,9 +302,9 @@ test('shared fatal UTF-8 decoder rejects malformed sequences and recovers cleanl
 })
 
 const png =
-  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jhxsAAAAASUVORK5CYII='
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAAD0lEQVR4AQEEAPv/AFsYgwHIAPcpj2vxAAAAAElFTkSuQmCC'
 
-test('decodeScenePacket only allocates image node WeakRefs on cold frames, reuses both node kinds and preserves hostile __proto__ node bindings safely', () => {
+test('decodeScenePacket shares one image table reference on cold frames, reuses both node kinds and preserves hostile __proto__ node bindings safely', () => {
   const doc = blank()
   const a = node('rectangle', 0, 0, 40, 30)
   const b = node('ellipse', 50, 10, 28, 28)
@@ -325,10 +325,10 @@ test('decodeScenePacket only allocates image node WeakRefs on cold frames, reuse
     const pkt1 = engine.compile_gpu_packet(JSON.stringify({ ...options, frameResources: lease1.acknowledgement }))
     const { result: scene1, count: cold } = measureWeakRefs(() => decodeScenePacket(pkt1, store, lease1))
     lease1.release()
-    expect(cold).toBe(2)
+    expect(cold).toBe(1)
 
     const lease2 = store.capture()
-    const cached = [...lease2.entries.values()].filter(entry => entry.kind === 2 && entry.node)
+    const cached = [...lease2.entries.values()].filter(entry => entry.kind === 2 && entry.materializedNodes)
     expect(cached.map(entry => entry.value.node.id).sort()).toEqual([c.id, d.id].sort())
     // Change camera slightly so packet bytes are new while node resources hit the acknowledged store
     const pkt2 = engine.compile_gpu_packet(

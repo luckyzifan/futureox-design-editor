@@ -3,7 +3,7 @@ import type { GpuNode } from './types'
 import { documentCapacity } from '../../document-capacity'
 import { equalBytes } from '../../shared/encoding'
 export { equalBytes }
-export type FrameResource = { id:number; kind:number; data:Uint8Array; value:any; size:number; pins:number; cached:boolean; node?:WeakRef<GpuNode> }
+export type FrameResource = { id:number; kind:number; data:Uint8Array; value:any; size:number; pins:number; cached:boolean; materializedNodes?:WeakRef<Record<string, GpuNode>> }
 export type ResourceLease = { scope:string; entries:ReadonlyMap<number,FrameResource>; generation:number; acknowledgement:Readonly<{scope:string;ranges:readonly (readonly [number,number])[]}>; release():void }
 type Snapshot={scope:string;entries:ReadonlyMap<number,FrameResource>;acknowledgement:ResourceLease['acknowledgement'];readers:number;current:boolean}
 function readonlyEntries(source:Map<number,FrameResource>):ReadonlyMap<number,FrameResource>{
@@ -54,7 +54,7 @@ export class FrameResources {
    * identities remain valid until their producer scope changes. */
   invalidate(){this.generation++}
   commit(scope:string,incoming:Map<number,FrameResource>,lease:ResourceLease,curveIds?:ReadonlySet<number>){
-    if(!scope||!this.leases.has(lease)||lease.generation!==this.generation)return
+    if(!scope||!this.leases.has(lease)||lease.generation!==this.generation)return false
     if(this.scope!==scope){this.invalidateSnapshot();for(const id of this.entries.keys())this.remove(id);this.scope=scope}
     // Earlier reply leases still pin their own programs. The active cache can
     // forget a rotated program as soon as the next complete scene replaces it.
@@ -70,6 +70,7 @@ export class FrameResources {
       if(entry.kind===4)this.curveEntries.add(id)
       if(!this.charged.has(entry)){this.charged.add(entry);this.bytes+=entry.size}
     }
+    return true
   }
   touch(id:number){const e=this.entries.get(id);if(e){this.entries.delete(id);this.entries.set(id,e);this.hits++}}
 }

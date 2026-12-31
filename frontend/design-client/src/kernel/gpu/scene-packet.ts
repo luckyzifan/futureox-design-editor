@@ -363,6 +363,7 @@ export function decodeScenePacket(input:ScenePacket,store?:FrameResources,lease?
   }
   const image=<T extends {image?:string}>(paint:T):T=>paint.image==null?paint:{...paint,image:imageValue(paint.image)}
   const nodes:Record<string,GpuNode>={}
+  let materialized: FrameResource[] | undefined
   for(const row of nodeResources){
     if(!Array.isArray(row)||row.length!==2||typeof row[0]!=='string'||Object.hasOwn(nodes,row[0]))throw Error('Invalid frame node binding')
     const [id,reference]=row,entry=resource(reference,2),raw=entry.value.node as GpuNode
@@ -375,7 +376,8 @@ export function decodeScenePacket(input:ScenePacket,store?:FrameResources,lease?
     if (childList !== undefined) incomingChildLists?.delete(childList)
     // Resolve every dependency even on a weak materialization hit: the producer
     // must supply assets absent from this request's acknowledged lease.
-    let node=entry.node?.deref()
+    const priorNodes = entry.materializedNodes?.deref()
+    let node = priorNodes && Object.hasOwn(priorNodes, id) ? priorNodes[id] : undefined
     if (node && childList !== undefined && node.children !== children) node = undefined
     if(node){
       for(const paint of raw.fills)if(paint.image!=null)imageValue(paint.image)
@@ -388,8 +390,7 @@ export function decodeScenePacket(input:ScenePacket,store?:FrameResources,lease?
       const fills=raw.fills.map(image),strokes=raw.strokes.map(s=>({...s,paint:image(s.paint)})),replay=raw.textureReplay&&{...raw.textureReplay,paint:image(raw.textureReplay.paint)}
       const shaderEffects=raw.shaderEffects?.length?raw.shaderEffects.map(fx=>({...fx,paint:image(fx.paint)})):undefined
       node=immutable({...raw,...(childList === undefined ? {} : { children }),fills,strokes,...(replay?{textureReplay:replay}:{}),...(shaderEffects?{shaderEffects}:{})})
-      // One-shot packets have no future lease to consume a weak cache hit.
-      if (resourceScope && (entry.cached || (store && lease && entry.size <= store.limit))) entry.node = new WeakRef(node)
+      if (resourceScope && store && lease && entry.size <= store.limit) (materialized ??= []).push(entry)
     }
     bindSourceIdentity(node,resourceScope,entry.value.sourceIdentity)
     if(id==='__proto__')Object.defineProperty(nodes,id,{value:node,writable:true,enumerable:true,configurable:true})
@@ -467,8 +468,18 @@ let geometry: Uint8Array<ArrayBuffer>, curveWords = nc, curveBytes = 0
   bindSourcePrograms(scene)
   bindScenePlan(scene,immutable(resource(scenePlan,3).value) as NativeScenePlan)
   // No partial dictionary publication on malformed data or missing dependencies.
-if(store&&lease){
-    store.commit(resourceScope,incoming,lease,curveIds)
+  if (store && lease && store.commit(resourceScope, incoming, lease, curveIds)) {
+    // Cache only admitted resources. A single weak handle to the frozen
+    // table serves all new bindings in this frame without pinning images
+    // after its last consumer releases the scene.
+    if (materialized) {
+      let table: WeakRef<typeof nodes> | undefined
+      for (const entry of materialized) {
+        if (!entry.cached) continue
+        table ??= new WeakRef(nodes)
+        entry.materializedNodes = table
+      }
+    }
     for(const id of used)if(lease.scope===resourceScope&&lease.entries.has(id))store.touch(id)
   }
   immutablePacketNodeTables.add(nodes)
