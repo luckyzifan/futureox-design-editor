@@ -233,7 +233,7 @@ function rasterReader(shared: SketchImageBlocks, length: number, first: string) 
   if (!header) return
   const read = shared(length, header, 'raster')
   if (read) return (piece: string, at: number) =>
-    read(at ? piece : piece.slice(header.length), at + piece.length === length) ?? piece
+    read(at ? piece : piece.slice(header.length), at + piece.length === length)
 }
 
 // A slice of the previous URI would keep its entire backing string alive
@@ -432,12 +432,16 @@ export function receivePrepared(
         let uri = piece, read = partial?.read
         if (prefix !== undefined) uri = prefix.length === length ? prefix : prefix + (read?.(piece, at) ?? piece)
         else {
-          const table = previous?.deref()
-          const candidate = table && Object.hasOwn(table, key) ? table[key] : undefined
-          if (typeof candidate === 'string' && candidate.length === length && candidate.startsWith(piece)) uri = candidate
-          else if (shared) {
-            read = rasterReader(shared, length, piece)
-            if (read) uri = read(piece, at)
+          // Comparing the old URI can flatten a whole multi-block image.
+          // Prefer verified slices already owned by the opening document.
+          read = shared && rasterReader(shared, length, piece)
+          const local = read?.(piece, at)
+          if (local !== undefined) uri = local
+          else {
+            read = undefined
+            const table = previous?.deref()
+            const candidate = table && Object.hasOwn(table, key) ? table[key] : undefined
+            if (typeof candidate === 'string' && candidate.length === length && candidate.startsWith(piece)) uri = candidate
           }
         }
         if (next < length) {
@@ -463,10 +467,9 @@ export function receivePrepared(
           blockBytes += incoming.length
           remainingRasterBytes -= incoming.length
           if (remainingRasterBytes < 0 || (!chunked && (blockBytes > targetBytes || !isEmbeddedRasterUri(incoming)))) throw invalid()
+          const local = !chunked && shared ? rasterReader(shared, incoming.length, incoming)?.(incoming, 0) : undefined
           const candidate = table && Object.hasOwn(table, key) ? table[key] : undefined
-          let uri = incoming
-          if (candidate === incoming) uri = candidate
-          else if (!chunked && shared) uri = rasterReader(shared, incoming.length, incoming)?.(incoming, 0) ?? incoming
+          const uri = local ?? (candidate === incoming ? candidate : incoming)
           if (wire) {
             const next = wire.parts[offset + 1]
             if (!wire.parts[offset].endsWith('"' + key + '":"') || typeof next !== 'string' || next[0] !== '"' ||

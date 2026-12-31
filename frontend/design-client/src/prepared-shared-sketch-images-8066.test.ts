@@ -2,7 +2,7 @@ import { setFlagsFromString } from 'node:v8'
 import { runInNewContext } from 'node:vm'
 import { expect, test, vi } from 'vitest'
 import { emptySystem } from './design-system'
-import { immutableDocument } from './immutable-document'
+import { freezeOwnedDocument, immutableDocument } from './immutable-document'
 import { blank, node, paint, stroke } from './model'
 import { postPrepared, receivePrepared } from './prepared-node-transfer'
 import { sketchImageBlocks } from './prepared-sketch-images'
@@ -22,6 +22,16 @@ function wire(header: Header, first: boolean) {
   return '\n' + JSON.stringify(first ? { designSystem: doc.designSystem, ...doc } : doc) + ' '
 }
 
+function send(source: Header) {
+  let reply!: { header: Header; stream: Parameters<typeof receivePrepared>[0] }
+  installTestGlobals({ self: { postMessage(message: typeof reply, options: StructuredSerializeOptions) {
+    reply = structuredClone(message, options)
+  } } })
+  try { postPrepared(source, value => value) }
+  finally { vi.unstubAllGlobals() }
+  return reply
+}
+
 async function receive(first: boolean, different: boolean, raster = false, size = inlineSize) {
   const data = 'A'.repeat(size - 4) + 'Ag=='
   const row = node('rectangle')
@@ -37,13 +47,7 @@ async function receive(first: boolean, different: boolean, raster = false, size 
   document.pages[0].children = [row.id]
   const source = { document, validatedJson: '' }
   source.validatedJson = wire(source, first)
-  let reply!: { header: Header; stream: Parameters<typeof receivePrepared>[0] }
-  installTestGlobals({ self: { postMessage(message: typeof reply, options: StructuredSerializeOptions) {
-    reply = structuredClone(message, options)
-  } } })
-  try { postPrepared(source, value => value) }
-  finally { vi.unstubAllGlobals() }
-  const { header, stream } = reply
+  const { header, stream } = send(source)
   try {
     if (raster) {
       expect(stream.inlineImages).toBeUndefined()
@@ -127,6 +131,73 @@ test.each([true, false].flatMap(first => [inlineSize, rasterSize].map(size => ({
     expect(distinct - shared).toBeLessThan(1.4 * size)
   },
 )
+
+test.each([inlineSize, rasterSize])(
+  '#8067 reopening a shared Sketch raster keeps one payload per open document (%i bytes)', async size => {
+    const retained = heapSampler()
+    const start = await retained()
+    const source = await receive(true, false, true, size)
+    expect(freezeOwnedDocument(source.document)).toBe(true)
+    const copy = await receive(false, false, true, size)
+    expect(freezeOwnedDocument(copy.document)).toBe(true)
+    const reopened = await retained()
+    const edit = await receive(true, true, true, size)
+    const changed = await retained()
+    // Equality can flatten a rope. Inspect after sampling with both prior
+    // documents still alive, including an edit confined to the last credit.
+    for (const result of [source, copy, edit]) {
+      const system = result.document.designSystem!
+      const archive = system.sketchContainers!.sketchAssetImageBytes as Record<string, string>
+      const body = 'A'.repeat(size - 4)
+      expect(archive[key] === body + 'Ag==').toBe(true)
+      expect(system.rasterAssets![ref] === prefix + body + (result === edit ? 'Aw==' : 'Ag==')).toBe(true)
+    }
+    expect(reopened - start).toBeLessThan(2.4 * size)
+    expect(changed - start).toBeLessThan(3.5 * size)
+  },
+)
+
+test.each([3, 72])('#8067 only the current FD owns the %i shared images after closing the prior tab', async count => {
+  // Cross the streaming threshold with members below the prior-archive
+  // comparison limit. Exercise both individual and multi-block rasters.
+  const units = 18 * 1024 * 1024 / count
+  const sizes = Array.from({ length: count }, (_, i) => units + 4 * i)
+  const total = sizes.reduce((a, b) => a + b)
+  const name = (i: number) => 'images/' + i + '.png'
+  const id = (i: number) => ref.slice(0, -2) + String(i + 1).padStart(2, '0')
+  const body = (i: number) => 'ABC'[i % 3].repeat(sizes[i])
+  const open = async () => {
+    const document = blank('FD')
+    document.designSystem = { ...emptySystem(),
+      sketchContainers: { sketchAssetImageBytes: Object.fromEntries(sizes.map((_, i) => [name(i), body(i)])) },
+      rasterAssets: Object.fromEntries(sizes.map((_, i) => [id(i), prefix + body(i)])),
+    }
+    const validatedJson = JSON.stringify(document)
+    const { header, stream } = send({ document, validatedJson })
+    try {
+      expect(stream.rasterCount).toBe(sizes.length)
+      await new Promise<void>((ok, fail) => receivePrepared(stream, header, ok, fail))
+      expect(header.validatedJson === validatedJson).toBe(true)
+      expect(freezeOwnedDocument(header.document)).toBe(true)
+      return header.document.designSystem!
+    } finally { stream.port.close() }
+  }
+  const retained = heapSampler()
+  const start = await retained()
+  const reopen = async () => {
+    const prior = await open()
+    const current = await open()
+    return { current, closed: new WeakRef(prior.rasterAssets!) }
+  }
+  const { current, closed } = await reopen()
+  const end = await retained()
+  expect(closed.deref() === undefined).toBe(true)
+  for (const i of sizes.keys()) {
+    expect((current.sketchContainers!.sketchAssetImageBytes as Record<string, string>)[name(i)] === body(i)).toBe(true)
+    expect(current.rasterAssets![id(i)] === prefix + body(i)).toBe(true)
+  }
+  expect(end - start).toBeLessThan(1.4 * total)
+})
 
 test('#8067 direct archive candidates are bounded and never replace a different raster of equal size', () => {
   const body = 'A'.repeat(128 * 1024)

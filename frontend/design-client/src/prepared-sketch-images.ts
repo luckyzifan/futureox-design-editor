@@ -1,4 +1,5 @@
 import { DIRECT_IMAGE_UNITS, type DocumentText } from './document-text-transfer'
+import { detachStandaloneBuffer } from './replace-root-document-id'
 
 // Sketch keeps original archive members independently of paints. The whole
 // compact table lies in one fragment, even when shared rasters are elided.
@@ -79,8 +80,10 @@ export function sketchImageBlocks(direct?: unknown) {
       const blocks: string[] = []
       return (piece: string, last: boolean, prior?: string) => {
         blocks.push(piece)
-        // A previous-document hit discards these incoming blocks.
+        // Keep the exact member chosen for this document. A reused paint
+        // includes its MIME prefix and cannot stand in for a bare member.
         if (last && !prior) samples.set(size, blocks)
+        else if (last && !header && prior?.length === size) samples.set(size, [prior])
         return undefined
       }
     }
@@ -178,11 +181,18 @@ export function sketchImageReader(
         }
         if (candidate && !candidate.startsWith(piece, value.length)) candidate = undefined
         at += piece.length
-        // A sliced base64 prefix sharing a block with a Unicode name can
-        // widen the whole member when V8 flattens it on reopen. Isolate
-        // only those boundary slices, after validating their ASCII bytes.
-        const ascii = piece.length < plan.lengths[key] && piece.length !== block.length && (wide ??= /[^\x00-\xff]/.test(block))
-          ? decoder.decode(encoder.encode(piece)) : piece
+        // A short shared image can pin a whole text block after a neighbour
+        // flattens on reopen. Give those members their own ASCII storage.
+        // Also keep Unicode names from widening an image across blocks.
+        let ascii = piece
+        const size = plan.lengths[key]
+        const small = shared && size >= minSampleUnits && size <= threshold
+        if (piece.length !== block.length && (!candidate || piece.length < remaining) &&
+            (small || (piece.length < size && (wide ??= /[^\x00-\xff]/.test(block))))) {
+          const encoded = encoder.encode(piece)
+          try { ascii = decoder.decode(encoded) }
+          finally { detachStandaloneBuffer(encoded) }
+        }
         value += ascii
         const match = compare?.(ascii, piece.length === remaining, candidate)
         if (piece.length === remaining) {
