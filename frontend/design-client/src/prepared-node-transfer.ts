@@ -226,6 +226,29 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
   self.postMessage({ kind: 'prepared-rows', header: wrap(header), stream }, { transfer: [port2] })
 }
 
+// A slice of the previous URI would keep its entire backing string alive
+// in the new document. Only a late mismatch needs this copy. Every matched
+// credit before it was a full block of validated ASCII.
+async function copyRasterPrefix(previous: string, length: number, active: () => boolean) {
+  const bytes = new Uint8Array(targetBytes)
+  let prefix = ''
+  try {
+    for (let at = 0; at < length; at += targetBytes) {
+      if (at && at % (4 * targetBytes) === 0) {
+        // Keep this worker transport independent of the canvas scheduling
+        // module so loading the canvas does not pull in the importer.
+        const scheduler = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler
+        await (scheduler?.yield?.() ?? new Promise<void>(resolve => setTimeout(resolve, 0)))
+        if (!active()) return
+      }
+      const { read, written } = rasterEncoder.encodeInto(previous.slice(at, at + targetBytes), bytes)
+      if (read !== targetBytes || written !== targetBytes) throw new Error('文档准备分批响应无效')
+      prefix += rasterDecoder.decode(bytes)
+    }
+    return prefix
+  } finally { detachStandaloneBuffer(bytes) }
+}
+
 /** Decode the existing header (including identity and runtime checks) before
  * granting credit. No incomplete graph is published, even after cancellation. */
 export function receivePrepared(
@@ -351,10 +374,12 @@ export function receivePrepared(
       }
     } catch (error) { fail(error instanceof Error ? error : invalid()) }
   }
-  const receiveRows = ({ data }: MessageEvent) => {
+  let copying = false
+  const receiveRows = (event: MessageEvent) => {
+    const { data } = event
     if (closed) return
     try {
-      if (queued || data?.offset !== offset || Object.keys(data).length !== 2) throw invalid()
+      if (copying || queued || data?.offset !== offset || Object.keys(data).length !== 2) throw invalid()
       const images = offset < rasterCount
       let block = images ? data.rasters : data.block
       const chunked = Object.hasOwn(data, 'rasterChunk')
@@ -370,21 +395,35 @@ export function receivePrepared(
         // A non-ASCII code point would make byte credits diverge from URI offsets.
         const piece = rasterDecoder.decode(bytes)
         if (piece.length !== bytes.byteLength) throw invalid()
-        // Let the worker fill the next slice while we validate this one.
-        // The first slice includes the whole MIME prefix. Subsequent slices
-        // must match only the payload alphabet of EMBEDDED_RASTER_URI.
+        // Only an exact match so far can still refer to a full prior image.
+        // On divergence withhold credit, then resume this same slice against
+        // the independent prefix. Do not queue or copy ordinary rows.
+        const prefix = partial?.uri
+        if (prefix !== undefined && prefix.length === length && !prefix.startsWith(piece, at)) {
+          if (!/^[A-Za-z0-9+/=]+$/.test(piece)) throw invalid()
+          copying = true
+          void copyRasterPrefix(prefix, at, () => !closed).then(owned => {
+            copying = false
+            if (closed || owned === undefined) { detachStandaloneBuffer(bytes); return }
+            partial = { key, length, at, uri: owned }
+            receiveRows(event)
+          }, error => {
+            detachStandaloneBuffer(bytes)
+            fail(error instanceof Error ? error : invalid())
+          })
+          return
+        }
         const next = at + piece.length
         if (next < length) port.postMessage({ offset, at: next, buffer: bytes.buffer }, [bytes.buffer])
         else detachStandaloneBuffer(bytes)
         if (at ? !/^[A-Za-z0-9+/=]+$/.test(piece) : !isEmbeddedRasterUri(piece)) throw invalid()
-        // A matching key alone proves nothing. Validate every incoming slice
-        // above, and only reuse bytes already matched at the exact offset.
-        const table = partial ? undefined : previous?.deref()
-        const candidate = table && Object.hasOwn(table, key) ? table[key] : undefined
-        const prefix = partial?.uri ?? (typeof candidate === 'string' && candidate.length === length ? candidate : '')
-        const uri = prefix.length === length && prefix.startsWith(piece, at)
-          ? prefix
-          : (prefix.length === at ? prefix : prefix.slice(0, at)) + piece
+        let uri = piece
+        if (prefix !== undefined) uri = prefix.length === length ? prefix : prefix + piece
+        else {
+          const table = previous?.deref()
+          const candidate = table && Object.hasOwn(table, key) ? table[key] : undefined
+          if (typeof candidate === 'string' && candidate.length === length && candidate.startsWith(piece)) uri = candidate
+        }
         if (next < length) {
           partial = { key, length, at: next, uri }
           return

@@ -1,3 +1,5 @@
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import { afterEach, expect, test, vi } from 'vitest'
 import * as embeddedRaster from './embedded-raster'
 import { emptySystem } from './design-system'
@@ -17,6 +19,7 @@ function send(source: DesignDocument) {
   const validatedJson = JSON.stringify(source)
   postPrepared({ document: source, validatedJson }, prepared => ({ prepared }))
   const [reply, options] = postMessage.mock.calls[0]
+  postMessage.mockClear() // Release the slices of the original JSON held by the spy.
   return structuredClone(reply, options)
 }
 
@@ -375,3 +378,101 @@ test.each(reopenModes.flatMap(mode => [180 * 1024, 3 * limit].map(size => ({ mod
     if (mode !== 'mutable') expect(table[key(1)] === original).toBe(true)
   },
 )
+
+test('#8067 a changed raster does not retain the entire old image through a matching prefix', async () => {
+  const gc = (globalThis as { gc?: () => void }).gc ?? (() => {
+    setFlagsFromString('--expose_gc')
+    try { return runInNewContext('gc') as () => void }
+    finally { setFlagsFromString('--no-expose_gc') }
+  })()
+  const retained = async () => {
+    // End the WeakRef keep-alive job and allow the last port message to drain.
+    for (let i = 0; i < 2; i++) {
+      await new Promise(resolve => setTimeout(resolve, 0))
+      gc()
+    }
+    return process.memoryUsage().heapUsed
+  }
+  const size = 60 * limit
+  const value = (letter: string) => uri(limit) + letter + 'A'.repeat(size - limit - 1)
+  async function open(letter: string) {
+    const source = rows(0)
+    source.designSystem = { ...emptySystem(), rasterAssets: { [key(1)]: value(letter) } }
+    const { header, stream } = send(source)
+    try {
+      expect(stream.wire.parts).toHaveLength(2)
+      await new Promise<void>((resolve, reject) => receivePrepared(stream, header.prepared, resolve, reject))
+      const table = header.prepared.document.designSystem.rasterAssets as Record<string, string>
+      await freezeTrustedJsonDocumentInTasks(table, () => true)
+      return table
+    } finally { stream.port.close() }
+  }
+
+  const baseline = await retained()
+  async function replace() {
+    const original = await open('A')
+    const copy = await open('A')
+    const shared = await retained()
+    const changed = await open('B')
+    expect(original[key(1)] === copy[key(1)]).toBe(true)
+    expect(shared - baseline).toBeLessThan(size * 1.3)
+    return { closed: new WeakRef(copy), changed }
+  }
+  const { closed, changed } = await replace()
+  const remaining = await retained()
+  // Inspect the string only after GC. Flattening the rope would release
+  // any backing store kept alive by a slice from the old document.
+  expect(closed.deref() === undefined).toBe(true)
+  expect(changed[key(1)] === value('B')).toBe(true)
+  expect(remaining - baseline).toBeLessThan(size * 1.3)
+})
+
+test.each(['resume', 'cancel', 'unsolicited'])('#8067 withhold raster credits during prefix recovery (%s)', async mode => {
+  const original = rows(0)
+  original.designSystem = { ...emptySystem(), rasterAssets: { [key(1)]: uri(7 * limit) } }
+  const first = send(original)
+  await new Promise<void>((ok, fail) => receivePrepared(first.stream, first.header.prepared, ok, fail))
+  first.stream.port.close()
+  const prior = first.header.prepared.document.designSystem.rasterAssets
+  await freezeTrustedJsonDocumentInTasks(prior, () => true)
+
+  const changed = rows(0)
+  changed.designSystem = { ...emptySystem(), rasterAssets: {
+    [key(1)]: uri(5 * limit) + 'B' + 'A'.repeat(2 * limit - 1),
+  } }
+  const { stream, header } = send(changed)
+  const complete = vi.fn(), reject = vi.fn()
+  const credit = vi.spyOn(stream.port, 'postMessage')
+  let pause!: () => void, resume!: () => void
+  const paused = new Promise<void>(ok => { pause = ok })
+  const resumed = new Promise<void>(ok => { resume = ok })
+  installTestGlobals({ scheduler: { yield: () => { pause(); return resumed } } })
+  const close = receivePrepared(stream, header.prepared, complete, reject)
+  try {
+    await paused
+    expect(credit).toHaveBeenCalledTimes(6)
+    if (mode === 'cancel') close()
+    else if (mode === 'unsolicited') {
+      // Duplicate an otherwise valid continuation while its credit is withheld.
+      const bytes = new Uint8Array(limit).fill(65)
+      const rasterChunk = { key: key(1), length: uri(7 * limit).length, at: 5 * limit, bytes }
+      stream.port.dispatchEvent(new MessageEvent('message', { data: { offset: 0, rasterChunk } }))
+      expect(bytes.buffer.byteLength).toBe(0)
+    }
+    resume()
+    if (mode === 'resume') {
+      await vi.waitFor(() => expect(complete).toHaveBeenCalledOnce())
+      expect(reject).not.toHaveBeenCalled()
+      expect(credit).toHaveBeenCalledTimes(8)
+      expect(header.prepared.validatedJson === JSON.stringify(changed)).toBe(true)
+      expect(header.prepared.document.designSystem.rasterAssets[key(1)] === changed.designSystem.rasterAssets![key(1)]).toBe(true)
+      return
+    }
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(credit).toHaveBeenCalledTimes(6)
+    expect(reject).toHaveBeenCalledTimes(mode === 'cancel' ? 0 : 1)
+    expect(complete).not.toHaveBeenCalled()
+    expect(header.prepared.document.designSystem.rasterAssets).toEqual({})
+    expect(prior[key(1)] === uri(7 * limit)).toBe(true)
+  } finally { resume(); close(); stream.port.close() }
+})
