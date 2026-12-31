@@ -40,20 +40,28 @@ export async function writeStartupPreview(preview: StartupPreview) {
   })
 }
 
-function workspacePreviewKey(head: WorkspaceDocument) {
+export type WorkspacePreviewHead = Pick<WorkspaceDocument, 'id' | 'revision' | 'hash' | 'cacheScope' | 'deleted'>
+
+// A workspace open reply also carries the complete JSON. Copy only the
+// fields used to validate pixels so a preview cannot pin the stored payload.
+export function workspacePreviewHead({ id, revision, hash, cacheScope, deleted }: WorkspaceDocument): WorkspacePreviewHead {
+  return { id, revision, hash, cacheScope, deleted }
+}
+
+function workspacePreviewKey(head: WorkspacePreviewHead) {
   const runtime = documentPreparationRuntime()
   if (!runtime || !head.cacheScope || !/^[0-9a-f]{64}$/.test(head.cacheScope) || !/^[0-9a-f]{64}$/.test(head.hash) || head.deleted) return
   return `${head.cacheScope}/${head.id}/${runtime.build.sourceSha256}/${runtime.wasmSha256}/${runtime.fontSha256}`
 }
 
-export async function readDesktopWorkspacePreview(head: WorkspaceDocument): Promise<StartupPreview | undefined> {
+export async function readDesktopWorkspacePreview(head: WorkspacePreviewHead): Promise<StartupPreview | undefined> {
   const key = workspacePreviewKey(head)
   if (!key) return
   const preview = await readStartupArtifact('preview', key) as (StartupPreview & { hash: string }) | undefined
   if (preview?.hash === head.hash && validStartupPreview(preview, head.id, head.revision)) return preview
 }
 
-export function writeDesktopWorkspacePreview(head: WorkspaceDocument, preview: StartupPreview) {
+export function writeDesktopWorkspacePreview(head: WorkspacePreviewHead, preview: StartupPreview) {
   const key = workspacePreviewKey(head)
   if (!key || !validStartupPreview(preview, head.id, head.revision)) return
   return writeStartupArtifact('preview', key, { ...preview, hash: head.hash }, preview.image.size, head.revision)

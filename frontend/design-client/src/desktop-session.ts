@@ -19,7 +19,7 @@ import type { Editor } from './engine'
 import type { WorkspaceAutomationGuard } from './automation/workspace-bridge'
 import { prepareDocument, prepareDocumentJson, prepareDocumentJsonInWorker, takePreparedDocument, forkPreparedDocument, ensurePreparedDocument, preparedDocumentAdoptionOwner, preparedDocumentEncoding, retainPreparedDocument, retainImmutableDocument, type PreparedDocument } from './prepared-document'
 import { immutableDocument } from './immutable-document'
-import { readDesktopWorkspacePreview, validStartupPreview, writeDesktopWorkspacePreview, type PreviewPixels, type StartupPreview } from './startup-preview'
+import { readDesktopWorkspacePreview, validStartupPreview, workspacePreviewHead, writeDesktopWorkspacePreview, type PreviewPixels, type StartupPreview, type WorkspacePreviewHead } from './startup-preview'
 import { isEmptyWorkspaceSaveDelta, workspaceSaveDelta, recoveryDelta } from './workspace-save-delta'
 import { documentStage, documentStageAsync, DocumentStage } from './document-lifecycle-diagnostics'
 import { nativeDesignJson } from './native-design-json'
@@ -119,7 +119,7 @@ export class DesktopSession {
   }
   private readonly workspacePreviews = new Map<string, StartupPreview>()
   private readonly presentedWorkspaceRevisions = new Map<string, number>()
-  private previewHead?: WorkspaceDocument
+  private previewHead?: WorkspacePreviewHead
   private visitPreview?: { document: DesignDocument; pixels: StartupPreview }
   private tabRequest?: TabRequest
   private pendingTab?: TabRequest
@@ -809,7 +809,7 @@ export class DesktopSession {
           this.baselineDocument = undefined
           this.workspaceDeltaBase = { document: snapshot.document, revision: result.revision }
         }
-        this.previewHead = result
+        this.previewHead = workspacePreviewHead(result)
         this.displayName = result.name
         this.error = undefined
         this.conflict = false
@@ -1014,7 +1014,7 @@ export class DesktopSession {
     prepared?: ReturnType<typeof retainPreparedDocument>, retained?: WorkspaceText) {
     this.forgetWorkspaceSnapshot(opened.id)
     if (opened.deleted) return
-    if (opened.id === this.currentDocument.id) this.previewHead = opened
+    if (opened.id === this.currentDocument.id) this.previewHead = workspacePreviewHead(opened)
     const entry = buildWorkspacePageEntry(opened, encoding, doc => this.encodeText(doc), prepared, retained)
     if (entry) this.workspacePager.put(opened.id, entry, this.currentDocument.id)
   }
@@ -1111,7 +1111,7 @@ export class DesktopSession {
     if (cache) this.rememberWorkspaceEncoding(result, { json: result.documentJson },
       retainedPrepared, retained)
     this.workspaceHeads.set(result.id, result.revision)
-    this.previewHead = result
+    this.previewHead = workspacePreviewHead(result)
     const storedMatches = !!encoding && (encoding.json === result.documentJson || (() => {
       try { return serializeDocumentJson(parseDocumentJson(result.documentJson)) === encoding.json }
       catch { return false }
@@ -2575,7 +2575,7 @@ export class DesktopSession {
         if (prepared) this.rememberWorkspaceEncoding(result, { json: '' }, prepared)
       }
       if (!this.disposed && this.currentDocument.id === document.id) {
-        this.previewHead = result
+        this.previewHead = workspacePreviewHead(result)
         this.workspaceDeltaBase = { document, revision: result.revision }
         this.baselineGeneration = generation
         this.baselineDocument = undefined
